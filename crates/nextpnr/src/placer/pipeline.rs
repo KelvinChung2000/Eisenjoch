@@ -73,6 +73,7 @@ impl PlacerPipeline {
     pub fn validate(ctx: &Context) -> Result<(), PlacerError> {
         common::validate_all_placed(ctx)?;
         common::validate_region_constraints(ctx)?;
+        common::validate_arch_validity(ctx)?;
         Ok(())
     }
 }

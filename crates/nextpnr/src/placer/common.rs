@@ -677,6 +677,33 @@ pub(crate) fn validate_region_constraints(ctx: &Context) -> Result<(), PlacerErr
     Ok(())
 }
 
+pub(crate) fn validate_arch_validity(ctx: &Context) -> Result<(), PlacerError> {
+    let mut rejected = 0usize;
+    let mut shown = Vec::new();
+    for (_, cell) in ctx.design.iter_alive_cells() {
+        let Some(bel) = cell.bel else { continue };
+        if ctx.is_bel_location_valid(bel) {
+            continue;
+        }
+        rejected += 1;
+        if shown.len() < 8 {
+            shown.push(format!(
+                "{} on {}",
+                ctx.name_of(cell.name),
+                ctx.chipdb().bel_name(bel)
+            ));
+        }
+    }
+    if rejected == 0 {
+        return Ok(());
+    }
+    Err(PlacerError::PlacementFailed(format!(
+        "{rejected} cell(s) sit on a bel the arch rejects, first {}: {}",
+        shown.len(),
+        shown.join(", ")
+    )))
+}
+
 /// Validate that all alive cells have been placed on a BEL.
 pub(crate) fn validate_all_placed(ctx: &Context) -> Result<(), PlacerError> {
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
