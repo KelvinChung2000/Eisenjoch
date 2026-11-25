@@ -14,7 +14,7 @@ use crate::placer::legalize::common::{
 use crate::placer::legalize::snap::snap_to_clb_grid;
 use crate::placer::PlacerError;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Legalizer;
 
@@ -95,6 +95,7 @@ pub fn legalize_ring(
     let t_cache_ms = t_phase.elapsed().as_millis();
 
     let mut rejected_for_shared_mux: u64 = 0;
+    let mut arch_validity_rejects: u64 = 0;
     let mut probe_islegal_calls: u64 = 0;
     let mut probe_record_calls: u64 = 0;
 
@@ -201,110 +202,146 @@ pub fn legalize_ring(
             let ty = phys_y[solver_idx].round() as i32;
             let cell_id = idx_to_cell[solver_idx];
 
-            // Best candidate across the whole search: (bel, idx_in_bel_list, x, y, sq_dist).
-            let mut best: Option<(BelId, usize, i32, i32, f64)> = None;
+            // Bels the arch refused for this cell. They stay in bels_by_pos,
+            // because the rule is tile-level: another cell may sit there.
+            let mut refused: FxHashSet<BelId> = FxHashSet::default();
 
-            'search: for radius in 0..=max_search_radius {
-                for dx in -radius..=radius {
-                    let dy_abs = radius - dx.abs();
-                    for &dy in &[dy_abs, -dy_abs] {
-                        let px = tx + dx;
-                        let py = ty + dy;
-                        if let Some(bel_list) = bels_by_pos.get(&(px, py)) {
-                            // Try each BEL at this position (newest first so
-                            // the popped list semantics match the old code),
-                            // keeping the first that is legal w.r.t. the
-                            // shared-mux constraint.
-                            let mut legal_pick: Option<(BelId, usize)> = None;
-                            // Sample-based timing: time only every 4096th call
-                            // so per-call Instant::now() overhead doesn't
-                            // distort the measurement. Each call is sub-µs
-                            // and 800M calls × 100ns sampler = 80s of pure
-                            // timing overhead if we measured every call.
-                            let cache = cell_caches.get(&cell_id);
-                            for (i, &bid) in bel_list.iter().enumerate().rev() {
-                                probe_islegal_calls += 1;
-                                let sample = (probe_islegal_calls & 0xFFF) == 0;
-                                let legal = if let Some(cache) = cache {
-                                    if sample {
-                                        let t = std::time::Instant::now();
-                                        let r = cluster_is_legal_cached(ctx, &registry, cache, bid);
-                                        probe_islegal_only_us += t.elapsed().as_nanos();
-                                        probe_islegal_sample_count += 1;
-                                        r
-                                    } else {
-                                        cluster_is_legal_cached(ctx, &registry, cache, bid)
+            'retry: loop {
+                // Best candidate across the whole search: (bel, idx_in_bel_list, x, y, sq_dist).
+                let mut best: Option<(BelId, usize, i32, i32, f64)> = None;
+
+                'search: for radius in 0..=max_search_radius {
+                    for dx in -radius..=radius {
+                        let dy_abs = radius - dx.abs();
+                        for &dy in &[dy_abs, -dy_abs] {
+                            let px = tx + dx;
+                            let py = ty + dy;
+                            if let Some(bel_list) = bels_by_pos.get(&(px, py)) {
+                                // Try each BEL at this position (newest first so
+                                // the popped list semantics match the old code),
+                                // keeping the first that is legal w.r.t. the
+                                // shared-mux constraint.
+                                let mut legal_pick: Option<(BelId, usize)> = None;
+                                // Sample-based timing: time only every 4096th call
+                                // so per-call Instant::now() overhead doesn't
+                                // distort the measurement. Each call is sub-µs
+                                // and 800M calls × 100ns sampler = 80s of pure
+                                // timing overhead if we measured every call.
+                                let cache = cell_caches.get(&cell_id);
+                                for (i, &bid) in bel_list.iter().enumerate().rev() {
+                                    if refused.contains(&bid) {
+                                        continue;
                                     }
-                                } else {
-                                    false
-                                };
-                                if legal {
-                                    legal_pick = Some((bid, i));
-                                    break;
-                                } else {
-                                    rejected_for_shared_mux += 1;
+                                    probe_islegal_calls += 1;
+                                    let sample = (probe_islegal_calls & 0xFFF) == 0;
+                                    let legal = if let Some(cache) = cache {
+                                        if sample {
+                                            let t = std::time::Instant::now();
+                                            let r =
+                                                cluster_is_legal_cached(ctx, &registry, cache, bid);
+                                            probe_islegal_only_us += t.elapsed().as_nanos();
+                                            probe_islegal_sample_count += 1;
+                                            r
+                                        } else {
+                                            cluster_is_legal_cached(ctx, &registry, cache, bid)
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                    if legal {
+                                        legal_pick = Some((bid, i));
+                                        break;
+                                    } else {
+                                        rejected_for_shared_mux += 1;
+                                    }
+                                }
+                                if let Some((bid, bi)) = legal_pick {
+                                    let dist = (px as f64 - phys_x[solver_idx]).powi(2)
+                                        + (py as f64 - phys_y[solver_idx]).powi(2);
+                                    if best.is_none() || dist < best.as_ref().unwrap().4 {
+                                        best = Some((bid, bi, px, py, dist));
+                                    }
                                 }
                             }
-                            if let Some((bid, bi)) = legal_pick {
-                                let dist = (px as f64 - phys_x[solver_idx]).powi(2)
-                                    + (py as f64 - phys_y[solver_idx]).powi(2);
-                                if best.is_none() || dist < best.as_ref().unwrap().4 {
-                                    best = Some((bid, bi, px, py, dist));
-                                }
+                            if dy_abs == 0 {
+                                break;
                             }
                         }
-                        if dy_abs == 0 {
-                            break;
-                        }
+                    }
+                    if best.is_some() {
+                        break 'search;
                     }
                 }
-                if best.is_some() {
-                    break 'search;
+
+                let (bel_id, bi, bx, by, _dist) = best.ok_or_else(|| {
+                    PlacerError::PlacementFailed(format!(
+                        "No legal BEL found for cell {} of type {} near ({}, {}) \
+                     ({} shared-mux rejections, {} arch-validity rejections)",
+                        ctx.name_of(ctx.design.cell(cell_id).name),
+                        ctx.name_of(cell_type),
+                        tx,
+                        ty,
+                        rejected_for_shared_mux,
+                        arch_validity_rejects,
+                    ))
+                })?;
+
+                if !ctx.bind_bel(bel_id, cell_id, PlaceStrength::Placer) {
+                    let cell_name = ctx.design.cell(cell_id).name;
+                    return Err(PlacerError::PlacementFailed(format!(
+                        "Failed to bind cell {} during ring legalization",
+                        ctx.name_of(cell_name),
+                    )));
                 }
-            }
+                place_cluster_children(ctx, cell_id, bel_id)?;
 
-            let (bel_id, bi, bx, by, _dist) = best.ok_or_else(|| {
-                PlacerError::PlacementFailed(format!(
-                    "No legal BEL found for cell {} of type {} near ({}, {}) \
-                     (shared-mux constraints: {} rejections)",
-                    ctx.name_of(ctx.design.cell(cell_id).name),
-                    ctx.name_of(cell_type),
-                    tx,
-                    ty,
-                    rejected_for_shared_mux,
-                ))
-            })?;
+                let children: Vec<CellId> = ctx
+                    .design
+                    .clusters
+                    .get(&cell_id)
+                    .map(|cluster| cluster.constr_children.clone())
+                    .unwrap_or_default();
+                let child_bels: Vec<BelId> = children
+                    .iter()
+                    .filter_map(|&child_id| ctx.design.cell(child_id).bel)
+                    .collect();
 
-            let bel_list = bels_by_pos.get_mut(&(bx, by)).unwrap();
-            bel_list.swap_remove(bi);
-
-            if !ctx.bind_bel(bel_id, cell_id, PlaceStrength::Placer) {
-                let cell_name = ctx.design.cell(cell_id).name;
-                return Err(PlacerError::PlacementFailed(format!(
-                    "Failed to bind cell {} during ring legalization",
-                    ctx.name_of(cell_name),
-                )));
-            }
-            probe_record_calls += 1;
-            registry.record(ctx, cell_id, bel_id);
-
-            let dx = bx as f64 - phys_x[solver_idx];
-            let dy = by as f64 - phys_y[solver_idx];
-            total_displacement += dx * dx + dy * dy;
-
-            place_cluster_children(ctx, cell_id, bel_id)?;
-
-            // Cluster children are bound via place_cluster_children; register
-            // their driver wires too so subsequent cells in the outer loop
-            // see the updated occupancy.
-            if let Some(cluster) = ctx.design.clusters.get(&cell_id) {
-                let children: Vec<CellId> = cluster.constr_children.clone();
-                for child_id in children {
-                    if let Some(child_bel) = ctx.design.cell(child_id).bel {
-                        probe_record_calls += 1;
-                        registry.record(ctx, child_id, child_bel);
+                // The rule is tile-level, so it can only be asked once the cell and
+                // its children are bound, and binding a child is what turns a legal
+                // lone LUT into an illegal slice.
+                if !std::iter::once(bel_id)
+                    .chain(child_bels.iter().copied())
+                    .all(|b| ctx.is_bel_location_valid(b))
+                {
+                    for &b in &child_bels {
+                        ctx.unbind_bel(b);
                     }
+                    ctx.unbind_bel(bel_id);
+                    arch_validity_rejects += 1;
+                    refused.insert(bel_id);
+                    continue 'retry;
                 }
+
+                bels_by_pos
+                    .get_mut(&(bx, by))
+                    .expect("the chosen position holds its own bel list")
+                    .swap_remove(bi);
+
+                probe_record_calls += 1;
+                registry.record(ctx, cell_id, bel_id);
+
+                let dx = bx as f64 - phys_x[solver_idx];
+                let dy = by as f64 - phys_y[solver_idx];
+                total_displacement += dx * dx + dy * dy;
+
+                // Cluster children are bound via place_cluster_children; register
+                // their driver wires too so subsequent cells in the outer loop
+                // see the updated occupancy.
+                for (&child_id, &child_bel) in children.iter().zip(&child_bels) {
+                    probe_record_calls += 1;
+                    registry.record(ctx, child_id, child_bel);
+                }
+                break 'retry;
             }
         }
     }
@@ -315,8 +352,9 @@ pub fn legalize_ring(
     let _max_disp = total_displacement;
     let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
-        "  Legalization: {:.0}ms, rms_disp={:.2}, total_sq_disp={:.1}, shared_mux_rejects={}",
+        "  Legalization: {:.0}ms, rms_disp={:.2}, total_sq_disp={:.1}, shared_mux_rejects={} arch_validity_rejects={}",
         total_ms, rms_disp, total_displacement, rejected_for_shared_mux,
+        arch_validity_rejects,
     );
     // Estimated total cluster_is_legal time = avg sampled call ns × total calls.
     let est_islegal_ns = if probe_islegal_sample_count == 0 {
