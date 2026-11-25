@@ -664,6 +664,136 @@ pub fn default_pip_cost(ctx: &Context, pip: PipId) -> DelayT {
     ctx.pip(pip).delay().max_delay() + 1
 }
 
+/// Uniform-cost search uphill from `sink` to the cheapest wire satisfying
+/// `is_goal`, used where the goal is a set of equivalent sources rather than
+/// one wire, so no admissible heuristic toward a single destination exists.
+/// The returned PIP chain runs source to sink, as [`astar_search`] returns it.
+pub fn uphill_search_to<M, G>(
+    ctx: &Context,
+    model: &M,
+    sink: WireId,
+    is_goal: G,
+    visit_limit: Option<usize>,
+) -> AStarResult
+where
+    M: PathCostModel,
+    G: Fn(&Context, WireId) -> bool,
+{
+    let chipdb = ctx.chipdb();
+    let grid_area = (chipdb.width() as usize) * (chipdb.height() as usize);
+    let (search_region, region_tiles) = build_search_region(chipdb, model.bboxes());
+    let max_visits =
+        visit_limit.unwrap_or_else(|| default_visit_limit_for_search(grid_area, 0, region_tiles));
+
+    let mut heap: BinaryHeap<QueueEntry> = BinaryHeap::with_capacity(16);
+    let mut steps: FxHashMap<WireId, (PipId, WireId)> = FxHashMap::default();
+    let mut scores: FxHashMap<WireId, DelayT> = FxHashMap::default();
+    let mut expanded: FxHashSet<WireId> = FxHashSet::default();
+    heap.push(QueueEntry {
+        wire: sink,
+        at: sink,
+        cost: 0,
+        penalty: 0,
+        estimate: 0,
+    });
+    scores.insert(sink, 0);
+
+    let mut visit_count = 0usize;
+    let mut hit_visit_limit = false;
+    let mut goal: Option<(WireId, DelayT)> = None;
+    while let Some(entry) = heap.pop() {
+        visit_count += 1;
+        if visit_count > max_visits {
+            hit_visit_limit = true;
+            break;
+        }
+        let score = entry.cost + entry.penalty;
+        if scores.get(&entry.wire).is_some_and(|&prev| score > prev) {
+            continue;
+        }
+        if entry.wire != sink && is_goal(ctx, entry.wire) {
+            goal = Some((entry.wire, score));
+            break;
+        }
+        if !expanded.insert(entry.wire) {
+            continue;
+        }
+        chipdb.pips_uphill_cb(entry.wire, |pip| {
+            if !search_region.contains_tile(chipdb, pip.tile()) {
+                return;
+            }
+            let next_wire = chipdb.pip_src_wire(pip);
+            if model.is_blocked(ctx, next_wire) {
+                return;
+            }
+            let new_cost = entry.cost + model.pip_cost(ctx, pip);
+            let new_pen = entry.penalty + model.wire_penalty(ctx, next_wire);
+            let new_score = new_cost + new_pen;
+            match scores.entry(next_wire) {
+                Entry::Occupied(mut slot) => {
+                    if *slot.get() <= new_score {
+                        return;
+                    }
+                    slot.insert(new_score);
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(new_score);
+                }
+            }
+            steps.insert(next_wire, (pip, entry.wire));
+            heap.push(QueueEntry {
+                wire: next_wire,
+                at: chipdb.pip_src_tile_wire(pip),
+                cost: new_cost,
+                penalty: new_pen,
+                estimate: new_score,
+            });
+        });
+    }
+
+    let (exit, best_score, path) = match goal {
+        Some((wire, score)) => (
+            AStarExit::Reached,
+            score,
+            Some(walk_steps_to_sink(&steps, wire, sink)),
+        ),
+        None if hit_visit_limit => (AStarExit::VisitLimit, DelayT::MAX, None),
+        None => (AStarExit::HeapDrained, DelayT::MAX, None),
+    };
+    AStarResult {
+        path,
+        trace: AStarTrace {
+            visit_count,
+            max_visits,
+            best_score,
+            exit,
+            min_approach: 0,
+            visited: FxHashMap::default(),
+        },
+    }
+}
+
+fn walk_steps_to_sink(
+    steps: &FxHashMap<WireId, (PipId, WireId)>,
+    goal: WireId,
+    sink: WireId,
+) -> Vec<PipId> {
+    let mut pips = Vec::new();
+    let mut cursor = goal;
+    while cursor != sink {
+        let &(pip, next) = steps
+            .get(&cursor)
+            .expect("every wire reached uphill records the pip it was reached through");
+        pips.push(pip);
+        cursor = next;
+        assert!(
+            pips.len() <= steps.len(),
+            "the uphill step map holds a cycle"
+        );
+    }
+    pips
+}
+
 /// Reconstruct the PIP chain ending at `end` from a populated `visited`
 /// map. Used by callers whose real goal is "any wire in a target set" —
 /// they run [`astar_search`] with a representative wire as anchor, then

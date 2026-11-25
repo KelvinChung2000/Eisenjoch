@@ -498,3 +498,62 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
     }
     validate_all_routed(&ctx).expect("every net is routed and no wire is shared");
 }
+
+// =====================================================================
+// Constant nets: uphill search to the nearest matching constant wire
+// =====================================================================
+
+struct ConstModel;
+
+impl nextpnr::router::astar::PathCostModel for ConstModel {
+    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
+        nextpnr::router::astar::default_pip_cost(ctx, pip)
+    }
+    fn wire_penalty(&self, _ctx: &Context, _wire: WireId) -> DelayT {
+        100
+    }
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+        0
+    }
+}
+
+#[rstest]
+#[case("GND")]
+#[case("VCC")]
+fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_wire: &str) {
+    let ctx = common::make_example_context();
+    let db = ctx.chipdb();
+    let source = db
+        .wires()
+        .find(|&w| db.wire_name(w) == const_wire)
+        .expect("the example fabric carries a constant wire in every tile");
+    let const_value = { db.wire_info(source).const_value };
+    let sink = db
+        .wires()
+        .find(|&w| db.wire_name(w) == "L0_I2" && w.tile() != source.tile())
+        .expect("a LUT input in another tile");
+
+    let is_goal = |ctx: &Context, wire: WireId| {
+        nextpnr::router::common::source_wire_const_value(ctx, wire) == const_value
+    };
+    let res = nextpnr::router::astar::uphill_search_to(&ctx, &ConstModel, sink, is_goal, None);
+
+    let pips = res.path.expect("a constant sink is reachable from its own tile");
+    assert!(!pips.is_empty());
+    let reached = db.pip_src_wire(pips[0]);
+    assert_eq!(
+        db.wire_name(reached),
+        const_wire,
+        "the search stopped at a wire that is not the constant source"
+    );
+    assert_eq!(
+        reached.tile(),
+        sink.tile(),
+        "the search left the sink's tile although it holds a constant wire"
+    );
+    assert!(
+        res.trace.visit_count < 1_000,
+        "the uphill search explored {} wires for a route inside one tile",
+        res.trace.visit_count
+    );
+}

@@ -18,7 +18,9 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::time::{Duration, Instant};
 
-use super::astar::{astar_search, default_pip_cost, AStarOptions, PathCostModel, VisitBudget};
+use super::astar::{
+    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, VisitBudget,
+};
 use super::common::{
     apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
     resolve_source_wire, source_wire_const_value, NegotiationCfg, NegotiationState, RoutePlan,
@@ -172,6 +174,25 @@ pub fn astar_route_r2(
     astar_search(ctx, &model, src_wires, dst_wire, &opts).path
 }
 
+fn const_route_r2(
+    ctx: &Context,
+    sink_wire: WireId,
+    const_val: i32,
+    net_idx: NetId,
+    state: &Router2State,
+    bbox: &BoundingBox,
+    weight: DelayWeight,
+) -> Option<Vec<PipId>> {
+    let model = Router2CostModel {
+        state,
+        net_idx,
+        bbox,
+        weight,
+    };
+    let is_goal = |ctx: &Context, wire: WireId| source_wire_const_value(ctx, wire) == const_val;
+    uphill_search_to(ctx, &model, sink_wire, is_goal, None).path
+}
+
 fn compute_route_r2(
     ctx: &Context,
     net: NetId,
@@ -198,8 +219,11 @@ fn compute_route_r2(
             continue;
         }
         let weight = weights.of(sink_wire);
-        let pips = astar_route_r2(ctx, &tree_wires, sink_wire, net, state, &bbox, weight)
-            .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
+        let pips = match const_val {
+            0 => astar_route_r2(ctx, &tree_wires, sink_wire, net, state, &bbox, weight),
+            _ => const_route_r2(ctx, sink_wire, const_val, net, state, &bbox, weight),
+        }
+        .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(pips.iter().map(|&pip| ctx.chipdb().pip_dst_wire(pip)));
         sink_routes.push(SinkRoute { sink_wire, pips });
     }
