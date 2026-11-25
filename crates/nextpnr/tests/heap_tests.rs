@@ -19,9 +19,11 @@ fn default_heap_config() {
     assert_eq!(cfg.max_iterations, 20);
     assert_eq!(cfg.solver_tolerance, 1e-5);
     assert_eq!(cfg.max_solver_iters, 100);
-    assert_eq!(cfg.spreading_threshold, 0.95);
+    assert_eq!(cfg.stall_limit, 5);
+    assert_eq!(cfg.solved_legal_ratio, None);
     assert_eq!(cfg.alpha, 0.1);
-    assert_eq!(cfg.beta, 1.0);
+    assert_eq!(cfg.solve_passes, 5);
+    assert_eq!(cfg.initial_solve_rounds, 4);
 }
 
 // =====================================================================
@@ -228,4 +230,50 @@ fn heap_places_design_around_cluster_bound_through_root() {
 
     PlacerPipeline::validate(&ctx).expect("every cell is placed");
     assert_user_locked(&ctx, &bound);
+}
+
+#[rstest::rstest]
+#[case(6)]
+#[case(16)]
+fn heap_shortens_the_initial_placement(#[case] cells: usize) {
+    let mut baseline = common::make_example_context_with_cells(cells);
+    nextpnr::placer::common::initial_placement_topological(&mut baseline)
+        .expect("initial placement");
+    let before = nextpnr::metrics::wirelength::total_hpwl(&baseline);
+
+    let mut ctx = common::make_example_context_with_cells(cells);
+    place_heap(&mut ctx, &PlacerHeapCfg::default()).expect("heap placement");
+    let after = nextpnr::metrics::wirelength::total_hpwl(&ctx);
+
+    assert!(
+        after <= before,
+        "heap left wirelength at {after}, the initial placement was {before}"
+    );
+}
+
+#[rstest::rstest]
+#[case(16)]
+#[case(24)]
+fn more_heap_iterations_never_lengthen_the_result(#[case] cells: usize) {
+    let budgets = [1usize, 3, 8];
+    let measured: Vec<f64> = budgets
+        .iter()
+        .map(|&max_iterations| {
+            let mut ctx = common::make_example_context_with_cells(cells);
+            place_heap(
+                &mut ctx,
+                &PlacerHeapCfg {
+                    max_iterations,
+                    ..PlacerHeapCfg::default()
+                },
+            )
+            .expect("heap placement");
+            nextpnr::metrics::wirelength::total_hpwl(&ctx)
+        })
+        .collect();
+
+    assert!(
+        measured.windows(2).all(|pair| pair[1] <= pair[0]),
+        "HPWL by iteration budget {budgets:?} was {measured:?}"
+    );
 }

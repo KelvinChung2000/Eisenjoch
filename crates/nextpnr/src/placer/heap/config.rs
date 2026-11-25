@@ -3,14 +3,13 @@
 pub struct PlacerHeapCfg {
     /// RNG seed for reproducibility.
     pub seed: u64,
-    /// Initial spreading force multiplier. Grows by 1.5x each iteration.
     pub alpha: f64,
-    /// Weight for net connections in the quadratic system.
-    pub beta: f64,
+    pub solve_passes: usize,
+    pub initial_solve_rounds: usize,
     /// Maximum number of outer iterations.
     pub max_iterations: usize,
-    /// Quality threshold at which spreading is considered good enough.
-    pub spreading_threshold: f64,
+    pub stall_limit: usize,
+    pub solved_legal_ratio: Option<f64>,
     /// Conjugate gradient solver convergence tolerance.
     pub solver_tolerance: f64,
     /// Maximum CG solver iterations.
@@ -24,9 +23,11 @@ impl Default for PlacerHeapCfg {
         Self {
             seed: 1,
             alpha: 0.1,
-            beta: 1.0,
+            solve_passes: 5,
+            initial_solve_rounds: 4,
             max_iterations: 20,
-            spreading_threshold: 0.95,
+            stall_limit: 5,
+            solved_legal_ratio: None,
             solver_tolerance: 1e-5,
             max_solver_iters: 100,
             congestion_weight: 0.5,

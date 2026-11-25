@@ -1,5 +1,8 @@
+use crate::chipdb::BelId;
+use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::live::LiveProgress;
+use crate::netlist::CellId;
 use crate::placer::PlacerError;
 use crate::placer::PlacerPipeline;
 use log::{debug, info};
@@ -7,27 +10,12 @@ use log::{debug, info};
 use super::config::PlacerHeapCfg;
 use super::state::HeapState;
 
-/// Run the HeAP placer on the given context.
-///
-/// Steps:
-/// 1. Initial random placement of all unplaced cells.
-/// 2. Iteratively: solve quadratic system, spread, legalize.
-/// 3. Stop when spreading quality exceeds threshold or max iterations reached.
+type Placement = Vec<(CellId, BelId, PlaceStrength)>;
+
 pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerError> {
     info!("HeAP Placer: starting...");
 
-    let t_alg = std::time::Instant::now();
     PlacerPipeline::prepare_discrete(ctx, cfg.seed)?;
-    eprintln!(
-        "  ALG_T heap prepare_discrete: {:.1}s",
-        t_alg.elapsed().as_secs_f64()
-    );
-    // What the shared initial placement already scores, before either
-    // placer optimises anything.
-    eprintln!(
-        "  ALG_T init_hpwl: {:.0}",
-        crate::metrics::wirelength::total_hpwl(ctx)
-    );
 
     let mut state = HeapState::new(ctx, cfg)?;
 
@@ -39,53 +27,80 @@ pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerEr
     info!("HeAP Placer: {} moveable cells.", num_cells);
 
     state.sync_positions_from_bels(ctx);
+    state.alpha = 0.0;
+    for _ in 0..cfg.initial_solve_rounds {
+        state.solve_analytical(ctx)?;
+    }
     info!("HeAP Placer: initial placement done.");
 
-    // Track whether the solver has run with congestion targets at least once.
-    // When convergence is reached before congestion forces have been applied,
-    // we force one additional iteration so that congestion-aware placement is
-    // reflected in the final result.
-    let mut solver_used_congestion = false;
+    let mut solved_hpwl = 0.0f64;
+    let mut legal_hpwl = f64::MAX;
+    let mut best_hpwl = f64::MAX;
+    let mut stalled = 0usize;
+    let mut best_solution: Placement = Vec::new();
+    let mut iter = 0usize;
 
-    for iter in 0..cfg.max_iterations {
-        solver_used_congestion |= state.congestion_targets.is_some();
+    let solve_still_promising = |solved: f64, legal: f64| match cfg.solved_legal_ratio {
+        Some(ratio) => solved <= legal * ratio,
+        None => true,
+    };
+
+    while stalled < cfg.stall_limit
+        && solve_still_promising(solved_hpwl, legal_hpwl)
+        && iter < cfg.max_iterations
+    {
+        state.alpha = cfg.alpha * iter as f64;
         state.solve_analytical(ctx)?;
+        solved_hpwl = state.continuous_hpwl(ctx);
 
-        let quality = state.spread(ctx)?;
+        state.spread(ctx)?;
         state.legalize(ctx)?;
         ctx.offer_live(LiveProgress::bound("place", Some(iter)))?;
+        legal_hpwl = crate::metrics::wirelength::total_hpwl(ctx);
 
-        // Compute congestion forces for the next iteration.
         if cfg.congestion_weight > 0.0 {
             state.congestion_targets = Some(state.compute_congestion_targets(ctx));
         }
 
         debug!(
-            "HeAP Placer: iter={}, quality={:.4}, alpha={:.4}",
-            iter, quality, state.alpha
+            "HeAP Placer: iter={iter}, solved={solved_hpwl:.0}, legal={legal_hpwl:.0}, alpha={:.4}",
+            state.alpha
         );
 
-        if quality > cfg.spreading_threshold {
-            if cfg.congestion_weight > 0.0 && !solver_used_congestion {
-                // Force one more iteration so congestion targets are applied.
-                state.alpha *= 1.5;
-                continue;
-            }
-            info!(
-                "HeAP Placer: converged at iteration {} (quality={:.4}).",
-                iter, quality
-            );
-            break;
+        if legal_hpwl < best_hpwl {
+            best_hpwl = legal_hpwl;
+            stalled = 0;
+            best_solution = ctx
+                .design
+                .iter_alive_cells()
+                .filter_map(|(ci, cell)| cell.bel.map(|bel| (ci, bel, cell.bel_strength)))
+                .collect();
+        } else {
+            stalled += 1;
         }
 
-        state.alpha *= 1.5;
+        state.sync_positions_from_bels(ctx);
+        iter += 1;
     }
 
-    // Final validation: check all alive cells are placed and region constraints hold.
+    info!("HeAP Placer: stopped after {iter} iteration(s), best legal HPWL {best_hpwl:.0}.");
+    restore_solution(ctx, &best_solution);
+
     PlacerPipeline::validate(ctx)?;
 
     info!("HeAP Placer: done.");
     Ok(())
+}
+
+fn restore_solution(ctx: &mut Context, solution: &Placement) {
+    for &(cell_idx, _, _) in solution {
+        if let Some(bel) = ctx.cell(cell_idx).bel_id() {
+            ctx.unbind_bel(bel);
+        }
+    }
+    for &(cell_idx, bel, strength) in solution {
+        ctx.bind_bel(bel, cell_idx, strength);
+    }
 }
 
 /// Count how many BELs fall within the given rectangular region.
