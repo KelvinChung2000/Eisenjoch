@@ -11,6 +11,7 @@ use rstest::rstest;
 
 const DRIVER_TILE: (i32, i32) = (1, 1);
 const SINK_TILE: (i32, i32) = (4, 3);
+const CLOCK_PAD_TILE: (i32, i32) = (1, 0);
 
 struct Fixture {
     ctx: Context,
@@ -23,12 +24,12 @@ struct Fixture {
     arc1: Vec<PipId>,
 }
 
-fn lut_bels(ctx: &Context, (x, y): (i32, i32)) -> Vec<BelId> {
+fn tile_bels(ctx: &Context, (x, y): (i32, i32), bel_type: &str) -> Vec<BelId> {
     let chipdb = ctx.chipdb();
     let tile = chipdb.tile_by_xy(x, y);
     let mut bels: Vec<BelId> = chipdb
         .bels()
-        .filter(|&bel| bel.tile() == tile && chipdb.bel_type(bel) == "LUT6")
+        .filter(|&bel| bel.tile() == tile && chipdb.bel_type(bel) == bel_type)
         .collect();
     bels.sort_by_key(|bel| bel.index());
     bels
@@ -46,8 +47,8 @@ fn pin(ctx: &Context, cell: CellId, port: &str) -> CellPin {
 
 fn fixture() -> Fixture {
     let mut ctx = make_example_context();
-    let driver_bel = lut_bels(&ctx, DRIVER_TILE)[0];
-    let sink_bels = lut_bels(&ctx, SINK_TILE);
+    let driver_bel = tile_bels(&ctx, DRIVER_TILE, "LUT6")[0];
+    let sink_bels = tile_bels(&ctx, SINK_TILE, "LUT6");
     let driver = placed_lut(&mut ctx, "drv", driver_bel);
     let c0 = placed_lut(&mut ctx, "s0", sink_bels[0]);
     let c1 = placed_lut(&mut ctx, "s1", sink_bels[1]);
@@ -249,6 +250,60 @@ fn unroute_arc_keeps_the_wires_another_sink_uses() {
     assert_eq!(snapshot(&f), with_s0);
 }
 
+/// Net `clk` from pad IO0 of X1Y0, the only GCLK_OUT driver, into the CLK of one DFF per entry
+/// of `tiles`, with every sink routed. The DFFs of one tile share its CLK wire.
+fn clock_net(tiles: &[(i32, i32)]) -> (Context, NetId, Vec<CellPin>) {
+    let mut ctx = make_example_context();
+    let pad = tile_bels(&ctx, CLOCK_PAD_TILE, "IOB")[0];
+    assert_eq!(ctx.chipdb().bel_name(pad), "IO0");
+    let iob = add_cell(&mut ctx, "$io$clk", "IOB");
+    assert!(ctx.bind_bel(pad, iob, PlaceStrength::User));
+    let net = add_net(&mut ctx, "clk");
+    drive(&mut ctx, net, iob, "O");
+    let mut sinks = Vec::new();
+    for (index, &tile) in tiles.iter().enumerate() {
+        let slot = tiles[..index].iter().filter(|&&t| t == tile).count();
+        let ff = add_cell(&mut ctx, &format!("ff{index}"), "DFF");
+        assert!(ctx.bind_bel(
+            tile_bels(&ctx, tile, "DFF")[slot],
+            ff,
+            PlaceStrength::Placer
+        ));
+        sink(&mut ctx, net, ff, "CLK");
+        sinks.push(pin(&ctx, ff, "CLK"));
+    }
+    for &clk in &sinks {
+        if !ctx.net(net).wires().contains_key(&sink_wire(&ctx, clk)) {
+            route_arc_via(&mut ctx, net, clk, &[], PlaceStrength::Strong)
+                .expect("clock sink routes");
+        }
+    }
+    (ctx, net, sinks)
+}
+
+#[rstest]
+#[case::sink_wire_shared_with_other_sinks(&[(1, 1); 4], 0, &[1, 2, 3])]
+#[case::sink_wire_drives_another_sink(&[(1, 1), (1, 2)], 0, &[1])]
+#[case::leaf_below_another_sink(&[(1, 1), (1, 2)], 1, &[])]
+fn unroute_arc_disconnects_every_sink_on_the_removed_path(
+    #[case] tiles: &[(i32, i32)],
+    #[case] target: usize,
+    #[case] disconnected: &[usize],
+) {
+    let (mut ctx, net, sinks) = clock_net(tiles);
+    let lost = unroute_arc(&mut ctx, net, sinks[target]).unwrap();
+    let expected: Vec<CellPin> = disconnected.iter().map(|&index| sinks[index]).collect();
+    assert_eq!(lost, expected);
+    assert_tree_consistent(&ctx, net);
+    for (index, &clk) in sinks.iter().enumerate() {
+        let routed = index != target && !disconnected.contains(&index);
+        let in_tree = ctx.net(net).wires().contains_key(&sink_wire(&ctx, clk));
+        assert_eq!(in_tree, routed, "sink ff{index} routed");
+    }
+    route_arc_via(&mut ctx, net, sinks[target], &[], PlaceStrength::Strong)
+        .expect("the unrouted arc routes again");
+}
+
 #[test]
 fn unroute_arc_removes_the_whole_tree_with_the_last_arc() {
     let mut f = fixture();
@@ -366,7 +421,7 @@ fn already_routed(f: &mut Fixture) -> (Edit, ArcEditError) {
 fn not_routed(f: &mut Fixture) -> (Edit, ArcEditError) {
     let (net, sink) = arc_names(f, f.s0);
     let (n, s0) = (f.net, f.s0);
-    let edit: Edit = Box::new(move |ctx| unroute_arc(ctx, n, s0));
+    let edit: Edit = Box::new(move |ctx| unroute_arc(ctx, n, s0).map(drop));
     (edit, ArcEditError::NotRouted { net, sink })
 }
 

@@ -143,29 +143,39 @@ fn pin_wire(ctx: &Context, net: &str, pin: CellPin) -> Result<WireId, ArcEditErr
         })
 }
 
-/// Unbind the wires and PIPs of `sink`'s arc that no other part of `net`'s tree needs.
+/// Unbind `sink`'s arc and return the other sinks of `net` that lose their route with it.
 ///
-/// Walks up from the sink wire and stops at the first wire that still drives
-/// another branch or is another sink's wire. Fails if the arc is not routed.
-pub fn unroute_arc(ctx: &mut Context, net: NetId, sink: CellPin) -> Result<(), ArcEditError> {
+/// Removes the sink wire, every wire the tree drives from it and each wire above it that no
+/// remaining branch or sink needs. A sink on the sink wire or below it is disconnected too.
+/// Fails if the arc is not routed.
+pub fn unroute_arc(
+    ctx: &mut Context,
+    net: NetId,
+    sink: CellPin,
+) -> Result<Vec<CellPin>, ArcEditError> {
     let arc = ArcEnds::resolve(ctx, net, sink)?;
-    let exclusive = exclusive_entries(ctx, net, sink, &arc)?;
-    for (wire, pip) in exclusive {
+    let cut = arc_cut(ctx, net, sink, &arc)?;
+    for (wire, pip) in cut.entries {
         ctx.unbind_wire(wire);
         if let Some(pip) = pip {
             ctx.unbind_pip(pip);
         }
         ctx.design.net_edit(net).remove_wire(wire);
     }
-    Ok(())
+    Ok(cut.disconnected)
 }
 
-fn exclusive_entries(
+struct ArcCut {
+    entries: Vec<(WireId, Option<PipId>)>,
+    disconnected: Vec<CellPin>,
+}
+
+fn arc_cut(
     ctx: &Context,
     net: NetId,
     sink: CellPin,
     arc: &ArcEnds,
-) -> Result<Vec<(WireId, Option<PipId>)>, ArcEditError> {
+) -> Result<ArcCut, ArcEditError> {
     let chipdb = ctx.chipdb();
     let tree = ctx.net(net).wires();
     if !tree.contains_key(&arc.sink_wire) {
@@ -174,35 +184,64 @@ fn exclusive_entries(
             sink: arc.sink.clone(),
         });
     }
-    let other_sink_wires: FxHashSet<WireId> = ctx
+    let parent_pip = |wire: WireId| {
+        tree.get(&wire)
+            .expect("a net's tree holds every wire its PIPs are driven from")
+            .pip
+    };
+    let mut children: FxHashMap<WireId, Vec<WireId>> = FxHashMap::default();
+    for (&wire, entry) in tree {
+        if let Some(pip) = entry.pip {
+            children
+                .entry(chipdb.pip_src_wire(pip))
+                .or_default()
+                .push(wire);
+        }
+    }
+    let mut removed: FxHashSet<WireId> = FxHashSet::default();
+    let mut entries = Vec::new();
+    let mut below = vec![arc.sink_wire];
+    while let Some(wire) = below.pop() {
+        removed.insert(wire);
+        entries.push((wire, parent_pip(wire)));
+        below.extend(children.get(&wire).into_iter().flatten());
+    }
+    let other_sinks: Vec<(CellPin, WireId)> = ctx
         .net(net)
         .users()
         .iter()
         .filter(|&&user| user.is_valid() && user != sink)
-        .filter_map(|&user| ctx.cell(user.cell).bel()?.pin_wire(user.port))
-        .map(|wire| wire.id())
+        .filter_map(|&user| Some((user, ctx.cell(user.cell).bel()?.pin_wire(user.port)?.id())))
         .collect();
-    let mut fanout: FxHashMap<WireId, usize> = FxHashMap::default();
-    for pip in tree.values().filter_map(|entry| entry.pip) {
-        *fanout.entry(chipdb.pip_src_wire(pip)).or_default() += 1;
-    }
-    let mut exclusive = Vec::new();
-    let mut wire = arc.sink_wire;
-    while fanout.get(&wire).is_none_or(|&count| count == 0) && !other_sink_wires.contains(&wire) {
-        let pip = tree
+    let disconnected = other_sinks
+        .iter()
+        .filter(|(_, wire)| removed.contains(wire))
+        .map(|&(user, _)| user)
+        .collect();
+    let kept_sink_wires: FxHashSet<WireId> = other_sinks
+        .iter()
+        .map(|&(_, wire)| wire)
+        .filter(|wire| !removed.contains(wire))
+        .collect();
+    let mut pip = parent_pip(arc.sink_wire);
+    while let Some(up) = pip {
+        let wire = chipdb.pip_src_wire(up);
+        let feeds_kept_branch = children
             .get(&wire)
-            .expect("a net's tree holds every wire its PIPs are driven from")
-            .pip;
-        exclusive.push((wire, pip));
-        let Some(pip) = pip else {
+            .expect("the children map holds every PIP source wire")
+            .iter()
+            .any(|child| !removed.contains(child));
+        if feeds_kept_branch || kept_sink_wires.contains(&wire) {
             break;
-        };
-        wire = chipdb.pip_src_wire(pip);
-        *fanout
-            .get_mut(&wire)
-            .expect("the fanout map counts every PIP source wire") -= 1;
+        }
+        removed.insert(wire);
+        pip = parent_pip(wire);
+        entries.push((wire, pip));
     }
-    Ok(exclusive)
+    Ok(ArcCut {
+        entries,
+        disconnected,
+    })
 }
 
 /// Bind `pips` as the arc from `net`'s tree to `sink`'s wire.
