@@ -151,10 +151,7 @@ impl super::Router for Router1 {
             cfg.estimate_precision,
             None,
         )?;
-        if plan.source_wire.is_valid() {
-            let _ = super::common::apply_route_plan(ctx, &plan);
-        }
-        Ok(())
+        commit_plan(ctx, &plan)
     }
 
     fn route_nets(
@@ -189,9 +186,7 @@ impl super::Router for Router1 {
         // Phase 2: Serial apply + build wire->net reverse index.
         for plan in plans {
             let plan = plan?;
-            if plan.source_wire.is_valid() {
-                let _ = apply_route_plan(ctx, &plan);
-            }
+            commit_plan(ctx, &plan)?;
             add_wire_usage(ctx, &mut state, plan.net);
         }
 
@@ -256,9 +251,7 @@ impl super::Router for Router1 {
 
             for plan in plans {
                 let plan = plan?;
-                if plan.source_wire.is_valid() {
-                    let _ = apply_route_plan(ctx, &plan);
-                }
+                commit_plan(ctx, &plan)?;
                 add_wire_usage(ctx, &mut state, plan.net);
             }
         }
@@ -282,10 +275,18 @@ pub fn route_net(
     wire_penalty: &FxHashMap<WireId, DelayT>,
 ) -> Result<(), RouterError> {
     let plan = compute_route_r1(ctx, net, wire_penalty, 0, 50, None)?;
-    if plan.source_wire.is_valid() {
-        let _ = apply_route_plan(ctx, &plan);
+    commit_plan(ctx, &plan)
+}
+
+/// Bind `plan`, or fail with the first wire another net already holds.
+fn commit_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), RouterError> {
+    if !plan.source_wire.is_valid() {
+        return Ok(());
     }
-    Ok(())
+    apply_route_plan(ctx, plan).map_err(|wire| RouterError::CommitRejected {
+        net: ctx.name_of(ctx.net(plan.net).name_id()).to_owned(),
+        wire: ctx.chipdb().wire_name(wire).to_owned(),
+    })
 }
 
 pub fn compute_route_r1(

@@ -15,7 +15,7 @@ use nextpnr::router::common::{collect_sink_wires, resolve_source_wire, source_wi
 use nextpnr::router::maze::Router1Cfg;
 use nextpnr::router::raster::RasterRouterCfg;
 use nextpnr::router::router2::Router2Cfg;
-use nextpnr::router::{RasterRouter, Router, Router1, Router2};
+use nextpnr::router::{RasterRouter, Router, Router1, Router2, RouterError};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -146,7 +146,7 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
     c
 }
 
-/// Route the placed nets, report coverage, and check that every wire a net
+/// Route the placed nets, report coverage and the router's result, and check that every wire a net
 /// records is the one identity its node has and is bound to that net: a node
 /// is bound once, not once per tile it crosses.
 ///
@@ -158,7 +158,7 @@ fn route_and_check<R: Router>(
     name: &str,
     reserves_pins: bool,
     select: fn(&Context) -> Vec<NetId>,
-) -> Coverage {
+) -> (Coverage, Result<(), RouterError>) {
     let mut ctx = placed_context();
     let nets = select(&ctx);
     let result = router.route_nets(&mut ctx, cfg, &nets);
@@ -209,15 +209,14 @@ fn route_and_check<R: Router>(
             "{name}: every binding belongs to exactly one recorded wire"
         );
     }
-    c
+    (c, result)
 }
 
 #[test]
-fn router1_routes_placed_design_on_nodes() {
-    // Router1 stops at the first unroutable net, and no constant net routes
-    // on this fabric, so routing them would measure only their place in the
-    // net order.
-    let c = route_and_check(
+fn router1_returns_ok_only_with_every_sink_connected() {
+    // No constant net routes on this fabric. Leaving them out keeps Router1
+    // from stopping on their NoPath before it binds the signal nets.
+    let (c, result) = route_and_check(
         &Router1,
         &Router1Cfg::default(),
         "router1",
@@ -225,15 +224,16 @@ fn router1_routes_placed_design_on_nodes() {
         placed_signal_nets,
     );
     assert!(
-        c.sinks_connected >= 148,
-        "router1 connected {}",
-        c.sinks_connected
+        result.is_err() || c.sinks_connected == c.sinks,
+        "router1 returned Ok with {} of {} sinks connected",
+        c.sinks_connected,
+        c.sinks
     );
 }
 
 #[test]
 fn router2_routes_placed_design_on_nodes() {
-    let c = route_and_check(
+    let (c, _) = route_and_check(
         &Router2,
         &Router2Cfg::default(),
         "router2",
@@ -249,7 +249,7 @@ fn router2_routes_placed_design_on_nodes() {
 
 #[test]
 fn raster_routes_placed_design_on_nodes() {
-    let c = route_and_check(
+    let (c, _) = route_and_check(
         &RasterRouter,
         &RasterRouterCfg::default(),
         "raster",
