@@ -545,3 +545,46 @@ fn fabulous_flop_and_fanout_lut_on_one_bel_are_rejected() {
     );
     assert_eq!(fault, BindingFault::Occupied("lut".into()));
 }
+
+/// Follow `O` from `first` through each stage's one user and count the stages, each of which must register.
+fn registered_stages(ctx: &Context, first: CellId) -> usize {
+    let o = ctx.id("O");
+    let mut stages = 0;
+    let mut stage = Some(first);
+    while let Some(cell) = stage {
+        let name = ctx.name_of(ctx.design.cell(cell).name);
+        assert!(registers(ctx, cell), "stage {name} registers");
+        stages += 1;
+        stage = ctx.design.cell(cell).port_net(o).and_then(|net| {
+            let users: Vec<CellId> = ctx
+                .design
+                .net(net)
+                .users()
+                .iter()
+                .filter(|user| user.is_connected())
+                .map(|user| user.cell)
+                .collect();
+            match users[..] {
+                [] => None,
+                [next] => Some(next),
+                _ => panic!("stage {name} drives more than one cell"),
+            }
+        });
+    }
+    stages
+}
+
+#[rstest]
+#[case::two_flops(2)]
+#[case::three_flops(3)]
+fn fabulous_flop_chain_keeps_one_register_per_flop(#[case] flops: usize) {
+    let mut ctx = fabulous_context();
+    let (lut, mut last) = lut_into_flop(&mut ctx);
+    let o = ctx.id("O");
+    for stage in 1..flops {
+        let q = ctx.design.cell(last).port_net(o).expect("flop output net");
+        last = add_flop(&mut ctx, &format!("ff{stage}"), q);
+    }
+    pack_default(&mut ctx).expect("pack");
+    assert_eq!(registered_stages(&ctx, lut), flops);
+}

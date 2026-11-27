@@ -1,8 +1,8 @@
 //! Maps `synth_fabulous` LUTn and LUTFF cells onto the FABULOUS_LC BELs of a
 //! FABulous `himbaechel_db` chipdb. A flop merges into the LUT that alone drives
-//! its D input and requests no other BEL, else into a pass-through LC, and sets
-//! FF to register O. Unused EN and SR tie to VCC and GND; a constant pin with no
-//! GND0 or VCC0 pip into it gets its own constant LC.
+//! its D input, holds no flop yet and requests no other BEL, else into a
+//! pass-through LC, and sets FF to register O. Unused EN and SR tie to VCC and
+//! GND; a constant pin with no GND0 or VCC0 pip into it gets its own constant LC.
 
 use std::collections::BTreeMap;
 
@@ -390,13 +390,15 @@ fn merge_flop(
 fn sole_lut_driver(ctx: &Context, net: NetId) -> Option<CellId> {
     let info = ctx.design.net(net);
     let driver = info.driver()?;
-    let is_lc = ctx.name_of(ctx.design.cell(driver.cell).cell_type) == LC_TYPE;
+    let cell = ctx.design.cell(driver.cell);
+    let is_lc = ctx.name_of(cell.cell_type) == LC_TYPE;
+    let has_flop = cell.params.contains_key(&ctx.id("FF"));
     let users = info
         .users()
         .iter()
         .filter(|user| user.is_connected())
         .count();
-    (is_lc && ctx.name_of(driver.port) == "O" && users == 1).then_some(driver.cell)
+    (is_lc && !has_flop && ctx.name_of(driver.port) == "O" && users == 1).then_some(driver.cell)
 }
 
 fn move_port(
