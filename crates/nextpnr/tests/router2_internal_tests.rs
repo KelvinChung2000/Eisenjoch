@@ -1,12 +1,18 @@
 mod common;
 
 use nextpnr::chipdb::{BelId, PipId, WireId};
-use nextpnr::common::PlaceStrength;
+use nextpnr::common::{DelayT, PlaceStrength};
+use nextpnr::context::Context;
 use nextpnr::metrics::{compute_bbox, BoundingBox};
 use nextpnr::netlist::NetId;
 use nextpnr::netlist::PortType;
+use nextpnr::router::astar::default_pip_cost;
 use nextpnr::router::common::NegotiationCfg;
-use nextpnr::router::router2::{astar_route_r2, DelayWeight, Router2Cfg, Router2State};
+use nextpnr::router::cost_to_go::CostToGo;
+use nextpnr::router::router2::{
+    astar_route_r2, floor_penalty, DelayWeight, Router2Cfg, Router2State,
+};
+use rstest::rstest;
 use rustc_hash::FxHashSet;
 
 /// Helper: create an FxHashSet from a slice of WireIds.
@@ -16,6 +22,24 @@ fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
 
 fn r2_state(cfg: &Router2Cfg) -> Router2State {
     Router2State::new(cfg.negotiation.clone())
+}
+
+fn route_r2(
+    ctx: &Context,
+    sources: &[WireId],
+    sink: WireId,
+    state: &Router2State,
+    bbox: BoundingBox,
+) -> Option<Vec<PipId>> {
+    let mut cost_to_go = CostToGo::new(sink, bbox, floor_penalty(&state.cfg));
+    astar_route_r2(
+        ctx,
+        &wire_set(sources),
+        NetId::from_raw(0),
+        state,
+        &mut cost_to_go,
+        DelayWeight::UNIT,
+    )
 }
 
 #[test]
@@ -300,17 +324,9 @@ fn astar_r2_same_wire_returns_empty_path() {
         x1: 1,
         y1: 1,
     };
-    assert!(astar_route_r2(
-        &ctx,
-        &wire_set(&[wire]),
-        wire,
-        NetId::from_raw(0),
-        &state,
-        &bbox,
-        DelayWeight::UNIT
-    )
-    .unwrap()
-    .is_empty());
+    assert!(route_r2(&ctx, &[wire], wire, &state, bbox)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -324,16 +340,7 @@ fn astar_r2_single_pip_path() {
         y1: 1,
     };
     assert_eq!(
-        astar_route_r2(
-            &ctx,
-            &wire_set(&[WireId::new(0, 0)]),
-            WireId::new(0, 1),
-            NetId::from_raw(0),
-            &state,
-            &bbox,
-            DelayWeight::UNIT
-        )
-        .unwrap(),
+        route_r2(&ctx, &[WireId::new(0, 0)], WireId::new(0, 1), &state, bbox).unwrap(),
         vec![PipId::new(0, 0)]
     );
 }
@@ -348,16 +355,7 @@ fn astar_r2_no_path_returns_none() {
         x1: 1,
         y1: 1,
     };
-    assert!(astar_route_r2(
-        &ctx,
-        &wire_set(&[WireId::new(0, 1)]),
-        WireId::new(0, 0),
-        NetId::from_raw(0),
-        &state,
-        &bbox,
-        DelayWeight::UNIT
-    )
-    .is_none());
+    assert!(route_r2(&ctx, &[WireId::new(0, 1)], WireId::new(0, 0), &state, bbox).is_none());
 }
 
 #[test]
@@ -370,16 +368,7 @@ fn astar_r2_bbox_prunes_out_of_range() {
         x1: 0,
         y1: 0,
     };
-    assert!(astar_route_r2(
-        &ctx,
-        &wire_set(&[WireId::new(0, 0)]),
-        WireId::new(1, 0),
-        NetId::from_raw(0),
-        &state,
-        &bbox,
-        DelayWeight::UNIT
-    )
-    .is_none());
+    assert!(route_r2(&ctx, &[WireId::new(0, 0)], WireId::new(1, 0), &state, bbox).is_none());
 }
 
 #[test]
@@ -392,16 +381,7 @@ fn astar_r2_empty_sources_returns_none() {
         x1: 1,
         y1: 1,
     };
-    assert!(astar_route_r2(
-        &ctx,
-        &wire_set(&[]),
-        WireId::new(0, 1),
-        NetId::from_raw(0),
-        &state,
-        &bbox,
-        DelayWeight::UNIT
-    )
-    .is_none());
+    assert!(route_r2(&ctx, &[], WireId::new(0, 1), &state, bbox).is_none());
 }
 
 #[test]
@@ -448,4 +428,63 @@ fn count_congested_wires_some() {
     state.wire_usage.insert(WireId::new(0, 1), 1);
     state.wire_usage.insert(WireId::new(1, 0), 3);
     assert_eq!(state.count_congested_wires(), 2);
+}
+
+#[rstest]
+fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(1, 3, 6)] hops: usize,
+) {
+    let ctx = common::make_example_context();
+    let chipdb = ctx.chipdb();
+    let state = r2_state(&Router2Cfg::default());
+    let source = chipdb
+        .wires()
+        .filter(|&wire| {
+            let mut drives = false;
+            chipdb.pips_downhill_cb(wire, |_| drives = true);
+            drives
+        })
+        .nth(source_rank)
+        .expect("the example chipdb has the ranked node");
+    let mut seen: FxHashSet<WireId> = wire_set(&[source]);
+    let mut level = vec![source];
+    for _ in 0..hops {
+        let mut next = Vec::new();
+        for &wire in &level {
+            chipdb.pips_downhill_cb(wire, |pip| {
+                let driven = chipdb.pip_dst_wire(pip);
+                if seen.insert(driven) {
+                    next.push(driven);
+                }
+            });
+        }
+        level = next;
+    }
+    let sink = level
+        .into_iter()
+        .min_by_key(|wire| wire.raw())
+        .expect("a node lies exactly `hops` pips downhill of the source");
+    let bbox = BoundingBox {
+        x0: 0,
+        y0: 0,
+        x1: chipdb.width() - 1,
+        y1: chipdb.height() - 1,
+    };
+    let mut cost_to_go = CostToGo::new(sink, bbox, floor_penalty(&state.cfg));
+    let path = astar_route_r2(
+        &ctx,
+        &wire_set(&[source]),
+        NetId::from_raw(0),
+        &state,
+        &mut cost_to_go,
+        DelayWeight::UNIT,
+    )
+    .expect("the sink is reachable from its uphill chain");
+    let floor = (state.cfg.base_cost * 100.0) as DelayT;
+    let uncongested: DelayT = path
+        .iter()
+        .map(|&pip| default_pip_cost(&ctx, pip) + floor)
+        .sum();
+    assert_eq!(cost_to_go.lower_bound(source), uncongested);
 }

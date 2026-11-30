@@ -2,6 +2,7 @@
 
 pub mod astar;
 pub mod common;
+pub mod cost_to_go;
 pub mod edit;
 pub mod lookahead;
 pub mod maze;

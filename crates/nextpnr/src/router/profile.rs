@@ -16,8 +16,11 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
 
+use crate::metrics::BoundingBox;
+
 use super::astar::{astar_search, AStarExit, AStarOptions, PathCostModel};
 use super::common::NegotiationState;
+use super::cost_to_go::{CostToGo, UNREACHABLE};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SearchCounters {
@@ -44,6 +47,7 @@ pub struct SearchRecord {
     pub exit: AStarExit,
     pub reached_wires: Option<u32>,
     pub elapsed: Duration,
+    pub reverse: ReverseWork,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,23 +68,34 @@ pub struct IterationSpan {
     pub elapsed: Duration,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ReverseWork {
+    pub settled: u32,
+    pub known: u32,
+    pub elapsed: Duration,
+}
+
+impl ReverseWork {
+    pub fn measure(cost_to_go: &mut CostToGo, settle: impl FnOnce(&mut CostToGo) -> usize) -> Self {
+        let start = Instant::now();
+        let settled = settle(cost_to_go);
+        Self {
+            settled: u32::try_from(settled).expect("settled nodes fit in u32"),
+            known: u32::try_from(cost_to_go.known_nodes()).expect("known nodes fit in u32"),
+            elapsed: start.elapsed(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CeilingHeuristic {
     Current,
-    PruneOnly,
-    HopBound,
-    BaseCost,
+    Manhattan,
     Exact,
 }
 
 impl CeilingHeuristic {
-    pub const ALL: [Self; 5] = [
-        Self::Current,
-        Self::PruneOnly,
-        Self::HopBound,
-        Self::BaseCost,
-        Self::Exact,
-    ];
+    pub const ALL: [Self; 3] = [Self::Current, Self::Manhattan, Self::Exact];
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,14 +103,7 @@ pub struct CeilingRun {
     pub heuristic: CeilingHeuristic,
     pub pops: u32,
     pub cost: DelayT,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct BackwardSettled {
-    pub exact: u32,
-    pub base_cost: u32,
-    pub hops: u32,
-    pub base_cost_within_path_cost: u32,
+    pub path_digest: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,8 +113,10 @@ pub struct CeilingSample {
     pub sink: WireId,
     pub sources: u32,
     pub path_pips: u32,
-    pub runs: [CeilingRun; 5],
-    pub settled: BackwardSettled,
+    pub runs: [CeilingRun; 3],
+    pub exact_settled: u32,
+    pub admissibility_checks: u32,
+    pub consistency_checks: u32,
 }
 
 #[derive(Default)]
@@ -149,8 +159,9 @@ pub fn start(stats: bool) {
     *SESSION.lock().expect("profile session lock") = Session::default();
 }
 
-/// Re-run one search in `rate` (picked by a hash of net and sink) under
-/// heuristics derived from backward searches from the sink. 0 disables it.
+/// Check one search in `rate` (picked by a hash of net and sink) against the
+/// exact cost-to-go, and re-run it under the Manhattan and exact heuristics.
+/// 0 disables it.
 pub fn sample_ceiling(rate: u64) {
     CEILING_RATE.store(rate, Ordering::SeqCst);
 }
@@ -313,7 +324,7 @@ pub fn profiled_search<M: PathCostModel>(
     sink: WireId,
     net: NetId,
     opts: AStarOptions,
-    floor_penalty: DelayT,
+    reverse: ReverseWork,
 ) -> Option<Vec<PipId>> {
     let stats = STATS.load(Ordering::Relaxed);
     let opts = AStarOptions {
@@ -338,6 +349,7 @@ pub fn profiled_search<M: PathCostModel>(
         exit: trace.exit,
         reached_wires: stats.then_some(trace.visited.len() as u32),
         elapsed,
+        reverse,
     };
     let ceiling = match (CEILING_RATE.load(Ordering::Relaxed), &result.path) {
         (rate, Some(path))
@@ -355,7 +367,7 @@ pub fn profiled_search<M: PathCostModel>(
                     path_pips: path.len() as u32,
                     pops: record.pops,
                     cost: trace.best_score,
-                    floor_penalty,
+                    path_digest: record.path_digest,
                 },
             ))
         }
@@ -371,8 +383,6 @@ pub fn profiled_search<M: PathCostModel>(
     result.path
 }
 
-const UNREACHABLE: DelayT = DelayT::MAX / 4;
-
 struct CeilingSearch<'a> {
     sources: &'a FxHashSet<WireId>,
     sink: WireId,
@@ -380,25 +390,23 @@ struct CeilingSearch<'a> {
     path_pips: u32,
     pops: u32,
     cost: DelayT,
-    floor_penalty: DelayT,
+    path_digest: u64,
 }
 
-/// Distance to `sink` of every node that reaches it, walking the forward
-/// edges of `model` backwards: the region test is on the pip's tile, a
-/// blocked node has no incoming edge, and `edge_cost(pip, dst)` is the cost
-/// of the forward step through `pip` into node `dst`.
+fn in_region(ctx: &Context, bboxes: &[BoundingBox], pip: PipId) -> bool {
+    let (x, y) = ctx.chipdb().tile_xy(pip.tile());
+    bboxes.is_empty() || bboxes.iter().any(|bb| bb.contains(x, y))
+}
+
+/// Exact cost to `sink` of every node that reaches it under `model`'s edge
+/// costs, walking the forward edges backwards: the region test is on the
+/// pip's tile and a blocked node has no incoming edge.
 fn backward_distances<M: PathCostModel>(
     ctx: &Context,
     model: &M,
     sink: WireId,
-    edge_cost: impl Fn(PipId, WireId) -> DelayT,
 ) -> FxHashMap<WireId, DelayT> {
     let chipdb = ctx.chipdb();
-    let bboxes = model.bboxes();
-    let in_region = |pip: PipId| {
-        let (x, y) = chipdb.tile_xy(pip.tile());
-        bboxes.is_empty() || bboxes.iter().any(|bb| bb.contains(x, y))
-    };
     let mut dist: FxHashMap<WireId, DelayT> = FxHashMap::default();
     let mut heap = BinaryHeap::new();
     dist.insert(sink, 0);
@@ -409,11 +417,11 @@ fn backward_distances<M: PathCostModel>(
             continue;
         }
         chipdb.pips_uphill_cb(node, |pip| {
-            if !in_region(pip) {
+            if !in_region(ctx, model.bboxes(), pip) {
                 return;
             }
             let from = chipdb.pip_src_wire(pip);
-            let next = d + edge_cost(pip, node);
+            let next = d + model.pip_cost(ctx, pip) + model.wire_penalty(ctx, node);
             if dist.get(&from).is_none_or(|&known| next < known) {
                 dist.insert(from, next);
                 heap.push(Reverse((next, from.raw())));
@@ -442,9 +450,61 @@ impl<M: PathCostModel> PathCostModel for TableHeuristic<'_, M> {
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         self.inner.is_blocked(ctx, wire)
     }
-    fn bboxes(&self) -> &[crate::metrics::BoundingBox] {
+    fn bboxes(&self) -> &[BoundingBox] {
         self.inner.bboxes()
     }
+}
+
+struct ManhattanHeuristic<'a, M> {
+    inner: &'a M,
+}
+
+impl<M: PathCostModel> PathCostModel for ManhattanHeuristic<'_, M> {
+    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
+        self.inner.pip_cost(ctx, pip)
+    }
+    fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
+        self.inner.wire_penalty(ctx, wire)
+    }
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+        ctx.estimate_delay(wire, dst)
+    }
+    fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
+        self.inner.is_blocked(ctx, wire)
+    }
+    fn bboxes(&self) -> &[BoundingBox] {
+        self.inner.bboxes()
+    }
+}
+
+fn consistency_checks<M: PathCostModel>(
+    ctx: &Context,
+    model: &M,
+    sink: WireId,
+    nodes: impl Iterator<Item = WireId>,
+) -> u32 {
+    let chipdb = ctx.chipdb();
+    let mut checks = 0u32;
+    for node in nodes {
+        let bound = model.heuristic(ctx, node, sink);
+        chipdb.pips_downhill_cb(node, |pip| {
+            if !in_region(ctx, model.bboxes(), pip) {
+                return;
+            }
+            let next = chipdb.pip_dst_wire(pip);
+            if model.is_blocked(ctx, next) {
+                return;
+            }
+            let edge = model.pip_cost(ctx, pip) + model.wire_penalty(ctx, next);
+            let next_bound = model.heuristic(ctx, chipdb.pip_dst_tile_wire(pip), sink);
+            assert!(
+                bound <= edge.saturating_add(next_bound),
+                "h is consistent on {node:?} -> {next:?} toward {sink:?}: {bound} > {edge} + {next_bound}"
+            );
+            checks += 1;
+        });
+    }
+    checks
 }
 
 fn ceiling_sample<M: PathCostModel>(
@@ -453,13 +513,7 @@ fn ceiling_sample<M: PathCostModel>(
     search: CeilingSearch<'_>,
 ) -> CeilingSample {
     let sink = search.sink;
-    let exact = backward_distances(ctx, model, sink, |pip, dst| {
-        model.pip_cost(ctx, pip) + model.wire_penalty(ctx, dst)
-    });
-    let base_cost = backward_distances(ctx, model, sink, |pip, _| {
-        model.pip_cost(ctx, pip) + search.floor_penalty
-    });
-    let hops = backward_distances(ctx, model, sink, |_, _| 1);
+    let exact = backward_distances(ctx, model, sink);
     let source_distance = search
         .sources
         .iter()
@@ -469,19 +523,17 @@ fn ceiling_sample<M: PathCostModel>(
     assert_eq!(
         source_distance,
         Some(search.cost),
-        "backward exact distance from the sources equals the forward path cost"
+        "net {:?} sink {sink:?} reached at the exact optimum",
+        search.net
     );
-    let hop_bound: FxHashMap<WireId, DelayT> = hops
-        .iter()
-        .map(|(&wire, &count)| (wire, count * (search.floor_penalty + 1)))
-        .collect();
-    let prune_only: FxHashMap<WireId, DelayT> = exact.keys().map(|&wire| (wire, 0)).collect();
-    for (wire, &cost_to_go) in &exact {
+    for (&node, &cost_to_go) in &exact {
+        let bound = model.heuristic(ctx, node, sink);
         assert!(
-            hop_bound[wire] <= cost_to_go && base_cost[wire] <= cost_to_go,
-            "lower bounds at {wire:?} stay below the exact cost-to-go {cost_to_go}"
+            bound <= cost_to_go,
+            "h({node:?}) = {bound} is at most the exact cost-to-go {cost_to_go} toward {sink:?}"
         );
     }
+    let consistency_checks = consistency_checks(ctx, model, sink, exact.keys().copied());
     let opts = AStarOptions {
         visit_limit: super::astar::VisitBudget::Unbounded,
         exhaustive: false,
@@ -489,48 +541,49 @@ fn ceiling_sample<M: PathCostModel>(
         stop_on_first_touch: false,
     };
     let rerun = |heuristic: CeilingHeuristic| {
-        let table = match heuristic {
+        let result = match heuristic {
             CeilingHeuristic::Current => {
                 return CeilingRun {
                     heuristic,
                     pops: search.pops,
                     cost: search.cost,
+                    path_digest: search.path_digest,
                 };
             }
-            CeilingHeuristic::PruneOnly => &prune_only,
-            CeilingHeuristic::HopBound => &hop_bound,
-            CeilingHeuristic::BaseCost => &base_cost,
-            CeilingHeuristic::Exact => &exact,
+            CeilingHeuristic::Manhattan => {
+                let model = ManhattanHeuristic { inner: model };
+                astar_search(ctx, &model, search.sources, sink, &opts)
+            }
+            CeilingHeuristic::Exact => {
+                let model = TableHeuristic {
+                    inner: model,
+                    table: &exact,
+                };
+                astar_search(ctx, &model, search.sources, sink, &opts)
+            }
         };
-        let model = TableHeuristic {
-            inner: model,
-            table,
-        };
-        let trace = astar_search(ctx, &model, search.sources, sink, &opts).trace;
-        assert_eq!(
-            trace.best_score, search.cost,
-            "{heuristic:?} keeps the path cost of net {:?} sink {sink:?}",
-            search.net
-        );
         CeilingRun {
             heuristic,
-            pops: trace.visit_count as u32,
-            cost: trace.best_score,
+            pops: result.trace.visit_count as u32,
+            cost: result.trace.best_score,
+            path_digest: result.path.as_deref().map_or(0, path_digest),
         }
     };
-    let within_path_cost = base_cost.values().filter(|&&d| d <= search.cost).count();
+    let runs = CeilingHeuristic::ALL.map(rerun);
+    assert_eq!(
+        runs[2].cost, search.cost,
+        "the exact heuristic keeps the path cost of net {:?} sink {sink:?}",
+        search.net
+    );
     CeilingSample {
         iteration: ITERATION.load(Ordering::Relaxed),
         net: search.net,
         sink,
         sources: search.sources.len() as u32,
         path_pips: search.path_pips,
-        runs: CeilingHeuristic::ALL.map(rerun),
-        settled: BackwardSettled {
-            exact: exact.len() as u32,
-            base_cost: base_cost.len() as u32,
-            hops: hops.len() as u32,
-            base_cost_within_path_cost: within_path_cost as u32,
-        },
+        runs,
+        exact_settled: exact.len() as u32,
+        admissibility_checks: exact.len() as u32,
+        consistency_checks,
     }
 }

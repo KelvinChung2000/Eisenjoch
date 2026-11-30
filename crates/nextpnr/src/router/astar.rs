@@ -23,14 +23,11 @@
 //! heuristic — use that, because a long node's root can be far from where
 //! the search actually is.
 //!
-//! # Admissibility
+//! # Consistency
 //!
-//! For the first-pop-optimal break to be sound the heuristic must be
-//! admissible (`h(w) ≤ true_cost(w, dst)`). The current
-//! [`crate::router::lookahead::Lookahead`] returns
-//! `manhattan × per_tile_cost` where `per_tile_cost` is the chipdb's
-//! cheapest pip class, which is a true lower bound on any uncongested
-//! route's cost.
+//! Each node is expanded once, so the first-pop-optimal break is sound only
+//! for a consistent heuristic: `h(u) ≤ cost(u, v) + h(v)` on every edge and
+//! `h(dst) = 0`. Admissibility alone is not enough.
 
 use std::cmp::Ordering;
 use std::collections::{hash_map::Entry, BinaryHeap};
@@ -649,7 +646,7 @@ pub fn astar_search<M: PathCostModel>(
                 at,
                 cost: new_cost,
                 penalty: new_pen,
-                estimate: new_score + hval,
+                estimate: new_score.saturating_add(hval),
             });
         });
 

@@ -4,6 +4,7 @@ use crate::context::Context;
 use crate::netlist::NetId;
 
 /// Axis-aligned bounding box in tile coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundingBox {
     pub x0: i32,
     pub y0: i32,

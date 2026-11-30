@@ -180,12 +180,12 @@ fn route_digest(ctx: &Context) -> u64 {
 
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
-    writeln!(file, "iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns").unwrap();
+    writeln!(file, "iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns").unwrap();
     for r in &profile.searches {
         let c = r.counters;
         writeln!(
             file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{}",
             r.iteration,
             r.net.raw(),
             r.sink.raw(),
@@ -203,42 +203,45 @@ fn write_profile(profile: &Profile, out: &Path) {
             c.reached_penalty,
             r.exit,
             r.reached_wires.map_or(-1, i64::from),
-            r.elapsed.as_nanos()
+            r.elapsed.as_nanos(),
+            r.reverse.settled,
+            r.reverse.known,
+            r.reverse.elapsed.as_nanos()
         )
         .unwrap();
     }
     let mut file = create(out, "ceiling.csv");
-    write!(file, "iteration,net,sink,sources,path_pips,cost").unwrap();
+    write!(file, "iteration,net,sink,sources,path_pips").unwrap();
     for heuristic in CeilingHeuristic::ALL {
-        write!(file, ",pops_{heuristic:?}").unwrap();
+        write!(
+            file,
+            ",pops_{heuristic:?},cost_{heuristic:?},path_{heuristic:?}"
+        )
+        .unwrap();
     }
     writeln!(
         file,
-        ",settled_exact,settled_base_cost,settled_hops,base_cost_within_path_cost"
+        ",exact_settled,admissibility_checks,consistency_checks"
     )
     .unwrap();
     for c in &profile.ceiling {
         write!(
             file,
-            "{},{},{},{},{},{}",
+            "{},{},{},{},{}",
             c.iteration,
             c.net.raw(),
             c.sink.raw(),
             c.sources,
-            c.path_pips,
-            c.runs[0].cost
+            c.path_pips
         )
         .unwrap();
         for run in &c.runs {
-            write!(file, ",{}", run.pops).unwrap();
+            write!(file, ",{},{},{}", run.pops, run.cost, run.path_digest).unwrap();
         }
         writeln!(
             file,
-            ",{},{},{},{}",
-            c.settled.exact,
-            c.settled.base_cost,
-            c.settled.hops,
-            c.settled.base_cost_within_path_cost
+            ",{},{},{}",
+            c.exact_settled, c.admissibility_checks, c.consistency_checks
         )
         .unwrap();
     }
