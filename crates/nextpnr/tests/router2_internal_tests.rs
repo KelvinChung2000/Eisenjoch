@@ -8,7 +8,7 @@ use nextpnr::netlist::NetId;
 use nextpnr::netlist::PortType;
 use nextpnr::router::astar::default_pip_cost;
 use nextpnr::router::common::NegotiationCfg;
-use nextpnr::router::cost_to_go::CostToGo;
+use nextpnr::router::cost_to_go::{CostToGo, UNREACHABLE};
 use nextpnr::router::router2::{
     astar_route_r2, floor_penalty, DelayWeight, Router2Cfg, Router2State,
 };
@@ -430,14 +430,8 @@ fn count_congested_wires_some() {
     assert_eq!(state.count_congested_wires(), 2);
 }
 
-#[rstest]
-fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
-    #[values(10, 300, 1_500)] source_rank: usize,
-    #[values(1, 3, 6)] hops: usize,
-) {
-    let ctx = common::make_example_context();
+fn source_and_sink(ctx: &Context, source_rank: usize, hops: usize) -> (WireId, WireId) {
     let chipdb = ctx.chipdb();
-    let state = r2_state(&Router2Cfg::default());
     let source = chipdb
         .wires()
         .filter(|&wire| {
@@ -465,13 +459,28 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         .into_iter()
         .min_by_key(|wire| wire.raw())
         .expect("a node lies exactly `hops` pips downhill of the source");
-    let bbox = BoundingBox {
+    (source, sink)
+}
+
+fn full_device(ctx: &Context) -> BoundingBox {
+    let chipdb = ctx.chipdb();
+    BoundingBox {
         x0: 0,
         y0: 0,
         x1: chipdb.width() - 1,
         y1: chipdb.height() - 1,
-    };
-    let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, floor_penalty(&state.cfg));
+    }
+}
+
+#[rstest]
+fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(1, 3, 6)] hops: usize,
+) {
+    let ctx = common::make_example_context();
+    let state = r2_state(&Router2Cfg::default());
+    let (source, sink) = source_and_sink(&ctx, source_rank, hops);
+    let mut cost_to_go = CostToGo::new(&ctx, sink, full_device(&ctx), floor_penalty(&state.cfg));
     let path = astar_route_r2(
         &ctx,
         &wire_set(&[source]),
@@ -487,4 +496,47 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         .map(|&pip| default_pip_cost(&ctx, pip) + floor)
         .sum();
     assert_eq!(cost_to_go.lower_bound(source), uncongested);
+}
+
+#[rstest]
+fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(1, 3, 6)] hops: usize,
+) {
+    let ctx = common::make_example_context();
+    let state = r2_state(&Router2Cfg::default());
+    let (source, sink) = source_and_sink(&ctx, source_rank, hops);
+    let penalty = floor_penalty(&state.cfg);
+    let mut exhausted = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    exhausted.settle_until_any(&ctx, &FxHashSet::default());
+    let mut settle_order: Vec<(DelayT, WireId)> = ctx
+        .chipdb()
+        .wires()
+        .map(|wire| (exhausted.lower_bound(wire), wire))
+        .filter(|&(distance, _)| distance < UNREACHABLE)
+        .collect();
+    settle_order.sort_by_key(|&(distance, wire)| (distance, wire.raw()));
+    let source_position = settle_order
+        .iter()
+        .position(|&(_, wire)| wire == source)
+        .expect("the source reaches the sink");
+    let stride = source_position.div_ceil(10).max(1);
+
+    let mut single = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    let single_settled = single.settle_until_any(&ctx, &wire_set(&[source]));
+    let mut resumed = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    let mut resumed_settled = 0;
+    for &(_, stop) in settle_order[..source_position].iter().step_by(stride) {
+        resumed_settled += resumed.settle_until_any(&ctx, &wire_set(&[stop]));
+    }
+    resumed_settled += resumed.settle_until_any(&ctx, &wire_set(&[source]));
+
+    assert_eq!(resumed_settled, single_settled);
+    for wire in ctx.chipdb().wires() {
+        assert_eq!(
+            resumed.lower_bound(wire),
+            single.lower_bound(wire),
+            "lower bound of {wire:?}"
+        );
+    }
 }

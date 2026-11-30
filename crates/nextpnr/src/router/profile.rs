@@ -81,7 +81,7 @@ impl ReverseWork {
         let settled = settle(cost_to_go);
         Self {
             settled: u32::try_from(settled).expect("settled nodes fit in u32"),
-            known: u32::try_from(cost_to_go.known_nodes()).expect("known nodes fit in u32"),
+            known: u32::try_from(cost_to_go.settled_nodes()).expect("settled nodes fit in u32"),
             elapsed: start.elapsed(),
         }
     }
@@ -134,8 +134,6 @@ pub struct NetOverlap {
     pub sinks: usize,
     pub settled_sum: usize,
     pub settled_union: usize,
-    pub known_sum: usize,
-    pub known_union: usize,
     pub sink_map_capacity: usize,
 }
 
@@ -249,23 +247,18 @@ pub fn end_pass_footprint(
     for net in nets {
         let net_costs = &costs_to_go[&net];
         let mut settled_union = FxHashSet::default();
-        let mut known_union = FxHashSet::default();
         let mut overlap = NetOverlap {
             iteration,
             net,
             sinks: net_costs.len(),
             settled_sum: 0,
             settled_union: 0,
-            known_sum: 0,
-            known_union: 0,
             sink_map_capacity: net_costs.capacity(),
         };
         for (&sink, cost_to_go) in net_costs {
             let footprint = cost_to_go.footprint();
             overlap.settled_sum += footprint.settled;
-            overlap.known_sum += footprint.settled + footprint.tentative;
             settled_union.extend(cost_to_go.settled_keys());
-            known_union.extend(cost_to_go.known_keys());
             sinks.push(SinkFootprint {
                 iteration,
                 net,
@@ -274,7 +267,6 @@ pub fn end_pass_footprint(
             });
         }
         overlap.settled_union = settled_union.len();
-        overlap.known_union = known_union.len();
         overlaps.push(overlap);
     }
     let mut session = SESSION.lock().expect("profile session lock");

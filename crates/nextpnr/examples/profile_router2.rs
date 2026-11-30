@@ -312,20 +312,18 @@ fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "net_overlap.csv");
     writeln!(
         file,
-        "iteration,net,sinks,settled_sum,settled_union,known_sum,known_union,sink_map_capacity"
+        "iteration,net,sinks,settled_sum,settled_union,sink_map_capacity"
     )
     .unwrap();
     for o in &profile.net_overlaps {
         writeln!(
             file,
-            "{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{}",
             o.iteration,
             o.net.raw(),
             o.sinks,
             o.settled_sum,
             o.settled_union,
-            o.known_sum,
-            o.known_union,
             o.sink_map_capacity
         )
         .unwrap();
