@@ -783,6 +783,8 @@ impl Router2 {
             negotiation.insert(ctx, plan);
         }
         negotiation.offer_live(ctx, 0)?;
+        #[cfg(feature = "router-profile")]
+        super::profile::end_pass_footprint(0, &costs_to_go);
         let timing_refresh = timing
             .as_mut()
             .map(|timing| timing.refresh(ctx, &negotiation.plans, &routed))
@@ -822,6 +824,8 @@ impl Router2 {
                 .as_mut()
                 .map(|timing| timing.refresh(ctx, &negotiation.plans, &replanned))
                 .transpose()?;
+            #[cfg(feature = "router-profile")]
+            super::profile::end_pass_footprint(iteration, &costs_to_go);
             let record = IterationRecord {
                 replanned_nets: replanned.len(),
                 overused_wires: negotiation.overused_wires(),

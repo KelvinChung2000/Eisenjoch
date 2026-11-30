@@ -9,7 +9,7 @@ name = "nextpnr"
 
 [features]
 test-utils = ["nextpnr-db/test-utils"]
-router-profile = ["dep:pprof"]
+router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
 nextpnr-db = { workspace = true, features = ["mmap"] }
@@ -30,6 +30,7 @@ faer = { version = "0.24", default-features = false, features = ["std", "sparse"
 dyn-stack = { version = "0.13", features = ["alloc"] }
 ruststa = { git = "https://github.com/KelvinChung2000/RustSTA.git", rev = "d5b3a6db16a52106b12c12e7cdd535138bf67398" }
 pprof = { version = "0.15", optional = true }
+libc = { version = "0.2", optional = true }
 rusteda-core = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed0a8e6ecd3cf4b56586a26ab845e29e6e58ca56" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

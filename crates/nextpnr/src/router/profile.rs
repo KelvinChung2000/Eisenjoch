@@ -20,7 +20,7 @@ use crate::metrics::BoundingBox;
 
 use super::astar::{astar_search, AStarExit, AStarOptions, PathCostModel};
 use super::common::NegotiationState;
-use super::cost_to_go::{CostToGo, UNREACHABLE};
+use super::cost_to_go::{CostToGo, Footprint, UNREACHABLE};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SearchCounters {
@@ -119,12 +119,47 @@ pub struct CeilingSample {
     pub consistency_checks: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SinkFootprint {
+    pub iteration: u32,
+    pub net: NetId,
+    pub sink: WireId,
+    pub footprint: Footprint,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NetOverlap {
+    pub iteration: u32,
+    pub net: NetId,
+    pub sinks: usize,
+    pub settled_sum: usize,
+    pub settled_union: usize,
+    pub known_sum: usize,
+    pub known_union: usize,
+    pub sink_map_capacity: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PassMemory {
+    pub iteration: u32,
+    pub vm_rss_kb: u64,
+    pub vm_hwm_kb: u64,
+    pub malloc_arena: usize,
+    pub malloc_in_use: usize,
+    pub malloc_free: usize,
+    pub malloc_mmap: usize,
+    pub net_map_capacity: usize,
+}
+
 #[derive(Default)]
 pub struct Profile {
     pub searches: Vec<SearchRecord>,
     pub ceiling: Vec<CeilingSample>,
     pub cost_diffs: Vec<CostDiff>,
     pub spans: Vec<IterationSpan>,
+    pub sink_footprints: Vec<SinkFootprint>,
+    pub net_overlaps: Vec<NetOverlap>,
+    pub pass_memory: Vec<PassMemory>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,6 +183,7 @@ struct Session {
 }
 
 static STATS: AtomicBool = AtomicBool::new(false);
+static FOOTPRINT: AtomicBool = AtomicBool::new(false);
 static CEILING_RATE: AtomicU64 = AtomicU64::new(0);
 static ITERATION: AtomicU32 = AtomicU32::new(0);
 static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(Mutex::default);
@@ -164,6 +200,87 @@ pub fn start(stats: bool) {
 /// 0 disables it.
 pub fn sample_ceiling(rate: u64) {
     CEILING_RATE.store(rate, Ordering::SeqCst);
+}
+
+/// Record the size of every cost-to-go and the allocator state after each
+/// pass. Walking every entry costs time, so a timed run leaves it off.
+pub fn record_footprints(enabled: bool) {
+    FOOTPRINT.store(enabled, Ordering::SeqCst);
+}
+
+fn status_kb(field: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
+    let line = status
+        .lines()
+        .find(|line| line.starts_with(field))
+        .unwrap_or_else(|| panic!("/proc/self/status has {field}"));
+    line[field.len()..]
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("{field} in /proc/self/status is a kB count"))
+}
+
+/// Footprint of every cost-to-go in `costs_to_go` once pass `iteration` ends.
+pub fn end_pass_footprint(
+    iteration: usize,
+    costs_to_go: &FxHashMap<NetId, FxHashMap<WireId, CostToGo>>,
+) {
+    if !FOOTPRINT.load(Ordering::SeqCst) {
+        return;
+    }
+    let iteration = u32::try_from(iteration).expect("iteration fits in u32");
+    let malloc = unsafe { libc::mallinfo2() };
+    let memory = PassMemory {
+        iteration,
+        vm_rss_kb: status_kb("VmRSS:"),
+        vm_hwm_kb: status_kb("VmHWM:"),
+        malloc_arena: malloc.arena,
+        malloc_in_use: malloc.uordblks,
+        malloc_free: malloc.fordblks,
+        malloc_mmap: malloc.hblkhd,
+        net_map_capacity: costs_to_go.capacity(),
+    };
+    let mut nets: Vec<NetId> = costs_to_go.keys().copied().collect();
+    nets.sort_unstable();
+    let mut sinks = Vec::new();
+    let mut overlaps = Vec::new();
+    for net in nets {
+        let net_costs = &costs_to_go[&net];
+        let mut settled_union = FxHashSet::default();
+        let mut known_union = FxHashSet::default();
+        let mut overlap = NetOverlap {
+            iteration,
+            net,
+            sinks: net_costs.len(),
+            settled_sum: 0,
+            settled_union: 0,
+            known_sum: 0,
+            known_union: 0,
+            sink_map_capacity: net_costs.capacity(),
+        };
+        for (&sink, cost_to_go) in net_costs {
+            let footprint = cost_to_go.footprint();
+            overlap.settled_sum += footprint.settled;
+            overlap.known_sum += footprint.settled + footprint.tentative;
+            settled_union.extend(cost_to_go.settled_keys());
+            known_union.extend(cost_to_go.known_keys());
+            sinks.push(SinkFootprint {
+                iteration,
+                net,
+                sink,
+                footprint,
+            });
+        }
+        overlap.settled_union = settled_union.len();
+        overlap.known_union = known_union.len();
+        overlaps.push(overlap);
+    }
+    let mut session = SESSION.lock().expect("profile session lock");
+    session.profile.pass_memory.push(memory);
+    session.profile.sink_footprints.extend(sinks);
+    session.profile.net_overlaps.extend(overlaps);
 }
 
 pub fn take() -> Profile {

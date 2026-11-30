@@ -4,6 +4,7 @@
 //!   NPNR_PROFILE_FIXTURE=<npnr_baseline dir> | NPNR_PROFILE_CHIPDB + NPNR_PROFILE_DESIGN
 //!   NPNR_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
 //!   NPNR_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
+//!   NPNR_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
 
 use nextpnr::checkpoint::{self, Checkpoint};
 use nextpnr::chipdb::{parse_constids_inc, BelId, ChipDb};
@@ -267,6 +268,68 @@ fn write_profile(profile: &Profile, out: &Path) {
     for s in &profile.spans {
         writeln!(file, "{},{}", s.iteration, s.elapsed.as_nanos()).unwrap();
     }
+    if profile.pass_memory.is_empty() {
+        return;
+    }
+    let mut file = create(out, "pass_memory.csv");
+    writeln!(file, "iteration,vm_rss_kb,vm_hwm_kb,malloc_arena,malloc_in_use,malloc_free,malloc_mmap,net_map_capacity").unwrap();
+    for m in &profile.pass_memory {
+        writeln!(
+            file,
+            "{},{},{},{},{},{},{},{}",
+            m.iteration,
+            m.vm_rss_kb,
+            m.vm_hwm_kb,
+            m.malloc_arena,
+            m.malloc_in_use,
+            m.malloc_free,
+            m.malloc_mmap,
+            m.net_map_capacity
+        )
+        .unwrap();
+    }
+    let mut file = create(out, "sink_footprint.csv");
+    writeln!(file, "iteration,net,sink,settled,tentative,map_capacity,map_slot_bytes,frontier_len,frontier_live,frontier_capacity,frontier_entry_bytes").unwrap();
+    for f in &profile.sink_footprints {
+        let p = f.footprint;
+        writeln!(
+            file,
+            "{},{},{},{},{},{},{},{},{},{},{}",
+            f.iteration,
+            f.net.raw(),
+            f.sink.raw(),
+            p.settled,
+            p.tentative,
+            p.map_capacity,
+            p.map_slot_bytes,
+            p.frontier_len,
+            p.frontier_live,
+            p.frontier_capacity,
+            p.frontier_entry_bytes
+        )
+        .unwrap();
+    }
+    let mut file = create(out, "net_overlap.csv");
+    writeln!(
+        file,
+        "iteration,net,sinks,settled_sum,settled_union,known_sum,known_union,sink_map_capacity"
+    )
+    .unwrap();
+    for o in &profile.net_overlaps {
+        writeln!(
+            file,
+            "{},{},{},{},{},{},{},{}",
+            o.iteration,
+            o.net.raw(),
+            o.sinks,
+            o.settled_sum,
+            o.settled_union,
+            o.known_sum,
+            o.known_union,
+            o.sink_map_capacity
+        )
+        .unwrap();
+    }
 }
 
 fn write_bboxes(ctx: &Context, nets: &[NetId], margin: i32, out: &Path) {
@@ -331,6 +394,7 @@ fn main() {
 
     profile::start(mode == Mode::Stats);
     profile::sample_ceiling(parsed("NPNR_PROFILE_CEILING_RATE", 0));
+    profile::record_footprints(parsed("NPNR_PROFILE_FOOTPRINT", 0) == 1);
     let sampler = (mode == Mode::Timing).then(|| {
         pprof::ProfilerGuardBuilder::default()
             .frequency(parsed("NPNR_PROFILE_HZ", 499))

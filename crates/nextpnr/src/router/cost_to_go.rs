@@ -30,6 +30,19 @@ impl FloorPenalty {
     }
 }
 
+#[cfg(feature = "router-profile")]
+#[derive(Clone, Copy, Debug)]
+pub struct Footprint {
+    pub settled: usize,
+    pub tentative: usize,
+    pub map_capacity: usize,
+    pub map_slot_bytes: usize,
+    pub frontier_len: usize,
+    pub frontier_live: usize,
+    pub frontier_capacity: usize,
+    pub frontier_entry_bytes: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Distance {
     Tentative(DelayT),
@@ -140,6 +153,45 @@ impl CostToGo {
             return Some(node);
         }
         None
+    }
+
+    #[cfg(feature = "router-profile")]
+    pub fn footprint(&self) -> Footprint {
+        let settled = self
+            .known
+            .values()
+            .filter(|distance| matches!(distance, Distance::Settled(_)))
+            .count();
+        let live = self
+            .frontier
+            .iter()
+            .filter(|Reverse((distance, raw))| {
+                self.known[&WireId::from_raw(*raw)] == Distance::Tentative(*distance)
+            })
+            .count();
+        Footprint {
+            settled,
+            tentative: self.known.len() - settled,
+            map_capacity: self.known.capacity(),
+            map_slot_bytes: size_of::<(WireId, Distance)>(),
+            frontier_len: self.frontier.len(),
+            frontier_live: live,
+            frontier_capacity: self.frontier.capacity(),
+            frontier_entry_bytes: size_of::<Reverse<(DelayT, u64)>>(),
+        }
+    }
+
+    #[cfg(feature = "router-profile")]
+    pub fn known_keys(&self) -> impl Iterator<Item = WireId> + '_ {
+        self.known.keys().copied()
+    }
+
+    #[cfg(feature = "router-profile")]
+    pub fn settled_keys(&self) -> impl Iterator<Item = WireId> + '_ {
+        self.known
+            .iter()
+            .filter(|(_, distance)| matches!(distance, Distance::Settled(_)))
+            .map(|(&node, _)| node)
     }
 
     /// Lower bound on the Router2 cost from `node` to the sink: the settled

@@ -1011,6 +1011,7 @@ dependencies = [
  "faer",
  "lapjv",
  "lasso",
+ "libc",
  "log",
  "ndarray",
  "nextpnr-db",
