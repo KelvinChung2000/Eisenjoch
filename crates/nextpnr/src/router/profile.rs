@@ -18,8 +18,8 @@ use crate::netlist::NetId;
 
 use crate::metrics::BoundingBox;
 
-use super::astar::{astar_search, AStarExit, AStarOptions, PathCostModel};
-use super::common::NegotiationState;
+use super::astar::{astar_search, AStarExit, AStarOptions, AStarResult, PathCostModel};
+use super::common::{NegotiationState, RoutePlan};
 use super::cost_to_go::{CostToGo, Footprint, UNREACHABLE};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,13 +32,20 @@ pub struct SearchCounters {
     pub reached_penalty: DelayT,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchKind {
+    Forward,
+    ConstantUphill,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SearchRecord {
+    pub kind: SearchKind,
     pub iteration: u32,
     pub net: NetId,
     pub sink: WireId,
     pub sources: u32,
-    pub source_digest: u64,
+    pub source_digest: Option<u64>,
     pub path_digest: u64,
     pub path_pips: Option<u32>,
     pub manhattan: Option<u32>,
@@ -76,6 +83,12 @@ pub struct ReverseWork {
 }
 
 impl ReverseWork {
+    const NONE: Self = Self {
+        settled: 0,
+        known: 0,
+        elapsed: Duration::ZERO,
+    };
+
     pub fn measure(cost_to_go: &mut CostToGo, settle: impl FnOnce(&mut CostToGo) -> usize) -> Self {
         let start = Instant::now();
         let settled = settle(cost_to_go);
@@ -149,6 +162,22 @@ pub struct PassMemory {
     pub net_map_capacity: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct OverusedConnection {
+    pub iteration: u32,
+    pub net: NetId,
+    pub sink: WireId,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PassConnections {
+    pub iteration: u32,
+    pub nets: u32,
+    pub connections: u32,
+    pub nets_with_overuse: u32,
+    pub overused_connections: u32,
+}
+
 #[derive(Default)]
 pub struct Profile {
     pub searches: Vec<SearchRecord>,
@@ -158,6 +187,8 @@ pub struct Profile {
     pub sink_footprints: Vec<SinkFootprint>,
     pub net_overlaps: Vec<NetOverlap>,
     pub pass_memory: Vec<PassMemory>,
+    pub overused_connections: Vec<OverusedConnection>,
+    pub pass_connections: Vec<PassConnections>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -445,14 +476,15 @@ pub fn profiled_search<M: PathCostModel>(
     let elapsed = start.elapsed();
     let trace = &result.trace;
     let record = SearchRecord {
+        kind: SearchKind::Forward,
         iteration: ITERATION.load(Ordering::Relaxed),
         net,
         sink,
         sources: sources.len() as u32,
-        source_digest: set_digest(sources),
+        source_digest: stats.then(|| set_digest(sources)),
         path_digest: result.path.as_deref().map_or(0, path_digest),
         path_pips: result.path.as_ref().map(|path| path.len() as u32),
-        manhattan: min_manhattan(ctx, sources, sink),
+        manhattan: stats.then(|| min_manhattan(ctx, sources, sink)).flatten(),
         pops: trace.visit_count as u32,
         counters: trace.counters,
         exit: trace.exit,
@@ -490,6 +522,111 @@ pub fn profiled_search<M: PathCostModel>(
     }
     drop(session);
     result.path
+}
+
+/// Run the uphill search of one constant-net sink and record it as a
+/// [`SearchKind::ConstantUphill`] [`SearchRecord`].
+pub fn profiled_constant_search(
+    net: NetId,
+    sink: WireId,
+    search: impl FnOnce() -> AStarResult,
+) -> Option<Vec<PipId>> {
+    let start = Instant::now();
+    let result = search();
+    let elapsed = start.elapsed();
+    let record = SearchRecord {
+        kind: SearchKind::ConstantUphill,
+        iteration: ITERATION.load(Ordering::Relaxed),
+        net,
+        sink,
+        sources: 0,
+        source_digest: None,
+        path_digest: result.path.as_deref().map_or(0, path_digest),
+        path_pips: result.path.as_ref().map(|path| path.len() as u32),
+        manhattan: None,
+        pops: result.trace.visit_count as u32,
+        counters: result.trace.counters,
+        exit: result.trace.exit,
+        reached_wires: None,
+        elapsed,
+        reverse: ReverseWork::NONE,
+    };
+    SESSION
+        .lock()
+        .expect("profile session lock")
+        .profile
+        .searches
+        .push(record);
+    result.path
+}
+
+fn walks_overused_wire(
+    ctx: &Context,
+    state: &NegotiationState,
+    parents: &FxHashMap<WireId, PipId>,
+    sink: WireId,
+) -> bool {
+    let overused = |wire: WireId| state.wire_usage.get(&wire).is_some_and(|&usage| usage > 1);
+    let mut cursor = sink;
+    for _ in 0..=parents.len() {
+        if overused(cursor) {
+            return true;
+        }
+        match super::router2::tree_parent(ctx, parents, cursor) {
+            Some(pip) => cursor = ctx.chipdb().pip_src_wire(pip),
+            None => return false,
+        }
+    }
+    panic!("the route tree toward {sink:?} holds a cycle")
+}
+
+/// Before pass `iteration` replans, flag every connection whose sink to
+/// source path in its net's plan crosses a wire used more than once: the
+/// arcs upstream nextpnr router2 would rip up. Runs in stats mode only.
+pub fn scan_overused_connections<'a>(
+    ctx: &Context,
+    iteration: usize,
+    state: &NegotiationState,
+    plans: impl Iterator<Item = &'a RoutePlan>,
+) {
+    if !STATS.load(Ordering::SeqCst) {
+        return;
+    }
+    let iteration = u32::try_from(iteration).expect("iteration fits in u32");
+    let chipdb = ctx.chipdb();
+    let mut flagged = Vec::new();
+    let mut pass = PassConnections {
+        iteration,
+        nets: 0,
+        connections: 0,
+        nets_with_overuse: 0,
+        overused_connections: 0,
+    };
+    for plan in plans {
+        let parents: FxHashMap<WireId, PipId> = plan
+            .sink_routes
+            .iter()
+            .flat_map(|route| route.pips.iter())
+            .map(|&pip| (chipdb.pip_dst_wire(pip), pip))
+            .collect();
+        let before = flagged.len();
+        for route in &plan.sink_routes {
+            if walks_overused_wire(ctx, state, &parents, route.sink_wire) {
+                flagged.push(OverusedConnection {
+                    iteration,
+                    net: plan.net,
+                    sink: route.sink_wire,
+                });
+            }
+        }
+        pass.nets += 1;
+        pass.connections += plan.sink_routes.len() as u32;
+        pass.nets_with_overuse += u32::from(flagged.len() > before);
+    }
+    pass.overused_connections = flagged.len() as u32;
+    let mut session = SESSION.lock().expect("profile session lock");
+    session.profile.overused_connections.extend(flagged);
+    session.profile.pass_connections.push(pass);
 }
 
 struct CeilingSearch<'a> {

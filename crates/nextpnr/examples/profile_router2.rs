@@ -16,11 +16,14 @@ use nextpnr::netlist::NetId;
 use nextpnr::packer;
 use nextpnr::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use nextpnr::placer::Placer;
-use nextpnr::router::common::collect_routable_nets;
+use nextpnr::router::common::{
+    collect_routable_nets, collect_sink_wires, is_global_net, resolve_source_wire,
+    source_wire_const_value,
+};
 use nextpnr::router::profile::{self, CeilingHeuristic, Profile};
 use nextpnr::router::router2::{Router2, Router2Cfg};
 use rustc_hash::FxHasher;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
@@ -181,17 +184,18 @@ fn route_digest(ctx: &Context) -> u64 {
 
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
-    writeln!(file, "iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns").unwrap();
+    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns").unwrap();
     for r in &profile.searches {
         let c = r.counters;
         writeln!(
             file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{}",
+            "{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{}",
+            r.kind,
             r.iteration,
             r.net.raw(),
             r.sink.raw(),
             r.sources,
-            r.source_digest,
+            r.source_digest.map_or(-1, |digest| digest as i128),
             r.path_digest,
             r.path_pips.map_or(-1, i64::from),
             r.manhattan.map_or(-1, i64::from),
@@ -263,6 +267,25 @@ fn write_profile(profile: &Profile, out: &Path) {
         )
         .unwrap();
     }
+    let mut file = create(out, "pass_connections.csv");
+    writeln!(
+        file,
+        "iteration,nets,connections,nets_with_overuse,overused_connections"
+    )
+    .unwrap();
+    for p in &profile.pass_connections {
+        writeln!(
+            file,
+            "{},{},{},{},{}",
+            p.iteration, p.nets, p.connections, p.nets_with_overuse, p.overused_connections
+        )
+        .unwrap();
+    }
+    let mut file = create(out, "overused_connections.csv");
+    writeln!(file, "iteration,net,sink").unwrap();
+    for c in &profile.overused_connections {
+        writeln!(file, "{},{},{}", c.iteration, c.net.raw(), c.sink.raw()).unwrap();
+    }
     let mut file = create(out, "spans.csv");
     writeln!(file, "iteration,ns").unwrap();
     for s in &profile.spans {
@@ -330,6 +353,41 @@ fn write_profile(profile: &Profile, out: &Path) {
     }
 }
 
+fn write_nets(ctx: &Context, nets: &[NetId], out: &Path) {
+    let mut file = create(out, "nets.csv");
+    writeln!(
+        file,
+        "net,name,users,sinks,const_value,global,driver_type,driver_port,user_ports"
+    )
+    .unwrap();
+    for &net in nets {
+        let info = ctx.net(net);
+        let driver = info.driver_cell_port().expect("routable nets have a driver");
+        let user_ports: BTreeSet<&str> = info
+            .users()
+            .iter()
+            .map(|user| ctx.name_of(user.port))
+            .collect();
+        let const_value = resolve_source_wire(ctx, net)
+            .expect("source wire resolves")
+            .map_or(0, |wire| source_wire_const_value(ctx, wire));
+        writeln!(
+            file,
+            "{},\"{}\",{},{},{},{},{},{},{}",
+            net.raw(),
+            ctx.name_of(info.name_id()),
+            info.num_users(),
+            collect_sink_wires(ctx, net).len(),
+            const_value,
+            is_global_net(ctx, net),
+            ctx.cell(driver.cell).cell_type(),
+            ctx.name_of(driver.port),
+            user_ports.into_iter().collect::<Vec<_>>().join("|")
+        )
+        .unwrap();
+    }
+}
+
 fn write_bboxes(ctx: &Context, nets: &[NetId], margin: i32, out: &Path) {
     let mut file = create(out, "net_bbox.csv");
     writeln!(file, "net,x0,y0,x1,y1").unwrap();
@@ -389,6 +447,7 @@ fn main() {
     let nets = collect_routable_nets(&ctx);
     eprintln!("routable nets: {}", nets.len());
     write_bboxes(&ctx, &nets, cfg.bb_margin, &out);
+    write_nets(&ctx, &nets, &out);
 
     profile::start(mode == Mode::Stats);
     profile::sample_ceiling(parsed("NPNR_PROFILE_CEILING_RATE", 0));

@@ -248,7 +248,13 @@ fn const_route_r2(
         weight,
     };
     let is_goal = |ctx: &Context, wire: WireId| source_wire_const_value(ctx, wire) == const_val;
-    uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path
+    #[cfg(not(feature = "router-profile"))]
+    let path = uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path;
+    #[cfg(feature = "router-profile")]
+    let path = super::profile::profiled_constant_search(net_idx, sink_wire, || {
+        uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded)
+    });
+    path
 }
 
 type SinkCostsToGo = FxHashMap<WireId, CostToGo>;
@@ -514,7 +520,7 @@ fn sink_pins(
     Ok(pins)
 }
 
-fn tree_parent(ctx: &Context, parents: &FxHashMap<WireId, PipId>, wire: WireId) -> Option<PipId> {
+pub(super) fn tree_parent(ctx: &Context, parents: &FxHashMap<WireId, PipId>, wire: WireId) -> Option<PipId> {
     if let Some(&pip) = parents.get(&wire) {
         return Some(pip);
     }
@@ -800,6 +806,13 @@ impl Router2 {
                 break;
             }
             negotiation.advance_costs(iteration)?;
+            #[cfg(feature = "router-profile")]
+            super::profile::scan_overused_connections(
+                ctx,
+                iteration,
+                &negotiation.state,
+                negotiation.plans.values().map(|planned| &planned.plan),
+            );
             #[cfg(feature = "router-profile")]
             super::profile::begin_iteration(iteration, &negotiation.state);
             let replanned = negotiation.planned_nets();
