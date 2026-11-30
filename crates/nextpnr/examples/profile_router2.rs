@@ -15,7 +15,7 @@ use nextpnr::packer;
 use nextpnr::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use nextpnr::placer::Placer;
 use nextpnr::router::common::collect_routable_nets;
-use nextpnr::router::profile::{self, Profile};
+use nextpnr::router::profile::{self, CeilingHeuristic, Profile};
 use nextpnr::router::router2::{Router2, Router2Cfg};
 use rustc_hash::FxHasher;
 use std::collections::{BTreeMap, HashMap};
@@ -199,6 +199,41 @@ fn write_profile(profile: &Profile, out: &Path) {
         )
         .unwrap();
     }
+    let mut file = create(out, "ceiling.csv");
+    write!(file, "iteration,net,sink,sources,path_pips,cost").unwrap();
+    for heuristic in CeilingHeuristic::ALL {
+        write!(file, ",pops_{heuristic:?}").unwrap();
+    }
+    writeln!(
+        file,
+        ",settled_exact,settled_base_cost,settled_hops,base_cost_within_path_cost"
+    )
+    .unwrap();
+    for c in &profile.ceiling {
+        write!(
+            file,
+            "{},{},{},{},{},{}",
+            c.iteration,
+            c.net.raw(),
+            c.sink.raw(),
+            c.sources,
+            c.path_pips,
+            c.runs[0].cost
+        )
+        .unwrap();
+        for run in &c.runs {
+            write!(file, ",{}", run.pops).unwrap();
+        }
+        writeln!(
+            file,
+            ",{},{},{},{}",
+            c.settled.exact,
+            c.settled.base_cost,
+            c.settled.hops,
+            c.settled.base_cost_within_path_cost
+        )
+        .unwrap();
+    }
     let mut file = create(out, "cost_diffs.csv");
     writeln!(file, "iteration,tracked_wires,changed,usage_changed,history_changed,present_scale_changed,reached_previous_iteration,changed_and_reached").unwrap();
     for d in &profile.cost_diffs {
@@ -284,6 +319,7 @@ fn main() {
     write_bboxes(&ctx, &nets, cfg.bb_margin, &out);
 
     profile::start(mode == Mode::Stats);
+    profile::sample_ceiling(parsed("NPNR_PROFILE_CEILING_RATE", 0));
     let sampler = (mode == Mode::Timing).then(|| {
         pprof::ProfilerGuardBuilder::default()
             .frequency(parsed("NPNR_PROFILE_HZ", 499))

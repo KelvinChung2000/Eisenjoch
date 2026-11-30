@@ -172,7 +172,15 @@ pub fn astar_route_r2(
     #[cfg(not(feature = "router-profile"))]
     let path = super::astar::astar_search(ctx, &model, src_wires, dst_wire, &opts).path;
     #[cfg(feature = "router-profile")]
-    let path = super::profile::profiled_search(ctx, &model, src_wires, dst_wire, net_idx, opts);
+    let path = super::profile::profiled_search(
+        ctx,
+        &model,
+        src_wires,
+        dst_wire,
+        net_idx,
+        opts,
+        (state.cfg.base_cost * R2_COST_SCALE) as DelayT,
+    );
     path
 }
 
