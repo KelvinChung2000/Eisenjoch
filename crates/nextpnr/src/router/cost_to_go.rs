@@ -35,13 +35,7 @@ impl FloorPenalty {
 #[derive(Clone, Copy, Debug)]
 pub struct Footprint {
     pub settled: usize,
-    pub tentative: usize,
-    pub map_capacity: usize,
-    pub map_slot_bytes: usize,
-    pub frontier_len: usize,
-    pub frontier_live: usize,
-    pub frontier_capacity: usize,
-    pub frontier_entry_bytes: usize,
+    pub retained_bytes: usize,
 }
 
 /// The least tentative distance once a settle call returns.
@@ -70,31 +64,76 @@ impl FrontierEntry {
     }
 }
 
-/// Tentative distances and the heap of one settle call.
+/// Settled distances in node order, searched by bisection.
+#[derive(Default)]
+struct SettledNodes {
+    nodes: Box<[DenseWire]>,
+    distances: Box<[DelayT]>,
+}
+
+impl SettledNodes {
+    fn get(&self, node: DenseWire) -> Option<DelayT> {
+        self.nodes
+            .binary_search(&node)
+            .ok()
+            .map(|index| self.distances[index])
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (DenseWire, DelayT)> + '_ {
+        self.nodes
+            .iter()
+            .copied()
+            .zip(self.distances.iter().copied())
+    }
+
+    fn from_unsorted(mut settled: Vec<(DenseWire, DelayT)>) -> Self {
+        settled.sort_unstable_by_key(|&(node, _)| node);
+        let (nodes, distances): (Vec<DenseWire>, Vec<DelayT>) = settled.into_iter().unzip();
+        Self {
+            nodes: nodes.into_boxed_slice(),
+            distances: distances.into_boxed_slice(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Label {
+    Tentative(DelayT),
+    Settled(DelayT),
+}
+
+/// Every label of one settle call and its heap, rebuilt from the settled set.
 #[derive(Default)]
 struct Frontier {
-    tentative: FxHashMap<DenseWire, DelayT>,
+    labels: FxHashMap<DenseWire, Label>,
     heap: BinaryHeap<Reverse<FrontierEntry>>,
 }
 
 impl Frontier {
     fn offer(&mut self, node: DenseWire, distance: DelayT) {
-        match self.tentative.entry(node) {
-            Entry::Occupied(mut known) if distance < *known.get() => {
-                known.insert(distance);
-            }
-            Entry::Occupied(_) => return,
+        match self.labels.entry(node) {
+            Entry::Occupied(mut known) => match *known.get() {
+                Label::Tentative(previous) if distance < previous => {
+                    known.insert(Label::Tentative(distance));
+                }
+                Label::Tentative(_) | Label::Settled(_) => return,
+            },
             Entry::Vacant(vacant) => {
-                vacant.insert(distance);
+                vacant.insert(Label::Tentative(distance));
             }
         }
         self.heap.push(Reverse(FrontierEntry::new(distance, node)));
     }
 
-    fn pop_live(&mut self) -> Option<FrontierEntry> {
+    fn is_live(&self, entry: FrontierEntry) -> bool {
+        self.labels.get(&entry.node()) == Some(&Label::Tentative(entry.distance()))
+    }
+
+    fn settle_next(&mut self) -> Option<FrontierEntry> {
         while let Some(Reverse(entry)) = self.heap.pop() {
-            if self.tentative.get(&entry.node()) == Some(&entry.distance()) {
-                self.tentative.remove(&entry.node());
+            if self.is_live(entry) {
+                self.labels
+                    .insert(entry.node(), Label::Settled(entry.distance()));
                 return Some(entry);
             }
         }
@@ -103,12 +142,24 @@ impl Frontier {
 
     fn radius(&mut self) -> Radius {
         while let Some(&Reverse(entry)) = self.heap.peek() {
-            if self.tentative.get(&entry.node()) == Some(&entry.distance()) {
+            if self.is_live(entry) {
                 return Radius::Open(entry.distance());
             }
             self.heap.pop();
         }
         Radius::Exhausted
+    }
+
+    fn into_settled(self) -> SettledNodes {
+        SettledNodes::from_unsorted(
+            self.labels
+                .into_iter()
+                .filter_map(|(node, label)| match label {
+                    Label::Settled(distance) => Some((node, distance)),
+                    Label::Tentative(_) => None,
+                })
+                .collect(),
+        )
     }
 }
 
@@ -119,7 +170,7 @@ pub struct CostToGo {
     bbox: BoundingBox,
     floor_penalty: FloorPenalty,
     dense: DenseWires,
-    settled: FxHashMap<DenseWire, DelayT>,
+    settled: SettledNodes,
     radius: Radius,
 }
 
@@ -135,7 +186,7 @@ impl CostToGo {
             bbox,
             floor_penalty,
             dense: ctx.chipdb().dense_wires(),
-            settled: FxHashMap::default(),
+            settled: SettledNodes::default(),
             radius: Radius::Open(0),
         }
     }
@@ -150,7 +201,7 @@ impl CostToGo {
 
     /// Nodes this cost-to-go has an exact distance for.
     pub fn settled_nodes(&self) -> usize {
-        self.settled.len()
+        self.settled.nodes.len()
     }
 
     /// Settle nodes until one of `sources` is settled or the box is exhausted.
@@ -158,31 +209,34 @@ impl CostToGo {
     pub fn settle_until_any(&mut self, ctx: &Context, sources: &FxHashSet<WireId>) -> usize {
         let any_settled = sources
             .iter()
-            .any(|&source| self.settled.contains_key(&self.dense.dense(source)));
+            .any(|&source| self.settled.get(self.dense.dense(source)).is_some());
         if any_settled || self.radius == Radius::Exhausted {
             return 0;
         }
         let mut frontier = self.rebuild_frontier(ctx);
         let mut settled = 0usize;
-        while let Some(entry) = frontier.pop_live() {
+        while let Some(entry) = frontier.settle_next() {
             settled += 1;
-            self.settled.insert(entry.node(), entry.distance());
             self.relax_uphill(ctx, entry, &mut frontier);
             if sources.contains(&self.dense.wire(entry.node())) {
                 break;
             }
         }
         self.radius = frontier.radius();
+        self.settled = frontier.into_settled();
         settled
     }
 
     fn rebuild_frontier(&self, ctx: &Context) -> Frontier {
         let mut frontier = Frontier::default();
-        let sink = self.dense.dense(self.sink);
-        if !self.settled.contains_key(&sink) {
-            frontier.offer(sink, 0);
-        }
-        for (&node, &distance) in &self.settled {
+        frontier.labels.reserve(self.settled.nodes.len());
+        frontier.labels.extend(
+            self.settled
+                .iter()
+                .map(|(node, distance)| (node, Label::Settled(distance))),
+        );
+        frontier.offer(self.dense.dense(self.sink), 0);
+        for (node, distance) in self.settled.iter() {
             self.relax_uphill(ctx, FrontierEntry::new(distance, node), &mut frontier);
         }
         frontier
@@ -197,36 +251,29 @@ impl CostToGo {
                 return;
             }
             let from = self.dense.dense(chipdb.pip_src_wire(pip));
-            if !self.settled.contains_key(&from) {
-                frontier.offer(from, arrival + default_pip_cost(ctx, pip));
-            }
+            frontier.offer(from, arrival + default_pip_cost(ctx, pip));
         });
     }
 
     #[cfg(feature = "router-profile")]
     pub fn footprint(&self) -> Footprint {
         Footprint {
-            settled: self.settled.len(),
-            tentative: 0,
-            map_capacity: self.settled.capacity(),
-            map_slot_bytes: size_of::<(DenseWire, DelayT)>(),
-            frontier_len: 0,
-            frontier_live: 0,
-            frontier_capacity: 0,
-            frontier_entry_bytes: size_of::<Reverse<FrontierEntry>>(),
+            settled: self.settled.nodes.len(),
+            retained_bytes: size_of_val(&*self.settled.nodes)
+                + size_of_val(&*self.settled.distances),
         }
     }
 
     #[cfg(feature = "router-profile")]
     pub fn settled_keys(&self) -> impl Iterator<Item = WireId> + '_ {
-        self.settled.keys().map(|&node| self.dense.wire(node))
+        self.settled.nodes.iter().map(|&node| self.dense.wire(node))
     }
 
     /// Lower bound on the Router2 cost from `node` to the sink: the settled
     /// distance, else the frontier radius, else [`UNREACHABLE`].
     pub fn lower_bound(&self, node: WireId) -> DelayT {
-        match (self.settled.get(&self.dense.dense(node)), self.radius) {
-            (Some(&distance), _) => distance,
+        match (self.settled.get(self.dense.dense(node)), self.radius) {
+            (Some(distance), _) => distance,
             (None, Radius::Open(radius)) => radius,
             (None, Radius::Exhausted) => UNREACHABLE,
         }
