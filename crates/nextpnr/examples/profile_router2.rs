@@ -289,17 +289,23 @@ fn write_profile(profile: &Profile, out: &Path) {
         .unwrap();
     }
     let mut file = create(out, "sink_footprint.csv");
-    writeln!(file, "iteration,net,sink,settled,retained_bytes").unwrap();
+    writeln!(
+        file,
+        "iteration,net,sink,settled,retained_bytes,tiles,max_distance"
+    )
+    .unwrap();
     for f in &profile.sink_footprints {
         let p = f.footprint;
         writeln!(
             file,
-            "{},{},{},{},{}",
+            "{},{},{},{},{},{},{}",
             f.iteration,
             f.net.raw(),
             f.sink.raw(),
             p.settled,
-            p.retained_bytes
+            p.retained_bytes,
+            p.tiles,
+            p.max_distance
         )
         .unwrap();
     }

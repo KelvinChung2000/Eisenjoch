@@ -36,6 +36,8 @@ impl FloorPenalty {
 pub struct Footprint {
     pub settled: usize,
     pub retained_bytes: usize,
+    pub tiles: usize,
+    pub max_distance: DelayT,
 }
 
 /// The least tentative distance once a settle call returns.
@@ -64,35 +66,113 @@ impl FrontierEntry {
     }
 }
 
-/// Settled distances in node order, searched by bisection.
+/// Distances of one sink in 16 bits when the largest fits, else in 32.
+enum Distances {
+    Narrow(Box<[u16]>),
+    Wide(Box<[DelayT]>),
+}
+
+impl Default for Distances {
+    fn default() -> Self {
+        Self::Narrow(Box::default())
+    }
+}
+
+impl Distances {
+    fn new(distances: Vec<DelayT>) -> Self {
+        let narrow: Result<Box<[u16]>, _> = distances
+            .iter()
+            .map(|&distance| u16::try_from(distance))
+            .collect();
+        match narrow {
+            Ok(narrow) => Self::Narrow(narrow),
+            Err(_) => Self::Wide(distances.into_boxed_slice()),
+        }
+    }
+
+    fn get(&self, index: usize) -> DelayT {
+        match self {
+            Self::Narrow(distances) => DelayT::from(distances[index]),
+            Self::Wide(distances) => distances[index],
+        }
+    }
+}
+
+/// Settled distances in node order. Nodes that share their top 16 bits form
+/// one group, so an entry keeps only its low 16 bits; both levels bisect.
 #[derive(Default)]
 struct SettledNodes {
-    nodes: Box<[DenseWire]>,
-    distances: Box<[DelayT]>,
+    group_highs: Box<[u16]>,
+    group_ends: Box<[u32]>,
+    lows: Box<[u16]>,
+    distances: Distances,
+}
+
+fn split(node: DenseWire) -> (u16, u16) {
+    ((node.raw() >> 16) as u16, node.raw() as u16)
+}
+
+fn join(high: u16, low: u16) -> DenseWire {
+    DenseWire::from_raw((u32::from(high) << 16) | u32::from(low))
 }
 
 impl SettledNodes {
+    fn len(&self) -> usize {
+        self.lows.len()
+    }
+
+    fn group(&self, group: usize) -> std::ops::Range<usize> {
+        let start = group
+            .checked_sub(1)
+            .map_or(0, |previous| self.group_ends[previous]);
+        start as usize..self.group_ends[group] as usize
+    }
+
     fn get(&self, node: DenseWire) -> Option<DelayT> {
-        self.nodes
-            .binary_search(&node)
-            .ok()
-            .map(|index| self.distances[index])
+        let (high, low) = split(node);
+        let group = self.group(self.group_highs.binary_search(&high).ok()?);
+        let offset = self.lows[group.clone()].binary_search(&low).ok()?;
+        Some(self.distances.get(group.start + offset))
     }
 
     fn iter(&self) -> impl Iterator<Item = (DenseWire, DelayT)> + '_ {
-        self.nodes
+        self.group_highs
             .iter()
-            .copied()
-            .zip(self.distances.iter().copied())
+            .enumerate()
+            .flat_map(move |(group, &high)| {
+                self.group(group)
+                    .map(move |index| (join(high, self.lows[index]), self.distances.get(index)))
+            })
     }
 
     fn from_unsorted(mut settled: Vec<(DenseWire, DelayT)>) -> Self {
         settled.sort_unstable_by_key(|&(node, _)| node);
-        let (nodes, distances): (Vec<DenseWire>, Vec<DelayT>) = settled.into_iter().unzip();
-        Self {
-            nodes: nodes.into_boxed_slice(),
-            distances: distances.into_boxed_slice(),
+        let mut group_highs = Vec::new();
+        let mut group_ends = Vec::new();
+        let mut end = 0u32;
+        for group in settled.chunk_by(|&(a, _), &(b, _)| split(a).0 == split(b).0) {
+            end += u32::try_from(group.len()).expect("a sink settles fewer than 2^32 nodes");
+            group_highs.push(split(group[0].0).0);
+            group_ends.push(end);
         }
+        Self {
+            group_highs: group_highs.into_boxed_slice(),
+            group_ends: group_ends.into_boxed_slice(),
+            lows: settled.iter().map(|&(node, _)| split(node).1).collect(),
+            distances: Distances::new(settled.into_iter().map(|(_, distance)| distance).collect()),
+        }
+    }
+
+    #[cfg(feature = "router-profile")]
+    fn retained_bytes(&self) -> usize {
+        let distances = match &self.distances {
+            Distances::Narrow(distances) => size_of_val(&**distances),
+            Distances::Wide(distances) => size_of_val(&**distances),
+        };
+        size_of_val(&*self.group_highs)
+            + size_of_val(&*self.group_ends)
+            + size_of_val(&*self.lows)
+            + distances
     }
 }
 
@@ -201,7 +281,7 @@ impl CostToGo {
 
     /// Nodes this cost-to-go has an exact distance for.
     pub fn settled_nodes(&self) -> usize {
-        self.settled.nodes.len()
+        self.settled.len()
     }
 
     /// Settle nodes until one of `sources` is settled or the box is exhausted.
@@ -229,7 +309,7 @@ impl CostToGo {
 
     fn rebuild_frontier(&self, ctx: &Context) -> Frontier {
         let mut frontier = Frontier::default();
-        frontier.labels.reserve(self.settled.nodes.len());
+        frontier.labels.reserve(self.settled.len());
         frontier.labels.extend(
             self.settled
                 .iter()
@@ -258,15 +338,26 @@ impl CostToGo {
     #[cfg(feature = "router-profile")]
     pub fn footprint(&self) -> Footprint {
         Footprint {
-            settled: self.settled.nodes.len(),
-            retained_bytes: size_of_val(&*self.settled.nodes)
-                + size_of_val(&*self.settled.distances),
+            settled: self.settled.len(),
+            retained_bytes: self.settled.retained_bytes(),
+            tiles: self
+                .settled
+                .iter()
+                .collect::<Vec<_>>()
+                .chunk_by(|&(a, _), &(b, _)| self.dense.wire(a).tile() == self.dense.wire(b).tile())
+                .count(),
+            max_distance: self
+                .settled
+                .iter()
+                .map(|(_, distance)| distance)
+                .max()
+                .unwrap_or(0),
         }
     }
 
     #[cfg(feature = "router-profile")]
     pub fn settled_keys(&self) -> impl Iterator<Item = WireId> + '_ {
-        self.settled.nodes.iter().map(|&node| self.dense.wire(node))
+        self.settled.iter().map(|(node, _)| self.dense.wire(node))
     }
 
     /// Lower bound on the Router2 cost from `node` to the sink: the settled
