@@ -505,7 +505,8 @@ impl<'a> Validator<'a> {
         constids: &ConstIds<'_>,
     ) -> Result<(), ChipDbError> {
         match (naming, extra_data.offset) {
-            (FasmNaming::FabulousNames, _) | (FasmNaming::ExtraData, 0) => Ok(()),
+            (FasmNaming::FabulousNames | FasmNaming::XilinxUnported, _)
+            | (FasmNaming::ExtraData, 0) => Ok(()),
             (FasmNaming::ExtraData, offset) => {
                 let (start, pod) = self.pointee::<FasmFeaturePod>(at, offset)?;
                 constids.check(&field!(at.at(start), FasmFeaturePod, feature), pod.feature)

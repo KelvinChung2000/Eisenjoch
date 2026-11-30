@@ -13,12 +13,16 @@ pub(super) enum FasmNaming {
     ExtraData,
     /// FABulous's bitstream spec: pip `{src}.{dst}` and BEL prefix `{bel}`, both within the tile.
     FabulousNames,
+    /// Himbächel xilinx: `extra_data` holds `XlnxPipExtraDataPOD` and `XlnxBelExtraDataPOD`,
+    /// from which the uarch's `fasm.cc` derives features. Eisenjoch has no port, so none are readable.
+    XilinxUnported,
 }
 
 impl FasmNaming {
     pub(super) fn of(uarch: &[u8]) -> Self {
         match uarch {
             b"FABulous" => FasmNaming::FabulousNames,
+            b"xilinx" => FasmNaming::XilinxUnported,
             _ => FasmNaming::ExtraData,
         }
     }
@@ -502,6 +506,7 @@ impl ChipDb {
             ))),
             FasmNaming::ExtraData => Self::fasm_feature_id(&self.pip_info(pip).extra_data)
                 .map(|feature| Cow::Borrowed(self.fasm_feature_name(feature))),
+            FasmNaming::XilinxUnported => None,
         }
     }
 
@@ -511,6 +516,7 @@ impl ChipDb {
             FasmNaming::FabulousNames => Some(self.bel_name(bel)),
             FasmNaming::ExtraData => Self::fasm_feature_id(&self.bel_info(bel).extra_data)
                 .map(|feature| self.fasm_feature_name(feature)),
+            FasmNaming::XilinxUnported => None,
         }
     }
 

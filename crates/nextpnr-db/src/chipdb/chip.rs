@@ -132,6 +132,7 @@ impl ChipDb {
 pub(super) fn compiled_constids(uarch: &str) -> Vec<String> {
     match uarch {
         "FABulous" => parse_constids_inc(include_str!("fabulous_constids.inc")),
+        "xilinx" => parse_constids_inc(include_str!("xilinx_constids.inc")),
         _ => Vec::new(),
     }
 }
