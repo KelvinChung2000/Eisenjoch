@@ -5,6 +5,7 @@
 //!   NPNR_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
 //!   NPNR_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
 //!   NPNR_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
+//!   NPNR_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and asserts equal cost
 
 use nextpnr::checkpoint::{self, Checkpoint};
 use nextpnr::chipdb::{parse_constids_inc, BelId, ChipDb};
@@ -184,12 +185,12 @@ fn route_digest(ctx: &Context) -> u64 {
 
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
-    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns").unwrap();
+    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,upper_bound,nearest_source_cost").unwrap();
     for r in &profile.searches {
         let c = r.counters;
         writeln!(
             file,
-            "{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{}",
+            "{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{},{},{}",
             r.kind,
             r.iteration,
             r.net.raw(),
@@ -211,7 +212,9 @@ fn write_profile(profile: &Profile, out: &Path) {
             r.elapsed.as_nanos(),
             r.reverse.settled,
             r.reverse.known,
-            r.reverse.elapsed.as_nanos()
+            r.reverse.elapsed.as_nanos(),
+            r.upper_bound.map_or(-1, i64::from),
+            r.nearest_source_cost.map_or(-1, i64::from)
         )
         .unwrap();
     }
@@ -451,6 +454,7 @@ fn main() {
 
     profile::start(mode == Mode::Stats);
     profile::sample_ceiling(parsed("NPNR_PROFILE_CEILING_RATE", 0));
+    profile::rerun_at_nearest_source(parsed("NPNR_PROFILE_NEAREST_RERUN", 0) == 1);
     profile::record_footprints(parsed("NPNR_PROFILE_FOOTPRINT", 0) == 1);
     let sampler = (mode == Mode::Timing).then(|| {
         pprof::ProfilerGuardBuilder::default()

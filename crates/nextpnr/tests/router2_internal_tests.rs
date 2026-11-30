@@ -39,6 +39,7 @@ fn route_r2(
         state,
         &mut cost_to_go,
         DelayWeight::UNIT,
+        None,
     )
 }
 
@@ -488,6 +489,7 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         &state,
         &mut cost_to_go,
         DelayWeight::UNIT,
+        None,
     )
     .expect("the sink is reachable from its uphill chain");
     let floor = (state.cfg.base_cost * 100.0) as DelayT;
@@ -508,7 +510,7 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
     let penalty = floor_penalty(&state.cfg);
     let mut exhausted = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
-    exhausted.settle_until_any(&ctx, &FxHashSet::default());
+    exhausted.settle_beyond(&ctx, &FxHashSet::default(), None);
     let mut settle_order: Vec<(DelayT, WireId)> = ctx
         .chipdb()
         .wires()
@@ -523,13 +525,13 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     let stride = source_position.div_ceil(10).max(1);
 
     let mut single = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
-    let single_settled = single.settle_until_any(&ctx, &wire_set(&[source]));
+    let single_settled = single.settle_beyond(&ctx, &wire_set(&[source]), None);
     let mut resumed = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
     let mut resumed_settled = 0;
     for &(_, stop) in settle_order[..source_position].iter().step_by(stride) {
-        resumed_settled += resumed.settle_until_any(&ctx, &wire_set(&[stop]));
+        resumed_settled += resumed.settle_beyond(&ctx, &wire_set(&[stop]), None);
     }
-    resumed_settled += resumed.settle_until_any(&ctx, &wire_set(&[source]));
+    resumed_settled += resumed.settle_beyond(&ctx, &wire_set(&[source]), None);
 
     assert_eq!(resumed_settled, single_settled);
     for wire in ctx.chipdb().wires() {
@@ -538,5 +540,33 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
             single.lower_bound(wire),
             "lower bound of {wire:?}"
         );
+    }
+}
+
+#[rstest]
+fn settling_beyond_a_bound_settles_every_node_within_it(
+    #[values(10, 1_500)] source_rank: usize,
+    #[values(1, 6)] hops: usize,
+    #[values(0, 1, 2_000)] bound_above_source: DelayT,
+) {
+    let ctx = common::make_example_context();
+    let state = r2_state(&Router2Cfg::default());
+    let (source, sink) = source_and_sink(&ctx, source_rank, hops);
+    let penalty = floor_penalty(&state.cfg);
+    let mut exhausted = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    exhausted.settle_beyond(&ctx, &FxHashSet::default(), None);
+    let bound = exhausted.lower_bound(source) + bound_above_source;
+
+    let mut bounded = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    bounded.settle_beyond(&ctx, &wire_set(&[source]), Some(bound));
+
+    for wire in ctx.chipdb().wires() {
+        let exact = exhausted.lower_bound(wire);
+        let lower_bound = bounded.lower_bound(wire);
+        if exact <= bound {
+            assert_eq!(lower_bound, exact, "{wire:?} lies within {bound}");
+        } else {
+            assert!(lower_bound > bound && lower_bound <= exact, "{wire:?} lies beyond {bound}");
+        }
     }
 }

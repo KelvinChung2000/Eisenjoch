@@ -47,6 +47,23 @@ enum Radius {
     Exhausted,
 }
 
+/// How far past the nearest source distance an upper bound may push one
+/// settle call, as a multiple of that distance.
+const REACH_PER_NEAREST_SOURCE: DelayT = 3;
+
+impl Radius {
+    fn exceeds_target(self, nearest_source: Option<DelayT>, upper_bound: Option<DelayT>) -> bool {
+        match (self, nearest_source) {
+            (Self::Exhausted, _) => true,
+            (Self::Open(_), None) => false,
+            (Self::Open(radius), Some(nearest)) => {
+                let reach = nearest.saturating_mul(REACH_PER_NEAREST_SOURCE);
+                radius > nearest.max(upper_bound.map_or(nearest, |bound| bound.min(reach)))
+            }
+        }
+    }
+}
+
 /// `(distance, node)` packed so that integer order is the Dijkstra pop order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct FrontierEntry(u64);
@@ -284,22 +301,32 @@ impl CostToGo {
         self.settled.len()
     }
 
-    /// Settle nodes until one of `sources` is settled or the box is exhausted.
-    /// Returns how many nodes this call settled.
-    pub fn settle_until_any(&mut self, ctx: &Context, sources: &FxHashSet<WireId>) -> usize {
-        let any_settled = sources
+    /// Settle nodes until one of `sources` is settled and the radius exceeds
+    /// both its distance and `upper_bound`, or the box is exhausted. Returns
+    /// how many nodes this call settled.
+    pub fn settle_beyond(
+        &mut self,
+        ctx: &Context,
+        sources: &FxHashSet<WireId>,
+        upper_bound: Option<DelayT>,
+    ) -> usize {
+        let mut nearest = sources
             .iter()
-            .any(|&source| self.settled.get(self.dense.dense(source)).is_some());
-        if any_settled || self.radius == Radius::Exhausted {
+            .filter_map(|&source| self.settled.get(self.dense.dense(source)))
+            .min();
+        if self.radius.exceeds_target(nearest, upper_bound) {
             return 0;
         }
         let mut frontier = self.rebuild_frontier(ctx);
         let mut settled = 0usize;
-        while let Some(entry) = frontier.settle_next() {
+        while !frontier.radius().exceeds_target(nearest, upper_bound) {
+            let entry = frontier
+                .settle_next()
+                .expect("an open radius belongs to a live frontier entry");
             settled += 1;
             self.relax_uphill(ctx, entry, &mut frontier);
-            if sources.contains(&self.dense.wire(entry.node())) {
-                break;
+            if nearest.is_none() && sources.contains(&self.dense.wire(entry.node())) {
+                nearest = Some(entry.distance());
             }
         }
         self.radius = frontier.radius();

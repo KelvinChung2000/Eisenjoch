@@ -55,6 +55,8 @@ pub struct SearchRecord {
     pub reached_wires: Option<u32>,
     pub elapsed: Duration,
     pub reverse: ReverseWork,
+    pub upper_bound: Option<DelayT>,
+    pub nearest_source_cost: Option<DelayT>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,6 +216,7 @@ struct Session {
 static STATS: AtomicBool = AtomicBool::new(false);
 static FOOTPRINT: AtomicBool = AtomicBool::new(false);
 static CEILING_RATE: AtomicU64 = AtomicU64::new(0);
+static NEAREST_SOURCE_RERUN: AtomicBool = AtomicBool::new(false);
 static ITERATION: AtomicU32 = AtomicU32::new(0);
 static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(Mutex::default);
 
@@ -222,6 +225,12 @@ static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(Mutex::default);
 pub fn start(stats: bool) {
     STATS.store(stats, Ordering::SeqCst);
     *SESSION.lock().expect("profile session lock") = Session::default();
+}
+
+/// Re-run every forward search with its heuristic capped at the nearest
+/// source's, the radius at which a settle stopped before seed pruning.
+pub fn rerun_at_nearest_source(enabled: bool) {
+    NEAREST_SOURCE_RERUN.store(enabled, Ordering::SeqCst);
 }
 
 /// Check one search in `rate` (picked by a hash of net and sink) against the
@@ -465,7 +474,8 @@ pub fn profiled_search<M: PathCostModel>(
     net: NetId,
     opts: AStarOptions,
     reverse: ReverseWork,
-) -> Option<Vec<PipId>> {
+    upper_bound: Option<DelayT>,
+) -> AStarResult {
     let stats = STATS.load(Ordering::Relaxed);
     let opts = AStarOptions {
         retain_trace: stats,
@@ -491,6 +501,19 @@ pub fn profiled_search<M: PathCostModel>(
         reached_wires: stats.then_some(trace.visited.len() as u32),
         elapsed,
         reverse,
+        upper_bound,
+        nearest_source_cost: NEAREST_SOURCE_RERUN.load(Ordering::Relaxed).then(|| {
+            let model = CappedHeuristic {
+                inner: model,
+                cap: trace.counters.source_estimate,
+            };
+            let rerun = astar_search(ctx, &model, sources, sink, &opts);
+            assert_eq!(
+                rerun.trace.best_score, trace.best_score,
+                "net {net:?} sink {sink:?} costs the same under the heuristic capped at the nearest source"
+            );
+            rerun.trace.best_score
+        }),
     };
     let ceiling = match (CEILING_RATE.load(Ordering::Relaxed), &result.path) {
         (rate, Some(path))
@@ -521,7 +544,7 @@ pub fn profiled_search<M: PathCostModel>(
         session.reached.extend(trace.visited.keys().copied());
     }
     drop(session);
-    result.path
+    result
 }
 
 /// Run the uphill search of one constant-net sink and record it as a
@@ -550,6 +573,8 @@ pub fn profiled_constant_search(
         reached_wires: None,
         elapsed,
         reverse: ReverseWork::NONE,
+        upper_bound: None,
+        nearest_source_cost: None,
     };
     SESSION
         .lock()
@@ -692,6 +717,29 @@ impl<M: PathCostModel> PathCostModel for TableHeuristic<'_, M> {
     fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> DelayT {
         let node = ctx.chipdb().canonical_wire(wire);
         self.table.get(&node).copied().unwrap_or(UNREACHABLE)
+    }
+    fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
+        self.inner.is_blocked(ctx, wire)
+    }
+    fn bboxes(&self) -> &[BoundingBox] {
+        self.inner.bboxes()
+    }
+}
+
+struct CappedHeuristic<'a, M> {
+    inner: &'a M,
+    cap: DelayT,
+}
+
+impl<M: PathCostModel> PathCostModel for CappedHeuristic<'_, M> {
+    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
+        self.inner.pip_cost(ctx, pip)
+    }
+    fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
+        self.inner.wire_penalty(ctx, wire)
+    }
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+        self.inner.heuristic(ctx, wire, dst).min(self.cap)
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         self.inner.is_blocked(ctx, wire)
