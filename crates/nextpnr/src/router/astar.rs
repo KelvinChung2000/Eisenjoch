@@ -139,6 +139,14 @@ impl VisitBudget {
     pub fn limit_or_scaled(limit: Option<usize>) -> Self {
         limit.map_or(Self::Scaled, Self::Limit)
     }
+
+    fn max_visits(self, scaled: impl FnOnce() -> usize) -> usize {
+        match self {
+            Self::Scaled => scaled(),
+            Self::Limit(limit) => limit,
+            Self::Unbounded => usize::MAX,
+        }
+    }
 }
 
 /// Why the search loop exited.
@@ -514,13 +522,9 @@ pub fn astar_search<M: PathCostModel>(
         })
         .min()
         .unwrap_or(0);
-    let max_visits = match opts.visit_limit {
-        VisitBudget::Scaled => {
-            default_visit_limit_for_search(grid_area, min_manhattan, region_tiles)
-        }
-        VisitBudget::Limit(limit) => limit,
-        VisitBudget::Unbounded => usize::MAX,
-    };
+    let max_visits = opts
+        .visit_limit
+        .max_visits(|| default_visit_limit_for_search(grid_area, min_manhattan, region_tiles));
 
     for &src in src_wires {
         let hval = model.heuristic(ctx, src, dst_wire);
@@ -673,7 +677,7 @@ pub fn uphill_search_to<M, G>(
     model: &M,
     sink: WireId,
     is_goal: G,
-    visit_limit: Option<usize>,
+    visit_limit: VisitBudget,
 ) -> AStarResult
 where
     M: PathCostModel,
@@ -683,7 +687,7 @@ where
     let grid_area = (chipdb.width() as usize) * (chipdb.height() as usize);
     let (search_region, region_tiles) = build_search_region(chipdb, model.bboxes());
     let max_visits =
-        visit_limit.unwrap_or_else(|| default_visit_limit_for_search(grid_area, 0, region_tiles));
+        visit_limit.max_visits(|| default_visit_limit_for_search(grid_area, 0, region_tiles));
 
     let mut heap: BinaryHeap<QueueEntry> = BinaryHeap::with_capacity(16);
     let mut steps: FxHashMap<WireId, (PipId, WireId)> = FxHashMap::default();

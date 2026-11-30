@@ -190,7 +190,7 @@ fn const_route_r2(
         weight,
     };
     let is_goal = |ctx: &Context, wire: WireId| source_wire_const_value(ctx, wire) == const_val;
-    uphill_search_to(ctx, &model, sink_wire, is_goal, None).path
+    uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path
 }
 
 fn compute_route_r2(

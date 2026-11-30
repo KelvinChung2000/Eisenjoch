@@ -536,9 +536,17 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
     let is_goal = |ctx: &Context, wire: WireId| {
         nextpnr::router::common::source_wire_const_value(ctx, wire) == const_value
     };
-    let res = nextpnr::router::astar::uphill_search_to(&ctx, &ConstModel, sink, is_goal, None);
+    let res = nextpnr::router::astar::uphill_search_to(
+        &ctx,
+        &ConstModel,
+        sink,
+        is_goal,
+        nextpnr::router::astar::VisitBudget::Scaled,
+    );
 
-    let pips = res.path.expect("a constant sink is reachable from its own tile");
+    let pips = res
+        .path
+        .expect("a constant sink is reachable from its own tile");
     assert!(!pips.is_empty());
     let reached = db.pip_src_wire(pips[0]);
     assert_eq!(
