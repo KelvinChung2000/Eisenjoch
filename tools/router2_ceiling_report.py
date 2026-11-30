@@ -18,17 +18,37 @@ def report(ceiling: pl.DataFrame) -> None:
         f"gate 1: admissibility pairs={ceiling['admissibility_checks'].sum()} "
         f"consistency edges={ceiling['consistency_checks'].sum()} violations=0 (asserted in-run)"
     )
-    print(f"gate 2: searches at the exact optimum={ceiling.height} of {ceiling.height} (asserted in-run)")
-    for (iteration,), frame in ceiling.sort("iteration").group_by("iteration", maintain_order=True):
-        cost_differs = frame.filter(pl.col("cost_Current") != pl.col("cost_Manhattan")).height
-        path_differs = frame.filter(pl.col("path_Current") != pl.col("path_Manhattan")).height
+    print(
+        f"gate 2: searches at the exact optimum={ceiling.height} of {ceiling.height} (asserted in-run)"
+    )
+    for (iteration,), frame in ceiling.sort("iteration").group_by(
+        "iteration", maintain_order=True
+    ):
+        cost_differs = frame.filter(
+            pl.col("cost_Current") != pl.col("cost_Manhattan")
+        ).height
+        path_differs = frame.filter(
+            pl.col("path_Current") != pl.col("path_Manhattan")
+        ).height
         print(f"## iteration {iteration}, {frame.height} sampled searches")
         print(f"  cost differs from Manhattan rerun: {cost_differs}")
-        print(f"  equal cost, other path than Manhattan rerun: {path_differs - cost_differs}")
-        frame = frame.with_columns(
-            [(pl.col("pops_Manhattan") / pl.col(f"pops_{h}")).alias(f"manhattan_over_{h}") for h in ("Current", "Exact")]
+        print(
+            f"  equal cost, other path than Manhattan rerun: {path_differs - cost_differs}"
         )
-        for column in ["path_pips", *(f"pops_{h}" for h in HEURISTICS), "manhattan_over_Current", "manhattan_over_Exact"]:
+        frame = frame.with_columns(
+            [
+                (pl.col("pops_Manhattan") / pl.col(f"pops_{h}")).alias(
+                    f"manhattan_over_{h}"
+                )
+                for h in ("Current", "Exact")
+            ]
+        )
+        for column in [
+            "path_pips",
+            *(f"pops_{h}" for h in HEURISTICS),
+            "manhattan_over_Current",
+            "manhattan_over_Exact",
+        ]:
             print(quantile_row(frame, column))
         totals = {h: frame[f"pops_{h}"].sum() for h in HEURISTICS}
         print("  total pops: " + " ".join(f"{h}={v}" for h, v in totals.items()))
