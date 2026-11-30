@@ -282,9 +282,9 @@ fn compute_route_r2(
         let weight = weights.of(sink_wire);
         let pips = match const_val {
             0 => {
-                let cost_to_go = costs_to_go
-                    .entry(sink_wire)
-                    .or_insert_with(|| CostToGo::new(sink_wire, bbox, floor_penalty(&state.cfg)));
+                let cost_to_go = costs_to_go.entry(sink_wire).or_insert_with(|| {
+                    CostToGo::new(ctx, sink_wire, bbox, floor_penalty(&state.cfg))
+                });
                 assert_eq!(
                     *cost_to_go.bbox(),
                     bbox,

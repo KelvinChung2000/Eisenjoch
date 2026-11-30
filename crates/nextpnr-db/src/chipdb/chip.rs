@@ -64,6 +64,8 @@ pub struct ChipDb {
     /// Built on first use. See [`ChipDb::global_network`].
     pub(super) global_network: std::sync::OnceLock<rustc_hash::FxHashSet<WireId>>,
     pub(super) names: std::sync::OnceLock<super::names::NameIndex>,
+    /// Built on first use. See [`ChipDb::dense_wires`].
+    pub(super) dense_wires: std::sync::OnceLock<super::DenseWires>,
 }
 
 /// Constids that spell the same string collapsed to one representative, so a
@@ -125,6 +127,7 @@ impl ChipDb {
             constid_canon: std::sync::OnceLock::new(),
             global_network: std::sync::OnceLock::new(),
             names: std::sync::OnceLock::new(),
+            dense_wires: std::sync::OnceLock::new(),
         })
     }
 }

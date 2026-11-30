@@ -31,7 +31,7 @@ fn route_r2(
     state: &Router2State,
     bbox: BoundingBox,
 ) -> Option<Vec<PipId>> {
-    let mut cost_to_go = CostToGo::new(sink, bbox, floor_penalty(&state.cfg));
+    let mut cost_to_go = CostToGo::new(ctx, sink, bbox, floor_penalty(&state.cfg));
     astar_route_r2(
         ctx,
         &wire_set(sources),
@@ -471,7 +471,7 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         x1: chipdb.width() - 1,
         y1: chipdb.height() - 1,
     };
-    let mut cost_to_go = CostToGo::new(sink, bbox, floor_penalty(&state.cfg));
+    let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, floor_penalty(&state.cfg));
     let path = astar_route_r2(
         &ctx,
         &wire_set(&[source]),

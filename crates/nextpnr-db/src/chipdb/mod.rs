@@ -15,7 +15,7 @@ mod validate;
 pub use access::RegArcInfo;
 pub use chip::{parse_constids_inc, ChipDb};
 pub use grid::Loc;
-pub use ids::{BelId, PipId, WireId};
+pub use ids::{BelId, DenseWire, DenseWires, PipId, WireId};
 pub use names::{NameError, NameKind};
 pub use pod::*;
 pub use relptr::{RelPtr, RelSlice};

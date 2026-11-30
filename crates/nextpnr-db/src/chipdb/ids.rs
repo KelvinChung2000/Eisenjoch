@@ -115,3 +115,63 @@ define_packed_id! {
     /// Packs tile and index into a single u64 for efficient storage and hashing.
     PipId
 }
+
+/// A [`WireId`] packed into 32 bits by [`DenseWires`]. Ordering agrees with
+/// [`WireId::raw`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DenseWire(u32);
+
+impl DenseWire {
+    #[inline]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+/// Packs every tile wire of one chipdb as `tile << index_bits | index`,
+/// with `index_bits` wide enough for the largest tile type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DenseWires {
+    tiles: i32,
+    index_bits: u32,
+}
+
+impl DenseWires {
+    /// Panics when `tiles` tiles of up to `max_tile_wires` wires each need
+    /// more than 32 bits.
+    pub fn new(tiles: i32, max_tile_wires: usize) -> Self {
+        let max_index = u32::try_from(max_tile_wires.saturating_sub(1))
+            .expect("a tile has at most u32::MAX wires");
+        let index_bits = u32::BITS - max_index.leading_zeros();
+        let tile_count = u64::try_from(tiles).expect("the tile count is non-negative");
+        assert!(
+            tile_count << index_bits <= 1 << u32::BITS,
+            "{tiles} tiles of up to {max_tile_wires} wires fit a 32-bit dense wire"
+        );
+        Self { tiles, index_bits }
+    }
+
+    #[inline]
+    pub fn dense(self, wire: WireId) -> DenseWire {
+        let (tile, index) = (wire.tile(), wire.index());
+        assert!(
+            (0..self.tiles).contains(&tile) && index >= 0 && (index as u32) >> self.index_bits == 0,
+            "{wire:?} is a tile wire of this chipdb"
+        );
+        DenseWire(((tile as u32) << self.index_bits) | index as u32)
+    }
+
+    #[inline]
+    pub fn wire(self, dense: DenseWire) -> WireId {
+        let index_mask = (1u32 << self.index_bits) - 1;
+        WireId::new(
+            (dense.0 >> self.index_bits) as i32,
+            (dense.0 & index_mask) as i32,
+        )
+    }
+}

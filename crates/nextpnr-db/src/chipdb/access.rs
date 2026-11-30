@@ -294,6 +294,21 @@ impl ChipDb {
         self.width() * self.height()
     }
 
+    /// The 32-bit packing of this chipdb's tile wires. Built once, on first use.
+    pub fn dense_wires(&self) -> DenseWires {
+        *self.dense_wires.get_or_init(|| {
+            let max_tile_wires = self
+                .chip_info()
+                .tile_types
+                .get()
+                .iter()
+                .map(|tile_type| tile_type.wires.get().len())
+                .max()
+                .unwrap_or(0);
+            DenseWires::new(self.num_tiles(), max_tile_wires)
+        })
+    }
+
     pub fn name(&self) -> &str {
         let ptr = self.chip_info().name.get();
         unsafe {
