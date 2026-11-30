@@ -18,9 +18,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::time::{Duration, Instant};
 
-use super::astar::{
-    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, VisitBudget,
-};
+use super::astar::{default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, VisitBudget};
 use super::common::{
     apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
     resolve_source_wire, source_wire_const_value, NegotiationCfg, NegotiationState, RoutePlan,
@@ -171,7 +169,11 @@ pub fn astar_route_r2(
         retain_trace: false,
         stop_on_first_touch: false,
     };
-    astar_search(ctx, &model, src_wires, dst_wire, &opts).path
+    #[cfg(not(feature = "router-profile"))]
+    let path = super::astar::astar_search(ctx, &model, src_wires, dst_wire, &opts).path;
+    #[cfg(feature = "router-profile")]
+    let path = super::profile::profiled_search(ctx, &model, src_wires, dst_wire, net_idx, opts);
+    path
 }
 
 fn const_route_r2(
@@ -687,6 +689,8 @@ impl Router2 {
             .iter()
             .map(|&net| sink_weights(&timing, net))
             .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(feature = "router-profile")]
+        super::profile::begin_iteration(0, &negotiation.state);
         let initial: Vec<RoutePlan> = sources
             .par_iter()
             .zip(&weights)
@@ -713,6 +717,8 @@ impl Router2 {
                 break;
             }
             negotiation.advance_costs(iteration)?;
+            #[cfg(feature = "router-profile")]
+            super::profile::begin_iteration(iteration, &negotiation.state);
             let replanned = negotiation.planned_nets();
             for &net in &replanned {
                 negotiation.withdraw(net);
@@ -743,6 +749,8 @@ impl Router2 {
             iterations.push(record);
         }
 
+        #[cfg(feature = "router-profile")]
+        super::profile::end_routing();
         let overused = negotiation.overused_wires();
         if overused != 0 {
             return Err(RouterError::Congestion(cfg.max_iterations, overused));

@@ -181,6 +181,8 @@ pub struct AStarTrace {
     /// (the parent pip belongs to `came_from_wire`'s traversal). Used for
     /// path reconstruction and post-mortem diagnostics.
     pub visited: FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
+    #[cfg(feature = "router-profile")]
+    pub counters: super::profile::SearchCounters,
 }
 
 /// Result of a call to [`astar_search`].
@@ -500,6 +502,8 @@ pub fn astar_search<M: PathCostModel>(
                 } else {
                     FxHashMap::default()
                 },
+                #[cfg(feature = "router-profile")]
+                counters: Default::default(),
             },
         };
     }
@@ -526,8 +530,18 @@ pub fn astar_search<M: PathCostModel>(
         .visit_limit
         .max_visits(|| default_visit_limit_for_search(grid_area, min_manhattan, region_tiles));
 
+    #[cfg(feature = "router-profile")]
+    let mut counters = super::profile::SearchCounters {
+        source_estimate: DelayT::MAX,
+        ..Default::default()
+    };
     for &src in src_wires {
         let hval = model.heuristic(ctx, src, dst_wire);
+        #[cfg(feature = "router-profile")]
+        {
+            counters.pushes += 1;
+            counters.source_estimate = counters.source_estimate.min(hval);
+        }
         heap.push(QueueEntry {
             wire: src,
             at: src,
@@ -559,6 +573,10 @@ pub fn astar_search<M: PathCostModel>(
         // score, the current entry is obsolete.
         if let Some(prev_score) = visited.score(entry.wire) {
             if entry.cost + entry.penalty > prev_score {
+                #[cfg(feature = "router-profile")]
+                {
+                    counters.stale_pops += 1;
+                }
                 continue;
             }
         }
@@ -568,6 +586,11 @@ pub fn astar_search<M: PathCostModel>(
         if !opts.exhaustive && entry.wire == dst_wire {
             best_score = entry.cost + entry.penalty;
             reached = true;
+            #[cfg(feature = "router-profile")]
+            {
+                counters.reached_cost = entry.cost;
+                counters.reached_penalty = entry.penalty;
+            }
             break;
         }
 
@@ -575,6 +598,10 @@ pub fn astar_search<M: PathCostModel>(
         // member drives all leave the same conductor.
         if !nodes_expanded.insert(entry.wire) {
             continue;
+        }
+        #[cfg(feature = "router-profile")]
+        {
+            counters.expanded += 1;
         }
 
         let mut touched_dst = false;
@@ -613,6 +640,10 @@ pub fn astar_search<M: PathCostModel>(
 
             let at = chipdb.pip_dst_tile_wire(pip);
             let hval = model.heuristic(ctx, at, dst_wire);
+            #[cfg(feature = "router-profile")]
+            {
+                counters.pushes += 1;
+            }
             heap.push(QueueEntry {
                 wire: next_wire,
                 at,
@@ -655,6 +686,8 @@ pub fn astar_search<M: PathCostModel>(
             exit,
             min_approach,
             visited: visited.into_trace_visited(),
+            #[cfg(feature = "router-profile")]
+            counters,
         },
     }
 }
@@ -773,6 +806,8 @@ where
             exit,
             min_approach: 0,
             visited: FxHashMap::default(),
+            #[cfg(feature = "router-profile")]
+            counters: Default::default(),
         },
     }
 }

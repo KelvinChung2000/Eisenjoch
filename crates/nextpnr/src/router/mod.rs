@@ -6,6 +6,8 @@ pub mod edit;
 pub mod lookahead;
 pub mod maze;
 pub mod native;
+#[cfg(feature = "router-profile")]
+pub mod profile;
 pub mod raster;
 pub mod router2;
 pub mod timing_refine;

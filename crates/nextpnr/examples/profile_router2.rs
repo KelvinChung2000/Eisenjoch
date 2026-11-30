@@ -1,0 +1,328 @@
+//! Route one placed design with Router2 and write its search profile.
+//!
+//!   NPNR_PROFILE_MODE=timing|stats|graph NPNR_PROFILE_OUT=<dir>
+//!   NPNR_PROFILE_FIXTURE=<npnr_baseline dir> | NPNR_PROFILE_CHIPDB + NPNR_PROFILE_DESIGN
+//!   NPNR_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
+
+use nextpnr::checkpoint::{self, Checkpoint};
+use nextpnr::chipdb::{parse_constids_inc, BelId, ChipDb};
+use nextpnr::common::PlaceStrength;
+use nextpnr::context::Context;
+use nextpnr::frontend::parse_json;
+use nextpnr::metrics::compute_bbox;
+use nextpnr::netlist::NetId;
+use nextpnr::packer;
+use nextpnr::placer::heap::{PlacerHeap, PlacerHeapCfg};
+use nextpnr::placer::Placer;
+use nextpnr::router::common::collect_routable_nets;
+use nextpnr::router::profile::{self, Profile};
+use nextpnr::router::router2::{Router2, Router2Cfg};
+use rustc_hash::FxHasher;
+use std::collections::{BTreeMap, HashMap};
+use std::env;
+use std::fs::File;
+use std::hash::{Hash, Hasher};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Timing,
+    Stats,
+    Graph,
+}
+
+fn required(var: &str) -> String {
+    env::var(var).unwrap_or_else(|_| panic!("{var} must be set"))
+}
+
+fn parsed<T: std::str::FromStr>(var: &str, default: T) -> T {
+    env::var(var).map_or(default, |value| {
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("{var} must parse, got {value}"))
+    })
+}
+
+fn fixture_context(dir: &Path) -> Context {
+    let constids = std::fs::read_to_string(dir.join("constids.inc")).expect("fixture constids");
+    let db = ChipDb::load_with_known_constids(
+        &dir.join("shared_chipdb.bin"),
+        &parse_constids_inc(&constids),
+    )
+    .expect("fixture chipdb loads");
+    let mut ctx = Context::new(db);
+    let json = std::fs::read_to_string(dir.join("placed.json")).expect("fixture placed design");
+    ctx.design = parse_json(&json, &ctx.id_pool).expect("placed design parses");
+    packer::passes::remove_nextpnr_iobs(&mut ctx).expect("pseudo-cells trim");
+    let bels: HashMap<String, BelId> = ctx
+        .chipdb()
+        .bels()
+        .map(|bel| {
+            let loc = ctx.chipdb().bel_loc(bel);
+            (
+                format!("X{}Y{}/{}", loc.x, loc.y, ctx.chipdb().bel_name(bel)),
+                bel,
+            )
+        })
+        .collect();
+    let bel_attr = ctx.id("NEXTPNR_BEL");
+    let bindings: Vec<_> = ctx
+        .design
+        .iter_alive_cells()
+        .filter_map(|(cell, info)| Some((bels[info.attrs.get(&bel_attr)?.as_str().as_str()], cell)))
+        .collect();
+    for (bel, cell) in bindings {
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
+    }
+    ctx
+}
+
+fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
+    let db = ChipDb::load(Path::new(chipdb)).expect("load chipdb");
+    let mut ctx = Context::new(db);
+    let json = std::fs::read_to_string(design).expect("read design");
+    ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
+    packer::pack(&mut ctx, None).expect("pack");
+    if placement.exists() {
+        let saved = Checkpoint::load_from_file(placement).expect("load placement");
+        let report = checkpoint::restore(&mut ctx, &saved).expect("restore placement");
+        assert!(
+            report.cells_to_place.is_empty(),
+            "placement checkpoint covers every cell"
+        );
+        return ctx;
+    }
+    let start = Instant::now();
+    let cfg = PlacerHeapCfg {
+        seed: 42,
+        max_iterations: parsed(
+            "NPNR_PROFILE_HEAP_ITERS",
+            PlacerHeapCfg::default().max_iterations,
+        ),
+        ..PlacerHeapCfg::default()
+    };
+    PlacerHeap.place(&mut ctx, &cfg).expect("place");
+    eprintln!("placed in {:.1}s", start.elapsed().as_secs_f64());
+    checkpoint::save(&ctx, placement).expect("save placement");
+    ctx
+}
+
+fn load_context() -> Context {
+    match env::var("NPNR_PROFILE_FIXTURE") {
+        Ok(dir) => fixture_context(Path::new(&dir)),
+        Err(_) => placed_context(
+            &required("NPNR_PROFILE_CHIPDB"),
+            &required("NPNR_PROFILE_DESIGN"),
+            Path::new(&required("NPNR_PROFILE_PLACEMENT")),
+        ),
+    }
+}
+
+fn create(out: &Path, name: &str) -> BufWriter<File> {
+    BufWriter::new(File::create(out.join(name)).expect("create output file"))
+}
+
+fn write_graph(ctx: &Context, out: &Path) {
+    let chipdb = ctx.chipdb();
+    let start = Instant::now();
+    let tile_wires = chipdb.tile_wires().count();
+    let pips = chipdb.pips().count();
+    let mut degrees: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut nodes = 0usize;
+    for node in chipdb.wires() {
+        let mut degree = 0usize;
+        chipdb.pips_downhill_cb(node, |_| degree += 1);
+        *degrees.entry(degree).or_default() += 1;
+        nodes += 1;
+    }
+    let mut file = create(out, "graph.txt");
+    writeln!(
+        file,
+        "grid {}x{} tiles {} tile_wires {tile_wires} nodes {nodes} pips {pips} secs {:.1}",
+        chipdb.width(),
+        chipdb.height(),
+        chipdb.num_tiles(),
+        start.elapsed().as_secs_f64()
+    )
+    .unwrap();
+    for (degree, count) in degrees {
+        writeln!(file, "outdeg {degree} {count}").unwrap();
+    }
+}
+
+fn route_digest(ctx: &Context) -> u64 {
+    let mut nets: Vec<NetId> = ctx.design.iter_net_indices().collect();
+    nets.sort_unstable();
+    let mut hasher = FxHasher::default();
+    for net in nets {
+        let mut wires: Vec<(u64, Option<u64>)> = ctx
+            .design
+            .net(net)
+            .wires
+            .iter()
+            .map(|(wire, entry)| (wire.raw(), entry.pip.map(|pip| pip.raw())))
+            .collect();
+        wires.sort_unstable();
+        (net.raw(), wires).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn write_profile(profile: &Profile, out: &Path) {
+    let mut file = create(out, "searches.csv");
+    writeln!(file, "iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns").unwrap();
+    for r in &profile.searches {
+        let c = r.counters;
+        writeln!(
+            file,
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{}",
+            r.iteration,
+            r.net.raw(),
+            r.sink.raw(),
+            r.sources,
+            r.source_digest,
+            r.path_digest,
+            r.path_pips.map_or(-1, i64::from),
+            r.manhattan.map_or(-1, i64::from),
+            r.pops,
+            c.pushes,
+            c.expanded,
+            c.stale_pops,
+            c.source_estimate,
+            c.reached_cost,
+            c.reached_penalty,
+            r.exit,
+            r.reached_wires.map_or(-1, i64::from),
+            r.elapsed.as_nanos()
+        )
+        .unwrap();
+    }
+    let mut file = create(out, "cost_diffs.csv");
+    writeln!(file, "iteration,tracked_wires,changed,usage_changed,history_changed,present_scale_changed,reached_previous_iteration,changed_and_reached").unwrap();
+    for d in &profile.cost_diffs {
+        writeln!(
+            file,
+            "{},{},{},{},{},{},{},{}",
+            d.iteration,
+            d.tracked_wires,
+            d.changed,
+            d.usage_changed,
+            d.history_changed,
+            d.present_scale_changed,
+            d.reached_previous_iteration,
+            d.changed_and_reached
+        )
+        .unwrap();
+    }
+    let mut file = create(out, "spans.csv");
+    writeln!(file, "iteration,ns").unwrap();
+    for s in &profile.spans {
+        writeln!(file, "{},{}", s.iteration, s.elapsed.as_nanos()).unwrap();
+    }
+}
+
+fn write_bboxes(ctx: &Context, nets: &[NetId], margin: i32, out: &Path) {
+    let mut file = create(out, "net_bbox.csv");
+    writeln!(file, "net,x0,y0,x1,y1").unwrap();
+    for &net in nets {
+        let bb = compute_bbox(ctx, net, margin);
+        writeln!(
+            file,
+            "{},{},{},{},{}",
+            net.raw(),
+            bb.x0,
+            bb.y0,
+            bb.x1,
+            bb.y1
+        )
+        .unwrap();
+    }
+}
+
+fn write_folded(report: &pprof::Report, out: &Path) {
+    let mut file = create(out, "folded.txt");
+    for (frames, count) in &report.data {
+        let stack: Vec<String> = frames
+            .frames
+            .iter()
+            .flatten()
+            .rev()
+            .map(|symbol| symbol.name())
+            .collect();
+        writeln!(file, "{};{} {count}", frames.thread_name, stack.join(";")).unwrap();
+    }
+}
+
+fn main() {
+    let mode = match required("NPNR_PROFILE_MODE").as_str() {
+        "timing" => Mode::Timing,
+        "stats" => Mode::Stats,
+        "graph" => Mode::Graph,
+        other => panic!("NPNR_PROFILE_MODE must be timing, stats or graph, got {other}"),
+    };
+    let out = PathBuf::from(required("NPNR_PROFILE_OUT"));
+    std::fs::create_dir_all(&out).expect("create output directory");
+    let mut ctx = load_context();
+    if mode == Mode::Graph {
+        write_graph(&ctx, &out);
+        return;
+    }
+
+    let cfg = Router2Cfg {
+        bb_margin: parsed("NPNR_PROFILE_BB_MARGIN", Router2Cfg::default().bb_margin),
+        max_iterations: parsed(
+            "NPNR_PROFILE_MAX_ITERS",
+            Router2Cfg::default().max_iterations,
+        ),
+        verbose: true,
+        ..Router2Cfg::default()
+    };
+    let nets = collect_routable_nets(&ctx);
+    eprintln!("routable nets: {}", nets.len());
+    write_bboxes(&ctx, &nets, cfg.bb_margin, &out);
+
+    profile::start(mode == Mode::Stats);
+    let sampler = (mode == Mode::Timing).then(|| {
+        pprof::ProfilerGuardBuilder::default()
+            .frequency(parsed("NPNR_PROFILE_HZ", 499))
+            .blocklist(&["libc", "libgcc", "pthread", "vdso"])
+            .build()
+            .expect("start sampler")
+    });
+    let start = Instant::now();
+    let report = Router2.route_nets_report(&mut ctx, &cfg, &nets);
+    let route_secs = start.elapsed().as_secs_f64();
+    let samples = sampler.map(|guard| guard.report().build().expect("sampler report"));
+    let profile = profile::take();
+    write_profile(&profile, &out);
+    if let Some(samples) = &samples {
+        write_folded(samples, &out);
+    }
+
+    let mut file = create(&out, "iterations.csv");
+    match &report {
+        Ok(report) => {
+            writeln!(file, "iteration,replanned_nets,overused_wires").unwrap();
+            for (i, record) in report.iterations.iter().enumerate() {
+                writeln!(
+                    file,
+                    "{i},{},{}",
+                    record.replanned_nets, record.overused_wires
+                )
+                .unwrap();
+            }
+        }
+        Err(error) => writeln!(file, "error {error}").unwrap(),
+    }
+    println!(
+        "ROUTE status={} route_secs={route_secs:.3} iterations={} searches={} digest={:016x}",
+        report
+            .as_ref()
+            .map_or_else(|e| format!("error:{e}"), |_| "converged".into()),
+        report.as_ref().map_or(0, |r| r.iterations.len()),
+        profile.searches.len(),
+        route_digest(&ctx)
+    );
+}
