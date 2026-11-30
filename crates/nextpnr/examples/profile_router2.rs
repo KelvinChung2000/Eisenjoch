@@ -3,6 +3,7 @@
 //!   NPNR_PROFILE_MODE=timing|stats|graph NPNR_PROFILE_OUT=<dir>
 //!   NPNR_PROFILE_FIXTURE=<npnr_baseline dir> | NPNR_PROFILE_CHIPDB + NPNR_PROFILE_DESIGN
 //!   NPNR_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
+//!   NPNR_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
 
 use nextpnr::checkpoint::{self, Checkpoint};
 use nextpnr::chipdb::{parse_constids_inc, BelId, ChipDb};
@@ -80,7 +81,14 @@ fn fixture_context(dir: &Path) -> Context {
 }
 
 fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
-    let db = ChipDb::load(Path::new(chipdb)).expect("load chipdb");
+    let db = match env::var("NPNR_PROFILE_CONSTIDS") {
+        Ok(constids) => ChipDb::load_with_known_constids(
+            Path::new(chipdb),
+            &parse_constids_inc(&std::fs::read_to_string(constids).expect("read constids")),
+        ),
+        Err(_) => ChipDb::load(Path::new(chipdb)),
+    }
+    .expect("load chipdb");
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(design).expect("read design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
