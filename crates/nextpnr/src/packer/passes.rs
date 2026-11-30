@@ -18,33 +18,10 @@ use crate::netlist::{CellId, Cluster, PortType};
 /// Idempotent: safe to call multiple times.
 pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
     let y_port = ctx.id("Y");
-
-    // Detect architecture-specific constant driver types from the chipdb.
-    // Himbaechel architectures typically use GND_DRV/VCC_DRV; fall back to GND/VCC.
-    let gnd_drv = ctx.id("GND_DRV");
-    let vcc_drv = ctx.id("VCC_DRV");
-    let gnd_type = if ctx.has_bel_type(gnd_drv) {
-        gnd_drv
-    } else {
-        ctx.id("GND")
-    };
-    let vcc_type = if ctx.has_bel_type(vcc_drv) {
-        vcc_drv
-    } else {
-        ctx.id("VCC")
-    };
-
-    // Output pin name: GND_DRV uses "GND", VCC_DRV uses "VCC", generic uses "Y".
-    let gnd_port = if gnd_type == gnd_drv {
-        ctx.id("GND")
-    } else {
-        y_port
-    };
-    let vcc_port = if vcc_type == vcc_drv {
-        ctx.id("VCC")
-    } else {
-        y_port
-    };
+    let (gnd_type, gnd_port) =
+        constant_driver(ctx, [("GND_DRV", "GND"), ("PSEUDO_GND", "Y")], "GND");
+    let (vcc_type, vcc_port) =
+        constant_driver(ctx, [("VCC_DRV", "VCC"), ("PSEUDO_VCC", "Y")], "VCC");
 
     let gnd_idx = ensure_const_driver(
         ctx,
@@ -68,6 +45,19 @@ pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
     bind_to_first_available_bel(ctx, vcc_idx, vcc_type);
 
     Ok(())
+}
+
+/// The first `(bel type, output pin)` the chipdb has, else `generic` with pin `Y`.
+fn constant_driver(
+    ctx: &Context,
+    candidates: [(&str, &str); 2],
+    generic: &str,
+) -> (IdString, IdString) {
+    candidates
+        .into_iter()
+        .map(|(bel_type, pin)| (ctx.id(bel_type), ctx.id(pin)))
+        .find(|&(bel_type, _)| ctx.has_bel_type(bel_type))
+        .unwrap_or_else(|| (ctx.id(generic), ctx.id("Y")))
 }
 
 /// Create or update a constant driver cell and its net.

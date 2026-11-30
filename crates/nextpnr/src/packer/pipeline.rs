@@ -1,6 +1,8 @@
 //! Packer pipeline: main entry point and rule application logic.
 
-use crate::context::Context;
+use std::sync::Arc;
+
+use crate::context::{shared_wire_rule, site_routing_rule, Context, XILINX_UARCH};
 use crate::netlist::{CellId, Cluster};
 use crate::plugin::{PackerPlugin, PluginContext};
 
@@ -34,12 +36,25 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
     // Ensure BEL buckets are populated so pack_constants can detect arch-specific types.
     ctx.populate_bel_buckets();
 
-    // Phase 0: Pre-passes (architecture-generic)
     passes::pack_constants(ctx)?;
-    passes::pack_io(ctx)?;
-    passes::pack_bufg(ctx)?;
-    if ctx.chipdb().uarch() == fabulous::UARCH {
-        return fabulous::pack_fabulous(ctx);
+    match ctx.chipdb().uarch() {
+        fabulous::UARCH => {
+            passes::pack_io(ctx)?;
+            passes::pack_bufg(ctx)?;
+            return fabulous::pack_fabulous(ctx);
+        }
+        XILINX_UARCH => {
+            passes::remove_nextpnr_iobs(ctx)?;
+            let shared = shared_wire_rule(ctx);
+            let site = site_routing_rule(ctx);
+            ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
+                shared(ctx, bel) && site(ctx, bel)
+            }));
+        }
+        _ => {
+            passes::pack_io(ctx)?;
+            passes::pack_bufg(ctx)?;
+        }
     }
 
     // Phase 1: Extract cell metadata
