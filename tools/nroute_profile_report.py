@@ -58,7 +58,7 @@ OUTSIDE_FRAMES = {
     "count_congested_wires": "outside kernel: negotiation bookkeeping",
     "overused_wires": "outside kernel: negotiation bookkeeping",
     "uphill_search_to": "kernel: uphill_search_to (constant nets)",
-    "compute_route_r2": "outside kernel: compute_route_r2 rest",
+    "compute_route_nroute": "outside kernel: compute_route_nroute rest",
     "route_nets_report": "outside kernel: route_nets_report rest",
 }
 

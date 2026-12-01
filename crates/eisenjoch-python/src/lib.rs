@@ -21,8 +21,8 @@ use ::eisenjoch::placer::{refine_placement, Placer, PlacerPipeline, RefineCfg};
 use ::eisenjoch::report_json::report_json;
 use ::eisenjoch::routed_json::routed_json;
 use ::eisenjoch::router::maze::{Router1, Router1Cfg};
+use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
-use ::eisenjoch::router::router2::{Router2, Router2Cfg, TimingDrivenCfg};
 use ::eisenjoch::router::Router;
 use ::eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, BackAnnotation, CritNorm, Criticality,
@@ -350,11 +350,11 @@ impl PyContext {
     /// Run a router on the design.
     ///
     /// Args:
-    ///     router: Router name ("router1", "router2", "raster", or "native-router2").
+    ///     router: Router name ("router1", "nroute", "raster", or "native-router2").
     ///     bb_margin: Bounding box margin in tiles for A* pruning. Default 3.
-    ///     max_iterations: Max routing iterations. Router1 default 500, Router2 default 50.
+    ///     max_iterations: Max routing iterations. Router1 default 500, nRoute default 50.
     ///     skip_unplaced: If true, skip nets whose driver cell is not placed. Default false.
-    ///     timing_driven: Weight each connection's delay by its STA criticality (router2 only). Default false.
+    ///     timing_driven: Weight each connection's delay by its STA criticality (nroute only). Default false.
     ///     native_binary: Path to Python-enabled nextpnr-generic for native-router2.
     ///     seed: Native router2 seed.
     #[pyo3(signature = (*, router="router1", bb_margin=None, max_iterations=None, skip_unplaced=false, timing_driven=false, native_binary=None, seed=1))]
@@ -369,9 +369,9 @@ impl PyContext {
         native_binary: Option<&str>,
         seed: u64,
     ) -> PyResult<()> {
-        if timing_driven && router != "router2" {
+        if timing_driven && router != "nroute" {
             return Err(PyValueError::new_err(format!(
-                "Router {router} is not timing-driven; only router2 is"
+                "Router {router} is not timing-driven; only nroute is"
             )));
         }
         if router == "native-router2" {
@@ -440,10 +440,10 @@ impl PyContext {
                     .route_nets(&mut self.ctx, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("Router1 error: {}", e)))
             }
-            "router2" => {
-                let mut cfg = Router2Cfg {
+            "nroute" => {
+                let mut cfg = NRouteCfg {
                     timing: timing_driven.then(TimingDrivenCfg::default),
-                    ..Router2Cfg::default()
+                    ..NRouteCfg::default()
                 };
                 if let Some(margin) = bb_margin {
                     cfg.bb_margin = margin;
@@ -451,9 +451,9 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
-                Router2
+                NRoute
                     .route_nets(&mut self.ctx, &cfg, &nets)
-                    .map_err(|e| PyRuntimeError::new_err(format!("Router2 error: {}", e)))
+                    .map_err(|e| PyRuntimeError::new_err(format!("nRoute error: {}", e)))
             }
             "raster" => {
                 let mut cfg = RasterRouterCfg::default();

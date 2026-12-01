@@ -1,8 +1,8 @@
-//! Router2: PathFinder negotiated-congestion router, optionally timing-driven.
-//!
-//! Nets are planned against shared present and history congestion costs,
-//! every net is replanned each pass until no routing node is overused, and
-//! the converged plans are then bound into the context.
+//! nRoute (navigation-based router): PathFinder negotiated congestion with a
+//! per-sink A* guided by an exact congestion-free cost-to-go. Nets are planned
+//! against shared present and history congestion costs, every net is replanned
+//! each pass until no routing node is overused, and the converged plans are
+//! then bound into the context. Optionally timing-driven.
 
 use crate::chipdb::{PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
@@ -29,12 +29,12 @@ use super::cost_to_go::{CostToGo, FloorPenalty};
 use super::two_heap::two_heap_search;
 use super::RouterError;
 
-const R2_COST_SCALE: f64 = 100.0;
+const NROUTE_COST_SCALE: f64 = 100.0;
 const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> 12;
 
-/// Configuration parameters for the Router2 (negotiation-based) algorithm.
+/// Configuration parameters for nRoute.
 #[derive(Clone)]
-pub struct Router2Cfg {
+pub struct NRouteCfg {
     /// Shared negotiation cost-model parameters.
     pub negotiation: NegotiationCfg,
     /// Maximum number of negotiation iterations after the initial pass.
@@ -105,7 +105,7 @@ impl SinkWeights {
     }
 }
 
-impl Default for Router2Cfg {
+impl Default for NRouteCfg {
     fn default() -> Self {
         Self {
             negotiation: NegotiationCfg::default(),
@@ -118,21 +118,21 @@ impl Default for Router2Cfg {
     }
 }
 
-pub type Router2State = NegotiationState;
+pub type NRouteState = NegotiationState;
 
-struct Router2CostModel<'a> {
-    state: &'a Router2State,
+struct NRouteCostModel<'a> {
+    state: &'a NRouteState,
     net_idx: NetId,
     bbox: &'a BoundingBox,
     weight: DelayWeight,
 }
 
-impl<'a> PathCostModel for Router2CostModel<'a> {
+impl<'a> PathCostModel for NRouteCostModel<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         self.weight.scale_cost(default_pip_cost(ctx, pip))
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        (self.state.wire_cost(wire, self.net_idx) * R2_COST_SCALE) as DelayT
+        (self.state.wire_cost(wire, self.net_idx) * NROUTE_COST_SCALE) as DelayT
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
         0
@@ -148,7 +148,7 @@ impl<'a> PathCostModel for Router2CostModel<'a> {
 
 #[cfg(feature = "router-profile")]
 struct SinkSearch<'a> {
-    costs: Router2CostModel<'a>,
+    costs: NRouteCostModel<'a>,
     cost_to_go: &'a CostToGo,
 }
 
@@ -172,7 +172,7 @@ impl<'a> PathCostModel for SinkSearch<'a> {
     }
 }
 
-/// The congestion-free part of every Router2 arrival penalty, which needs
+/// The congestion-free part of every nRoute arrival penalty, which needs
 /// every congestion term of `cfg` to be non-negative.
 pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
     for (term, value) in [
@@ -183,10 +183,10 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
     ] {
         assert!(
             value >= 0.0,
-            "{term} {value} is non-negative for the Router2 lookahead"
+            "{term} {value} is non-negative for the nRoute lookahead"
         );
     }
-    FloorPenalty::new((cfg.base_cost * R2_COST_SCALE) as DelayT)
+    FloorPenalty::new((cfg.base_cost * NROUTE_COST_SCALE) as DelayT)
 }
 
 /// A* from `src_wires` to the sink of `cost_to_go` inside its box, under the
@@ -194,16 +194,16 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
 /// `weight`. `cost_to_go` settles only as far as the search needs it.
 ///
 /// The search has no visit cap, so `None` means no path inside the box.
-pub fn astar_route_r2(
+pub fn astar_route_nroute(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
     net_idx: NetId,
-    state: &Router2State,
+    state: &NRouteState,
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
 ) -> Option<Vec<PipId>> {
     let bbox = *cost_to_go.bbox();
-    let costs = Router2CostModel {
+    let costs = NRouteCostModel {
         state,
         net_idx,
         bbox: &bbox,
@@ -226,16 +226,16 @@ pub fn astar_route_r2(
     result.path
 }
 
-fn const_route_r2(
+fn const_route_nroute(
     ctx: &Context,
     sink_wire: WireId,
     const_val: i32,
     net_idx: NetId,
-    state: &Router2State,
+    state: &NRouteState,
     bbox: &BoundingBox,
     weight: DelayWeight,
 ) -> Option<Vec<PipId>> {
-    let model = Router2CostModel {
+    let model = NRouteCostModel {
         state,
         net_idx,
         bbox,
@@ -253,11 +253,11 @@ fn const_route_r2(
 
 type SinkCostsToGo = FxHashMap<WireId, CostToGo>;
 
-fn compute_route_r2(
+fn compute_route_nroute(
     ctx: &Context,
     net: NetId,
     source_wire: WireId,
-    state: &Router2State,
+    state: &NRouteState,
     bb_margin: i32,
     weights: &SinkWeights,
     costs_to_go: &mut SinkCostsToGo,
@@ -290,9 +290,9 @@ fn compute_route_r2(
                     bbox,
                     "the box of net {net:?} is fixed while it routes"
                 );
-                astar_route_r2(ctx, &tree_wires, net, state, cost_to_go, weight)
+                astar_route_nroute(ctx, &tree_wires, net, state, cost_to_go, weight)
             }
-            _ => const_route_r2(ctx, sink_wire, const_val, net, state, &bbox, weight),
+            _ => const_route_nroute(ctx, sink_wire, const_val, net, state, &bbox, weight),
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(pips.iter().map(|&pip| ctx.chipdb().pip_dst_wire(pip)));
@@ -349,7 +349,7 @@ struct NetPlan {
 }
 
 struct Negotiation {
-    state: Router2State,
+    state: NRouteState,
     plans: FxHashMap<NetId, NetPlan>,
     max_pip_cost: DelayT,
 }
@@ -456,7 +456,7 @@ impl Negotiation {
 
     fn present_cost_ceiling(&self) -> f64 {
         let wire_cost_limit =
-            (f64::from(EDGE_COST_LIMIT) - f64::from(self.max_pip_cost)) / R2_COST_SCALE;
+            (f64::from(EDGE_COST_LIMIT) - f64::from(self.max_pip_cost)) / NROUTE_COST_SCALE;
         (wire_cost_limit - self.max_uncongested_wire_cost())
             / (f64::from(self.max_usage() + 1) * self.state.cfg.present_cost_multiplier)
     }
@@ -466,7 +466,7 @@ impl Negotiation {
         self.state.present_cost = (self.state.present_cost * self.state.cfg.present_cost_growth)
             .min(self.present_cost_ceiling());
         let wire_cost = self.max_wire_cost();
-        let edge_cost = f64::from(self.max_pip_cost) + wire_cost * R2_COST_SCALE;
+        let edge_cost = f64::from(self.max_pip_cost) + wire_cost * NROUTE_COST_SCALE;
         match self.state.present_cost >= 0.0 && edge_cost <= f64::from(EDGE_COST_LIMIT) {
             true => Ok(()),
             false => Err(RouterError::CostRange {
@@ -777,10 +777,10 @@ impl RoutedTiming {
     }
 }
 
-/// What a converged Router2 run did, pass by pass; the first record is the
+/// What a converged nRoute run did, pass by pass; the first record is the
 /// initial pass. A timing-driven run also returns its STA session.
 #[derive(Debug)]
-pub struct Router2Report {
+pub struct NRouteReport {
     pub iterations: Vec<IterationRecord>,
     pub timing: Option<RoutedTiming>,
 }
@@ -795,18 +795,18 @@ fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, Ro
     Ok(sources)
 }
 
-/// Router2: Negotiation-based PathFinder router.
-pub struct Router2;
+/// nRoute, the navigation-based PathFinder router.
+pub struct NRoute;
 
-impl Router2 {
+impl NRoute {
     /// Route the unrouted sinks of `nets` to convergence, growing each net
     /// from the wires it already holds, bind them, and report each pass.
     pub fn route_nets_report(
         &self,
         ctx: &mut Context,
-        cfg: &Router2Cfg,
+        cfg: &NRouteCfg,
         nets: &[NetId],
-    ) -> Result<Router2Report, RouterError> {
+    ) -> Result<NRouteReport, RouterError> {
         let sources = net_sources(ctx, nets)?;
         let source_of: FxHashMap<NetId, WireId> = sources.iter().copied().collect();
         let routed: Vec<NetId> = sources.iter().map(|&(net, _)| net).collect();
@@ -837,7 +837,7 @@ impl Router2 {
             .zip(&weights)
             .map(|(&(net, source), weights)| {
                 let mut costs_to_go = SinkCostsToGo::default();
-                let plan = compute_route_r2(
+                let plan = compute_route_nroute(
                     ctx,
                     net,
                     source,
@@ -895,7 +895,7 @@ impl Router2 {
             for &net in &replanned {
                 negotiation.withdraw(net);
                 let weights = sink_weights(&timing, net)?;
-                let plan = compute_route_r2(
+                let plan = compute_route_nroute(
                     ctx,
                     net,
                     source_of[&net],
@@ -923,7 +923,7 @@ impl Router2 {
             };
             if cfg.verbose {
                 eprintln!(
-                    "Router2 iteration {iteration}: {record:?} present_cost={:.3}",
+                    "nRoute iteration {iteration}: {record:?} present_cost={:.3}",
                     negotiation.state.present_cost
                 );
             }
@@ -937,7 +937,7 @@ impl Router2 {
             return Err(RouterError::Congestion(cfg.max_iterations, overused));
         }
         negotiation.commit(ctx)?;
-        Ok(Router2Report {
+        Ok(NRouteReport {
             iterations,
             timing: timing.map(|timing| RoutedTiming {
                 session: timing.session,
@@ -947,8 +947,8 @@ impl Router2 {
     }
 }
 
-impl super::Router for Router2 {
-    type Config = Router2Cfg;
+impl super::Router for NRoute {
+    type Config = NRouteCfg;
 
     fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError> {
         let nets = collect_routable_nets(ctx);

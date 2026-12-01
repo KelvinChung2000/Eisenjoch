@@ -413,7 +413,7 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
 
     # Route
     t0 = time.time()
-    # Router2 needs a larger bounding box margin on large grids to find paths
+    # nRoute needs a larger bounding box margin on large grids to find paths
     grid_size = max(ctx.width, ctx.height)
     bb_margin = max(3, grid_size // 10)
     ctx.route(router=router, bb_margin=bb_margin)
@@ -455,7 +455,7 @@ def main():
     parser.add_argument(
         "--router",
         default="router1",
-        choices=["router1", "router2"],
+        choices=["router1", "nroute"],
         help="Router algorithm",
     )
     parser.add_argument(

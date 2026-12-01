@@ -7,18 +7,18 @@ pub mod edit;
 pub mod lookahead;
 pub mod maze;
 pub mod native;
+pub mod nroute;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 pub mod raster;
-pub mod router2;
 pub mod timing_refine;
 pub mod traits;
 pub mod two_heap;
 
 pub use common::{NegotiationCfg, NegotiationState};
 pub use maze::Router1;
+pub use nroute::NRoute;
 pub use raster::RasterRouter;
-pub use router2::Router2;
 pub use traits::Router;
 
 // ---------------------------------------------------------------------------

@@ -13,9 +13,9 @@ use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::NetId;
 use eisenjoch::router::common::{collect_sink_wires, resolve_source_wire, source_wire_const_value};
 use eisenjoch::router::maze::Router1Cfg;
+use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::raster::RasterRouterCfg;
-use eisenjoch::router::router2::Router2Cfg;
-use eisenjoch::router::{RasterRouter, Router, Router1, Router2, RouterError};
+use eisenjoch::router::{NRoute, RasterRouter, Router, Router1, RouterError};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -232,17 +232,11 @@ fn router1_returns_ok_only_with_every_sink_connected() {
 }
 
 #[test]
-fn router2_routes_placed_design_on_nodes() {
-    let (c, _) = route_and_check(
-        &Router2,
-        &Router2Cfg::default(),
-        "router2",
-        false,
-        placed_nets,
-    );
+fn nroute_routes_placed_design_on_nodes() {
+    let (c, _) = route_and_check(&NRoute, &NRouteCfg::default(), "nroute", false, placed_nets);
     assert!(
         c.sinks_connected >= 163,
-        "router2 connected {}",
+        "nroute connected {}",
         c.sinks_connected
     );
 }

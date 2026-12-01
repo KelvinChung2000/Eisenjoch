@@ -70,8 +70,8 @@ path = "tests/flow_tests.rs"
 required-features = ["test-utils"]
 
 [[test]]
-name = "router2_tests"
-path = "tests/router2_tests.rs"
+name = "nroute_tests"
+path = "tests/nroute_tests.rs"
 required-features = ["test-utils"]
 
 [[test]]
@@ -116,5 +116,5 @@ path = "tests/electro_place_tests.rs"
 required-features = ["test-utils"]
 
 [[example]]
-name = "profile_router2"
+name = "profile_nroute"
 required-features = ["router-profile"]

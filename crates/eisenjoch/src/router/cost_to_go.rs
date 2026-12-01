@@ -1,4 +1,4 @@
-//! Per-sink cost-to-go lower bound for Router2, from a reverse Dijkstra over
+//! Per-sink cost-to-go lower bound for nRoute, from a reverse Dijkstra over
 //! congestion-free edge costs that resumes across searches and passes
 //! (Silver's Reverse Resumable A*). Between searches the settled distances,
 //! the boundary of tentative labels and the radius persist; a
@@ -21,7 +21,7 @@ use super::astar::default_pip_cost;
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
 pub const UNREACHABLE: DelayT = DelayT::MAX / 4;
 
-/// The least a Router2 edge can add on arrival at a node, whatever the congestion.
+/// The least an nRoute edge can add on arrival at a node, whatever the congestion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FloorPenalty(DelayT);
 
@@ -442,7 +442,7 @@ impl CostToGo {
         self.settled.iter().map(|(node, _)| self.dense.wire(node))
     }
 
-    /// Lower bound on the Router2 cost from `node` to the sink: the settled
+    /// Lower bound on the nRoute cost from `node` to the sink: the settled
     /// distance, else the frontier radius, else [`UNREACHABLE`].
     pub fn lower_bound(&self, node: WireId) -> DelayT {
         match (self.settled.get(self.dense.dense(node)), self.radius) {

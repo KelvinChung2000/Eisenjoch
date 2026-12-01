@@ -1,5 +1,5 @@
-//! Per-search and per-iteration measurements of Router2, compiled only with
-//! the `router-profile` feature. Router2 reports into one process-wide
+//! Per-search and per-iteration measurements of nRoute, compiled only with
+//! the `router-profile` feature. nRoute reports into one process-wide
 //! session, so one routing run at a time may be profiled.
 
 use std::cmp::Reverse;
@@ -457,7 +457,7 @@ fn min_manhattan(ctx: &Context, sources: &FxHashSet<WireId>, sink: WireId) -> Op
         .min()
 }
 
-/// Record one finished Router2 forward search as a [`SearchKind::Forward`]
+/// Record one finished nRoute forward search as a [`SearchKind::Forward`]
 /// [`SearchRecord`]. `elapsed` covers the whole search, reverse settles
 /// included; the record keeps the forward part. `model` holds the heuristic
 /// the search ended with, for the reruns.
@@ -594,7 +594,7 @@ fn walks_overused_wire(
         if overused(cursor) {
             return true;
         }
-        match super::router2::tree_parent(ctx, parents, cursor) {
+        match super::nroute::tree_parent(ctx, parents, cursor) {
             Some(pip) => cursor = ctx.chipdb().pip_src_wire(pip),
             None => return false,
         }

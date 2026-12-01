@@ -1,4 +1,4 @@
-//! Shared helper functions used by both Router1 and Router2.
+//! Shared helper functions used by both Router1 and nRoute.
 
 use crate::chipdb::{PipId, WireId};
 use crate::common::PlaceStrength;

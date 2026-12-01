@@ -2,7 +2,7 @@
 //!
 //! A program that links Eisenjoch runs [`run`] on a thread of its own. It packs
 //! the netlist, constrains every register clock, places with HeAP, refines,
-//! routes with Router2, runs routed timing analysis, writes the outputs that
+//! routes with nRoute, runs routed timing analysis, writes the outputs that
 //! [`FlowOptions`] names, and checks timing. A [`Live`] it passes watches the
 //! state as it changes and can cancel the flow between and within steps.
 
@@ -22,8 +22,8 @@ use crate::placer::{refine_placement, Placer, PlacerError, PlacerPipeline, Refin
 use crate::report_json::report_json;
 use crate::routed_json::{routed_json, RoutedJsonError};
 use crate::router::common::collect_routable_nets;
-use crate::router::router2::{Router2Cfg, TimingDrivenCfg};
-use crate::router::{Router, Router2, RouterError};
+use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
+use crate::router::{NRoute, Router, RouterError};
 use crate::sta::{
     register_clock_nets, CritNorm, InterconnectModel, InterconnectStage, PlacedEstimate,
     StaSession, StaSessionError, TimingReport, NOTIONAL_CLASSLESS_PIPS,
@@ -175,7 +175,7 @@ pub fn run(
     place(&mut ctx, options)?;
     log("Refining the placement");
     refine(&mut ctx, options)?;
-    log("Routing with Router2");
+    log("Routing with nRoute");
     let nets = collect_routable_nets(&ctx);
     route(&mut ctx, options, &nets)?;
     cancelled()?;
@@ -246,13 +246,13 @@ pub fn refine(ctx: &mut Context, options: &FlowOptions) -> Result<(), FlowError>
     Ok(())
 }
 
-/// Route `nets` with Router2, timing-driven when `options.timing_driven`.
+/// Route `nets` with nRoute, timing-driven when `options.timing_driven`.
 pub fn route(ctx: &mut Context, options: &FlowOptions, nets: &[NetId]) -> Result<(), FlowError> {
-    let router = Router2Cfg {
+    let router = NRouteCfg {
         timing: options.timing_driven.then(TimingDrivenCfg::default),
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    Router2
+    NRoute
         .route_nets(ctx, &router, nets)
         .map_err(|error| match error {
             RouterError::Cancelled(cancelled) => FlowError::Cancelled(cancelled),

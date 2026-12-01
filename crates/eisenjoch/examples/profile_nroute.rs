@@ -1,4 +1,4 @@
-//! Route one placed design with Router2 and write its search profile.
+//! Route one placed design with nRoute and write its search profile.
 //!
 //!   EISENJOCH_PROFILE_MODE=timing|stats|graph EISENJOCH_PROFILE_OUT=<dir>
 //!   EISENJOCH_PROFILE_FIXTURE=<npnr_baseline dir> | EISENJOCH_PROFILE_CHIPDB + EISENJOCH_PROFILE_DESIGN
@@ -21,8 +21,8 @@ use eisenjoch::router::common::{
     collect_routable_nets, collect_sink_wires, is_global_net, resolve_source_wire,
     source_wire_const_value,
 };
+use eisenjoch::router::nroute::{NRoute, NRouteCfg};
 use eisenjoch::router::profile::{self, CeilingHeuristic, Profile};
-use eisenjoch::router::router2::{Router2, Router2Cfg};
 use rustc_hash::FxHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
@@ -452,21 +452,21 @@ fn main() {
         return;
     }
 
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         bb_margin: parsed(
             "EISENJOCH_PROFILE_BB_MARGIN",
-            Router2Cfg::default().bb_margin,
+            NRouteCfg::default().bb_margin,
         ),
         bb_growth_period: parsed(
             "EISENJOCH_PROFILE_BB_GROWTH_PERIOD",
-            Router2Cfg::default().bb_growth_period,
+            NRouteCfg::default().bb_growth_period,
         ),
         max_iterations: parsed(
             "EISENJOCH_PROFILE_MAX_ITERS",
-            Router2Cfg::default().max_iterations,
+            NRouteCfg::default().max_iterations,
         ),
         verbose: true,
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
     let nets = collect_routable_nets(&ctx);
     eprintln!("routable nets: {}", nets.len());
@@ -485,7 +485,7 @@ fn main() {
             .expect("start sampler")
     });
     let start = Instant::now();
-    let report = Router2.route_nets_report(&mut ctx, &cfg, &nets);
+    let report = NRoute.route_nets_report(&mut ctx, &cfg, &nets);
     let route_secs = start.elapsed().as_secs_f64();
     let samples = sampler.map(|guard| guard.report().build().expect("sampler report"));
     let profile = profile::take();
