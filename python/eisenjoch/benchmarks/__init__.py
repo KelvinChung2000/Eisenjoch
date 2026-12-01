@@ -1,1 +1,1 @@
-# Benchmark suite for nextpnr placement and routing algorithms.
+# Benchmark suite for Eisenjoch placement and routing algorithms.

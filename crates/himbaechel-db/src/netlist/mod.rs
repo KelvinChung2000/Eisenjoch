@@ -1,4 +1,4 @@
-//! Netlist data structures for the nextpnr-rust FPGA place-and-route tool.
+//! Netlist data structures for the Eisenjoch FPGA place-and-route tool.
 
 mod cell;
 mod cluster;

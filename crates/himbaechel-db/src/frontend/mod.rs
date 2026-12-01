@@ -1,4 +1,4 @@
-//! Yosys JSON netlist parser for the nextpnr-rust FPGA place-and-route tool.
+//! Yosys JSON netlist parser for the Eisenjoch FPGA place-and-route tool.
 //!
 //! This module reads the JSON output produced by Yosys (`write_json`) and
 //! populates a [`Design`](crate::netlist::Design) with cells, nets, ports, parameters,

@@ -1,7 +1,7 @@
 """Convert ISPD FPGA placement benchmarks into Yosys JSON and run them approximately.
 
 This script makes the local ISPD 2016/2017 benchmark datasets usable with the
-existing nextpnr benchmark flow by:
+existing Eisenjoch benchmark flow by:
 
 1. Loading an extracted benchmark described by the ISPD manifest.
 2. Converting the enhanced-Bookshelf netlist into a minimal Yosys JSON design.
@@ -556,7 +556,8 @@ def run_flow(
         import eisenjoch
     except ImportError:
         print(
-            "nextpnr Python module not available. Run: maturin develop", file=sys.stderr
+            "eisenjoch Python module not available. Run: maturin develop",
+            file=sys.stderr,
         )
         return 1
 

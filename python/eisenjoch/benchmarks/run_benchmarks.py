@@ -1,4 +1,4 @@
-"""Run VTR benchmarks through the nextpnr-rust toolchain.
+"""Run VTR benchmarks through the Eisenjoch toolchain.
 
 Usage: python run_benchmarks.py [--size NxN] [--benchmarks name1,name2,...] [--placer heap|sa]
 
@@ -6,7 +6,7 @@ Architecture: LUT6 + DFF + DLATCH, dual clock networks, fixed 100x100 grid (~71K
 Steps for each benchmark:
   1. Yosys synthesis (Verilog -> LUT6+DFF+DLATCH -> JSON)
   2. Generate or reuse chipdb (default 100x100)
-  3. nextpnr-rust pack -> place -> route -> timing
+  3. Eisenjoch pack -> place -> route -> timing
 """
 
 import argparse
@@ -275,11 +275,11 @@ def _insert_clock_bufgs(output_json):
 
 
 def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
-    """Run pack, place, route, timing through nextpnr-rust Python API."""
+    """Run pack, place, route, timing through Eisenjoch Python API."""
     try:
         import eisenjoch
     except ImportError:
-        print("  ERROR: nextpnr Python module not available. Run: maturin develop")
+        print("  ERROR: eisenjoch Python module not available. Run: maturin develop")
         return False
 
     ctx = eisenjoch.Context(chipdb=chipdb_path)
@@ -482,7 +482,7 @@ def main():
     print("=" * 72)
     mode = f"fixed {args.size}" if args.size else "auto-sized"
     print(
-        f"VTR Benchmark Suite -- nextpnr-rust ({mode} grid, {args.placer} placer, {args.router})"
+        f"VTR Benchmark Suite -- Eisenjoch ({mode} grid, {args.placer} placer, {args.router})"
     )
     print("=" * 72)
     print(f"Benchmarks: {', '.join(benchmarks)}")

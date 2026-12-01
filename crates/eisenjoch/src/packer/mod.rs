@@ -1,4 +1,4 @@
-//! Database-driven extractor/validator packer for the nextpnr-rust FPGA
+//! Database-driven extractor/validator packer for the Eisenjoch FPGA
 //! place-and-route tool.
 //!
 //! The packer transforms technology-mapped netlist cells (from Yosys) into

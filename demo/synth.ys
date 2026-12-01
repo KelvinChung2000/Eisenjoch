@@ -1,4 +1,4 @@
-# Yosys synthesis script for nextpnr-rust example architecture.
+# Yosys synthesis script for Eisenjoch example architecture.
 # Maps a Verilog design to LUT6 + DFF + IOB primitives.
 
 # Read the design
@@ -17,7 +17,7 @@ abc -lut 6
 # Map to our cell library
 techmap -map cells_map.v
 
-# IO buffers are handled by the nextpnr frontend + packer
+# IO buffers are handled by the Eisenjoch frontend + packer
 # (frontend creates $nextpnr_IBUF/$nextpnr_OBUF, packer maps to IOB)
 
 # Clean up

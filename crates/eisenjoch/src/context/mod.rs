@@ -1,4 +1,4 @@
-//! Central context struct and architecture API for the nextpnr-rust FPGA
+//! Central context struct and architecture API for the Eisenjoch FPGA
 //! place-and-route tool.
 //!
 //! The [`Context`] ties together the read-only chip database ([`ChipDb`]) with the

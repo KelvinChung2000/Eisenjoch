@@ -1,4 +1,4 @@
-//! Shared low-level types used across multiple nextpnr subsystems.
+//! Shared low-level types used across multiple Eisenjoch subsystems.
 
 mod binding;
 mod delay;

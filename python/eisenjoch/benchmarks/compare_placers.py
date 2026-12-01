@@ -25,7 +25,7 @@ def run_comparison(chipdb_path, json_path, placers, seed=1):
     try:
         import eisenjoch
     except ImportError:
-        print("Error: nextpnr Python module not found.")
+        print("Error: eisenjoch Python module not found.")
         print(f"Build with: cd {ROOT} && maturin develop")
         sys.exit(1)
 

@@ -112,7 +112,7 @@ fn save_restore_roundtrip() {
     PlacerHeap.place(&mut ctx, &cfg).expect("place");
 
     // Save checkpoint.
-    let tmp_dir = std::env::temp_dir().join("nextpnr_test_incr");
+    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_incr");
     let _ = std::fs::create_dir_all(&tmp_dir);
     let cp_path = tmp_dir.join("test.json");
     checkpoint::save(&ctx, &cp_path).expect("save");
@@ -147,7 +147,7 @@ fn place_after_restore_skips_fixed_cells() {
     let cfg = PlacerHeapCfg::default();
     PlacerHeap.place(&mut ctx, &cfg).expect("place");
 
-    let tmp_dir = std::env::temp_dir().join("nextpnr_test_place_after_restore");
+    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_place_after_restore");
     let _ = std::fs::create_dir_all(&tmp_dir);
     let cp_path = tmp_dir.join("test.json");
     checkpoint::save(&ctx, &cp_path).expect("save");
@@ -181,7 +181,7 @@ fn partial_restore_extra_checkpoint_cells() {
     PlacerHeap.place(&mut ctx, &cfg).expect("place");
 
     // Save checkpoint.
-    let tmp_dir = std::env::temp_dir().join("nextpnr_test_incr_partial");
+    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_incr_partial");
     let _ = std::fs::create_dir_all(&tmp_dir);
     let cp_path = tmp_dir.join("test.json");
     checkpoint::save(&ctx, &cp_path).expect("save");

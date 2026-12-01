@@ -1,4 +1,4 @@
-//! PyO3 Python bindings for the nextpnr-rust FPGA place-and-route tool.
+//! PyO3 Python bindings for the Eisenjoch FPGA place-and-route tool.
 //!
 //! Exposes the Rust implementation as `import eisenjoch` in Python.
 
@@ -237,7 +237,7 @@ impl PyContext {
     /// Run the placer that `options.placer` names on the design.
     ///
     /// Args:
-    ///     options: A `eisenjoch.PlaceOptions`. Raises ValueError for an unknown placer or
+    ///     options: An `eisenjoch.PlaceOptions`. Raises ValueError for an unknown placer or
     ///         init_strategy and RuntimeError when the placer fails.
     fn place(&mut self, options: PlaceOptions) -> PyResult<()> {
         let PlaceOptions {

@@ -7,7 +7,7 @@ use crate::common::{IdString, IdStringPool, PlaceStrength};
 use crate::netlist::{CellId, Design, NetId, Property};
 use rustc_hash::FxHashMap;
 
-/// The central context for the nextpnr place-and-route flow.
+/// The central context for the Eisenjoch place-and-route flow.
 ///
 /// Owns the string pool, chip database, design netlist, and all placement/routing
 /// state. Every operation that queries or modifies the hardware mapping goes

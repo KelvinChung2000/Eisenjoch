@@ -1,4 +1,4 @@
-//! Plugin system for the nextpnr-rust FPGA place-and-route tool.
+//! Plugin system for the Eisenjoch FPGA place-and-route tool.
 //!
 //! This module provides trait definitions for the three main CAD stages:
 //! packing, placement, and routing. Plugins can implement these traits to

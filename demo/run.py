@@ -1,4 +1,4 @@
-"""Demo: full Yosys -> nextpnr-rust P&R flow on a blinky design."""
+"""Demo: full Yosys -> Eisenjoch P&R flow on a blinky design."""
 
 import os
 
@@ -14,7 +14,7 @@ chipdb_path = os.path.join(
 json_path = os.path.join(here, "blinky.json")
 
 print("=" * 60)
-print("nextpnr-rust demo: blinky on example arch")
+print("Eisenjoch demo: blinky on example arch")
 print("=" * 60)
 print()
 

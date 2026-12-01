@@ -46,7 +46,7 @@ fn checkpoint_save_load_roundtrip() {
         },
     };
 
-    let tmp_dir = std::env::temp_dir().join("nextpnr_test_checkpoint");
+    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_checkpoint");
     let _ = std::fs::create_dir_all(&tmp_dir);
     let path = tmp_dir.join("test_checkpoint.json");
 
@@ -80,7 +80,7 @@ fn checkpoint_version_mismatch() {
         },
     };
 
-    let tmp_dir = std::env::temp_dir().join("nextpnr_test_version");
+    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_version");
     let _ = std::fs::create_dir_all(&tmp_dir);
     let path = tmp_dir.join("bad_version.json");
 
