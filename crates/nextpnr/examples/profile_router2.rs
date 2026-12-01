@@ -183,6 +183,17 @@ fn route_digest(ctx: &Context) -> u64 {
     hasher.finish()
 }
 
+fn bound_wires_and_pips(ctx: &Context) -> (usize, usize) {
+    ctx.design
+        .iter_net_indices()
+        .map(|net| ctx.design.net(net).wires.values())
+        .fold((0, 0), |(wires, pips), entries| {
+            entries.fold((wires, pips), |(wires, pips), entry| {
+                (wires + 1, pips + usize::from(entry.pip.is_some()))
+            })
+        })
+}
+
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
     writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,group_moves,nearest_source_cost").unwrap();
@@ -491,8 +502,9 @@ fn main() {
         }
         Err(error) => writeln!(file, "error {error}").unwrap(),
     }
+    let (wires, pips) = bound_wires_and_pips(&ctx);
     println!(
-        "ROUTE status={} route_secs={route_secs:.3} iterations={} searches={} digest={:016x}",
+        "ROUTE status={} route_secs={route_secs:.3} iterations={} searches={} digest={:016x} wires={wires} pips={pips}",
         report
             .as_ref()
             .map_or_else(|e| format!("error:{e}"), |_| "converged".into()),
