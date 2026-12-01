@@ -35,6 +35,9 @@ use nextpnr_upstream::{
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 // ---------------------------------------------------------------------------
 // PyContext
 // ---------------------------------------------------------------------------

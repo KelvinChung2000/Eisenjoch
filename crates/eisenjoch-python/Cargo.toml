@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 eisenjoch = { workspace = true }
+mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 nextpnr-upstream = { workspace = true }
 pyo3 = { workspace = true }
 rustc-hash = { workspace = true }

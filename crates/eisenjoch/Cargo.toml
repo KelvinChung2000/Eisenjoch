@@ -36,6 +36,7 @@ faer = { version = "0.24", default-features = false, features = ["rayon"] }
 
 [dev-dependencies]
 himbaechel-db = { workspace = true, features = ["mmap", "test-utils"] }
+mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"
 
