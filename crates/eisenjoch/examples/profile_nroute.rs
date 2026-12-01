@@ -204,6 +204,23 @@ fn bound_wires_and_pips(ctx: &Context) -> (usize, usize) {
         })
 }
 
+fn write_net_pips(ctx: &Context, out: &Path) {
+    let mut file = create(out, "net_pips.csv");
+    writeln!(file, "net,pips").unwrap();
+    for net in ctx.design.iter_net_indices() {
+        let pips = ctx
+            .design
+            .net(net)
+            .wires
+            .values()
+            .filter(|entry| entry.pip.is_some())
+            .count();
+        if pips > 0 {
+            writeln!(file, "{},{pips}", net.raw()).unwrap();
+        }
+    }
+}
+
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
     writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,group_moves,nearest_source_cost").unwrap();
@@ -529,6 +546,7 @@ fn main() {
         }
         Err(error) => writeln!(file, "error {error}").unwrap(),
     }
+    write_net_pips(&ctx, &out);
     let (wires, pips) = bound_wires_and_pips(&ctx);
     println!(
         "ROUTE status={} route_secs={route_secs:.3} iterations={} searches={} digest={:016x} wires={wires} pips={pips}",
