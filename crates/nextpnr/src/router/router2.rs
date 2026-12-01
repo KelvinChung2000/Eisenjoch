@@ -521,7 +521,7 @@ impl NetMargins {
 
     pub fn of(&self, net: NetId) -> i32 {
         let passes = self.overused_passes.get(&net).copied().unwrap_or(0);
-        let growth = i32::try_from(passes / self.period.get()).expect("margin growth fits in i32");
+        let growth = i32::try_from(passes / self.period).expect("margin growth fits in i32");
         self.base + growth
     }
 
@@ -532,7 +532,7 @@ impl NetMargins {
             .filter(|&net| {
                 let passes = self.overused_passes.entry(net).or_default();
                 *passes += 1;
-                *passes % self.period.get() == 0
+                passes.is_multiple_of(self.period.get())
             })
             .collect()
     }

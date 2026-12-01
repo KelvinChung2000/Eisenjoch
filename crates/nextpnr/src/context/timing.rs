@@ -44,7 +44,11 @@ impl Context {
                 .pips()
                 .map(|pip| self.pip(pip).delay().max_delay())
                 .collect();
-            assert_eq!(delays.len(), self.chipdb.flat_pips().len(), "one delay per flat pip");
+            assert_eq!(
+                delays.len(),
+                self.chipdb.flat_pips().len(),
+                "one delay per flat pip"
+            );
             delays
         });
         delays[self.chipdb.flat_pips().flat(pip).index()]

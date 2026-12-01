@@ -124,6 +124,7 @@ struct Search<'a, M> {
 }
 
 impl<M: PathCostModel> Search<'_, M> {
+    #[cfg_attr(not(feature = "router-profile"), allow(clippy::needless_return))]
     fn offer(&mut self, reverse: &ReverseSearch, arrival: Arrival) {
         let node = reverse.node(self.ctx.chipdb().canonical_wire(arrival.at));
         match reverse.reach(node) {
