@@ -1,8 +1,8 @@
-//! nRoute (navigation-based router): PathFinder negotiated congestion with a
-//! per-sink A* guided by an exact congestion-free cost-to-go. Nets are planned
-//! against shared present and history congestion costs, every net is replanned
-//! each pass until no routing node is overused, and the converged plans are
-//! then bound into the context. Optionally timing-driven.
+//! nRoute: PathFinder negotiated-congestion router, optionally timing-driven.
+//!
+//! Nets are planned against shared present and history congestion costs,
+//! every net is replanned each pass until no routing node is overused, and
+//! the converged plans are then bound into the context.
 
 use crate::chipdb::{PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
@@ -32,7 +32,7 @@ use super::RouterError;
 const NROUTE_COST_SCALE: f64 = 100.0;
 const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> 12;
 
-/// Configuration parameters for nRoute.
+/// Configuration parameters for the nRoute (negotiation-based) algorithm.
 #[derive(Clone)]
 pub struct NRouteCfg {
     /// Shared negotiation cost-model parameters.
@@ -255,13 +255,17 @@ type SinkCostsToGo = FxHashMap<WireId, CostToGo>;
 
 fn compute_route_nroute(
     ctx: &Context,
-    net: NetId,
-    source_wire: WireId,
+    partial: RoutePlan,
     state: &NRouteState,
     bb_margin: i32,
     weights: &SinkWeights,
     costs_to_go: &mut SinkCostsToGo,
 ) -> Result<RoutePlan, RouterError> {
+    let RoutePlan {
+        net,
+        source_wire,
+        mut sink_routes,
+    } = partial;
     let bbox = compute_bbox(ctx, net, bb_margin);
     let mut tree_wires: FxHashSet<WireId> = ctx.net(net).wire_ids().collect();
     tree_wires.insert(source_wire);
@@ -269,9 +273,19 @@ fn compute_route_nroute(
     if const_val != 0 {
         tree_wires.extend(collect_constant_source_wires(ctx, const_val));
     }
+    let chipdb = ctx.chipdb();
+    tree_wires.extend(
+        sink_routes
+            .iter()
+            .flat_map(|route| &route.pips)
+            .map(|&pip| chipdb.pip_dst_wire(pip)),
+    );
+    let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
 
-    let mut sink_routes = Vec::new();
-    for sink_wire in collect_sink_wires(ctx, net) {
+    for sink_wire in collect_sink_wires(ctx, net)
+        .into_iter()
+        .filter(|sink_wire| !kept_sinks.contains(sink_wire))
+    {
         if tree_wires.contains(&sink_wire) {
             sink_routes.push(SinkRoute {
                 sink_wire,
@@ -295,7 +309,7 @@ fn compute_route_nroute(
             _ => const_route_nroute(ctx, sink_wire, const_val, net, state, &bbox, weight),
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
-        tree_wires.extend(pips.iter().map(|&pip| ctx.chipdb().pip_dst_wire(pip)));
+        tree_wires.extend(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)));
         sink_routes.push(SinkRoute { sink_wire, pips });
     }
 
@@ -795,7 +809,7 @@ fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, Ro
     Ok(sources)
 }
 
-/// nRoute, the navigation-based PathFinder router.
+/// nRoute: Negotiation-based PathFinder router.
 pub struct NRoute;
 
 impl NRoute {
@@ -839,8 +853,11 @@ impl NRoute {
                 let mut costs_to_go = SinkCostsToGo::default();
                 let plan = compute_route_nroute(
                     ctx,
-                    net,
-                    source,
+                    RoutePlan {
+                        net,
+                        source_wire: source,
+                        sink_routes: Vec::new(),
+                    },
                     &negotiation.state,
                     cfg.bb_margin,
                     weights,
@@ -897,8 +914,11 @@ impl NRoute {
                 let weights = sink_weights(&timing, net)?;
                 let plan = compute_route_nroute(
                     ctx,
-                    net,
-                    source_of[&net],
+                    RoutePlan {
+                        net,
+                        source_wire: source_of[&net],
+                        sink_routes: Vec::new(),
+                    },
                     &negotiation.state,
                     margins.of(net),
                     &weights,
