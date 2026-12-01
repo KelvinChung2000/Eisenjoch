@@ -454,6 +454,10 @@ fn main() {
 
     let cfg = Router2Cfg {
         bb_margin: parsed("NPNR_PROFILE_BB_MARGIN", Router2Cfg::default().bb_margin),
+        bb_growth_period: parsed(
+            "NPNR_PROFILE_BB_GROWTH_PERIOD",
+            Router2Cfg::default().bb_growth_period,
+        ),
         max_iterations: parsed(
             "NPNR_PROFILE_MAX_ITERS",
             Router2Cfg::default().max_iterations,
