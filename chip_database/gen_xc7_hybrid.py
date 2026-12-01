@@ -30,7 +30,11 @@ from pathlib import Path
 from collections import Counter, defaultdict
 from os import path
 
-CPP_NEXTPNR = "/home/kelvin/nextpnr"
+# himbaechel_dbgen comes from upstream nextpnr: $NPNR_UPSTREAM, else the pinned
+# third_party/nextpnr submodule.
+CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM") or path.join(
+    path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
+)
 BBASM = path.join(CPP_NEXTPNR, "build", "bba", "bbasm")
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
 from himbaechel_dbgen.chip import *  # noqa: E402

@@ -82,10 +82,9 @@ def generate_chipdb(size, output_bin):
     print(f"  Generating {size} chipdb...")
     t0 = time.time()
     result = subprocess.run(
-        [sys.executable, os.path.join(HERE, "gen_chipdb.py"), bba_path, "--size", size],
+        [sys.executable, os.path.join(ROOT, "chip_database", "gen_chipdb.py"), bba_path, "--size", size],
         capture_output=True,
         text=True,
-        env={**os.environ, "PYTHONPATH": "/home/kelvin/nextpnr/himbaechel"},
     )
     if result.returncode != 0:
         print(f"  ERROR generating chipdb: {result.stderr}")

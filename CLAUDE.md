@@ -57,6 +57,7 @@ uv run python python/nextpnr/benchmarks/<benchmark_script>.py
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
 - `crates/npnr-python/` - PyO3 Python bindings for both flows
 - `python/nextpnr/` - Python package (SDC parsing, benchmarks, CLIs)
+- `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
 
 ## Testing
@@ -74,7 +75,9 @@ Use `pytest` for Python tests and `pytest-mock` for mocking. Run via:
 ```
 uv run pytest
 ```
-There are currently no Python unit tests. The `test_*.py` files under
-`python/nextpnr/benchmarks/` and `chip_database/test/` are benchmark drivers,
-not tests: they load a chipdb and run place-and-route at import time, so
-pytest is configured not to collect them.
+The Python unit tests live in `chip_database/test/` and cover the chipdb
+generators. The generators import `himbaechel_dbgen` from `$NPNR_UPSTREAM`,
+falling back to the `third_party/nextpnr` submodule. The `test_*.py` files
+under `python/nextpnr/benchmarks/` are benchmark drivers, not tests: they load
+a chipdb and run place-and-route at import time, so pytest is configured not
+to collect them.

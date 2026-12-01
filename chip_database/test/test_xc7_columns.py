@@ -75,7 +75,7 @@ def test_compose_paper_scale_tilegrid_uses_shared_type_names():
     assert layout.count("CLB") == 302
     assert layout.count("BRAM") == 4
     assert layout.count("DSP") == 2
-    assert {"CLB", "BRAM", "DSP", "NULL", "IOB", "CLK_BUFG"} <= types
+    assert {"CLB", "BRAM", "DSP", "NULL", "IOB_W", "IOB_E", "CLK_BUFG"} <= types
     assert not any(tile["type"].startswith("X") for tile in tilegrid.values())
 
     max_x = max(tile["grid_x"] for tile in tilegrid.values())
