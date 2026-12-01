@@ -2,7 +2,7 @@
 
 Variants:
   - heap
-  - opt_trans, NPNR_OT_GRAPH_MODEL in {flat, disp_pure, disp_sparse, corridor, corridor_warm}
+  - opt_trans, EISENJOCH_OT_GRAPH_MODEL in {flat, disp_pure, disp_sparse, corridor, corridor_warm}
 
 Each row runs placement (centroid init default for opt_trans), then routes with
 the raster router, and records wall times + quality. HPWL is measured before
@@ -119,9 +119,9 @@ def main() -> None:
 
     ot_call = "ctx.place(eisenjoch.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8))"
     for v in OT_VARIANTS:
-        env = {"NPNR_OT_GRAPH_MODEL": v}
+        env = {"EISENJOCH_OT_GRAPH_MODEL": v}
         if v.startswith("corridor"):
-            env["NPNR_OT_CORRIDOR_TIGHT"] = "1"
+            env["EISENJOCH_OT_CORRIDOR_TIGHT"] = "1"
         rows.append(run(f"opt_trans_{v}", env, ot_call))
 
     out = LOG_DIR / "pnr_sweep.csv"

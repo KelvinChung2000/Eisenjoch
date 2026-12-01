@@ -1,14 +1,14 @@
 //! Compare opt_trans, HeAP, and ElectroPlace using the same place-and-route flow.
 //! All three arms use seed 42 and share the same packer and router settings.
 //!
-//!   NPNR_ROUTE_CHIPDB=chip_database/xc7_large.bin \
-//!   NPNR_ROUTE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
-//!   NPNR_ROUTE_PLACER=opt_trans NPNR_ROUTE_ITERS=50 \
+//!   EISENJOCH_ROUTE_CHIPDB=chip_database/xc7_large.bin \
+//!   EISENJOCH_ROUTE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
+//!   EISENJOCH_ROUTE_PLACER=opt_trans EISENJOCH_ROUTE_ITERS=50 \
 //!   cargo run --release --example route_after_place
 
-//! Set NPNR_NATIVE_ROUTER2 to the path of a Python-enabled nextpnr-generic
+//! Set EISENJOCH_NATIVE_ROUTER2 to the path of a Python-enabled nextpnr-generic
 //! executable to route the fixed placement with upstream C++ router2.
-//! NPNR_ROUTE_CHECKPOINT saves a native run after physical route validation.
+//! EISENJOCH_ROUTE_CHECKPOINT saves a native run after physical route validation.
 
 use eisenjoch::chipdb::ChipDb;
 use eisenjoch::context::Context;
@@ -48,13 +48,13 @@ fn nets_with_routing(ctx: &Context) -> (usize, usize) {
 }
 
 fn main() {
-    let chipdb = required("NPNR_ROUTE_CHIPDB");
-    let design = required("NPNR_ROUTE_DESIGN");
-    let arm = required("NPNR_ROUTE_PLACER");
-    let route_iters: usize = env::var("NPNR_ROUTE_ITERS")
+    let chipdb = required("EISENJOCH_ROUTE_CHIPDB");
+    let design = required("EISENJOCH_ROUTE_DESIGN");
+    let arm = required("EISENJOCH_ROUTE_PLACER");
+    let route_iters: usize = env::var("EISENJOCH_ROUTE_ITERS")
         .unwrap_or_else(|_| "50".into())
         .parse()
-        .expect("NPNR_ROUTE_ITERS must be an integer");
+        .expect("EISENJOCH_ROUTE_ITERS must be an integer");
     eprintln!("chipdb: {chipdb}");
     eprintln!("design: {design}");
     eprintln!("placer: {arm}, route_iters: {route_iters}");
@@ -73,7 +73,7 @@ fn main() {
                 report_interval: 1,
                 ..OptTransPlacerCfg::default()
             };
-            if let Ok(legalization) = env::var("NPNR_ROUTE_LEGALIZATION") {
+            if let Ok(legalization) = env::var("EISENJOCH_ROUTE_LEGALIZATION") {
                 cfg.legalization = legalization;
             }
             cfg.apply_env_overrides();
@@ -84,8 +84,10 @@ fn main() {
                 seed: 42,
                 ..PlacerHeapCfg::default()
             };
-            if let Ok(v) = env::var("NPNR_HEAP_MAX_ITERS") {
-                cfg.max_iterations = v.parse().expect("NPNR_HEAP_MAX_ITERS must be an integer");
+            if let Ok(v) = env::var("EISENJOCH_HEAP_MAX_ITERS") {
+                cfg.max_iterations = v
+                    .parse()
+                    .expect("EISENJOCH_HEAP_MAX_ITERS must be an integer");
             }
             PlacerHeap.place(&mut ctx, &cfg).expect("place");
         }
@@ -96,7 +98,7 @@ fn main() {
             };
             PlacerElectro.place(&mut ctx, &cfg).expect("place");
         }
-        other => panic!("NPNR_ROUTE_PLACER must be opt_trans, heap, or eplace, got {other}"),
+        other => panic!("EISENJOCH_ROUTE_PLACER must be opt_trans, heap, or eplace, got {other}"),
     }
     let place_secs = t_place.elapsed().as_secs_f64();
     let hpwl = eisenjoch::metrics::wirelength::total_hpwl(&ctx);
@@ -105,11 +107,11 @@ fn main() {
     let nets = collect_routable_nets(&ctx);
     eprintln!("routable nets: {}", nets.len());
 
-    if let Some(binary) = env::var_os("NPNR_NATIVE_ROUTER2") {
+    if let Some(binary) = env::var_os("EISENJOCH_NATIVE_ROUTER2") {
         let start = Instant::now();
         eisenjoch::router::native::route(&mut ctx, &binary, 42).expect("native router2");
         eisenjoch::router::common::validate_all_routed(&ctx).expect("physical route validation");
-        if let Some(path) = env::var_os("NPNR_ROUTE_CHECKPOINT") {
+        if let Some(path) = env::var_os("EISENJOCH_ROUTE_CHECKPOINT") {
             eisenjoch::checkpoint::save(&ctx, Path::new(&path)).expect("save routed checkpoint");
         }
         println!("ROUTE_RESULT placer={arm} router=native-router2 status=complete route_secs={:.2} routable={}", start.elapsed().as_secs_f64(), nets.len());
@@ -118,16 +120,16 @@ fn main() {
     }
 
     // A doomed sink spends ~214k pops under the kernel default, over half the
-    // router's total. NPNR_ROUTE_SINK_VISITS caps that; unset keeps the default.
-    let sink_visit_limit = env::var("NPNR_ROUTE_SINK_VISITS").ok().map(|v| {
+    // router's total. EISENJOCH_ROUTE_SINK_VISITS caps that; unset keeps the default.
+    let sink_visit_limit = env::var("EISENJOCH_ROUTE_SINK_VISITS").ok().map(|v| {
         v.parse()
-            .expect("NPNR_ROUTE_SINK_VISITS must be an integer")
+            .expect("EISENJOCH_ROUTE_SINK_VISITS must be an integer")
     });
     eprintln!("sink_visit_limit: {sink_visit_limit:?}");
 
-    let cleanup_visit_limit = env::var("NPNR_ROUTE_CLEANUP_VISITS").ok().map(|v| {
+    let cleanup_visit_limit = env::var("EISENJOCH_ROUTE_CLEANUP_VISITS").ok().map(|v| {
         v.parse()
-            .expect("NPNR_ROUTE_CLEANUP_VISITS must be an integer")
+            .expect("EISENJOCH_ROUTE_CLEANUP_VISITS must be an integer")
     });
     eprintln!("cleanup_visit_limit: {cleanup_visit_limit:?}");
 
@@ -135,11 +137,11 @@ fn main() {
     // unset it inherits `sink_visit_limit` and every earlier measurement stays
     // comparable. `0` selects the kernel default, which scales with the sink's
     // distance from the tree instead of sitting flat.
-    let finish_visit_limit = match env::var("NPNR_ROUTE_FINISH_VISITS").ok() {
+    let finish_visit_limit = match env::var("EISENJOCH_ROUTE_FINISH_VISITS").ok() {
         None => sink_visit_limit,
         Some(v) => match v
             .parse()
-            .expect("NPNR_ROUTE_FINISH_VISITS must be an integer")
+            .expect("EISENJOCH_ROUTE_FINISH_VISITS must be an integer")
         {
             0 => None,
             n => Some(n),
@@ -150,11 +152,11 @@ fn main() {
     // `0` removes the finisher's wall-clock per-net deadline. Raising the pop
     // budget raises per-sink cost by the same factor, so a fixed wall would
     // abandon the sinks the budget was raised to reach.
-    let finish_net_deadline = match env::var("NPNR_ROUTE_FINISH_DEADLINE_MS").ok() {
+    let finish_net_deadline = match env::var("EISENJOCH_ROUTE_FINISH_DEADLINE_MS").ok() {
         None => Some(std::time::Duration::from_millis(2000)),
         Some(v) => match v
             .parse()
-            .expect("NPNR_ROUTE_FINISH_DEADLINE_MS must be an integer")
+            .expect("EISENJOCH_ROUTE_FINISH_DEADLINE_MS must be an integer")
         {
             0 => None,
             ms => Some(std::time::Duration::from_millis(ms)),
@@ -164,27 +166,27 @@ fn main() {
 
     // Cleanup recovers 1.4% of failed nets at 8.1s each. Skipping it asks
     // whether the pass loop's tile congestion history converges on its own.
-    let skip_cleanup = env::var("NPNR_ROUTE_SKIP_CLEANUP").ok().as_deref() == Some("1");
+    let skip_cleanup = env::var("EISENJOCH_ROUTE_SKIP_CLEANUP").ok().as_deref() == Some("1");
     eprintln!("skip_cleanup: {skip_cleanup}");
 
     // Scoped rip-up in the pass loop; cleanup keeps only const/clock paths.
-    let inloop_ripup = env::var("NPNR_ROUTE_INLOOP_RIPUP").ok().as_deref() == Some("1");
+    let inloop_ripup = env::var("EISENJOCH_ROUTE_INLOOP_RIPUP").ok().as_deref() == Some("1");
     eprintln!("inloop_ripup: {inloop_ripup}");
 
-    // PathFinder over-use negotiation; NPNR_ROUTE_PRESENT / _PRESENT_GROWTH /
+    // PathFinder over-use negotiation; EISENJOCH_ROUTE_PRESENT / _PRESENT_GROWTH /
     // _HIST_GAIN tune the pricing schedule inside the router.
-    let overuse = env::var("NPNR_ROUTE_OVERUSE").ok().as_deref() == Some("1");
+    let overuse = env::var("EISENJOCH_ROUTE_OVERUSE").ok().as_deref() == Some("1");
     eprintln!("overuse: {overuse}");
 
     // Per-net bbox margin. The default 8 fences every search into a corridor
     // holding a fraction of the fabric's ~1957 wires per tile, while the
     // hottest tile on the chip uses ~700 of them: the residual demand fails
     // for want of reachable capacity, not existing capacity.
-    let bbox_margin: i32 = env::var("NPNR_ROUTE_BBOX_MARGIN")
+    let bbox_margin: i32 = env::var("EISENJOCH_ROUTE_BBOX_MARGIN")
         .ok()
         .map(|v| {
             v.parse()
-                .expect("NPNR_ROUTE_BBOX_MARGIN must be an integer")
+                .expect("EISENJOCH_ROUTE_BBOX_MARGIN must be an integer")
         })
         .unwrap_or(8);
     eprintln!("bbox_margin: {bbox_margin}");

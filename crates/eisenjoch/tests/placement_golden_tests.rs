@@ -8,7 +8,7 @@
 //! refinement's `min_bels_for_grid_pick`, LUT/FF clusters, a region, and a
 //! cell type aliased onto another type's BELs.
 //!
-//! Regenerate with `NPNR_BLESS_PLACEMENT=1` after an intentional change.
+//! Regenerate with `EISENJOCH_BLESS_PLACEMENT=1` after an intentional change.
 
 mod common;
 
@@ -310,12 +310,12 @@ fn placements_match_the_golden_maps() {
     assert_eq!(got, run_all(), "a flow is not deterministic run to run");
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
-    if std::env::var("NPNR_BLESS_PLACEMENT").as_deref() == Ok("1") {
+    if std::env::var("EISENJOCH_BLESS_PLACEMENT").as_deref() == Ok("1") {
         std::fs::write(&path, &got).expect("write golden");
         return;
     }
-    let want =
-        std::fs::read_to_string(&path).expect("golden file; bless with NPNR_BLESS_PLACEMENT=1");
+    let want = std::fs::read_to_string(&path)
+        .expect("golden file; bless with EISENJOCH_BLESS_PLACEMENT=1");
     for (i, (g, w)) in got.lines().zip(want.lines()).enumerate() {
         assert_eq!(g, w, "first divergence at line {}", i + 1);
     }

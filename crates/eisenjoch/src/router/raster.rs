@@ -2257,58 +2257,61 @@ fn route_nets_overuse(
             })
             .unwrap_or(default)
     };
-    let present0 = env_f32("NPNR_ROUTE_PRESENT", 0.5);
-    let growth = env_f32("NPNR_ROUTE_PRESENT_GROWTH", 1.4);
-    let hist_gain = env_f32("NPNR_ROUTE_HIST_GAIN", 1.0);
+    let present0 = env_f32("EISENJOCH_ROUTE_PRESENT", 0.5);
+    let growth = env_f32("EISENJOCH_ROUTE_PRESENT_GROWTH", 1.4);
+    let hist_gain = env_f32("EISENJOCH_ROUTE_HIST_GAIN", 1.0);
     // Escalated retries only pay once contention is low enough for them to
     // succeed: ungated, 40k escalated sinks retried expensively every
     // mid-game pass and mostly failed (commit 7d4ee4b), 2.5x the wall for
     // 20% of the missing.
-    let esc_gate = env_f32("NPNR_ROUTE_ESC_GATE", 1_500_000.0) as usize;
+    let esc_gate = env_f32("EISENJOCH_ROUTE_ESC_GATE", 1_500_000.0) as usize;
     // Heuristic scale per unit of present price. Prices inflate g while the
     // manhattan h estimates base cost only, so search width grows with the
     // price level; scaling h back restores the pruning at the cost of extra
     // inadmissibility on top of H_WEIGHT's.
-    let h_price = env_f32("NPNR_ROUTE_H_PRICE", 0.5);
+    let h_price = env_f32("EISENJOCH_ROUTE_H_PRICE", 0.5);
     // Wall budget for the negotiation loop. On expiry the loop exits and
     // commits best-effort, so every run yields an end-to-end unrouted count
     // comparable with the exclusive baseline instead of dying mid-pass.
-    let neg_wall = std::time::Duration::from_secs_f32(env_f32("NPNR_ROUTE_NEG_WALL", 1800.0));
+    let neg_wall = std::time::Duration::from_secs_f32(env_f32("EISENJOCH_ROUTE_NEG_WALL", 1800.0));
     // Parallel planning against occupancy frozen at pass start. Plans never
     // bind ctx in this mode, so the historical objection (60% bind-conflict
     // rejections) is structurally void; the cost is in-pass staleness —
     // nets stop seeing each other's same-pass choices — which negotiation
     // absorbs as slightly higher over-use per pass.
-    let par_plan = std::env::var("NPNR_ROUTE_PAR").ok().as_deref() == Some("1");
+    let par_plan = std::env::var("EISENJOCH_ROUTE_PAR").ok().as_deref() == Some("1");
     // Present is a within-pass separator, not the long-run one: uncapped it
     // compounded to 78 by pass 15 and froze the system (every wire
     // astronomical, relative differences gone, over-use RISING). History
     // carries the durable separation, so present saturates here.
-    let present_max = env_f32("NPNR_ROUTE_PRESENT_MAX", 8.0);
+    let present_max = env_f32("EISENJOCH_ROUTE_PRESENT_MAX", 8.0);
     // Fraction of dirty nets replanned per pass. Frozen-cost planning makes
     // colliding nets move in lockstep — both sides of a shared wire detour
     // identically and re-collide; replanning only a (net, pass)-hashed
     // subset breaks the duel asymmetrically.
-    let par_frac = env_f32("NPNR_ROUTE_PAR_FRAC", 0.5);
+    let par_frac = env_f32("EISENJOCH_ROUTE_PAR_FRAC", 0.5);
     // Without decay, chronic wires accumulate history without bound: real
     // path costs outrun any fixed heuristic scale (pass cost compounded 25s
     // -> 115s by pass 40) and stale congestion stays repellent after the
     // contention has moved. Decayed each pass before the new excess lands.
-    let hist_decay = env_f32("NPNR_ROUTE_HIST_DECAY", 0.9);
-    let h_max = env_f32("NPNR_ROUTE_H_MAX", 6.0);
+    let hist_decay = env_f32("EISENJOCH_ROUTE_HIST_DECAY", 0.9);
+    let h_max = env_f32("EISENJOCH_ROUTE_H_MAX", 6.0);
     // Chunk size for parallel planning. Whole-pass frozen costs drain
     // over-use at ~0.3%/pass because colliding nets never see each other
     // move; the sequential regime's 20-50%/pass drain is intra-pass
     // visibility. Chunks bound the staleness to chunk_size nets: usage
     // applies between chunks, so later chunks price earlier chunks' moves.
-    let par_chunk = env_f32("NPNR_ROUTE_PAR_CHUNK", 4096.0) as usize;
+    let par_chunk = env_f32("EISENJOCH_ROUTE_PAR_CHUNK", 4096.0) as usize;
     // Asymmetric conflict resolution. Both owners of a contested node used to
     // replan every pass, so both fled and both re-collided elsewhere: over-use
     // oscillated without progress, and 67% of it was plain pairs (occ=2)
     // smeared over 83% of the tiles. Here nets claim their wires in a fixed
     // order and only the net that finds a wire already claimed yields, so each
     // contested node keeps an incumbent and sheds exactly one occupant.
-    let single_mover = std::env::var("NPNR_ROUTE_SINGLE_MOVER").ok().as_deref() == Some("1");
+    let single_mover = std::env::var("EISENJOCH_ROUTE_SINGLE_MOVER")
+        .ok()
+        .as_deref()
+        == Some("1");
 
     let mut nt = NodeTable::new();
     let mut occ: Vec<u16> = Vec::new();
@@ -3008,7 +3011,7 @@ fn route_nets_exclusive(
         let mut reservation_conflicts = 0usize;
         // Temporarily disabled for diagnostic: pre-reservation binds whole
         // routing nodes and may block local routes in dense tiles.
-        if std::env::var("NPNR_SKIP_PIN_RESERVE").ok().as_deref() != Some("1") {
+        if std::env::var("EISENJOCH_SKIP_PIN_RESERVE").ok().as_deref() != Some("1") {
             for (wire, net) in pin_wires {
                 match ctx.try_bind_wire_node(wire, net, crate::common::PlaceStrength::Strong) {
                     Ok(()) => reservations_applied += 1,

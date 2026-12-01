@@ -6,13 +6,13 @@
 //! FPGA01 in particular lives only in the main checkout: `benchmark/**/*.json`
 //! is gitignored, so it never materialises inside a worktree.
 //!
-//!   NPNR_OT_TRACE_CHIPDB=chip_database/xc7_large.bin \
-//!   NPNR_OT_TRACE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
-//!   NPNR_OT_MAX_ITERS=20 cargo run --release --example ot_trace_design
+//!   EISENJOCH_OT_TRACE_CHIPDB=chip_database/xc7_large.bin \
+//!   EISENJOCH_OT_TRACE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
+//!   EISENJOCH_OT_MAX_ITERS=20 cargo run --release --example ot_trace_design
 //!
 //! Congestion arms are selected purely through the placer's own env knobs:
-//!   NPNR_OT_BPR_ALPHA=0     disable both BPR channels (wire + switch matrix)
-//!   NPNR_OT_HARDEN_STEP=x   enable the non-decaying PathFinder history term
+//!   EISENJOCH_OT_BPR_ALPHA=0     disable both BPR channels (wire + switch matrix)
+//!   EISENJOCH_OT_HARDEN_STEP=x   enable the non-decaying PathFinder history term
 
 use eisenjoch::chipdb::ChipDb;
 use eisenjoch::context::Context;
@@ -95,8 +95,8 @@ cost={cost:.3e}",
 
 fn main() {
     spawn_rss_sampler();
-    let chipdb = required("NPNR_OT_TRACE_CHIPDB");
-    let design = required("NPNR_OT_TRACE_DESIGN");
+    let chipdb = required("EISENJOCH_OT_TRACE_CHIPDB");
+    let design = required("EISENJOCH_OT_TRACE_DESIGN");
     eprintln!("chipdb: {chipdb}");
     eprintln!("design: {design}");
 
@@ -130,7 +130,11 @@ fn main() {
         place_secs,
         eisenjoch::metrics::wirelength::total_hpwl(&ctx),
     );
-    if std::env::var("NPNR_OT_CHECK_CONGESTION").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_CHECK_CONGESTION")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         report_congestion(&ctx, "opt_trans");
     }
 }

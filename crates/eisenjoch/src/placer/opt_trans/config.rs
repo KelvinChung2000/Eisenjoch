@@ -96,10 +96,10 @@ pub enum InitStrategy {
 }
 
 impl InitStrategy {
-    /// Parse `NPNR_OT_INIT`, falling back to `default` if the var is unset
+    /// Parse `EISENJOCH_OT_INIT`, falling back to `default` if the var is unset
     /// or unrecognized.
     pub fn from_env_or(default: Self) -> Self {
-        match std::env::var("NPNR_OT_INIT").ok().as_deref() {
+        match std::env::var("EISENJOCH_OT_INIT").ok().as_deref() {
             Some("random") | Some("RandomBel") | Some("RANDOM") => Self::RandomBel,
             Some("centroid") | Some("Centroid") | Some("CENTROID") => Self::Centroid,
             Some("uniform") | Some("Uniform") | Some("UNIFORM") => Self::Uniform,
@@ -149,7 +149,7 @@ pub struct OptTransPlacerCfg {
     /// Initialization strategy.
     pub init_strategy: InitStrategy,
     /// Number of Rayon worker threads for per-net solves. Defaults to
-    /// `NPNR_OT_THREADS` when set, else 8. Solve chunking is thread-count
+    /// `EISENJOCH_OT_THREADS` when set, else 8. Solve chunking is thread-count
     /// dependent (`auto_batch_size`), so changing this shifts float summation
     /// order — results move within run-to-run noise, not bit-identically.
     pub num_threads: usize,
@@ -283,23 +283,23 @@ pub struct OptTransPlacerCfg {
     pub proximal_weight: f64,
 }
 
-/// Rayon worker count for per-net solves, overridable via `NPNR_OT_THREADS`.
+/// Rayon worker count for per-net solves, overridable via `EISENJOCH_OT_THREADS`.
 /// A non-numeric or zero value is a configuration error and panics rather than
 /// silently falling back to the default.
 fn solve_threads_default() -> usize {
-    match std::env::var("NPNR_OT_THREADS") {
+    match std::env::var("EISENJOCH_OT_THREADS") {
         Ok(v) => {
             let n: usize = v.parse().unwrap_or_else(|_| {
-                panic!("NPNR_OT_THREADS must be a positive integer, got {v:?}")
+                panic!("EISENJOCH_OT_THREADS must be a positive integer, got {v:?}")
             });
-            assert!(n > 0, "NPNR_OT_THREADS must be > 0, got {n}");
+            assert!(n > 0, "EISENJOCH_OT_THREADS must be > 0, got {n}");
             n
         }
         Err(_) => 8,
     }
 }
 
-/// Lower bound on the per-net solve chunk, overridable via `NPNR_OT_BATCH`.
+/// Lower bound on the per-net solve chunk, overridable via `EISENJOCH_OT_BATCH`.
 /// `auto_batch_size` takes `max(n_nets / (threads * 8), this)`, so raising it
 /// pins a larger thread count to a smaller thread count's chunk size. That
 /// separates "chunk size changed the result" from "thread count changed the
@@ -307,12 +307,12 @@ fn solve_threads_default() -> usize {
 /// the worker count. A non-numeric or zero value panics rather than silently
 /// falling back.
 fn batch_min_default() -> usize {
-    match std::env::var("NPNR_OT_BATCH") {
+    match std::env::var("EISENJOCH_OT_BATCH") {
         Ok(v) => {
-            let n: usize = v
-                .parse()
-                .unwrap_or_else(|_| panic!("NPNR_OT_BATCH must be a positive integer, got {v:?}"));
-            assert!(n > 0, "NPNR_OT_BATCH must be > 0, got {n}");
+            let n: usize = v.parse().unwrap_or_else(|_| {
+                panic!("EISENJOCH_OT_BATCH must be a positive integer, got {v:?}")
+            });
+            assert!(n > 0, "EISENJOCH_OT_BATCH must be > 0, got {n}");
             n
         }
         Err(_) => 4,
@@ -359,37 +359,37 @@ impl Default for OptTransPlacerCfg {
 }
 
 impl OptTransPlacerCfg {
-    /// Override config fields from `NPNR_OT_*` env vars. Reads every known
+    /// Override config fields from `EISENJOCH_OT_*` env vars. Reads every known
     /// behavioural flag once, at placer entry, instead of re-reading per
     /// outer iteration or per cell.
     pub fn apply_env_overrides(&mut self) {
         use std::env;
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_BLEND_ALPHA") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_BLEND_ALPHA") {
             self.blend_alpha = v.clamp(0.0, 1.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_STEINER") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_STEINER") {
             self.steiner_weight = v.max(0.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_LOCKED_PIN_WEIGHT") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_LOCKED_PIN_WEIGHT") {
             self.locked_pin_weight = v.max(0.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_MST_EDGE") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_MST_EDGE") {
             self.mst_edge_weight = v.max(0.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_JACOBI_ALPHA") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_JACOBI_ALPHA") {
             self.jacobi_alpha = v.clamp(0.0, 1.0);
         }
-        if let Some(v) = crate::env::var::<u64>("NPNR_OT_SEED") {
+        if let Some(v) = crate::env::var::<u64>("EISENJOCH_OT_SEED") {
             self.seed = v;
         }
-        if let Some(v) = crate::env::var::<usize>("NPNR_OT_DCD_ITERS") {
-            assert!(v > 0, "NPNR_OT_DCD_ITERS must be > 0, got {v}");
+        if let Some(v) = crate::env::var::<usize>("EISENJOCH_OT_DCD_ITERS") {
+            assert!(v > 0, "EISENJOCH_OT_DCD_ITERS must be > 0, got {v}");
             self.dcd_iters_per_cell = v;
         }
-        if let Some(v) = crate::env::var::<usize>("NPNR_OT_MAX_ITERS") {
+        if let Some(v) = crate::env::var::<usize>("EISENJOCH_OT_MAX_ITERS") {
             self.max_outer_iters = v;
         }
-        if let Ok(v) = env::var("NPNR_OT_SWEEP") {
+        if let Ok(v) = env::var("EISENJOCH_OT_SWEEP") {
             self.sweep_mode = match v.as_str() {
                 "hub" | "JacobiHub" => SweepMode::JacobiHub,
                 "jacobi" | "JacobiFullscan" => SweepMode::JacobiFullscan,
@@ -401,22 +401,22 @@ impl OptTransPlacerCfg {
                 _ => self.sweep_mode,
             };
         }
-        // NPNR_OT_INCLUDE_CONSTANTS=1 disables the default skip_constants.
-        if env::var("NPNR_OT_INCLUDE_CONSTANTS").ok().as_deref() == Some("1") {
+        // EISENJOCH_OT_INCLUDE_CONSTANTS=1 disables the default skip_constants.
+        if env::var("EISENJOCH_OT_INCLUDE_CONSTANTS").ok().as_deref() == Some("1") {
             self.skip_constants = false;
         }
-        if env::var("NPNR_OT_EXCLUDE_CLOCKS").ok().as_deref() == Some("1") {
+        if env::var("EISENJOCH_OT_EXCLUDE_CLOCKS").ok().as_deref() == Some("1") {
             self.skip_clocks = true;
         }
-        if env::var("NPNR_OT_EXCLUDE_GLOBALS").ok().as_deref() == Some("1") {
+        if env::var("EISENJOCH_OT_EXCLUDE_GLOBALS").ok().as_deref() == Some("1") {
             self.exclude_globals = true;
             self.skip_clocks = true;
         }
-        if env::var("NPNR_OT_BRESENHAM_LOGIT").ok().as_deref() == Some("1") {
+        if env::var("EISENJOCH_OT_BRESENHAM_LOGIT").ok().as_deref() == Some("1") {
             self.path_model = PathModel::BresenhamLogit;
         }
         self.init_strategy = InitStrategy::from_env_or(self.init_strategy);
-        if let Ok(v) = env::var("NPNR_OT_GRAPH_MODEL") {
+        if let Ok(v) = env::var("EISENJOCH_OT_GRAPH_MODEL") {
             self.graph_model = match v.as_str() {
                 "flat" | "FlatPipe" | "FLAT" => GraphModel::FlatPipe,
                 "span" | "twolevel_span" | "TwoLevelSpan" | "TWOLEVEL_SPAN" => {
@@ -438,35 +438,35 @@ impl OptTransPlacerCfg {
                 _ => self.graph_model,
             };
         }
-        if let Ok(v) = env::var("NPNR_OT_TWOLEVEL") {
+        if let Ok(v) = env::var("EISENJOCH_OT_TWOLEVEL") {
             self.graph_model = match v.as_str() {
                 "0" | "false" | "FALSE" => GraphModel::FlatPipe,
                 "1" | "true" | "TRUE" => GraphModel::TwoLevelSpan,
                 _ => self.graph_model,
             };
         }
-        if let Ok(v) = env::var("NPNR_OT_SOFTMIN") {
+        if let Ok(v) = env::var("EISENJOCH_OT_SOFTMIN") {
             self.softmin_enabled = matches!(v.as_str(), "1" | "true" | "TRUE");
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_SOFTMIN_THETA_START") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_SOFTMIN_THETA_START") {
             self.softmin_theta_start = v.max(1e-6);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_SOFTMIN_THETA_END") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_SOFTMIN_THETA_END") {
             self.softmin_theta_end = v.max(1e-6);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_TPRESS_WEIGHT") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_TPRESS_WEIGHT") {
             self.tile_pressure_weight = v.max(0.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_TPRESS_DECAY") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_TPRESS_DECAY") {
             self.tile_pressure_decay = v.clamp(0.0, 1.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_TPRESS_STEP") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_TPRESS_STEP") {
             self.tile_pressure_step = v.max(0.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_HARDEN_STEP") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_HARDEN_STEP") {
             self.hardening_step = v.max(0.0);
         }
-        if let Some(v) = crate::env::var::<f64>("NPNR_OT_PROXIMAL") {
+        if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_PROXIMAL") {
             self.proximal_weight = v.max(0.0);
         }
     }

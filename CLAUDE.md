@@ -77,7 +77,7 @@ uv run pytest
 ```
 The Python unit tests cover the chipdb generators (`chip_database/test/`) and
 the ISPD benchmark import (`python/eisenjoch/benchmarks/test_*.py`). The
-generators import `himbaechel_dbgen` from `$NPNR_UPSTREAM`, falling back to the
+generators import `himbaechel_dbgen` from `$EISENJOCH_UPSTREAM`, falling back to the
 `third_party/nextpnr` submodule. The other scripts under
 `python/eisenjoch/benchmarks/` are benchmark drivers that need a chipdb; keep
 them out of `test_*.py` names so pytest does not collect them.

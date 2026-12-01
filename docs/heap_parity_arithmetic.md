@@ -47,7 +47,7 @@ that matters and the number it costs.
 
 Each was found by profiling, removed, and checked by the placement reproducing
 its HPWL exactly rather than approximately. Deterministic sweeps
-(`NPNR_OT_DET_SWEEP=1`) make that a real test: a run that changes any decision
+(`EISENJOCH_OT_DET_SWEEP=1`) make that a real test: a run that changes any decision
 changes the final wirelength.
 
 `snap_and_bind_cells_to_bels` walked the whole BEL pool for every cell, about
@@ -70,7 +70,7 @@ change while cells move. `NameFilteredNets` decides it once.
 `report_top_net_hpwl` ranked 105 000 nets inside `place()` unconditionally,
 1.5s, more than legalisation costs. HeAP's driver computes its equivalent after
 stopping the clock, so leaving it on made every place-time ratio wrong in our
-favour. It is behind `NPNR_OT_REPORT_TOP_NETS=1` now.
+favour. It is behind `EISENJOCH_OT_REPORT_TOP_NETS=1` now.
 
 The sorted legalizer rebuilt each cell's pin-port list for every candidate BEL
 it tested, and the FPGA01 candidate loop rejects 1 492 190 of them on the
@@ -123,28 +123,28 @@ reject counts and the wirelength exact, which is the only reason it is
 mentioned here rather than forgotten.
 
 The one configuration change that helped came from a sweep rather than a
-profile. `NPNR_OT_DCD_ITERS=2` is both faster than the default 8 and produces a
+profile. `EISENJOCH_OT_DCD_ITERS=2` is both faster than the default 8 and produces a
 better placement, 1.35s and 4 520 199 against 1.41s and 4 523 586, because
 inner iterations past the second mostly re-confirm a cell's position.
 
 Four other knobs are inert in this configuration, each checked by a sweep that
 returned byte-identical wirelength at every setting rather than by reading the
-code. `NPNR_OT_SOFTMIN_THETA_START` and `_END` across 24 arms, and
-`NPNR_OT_JACOBI_ALPHA` across 0.5 to 2.0, feed the Dijkstra soft-path
+code. `EISENJOCH_OT_SOFTMIN_THETA_START` and `_END` across 24 arms, and
+`EISENJOCH_OT_JACOBI_ALPHA` across 0.5 to 2.0, feed the Dijkstra soft-path
 assignment and the Jacobi step that the analytic field and the bisection sweep
-respectively replace. `NPNR_OT_BPR_CAP` from 1.2 to 4 changes nothing because
-`NPNR_OT_SKIP_PIPES` leaves no pipe usage to price. Thread count and
+respectively replace. `EISENJOCH_OT_BPR_CAP` from 1.2 to 4 changes nothing because
+`EISENJOCH_OT_SKIP_PIPES` leaves no pipe usage to price. Thread count and
 determinism chunk move the wall clock by less than the run-to-run spread.
 
-So `NPNR_OT_MAX_ITERS` and `NPNR_OT_DCD_ITERS` are the only two knobs that do
+So `EISENJOCH_OT_MAX_ITERS` and `EISENJOCH_OT_DCD_ITERS` are the only two knobs that do
 anything here, and both are at their best setting.
 
 ## What the parity configuration actually runs
 
-    NPNR_OT_BPR_CAP=1.2  NPNR_OT_SWEEP=jacobi_bisect  NPNR_OT_ANALYTIC_UNTIL=999
-    NPNR_OT_STEINER=1    NPNR_OT_CACHE_NETMAP=1       NPNR_OT_SKIP_PIPES=1
-    NPNR_OT_CACHE_NETINFO=1                           NPNR_OT_DCD_ITERS=2
-    NPNR_OT_DET_SWEEP=1  NPNR_OT_DET_CHUNK=4096       NPNR_OT_THREADS=32
+    EISENJOCH_OT_BPR_CAP=1.2  EISENJOCH_OT_SWEEP=jacobi_bisect  EISENJOCH_OT_ANALYTIC_UNTIL=999
+    EISENJOCH_OT_STEINER=1    EISENJOCH_OT_CACHE_NETMAP=1       EISENJOCH_OT_SKIP_PIPES=1
+    EISENJOCH_OT_CACHE_NETINFO=1                           EISENJOCH_OT_DCD_ITERS=2
+    EISENJOCH_OT_DET_SWEEP=1  EISENJOCH_OT_DET_CHUNK=4096       EISENJOCH_OT_THREADS=32
 
 Three of those change what the placer is rather than how fast it runs.
 `ANALYTIC_UNTIL=999` replaces the per-net Dijkstra with a cone field for the

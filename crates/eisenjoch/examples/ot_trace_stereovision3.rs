@@ -8,7 +8,7 @@ use eisenjoch::placer::Placer;
 use std::env;
 use std::path::Path;
 
-/// If `NPNR_IO_EDGE` is set to one of left|right|bottom|top, after packing
+/// If `EISENJOCH_IO_EDGE` is set to one of left|right|bottom|top, after packing
 /// unbind every locked IOB cell and rebind it to an IOB BEL on that edge.
 /// Targets are assigned in sorted order (by the major coordinate orthogonal
 /// to the chosen edge) so packing is deterministic. Pure diagnostic tool.
@@ -116,47 +116,52 @@ fn main() {
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
     packer::pack(&mut ctx, None).expect("pack");
 
-    if let Ok(edge) = env::var("NPNR_IO_EDGE") {
+    if let Ok(edge) = env::var("EISENJOCH_IO_EDGE") {
         relocate_ios_to_edge(&mut ctx, &edge);
     }
 
     let mut cfg = OptTransPlacerCfg {
         seed: 42,
-        timing_weight: eisenjoch::env::var::<f64>("NPNR_OT_TRACE_TIMING_WEIGHT").unwrap_or(0.0),
-        report_interval: eisenjoch::env::var::<usize>("NPNR_OT_TRACE_REPORT_INTERVAL")
+        timing_weight: eisenjoch::env::var::<f64>("EISENJOCH_OT_TRACE_TIMING_WEIGHT")
+            .unwrap_or(0.0),
+        report_interval: eisenjoch::env::var::<usize>("EISENJOCH_OT_TRACE_REPORT_INTERVAL")
             .unwrap_or(1)
             .max(1),
         ..OptTransPlacerCfg::default()
     };
-    if let Some(num_threads) = eisenjoch::env::var::<usize>("NPNR_OT_TRACE_NUM_THREADS") {
+    if let Some(num_threads) = eisenjoch::env::var::<usize>("EISENJOCH_OT_TRACE_NUM_THREADS") {
         cfg.num_threads = num_threads.max(1);
     }
-    if let Some(batch_size) = eisenjoch::env::var::<usize>("NPNR_OT_TRACE_NET_BATCH_SIZE") {
+    if let Some(batch_size) = eisenjoch::env::var::<usize>("EISENJOCH_OT_TRACE_NET_BATCH_SIZE") {
         cfg.net_parallel_batch_size = batch_size.max(1);
     }
-    if let Some(v) = eisenjoch::env::var::<usize>("NPNR_OT_MAX_OUTER") {
+    if let Some(v) = eisenjoch::env::var::<usize>("EISENJOCH_OT_MAX_OUTER") {
         cfg.max_outer_iters = v.max(1);
     }
-    if let Some(v) = eisenjoch::env::var::<usize>("NPNR_OT_DCD_ITERS") {
+    if let Some(v) = eisenjoch::env::var::<usize>("EISENJOCH_OT_DCD_ITERS") {
         cfg.dcd_iters_per_cell = v.max(1);
     }
-    if env::var("NPNR_OT_SEQUENTIAL_BISECTION").ok().as_deref() == Some("1") {
+    if env::var("EISENJOCH_OT_SEQUENTIAL_BISECTION")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         cfg.sweep_mode = eisenjoch::placer::opt_trans::SweepMode::SequentialBisection;
         eprintln!("sweep_mode: SequentialBisection");
     }
-    if env::var("NPNR_OT_JACOBI_BISECTION").ok().as_deref() == Some("1") {
+    if env::var("EISENJOCH_OT_JACOBI_BISECTION").ok().as_deref() == Some("1") {
         cfg.sweep_mode = eisenjoch::placer::opt_trans::SweepMode::JacobiBisection;
         eprintln!("sweep_mode: JacobiBisection");
     }
-    if env::var("NPNR_OT_JACOBI_BB").ok().as_deref() == Some("1") {
+    if env::var("EISENJOCH_OT_JACOBI_BB").ok().as_deref() == Some("1") {
         cfg.sweep_mode = eisenjoch::placer::opt_trans::SweepMode::JacobiBB;
         eprintln!("sweep_mode: JacobiBB");
     }
-    if let Some(v) = eisenjoch::env::var::<i32>("NPNR_OT_BISECT_REGION") {
+    if let Some(v) = eisenjoch::env::var::<i32>("EISENJOCH_OT_BISECT_REGION") {
         cfg.bisect_refresh_region = v.max(1);
         eprintln!("bisect_refresh_region: {}", cfg.bisect_refresh_region);
     }
-    if let Some(v) = eisenjoch::env::var::<usize>("NPNR_OT_BISECT_K") {
+    if let Some(v) = eisenjoch::env::var::<usize>("EISENJOCH_OT_BISECT_K") {
         cfg.bisect_seed_k = v.max(2);
         eprintln!("bisect_seed_k: {}", cfg.bisect_seed_k);
     }

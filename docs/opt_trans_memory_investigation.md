@@ -20,12 +20,12 @@ Measured, not assumed, from the run's own probes (outer=0):
 | Reduction | Evidence it works |
 | --- | --- |
 | Sparse `DistCache` (`FxHashMap` rows) | 600 MB at default radius (60 MB at radius 3) vs ~29 GB for the old dense `n_nets x n_nodes` `Vec<f32>` |
-| Cache-radius filter (`NPNR_OT_CACHE_RADIUS`) | bounds the cache despite `settle_avg=7925`, `settle_max=69353` |
+| Cache-radius filter (`EISENJOCH_OT_CACHE_RADIUS`) | bounds the cache despite `settle_avg=7925`, `settle_max=69353` |
 | Binary heap replacing bucket-Dial | `buckets` is dead (`Vec::new()`); the documented `buckets.resize()` multi-GB path is gone |
 | `WorkspacePool` | pool size 8, bounded by concurrency, not by 105117 solves |
 | `SpanCostTable` / `TwoLevelPip` | cost cache keyed by span, not pipe identity |
 
-`NPNR_OT_CACHE_RADIUS` is worth calling out: the cache scales with radius^2,
+`EISENJOCH_OT_CACHE_RADIUS` is worth calling out: the cache scales with radius^2,
 so 12 -> 600 MB and 3 -> 60 MB. It is a first-order memory knob, not a tuning
 detail. The frequently-quoted "60 MB DistCache" figure was measured at
 radius 3, not at the default.
@@ -42,7 +42,7 @@ New one-shot `MEM_STATIC` probe, FPGA01:
 
 ## Where the 44 GB was
 
-Bracketed with `PHASE_MARK` probes under a 12 GB cage, `NPNR_OT_MAX_ITERS=1`:
+Bracketed with `PHASE_MARK` probes under a 12 GB cage, `EISENJOCH_OT_MAX_ITERS=1`:
 
     PHASE_MARK outer=0 enter=pre_solve    rss=1707MB
     PHASE_MARK outer=0 enter=dcd_sweep    rss=2445MB
@@ -88,7 +88,7 @@ those 18:
 | --- | --- |
 | `823d2cd` | bounds solve memory (the 25 GB+ DCD blowup above) |
 | `fc82eb8` | `fix(legalize): the shortlist bounded length, not the allocation` -- the 33.5 GB legalization OOM |
-| `7d0ab69`, `bd774b6` | `NPNR_OT_BPR_CAP`, bounding the BPR multiplier on both channels |
+| `7d0ab69`, `bd774b6` | `EISENJOCH_OT_BPR_CAP`, bounding the BPR multiplier on both channels |
 | `e3efbf3` | `make the Jacobi sweep deterministic` |
 
 The BPR cap matters beyond memory: the previous session concluded from the
@@ -108,7 +108,7 @@ does not introduce the nondeterminism.
 
 ## Verified after applying `823d2cd`
 
-Same design, same 12 GB cage, same `NPNR_OT_MAX_ITERS=1`:
+Same design, same 12 GB cage, same `EISENJOCH_OT_MAX_ITERS=1`:
 
 | Probe | Before | After |
 | --- | --- | --- |
@@ -247,7 +247,7 @@ one `dist_sq` and an unexplored BEL can tie and win on the lower index.
 
 ### Measured: FPGA01 under the ring query
 
-Same invocation, same 12 GB cage, `NPNR_OT_MAX_ITERS=1`
+Same invocation, same 12 GB cage, `EISENJOCH_OT_MAX_ITERS=1`
 (`measurements/mem_probe/fpga01_ring_query.log`, untracked):
 
 | Quantity | Shortlist + widen | Ring query | Change |
@@ -279,7 +279,7 @@ mechanism it counted.
 
 ### Measured: FPGA01 at full iterations
 
-The 6.2 s / 2534 MB figures above were taken at `NPNR_OT_MAX_ITERS=1`, which
+The 6.2 s / 2534 MB figures above were taken at `EISENJOCH_OT_MAX_ITERS=1`, which
 tests the legalizer but not the claim that mattered: that the placer as a whole
 now fits. Re-run at **20 outer iterations** — the configuration that needed
 ~50 GB and OOM'd a 61 GB box — at stock settings, in the same 12 GB cage
@@ -369,13 +369,13 @@ order. Nothing else needs attention until refresh does.
 used stock defaults, and `steiner_weight` defaults to 0.0 — the term measured
 at **-17.5%** on stereovision3 and never tested at scale, because FPGA01 could
 not be run. Even taking that discount at face value the gap would be ~1.94x, so
-the lever cannot explain it away, but the honest comparison is `NPNR_OT_STEINER=1`
+the lever cannot explain it away, but the honest comparison is `EISENJOCH_OT_STEINER=1`
 against HeAP and that arm belongs in this table before anyone concludes how big
 the real gap is.
 
 ### The centroid lever, finally tested at scale — and it is worth MORE here
 
-`NPNR_OT_STEINER=1`, everything else identical (20 iterations, same cage, same
+`EISENJOCH_OT_STEINER=1`, everything else identical (20 iterations, same cage, same
 seed). This is the arm the composite work could never run, because FPGA01 would
 not fit in memory.
 

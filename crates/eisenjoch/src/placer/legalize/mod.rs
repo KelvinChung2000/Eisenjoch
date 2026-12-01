@@ -80,7 +80,7 @@ pub fn create_legalizer(name: &str) -> Box<dyn Legalizer> {
 pub(crate) fn leg_timers() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NPNR_LEG_TIMERS").ok().as_deref() == Some("1"))
+    *ON.get_or_init(|| std::env::var("EISENJOCH_LEG_TIMERS").ok().as_deref() == Some("1"))
 }
 
 pub fn legalize(

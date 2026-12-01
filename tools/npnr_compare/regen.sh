@@ -11,7 +11,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-NPNR="${NPNR_UPSTREAM:-/home/kelvin/nextpnr-upstream}"
+NPNR="${EISENJOCH_UPSTREAM:-/home/kelvin/nextpnr-upstream}"
 NPNR_BIN="$NPNR/build/nextpnr-himbaechel"
 BBASM="$NPNR/build/bba/bbasm"
 EXAMPLE="$NPNR/himbaechel/uarch/example"

@@ -56,9 +56,9 @@ pub fn legalize_ring(
     // before ring search. On collapsed DCD output (FPGA01: cells co-located),
     // this drops shared-mux rejections by orders of magnitude — the ring
     // search starts at a tile that already has free capacity instead of at
-    // the over-saturated centroid.  Disable with NPNR_RING_PRESPREAD=0.
+    // the over-saturated centroid.  Disable with EISENJOCH_RING_PRESPREAD=0.
     let t_phase = std::time::Instant::now();
-    let prespread_enabled = std::env::var("NPNR_RING_PRESPREAD")
+    let prespread_enabled = std::env::var("EISENJOCH_RING_PRESPREAD")
         .ok()
         .map(|v| v != "0")
         .unwrap_or(true);

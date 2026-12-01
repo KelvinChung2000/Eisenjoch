@@ -96,9 +96,11 @@ def main() -> None:
     print(f"\n  HPWL floor (IO-locked only):  {floor}\n", flush=True)
 
     # 2. Baseline alpha=0.05.
-    base_text = run_subprocess("bpr_0p05", PLACE_SCRIPT, {"NPNR_OT_BPR_ALPHA": "0.05"})
+    base_text = run_subprocess(
+        "bpr_0p05", PLACE_SCRIPT, {"EISENJOCH_OT_BPR_ALPHA": "0.05"}
+    )
     # 3. alpha=0.
-    zero_text = run_subprocess("bpr_0", PLACE_SCRIPT, {"NPNR_OT_BPR_ALPHA": "0"})
+    zero_text = run_subprocess("bpr_0", PLACE_SCRIPT, {"EISENJOCH_OT_BPR_ALPHA": "0"})
 
     def pick(text: str) -> dict:
         t = TOTAL_RE.search(text)

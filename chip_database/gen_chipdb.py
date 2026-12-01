@@ -19,9 +19,9 @@ from os import path
 # Point at the himbaechel dbgen library. This must be UPSTREAM nextpnr, not
 # the local fork: the fork's SpeedGradePOD lacks the trailing extra_data
 # field, so its dbgen emits 28-byte speed grades where chipdb.h wants 32.
-# himbaechel_dbgen comes from upstream nextpnr: $NPNR_UPSTREAM, else the pinned
+# himbaechel_dbgen comes from upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned
 # third_party/nextpnr submodule.
-CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM") or path.join(
+CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))

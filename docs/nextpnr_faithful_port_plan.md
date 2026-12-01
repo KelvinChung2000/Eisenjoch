@@ -190,7 +190,7 @@ directory's README for setup and regeneration. Three things this turned up:
    (`tests/fixtures/gen_example_chipdb.py`, `chip_database/gen_chipdb.py`,
    `python/eisenjoch/benchmarks/gen_chipdb.py`) had been pointing at the fork's
    dbgen, whose `chip.py` differs from upstream's by exactly the 12 lines that
-   write this field; they now resolve upstream via `$NPNR_UPSTREAM`. `example.bin`
+   write this field; they now resolve upstream via `$EISENJOCH_UPSTREAM`. `example.bin`
    was regenerated and grew by exactly 4 bytes — one speed grade, one null
    pointer — with the fixture's `K = 6` and `known_id_count = 0` unchanged.
 

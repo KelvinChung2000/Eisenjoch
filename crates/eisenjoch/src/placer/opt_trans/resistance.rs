@@ -23,19 +23,19 @@ use std::sync::OnceLock;
 pub(crate) const BPR_ALPHA_DEFAULT: f64 = 0.05;
 pub(crate) const BPR_BETA_DEFAULT: f64 = 4.0;
 
-/// Read-once BPR alpha. Override via `NPNR_OT_BPR_ALPHA` env var
+/// Read-once BPR alpha. Override via `EISENJOCH_OT_BPR_ALPHA` env var
 /// (e.g. `=0` to disable congestion pushback for ablation).
 #[inline]
 pub(crate) fn bpr_alpha() -> f64 {
     static ALPHA: OnceLock<f64> = OnceLock::new();
     *ALPHA.get_or_init(|| {
-        crate::env::var::<f64>("NPNR_OT_BPR_ALPHA")
+        crate::env::var::<f64>("EISENJOCH_OT_BPR_ALPHA")
             .map(|v| v.max(0.0))
             .unwrap_or(BPR_ALPHA_DEFAULT)
     })
 }
 
-/// Read-once BPR beta. Override via `NPNR_OT_BPR_BETA` env var. Higher β
+/// Read-once BPR beta. Override via `EISENJOCH_OT_BPR_BETA` env var. Higher β
 /// sharpens the congestion knee: penalty ≈ 0 below capacity, rises steeply
 /// above. Useful when the placer piles cells on one tile and the default
 /// β=4 doesn't produce enough edge-congestion pushback to spread them.
@@ -43,14 +43,14 @@ pub(crate) fn bpr_alpha() -> f64 {
 pub(crate) fn bpr_beta() -> f64 {
     static BETA: OnceLock<f64> = OnceLock::new();
     *BETA.get_or_init(|| {
-        crate::env::var::<f64>("NPNR_OT_BPR_BETA")
+        crate::env::var::<f64>("EISENJOCH_OT_BPR_BETA")
             .map(|v| v.max(1.0))
             .unwrap_or(BPR_BETA_DEFAULT)
     })
 }
 
 /// Read-once upper bound on the BPR multiplier `(1 + alpha * ratio^beta)`,
-/// set via `NPNR_OT_BPR_CAP`. Unset means unbounded, which is the historical
+/// set via `EISENJOCH_OT_BPR_CAP`. Unset means unbounded, which is the historical
 /// behaviour.
 ///
 /// Why a cap and not a gentler slope: measured on FPGA01, 22% of pipes price
@@ -63,7 +63,7 @@ pub(crate) fn bpr_beta() -> f64 {
 pub(crate) fn bpr_cap() -> f64 {
     static CAP: OnceLock<f64> = OnceLock::new();
     *CAP.get_or_init(|| {
-        crate::env::var::<f64>("NPNR_OT_BPR_CAP")
+        crate::env::var::<f64>("EISENJOCH_OT_BPR_CAP")
             .map(|v| v.max(1.0))
             .unwrap_or(f64::INFINITY)
     })

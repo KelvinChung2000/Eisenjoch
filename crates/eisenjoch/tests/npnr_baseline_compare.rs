@@ -162,14 +162,14 @@ fn every_net_matches_nextpnrs_own_get_net_metric() {
 ///
 /// The default sweep commits moves racily, so whichever thread reaches a
 /// contested tile slot first wins it and the placement differs run to run even
-/// on one solve thread. `NPNR_OT_DET_SWEEP=1` orders those commits by cell
+/// on one solve thread. `EISENJOCH_OT_DET_SWEEP=1` orders those commits by cell
 /// index and touches nothing else, so it pins everything the default path
 /// computes: labels, usage, costs and candidates.
 #[test]
 fn opt_trans_default_placement_is_pinned() {
     // Read once per process by the placer; no other test in this binary
     // runs opt_trans.
-    std::env::set_var("NPNR_OT_DET_SWEEP", "1");
+    std::env::set_var("EISENJOCH_OT_DET_SWEEP", "1");
     // Several runs and thread counts: a pin that only holds on some runs would
     // say nothing about the code under test.
     let runs: Vec<_> = [1, 4, 4]

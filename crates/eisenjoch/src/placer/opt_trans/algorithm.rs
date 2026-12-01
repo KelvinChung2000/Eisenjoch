@@ -74,7 +74,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         }
     }
 
-    if std::env::var("NPNR_OT_DUMP_DIST").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_DUMP_DIST").ok().as_deref() == Some("1") {
         report_distribution("init", &cell_x, &cell_y, phys_max_x, phys_max_y);
     }
 
@@ -124,8 +124,8 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     // run. Empirically the energy landscape has multiple basins that differ
     // by 30-40% in final energy; picking among warmups avoids the lottery
     // of single-seed initialization.
-    let warmup_starts = crate::env::var::<usize>("NPNR_OT_WARMUP_STARTS").unwrap_or(0);
-    let warmup_iters = crate::env::var::<usize>("NPNR_OT_WARMUP_ITERS").unwrap_or(5);
+    let warmup_starts = crate::env::var::<usize>("EISENJOCH_OT_WARMUP_STARTS").unwrap_or(0);
+    let warmup_iters = crate::env::var::<usize>("EISENJOCH_OT_WARMUP_ITERS").unwrap_or(5);
 
     if warmup_starts >= 2 {
         eprintln!(
@@ -210,7 +210,11 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     eprintln!("  ALG_T dcd_done: {:.2}s", t_alg.elapsed().as_secs_f64());
     super::coord_descent::report_collect_time();
 
-    if std::env::var("NPNR_OT_DUMP_SPAN_USAGE").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_DUMP_SPAN_USAGE")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         network.report_span_utilization("post-DCD");
     }
 
@@ -220,15 +224,15 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     // Two full wirelength passes that no placement decision reads. HeAP's
     // driver computes its equivalent after stopping the clock, so keeping
     // them inside `place()` charged us for measurement HeAP is not charged
-    // for. `NPNR_OT_REPORT_HPWL=1` puts them back for anything that parses
+    // for. `EISENJOCH_OT_REPORT_HPWL=1` puts them back for anything that parses
     // the lines.
-    let report_hpwl = std::env::var("NPNR_OT_REPORT_HPWL").ok().as_deref() == Some("1");
+    let report_hpwl = std::env::var("EISENJOCH_OT_REPORT_HPWL").ok().as_deref() == Some("1");
     if report_hpwl {
         let pre_legal_hpwl = continuous_hpwl(ctx, &cell_to_idx, &phys_x, &phys_y);
         eprintln!("Pre-legalization: HPWL={:.0}", pre_legal_hpwl);
     }
 
-    if std::env::var("NPNR_OT_DUMP_DIST").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_DUMP_DIST").ok().as_deref() == Some("1") {
         report_distribution("DCD-end", &phys_x, &phys_y, phys_max_x, phys_max_y);
     }
 
@@ -238,7 +242,11 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         t_alg.elapsed().as_secs_f64()
     );
 
-    if std::env::var("NPNR_OT_CHECK_ROUTABILITY").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_CHECK_ROUTABILITY")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         let report_g = crate::placer::routability::check_routability_global(ctx);
         eprintln!(
             "Routability (global): {} nets ({} skipped) in {:.1}ms, {} infeasible, {} inconclusive",
@@ -288,11 +296,21 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     // the 5.3s run -- more than legalisation. HeAP's driver computes its
     // equivalent after stopping the clock, so leaving this on by default made
     // every place-time comparison against it wrong by that much.
-    if std::env::var("NPNR_OT_REPORT_TOP_NETS").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_REPORT_TOP_NETS")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         report::report_top_net_hpwl(ctx, 10);
     }
-    report::dump_position_csv_from_env(ctx, "NPNR_OT_DUMP_CSV", &idx_to_cell, &phys_x, &phys_y)
-        .expect("dump placement CSV");
+    report::dump_position_csv_from_env(
+        ctx,
+        "EISENJOCH_OT_DUMP_CSV",
+        &idx_to_cell,
+        &phys_x,
+        &phys_y,
+    )
+    .expect("dump placement CSV");
 
     PlacerPipeline::validate(ctx)?;
     Ok(())

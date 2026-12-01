@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 ///   (dedicated clock tree), though the modeling is imperfect.
 ///
 /// Env flags (shared across placers):
-/// - `NPNR_INCLUDE_CONSTANTS=1`  → opt back in to GND/VCC in cost (debug / compat)
-/// - `NPNR_EXCLUDE_CLOCKS=1`     → drop clock-like nets from cost
-/// - `NPNR_OT_INCLUDE_CONSTANTS` and `NPNR_OT_EXCLUDE_GLOBALS` kept as legacy
+/// - `EISENJOCH_INCLUDE_CONSTANTS=1`  → opt back in to GND/VCC in cost (debug / compat)
+/// - `EISENJOCH_EXCLUDE_CLOCKS=1`     → drop clock-like nets from cost
+/// - `EISENJOCH_OT_INCLUDE_CONSTANTS` and `EISENJOCH_OT_EXCLUDE_GLOBALS` kept as legacy
 ///   aliases to avoid breaking old invocations.
 #[derive(Clone, Copy, Debug)]
 pub struct NetFilter {
@@ -28,11 +28,18 @@ pub struct NetFilter {
 
 impl NetFilter {
     pub fn from_env() -> Self {
-        let include_const = std::env::var("NPNR_INCLUDE_CONSTANTS").ok().as_deref() == Some("1")
-            || std::env::var("NPNR_OT_INCLUDE_CONSTANTS").ok().as_deref() == Some("1");
-        let skip_clocks = std::env::var("NPNR_EXCLUDE_CLOCKS").ok().as_deref() == Some("1")
-            || std::env::var("NPNR_OT_EXCLUDE_CLOCKS").ok().as_deref() == Some("1")
-            || std::env::var("NPNR_OT_EXCLUDE_GLOBALS").ok().as_deref() == Some("1");
+        let include_const = std::env::var("EISENJOCH_INCLUDE_CONSTANTS").ok().as_deref()
+            == Some("1")
+            || std::env::var("EISENJOCH_OT_INCLUDE_CONSTANTS")
+                .ok()
+                .as_deref()
+                == Some("1");
+        let skip_clocks = std::env::var("EISENJOCH_EXCLUDE_CLOCKS").ok().as_deref() == Some("1")
+            || std::env::var("EISENJOCH_OT_EXCLUDE_CLOCKS").ok().as_deref() == Some("1")
+            || std::env::var("EISENJOCH_OT_EXCLUDE_GLOBALS")
+                .ok()
+                .as_deref()
+                == Some("1");
         Self {
             skip_constants: !include_const,
             skip_clocks,
@@ -1075,12 +1082,12 @@ pub fn init_positions_topological(
     }
 
     // Density-driven compression: shrink the layout around its centroid until
-    // occupied tile count hits the target ratio. NPNR_OT_TOPO_DENSITY is the
+    // occupied tile count hits the target ratio. EISENJOCH_OT_TOPO_DENSITY is the
     // fraction of per-tile capacity to fill (default 0.6 = 60% of 8 BEL slots
     // per SLICE = ~4.8 cells/tile mean). Without this, the natural layered
     // layout spans the full chip and ends up at ~1.2 cells/tile, leaving DCD
     // stuck in a low-density local minimum.
-    let target_density = crate::env::var::<f64>("NPNR_OT_TOPO_DENSITY").unwrap_or(0.6);
+    let target_density = crate::env::var::<f64>("EISENJOCH_OT_TOPO_DENSITY").unwrap_or(0.6);
     if target_density > 0.0 && target_density < 1.0 && n >= 2 {
         const CAP_PER_TILE: f64 = 8.0;
         let target_tiles = (n as f64 / (target_density * CAP_PER_TILE)).max(1.0);

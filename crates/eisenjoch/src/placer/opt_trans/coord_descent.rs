@@ -149,28 +149,28 @@ struct DistCache {
     width: usize,
     /// Per-net cost per tile of Manhattan distance from the driver, fitted to
     /// the labels the last refresh produced. `NaN` where the net has no driver,
-    /// no sinks, or no finite label. Read only under `NPNR_OT_ANALYTIC_DIST=1`.
+    /// no sinks, or no finite label. Read only under `EISENJOCH_OT_ANALYTIC_DIST=1`.
     analytic_k: Vec<f32>,
     /// Per-net driver node, `u32::MAX` where the net has none.
     analytic_driver: Vec<u32>,
 }
 
 /// Serve `DistCache::get` from `k * manhattan(driver, node)` rather than the
-/// stored labels, via `NPNR_OT_ANALYTIC_DIST=1`.
+/// stored labels, via `EISENJOCH_OT_ANALYTIC_DIST=1`.
 ///
-/// Measured on FPGA01 at `NPNR_OT_BPR_CAP=1.2`: `star/manh` sits at 0.325-0.343
+/// Measured on FPGA01 at `EISENJOCH_OT_BPR_CAP=1.2`: `star/manh` sits at 0.325-0.343
 /// across eight iterations and only 38-67 nets of 105 117 deviate more than
 /// 25 % from the fit. Uncapped the same count is 57 837, so this is a knob that
 /// only means anything under a bounded congestion price.
 fn analytic_dist() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    let forced = *ON.get_or_init(|| match std::env::var("NPNR_OT_ANALYTIC_DIST") {
+    let forced = *ON.get_or_init(|| match std::env::var("EISENJOCH_OT_ANALYTIC_DIST") {
         Ok(v) => {
             let n: u32 = v
                 .parse()
-                .unwrap_or_else(|_| panic!("NPNR_OT_ANALYTIC_DIST must be 0 or 1, got {v:?}"));
-            assert!(n <= 1, "NPNR_OT_ANALYTIC_DIST must be 0 or 1, got {n}");
+                .unwrap_or_else(|_| panic!("EISENJOCH_OT_ANALYTIC_DIST must be 0 or 1, got {v:?}"));
+            assert!(n <= 1, "EISENJOCH_OT_ANALYTIC_DIST must be 0 or 1, got {n}");
             n == 1
         }
         Err(_) => false,
@@ -183,26 +183,26 @@ fn analytic_dist() -> bool {
 static ANALYTIC_PHASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Outer iterations to run on the analytic field with the per-net solve skipped
-/// entirely, via `NPNR_OT_ANALYTIC_UNTIL`. Zero, the default, keeps every
+/// entirely, via `EISENJOCH_OT_ANALYTIC_UNTIL`. Zero, the default, keeps every
 /// iteration exact.
 ///
-/// Measured at `NPNR_OT_BPR_CAP=1.2`: the analytic field's `line` leads the
+/// Measured at `EISENJOCH_OT_BPR_CAP=1.2`: the analytic field's `line` leads the
 /// exact one through outer=9 (-14.7 % at outer=0, -3.3 % at outer=9) and only
 /// falls behind from outer=10, while outer=0 alone costs 118 s of refresh
 /// against 55 s later. So the iterations it wins are also the dear ones.
 fn analytic_until() -> usize {
     use std::sync::OnceLock;
     static N: OnceLock<usize> = OnceLock::new();
-    *N.get_or_init(|| match std::env::var("NPNR_OT_ANALYTIC_UNTIL") {
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|_| panic!("NPNR_OT_ANALYTIC_UNTIL must be an integer, got {v:?}")),
+    *N.get_or_init(|| match std::env::var("EISENJOCH_OT_ANALYTIC_UNTIL") {
+        Ok(v) => v.parse().unwrap_or_else(|_| {
+            panic!("EISENJOCH_OT_ANALYTIC_UNTIL must be an integer, got {v:?}")
+        }),
         Err(_) => 0,
     })
 }
 
 /// Manhattan radius beyond which the analytic field reports INFINITY, via
-/// `NPNR_OT_ANALYTIC_RADIUS`. Unset means unbounded.
+/// `EISENJOCH_OT_ANALYTIC_RADIUS`. Unset means unbounded.
 ///
 /// The stored labels only exist within `cache_radius_tiles` of a pin, so the
 /// sweep used to prune distant candidates on an INFINITY it got for free. The
@@ -212,10 +212,10 @@ fn analytic_until() -> usize {
 fn analytic_radius() -> i32 {
     use std::sync::OnceLock;
     static R: OnceLock<i32> = OnceLock::new();
-    *R.get_or_init(|| match std::env::var("NPNR_OT_ANALYTIC_RADIUS") {
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|_| panic!("NPNR_OT_ANALYTIC_RADIUS must be an integer, got {v:?}")),
+    *R.get_or_init(|| match std::env::var("EISENJOCH_OT_ANALYTIC_RADIUS") {
+        Ok(v) => v.parse().unwrap_or_else(|_| {
+            panic!("EISENJOCH_OT_ANALYTIC_RADIUS must be an integer, got {v:?}")
+        }),
         Err(_) => i32::MAX,
     })
 }
@@ -225,10 +225,10 @@ fn analytic_radius() -> i32 {
 fn analytic_k_seed() -> f32 {
     use std::sync::OnceLock;
     static K: OnceLock<f32> = OnceLock::new();
-    *K.get_or_init(|| match std::env::var("NPNR_OT_ANALYTIC_K") {
+    *K.get_or_init(|| match std::env::var("EISENJOCH_OT_ANALYTIC_K") {
         Ok(v) => v
             .parse()
-            .unwrap_or_else(|_| panic!("NPNR_OT_ANALYTIC_K must be a float, got {v:?}")),
+            .unwrap_or_else(|_| panic!("EISENJOCH_OT_ANALYTIC_K must be a float, got {v:?}")),
         Err(_) => 0.33,
     })
 }
@@ -414,12 +414,12 @@ impl DistCache {
 /// to comfortably cover the bisection step (avg ~14, max ~356 manhattan
 /// in FPGA01 iter 0 — outliers will pay an `INFINITY` cost and be skipped,
 /// which is acceptable for placement-cost surrogate use). Override via
-/// `NPNR_OT_CACHE_RADIUS`.
+/// `EISENJOCH_OT_CACHE_RADIUS`.
 fn cache_radius_tiles() -> i32 {
     use std::sync::OnceLock;
     static RADIUS: OnceLock<i32> = OnceLock::new();
     *RADIUS.get_or_init(|| {
-        crate::env::var::<i32>("NPNR_OT_CACHE_RADIUS")
+        crate::env::var::<i32>("EISENJOCH_OT_CACHE_RADIUS")
             .map(|v| v.max(0))
             .unwrap_or(12)
     })
@@ -555,7 +555,7 @@ fn compute_mst_neighbors(dist_cache: &mut DistCache, net_infos: &[NetInfo], netw
 fn cache_netmap() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NPNR_OT_CACHE_NETMAP").ok().as_deref() == Some("1"))
+    *ON.get_or_init(|| std::env::var("EISENJOCH_OT_CACHE_NETMAP").ok().as_deref() == Some("1"))
 }
 
 /// Whether the configured sweep walks cells in driver-to-sink order.
@@ -585,7 +585,7 @@ struct CellNetMap {
 
 impl CellNetMap {
     /// Build once per placement rather than twice per outer iteration, via
-    /// `NPNR_OT_CACHE_NETMAP=1`.
+    /// `EISENJOCH_OT_CACHE_NETMAP=1`.
     ///
     /// The map is cell-to-(net, pin) incidence plus a driver-to-sink topological
     /// order. Both are fixed by the netlist, and the outer loop only moves cells,
@@ -890,7 +890,7 @@ impl NameFilteredNets {
 fn cache_netinfo() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NPNR_OT_CACHE_NETINFO").ok().as_deref() == Some("1"))
+    *ON.get_or_init(|| std::env::var("EISENJOCH_OT_CACHE_NETINFO").ok().as_deref() == Some("1"))
 }
 
 /// Rebuild `net_infos` only once, then move the pins.
@@ -1927,14 +1927,14 @@ fn append_adjacent_pipe(
 }
 
 /// Dump percentiles of `R_eff / base` across the pipe graph for the current
-/// iteration. Gated on `NEXTPNR_DIAG=1` so it only runs during sweeps. Keeps
+/// iteration. Gated on `EISENJOCH_DIAG=1` so it only runs during sweeps. Keeps
 /// everything on one line so the CSV harness can parse it with a grep.
 fn report_reff_distribution(
     network: &PipeNetwork,
     resistance_model: &ResistanceModel,
     iter: usize,
 ) {
-    if std::env::var("NEXTPNR_DIAG").ok().as_deref() != Some("1") {
+    if std::env::var("EISENJOCH_DIAG").ok().as_deref() != Some("1") {
         return;
     }
     let pipes = &network.pipes;
@@ -2750,7 +2750,7 @@ struct CellPlan {
     stats: Option<PlateauStat>,
 }
 
-/// Cells probed per deterministic chunk, via `NPNR_OT_DET_CHUNK`.
+/// Cells probed per deterministic chunk, via `EISENJOCH_OT_DET_CHUNK`.
 ///
 /// `None` (unset) means one chunk covering the sweep -- pure Jacobi, every cell
 /// probing the sweep-start occupancy. Smaller values interleave probe and
@@ -2760,19 +2760,19 @@ struct CellPlan {
 fn det_sweep_chunk() -> Option<usize> {
     use std::sync::OnceLock;
     static CHUNK: OnceLock<Option<usize>> = OnceLock::new();
-    *CHUNK.get_or_init(|| match std::env::var("NPNR_OT_DET_CHUNK") {
+    *CHUNK.get_or_init(|| match std::env::var("EISENJOCH_OT_DET_CHUNK") {
         Ok(v) => {
             let n: usize = v.parse().unwrap_or_else(|_| {
-                panic!("NPNR_OT_DET_CHUNK must be a positive integer, got {v:?}")
+                panic!("EISENJOCH_OT_DET_CHUNK must be a positive integer, got {v:?}")
             });
-            assert!(n > 0, "NPNR_OT_DET_CHUNK must be > 0, got {n}");
+            assert!(n > 0, "EISENJOCH_OT_DET_CHUNK must be > 0, got {n}");
             Some(n)
         }
         Err(_) => None,
     })
 }
 
-/// Commit moves in cell order instead of racing, via `NPNR_OT_DET_SWEEP=1`.
+/// Commit moves in cell order instead of racing, via `EISENJOCH_OT_DET_SWEEP=1`.
 ///
 /// Off by default: it changes which cell wins a contested tile slot, so it is
 /// a placement-behaviour change, not just a reproducibility one. A non-numeric
@@ -2780,12 +2780,12 @@ fn det_sweep_chunk() -> Option<usize> {
 fn deterministic_sweep() -> bool {
     use std::sync::OnceLock;
     static DET: OnceLock<bool> = OnceLock::new();
-    *DET.get_or_init(|| match std::env::var("NPNR_OT_DET_SWEEP") {
+    *DET.get_or_init(|| match std::env::var("EISENJOCH_OT_DET_SWEEP") {
         Ok(v) => {
             let n: u32 = v
                 .parse()
-                .unwrap_or_else(|_| panic!("NPNR_OT_DET_SWEEP must be 0 or 1, got {v:?}"));
-            assert!(n <= 1, "NPNR_OT_DET_SWEEP must be 0 or 1, got {n}");
+                .unwrap_or_else(|_| panic!("EISENJOCH_OT_DET_SWEEP must be 0 or 1, got {v:?}"));
+            assert!(n <= 1, "EISENJOCH_OT_DET_SWEEP must be 0 or 1, got {n}");
             n == 1
         }
         Err(_) => false,
@@ -3441,10 +3441,10 @@ fn refresh_dist_row(
     write_dist_row(row, info, network, ws);
 }
 
-/// DIAGNOSTIC (NPNR_OT_COLOR_DIAG=1): measure the cell net-adjacency coloring
+/// DIAGNOSTIC (EISENJOCH_OT_COLOR_DIAG=1): measure the cell net-adjacency coloring
 /// that colored Gauss-Seidel would use, then exit. High-fanout nets form huge
 /// cliques that blow up the chromatic number, so nets with more than
-/// `NPNR_OT_COLOR_FANOUT` (default 16) movable cells are excluded from the
+/// `EISENJOCH_OT_COLOR_FANOUT` (default 16) movable cells are excluded from the
 /// conflict graph. If the resulting color count C is small (tens), colored-GS is
 /// viable (C incremental refreshes per sweep); if large, a spatial decomposition
 /// is needed instead.
@@ -3553,9 +3553,9 @@ fn build_cell_coloring(
     }
 }
 
-/// DIAGNOSTIC (NPNR_OT_COLOR_DIAG=1): print the coloring stats and exit.
+/// DIAGNOSTIC (EISENJOCH_OT_COLOR_DIAG=1): print the coloring stats and exit.
 fn measure_cell_coloring(net_infos: &[NetInfo], cell_net_map: &CellNetMap, n: usize) {
-    let threshold = crate::env::var::<usize>("NPNR_OT_COLOR_FANOUT").unwrap_or(16);
+    let threshold = crate::env::var::<usize>("EISENJOCH_OT_COLOR_FANOUT").unwrap_or(16);
     let col = build_cell_coloring(net_infos, cell_net_map, n, threshold);
     let mut sizes: Vec<usize> = vec![0; col.num_colors as usize];
     for &c in &col.colors {
@@ -3716,9 +3716,9 @@ fn place_dcd_sweep_colored_gs(
     // `move_cap` tiles of its current position. Counteracts the over-compaction
     // cascade caused by the half-fresh field (fresh distances, stale congestion):
     // small per-sweep steps let the outer congestion refresh keep pace. Default
-    // = unlimited (i32::MAX) so behaviour is unchanged unless NPNR_OT_COLOR_MOVE_CAP
+    // = unlimited (i32::MAX) so behaviour is unchanged unless EISENJOCH_OT_COLOR_MOVE_CAP
     // is set.
-    let move_cap = crate::env::var::<i32>("NPNR_OT_COLOR_MOVE_CAP").unwrap_or(i32::MAX);
+    let move_cap = crate::env::var::<i32>("EISENJOCH_OT_COLOR_MOVE_CAP").unwrap_or(i32::MAX);
 
     let mut by_color: Vec<Vec<usize>> = vec![Vec::new(); coloring.num_colors as usize];
     for (ci, &color) in coloring.colors[..n].iter().enumerate() {
@@ -4225,7 +4225,7 @@ fn place_dcd_sweep_jacobi_bb(
         cell_y,
         diag,
     } = state;
-    let want_perf = std::env::var("NPNR_OT_BB_PERF").ok().as_deref() == Some("1");
+    let want_perf = std::env::var("EISENJOCH_OT_BB_PERF").ok().as_deref() == Some("1");
 
     // Phase A (parallel): compute each cell's tied-cost candidate list against
     // the frozen dist_cache. This is the expensive step and is embarrassingly
@@ -4345,8 +4345,8 @@ fn place_dcd_sweep_jacobi_bb(
     // MuxSlotTracker counts stay correct without any update — provided both
     // cells have the same external-fanout status (only such cells are counted).
     // The only other requirements are mutual validity and a strict cost
-    // decrease under the frozen dist_cache. Gated behind NPNR_OT_SWAP_MOVES=1.
-    if std::env::var("NPNR_OT_SWAP_MOVES").ok().as_deref() == Some("1") {
+    // decrease under the frozen dist_cache. Gated behind EISENJOCH_OT_SWAP_MOVES=1.
+    if std::env::var("EISENJOCH_OT_SWAP_MOVES").ok().as_deref() == Some("1") {
         // Tile -> occupant cell indices, from post-Phase-B positions.
         let mut occ: FxHashMap<(i32, i32), Vec<usize>> = FxHashMap::default();
         for ci in 0..cell_x.len() {
@@ -4518,7 +4518,7 @@ fn place_dcd_sweep_sequential_bisection(
     let mut ws = ws_pool.checkout();
     let mut moved = 0usize;
     let max_iters = cfg.dcd_iters_per_cell.max(1);
-    let want_perf = std::env::var("NPNR_OT_SEQ_PERF").ok().as_deref() == Some("1");
+    let want_perf = std::env::var("EISENJOCH_OT_SEQ_PERF").ok().as_deref() == Some("1");
     let mut t_search_ns: u128 = 0;
     let mut t_refresh_ns: u128 = 0;
     let mut n_refreshes: usize = 0;
@@ -4707,7 +4707,7 @@ pub fn run_inner_outer(
     mux_tracker.report("post-seed");
     if diag_ctx.enabled {
         eprintln!(
-            "DCD diag: instrumentation ON, output dir /tmp/claude/ot_diag (or $NPNR_OT_DIAG_DIR)"
+            "DCD diag: instrumentation ON, output dir /tmp/claude/ot_diag (or $EISENJOCH_OT_DIAG_DIR)"
         );
     }
 
@@ -4753,13 +4753,13 @@ pub fn run_inner_outer(
     // feeds back. We trust the schedule and take the converged state — no
     // rollback to "best" iterate. Convergence is measured by per-cell
     // displacement between consecutive iters (a fixed-point signal that does
-    // not depend on the BPR ramp). NPNR_OT_DISP_TOL sets the average-tile
-    // threshold (default 0.5); NPNR_OT_DISP_STALL sets how many consecutive
+    // not depend on the BPR ramp). EISENJOCH_OT_DISP_TOL sets the average-tile
+    // threshold (default 0.5); EISENJOCH_OT_DISP_STALL sets how many consecutive
     // sub-threshold iters trigger stop (default 3).
-    let disp_tol = crate::env::var::<f64>("NPNR_OT_DISP_TOL")
+    let disp_tol = crate::env::var::<f64>("EISENJOCH_OT_DISP_TOL")
         .map(|v| v.max(0.0))
         .unwrap_or(0.5);
-    let max_disp_stalls = crate::env::var::<usize>("NPNR_OT_DISP_STALL").unwrap_or(3);
+    let max_disp_stalls = crate::env::var::<usize>("EISENJOCH_OT_DISP_STALL").unwrap_or(3);
     let mut disp_stalls = 0usize;
     let mut finish_annealing = false;
     let mut prev_cell_x: Option<Vec<f64>> = None;
@@ -4815,7 +4815,7 @@ pub fn run_inner_outer(
         );
         let cell_net_map =
             CellNetMap::build_cached(&net_infos, n, want_topo_order(cfg), &mut netmap_cache);
-        if outer == 0 && std::env::var("NPNR_OT_COLOR_DIAG").ok().as_deref() == Some("1") {
+        if outer == 0 && std::env::var("EISENJOCH_OT_COLOR_DIAG").ok().as_deref() == Some("1") {
             measure_cell_coloring(&net_infos, &cell_net_map, n);
         }
         let prev_dist_cache_shape = (dist_cache.n_nets, dist_cache.n_nodes);
@@ -4909,7 +4909,7 @@ pub fn run_inner_outer(
             skip_mask.as_deref(),
             displacement_table.as_ref(),
         );
-        if std::env::var("NPNR_OT_DETERMINISM").ok().as_deref() == Some("1") {
+        if std::env::var("EISENJOCH_OT_DETERMINISM").ok().as_deref() == Some("1") {
             let mut h_dist: u64 = 0;
             for row in dist_cache.rows.iter() {
                 // Order-independent per row so hashmap traversal order cannot
@@ -4993,7 +4993,7 @@ pub fn run_inner_outer(
         // with the current pin.node values in net_infos. The sweep below will
         // update pin.node, so running this after the sweep compares stale
         // dist_cache entries against post-sweep pin positions — meaningless.
-        if std::env::var("NPNR_OT_HPWL_CHECK").ok().as_deref() == Some("1") {
+        if std::env::var("EISENJOCH_OT_HPWL_CHECK").ok().as_deref() == Some("1") {
             /// Hops a greedy longest-first decomposition needs to cover `d`
             /// tiles. Assumes the UltraScale span set {12,4,2,1}; this is a
             /// diagnostic only, so it is not read from the chipdb.
@@ -5249,10 +5249,10 @@ pub fn run_inner_outer(
         }
 
         // Debug: compare DCD bisection vs full scan on iter 0. Gated on
-        // NPNR_OT_BIS_FS_DIAG=1 — the fullscan_find_best_position call inside
+        // EISENJOCH_OT_BIS_FS_DIAG=1 — the fullscan_find_best_position call inside
         // this loop runs O(grid_area * n_nets_per_cell) per cell and dominates
         // iter 0 wall time on FPGA-scale designs.
-        if outer == 0 && std::env::var("NPNR_OT_BIS_FS_DIAG").ok().as_deref() == Some("1") {
+        if outer == 0 && std::env::var("EISENJOCH_OT_BIS_FS_DIAG").ok().as_deref() == Some("1") {
             let want_csv = true;
             let mut rows: Vec<String> = Vec::new();
             if want_csv {
@@ -5396,7 +5396,7 @@ pub fn run_inner_outer(
                 n_examined, mismatch, n_examined, avg_d, max_d, avg_gap, max_gap,
             );
             if want_csv {
-                let path = std::env::var("NPNR_OT_BIS_FS_DIAG_PATH")
+                let path = std::env::var("EISENJOCH_OT_BIS_FS_DIAG_PATH")
                     .unwrap_or_else(|_| "/tmp/bis_fs_diag.csv".to_string());
                 if let Err(e) = std::fs::write(&path, rows.join("\n")) {
                     eprintln!("    could not write {}: {}", path, e);
@@ -5538,7 +5538,7 @@ pub fn run_inner_outer(
                 total_pipes, n_used, n_congested, n_saturated, max_util, avg_util,
             );
 
-            if std::env::var("NPNR_OT_HOT_NETS").ok().as_deref() == Some("1") {
+            if std::env::var("EISENJOCH_OT_HOT_NETS").ok().as_deref() == Some("1") {
                 let mut ranked: Vec<(f64, usize, f64, f64, i32)> = Vec::new();
                 for (pi, pipe) in network.pipes.iter().enumerate() {
                     if pipe.capacity <= 0.0 || pipe.net_count <= pipe.capacity {
@@ -5587,7 +5587,7 @@ pub fn run_inner_outer(
             diag_ctx.dump_fixed_cells(&fixed_rows);
         }
 
-        if std::env::var("NPNR_OT_DETERMINISM").ok().as_deref() == Some("1") {
+        if std::env::var("EISENJOCH_OT_DETERMINISM").ok().as_deref() == Some("1") {
             let mut h: u64 = 0;
             for (x, y) in cell_x.iter().zip(cell_y.iter()) {
                 h = h
@@ -5648,7 +5648,7 @@ pub fn run_inner_outer(
                 &dist_cache,
             ),
             super::config::SweepMode::JacobiBB => {
-                let want_perf = std::env::var("NPNR_OT_BB_PERF").ok().as_deref() == Some("1");
+                let want_perf = std::env::var("EISENJOCH_OT_BB_PERF").ok().as_deref() == Some("1");
 
                 // Forward pass: build pyramids from current dist_cache, then
                 // optimize every cell in topological order (drivers before
@@ -5669,7 +5669,8 @@ pub fn run_inner_outer(
                 // First-iter verification: BB must match fullscan argmin
                 // (same cost). Different (x,y) is allowed when the cost surface
                 // has ties.
-                if outer == 0 && std::env::var("NPNR_OT_BB_VS_FS_DIAG").ok().as_deref() == Some("1")
+                if outer == 0
+                    && std::env::var("EISENJOCH_OT_BB_VS_FS_DIAG").ok().as_deref() == Some("1")
                 {
                     let mut cost_mismatch = 0usize;
                     let mut pos_mismatch = 0usize;
@@ -5746,7 +5747,7 @@ pub fn run_inner_outer(
                 },
             ),
             super::config::SweepMode::ColoredGs => {
-                let threshold = crate::env::var::<usize>("NPNR_OT_COLOR_FANOUT").unwrap_or(16);
+                let threshold = crate::env::var::<usize>("EISENJOCH_OT_COLOR_FANOUT").unwrap_or(16);
                 let coloring = build_cell_coloring(&net_infos, &cell_net_map, n, threshold);
                 if outer == 0 {
                     eprintln!(
@@ -5770,7 +5771,7 @@ pub fn run_inner_outer(
                 )
             }
         };
-        if std::env::var("NPNR_OT_DETERMINISM").ok().as_deref() == Some("1") {
+        if std::env::var("EISENJOCH_OT_DETERMINISM").ok().as_deref() == Some("1") {
             let mut h: u64 = 0;
             for (x, y) in cell_x.iter().zip(cell_y.iter()) {
                 h = h
@@ -5931,7 +5932,7 @@ pub fn run_inner_outer(
                 process_rss_kb() as f64 / 1024.0,
             );
 
-            if std::env::var("NPNR_OT_DETERMINISM").ok().as_deref() == Some("1") {
+            if std::env::var("EISENJOCH_OT_DETERMINISM").ok().as_deref() == Some("1") {
                 let mut h_pos: u64 = 0;
                 for (x, y) in cell_x.iter().zip(cell_y.iter()) {
                     h_pos = h_pos
@@ -6190,7 +6191,7 @@ pub fn run_inner_outer(
         // and skips driver-side cost. If many pairs show improvement, the
         // plateau is a CD trap; if few, the plateau is driven by driver-
         // blindness or missing cluster moves.
-        if let Some(n_probe) = crate::env::var::<usize>("NPNR_OT_SWAP_PROBE") {
+        if let Some(n_probe) = crate::env::var::<usize>("EISENJOCH_OT_SWAP_PROBE") {
             if n_probe > 0 && n >= 2 {
                 // xorshift64 (no external rand dep needed for a diagnostic)
                 let mut rng_state = cfg

@@ -50,21 +50,21 @@ impl PlacerPipeline {
     /// keep the shuffle, graph-aware strategies (Centroid / Topological)
     /// re-bind each boundary cell to a BEL informed by its connected logic.
     ///
-    /// `NPNR_PIN_BOUNDARY` (default on) freezes boundary cells at that BEL so
-    /// the OT solver cannot relocate them. Set `NPNR_PIN_BOUNDARY=0` to leave
+    /// `EISENJOCH_PIN_BOUNDARY` (default on) freezes boundary cells at that BEL so
+    /// the OT solver cannot relocate them. Set `EISENJOCH_PIN_BOUNDARY=0` to leave
     /// boundary cells movable.
     pub fn prepare_discrete(ctx: &mut Context, seed: u64) -> Result<(), PlacerError> {
         ctx.reseed_rng(seed);
         let strategy = InitStrategy::from_env_or(InitStrategy::Topological);
         strategy.initial_placement(ctx)?;
-        let do_pin = std::env::var("NPNR_PIN_BOUNDARY")
+        let do_pin = std::env::var("EISENJOCH_PIN_BOUNDARY")
             .ok()
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(true);
         if do_pin {
             common::lock_boundary_cells(ctx);
         } else {
-            eprintln!("NPNR_PIN_BOUNDARY=0: boundary cells left movable");
+            eprintln!("EISENJOCH_PIN_BOUNDARY=0: boundary cells left movable");
         }
         Ok(())
     }

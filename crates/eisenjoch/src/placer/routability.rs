@@ -497,7 +497,11 @@ fn check_net_global(
 
     let result = multi_target_search(ctx, src_wire, &sinks, &bbox, ownership, net_id, visit_limit);
 
-    if std::env::var("NPNR_OT_GLOBAL_BBOX_HIST").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_GLOBAL_BBOX_HIST")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         eprintln!(
             "global-result: net={:?} area={} reached={}/{} visited={} drained={}",
             net_id,

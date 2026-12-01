@@ -38,7 +38,7 @@ static LIKELIHOOD_LUT: LazyLock<[f32; LIKELIHOOD_LUT_SIZE]> = LazyLock::new(|| {
     table
 });
 
-/// Cached once per process from `NPNR_OT_UNION_USAGE=1`. When set, per-net
+/// Cached once per process from `EISENJOCH_OT_UNION_USAGE=1`. When set, per-net
 /// pipe usage is booked as the **union of the shortest-path tree's edges**,
 /// one unit per edge, instead of the Dial-logit fractional split.
 ///
@@ -54,14 +54,14 @@ static LIKELIHOOD_LUT: LazyLock<[f32; LIKELIHOOD_LUT_SIZE]> = LazyLock::new(|| {
 /// accounting changes.
 fn use_union_usage() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NPNR_OT_UNION_USAGE").ok().as_deref() == Some("1"))
+    *ON.get_or_init(|| std::env::var("EISENJOCH_OT_UNION_USAGE").ok().as_deref() == Some("1"))
 }
 
-/// Cached once per process from `NPNR_OT_USE_FSM=1`. When set, `dial_logit_load`
+/// Cached once per process from `EISENJOCH_OT_USE_FSM=1`. When set, `dial_logit_load`
 /// routes through `fsm::fsm_dist_and_forward` instead of the fused Dijkstra.
 fn use_fsm() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var("NPNR_OT_USE_FSM").ok().as_deref() == Some("1"))
+    *FLAG.get_or_init(|| std::env::var("EISENJOCH_OT_USE_FSM").ok().as_deref() == Some("1"))
 }
 const CORRIDOR_STRETCH_DEFAULT: f64 = 1.35;
 const CORRIDOR_MIN_HALO_DEFAULT: i32 = 12;
@@ -82,21 +82,21 @@ const CORRIDOR_REL_HALO_DEN_TIGHT: i32 = 8;
 /// scale with net span. Measured on FPGA01 at stock (stretch 1.35, cap 12):
 /// settle_avg = 9918 nodes and settle_max = 69353 — the entire 69353-node
 /// graph — so chip-spanning nets settle everything regardless of this cap.
-/// Override via `NPNR_OT_CORRIDOR_HALO_MAX`.
+/// Override via `EISENJOCH_OT_CORRIDOR_HALO_MAX`.
 const CORRIDOR_MAX_HALO_DEFAULT: i32 = 12;
 
 /// Distance slack added to `max_sink_dist` when terminating Dijkstra. Once
 /// every sink has been settled, the sweep continues out to
 /// `max_sink_dist + slack` so DCD's per-cell candidate evaluation can still
 /// query distances within `slack / DIST_SCALE` tiles of any pin.
-/// Override via `NPNR_OT_CACHE_SLACK_TILES`. Default = 8 tiles.
+/// Override via `EISENJOCH_OT_CACHE_SLACK_TILES`. Default = 8 tiles.
 const CACHE_SLACK_TILES_DEFAULT: u32 = 8;
 
 fn cache_slack_int() -> u32 {
     use super::network::DIST_SCALE;
     static SLACK: OnceLock<u32> = OnceLock::new();
     *SLACK.get_or_init(|| {
-        let tiles = crate::env::var::<u32>("NPNR_OT_CACHE_SLACK_TILES")
+        let tiles = crate::env::var::<u32>("EISENJOCH_OT_CACHE_SLACK_TILES")
             .unwrap_or(CACHE_SLACK_TILES_DEFAULT);
         tiles.saturating_mul(DIST_SCALE as u32)
     })
@@ -114,8 +114,8 @@ struct CorridorParams {
 fn corridor_params() -> CorridorParams {
     static PARAMS: OnceLock<CorridorParams> = OnceLock::new();
     *PARAMS.get_or_init(|| {
-        let tight = std::env::var("NPNR_OT_CORRIDOR_TIGHT").ok().as_deref() == Some("1");
-        let max_halo = crate::env::var::<i32>("NPNR_OT_CORRIDOR_HALO_MAX")
+        let tight = std::env::var("EISENJOCH_OT_CORRIDOR_TIGHT").ok().as_deref() == Some("1");
+        let max_halo = crate::env::var::<i32>("EISENJOCH_OT_CORRIDOR_HALO_MAX")
             .map(|v| v.max(1))
             .unwrap_or(CORRIDOR_MAX_HALO_DEFAULT);
         if tight {
@@ -995,7 +995,7 @@ fn dial_logit_load_inner(
 ) -> DialLogitResult {
     // Dijkstra + Dial forward pass are fused: `path_weight` and `dist` are
     // already populated for every settled node when this returns. Under the
-    // `NPNR_OT_USE_FSM=1` gate, substitute the discrete Fast Sweeping solver;
+    // `EISENJOCH_OT_USE_FSM=1` gate, substitute the discrete Fast Sweeping solver;
     // it produces identical `dist_int` labels and matching `path_weight` from
     // a post-sweep forward pass.
     //

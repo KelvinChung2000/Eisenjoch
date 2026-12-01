@@ -307,7 +307,7 @@ pub fn compute_switch_matrix_costs(
     //
     // This is the SECOND congestion channel: because the synthetic capacity is
     // 1, the ratio here is raw tile usage, so it saturates far harder than the
-    // pipe-level BPR (usage/capacity, capacity 16-32). `NPNR_OT_BPR_CAP` has to
+    // pipe-level BPR (usage/capacity, capacity 16-32). `EISENJOCH_OT_BPR_CAP` has to
     // bound both or the pipe cap is cosmetic -- `total_cost = wire + sm` and the
     // sm half would carry the explosion on its own.
     let usage = tile_usage_q.min(1024) as f64;

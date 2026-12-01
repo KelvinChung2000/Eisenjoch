@@ -306,16 +306,16 @@ pub struct PipeNetwork {
     pub coarsen: usize,
 }
 
-/// Skip pipe enumeration entirely, via `NPNR_OT_SKIP_PIPES=1`.
+/// Skip pipe enumeration entirely, via `EISENJOCH_OT_SKIP_PIPES=1`.
 ///
 /// Only sound when nothing reads the pipe graph: no Dijkstra, no BPR. That is
-/// exactly the pure-analytic configuration (`NPNR_OT_ANALYTIC_UNTIL` >=
-/// `NPNR_OT_MAX_ITERS`), where the placer needs node coordinates and nothing
+/// exactly the pure-analytic configuration (`EISENJOCH_OT_ANALYTIC_UNTIL` >=
+/// `EISENJOCH_OT_MAX_ITERS`), where the placer needs node coordinates and nothing
 /// else. Measured on FPGA01: the build is 52.8 s of a 106.6 s placer span.
 pub fn skip_pipes() -> bool {
     use std::sync::OnceLock;
     static SKIP: OnceLock<bool> = OnceLock::new();
-    *SKIP.get_or_init(|| std::env::var("NPNR_OT_SKIP_PIPES").ok().as_deref() == Some("1"))
+    *SKIP.get_or_init(|| std::env::var("EISENJOCH_OT_SKIP_PIPES").ok().as_deref() == Some("1"))
 }
 
 impl PipeNetwork {
@@ -456,7 +456,7 @@ impl PipeNetwork {
         // lines as a delay/resistance proxy (current default). exp=1.0 makes the
         // base cost linear in span, so the driver-star Dijkstra distance tracks
         // routed wirelength (matches an HPWL/wirelength objective like elfPlace).
-        let pipe_cost_exp = crate::env::var::<f64>("NPNR_OT_PIPE_COST_EXP").unwrap_or(0.5);
+        let pipe_cost_exp = crate::env::var::<f64>("EISENJOCH_OT_PIPE_COST_EXP").unwrap_or(0.5);
         let mut n_span1 = 0usize;
         let mut n_long_range = 0usize;
         let mut n_skipped_null_src = 0usize;

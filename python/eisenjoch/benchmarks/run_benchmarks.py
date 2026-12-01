@@ -23,8 +23,8 @@ ROOT = os.path.dirname(
 )  # python/eisenjoch/benchmarks -> repo root
 VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
 DEMO_DIR = os.path.join(ROOT, "demo")
-# Upstream nextpnr: $NPNR_UPSTREAM, else the pinned submodule, as in chip_database/.
-UPSTREAM = os.environ.get("NPNR_UPSTREAM") or os.path.join(
+# Upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned submodule, as in chip_database/.
+UPSTREAM = os.environ.get("EISENJOCH_UPSTREAM") or os.path.join(
     ROOT, "third_party", "nextpnr"
 )
 BBASM = os.path.join(UPSTREAM, "build", "bba", "bbasm")

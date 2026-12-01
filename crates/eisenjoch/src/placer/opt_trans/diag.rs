@@ -1,7 +1,7 @@
 //! Diagnostic instrumentation for the DCD placer.
 //!
-//! Enabled by `NPNR_OT_DIAG=1`. Output directory defaults to `/tmp/claude/ot_diag`
-//! or `NPNR_OT_DIAG_DIR`. Emits per-sweep CSVs for plateau shape, move magnitude,
+//! Enabled by `EISENJOCH_OT_DIAG=1`. Output directory defaults to `/tmp/claude/ot_diag`
+//! or `EISENJOCH_OT_DIAG_DIR`. Emits per-sweep CSVs for plateau shape, move magnitude,
 //! oscillation history, per-net HPWL, and a final pipe usage histogram.
 //!
 //! Design goal: zero cost when disabled (single `if !enabled { return; }` at every
@@ -90,8 +90,8 @@ pub struct DiagCtx {
 
 impl DiagCtx {
     pub fn from_env() -> Self {
-        let enabled = std::env::var("NPNR_OT_DIAG").ok().as_deref() == Some("1");
-        let out_dir = std::env::var("NPNR_OT_DIAG_DIR")
+        let enabled = std::env::var("EISENJOCH_OT_DIAG").ok().as_deref() == Some("1");
+        let out_dir = std::env::var("EISENJOCH_OT_DIAG_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp/claude/ot_diag"));
         if enabled {

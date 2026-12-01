@@ -1,11 +1,11 @@
 //! Route one placed design with Router2 and write its search profile.
 //!
-//!   NPNR_PROFILE_MODE=timing|stats|graph NPNR_PROFILE_OUT=<dir>
-//!   NPNR_PROFILE_FIXTURE=<npnr_baseline dir> | NPNR_PROFILE_CHIPDB + NPNR_PROFILE_DESIGN
-//!   NPNR_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
-//!   NPNR_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
-//!   NPNR_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
-//!   NPNR_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and asserts equal cost
+//!   EISENJOCH_PROFILE_MODE=timing|stats|graph EISENJOCH_PROFILE_OUT=<dir>
+//!   EISENJOCH_PROFILE_FIXTURE=<npnr_baseline dir> | EISENJOCH_PROFILE_CHIPDB + EISENJOCH_PROFILE_DESIGN
+//!   EISENJOCH_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
+//!   EISENJOCH_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
+//!   EISENJOCH_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
+//!   EISENJOCH_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and asserts equal cost
 
 use eisenjoch::checkpoint::{self, Checkpoint};
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
@@ -86,7 +86,7 @@ fn fixture_context(dir: &Path) -> Context {
 }
 
 fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
-    let db = match env::var("NPNR_PROFILE_CONSTIDS") {
+    let db = match env::var("EISENJOCH_PROFILE_CONSTIDS") {
         Ok(constids) => ChipDb::load_with_known_constids(
             Path::new(chipdb),
             &parse_constids_inc(&std::fs::read_to_string(constids).expect("read constids")),
@@ -111,7 +111,7 @@ fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
     let cfg = PlacerHeapCfg {
         seed: 42,
         max_iterations: parsed(
-            "NPNR_PROFILE_HEAP_ITERS",
+            "EISENJOCH_PROFILE_HEAP_ITERS",
             PlacerHeapCfg::default().max_iterations,
         ),
         ..PlacerHeapCfg::default()
@@ -123,12 +123,12 @@ fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
 }
 
 fn load_context() -> Context {
-    match env::var("NPNR_PROFILE_FIXTURE") {
+    match env::var("EISENJOCH_PROFILE_FIXTURE") {
         Ok(dir) => fixture_context(Path::new(&dir)),
         Err(_) => placed_context(
-            &required("NPNR_PROFILE_CHIPDB"),
-            &required("NPNR_PROFILE_DESIGN"),
-            Path::new(&required("NPNR_PROFILE_PLACEMENT")),
+            &required("EISENJOCH_PROFILE_CHIPDB"),
+            &required("EISENJOCH_PROFILE_DESIGN"),
+            Path::new(&required("EISENJOCH_PROFILE_PLACEMENT")),
         ),
     }
 }
@@ -438,13 +438,13 @@ fn write_folded(report: &pprof::Report, out: &Path) {
 }
 
 fn main() {
-    let mode = match required("NPNR_PROFILE_MODE").as_str() {
+    let mode = match required("EISENJOCH_PROFILE_MODE").as_str() {
         "timing" => Mode::Timing,
         "stats" => Mode::Stats,
         "graph" => Mode::Graph,
-        other => panic!("NPNR_PROFILE_MODE must be timing, stats or graph, got {other}"),
+        other => panic!("EISENJOCH_PROFILE_MODE must be timing, stats or graph, got {other}"),
     };
-    let out = PathBuf::from(required("NPNR_PROFILE_OUT"));
+    let out = PathBuf::from(required("EISENJOCH_PROFILE_OUT"));
     std::fs::create_dir_all(&out).expect("create output directory");
     let mut ctx = load_context();
     if mode == Mode::Graph {
@@ -453,13 +453,16 @@ fn main() {
     }
 
     let cfg = Router2Cfg {
-        bb_margin: parsed("NPNR_PROFILE_BB_MARGIN", Router2Cfg::default().bb_margin),
+        bb_margin: parsed(
+            "EISENJOCH_PROFILE_BB_MARGIN",
+            Router2Cfg::default().bb_margin,
+        ),
         bb_growth_period: parsed(
-            "NPNR_PROFILE_BB_GROWTH_PERIOD",
+            "EISENJOCH_PROFILE_BB_GROWTH_PERIOD",
             Router2Cfg::default().bb_growth_period,
         ),
         max_iterations: parsed(
-            "NPNR_PROFILE_MAX_ITERS",
+            "EISENJOCH_PROFILE_MAX_ITERS",
             Router2Cfg::default().max_iterations,
         ),
         verbose: true,
@@ -471,12 +474,12 @@ fn main() {
     write_nets(&ctx, &nets, &out);
 
     profile::start(mode == Mode::Stats);
-    profile::sample_ceiling(parsed("NPNR_PROFILE_CEILING_RATE", 0));
-    profile::rerun_at_nearest_source(parsed("NPNR_PROFILE_NEAREST_RERUN", 0) == 1);
-    profile::record_footprints(parsed("NPNR_PROFILE_FOOTPRINT", 0) == 1);
+    profile::sample_ceiling(parsed("EISENJOCH_PROFILE_CEILING_RATE", 0));
+    profile::rerun_at_nearest_source(parsed("EISENJOCH_PROFILE_NEAREST_RERUN", 0) == 1);
+    profile::record_footprints(parsed("EISENJOCH_PROFILE_FOOTPRINT", 0) == 1);
     let sampler = (mode == Mode::Timing).then(|| {
         pprof::ProfilerGuardBuilder::default()
-            .frequency(parsed("NPNR_PROFILE_HZ", 499))
+            .frequency(parsed("EISENJOCH_PROFILE_HZ", 499))
             .blocklist(&["libc", "libgcc", "pthread", "vdso"])
             .build()
             .expect("start sampler")

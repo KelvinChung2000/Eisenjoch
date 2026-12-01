@@ -6,11 +6,11 @@
 //! Both placers default to 20 outer iterations, so the comparison is at equal
 //! iteration counts.
 //!
-//!   NPNR_HEAP_TRACE_CHIPDB=chip_database/xc7_large.bin \
-//!   NPNR_HEAP_TRACE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
+//!   EISENJOCH_HEAP_TRACE_CHIPDB=chip_database/xc7_large.bin \
+//!   EISENJOCH_HEAP_TRACE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
 //!   cargo run --release --example heap_trace_design
 //!
-//!   NPNR_HEAP_MAX_ITERS=n   override the outer iteration count
+//!   EISENJOCH_HEAP_MAX_ITERS=n   override the outer iteration count
 
 use eisenjoch::chipdb::ChipDb;
 use eisenjoch::context::Context;
@@ -112,8 +112,8 @@ cost={cost:.3e}",
 
 fn main() {
     spawn_rss_sampler();
-    let chipdb = required("NPNR_HEAP_TRACE_CHIPDB");
-    let design = required("NPNR_HEAP_TRACE_DESIGN");
+    let chipdb = required("EISENJOCH_HEAP_TRACE_CHIPDB");
+    let design = required("EISENJOCH_HEAP_TRACE_DESIGN");
     eprintln!("chipdb: {chipdb}");
     eprintln!("design: {design}");
 
@@ -129,8 +129,10 @@ fn main() {
         seed: 42,
         ..PlacerHeapCfg::default()
     };
-    if let Ok(v) = env::var("NPNR_HEAP_MAX_ITERS") {
-        cfg.max_iterations = v.parse().expect("NPNR_HEAP_MAX_ITERS must be an integer");
+    if let Ok(v) = env::var("EISENJOCH_HEAP_MAX_ITERS") {
+        cfg.max_iterations = v
+            .parse()
+            .expect("EISENJOCH_HEAP_MAX_ITERS must be an integer");
     }
     eprintln!("cfg: max_iterations={}", cfg.max_iterations);
 
@@ -140,11 +142,19 @@ fn main() {
 
     // Same gate and same metric opt_trans applies to its own result, so the two
     // placements can be compared on routability rather than wirelength alone.
-    if std::env::var("NPNR_OT_CHECK_CONGESTION").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_CHECK_CONGESTION")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         report_congestion(&ctx, "heap");
     }
 
-    if std::env::var("NPNR_OT_CHECK_ROUTABILITY").ok().as_deref() == Some("1") {
+    if std::env::var("EISENJOCH_OT_CHECK_ROUTABILITY")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         let report = eisenjoch::placer::routability::check_routability_global(&ctx);
         eprintln!(
             "Routability (global): {} nets ({} skipped) in {:.1}ms, {} infeasible, {} inconclusive",

@@ -100,7 +100,7 @@ any placed JSON including ones our own placer wrote.
 SIZE=24 WIDTH=32 SEED=7 ./regen.sh
 ```
 
-Set `NPNR_UPSTREAM` if the checkout is elsewhere. Outputs land in `out/` and the
+Set `EISENJOCH_UPSTREAM` if the checkout is elsewhere. Outputs land in `out/` and the
 four files the Rust test needs are copied to
 `crates/eisenjoch/tests/fixtures/npnr_baseline/`.
 

@@ -6,7 +6,7 @@ the per-net Dijkstra pass that fills `dist_cache` -- was 92-93 % of that.
 
 ## Result
 
-One change shipped: **`NPNR_OT_THREADS`**. Everything else measured as a dead
+One change shipped: **`EISENJOCH_OT_THREADS`**. Everything else measured as a dead
 end, and the negatives are the more useful half of this document.
 
 | FPGA01, 20 iters, stock | 8 threads | 32 threads |
@@ -56,7 +56,7 @@ effect, not 6.5 %.
 
 Probing at 3 iterations, `steiner=1`, comparing the per-iteration `DCD`
 signature -- A1/A2 identical config, B pinned to the 8-thread chunk via
-`NPNR_OT_BATCH`, C at 8 threads:
+`EISENJOCH_OT_BATCH`, C at 8 threads:
 
 | arm | threads | chunk | `line` @ outer=2 |
 |---|---|---|---|
@@ -106,10 +106,10 @@ Consequences, in order of importance:
    validated by signature comparison until the sweep is made deterministic.
    Every A/B needs repeats, and the 1.3 % same-config spread is the floor on
    what any experiment here can resolve.
-3. Until (1) resolves, **`NPNR_OT_THREADS` is validated on `steiner=0`
+3. Until (1) resolves, **`EISENJOCH_OT_THREADS` is validated on `steiner=0`
    only** (+0.49 %, inside noise).
 
-### `NPNR_OT_DET_SWEEP=1` makes it reproducible (default off)
+### `EISENJOCH_OT_DET_SWEEP=1` makes it reproducible (default off)
 
 The sweep now splits into a parallel probe against frozen occupancy and a
 commit pass in ascending cell index, sharing `plan_cell` / `commit_cell` so
@@ -122,7 +122,7 @@ with the timing fields stripped:
 
 | | two runs, same config |
 |---|---|
-| `NPNR_OT_DET_SWEEP=1` | **identical** on every result field |
+| `EISENJOCH_OT_DET_SWEEP=1` | **identical** on every result field |
 | default (racy) | differ |
 
 A matched negative control, so this is the fix and not a quiet run. Strip
@@ -166,7 +166,7 @@ observed ordering, fewer threads meaning less staleness and better placement.
 The race was never only a bug: it was implicitly setting an update-schedule
 parameter that was never exposed.
 
-### `NPNR_OT_DET_CHUNK` exposes it, and recovers the quality at 32 threads
+### `EISENJOCH_OT_DET_CHUNK` exposes it, and recovers the quality at 32 threads
 
 FPGA01, `steiner=1`, 20 iters, 32 threads, deterministic (76 660 cells):
 

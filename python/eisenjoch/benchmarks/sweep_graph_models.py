@@ -3,7 +3,7 @@
 Usage:
     uv run python python/eisenjoch/benchmarks/sweep_graph_models.py [variants...]
 
-Each row runs the placer once with NPNR_OT_GRAPH_MODEL set; NEXTPNR_DIAG=1 is
+Each row runs the placer once with EISENJOCH_OT_GRAPH_MODEL set; EISENJOCH_DIAG=1 is
 exported so the baseline R_eff/base percentiles land in the stderr log. We
 recapture the last iter's diag line from the log and pull the hot-pipe counts
 and max ratio out of it.
@@ -61,12 +61,12 @@ def run_variant(name: str) -> dict:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"{name}.log"
     env = os.environ.copy()
-    env["NPNR_OT_GRAPH_MODEL"] = name
-    env["NEXTPNR_DIAG"] = "1"
+    env["EISENJOCH_OT_GRAPH_MODEL"] = name
+    env["EISENJOCH_DIAG"] = "1"
     if name in ("corridor", "corridor_prune", "CorridorPrune", "CORRIDOR"):
-        env["NPNR_OT_CORRIDOR_TIGHT"] = "1"
+        env["EISENJOCH_OT_CORRIDOR_TIGHT"] = "1"
     if name in ("corridor_warm", "CorridorWarmstart", "CORRIDOR_WARM"):
-        env["NPNR_OT_CORRIDOR_TIGHT"] = "1"
+        env["EISENJOCH_OT_CORRIDOR_TIGHT"] = "1"
     cmd = ["uv", "run", "python", "-c", RUN_SCRIPT.format(chip=CHIP, design=DESIGN)]
     t0 = time.time()
     with log_path.open("w") as log:
