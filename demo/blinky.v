@@ -1,4 +1,4 @@
-// Simple blinky demo for nextpnr-rust example architecture.
+// Simple blinky demo for the Eisenjoch example architecture.
 // Toggles an LED output using a counter driven by a clock.
 
 module top (
