@@ -48,6 +48,67 @@ pub struct NRouteCfg {
     pub verbose: bool,
     /// Weight each sink's delay by its STA criticality; `None` routes for congestion only.
     pub timing: Option<TimingDrivenCfg>,
+    /// Which connections each negotiation pass after the first reroutes.
+    pub rip_up: RipUp,
+}
+
+/// Which connections a negotiation pass rips up and reroutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RipUp {
+    /// Every connection of every net, each net replanned from the wires it held before NRoute.
+    #[default]
+    EveryConnection,
+    /// Only connections whose sink-to-source path crosses an overused wire, as
+    /// upstream nextpnr router2 and CRoute do. Every other path stays, and the
+    /// ripped connections regrow from the wires their net keeps.
+    OverusedConnections,
+}
+
+enum NetRipUp {
+    Keep,
+    Reroute { kept: Vec<SinkRoute> },
+}
+
+impl RipUp {
+    fn net(self, ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
+        match self {
+            RipUp::EveryConnection => NetRipUp::Reroute { kept: Vec::new() },
+            RipUp::OverusedConnections => legal_routes(ctx, state, plan),
+        }
+    }
+}
+
+fn legal_routes(ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
+    let parents = plan_parents(ctx, plan);
+    let (legal, ripped): (Vec<&SinkRoute>, Vec<&SinkRoute>) = plan
+        .sink_routes
+        .iter()
+        .partition(|route| !walks_overused_wire(ctx, state, &parents, route.sink_wire));
+    if ripped.is_empty() {
+        return NetRipUp::Keep;
+    }
+    let chipdb = ctx.chipdb();
+    let mut kept_pips: FxHashSet<PipId> = FxHashSet::default();
+    let kept = legal
+        .into_iter()
+        .map(|route| {
+            let mut pips = Vec::new();
+            let mut cursor = route.sink_wire;
+            while let Some(pip) = tree_parent(ctx, &parents, cursor) {
+                if !kept_pips.insert(pip) {
+                    break;
+                }
+                pips.push(pip);
+                cursor = chipdb.pip_src_wire(pip);
+            }
+            pips.reverse();
+            SinkRoute {
+                sink_wire: route.sink_wire,
+                pips,
+            }
+        })
+        .collect();
+    NetRipUp::Reroute { kept }
 }
 
 /// Criticality c = min(max_criticality, crit^criticality_exponent) sets the
@@ -114,6 +175,7 @@ impl Default for NRouteCfg {
             bb_growth_period: NonZeroU32::new(6).expect("6 is non-zero"),
             verbose: false,
             timing: None,
+            rip_up: RipUp::default(),
         }
     }
 }
@@ -594,6 +656,37 @@ fn sink_pins(
     Ok(pins)
 }
 
+pub(super) fn plan_parents(ctx: &Context, plan: &RoutePlan) -> FxHashMap<WireId, PipId> {
+    let chipdb = ctx.chipdb();
+    plan.sink_routes
+        .iter()
+        .flat_map(|route| &route.pips)
+        .map(|&pip| (chipdb.pip_dst_wire(pip), pip))
+        .collect()
+}
+
+/// Whether the path from `sink` up through `parents` crosses a wire that
+/// more than one net uses: the arcs upstream nextpnr router2 rips up.
+pub(super) fn walks_overused_wire(
+    ctx: &Context,
+    state: &NegotiationState,
+    parents: &FxHashMap<WireId, PipId>,
+    sink: WireId,
+) -> bool {
+    let overused = |wire: WireId| state.wire_usage.get(&wire).is_some_and(|&usage| usage > 1);
+    let mut cursor = sink;
+    for _ in 0..=parents.len() {
+        if overused(cursor) {
+            return true;
+        }
+        match tree_parent(ctx, parents, cursor) {
+            Some(pip) => cursor = ctx.chipdb().pip_src_wire(pip),
+            None => return false,
+        }
+    }
+    panic!("the route tree toward {sink:?} holds a cycle")
+}
+
 pub(super) fn tree_parent(
     ctx: &Context,
     parents: &FxHashMap<WireId, PipId>,
@@ -751,12 +844,14 @@ fn sink_weights(timing: &Option<TimingDriven>, net: NetId) -> Result<SinkWeights
     }
 }
 
-/// One negotiation pass: how many nets it planned, how many of them had
-/// their box margin grown first, how many wires stayed overused, and how
-/// long pushing its routed delays into the STA took.
+/// One negotiation pass: how many nets it replanned and how many of their
+/// connections it routed anew, how many nets had their box margin grown
+/// first, how many wires stayed overused, and how long pushing its routed
+/// delays into the STA took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IterationRecord {
     pub replanned_nets: usize,
+    pub rerouted_connections: usize,
     pub widened_nets: usize,
     pub overused_wires: usize,
     pub timing_refresh: Option<Duration>,
@@ -880,6 +975,11 @@ impl NRoute {
             .transpose()?;
         let mut iterations = vec![IterationRecord {
             replanned_nets: sources.len(),
+            rerouted_connections: negotiation
+                .plans
+                .values()
+                .map(|planned| planned.plan.sink_routes.len())
+                .sum(),
             widened_nets: 0,
             overused_wires: negotiation.overused_wires(),
             timing_refresh,
@@ -891,7 +991,8 @@ impl NRoute {
                 break;
             }
             negotiation.advance_costs(iteration)?;
-            let widened = margins.record_overused(&negotiation.overused_nets());
+            let overused = negotiation.overused_nets();
+            let widened = margins.record_overused(&overused);
             for &net in &widened {
                 let bbox = compute_bbox(ctx, net, margins.of(net));
                 costs_to_go
@@ -908,8 +1009,20 @@ impl NRoute {
             );
             #[cfg(feature = "router-profile")]
             super::profile::begin_iteration(iteration, &negotiation.state);
-            let replanned = negotiation.planned_nets();
-            for &net in &replanned {
+            let candidates = match cfg.rip_up {
+                RipUp::EveryConnection => negotiation.planned_nets(),
+                RipUp::OverusedConnections => overused,
+            };
+            let mut replanned = Vec::new();
+            let mut rerouted_connections = 0;
+            for net in candidates {
+                let NetRipUp::Reroute { kept } =
+                    cfg.rip_up
+                        .net(ctx, &negotiation.state, &negotiation.plans[&net].plan)
+                else {
+                    continue;
+                };
+                let kept_connections = kept.len();
                 negotiation.withdraw(net);
                 let weights = sink_weights(&timing, net)?;
                 let plan = compute_route_nroute(
@@ -917,7 +1030,7 @@ impl NRoute {
                     RoutePlan {
                         net,
                         source_wire: source_of[&net],
-                        sink_routes: Vec::new(),
+                        sink_routes: kept,
                     },
                     &negotiation.state,
                     margins.of(net),
@@ -926,8 +1039,10 @@ impl NRoute {
                         .get_mut(&net)
                         .expect("every replanned net was planned in the first pass"),
                 )?;
+                rerouted_connections += plan.sink_routes.len() - kept_connections;
                 negotiation.insert(ctx, plan);
                 negotiation.offer_live(ctx, iteration)?;
+                replanned.push(net);
             }
             let timing_refresh = timing
                 .as_mut()
@@ -937,6 +1052,7 @@ impl NRoute {
             super::profile::end_pass_footprint(iteration, &costs_to_go);
             let record = IterationRecord {
                 replanned_nets: replanned.len(),
+                rerouted_connections,
                 widened_nets: widened.len(),
                 overused_wires: negotiation.overused_wires(),
                 timing_refresh,

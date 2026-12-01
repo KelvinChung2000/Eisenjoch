@@ -170,6 +170,7 @@ pub struct PassConnections {
     pub connections: u32,
     pub nets_with_overuse: u32,
     pub overused_connections: u32,
+    pub planned_pips: u32,
 }
 
 #[derive(Default)]
@@ -582,26 +583,6 @@ pub fn profiled_constant_search(
     result.path
 }
 
-fn walks_overused_wire(
-    ctx: &Context,
-    state: &NegotiationState,
-    parents: &FxHashMap<WireId, PipId>,
-    sink: WireId,
-) -> bool {
-    let overused = |wire: WireId| state.wire_usage.get(&wire).is_some_and(|&usage| usage > 1);
-    let mut cursor = sink;
-    for _ in 0..=parents.len() {
-        if overused(cursor) {
-            return true;
-        }
-        match super::nroute::tree_parent(ctx, parents, cursor) {
-            Some(pip) => cursor = ctx.chipdb().pip_src_wire(pip),
-            None => return false,
-        }
-    }
-    panic!("the route tree toward {sink:?} holds a cycle")
-}
-
 /// Before pass `iteration` replans, flag every connection whose sink to
 /// source path in its net's plan crosses a wire used more than once: the
 /// arcs upstream nextpnr router2 would rip up. Runs in stats mode only.
@@ -615,7 +596,6 @@ pub fn scan_overused_connections<'a>(
         return;
     }
     let iteration = u32::try_from(iteration).expect("iteration fits in u32");
-    let chipdb = ctx.chipdb();
     let mut flagged = Vec::new();
     let mut pass = PassConnections {
         iteration,
@@ -623,17 +603,13 @@ pub fn scan_overused_connections<'a>(
         connections: 0,
         nets_with_overuse: 0,
         overused_connections: 0,
+        planned_pips: 0,
     };
     for plan in plans {
-        let parents: FxHashMap<WireId, PipId> = plan
-            .sink_routes
-            .iter()
-            .flat_map(|route| route.pips.iter())
-            .map(|&pip| (chipdb.pip_dst_wire(pip), pip))
-            .collect();
+        let parents = super::nroute::plan_parents(ctx, plan);
         let before = flagged.len();
         for route in &plan.sink_routes {
-            if walks_overused_wire(ctx, state, &parents, route.sink_wire) {
+            if super::nroute::walks_overused_wire(ctx, state, &parents, route.sink_wire) {
                 flagged.push(OverusedConnection {
                     iteration,
                     net: plan.net,
@@ -644,6 +620,11 @@ pub fn scan_overused_connections<'a>(
         pass.nets += 1;
         pass.connections += plan.sink_routes.len() as u32;
         pass.nets_with_overuse += u32::from(flagged.len() > before);
+        pass.planned_pips += plan
+            .sink_routes
+            .iter()
+            .map(|route| route.pips.len() as u32)
+            .sum::<u32>();
     }
     pass.overused_connections = flagged.len() as u32;
     let mut session = SESSION.lock().expect("profile session lock");

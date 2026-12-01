@@ -6,6 +6,7 @@
 //!   EISENJOCH_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
 //!   EISENJOCH_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
 //!   EISENJOCH_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and asserts equal cost
+//!   EISENJOCH_PROFILE_RIPUP=every|overused reroutes every connection or only overused ones each pass
 
 use eisenjoch::checkpoint::{self, Checkpoint};
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
@@ -21,7 +22,7 @@ use eisenjoch::router::common::{
     collect_routable_nets, collect_sink_wires, is_global_net, resolve_source_wire,
     source_wire_const_value,
 };
-use eisenjoch::router::nroute::{NRoute, NRouteCfg};
+use eisenjoch::router::nroute::{NRoute, NRouteCfg, RipUp};
 use eisenjoch::router::profile::{self, CeilingHeuristic, Profile};
 use rustc_hash::FxHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -37,6 +38,15 @@ enum Mode {
     Timing,
     Stats,
     Graph,
+}
+
+fn rip_up() -> RipUp {
+    match env::var("EISENJOCH_PROFILE_RIPUP").as_deref() {
+        Err(env::VarError::NotPresent) => RipUp::default(),
+        Ok("every") => RipUp::EveryConnection,
+        Ok("overused") => RipUp::OverusedConnections,
+        other => panic!("EISENJOCH_PROFILE_RIPUP must be every or overused, got {other:?}"),
+    }
 }
 
 fn required(var: &str) -> String {
@@ -284,14 +294,19 @@ fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "pass_connections.csv");
     writeln!(
         file,
-        "iteration,nets,connections,nets_with_overuse,overused_connections"
+        "iteration,nets,connections,nets_with_overuse,overused_connections,planned_pips"
     )
     .unwrap();
     for p in &profile.pass_connections {
         writeln!(
             file,
-            "{},{},{},{},{}",
-            p.iteration, p.nets, p.connections, p.nets_with_overuse, p.overused_connections
+            "{},{},{},{},{},{}",
+            p.iteration,
+            p.nets,
+            p.connections,
+            p.nets_with_overuse,
+            p.overused_connections,
+            p.planned_pips
         )
         .unwrap();
     }
@@ -466,6 +481,7 @@ fn main() {
             NRouteCfg::default().max_iterations,
         ),
         verbose: true,
+        rip_up: rip_up(),
         ..NRouteCfg::default()
     };
     let nets = collect_routable_nets(&ctx);
@@ -497,12 +513,16 @@ fn main() {
     let mut file = create(&out, "iterations.csv");
     match &report {
         Ok(report) => {
-            writeln!(file, "iteration,replanned_nets,overused_wires").unwrap();
+            writeln!(
+                file,
+                "iteration,replanned_nets,rerouted_connections,overused_wires"
+            )
+            .unwrap();
             for (i, record) in report.iterations.iter().enumerate() {
                 writeln!(
                     file,
-                    "{i},{},{}",
-                    record.replanned_nets, record.overused_wires
+                    "{i},{},{},{}",
+                    record.replanned_nets, record.rerouted_connections, record.overused_wires
                 )
                 .unwrap();
             }
