@@ -416,23 +416,37 @@ impl Negotiation {
         nets
     }
 
-    fn max_wire_cost(&self) -> f64 {
+    fn max_usage(&self) -> u32 {
+        self.state.wire_usage.values().copied().max().unwrap_or(0)
+    }
+
+    fn max_uncongested_wire_cost(&self) -> f64 {
         let state = &self.state;
-        let usage = state.wire_usage.values().copied().max().unwrap_or(0);
         let history = state.wire_history.values().copied().fold(0.0, f64::max);
         let hint = state.external_hints.values().copied().fold(0.0, f64::max);
-        state.cfg.base_cost
-            + f64::from(usage) * state.present_cost * state.cfg.present_cost_multiplier
-            + history * state.cfg.history_cost_multiplier
-            + hint
+        state.cfg.base_cost + history * state.cfg.history_cost_multiplier + hint
+    }
+
+    fn max_wire_cost(&self) -> f64 {
+        let state = &self.state;
+        self.max_uncongested_wire_cost()
+            + f64::from(self.max_usage()) * state.present_cost * state.cfg.present_cost_multiplier
+    }
+
+    fn present_cost_ceiling(&self) -> f64 {
+        let wire_cost_limit =
+            (f64::from(EDGE_COST_LIMIT) - f64::from(self.max_pip_cost)) / R2_COST_SCALE;
+        (wire_cost_limit - self.max_uncongested_wire_cost())
+            / (f64::from(self.max_usage() + 1) * self.state.cfg.present_cost_multiplier)
     }
 
     fn advance_costs(&mut self, iteration: usize) -> Result<(), RouterError> {
         self.state.update_history();
-        self.state.present_cost *= self.state.cfg.present_cost_growth;
+        self.state.present_cost = (self.state.present_cost * self.state.cfg.present_cost_growth)
+            .min(self.present_cost_ceiling());
         let wire_cost = self.max_wire_cost();
         let edge_cost = f64::from(self.max_pip_cost) + wire_cost * R2_COST_SCALE;
-        match edge_cost <= f64::from(EDGE_COST_LIMIT) {
+        match self.state.present_cost >= 0.0 && edge_cost <= f64::from(EDGE_COST_LIMIT) {
             true => Ok(()),
             false => Err(RouterError::CostRange {
                 iteration,
@@ -509,7 +523,11 @@ fn sink_pins(
     Ok(pins)
 }
 
-pub(super) fn tree_parent(ctx: &Context, parents: &FxHashMap<WireId, PipId>, wire: WireId) -> Option<PipId> {
+pub(super) fn tree_parent(
+    ctx: &Context,
+    parents: &FxHashMap<WireId, PipId>,
+    wire: WireId,
+) -> Option<PipId> {
     if let Some(&pip) = parents.get(&wire) {
         return Some(pip);
     }
@@ -834,7 +852,10 @@ impl Router2 {
                 timing_refresh,
             };
             if cfg.verbose {
-                eprintln!("Router2 iteration {iteration}: {record:?}");
+                eprintln!(
+                    "Router2 iteration {iteration}: {record:?} present_cost={:.3}",
+                    negotiation.state.present_cost
+                );
             }
             iterations.push(record);
         }

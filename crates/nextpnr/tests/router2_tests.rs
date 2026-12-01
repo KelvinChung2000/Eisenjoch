@@ -6,7 +6,9 @@ use nextpnr::common::DelayT;
 use nextpnr::common::PlaceStrength;
 use nextpnr::context::Context;
 use nextpnr::netlist::{NetId, PortType};
-use nextpnr::router::common::{collect_routable_nets, collect_sink_wires, validate_all_routed};
+use nextpnr::router::common::{
+    collect_routable_nets, collect_sink_wires, validate_all_routed, NegotiationCfg,
+};
 use nextpnr::router::router2::{DelaySource, Router2Cfg, Router2Report, TimingDrivenCfg};
 use nextpnr::router::{Router, Router2, RouterError};
 use nextpnr::sta::{
@@ -200,6 +202,24 @@ fn negotiation_resolves_npnr_baseline_congestion(
     assert!(first.overused_wires > 0, "the initial pass overuses wires");
     assert!(report.iterations.len() > 1, "negotiation replans");
     assert_eq!(last.overused_wires, 0);
+}
+
+#[rstest]
+#[case::fiftyfold(50.0)]
+#[case::millionfold(1.0e6)]
+#[case::unbounded(f64::MAX)]
+fn present_cost_growth_past_the_edge_cost_limit_converges(#[case] present_cost_growth: f64) {
+    let mut ctx = clocked_baseline(None);
+    let cfg = Router2Cfg {
+        negotiation: NegotiationCfg {
+            present_cost_growth,
+            ..NegotiationCfg::default()
+        },
+        ..Router2Cfg::default()
+    };
+    let report = route_baseline(&mut ctx, &cfg);
+    assert!(report.iterations.len() > 1, "negotiation replans");
+    assert_eq!(report.iterations.last().unwrap().overused_wires, 0);
 }
 
 #[rstest]
