@@ -51,7 +51,7 @@ from chip_database.xc7_cell_timing import (
 
 HERE = path.dirname(path.abspath(__file__))
 ROOT = path.dirname(HERE)
-FIXTURES_DIR = path.join(ROOT, "crates", "nextpnr", "tests", "fixtures")
+FIXTURES_DIR = path.join(ROOT, "crates", "eisenjoch", "tests", "fixtures")
 CHIPDB_DIR = HERE
 
 # Synthetic arch parameters

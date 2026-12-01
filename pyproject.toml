@@ -10,7 +10,7 @@ description = "FPGA place-and-route with upstream nextpnr and Eisenjoch's Rust a
 dependencies = []
 
 [tool.maturin]
-manifest-path = "crates/npnr-python/Cargo.toml"
+manifest-path = "crates/eisenjoch-python/Cargo.toml"
 features = ["pyo3/extension-module"]
 python-source = "python"
 module-name = "nextpnr.nextpnr"
@@ -56,6 +56,6 @@ extend-immutable-calls = ["typer.Option", "typer.Argument"]
 [tool.ruff.lint.per-file-ignores]
 # Runs inside nextpnr's embedded interpreter, which injects ctx, Loc and the
 # strength constants as globals.
-"crates/nextpnr/src/router/native_router2.py" = ["F821"]
+"crates/eisenjoch/src/router/native_router2.py" = ["F821"]
 # Fixture files read better written one line per list element.
 "**/test_*.py" = ["FLY002"]

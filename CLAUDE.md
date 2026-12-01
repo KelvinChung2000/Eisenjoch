@@ -32,7 +32,7 @@ uv run python <script>
 
 To build the extension on its own, point PyO3 at the venv interpreter:
 ```
-PYO3_PYTHON="$PWD/.venv/bin/python3" cargo build --release -p npnr-python
+PYO3_PYTHON="$PWD/.venv/bin/python3" cargo build --release -p eisenjoch-python
 ```
 maturin installs the result as `python/nextpnr/nextpnr.cpython-<tag>.so`.
 Extensions built for an older interpreter are simply ignored: CPython only
@@ -53,9 +53,9 @@ uv run python python/nextpnr/benchmarks/<benchmark_script>.py
 
 ## Project Structure
 
-- `crates/nextpnr/` - Eisenjoch's own place-and-route library (Rust)
+- `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
-- `crates/npnr-python/` - PyO3 Python bindings for both flows
+- `crates/eisenjoch-python/` - PyO3 Python bindings for both flows
 - `python/nextpnr/` - Python package (SDC parsing, benchmarks, CLIs)
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision

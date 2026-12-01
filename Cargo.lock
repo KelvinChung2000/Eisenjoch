@@ -164,7 +164,7 @@ name = "chipdb-layout"
 version = "0.1.0"
 dependencies = [
  "cc",
- "nextpnr-db",
+ "himbaechel-db",
 ]
 
 [[package]]
@@ -320,6 +320,46 @@ name = "dyn-stack-macros"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
+
+[[package]]
+name = "eisenjoch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dyn-stack",
+ "faer",
+ "himbaechel-db",
+ "lapjv",
+ "lasso",
+ "libc",
+ "log",
+ "ndarray",
+ "petgraph",
+ "pprof",
+ "rayon",
+ "rstest",
+ "rustc-hash",
+ "rustdct",
+ "rusteda-core",
+ "rustfft",
+ "ruststa",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "zerocopy",
+]
+
+[[package]]
+name = "eisenjoch-python"
+version = "0.1.0"
+dependencies = [
+ "eisenjoch",
+ "nextpnr-upstream",
+ "pyo3",
+ "rustc-hash",
+ "serde_json",
+]
 
 [[package]]
 name = "either"
@@ -739,6 +779,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
 
 [[package]]
+name = "himbaechel-db"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lasso",
+ "memmap2",
+ "rstest",
+ "rustc-hash",
+ "serde_json",
+ "thiserror 2.0.18",
+ "zerocopy",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -989,54 +1043,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "nextpnr-db"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "lasso",
- "memmap2",
- "rstest",
- "rustc-hash",
- "serde_json",
- "thiserror 2.0.18",
- "zerocopy",
-]
-
-[[package]]
-name = "nextpnr-rust"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dyn-stack",
- "faer",
- "lapjv",
- "lasso",
- "libc",
- "log",
- "ndarray",
- "nextpnr-db",
- "petgraph",
- "pprof",
- "rayon",
- "rstest",
- "rustc-hash",
- "rustdct",
- "rusteda-core",
- "rustfft",
- "ruststa",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "zerocopy",
-]
-
-[[package]]
 name = "nextpnr-upstream"
 version = "0.1.0"
 dependencies = [
+ "himbaechel-db",
  "libloading",
- "nextpnr-db",
  "rstest",
  "tempfile",
  "thiserror 2.0.18",
@@ -1051,17 +1062,6 @@ dependencies = [
  "bitflags 1.3.2",
  "cfg-if",
  "libc",
-]
-
-[[package]]
-name = "npnr-python"
-version = "0.1.0"
-dependencies = [
- "nextpnr-rust",
- "nextpnr-upstream",
- "pyo3",
- "rustc-hash",
- "serde_json",
 ]
 
 [[package]]

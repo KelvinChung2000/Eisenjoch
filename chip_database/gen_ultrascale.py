@@ -37,7 +37,7 @@ FIXTURES_DIR = path.join(
     "..",
     "..",
     "crates",
-    "nextpnr",
+    "eisenjoch",
     "tests",
     "fixtures",
 )

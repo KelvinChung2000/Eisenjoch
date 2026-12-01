@@ -78,7 +78,7 @@ FIXTURES_DIR = path.join(
     path.dirname(path.abspath(__file__)),
     "..",
     "crates",
-    "nextpnr",
+    "eisenjoch",
     "tests",
     "fixtures",
 )

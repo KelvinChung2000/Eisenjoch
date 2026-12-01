@@ -9,7 +9,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(here)
 
 chipdb_path = os.path.join(
-    root, "crates", "nextpnr", "tests", "fixtures", "example.bin"
+    root, "crates", "eisenjoch", "tests", "fixtures", "example.bin"
 )
 json_path = os.path.join(here, "blinky.json")
 

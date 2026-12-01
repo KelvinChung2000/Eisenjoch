@@ -23,7 +23,7 @@ fn matches_upstream_cli() {
     let library = build.join("libeisenjoch-nextpnr.so");
     let bridge = unsafe { Nextpnr::load(&library) }.unwrap();
     let chipdb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../nextpnr/tests/fixtures/npnr_baseline/shared_chipdb.bin");
+        .join("../eisenjoch/tests/fixtures/npnr_baseline/shared_chipdb.bin");
     let scratch = tempfile::tempdir().unwrap();
     let input = scratch.path().join("input.json");
     let reference = scratch.path().join("reference.json");

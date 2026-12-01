@@ -18,7 +18,7 @@ upstream's exactly. That was on one 169-net case; it now holds on three:
 So the referee is trustworthy, and it does not depend on the ported placer
 bodies — the comparison is against the real C++ binary, today.
 
-Driver: `crates/nextpnr/examples/npnr_baseline_placers.rs`. Both sides read the
+Driver: `crates/eisenjoch/examples/npnr_baseline_placers.rs`. Both sides read the
 same chipdb and the same netlist; nextpnr's placement is reconstructed from its
 `NEXTPNR_BEL` attributes, ours is produced from scratch.
 
@@ -547,7 +547,7 @@ measurable Fmax regression. Keep the anchors; keep reporting Fmax.
 
 ```bash
 cargo build --release --features test-utils --example npnr_baseline_placers
-O=tools/npnr_compare/out; F=crates/nextpnr/tests/fixtures/npnr_baseline
+O=tools/npnr_compare/out; F=crates/eisenjoch/tests/fixtures/npnr_baseline
 OT_MST=4.0 OT_STEINER=1.0 ./target/release/examples/npnr_baseline_placers \
     $O/synth20.bin $F/constids.inc $O/bench64.json $O/placed20_64.json
 ```

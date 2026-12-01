@@ -10,5 +10,5 @@ tempfile = "3"
 thiserror = { workspace = true }
 
 [dev-dependencies]
-nextpnr-db = { workspace = true }
+himbaechel-db = { workspace = true }
 rstest = "0.28"

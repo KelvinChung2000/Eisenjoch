@@ -11,7 +11,7 @@ the Himbächel `EXAMPLE` device.
 
 Use `nextpnr-himbaechel-rust` for Eisenjoch's Rust algorithms. In Python, use
 `nextpnr.RustContext` for this flow. The existing `nextpnr.Context` name also works.
-In Cargo, select the Rust implementation with `-p nextpnr-rust`.
+In Cargo, select the Rust implementation with `-p eisenjoch`.
 
 ## Run opt_trans with native router2
 
@@ -42,7 +42,7 @@ git submodule update --init --checkout --recursive -- third_party/nextpnr
 ```
 
 `.gitmodules` sets `update = none` for this submodule, so a plain
-`git submodule update` and a Cargo git dependency on `nextpnr-db` skip it.
+`git submodule update` and a Cargo git dependency on `himbaechel-db` skip it.
 `--checkout` overrides that setting.
 
 ```sh
@@ -59,7 +59,7 @@ for that device and a bridge library built from the revision above.
 
 ```sh
 uv run --extra cli eisenjoch --library build/nextpnr/libeisenjoch-nextpnr.so \
-  --device EXAMPLE --chipdb crates/nextpnr/tests/fixtures/npnr_baseline/shared_chipdb.bin \
+  --device EXAMPLE --chipdb crates/eisenjoch/tests/fixtures/npnr_baseline/shared_chipdb.bin \
   --json design.json --write routed.json --placer heap --router router2
 ```
 
@@ -76,13 +76,13 @@ NEXTPNR_BUILD="$PWD/build/nextpnr" cargo test -p nextpnr-upstream -- --ignored
 ```
 
 These tests check two things. The bridge must route like `nextpnr-himbaechel`.
-Upstream and `nextpnr-db` must read the same BEL, wire and pip counts from
+Upstream and `himbaechel-db` must read the same BEL, wire and pip counts from
 `npnr_baseline/shared_chipdb.bin`.
 
 ## Update the nextpnr revision
 
 Fetch upstream and check out the new revision in the submodule. Run
-`cargo test -p chipdb-layout`, which compares the `nextpnr-db` chipdb structs
+`cargo test -p chipdb-layout`, which compares the `himbaechel-db` chipdb structs
 with upstream's `himbaechel/chipdb.h`. Rebuild the bridge and the upstream
 executable, then run the tests above. Stage `third_party/nextpnr` to record the
 new revision in Eisenjoch.

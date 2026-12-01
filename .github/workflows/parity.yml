@@ -8,8 +8,8 @@ on:
     paths:
       - third_party/nextpnr
       - crates/nextpnr-upstream/**
-      - crates/nextpnr-db/**
-      - crates/nextpnr/tests/fixtures/npnr_baseline/**
+      - crates/himbaechel-db/**
+      - crates/eisenjoch/tests/fixtures/npnr_baseline/**
       - .github/workflows/parity.yml
 
 concurrency:

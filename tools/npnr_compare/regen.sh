@@ -15,7 +15,7 @@ NPNR="${NPNR_UPSTREAM:-/home/kelvin/nextpnr-upstream}"
 NPNR_BIN="$NPNR/build/nextpnr-himbaechel"
 BBASM="$NPNR/build/bba/bbasm"
 EXAMPLE="$NPNR/himbaechel/uarch/example"
-FIXTURES="$HERE/../../crates/nextpnr/tests/fixtures/npnr_baseline"
+FIXTURES="$HERE/../../crates/eisenjoch/tests/fixtures/npnr_baseline"
 
 SIZE="${SIZE:-12}"
 WIDTH="${WIDTH:-16}"

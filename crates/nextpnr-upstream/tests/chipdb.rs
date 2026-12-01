@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use nextpnr_db::chipdb::{parse_constids_inc, ChipDb, CHIPDB_VERSION};
+use himbaechel_db::chipdb::{parse_constids_inc, ChipDb, CHIPDB_VERSION};
 use nextpnr_upstream::{ChipdbSummary, Nextpnr};
 use rstest::rstest;
 
@@ -27,7 +27,7 @@ fn rust_summary(db: &ChipDb) -> ChipdbSummary {
 fn rust_loader_reads_what_upstream_reads(#[case] fixture: &str, #[case] constids: &str) {
     let build = PathBuf::from(std::env::var_os("NEXTPNR_BUILD").expect("set NEXTPNR_BUILD"));
     let bridge = unsafe { Nextpnr::load(&build.join("libeisenjoch-nextpnr.so")) }.unwrap();
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../nextpnr/tests/fixtures");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../eisenjoch/tests/fixtures");
     let chipdb = fixtures.join(fixture);
     let known = parse_constids_inc(&fs::read_to_string(fixtures.join(constids)).unwrap());
 

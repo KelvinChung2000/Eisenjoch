@@ -5,7 +5,7 @@ mod tests {
     use std::fmt::Debug;
     use std::mem::{offset_of, size_of};
 
-    use nextpnr_db::chipdb::*;
+    use himbaechel_db::chipdb::*;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct FieldSpan {
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn pod_sizes_match_upstream() {
         let diff = mismatches(&rust_layout().pod_sizes, &upstream_layout().pod_sizes);
-        assert!(diff.is_empty(), "(pod, nextpnr-db, upstream): {diff:#?}");
+        assert!(diff.is_empty(), "(pod, himbaechel-db, upstream): {diff:#?}");
     }
 
     #[test]
@@ -150,7 +150,7 @@ mod tests {
         let diff = mismatches(&rust_layout().fields, &upstream_layout().fields);
         assert!(
             diff.is_empty(),
-            "((pod, field), nextpnr-db, upstream): {diff:#?}"
+            "((pod, field), himbaechel-db, upstream): {diff:#?}"
         );
     }
 }

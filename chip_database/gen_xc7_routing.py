@@ -32,7 +32,7 @@ from himbaechel_dbgen.chip import *
 
 HERE = path.dirname(path.abspath(__file__))
 ROOT = path.dirname(HERE)
-FIXTURES_DIR = path.join(ROOT, "crates", "nextpnr", "tests", "fixtures")
+FIXTURES_DIR = path.join(ROOT, "crates", "eisenjoch", "tests", "fixtures")
 
 # Our synthetic arch parameters
 K = 6  # LUT inputs
