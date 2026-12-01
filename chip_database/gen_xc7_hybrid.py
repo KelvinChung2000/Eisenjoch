@@ -848,7 +848,7 @@ def generate_xc7_hybrid(
     print(f"Grid: {X}x{Y}")
 
     xc7_grid = {}
-    for tname, tdata in tilegrid.items():
+    for tdata in tilegrid.values():
         x, y = tdata["grid_x"], tdata["grid_y"]
         xc7_grid[(x, y)] = tdata["type"]
 
@@ -1437,9 +1437,7 @@ def generate_xc7_hybrid(
                 if name.startswith(tap):
                     name = name[len(tap) :]
                     break
-            return (
-                name.startswith("LH") or name.startswith("LV") or name.startswith("LVB")
-            )
+            return name.startswith(("LH", "LV"))
 
         internal_pair_count = 0
         internal_union_count = 0

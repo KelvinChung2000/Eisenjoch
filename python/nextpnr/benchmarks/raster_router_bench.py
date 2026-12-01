@@ -41,7 +41,7 @@ def pre_place_ios(ctx):
                 ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
                 placed_io += 1
                 continue
-            except Exception:
+            except ValueError, RuntimeError:
                 pass
         non_clk_io.append(cell_name)
 
@@ -61,16 +61,14 @@ def pre_place_ios(ctx):
 
     bel_idx = 0
     for cell_name in non_clk_io:
-        placed = False
         while bel_idx < len(io_bels):
             x, y, bel_name = io_bels[bel_idx]
             bel_idx += 1
             try:
                 ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
-                placed = True
                 placed_io += 1
                 break
-            except Exception:
+            except ValueError, RuntimeError:
                 continue
     print(f"  Pre-placed {placed_io}/{len(all_io)} IO cells")
 
@@ -98,7 +96,7 @@ def run_one(chipdb_path, json_path, placer_name, router_name, seed=1):
     try:
         ctx.route(router=router_name, max_iterations=50, skip_unplaced=True)
         route_ok = True
-    except Exception as e:
+    except (ValueError, RuntimeError) as e:
         route_ok = False
         print(f"  Route failed: {e}")
     route_time = time.time() - t1
@@ -136,7 +134,7 @@ def main():
             try:
                 r = run_one(args.chipdb, args.design, placer, router, args.seed)
                 results.append(r)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - one failed run must not end the sweep
                 print(f"  FAILED: {e}")
                 import traceback
 

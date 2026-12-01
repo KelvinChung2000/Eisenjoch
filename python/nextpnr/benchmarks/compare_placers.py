@@ -65,7 +65,7 @@ def run_comparison(chipdb_path, json_path, placers, seed=1):
             print(f"  Max density:    {max_density:.3f}")
             print(f"  Max congestion: {max_congestion:.3f}")
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - one failed run must not end the sweep
             print(f"  FAILED: {e}")
             results[placer_name] = {"error": str(e)}
 

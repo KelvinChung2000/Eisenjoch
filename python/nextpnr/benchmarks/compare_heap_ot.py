@@ -34,7 +34,7 @@ def run_placer(chipdb, design, placer, router="raster", seed=42, **place_kwargs)
     try:
         ctx.route(router=router, max_iterations=50)
         route_ok = True
-    except Exception as e:
+    except (ValueError, RuntimeError) as e:
         route_ok = False
         print(f"  Route failed: {e}")
     route_time = time.time() - t1
@@ -118,8 +118,8 @@ def main():
     print(f"Router: {router}")
 
     configs = [
-        ("HeAP", dict(placer="heap")),
-        ("OT-path", dict(placer="hydraulic", max_iters=50)),
+        ("HeAP", {"placer": "heap"}),
+        ("OT-path", {"placer": "hydraulic", "max_iters": 50}),
     ]
 
     results = []
@@ -133,7 +133,7 @@ def main():
                 f"  Place={r['place_time']:.1f}s  Route={r['route_time']:.1f}s  "
                 f"HPWL={r['hpwl']:.0f}  RoutedWL={r['routed_wl']}"
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - one failed run must not end the sweep
             print(f"  FAILED: {e}")
             import traceback
 

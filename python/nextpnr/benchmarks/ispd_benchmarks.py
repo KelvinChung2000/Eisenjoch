@@ -170,7 +170,7 @@ def cmd_fetch(args: argparse.Namespace, roots: Roots) -> int:
         print(f"fetch {name}: {url}")
         try:
             urllib.request.urlretrieve(url, dst)
-        except Exception as exc:
+        except OSError as exc:
             failures += 1
             print(f"error {name}: failed to download {url}: {exc}", file=sys.stderr)
     return 1 if failures else 0
@@ -190,7 +190,7 @@ def cmd_import(args: argparse.Namespace, roots: Roots) -> int:
                 skip_extract=args.skip_extract,
             )
             print(f"imported {args.year}/{name}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - report every benchmark, then fail
             failures += 1
             print(f"error {name}: {exc}", file=sys.stderr)
     write_index(roots, manifests_by_year(roots))
@@ -204,7 +204,7 @@ def cmd_validate(args: argparse.Namespace, roots: Roots) -> int:
     for name in selected:
         try:
             manifest = inspect_benchmark(roots, args.year, name)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - report every benchmark, then fail
             failures += 1
             print(f"invalid {args.year}/{name}: {exc}", file=sys.stderr)
             continue

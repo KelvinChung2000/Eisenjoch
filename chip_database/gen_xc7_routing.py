@@ -84,7 +84,7 @@ def create_routing_tile(
     # Create all PIPs with timing. Honour prjxray is_directional (bidi PIPs
     # get a reverse edge), is_pseudo, and is_pass_transistor by routing each
     # class of PIP to a distinct timing bucket.
-    for pip_name, pdata in pips.items():
+    for pdata in pips.values():
         src = pdata["src_wire"]
         dst = pdata["dst_wire"]
         if src not in wires or dst not in wires:

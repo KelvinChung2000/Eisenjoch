@@ -71,11 +71,7 @@ def parse_nodes(path: Path) -> list[NodeDef]:
     nodes: list[NodeDef] = []
     for raw in path.read_text().splitlines():
         line = raw.strip()
-        if (
-            not line
-            or line.startswith("#")
-            or line.startswith(("UCLA", "Num", "version"))
-        ):
+        if not line or line.startswith(("#", "UCLA", "Num", "version")):
             continue
         parts = line.split()
         if len(parts) < 2:
@@ -90,11 +86,7 @@ def parse_nets(path: Path) -> list[NetDef]:
     remaining = 0
     for raw in path.read_text().splitlines():
         line = raw.strip()
-        if (
-            not line
-            or line.startswith("#")
-            or line.startswith(("UCLA", "Num", "version"))
-        ):
+        if not line or line.startswith(("#", "UCLA", "Num", "version")):
             continue
         parts = line.split()
         if parts[0] == "net" and len(parts) >= 3:
@@ -193,7 +185,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {ty:>10}: {type_counts[ty]}")
 
     masters_by_name = {n.upper(): pins for n, pins in lib.items()}
-    nodes_by_name = {n.name: n for n in nodes}
 
     node_to_net_bits: dict[str, dict[str, int]] = defaultdict(dict)
     bit_for_net: dict[str, int] = {}

@@ -69,11 +69,11 @@ def compute_grid_size(lut_count, io_count=0, headroom=2.0):
     # LUTs per grid ≈ (N-2)^2 * (14/15) * 8
     luts_per_inner = (14.0 / 15.0) * N_SLICES
     inner_needed = target / luts_per_inner
-    n_logic = int(math.ceil(math.sqrt(inner_needed))) + 2
+    n_logic = math.ceil(math.sqrt(inner_needed)) + 2
 
     # IO constraint: need 4*(N-2)*2 >= io_count
     # N >= io_count/8 + 2
-    n_io = int(math.ceil(io_count / 8.0)) + 2 if io_count > 0 else 0
+    n_io = math.ceil(io_count / 8.0) + 2 if io_count > 0 else 0
 
     n = max(n_logic, n_io)
     # Round up to nearest 10 for cleaner sizes
@@ -96,6 +96,7 @@ def generate_chipdb(size, output_bin):
             size,
         ],
         capture_output=True,
+        check=False,
         text=True,
     )
     if result.returncode != 0:
@@ -107,6 +108,7 @@ def generate_chipdb(size, output_bin):
     result = subprocess.run(
         [BBASM, "--le", bba_path, output_bin],
         capture_output=True,
+        check=False,
         text=True,
     )
     if result.returncode != 0:
@@ -160,6 +162,7 @@ write_json {output_json}
     result = subprocess.run(
         ["yosys", "-q", "-p", synth_script],
         capture_output=True,
+        check=False,
         text=True,
     )
     if result.returncode != 0:
@@ -323,7 +326,7 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
                 ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
                 placed_io += 1
                 continue
-            except Exception:
+            except ValueError, RuntimeError:
                 pass
         # If clock BEL placement failed or we have >2 clocks, add to non-clock list
         non_clk_io.append(cell_name)
@@ -354,7 +357,7 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
                 placed = True
                 placed_io += 1
                 break
-            except Exception:
+            except ValueError, RuntimeError:
                 continue
         if not placed:
             failed_io.append(cell_name)
@@ -583,7 +586,7 @@ def main():
             else:
                 pnr_results["status"] = "pnr_fail"
                 print(f"FAILED ({wall:.2f}s)")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - one failed run must not end the sweep
             pnr_results["status"] = "pnr_fail"
             pnr_results["error"] = str(e)[:200]
             print(f"ERROR: {str(e)[:100]}")

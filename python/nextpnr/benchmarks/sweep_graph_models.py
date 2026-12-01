@@ -71,7 +71,7 @@ def run_variant(name: str) -> dict:
     t0 = time.time()
     with log_path.open("w") as log:
         proc = subprocess.run(
-            cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT
+            cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, check=False
         )
     wall = time.time() - t0
 

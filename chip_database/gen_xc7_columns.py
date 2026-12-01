@@ -91,10 +91,10 @@ def classify_columns(tilegrid):
         if (
             tile_type in CLB_TYPES
             or tile_type in INT_TYPES
-            or tile_type.startswith("BRAM_INT_INTERFACE")
-            or tile_type.startswith("INT_INTERFACE")
             or tile_type in {"BRAM_L", "BRAM_R", "DSP_L", "DSP_R"}
-            or tile_type.startswith(("LIOB", "RIOB"))
+            or tile_type.startswith(
+                ("BRAM_INT_INTERFACE", "INT_INTERFACE", "LIOB", "RIOB")
+            )
         ):
             kind = tile_type
         elif "CLK" in tile_type or "HCLK" in tile_type or "BUFG" in tile_type:
@@ -621,11 +621,9 @@ def _paper_layout(n_clb, n_bram, n_dsp):
     if not non_clb:
         return layout
     spacing = max(1, math.floor(n_clb / (len(non_clb) + 1)))
-    inserted = 0
-    for idx, kind in enumerate(non_clb, start=1):
-        pos = min(len(layout), idx * spacing + inserted)
+    for inserted, kind in enumerate(non_clb):
+        pos = min(len(layout), (inserted + 1) * spacing + inserted)
         layout.insert(pos, kind)
-        inserted += 1
     return layout
 
 

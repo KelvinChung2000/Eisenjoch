@@ -50,7 +50,7 @@ def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
             try:
                 ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
                 break
-            except Exception:
+            except ValueError, RuntimeError:
                 continue
 
     # Place with given congestion weight

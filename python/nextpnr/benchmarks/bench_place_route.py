@@ -31,11 +31,11 @@ def pre_place_clock_ios(ctx):
             try:
                 ctx.place_cell(cell_name, 1, 0, "IO0")
                 return
-            except Exception:
+            except ValueError, RuntimeError:
                 try:
                     ctx.place_cell(cell_name, 2, 0, "IO0")
                     return
-                except Exception:
+                except ValueError, RuntimeError:
                     pass
 
 
@@ -49,7 +49,7 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     pre_place_clock_ios(ctx)
 
     # Place
-    place_kwargs = dict(placer=placer_name, seed=seed)
+    place_kwargs = {"placer": placer_name, "seed": seed}
     if max_iters is not None:
         place_kwargs["max_iters"] = max_iters
     t0 = time.time()
@@ -68,7 +68,7 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     try:
         ctx.route(router="router1", max_iterations=50)
         route_ok = True
-    except Exception as e:
+    except (ValueError, RuntimeError) as e:
         route_ok = False
         print(f"  Route: {e}")
     route_time = time.time() - t1
@@ -172,7 +172,7 @@ def main():
                 f"  HPWL={r['hpwl']:.0f}  LineEst={r['line_est']:.0f}  Routed={r['routed_wl']}  "
                 f"Place={r['place_time']:.2f}s  Route={r['route_time']:.2f}s"
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - one failed run must not end the sweep
             print(f"  FAILED: {e}")
 
     print_table(results, design_name)

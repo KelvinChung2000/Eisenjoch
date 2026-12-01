@@ -157,7 +157,6 @@ def convert_manifest_to_yosys_json(
     fixed_nodes = parse_fixed_nodes(file_paths["pl"])
     fixed_set = set(fixed_nodes)
 
-    node_map = {node.name: node for node in nodes}
     masters_by_name = {master.name: master for master in masters}
 
     bit_for_net: dict[str, int] = {}
@@ -320,12 +319,7 @@ def parse_nodes_file(path: Path) -> list[NodeDef]:
     nodes: list[NodeDef] = []
     for raw_line in path.read_text().splitlines():
         line = raw_line.strip()
-        if (
-            not line
-            or line.startswith("#")
-            or line.startswith("UCLA")
-            or line.startswith("Num")
-        ):
+        if not line or line.startswith(("#", "UCLA", "Num")):
             continue
         parts = line.split()
         if len(parts) < 2:
@@ -341,12 +335,7 @@ def parse_nets_file(path: Path) -> list[NetDef]:
     remaining = 0
     for raw_line in path.read_text().splitlines():
         line = raw_line.strip()
-        if (
-            not line
-            or line.startswith("#")
-            or line.startswith("UCLA")
-            or line.startswith("Num")
-        ):
+        if not line or line.startswith(("#", "UCLA", "Num")):
             continue
         parts = line.split()
         if line.startswith("NetDegree"):
@@ -617,7 +606,7 @@ def preplace_fixed_ios(ctx, fixed_port_names: list[str]) -> None:
         try:
             ctx.place_cell(cell_name, x=x, y=0, bel_name=bel_name)
             reserved.append((x, 0, bel_name))
-        except Exception:
+        except ValueError, RuntimeError:
             pass
 
     candidates = []
@@ -639,7 +628,7 @@ def preplace_fixed_ios(ctx, fixed_port_names: list[str]) -> None:
             try:
                 ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
                 break
-            except Exception:
+            except ValueError, RuntimeError:
                 continue
 
 

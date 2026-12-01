@@ -353,7 +353,7 @@ def main():
         for y in range(Y)
         if not is_corner(x, y, X, Y)
         and not (x == 0 or x == X - 1 or y == 0 or y == Y - 1)
-        and not ((y % 15) == 7)
+        and y % 15 != 7
     )
     print(f"Grid: {X}x{Y}, ~{logic_tiles * N} LUT6s, ~{logic_tiles * N} DFFs/DLATCHes")
 

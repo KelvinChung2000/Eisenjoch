@@ -57,3 +57,5 @@ extend-immutable-calls = ["typer.Option", "typer.Argument"]
 # Runs inside nextpnr's embedded interpreter, which injects ctx, Loc and the
 # strength constants as globals.
 "crates/nextpnr/src/router/native_router2.py" = ["F821"]
+# Fixture files read better written one line per list element.
+"**/test_*.py" = ["FLY002"]

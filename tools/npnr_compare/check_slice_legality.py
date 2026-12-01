@@ -28,7 +28,8 @@ BEL_RE = re.compile(r"(X\d+Y\d+)/L(\d+)_(LUT|FF)")
 
 
 def check(path):
-    top = json.load(open(path))["modules"]["top"]
+    with open(path) as f:
+        top = json.load(f)["modules"]["top"]
     cells = top["cells"]
 
     slots = collections.defaultdict(dict)
