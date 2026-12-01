@@ -185,7 +185,7 @@ fn route_digest(ctx: &Context) -> u64 {
 
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
-    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,upper_bound,nearest_source_cost").unwrap();
+    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,group_moves,nearest_source_cost").unwrap();
     for r in &profile.searches {
         let c = r.counters;
         writeln!(
@@ -213,7 +213,7 @@ fn write_profile(profile: &Profile, out: &Path) {
             r.reverse.settled,
             r.reverse.known,
             r.reverse.elapsed.as_nanos(),
-            r.upper_bound.map_or(-1, i64::from),
+            c.group_moves,
             r.nearest_source_cost.map_or(-1, i64::from)
         )
         .unwrap();

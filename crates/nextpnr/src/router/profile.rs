@@ -30,6 +30,9 @@ pub struct SearchCounters {
     pub source_estimate: DelayT,
     pub reached_cost: DelayT,
     pub reached_penalty: DelayT,
+    pub group_moves: u32,
+    pub reverse_settled: u32,
+    pub reverse_elapsed: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +58,6 @@ pub struct SearchRecord {
     pub reached_wires: Option<u32>,
     pub elapsed: Duration,
     pub reverse: ReverseWork,
-    pub upper_bound: Option<DelayT>,
     pub nearest_source_cost: Option<DelayT>,
 }
 
@@ -90,16 +92,6 @@ impl ReverseWork {
         known: 0,
         elapsed: Duration::ZERO,
     };
-
-    pub fn measure(cost_to_go: &mut CostToGo, settle: impl FnOnce(&mut CostToGo) -> usize) -> Self {
-        let start = Instant::now();
-        let settled = settle(cost_to_go);
-        Self {
-            settled: u32::try_from(settled).expect("settled nodes fit in u32"),
-            known: u32::try_from(cost_to_go.settled_nodes()).expect("settled nodes fit in u32"),
-            elapsed: start.elapsed(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,25 +457,34 @@ fn min_manhattan(ctx: &Context, sources: &FxHashSet<WireId>, sink: WireId) -> Op
         .min()
 }
 
-/// [`astar_search`] for Router2, recording one [`SearchRecord`].
-pub fn profiled_search<M: PathCostModel>(
+/// Record one finished Router2 forward search as a [`SearchKind::Forward`]
+/// [`SearchRecord`]. `elapsed` covers the whole search, reverse settles
+/// included; the record keeps the forward part. `model` holds the heuristic
+/// the search ended with, for the reruns.
+pub fn record_forward_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
     sources: &FxHashSet<WireId>,
     sink: WireId,
     net: NetId,
-    opts: AStarOptions,
-    reverse: ReverseWork,
-    upper_bound: Option<DelayT>,
-) -> AStarResult {
+    result: &AStarResult,
+    elapsed: Duration,
+    reverse_known: usize,
+) {
     let stats = STATS.load(Ordering::Relaxed);
     let opts = AStarOptions {
+        visit_limit: super::astar::VisitBudget::Unbounded,
+        exhaustive: false,
         retain_trace: stats,
-        ..opts
+        stop_on_first_touch: false,
     };
-    let start = Instant::now();
-    let result = astar_search(ctx, model, sources, sink, &opts);
-    let elapsed = start.elapsed();
+    let counters = result.trace.counters;
+    let reverse = ReverseWork {
+        settled: counters.reverse_settled,
+        known: u32::try_from(reverse_known).expect("settled nodes fit in u32"),
+        elapsed: counters.reverse_elapsed,
+    };
+    let elapsed = elapsed.saturating_sub(counters.reverse_elapsed);
     let trace = &result.trace;
     let record = SearchRecord {
         kind: SearchKind::Forward,
@@ -496,16 +497,15 @@ pub fn profiled_search<M: PathCostModel>(
         path_pips: result.path.as_ref().map(|path| path.len() as u32),
         manhattan: stats.then(|| min_manhattan(ctx, sources, sink)).flatten(),
         pops: trace.visit_count as u32,
-        counters: trace.counters,
+        counters,
         exit: trace.exit,
         reached_wires: stats.then_some(trace.visited.len() as u32),
         elapsed,
         reverse,
-        upper_bound,
         nearest_source_cost: NEAREST_SOURCE_RERUN.load(Ordering::Relaxed).then(|| {
             let model = CappedHeuristic {
                 inner: model,
-                cap: trace.counters.source_estimate,
+                cap: counters.source_estimate,
             };
             let rerun = astar_search(ctx, &model, sources, sink, &opts);
             assert_eq!(
@@ -543,8 +543,6 @@ pub fn profiled_search<M: PathCostModel>(
     if stats {
         session.reached.extend(trace.visited.keys().copied());
     }
-    drop(session);
-    result
 }
 
 /// Run the uphill search of one constant-net sink and record it as a
@@ -573,7 +571,6 @@ pub fn profiled_constant_search(
         reached_wires: None,
         elapsed,
         reverse: ReverseWork::NONE,
-        upper_bound: None,
         nearest_source_cost: None,
     };
     SESSION

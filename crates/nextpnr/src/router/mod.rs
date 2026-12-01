@@ -13,6 +13,7 @@ pub mod raster;
 pub mod router2;
 pub mod timing_refine;
 pub mod traits;
+pub mod two_heap;
 
 pub use common::{NegotiationCfg, NegotiationState};
 pub use maze::Router1;

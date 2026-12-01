@@ -1,14 +1,14 @@
 //! Per-sink cost-to-go lower bound for Router2, from a reverse Dijkstra over
 //! congestion-free edge costs that resumes across searches and passes
-//! (Silver's Reverse Resumable A*). Only settled distances and the frontier
-//! radius persist; a resuming call rebuilds the frontier from them. Frozen
-//! during one forward search, `min(distance, radius)` is consistent.
+//! (Silver's Reverse Resumable A*). Between searches only settled distances
+//! and the frontier radius persist; a [`ReverseSearch`] rebuilds the frontier
+//! from them on its first settle and folds it back when it closes.
 
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::BinaryHeap;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::chipdb::{DenseWire, DenseWires, WireId};
 use crate::common::DelayT;
@@ -40,28 +40,19 @@ pub struct Footprint {
     pub max_distance: DelayT,
 }
 
-/// The least tentative distance once a settle call returns.
+/// The least tentative distance of the reverse search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Radius {
+pub enum Radius {
     Open(DelayT),
     Exhausted,
 }
 
-/// How far past the nearest source distance an upper bound may push one
-/// settle call, as a multiple of that distance.
-const REACH_PER_NEAREST_SOURCE: DelayT = 3;
-
-impl Radius {
-    fn exceeds_target(self, nearest_source: Option<DelayT>, upper_bound: Option<DelayT>) -> bool {
-        match (self, nearest_source) {
-            (Self::Exhausted, _) => true,
-            (Self::Open(_), None) => false,
-            (Self::Open(radius), Some(nearest)) => {
-                let reach = nearest.saturating_mul(REACH_PER_NEAREST_SOURCE);
-                radius > nearest.max(upper_bound.map_or(nearest, |bound| bound.min(reach)))
-            }
-        }
-    }
+/// What the reverse search knows of one node's cost-to-go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Settled(DelayT),
+    BeyondRadius,
+    Unreachable,
 }
 
 /// `(distance, node)` packed so that integer order is the Dijkstra pop order.
@@ -199,7 +190,7 @@ enum Label {
     Settled(DelayT),
 }
 
-/// Every label of one settle call and its heap, rebuilt from the settled set.
+/// Every label of one reverse search and its heap, rebuilt from the settled set.
 #[derive(Default)]
 struct Frontier {
     labels: FxHashMap<DenseWire, Label>,
@@ -301,37 +292,15 @@ impl CostToGo {
         self.settled.len()
     }
 
-    /// Settle nodes until one of `sources` is settled and the radius exceeds
-    /// both its distance and `upper_bound`, or the box is exhausted. Returns
-    /// how many nodes this call settled.
-    pub fn settle_beyond(
-        &mut self,
-        ctx: &Context,
-        sources: &FxHashSet<WireId>,
-        upper_bound: Option<DelayT>,
-    ) -> usize {
-        let mut nearest = sources
-            .iter()
-            .filter_map(|&source| self.settled.get(self.dense.dense(source)))
-            .min();
-        if self.radius.exceeds_target(nearest, upper_bound) {
-            return 0;
+    /// Open the reverse search for one forward search. Nothing is rebuilt
+    /// until the first [`ReverseSearch::settle_next`].
+    pub fn reverse_search(&mut self) -> ReverseSearch<'_> {
+        let radius = self.radius;
+        ReverseSearch {
+            cost_to_go: self,
+            frontier: None,
+            radius,
         }
-        let mut frontier = self.rebuild_frontier(ctx);
-        let mut settled = 0usize;
-        while !frontier.radius().exceeds_target(nearest, upper_bound) {
-            let entry = frontier
-                .settle_next()
-                .expect("an open radius belongs to a live frontier entry");
-            settled += 1;
-            self.relax_uphill(ctx, entry, &mut frontier);
-            if nearest.is_none() && sources.contains(&self.dense.wire(entry.node())) {
-                nearest = Some(entry.distance());
-            }
-        }
-        self.radius = frontier.radius();
-        self.settled = frontier.into_settled();
-        settled
     }
 
     fn rebuild_frontier(&self, ctx: &Context) -> Frontier {
@@ -394,6 +363,69 @@ impl CostToGo {
             (Some(distance), _) => distance,
             (None, Radius::Open(radius)) => radius,
             (None, Radius::Exhausted) => UNREACHABLE,
+        }
+    }
+}
+
+/// The reverse search of one [`CostToGo`], live for one forward search.
+pub struct ReverseSearch<'a> {
+    cost_to_go: &'a mut CostToGo,
+    frontier: Option<Frontier>,
+    radius: Radius,
+}
+
+impl ReverseSearch<'_> {
+    pub fn bbox(&self) -> &BoundingBox {
+        &self.cost_to_go.bbox
+    }
+
+    pub fn radius(&self) -> Radius {
+        self.radius
+    }
+
+    /// The reverse-search node of `canonical`, a canonical wire.
+    pub fn node(&self, canonical: WireId) -> DenseWire {
+        self.cost_to_go.dense.dense(canonical)
+    }
+
+    pub fn reach(&self, node: DenseWire) -> Reach {
+        let settled = match &self.frontier {
+            Some(frontier) => match frontier.labels.get(&node) {
+                Some(&Label::Settled(distance)) => Some(distance),
+                Some(Label::Tentative(_)) | None => None,
+            },
+            None => self.cost_to_go.settled.get(node),
+        };
+        match (settled, self.radius) {
+            (Some(distance), _) => Reach::Settled(distance),
+            (None, Radius::Open(_)) => Reach::BeyondRadius,
+            (None, Radius::Exhausted) => Reach::Unreachable,
+        }
+    }
+
+    /// Settle the nearest tentative node and return it with its distance,
+    /// or `None` once the box is exhausted.
+    pub fn settle_next(&mut self, ctx: &Context) -> Option<(DenseWire, DelayT)> {
+        if self.radius == Radius::Exhausted {
+            return None;
+        }
+        let cost_to_go = &*self.cost_to_go;
+        let frontier = self
+            .frontier
+            .get_or_insert_with(|| cost_to_go.rebuild_frontier(ctx));
+        let entry = frontier
+            .settle_next()
+            .expect("an open radius belongs to a live frontier entry");
+        cost_to_go.relax_uphill(ctx, entry, frontier);
+        self.radius = frontier.radius();
+        Some((entry.node(), entry.distance()))
+    }
+
+    /// Fold what this search settled back into the compact store.
+    pub fn close(self) {
+        if let Some(frontier) = self.frontier {
+            self.cost_to_go.radius = self.radius;
+            self.cost_to_go.settled = frontier.into_settled();
         }
     }
 }

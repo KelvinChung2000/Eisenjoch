@@ -6,9 +6,11 @@ use nextpnr::context::Context;
 use nextpnr::metrics::{compute_bbox, BoundingBox};
 use nextpnr::netlist::NetId;
 use nextpnr::netlist::PortType;
-use nextpnr::router::astar::default_pip_cost;
+use nextpnr::router::astar::{
+    astar_search, default_pip_cost, AStarOptions, PathCostModel, VisitBudget,
+};
 use nextpnr::router::common::NegotiationCfg;
-use nextpnr::router::cost_to_go::{CostToGo, UNREACHABLE};
+use nextpnr::router::cost_to_go::{CostToGo, Reach, UNREACHABLE};
 use nextpnr::router::router2::{
     astar_route_r2, floor_penalty, DelayWeight, Router2Cfg, Router2State,
 };
@@ -39,7 +41,6 @@ fn route_r2(
         state,
         &mut cost_to_go,
         DelayWeight::UNIT,
-        None,
     )
 }
 
@@ -489,7 +490,6 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         &state,
         &mut cost_to_go,
         DelayWeight::UNIT,
-        None,
     )
     .expect("the sink is reachable from its uphill chain");
     let floor = (state.cfg.base_cost * 100.0) as DelayT;
@@ -498,6 +498,21 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         .map(|&pip| default_pip_cost(&ctx, pip) + floor)
         .sum();
     assert_eq!(cost_to_go.lower_bound(source), uncongested);
+}
+
+/// Settle `cost_to_go` until `stop` is settled, or exhaust it for `None`.
+fn settle_until(ctx: &Context, cost_to_go: &mut CostToGo, stop: Option<WireId>) -> usize {
+    let mut reverse = cost_to_go.reverse_search();
+    let stop = stop.map(|wire| reverse.node(wire));
+    let mut settled = 0;
+    while stop.is_none_or(|node| !matches!(reverse.reach(node), Reach::Settled(_))) {
+        match reverse.settle_next(ctx) {
+            Some(_) => settled += 1,
+            None => break,
+        }
+    }
+    reverse.close();
+    settled
 }
 
 #[rstest]
@@ -510,7 +525,7 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
     let penalty = floor_penalty(&state.cfg);
     let mut exhausted = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
-    exhausted.settle_beyond(&ctx, &FxHashSet::default(), None);
+    settle_until(&ctx, &mut exhausted, None);
     let mut settle_order: Vec<(DelayT, WireId)> = ctx
         .chipdb()
         .wires()
@@ -525,13 +540,13 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     let stride = source_position.div_ceil(10).max(1);
 
     let mut single = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
-    let single_settled = single.settle_beyond(&ctx, &wire_set(&[source]), None);
+    let single_settled = settle_until(&ctx, &mut single, Some(source));
     let mut resumed = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
     let mut resumed_settled = 0;
     for &(_, stop) in settle_order[..source_position].iter().step_by(stride) {
-        resumed_settled += resumed.settle_beyond(&ctx, &wire_set(&[stop]), None);
+        resumed_settled += settle_until(&ctx, &mut resumed, Some(stop));
     }
-    resumed_settled += resumed.settle_beyond(&ctx, &wire_set(&[source]), None);
+    resumed_settled += settle_until(&ctx, &mut resumed, Some(source));
 
     assert_eq!(resumed_settled, single_settled);
     for wire in ctx.chipdb().wires() {
@@ -543,30 +558,89 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     }
 }
 
+struct Dijkstra<'a> {
+    state: &'a Router2State,
+    bbox: BoundingBox,
+}
+
+impl PathCostModel for Dijkstra<'_> {
+    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
+        default_pip_cost(ctx, pip)
+    }
+    fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
+        (self.state.wire_cost(wire, NetId::from_raw(0)) * 100.0) as DelayT
+    }
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+        0
+    }
+    fn bboxes(&self) -> &[BoundingBox] {
+        std::slice::from_ref(&self.bbox)
+    }
+}
+
 #[rstest]
-fn settling_beyond_a_bound_settles_every_node_within_it(
-    #[values(10, 1_500)] source_rank: usize,
-    #[values(1, 6)] hops: usize,
-    #[values(0, 1, 2_000)] bound_above_source: DelayT,
+fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(1, 3, 6)] hops: usize,
+    #[values(false, true)] resumed: bool,
 ) {
     let ctx = common::make_example_context();
-    let state = r2_state(&Router2Cfg::default());
+    let chipdb = ctx.chipdb();
+    let mut state = r2_state(&Router2Cfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
+    let sources = wire_set(&[source]);
+    let bbox = full_device(&ctx);
     let penalty = floor_penalty(&state.cfg);
-    let mut exhausted = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
-    exhausted.settle_beyond(&ctx, &FxHashSet::default(), None);
-    let bound = exhausted.lower_bound(source) + bound_above_source;
-
-    let mut bounded = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
-    bounded.settle_beyond(&ctx, &wire_set(&[source]), Some(bound));
-
-    for wire in ctx.chipdb().wires() {
-        let exact = exhausted.lower_bound(wire);
-        let lower_bound = bounded.lower_bound(wire);
-        if exact <= bound {
-            assert_eq!(lower_bound, exact, "{wire:?} lies within {bound}");
-        } else {
-            assert!(lower_bound > bound && lower_bound <= exact, "{wire:?} lies beyond {bound}");
-        }
+    let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
+    let uncongested = astar_route_r2(
+        &ctx,
+        &sources,
+        NetId::from_raw(0),
+        &state,
+        &mut cost_to_go,
+        DelayWeight::UNIT,
+    )
+    .expect("the sink is reachable from its uphill chain");
+    for &pip in &uncongested {
+        let wire = chipdb.pip_dst_wire(pip);
+        state.wire_usage.insert(wire, 1);
+        state.wire_history.insert(wire, 4.0);
     }
+    if !resumed {
+        cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
+    }
+
+    let path = astar_route_r2(
+        &ctx,
+        &sources,
+        NetId::from_raw(0),
+        &state,
+        &mut cost_to_go,
+        DelayWeight::UNIT,
+    );
+    let model = Dijkstra {
+        state: &state,
+        bbox,
+    };
+    let dijkstra = astar_search(
+        &ctx,
+        &model,
+        &sources,
+        sink,
+        &AStarOptions {
+            visit_limit: VisitBudget::Unbounded,
+            ..AStarOptions::default()
+        },
+    );
+    let path_cost = |path: Vec<PipId>| -> DelayT {
+        path.iter()
+            .map(|&pip| {
+                model.pip_cost(&ctx, pip) + model.wire_penalty(&ctx, chipdb.pip_dst_wire(pip))
+            })
+            .sum()
+    };
+    assert_eq!(
+        path.map(path_cost),
+        dijkstra.path.map(|_| dijkstra.trace.best_score)
+    );
 }

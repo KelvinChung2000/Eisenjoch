@@ -18,13 +18,14 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::time::{Duration, Instant};
 
-use super::astar::{default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, VisitBudget};
+use super::astar::{default_pip_cost, uphill_search_to, PathCostModel, VisitBudget};
 use super::common::{
     apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
     resolve_source_wire, source_wire_const_value, NegotiationCfg, NegotiationState, RoutePlan,
     SinkRoute,
 };
 use super::cost_to_go::{CostToGo, FloorPenalty};
+use super::two_heap::two_heap_search;
 use super::RouterError;
 
 const R2_COST_SCALE: f64 = 100.0;
@@ -140,11 +141,13 @@ impl<'a> PathCostModel for Router2CostModel<'a> {
     }
 }
 
+#[cfg(feature = "router-profile")]
 struct SinkSearch<'a> {
     costs: Router2CostModel<'a>,
     cost_to_go: &'a CostToGo,
 }
 
+#[cfg(feature = "router-profile")]
 impl<'a> PathCostModel for SinkSearch<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         self.costs.pip_cost(ctx, pip)
@@ -183,10 +186,7 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
 
 /// A* from `src_wires` to the sink of `cost_to_go` inside its box, under the
 /// negotiation costs in `state`, with the delay term of every edge scaled by
-/// `weight`. `cost_to_go` first settles past the nearest source and past
-/// `upper_bound`, then serves as the heuristic, so a source it leaves unsettled
-/// is never popped when `upper_bound` holds a path's cost. Panics if the
-/// optimum exceeds `upper_bound`.
+/// `weight`. `cost_to_go` settles only as far as the search needs it.
 ///
 /// The search has no visit cap, so `None` means no path inside the box.
 pub fn astar_route_r2(
@@ -196,83 +196,29 @@ pub fn astar_route_r2(
     state: &Router2State,
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
-    upper_bound: Option<DelayT>,
 ) -> Option<Vec<PipId>> {
-    #[cfg(not(feature = "router-profile"))]
-    cost_to_go.settle_beyond(ctx, src_wires, upper_bound);
-    #[cfg(feature = "router-profile")]
-    let reverse = super::profile::ReverseWork::measure(cost_to_go, |cost_to_go| {
-        cost_to_go.settle_beyond(ctx, src_wires, upper_bound)
-    });
-    let cost_to_go = &*cost_to_go;
-    let model = SinkSearch {
-        costs: Router2CostModel {
-            state,
-            net_idx,
-            bbox: cost_to_go.bbox(),
-            weight,
-        },
-        cost_to_go,
+    let bbox = *cost_to_go.bbox();
+    let costs = Router2CostModel {
+        state,
+        net_idx,
+        bbox: &bbox,
+        weight,
     };
-    let opts = AStarOptions {
-        visit_limit: VisitBudget::Unbounded,
-        exhaustive: false,
-        retain_trace: false,
-        stop_on_first_touch: false,
-    };
-    #[cfg(not(feature = "router-profile"))]
-    let result = super::astar::astar_search(ctx, &model, src_wires, cost_to_go.sink(), &opts);
     #[cfg(feature = "router-profile")]
-    let result = super::profile::profiled_search(
+    let start = Instant::now();
+    let result = two_heap_search(ctx, &costs, src_wires, cost_to_go);
+    #[cfg(feature = "router-profile")]
+    super::profile::record_forward_search(
         ctx,
-        &model,
+        &SinkSearch { costs, cost_to_go },
         src_wires,
         cost_to_go.sink(),
         net_idx,
-        opts,
-        reverse,
-        upper_bound,
+        &result,
+        start.elapsed(),
+        cost_to_go.settled_nodes(),
     );
-    if let Some(upper_bound) = upper_bound {
-        assert!(
-            result.trace.best_score <= upper_bound,
-            "net {net_idx:?} reaches {:?} at {} within the previous route's cost {upper_bound}",
-            cost_to_go.sink(),
-            result.trace.best_score
-        );
-    }
     result.path
-}
-
-fn node_in(ctx: &Context, wires: &FxHashSet<WireId>, wire: WireId) -> bool {
-    let mut found = wires.contains(&wire);
-    ctx.chipdb().node_wires_cb(wire, |peer| found |= wires.contains(&peer));
-    found
-}
-
-/// Cost under `costs` of the path in `previous` that reaches `sink` from the
-/// nearest node of `tree`: an upper bound on the optimum of a search from
-/// `tree`, which every node of `previous` reaches back to through its source.
-fn previous_route_cost(
-    ctx: &Context,
-    costs: &Router2CostModel,
-    previous: &FxHashMap<WireId, PipId>,
-    tree: &FxHashSet<WireId>,
-    sink: WireId,
-) -> DelayT {
-    let chipdb = ctx.chipdb();
-    let mut cost: DelayT = 0;
-    let mut reached = sink;
-    for _ in 0..=previous.len() {
-        let pip = tree_parent(ctx, previous, reached)
-            .unwrap_or_else(|| panic!("the previous tree drives {reached:?} on its way to {sink:?}"));
-        cost += costs.pip_cost(ctx, pip) + costs.wire_penalty(ctx, chipdb.pip_dst_wire(pip));
-        reached = chipdb.pip_src_wire(pip);
-        if node_in(ctx, tree, reached) {
-            return cost;
-        }
-    }
-    panic!("the previous tree reaches {sink:?} from the current tree without a cycle");
 }
 
 fn const_route_r2(
@@ -310,7 +256,6 @@ fn compute_route_r2(
     bb_margin: i32,
     weights: &SinkWeights,
     costs_to_go: &mut SinkCostsToGo,
-    previous: Option<&RoutePlan>,
 ) -> Result<RoutePlan, RouterError> {
     let bbox = compute_bbox(ctx, net, bb_margin);
     let mut tree_wires: FxHashSet<WireId> = ctx.net(net).wire_ids().collect();
@@ -319,13 +264,6 @@ fn compute_route_r2(
     if const_val != 0 {
         tree_wires.extend(collect_constant_source_wires(ctx, const_val));
     }
-    let previous_parents: Option<FxHashMap<WireId, PipId>> = previous.map(|plan| {
-        plan.sink_routes
-            .iter()
-            .flat_map(|route| &route.pips)
-            .map(|&pip| (ctx.chipdb().pip_dst_wire(pip), pip))
-            .collect()
-    });
 
     let mut sink_routes = Vec::new();
     for sink_wire in collect_sink_wires(ctx, net) {
@@ -347,16 +285,7 @@ fn compute_route_r2(
                     bbox,
                     "the box of net {net:?} is fixed while it routes"
                 );
-                let upper_bound = previous_parents.as_ref().map(|parents| {
-                    let costs = Router2CostModel {
-                        state,
-                        net_idx: net,
-                        bbox: &bbox,
-                        weight,
-                    };
-                    previous_route_cost(ctx, &costs, parents, &tree_wires, sink_wire)
-                });
-                astar_route_r2(ctx, &tree_wires, net, state, cost_to_go, weight, upper_bound)
+                astar_route_r2(ctx, &tree_wires, net, state, cost_to_go, weight)
             }
             _ => const_route_r2(ctx, sink_wire, const_val, net, state, &bbox, weight),
         }
@@ -435,13 +364,12 @@ impl Negotiation {
         );
     }
 
-    fn withdraw(&mut self, net: NetId) -> RoutePlan {
+    fn withdraw(&mut self, net: NetId) {
         let planned = self
             .plans
             .remove(&net)
             .expect("only planned nets are withdrawn");
         self.state.remove_wire_usage(net, &planned.wires);
-        planned.plan
     }
 
     fn offer_live(&self, ctx: &Context, iteration: usize) -> Result<(), RouterError> {
@@ -840,7 +768,6 @@ impl Router2 {
                     cfg.bb_margin,
                     weights,
                     &mut costs_to_go,
-                    None,
                 )?;
                 Ok((plan, costs_to_go))
             })
@@ -879,7 +806,7 @@ impl Router2 {
             super::profile::begin_iteration(iteration, &negotiation.state);
             let replanned = negotiation.planned_nets();
             for &net in &replanned {
-                let previous = negotiation.withdraw(net);
+                negotiation.withdraw(net);
                 let weights = sink_weights(&timing, net)?;
                 let plan = compute_route_r2(
                     ctx,
@@ -891,7 +818,6 @@ impl Router2 {
                     costs_to_go
                         .get_mut(&net)
                         .expect("every replanned net was planned in the first pass"),
-                    Some(&previous),
                 )?;
                 negotiation.insert(ctx, plan);
                 negotiation.offer_live(ctx, iteration)?;
