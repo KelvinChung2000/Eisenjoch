@@ -16,6 +16,7 @@ use crate::sta::{
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use super::astar::{default_pip_cost, uphill_search_to, PathCostModel, VisitBudget};
@@ -38,8 +39,11 @@ pub struct Router2Cfg {
     pub negotiation: NegotiationCfg,
     /// Maximum number of negotiation iterations after the initial pass.
     pub max_iterations: usize,
-    /// Margin (in tiles) added around the bounding box of each net.
+    /// Margin (in tiles) added around the bounding box of each net before
+    /// any growth.
     pub bb_margin: i32,
+    /// Passes a net ends on an overused wire per tile its margin grows.
+    pub bb_growth_period: NonZeroU32,
     /// Whether to log each negotiation iteration.
     pub verbose: bool,
     /// Weight each sink's delay by its STA criticality; `None` routes for congestion only.
@@ -107,6 +111,7 @@ impl Default for Router2Cfg {
             negotiation: NegotiationCfg::default(),
             max_iterations: 50,
             bb_margin: 3,
+            bb_growth_period: NonZeroU32::new(6).expect("6 is non-zero"),
             verbose: false,
             timing: None,
         }
@@ -410,6 +415,22 @@ impl Negotiation {
         self.state.count_congested_wires()
     }
 
+    fn overused_nets(&self) -> Vec<NetId> {
+        let mut nets: Vec<NetId> = self
+            .plans
+            .iter()
+            .filter(|(_, planned)| {
+                planned
+                    .wires
+                    .iter()
+                    .any(|wire| self.state.wire_usage[wire] > 1)
+            })
+            .map(|(&net, _)| net)
+            .collect();
+        nets.sort_unstable();
+        nets
+    }
+
     fn planned_nets(&self) -> Vec<NetId> {
         let mut nets: Vec<NetId> = self.plans.keys().copied().collect();
         nets.sort_unstable();
@@ -478,6 +499,42 @@ impl Negotiation {
             }
         }
         Ok(())
+    }
+}
+
+/// Bounding-box margin of each net. A net's margin grows by one tile on
+/// every `period`-th pass that ends with the net on an overused wire.
+pub struct NetMargins {
+    base: i32,
+    period: NonZeroU32,
+    overused_passes: FxHashMap<NetId, u32>,
+}
+
+impl NetMargins {
+    pub fn new(base: i32, period: NonZeroU32) -> Self {
+        Self {
+            base,
+            period,
+            overused_passes: FxHashMap::default(),
+        }
+    }
+
+    pub fn of(&self, net: NetId) -> i32 {
+        let passes = self.overused_passes.get(&net).copied().unwrap_or(0);
+        let growth = i32::try_from(passes / self.period.get()).expect("margin growth fits in i32");
+        self.base + growth
+    }
+
+    /// Count one more overused pass for each of `nets` and return those whose margin grew.
+    pub fn record_overused(&mut self, nets: &[NetId]) -> Vec<NetId> {
+        nets.iter()
+            .copied()
+            .filter(|&net| {
+                let passes = self.overused_passes.entry(net).or_default();
+                *passes += 1;
+                *passes % self.period.get() == 0
+            })
+            .collect()
     }
 }
 
@@ -680,11 +737,13 @@ fn sink_weights(timing: &Option<TimingDriven>, net: NetId) -> Result<SinkWeights
     }
 }
 
-/// One negotiation pass: how many nets it planned, how many wires stayed
-/// overused, and how long pushing its routed delays into the STA took.
+/// One negotiation pass: how many nets it planned, how many of them had
+/// their box margin grown first, how many wires stayed overused, and how
+/// long pushing its routed delays into the STA took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IterationRecord {
     pub replanned_nets: usize,
+    pub widened_nets: usize,
     pub overused_wires: usize,
     pub timing_refresh: Option<Duration>,
 }
@@ -804,15 +863,25 @@ impl Router2 {
             .transpose()?;
         let mut iterations = vec![IterationRecord {
             replanned_nets: sources.len(),
+            widened_nets: 0,
             overused_wires: negotiation.overused_wires(),
             timing_refresh,
         }];
 
+        let mut margins = NetMargins::new(cfg.bb_margin, cfg.bb_growth_period);
         for iteration in 1..=cfg.max_iterations {
             if negotiation.overused_wires() == 0 {
                 break;
             }
             negotiation.advance_costs(iteration)?;
+            let widened = margins.record_overused(&negotiation.overused_nets());
+            for &net in &widened {
+                let bbox = compute_bbox(ctx, net, margins.of(net));
+                costs_to_go
+                    .get_mut(&net)
+                    .expect("every overused net was planned in the first pass")
+                    .retain(|_, cost_to_go| *cost_to_go.bbox() == bbox);
+            }
             #[cfg(feature = "router-profile")]
             super::profile::scan_overused_connections(
                 ctx,
@@ -831,7 +900,7 @@ impl Router2 {
                     net,
                     source_of[&net],
                     &negotiation.state,
-                    cfg.bb_margin,
+                    margins.of(net),
                     &weights,
                     costs_to_go
                         .get_mut(&net)
@@ -848,6 +917,7 @@ impl Router2 {
             super::profile::end_pass_footprint(iteration, &costs_to_go);
             let record = IterationRecord {
                 replanned_nets: replanned.len(),
+                widened_nets: widened.len(),
                 overused_wires: negotiation.overused_wires(),
                 timing_refresh,
             };

@@ -12,10 +12,11 @@ use nextpnr::router::astar::{
 use nextpnr::router::common::NegotiationCfg;
 use nextpnr::router::cost_to_go::{CostToGo, Reach, UNREACHABLE};
 use nextpnr::router::router2::{
-    astar_route_r2, floor_penalty, DelayWeight, Router2Cfg, Router2State,
+    astar_route_r2, floor_penalty, DelayWeight, NetMargins, Router2Cfg, Router2State,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
+use std::num::NonZeroU32;
 
 /// Helper: create an FxHashSet from a slice of WireIds.
 fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
@@ -413,6 +414,41 @@ fn present_cost_grows() {
     state.present_cost *= state.cfg.present_cost_growth;
     state.present_cost *= state.cfg.present_cost_growth;
     assert!((state.present_cost - 4.0).abs() < f64::EPSILON);
+}
+
+fn nets(raw: &[u32]) -> Vec<NetId> {
+    raw.iter().copied().map(NetId::from_raw).collect()
+}
+
+#[rstest]
+#[case::every_pass(1, vec![vec![0], vec![0]], vec![vec![0], vec![0]], [5, 3, 3])]
+#[case::every_third_pass(
+    3,
+    vec![vec![0, 1], vec![0], vec![0], vec![0]],
+    vec![vec![], vec![], vec![0], vec![]],
+    [4, 3, 3]
+)]
+#[case::interleaved(
+    2,
+    vec![vec![1], vec![0, 1], vec![0]],
+    vec![vec![], vec![1], vec![0]],
+    [4, 4, 3]
+)]
+fn margin_grows_only_for_nets_on_an_overused_wire(
+    #[case] period: u32,
+    #[case] overused_by_pass: Vec<Vec<u32>>,
+    #[case] widened_by_pass: Vec<Vec<u32>>,
+    #[case] margins: [i32; 3],
+) {
+    let mut net_margins = NetMargins::new(3, NonZeroU32::new(period).unwrap());
+    for (overused, widened) in overused_by_pass.iter().zip(&widened_by_pass) {
+        assert_eq!(net_margins.record_overused(&nets(overused)), nets(widened));
+    }
+    let grown: Vec<i32> = nets(&[0, 1, 2])
+        .into_iter()
+        .map(|net| net_margins.of(net))
+        .collect();
+    assert_eq!(grown, margins);
 }
 
 #[test]

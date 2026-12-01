@@ -17,6 +17,7 @@ use nextpnr::sta::{
 };
 use rstest::rstest;
 use rustc_hash::FxHashMap;
+use std::num::NonZeroU32;
 
 // =====================================================================
 // Config defaults
@@ -184,16 +185,19 @@ fn timed_sinks(ctx: &Context) -> Vec<NetSink> {
 }
 
 #[rstest]
-#[case::default_margin(3, None)]
-#[case::tight_margin(1, None)]
-#[case::timing_driven_4ns(3, Some(4000))]
+#[case::default_margin(3, 6, None)]
+#[case::tight_margin(1, 6, None)]
+#[case::tight_margin_growing_every_pass(1, 1, None)]
+#[case::timing_driven_4ns(3, 6, Some(4000))]
 fn negotiation_resolves_npnr_baseline_congestion(
     #[case] bb_margin: i32,
+    #[case] bb_growth_period: u32,
     #[case] timed_period_ps: Option<DelayT>,
 ) {
     let mut ctx = clocked_baseline(timed_period_ps);
     let cfg = Router2Cfg {
         bb_margin,
+        bb_growth_period: NonZeroU32::new(bb_growth_period).unwrap(),
         timing: timed_period_ps.map(|_| TimingDrivenCfg::default()),
         ..Router2Cfg::default()
     };
