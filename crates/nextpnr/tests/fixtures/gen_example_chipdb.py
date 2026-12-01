@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F403, F405
 """Generate a small (10x10) example arch chipdb for integration testing.
 
 Adapted from nextpnr himbaechel/uarch/example/example_arch_gen.py with a
@@ -15,8 +14,8 @@ from os import path
 # field, so its dbgen emits 28-byte speed grades where chipdb.h wants 32.
 CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM", "/home/kelvin/nextpnr-upstream")
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.chip import *  # noqa: E402
-from himbaechel_dbgen.bba import BBAWriter  # noqa: E402
+from himbaechel_dbgen.bba import BBAWriter
+from himbaechel_dbgen.chip import *
 
 
 @dataclass
@@ -37,6 +36,7 @@ def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
     bel = tt.create_bel(name, type, z=z)
     bel.extra_data = FasmFeature(bel.name)
     return bel
+
 
 # Grid size including IOBs at edges — reduced from 100x100
 X = 10
@@ -268,7 +268,9 @@ def set_timings(ch):
         lut.add_comb_arc(
             f"I[{j}]",
             "F",
-            TimingValue(fast_min=100 + j * 10, fast_max=late, slow_min=late, slow_max=late),
+            TimingValue(
+                fast_min=100 + j * 10, fast_max=late, slow_min=late, slow_max=late
+            ),
         )
     dff = ch.timing.add_cell_variant(speed, "DFF")
     dff.add_setup_hold("CLK", "D", ClockEdge.RISING, TimingValue(150), TimingValue(25))

@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F403, F405
 """Generate a hybrid chipdb: real XC7 tile types + synthetic/placeable BELs.
 
 Copies all tile types from prjxray with their real wires and PIPs.
@@ -22,13 +21,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
-import re
-from pathlib import Path
 from collections import Counter, defaultdict
 from os import path
+from pathlib import Path
 
 # himbaechel_dbgen comes from upstream nextpnr: $NPNR_UPSTREAM, else the pinned
 # third_party/nextpnr submodule.
@@ -37,9 +36,9 @@ CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM") or path.join(
 )
 BBASM = path.join(CPP_NEXTPNR, "build", "bba", "bbasm")
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.chip import *  # noqa: E402
+from himbaechel_dbgen.chip import *
 
-from chip_database.xc7_cell_timing import (  # noqa: E402
+from chip_database.xc7_cell_timing import (
     BEL_ARCS,
     SPEED_GRADE,
     CellArc,
@@ -152,6 +151,7 @@ VECTOR_PIN_PREFIXES = (
 # Cache helpers
 # ---------------------------------------------------------------------------
 
+
 def _input_hash(script_path, xray, tilegrid_path, tileconn_path, size):
     """SHA-256 over this script + key input files + parameters."""
     h = hashlib.sha256()
@@ -187,6 +187,7 @@ def _save_hash(output_bin, content_hash):
 # Tile type builders
 # ---------------------------------------------------------------------------
 
+
 def load_tile_type_json(xray_root, name):
     fpath = path.join(xray_root, f"tile_type_{name}.json")
     if not path.exists(fpath):
@@ -214,8 +215,22 @@ def _xray_bool(value):
 # The digit immediately following the directional prefix is the span length;
 # LH is 12-tile long horizontal, LV / LVB are 18-tile long vertical.
 _SHORT_SPAN_PREFIXES = (
-    "EE", "WW", "NN", "SS", "NE", "NW", "SE", "SW",
-    "EL", "ER", "NL", "NR", "SL", "SR", "WL", "WR",
+    "EE",
+    "WW",
+    "NN",
+    "SS",
+    "NE",
+    "NW",
+    "SE",
+    "SW",
+    "EL",
+    "ER",
+    "NL",
+    "NR",
+    "SL",
+    "SR",
+    "WL",
+    "WR",
 )
 
 
@@ -232,7 +247,7 @@ def _span_length_from_wire(wname):
         return 12
     for p in _SHORT_SPAN_PREFIXES:
         if wname.startswith(p):
-            rest = wname[len(p):]
+            rest = wname[len(p) :]
             if rest and rest[0].isdigit():
                 n = 0
                 i = 0
@@ -329,7 +344,9 @@ def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
 
         if include_latches:
             # DLATCH: same pins as DFF
-            latch = tt.create_bel(f"{prefix}{letter}_LATCH", "DLATCH", z=z + 1 + dff_copies)
+            latch = tt.create_bel(
+                f"{prefix}{letter}_LATCH", "DLATCH", z=z + 1 + dff_copies
+            )
             tt.add_bel_pin(latch, "D", pins[f"{letter}X"]["wire"], PinType.INPUT)
             tt.add_bel_pin(latch, "G", pins["CLK"]["wire"], PinType.INPUT)
             tt.add_bel_pin(latch, "Q", pins[f"{letter}Q"]["wire"], PinType.OUTPUT)
@@ -364,13 +381,22 @@ def _infer_pin_dir(site_type, pin_name):
 
     if st in {"MMCME2_ADV", "PLLE2_ADV"}:
         clocking_out_prefixes = ("CLKFBOUT", "CLKOUT", "DO", "DRDY", "LOCKED", "PSDONE")
-        return PinType.OUTPUT if pin.startswith(clocking_out_prefixes) else PinType.INPUT
+        return (
+            PinType.OUTPUT if pin.startswith(clocking_out_prefixes) else PinType.INPUT
+        )
 
     if st == "IDELAYCTRL":
         return PinType.OUTPUT if pin == "RDY" else PinType.INPUT
 
     if st in {"IDELAYE2", "ILOGICE3", "OLOGICE3"}:
-        serdes_out_prefixes = ("CNTVALUEOUT", "DATAOUT", "DDLY", "OFB", "OQ", "SHIFTOUT")
+        serdes_out_prefixes = (
+            "CNTVALUEOUT",
+            "DATAOUT",
+            "DDLY",
+            "OFB",
+            "OQ",
+            "SHIFTOUT",
+        )
         return PinType.OUTPUT if pin.startswith(serdes_out_prefixes) else PinType.INPUT
 
     if st.startswith("DSP48"):
@@ -531,8 +557,9 @@ def create_tile_from_xray(chip, xray_root, xc7_type, tc_wires, stats=None):
             is_pass = _xray_bool(pdata.get("is_pass_transistor", 0))
             # prjxray default: PIPs are directional unless explicitly flagged.
             is_directional = _xray_bool(pdata.get("is_directional", 1))
-            tc = _pip_timing_class(src, dst, is_pseudo=is_pseudo,
-                                   is_pass_transistor=is_pass)
+            tc = _pip_timing_class(
+                src, dst, is_pseudo=is_pseudo, is_pass_transistor=is_pass
+            )
             tt.create_pip(src, dst, timing_class=tc)
             if not is_directional:
                 tt.create_pip(dst, src, timing_class=tc)
@@ -635,8 +662,9 @@ def create_io_tile(chip, xray, side="L"):
             is_pseudo = _xray_bool(pdata.get("is_pseudo", 0))
             is_pass = _xray_bool(pdata.get("is_pass_transistor", 0))
             is_directional = _xray_bool(pdata.get("is_directional", 1))
-            tc = _pip_timing_class(src, dst, is_pseudo=is_pseudo,
-                                   is_pass_transistor=is_pass)
+            tc = _pip_timing_class(
+                src, dst, is_pseudo=is_pseudo, is_pass_transistor=is_pass
+            )
             tt.create_pip(src, dst, timing_class=tc)
             if not is_directional:
                 tt.create_pip(dst, src, timing_class=tc)
@@ -747,9 +775,13 @@ def _bel_pins(chip, bel_types: set[str]) -> dict[str, set[str]]:
                 continue
             bel_pins = {names[pin.name.index] for pin in bel.pins}
             if pins.setdefault(bel_type, bel_pins) != bel_pins:
-                raise RuntimeError(f"BEL {bel_type} has pin sets {sorted(pins[bel_type])} and {sorted(bel_pins)}")
+                raise RuntimeError(
+                    f"BEL {bel_type} has pin sets {sorted(pins[bel_type])} and {sorted(bel_pins)}"
+                )
     if pins.keys() != bel_types:
-        raise RuntimeError(f"BEL types {sorted(bel_types - pins.keys())} have no BEL in any tile")
+        raise RuntimeError(
+            f"BEL types {sorted(bel_types - pins.keys())} have no BEL in any tile"
+        )
     return pins
 
 
@@ -767,10 +799,16 @@ def _add_cell_arc(variant, arc: CellArc) -> None:
         case CombArc():
             variant.add_comb_arc(arc.from_pin, arc.to_pin, _timing_value(arc.delay))
         case ClockToQArc():
-            variant.add_clock_out(arc.clock, arc.output, ClockEdge.RISING, _timing_value(arc.delay))
+            variant.add_clock_out(
+                arc.clock, arc.output, ClockEdge.RISING, _timing_value(arc.delay)
+            )
         case SetupHoldArc():
             variant.add_setup_hold(
-                arc.clock, arc.input, ClockEdge.RISING, _timing_value(arc.setup), _timing_value(arc.hold)
+                arc.clock,
+                arc.input,
+                ClockEdge.RISING,
+                _timing_value(arc.setup),
+                _timing_value(arc.hold),
             )
 
 
@@ -816,8 +854,13 @@ def generate_xc7_hybrid(
 
     int_types = {"INT_L", "INT_R"}
     io_types = {
-        "LIOB33", "RIOB33", "LIOB33_SING", "RIOB33_SING",
-        "IOB", "IOB_W", "IOB_E",
+        "LIOB33",
+        "RIOB33",
+        "LIOB33_SING",
+        "RIOB33_SING",
+        "IOB",
+        "IOB_W",
+        "IOB_E",
     }
     left_io = {"LIOB33", "LIOB33_SING"}
     right_io = {"RIOB33", "RIOB33_SING"}
@@ -856,7 +899,9 @@ def generate_xc7_hybrid(
     # All prjxray tile types present in the tilegrid. Synthetic composite types
     # are created through callbacks so the type data stays deduplicated.
     synthetic_types = set(synthetic_tile_builders)
-    all_xc7_types = sorted(set(xc7_grid.values()) - {"NULL"} - io_types - synthetic_types)
+    all_xc7_types = sorted(
+        set(xc7_grid.values()) - {"NULL"} - io_types - synthetic_types
+    )
 
     # Track which tile types we've created and their wire sets
     tile_wire_sets = {}  # xc7_type -> set of wire names
@@ -877,8 +922,13 @@ def generate_xc7_hybrid(
     bel_capacity = Counter()
     bel_types_created = set()
 
-    pip_stats = {"total": 0, "bidi": 0, "pseudo": 0, "pass_tx": 0,
-                 "by_class": Counter()}
+    pip_stats = {
+        "total": 0,
+        "bidi": 0,
+        "pseudo": 0,
+        "pass_tx": 0,
+        "by_class": Counter(),
+    }
     composite_infos = {}
     for synthetic_type, builder in sorted(synthetic_tile_builders.items()):
         info = builder(ch)
@@ -898,7 +948,11 @@ def generate_xc7_hybrid(
     for xc7_type in all_xc7_types:
         tc_wires = tc_wire_sets.get(xc7_type, set())
         tt, data, created_wires = create_tile_from_xray(
-            ch, xray, xc7_type, tc_wires, stats=pip_stats,
+            ch,
+            xray,
+            xc7_type,
+            tc_wires,
+            stats=pip_stats,
         )
         tile_wire_sets[xc7_type] = created_wires
 
@@ -993,7 +1047,9 @@ def generate_xc7_hybrid(
             if xc7_type in bels_per_type:
                 for bel_type, count in bels_per_type[xc7_type].items():
                     total_caps[bel_type] += count
-    print(f"Tile assignment: {n_int} INT, {n_clb} CLB, {n_io} IO, {n_routing} routing, {n_null} NULL")
+    print(
+        f"Tile assignment: {n_int} INT, {n_clb} CLB, {n_io} IO, {n_routing} routing, {n_null} NULL"
+    )
     capacity_parts = [
         f"~{total_caps['LUT6']} LUT6s",
         f"~{total_caps['DFF']} DFFs",
@@ -1050,13 +1106,12 @@ def generate_xc7_hybrid(
     # BUFG-enabled prjxray-backed variants include all tile types as endpoints so
     # routing-only and clocking tile types stay close to the tileconn database.
     if include_bufg:
-        wire_sets = {
-            xc7_type: set(wires)
-            for xc7_type, wires in tile_wire_sets.items()
-        }
+        wire_sets = {xc7_type: set(wires) for xc7_type, wires in tile_wire_sets.items()}
         modeled_types = set(tile_wire_sets)
     else:
-        modeled_types = (int_types | clb_types | BRAM_TILE_TYPES | DSP_TILE_TYPES) & set(tile_wire_sets)
+        modeled_types = (
+            int_types | clb_types | BRAM_TILE_TYPES | DSP_TILE_TYPES
+        ) & set(tile_wire_sets)
     modeled_types -= direct_tileconn_types
 
     # Build tileconn adjacency
@@ -1123,7 +1178,9 @@ def generate_xc7_hybrid(
                             if xc7_grid.get((nx, ny)) != ntype:
                                 continue
                             visited.add(nkey)
-                            if ntype in modeled_types and nwire in wire_sets.get(ntype, set()):
+                            if ntype in modeled_types and nwire in wire_sets.get(
+                                ntype, set()
+                            ):
                                 uf_union(start_key, nkey)
                                 processed_starts.add(nkey)
                             next_frontier.append((nx, ny, ntype, nwire))
@@ -1146,8 +1203,9 @@ def generate_xc7_hybrid(
 
     bridge_count = 0
     for y in range(Y):
-        row_int = [(x, xc7_grid[(x, y)]) for x in range(X)
-                   if xc7_grid.get((x, y)) in int_types]
+        row_int = [
+            (x, xc7_grid[(x, y)]) for x in range(X) if xc7_grid.get((x, y)) in int_types
+        ]
         if not row_int:
             continue
         isolated = [(x, t) for x, t in row_int if x not in clb_adjacent_int_cols]
@@ -1227,16 +1285,20 @@ def generate_xc7_hybrid(
     _relay_types = ("CLB", "BRAM", "DSP", "IOB_W", "IOB_E", "CLK_BUFG")
     for lhs in _relay_types:
         for rhs in _relay_types:
-            tileconn.append({
-                "tile_types": [lhs, rhs],
-                "grid_deltas": [1, 0],
-                "wire_pairs": list(clock_relay_pairs_h),
-            })
-            tileconn.append({
-                "tile_types": [lhs, rhs],
-                "grid_deltas": [0, 1],
-                "wire_pairs": list(clock_relay_pairs_v),
-            })
+            tileconn.append(
+                {
+                    "tile_types": [lhs, rhs],
+                    "grid_deltas": [1, 0],
+                    "wire_pairs": list(clock_relay_pairs_h),
+                }
+            )
+            tileconn.append(
+                {
+                    "tile_types": [lhs, rhs],
+                    "grid_deltas": [0, 1],
+                    "wire_pairs": list(clock_relay_pairs_v),
+                }
+            )
     direct_tileconn_types = direct_tileconn_types | {"CLK_BUFG", "IOB_W", "IOB_E"}
 
     # IOB↔composite tileconn derived from real prjxray
@@ -1249,9 +1311,15 @@ def generate_xc7_hybrid(
     for conn in tileconn:
         a, b = conn["tile_types"]
         dx, dy = conn.get("grid_deltas", [0, 0])
-        if a in ("IO_INT_INTERFACE_L", "IO_INT_INTERFACE_R") and b in ("INT_L", "INT_R"):
+        if a in ("IO_INT_INTERFACE_L", "IO_INT_INTERFACE_R") and b in (
+            "INT_L",
+            "INT_R",
+        ):
             iface_to_int[(a, b)] = (dx, dy, conn["wire_pairs"])
-        elif b in ("IO_INT_INTERFACE_L", "IO_INT_INTERFACE_R") and a in ("INT_L", "INT_R"):
+        elif b in ("IO_INT_INTERFACE_L", "IO_INT_INTERFACE_R") and a in (
+            "INT_L",
+            "INT_R",
+        ):
             swapped = [[pb, pa] for pa, pb in conn["wire_pairs"]]
             iface_to_int[(b, a)] = (-dx, -dy, swapped)
 
@@ -1293,11 +1361,13 @@ def generate_xc7_hybrid(
                 renamed_pairs.append([iface_wire, renamed])
             if not renamed_pairs:
                 continue
-            iob_composite_conns.append({
-                "tile_types": [iob_type, comp_type],
-                "grid_deltas": iob_delta,
-                "wire_pairs": renamed_pairs,
-            })
+            iob_composite_conns.append(
+                {
+                    "tile_types": [iob_type, comp_type],
+                    "grid_deltas": iob_delta,
+                    "wire_pairs": renamed_pairs,
+                }
+            )
             iob_composite_pair_count += len(renamed_pairs)
     tileconn.extend(iob_composite_conns)
     print(
@@ -1365,12 +1435,10 @@ def generate_xc7_hybrid(
             # so we see the underlying LH/LV token.
             for tap in ("CLBLL_", "CLBLM_", "INT_INTERFACE_", "BRAM_"):
                 if name.startswith(tap):
-                    name = name[len(tap):]
+                    name = name[len(tap) :]
                     break
             return (
-                name.startswith("LH")
-                or name.startswith("LV")
-                or name.startswith("LVB")
+                name.startswith("LH") or name.startswith("LV") or name.startswith("LVB")
             )
 
         internal_pair_count = 0
@@ -1423,7 +1491,10 @@ def generate_xc7_hybrid(
             # At least one side must be a direct-tileconn type. The other
             # side can be a composite (CLB/BRAM/DSP) so IOB↔composite pairs
             # from real IO_INT_INTERFACE node equivalences fire here.
-            if a_type not in direct_tileconn_types and b_type not in direct_tileconn_types:
+            if (
+                a_type not in direct_tileconn_types
+                and b_type not in direct_tileconn_types
+            ):
                 continue
             dx = conn.get("grid_deltas", [0, 0])[0]
             dy = conn.get("grid_deltas", [0, 0])[1]
@@ -1541,6 +1612,7 @@ def generate_xc7_hybrid(
 # Public API: get-or-create with caching
 # ---------------------------------------------------------------------------
 
+
 def get_or_create_xc7_hybrid(output_bin, xray, tilegrid, tileconn, size=None):
     """Return path to a cached .bin, regenerating only if inputs changed."""
     content_hash = _input_hash(__file__, xray, tilegrid, tileconn, size)
@@ -1571,6 +1643,7 @@ def get_or_create_xc7_hybrid(output_bin, xray, tilegrid, tileconn, size=None):
 # ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -1604,7 +1677,9 @@ def main():
             if path.exists(f):
                 os.remove(f)
 
-    get_or_create_xc7_hybrid(output_bin, args.xray, args.tilegrid, args.tileconn, args.size)
+    get_or_create_xc7_hybrid(
+        output_bin, args.xray, args.tilegrid, args.tileconn, args.size
+    )
 
 
 if __name__ == "__main__":

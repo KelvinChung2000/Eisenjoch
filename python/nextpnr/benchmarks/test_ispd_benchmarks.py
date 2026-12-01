@@ -33,7 +33,9 @@ def make_roots(tmp_path: Path) -> ib.Roots:
 
 def test_parse_aux_collects_bookshelf_references(tmp_path: Path) -> None:
     aux = tmp_path / "design.aux"
-    aux.write_text("RowBasedPlacement : design.nodes design.nets design.wts design.pl design.scl design.shapes design.lib\n")
+    aux.write_text(
+        "RowBasedPlacement : design.nodes design.nets design.wts design.pl design.scl design.shapes design.lib\n"
+    )
     assert ib.parse_aux(aux) == [
         "design.nodes",
         "design.nets",

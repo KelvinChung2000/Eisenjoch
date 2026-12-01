@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F403, F405
 """Generate a simplified-Ultrascale chipdb that matches ISPD'2016 design.scl.
 
 Architecture (from Rajarathnam et al., ISPD'23, "DREAMPlaceFPGA-PL"):
@@ -30,7 +29,7 @@ CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.chip import *  # noqa: E402
+from himbaechel_dbgen.chip import *
 
 FIXTURES_DIR = path.join(
     path.dirname(path.abspath(__file__)),
@@ -69,7 +68,7 @@ N_IO_PER_TILE = 64
 
 # Switch matrix sizing.
 WL_DEFAULT = 96  # SLICE pin count dominates; ~96 wires is enough fan-in/out
-WL_SLIM = 32    # NULL / sparse tiles get a slimmer matrix to keep db size down
+WL_SLIM = 32  # NULL / sparse tiles get a slimmer matrix to keep db size down
 SI = 6
 SQ = 6
 
@@ -193,9 +192,7 @@ def create_slice_tiletype(chip):
     tt.create_wire("CARRY_CO", "CARRY_OUT")
     inputs.append("CARRY_CI")
     outputs.append("CARRY_CO")
-    carry = tt.create_bel(
-        "CARRY", "CARRY8", z=N_LUT_PER_SLICE + N_FF_PER_SLICE + 0
-    )
+    carry = tt.create_bel("CARRY", "CARRY8", z=N_LUT_PER_SLICE + N_FF_PER_SLICE + 0)
     tt.add_bel_pin(carry, "CI", "CARRY_CI", PinType.INPUT)
     tt.add_bel_pin(carry, "CO", "CARRY_CO", PinType.OUTPUT)
 
@@ -344,10 +341,7 @@ def create_nodes(chip, X, Y, layout):
             # Clock distribution: simple top-to-bottom ladder per column.
             for c in range(N_CLK):
                 if y == 0:
-                    if (
-                        x == c + 1
-                        and layout.get((c + 1, 0)) == "IO"
-                    ):
+                    if x == c + 1 and layout.get((c + 1, 0)) == "IO":
                         clk_node = [
                             NodeWire(c + 1, 0, f"GCLK{c}_OUT"),
                             NodeWire(c + 1, 0, f"CLK{c}_PREV"),
@@ -366,14 +360,20 @@ def create_nodes(chip, X, Y, layout):
 def set_timings(chip):
     speed = "DEFAULT"
     tmg = chip.set_speed_grades([speed])
-    tmg.set_pip_class(grade=speed, name="SWINPUT",
-                      delay=TimingValue(80),
-                      in_cap=TimingValue(5000),
-                      out_res=TimingValue(1000))
-    tmg.set_pip_class(grade=speed, name="SWNEIGH",
-                      delay=TimingValue(120),
-                      in_cap=TimingValue(7000),
-                      out_res=TimingValue(1200))
+    tmg.set_pip_class(
+        grade=speed,
+        name="SWINPUT",
+        delay=TimingValue(80),
+        in_cap=TimingValue(5000),
+        out_res=TimingValue(1000),
+    )
+    tmg.set_pip_class(
+        grade=speed,
+        name="SWNEIGH",
+        delay=TimingValue(120),
+        in_cap=TimingValue(7000),
+        out_res=TimingValue(1200),
+    )
     # LUT6 + smaller-arity equivalents (the placer will treat them as drop-in).
     for lut_name in ("LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"):
         lut = chip.timing.add_cell_variant(speed, lut_name)
@@ -385,7 +385,9 @@ def set_timings(chip):
     # load time.
     for ff_name in ("FDRE", "DFF"):
         ff = chip.timing.add_cell_variant(speed, ff_name)
-        ff.add_setup_hold("CLK", "D", ClockEdge.RISING, TimingValue(150), TimingValue(25))
+        ff.add_setup_hold(
+            "CLK", "D", ClockEdge.RISING, TimingValue(150), TimingValue(25)
+        )
         ff.add_clock_out("CLK", "Q", ClockEdge.RISING, TimingValue(200))
     dl = chip.timing.add_cell_variant(speed, "DLATCH")
     dl.add_comb_arc("D", "Q", TimingValue(180))
@@ -402,9 +404,13 @@ def set_timings(chip):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate Ultrascale-like chipdb from design.scl")
+    parser = argparse.ArgumentParser(
+        description="Generate Ultrascale-like chipdb from design.scl"
+    )
     parser.add_argument("output", help="Output .bba file")
-    parser.add_argument("--scl", default=DEFAULT_SCL, help="Reference design.scl to read SITEMAP from")
+    parser.add_argument(
+        "--scl", default=DEFAULT_SCL, help="Reference design.scl to read SITEMAP from"
+    )
     args = parser.parse_args()
 
     X, Y, sites = parse_scl_sitemap(args.scl)
@@ -443,9 +449,7 @@ def main():
             layout[(x, y)] = ty
 
     # Replace one NULL slot with a TIEOFF tile to host GND_DRV/VCC_DRV BELs.
-    tieoff_xy = next(
-        ((x, y) for (x, y), ty in layout.items() if ty == "NULL"), None
-    )
+    tieoff_xy = next(((x, y) for (x, y), ty in layout.items() if ty == "NULL"), None)
     if tieoff_xy is None:
         raise RuntimeError("No NULL slot available to host TIEOFF tile")
     layout[tieoff_xy] = "TIEOFF"

@@ -1,7 +1,8 @@
 """Demo: full Yosys -> nextpnr-rust P&R flow on a blinky design."""
 
-import nextpnr
 import os
+
+import nextpnr
 
 # Resolve paths relative to this script
 here = os.path.dirname(os.path.abspath(__file__))

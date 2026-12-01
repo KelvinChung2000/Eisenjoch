@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Generate the synthetic fabric shared by nextpnr and eisenjoch.
 
 The fabric *is* upstream nextpnr's `example` uarch -- this script imports

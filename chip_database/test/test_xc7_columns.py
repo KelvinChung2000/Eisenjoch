@@ -3,8 +3,8 @@ from chip_database.gen_xc7_columns import (
     Member,
     classify_columns,
     compose_paper_scale_tilegrid,
-    solve_standard_scale,
     solve_paper_scale,
+    solve_standard_scale,
 )
 
 
@@ -46,9 +46,17 @@ def test_standard_solver_matches_base_resource_counts_near_base_height():
     for i in range(4075):
         tilegrid[f"C{i}"] = {"grid_x": i % 115, "grid_y": i // 115, "type": "CLBLL_L"}
     for i in range(75):
-        tilegrid[f"B{i}"] = {"grid_x": i % 115, "grid_y": 80 + i // 115, "type": "BRAM_L"}
+        tilegrid[f"B{i}"] = {
+            "grid_x": i % 115,
+            "grid_y": 80 + i // 115,
+            "type": "BRAM_L",
+        }
     for i in range(60):
-        tilegrid[f"D{i}"] = {"grid_x": i % 115, "grid_y": 90 + i // 115, "type": "DSP_L"}
+        tilegrid[f"D{i}"] = {
+            "grid_x": i % 115,
+            "grid_y": 90 + i // 115,
+            "type": "DSP_L",
+        }
     tilegrid["YMAX"] = {"grid_x": 0, "grid_y": 156, "type": "NULL"}
 
     sol = solve_standard_scale(tilegrid)
@@ -80,7 +88,9 @@ def test_compose_paper_scale_tilegrid_uses_shared_type_names():
 
     max_x = max(tile["grid_x"] for tile in tilegrid.values())
     for x in range(max_x):
-        column_types = {tile["type"] for tile in tilegrid.values() if tile["grid_x"] == x}
+        column_types = {
+            tile["type"] for tile in tilegrid.values() if tile["grid_x"] == x
+        }
         assert column_types != {"NULL"}
 
 

@@ -8,6 +8,7 @@ exported so the baseline R_eff/base percentiles land in the stderr log. We
 recapture the last iter's diag line from the log and pull the hot-pipe counts
 and max ratio out of it.
 """
+
 from __future__ import annotations
 
 import csv
@@ -69,7 +70,9 @@ def run_variant(name: str) -> dict:
     cmd = ["uv", "run", "python", "-c", RUN_SCRIPT.format(chip=CHIP, design=DESIGN)]
     t0 = time.time()
     with log_path.open("w") as log:
-        proc = subprocess.run(cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.run(
+            cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT
+        )
     wall = time.time() - t0
 
     text = log_path.read_text()

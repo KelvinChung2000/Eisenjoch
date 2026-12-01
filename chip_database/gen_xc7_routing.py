@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F403, F405
 """Generate a chipdb with real Xilinx Series 7 routing but simplified BELs.
 
 Reads the xc7a50t routing graph from Project X-Ray and overlays simple
@@ -29,7 +28,7 @@ CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.chip import *  # noqa: E402
+from himbaechel_dbgen.chip import *
 
 HERE = path.dirname(path.abspath(__file__))
 ROOT = path.dirname(HERE)

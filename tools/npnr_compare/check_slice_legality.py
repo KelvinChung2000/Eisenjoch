@@ -18,6 +18,7 @@ Validated against the tool: on a placement nextpnr rejected with 248
 Usage: check_slice_legality.py <placed.json> [...]
 Exit status is nonzero if any input has an illegal slice.
 """
+
 import collections
 import json
 import re

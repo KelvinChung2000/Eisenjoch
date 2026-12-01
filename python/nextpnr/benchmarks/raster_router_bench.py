@@ -139,13 +139,16 @@ def main():
             except Exception as e:
                 print(f"  FAILED: {e}")
                 import traceback
+
                 traceback.print_exc()
             print()
 
     # Summary table
     if results:
         print("=" * 90)
-        print(f"{'Placer':<12} {'Router':<10} {'PlaceT':>8} {'RouteT':>8} {'HPWL':>10} {'LineEst':>10} {'RoutedWL':>10} {'OK'}")
+        print(
+            f"{'Placer':<12} {'Router':<10} {'PlaceT':>8} {'RouteT':>8} {'HPWL':>10} {'LineEst':>10} {'RoutedWL':>10} {'OK'}"
+        )
         print("-" * 90)
         for r in results:
             print(

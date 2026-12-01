@@ -55,7 +55,11 @@ def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
 
     # Place with given congestion weight
     t0 = time.time()
-    ctx.place(nextpnr.PlaceOptions(placer=placer, seed=42, congestion_weight=congestion_weight))
+    ctx.place(
+        nextpnr.PlaceOptions(
+            placer=placer, seed=42, congestion_weight=congestion_weight
+        )
+    )
     place_time = time.time() - t0
 
     # Compute metrics
@@ -80,7 +84,9 @@ def main():
     parser.add_argument(
         "--benchmark", default="diffeq1", help="Benchmark name (default: diffeq1)"
     )
-    parser.add_argument("--size", default=None, help="Override chipdb size (e.g. 30x30)")
+    parser.add_argument(
+        "--size", default=None, help="Override chipdb size (e.g. 30x30)"
+    )
     parser.add_argument(
         "--placer",
         default="both",
@@ -118,7 +124,9 @@ def main():
 
     for placer in placers:
         print(f"\n--- {placer.upper()} Placer ---")
-        print(f"{'Metric':<25} {'No Congestion':>15} {'With Congestion':>15} {'Change':>10}")
+        print(
+            f"{'Metric':<25} {'No Congestion':>15} {'With Congestion':>15} {'Change':>10}"
+        )
         print("-" * 70)
 
         # Run without congestion

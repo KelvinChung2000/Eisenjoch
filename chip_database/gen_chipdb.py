@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F403, F405
 """Generate a parameterized example arch chipdb for benchmarking.
 
 Usage: python gen_chipdb.py <output.bba> [--size NxN]
@@ -26,8 +25,8 @@ CPP_NEXTPNR = os.environ.get("NPNR_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.chip import *  # noqa: E402
-from himbaechel_dbgen.bba import BBAWriter  # noqa: E402
+from himbaechel_dbgen.bba import BBAWriter
+from himbaechel_dbgen.chip import *
 
 
 @dataclass
@@ -48,6 +47,7 @@ def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
     bel = tt.create_bel(name, type, z=z)
     bel.extra_data = FasmFeature(bel.name)
     return bel
+
 
 # LUT input count
 K = 6

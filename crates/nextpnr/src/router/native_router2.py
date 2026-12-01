@@ -1,4 +1,5 @@
 """Run inside nextpnr-generic with --router router2 --run."""
+
 import json
 import sys
 
@@ -11,7 +12,14 @@ for line in sys.stdin:
         ctx.addWire(name, "wire", int(x), int(y))
     elif kind == "P":
         pip, src, dst, x, y, delay = payload.split()
-        ctx.addPip(pip, "pip", src, dst, ctx.getDelayFromNS(float(delay)), Loc(int(x), int(y), 0))
+        ctx.addPip(
+            pip,
+            "pip",
+            src,
+            dst,
+            ctx.getDelayFromNS(float(delay)),
+            Loc(int(x), int(y), 0),
+        )
     elif kind == "N":
         name = payload.strip()
         nets_by_id[name] = ctx.createNet(name)

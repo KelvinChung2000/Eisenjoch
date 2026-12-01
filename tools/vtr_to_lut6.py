@@ -12,7 +12,14 @@ def lut6(inputs: list, output: int) -> dict:
     connections = {f"I[{i}]": [bit] for i, bit in enumerate(padded)}
     connections["F"] = [output]
     directions = {f"I[{i}]": "input" for i in range(LUT_INPUTS)} | {"F": "output"}
-    return {"type": "LUT6", "parameters": {"INIT": ZERO_INIT}, "port_directions": directions, "connections": connections, "attributes": {}, "hide_name": 1}
+    return {
+        "type": "LUT6",
+        "parameters": {"INIT": ZERO_INIT},
+        "port_directions": directions,
+        "connections": connections,
+        "attributes": {},
+        "hide_name": 1,
+    }
 
 
 def dff(clock: int, data: int, output: int) -> dict:
@@ -28,7 +35,11 @@ def dff(clock: int, data: int, output: int) -> dict:
 
 def convert(module: dict) -> dict:
     next_bit = 1 + max(
-        bit for cell in module["cells"].values() for bits in cell["connections"].values() for bit in bits if isinstance(bit, int)
+        bit
+        for cell in module["cells"].values()
+        for bits in cell["connections"].values()
+        for bit in bits
+        if isinstance(bit, int)
     )
     cells: dict[str, dict] = {}
     for name, cell in module["cells"].items():
@@ -39,9 +50,13 @@ def convert(module: dict) -> dict:
         if kind == "$lut":
             cells[name] = lut6(conn["A"], conn["Y"][0])
             continue
-        assert kind.startswith(("$_DFF", "$_SDFF", "$_DLATCH")), f"unmapped cell type {kind}"
+        assert kind.startswith(("$_DFF", "$_SDFF", "$_DLATCH")), (
+            f"unmapped cell type {kind}"
+        )
         clock_port = "E" if kind.startswith("$_DLATCH") else "C"
-        controls = [conn[port][0] for port in ("E", "R") if port in conn and port != clock_port]
+        controls = [
+            conn[port][0] for port in ("E", "R") if port in conn and port != clock_port
+        ]
         data = conn["D"][0]
         if controls:
             cells[f"{name}$next"] = lut6([data, *controls, conn["Q"][0]], next_bit)
@@ -54,8 +69,10 @@ def convert(module: dict) -> dict:
 def main() -> None:
     source, target = Path(sys.argv[1]), Path(sys.argv[2])
     design = json.loads(source.read_text())
-    (name, module), = design["modules"].items()
-    target.write_text(json.dumps({"creator": "vtr_to_lut6", "modules": {name: convert(module)}}))
+    ((name, module),) = design["modules"].items()
+    target.write_text(
+        json.dumps({"creator": "vtr_to_lut6", "modules": {name: convert(module)}})
+    )
 
 
 if __name__ == "__main__":

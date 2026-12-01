@@ -84,11 +84,15 @@ def print_results(results, design_name):
     heap = next((r for r in results if r["placer"] == "heap"), None)
     if heap and heap["routed_wl"] > 0:
         print("\n  Relative to HeAP:")
-        print(f"  {'Config':<20} {'HPWL':>8} {'LineEst':>8} {'RoutedWL':>9} {'TileCong':>9}")
-        print(f"  {'-'*20} {'-'*8} {'-'*8} {'-'*9} {'-'*9}")
+        print(
+            f"  {'Config':<20} {'HPWL':>8} {'LineEst':>8} {'RoutedWL':>9} {'TileCong':>9}"
+        )
+        print(f"  {'-' * 20} {'-' * 8} {'-' * 8} {'-' * 9} {'-' * 9}")
         for r in results:
+
             def pct(a, b):
                 return f"{a / max(b, 1) * 100:.1f}%" if b > 0 else "N/A"
+
             print(
                 f"  {r['label']:<20} "
                 f"{pct(r['hpwl'], heap['hpwl']):>8} "
@@ -132,6 +136,7 @@ def main():
         except Exception as e:
             print(f"  FAILED: {e}")
             import traceback
+
             traceback.print_exc()
 
     print_results(results, design_name)

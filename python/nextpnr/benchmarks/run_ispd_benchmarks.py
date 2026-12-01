@@ -25,7 +25,6 @@ from pathlib import Path
 from nextpnr.benchmarks.ispd_benchmarks import get_roots, inspect_benchmark
 from nextpnr.benchmarks.run_benchmarks import compute_grid_size, get_or_create_chipdb
 
-
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 DEFAULT_ISPD_ROOT = REPO_ROOT / "benchmark" / "ispd"
@@ -81,10 +80,18 @@ def main(argv: list[str] | None = None) -> int:
         default=str(DEFAULT_OUTPUT_ROOT),
         help=f"Generated output root (default: {DEFAULT_OUTPUT_ROOT})",
     )
-    parser.add_argument("--placer", default="heap", choices=["heap", "sa", "hydraulic", "electro"])
-    parser.add_argument("--router", default="router1", choices=["router1", "router2", "raster"])
-    parser.add_argument("--size", default=None, help="Override synthetic chipdb size NxN")
-    parser.add_argument("--convert-only", action="store_true", help="Only emit JSON conversion output")
+    parser.add_argument(
+        "--placer", default="heap", choices=["heap", "sa", "hydraulic", "electro"]
+    )
+    parser.add_argument(
+        "--router", default="router1", choices=["router1", "router2", "raster"]
+    )
+    parser.add_argument(
+        "--size", default=None, help="Override synthetic chipdb size NxN"
+    )
+    parser.add_argument(
+        "--convert-only", action="store_true", help="Only emit JSON conversion output"
+    )
     args = parser.parse_args(argv)
 
     roots = get_roots(Path(args.ispd_root).resolve())
@@ -135,7 +142,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
-def convert_manifest_to_yosys_json(manifest: dict, ispd_root: Path) -> tuple[dict, dict]:
+def convert_manifest_to_yosys_json(
+    manifest: dict, ispd_root: Path
+) -> tuple[dict, dict]:
     file_paths = {
         key: ispd_root / value
         for key, value in manifest["files"].items()
@@ -259,7 +268,9 @@ def parse_design_lib(path: Path) -> list[MasterDef]:
         if head == "PIN" and len(tokens) >= 2:
             if current_pin is not None:
                 current.pins.append(current_pin)
-            current_pin = PinDef(name=tokens[1], direction=infer_direction_from_tokens(tokens))
+            current_pin = PinDef(
+                name=tokens[1], direction=infer_direction_from_tokens(tokens)
+            )
             update_pin_flags(current_pin, tokens)
             continue
 
@@ -309,7 +320,12 @@ def parse_nodes_file(path: Path) -> list[NodeDef]:
     nodes: list[NodeDef] = []
     for raw_line in path.read_text().splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#") or line.startswith("UCLA") or line.startswith("Num"):
+        if (
+            not line
+            or line.startswith("#")
+            or line.startswith("UCLA")
+            or line.startswith("Num")
+        ):
             continue
         parts = line.split()
         if len(parts) < 2:
@@ -325,7 +341,12 @@ def parse_nets_file(path: Path) -> list[NetDef]:
     remaining = 0
     for raw_line in path.read_text().splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#") or line.startswith("UCLA") or line.startswith("Num"):
+        if (
+            not line
+            or line.startswith("#")
+            or line.startswith("UCLA")
+            or line.startswith("Num")
+        ):
             continue
         parts = line.split()
         if line.startswith("NetDegree"):
@@ -395,11 +416,15 @@ def make_terminal_port(
     if master_name in {"IBUF", "BUFGCE", "BUFG", "BUFGCTRL"}:
         for pin in outputs:
             if pin.name in node_nets:
-                return PortSpec(name=node_name, direction="input", bit=node_nets[pin.name])
+                return PortSpec(
+                    name=node_name, direction="input", bit=node_nets[pin.name]
+                )
     if master_name == "OBUF":
         for pin in inputs:
             if pin.name in node_nets:
-                return PortSpec(name=node_name, direction="output", bit=node_nets[pin.name])
+                return PortSpec(
+                    name=node_name, direction="output", bit=node_nets[pin.name]
+                )
     for pin in outputs:
         if pin.name in node_nets:
             return PortSpec(name=node_name, direction="input", bit=node_nets[pin.name])
@@ -416,19 +441,29 @@ def make_cell(
     if kind == "lut":
         return make_lut_cell(node_name, master, node_nets)
     if kind == "dff":
-        return make_dff_like_cell(node_name, master, node_nets, cell_type="DFF", clock_port="CLK")
+        return make_dff_like_cell(
+            node_name, master, node_nets, cell_type="DFF", clock_port="CLK"
+        )
     if kind == "latch":
-        return make_dff_like_cell(node_name, master, node_nets, cell_type="DLATCH", clock_port="G")
+        return make_dff_like_cell(
+            node_name, master, node_nets, cell_type="DLATCH", clock_port="G"
+        )
     return None
 
 
-def make_lut_cell(node_name: str, master: MasterDef, node_nets: dict[str, int]) -> dict | None:
+def make_lut_cell(
+    node_name: str, master: MasterDef, node_nets: dict[str, int]
+) -> dict | None:
     output_pin = next((pin for pin in master.pins if pin.direction == "output"), None)
-    input_pins = [pin for pin in master.pins if pin.direction == "input" and pin.name in node_nets]
+    input_pins = [
+        pin for pin in master.pins if pin.direction == "input" and pin.name in node_nets
+    ]
     if output_pin is None or output_pin.name not in node_nets:
         return None
 
-    conns = {f"I[{idx}]": [node_nets[pin.name]] for idx, pin in enumerate(input_pins[:6])}
+    conns = {
+        f"I[{idx}]": [node_nets[pin.name]] for idx, pin in enumerate(input_pins[:6])
+    }
     for idx in range(len(input_pins[:6]), 6):
         conns[f"I[{idx}]"] = ["0"]
     conns["F"] = [node_nets[output_pin.name]]
@@ -452,12 +487,37 @@ def make_dff_like_cell(
     cell_type: str,
     clock_port: str,
 ) -> dict | None:
-    q_pin = next((pin for pin in master.pins if pin.direction == "output" and pin.name.upper() == "Q"), None)
-    d_pin = next((pin for pin in master.pins if pin.direction == "input" and pin.name.upper() in {"D", "I"}), None)
-    clk_pin = next((pin for pin in master.pins if pin.is_clock or pin.name.upper() in {"CLK", "CK", "C", "G"}), None)
+    q_pin = next(
+        (
+            pin
+            for pin in master.pins
+            if pin.direction == "output" and pin.name.upper() == "Q"
+        ),
+        None,
+    )
+    d_pin = next(
+        (
+            pin
+            for pin in master.pins
+            if pin.direction == "input" and pin.name.upper() in {"D", "I"}
+        ),
+        None,
+    )
+    clk_pin = next(
+        (
+            pin
+            for pin in master.pins
+            if pin.is_clock or pin.name.upper() in {"CLK", "CK", "C", "G"}
+        ),
+        None,
+    )
     if q_pin is None or d_pin is None or clk_pin is None:
         return None
-    if q_pin.name not in node_nets or d_pin.name not in node_nets or clk_pin.name not in node_nets:
+    if (
+        q_pin.name not in node_nets
+        or d_pin.name not in node_nets
+        or clk_pin.name not in node_nets
+    ):
         return None
     return {
         "hide_name": 0,
@@ -506,7 +566,9 @@ def run_flow(
     try:
         import nextpnr
     except ImportError:
-        print("nextpnr Python module not available. Run: maturin develop", file=sys.stderr)
+        print(
+            "nextpnr Python module not available. Run: maturin develop", file=sys.stderr
+        )
         return 1
 
     ctx = nextpnr.Context(chipdb=str(chipdb_path))
@@ -537,11 +599,15 @@ def run_flow(
 def preplace_fixed_ios(ctx, fixed_port_names: list[str]) -> None:
     # Map the fixed top-level port names to the synthetic IO pseudo-cell names
     # emitted by the Yosys JSON frontend.
-    fixed_cells = [f"$io${name}" for name in fixed_port_names if f"$io${name}" in ctx.cells]
+    fixed_cells = [
+        f"$io${name}" for name in fixed_port_names if f"$io${name}" in ctx.cells
+    ]
     if not fixed_cells:
         return
 
-    clock_cells = [cell for cell in fixed_cells if "clk" in cell.lower() or "clock" in cell.lower()]
+    clock_cells = [
+        cell for cell in fixed_cells if "clk" in cell.lower() or "clock" in cell.lower()
+    ]
     non_clock = [cell for cell in fixed_cells if cell not in clock_cells]
 
     reserved = []

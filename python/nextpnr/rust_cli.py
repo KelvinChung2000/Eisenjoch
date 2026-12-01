@@ -11,8 +11,8 @@ except ImportError:
     )
     sys.exit(1)
 
-from typing import TYPE_CHECKING, Optional
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from nextpnr import Context, TimingReport
@@ -28,43 +28,41 @@ app = typer.Typer(
 
 @app.command()
 def main(
-    device: Optional[str] = typer.Option(None, help="Target device name"),
-    chipdb: Optional[Path] = typer.Option(None, help="ChipDB binary path"),
-    json: Optional[Path] = typer.Option(
-        None, "--json", help="Input Yosys JSON netlist"
-    ),
+    device: str | None = typer.Option(None, help="Target device name"),
+    chipdb: Path | None = typer.Option(None, help="ChipDB binary path"),
+    json: Path | None = typer.Option(None, "--json", help="Input Yosys JSON netlist"),
     placer: str = typer.Option("heap", help="Placer algorithm [heap|sa]"),
     router: str = typer.Option(
         "router2", help="Router algorithm [router1|router2|raster|native-router2]"
     ),
-    native_router2: Optional[Path] = typer.Option(
+    native_router2: Path | None = typer.Option(
         None, help="Path to a Python-enabled nextpnr-generic executable"
     ),
     route_refine_passes: int = typer.Option(
-        0, min=0, help="Post-route delay refinement passes for combinational LUT6/IOB designs"
+        0,
+        min=0,
+        help="Post-route delay refinement passes for combinational LUT6/IOB designs",
     ),
     seed: int = typer.Option(1, help="Random seed"),
-    freq: Optional[float] = typer.Option(
+    freq: float | None = typer.Option(
         None,
         help="Clock frequency (MHz) for every register clock net; without it and "
         "without --sdc, nextpnr's default target of 12 MHz",
     ),
-    package: Optional[str] = typer.Option(None, help="Package name"),
-    speed: Optional[str] = typer.Option(None, help="Speed grade"),
-    sdc: Optional[Path] = typer.Option(None, help="SDC constraints file"),
-    report: Optional[Path] = typer.Option(
-        None, help="Timing/utilization report (JSON)"
-    ),
-    write: Optional[Path] = typer.Option(
+    package: str | None = typer.Option(None, help="Package name"),
+    speed: str | None = typer.Option(None, help="Speed grade"),
+    sdc: Path | None = typer.Option(None, help="SDC constraints file"),
+    report: Path | None = typer.Option(None, help="Timing/utilization report (JSON)"),
+    write: Path | None = typer.Option(
         None, help="Write the routed design as nextpnr JSON"
     ),
-    snapshot_dir: Optional[Path] = typer.Option(
+    snapshot_dir: Path | None = typer.Option(
         None,
         "--snapshot-dir",
         help="Write the design as nextpnr JSON after placement, refinement and routing",
     ),
-    sdf: Optional[Path] = typer.Option(None, help="Write routed delays as SDF 3.0"),
-    fasm: Optional[Path] = typer.Option(
+    sdf: Path | None = typer.Option(None, help="Write routed delays as SDF 3.0"),
+    fasm: Path | None = typer.Option(
         None, help="Write the configured features as FASM, named by the chipdb"
     ),
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Verbose output"),
@@ -80,28 +78,28 @@ def main(
         "--timing-allow-fail",
         help="Exit 0 despite negative setup or hold slack",
     ),
-    vopt: Optional[list[str]] = typer.Option(
+    vopt: list[str] | None = typer.Option(
         None, "-o", "--vopt", help="Arch-specific options (key=value)"
     ),
-    packer_plugin: Optional[Path] = typer.Option(
+    packer_plugin: Path | None = typer.Option(
         None, "--packer-plugin", help="Packer plugin (.so/.dll or .py)"
     ),
-    placer_plugin: Optional[Path] = typer.Option(
+    placer_plugin: Path | None = typer.Option(
         None, "--placer-plugin", help="Placer plugin"
     ),
-    router_plugin: Optional[Path] = typer.Option(
+    router_plugin: Path | None = typer.Option(
         None, "--router-plugin", help="Router plugin"
     ),
-    constraints: Optional[Path] = typer.Option(
+    constraints: Path | None = typer.Option(
         None, "--constraints", help="Region constraints JSON file"
     ),
-    checkpoint: Optional[Path] = typer.Option(
+    checkpoint: Path | None = typer.Option(
         None, "--checkpoint", help="Load reference checkpoint for incremental P&R"
     ),
-    save_checkpoint: Optional[Path] = typer.Option(
+    save_checkpoint: Path | None = typer.Option(
         None, "--save-checkpoint", help="Save checkpoint after P&R"
     ),
-    script: Optional[Path] = typer.Option(
+    script: Path | None = typer.Option(
         None, "--script", help="Run Python script with pre-loaded ctx"
     ),
 ) -> None:
@@ -152,7 +150,9 @@ def main(
         )
         raise typer.Exit(1)
     if router == "native-router2" and native_router2 is None:
-        typer.echo("Error: --router native-router2 requires --native-router2 PATH", err=True)
+        typer.echo(
+            "Error: --router native-router2 requires --native-router2 PATH", err=True
+        )
         raise typer.Exit(1)
     if native_router2 is not None and router != "native-router2":
         typer.echo("Error: --native-router2 requires --router native-router2", err=True)
@@ -356,7 +356,7 @@ def main(
         typer.echo("Done.")
 
 
-def write_snapshot(ctx: "Context", *, directory: Path, stage: str) -> Path:
+def write_snapshot(ctx: Context, *, directory: Path, stage: str) -> Path:
     """Write `<stage>.json` by rename, so a reader never sees a partial file."""
     target = directory / f"{stage}.json"
     partial = directory / f".{stage}.json.partial"
@@ -365,7 +365,7 @@ def write_snapshot(ctx: "Context", *, directory: Path, stage: str) -> Path:
     return target
 
 
-def timing_failures(timing: "TimingReport") -> list[str]:
+def timing_failures(timing: TimingReport) -> list[str]:
     """Return one message per failed sign-off check; an empty list means timing is met."""
     failures = []
     if timing.num_endpoints == 0:

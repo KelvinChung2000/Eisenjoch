@@ -5,14 +5,24 @@ def test_generate_standard_uses_composite_tilegrid(monkeypatch):
     call = {}
 
     monkeypatch.setattr(gen_xc7, "load_tilegrid", lambda tilegrid_path: {"T": {}})
-    monkeypatch.setattr(gen_xc7, "load_tileconn", lambda tileconn_path: [{"tile_types": ["A", "B"], "wire_pairs": []}])
+    monkeypatch.setattr(
+        gen_xc7,
+        "load_tileconn",
+        lambda tileconn_path: [{"tile_types": ["A", "B"], "wire_pairs": []}],
+    )
 
     class Solution:
         pass
 
     def fake_build(tilegrid, tileconn, xray, targets):
         call["build"] = (tilegrid, tileconn, xray, targets)
-        return {"S": {"grid_x": 0, "grid_y": 0, "type": "CLB"}}, [], {"CLB": object()}, Solution(), ["CLB"]
+        return (
+            {"S": {"grid_x": 0, "grid_y": 0, "type": "CLB"}},
+            [],
+            {"CLB": object()},
+            Solution(),
+            ["CLB"],
+        )
 
     def fake_builder(ch, xray, spec, tileconn):
         return {"wire_set": {"W"}, "bel_counts": {"LUT6": 8}, "bel_types": {"LUT6"}}
@@ -48,14 +58,24 @@ def test_generate_large_uses_composite_tilegrid(monkeypatch):
     call = {}
 
     monkeypatch.setattr(gen_xc7, "load_tilegrid", lambda tilegrid_path: {"T": {}})
-    monkeypatch.setattr(gen_xc7, "load_tileconn", lambda tileconn_path: [{"tile_types": ["A", "B"], "wire_pairs": []}])
+    monkeypatch.setattr(
+        gen_xc7,
+        "load_tileconn",
+        lambda tileconn_path: [{"tile_types": ["A", "B"], "wire_pairs": []}],
+    )
 
     class Solution:
         pass
 
     def fake_build(tilegrid, tileconn, xray, targets):
         call["build"] = (tilegrid, tileconn, xray, targets)
-        return {"Q": {"grid_x": 0, "grid_y": 0, "type": "CLB"}}, [], {"CLB": object()}, Solution(), ["CLB"]
+        return (
+            {"Q": {"grid_x": 0, "grid_y": 0, "type": "CLB"}},
+            [],
+            {"CLB": object()},
+            Solution(),
+            ["CLB"],
+        )
 
     def fake_builder(ch, xray, spec, tileconn):
         return {"wire_set": {"W"}, "bel_counts": {"LUT6": 8}, "bel_types": {"LUT6"}}

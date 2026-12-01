@@ -78,7 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     fetch = subparsers.add_parser("fetch", help="Download official benchmark archives")
     add_dataset_selector(fetch)
-    fetch.add_argument("--force", action="store_true", help="Re-download existing archives")
+    fetch.add_argument(
+        "--force", action="store_true", help="Re-download existing archives"
+    )
 
     imp = subparsers.add_parser(
         "import", help="Extract archives and generate normalized manifests"
@@ -89,7 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Generate manifests from already extracted directories only",
     )
-    imp.add_argument("--force", action="store_true", help="Re-extract and regenerate manifests")
+    imp.add_argument(
+        "--force", action="store_true", help="Re-extract and regenerate manifests"
+    )
 
     validate = subparsers.add_parser(
         "validate", help="Validate extracted benchmark trees and manifests"
@@ -295,7 +299,9 @@ def inspect_benchmark(roots: Roots, year: str, name: str) -> dict:
 
     aux_files = parse_aux(files["aux"]) if files["aux"] else []
     aux_missing = [
-        ref for ref in aux_files if not (dataset_root / ref).exists() and not _matches_discovered(ref, files)
+        ref
+        for ref in aux_files
+        if not (dataset_root / ref).exists() and not _matches_discovered(ref, files)
     ]
     for ref in aux_missing:
         validation_errors.append(f"aux references missing file: {ref}")
@@ -305,7 +311,9 @@ def inspect_benchmark(roots: Roots, year: str, name: str) -> dict:
     pl_summary = parse_pl(files["pl"]) if files["pl"] else {}
     scl_summary = parse_scl(files["scl"]) if files["scl"] else {}
     clock_metadata = (
-        parse_clock_metadata(files["README"], year) if files["README"] and year == "2017" else {}
+        parse_clock_metadata(files["README"], year)
+        if files["README"] and year == "2017"
+        else {}
     )
 
     manifest = {
@@ -357,7 +365,9 @@ def safe_extract(tf: tarfile.TarFile, destination: Path) -> None:
         try:
             target.relative_to(dest)
         except ValueError:
-            raise ValueError(f"archive contains path outside destination: {member.name}")
+            raise ValueError(
+                f"archive contains path outside destination: {member.name}"
+            )
     tf.extractall(destination)
 
 
@@ -372,7 +382,9 @@ def find_dataset_root(source_root: Path) -> Path:
     return source_root
 
 
-def discover_benchmark_files(dataset_root: Path) -> tuple[dict[str, Path | None], list[str]]:
+def discover_benchmark_files(
+    dataset_root: Path,
+) -> tuple[dict[str, Path | None], list[str]]:
     warnings: list[str] = []
     files: dict[str, Path | None] = {name: None for name in REQUIRED_FILE_TYPES}
     files["README"] = None
@@ -384,7 +396,9 @@ def discover_benchmark_files(dataset_root: Path) -> tuple[dict[str, Path | None]
         if suffix in files and files[suffix] is None:
             files[suffix] = path
         elif suffix in REQUIRED_FILE_TYPES:
-            warnings.append(f"multiple {suffix} files found; using {files[suffix].name}")
+            warnings.append(
+                f"multiple {suffix} files found; using {files[suffix].name}"
+            )
 
         if path.name in OPTIONAL_FILE_NAMES:
             key = "design.dcp" if path.name == "design.dcp" else "README"
@@ -468,11 +482,19 @@ def parse_pl(path: Path) -> dict:
         x_val = parse_int(parts[1])
         y_val = parse_int(parts[2])
         if x_val is not None:
-            summary["min_x"] = x_val if summary["min_x"] is None else min(summary["min_x"], x_val)
-            summary["max_x"] = x_val if summary["max_x"] is None else max(summary["max_x"], x_val)
+            summary["min_x"] = (
+                x_val if summary["min_x"] is None else min(summary["min_x"], x_val)
+            )
+            summary["max_x"] = (
+                x_val if summary["max_x"] is None else max(summary["max_x"], x_val)
+            )
         if y_val is not None:
-            summary["min_y"] = y_val if summary["min_y"] is None else min(summary["min_y"], y_val)
-            summary["max_y"] = y_val if summary["max_y"] is None else max(summary["max_y"], y_val)
+            summary["min_y"] = (
+                y_val if summary["min_y"] is None else min(summary["min_y"], y_val)
+            )
+            summary["max_y"] = (
+                y_val if summary["max_y"] is None else max(summary["max_y"], y_val)
+            )
         fixed_markers = "".join(parts[4:]).upper()
         if "FIXED" in fixed_markers:
             summary["fixed_count"] += 1
@@ -483,7 +505,9 @@ def parse_scl(path: Path) -> dict:
     text = path.read_text()
     summary = {
         "site_count": len(re.findall(r"^\s*SITE\s+", text, flags=re.MULTILINE)),
-        "resource_count": len(re.findall(r"^\s*RESOURCES?\s+", text, flags=re.MULTILINE)),
+        "resource_count": len(
+            re.findall(r"^\s*RESOURCES?\s+", text, flags=re.MULTILINE)
+        ),
         "sitemap_rows": len(re.findall(r"^\s*SITEMAP\s+", text, flags=re.MULTILINE)),
     }
     width_match = re.search(r"\bWIDTH\b\s*[:=]?\s*(\d+)", text, flags=re.IGNORECASE)
@@ -511,7 +535,13 @@ def parse_clock_metadata(path: Path, year: str) -> dict:
         key = re.sub(r"[^a-z0-9]+", "_", match.group(1).strip().lower()).strip("_")
         value = match.group(2).strip()
         ints = [int(token) for token in re.findall(r"-?\d+", value)]
-        metadata[key] = ints if ints and len("".join(re.findall(r"-?\d+", value))) == len(re.sub(r"[^0-9-]", "", value)) else value
+        metadata[key] = (
+            ints
+            if ints
+            and len("".join(re.findall(r"-?\d+", value)))
+            == len(re.sub(r"[^0-9-]", "", value))
+            else value
+        )
     return metadata
 
 
@@ -530,7 +560,9 @@ def write_index(roots: Roots, manifests: list[dict]) -> None:
                 "errors": manifest["validation"]["errors"],
                 "warnings": manifest["validation"]["warnings"],
             }
-            for manifest in sorted(manifests, key=lambda item: (item["year"], item["name"]))
+            for manifest in sorted(
+                manifests, key=lambda item: (item["year"], item["name"])
+            )
         ],
     }
     roots.index.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")

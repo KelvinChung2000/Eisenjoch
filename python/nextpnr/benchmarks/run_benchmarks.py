@@ -18,11 +18,15 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))  # python/nextpnr/benchmarks -> repo root
+ROOT = os.path.dirname(
+    os.path.dirname(os.path.dirname(HERE))
+)  # python/nextpnr/benchmarks -> repo root
 VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
 DEMO_DIR = os.path.join(ROOT, "demo")
 # Upstream nextpnr: $NPNR_UPSTREAM, else the pinned submodule, as in chip_database/.
-UPSTREAM = os.environ.get("NPNR_UPSTREAM") or os.path.join(ROOT, "third_party", "nextpnr")
+UPSTREAM = os.environ.get("NPNR_UPSTREAM") or os.path.join(
+    ROOT, "third_party", "nextpnr"
+)
 BBASM = os.path.join(UPSTREAM, "build", "bba", "bbasm")
 RAM_PRIMITIVES = os.path.join(VERILOG_DIR, "ram_primitives.v")
 
@@ -84,7 +88,13 @@ def generate_chipdb(size, output_bin):
     print(f"  Generating {size} chipdb...")
     t0 = time.time()
     result = subprocess.run(
-        [sys.executable, os.path.join(ROOT, "chip_database", "gen_chipdb.py"), bba_path, "--size", size],
+        [
+            sys.executable,
+            os.path.join(ROOT, "chip_database", "gen_chipdb.py"),
+            bba_path,
+            "--size",
+            size,
+        ],
         capture_output=True,
         text=True,
     )
@@ -251,7 +261,9 @@ def _insert_clock_bufgs(output_json):
         }
 
         for cell in cells.values():
-            if cell.get("type") == "DFF" and cell.get("connections", {}).get("CLK") == [old_bit]:
+            if cell.get("type") == "DFF" and cell.get("connections", {}).get("CLK") == [
+                old_bit
+            ]:
                 cell["connections"]["CLK"] = [new_bit]
 
     with open(output_json, "w") as f:

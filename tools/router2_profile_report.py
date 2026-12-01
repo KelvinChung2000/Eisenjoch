@@ -35,7 +35,16 @@ KERNEL_FRAMES = {
     "min": "kernel: setup",
 }
 
-WALK_FRAMES = {"pips_downhill_cb", "node_members_cb", "node_wires_cb", "{closure#0}", "wire_info", "get", "read", "read_unaligned"}
+WALK_FRAMES = {
+    "pips_downhill_cb",
+    "node_members_cb",
+    "node_wires_cb",
+    "{closure#0}",
+    "wire_info",
+    "get",
+    "read",
+    "read_unaligned",
+}
 
 OUTSIDE_FRAMES = {
     "profiled_search": "profiling overhead",
@@ -86,7 +95,11 @@ def summary(frame: pl.DataFrame, column: str) -> str:
     if values.size == 0:
         return f"{column}: empty"
     parts = [f"p{int(q * 100)}={np.quantile(values, q):.6g}" for q in QUANTILES]
-    return f"{column}: n={values.size} mean={values.mean():.6g} " + " ".join(parts) + f" max={values.max():.6g}"
+    return (
+        f"{column}: n={values.size} mean={values.mean():.6g} "
+        + " ".join(parts)
+        + f" max={values.max():.6g}"
+    )
 
 
 def folded_report(path: Path) -> None:
@@ -115,16 +128,32 @@ def iteration_report(out: Path, searches: pl.DataFrame) -> None:
         (pl.col("ns").sum() / 1e9).alias("search_cpu_s"),
         pl.col("pops").sum().alias("pops"),
     )
-    table = iterations.join(spans.rename({"ns": "wall_ns"}), on="iteration").join(per_iteration, on="iteration", how="left")
-    table = table.with_columns((pl.col("wall_ns") / 1e9).alias("wall_s")).drop("wall_ns")
+    table = iterations.join(spans.rename({"ns": "wall_ns"}), on="iteration").join(
+        per_iteration, on="iteration", how="left"
+    )
+    table = table.with_columns((pl.col("wall_ns") / 1e9).alias("wall_s")).drop(
+        "wall_ns"
+    )
     with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=250):
         print(table.sort("iteration"))
-    print(f"total wall_s in passes {table['wall_s'].sum():.3f}, search cpu_s {table['search_cpu_s'].sum():.3f}")
+    print(
+        f"total wall_s in passes {table['wall_s'].sum():.3f}, search cpu_s {table['search_cpu_s'].sum():.3f}"
+    )
 
 
 def per_search_report(searches: pl.DataFrame) -> None:
     print("## per search")
-    for column in ("pops", "pushes", "expanded", "stale_pops", "path_pips", "manhattan", "sources", "ns", "reached_wires"):
+    for column in (
+        "pops",
+        "pushes",
+        "expanded",
+        "stale_pops",
+        "path_pips",
+        "manhattan",
+        "sources",
+        "ns",
+        "reached_wires",
+    ):
         if column == "reached_wires" and searches[column].max() < 0:
             continue
         print(summary(searches, column))
@@ -133,52 +162,104 @@ def per_search_report(searches: pl.DataFrame) -> None:
     print("iteration >= 1 only:")
     for column in ("pops", "expanded", "path_pips", "manhattan", "ns"):
         print(" ", summary(later, column))
-    print(summary(searches.group_by("iteration", "net").agg(pl.len().alias("sink_searches_per_net")), "sink_searches_per_net"))
+    print(
+        summary(
+            searches.group_by("iteration", "net").agg(
+                pl.len().alias("sink_searches_per_net")
+            ),
+            "sink_searches_per_net",
+        )
+    )
     pops = searches.sort("pops", descending=True)["pops"].to_numpy()
     cumulative = np.cumsum(pops) / pops.sum()
     for share in (0.01, 0.1):
         top = int(len(pops) * share)
-        print(f"top {share:.0%} of searches by pops hold {cumulative[top - 1]:.4f} of all pops")
+        print(
+            f"top {share:.0%} of searches by pops hold {cumulative[top - 1]:.4f} of all pops"
+        )
 
 
 def repetition_report(searches: pl.DataFrame) -> None:
     print("## repetition across iterations")
     keyed = searches.select("iteration", "net", "sink", "source_digest", "path_digest")
-    previous = keyed.with_columns(pl.col("iteration") + 1).rename({"source_digest": "prev_source", "path_digest": "prev_path"})
-    joined = keyed.filter(pl.col("iteration") > 0).join(previous, on=["iteration", "net", "sink"], how="left")
+    previous = keyed.with_columns(pl.col("iteration") + 1).rename(
+        {"source_digest": "prev_source", "path_digest": "prev_path"}
+    )
+    joined = keyed.filter(pl.col("iteration") > 0).join(
+        previous, on=["iteration", "net", "sink"], how="left"
+    )
     same_sources = (joined["source_digest"] == joined["prev_source"]).fill_null(False)
     same_path = (joined["path_digest"] == joined["prev_path"]).fill_null(False)
     n = joined.height
     print(f"searches in iterations >= 1: {n}")
     if n == 0:
         return
-    print(f"same (net, sink) searched previous iteration: {joined['prev_source'].is_not_null().sum() / n:.4f}")
-    print(f"identical source set and sink as previous iteration: {same_sources.sum() / n:.4f}")
-    print(f"identical sources and identical resulting path: {(same_sources & same_path).sum() / n:.4f}")
+    print(
+        f"same (net, sink) searched previous iteration: {joined['prev_source'].is_not_null().sum() / n:.4f}"
+    )
+    print(
+        f"identical source set and sink as previous iteration: {same_sources.sum() / n:.4f}"
+    )
+    print(
+        f"identical sources and identical resulting path: {(same_sources & same_path).sum() / n:.4f}"
+    )
     print(f"identical resulting path (any sources): {same_path.sum() / n:.4f}")
-    first = keyed.group_by("net", "sink", "source_digest").agg(pl.col("iteration").min().alias("first"))
-    repeat_any = keyed.join(first, on=["net", "sink", "source_digest"]).filter(pl.col("iteration") > pl.col("first"))
-    print(f"identical (sources, sink) seen in any earlier iteration: {repeat_any.height / n:.4f}")
-    flags = joined.with_columns(same_sources.alias("same_sources"), (same_sources & same_path).alias("same_both"))
+    first = keyed.group_by("net", "sink", "source_digest").agg(
+        pl.col("iteration").min().alias("first")
+    )
+    repeat_any = keyed.join(first, on=["net", "sink", "source_digest"]).filter(
+        pl.col("iteration") > pl.col("first")
+    )
+    print(
+        f"identical (sources, sink) seen in any earlier iteration: {repeat_any.height / n:.4f}"
+    )
+    flags = joined.with_columns(
+        same_sources.alias("same_sources"),
+        (same_sources & same_path).alias("same_both"),
+    )
     with pl.Config(tbl_rows=-1):
-        print(flags.group_by("iteration").agg(pl.col("same_sources").mean(), pl.col("same_both").mean()).sort("iteration"))
+        print(
+            flags.group_by("iteration")
+            .agg(pl.col("same_sources").mean(), pl.col("same_both").mean())
+            .sort("iteration")
+        )
 
 
 def lookahead_report(searches: pl.DataFrame) -> None:
     print("## lookahead quality, reached searches with positive cost")
-    reached = searches.filter((pl.col("exit") == "Reached") & (pl.col("reached_cost") > 0)).with_columns(
-        (pl.col("source_estimate") / (pl.col("reached_cost") + pl.col("reached_penalty"))).alias("h_over_total"),
+    reached = searches.filter(
+        (pl.col("exit") == "Reached") & (pl.col("reached_cost") > 0)
+    ).with_columns(
+        (
+            pl.col("source_estimate")
+            / (pl.col("reached_cost") + pl.col("reached_penalty"))
+        ).alias("h_over_total"),
         (pl.col("source_estimate") / pl.col("reached_cost")).alias("h_over_delay"),
-        (pl.col("reached_penalty") / (pl.col("reached_cost") + pl.col("reached_penalty"))).alias("penalty_share"),
-        (pl.col("expanded") / pl.col("path_pips").clip(lower_bound=1)).alias("expanded_per_path_pip"),
+        (
+            pl.col("reached_penalty")
+            / (pl.col("reached_cost") + pl.col("reached_penalty"))
+        ).alias("penalty_share"),
+        (pl.col("expanded") / pl.col("path_pips").clip(lower_bound=1)).alias(
+            "expanded_per_path_pip"
+        ),
     )
-    for column in ("h_over_total", "h_over_delay", "penalty_share", "expanded_per_path_pip"):
+    for column in (
+        "h_over_total",
+        "h_over_delay",
+        "penalty_share",
+        "expanded_per_path_pip",
+    ):
         print(summary(reached, column))
     per_pip = reached.with_columns(
-        ((pl.col("reached_cost") + pl.col("reached_penalty")) / pl.col("path_pips").clip(lower_bound=1)).alias("true_cost_per_pip")
+        (
+            (pl.col("reached_cost") + pl.col("reached_penalty"))
+            / pl.col("path_pips").clip(lower_bound=1)
+        ).alias("true_cost_per_pip")
     )
     print(summary(per_pip, "true_cost_per_pip"))
-    buckets = searches.with_columns(pl.col("manhattan").clip(upper_bound=5).alias("manhattan_bucket"))
+    buckets = searches.with_columns(
+        pl.col("manhattan").clip(upper_bound=5).alias("manhattan_bucket")
+    )
     shares = buckets.group_by("manhattan_bucket").agg(
         (pl.len() / searches.height).alias("search_share"),
         (pl.col("pops").sum() / searches["pops"].sum()).alias("pop_share"),
@@ -199,7 +280,9 @@ def cost_report(out: Path) -> None:
     print("## wire cost changes between consecutive iterations")
     diffs = pl.read_csv(path).with_columns(
         (pl.col("changed") / pl.col("tracked_wires")).alias("changed_frac_tracked"),
-        (pl.col("changed_and_reached") / pl.col("reached_previous_iteration")).alias("changed_frac_reached"),
+        (pl.col("changed_and_reached") / pl.col("reached_previous_iteration")).alias(
+            "changed_frac_reached"
+        ),
     )
     with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=250):
         print(diffs)
@@ -220,10 +303,14 @@ def parallel_report(out: Path, searches: pl.DataFrame) -> None:
     total_ns = max(joined["ns"].sum(), 1)
     for column in ("in_half_x", "in_quadrant"):
         mask = joined[column]
-        print(f"{column}: nets {mask.mean():.4f}, search time share (iterations >= 1) {joined.filter(mask)['ns'].sum() / total_ns:.4f}")
+        print(
+            f"{column}: nets {mask.mean():.4f}, search time share (iterations >= 1) {joined.filter(mask)['ns'].sum() / total_ns:.4f}"
+        )
     per_net = later.group_by("iteration", "net").agg(pl.col("ns").sum())
     print(summary(per_net, "ns"))
-    largest = per_net.group_by("iteration").agg((pl.col("ns").max() / pl.col("ns").sum()).alias("largest_net_share"))
+    largest = per_net.group_by("iteration").agg(
+        (pl.col("ns").max() / pl.col("ns").sum()).alias("largest_net_share")
+    )
     print(summary(largest, "largest_net_share"))
 
 

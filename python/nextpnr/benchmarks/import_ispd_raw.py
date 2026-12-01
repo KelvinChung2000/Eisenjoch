@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Re-import ISPD'2016 raw .nodes/.nets/.pl/.lib preserving IBUF/OBUF/BUFGCE.
 
 Unlike `run_ispd_benchmarks.convert_manifest_to_yosys_json`, which demotes
@@ -72,7 +71,11 @@ def parse_nodes(path: Path) -> list[NodeDef]:
     nodes: list[NodeDef] = []
     for raw in path.read_text().splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith(("UCLA", "Num", "version")):
+        if (
+            not line
+            or line.startswith("#")
+            or line.startswith(("UCLA", "Num", "version"))
+        ):
             continue
         parts = line.split()
         if len(parts) < 2:
@@ -87,7 +90,11 @@ def parse_nets(path: Path) -> list[NetDef]:
     remaining = 0
     for raw in path.read_text().splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith(("UCLA", "Num", "version")):
+        if (
+            not line
+            or line.startswith("#")
+            or line.startswith(("UCLA", "Num", "version"))
+        ):
             continue
         parts = line.split()
         if parts[0] == "net" and len(parts) >= 3:
@@ -176,7 +183,9 @@ def main(argv: list[str] | None = None) -> int:
     pls = parse_pl(ddir / "design.pl")
     lib = parse_lib(ddir / "design.lib")
 
-    print(f"Parsed: {len(nodes)} nodes, {len(nets)} nets, {len(pls)} fixed, {len(lib)} masters")
+    print(
+        f"Parsed: {len(nodes)} nodes, {len(nets)} nets, {len(pls)} fixed, {len(lib)} masters"
+    )
     type_counts: dict[str, int] = defaultdict(int)
     for n in nodes:
         type_counts[n.master] += 1
@@ -254,7 +263,13 @@ def main(argv: list[str] | None = None) -> int:
         if node.name in pls:
             p = pls[node.name]
             fixed_placements.append(
-                {"cell": node.name, "x": p.x, "y": p.y, "z": p.z, "cell_type": cell_type}
+                {
+                    "cell": node.name,
+                    "x": p.x,
+                    "y": p.y,
+                    "z": p.z,
+                    "cell_type": cell_type,
+                }
             )
 
     print(f"Emitted: {len(cells_out)} cells, {len(fixed_placements)} fixed placements")

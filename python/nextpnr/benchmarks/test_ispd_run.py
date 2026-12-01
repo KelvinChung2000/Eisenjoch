@@ -113,7 +113,9 @@ def test_pick_grid_size_uses_converted_counts() -> None:
 def test_convert_reports_unsupported_masters(tmp_path: Path) -> None:
     manifest, root = build_manifest_fixture(tmp_path)
     lib_path = root / "extracted" / "2016" / "FPGA01" / "design.lib"
-    lib_path.write_text(lib_path.read_text() + "\nCELL DSP48E2\nPIN A INPUT\nPIN P OUTPUT\nEND CELL\n")
+    lib_path.write_text(
+        lib_path.read_text() + "\nCELL DSP48E2\nPIN A INPUT\nPIN P OUTPUT\nEND CELL\n"
+    )
     nodes_path = root / "extracted" / "2016" / "FPGA01" / "design.nodes"
     nodes_path.write_text(nodes_path.read_text() + "\ndsp0 DSP48E2\n")
     nets_path = root / "extracted" / "2016" / "FPGA01" / "design.nets"

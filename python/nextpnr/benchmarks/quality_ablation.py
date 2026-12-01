@@ -13,6 +13,7 @@ OnceLocks reset):
 Usage:
     uv run python python/nextpnr/benchmarks/quality_ablation.py
 """
+
 from __future__ import annotations
 
 import os
@@ -79,7 +80,9 @@ def run_subprocess(label: str, script: str, env_extra: dict[str, str]) -> str:
     print(f"--- {label} (env: {env_extra}) ---", flush=True)
     t0 = time.time()
     with log_path.open("w") as log:
-        proc = subprocess.run(cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.run(
+            cmd, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT
+        )
     wall = time.time() - t0
     print(f"    wall={wall:.1f}s rc={proc.returncode} log={log_path}", flush=True)
     return log_path.read_text()
@@ -114,10 +117,14 @@ def main() -> None:
 
     print("\n=== Quality ablation summary ===")
     print(f"  Floor (IO-locked bbox sum):  HPWL={floor}")
-    print(f"  BPR alpha=0.05 (baseline):   "
-          f"place={base['place_s']}s  hpwl={base['hpwl']}  line={base['line']}  cong={base['cong']}")
-    print(f"  BPR alpha=0    (no cong):    "
-          f"place={zero['place_s']}s  hpwl={zero['hpwl']}  line={zero['line']}  cong={zero['cong']}")
+    print(
+        f"  BPR alpha=0.05 (baseline):   "
+        f"place={base['place_s']}s  hpwl={base['hpwl']}  line={base['line']}  cong={base['cong']}"
+    )
+    print(
+        f"  BPR alpha=0    (no cong):    "
+        f"place={zero['place_s']}s  hpwl={zero['hpwl']}  line={zero['line']}  cong={zero['cong']}"
+    )
 
 
 if __name__ == "__main__":

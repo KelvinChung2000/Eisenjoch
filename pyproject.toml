@@ -45,3 +45,15 @@ cache-keys = [
 [tool.uv.sources]
 sdf-toolkit = { git = "https://github.com/FPGA-Research/SDF-toolkit.git", rev = "adecec94d993aed96b880b6eafc1308bfe97e460" }
 fasm-toolkit = { git = "https://github.com/KelvinChung2000/fasm-toolkit.git", rev = "22d92fa2205bd6d85f93caa8db14328e8d39b6b4" }
+
+[tool.ruff]
+extend-exclude = ["third_party"]
+
+[tool.ruff.lint.flake8-bugbear]
+# typer declares CLI options as call defaults.
+extend-immutable-calls = ["typer.Option", "typer.Argument"]
+
+[tool.ruff.lint.per-file-ignores]
+# Runs inside nextpnr's embedded interpreter, which injects ctx, Loc and the
+# strength constants as globals.
+"crates/nextpnr/src/router/native_router2.py" = ["F821"]

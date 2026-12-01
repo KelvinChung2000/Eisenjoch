@@ -26,7 +26,7 @@ def run_comparison(chipdb_path, json_path, placers, seed=1):
         import nextpnr
     except ImportError:
         print("Error: nextpnr Python module not found.")
-        print("Build with: cd {} && maturin develop".format(ROOT))
+        print(f"Build with: cd {ROOT} && maturin develop")
         sys.exit(1)
 
     results = {}

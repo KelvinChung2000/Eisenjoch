@@ -4,7 +4,6 @@ from typing import Annotated, Literal
 import typer
 from loguru import logger
 
-
 app = typer.Typer(name="eisenjoch", add_completion=False)
 
 

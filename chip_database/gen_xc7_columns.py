@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F403, F405
 """Column-composite helpers for paper-scale XC7 benchmark fabrics."""
 
 from __future__ import annotations
@@ -20,11 +19,10 @@ from chip_database.gen_xc7_hybrid import (
     _wire_type_from_xray_name,
     _xray_bool,
     add_bufg_bel,
-    add_slice_bels,
     add_site_bel,
+    add_slice_bels,
     load_tile_type_json,
 )
-
 
 CLB_TYPES = {"CLBLL_L", "CLBLL_R", "CLBLM_L", "CLBLM_R"}
 INT_TYPES = {"INT_L", "INT_R"}
@@ -90,17 +88,14 @@ def classify_columns(tilegrid):
     out = {}
     for x, counts in by_x.items():
         tile_type, _ = counts.most_common(1)[0]
-        if tile_type in CLB_TYPES:
-            kind = tile_type
-        elif tile_type in INT_TYPES:
-            kind = tile_type
-        elif tile_type.startswith("BRAM_INT_INTERFACE"):
-            kind = tile_type
-        elif tile_type.startswith("INT_INTERFACE"):
-            kind = tile_type
-        elif tile_type in {"BRAM_L", "BRAM_R", "DSP_L", "DSP_R"}:
-            kind = tile_type
-        elif tile_type.startswith(("LIOB", "RIOB")):
+        if (
+            tile_type in CLB_TYPES
+            or tile_type in INT_TYPES
+            or tile_type.startswith("BRAM_INT_INTERFACE")
+            or tile_type.startswith("INT_INTERFACE")
+            or tile_type in {"BRAM_L", "BRAM_R", "DSP_L", "DSP_R"}
+            or tile_type.startswith(("LIOB", "RIOB"))
+        ):
             kind = tile_type
         elif "CLK" in tile_type or "HCLK" in tile_type or "BUFG" in tile_type:
             kind = "CLK_SPINE"
@@ -116,7 +111,9 @@ def _grid_by_xy(tilegrid):
 
 def _has_site_type(xray, tile_type, site_types):
     data = load_tile_type_json(xray, tile_type)
-    return bool(data and any(s.get("type") in site_types for s in data.get("sites", [])))
+    return bool(
+        data and any(s.get("type") in site_types for s in data.get("sites", []))
+    )
 
 
 def _discover_clb_members(tilegrid, xray):
@@ -128,7 +125,10 @@ def _discover_clb_members(tilegrid, xray):
                 continue
             if types[0] not in CLB_TYPES or types[3] not in CLB_TYPES:
                 continue
-            if not (_has_site_type(xray, types[0], {"SLICEM"}) or _has_site_type(xray, types[3], {"SLICEM"})):
+            if not (
+                _has_site_type(xray, types[0], {"SLICEM"})
+                or _has_site_type(xray, types[3], {"SLICEM"})
+            ):
                 continue
             return CompositeSpec(
                 "CLB",
@@ -183,14 +183,20 @@ def _discover_resource_members(tilegrid, resource_types, site_types, name):
 def discover_composite_specs(tilegrid, xray):
     return {
         "CLB": _discover_clb_members(tilegrid, xray),
-        "BRAM": _discover_resource_members(tilegrid, {"BRAM_L", "BRAM_R"}, BRAM_SITE_TYPES, "BRAM"),
-        "DSP": _discover_resource_members(tilegrid, {"DSP_L", "DSP_R"}, DSP_SITE_TYPES, "DSP"),
+        "BRAM": _discover_resource_members(
+            tilegrid, {"BRAM_L", "BRAM_R"}, BRAM_SITE_TYPES, "BRAM"
+        ),
+        "DSP": _discover_resource_members(
+            tilegrid, {"DSP_L", "DSP_R"}, DSP_SITE_TYPES, "DSP"
+        ),
     }
 
 
 def solve_paper_scale(targets=None):
     targets = targets or PAPER_TARGETS
-    return solve_padded_scale(targets, min_height=64, max_height=512, max_over_score=0.20)
+    return solve_padded_scale(
+        targets, min_height=64, max_height=512, max_over_score=0.20
+    )
 
 
 def derive_standard_targets(tilegrid):
@@ -232,7 +238,9 @@ def solve_padded_scale(targets, min_height, max_height, max_over_score):
         bram_over = cap["bram18"] - bram_target
         dsp_over = cap["dsp"] - dsp_target
         columns = n_clb + n_bram + n_dsp + 3
-        over_score = lut_over / lut_target + bram_over / bram_target + dsp_over / dsp_target
+        over_score = (
+            lut_over / lut_target + bram_over / bram_target + dsp_over / dsp_target
+        )
         if over_score > max_over_score:
             continue
         aspect = columns / height
@@ -282,7 +290,9 @@ def _site_with_renamed_wires(site, rename_for_member):
     return site
 
 
-def _create_remapped_site_bel(tt, site_data, z, rename_for_member, bel_type, name_suffix):
+def _create_remapped_site_bel(
+    tt, site_data, z, rename_for_member, bel_type, name_suffix
+):
     site = _site_with_renamed_wires(site_data, rename_for_member)
     return add_site_bel(tt, site, z, bel_type=bel_type, name_suffix=name_suffix)
 
@@ -316,15 +326,19 @@ def build_composite_tile_type(chip, xray, spec, tileconn):
         for pdata in data.get("pips", {}).values():
             src = pdata["src_wire"]
             dst = pdata["dst_wire"]
-            if (member_idx, src) not in wire_rename or (member_idx, dst) not in wire_rename:
+            if (member_idx, src) not in wire_rename or (
+                member_idx,
+                dst,
+            ) not in wire_rename:
                 continue
             rsrc = wire_rename[(member_idx, src)]
             rdst = wire_rename[(member_idx, dst)]
             is_pseudo = _xray_bool(pdata.get("is_pseudo", 0))
             is_pass = _xray_bool(pdata.get("is_pass_transistor", 0))
             is_directional = _xray_bool(pdata.get("is_directional", 1))
-            tc = _pip_timing_class(src, dst, is_pseudo=is_pseudo,
-                                   is_pass_transistor=is_pass)
+            tc = _pip_timing_class(
+                src, dst, is_pseudo=is_pseudo, is_pass_transistor=is_pass
+            )
             tt.create_pip(rsrc, rdst, timing_class=tc)
             if not is_directional:
                 tt.create_pip(rdst, rsrc, timing_class=tc)
@@ -505,7 +519,9 @@ def _add_composite_bels(tt, xray, spec, wire_rename):
             if site_type in IMPORTANT_SITE_TYPES:
                 for bel_type in _site_bel_types(site_type):
                     suffix = f"M{member_idx}_{site_idx}_{bel_type}"
-                    _create_remapped_site_bel(tt, site, z, rename_for_member, bel_type, suffix)
+                    _create_remapped_site_bel(
+                        tt, site, z, rename_for_member, bel_type, suffix
+                    )
                     bel_counts[bel_type] += 1
                     bel_types.add(bel_type)
                     z += 1
@@ -565,7 +581,11 @@ def compose_paper_scale_tilegrid(solution):
     tilegrid = {}
     x = 0
     for y in range(solution.h_device):
-        tilegrid[f"X{x:03d}Y{y:03d}__IOB_L"] = {"grid_x": x, "grid_y": y, "type": "IOB_W"}
+        tilegrid[f"X{x:03d}Y{y:03d}__IOB_L"] = {
+            "grid_x": x,
+            "grid_y": y,
+            "type": "IOB_W",
+        }
     x += 1
     for kind in layout:
         for y in range(solution.h_device):
@@ -576,7 +596,11 @@ def compose_paper_scale_tilegrid(solution):
             }
         x += 1
     for y in range(solution.h_device):
-        tilegrid[f"X{x:03d}Y{y:03d}__IOB_R"] = {"grid_x": x, "grid_y": y, "type": "IOB_E"}
+        tilegrid[f"X{x:03d}Y{y:03d}__IOB_R"] = {
+            "grid_x": x,
+            "grid_y": y,
+            "type": "IOB_E",
+        }
     x += 1
     # Keep the BUFG copy as a sidecar column outside the routed fabric. A mostly
     # NULL column must not be inserted between composite routing columns.
