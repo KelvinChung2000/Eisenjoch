@@ -1,7 +1,7 @@
 """Sweep graph-model variants on sv3 15-iter, dump CSV of wall time + quality metrics.
 
 Usage:
-    uv run python python/nextpnr/benchmarks/sweep_graph_models.py [variants...]
+    uv run python python/eisenjoch/benchmarks/sweep_graph_models.py [variants...]
 
 Each row runs the placer once with NPNR_OT_GRAPH_MODEL set; NEXTPNR_DIAG=1 is
 exported so the baseline R_eff/base percentiles land in the stderr log. We
@@ -37,9 +37,9 @@ CONG_RE = re.compile(r"Congestion cost: ([\d.]+)")
 RUN_SCRIPT = """
 from pathlib import Path
 import time
-import nextpnr
+import eisenjoch
 
-ctx = nextpnr.Context(chipdb=r'{chip}')
+ctx = eisenjoch.Context(chipdb=r'{chip}')
 ctx.load_design(r'{design}')
 try:
     ctx.pack()
@@ -48,7 +48,7 @@ except Exception as exc:
 
 print(f'=== Grid: {{ctx.width}} x {{ctx.height}}, cells={{len(ctx.cells)}} nets={{len(ctx.nets)}} ===')
 t0 = time.time()
-ctx.place(nextpnr.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8))
+ctx.place(eisenjoch.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8))
 elapsed = time.time() - t0
 print(f'=== Placement total: {{elapsed:.1f}}s ({{int(elapsed * 1000 / 15)}} ms/iter avg) ===')
 print(f'=== Total HPWL: {{ctx.total_hpwl():.0f}} ===')

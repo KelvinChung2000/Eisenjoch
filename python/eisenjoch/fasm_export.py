@@ -10,7 +10,7 @@ from fasm_toolkit.dsl import FasmBuilder
 from fasm_toolkit.ir import FasmFile, ValueFormat
 
 if TYPE_CHECKING:
-    from nextpnr import FasmFeature
+    from eisenjoch import FasmFeature
 
 
 def build_fasm(features: Iterable[FasmFeature]) -> FasmFile:

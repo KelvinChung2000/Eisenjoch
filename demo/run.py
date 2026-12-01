@@ -2,7 +2,7 @@
 
 import os
 
-import nextpnr
+import eisenjoch
 
 # Resolve paths relative to this script
 here = os.path.dirname(os.path.abspath(__file__))
@@ -18,7 +18,7 @@ print("nextpnr-rust demo: blinky on example arch")
 print("=" * 60)
 print()
 
-ctx = nextpnr.RustContext(chipdb=chipdb_path)
+ctx = eisenjoch.RustContext(chipdb=chipdb_path)
 print(f"Chip: {ctx.width}x{ctx.height} grid")
 
 # Load synthesized design
@@ -41,7 +41,7 @@ print()
 
 # Place (HeAP)
 print("--- Placing (HeAP) ---")
-ctx.place(nextpnr.PlaceOptions(placer="heap", seed=42))
+ctx.place(eisenjoch.PlaceOptions(placer="heap", seed=42))
 print("Placement complete.")
 print()
 

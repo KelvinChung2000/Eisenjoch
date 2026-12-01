@@ -1,7 +1,7 @@
 """Compare HeAP vs OT (MIC0) placer: place + route + all metrics.
 
 Usage:
-    uv run python python/nextpnr/benchmarks/compare_heap_ot.py
+    uv run python python/eisenjoch/benchmarks/compare_heap_ot.py
 """
 
 import os
@@ -14,15 +14,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
 def run_placer(chipdb, design, placer, router="raster", seed=42, **place_kwargs):
     """Run placer + router, return all metrics."""
-    import nextpnr
+    import eisenjoch
 
-    ctx = nextpnr.Context(chipdb=chipdb)
+    ctx = eisenjoch.Context(chipdb=chipdb)
     ctx.load_design(design)
     ctx.pack()
 
     # Place
     t0 = time.time()
-    ctx.place(nextpnr.PlaceOptions(placer=placer, seed=seed, **place_kwargs))
+    ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=seed, **place_kwargs))
     place_time = time.time() - t0
 
     hpwl = ctx.total_hpwl()

@@ -23,7 +23,7 @@ PLACERS = ["heap", "sa", "hydraulic", "electro"]
 def run_comparison(chipdb_path, json_path, placers, seed=1):
     """Run each placer and collect metrics."""
     try:
-        import nextpnr
+        import eisenjoch
     except ImportError:
         print("Error: nextpnr Python module not found.")
         print(f"Build with: cd {ROOT} && maturin develop")
@@ -37,12 +37,12 @@ def run_comparison(chipdb_path, json_path, placers, seed=1):
         print(f"{'=' * 60}")
 
         try:
-            ctx = nextpnr.Context(chipdb=chipdb_path)
+            ctx = eisenjoch.Context(chipdb=chipdb_path)
             ctx.load_design(json_path)
             ctx.pack()
 
             start = time.time()
-            ctx.place(nextpnr.PlaceOptions(placer=placer_name, seed=seed))
+            ctx.place(eisenjoch.PlaceOptions(placer=placer_name, seed=seed))
             elapsed = time.time() - start
 
             # Collect metrics

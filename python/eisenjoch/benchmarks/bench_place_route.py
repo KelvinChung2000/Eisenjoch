@@ -41,9 +41,9 @@ def pre_place_clock_ios(ctx):
 
 def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     """Run one placer + router and collect all metrics."""
-    import nextpnr
+    import eisenjoch
 
-    ctx = nextpnr.Context(chipdb=chipdb_path)
+    ctx = eisenjoch.Context(chipdb=chipdb_path)
     ctx.load_design(json_path)
     ctx.pack()
     pre_place_clock_ios(ctx)
@@ -53,7 +53,7 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     if max_iters is not None:
         place_kwargs["max_iters"] = max_iters
     t0 = time.time()
-    ctx.place(nextpnr.PlaceOptions(**place_kwargs))
+    ctx.place(eisenjoch.PlaceOptions(**place_kwargs))
     place_time = time.time() - t0
 
     # Metrics after placement

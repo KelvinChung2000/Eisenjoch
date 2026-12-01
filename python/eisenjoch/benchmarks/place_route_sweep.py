@@ -27,9 +27,9 @@ OT_VARIANTS = ("flat", "disp_pure", "disp_sparse", "corridor", "corridor_warm")
 
 SCRIPT = """
 import time
-import nextpnr
+import eisenjoch
 
-ctx = nextpnr.Context(chipdb=r'{chip}')
+ctx = eisenjoch.Context(chipdb=r'{chip}')
 ctx.load_design(r'{design}')
 try:
     ctx.pack()
@@ -114,10 +114,10 @@ def run(label: str, env_extra: dict, place_call: str) -> dict:
 def main() -> None:
     rows = []
 
-    heap_call = "ctx.place(nextpnr.PlaceOptions(placer='heap', max_iters=15))"
+    heap_call = "ctx.place(eisenjoch.PlaceOptions(placer='heap', max_iters=15))"
     rows.append(run("heap", {}, heap_call))
 
-    ot_call = "ctx.place(nextpnr.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8))"
+    ot_call = "ctx.place(eisenjoch.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8))"
     for v in OT_VARIANTS:
         env = {"NPNR_OT_GRAPH_MODEL": v}
         if v.startswith("corridor"):

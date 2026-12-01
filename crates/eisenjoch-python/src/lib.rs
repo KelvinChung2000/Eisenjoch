@@ -1,6 +1,6 @@
 //! PyO3 Python bindings for the nextpnr-rust FPGA place-and-route tool.
 //!
-//! Exposes the Rust implementation as `import nextpnr` in Python.
+//! Exposes the Rust implementation as `import eisenjoch` in Python.
 
 use pyo3::exceptions::{PyFileNotFoundError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -237,7 +237,7 @@ impl PyContext {
     /// Run the placer that `options.placer` names on the design.
     ///
     /// Args:
-    ///     options: A `nextpnr.PlaceOptions`. Raises ValueError for an unknown placer or
+    ///     options: A `eisenjoch.PlaceOptions`. Raises ValueError for an unknown placer or
     ///         init_strategy and RuntimeError when the placer fails.
     fn place(&mut self, options: PlaceOptions) -> PyResult<()> {
         let PlaceOptions {
@@ -1116,9 +1116,9 @@ fn run_upstream(
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
-/// The `nextpnr` Python module.
+/// The `eisenjoch` Python module.
 #[pymodule]
-fn nextpnr(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContext>()?;
     m.add("RustContext", m.getattr("Context")?)?;
     m.add_class::<PyTimingReport>()?;

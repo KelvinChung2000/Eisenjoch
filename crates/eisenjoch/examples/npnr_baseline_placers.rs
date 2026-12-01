@@ -368,7 +368,7 @@ fn main() {
     // --- Refiner validation --------------------------------------------------
     // Run *our* refiner on nextpnr's own placement. Feed it a run made with
     // NPNR_NO_REFINE=1 (patches/0003) and the target is that same seed's
-    // refined wirelength: the input and the goal both come from nextpnr, so
+    // refined wirelength: the input and the goal both come from eisenjoch, so
     // this isolates the refiner from opt_trans entirely.
     // Control: write nextpnr's placement straight back out without refining
     // it. If this fails to route, the writer is at fault and not the refiner.

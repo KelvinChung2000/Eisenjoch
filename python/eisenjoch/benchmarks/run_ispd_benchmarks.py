@@ -22,8 +22,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from nextpnr.benchmarks.ispd_benchmarks import get_roots, inspect_benchmark
-from nextpnr.benchmarks.run_benchmarks import compute_grid_size, get_or_create_chipdb
+from eisenjoch.benchmarks.ispd_benchmarks import get_roots, inspect_benchmark
+from eisenjoch.benchmarks.run_benchmarks import compute_grid_size, get_or_create_chipdb
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
@@ -208,7 +208,7 @@ def convert_manifest_to_yosys_json(
         cells[node.name] = cell
 
     design = {
-        "creator": "nextpnr.ispd_converter",
+        "creator": "eisenjoch.ispd_converter",
         "modules": {
             "top": {
                 "attributes": {"top": "1"},
@@ -553,18 +553,18 @@ def run_flow(
     router: str,
 ) -> int:
     try:
-        import nextpnr
+        import eisenjoch
     except ImportError:
         print(
             "nextpnr Python module not available. Run: maturin develop", file=sys.stderr
         )
         return 1
 
-    ctx = nextpnr.Context(chipdb=str(chipdb_path))
+    ctx = eisenjoch.Context(chipdb=str(chipdb_path))
     ctx.load_design(str(json_path))
     ctx.pack()
     preplace_fixed_ios(ctx, fixed_port_names)
-    ctx.place(nextpnr.PlaceOptions(placer=placer, seed=42))
+    ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=42))
     ctx.route(router=router, bb_margin=max(3, ctx.width // 10))
     timing = ctx.timing_report(stage="routed")
     print(

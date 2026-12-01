@@ -18,9 +18,9 @@ OUTPUT_DIR = os.path.join(ROOT, "benchmark", "output")
 
 def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
     """Run pack + place with given congestion weight, return metrics."""
-    import nextpnr
+    import eisenjoch
 
-    ctx = nextpnr.Context(chipdb=chipdb_path)
+    ctx = eisenjoch.Context(chipdb=chipdb_path)
     json_path = os.path.join(OUTPUT_DIR, f"{benchmark}.json")
     ctx.load_design(json_path)
     ctx.pack()
@@ -56,7 +56,7 @@ def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
     # Place with given congestion weight
     t0 = time.time()
     ctx.place(
-        nextpnr.PlaceOptions(
+        eisenjoch.PlaceOptions(
             placer=placer, seed=42, congestion_weight=congestion_weight
         )
     )

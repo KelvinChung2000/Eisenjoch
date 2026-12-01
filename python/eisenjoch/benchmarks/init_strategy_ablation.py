@@ -18,9 +18,9 @@ LOG_DIR = Path("/tmp/claude-1000/init_ablation")
 
 SCRIPT = """
 import time
-import nextpnr
+import eisenjoch
 
-ctx = nextpnr.Context(chipdb=r'{chip}')
+ctx = eisenjoch.Context(chipdb=r'{chip}')
 ctx.load_design(r'{design}')
 try:
     ctx.pack()
@@ -28,7 +28,7 @@ except Exception as exc:
     print(f'pack: {{exc}}')
 
 t0 = time.time()
-ctx.place(nextpnr.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8,
+ctx.place(eisenjoch.PlaceOptions(placer='opt_trans', max_iters=15, num_threads=8,
           init_strategy='{init}'))
 elapsed = time.time() - t0
 print(f'=== Placement total: {{elapsed:.1f}}s ({{int(elapsed * 1000 / 15)}} ms/iter avg) ===')

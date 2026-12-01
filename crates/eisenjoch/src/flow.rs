@@ -1,4 +1,4 @@
-//! The default place-and-route flow of `nextpnr-himbaechel-rust`, as one call.
+//! The default place-and-route flow of `eisenjoch`, as one call.
 //!
 //! A program that links Eisenjoch runs [`run`] on a thread of its own. It packs
 //! the netlist, constrains every register clock, places with HeAP, refines,

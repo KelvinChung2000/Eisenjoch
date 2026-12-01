@@ -196,7 +196,7 @@ fn place_fixture_opt_trans(
     use eisenjoch::packer::passes::remove_nextpnr_iobs;
     use eisenjoch::placer::opt_trans::{place_opt_trans, OptTransPlacerCfg};
 
-    // Start from nextpnr's placement so that cells whose type has no bucket
+    // Start from eisenjoch's placement so that cells whose type has no bucket
     // (constant drivers) keep their bel, fixed; everything else is unbound
     // and left to the placer.
     let mut ctx = load_placed_context();

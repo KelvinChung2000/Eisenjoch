@@ -15,16 +15,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from nextpnr import Context, TimingReport
+    from eisenjoch import Context, TimingReport
 
 NEXTPNR_DEFAULT_TARGET_MHZ = 12.0
 
 # What the bindings raise on bad input or a failed stage: RuntimeError,
 # ValueError, or an OSError for a file they cannot read or write.
-NEXTPNR_ERRORS = (RuntimeError, ValueError, OSError)
+EISENJOCH_ERRORS = (RuntimeError, ValueError, OSError)
 
 app = typer.Typer(
-    name="nextpnr-himbaechel-rust",
+    name="eisenjoch",
     help="FPGA place-and-route tool (Rust implementation)",
     add_completion=False,
 )
@@ -109,10 +109,10 @@ def main(
 ) -> None:
     """Run the Rust FPGA place-and-route flow."""
     try:
-        import nextpnr
+        import eisenjoch
     except ImportError:
         typer.echo(
-            "Error: nextpnr module not found. Install with: pip install nextpnr",
+            "Error: eisenjoch module not found. Install with: pip install eisenjoch",
             err=True,
         )
         raise typer.Exit(1)
@@ -132,14 +132,14 @@ def main(
             ctx_kwargs["chipdb"] = str(chipdb)
         if device is not None:
             ctx_kwargs["device"] = device
-        ctx = nextpnr.RustContext(**ctx_kwargs)
-    except NEXTPNR_ERRORS as e:
+        ctx = eisenjoch.RustContext(**ctx_kwargs)
+    except EISENJOCH_ERRORS as e:
         typer.echo(f"Error creating context: {e}", err=True)
         raise typer.Exit(1)
 
     # Run script mode
     if script is not None:
-        script_globals = {"ctx": ctx, "nextpnr": nextpnr}
+        script_globals = {"ctx": ctx, "eisenjoch": eisenjoch}
         try:
             exec(script.read_text(), script_globals)  # noqa: S102 - the --script mode
         except Exception as e:  # noqa: BLE001 - any failure of the user script
@@ -174,7 +174,7 @@ def main(
     if json is not None:
         try:
             ctx.load_design(str(json))
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error loading design: {e}", err=True)
             raise typer.Exit(1)
 
@@ -200,7 +200,7 @@ def main(
                 typer.echo(
                     f"Loaded {len(constraint_data.get('regions', []))} region constraints"
                 )
-        except (*NEXTPNR_ERRORS, KeyError, TypeError) as e:
+        except (*EISENJOCH_ERRORS, KeyError, TypeError) as e:
             typer.echo(f"Error loading constraints: {e}", err=True)
             if not force:
                 raise typer.Exit(1)
@@ -211,7 +211,7 @@ def main(
             ctx.load_checkpoint(str(checkpoint))
             if verbose:
                 typer.echo("Loaded checkpoint for incremental P&R")
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error loading checkpoint: {e}", err=True)
             if not force:
                 raise typer.Exit(1)
@@ -221,7 +221,7 @@ def main(
         if verbose:
             typer.echo("Running packer...")
         ctx.pack()
-    except NEXTPNR_ERRORS as e:
+    except EISENJOCH_ERRORS as e:
         typer.echo(f"Packer error: {e}", err=True)
         raise typer.Exit(1)
 
@@ -229,7 +229,7 @@ def main(
         target_mhz = freq if freq is not None else NEXTPNR_DEFAULT_TARGET_MHZ
         try:
             clocks = ctx.constrain_clocks(freq_mhz=target_mhz)
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error constraining clocks: {e}", err=True)
             raise typer.Exit(1)
         if timing_driven and not clocks:
@@ -248,7 +248,7 @@ def main(
     if sdc is not None:
         try:
             ctx.apply_sdc(sdc=sdc.read_text())
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error loading SDC constraints: {e}", err=True)
             raise typer.Exit(1)
         if verbose:
@@ -267,7 +267,7 @@ def main(
     try:
         if verbose:
             typer.echo(f"Running placer ({placer})...")
-        ctx.place(nextpnr.PlaceOptions(placer=placer, seed=seed))
+        ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=seed))
         snapshot("1-placed")
 
         if verbose:
@@ -289,7 +289,7 @@ def main(
                 f"Modeled route timing: {delays[0] / 1000:.3f} ns → {delays[-1] / 1000:.3f} ns"
             )
         snapshot("3-routed")
-    except NEXTPNR_ERRORS as e:
+    except EISENJOCH_ERRORS as e:
         typer.echo(f"P&R error: {e}", err=True)
         if not force:
             raise typer.Exit(1)
@@ -300,14 +300,14 @@ def main(
             ctx.save_checkpoint(str(save_checkpoint))
             if verbose:
                 typer.echo(f"Saved checkpoint to {save_checkpoint}")
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error saving checkpoint: {e}", err=True)
 
     timing = None
     if timed:
         try:
             timing = ctx.timing_report(stage="routed")
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Timing analysis error: {e}", err=True)
             raise typer.Exit(1)
         typer.echo(str(timing))
@@ -318,18 +318,18 @@ def main(
     if write is not None:
         try:
             write.write_text(ctx.routed_json())
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error writing routed JSON: {e}", err=True)
             raise typer.Exit(1)
         if verbose:
             typer.echo(f"Wrote routed JSON to {write}")
 
     if sdf is not None:
-        from nextpnr.sdf_export import write_sdf
+        from eisenjoch.sdf_export import write_sdf
 
         try:
             write_sdf(ctx.routed_back_annotation(), sdf)
-        except NEXTPNR_ERRORS as e:
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error writing SDF: {e}", err=True)
             raise typer.Exit(1)
         if verbose:
@@ -338,11 +338,11 @@ def main(
     if fasm is not None:
         from fasm_toolkit.errors import FasmError
 
-        from nextpnr.fasm_export import write_fasm
+        from eisenjoch.fasm_export import write_fasm
 
         try:
             write_fasm(ctx.fasm_features(), fasm)
-        except (*NEXTPNR_ERRORS, FasmError) as e:
+        except (*EISENJOCH_ERRORS, FasmError) as e:
             typer.echo(f"Error writing FASM: {e}", err=True)
             raise typer.Exit(1)
         if verbose:

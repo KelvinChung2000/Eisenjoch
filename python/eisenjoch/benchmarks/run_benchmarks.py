@@ -20,7 +20,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(
     os.path.dirname(os.path.dirname(HERE))
-)  # python/nextpnr/benchmarks -> repo root
+)  # python/eisenjoch/benchmarks -> repo root
 VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
 DEMO_DIR = os.path.join(ROOT, "demo")
 # Upstream nextpnr: $NPNR_UPSTREAM, else the pinned submodule, as in chip_database/.
@@ -277,12 +277,12 @@ def _insert_clock_bufgs(output_json):
 def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
     """Run pack, place, route, timing through nextpnr-rust Python API."""
     try:
-        import nextpnr
+        import eisenjoch
     except ImportError:
         print("  ERROR: nextpnr Python module not available. Run: maturin develop")
         return False
 
-    ctx = nextpnr.Context(chipdb=chipdb_path)
+    ctx = eisenjoch.Context(chipdb=chipdb_path)
 
     # Load design
     t0 = time.time()
@@ -370,7 +370,7 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
 
     # Place
     t0 = time.time()
-    ctx.place(nextpnr.PlaceOptions(placer=placer, seed=42))
+    ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=42))
     results["place_time"] = time.time() - t0
 
     # Spatial placement density report (sliding window)

@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 import typer
 from loguru import logger
 
-app = typer.Typer(name="eisenjoch", add_completion=False)
+app = typer.Typer(name="nextpnr", add_completion=False)
 
 
 @app.command()
@@ -38,7 +38,7 @@ def run(
     ] = "route",
 ) -> None:
     """Run the upstream nextpnr Himbächel flow."""
-    from .nextpnr import run_upstream
+    from .eisenjoch import run_upstream
 
     try:
         run_upstream(

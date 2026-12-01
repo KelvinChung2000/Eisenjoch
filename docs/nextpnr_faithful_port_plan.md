@@ -188,7 +188,7 @@ directory's README for setup and regeneration. Three things this turned up:
    the *only* divergence across all 24 PODs, and it is likewise the only
    difference between the fork's `chipdb.h` and upstream's. All three generators
    (`tests/fixtures/gen_example_chipdb.py`, `chip_database/gen_chipdb.py`,
-   `python/nextpnr/benchmarks/gen_chipdb.py`) had been pointing at the fork's
+   `python/eisenjoch/benchmarks/gen_chipdb.py`) had been pointing at the fork's
    dbgen, whose `chip.py` differs from upstream's by exactly the 12 lines that
    write this field; they now resolve upstream via `$NPNR_UPSTREAM`. `example.bin`
    was regenerated and grew by exactly 4 bytes — one speed grade, one null

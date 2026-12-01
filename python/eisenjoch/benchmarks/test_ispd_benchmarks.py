@@ -2,7 +2,7 @@ import json
 import tarfile
 from pathlib import Path
 
-from nextpnr.benchmarks import ispd_benchmarks as ib
+from eisenjoch.benchmarks import ispd_benchmarks as ib
 
 
 def write_text(path: Path, text: str) -> None:

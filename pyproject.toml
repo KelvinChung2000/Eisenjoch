@@ -3,7 +3,7 @@ requires = ["maturin>=1.0,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "nextpnr"
+name = "eisenjoch"
 requires-python = ">=3.14"
 dynamic = ["version"]
 description = "FPGA place-and-route with upstream nextpnr and Eisenjoch's Rust algorithms"
@@ -13,19 +13,19 @@ dependencies = []
 manifest-path = "crates/eisenjoch-python/Cargo.toml"
 features = ["pyo3/extension-module"]
 python-source = "python"
-module-name = "nextpnr.nextpnr"
+module-name = "eisenjoch.eisenjoch"
 
 [project.scripts]
-eisenjoch = "nextpnr.cli:cli"
-nextpnr-himbaechel-rust = "nextpnr.rust_cli:cli"
-nextpnr-ispd-benchmarks = "nextpnr.benchmarks.ispd_benchmarks:main"
+nextpnr = "eisenjoch.cli:cli"
+eisenjoch = "eisenjoch.rust_cli:cli"
+eisenjoch-ispd-benchmarks = "eisenjoch.benchmarks.ispd_benchmarks:main"
 
 [project.optional-dependencies]
 cli = ["loguru>=0.7", "typer>=0.24", "sdf-toolkit", "fasm-toolkit"]
 benchmark = ["matplotlib", "numpy"]
 
 [tool.pytest.ini_options]
-testpaths = ["chip_database/test", "python/nextpnr/benchmarks"]
+testpaths = ["chip_database/test", "python/eisenjoch/benchmarks"]
 # Repository root, so the tests can import the `chip_database` generators.
 pythonpath = ["."]
 

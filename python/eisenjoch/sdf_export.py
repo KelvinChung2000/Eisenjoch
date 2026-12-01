@@ -14,9 +14,9 @@ from sdf_toolkit.core.values import DelayValues, Timescale, Values
 from sdf_toolkit.io.writer import emit_sdf
 
 if TYPE_CHECKING:
-    from nextpnr import BackAnnotation
+    from eisenjoch import BackAnnotation
 
-PROGRAM = "nextpnr-himbaechel-rust"
+PROGRAM = "eisenjoch"
 TOP_INSTANCE = ""
 
 

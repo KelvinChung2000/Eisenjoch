@@ -52,9 +52,9 @@ jobs:
         with:
           shared-key: python-extension
       - run: uv sync --locked --extra cli
-      - run: uv run --locked python -c "import nextpnr.nextpnr"
+      - run: uv run --locked python -c "import eisenjoch.eisenjoch"
+      - run: uv run --locked nextpnr --help
       - run: uv run --locked eisenjoch --help
-      - run: uv run --locked nextpnr-himbaechel-rust --help
 
   lint:
     runs-on: ubuntu-24.04

@@ -2,9 +2,9 @@
 # The native extension module (built by maturin from the Rust cdylib)
 # will be injected into this package at install time.
 try:
-    from .nextpnr import *
+    from .eisenjoch import *
 except ImportError:
-    # Pure-Python helpers under nextpnr/ should remain importable even when the
+    # Pure-Python helpers under eisenjoch/ should remain importable even when the
     # native extension has not been built in the current environment.
     pass
 

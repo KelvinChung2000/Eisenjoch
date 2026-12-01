@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from nextpnr.benchmarks import run_ispd_benchmarks as rib
+from eisenjoch.benchmarks import run_ispd_benchmarks as rib
 
 
 def write(path: Path, text: str) -> None:

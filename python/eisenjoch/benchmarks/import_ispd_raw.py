@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {reason}: {n}")
 
     design = {
-        "creator": "nextpnr.import_ispd_raw",
+        "creator": "eisenjoch.import_ispd_raw",
         "modules": {
             "top": {
                 "attributes": {"top": "1"},

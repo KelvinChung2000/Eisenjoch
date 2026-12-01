@@ -24,7 +24,7 @@ splices the arch's `constids.inc` in at load time, exactly as C++ does. One
 ## What the comparison actually proves
 
 Both sides read the same fabric **and the same placement**, then compute
-wirelength. The reference numbers come from nextpnr calling its *own*
+wirelength. The reference numbers come from eisenjoch calling its *own*
 `get_net_metric` -- not a reimplementation of it (see `patches/`).
 
 `MetricType::WIRELENGTH` short-circuits timing weighting in both
@@ -69,7 +69,7 @@ It exists because HeAP *always* refines (`placer_heap.cc:402-412`;
 every wirelength nextpnr reports is post-refinement and no comparison against
 "HeAP's placement" was ever comparing against HeAP's placement. With the patch
 you can take the analytical stage's own output and, separately, feed it to a
-refiner under test — the input and the target then both come from nextpnr. On
+refiner under test — the input and the target then both come from eisenjoch. On
 the 20x20 fabric at seed 1, unpacked: HeAP legalises to 2379 and refines to
 1825, and post-route Fmax goes 40.62 -> 44.07 MHz.
 

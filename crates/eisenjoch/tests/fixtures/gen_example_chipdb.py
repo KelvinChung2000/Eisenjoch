@@ -1,6 +1,6 @@
 """Generate a small (10x10) example arch chipdb for integration testing.
 
-Adapted from nextpnr himbaechel/uarch/example/example_arch_gen.py with a
+Adapted from eisenjoch himbaechel/uarch/example/example_arch_gen.py with a
 reduced grid size to keep the .bin file small (~50KB) while preserving all
 tile types and routing structure.
 """

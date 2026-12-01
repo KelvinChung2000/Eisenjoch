@@ -5,12 +5,12 @@
   </picture>
 </h1>
 
-Use `eisenjoch` to run upstream nextpnr packing, placement, and routing. It loads a
+Use `nextpnr` to run upstream nextpnr packing, placement, and routing. It loads a
 native nextpnr shared library in the Rust process. The first supported device is
 the Himbächel `EXAMPLE` device.
 
-Use `nextpnr-himbaechel-rust` for Eisenjoch's Rust algorithms. In Python, use
-`nextpnr.RustContext` for this flow. The existing `nextpnr.Context` name also works.
+Use `eisenjoch` for Eisenjoch's Rust algorithms. In Python, use
+`eisenjoch.RustContext` for this flow. The existing `eisenjoch.Context` name also works.
 In Cargo, select the Rust implementation with `-p eisenjoch`.
 
 ## Run opt_trans with native router2
@@ -20,7 +20,7 @@ The Rust flow includes a native C++ router2 adapter for a Python-enabled
 placement and validates the returned routes against the original chipdb.
 
 ```sh
-uv run --extra cli nextpnr-himbaechel-rust \
+uv run --extra cli eisenjoch \
   --chipdb example.bin --json design.json --placer opt_trans \
   --router native-router2 --native-router2 /path/to/nextpnr-generic \
   --no-timing-driven --route-refine-passes 3
@@ -58,7 +58,7 @@ Use a Yosys JSON netlist synthesized for the example device. Pass a chip databas
 for that device and a bridge library built from the revision above.
 
 ```sh
-uv run --extra cli eisenjoch --library build/nextpnr/libeisenjoch-nextpnr.so \
+uv run --extra cli nextpnr --library build/nextpnr/libeisenjoch-nextpnr.so \
   --device EXAMPLE --chipdb crates/eisenjoch/tests/fixtures/npnr_baseline/shared_chipdb.bin \
   --json design.json --write routed.json --placer heap --router router2
 ```
@@ -66,7 +66,7 @@ uv run --extra cli eisenjoch --library build/nextpnr/libeisenjoch-nextpnr.so \
 Omit `--placer` and `--router` to use the upstream defaults. Use `--stop-after pack`
 or `--stop-after place` to write an intermediate netlist. From Rust, call
 `nextpnr_upstream::Nextpnr::load` and `Nextpnr::run`. The Python entry point is
-`nextpnr.run_upstream`.
+`eisenjoch.run_upstream`.
 
 ## Compare against the upstream executable
 

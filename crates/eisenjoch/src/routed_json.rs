@@ -16,7 +16,7 @@ use crate::frontend::{
 };
 use crate::netlist::{CellId, CellInfo, NetId, NetInfo, PortType, Property};
 
-const CREATOR: &str = "nextpnr-himbaechel-rust";
+const CREATOR: &str = "eisenjoch";
 const YOSYS_TRUE: &str = "00000000000000000000000000000001";
 
 #[derive(Debug, Error, PartialEq, Eq)]

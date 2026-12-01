@@ -75,16 +75,16 @@ def pre_place_ios(ctx):
 
 def run_one(chipdb_path, json_path, placer_name, router_name, seed=1):
     """Run one placer + router combination and collect metrics."""
-    import nextpnr
+    import eisenjoch
 
-    ctx = nextpnr.Context(chipdb=chipdb_path)
+    ctx = eisenjoch.Context(chipdb=chipdb_path)
     ctx.load_design(json_path)
     ctx.pack()
     pre_place_ios(ctx)
 
     # Place
     t0 = time.time()
-    ctx.place(nextpnr.PlaceOptions(placer=placer_name, seed=seed))
+    ctx.place(eisenjoch.PlaceOptions(placer=placer_name, seed=seed))
     place_time = time.time() - t0
 
     hpwl = ctx.total_hpwl()

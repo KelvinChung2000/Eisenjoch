@@ -1,8 +1,8 @@
 # Eisenjoch - FPGA Place-and-Route
 
-Two place-and-route flows behind one Python package. `eisenjoch` runs upstream
+Two place-and-route flows behind one Python package. `nextpnr` runs upstream
 nextpnr's own packing, placement and routing through a native bridge that loads
-the Himbächel core as a shared library. `nextpnr-himbaechel-rust` runs
+the Himbächel core as a shared library. `eisenjoch` runs
 Eisenjoch's own Rust algorithms.
 
 ## Build and Run
@@ -34,13 +34,13 @@ To build the extension on its own, point PyO3 at the venv interpreter:
 ```
 PYO3_PYTHON="$PWD/.venv/bin/python3" cargo build --release -p eisenjoch-python
 ```
-maturin installs the result as `python/nextpnr/nextpnr.cpython-<tag>.so`.
+maturin installs the result as `python/eisenjoch/eisenjoch.cpython-<tag>.so`.
 Extensions built for an older interpreter are simply ignored: CPython only
 loads the `.so` whose tag matches the running interpreter.
 
 ### Building the upstream bridge
 
-The `eisenjoch` flow needs a bridge library built from the pinned
+The `nextpnr` flow needs a bridge library built from the pinned
 `third_party/nextpnr` submodule. README.md carries the cmake invocation and the
 parity test against upstream's own executable.
 
@@ -48,7 +48,7 @@ parity test against upstream's own executable.
 
 Run benchmarks with UV, not bare Python:
 ```
-uv run python python/nextpnr/benchmarks/<benchmark_script>.py
+uv run python python/eisenjoch/benchmarks/<benchmark_script>.py
 ```
 
 ## Project Structure
@@ -56,7 +56,7 @@ uv run python python/nextpnr/benchmarks/<benchmark_script>.py
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
 - `crates/eisenjoch-python/` - PyO3 Python bindings for both flows
-- `python/nextpnr/` - Python package (SDC parsing, benchmarks, CLIs)
+- `python/eisenjoch/` - Python package (SDC parsing, benchmarks, CLIs)
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
 
@@ -76,8 +76,8 @@ Use `pytest` for Python tests and `pytest-mock` for mocking. Run via:
 uv run pytest
 ```
 The Python unit tests cover the chipdb generators (`chip_database/test/`) and
-the ISPD benchmark import (`python/nextpnr/benchmarks/test_*.py`). The
+the ISPD benchmark import (`python/eisenjoch/benchmarks/test_*.py`). The
 generators import `himbaechel_dbgen` from `$NPNR_UPSTREAM`, falling back to the
 `third_party/nextpnr` submodule. The other scripts under
-`python/nextpnr/benchmarks/` are benchmark drivers that need a chipdb; keep
+`python/eisenjoch/benchmarks/` are benchmark drivers that need a chipdb; keep
 them out of `test_*.py` names so pytest does not collect them.
