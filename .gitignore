@@ -25,3 +25,6 @@ perf.data*
 
 # perf.data dumps renamed by hand; 80-130MB each and regenerable
 *.perf
+
+# Local run logs and sweep scripts
+measurements/
