@@ -309,6 +309,26 @@ impl ChipDb {
         })
     }
 
+    /// The consecutive numbering of this chipdb's tile wires. Built once, on first use.
+    pub fn flat_wires(&self) -> &FlatWires {
+        self.flat_wires.get_or_init(|| {
+            FlatWires::new(
+                self.iter_tile_elements(|tt| tt.wires.get().len())
+                    .map(|(_, count)| count),
+            )
+        })
+    }
+
+    /// The consecutive numbering of this chipdb's pips. Built once, on first use.
+    pub fn flat_pips(&self) -> &FlatPips {
+        self.flat_pips.get_or_init(|| {
+            FlatPips::new(
+                self.iter_tile_elements(|tt| tt.pips.get().len())
+                    .map(|(_, count)| count),
+            )
+        })
+    }
+
     pub fn name(&self) -> &str {
         let ptr = self.chip_info().name.get();
         unsafe {

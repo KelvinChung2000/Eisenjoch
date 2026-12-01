@@ -29,12 +29,15 @@
 //! for a consistent heuristic: `h(u) ≤ cost(u, v) + h(v)` on every edge and
 //! `h(dst) = 0`. Admissibility alone is not enough.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{hash_map::Entry, BinaryHeap};
+use std::num::NonZeroU32;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use zerocopy::FromZeros;
 
-use crate::chipdb::{ChipDb, PipId, WireId};
+use crate::chipdb::{ChipDb, FlatPip, FlatPips, FlatWire, FlatWires, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -312,50 +315,121 @@ fn build_search_region<'a>(
 }
 
 type TraceVisit = (DelayT, DelayT, Option<PipId>, WireId);
-type ParentVisit = (Option<PipId>, WireId);
 
-enum VisitState {
-    Trace(FxHashMap<WireId, TraceVisit>),
+#[derive(Clone, Copy, FromZeros)]
+struct Visit {
+    stamp: u32,
+    score: DelayT,
+    parent: Option<NonZeroU32>,
+}
+
+struct VisitArena {
+    epoch: u32,
+    visits: Box<[Visit]>,
+}
+
+impl VisitArena {
+    const LAST_EPOCH: u32 = u32::MAX / 2;
+
+    fn begin(&mut self, wires: &FlatWires) {
+        if self.visits.len() < wires.len() {
+            self.visits = <[Visit]>::new_box_zeroed_with_elems(wires.len())
+                .expect("the visit arena fits in memory");
+            self.epoch = 0;
+        }
+        if self.epoch == Self::LAST_EPOCH {
+            self.visits.fill(Visit::new_zeroed());
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+    }
+
+    #[inline]
+    fn seen_stamp(&self) -> u32 {
+        self.epoch * 2
+    }
+
+    #[inline]
+    fn expanded_stamp(&self) -> u32 {
+        self.epoch * 2 + 1
+    }
+
+    #[inline]
+    fn seen(&self, wire: FlatWire) -> Option<&Visit> {
+        let visit = &self.visits[wire.index()];
+        (visit.stamp >> 1 == self.epoch).then_some(visit)
+    }
+}
+
+thread_local! {
+    static VISIT_ARENA: RefCell<VisitArena> = RefCell::new(VisitArena {
+        epoch: 0,
+        visits: Box::default(),
+    });
+}
+
+#[inline]
+fn encode_parent(pip: FlatPip) -> NonZeroU32 {
+    pip.raw()
+        .checked_add(1)
+        .and_then(NonZeroU32::new)
+        .expect("a flat pip index is below u32::MAX")
+}
+
+#[inline]
+fn decode_parent(parent: NonZeroU32) -> FlatPip {
+    FlatPip::from_raw(parent.get() - 1)
+}
+
+enum VisitState<'a> {
+    Trace {
+        visited: FxHashMap<WireId, TraceVisit>,
+        expanded: FxHashSet<WireId>,
+    },
     Fast {
-        scores: FxHashMap<WireId, DelayT>,
-        parents: FxHashMap<WireId, ParentVisit>,
+        arena: &'a mut VisitArena,
+        wires: &'a FlatWires,
+        pips: &'a FlatPips,
     },
 }
 
-impl VisitState {
-    fn with_capacity(cap: usize, retain_trace: bool) -> Self {
-        if retain_trace {
-            Self::Trace(FxHashMap::with_capacity_and_hasher(cap, Default::default()))
-        } else {
-            Self::Fast {
-                scores: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
-                parents: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
-            }
+impl VisitState<'_> {
+    fn traced(cap: usize) -> Self {
+        Self::Trace {
+            visited: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
+            expanded: FxHashSet::with_capacity_and_hasher(cap, Default::default()),
         }
     }
 
     #[inline]
     fn score(&self, wire: WireId) -> Option<DelayT> {
         match self {
-            Self::Trace(visited) => visited
+            Self::Trace { visited, .. } => visited
                 .get(&wire)
                 .map(|&(cost, penalty, _, _)| cost + penalty),
-            Self::Fast { scores, .. } => scores.get(&wire).copied(),
+            Self::Fast { arena, wires, .. } => {
+                arena.seen(wires.flat(wire)).map(|visit| visit.score)
+            }
         }
     }
 
     fn insert_source(&mut self, wire: WireId) {
         match self {
-            Self::Trace(visited) => {
+            Self::Trace { visited, .. } => {
                 visited.insert(wire, (0, 0, None, wire));
             }
-            Self::Fast { scores, parents } => {
-                scores.insert(wire, 0);
-                parents.insert(wire, (None, wire));
+            Self::Fast { arena, wires, .. } => {
+                let stamp = arena.seen_stamp();
+                arena.visits[wires.flat(wire).index()] = Visit {
+                    stamp,
+                    score: 0,
+                    parent: None,
+                };
             }
         }
     }
 
+    #[inline]
     fn update_step(
         &mut self,
         wire: WireId,
@@ -366,7 +440,7 @@ impl VisitState {
     ) -> bool {
         let score = cost + penalty;
         match self {
-            Self::Trace(visited) => match visited.entry(wire) {
+            Self::Trace { visited, .. } => match visited.entry(wire) {
                 Entry::Occupied(mut entry) => {
                     let &(prev_cost, prev_penalty, _, _) = entry.get();
                     if prev_cost + prev_penalty <= score {
@@ -381,35 +455,70 @@ impl VisitState {
                     true
                 }
             },
-            Self::Fast { scores, parents } => match scores.entry(wire) {
-                Entry::Occupied(mut entry) => {
-                    if *entry.get() <= score {
-                        false
-                    } else {
-                        entry.insert(score);
-                        parents.insert(wire, (Some(pip), from));
-                        true
-                    }
-                }
-                Entry::Vacant(entry) => {
-                    entry.insert(score);
-                    parents.insert(wire, (Some(pip), from));
+            Self::Fast { arena, wires, pips } => {
+                let epoch = arena.epoch;
+                let stamp = arena.seen_stamp();
+                let visit = &mut arena.visits[wires.flat(wire).index()];
+                let parent = Some(encode_parent(pips.flat(pip)));
+                if visit.stamp >> 1 != epoch {
+                    *visit = Visit {
+                        stamp,
+                        score,
+                        parent,
+                    };
+                    true
+                } else if visit.score <= score {
+                    false
+                } else {
+                    visit.score = score;
+                    visit.parent = parent;
                     true
                 }
-            },
+            }
+        }
+    }
+
+    #[inline]
+    fn expand(&mut self, wire: WireId) -> bool {
+        match self {
+            Self::Trace { expanded, .. } => expanded.insert(wire),
+            Self::Fast { arena, wires, .. } => {
+                let (epoch, expanded) = (arena.epoch, arena.expanded_stamp());
+                let visit = &mut arena.visits[wires.flat(wire).index()];
+                assert_eq!(
+                    visit.stamp >> 1,
+                    epoch,
+                    "{wire:?} is seen before it is expanded"
+                );
+                let first = visit.stamp != expanded;
+                visit.stamp = expanded;
+                first
+            }
         }
     }
 
     fn reconstruct_path(&self, chipdb: &ChipDb, end: WireId) -> Option<Vec<PipId>> {
         match self {
-            Self::Trace(visited) => reconstruct_path_to(chipdb, visited, end),
-            Self::Fast { parents, .. } => reconstruct_path_from_parents(chipdb, parents, end),
+            Self::Trace { visited, .. } => reconstruct_path_to(chipdb, visited, end),
+            Self::Fast { arena, wires, pips } => {
+                let mut visit = arena.seen(wires.flat(end))?;
+                let mut path = Vec::new();
+                while let Some(parent) = visit.parent {
+                    let pip = pips.pip(decode_parent(parent));
+                    path.push(pip);
+                    visit = arena
+                        .seen(wires.flat(chipdb.pip_src_wire(pip)))
+                        .expect("every parent pip leaves a seen node");
+                }
+                path.reverse();
+                Some(path)
+            }
         }
     }
 
     fn into_trace_visited(self) -> FxHashMap<WireId, TraceVisit> {
         match self {
-            Self::Trace(visited) => visited,
+            Self::Trace { visited, .. } => visited,
             Self::Fast { .. } => FxHashMap::default(),
         }
     }
@@ -506,10 +615,39 @@ pub fn astar_search<M: PathCostModel>(
     }
 
     let init_cap = src_wires.len().saturating_mul(8).max(16);
+    if opts.retain_trace {
+        return search(
+            ctx,
+            model,
+            src_wires,
+            dst_wire,
+            opts,
+            VisitState::traced(init_cap),
+        );
+    }
+    VISIT_ARENA.with_borrow_mut(|arena| {
+        let wires = chipdb.flat_wires();
+        arena.begin(wires);
+        let visited = VisitState::Fast {
+            arena,
+            wires,
+            pips: chipdb.flat_pips(),
+        };
+        search(ctx, model, src_wires, dst_wire, opts, visited)
+    })
+}
+
+fn search<M: PathCostModel>(
+    ctx: &Context,
+    model: &M,
+    src_wires: &FxHashSet<WireId>,
+    dst_wire: WireId,
+    opts: &AStarOptions,
+    mut visited: VisitState,
+) -> AStarResult {
+    let chipdb = ctx.chipdb();
+    let init_cap = src_wires.len().saturating_mul(8).max(16);
     let mut heap: BinaryHeap<QueueEntry> = BinaryHeap::with_capacity(init_cap);
-    let mut visited = VisitState::with_capacity(init_cap, opts.retain_trace);
-    let mut nodes_expanded: FxHashSet<WireId> =
-        FxHashSet::with_capacity_and_hasher(init_cap, Default::default());
 
     let grid_area = (chipdb.width() as usize) * (chipdb.height() as usize);
     let bboxes = model.bboxes();
@@ -593,7 +731,7 @@ pub fn astar_search<M: PathCostModel>(
 
         // Expand each node once, from every tile it spans: the pips any
         // member drives all leave the same conductor.
-        if !nodes_expanded.insert(entry.wire) {
+        if !visited.expand(entry.wire) {
             continue;
         }
         #[cfg(feature = "router-profile")]
@@ -846,34 +984,6 @@ pub fn reconstruct_path_to(
     let mut pips: Vec<PipId> = Vec::new();
     let mut cursor = end;
     while let Some(&(_, _, pip, from)) = visited.get(&cursor) {
-        match pip {
-            Some(p) => {
-                pips.push(p);
-                cursor = chipdb.pip_src_wire(p);
-            }
-            None => {
-                if from == cursor {
-                    break;
-                }
-                cursor = from;
-            }
-        }
-    }
-    pips.reverse();
-    Some(pips)
-}
-
-fn reconstruct_path_from_parents(
-    chipdb: &ChipDb,
-    parents: &FxHashMap<WireId, ParentVisit>,
-    end: WireId,
-) -> Option<Vec<PipId>> {
-    if !parents.contains_key(&end) {
-        return None;
-    }
-    let mut pips = Vec::new();
-    let mut cursor = end;
-    while let Some(&(pip, from)) = parents.get(&cursor) {
         match pip {
             Some(p) => {
                 pips.push(p);

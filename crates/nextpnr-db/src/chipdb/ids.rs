@@ -175,3 +175,137 @@ impl DenseWires {
         )
     }
 }
+
+#[derive(Debug)]
+struct TileOffsets {
+    starts: Box<[u32]>,
+}
+
+impl TileOffsets {
+    fn new(counts: impl Iterator<Item = usize>) -> Self {
+        let mut starts = vec![0u32];
+        let mut total = 0u32;
+        for count in counts {
+            total = u32::try_from(count)
+                .ok()
+                .and_then(|count| total.checked_add(count))
+                .expect("a chipdb has at most u32::MAX elements of one kind");
+            starts.push(total);
+        }
+        Self {
+            starts: starts.into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.starts[self.starts.len() - 1] as usize
+    }
+
+    #[inline]
+    fn flat(&self, tile: i32, index: i32) -> u32 {
+        let tile = usize::try_from(tile).expect("the tile is non-negative");
+        let (start, end) = (self.starts[tile], self.starts[tile + 1]);
+        let index = u32::try_from(index).expect("the element index is non-negative");
+        assert!(index < end - start, "element {index} of tile {tile} exists");
+        start + index
+    }
+
+    #[inline]
+    fn element(&self, flat: u32) -> (i32, i32) {
+        let tile = self.starts.partition_point(|&start| start <= flat) - 1;
+        assert!(tile + 1 < self.starts.len(), "flat element {flat} exists");
+        (tile as i32, (flat - self.starts[tile]) as i32)
+    }
+}
+
+/// A tile wire numbered by [`FlatWires`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FlatWire(u32);
+
+impl FlatWire {
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Numbers every tile wire of one chipdb `0..len()` in [`WireId::raw`] order.
+#[derive(Debug)]
+pub struct FlatWires(TileOffsets);
+
+impl FlatWires {
+    pub fn new(tile_wire_counts: impl Iterator<Item = usize>) -> Self {
+        Self(TileOffsets::new(tile_wire_counts))
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Panics when `wire` is not a tile wire of this chipdb.
+    #[inline]
+    pub fn flat(&self, wire: WireId) -> FlatWire {
+        FlatWire(self.0.flat(wire.tile(), wire.index()))
+    }
+}
+
+/// A pip numbered by [`FlatPips`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FlatPip(u32);
+
+impl FlatPip {
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    #[inline]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+/// Numbers every pip of one chipdb `0..len()` in [`PipId::raw`] order.
+#[derive(Debug)]
+pub struct FlatPips(TileOffsets);
+
+impl FlatPips {
+    pub fn new(tile_pip_counts: impl Iterator<Item = usize>) -> Self {
+        Self(TileOffsets::new(tile_pip_counts))
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Panics when `pip` is not a pip of this chipdb.
+    #[inline]
+    pub fn flat(&self, pip: PipId) -> FlatPip {
+        FlatPip(self.0.flat(pip.tile(), pip.index()))
+    }
+
+    /// Panics when `flat` is out of range.
+    #[inline]
+    pub fn pip(&self, flat: FlatPip) -> PipId {
+        let (tile, index) = self.0.element(flat.0);
+        PipId::new(tile, index)
+    }
+}
