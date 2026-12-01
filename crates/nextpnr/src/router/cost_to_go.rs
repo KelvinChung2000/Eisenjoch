@@ -1,8 +1,9 @@
 //! Per-sink cost-to-go lower bound for Router2, from a reverse Dijkstra over
 //! congestion-free edge costs that resumes across searches and passes
-//! (Silver's Reverse Resumable A*). Between searches only settled distances
-//! and the frontier radius persist; a [`ReverseSearch`] rebuilds the frontier
-//! from them on its first settle and folds it back when it closes.
+//! (Silver's Reverse Resumable A*). Between searches the settled distances,
+//! the boundary of tentative labels and the radius persist; a
+//! [`ReverseSearch`] loads the boundary on its first settle and folds the
+//! settled and tentative labels back when it closes.
 
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
@@ -35,6 +36,7 @@ impl FloorPenalty {
 #[derive(Clone, Copy, Debug)]
 pub struct Footprint {
     pub settled: usize,
+    pub boundary: usize,
     pub retained_bytes: usize,
     pub tiles: usize,
     pub max_distance: DelayT,
@@ -154,7 +156,7 @@ impl SettledNodes {
     }
 
     fn from_unsorted(mut settled: Vec<(DenseWire, DelayT)>) -> Self {
-        settled.sort_unstable_by_key(|&(node, _)| node);
+        settled.sort_by_key(|&(node, _)| node);
         let mut group_highs = Vec::new();
         let mut group_ends = Vec::new();
         let mut end = 0u32;
@@ -190,15 +192,24 @@ enum Label {
     Settled(DelayT),
 }
 
-/// Every label of one reverse search and its heap, rebuilt from the settled set.
-#[derive(Default)]
+/// The boundary and every label settled since it was loaded, with their heap.
 struct Frontier {
     labels: FxHashMap<DenseWire, Label>,
     heap: BinaryHeap<Reverse<FrontierEntry>>,
 }
 
 impl Frontier {
-    fn offer(&mut self, node: DenseWire, distance: DelayT) {
+    fn load(boundary: &[FrontierEntry]) -> Self {
+        Self {
+            labels: boundary
+                .iter()
+                .map(|entry| (entry.node(), Label::Tentative(entry.distance())))
+                .collect(),
+            heap: boundary.iter().copied().map(Reverse).collect(),
+        }
+    }
+
+    fn offer(&mut self, node: DenseWire, distance: DelayT, folded: &SettledNodes) {
         match self.labels.entry(node) {
             Entry::Occupied(mut known) => match *known.get() {
                 Label::Tentative(previous) if distance < previous => {
@@ -207,10 +218,21 @@ impl Frontier {
                 Label::Tentative(_) | Label::Settled(_) => return,
             },
             Entry::Vacant(vacant) => {
+                if folded.get(node).is_some() {
+                    return;
+                }
                 vacant.insert(Label::Tentative(distance));
             }
         }
         self.heap.push(Reverse(FrontierEntry::new(distance, node)));
+    }
+
+    fn settled(&self, node: DenseWire, folded: &SettledNodes) -> Option<DelayT> {
+        match self.labels.get(&node) {
+            Some(&Label::Settled(distance)) => Some(distance),
+            Some(Label::Tentative(_)) => None,
+            None => folded.get(node),
+        }
     }
 
     fn is_live(&self, entry: FrontierEntry) -> bool {
@@ -238,17 +260,27 @@ impl Frontier {
         Radius::Exhausted
     }
 
-    fn into_settled(self) -> SettledNodes {
-        SettledNodes::from_unsorted(
-            self.labels
-                .into_iter()
-                .filter_map(|(node, label)| match label {
-                    Label::Settled(distance) => Some((node, distance)),
-                    Label::Tentative(_) => None,
-                })
-                .collect(),
+    fn fold(self, folded: &SettledNodes) -> (SettledNodes, Box<[FrontierEntry]>) {
+        let mut settled: Vec<(DenseWire, DelayT)> = folded.iter().collect();
+        let mut boundary = Vec::new();
+        for (node, label) in self.labels {
+            match label {
+                Label::Settled(distance) => settled.push((node, distance)),
+                Label::Tentative(distance) => boundary.push(FrontierEntry::new(distance, node)),
+            }
+        }
+        (
+            SettledNodes::from_unsorted(settled),
+            boundary.into_boxed_slice(),
         )
     }
+}
+
+fn least_distance(boundary: &[FrontierEntry]) -> Radius {
+    boundary
+        .iter()
+        .min()
+        .map_or(Radius::Exhausted, |entry| Radius::Open(entry.distance()))
 }
 
 /// Exact congestion-free distance to `sink` of every node settled so far,
@@ -259,6 +291,7 @@ pub struct CostToGo {
     floor_penalty: FloorPenalty,
     dense: DenseWires,
     settled: SettledNodes,
+    boundary: Box<[FrontierEntry]>,
     radius: Radius,
 }
 
@@ -269,13 +302,15 @@ impl CostToGo {
         bbox: BoundingBox,
         floor_penalty: FloorPenalty,
     ) -> Self {
+        let dense = ctx.chipdb().dense_wires();
         Self {
             sink,
             bbox,
             floor_penalty,
-            dense: ctx.chipdb().dense_wires(),
             settled: SettledNodes::default(),
+            boundary: Box::new([FrontierEntry::new(0, dense.dense(sink))]),
             radius: Radius::Open(0),
+            dense,
         }
     }
 
@@ -292,8 +327,8 @@ impl CostToGo {
         self.settled.len()
     }
 
-    /// Open the reverse search for one forward search. Nothing is rebuilt
-    /// until the first [`ReverseSearch::settle_next`].
+    /// Open the reverse search for one forward search. The boundary is not
+    /// loaded until the first [`ReverseSearch::settle_next`].
     pub fn reverse_search(&mut self) -> ReverseSearch<'_> {
         let radius = self.radius;
         ReverseSearch {
@@ -303,19 +338,13 @@ impl CostToGo {
         }
     }
 
-    fn rebuild_frontier(&self, ctx: &Context) -> Frontier {
-        let mut frontier = Frontier::default();
-        frontier.labels.reserve(self.settled.len());
-        frontier.labels.extend(
-            self.settled
-                .iter()
-                .map(|(node, distance)| (node, Label::Settled(distance))),
+    fn load_frontier(&self) -> Frontier {
+        assert_eq!(
+            least_distance(&self.boundary),
+            self.radius,
+            "the radius is the least boundary distance"
         );
-        frontier.offer(self.dense.dense(self.sink), 0);
-        for (node, distance) in self.settled.iter() {
-            self.relax_uphill(ctx, FrontierEntry::new(distance, node), &mut frontier);
-        }
-        frontier
+        Frontier::load(&self.boundary)
     }
 
     fn relax_uphill(&self, ctx: &Context, settled: FrontierEntry, frontier: &mut Frontier) {
@@ -327,7 +356,7 @@ impl CostToGo {
                 return;
             }
             let from = self.dense.dense(chipdb.pip_src_wire(pip));
-            frontier.offer(from, arrival + default_pip_cost(ctx, pip));
+            frontier.offer(from, arrival + default_pip_cost(ctx, pip), &self.settled);
         });
     }
 
@@ -335,7 +364,8 @@ impl CostToGo {
     pub fn footprint(&self) -> Footprint {
         Footprint {
             settled: self.settled.len(),
-            retained_bytes: self.settled.retained_bytes(),
+            boundary: self.boundary.len(),
+            retained_bytes: self.settled.retained_bytes() + size_of_val(&*self.boundary),
             tiles: self
                 .settled
                 .iter()
@@ -389,12 +419,10 @@ impl ReverseSearch<'_> {
     }
 
     pub fn reach(&self, node: DenseWire) -> Reach {
+        let folded = &self.cost_to_go.settled;
         let settled = match &self.frontier {
-            Some(frontier) => match frontier.labels.get(&node) {
-                Some(&Label::Settled(distance)) => Some(distance),
-                Some(Label::Tentative(_)) | None => None,
-            },
-            None => self.cost_to_go.settled.get(node),
+            Some(frontier) => frontier.settled(node, folded),
+            None => folded.get(node),
         };
         match (settled, self.radius) {
             (Some(distance), _) => Reach::Settled(distance),
@@ -412,7 +440,7 @@ impl ReverseSearch<'_> {
         let cost_to_go = &*self.cost_to_go;
         let frontier = self
             .frontier
-            .get_or_insert_with(|| cost_to_go.rebuild_frontier(ctx));
+            .get_or_insert_with(|| cost_to_go.load_frontier());
         let entry = frontier
             .settle_next()
             .expect("an open radius belongs to a live frontier entry");
@@ -421,11 +449,14 @@ impl ReverseSearch<'_> {
         Some((entry.node(), entry.distance()))
     }
 
-    /// Fold what this search settled back into the compact store.
+    /// Fold what this search settled into the compact store and keep its
+    /// tentative labels as the boundary.
     pub fn close(self) {
         if let Some(frontier) = self.frontier {
+            let (settled, boundary) = frontier.fold(&self.cost_to_go.settled);
             self.cost_to_go.radius = self.radius;
-            self.cost_to_go.settled = frontier.into_settled();
+            self.cost_to_go.settled = settled;
+            self.cost_to_go.boundary = boundary;
         }
     }
 }

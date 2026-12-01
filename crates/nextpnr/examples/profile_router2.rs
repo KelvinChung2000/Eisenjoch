@@ -317,18 +317,19 @@ fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "sink_footprint.csv");
     writeln!(
         file,
-        "iteration,net,sink,settled,retained_bytes,tiles,max_distance"
+        "iteration,net,sink,settled,boundary,retained_bytes,tiles,max_distance"
     )
     .unwrap();
     for f in &profile.sink_footprints {
         let p = f.footprint;
         writeln!(
             file,
-            "{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{}",
             f.iteration,
             f.net.raw(),
             f.sink.raw(),
             p.settled,
+            p.boundary,
             p.retained_bytes,
             p.tiles,
             p.max_distance
@@ -365,7 +366,9 @@ fn write_nets(ctx: &Context, nets: &[NetId], out: &Path) {
     .unwrap();
     for &net in nets {
         let info = ctx.net(net);
-        let driver = info.driver_cell_port().expect("routable nets have a driver");
+        let driver = info
+            .driver_cell_port()
+            .expect("routable nets have a driver");
         let user_ports: BTreeSet<&str> = info
             .users()
             .iter()
