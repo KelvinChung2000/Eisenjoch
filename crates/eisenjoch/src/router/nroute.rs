@@ -58,9 +58,10 @@ pub enum RipUp {
     /// Every connection of every net, each net replanned from the wires it held before NRoute.
     #[default]
     EveryConnection,
-    /// Only connections whose sink-to-source path crosses an overused wire, as
-    /// upstream nextpnr router2 and CRoute do. Every other path stays, and the
-    /// ripped connections regrow from the wires their net keeps.
+    /// At each net's turn, only the connections whose sink-to-source path then
+    /// crosses an overused wire, tested as upstream nextpnr router2 tests arcs.
+    /// Every other path stays, and the ripped connections regrow from the
+    /// wires their net keeps.
     OverusedConnections,
 }
 
@@ -1011,7 +1012,7 @@ impl NRoute {
             super::profile::begin_iteration(iteration, &negotiation.state);
             let candidates = match cfg.rip_up {
                 RipUp::EveryConnection => negotiation.planned_nets(),
-                RipUp::OverusedConnections => overused,
+                RipUp::OverusedConnections => negotiation.planned_nets(),
             };
             let mut replanned = Vec::new();
             let mut rerouted_connections = 0;
