@@ -49,6 +49,8 @@ pub struct Context {
     pub(super) settings: FxHashMap<IdString, Property>,
     /// Active speed grade index for timing lookups.
     pub(super) speed_grade_idx: usize,
+    /// See [`Context::pip_max_delay`]. Reset with the speed grade.
+    pub(super) pip_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
     /// Deterministic RNG for reproducible results.
     pub(super) rng: DeterministicRng,
     /// Enable verbose output.
@@ -128,6 +130,7 @@ impl Context {
             cell_type_aliases: FxHashMap::default(),
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
+            pip_max_delays: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),
             verbose: false,
             debug: false,

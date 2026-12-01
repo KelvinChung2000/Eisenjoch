@@ -1,5 +1,5 @@
 use crate::chipdb::SpeedGradePod;
-use crate::chipdb::WireId;
+use crate::chipdb::{PipId, WireId};
 use crate::common::DelayT;
 use crate::netlist::NetId;
 
@@ -21,6 +21,7 @@ impl Context {
     /// Set the active speed grade index.
     pub fn set_speed_grade(&mut self, index: usize) {
         self.speed_grade_idx = index;
+        self.pip_max_delays = std::sync::OnceLock::new();
     }
 
     /// Get the active speed grade index.
@@ -31,6 +32,22 @@ impl Context {
     /// Get the active speed grade POD, if available.
     pub fn speed_grade(&self) -> Option<&SpeedGradePod> {
         self.chipdb.speed_grade(self.speed_grade_idx)
+    }
+
+    /// `self.pip(pip).delay().max_delay()`, read from a table of every pip
+    /// that the first call builds for the active speed grade.
+    #[inline]
+    pub fn pip_max_delay(&self, pip: PipId) -> DelayT {
+        let delays = self.pip_max_delays.get_or_init(|| {
+            let delays: Box<[DelayT]> = self
+                .chipdb
+                .pips()
+                .map(|pip| self.pip(pip).delay().max_delay())
+                .collect();
+            assert_eq!(delays.len(), self.chipdb.flat_pips().len(), "one delay per flat pip");
+            delays
+        });
+        delays[self.chipdb.flat_pips().flat(pip).index()]
     }
 
     /// Estimate the delay between two wires using Manhattan distance.

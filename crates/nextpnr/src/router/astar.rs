@@ -833,7 +833,7 @@ fn search<M: PathCostModel>(
 /// this single function — keeps the router and lookahead in lockstep.
 #[inline]
 pub fn default_pip_cost(ctx: &Context, pip: PipId) -> DelayT {
-    ctx.pip(pip).delay().max_delay() + 1
+    ctx.pip_max_delay(pip) + 1
 }
 
 /// Uniform-cost search uphill from `sink` to the cheapest wire satisfying
