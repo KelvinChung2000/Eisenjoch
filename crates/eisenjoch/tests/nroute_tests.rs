@@ -9,7 +9,7 @@ use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::router::common::{
     collect_routable_nets, collect_sink_wires, validate_all_routed, NegotiationCfg,
 };
-use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, TimingDrivenCfg};
+use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::{NRoute, Router, RouterError};
 use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
@@ -193,12 +193,14 @@ fn negotiation_resolves_npnr_baseline_congestion(
     #[case] bb_margin: i32,
     #[case] bb_growth_period: u32,
     #[case] timed_period_ps: Option<DelayT>,
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
     let mut ctx = clocked_baseline(timed_period_ps);
     let cfg = NRouteCfg {
         bb_margin,
         bb_growth_period: NonZeroU32::new(bb_growth_period).unwrap(),
         timing: timed_period_ps.map(|_| TimingDrivenCfg::default()),
+        rip_up,
         ..NRouteCfg::default()
     };
     let report = route_baseline(&mut ctx, &cfg);
@@ -206,6 +208,30 @@ fn negotiation_resolves_npnr_baseline_congestion(
     assert!(first.overused_wires > 0, "the initial pass overuses wires");
     assert!(report.iterations.len() > 1, "negotiation replans");
     assert_eq!(last.overused_wires, 0);
+}
+
+#[rstest]
+#[case::every_connection(RipUp::EveryConnection, |all, rerouted| rerouted == all)]
+#[case::overused_connections(RipUp::OverusedConnections, |all, rerouted| (1..all).contains(&rerouted))]
+fn each_pass_reroutes_the_connections_its_rip_up_names(
+    #[case] rip_up: RipUp,
+    #[case] expected: fn(usize, usize) -> bool,
+) {
+    let mut ctx = clocked_baseline(None);
+    let cfg = NRouteCfg {
+        rip_up,
+        ..NRouteCfg::default()
+    };
+    let report = route_baseline(&mut ctx, &cfg);
+    let all = report.iterations[0].rerouted_connections;
+    assert!(report.iterations.len() > 1, "negotiation replans");
+    for record in &report.iterations[1..] {
+        assert!(
+            expected(all, record.rerouted_connections),
+            "{rip_up:?} rerouted {} of {all} connections",
+            record.rerouted_connections
+        );
+    }
 }
 
 #[rstest]
@@ -489,6 +515,7 @@ fn subset_route_avoids_a_wire_bound_to_another_net(#[case] from: usize) {
 fn route_keeps_user_arcs_of_partly_routed_nets(
     #[case] locked_sinks: usize,
     #[case] timed_period_ps: Option<DelayT>,
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
     let trees = free_trees();
     let mut ctx = clocked_baseline(timed_period_ps);
@@ -512,6 +539,7 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
     }
     let cfg = NRouteCfg {
         timing: timed_period_ps.map(|_| TimingDrivenCfg::default()),
+        rip_up,
         ..NRouteCfg::default()
     };
     NRoute
