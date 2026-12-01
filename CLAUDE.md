@@ -75,9 +75,9 @@ Use `pytest` for Python tests and `pytest-mock` for mocking. Run via:
 ```
 uv run pytest
 ```
-The Python unit tests live in `chip_database/test/` and cover the chipdb
-generators. The generators import `himbaechel_dbgen` from `$NPNR_UPSTREAM`,
-falling back to the `third_party/nextpnr` submodule. The `test_*.py` files
-under `python/nextpnr/benchmarks/` are benchmark drivers, not tests: they load
-a chipdb and run place-and-route at import time, so pytest is configured not
-to collect them.
+The Python unit tests cover the chipdb generators (`chip_database/test/`) and
+the ISPD benchmark import (`python/nextpnr/benchmarks/test_*.py`). The
+generators import `himbaechel_dbgen` from `$NPNR_UPSTREAM`, falling back to the
+`third_party/nextpnr` submodule. The other scripts under
+`python/nextpnr/benchmarks/` are benchmark drivers that need a chipdb; keep
+them out of `test_*.py` names so pytest does not collect them.

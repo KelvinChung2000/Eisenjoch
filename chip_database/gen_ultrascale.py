@@ -43,7 +43,10 @@ FIXTURES_DIR = path.join(
     "fixtures",
 )
 
-DEFAULT_SCL = "/home/kelvin/side-project/eisenjoch/benchmark/ispd/extracted/2016/FPGA01/FPGA01/design.scl"
+DEFAULT_SCL = path.join(
+    path.dirname(path.dirname(path.abspath(__file__))),
+    "benchmark/ispd/extracted/2016/FPGA01/FPGA01/design.scl",
+)
 
 # SLICE composition.
 LUT_K = 6

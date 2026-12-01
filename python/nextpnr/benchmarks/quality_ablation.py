@@ -21,7 +21,7 @@ import subprocess
 import time
 from pathlib import Path
 
-REPO = Path("/home/kelvin/side-project/eisenjoch")
+REPO = Path(__file__).resolve().parents[3]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
 LOG_DIR = Path("/tmp/claude-1000/quality_ablation")

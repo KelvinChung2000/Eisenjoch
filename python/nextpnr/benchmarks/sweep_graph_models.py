@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path("/home/kelvin/side-project/eisenjoch")
+REPO = Path(__file__).resolve().parents[3]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
 DEFAULT_VARIANTS = ("flat", "disp_pure", "disp_sparse", "corridor", "corridor_warm")

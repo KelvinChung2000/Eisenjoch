@@ -21,7 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))  # python/nextpnr/benchmarks -> repo root
 VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
 DEMO_DIR = os.path.join(ROOT, "demo")
-BBASM = "/home/kelvin/nextpnr/build/bba/bbasm"
+# Upstream nextpnr: $NPNR_UPSTREAM, else the pinned submodule, as in chip_database/.
+UPSTREAM = os.environ.get("NPNR_UPSTREAM") or os.path.join(ROOT, "third_party", "nextpnr")
+BBASM = os.path.join(UPSTREAM, "build", "bba", "bbasm")
 RAM_PRIMITIVES = os.path.join(VERILOG_DIR, "ram_primitives.v")
 
 # Benchmarks that need RAM primitives

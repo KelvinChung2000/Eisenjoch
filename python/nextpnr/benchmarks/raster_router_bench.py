@@ -1,7 +1,7 @@
 """Test the Gupta-Sproull raster router with heap and opt_trans placers.
 
 Usage:
-    python test_raster_router.py --chipdb path/to/chipdb.bin --design path/to/design.json
+    python raster_router_bench.py --chipdb path/to/chipdb.bin --design path/to/design.json
 """
 
 import argparse

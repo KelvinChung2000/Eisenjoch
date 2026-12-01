@@ -25,14 +25,9 @@ cli = ["loguru>=0.7", "typer>=0.24", "sdf-toolkit", "fasm-toolkit"]
 benchmark = ["matplotlib", "numpy"]
 
 [tool.pytest.ini_options]
-testpaths = ["chip_database/test"]
+testpaths = ["chip_database/test", "python/nextpnr/benchmarks"]
 # Repository root, so the tests can import the `chip_database` generators.
 pythonpath = ["."]
-# The `test_*.py` files under the benchmarks directory are benchmark drivers,
-# not unit tests: they load a chipdb and run place-and-route at module import,
-# so collecting them turns `pytest` into a benchmark run that dies on the first
-# missing chipdb.
-norecursedirs = ["python/nextpnr/benchmarks", "third_party", "target", ".venv"]
 
 [dependency-groups]
 chipdb = ["sdf-toolkit"]
