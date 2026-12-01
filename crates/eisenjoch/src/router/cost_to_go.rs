@@ -89,21 +89,43 @@ impl Default for Distances {
 }
 
 impl Distances {
-    fn new(distances: Vec<DelayT>) -> Self {
-        let narrow: Result<Box<[u16]>, _> = distances
-            .iter()
-            .map(|&distance| u16::try_from(distance))
-            .collect();
-        match narrow {
-            Ok(narrow) => Self::Narrow(narrow),
-            Err(_) => Self::Wide(distances.into_boxed_slice()),
-        }
+    fn is_narrow(&self) -> bool {
+        matches!(self, Self::Narrow(_))
     }
 
     fn get(&self, index: usize) -> DelayT {
         match self {
             Self::Narrow(distances) => DelayT::from(distances[index]),
             Self::Wide(distances) => distances[index],
+        }
+    }
+}
+
+enum DistancesBuilder {
+    Narrow(Vec<u16>),
+    Wide(Vec<DelayT>),
+}
+
+impl DistancesBuilder {
+    fn with_capacity(capacity: usize, narrow: bool) -> Self {
+        match narrow {
+            true => Self::Narrow(Vec::with_capacity(capacity)),
+            false => Self::Wide(Vec::with_capacity(capacity)),
+        }
+    }
+
+    fn push(&mut self, distance: DelayT) {
+        match self {
+            Self::Narrow(distances) => distances
+                .push(u16::try_from(distance).expect("a narrow store holds only 16-bit distances")),
+            Self::Wide(distances) => distances.push(distance),
+        }
+    }
+
+    fn build(self) -> Distances {
+        match self {
+            Self::Narrow(distances) => Distances::Narrow(distances.into_boxed_slice()),
+            Self::Wide(distances) => Distances::Wide(distances.into_boxed_slice()),
         }
     }
 }
@@ -155,21 +177,53 @@ impl SettledNodes {
             })
     }
 
-    fn from_unsorted(mut settled: Vec<(DenseWire, DelayT)>) -> Self {
-        settled.sort_by_key(|&(node, _)| node);
-        let mut group_highs = Vec::new();
+    /// This store with `fresh` merged in, every array allocated at its final
+    /// length. Panics if `fresh` holds a node already stored.
+    fn merged(&self, mut fresh: Vec<(DenseWire, DelayT)>) -> Self {
+        fresh.sort_unstable_by_key(|&(node, _)| node);
+        let len = self.len() + fresh.len();
+        let narrow = self.distances.is_narrow()
+            && fresh
+                .iter()
+                .all(|&(_, distance)| u16::try_from(distance).is_ok());
+        let mut group_highs: Vec<u16> = Vec::new();
         let mut group_ends = Vec::new();
-        let mut end = 0u32;
-        for group in settled.chunk_by(|&(a, _), &(b, _)| split(a).0 == split(b).0) {
-            end += u32::try_from(group.len()).expect("a sink settles fewer than 2^32 nodes");
-            group_highs.push(split(group[0].0).0);
-            group_ends.push(end);
+        let mut lows = Vec::with_capacity(len);
+        let mut distances = DistancesBuilder::with_capacity(len, narrow);
+        let end_of = |lows: &Vec<u16>| {
+            u32::try_from(lows.len()).expect("a sink settles fewer than 2^32 nodes")
+        };
+        let mut stored = self.iter().peekable();
+        let mut fresh = fresh.into_iter().peekable();
+        while let Some((node, distance)) = match (stored.peek(), fresh.peek()) {
+            (Some(&(old, _)), Some(&(new, _))) => {
+                assert_ne!(old, new, "a node settles once per sink");
+                match old < new {
+                    true => stored.next(),
+                    false => fresh.next(),
+                }
+            }
+            (Some(_), None) => stored.next(),
+            (None, _) => fresh.next(),
+        } {
+            let (high, low) = split(node);
+            if group_highs.last() != Some(&high) {
+                if !group_highs.is_empty() {
+                    group_ends.push(end_of(&lows));
+                }
+                group_highs.push(high);
+            }
+            lows.push(low);
+            distances.push(distance);
+        }
+        if !group_highs.is_empty() {
+            group_ends.push(end_of(&lows));
         }
         Self {
             group_highs: group_highs.into_boxed_slice(),
             group_ends: group_ends.into_boxed_slice(),
-            lows: settled.iter().map(|&(node, _)| split(node).1).collect(),
-            distances: Distances::new(settled.into_iter().map(|(_, distance)| distance).collect()),
+            lows: lows.into_boxed_slice(),
+            distances: distances.build(),
         }
     }
 
@@ -261,18 +315,20 @@ impl Frontier {
     }
 
     fn fold(self, folded: &SettledNodes) -> (SettledNodes, Box<[FrontierEntry]>) {
-        let mut settled: Vec<(DenseWire, DelayT)> = folded.iter().collect();
-        let mut boundary = Vec::new();
+        let settles = self
+            .labels
+            .values()
+            .filter(|label| matches!(label, Label::Settled(_)))
+            .count();
+        let mut fresh = Vec::with_capacity(settles);
+        let mut boundary = Vec::with_capacity(self.labels.len() - settles);
         for (node, label) in self.labels {
             match label {
-                Label::Settled(distance) => settled.push((node, distance)),
+                Label::Settled(distance) => fresh.push((node, distance)),
                 Label::Tentative(distance) => boundary.push(FrontierEntry::new(distance, node)),
             }
         }
-        (
-            SettledNodes::from_unsorted(settled),
-            boundary.into_boxed_slice(),
-        )
+        (folded.merged(fresh), boundary.into_boxed_slice())
     }
 }
 
