@@ -98,6 +98,35 @@ pub(super) struct DcdInputs<'a> {
     pub(super) phys_grid_h: usize,
 }
 
+/// Moves every cell whose start tile its type cannot occupy onto its bound BEL,
+/// since DCD finds no valid candidate near such a cell and leaves it there.
+/// Returns how many cells moved; panics on an unbound cell.
+fn snap_invalid_starts_to_bels(
+    ctx: &Context,
+    idx_to_cell: &[CellId],
+    validity: &CellValidityMask,
+    network: &PipeNetwork,
+    cell_x: &mut [f64],
+    cell_y: &mut [f64],
+) -> usize {
+    let mut n_snapped = 0;
+    for (i, &cell_id) in idx_to_cell.iter().enumerate() {
+        let gx = network.tile_to_net(cell_x[i]).round() as i32;
+        let gy = network.tile_to_net(cell_y[i]).round() as i32;
+        if validity.is_valid(i, gx, gy) {
+            continue;
+        }
+        let bel = ctx.design.cell(cell_id).bel.unwrap_or_else(|| {
+            panic!("cell {cell_id:?} starts DCD on an invalid tile with no bound BEL")
+        });
+        let loc = ctx.bel(bel).loc();
+        cell_x[i] = (loc.x - network.x0) as f64;
+        cell_y[i] = (loc.y - network.y0) as f64;
+        n_snapped += 1;
+    }
+    n_snapped
+}
+
 pub fn run_inner_outer(
     ctx: &mut Context,
     cell_x: &mut [f64],
@@ -132,6 +161,9 @@ pub fn run_inner_outer(
     let validity =
         CellValidityMask::build(ctx, idx_to_cell, type_aware, network.width, network.height);
     let validity = &validity;
+    let n_snapped =
+        snap_invalid_starts_to_bels(ctx, idx_to_cell, validity, network, cell_x, cell_y);
+    eprintln!("DCD start: {n_snapped} cells moved from an invalid tile to their bound BEL");
 
     let mut mux_tracker = MuxSlotTracker::build(ctx, idx_to_cell, network.x0, network.y0);
     {

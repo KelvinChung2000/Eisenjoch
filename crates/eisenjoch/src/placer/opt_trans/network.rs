@@ -369,8 +369,6 @@ impl PipeNetwork {
         if !skip_pipes() {
             let mut coarse_agg: Vec<FxHashMap<(i32, i32), usize>> =
                 vec![FxHashMap::default(); n_coarse];
-            let mut fallback_east = vec![0usize; n_coarse];
-            let mut fallback_south = vec![0usize; n_coarse];
             for fy in 0..full_h {
                 for fx in 0..full_w {
                     let cx = fx / coarsen_i;
@@ -395,14 +393,6 @@ impl PipeNetwork {
                             *coarse_agg[idx(sx, sy)].entry((kdx, kdy)).or_insert(0) += wire_count;
                         }
                     }
-                    // Only tiles with an east/south neighbour, which
-                    // `estimate_wire_count` requires.
-                    if fx + 1 < full_w {
-                        fallback_east[ci] += estimate_wire_count(ctx, fx, fy, Direction::East);
-                    }
-                    if fy + 1 < full_h {
-                        fallback_south[ci] += estimate_wire_count(ctx, fx, fy, Direction::South);
-                    }
                 }
             }
             for cy in 0..h {
@@ -413,15 +403,6 @@ impl PipeNetwork {
                         continue;
                     }
                     let coarse_agg = &mut coarse_agg[src_ci];
-                    let fallback_east = fallback_east[src_ci];
-                    let fallback_south = fallback_south[src_ci];
-                    if cx + 1 < w && !coarse_agg.contains_key(&(1, 0)) && fallback_east > 0 {
-                        coarse_agg.insert((1, 0), fallback_east.max(1));
-                    }
-                    if cy + 1 < h && !coarse_agg.contains_key(&(0, 1)) && fallback_south > 0 {
-                        coarse_agg.insert((0, 1), fallback_south.max(1));
-                    }
-
                     for ((cdx, cdy), wire_count) in coarse_agg.drain() {
                         let nx = cx + cdx;
                         let ny = cy + cdy;
@@ -847,27 +828,6 @@ fn report_thin_span1_pipes(
     for ((a, b), cnt) in items.iter().take(THIN_PIPE_REPORT_TOP) {
         eprintln!("    {} <-> {}: {}", a, b, cnt);
     }
-}
-
-fn estimate_wire_count(ctx: &Context, x: i32, y: i32, direction: Direction) -> usize {
-    let tile = ctx.chipdb().tile_by_xy(x, y);
-    let tt = ctx.chipdb().tile_type(tile);
-    let cap = tt.wires.len().max(tt.pips.len());
-
-    let (nx, ny) = match direction {
-        Direction::East => (x + 1, y),
-        Direction::South => (x, y + 1),
-    };
-
-    let neighbor_tile = ctx.chipdb().tile_by_xy(nx, ny);
-    let ntt = ctx.chipdb().tile_type(neighbor_tile);
-    let ncap = ntt.wires.len().max(ntt.pips.len());
-
-    let min_cap = cap.min(ncap);
-    if min_cap == 0 {
-        return 0;
-    }
-    (min_cap / 4).max(1)
 }
 
 /// The span from `(x, y)` by `(dx, dy)` as its start cell and positive-half-plane
