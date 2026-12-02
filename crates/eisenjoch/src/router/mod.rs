@@ -24,6 +24,7 @@ pub use nroute::NRoute;
 pub use raster::RasterRouter;
 pub use router1::Router1;
 
+use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
 
@@ -38,10 +39,23 @@ pub enum RouterError {
     ValidationFailed(String),
     #[error("committing net {net} was rejected at wire {wire}")]
     CommitRejected { net: String, wire: String },
-    #[error("negotiation at iteration {iteration} prices a wire at {wire_cost}, beyond the A* cost range")]
-    CostRange { iteration: usize, wire_cost: f64 },
+    #[error("negotiation at iteration {iteration} leaves no edge cost for present congestion: the largest weighted pip cost {max_pip_cost} plus {wire_cost_scale} times the uncongested wire cost {uncongested_wire_cost} (base, history and hint) exceeds the A* edge cost limit {edge_cost_limit}; lower max_criticality, base_cost or history_cost_multiplier")]
+    CostRange {
+        iteration: usize,
+        max_pip_cost: DelayT,
+        wire_cost_scale: f64,
+        uncongested_wire_cost: f64,
+        edge_cost_limit: DelayT,
+    },
     #[error("max_criticality must lie in [0, 1), got {0}")]
     CriticalityCap(f64),
+    #[error("max_criticality {max_criticality} weights the largest pip cost to {weighted_max_pip_cost}, above the {pip_cost_room} the A* edge cost limit leaves beside the uncongested wire cost; this chipdb allows max_criticality up to {max_allowed}")]
+    CriticalityRange {
+        max_criticality: f64,
+        weighted_max_pip_cost: DelayT,
+        pip_cost_room: DelayT,
+        max_allowed: f64,
+    },
     #[error("criticality_exponent must be positive and finite, got {0}")]
     CriticalityExponent(f64),
     #[error("timing-driven routing needs a defined clock and the design has none; define one with add_clock or an SDC create_clock, or route with timing off")]

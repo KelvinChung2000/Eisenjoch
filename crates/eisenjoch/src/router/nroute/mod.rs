@@ -185,6 +185,27 @@ impl Default for NRouteCfg {
 
 pub type NRouteState = NegotiationState;
 
+fn scaled_wire_cost(wire_cost: f64) -> DelayT {
+    (wire_cost * NROUTE_COST_SCALE) as DelayT
+}
+
+/// The largest criticality cap whose delay weight keeps `unweighted_max_pip_cost`
+/// within `pip_cost_room`; panics unless the unweighted cost already fits.
+fn max_allowed_criticality(unweighted_max_pip_cost: DelayT, pip_cost_room: DelayT) -> f64 {
+    assert!(
+        (1..=pip_cost_room).contains(&unweighted_max_pip_cost),
+        "pip cost {unweighted_max_pip_cost} fits a room of {pip_cost_room} unweighted"
+    );
+    let fits = |criticality: f64| {
+        DelayWeight::of_criticality(criticality).scale_cost(unweighted_max_pip_cost)
+            <= pip_cost_room
+    };
+    let estimate = 1.0 - f64::from(unweighted_max_pip_cost) / f64::from(pip_cost_room);
+    std::iter::successors(Some(estimate), |&criticality| Some(criticality.next_down()))
+        .find(|&criticality| fits(criticality))
+        .expect("criticality 0 fits whenever the unweighted pip cost does")
+}
+
 struct NRouteCostModel<'a> {
     state: &'a NRouteState,
     net_idx: NetId,
@@ -197,7 +218,7 @@ impl<'a> PathCostModel for NRouteCostModel<'a> {
         self.weight.scale_cost(default_pip_cost(ctx, pip))
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        (self.state.wire_cost(wire, self.net_idx) * NROUTE_COST_SCALE) as DelayT
+        scaled_wire_cost(self.state.wire_cost(wire, self.net_idx))
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
         0
@@ -615,18 +636,49 @@ impl Negotiation {
             / (f64::from(self.max_usage() + 1) * self.state.cfg.present_cost_multiplier)
     }
 
+    fn cost_range(&self, iteration: usize) -> RouterError {
+        RouterError::CostRange {
+            iteration,
+            max_pip_cost: self.max_pip_cost,
+            wire_cost_scale: NROUTE_COST_SCALE,
+            uncongested_wire_cost: self.max_uncongested_wire_cost(),
+            edge_cost_limit: EDGE_COST_LIMIT,
+        }
+    }
+
+    /// Rejects a run whose initial pass would price an edge above
+    /// `EDGE_COST_LIMIT`, naming the criticality cap that would fit.
+    fn check_pip_cost_range(
+        &self,
+        unweighted_max_pip_cost: DelayT,
+        timing: &Option<TimingDriven>,
+    ) -> Result<(), RouterError> {
+        let pip_cost_room =
+            EDGE_COST_LIMIT.saturating_sub(scaled_wire_cost(self.max_uncongested_wire_cost()));
+        if self.max_pip_cost <= pip_cost_room {
+            return Ok(());
+        }
+        match timing {
+            Some(timing) if unweighted_max_pip_cost <= pip_cost_room => {
+                Err(RouterError::CriticalityRange {
+                    max_criticality: timing.cfg.max_criticality,
+                    weighted_max_pip_cost: self.max_pip_cost,
+                    pip_cost_room,
+                    max_allowed: max_allowed_criticality(unweighted_max_pip_cost, pip_cost_room),
+                })
+            }
+            _ => Err(self.cost_range(0)),
+        }
+    }
+
     fn advance_costs(&mut self, iteration: usize) -> Result<(), RouterError> {
         self.state.update_history();
         self.state.present_cost = (self.state.present_cost * self.state.cfg.present_cost_growth)
             .min(self.present_cost_ceiling());
-        let wire_cost = self.max_wire_cost();
-        let edge_cost = f64::from(self.max_pip_cost) + wire_cost * NROUTE_COST_SCALE;
+        let edge_cost = f64::from(self.max_pip_cost) + self.max_wire_cost() * NROUTE_COST_SCALE;
         match self.state.present_cost >= 0.0 && edge_cost <= f64::from(EDGE_COST_LIMIT) {
             true => Ok(()),
-            false => Err(RouterError::CostRange {
-                iteration,
-                wire_cost,
-            }),
+            false => Err(self.cost_range(iteration)),
         }
     }
 
@@ -1002,17 +1054,18 @@ impl NRoute {
             .timing
             .map(|timing_cfg| TimingDriven::build(ctx, timing_cfg, &routed))
             .transpose()?;
+        let unweighted_max_pip_cost = ctx
+            .chipdb()
+            .pips()
+            .map(|pip| default_pip_cost(ctx, pip))
+            .max()
+            .unwrap_or(0);
         let mut negotiation = Negotiation {
             state: NegotiationState::new(cfg.negotiation.clone()),
             plans: FxHashMap::default(),
-            max_pip_cost: max_delay_weight(&timing).scale_cost(
-                ctx.chipdb()
-                    .pips()
-                    .map(|pip| default_pip_cost(ctx, pip))
-                    .max()
-                    .unwrap_or(0),
-            ),
+            max_pip_cost: max_delay_weight(&timing).scale_cost(unweighted_max_pip_cost),
         };
+        negotiation.check_pip_cost_range(unweighted_max_pip_cost, &timing)?;
 
         let weights = routed
             .iter()

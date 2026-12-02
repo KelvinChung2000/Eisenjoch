@@ -317,6 +317,71 @@ fn timing_driven_without_a_clock_is_rejected() {
     ));
 }
 
+fn route_capped(max_criticality: f64) -> Result<NRouteReport, RouterError> {
+    let mut ctx = clocked_baseline(Some(4000));
+    let nets = collect_routable_nets(&ctx);
+    let cfg = timing_cfg(TimingDrivenCfg {
+        max_criticality,
+        ..TimingDrivenCfg::default()
+    });
+    NRoute.route_nets_report(&mut ctx, &cfg, &nets)
+}
+
+fn criticality_range_cap(max_criticality: f64) -> f64 {
+    match route_capped(max_criticality) {
+        Err(RouterError::CriticalityRange {
+            max_criticality: reported,
+            max_allowed,
+            ..
+        }) => {
+            assert_eq!(reported, max_criticality);
+            max_allowed
+        }
+        other => panic!("max_criticality {max_criticality} gave {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::two_nines(0.99, true)]
+#[case::three_nines(0.999, true)]
+#[case::four_nines(0.9999, false)]
+#[case::six_nines(0.999999, false)]
+fn a_criticality_cap_that_weights_a_pip_past_the_edge_cost_limit_is_rejected_before_routing(
+    #[case] max_criticality: f64,
+    #[case] converges: bool,
+) {
+    match converges {
+        true => assert_eq!(
+            route_capped(max_criticality)
+                .expect("negotiation converges")
+                .iterations
+                .last()
+                .unwrap()
+                .overused_wires,
+            0
+        ),
+        false => {
+            assert!((0.999..max_criticality).contains(&criticality_range_cap(max_criticality)))
+        }
+    }
+}
+
+#[rstest]
+#[case::at_the_cap(|cap: f64| cap, false)]
+#[case::one_step_above_the_cap(f64::next_up, true)]
+fn the_criticality_cap_a_rejection_names_is_the_largest_one_accepted(
+    #[case] offset: fn(f64) -> f64,
+    #[case] rejected: bool,
+) {
+    let max_criticality = offset(criticality_range_cap(0.9999));
+    let result = route_capped(max_criticality);
+    assert_eq!(
+        matches!(result, Err(RouterError::CriticalityRange { .. })),
+        rejected,
+        "max_criticality {max_criticality} gave {result:?}"
+    );
+}
+
 #[rstest]
 #[case::failing_4ns(4000)]
 #[case::failing_3ns(3000)]
