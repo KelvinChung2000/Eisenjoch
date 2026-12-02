@@ -292,7 +292,9 @@ pub(super) fn end_pass_footprint(
             sink_map_capacity: net_costs.capacity(),
         };
         for (&sink, cost_to_go) in net_costs {
-            let cost_to_go = cost_to_go.cost_to_go();
+            let Some(cost_to_go) = cost_to_go.cost_to_go() else {
+                continue;
+            };
             let footprint = cost_to_go.footprint();
             overlap.settled_sum += footprint.settled;
             settled_union.extend(cost_to_go.settled_keys());

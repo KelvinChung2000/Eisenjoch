@@ -342,17 +342,21 @@ fn const_route_nroute(
 }
 
 /// A sink's cost-to-go and the region its search keeps to: the box of its
-/// net, or the whole device once that box holds no path to the sink.
+/// net, or the whole device once that box holds no path to the sink. A
+/// constant sink keeps no cost-to-go and has an entry only once it searches
+/// the device.
 enum SinkCostToGo {
     NetBox(CostToGo),
     Device(CostToGo),
+    ConstantDevice,
 }
 
 impl SinkCostToGo {
     #[cfg(feature = "router-profile")]
-    fn cost_to_go(&self) -> &CostToGo {
+    fn cost_to_go(&self) -> Option<&CostToGo> {
         match self {
-            SinkCostToGo::NetBox(cost_to_go) | SinkCostToGo::Device(cost_to_go) => cost_to_go,
+            SinkCostToGo::NetBox(cost_to_go) | SinkCostToGo::Device(cost_to_go) => Some(cost_to_go),
+            SinkCostToGo::ConstantDevice => None,
         }
     }
 }
@@ -384,6 +388,9 @@ fn route_sink(
     sink: &mut SinkCostToGo,
 ) -> Option<Vec<PipId>> {
     let in_box = match sink {
+        SinkCostToGo::ConstantDevice => {
+            panic!("signal net {net_idx:?} has a constant sink entry for {sink_wire:?}")
+        }
         SinkCostToGo::Device(cost_to_go) => {
             return astar_route_nroute(ctx, src_wires, net_idx, state, cost_to_go, weight)
         }
@@ -409,7 +416,7 @@ fn device_sinks(costs_to_go: &FxHashMap<NetId, SinkCostsToGo>) -> usize {
     costs_to_go
         .values()
         .flat_map(|sinks| sinks.values())
-        .filter(|sink| matches!(sink, SinkCostToGo::Device(_)))
+        .filter(|sink| matches!(sink, SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice))
         .count()
 }
 
@@ -468,16 +475,30 @@ fn compute_route_nroute(
                 });
                 route_sink(ctx, &tree_wires, net, state, bbox, sink_wire, weight, sink)
             }
-            _ => const_route_nroute(
-                ctx,
-                sink_wire,
-                const_val,
-                &tree_wires,
-                net,
-                state,
-                &bbox,
-                weight,
-            ),
+            _ => {
+                let search = |bbox: &BoundingBox| {
+                    const_route_nroute(
+                        ctx,
+                        sink_wire,
+                        const_val,
+                        &tree_wires,
+                        net,
+                        state,
+                        bbox,
+                        weight,
+                    )
+                };
+                match costs_to_go.get(&sink_wire) {
+                    Some(SinkCostToGo::ConstantDevice) => search(&device_box(ctx)),
+                    Some(SinkCostToGo::NetBox(_) | SinkCostToGo::Device(_)) => {
+                        panic!("constant net {net:?} has a signal cost-to-go for {sink_wire:?}")
+                    }
+                    None => search(&bbox).or_else(|| {
+                        costs_to_go.insert(sink_wire, SinkCostToGo::ConstantDevice);
+                        search(&device_box(ctx))
+                    }),
+                }
+            }
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)));
@@ -1189,7 +1210,7 @@ impl NRoute {
                     .expect("every overused net was planned in the first pass")
                     .retain(|_, sink| match sink {
                         SinkCostToGo::NetBox(cost_to_go) => *cost_to_go.bbox() == bbox,
-                        SinkCostToGo::Device(_) => true,
+                        SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,
                     });
             }
             #[cfg(feature = "router-profile")]

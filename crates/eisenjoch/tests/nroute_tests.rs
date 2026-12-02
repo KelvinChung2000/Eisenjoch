@@ -5,10 +5,12 @@ use eisenjoch::chipdb::{PipId, WireId};
 use eisenjoch::common::DelayT;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
-use eisenjoch::metrics::compute_bbox;
+use eisenjoch::metrics::{compute_bbox, BoundingBox};
 use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::router::negotiation::NegotiationCfg;
-use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires, unroute_net};
+use eisenjoch::router::net::{
+    collect_routable_nets, collect_sink_wires, resolve_source_wire, unroute_net,
+};
 use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{NRoute, Router, RouterError};
@@ -907,6 +909,78 @@ fn a_sink_with_no_path_in_its_net_box_routes_outside_it(
     validate_all_routed(&ctx).expect("the net is routed");
     let chipdb = ctx.chipdb();
     let net_box = compute_bbox(&ctx, net, cfg.bb_margin);
+    let outside = ctx
+        .design
+        .net(net)
+        .wires
+        .values()
+        .filter_map(|entry| entry.pip)
+        .any(|pip| {
+            let (x, y) = chipdb.tile_xy(pip.tile());
+            !net_box.contains(x, y)
+        });
+    assert_eq!(outside, leaves_box);
+    assert_eq!(report.iterations[0].device_sinks, usize::from(leaves_box));
+}
+
+fn corner_gnd_to_logic_tile() -> (Context, NetId) {
+    let mut ctx = common::make_example_context();
+    let driver = common::add_cell(&mut ctx, "gnd", "GND_DRV");
+    let reader = common::add_cell(&mut ctx, "reader", "LUT6");
+    let corner = ctx.chipdb().tile_by_xy(0, 0);
+    let gnd_drv = ctx
+        .chipdb()
+        .bels()
+        .find(|&bel| bel.tile() == corner && ctx.chipdb().bel_name(bel) == "GND_DRV")
+        .expect("the corner tile has a GND_DRV BEL");
+    assert!(ctx.bind_bel(gnd_drv, driver, PlaceStrength::Placer));
+    let lut = logic_bel(&ctx, "L0_LUT");
+    assert!(ctx.bind_bel(lut, reader, PlaceStrength::Placer));
+    let net = common::add_net(&mut ctx, "tie");
+    common::drive(&mut ctx, net, driver, "GND");
+    common::sink(&mut ctx, net, reader, "I[0]");
+    (ctx, net)
+}
+
+fn block_constant_wires_in_box(ctx: &mut Context, net: NetId, net_box: BoundingBox) {
+    let chipdb = ctx.chipdb();
+    let source = resolve_source_wire(ctx, net)
+        .expect("the driver is placed")
+        .expect("the net has a driver");
+    let const_value = chipdb.wire_info(source).const_value;
+    let blocked: Vec<WireId> = chipdb
+        .wires()
+        .map(|wire| chipdb.canonical_wire(wire))
+        .filter(|&wire| wire != source && chipdb.wire_info(wire).const_value == const_value)
+        .filter(|&wire| {
+            let (x, y) = chipdb.tile_xy(wire.tile());
+            net_box.contains(x, y)
+        })
+        .collect();
+    assert!(!blocked.is_empty(), "the box holds constant wires to block");
+    let blocker = common::add_net(ctx, "blocker");
+    for wire in blocked {
+        ctx.bind_wire(wire, blocker, PlaceStrength::User);
+        ctx.design
+            .net_edit(blocker)
+            .add_wire(wire, None, PlaceStrength::User);
+    }
+}
+
+#[rstest]
+#[case::constant_wire_in_the_box(false)]
+#[case::constant_wires_in_the_box_bound_elsewhere(true)]
+fn a_constant_sink_with_no_path_in_its_net_box_routes_outside_it(#[case] leaves_box: bool) {
+    let (mut ctx, net) = corner_gnd_to_logic_tile();
+    let cfg = single_tile_cfg();
+    let net_box = compute_bbox(&ctx, net, cfg.bb_margin);
+    if leaves_box {
+        block_constant_wires_in_box(&mut ctx, net, net_box);
+    }
+    let report = NRoute
+        .route_nets_report(&mut ctx, &cfg, &[net])
+        .expect("the sink has a path from a constant wire on the device");
+    let chipdb = ctx.chipdb();
     let outside = ctx
         .design
         .net(net)
