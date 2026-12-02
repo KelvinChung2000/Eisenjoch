@@ -4,6 +4,11 @@
 //! every net is replanned each pass until no routing node is overused, and
 //! the converged plans are then bound into the context.
 
+pub mod cost_to_go;
+#[cfg(feature = "router-profile")]
+pub mod profile;
+pub mod two_heap;
+
 use crate::chipdb::{PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::Context;
@@ -19,15 +24,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
-use super::astar::{default_pip_cost, uphill_search_to, PathCostModel, VisitBudget};
-use super::common::{
+use super::negotiation::{NegotiationCfg, NegotiationState};
+use super::net::{
     apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
-    resolve_source_wire, source_wire_const_value, NegotiationCfg, NegotiationState, RoutePlan,
-    SinkRoute,
+    resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
 };
-use super::cost_to_go::{CostToGo, FloorPenalty};
-use super::two_heap::two_heap_search;
+use super::search::astar::{default_pip_cost, uphill_search_to, PathCostModel, VisitBudget};
 use super::RouterError;
+use cost_to_go::{CostToGo, FloorPenalty};
+use two_heap::two_heap_search;
 
 const R2_COST_SCALE: f64 = 100.0;
 const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> 12;
@@ -213,7 +218,7 @@ pub fn astar_route_r2(
     let start = Instant::now();
     let result = two_heap_search(ctx, &costs, src_wires, cost_to_go);
     #[cfg(feature = "router-profile")]
-    super::profile::record_forward_search(
+    profile::record_forward_search(
         ctx,
         &SinkSearch { costs, cost_to_go },
         src_wires,
@@ -245,7 +250,7 @@ fn const_route_r2(
     #[cfg(not(feature = "router-profile"))]
     let path = uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path;
     #[cfg(feature = "router-profile")]
-    let path = super::profile::profiled_constant_search(net_idx, sink_wire, || {
+    let path = profile::profiled_constant_search(net_idx, sink_wire, || {
         uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded)
     });
     path
@@ -831,7 +836,7 @@ impl Router2 {
             .map(|&net| sink_weights(&timing, net))
             .collect::<Result<Vec<_>, _>>()?;
         #[cfg(feature = "router-profile")]
-        super::profile::begin_iteration(0, &negotiation.state);
+        profile::begin_iteration(0, &negotiation.state);
         let initial: Vec<(RoutePlan, SinkCostsToGo)> = sources
             .par_iter()
             .zip(&weights)
@@ -856,7 +861,7 @@ impl Router2 {
         }
         negotiation.offer_live(ctx, 0)?;
         #[cfg(feature = "router-profile")]
-        super::profile::end_pass_footprint(0, &costs_to_go);
+        profile::end_pass_footprint(0, &costs_to_go);
         let timing_refresh = timing
             .as_mut()
             .map(|timing| timing.refresh(ctx, &negotiation.plans, &routed))
@@ -883,14 +888,14 @@ impl Router2 {
                     .retain(|_, cost_to_go| *cost_to_go.bbox() == bbox);
             }
             #[cfg(feature = "router-profile")]
-            super::profile::scan_overused_connections(
+            profile::scan_overused_connections(
                 ctx,
                 iteration,
                 &negotiation.state,
                 negotiation.plans.values().map(|planned| &planned.plan),
             );
             #[cfg(feature = "router-profile")]
-            super::profile::begin_iteration(iteration, &negotiation.state);
+            profile::begin_iteration(iteration, &negotiation.state);
             let replanned = negotiation.planned_nets();
             for &net in &replanned {
                 negotiation.withdraw(net);
@@ -914,7 +919,7 @@ impl Router2 {
                 .map(|timing| timing.refresh(ctx, &negotiation.plans, &replanned))
                 .transpose()?;
             #[cfg(feature = "router-profile")]
-            super::profile::end_pass_footprint(iteration, &costs_to_go);
+            profile::end_pass_footprint(iteration, &costs_to_go);
             let record = IterationRecord {
                 replanned_nets: replanned.len(),
                 widened_nets: widened.len(),
@@ -931,7 +936,7 @@ impl Router2 {
         }
 
         #[cfg(feature = "router-profile")]
-        super::profile::end_routing();
+        profile::end_routing();
         let overused = negotiation.overused_wires();
         if overused != 0 {
             return Err(RouterError::Congestion(cfg.max_iterations, overused));

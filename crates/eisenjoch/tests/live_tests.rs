@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use eisenjoch::context::Context;
 use eisenjoch::live::{Cancelled, Live, LiveProgress};
+use eisenjoch::output::routed_json::routed_json;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::PlacerError;
-use eisenjoch::routed_json::routed_json;
-use eisenjoch::router::common::collect_routable_nets;
+use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::router2::Router2Cfg;
 use eisenjoch::router::{Router, Router2, RouterError};
 use serde_json::{Map, Value};

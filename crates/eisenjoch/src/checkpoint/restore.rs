@@ -8,7 +8,7 @@ use crate::chipdb::{BelId, PipId, WireId};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, NetId};
-use crate::router::common::bind_route;
+use crate::router::net::bind_route;
 
 /// Report of what was restored from a checkpoint.
 pub struct RestoreReport {

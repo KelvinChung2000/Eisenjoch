@@ -19,13 +19,14 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
-LOG_DIR = Path("/tmp/claude-1000/quality_ablation")
+LOG_DIR = Path(tempfile.gettempdir()) / "eisenjoch_quality_ablation"
 
 FLOOR_SCRIPT = """
 import eisenjoch

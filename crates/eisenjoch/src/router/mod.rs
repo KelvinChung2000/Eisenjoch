@@ -1,25 +1,31 @@
 //! Router trait and implementations.
+//!
+//! - [`search`] is the A* kernel, lookahead and canned query that every router
+//!   (and the placer's routability check) searches with.
+//! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
+//!   PathFinder congestion state and post-route checks the routers share.
+//! - [`router1`], [`router2`] and [`raster`] are the routers; [`edit`] makes
+//!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
+//!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
 
-pub mod astar;
-pub mod common;
-pub mod cost_to_go;
 pub mod edit;
-pub mod lookahead;
-pub mod maze;
 pub mod native;
-#[cfg(feature = "router-profile")]
-pub mod profile;
+pub mod negotiation;
+pub mod net;
 pub mod raster;
+pub mod router1;
 pub mod router2;
+pub mod search;
 pub mod timing_refine;
-pub mod traits;
-pub mod two_heap;
+pub mod validate;
 
-pub use common::{NegotiationCfg, NegotiationState};
-pub use maze::Router1;
+pub use negotiation::{NegotiationCfg, NegotiationState};
 pub use raster::RasterRouter;
+pub use router1::Router1;
 pub use router2::Router2;
-pub use traits::Router;
+
+use crate::context::Context;
+use crate::netlist::NetId;
 
 // ---------------------------------------------------------------------------
 // Unified error type
@@ -37,7 +43,7 @@ pub enum RouterError {
     /// Post-route validation against the cell netlist failed.
     ///
     /// The payload is a multi-line diagnostic produced by
-    /// [`common::validate_all_routed`].
+    /// [`validate::validate_all_routed`].
     #[error("{0}")]
     ValidationFailed(String),
     /// A converged plan could not bind a wire in the context.
@@ -64,4 +70,42 @@ pub enum RouterError {
     /// Generic router error.
     #[error("Router error: {0}")]
     Generic(String),
+}
+
+/// Trait for routing algorithms.
+pub trait Router {
+    type Config;
+
+    /// Full routing of all unrouted nets.
+    fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError>;
+
+    /// Route a single net. Used by incremental flows.
+    ///
+    /// Default: returns error indicating incremental routing is not supported.
+    fn route_net(
+        &self,
+        ctx: &mut Context,
+        cfg: &Self::Config,
+        net: NetId,
+    ) -> Result<(), RouterError> {
+        let _ = (ctx, cfg, net);
+        Err(RouterError::Generic(
+            "incremental routing not supported by this algorithm".into(),
+        ))
+    }
+
+    /// Route a set of nets. Used by incremental flows.
+    ///
+    /// Default: calls `route_net()` for each net.
+    fn route_nets(
+        &self,
+        ctx: &mut Context,
+        cfg: &Self::Config,
+        nets: &[NetId],
+    ) -> Result<(), RouterError> {
+        for &net in nets {
+            self.route_net(ctx, cfg, net)?;
+        }
+        Ok(())
+    }
 }

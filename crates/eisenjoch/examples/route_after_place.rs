@@ -18,7 +18,7 @@ use eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
 use eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use eisenjoch::placer::Placer;
-use eisenjoch::router::common::collect_routable_nets;
+use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use eisenjoch::router::Router;
 use std::env;
@@ -110,7 +110,7 @@ fn main() {
     if let Some(binary) = env::var_os("EISENJOCH_NATIVE_ROUTER2") {
         let start = Instant::now();
         eisenjoch::router::native::route(&mut ctx, &binary, 42).expect("native router2");
-        eisenjoch::router::common::validate_all_routed(&ctx).expect("physical route validation");
+        eisenjoch::router::validate::validate_all_routed(&ctx).expect("physical route validation");
         if let Some(path) = env::var_os("EISENJOCH_ROUTE_CHECKPOINT") {
             eisenjoch::checkpoint::save(&ctx, Path::new(&path)).expect("save routed checkpoint");
         }
@@ -222,7 +222,7 @@ nets_with_routing={routed} alive_nets={alive} routable={}",
     );
     // The raster pass limit can fire on tile usage even when every sink
     // has a conflict-free path. Inspect the actual final bindings as well.
-    if let Err(err) = eisenjoch::router::common::validate_all_routed(&ctx) {
+    if let Err(err) = eisenjoch::router::validate::validate_all_routed(&ctx) {
         println!("ROUTE_CONNECTIVITY invalid");
         eprintln!("{err}");
     } else {

@@ -1,8 +1,8 @@
 //! Generic `opt_trans` trace driver: run the placer on any (chipdb, design)
 //! pair and let the per-iter `E_decomp` lines out on stderr.
 //!
-//! Unlike `ot_trace_stereovision3` nothing is hardcoded — both paths are
-//! required env vars and a missing one is a hard error, not a default.
+//! Both paths are required env vars and a missing one is a hard error, not a
+//! default.
 //! FPGA01 in particular lives only in the main checkout: `benchmark/**/*.json`
 //! is gitignored, so it never materialises inside a worktree.
 //!

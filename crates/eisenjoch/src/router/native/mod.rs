@@ -1,12 +1,12 @@
 //! Exchange a fixed placement and its physical routing graph with nextpnr-generic.
 //! The generic timing model is for connectivity experiments, not timing signoff.
+use super::net::{
+    apply_route_plan, collect_routable_nets, resolve_source_wire, unroute_net, RoutePlan, SinkRoute,
+};
+use super::validate::validate_all_routed;
 use crate::chipdb::PipId;
 use crate::context::Context;
 use crate::netlist::NetId;
-use crate::router::common::{
-    apply_route_plan, collect_routable_nets, resolve_source_wire, unroute_net, validate_all_routed,
-    RoutePlan, SinkRoute,
-};
 use anyhow::{ensure, Context as _, Result};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -69,7 +69,7 @@ pub fn route(ctx: &mut Context, binary: &OsStr, seed: u64) -> Result<()> {
         return Ok(());
     }
     let mut script = tempfile::Builder::new().suffix(".py").tempfile()?;
-    script.write_all(include_bytes!("native_router2.py"))?;
+    script.write_all(include_bytes!("router2.py"))?;
     script.flush()?;
     let mut child = Command::new(binary)
         .args(["--router", "router2", "--threads", "1", "--seed"])

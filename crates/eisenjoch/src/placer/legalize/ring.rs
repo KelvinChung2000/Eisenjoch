@@ -6,12 +6,12 @@ use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::common::TypeAwarePlacement;
 use crate::placer::legalize::common::{
     build_cell_legality_cache, cluster_is_legal_cached, place_cluster_children,
     unbind_movable_cells, CellLegalityCache, DriverNodeRegistry,
 };
 use crate::placer::legalize::snap::snap_to_clb_grid;
+use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -58,10 +58,7 @@ pub fn legalize_ring(
     // search starts at a tile that already has free capacity instead of at
     // the over-saturated centroid.  Disable with EISENJOCH_RING_PRESPREAD=0.
     let t_phase = std::time::Instant::now();
-    let prespread_enabled = std::env::var("EISENJOCH_RING_PRESPREAD")
-        .ok()
-        .map(|v| v != "0")
-        .unwrap_or(true);
+    let prespread_enabled = crate::env::switch("EISENJOCH_RING_PRESPREAD").unwrap_or(true);
     let (phys_x_owned, phys_y_owned, prespread_used) = if prespread_enabled {
         let (sx, sy) = snap_to_clb_grid(ctx, idx_to_cell, phys_x, phys_y, type_aware);
         (sx, sy, true)

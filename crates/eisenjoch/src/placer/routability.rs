@@ -27,7 +27,7 @@
 //! is no structural way to identify them from the netlist alone, so they
 //! either drain through fabric or land in the inconclusive bucket.
 //!
-//! The global pass is *not* a Dijkstra over the kernel A* (`router::astar`):
+//! The global pass is *not* a Dijkstra over the kernel A* (`router::search::astar`):
 //! the kernel's bbox filter only constrains pip destinations, so a single
 //! mega-node (e.g. a 65 K-peer clock distribution wire) can pull tens of
 //! thousands of out-of-bbox peers into the search and burn the visit
@@ -39,7 +39,9 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::netlist::{CellPin, NetId};
-use crate::router::astar::{astar_search, AStarExit, AStarOptions, PathCostModel, VisitBudget};
+use crate::router::search::astar::{
+    astar_search, AStarExit, AStarOptions, PathCostModel, VisitBudget,
+};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
@@ -497,11 +499,7 @@ fn check_net_global(
 
     let result = multi_target_search(ctx, src_wire, &sinks, &bbox, ownership, net_id, visit_limit);
 
-    if std::env::var("EISENJOCH_OT_GLOBAL_BBOX_HIST")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if crate::env::flag("EISENJOCH_OT_GLOBAL_BBOX_HIST") {
         eprintln!(
             "global-result: net={:?} area={} reached={}/{} visited={} drained={}",
             net_id,

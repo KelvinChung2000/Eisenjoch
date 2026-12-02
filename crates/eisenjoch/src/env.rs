@@ -42,6 +42,23 @@ where
     }
 }
 
+/// Read the on/off knob `name`, or `None` when it is unset. `1`/`true` is on
+/// and `0`/`false` is off, in any case. Any other value panics, so a typo
+/// cannot pass as the knob at its default.
+pub fn switch(name: &str) -> Option<bool> {
+    let raw = var::<String>(name)?;
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => panic!("{name}={raw:?} is not on/off. Set it to 1 or 0, or unset it."),
+    }
+}
+
+/// An off-by-default knob: [`switch`], with unset meaning off.
+pub fn flag(name: &str) -> bool {
+    switch(name).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

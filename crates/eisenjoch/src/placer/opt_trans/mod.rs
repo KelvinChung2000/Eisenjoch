@@ -11,6 +11,7 @@ mod demand;
 pub(crate) mod diag;
 pub(crate) mod displacement;
 pub mod fsm;
+pub mod legality;
 pub(crate) mod network;
 pub mod path_solver;
 pub(crate) mod region_min;
@@ -24,7 +25,6 @@ use rustc_hash::FxHashSet;
 
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::common;
 use crate::placer::PlacerError;
 
 pub struct PlacerOptTrans;
@@ -43,6 +43,6 @@ impl super::Placer for PlacerOptTrans {
         cells: &[CellId],
     ) -> Result<(), PlacerError> {
         let target: FxHashSet<CellId> = cells.iter().copied().collect();
-        common::with_locked_others(ctx, &target, |ctx| place_opt_trans(ctx, cfg))
+        super::with_locked_others(ctx, &target, |ctx| place_opt_trans(ctx, cfg))
     }
 }

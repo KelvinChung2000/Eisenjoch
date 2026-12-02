@@ -6,13 +6,13 @@
 
 use crate::common::IdString;
 use crate::context::Context;
-use crate::placer::common;
+use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
 use crate::placer::report;
 use crate::placer::PlacerError;
 use rayon::{prelude::*, ThreadPoolBuilder};
 
-use crate::placer::common::TypeAwarePlacement;
+use crate::placer::type_aware::TypeAwarePlacement;
 
 use super::config::OptTransPlacerCfg;
 use super::coord_descent::DcdInputs;
@@ -32,7 +32,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     crate::solver::set_solver_threads(cfg.num_threads);
 
     let target_scale = 1.0;
-    let (cell_to_idx, idx_to_cell) = common::collect_movable_cells(ctx);
+    let (cell_to_idx, idx_to_cell) = init::collect_movable_cells(ctx);
     eprintln!(
         "  ALG_T collect_movable: {:.1}s",
         t_alg.elapsed().as_secs_f64()
@@ -64,17 +64,17 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
 
     match cfg.init_strategy {
         super::config::InitStrategy::Centroid => {
-            common::init_positions_center_drop(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
+            init::init_positions_center_drop(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
         }
         super::config::InitStrategy::Topological => {
-            common::init_positions_topological(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
+            init::init_positions_topological(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
         }
         _ => {
-            common::init_positions_from_bels(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
+            init::init_positions_from_bels(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
         }
     }
 
-    if std::env::var("EISENJOCH_OT_DUMP_DIST").ok().as_deref() == Some("1") {
+    if crate::env::flag("EISENJOCH_OT_DUMP_DIST") {
         report_distribution("init", &cell_x, &cell_y, phys_max_x, phys_max_y);
     }
 
@@ -156,8 +156,8 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
                     }
                 }
             }
-            common::initial_placement(ctx)?;
-            common::init_positions_from_bels(ctx, &idx_to_cell, &mut wx, &mut wy);
+            init::initial_placement(ctx)?;
+            init::init_positions_from_bels(ctx, &idx_to_cell, &mut wx, &mut wy);
             solve_pool.install(|| {
                 wx.par_iter_mut().for_each(|v| *v -= network.x0 as f64);
                 wy.par_iter_mut().for_each(|v| *v -= network.y0 as f64);
@@ -210,11 +210,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     eprintln!("  ALG_T dcd_done: {:.2}s", t_alg.elapsed().as_secs_f64());
     super::coord_descent::report_collect_time();
 
-    if std::env::var("EISENJOCH_OT_DUMP_SPAN_USAGE")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if crate::env::flag("EISENJOCH_OT_DUMP_SPAN_USAGE") {
         network.report_span_utilization("post-DCD");
     }
 
@@ -226,13 +222,13 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     // them inside `place()` charged us for measurement HeAP is not charged
     // for. `EISENJOCH_OT_REPORT_HPWL=1` puts them back for anything that parses
     // the lines.
-    let report_hpwl = std::env::var("EISENJOCH_OT_REPORT_HPWL").ok().as_deref() == Some("1");
+    let report_hpwl = crate::env::flag("EISENJOCH_OT_REPORT_HPWL");
     if report_hpwl {
         let pre_legal_hpwl = continuous_hpwl(ctx, &cell_to_idx, &phys_x, &phys_y);
         eprintln!("Pre-legalization: HPWL={:.0}", pre_legal_hpwl);
     }
 
-    if std::env::var("EISENJOCH_OT_DUMP_DIST").ok().as_deref() == Some("1") {
+    if crate::env::flag("EISENJOCH_OT_DUMP_DIST") {
         report_distribution("DCD-end", &phys_x, &phys_y, phys_max_x, phys_max_y);
     }
 
@@ -242,11 +238,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         t_alg.elapsed().as_secs_f64()
     );
 
-    if std::env::var("EISENJOCH_OT_CHECK_ROUTABILITY")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if crate::env::flag("EISENJOCH_OT_CHECK_ROUTABILITY") {
         let report_g = crate::placer::routability::check_routability_global(ctx);
         eprintln!(
             "Routability (global): {} nets ({} skipped) in {:.1}ms, {} infeasible, {} inconclusive",
@@ -296,11 +288,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     // the 5.3s run -- more than legalisation. HeAP's driver computes its
     // equivalent after stopping the clock, so leaving this on by default made
     // every place-time comparison against it wrong by that much.
-    if std::env::var("EISENJOCH_OT_REPORT_TOP_NETS")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if crate::env::flag("EISENJOCH_OT_REPORT_TOP_NETS") {
         report::report_top_net_hpwl(ctx, 10);
     }
     report::dump_position_csv_from_env(

@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -23,7 +24,7 @@ REPO = Path(__file__).resolve().parents[3]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
 DEFAULT_VARIANTS = ("flat", "disp_pure", "disp_sparse", "corridor", "corridor_warm")
-LOG_DIR = Path("/tmp/claude-1000/sweep_logs")
+LOG_DIR = Path(tempfile.gettempdir()) / "eisenjoch_sweep_logs"
 
 DIAG_RE = re.compile(
     r"\[diag\] iter=(\d+) pipes=\d+ p50=([\d.]+) p90=([\d.]+) p99=([\d.]+) "

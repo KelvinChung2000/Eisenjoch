@@ -37,6 +37,6 @@ impl super::Placer for PlacerSa {
     ) -> Result<(), super::PlacerError> {
         use rustc_hash::FxHashSet;
         let cells_set: FxHashSet<CellId> = cells.iter().copied().collect();
-        super::common::with_locked_others(ctx, &cells_set, |ctx| place_sa(ctx, cfg))
+        super::with_locked_others(ctx, &cells_set, |ctx| place_sa(ctx, cfg))
     }
 }

@@ -4,7 +4,7 @@ use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::metrics::{net_hpwl, total_hpwl};
 use eisenjoch::netlist::PortType;
-use eisenjoch::placer::common::initial_placement;
+use eisenjoch::placer::init::initial_placement;
 use eisenjoch::placer::sa::{revert_swap, try_swap, CongestionCache};
 
 #[test]

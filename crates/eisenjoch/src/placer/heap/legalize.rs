@@ -1,8 +1,8 @@
 use crate::context::Context;
 use crate::metrics::{compute_net_demand, compute_tile_capacities};
-use crate::placer::common::TypeAwarePlacement;
 use crate::placer::legalize::common::{verify_cluster_placement, verify_shared_mux_legality};
 use crate::placer::legalize::sorted::sorted_legalize;
+use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 use super::state::HeapState;

@@ -33,13 +33,13 @@ re-porting `placer_heap.cc` and `router1.cc` only.
    samples against the next power of two. eisenjoch's current
    `context/rng.rs` is plain xorshift64 (shifts 13/7/17, modulo bias) — a
    completely different stream. Seeds are meaningless across the two.
-4. **Do not touch Kelvin's own work.** `placer/opt_trans/`, `router/raster.rs`,
-   `router/astar.rs`, `router/lookahead.rs` are the subject of the comparison,
+4. **Do not touch Kelvin's own work.** `placer/opt_trans/`, `router/raster/`,
+   `router/search/astar.rs`, `router/search/lookahead.rs` are the subject of the comparison,
    not the baseline. Leave them compiling and passing their tests. This is a
    behavioural no-touch on the algorithms, not a promise of zero textual churn
    — see the RNG note below.
 5. **The ported routers are self-contained.** They do not reuse
-   `router/common.rs` (`NegotiationState`, 1143 lines): that is the substrate
+   `router/negotiation.rs` (`NegotiationState`, 1143 lines): that is the substrate
    `raster` sits on, i.e. Kelvin's work. nextpnr's router1 and router2 each
    carry their own bookkeeping anyway, so mirroring their file structure is
    both more faithful and keeps the baseline free of shared plumbing.
@@ -96,7 +96,7 @@ And the `TimingAnalyser` surface router2 and placer1 need. `port_criticality`
 already matches nextpnr's `get_criticality(CellPortKey)`; missing are
 `set_route_delay`, and the `setup_only` / `with_clock_skew` mode flags.
 
-`placer/common.rs` (2187 lines) is *not* a port of `place_common.cc` — it is
+`placer/common.rs` (2187 lines, since split into `placer/{init,analytic,validate,type_aware}.rs`) is *not* a port of `place_common.cc` — it is
 eisenjoch's own `TypeAwarePlacement` / `MuxSlotTracker` / `CellValidityMask`.
 It stays where it is; `opt_trans` depends on it.
 
@@ -107,8 +107,8 @@ It stays where it is; `opt_trans` depends on it.
 | `placer1.cc` | 1289 | `placer/sa/` | 511 |
 | `placer_heap.cc` | 2191 | `placer/heap/` | 809 |
 | `placer_static.cc` + `static_util.h` | 1888 | `placer/electro_place/` | 620 |
-| `router1.cc` | 1495 | `router/maze.rs` | 671 |
-| `router2.cc` | 1868 | `router/router2.rs` | 315 |
+| `router1.cc` | 1495 | `router/router1.rs` | 671 |
+| `router2.cc` | 1868 | `router/router2/mod.rs` | 315 |
 
 Every one of these is currently a sketch, not just heap and electrostatic.
 

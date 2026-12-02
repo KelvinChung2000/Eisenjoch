@@ -1,7 +1,7 @@
 //! Per-tile-type PIP graph + boundary-wire classification.
 //!
 //! Shared between `placer::opt_trans` (switch-matrix cost cache) and
-//! `router::lookahead` (per-class span heuristic). Both consumers need:
+//! `router::search::lookahead` (per-class span heuristic). Both consumers need:
 //!   * A CSR of intra-tile PIP connectivity keyed by wire index.
 //!   * Each boundary wire's dominant-axis `Side` and `span_bucket`
 //!     (one-hop reach categorised by the chipdb's natural span tiers).

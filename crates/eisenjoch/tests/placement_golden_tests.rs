@@ -15,12 +15,12 @@ mod common;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, PortType, Rect};
-use eisenjoch::placer::common::TypeAwarePlacement;
 use eisenjoch::placer::electro_place::{place_electro, ElectroPlaceCfg};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::legalize::create_legalizer;
 use eisenjoch::placer::place_common::legalise_relative_constraints;
 use eisenjoch::placer::sa::{place_sa, PlacerSaCfg};
+use eisenjoch::placer::type_aware::TypeAwarePlacement;
 use eisenjoch::placer::{refine_placement, RefineCfg};
 
 const GOLDEN: &str = "tests/fixtures/placement_golden.txt";
@@ -249,7 +249,7 @@ fn run_all() -> String {
     record(&mut out, "electro", &ctx, r);
 
     let mut ctx = build_design();
-    let r = eisenjoch::placer::common::initial_placement_topological(&mut ctx);
+    let r = eisenjoch::placer::init::initial_placement_topological(&mut ctx);
     record(&mut out, "initial_placement_topological", &ctx, r);
 
     for name in ["sorted", "ring", "snap", "bipartite", "greedy"] {

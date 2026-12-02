@@ -21,7 +21,7 @@ use crate::chipdb::{PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::NetId;
-use crate::routed_json::{bel_name, routed_json, routing, RoutedJsonError};
+use crate::output::routed_json::{bel_name, routed_json, routing, RoutedJsonError};
 
 /// A net in a router's working plans: its wires, each with the pip that drives it.
 pub type PlannedNet = (NetId, Vec<(WireId, Option<PipId>)>);

@@ -15,13 +15,14 @@ import csv
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
-LOG_DIR = Path("/tmp/claude-1000/pnr_sweep")
+LOG_DIR = Path(tempfile.gettempdir()) / "eisenjoch_pnr_sweep"
 
 OT_VARIANTS = ("flat", "disp_pure", "disp_sparse", "corridor", "corridor_warm")
 

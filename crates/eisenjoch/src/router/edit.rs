@@ -8,12 +8,12 @@ use std::iter;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::astar::{astar_search, default_pip_cost, AStarOptions, PathCostModel};
+use super::search::astar::{astar_search, default_pip_cost, AStarOptions, PathCostModel};
 use crate::chipdb::{PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellPin, NetId};
-use crate::routed_json::{pip_name, wire_name};
+use crate::output::routed_json::{pip_name, wire_name};
 
 /// Why an arc edit was rejected. Names follow upstream nextpnr's wire and pip names.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

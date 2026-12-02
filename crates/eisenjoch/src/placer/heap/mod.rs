@@ -27,8 +27,6 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashSet;
 
-use super::common;
-
 /// HeAP analytical placer.
 pub struct PlacerHeap;
 
@@ -46,6 +44,6 @@ impl super::Placer for PlacerHeap {
         cells: &[CellId],
     ) -> Result<(), super::PlacerError> {
         let cells_set: FxHashSet<CellId> = cells.iter().copied().collect();
-        common::with_locked_others(ctx, &cells_set, |ctx| place_heap(ctx, cfg))
+        super::with_locked_others(ctx, &cells_set, |ctx| place_heap(ctx, cfg))
     }
 }

@@ -12,7 +12,7 @@ use eisenjoch::context::{BelPin, Context};
 use eisenjoch::netlist::CellId;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::read_packed;
-use eisenjoch::router::maze::Router1Cfg;
+use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::{Router, Router1};
 
 // =====================================================================
@@ -1233,8 +1233,8 @@ fn route_all_via_trait() {
 /// that fixed it: a rule banning some bels must push every cell elsewhere.
 #[test]
 fn sorted_legalize_honours_the_arch_validity_rule() {
-    use eisenjoch::placer::common::TypeAwarePlacement;
     use eisenjoch::placer::legalize::sorted_legalize;
+    use eisenjoch::placer::type_aware::TypeAwarePlacement;
 
     // How many of the bucket's bels the rule rejects.
     for banned in [0usize, 2usize] {
@@ -1310,7 +1310,7 @@ fn pin_access_legalization_uses_the_dedicated_lut_to_ff_pip() {
     Router1
         .route_net(&mut ctx, &Router1Cfg::default(), net)
         .unwrap();
-    eisenjoch::router::common::validate_all_routed(&ctx).unwrap();
+    eisenjoch::router::validate::validate_all_routed(&ctx).unwrap();
     assert_eq!(
         ctx.net(net)
             .wires()

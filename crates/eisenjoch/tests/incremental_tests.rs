@@ -4,7 +4,7 @@ use eisenjoch::checkpoint;
 use eisenjoch::placer::heap::PlacerHeapCfg;
 use eisenjoch::placer::sa::PlacerSaCfg;
 use eisenjoch::placer::{Placer, PlacerHeap, PlacerSa};
-use eisenjoch::router::maze::{Router1, Router1Cfg};
+use eisenjoch::router::router1::{Router1, Router1Cfg};
 use eisenjoch::router::Router;
 
 // =============================================================

@@ -14,7 +14,7 @@ pub mod sorted;
 
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::common::TypeAwarePlacement;
+use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 pub use bipartite::{BipartiteLegalizer, DistanceCost, LegalizeCost};
@@ -80,7 +80,7 @@ pub fn create_legalizer(name: &str) -> Box<dyn Legalizer> {
 pub(crate) fn leg_timers() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("EISENJOCH_LEG_TIMERS").ok().as_deref() == Some("1"))
+    *ON.get_or_init(|| crate::env::flag("EISENJOCH_LEG_TIMERS"))
 }
 
 pub fn legalize(

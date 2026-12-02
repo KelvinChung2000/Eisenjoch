@@ -3,7 +3,6 @@
 use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashMap;
-use std::env;
 
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
@@ -81,9 +80,9 @@ pub fn continuous_line_estimate(
 ) -> f64 {
     let coord_scale = 1.0;
     let width = ctx.chipdb().width();
-    let skip_constants = env::var("EISENJOCH_OT_INCLUDE_CONSTANTS").ok().as_deref() != Some("1");
-    let skip_clocks = env::var("EISENJOCH_OT_EXCLUDE_CLOCKS").ok().as_deref() == Some("1")
-        || env::var("EISENJOCH_OT_EXCLUDE_GLOBALS").ok().as_deref() == Some("1");
+    let skip_constants = !crate::env::flag("EISENJOCH_OT_INCLUDE_CONSTANTS");
+    let skip_clocks = crate::env::flag("EISENJOCH_OT_EXCLUDE_CLOCKS")
+        || crate::env::flag("EISENJOCH_OT_EXCLUDE_GLOBALS");
     let net_ids: Vec<_> = ctx
         .design
         .iter_alive_nets()

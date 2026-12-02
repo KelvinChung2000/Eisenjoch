@@ -167,12 +167,11 @@ fn place_otb(ctx: &mut Context) {
 }
 
 fn main() {
-    let chipdb_path = std::env::args().nth(1).unwrap_or_else(|| {
-        "/home/kelvin/side-project/eisenjoch/chip_database/xc7_large.bin".into()
-    });
-    let design_path = std::env::args().nth(2).unwrap_or_else(|| {
-        "/home/kelvin/side-project/eisenjoch/benchmark/output/stereovision3.json".into()
-    });
+    let mut args = std::env::args().skip(1);
+    let (Some(chipdb_path), Some(design_path)) = (args.next(), args.next()) else {
+        eprintln!("usage: probe_driver_skip_diag <chipdb.bin> <design.json>");
+        std::process::exit(2);
+    };
 
     println!("========== Placing with HeAP ==========");
     let mut ctx_heap = load_fresh(&chipdb_path, &design_path);

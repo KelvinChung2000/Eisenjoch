@@ -11,7 +11,7 @@ use eisenjoch::chipdb::{BelDataPod, BelId, ChipDb, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::PortType;
-use eisenjoch::router::common::is_global_net;
+use eisenjoch::router::net::is_global_net;
 use std::path::PathBuf;
 
 fn example_bytes() -> Vec<u8> {

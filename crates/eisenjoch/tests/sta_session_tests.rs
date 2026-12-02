@@ -10,10 +10,10 @@ use eisenjoch::common::{ClockEdge, DelayT};
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, NetId, Property};
+use eisenjoch::output::report_json::report_json;
 use eisenjoch::packer::passes::remove_nextpnr_iobs;
-use eisenjoch::report_json::report_json;
-use eisenjoch::router::common::{bind_route, unroute_net};
-use eisenjoch::router::maze::Router1Cfg;
+use eisenjoch::router::net::{bind_route, unroute_net};
+use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::{Router, Router1};
 use eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, CritNorm,

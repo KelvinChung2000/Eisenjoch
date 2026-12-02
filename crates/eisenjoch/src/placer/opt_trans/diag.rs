@@ -1,6 +1,6 @@
 //! Diagnostic instrumentation for the DCD placer.
 //!
-//! Enabled by `EISENJOCH_OT_DIAG=1`. Output directory defaults to `/tmp/claude/ot_diag`
+//! Enabled by `EISENJOCH_OT_DIAG=1`. Output directory defaults to `$TMPDIR/eisenjoch_ot_diag`
 //! or `EISENJOCH_OT_DIAG_DIR`. Emits per-sweep CSVs for plateau shape, move magnitude,
 //! oscillation history, per-net HPWL, and a final pipe usage histogram.
 //!
@@ -90,10 +90,9 @@ pub struct DiagCtx {
 
 impl DiagCtx {
     pub fn from_env() -> Self {
-        let enabled = std::env::var("EISENJOCH_OT_DIAG").ok().as_deref() == Some("1");
-        let out_dir = std::env::var("EISENJOCH_OT_DIAG_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/tmp/claude/ot_diag"));
+        let enabled = crate::env::flag("EISENJOCH_OT_DIAG");
+        let out_dir = crate::env::var::<PathBuf>("EISENJOCH_OT_DIAG_DIR")
+            .unwrap_or_else(|| std::env::temp_dir().join("eisenjoch_ot_diag"));
         if enabled {
             let _ = fs::create_dir_all(&out_dir);
         }

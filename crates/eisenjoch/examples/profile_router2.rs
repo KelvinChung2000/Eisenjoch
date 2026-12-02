@@ -17,11 +17,11 @@ use eisenjoch::netlist::NetId;
 use eisenjoch::packer;
 use eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use eisenjoch::placer::Placer;
-use eisenjoch::router::common::{
+use eisenjoch::router::net::{
     collect_routable_nets, collect_sink_wires, is_global_net, resolve_source_wire,
     source_wire_const_value,
 };
-use eisenjoch::router::profile::{self, CeilingHeuristic, Profile};
+use eisenjoch::router::router2::profile::{self, CeilingHeuristic, Profile};
 use eisenjoch::router::router2::{Router2, Router2Cfg};
 use rustc_hash::FxHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

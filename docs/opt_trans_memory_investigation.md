@@ -418,7 +418,7 @@ Memory and legalization no longer hide it.
 ## Still open, separate from the above
 
 - **Validity mask stores bucket data per cell.** `CellValidityMask`
-  (`placer/common.rs`) is a bitset indexed `cell_idx * W*H + gy*W + gx` =
+  (`placer/opt_trans/legality.rs`) is a bitset indexed `cell_idx * W*H + gy*W + gx` =
   **634 MB** on FPGA01. `build` derives each cell's bits only from
   `ctx.resolve_bucket(cell_type)`, so contents are a function of the bucket,
   never of the cell -- and the log confirms it

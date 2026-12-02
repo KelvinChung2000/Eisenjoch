@@ -6,10 +6,10 @@ use eisenjoch::common::DelayT;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{NetId, PortType};
-use eisenjoch::router::common::{
-    collect_routable_nets, collect_sink_wires, validate_all_routed, NegotiationCfg,
-};
+use eisenjoch::router::negotiation::NegotiationCfg;
+use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires};
 use eisenjoch::router::router2::{DelaySource, Router2Cfg, Router2Report, TimingDrivenCfg};
+use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Router, Router2, RouterError};
 use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
@@ -529,9 +529,9 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
 
 struct ConstModel;
 
-impl eisenjoch::router::astar::PathCostModel for ConstModel {
+impl eisenjoch::router::search::astar::PathCostModel for ConstModel {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        eisenjoch::router::astar::default_pip_cost(ctx, pip)
+        eisenjoch::router::search::astar::default_pip_cost(ctx, pip)
     }
     fn wire_penalty(&self, _ctx: &Context, _wire: WireId) -> DelayT {
         100
@@ -558,14 +558,14 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
         .expect("a LUT input in another tile");
 
     let is_goal = |ctx: &Context, wire: WireId| {
-        eisenjoch::router::common::source_wire_const_value(ctx, wire) == const_value
+        eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value
     };
-    let res = eisenjoch::router::astar::uphill_search_to(
+    let res = eisenjoch::router::search::astar::uphill_search_to(
         &ctx,
         &ConstModel,
         sink,
         is_goal,
-        eisenjoch::router::astar::VisitBudget::Scaled,
+        eisenjoch::router::search::astar::VisitBudget::Scaled,
     );
 
     let pips = res

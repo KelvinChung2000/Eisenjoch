@@ -14,14 +14,14 @@ use thiserror::Error;
 use crate::chipdb::ChipDb;
 use crate::common::DelayT;
 use crate::context::Context;
-use crate::fasm::{fasm_features, fasm_text, FasmError};
 use crate::live::{Cancelled, Live, LiveProgress};
 use crate::netlist::NetId;
+use crate::output::fasm::{fasm_features, fasm_text, FasmError};
+use crate::output::report_json::report_json;
+use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use crate::placer::{refine_placement, Placer, PlacerError, PlacerPipeline, RefineCfg};
-use crate::report_json::report_json;
-use crate::routed_json::{routed_json, RoutedJsonError};
-use crate::router::common::collect_routable_nets;
+use crate::router::net::collect_routable_nets;
 use crate::router::router2::{Router2Cfg, TimingDrivenCfg};
 use crate::router::{Router, Router2, RouterError};
 use crate::sta::{

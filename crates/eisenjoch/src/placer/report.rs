@@ -92,7 +92,7 @@ pub fn dump_position_csv_from_env(
     continuous_x: &[f64],
     continuous_y: &[f64],
 ) -> std::io::Result<()> {
-    if let Ok(path) = std::env::var(env_var) {
+    if let Some(path) = crate::env::var::<String>(env_var) {
         let count = dump_position_csv(ctx, &path, idx_to_cell, continuous_x, continuous_y)?;
         eprintln!("Dumped {} cell positions to {}", count, path);
     }

@@ -54,14 +54,14 @@ static LIKELIHOOD_LUT: LazyLock<[f32; LIKELIHOOD_LUT_SIZE]> = LazyLock::new(|| {
 /// accounting changes.
 fn use_union_usage() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("EISENJOCH_OT_UNION_USAGE").ok().as_deref() == Some("1"))
+    *ON.get_or_init(|| crate::env::flag("EISENJOCH_OT_UNION_USAGE"))
 }
 
 /// Cached once per process from `EISENJOCH_OT_USE_FSM=1`. When set, `dial_logit_load`
 /// routes through `fsm::fsm_dist_and_forward` instead of the fused Dijkstra.
 fn use_fsm() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var("EISENJOCH_OT_USE_FSM").ok().as_deref() == Some("1"))
+    *FLAG.get_or_init(|| crate::env::flag("EISENJOCH_OT_USE_FSM"))
 }
 const CORRIDOR_STRETCH_DEFAULT: f64 = 1.35;
 const CORRIDOR_MIN_HALO_DEFAULT: i32 = 12;
@@ -114,7 +114,7 @@ struct CorridorParams {
 fn corridor_params() -> CorridorParams {
     static PARAMS: OnceLock<CorridorParams> = OnceLock::new();
     *PARAMS.get_or_init(|| {
-        let tight = std::env::var("EISENJOCH_OT_CORRIDOR_TIGHT").ok().as_deref() == Some("1");
+        let tight = crate::env::flag("EISENJOCH_OT_CORRIDOR_TIGHT");
         let max_halo = crate::env::var::<i32>("EISENJOCH_OT_CORRIDOR_HALO_MAX")
             .map(|v| v.max(1))
             .unwrap_or(CORRIDOR_MAX_HALO_DEFAULT);
@@ -232,7 +232,7 @@ pub struct PathSolverWorkspace {
     pub(crate) sink_nodes_scratch: Vec<usize>,
 
     /// Per-net pin (tile_x, tile_y) scratch used by the DistCache filter
-    /// in `coord_descent::solve_all_nets_with_displacement` to drop cache
+    /// in `coord_descent::solve::solve_all_nets_with_displacement` to drop cache
     /// entries that lie outside `R` Manhattan tiles of any pin. Reused.
     pub(crate) pin_xy_scratch: Vec<(i32, i32)>,
 

@@ -7,8 +7,8 @@ use crate::chipdb::BelId;
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::common::TypeAwarePlacement;
 use crate::placer::legalize::common::{place_cluster_children, unbind_movable_cells};
+use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 use ndarray::Array2;

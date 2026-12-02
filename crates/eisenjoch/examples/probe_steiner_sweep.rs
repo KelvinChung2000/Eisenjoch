@@ -184,12 +184,11 @@ fn run_one(steiner: f64, chipdb_path: &str, design_path: &str) -> Report {
 }
 
 fn main() {
-    let chipdb_path = std::env::args().nth(1).unwrap_or_else(|| {
-        "/home/kelvin/side-project/eisenjoch/chip_database/xc7_large.bin".into()
-    });
-    let design_path = std::env::args().nth(2).unwrap_or_else(|| {
-        "/home/kelvin/side-project/eisenjoch/benchmark/output/stereovision3.json".into()
-    });
+    let mut args = std::env::args().skip(1);
+    let (Some(chipdb_path), Some(design_path)) = (args.next(), args.next()) else {
+        eprintln!("usage: probe_steiner_sweep <chipdb.bin> <design.json>");
+        std::process::exit(2);
+    };
 
     // Zoom into the λ ∈ [0, 0.05] range where routing still succeeds.
     // Knee was already shown to sit below 0.05; probing finely here to find

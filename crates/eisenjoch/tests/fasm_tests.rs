@@ -5,9 +5,9 @@ use common::{add_cell, add_net, drive, make_example_context};
 use eisenjoch::chipdb::{BelId, PipId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
-use eisenjoch::fasm::{fasm_features, FasmError, FasmFeature, FeatureSetting};
 use eisenjoch::netlist::{CellId, Property};
-use eisenjoch::router::common::bind_route;
+use eisenjoch::output::fasm::{fasm_features, FasmError, FasmFeature, FeatureSetting};
+use eisenjoch::router::net::bind_route;
 use rstest::rstest;
 
 const LOGIC_TILE: (i32, i32) = (3, 3);
@@ -166,13 +166,13 @@ fn fabulous_features_follow_the_bitstream_spec_names(#[case] feature: &str) {
     );
 }
 
-fn feature(tile: &str, name: &str, bits: Option<&[bool]>) -> eisenjoch::fasm::FasmFeature {
-    eisenjoch::fasm::FasmFeature {
+fn feature(tile: &str, name: &str, bits: Option<&[bool]>) -> eisenjoch::output::fasm::FasmFeature {
+    eisenjoch::output::fasm::FasmFeature {
         tile: tile.into(),
         feature: name.into(),
         setting: match bits {
-            None => eisenjoch::fasm::FeatureSetting::Enabled,
-            Some(bits) => eisenjoch::fasm::FeatureSetting::Bits {
+            None => eisenjoch::output::fasm::FeatureSetting::Enabled,
+            Some(bits) => eisenjoch::output::fasm::FeatureSetting::Bits {
                 lsb_first: bits.to_vec(),
             },
         },
@@ -187,21 +187,24 @@ fn feature(tile: &str, name: &str, bits: Option<&[bool]>) -> eisenjoch::fasm::Fa
 #[case::zero(feature("X2Y1", "C.ZERO", Some(&[false, false, false])), "X2Y1.C.ZERO[2:0] = 3'b0\n")]
 #[case::high_bit(feature("X3Y1", "C.HIGH", Some(&[false, false, false, true])), "X3Y1.C.HIGH[3:0] = 4'b1000\n")]
 fn fasm_text_matches_fasm_toolkit(
-    #[case] feature: eisenjoch::fasm::FasmFeature,
+    #[case] feature: eisenjoch::output::fasm::FasmFeature,
     #[case] text: &str,
 ) {
-    assert_eq!(eisenjoch::fasm::fasm_text(&[feature]).unwrap(), text);
+    assert_eq!(
+        eisenjoch::output::fasm::fasm_text(&[feature]).unwrap(),
+        text
+    );
 }
 
 #[test]
 fn fasm_text_of_no_features_is_one_newline() {
-    assert_eq!(eisenjoch::fasm::fasm_text(&[]).unwrap(), "\n");
+    assert_eq!(eisenjoch::output::fasm::fasm_text(&[]).unwrap(), "\n");
 }
 
 #[test]
 fn fasm_text_rejects_a_value_of_no_bits() {
     assert_eq!(
-        eisenjoch::fasm::fasm_text(&[feature("X1Y1", "C.INIT", Some(&[]))]),
+        eisenjoch::output::fasm::fasm_text(&[feature("X1Y1", "C.INIT", Some(&[]))]),
         Err(FasmError::EmptyValue {
             tile: "X1Y1".into(),
             feature: "C.INIT".into()

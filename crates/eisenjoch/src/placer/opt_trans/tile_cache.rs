@@ -278,7 +278,7 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
 //
 // `Side`, `span_bucket_of`, `port_key`, `TileTypeTemplate`, `TileLocalWs`,
 // and `PIP_BASE_COST_INT` now live in `crate::chipdb::tile_template`; they
-// are imported above and also used by `router::lookahead`.
+// are imported above and also used by `router::search::lookahead`.
 
 /// Compute switch-matrix cost for every (out_side, out_span_bucket) of a
 /// single tile type at a given quantised usage.

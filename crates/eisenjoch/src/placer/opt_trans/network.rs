@@ -315,7 +315,7 @@ pub struct PipeNetwork {
 pub fn skip_pipes() -> bool {
     use std::sync::OnceLock;
     static SKIP: OnceLock<bool> = OnceLock::new();
-    *SKIP.get_or_init(|| std::env::var("EISENJOCH_OT_SKIP_PIPES").ok().as_deref() == Some("1"))
+    *SKIP.get_or_init(|| crate::env::flag("EISENJOCH_OT_SKIP_PIPES"))
 }
 
 impl PipeNetwork {

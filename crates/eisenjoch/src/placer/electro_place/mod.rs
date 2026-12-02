@@ -19,8 +19,8 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashSet;
 
-use super::common::with_locked_others;
 use super::PlacerError;
+use crate::placer::with_locked_others;
 
 pub struct PlacerElectro;
 

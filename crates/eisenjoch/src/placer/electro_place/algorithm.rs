@@ -4,7 +4,7 @@ use log::info;
 
 use crate::context::Context;
 use crate::metrics::total_hpwl;
-use crate::placer::common::{
+use crate::placer::analytic::{
     add_wa_wirelength_gradient, clamp_positions, compute_pin_weights, NesterovLoopState,
     SolverCellPositions,
 };
@@ -14,8 +14,8 @@ use crate::solver::NesterovSolver;
 
 use super::config::ElectroPlaceCfg;
 use super::density;
-use crate::placer::common::TypeAwarePlacement;
 use crate::placer::legalize::legalize_electro;
+use crate::placer::type_aware::TypeAwarePlacement;
 
 const DENSITY_NORM_EPSILON: f64 = 1e-30;
 /// Initial density penalty ratio: eta * (wl_norm / den_norm).
@@ -111,8 +111,8 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
 
         // Initialize or grow density penalty.
         if !density_initialized {
-            let wl_norm = crate::placer::common::gradient_norm(&grad_x, &grad_y);
-            let den_norm = crate::placer::common::gradient_norm(&density_grad_x, &density_grad_y);
+            let wl_norm = crate::placer::analytic::gradient_norm(&grad_x, &grad_y);
+            let den_norm = crate::placer::analytic::gradient_norm(&density_grad_x, &density_grad_y);
             if den_norm > DENSITY_NORM_EPSILON {
                 density_penalty = DENSITY_ETA * wl_norm / den_norm;
                 density_initialized = true;

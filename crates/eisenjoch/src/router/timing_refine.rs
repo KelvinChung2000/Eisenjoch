@@ -6,11 +6,12 @@ use crate::{
     context::Context,
     netlist::{CellId, NetId, PortType},
     router::{
-        astar::{astar_search, AStarOptions, PathCostModel, VisitBudget},
-        common::{
-            apply_route_plan, collect_sink_wires, resolve_source_wire, unroute_net,
-            validate_all_routed, RoutePlan, SinkRoute,
+        net::{
+            apply_route_plan, collect_sink_wires, resolve_source_wire, unroute_net, RoutePlan,
+            SinkRoute,
         },
+        search::astar::{astar_search, AStarOptions, PathCostModel, VisitBudget},
+        validate::validate_all_routed,
     },
 };
 use anyhow::{bail, ensure, Context as _, Result};

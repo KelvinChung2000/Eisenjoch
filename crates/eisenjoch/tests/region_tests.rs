@@ -1,8 +1,8 @@
 mod common;
 
 use eisenjoch::netlist::Rect;
-use eisenjoch::placer::common::initial_placement;
 use eisenjoch::placer::heap::PlacerHeapCfg;
+use eisenjoch::placer::init::initial_placement;
 use eisenjoch::placer::sa::PlacerSaCfg;
 use eisenjoch::placer::{Placer, PlacerHeap, PlacerSa};
 

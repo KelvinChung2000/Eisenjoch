@@ -1,7 +1,7 @@
 //! Generic A* / Dijkstra search over the chipdb routing graph.
 //!
 //! This module is the single shared kernel used by every A* caller in the
-//! router tree (maze, router2, raster::segment_astar, lookahead). Each caller
+//! router tree (router1, router2, raster::segment_astar, lookahead). Each caller
 //! supplies a [`PathCostModel`] that defines the per-pip cost, the
 //! wire-arrival penalty, and the heuristic; the kernel owns the heap, the
 //! visited map, the node-as-vertex expansion and first-pop termination.
@@ -182,7 +182,7 @@ pub struct AStarTrace {
     /// path reconstruction and post-mortem diagnostics.
     pub visited: FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
     #[cfg(feature = "router-profile")]
-    pub counters: super::profile::SearchCounters,
+    pub counters: crate::router::router2::profile::SearchCounters,
 }
 
 /// Result of a call to [`astar_search`].
@@ -666,7 +666,7 @@ fn search<M: PathCostModel>(
         .max_visits(|| default_visit_limit_for_search(grid_area, min_manhattan, region_tiles));
 
     #[cfg(feature = "router-profile")]
-    let mut counters = super::profile::SearchCounters {
+    let mut counters = crate::router::router2::profile::SearchCounters {
         source_estimate: DelayT::MAX,
         ..Default::default()
     };

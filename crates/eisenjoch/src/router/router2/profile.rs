@@ -18,9 +18,12 @@ use crate::netlist::NetId;
 
 use crate::metrics::BoundingBox;
 
-use super::astar::{astar_search, AStarExit, AStarOptions, AStarResult, PathCostModel};
-use super::common::{NegotiationState, RoutePlan};
 use super::cost_to_go::{CostToGo, Footprint, UNREACHABLE};
+use crate::router::negotiation::NegotiationState;
+use crate::router::net::RoutePlan;
+use crate::router::search::astar::{
+    astar_search, AStarExit, AStarOptions, AStarResult, PathCostModel,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SearchCounters {
@@ -473,7 +476,7 @@ pub fn record_forward_search<M: PathCostModel>(
 ) {
     let stats = STATS.load(Ordering::Relaxed);
     let opts = AStarOptions {
-        visit_limit: super::astar::VisitBudget::Unbounded,
+        visit_limit: crate::router::search::astar::VisitBudget::Unbounded,
         exhaustive: false,
         retain_trace: stats,
         stop_on_first_touch: false,
@@ -519,7 +522,7 @@ pub fn record_forward_search<M: PathCostModel>(
         (rate, Some(path))
             if rate > 0
                 && !path.is_empty()
-                && mix(u64::from(net.raw()) ^ mix(sink.raw())) % rate == 0 =>
+                && mix(u64::from(net.raw()) ^ mix(sink.raw())).is_multiple_of(rate) =>
         {
             Some(ceiling_sample(
                 ctx,
@@ -594,7 +597,7 @@ fn walks_overused_wire(
         if overused(cursor) {
             return true;
         }
-        match super::router2::tree_parent(ctx, parents, cursor) {
+        match super::tree_parent(ctx, parents, cursor) {
             Some(pip) => cursor = ctx.chipdb().pip_src_wire(pip),
             None => return false,
         }
@@ -826,7 +829,7 @@ fn ceiling_sample<M: PathCostModel>(
     }
     let consistency_checks = consistency_checks(ctx, model, sink, exact.keys().copied());
     let opts = AStarOptions {
-        visit_limit: super::astar::VisitBudget::Unbounded,
+        visit_limit: crate::router::search::astar::VisitBudget::Unbounded,
         exhaustive: false,
         retain_trace: false,
         stop_on_first_touch: false,

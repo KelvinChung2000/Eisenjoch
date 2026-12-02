@@ -4,14 +4,14 @@ use eisenjoch::chipdb::{BelId, PipId, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
-use eisenjoch::router::common::{
-    apply_route_plan, bind_route, collect_routable_nets, find_congested_wires, unroute_net,
-    RoutePlan, SinkRoute,
+use eisenjoch::router::net::{
+    apply_route_plan, bind_route, collect_routable_nets, unroute_net, RoutePlan, SinkRoute,
 };
-use eisenjoch::router::maze::{
-    astar_route, compute_route_r1, find_congested_nets, route_net, MazeQuery, Router1Cfg,
-    Router1State,
+use eisenjoch::router::router1::{
+    compute_route_r1, find_congested_nets, route_net, Router1Cfg, Router1State,
 };
+use eisenjoch::router::search::query::{astar_route, MazeQuery};
+use eisenjoch::router::validate::find_congested_wires;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Helper: create an FxHashSet from a slice of WireIds.
@@ -20,7 +20,7 @@ fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
 }
 
 // Heap-ordering tests previously lived here; after the A* refactor the
-// priority queue is owned by `router::astar`, which has its own unit test
+// priority queue is owned by `router::search::astar`, which has its own unit test
 // covering the ordering invariant (`queue_entry_orders_by_estimate_then_cost`).
 
 #[test]

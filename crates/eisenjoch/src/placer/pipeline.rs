@@ -4,9 +4,10 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashMap;
 
-use super::common;
 use super::opt_trans::InitStrategy;
 use super::PlacerError;
+use crate::placer::init;
+use crate::placer::validate;
 
 /// Setup data returned by [`PlacerPipeline::prepare`].
 pub struct PlacerSetup {
@@ -28,12 +29,12 @@ impl PlacerPipeline {
     /// cells, and initialize continuous positions from placed BEL locations.
     pub fn prepare(ctx: &mut Context, seed: u64) -> Result<PlacerSetup, PlacerError> {
         ctx.reseed_rng(seed);
-        common::initial_placement(ctx)?;
-        common::lock_boundary_cells(ctx);
-        let (cell_to_idx, idx_to_cell) = common::collect_movable_cells(ctx);
+        init::initial_placement(ctx)?;
+        init::lock_boundary_cells(ctx);
+        let (cell_to_idx, idx_to_cell) = init::collect_movable_cells(ctx);
         let mut cell_x = vec![0.0; idx_to_cell.len()];
         let mut cell_y = vec![0.0; idx_to_cell.len()];
-        common::init_positions_from_bels(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
+        init::init_positions_from_bels(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
         Ok(PlacerSetup {
             cell_to_idx,
             idx_to_cell,
@@ -57,12 +58,9 @@ impl PlacerPipeline {
         ctx.reseed_rng(seed);
         let strategy = InitStrategy::from_env_or(InitStrategy::Topological);
         strategy.initial_placement(ctx)?;
-        let do_pin = std::env::var("EISENJOCH_PIN_BOUNDARY")
-            .ok()
-            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-            .unwrap_or(true);
+        let do_pin = crate::env::switch("EISENJOCH_PIN_BOUNDARY").unwrap_or(true);
         if do_pin {
-            common::lock_boundary_cells(ctx);
+            init::lock_boundary_cells(ctx);
         } else {
             eprintln!("EISENJOCH_PIN_BOUNDARY=0: boundary cells left movable");
         }
@@ -71,9 +69,9 @@ impl PlacerPipeline {
 
     /// Standard post-placement validation.
     pub fn validate(ctx: &Context) -> Result<(), PlacerError> {
-        common::validate_all_placed(ctx)?;
-        common::validate_region_constraints(ctx)?;
-        common::validate_arch_validity(ctx)?;
+        validate::validate_all_placed(ctx)?;
+        validate::validate_region_constraints(ctx)?;
+        validate::validate_arch_validity(ctx)?;
         Ok(())
     }
 }

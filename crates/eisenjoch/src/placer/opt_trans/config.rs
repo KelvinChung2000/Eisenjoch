@@ -96,17 +96,20 @@ pub enum InitStrategy {
 }
 
 impl InitStrategy {
-    /// Parse `EISENJOCH_OT_INIT`, falling back to `default` if the var is unset
-    /// or unrecognized.
+    /// Parse `EISENJOCH_OT_INIT`, falling back to `default` if the var is unset.
+    /// An unrecognized value panics.
     pub fn from_env_or(default: Self) -> Self {
-        match std::env::var("EISENJOCH_OT_INIT").ok().as_deref() {
+        match crate::env::var::<String>("EISENJOCH_OT_INIT").as_deref() {
+            None => default,
             Some("random") | Some("RandomBel") | Some("RANDOM") => Self::RandomBel,
             Some("centroid") | Some("Centroid") | Some("CENTROID") => Self::Centroid,
             Some("uniform") | Some("Uniform") | Some("UNIFORM") => Self::Uniform,
             Some("topo") | Some("topological") | Some("Topological") | Some("TOPO") => {
                 Self::Topological
             }
-            _ => default,
+            Some(other) => panic!(
+                "EISENJOCH_OT_INIT={other:?} is not an init strategy: use random, centroid, uniform or topo"
+            ),
         }
     }
 
@@ -120,13 +123,13 @@ impl InitStrategy {
         ctx: &mut crate::context::Context,
     ) -> Result<(), super::super::PlacerError> {
         match self {
-            Self::RandomBel | Self::Uniform => super::super::common::initial_placement(ctx),
+            Self::RandomBel | Self::Uniform => crate::placer::init::initial_placement(ctx),
             Self::Centroid => {
-                super::super::common::initial_placement(ctx)?;
-                super::super::common::centroid_place_boundary_cells(ctx);
+                crate::placer::init::initial_placement(ctx)?;
+                crate::placer::init::centroid_place_boundary_cells(ctx);
                 Ok(())
             }
-            Self::Topological => super::super::common::initial_placement_topological(ctx),
+            Self::Topological => crate::placer::init::initial_placement_topological(ctx),
         }
     }
 }
@@ -287,16 +290,9 @@ pub struct OptTransPlacerCfg {
 /// A non-numeric or zero value is a configuration error and panics rather than
 /// silently falling back to the default.
 fn solve_threads_default() -> usize {
-    match std::env::var("EISENJOCH_OT_THREADS") {
-        Ok(v) => {
-            let n: usize = v.parse().unwrap_or_else(|_| {
-                panic!("EISENJOCH_OT_THREADS must be a positive integer, got {v:?}")
-            });
-            assert!(n > 0, "EISENJOCH_OT_THREADS must be > 0, got {n}");
-            n
-        }
-        Err(_) => 8,
-    }
+    let n = crate::env::var::<usize>("EISENJOCH_OT_THREADS").unwrap_or(8);
+    assert!(n > 0, "EISENJOCH_OT_THREADS must be > 0, got {n}");
+    n
 }
 
 /// Lower bound on the per-net solve chunk, overridable via `EISENJOCH_OT_BATCH`.
@@ -307,16 +303,9 @@ fn solve_threads_default() -> usize {
 /// the worker count. A non-numeric or zero value panics rather than silently
 /// falling back.
 fn batch_min_default() -> usize {
-    match std::env::var("EISENJOCH_OT_BATCH") {
-        Ok(v) => {
-            let n: usize = v.parse().unwrap_or_else(|_| {
-                panic!("EISENJOCH_OT_BATCH must be a positive integer, got {v:?}")
-            });
-            assert!(n > 0, "EISENJOCH_OT_BATCH must be > 0, got {n}");
-            n
-        }
-        Err(_) => 4,
-    }
+    let n = crate::env::var::<usize>("EISENJOCH_OT_BATCH").unwrap_or(4);
+    assert!(n > 0, "EISENJOCH_OT_BATCH must be > 0, got {n}");
+    n
 }
 
 impl Default for OptTransPlacerCfg {
@@ -363,7 +352,6 @@ impl OptTransPlacerCfg {
     /// behavioural flag once, at placer entry, instead of re-reading per
     /// outer iteration or per cell.
     pub fn apply_env_overrides(&mut self) {
-        use std::env;
         if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_BLEND_ALPHA") {
             self.blend_alpha = v.clamp(0.0, 1.0);
         }
@@ -389,7 +377,7 @@ impl OptTransPlacerCfg {
         if let Some(v) = crate::env::var::<usize>("EISENJOCH_OT_MAX_ITERS") {
             self.max_outer_iters = v;
         }
-        if let Ok(v) = env::var("EISENJOCH_OT_SWEEP") {
+        if let Some(v) = crate::env::var::<String>("EISENJOCH_OT_SWEEP") {
             self.sweep_mode = match v.as_str() {
                 "hub" | "JacobiHub" => SweepMode::JacobiHub,
                 "jacobi" | "JacobiFullscan" => SweepMode::JacobiFullscan,
@@ -398,25 +386,27 @@ impl OptTransPlacerCfg {
                 "jacobi_bisect" | "JacobiBisection" => SweepMode::JacobiBisection,
                 "median" | "MedianDiag" => SweepMode::MedianDiag,
                 "colored_gs" | "colored" | "ColoredGs" => SweepMode::ColoredGs,
-                _ => self.sweep_mode,
+                other => panic!(
+                    "EISENJOCH_OT_SWEEP={other:?} is not a sweep mode: use hub, jacobi, seq, jacobi_bb, jacobi_bisect, median or colored_gs"
+                ),
             };
         }
         // EISENJOCH_OT_INCLUDE_CONSTANTS=1 disables the default skip_constants.
-        if env::var("EISENJOCH_OT_INCLUDE_CONSTANTS").ok().as_deref() == Some("1") {
+        if crate::env::flag("EISENJOCH_OT_INCLUDE_CONSTANTS") {
             self.skip_constants = false;
         }
-        if env::var("EISENJOCH_OT_EXCLUDE_CLOCKS").ok().as_deref() == Some("1") {
+        if crate::env::flag("EISENJOCH_OT_EXCLUDE_CLOCKS") {
             self.skip_clocks = true;
         }
-        if env::var("EISENJOCH_OT_EXCLUDE_GLOBALS").ok().as_deref() == Some("1") {
+        if crate::env::flag("EISENJOCH_OT_EXCLUDE_GLOBALS") {
             self.exclude_globals = true;
             self.skip_clocks = true;
         }
-        if env::var("EISENJOCH_OT_BRESENHAM_LOGIT").ok().as_deref() == Some("1") {
+        if crate::env::flag("EISENJOCH_OT_BRESENHAM_LOGIT") {
             self.path_model = PathModel::BresenhamLogit;
         }
         self.init_strategy = InitStrategy::from_env_or(self.init_strategy);
-        if let Ok(v) = env::var("EISENJOCH_OT_GRAPH_MODEL") {
+        if let Some(v) = crate::env::var::<String>("EISENJOCH_OT_GRAPH_MODEL") {
             self.graph_model = match v.as_str() {
                 "flat" | "FlatPipe" | "FLAT" => GraphModel::FlatPipe,
                 "span" | "twolevel_span" | "TwoLevelSpan" | "TWOLEVEL_SPAN" => {
@@ -435,18 +425,20 @@ impl OptTransPlacerCfg {
                 "corridor_warm" | "CorridorWarmstart" | "CORRIDOR_WARM" => {
                     GraphModel::CorridorWarmstart
                 }
-                _ => self.graph_model,
+                other => panic!(
+                    "EISENJOCH_OT_GRAPH_MODEL={other:?} is not a graph model: use flat, span, pip, disp, disp_sparse, corridor or corridor_warm"
+                ),
             };
         }
-        if let Ok(v) = env::var("EISENJOCH_OT_TWOLEVEL") {
-            self.graph_model = match v.as_str() {
-                "0" | "false" | "FALSE" => GraphModel::FlatPipe,
-                "1" | "true" | "TRUE" => GraphModel::TwoLevelSpan,
-                _ => self.graph_model,
+        if let Some(two_level) = crate::env::switch("EISENJOCH_OT_TWOLEVEL") {
+            self.graph_model = if two_level {
+                GraphModel::TwoLevelSpan
+            } else {
+                GraphModel::FlatPipe
             };
         }
-        if let Ok(v) = env::var("EISENJOCH_OT_SOFTMIN") {
-            self.softmin_enabled = matches!(v.as_str(), "1" | "true" | "TRUE");
+        if let Some(softmin) = crate::env::switch("EISENJOCH_OT_SOFTMIN") {
+            self.softmin_enabled = softmin;
         }
         if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_SOFTMIN_THETA_START") {
             self.softmin_theta_start = v.max(1e-6);

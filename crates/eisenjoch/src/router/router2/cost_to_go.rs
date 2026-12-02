@@ -16,7 +16,7 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 
-use super::astar::default_pip_cost;
+use crate::router::search::astar::default_pip_cost;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
 pub const UNREACHABLE: DelayT = DelayT::MAX / 4;

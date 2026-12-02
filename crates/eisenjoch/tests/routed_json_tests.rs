@@ -7,12 +7,11 @@ use eisenjoch::common::{IdStringPool, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::frontend::{parse_routed_json, AttributeFault, RoutedAttribute};
 use eisenjoch::netlist::{CellId, Cluster, Design, NetId, Property, Rect};
+use eisenjoch::output::routed_json::{reopen, routed_json, ReopenError, RoutedJsonError};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
-use eisenjoch::routed_json::{reopen, routed_json, ReopenError, RoutedJsonError};
-use eisenjoch::router::common::{
-    bind_route, collect_routable_nets, unroute_net, validate_all_routed,
-};
+use eisenjoch::router::net::{bind_route, collect_routable_nets, unroute_net};
 use eisenjoch::router::router2::Router2Cfg;
+use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::Router2;
 use rstest::rstest;
 use rustc_hash::FxHashMap;

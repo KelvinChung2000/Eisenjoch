@@ -6,13 +6,13 @@ use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
 use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
-use eisenjoch::router::astar::{
-    astar_search, default_pip_cost, AStarOptions, PathCostModel, VisitBudget,
-};
-use eisenjoch::router::common::NegotiationCfg;
-use eisenjoch::router::cost_to_go::{CostToGo, Reach, UNREACHABLE};
+use eisenjoch::router::negotiation::NegotiationCfg;
+use eisenjoch::router::router2::cost_to_go::{CostToGo, Reach, UNREACHABLE};
 use eisenjoch::router::router2::{
     astar_route_r2, floor_penalty, DelayWeight, NetMargins, Router2Cfg, Router2State,
+};
+use eisenjoch::router::search::astar::{
+    astar_search, default_pip_cost, AStarOptions, PathCostModel, VisitBudget,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
@@ -313,7 +313,7 @@ fn find_congested_nets_shared_wire() {
 }
 
 // Router2's private priority queue was retired when the A* search moved to
-// the shared `router::astar` kernel. Heap ordering is now covered by that
+// the shared `router::search::astar` kernel. Heap ordering is now covered by that
 // module's unit test.
 
 #[test]

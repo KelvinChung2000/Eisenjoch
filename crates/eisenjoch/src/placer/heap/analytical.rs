@@ -227,7 +227,7 @@ impl HeapState {
     }
 
     fn collect_topology(&self, ctx: &Context) -> Vec<NetTopology> {
-        let net_filter = crate::placer::common::NetFilter::from_env();
+        let net_filter = crate::placer::analytic::NetFilter::from_env();
         let mut nets = Vec::new();
         for (net_id, net) in ctx.design.iter_alive_nets() {
             let Some(driver) = net.driver() else {

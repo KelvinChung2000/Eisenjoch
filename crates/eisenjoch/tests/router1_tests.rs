@@ -3,7 +3,7 @@ mod common;
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::netlist::PortType;
-use eisenjoch::router::maze::Router1Cfg;
+use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::{Router, Router1, RouterError};
 
 // =====================================================================

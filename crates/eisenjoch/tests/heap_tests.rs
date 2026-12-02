@@ -237,7 +237,7 @@ fn heap_places_design_around_cluster_bound_through_root() {
 #[case(16)]
 fn heap_shortens_the_initial_placement(#[case] cells: usize) {
     let mut baseline = common::make_example_context_with_cells(cells);
-    eisenjoch::placer::common::initial_placement_topological(&mut baseline)
+    eisenjoch::placer::init::initial_placement_topological(&mut baseline)
         .expect("initial placement");
     let before = eisenjoch::metrics::wirelength::total_hpwl(&baseline);
 

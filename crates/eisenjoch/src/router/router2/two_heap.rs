@@ -13,8 +13,10 @@ use crate::chipdb::{DenseWire, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 
-use super::astar::{reconstruct_path_to, AStarExit, AStarResult, AStarTrace, PathCostModel};
 use super::cost_to_go::{CostToGo, Radius, Reach, ReverseSearch};
+use crate::router::search::astar::{
+    reconstruct_path_to, AStarExit, AStarResult, AStarTrace, PathCostModel,
+};
 
 type Visit = (DelayT, DelayT, Option<PipId>, WireId);
 

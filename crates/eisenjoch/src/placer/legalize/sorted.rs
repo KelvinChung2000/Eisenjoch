@@ -7,11 +7,11 @@ use crate::chipdb::{BelId, Loc};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::{BucketGrid, Context};
 use crate::netlist::CellId;
-use crate::placer::common::TypeAwarePlacement;
 use crate::placer::legalize::bel_grid::RingCandidates;
 use crate::placer::legalize::common::{
     build_cell_pin_template, place_cluster_children, unbind_movable_cells, DriverNodeRegistry,
 };
+use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;

@@ -10,10 +10,10 @@ use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::common::TypeAwarePlacement;
 use crate::placer::legalize::common::{
     cluster_is_legal, place_cluster_children, unbind_movable_cells, DriverNodeRegistry,
 };
+use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 use rustc_hash::FxHashMap;
