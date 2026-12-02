@@ -7,7 +7,7 @@
 //!   EISENJOCH_OT_MAX_ITERS=20 cargo run --release --example ot_trace_design
 //!
 //! Congestion arms are selected purely through the placer's own env knobs:
-//!   EISENJOCH_OT_BPR_ALPHA=0     disable both BPR channels (wire + switch matrix)
+//!   EISENJOCH_OT_BPR_ALPHA=0     disable pipe BPR
 //!   EISENJOCH_OT_HARDEN_STEP=x   enable the non-decaying PathFinder history term
 
 use eisenjoch::chipdb::ChipDb;

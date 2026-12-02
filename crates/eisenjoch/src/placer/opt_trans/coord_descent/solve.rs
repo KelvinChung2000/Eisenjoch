@@ -492,8 +492,8 @@ pub(super) fn update_effective_conductance(
                 0.0
             };
             eprintln!(
-                "    SwitchMatrix: type_usage_pairs={} lookups={} hits={} dijkstra_calls={} avg_us={:.1} total_ms={:.1}",
-                stats.unique_type_usage_pairs,
+                "    SwitchMatrix: tile_types={} lookups={} hits={} dijkstra_calls={} avg_us={:.1} total_ms={:.1}",
+                stats.unique_tile_types,
                 stats.switch_lookups,
                 stats.switch_cache_hits,
                 stats.dijkstra_calls,

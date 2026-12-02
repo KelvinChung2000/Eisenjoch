@@ -2,12 +2,14 @@
 //! usage, capacity and base-cost bucket share one cost, plus a per-tile-type
 //! switch-matrix cost from chipdb PIPs.
 
+use std::collections::hash_map::Entry;
+
 use rustc_hash::FxHashMap;
 
 use crate::chipdb::{port_key, span_bucket_of, Side, TileLocalWs, TileTypeTemplate};
 
 use super::network::{PipeNetwork, DIST_SCALE};
-use super::resistance::{bpr_alpha, bpr_beta, bpr_cap, bpr_multiplier, ResistanceModel};
+use super::resistance::ResistanceModel;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct TileSpanCostKey {
@@ -79,34 +81,9 @@ fn quantize_cost_int(cost: f64) -> u32 {
     }
 }
 
-/// Per-tile usage quantised for the cache key, capped at `u16::MAX`.
-#[inline]
-fn quantize_tile_usage(total: f64) -> u16 {
-    if total <= 0.0 {
-        return 0;
-    }
-    total.round().min(u16::MAX as f64) as u16
-}
-
-/// Per-tile sum of outgoing `net_count`: the BPR load for tile-internal PIPs.
-fn compute_tile_usage(network: &PipeNetwork) -> Vec<u16> {
-    let n_nodes = network.nodes.len();
-    let mut accum = vec![0.0f64; n_nodes];
-    for pipe in &network.pipes {
-        let nc = pipe.net_count.max(0.0);
-        accum[pipe.from as usize] += nc;
-        accum[pipe.to as usize] += nc;
-    }
-    let mut out = Vec::with_capacity(n_nodes);
-    for v in accum {
-        out.push(quantize_tile_usage(v));
-    }
-    out
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct SwitchMatrixStats {
-    pub unique_type_usage_pairs: usize,
+    pub unique_tile_types: usize,
     pub switch_lookups: usize,
     pub switch_cache_hits: usize,
     pub dijkstra_calls: usize,
@@ -125,10 +102,7 @@ pub fn rebuild_span_cost_table_pip(
     let mut pipe_entry = std::mem::take(&mut network.span_cost_table.pipe_entry);
     pipe_entry.resize(n_pipes, u32::MAX);
 
-    let tile_usage = compute_tile_usage(network);
-    let templates = network.tile_templates.clone();
-
-    let mut sm_cache: FxHashMap<(u16, u16), FxHashMap<u16, u32>> = FxHashMap::default();
+    let mut sm_cache: FxHashMap<u16, FxHashMap<u16, u32>> = FxHashMap::default();
     let mut ws = TileLocalWs::new();
     let mut stats = SwitchMatrixStats::default();
 
@@ -148,25 +122,23 @@ pub fn rebuild_span_cost_table_pip(
         } else {
             let wire_cost = resistance_model.effective_resistance(pipe).max(1e-12);
 
-            let tile_usage_q = tile_usage.get(pipe.from as usize).copied().unwrap_or(0);
-            let cache_key = (tile_type, tile_usage_q);
             stats.switch_lookups += 1;
-            let port_map = if let Some(existing) = sm_cache.get(&cache_key) {
-                stats.switch_cache_hits += 1;
-                existing
-            } else {
-                let template = templates
-                    .get(tile_type as usize)
-                    .cloned()
-                    .unwrap_or_else(TileTypeTemplate::empty);
-                let t0 = std::time::Instant::now();
-                let port_map = compute_switch_matrix_costs(&template, tile_usage_q, &mut ws);
-                stats.dijkstra_total_us += t0.elapsed().as_micros();
-                stats.dijkstra_calls += 1;
-                sm_cache.insert(cache_key, port_map);
-                sm_cache.get(&cache_key).unwrap()
-            };
-            stats.unique_type_usage_pairs = sm_cache.len();
+            match sm_cache.entry(tile_type) {
+                Entry::Occupied(_) => stats.switch_cache_hits += 1,
+                Entry::Vacant(slot) => {
+                    let empty = TileTypeTemplate::empty();
+                    let template = network
+                        .tile_templates
+                        .get(tile_type as usize)
+                        .unwrap_or(&empty);
+                    let t0 = std::time::Instant::now();
+                    slot.insert(compute_switch_matrix_costs(template, &mut ws));
+                    stats.dijkstra_total_us += t0.elapsed().as_micros();
+                    stats.dijkstra_calls += 1;
+                }
+            }
+            let port_map = &sm_cache[&tile_type];
+            stats.unique_tile_types = sm_cache.len();
 
             let sm_cost_int = if let Some(side) = Side::from_delta(dx, dy) {
                 let span_bucket = span_bucket_of(dx.abs() + dy.abs());
@@ -259,8 +231,6 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
     };
 }
 
-const MAX_SM_TILE_USAGE: u16 = 1024;
-
 fn side_byte_of_port_key(port: u16) -> u8 {
     (port >> 8) as u8
 }
@@ -275,26 +245,18 @@ fn side_of_port_key(port: u16) -> Option<Side> {
     }
 }
 
-/// Switch-matrix cost per out port of one tile type at a quantised usage. One
-/// search per present `out_side`, seeded from boundary wires on the other
+/// Uncongested switch-matrix cost per out port of one tile type. Pipe BPR
+/// already prices the load on a tile's wires, so this term carries no usage.
+/// One search per present `out_side`, seeded from boundary wires on the other
 /// sides, so the cost is to arrive from a neighbour and reach the out port.
 pub fn compute_switch_matrix_costs(
     template: &TileTypeTemplate,
-    tile_usage_q: u16,
     ws: &mut TileLocalWs,
 ) -> FxHashMap<u16, u32> {
     let mut out: FxHashMap<u16, u32> = FxHashMap::default();
     if template.n_wires == 0 || template.n_pips == 0 || template.boundary_wires_all.is_empty() {
         return out;
     }
-
-    // Synthetic capacity is 1 per PIP, so the BPR ratio is raw tile usage,
-    // capped against α·u^β overflow. This second congestion channel saturates
-    // harder than pipe BPR, so `EISENJOCH_OT_BPR_CAP` must bound it too.
-    let usage = tile_usage_q.min(MAX_SM_TILE_USAGE) as f64;
-    let scale = bpr_multiplier(bpr_alpha(), usage, bpr_beta(), bpr_cap());
-    let scaled_pip_cost =
-        ((template.pip_base_cost as f64 * scale).round() as u32).max(template.pip_base_cost);
 
     let mut sides_present: Vec<Side> = Vec::new();
     for &port in template.boundary_wires_by_port.keys() {
@@ -307,10 +269,6 @@ pub fn compute_switch_matrix_costs(
     }
 
     for target_side in sides_present {
-        // Seed boundary wires not on `target_side`; with none left the cost is
-        // undefined. Every PIP costs the same, so search in hop space and scale
-        // at harvest: buckets sized by absolute distance OOM once BPR inflates
-        // `scaled_pip_cost`.
         ws.reset(template.n_wires);
         let mut frontier: Vec<u32> = Vec::new();
         let mut next_frontier: Vec<u32> = Vec::new();
@@ -356,7 +314,6 @@ pub fn compute_switch_matrix_costs(
             hop = next_hop;
         }
 
-        // Hop counts scale to `scaled_pip_cost` units, saturating at u32::MAX.
         for (&port, wires) in &template.boundary_wires_by_port {
             let port_side = side_byte_of_port_key(port);
             if port_side != target_side as u8 {
@@ -370,9 +327,7 @@ pub fn compute_switch_matrix_costs(
                 }
             }
             if best_hops != u32::MAX {
-                let scaled = (best_hops as u64).saturating_mul(scaled_pip_cost as u64);
-                let scaled_u32 = scaled.min(u32::MAX as u64) as u32;
-                out.insert(port, scaled_u32);
+                out.insert(port, best_hops.saturating_mul(template.pip_base_cost));
             }
         }
     }
@@ -451,12 +406,12 @@ mod tests {
     }
 
     #[test]
-    fn switch_matrix_zero_usage_walks_pips_to_reach_opposite_side() {
+    fn switch_matrix_walks_pips_to_reach_opposite_side() {
         // West port (wire 0) to East port (wire 3) is 3 PIP hops at
         // PIP_BASE_COST_INT: 3 × 10 = 30.
         let t = make_toy_template();
         let mut ws = TileLocalWs::new();
-        let costs = compute_switch_matrix_costs(&t, 0, &mut ws);
+        let costs = compute_switch_matrix_costs(&t, &mut ws);
         let east = port_key(Side::East, 0);
         let west = port_key(Side::West, 0);
         assert_eq!(costs.get(&east).copied(), Some(30));
@@ -466,28 +421,10 @@ mod tests {
     }
 
     #[test]
-    fn switch_matrix_cost_monotone_in_tile_usage() {
-        let t = make_toy_template();
-        let mut ws = TileLocalWs::new();
-        let c_u0 = compute_switch_matrix_costs(&t, 0, &mut ws);
-        let c_u10 = compute_switch_matrix_costs(&t, 10, &mut ws);
-        let c_u50 = compute_switch_matrix_costs(&t, 50, &mut ws);
-        let east = port_key(Side::East, 0);
-        let c0 = c_u0.get(&east).copied().unwrap();
-        let c10 = c_u10.get(&east).copied().unwrap();
-        let c50 = c_u50.get(&east).copied().unwrap();
-        assert!(c0 <= c10, "c0={} c10={}", c0, c10);
-        assert!(c10 <= c50, "c10={} c50={}", c10, c50);
-        // At u=50, BPR factor is 1 + 0.05·50⁴ ≈ 312,501 — massive, cost
-        // should be orders of magnitude above the base 30.
-        assert!(c50 > c0 * 100, "c50={} should dwarf c0={}", c50, c0);
-    }
-
-    #[test]
     fn switch_matrix_cost_returns_empty_for_empty_template() {
         let t = TileTypeTemplate::empty();
         let mut ws = TileLocalWs::new();
-        let costs = compute_switch_matrix_costs(&t, 0, &mut ws);
+        let costs = compute_switch_matrix_costs(&t, &mut ws);
         assert!(costs.is_empty());
     }
 
@@ -506,7 +443,7 @@ mod tests {
             boundary_wires_all: Vec::new(),
         };
         let mut ws = TileLocalWs::new();
-        let costs = compute_switch_matrix_costs(&t, 5, &mut ws);
+        let costs = compute_switch_matrix_costs(&t, &mut ws);
         assert!(costs.is_empty());
     }
 }
