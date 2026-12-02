@@ -663,7 +663,7 @@ fn search<M: PathCostModel>(
                 return;
             }
             let pip_tile = pip.tile();
-            if !search_region.contains_tile(chipdb, pip_tile) {
+            if !search_region.contains_tile(chipdb, pip_tile) || !ctx.check_pip_avail(pip) {
                 return;
             }
             let next_wire = chipdb.pip_dst_wire(pip);
@@ -798,7 +798,7 @@ where
             continue;
         }
         chipdb.pips_uphill_cb(entry.wire, |pip| {
-            if !search_region.contains_tile(chipdb, pip.tile()) {
+            if !search_region.contains_tile(chipdb, pip.tile()) || !ctx.check_pip_avail(pip) {
                 return;
             }
             let next_wire = chipdb.pip_src_wire(pip);

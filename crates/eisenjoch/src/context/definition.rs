@@ -31,6 +31,8 @@ pub struct Context {
     pub(super) rng: DeterministicRng,
     /// nextpnr's uarch `isBelLocationValid` rule; `None` is `BaseArch`'s always-valid default.
     pub(super) validity_check: Option<ArchValidityCheck>,
+    /// The Himbächel xilinx `checkPipAvail` rule; `None` makes every pip available.
+    pub(super) site_router: Option<std::sync::Arc<super::SiteRouter>>,
     /// The state shared with a viewer in the same process, once `attach_live` shares it.
     pub(crate) live: Option<std::sync::Arc<crate::live::Live>>,
 }
@@ -82,6 +84,7 @@ impl Context {
             pip_max_delays: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),
             validity_check: None,
+            site_router: None,
             live: None,
         }
     }

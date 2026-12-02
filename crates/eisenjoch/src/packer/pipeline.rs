@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::common::IdString;
-use crate::context::{shared_wire_rule, site_routing_rule, Context, XILINX_UARCH};
+use crate::context::{shared_wire_rule, Context, SiteRouter, XILINX_UARCH};
 use crate::netlist::{CellId, Cluster};
 use crate::plugin::{PackerPlugin, PluginContext};
 
@@ -36,9 +36,10 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
         XILINX_UARCH => {
             passes::remove_nextpnr_iobs(ctx)?;
             let shared = shared_wire_rule(ctx);
-            let site = site_routing_rule(ctx);
+            let site = Arc::new(SiteRouter::new(ctx));
+            ctx.set_site_router(Arc::clone(&site));
             ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
-                shared(ctx, bel) && site(ctx, bel)
+                shared(ctx, bel) && site.is_valid(ctx, bel)
             }));
         }
         _ => {

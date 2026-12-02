@@ -2,7 +2,7 @@
 //! names so the ported placers and routers stay diffable against upstream. Arch-specific
 //! behaviour follows `BaseArch`'s defaults, as a himbaechel arch without a uarch hook gets.
 
-use crate::chipdb::{BelId, Loc, WireId};
+use crate::chipdb::{BelId, Loc, PipId, WireId};
 use crate::common::IdString;
 use crate::common::{DelayT, TimingPortClass};
 use crate::netlist::{CellId, CellPin, NetId};
@@ -74,6 +74,20 @@ impl Context {
     /// Install the arch's `isBelLocationValid` rule.
     pub fn set_validity_check(&mut self, check: crate::context::ArchValidityCheck) {
         self.validity_check = Some(check);
+    }
+
+    /// `checkPipAvail`: whether a router may use `pip` given the BELs bound now. Every pip
+    /// is available until [`Self::set_site_router`] installs the Himbächel xilinx rule.
+    #[inline]
+    pub fn check_pip_avail(&self, pip: PipId) -> bool {
+        self.site_router
+            .as_ref()
+            .is_none_or(|router| router.check_pip_avail(self, pip))
+    }
+
+    /// Install the Himbächel xilinx site rule that [`Self::check_pip_avail`] consults.
+    pub fn set_site_router(&mut self, router: std::sync::Arc<crate::context::SiteRouter>) {
+        self.site_router = Some(router);
     }
 
     /// `isBelLocationValid`, consulting a placer plugin as himbaechel consults

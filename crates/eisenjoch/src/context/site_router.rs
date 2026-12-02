@@ -2,13 +2,13 @@
 //! A site is legal when every net on a bound BEL pin reaches its in-site pins over site wires,
 //! no site wire carries two nets, and a net with users elsewhere reaches a site exit.
 //! This subsumes the hand-coded slice rules of upstream `xilinx_place.cc` (X input, MUX output).
-
-use std::sync::Arc;
+//! The same site variant gates upstream `checkPipAvail`: a site-internal pip of variant `v > 0`
+//! is available only while the site's bound BELs are of variant `v`.
 
 use rustc_hash::FxHashMap;
 
-use super::{ArchValidityCheck, Context};
-use crate::chipdb::BelId;
+use super::Context;
+use crate::chipdb::{BelId, PipId, RelPtr};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
@@ -45,6 +45,20 @@ impl XilinxPipClass {
 }
 
 #[derive(Clone, Copy)]
+#[repr(C, packed)]
+struct XlnxPipExtraData {
+    site_key: i32,
+}
+
+fn pip_extra_data(extra_data: &RelPtr<u8>) -> XlnxPipExtraData {
+    assert!(
+        !extra_data.is_null(),
+        "Himbächel xilinx site pip has no XlnxPipExtraDataPOD"
+    );
+    unsafe { (extra_data.get() as *const XlnxPipExtraData).read_unaligned() }
+}
+
+#[derive(Clone, Copy)]
 struct SitePip {
     wire: Wire,
     variant: u8,
@@ -74,8 +88,10 @@ struct TileSites {
     wires: FxHashMap<Wire, SiteWire>,
     bels: Box<[Option<SiteBel>]>,
     site_bels: FxHashMap<u16, Box<[i32]>>,
+    variant_pips: Box<[Option<SiteKey>]>,
 }
 
+#[derive(Clone, Copy)]
 struct SiteKey {
     site: u16,
     variant: u8,
@@ -135,23 +151,41 @@ impl TileSites {
     fn new(ctx: &Context, tt_idx: i32) -> Option<Self> {
         let chipdb = ctx.chipdb();
         let tile_type = chipdb.tile_type_by_index(tt_idx);
-        let wires = site_wires(tile_type.pips.get().iter().map(|pip| {
-            let class = XilinxPipClass::from_flags(pip.flags);
-            let variant = if class == XilinxPipClass::SiteInternal {
-                pip_site_variant(&pip.extra_data)
-            } else {
-                0
-            };
-            ClassifiedPip {
-                class,
-                src: pip.src_wire,
-                dst: pip.dst_wire,
-                variant,
-            }
-        }));
+        let site_keys: Vec<Option<SiteKey>> = tile_type
+            .pips
+            .get()
+            .iter()
+            .map(|pip| {
+                (XilinxPipClass::from_flags(pip.flags) == XilinxPipClass::SiteInternal)
+                    .then(|| SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key))
+                    .flatten()
+            })
+            .collect();
+        let wires = site_wires(
+            tile_type
+                .pips
+                .get()
+                .iter()
+                .zip(&site_keys)
+                .map(|(pip, key)| ClassifiedPip {
+                    class: XilinxPipClass::from_flags(pip.flags),
+                    src: pip.src_wire,
+                    dst: pip.dst_wire,
+                    variant: key.map_or(0, |key| key.variant),
+                }),
+        );
         if wires.is_empty() {
             return None;
         }
+        let variant_pips: Box<[Option<SiteKey>]> =
+            if site_keys.iter().flatten().any(|key| key.variant > 0) {
+                site_keys
+                    .into_iter()
+                    .map(|key| key.filter(|key| key.variant > 0))
+                    .collect()
+            } else {
+                Box::new([])
+            };
         let pin_id = |constid: i32| {
             ctx.id(chipdb
                 .constid_str(constid)
@@ -193,17 +227,38 @@ impl TileSites {
                 .into_iter()
                 .map(|(site, bels)| (site, bels.into_boxed_slice()))
                 .collect(),
+            variant_pips,
         })
+    }
+
+    fn bound_bels<'a>(
+        &'a self,
+        ctx: &'a Context,
+        tile: i32,
+        site: u16,
+    ) -> impl Iterator<Item = (&'a SiteBel, CellId)> + 'a {
+        self.site_bels
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .filter_map(move |&index| {
+                let cell = ctx.bel_slot(BelId::new(tile, index)).copied().flatten()?;
+                Some((
+                    self.bels[index as usize]
+                        .as_ref()
+                        .expect("site_bels lists only site BELs"),
+                    cell,
+                ))
+            })
     }
 }
 
-fn pip_site_variant(extra_data: &crate::chipdb::RelPtr<u8>) -> u8 {
-    assert!(
-        !extra_data.is_null(),
-        "Himbächel xilinx site pip has no XlnxPipExtraDataPOD"
-    );
-    let site_key = unsafe { (extra_data.get() as *const i32).read_unaligned() };
-    SiteKey::unpack(site_key).map_or(0, |key| key.variant)
+/// The variant a site is configured in: that of its bound BELs of nonzero variant, or `0`
+/// when it has none. `None` when bound BELs disagree on a nonzero variant.
+fn site_variant(bound: impl IntoIterator<Item = u8>) -> Option<u8> {
+    let mut variants = bound.into_iter().filter(|&variant| variant != 0);
+    let variant = variants.next().unwrap_or(0);
+    variants.all(|other| other == variant).then_some(variant)
 }
 
 struct Route {
@@ -361,12 +416,15 @@ impl Search<'_> {
     }
 }
 
-struct SiteRouter {
+/// The Himbächel xilinx site rules: site routability for `isBelLocationValid` and site
+/// variant pip availability for `checkPipAvail`.
+pub struct SiteRouter {
     tile_types: Box<[Option<TileSites>]>,
 }
 
 impl SiteRouter {
-    fn new(ctx: &Context) -> Self {
+    /// Decode the site pips of every tile type. Panics for a chipdb of any other uarch.
+    pub fn new(ctx: &Context) -> Self {
         let uarch = ctx.chipdb().uarch();
         assert_eq!(
             uarch, XILINX_UARCH,
@@ -378,7 +436,8 @@ impl SiteRouter {
         Self { tile_types }
     }
 
-    fn is_valid(&self, ctx: &Context, bel: BelId) -> bool {
+    /// `isBelLocationValid` for a BEL of a Himbächel xilinx site.
+    pub fn is_valid(&self, ctx: &Context, bel: BelId) -> bool {
         let tile = bel.tile();
         let Some(sites) = &self.tile_types[ctx.chipdb().tile_type_index(tile) as usize] else {
             return true;
@@ -386,26 +445,10 @@ impl SiteRouter {
         let Some(site_bel) = &sites.bels[bel.index() as usize] else {
             return true;
         };
-        let bound: Vec<(&SiteBel, CellId)> = sites.site_bels[&site_bel.site]
-            .iter()
-            .filter_map(|&index| {
-                let cell = ctx.bel_slot(BelId::new(tile, index)).copied().flatten()?;
-                Some((
-                    sites.bels[index as usize]
-                        .as_ref()
-                        .expect("site_bels lists only site BELs"),
-                    cell,
-                ))
-            })
-            .collect();
-        let mut variants = bound
-            .iter()
-            .map(|(bel, _)| bel.variant)
-            .filter(|&variant| variant != 0);
-        let variant = variants.next().unwrap_or(0);
-        if variants.any(|other| other != variant) {
+        let bound: Vec<(&SiteBel, CellId)> = sites.bound_bels(ctx, tile, site_bel.site).collect();
+        let Some(variant) = site_variant(bound.iter().map(|(bel, _)| bel.variant)) else {
             return false;
-        }
+        };
         let mut nets: FxHashMap<NetId, SiteNet> = FxHashMap::default();
         for &(bel, cell_id) in &bound {
             let cell = ctx.design.cell(cell_id);
@@ -439,6 +482,29 @@ impl SiteRouter {
             },
             &nets,
         )
+    }
+
+    /// `checkPipAvail`: false for a site-internal pip of variant `v > 0` unless its site is
+    /// configured in variant `v`.
+    #[inline]
+    pub fn check_pip_avail(&self, ctx: &Context, pip: PipId) -> bool {
+        let tile = pip.tile();
+        let Some(sites) = &self.tile_types[ctx.chipdb().tile_type_index(tile) as usize] else {
+            return true;
+        };
+        let Some(key) = sites
+            .variant_pips
+            .get(pip.index() as usize)
+            .copied()
+            .flatten()
+        else {
+            return true;
+        };
+        site_variant(
+            sites
+                .bound_bels(ctx, tile, key.site)
+                .map(|(bel, _)| bel.variant),
+        ) == Some(key.variant)
     }
 }
 
@@ -486,12 +552,6 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet]) -> bool {
         entry_routes: FxHashMap::default(),
     }
     .solve(0)
-}
-
-/// The site-routability rule for a Himbächel xilinx chipdb. Panics for any other uarch.
-pub fn site_routing_rule(ctx: &Context) -> ArchValidityCheck {
-    let router = SiteRouter::new(ctx);
-    Arc::new(move |ctx: &Context, bel: BelId| router.is_valid(ctx, bel))
 }
 
 #[cfg(test)]

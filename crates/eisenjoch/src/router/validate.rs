@@ -65,6 +65,7 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
     let mut pip_conflict = Bucket::new();
     let mut wire_binding_mismatch = Bucket::new();
     let mut pip_binding_mismatch = Bucket::new();
+    let mut unavailable_pip = Bucket::new();
 
     let mut wire_claims: FxHashMap<WireId, Vec<NetId>> = FxHashMap::default();
     let mut pip_claims: FxHashMap<PipId, Vec<NetId>> = FxHashMap::default();
@@ -105,6 +106,10 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
             }
             if let Some(pip) = pm.pip {
                 pip_claims.entry(pip).or_default().push(net_idx);
+                if !ctx.check_pip_avail(pip) {
+                    unavailable_pip
+                        .add(|| format!("net '{}' uses unavailable pip {}", net_name, pip));
+                }
                 match ctx.pip_binding(pip) {
                     Some((owner, _)) if owner == net_idx => {}
                     Some((owner, _)) => {
@@ -319,7 +324,8 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
         + wire_conflict.total
         + pip_conflict.total
         + wire_binding_mismatch.total
-        + pip_binding_mismatch.total;
+        + pip_binding_mismatch.total
+        + unavailable_pip.total;
     if total == 0 {
         return Ok(());
     }
@@ -344,6 +350,10 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
     pip_binding_mismatch.append(
         &mut out,
         "pips listed in a net but not bound to it in the context",
+    );
+    unavailable_pip.append(
+        &mut out,
+        "pips the arch makes unavailable in the current placement",
     );
 
     Err(super::RouterError::ValidationFailed(out))

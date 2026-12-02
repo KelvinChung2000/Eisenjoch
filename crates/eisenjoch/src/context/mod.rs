@@ -22,7 +22,7 @@ pub use definition::{ArchValidityCheck, Context};
 pub use occupancy::{BelBindError, BelLocation};
 pub use rng::DeterministicRng;
 pub use shared_wires::shared_wire_rule;
-pub use site_router::{site_routing_rule, XILINX_UARCH};
+pub use site_router::{SiteRouter, XILINX_UARCH};
 pub use views::{
     Bel, BelPin, BelPinView, Cell, CellPinView, ChipView, IdStringView, Net, Pip, PlacementView,
     TileView, Wire,

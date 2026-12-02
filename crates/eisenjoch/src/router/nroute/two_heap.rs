@@ -187,7 +187,7 @@ impl<M: PathCostModel> Search<'_, M> {
         let bbox = *reverse.bbox();
         chipdb.pips_downhill_cb(from.wire, |pip| {
             let (x, y) = chipdb.tile_xy(pip.tile());
-            if !bbox.contains(x, y) {
+            if !bbox.contains(x, y) || !ctx.check_pip_avail(pip) {
                 return;
             }
             let next = chipdb.pip_dst_wire(pip);

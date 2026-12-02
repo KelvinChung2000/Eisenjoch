@@ -19,7 +19,7 @@ fn export(ctx: &Context, nets: &[NetId], mut out: impl Write) -> Result<()> {
         let (x, y) = db.tile_xy(w.tile());
         writeln!(out, "W {w} {x} {y}")?;
     }
-    for pip in db.pips() {
+    for pip in db.pips().filter(|&pip| ctx.check_pip_avail(pip)) {
         let (x, y) = db.tile_xy(pip.tile());
         let dst = db.pip_dst_wire(pip);
         let delay = ctx.delay_ns(ctx.pip(pip).delay().max_delay())
