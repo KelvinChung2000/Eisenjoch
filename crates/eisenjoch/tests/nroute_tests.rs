@@ -199,6 +199,26 @@ fn negotiation_resolves_npnr_baseline_congestion(
 }
 
 #[rstest]
+fn a_sink_that_leaves_its_net_box_searches_the_device_in_every_later_pass(
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
+) {
+    let mut ctx = clocked_baseline(None);
+    let cfg = NRouteCfg {
+        bb_growth_period: NonZeroU32::MIN,
+        rip_up,
+        ..single_tile_cfg()
+    };
+    let report = route_baseline(&mut ctx, &cfg);
+    let device_sinks: Vec<usize> = report.iterations.iter().map(|r| r.device_sinks).collect();
+    assert!(device_sinks[0] > 0, "some sink leaves its box in pass 0");
+    assert!(report.iterations.len() > 1, "negotiation replans");
+    assert!(
+        device_sinks.is_sorted(),
+        "device sinks per pass {device_sinks:?}"
+    );
+}
+
+#[rstest]
 #[case::every_connection(RipUp::EveryConnection, |all, rerouted| rerouted == all)]
 #[case::overused_connections(RipUp::OverusedConnections, |all, rerouted| (1..all).contains(&rerouted))]
 fn each_pass_reroutes_the_connections_its_rip_up_names(
