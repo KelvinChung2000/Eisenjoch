@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use super::negotiation::{NegotiationCfg, NegotiationState};
 use super::net::{
     apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
-    resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
+    commit_error, resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
 };
 use super::search::astar::{default_pip_cost, uphill_search_to, PathCostModel, VisitBudget};
 use super::RouterError;
@@ -312,10 +312,12 @@ pub fn astar_route_nroute(
     result.path
 }
 
+#[allow(clippy::too_many_arguments)]
 fn const_route_nroute(
     ctx: &Context,
     sink_wire: WireId,
     const_val: i32,
+    tree_wires: &FxHashSet<WireId>,
     net_idx: NetId,
     state: &NRouteState,
     bbox: &BoundingBox,
@@ -327,7 +329,9 @@ fn const_route_nroute(
         bbox,
         weight,
     };
-    let is_goal = |ctx: &Context, wire: WireId| source_wire_const_value(ctx, wire) == const_val;
+    let is_goal = |ctx: &Context, wire: WireId| {
+        source_wire_const_value(ctx, wire) == const_val || tree_wires.contains(&wire)
+    };
     #[cfg(not(feature = "router-profile"))]
     let path = uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path;
     #[cfg(feature = "router-profile")]
@@ -464,7 +468,16 @@ fn compute_route_nroute(
                 });
                 route_sink(ctx, &tree_wires, net, state, bbox, sink_wire, weight, sink)
             }
-            _ => const_route_nroute(ctx, sink_wire, const_val, net, state, &bbox, weight),
+            _ => const_route_nroute(
+                ctx,
+                sink_wire,
+                const_val,
+                &tree_wires,
+                net,
+                state,
+                &bbox,
+                weight,
+            ),
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)));
@@ -738,7 +751,7 @@ impl Negotiation {
                 net: ctx.name_of(ctx.net(plan.net).name_id()).to_owned(),
                 wire: ctx.chipdb().wire_name(wire).to_owned(),
             };
-            apply_route_plan(ctx, &plan).map_err(|wire| rejected(ctx, wire))?;
+            apply_route_plan(ctx, &plan).map_err(|error| commit_error(ctx, plan.net, error))?;
             for root in constant_roots {
                 ctx.try_bind_wire_node(root, plan.net, PlaceStrength::Strong)
                     .map_err(|wire| rejected(ctx, wire))?;

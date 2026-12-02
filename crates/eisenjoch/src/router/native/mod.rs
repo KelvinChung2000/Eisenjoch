@@ -141,7 +141,7 @@ pub fn route(ctx: &mut Context, binary: &OsStr, seed: u64) -> Result<()> {
     let apply = (|| {
         for &net in &nets {
             apply_route_plan(ctx, &plans[&net])
-                .map_err(|w| anyhow::anyhow!("native routes conflict at {w}"))?;
+                .map_err(|error| anyhow::anyhow!("native routes conflict: {error}"))?;
         }
         validate_all_routed(ctx)?;
         Ok(())

@@ -656,6 +656,143 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
     validate_all_routed(&ctx).expect("every net is routed and no wire is shared");
 }
 
+struct DetourModel {
+    avoid: WireId,
+}
+
+impl eisenjoch::router::search::astar::PathCostModel for DetourModel {
+    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
+        eisenjoch::router::search::astar::default_pip_cost(ctx, pip)
+    }
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+        0
+    }
+    fn is_blocked(&self, _ctx: &Context, wire: WireId) -> bool {
+        wire == self.avoid
+    }
+}
+
+fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId) -> Tree {
+    let chipdb = ctx.chipdb();
+    let const_value = eisenjoch::router::net::source_wire_const_value(
+        ctx,
+        arc.iter()
+            .find_map(|(&wire, pip)| pip.is_none().then_some(wire))
+            .expect("an arc starts at its constant wire"),
+    );
+    let mut steps: Vec<(WireId, PipId)> = Vec::new();
+    let mut wire = sink_wire;
+    while let Some(pip) = arc[&wire] {
+        steps.push((wire, pip));
+        wire = chipdb.pip_src_wire(pip);
+    }
+    let is_constant = |ctx: &Context, wire: WireId| {
+        eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value
+    };
+    steps
+        .into_iter()
+        .filter(|&(wire, _)| wire != sink_wire)
+        .find_map(|(wire, arc_pip)| {
+            let mut uphill = Vec::new();
+            chipdb.pips_uphill_cb(wire, |pip| uphill.push(pip));
+            uphill
+                .into_iter()
+                .filter(|&pip| pip != arc_pip)
+                .find_map(|pip| {
+                    let feeder = chipdb.pip_src_wire(pip);
+                    let feed = match is_constant(ctx, feeder) {
+                        true => Vec::new(),
+                        false => {
+                            eisenjoch::router::search::astar::uphill_search_to(
+                                ctx,
+                                &DetourModel { avoid: wire },
+                                feeder,
+                                is_constant,
+                                eisenjoch::router::search::astar::VisitBudget::Unbounded,
+                            )
+                            .path?
+                        }
+                    };
+                    let root = feed
+                        .first()
+                        .map_or(feeder, |&first| chipdb.pip_src_wire(first));
+                    Some(
+                        std::iter::once((root, None))
+                            .chain(
+                                feed.iter()
+                                    .map(|&step| (chipdb.pip_dst_wire(step), Some(step))),
+                            )
+                            .chain(std::iter::once((wire, Some(pip))))
+                            .collect(),
+                    )
+                })
+        })
+        .expect("some wire of the arc has a second feeder reachable from a constant wire")
+}
+
+fn assert_one_driver_per_wire(ctx: &Context, net: NetId) {
+    let chipdb = ctx.chipdb();
+    let recorded: FxHashMap<WireId, PipId> = ctx
+        .design
+        .net(net)
+        .wires
+        .iter()
+        .filter_map(|(&wire, entry)| entry.pip.map(|pip| (wire, pip)))
+        .collect();
+    let bound: Vec<PipId> = ctx
+        .pips()
+        .filter(|pip| pip.bound_net().is_some_and(|owner| owner.id() == net))
+        .map(|pip| pip.id())
+        .collect();
+    for &pip in &bound {
+        assert_eq!(
+            recorded.get(&chipdb.pip_dst_wire(pip)),
+            Some(&pip),
+            "net {net:?} binds pip {pip:?} but records another driver of its wire"
+        );
+    }
+    assert_eq!(bound.len(), recorded.len());
+}
+
+#[rstest]
+fn a_constant_sink_joins_the_tree_its_net_already_holds(
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
+) {
+    let mut free = clocked_baseline(None);
+    let net = free
+        .design
+        .net_by_name(free.id("$PACKER_GND"))
+        .expect("the fixture has a GND net");
+    NRoute
+        .route_nets_report(&mut free, &NRouteCfg::default(), &[net])
+        .expect("the GND net routes alone");
+    let tree: Tree = free
+        .design
+        .net(net)
+        .wires
+        .iter()
+        .map(|(&wire, entry)| (wire, entry.pip))
+        .collect();
+    let sink_wire = collect_sink_wires(&free, net)[0];
+    let arc = sink_arc(&free, net, &tree, sink_wire);
+    let detour = constant_detour_nearest_the_sink(&free, &arc, sink_wire);
+
+    let mut ctx = clocked_baseline(None);
+    lock_at_user(&mut ctx, net, &detour);
+    NRoute
+        .route_nets_report(
+            &mut ctx,
+            &NRouteCfg {
+                rip_up,
+                ..NRouteCfg::default()
+            },
+            &[net],
+        )
+        .expect("the GND net routes around its locked tree");
+    assert_user_locked(&ctx, net, &detour);
+    assert_one_driver_per_wire(&ctx, net);
+}
+
 struct ConstModel;
 
 impl eisenjoch::router::search::astar::PathCostModel for ConstModel {

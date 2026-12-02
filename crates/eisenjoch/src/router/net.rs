@@ -5,6 +5,8 @@ use crate::chipdb::{PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::NetId;
+use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
 
 /// A net's computed route, before binding.
 pub struct RoutePlan {
@@ -55,9 +57,39 @@ pub fn resolve_source_wire(
     Ok(Some(src_wire))
 }
 
-/// Binds the plan atomically: if any wire (or node-equivalent) belongs to another
-/// net, returns that wire and changes nothing.
-pub fn apply_route_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), WireId> {
+/// Why [`bind_net_tree`] refused a tree; it binds nothing then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BindError {
+    #[error("wire {0:?} belongs to another net")]
+    Foreign(WireId),
+    #[error("pip {pip:?} drives wire {wire:?}, which the net already holds through pip {held:?}")]
+    SecondDriver {
+        wire: WireId,
+        held: PipId,
+        pip: PipId,
+    },
+}
+
+/// The router error for a plan of `net` that [`bind_net_tree`] refused at commit.
+pub fn commit_error(ctx: &Context, net: NetId, error: BindError) -> super::RouterError {
+    let net = ctx.name_of(ctx.net(net).name_id()).to_owned();
+    let wire_name = |wire: WireId| ctx.chipdb().wire_name(wire).to_owned();
+    match error {
+        BindError::Foreign(wire) => super::RouterError::CommitRejected {
+            net,
+            wire: wire_name(wire),
+        },
+        BindError::SecondDriver { wire, held, pip } => super::RouterError::SecondDriver {
+            net,
+            wire: wire_name(wire),
+            held,
+            pip,
+        },
+    }
+}
+
+/// Binds the plan atomically, or changes nothing and returns why not.
+pub fn apply_route_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), BindError> {
     let pips = plan
         .sink_routes
         .iter()
@@ -65,15 +97,16 @@ pub fn apply_route_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), WireI
     bind_net_tree(ctx, plan.net, plan.source_wire, pips)
 }
 
-/// Binds `source_wire` and every pip of a routing tree to `net` atomically: if any
-/// wire (or node-equivalent) belongs to another net, returns that wire and
-/// changes nothing.
+/// Binds `source_wire` and every pip of a routing tree to `net` atomically. It
+/// changes nothing and fails when a wire (or node-equivalent) belongs to another
+/// net, or when a pip drives a wire that the net or the tree already drives
+/// through a different pip.
 pub fn bind_net_tree<I>(
     ctx: &mut Context,
     net: NetId,
     source_wire: WireId,
     pips: I,
-) -> Result<(), WireId>
+) -> Result<(), BindError>
 where
     I: IntoIterator<Item = PipId>,
     I::IntoIter: Clone,
@@ -88,7 +121,29 @@ where
             .wire_binding(wire)
             .is_some_and(|(owner, _)| owner != net)
         {
-            return Err(wire);
+            return Err(BindError::Foreign(wire));
+        }
+    }
+    let mut drivers: FxHashMap<WireId, PipId> = ctx
+        .net(net)
+        .wires()
+        .iter()
+        .filter_map(|(&wire, entry)| entry.pip.map(|pip| (wire, pip)))
+        .collect();
+    for pip in pips.clone() {
+        let wire = db.pip_dst_wire(pip);
+        match drivers.entry(wire) {
+            Entry::Occupied(held) if *held.get() != pip => {
+                return Err(BindError::SecondDriver {
+                    wire,
+                    held: *held.get(),
+                    pip,
+                });
+            }
+            Entry::Occupied(_) => {}
+            Entry::Vacant(slot) => {
+                slot.insert(pip);
+            }
         }
     }
 

@@ -10,7 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::net::{
     apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
-    resolve_source_wire, source_wire_const_value, unroute_net, RoutePlan, SinkRoute,
+    commit_error, resolve_source_wire, source_wire_const_value, unroute_net, RoutePlan, SinkRoute,
 };
 use super::search::lookahead::Lookahead;
 use super::search::query::{astar_route, MazeQuery};
@@ -219,10 +219,7 @@ fn commit_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), RouterError> {
     if !plan.source_wire.is_valid() {
         return Ok(());
     }
-    apply_route_plan(ctx, plan).map_err(|wire| RouterError::CommitRejected {
-        net: ctx.name_of(ctx.net(plan.net).name_id()).to_owned(),
-        wire: ctx.chipdb().wire_name(wire).to_owned(),
-    })
+    apply_route_plan(ctx, plan).map_err(|error| commit_error(ctx, plan.net, error))
 }
 
 pub fn compute_route_r1(

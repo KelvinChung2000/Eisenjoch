@@ -5,13 +5,15 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::net::{
-    apply_route_plan, bind_net_tree, collect_routable_nets, unroute_net, RoutePlan, SinkRoute,
+    apply_route_plan, bind_net_tree, collect_routable_nets, unroute_net, BindError, RoutePlan,
+    SinkRoute,
 };
 use eisenjoch::router::router1::{
     compute_route_r1, find_congested_nets, route_net, Router1Cfg, Router1State,
 };
 use eisenjoch::router::search::query::{astar_route, MazeQuery};
 use eisenjoch::router::validate::find_congested_wires;
+use rstest::rstest;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
@@ -478,11 +480,54 @@ fn failed_plan_preserves_existing_pin_reservation() {
             pips: vec![pip],
         }],
     };
-    assert_eq!(apply_route_plan(&mut ctx, &plan), Err(dst));
+    assert_eq!(
+        apply_route_plan(&mut ctx, &plan),
+        Err(BindError::Foreign(dst))
+    );
     assert_eq!(ctx.wire(src).bound_net().map(|net| net.id()), Some(net));
     assert_eq!(ctx.wire(src).strength(), Some(PlaceStrength::Fixed));
     assert_eq!(ctx.wire(dst).bound_net().map(|net| net.id()), Some(blocker));
     assert!(ctx.net(net).wires().is_empty());
+    assert!(ctx.pip(pip).is_available());
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FirstDriver {
+    HeldByTheNet,
+    EarlierInTheTree,
+}
+
+#[rstest]
+#[case::held_by_the_net(FirstDriver::HeldByTheNet)]
+#[case::earlier_in_the_tree(FirstDriver::EarlierInTheTree)]
+fn a_second_pip_into_a_wire_the_net_drives_is_rejected(#[case] first: FirstDriver) {
+    let mut ctx = common::make_example_context();
+    let net = ctx.design.add_net(ctx.id("net"));
+    let chipdb = ctx.chipdb();
+    let (held, pip) = chipdb
+        .wires()
+        .filter(|&wire| chipdb.canonical_wire(wire) == wire)
+        .find_map(|wire| {
+            let mut uphill = Vec::new();
+            chipdb.pips_uphill_cb(wire, |pip| uphill.push(pip));
+            (uphill.len() >= 2).then(|| (uphill[0], uphill[1]))
+        })
+        .expect("some wire has two uphill pips");
+    let wire = chipdb.pip_dst_wire(held);
+    let source = chipdb.pip_src_wire(held);
+    let tree = match first {
+        FirstDriver::HeldByTheNet => {
+            bind_net_tree(&mut ctx, net, source, [held]).expect("the first driver binds");
+            vec![pip]
+        }
+        FirstDriver::EarlierInTheTree => vec![held, pip],
+    };
+    let wires_before = ctx.net(net).wires().len();
+    assert_eq!(
+        bind_net_tree(&mut ctx, net, source, tree),
+        Err(BindError::SecondDriver { wire, held, pip })
+    );
+    assert_eq!(ctx.net(net).wires().len(), wires_before);
     assert!(ctx.pip(pip).is_available());
 }
 

@@ -24,6 +24,7 @@ pub use nroute::NRoute;
 pub use raster::RasterRouter;
 pub use router1::Router1;
 
+use crate::chipdb::PipId;
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -39,6 +40,13 @@ pub enum RouterError {
     ValidationFailed(String),
     #[error("committing net {net} was rejected at wire {wire}")]
     CommitRejected { net: String, wire: String },
+    #[error("net {net} drives wire {wire} through pip {pip:?}, but its tree already drives it through pip {held:?}")]
+    SecondDriver {
+        net: String,
+        wire: String,
+        held: PipId,
+        pip: PipId,
+    },
     #[error("negotiation at iteration {iteration} leaves no edge cost for present congestion: the largest weighted pip cost {max_pip_cost} plus {wire_cost_scale} times the uncongested wire cost {uncongested_wire_cost} (base, history and hint) exceeds the A* edge cost limit {edge_cost_limit}; lower max_criticality, base_cost or history_cost_multiplier")]
     CostRange {
         iteration: usize,
