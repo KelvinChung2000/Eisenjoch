@@ -222,8 +222,9 @@ pub struct TileInstPod {
 pub struct PadInfoPod {
     /// Package pin name (constid index).
     pub package_pin: i32,
+    /// Tile name (constid index), as upstream `getBelByName` takes it.
     pub tile: i32,
-    /// BEL index within the tile.
+    /// BEL name within the tile (constid index).
     pub bel: i32,
     /// Pin function name (constid index).
     pub pad_function: i32,

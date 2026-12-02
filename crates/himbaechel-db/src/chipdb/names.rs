@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::hash::Hash;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{BelId, ChipDb, PipId, TileTypePod, WireId};
 use crate::read_packed;
@@ -204,6 +204,35 @@ impl ChipDb {
         let constid = self.constid_for_name(bel);
         let index = query.find(&names.bels, constid.as_ref(), NameKind::Bel, bel)?;
         Ok(BelId::new(tile, index))
+    }
+
+    /// BELs that any package bonds to a pad, resolved as upstream
+    /// `get_package_pin_bel` does. A pad whose BEL the chipdb lacks bonds none,
+    /// as the xc7 transceiver pads do; any other unresolved name is an error.
+    pub fn package_pad_bels(&self) -> Result<FxHashSet<BelId>, NameError> {
+        let mut bels = FxHashSet::default();
+        for package in self.chip_info().packages.get() {
+            for pad in package.pads.get() {
+                let (tile, bel) = (pad.tile, pad.bel);
+                let name = format!("{}/{}", self.pad_name(tile), self.pad_name(bel));
+                match self.bel_by_name(&name) {
+                    Ok(bel) => {
+                        bels.insert(bel);
+                    }
+                    Err(NameError::Unknown {
+                        segment_kind: NameKind::Bel,
+                        ..
+                    }) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        Ok(bels)
+    }
+
+    fn pad_name(&self, constid: i32) -> &str {
+        self.constid_str(constid)
+            .unwrap_or_else(|| panic!("package pad names constid {constid}, which the chipdb lacks"))
     }
 
     /// The node that upstream nextpnr names `<tile>/<wire>`, as its canonical wire.

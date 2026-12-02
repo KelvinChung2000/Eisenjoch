@@ -78,6 +78,64 @@ impl SyntheticChipDbBuilder {
     }
 
     /// Create a `TimingValue` with symmetric min/max for fast and slow corners.
+    fn append_package(
+        &mut self,
+        base_strs: &[usize],
+        constid_data_offset: usize,
+        pads: &[(&str, &str)],
+    ) -> usize {
+        let mut strs = base_strs.to_vec();
+        let mut intern = |db: &mut Self, s: &str| -> i32 {
+            strs.push(db.append_str(s));
+            strs.len() as i32 - 1
+        };
+        let package_name = intern(self, "PKG");
+        let pad_ids: Vec<(i32, i32, i32)> = pads
+            .iter()
+            .enumerate()
+            .map(|(i, (tile, bel))| {
+                (
+                    intern(self, &format!("P{i}")),
+                    intern(self, tile),
+                    intern(self, bel),
+                )
+            })
+            .collect();
+
+        self.align(4);
+        let table_offset = self.buf.len();
+        for &str_off in &strs {
+            let field_pos = self.buf.len();
+            let relptr: RelPtr<u8> = Self::make_relptr(field_pos, str_off);
+            self.append_val(&relptr);
+        }
+        let bba_ids_field = constid_data_offset + offset_of!(ConstIdDataPod, bba_ids);
+        let bba_ids: RelSlice<RelPtr<u8>> =
+            Self::make_relslice(bba_ids_field, table_offset, strs.len() as u32);
+        self.write_at(bba_ids_field, &bba_ids);
+
+        let pads_offset = self.buf.len();
+        for &(package_pin, tile, bel) in &pad_ids {
+            self.append_val(&PadInfoPod {
+                package_pin,
+                tile,
+                bel,
+                pad_function: package_name,
+                pad_bank: 0,
+                flags: 0,
+                extra_data: Self::null_relptr(),
+            });
+        }
+        let package_offset = self.buf.len();
+        let pads_field = package_offset + offset_of!(PackageInfoPod, pads);
+        self.append_val(&PackageInfoPod {
+            name: package_name,
+            pads: Self::make_relslice(pads_field, pads_offset, pad_ids.len() as u32),
+            extra_data: Self::null_relptr(),
+        });
+        package_offset
+    }
+
     fn tv(fast: i32, slow: i32) -> TimingValue {
         TimingValue {
             fast_min: fast,
@@ -90,6 +148,12 @@ impl SyntheticChipDbBuilder {
     /// The blob behind [`make_test_chipdb_with_rc`]; every string is a `bba_ids` entry
     /// (`known_id_count = 0`).
     pub fn build_minimal(rc: PipRc) -> Vec<u8> {
+        Self::build_with_pads(rc, &[])
+    }
+
+    /// [`Self::build_minimal`] plus one package whose pads name `(tile, bel)`
+    /// strings, appended after the minimal layout so its offsets do not move.
+    pub fn build_with_pads(rc: PipRc, pads: &[(&str, &str)]) -> Vec<u8> {
         let mut db = SyntheticChipDbBuilder { buf: Vec::new() };
 
         let root_relptr_offset = 0usize;
@@ -337,6 +401,9 @@ impl SyntheticChipDbBuilder {
         };
         db.append_val(&speed_grade);
 
+        let package_offset = (!pads.is_empty())
+            .then(|| db.append_package(&str_offsets, constid_data_offset, pads));
+
         let ci = chip_info_offset;
         let ci_uarch_field = ci + offset_of!(ChipInfoPod, uarch);
         let ci_name_field = ci + offset_of!(ChipInfoPod, name);
@@ -346,6 +413,7 @@ impl SyntheticChipDbBuilder {
         let ci_tile_shapes_field = ci + offset_of!(ChipInfoPod, tile_shapes);
         let ci_speed_grades_field = ci + offset_of!(ChipInfoPod, speed_grades);
         let ci_extra_constids_field = ci + offset_of!(ChipInfoPod, extra_constids);
+        let ci_packages_field = ci + offset_of!(ChipInfoPod, packages);
 
         let chip_info = ChipInfoPod {
             magic: CHIPDB_MAGIC,
@@ -359,7 +427,10 @@ impl SyntheticChipDbBuilder {
             tile_insts: Self::make_relslice(ci_tile_insts_field, tile_insts_offset, 4),
             node_shapes: Self::empty_relslice(),
             tile_shapes: Self::make_relslice(ci_tile_shapes_field, tile_shape_offset, 1),
-            packages: Self::empty_relslice(),
+            packages: match package_offset {
+                Some(offset) => Self::make_relslice(ci_packages_field, offset, 1),
+                None => Self::empty_relslice(),
+            },
             speed_grades: Self::make_relslice(ci_speed_grades_field, speed_grade_offset, 1),
             extra_constids: Self::make_relptr(ci_extra_constids_field, constid_data_offset),
             extra_data: Self::null_relptr(),
@@ -393,6 +464,15 @@ pub struct PipRc {
 /// [`make_test_chipdb`] with the given RC terms.
 pub fn make_test_chipdb_with_rc(rc: PipRc) -> super::ChipDb {
     let bytes = SyntheticChipDbBuilder::build_minimal(rc);
+    match super::ChipDb::from_bytes(&bytes) {
+        Ok(chipdb) => chipdb,
+        Err(err) => panic!("failed to load synthetic chipdb: {err}"),
+    }
+}
+
+/// [`make_test_chipdb`] with one package bonding a pad to each `(tile, bel)` name pair.
+pub fn make_test_chipdb_with_pads(pads: &[(&str, &str)]) -> super::ChipDb {
+    let bytes = SyntheticChipDbBuilder::build_with_pads(PipRc::default(), pads);
     match super::ChipDb::from_bytes(&bytes) {
         Ok(chipdb) => chipdb,
         Err(err) => panic!("failed to load synthetic chipdb: {err}"),

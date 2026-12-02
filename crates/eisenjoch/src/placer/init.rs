@@ -1,5 +1,5 @@
 //! Start states for placement: a legal initial placement, solver start
-//! positions, and the boundary cells (IO, clock buffers) placed or locked first.
+//! positions, and an optional centroid placement of IO cells.
 
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
@@ -10,65 +10,40 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::analytic::clamp_positions;
 use super::PlacerError;
 
-const MIN_CLB_TILE_BELS: usize = 4;
-
-/// Cell types with a BEL on some CLB tile; the rest are boundary types.
-fn clb_cell_types(ctx: &Context) -> FxHashSet<IdString> {
-    let mut cell_types: FxHashSet<IdString> = FxHashSet::default();
-    for (_id, cell) in ctx.design.iter_alive_cells() {
-        cell_types.insert(cell.cell_type);
-    }
-    let mut clb_cell_types: FxHashSet<IdString> = FxHashSet::default();
-    for &ct in &cell_types {
-        let on_clb = ctx.bels_for_bucket(ct).any(|b| {
-            let loc = b.loc();
-            let tile = ctx.chipdb().tile_by_xy(loc.x, loc.y);
-            ctx.chipdb().tile_type(tile).bels.len() >= MIN_CLB_TILE_BELS
-        });
-        if on_clb {
-            clb_cell_types.insert(ct);
-        }
-    }
-    clb_cell_types
+/// Cell types whose every BEL lies on a tile type that bonds a package pad.
+fn io_cell_types(ctx: &Context) -> Result<FxHashSet<IdString>, PlacerError> {
+    let chipdb = ctx.chipdb();
+    let pad_bels = chipdb
+        .package_pad_bels()
+        .map_err(|err| PlacerError::PlacementFailed(format!("chipdb package table: {err}")))?;
+    let io_tile_types: FxHashSet<i32> = pad_bels
+        .iter()
+        .map(|bel| chipdb.tile_type_index(bel.tile()))
+        .collect();
+    let cell_types: FxHashSet<IdString> = ctx
+        .design
+        .iter_alive_cells()
+        .map(|(_id, cell)| cell.cell_type)
+        .collect();
+    Ok(cell_types
+        .into_iter()
+        .filter(|&cell_type| {
+            let mut bels = ctx.bels_for_bucket(cell_type).peekable();
+            bels.peek().is_some()
+                && bels.all(|bel| io_tile_types.contains(&chipdb.tile_type_index(bel.id().tile())))
+        })
+        .collect())
 }
 
-/// Lock cells whose BELs exist only on boundary tiles (IOBs, clock buffers).
-/// Their sparse edge positions gain nothing from the continuous solve, and as
-/// fixed anchors they pull connected logic toward the boundary.
-pub(crate) fn lock_boundary_cells(ctx: &mut Context) {
-    let clb_cell_types = clb_cell_types(ctx);
-
-    let mut locked_count = 0usize;
-    let cell_ids: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
-
-    for cell_id in cell_ids {
-        let cell = ctx.design.cell(cell_id);
-        if cell.bel_strength.is_locked() {
-            continue;
-        }
-        if clb_cell_types.contains(&cell.cell_type) {
-            continue;
-        }
-        if cell.bel.is_some() {
-            ctx.design.cell_mut(cell_id).bel_strength = PlaceStrength::Locked;
-            locked_count += 1;
-        }
-    }
-
-    if locked_count > 0 {
-        eprintln!("Locked {} boundary/IO cells as fixed anchors", locked_count);
-    }
-}
-
-/// Rebind boundary cells near the centroid of their connected logic, so the
-/// random BEL `initial_placement` gave them is not frozen by `lock_boundary_cells`.
-pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) {
+/// Rebind IO cells near the centroid of their connected logic, in place of
+/// the random BEL `initial_placement` gave them.
+pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) -> Result<(), PlacerError> {
     centroid_place_boundary_cells_with_lookup(ctx, &|ctx, cid| {
         ctx.design.cell(cid).bel.map(|bel| {
             let loc = ctx.bel(bel).loc();
             (loc.x as f64, loc.y as f64)
         })
-    });
+    })
 }
 
 pub(crate) type CellPositionLookup<'a> = dyn Fn(&Context, CellId) -> Option<(f64, f64)> + 'a;
@@ -78,10 +53,10 @@ pub(crate) type CellPositionLookup<'a> = dyn Fn(&Context, CellId) -> Option<(f64
 pub(crate) fn centroid_place_boundary_cells_with_lookup(
     ctx: &mut Context,
     pos_lookup: &CellPositionLookup<'_>,
-) {
+) -> Result<(), PlacerError> {
     use std::cmp::Ordering;
 
-    let clb_cell_types = clb_cell_types(ctx);
+    let io_cell_types = io_cell_types(ctx)?;
 
     let cell_ids: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
     let mut targets: Vec<(CellId, f64, f64)> = Vec::new();
@@ -90,7 +65,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
         if cell.bel_strength.is_locked() || cell.bel.is_none() {
             continue;
         }
-        if clb_cell_types.contains(&cell.cell_type) {
+        if !io_cell_types.contains(&cell.cell_type) {
             continue;
         }
         let mut sx = 0.0_f64;
@@ -98,7 +73,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
         let mut count = 0usize;
         let mut accumulate = |ctx: &Context, neighbor: CellId| {
             let nc = ctx.design.cell(neighbor);
-            if !clb_cell_types.contains(&nc.cell_type) {
+            if io_cell_types.contains(&nc.cell_type) {
                 return;
             }
             if let Some((x, y)) = pos_lookup(ctx, neighbor) {
@@ -129,7 +104,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
     }
 
     if targets.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut by_bucket: FxHashMap<crate::common::IdString, Vec<(CellId, f64, f64)>> =
@@ -206,8 +181,9 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
     }
 
     if moved > 0 {
-        eprintln!("Centroid-relocated {} boundary cells before locking", moved);
+        eprintln!("Centroid-relocated {} IO cells", moved);
     }
+    Ok(())
 }
 
 pub(crate) fn cells_by_type(ctx: &Context) -> FxHashMap<IdString, Vec<CellId>> {

@@ -1,4 +1,4 @@
-use himbaechel_db::chipdb::testutil::make_test_chipdb;
+use himbaechel_db::chipdb::testutil::{make_test_chipdb, make_test_chipdb_with_pads};
 use himbaechel_db::chipdb::{BelId, NameError, NameKind, PipId, WireId};
 use rstest::rstest;
 
@@ -92,4 +92,22 @@ fn bad_names_name_the_failing_segment(
         NameKind::Tile => unreachable!("tiles are named only inside BEL, wire and pip names"),
     };
     assert_eq!(found, Err(error));
+}
+
+#[rstest]
+#[case::no_package(&[], Ok(vec![]))]
+#[case::bonded_pad(&[("TILE_1_0X1Y0", "LUT0")], Ok(vec![BelId::new(1, 0)]))]
+#[case::pad_without_a_bel(&[("TILE_1_0X1Y0", "IPAD.PAD"), ("TILE_1_1X1Y1", "LUT0")], Ok(vec![BelId::new(3, 0)]))]
+#[case::unknown_tile(
+    &[("TILE_9_9X9Y9", "LUT0")],
+    Err(unknown(NameKind::Bel, "TILE_9_9X9Y9/LUT0", NameKind::Tile, "TILE_9_9X9Y9"))
+)]
+fn package_pads_resolve_to_bels(
+    #[case] pads: &[(&str, &str)],
+    #[case] expected: Result<Vec<BelId>, NameError>,
+) {
+    let bels = make_test_chipdb_with_pads(pads)
+        .package_pad_bels()
+        .map(|bels| bels.into_iter().collect::<Vec<_>>());
+    assert_eq!(bels, expected);
 }

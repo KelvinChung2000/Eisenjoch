@@ -104,8 +104,7 @@ impl InitStrategy {
             Self::RandomBel | Self::Uniform => crate::placer::init::initial_placement(ctx),
             Self::Centroid => {
                 crate::placer::init::initial_placement(ctx)?;
-                crate::placer::init::centroid_place_boundary_cells(ctx);
-                Ok(())
+                crate::placer::init::centroid_place_boundary_cells(ctx)
             }
             Self::Topological => crate::placer::init::initial_placement_topological(ctx),
         }
