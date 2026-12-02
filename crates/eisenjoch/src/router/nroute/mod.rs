@@ -474,21 +474,24 @@ fn constant_roots(ctx: &Context, plan: &RoutePlan) -> Vec<WireId> {
     roots.into_iter().collect()
 }
 
+/// The canonical wire of every node the plan's tree holds, one per node.
 fn plan_wires(ctx: &Context, plan: &RoutePlan, roots: &[WireId]) -> Vec<WireId> {
     let chipdb = ctx.chipdb();
-    let mut wires: FxHashSet<WireId> = FxHashSet::default();
-    let tree = std::iter::once(plan.source_wire)
+    let wires: FxHashSet<WireId> = std::iter::once(plan.source_wire)
         .chain(roots.iter().copied())
         .chain(
             plan.sink_routes
                 .iter()
                 .flat_map(|route| route.pips.iter().map(|&pip| chipdb.pip_dst_wire(pip))),
+        )
+        .collect();
+    for &wire in &wires {
+        assert_eq!(
+            chipdb.canonical_wire(wire),
+            wire,
+            "net {:?} plans {wire:?}, which is not the canonical wire of its node",
+            plan.net
         );
-    for wire in tree {
-        wires.insert(wire);
-        chipdb.node_wires_cb(wire, |peer| {
-            wires.insert(peer);
-        });
     }
     wires.into_iter().collect()
 }
@@ -922,7 +925,7 @@ fn sink_weights(timing: &Option<TimingDriven>, net: NetId) -> Result<SinkWeights
 /// One negotiation pass: how many nets it replanned and how many of their
 /// connections it routed anew, how many nets had their box margin grown
 /// first, how many sinks search the whole device once it ends, how many
-/// wires stayed overused, and how long pushing its routed delays into the
+/// routing nodes stayed overused, and how long pushing its routed delays into the
 /// STA took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IterationRecord {

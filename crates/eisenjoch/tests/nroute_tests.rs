@@ -8,7 +8,7 @@ use eisenjoch::context::Context;
 use eisenjoch::metrics::compute_bbox;
 use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::router::negotiation::NegotiationCfg;
-use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires};
+use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires, unroute_net};
 use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{NRoute, Router, RouterError};
@@ -196,6 +196,38 @@ fn negotiation_resolves_npnr_baseline_congestion(
     assert!(first.overused_wires > 0, "the initial pass overuses wires");
     assert!(report.iterations.len() > 1, "negotiation replans");
     assert_eq!(last.overused_wires, 0);
+}
+
+#[rstest]
+#[case::tight_margin(1)]
+#[case::default_margin(3)]
+fn the_initial_pass_counts_each_overused_node_once(#[case] bb_margin: i32) {
+    let mut ctx = clocked_baseline(None);
+    let cfg = NRouteCfg {
+        bb_margin,
+        max_iterations: 0,
+        ..NRouteCfg::default()
+    };
+    let nets = collect_routable_nets(&ctx);
+    let mut holders: FxHashMap<WireId, usize> = FxHashMap::default();
+    for &net in &nets {
+        NRoute
+            .route_nets_report(&mut ctx, &cfg, &[net])
+            .expect("a net routed alone overuses nothing");
+        for &wire in ctx.design.net(net).wires.keys() {
+            *holders.entry(wire).or_default() += 1;
+        }
+        unroute_net(&mut ctx, net);
+    }
+    let overused_nodes = holders.values().filter(|&&nets| nets > 1).count();
+    assert!(overused_nodes > 0, "the initial pass overuses nodes");
+    let error = NRoute
+        .route_nets_report(&mut ctx, &cfg, &nets)
+        .expect_err("no negotiation pass follows the initial one");
+    assert!(
+        matches!(error, RouterError::Congestion(0, overused) if overused == overused_nodes),
+        "{error:?} against {overused_nodes} nodes that two nets hold alone"
+    );
 }
 
 #[rstest]
