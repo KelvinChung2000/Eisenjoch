@@ -18,7 +18,7 @@ use crate::netlist::NetId;
 
 use crate::metrics::BoundingBox;
 
-use super::cost_to_go::{CostToGo, Footprint, UNREACHABLE};
+use super::cost_to_go::{Footprint, UNREACHABLE};
 use crate::router::negotiation::NegotiationState;
 use crate::router::net::RoutePlan;
 use crate::router::search::astar::{
@@ -257,9 +257,9 @@ fn status_kb(field: &str) -> u64 {
 }
 
 /// Footprint of every cost-to-go in `costs_to_go` once pass `iteration` ends.
-pub fn end_pass_footprint(
+pub(super) fn end_pass_footprint(
     iteration: usize,
-    costs_to_go: &FxHashMap<NetId, FxHashMap<WireId, CostToGo>>,
+    costs_to_go: &FxHashMap<NetId, super::SinkCostsToGo>,
 ) {
     if !FOOTPRINT.load(Ordering::SeqCst) {
         return;
@@ -292,6 +292,7 @@ pub fn end_pass_footprint(
             sink_map_capacity: net_costs.capacity(),
         };
         for (&sink, cost_to_go) in net_costs {
+            let cost_to_go = cost_to_go.cost_to_go();
             let footprint = cost_to_go.footprint();
             overlap.settled_sum += footprint.settled;
             settled_union.extend(cost_to_go.settled_keys());

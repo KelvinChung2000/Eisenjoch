@@ -40,7 +40,8 @@ pub struct NRouteCfg {
     pub negotiation: NegotiationCfg,
     /// Negotiation iterations after the initial pass.
     pub max_iterations: usize,
-    /// Tiles around each net's bounding box before any growth.
+    /// Tiles around each net's bounding box before any growth. A sink with no
+    /// path inside its net's box searches the whole device from then on.
     pub bb_margin: i32,
     /// Passes a net ends on an overused wire per tile its margin grows.
     pub bb_growth_period: NonZeroU32,
@@ -315,7 +316,77 @@ fn const_route_nroute(
     path
 }
 
-type SinkCostsToGo = FxHashMap<WireId, CostToGo>;
+/// A sink's cost-to-go and the region its search keeps to: the box of its
+/// net, or the whole device once that box holds no path to the sink.
+enum SinkCostToGo {
+    NetBox(CostToGo),
+    Device(CostToGo),
+}
+
+impl SinkCostToGo {
+    #[cfg(feature = "router-profile")]
+    fn cost_to_go(&self) -> &CostToGo {
+        match self {
+            SinkCostToGo::NetBox(cost_to_go) | SinkCostToGo::Device(cost_to_go) => cost_to_go,
+        }
+    }
+}
+
+type SinkCostsToGo = FxHashMap<WireId, SinkCostToGo>;
+
+fn device_box(ctx: &Context) -> BoundingBox {
+    let chipdb = ctx.chipdb();
+    BoundingBox {
+        x0: 0,
+        y0: 0,
+        x1: chipdb.width() - 1,
+        y1: chipdb.height() - 1,
+    }
+}
+
+/// A* from `src_wires` to `sink_wire` in the region of `sink`. A sink still
+/// searching `net_box` moves to the whole device the first time the box holds
+/// no path, so `None` means no path on the device.
+#[allow(clippy::too_many_arguments)]
+fn route_sink(
+    ctx: &Context,
+    src_wires: &FxHashSet<WireId>,
+    net_idx: NetId,
+    state: &NRouteState,
+    net_box: BoundingBox,
+    sink_wire: WireId,
+    weight: DelayWeight,
+    sink: &mut SinkCostToGo,
+) -> Option<Vec<PipId>> {
+    let in_box = match sink {
+        SinkCostToGo::Device(cost_to_go) => {
+            return astar_route_nroute(ctx, src_wires, net_idx, state, cost_to_go, weight)
+        }
+        SinkCostToGo::NetBox(cost_to_go) => {
+            assert_eq!(
+                *cost_to_go.bbox(),
+                net_box,
+                "the box of net {net_idx:?} is fixed while it routes"
+            );
+            astar_route_nroute(ctx, src_wires, net_idx, state, cost_to_go, weight)
+        }
+    };
+    if in_box.is_some() {
+        return in_box;
+    }
+    let mut device = CostToGo::new(ctx, sink_wire, device_box(ctx), floor_penalty(&state.cfg));
+    let path = astar_route_nroute(ctx, src_wires, net_idx, state, &mut device, weight);
+    *sink = SinkCostToGo::Device(device);
+    path
+}
+
+fn device_sinks(costs_to_go: &FxHashMap<NetId, SinkCostsToGo>) -> usize {
+    costs_to_go
+        .values()
+        .flat_map(|sinks| sinks.values())
+        .filter(|sink| matches!(sink, SinkCostToGo::Device(_)))
+        .count()
+}
 
 /// Completes `partial`: every sink it lacks is routed toward the net's tree,
 /// which holds the wires the net already binds and the pips `partial` keeps.
@@ -362,15 +433,15 @@ fn compute_route_nroute(
         let weight = weights.of(sink_wire);
         let pips = match const_val {
             0 => {
-                let cost_to_go = costs_to_go.entry(sink_wire).or_insert_with(|| {
-                    CostToGo::new(ctx, sink_wire, bbox, floor_penalty(&state.cfg))
+                let sink = costs_to_go.entry(sink_wire).or_insert_with(|| {
+                    SinkCostToGo::NetBox(CostToGo::new(
+                        ctx,
+                        sink_wire,
+                        bbox,
+                        floor_penalty(&state.cfg),
+                    ))
                 });
-                assert_eq!(
-                    *cost_to_go.bbox(),
-                    bbox,
-                    "the box of net {net:?} is fixed while it routes"
-                );
-                astar_route_nroute(ctx, &tree_wires, net, state, cost_to_go, weight)
+                route_sink(ctx, &tree_wires, net, state, bbox, sink_wire, weight, sink)
             }
             _ => const_route_nroute(ctx, sink_wire, const_val, net, state, &bbox, weight),
         }
@@ -850,13 +921,15 @@ fn sink_weights(timing: &Option<TimingDriven>, net: NetId) -> Result<SinkWeights
 
 /// One negotiation pass: how many nets it replanned and how many of their
 /// connections it routed anew, how many nets had their box margin grown
-/// first, how many wires stayed overused, and how long pushing its routed
-/// delays into the STA took.
+/// first, how many sinks search the whole device once it ends, how many
+/// wires stayed overused, and how long pushing its routed delays into the
+/// STA took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IterationRecord {
     pub replanned_nets: usize,
     pub rerouted_connections: usize,
     pub widened_nets: usize,
+    pub device_sinks: usize,
     pub overused_wires: usize,
     pub timing_refresh: Option<Duration>,
 }
@@ -984,6 +1057,7 @@ impl NRoute {
                 .map(|planned| planned.plan.sink_routes.len())
                 .sum(),
             widened_nets: 0,
+            device_sinks: device_sinks(&costs_to_go),
             overused_wires: negotiation.overused_wires(),
             timing_refresh,
         }];
@@ -1000,7 +1074,10 @@ impl NRoute {
                 costs_to_go
                     .get_mut(&net)
                     .expect("every overused net was planned in the first pass")
-                    .retain(|_, cost_to_go| *cost_to_go.bbox() == bbox);
+                    .retain(|_, sink| match sink {
+                        SinkCostToGo::NetBox(cost_to_go) => *cost_to_go.bbox() == bbox,
+                        SinkCostToGo::Device(_) => true,
+                    });
             }
             #[cfg(feature = "router-profile")]
             profile::scan_overused_connections(
@@ -1052,6 +1129,7 @@ impl NRoute {
                 replanned_nets: replanned.len(),
                 rerouted_connections,
                 widened_nets: widened.len(),
+                device_sinks: device_sinks(&costs_to_go),
                 overused_wires: negotiation.overused_wires(),
                 timing_refresh,
             };

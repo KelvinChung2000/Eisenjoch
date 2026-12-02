@@ -5,6 +5,7 @@ use eisenjoch::chipdb::{PipId, WireId};
 use eisenjoch::common::DelayT;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
+use eisenjoch::metrics::compute_bbox;
 use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires};
@@ -174,6 +175,7 @@ fn timed_sinks(ctx: &Context) -> Vec<NetSink> {
 #[case::default_margin(3, 6, None)]
 #[case::tight_margin(1, 6, None)]
 #[case::tight_margin_growing_every_pass(1, 1, None)]
+#[case::single_tile_margin_growing_every_pass(0, 1, None)]
 #[case::timing_driven_4ns(3, 6, Some(4000))]
 fn negotiation_resolves_npnr_baseline_congestion(
     #[case] bb_margin: i32,
@@ -598,4 +600,99 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
         "the uphill search explored {} wires for a route inside one tile",
         res.trace.visit_count
     );
+}
+
+const LOGIC_TILE: (i32, i32) = (4, 4);
+
+fn logic_bel(ctx: &Context, name: &str) -> BelId {
+    let chipdb = ctx.chipdb();
+    let tile = chipdb.tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1);
+    chipdb
+        .bels()
+        .find(|&bel| bel.tile() == tile && chipdb.bel_name(bel) == name)
+        .unwrap_or_else(|| panic!("logic tile has BEL {name}"))
+}
+
+/// Two LUT6s in one tile, the first's `F` driving the second's `I[input]`.
+/// `F` reaches only the inputs whose switch wire it drives without leaving
+/// the tile, so every other input needs a pip in a neighbouring tile.
+fn same_tile_lut_pair(input: usize) -> (Context, NetId) {
+    let mut ctx = common::make_example_context();
+    let driver = common::add_cell(&mut ctx, "driver", "LUT6");
+    let reader = common::add_cell(&mut ctx, "reader", "LUT6");
+    for (cell, bel) in [(driver, "L0_LUT"), (reader, "L1_LUT")] {
+        let bel = logic_bel(&ctx, bel);
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
+    }
+    let net = common::add_net(&mut ctx, "f");
+    common::drive(&mut ctx, net, driver, "F");
+    common::sink(&mut ctx, net, reader, &format!("I[{input}]"));
+    (ctx, net)
+}
+
+fn single_tile_cfg() -> NRouteCfg {
+    NRouteCfg {
+        bb_margin: 0,
+        ..NRouteCfg::default()
+    }
+}
+
+#[rstest]
+#[case::input_on_the_driver_switch(0, false)]
+#[case::input_off_the_driver_switch(1, true)]
+#[case::last_input_off_the_driver_switch(5, true)]
+fn a_sink_with_no_path_in_its_net_box_routes_outside_it(
+    #[case] input: usize,
+    #[case] leaves_box: bool,
+) {
+    let (mut ctx, net) = same_tile_lut_pair(input);
+    let cfg = single_tile_cfg();
+    let report = NRoute
+        .route_nets_report(&mut ctx, &cfg, &[net])
+        .expect("the sink has a path on the device");
+    validate_all_routed(&ctx).expect("the net is routed");
+    let chipdb = ctx.chipdb();
+    let net_box = compute_bbox(&ctx, net, cfg.bb_margin);
+    let outside = ctx
+        .design
+        .net(net)
+        .wires
+        .values()
+        .filter_map(|entry| entry.pip)
+        .any(|pip| {
+            let (x, y) = chipdb.tile_xy(pip.tile());
+            !net_box.contains(x, y)
+        });
+    assert_eq!(outside, leaves_box);
+    assert_eq!(report.iterations[0].device_sinks, usize::from(leaves_box));
+}
+
+#[rstest]
+#[case::single_tile_box(0)]
+#[case::default_margin(3)]
+fn a_sink_with_no_path_on_the_device_fails_with_no_path(#[case] bb_margin: i32) {
+    let (mut ctx, net) = same_tile_lut_pair(1);
+    let chipdb = ctx.chipdb();
+    let mut feeders = Vec::new();
+    for sink in collect_sink_wires(&ctx, net) {
+        chipdb.pips_uphill_cb(sink, |pip| {
+            feeders.push(chipdb.canonical_wire(chipdb.pip_src_wire(pip)));
+        });
+    }
+    assert!(!feeders.is_empty(), "the sink has feeders to block");
+    let blocker = common::add_net(&mut ctx, "blocker");
+    for wire in feeders {
+        ctx.bind_wire(wire, blocker, PlaceStrength::User);
+        ctx.design
+            .net_edit(blocker)
+            .add_wire(wire, None, PlaceStrength::User);
+    }
+    let cfg = NRouteCfg {
+        bb_margin,
+        ..NRouteCfg::default()
+    };
+    let error = NRoute
+        .route_nets_report(&mut ctx, &cfg, &[net])
+        .expect_err("every feeder of the sink is bound to another net");
+    assert!(matches!(error, RouterError::NoPath(_)), "{error:?}");
 }

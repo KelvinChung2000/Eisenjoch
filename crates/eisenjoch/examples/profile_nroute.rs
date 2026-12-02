@@ -535,14 +535,17 @@ fn main() {
         Ok(report) => {
             writeln!(
                 file,
-                "iteration,replanned_nets,rerouted_connections,overused_wires"
+                "iteration,replanned_nets,rerouted_connections,device_sinks,overused_wires"
             )
             .unwrap();
             for (i, record) in report.iterations.iter().enumerate() {
                 writeln!(
                     file,
-                    "{i},{},{},{}",
-                    record.replanned_nets, record.rerouted_connections, record.overused_wires
+                    "{i},{},{},{},{}",
+                    record.replanned_nets,
+                    record.rerouted_connections,
+                    record.device_sinks,
+                    record.overused_wires
                 )
                 .unwrap();
             }
