@@ -10,9 +10,9 @@ use eisenjoch::netlist::{CellId, Cluster, Design, NetId, Property, Rect};
 use eisenjoch::output::routed_json::{reopen, routed_json, ReopenError, RoutedJsonError};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::router::net::{bind_net_tree, collect_routable_nets, unroute_net};
-use eisenjoch::router::router2::Router2Cfg;
+use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::Router2;
+use eisenjoch::router::NRoute;
 use rstest::rstest;
 use rustc_hash::FxHashMap;
 use serde_json::{json, Value};
@@ -148,8 +148,8 @@ fn routes(design: &Design, name: impl Fn(eisenjoch::common::IdString) -> String)
 fn routed_baseline_with_varied_strengths() -> Context {
     let mut ctx = common::placed_npnr_baseline();
     let nets = collect_routable_nets(&ctx);
-    Router2
-        .route_nets_report(&mut ctx, &Router2Cfg::default(), &nets)
+    NRoute
+        .route_nets_report(&mut ctx, &NRouteCfg::default(), &nets)
         .expect("negotiation converges");
     validate_all_routed(&ctx).expect("every net is routed");
     let (cell, bel) = ctx
@@ -286,8 +286,8 @@ fn a_net_ripped_up_after_reopen_routes_again() {
     let mut ctx = reopen_json(common::npnr_baseline_chipdb(), &json).expect("reopens");
     let net = collect_routable_nets(&ctx)[0];
     unroute_net(&mut ctx, net);
-    Router2
-        .route_nets_report(&mut ctx, &Router2Cfg::default(), &[net])
+    NRoute
+        .route_nets_report(&mut ctx, &NRouteCfg::default(), &[net])
         .expect("the ripped-up net routes");
     validate_all_routed(&ctx).expect("every net is routed");
 }

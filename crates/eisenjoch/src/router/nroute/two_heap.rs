@@ -1,4 +1,4 @@
-//! Router2's forward A*, with the sink's reverse cost-to-go extended only as
+//! nRoute's forward A*, with the sink's reverse cost-to-go extended only as
 //! far as the search needs. Arrivals at settled nodes wait in the main heap
 //! under g + d. Arrivals at unsettled nodes share h = radius, so one group
 //! heap orders them by g. The reverse search settles while the group's least

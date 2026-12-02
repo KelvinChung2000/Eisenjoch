@@ -36,8 +36,8 @@ def main(
     json: Path | None = typer.Option(None, "--json", help="Input Yosys JSON netlist"),
     placer: str = typer.Option("heap", help="Placer algorithm [heap|sa]"),
     router: str = typer.Option(
-        "router2",
-        help="Router algorithm [router1|router2|raster|corridor|native-router2]",
+        "nroute",
+        help="Router algorithm [router1|nroute|raster|corridor|native-router2]",
     ),
     native_router2: Path | None = typer.Option(
         None, help="Path to a Python-enabled nextpnr-generic executable"
@@ -75,7 +75,7 @@ def main(
     timing_driven: bool = typer.Option(
         True,
         "--timing-driven/--no-timing-driven",
-        help="Timing-driven refinement and routing (router2 only)",
+        help="Timing-driven refinement and routing (nroute only)",
     ),
     timing_allow_fail: bool = typer.Option(
         False,
@@ -159,9 +159,9 @@ def main(
     if native_router2 is not None and router != "native-router2":
         typer.echo("Error: --native-router2 requires --router native-router2", err=True)
         raise typer.Exit(1)
-    if timing_driven and router != "router2":
+    if timing_driven and router != "nroute":
         typer.echo(
-            f"Error: router {router} is not timing-driven; pass --router router2 "
+            f"Error: router {router} is not timing-driven; pass --router nroute "
             "or --no-timing-driven",
             err=True,
         )

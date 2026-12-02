@@ -1,4 +1,4 @@
-//! Route one placed design with Router2 and write its search profile.
+//! Route one placed design with nRoute and write its search profile.
 //!
 //!   EISENJOCH_PROFILE_MODE=timing|stats|graph EISENJOCH_PROFILE_OUT=<dir>
 //!   EISENJOCH_PROFILE_FIXTURE=<npnr_baseline dir> | EISENJOCH_PROFILE_CHIPDB + EISENJOCH_PROFILE_DESIGN
@@ -6,6 +6,7 @@
 //!   EISENJOCH_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
 //!   EISENJOCH_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
 //!   EISENJOCH_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and asserts equal cost
+//!   EISENJOCH_PROFILE_RIPUP=every|overused reroutes every connection or only overused ones each pass
 
 use eisenjoch::checkpoint::{self, Checkpoint};
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
@@ -21,8 +22,8 @@ use eisenjoch::router::net::{
     collect_routable_nets, collect_sink_wires, is_global_net, resolve_source_wire,
     source_wire_const_value,
 };
-use eisenjoch::router::router2::profile::{self, CeilingHeuristic, Profile};
-use eisenjoch::router::router2::{Router2, Router2Cfg};
+use eisenjoch::router::nroute::profile::{self, CeilingHeuristic, Profile};
+use eisenjoch::router::nroute::{NRoute, NRouteCfg, RipUp};
 use rustc_hash::FxHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
@@ -32,11 +33,23 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Timing,
     Stats,
     Graph,
+}
+
+fn rip_up() -> RipUp {
+    match env::var("EISENJOCH_PROFILE_RIPUP").as_deref() {
+        Err(env::VarError::NotPresent) => RipUp::default(),
+        Ok("every") => RipUp::EveryConnection,
+        Ok("overused") => RipUp::OverusedConnections,
+        other => panic!("EISENJOCH_PROFILE_RIPUP must be every or overused, got {other:?}"),
+    }
 }
 
 fn required(var: &str) -> String {
@@ -194,6 +207,23 @@ fn bound_wires_and_pips(ctx: &Context) -> (usize, usize) {
         })
 }
 
+fn write_net_pips(ctx: &Context, out: &Path) {
+    let mut file = create(out, "net_pips.csv");
+    writeln!(file, "net,pips").unwrap();
+    for net in ctx.design.iter_net_indices() {
+        let pips = ctx
+            .design
+            .net(net)
+            .wires
+            .values()
+            .filter(|entry| entry.pip.is_some())
+            .count();
+        if pips > 0 {
+            writeln!(file, "{},{pips}", net.raw()).unwrap();
+        }
+    }
+}
+
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
     writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,group_moves,nearest_source_cost").unwrap();
@@ -284,14 +314,19 @@ fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "pass_connections.csv");
     writeln!(
         file,
-        "iteration,nets,connections,nets_with_overuse,overused_connections"
+        "iteration,nets,connections,nets_with_overuse,overused_connections,planned_pips"
     )
     .unwrap();
     for p in &profile.pass_connections {
         writeln!(
             file,
-            "{},{},{},{},{}",
-            p.iteration, p.nets, p.connections, p.nets_with_overuse, p.overused_connections
+            "{},{},{},{},{},{}",
+            p.iteration,
+            p.nets,
+            p.connections,
+            p.nets_with_overuse,
+            p.overused_connections,
+            p.planned_pips
         )
         .unwrap();
     }
@@ -452,21 +487,22 @@ fn main() {
         return;
     }
 
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         bb_margin: parsed(
             "EISENJOCH_PROFILE_BB_MARGIN",
-            Router2Cfg::default().bb_margin,
+            NRouteCfg::default().bb_margin,
         ),
         bb_growth_period: parsed(
             "EISENJOCH_PROFILE_BB_GROWTH_PERIOD",
-            Router2Cfg::default().bb_growth_period,
+            NRouteCfg::default().bb_growth_period,
         ),
         max_iterations: parsed(
             "EISENJOCH_PROFILE_MAX_ITERS",
-            Router2Cfg::default().max_iterations,
+            NRouteCfg::default().max_iterations,
         ),
         verbose: true,
-        ..Router2Cfg::default()
+        rip_up: rip_up(),
+        ..NRouteCfg::default()
     };
     let nets = collect_routable_nets(&ctx);
     eprintln!("routable nets: {}", nets.len());
@@ -485,7 +521,7 @@ fn main() {
             .expect("start sampler")
     });
     let start = Instant::now();
-    let report = Router2.route_nets_report(&mut ctx, &cfg, &nets);
+    let report = NRoute.route_nets_report(&mut ctx, &cfg, &nets);
     let route_secs = start.elapsed().as_secs_f64();
     let samples = sampler.map(|guard| guard.report().build().expect("sampler report"));
     let profile = profile::take();
@@ -497,18 +533,23 @@ fn main() {
     let mut file = create(&out, "iterations.csv");
     match &report {
         Ok(report) => {
-            writeln!(file, "iteration,replanned_nets,overused_wires").unwrap();
+            writeln!(
+                file,
+                "iteration,replanned_nets,rerouted_connections,overused_wires"
+            )
+            .unwrap();
             for (i, record) in report.iterations.iter().enumerate() {
                 writeln!(
                     file,
-                    "{i},{},{}",
-                    record.replanned_nets, record.overused_wires
+                    "{i},{},{},{}",
+                    record.replanned_nets, record.rerouted_connections, record.overused_wires
                 )
                 .unwrap();
             }
         }
         Err(error) => writeln!(file, "error {error}").unwrap(),
     }
+    write_net_pips(&ctx, &out);
     let (wires, pips) = bound_wires_and_pips(&ctx);
     println!(
         "ROUTE status={} route_secs={route_secs:.3} iterations={} searches={} digest={:016x} wires={wires} pips={pips}",

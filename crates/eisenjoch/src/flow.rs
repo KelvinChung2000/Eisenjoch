@@ -1,5 +1,5 @@
 //! The default `eisenjoch` flow as one call: pack, constrain clocks, place with
-//! HeAP, refine, route with Router2, sign off timing and write outputs. A
+//! HeAP, refine, route with nRoute, sign off timing and write outputs. A
 //! [`Live`] passed to [`run`] watches progress and can cancel between and within steps.
 
 use std::path::{Path, PathBuf};
@@ -18,8 +18,8 @@ use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use crate::placer::{refine_placement, Placer, PlacerError, PlacerPipeline, RefineCfg};
 use crate::router::net::collect_routable_nets;
-use crate::router::router2::{Router2Cfg, TimingDrivenCfg};
-use crate::router::{Router, Router2, RouterError};
+use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
+use crate::router::{NRoute, Router, RouterError};
 use crate::sta::{
     register_clock_nets, CritNorm, InterconnectModel, InterconnectStage, PlacedEstimate,
     StaSession, StaSessionError, TimingReport, NOTIONAL_CLASSLESS_PIPS,
@@ -170,7 +170,7 @@ pub fn run(
     place(&mut ctx, options)?;
     log("Refining the placement");
     refine(&mut ctx, options)?;
-    log("Routing with Router2");
+    log("Routing with nRoute");
     let nets = collect_routable_nets(&ctx);
     route(&mut ctx, options, &nets)?;
     cancelled()?;
@@ -241,13 +241,13 @@ pub fn refine(ctx: &mut Context, options: &FlowOptions) -> Result<(), FlowError>
     Ok(())
 }
 
-/// Route `nets` with Router2, timing-driven when `options.timing_driven`.
+/// Route `nets` with nRoute, timing-driven when `options.timing_driven`.
 pub fn route(ctx: &mut Context, options: &FlowOptions, nets: &[NetId]) -> Result<(), FlowError> {
-    let router = Router2Cfg {
+    let router = NRouteCfg {
         timing: options.timing_driven.then(TimingDrivenCfg::default),
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    Router2
+    NRoute
         .route_nets(ctx, &router, nets)
         .map_err(|error| match error {
             RouterError::Cancelled(cancelled) => FlowError::Cancelled(cancelled),

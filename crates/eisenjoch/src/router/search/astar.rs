@@ -120,7 +120,7 @@ pub struct AStarTrace {
     /// for a free node hop.
     pub visited: FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
     #[cfg(feature = "router-profile")]
-    pub counters: crate::router::router2::profile::SearchCounters,
+    pub counters: crate::router::nroute::profile::SearchCounters,
 }
 
 pub struct AStarResult {
@@ -590,7 +590,7 @@ fn search<M: PathCostModel>(
         .max_visits(|| default_visit_limit_for_search(grid_area, min_manhattan, region_tiles));
 
     #[cfg(feature = "router-profile")]
-    let mut counters = crate::router::router2::profile::SearchCounters {
+    let mut counters = crate::router::nroute::profile::SearchCounters {
         source_estimate: DelayT::MAX,
         ..Default::default()
     };

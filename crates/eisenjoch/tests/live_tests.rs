@@ -9,8 +9,8 @@ use eisenjoch::output::routed_json::routed_json;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::PlacerError;
 use eisenjoch::router::net::collect_routable_nets;
-use eisenjoch::router::router2::Router2Cfg;
-use eisenjoch::router::{Router, Router2, RouterError};
+use eisenjoch::router::nroute::NRouteCfg;
+use eisenjoch::router::{NRoute, Router, RouterError};
 use serde_json::{Map, Value};
 
 fn watched(mut ctx: Context) -> (Context, Arc<Live>) {
@@ -21,7 +21,7 @@ fn watched(mut ctx: Context) -> (Context, Arc<Live>) {
 
 fn route(ctx: &mut Context) -> Result<(), RouterError> {
     let nets = collect_routable_nets(ctx);
-    Router2.route_nets(ctx, &Router2Cfg::default(), &nets)
+    NRoute.route_nets(ctx, &NRouteCfg::default(), &nets)
 }
 
 fn routed_attributes(ctx: &Context, kind: &str, attribute: &str) -> Map<String, Value> {
@@ -50,7 +50,7 @@ fn names(map: &std::collections::BTreeMap<String, String>) -> Map<String, Value>
 }
 
 #[test]
-fn a_request_captures_router2_at_its_next_offer() {
+fn a_request_captures_nroute_at_its_next_offer() {
     let (mut ctx, live) = watched(common::placed_npnr_baseline());
     assert!(live.latest().is_none());
     ctx.publish_live(LiveProgress::bound("placed", None));

@@ -1,4 +1,4 @@
-//! PathFinder negotiation state shared by Router2 and the raster router: present
+//! PathFinder negotiation state shared by nRoute and the raster router: present
 //! and history congestion costs per wire, and the usage that drives them.
 
 use crate::chipdb::WireId;

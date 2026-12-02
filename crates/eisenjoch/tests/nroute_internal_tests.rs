@@ -7,9 +7,9 @@ use eisenjoch::metrics::{compute_bbox, BoundingBox};
 use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
-use eisenjoch::router::router2::cost_to_go::{CostToGo, Reach, UNREACHABLE};
-use eisenjoch::router::router2::{
-    astar_route_r2, floor_penalty, DelayWeight, NetMargins, Router2Cfg, Router2State,
+use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
+use eisenjoch::router::nroute::{
+    astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState, NetMargins,
 };
 use eisenjoch::router::search::astar::{
     astar_search, default_pip_cost, AStarOptions, PathCostModel, VisitBudget,
@@ -22,19 +22,19 @@ fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
     wires.iter().copied().collect()
 }
 
-fn r2_state(cfg: &Router2Cfg) -> Router2State {
-    Router2State::new(cfg.negotiation.clone())
+fn nroute_state(cfg: &NRouteCfg) -> NRouteState {
+    NRouteState::new(cfg.negotiation.clone())
 }
 
-fn route_r2(
+fn route_nroute(
     ctx: &Context,
     sources: &[WireId],
     sink: WireId,
-    state: &Router2State,
+    state: &NRouteState,
     bbox: BoundingBox,
 ) -> Option<Vec<PipId>> {
     let mut cost_to_go = CostToGo::new(ctx, sink, bbox, floor_penalty(&state.cfg));
-    astar_route_r2(
+    astar_route_nroute(
         ctx,
         &wire_set(sources),
         NetId::from_raw(0),
@@ -137,13 +137,13 @@ fn compute_bbox_with_margin() {
 
 #[test]
 fn wire_cost_base_only() {
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     assert!((state.wire_cost(WireId::new(0, 0), NetId::from_raw(0)) - 1.0).abs() < f64::EPSILON);
 }
 
 #[test]
 fn wire_cost_with_congestion() {
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         negotiation: NegotiationCfg {
             base_cost: 1.0,
             present_cost_multiplier: 2.0,
@@ -151,9 +151,9 @@ fn wire_cost_with_congestion() {
             history_cost_multiplier: 1.0,
             ..NegotiationCfg::default()
         },
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    let mut state = r2_state(&cfg);
+    let mut state = nroute_state(&cfg);
     let wire = WireId::new(0, 0);
     let net_a = NetId::from_raw(0);
     let net_b = NetId::from_raw(1);
@@ -165,7 +165,7 @@ fn wire_cost_with_congestion() {
 
 #[test]
 fn wire_cost_with_history() {
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         negotiation: NegotiationCfg {
             base_cost: 1.0,
             present_cost_multiplier: 2.0,
@@ -173,9 +173,9 @@ fn wire_cost_with_history() {
             history_cost_multiplier: 3.0,
             ..NegotiationCfg::default()
         },
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    let mut state = r2_state(&cfg);
+    let mut state = nroute_state(&cfg);
     let wire = WireId::new(0, 0);
     state.wire_history.insert(wire, 5.0);
     assert!((state.wire_cost(wire, NetId::from_raw(0)) - 16.0).abs() < f64::EPSILON);
@@ -183,7 +183,7 @@ fn wire_cost_with_history() {
 
 #[test]
 fn wire_cost_combined() {
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         negotiation: NegotiationCfg {
             base_cost: 1.0,
             present_cost_multiplier: 2.0,
@@ -191,9 +191,9 @@ fn wire_cost_combined() {
             history_cost_multiplier: 1.0,
             ..NegotiationCfg::default()
         },
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    let mut state = r2_state(&cfg);
+    let mut state = nroute_state(&cfg);
     let wire = WireId::new(0, 0);
     state.wire_usage.insert(wire, 2);
     state.wire_owner.insert(wire, NetId::from_raw(0));
@@ -203,7 +203,7 @@ fn wire_cost_combined() {
 
 #[test]
 fn update_history_no_congestion() {
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     let wire = WireId::new(0, 0);
     state.wire_usage.insert(wire, 1);
     state.update_history();
@@ -212,7 +212,7 @@ fn update_history_no_congestion() {
 
 #[test]
 fn update_history_with_congestion() {
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     let wire = WireId::new(0, 0);
     state.wire_usage.insert(wire, 3);
     state.update_history();
@@ -221,7 +221,7 @@ fn update_history_with_congestion() {
 
 #[test]
 fn update_history_accumulates() {
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     let wire = WireId::new(0, 0);
     state.wire_usage.insert(wire, 2);
     state.update_history();
@@ -239,7 +239,7 @@ fn update_history_accumulates() {
 #[test]
 fn update_usage_empty_design() {
     let ctx = common::make_context();
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert!(state.wire_usage.is_empty());
     assert!(state.wire_owner.is_empty());
@@ -253,7 +253,7 @@ fn update_usage_single_net() {
     ctx.design
         .net_edit(net_idx)
         .add_wire(wire, None, PlaceStrength::Strong);
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert_eq!(state.wire_usage[&wire], 1);
     assert_eq!(state.wire_owner[&wire], net_idx);
@@ -271,7 +271,7 @@ fn update_usage_multiple_nets_same_wire() {
     ctx.design
         .net_edit(net_b)
         .add_wire(wire, None, PlaceStrength::Strong);
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert_eq!(state.wire_usage[&wire], 2);
     let owner = state.wire_owner[&wire];
@@ -285,7 +285,7 @@ fn find_congested_nets_none() {
     ctx.design
         .net_edit(net_idx)
         .add_wire(WireId::new(0, 0), None, PlaceStrength::Strong);
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert!(state.find_congested_nets(&ctx.design).is_empty());
 }
@@ -302,7 +302,7 @@ fn find_congested_nets_shared_wire() {
     ctx.design
         .net_edit(net_b)
         .add_wire(wire, None, PlaceStrength::Strong);
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     let set: FxHashSet<NetId> = state.find_congested_nets(&ctx.design).into_iter().collect();
     assert!(set.contains(&net_a));
@@ -310,9 +310,9 @@ fn find_congested_nets_shared_wire() {
 }
 
 #[test]
-fn astar_r2_same_wire_returns_empty_path() {
+fn astar_nroute_same_wire_returns_empty_path() {
     let ctx = common::make_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let wire = WireId::new(0, 0);
     let bbox = BoundingBox {
         x0: 0,
@@ -320,15 +320,15 @@ fn astar_r2_same_wire_returns_empty_path() {
         x1: 1,
         y1: 1,
     };
-    assert!(route_r2(&ctx, &[wire], wire, &state, bbox)
+    assert!(route_nroute(&ctx, &[wire], wire, &state, bbox)
         .unwrap()
         .is_empty());
 }
 
 #[test]
-fn astar_r2_single_pip_path() {
+fn astar_nroute_single_pip_path() {
     let ctx = common::make_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let bbox = BoundingBox {
         x0: 0,
         y0: 0,
@@ -336,74 +336,74 @@ fn astar_r2_single_pip_path() {
         y1: 1,
     };
     assert_eq!(
-        route_r2(&ctx, &[WireId::new(0, 0)], WireId::new(0, 1), &state, bbox).unwrap(),
+        route_nroute(&ctx, &[WireId::new(0, 0)], WireId::new(0, 1), &state, bbox).unwrap(),
         vec![PipId::new(0, 0)]
     );
 }
 
 #[test]
-fn astar_r2_no_path_returns_none() {
+fn astar_nroute_no_path_returns_none() {
     let ctx = common::make_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let bbox = BoundingBox {
         x0: 0,
         y0: 0,
         x1: 1,
         y1: 1,
     };
-    assert!(route_r2(&ctx, &[WireId::new(0, 1)], WireId::new(0, 0), &state, bbox).is_none());
+    assert!(route_nroute(&ctx, &[WireId::new(0, 1)], WireId::new(0, 0), &state, bbox).is_none());
 }
 
 #[test]
-fn astar_r2_bbox_prunes_out_of_range() {
+fn astar_nroute_bbox_prunes_out_of_range() {
     let ctx = common::make_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let bbox = BoundingBox {
         x0: 0,
         y0: 0,
         x1: 0,
         y1: 0,
     };
-    assert!(route_r2(&ctx, &[WireId::new(0, 0)], WireId::new(1, 0), &state, bbox).is_none());
+    assert!(route_nroute(&ctx, &[WireId::new(0, 0)], WireId::new(1, 0), &state, bbox).is_none());
 }
 
 #[test]
-fn astar_r2_empty_sources_returns_none() {
+fn astar_nroute_empty_sources_returns_none() {
     let ctx = common::make_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let bbox = BoundingBox {
         x0: 0,
         y0: 0,
         x1: 1,
         y1: 1,
     };
-    assert!(route_r2(&ctx, &[], WireId::new(0, 1), &state, bbox).is_none());
+    assert!(route_nroute(&ctx, &[], WireId::new(0, 1), &state, bbox).is_none());
 }
 
 #[test]
 fn present_cost_initialized_from_config() {
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         negotiation: NegotiationCfg {
             initial_present_cost: 2.5,
             ..NegotiationCfg::default()
         },
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    let state = r2_state(&cfg);
+    let state = nroute_state(&cfg);
     assert!((state.present_cost - 2.5).abs() < f64::EPSILON);
 }
 
 #[test]
 fn present_cost_grows() {
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         negotiation: NegotiationCfg {
             initial_present_cost: 1.0,
             present_cost_growth: 2.0,
             ..NegotiationCfg::default()
         },
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
-    let mut state = r2_state(&cfg);
+    let mut state = nroute_state(&cfg);
     state.present_cost *= state.cfg.present_cost_growth;
     state.present_cost *= state.cfg.present_cost_growth;
     assert!((state.present_cost - 4.0).abs() < f64::EPSILON);
@@ -446,7 +446,7 @@ fn margin_grows_only_for_nets_on_an_overused_wire(
 
 #[test]
 fn count_congested_wires_none() {
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.wire_usage.insert(WireId::new(0, 0), 1);
     state.wire_usage.insert(WireId::new(0, 1), 1);
     assert_eq!(state.count_congested_wires(), 0);
@@ -454,7 +454,7 @@ fn count_congested_wires_none() {
 
 #[test]
 fn count_congested_wires_some() {
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     state.wire_usage.insert(WireId::new(0, 0), 2);
     state.wire_usage.insert(WireId::new(0, 1), 1);
     state.wire_usage.insert(WireId::new(1, 0), 3);
@@ -509,10 +509,10 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
     #[values(1, 3, 6)] hops: usize,
 ) {
     let ctx = common::make_example_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
     let mut cost_to_go = CostToGo::new(&ctx, sink, full_device(&ctx), floor_penalty(&state.cfg));
-    let path = astar_route_r2(
+    let path = astar_route_nroute(
         &ctx,
         &wire_set(&[source]),
         NetId::from_raw(0),
@@ -550,7 +550,7 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     #[values(1, 3, 6)] hops: usize,
 ) {
     let ctx = common::make_example_context();
-    let state = r2_state(&Router2Cfg::default());
+    let state = nroute_state(&NRouteCfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
     let penalty = floor_penalty(&state.cfg);
     let mut exhausted = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
@@ -588,7 +588,7 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
 }
 
 struct Dijkstra<'a> {
-    state: &'a Router2State,
+    state: &'a NRouteState,
     bbox: BoundingBox,
 }
 
@@ -615,13 +615,13 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
 ) {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
-    let mut state = r2_state(&Router2Cfg::default());
+    let mut state = nroute_state(&NRouteCfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
     let sources = wire_set(&[source]);
     let bbox = full_device(&ctx);
     let penalty = floor_penalty(&state.cfg);
     let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
-    let uncongested = astar_route_r2(
+    let uncongested = astar_route_nroute(
         &ctx,
         &sources,
         NetId::from_raw(0),
@@ -639,7 +639,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
         cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
     }
 
-    let path = astar_route_r2(
+    let path = astar_route_nroute(
         &ctx,
         &sources,
         NetId::from_raw(0),

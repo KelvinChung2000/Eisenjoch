@@ -1,4 +1,4 @@
-//! Router2: PathFinder negotiated-congestion router, optionally timing-driven.
+//! nRoute: PathFinder negotiated-congestion router, optionally timing-driven.
 //! Every net is replanned each pass until no node is overused, then the plans are bound.
 
 pub mod cost_to_go;
@@ -31,12 +31,12 @@ use super::RouterError;
 use cost_to_go::{CostToGo, FloorPenalty};
 use two_heap::two_heap_search;
 
-const R2_COST_SCALE: f64 = 100.0;
+const NROUTE_COST_SCALE: f64 = 100.0;
 const EDGE_SUM_HEADROOM_BITS: u32 = 12;
 const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> EDGE_SUM_HEADROOM_BITS;
 
 #[derive(Clone)]
-pub struct Router2Cfg {
+pub struct NRouteCfg {
     pub negotiation: NegotiationCfg,
     /// Negotiation iterations after the initial pass.
     pub max_iterations: usize,
@@ -47,6 +47,70 @@ pub struct Router2Cfg {
     pub verbose: bool,
     /// Weight each sink's delay by its STA criticality; `None` routes for congestion only.
     pub timing: Option<TimingDrivenCfg>,
+    /// Which connections each negotiation pass after the first reroutes.
+    pub rip_up: RipUp,
+}
+
+/// Which connections a negotiation pass rips up and reroutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RipUp {
+    /// Every connection of every net, each net replanned from the wires it held before nRoute.
+    #[default]
+    EveryConnection,
+    /// At each net's turn, only the connections whose sink-to-source path then
+    /// crosses an overused wire, tested as upstream nextpnr router2 tests arcs.
+    /// Every other path stays, and the ripped connections regrow from the
+    /// wires their net keeps.
+    OverusedConnections,
+}
+
+enum NetRipUp {
+    Keep,
+    Reroute { kept: Vec<SinkRoute> },
+}
+
+impl RipUp {
+    fn net(self, ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
+        match self {
+            RipUp::EveryConnection => NetRipUp::Reroute { kept: Vec::new() },
+            RipUp::OverusedConnections => legal_routes(ctx, state, plan),
+        }
+    }
+}
+
+/// The plan's connections that cross no overused wire, each cut back to the
+/// pips no earlier kept connection already holds.
+fn legal_routes(ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
+    let parents = plan_parents(ctx, plan);
+    let (legal, ripped): (Vec<&SinkRoute>, Vec<&SinkRoute>) = plan
+        .sink_routes
+        .iter()
+        .partition(|route| !walks_overused_wire(ctx, state, &parents, route.sink_wire));
+    if ripped.is_empty() {
+        return NetRipUp::Keep;
+    }
+    let chipdb = ctx.chipdb();
+    let mut kept_pips: FxHashSet<PipId> = FxHashSet::default();
+    let kept = legal
+        .into_iter()
+        .map(|route| {
+            let mut pips = Vec::new();
+            let mut cursor = route.sink_wire;
+            while let Some(pip) = tree_parent(ctx, &parents, cursor) {
+                if !kept_pips.insert(pip) {
+                    break;
+                }
+                pips.push(pip);
+                cursor = chipdb.pip_src_wire(pip);
+            }
+            pips.reverse();
+            SinkRoute {
+                sink_wire: route.sink_wire,
+                pips,
+            }
+        })
+        .collect();
+    NetRipUp::Reroute { kept }
 }
 
 /// Criticality c = min(max_criticality, crit^criticality_exponent) sets the
@@ -104,7 +168,7 @@ impl SinkWeights {
     }
 }
 
-impl Default for Router2Cfg {
+impl Default for NRouteCfg {
     fn default() -> Self {
         Self {
             negotiation: NegotiationCfg::default(),
@@ -113,25 +177,26 @@ impl Default for Router2Cfg {
             bb_growth_period: NonZeroU32::new(6).expect("6 is non-zero"),
             verbose: false,
             timing: None,
+            rip_up: RipUp::default(),
         }
     }
 }
 
-pub type Router2State = NegotiationState;
+pub type NRouteState = NegotiationState;
 
-struct Router2CostModel<'a> {
-    state: &'a Router2State,
+struct NRouteCostModel<'a> {
+    state: &'a NRouteState,
     net_idx: NetId,
     bbox: &'a BoundingBox,
     weight: DelayWeight,
 }
 
-impl<'a> PathCostModel for Router2CostModel<'a> {
+impl<'a> PathCostModel for NRouteCostModel<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         self.weight.scale_cost(default_pip_cost(ctx, pip))
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        (self.state.wire_cost(wire, self.net_idx) * R2_COST_SCALE) as DelayT
+        (self.state.wire_cost(wire, self.net_idx) * NROUTE_COST_SCALE) as DelayT
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
         0
@@ -147,7 +212,7 @@ impl<'a> PathCostModel for Router2CostModel<'a> {
 
 #[cfg(feature = "router-profile")]
 struct SinkSearch<'a> {
-    costs: Router2CostModel<'a>,
+    costs: NRouteCostModel<'a>,
     cost_to_go: &'a CostToGo,
 }
 
@@ -171,7 +236,7 @@ impl<'a> PathCostModel for SinkSearch<'a> {
     }
 }
 
-/// The congestion-free part of every Router2 arrival penalty, which needs
+/// The congestion-free part of every nRoute arrival penalty, which needs
 /// every congestion term of `cfg` to be non-negative.
 pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
     for (term, value) in [
@@ -182,10 +247,10 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
     ] {
         assert!(
             value >= 0.0,
-            "{term} {value} is non-negative for the Router2 lookahead"
+            "{term} {value} is non-negative for the nRoute lookahead"
         );
     }
-    FloorPenalty::new((cfg.base_cost * R2_COST_SCALE) as DelayT)
+    FloorPenalty::new((cfg.base_cost * NROUTE_COST_SCALE) as DelayT)
 }
 
 /// A* from `src_wires` to the sink of `cost_to_go` inside its box, under the
@@ -193,16 +258,16 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
 /// `weight`. `cost_to_go` settles only as far as the search needs it.
 ///
 /// The search has no visit cap, so `None` means no path inside the box.
-pub fn astar_route_r2(
+pub fn astar_route_nroute(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
     net_idx: NetId,
-    state: &Router2State,
+    state: &NRouteState,
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
 ) -> Option<Vec<PipId>> {
     let bbox = *cost_to_go.bbox();
-    let costs = Router2CostModel {
+    let costs = NRouteCostModel {
         state,
         net_idx,
         bbox: &bbox,
@@ -225,16 +290,16 @@ pub fn astar_route_r2(
     result.path
 }
 
-fn const_route_r2(
+fn const_route_nroute(
     ctx: &Context,
     sink_wire: WireId,
     const_val: i32,
     net_idx: NetId,
-    state: &Router2State,
+    state: &NRouteState,
     bbox: &BoundingBox,
     weight: DelayWeight,
 ) -> Option<Vec<PipId>> {
-    let model = Router2CostModel {
+    let model = NRouteCostModel {
         state,
         net_idx,
         bbox,
@@ -252,15 +317,21 @@ fn const_route_r2(
 
 type SinkCostsToGo = FxHashMap<WireId, CostToGo>;
 
-fn compute_route_r2(
+/// Completes `partial`: every sink it lacks is routed toward the net's tree,
+/// which holds the wires the net already binds and the pips `partial` keeps.
+fn compute_route_nroute(
     ctx: &Context,
-    net: NetId,
-    source_wire: WireId,
-    state: &Router2State,
+    partial: RoutePlan,
+    state: &NRouteState,
     bb_margin: i32,
     weights: &SinkWeights,
     costs_to_go: &mut SinkCostsToGo,
 ) -> Result<RoutePlan, RouterError> {
+    let RoutePlan {
+        net,
+        source_wire,
+        mut sink_routes,
+    } = partial;
     let bbox = compute_bbox(ctx, net, bb_margin);
     let mut tree_wires: FxHashSet<WireId> = ctx.net(net).wire_ids().collect();
     tree_wires.insert(source_wire);
@@ -268,9 +339,19 @@ fn compute_route_r2(
     if const_val != 0 {
         tree_wires.extend(collect_constant_source_wires(ctx, const_val));
     }
+    let chipdb = ctx.chipdb();
+    tree_wires.extend(
+        sink_routes
+            .iter()
+            .flat_map(|route| &route.pips)
+            .map(|&pip| chipdb.pip_dst_wire(pip)),
+    );
+    let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
 
-    let mut sink_routes = Vec::new();
-    for sink_wire in collect_sink_wires(ctx, net) {
+    for sink_wire in collect_sink_wires(ctx, net)
+        .into_iter()
+        .filter(|sink_wire| !kept_sinks.contains(sink_wire))
+    {
         if tree_wires.contains(&sink_wire) {
             sink_routes.push(SinkRoute {
                 sink_wire,
@@ -289,12 +370,12 @@ fn compute_route_r2(
                     bbox,
                     "the box of net {net:?} is fixed while it routes"
                 );
-                astar_route_r2(ctx, &tree_wires, net, state, cost_to_go, weight)
+                astar_route_nroute(ctx, &tree_wires, net, state, cost_to_go, weight)
             }
-            _ => const_route_r2(ctx, sink_wire, const_val, net, state, &bbox, weight),
+            _ => const_route_nroute(ctx, sink_wire, const_val, net, state, &bbox, weight),
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
-        tree_wires.extend(pips.iter().map(|&pip| ctx.chipdb().pip_dst_wire(pip)));
+        tree_wires.extend(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)));
         sink_routes.push(SinkRoute { sink_wire, pips });
     }
 
@@ -348,7 +429,7 @@ struct NetPlan {
 }
 
 struct Negotiation {
-    state: Router2State,
+    state: NRouteState,
     plans: FxHashMap<NetId, NetPlan>,
     max_pip_cost: DelayT,
 }
@@ -455,7 +536,7 @@ impl Negotiation {
 
     fn present_cost_ceiling(&self) -> f64 {
         let wire_cost_limit =
-            (f64::from(EDGE_COST_LIMIT) - f64::from(self.max_pip_cost)) / R2_COST_SCALE;
+            (f64::from(EDGE_COST_LIMIT) - f64::from(self.max_pip_cost)) / NROUTE_COST_SCALE;
         (wire_cost_limit - self.max_uncongested_wire_cost())
             / (f64::from(self.max_usage() + 1) * self.state.cfg.present_cost_multiplier)
     }
@@ -465,7 +546,7 @@ impl Negotiation {
         self.state.present_cost = (self.state.present_cost * self.state.cfg.present_cost_growth)
             .min(self.present_cost_ceiling());
         let wire_cost = self.max_wire_cost();
-        let edge_cost = f64::from(self.max_pip_cost) + wire_cost * R2_COST_SCALE;
+        let edge_cost = f64::from(self.max_pip_cost) + wire_cost * NROUTE_COST_SCALE;
         match self.state.present_cost >= 0.0 && edge_cost <= f64::from(EDGE_COST_LIMIT) {
             true => Ok(()),
             false => Err(RouterError::CostRange {
@@ -577,6 +658,37 @@ fn sink_pins(
         });
     }
     Ok(pins)
+}
+
+pub(super) fn plan_parents(ctx: &Context, plan: &RoutePlan) -> FxHashMap<WireId, PipId> {
+    let chipdb = ctx.chipdb();
+    plan.sink_routes
+        .iter()
+        .flat_map(|route| &route.pips)
+        .map(|&pip| (chipdb.pip_dst_wire(pip), pip))
+        .collect()
+}
+
+/// Whether the path from `sink` up through `parents` crosses a wire that
+/// more than one net uses: the arcs upstream nextpnr router2 rips up.
+pub(super) fn walks_overused_wire(
+    ctx: &Context,
+    state: &NegotiationState,
+    parents: &FxHashMap<WireId, PipId>,
+    sink: WireId,
+) -> bool {
+    let overused = |wire: WireId| state.wire_usage.get(&wire).is_some_and(|&usage| usage > 1);
+    let mut cursor = sink;
+    for _ in 0..=parents.len() {
+        if overused(cursor) {
+            return true;
+        }
+        match tree_parent(ctx, parents, cursor) {
+            Some(pip) => cursor = ctx.chipdb().pip_src_wire(pip),
+            None => return false,
+        }
+    }
+    panic!("the route tree toward {sink:?} holds a cycle")
 }
 
 pub(super) fn tree_parent(
@@ -736,12 +848,14 @@ fn sink_weights(timing: &Option<TimingDriven>, net: NetId) -> Result<SinkWeights
     }
 }
 
-/// One negotiation pass: how many nets it planned, how many of them had
-/// their box margin grown first, how many wires stayed overused, and how
-/// long pushing its routed delays into the STA took.
+/// One negotiation pass: how many nets it replanned and how many of their
+/// connections it routed anew, how many nets had their box margin grown
+/// first, how many wires stayed overused, and how long pushing its routed
+/// delays into the STA took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IterationRecord {
     pub replanned_nets: usize,
+    pub rerouted_connections: usize,
     pub widened_nets: usize,
     pub overused_wires: usize,
     pub timing_refresh: Option<Duration>,
@@ -776,10 +890,10 @@ impl RoutedTiming {
     }
 }
 
-/// What a converged Router2 run did, pass by pass; the first record is the
+/// What a converged nRoute run did, pass by pass; the first record is the
 /// initial pass. A timing-driven run also returns its STA session.
 #[derive(Debug)]
-pub struct Router2Report {
+pub struct NRouteReport {
     pub iterations: Vec<IterationRecord>,
     pub timing: Option<RoutedTiming>,
 }
@@ -794,17 +908,17 @@ fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, Ro
     Ok(sources)
 }
 
-pub struct Router2;
+pub struct NRoute;
 
-impl Router2 {
+impl NRoute {
     /// Route the unrouted sinks of `nets` to convergence, growing each net
     /// from the wires it already holds, bind them, and report each pass.
     pub fn route_nets_report(
         &self,
         ctx: &mut Context,
-        cfg: &Router2Cfg,
+        cfg: &NRouteCfg,
         nets: &[NetId],
-    ) -> Result<Router2Report, RouterError> {
+    ) -> Result<NRouteReport, RouterError> {
         let sources = net_sources(ctx, nets)?;
         let source_of: FxHashMap<NetId, WireId> = sources.iter().copied().collect();
         let routed: Vec<NetId> = sources.iter().map(|&(net, _)| net).collect();
@@ -835,10 +949,13 @@ impl Router2 {
             .zip(&weights)
             .map(|(&(net, source), weights)| {
                 let mut costs_to_go = SinkCostsToGo::default();
-                let plan = compute_route_r2(
+                let plan = compute_route_nroute(
                     ctx,
-                    net,
-                    source,
+                    RoutePlan {
+                        net,
+                        source_wire: source,
+                        sink_routes: Vec::new(),
+                    },
                     &negotiation.state,
                     cfg.bb_margin,
                     weights,
@@ -861,6 +978,11 @@ impl Router2 {
             .transpose()?;
         let mut iterations = vec![IterationRecord {
             replanned_nets: sources.len(),
+            rerouted_connections: negotiation
+                .plans
+                .values()
+                .map(|planned| planned.plan.sink_routes.len())
+                .sum(),
             widened_nets: 0,
             overused_wires: negotiation.overused_wires(),
             timing_refresh,
@@ -889,14 +1011,25 @@ impl Router2 {
             );
             #[cfg(feature = "router-profile")]
             profile::begin_iteration(iteration, &negotiation.state);
-            let replanned = negotiation.planned_nets();
-            for &net in &replanned {
+            let mut replanned = Vec::new();
+            let mut rerouted_connections = 0;
+            for net in negotiation.planned_nets() {
+                let NetRipUp::Reroute { kept } =
+                    cfg.rip_up
+                        .net(ctx, &negotiation.state, &negotiation.plans[&net].plan)
+                else {
+                    continue;
+                };
+                let kept_connections = kept.len();
                 negotiation.withdraw(net);
                 let weights = sink_weights(&timing, net)?;
-                let plan = compute_route_r2(
+                let plan = compute_route_nroute(
                     ctx,
-                    net,
-                    source_of[&net],
+                    RoutePlan {
+                        net,
+                        source_wire: source_of[&net],
+                        sink_routes: kept,
+                    },
                     &negotiation.state,
                     margins.of(net),
                     &weights,
@@ -904,8 +1037,10 @@ impl Router2 {
                         .get_mut(&net)
                         .expect("every replanned net was planned in the first pass"),
                 )?;
+                rerouted_connections += plan.sink_routes.len() - kept_connections;
                 negotiation.insert(ctx, plan);
                 negotiation.offer_live(ctx, iteration)?;
+                replanned.push(net);
             }
             let timing_refresh = timing
                 .as_mut()
@@ -915,13 +1050,14 @@ impl Router2 {
             profile::end_pass_footprint(iteration, &costs_to_go);
             let record = IterationRecord {
                 replanned_nets: replanned.len(),
+                rerouted_connections,
                 widened_nets: widened.len(),
                 overused_wires: negotiation.overused_wires(),
                 timing_refresh,
             };
             if cfg.verbose {
                 eprintln!(
-                    "Router2 iteration {iteration}: {record:?} present_cost={:.3}",
+                    "nRoute iteration {iteration}: {record:?} present_cost={:.3}",
                     negotiation.state.present_cost
                 );
             }
@@ -935,7 +1071,7 @@ impl Router2 {
             return Err(RouterError::Congestion(cfg.max_iterations, overused));
         }
         negotiation.commit(ctx)?;
-        Ok(Router2Report {
+        Ok(NRouteReport {
             iterations,
             timing: timing.map(|timing| RoutedTiming {
                 session: timing.session,
@@ -945,8 +1081,8 @@ impl Router2 {
     }
 }
 
-impl super::Router for Router2 {
-    type Config = Router2Cfg;
+impl super::Router for NRoute {
+    type Config = NRouteCfg;
 
     fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError> {
         let nets = collect_routable_nets(ctx);

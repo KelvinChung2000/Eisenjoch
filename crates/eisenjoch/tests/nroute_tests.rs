@@ -8,9 +8,9 @@ use eisenjoch::context::Context;
 use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires};
-use eisenjoch::router::router2::{DelaySource, Router2Cfg, Router2Report, TimingDrivenCfg};
+use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::{Router, Router2, RouterError};
+use eisenjoch::router::{NRoute, Router, RouterError};
 use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
     NOTIONAL_CLASSLESS_PIPS,
@@ -21,7 +21,7 @@ use std::num::NonZeroU32;
 
 #[test]
 fn default_config() {
-    let cfg = Router2Cfg::default();
+    let cfg = NRouteCfg::default();
     assert_eq!(cfg.max_iterations, 50);
     assert!((cfg.negotiation.base_cost - 1.0).abs() < f64::EPSILON);
     assert!((cfg.negotiation.present_cost_multiplier - 2.0).abs() < f64::EPSILON);
@@ -34,26 +34,26 @@ fn default_config() {
 }
 
 #[test]
-fn route_r2_empty_design() {
+fn route_nroute_empty_design() {
     let mut ctx = common::make_context();
-    let cfg = Router2Cfg::default();
-    let result = Router2.route(&mut ctx, &cfg);
+    let cfg = NRouteCfg::default();
+    let result = NRoute.route(&mut ctx, &cfg);
     assert!(result.is_ok());
 }
 
 #[test]
-fn route_r2_design_with_no_routable_nets() {
+fn route_nroute_design_with_no_routable_nets() {
     let mut ctx = common::make_context();
     let net_name = ctx.id("no_driver");
     ctx.design.add_net(net_name);
 
-    let cfg = Router2Cfg::default();
-    let result = Router2.route(&mut ctx, &cfg);
+    let cfg = NRouteCfg::default();
+    let result = NRoute.route(&mut ctx, &cfg);
     assert!(result.is_ok());
 }
 
 #[test]
-fn route_r2_design_with_no_users() {
+fn route_nroute_design_with_no_users() {
     let mut ctx = common::make_context();
     let lut_type = ctx.id("LUT6");
     let port = ctx.id("I0");
@@ -67,13 +67,13 @@ fn route_r2_design_with_no_users() {
     let net_idx = ctx.design.add_net(net_name);
     ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
 
-    let cfg = Router2Cfg::default();
-    let result = Router2.route(&mut ctx, &cfg);
+    let cfg = NRouteCfg::default();
+    let result = NRoute.route(&mut ctx, &cfg);
     assert!(result.is_ok());
 }
 
 #[test]
-fn route_r2_same_pin_driver_and_sink() {
+fn route_nroute_same_pin_driver_and_sink() {
     let mut ctx = common::make_context();
     let lut_type = ctx.id("LUT6");
     let port_name = ctx.id("I0");
@@ -91,16 +91,16 @@ fn route_r2_same_pin_driver_and_sink() {
     ctx.design.net_edit(net_idx).set_driver(cell_idx, port_name);
     ctx.design.net_edit(net_idx).add_user(cell_idx, port_name);
 
-    let cfg = Router2Cfg::default();
-    let result = Router2.route(&mut ctx, &cfg);
+    let cfg = NRouteCfg::default();
+    let result = NRoute.route(&mut ctx, &cfg);
     assert!(result.is_ok());
 }
 
 #[test]
-fn route_r2_via_trait() {
+fn route_nroute_via_trait() {
     let mut ctx = common::make_context();
-    let cfg = Router2Cfg::default();
-    Router2
+    let cfg = NRouteCfg::default();
+    NRoute
         .route(&mut ctx, &cfg)
         .expect("trait dispatch should work");
 }
@@ -122,19 +122,19 @@ fn clocked_baseline(period_ps: Option<DelayT>) -> Context {
     ctx
 }
 
-fn route_baseline(ctx: &mut Context, cfg: &Router2Cfg) -> Router2Report {
+fn route_baseline(ctx: &mut Context, cfg: &NRouteCfg) -> NRouteReport {
     let nets = collect_routable_nets(ctx);
-    let report = Router2
+    let report = NRoute
         .route_nets_report(ctx, cfg, &nets)
         .expect("negotiation converges");
     validate_all_routed(ctx).expect("every net is routed and no wire is shared");
     report
 }
 
-fn timing_cfg(timing: TimingDrivenCfg) -> Router2Cfg {
-    Router2Cfg {
+fn timing_cfg(timing: TimingDrivenCfg) -> NRouteCfg {
+    NRouteCfg {
         timing: Some(timing),
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     }
 }
 
@@ -179,13 +179,15 @@ fn negotiation_resolves_npnr_baseline_congestion(
     #[case] bb_margin: i32,
     #[case] bb_growth_period: u32,
     #[case] timed_period_ps: Option<DelayT>,
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
     let mut ctx = clocked_baseline(timed_period_ps);
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         bb_margin,
         bb_growth_period: NonZeroU32::new(bb_growth_period).unwrap(),
         timing: timed_period_ps.map(|_| TimingDrivenCfg::default()),
-        ..Router2Cfg::default()
+        rip_up,
+        ..NRouteCfg::default()
     };
     let report = route_baseline(&mut ctx, &cfg);
     let (first, last) = (report.iterations[0], *report.iterations.last().unwrap());
@@ -195,17 +197,41 @@ fn negotiation_resolves_npnr_baseline_congestion(
 }
 
 #[rstest]
+#[case::every_connection(RipUp::EveryConnection, |all, rerouted| rerouted == all)]
+#[case::overused_connections(RipUp::OverusedConnections, |all, rerouted| (1..all).contains(&rerouted))]
+fn each_pass_reroutes_the_connections_its_rip_up_names(
+    #[case] rip_up: RipUp,
+    #[case] expected: fn(usize, usize) -> bool,
+) {
+    let mut ctx = clocked_baseline(None);
+    let cfg = NRouteCfg {
+        rip_up,
+        ..NRouteCfg::default()
+    };
+    let report = route_baseline(&mut ctx, &cfg);
+    let all = report.iterations[0].rerouted_connections;
+    assert!(report.iterations.len() > 1, "negotiation replans");
+    for record in &report.iterations[1..] {
+        assert!(
+            expected(all, record.rerouted_connections),
+            "{rip_up:?} rerouted {} of {all} connections",
+            record.rerouted_connections
+        );
+    }
+}
+
+#[rstest]
 #[case::fiftyfold(50.0)]
 #[case::millionfold(1.0e6)]
 #[case::unbounded(f64::MAX)]
 fn present_cost_growth_past_the_edge_cost_limit_converges(#[case] present_cost_growth: f64) {
     let mut ctx = clocked_baseline(None);
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         negotiation: NegotiationCfg {
             present_cost_growth,
             ..NegotiationCfg::default()
         },
-        ..Router2Cfg::default()
+        ..NRouteCfg::default()
     };
     let report = route_baseline(&mut ctx, &cfg);
     assert!(report.iterations.len() > 1, "negotiation replans");
@@ -217,7 +243,7 @@ fn present_cost_growth_past_the_edge_cost_limit_converges(#[case] present_cost_g
 #[case::failing_4ns(4000)]
 fn zero_criticality_cap_routes_like_timing_off(#[case] period_ps: DelayT) {
     let mut off = clocked_baseline(Some(period_ps));
-    route_baseline(&mut off, &Router2Cfg::default());
+    route_baseline(&mut off, &NRouteCfg::default());
     let mut capped = clocked_baseline(Some(period_ps));
     let cap = TimingDrivenCfg {
         max_criticality: 0.0,
@@ -232,7 +258,7 @@ fn timing_driven_without_a_clock_is_rejected() {
     let mut ctx = clocked_baseline(None);
     let nets = collect_routable_nets(&ctx);
     assert!(matches!(
-        Router2.route_nets_report(&mut ctx, &timing_cfg(TimingDrivenCfg::default()), &nets),
+        NRoute.route_nets_report(&mut ctx, &timing_cfg(TimingDrivenCfg::default()), &nets),
         Err(RouterError::NoClock)
     ));
 }
@@ -269,7 +295,7 @@ fn subset_route_keeps_placed_estimates_on_the_other_nets() {
     let mut ctx = clocked_baseline(Some(4000));
     let nets = collect_routable_nets(&ctx);
     let routed: Vec<NetId> = nets.iter().copied().step_by(2).collect();
-    let report = Router2
+    let report = NRoute
         .route_nets_report(&mut ctx, &timing_cfg(TimingDrivenCfg::default()), &routed)
         .expect("negotiation converges on the subset");
     let timing = report
@@ -301,13 +327,13 @@ fn subset_route_keeps_placed_estimates_on_the_other_nets() {
 fn timing_takes_a_detouring_critical_connection_to_its_fastest_route(#[case] period_ps: DelayT) {
     let placed_ctx = clocked_baseline(Some(period_ps));
     let placed = session(&placed_ctx, InterconnectStage::Placed);
-    let routed_delays = |cfg: &Router2Cfg| {
+    let routed_delays = |cfg: &NRouteCfg| {
         let mut ctx = clocked_baseline(Some(period_ps));
         route_baseline(&mut ctx, cfg);
         let routed = session(&ctx, InterconnectStage::Routed);
         move |sink: NetSink| routed.connection_delay(sink).unwrap().late_ps
     };
-    let off = routed_delays(&Router2Cfg::default());
+    let off = routed_delays(&NRouteCfg::default());
     let on = routed_delays(&timing_cfg(TimingDrivenCfg::default()));
     let critical: Vec<(NetSink, DelayT)> = timed_sinks(&placed_ctx)
         .into_iter()
@@ -332,7 +358,7 @@ type Tree = FxHashMap<WireId, Option<PipId>>;
 
 fn free_trees() -> Vec<(NetId, Tree)> {
     let mut ctx = clocked_baseline(None);
-    route_baseline(&mut ctx, &Router2Cfg::default());
+    route_baseline(&mut ctx, &NRouteCfg::default());
     let nets = collect_routable_nets(&ctx);
     nets.into_iter().zip(routed_trees(&ctx)).collect()
 }
@@ -403,8 +429,8 @@ fn subset_route_keeps_user_locked_nets(#[case] lock_every: usize) {
         lock_at_user(&mut ctx, *net, tree);
     }
     let routed: Vec<NetId> = free.iter().map(|(_, (net, _))| *net).collect();
-    Router2
-        .route_nets(&mut ctx, &Router2Cfg::default(), &routed)
+    NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &routed)
         .expect("the free nets route around the locked ones");
     for (_, (net, tree)) in &locked {
         assert_user_locked(&ctx, *net, tree);
@@ -418,8 +444,8 @@ fn subset_route_leaves_unlisted_nets_unrouted() {
     let mut ctx = clocked_baseline(None);
     let nets = collect_routable_nets(&ctx);
     let routed: Vec<NetId> = nets.iter().copied().step_by(2).collect();
-    Router2
-        .route_nets(&mut ctx, &Router2Cfg::default(), &routed)
+    NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &routed)
         .expect("negotiation converges on the subset");
     for net in nets.iter().filter(|net| !routed.contains(net)) {
         assert!(ctx.design.net(*net).wires.is_empty(), "{net:?} was routed");
@@ -451,8 +477,8 @@ fn subset_route_avoids_a_wire_bound_to_another_net(#[case] from: usize) {
     ctx.design
         .net_edit(owner)
         .add_wire(interior, None, PlaceStrength::User);
-    Router2
-        .route_nets(&mut ctx, &Router2Cfg::default(), &[*target])
+    NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &[*target])
         .expect("the target routes around the occupied wire");
     let chipdb = ctx.chipdb();
     let blocked = chipdb.canonical_wire(interior);
@@ -475,6 +501,7 @@ fn subset_route_avoids_a_wire_bound_to_another_net(#[case] from: usize) {
 fn route_keeps_user_arcs_of_partly_routed_nets(
     #[case] locked_sinks: usize,
     #[case] timed_period_ps: Option<DelayT>,
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
     let trees = free_trees();
     let mut ctx = clocked_baseline(timed_period_ps);
@@ -496,11 +523,12 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
     for (net, arc) in &arcs {
         lock_at_user(&mut ctx, *net, arc);
     }
-    let cfg = Router2Cfg {
+    let cfg = NRouteCfg {
         timing: timed_period_ps.map(|_| TimingDrivenCfg::default()),
-        ..Router2Cfg::default()
+        rip_up,
+        ..NRouteCfg::default()
     };
-    Router2
+    NRoute
         .route(&mut ctx, &cfg)
         .expect("the router completes the partly routed nets");
     for (net, arc) in &arcs {

@@ -4,7 +4,7 @@
 //!   (and the placer's routability check) searches with.
 //! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
 //!   PathFinder congestion state and post-route checks the routers share.
-//! - [`router1`], [`router2`] and [`raster`] are the routers; [`edit`] makes
+//! - [`router1`], [`nroute`] and [`raster`] are the routers; [`edit`] makes
 //!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
 //!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
 
@@ -12,17 +12,17 @@ pub mod edit;
 pub mod native;
 pub mod negotiation;
 pub mod net;
+pub mod nroute;
 pub mod raster;
 pub mod router1;
-pub mod router2;
 pub mod search;
 pub mod timing_refine;
 pub mod validate;
 
 pub use negotiation::{NegotiationCfg, NegotiationState};
+pub use nroute::NRoute;
 pub use raster::RasterRouter;
 pub use router1::Router1;
-pub use router2::Router2;
 
 use crate::context::Context;
 use crate::netlist::NetId;
