@@ -3,6 +3,7 @@ use crate::netlist::CellId;
 use rustc_hash::FxHashMap;
 
 use super::config::PlacerHeapCfg;
+use super::spreading::SpreadModel;
 use crate::placer::PlacerError;
 
 pub struct HeapState {
@@ -18,6 +19,7 @@ pub struct HeapState {
     pub(super) grid_w: i32,
     pub(super) grid_h: i32,
     pub(super) congestion_targets: Option<Vec<CongestionTarget>>,
+    pub(super) spread_model: SpreadModel,
 }
 
 pub(super) struct CongestionTarget {
@@ -59,6 +61,8 @@ impl HeapState {
             }
         }
 
+        let spread_model = SpreadModel::build(ctx, &movable_cells, &cell_to_idx);
+
         Ok(Self {
             cfg: cfg.clone(),
             movable_cells,
@@ -72,6 +76,7 @@ impl HeapState {
             grid_w,
             grid_h,
             congestion_targets: None,
+            spread_model,
         })
     }
 

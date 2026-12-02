@@ -1,5 +1,5 @@
-//! HeAP analytical placer: quadratic wirelength solve, spreading by recursive
-//! bisection, then legalization onto BELs of matching type.
+//! HeAP analytical placer: quadratic wirelength solve, per-bucket cut-based
+//! spreading ported from nextpnr, then legalization onto BELs of matching type.
 
 pub mod algorithm;
 pub mod analytical;

@@ -11,6 +11,8 @@ pub struct PlacerHeapCfg {
     pub max_solver_iters: usize,
     /// Weight of congestion-aware forces; 0.0 disables them.
     pub congestion_weight: f64,
+    /// Target utilisation a spreader region must reach before it is cut.
+    pub beta: f32,
 }
 
 impl Default for PlacerHeapCfg {
@@ -26,6 +28,7 @@ impl Default for PlacerHeapCfg {
             solver_tolerance: 1e-5,
             max_solver_iters: 100,
             congestion_weight: 0.5,
+            beta: 0.9,
         }
     }
 }

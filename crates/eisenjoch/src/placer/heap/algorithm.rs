@@ -53,7 +53,20 @@ pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerEr
         state.solve_analytical(ctx)?;
         solved_hpwl = state.continuous_hpwl(ctx);
 
-        state.spread(ctx)?;
+        let spread = state.spread(ctx)?;
+        if crate::env::flag("EISENJOCH_HEAP_REPORT_SPREAD") {
+            for bucket in &spread {
+                eprintln!(
+                    "HeAP iter {iter} spread {}: {} regions, tile overfill max {} -> {}, total {} -> {}",
+                    ctx.name_of(bucket.bucket),
+                    bucket.regions,
+                    bucket.before.max_tile,
+                    bucket.after.max_tile,
+                    bucket.before.total,
+                    bucket.after.total
+                );
+            }
+        }
         state.legalize(ctx)?;
         ctx.offer_live(LiveProgress::bound("place", Some(iter)))?;
         legal_hpwl = crate::metrics::wirelength::total_hpwl(ctx);
