@@ -57,17 +57,18 @@ const CORRIDOR_REL_HALO_DEN_TIGHT: i32 = 8;
 /// count, since the `stretch*direct` term still scales with span.
 const CORRIDOR_MAX_HALO_DEFAULT: i32 = 12;
 
-/// Dijkstra continues this far past the farthest sink so DCD can query
-/// distances near pins; override via `EISENJOCH_OT_CACHE_SLACK_TILES`.
-const CACHE_SLACK_TILES_DEFAULT: u32 = 8;
+/// Path cost Dijkstra spends past the farthest sink so DCD can query distances
+/// near pins, in units of one span-1 pipe at base price; override via
+/// `EISENJOCH_OT_CACHE_SLACK_COST`. It covers fewer tiles where prices are higher.
+const CACHE_SLACK_COST_DEFAULT: u32 = 8;
 
 fn cache_slack_int() -> u32 {
     use super::network::DIST_SCALE;
     static SLACK: OnceLock<u32> = OnceLock::new();
     *SLACK.get_or_init(|| {
-        let tiles = crate::env::var::<u32>("EISENJOCH_OT_CACHE_SLACK_TILES")
-            .unwrap_or(CACHE_SLACK_TILES_DEFAULT);
-        tiles.saturating_mul(DIST_SCALE as u32)
+        let cost = crate::env::var::<u32>("EISENJOCH_OT_CACHE_SLACK_COST")
+            .unwrap_or(CACHE_SLACK_COST_DEFAULT);
+        cost.saturating_mul(DIST_SCALE as u32)
     })
 }
 
