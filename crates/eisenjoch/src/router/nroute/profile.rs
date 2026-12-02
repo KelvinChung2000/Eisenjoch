@@ -323,13 +323,13 @@ fn snapshot(state: &NegotiationState) -> Snapshot {
         .wire_usage
         .keys()
         .chain(state.wire_history.keys())
-        .chain(state.external_hints.keys());
+        .chain(state.external_hints().keys());
     let wires = keys
         .map(|&wire| {
             let wire_state = WireState {
                 usage: state.wire_usage.get(&wire).copied().unwrap_or(0),
                 history: state.wire_history.get(&wire).copied().unwrap_or(0.0),
-                hint: state.external_hints.get(&wire).copied().unwrap_or(0.0),
+                hint: state.external_hints().get(&wire).copied().unwrap_or(0.0),
             };
             (wire, wire_state)
         })

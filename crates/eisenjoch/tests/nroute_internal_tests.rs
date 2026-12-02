@@ -138,7 +138,7 @@ fn compute_bbox_with_margin() {
 #[test]
 fn wire_cost_base_only() {
     let state = nroute_state(&NRouteCfg::default());
-    assert!((state.wire_cost(WireId::new(0, 0), NetId::from_raw(0)) - 1.0).abs() < f64::EPSILON);
+    assert!((state.wire_cost(WireId::new(0, 0)) - 1.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -155,12 +155,8 @@ fn wire_cost_with_congestion() {
     };
     let mut state = nroute_state(&cfg);
     let wire = WireId::new(0, 0);
-    let net_a = NetId::from_raw(0);
-    let net_b = NetId::from_raw(1);
     state.wire_usage.insert(wire, 1);
-    state.wire_owner.insert(wire, net_a);
-    assert!((state.wire_cost(wire, net_a) - 1.0).abs() < f64::EPSILON);
-    assert!((state.wire_cost(wire, net_b) - 3.0).abs() < f64::EPSILON);
+    assert!((state.wire_cost(wire) - 3.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -178,7 +174,7 @@ fn wire_cost_with_history() {
     let mut state = nroute_state(&cfg);
     let wire = WireId::new(0, 0);
     state.wire_history.insert(wire, 5.0);
-    assert!((state.wire_cost(wire, NetId::from_raw(0)) - 16.0).abs() < f64::EPSILON);
+    assert!((state.wire_cost(wire) - 16.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -196,9 +192,8 @@ fn wire_cost_combined() {
     let mut state = nroute_state(&cfg);
     let wire = WireId::new(0, 0);
     state.wire_usage.insert(wire, 2);
-    state.wire_owner.insert(wire, NetId::from_raw(0));
     state.wire_history.insert(wire, 1.0);
-    assert!((state.wire_cost(wire, NetId::from_raw(1)) - 6.0).abs() < f64::EPSILON);
+    assert!((state.wire_cost(wire) - 6.0).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -242,7 +237,6 @@ fn update_usage_empty_design() {
     let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert!(state.wire_usage.is_empty());
-    assert!(state.wire_owner.is_empty());
 }
 
 #[test]
@@ -256,7 +250,6 @@ fn update_usage_single_net() {
     let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert_eq!(state.wire_usage[&wire], 1);
-    assert_eq!(state.wire_owner[&wire], net_idx);
 }
 
 #[test]
@@ -274,8 +267,6 @@ fn update_usage_multiple_nets_same_wire() {
     let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
     assert_eq!(state.wire_usage[&wire], 2);
-    let owner = state.wire_owner[&wire];
-    assert!(owner == net_a || owner == net_b);
 }
 
 #[test]
@@ -597,7 +588,7 @@ impl PathCostModel for Dijkstra<'_> {
         default_pip_cost(ctx, pip)
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        (self.state.wire_cost(wire, NetId::from_raw(0)) * 100.0) as DelayT
+        (self.state.wire_cost(wire) * 100.0) as DelayT
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
         0
@@ -672,4 +663,25 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
         path.map(path_cost),
         dijkstra.path.map(|_| dijkstra.trace.best_score)
     );
+}
+
+#[rstest]
+#[case::negative(-1.0)]
+#[case::not_a_number(f64::NAN)]
+#[case::infinite(f64::INFINITY)]
+#[should_panic(expected = "is finite and non-negative")]
+fn an_external_hint_must_be_finite_and_non_negative(#[case] hint: f64) {
+    let mut state = nroute_state(&NRouteCfg::default());
+    state.set_external_hint(WireId::new(0, 0), hint);
+}
+
+#[rstest]
+#[case::base_cost(NegotiationCfg { base_cost: -1.0, ..NegotiationCfg::default() })]
+#[case::history_cost_multiplier(NegotiationCfg {
+    history_cost_multiplier: -1.0,
+    ..NegotiationCfg::default()
+})]
+#[should_panic(expected = "is non-negative for the nRoute lookahead")]
+fn the_floor_penalty_rejects_a_negative_cost_term(#[case] cfg: NegotiationCfg) {
+    let _ = floor_penalty(&cfg);
 }

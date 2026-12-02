@@ -37,10 +37,7 @@ pub struct NegotiationState {
     pub present_cost: f64,
     pub wire_history: FxHashMap<WireId, f64>,
     pub wire_usage: FxHashMap<WireId, u32>,
-    /// Last net to claim the wire; the owner pays no present-congestion penalty.
-    pub wire_owner: FxHashMap<WireId, NetId>,
-    /// Extra per-wire cost injected from outside, e.g. a placer density map.
-    pub external_hints: FxHashMap<WireId, f64>,
+    external_hints: FxHashMap<WireId, f64>,
     pub rip_up_count: FxHashMap<NetId, u32>,
     /// Nets that once reached the rip-up gate with a partial tree; the gate never rips
     /// them again, since rebuilding from scratch repeats the failure that left the partial.
@@ -55,7 +52,6 @@ impl NegotiationState {
             present_cost,
             wire_history: FxHashMap::default(),
             wire_usage: FxHashMap::default(),
-            wire_owner: FxHashMap::default(),
             external_hints: FxHashMap::default(),
             rip_up_count: FxHashMap::default(),
             ever_seen_partial: FxHashSet::default(),
@@ -70,10 +66,23 @@ impl NegotiationState {
         self.rip_up_count.get(&net).copied().unwrap_or(0) >= self.cfg.sticky_ripup_threshold
     }
 
-    pub fn wire_cost(&self, wire: WireId, net_idx: NetId) -> f64 {
-        let usage = self.wire_usage.get(&wire).copied().unwrap_or(0);
-        let is_own = self.wire_owner.get(&wire) == Some(&net_idx);
-        let present_penalty = if is_own { 0.0 } else { usage as f64 };
+    /// Sets the extra cost of `wire` injected from outside, such as a placer
+    /// density map; panics unless `hint` is finite and non-negative.
+    pub fn set_external_hint(&mut self, wire: WireId, hint: f64) {
+        assert!(
+            hint.is_finite() && hint >= 0.0,
+            "external hint {hint} for {wire:?} is finite and non-negative"
+        );
+        self.external_hints.insert(wire, hint);
+    }
+
+    pub fn external_hints(&self) -> &FxHashMap<WireId, f64> {
+        &self.external_hints
+    }
+
+    /// The cost of entering `wire` for a net whose own usage is withdrawn.
+    pub fn wire_cost(&self, wire: WireId) -> f64 {
+        let present_penalty = f64::from(self.wire_usage.get(&wire).copied().unwrap_or(0));
         let history = self.wire_history.get(&wire).copied().unwrap_or(0.0);
         let hint = self.external_hints.get(&wire).copied().unwrap_or(0.0);
         self.cfg.base_cost
@@ -97,7 +106,6 @@ impl NegotiationState {
 
     pub fn update_usage(&mut self, design: &crate::netlist::Design) {
         self.wire_usage.clear();
-        self.wire_owner.clear();
         for net_idx in design.iter_net_indices() {
             let net = design.net(net_idx);
             if !net.alive {
@@ -105,7 +113,6 @@ impl NegotiationState {
             }
             for &wire in net.wires.keys() {
                 *self.wire_usage.entry(wire).or_default() += 1;
-                self.wire_owner.insert(wire, net_idx);
             }
         }
     }
@@ -118,7 +125,6 @@ impl NegotiationState {
 
         for &wire in net.wires.keys() {
             *self.wire_usage.entry(wire).or_default() += 1;
-            self.wire_owner.insert(wire, net_idx);
         }
     }
 
@@ -133,21 +139,19 @@ impl NegotiationState {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     self.wire_usage.remove(&wire);
-                    self.wire_owner.remove(&wire);
                 }
             }
         }
     }
 
-    pub fn add_wire_usage(&mut self, net: NetId, wires: &[WireId]) {
+    pub fn add_wire_usage(&mut self, wires: &[WireId]) {
         for &wire in wires {
             *self.wire_usage.entry(wire).or_default() += 1;
-            self.wire_owner.insert(wire, net);
         }
     }
 
     /// Withdraws demand [`Self::add_wire_usage`] counted; panics on a wire never counted.
-    pub fn remove_wire_usage(&mut self, net: NetId, wires: &[WireId]) {
+    pub fn remove_wire_usage(&mut self, wires: &[WireId]) {
         for &wire in wires {
             let count = self
                 .wire_usage
@@ -156,9 +160,6 @@ impl NegotiationState {
             *count -= 1;
             if *count == 0 {
                 self.wire_usage.remove(&wire);
-            }
-            if self.wire_owner.get(&wire) == Some(&net) {
-                self.wire_owner.remove(&wire);
             }
         }
     }

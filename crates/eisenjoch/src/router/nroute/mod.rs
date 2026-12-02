@@ -218,7 +218,7 @@ impl<'a> PathCostModel for NRouteCostModel<'a> {
         self.weight.scale_cost(default_pip_cost(ctx, pip))
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        scaled_wire_cost(self.state.wire_cost(wire, self.net_idx))
+        scaled_wire_cost(self.state.wire_cost(wire))
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
         0
@@ -258,10 +258,11 @@ impl<'a> PathCostModel for SinkSearch<'a> {
     }
 }
 
-/// The congestion-free part of every nRoute arrival penalty, which needs
-/// every congestion term of `cfg` to be non-negative.
+/// The congestion-free part of every nRoute arrival penalty, which needs the
+/// base cost and every congestion term of `cfg` to be non-negative.
 pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
     for (term, value) in [
+        ("base_cost", cfg.base_cost),
         ("present_cost_multiplier", cfg.present_cost_multiplier),
         ("history_cost_multiplier", cfg.history_cost_multiplier),
         ("initial_present_cost", cfg.initial_present_cost),
@@ -362,6 +363,8 @@ impl SinkCostToGo {
 }
 
 type SinkCostsToGo = FxHashMap<WireId, SinkCostToGo>;
+
+type InitialPlan = (RoutePlan, SinkCostsToGo);
 
 fn device_box(ctx: &Context) -> BoundingBox {
     let chipdb = ctx.chipdb();
@@ -581,7 +584,7 @@ impl Negotiation {
     fn insert(&mut self, ctx: &Context, plan: RoutePlan) -> Result<(), RouterError> {
         let constant_roots = constant_roots(ctx, &plan);
         let wires = plan_wires(ctx, &plan, &constant_roots);
-        self.state.add_wire_usage(plan.net, &wires);
+        self.state.add_wire_usage(&wires);
         if let Pass::Negotiating {
             iteration,
             uncongested_wire_cost,
@@ -618,7 +621,7 @@ impl Negotiation {
             .plans
             .remove(&net)
             .expect("only planned nets are withdrawn");
-        self.state.remove_wire_usage(net, &planned.wires);
+        self.state.remove_wire_usage(&planned.wires);
     }
 
     fn offer_live(&self, ctx: &Context, iteration: usize) -> Result<(), RouterError> {
@@ -688,7 +691,7 @@ impl Negotiation {
     fn max_uncongested_wire_cost(&self) -> f64 {
         let state = &self.state;
         let history = state.wire_history.values().copied().fold(0.0, f64::max);
-        let hint = state.external_hints.values().copied().fold(0.0, f64::max);
+        let hint = state.external_hints().values().copied().fold(0.0, f64::max);
         state.cfg.base_cost + history * state.cfg.history_cost_multiplier + hint
     }
 
@@ -1151,7 +1154,7 @@ impl NRoute {
             .collect::<Result<Vec<_>, _>>()?;
         #[cfg(feature = "router-profile")]
         profile::begin_iteration(0, &negotiation.state);
-        let initial: Vec<(RoutePlan, SinkCostsToGo)> = sources
+        let attempts: Vec<(NetId, Result<InitialPlan, RouterError>)> = sources
             .par_iter()
             .zip(&weights)
             .map(|(&(net, source), weights)| {
@@ -1167,9 +1170,19 @@ impl NRoute {
                     cfg.bb_margin,
                     weights,
                     &mut costs_to_go,
-                )?;
-                Ok((plan, costs_to_go))
+                );
+                (net, plan.map(|plan| (plan, costs_to_go)))
             })
+            .collect();
+        let lowest_failed = attempts
+            .iter()
+            .filter(|(_, attempt)| attempt.is_err())
+            .map(|&(net, _)| net)
+            .min();
+        let initial: Vec<InitialPlan> = attempts
+            .into_iter()
+            .filter(|&(net, ref attempt)| attempt.is_ok() || Some(net) == lowest_failed)
+            .map(|(_, attempt)| attempt)
             .collect::<Result<_, RouterError>>()?;
         let mut costs_to_go: FxHashMap<NetId, SinkCostsToGo> = FxHashMap::default();
         for (plan, net_costs_to_go) in initial {

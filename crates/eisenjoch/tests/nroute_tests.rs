@@ -19,7 +19,7 @@ use eisenjoch::sta::{
     NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::num::NonZeroU32;
 
 #[test]
@@ -995,26 +995,32 @@ fn a_constant_sink_with_no_path_in_its_net_box_routes_outside_it(#[case] leaves_
     assert_eq!(report.iterations[0].device_sinks, usize::from(leaves_box));
 }
 
-#[rstest]
-#[case::single_tile_box(0)]
-#[case::default_margin(3)]
-fn a_sink_with_no_path_on_the_device_fails_with_no_path(#[case] bb_margin: i32) {
-    let (mut ctx, net) = same_tile_lut_pair(1);
+fn block_sink_feeders(ctx: &mut Context, nets: &[NetId]) {
     let chipdb = ctx.chipdb();
-    let mut feeders = Vec::new();
-    for sink in collect_sink_wires(&ctx, net) {
-        chipdb.pips_uphill_cb(sink, |pip| {
-            feeders.push(chipdb.canonical_wire(chipdb.pip_src_wire(pip)));
-        });
+    let mut feeders = FxHashSet::default();
+    for &net in nets {
+        for sink in collect_sink_wires(ctx, net) {
+            chipdb.pips_uphill_cb(sink, |pip| {
+                feeders.insert(chipdb.canonical_wire(chipdb.pip_src_wire(pip)));
+            });
+        }
     }
-    assert!(!feeders.is_empty(), "the sink has feeders to block");
-    let blocker = common::add_net(&mut ctx, "blocker");
+    assert!(!feeders.is_empty(), "the sinks have feeders to block");
+    let blocker = common::add_net(ctx, "blocker");
     for wire in feeders {
         ctx.bind_wire(wire, blocker, PlaceStrength::User);
         ctx.design
             .net_edit(blocker)
             .add_wire(wire, None, PlaceStrength::User);
     }
+}
+
+#[rstest]
+#[case::single_tile_box(0)]
+#[case::default_margin(3)]
+fn a_sink_with_no_path_on_the_device_fails_with_no_path(#[case] bb_margin: i32) {
+    let (mut ctx, net) = same_tile_lut_pair(1);
+    block_sink_feeders(&mut ctx, &[net]);
     let cfg = NRouteCfg {
         bb_margin,
         ..NRouteCfg::default()
@@ -1023,4 +1029,33 @@ fn a_sink_with_no_path_on_the_device_fails_with_no_path(#[case] bb_margin: i32) 
         .route_nets_report(&mut ctx, &cfg, &[net])
         .expect_err("every feeder of the sink is bound to another net");
     assert!(matches!(error, RouterError::NoPath(_)), "{error:?}");
+}
+
+#[rstest]
+#[case::lowest_net_first(false)]
+#[case::lowest_net_last(true)]
+fn the_initial_pass_names_the_lowest_net_with_no_path(#[case] reversed: bool) {
+    let (mut ctx, first) = same_tile_lut_pair(1);
+    let driver = common::add_cell(&mut ctx, "driver2", "LUT6");
+    let reader = common::add_cell(&mut ctx, "reader2", "LUT6");
+    for (cell, bel) in [(driver, "L2_LUT"), (reader, "L3_LUT")] {
+        let bel = logic_bel(&ctx, bel);
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
+    }
+    let second = common::add_net(&mut ctx, "g");
+    common::drive(&mut ctx, second, driver, "F");
+    common::sink(&mut ctx, second, reader, "I[1]");
+    block_sink_feeders(&mut ctx, &[first, second]);
+    let mut nets = [first, second];
+    if reversed {
+        nets.reverse();
+    }
+    let error = NRoute
+        .route_nets_report(&mut ctx, &NRouteCfg::default(), &nets)
+        .expect_err("every feeder of both sinks is bound to another net");
+    let lowest = ctx.name_of(ctx.net(first.min(second)).name_id()).to_owned();
+    assert!(
+        matches!(&error, RouterError::NoPath(net) if *net == lowest),
+        "{error:?} against the lowest net {lowest}"
+    );
 }
