@@ -352,9 +352,10 @@ impl PipeNetwork {
             build_span_histograms(ctx.chipdb())
         };
 
-        // One directed pipe per coarse cell and coarse delta, with capacity summed
-        // over the wires originating there; a (+dx, +dy) wire at the source differs
-        // from a (-dx, -dy) one at the destination, so both are emitted.
+        // One undirected pipe per coarse cell and positive-half-plane coarse
+        // delta. A wire whose far tap lies in the negative half-plane joins the
+        // pipe that starts at its far end, so its capacity sits on the cells it
+        // connects.
         let is_dead_coarse_cell = |ci: usize| coarse_bels[ci] == 0 && coarse_routing[ci] == 0;
         let n_null_coarse: usize = (0..n_coarse).filter(|&ci| is_dead_coarse_cell(ci)).count();
 
@@ -366,6 +367,44 @@ impl PipeNetwork {
         let mut n_skipped_null_src = 0usize;
         let mut n_skipped_null_dst = 0usize;
         if !skip_pipes() {
+            let mut coarse_agg: Vec<FxHashMap<(i32, i32), usize>> =
+                vec![FxHashMap::default(); n_coarse];
+            let mut fallback_east = vec![0usize; n_coarse];
+            let mut fallback_south = vec![0usize; n_coarse];
+            for fy in 0..full_h {
+                for fx in 0..full_w {
+                    let cx = fx / coarsen_i;
+                    let cy = fy / coarsen_i;
+                    let ci = idx(cx, cy);
+                    if is_dead_coarse_cell(ci) {
+                        continue;
+                    }
+                    let tile = ctx.chipdb().tile_by_xy(fx, fy);
+                    if ctx.chipdb().tile_type_index(tile) >= 0 {
+                        let shape = ctx.chipdb().tile_shape_index(tile) as usize;
+                        for (&(raw_dx, raw_dy), &wire_count) in &span_histograms[shape] {
+                            let cdx = raw_dx / coarsen_i;
+                            let cdy = raw_dy / coarsen_i;
+                            if cdx == 0 && cdy == 0 {
+                                continue;
+                            }
+                            let (sx, sy, kdx, kdy) = undirected_edge(cx, cy, cdx, cdy);
+                            if sx < 0 || sx >= w || sy < 0 || sy >= h {
+                                continue;
+                            }
+                            *coarse_agg[idx(sx, sy)].entry((kdx, kdy)).or_insert(0) += wire_count;
+                        }
+                    }
+                    // Only tiles with an east/south neighbour, which
+                    // `estimate_wire_count` requires.
+                    if fx + 1 < full_w {
+                        fallback_east[ci] += estimate_wire_count(ctx, fx, fy, Direction::East);
+                    }
+                    if fy + 1 < full_h {
+                        fallback_south[ci] += estimate_wire_count(ctx, fx, fy, Direction::South);
+                    }
+                }
+            }
             for cy in 0..h {
                 for cx in 0..w {
                     let src_ci = idx(cx, cy);
@@ -373,43 +412,9 @@ impl PipeNetwork {
                         n_skipped_null_src += 1;
                         continue;
                     }
-                    let mut coarse_agg: FxHashMap<(i32, i32), usize> = FxHashMap::default();
-                    let mut fallback_east = 0usize;
-                    let mut fallback_south = 0usize;
-                    for fy in
-                        (cy as usize * coarsen)..((cy as usize + 1) * coarsen).min(full_h as usize)
-                    {
-                        for fx in (cx as usize * coarsen)
-                            ..((cx as usize + 1) * coarsen).min(full_w as usize)
-                        {
-                            let tile = ctx.chipdb().tile_by_xy(fx as i32, fy as i32);
-                            let tt_idx = ctx.chipdb().tile_type_index(tile) as usize;
-                            if let Some(hist) = span_histograms.get(tt_idx) {
-                                for (&(raw_dx, raw_dy), &wire_count) in hist {
-                                    let cdx = raw_dx / coarsen_i;
-                                    let cdy = raw_dy / coarsen_i;
-                                    if cdx == 0 && cdy == 0 {
-                                        continue;
-                                    }
-                                    *coarse_agg.entry((cdx, cdy)).or_insert(0) += wire_count;
-                                }
-                            }
-                            // Only tiles with an east/south neighbour, which
-                            // `estimate_wire_count` requires.
-                            if (fx as i32) + 1 < full_w {
-                                fallback_east +=
-                                    estimate_wire_count(ctx, fx as i32, fy as i32, Direction::East);
-                            }
-                            if (fy as i32) + 1 < full_h {
-                                fallback_south += estimate_wire_count(
-                                    ctx,
-                                    fx as i32,
-                                    fy as i32,
-                                    Direction::South,
-                                );
-                            }
-                        }
-                    }
+                    let coarse_agg = &mut coarse_agg[src_ci];
+                    let fallback_east = fallback_east[src_ci];
+                    let fallback_south = fallback_south[src_ci];
                     if cx + 1 < w && !coarse_agg.contains_key(&(1, 0)) && fallback_east > 0 {
                         coarse_agg.insert((1, 0), fallback_east.max(1));
                     }
@@ -417,7 +422,7 @@ impl PipeNetwork {
                         coarse_agg.insert((0, 1), fallback_south.max(1));
                     }
 
-                    for ((cdx, cdy), wire_count) in coarse_agg {
+                    for ((cdx, cdy), wire_count) in coarse_agg.drain() {
                         let nx = cx + cdx;
                         let ny = cy + cdy;
                         if nx < 0 || nx >= w || ny < 0 || ny >= h {
@@ -865,8 +870,17 @@ fn estimate_wire_count(ctx: &Context, x: i32, y: i32, direction: Direction) -> u
     (min_cap / 4).max(1)
 }
 
-/// Composite-grid (dx, dy) -> wire_count for one tile type; each non-internal
-/// wire counts once, at its max-reach delta.
+/// The span from `(x, y)` by `(dx, dy)` as its start cell and positive-half-plane
+/// delta, so a span and its reverse key the same undirected pipe.
+fn undirected_edge(x: i32, y: i32, dx: i32, dy: i32) -> (i32, i32, i32, i32) {
+    if dx > 0 || (dx == 0 && dy > 0) {
+        (x, y, dx, dy)
+    } else {
+        (x + dx, y + dy, -dx, -dy)
+    }
+}
+
+/// Signed composite-grid (dx, dy) -> root-wire count for one tile shape.
 type SpanHistogram = FxHashMap<(i32, i32), usize>;
 
 /// Constant (GND/VCC) and global-network wires, which can span the chip and
@@ -876,22 +890,27 @@ fn is_global_network_wire(chipdb: &ChipDb, wire: crate::chipdb::WireId) -> bool 
     chipdb.wire_info(wire).const_value != 0 || chipdb.global_network().contains(&wire)
 }
 
-/// The chipdb is composite-compressed, so `tile_wires` offsets are already in
-/// composite-grid units. Internal wires contribute nothing; others count once
-/// at their farthest tap, canonicalized to the positive half-plane so a wire
-/// and its mirror share a key. Short-span use of long wires is left to the BPR
-/// borrow slack. Each type uses its richest shape, so a corner tile cannot drop
-/// connectivity.
 struct FarthestTap {
     reach: i32,
     dx: i32,
     dy: i32,
 }
 
+/// One histogram per tile shape, indexed by `tile_shape_index`. Tiles of one
+/// shape share their node roots and tap offsets, so any one of them stands for
+/// all. A multi-tile node counts once, in its root tile, at its farthest tap;
+/// `tile_wires` offsets are already in composite-grid units.
 fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
-    let num_tt = chipdb.num_tile_types();
-    let num_tiles = chipdb.num_tiles();
-    let mut histograms = vec![SpanHistogram::default(); num_tt];
+    let mut representative: Vec<Option<i32>> = vec![None; chipdb.chip_info().tile_shapes.len()];
+    for tile in 0..chipdb.num_tiles() {
+        if chipdb.tile_type_index(tile) < 0 {
+            continue;
+        }
+        let slot = &mut representative[chipdb.tile_shape_index(tile) as usize];
+        if slot.is_none() {
+            *slot = Some(tile);
+        }
+    }
 
     let wire_reach = |tile: i32, wire_idx: usize| -> Option<(i32, i32)> {
         let wid = crate::chipdb::WireId::new(tile, wire_idx as i32);
@@ -911,55 +930,23 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
             }
         }
         let FarthestTap { reach, dx, dy } = farthest?;
-        if reach == 0 {
-            return None; // fully internal → absorbed into the tile type
-        }
-        let (kdx, kdy) = if dx > 0 || (dx == 0 && dy > 0) {
-            (dx, dy)
-        } else {
-            (-dx, -dy)
-        };
-        Some((kdx, kdy))
+        (reach > 0).then_some((dx, dy))
     };
 
-    let mut seen: FxHashMap<(i32, i32), i32> = FxHashMap::default();
-    for tile in 0..num_tiles {
-        let tt = chipdb.tile_type_index(tile);
-        if tt < 0 {
-            continue;
-        }
-        let sh = chipdb.tile_shape_index(tile);
-        seen.entry((tt, sh)).or_insert(tile);
-    }
-
-    let mut best_shape_per_tt: Vec<Option<(i32, usize)>> = vec![None; num_tt];
-    for ((tt_idx, _sh_idx), tile) in &seen {
-        let tt = chipdb.tile_type_by_index(*tt_idx);
-        let mut distinct: FxHashMap<(i32, i32), ()> = FxHashMap::default();
-        for wire_idx in 0..tt.wires.len() {
-            if let Some(key) = wire_reach(*tile, wire_idx) {
-                distinct.insert(key, ());
+    let histograms: Vec<SpanHistogram> = representative
+        .iter()
+        .map(|rep| {
+            let mut hist = SpanHistogram::default();
+            if let Some(tile) = *rep {
+                for wire_idx in 0..chipdb.tile_type(tile).wires.len() {
+                    if let Some(key) = wire_reach(tile, wire_idx) {
+                        *hist.entry(key).or_insert(0) += 1;
+                    }
+                }
             }
-        }
-        let n = distinct.len();
-        let slot = &mut best_shape_per_tt[*tt_idx as usize];
-        match slot {
-            Some((_, best_n)) if *best_n >= n => {}
-            _ => *slot = Some((*tile, n)),
-        }
-    }
-
-    for (tt_idx, entry) in best_shape_per_tt.iter().enumerate() {
-        let Some((tile, _)) = entry else {
-            continue;
-        };
-        let tt = chipdb.tile_type_by_index(tt_idx as i32);
-        for wire_idx in 0..tt.wires.len() {
-            if let Some(key) = wire_reach(*tile, wire_idx) {
-                *histograms[tt_idx].entry(key).or_insert(0) += 1;
-            }
-        }
-    }
+            hist
+        })
+        .collect();
 
     let total_entries: usize = histograms.iter().map(|h| h.len()).sum();
     let max_span = histograms
@@ -970,7 +957,7 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
         .unwrap_or(0);
     let total_wires: usize = histograms.iter().flat_map(|h| h.values()).sum();
     log::debug!(
-        "span_histograms: {} tile types with long-range entries, {} unique (dx,dy) pairs, \
+        "span_histograms: {} tile shapes with long-range entries, {} unique (dx,dy) pairs, \
          max span={}, total long-range wires={}",
         histograms.iter().filter(|h| !h.is_empty()).count(),
         total_entries,
@@ -979,6 +966,27 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
     );
 
     histograms
+}
+
+#[cfg(test)]
+mod undirected_edge_tests {
+    use super::undirected_edge;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::east_stays((5, 5, 2, 0), (5, 5, 2, 0))]
+    #[case::south_stays((5, 5, 0, 3), (5, 5, 0, 3))]
+    #[case::east_diagonal_stays((5, 5, 2, -1), (5, 5, 2, -1))]
+    #[case::west_moves_to_far_end((5, 5, -2, 0), (3, 5, 2, 0))]
+    #[case::north_moves_to_far_end((5, 5, 0, -3), (5, 2, 0, 3))]
+    #[case::west_diagonal_moves_to_far_end((5, 5, -1, 3), (4, 8, 1, -3))]
+    fn span_keys_the_pipe_between_its_two_ends(
+        #[case] span: (i32, i32, i32, i32),
+        #[case] want: (i32, i32, i32, i32),
+    ) {
+        let (x, y, dx, dy) = span;
+        assert_eq!(undirected_edge(x, y, dx, dy), want);
+    }
 }
 
 #[cfg(test)]

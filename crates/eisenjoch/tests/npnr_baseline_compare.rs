@@ -158,13 +158,13 @@ fn opt_trans_default_placement_is_pinned() {
         println!("opt_trans placement: cells={cells} hash={hash:#018x} hpwl={hpwl}");
     }
     for run in &runs {
-        assert_eq!(*run, (151, 0xf394_247c_6ba9_8138, 435));
+        assert_eq!(*run, (151, 0xa2d3_e24d_02f2_8367, 434));
     }
     let driver_rooted = place_fixture_opt_trans(|cfg| {
         cfg.sweep_mode = eisenjoch::placer::opt_trans::config::SweepMode::JacobiFullscan;
         cfg.legalization = "sorted".into();
     });
-    assert_eq!(driver_rooted, (151, 0xc680_984d_b1fe_8276, 447));
+    assert_eq!(driver_rooted, (151, 0x73f7_2e36_17e4_b4bd, 441));
 }
 
 /// Place the fixture's netlist from scratch with the default opt_trans config.
