@@ -3,7 +3,7 @@
 
 mod common;
 
-use eisenjoch::chipdb::{BelId, Loc, PipId, WireId};
+use eisenjoch::chipdb::{BelId, Loc, PipId, WireId, NOTIONAL_PIP_DELAY};
 use eisenjoch::common::{DelayQuad, DelayT};
 use eisenjoch::common::{IdString, PlaceStrength};
 use eisenjoch::context::{BelBindError, BelLocation, BelPin, Context};
@@ -334,6 +334,17 @@ fn pip_delay_from_timing_data() {
         DelayQuad::default(),
         "pip should have non-zero timing"
     );
+}
+
+#[rstest]
+#[case::synthetic(common::make_context())]
+#[case::example(common::make_example_context())]
+fn a_pip_without_a_speed_grade_has_the_notional_delay(#[case] mut ctx: Context) {
+    ctx.set_speed_grade(ctx.chipdb().num_speed_grades());
+    assert!(ctx.speed_grade().is_none());
+    let pip = ctx.chipdb().pips().next().expect("the chipdb has a pip");
+    assert_eq!(ctx.pip(pip).delay(), DelayQuad::uniform(NOTIONAL_PIP_DELAY));
+    assert_eq!(ctx.pip_max_delay(pip), NOTIONAL_PIP_DELAY);
 }
 
 #[test]

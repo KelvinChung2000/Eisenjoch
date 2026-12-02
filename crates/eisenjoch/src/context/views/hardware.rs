@@ -1,4 +1,4 @@
-use crate::chipdb::{BelId, Loc, PipId, WireId};
+use crate::chipdb::{BelId, Loc, PipId, WireId, NOTIONAL_PIP_DELAY};
 use crate::common::DelayQuad;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
@@ -166,7 +166,7 @@ impl<'a> Pip<'a> {
     pub fn delay(&self) -> DelayQuad {
         match self.ctx.speed_grade() {
             Some(sg) => DelayQuad::uniform(self.ctx.chipdb().compute_pip_delay(sg, self.id)),
-            None => DelayQuad::default(),
+            None => DelayQuad::uniform(NOTIONAL_PIP_DELAY),
         }
     }
 }

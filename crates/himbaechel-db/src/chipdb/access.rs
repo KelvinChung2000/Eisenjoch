@@ -7,7 +7,9 @@ use std::borrow::Cow;
 use std::ffi::CStr;
 
 const BINARY_SEARCH_MIN_LEN: usize = 7;
-const NOTIONAL_PIP_DELAY: DelayT = 100;
+/// The delay in ps upstream Himbächel's `getPipDelay` gives a pip without
+/// timing, whether its class or the speed grade itself is missing.
+pub const NOTIONAL_PIP_DELAY: DelayT = 100;
 
 /// Where a chipdb keeps the FASM names of its pips and BELs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
