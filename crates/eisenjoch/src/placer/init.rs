@@ -8,6 +8,7 @@ use crate::netlist::CellId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::analytic::clamp_positions;
+use super::validate::validate_arch_validity;
 use super::PlacerError;
 
 /// Cell types whose every BEL lies on a tile type that bonds a package pad.
@@ -126,11 +127,11 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
             db.partial_cmp(&da).unwrap_or(Ordering::Equal)
         });
 
-        let cur_bels: Vec<(CellId, BelId)> = group
+        let cur_bels: Vec<BelId> = group
             .iter()
-            .filter_map(|&(cid, _, _)| ctx.design.cell(cid).bel.map(|b| (cid, b)))
+            .filter_map(|&(cid, _, _)| ctx.design.cell(cid).bel)
             .collect();
-        for &(_cid, bel) in &cur_bels {
+        for &bel in &cur_bels {
             ctx.unbind_bel(bel);
         }
 
@@ -143,47 +144,61 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
             })
             .collect();
 
-        let mut available: Vec<bool> = vec![true; pool.len()];
-
         for &(cid, tx, ty) in &group {
-            let mut best_idx: Option<usize> = None;
-            let mut best_dist = i32::MAX;
             let tx_i = tx.round() as i32;
             let ty_i = ty.round() as i32;
-            for (i, &(_, bx, by)) in pool.iter().enumerate() {
-                if !available[i] {
-                    continue;
-                }
-                let d = (bx - tx_i).abs() + (by - ty_i).abs();
-                if d < best_dist {
-                    best_dist = d;
-                    best_idx = Some(i);
-                }
-            }
-            let Some(idx) = best_idx else { continue };
-            let bel = pool[idx].0;
-            available[idx] = false;
-            if !ctx.bind_bel(bel, cid, PlaceStrength::Placer) {
-                if let Some(&(_, orig_bel)) = cur_bels.iter().find(|&&(c, _)| c == cid) {
-                    ctx.bind_bel(orig_bel, cid, PlaceStrength::Placer);
-                }
-                continue;
-            }
+            let mut by_distance = pool.clone();
+            by_distance.sort_by_key(|&(_, bx, by)| (bx - tx_i).abs() + (by - ty_i).abs());
+            let candidates: Vec<BelId> = by_distance.into_iter().map(|(bel, _, _)| bel).collect();
+            bind_first_valid(ctx, cid, &candidates)?;
             moved += 1;
-        }
-
-        // Catches cells whose original BEL a sibling claimed before the fallback above.
-        for &(cid, orig_bel) in &cur_bels {
-            if ctx.design.cell(cid).bel.is_none() {
-                ctx.bind_bel(orig_bel, cid, PlaceStrength::Placer);
-            }
         }
     }
 
     if moved > 0 {
         eprintln!("Centroid-relocated {} IO cells", moved);
     }
-    Ok(())
+    validate_arch_validity(ctx)
+}
+
+/// Bind `cell` to the free `bel`, then keep the binding only if every bound
+/// BEL in the tile still passes [`Context::is_bel_location_valid`].
+fn bind_keeping_tile_valid(ctx: &mut Context, cell: CellId, bel: BelId) -> bool {
+    assert!(
+        ctx.bind_bel(bel, cell, PlaceStrength::Placer),
+        "init binder offered occupied BEL {bel}"
+    );
+    let tile = bel.tile();
+    let tile_is_valid = ctx.is_bel_location_valid(bel)
+        && (0..ctx.chipdb().tile_type(tile).bels.get().len())
+            .map(|index| BelId::new(tile, index as i32))
+            .filter(|&tile_bel| tile_bel != bel && !ctx.bel(tile_bel).is_available())
+            .all(|tile_bel| ctx.is_bel_location_valid(tile_bel));
+    if !tile_is_valid {
+        ctx.unbind_bel(bel);
+    }
+    tile_is_valid
+}
+
+/// Bind `cell` to the first free candidate that [`bind_keeping_tile_valid`] accepts.
+fn bind_first_valid(
+    ctx: &mut Context,
+    cell: CellId,
+    candidates: &[BelId],
+) -> Result<(), PlacerError> {
+    for &bel in candidates {
+        if ctx.bel(bel).is_available() && bind_keeping_tile_valid(ctx, cell, bel) {
+            return Ok(());
+        }
+    }
+    Err(no_valid_bel(ctx, cell))
+}
+
+fn no_valid_bel(ctx: &Context, cell: CellId) -> PlacerError {
+    let cell_name = ctx.name_of(ctx.cell(cell).name_id());
+    PlacerError::InitialPlacementFailed(format!(
+        "{cell_name}: no free BEL of its type leaves its tile valid"
+    ))
 }
 
 pub(crate) fn cells_by_type(ctx: &Context) -> FxHashMap<IdString, Vec<CellId>> {
@@ -233,13 +248,7 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
             }
 
             ctx.rng_mut().shuffle(&mut available);
-            let bel = available[0];
-            if !ctx.bind_bel(bel, *ci, PlaceStrength::Placer) {
-                let cell_name = ctx.cell(*ci).name_id();
-                return Err(PlacerError::InitialPlacementFailed(
-                    ctx.name_of(cell_name).to_owned(),
-                ));
-            }
+            bind_first_valid(ctx, *ci, &available)?;
         }
 
         if !unconstrained.is_empty() {
@@ -264,19 +273,18 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
                 )));
             }
 
-            for (i, &cell_idx) in unconstrained.iter().enumerate() {
-                let bel = available[i];
-                if !ctx.bind_bel(bel, cell_idx, PlaceStrength::Placer) {
-                    let cell_name = ctx.cell(cell_idx).name_id();
-                    return Err(PlacerError::InitialPlacementFailed(
-                        ctx.name_of(cell_name).to_owned(),
-                    ));
+            let mut first_free = 0;
+            for &cell_idx in &unconstrained {
+                bind_first_valid(ctx, cell_idx, &available[first_free..])?;
+                while first_free < available.len() && !ctx.bel(available[first_free]).is_available()
+                {
+                    first_free += 1;
                 }
             }
         }
     }
 
-    Ok(())
+    validate_arch_validity(ctx)
 }
 
 /// Bind each cell to the BEL nearest its [`init_positions_topological`]
@@ -309,12 +317,7 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
                 )));
             }
             ctx.rng_mut().shuffle(&mut available);
-            if !ctx.bind_bel(available[0], ci, PlaceStrength::Placer) {
-                let cell_name = ctx.cell(ci).name_id();
-                return Err(PlacerError::InitialPlacementFailed(
-                    ctx.name_of(cell_name).to_owned(),
-                ));
-            }
+            bind_first_valid(ctx, ci, &available)?;
         }
     }
 
@@ -330,19 +333,18 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
         }
         idx_to_cell.push(cell_idx);
     }
-    if idx_to_cell.is_empty() {
-        return Ok(());
+    if !idx_to_cell.is_empty() {
+        let mut cell_x = vec![0.0f64; idx_to_cell.len()];
+        let mut cell_y = vec![0.0f64; idx_to_cell.len()];
+        init_positions_topological(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
+        snap_and_bind_cells_to_bels(ctx, &idx_to_cell, &cell_x, &cell_y)?;
     }
-
-    let mut cell_x = vec![0.0f64; idx_to_cell.len()];
-    let mut cell_y = vec![0.0f64; idx_to_cell.len()];
-    init_positions_topological(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
-
-    snap_and_bind_cells_to_bels(ctx, &idx_to_cell, &cell_x, &cell_y)
+    validate_arch_validity(ctx)
 }
 
 /// Bind each cell to the nearest available BEL of its bucket by tile Manhattan
-/// distance, far-from-centre targets first. Ties go to the lowest pool index.
+/// distance that leaves its tile valid, far-from-centre targets first. Ties go
+/// to the lowest pool index.
 fn snap_and_bind_cells_to_bels(
     ctx: &mut Context,
     idx_to_cell: &[CellId],
@@ -355,7 +357,7 @@ fn snap_and_bind_cells_to_bels(
     let chip_cy = (ctx.chipdb().height() / 2) as f64;
     let grid_w = ctx.chipdb().width();
     let grid_h = ctx.chipdb().height();
-    // Wide enough to leave the grid on every side, so a miss means the bucket is exhausted.
+    // Wide enough to leave the grid on every side, so a miss means no free BEL keeps its tile valid.
     let max_radius = grid_w + grid_h;
 
     let mut by_bucket: FxHashMap<IdString, Vec<usize>> = FxHashMap::default();
@@ -410,56 +412,44 @@ fn snap_and_bind_cells_to_bels(
             let target_x = cell_x[ci].round() as i32;
             let target_y = cell_y[ci].round() as i32;
 
-            let best_in_tile = |tx: i32, ty: i32, avail: &[bool], rem: &[u32]| -> Option<u32> {
-                if tx < 0 || ty < 0 || tx >= grid_w || ty >= grid_h {
-                    return None;
-                }
-                let t = (ty * grid_w + tx) as usize;
-                if rem[t] == 0 {
-                    return None;
-                }
-                tile_bels[t].iter().copied().find(|&b| avail[b as usize])
-            };
-
-            let mut found: Option<u32> = None;
-            for radius in 0..=max_radius {
-                let mut best: Option<u32> = None;
-                let consider = |tx: i32, ty: i32, best: &mut Option<u32>| {
-                    if let Some(b) = best_in_tile(tx, ty, &available, &tile_remaining) {
-                        if best.is_none_or(|cur| b < cur) {
-                            *best = Some(b);
-                        }
+            let ring_candidates = |radius: i32| -> Vec<u32> {
+                let mut candidates: Vec<u32> = Vec::new();
+                let mut gather = |tx: i32, ty: i32| {
+                    if tx < 0 || ty < 0 || tx >= grid_w || ty >= grid_h {
+                        return;
+                    }
+                    let t = (ty * grid_w + tx) as usize;
+                    if tile_remaining[t] > 0 {
+                        candidates.extend(
+                            tile_bels[t]
+                                .iter()
+                                .copied()
+                                .filter(|&b| available[b as usize]),
+                        );
                     }
                 };
                 for dx in -radius..=radius {
                     let dy = radius - dx.abs();
-                    consider(target_x + dx, target_y + dy, &mut best);
+                    gather(target_x + dx, target_y + dy);
                     if dy != 0 {
-                        consider(target_x + dx, target_y - dy, &mut best);
+                        gather(target_x + dx, target_y - dy);
                     }
                 }
-                if best.is_some() {
-                    found = best;
-                    break;
-                }
-            }
-
-            let Some(idx) = found else {
-                let cell_name = ctx.cell(cid).name_id();
-                return Err(PlacerError::InitialPlacementFailed(
-                    ctx.name_of(cell_name).to_owned(),
-                ));
+                candidates.sort_unstable();
+                candidates
             };
-            let idx = idx as usize;
-            available[idx] = false;
-            let (_, bx, by) = pool[idx];
+            let bound = (0..=max_radius).find_map(|radius| {
+                ring_candidates(radius)
+                    .into_iter()
+                    .find(|&b| bind_keeping_tile_valid(ctx, cid, pool[b as usize].0))
+            });
+
+            let Some(idx) = bound else {
+                return Err(no_valid_bel(ctx, cid));
+            };
+            let (_, bx, by) = pool[idx as usize];
+            available[idx as usize] = false;
             tile_remaining[(by * grid_w + bx) as usize] -= 1;
-            if !ctx.bind_bel(pool[idx].0, cid, PlaceStrength::Placer) {
-                let cell_name = ctx.cell(cid).name_id();
-                return Err(PlacerError::InitialPlacementFailed(
-                    ctx.name_of(cell_name).to_owned(),
-                ));
-            }
         }
     }
     Ok(())
