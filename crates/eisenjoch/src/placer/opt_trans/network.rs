@@ -579,6 +579,15 @@ impl PipeNetwork {
         bpr + self.pipe_hist(pipe_idx)
     }
 
+    /// Usage-independent switch-matrix cost the span-cost table adds to this pipe.
+    pub fn pipe_static_cost(&self, pipe_idx: usize) -> f64 {
+        if self.span_cost_table.enabled {
+            self.span_cost_table.static_costs[self.span_cost_table.pipe_entry[pipe_idx] as usize]
+        } else {
+            0.0
+        }
+    }
+
     #[inline]
     pub fn pipe_cost_int(&self, pipe_idx: usize) -> u32 {
         let bpr = if self.span_cost_table.enabled {

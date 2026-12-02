@@ -37,6 +37,7 @@ pub struct SpanCostTable {
     pub pipe_entry: Vec<u32>,
     pub costs: Vec<f64>,
     pub costs_int: Vec<u32>,
+    pub static_costs: Vec<f64>,
     pub stats: SpanCostStats,
 }
 
@@ -109,6 +110,7 @@ pub fn rebuild_span_cost_table_pip(
     let mut map: FxHashMap<TileSpanCostKey, u32> = FxHashMap::default();
     let mut costs = Vec::new();
     let mut costs_int = Vec::new();
+    let mut static_costs = Vec::new();
     let mut pipe_entry = std::mem::take(&mut network.span_cost_table.pipe_entry);
     pipe_entry.resize(n_pipes, u32::MAX);
 
@@ -165,6 +167,7 @@ pub fn rebuild_span_cost_table_pip(
             let entry = costs.len() as u32;
             costs.push(total_cost);
             costs_int.push(quantize_cost_int(total_cost));
+            static_costs.push(sm_cost_f);
             map.insert(key, entry);
             entry
         };
@@ -180,6 +183,7 @@ pub fn rebuild_span_cost_table_pip(
         pipe_entry,
         costs,
         costs_int,
+        static_costs,
         stats: SpanCostStats {
             epoch,
             lookups: n_pipes,
@@ -196,6 +200,7 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
     let mut map: FxHashMap<TileSpanCostKey, u32> = FxHashMap::default();
     let mut costs = Vec::new();
     let mut costs_int = Vec::new();
+    let mut static_costs = Vec::new();
     let mut pipe_entry = std::mem::take(&mut network.span_cost_table.pipe_entry);
     pipe_entry.resize(n_pipes, u32::MAX);
 
@@ -216,6 +221,7 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
             let entry = costs.len() as u32;
             costs.push(cost);
             costs_int.push(quantize_cost_int(cost));
+            static_costs.push(0.0);
             map.insert(key, entry);
             entry
         };
@@ -231,6 +237,7 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
         pipe_entry,
         costs,
         costs_int,
+        static_costs,
         stats: SpanCostStats {
             epoch,
             lookups: n_pipes,

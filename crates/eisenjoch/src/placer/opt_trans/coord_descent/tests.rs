@@ -838,3 +838,44 @@ mod memory_bound_tests {
         }
     }
 }
+
+mod energy_decomposition_tests {
+    use super::driver_hole_tests::line_network;
+    use super::*;
+    use crate::placer::opt_trans::resistance::ResistanceModel;
+    use crate::placer::opt_trans::tile_cache::SpanCostTable;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::static_cost_only(3.0, 1.0, 0.0, 0.0)]
+    #[case::uncongested(0.0, 1.0, 0.0, 0.0)]
+    #[case::history_only(0.0, 1.0, 2.0, 2.0 / 3.0)]
+    #[case::static_and_history(3.0, 1.0, 2.0, 2.0 / 6.0)]
+    fn congestion_share_excludes_static_switch_matrix_cost(
+        #[case] static_cost: f64,
+        #[case] net_count: f64,
+        #[case] history: f64,
+        #[case] want_share: f64,
+    ) {
+        let mut network = line_network();
+        let n_pipes = network.pipes.len();
+        for pipe in &mut network.pipes {
+            pipe.net_count = net_count;
+            pipe.capacity = 1.0e6;
+        }
+        network.pipe_history = vec![history; n_pipes];
+        let free_flow = 1.0 + static_cost;
+        network.span_cost_table = SpanCostTable {
+            enabled: true,
+            pipe_entry: vec![0; n_pipes],
+            costs: vec![free_flow],
+            costs_int: vec![(free_flow * 100.0) as u32],
+            static_costs: vec![static_cost],
+            ..SpanCostTable::disabled()
+        };
+        let d = energy_decomposition(&network, &ResistanceModel);
+        let total_nets = net_count * n_pipes as f64;
+        assert!((d.static_cost - static_cost * total_nets).abs() < 1e-6, "{d:?}");
+        assert!((d.congestion_share() - want_share).abs() < 1e-6, "{d:?}");
+    }
+}

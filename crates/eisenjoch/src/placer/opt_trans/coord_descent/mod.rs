@@ -677,7 +677,7 @@ pub fn run_inner_outer(
             );
         }
 
-        report_energy_decomposition(network);
+        report_energy_decomposition(network, resistance_model);
 
         // `EISENJOCH_OT_SWAP_PROBE=N`: count random pairs whose swap would lower
         // frozen-field sink cost. Many means a coordinate-descent trap; few
@@ -1654,66 +1654,75 @@ fn mean_manhattan_displacement(
     }
 }
 
-fn report_energy_decomposition(network: &PipeNetwork) {
-    // `base_resistance * net_count` is the congestion-free cost and
-    // `R_eff * net_count` the actual; the difference approximates the
-    // congestion share.
-    let mut sum_base = 0.0f64;
-    let mut sum_eff = 0.0f64;
-    let mut n_sat = 0usize;
-    let mut max_util = 0.0f64;
+#[derive(Debug, Default)]
+pub(super) struct EnergyDecomposition {
+    pub(super) base: f64,
+    pub(super) static_cost: f64,
+    pub(super) congestion: f64,
+    pub(super) effective: f64,
+    pub(super) saturated_pipes: usize,
+    pub(super) max_util: f64,
+    pub(super) congestion_ratio_buckets: [usize; 4],
+}
+
+impl EnergyDecomposition {
+    pub(super) fn congestion_share(&self) -> f64 {
+        if self.effective > 0.0 {
+            self.congestion / self.effective
+        } else {
+            0.0
+        }
+    }
+}
+
+pub(super) fn energy_decomposition(
+    network: &PipeNetwork,
+    resistance_model: &ResistanceModel,
+) -> EnergyDecomposition {
+    let mut d = EnergyDecomposition::default();
     for (pipe_idx, pipe) in network.pipes.iter().enumerate() {
         let nc = pipe.net_count;
         if nc <= 0.0 {
             continue;
         }
-        let r_eff = network.pipe_cost(pipe_idx);
-        sum_base += pipe.base_resistance * nc;
-        sum_eff += r_eff * nc;
+        let congested = resistance_model.effective_resistance(pipe) + network.pipe_hist(pipe_idx);
+        let static_cost = network.pipe_static_cost(pipe_idx);
+        d.base += pipe.base_resistance * nc;
+        d.static_cost += static_cost * nc;
+        d.congestion += (congested - pipe.base_resistance) * nc;
+        d.effective += (congested + static_cost) * nc;
         if pipe.capacity > 0.0 {
             let u = nc / pipe.capacity;
-            if u > max_util {
-                max_util = u;
-            }
+            d.max_util = d.max_util.max(u);
             if u > SATURATED_UTIL {
-                n_sat += 1;
+                d.saturated_pipes += 1;
             }
         }
-    }
-    let cong_share = if sum_eff > 0.0 {
-        (sum_eff - sum_base) / sum_eff
-    } else {
-        0.0
-    };
-    // Used pipes by `R_eff / base` regime; pipes flipping between regimes
-    // drive energy oscillation.
-    let mut reff_below_2x = 0usize;
-    let mut reff_2x_10x = 0usize;
-    let mut reff_10x_100x = 0usize;
-    let mut reff_ge_100x = 0usize;
-    for (pipe_idx, pipe) in network.pipes.iter().enumerate() {
-        if pipe.net_count == 0.0 || pipe.base_resistance <= 0.0 {
-            continue;
-        }
-        let r_eff = network.pipe_cost(pipe_idx);
-        let ratio = r_eff / pipe.base_resistance;
-        if ratio < 2.0 {
-            reff_below_2x += 1;
-        } else if ratio < 10.0 {
-            reff_2x_10x += 1;
-        } else if ratio < 100.0 {
-            reff_10x_100x += 1;
-        } else {
-            reff_ge_100x += 1;
+        if pipe.base_resistance > 0.0 {
+            let ratio = congested / pipe.base_resistance;
+            let bucket = match ratio {
+                r if r < 2.0 => 0,
+                r if r < 10.0 => 1,
+                r if r < 100.0 => 2,
+                _ => 3,
+            };
+            d.congestion_ratio_buckets[bucket] += 1;
         }
     }
+    d
+}
+
+fn report_energy_decomposition(network: &PipeNetwork, resistance_model: &ResistanceModel) {
+    let d = energy_decomposition(network, resistance_model);
+    let [reff_below_2x, reff_2x_10x, reff_10x_100x, reff_ge_100x] = d.congestion_ratio_buckets;
     // None of `beckmann`, `base` or `max_util` includes the hardening term,
     // so they stay comparable across congestion arms, unlike `cong_share`.
     let beckmann = super::congestion::compute_beckmann_potential(network);
     let hist_total: f64 = network.pipe_history.iter().sum();
     eprintln!(
-        "    E_decomp: base={:.1} eff={:.1} cong={:.1} cong_share={:.1}% sat_pipes={} max_util={:.2}  R_buckets: 1-2x={} 2-10x={} 10-100x={} >=100x={}",
-        sum_base, sum_eff, sum_eff - sum_base, cong_share * 100.0, n_sat, max_util,
+        "    E_decomp: base={:.1} static={:.1} cong={:.1} eff={:.1} cong_share={:.1}% sat_pipes={} max_util={:.2}  R_buckets: 1-2x={} 2-10x={} 10-100x={} >=100x={}",
+        d.base, d.static_cost, d.congestion, d.effective, d.congestion_share() * 100.0,
+        d.saturated_pipes, d.max_util,
         reff_below_2x, reff_2x_10x, reff_10x_100x, reff_ge_100x,
     );
     eprintln!(
