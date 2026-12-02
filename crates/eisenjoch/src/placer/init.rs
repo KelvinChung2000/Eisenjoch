@@ -91,7 +91,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
                 }
             }
             for user in net.users().iter() {
-                if user.cell == cid {
+                if !user.is_valid() || user.cell == cid {
                     continue;
                 }
                 accumulate(ctx, user.cell);
