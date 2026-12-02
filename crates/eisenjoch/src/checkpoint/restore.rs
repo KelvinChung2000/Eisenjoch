@@ -1,5 +1,3 @@
-//! Checkpoint restore logic and design fingerprinting.
-
 use log::info;
 use rustc_hash::FxHashSet;
 
@@ -10,7 +8,6 @@ use crate::context::Context;
 use crate::netlist::{CellId, NetId};
 use crate::router::net::bind_route;
 
-/// Report of what was restored from a checkpoint.
 pub struct RestoreReport {
     pub cells_restored: usize,
     pub cells_skipped: usize,
@@ -23,18 +20,15 @@ pub struct RestoreReport {
 
 /// Restore placements and routes from a checkpoint into the context.
 ///
-/// Matched cells are placed as `Fixed` so the placer treats them as immovable.
-/// After calling this, run `placer.place()` and `router.route()` normally -
-/// they will skip the Fixed cells and already-routed nets.
+/// Matched cells are bound `Fixed`, so a normal place and route afterwards
+/// skips them and the nets already routed.
 pub fn restore(
     ctx: &mut Context,
     checkpoint: &Checkpoint,
 ) -> Result<RestoreReport, CheckpointError> {
-    // Compute current design fingerprint.
     let current_fp = compute_fingerprint(ctx);
     let diff = DesignDiff::compute(&checkpoint.fingerprint, &current_fp);
 
-    // Build skip sets: cells/nets that were removed or changed.
     let skip_cells: FxHashSet<&str> = diff
         .removed_cells
         .iter()
@@ -52,7 +46,6 @@ pub fn restore(
     let mut cells_skipped = 0usize;
     let mut restored_cell_ids: FxHashSet<IdString> = FxHashSet::default();
 
-    // Restore placements.
     for cp in &checkpoint.placements {
         if skip_cells.contains(cp.cell_name.as_str()) {
             cells_skipped += 1;
@@ -86,7 +79,6 @@ pub fn restore(
     let mut nets_skipped = 0usize;
     let mut nets_to_route_set: FxHashSet<NetId> = FxHashSet::default();
 
-    // Restore routes.
     for nr in &checkpoint.routes {
         if skip_nets.contains(nr.net_name.as_str()) {
             nets_skipped += 1;
@@ -102,7 +94,6 @@ pub fn restore(
             }
         };
 
-        // Check all cells on this net are restored.
         let net = ctx.net(net_idx);
         let cell_is_restored =
             |cell_idx: CellId| restored_cell_ids.contains(&ctx.cell(cell_idx).name_id());
@@ -120,9 +111,7 @@ pub fn restore(
             continue;
         }
 
-        // Bind the source wire.
-        // Checkpoints written before wires were node-canonical may name any
-        // member of the source node.
+        // A saved source wire may name any member of its node.
         let src_wire = ctx
             .chipdb()
             .canonical_wire(WireId::new(nr.source_wire_tile, nr.source_wire_index));
@@ -133,7 +122,6 @@ pub fn restore(
                 .add_wire(src_wire, None, PlaceStrength::Strong);
         }
 
-        // Bind the PIP path.
         let pips: Vec<PipId> = nr.pips.iter().map(|&(t, i)| PipId::new(t, i)).collect();
         bind_route(ctx, net_idx, &pips);
         nets_restored += 1;
@@ -147,7 +135,6 @@ pub fn restore(
         .map(|(ci, _)| ci)
         .collect();
 
-    // Collect nets that still need routing.
     let nets_to_route: Vec<NetId> = ctx
         .design
         .iter_alive_nets()
@@ -184,7 +171,6 @@ pub fn restore(
     })
 }
 
-/// Compute a design fingerprint from the current context.
 pub fn compute_fingerprint(ctx: &Context) -> DesignFingerprint {
     let mut cell_signatures: Vec<CellSig> = ctx
         .design

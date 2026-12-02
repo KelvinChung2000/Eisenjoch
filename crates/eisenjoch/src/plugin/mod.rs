@@ -1,10 +1,5 @@
-//! Plugin system for the Eisenjoch FPGA place-and-route tool.
-//!
-//! This module provides trait definitions for the three main CAD stages:
-//! packing, placement, and routing. Plugins can implement these traits to
-//! customize behavior. A [`PluginManager`] holds the active plugin for each
-//! stage (defaulting to no-op implementations) and provides stub methods
-//! for future native shared-library and Python plugin loading.
+//! Plugin hooks for packing, placement and routing. A [`PluginManager`] holds
+//! the active plugin per stage, defaulting to no-ops.
 
 pub mod manager;
 pub mod traits;

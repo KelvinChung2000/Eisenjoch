@@ -1,14 +1,7 @@
-"""Quality-ablation driver for sv3 15-iter opt_trans placement.
+"""Quality ablation for sv3 15-iteration opt_trans placement.
 
-Runs two experiments back to back (each as its own subprocess so env-read
-OnceLocks reset):
-
-  1. Ideal-clustering HPWL floor: sums bbox of IO-locked cells per net *after*
-     pack but *before* place. Strict lower bound on achievable HPWL regardless
-     of how movable cells are placed.
-  2. BPR alpha sweep: baseline (alpha=0.05) vs alpha=0 (no congestion
-     pushback). Tests whether the ~47k HPWL ceiling is a search-algorithm
-     limit or a cost-function limit.
+Measures the HPWL floor of the IO-locked cells after pack, then compares BPR
+alpha 0.05 against 0. Each run is its own subprocess so env-read OnceLocks reset.
 
 Usage:
     uv run python python/eisenjoch/benchmarks/quality_ablation.py
@@ -90,17 +83,14 @@ def run_subprocess(label: str, script: str, env_extra: dict[str, str]) -> str:
 
 
 def main() -> None:
-    # 1. Floor: post-pack, pre-place.
     floor_text = run_subprocess("floor", FLOOR_SCRIPT, {})
     floor_match = FLOOR_RE.search(floor_text)
     floor = int(floor_match.group(1)) if floor_match else None
     print(f"\n  HPWL floor (IO-locked only):  {floor}\n", flush=True)
 
-    # 2. Baseline alpha=0.05.
     base_text = run_subprocess(
         "bpr_0p05", PLACE_SCRIPT, {"EISENJOCH_OT_BPR_ALPHA": "0.05"}
     )
-    # 3. alpha=0.
     zero_text = run_subprocess("bpr_0", PLACE_SCRIPT, {"EISENJOCH_OT_BPR_ALPHA": "0"})
 
     def pick(text: str) -> dict:

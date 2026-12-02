@@ -1,27 +1,14 @@
-//! Discrete Fast Sweeping Method (FSM) for shortest-path labels on the pipe
-//! graph. Drop-in replacement for the bucket-Dial Dijkstra; produces identical
-//! `dist_int` labels (same min-plus semiring).
-//!
-//! When a corridor is active the sweep iterates the sparse `corridor_marked`
-//! list directly in the four raster orderings, avoiding any bbox-wide scan.
-//! Long-range pipes are relaxed as a sparse step between sweep rounds and may
-//! trigger another round. A post-sweep forward pass over distance-sorted
-//! `settle_order` computes `path_weight[v]` exactly as the fused Dijkstra.
-//!
-//! Full-graph (no-corridor) paths fall back to a raster sweep of the whole
-//! grid; that path is only used when `build_corridor` declines.
-//!
-//! See `path_solver::dijkstra_and_forward` for the original fused reference.
+//! Discrete Fast Sweeping Method for shortest-path labels on the pipe graph;
+//! produces the same `dist_int` and `path_weight` as
+//! `path_solver::dijkstra_and_forward`. Long-range pipes are relaxed between
+//! sweep rounds.
 
 use super::network::{PipeNetwork, DIST_SCALE};
 use super::path_solver::{link_likelihood_from_ints, PathSolverWorkspace};
 
-/// Hard cap on sweep rounds to avoid pathological loops. In practice FSM
-/// converges in 1-3 rounds on stereovision3; MAX=8 is a loud safety net.
+/// Cap on sweep rounds against pathological loops; FSM normally converges in a few.
 const MAX_SWEEP_ROUNDS: usize = 8;
 
-/// Discrete FSM shortest-path + Dial forward-pass solve, matching the output
-/// of `dijkstra_and_forward`.
 pub(crate) fn fsm_dist_and_forward(
     network: &PipeNetwork,
     source_node: usize,
@@ -32,7 +19,6 @@ pub(crate) fn fsm_dist_and_forward(
     let h = network.height;
     let inv_scale = 1.0 / DIST_SCALE;
 
-    // Seed source.
     ws.dist_int[source_node] = 0;
 
     let mut relax_count = 0usize;
@@ -56,7 +42,6 @@ pub(crate) fn fsm_dist_and_forward(
             }
         }
 
-        // Long-range pipe relaxation (bidirectional).
         let (count, max_after) = long_pipe_relax(network, ws, use_corridor, max_d);
         relax_count += count;
         max_d = max_after;
@@ -69,11 +54,10 @@ pub(crate) fn fsm_dist_and_forward(
         }
     }
 
-    // Collect settled nodes into `settle_order`, ascending by dist_int.
     collect_settle_order(network, ws, use_corridor);
 
-    // Forward pass in ascending-dist order: replicate `dijkstra_and_forward`'s
-    // accumulation of `path_weight` from every upstream-settled neighbour.
+    // Accumulate `path_weight` from every upstream-settled neighbour, as
+    // `dijkstra_and_forward` does.
     ws.path_weight[source_node] = 1.0;
     ws.dist[source_node] = 0.0;
     let adj = &network.flat_adjacency;
@@ -116,17 +100,9 @@ pub(crate) fn fsm_dist_and_forward(
     relax_count
 }
 
-/// One FSM sweep restricted to the sparse `corridor_marked` list.
-///
-/// `corridor_marked` is populated by `mark_corridor` in (y asc, x asc) order.
-/// The four sweep directions each need a particular visit ordering:
-/// - SW→NE (x_fwd, y_fwd): iterate as-is.
-/// - NE→SW (!x_fwd, !y_fwd): iterate reversed.
-/// - SE→NW (!x_fwd, y_fwd): per row, iterate reversed within row.
-/// - NW→SE (x_fwd, !y_fwd): iterate rows reversed, in-row asc.
-///
-/// Each tile relaxes from its two sweep-predecessor cardinal neighbours; the
-/// other two are handled by the complementary sweep directions.
+/// `corridor_marked` is in (y asc, x asc) order; each sweep direction picks a
+/// visit order over it. A tile relaxes from its two sweep-predecessor
+/// neighbours; the complementary sweeps cover the other two.
 fn sparse_sweep(
     network: &PipeNetwork,
     ws: &mut PathSolverWorkspace,
@@ -138,24 +114,8 @@ fn sparse_sweep(
     let marked = &ws.corridor_marked;
     let w_us = w as usize;
 
-    // Build row boundaries: marked is already (y asc, x asc). Find the
-    // (start, end) index for each contiguous y block.
-    //
-    // We iterate marked without materialising the row list, by tracking
-    // current y and scanning ahead. For performance, do the scanning via
-    // iterator windows.
     let mut count = 0usize;
 
-    // Convert direction flags to a visit-order iterator that yields usize
-    // node indices. Four combinations:
-    //
-    //   SW→NE (x_fwd, y_fwd): forward iteration (y asc, x asc).
-    //   NE→SW: reverse iteration (y desc, x desc).
-    //   SE→NW (!x_fwd, y_fwd): rows asc, within-row reversed.
-    //   NW→SE (x_fwd, !y_fwd): rows desc, within-row asc.
-    //
-    // For same-direction (both fwd or both rev), a single iter or iter().rev()
-    // over the whole slice works. For mixed, walk per-row.
     match (x_fwd, y_fwd) {
         (true, true) => {
             let nodes: Vec<usize> = marked.clone();
@@ -210,9 +170,7 @@ fn sparse_sweep(
     (count, max_d)
 }
 
-/// Build a visit order: rows ascending, within each row the x coordinates are
-/// traversed in descending order (SE→NW sweep). Works from the (y asc, x asc)
-/// invariant of `corridor_marked`.
+/// Rows ascending, x descending within each row (SE→NW).
 fn per_row_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(marked.len());
     let mut i = 0;
@@ -229,11 +187,9 @@ fn per_row_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
     out
 }
 
-/// Build a visit order: rows descending, within each row x ascending
-/// (NW→SE sweep).
+/// Rows descending, x ascending within each row (NW→SE).
 fn rows_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(marked.len());
-    // Find row boundaries in a first pass, then emit in reverse row order.
     let mut row_starts: Vec<usize> = Vec::with_capacity(32);
     let mut i = 0;
     while i < marked.len() {
@@ -253,9 +209,7 @@ fn rows_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
     out
 }
 
-/// Relax a single tile from its two sweep-predecessor cardinal neighbours.
-/// Returns `(did_relax, new_dist)` where `new_dist` is the post-update label
-/// (only meaningful when `did_relax` is true).
+/// Returns `(did_relax, new_dist)`; `new_dist` is meaningful only when `did_relax`.
 #[inline]
 fn relax_tile(
     network: &PipeNetwork,
@@ -288,7 +242,6 @@ fn relax_tile(
             }
         }
     }
-    // East predecessor.
     if !x_fwd && x + 1 < w_us {
         let slot = node;
         let pipe = pipe_e[slot];
@@ -302,7 +255,6 @@ fn relax_tile(
             }
         }
     }
-    // North predecessor.
     if y_fwd && y > 0 {
         let slot = node - w_us;
         let pipe = pipe_s[slot];
@@ -316,7 +268,6 @@ fn relax_tile(
             }
         }
     }
-    // South predecessor.
     if !y_fwd && y + 1 < network.height as usize {
         let slot = node;
         let pipe = pipe_s[slot];
@@ -339,7 +290,6 @@ fn relax_tile(
     }
 }
 
-/// Full-graph raster sweep used when no corridor is active (fallback path).
 fn full_sweep(
     network: &PipeNetwork,
     ws: &mut PathSolverWorkspace,
@@ -371,11 +321,7 @@ fn full_sweep(
     (count, max_d)
 }
 
-/// Sparse relaxation of every `LongRange` pipe in scope.
-///
-/// With a corridor active we iterate the pre-filtered `corridor_long_pipes`
-/// list (populated once per net in `mark_corridor`), avoiding a full scan of
-/// every long pipe on the chip per round.
+/// With a corridor, only the pre-filtered `corridor_long_pipes`.
 fn long_pipe_relax(
     network: &PipeNetwork,
     ws: &mut PathSolverWorkspace,
@@ -423,13 +369,8 @@ fn long_pipe_relax(
     (count, max_d)
 }
 
-/// Every reached tile into `ws.settle_order`, ascending by distance, ties in
-/// scan order.
-///
-/// A stable sort of the reached tiles rather than a bucket per distance:
-/// labels are absolute integer costs that pass 10^7 under congestion, so
-/// buckets cost a `Vec` header per distance unit, held in every pooled
-/// workspace. This holds one entry per reached tile.
+/// Ties keep scan order. A stable sort, not per-distance buckets: labels pass
+/// 10^7 under congestion, so buckets would cost a `Vec` header per distance unit.
 fn collect_settle_order(network: &PipeNetwork, ws: &mut PathSolverWorkspace, use_corridor: bool) {
     let dist_int = &ws.dist_int;
     if use_corridor && !ws.corridor_marked.is_empty() {
@@ -566,9 +507,8 @@ mod tests {
         }
     }
 
-    /// Labels are absolute integer costs. Settle ordering used one bucket per
-    /// distance unit, so a single 10^7-cost pipe made every pooled workspace
-    /// hold ~10^7 `Vec` headers. Ordering must cost only what was reached.
+    /// Settle ordering must cost only what was reached, not one bucket per
+    /// distance unit of an absolute 10^7 label.
     #[test]
     fn settle_order_does_not_scale_with_distance() {
         let mut bytes = Vec::new();

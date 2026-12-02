@@ -1,8 +1,4 @@
 //! Integration tests for the netlist module.
-//!
-//! Tests cover CellIdx/NetIdx sentinels, CellPin/CellInfo/NetInfo
-//! construction and mutation, Design arena operations (add/remove/lookup),
-//! wiring, hierarchy, clustering, and edge cases.
 
 use himbaechel_db::chipdb::{BelId, PipId, WireId};
 use himbaechel_db::common::{IdStringPool, PlaceStrength};
@@ -18,14 +14,9 @@ fn NetIdx(raw: u32) -> himbaechel_db::netlist::NetId {
     himbaechel_db::netlist::NetId::from_raw(raw)
 }
 
-/// Helper: create a pool and intern some names.
 fn make_pool() -> IdStringPool {
     IdStringPool::new()
 }
-
-// =====================================================================
-// CellIdx / NetIdx constants and basic properties
-// =====================================================================
 
 #[test]
 fn cell_idx_none_is_max() {
@@ -117,10 +108,6 @@ fn net_idx_debug() {
     assert!(s.contains("99"));
 }
 
-// =====================================================================
-// CellPin
-// =====================================================================
-
 #[test]
 fn cell_pin_invalid_defaults() {
     let pin = CellPin::INVALID;
@@ -136,10 +123,6 @@ fn cell_pin_connected() {
     assert!(pin.is_connected());
     assert_eq!(pin.cell, CellIdx(0));
 }
-
-// =====================================================================
-// CellInfo
-// =====================================================================
 
 #[test]
 fn cell_info_new_defaults() {
@@ -189,9 +172,8 @@ fn cell_info_add_port_idempotent() {
 
     let port_name = pool.intern("A");
     ci.add_port(port_name, PortType::In);
-    // Adding same port again should not overwrite
     ci.add_port(port_name, PortType::Out);
-    // Should still be In (first insert wins with or_insert_with)
+    // First insert wins.
     assert_eq!(ci.port_type(port_name), Some(PortType::In));
     assert_eq!(ci.num_ports(), 1);
 }
@@ -233,10 +215,6 @@ fn cell_info_attrs_and_params() {
     ci.attrs.insert(attr_key, Property::string("SLICE_X0Y0"));
     assert_eq!(ci.attrs.get(&attr_key).unwrap().as_str(), "SLICE_X0Y0");
 }
-
-// =====================================================================
-// NetInfo
-// =====================================================================
 
 #[test]
 fn net_info_new_defaults() {
@@ -312,10 +290,6 @@ fn net_info_clock_constraint() {
     assert_eq!(ni.clock_constraint, 10000);
 }
 
-// =====================================================================
-// PipMap
-// =====================================================================
-
 #[test]
 fn pip_map_clone() {
     let pm = PipMap {
@@ -326,10 +300,6 @@ fn pip_map_clone() {
     assert_eq!(pm2.pip, Some(PipId::new(1, 2)));
     assert_eq!(pm2.strength, PlaceStrength::Fixed);
 }
-
-// =====================================================================
-// HierarchicalNet / HierarchicalCell
-// =====================================================================
 
 #[test]
 fn hierarchical_net_basic() {
@@ -387,10 +357,6 @@ fn hierarchical_cell_populate() {
     assert_eq!(hc.leaf_cells.len(), 1);
     assert_eq!(hc.nets.len(), 1);
 }
-
-// =====================================================================
-// Design -- cell operations
-// =====================================================================
 
 #[test]
 fn design_new_is_empty() {
@@ -471,7 +437,6 @@ fn design_cell_mut() {
     let name = pool.intern("cell0");
     let idx = d.add_cell(name, pool.intern("LUT6"));
 
-    // Mutate cell
     d.cell_edit(idx)
         .set_bel(Some(BelId::new(1, 2)), PlaceStrength::Fixed);
 
@@ -492,11 +457,8 @@ fn design_remove_cell() {
 
     d.remove_cell(name);
 
-    // Removed slot is now empty and stale handle must not be used.
     assert!(d.cell_idx_at_slot(0).is_none());
-    // Name lookup no longer finds it
     assert_eq!(d.cell_by_name(name), None);
-    // Arena size unchanged
     assert_eq!(d.cell_slots_len(), 1);
 }
 
@@ -504,7 +466,6 @@ fn design_remove_cell() {
 fn design_remove_nonexistent_cell_is_noop() {
     let pool = make_pool();
     let mut d = Design::new();
-    // Should not panic
     d.remove_cell(pool.intern("ghost"));
 }
 
@@ -521,20 +482,14 @@ fn design_indices_stable_after_remove() {
     let _idx_b = d.add_cell(name_b, pool.intern("T"));
     let idx_c = d.add_cell(name_c, pool.intern("T"));
 
-    // Remove the middle cell
     d.remove_cell(name_b);
 
-    // Indices for a and c should still work
     assert_eq!(d.cell(idx_a).name, name_a);
     assert!(d.cell(idx_a).alive);
     assert!(d.cell_idx_at_slot(1).is_none());
     assert_eq!(d.cell(idx_c).name, name_c);
     assert!(d.cell(idx_c).alive);
 }
-
-// =====================================================================
-// Design -- net operations
-// =====================================================================
 
 #[test]
 fn design_add_net() {
@@ -648,37 +603,28 @@ fn design_net_indices_stable_after_remove() {
     assert_eq!(d.net(idx_c).name, name_c);
 }
 
-// =====================================================================
-// Design -- integrated cell + net wiring
-// =====================================================================
-
 #[test]
 fn design_wire_driver_and_user() {
     let pool = make_pool();
     let mut d = Design::new();
 
-    // Create two cells
     let drv_name = pool.intern("driver_cell");
     let usr_name = pool.intern("user_cell");
     let drv_idx = d.add_cell(drv_name, pool.intern("OBUF"));
     let usr_idx = d.add_cell(usr_name, pool.intern("IBUF"));
 
-    // Add ports
     let q_port = pool.intern("Q");
     let a_port = pool.intern("A");
     d.cell_edit(drv_idx).add_port(q_port, PortType::Out);
     d.cell_edit(usr_idx).add_port(a_port, PortType::In);
 
-    // Create net
     let net_name = pool.intern("wire0");
     let net_idx = d.add_net(net_name);
 
-    // Wire driver
     d.net_edit(net_idx).set_driver(drv_idx, q_port);
     d.cell_edit(drv_idx)
         .set_port_net(q_port, Some(net_idx), None);
 
-    // Wire user
     let user_idx_in_net = d
         .net_edit(net_idx)
         .add_user_raw(CellPin::new(usr_idx, a_port));
@@ -686,7 +632,6 @@ fn design_wire_driver_and_user() {
         .set_port_net(a_port, Some(net_idx), Some(user_idx_in_net))
         .set_port_budget(a_port, 200);
 
-    // Verify
     assert!(d.net(net_idx).has_driver());
     assert_eq!(d.net(net_idx).driver().unwrap().cell, drv_idx);
     assert_eq!(d.net(net_idx).num_users(), 1);
@@ -704,7 +649,6 @@ fn design_routing_tree_multiple_wires() {
 
     let net_idx = d.add_net(pool.intern("routed_net"));
 
-    // Add several wires to the routing tree
     for i in 0..5 {
         let wire = WireId::new(0, i);
         let pip = PipId::new(0, i + 100);
@@ -718,10 +662,6 @@ fn design_routing_tree_multiple_wires() {
     let pm = d.net(net_idx).wires.get(&wire3).unwrap();
     assert_eq!(pm.pip, Some(PipId::new(0, 103)));
 }
-
-// =====================================================================
-// Design -- hierarchy
-// =====================================================================
 
 #[test]
 fn design_hierarchy() {
@@ -738,10 +678,6 @@ fn design_hierarchy() {
     assert_eq!(d.hierarchy.get(&top_name).unwrap().name, top_name);
 }
 
-// =====================================================================
-// Design -- clustering
-// =====================================================================
-
 #[test]
 fn design_cluster_aggregate() {
     let pool = make_pool();
@@ -751,7 +687,6 @@ fn design_cluster_aggregate() {
     let child1_idx = d.add_cell(pool.intern("child1"), pool.intern("CARRY"));
     let child2_idx = d.add_cell(pool.intern("child2"), pool.intern("CARRY"));
 
-    // Form cluster membership.
     d.cell_edit(root_idx).set_cluster(Some(root_idx));
     d.cell_edit(child1_idx).set_cluster(Some(root_idx));
     d.cell_edit(child2_idx).set_cluster(Some(root_idx));
@@ -776,21 +711,15 @@ fn design_cluster_aggregate() {
     assert_eq!(cluster.ports[0].2, 1);
 }
 
-// =====================================================================
-// Edge cases
-// =====================================================================
-
 #[test]
 fn none_indices_are_not_confused_with_valid() {
     let pool = make_pool();
     let mut d = Design::new();
 
-    // Add enough cells so that index 0 is valid
     let idx = d.add_cell(pool.intern("c0"), pool.intern("T"));
     assert_eq!(idx, CellIdx(0));
     assert!(idx.is_some());
 
-    // NONE should never equal a valid index
     assert_ne!(CellId::NONE, idx);
     assert_ne!(NetId::NONE, NetIdx(0));
 }
@@ -809,12 +738,10 @@ fn net_unconnect_driver() {
     let mut d = Design::new();
     let idx = d.add_net(pool.intern("n"));
 
-    // Connect a driver
     d.net_edit(idx)
         .set_driver(CellId::from_raw(0), pool.intern("Q"));
     assert!(d.net(idx).has_driver());
 
-    // Disconnect it
     d.net_edit(idx).clear_driver();
     assert!(!d.net(idx).has_driver());
 }
@@ -847,11 +774,9 @@ fn cell_placement() {
     let mut d = Design::new();
     let idx = d.add_cell(pool.intern("placed"), pool.intern("LUT6"));
 
-    // Initially unplaced
     assert!(d.cell(idx).bel.is_none());
     assert_eq!(d.cell(idx).bel_strength, PlaceStrength::None);
 
-    // Place it
     d.cell_edit(idx)
         .set_bel(Some(BelId::new(3, 7)), PlaceStrength::User);
 
@@ -866,7 +791,6 @@ fn design_large_scale_add() {
     let pool = make_pool();
     let mut d = Design::new();
 
-    // Add many cells and nets
     let n = 1000;
     for i in 0..n {
         let cname = pool.intern(&format!("cell_{}", i));
@@ -880,7 +804,6 @@ fn design_large_scale_add() {
     assert_eq!(d.cell_slots_len(), n);
     assert_eq!(d.net_slots_len(), n);
 
-    // Spot-check a few
     let check_name = pool.intern("cell_500");
     let check_idx = d.cell_by_name(check_name).unwrap();
     assert_eq!(d.cell(check_idx).name, check_name);
@@ -909,7 +832,6 @@ fn cell_flat_and_timing_index() {
     let mut d = Design::new();
     let idx = d.add_cell(pool.intern("c"), pool.intern("T"));
 
-    // Defaults
     assert_eq!(d.cell(idx).flat_index, None);
     assert_eq!(d.cell(idx).timing_index, None);
 
@@ -926,7 +848,6 @@ fn net_multiple_wire_routing() {
     let mut d = Design::new();
     let idx = d.add_net(pool.intern("big_net"));
 
-    // Simulate a routing tree with wires from different tiles
     let entries = vec![
         (WireId::new(0, 0), PipId::new(0, 10)),
         (WireId::new(0, 1), PipId::new(0, 11)),
@@ -942,7 +863,6 @@ fn net_multiple_wire_routing() {
 
     assert_eq!(d.net(idx).wires.len(), 5);
 
-    // Verify each wire maps to the correct pip
     for (wire, pip) in &entries {
         let pm = d.net(idx).wires.get(wire).unwrap();
         assert_eq!(pm.pip, Some(*pip));
@@ -958,8 +878,7 @@ fn remove_cell_then_add_with_same_name() {
     let _idx1 = d.add_cell(name, pool.intern("LUT6"));
     d.remove_cell(name);
 
-    // Should be able to add a cell with the same name again
-    // (it reuses the removed slot)
+    // Reuses the removed slot.
     let idx2 = d.add_cell(name, pool.intern("FDRE"));
     assert_ne!(idx2, CellIdx(0));
     assert!(d.cell(idx2).alive);

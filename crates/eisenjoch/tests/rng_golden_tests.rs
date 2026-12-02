@@ -1,9 +1,6 @@
-//! Golden-trace tests for the faithful `DeterministicRNG` port.
-//!
-//! The fixture `fixtures/nextpnr_deterministic_rng_golden.txt` was produced by
-//! compiling `fixtures/nextpnr_deterministic_rng_golden.gen.cc` against the
-//! real `common/kernel/deterministic_rng.h` from upstream YosysHQ nextpnr
-//! `main` @ `4d235150`. Regenerate with:
+//! Exact golden-trace tests for the `DeterministicRNG` port. The fixture comes from
+//! `fixtures/nextpnr_deterministic_rng_golden.gen.cc` compiled against upstream's
+//! `common/kernel/deterministic_rng.h`:
 //!
 //! ```sh
 //! g++ -O0 -std=c++17 -I<nextpnr>/common/kernel \
@@ -11,9 +8,6 @@
 //! ```
 //! (`gen.cc` needs a stub `nextpnr_namespaces.h` defining the two namespace
 //! macros as empty.)
-//!
-//! Every assertion here is exact. A near-miss stream is worse than an
-//! obviously wrong one, because it still looks random.
 
 use eisenjoch::context::DeterministicRng;
 use std::collections::HashMap;
@@ -81,8 +75,7 @@ fn seeded_streams_match_nextpnr() {
 
 #[test]
 fn seed_zero_is_not_seed_one() {
-    // Guards the fallback: a zero seed must land on the default state, not on
-    // some clamped-to-1 state.
+    // A zero seed must land on the default state, not on a clamped-to-1 state.
     let mut zero = DeterministicRng::new(0);
     let mut one = DeterministicRng::new(1);
     assert_ne!(zero.rng64(), one.rng64());
@@ -237,14 +230,11 @@ fn aliases_delegate_to_the_faithful_stream() {
     assert_eq!(a.next_range(100), b.rng_n(100) as u32);
 }
 
-// ---------------------------------------------------------------------------
-// Hex-float helpers. Rust has no `%a` parser in std, and the values must round
-// trip exactly, so parse the C99 form by hand.
-// ---------------------------------------------------------------------------
+// Rust std has no `%a` parser and the values must round-trip exactly, so C99 hex
+// floats are parsed by hand.
 
 fn format_hex_f64(v: f64) -> String {
-    // Only used to rebuild the section keys the C++ `%a` emitted, for the
-    // handful of constants in the fixture.
+    // Only rebuilds the section keys C++ `%a` emitted for the fixture's few constants.
     match v {
         1.0 => "0x1p+0".to_string(),
         2.5 => "0x1.4p+1".to_string(),

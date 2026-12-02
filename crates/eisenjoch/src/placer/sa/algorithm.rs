@@ -1,5 +1,3 @@
-//! Main SA placement loop.
-
 use crate::chipdb::BelId;
 use crate::common::IdString;
 use crate::context::Context;
@@ -15,7 +13,6 @@ use super::swap::{revert_swap, try_swap};
 use crate::placer::PlacerError;
 use crate::placer::PlacerPipeline;
 
-/// Collect all live cell indices that are not locked.
 fn moveable_cells(ctx: &Context) -> Vec<CellId> {
     let mut result = Vec::new();
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
@@ -32,9 +29,8 @@ type CandidateLists = (
     FxHashMap<(IdString, u32), Vec<BelId>>,
 );
 
-/// Candidate lists per bucket, not per cell type, so aliases share one. The
-/// unconstrained list is the context's own; a region list holds only that
-/// region's BELs, since moves index into it at random.
+/// Keyed by bucket, not cell type, so aliases share one list. A region list
+/// holds only that region's BELs, since moves index into it at random.
 fn candidate_lists(ctx: &Context, moveable: &[CellId]) -> CandidateLists {
     let mut bel_cache: FxHashMap<IdString, Arc<[BelId]>> = FxHashMap::default();
     let mut region_bel_cache: FxHashMap<(IdString, u32), Vec<BelId>> = FxHashMap::default();
@@ -54,20 +50,10 @@ fn candidate_lists(ctx: &Context, moveable: &[CellId]) -> CandidateLists {
     (bel_cache, region_bel_cache)
 }
 
-/// Run the SA placer on the given context.
-///
-/// Steps:
-/// 1. Initial placement: assign all unplaced cells to random valid BELs.
-/// 2. Compute initial cost (total HPWL of all nets).
-/// 3. SA loop: propose random swap moves, accept via Metropolis criterion.
-/// 4. Cool the temperature each outer iteration.
-/// 5. Stop when temperature falls below `min_temp`.
 pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError> {
-    // Step 1: seed RNG + initial placement.
     info!("SA Placer: performing initial placement...");
     PlacerPipeline::prepare_discrete(ctx, cfg.seed)?;
 
-    // Gather moveable cells.
     let moveable = moveable_cells(ctx);
     let num_cells = moveable.len();
     if num_cells == 0 {
@@ -78,11 +64,9 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
 
     let (bel_cache, region_bel_cache) = candidate_lists(ctx, &moveable);
 
-    // Step 2: compute initial cost.
     let mut current_cost = total_hpwl(ctx);
     info!("SA Placer: initial HPWL cost = {:.2}", current_cost);
 
-    // Build congestion cache if congestion weight is enabled.
     let mut congestion_cache = if cfg.congestion_weight > 0.0 {
         let cache = CongestionCache::new(ctx);
         info!(
@@ -98,7 +82,6 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
         .as_ref()
         .map_or(0.0, |c| c.total_congestion_cost());
 
-    // Compute initial temperature.
     let mut temperature = current_cost * cfg.initial_temp_factor / num_cells as f64;
     if temperature < cfg.min_temp {
         temperature = cfg.min_temp * 10.0;
@@ -110,12 +93,10 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
     let mut n_moves = 0u64;
     let mut iteration = 0u32;
 
-    // Step 3: SA outer loop.
     while temperature > cfg.min_temp {
         let mut iter_accept = 0u32;
 
         for _ in 0..inner_iters {
-            // Pick a random moveable cell.
             let cell_idx = moveable[ctx.rng_mut().next_range(num_cells as u32) as usize];
             let cell = ctx.cell(cell_idx);
             let bucket = ctx.resolve_bucket(cell.cell_type_id());
@@ -126,7 +107,6 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 None => continue,
             };
 
-            // Get candidate BELs from cache, filtered by cell's region constraint.
             let cell_region = ctx.design.cell(cell_idx).region;
             let bucket_bels = if let Some(rid) = cell_region {
                 match region_bel_cache.get(&(bucket, rid)) {
@@ -144,14 +124,11 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 continue;
             }
 
-            // Pick a random valid BEL of the same bucket.
             let rand_idx = ctx.rng_mut().next_range(num_bucket_bels as u32) as usize;
             let target_bel = bucket_bels[rand_idx];
 
-            // Determine the other cell (if any) for potential revert.
             let other_cell_idx = ctx.bel(target_bel).bound_cell().map(|c| c.id());
 
-            // Check that the other cell type is compatible with old_bel.
             if let Some(oci) = other_cell_idx {
                 let other_cell = ctx.cell(oci);
                 if !ctx
@@ -160,7 +137,6 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 {
                     continue;
                 }
-                // Check that the other cell's region constraint allows old_bel.
                 if let Some(other_rid) = ctx.design.cell(oci).region {
                     if !ctx.is_bel_in_region(old_bel, other_rid) {
                         continue;
@@ -168,7 +144,6 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 }
             }
 
-            // Attempt the swap.
             let result = try_swap(ctx, cell_idx, target_bel, congestion_cache.as_mut());
             n_moves += 1;
 
@@ -176,10 +151,8 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 continue;
             }
 
-            // Compute combined delta including congestion penalty.
             let total_delta = result.delta_cost + cfg.congestion_weight * result.delta_congestion;
 
-            // Metropolis criterion: accept if delta < 0 or with probability exp(-delta/T).
             let accept = if total_delta <= 0.0 {
                 true
             } else {
@@ -194,7 +167,7 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 n_accept += 1;
                 iter_accept += 1;
             } else {
-                // Revert congestion cache, then revert the move.
+                // Demand is re-traced from current positions: remove before moving back.
                 if let Some(ref mut cache) = congestion_cache {
                     for &net in &result.affected_nets {
                         cache.add_net_demand(ctx, net, -1.0);
@@ -209,7 +182,6 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
             }
         }
 
-        // Cool the temperature.
         temperature *= cfg.cooling_rate;
         iteration += 1;
 
@@ -241,7 +213,6 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
         info!("SA Placer: final congestion cost = {:.2}", congestion_cost);
     }
 
-    // Step 4: final validation -- check all alive cells are placed and region constraints hold.
     PlacerPipeline::validate(ctx)?;
 
     Ok(())

@@ -27,61 +27,40 @@ pub use router2::Router2;
 use crate::context::Context;
 use crate::netlist::NetId;
 
-// ---------------------------------------------------------------------------
-// Unified error type
-// ---------------------------------------------------------------------------
-
-/// Errors that can occur during routing.
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
-    /// A* search could not find any path for the named net.
     #[error("Failed to route net {0}: no path found")]
     NoPath(String),
-    /// Routing did not converge within the iteration limit.
     #[error("Routing failed after {0} iterations, {1} nets still congested")]
     Congestion(usize, usize),
-    /// Post-route validation against the cell netlist failed.
-    ///
-    /// The payload is a multi-line diagnostic produced by
-    /// [`validate::validate_all_routed`].
+    /// The payload is the multi-line diagnostic from [`validate::validate_all_routed`].
     #[error("{0}")]
     ValidationFailed(String),
-    /// A converged plan could not bind a wire in the context.
     #[error("committing net {net} was rejected at wire {wire}")]
     CommitRejected { net: String, wire: String },
-    /// A negotiated wire cost left the integer range the A* kernel sums in.
     #[error("negotiation at iteration {iteration} prices a wire at {wire_cost}, beyond the A* cost range")]
     CostRange { iteration: usize, wire_cost: f64 },
-    /// The timing-driven cost needs a criticality cap in [0, 1).
     #[error("max_criticality must lie in [0, 1), got {0}")]
     CriticalityCap(f64),
-    /// The timing-driven cost needs a positive, finite criticality exponent.
     #[error("criticality_exponent must be positive and finite, got {0}")]
     CriticalityExponent(f64),
-    /// Timing-driven routing found no defined clock, so every connection is unconstrained.
     #[error("timing-driven routing needs a defined clock and the design has none; define one with add_clock or an SDC create_clock, or route with timing off")]
     NoClock,
-    /// The STA behind the timing-driven cost failed.
     #[error(transparent)]
     Timing(#[from] crate::sta::StaSessionError),
-    /// The viewer cancelled the flow.
     #[error(transparent)]
     Cancelled(#[from] crate::live::Cancelled),
-    /// Generic router error.
     #[error("Router error: {0}")]
     Generic(String),
 }
 
-/// Trait for routing algorithms.
 pub trait Router {
     type Config;
 
-    /// Full routing of all unrouted nets.
+    /// Routes every unrouted net.
     fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError>;
 
-    /// Route a single net. Used by incremental flows.
-    ///
-    /// Default: returns error indicating incremental routing is not supported.
+    /// Routes one net for incremental flows; the default reports it unsupported.
     fn route_net(
         &self,
         ctx: &mut Context,
@@ -94,9 +73,6 @@ pub trait Router {
         ))
     }
 
-    /// Route a set of nets. Used by incremental flows.
-    ///
-    /// Default: calls `route_net()` for each net.
     fn route_nets(
         &self,
         ctx: &mut Context,

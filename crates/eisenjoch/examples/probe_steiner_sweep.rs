@@ -1,8 +1,5 @@
-//! Sweep the Steiner pseudo-node weight λ ∈ {0.0, 0.1, 0.2, 0.3, 0.5} at
-//! opt_trans-B (50 outer iters, 8 threads, softmin on). For each λ report
-//! placement time, HPWL, route time, routed/alive, total routed WL, and
-//! WL distribution percentiles so we can pick the knee where HPWL is near
-//! minimum while the router still fully routes.
+//! Sweep opt_trans's Steiner pseudo-node weight λ (50 iterations, 8 threads, softmin),
+//! reporting place and route time, HPWL and routed wirelength percentiles.
 
 use eisenjoch::chipdb::ChipDb;
 use eisenjoch::context::Context;
@@ -190,9 +187,7 @@ fn main() {
         std::process::exit(2);
     };
 
-    // Zoom into the λ ∈ [0, 0.05] range where routing still succeeds.
-    // Knee was already shown to sit below 0.05; probing finely here to find
-    // the largest λ that keeps routed=298/298.
+    // Fine sweep below 0.05, where routing still succeeds.
     let lambdas = [0.0, 0.01, 0.02, 0.03, 0.04, 0.05];
     let mut reports = Vec::new();
     for &l in &lambdas {

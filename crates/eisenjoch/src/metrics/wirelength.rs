@@ -1,12 +1,7 @@
-//! Half-Perimeter Wire Length (HPWL) metric computation.
-
 use crate::context::Context;
 use crate::netlist::NetId;
 
-/// Compute HPWL for a single net.
-///
-/// HPWL = (max_x - min_x) + (max_y - min_y) across all connected cell locations.
-/// Returns 0.0 for nets with no driver, no users, or dead nets.
+/// 0.0 for dead nets and nets with no driver or no users.
 pub fn net_hpwl(ctx: &Context, net_idx: NetId) -> f64 {
     let net = ctx.net(net_idx);
     if !net.is_alive() || net.users().is_empty() {
@@ -42,7 +37,6 @@ pub fn net_hpwl(ctx: &Context, net_idx: NetId) -> f64 {
     ((max_x - min_x) + (max_y - min_y)) as f64
 }
 
-/// Total HPWL across all alive nets (parallel).
 pub fn total_hpwl(ctx: &Context) -> f64 {
     use rayon::prelude::*;
 
@@ -50,9 +44,8 @@ pub fn total_hpwl(ctx: &Context) -> f64 {
     net_indices.par_iter().map(|&idx| net_hpwl(ctx, idx)).sum()
 }
 
-/// Per-net HPWL considering only locked (IO-fixed) cells. Returns the bbox of
-/// fixed cells on the net, which is a strict lower bound on achievable HPWL for
-/// that net regardless of where movable cells go.
+/// HPWL of a net's locked cells only: a lower bound on its HPWL wherever the
+/// movable cells go.
 pub fn net_hpwl_locked_only(ctx: &Context, net_idx: NetId) -> f64 {
     let net = ctx.net(net_idx);
     if !net.is_alive() || net.users().is_empty() {
@@ -90,10 +83,7 @@ pub fn net_hpwl_locked_only(ctx: &Context, net_idx: NetId) -> f64 {
     ((max_x - min_x) + (max_y - min_y)) as f64
 }
 
-/// Sum of `net_hpwl_locked_only` across all alive nets. Ideal-clustering
-/// oracle: the achievable HPWL if every non-fixed cell could collapse to a
-/// single point per net (ignoring BEL conflicts and cross-net sharing). Used
-/// as a theoretical floor to compare against the real placer output.
+/// Sum of [`net_hpwl_locked_only`]: a floor for comparing real placements against.
 pub fn total_hpwl_locked_only(ctx: &Context) -> f64 {
     use rayon::prelude::*;
 
@@ -104,11 +94,8 @@ pub fn total_hpwl_locked_only(ctx: &Context) -> f64 {
         .sum()
 }
 
-/// Bresenham line estimate wirelength for a single net.
-///
-/// Counts unique tile-to-tile edge crossings across all driver-to-sink lines,
-/// approximating a Steiner tree. This is cheaper than routing while still
-/// reflecting how many fabric boundaries the straight-line connections cross.
+/// Unique tile-edge crossings over all driver-to-sink Bresenham lines, a cheap
+/// Steiner-tree estimate.
 pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
     use rustc_hash::FxHashSet;
 
@@ -156,7 +143,6 @@ pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
     edges.len() as f64
 }
 
-/// Total Bresenham line estimate across all alive nets (parallel).
 pub fn total_line_estimate(ctx: &Context) -> f64 {
     use rayon::prelude::*;
 
@@ -167,12 +153,8 @@ pub fn total_line_estimate(ctx: &Context) -> f64 {
         .sum()
 }
 
-/// Total congestion cost: Σ_edge (demand / capacity)² across all tile edges.
-///
-/// This measures cross-net wire overlap weighted by capacity. Unlike
-/// `total_line_estimate` (which counts edges per-net independently),
-/// this captures routing resource contention. A value of 0 means no
-/// overlap; higher values indicate more nets competing for the same edges.
+/// Σ_edge (demand / capacity)² over all tile edges, so unlike
+/// [`total_line_estimate`] it measures contention between nets.
 pub fn total_congestion_cost(ctx: &Context) -> f64 {
     let report = super::estimate_congestion(ctx, 0.0);
     let mut cost = 0.0f64;
@@ -189,7 +171,7 @@ pub fn total_congestion_cost(ctx: &Context) -> f64 {
     cost
 }
 
-/// Total routed wirelength (wire count across all nets). Only meaningful after routing.
+/// Bound wire count over all nets.
 pub fn total_routed_wirelength(ctx: &Context) -> usize {
     ctx.design
         .iter_alive_nets()

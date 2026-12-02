@@ -14,11 +14,8 @@ use crate::router::net::{
 use crate::router::search::astar::AStarExit;
 use crate::router::RouterError;
 
-// ---------------------------------------------------------------------------
-// Net routing
-// ---------------------------------------------------------------------------
-
-/// Route a net using pure greedy line-walk (no beam search).
+/// Grows the tree toward the nearest sink, routing each hop along a
+/// rasterized corridor.
 pub(super) fn route_net_greedy(
     ctx: &Context,
     net: NetId,
@@ -98,8 +95,6 @@ pub(super) fn route_net_greedy(
             continue;
         }
 
-        // For same-tile routing, use unconstrained local_route.
-        // For everything else, use segment-based confined A*.
         let same_tile =
             best_dist == 0 || (sink_x == best_tree_tile.0 && sink_y == best_tree_tile.1);
         let use_local = same_tile;
@@ -107,7 +102,6 @@ pub(super) fn route_net_greedy(
         let route_result = if use_local {
             local_route(ctx, &tree_wires, sink_wire)
         } else {
-            // Rasterize the line path.
             let (path, _corridor) = raster_corridor(
                 best_tree_tile.0,
                 best_tree_tile.1,
@@ -155,16 +149,8 @@ pub(super) fn route_net_greedy(
     })
 }
 
-/// Beam-search raster routing. This path deliberately takes no lookahead: it
-/// is a bbox-pruned raster expansion, not an A* with a cost-to-go heuristic.
-/// (The lookahead built in `route_raster` is for the A* cleanup path, which
-/// does consume it.) The parameter used to be threaded in here and ignored.
-/// Population census of why a finisher net ends part-built. The `raster_fail`
-/// print is capped at the first 100 ever and covers only the A* failure arm,
-/// so it cannot see the per-net deadline break: that path leaves the tail of
-/// `remaining_sinks` unattempted and prints nothing. Counted over every net
-/// and printed once per pass beside `failmode`, so the two halves of the
-/// unrouted count can be attributed rather than inferred.
+/// Census of why finisher nets end part-built, separating A* failures from
+/// sinks left unattempted by the per-net deadline. Printed once per pass.
 pub(super) mod partial_census {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -197,8 +183,6 @@ pub(super) mod partial_census {
     static AP_16_63: AtomicU64 = AtomicU64::new(0);
     static AP_64UP: AtomicU64 = AtomicU64::new(0);
 
-    /// One A*-failed sink, bucketed by remaining Manhattan distance and by the
-    /// size of the tree already built for the net.
     pub fn note_astar_fail(
         dist: i32,
         tree: usize,
@@ -243,9 +227,8 @@ pub(super) mod partial_census {
         .fetch_add(1, Relaxed);
     }
 
-    /// One net's outcome. `lost` counts sinks with no route, whatever the
-    /// cause; `hit_deadline` records that the sink loop broke early, so the
-    /// unattempted tail is separable from sinks A* genuinely could not reach.
+    /// `lost` counts sinks with no route for any reason; `hit_deadline` marks
+    /// that the sink loop broke early.
     pub fn note_net(total: usize, lost: usize, hit_deadline: bool) {
         NETS.fetch_add(1, Relaxed);
         if hit_deadline {
@@ -325,7 +308,6 @@ pub(super) fn route_net_raster(
 
     let chipdb = ctx.chipdb();
 
-    // Skip constant nets.
     let const_val = source_wire_const_value(ctx, source_wire);
     if const_val != 0 {
         return Ok(RoutePlan {
@@ -353,8 +335,7 @@ pub(super) fn route_net_raster(
     let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
     tree_wires.insert(source_wire);
 
-    // Nearest-unrouted-sink Steiner heuristic: route the sink with smallest
-    // manhattan to source first; subsequent sinks attach via tree_wires.
+    // Nearest sinks first; later sinks attach anywhere on `tree_wires`.
     let (src_x, src_y) = chipdb.tile_xy(source_wire.tile());
     let mut remaining_sinks: Vec<(WireId, i32, i32)> = sink_wires
         .iter()
@@ -365,10 +346,8 @@ pub(super) fn route_net_raster(
         .collect();
     remaining_sinks.sort_by_key(|&(_, sx, sy)| (sx - src_x).abs() + (sy - src_y).abs());
 
-    // Per-net time budget: a base plus 10ms per sink, stopping high-fanout nets
-    // from monopolizing routing time across rip-up-reroute passes. Wall-clock,
-    // so it makes a net's outcome depend on machine load; `None` drops it and
-    // leaves the per-sink pop budget as the only bound.
+    // Wall-clock budget (base + 10ms per sink) so high-fanout nets cannot
+    // monopolize a pass; it makes outcomes load-dependent, so `None` disables it.
     let net_deadline = cfg.finish_net_deadline.map(|base| {
         std::time::Instant::now()
             + base
@@ -418,10 +397,8 @@ pub(super) fn route_net_raster(
                 let n = FAIL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (sxw, syw) = chipdb.tile_xy(source_wire.tile());
                 let dist = (sink_x - sxw).abs() + (sink_y - syw).abs();
-                // The search starts from `tree_wires`, so source-to-sink
-                // distance describes only the first sink of a net. A sink 200
-                // tiles from the source can sit 5 tiles from a branch, and
-                // long-search and locally-blocked want opposite fixes.
+                // The search starts from the tree, so distance to the nearest
+                // tree wire, not the source, describes how far it had to go.
                 let tree_dist = tree_wires
                     .iter()
                     .map(|&w| {
@@ -451,8 +428,7 @@ pub(super) fn route_net_raster(
                         tree_wires.len(),
                     );
                 }
-                // Preserve partial progress: keep sinks routed so far, skip
-                // this sink, and let the A* cleanup pass attempt it later.
+                // Keep the partial tree; the A* cleanup pass retries this sink.
                 continue;
             }
         }

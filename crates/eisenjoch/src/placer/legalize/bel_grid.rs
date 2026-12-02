@@ -5,20 +5,12 @@ use crate::context::BucketGrid;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-/// Nearest-BEL walk for one cell, in `(dist_sq, enum_index)` order.
-///
-/// Emits exactly the sequence `candidate_list` produces for the same inputs,
-/// but lazily: a cell that binds to its second candidate never looks at the
-/// rest of its type. That is the whole point -- the materialized list was
-/// `O(cells * bels)`, this is `O(bels)` with one cell's worth live at a time.
+/// Lazy nearest-BEL walk for one cell in `(dist_sq, enum_index)` order: exactly
+/// the sequence `candidate_list` produces, without materializing it.
 pub(crate) struct RingCandidates<'a> {
-    /// The bucket's BELs; `enum_index` is a position in `grid.bels()`.
+    /// `enum_index` is a position in `grid.bels()`.
     grid: BucketGrid<'a>,
-    /// One flag per enumeration index, true once the BEL is bound. Bound BELs
-    /// are never pushed, so the heap holds only candidates the caller can
-    /// actually use. On FPGA01 the walk pushed 3.08 million BELs that were
-    /// already taken, 62 % of everything it emitted, for the caller to reject
-    /// with `is_available`.
+    /// Per enumeration index, true once bound; taken BELs are never pushed.
     taken: &'a [bool],
     target_x: f64,
     target_y: f64,
@@ -26,14 +18,10 @@ pub(crate) struct RingCandidates<'a> {
     cy: i32,
     /// Rings `0..=radius` have been pushed; `-1` before the first expansion.
     radius: i32,
-    /// Smallest `dist_sq` any not-yet-pushed BEL can have. Recomputed once
-    /// per expansion, not per `next()`.
+    /// Smallest `dist_sq` any not-yet-pushed BEL can have.
     guard: f64,
-    /// `radius` already covers the whole grid, so nothing more can arrive.
     exhausted: bool,
-    /// `(dist_sq bits, enum_index)`. `BelId` is deliberately absent: it has no
-    /// `Ord` (`chipdb/ids.rs:30`), and `enum_index` is already unique, so the
-    /// pair is a total order on its own.
+    /// `(dist_sq bits, enum_index)`; `BelId` has no `Ord`, and `enum_index` is unique.
     heap: BinaryHeap<Reverse<(u64, u32)>>,
 }
 
@@ -65,16 +53,13 @@ impl<'a> RingCandidates<'a> {
         walk
     }
 
-    /// How many candidates are buffered but not yet emitted. Test-facing:
-    /// it is how laziness is asserted.
     #[cfg(test)]
     pub(crate) fn buffered(&self) -> usize {
         self.heap.len()
     }
 
-    /// The one distance expression in this file. Identical to the sorted
-    /// path's, so ties compare *equal* rather than nearly-equal and the two
-    /// orderings agree bitwise.
+    /// Must stay identical to the sorted path's expression so ties compare
+    /// bitwise equal and both orderings agree.
     #[inline]
     fn dist_sq(&self, x: i32, y: i32) -> f64 {
         let dx = x as f64 - self.target_x;
@@ -84,13 +69,9 @@ impl<'a> RingCandidates<'a> {
 
     /// Lower bound on `dist_sq` for every cell at Chebyshev radius `>= r`.
     ///
-    /// Ring `r`'s closest cells to the target are the midpoints of its four
-    /// sides -- the closest point of a square ring is the perpendicular foot
-    /// on its nearest side, and `|cx - target_x| <= 0.5` puts the nearest
-    /// integer cell to that foot at the midpoint. Evaluating those four with
-    /// `dist_sq` makes the bound exact in f64 instead of an epsilon argument:
-    /// rounding is weakly monotone componentwise, and any cell at radius
-    /// `>= r` dominates the same-side axis point in both `|dx|` and `|dy|`.
+    /// Since `|cx - target_x| <= 0.5`, ring `r`'s nearest cells are its four side
+    /// midpoints. Evaluating them with `dist_sq` keeps the bound exact in f64:
+    /// any cell at radius `>= r` dominates a same-side midpoint in `|dx|` and `|dy|`.
     fn ring_min_dist_sq(&self, r: i32) -> f64 {
         let (cx, cy) = (self.cx, self.cy);
         [
@@ -117,7 +98,6 @@ impl<'a> RingCandidates<'a> {
         }
     }
 
-    /// Push the next ring outward and re-derive the guard.
     fn expand(&mut self) {
         self.radius += 1;
         let r = self.radius;
@@ -143,17 +123,14 @@ impl<'a> RingCandidates<'a> {
 }
 
 impl Iterator for RingCandidates<'_> {
-    /// `(BelId, enumeration index)`. The caller needs the index to mark the
-    /// BEL taken once it binds there.
+    /// The enumeration index lets the caller mark the BEL taken once bound.
     type Item = (BelId, u32);
 
     fn next(&mut self) -> Option<(BelId, u32)> {
         loop {
             match self.heap.peek() {
-                // Strictly `<`. On an exact tie an unexplored BEL could carry
-                // a lower `enum_index` and has to be pushed before we commit
-                // -- and computed ties are the common case, since a whole tile
-                // shares one `dist_sq`.
+                // Strictly `<`: on a tie an unexplored BEL may hold a lower
+                // `enum_index`, and ties are common since a tile shares one `dist_sq`.
                 Some(&Reverse((bits, _)))
                     if self.exhausted || f64::from_bits(bits) < self.guard =>
                 {
@@ -193,7 +170,6 @@ mod tests {
         (bel.tile() % dim, bel.tile() / dim)
     }
 
-    /// Every BEL must land in its own tile, and nowhere else.
     #[test]
     fn spans_cover_each_tile_exactly() {
         let bels = grid_bels(6, 3);
@@ -212,7 +188,6 @@ mod tests {
         assert_eq!(seen, bels.len(), "grid dropped or duplicated entries");
     }
 
-    /// Sparse layouts are the interesting case: most tiles hold nothing.
     #[test]
     fn empty_tiles_return_an_empty_span() {
         let bels = vec![BelId::new(3 * 8 + 2, 0), BelId::new(3 * 8 + 2, 1)];
@@ -222,8 +197,6 @@ mod tests {
         assert!(grid.at(7, 7).is_empty());
     }
 
-    /// The walk probes ring cells that fall off the edge of the device; the
-    /// lookup must answer those without a bounds panic.
     #[test]
     fn out_of_bounds_lookups_are_empty_not_a_panic() {
         let bels = grid_bels(4, 2);
@@ -233,9 +206,7 @@ mod tests {
         }
     }
 
-    /// Reference ordering: exactly what `candidate_list` computes, done the
-    /// slow obvious way. Kept here so the geometry tests are self-contained;
-    /// `sorted.rs` checks the walk against the real `candidate_list` too.
+    /// `candidate_list`'s ordering, computed the slow way.
     fn expected_order(bels: &[BelId], dim: i32, tx: f64, ty: f64) -> Vec<BelId> {
         let mut v: Vec<(f64, usize, BelId)> = bels
             .iter()
@@ -258,27 +229,18 @@ mod tests {
             .collect()
     }
 
-    /// Square rings under a Euclidean metric: a BEL in ring `r` is not
-    /// necessarily nearer than one in ring `r+1`. `(3,0)` sits in ring 3 at
-    /// distance 3; `(2,2)` sits in ring 2 at distance ~2.83 -- but `(2,2)`'s
-    /// ring is explored first, and `(1,3)` (ring 3, distance ~3.16) must NOT
-    /// overtake `(3,0)`. Ordering has to come from the heap, not the rings.
+    /// Square rings under a Euclidean metric: ring `r` is not always nearer
+    /// than ring `r+1`, so ordering must come from the heap.
     #[test]
     fn ring_order_is_not_distance_order() {
         let bels = bels_at(8, &[(3, 0), (2, 2), (1, 3), (0, 1)]);
         assert_eq!(walk(&bels, 8, 0.0, 0.0), expected_order(&bels, 8, 0.0, 0.0));
     }
 
-    /// The tie the guard exists for: equal `dist_sq`, with the winner -- the
-    /// lower enumeration index -- one ring FURTHER OUT.
-    ///
-    /// A fractional target is what makes this reachable. From `(1.5, 0.0)` the
-    /// rings centre on `cx = round(1.5) = 2`, so `(3,0)` is ring 1 and `(0,0)`
-    /// is ring 2 -- yet both are exactly 1.5 away. Releasing a candidate as
-    /// soon as its ring is explored returns them backwards.
+    /// Equal `dist_sq`, with the lower enumeration index one ring further out:
+    /// from `(1.5, 0.0)` rings centre on x = 2, so `(3,0)` is ring 1 and `(0,0)` ring 2.
     #[test]
     fn an_exact_tie_is_won_by_the_lower_index_in_the_outer_ring() {
-        // Index 0 at (0,0), ring 2; index 1 at (3,0), ring 1; both d^2 = 2.25.
         let bels = bels_at(5, &[(0, 0), (3, 0)]);
         let got = walk(&bels, 5, 1.5, 0.0);
         assert_eq!(got, expected_order(&bels, 5, 1.5, 0.0));
@@ -289,9 +251,6 @@ mod tests {
         );
     }
 
-    /// Fractional targets are the norm -- solver positions are continuous --
-    /// and they are what makes `round()` and the `|cx - tx| <= 0.5` premise
-    /// load-bearing.
     #[test]
     fn fractional_targets_match_the_reference_order() {
         let bels = grid_bels(9, 3);
@@ -311,11 +270,9 @@ mod tests {
         }
     }
 
-    /// Sparse grids are where multi-ring expansion actually happens: a dense
-    /// grid binds in ring 0 and never exercises the guard.
+    /// A dense grid binds in ring 0 and never exercises the guard.
     #[test]
     fn sparse_grids_match_the_reference_order() {
-        // Four islands, far apart, plus one lone BEL in the far corner.
         let mut bels: Vec<BelId> = [(1, 1), (1, 18), (18, 1), (18, 18), (9, 10)]
             .iter()
             .flat_map(|&(x, y)| (0..3).map(move |z| BelId::new(y * 20 + x, z)))
@@ -337,8 +294,6 @@ mod tests {
         }
     }
 
-    /// Targets off the edge of the device: the first rings find nothing and
-    /// the walk must keep expanding rather than terminate empty.
     #[test]
     fn targets_outside_the_grid_still_emit_everything() {
         let bels = grid_bels(6, 2);
@@ -349,7 +304,6 @@ mod tests {
         }
     }
 
-    /// A single BEL, and an empty type: the two degenerate walks.
     #[test]
     fn degenerate_walks_terminate() {
         let one = bels_at(6, &[(3, 3)]);
@@ -357,7 +311,6 @@ mod tests {
         assert!(walk(&[], 6, 0.0, 0.0).is_empty());
     }
 
-    /// A taken BEL is never emitted, and the rest keep their order.
     #[test]
     fn taken_bels_are_skipped_without_disturbing_the_order() {
         let bels = grid_bels(8, 2);
@@ -385,12 +338,9 @@ mod tests {
         assert_eq!(kept, expected);
     }
 
-    /// Laziness is the point: binding to the nearest BEL must not touch the
-    /// rest of the type. Taking one candidate may expand at most a ring or
-    /// two, never the whole grid.
     #[test]
     fn taking_one_candidate_does_not_walk_the_grid() {
-        let bels = grid_bels(64, 4); // 16,384 candidates
+        let bels = grid_bels(64, 4);
         let free = vec![false; bels.len()];
         let mut it = RingCandidates::new(BucketGrid::new(&bels, 64, 64), &free, 32.0, 32.0);
         let (first, _) = it.next().expect("a candidate");

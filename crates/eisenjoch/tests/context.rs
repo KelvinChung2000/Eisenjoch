@@ -1,8 +1,5 @@
-//! Integration tests for the context module.
-//!
-//! Most tests use the minimal 2x2 chipdb from `eisenjoch::chipdb::testutil`. The
-//! typed bind, swap and unbind tests use the example arch chipdb in
-//! `tests/fixtures`.
+//! Context tests on the minimal 2x2 testutil chipdb; the typed bind, swap and unbind
+//! tests use the example arch chipdb in `tests/fixtures`.
 
 mod common;
 
@@ -13,10 +10,6 @@ use eisenjoch::context::{BelBindError, BelLocation, BelPin, Context};
 use eisenjoch::netlist::{CellId, PortType, Property};
 use rstest::rstest;
 use std::sync::Arc;
-
-// =========================================================================
-// Construction and basic queries
-// =========================================================================
 
 #[test]
 fn context_creation() {
@@ -50,10 +43,6 @@ fn name_of_unknown_id() {
     let bad = IdString(9999);
     assert_eq!(ctx.name_of(bad), "<unknown>");
 }
-
-// =========================================================================
-// BEL operations
-// =========================================================================
 
 #[test]
 fn get_bels_count() {
@@ -235,10 +224,6 @@ fn cell_pin_view_exposes_port_properties() {
     assert!(pin_view.is_connected());
 }
 
-// =========================================================================
-// Wire operations
-// =========================================================================
-
 #[test]
 fn wire_initially_available() {
     let ctx = common::make_context();
@@ -286,10 +271,6 @@ fn rebind_wire() {
     assert_eq!(ctx.wire(wire).bound_net().map(|n| n.name_id()), Some(net2));
 }
 
-// =========================================================================
-// PIP operations
-// =========================================================================
-
 #[test]
 fn pip_initially_available() {
     let ctx = common::make_context();
@@ -327,10 +308,6 @@ fn pip_src_dst_wires() {
     assert_eq!(src, WireId::new(0, 0));
     assert_eq!(dst, WireId::new(0, 1));
 }
-
-// =========================================================================
-// Delay estimation
-// =========================================================================
 
 #[rstest]
 #[case::same_tile(WireId::new(0, 1), 0)]
@@ -375,10 +352,6 @@ fn wire_delay_from_timing_data() {
     );
 }
 
-// =========================================================================
-// Placement validity
-// =========================================================================
-
 #[test]
 fn valid_bel_for_matching_type() {
     let ctx = common::make_context();
@@ -394,10 +367,6 @@ fn invalid_bel_for_mismatched_type() {
     let cell_type = ctx.id("FF");
     assert!(!ctx.bel(bel).is_valid_for_cell_type(cell_type));
 }
-
-// =========================================================================
-// BEL bucket operations
-// =========================================================================
 
 #[test]
 fn bel_buckets_empty_before_populate() {
@@ -449,10 +418,6 @@ fn populate_bel_buckets_idempotent() {
     let second = ctx.bel_buckets().len();
     assert_eq!(first, second);
 }
-
-// =========================================================================
-// Integration: multiple operations together
-// =========================================================================
 
 #[test]
 fn full_placement_flow() {
@@ -508,10 +473,6 @@ fn full_routing_flow() {
     assert!(ctx.wire(dst_wire).is_available());
 }
 
-// =========================================================================
-// Settings and flags
-// =========================================================================
-
 #[test]
 fn settings_operations() {
     let mut ctx = common::make_context();
@@ -528,10 +489,6 @@ fn rng_deterministic_from_context() {
     let v2 = ctx2.rng_mut().next_u64();
     assert_eq!(v1, v2);
 }
-
-// =========================================================================
-// DeterministicRng unit tests (extracted from rng.rs)
-// =========================================================================
 
 use eisenjoch::context::DeterministicRng;
 

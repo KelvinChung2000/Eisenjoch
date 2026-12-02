@@ -21,7 +21,7 @@
 //!  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! ```
 //!
-//! The wirelength model every nextpnr placer scores against, plus the relative
+//! The wirelength model upstream placers score against, plus the relative
 //! constraint legaliser.
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -33,36 +33,26 @@ use crate::context::Context;
 use crate::netlist::{CellId, NetId, Property};
 use crate::placer::PlacerError;
 
-/// `wirelen_t`.
 pub type WirelenT = i64;
 
-/// `MetricType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetricType {
-    /// Timing-weighted cost, used to drive placement decisions.
+    /// Timing-weighted, drives placement decisions.
     Cost,
-    /// Raw half-perimeter wirelength, used for reporting.
+    /// Raw HPWL, for reporting.
     Wirelength,
 }
 
-/// Every live cell, in a stable order.
-///
-/// The legaliser both iterates and mutates the design, so the ids are
-/// collected up front rather than held as a borrow.
 fn cell_ids(ctx: &Context) -> Vec<CellId> {
     ctx.cells().map(|c| c.id()).collect()
 }
 
-/// Distance reported for a cell that is unplaced or whose cluster cannot be
-/// placed at all. Large enough to dominate any real offset sum.
+/// Dominates any real offset sum.
 const UNPLACED_DISTANCE: i32 = 100000;
 
-/// `get_net_metric` -- the half-perimeter wirelength of one net, optionally
-/// weighted by timing, accumulating total negative slack into `tns`.
-///
-/// Returns 0 for nets with no driver, an unplaced driver, or a global-buffer
-/// driver: global nets are routed on dedicated resources, so costing them as
-/// ordinary routing would drag every placement toward the clock source.
+/// HPWL of one net, optionally timing-weighted, accumulating negative slack
+/// into `tns`. Zero for global-buffer drivers: they use dedicated routing, and
+/// costing them would drag placement toward the clock source.
 pub fn get_net_metric(
     ctx: &Context,
     net: NetId,
@@ -100,8 +90,7 @@ pub fn get_net_metric(
             continue;
         };
 
-        // Slack is accumulated for every placed load, including ones on global
-        // buffers -- the bounding box skips those, the timing sum does not.
+        // Global-buffer loads are out of the box but still in the slack sum.
         if timing_driven {
             let net_delay = ctx.predict_arc_delay(net, load);
             let slack = -net_delay;
@@ -123,9 +112,7 @@ pub fn get_net_metric(
 
     let hpwl = ((ymax - ymin) + (xmax - xmin)) as f64;
     let wirelength = if timing_driven {
-        // Nets with worse slack are inflated, up to 5x, so the placer pulls
-        // them tight first. Truncated to an integer exactly as the C++ cast
-        // does -- rounding here would shift costs.
+        // Truncated, not rounded, exactly as upstream's cast.
         (hpwl * 5.0_f64.min(1.0 + (-ctx.delay_ns(worst_slack) / 5.0).exp())) as WirelenT
     } else {
         hpwl as WirelenT
@@ -135,10 +122,7 @@ pub fn get_net_metric(
     wirelength
 }
 
-/// `get_cell_metric` -- the summed metric of every net touching a cell.
-///
-/// Nets are gathered into a set first, so a net connected to the cell on more
-/// than one port is counted once.
+/// A net on several of the cell's ports counts once.
 pub fn get_cell_metric(ctx: &Context, cell: CellId, metric_type: MetricType) -> WirelenT {
     let info = ctx.design.cell(cell);
     let mut nets: Vec<NetId> = Vec::new();
@@ -150,9 +134,6 @@ pub fn get_cell_metric(ctx: &Context, cell: CellId, metric_type: MetricType) -> 
             }
         }
     }
-    // nextpnr iterates a std::set<IdString>, i.e. in net-name order. Sorting by
-    // id keeps the summation order stable run to run; the sum itself is
-    // integer, so order does not change the result.
     nets.sort_unstable();
 
     let mut wirelength = 0;
@@ -163,11 +144,8 @@ pub fn get_cell_metric(ctx: &Context, cell: CellId, metric_type: MetricType) -> 
     wirelength
 }
 
-/// `get_cell_metric_at_bel` -- the cell's metric as if it sat on `bel`.
-///
-/// nextpnr mutates `cell->bel` in place and restores it. This does the same
-/// through the design, which is why it needs `&mut Context` where the C++ took
-/// a const pointer and cast the constness away.
+/// The cell's metric as if it sat on `bel`. Takes `&mut` because, like
+/// upstream, it rebinds temporarily and restores.
 pub fn get_cell_metric_at_bel(
     ctx: &mut Context,
     cell: CellId,
@@ -181,11 +159,8 @@ pub fn get_cell_metric_at_bel(
     wirelen
 }
 
-/// `get_constraints_distance` -- how far a cell is from satisfying its cluster
-/// constraints, in summed Manhattan offset error.
-///
-/// Zero means satisfied. An unplaced cell, or a cluster root whose placement
-/// cannot be resolved, returns [`UNPLACED_DISTANCE`].
+/// Summed Manhattan offset error from the cell's cluster constraints; zero when
+/// satisfied, `UNPLACED_DISTANCE` when unplaced or unresolvable.
 pub fn get_constraints_distance(ctx: &Context, cell: CellId) -> i32 {
     let mut dist = 0;
     let info = ctx.design.cell(cell);
@@ -201,7 +176,6 @@ pub fn get_constraints_distance(ctx: &Context, cell: CellId) -> i32 {
 
     let root = ctx.cluster_root_cell(cluster);
     if root == cell {
-        // Root: every member must sit exactly where the cluster says.
         let Some(placement) = ctx.cluster_placement(cluster, bel) else {
             return UNPLACED_DISTANCE;
         };
@@ -216,8 +190,7 @@ pub fn get_constraints_distance(ctx: &Context, cell: CellId) -> i32 {
             dist += (c_loc.z - p_loc.z).abs();
         }
     } else {
-        // Child: only x and y are checked against the root, matching nextpnr.
-        // z is left to the root's own placement check above.
+        // Children check only x and y against the root, as upstream does.
         let Some(root_bel) = ctx.design.cell(root).bel else {
             return UNPLACED_DISTANCE;
         };
@@ -230,11 +203,8 @@ pub fn get_constraints_distance(ctx: &Context, cell: CellId) -> i32 {
     dist
 }
 
-/// `ConstraintLegaliseWorker::IncreasingDiameterSearch`.
-///
-/// Walks outwards from `start`, alternating sign, clamped to `[min, max]`:
-/// start, start+1, start-1, start+2, ... When one direction runs off the end it
-/// keeps going in the other, so an off-centre start still covers the range.
+/// Walks `start, start+1, start-1, start+2, ...` within `[min, max]`,
+/// continuing one way once the other runs off the end.
 #[derive(Clone, Copy, Debug)]
 pub struct IncreasingDiameterSearch {
     start: i32,
@@ -245,7 +215,7 @@ pub struct IncreasingDiameterSearch {
 }
 
 impl Default for IncreasingDiameterSearch {
-    /// The default is already exhausted: `max < min`, so `done()` is true.
+    /// Already exhausted.
     fn default() -> Self {
         Self {
             start: 0,
@@ -258,7 +228,6 @@ impl Default for IncreasingDiameterSearch {
 }
 
 impl IncreasingDiameterSearch {
-    /// A search over the single value `x`.
     pub fn at(x: i32) -> Self {
         Self {
             start: x,
@@ -269,7 +238,6 @@ impl IncreasingDiameterSearch {
         }
     }
 
-    /// A search from `start`, bounded by `min` and `max` inclusive.
     pub fn new(start: i32, min: i32, max: i32) -> Self {
         Self {
             start,
@@ -280,13 +248,11 @@ impl IncreasingDiameterSearch {
         }
     }
 
-    /// Whether the search has covered the whole range.
     #[inline]
     pub fn done(&self) -> bool {
         self.diameter > (self.max - self.min)
     }
 
-    /// The current value, clamped into range.
     #[inline]
     pub fn get(&self) -> i32 {
         (self.start + self.sign * self.diameter)
@@ -294,7 +260,6 @@ impl IncreasingDiameterSearch {
             .min(self.max)
     }
 
-    /// Step to the next value.
     pub fn next(&mut self) {
         if self.sign == 0 {
             self.sign = 1;
@@ -314,25 +279,21 @@ impl IncreasingDiameterSearch {
         }
     }
 
-    /// Restart from `start`.
     pub fn reset(&mut self) {
         self.sign = 0;
         self.diameter = 0;
     }
 }
 
-/// `ConstraintLegaliseWorker`.
 pub struct ConstraintLegaliseWorker {
     ripped_cells: FxHashSet<CellId>,
     old_locations: FxHashMap<CellId, Loc>,
     cluster2cells: FxHashMap<CellId, Vec<CellId>>,
 }
 
-/// A candidate placement for a cell and its constrained children.
 type CellLocations = FxHashMap<CellId, Loc>;
 
 impl ConstraintLegaliseWorker {
-    /// `ConstraintLegaliseWorker(ctx)`.
     pub fn new(ctx: &Context) -> Self {
         let mut cluster2cells: FxHashMap<CellId, Vec<CellId>> = FxHashMap::default();
         for cell in cell_ids(ctx) {
@@ -347,12 +308,8 @@ impl ConstraintLegaliseWorker {
         }
     }
 
-    /// `valid_loc_for` -- whether `loc` can host `cell` and its cluster, and if
-    /// so what the resulting placement is.
-    ///
-    /// Rejects any tile containing a strongly bound cell: the legaliser may
-    /// need to rip up whatever is in the way, and strong bindings are not
-    /// available to rip.
+    /// The cluster placement for `cell` at `loc`, if any. Tiles holding a
+    /// strongly bound cell are rejected, since those cannot be ripped up.
     fn valid_loc_for(
         &self,
         ctx: &Context,
@@ -413,7 +370,6 @@ impl ConstraintLegaliseWorker {
         true
     }
 
-    /// Whether any BEL in the tile holds a strongly bound cell.
     fn tile_has_strong_cell(ctx: &Context, x: i32, y: i32) -> bool {
         ctx.bels_by_tile(x, y).into_iter().any(|tilebel| {
             ctx.bel(tilebel)
@@ -423,7 +379,6 @@ impl ConstraintLegaliseWorker {
         })
     }
 
-    /// `lockdown_chain` -- pin a cluster in place once it is legal.
     fn lockdown_chain(&self, ctx: &mut Context, root: CellId) {
         ctx.design.cell_mut(root).bel_strength = PlaceStrength::Strong;
         if let Some(cluster) = ctx.design.cell(root).cluster {
@@ -435,10 +390,7 @@ impl ConstraintLegaliseWorker {
         }
     }
 
-    /// `legalise_cell` -- make one cluster root satisfy its constraints.
-    ///
-    /// Non-roots return immediately: a cluster is legalised as a unit through
-    /// its root.
+    /// Non-roots return immediately: a cluster is legalised through its root.
     fn legalise_cell(&mut self, ctx: &mut Context, cell: CellId) -> bool {
         let info = ctx.design.cell(cell);
         if let Some(cluster) = info.cluster {
@@ -487,8 +439,7 @@ impl ConstraintLegaliseWorker {
                 continue;
             }
 
-            // Unbind everything in the solution before binding any of it:
-            // members frequently swap slots with each other.
+            // Unbind all first: members often swap slots with each other.
             for &member in solution.keys() {
                 if let Some(bel) = ctx.design.cell(member).bel {
                     ctx.unbind_bel(bel);
@@ -517,8 +468,7 @@ impl ConstraintLegaliseWorker {
                 self.ripped_cells.remove(member);
             }
 
-            // Binding the cluster can invalidate neighbours sharing the tile;
-            // rip those so they get replaced below.
+            // Rip tile neighbours the binding invalidated; they are replaced below.
             for (_, member_loc) in &entries {
                 for bel in ctx.bels_by_tile(member_loc.x, member_loc.y) {
                     let Some(bel_cell) = ctx.bel(bel).bound_cell().map(|c| c.id()) else {
@@ -549,20 +499,13 @@ impl ConstraintLegaliseWorker {
         false
     }
 
-    /// `place_single_cell` -- find a home for a ripped-up cell, following the
-    /// displacement chain when it in turn rips someone else out.
-    ///
-    /// Samples random BELs in a window that grows every `5 * diameter` misses,
-    /// keeping the cheapest legal candidate seen. Occupied candidates are
-    /// costed 5x, so a free BEL wins unless a taken one is much better.
+    /// Place a ripped-up cell, following the chain of cells it displaces.
+    /// Occupied candidates cost 5x, so a free BEL wins unless a taken one is much better.
     fn place_single_cell(&mut self, ctx: &mut Context, start: CellId) -> bool {
         let mut current = Some(start);
 
-        // Declared outside the chain loop, exactly as in the C++: the search
-        // window persists as the displacement chain ripples, so each displaced
-        // cell starts from the width its predecessor had to widen to. Resetting
-        // it per link would change both the RNG draw count and where ripped
-        // cells land.
+        // Persists across the displacement chain, as upstream; resetting it per
+        // link would change the RNG draws and where cells land.
         let mut diameter = 1;
 
         while let Some(cell) = current {
@@ -571,8 +514,6 @@ impl ConstraintLegaliseWorker {
             }
 
             let cell_type = ctx.design.cell(cell).cell_type;
-            // Occupied BELs stay candidates: the legaliser may rip up weakly
-            // bound cells.
             let bels = ctx.bels_valid_for_cell_type(cell_type);
             let region = ctx.design.cell(cell).region;
             let old_loc = *self.old_locations.get(&cell).unwrap_or(&Loc::new(0, 0, 0));
@@ -611,9 +552,7 @@ impl ConstraintLegaliseWorker {
                     fb[ctx.rng_mut().rng_n(fb.len() as i32) as usize]
                 };
 
-                // Region constraint: eisenjoch expresses a region as tile
-                // rectangles rather than nextpnr's explicit BEL set, so
-                // membership is checked positionally.
+                // Regions are tile rectangles here, not upstream's BEL sets.
                 if let Some(region_idx) = region {
                     if !ctx.is_bel_in_region(bel, region_idx) {
                         continue;
@@ -682,8 +621,7 @@ impl ConstraintLegaliseWorker {
                 "best BEL was just freed but the bind failed"
             );
 
-            // nextpnr back-annotates the chosen BEL onto the cell so a later
-            // re-read of the design reproduces this placement.
+            // Back-annotated, as upstream, so re-reading the design reproduces it.
             let bel_name = ctx.chipdb().bel_name(best).to_owned();
             let bel_attr = ctx.id("BEL");
             ctx.design
@@ -691,15 +629,13 @@ impl ConstraintLegaliseWorker {
                 .attrs
                 .insert(bel_attr, Property::string(bel_name));
 
-            // Follow the chain: whoever we displaced is placed next.
             current = displaced;
         }
 
         true
     }
 
-    /// `print_stats` -- report displacement, returning the number of cells that
-    /// moved or are still unplaced.
+    /// Returns the number of cells moved or still unplaced.
     fn print_stats(&self, ctx: &Context, point: &str) -> usize {
         let mut distance_sum = 0.0f32;
         let mut max_distance = 0.0f32;
@@ -734,7 +670,7 @@ impl ConstraintLegaliseWorker {
         moved_cells + unplaced_cells
     }
 
-    /// `legalise_constraints` -- the whole pass. Returns the displacement score.
+    /// Returns the displacement score.
     pub fn legalise_constraints(&mut self, ctx: &mut Context) -> Result<usize, PlacerError> {
         log::info!("Legalising relative constraints...");
 
@@ -761,8 +697,7 @@ impl ConstraintLegaliseWorker {
             return Ok(0);
         }
 
-        // Sorted so the replacement order -- and therefore the RNG draws in
-        // place_single_cell -- does not depend on hash iteration order.
+        // Sorted so RNG draws do not depend on hash iteration order.
         let mut ripped: Vec<CellId> = self.ripped_cells.iter().copied().collect();
         ripped.sort_unstable();
         for cell in ripped {
@@ -789,7 +724,7 @@ impl ConstraintLegaliseWorker {
     }
 }
 
-/// `legalise_relative_constraints` -- true when the pass had to move something.
+/// True when the pass had to move something.
 pub fn legalise_relative_constraints(ctx: &mut Context) -> Result<bool, PlacerError> {
     ctx.ensure_bel_buckets();
     let mut worker = ConstraintLegaliseWorker::new(ctx);

@@ -1,21 +1,7 @@
-//! BPR congestion model for pipe costs.
-//!
-//! The effective resistance of a pipe follows:
-//!     R_eff = base * (1 + alpha * (usage / eff_capacity)^beta)
-//!     eff_capacity = capacity * borrow_slack(span)
-//!
-//! Under the one-wire-one-entry span model (Model A), each physical wire
-//! contributes capacity only to its max-reach span bucket. A hex wire (L6)
-//! registers at span=6 even though it physically has taps at every
-//! intermediate tile and can serve span<=6 nets. To model this short-span
-//! flexibility without double-counting wires across spans, we inflate the
-//! effective capacity of short-span pipes by a small factor — the placer can
-//! mildly overflow short-span pipes at a BPR-scaled penalty, which represents
-//! the option to borrow longer wires at the cost of route-length waste.
-//!
-//! `borrow_slack(span)` linearly decreases from +25% at span=1 to 0 at
-//! span>=SHORT_SPAN_BORROW_LIMIT (chipdb's longest "short-reach" wire class,
-//! hex=6 for xc7). Beyond that, longer wires rarely serve shorter nets.
+//! BPR pipe cost: `R_eff = base * (1 + alpha * (usage / eff_capacity)^beta)` with
+//! `eff_capacity = capacity * borrow_slack(span)`. A wire counts only at its
+//! max-reach span, so short-span pipes get extra capacity to model borrowing
+//! longer wires.
 
 use super::network::{Pipe, PipeType};
 use std::sync::OnceLock;
@@ -23,8 +9,7 @@ use std::sync::OnceLock;
 pub(crate) const BPR_ALPHA_DEFAULT: f64 = 0.05;
 pub(crate) const BPR_BETA_DEFAULT: f64 = 4.0;
 
-/// Read-once BPR alpha. Override via `EISENJOCH_OT_BPR_ALPHA` env var
-/// (e.g. `=0` to disable congestion pushback for ablation).
+/// BPR alpha, overridable via `EISENJOCH_OT_BPR_ALPHA` (`0` disables congestion pushback).
 #[inline]
 pub(crate) fn bpr_alpha() -> f64 {
     static ALPHA: OnceLock<f64> = OnceLock::new();
@@ -35,10 +20,7 @@ pub(crate) fn bpr_alpha() -> f64 {
     })
 }
 
-/// Read-once BPR beta. Override via `EISENJOCH_OT_BPR_BETA` env var. Higher β
-/// sharpens the congestion knee: penalty ≈ 0 below capacity, rises steeply
-/// above. Useful when the placer piles cells on one tile and the default
-/// β=4 doesn't produce enough edge-congestion pushback to spread them.
+/// BPR beta, overridable via `EISENJOCH_OT_BPR_BETA`; higher sharpens the congestion knee.
 #[inline]
 pub(crate) fn bpr_beta() -> f64 {
     static BETA: OnceLock<f64> = OnceLock::new();
@@ -49,16 +31,9 @@ pub(crate) fn bpr_beta() -> f64 {
     })
 }
 
-/// Read-once upper bound on the BPR multiplier `(1 + alpha * ratio^beta)`,
-/// set via `EISENJOCH_OT_BPR_CAP`. Unset means unbounded, which is the historical
-/// behaviour.
-///
-/// Why a cap and not a gentler slope: measured on FPGA01, 22% of pipes price
-/// at >=100x base and the congestion term reaches 3.2e12 against a 4.0e6
-/// wirelength term -- `cong_share = 100.0%`. Reshaping the curve via alpha or
-/// beta still leaves the tail unbounded, so the descent keeps optimising
-/// congestion alone and wirelength stays invisible. Bounding the multiplier
-/// is what puts the two terms back on comparable scales.
+/// Upper bound on the BPR multiplier from `EISENJOCH_OT_BPR_CAP`; unset is
+/// unbounded. Bounding the tail, unlike reshaping alpha or beta, stops the
+/// congestion term from swamping wirelength.
 #[inline]
 pub(crate) fn bpr_cap() -> f64 {
     static CAP: OnceLock<f64> = OnceLock::new();
@@ -74,13 +49,11 @@ pub(crate) const BPR_ALPHA: f64 = BPR_ALPHA_DEFAULT;
 #[cfg(test)]
 pub(crate) const BPR_BETA: f64 = BPR_BETA_DEFAULT;
 
-/// Maximum span (in composite units) at which longer-wire borrowing is
-/// credible. xc7 hex wires reach 6 composites vertically; any shorter span
-/// can in principle be served by consuming part of a hex wire.
+/// Max span (composite units) at which borrowing a longer wire is credible;
+/// xc7 hex wires reach 6.
 pub(crate) const SHORT_SPAN_BORROW_LIMIT: i32 = 6;
 
-/// Per-step capacity inflation granted to each span below the borrow limit.
-/// span=1 → +0.25 (25%), span=2 → +0.20, …, span=5 → +0.05, span>=6 → 0.
+/// Capacity inflation per span step below the limit: span 1 → +25 %, span ≥ 6 → 0.
 pub(crate) const BORROW_SLACK_PER_STEP: f64 = 0.05;
 
 #[inline(always)]
@@ -91,8 +64,6 @@ fn pipe_span(pipe_type: &PipeType) -> i32 {
     }
 }
 
-/// Effective-capacity inflation factor accounting for longer-wire borrowing
-/// on short-span pipes.
 #[inline(always)]
 pub(crate) fn borrow_slack(span: i32) -> f64 {
     if span >= SHORT_SPAN_BORROW_LIMIT {
@@ -102,19 +73,14 @@ pub(crate) fn borrow_slack(span: i32) -> f64 {
     }
 }
 
-/// Effective capacity of a pipe: nominal capacity inflated by the
-/// short-span borrowing allowance. Shared by the BPR term and the
-/// PathFinder-style hardening update so both measure overflow against the
-/// same denominator.
+/// Shared by the BPR term and the hardening update so both measure overflow
+/// against the same denominator.
 #[inline(always)]
 pub(crate) fn effective_capacity(pipe: &Pipe) -> f64 {
     pipe.capacity * borrow_slack(pipe_span(&pipe.pipe_type))
 }
 
-/// BPR multiplier `min(1 + alpha * ratio^beta, cap)`.
-///
-/// Split out from `effective_resistance` so the cap behaviour is testable
-/// without touching the process-global env readers.
+/// `min(1 + alpha * ratio^beta, cap)`, kept apart from the env readers so the cap is testable.
 #[inline(always)]
 pub(crate) fn bpr_multiplier(alpha: f64, ratio: f64, beta: f64, cap: f64) -> f64 {
     (1.0 + alpha * ratio.powf(beta)).min(cap)
@@ -235,7 +201,6 @@ mod tests {
             r,
             expected
         );
-        // And that's strictly less than the no-slack penalty at ratio=1:
         assert!(r < 1.0 + BPR_ALPHA);
     }
 
@@ -252,15 +217,14 @@ mod tests {
 
     #[test]
     fn long_span_gets_no_slack() {
-        // span-6 pipe at usage=capacity should match the pre-slack behavior.
+        // span-6 pipe has no slack: plain BPR at usage=capacity.
         let model = ResistanceModel;
         let r = model.effective_resistance(&pipe_with_span(0, 6, 10.0, 10.0));
         assert!((r - (1.0 + BPR_ALPHA)).abs() < 1e-12);
     }
 
-    /// `(ratio, cap, expected)` at alpha=0.05 / beta=4. The uncapped cases
-    /// pin the curve; the capped ones pin the bound. Ratios 57 and 247 are
-    /// the measured FPGA01 max_util at convergence and mid-run.
+    /// `(ratio, cap, expected)` at alpha=0.05 / beta=4: uncapped cases pin the
+    /// curve, capped ones pin the bound.
     #[test]
     fn bpr_multiplier_saturates_at_cap() {
         let cases: [(f64, f64, f64); 6] = [
@@ -269,7 +233,7 @@ mod tests {
             (0.5, 10.0, 1.0 + 0.05 * 0.5f64.powi(4)),
             // At capacity, still far under any sane cap.
             (1.0, 10.0, 1.05),
-            // Measured oversubscription: uncapped explodes, capped binds.
+            // Heavy oversubscription: uncapped explodes, capped binds.
             (57.0, f64::INFINITY, 1.0 + 0.05 * 57f64.powi(4)),
             (57.0, 10.0, 10.0),
             (247.0, 10.0, 10.0),

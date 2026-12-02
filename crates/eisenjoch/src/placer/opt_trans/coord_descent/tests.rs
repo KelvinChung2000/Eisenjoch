@@ -218,11 +218,9 @@ mod hardening_tests {
         assert_eq!(net.pipe_history[0], 0.0);
     }
 
-    /// The load-bearing test: two pipes that are IDENTICAL in every
-    /// `TileSpanCostKey` field share one `SpanCostTable` entry. If history
-    /// were folded into the bucketed cost it would collide; it must instead
-    /// survive as a per-pipe addend on the packed edge arrays that Dijkstra
-    /// actually reads.
+    /// Two pipes identical in every `TileSpanCostKey` field share a
+    /// `SpanCostTable` entry; history must survive as a per-pipe addend on the
+    /// packed edge arrays Dijkstra reads.
     #[test]
     fn history_survives_span_cost_table_bucketing() {
         for enable_table in [false, true] {
@@ -518,11 +516,9 @@ mod driver_hole_tests {
             .collect()
     }
 
-    /// In driver-rooted mode, `evaluate_cell_at` charges `weight * d` only for
-    /// non-driver pins, so a cell's own fanout exerts zero pull on it: the
-    /// driver's cost is identical at every legal position, and the argmin is
-    /// whatever the tie-break happens to pick. This is the mechanism behind
-    /// LUT->FF pairs only ever being tightened from the FF side.
+    /// In driver-rooted mode `evaluate_cell_at` charges only non-driver pins, so
+    /// a cell's own fanout exerts no pull: the driver's cost is identical at
+    /// every legal position and the argmin is a tie-break.
     #[test]
     fn driver_rooted_cost_is_flat_without_a_tension_term() {
         let profile = driver_cost_profile(0.0);
@@ -632,9 +628,8 @@ mod proximal_tests {
             .collect()
     }
 
-    /// The cell sits at node 0. Staying put must cost exactly what it cost
-    /// before the term existed — otherwise mu shifts the whole surface
-    /// instead of only pricing movement.
+    /// Staying put must cost the same as with mu = 0, or mu would shift the whole
+    /// surface instead of only pricing movement.
     #[test]
     fn proximal_is_zero_at_the_current_position() {
         let off = profile(0.0);
@@ -722,9 +717,8 @@ mod memory_bound_tests {
         (2 * r + 1) as usize
     }
 
-    /// The sequential and coloured sweeps refresh rows through
-    /// `refresh_dist_row`, which used to keep every settled node. A long net
-    /// settles its whole corridor, so its row grew with the chip.
+    /// Rows refreshed through `refresh_dist_row` must stay within the pin window
+    /// even when a long net settles its whole corridor.
     #[test]
     fn refreshed_row_keeps_only_the_window_around_pins() {
         let network = line(2000);
@@ -746,9 +740,8 @@ mod memory_bound_tests {
         }
     }
 
-    /// The Bresenham surrogate used to be written at every node of the chip
-    /// for every net. It is now the default path's window, so it must not
-    /// depend on the grid at all.
+    /// The Bresenham surrogate is written only within the pin window, so it must
+    /// not depend on the grid.
     #[test]
     fn surrogate_field_does_not_scale_with_grid_size() {
         let info = two_pin_net(0, 150);

@@ -11,24 +11,7 @@ use crate::placer::opt_trans::region_min::RegionMinPyramid;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-/// Best-first branch-and-bound search over a per-net region-min pyramid.
-///
-/// Guaranteed to return the same `(x, y, cost)` that a full grid scan would
-/// return under the frozen `dist_cache`. Typically visits orders of
-/// magnitude fewer grid points than fullscan because any quadtree cell whose
-/// admissible lower bound `L = Σ w_net · min_{node∈cell} dist[net][node]`
-/// already exceeds the current best is pruned.
-///
-/// Entry `(bound, level, cx, cy)` in the min-heap represents: "this
-/// pyramid cell covers a rectangle whose true minimum cost is ≥ `bound`".
-/// Since bounds are admissible and the heap pops monotonically, the first
-/// time a leaf (level 0) is popped its evaluated cost equals the true
-/// minimum; we continue popping in case later leaves have smaller cost.
-/// When the heap top's `bound ≥ best_cost`, no remaining region can
-/// improve — safe to terminate.
-/// Min-heap entry for the branch-and-bound pyramid search. Ordered by `bound`
-/// ascending; ties by `level` descending so coarser regions expand first
-/// (wider exploration).
+/// Min-heap entry ordered by `bound` ascending, ties by coarser `level` first.
 #[derive(Copy, Clone)]
 struct BbNode {
     bound: f64,
@@ -75,9 +58,8 @@ fn bb_active_nets(
     v
 }
 
-/// Compute the admissible lower bound at pyramid cell `(level, cx, cy)`.
-/// `level == 0` reads `dist_cache` directly (true cost); `level >= 1` reads
-/// the per-net region-min pyramid.
+/// Admissible lower bound at pyramid cell `(level, cx, cy)`; level 0 is the
+/// true cost from `dist_cache`.
 #[inline]
 fn bb_bound(
     active_nets: &[(usize, f64)],
@@ -105,12 +87,7 @@ fn bb_bound(
 }
 
 #[inline]
-fn bb_child_dims(
-    pyramids: &[RegionMinPyramid],
-    w: i32,
-    h: i32,
-    child_level: i32,
-) -> (i32, i32) {
+fn bb_child_dims(pyramids: &[RegionMinPyramid], w: i32, h: i32, child_level: i32) -> (i32, i32) {
     if child_level == 0 {
         (w, h)
     } else {
@@ -119,6 +96,9 @@ fn bb_child_dims(
     }
 }
 
+/// Best-first branch-and-bound over the region-min pyramid, returning the same
+/// `(x, y, cost)` as a full grid scan under the frozen `dist_cache`. Bounds are
+/// admissible, so once the heap top reaches the best cost nothing can improve.
 pub(super) fn bb_2d(
     cell_nets: &[(usize, usize)],
     model: &NetCostModel<'_>,
@@ -312,12 +292,8 @@ fn bb_2d_multi(
     (tied, best_cost, n_evals)
 }
 
-/// Branch-and-bound DCD sweep.
-///
-/// Process cells in `iter_order` (topo forward or reversed). For each cell:
-/// 1. Find ALL cost-tied optimum candidates via `bb_2d_multi`.
-/// 2. Prefer the current position when it is tied; otherwise use lexicographic order.
-/// 3. Commit cell to the winner.
+/// Cells run in `iter_order`; each takes its current position when that is
+/// among the cost-tied optima, else the lexicographically first.
 pub(super) fn place_dcd_sweep_jacobi_bb(
     inputs: &SweepInputs<'_>,
     state: SweepState<'_>,
@@ -340,10 +316,7 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
     } = state;
     let want_perf = crate::env::flag("EISENJOCH_OT_BB_PERF");
 
-    // Phase A (parallel): compute each cell's tied-cost candidate list against
-    // the frozen dist_cache. This is the expensive step and is embarrassingly
-    // parallel — all cells read the same frozen caches and write only into
-    // their own Vec slot.
+    // Tied-candidate lists against the frozen dist_cache, in parallel.
     let model = NetCostModel {
         net_infos,
         dist_cache,
@@ -368,7 +341,7 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
         })
         .collect();
 
-    // Phase B (sequential): commit in topo order.
+    // Commit in topo order.
     let mut moved = 0usize;
     let mut total_ties = 0usize;
     let mut total_evals = 0usize;
@@ -385,8 +358,6 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
             total_ties += 1;
         }
         if tied.is_empty() {
-            // No valid candidate position under the current dist_cache and
-            // validity mask — leave cell where it is.
             continue;
         }
 
@@ -399,13 +370,10 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
         };
         if new_gx != old_gx || new_gy != old_gy {
             if !mux_tracker.try_commit(ci, old_gx, old_gy, new_gx, new_gy) {
-                // Destination's mux slots are full — pick the next tied
-                // candidate that fits, preferring candidates that are not
-                // the current position.
-                let mut accepted = false;
+                // Full destination: take the next tied candidate that fits,
+                // preferring ones other than the current position.
                 for &(cx, cy) in tied.iter() {
                     if cx == old_gx && cy == old_gy {
-                        accepted = true;
                         break;
                     }
                     if mux_tracker.try_commit(ci, old_gx, old_gy, cx, cy) {
@@ -424,12 +392,8 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
                             });
                         }
                         moved += 1;
-                        accepted = true;
                         break;
                     }
-                }
-                if !accepted {
-                    // All tied candidates full — leave cell at old position.
                 }
                 continue;
             }
@@ -451,16 +415,10 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
         }
     }
 
-    // Swap-move pass: escape coupled-move local minima. When a cell's
-    // frozen-field argmin tile is occupied (so the cell could not move there in
-    // Phase B), try swapping it with an occupant of that tile. A swap is
-    // capacity-neutral (each tile loses one cell and gains one), so the
-    // MuxSlotTracker counts stay correct without any update — provided both
-    // cells have the same external-fanout status (only such cells are counted).
-    // The only other requirements are mutual validity and a strict cost
-    // decrease under the frozen dist_cache. Gated behind EISENJOCH_OT_SWAP_MOVES=1.
+    // `EISENJOCH_OT_SWAP_MOVES=1`: when a cell's argmin tile is occupied, swap
+    // with an occupant on a strict frozen-field cost decrease. Swapping cells of
+    // equal external-fanout status leaves `MuxSlotTracker` counts valid.
     if crate::env::flag("EISENJOCH_OT_SWAP_MOVES") {
-        // Tile -> occupant cell indices, from post-Phase-B positions.
         let mut occ: FxHashMap<(i32, i32), Vec<usize>> = FxHashMap::default();
         for ci in 0..cell_x.len() {
             if cell_net_map.map[ci].is_empty() {
@@ -509,8 +467,7 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
             if !cur_i.is_finite() || !want_i.is_finite() {
                 continue;
             }
-            // Candidate occupants of the desired tile (clone to drop the borrow
-            // on `occ` before any mutation below).
+            // Cloned so `occ` can be mutated below.
             let cand: Vec<usize> = match occ.get(&(tx, ty)) {
                 Some(v) => v
                     .iter()
@@ -567,7 +524,6 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
                     }
                     swapped[ci] = true;
                     swapped[j] = true;
-                    // Maintain the occupancy index: ci now at (tx,ty), j at old.
                     if let Some(v) = occ.get_mut(&(tx, ty)) {
                         if let Some(pos) = v.iter().position(|&c| c == j) {
                             v[pos] = ci;
@@ -601,14 +557,8 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
     moved
 }
 
-/// Sequential DCD sweep with bisection search and live dist_cache refresh.
-///
-/// Cells are processed in topological order (drivers before sinks). For each
-/// cell we bisect on x, then on y, accepting only strict energy decreases.
-/// After committing, nets where this cell is the driver have their Dial soft
-/// costs recomputed so the next cell evaluates against the live field. Pipe
-/// usage / R_eff stay frozen within the sweep; the outer loop refreshes them
-/// between sweeps.
+/// Cells in topological order bisect x then y, accepting strict decreases, then
+/// refresh the nets they drive. Pipe usage stays frozen until the outer loop.
 pub(super) fn place_dcd_sweep_sequential_bisection(
     inputs: &SweepInputs<'_>,
     state: SweepState<'_>,
@@ -672,7 +622,6 @@ pub(super) fn place_dcd_sweep_sequential_bisection(
             continue;
         }
 
-        // Commit: update position, pin nodes.
         cell_x[ci] = network.net_to_tile(new_gx as f64);
         cell_y[ci] = network.net_to_tile(new_gy as f64);
         let new_node = coord_to_node(network, new_gx, new_gy);
@@ -680,10 +629,8 @@ pub(super) fn place_dcd_sweep_sequential_bisection(
             net_infos[net_idx].pins[pin_idx].node = new_node;
         }
 
-        // Region-aware refresh: only rebuild dist_cache when the cell crosses
-        // a coarse region boundary. Within-region moves leave the resistance
-        // field's apparent cost approximately unchanged, so we can defer the
-        // path refresh to the between-sweep solve.
+        // Refresh only when the cell crosses a coarse region boundary; moves
+        // within a region barely change the apparent cost.
         let r = cfg.bisect_refresh_region.max(1);
         let crossed_region = (old_gx / r) != (new_gx / r) || (old_gy / r) != (new_gy / r);
         let t1 = std::time::Instant::now();

@@ -1,14 +1,11 @@
-//! Validators for the database-driven packer.
-//!
-//! Validators check whether two cells can be packed together by examining
-//! their extracted tags and the current cluster state.
+//! Checks whether two cells may be packed together, from their tags and the
+//! current cluster.
 
 use super::extractor::ResourceConstraint;
 use super::tagger::CellTagger;
 use crate::context::Context;
 use crate::netlist::CellId;
 
-/// Trait for checking whether two cells can be packed together.
 pub trait Validator {
     fn check(
         &self,
@@ -19,7 +16,7 @@ pub trait Validator {
     ) -> Result<(), String>;
 }
 
-/// Ensures cells sharing a wire drive the same net (with same inversion).
+/// Cells sharing a wire must drive the same net with the same inversion.
 pub struct SharedWireValidator;
 
 impl Validator for SharedWireValidator {
@@ -71,7 +68,7 @@ impl Validator for SharedWireValidator {
     }
 }
 
-/// Ensures the tile has capacity for one more cell of this type.
+/// The tile must have a free BEL for one more cell of this type.
 pub struct SiteCapacityValidator;
 
 impl Validator for SiteCapacityValidator {
@@ -93,7 +90,6 @@ impl Validator for SiteCapacityValidator {
             return Ok(());
         }
 
-        // Count how many cells of the same type are already in the cluster
         let base_cell = ctx.design.cell(base);
         let cluster_root = base_cell.cluster.unwrap_or(base);
 
@@ -107,7 +103,6 @@ impl Validator for SiteCapacityValidator {
             None => 0,
         };
 
-        // Check against BEL count in any compatible tile type
         let chipdb = ctx.chipdb();
         let max_count = new_tags
             .compatible_tile_types

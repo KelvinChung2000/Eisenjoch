@@ -1,15 +1,12 @@
-//! Cell metadata extractors for the database-driven packer.
-//!
-//! Extractors analyze cells and the chipdb to produce typed constraints
-//! and compatibility information used by validators during packing.
+//! Per-cell constraints and compatible tile types read from the chipdb, for
+//! the packer's validators.
 
 use crate::context::Context;
 use crate::netlist::{CellId, NetId};
 
-/// Typed resource constraint (NOT stringly-typed).
 #[derive(Debug, Clone)]
 pub enum ResourceConstraint {
-    /// Cell uses a shared wire; net must agree across all users of that wire.
+    /// Every user of a shared wire must agree on its net.
     SharedWire {
         wire_index: i32,
         tile_type: i32,
@@ -18,19 +15,16 @@ pub enum ResourceConstraint {
     },
 }
 
-/// Extracted metadata for a single cell.
 #[derive(Debug, Default)]
 pub struct CellTags {
     pub constraints: Vec<ResourceConstraint>,
     pub compatible_tile_types: Vec<i32>,
 }
 
-/// Trait for extracting cell metadata from the chipdb.
 pub trait Extractor {
     fn extract(&self, ctx: &Context, cell: CellId, tags: &mut CellTags);
 }
 
-/// Extracts compatible tile types for a cell based on its type.
 pub struct TileTypeExtractor;
 
 impl Extractor for TileTypeExtractor {
@@ -41,7 +35,6 @@ impl Extractor for TileTypeExtractor {
     }
 }
 
-/// Extracts shared wire constraints from the chipdb topology.
 pub struct SharedWireExtractor;
 
 impl Extractor for SharedWireExtractor {

@@ -8,11 +8,8 @@ use rustc_hash::FxHashMap;
 
 use super::Context;
 
-/// One bucket's BELs seen as a tile grid.
-///
-/// A bucket list is in chipdb order -- ascending tile index `y * width + x`,
-/// then slot -- so each tile's BELs are one contiguous run of it, found by
-/// binary search. That is why no bucket carries a per-tile table.
+/// One bucket's BELs as a tile grid. Lists are in chipdb order (tile `y * width + x`,
+/// then slot), so each tile is one contiguous run, found by binary search.
 #[derive(Clone, Copy)]
 pub struct BucketGrid<'a> {
     bels: &'a [BelId],
@@ -51,7 +48,6 @@ impl<'a> BucketGrid<'a> {
         self.tiles_span(tile, tile)
     }
 
-    /// The tile coordinates of one of the grid's BELs.
     pub fn xy(&self, bel: BelId) -> (i32, i32) {
         (bel.tile() % self.width, bel.tile() / self.width)
     }
@@ -87,22 +83,19 @@ impl Context {
             .unwrap_or(cell_type)
     }
 
-    /// Register a cell type alias: cells of type `cell_type` will be placed
-    /// on BELs of type `bel_type`.
     pub fn add_cell_type_alias(&mut self, cell_type: &str, bel_type: &str) {
         let ct = self.id(cell_type);
         let bt = self.id(bel_type);
         self.cell_type_aliases.insert(ct, bt);
     }
 
-    /// The BELs of a bucket (resolves aliases), in chipdb order.
     fn bucket_bel_ids(&self, bucket: IdString) -> &[BelId] {
         self.bucket_bels
             .get(&self.resolve_bucket(bucket))
             .map_or(&[], |v| v)
     }
 
-    /// All BELs belonging to a given bucket (resolves aliases).
+    /// Resolves aliases.
     pub fn bels_for_bucket(&self, bucket: IdString) -> impl Iterator<Item = super::Bel<'_>> {
         self.bucket_bel_ids(bucket)
             .iter()
@@ -130,7 +123,6 @@ impl Context {
             .unwrap_or_else(|| Arc::from([]))
     }
 
-    /// A tile-grid view of a list obtained from this context.
     pub fn bucket_grid<'a>(&self, bels: &'a [BelId]) -> BucketGrid<'a> {
         BucketGrid::new(bels, self.chipdb.width(), self.chipdb.height())
     }
@@ -144,7 +136,6 @@ impl Context {
             .find(|&bel| self.chipdb.bel_loc(bel).z == loc.z)
     }
 
-    /// Populate the bel bucket cache by scanning all BELs in the chip database.
     pub fn populate_bel_buckets(&mut self) {
         let mut lists: FxHashMap<IdString, Vec<BelId>> = FxHashMap::default();
         for bel in self.chipdb.bels() {
@@ -162,14 +153,13 @@ impl Context {
         }
     }
 
-    /// Get all unique bel bucket names (sorted by IdString index for determinism).
+    /// Sorted by IdString index for determinism.
     pub fn bel_buckets(&self) -> Vec<IdString> {
         let mut buckets: Vec<IdString> = self.bucket_bels.keys().copied().collect();
         buckets.sort_by_key(|id| id.index());
         buckets
     }
 
-    /// Check whether a BEL falls within a region constraint.
     pub fn is_bel_in_region(&self, bel: BelId, region_idx: u32) -> bool {
         let region = self.design.region(region_idx);
         let loc = self.bel(bel).loc();
@@ -208,9 +198,7 @@ impl Context {
             .map(move |i| bels[i])
     }
 
-    /// Check whether any BEL of the given type exists in the chipdb (resolves aliases).
-    ///
-    /// Requires `populate_bel_buckets()` to have been called first.
+    /// Resolves aliases. Requires [`Self::populate_bel_buckets`] first.
     pub fn has_bel_type(&self, bel_type: IdString) -> bool {
         !self.bucket_bel_ids(bel_type).is_empty()
     }

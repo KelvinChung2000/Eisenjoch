@@ -9,24 +9,17 @@ use super::PlacerError;
 use crate::placer::init;
 use crate::placer::validate;
 
-/// Setup data returned by [`PlacerPipeline::prepare`].
+/// Movable cells and their initial positions, returned by [`PlacerPipeline::prepare`].
 pub struct PlacerSetup {
-    /// Map from CellId to contiguous index.
     pub cell_to_idx: FxHashMap<CellId, usize>,
-    /// Map from contiguous index to CellId.
     pub idx_to_cell: Vec<CellId>,
-    /// Initial X positions (from BEL locations).
     pub cell_x: Vec<f64>,
-    /// Initial Y positions (from BEL locations).
     pub cell_y: Vec<f64>,
 }
 
-/// Common pre/post phases shared by all placement algorithms.
 pub struct PlacerPipeline;
 
 impl PlacerPipeline {
-    /// Standard pre-placement: seed RNG, initial random placement, collect movable
-    /// cells, and initialize continuous positions from placed BEL locations.
     pub fn prepare(ctx: &mut Context, seed: u64) -> Result<PlacerSetup, PlacerError> {
         ctx.reseed_rng(seed);
         init::initial_placement(ctx)?;
@@ -43,17 +36,10 @@ impl PlacerPipeline {
         })
     }
 
-    /// Lightweight init for discrete placers (SA) that don't need continuous positions.
+    /// Init for discrete placers that don't need continuous positions.
     ///
-    /// `initial_placement` shuffles every cell onto a random BEL of its type.
-    /// `init_strategy.place_boundary_cells` then refines BEL choice for boundary
-    /// cells (IOBs, clock buffers) according to the strategy: random strategies
-    /// keep the shuffle, graph-aware strategies (Centroid / Topological)
-    /// re-bind each boundary cell to a BEL informed by its connected logic.
-    ///
-    /// `EISENJOCH_PIN_BOUNDARY` (default on) freezes boundary cells at that BEL so
-    /// the OT solver cannot relocate them. Set `EISENJOCH_PIN_BOUNDARY=0` to leave
-    /// boundary cells movable.
+    /// `EISENJOCH_PIN_BOUNDARY` (default on) locks boundary cells (IOBs, clock
+    /// buffers) at their initial BEL; `=0` leaves them movable.
     pub fn prepare_discrete(ctx: &mut Context, seed: u64) -> Result<(), PlacerError> {
         ctx.reseed_rng(seed);
         let strategy = InitStrategy::from_env_or(InitStrategy::Topological);
@@ -67,7 +53,6 @@ impl PlacerPipeline {
         Ok(())
     }
 
-    /// Standard post-placement validation.
     pub fn validate(ctx: &Context) -> Result<(), PlacerError> {
         validate::validate_all_placed(ctx)?;
         validate::validate_region_constraints(ctx)?;

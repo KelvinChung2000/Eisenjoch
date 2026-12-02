@@ -175,9 +175,8 @@ impl AccessDemand {
     ) -> Vec<(BelId, u32)> {
         let mut nearby = Vec::new();
         if let Some(&(first, _)) = candidates.peek() {
-            // Keep the transport solution's tile priority. First-switch
-            // pressure measures local competition and cannot price the new
-            // inter-tile traffic created by moving a cell to another tile.
+            // Stay on the transport solution's tile: first-switch pressure cannot
+            // price the inter-tile traffic a move to another tile creates.
             while let Some(slot) = candidates.next_if(|(bel, _)| bel.tile() == first.tile()) {
                 nearby.push(slot);
             }

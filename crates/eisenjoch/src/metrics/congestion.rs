@@ -1,59 +1,42 @@
-//! Edge-based directional congestion estimation.
-//!
-//! Estimates routing congestion by tracking per-edge demand using Bresenham
-//! lines from net drivers to sinks. Each tile boundary has two edges (East
-//! and South). West/North edges are the East/South edges of adjacent tiles.
+//! Congestion estimated from Bresenham driver-to-sink lines. Each tile owns its
+//! east and south edges; west and north are its neighbours' east and south.
 
 use crate::context::Context;
 use crate::netlist::NetId;
 use rayon::prelude::*;
 
-/// Direction of a tile-boundary edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
-    /// East-West boundary (horizontal routing crossing a vertical edge).
+    /// Crosses an east edge.
     Horizontal,
-    /// North-South boundary (vertical routing crossing a horizontal edge).
+    /// Crosses a south edge.
     Vertical,
 }
 
-/// Congestion estimation report.
 #[derive(Debug, Clone)]
 pub struct CongestionReport {
-    /// East-edge demand grid [y][x] -- number of nets crossing the east boundary of tile (x,y).
+    /// `[y][x]`: nets crossing the east edge of tile (x, y).
     pub h_demand: Vec<Vec<f64>>,
-    /// South-edge demand grid [y][x] -- number of nets crossing the south boundary of tile (x,y).
+    /// `[y][x]`: nets crossing the south edge of tile (x, y).
     pub v_demand: Vec<Vec<f64>>,
-    /// Horizontal congestion ratio (h_demand / h_capacity).
     pub h_congestion: Vec<Vec<f64>>,
-    /// Vertical congestion ratio (v_demand / v_capacity).
     pub v_congestion: Vec<Vec<f64>>,
-    /// Maximum congestion ratio across all edges.
     pub max_congestion: f64,
-    /// Average congestion ratio across all edges.
     pub avg_congestion: f64,
-    /// Tile coordinate of the most congested edge.
     pub hotspot: (i32, i32),
-    /// Axis of the most congested edge.
     pub hotspot_axis: Axis,
-    /// Edges with congestion above the given threshold: (x, y, axis, congestion).
+    /// Edges above the threshold, as `(x, y, axis, congestion)`.
     pub hot_edges: Vec<(i32, i32, Axis, f64)>,
 }
 
-/// Compute points along a Bresenham line from (x0, y0) to (x1, y1).
-///
-/// Returns all integer grid points along the line, including both endpoints.
-/// Handles all octants (steep, shallow, positive and negative directions).
+/// Grid points from (x0, y0) to (x1, y1), both endpoints included.
 pub fn bresenham_line(x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<(i32, i32)> {
     let mut points = Vec::new();
     bresenham_line_into(&mut points, x0, y0, x1, y1);
     points
 }
 
-/// As [`bresenham_line`], writing into a caller-owned buffer.
-///
-/// Callers that trace a line per driver-sink pair reuse one buffer across a
-/// whole net rather than allocating per pair.
+/// As [`bresenham_line`], into a reusable buffer.
 pub fn bresenham_line_into(points: &mut Vec<(i32, i32)>, x0: i32, y0: i32, x1: i32, y1: i32) {
     points.clear();
 
@@ -66,7 +49,6 @@ pub fn bresenham_line_into(points: &mut Vec<(i32, i32)>, x0: i32, y0: i32, x1: i
     let mut y = y0;
 
     if dx >= dy {
-        // Shallow line (more horizontal)
         let mut err = dx / 2;
         for _ in 0..=dx {
             points.push((x, y));
@@ -78,7 +60,6 @@ pub fn bresenham_line_into(points: &mut Vec<(i32, i32)>, x0: i32, y0: i32, x1: i
             x += sx;
         }
     } else {
-        // Steep line (more vertical)
         let mut err = dy / 2;
         for _ in 0..=dy {
             points.push((x, y));
@@ -92,11 +73,8 @@ pub fn bresenham_line_into(points: &mut Vec<(i32, i32)>, x0: i32, y0: i32, x1: i
     }
 }
 
-/// Compute per-tile capacity grids from wire counts.
-///
-/// Returns `(h_capacity, v_capacity)` where each entry is
-/// `max(nwires / 4, 1.0)`.  `h_capacity[y][x]` represents the east-edge
-/// capacity of tile (x, y) and `v_capacity[y][x]` the south-edge capacity.
+/// `(east, south)` edge capacity per tile, `max(nwires / 4, 1)`: the generic
+/// chipdb has no per-direction wire types.
 pub fn compute_tile_capacities(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
     let w = ctx.chipdb().width();
     let h = ctx.chipdb().height();
@@ -119,16 +97,7 @@ pub fn compute_tile_capacities(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) 
     (h_capacity, v_capacity)
 }
 
-/// Estimate routing congestion using edge-based demand with Bresenham lines.
-///
-/// For each alive net with a placed driver and sinks, draws Bresenham lines
-/// from driver to each sink. Each consecutive tile pair in the line increments
-/// the appropriate edge demand counter.
-///
-/// Edge capacity is estimated as total_wires / 4 per direction (since we don't
-/// have per-direction wire type info in the generic chipdb).
-///
-/// Uses rayon for parallel demand accumulation across nets.
+/// Demand from [`compute_net_demand`] against [`compute_tile_capacities`].
 pub fn estimate_congestion(ctx: &Context, threshold: f64) -> CongestionReport {
     let w = ctx.chipdb().width();
     let h = ctx.chipdb().height();
@@ -137,10 +106,8 @@ pub fn estimate_congestion(ctx: &Context, threshold: f64) -> CongestionReport {
 
     let (h_capacity, v_capacity) = compute_tile_capacities(ctx);
 
-    // Collect net indices for parallel iteration.
     let net_indices: Vec<NetId> = ctx.design.iter_alive_nets().map(|(idx, _)| idx).collect();
 
-    // Parallel demand accumulation with per-thread grids, then reduce.
     let (h_demand, v_demand) = net_indices
         .par_iter()
         .fold(
@@ -179,7 +146,6 @@ pub fn estimate_congestion(ctx: &Context, threshold: f64) -> CongestionReport {
     }
 }
 
-/// Result of computing congestion ratios from demand and capacity grids.
 pub struct CongestionRatios {
     pub h_congestion: Vec<Vec<f64>>,
     pub v_congestion: Vec<Vec<f64>>,
@@ -190,7 +156,6 @@ pub struct CongestionRatios {
     pub hot_edges: Vec<(i32, i32, Axis, f64)>,
 }
 
-/// Compute congestion ratios from demand and capacity grids.
 pub fn compute_congestion_ratios(
     h_demand: &[Vec<f64>],
     v_demand: &[Vec<f64>],
@@ -260,9 +225,7 @@ pub fn compute_congestion_ratios(
     result
 }
 
-/// Build demand grids by iterating all alive nets and tracing Bresenham lines.
-///
-/// Returns `(h_demand, v_demand)` grids of size `[grid_h][grid_w]`.
+/// `(east, south)` edge demand grids, `[grid_h][grid_w]`.
 pub fn compute_net_demand(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
     let w = ctx.chipdb().width();
     let h = ctx.chipdb().height();
@@ -279,7 +242,6 @@ pub fn compute_net_demand(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
     (h_demand, v_demand)
 }
 
-/// Accumulate demand from a single net into local demand grids.
 fn accumulate_net_demand(
     ctx: &Context,
     net_idx: NetId,
@@ -315,15 +277,8 @@ fn accumulate_net_demand(
     }
 }
 
-/// Given a Bresenham line (sequence of grid points), accumulate edge crossings
-/// into demand grids. Each consecutive pair of points updates the appropriate
-/// edge counter based on the direction of movement.
-///
-/// `weight` controls the increment: use +1.0 to add demand, -1.0 to remove it.
-/// When subtracting, demand is clamped to zero to avoid negative values.
-///
-/// `h_demand[y][x]` tracks east-edge crossings at tile (x,y).
-/// `v_demand[y][x]` tracks south-edge crossings at tile (x,y).
+/// Add `weight` to each edge a Bresenham line crosses; a negative weight
+/// removes demand, clamped at zero.
 pub fn accumulate_edge_crossings(
     points: &[(i32, i32)],
     grid_w: i32,

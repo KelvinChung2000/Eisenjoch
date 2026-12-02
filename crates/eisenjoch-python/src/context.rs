@@ -33,14 +33,7 @@ use std::path::Path;
 
 use crate::reports::{PyBackAnnotation, PyFasmFeature, PyTimingReport, PyUtilizationReport};
 
-// ---------------------------------------------------------------------------
-// PyContext
-// ---------------------------------------------------------------------------
-
-/// Main Context class exposed to Python.
-///
-/// Wraps the Rust `Context` (chip database + design netlist + placement/routing
-/// state).
+/// A chip database, a design netlist and their placement and routing state.
 #[pyclass(name = "Context")]
 pub struct PyContext {
     ctx: Context,
@@ -91,9 +84,6 @@ impl PyContext {
     }
 
     /// Load a Yosys JSON netlist into the design.
-    ///
-    /// Args:
-    ///     path: Path to a Yosys JSON file.
     fn load_design(&mut self, path: &str) -> PyResult<()> {
         let json_str = std::fs::read_to_string(path)
             .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to read {}: {}", path, e)))?;
@@ -103,10 +93,7 @@ impl PyContext {
         Ok(())
     }
 
-    /// Run the packer on the design.
-    ///
-    /// Args:
-    ///     plugin: Path to a packer plugin (not yet implemented).
+    /// Run the packer. `plugin`, a packer plugin path, is not yet implemented.
     #[pyo3(signature = (*, plugin=None))]
     fn pack(&mut self, plugin: Option<&str>) -> PyResult<()> {
         if plugin.is_some() {
@@ -118,11 +105,7 @@ impl PyContext {
             .map_err(|e| PyRuntimeError::new_err(format!("Packer error: {}", e)))
     }
 
-    /// Add a region constraint.
-    ///
-    /// Args:
-    ///     name: Region name.
-    ///     rects: List of [x0, y0, x1, y1] rectangles.
+    /// Add a region of [x0, y0, x1, y1] tile rectangles and return its index.
     fn add_region(&mut self, name: &str, rects: Vec<[i32; 4]>) -> PyResult<u32> {
         let id = self.ctx.id_pool.intern(name);
         let idx = self.ctx.design.add_region(id);
@@ -133,11 +116,7 @@ impl PyContext {
         Ok(idx)
     }
 
-    /// Constrain a cell to a region.
-    ///
-    /// Args:
-    ///     cell: Cell name.
-    ///     region: Region index (from add_region).
+    /// Constrain a cell to a region index returned by add_region.
     fn constrain_cell_to_region(&mut self, cell: &str, region: u32) -> PyResult<()> {
         let cell_id = self.ctx.id_pool.intern(cell);
         let cell_idx = self
@@ -149,7 +128,6 @@ impl PyContext {
         Ok(())
     }
 
-    /// Constrain multiple cells to a region.
     fn constrain_cells_to_region(&mut self, cells: Vec<String>, region: u32) -> PyResult<()> {
         for cell in &cells {
             self.constrain_cell_to_region(cell, region)?;
@@ -163,10 +141,8 @@ impl PyContext {
             .map_err(|e| PyRuntimeError::new_err(format!("Save checkpoint error: {}", e)))
     }
 
-    /// Load a checkpoint and restore placements/routes.
-    ///
-    /// Restored cells are placed as Fixed, so subsequent place()/route()
-    /// calls will skip them and only handle new/changed cells and nets.
+    /// Load a checkpoint. Restored cells are Fixed, so later place()/route() calls
+    /// only handle new or changed cells and nets.
     fn load_checkpoint(&mut self, path: &str) -> PyResult<()> {
         let cp = checkpoint::Checkpoint::load_from_file(Path::new(path))
             .map_err(|e| PyRuntimeError::new_err(format!("Load checkpoint error: {}", e)))?;
@@ -175,24 +151,13 @@ impl PyContext {
         Ok(())
     }
 
-    /// Register a cell type alias for BEL bucket mapping.
-    ///
-    /// Cells of `cell_type` will be placed on BELs of `bel_type`.
-    /// Use this for architectures where netlist cell types differ from chipdb BEL types.
+    /// Place cells of `cell_type` on BELs of `bel_type`, for netlists whose cell types
+    /// differ from the chipdb's BEL types.
     fn add_cell_type_alias(&mut self, cell_type: &str, bel_type: &str) {
         self.ctx.add_cell_type_alias(cell_type, bel_type);
     }
 
-    /// Lock a cell to a specific BEL before placement.
-    ///
-    /// The BEL is identified by tile coordinates (x, y) and a BEL name
-    /// (e.g. "IO0", "L0_LUT", "L0_FF").
-    ///
-    /// Args:
-    ///     cell: Cell name.
-    ///     x: Tile X coordinate.
-    ///     y: Tile Y coordinate.
-    ///     bel_name: Name of the BEL within the tile.
+    /// Lock a cell before placement to BEL `bel_name` (e.g. "IO0", "L0_LUT") of tile (x, y).
     fn place_cell(&mut self, cell: &str, x: i32, y: i32, bel_name: &str) -> PyResult<()> {
         use ::eisenjoch::chipdb::BelId;
         use ::eisenjoch::common::PlaceStrength;
@@ -389,14 +354,12 @@ impl PyContext {
         }
         use ::eisenjoch::router::net::collect_routable_nets;
 
-        // Collect nets, optionally filtering out those touching unplaced
-        // or IO/packer cells (whose routing may not be modeled).
+        // IO and packer cells are skipped because their routing may not be modelled.
         let nets = if skip_unplaced {
             collect_routable_nets(&self.ctx)
                 .into_iter()
                 .filter(|&net_idx| {
                     let net = self.ctx.net(net_idx);
-                    // Skip nets driven by unplaced or IO/packer cells
                     if let Some(dp) = net.driver_cell_port() {
                         let cell = self.ctx.cell(dp.cell);
                         if cell.bel().is_none() {
@@ -407,7 +370,6 @@ impl PyContext {
                             return false;
                         }
                     }
-                    // Skip nets with any unplaced or IO/packer sink cell
                     net.users().iter().all(|user| {
                         if !user.is_valid() {
                             return true;
@@ -488,11 +450,7 @@ impl PyContext {
             .map_err(|e| PyRuntimeError::new_err(format!("Route timing refinement error: {e:#}")))
     }
 
-    /// Constrain a clock net to a frequency; raises ValueError for an unknown net.
-    ///
-    /// Args:
-    ///     net_name: Name of the clock net.
-    ///     freq_mhz: Clock frequency in MHz.
+    /// Constrain a clock net to `freq_mhz`; raises ValueError for an unknown net.
     #[pyo3(signature = (net_name, *, freq_mhz))]
     fn add_clock(&mut self, net_name: &str, freq_mhz: f64) -> PyResult<()> {
         let period_ps = clock_period_ps(freq_mhz)?;
@@ -618,10 +576,7 @@ impl PyContext {
         Ok(serde_json::to_string_pretty(&json).expect("a JSON value serialises"))
     }
 
-    /// Generate a resource utilization report.
-    ///
-    /// Returns:
-    ///     A UtilizationReport with per-resource-type usage.
+    /// Per-resource-type utilization report.
     fn utilization_report(&self) -> PyUtilizationReport {
         let report = self.ctx.utilization_report();
         let rows = report
@@ -638,15 +593,10 @@ impl PyContext {
         }
     }
 
-    /// Compute spatial placement density using a sliding window.
+    /// Placement density over `window` x `window` tile regions.
     ///
-    /// Divides the chip into regions of `window` x `window` tiles and computes
-    /// the fraction of BELs occupied in each region. Returns a dict with:
-    ///   - max_density: highest regional density (0.0-1.0)
-    ///   - avg_density: average regional density
-    ///   - hotspot: (x, y) tile coords of the densest region's top-left corner
-    ///   - hot_regions: count of regions above 50% density
-    ///   - grid: list of (x, y, density) for regions above 50%
+    /// Returns a dict: max_density and avg_density (0.0-1.0), hotspot (top-left tile of
+    /// the densest region), hot_regions (count above 50%) and grid ((x, y, density) of those).
     #[pyo3(signature = (window=10))]
     fn placement_density<'py>(
         &self,
@@ -692,9 +642,7 @@ impl PyContext {
         ::eisenjoch::metrics::total_hpwl(&self.ctx)
     }
 
-    /// Ideal-clustering HPWL lower bound: sum over nets of the bbox of the
-    /// net's locked (IO-fixed) cells only. Strict lower bound under any
-    /// placement of movable cells.
+    /// HPWL lower bound: each net's bbox over its locked (IO-fixed) cells only.
     fn total_hpwl_locked_only(&self) -> f64 {
         ::eisenjoch::metrics::total_hpwl_locked_only(&self.ctx)
     }

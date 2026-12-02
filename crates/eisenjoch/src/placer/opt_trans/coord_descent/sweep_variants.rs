@@ -12,22 +12,12 @@ use crate::placer::opt_trans::network::PipeNetwork;
 use crate::placer::opt_trans::path_solver::WorkspacePool;
 use rayon::prelude::*;
 
-/// DIAGNOSTIC (EISENJOCH_OT_COLOR_DIAG=1): measure the cell net-adjacency coloring
-/// that colored Gauss-Seidel would use, then exit. High-fanout nets form huge
-/// cliques that blow up the chromatic number, so nets with more than
-/// `EISENJOCH_OT_COLOR_FANOUT` (default 16) movable cells are excluded from the
-/// conflict graph. If the resulting color count C is small (tens), colored-GS is
-/// viable (C incremental refreshes per sweep); if large, a spatial decomposition
-/// is needed instead.
-/// Greedy net-adjacency coloring of cells for colored Gauss-Seidel. Two cells
-/// receive distinct colors iff they share a net with at most `fanout_threshold`
-/// movable cells. High-fanout nets (clocks) are EXCLUDED from the conflict graph
-/// — they form huge cliques that would explode the color count; same-color cells
-/// may share a high-fanout net and update with mild staleness, which is
-/// acceptable since their per-pin pull is small and averaged.
+/// Greedy coloring where cells sharing a net of at most `fanout_threshold`
+/// movable cells get distinct colors. High-fanout nets are left out: they form
+/// cliques that explode the color count, and their small per-pin pull tolerates
+/// staleness.
 pub(super) struct CellColoring {
-    /// Per-cell color id in `0..num_colors`. Cells with no low-fanout net still
-    /// get a valid color (0) — they are trivially independent.
+    /// Cells with no low-fanout net get color 0.
     colors: Vec<u32>,
     pub(super) num_colors: u32,
     n_low_fanout_nets: usize,
@@ -63,8 +53,7 @@ pub(super) fn build_cell_coloring(
         }
     }
 
-    // Approx degree = sum over low-fanout nets of (net_size - 1). Used only to
-    // order cells largest-first (Welsh-Powell) for a tighter color count.
+    // Approximate degree, used only to order cells largest-first (Welsh-Powell).
     let mut degree: Vec<u32> = vec![0; n];
     for cells in net_cells.iter() {
         let k = cells.len();
@@ -77,7 +66,7 @@ pub(super) fn build_cell_coloring(
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_unstable_by(|&a, &b| degree[b].cmp(&degree[a]));
 
-    // Greedy coloring with a stamp-based forbidden set (no per-cell allocation).
+    // A stamp-based forbidden set avoids per-cell allocation.
     let mut colors: Vec<u32> = vec![u32::MAX; n];
     let mut stamp: Vec<u32> = vec![0u32; 1];
     let mut cur_stamp = 0u32;
@@ -108,9 +97,7 @@ pub(super) fn build_cell_coloring(
             num_colors = chosen + 1;
         }
     }
-    // Cells touched by no low-fanout net never entered the loop body's forbidden
-    // path but still got a color (the loop colors every cell). num_colors >= 1
-    // whenever n > 0.
+    // Keeps `num_colors >= 1` whenever there are cells.
     if num_colors == 0 {
         num_colors = 1;
     }
@@ -124,7 +111,8 @@ pub(super) fn build_cell_coloring(
     }
 }
 
-/// DIAGNOSTIC (EISENJOCH_OT_COLOR_DIAG=1): print the coloring stats and exit.
+/// `EISENJOCH_OT_COLOR_DIAG=1`: print coloring stats and exit. Nets with more
+/// than `EISENJOCH_OT_COLOR_FANOUT` movable cells stay out of the conflict graph.
 pub(super) fn measure_cell_coloring(net_infos: &[NetInfo], cell_net_map: &CellNetMap, n: usize) {
     let threshold = crate::env::var::<usize>("EISENJOCH_OT_COLOR_FANOUT").unwrap_or(16);
     let col = build_cell_coloring(net_infos, cell_net_map, n, threshold);
@@ -147,12 +135,9 @@ pub(super) fn measure_cell_coloring(net_infos: &[NetInfo], cell_net_map: &CellNe
     std::process::exit(0);
 }
 
-/// DIAGNOSTIC sweep: move each cell to its true-HPWL optimum (the median of its
-/// connected nets' other-pin bbox bounds) against frozen positions, then commit
-/// with the capacity gate. Bypasses the dist_cache/Dijkstra star objective
-/// entirely. Compare its HPWL trajectory against the star sweeps: if median wins
-/// big, objective fidelity is the cap; if it ties, the convergence/local-CD
-/// paradigm is the cap.
+/// Diagnostic: move each cell to its true-HPWL optimum, the median of its nets'
+/// other-pin bounds, ignoring the dist_cache objective, to tell objective
+/// fidelity apart from local-descent limits.
 pub(super) fn place_dcd_sweep_median(inputs: &SweepInputs<'_>, state: SweepState<'_>) -> usize {
     let SweepInputs {
         cell_net_map,
@@ -170,9 +155,8 @@ pub(super) fn place_dcd_sweep_median(inputs: &SweepInputs<'_>, state: SweepState
     let n = cell_x.len();
     let width = network.width as usize;
 
-    // Phase 1: parallel — each cell computes its median target against frozen
-    // positions. The cell's HPWL contribution is piecewise-linear convex in x
-    // (and y); the minimizer is the median of the per-net {lo, hi} breakpoints.
+    // HPWL is piecewise-linear convex per axis, minimized at the median of the
+    // per-net {lo, hi} breakpoints.
     let best: Vec<(i32, i32)> = (0..n)
         .into_par_iter()
         .map(|ci| {
@@ -225,8 +209,7 @@ pub(super) fn place_dcd_sweep_median(inputs: &SweepInputs<'_>, state: SweepState
         })
         .collect();
 
-    // Phase 2: serial commit with capacity gate (no dist_cache refresh — the
-    // median objective never reads it).
+    // The median objective never reads dist_cache, so commits need no refresh.
     let mut moved = 0usize;
     for (ci, &(new_gx, new_gy)) in best.iter().enumerate() {
         let old_gx = network.tile_to_net(cell_x[ci]).round() as i32;
@@ -256,17 +239,9 @@ pub(super) fn place_dcd_sweep_median(inputs: &SweepInputs<'_>, state: SweepState
     moved
 }
 
-/// Colored Gauss-Seidel sweep (v1, sequential incremental refresh).
-///
-/// Cells are greedy-colored by net-adjacency (high-fanout nets excluded). Colors
-/// are processed in sequence; within a color all cells argmin in PARALLEL via
-/// bisection against the CURRENT dist_cache, which already reflects earlier
-/// colors' moves this sweep (the Gauss-Seidel freshness that damped Jacobi
-/// lacks). After committing a color, only the touched nets' dist_cache rows are
-/// refreshed before the next color. The objective and spreading are unchanged
-/// (existing star/corridor + BPR; no density). The v1 per-color refresh is
-/// SEQUENTIAL (safe Rust) — fine for small designs (sv3) to validate the
-/// fresh-field hypothesis; parallelizing it (for FPGA01 scale) is a follow-up.
+/// Colors run in sequence; within a color cells bisect in parallel against a
+/// dist_cache that already holds earlier colors' moves, then only the touched
+/// nets' rows are refreshed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn place_dcd_sweep_colored_gs(
     net_infos: &mut [NetInfo],
@@ -283,12 +258,8 @@ pub(super) fn place_dcd_sweep_colored_gs(
     ws_pool: &WorkspacePool,
 ) -> usize {
     let n = cell_x.len();
-    // Per-sweep displacement cap (damping): limit each cell's move to within
-    // `move_cap` tiles of its current position. Counteracts the over-compaction
-    // cascade caused by the half-fresh field (fresh distances, stale congestion):
-    // small per-sweep steps let the outer congestion refresh keep pace. Default
-    // = unlimited (i32::MAX) so behaviour is unchanged unless EISENJOCH_OT_COLOR_MOVE_CAP
-    // is set.
+    // `EISENJOCH_OT_COLOR_MOVE_CAP`: per-sweep move limit in tiles, unlimited when
+    // unset. Small steps let the outer congestion refresh keep pace.
     let move_cap = crate::env::var::<i32>("EISENJOCH_OT_COLOR_MOVE_CAP").unwrap_or(i32::MAX);
 
     let mut by_color: Vec<Vec<usize>> = vec![Vec::new(); coloring.num_colors as usize];
@@ -305,7 +276,7 @@ pub(super) fn place_dcd_sweep_colored_gs(
         if color_cells.is_empty() {
             continue;
         }
-        // Phase 1: parallel argmin against the CURRENT (fresh) dist_cache.
+        // Parallel argmin against the fresh dist_cache.
         let best: Vec<(usize, i32, i32)> = {
             let model = NetCostModel {
                 net_infos,
@@ -340,7 +311,7 @@ pub(super) fn place_dcd_sweep_colored_gs(
                 .collect()
         };
 
-        // Phase 2: serial commit (capacity gate) + collect touched nets.
+        // Serial commit through the capacity gate, collecting touched nets.
         let mut touched: Vec<usize> = Vec::new();
         for (ci, ngx, ngy) in best {
             let ogx = network.tile_to_net(cell_x[ci]).round() as i32;
@@ -369,10 +340,8 @@ pub(super) fn place_dcd_sweep_colored_gs(
             moved += 1;
         }
 
-        // Phase 3: incremental refresh of only the touched nets so the next color
-        // sees the fresh field. Parallel over DISJOINT dist_cache rows — safe (no
-        // unsafe): each row is independent and gets a pooled workspace via
-        // for_each_init, so a colour costs no workspace allocation.
+        // Refresh only the touched nets so the next color sees the fresh field;
+        // rows are disjoint, so this runs in parallel.
         touched.sort_unstable();
         touched.dedup();
         let mut touched_mask = vec![false; net_infos.len()];
@@ -392,12 +361,8 @@ pub(super) fn place_dcd_sweep_colored_gs(
     moved
 }
 
-/// Jacobi DCD sweep using parallel 2D bisection.
-///
-/// Mirrors `place_dcd_sweep` (Jacobi + fullscan) but swaps the per-cell
-/// search to `bisect_2d`, which costs ~112 evals/cell vs fullscan's 16k.
-/// The whole sweep evaluates against a frozen `dist_cache` snapshot — no
-/// in-sweep refresh. The outer loop updates the field between sweeps.
+/// Jacobi DCD with `bisect_2d` per cell instead of a fullscan, against a frozen
+/// `dist_cache`.
 pub(super) fn place_dcd_sweep_jacobi_bisection(
     inputs: &SweepInputs<'_>,
     state: SweepState<'_>,
@@ -418,8 +383,6 @@ pub(super) fn place_dcd_sweep_jacobi_bisection(
     } = state;
     let n = cell_x.len();
 
-    // Phase 1: parallel evaluation. Each cell finds its best position against
-    // the frozen dist_cache. No commits, no shared mutation.
     let model = NetCostModel {
         net_infos,
         dist_cache,
@@ -444,7 +407,6 @@ pub(super) fn place_dcd_sweep_jacobi_bisection(
         })
         .collect();
 
-    // Phase 2: serial commit (positions only — no dist_cache refresh).
     let mut moved = 0usize;
     for (ci, &(new_gx, new_gy)) in best.iter().enumerate() {
         let old_gx = network.tile_to_net(cell_x[ci]).round() as i32;

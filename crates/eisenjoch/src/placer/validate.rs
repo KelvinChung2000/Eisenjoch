@@ -4,7 +4,6 @@
 use super::PlacerError;
 use crate::context::Context;
 
-/// Validate that all alive cells with region constraints are placed within their region.
 pub(crate) fn validate_region_constraints(ctx: &Context) -> Result<(), PlacerError> {
     for (_cell_idx, cell) in ctx.design.iter_alive_cells() {
         if let (Some(region_idx), Some(bel)) = (cell.region, cell.bel) {
@@ -50,7 +49,6 @@ pub(crate) fn validate_arch_validity(ctx: &Context) -> Result<(), PlacerError> {
     )))
 }
 
-/// Validate that all alive cells have been placed on a BEL.
 pub(crate) fn validate_all_placed(ctx: &Context) -> Result<(), PlacerError> {
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
         if cell.bel.is_none() {

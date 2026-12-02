@@ -3,10 +3,6 @@ use himbaechel_db::common::{ClockEdge, DelayPair, DelayQuad, TimingPortClass};
 use himbaechel_db::common::{IdString, IdStringPool, PlaceStrength};
 use himbaechel_db::netlist::{PortType, Property};
 
-// ============================================================================
-// Tests from ids.rs
-// ============================================================================
-
 macro_rules! test_packed_id {
     ($name:ident, $ty:ident) => {
         mod $name {
@@ -33,7 +29,6 @@ macro_rules! test_packed_id {
                 let id = $ty::new(-5, -10);
                 assert_eq!(id.tile(), -5);
                 assert_eq!(id.index(), -10);
-                // tile == -5 != -1, so it's valid
                 assert!(id.is_valid());
             }
 
@@ -68,7 +63,7 @@ macro_rules! test_packed_id {
                 let mut set = HashSet::new();
                 set.insert($ty::new(1, 2));
                 set.insert($ty::new(3, 4));
-                set.insert($ty::new(1, 2)); // duplicate
+                set.insert($ty::new(1, 2));
                 assert_eq!(set.len(), 2);
             }
 
@@ -76,7 +71,7 @@ macro_rules! test_packed_id {
             fn copy_semantics() {
                 let a = $ty::new(5, 6);
                 let b = a;
-                assert_eq!(a, b); // a is still usable after copy
+                assert_eq!(a, b);
             }
 
             #[test]
@@ -92,7 +87,6 @@ macro_rules! test_packed_id {
                 let id = $ty::new(i32::MIN, i32::MIN);
                 assert_eq!(id.tile(), i32::MIN);
                 assert_eq!(id.index(), i32::MIN);
-                // i32::MIN != -1, so it's valid
                 assert!(id.is_valid());
             }
 
@@ -136,7 +130,6 @@ macro_rules! test_packed_id {
 
             #[test]
             fn tile_negative_one_is_invalid() {
-                // Any ID with tile == -1 is invalid, regardless of index
                 let id = $ty::new(-1, 42);
                 assert!(!id.is_valid());
             }
@@ -150,18 +143,11 @@ test_packed_id!(pip_id, PipId);
 
 #[test]
 fn different_types_are_distinct() {
-    // Ensure BelId, WireId, PipId are not accidentally interchangeable at the type level.
-    // This is a compile-time check -- if this compiles, the types are distinct.
+    // Compile-time check that the id types are distinct.
     let _bel: BelId = BelId::new(0, 0);
     let _wire: WireId = WireId::new(0, 0);
     let _pip: PipId = PipId::new(0, 0);
 }
-
-// ============================================================================
-// Tests from delay.rs
-// ============================================================================
-
-// === DelayPair tests ===
 
 #[test]
 fn delay_pair_new() {
@@ -258,8 +244,6 @@ fn delay_pair_negative() {
     assert_eq!(dp.average(), -30);
 }
 
-// === DelayQuad tests ===
-
 #[test]
 fn delay_quad_new() {
     let rise = DelayPair::new(100, 200);
@@ -339,10 +323,6 @@ fn delay_quad_debug() {
     assert!(s.contains("rise"));
     assert!(s.contains("fall"));
 }
-
-// ============================================================================
-// Tests from loc.rs
-// ============================================================================
 
 #[test]
 fn loc_new_and_fields() {
@@ -439,12 +419,6 @@ fn loc_display_format() {
     assert_eq!(format!("{}", loc), "(1, 2, 3)");
 }
 
-// ============================================================================
-// Tests from enums.rs
-// ============================================================================
-
-// === PlaceStrength tests ===
-
 #[test]
 fn place_strength_default() {
     assert_eq!(PlaceStrength::default(), PlaceStrength::None);
@@ -500,8 +474,6 @@ fn place_strength_hashing() {
     assert_eq!(set.len(), 2);
 }
 
-// === PortType tests ===
-
 #[test]
 fn port_type_default() {
     assert_eq!(PortType::default(), PortType::In);
@@ -532,8 +504,6 @@ fn port_type_copy() {
     let b = a;
     assert_eq!(a, b);
 }
-
-// === TimingPortClass tests ===
 
 #[test]
 fn timing_port_class_default() {
@@ -598,8 +568,6 @@ fn timing_port_class_hashing() {
     assert_eq!(set.len(), 2);
 }
 
-// === ClockEdge tests ===
-
 #[test]
 fn clock_edge_default() {
     assert_eq!(ClockEdge::default(), ClockEdge::Rising);
@@ -645,10 +613,6 @@ fn clock_edge_hashing() {
     set.insert(ClockEdge::Rising);
     assert_eq!(set.len(), 2);
 }
-
-// ============================================================================
-// Tests from id_string.rs
-// ============================================================================
 
 #[test]
 fn empty_string_is_zero() {
@@ -788,7 +752,6 @@ fn thread_safety() {
 
     let ids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
 
-    // All IDs should be distinct
     let mut unique = std::collections::HashSet::new();
     for id in &ids {
         unique.insert(*id);
@@ -804,7 +767,6 @@ fn concurrent_duplicate_inserts() {
     let pool = Arc::new(IdStringPool::new());
     let mut handles = vec![];
 
-    // All threads intern the same string
     for _ in 0..10 {
         let pool = Arc::clone(&pool);
         handles.push(thread::spawn(move || pool.intern("shared")));
@@ -812,12 +774,10 @@ fn concurrent_duplicate_inserts() {
 
     let ids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
 
-    // All should get the same ID
     for id in &ids {
         assert_eq!(*id, ids[0]);
     }
 
-    // Pool should only have 2 entries (empty + "shared")
     assert_eq!(pool.len(), 2);
 }
 
@@ -827,10 +787,6 @@ fn non_empty_id_is_not_empty() {
     let id = pool.intern("notempty");
     assert!(!id.is_empty());
 }
-
-// ============================================================================
-// Tests from property.rs
-// ============================================================================
 
 #[test]
 fn string_property() {
@@ -863,7 +819,7 @@ fn bit_vector_property() {
 fn bit_vector_with_unknown() {
     let p = Property::bit_vector("10x1");
     assert!(p.is_bit_vector());
-    assert_eq!(p.as_int(), None); // cannot convert to int with 'x'
+    assert_eq!(p.as_int(), None);
 }
 
 #[test]

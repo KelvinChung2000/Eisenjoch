@@ -1,4 +1,4 @@
-//! Simple greedy nearest-BEL legalization for ElectroPlace.
+//! Greedy nearest-BEL legalization for ElectroPlace.
 
 use crate::common::PlaceStrength;
 use crate::context::Context;
@@ -9,7 +9,6 @@ use crate::placer::PlacerError;
 
 use super::Legalizer;
 
-/// Simple greedy nearest-BEL legalization.
 pub struct GreedyLegalizer;
 
 impl Legalizer for GreedyLegalizer {

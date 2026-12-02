@@ -1,4 +1,4 @@
-"""Compare HeAP vs OT (MIC0) placer: place + route + all metrics.
+"""Compare the HeAP and OT (MIC0) placers through place, route and all metrics.
 
 Usage:
     uv run python python/eisenjoch/benchmarks/compare_heap_ot.py
@@ -20,7 +20,6 @@ def run_placer(chipdb, design, placer, router="raster", seed=42, **place_kwargs)
     ctx.load_design(design)
     ctx.pack()
 
-    # Place
     t0 = time.time()
     ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=seed, **place_kwargs))
     place_time = time.time() - t0
@@ -29,7 +28,6 @@ def run_placer(chipdb, design, placer, router="raster", seed=42, **place_kwargs)
     line_est = ctx.total_line_estimate()
     pre_cong = ctx.congestion_estimate(threshold=0.5)
 
-    # Route
     t1 = time.time()
     try:
         ctx.route(router=router, max_iterations=50)
@@ -80,7 +78,6 @@ def print_results(results, design_name):
             f"{r['max_tile_cong']:>9.0f} {r['post_max_cong']:>9.0f} {ok:>6}"
         )
 
-    # Relative to HeAP
     heap = next((r for r in results if r["placer"] == "heap"), None)
     if heap and heap["routed_wl"] > 0:
         print("\n  Relative to HeAP:")

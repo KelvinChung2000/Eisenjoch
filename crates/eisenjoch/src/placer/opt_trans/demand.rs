@@ -10,15 +10,9 @@ use crate::metrics::congestion::bresenham_line_into;
 
 use super::network::PipeNetwork;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Pin position in network coords plus the index of the cell whose motion
-/// drives this pin. Cluster children move rigidly with their root, so their
-/// position is `root_pos + (constr_x, constr_y)` and the driving index is
-/// the root's. Returns `None` for the third value only when the pin belongs
-/// to a non-movable already-placed cell.
+/// Pin position in network coords and the index of the cell whose motion drives
+/// it; cluster children move rigidly with their root. The index is `None` only
+/// for a fixed, already-placed cell.
 fn pin_pos(
     ctx: &Context,
     cell_id: CellId,
@@ -70,7 +64,6 @@ fn pin_pos(
     );
 }
 
-/// Compute a continuous analogue of the line estimate from current floating-point positions.
 pub fn continuous_line_estimate(
     ctx: &Context,
     cell_to_idx: &FxHashMap<CellId, usize>,
@@ -121,9 +114,8 @@ pub fn continuous_line_estimate(
                 coord_scale,
             );
             let driver = (dx.round() as i32, dy.round() as i32);
-            // Only the number of distinct tile edges matters, and a net's are
-            // few, so they are collected and sorted rather than hashed. The
-            // hash set here was 20 % of the placement profile.
+            // Only the count of distinct tile edges matters and a net has few,
+            // so sort and dedup instead of hashing.
             let mut edges: Vec<u64> = Vec::with_capacity(8 * net.num_users());
             let mut points: Vec<(i32, i32)> = Vec::new();
 

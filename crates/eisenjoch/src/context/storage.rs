@@ -1,7 +1,4 @@
-/// Flat tile-slot container used for compact internal resource occupancy maps.
-///
-/// Stores all tile-local slots in one contiguous vector and a per-tile offset
-/// table, avoiding `Vec<Vec<_>>` overhead while preserving tile/index access.
+/// Every tile's slots in one contiguous vector, indexed through a per-tile offset table.
 pub(crate) struct TileSlotMap<T> {
     offsets: Vec<usize>,
     data: Vec<T>,

@@ -61,12 +61,10 @@ impl ChipDb {
         tt.pips.get().get(pip_idx)
     }
 
-    /// Whether the chipdb has a wire at `wire`'s tile and index.
     pub fn has_wire(&self, wire: WireId) -> bool {
         self.wire_info_checked(wire).is_some()
     }
 
-    /// Whether the chipdb has a pip at `pip`'s tile and index.
     pub fn has_pip(&self, pip: PipId) -> bool {
         self.pip_info_checked(pip).is_some()
     }
@@ -86,23 +84,15 @@ impl ChipDb {
         unsafe { read_packed!(*self.chip_info(), version) }
     }
 
-    /// Size of the constid table, including id 0 (the empty string).
-    ///
-    /// The table is the arch's `constids.inc` followed by the strings the
-    /// database embeds itself, and its indices are the ids that appear
-    /// throughout the database -- cell timing `type_variant`, pin names, and so
-    /// on. The place-and-route `Context` seeds its `IdStringPool` from this so
-    /// the two share one index space, as nextpnr's single global pool does.
+    /// Size of the constid table, id 0 (the empty string) included. Its indices are the ids used
+    /// throughout the database; `Context` seeds its `IdStringPool` from it, as nextpnr shares one pool.
     #[inline]
     pub fn num_constids(&self) -> usize {
         self.constid_strs.len()
     }
 
-    /// Canonical constid for `index`, or `index` itself when unknown.
-    ///
-    /// Two constids that spell the same string share a canonical value, so
-    /// `constid_canon(a) == constid_canon(b)` answers the same question as
-    /// comparing the strings, without touching either.
+    /// Canonical constid for `index`, or `index` when unknown. Equal canonical values mean
+    /// equal strings.
     #[inline]
     pub fn constid_canon(&self, index: i32) -> i32 {
         let table = self.constid_table();
@@ -177,24 +167,16 @@ impl ChipDb {
             .expect("bel_info: BEL index out of bounds")
     }
 
-    /// Whether the chipdb declares `bel` a global buffer: himbaechel's
-    /// `BEL_FLAG_GLOBAL`, which the arch's database generator sets. Nets a
-    /// global buffer drives run on dedicated global routing.
+    /// himbaechel's `BEL_FLAG_GLOBAL`: nets this BEL drives run on dedicated global routing.
     #[inline]
     pub fn bel_is_global(&self, bel: BelId) -> bool {
         let flags: u32 = unsafe { read_packed!(*self.bel_info(bel), flags) };
         flags & BelDataPod::FLAG_GLOBAL != 0
     }
 
-    /// The dedicated global routing network: every node that only global
-    /// buffers can drive, directly or through other such nodes. Empty when
-    /// the chipdb flags no BEL as global.
-    ///
-    /// "Only" is what keeps this to dedicated resources: a node that general
-    /// fabric can also drive — a local mux a clock can enter, a BEL input —
-    /// is ordinary routing even when a global reaches it. The network is
-    /// identified from the chipdb's own flags and connectivity, so no arch's
-    /// wire names are involved. Built once, on first use.
+    /// Every node only global buffers can drive, directly or through other such nodes; empty
+    /// when no BEL is flagged global. A node general fabric can also drive is ordinary routing.
+    /// Built once, on first use.
     pub fn global_network(&self) -> &rustc_hash::FxHashSet<WireId> {
         self.global_network.get_or_init(|| {
             let mut net: rustc_hash::FxHashSet<WireId> = Default::default();
@@ -568,7 +550,6 @@ impl ChipDb {
             .expect("chipdb FASM feature names a valid constid")
     }
 
-    /// Get the chip extra data (packing rules, etc.), if present.
     pub fn chip_extra_data(&self) -> Option<&ChipExtraDataPod> {
         let ci = self.chip_info();
         if ci.extra_data.is_null() {
@@ -577,12 +558,7 @@ impl ChipDb {
         Some(unsafe { &*(ci.extra_data.get() as *const ChipExtraDataPod) })
     }
 
-    // =====================================================================
-    // Packer query methods
-    // =====================================================================
-
-    /// Find all wires in a tile type that connect to multiple BEL pins.
-    /// Returns: Vec<(wire_index, Vec<(bel_index, pin_constid)>)>
+    /// `(wire_index, [(bel_index, pin_constid)])` for each wire on more than one BEL pin.
     pub fn shared_wires_in_tile_type(&self, tile_type_idx: i32) -> Vec<(i32, Vec<(i32, i32)>)> {
         let tt = &self.chip_info().tile_types.get()[tile_type_idx as usize];
         tt.wires
@@ -602,7 +578,6 @@ impl ChipDb {
             .collect()
     }
 
-    /// Find tile type indices that contain BELs of the given type.
     pub fn compatible_tile_types_for_bel_type(&self, bel_type: &str) -> Vec<i32> {
         self.chip_info()
             .tile_types
@@ -619,7 +594,6 @@ impl ChipDb {
             .collect()
     }
 
-    /// Count BELs of a given type in a tile type.
     pub fn bel_count_in_tile_type(&self, tile_type_idx: i32, bel_type: &str) -> usize {
         let tt = &self.chip_info().tile_types.get()[tile_type_idx as usize];
         tt.bels
@@ -632,31 +606,23 @@ impl ChipDb {
             .count()
     }
 
-    /// Get a tile type by its tile type index (not tile instance index).
+    /// By tile type index, not tile instance index.
     pub fn tile_type_by_index(&self, tt_idx: i32) -> &TileTypePod {
         &self.chip_info().tile_types.get()[tt_idx as usize]
     }
 
-    /// Get the number of tile types.
     pub fn num_tile_types(&self) -> usize {
         self.chip_info().tile_types.get().len()
     }
 
-    // =====================================================================
-    // Speed grade and timing lookups
-    // =====================================================================
-
-    /// Get a speed grade by index. Returns None if index is out of range.
     pub fn speed_grade(&self, index: usize) -> Option<&SpeedGradePod> {
         self.chip_info().speed_grades.get().get(index)
     }
 
-    /// Number of speed grades available.
     pub fn num_speed_grades(&self) -> usize {
         self.chip_info().speed_grades.get().len()
     }
 
-    /// Get PIP timing data from a speed grade. Returns None if no timing data.
     pub fn pip_timing<'a>(
         &'a self,
         speed_grade: &'a SpeedGradePod,
@@ -669,10 +635,7 @@ impl ChipDb {
         speed_grade.pip_classes.get().get(idx as usize)
     }
 
-    /// Get node timing data for a wire from a speed grade.
-    ///
-    /// Checks if the wire is part of a global routing node (via tile shape)
-    /// or uses its local timing index.
+    /// Through the wire's node shape when it belongs to one, else its own timing index.
     pub fn node_timing<'a>(
         &'a self,
         speed_grade: &'a SpeedGradePod,
@@ -698,16 +661,13 @@ impl ChipDb {
         self.chip_info().node_shapes.get().get(shape_idx as usize)
     }
 
-    /// Compute the node shape index from a root node ref.
-    ///
-    /// Matches C++: `uint16_t(dy) | (uint32_t(wire) << 16)`
+    /// Matches C++ `uint16_t(dy) | (uint32_t(wire) << 16)`.
     pub(super) fn node_shape_idx(node_ref: &RelNodeRefPod) -> u32 {
         let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
         let wire: u16 = unsafe { read_packed!(*node_ref, wire) };
         (dy as u16 as u32) | ((wire as u32) << 16)
     }
 
-    /// Get the timing index for a wire, checking node shapes first.
     fn wire_timing_index(&self, wire: WireId) -> i32 {
         let tile = wire.tile();
         let wire_idx = wire.index();
@@ -729,22 +689,13 @@ impl ChipDb {
                 return self.wire_timing_index(WireId::new(root_tile, wire_field as i32));
             }
         }
-        // Tile-local wire: use wire's own timing_idx.
         let wire_data = self.wire_info(wire);
         unsafe { read_packed!(*wire_data, timing_idx) }
     }
 
-    /// The one identity of the routing node `wire` belongs to: the node's root
-    /// tile wire, or `wire` itself when it is tile-local or already the root.
-    ///
-    /// A node is one electrical conductor that the chipdb spreads over every
-    /// tile it crosses, so it has as many tile wires as tiles. Routing state
-    /// keyed by tile wire therefore grows with node length; keyed by this, it
-    /// grows with the number of nodes. Every `WireId` the chipdb hands out
-    /// (pip endpoints, BEL pin wires, [`ChipDb::wires`]) is already canonical;
-    /// this is for ids built from raw tile-wire indices.
-    ///
-    /// Matches upstream himbaechel's `normalise_wire`.
+    /// The node's root tile wire, or `wire` itself when tile-local or already the root, so
+    /// routing state grows per node rather than per tile crossed. Every `WireId` the chipdb
+    /// hands out is already canonical. Matches himbaechel's `normalise_wire`.
     #[inline]
     pub fn canonical_wire(&self, wire: WireId) -> WireId {
         let tile = wire.tile();
@@ -768,10 +719,8 @@ impl ChipDb {
         )
     }
 
-    /// Return a stable identifier for the multi-tile routing node `wire`
-    /// belongs to, or `None` if it is tile-local. Callers that iterate
-    /// `node_wires_cb` on many members of the same node can use this to
-    /// guard against redundant O(N) walks.
+    /// Stable id of the multi-tile node `wire` belongs to, `None` if tile-local; lets callers
+    /// skip repeated O(N) node walks.
     #[inline]
     pub fn node_id(&self, wire: WireId) -> Option<u64> {
         let tile = wire.tile();
@@ -797,10 +746,8 @@ impl ChipDb {
         Some(((root_tile as u64) << 32) | (shape_idx as u64))
     }
 
-    /// Call `f` for each wire in the same routing node as `wire` (excluding `wire` itself).
-    ///
-    /// Does nothing if the wire is tile-local (not part of a multi-tile node).
-    /// Avoids allocation, unlike `node_wires()`.
+    /// Calls `f` for every other wire of `wire`'s multi-tile node; nothing if tile-local.
+    /// Allocation-free variant of [`Self::node_wires`].
     #[inline]
     pub fn node_wires_cb<F: FnMut(WireId)>(&self, wire: WireId, mut f: F) {
         let tile = wire.tile();
@@ -850,10 +797,7 @@ impl ChipDb {
         }
     }
 
-    /// Get all wires that belong to the same routing node as the given wire.
-    ///
-    /// Returns an empty Vec if the wire is tile-local (not part of a node).
-    /// Otherwise returns all wires in the node, including the input wire itself.
+    /// Empty for a tile-local wire; otherwise every wire of the node, `wire` included.
     pub fn node_wires(&self, wire: WireId) -> Vec<WireId> {
         let mut result = Vec::new();
         self.node_wires_cb(wire, |nw| result.push(nw));
@@ -863,7 +807,7 @@ impl ChipDb {
         result
     }
 
-    /// Binary search a sorted RelSlice by a key extracted from each element.
+    /// `slice` must be sorted by `key_fn`.
     fn db_binary_search<T, F: Fn(&T) -> i32>(slice: &[T], key_fn: F, key: i32) -> Option<usize> {
         if slice.len() < 7 {
             // Linear scan for small slices (matches C++ pattern).
@@ -878,7 +822,6 @@ impl ChipDb {
         }
     }
 
-    /// Find cell timing index for a given type_variant constid index.
     pub fn cell_timing_index(
         &self,
         speed_grade: &SpeedGradePod,
@@ -892,7 +835,6 @@ impl ChipDb {
         )
     }
 
-    /// Look up combinational delay through a cell pin.
     pub fn cell_delay(
         &self,
         speed_grade: &SpeedGradePod,
@@ -930,7 +872,6 @@ impl ChipDb {
         Some(unsafe { read_packed!(*arc, delay) })
     }
 
-    /// Look up register timing arcs (setup/hold/clk_to_q) for a cell pin.
     pub fn cell_reg_arcs<'a>(
         &self,
         speed_grade: &'a SpeedGradePod,
@@ -943,7 +884,6 @@ impl ChipDb {
         Some(pins[pin_idx].reg_arcs.get())
     }
 
-    /// Look up the timing port class from the chipdb.
     pub fn port_timing_class(
         &self,
         speed_grade: &SpeedGradePod,
@@ -989,7 +929,6 @@ impl ChipDb {
         unsafe { read_packed!(*arc, clk_q) }
     }
 
-    /// Extract clocking info from a register timing arc.
     pub fn reg_arc_info(arc: &CellPinRegArcPod) -> RegArcInfo {
         let clock: i32 = unsafe { read_packed!(*arc, clock) };
         let edge: i32 = unsafe { read_packed!(*arc, edge) };
@@ -1025,14 +964,12 @@ impl ChipDb {
         let int_delay = unsafe { read_packed!(*pip_tmg, int_delay) };
         let mut total_delay = int_delay.slow_max as i64;
 
-        // Source wire node resistance
         let src_wire = self.pip_src_wire(pip);
         if let Some(src_tmg) = self.node_timing(speed_grade, src_wire) {
             let src_res = unsafe { read_packed!(*src_tmg, res) };
             total_delay += (src_res.slow_max as i64) / 2;
         }
 
-        // Destination wire node timing
         let dst_wire = self.pip_dst_wire(pip);
         if let Some(dst_tmg) = self.node_timing(speed_grade, dst_wire) {
             let out_res = unsafe { read_packed!(*pip_tmg, out_res) };
@@ -1046,7 +983,6 @@ impl ChipDb {
         total_delay as DelayT
     }
 
-    /// Compute wire delay from node timing data.
     pub fn compute_wire_delay(&self, speed_grade: &SpeedGradePod, wire: WireId) -> DelayQuad {
         if let Some(tmg) = self.node_timing(speed_grade, wire) {
             let delay = unsafe { read_packed!(*tmg, delay) };
@@ -1060,7 +996,6 @@ impl ChipDb {
     }
 }
 
-/// Extracted register timing arc info.
 pub struct RegArcInfo {
     pub clock_port: i32,
     pub edge: ClockEdge,

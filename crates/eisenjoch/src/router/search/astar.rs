@@ -1,33 +1,15 @@
-//! Generic A* / Dijkstra search over the chipdb routing graph.
+//! The shared A* / Dijkstra kernel over the routing graph; callers supply a
+//! [`PathCostModel`].
 //!
-//! This module is the single shared kernel used by every A* caller in the
-//! router tree (router1, router2, raster::segment_astar, lookahead). Each caller
-//! supplies a [`PathCostModel`] that defines the per-pip cost, the
-//! wire-arrival penalty, and the heuristic; the kernel owns the heap, the
-//! visited map, the node-as-vertex expansion and first-pop termination.
+//! Vertices are routing nodes keyed by their canonical wire
+//! ([`ChipDb::canonical_wire`](crate::chipdb::ChipDb::canonical_wire)), so a
+//! chip-spanning node is one pop. Each queue entry also carries the tile wire the
+//! search entered through, which the region and heuristic use because a long node's
+//! root can be far from where the search is.
 //!
-//! # Graph model
-//!
-//! Vertices are *routing nodes* — one electrical wire that may span multiple
-//! tiles — identified by their canonical wire (see
-//! [`ChipDb::canonical_wire`](crate::chipdb::ChipDb::canonical_wire)). Edges
-//! are PIPs. Each PIP lives in one tile, and expanding a node walks the pips
-//! driven from every tile the node crosses.
-//!
-//! A node is one vertex with one visited entry however many tiles it spans,
-//! so search state grows with the nodes explored, not with their length. A
-//! chip-spanning clock node is one pop, not tens of thousands.
-//!
-//! Each queue entry also carries the tile wire the search entered the node
-//! through. Position-dependent decisions — the search region and the
-//! heuristic — use that, because a long node's root can be far from where
-//! the search actually is.
-//!
-//! # Consistency
-//!
-//! Each node is expanded once, so the first-pop-optimal break is sound only
-//! for a consistent heuristic: `h(u) ≤ cost(u, v) + h(v)` on every edge and
-//! `h(dst) = 0`. Admissibility alone is not enough.
+//! Each node is expanded once, so the first-pop result is optimal only for a
+//! consistent heuristic (`h(u) ≤ cost(u, v) + h(v)`, `h(dst) = 0`); admissibility
+//! alone is not enough.
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -42,72 +24,44 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 
-// ---------------------------------------------------------------------------
-// Cost model trait
-// ---------------------------------------------------------------------------
-
-/// User-supplied cost + heuristic for an A* search. Implementors must ensure
-/// the heuristic is admissible with respect to `pip_cost` + `wire_penalty`;
-/// otherwise [`astar_search`] may return a suboptimal path.
+/// Cost and heuristic for [`astar_search`]; an inconsistent heuristic may yield a
+/// suboptimal path.
 pub trait PathCostModel {
-    /// Cost of traversing `pip` (edge cost from its source wire to its dst
-    /// wire). Must be non-negative.
+    /// Must be non-negative.
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT;
 
-    /// Additional cost paid on arriving at `wire`, e.g. congestion penalty.
-    /// Returns 0 by default.
+    /// Extra cost paid on arriving at `wire`, e.g. congestion.
     #[inline]
     fn wire_penalty(&self, _ctx: &Context, _wire: WireId) -> DelayT {
         0
     }
 
-    /// Admissible lower-bound on the remaining cost from `wire` to `dst`.
-    /// Return `0` to reduce the search to Dijkstra.
+    /// Lower bound on the remaining cost to `dst`; `0` makes the search Dijkstra.
     fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT;
 
-    /// Return `true` to exclude `wire` from expansion entirely. Used by
-    /// routing cost models to hard-block wires bound to a different net: a
-    /// soft penalty (e.g. `DelayT::MAX / 4`) still lets A* waste its visit
-    /// budget exploring the reduced graph one-pop-at-a-time, whereas a hard
-    /// skip causes A* to drain the heap quickly when no unblocked path
-    /// exists so the caller can trigger rip-up. Defaults to `false`.
+    /// Excludes `wire` from expansion. Blocking foreign-bound wires outright, rather
+    /// than pricing them high, drains the heap fast when no free path exists.
     #[inline]
     fn is_blocked(&self, _ctx: &Context, _wire: WireId) -> bool {
         false
     }
 
-    /// Tiles lying outside **every** box in this slice are rejected. An
-    /// empty slice means no spatial pruning. Multiple boxes express a
-    /// union — e.g. a corridor-shaped region covered by one small box per
-    /// raster path point. The kernel calls this before dereferencing PIP
-    /// destinations, so the scan must be cheap; callers with a single
-    /// rectangular bbox can return `std::slice::from_ref(&bb)`.
+    /// The search region as a union of boxes; empty means unbounded.
     #[inline]
     fn bboxes(&self) -> &[BoundingBox] {
         &[]
     }
 }
 
-// ---------------------------------------------------------------------------
-// Search options, result, and trace
-// ---------------------------------------------------------------------------
-
-/// Optional parameters for [`astar_search`].
 #[derive(Clone, Copy, Debug)]
 pub struct AStarOptions {
-    /// How many heap pops the search may make before it gives up.
     pub visit_limit: VisitBudget,
-    /// Stop-on-dst disabled: run until the heap drains or the visit limit
-    /// fires. Intended for building lookup tables (Dijkstra mode).
+    /// Ignore `dst` and run until the heap drains or the visit limit fires.
     pub exhaustive: bool,
-    /// Retain the full visited map in the returned trace. Callers that only
-    /// need `path`/exit status can disable this to reduce per-wire state.
+    /// Keep the full visited map in the returned trace.
     pub retain_trace: bool,
-    /// Stop the moment `dst_wire` is first inserted into the visited map,
-    /// without waiting for it to pop off the heap. Intended for weighted
-    /// (non-admissible) A* / greedy-best-first searches where the caller
-    /// explicitly accepts suboptimality in exchange for speed. Ignored when
-    /// `exhaustive` is set.
+    /// Stop when `dst_wire` is first reached rather than popped, trading optimality
+    /// for speed. Ignored when `exhaustive` is set.
     pub stop_on_first_touch: bool,
 }
 
@@ -126,16 +80,12 @@ impl Default for AStarOptions {
 /// [`AStarExit::VisitLimit`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VisitBudget {
-    /// Scaled from the source-sink distance and the search region's tiles.
     Scaled,
-    /// At most this many pops.
     Limit(usize),
-    /// No cap. A search with a region ends once its region is exhausted.
     Unbounded,
 }
 
 impl VisitBudget {
-    /// `Limit(n)` for `Some(n)`, otherwise `Scaled`.
     pub fn limit_or_scaled(limit: Option<usize>) -> Self {
         limit.map_or(Self::Scaled, Self::Limit)
     }
@@ -149,48 +99,33 @@ impl VisitBudget {
     }
 }
 
-/// Why the search loop exited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AStarExit {
-    /// `dst` was popped (or was a peer of a popped node). Optimal under an
-    /// admissible heuristic.
     Reached,
-    /// Heap was drained without reaching `dst`.
     HeapDrained,
-    /// Visit-count budget was exhausted before `dst` was reached.
     VisitLimit,
 }
 
-/// Full diagnostic output of a search.
 pub struct AStarTrace {
-    /// Total pops of the heap, including stale entries.
+    /// Heap pops, including stale entries.
     pub visit_count: usize,
-    /// Budget in effect at exit time.
     pub max_visits: usize,
-    /// Best `cost + penalty` at `dst`, or `DelayT::MAX` if never reached.
+    /// `DelayT::MAX` if `dst` was never reached.
     pub best_score: DelayT,
-    /// Reason the loop exited.
     pub exit: AStarExit,
-    /// Smallest manhattan tile distance to `dst` over every wire popped. A
-    /// failure that got within a tile or two of the sink and still exhausted
-    /// its budget was walled at the pin rather than starved en route, and the
-    /// two want opposite fixes. `usize::MAX` when nothing was popped.
+    /// Closest manhattan distance to `dst` of any popped wire (`usize::MAX` if none):
+    /// separates a search walled at the pin from one starved en route.
     pub min_approach: usize,
-    /// Full visited map: `wire -> (cost, penalty, parent_pip, came_from_wire)`.
-    /// `parent_pip` is `None` when the wire was reached by a free node hop
-    /// (the parent pip belongs to `came_from_wire`'s traversal). Used for
-    /// path reconstruction and post-mortem diagnostics.
+    /// `wire -> (cost, penalty, parent_pip, came_from_wire)`; `parent_pip` is `None`
+    /// for a free node hop.
     pub visited: FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
     #[cfg(feature = "router-profile")]
     pub counters: crate::router::router2::profile::SearchCounters,
 }
 
-/// Result of a call to [`astar_search`].
 pub struct AStarResult {
-    /// List of PIPs from source to destination, empty if `dst` was itself a
-    /// source wire, `None` if `dst` was never reached.
+    /// Empty if `dst` was a source wire, `None` if it was never reached.
     pub path: Option<Vec<PipId>>,
-    /// Detailed trace of the search, always populated.
     pub trace: AStarTrace,
 }
 
@@ -227,8 +162,7 @@ enum SearchRegion<'a> {
     Mask(RegionMask),
 }
 
-/// Tiles covered by a union of boxes, stored over the union's bounding
-/// rectangle.
+/// Tiles covered by a union of boxes, stored over the union's bounding rectangle.
 struct RegionMask {
     x0: i32,
     y0: i32,
@@ -238,9 +172,7 @@ struct RegionMask {
 }
 
 impl RegionMask {
-    /// The union of `boxes` clipped to a `w` x `h` grid, and how many tiles
-    /// it covers. Storage is the union's bounding rectangle: a corridor
-    /// search costs its corridor, whatever the device.
+    /// The union clipped to a `w` x `h` grid, and how many tiles it covers.
     fn from_boxes(boxes: &[BoundingBox], w: i32, h: i32) -> (Self, usize) {
         let x0 = boxes.iter().map(|b| b.x0).min().unwrap_or(0).max(0);
         let y0 = boxes.iter().map(|b| b.y0).min().unwrap_or(0).max(0);
@@ -524,16 +456,11 @@ impl VisitState<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Priority queue entry
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy)]
 struct QueueEntry {
     /// The node, as its canonical wire.
     wire: WireId,
-    /// The tile wire the search entered `wire`'s node through. A node can
-    /// span the chip; this is where the search actually is.
+    /// The tile wire the search entered the node through.
     at: WireId,
     cost: DelayT,
     penalty: DelayT,
@@ -555,9 +482,8 @@ impl PartialOrd for QueueEntry {
 
 impl Ord for QueueEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap: lower estimate pops first, then lower cost so paths closer
-        // to the source win. The wire keys make the order total, so the pop
-        // order never depends on the hash order the sources were pushed in.
+        // Ties go to lower cost; the wire keys make the order total so pop order never
+        // depends on the hash order sources were pushed in.
         other
             .estimate
             .cmp(&self.estimate)
@@ -568,17 +494,8 @@ impl Ord for QueueEntry {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Public entry point
-// ---------------------------------------------------------------------------
-
-/// Run an A* search (or Dijkstra when the model's heuristic is zero) from
-/// any wire in `src_wires` to `dst_wire`.
-///
-/// The path reconstruction in the returned [`AStarResult::path`] is a list
-/// of PIPs. Consecutive PIPs whose dst-wire and next src-wire belong to the
-/// same routing node are connected by an implicit free node hop; the
-/// validator and `apply_route_plan` already handle this.
+/// A* from any of `src_wires` to `dst_wire`. Consecutive PIPs in the path may be
+/// joined by an implicit free hop within one routing node.
 pub fn astar_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
@@ -588,10 +505,8 @@ pub fn astar_search<M: PathCostModel>(
 ) -> AStarResult {
     let chipdb = ctx.chipdb();
 
-    // Fast-path: `dst` is already a source (trivial zero-length route). Only
-    // valid in non-exhaustive mode — exhaustive callers (e.g. the lookahead
-    // builder) pass `src_wire` as a placeholder `dst_wire` to run Dijkstra
-    // to budget exhaustion, and must not short-circuit here.
+    // Exhaustive callers pass a source as a placeholder `dst_wire`, so they must not
+    // take this zero-length shortcut.
     if !opts.exhaustive && src_wires.contains(&dst_wire) {
         return AStarResult {
             path: Some(Vec::new()),
@@ -704,8 +619,6 @@ fn search<M: PathCostModel>(
         let (ex, ey) = chipdb.tile_xy(entry.at.tile());
         min_approach = min_approach.min(((ex - dst_x).abs() + (ey - dst_y).abs()) as usize);
 
-        // Stale skip: if we already reached this node at a strictly lower
-        // score, the current entry is obsolete.
         if let Some(prev_score) = visited.score(entry.wire) {
             if entry.cost + entry.penalty > prev_score {
                 #[cfg(feature = "router-profile")]
@@ -716,8 +629,6 @@ fn search<M: PathCostModel>(
             }
         }
 
-        // Destination reached: first pop is optimal under admissible h
-        // when pip costs are non-negative.
         if !opts.exhaustive && entry.wire == dst_wire {
             best_score = entry.cost + entry.penalty;
             reached = true;
@@ -729,8 +640,6 @@ fn search<M: PathCostModel>(
             break;
         }
 
-        // Expand each node once, from every tile it spans: the pips any
-        // member drives all leave the same conductor.
         if !visited.expand(entry.wire) {
             continue;
         }
@@ -750,10 +659,6 @@ fn search<M: PathCostModel>(
             }
             let next_wire = chipdb.pip_dst_wire(pip);
 
-            // Hard-block wires the cost model marks as impassable (e.g.
-            // bound to a different net). Skipping here keeps them out of the
-            // heap entirely so A* drains the heap quickly when no unblocked
-            // path exists — a soft penalty just wastes the visit budget.
             if model.is_blocked(ctx, next_wire) {
                 return;
             }
@@ -803,9 +708,6 @@ fn search<M: PathCostModel>(
         AStarExit::HeapDrained
     };
 
-    // Reconstruct path if dst was reached. Walk backwards through
-    // (parent_pip, came_from_wire). A free node hop appears as `pip = None`;
-    // we step to `came_from` without emitting a pip.
     let path = if reached {
         visited.reconstruct_path(chipdb, dst_wire)
     } else {
@@ -827,19 +729,15 @@ fn search<M: PathCostModel>(
     }
 }
 
-/// Canonical pip cost used by the router and the lookahead: raw pip delay
-/// plus a unit step so every PIP edge is strictly positive. Extracted here
-/// so every PathCostModel that wants the default behaviour can delegate to
-/// this single function — keeps the router and lookahead in lockstep.
+/// Pip delay plus one, so every edge is strictly positive; shared by router and
+/// lookahead so their costs agree.
 #[inline]
 pub fn default_pip_cost(ctx: &Context, pip: PipId) -> DelayT {
     ctx.pip_max_delay(pip) + 1
 }
 
-/// Uniform-cost search uphill from `sink` to the cheapest wire satisfying
-/// `is_goal`, used where the goal is a set of equivalent sources rather than
-/// one wire, so no admissible heuristic toward a single destination exists.
-/// The returned PIP chain runs source to sink, as [`astar_search`] returns it.
+/// Uniform-cost search uphill from `sink` to the cheapest wire satisfying `is_goal`,
+/// for a goal set with no single-destination heuristic. The chain runs source to sink.
 pub fn uphill_search_to<M, G>(
     ctx: &Context,
     model: &M,
@@ -968,11 +866,8 @@ fn walk_steps_to_sink(
     pips
 }
 
-/// Reconstruct the PIP chain ending at `end` from a populated `visited`
-/// map. Used by callers whose real goal is "any wire in a target set" —
-/// they run [`astar_search`] with a representative wire as anchor, then
-/// scan `trace.visited` for the best-scoring goal wire and reconstruct a
-/// path to it. Returns `None` if `end` is not in `visited`.
+/// The PIP chain ending at `end` in a traced `visited` map, for callers whose goal
+/// is any wire of a set; `None` if `end` was not visited.
 pub fn reconstruct_path_to(
     chipdb: &ChipDb,
     visited: &FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
@@ -1001,16 +896,9 @@ pub fn reconstruct_path_to(
     Some(pips)
 }
 
-// ---------------------------------------------------------------------------
-// Unit tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // A trivial manhattan-per-tile model used by integration tests that have
-    // a real ChipDb; pure-algorithm tests below don't instantiate it.
 
     #[test]
     fn region_mask_covers_the_union_and_is_sized_by_it() {
@@ -1044,8 +932,7 @@ mod tests {
             penalty: 0,
             estimate: 100,
         };
-        // Both have estimate=100; b has lower cost so b should pop first in
-        // a min-heap (i.e. b > a under the Ord impl that reverses order).
+        // Equal estimates: lower cost pops first, i.e. compares greater.
         assert!(b > a);
 
         let c = QueueEntry {
@@ -1055,7 +942,6 @@ mod tests {
             penalty: 0,
             estimate: 50,
         };
-        // c has a strictly lower estimate, so c should pop before both.
         assert!(c > a);
         assert!(c > b);
     }

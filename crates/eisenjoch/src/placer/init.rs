@@ -10,21 +10,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::analytic::clamp_positions;
 use super::PlacerError;
 
-/// Lock cells whose BELs only exist on boundary/IO tiles.
-///
-/// These cells (IOB, clock buffers, etc.) cannot benefit from the continuous
-/// solve because their valid positions are sparse and fixed at the chip edge.
-/// Locking them makes them fixed anchors in the Kirchhoff system, naturally
-/// pulling connected logic toward the boundary via pressure gradients.
+/// Lock cells whose BELs exist only on boundary tiles (IOBs, clock buffers).
+/// Their sparse edge positions gain nothing from the continuous solve, and as
+/// fixed anchors they pull connected logic toward the boundary.
 pub(crate) fn lock_boundary_cells(ctx: &mut Context) {
-    // Collect all cell types present in the design.
     let mut cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
     for (_id, cell) in ctx.design.iter_alive_cells() {
         cell_types.insert(cell.cell_type);
     }
 
-    // For each cell type, check if its BELs are on CLB tiles (>= 4 BELs per tile).
-    // Cell types with NO BELs on CLB tiles are boundary/IO types.
+    // A CLB tile holds at least 4 BELs; types with none on CLB tiles are boundary types.
     let mut clb_cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
     for &ct in &cell_types {
         let on_clb = ctx.bels_for_bucket(ct).any(|b| {
@@ -59,17 +54,8 @@ pub(crate) fn lock_boundary_cells(ctx: &mut Context) {
     }
 }
 
-/// Reassign boundary cells (IOB / clock buffers) to BELs near the centroid of
-/// their connected non-boundary cells.
-///
-/// `initial_placement` shuffles boundary cells onto random BELs, which means
-/// e.g. an IOB driver whose sinks live in the middle of the chip can land at
-/// the bottom-edge IOB column purely by chance. Once `lock_boundary_cells`
-/// freezes that assignment, the continuous solve cannot fix it. This pass
-/// runs between the two: for each boundary cell, compute the centroid of its
-/// connected non-boundary cells (using their current placements) and greedy-
-/// reassign to the nearest available BEL of the same bucket. The locking step
-/// then anchors a placement that already respects netlist topology.
+/// Rebind boundary cells near the centroid of their connected logic, so the
+/// random BEL `initial_placement` gave them is not frozen by `lock_boundary_cells`.
 pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) {
     centroid_place_boundary_cells_with_lookup(ctx, &|ctx, cid| {
         ctx.design.cell(cid).bel.map(|bel| {
@@ -81,20 +67,14 @@ pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) {
 
 pub(crate) type CellPositionLookup<'a> = dyn Fn(&Context, CellId) -> Option<(f64, f64)> + 'a;
 
-/// Re-bind boundary cells (IOBs / clock buffers) to the BEL nearest the centroid
-/// of their connected non-boundary cells, where each non-boundary cell's
-/// position is supplied by `pos_lookup`.
-///
-/// `pos_lookup` returns `None` for cells whose position is unknown; those
-/// cells contribute nothing to the centroid. The default wrapper
-/// [`centroid_place_boundary_cells`] uses each cell's current BEL location.
+/// [`centroid_place_boundary_cells`] with positions from `pos_lookup`; cells it
+/// returns `None` for are left out of the centroid.
 pub(crate) fn centroid_place_boundary_cells_with_lookup(
     ctx: &mut Context,
     pos_lookup: &CellPositionLookup<'_>,
 ) {
     use std::cmp::Ordering;
 
-    // 1. Classify cell types as CLB-resident (logic) vs boundary.
     let mut cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
     for (_id, cell) in ctx.design.iter_alive_cells() {
         cell_types.insert(cell.cell_type);
@@ -111,7 +91,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
         }
     }
 
-    // 2. Compute target centroid for each boundary cell.
     let cell_ids: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
     let mut targets: Vec<(CellId, f64, f64)> = Vec::new();
     for &cid in &cell_ids {
@@ -122,8 +101,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
         if clb_cell_types.contains(&cell.cell_type) {
             continue;
         }
-        // Walk every port of this cell, find connected non-boundary cells via
-        // their nets, accumulate position via the supplied lookup.
         let mut sx = 0.0_f64;
         let mut sy = 0.0_f64;
         let mut count = 0usize;
@@ -163,8 +140,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
         return;
     }
 
-    // 3. Group targets by bucket (cells that share a BEL pool compete for
-    //    BELs in the same pool). Process each bucket independently.
     let mut by_bucket: FxHashMap<crate::common::IdString, Vec<(CellId, f64, f64)>> =
         FxHashMap::default();
     for (cid, tx, ty) in targets {
@@ -175,8 +150,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
 
     let mut moved = 0usize;
     for (bucket, mut group) in by_bucket {
-        // Order: cells whose target is FAR from chip center first. They have
-        // the strongest preference and should pick before the herd.
+        // Far-from-centre targets have the strongest preference; they pick first.
         let chip_cx = (ctx.chipdb().width() / 2) as f64;
         let chip_cy = (ctx.chipdb().height() / 2) as f64;
         group.sort_by(|a, b| {
@@ -185,9 +159,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
             db.partial_cmp(&da).unwrap_or(Ordering::Equal)
         });
 
-        // Snapshot current bel of each group member, then unbind so the BEL
-        // pool reflects "fresh" availability from this group's perspective
-        // (other cells already at non-bucket BELs stay claimed).
         let cur_bels: Vec<(CellId, BelId)> = group
             .iter()
             .filter_map(|&(cid, _, _)| ctx.design.cell(cid).bel.map(|b| (cid, b)))
@@ -196,8 +167,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
             ctx.unbind_bel(bel);
         }
 
-        // Build the candidate pool from all bucket BELs, filtering for
-        // currently-available (no other cell occupying it).
         let pool: Vec<(BelId, i32, i32)> = ctx
             .bels_for_bucket(bucket)
             .filter(|b| b.is_available())
@@ -210,7 +179,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
         let mut available: Vec<bool> = vec![true; pool.len()];
 
         for &(cid, tx, ty) in &group {
-            // Linear scan is fine: pool is ~1k entries per bucket on xc7.
             let mut best_idx: Option<usize> = None;
             let mut best_dist = i32::MAX;
             let tx_i = tx.round() as i32;
@@ -229,9 +197,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
             let bel = pool[idx].0;
             available[idx] = false;
             if !ctx.bind_bel(bel, cid, PlaceStrength::Placer) {
-                // Fall back to the original bel if rebind fails — `bind_bel`
-                // returns false on validity violations (e.g. cluster slot
-                // mismatch). Restore from the snapshot.
                 if let Some(&(_, orig_bel)) = cur_bels.iter().find(|&&(c, _)| c == cid) {
                     ctx.bind_bel(orig_bel, cid, PlaceStrength::Placer);
                 }
@@ -240,10 +205,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
             moved += 1;
         }
 
-        // Any group cell that didn't get re-bound (failed bind) needs its
-        // original BEL back, but only if still available. The fall-back path
-        // above already handles the common case; this pass catches cells
-        // whose original BEL was claimed by a sibling in the meantime.
+        // Catches cells whose original BEL a sibling claimed before the fallback above.
         for &(cid, orig_bel) in &cur_bels {
             if ctx.design.cell(cid).bel.is_none() {
                 ctx.bind_bel(orig_bel, cid, PlaceStrength::Placer);
@@ -256,9 +218,6 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
     }
 }
 
-/// Collect all live, placeable cell indices grouped by their cell type.
-///
-/// Returns a map from cell type IdString to the list of CellIdx values.
 pub(crate) fn cells_by_type(ctx: &Context) -> FxHashMap<IdString, Vec<CellId>> {
     let mut map: FxHashMap<IdString, Vec<CellId>> = FxHashMap::default();
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
@@ -267,27 +226,21 @@ pub(crate) fn cells_by_type(ctx: &Context) -> FxHashMap<IdString, Vec<CellId>> {
     map
 }
 
-/// Place all unplaced cells at random valid BELs.
-///
-/// Groups cells by type/bucket, collects available BELs of the matching bucket,
-/// shuffles the BELs, and assigns cells sequentially.
-/// Region-constrained cells are only placed on BELs within their region.
+/// Place every unplaced cell on a random valid BEL, inside its region if it has one.
 pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
     ctx.populate_bel_buckets();
 
-    // Place region-constrained cells first, then unconstrained.
     let grouped = cells_by_type(ctx);
 
     for (&cell_type, cell_indices) in &grouped {
         let cell_type_name = ctx.name_of(cell_type).to_owned();
 
-        // Separate unplaced cells into constrained and unconstrained.
         let mut constrained: Vec<(CellId, u32)> = Vec::new();
         let mut unconstrained: Vec<CellId> = Vec::new();
         for &ci in cell_indices {
             let cell = &ctx.design.cell(ci);
             if cell.bel.is_some() {
-                continue; // already placed
+                continue;
             }
             if let Some(region_idx) = cell.region {
                 constrained.push((ci, region_idx));
@@ -296,7 +249,6 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
             }
         }
 
-        // Place constrained cells first.
         for (ci, region_idx) in &constrained {
             let mut available: Vec<BelId> = ctx
                 .bels_for_bucket_in_region(cell_type, *region_idx)
@@ -322,7 +274,6 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
             }
         }
 
-        // Place unconstrained cells.
         if !unconstrained.is_empty() {
             if !ctx.has_bel_type(cell_type) {
                 return Err(PlacerError::NoBelsAvailable(cell_type_name));
@@ -360,28 +311,12 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
     Ok(())
 }
 
-/// Topological initial placement: bind every cell to a BEL whose location
-/// reflects its position in the netlist DAG.
-///
-/// Single pass, single bind per cell:
-///
-/// 1. Place region-constrained cells via random shuffle within their region
-///    (topo coords aren't region-aware, so this is required for correctness).
-/// 2. Run [`init_positions_topological`] over every remaining unbound cell
-///    (movable cluster roots + boundary cells alike). The Kahn-layered
-///    barycenter sweep produces continuous (x, y) coordinates whose layout
-///    is fully determined by the netlist structure.
-/// 3. For each cell, snap to the nearest available BEL of its bucket and
-///    bind. Cells whose target sits far from the chip centre claim BELs
-///    first, so they don't get displaced by the herd. IOBs fall onto chip-
-///    edge BELs naturally because their bucket only contains IO column BELs.
-///
-/// No random pre-binding for IOBs, no separate centroid-rebind: the topo
-/// coords alone determine the BEL choice for every cell.
+/// Bind each cell to the BEL nearest its [`init_positions_topological`]
+/// position. Region-constrained cells are placed randomly in their region first,
+/// since topological coordinates ignore regions.
 pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerError> {
     ctx.populate_bel_buckets();
 
-    // Stage 1: region-constrained cells (random within region).
     let grouped = cells_by_type(ctx);
     for (&cell_type, cell_indices) in &grouped {
         let cell_type_name = ctx.name_of(cell_type).to_owned();
@@ -415,7 +350,6 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
         }
     }
 
-    // Stage 2: collect unbound cluster roots / non-cluster cells.
     let mut idx_to_cell: Vec<CellId> = Vec::new();
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
         if cell.bel.is_some() {
@@ -436,20 +370,11 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
     let mut cell_y = vec![0.0f64; idx_to_cell.len()];
     init_positions_topological(ctx, &idx_to_cell, &mut cell_x, &mut cell_y);
 
-    // Stage 3: snap each cell to nearest available BEL of its bucket.
     snap_and_bind_cells_to_bels(ctx, &idx_to_cell, &cell_x, &cell_y)
 }
 
-/// For each cell in `idx_to_cell`, find the nearest available BEL of its
-/// bucket and bind it there. Cells with targets far from the chip centre are
-/// processed first so they aren't displaced by ones with central targets.
-///
-/// Nearest is Manhattan distance between tile coordinates, so every BEL in a
-/// tile is equidistant from a given target and the search can proceed tile by
-/// tile. Rings of increasing radius are scanned until one holds an available
-/// BEL, which is the nearest by construction; ties inside that ring go to the
-/// lowest pool index, reproducing what a linear scan with a strict `<` test
-/// would have chosen.
+/// Bind each cell to the nearest available BEL of its bucket by tile Manhattan
+/// distance, far-from-centre targets first. Ties go to the lowest pool index.
 fn snap_and_bind_cells_to_bels(
     ctx: &mut Context,
     idx_to_cell: &[CellId],
@@ -462,8 +387,7 @@ fn snap_and_bind_cells_to_bels(
     let chip_cy = (ctx.chipdb().height() / 2) as f64;
     let grid_w = ctx.chipdb().width();
     let grid_h = ctx.chipdb().height();
-    // A ring this wide has left the grid on every side, so failing to find a
-    // BEL by then means the bucket is exhausted rather than merely distant.
+    // Wide enough to leave the grid on every side, so a miss means the bucket is exhausted.
     let max_radius = grid_w + grid_h;
 
     let mut by_bucket: FxHashMap<IdString, Vec<usize>> = FxHashMap::default();
@@ -499,9 +423,7 @@ fn snap_and_bind_cells_to_bels(
             )));
         }
 
-        // Pool indices bucketed by tile, ascending within a tile because the
-        // pool is walked in order. BELs outside the grid cannot be reached by
-        // a ring scan, so they are rejected here rather than silently dropped.
+        // A ring scan cannot reach BELs outside the grid; reject them rather than drop them.
         let mut tile_bels: Vec<Vec<u32>> = vec![Vec::new(); (grid_w * grid_h) as usize];
         for (i, &(_, bx, by)) in pool.iter().enumerate() {
             if bx < 0 || by < 0 || bx >= grid_w || by >= grid_h {
@@ -520,7 +442,6 @@ fn snap_and_bind_cells_to_bels(
             let target_x = cell_x[ci].round() as i32;
             let target_y = cell_y[ci].round() as i32;
 
-            // Lowest pool index among the available BELs of one tile.
             let best_in_tile = |tx: i32, ty: i32, avail: &[bool], rem: &[u32]| -> Option<u32> {
                 if tx < 0 || ty < 0 || tx >= grid_w || ty >= grid_h {
                     return None;
@@ -576,9 +497,7 @@ fn snap_and_bind_cells_to_bels(
     Ok(())
 }
 
-/// Collect movable (non-locked, cluster-root-only) cells for analytical placement.
-///
-/// Returns (cell_to_idx, idx_to_cell) where cell_to_idx maps CellId to solver index.
+/// Unlocked cluster roots and unclustered cells, as `(cell_to_idx, idx_to_cell)`.
 pub(crate) fn collect_movable_cells(ctx: &Context) -> (FxHashMap<CellId, usize>, Vec<CellId>) {
     let mut cell_to_idx = FxHashMap::default();
     let mut idx_to_cell = Vec::new();
@@ -600,9 +519,7 @@ pub(crate) fn collect_movable_cells(ctx: &Context) -> (FxHashMap<CellId, usize>,
     (cell_to_idx, idx_to_cell)
 }
 
-/// Initialize continuous positions from current BEL placements.
-///
-/// Cells without a BEL are placed at the grid center.
+/// Cells without a BEL start at the grid center.
 pub(crate) fn init_positions_from_bels(
     ctx: &Context,
     idx_to_cell: &[CellId],
@@ -625,12 +542,8 @@ pub(crate) fn init_positions_from_bels(
     }
 }
 
-/// Initialize continuous positions by dropping all movable cells at the centroid
-/// of fixed/IO anchor pins, with small deterministic jitter to break symmetry.
-///
-/// This creates a compact initial placement suitable for force-directed or
-/// pressure-based placers that spread cells outward from a dense cluster.
-/// Falls back to the grid center if no fixed cells exist.
+/// Drop every movable cell at the centroid of the fixed cells (else the grid
+/// center), with deterministic jitter to break symmetry.
 pub(crate) fn init_positions_center_drop(
     ctx: &Context,
     idx_to_cell: &[CellId],
@@ -640,7 +553,6 @@ pub(crate) fn init_positions_center_drop(
     let w = ctx.chipdb().width();
     let h = ctx.chipdb().height();
 
-    // Compute centroid of all locked/fixed cells.
     let mut cx_sum = 0.0f64;
     let mut cy_sum = 0.0f64;
     let mut n_fixed = 0usize;
@@ -662,7 +574,6 @@ pub(crate) fn init_positions_center_drop(
         (w as f64 / 2.0, h as f64 / 2.0)
     };
 
-    // Place all movable cells at centroid with small deterministic jitter.
     let n = idx_to_cell.len();
     for i in 0..n {
         let hash_x = ((i as u64).wrapping_mul(2654435761)) as f64 / u64::MAX as f64;
@@ -671,7 +582,6 @@ pub(crate) fn init_positions_center_drop(
         cell_y[i] = center_y + (hash_y - 0.5) * 2.0;
     }
 
-    // Clamp to grid bounds.
     let max_x = (w - 1) as f64;
     let max_y = (h - 1) as f64;
     clamp_positions(cell_x, cell_y, max_x, max_y);
@@ -682,23 +592,12 @@ pub(crate) fn init_positions_center_drop(
     );
 }
 
-/// Sugiyama-style topological layout for movable cells.
+/// Sugiyama-style layout: longest-path layers on driver-to-user edges set X,
+/// barycenter sweeps order Y within a layer. Deterministic and blind to the
+/// chipdb. Nets above `FANOUT_CAP` are skipped so clocks and resets don't dominate.
 ///
-/// Builds a directed graph from net driver→user pairs, weighted by 1/fanout to
-/// dampen high-fanout nets. Cluster children resolve to their root for the graph.
-/// Pipeline:
-///   1. Cycle removal: iterative DFS marks back-edges (kept out of the DAG).
-///   2. Longest-path layering via Kahn's algorithm on the DAG.
-///   3. Map layer index → physical X linearly across grid width.
-///   4. Barycenter sweeps (forward+backward) reorder Y within each layer.
-///   5. Blend X with anchor mean from connected fixed cells.
-///
-/// Output is fully deterministic — no RNG, no seed dependence. Purely
-/// topology-driven; chipdb constraints are ignored (downstream legalization
-/// snaps cells to legal BELs).
-///
-/// Nets with fanout > 32 (clock, reset, broadcast) are skipped to avoid
-/// dominating the layout.
+/// `EISENJOCH_OT_TOPO_DENSITY` (default 0.6) is the fraction of per-tile
+/// capacity the layout is scaled to fill.
 pub fn init_positions_topological(
     ctx: &Context,
     idx_to_cell: &[CellId],
@@ -923,21 +822,14 @@ pub fn init_positions_topological(
         }
     }
 
-    // Blend layer-X with anchor-X mean. Layer-X has weight 1, anchor-X has
-    // weight equal to its summed edge weights — cells with strong fixed
-    // connections move toward IOs; unanchored cells stay on the layer line.
+    // Pull strongly anchored cells toward their fixed neighbours.
     for v in 0..n {
         if anchor_w[v] > 0.0 {
             pos_x[v] = (pos_x[v] + anchor_sum_x[v]) / (1.0 + anchor_w[v]);
         }
     }
 
-    // Density-driven compression: shrink the layout around its centroid until
-    // occupied tile count hits the target ratio. EISENJOCH_OT_TOPO_DENSITY is the
-    // fraction of per-tile capacity to fill (default 0.6 = 60% of 8 BEL slots
-    // per SLICE = ~4.8 cells/tile mean). Without this, the natural layered
-    // layout spans the full chip and ends up at ~1.2 cells/tile, leaving DCD
-    // stuck in a low-density local minimum.
+    // Unscaled, the layered layout spans the whole chip far too sparsely.
     let target_density = crate::env::var::<f64>("EISENJOCH_OT_TOPO_DENSITY").unwrap_or(0.6);
     if target_density > 0.0 && target_density < 1.0 && n >= 2 {
         const CAP_PER_TILE: f64 = 8.0;
@@ -948,9 +840,7 @@ pub fn init_positions_topological(
         let orig_y = pos_y.clone();
         let mut scale = 1.0_f64;
         let mut final_tiles = 0usize;
-        // Bidirectional: shrink if too sparse vs target, expand if too dense.
-        // Without expansion the legalizer must spread tightly-packed init
-        // layouts up to ~60 tiles per cell, blowing up post-legal HPWL ~200x.
+        // Expand as well as shrink: an overly dense start forces long legalization moves.
         for _ in 0..120 {
             let mut occupied: FxHashSet<(i32, i32)> = FxHashSet::default();
             for v in 0..n {

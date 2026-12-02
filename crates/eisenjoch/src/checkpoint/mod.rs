@@ -1,7 +1,5 @@
 //! Checkpoint save/load/restore for incremental place-and-route.
 //!
-//! Users manage the incremental flow explicitly:
-//!
 //! ```ignore
 //! // Save after a successful P&R run:
 //! checkpoint::save(&ctx, &path)?;

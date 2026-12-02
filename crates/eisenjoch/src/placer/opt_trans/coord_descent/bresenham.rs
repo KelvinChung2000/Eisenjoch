@@ -168,10 +168,8 @@ fn solve_net_bresenham_logit(
             continue;
         }
 
-        // Canonical per-net energy: shortest template-path cost (demand=1 per
-        // sink in the Bresenham surrogate). `z`/`weights` still drive the
-        // logit edge-usage spread below, but the scalar we report/minimize is
-        // the same physical "routed cost" as the dial-logit path uses.
+        // Energy is the shortest template cost, the same routed-cost scalar the
+        // Dial-logit path reports; `z`/`weights` only spread usage.
         energy += min_cost;
         if let Some(flows) = flows.as_deref_mut() {
             for (path, weight) in templates.iter().zip(weights) {
@@ -202,9 +200,8 @@ fn template_path_cost(network: &PipeNetwork, path: &[usize]) -> f64 {
     cost
 }
 
-/// The analytic surrogate field, written only within `cache_radius_tiles` of
-/// one of the net's pins: the same window `write_dist_row` keeps for the
-/// Dijkstra labels, and the only one DCD reads.
+/// Surrogate field written only within `cache_radius_tiles` of a pin: the
+/// window `write_dist_row` keeps and DCD reads.
 pub(super) fn fill_bresenham_surrogate_field(
     network: &PipeNetwork,
     source: usize,
@@ -230,9 +227,8 @@ pub(super) fn fill_bresenham_surrogate_field(
                     continue;
                 }
                 let manhattan = ((x - src.tile_x).abs() + (y - src.tile_y).abs()) as f64;
-                // Sparse route templates provide the usage estimate. The DCD
-                // field is deliberately a cheap smooth surrogate: route length
-                // plus a local BPR-like pressure sample around the node.
+                // A cheap smooth surrogate: route length plus a local BPR-like
+                // pressure sample.
                 dist_out.insert(
                     node_idx as u32,
                     (manhattan + local_node_pressure(network, node_idx)) as f32,
@@ -266,11 +262,7 @@ fn local_node_pressure(network: &PipeNetwork, node: usize) -> f64 {
     }
 }
 
-fn build_route_templates(
-    network: &PipeNetwork,
-    source: usize,
-    sink: usize,
-) -> Vec<Vec<usize>> {
+fn build_route_templates(network: &PipeNetwork, source: usize, sink: usize) -> Vec<Vec<usize>> {
     let s = &network.nodes[source];
     let t = &network.nodes[sink];
     let mut templates = Vec::with_capacity(5);
@@ -333,13 +325,7 @@ fn perpendicular_step(dx: i32, dy: i32) -> (i32, i32) {
     }
 }
 
-fn orthogonal_points(
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-    x_first: bool,
-) -> Vec<(i32, i32)> {
+fn orthogonal_points(x0: i32, y0: i32, x1: i32, y1: i32, x_first: bool) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
     out.push((x0, y0));
     if x_first {

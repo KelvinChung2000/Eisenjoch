@@ -1,13 +1,6 @@
-//! Span-template cost cache for the opt_trans pipe graph.
-//!
-//! This is the first step toward the two-level model: it keeps the existing
-//! pipe graph and per-pipe usage accounting, but shares BPR cost computation
-//! across pipes with the same source tile type, span delta, usage, capacity,
-//! and base-cost bucket.
-//!
-//! v2 (TwoLevelPip) additionally holds per-tile-type internal PIP templates
-//! and a switch-matrix cost cache; see `TileTypeTemplate` and
-//! `SwitchMatrixCache` below.
+//! Span-template BPR cost cache: pipes sharing source tile type, span delta,
+//! usage, capacity and base-cost bucket share one cost, plus a per-tile-type
+//! switch-matrix cost from chipdb PIPs.
 
 use rustc_hash::FxHashMap;
 
@@ -86,8 +79,7 @@ fn quantize_cost_int(cost: f64) -> u32 {
     }
 }
 
-/// Quantise per-tile total usage (sum of `pipe.net_count` over outgoing
-/// pipes). Caps at `u16::MAX` to fit the cache key.
+/// Per-tile usage quantised for the cache key, capped at `u16::MAX`.
 #[inline]
 fn quantize_tile_usage(total: f64) -> u16 {
     if total <= 0.0 {
@@ -96,8 +88,7 @@ fn quantize_tile_usage(total: f64) -> u16 {
     total.round().min(u16::MAX as f64) as u16
 }
 
-/// Compute per-tile quantised throughput: sum of `net_count` over outgoing
-/// pipes at each endpoint. Used as the BPR load for tile-internal PIPs.
+/// Per-tile sum of outgoing `net_count`: the BPR load for tile-internal PIPs.
 fn compute_tile_usage(network: &PipeNetwork) -> Vec<u16> {
     let n_nodes = network.nodes.len();
     let mut accum = vec![0.0f64; n_nodes];
@@ -113,8 +104,6 @@ fn compute_tile_usage(network: &PipeNetwork) -> Vec<u16> {
     out
 }
 
-/// Per-iter stats for the switch-matrix cache inside
-/// `rebuild_span_cost_table_pip`.
 #[derive(Clone, Debug, Default)]
 pub struct SwitchMatrixStats {
     pub unique_type_usage_pairs: usize,
@@ -124,8 +113,7 @@ pub struct SwitchMatrixStats {
     pub dijkstra_total_us: u128,
 }
 
-/// v2 TwoLevelPip rebuild: same span-cost table layout as v1, plus an
-/// additive switch-matrix cost from chipdb PIPs.
+/// Span-cost table plus an additive switch-matrix cost from chipdb PIPs.
 pub fn rebuild_span_cost_table_pip(
     network: &mut PipeNetwork,
     resistance_model: &ResistanceModel,
@@ -160,7 +148,6 @@ pub fn rebuild_span_cost_table_pip(
         } else {
             let wire_cost = resistance_model.effective_resistance(pipe).max(1e-12);
 
-            // Switch-matrix lookup via per-(tile_type, tile_usage_q) cache.
             let tile_usage_q = tile_usage.get(pipe.from as usize).copied().unwrap_or(0);
             let cache_key = (tile_type, tile_usage_q);
             stats.switch_lookups += 1;
@@ -272,24 +259,9 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
     };
 }
 
-// =============================================================================
-// v2 TwoLevelPip — switch-matrix cost cache built on chipdb TileTypeTemplate
-// =============================================================================
-//
-// `Side`, `span_bucket_of`, `port_key`, `TileTypeTemplate`, `TileLocalWs`,
-// and `PIP_BASE_COST_INT` now live in `crate::chipdb::tile_template`; they
-// are imported above and also used by `router::search::lookahead`.
-
-/// Compute switch-matrix cost for every (out_side, out_span_bucket) of a
-/// single tile type at a given quantised usage.
-///
-/// Returns `(out_port_key → u32_cost)`. Runs **one Dijkstra per distinct
-/// `out_side`** (up to 4 per call); within each run the super-source seeds
-/// all boundary wires on sides **other than** `out_side`, so the measured
-/// distance is the cost to *arrive* from some neighbouring-tile entry and
-/// then reach the target out-side port. The previous version seeded all
-/// boundary wires (including the target), which collapsed every SM cost
-/// to 0.
+/// Switch-matrix cost per out port of one tile type at a quantised usage. One
+/// search per present `out_side`, seeded from boundary wires on the other
+/// sides, so the cost is to arrive from a neighbour and reach the out port.
 pub fn compute_switch_matrix_costs(
     template: &TileTypeTemplate,
     tile_usage_q: u16,
@@ -300,23 +272,14 @@ pub fn compute_switch_matrix_costs(
         return out;
     }
 
-    // BPR-scaled per-PIP cost. Synthetic capacity = 1 per PIP (each PIP carries
-    // at most 1 net in an idealised switch), so the saturation ratio equals
-    // tile_usage_q itself. Cap at 1024 to avoid integer overflow on the α·u^β
-    // scale factor; in practice tile_usage on sv3 stays well below that.
-    //
-    // This is the SECOND congestion channel: because the synthetic capacity is
-    // 1, the ratio here is raw tile usage, so it saturates far harder than the
-    // pipe-level BPR (usage/capacity, capacity 16-32). `EISENJOCH_OT_BPR_CAP` has to
-    // bound both or the pipe cap is cosmetic -- `total_cost = wire + sm` and the
-    // sm half would carry the explosion on its own.
+    // Synthetic capacity is 1 per PIP, so the BPR ratio is raw tile usage,
+    // capped at 1024 against α·u^β overflow. This second congestion channel
+    // saturates harder than pipe BPR, so `EISENJOCH_OT_BPR_CAP` must bound it too.
     let usage = tile_usage_q.min(1024) as f64;
     let scale = bpr_multiplier(bpr_alpha(), usage, bpr_beta(), bpr_cap());
     let scaled_pip_cost =
         ((template.pip_base_cost as f64 * scale).round() as u32).max(template.pip_base_cost);
 
-    // Collect the set of out_sides that actually have boundary wires in this
-    // template. We run one Dijkstra per such side.
     let mut sides_present: Vec<Side> = Vec::new();
     for &port in template.boundary_wires_by_port.keys() {
         let side = match (port >> 8) as u8 {
@@ -332,18 +295,10 @@ pub fn compute_switch_matrix_costs(
     }
 
     for target_side in sides_present {
-        // Super-source: all boundary wires EXCEPT those whose port is on
-        // `target_side`. If the excluded set empties the super-source (single
-        // tile type with only one boundary side), skip — switch-matrix cost is
-        // undefined here.
-        //
-        // Every edge has the same uniform cost `scaled_pip_cost`, so the
-        // shortest-path distance reduces to `hop_count * scaled_pip_cost`. We
-        // BFS in hop space (bounded by `n_wires`) and scale at harvest. The
-        // earlier bucket-Dial Dijkstra sized `ws.buckets` to absolute distance
-        // and OOM'd in iter 1+ when BPR drove `scaled_pip_cost` into the
-        // millions, since `buckets[idx + 1]` then asks for ~hops·pip_cost
-        // entries (tens of GB). `ws.dist` now stores hop counts.
+        // Seed boundary wires not on `target_side`; with none left the cost is
+        // undefined. Every PIP costs the same, so search in hop space and scale
+        // at harvest: buckets sized by absolute distance OOM once BPR inflates
+        // `scaled_pip_cost`.
         ws.reset(template.n_wires);
         let mut frontier: Vec<u32> = Vec::new();
         let mut next_frontier: Vec<u32> = Vec::new();
@@ -389,8 +344,7 @@ pub fn compute_switch_matrix_costs(
             hop = next_hop;
         }
 
-        // Harvest (target_side, span_bucket) entries. Distances are hop
-        // counts; scale to `scaled_pip_cost` units, saturating at u32::MAX.
+        // Hop counts scale to `scaled_pip_cost` units, saturating at u32::MAX.
         for (&port, wires) in &template.boundary_wires_by_port {
             let port_side = (port >> 8) as u8;
             if port_side != target_side as u8 {
@@ -486,16 +440,13 @@ mod tests {
 
     #[test]
     fn switch_matrix_zero_usage_walks_pips_to_reach_opposite_side() {
-        // Toy: 4-wire chain 0 -> 1 -> 2 -> 3, wire 0 is West port, wire 3 is
-        // East port. Going from West entry-side super-source (seeds wire 0 at
-        // dist 0) to East exit port (wire 3) takes 3 PIP hops at base cost
-        // PIP_BASE_COST_INT, so 3 × 10 = 30.
+        // West port (wire 0) to East port (wire 3) is 3 PIP hops at
+        // PIP_BASE_COST_INT: 3 × 10 = 30.
         let t = make_toy_template();
         let mut ws = TileLocalWs::new();
         let costs = compute_switch_matrix_costs(&t, 0, &mut ws);
         let east = port_key(Side::East, 0);
         let west = port_key(Side::West, 0);
-        // Cost to reach East exit via PIPs from West entry:
         assert_eq!(costs.get(&east).copied(), Some(30));
         // Cost to reach West exit via PIPs from East entry: the template is a
         // one-way chain, so this should be unreachable (no entry in the map).

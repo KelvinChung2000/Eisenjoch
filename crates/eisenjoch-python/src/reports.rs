@@ -6,10 +6,6 @@ use ::eisenjoch::common::{ClockEdge, DelayT};
 use ::eisenjoch::output::fasm;
 use ::eisenjoch::sta::{BackAnnotation, DelayBounds};
 
-// ---------------------------------------------------------------------------
-// PyTimingReport
-// ---------------------------------------------------------------------------
-
 /// Setup and hold summary over all clock domain pairs; `str()` gives the per-pair report.
 #[pyclass(name = "TimingReport")]
 pub struct PyTimingReport {
@@ -67,10 +63,6 @@ impl PyTimingReport {
         self.text.clone()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Back-annotation records
-// ---------------------------------------------------------------------------
 
 /// One INTERCONNECT delay from a driver pin to a load pin.
 #[pyclass(name = "InterconnectDelay", get_all, frozen)]
@@ -230,11 +222,6 @@ impl From<BackAnnotation> for PyBackAnnotation {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PyUtilizationReport
-// ---------------------------------------------------------------------------
-
-/// Resource utilization report.
 #[pyclass(name = "UtilizationReport")]
 pub struct PyUtilizationReport {
     pub(crate) rows: Vec<(String, usize, usize, f64)>,

@@ -103,7 +103,7 @@ fn restore_solution(ctx: &mut Context, solution: &Placement) {
     }
 }
 
-/// Count how many BELs fall within the given rectangular region.
+/// Count BELs in the inclusive rectangle `[x0, x1] x [y0, y1]`.
 pub fn count_bels_in_region(ctx: &Context, x0: i32, y0: i32, x1: i32, y1: i32) -> usize {
     let mut count = 0;
     for bel in ctx.bels() {

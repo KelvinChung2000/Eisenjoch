@@ -1,11 +1,5 @@
-//! Router3: Gupta-Sproull raster router with beam-search PIP walking.
-//!
-//! Uses the Gupta-Sproull anti-aliased line drawing algorithm to establish a
-//! tile corridor, then walks the actual PIP graph with a greedy beam search
-//! scored by timing (progress toward sink / PIP delay). Long wires naturally
-//! win because they cover many tiles for one PIP traversal.
-//!
-//! Iterates with congestion feedback. Intended for fast wirelength estimation.
+//! Raster router: per-sink A* steered by Gupta-Sproull tile corridors,
+//! iterated with congestion feedback, rip-up and an A* cleanup stage.
 
 mod corridor;
 mod overuse;
@@ -37,10 +31,6 @@ use ripup::{
 use route_net::{partial_census, route_net_greedy, route_net_raster};
 use segment::astar_probe;
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone)]
 pub struct RasterRouterCfg {
     pub max_iterations: usize,
@@ -49,49 +39,32 @@ pub struct RasterRouterCfg {
     pub filter_radius: f32,
     pub beam_width: usize,
     pub max_beam_steps: usize,
-    /// Margin (in tiles) around each net's bounding box for A* pruning.
-    /// 0 disables bbox pruning (search the whole chip).
+    /// Tiles added around each net's bbox for A* pruning; 0 searches the whole chip.
     pub bbox_margin: i32,
-    /// If true, use pure greedy line-walk instead of beam search.
+    /// Route each sink along a rasterized corridor instead of bbox-pruned A*.
     pub use_greedy: bool,
-    /// Per-sink A* pop budget. `None` defers to the kernel default, which on
-    /// FPGA01 lets a doomed sink spend ~214k pops, 44x a successful one and
-    /// over half the router's total pops. A flat cap trades those for sinks
-    /// that would have been found late in the search.
+    /// Per-sink A* pop budget; `None` uses the kernel default. A flat cap stops
+    /// doomed sinks from dominating total pops at the cost of late finds.
     pub sink_visit_limit: Option<usize>,
-    /// Same budget for the per-iteration cleanup A*, which the pass-0 cap does
-    /// not reach. `None` keeps the derived default.
+    /// Pop budget for the per-iteration cleanup A*; `None` keeps the derived default.
     pub cleanup_visit_limit: Option<usize>,
-    /// Same budget for the exclusive finisher's per-sink A*. The flat cap that
-    /// makes negotiation tractable starves the finisher: every one of its 20477
-    /// lost sinks exits on `VisitLimit`, and 95% of them sit 16 or more tiles
-    /// from the nearest wire already in their own tree. `None` restores the
-    /// derived default, which scales as the square of that same tree distance.
+    /// Pop budget for the exclusive finisher's per-sink A*. `None` uses the
+    /// derived default, which scales with the square of the distance to the tree;
+    /// the flat negotiation cap starves the finisher's long sinks.
     pub finish_visit_limit: Option<usize>,
-    /// Base of the finisher's per-net wall-clock budget, before the 10ms per
-    /// sink it adds. `None` removes the deadline, leaving `finish_visit_limit`
-    /// as the only bound; a larger pop budget pushes per-sink cost up by the
-    /// same factor, so a fixed wall would abandon sinks the budget was raised
-    /// to reach and measure the deadline instead.
+    /// Base of the finisher's per-net wall-clock budget (plus 10ms per sink).
+    /// `None` removes it, leaving `finish_visit_limit` as the only bound.
     pub finish_net_deadline: Option<std::time::Duration>,
-    /// Drop the per-iteration cleanup stage and let the pass loop's tile
-    /// congestion history carry the design on its own. Also unfreezes partial
-    /// trees at the rip-up gate: they are preserved only so cleanup A* can
-    /// extend them, so keeping that half without the other floors the unrouted
-    /// count at however many partials pass 0 left.
+    /// Drop the per-iteration cleanup stage. Also rips up partial trees at the
+    /// gate, since they are preserved only for cleanup A* to extend.
     pub skip_cleanup: bool,
     /// Run the scoped rip-up sweep on every failed net at the end of each
-    /// pass, and restrict the cleanup stage to its const and clock fast
-    /// paths. The chip-scale cleanup A* recovers 1 ordinary net in 98 at
-    /// 8.1s each; the sweep spends the budget on the mechanism behind 13 of
-    /// cleanup's 14 recoveries instead.
+    /// pass, and restrict the cleanup stage to const and global nets.
     pub inloop_ripup: bool,
     /// PathFinder-style negotiation: wires may be over-subscribed within a
-    /// pass, priced by present over-use and accumulated history, and plans
-    /// live in router-owned state until no wire is shared, when they commit
-    /// through `apply_route_plan`. Exclusive binding cannot converge on the
-    /// FPGA01 residual — displacement has to chain (commit c8c34a7) — and
-    /// over-use pricing is the mechanism that chains it.
+    /// pass, priced by present and historical over-use, and plans commit only
+    /// once no wire is shared. Lets displacement chain, which exclusive binding
+    /// cannot.
     pub overuse: bool,
     pub verbose: bool,
 }
@@ -119,10 +92,6 @@ impl Default for RasterRouterCfg {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Router implementation
-// ---------------------------------------------------------------------------
-
 pub struct RasterRouter;
 
 impl super::Router for RasterRouter {
@@ -147,10 +116,9 @@ impl super::Router for RasterRouter {
     }
 }
 
-/// The exclusive-binding pass loop: every wire has at most one owner, plans
-/// bind as they apply, and recovery is the cleanup stage. Also the finisher
-/// for the over-use path, which hands it only const nets, clock nets and
-/// whatever negotiation left unrouted.
+/// Exclusive-binding pass loop: every wire has at most one owner and plans
+/// bind as they apply. Also the over-use path's finisher for const, clock and
+/// leftover nets.
 fn route_nets_exclusive(
     ctx: &mut Context,
     cfg: &RasterRouterCfg,
@@ -174,14 +142,8 @@ fn route_nets_exclusive(
         let mut best_routed = 0usize;
         let mut best_wl = 0u64;
 
-        // Pre-reserve BEL-pin wires. Every alive net's driver output wire and
-        // every sink (user) input wire is bound to its owning net before any
-        // routing begins. This prevents one net's route from claiming a
-        // routing node that includes another net's driver output — a common
-        // failure mode on dense designs where sibling bus bits ('vert[2]' vs
-        // 'vert[3]') had adjacent BEL outputs sharing a node. Beam search
-        // already skips PIPs whose dst is owned by a different net, so
-        // reserved pins naturally steer routes around them.
+        // Bind every net's BEL-pin wires up front so no route can claim a
+        // node containing another net's pin (adjacent BEL outputs can share one).
         let mut pin_wires: Vec<(crate::chipdb::WireId, NetId)> = Vec::new();
         for &net in nets {
             let n = ctx.net(net);
@@ -208,8 +170,8 @@ fn route_nets_exclusive(
         }
         let mut reservations_applied = 0usize;
         let mut reservation_conflicts = 0usize;
-        // Temporarily disabled for diagnostic: pre-reservation binds whole
-        // routing nodes and may block local routes in dense tiles.
+        // EISENJOCH_SKIP_PIN_RESERVE: skip it; reservation binds whole nodes and
+        // can block local routes in dense tiles.
         if !crate::env::flag("EISENJOCH_SKIP_PIN_RESERVE") {
             for (wire, net) in pin_wires {
                 match ctx.try_bind_wire_node(wire, net, crate::common::PlaceStrength::Strong) {
@@ -223,44 +185,30 @@ fn route_nets_exclusive(
             reservations_applied, reservation_conflicts
         );
 
-        // Wire-level negotiation state (PathFinder-style).
         let neg_cfg = super::negotiation::NegotiationCfg::default();
         let mut neg_state = super::negotiation::NegotiationState::new(neg_cfg);
 
-        // Pre-build lookahead for A* cleanup (reused across iterations).
         let lookahead = super::search::lookahead::Lookahead::build(ctx);
 
-        // Scoped rip-up budget, shared across all passes within this run.
+        // Shared across all passes of this run.
         let mut ripup_budget: u32 = MAX_RIPUP_ATTEMPTS_PER_RUN;
 
-        // (net, sink) pairs whose wide-bbox unbound explore drained: the
-        // unbound graph and the placement are fixed, so these stay
-        // unreachable for the whole run and are never explored again.
+        // (net, sink) pairs whose wide unbound explore drained; the unbound
+        // graph is fixed, so they stay unreachable for the whole run.
         let mut inloop_dead: FxHashSet<(NetId, WireId)> = FxHashSet::default();
 
-        // Iteration 0: route ALL nets (beam search).
-        // Iterations 1+: selective rip-up of congested nets only (PathFinder-style).
         for iter in 0..cfg.max_iterations {
             let nets_to_route: Vec<NetId>;
 
             if iter == 0 {
-                // First pass: route everything.
                 nets_to_route = nets.to_vec();
                 cong.reset_usage();
             } else {
-                // Subsequent passes: rip up congested nets AND retry any net
-                // whose routing tree is still empty (iter-0 bind-conflict or
-                // beam-search failure). Empty-tree nets contribute no wire
-                // usage so find_congested_nets can't surface them.
+                // Empty-tree nets use no wires, so `find_congested_nets`
+                // cannot surface them; they are retried separately below.
                 let congested = neg_state.find_congested_nets(&ctx.design);
-                // Sticky-rip-up gate: any net we've attempted to re-route in a
-                // prior pass becomes "sticky" — its current routing tree is
-                // preserved and the cleanup A* at the end of this pass tries
-                // to extend it to the missing sinks. Conflict partners must
-                // detour around the sticky net. Without this, the rip-up loop
-                // tears down a partial tree (e.g. tree=853 on an IO-to-fabric
-                // net), the next pass routes from scratch and fails on both
-                // sinks, and the partial progress is permanently lost.
+                // Sticky nets keep their tree for cleanup A* to extend; ripping
+                // a partial and routing from scratch tends to repeat the failure.
                 let mut sticky_skipped = 0usize;
                 let mut bumped_in_pass = 0usize;
                 let mut to_retry: Vec<NetId> = Vec::with_capacity(congested.len());
@@ -277,50 +225,30 @@ fn route_nets_exclusive(
                     bumped_in_pass += 1;
                     to_retry.push(net);
                 }
-                // Collect retry candidates without mutating ctx. Nothing is
-                // unrouted at this gate: partial trees are deliberately
-                // preserved (see below) and empty ones have nothing to release,
-                // so the former `to_unroute` list was always empty and its
-                // `unroute_net` loop never ran.
                 let mut partials_to_rip: Vec<NetId> = Vec::new();
                 for idx in ctx.design.iter_net_indices() {
                     let n = ctx.net(idx);
                     if !n.is_alive() || !n.has_driver() || n.num_users() == 0 {
                         continue;
                     }
-                    // `n` borrows ctx immutably and is not used past this point,
-                    // so NLL already releases it before `net_fully_routed`.
-                    // (An explicit `drop(n)` here was a no-op: `Net<'_>` is Copy.)
                     let empty = n.wires().is_empty();
                     if empty || !net_fully_routed(ctx, idx) {
                         if !empty && cfg.skip_cleanup {
-                            // No cleanup stage to extend this partial, so the
-                            // pass loop is its only remaining chance. Ripped up
-                            // after this loop: `iter_net_indices` holds ctx
-                            // immutably.
+                            // Ripped up after the loop: `iter_net_indices`
+                            // holds ctx immutably.
                             partials_to_rip.push(idx);
                             continue;
                         }
                         if !empty {
-                            // Never rip up a partial tree at the gate. A
-                            // partial is concrete progress (e.g. tree=853 on a
-                            // long IO-to-fabric route) that cleanup A* can
-                            // extend; rebuilding from empty under unchanged
-                            // congestion just repeats whatever failure
-                            // produced the partial. Track it for diagnostics.
+                            // Partials stay for cleanup A* to extend.
                             neg_state.ever_seen_partial.insert(idx);
                             sticky_skipped += 1;
                             continue;
                         }
-                        // Empty trees always get retried — there is nothing to
-                        // preserve, and forcing a retry here is the only way
-                        // they get bound at all (route_net_raster on iter 0
-                        // failed → empty plan → no source bind).
                         to_retry.push(idx);
                     }
                 }
-                // Usage is read off `net.wires()`, so release it before the
-                // unroute, matching the congested loop above.
+                // Usage is read off `net.wires()`, so release it before unrouting.
                 for &idx in &partials_to_rip {
                     neg_state.remove_net_usage(&ctx.design, idx);
                     unroute_net(ctx, idx);
@@ -348,7 +276,6 @@ fn route_nets_exclusive(
                 }
                 cong.update_history();
                 cong_weight *= cfg.cong_growth;
-                // Rebuild tile congestion from remaining (non-ripped-up) routes.
                 cong.reset_usage();
                 for &net in nets {
                     for &wire in ctx.net(net).wires().keys() {
@@ -358,7 +285,6 @@ fn route_nets_exclusive(
                 nets_to_route = to_retry;
             }
 
-            // Sort nets: high-fanout first.
             let mut sorted_nets: Vec<(NetId, f64)> = nets_to_route
                 .iter()
                 .map(|&net| {
@@ -380,7 +306,6 @@ fn route_nets_exclusive(
 
             let ordered_nets: Vec<NetId> = sorted_nets.iter().map(|x| x.0).collect();
 
-            // Split: high-fanout sequential, rest parallel.
             let hf_cutoff = 20usize;
             let mut hf_nets: Vec<NetId> = Vec::new();
             let mut lf_nets: Vec<NetId> = Vec::new();
@@ -433,20 +358,13 @@ fn route_nets_exclusive(
                 );
             }
 
-            // Serialize low-fanout planning so each plan sees prior applies.
-            // Parallel planning with par_iter() was racing: workers planned
-            // independently through the same node, and the bind-conflict check
-            // in apply_route_plan rejected >60% of plans. Sequential planning
-            // lets each net observe current bindings via cong/ctx state.
+            // Sequential so each plan sees prior applies; parallel planning
+            // races through the same nodes and most plans fail to bind.
             let mut routed = hf_routed;
             let mut failed = hf_nets.len() - hf_routed;
 
-            // A pass over 105k low-fanout nets is sequential and can outlast an
-            // hour, and the raster_fail print is capped at the first 100 ever,
-            // so without this the pass is silent from net 100 to the end.
-            // Cadence is wall time rather than net count alone: the pass rate is
-            // only bounded above (105k nets unfinished in 5400s), and a count-only
-            // trigger stays silent for the whole run if the rate is under 1 net/s.
+            // Progress on a wall-time cadence too: a slow pass may never reach
+            // the next net-count milestone.
             let t_lf = std::time::Instant::now();
             let mut last_progress = t_lf;
             for (i, &net) in lf_nets.iter().enumerate() {
@@ -498,7 +416,6 @@ fn route_nets_exclusive(
                 }
             }
 
-            // Update wire-level negotiation state.
             neg_state.update_usage(&ctx.design);
             neg_state.update_history();
             neg_state.present_cost *= neg_state.cfg.present_cost_growth;
@@ -506,7 +423,7 @@ fn route_nets_exclusive(
 
             let congested = cong.num_congested_tiles();
             let wire_congested = neg_state.count_congested_wires();
-            let wl = routed as u64; // use routed count as proxy for quality
+            let wl = routed as u64;
 
             eprintln!(
                 "RasterRouter pass {}: routed={}, failed={}, tile_cong={}, wire_cong={}, max_usage={:.0}, wl={}, cong_w={:.2}",
@@ -532,12 +449,8 @@ fn route_nets_exclusive(
                 return Ok(());
             }
 
-            // Cleanup pass: route every net that isn't fully routed —
-            // empty-tree AND partial-tree alike. Iterate over ALL alive nets,
-            // not just `ordered_nets`, so sticky nets (which bypass the rip-up
-            // gate at iter>=1 and stay out of the routing loop) still get a
-            // chance to have their missing sinks completed from their preserved
-            // partial tree.
+            // All alive nets, not just `ordered_nets`, so sticky nets skipped
+            // at the gate still get their missing sinks completed.
             let mut failed_nets: Vec<NetId> = ctx
                 .design
                 .iter_net_indices()
@@ -549,12 +462,8 @@ fn route_nets_exclusive(
                         && !net_fully_routed(ctx, net)
                 })
                 .collect();
-            // In-loop scoped rip-up: recover failed nets while the pass state
-            // is live instead of leaving them to the cleanup stage, whose
-            // chip-scale A* recovers 1 net in 98 at 8.1s each while 13 of its
-            // 14 recoveries come from the scoped rip-up it gates behind that
-            // A*. Each attempt either fully routes the net or rolls back to
-            // the exact prior state, so partial trees survive a failed try.
+            // Each in-loop attempt fully routes the net or rolls back exactly,
+            // so partial trees survive a failed try.
             if cfg.inloop_ripup && !failed_nets.is_empty() {
                 let wire_penalty: FxHashMap<WireId, crate::common::DelayT> = neg_state
                     .wire_history
@@ -570,19 +479,15 @@ fn route_nets_exclusive(
                     cfg,
                     wire_penalty: &wire_penalty,
                     lookahead: &lookahead,
-                    // Twice the per-sink cap: the corridor was just emptied for
-                    // this net, so a success should land well under the pass
-                    // budget and anything beyond it is the doomed-search shape
-                    // the cap exists to stop.
+                    // Twice the per-sink cap: with the corridor just emptied, a
+                    // success lands well under it.
                     reroute_limit: cfg.sink_visit_limit.map(|v| v * 2).unwrap_or(100_000),
                 };
                 let mut victim_ledger: FxHashMap<NetId, u32> = FxHashMap::default();
                 let mut stats = InloopStats::default();
                 let t_sweep = std::time::Instant::now();
                 let mut last_sweep_report = t_sweep;
-                // Cheapest explores first: failures skew short-span, and the
-                // wall budget below should be spent where attempts are
-                // plentiful, not on a few wide-bbox stragglers.
+                // Shortest spans first so the wall budget goes where attempts are cheap.
                 let mut sweep_targets: Vec<(NetId, i32)> = failed_nets
                     .iter()
                     .map(|&n| {
@@ -657,9 +562,7 @@ fn route_nets_exclusive(
                     })
                     .collect();
                 failed = failed_nets.len();
-                // Ordinary nets had their in-loop chance; only the cleanup
-                // stage's deterministic const fast path and whole-chip global
-                // search still earn their cost.
+                // Ordinary nets had their in-loop chance; cleanup keeps const and global nets.
                 if !cfg.skip_cleanup {
                     failed_nets.retain(|&n| {
                         resolve_source_wire(ctx, n)
@@ -672,9 +575,7 @@ fn route_nets_exclusive(
             }
 
             if cfg.skip_cleanup {
-                // Ground truth, not the pass counter: `routed` counts a net
-                // whose plan applied with sinks missing, so `failed` alone
-                // undercounts by the number of partials.
+                // Recounted: `routed` includes nets applied with sinks missing.
                 let empty_trees = failed_nets
                     .iter()
                     .filter(|&&n| ctx.net(n).wires().is_empty())
@@ -687,9 +588,8 @@ fn route_nets_exclusive(
                     failed - empty_trees,
                 );
             } else if !failed_nets.is_empty() {
-                // Route const nets first: their per-sink lookup is O(1) and
-                // deterministic, so we never lose a const net to the wall-clock
-                // budget getting burned by a slow non-const A*.
+                // Const nets first: their lookup is cheap and deterministic, so
+                // slow A* elsewhere never starves them.
                 failed_nets.sort_by_key(|&n| {
                     let cv = resolve_source_wire(ctx, n)
                         .ok()
@@ -706,7 +606,6 @@ fn route_nets_exclusive(
                 });
 
                 if !failed_nets.is_empty() {
-                    // Build wire penalty from negotiation state for A* cost.
                     let wire_penalty: FxHashMap<WireId, crate::common::DelayT> = neg_state
                         .wire_history
                         .iter()
@@ -726,8 +625,6 @@ fn route_nets_exclusive(
                     );
 
                     let mut cleanup_routed = 0usize;
-                    // The loop below ran 73 minutes on FPGA01's 41560 failed
-                    // nets without printing anything, so its rate was unknown.
                     let mut cleanup_ripups = 0usize;
                     let t_cleanup = std::time::Instant::now();
                     let mut last_cleanup_report = t_cleanup;
@@ -755,8 +652,6 @@ fn route_nets_exclusive(
 
                         let mut sink_wires = collect_sink_wires(ctx, net);
 
-                        // Sort sinks nearest-first so the routing tree grows
-                        // toward the destination, making subsequent A* calls cheaper.
                         let (sx, sy) = ctx.chipdb().tile_xy(source_wire.tile());
                         sink_wires.sort_by_key(|&sw| {
                             let (wx, wy) = ctx.chipdb().tile_xy(sw.tile());
@@ -767,39 +662,25 @@ fn route_nets_exclusive(
 
                         let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
                         tree_wires.insert(source_wire);
-                        // Seed the partial-routed tree so cleanup A* can reach
-                        // unrouted sinks via the net's existing pip chain.
                         for &w in ctx.net(net).wires().keys() {
                             tree_wires.insert(w);
                         }
 
-                        // A global net leaves its buffer on dedicated routing
-                        // that can run far outside the sinks' box, so its
-                        // searches get the whole chip (below). It starts from
-                        // its own driver, so every route traces back to it.
                         let global = is_global_net(ctx, net);
 
                         let mut sink_routes = Vec::new();
-                        // For constant nets, remember each sink's switch-matrix
-                        // anchor (the `pip.src` whose `const_value` matches).
-                        // These are registered as leaves after apply_route_plan
-                        // so the validator's chain walk can terminate at them.
+                        // Const anchors are bound as leaves after apply so the
+                        // validator's chain walk can terminate at them.
                         let mut const_anchors: FxHashSet<WireId> = FxHashSet::default();
 
                         for &sink_wire in &sink_wires {
-                            // Constant-net fast path: each tile's switch matrix
-                            // ties GND/VCC to a local wire reachable from every
-                            // const-consuming sink via one PIP. Use that path
-                            // directly — it's deterministic, O(|pips_uphill|),
-                            // and avoids the multi-source A* heap blow-up that
-                            // a chip-wide const pool would cause.
+                            // Each tile's switch matrix ties GND/VCC to a local
+                            // wire one PIP from every const sink; using it avoids
+                            // a chip-wide multi-source A*.
                             if src_const != 0 {
                                 if let Some(pip) = find_local_const_pip(ctx, sink_wire, src_const) {
                                     let anchor = ctx.chipdb().pip_src_wire(pip);
                                     const_anchors.insert(anchor);
-                                    // Let subsequent sinks see this anchor as
-                                    // part of the routing tree so A* fallback
-                                    // (if triggered) skips re-routing to it.
                                     tree_wires.insert(anchor);
                                     tree_wires.insert(sink_wire);
                                     sink_routes.push(SinkRoute {
@@ -818,30 +699,14 @@ fn route_nets_exclusive(
                                 continue;
                             }
 
-                            // Use multi-pip-hop expansion for long-distance
-                            // sinks. Single-hop A* on IOB→interior routes
-                            // wastes its visit budget wandering in the IOB
-                            // column because the lookahead has no sample for
-                            // IO wire types and every short-range hop looks
-                            // equally promising. Two-hop expansion lets the
-                            // heuristic see past the IOB wall.
                             let (sink_tx_early, sink_ty_early) =
                                 ctx.chipdb().tile_xy(sink_wire.tile());
                             let manhattan = (sink_tx_early - sx).abs() + (sink_ty_early - sy).abs();
 
-                            // Spatial bound: a bbox enclosing all of this net's
-                            // BEL locations plus a margin scaled by the net's
-                            // span. The bbox is finite but not small: FPGA01
-                            // cleanup FAIL lines report bbox=[0,310]x[0,222],
-                            // the whole chip, so the derived budget reaches the
-                            // full 693k pops per search. `cleanup_visit_limit`
-                            // overrides it; `None` keeps the derived default.
                             let cleanup_margin =
                                 EXPLORE_BBOX_MARGIN_MIN.max(manhattan * EXPLORE_BBOX_SPAN_MULT);
-                            // A global net's dedicated routing can leave the
-                            // sinks' box far behind (a buffer at the chip's
-                            // centre feeding one corner), so it searches the
-                            // whole chip.
+                            // Dedicated global routing can run far outside the
+                            // sinks' box, so global nets search the whole chip.
                             let cleanup_bbox = if global {
                                 BoundingBox {
                                     x0: 0,
@@ -900,9 +765,8 @@ fn route_nets_exclusive(
                                     sink_routes.push(SinkRoute { sink_wire, pips });
                                 }
                                 None => {
-                                    // Partial routing: bump history for wires in the
-                                    // rasterized corridor tiles so that subsequent
-                                    // iterations route away from this congested region.
+                                    // Bump history along the corridor so later
+                                    // iterations steer away from it.
                                     let (sink_tx, sink_ty) = ctx.chipdb().tile_xy(sink_wire.tile());
                                     let (_path, corridor_tiles) = raster_corridor(
                                         sx,
@@ -913,9 +777,8 @@ fn route_nets_exclusive(
                                         cong_weight,
                                         cfg.filter_radius,
                                     );
-                                    // Once per node: history is keyed by node, and a
-                                    // node crossing several corridor tiles is still
-                                    // one conductor.
+                                    // Once per node: a node crossing several
+                                    // corridor tiles is still one conductor.
                                     let mut corridor_nodes: FxHashSet<WireId> =
                                         FxHashSet::default();
                                     for &tile_idx in &corridor_tiles {
@@ -937,14 +800,8 @@ fn route_nets_exclusive(
                             }
                         }
 
-                        // Scoped rip-up: if normal A* cleanup routed nothing for
-                        // this net, its corridor is occupied by other nets and
-                        // the binding-aware cost model correctly refused to plan
-                        // through them. Try ripping up the minimal blocker set
-                        // (exploration A* identifies exactly which foreign nets
-                        // need to move), then re-route both this net and each
-                        // blocker. Full rollback on any cascade so the baseline
-                        // is preserved.
+                        // Nothing routed means foreign nets block the corridor:
+                        // rip up the blockers, reroute all, roll back on failure.
                         if sink_routes.is_empty()
                             && ctx.net(net).wires().is_empty()
                             && ripup_budget > 0
@@ -962,12 +819,9 @@ fn route_nets_exclusive(
                             continue;
                         }
 
-                        // Apply the route if at least some sinks succeeded.
                         if !sink_routes.is_empty() {
-                            // For A*-routed const sinks the first PIP's `src`
-                            // is a switch-matrix const wire — gather those too
-                            // so the validator accepts mixed local + A* const
-                            // routes.
+                            // A*-routed const sinks start at a switch-matrix const
+                            // wire too; register those as anchors as well.
                             if src_const != 0 {
                                 for sink in &sink_routes {
                                     if let Some(&first_pip) = sink.pips.first() {
@@ -986,14 +840,8 @@ fn route_nets_exclusive(
                             };
                             let apply_res = apply_route_plan(ctx, &plan);
                             if apply_res.is_ok() {
-                                // Register const anchors as leaves so the
-                                // validator's chain walk terminates there via
-                                // the const_value match rule. Binding is
-                                // idempotent per net; anchor wires are tile-
-                                // local so cross-net conflicts only arise if
-                                // two different nets carry the same const
-                                // value (normally only one GND and one VCC
-                                // net exist).
+                                // Anchors are tile-local, so a conflict means two
+                                // nets carry the same const value.
                                 let mut anchor_conflict = false;
                                 for &anchor in &const_anchors {
                                     if ctx
@@ -1022,18 +870,9 @@ fn route_nets_exclusive(
                         }
                     }
 
-                    // Recompute remaining failures from ground truth: anything
-                    // still partial after this cleanup pass should drive the
-                    // next PathFinder iteration. Subtracting `cleanup_routed`
-                    // from the prior `failed` undercounts when the first pass
-                    // routed nets only partially (the per-sink loop applies a
-                    // plan with missing sinks, leaving the net partial but
-                    // counted as "routed").
-                    // Count from the full design, not `ordered_nets`. Sticky
-                    // nets (skipped at the gate) are not in `ordered_nets` but
-                    // are still genuine failures if they aren't fully routed,
-                    // and undercounting trips the `failed == 0` early-exit
-                    // before they get more cleanup attempts.
+                    // Recount over the whole design: `routed` includes partial
+                    // nets and sticky nets are not in `ordered_nets`, so an
+                    // undercount would trip the `failed == 0` exit early.
                     failed = ctx
                         .design
                         .iter_net_indices()

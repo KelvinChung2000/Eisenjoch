@@ -1,7 +1,4 @@
-//! General bipartite legalization module using Jonker-Volgenant algorithm.
-//!
-//! Assigns cells to discrete BELs via minimum-cost bipartite matching.
-//! Cost functions are pluggable via the LegalizeCost trait.
+//! Legalization by minimum-cost bipartite matching (Jonker-Volgenant).
 
 use crate::chipdb::BelId;
 use crate::common::PlaceStrength;
@@ -16,7 +13,6 @@ use rustc_hash::FxHashMap;
 
 use super::Legalizer;
 
-/// Optimal bipartite matching legalization using LAPJV.
 pub struct BipartiteLegalizer {
     pub cost: Box<dyn LegalizeCost>,
     pub lap_max_cells: usize,
@@ -43,14 +39,12 @@ impl Legalizer for BipartiteLegalizer {
     }
 }
 
-/// Cost function trait for legalization.
-///
-/// `cell_x` and `cell_y` are the continuous solver positions, indexed by solver index.
+/// `cell_x`/`cell_y` are continuous solver positions.
 pub trait LegalizeCost {
     fn cost(&self, cell_x: f64, cell_y: f64, bel_x: i32, bel_y: i32) -> f64;
 }
 
-/// Distance-squared cost: snaps cells to the nearest valid BELs.
+/// Squared Euclidean distance.
 pub struct DistanceCost;
 
 impl LegalizeCost for DistanceCost {
@@ -61,9 +55,6 @@ impl LegalizeCost for DistanceCost {
     }
 }
 
-/// Legalize cells to discrete BELs using bipartite matching (Jonker-Volgenant).
-///
-/// Groups cells by type, builds cost matrices, solves assignment.
 /// Returns total squared displacement.
 pub fn legalize_bipartite(
     ctx: &mut Context,
@@ -76,7 +67,6 @@ pub fn legalize_bipartite(
 ) -> Result<f64, PlacerError> {
     unbind_movable_cells(ctx, idx_to_cell);
 
-    // Group cells by type
     let mut groups: FxHashMap<crate::common::IdString, Vec<usize>> = FxHashMap::default();
     for (solver_idx, &cell_id) in idx_to_cell.iter().enumerate() {
         let cell_type = ctx.design.cell(cell_id).cell_type;
@@ -97,7 +87,6 @@ pub fn legalize_bipartite(
             )));
         }
 
-        // Use tile_capacity from TypeAwarePlacement for the capacity check.
         let bucket = ctx.resolve_bucket(cell_type);
         let total_capacity: u32 = type_aware
             .tile_capacity
@@ -105,8 +94,7 @@ pub fn legalize_bipartite(
             .map(|cap_map| cap_map.values().sum())
             .unwrap_or(0);
         if (total_capacity as usize) < n_cells {
-            // Switch-matrix-sourced constants (VCC_DRV/GND_DRV) have no
-            // BEL bucket; the router handles them via PIP tieoffs.
+            // VCC_DRV/GND_DRV have no BEL bucket; the router ties them off via PIPs.
             if total_capacity == 0 {
                 continue;
             }
@@ -118,7 +106,6 @@ pub fn legalize_bipartite(
             )));
         }
 
-        // Collect available BELs for assignment.
         let bels: Vec<(BelId, i32, i32)> = ctx
             .bels_for_bucket(cell_type)
             .filter(|b| b.is_available())
@@ -139,7 +126,7 @@ pub fn legalize_bipartite(
             )));
         }
 
-        // Build cost matrix [dim x dim] - lapjv requires square matrix
+        // lapjv requires a square matrix.
         let dim = n_cells.max(n_bels);
         let mut cost_matrix = Array2::<f64>::zeros((dim, dim));
 
@@ -151,11 +138,9 @@ pub fn legalize_bipartite(
             }
         }
 
-        // Solve using lapjv
         let result = lapjv::lapjv(&cost_matrix)
             .map_err(|e| PlacerError::PlacementFailed(format!("LAPJV solver failed: {:?}", e)))?;
 
-        // Bind cells to assigned BELs
         for (row, &solver_idx) in cell_indices.iter().enumerate() {
             let col = result.0[row];
             if col >= n_bels {
@@ -176,7 +161,6 @@ pub fn legalize_bipartite(
                 )));
             }
 
-            // Compute displacement
             let dx = bx as f64 - cell_x[solver_idx];
             let dy = by as f64 - cell_y[solver_idx];
             total_displacement += dx * dx + dy * dy;

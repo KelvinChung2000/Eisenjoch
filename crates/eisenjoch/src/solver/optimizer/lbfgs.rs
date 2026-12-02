@@ -1,35 +1,21 @@
-//! L-BFGS quasi-Newton optimizer for analytical placement.
-//!
-//! Approximates the inverse Hessian from the last `m` gradient/step pairs,
-//! giving curvature-adapted step directions that converge faster than
-//! gradient descent on ill-conditioned energy landscapes.
-//!
-//! The two-loop recursion computes H_k * grad without forming H_k explicitly.
-//! Memory cost: O(m * n) for m history pairs of dimension n.
+//! L-BFGS: two-loop recursion over the last `m` step/gradient-difference pairs.
 
 use std::collections::VecDeque;
 
-/// L-BFGS optimizer with bounded history.
 pub struct LbfgsOptimizer {
-    /// History depth (number of correction pairs to keep).
+    /// History depth.
     m: usize,
     /// Position differences: s_i = x_{i+1} - x_i.
     s_history: VecDeque<Vec<f64>>,
     /// Gradient differences: y_i = grad_{i+1} - grad_i.
     y_history: VecDeque<Vec<f64>>,
-    /// Cached rho_i = 1 / (y_i^T s_i) for each pair.
+    /// rho_i = 1 / (y_iᵀ s_i).
     rho_history: VecDeque<f64>,
-    /// Previous position (for computing s_i).
     prev_x: Option<Vec<f64>>,
-    /// Previous gradient (for computing y_i).
     prev_grad: Option<Vec<f64>>,
 }
 
 impl LbfgsOptimizer {
-    /// Create a new L-BFGS optimizer with history depth `m`.
-    ///
-    /// Typical values: m = 5..10. Larger m gives better Hessian approximation
-    /// but costs more memory and per-step compute.
     pub fn new(m: usize) -> Self {
         Self {
             m: m.max(1),
@@ -41,7 +27,6 @@ impl LbfgsOptimizer {
         }
     }
 
-    /// Reset all history (e.g., when changing multigrid levels).
     pub fn reset(&mut self) {
         self.s_history.clear();
         self.y_history.clear();
@@ -50,15 +35,11 @@ impl LbfgsOptimizer {
         self.prev_grad = None;
     }
 
-    /// Compute L-BFGS descent step from current position and gradient.
-    ///
-    /// Returns the step vector d such that x_new = x + d moves toward the minimum.
-    /// On the first call (no history), returns -grad (steepest descent).
+    /// Returns the step d with x_new = x + d; without history it is -grad.
     pub fn step(&mut self, x: &[f64], grad: &[f64]) -> Vec<f64> {
         let n = grad.len();
         debug_assert_eq!(x.len(), n);
 
-        // Update history with the new (s, y) pair.
         if let (Some(prev_x), Some(prev_grad)) = (&self.prev_x, &self.prev_grad) {
             let mut s = vec![0.0; n];
             let mut y = vec![0.0; n];
@@ -69,8 +50,7 @@ impl LbfgsOptimizer {
 
             let ys: f64 = y.iter().zip(&s).map(|(yi, si)| yi * si).sum();
 
-            // Skip update if curvature condition fails (ys must be positive
-            // for the Hessian approximation to remain positive definite).
+            // Curvature condition: yᵀs > 0 keeps the Hessian approximation positive definite.
             if ys > 1e-16 {
                 let rho = 1.0 / ys;
 
@@ -85,7 +65,6 @@ impl LbfgsOptimizer {
             }
         }
 
-        // Save current state for next iteration.
         match &mut self.prev_x {
             Some(px) => px.copy_from_slice(x),
             None => self.prev_x = Some(x.to_vec()),
@@ -95,15 +74,12 @@ impl LbfgsOptimizer {
             None => self.prev_grad = Some(grad.to_vec()),
         }
 
-        // Two-loop recursion to compute H_k * grad.
         let k = self.s_history.len();
 
         if k == 0 {
-            // No history yet: steepest descent.
             return grad.iter().map(|g| -g).collect();
         }
 
-        // Forward loop: q = grad, then subtract projections.
         let mut q: Vec<f64> = grad.to_vec();
         let mut alpha = vec![0.0; k];
 
@@ -118,18 +94,15 @@ impl LbfgsOptimizer {
             }
         }
 
-        // Initial Hessian approximation: H0 = gamma * I.
-        // gamma = s_k^T y_k / y_k^T y_k (most recent pair).
+        // H0 = γI with γ = sᵀy / yᵀy from the latest pair.
         let s_last = &self.s_history[k - 1];
         let y_last = &self.y_history[k - 1];
         let yy: f64 = y_last.iter().map(|yi| yi * yi).sum();
         let sy: f64 = s_last.iter().zip(y_last).map(|(si, yi)| si * yi).sum();
         let gamma = if yy > 1e-30 { sy / yy } else { 1.0 };
 
-        // r = H0 * q = gamma * q
         let mut r: Vec<f64> = q.iter().map(|qi| gamma * qi).collect();
 
-        // Backward loop.
         for i in 0..k {
             let y = &self.y_history[i];
             let rho = self.rho_history[i];
@@ -140,7 +113,6 @@ impl LbfgsOptimizer {
             }
         }
 
-        // Return -r (descent direction).
         for v in &mut r {
             *v = -*v;
         }

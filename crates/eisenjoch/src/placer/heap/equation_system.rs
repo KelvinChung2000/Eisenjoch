@@ -21,34 +21,18 @@
 //!  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! ```
 //!
-//! # Why this does not use `crate::solver`
-//!
-//! nextpnr solves the analytic placement system with
-//! `Eigen::ConjugateGradient<SparseMatrix<double>, Lower|Upper>` and
-//! `solveWithGuess` -- that is plain CG with Eigen's default diagonal (Jacobi)
-//! preconditioner. eisenjoch's `solver/` stack is considerably stronger (AMG,
-//! IC0, spectral preconditioners), and routing HeAP through it would make any
-//! benchmark a comparison of *solvers* rather than of *placers*. So the solver
-//! is reimplemented here, matching Eigen's iteration exactly, and stays local
-//! to the HeAP module.
-//!
-//! Verified against a golden trace from a C++ harness linked against real Eigen
-//! -- see `tests/heap_equation_system_tests.rs`.
+//! The solver reimplements Eigen's Jacobi-preconditioned CG iteration exactly
+//! instead of using `crate::solver`, so HeAP benchmarks compare placers, not
+//! solvers. `tests/heap_equation_system_tests.rs` checks it against real Eigen.
 
-/// `EquationSystem<T>` -- a sparse system `Ax = rhs` in the column-major form
-/// nextpnr builds it in.
-///
-/// `A[col]` is a list of `(row, value)` **sorted by row**. The sort is not
-/// cosmetic: [`Self::add_coeff`] binary-searches it.
+/// Sparse system `Ax = rhs`, column-major as upstream builds it.
 pub struct EquationSystem {
-    /// col -> (row, A[row, col]), sorted by row.
+    /// `a[col]` holds `(row, A[row, col])` sorted by row; [`Self::add_coeff`] binary-searches it.
     pub a: Vec<Vec<(i32, f64)>>,
-    /// The right-hand side vector.
     pub rhs: Vec<f64>,
 }
 
 impl EquationSystem {
-    /// `EquationSystem(rows, cols)`.
     pub fn new(rows: usize, cols: usize) -> Self {
         Self {
             a: vec![Vec::new(); cols],
@@ -56,7 +40,7 @@ impl EquationSystem {
         }
     }
 
-    /// `reset` -- clear the matrix and zero the RHS, keeping the allocation.
+    /// Clear the matrix and zero the RHS, keeping the allocation.
     pub fn reset(&mut self) {
         for col in &mut self.a {
             col.clear();
@@ -64,16 +48,11 @@ impl EquationSystem {
         self.rhs.fill(0.0);
     }
 
-    /// `add_coeff` -- accumulate `val` into `A[row, col]`.
-    ///
-    /// Repeat calls to the same cell add up rather than overwrite; the net
-    /// model relies on that, since a cell pair can be connected by several
-    /// nets.
+    /// Accumulate, not overwrite: a cell pair can share several nets.
     pub fn add_coeff(&mut self, row: i32, col: i32, val: f64) {
         let ac = &mut self.a[col as usize];
 
-        // Binary search, transcribed from the C++ so that `b` ends up as the
-        // insertion point when the row is absent.
+        // Transcribed from upstream so `b` ends as the insertion point when the row is absent.
         let mut b: i32 = 0;
         let mut e: i32 = ac.len() as i32 - 1;
         while b <= e {
@@ -92,18 +71,14 @@ impl EquationSystem {
         ac.insert(b as usize, (row, val));
     }
 
-    /// `add_rhs` -- accumulate into the RHS.
     #[inline]
     pub fn add_rhs(&mut self, row: i32, val: f64) {
         self.rhs[row as usize] += val;
     }
 
-    /// `solve` -- Jacobi-preconditioned conjugate gradient, warm-started from
-    /// `x`, matching `Eigen::ConjugateGradient::solveWithGuess`.
-    ///
-    /// `tolerance` is an `f32` because nextpnr's config carries it as one and
-    /// Eigen widens it to `double`; taking an `f64` here would change the
-    /// convergence threshold in the last bits.
+    /// Warm-started from `x`, matching `Eigen::ConjugateGradient::solveWithGuess`.
+    /// `tolerance` is `f32` because upstream's config carries it as one; an
+    /// `f64` would shift the convergence threshold in the last bits.
     pub fn solve(&self, x: &mut [f64], tolerance: f32) {
         if x.is_empty() {
             return;
@@ -119,7 +94,6 @@ impl EquationSystem {
         conjugate_gradient(&self.a, &self.rhs, x, tolerance as f64, max_iters);
     }
 
-    /// `A * v`, with `A` held column-major.
     fn mat_vec(a: &[Vec<(i32, f64)>], v: &[f64], out: &mut [f64]) {
         out.fill(0.0);
         for (col, entries) in a.iter().enumerate() {
@@ -145,12 +119,8 @@ fn diagonal_preconditioner(a: &[Vec<(i32, f64)>]) -> Vec<f64> {
         .collect()
 }
 
-/// `Eigen::internal::conjugate_gradient`.
-///
-/// Transcribed step for step, including the early exits and the convergence
-/// test on the *squared* residual against `tol^2 * ||rhs||^2`. Reordering the
-/// updates or testing the unsquared norm would still converge, just not to the
-/// same iterate.
+/// `Eigen::internal::conjugate_gradient`, transcribed step for step, including
+/// the squared-residual convergence test; any reordering changes the iterate.
 fn conjugate_gradient(
     a: &[Vec<(i32, f64)>],
     rhs: &[f64],

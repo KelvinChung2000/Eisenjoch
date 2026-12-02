@@ -1,13 +1,8 @@
-//! Configuration for the placer1 refinement pass.
-
 use crate::sta::CritNorm;
 
-/// `Placer1Cfg`, restricted to the settings the refinement path reads.
-///
-/// Defaults are upstream's (`placer1.cc:1233`). `net_share_weight` is absent
-/// because it defaults to 0 there, which makes the whole `nets_by_tile`
-/// machinery multiply out to nothing; if it is ever wanted it has to come back
-/// with `update_nets_by_tile`.
+/// Upstream `Placer1Cfg` with its defaults, restricted to what refinement reads.
+/// `net_share_weight` is omitted: upstream defaults it to 0, which zeroes the
+/// whole `nets_by_tile` term.
 #[derive(Clone, Debug)]
 pub struct RefineCfg {
     /// Penalty on cluster-constraint distance, scaled by `1/temp`.
@@ -23,13 +18,12 @@ pub struct RefineCfg {
     /// window around the cell.
     pub min_bels_for_grid_pick: i32,
     pub timing_driven: bool,
-    /// Nets at or above this fanout carry no timing cost. Upstream sets it to
-    /// `INT_MAX`, i.e. off.
+    /// Nets at or above this fanout carry no timing cost.
     pub timing_fanout_thresh: usize,
-    /// Starting search radius. Refinement starts tight (`placer1.cc:234`).
+    /// Starting search radius.
     pub diameter: i32,
-    /// Starting temperature. `1e-7` makes acceptance almost, but not exactly,
-    /// downhill-only -- the loop's own exit test keys on this same value.
+    /// Starting temperature. Near-zero makes acceptance almost downhill-only;
+    /// the loop's exit test keys on this same value.
     pub temp: f64,
     /// Passes over every movable cell per outer iteration.
     pub inner_iters: usize,
@@ -54,8 +48,6 @@ impl Default for RefineCfg {
     }
 }
 
-/// What a refinement run did, for logging and for tests that need to prove the
-/// pass was not a no-op.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RefineStats {
     pub timing: RefineTiming,
@@ -70,9 +62,6 @@ pub struct RefineStats {
     pub wirelen_after: i64,
 }
 
-/// Timing side of a refinement run, kept separate because it is the half that
-/// silently degrades: if the analyser reports no criticality the timing term
-/// vanishes and the pass quietly becomes wirelength-only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RefineTiming {
     pub cost_before: f64,

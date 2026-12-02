@@ -1,10 +1,6 @@
-//! Discrete coordinate descent placer over all movable cell coordinates.
-//!
-//! The DCD loop treats placement as a `2 * n_cells` dimensional discrete
-//! optimization problem. Within a sweep the resistance field is frozen, trial
-//! moves are evaluated with cached Dial-logit soft costs, and only the winning
-//! moves update the cached distance fields. Pipe usage and effective
-//! conductance are refreshed between sweeps.
+//! Discrete coordinate descent over all movable cell coordinates: sweeps score
+//! moves against a frozen resistance field and cached Dial-logit costs, and
+//! pipe usage and conductance refresh between sweeps.
 
 mod branch_bound;
 mod bresenham;
@@ -127,23 +123,15 @@ pub fn run_inner_outer(
     let n = cell_x.len();
     let n_nodes = network.num_nodes();
     let mut dist_cache = DistCache::new(0, n_nodes);
-    // One pool for the whole placement: solver workspaces are chip-sized and
-    // were previously rebuilt for every rayon task on every outer iteration.
+    // One pool for the whole placement: workspaces are chip-sized.
     let ws_pool = WorkspacePool::new(n_nodes);
     let max_iter = cfg.max_outer_iters.max(1);
     let mut diag_ctx = DiagCtx::from_env();
 
-    // Per-cell validity mask. Rejects candidate positions where the cell's
-    // bucket has no compatible BEL, propagating through every helper via
-    // `evaluate_cell_at` returning f64::INFINITY.
     let validity =
         CellValidityMask::build(ctx, idx_to_cell, type_aware, network.width, network.height);
     let validity = &validity;
 
-    // Runtime mux-slot tracker: hard commit-time gate that rejects moves into
-    // tiles whose output-mux slots are full. Capacity is derived from the
-    // chipdb (count of distinct output-node roots per tile). Seeded from the
-    // current grid positions of every external-fanout cell.
     let mut mux_tracker = MuxSlotTracker::build(ctx, idx_to_cell, network.x0, network.y0);
     {
         let init_gx: Vec<i32> = cell_x
@@ -201,13 +189,9 @@ pub fn run_inner_outer(
         eprintln!("Softmin position update: disabled (hard argmin commit)");
     }
 
-    // DCD is a continuation method: per-iter BPR field strengthens as usage
-    // feeds back. We trust the schedule and take the converged state — no
-    // rollback to "best" iterate. Convergence is measured by per-cell
-    // displacement between consecutive iters (a fixed-point signal that does
-    // not depend on the BPR ramp). EISENJOCH_OT_DISP_TOL sets the average-tile
-    // threshold (default 0.5); EISENJOCH_OT_DISP_STALL sets how many consecutive
-    // sub-threshold iters trigger stop (default 3).
+    // Continuation method: take the converged state instead of rolling back to
+    // a best iterate. Stop once average per-cell displacement stays below
+    // `EISENJOCH_OT_DISP_TOL` tiles for `EISENJOCH_OT_DISP_STALL` iterations.
     let disp_tol = crate::env::var::<f64>("EISENJOCH_OT_DISP_TOL")
         .map(|v| v.max(0.0))
         .unwrap_or(0.5);
@@ -218,9 +202,8 @@ pub fn run_inner_outer(
     let mut prev_cell_y: Option<Vec<f64>> = None;
     let mut prev_state: Option<ObjState> = None;
     let mut last_state: Option<ObjState> = None;
-    // Per-net pin-node signature captured at the end of the previous outer
-    // iter's post-solve. Compared against the current iter's pre-solve pin
-    // layout to decide which nets' `dist_cache` rows can be reused.
+    // Pin layout after the previous post-solve; nets whose layout is unchanged
+    // reuse their `dist_cache` row.
     let mut prev_solve_pin_sigs: Vec<Vec<usize>> = Vec::new();
     let mut netmap_cache: Option<Arc<CellNetMap>> = None;
     let named_nets = NameFilteredNets::new(ctx, alive_net_ids, cfg);
@@ -233,10 +216,7 @@ pub fn run_inner_outer(
     for outer in 0..max_iter {
         let t_outer = std::time::Instant::now();
 
-        // Exponential θ anneal: `theta_start → theta_end` over `max_iter`
-        // outer iterations. `theta_iter = theta_start · (end/start)^(i/(N-1))`.
-        // At iter 0 → theta_start (broad, exploratory); at last iter →
-        // theta_end (sharp, argmin-like).
+        // Exponential anneal from `theta_start` to `theta_end` over the outer iterations.
         let theta_iter = if !cfg.softmin_enabled {
             0.0
         } else if max_iter <= 1 || finish_annealing {
@@ -248,9 +228,8 @@ pub fn run_inner_outer(
             s * (e / s).powf(t)
         };
         let t_collect = std::time::Instant::now();
-        // Taken rather than borrowed so the rest of the iteration keeps an
-        // owned vector. A path that leaves the loop without giving it back
-        // costs one rebuild, never a wrong answer.
+        // Taken, not borrowed: an exit that never returns it costs one rebuild,
+        // never a wrong answer.
         let mut net_infos = std::mem::take(&mut netinfo_buf);
         refresh_net_infos(
             &mut net_infos,
@@ -281,9 +260,6 @@ pub fn run_inner_outer(
         let dist_cache_was_realloced =
             prev_dist_cache_shape != (dist_cache.n_nets, dist_cache.n_nodes) || outer == 0;
 
-        // Refresh per-net 1-Steiner centroids before the Jacobi sweep so
-        // every `evaluate_cell_at` call in this iter uses a hub consistent
-        // with the current pin layout. Skip when the term is disabled.
         compute_path_weights(&mut dist_cache, &net_infos, cfg);
         if cfg.steiner_weight > 0.0 {
             compute_steiner_centroids(&mut dist_cache, &net_infos, network);
@@ -292,11 +268,6 @@ pub fn run_inner_outer(
             compute_mst_neighbors(&mut dist_cache, &net_infos, network);
         }
 
-        // Skip-refresh: reuse last iter's dist_cache row for any net whose
-        // pin node signature is identical to the pin layout from the
-        // previous outer iter's post-solve. BPR drift on pipe costs makes
-        // the cached labels mildly stale, but within the trust region of
-        // the DCD sweep's argmin this is empirically negligible.
         let skip_mask: Option<Vec<bool>> =
             if dist_cache_was_realloced || prev_solve_pin_sigs.len() != net_infos.len() {
                 None
@@ -414,8 +385,7 @@ pub fn run_inner_outer(
             );
         }
 
-        // Cell-placement-by-tile-type histogram (iter 0 only). Confirms that
-        // LUT/FF cells land on CLB tiles, not BRAM/DSP/IO columns.
+        // Iteration 0: confirm LUT/FF cells land on CLB tiles, not BRAM/DSP/IO columns.
         if outer == 0 {
             use rustc_hash::FxHashMap as _Map;
             let mut by_tt: _Map<String, usize> = _Map::default();
@@ -423,7 +393,6 @@ pub fn run_inner_outer(
             for i in 0..n {
                 let gx = network.tile_to_net(cell_x[i]).round() as i32;
                 let gy = network.tile_to_net(cell_y[i]).round() as i32;
-                // Coarse -> fine center tile
                 let fx = gx * coarsen_i;
                 let fy = gy * coarsen_i;
                 let fx = fx.clamp(0, ctx.chipdb().width() - 1);
@@ -440,15 +409,11 @@ pub fn run_inner_outer(
             }
         }
 
-        // HPWL vs routed-star sanity check. Runs RIGHT after the pre-sweep
-        // solve so `dist_cache.dist[net][node]` is consistent
-        // with the current pin.node values in net_infos. The sweep below will
-        // update pin.node, so running this after the sweep compares stale
-        // dist_cache entries against post-sweep pin positions — meaningless.
+        // `EISENJOCH_OT_HPWL_CHECK`: must run right after the pre-sweep solve,
+        // while `dist_cache` matches the pin nodes the sweep is about to move.
         if crate::env::flag("EISENJOCH_OT_HPWL_CHECK") {
-            /// Hops a greedy longest-first decomposition needs to cover `d`
-            /// tiles. Assumes the UltraScale span set {12,4,2,1}; this is a
-            /// diagnostic only, so it is not read from the chipdb.
+            /// Hops a greedy longest-first decomposition needs for `d` tiles,
+            /// assuming the UltraScale span set {12,4,2,1}.
             fn greedy_span_hops(d: i32) -> u32 {
                 let mut left = d;
                 let mut hops = 0u32;
@@ -461,13 +426,9 @@ pub fn run_inner_outer(
                 hops
             }
 
-            /// Cost of a MONOTONE straight walk from `src` to `dst`, priced at
-            /// the current `R_eff`. At each node take the neighbour with the
-            /// best cost-per-tile-of-progress that never moves away on either
-            /// axis -- O(degree) per hop, no search, no heap. This is the
-            /// closed-form competitor: comparing it to the Dijkstra label
-            /// isolates what the SEARCH buys from what BPR pricing buys, which
-            /// a tiles-vs-cost ratio cannot separate once pipes saturate.
+            /// Cost of a monotone greedy walk priced at the current `R_eff`.
+            /// Compared with the Dijkstra label, it separates what the search
+            /// buys from what BPR pricing buys.
             fn straight_cost(network: &PipeNetwork, src: usize, dst: usize) -> Option<f64> {
                 let adj = &network.flat_adjacency;
                 let (tx, ty) = (network.nodes[dst].tile_x, network.nodes[dst].tile_y);
@@ -545,13 +506,9 @@ pub fn run_inner_outer(
                     }
                 }
                 let hpwl = (mxx - mnx) as f64 + (mxy - mny) as f64;
-                // Closed-form control for the Dijkstra: the same star sum priced
-                // as pure Manhattan, plus the hop count a greedy span
-                // decomposition would need. At exp=1.0 wire cost is
-                // span-invariant, so `star` can only exceed `manh` via the
-                // per-hop switch-matrix term or via a genuine detour around
-                // congestion -- which is exactly what we need to size before
-                // replacing the path solve with a closed form.
+                // Closed-form control: the star sum priced as pure Manhattan plus
+                // greedy span hops. At exp=1.0, `star` exceeds `manh` only through
+                // switch-matrix cost or a detour around congestion.
                 let driver_node = info.pins.iter().find(|p| p.is_driver).map(|p| p.node);
                 let driver_xy = driver_node.map(|nd| {
                     let n = &network.nodes[nd];
@@ -645,9 +602,7 @@ pub fn run_inner_outer(
                 n_valid, sum_hpwl, sum_star, global_ratio, mean_hpwl, mean_star,
                 n_ratio_gt5, n_ratio_gt2, n_ratio_lt05, n_ratio_lt02,
             );
-            // Closed-form control. `star/manh` is the entire value the Dijkstra
-            // adds over an O(1) Manhattan lookup: 1.000 means the search is
-            // recomputing a number we already know.
+            // `star/manh` of 1.000 means the search adds nothing over a Manhattan lookup.
             eprintln!(
                 "    ClosedForm_check: sum_manh={:.0} star/manh={:.4} sum_hops={:.0} hops/sink={:.2} detour>5%={} detour>25%={} (of {} nets)",
                 sum_manh,
@@ -658,9 +613,8 @@ pub fn run_inner_outer(
                 n_detour_gt25pct,
                 n_valid,
             );
-            // The decisive ratio. `straight` is priced at the SAME R_eff as
-            // `star`, so straight/star == 1.000 means the search found nothing
-            // a monotone greedy walk missed, at any congestion level.
+            // `straight` uses the same R_eff as `star`, so 1.000 means the search
+            // found nothing a monotone walk missed.
             eprintln!(
                 "    SearchValue_check: sum_straight={:.0} sum_star={:.0} straight/star={:.4} search_wins>5%={} of {} nets (walk_fail={})",
                 sum_straight,
@@ -700,19 +654,16 @@ pub fn run_inner_outer(
             }
         }
 
-        // Debug: compare DCD bisection vs full scan on iter 0. Gated on
-        // EISENJOCH_OT_BIS_FS_DIAG=1 — the fullscan_find_best_position call inside
-        // this loop runs O(grid_area * n_nets_per_cell) per cell and dominates
-        // iter 0 wall time on FPGA-scale designs.
+        // `EISENJOCH_OT_BIS_FS_DIAG=1`: compare bisection with fullscan on
+        // iteration 0; the fullscan dominates wall time at FPGA scale.
         if outer == 0 && crate::env::flag("EISENJOCH_OT_BIS_FS_DIAG") {
             let want_csv = true;
             let mut rows: Vec<String> = Vec::new();
             if want_csv {
                 rows.push("ci,cur_x,cur_y,cur_cost,fs_x,fs_y,fs_cost,bis_x,bis_y,bis_cost,d_bis_fs,d_cur_fs,d_cur_bis,cost_gap_bis_fs,cost_gap_cur_fs,n_nets,n_finite_positions,pct_finite_positions,n_finite_per_net_min,n_finite_per_net_max,cur_finite,bis_finite,fs_finite,n_probes,n_probes_inf,n_improve_steps".to_string());
             }
-            // Precompute, per cell, the count of (x,y) positions where ALL of its
-            // nets have finite dist (i.e. where evaluate_cell_at would return
-            // finite cost). This gives the "searchable region" size.
+            // Per cell, the positions where every net has a finite label: the
+            // searchable region.
             let grid_area = (network.width as usize) * (network.height as usize);
             let mut mismatch = 0usize;
             let mut sum_d = 0i64;
@@ -778,8 +729,6 @@ pub fn run_inner_outer(
                 }
                 n_examined += 1;
                 if want_csv {
-                    // Count positions where every net touching this cell has
-                    // finite dist. Expensive (O(grid * n_nets)) but one-off.
                     let mut n_finite_positions = 0usize;
                     let mut per_net_counts: Vec<usize> = Vec::with_capacity(cell_nets.len());
                     for &(net_idx, pin_idx) in cell_nets.iter() {
@@ -858,7 +807,6 @@ pub fn run_inner_outer(
             }
         }
 
-        // Congestion diagnostic: how many pipes are actually congested?
         {
             let total_pipes = network.pipes.len();
             let mut n_used = 0usize;
@@ -867,35 +815,25 @@ pub fn run_inner_outer(
             let mut max_util = 0.0f64;
             let mut sum_util = 0.0f64;
             let mut n_with_cap = 0usize;
-            // Overflow breakdown: absolute excess (net_count - capacity) for
-            // pipes where net_count > capacity. Distinguishes "just 1 net too
-            // many" (mild) from "15 nets on a cap-1 pipe" (severe / barrier
-            // rejecting outright).
-            let mut n_over = 0usize; // net_count > capacity
+            let mut n_over = 0usize;
             let mut max_excess = 0.0f64; // max(net_count - capacity) in wires
             let mut sum_excess = 0.0f64;
-            let mut excess_1 = 0usize; // excess == 1
-            let mut excess_2_5 = 0usize; // 2..=5
-            let mut excess_6_20 = 0usize; // 6..=20
-            let mut excess_gt20 = 0usize; // >20
-                                          // Capacity bucketing of OVERLOADED pipes to see if saturation hits
-                                          // skinny (cap=1..2) wires vs fat pipes.
+            let mut excess_1 = 0usize;
+            let mut excess_2_5 = 0usize;
+            let mut excess_6_20 = 0usize;
+            let mut excess_gt20 = 0usize;
             let mut over_cap1 = 0usize;
             let mut over_cap2 = 0usize;
             let mut over_cap3_5 = 0usize;
             let mut over_cap_gt5 = 0usize;
-            // Span breakdown of OVERLOADED pipes. Shows whether saturation
-            // concentrates on span-1 (local wires) or long-range shortcuts.
             let mut over_span1 = 0usize;
             let mut over_span2_3 = 0usize;
             let mut over_span4_6 = 0usize;
             let mut over_span7_12 = 0usize;
             let mut over_span_gt12 = 0usize;
-            // Cross-tab: excess=1 by cap tier (answers "is excess-1 on cap=1 or fat?")
             let mut exc1_cap1 = 0usize;
             let mut exc1_cap2_5 = 0usize;
             let mut exc1_cap_gt5 = 0usize;
-            // Worst offender
             let mut worst_nc = 0.0f64;
             let mut worst_cap = 0.0f64;
             let mut worst_span = 0i32;
@@ -924,7 +862,6 @@ pub fn run_inner_outer(
                     n_over += 1;
                     let excess = nc - cap;
                     sum_excess += excess;
-                    // Span: 1 for InterTile; |dx|+|dy| for LongRange.
                     let span = match pipe.pipe_type {
                         super::network::PipeType::InterTile(_) => 1i32,
                         super::network::PipeType::LongRange { dx, dy } => dx.abs() + dy.abs(),
@@ -1102,9 +1039,8 @@ pub fn run_inner_outer(
             super::config::SweepMode::JacobiBB => {
                 let want_perf = crate::env::flag("EISENJOCH_OT_BB_PERF");
 
-                // Forward pass: build pyramids from current dist_cache, then
-                // optimize every cell in topological order (drivers before
-                // sinks).
+                // Build pyramids from the current dist_cache, then optimize cells
+                // in topological order.
                 let t_pyr = std::time::Instant::now();
                 let pyramids =
                     region_min::build_all(&dist_cache.rows, network.width, network.height);
@@ -1118,9 +1054,8 @@ pub fn run_inner_outer(
                         bytes as f64 / (1024.0 * 1024.0),
                     );
                 }
-                // First-iter verification: BB must match fullscan argmin
-                // (same cost). Different (x,y) is allowed when the cost surface
-                // has ties.
+                // `EISENJOCH_OT_BB_VS_FS_DIAG`: BB must match the fullscan argmin
+                // cost; positions may differ on ties.
                 if outer == 0 && crate::env::flag("EISENJOCH_OT_BB_VS_FS_DIAG") {
                     let mut cost_mismatch = 0usize;
                     let mut pos_mismatch = 0usize;
@@ -1293,9 +1228,8 @@ pub fn run_inner_outer(
             );
             let rss_after_post = process_rss_kb();
             {
-                // The post-solve is the only full solve pass after outer=0
-                // (the pre-solve skips every net), so this is where the
-                // refresh cost actually is.
+                // Past outer=0 the pre-solve skips every net, so the post-solve
+                // carries the refresh cost.
                 let solves = post_solve.diag_solves.max(1);
                 let settle_avg = post_solve.diag_settle_sum as f64 / solves as f64;
                 let above_avg = post_solve.diag_above_sum as f64 / solves as f64;
@@ -1413,9 +1347,6 @@ pub fn run_inner_outer(
                 .max_heap_pops
                 .max(post_solve.stats.max_heap_pops);
             solve_stats.failures += post_solve.stats.failures;
-            // Capture post-solve pin layout: this is what the next iter's
-            // pre-solve will see as "current" pin state, so comparing against
-            // this tells us which nets can skip re-solving.
             prev_solve_pin_sigs.clear();
             prev_solve_pin_sigs.extend(
                 post_net_infos
@@ -1447,10 +1378,8 @@ pub fn run_inner_outer(
             overflow_excess,
         };
 
-        // Continuation step: trust the schedule, take this iter's state. The
-        // diag `accepted` flag is true when this iter's line dropped versus
-        // the previous iter (placement quality improved); `d_friction` is the
-        // step delta. These are display-only — they do not gate progress.
+        // `accepted` means this iteration's line dropped; display only, it never
+        // gates progress.
         let accepted = prev_state.is_none_or(|prev| state.line < prev.line);
         let d_energy = prev_state.map_or(0.0, |prev| state.energy - prev.energy);
         let d_friction = prev_state.map_or(0.0, |prev| state.friction - prev.friction);
@@ -1458,12 +1387,8 @@ pub fn run_inner_outer(
             mux_tracker.report(&format!("sweep {} LEAK", outer));
         }
 
-        // Drain this iter's per-tile reject counts into the Lagrangian
-        // pressure field. Next iter's `evaluate_cell_at` will see the
-        // updated `dist_cache.tile_pressure`. We resize defensively in
-        // case `n_nodes` changed under `ensure_shape` (shouldn't, but
-        // guards against future net_count refreshes that may shrink/grow
-        // the grid).
+        // Next iteration's `evaluate_cell_at` reads the drained pressure. The
+        // resize guards against `n_nodes` changing under `ensure_shape`.
         if cfg.tile_pressure_weight > 0.0 {
             if dist_cache.tile_pressure.len() != n_nodes {
                 dist_cache.tile_pressure.resize(n_nodes, 0.0);
@@ -1493,10 +1418,8 @@ pub fn run_inner_outer(
             );
         }
 
-        // Average per-cell Manhattan displacement vs the previous iter's
-        // committed positions. At a fixed point cells stop moving (or only
-        // jitter sub-tile via softmin). Threshold-stalling on this is the
-        // proper convergence signal for a continuation method.
+        // Average per-cell Manhattan displacement from the previous iteration:
+        // the fixed-point convergence signal.
         let disp_avg = match (&prev_cell_x, &prev_cell_y) {
             (Some(px), Some(py)) => {
                 let mut sum = 0.0f64;
@@ -1522,7 +1445,6 @@ pub fn run_inner_outer(
         prev_state = Some(state);
         last_state = Some(state);
 
-        // Diagnostic: per-net HPWL (tile coords via network nodes) and sweep summary.
         if diag_ctx.enabled {
             let (net_names, net_fanout, net_hpwl) = per_net_hpwl(&post_net_infos, network);
             let bb = compute_bounding_boxes(cell_x, cell_y, &post_net_infos, network);
@@ -1545,15 +1467,9 @@ pub fn run_inner_outer(
             );
         }
 
-        // Energy decomposition: how much of the current energy is the
-        // underlying wire-length cost vs. the congestion penalty. For each
-        // pipe, `base_resistance * net_count` is the part the pipe would
-        // cost if R_eff were at its floor (no congestion), while
-        // `R_eff * net_count` is what it actually costs now. The difference
-        // is the congestion contribution. This is weighted by `net_count`
-        // rather than real tree traversals, so it is an approximation of
-        // the exact tree-cost decomposition — but it tracks R_eff and
-        // usage directly and is cheap per iter.
+        // `base_resistance * net_count` is the congestion-free cost and
+        // `R_eff * net_count` the actual; the difference approximates the
+        // congestion share.
         let mut sum_base = 0.0f64;
         let mut sum_eff = 0.0f64;
         let mut n_sat = 0usize;
@@ -1581,9 +1497,8 @@ pub fn run_inner_outer(
         } else {
             0.0
         };
-        // R_eff / base ratio distribution on USED pipes. Buckets quantify
-        // which congestion regime each pipe is in; pool-flipping across
-        // iters is what drives energy oscillation.
+        // Used pipes by `R_eff / base` regime; pipes flipping between regimes
+        // drive energy oscillation.
         let mut r_lo = 0usize; // <=2x base (healthy)
         let mut r_med = 0usize; // 2x..10x
         let mut r_hi = 0usize; // 10x..100x
@@ -1604,11 +1519,8 @@ pub fn run_inner_outer(
                 r_sat += 1;
             }
         }
-        // `beckmann` is the potential the iteration ought to be descending;
-        // `base`/`max_util` are the congestion-free wirelength cost and the
-        // real occupancy peak. None of the three contains the hardening term,
-        // so they stay comparable across congestion arms — unlike
-        // `cong_share`, which rises by construction once history is on.
+        // None of `beckmann`, `base` or `max_util` includes the hardening term,
+        // so they stay comparable across congestion arms, unlike `cong_share`.
         let beckmann = super::congestion::compute_beckmann_potential(network);
         let hist_total: f64 = network.pipe_history.iter().sum();
         eprintln!(
@@ -1633,14 +1545,9 @@ pub fn run_inner_outer(
             );
         }
 
-        // Random pair-swap probe: tests whether the current placement is a
-        // coordinate-descent local minimum (exact single-cell argmin) but NOT
-        // a coupled-move minimum. For N random pairs (i, j), compute whether
-        // swapping P_i <-> P_j would reduce sink-side cost under the frozen
-        // dist_cache. Uses `evaluate_cell_at` which sums Σ_sinks dist_cache[net][node]
-        // and skips driver-side cost. If many pairs show improvement, the
-        // plateau is a CD trap; if few, the plateau is driven by driver-
-        // blindness or missing cluster moves.
+        // `EISENJOCH_OT_SWAP_PROBE=N`: count random pairs whose swap would lower
+        // frozen-field sink cost. Many means a coordinate-descent trap; few
+        // points at driver blindness or missing cluster moves.
         if let Some(n_probe) = crate::env::var::<usize>("EISENJOCH_OT_SWAP_PROBE") {
             if n_probe > 0 && n >= 2 {
                 // xorshift64 (no external rand dep needed for a diagnostic)

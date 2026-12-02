@@ -1,5 +1,3 @@
-//! Packer pipeline: main entry point and rule application logic.
-
 use std::sync::Arc;
 
 use crate::context::{shared_wire_rule, site_routing_rule, Context, XILINX_UARCH};
@@ -10,10 +8,7 @@ use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
 use super::{fabulous, passes, PackerError};
 
-/// Run the packer on the design.
-///
-/// If a plugin is provided, delegates to it. Otherwise uses the built-in
-/// database-driven packer.
+/// Pack with `plugin` when given, else with [`pack_default`].
 pub fn pack(ctx: &mut Context, plugin: Option<&mut dyn PackerPlugin>) -> Result<(), PackerError> {
     if let Some(plugin) = plugin {
         let (design, chipdb, id_pool) = ctx.packer_parts();
@@ -25,15 +20,9 @@ pub fn pack(ctx: &mut Context, plugin: Option<&mut dyn PackerPlugin>) -> Result<
     Ok(())
 }
 
-/// The built-in database-driven packer.
-///
-/// Phase 0: Architecture-generic pre-passes (constants, IO)
-/// Phase 1: Extract cell metadata from chipdb
-/// Phase 2: Load/derive packing rules
-/// Phase 3: Apply rules with validation
-/// Phase 4: Remaining cells passthrough
+/// The built-in chipdb-driven packer.
 pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
-    // Ensure BEL buckets are populated so pack_constants can detect arch-specific types.
+    // pack_constants reads the BEL buckets to detect arch-specific types.
     ctx.populate_bel_buckets();
 
     passes::pack_constants(ctx)?;
@@ -57,14 +46,11 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
         }
     }
 
-    // Phase 1: Extract cell metadata
     let mut tagger = CellTagger::new();
     tagger.tag_all(ctx);
 
-    // Phase 2: Get packing rules (from chipdb extra_data or topology derivation)
     let rules = get_packing_rules(ctx);
 
-    // Phase 3: Apply rules
     let mut constrain_count = 0;
     let mut fail_count = 0;
 
@@ -103,7 +89,6 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
         fail_count
     );
 
-    // Phase 4: Remaining cells passthrough
     passes::pack_remaining(ctx)?;
     Ok(())
 }
@@ -118,17 +103,12 @@ pub fn apply_packing_rule(
     let base_cluster = ctx.design.cell(base_cell).cluster;
     let new_cluster = ctx.design.cell(new_cell).cluster;
 
-    // new_cell must not already be in any cluster
     if new_cluster.is_some() {
         return false;
     }
 
-    // Refuse packing if the base cluster already has a child of the same
-    // cell type at the same (rel_x, rel_y) tile. Two cells of the same type
-    // sharing one tile (e.g. two DFFs in the same SLICE) trigger shared-mux
-    // node conflicts on their non-driver pins (CE/CLK/RST) even when they
-    // sit at distinct z slots, because xc7 SLICE input muxes route those
-    // pins through wires that resolve to the same routing node.
+    // Two same-type cells in one xc7 SLICE conflict on CE/CLK/RST even at
+    // distinct z, because the SLICE input muxes resolve those pins to one node.
     let new_type = ctx.design.cell(new_cell).cell_type;
     if let Some(root_id) = base_cluster {
         if let Some(cluster) = ctx.design.clusters.get(&root_id) {
@@ -146,10 +126,8 @@ pub fn apply_packing_rule(
     }
 
     if base_cluster.is_none() {
-        // For relative rules the base cell's z stays unconstrained — the
-        // legalizer picks any letter slot, and children follow at root.z + rel_z.
-        // Pinning constr_z to rule.base_z would force every cluster instance
-        // sharing this rule into the same letter, causing collisions.
+        // Relative rules leave the root's z free; pinning it to base_z would
+        // force every instance of the rule into the same letter slot.
         let base_z = if rule.is_absolute { rule.base_z } else { 0 };
         ctx.design
             .cell_edit(base_cell)
@@ -161,7 +139,6 @@ pub fn apply_packing_rule(
             .or_insert(Cluster::new(base_cell));
     }
 
-    // Add new_cell to base's cluster
     let root_id = ctx.design.cell(base_cell).cluster.unwrap();
     ctx.design
         .cell_edit(new_cell)

@@ -17,82 +17,37 @@ use crate::router::search::query::{
     astar_route, astar_route_explore, astar_route_explore_exit, MazeQuery,
 };
 
-// ---------------------------------------------------------------------------
-// Scoped rip-up negotiation
-// ---------------------------------------------------------------------------
-//
-// When A* cleanup fails for a net whose routing tree is still empty, the
-// failure mode is usually a blocked corridor: no legal path exists because
-// every candidate path passes through wires claimed by other nets, and the
-// binding-aware cost model correctly refuses to plan through them. Generic
-// PathFinder-style negotiation does not help here — `wire_cong` is zero
-// (nobody is double-using a wire), so the history-cost mechanism has no
-// signal to amplify.
-//
-// Scoped rip-up resolves a stuck net by:
-//   1. Computing `min_cost` = total pip-cost of the theoretical shortest
-//      corridor (ignoring bindings). Used only as a diagnostic baseline.
-//   2. Trying a binding-aware A* with extended visit budget — finds a free
-//      detour through unbound wires if one exists.
-//   3. If any detour exists, applying it. We accept slow detours: at this
-//      stage of cleanup a routed-but-slow net beats an unrouted one, and
-//      timing-driven rejection only makes sense when we have headroom to
-//      chase a cleaner solution.
-//   4. Only if NO detour exists at all, ripping up ALL foreign nets occupying
-//      the min-cost corridor and re-routing.
-//
-// On any cascade failure during re-route the entire change rolls back so the
-// graph state is preserved exactly as we found it.
-
-/// Total rip-up attempts per `run()` invocation. Prevents pathological cases
-/// (e.g. a mutual-blocker loop) from consuming unbounded time.
+/// Rip-up attempts per router run, bounding mutual-blocker loops.
 pub(super) const MAX_RIPUP_ATTEMPTS_PER_RUN: u32 = 8;
 
-/// Visit budget for the exploratory (bindings-ignored) Dijkstra used to
-/// identify blockers. With a bbox-restricted search the heap stays bounded
-/// by the corridor area (not chip area), so even pure h=0 Dijkstra
-/// terminates in a few million pops on the worst sv3 cases.
+/// Visit budget for the bindings-ignored explore that names blockers; the
+/// bbox keeps its heap bounded by corridor area, not chip area.
 const EXPLORE_VISIT_LIMIT: usize = 10_000_000;
 
-/// Lower bound on the explore A*'s bounding-box margin. The actual margin
-/// is `max(this, manhattan_span * 3)` so a small net still has a wide
-/// corridor for plausible detours and a long net gets headroom
-/// proportional to its span. Distinct from the per-net routing bbox
-/// margin (small, ~8) because exploration may detour through
-/// neighbouring tiles to find ANY path.
+/// Explore bbox margin is `max(EXPLORE_BBOX_MARGIN_MIN, span *
+/// EXPLORE_BBOX_SPAN_MULT)`: wide for short nets, proportional for long ones.
 pub(super) const EXPLORE_BBOX_MARGIN_MIN: i32 = 60;
 pub(super) const EXPLORE_BBOX_SPAN_MULT: i32 = 3;
 
-/// Visit budget for the binding-aware detour A* and post-rip-up reroute
-/// of the net we're trying to recover. Weighted-A* heuristic prunes much
-/// harder than Dijkstra, so this can be smaller than the explore budget
-/// while still covering the worst observed cases. Keep above ~3M because
-/// some sv3 SLICEM-D paths need a wide visit shell before the heuristic
-/// can pull tight.
+/// Visit budget for the stuck net's detour and post-rip-up reroute. Smaller
+/// than the explore budget since the heuristic prunes; some paths need ~3M
+/// pops before it pulls tight.
 const SCOPED_RIPUP_RETRY_LIMIT: usize = 5_000_000;
 
-/// Visit budget for each per-sink re-route after rip-up. The blockers that
-/// were already routed must each find a new home through tiles where our
-/// net now occupies the path they previously used, so this needs to be on
-/// par with the post-rip-up reroute budget for our own net.
+/// Visit budget for rerouting each ripped blocker, which must detour around
+/// the corridor it just lost.
 const RIPUP_REROUTE_LIMIT: usize = 5_000_000;
 
-/// In-loop rip-up budgets. The cleanup-stage constants above assume ≤8
-/// invocations per run; the in-loop sweep visits every failed net every
-/// pass (tens of thousands on FPGA01), so each attempt must be orders of
-/// magnitude cheaper and give up early rather than search exhaustively.
+/// In-loop budgets are far below the cleanup ones: the sweep visits every
+/// failed net every pass rather than at most 8 per run.
 const INLOOP_EXPLORE_LIMIT: usize = 200_000;
-/// Escalated explore budget when the tight-bbox explore *drains* (a proof
-/// nothing exists at `bbox_margin`, not a budget miss): the retry widens to
-/// the cleanup-proven `max(60, span*3)` margin, whose bbox holds millions of
-/// wires, so the tight budget would misreport it as capped.
+/// Explore budget for the wide-bbox retry after the tight explore drains;
+/// the wide bbox holds millions of wires.
 const INLOOP_WIDE_EXPLORE_LIMIT: usize = 1_000_000;
-/// Sink attempts per net per sweep. Sinks recover independently now, so this
-/// bounds the worst-case cost of one very broken net, not the recovery.
+/// Sink attempts per net per sweep, bounding the cost of one very broken net.
 const INLOOP_SINKS_PER_NET: usize = 4;
-/// Wall budget per sweep, sized to one retry pass. v1 spent 2059s to recover
-/// 16 nets, 3.4x a pass for a quarter of its yield; the sweep must never
-/// cost more than the pass it augments. Unvisited nets carry to next sweep.
+/// Wall budget per sweep, sized so a sweep never costs more than the pass it
+/// augments. Unvisited nets carry to the next sweep.
 pub(super) const INLOOP_SWEEP_WALL_SECS: u64 = 600;
 /// A corridor needing more movers than this is contested, not blocked;
 /// surgical rip-up would cascade, so the attempt is skipped.
@@ -100,16 +55,11 @@ const INLOOP_MAX_BLOCKERS: usize = 8;
 /// Never rip a victim whose reroute means replaying this many sinks; the
 /// rollback cost of a late failure grows with victim fanout.
 const INLOOP_MAX_FANOUT: usize = 64;
-/// Per-victim rip count per sweep. Two nets trading the same corridor
-/// every pass is the oscillation that sank gate-level partial rip-up
-/// (18511 partials rebuilt into 5229); the ledger caps the trade.
+/// Per-victim rip count per sweep, capping two nets trading one corridor.
 const INLOOP_RIPS_PER_VICTIM: u32 = 2;
 
-/// Re-route an already-unbound net from scratch using the binding-aware
-/// MazeCostModel. Returns true on success. On any failure (unroutable sink,
-/// apply conflict), the caller is responsible for rolling back: this
-/// function may partially apply before failing, so callers unroute the net
-/// before restoring snapshots.
+/// Route an unbound net from scratch with the binding-aware cost model. On
+/// failure the caller rolls back, unrouting the net before restoring snapshots.
 fn reroute_from_scratch(
     ctx: &mut Context,
     net: NetId,
@@ -124,7 +74,7 @@ fn reroute_from_scratch(
     };
     let sink_wires = collect_sink_wires(ctx, net);
     if sink_wires.is_empty() {
-        return true; // no users to route — treat as trivially routed
+        return true;
     }
 
     let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
@@ -179,12 +129,9 @@ fn reroute_from_scratch(
     apply_route_plan(ctx, &plan).is_ok()
 }
 
-/// Attempt to route `net` by temporarily ripping up foreign nets that occupy
-/// its theoretical shortest corridor. Returns true if the net is now routed.
-///
-/// Precondition: `net`'s routing tree is empty (normal A* cleanup has already
-/// failed). On any failure, the full graph state is rolled back and this
-/// function returns false.
+/// Route a net whose tree is empty: take a binding-free detour if one exists,
+/// otherwise rip up the foreign nets on its bindings-ignored shortest corridor
+/// and reroute them. On failure all state is rolled back and false returned.
 pub(super) fn scoped_ripup_route(
     ctx: &mut Context,
     net: NetId,
@@ -209,14 +156,8 @@ pub(super) fn scoped_ripup_route(
     let mut src_set: FxHashSet<WireId> = FxHashSet::default();
     src_set.insert(source_wire);
 
-    // Step 1: theoretical-min path (ignore bindings). Establishes the timing
-    // baseline (`min_cost`) and the full set of foreign nets occupying it.
-    // Bounded to the net's BEL bounding box plus a margin scaled by the
-    // net's manhattan span — without this, pure Dijkstra walks the entire
-    // chip and the heap blows up before the sink can be reached. The margin
-    // must comfortably exceed any plausible detour, so it scales with the
-    // direct path length: a 1-tile net needs a tight corridor; a 100-tile
-    // net may need to detour 100 tiles in either dimension.
+    // Bindings-ignored shortest path names the blockers; the bbox keeps the
+    // explore heap from spanning the whole chip.
     let first_sink = sink_wires[0];
     let bel_bbox_for_span = crate::metrics::compute_bbox(ctx, net, 0);
     let span = (bel_bbox_for_span.x1 - bel_bbox_for_span.x0)
@@ -253,14 +194,12 @@ pub(super) fn scoped_ripup_route(
         }
     }
     if blockers.is_empty() {
-        // Corridor already clear — normal A* should have succeeded but hit
-        // some other limit; scoped rip-up can't help.
+        // Corridor already clear: the failure was some other limit.
         return false;
     }
 
-    // Step 2: try a binding-aware A* on the same first_sink with extended
-    // visit budget. If it returns a path, every wire is unbound (binding
-    // hard-block ensures that), so this is a true zero-blocker detour.
+    // Binding-aware search hard-blocks foreign wires, so any path it finds
+    // is a zero-blocker detour.
     let detour_query = MazeQuery {
         bbox: None,
         visit_limit: Some(SCOPED_RIPUP_RETRY_LIMIT),
@@ -268,16 +207,12 @@ pub(super) fn scoped_ripup_route(
     };
     let detour_path = astar_route(ctx, &detour_query);
 
-    // Step 3: if any binding-aware detour exists, accept it regardless of cost.
-    // A slow routed net beats an unrouted one — timing-driven rejection only
-    // makes sense when we have headroom to chase a cleaner solution, and at
-    // this point in cleanup we don't.
+    // Accept any detour regardless of cost: routed-but-slow beats unrouted.
     if let Some(detour) = &detour_path {
         let detour_cost: i64 = detour
             .iter()
             .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
             .sum();
-        // No rip-up here, so no budget consumed — just an alternate reroute.
         let ok = reroute_from_scratch(
             ctx,
             net,
@@ -293,8 +228,7 @@ pub(super) fn scoped_ripup_route(
         if ok {
             return true;
         }
-        // reroute_from_scratch (which routes ALL sinks, not just first_sink)
-        // couldn't apply it; fall through to rip-up.
+        // Routing all sinks failed even though first_sink had a detour.
     } else {
         eprintln!(
             "  scoped_ripup: no detour at all (min_cost={} blockers={}), ripping up",
@@ -303,8 +237,6 @@ pub(super) fn scoped_ripup_route(
         );
     }
 
-    // Snapshot every blocker before unrouting. Order matters only for
-    // restoration symmetry; a Vec<NetSnapshot> preserves insertion order.
     let blocker_list: Vec<NetId> = blockers.iter().copied().collect();
     let snapshots: Vec<NetSnapshot> = blocker_list.iter().map(|&b| snapshot_net(ctx, b)).collect();
 
@@ -314,8 +246,6 @@ pub(super) fn scoped_ripup_route(
         neg_state.bump_rip_up(b);
     }
 
-    // Retry our net with the corridor now free. Use the same
-    // binding-aware route path as the normal cleanup loop.
     if !reroute_from_scratch(
         ctx,
         net,
@@ -324,7 +254,6 @@ pub(super) fn scoped_ripup_route(
         SCOPED_RIPUP_RETRY_LIMIT,
         Some(&explore_bbox),
     ) {
-        // Our net still can't route — undo and restore blockers.
         unroute_net(ctx, net);
         for snap in &snapshots {
             if !restore_net(ctx, snap) {
@@ -337,12 +266,8 @@ pub(super) fn scoped_ripup_route(
         return false;
     }
 
-    // Re-route each blocker. On any failure, fully roll back.
     for (i, &b) in blocker_list.iter().enumerate() {
-        // Blocker reroute uses the blocker's own bbox, not ours — they may
-        // need to find a path through entirely different tiles now that our
-        // net occupies their previous corridor. Margin scales with span the
-        // same way explore does, so a long blocker still has room to detour.
+        // The blocker's own wide bbox: it may have to detour well away from us.
         let blocker_span_bbox = crate::metrics::compute_bbox(ctx, b, 0);
         let blocker_span = (blocker_span_bbox.x1 - blocker_span_bbox.x0)
             .max(blocker_span_bbox.y1 - blocker_span_bbox.y0)
@@ -357,11 +282,8 @@ pub(super) fn scoped_ripup_route(
             RIPUP_REROUTE_LIMIT,
             Some(&blocker_bbox),
         ) {
-            // Undo blocker partial re-route (reroute_from_scratch is
-            // atomic-on-failure so no bindings should exist, but defend
-            // against node-equiv leaks anyway), undo our net, then undo
-            // any blockers we already successfully re-routed earlier in
-            // the loop, then restore every original snapshot.
+            // Roll back: the failed blocker, our net, the blockers already
+            // rerouted, then restore every snapshot.
             unroute_net(ctx, b);
             unroute_net(ctx, net);
             for snap in &snapshots[..i] {
@@ -387,12 +309,9 @@ pub(super) fn scoped_ripup_route(
     true
 }
 
-/// Per-sweep skip and outcome counters, printed once per pass so a sweep
-/// that recovers nothing still says which guard rejected its attempts. The
-/// explore exits split budget misses (`capped_*`) from infeasibility proofs
-/// (`dead_*`, cached for the rest of the run), and the two reroute failure
-/// modes are separated because they point at different fixes: `extend_fail`
-/// at the retry budget or cost model, `victim_fail` at the victim bboxes.
+/// Per-sweep counters. `capped_*` are explore budget misses, `dead_*` are
+/// drained explores (cached for the run), `extend_fail` is the net's own
+/// reroute failing, `victim_fail` a ripped blocker's.
 #[derive(Default)]
 pub(super) struct InloopStats {
     pub(super) attempted: usize,
@@ -421,21 +340,12 @@ pub(super) struct InloopSweep<'a> {
     pub(super) reroute_limit: usize,
 }
 
-/// One in-loop recovery pass over a net's missing sinks.
-///
-/// Sinks recover independently: each attempt explores unbound for a corridor,
-/// names the blockers on it, rips only the blockers, *extends* the net's
-/// existing tree to the sink (never rebuilding sinks that already routed —
-/// v1's all-or-nothing reroute rolled back a freed corridor whenever any
-/// other sink still failed, 1647 of 1663 attempts), then reroutes each victim.
-/// Any failure rolls the net and the victims back to their exact prior state,
-/// so a partial tree survives every failed attempt.
-///
-/// The explore runs at the routing margin first; if it *drains* — an
-/// infeasibility proof for that bbox, not a budget miss — it escalates once
-/// to the cleanup-proven `max(60, span*3)` margin. Draining there too is
-/// permanent for the run (the unbound graph and placement are fixed), so the
-/// `(net, sink)` lands in `dead_ends` and is never explored again.
+/// One in-loop recovery pass over a net's missing sinks. Each sink is
+/// recovered independently: explore unbound, rip the blockers, extend the
+/// existing tree to the sink, reroute the victims; any failure restores the
+/// exact prior state. An explore that drains at the routing margin retries
+/// once at the wide margin; draining there too is permanent, so the
+/// `(net, sink)` goes into `dead_ends`.
 pub(super) fn inloop_ripup_net(
     ctx: &mut Context,
     net: NetId,
@@ -488,9 +398,8 @@ pub(super) fn inloop_ripup_net(
         }
         stats.attempted += 1;
 
-        // Tight explore first: cheap, and its corridor is one the extension
-        // can actually use. Escalate only on a drain, which proves the tight
-        // bbox empty rather than the budget short.
+        // Escalate only on a drain, which proves the tight bbox empty rather
+        // than the budget short.
         let tight_query = MazeQuery {
             net,
             src_wires: &tree_wires,
@@ -577,8 +486,6 @@ pub(super) fn inloop_ripup_net(
             continue;
         }
 
-        // Own snapshot taken before the extension so a victim-reroute failure
-        // can restore the pre-extension tree exactly.
         let own_snapshot = snapshot_net(ctx, net);
         let snapshots: Vec<NetSnapshot> =
             blocker_list.iter().map(|&b| snapshot_net(ctx, b)).collect();
@@ -668,7 +575,6 @@ pub(super) fn inloop_ripup_net(
             continue;
         }
 
-        // Sink landed: fold its corridor into the tree for the next sink.
         for sr in &plan.sink_routes {
             for &pip in &sr.pips {
                 tree_wires.insert(ctx.chipdb().pip_dst_wire(pip));

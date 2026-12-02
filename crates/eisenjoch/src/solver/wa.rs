@@ -1,19 +1,8 @@
-//! Weighted-Average (WA) smooth differentiable HPWL approximation.
-//!
-//! Used by the ElectroPlace analytical placer (aligned with placer_static.cc).
-//! Unlike LSE, WA uses a fixed `wl_coeff` parameter (no gamma annealing).
-//!
-//! Formula per axis:
-//!   WA = (x_max_weighted / sum_max_exp) - (x_min_weighted / sum_min_exp)
-//!
-//! Where per-pin exponential weights:
-//!   max_exp_i = exp(wl_coeff * (x_i - center))
-//!   min_exp_i = exp(wl_coeff * (center - x_i))
+//! Weighted-average smoothing of HPWL with a fixed `wl_coeff`, matching nextpnr's
+//! placer_static.cc.
 
-/// Minimum exponent argument to prevent underflow.
 const EXP_CLAMP_MIN: f64 = -3000.0;
 
-/// Compute WA wirelength for a single axis.
 pub fn wa_axis_value(coords: &[f64], wl_coeff: f64) -> f64 {
     if coords.len() < 2 {
         return 0.0;
@@ -45,9 +34,7 @@ pub fn wa_axis_value(coords: &[f64], wl_coeff: f64) -> f64 {
     x_max_weighted / sum_max_exp - x_min_weighted / sum_min_exp
 }
 
-/// Compute WA gradient for a single axis, accumulating into `grad_out`.
-///
-/// Uses the quotient rule on WA = (x_max_weighted / sum_max) - (x_min_weighted / sum_min).
+/// Accumulates into `grad_out`.
 pub fn wa_axis_grad(coords: &[f64], wl_coeff: f64, grad_out: &mut [f64]) {
     let n = coords.len();
     if n < 2 {
@@ -86,11 +73,9 @@ pub fn wa_axis_grad(coords: &[f64], wl_coeff: f64, grad_out: &mut [f64]) {
     let inv_sum_min2 = inv_sum_min * inv_sum_min;
 
     for (i, &x) in coords.iter().enumerate() {
-        // d(max_term)/d(x_i) via quotient rule:
         let d_max = max_exps[i] * inv_sum_max
             + wl_coeff * max_exps[i] * (x * sum_max - x_max_sum) * inv_sum_max2;
 
-        // d(min_term)/d(x_i) via quotient rule (note the negative wl_coeff for min):
         let d_min = min_exps[i] * inv_sum_min
             - wl_coeff * min_exps[i] * (x * sum_min - x_min_sum) * inv_sum_min2;
 
@@ -98,7 +83,6 @@ pub fn wa_axis_grad(coords: &[f64], wl_coeff: f64, grad_out: &mut [f64]) {
     }
 }
 
-/// Compute 2D WA wirelength for a set of pin positions.
 pub fn wa_wirelength(positions: &[(f64, f64)], wl_coeff: f64) -> f64 {
     if positions.len() < 2 {
         return 0.0;

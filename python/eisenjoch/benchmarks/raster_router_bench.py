@@ -82,7 +82,6 @@ def run_one(chipdb_path, json_path, placer_name, router_name, seed=1):
     ctx.pack()
     pre_place_ios(ctx)
 
-    # Place
     t0 = time.time()
     ctx.place(eisenjoch.PlaceOptions(placer=placer_name, seed=seed))
     place_time = time.time() - t0
@@ -91,7 +90,6 @@ def run_one(chipdb_path, json_path, placer_name, router_name, seed=1):
     line_est = ctx.total_line_estimate()
     print(f"  Placed in {place_time:.2f}s  HPWL={hpwl}  LineEst={line_est}")
 
-    # Route
     t1 = time.time()
     try:
         ctx.route(router=router_name, max_iterations=50, skip_unplaced=True)
@@ -141,7 +139,6 @@ def main():
                 traceback.print_exc()
             print()
 
-    # Summary table
     if results:
         print("=" * 90)
         print(

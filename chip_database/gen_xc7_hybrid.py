@@ -1,20 +1,10 @@
-"""Generate a hybrid chipdb: real XC7 tile types + synthetic/placeable BELs.
-
-Copies all tile types from prjxray with their real wires and PIPs.
-For CLB tiles (CLBLL_L, CLBLM_R, etc.), replaces SLICEL/SLICEM sites
-with our synthetic LUT6/DFF/DLATCH BELs mapped to the real site pin wires.
-For BRAM/DSP tiles, exposes placeable BELs using the real site pin wires.
-All other tile types get their tileconn-derived wires for BFS traversal.
+"""Generate a hybrid chipdb: real XC7 tiles, wires and PIPs from prjxray with synthetic placeable BELs.
 
 Usage:
     python gen_xc7_hybrid.py <output.bin> \\
         --xray /path/to/prjxray-db/artix7 \\
         --tilegrid /path/to/prjxray-db/artix7/xc7a50t/tilegrid.json \\
         --tileconn /path/to/prjxray-db/artix7/xc7a50t/tileconn.json
-
-Importable helper:
-    from gen_xc7_hybrid import get_or_create_xc7_hybrid
-    chipdb_path = get_or_create_xc7_hybrid(output_bin, xray, tilegrid, tileconn)
 """
 
 import argparse
@@ -29,8 +19,7 @@ from collections import Counter, defaultdict
 from os import path
 from pathlib import Path
 
-# himbaechel_dbgen comes from upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned
-# third_party/nextpnr submodule.
+# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
 CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
@@ -54,8 +43,7 @@ ROOT = path.dirname(HERE)
 FIXTURES_DIR = path.join(ROOT, "crates", "eisenjoch", "tests", "fixtures")
 CHIPDB_DIR = HERE
 
-# Synthetic arch parameters
-K = 6  # LUT6 to match real XC7 SLICEL
+K = 6
 N_IO = 2
 N_CLK = 2
 
@@ -147,11 +135,6 @@ VECTOR_PIN_PREFIXES = (
 )
 
 
-# ---------------------------------------------------------------------------
-# Cache helpers
-# ---------------------------------------------------------------------------
-
-
 def _input_hash(script_path, xray, tilegrid_path, tileconn_path, size):
     """SHA-256 over this script + key input files + parameters."""
     h = hashlib.sha256()
@@ -183,11 +166,6 @@ def _save_hash(output_bin, content_hash):
         f.write(content_hash + "\n")
 
 
-# ---------------------------------------------------------------------------
-# Tile type builders
-# ---------------------------------------------------------------------------
-
-
 def load_tile_type_json(xray_root, name):
     fpath = path.join(xray_root, f"tile_type_{name}.json")
     if not path.exists(fpath):
@@ -197,11 +175,7 @@ def load_tile_type_json(xray_root, name):
 
 
 def _xray_bool(value):
-    """Parse a prjxray JSON boolean field.
-
-    prjxray is inconsistent: is_directional/is_pseudo/can_invert are stored as
-    strings ("0"/"1") while is_pass_transistor is stored as an int (0/1).
-    """
+    """prjxray stores some booleans as "0"/"1" strings and others as ints."""
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -211,9 +185,7 @@ def _xray_bool(value):
     return False
 
 
-# prjxray wire-name → span-in-tiles table for 7-series INT tiles.
-# The digit immediately following the directional prefix is the span length;
-# LH is 12-tile long horizontal, LV / LVB are 18-tile long vertical.
+# The digits after the directional prefix are the span length in tiles.
 _SHORT_SPAN_PREFIXES = (
     "EE",
     "WW",
@@ -235,10 +207,7 @@ _SHORT_SPAN_PREFIXES = (
 
 
 def _span_length_from_wire(wname):
-    """Return the span distance in tiles for a prjxray routing wire name.
-
-    Returns None if the wire is not a directional/long span wire.
-    """
+    """Span length in tiles of a prjxray routing wire, or None for non-span wires."""
     if wname.startswith("LVB"):
         return 18
     if wname.startswith("LV"):
@@ -254,7 +223,6 @@ def _span_length_from_wire(wname):
                 while i < len(rest) and rest[i].isdigit():
                     n = n * 10 + int(rest[i])
                     i += 1
-                # 7-series has 1/2/4/6-tile short spans.
                 if n in (1, 2, 4, 6):
                     return n
             return None
@@ -262,36 +230,19 @@ def _span_length_from_wire(wname):
 
 
 def _pip_timing_class(src_wire, dst_wire, is_pseudo=False, is_pass_transistor=False):
-    """Classify a PIP's timing based on src/dst wire names and prjxray flags.
-
-    The goal is to make deeply nested switch matrix paths expensive so the
-    A* router avoids exploring them unless necessary. Inter-tile span wires
-    are cheap (they advance position). Internal mux wires are expensive
-    (they explore the switch matrix without getting closer to the target).
-
-    Cost hierarchy (low → high):
-    - SPAN<n>: inter-tile routing wires carrying a signal n tiles (n ∈ {1,2,4,6,12,18})
-      — delay scales linearly with tile distance so the router prefers the
-      longest span that still lands near the target.
-    - PSEUDO: prjxray pseudo-PIP (site route-through, default-on, etc.)
-    - DELIVER: final delivery to BEL pins (IMUX, LOGIC_OUTS, BYP, CLK)
-    - MUX: internal switch matrix (BOUNCE, FAN, GFAN) — deep mux nesting
-    - PASS: prjxray pass-transistor PIP (hard-IP-internal, stacked resistance)
+    """Timing class for a PIP: span wires are cheap so A* prefers them, while
+    internal switch-matrix muxes are expensive so A* avoids deep mux nesting.
     """
     if is_pass_transistor:
         return "PASS"
     if is_pseudo:
         return "PSEUDO"
-    # Check destination wire for classification. Span length is encoded in the
-    # wire name itself (prjxray convention) — use the real geometry instead of
-    # a single flat SPAN bucket.
     d = dst_wire
     span = _span_length_from_wire(d)
     if span is not None:
         return f"SPAN{span}"
     if "IMUX" in d or "LOGIC_OUTS" in d or "BYP" in d or "CLK" in d:
         return "DELIVER"
-    # Internal mux wires: BOUNCE, FAN, GFAN, CTRL, etc.
     return "MUX"
 
 
@@ -310,31 +261,22 @@ def _wire_type_from_xray_name(wname):
 
 
 def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
-    """Replace one SLICEL/SLICEM site with synthetic LUT6/DFF BELs.
-
-    Maps BEL pins directly to real site pin wires from prjxray:
-    - LUT6 I[0..5] → A1..A6 (or B1..B6, C1..C6, D1..D6)
-    - LUT6 F → A (LUT output wire)
-    - DFF D → AX (bypass wire), CLK → CLK, Q → AQ
-    """
+    """Replace one SLICEL/SLICEM site with synthetic LUT6/DFF/DLATCH BELs on its real site pin wires."""
     pins = site_data["site_pins"]
     ff_type = "DFF"
 
-    # Derive wire prefix from a known pin (e.g., "A1" → "CLBLL_L_A1" → "CLBLL_L_")
     a1_wire = pins["A1"]["wire"]
     prefix = a1_wire[: a1_wire.rfind("A1")]
 
     for i, letter in enumerate("ABCD"):
         z = z_offset + i * (1 + dff_copies + int(include_latches))
 
-        # LUT6: 6 inputs, 1 output
         lut = tt.create_bel(f"{prefix}{letter}_LUT", "LUT6", z=z)
         for j in range(K):
             pin_name = f"{letter}{j + 1}"
             tt.add_bel_pin(lut, f"I[{j}]", pins[pin_name]["wire"], PinType.INPUT)
         tt.add_bel_pin(lut, "F", pins[letter]["wire"], PinType.OUTPUT)
 
-        # DFF: data from bypass (AX/BX/CX/DX), clock, output (AQ/BQ/CQ/DQ).
         for copy_idx in range(dff_copies):
             suffix = "_FF" if dff_copies == 1 else f"_FF{copy_idx}"
             ff = tt.create_bel(f"{prefix}{letter}{suffix}", ff_type, z=z + 1 + copy_idx)
@@ -343,7 +285,6 @@ def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
             tt.add_bel_pin(ff, "Q", pins[f"{letter}Q"]["wire"], PinType.OUTPUT)
 
         if include_latches:
-            # DLATCH: same pins as DFF
             latch = tt.create_bel(
                 f"{prefix}{letter}_LATCH", "DLATCH", z=z + 1 + dff_copies
             )
@@ -351,10 +292,8 @@ def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
             tt.add_bel_pin(latch, "G", pins["CLK"]["wire"], PinType.INPUT)
             tt.add_bel_pin(latch, "Q", pins[f"{letter}Q"]["wire"], PinType.OUTPUT)
 
-        # LUT output → FF data bypass (so LUT can feed FF directly)
         tt.create_pip(pins[letter]["wire"], pins[f"{letter}X"]["wire"])
 
-    # GND/VCC to all BEL input pins
     for letter in "ABCD":
         for j in range(1, K + 1):
             tt.create_pip("GND", pins[f"{letter}{j}"]["wire"])
@@ -366,13 +305,7 @@ def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
 
 
 def _infer_pin_dir(site_type, pin_name):
-    """Best-effort pin direction inference for BRAM/DSP site pins.
-
-    prjxray tile-type JSON tells us which tile wire a site pin connects to, but
-    not the pin direction. For the hybrid chipdb we only need a practical
-    direction model that matches the mainstream XC7 primitive interfaces well
-    enough for placement/routing experiments.
-    """
+    """Best-effort BRAM/DSP site pin direction; prjxray gives each pin's wire but not its direction."""
     pin = pin_name.upper()
     st = site_type.upper()
 
@@ -432,18 +365,11 @@ def _infer_pin_dir(site_type, pin_name):
 
 
 def _site_bel_type(site_type):
-    """Return the BEL/cell type name to expose in the hybrid chipdb."""
     return site_type
 
 
 def _site_bel_types(site_type):
-    """Return BEL/cell type aliases for a prjxray site.
-
-    The prjxray Artix-7 BRAM tile-type JSON uses RAMBFIFO36E1 for the 36K site
-    and splits 18K site views into RAMB18E1/FIFO18E1. Yosys and user netlists
-    commonly refer to RAMB36E1, FIFO36E1, RAMB18E1, or FIFO18E1 directly, so
-    expose those aliases while keeping the tile wires from prjxray.
-    """
+    """prjxray names the 36K BRAM site RAMBFIFO36E1; also expose the RAMB/FIFO names netlists use."""
     if site_type == "RAMBFIFO36E1":
         return ("RAMBFIFO36E1", "RAMB36E1", "FIFO36E1")
     if site_type in {"RAMB18E1", "FIFO18E1"}:
@@ -473,11 +399,9 @@ def _logical_pin_names(pin_name):
 
 
 def add_site_bel(tt, site_data, z, bel_type=None, name_suffix=None):
-    """Expose one prjxray site as a placeable BEL using its tile wires.
+    """Expose one prjxray site as a placeable BEL on its tile wires.
 
-    Note: BRAM_L/R tiles can contain overlapping 18K and 36K site views.
-    The hybrid chipdb exposes site-level primitive aliases directly, but it
-    does not yet model the exclusivity relation between overlapping aliases.
+    Overlapping BRAM 18K/36K aliases are not modelled as mutually exclusive.
     """
     site_type = site_data["type"]
     pins = site_data.get("site_pins", {})
@@ -503,12 +427,7 @@ def add_site_bel(tt, site_data, z, bel_type=None, name_suffix=None):
 
 
 def add_bufg_bel(tt, site_data, z):
-    """Expose one real BUFGCTRL site as a simplified BUFG BEL.
-
-    This is one of the intentional simplifications of the hybrid/exact chipdb:
-    the tile, wires, and PIPs remain prjxray-derived, but the user-facing BEL
-    type matches the BUFG primitive emitted by Yosys.
-    """
+    """Expose a real BUFGCTRL site as the BUFG primitive Yosys emits."""
     pins = site_data.get("site_pins", {})
     in_pin = "I" if "I" in pins else "I0" if "I0" in pins else None
     out_pin = "O" if "O" in pins else None
@@ -524,30 +443,24 @@ def add_bufg_bel(tt, site_data, z):
 
 
 def create_tile_from_xray(chip, xray_root, xc7_type, tc_wires, stats=None):
-    """Create a tile type by copying wires/PIPs from prjxray + tileconn wires.
+    """Create a tile type from prjxray wires and PIPs plus tileconn wires.
 
-    Returns (tile_type, xray_data_or_None).
+    Returns (tile_type, xray data or None, created wire names).
     """
     data = load_tile_type_json(xray_root, xc7_type)
     tt = chip.create_tile_type(xc7_type)
     created = set()
 
-    # 1. Copy all wires from tile_type JSON
     if data:
         for wname in data.get("wires", {}):
             tt.create_wire(wname, _wire_type_from_xray_name(wname))
             created.add(wname)
 
-    # 2. Add tileconn wires not already present
     for wname in tc_wires:
         if wname not in created:
             tt.create_wire(wname, "ROUTING")
             created.add(wname)
 
-    # 3. Copy all PIPs from tile_type JSON with wire-type costs.
-    #    Honour prjxray is_directional (emit reverse edge for bidi PIPs),
-    #    is_pseudo (route-through / default-on), and is_pass_transistor
-    #    (hard-IP-internal) flags via distinct timing classes.
     if data:
         for pdata in data.get("pips", {}).values():
             src, dst = pdata["src_wire"], pdata["dst_wire"]
@@ -555,7 +468,6 @@ def create_tile_from_xray(chip, xray_root, xc7_type, tc_wires, stats=None):
                 continue
             is_pseudo = _xray_bool(pdata.get("is_pseudo", 0))
             is_pass = _xray_bool(pdata.get("is_pass_transistor", 0))
-            # prjxray default: PIPs are directional unless explicitly flagged.
             is_directional = _xray_bool(pdata.get("is_directional", 1))
             tc = _pip_timing_class(
                 src, dst, is_pseudo=is_pseudo, is_pass_transistor=is_pass
@@ -574,7 +486,6 @@ def create_tile_from_xray(chip, xray_root, xc7_type, tc_wires, stats=None):
                 classes = stats.setdefault("by_class", Counter())
                 classes[tc] += 1
 
-    # 4. GND/VCC
     if "GND" not in created:
         tt.create_wire("GND", "GND", const_value="GND")
     if "VCC" not in created:
@@ -584,29 +495,10 @@ def create_tile_from_xray(chip, xray_root, xc7_type, tc_wires, stats=None):
 
 
 def create_io_tile(chip, xray, side="L"):
-    """IO tile with IOB BELs + real prjxray IO_INT_INTERFACE wires/PIPs.
+    """IO tile: synthetic IOB BELs on the real prjxray IO_INT_INTERFACE_L and _R wires and PIPs.
 
-    Replaces the synthetic ``IO_BRIDGE`` three-wire machinery, which fanned
-    one bridge wire out to every CLB IMUX. That topology caused an A*
-    wormhole on clock routes from IO pads: the 192-PIP IMUX fan-out
-    out-competed the CLK_RELAY mesh under the weighted heuristic and A*
-    got stuck in the CLB switch-matrix.
-
-    Instead, inline the real ``IO_INT_INTERFACE_L`` **and**
-    ``IO_INT_INTERFACE_R`` wires and PIPs from prjxray so IO pads land on
-    a handful of real INT-side wires (``LOGIC_OUTS``, ``IMUX``) that the
-    CLB switch matrix already knows how to route. The adjacent CLB
-    composite exposes its ``INT_L``/``INT_R`` members' wires via
-    ``M1_*``/``M2_*`` renaming; synthetic tileconn (added later) unifies
-    those with the interface wires we load here.
-
-    ``side`` selects the tile-type name produced. ``"L"``/``"R"`` build the
-    legacy ``IO_L``/``IO_R`` types. ``"W"``/``"E"`` build the per-edge
-    types (``IOB_W`` on the west edge, ``IOB_E`` on the east); their
-    contents are identical (both inline L *and* R INT_INTERFACE), only the
-    name differs so per-tile-type lookups (e.g. the lookahead's per-type
-    representative) treat the two edges separately. The bare-``"IOB"``
-    legacy name is retained for callers that have not yet split.
+    ``side`` only picks the tile-type name ("L"/"R" -> IO_L/IO_R, "W"/"E" -> IOB_W/IOB_E),
+    so per-tile-type lookups such as lookahead representatives see the two edges apart.
     """
     suffix = {
         "L": "IO_L",
@@ -629,21 +521,13 @@ def create_io_tile(chip, xray, side="L"):
         tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
         tt.add_bel_pin(io, "PAD", f"IO{i}_PAD", PinType.INOUT)
 
-    # Cross-lane IOB clock taps: every IO{i}_O pin can drive every lane's
-    # GCLK{c}_OUT within its IOB tile. This mirrors the XC7 "clock-capable
-    # I/O" convention where any clock-capable pad can be routed to any
-    # BUFG via the CMT / CLK_HROW network. In the synthetic fabric that
-    # entire mux chain collapses to one PIP per (i, c) pair, which lets
-    # the user place the clock driver on any IO{i}_O and still reach
-    # BUFG{c}_I via the (BUFG{c}_I, all-IOB.GCLK{c}_OUT) input node.
+    # Any IO pad can drive any clock lane; one PIP stands in for XC7's CMT/CLK_HROW path.
     for c in range(N_CLK):
         tt.create_wire(f"GCLK{c}_OUT", "GCLK")
         for i in range(N_IO):
             tt.create_pip(f"IO{i}_O", f"GCLK{c}_OUT")
 
-    # Real prjxray IO_INT_INTERFACE_{L,R} wires + PIPs, unioned into one
-    # tile type. Both sides share most wire names; the LOGIC_OUTS family
-    # differs (``_L`` suffix vs none), so only those extras are unique.
+    # IO_INT_INTERFACE_L and _R share most wire names; the tile takes their union.
     iface_wires = set()
     for iface_type in ("IO_INT_INTERFACE_L", "IO_INT_INTERFACE_R"):
         data = load_tile_type_json(xray, iface_type)
@@ -669,59 +553,28 @@ def create_io_tile(chip, xray, side="L"):
             if not is_directional:
                 tt.create_pip(dst, src, timing_class=tc)
 
-    # Bridging PIPs between synthetic IOB pad pins and real INT_INTERFACE
-    # wires. Both L and R families are bridged so a single IOB tile type
-    # can land at either edge of the fabric.
-    #
-    # Output direction (pad → fabric): IO{i}_O drives
-    # LOGIC_OUTS_{L,}_B{i % 24} (the buffered LOGIC_OUTS wires). The
-    # existing IO_INT_INTERFACE pass-through PIP forwards the signal to
-    # LOGIC_OUTS_{L,}{i % 24}, which is tileconn-unified with the
-    # composite's M1/M2 LOGIC_OUTS wire. The CLB switch matrix picks it
-    # up from there and distributes via the span network.
-    #
-    # Input direction (fabric → pad): IO{i}_I receives from
-    # IMUX{i % 48}. IMUX is a fabric sink wire — span-matrix PIPs drive
-    # into IMUX, so BFS/A* from a fabric signal can always reach it.
-    # (LOGIC_OUTS would NOT work here: it's a pure source wire with no
-    # incoming PIPs, so a signal flowing through the span network can
-    # never land on LOGIC_OUTS.)
-    #
-    # Tristate (fabric → IOB.T): IO{i}_T receives from BYP{i % 8}. BYP
-    # is another fabric-sink family (smaller than IMUX), keeping T on a
-    # distinct wire pool so it doesn't collide with I routing.
+    # Pads reach the fabric through LOGIC_OUTS and are fed from IMUX (I) and BYP (T):
+    # only fabric-sink wires are reachable from the span network.
     for i in range(N_IO):
         lo_l_b = f"INT_INTERFACE_LOGIC_OUTS_L_B{i % 24}"
         lo_b = f"INT_INTERFACE_LOGIC_OUTS_B{i % 24}"
-        # Direct (unbuffered) variants: these wires have tileconn entries
-        # to the adjacent INT_{L,R} composite, so a signal arriving here
-        # exits the IOB tile in a single tileconn hop. Without them, the
-        # only path out is via the buffered _B variant + prjxray
-        # pass-through PIP, which is a 2-hop intra-tile chain that's
-        # opaque to beam search (all same-tile candidates tie on the
-        # manhattan heuristic).
+        # The unbuffered LOGIC_OUTS wires tileconn straight to the neighbour composite;
+        # the buffered path is a two-hop in-tile chain that beam search cannot rank.
         lo_l = f"INT_INTERFACE_LOGIC_OUTS_L{i % 24}"
         lo = f"INT_INTERFACE_LOGIC_OUTS{i % 24}"
         imux = f"INT_INTERFACE_IMUX{i % 48}"
         byp = f"INT_INTERFACE_BYP{i % 8}"
-        # Output direction (IOB → fabric) — both L and R families,
-        # both buffered (kept for prjxray-realism) AND direct unbuffered
-        # (so beam search has a 1-hop escape to the neighbour composite).
         tt.create_pip(f"IO{i}_O", lo_l_b, timing_class="DELIVER")
         tt.create_pip(f"IO{i}_O", lo_b, timing_class="DELIVER")
         if lo_l in iface_wires:
             tt.create_pip(f"IO{i}_O", lo_l, timing_class="DELIVER")
         if lo in iface_wires:
             tt.create_pip(f"IO{i}_O", lo, timing_class="DELIVER")
-        # Input direction (fabric → IOB) — IMUX is fabric-reachable.
         tt.create_pip(imux, f"IO{i}_I", timing_class="DELIVER")
-        # Tristate control (fabric → IOB.T) — BYP pool for separation.
         tt.create_pip(byp, f"IO{i}_T", timing_class="DELIVER")
 
-    # Clock PIP relay meshes: IOB carries BOTH OUT (pass-through, so the
-    # BUFG→CLB distribution crosses the IOB_R column) and IN (pass-through
-    # + tap-in from IO pads, so IOB-driven clocks can reach BUFG_I). Wire
-    # names match the CLB composite so tileconn rules are symmetric.
+    # Clock relay meshes: OUT carries BUFG->CLB distribution through the IO column,
+    # IN lets IO pads reach BUFG_I. Wire names match the CLB composite.
     for c in range(12):
         for mesh_side in ("OUT", "IN"):
             dirs = [f"CLK_RELAY_{mesh_side}_{c}_{d}" for d in ("E", "W", "N", "S")]
@@ -757,10 +610,6 @@ def create_null_tile(chip):
     tt.add_bel_pin(vcc, "VCC", "VCC", PinType.OUTPUT)
     return tt
 
-
-# ---------------------------------------------------------------------------
-# Core generation
-# ---------------------------------------------------------------------------
 
 NOTIONAL_BUFFERS = {"BUFHCE", "BUFIO", "BUFR", "BUFMRCE"}
 
@@ -866,9 +715,6 @@ def generate_xc7_hybrid(
     right_io = {"RIOB33", "RIOB33_SING"}
     clb_types = {"CLBLL_L", "CLBLL_R", "CLBLM_L", "CLBLM_R", "CLB"}
 
-    # ------------------------------------------------------------------
-    # Derive wire sets from tileconn (for all tile types)
-    # ------------------------------------------------------------------
     tc_wire_sets = defaultdict(set)
     for conn in tileconn:
         a_type, b_type = conn["tile_types"]
@@ -876,38 +722,23 @@ def generate_xc7_hybrid(
             tc_wire_sets[a_type].add(wa)
             tc_wire_sets[b_type].add(wb)
 
-    # ------------------------------------------------------------------
-    # Create tile types
-    # ------------------------------------------------------------------
     ch = Chip(chip_name, device_name, X, Y)
     ch.strs.read_constids(path.join(FIXTURES_DIR, "constids.inc"))
     ch.read_gfxids(path.join(FIXTURES_DIR, "gfxids.inc"))
 
-    # IO tiles (synthetic IOB BELs + real prjxray IO_INT_INTERFACE wires/PIPs).
-    # Collect the interface wire set once so tile_wire_sets[IOB] can drive the
-    # synthetic tileconn that unifies those wires with the adjacent composite's
-    # INT_L/INT_R member wires (M1_*/M2_*).
+    # The interface wire sets feed the synthetic IOB<->composite tileconn below.
     _, io_l_iface = create_io_tile(ch, xray, side="L")
     _, io_r_iface = create_io_tile(ch, xray, side="R")
-    # IOB is split per-edge so per-tile-type lookups (lookahead reps,
-    # per-edge tileconn) can distinguish the two boundary contexts. Both
-    # variants embed the same wires and PIPs as the unified IOB.
     _, iob_w_iface = create_io_tile(ch, xray, side="W")
     _, iob_e_iface = create_io_tile(ch, xray, side="E")
     create_null_tile(ch)
 
-    # All prjxray tile types present in the tilegrid. Synthetic composite types
-    # are created through callbacks so the type data stays deduplicated.
     synthetic_types = set(synthetic_tile_builders)
     all_xc7_types = sorted(
         set(xc7_grid.values()) - {"NULL"} - io_types - synthetic_types
     )
 
-    # Track which tile types we've created and their wire sets
-    tile_wire_sets = {}  # xc7_type -> set of wire names
-    # IO tiles register the clock-relay boundary wires (for the CLK_RELAY
-    # tileconn rules) + the real prjxray INT_INTERFACE wires (for the
-    # synthetic IOB↔composite tileconn that replaces the old IO_BRIDGE).
+    tile_wire_sets = {}
     _io_clock_relay_wires = {
         f"CLK_RELAY_{side}_{c}_{d}"
         for side in ("OUT", "IN")
@@ -956,7 +787,6 @@ def generate_xc7_hybrid(
         )
         tile_wire_sets[xc7_type] = created_wires
 
-        # CLB tiles: add LUT6/DFF/DLATCH BELs replacing SLICEL/SLICEM sites
         if xc7_type in clb_types and data:
             for idx, site in enumerate(data.get("sites", [])):
                 if site.get("type") in ("SLICEL", "SLICEM"):
@@ -986,11 +816,6 @@ def generate_xc7_hybrid(
                     bel_capacity["BUFG"] += 1
                     bel_types_created.add("BUFG")
 
-        # (Old IO_BRIDGE_* wires + IMUX fan-out removed here. The synthetic
-        #  IOB tile now embeds real prjxray IO_INT_INTERFACE wires and PIPs,
-        #  and the synthetic IOB↔composite tileconn added below unifies those
-        #  directly with the CLB composite's INT_L/INT_R member wires.)
-
     bels_per_type.update({xc7_type: Counter() for xc7_type in all_xc7_types})
     for xc7_type in all_xc7_types:
         data = load_tile_type_json(xray, xc7_type)
@@ -1011,9 +836,6 @@ def generate_xc7_hybrid(
         f" and {len(synthetic_types)} synthetic tile types"
     )
 
-    # ------------------------------------------------------------------
-    # Tile assignment
-    # ------------------------------------------------------------------
     n_int = n_clb = n_io = n_routing = n_null = 0
     for y in range(Y):
         for x in range(X):
@@ -1039,7 +861,6 @@ def generate_xc7_hybrid(
                 ch.set_tile_type(x, y, "NULL")
                 n_null += 1
 
-    # Count total BELs across all tile instances
     total_caps = Counter()
     for y in range(Y):
         for x in range(X):
@@ -1075,26 +896,20 @@ def generate_xc7_hybrid(
             capacity_parts.append(f"~{total_caps[bel_type]} {bel_type}s")
     print("Capacity: " + ", ".join(capacity_parts))
 
-    # ------------------------------------------------------------------
-    # Inter-tile routing nodes from tileconn
-    # ------------------------------------------------------------------
     print("Creating inter-tile routing nodes from tileconn...")
 
     tiles_by_xc7_type = defaultdict(list)
     for (x, y), ttype in xc7_grid.items():
         tiles_by_xc7_type[ttype].append((x, y))
 
-    # Load full wire sets for INT tiles from prjxray
     int_l_data = load_tile_type_json(xray, "INT_L")
     int_r_data = load_tile_type_json(xray, "INT_R")
     int_l_wires = set(int_l_data["wires"].keys()) if int_l_data else set()
     int_r_wires = set(int_r_data["wires"].keys()) if int_r_data else set()
 
-    # Wire sets for BFS: union of prjxray wires + tileconn wires per type
     wire_sets = dict(tc_wire_sets)
     wire_sets["INT_L"] = int_l_wires | tc_wire_sets.get("INT_L", set())
     wire_sets["INT_R"] = int_r_wires | tc_wire_sets.get("INT_R", set())
-    # Add full CLB wire sets (prjxray wires + tileconn wires)
     for ct in clb_types:
         clb_data = load_tile_type_json(xray, ct)
         if clb_data:
@@ -1102,9 +917,8 @@ def generate_xc7_hybrid(
         else:
             wire_sets[ct] = tc_wire_sets.get(ct, set())
 
-    # INT and placed-resource tiles are node endpoints in the base hybrid mode.
-    # BUFG-enabled prjxray-backed variants include all tile types as endpoints so
-    # routing-only and clocking tile types stay close to the tileconn database.
+    # With BUFG every tile type is a node endpoint so clocking tiles follow tileconn;
+    # otherwise only INT and placed-resource tiles are.
     if include_bufg:
         wire_sets = {xc7_type: set(wires) for xc7_type, wires in tile_wire_sets.items()}
         modeled_types = set(tile_wire_sets)
@@ -1114,7 +928,6 @@ def generate_xc7_hybrid(
         ) & set(tile_wire_sets)
     modeled_types -= direct_tileconn_types
 
-    # Build tileconn adjacency
     tc_adj = defaultdict(list)
     for conn in tileconn:
         a_type = conn["tile_types"][0]
@@ -1125,7 +938,6 @@ def generate_xc7_hybrid(
             tc_adj[(a_type, wa)].append((b_type, wb, dx, dy))
             tc_adj[(b_type, wb)].append((a_type, wa, -dx, -dy))
 
-    # Union-Find for wire grouping
     wire_parent = {}
 
     def uf_find(key):
@@ -1139,7 +951,6 @@ def generate_xc7_hybrid(
         if ra != rb:
             wire_parent[ra] = rb
 
-    # Initialize: each modeled tile wire is its own parent
     for tile_type in sorted(modeled_types):
         tile_wires = wire_sets.get(tile_type, set())
         for tx, ty in tiles_by_xc7_type.get(tile_type, []):
@@ -1147,8 +958,7 @@ def generate_xc7_hybrid(
                 for w in tile_wires:
                     wire_parent[(tx, ty, w)] = (tx, ty, w)
 
-    # BFS: for each INT wire instance, find all reachable INT wire instances
-    # through intermediate tile types (CLB, VBRK, INT_FEEDTHRU, etc.)
+    # Union modeled wires reachable through intermediate tile types (VBRK, INT_FEEDTHRU, ...).
     processed_starts = set()
 
     for start_type in sorted(modeled_types):
@@ -1186,14 +996,8 @@ def generate_xc7_hybrid(
                             next_frontier.append((nx, ny, ntype, nwire))
                     frontier = next_frontier
 
-    # ------------------------------------------------------------------
-    # Synthetic bridge across CMT NULL gaps
-    # ------------------------------------------------------------------
-    # The xc7a50t has NULL tiles at x=7,8 (CMT region) that disconnect
-    # the IO-adjacent INT pair (x=4,5) from the main fabric (x=11+).
-    # Similarly, there may be gaps on the right side near x=106-107.
-    # Bridge isolated INT tiles to the nearest connected INT tile of the
-    # same type by unioning their shared wires.
+    # NULL CMT columns (x=7,8 on xc7a50t) cut the IO-side INT tiles off the fabric:
+    # union each isolated INT tile's wires with the nearest connected INT tile of its type.
     clb_adjacent_int_cols = set()
     for (x, y), t in xc7_grid.items():
         if t in clb_types:
@@ -1221,7 +1025,6 @@ def generate_xc7_hybrid(
                     best = con_x
             if best is None:
                 continue
-            # Union shared wires (same name in both tiles)
             shared = wire_sets.get(iso_type, set())
             for w in shared:
                 iso_key = (iso_x, y, w)
@@ -1232,7 +1035,6 @@ def generate_xc7_hybrid(
 
     print(f"Bridged {bridge_count} wires across CMT gaps")
 
-    # Collect groups and create nodes
     groups = defaultdict(list)
     for key in wire_parent:
         root = uf_find(key)
@@ -1262,12 +1064,8 @@ def generate_xc7_hybrid(
         )
         print(f"prjxray PIP timing classes: {breakdown}")
 
-    # Clock distribution: PIP relay mesh (two disjoint meshes, OUT and IN).
-    # CLK_BUFG drives OUT from BUFG_O (and taps IN into BUFG_I); every CLB
-    # and IOB passes both through; each CLB also taps OUT into its local
-    # GCLK wires. Synthetic tileconn unions each tile's directional
-    # boundary wires with the adjacent tile's opposite-boundary wires so
-    # a clock walks the fabric as a chain of single PIPs.
+    # Clock relay mesh: synthetic tileconn joins each tile's E/N boundary wire to its
+    # neighbour's W/S wire, so a clock crosses the fabric as a chain of single PIPs.
     clock_relay_pairs_h = [
         [f"CLK_RELAY_{side}_{c}_E", f"CLK_RELAY_{side}_{c}_W"]
         for side in ("OUT", "IN")
@@ -1278,10 +1076,6 @@ def generate_xc7_hybrid(
         for side in ("OUT", "IN")
         for c in range(12)
     ]
-    # CLK_RELAY mesh carriers: every CLB/BRAM/DSP/IOB/CLK_BUFG has the mesh
-    # wires, so cross-product every adjacency. Pass-through is symmetric —
-    # no edge case at BRAM/DSP columns, so an x-row clock distribution chain
-    # never breaks regardless of column composition.
     _relay_types = ("CLB", "BRAM", "DSP", "IOB_W", "IOB_E", "CLK_BUFG")
     for lhs in _relay_types:
         for rhs in _relay_types:
@@ -1301,12 +1095,8 @@ def generate_xc7_hybrid(
             )
     direct_tileconn_types = direct_tileconn_types | {"CLK_BUFG", "IOB_W", "IOB_E"}
 
-    # IOB↔composite tileconn derived from real prjxray
-    # IO_INT_INTERFACE_{L,R}↔INT_{L,R} pairs. The synthetic IOB tile inlines
-    # IO_INT_INTERFACE wires (see create_io_tile), so we can unify them
-    # directly with the composite's INT_L/INT_R member wires (M1_*/M2_*
-    # after composite renaming). This replaces the old IO_BRIDGE 192-PIP
-    # IMUX fan-out with the real few-wire INT-interface node topology.
+    # IOB<->composite tileconn from the real IO_INT_INTERFACE<->INT pairs, unifying
+    # the interface wires with the composite's renamed INT_L/INT_R member wires.
     iface_to_int = {}
     for conn in tileconn:
         a, b = conn["tile_types"]
@@ -1323,14 +1113,7 @@ def generate_xc7_hybrid(
             swapped = [[pb, pa] for pa, pb in conn["wire_pairs"]]
             iface_to_int[(b, a)] = (-dx, -dy, swapped)
 
-    # In the synthetic grid each composite occupies one cell; IOB is the
-    # immediate horizontal neighbour. INT_L members unify with the IOB
-    # sitting one cell LEFT (the west-edge IOB_W; delta=[+1,0] from
-    # IOB_W to CLB). INT_R members unify with the IOB one cell RIGHT
-    # (the east-edge IOB_E; delta=[-1,0] from IOB_E to CLB). The absolute
-    # member offset (dx) inside the abstract composite layout does not
-    # constrain this; the per-edge tile-type names ensure each side's
-    # tileconn entries fire only against the matching edge instances.
+    # A composite is one grid cell, so its IOB neighbour is one cell away whatever the member's dx.
     iob_composite_conns = []
     iob_composite_pair_count = 0
     for comp_type, info in composite_infos.items():
@@ -1409,30 +1192,12 @@ def generate_xc7_hybrid(
         direct_union_count = 0
         direct_overlap_count = 0
 
-        # Intra-composite node unification for long wires only.
-        #
-        # prjxray tileconn entries are node-equivalence statements (the
-        # adjacent-tile wires are the same physical metal). Pairs whose
-        # both endpoints land inside one composite instance are absorbed
-        # as internal PIPs by _absorb_internal_tileconn, which forfeits
-        # the node equivalence. Without this step, a 12-tile long-horizontal
-        # (LH) wire gets broken up into disconnected singletons inside each
-        # composite (M1_LH* in INT_L, M2_LH* in INT_R, M0_CLBLL_LH* and
-        # M3_CLBLM_LH* in the flanking CLBs) and the cross-composite LH
-        # synthetic tileconn pairs can only chain 2-wire nodes at a time.
-        #
-        # Restrict unification to long wires (LH / LV / LVB, including their
-        # CLB/BRAM/INT_INTERFACE tap variants). Short-range wires already
-        # route correctly via intra-composite PIPs and the prjxray
-        # node-pattern wire sets; unifying them too would add millions of
-        # tiny same-tile nodes and shatter tile-routing-shape dedup without
-        # improving connectivity.
+        # Tileconn pairs inside one composite were absorbed as PIPs, losing node
+        # equivalence. Restore it for long wires (LH/LV) only: unifying short wires
+        # too would add millions of tiny nodes and break routing-shape dedup.
         def _is_long_wire(name):
-            # Strip the M<n>_ composite prefix if present.
             if name.startswith("M") and "_" in name:
                 name = name.split("_", 1)[1]
-            # Walk past tap prefixes (CLBLL_, CLBLM_, INT_INTERFACE_, BRAM_)
-            # so we see the underlying LH/LV token.
             for tap in ("CLBLL_", "CLBLM_", "INT_INTERFACE_", "BRAM_"):
                 if name.startswith(tap):
                     name = name[len(tap) :]
@@ -1486,9 +1251,7 @@ def generate_xc7_hybrid(
         for conn in tileconn:
             a_type = conn["tile_types"][0]
             b_type = conn["tile_types"][1]
-            # At least one side must be a direct-tileconn type. The other
-            # side can be a composite (CLB/BRAM/DSP) so IOB↔composite pairs
-            # from real IO_INT_INTERFACE node equivalences fire here.
+            # The other side may be a composite, so IOB<->composite pairs fire here.
             if (
                 a_type not in direct_tileconn_types
                 and b_type not in direct_tileconn_types
@@ -1525,11 +1288,8 @@ def generate_xc7_hybrid(
         for members in direct_groups.values():
             if len(members) < 2:
                 continue
-            # Canonicalise member order so structurally-identical nodes at
-            # different chip positions produce the same NodeShape key and
-            # share both shape_idx and tile routing shape. Without this sort
-            # `direct_parent` insertion order (which depends on union timing)
-            # chooses different anchors for same-shape nodes, breaking dedup.
+            # Sort so same-shape nodes at different positions share a NodeShape key
+            # regardless of union order.
             members_sorted = sorted(members, key=lambda m: (m[1], m[0], m[2]))
             ch.add_node([NodeWire(x, y, w) for x, y, w in members_sorted])
             for m in members_sorted:
@@ -1544,25 +1304,10 @@ def generate_xc7_hybrid(
             f"{direct_overlap_count} pre-owned pairs skipped)"
         )
 
-    # (Old IO-to-INT bridge node block removed. IOB↔composite wire
-    # unification is now handled by the direct-tileconn pass above, using
-    # synthetic tileconn entries derived from real prjxray
-    # IO_INT_INTERFACE_{L,R}↔INT_{L,R} pairs.)
-
-    # ------------------------------------------------------------------
-    # Timing
-    # ------------------------------------------------------------------
     speed = SPEED_GRADE
     tmg = ch.set_speed_grades([speed])
-    # Differentiated PIP costs by wire type:
-    # - SPAN (inter-tile routing wires): cheap → A* prefers these
-    # - DELIVER (IMUX, LOGIC_OUTS, BYP): moderate → needed at endpoints
-    # - MUX (BOUNCE, FAN, internal): expensive → discourages deep switch exploration
-    # DELAY_SCALE=10 is admissible: span-1 PIP costs 10 and covers 1 tile.
-    # SPAN<n>: one routing class per real prjxray span length (1/2/4/6/12/18
-    # tiles). Delay scales linearly with tile distance so a single long-span
-    # PIP beats a chain of short-span PIPs when both reach the target, but
-    # the A* heuristic (10 per tile of Manhattan) stays admissible.
+    # Span delay is 10 per tile, keeping the A* heuristic (10 per Manhattan tile)
+    # admissible; DELIVER and MUX cost more to keep A* out of deep switch matrices.
     span_classes = [(f"SPAN{n}", 10 * n) for n in (1, 2, 4, 6, 12, 18)]
     # Keep bare SPAN registered for any caller that still emits it.
     span_classes.append(("SPAN", 10))
@@ -1572,13 +1317,9 @@ def generate_xc7_hybrid(
         ("MUX", 150),
         ("SWINPUT", 50),
         ("TILE_ROUTING", 10),
-        # PSEUDO: prjxray pseudo-PIP (site route-through, default-on). Real
-        # delay is typically ~0.1 ns; kept cheap so BEL-pin delivery via a
-        # route-through is not penalised.
+        # PSEUDO: route-through PIPs, cheap so BEL-pin delivery through them is not penalised.
         ("PSEUDO", 30),
-        # PASS: prjxray pass-transistor PIP, mostly hard-IP-internal (BRAM,
-        # DSP, PCIE). Stacking several is expensive and shorts aren't ideal
-        # for routing outside the hard block; priced above MUX to discourage.
+        # PASS: hard-IP-internal pass transistors, priced above MUX.
         ("PASS", 200),
     ]:
         tmg.set_pip_class(
@@ -1606,11 +1347,6 @@ def generate_xc7_hybrid(
     print(f"Wrote {output_bba}")
 
 
-# ---------------------------------------------------------------------------
-# Public API: get-or-create with caching
-# ---------------------------------------------------------------------------
-
-
 def get_or_create_xc7_hybrid(output_bin, xray, tilegrid, tileconn, size=None):
     """Return path to a cached .bin, regenerating only if inputs changed."""
     content_hash = _input_hash(__file__, xray, tilegrid, tileconn, size)
@@ -1636,11 +1372,6 @@ def get_or_create_xc7_hybrid(output_bin, xray, tilegrid, tileconn, size=None):
     elapsed = time.time() - t0
     print(f"XC7 hybrid chipdb: {size_mb:.1f} MB ({elapsed:.1f}s)")
     return output_bin
-
-
-# ---------------------------------------------------------------------------
-# CLI entry point
-# ---------------------------------------------------------------------------
 
 
 def main():

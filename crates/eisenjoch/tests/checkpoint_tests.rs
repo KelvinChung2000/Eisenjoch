@@ -5,10 +5,6 @@ use eisenjoch::checkpoint::{
     CHECKPOINT_VERSION,
 };
 
-// =============================================================
-// Checkpoint save/load roundtrip
-// =============================================================
-
 #[test]
 fn checkpoint_save_load_roundtrip() {
     let cp = Checkpoint {
@@ -64,10 +60,6 @@ fn checkpoint_save_load_roundtrip() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
-// =============================================================
-// Version mismatch
-// =============================================================
-
 #[test]
 fn checkpoint_version_mismatch() {
     let cp = Checkpoint {
@@ -90,10 +82,6 @@ fn checkpoint_version_mismatch() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
-
-// =============================================================
-// DesignDiff tests
-// =============================================================
 
 #[test]
 fn diff_no_changes() {
@@ -181,10 +169,6 @@ fn diff_changed_cell() {
     assert_eq!(diff.changed_cells.len(), 1);
 }
 
-// =============================================================
-// Fingerprint computation
-// =============================================================
-
 #[test]
 fn fingerprint_from_context() {
     let ctx = common::make_context_with_cells(2);
@@ -192,6 +176,5 @@ fn fingerprint_from_context() {
 
     assert_eq!(fp.cell_signatures.len(), 2);
     assert_eq!(fp.net_signatures.len(), 1);
-    // Sorted by name
     assert!(fp.cell_signatures[0].name < fp.cell_signatures[1].name);
 }

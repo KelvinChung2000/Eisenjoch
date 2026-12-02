@@ -5,19 +5,14 @@ use crate::context::Context;
 use crate::netlist::{CellId, NetId};
 use rustc_hash::FxHashMap;
 
-/// Policy for whether GND/VCC/clock nets should contribute to placement cost.
+/// Which GND/VCC/clock nets count toward placement cost. Constants are skipped
+/// by default: they use local switch-matrix tieoffs, so they would only add
+/// phantom anchors.
 ///
-/// - Constants (GND, VCC) are skipped by default because they don't route through
-///   general fabric: every slice has local switch-matrix tieoffs, so including
-///   them creates phantom anchors.
-/// - Clocks are included by default because they still occupy topology
-///   (dedicated clock tree), though the modeling is imperfect.
-///
-/// Env flags (shared across placers):
-/// - `EISENJOCH_INCLUDE_CONSTANTS=1`  → opt back in to GND/VCC in cost (debug / compat)
-/// - `EISENJOCH_EXCLUDE_CLOCKS=1`     → drop clock-like nets from cost
-/// - `EISENJOCH_OT_INCLUDE_CONSTANTS` and `EISENJOCH_OT_EXCLUDE_GLOBALS` kept as legacy
-///   aliases to avoid breaking old invocations.
+/// - `EISENJOCH_INCLUDE_CONSTANTS=1` counts GND/VCC nets.
+/// - `EISENJOCH_EXCLUDE_CLOCKS=1` drops clock-like nets.
+/// - `EISENJOCH_OT_INCLUDE_CONSTANTS`, `EISENJOCH_OT_EXCLUDE_CLOCKS` and
+///   `EISENJOCH_OT_EXCLUDE_GLOBALS` are aliases of the two above.
 #[derive(Clone, Copy, Debug)]
 pub struct NetFilter {
     pub skip_constants: bool,
@@ -37,8 +32,7 @@ impl NetFilter {
         }
     }
 
-    /// Returns true if this net should be excluded from the placement cost
-    /// and from HPWL reported for acceptance decisions.
+    /// Also excludes the net from the HPWL used for acceptance decisions.
     pub fn should_skip(&self, ctx: &Context, net_id: NetId) -> bool {
         let net_name = ctx.name_of(ctx.design.net(net_id).name);
         if self.skip_constants && (net_name == "$PACKER_GND_NET" || net_name == "$PACKER_VCC_NET") {
@@ -61,10 +55,7 @@ pub(crate) struct SolverCellPositions<'a> {
     pub cell_y: &'a [f64],
 }
 
-/// Compute WA wirelength gradient for all nets, accumulating into grad_x/grad_y.
-///
-/// Same pattern as `add_wirelength_gradient` but uses WA instead of LSE.
-/// Accepts optional net weights for timing-driven placement.
+/// Accumulate the weighted-average wirelength gradient into `grad_x`/`grad_y`.
 pub(crate) fn add_wa_wirelength_gradient(
     ctx: &Context,
     positions: &SolverCellPositions<'_>,
@@ -133,7 +124,6 @@ pub(crate) fn add_wa_wirelength_gradient(
     }
 }
 
-/// Collect position of a single pin for WA gradient computation (separate x/y arrays).
 fn collect_pin_position_xy(
     ctx: &Context,
     positions: &SolverCellPositions<'_>,
@@ -162,11 +152,8 @@ fn collect_pin_position_xy(
     }
 }
 
-/// Compute per-cell pin weights for the WA preconditioner.
-///
-/// For each movable cell (by solver index), accumulates the sum of `1 / net_degree`
-/// over every net the cell connects to. This measures how "connected" a cell is:
-/// cells on many low-fanout nets get higher weights than cells on a few high-fanout nets.
+/// Per solver index, the sum of `1 / net_degree` over the cell's nets, used as
+/// the preconditioner weight.
 pub(crate) fn compute_pin_weights(
     ctx: &Context,
     cell_to_idx: &FxHashMap<CellId, usize>,
@@ -195,7 +182,6 @@ pub(crate) fn compute_pin_weights(
     weights
 }
 
-/// Clamp positions to grid bounds.
 pub(crate) fn clamp_positions(cell_x: &mut [f64], cell_y: &mut [f64], max_x: f64, max_y: f64) {
     for i in 0..cell_x.len() {
         cell_x[i] = cell_x[i].clamp(0.0, max_x);
@@ -203,7 +189,6 @@ pub(crate) fn clamp_positions(cell_x: &mut [f64], cell_y: &mut [f64], max_x: f64
     }
 }
 
-/// Compute the L2 norm of a 2D gradient vector (grad_x, grad_y).
 pub(crate) fn gradient_norm(grad_x: &[f64], grad_y: &[f64]) -> f64 {
     grad_x
         .iter()
@@ -214,33 +199,22 @@ pub(crate) fn gradient_norm(grad_x: &[f64], grad_y: &[f64]) -> f64 {
 }
 
 #[allow(dead_code)]
-/// Minimum step size for Lipschitz-based step size estimation.
 const LIPSCHITZ_STEP_MIN: f64 = 1e-2;
 #[allow(dead_code)]
-/// Maximum step size for Lipschitz-based step size estimation.
 const LIPSCHITZ_STEP_MAX: f64 = 0.2;
 
-/// Shared state for the FISTA/Nesterov optimization loop.
-///
-/// Encapsulates Lipschitz step size estimation, previous gradient tracking,
-/// and best-position snapshot for divergence recovery.
+/// Previous gradients for step-size estimation and the best legalized snapshot
+/// for divergence recovery.
 pub(crate) struct NesterovLoopState {
-    /// Previous gradient (for Lipschitz step estimation).
     pub prev_grad_x: Vec<f64>,
-    /// Previous gradient (for Lipschitz step estimation).
     pub prev_grad_y: Vec<f64>,
-    /// Best metric seen during legalization.
     pub best_metric: f64,
-    /// Iteration at which best_metric was last updated.
     pub best_iter: usize,
-    /// Cell x positions at the best metric.
     pub best_positions_x: Vec<f64>,
-    /// Cell y positions at the best metric.
     pub best_positions_y: Vec<f64>,
 }
 
 impl NesterovLoopState {
-    /// Create a new loop state for `n` movable cells with initial positions.
     pub fn new(initial_x: &[f64], initial_y: &[f64]) -> Self {
         Self {
             prev_grad_x: vec![0.0; initial_x.len()],
@@ -252,7 +226,6 @@ impl NesterovLoopState {
         }
     }
 
-    /// Update Lipschitz-based step sizes from consecutive gradients.
     #[allow(dead_code)]
     pub fn update_step_sizes(
         &mut self,
@@ -267,13 +240,12 @@ impl NesterovLoopState {
         nesterov_y.set_step_size(lip_y.clamp(LIPSCHITZ_STEP_MIN, LIPSCHITZ_STEP_MAX));
     }
 
-    /// Save current gradients for the next iteration's Lipschitz estimate.
     pub fn save_gradients(&mut self, grad_x: &[f64], grad_y: &[f64]) {
         self.prev_grad_x.copy_from_slice(grad_x);
         self.prev_grad_y.copy_from_slice(grad_y);
     }
 
-    /// Record a legalization result. Returns true if this is a new best.
+    /// Returns true if `metric` is a new best.
     pub fn record_metric(
         &mut self,
         metric: f64,

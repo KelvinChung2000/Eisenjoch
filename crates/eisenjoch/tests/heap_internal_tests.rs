@@ -15,8 +15,7 @@ fn spmv(diag: &[f64], off_diag: &[(usize, usize, f64)], x: &[f64], result: &mut 
     }
 }
 
-/// Helper: solve Ax=b using Jacobi-preconditioned CG via the new solver module.
-/// Returns the number of iterations.
+/// Solve Ax=b with Jacobi-preconditioned CG; returns the iteration count.
 fn solve_cg_simple(
     diag: &[f64],
     off_diag: &[(usize, usize, f64)],
@@ -250,8 +249,7 @@ fn full_heap_run_smoke() {
 
 #[test]
 fn cg_jacobi_preconditioned_fewer_iters() {
-    // A diagonally-dominant system where Jacobi preconditioning should help.
-    // A = [[10, -1], [-1, 10]], b = [9, 9] => x = [1, 1]
+    // Diagonally dominant: A = [[10, -1], [-1, 10]], b = [9, 9] => x = [1, 1].
     let mut x_precond = vec![0.0, 0.0];
     let iters = solve_cg_simple(
         &[10.0, 10.0],
@@ -263,6 +261,5 @@ fn cg_jacobi_preconditioned_fewer_iters() {
     );
     assert!((x_precond[0] - 1.0_f64).abs() < 1e-6);
     assert!((x_precond[1] - 1.0_f64).abs() < 1e-6);
-    // Preconditioned CG on a 2x2 system should converge very quickly.
     assert!(iters <= 2, "expected <= 2 iters, got {}", iters);
 }

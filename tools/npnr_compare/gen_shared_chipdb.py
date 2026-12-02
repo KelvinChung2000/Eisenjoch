@@ -1,19 +1,14 @@
 """Generate the synthetic fabric shared by nextpnr and eisenjoch.
 
-The fabric *is* upstream nextpnr's `example` uarch -- this script imports
-`example_arch_gen.py` from the pinned upstream checkout and reuses its tile
-types, switch matrix, nodes and timings verbatim, overriding only the grid
-size. That matters: the C++ `example` uarch has the bel types, wire names and
-constids compiled in, so a fabric that merely *resembles* the example arch
-would not load. Reusing the generator is what makes one .bin serve both tools.
+Reuses upstream's `example_arch_gen.py` verbatim apart from the grid size: the C++
+`example` uarch has its bel types, wire names and constids compiled in, so only
+that exact fabric loads in both tools.
 
 Usage:
     gen_shared_chipdb.py <out.bba> [--size N] [--known-id-count N]
 
-`--known-id-count 0` embeds every constid string in the binary. The C++ side
-supplies ids 1..N itself from `constids.inc` and expects them *absent*; the
-Rust side has no compiled-in table and so reads them from the file. See
-`docs/nextpnr_faithful_port_plan.md` for why both are emitted.
+`--known-id-count 0` embeds every constid for the Rust side, which has no
+compiled-in table; C++ expects ids 1..N absent. See `docs/nextpnr_faithful_port_plan.md`.
 """
 
 import argparse

@@ -1,19 +1,10 @@
 #!/usr/bin/env python3
 """Count example-uarch slice legality violations in a placed JSON.
 
-Mirrors `slice_valid` (upstream `himbaechel/uarch/example/example.cc:134`): a
-slice holding both a LUT and an FF is legal only if the FF's D net is that LUT's
-F net, or the LUT's I3 input is unused.
-
-The I3 escape hatch is dead on this benchmark. `lut_i3_used` tests
-`getPort(I[K-1]) != nullptr`, which returns the *net*, and `replace_constants`
-turns a constant tie into the real GND net -- so an I3 tied to '0' counts as
-used. Every LUT4 here has I[3] = '0', which reduces the rule to: a LUT and an FF
-may share a slice only if the FF is driven by that LUT.
-
-Validated against the tool: on a placement nextpnr rejected with 248
-"post-placement validity check failed" warnings, this reports 124 illegal slices
--- 248/2, exact.
+Mirrors upstream `slice_valid` (`himbaechel/uarch/example/example.cc`): a slice
+holding a LUT and an FF is legal only if the FF's D net is that LUT's F net, or
+the LUT's I3 is unused. A constant-tied I3 counts as used after
+`replace_constants`, and every LUT4 here ties I[3] to '0', so only the first rule applies.
 
 Usage: check_slice_legality.py <placed.json> [...]
 Exit status is nonzero if any input has an illegal slice.

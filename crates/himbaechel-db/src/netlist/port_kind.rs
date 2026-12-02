@@ -1,15 +1,11 @@
 use std::fmt;
 
-/// Direction of a port on a cell.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum PortType {
-    /// Input port.
     #[default]
     In = 0,
-    /// Output port.
     Out = 1,
-    /// Bidirectional port.
     InOut = 2,
 }
 

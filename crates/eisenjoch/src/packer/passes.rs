@@ -1,9 +1,4 @@
-//! Architecture-generic packing passes.
-//!
-//! These passes handle constant drivers and IO buffer remapping, which are
-//! universal across all architectures. Architecture-specific packing (clustering
-//! cells based on shared wires, carry chains, etc.) is handled by the
-//! database-driven rule engine in the parent module.
+//! Architecture-generic packing passes: constant drivers, IO and BUFG.
 
 use super::helpers::connect_port;
 use super::PackerError;
@@ -11,11 +6,8 @@ use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, Cluster, PortType};
 
-/// Ensure GND/VCC constant-driver cells and nets exist.
-///
-/// Creates `$PACKER_GND` and `$PACKER_VCC` cells with output port "Y", and
-/// `$PACKER_GND_NET` and `$PACKER_VCC_NET` nets, connecting the drivers.
-/// Idempotent: safe to call multiple times.
+/// Ensure the `$PACKER_GND`/`$PACKER_VCC` driver cells and their `_NET` nets
+/// exist. Idempotent.
 pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
     let y_port = ctx.id("Y");
     let (gnd_type, gnd_port) =
@@ -40,7 +32,7 @@ pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
         y_port,
     );
 
-    // Bind constant driver cells to BELs so the router can resolve their output wires.
+    // The router resolves their output wires through the bound BELs.
     bind_to_first_available_bel(ctx, gnd_idx, gnd_type);
     bind_to_first_available_bel(ctx, vcc_idx, vcc_type);
 
@@ -60,11 +52,7 @@ fn constant_driver(
         .unwrap_or_else(|| (ctx.id(generic), ctx.id("Y")))
 }
 
-/// Create or update a constant driver cell and its net.
-///
-/// If the cell already exists, updates its type and renames its output port if
-/// needed. Otherwise creates the cell, adds the output port, and connects it to
-/// the net.
+/// Create the driver cell and net, or retype an existing cell and rename its `Y` port.
 fn ensure_const_driver(
     ctx: &mut Context,
     cell_name: &str,
@@ -96,10 +84,7 @@ fn ensure_const_driver(
     }
 }
 
-/// Remap IO pseudo-cells to the architecture-specific IOB type.
-///
-/// Cells of type `$nextpnr_IBUF`, `$nextpnr_OBUF`, or `$nextpnr_IOBUF` are
-/// changed to type `IOB`.
+/// Retype `$nextpnr_IBUF`/`OBUF`/`IOBUF` pseudo-cells as `IOB`.
 pub fn pack_io(ctx: &mut Context) -> Result<(), PackerError> {
     let ibuf_type = ctx.id("$nextpnr_IBUF");
     let obuf_type = ctx.id("$nextpnr_OBUF");
@@ -125,27 +110,10 @@ pub fn pack_io(ctx: &mut Context) -> Result<(), PackerError> {
     Ok(())
 }
 
-/// Delete nextpnr's IO pseudo-cells, for flows where synthesis already inserted
-/// real IO buffers.
-///
-/// Port of `HimbaechelHelpers::remove_nextpnr_iobs` (upstream `4d235150`).
-///
-/// [`pack_io`] *remaps* `$nextpnr_IBUF` onto an `IOB` bel, which is correct when
-/// the pseudo-cell is itself the IO cell. When synthesis ran `iopadmap` the pad
-/// net already reaches a real buffer, so the pseudo-cell has to be removed
-/// instead: remapping it would double-book the IO site and, on a fabric with as
-/// many IO bels as pads, fail placement outright.
-///
-/// Upstream also errors when a pseudo-cell connects to anything other than the
-/// architecture's declared top-level port types. That check needs an arch
-/// cell-type list we do not have here, so it is deliberately omitted; the caller
-/// is expected to have synthesised with matching IO buffer insertion.
-///
-/// Note that `disconnect_user` blanks the slot to `CellPin::INVALID` rather
-/// than removing it, so the net keeps its user-slot indices (other cells cache
-/// theirs). Anything walking `net.users()` afterwards must skip invalid pins.
-///
-/// Returns the number of pseudo-cells removed.
+/// Delete nextpnr's IO pseudo-cells when synthesis (`iopadmap`) already inserted
+/// real buffers, where [`pack_io`] would double-book the IO site. Port of
+/// upstream `HimbaechelHelpers::remove_nextpnr_iobs`, without its top-level
+/// port-type check. Returns the number removed.
 pub fn remove_nextpnr_iobs(ctx: &mut Context) -> Result<usize, PackerError> {
     let pseudo_types = [
         ctx.id("$nextpnr_IBUF"),
@@ -200,23 +168,10 @@ impl CellTypePort {
     }
 }
 
-/// Constrain driver-sink pairs into one cluster, so they place as a unit.
-///
-/// Port of `HimbaechelHelpers::constrain_cell_pairs` (upstream `4d235150`).
-///
-/// This is how nextpnr makes site legality *structural* rather than a filter.
-/// On the example uarch a slice's LUT and FF may only share a site if the FF is
-/// driven by that LUT; constraining each such pair to `delta_z = 1` means every
-/// shared slice is legal by construction, and the placer never has to discover
-/// the rule by trial and error.
-///
-/// Each driver takes at most one sink, and cells already in a cluster are left
-/// alone -- both matching upstream, which breaks out of the port loop after the
-/// first match. With `allow_fanout = false` a driver whose net has more than one
-/// live user is skipped entirely, since the pair could not be honoured for all
-/// of them.
-///
-/// Returns the number of pairs constrained.
+/// Cluster driver-sink pairs at `delta_z` so site legality holds by
+/// construction. Port of upstream `HimbaechelHelpers::constrain_cell_pairs`:
+/// one sink per driver, clustered cells untouched, and without `allow_fanout`
+/// a driver with more than one live user is skipped. Returns the pair count.
 pub fn constrain_cell_pairs(
     ctx: &mut Context,
     src_ports: &[CellTypePort],
@@ -296,10 +251,7 @@ pub fn constrain_cell_pairs(
     constrained
 }
 
-/// Bind explicit BUFG cells to BUFG BELs.
-///
-/// Yosys keeps BUFG as a real cell when clkbufmap is enabled, so there is no
-/// net rewriting here; the packer only reserves physical BUFG sites.
+/// Bind BUFG cells to BUFG BELs; Yosys `clkbufmap` already wired them.
 pub fn pack_bufg(ctx: &mut Context) -> Result<(), PackerError> {
     let bufg_type = ctx.id("BUFG");
     if !ctx.has_bel_type(bufg_type) {
@@ -322,16 +274,11 @@ pub fn pack_bufg(ctx: &mut Context) -> Result<(), PackerError> {
     Ok(())
 }
 
-/// Pass-through for remaining cells.
-///
-/// Currently a no-op since remaining cells are already valid and need no
-/// transformation.
 pub fn pack_remaining(_ctx: &mut Context) -> Result<(), PackerError> {
     Ok(())
 }
 
-/// Bind a cell to the first available BEL of the given type.
-/// If no BEL is available (e.g. minimal/synthetic chipdb), silently skips.
+/// Leaves the cell unbound when no BEL of `bel_type` is free.
 fn bind_to_first_available_bel(ctx: &mut Context, cell_idx: CellId, bel_type: IdString) {
     if ctx.design.cell(cell_idx).bel.is_some() {
         return;

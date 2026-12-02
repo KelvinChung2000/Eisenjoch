@@ -11,10 +11,6 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-/// Recompute per-net Steiner pseudo-node centroids from current pin positions.
-/// The centroid is the arithmetic mean of all pin positions (driver + sinks)
-/// in network grid coords. Called at the top of each outer iter so the Jacobi
-/// sweep sees a stable hub during inner evaluation.
 pub(super) fn compute_path_weights(
     dist_cache: &mut DistCache,
     net_infos: &[NetInfo],
@@ -25,6 +21,7 @@ pub(super) fn compute_path_weights(
     }
 }
 
+/// Mean pin position per net in network grid coords.
 pub(super) fn compute_steiner_centroids(
     dist_cache: &mut DistCache,
     net_infos: &[NetInfo],
@@ -51,12 +48,8 @@ pub(super) fn compute_steiner_centroids(
     }
 }
 
-/// Recompute per-net rectilinear MST adjacency from current pin positions.
-/// Prim's algorithm in O(n²) per net. The MST length is an upper bound on
-/// the rectilinear Steiner tree (within 3/2) and a tight wirelength
-/// approximation that distributes pull across pin-pair edges instead of a
-/// single centroid attractor. Called per outer iter when
-/// `cfg.mst_edge_weight > 0.0`.
+/// Prim's in O(n²) per net. Spreads the pull across MST edges instead of a
+/// single centroid attractor.
 pub(super) fn compute_mst_neighbors(
     dist_cache: &mut DistCache,
     net_infos: &[NetInfo],
@@ -80,7 +73,6 @@ pub(super) fn compute_mst_neighbors(
             .map(|p| ((p.node % width) as f64, (p.node / width) as f64))
             .collect();
 
-        // Prim's: grow tree from pin 0, picking nearest non-tree pin each step.
         let mut in_tree = vec![false; n];
         let mut min_dist = vec![f64::INFINITY; n];
         let mut parent = vec![u16::MAX; n];
@@ -132,10 +124,7 @@ fn cache_netmap() -> bool {
     *ON.get_or_init(|| crate::env::flag("EISENJOCH_OT_CACHE_NETMAP"))
 }
 
-/// Whether the configured sweep walks cells in driver-to-sink order.
-///
-/// Only the sequential sweeps do. Building the order for the parallel ones is
-/// a topological sort over 150 000 cells that nothing then reads.
+/// Only the sequential sweeps read the driver-to-sink order, which is costly to build.
 pub(super) fn want_topo_order(cfg: &OptTransPlacerCfg) -> bool {
     matches!(
         cfg.sweep_mode,
@@ -146,34 +135,18 @@ pub(super) fn want_topo_order(cfg: &OptTransPlacerCfg) -> bool {
 
 #[derive(Clone)]
 pub(super) struct CellNetMap {
-    /// For each cell, the list of (net_idx, pin_idx) pairs it participates in.
+    /// Per cell, the `(net_idx, pin_idx)` pairs it sits on.
     pub(super) map: Vec<Vec<(usize, usize)>>,
-    /// Topological cell order following driver → sink edges, with back edges
-    /// broken by choosing the cell with smallest remaining in-degree.
-    /// Driver-to-sink order, present only for the sweep modes that walk cells
-    /// sequentially. `JacobiBisection` and the other parallel sweeps never read
-    /// it, and building it cost 17 % of the profile, so it is absent rather
-    /// than empty for them: a consumer that needs it and finds `None` is a
-    /// dispatch bug and says so.
+    /// Driver-to-sink order, back edges broken by smallest remaining in-degree.
+    /// `None` for the parallel sweeps, which never read it; a consumer finding
+    /// `None` is a dispatch bug.
     pub(super) topo_order: Option<Vec<usize>>,
 }
 
 impl CellNetMap {
-    /// Build once per placement rather than twice per outer iteration, via
-    /// `EISENJOCH_OT_CACHE_NETMAP=1`.
-    ///
-    /// The map is cell-to-(net, pin) incidence plus a driver-to-sink topological
-    /// order. Both are fixed by the netlist, and the outer loop only moves cells,
-    /// so rebuilding them each iteration re-allocates ~150 000 small vectors for
-    /// an identical answer. Measured at 24 % of the profile.
-    ///
-    /// Cached on the assumption that pin `cell_idx` and `is_fixed` do not change
-    /// inside the loop. Deterministic runs make that testable exactly: a cached
-    /// run must reproduce the uncached HPWL bit for bit.
-    ///
-    /// Shared through an `Arc` rather than cloned: the map holds one vector per
-    /// cell, so handing out copies reintroduced most of the allocation the
-    /// cache exists to avoid.
+    /// `EISENJOCH_OT_CACHE_NETMAP=1` builds the map once per placement instead of
+    /// every iteration, assuming pin `cell_idx` and `is_fixed` never change in
+    /// the loop; a cached run must reproduce the uncached HPWL bit for bit.
     pub(super) fn build_cached(
         net_infos: &[NetInfo],
         n_cells: usize,
@@ -204,9 +177,8 @@ impl CellNetMap {
         Self { map, topo_order }
     }
 
-    /// Kahn's-style topological sort over driver → sink edges from `net_infos`.
-    /// For cycles (back edges), relaxation picks the cell with the smallest
-    /// remaining in-degree, breaking the cycle arbitrarily but deterministically.
+    /// Kahn's sort over driver → sink edges; on a cycle the cell with the
+    /// smallest remaining in-degree goes next, deterministically.
     fn build_topo_order(net_infos: &[NetInfo], n_cells: usize) -> Vec<usize> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
@@ -246,11 +218,8 @@ impl CellNetMap {
         let mut placed = vec![false; n_cells];
         let mut deg = in_degree;
 
-        // Lowest-index-first among the cells whose in-degree has reached zero,
-        // which is what a scan from index 0 with an early break on degree zero
-        // selected. Kept in a heap so the scan does not walk the placed prefix
-        // again on every step; that walk was 16.4 % of the placement profile.
-        // A cell can be pushed more than once, so entries are validated on pop.
+        // Lowest index first among zero in-degree cells. A cell can be pushed
+        // more than once, so entries are validated on pop.
         let mut ready: BinaryHeap<Reverse<usize>> = (0..n_cells)
             .filter(|&ci| deg[ci] == 0)
             .map(Reverse)
@@ -262,8 +231,8 @@ impl CellNetMap {
                 match ready.pop() {
                     Some(Reverse(ci)) if !placed[ci] && deg[ci] == 0 => break ci,
                     Some(_) => continue,
-                    // Every remaining cell sits on a cycle. Break it the way the
-                    // scan did: lowest index among the smallest in-degrees.
+                    // Every remaining cell is on a cycle: take the lowest index
+                    // among the smallest in-degrees.
                     None => {
                         let mut best: Option<usize> = None;
                         let mut best_deg = u32::MAX;
@@ -306,15 +275,8 @@ pub(super) struct SolveAccum {
     pub(super) edge_usage: Vec<f64>,
     pub(super) energy: f64,
     pub(super) stats: PathStats,
-    /// Diagnostics: number of nets where the corridor attempt missed demand
-    /// and fell through to a full-graph Dijkstra. Each fallback settles up
-    /// to `n_nodes` nodes, ballooning the per-net `dist_cache` row.
     pub(super) diag_corridor_fallback: u64,
-    /// Diagnostic: number of nets where the sink-bounded distance cap
-    /// actually armed (every unique sink settled before Dijkstra exhausted
-    /// the corridor). The complement — nets where the cap never armed —
-    /// pays the full `corridor_size` settle cost and is the dominant memory
-    /// driver on chip-spanning / disconnected nets.
+    /// Nets whose sink-bounded cap armed; the rest pay the full corridor settle cost.
     pub(super) diag_cap_armed: u64,
     pub(super) diag_solves: u64,
     pub(super) diag_settle_sum: u64,
@@ -325,20 +287,14 @@ pub(super) struct SolveAccum {
     pub(super) diag_load_nz_sum: u64,
     pub(super) diag_heur_prune_sum: u64,
     pub(super) diag_load_mat_sum: u64,
-    /// Settle-count histogram over nets, bucketed by settled-node count:
-    /// [<100, <1k, <5k, <20k, <60k, >=60k]. `_nets` counts nets in the
-    /// bucket, `_settles` the settles they account for — the mean alone
-    /// hides whether a few chip-spanning nets dominate the pass.
+    /// Nets and their settles bucketed by settled-node count:
+    /// [<100, <1k, <5k, <20k, <60k, >=60k].
     pub(super) diag_hist_nets: [u64; 6],
     pub(super) diag_hist_settles: [u64; 6],
-    /// Same work split, keyed on FANOUT instead of settle count:
-    /// [1, 2-4, 5-16, 17-64, 65-256, >256] sinks. Distinguishes "a few
-    /// high-fanout nets dominate" from "many long 2-pin nets dominate" —
-    /// the two have completely different fixes.
+    /// The same split by fanout: [1, 2-4, 5-16, 17-64, 65-256, >256] sinks.
     pub(super) diag_fan_nets: [u64; 6],
     pub(super) diag_fan_settles: [u64; 6],
-    /// Tally of how many times the rayon map-init closure checked out a
-    /// pooled workspace.
+    /// Pooled workspace checkouts by the rayon map-init closure.
     pub(super) diag_init_count: u32,
 }
 
@@ -356,12 +312,9 @@ pub(super) fn position_to_node(network: &PipeNetwork, x: f64, y: f64) -> usize {
     coord_to_node(network, gx, gy)
 }
 
-/// Pin position in tile coords, the index of the cell whose motion drives this
-/// pin, and the [`PinSource`] the position came from. Cluster children move
-/// rigidly with their root, so their pin position is
-/// `root_pos + (constr_x, constr_y)` and the gradient is attributed to the root
-/// index. That is what tells the optimizer that minimizing wirelength on a
-/// cluster-child net should move the root.
+/// Pin position in tile coords, the driving cell index, and its [`PinSource`].
+/// A cluster child sits at `root_pos + (constr_x, constr_y)` and its gradient
+/// goes to the root, so wirelength on its nets moves the root.
 fn pin_pos_src(
     ctx: &Context,
     cell_id: CellId,
@@ -385,7 +338,6 @@ fn pin_pos_src(
 
     let cell = ctx.design.cell(cell_id);
 
-    // Cluster child: derive position from root's current placement.
     if let Some(root_id) = cell.cluster {
         if root_id != cell_id {
             if let Some(&root_idx) = cell_to_idx.get(&root_id) {
@@ -400,8 +352,7 @@ fn pin_pos_src(
                     },
                 );
             }
-            // Root is not a movable cell: fall through to BEL location of
-            // either the child (if already bound) or the root.
+            // Root not movable: use the BEL location of the child if bound, else the root.
             let root_cell = ctx.design.cell(root_id);
             if let Some(root_bel) = root_cell.bel {
                 let loc = ctx.bel(root_bel).loc();
@@ -425,12 +376,9 @@ fn pin_pos_src(
     );
 }
 
-/// Nets that survive the constant and clock name tests of [`OptTransPlacerCfg`].
-///
-/// The tests read net names, and a name does not change while cells move, so
-/// running them inside the per-iteration collect meant interning and
-/// lowercasing 105 220 strings twice an iteration. The type exists so a caller
-/// cannot pass the unfiltered list by accident.
+/// Nets that pass the constant and clock name tests of [`OptTransPlacerCfg`],
+/// filtered once because names do not change. The type keeps callers from
+/// passing the unfiltered list.
 pub(super) struct NameFilteredNets {
     nets: Vec<(NetId, Arc<str>)>,
 }
@@ -468,13 +416,8 @@ fn cache_netinfo() -> bool {
     *ON.get_or_init(|| crate::env::flag("EISENJOCH_OT_CACHE_NETINFO"))
 }
 
-/// Rebuild `net_infos` only once, then move the pins.
-///
-/// Which nets survive the filter, which pins each carries, and where each pin
-/// takes its position from are all fixed by the netlist and the cluster
-/// structure. The only thing an iteration changes is where the movable cells
-/// are, so a rebuild reconstructs 105 000 structures and their pin vectors to
-/// alter one integer per pin.
+/// Net membership, pins and pin sources are fixed by the netlist, so an
+/// iteration only refreshes pin positions.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn refresh_net_infos(
     buf: &mut Vec<NetInfo>,

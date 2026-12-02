@@ -6,10 +6,6 @@ use eisenjoch::netlist::PortType;
 use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::{Router, Router1, RouterError};
 
-// =====================================================================
-// Router1Cfg defaults
-// =====================================================================
-
 #[test]
 fn default_config() {
     let cfg = Router1Cfg::default();
@@ -19,10 +15,6 @@ fn default_config() {
     assert_eq!(cfg.bb_margin, 3);
     assert!(!cfg.verbose);
 }
-
-// =====================================================================
-// RouterError display
-// =====================================================================
 
 #[test]
 fn router_error_no_path() {
@@ -45,10 +37,6 @@ fn router_error_generic() {
     let err = RouterError::Generic("oops".to_string());
     assert!(format!("{}", err).contains("oops"));
 }
-
-// =====================================================================
-// Integration: Router1.route()
-// =====================================================================
 
 #[test]
 fn route_empty_design() {

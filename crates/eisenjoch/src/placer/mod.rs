@@ -29,7 +29,6 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashSet;
 
-/// Errors that can occur during placement.
 #[derive(Debug, thiserror::Error)]
 pub enum PlacerError {
     #[error("No valid BELs available for cell type {0}")]
@@ -44,17 +43,13 @@ pub enum PlacerError {
     Cancelled(#[from] crate::live::Cancelled),
 }
 
-/// Trait for placement algorithms.
 pub trait Placer {
     type Config;
 
-    /// Full placement of all unplaced cells.
     fn place(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), PlacerError>;
 
-    /// Place only the specified cells, treating all other placed cells as fixed.
-    ///
-    /// Default: returns error indicating incremental placement is not supported.
-    /// Algorithms that naturally handle locked cells can delegate to `place()`.
+    /// Place only `cells`, treating every other placed cell as fixed. The default
+    /// reports incremental placement as unsupported.
     fn place_cells(
         &self,
         ctx: &mut Context,
@@ -68,10 +63,8 @@ pub trait Placer {
     }
 }
 
-/// Lock all placed cells NOT in the given set, run a closure, then restore strengths.
-///
-/// Used by incremental placement: cells outside the target set are temporarily
-/// locked as `Fixed` so the placer treats them as immovable.
+/// Lock every placed cell outside `target_cells` as `Fixed`, run `f`, then
+/// restore the original strengths.
 pub(crate) fn with_locked_others<F>(
     ctx: &mut Context,
     target_cells: &FxHashSet<CellId>,

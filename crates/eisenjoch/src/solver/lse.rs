@@ -1,20 +1,7 @@
-//! Log-Sum-Exp smooth differentiable HPWL approximation.
-//!
-//! Provides a smooth approximation to half-perimeter wirelength (HPWL) using
-//! the log-sum-exp function. As gamma -> 0, LSE approaches the exact HPWL.
-//!
-//! Formula per axis:
-//!   W = gamma * [log sum exp(x_i/gamma) + log sum exp(-x_i/gamma)]
-//!
-//! Numerically stable implementation subtracts the max before exponentiating.
+//! Log-sum-exp smoothing of HPWL: per axis γ·[log Σ exp(x_i/γ) + log Σ exp(-x_i/γ)],
+//! exact as γ → 0. The max is subtracted before exponentiating.
 
-/// Compute the LSE wirelength approximation for a set of pin positions.
-///
-/// Each position is (x, y). The total wirelength is the sum of the x-axis
-/// and y-axis LSE approximations.
-///
-/// `gamma` controls smoothness: larger gamma = smoother but less accurate,
-/// smaller gamma = tighter but harder to optimize.
+/// Larger `gamma` is smoother but less accurate.
 pub fn lse_wirelength(positions: &[(f64, f64)], gamma: f64) -> f64 {
     if positions.len() < 2 {
         return 0.0;
@@ -23,9 +10,6 @@ pub fn lse_wirelength(positions: &[(f64, f64)], gamma: f64) -> f64 {
     lse_axis(positions.iter().map(|p| p.0), gamma) + lse_axis(positions.iter().map(|p| p.1), gamma)
 }
 
-/// LSE approximation for a single axis.
-///
-/// W = gamma * [log sum exp(x_i/gamma) + log sum exp(-x_i/gamma)]
 fn lse_axis(coords: impl Iterator<Item = f64> + Clone, gamma: f64) -> f64 {
     let inv_gamma = 1.0 / gamma;
 
@@ -46,12 +30,7 @@ fn lse_axis(coords: impl Iterator<Item = f64> + Clone, gamma: f64) -> f64 {
     gamma * (max_val * inv_gamma + sum_exp_pos.ln() - min_val * inv_gamma + sum_exp_neg.ln())
 }
 
-/// Compute the gradient of LSE wirelength w.r.t. each pin position.
-///
-/// For each pin i on axis x:
-///   dW/dx_i = exp(x_i/gamma) / sum exp(x_j/gamma) - exp(-x_i/gamma) / sum exp(-x_j/gamma)
-///
-/// Gradients are accumulated (added to) the `grad` slice.
+/// Accumulates into `grad`.
 pub fn lse_gradient(positions: &[(f64, f64)], gamma: f64, grad: &mut [(f64, f64)]) {
     let n = positions.len();
     debug_assert_eq!(grad.len(), n);
@@ -73,9 +52,7 @@ pub fn lse_gradient(positions: &[(f64, f64)], gamma: f64, grad: &mut [(f64, f64)
     );
 }
 
-/// Core gradient computation for a single axis.
-///
-/// Returns softmax weights: (exp_pos[i] / sum_pos - exp_neg[i] / sum_neg) for each i.
+/// dW/dx_i = exp(x_i/γ)/Σ exp(x_j/γ) - exp(-x_i/γ)/Σ exp(-x_j/γ).
 fn lse_axis_weights(coords: &[f64], gamma: f64) -> Vec<f64> {
     let inv_gamma = 1.0 / gamma;
 
@@ -99,7 +76,6 @@ fn lse_axis_weights(coords: &[f64], gamma: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Compute gradient for a single axis using (x,y) pair indirection.
 fn lse_axis_gradient(coords: impl Iterator<Item = f64>, gamma: f64, grad_out: &mut [&mut f64]) {
     let xs: Vec<f64> = coords.collect();
     let weights = lse_axis_weights(&xs, gamma);
@@ -108,9 +84,6 @@ fn lse_axis_gradient(coords: impl Iterator<Item = f64>, gamma: f64, grad_out: &m
     }
 }
 
-/// Compute LSE wirelength for a single net on one axis given coordinate values.
-///
-/// Useful when you have coordinates in separate arrays rather than as (x,y) pairs.
 pub fn lse_axis_value(coords: &[f64], gamma: f64) -> f64 {
     if coords.len() < 2 {
         return 0.0;
@@ -118,9 +91,7 @@ pub fn lse_axis_value(coords: &[f64], gamma: f64) -> f64 {
     lse_axis(coords.iter().copied(), gamma)
 }
 
-/// Compute LSE gradient for a single net on one axis.
-///
-/// Accumulates gradients into `grad_out`.
+/// Accumulates into `grad_out`.
 pub fn lse_axis_grad(coords: &[f64], gamma: f64, grad_out: &mut [f64]) {
     if coords.len() < 2 {
         return;

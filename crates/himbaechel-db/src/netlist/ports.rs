@@ -3,10 +3,7 @@ use crate::common::IdString;
 
 use super::{CellId, NetId, PortType};
 
-/// A (cell, port) pair identifying a specific pin on a cell.
-///
-/// Netlist-level equivalent of `BelPin`. Used as a key in the timing engine
-/// for arrival/required times, domain assignments, and path tracking.
+/// Netlist-level counterpart of `BelPin`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CellPin {
     pub cell: CellId,

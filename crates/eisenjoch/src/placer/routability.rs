@@ -1,38 +1,6 @@
-//! Per-net routability legality check.
-//!
-//! After legalization, every placed cell's BEL pin wires are claimed by its
-//! net (via `DriverNodeRegistry`). This module asks the harder question:
-//! given those claims, can the wire graph still deliver each net's signal
-//! from driver to all sinks via *some* path that avoids other nets' pin
-//! wires? If not, the placement is infeasible — no router can route it,
-//! regardless of budget or heuristic.
-//!
-//! Two complementary passes share `PinOwnership` (every placed cell's BEL
-//! pin wires + node peers, mapped to the cell's net):
-//!
-//! - [`check_routability_global`]: one multi-target A* per net inside its
-//!   union bbox, finding every sink in a single traversal and terminating
-//!   as soon as the last sink is reached. Fast filter for typical-fanout
-//!   nets (low-hundreds of milliseconds for sv3).
-//! - [`check_routability`]: per-(driver, sink) manhattan-guided A* with a
-//!   tight per-pair bbox. Slower but more precise — confirms specific
-//!   sink/driver pairs that the global pass either flagged or could not
-//!   conclude on.
-//!
-//! Both skip the packer constant nets `$PACKER_GND_NET`/`$PACKER_VCC_NET`
-//! (general fabric is the wrong test for them; every slice has local
-//! tieoffs), and both report sinks as `unreached` only when a search
-//! definitively drained — visit-budget exits go to `n_inconclusive` so
-//! the placer can't react to noise. Clock nets are *not* filtered: there
-//! is no structural way to identify them from the netlist alone, so they
-//! either drain through fabric or land in the inconclusive bucket.
-//!
-//! The global pass is *not* a Dijkstra over the kernel A* (`router::search::astar`):
-//! the kernel's bbox filter only constrains pip destinations, so a single
-//! mega-node (e.g. a 65 K-peer clock distribution wire) can pull tens of
-//! thousands of out-of-bbox peers into the search and burn the visit
-//! budget. The local multi-target search in this module bbox-filters peer
-//! expansion itself, keeping the working set bounded by the bbox area.
+//! Placement feasibility: can each net still reach all its sinks through some
+//! path that avoids other nets' claimed BEL pin wires? A sink is reported
+//! unreached only when a search drains; budget exits count as inconclusive.
 
 use crate::chipdb::WireId;
 use crate::common::DelayT;
@@ -66,7 +34,6 @@ impl PartialOrd for GlobalEntry {
 }
 impl Ord for GlobalEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap on estimate, tiebreak on lower cost.
         other
             .estimate
             .cmp(&self.estimate)
@@ -74,30 +41,18 @@ impl Ord for GlobalEntry {
     }
 }
 
-/// Halo (in tiles) around the (driver, sink) bbox for the per-pair search.
-/// Grows with manhattan distance so long nets get proportionally more
-/// detour room without ballooning the search space for short ones.
+/// Minimum halo in tiles around the per-pair bbox.
 const PERPAIR_HALO_FLOOR: i32 = 12;
-/// Halo around the union bbox for the global per-net pass. Smaller because
-/// the union bbox is already wider than any per-pair bbox.
+/// Smaller than the per-pair halo: the union bbox is already wider.
 const GLOBAL_HALO: i32 = 8;
-/// Per-search visit floor. Small nets are dominated by graph branching, not
-/// bbox area, so they get a flat budget regardless of bbox.
+/// Small nets are dominated by graph branching, not bbox area.
 const PERPAIR_VISIT_FLOOR: usize = 50_000;
 const GLOBAL_VISIT_FLOOR: usize = 30_000;
-/// Visit budget per unit of bbox area for the per-pair search. A* with a
-/// manhattan heuristic focuses toward the goal so a small multiplier is
-/// enough; `bbox_area * 4` covers typical 30×30 bboxes without ballooning.
+/// Visits per bbox tile; the manhattan heuristic keeps per-pair search focused.
 const VISIT_PER_TILE_PERPAIR: usize = 4;
-/// Visit budget per unit of bbox area for the global multi-target search.
-/// Multi-target A* with bbox-filtered peer expansion keeps the working set
-/// bounded, but each tile holds dozens of wires, so a healthy multiplier
-/// is needed to actually drain the bbox.
+/// Visits per bbox tile; tiles hold dozens of wires, so draining needs a large multiplier.
 const VISIT_PER_TILE_GLOBAL: usize = 64;
-/// Largest union-bbox area (in tiles) the global pass will attempt.
-/// Past this size, draining is too expensive per net even with the
-/// bbox-filtered peer expansion — fall back to inconclusive and let the
-/// per-pair pass handle the net (its tight per-sink bbox stays small).
+/// Larger union bboxes are inconclusive in the global pass; the per-pair pass handles them.
 const MAX_GLOBAL_BBOX_TILES: usize = 25_000;
 
 #[derive(Debug, Clone)]
@@ -120,12 +75,10 @@ pub struct RoutabilityReport {
     pub infeasible: Vec<InfeasibleNet>,
     pub elapsed_ms: f64,
     pub n_checked: usize,
-    /// Number of (driver, sink) searches performed (per-pair mode only).
+    /// Per-pair mode only.
     pub n_pairs: usize,
-    /// Nets filtered out by [`should_skip_net`] (GND/VCC/clocks).
     pub n_skipped: usize,
-    /// Nets where the search hit its visit budget before terminating.
-    /// Their sinks are not counted as infeasible — the result is unknown.
+    /// Nets whose search hit its visit budget; not counted as infeasible.
     pub n_inconclusive: usize,
 }
 
@@ -135,20 +88,15 @@ impl RoutabilityReport {
     }
 }
 
-/// Skip the packer-emitted constant nets — they don't route through
-/// general fabric (every slice has local switch-matrix tieoffs), so a
-/// fabric reachability test would only produce false positives. The names
-/// are reserved by the packer at `frontend/parser.rs`, so this match is
-/// reliable. Clock nets cannot be identified from the netlist alone, so
-/// they are *not* filtered here; the inconclusive bucket absorbs any
-/// global-clock-routed net the search can't drain.
+/// Packer constant nets use local tieoffs, not fabric. Clock nets cannot be
+/// identified from the netlist, so they are kept and may end inconclusive.
 fn should_skip_net(ctx: &Context, net_id: NetId) -> bool {
     let net_name = ctx.name_of(ctx.design.net(net_id).name);
     net_name == "$PACKER_GND_NET" || net_name == "$PACKER_VCC_NET"
 }
 
-/// Pin-wire ownership: every BEL pin wire of a placed cell mapped to the
-/// owning net. Wires are canonical, so one entry covers the pin's whole node.
+/// Every placed cell's BEL pin wire, mapped to its net. Wires are canonical,
+/// so one entry covers the pin's whole node.
 pub struct PinOwnership {
     map: FxHashMap<WireId, NetId>,
 }
@@ -175,9 +123,7 @@ impl PinOwnership {
     }
 }
 
-/// Cost model used by both passes. With `use_heuristic = true` it drives a
-/// manhattan-guided A* (per-pair); with `false` the heuristic is zero so the
-/// kernel runs in Dijkstra mode (global).
+/// Without `use_heuristic` the search runs as Dijkstra.
 struct ReachabilityModel<'a> {
     ownership: &'a PinOwnership,
     own_net: NetId,
@@ -249,14 +195,8 @@ fn collect_checkable_nets(ctx: &Context) -> (Vec<NetId>, usize) {
     (net_ids, n_skipped)
 }
 
-/// Per-(driver, sink) A* feasibility check. Slower but more precise: each
-/// search uses a tight (driver, sink) bbox and a manhattan heuristic.
-///
-/// A sink is reported as `unreached` only when the search drained the heap
-/// without finding it — `VisitLimit` exits are inconclusive (budget too
-/// small) and contribute to `n_inconclusive` instead. This avoids false
-/// positives that would otherwise be amplified by every iteration of the
-/// surrounding placer loop.
+/// One A* per (driver, sink) in a tight bbox: slower than
+/// [`check_routability_global`], but more precise.
 pub fn check_routability(ctx: &Context) -> RoutabilityReport {
     let t = std::time::Instant::now();
     let ownership = PinOwnership::build(ctx);
@@ -289,14 +229,8 @@ pub fn check_routability(ctx: &Context) -> RoutabilityReport {
     }
 }
 
-/// Per-net Dijkstra feasibility check. One exhaustive search per net within
-/// the union bbox of (driver, all sinks); every reached wire lands in the
-/// visited map and each sink is checked against it.
-///
-/// Only nets whose Dijkstra drained the heap contribute to `infeasible` —
-/// nets that hit the visit budget are recorded in `n_inconclusive` instead.
-/// This keeps the global pass usable as a coarse filter without firing on
-/// any large-bbox high-fanout net the budget can't fully explore.
+/// One multi-target search per net in the union bbox of its pins: a fast
+/// coarse filter.
 pub fn check_routability_global(ctx: &Context) -> RoutabilityReport {
     let t = std::time::Instant::now();
     let ownership = PinOwnership::build(ctx);
@@ -374,8 +308,7 @@ fn check_net_perpair(
 
         let (tx, ty) = chipdb.tile_xy(sink_wire.tile());
         let manhattan = (sx - tx).abs() + (sy - ty).abs();
-        // Halo grows with manhattan so long routes get detour room without
-        // bloating the search for short ones.
+        // Long routes get more detour room without bloating short searches.
         let halo = PERPAIR_HALO_FLOOR.max(manhattan / 16);
         let xmin = sx.min(tx) - halo;
         let xmax = sx.max(tx) + halo;
@@ -413,8 +346,6 @@ fn check_net_perpair(
         match res.trace.exit {
             AStarExit::Reached => {}
             AStarExit::HeapDrained => {
-                // Definitive: the search exhausted reachable wires within
-                // the bbox without finding the sink.
                 unreached.push(UnreachedSink {
                     user_index: user_idx,
                     sink_wire,
@@ -423,7 +354,6 @@ fn check_net_perpair(
                 });
             }
             AStarExit::VisitLimit => {
-                // Inconclusive: budget hit before the search drained.
                 had_inconclusive = true;
             }
         }
@@ -511,8 +441,6 @@ fn check_net_global(
         );
     }
 
-    // A search that hit the visit limit is inconclusive — we don't know
-    // whether the missing sinks are unreachable or just beyond the budget.
     if !result.drained {
         inconclusive_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         return None;
@@ -548,20 +476,13 @@ struct MultiSearchResult {
     drained: bool,
 }
 
-/// Multi-target A* with early termination. Searches from `src` for every
-/// sink in `sinks`, terminating as soon as all sinks are reached, the heap
+/// Multi-target A* from `src`, stopping when every sink is reached, the heap
 /// drains, or `visit_limit` pops are made.
 ///
-/// The bbox filter is applied to *both* pip destinations and node-equivalent
-/// peers. The kernel A* only filters pip destinations, which lets a single
-/// chip-spanning node (e.g. a clock distribution wire) pull tens of
-/// thousands of out-of-bbox peers into the search space and burn the
-/// budget on them. Filtering peers here keeps the working set bounded by
-/// the bbox area.
-///
-/// Heuristic: min manhattan tile-distance from the current wire to any
-/// remaining sink. Admissible (each pip costs >= 1; manhattan is a lower
-/// bound on the number of pip hops to any sink).
+/// Unlike `router::search::astar`, the bbox also filters node peers, so one
+/// chip-spanning node (a clock spine) cannot flood the search. The heuristic,
+/// manhattan distance to the nearest remaining sink, is admissible because
+/// every pip costs at least 1.
 fn multi_target_search(
     ctx: &Context,
     src: WireId,
@@ -579,7 +500,6 @@ fn multi_target_search(
     let mut nodes_expanded: FxHashSet<WireId> = FxHashSet::default();
     let mut heap: BinaryHeap<GlobalEntry> = BinaryHeap::new();
 
-    // Cache sink (x, y) for quick heuristic recomputation.
     let sink_xy: Vec<(WireId, i32, i32)> = sinks
         .iter()
         .map(|&(w, _)| {
@@ -601,8 +521,7 @@ fn multi_target_search(
             .unwrap_or(0)
     };
 
-    // Mark `src` as reached if it's also a sink (some BEL pin wires can be
-    // shared between driver and sink positions on the same node).
+    // Driver and sink pin wires can share a node.
     let mark_reached =
         |wire: WireId, remaining: &mut FxHashSet<WireId>, reached: &mut FxHashSet<WireId>| {
             if remaining.remove(&wire) {
@@ -632,15 +551,13 @@ fn multi_target_search(
             break;
         }
 
-        // Stale skip: a cheaper path already explored this wire.
         if let Some(&prev) = best_cost.get(&wire) {
             if cost > prev {
                 continue;
             }
         }
 
-        // Wires are canonical, so each node is one entry: reaching it is
-        // reaching every member. Expand it once.
+        // Canonical wires: reaching a node reaches every member, so expand once.
         if !nodes_expanded.insert(wire) {
             continue;
         }
@@ -649,9 +566,6 @@ fn multi_target_search(
             break;
         }
 
-        // Launch pips from the node's members inside the bbox. Members
-        // outside it are ignored, so a chip-spanning node cannot pull the
-        // whole device into the search.
         chipdb.pips_downhill_cb(wire, |pip| {
             let (px, py) = chipdb.tile_xy(pip.tile());
             if !bbox.contains(px, py) {
@@ -669,8 +583,7 @@ fn multi_target_search(
                 return;
             }
             best_cost.insert(next, new_cost);
-            // Measured from the pip's tile: where the search enters `next`,
-            // which can be far from the node's root.
+            // From the pip's tile, which can be far from the node's root.
             let h = heuristic(pip.tile(), &remaining);
             heap.push(GlobalEntry {
                 wire: next,

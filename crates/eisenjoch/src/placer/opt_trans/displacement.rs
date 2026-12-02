@@ -1,31 +1,21 @@
-//! Shift-invariant displacement table.
-//!
-//! Built once per outer iteration. Drives the `DisplacementPure / Sparse /
-//! Warmstart` path-solver variants.
-//!
-//! Idea: in sv3-like designs the global pipe graph is near-uniform (empirical
-//! `p50=p90=p99 = 1.0000` for `R_eff / base`), so the shortest-path distance
-//! from a CLB tile to any tile within a radius `R` depends mostly on the
-//! relative offset `(dx, dy)` and not on the absolute source position. One
-//! Dijkstra from a centrally-located CLB node fills a `(2R+1) × (2R+1)`
-//! distance grid that all uniform (src, sink) pairs can look up in O(1).
+//! Shift-invariant displacement table: one Dijkstra from a central node gives
+//! distances by relative offset `(dx, dy)`, valid where the pipe graph is
+//! near-uniform. Drives the `DisplacementPure / Sparse / Warmstart` variants.
 
 use crate::placer::opt_trans::network::{PipeNetwork, DIST_SCALE};
 use crate::placer::opt_trans::path_solver;
 use rustc_hash::FxHashMap;
 
-/// Half-width of the displacement table in tiles. Covers the vast majority of
-/// sv3 nets (most HPWL bboxes are < 30 tiles wide).
+/// Half-width of the displacement table in tiles; covers most net bounding boxes.
 pub const DISP_RADIUS: i32 = 20;
 
 pub struct DisplacementTable {
     pub radius: i32,
     pub stride: i32,
-    /// `dist[(dy + R) * stride + (dx + R)]` = quantized distance (same units
-    /// as `pipe_costs_int`). `u32::MAX` means no path within the radius from
-    /// the center to that offset.
+    /// `dist[(dy + R) * stride + (dx + R)]`, in `pipe_costs_int` units;
+    /// `u32::MAX` means unreachable within the radius.
     pub dist: Vec<u32>,
-    /// Dominant tile type in the fabric; used as the "uniform" class.
+    /// Most common tile type; pairs on it count as uniform.
     pub uniform_tile_type: u16,
 }
 
@@ -36,10 +26,8 @@ impl DisplacementTable {
 
         let n_nodes = network.nodes.len();
         let mut dist_nodes = vec![f64::INFINITY; n_nodes];
-        // Run on *real* pipe costs (which are base resistance in the near-
-        // quiescent regime sv3 spends most iterations in). Any hot pipe near
-        // the center will bias the table, but on sv3 that bias is measurement
-        // noise.
+        // Live pipe costs: near-quiescent networks make the bias from a hot
+        // pipe near the center negligible.
         path_solver::dijkstra_single_source(
             network,
             center_node,
@@ -75,7 +63,6 @@ impl DisplacementTable {
                 dist[idx] = q32;
             }
         }
-        // Distance from center to itself is zero.
         let self_idx = (DISP_RADIUS * stride + DISP_RADIUS) as usize;
         dist[self_idx] = 0;
 
@@ -142,8 +129,6 @@ impl DisplacementTable {
     }
 }
 
-/// Most-common `tile_type_by_node` entry. Robust enough for xc7 where CLB
-/// interior dominates the node count.
 fn dominant_tile_type(network: &PipeNetwork) -> Option<u16> {
     let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
     for &tt in &network.tile_type_by_node {
@@ -152,8 +137,7 @@ fn dominant_tile_type(network: &PipeNetwork) -> Option<u16> {
     counts.into_iter().max_by_key(|&(_, c)| c).map(|(tt, _)| tt)
 }
 
-/// Node of the dominant tile type nearest to the grid center. Ties broken by
-/// lower node index.
+/// Dominant-type node nearest the grid center, ties to the lower node index.
 fn find_center_uniform_node(network: &PipeNetwork, tt: u16) -> Option<usize> {
     let cx = network.width / 2;
     let cy = network.height / 2;

@@ -18,7 +18,6 @@ use rstest::rstest;
 use rustc_hash::FxHashSet;
 use std::num::NonZeroU32;
 
-/// Helper: create an FxHashSet from a slice of WireIds.
 fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
     wires.iter().copied().collect()
 }
@@ -230,10 +229,8 @@ fn update_history_accumulates() {
     state.update_history();
     let after_two = state.wire_history[&wire];
 
-    // `update_history` is PathFinder-style: existing history decays by 0.9
-    // before the fresh excess (usage - 1 = 1) is added, so repeated overuse
-    // accumulates towards a bounded limit instead of growing without end.
-    // Two passes therefore give 0.9 * 1.0 + 1.0, not a plain 2.0.
+    // update_history decays existing history by 0.9 before adding the excess
+    // (usage - 1), so two passes give 0.9 * 1.0 + 1.0.
     assert!((after_one - 1.0).abs() < 1e-12);
     assert!((after_two - 1.9).abs() < 1e-12);
     assert!(after_two > after_one, "repeated overuse must accumulate");
@@ -311,10 +308,6 @@ fn find_congested_nets_shared_wire() {
     assert!(set.contains(&net_a));
     assert!(set.contains(&net_b));
 }
-
-// Router2's private priority queue was retired when the A* search moved to
-// the shared `router::search::astar` kernel. Heap ordering is now covered by that
-// module's unit test.
 
 #[test]
 fn astar_r2_same_wire_returns_empty_path() {

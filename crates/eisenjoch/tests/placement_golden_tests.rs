@@ -1,12 +1,6 @@
-//! Golden cell -> BEL maps for every placer and legalizer on the example
-//! chipdb.
-//!
-//! The BEL indexes these flows sample from are pure data-structure choices:
-//! swapping one for another must not move a single cell. This pins the final
-//! assignment of each flow on a design that exercises the paths an index
-//! change can disturb -- several cell types, a type rare enough to trip
-//! refinement's `min_bels_for_grid_pick`, LUT/FF clusters, a region, and a
-//! cell type aliased onto another type's BELs.
+//! Golden cell -> BEL maps for every placer and legalizer on the example chipdb.
+//! BEL index choices must not move a single cell; the design covers several types, a
+//! type rare enough for `min_bels_for_grid_pick`, LUT/FF clusters, a region and an alias.
 //!
 //! Regenerate with `EISENJOCH_BLESS_PLACEMENT=1` after an intentional change.
 
@@ -265,9 +259,7 @@ fn run_all() -> String {
     out
 }
 
-/// A cluster child whose type is an alias must land in its slot. The sorted
-/// legaliser keyed its slot index by raw cell type but looked children up by
-/// resolved bucket, so it failed on every such cluster.
+/// A cluster child whose type is an alias must land in its slot.
 #[test]
 fn sorted_legalizer_places_an_aliased_cluster_child() {
     let mut ctx = common::make_example_context();

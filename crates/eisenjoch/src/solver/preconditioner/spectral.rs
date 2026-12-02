@@ -6,9 +6,6 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 /// Spectral preconditioner for a constant-coefficient 2D grid Laplacian.
-///
-/// All apply methods allocate workspace per-call for thread safety under
-/// Rayon parallel CG solves.
 pub struct SpectralPreconditioner {
     nx: usize,
     ny: usize,
@@ -43,17 +40,11 @@ impl SpectralPreconditioner {
         }
     }
 
-    /// Apply M^{-1} to a single slice.
-    ///
-    /// Uses thread-local DST plans and workspace buffers for thread safety
-    /// under Rayon parallelism. rustdct DST objects have internal mutable state
-    /// that causes data races when shared across threads via Arc.
+    /// rustdct DST plans carry internal mutable state, so plans and buffers are thread-local.
     fn apply_to_slice(&self, rhs: &[f64], out: &mut [f64]) {
         debug_assert_eq!(rhs.len(), self.nx * self.ny);
         debug_assert_eq!(out.len(), self.nx * self.ny);
 
-        // Thread-local cache for DST plans + workspace buffers.
-        // Key: (nx, ny) → (row_dst, col_dst, row_buf, col_buf, row_scratch, col_scratch, field)
         type DstCacheEntry = (
             usize,
             usize,
@@ -75,7 +66,6 @@ impl SpectralPreconditioner {
         DST_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
 
-            // Rebuild cache if grid dimensions changed.
             let needs_rebuild = match &*cache {
                 Some((cnx, cny, ..)) => *cnx != nx || *cny != ny,
                 None => true,
@@ -104,7 +94,6 @@ impl SpectralPreconditioner {
 
             field.copy_from_slice(rhs);
 
-            // Forward DST2D
             for row in field.chunks_exact_mut(nx) {
                 row_buf[..nx].copy_from_slice(row);
                 row_dst.process_dst1_with_scratch(&mut row_buf[..nx], row_scratch);
@@ -119,11 +108,9 @@ impl SpectralPreconditioner {
                     field[y * nx + x] = col_buf[y];
                 }
             }
-            // Multiply by inverse eigenvalues
             for (value, &inv_eig) in field.iter_mut().zip(self.inv_eigenvalues.iter()) {
                 *value *= inv_eig;
             }
-            // Inverse DST2D
             for x in 0..nx {
                 for y in 0..ny {
                     col_buf[y] = field[y * nx + x];
@@ -153,7 +140,7 @@ impl std::fmt::Debug for SpectralPreconditioner {
     }
 }
 
-// All apply methods allocate workspace per-call, so no shared mutable state.
+// SAFETY: every apply method allocates its own workspace.
 unsafe impl Sync for SpectralPreconditioner {}
 
 impl faer::matrix_free::LinOp<f64> for SpectralPreconditioner {

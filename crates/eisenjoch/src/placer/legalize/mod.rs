@@ -1,7 +1,4 @@
-//! Legalization: converting continuous cell positions to discrete BEL assignments.
-//!
-//! All legalizers implement the [`Legalizer`] trait, which takes continuous
-//! (x, y) positions and produces valid BEL bindings.
+//! Legalization: continuous cell positions to discrete BEL bindings.
 
 pub(crate) mod bel_grid;
 pub mod bipartite;
@@ -23,14 +20,8 @@ pub use ring::{legalize_ring, RingLegalizer};
 pub use snap::{snap_to_clb_grid, SnapLegalizer};
 pub use sorted::{sorted_legalize, SortedLegalizer};
 
-/// Trait for converting continuous cell positions to discrete BEL assignments.
-///
-/// All implementations unbind movable cells, find the nearest valid BEL
-/// for each cell, bind them, and handle cluster children.
-/// Returns total squared displacement.
-///
-/// The `type_aware` parameter provides pre-built tile compatibility and capacity
-/// information, shared with the snap step so both use a single source of truth.
+/// Rebind every movable cell, cluster children included, to a valid BEL near its
+/// continuous position. Returns total squared displacement.
 pub trait Legalizer {
     fn legalize(
         &self,
@@ -42,15 +33,7 @@ pub trait Legalizer {
     ) -> Result<f64, PlacerError>;
 }
 
-/// Create a legalizer by name.
-///
-/// Available strategies:
-/// - `"snap"` (default): type-aware snap + spread + BEL assignment in one pass
-/// - `"ring"`: Manhattan ring search (nearest available BEL)
-/// - `"sorted"`: distance-sorted greedy assignment
-/// - `"pin_access"`: nearest-site assignment with physical pin-path tie breaking
-/// - `"bipartite"`: optimal LAPJV bipartite matching
-/// - `"greedy"`: simple nearest-BEL greedy
+/// Unknown names fall back to `"snap"`.
 pub fn create_legalizer(name: &str) -> Box<dyn Legalizer> {
     match name {
         "ring" => Box::new(RingLegalizer {
@@ -68,21 +51,14 @@ pub fn create_legalizer(name: &str) -> Box<dyn Legalizer> {
     }
 }
 
-/// Legalize cell positions: build TypeAwarePlacement, then run the selected strategy.
-///
-/// `cell_x`/`cell_y` are physical coordinates. The legalizer snaps to valid tiles,
-/// resolves overcrowding, and assigns cells to specific BELs.
-/// Per-phase legalisation timings on stderr, off by default.
-///
-/// Legalisation is the serial half of placement, so a profile of the whole run
-/// buries it under the parallel sweep's CPU time and these timers are the only
-/// way to see inside it.
+/// `EISENJOCH_LEG_TIMERS`: print per-phase legalisation timings to stderr.
 pub(crate) fn leg_timers() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::env::flag("EISENJOCH_LEG_TIMERS"))
 }
 
+/// `cell_x`/`cell_y` are physical coordinates. Returns total squared displacement.
 pub fn legalize(
     ctx: &mut Context,
     idx_to_cell: &[CellId],

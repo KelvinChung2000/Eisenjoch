@@ -1,12 +1,6 @@
-"""Place + raster-route sweep on sv3.
+"""Place and raster-route sv3 with heap and each opt_trans EISENJOCH_OT_GRAPH_MODEL variant.
 
-Variants:
-  - heap
-  - opt_trans, EISENJOCH_OT_GRAPH_MODEL in {flat, disp_pure, disp_sparse, corridor, corridor_warm}
-
-Each row runs placement (centroid init default for opt_trans), then routes with
-the raster router, and records wall times + quality. HPWL is measured before
-routing; routed stats are collected after.
+HPWL is measured before routing, routed stats after.
 """
 
 from __future__ import annotations

@@ -1,11 +1,8 @@
-//! Resource utilization report for the FPGA design.
-
 use crate::context::Context;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeSet;
 use std::fmt;
 
-/// A single row in the utilization report.
 #[derive(Debug, Clone)]
 pub struct ResourceRow {
     pub resource: String,
@@ -23,7 +20,6 @@ impl ResourceRow {
     }
 }
 
-/// Full utilization report.
 #[derive(Debug, Clone)]
 pub struct UtilizationReport {
     pub rows: Vec<ResourceRow>,
@@ -60,10 +56,7 @@ impl fmt::Display for UtilizationReport {
     }
 }
 
-/// Generate a resource utilization report.
-///
-/// Counts available BELs by type from the chipdb, and used cells by type
-/// from the design, producing a per-resource-type summary.
+/// Used cells against available BELs, per type.
 pub fn utilization_report(ctx: &Context) -> UtilizationReport {
     let mut available: FxHashMap<&str, usize> = FxHashMap::default();
     for bel in ctx.bels() {

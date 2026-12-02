@@ -11,15 +11,12 @@ use super::views::{
 use super::Context;
 
 impl Context {
-    /// Intern a string, returning its IdString handle.
     #[inline]
     pub fn id(&self, s: impl IntoIdString) -> IdString {
         s.into_id(&self.id_pool)
     }
 
-    /// Look up the string for an IdString handle.
-    ///
-    /// Returns `"<unknown>"` if the index is out of range.
+    /// `"<unknown>"` for an out-of-range index.
     #[inline]
     pub fn name_of(&self, id: IdString) -> &str {
         self.id_pool.lookup(id).unwrap_or("<unknown>")
@@ -30,7 +27,6 @@ impl Context {
         &self.chipdb
     }
 
-    /// Read-only view of chip database + string interning.
     pub fn chip_view(&self) -> ChipView<'_> {
         ChipView {
             chipdb: &self.chipdb,
@@ -38,7 +34,6 @@ impl Context {
         }
     }
 
-    /// Read-only view of placement state.
     pub fn placement_view(&self) -> PlacementView<'_> {
         PlacementView {
             chipdb: &self.chipdb,
@@ -91,7 +86,6 @@ impl Context {
         self.force
     }
 
-    /// Create a lazy read-only view over an interned string handle.
     #[inline]
     pub fn id_ref(&self, id: IdString) -> IdStringView<'_> {
         IdStringView::new(self, id)
@@ -175,7 +169,6 @@ impl Context {
             .map(|cell_idx| self.cell(cell_idx))
     }
 
-    /// Generate a resource utilization report.
     pub fn utilization_report(&self) -> crate::metrics::UtilizationReport {
         crate::metrics::utilization_report(self)
     }
@@ -190,19 +183,14 @@ impl Context {
         crate::metrics::estimate_congestion(self, threshold)
     }
 
-    /// Find the wire connected to a specific BEL pin.
     pub fn bel_pin_wire(&self, bp: BelPin) -> Option<Wire<'_>> {
         let port_name = self.name_of(bp.port());
-        // Integer compare against the canonical constid. Matching by string
-        // resolved and compared a name for every pin of every candidate BEL,
-        // which the legalizer does millions of times.
+        // Compare constids, not names: the legalizer calls this millions of times.
         let want = self.chipdb.constid_for_name(port_name)?;
         self.bel_pin_wire_canon(bp.bel(), want)
     }
 
-    /// As [`Context::bel_pin_wire`], for a port already resolved to its
-    /// canonical constid by [`ChipDb::constid_for_name`]. Callers that test one
-    /// port against many BELs resolve once and then only compare.
+    /// [`Context::bel_pin_wire`] for a port already resolved by [`ChipDb::constid_for_name`].
     #[inline]
     pub fn bel_pin_wire_canon(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
         let bel_info = self.chipdb.bel_info(bel);

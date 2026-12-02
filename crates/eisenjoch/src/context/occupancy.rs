@@ -41,14 +41,10 @@ impl Context {
         self.wire_to_net.get(&self.wire_key(wire)?).copied()
     }
 
-    /// Number of bound wire entries. Memory for wire occupancy is this times
-    /// one map entry.
     pub fn bound_wire_count(&self) -> usize {
         self.wire_to_net.len()
     }
 
-    /// Return the current binding of a pip, or `None` if unbound or out of
-    /// range.
     #[inline]
     pub(crate) fn pip_binding(&self, pip: PipId) -> Option<(NetId, PlaceStrength)> {
         let tile = u32::try_from(pip.tile()).ok()?;
@@ -56,7 +52,6 @@ impl Context {
         self.pip_to_net.get(&(tile, index)).copied()
     }
 
-    /// Bind a cell to a BEL.
     pub fn bind_bel(
         &mut self,
         bel: impl Into<BelId>,
@@ -83,7 +78,6 @@ impl Context {
         true
     }
 
-    /// Unbind a cell from its BEL.
     pub fn unbind_bel(&mut self, bel: impl Into<BelId>) {
         let bel = bel.into();
         if let Some(slot) = self.bel_slot_mut(bel) {
@@ -313,7 +307,6 @@ impl Context {
         }
     }
 
-    /// Bind `wire`'s node to a net.
     pub fn bind_wire(
         &mut self,
         wire: impl Into<WireId>,
@@ -325,7 +318,7 @@ impl Context {
         }
     }
 
-    /// Unbind `wire`'s node. No-op if not bound.
+    /// No-op if not bound.
     pub fn unbind_wire(&mut self, wire: impl Into<WireId>) {
         if let Some(key) = self.wire_key(wire.into()) {
             self.wire_to_net.remove(&key);
@@ -349,7 +342,6 @@ impl Context {
         Ok(())
     }
 
-    /// Bind a PIP to a net.
     pub fn bind_pip(
         &mut self,
         pip: impl Into<PipId>,
@@ -367,7 +359,7 @@ impl Context {
         self.pip_to_net.insert((tile, index), (net_idx, strength));
     }
 
-    /// Unbind a PIP. O(1) hash-map removal; no-op if not bound.
+    /// No-op if not bound.
     pub fn unbind_pip(&mut self, pip: impl Into<PipId>) {
         let pip = pip.into();
         let Ok(tile) = u32::try_from(pip.tile()) else {

@@ -1,16 +1,9 @@
 //! Integration tests for the chipdb module.
-//!
-//! Tests use synthetic in-memory binary data to validate RelPtr/RelSlice
-//! resolution, POD struct sizes, and ChipDb helper methods.
 
 use std::mem;
 
 use himbaechel_db::chipdb::testutil::make_test_chipdb;
 use himbaechel_db::chipdb::*;
-
-// =============================================================================
-// Struct size tests
-// =============================================================================
 
 #[test]
 fn pod_struct_sizes() {
@@ -41,10 +34,6 @@ fn pod_struct_sizes() {
     assert_eq!(mem::size_of::<ConstIdDataPod>(), 12);
     assert_eq!(mem::size_of::<ChipInfoPod>(), 84);
 }
-
-// =============================================================================
-// ChipDb helper tests using synthetic data
-// =============================================================================
 
 #[test]
 fn load_synthetic_chipdb() {
@@ -233,11 +222,11 @@ fn bel_pins_accessible() {
     let pins = info.pins.get();
     assert_eq!(pins.len(), 2);
     let (_name, wire, dir) = db.bel_pin_fields(&pins[0]);
-    assert_eq!(wire, 0); // I0 on wire W0
-    assert_eq!(dir, 0); // input
+    assert_eq!(wire, 0);
+    assert_eq!(dir, 0);
     let (_name, wire, dir) = db.bel_pin_fields(&pins[1]);
-    assert_eq!(wire, 1); // O on wire W1
-    assert_eq!(dir, 1); // output
+    assert_eq!(wire, 1);
+    assert_eq!(dir, 1);
 }
 
 #[test]
@@ -298,10 +287,6 @@ fn tile_shape_access() {
     assert_eq!(db.tile_shape_timing_index(0), 0);
 }
 
-// =============================================================================
-// Timing data tests
-// =============================================================================
-
 #[test]
 fn speed_grade_accessible() {
     let db = make_test_chipdb();
@@ -319,7 +304,6 @@ fn pip_timing_class_accessible() {
     let sg = db.speed_grade(0).unwrap();
     let pip = PipId::new(0, 0);
     let tmg = db.pip_timing(sg, pip).unwrap();
-    // Uniform pip delay: 100ps fast, 150ps slow
     let fast_min: i32 = unsafe { read_packed!(tmg.int_delay, fast_min) };
     let slow_min: i32 = unsafe { read_packed!(tmg.int_delay, slow_min) };
     assert_eq!(fast_min, 100);
@@ -333,7 +317,6 @@ fn node_timing_class_accessible() {
     let sg = db.speed_grade(0).unwrap();
     let wire = WireId::new(0, 0);
     let tmg = db.node_timing(sg, wire).unwrap();
-    // Uniform node delay: 50ps fast, 75ps slow
     let fast_min: i32 = unsafe { read_packed!(tmg.delay, fast_min) };
     let slow_min: i32 = unsafe { read_packed!(tmg.delay, slow_min) };
     assert_eq!(fast_min, 50);
@@ -345,44 +328,34 @@ fn cell_timing_has_lut6_comb_arc() {
     use himbaechel_db::read_packed;
     let db = make_test_chipdb();
     let sg = db.speed_grade(0).unwrap();
-    // LUT6 type variant index
     let ct_idx = db.cell_timing_index(sg, 2).unwrap(); // ID_LUT6 = 2
     let ct = &sg.cell_types.get()[ct_idx];
     assert_eq!(ct.pins.len(), 1);
     let pin_tmg = &ct.pins.get()[0];
     assert_eq!(pin_tmg.comb_arcs.len(), 1);
     let arc = &pin_tmg.comb_arcs.get()[0];
-    // I0 -> O delay: 200ps fast, 300ps slow
     let fast_min: i32 = unsafe { read_packed!(arc.delay, fast_min) };
     let slow_min: i32 = unsafe { read_packed!(arc.delay, slow_min) };
     assert_eq!(fast_min, 200);
     assert_eq!(slow_min, 300);
 }
 
-// =============================================================================
-// RelPtr / RelSlice unit tests (extracted from relptr.rs inline tests)
-// =============================================================================
-
 use std::marker::PhantomData;
 
 #[test]
 fn relptr_size() {
-    // RelPtr should be exactly 4 bytes (i32 offset + zero-size PhantomData)
     assert_eq!(mem::size_of::<RelPtr<u8>>(), 4);
     assert_eq!(mem::size_of::<RelPtr<u32>>(), 4);
 }
 
 #[test]
 fn relslice_size() {
-    // RelSlice should be exactly 8 bytes (i32 offset + u32 length + zero-size PhantomData)
     assert_eq!(mem::size_of::<RelSlice<u8>>(), 8);
     assert_eq!(mem::size_of::<RelSlice<u32>>(), 8);
 }
 
 #[test]
 fn relptr_resolve() {
-    // Create a buffer: [offset: i32, target_data: u32]
-    // offset = 4 (size of i32), pointing right after itself
     #[repr(C, packed)]
     struct TestData {
         ptr: RelPtr<u32>,
@@ -402,19 +375,16 @@ fn relptr_resolve() {
 
 #[test]
 fn relptr_self_reference() {
-    // Test that RelPtr with offset 0 points to itself
     let ptr: RelPtr<i32> = RelPtr {
         offset: 0,
         _phantom: PhantomData,
     };
     let resolved = ptr.get();
-    // The resolved pointer should point to the offset field itself
     assert_eq!(resolved as usize, std::ptr::addr_of!(ptr.offset) as usize);
 }
 
 #[test]
 fn relptr_negative_offset() {
-    // Create a buffer where the target is before the pointer
     #[repr(C, packed)]
     struct TestData {
         value: u32,

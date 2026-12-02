@@ -3,46 +3,34 @@
 use crate::netlist::NetId;
 use rustc_hash::FxHashMap;
 
-/// Sweep strategy for the DCD optimizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SweepMode {
     /// Route from a shared terminal meeting point and move both ends against
     /// the resulting congestion-priced distance field.
     #[default]
     JacobiHub,
-    /// Jacobi: every cell scans the full grid against a frozen dist_cache, then
-    /// all winning moves are applied simultaneously with damping `jacobi_alpha`.
+    /// Every cell scans the full grid against a frozen dist_cache; winning moves
+    /// apply together, damped by `jacobi_alpha`.
     JacobiFullscan,
-    /// Sequential: cells processed in topo order, each uses log-depth bisection
-    /// in x then y, commits immediately, and refreshes dist_cache for nets it
-    /// drives so the next cell sees the live field.
+    /// Cells in topo order bisect x then y, commit immediately, and refresh
+    /// dist_cache for the nets they drive.
     SequentialBisection,
-    /// Pure parallel bisection: every cell runs the 2D quadtree (with K×K seed)
-    /// against a frozen dist_cache via rayon par_iter; all winning moves are
-    /// applied simultaneously. The outer loop refreshes the field between sweeps.
+    /// Every cell runs the 2D quadtree with a K×K seed against a frozen
+    /// dist_cache in parallel; winning moves apply together.
     JacobiBisection,
-    /// Best-first branch-and-bound over a per-net region-min pyramid. For each
-    /// cell, the search is guaranteed to return the same argmin that an
-    /// exhaustive fullscan would find under the frozen `dist_cache`, typically
-    /// touching far fewer nodes than fullscan.
+    /// Best-first branch-and-bound over a per-net region-min pyramid; returns
+    /// the same argmin as fullscan under the frozen `dist_cache`.
     JacobiBB,
-    /// Colored Gauss-Seidel: cells are greedy-colored by net-adjacency (high-fanout
-    /// nets excluded); colors are processed in sequence and within each color all
-    /// cells argmin in parallel against a field that already includes earlier
-    /// colors' moves this sweep (fresh-field GS), then only the touched nets'
-    /// dist_cache rows are refreshed before the next color. v1 refresh is
-    /// sequential (safe); the parallel-refresh optimization is a follow-up.
+    /// Cells greedy-colored by net adjacency (high-fanout nets excluded); each
+    /// color argmins in parallel against a field holding earlier colors' moves,
+    /// then refreshes only the touched nets' dist_cache rows.
     ColoredGs,
-    /// DIAGNOSTIC: Jacobi median-of-connected-pins move. Each cell jumps to the
-    /// exact true-HPWL optimum (weighted median of its nets' other-pin bbox
-    /// bounds) against frozen positions, ignoring the Dijkstra/dist_cache star
-    /// objective entirely. Used to isolate whether the DCD quality cap is the
-    /// objective fidelity (this should beat the star sweep on HPWL if so) or the
-    /// convergence/local-CD paradigm (this should NOT beat it if so).
+    /// Diagnostic: each cell jumps to the weighted median of its nets' other
+    /// pins, ignoring the dist_cache objective, to separate objective fidelity
+    /// from local-descent limits.
     MedianDiag,
 }
 
-/// Path/load model used to build DCD costs and fractional pipe usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PathModel {
     /// Shortest-label Dial-logit assignment over the pipe graph.
@@ -55,49 +43,41 @@ pub enum PathModel {
 /// Graph/cost representation used by the path solvers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GraphModel {
-    /// Current flat per-pipe cost arrays.
+    /// Flat per-pipe cost arrays.
     #[default]
     FlatPipe,
     /// Cache costs by source tile type, span delta, usage, and capacity/base
-    /// buckets, while retaining the existing pipe graph and usage accounting.
+    /// buckets over the existing pipe graph.
     TwoLevelSpan,
-    /// Reserved for a future chipdb PIP-level tile transit model.
+    /// `TwoLevelSpan` plus a per-tile-type switch-matrix cost from chipdb PIPs.
     TwoLevelPip,
-    /// Shift-invariant displacement table keyed by (col_src, col_dst, dy, dx).
-    /// Uniform (src, sink) pairs served by O(1) lookup into D_ref/W_ref; all
-    /// others fall back to per-net bucket-Dial. No congestion correction.
+    /// Uniform (src, sink) pairs read a shift-invariant displacement table in
+    /// O(1); others fall back to per-net bucket-Dial. No congestion correction.
     DisplacementPure,
-    /// DisplacementPure + per-hot-pipe sparse correction applied to nets whose
-    /// bounding box touches any pipe with R_eff > 1.2 * base.
+    /// `DisplacementPure` plus a sparse correction for nets whose bounding box
+    /// touches a pipe with R_eff > 1.2 * base.
     DisplacementSparse,
-    /// Limit the per-net bucket-Dial search to the (src, sinks) bounding box
-    /// plus a fixed margin, early-terminating when all sinks are reached.
-    /// Leaves the cost model unchanged.
+    /// Limit per-net bucket-Dial to the (src, sinks) bounding box plus a margin,
+    /// stopping once every sink is reached.
     CorridorPrune,
-    /// CorridorPrune + use D_ref as a priority upper bound to prune the Dial
-    /// frontier further; the real bucket-Dial still runs and refines within
-    /// the corridor.
+    /// `CorridorPrune` plus D_ref as a priority upper bound to prune the frontier.
     CorridorWarmstart,
 }
 
-/// Initialization strategy for cell positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InitStrategy {
-    /// Random BEL assignment (default).
     #[default]
     RandomBel,
     /// Centroid of connected fixed cells.
     Centroid,
-    /// Uniform grid distribution.
     Uniform,
-    /// Sugiyama-style layered DAG layout: cycle-break, longest-path layering,
-    /// barycenter sweep. Deterministic — no seed dependence.
+    /// Sugiyama-style layered DAG layout; deterministic, no seed dependence.
     Topological,
 }
 
 impl InitStrategy {
-    /// Parse `EISENJOCH_OT_INIT`, falling back to `default` if the var is unset.
-    /// An unrecognized value panics.
+    /// Parses `EISENJOCH_OT_INIT`, falling back to `default` when unset; an
+    /// unrecognized value panics.
     pub fn from_env_or(default: Self) -> Self {
         match crate::env::var::<String>("EISENJOCH_OT_INIT").as_deref() {
             None => default,
@@ -113,11 +93,8 @@ impl InitStrategy {
         }
     }
 
-    /// Bind every cell (including boundary cells) to a BEL according to this
-    /// strategy. Each strategy is self-contained — there is no separate
-    /// post-patching step. Callers run this once during `prepare_discrete`,
-    /// after which every cell has a BEL and the choice of whether to pin
-    /// boundary cells is independent of the init algorithm.
+    /// Binds every cell, boundary cells included, to a BEL; there is no
+    /// post-patching step.
     pub fn initial_placement(
         self,
         ctx: &mut crate::context::Context,
@@ -134,161 +111,100 @@ impl InitStrategy {
     }
 }
 
-/// Configuration for the Beckmann optimal transport placer.
 #[derive(Debug, Clone)]
 pub struct OptTransPlacerCfg {
-    /// Random seed.
     pub seed: u64,
-    /// Number of nets solved together in the per-net path solver.
+    /// Nets solved together in the per-net path solver.
     pub net_parallel_batch_size: usize,
-    /// Weight for timing-critical nets inside the attractive flux objective.
+    /// Weight for timing-critical nets in the attractive flux objective.
     pub timing_weight: f64,
-    /// Optional per-net timing criticality map (0.0..1.0).
+    /// Per-net criticality in 0.0..1.0.
     pub timing_criticality: FxHashMap<NetId, f32>,
-    /// Report every N iterations.
     pub report_interval: usize,
     /// Maximum cells for legalization.
     pub lap_max_cells: usize,
-    /// Initialization strategy.
     pub init_strategy: InitStrategy,
-    /// Number of Rayon worker threads for per-net solves. Defaults to
-    /// `EISENJOCH_OT_THREADS` when set, else 8. Solve chunking is thread-count
-    /// dependent (`auto_batch_size`), so changing this shifts float summation
-    /// order — results move within run-to-run noise, not bit-identically.
+    /// Rayon workers for per-net solves (`EISENJOCH_OT_THREADS`). Chunking
+    /// depends on it, so changing it shifts float summation order.
     pub num_threads: usize,
-    /// Legalization strategy. The default `pin_access` ranks same-tile BELs by
-    /// local routing connectivity before applying the sorted legalizer’s checks.
+    /// The default `pin_access` ranks same-tile BELs by local routing
+    /// connectivity before the sorted legalizer's checks.
     pub legalization: String,
 
-    // --- DCD optimizer ---
     /// Maximum freeze-and-refresh DCD outer iterations.
     pub max_outer_iters: usize,
-    /// Trisection depth per coordinate for each cell in each outer iteration.
+    /// Trisection depth per coordinate per cell per outer iteration.
     pub dcd_iters_per_cell: usize,
-    /// Damping factor for Jacobi-style simultaneous position update.
-    /// 1.0 = full jump to individual optimum (overshoots under conflicts),
-    /// 0.0 = no movement. 0.5 is a reasonable starting point.
+    /// Jacobi damping: 1.0 jumps fully to each cell's optimum (overshoots under
+    /// conflicts), 0.0 does not move.
     pub jacobi_alpha: f64,
-    /// Which sweep strategy to use inside the DCD outer loop.
     pub sweep_mode: SweepMode,
-    /// Which path model to use for per-net cost and usage refresh.
     pub path_model: PathModel,
-    /// Which graph/cost representation to use for path solves.
     pub graph_model: GraphModel,
-    /// Number of uniform seed samples taken before bisection refines, per axis.
-    /// Purpose: pick the correct basin of a multi-modal cost surface before
-    /// the log-depth search locks in on a local minimum.
+    /// Uniform seed samples per axis before bisection, to pick the right basin
+    /// of a multi-modal cost surface.
     pub bisect_seed_k: usize,
-    /// Region size (in tiles) for skipping per-move dist_cache refresh in the
-    /// sequential bisection sweep. A move is treated as "in the same region"
-    /// when `(gx/R, gy/R)` is unchanged; in that case the Dial refresh is
-    /// skipped and the cached distances are reused for subsequent cells.
-    /// Set to `1` to always refresh (conservative). Larger values trade some
-    /// staleness inside a sweep for fewer per-net path solves.
+    /// Region size in tiles: a sequential-bisection move that keeps `(gx/R, gy/R)`
+    /// reuses cached distances instead of refreshing. `1` always refreshes.
     pub bisect_refresh_region: i32,
 
-    /// EMA old-usage blend for updating fractional `pipe.net_count` between
-    /// outer iterations: `net_count = α * net_count + (1-α) * new_usage`.
-    /// Default 0.5.
+    /// EMA blend for fractional `pipe.net_count` between outer iterations:
+    /// `net_count = α * net_count + (1-α) * new_usage`.
     pub blend_alpha: f64,
 
-    /// Multiplier applied to the per-net cost weight when at least one pin of
-    /// the net is locked (typically an IO). Locked endpoints can't move, so
-    /// the movable side of the net is the only thing that can shrink HPWL —
-    /// boosting this weight biases the solver toward pulling movable cells
-    /// toward their fixed endpoint. `1.0` disables the boost.
+    /// Net cost multiplier when a pin is locked (typically IO), pulling movable
+    /// cells toward the fixed endpoint. `1.0` disables it.
     pub locked_pin_weight: f64,
 
-    /// MST-edge pull weight. For each net, the rectilinear MST is computed
-    /// once per outer iter; the net-level cost contribution becomes
-    /// `λ · Σ |p_i − p_j|` over MST edges, applied per pin as the sum of
-    /// distances from the pin to its MST neighbours. Unlike `steiner_weight`,
-    /// there is no central attractor — pins on the perimeter of the net stay
-    /// on the perimeter, eliminating the centroid-stacking pathology.
-    /// Default 0.0 (disabled).
+    /// MST-edge pull `λ · Σ |p_i − p_j|` over each net's rectilinear MST,
+    /// recomputed per outer iteration. Unlike `steiner_weight` there is no
+    /// central attractor, so perimeter pins stay on the perimeter.
     pub mst_edge_weight: f64,
 
-    /// 1-Steiner pseudo-node weight. Adds `λ · manhattan(cand, centroid[net])`
-    /// per (cell, net) pair in `evaluate_cell_at`, where `centroid[net]` is
-    /// the mean pin position for that net (refreshed per outer iter). This
-    /// gives every pin a pull toward a shared floating hub, producing the
-    /// sink-sink coupling that the driver-anchored star model lacks.
-    /// Default 0.0 (term disabled → behaviour matches prior DCD exactly).
+    /// 1-Steiner pull `λ · manhattan(cand, centroid[net])` per (cell, net) in
+    /// `evaluate_cell_at`, giving the sink-sink coupling the driver-anchored
+    /// star model lacks.
     pub steiner_weight: f64,
 
-    // --- Softmin position update ---
-    /// If true, the Jacobi commit step picks a softmin-weighted expected
-    /// position over the cell's probe set instead of the hard argmin. This
-    /// matches the logit path assignment philosophy: a cell at iter N does
-    /// not collapse onto one tile but spreads mass over nearby tiles in
-    /// proportion to `exp(-theta * cost)`. With theta → ∞ the update reduces
-    /// to argmin.
+    /// Jacobi commit takes a softmin-weighted expected position over the probe
+    /// set, weighted by `exp(-theta * cost)`, instead of the hard argmin.
     pub softmin_enabled: bool,
-    /// Starting softmin stiffness (low = broad, exploratory).
-    /// Default 0.25, matching `path_solver::LOGIT_THETA`.
+    /// Starting softmin stiffness (low is broad).
     pub softmin_theta_start: f64,
-    /// Ending softmin stiffness (high = argmin-like).
-    /// Default 5.0 — `exp(-5)` ≈ 0.007 on a 1-unit cost gap.
+    /// Ending softmin stiffness (high is argmin-like).
     pub softmin_theta_end: f64,
-    /// If true, constant (GND/VCC) nets are excluded from the solve set.
+    /// Exclude constant (GND/VCC) nets from the solve set.
     pub skip_constants: bool,
-    /// If true, clock-like nets (name contains "clk"/"clock") are excluded.
+    /// Exclude nets whose name contains "clk"/"clock".
     pub skip_clocks: bool,
-    /// If true, both constants AND clock-like nets are excluded (convenience
-    /// toggle that ORs into both filters above).
+    /// Sets both `skip_constants` and `skip_clocks`.
     pub exclude_globals: bool,
 
-    // --- Rejection-pressure (Lagrangian capacity) term ---
-    /// Multiplier on the per-tile rejection-pressure term inside
-    /// `evaluate_cell_at`. The `MuxSlotTracker` accumulates one reject event
-    /// per failed commit at a tile; that count becomes a Lagrangian
-    /// multiplier on the per-tile capacity constraint. Default 0.0 disables
-    /// the term entirely (legacy behaviour). Recommend 1.0 to 10.0.
+    /// Weight of the per-tile rejection-pressure term in `evaluate_cell_at`: a
+    /// Lagrangian multiplier on tile capacity, built from `MuxSlotTracker`
+    /// commit rejections. 0.0 disables it.
     pub tile_pressure_weight: f64,
-    /// Per-iter multiplicative decay of the pressure field (analogous to
-    /// `blend_alpha` for pipe usage). 1.0 keeps history forever; 0.0 forgets
-    /// instantly. Default 0.8.
+    /// Per-iteration decay of the pressure field: 1.0 keeps history, 0.0 forgets.
     pub tile_pressure_decay: f64,
-    /// Step size on the dual ascent — each rejected commit adds
-    /// `step * 1` to its tile's pressure. Default 0.1.
+    /// Pressure added to a tile per rejected commit.
     pub tile_pressure_step: f64,
 
-    // --- Congestion hardening (PathFinder `h`) ---
-    /// Dual-ascent step on the per-pipe capacity constraint. Each outer iter
-    /// every over-capacity pipe accumulates
-    /// `base_resistance * step * (usage - eff_capacity) / eff_capacity`
-    /// into `PipeNetwork::pipe_history`, which is added to the pipe's cost and
-    /// **never decays**. Normalising by `eff_capacity` and scaling by
-    /// `base_resistance` keeps the step dimensionless and comparable across
-    /// pipe classes, unlike PathFinder's raw `occupancy - capacity`, whose
-    /// capacities are small integers.
-    ///
-    /// The permanence is what separates this from `blend_alpha`'s EMA: the EMA
-    /// smooths the *load* and forgets geometrically, so present-cost-only
-    /// schemes flip between mirror-image congestion patterns forever. Default
-    /// 0.0 (disabled) — the term is opt-in so it can be A/B'd on one variable.
+    /// PathFinder-style history: each outer iteration an over-capacity pipe
+    /// accrues `base_resistance * step * (usage - eff_capacity) / eff_capacity`
+    /// in `PipeNetwork::pipe_history`, which never decays. Unlike the
+    /// `blend_alpha` EMA, permanence stops flipping between mirror-image
+    /// congestion patterns. 0.0 disables it.
     pub hardening_step: f64,
 
-    // --- Proximal (trust-region) term ---
-    /// Weight `mu` on `|x - x_k|` in `evaluate_cell_at`: what a cell is
-    /// charged for moving away from where it currently sits.
-    ///
-    /// Makes the sweep a proximal-point step on a cost surface that is only
-    /// locally trustworthy — the dist_cache is frozen from the previous
-    /// configuration — and simultaneously damps the Jacobi swap, where two
-    /// cells argmin against the same frozen field, trade places, and
-    /// reproduce the configuration they left.
-    ///
-    /// Unlike `jacobi_alpha`, which shrinks every move by a constant factor
-    /// including the good ones, this prices distance so a move only happens
-    /// when it buys more than it costs. Zero at the current tile, so it can
-    /// only ever break ties toward staying. Default 0.0 (disabled).
+    /// Proximal weight `mu` on `|x - x_k|` in `evaluate_cell_at`. The frozen
+    /// dist_cache is only locally trustworthy, and this damps the Jacobi swap
+    /// where two cells trade places; unlike `jacobi_alpha` it prices distance
+    /// rather than shrinking every move. 0.0 disables it.
     pub proximal_weight: f64,
 }
 
 /// Rayon worker count for per-net solves, overridable via `EISENJOCH_OT_THREADS`.
-/// A non-numeric or zero value is a configuration error and panics rather than
-/// silently falling back to the default.
+/// A non-numeric or zero value panics.
 fn solve_threads_default() -> usize {
     let n = crate::env::var::<usize>("EISENJOCH_OT_THREADS").unwrap_or(8);
     assert!(n > 0, "EISENJOCH_OT_THREADS must be > 0, got {n}");
@@ -296,12 +212,8 @@ fn solve_threads_default() -> usize {
 }
 
 /// Lower bound on the per-net solve chunk, overridable via `EISENJOCH_OT_BATCH`.
-/// `auto_batch_size` takes `max(n_nets / (threads * 8), this)`, so raising it
-/// pins a larger thread count to a smaller thread count's chunk size. That
-/// separates "chunk size changed the result" from "thread count changed the
-/// result" -- the two are otherwise confounded, since chunking is derived from
-/// the worker count. A non-numeric or zero value panics rather than silently
-/// falling back.
+/// Raising it decouples chunk size from thread count when testing determinism.
+/// A non-numeric or zero value panics.
 fn batch_min_default() -> usize {
     let n = crate::env::var::<usize>("EISENJOCH_OT_BATCH").unwrap_or(4);
     assert!(n > 0, "EISENJOCH_OT_BATCH must be > 0, got {n}");
@@ -348,9 +260,7 @@ impl Default for OptTransPlacerCfg {
 }
 
 impl OptTransPlacerCfg {
-    /// Override config fields from `EISENJOCH_OT_*` env vars. Reads every known
-    /// behavioural flag once, at placer entry, instead of re-reading per
-    /// outer iteration or per cell.
+    /// Reads every `EISENJOCH_OT_*` behavioural flag once, at placer entry.
     pub fn apply_env_overrides(&mut self) {
         if let Some(v) = crate::env::var::<f64>("EISENJOCH_OT_BLEND_ALPHA") {
             self.blend_alpha = v.clamp(0.0, 1.0);

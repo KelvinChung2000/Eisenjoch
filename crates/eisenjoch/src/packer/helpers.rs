@@ -1,14 +1,8 @@
-//! Utility functions for netlist manipulation during packing.
-
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, PortType};
 
-/// Disconnect a port from its net.
-///
-/// Removes the port from the net's driver or users list and clears the port's
-/// net reference. If the port is not connected or does not exist, this is a
-/// no-op.
+/// A no-op when the port is unconnected or missing.
 pub fn disconnect_port(ctx: &mut Context, cell: CellId, port: IdString) {
     let cell_info = ctx.design.cell(cell);
     let Some(net_idx) = cell_info.port_net(port) else {
@@ -27,10 +21,7 @@ pub fn disconnect_port(ctx: &mut Context, cell: CellId, port: IdString) {
     ctx.design.cell_edit(cell).set_port_net(port, None, None);
 }
 
-/// Connect a port to a net.
-///
-/// If the port is an output or inout, it becomes the net's driver.
-/// If the port is an input, it is added to the net's users list.
+/// Outputs and inouts drive the net; any other port joins its users.
 pub fn connect_port(ctx: &mut Context, cell: CellId, port: IdString, net: NetId) {
     let port_type = ctx
         .design
@@ -51,12 +42,10 @@ pub fn connect_port(ctx: &mut Context, cell: CellId, port: IdString, net: NetId)
     }
 }
 
-/// Get the net connected to a cell port, if any.
 pub fn get_net_for_port(ctx: &Context, cell: CellId, port: IdString) -> Option<NetId> {
     ctx.design.cell(cell).port_net(port)
 }
 
-/// Check if a net has exactly one connected user.
 pub fn is_single_fanout(ctx: &Context, net: NetId) -> bool {
     let net_info = ctx.design.net(net);
     net_info.users().iter().filter(|u| u.is_connected()).count() == 1

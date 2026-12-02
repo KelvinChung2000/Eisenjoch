@@ -17,17 +17,13 @@ pub fn example_chipdb_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/example.bin")
 }
 
-/// Create a Context backed by the real example arch chipdb.
 pub fn make_example_context() -> Context {
     let path = example_chipdb_path();
     let chipdb = ChipDb::load(&path).expect("failed to load example chipdb");
     Context::new(chipdb)
 }
 
-/// Add n cells of the given type and wire them together via a single net.
-///
-/// cell_0 drives `out_port`, cells 1..n consume via `in_port`.
-/// If n < 2, no net is created.
+/// cell_0 drives `out_port` and cells 1..n read `in_port` on one net; no net when n < 2.
 fn add_cells_with_net(
     ctx: &mut Context,
     n: usize,
@@ -70,9 +66,7 @@ fn add_cells_with_net(
     }
 }
 
-/// Create a Context with n LUT6 cells wired together using the real example chipdb.
-///
-/// cell_0 drives "F" output, cells 1..n consume via "I[0]" input.
+/// n LUT6 cells on the example chipdb, cell_0's F driving every other cell's I[0].
 pub fn make_example_context_with_cells(n: usize) -> Context {
     let mut ctx = make_example_context();
     ctx.populate_bel_buckets();

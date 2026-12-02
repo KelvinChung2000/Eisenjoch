@@ -8,10 +8,6 @@ use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::{refine_placement, Placer, PlacerHeap, PlacerPipeline, RefineCfg};
 use rstest::rstest;
 
-// =====================================================================
-// Configuration tests
-// =====================================================================
-
 #[test]
 fn default_heap_config() {
     let cfg = PlacerHeapCfg::default();
@@ -25,10 +21,6 @@ fn default_heap_config() {
     assert_eq!(cfg.solve_passes, 5);
     assert_eq!(cfg.initial_solve_rounds, 4);
 }
-
-// =====================================================================
-// Integration tests: full HeAP run
-// =====================================================================
 
 #[test]
 fn full_heap_placement_2_cells() {

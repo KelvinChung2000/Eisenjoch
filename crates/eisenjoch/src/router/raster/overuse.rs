@@ -21,24 +21,12 @@ use crate::router::search::astar::{astar_search, AStarOptions, PathCostModel, Vi
 use crate::router::validate::validate_all_routed;
 use crate::router::RouterError;
 
-// ---------------------------------------------------------------------------
-// Over-use negotiation (PathFinder)
-// ---------------------------------------------------------------------------
-
-/// Fixed-point scale for every term of the over-use cost model. `DelayT` is
-/// an integer and `wire_penalty` used to cast an unscaled `present × occ +
-/// history` straight to it, so every price below 1.0 truncated to zero: at
-/// present 0.5-0.86 plain pair sharing was free for the first four passes,
-/// and history accrued in 0.25 steps the cast discarded. Pip cost, wire
-/// penalty and heuristic all carry this factor, so the ratios between them
-/// are unchanged and only the resolution improves.
+/// Fixed-point scale on every term of the over-use cost model, so prices
+/// below 1.0 survive the cast to integer `DelayT`.
 const OVERUSE_COST_SCALE: DelayT = 16;
 
-/// Compact indices for the routing nodes negotiation has seen, so occupancy
-/// and history live in flat vectors that grow with the nodes plans actually
-/// use. A table over every tile wire on the chip costs memory in proportion
-/// to the device whatever the design, and every multi-tile node in it was
-/// counted once per tile it crosses.
+/// Compact indices for the routing nodes plans have used, so occupancy and
+/// history are flat vectors sized by the design rather than the device.
 struct NodeTable {
     ids: FxHashMap<WireId, u32>,
     wires: Vec<WireId>,
@@ -57,8 +45,7 @@ impl NodeTable {
         self.wires.len()
     }
 
-    /// Index of a node some plan has used, or `None` if none has: it then
-    /// has no occupancy and no history.
+    /// `None` means no plan has used the node: no occupancy, no history.
     #[inline]
     fn get(&self, w: WireId) -> Option<usize> {
         self.ids.get(&w).map(|&i| i as usize)
@@ -77,10 +64,8 @@ impl NodeTable {
     }
 }
 
-/// Node indices a plan occupies: source, every pip destination and every
-/// sink, deduplicated, so one net contributes exactly one unit of demand per
-/// routing node it crosses. Interns new nodes and grows `occ` and `hist` to
-/// cover them.
+/// Deduplicated node indices a plan occupies, so a net adds one unit of
+/// demand per node. Interns new nodes and grows `occ` and `hist` to match.
 fn plan_wire_indices(
     ctx: &Context,
     nt: &mut NodeTable,
@@ -104,9 +89,9 @@ fn plan_wire_indices(
     v
 }
 
-/// exclusive model's `DelayT::MAX/4` wall. BEL-pin reservations stay walls —
-/// a foreign net planning through a sink pin's node can never be priced out
-/// of the way, only displaced, which negotiation cannot express.
+/// Prices shared nodes at `present × occupancy + history`. Foreign BEL-pin
+/// reservations stay hard walls: a pin's node can only be displaced, not
+/// priced out.
 struct OveruseCostModel<'a> {
     net: NetId,
     bbox: Option<&'a BoundingBox>,
@@ -119,10 +104,8 @@ struct OverusePrices<'a> {
     hist: &'a [f32],
     reserved: &'a FxHashMap<WireId, NetId>,
     present: f32,
-    /// Price-aware heuristic multiplier, ≥ 1.0. Prices inflate g while a
-    /// manhattan h estimates base cost only, so pruning decays as present
-    /// grows — pass walls went 92s → 1950s on that mechanism alone. The
-    /// caller scales this with the price level to keep search width flat.
+    /// Heuristic multiplier ≥ 1.0, scaled with the price level: prices inflate
+    /// g but not the manhattan h, so without it pruning decays as prices grow.
     h_scale: f32,
 }
 
@@ -179,25 +162,17 @@ fn route_sink_overuse(
     res.path
 }
 
-/// One net's planning result. `deadline_missing` counts the sinks skipped by
-/// the wall-clock `net_deadline` rather than exhausted by the A*: that branch
-/// makes a pass's outcome depend on machine load, so it has to be observable
-/// before any A/B on this loop can be called deterministic.
+/// `deadline_missing` counts sinks skipped by the wall-clock deadline rather
+/// than failed by A*, the load-dependent part of a pass's outcome.
 struct PlanOutcome {
     plan: RoutePlan,
     missing: Vec<WireId>,
     deadline_missing: usize,
 }
 
-/// Plan one net under congestion pricing. Same tree-growth shape as
-/// `route_net_raster`; returns the plan and the sinks that stayed missing
-/// (visit cap or per-net deadline), which keep the net dirty next pass.
-///
-/// A sink in `missed` failed on an earlier pass: prices push its cheapest
-/// path past what the manhattan heuristic predicts, so the default cap and
-/// margin misreport it as unroutable. It retries with the cap doubled per
-/// consecutive miss (≤8×) inside the cleanup-proven `max(60, 3·span)` bbox,
-/// while every other sink keeps the cheap limits.
+/// Plan one net under congestion pricing; missing sinks keep it dirty next
+/// pass. With `escalate`, a sink in `missed` retries with the visit cap
+/// doubled per consecutive miss (up to 8×) inside the wide explore bbox.
 fn plan_net_overuse(
     ctx: &Context,
     net: NetId,
@@ -226,8 +201,8 @@ fn plan_net_overuse(
     } else {
         None
     };
-    // Built lazily: most nets have no escalated sink, and the wide bbox is
-    // only correct to reuse because it depends on the net, not the sink.
+    // Lazy: most nets have no escalated sink. Reusable across sinks since it
+    // depends only on the net.
     let mut wide_bbox: Option<BoundingBox> = None;
 
     let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
@@ -313,12 +288,9 @@ fn plan_net_overuse(
     }
 }
 
-/// PathFinder pass loop. Plans live in router-owned state, wires may be
-/// shared, and each pass replans exactly the nets touching shared wires
-/// under prices that grow until sharing stops paying. Convergence commits
-/// every plan through the atomic `apply_route_plan`; const nets, clock nets
-/// and anything negotiation could not finish then go through the exclusive
-/// path, whose cleanup stage owns their special-case routing.
+/// PathFinder pass loop: plans live in router state and may share wires;
+/// each pass replans the nets on shared wires under rising prices. Plans then
+/// commit, and const, clock and unfinished nets go to the exclusive path.
 pub(super) fn route_nets_overuse(
     ctx: &mut Context,
     cfg: &RasterRouterCfg,
@@ -328,54 +300,33 @@ pub(super) fn route_nets_overuse(
     let present0 = env_f32("EISENJOCH_ROUTE_PRESENT", 0.5);
     let growth = env_f32("EISENJOCH_ROUTE_PRESENT_GROWTH", 1.4);
     let hist_gain = env_f32("EISENJOCH_ROUTE_HIST_GAIN", 1.0);
-    // Escalated retries only pay once contention is low enough for them to
-    // succeed: ungated, 40k escalated sinks retried expensively every
-    // mid-game pass and mostly failed (commit 7d4ee4b), 2.5x the wall for
-    // 20% of the missing.
+    // EISENJOCH_ROUTE_ESC_GATE: escalate only once over-used wires fall below
+    // this; under heavy contention escalated retries are costly and mostly fail.
     let esc_gate = env_f32("EISENJOCH_ROUTE_ESC_GATE", 1_500_000.0) as usize;
-    // Heuristic scale per unit of present price. Prices inflate g while the
-    // manhattan h estimates base cost only, so search width grows with the
-    // price level; scaling h back restores the pruning at the cost of extra
-    // inadmissibility on top of H_WEIGHT's.
+    // EISENJOCH_ROUTE_H_PRICE: heuristic scale per unit of price, restoring
+    // pruning at the cost of extra inadmissibility.
     let h_price = env_f32("EISENJOCH_ROUTE_H_PRICE", 0.5);
-    // Wall budget for the negotiation loop. On expiry the loop exits and
-    // commits best-effort, so every run yields an end-to-end unrouted count
-    // comparable with the exclusive baseline instead of dying mid-pass.
+    // EISENJOCH_ROUTE_NEG_WALL: negotiation wall budget; on expiry commit best-effort.
     let neg_wall = std::time::Duration::from_secs_f32(env_f32("EISENJOCH_ROUTE_NEG_WALL", 1800.0));
-    // Parallel planning against occupancy frozen at pass start. Plans never
-    // bind ctx in this mode, so the historical objection (60% bind-conflict
-    // rejections) is structurally void; the cost is in-pass staleness —
-    // nets stop seeing each other's same-pass choices — which negotiation
-    // absorbs as slightly higher over-use per pass.
+    // EISENJOCH_ROUTE_PAR: plan in parallel against occupancy frozen per
+    // chunk; plans never bind ctx here, so only staleness is traded.
     let par_plan = crate::env::flag("EISENJOCH_ROUTE_PAR");
-    // Present is a within-pass separator, not the long-run one: uncapped it
-    // compounded to 78 by pass 15 and froze the system (every wire
-    // astronomical, relative differences gone, over-use RISING). History
-    // carries the durable separation, so present saturates here.
+    // EISENJOCH_ROUTE_PRESENT_MAX: present saturates; uncapped it grows until
+    // relative differences vanish. History carries the long-run separation.
     let present_max = env_f32("EISENJOCH_ROUTE_PRESENT_MAX", 8.0);
-    // Fraction of dirty nets replanned per pass. Frozen-cost planning makes
-    // colliding nets move in lockstep — both sides of a shared wire detour
-    // identically and re-collide; replanning only a (net, pass)-hashed
-    // subset breaks the duel asymmetrically.
+    // EISENJOCH_ROUTE_PAR_FRAC: replan a (net, pass)-hashed fraction of dirty
+    // nets so colliding nets under frozen costs don't move in lockstep.
     let par_frac = env_f32("EISENJOCH_ROUTE_PAR_FRAC", 0.5);
-    // Without decay, chronic wires accumulate history without bound: real
-    // path costs outrun any fixed heuristic scale (pass cost compounded 25s
-    // -> 115s by pass 40) and stale congestion stays repellent after the
-    // contention has moved. Decayed each pass before the new excess lands.
+    // EISENJOCH_ROUTE_HIST_DECAY: per-pass history decay, applied before new
+    // excess lands, so history stays bounded and stale congestion fades.
     let hist_decay = env_f32("EISENJOCH_ROUTE_HIST_DECAY", 0.9);
     let h_max = env_f32("EISENJOCH_ROUTE_H_MAX", 6.0);
-    // Chunk size for parallel planning. Whole-pass frozen costs drain
-    // over-use at ~0.3%/pass because colliding nets never see each other
-    // move; the sequential regime's 20-50%/pass drain is intra-pass
-    // visibility. Chunks bound the staleness to chunk_size nets: usage
-    // applies between chunks, so later chunks price earlier chunks' moves.
+    // EISENJOCH_ROUTE_PAR_CHUNK: usage applies between chunks, bounding
+    // staleness; whole-pass frozen costs barely drain over-use.
     let par_chunk = env_f32("EISENJOCH_ROUTE_PAR_CHUNK", 4096.0) as usize;
-    // Asymmetric conflict resolution. Both owners of a contested node used to
-    // replan every pass, so both fled and both re-collided elsewhere: over-use
-    // oscillated without progress, and 67% of it was plain pairs (occ=2)
-    // smeared over 83% of the tiles. Here nets claim their wires in a fixed
-    // order and only the net that finds a wire already claimed yields, so each
-    // contested node keeps an incumbent and sheds exactly one occupant.
+    // EISENJOCH_ROUTE_SINGLE_MOVER: nets claim wires in a fixed order and only
+    // the net finding a wire already claimed replans, so contested nodes keep
+    // an incumbent instead of both owners fleeing and re-colliding.
     let single_mover = crate::env::flag("EISENJOCH_ROUTE_SINGLE_MOVER");
 
     let mut nt = NodeTable::new();
@@ -435,9 +386,8 @@ pub(super) fn route_nets_overuse(
         reservation_conflicts,
     );
 
-    // Const and global nets never route through the priced A* — the const
-    // fast path and the whole-chip global search live in the exclusive
-    // cleanup — so they go straight to the finisher.
+    // Const and global nets go straight to the finisher, whose cleanup owns
+    // their routing.
     let mut ordinary: Vec<NetId> = Vec::new();
     for &net in nets {
         if let Ok(Some(w)) = resolve_source_wire(ctx, net) {
@@ -446,8 +396,6 @@ pub(super) fn route_nets_overuse(
             }
         }
     }
-    // High fanout first, then net id: identical ordering intent to the
-    // exclusive pass, and fully deterministic.
     ordinary.sort_by_key(|&n| (usize::MAX - ctx.net(n).num_users(), n));
 
     struct PlanEntry {
@@ -456,24 +404,18 @@ pub(super) fn route_nets_overuse(
         missing: usize,
     }
     let mut plans: FxHashMap<NetId, PlanEntry> = FxHashMap::default();
-    // (net, sink) -> consecutive misses; drives the escalated retry and is
-    // cleared the pass the sink routes.
+    // (net, sink) -> consecutive misses, driving the escalated retry.
     let mut missed: FxHashMap<(NetId, WireId), u8> = FxHashMap::default();
     let mut prev_overused = usize::MAX;
     let mut last_pass_secs = 0f64;
     let mut mean_pen = 0f32;
     let mut present = present0;
     let t_all = std::time::Instant::now();
-    // Fixed-point diagnostics. The pass line reports the residual's size and
-    // shape; these report who produces it — whether the same nets yield every
-    // pass, what they collide with, and whether replanning moves them at all.
     let mut prev_movers: FxHashSet<NetId> = FxHashSet::default();
     let mut yield_streak: FxHashMap<NetId, u32> = FxHashMap::default();
 
     for iter in 0..cfg.max_iterations {
-        // Claims survive the pass so the diagnostic can separate mover-vs-
-        // incumbent collisions from mover-vs-mover ones; empty outside
-        // single-mover mode, where no net holds a claim.
+        // Empty outside single-mover mode; kept for the pass diagnostics.
         let mut claimed: Vec<u64> = Vec::new();
         let mut mover_contested = 0usize;
         let mut mover_missing = 0usize;
@@ -483,8 +425,6 @@ pub(super) fn route_nets_overuse(
         let dirty: Vec<NetId> = if iter == 0 {
             ordinary.clone()
         } else if single_mover {
-            // One sequential claim sweep in net order; a bitset over the
-            // flat wire space keeps it O(total plan wires).
             claimed = vec![0u64; nt.len().div_ceil(64)];
             let mut movers: Vec<NetId> = Vec::new();
             for &n in &ordinary {
@@ -540,7 +480,6 @@ pub(super) fn route_nets_overuse(
             dirty
         };
         if to_route.is_empty() {
-            // The hash left this pass's subset empty; spin the pass cheaply.
             present = (present * growth).min(present_max);
             continue;
         }
@@ -552,15 +491,10 @@ pub(super) fn route_nets_overuse(
             );
             break;
         }
-        // Escalation reinflates over-use by design (readmitted demand), so
-        // committing straight after an escalated pass maximises conflicts
-        // (33430 on the 8881045 run). With under ~2.5 pass-times of wall
-        // left, escalation yields to cheap deflation passes so commit lands
-        // on a settled state.
+        // Escalation reinflates over-use, so near the wall it yields to cheap
+        // passes and commit lands on a settled state.
         let remaining = neg_wall.as_secs_f64() - t_all.elapsed().as_secs_f64();
-        // Sequential-only: in the parallel regime the 2.5x window flip-flops
-        // as escalated and cheap passes alternate, bouncing recoveries in and
-        // out, and the finisher absorbs commit conflicts anyway.
+        // Sequential-only: in parallel the window flip-flops between pass kinds.
         let cooldown = !par_plan && last_pass_secs > 0.0 && remaining < 2.5 * last_pass_secs;
         if cooldown && prev_overused < esc_gate {
             eprintln!(
@@ -569,18 +503,11 @@ pub(super) fn route_nets_overuse(
             );
         }
         let escalate = prev_overused < esc_gate && !cooldown;
-        // The ceiling is the negotiation-blindness bound: at h_scale ~14 the
-        // par4 run froze — searches beeline, detours are invisible to the
-        // heuristic, and over-use sat at 2.78M for fifteen flat passes with
-        // every price signal screaming. Width costs pops; blindness costs
-        // convergence.
+        // Capped: too large an h_scale hides detours from the heuristic and
+        // negotiation stalls.
         let h_scale = (1.0 + h_price * (present + mean_pen)).min(h_max);
         let t_pass = std::time::Instant::now();
         if par_plan {
-            // Chunked parallel pass: within a chunk workers price against
-            // frozen state, between chunks usage applies, so a chunk is the
-            // staleness bound. Application stays in input order per chunk,
-            // keeping the pass deterministic.
             use rayon::prelude::*;
             for chunk_nets in to_route.chunks(par_chunk.max(1)) {
                 for &net in chunk_nets {
@@ -699,10 +626,8 @@ pub(super) fn route_nets_overuse(
                 for &wi in &idxs {
                     occ[wi as usize] = occ[wi as usize].saturating_add(1);
                 }
-                // Decay, not clear: a sink that recovered at an escalated budget
-                // reverts to the cheap cap next replan if its entry vanishes, and
-                // re-strands under the now-higher prices — the pass-4→5 sawtooth
-                // (26415→45325 missing) was exactly the recovered population.
+                // Decay, not clear: a recovered sink dropped straight to the
+                // cheap cap re-strands under the now-higher prices.
                 for sr in &plan.sink_routes {
                     if let std::collections::hash_map::Entry::Occupied(mut e) =
                         missed.entry((net, sr.sink_wire))
@@ -751,9 +676,6 @@ pub(super) fn route_nets_overuse(
         let mut max_occ = 0u16;
         let mut pen_sum = 0f64;
         let mut pen_cnt = 0usize;
-        // Structure of the residual, not just its size: occ=2 smeared over
-        // the chip is a pricing failure, occ>=4 concentrated in a few tiles
-        // is a capacity wall, and the two want opposite fixes.
         let mut occ2 = 0usize;
         let mut occ3 = 0usize;
         let mut occ4p = 0usize;
@@ -767,10 +689,7 @@ pub(super) fn route_nets_overuse(
             }
             let o = occ[i];
             if o > 0 {
-                // The mean penalty a route actually pays per used wire; the
-                // next pass's heuristic scales by it, so search width tracks
-                // the real price level (present AND history) instead of a
-                // stale proxy frozen at the present cap.
+                // Mean paid penalty scales the next pass's heuristic.
                 pen_sum += (present * o as f32 + hist[i]) as f64;
                 pen_cnt += 1;
             }
@@ -788,8 +707,7 @@ pub(super) fn route_nets_overuse(
                 }
             }
         }
-        // Concentration: what share of the over-use sits in the worst 1% of
-        // tiles that carry any. Near 1% means smeared, near 50% means a wall.
+        // Share of over-use in the worst 1% of tiles: low is smeared, high a wall.
         let mut tile_counts: Vec<u32> = tile_over.values().copied().collect();
         tile_counts.sort_unstable_by(|a, b| b.cmp(a));
         let top1 = (tile_counts.len() / 100).max(1);
@@ -828,10 +746,6 @@ pub(super) fn route_nets_overuse(
             t_pass.elapsed().as_secs_f64(),
             t_all.elapsed().as_secs_f64(),
         );
-        // A mover blocked by a claimed wire is blocked by an incumbent that
-        // will not move this pass; a mover on an unclaimed shared wire is
-        // blocked by another mover. The two want opposite fixes, so they are
-        // counted apart.
         let mut mover_on_claimed = 0usize;
         let mut mover_on_shared = 0usize;
         for &n in &to_route {
@@ -866,9 +780,6 @@ pub(super) fn route_nets_overuse(
             };
             streak[b] += 1;
         }
-        // Fanout of the nets sitting on the occ>=4 nodes that now dominate the
-        // residual: if a few high-fanout trees own them, fanout-first
-        // incumbency is the wrong claim order for exactly those nodes.
         let mut occ4_fanout = [0usize; 5];
         for e in plans.values() {
             let b = match ctx.net(e.plan.net).num_users() {
@@ -925,10 +836,8 @@ pub(super) fn route_nets_overuse(
         }
     }
 
-    // Commit. Plans are consistent when negotiation converged. When the wall
-    // budget cut it short, nets whose plans touch no shared wire cannot
-    // conflict with each other and commit first; the still-contended rest
-    // commit greedily and the losers fall through to the finisher unbound.
+    // Unshared plans cannot conflict and commit first; contended ones commit
+    // greedily and losers fall through to the finisher.
     let mut commit_order: Vec<NetId> = ordinary.clone();
     commit_order.sort_by_key(|n| {
         let dirty = plans
@@ -963,8 +872,6 @@ pub(super) fn route_nets_overuse(
         t_all.elapsed().as_secs_f64(),
     );
 
-    // Finisher: const, clock and every net negotiation left unfinished, on
-    // the exclusive path whose cleanup owns their routing.
     let finish: Vec<NetId> = nets
         .iter()
         .copied()

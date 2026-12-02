@@ -1,21 +1,17 @@
-//! DCT-based density computation and Poisson solve for ElectroPlace.
-//!
-//! Aligned with placer_static.cc: uses DCT-II forward, spectral Poisson solve,
-//! and mixed DST/DCT inverse transforms for field recovery.
-//! Cell-to-bin mapping uses slither (fractional bin overlap based on cell area).
+//! ElectroPlace density field: bin cells by fractional overlap, then solve
+//! Poisson spectrally with DCT/DST transforms as upstream `placer_static.cc` does.
 
 use rustdct::DctPlanner;
 use std::f64::consts::PI;
 
-/// Compute the grid size as the next power of two >= max(width, height).
+/// Next power of two at or above `max(width, height)`.
 pub fn grid_size(width: usize, height: usize) -> usize {
     let m = width.max(height);
     m.next_power_of_two().max(4)
 }
 
-/// Compute the bin range and bounding box for a unit-area cell centered at (cx, cy).
-///
-/// Returns (x_lo, x_hi, y_lo, y_hi, bx_lo, bx_hi, by_lo, by_hi).
+/// Returns `(x_lo, x_hi, y_lo, y_hi, bx_lo, bx_hi, by_lo, by_hi)` for a
+/// unit-area cell centered at `(cx, cy)`.
 #[inline]
 fn cell_bin_overlap(
     cx: f64,
@@ -36,7 +32,6 @@ fn cell_bin_overlap(
     (x_lo, x_hi, y_lo, y_hi, bx_lo, bx_hi, by_lo, by_hi)
 }
 
-/// Compute the fractional overlap between a cell bounding box and a bin.
 #[inline]
 fn bin_overlap_area(x_lo: f64, x_hi: f64, y_lo: f64, y_hi: f64, bx: usize, by: usize) -> f64 {
     let ox = (x_hi.min(bx as f64 + 1.0) - x_lo.max(bx as f64)).max(0.0);
@@ -44,10 +39,7 @@ fn bin_overlap_area(x_lo: f64, x_hi: f64, y_lo: f64, y_hi: f64, bx: usize, by: u
     ox * oy
 }
 
-/// Compute concrete (raw) density by mapping cells to bins via slither overlap.
-///
-/// Each cell occupies area=1 (one BEL). The density at each bin is the sum
-/// of fractional overlaps with all cells.
+/// Each cell has unit area; a bin's density sums its fractional overlaps.
 pub fn compute_concrete_density(
     cell_x: &[f64],
     cell_y: &[f64],
@@ -70,9 +62,7 @@ pub fn compute_concrete_density(
     density
 }
 
-/// Compute overlap metric: sum(max(0, d-1)) / sum(d).
-///
-/// Returns 0 for non-overlapping placements, positive for overlapping.
+/// `sum(max(0, d - 1)) / sum(d)`; zero when nothing overlaps.
 pub fn compute_overlap(concrete_density: &[f64]) -> f64 {
     let total: f64 = concrete_density.iter().sum();
     if total < 1e-30 {
@@ -82,14 +72,7 @@ pub fn compute_overlap(concrete_density: &[f64]) -> f64 {
     overflow / total
 }
 
-/// DCT-based density solve: compute electric field (Ex, Ey) from density.
-///
-/// Steps:
-/// 1. Subtract target density to get charge density rho
-/// 2. Forward DCT-II (rows then columns)
-/// 3. Spectral scaling and Poisson solve
-/// 4. Inverse transforms: IDST-rows/IDCT-cols for Ex, IDCT-rows/IDST-cols for Ey
-/// 5. Return field grids (Ex, Ey)
+/// Electric field `(Ex, Ey)` of the density minus its target.
 pub fn compute_density_field(
     density: &[f64],
     grid_w: usize,
@@ -98,16 +81,14 @@ pub fn compute_density_field(
 ) -> (Vec<f64>, Vec<f64>) {
     let n = grid_w * grid_h;
 
-    // Compute charge density: rho = density - target
     let avg_density = density.iter().sum::<f64>() / n as f64;
     let target = target_density * avg_density.max(1e-30);
     let mut rho: Vec<f64> = density.iter().map(|&d| d - target).collect();
 
-    // Forward DCT-II (rows then columns)
     let mut planner = DctPlanner::new();
     dct2_2d(&mut rho, grid_w, grid_h, &mut planner);
 
-    // Spectral scaling: first row/col by 0.5, all by 4/(m*m)
+    // DCT-II normalisation: halve the DC row and column.
     let scale = 4.0 / (grid_w as f64 * grid_h as f64);
     for ky in 0..grid_h {
         for kx in 0..grid_w {
@@ -123,7 +104,6 @@ pub fn compute_density_field(
         }
     }
 
-    // Poisson solve and field computation in spectral domain
     let mut phi = vec![0.0; n];
     let mut ex_spec = vec![0.0; n];
     let mut ey_spec = vec![0.0; n];
@@ -149,12 +129,10 @@ pub fn compute_density_field(
         }
     }
 
-    // Inverse transforms for Ex: IDST-rows, IDCT-cols
     let mut ex = ex_spec;
     idst_rows(&mut ex, grid_w, grid_h, &mut planner);
     idct_cols(&mut ex, grid_w, grid_h, &mut planner);
 
-    // Inverse transforms for Ey: IDCT-rows, IDST-cols
     let mut ey = ey_spec;
     idct_rows(&mut ey, grid_w, grid_h, &mut planner);
     idst_cols(&mut ey, grid_w, grid_h, &mut planner);
@@ -169,9 +147,7 @@ pub struct DensityField<'a> {
     pub grid_h: usize,
 }
 
-/// Compute density gradient for each cell by interpolating the field at cell positions.
-///
-/// Uses slither weights (fractional bin overlap) for interpolation.
+/// Interpolate the field at each cell, weighted by fractional bin overlap.
 pub fn compute_density_gradient(
     cell_x: &[f64],
     cell_y: &[f64],
@@ -212,9 +188,6 @@ pub fn compute_density_gradient(
     }
 }
 
-// --- DCT/DST transform helpers ---
-
-/// Forward DCT-II on a 2D grid (rows then columns).
 fn dct2_2d(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>) {
     let dct_row = planner.plan_dct2(w);
     for row in 0..h {
@@ -235,7 +208,6 @@ fn dct2_2d(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>) 
     }
 }
 
-/// Inverse DCT (IDCT) on rows.
 fn idct_rows(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>) {
     let idct = planner.plan_dct3(w);
     for row in 0..h {
@@ -244,7 +216,6 @@ fn idct_rows(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>
     }
 }
 
-/// Inverse DCT (IDCT) on columns.
 fn idct_cols(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>) {
     let idct = planner.plan_dct3(h);
     let mut col_buf = vec![0.0; h];
@@ -259,7 +230,6 @@ fn idct_cols(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>
     }
 }
 
-/// Inverse DST (IDST) on rows.
 fn idst_rows(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>) {
     let idst = planner.plan_dst3(w);
     for row in 0..h {
@@ -268,7 +238,6 @@ fn idst_rows(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>
     }
 }
 
-/// Inverse DST (IDST) on columns.
 fn idst_cols(data: &mut [f64], w: usize, h: usize, planner: &mut DctPlanner<f64>) {
     let idst = planner.plan_dst3(h);
     let mut col_buf = vec![0.0; h];
@@ -293,7 +262,6 @@ mod tests {
         let y = vec![4.0];
         let map = compute_concrete_density(&x, &y, 8, 8);
 
-        // Cell at (4,4) with area 1x1 should produce density ~1.0 at (4,4)
         let peak_idx = 4 * 8 + 4;
         let peak = map[peak_idx];
         assert!(peak > 0.0, "Peak density should be positive: {}", peak);
@@ -301,7 +269,6 @@ mod tests {
 
     #[test]
     fn overlap_zero_for_spread() {
-        // 4 cells spread far apart on 8x8 grid
         let x = vec![1.0, 3.0, 5.0, 7.0];
         let y = vec![1.0, 3.0, 5.0, 7.0];
         let density = compute_concrete_density(&x, &y, 8, 8);
@@ -315,8 +282,7 @@ mod tests {
 
     #[test]
     fn overlap_positive_for_clustered() {
-        // Many cells at same integer position - each cell centered on bin,
-        // so all area goes to one bin. 8 cells at bin (4,4) = density 8.
+        // Centered on one bin, so all area lands there.
         let x = vec![4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5];
         let y = vec![4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5, 4.5];
         let density = compute_concrete_density(&x, &y, 8, 8);

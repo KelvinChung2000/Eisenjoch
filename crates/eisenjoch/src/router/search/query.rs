@@ -1,7 +1,5 @@
-//! One A* routing request over the shared kernel: grow a net toward one sink
-//! wire under a per-wire penalty, pruned to a bounding box and guided by the
-//! driver-class lookahead. Router1, the raster router's cleanup and rip-up
-//! passes, and the unroutable-net diagnosis all route through [`MazeQuery`].
+//! One A* request over the shared kernel: grow a net toward one sink wire under a
+//! per-wire penalty, pruned to a bounding box and guided by the driver-class lookahead.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -16,19 +14,14 @@ use super::astar::{
 };
 use super::lookahead::{Lookahead, LookaheadClass, UNKNOWN_CLASS};
 
-/// Numerator and denominator of the weighted-A* multiplier applied to the
-/// lookahead-derived heuristic. `f = g + (NUM/DEN)·h`. Set to 2.0 because
-/// the chain lookahead consistently underestimates true min-cost by 1.6–2.2×
-/// on xc7_large (intra-tile shortest paths ignore the entry/exit-wire
-/// pairing constraint between adjacent tiles). Bounded suboptimality:
-/// any returned path costs at most NUM/DEN times the true optimum.
+/// Weighted-A* multiplier `f = g + (NUM/DEN)·h`: the chain lookahead underestimates
+/// by about 2x because it ignores entry/exit-wire pairing between tiles. A returned
+/// path costs at most NUM/DEN times the optimum.
 const HEURISTIC_WEIGHT_NUM: DelayT = 2;
 const HEURISTIC_WEIGHT_DEN: DelayT = 1;
 
-/// Resolve the driver-BEL class for `net`. Returns [`UNKNOWN_CLASS`]
-/// when no lookahead is provided, the net has no driver (constants),
-/// the driver hasn't been placed, or its BEL type isn't recognized —
-/// any of those means we can't safely class-gate the search.
+/// [`UNKNOWN_CLASS`], which disables class gating, unless a lookahead knows the type
+/// of the net's placed driver BEL.
 pub(crate) fn driver_class_for_net(
     ctx: &Context,
     net: NetId,
@@ -47,27 +40,18 @@ pub(crate) fn driver_class_for_net(
     la.class_for_bel_type(bel_type_id).unwrap_or(UNKNOWN_CLASS)
 }
 
-/// Cost model used by the router1 A*: `pip_delay + 1` per PIP, plus a
-/// per-wire congestion penalty looked up in `wire_penalty`.
-///
-/// `pip_delay + 1` is the same per-pip cost the lookahead's `per_tile_cost`
-/// is taken from, so `h = manhattan × per_tile_cost ≤ true_cost(w, dst)`
-/// stays admissible and first-pop-optimal break is sound.
+/// `pip_delay + 1` per PIP plus `wire_penalty`; the lookahead's `per_tile_cost` comes
+/// from the same per-PIP cost, so the unweighted heuristic stays admissible.
 struct MazeCostModel<'a> {
     wire_penalty: &'a FxHashMap<WireId, DelayT>,
     bbox: Option<&'a BoundingBox>,
     lookahead: Option<&'a Lookahead>,
     /// Owner of the wires that binding-aware search may reuse.
     net: NetId,
-    /// Driver-BEL class of the net being routed. Used together with
-    /// `lookahead` to hard-gate A* expansion onto wires not reachable
-    /// from this driver class (e.g. fabric data nets are never
-    /// candidates for the GCLK backbone).
+    /// Blocks wires this driver class cannot reach, e.g. the GCLK backbone for data nets.
     driver_class: LookaheadClass,
-    /// When true, the `wire_binding` check is skipped. Used by the scoped
-    /// rip-up path to find the theoretical shortest corridor regardless of
-    /// current occupancy; the caller then inspects the returned PIPs to
-    /// decide which foreign nets need to be ripped up.
+    /// Explore mode: ignore bindings so the scoped rip-up sees the shortest
+    /// corridor and can name the nets blocking it.
     ignore_bindings: bool,
 }
 
@@ -94,12 +78,8 @@ impl<'a> MazeCostModel<'a> {
 
 impl<'a> PathCostModel for MazeCostModel<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        // Explore mode = pure Dijkstra with uniform pip cost. Non-uniform
-        // lookahead costs inflate Dijkstra visit count via stale-entry
-        // re-pops; uniform cost keeps visit count tight and bounded by the
-        // reachable wire set, not by cost-shell granularity. The caller
-        // re-computes path delay using the lookahead pip_cost after a
-        // path is found, so the timing-driven decision is unaffected.
+        // Explore mode uses uniform cost: non-uniform costs inflate visits through
+        // stale re-pops, and the caller recomputes delay on the found path anyway.
         if self.ignore_bindings {
             return 1;
         }
@@ -112,14 +92,8 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
         self.wire_penalty.get(&wire).copied().unwrap_or(0)
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        // Class-gate: a fabric net cannot legally land on clock-only
-        // wires regardless of cost. Drop them from A*'s candidate set
-        // so the search never visits them. Skipped in explore mode
-        // because the lookahead reachability bitmap can have false
-        // negatives that would hide otherwise-legitimate corridors;
-        // exploration only needs to find ANY path, and the resulting
-        // PIP list is used solely to identify blocker nets, not to
-        // commit a route.
+        // Explore mode skips the class gate: the reachability bitmap has false
+        // negatives that could hide a corridor, and explore paths are never committed.
         if self.ignore_bindings {
             return false;
         }
@@ -132,9 +106,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
             .is_some_and(|(owner, _)| owner != self.net)
     }
     fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
-        // Explore mode = pure Dijkstra: complete and provably finds any
-        // existing path. The scoped rip-up corridor probe must not miss
-        // a real path due to bounded-suboptimal weighted-A* incompleteness.
+        // Explore mode is plain Dijkstra so the corridor probe never misses a real path.
         if self.ignore_bindings {
             return 0;
         }
@@ -142,12 +114,6 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
             Some(la) => la.estimate_delay(ctx.chipdb(), wire, dst, self.driver_class),
             None => ctx.estimate_delay(wire, dst),
         };
-        // Weighted A*: multiply the admissible-but-loose chain estimate
-        // by `HEURISTIC_WEIGHT_NUM / HEURISTIC_WEIGHT_DEN` so f = g + w·h
-        // becomes more discriminating between candidates and the search
-        // prunes harder. Bounded suboptimal: any path returned costs at
-        // most `w × optimal`. Weight matches the empirically measured
-        // ratio of true_cost / h_lookahead on long IO routes (≈1.6–2.2).
         h.saturating_mul(HEURISTIC_WEIGHT_NUM) / HEURISTIC_WEIGHT_DEN
     }
     fn bboxes(&self) -> &[BoundingBox] {
@@ -205,18 +171,14 @@ pub fn astar_route(ctx: &Context, query: &MazeQuery) -> Option<Vec<PipId>> {
     .path
 }
 
-/// Exploration A*: same as [`astar_route`] but ignores `wire_binding`, so the
-/// returned path follows the theoretical shortest corridor regardless of which
-/// wires are currently claimed by other nets. Used exclusively by the scoped
-/// rip-up logic to identify the minimal set of blocker nets.
+/// [`astar_route`] ignoring bindings, so the path shows the shortest corridor and
+/// the nets that block it.
 pub fn astar_route_explore(ctx: &Context, query: &MazeQuery) -> Option<Vec<PipId>> {
     astar_route_explore_exit(ctx, query).0
 }
 
-/// [`astar_route_explore`] with the search's exit reason. A `HeapDrained`
-/// failure is an unbound-graph infeasibility proof for this bbox — it stays
-/// true for the rest of the run — while `VisitLimit` only says the budget ran
-/// out, so callers cache the former and may retry the latter.
+/// [`astar_route_explore`] with the exit reason. `HeapDrained` proves the bbox
+/// infeasible for the rest of the run and may be cached; `VisitLimit` may be retried.
 pub fn astar_route_explore_exit(
     ctx: &Context,
     query: &MazeQuery,
@@ -232,10 +194,7 @@ pub fn astar_route_explore_exit(
     (result.path, result.trace.exit)
 }
 
-/// Like [`astar_route`] but always returns an [`AStarTrace`] alongside the
-/// (optional) path. Used by router diagnostics to answer questions like
-/// "how far did A* get before giving up?". Delegates to the shared
-/// [`astar_search`] kernel.
+/// [`astar_route`] plus the [`AStarTrace`], for diagnostics.
 pub fn astar_route_with_trace(
     ctx: &Context,
     query: &MazeQuery,

@@ -9,46 +9,22 @@ use crate::placer::type_aware::TypeAwarePlacement;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-// ---------------------------------------------------------------------------
-// Cell-validity mask: O(1) "is cell `ci` allowed at `(gx, gy)`?" lookup
-// ---------------------------------------------------------------------------
-
-/// Bit-packed per-cell validity overlay on top of `TypeAwarePlacement`.
-///
-/// Every placer needs to check whether a given cell can legally land at a
-/// specific grid position before evaluating its cost. This struct answers that
-/// in O(1). It is a static pre-computation derived from `TypeAwarePlacement`:
-/// `is_valid(ci, gx, gy)` is true iff `(gx, gy)` is a valid position for the
-/// bucket of cell `cell_ids[ci]`.
-///
-/// Validity depends only on a cell's *bucket*, never on the cell, so one mask
-/// is stored per distinct bucket and cells index into it. A per-cell bitset
-/// costs `n_cells * width * height` bits -- 634 MB on FPGA01 (76660 cells,
-/// 311x223), which is a single 8.7 KB mask duplicated 76660 times. Per bucket
-/// the same information is `n_buckets * width * height` bits plus 4 bytes per
-/// cell: ~320 KB for the same design (measured: 634 MB -> 0.3 MB).
+/// Per-bucket validity bitmask answering `is_valid(ci, gx, gy)` in O(1).
+/// Validity depends only on a cell's bucket, so masks are stored per bucket and
+/// cells index them; a per-cell bitset would cost `n_cells * width * height` bits.
 pub struct CellValidityMask {
     width: i32,
     height: i32,
     n_cells: usize,
-    /// One bitmask per distinct bucket. Bit `gy*W + gx` is set iff the bucket
-    /// may occupy that position.
+    /// Bit `gy*W + gx` is set iff the bucket may occupy that position.
     bucket_masks: Vec<Vec<u64>>,
-    /// `cell_bucket[ci]` indexes `bucket_masks`. `u32::MAX` means the cell has
-    /// no valid position at all (not in the type-aware tables).
+    /// Index into `bucket_masks`; `u32::MAX` means no valid position.
     cell_bucket: Vec<u32>,
 }
 
 impl CellValidityMask {
-    /// Build from an already-constructed `TypeAwarePlacement`. For each cell i,
-    /// resolve its bucket, then mark every (gx, gy) in
-    /// `valid_xs[bucket] × valid_ys[bucket][gx]` as allowed.
-    ///
-    /// `cell_ids[i]` must correspond to the cell referred to by index `i` in
-    /// the placer's cell arrays (e.g. `idx_to_cell`). Fixed cells should still
-    /// appear in `cell_ids`; the mask will simply encode their single allowed
-    /// position via `TypeAwarePlacement` (or mark nothing if they are not in
-    /// the type-aware tables — they are never queried).
+    /// `cell_ids[i]` is the cell at placer index `i`. Cells absent from the
+    /// type-aware tables get no valid position; they are never queried.
     pub fn build(
         ctx: &Context,
         cell_ids: &[CellId],
@@ -74,7 +50,7 @@ impl CellValidityMask {
 
             let xs = match type_aware.valid_xs.get(&bucket) {
                 Some(xs) if !xs.is_empty() => xs,
-                // no valid positions (e.g. fixed/non-placeable); leave unmapped
+                // Fixed or non-placeable: leave unmapped.
                 _ => continue,
             };
             let Some(ys_map) = type_aware.valid_ys.get(&bucket) else {
@@ -134,11 +110,9 @@ impl CellValidityMask {
         }
     }
 
-    /// O(1) check. Returns false for out-of-bounds or invalid-for-cell positions.
+    /// Out-of-bounds positions are invalid.
     #[inline(always)]
-    /// Mask that permits every cell at every location. Used by cost-model
-    /// tests and probes that want to isolate the objective from arch
-    /// legality; production callers build from a `TypeAwarePlacement`.
+    /// For tests and probes that isolate the objective from arch legality.
     pub fn all_valid(n_cells: usize, width: i32, height: i32) -> Self {
         let words = ((width as usize) * (height as usize)).div_ceil(64).max(1);
         Self {
@@ -174,7 +148,6 @@ impl CellValidityMask {
         self.height
     }
 
-    /// Heap bytes held by the bitset. Diagnostic only.
     pub fn heap_bytes(&self) -> usize {
         self.bucket_masks
             .iter()
@@ -188,68 +161,37 @@ impl CellValidityMask {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Runtime mux-slot tracker: enforce shared-output-mux capacity during DCD
-// ---------------------------------------------------------------------------
-
-/// Live per-tile tracker of how many cells with external fanout occupy each
-/// tile, versus how many output-mux slots the silicon actually provides.
-///
-/// The xc7 slice physically shares one output multiplexer between a LUT and
-/// its paired FF (and similar sharing across halfslices), so a tile that has
-/// N raw BELs may only support K < N cells driving distinct external nets.
-///
-/// Capacity is derived from the chipdb: for each physical tile, count the
-/// distinct routing-node roots among every output pin of every BEL in the
-/// tile. Tiles without sharing (IOB, BUFG, BRAM) end up with capacity equal
-/// to raw BEL count.
-///
-/// The tracker exposes `try_commit` — a hard runtime gate that the placer
-/// calls right before mutating `cell_x[ci] / cell_y[ci]`. If the destination
-/// tile is full, the move is rejected and the cell stays at its current
-/// position; next sweep will re-propose.
+/// Per-tile count of cells with external fanout against the tile's distinct
+/// output-mux slots: the xc7 slice shares an output mux between a LUT and its
+/// FF, so a tile with N BELs may drive fewer than N external nets. `try_commit`
+/// is the hard gate before a cell moves; a full tile rejects the move.
 pub struct MuxSlotTracker {
-    /// Per (gx, gy): number of distinct output-mux slots.
+    /// Distinct output-mux slots per tile.
     capacity: FxHashMap<(i32, i32), u32>,
-    /// Per (gx, gy): current count of placed cells with external fanout.
-    /// Pre-populated at build time with an `AtomicU32::new(0)` entry for every
-    /// capacity-positive tile. The map's key set is frozen after build, so
-    /// concurrent readers/mutators only touch the inner atomics — no locking.
+    /// Cells with external fanout per tile. Keys are frozen after build, so
+    /// concurrent access only touches the atomics.
     used: FxHashMap<(i32, i32), AtomicU32>,
-    /// Per (gx, gy): rejection events accrued since the last drain. Used to
-    /// build the Lagrangian-multiplier pressure field that the placer reads
-    /// via `dist_cache.tile_pressure`. Same key set as `capacity`/`used`, so
-    /// no concurrent insertions — only atomic increments.
+    /// Rejections since the last drain, feeding `dist_cache.tile_pressure`.
     rejected_per_tile: FxHashMap<(i32, i32), AtomicU32>,
-    /// Per cell index: does this cell drive at least one live, user-owned net?
     drives_external: Vec<bool>,
-    /// Rejection counter for diagnostics.
     rejected: AtomicU64,
-    /// Grid origin offset — physical (loc.x, loc.y) maps to (loc.x - x0, loc.y - y0).
+    /// Physical `(loc.x, loc.y)` maps to `(loc.x - x0, loc.y - y0)`.
     x0: i32,
     y0: i32,
 }
 
 impl MuxSlotTracker {
-    /// Build the tracker. Walks every tile and counts distinct output-node
-    /// roots; classifies each cell in `cell_ids` by whether it drives
-    /// external fanout. `used` is zeroed — call `seed_positions` after.
+    /// `used` starts zeroed; call `seed_positions` after.
     pub fn build(ctx: &Context, cell_ids: &[CellId], x0: i32, y0: i32) -> Self {
         let t = std::time::Instant::now();
 
-        // Gather the active placement buckets from the movable-cell set.
-        // Then use `bels_for_bucket` as the authoritative enumeration of
-        // placeable BELs per bucket — that's what the legalizer uses and
-        // accounts for cell_type_aliases / bucket resolution.
+        // `bels_for_bucket` is what the legalizer enumerates, so cell_type_aliases
+        // resolve the same way.
         let mut active_buckets: FxHashSet<IdString> = FxHashSet::default();
         for &cid in cell_ids {
             active_buckets.insert(ctx.resolve_bucket(ctx.design.cell(cid).cell_type));
         }
 
-        // For each active bucket, walk its BELs; group by physical tile and
-        // record the BEL ids. This mirrors what `TypeAwarePlacement` does
-        // for capacity, but keeps the BEL list available so we can look up
-        // output-pin wires.
         let mut bels_per_tile: FxHashMap<(i32, i32), Vec<BelId>> = FxHashMap::default();
         for &bucket in &active_buckets {
             for bel in ctx.bels_for_bucket(bucket) {
@@ -261,8 +203,7 @@ impl MuxSlotTracker {
             }
         }
 
-        // Capacity[tile] = count of distinct output-node roots among the
-        // output pins of active-bucket BELs in that tile.
+        // Capacity is the distinct output-node roots among active-bucket BEL output pins.
         let mut capacity: FxHashMap<(i32, i32), u32> = FxHashMap::default();
         for (&tile_key, bels) in &bels_per_tile {
             let mut roots: FxHashSet<WireId> = FxHashSet::default();
@@ -281,7 +222,6 @@ impl MuxSlotTracker {
             }
         }
 
-        // Per-cell external-fanout flag.
         let drives_external: Vec<bool> = cell_ids
             .iter()
             .map(|&cid| cell_drives_external(ctx, cid))
@@ -303,9 +243,6 @@ impl MuxSlotTracker {
             t.elapsed().as_secs_f64() * 1000.0,
         );
 
-        // Pre-populate `used` with a zeroed atomic counter for every
-        // capacity-positive tile. The key set is closed after this point so
-        // concurrent callers only touch the inner atomics.
         let mut used: FxHashMap<(i32, i32), AtomicU32> = FxHashMap::default();
         used.reserve(capacity.len());
         for &key in capacity.keys() {
@@ -328,11 +265,8 @@ impl MuxSlotTracker {
         }
     }
 
-    /// Seed the live `used` counts from the current grid positions of every
-    /// external-fanout cell. `cell_gx/cell_gy` are in virtual grid coords
-    /// (same convention as `(x0, y0)` passed to `build`). Cells placed on
-    /// tiles without a capacity entry are silently untracked — they can't
-    /// be committed to anyway.
+    /// `cell_gx/cell_gy` are virtual grid coords. Cells on tiles without a
+    /// capacity entry stay untracked; nothing can be committed there.
     pub fn seed_positions(&mut self, cell_gx: &[i32], cell_gy: &[i32]) {
         for counter in self.used.values() {
             counter.store(0, Ordering::Relaxed);
@@ -352,12 +286,8 @@ impl MuxSlotTracker {
         self.drives_external.get(cell_idx).copied().unwrap_or(false)
     }
 
-    /// Read-only check: would committing this move fit under capacity?
-    /// Returns true for cells that don't drive external fanout or for
-    /// null moves (same tile). Observes the live atomic counter — good
-    /// enough to prune obviously-full destinations during a concurrent
-    /// sweep, but the authoritative check still happens in `try_commit`
-    /// (CAS against the live counter).
+    /// Racy pre-check against the live counter to prune full destinations;
+    /// `try_commit` is authoritative. True for non-external cells and same-tile moves.
     #[inline]
     pub fn would_fit(
         &self,
@@ -382,12 +312,8 @@ impl MuxSlotTracker {
         used < cap
     }
 
-    /// Hard runtime gate: try to commit the move `(from) -> (to)` for cell
-    /// `cell_idx`. Returns true if committed, false if rejected. Safe to
-    /// call concurrently from many threads — the destination counter is
-    /// updated via CAS so only `cap` commits succeed per tile.
-    ///
-    /// No-op commit (same source and destination) always succeeds.
+    /// Commits through CAS, so at most `cap` commits succeed per tile from any
+    /// number of threads. Same-tile moves always succeed.
     pub fn try_commit(
         &self,
         cell_idx: usize,
@@ -450,14 +376,9 @@ impl MuxSlotTracker {
         self.rejected.load(Ordering::Relaxed)
     }
 
-    /// Read each tile's pending rejection count (atomically resetting it to 0)
-    /// and apply an EMA update to the provided per-node pressure vector:
-    ///
-    ///   `pressure[node] = decay * pressure[node] + step * rejected_this_iter[tile]`
-    ///
-    /// `tile_to_node` maps (gx, gy) → node index. Tiles whose node index is
-    /// outside `pressure.len()` (shouldn't happen given the network grid) are
-    /// silently skipped. Returns the total reject count drained.
+    /// Drains each tile's rejection count into
+    /// `pressure[node] = decay * pressure[node] + step * rejected[tile]`.
+    /// Returns the total drained.
     pub fn drain_rejection_pressure(
         &self,
         decay: f64,
@@ -487,7 +408,6 @@ impl MuxSlotTracker {
         total
     }
 
-    /// True iff every tile has `used <= capacity`. O(populated_tiles).
     pub fn is_legal(&self) -> bool {
         for (k, counter) in &self.used {
             let used = counter.load(Ordering::Relaxed);
@@ -509,8 +429,6 @@ impl MuxSlotTracker {
             .unwrap_or(0)
     }
 
-    /// Report summary: capacity histogram + overflow tile count given the
-    /// current `used` map. Useful post-DCD or at key milestones.
     pub fn report(&self, label: &str) {
         use std::collections::BTreeMap;
         let mut cap_hist: BTreeMap<u32, u32> = BTreeMap::new();
@@ -577,9 +495,8 @@ fn cell_drives_external(ctx: &Context, cell_id: CellId) -> bool {
 mod cell_validity_mask_tests {
     use super::CellValidityMask;
 
-    /// Validity is a property of a cell's bucket, so storage must not grow
-    /// with the cell count beyond the one index per cell. The per-cell bitset
-    /// this replaced cost `n_cells * W * H` bits -- 634 MB on FPGA01.
+    /// Validity is per bucket, so storage must not grow with the cell count
+    /// beyond one index per cell.
     #[test]
     fn storage_does_not_scale_with_cell_count() {
         const W: i32 = 311;
@@ -595,7 +512,7 @@ mod cell_validity_mask_tests {
                 "storage grew by more than one u32 per cell ({small} -> {large})"
             );
 
-            // And it must be nowhere near the old per-cell bitset.
+            // Nowhere near a per-cell bitset.
             let per_cell_bitset = large * (W as usize) * (H as usize) / 8;
             assert!(
                 b < per_cell_bitset / 1000,

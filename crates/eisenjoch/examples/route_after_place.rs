@@ -29,8 +29,7 @@ fn required(var: &str) -> String {
     env::var(var).unwrap_or_else(|_| panic!("{var} must be set"))
 }
 
-/// Nets carrying at least one bound wire. The per-pass router lines carry the
-/// authoritative routed/failed split; this is the count that survives the cap.
+/// Nets carrying at least one bound wire, a count that survives the router's cap.
 fn nets_with_routing(ctx: &Context) -> (usize, usize) {
     let mut with = 0usize;
     let mut alive = 0usize;
@@ -119,8 +118,7 @@ fn main() {
         return;
     }
 
-    // A doomed sink spends ~214k pops under the kernel default, over half the
-    // router's total. EISENJOCH_ROUTE_SINK_VISITS caps that; unset keeps the default.
+    // Caps a doomed sink's search pops; unset keeps the kernel default.
     let sink_visit_limit = env::var("EISENJOCH_ROUTE_SINK_VISITS").ok().map(|v| {
         v.parse()
             .expect("EISENJOCH_ROUTE_SINK_VISITS must be an integer")
@@ -133,10 +131,8 @@ fn main() {
     });
     eprintln!("cleanup_visit_limit: {cleanup_visit_limit:?}");
 
-    // The finisher shared the negotiation cap until this knob split them, so
-    // unset it inherits `sink_visit_limit` and every earlier measurement stays
-    // comparable. `0` selects the kernel default, which scales with the sink's
-    // distance from the tree instead of sitting flat.
+    // Unset inherits `sink_visit_limit`; `0` selects the kernel default, which scales
+    // with the sink's distance from the tree.
     let finish_visit_limit = match env::var("EISENJOCH_ROUTE_FINISH_VISITS").ok() {
         None => sink_visit_limit,
         Some(v) => match v
@@ -149,9 +145,8 @@ fn main() {
     };
     eprintln!("finish_visit_limit: {finish_visit_limit:?}");
 
-    // `0` removes the finisher's wall-clock per-net deadline. Raising the pop
-    // budget raises per-sink cost by the same factor, so a fixed wall would
-    // abandon the sinks the budget was raised to reach.
+    // `0` removes the per-net deadline; a fixed wall would abandon the sinks a raised
+    // pop budget is meant to reach.
     let finish_net_deadline = match env::var("EISENJOCH_ROUTE_FINISH_DEADLINE_MS").ok() {
         None => Some(std::time::Duration::from_millis(2000)),
         Some(v) => match v
@@ -164,8 +159,7 @@ fn main() {
     };
     eprintln!("finish_net_deadline: {finish_net_deadline:?}");
 
-    // Cleanup recovers 1.4% of failed nets at 8.1s each. Skipping it asks
-    // whether the pass loop's tile congestion history converges on its own.
+    // Skipping cleanup tests whether the pass loop's congestion history converges alone.
     let skip_cleanup = env::var("EISENJOCH_ROUTE_SKIP_CLEANUP").ok().as_deref() == Some("1");
     eprintln!("skip_cleanup: {skip_cleanup}");
 
@@ -178,10 +172,7 @@ fn main() {
     let overuse = env::var("EISENJOCH_ROUTE_OVERUSE").ok().as_deref() == Some("1");
     eprintln!("overuse: {overuse}");
 
-    // Per-net bbox margin. The default 8 fences every search into a corridor
-    // holding a fraction of the fabric's ~1957 wires per tile, while the
-    // hottest tile on the chip uses ~700 of them: the residual demand fails
-    // for want of reachable capacity, not existing capacity.
+    // Per-net bbox margin; small margins fence searches away from spare capacity.
     let bbox_margin: i32 = env::var("EISENJOCH_ROUTE_BBOX_MARGIN")
         .ok()
         .map(|v| {
@@ -208,8 +199,7 @@ fn main() {
     let outcome = RasterRouter.route_nets(&mut ctx, &cfg, &nets);
     let route_secs = t_route.elapsed().as_secs_f64();
 
-    // An unrouted design is the measurement, not a crash: the error text is
-    // printed and the trajectory reported rather than propagated as a panic.
+    // An unrouted design is a measurement, not a crash.
     let (status, detail) = match &outcome {
         Ok(()) => ("complete".to_string(), String::new()),
         Err(e) => ("incomplete".to_string(), e.to_string()),

@@ -1,30 +1,18 @@
-//! Anderson acceleration for fixed-point iteration.
-//!
-//! Type-I Anderson mixing with depth m: stores last m iterates and residuals,
-//! solves a least-squares problem each step to find optimal mixing coefficients.
+//! Type-I Anderson mixing for fixed-point iteration x = g(x).
 
-/// Anderson accelerator for fixed-point iteration x = g(x).
-///
-/// Given current iterate x_k and fixed-point map g(x_k), computes an
-/// accelerated next iterate by mixing previous iterates and residuals.
 pub struct AndersonAccelerator {
-    /// Mixing depth (number of previous iterates to use).
+    /// Mixing depth.
     m: usize,
     /// Problem dimension.
     n: usize,
-    /// Ring buffer of previous residuals r_k = g(x_k) - x_k.
+    /// Ring buffer of residuals g(x_k) - x_k.
     residuals: Vec<Vec<f64>>,
-    /// Ring buffer of previous iterates x_k.
     iterates: Vec<Vec<f64>>,
-    /// Number of stored history entries.
     count: usize,
-    /// Most recent residual norm.
     last_residual_norm: f64,
 }
 
 impl AndersonAccelerator {
-    /// Create a new Anderson accelerator with mixing depth `m` and problem
-    /// dimension `n`.
     pub fn new(m: usize, n: usize) -> Self {
         Self {
             m,
@@ -36,19 +24,13 @@ impl AndersonAccelerator {
         }
     }
 
-    /// Perform one Anderson-accelerated step.
-    ///
-    /// `x` is the current iterate x_k.
-    /// `residual` is g(x_k) - x_k (the fixed-point residual).
-    /// Returns the accelerated next iterate.
+    /// `residual` is g(x) - x. Returns the accelerated next iterate.
     pub fn step(&mut self, x: &[f64], residual: &[f64]) -> Vec<f64> {
         debug_assert_eq!(x.len(), self.n);
         debug_assert_eq!(residual.len(), self.n);
 
-        // Compute and store residual norm.
         self.last_residual_norm = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
 
-        // Store current iterate and residual in ring buffer.
         if self.residuals.len() < self.m + 1 {
             self.residuals.push(residual.to_vec());
             self.iterates.push(x.to_vec());
@@ -61,7 +43,6 @@ impl AndersonAccelerator {
 
         let k = self.residuals.len().min(self.count);
 
-        // If we don't have enough history, just do simple fixed-point step.
         if k < 2 {
             let mut result = vec![0.0; self.n];
             for i in 0..self.n {
@@ -70,16 +51,12 @@ impl AndersonAccelerator {
             return result;
         }
 
-        // Solve least-squares for mixing coefficients.
-        // We want to minimize ||R_k - sum_i alpha_i * dR_i||^2
-        // where dR_i = R_{k} - R_{k-i} for i = 1..m_k.
-        let m_k = k - 1; // number of difference vectors
+        // Least squares: minimize ‖R_newest - Σ α_i dR_i‖ with dR_i = R_newest - R_{newest-i}.
+        let m_k = k - 1;
 
-        // Build difference vectors dR_i = R_newest - R_{newest-i}
         let newest = (self.count - 1) % k;
         let r_newest = &self.residuals[newest];
 
-        // Build the Gram matrix G[i][j] = <dR_i, dR_j> and vector b[i] = <dR_i, R_newest>
         let mut dr: Vec<Vec<f64>> = Vec::with_capacity(m_k);
         for i in 1..=m_k {
             let idx = ((self.count as isize - 1 - i as isize).rem_euclid(k as isize)) as usize;
@@ -88,7 +65,6 @@ impl AndersonAccelerator {
             dr.push(diff);
         }
 
-        // Solve G * alpha = b via normal equations (small m_k x m_k system).
         let mm = dr.len();
         let mut gram = vec![0.0; mm * mm];
         let mut rhs = vec![0.0; mm];
@@ -100,22 +76,17 @@ impl AndersonAccelerator {
             rhs[i] = dot(&dr[i], r_newest);
         }
 
-        // Solve via Cholesky-like approach (regularized for stability).
         let alpha = solve_small_ls(&mut gram, &mut rhs, mm);
 
-        // Compute mixed iterate:
-        // x_new = (1 - sum_alpha) * g(x_k) + sum_i alpha_i * g(x_{k-i})
-        // where g(x) = x + r
+        // x_new = (1 - Σα) g(x_newest) + Σ α_i g(x_{newest-i}), with g(x) = x + r.
         let mut result = vec![0.0; self.n];
         let sum_alpha: f64 = alpha.iter().sum();
 
-        // Start with (1 - sum_alpha) * g(x_newest) = (1 - sum_alpha) * (x + residual)
         let x_newest = &self.iterates[newest];
         for j in 0..self.n {
             result[j] = (1.0 - sum_alpha) * (x_newest[j] + r_newest[j]);
         }
 
-        // Add alpha_i * g(x_{k-i})
         for (i, &alpha_i) in alpha[..mm].iter().enumerate() {
             let idx =
                 ((self.count as isize - 1 - (i + 1) as isize).rem_euclid(k as isize)) as usize;
@@ -129,38 +100,33 @@ impl AndersonAccelerator {
         result
     }
 
-    /// Most recent residual norm ||g(x) - x||_2.
+    /// ‖g(x) - x‖₂ of the latest step.
     pub fn residual_norm(&self) -> f64 {
         self.last_residual_norm
     }
 }
 
-/// Dot product of two slices.
 #[inline]
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
-/// Solve a small m x m linear system G * alpha = rhs via Gaussian elimination
-/// with partial pivoting and Tikhonov regularization for stability.
+/// Gaussian elimination with partial pivoting on a Tikhonov-regularized m × m system.
 fn solve_small_ls(gram: &mut [f64], rhs: &mut [f64], m: usize) -> Vec<f64> {
     if m == 0 {
         return Vec::new();
     }
 
-    // Tikhonov regularization: add small epsilon to diagonal.
     let trace: f64 = (0..m).map(|i| gram[i * m + i]).sum();
     let reg = 1e-10 * (trace / m as f64).max(1e-15);
     for i in 0..m {
         gram[i * m + i] += reg;
     }
 
-    // Gaussian elimination with partial pivoting.
     let mut alpha = rhs.to_vec();
     let mut a = gram.to_vec();
 
     for col in 0..m {
-        // Partial pivoting.
         let mut max_val = a[col * m + col].abs();
         let mut max_row = col;
         for row in (col + 1)..m {
@@ -191,7 +157,6 @@ fn solve_small_ls(gram: &mut [f64], rhs: &mut [f64], m: usize) -> Vec<f64> {
         }
     }
 
-    // Back substitution.
     for col in (0..m).rev() {
         let diag = a[col * m + col];
         if diag.abs() < 1e-15 {
@@ -213,7 +178,6 @@ mod tests {
 
     #[test]
     fn simple_fixed_point() {
-        // x = g(x) where g(x) = 0.5 * x + 1 => fixed point at x = 2.
         let mut aa = AndersonAccelerator::new(3, 1);
 
         let mut x = vec![0.0];
@@ -227,9 +191,6 @@ mod tests {
 
     #[test]
     fn two_dimensional() {
-        // g(x, y) = (0.3*x + 0.1*y + 1, 0.1*x + 0.4*y + 2)
-        // Fixed point: solve (0.7x - 0.1y = 1, -0.1x + 0.6y = 2)
-        // => x ~ 1.56, y ~ 3.59
         let mut aa = AndersonAccelerator::new(3, 2);
 
         let mut x = vec![0.0, 0.0];

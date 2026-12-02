@@ -1,13 +1,11 @@
-//! Packing rule types and loading logic.
-//!
-//! Rules describe when two cells connected by a net should be clustered together.
-//! They can come from chipdb `extra_data` (explicit) or be derived from wire topology.
+//! Rules for clustering a net's driver and user, from chipdb `extra_data` or
+//! derived from wire topology.
 
 use crate::chipdb::ChipDb;
 use crate::common::IdString;
 use crate::context::Context;
 
-/// Intern a constid index to an IdString, returning EMPTY for invalid indices.
+/// `IdString::EMPTY` for an invalid constid.
 fn intern_constid(chipdb: &ChipDb, ctx: &Context, constid: i32) -> IdString {
     chipdb
         .constid_str(constid)
@@ -15,14 +13,12 @@ fn intern_constid(chipdb: &ChipDb, ctx: &Context, constid: i32) -> IdString {
         .unwrap_or(IdString::EMPTY)
 }
 
-/// Identifies a (cell_type, port) pair for rule matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CellTypePort {
     pub cell_type: IdString,
     pub port: IdString,
 }
 
-/// A packing rule: when a net connects driver to user, cluster them.
 #[derive(Debug, Clone)]
 pub struct PackingRule {
     pub driver: CellTypePort,
@@ -44,7 +40,6 @@ impl PackingRule {
         !self.is_local()
     }
 
-    /// Load from a chipdb POD structure, using context to intern strings.
     pub fn from_pod(pod: &crate::chipdb::PackingRulePod, ctx: &Context) -> Self {
         let chipdb = ctx.chipdb();
         let intern = |id: i32| intern_constid(chipdb, ctx, id);
@@ -69,7 +64,6 @@ impl PackingRule {
     }
 }
 
-/// Load packing rules from ChipInfoPod::extra_data (ChipExtraDataPod).
 pub fn load_rules_from_extra_data(ctx: &Context) -> Vec<PackingRule> {
     let Some(extra) = ctx.chipdb().chip_extra_data() else {
         return Vec::new();
@@ -83,7 +77,6 @@ pub fn load_rules_from_extra_data(ctx: &Context) -> Vec<PackingRule> {
         .collect()
 }
 
-/// Look up the direction of a named pin on a BEL.
 fn bel_pin_direction(bel: &crate::chipdb::BelDataPod, pin_name: i32) -> Option<i32> {
     bel.pins
         .get()
@@ -92,15 +85,11 @@ fn bel_pin_direction(bel: &crate::chipdb::BelDataPod, pin_name: i32) -> Option<i
         .map(|p| p.dir())
 }
 
-/// Pin direction constants matching the chipdb format.
+/// The chipdb's pin direction encoding.
 const PIN_DIR_INPUT: i32 = 0;
 const PIN_DIR_OUTPUT: i32 = 1;
 
-/// Derive packing rules from chipdb wire sharing topology.
-///
-/// For each tile type, finds wires shared by multiple BEL pins.
-/// Creates rules pairing output pins (drivers) with input pins (users)
-/// on the same shared wire.
+/// Pair output and input BEL pins that share a wire within a tile type.
 pub fn derive_rules_from_topology(ctx: &Context) -> Vec<PackingRule> {
     let chipdb = ctx.chipdb();
     let mut rules = Vec::new();
@@ -157,7 +146,6 @@ pub fn derive_rules_from_topology(ctx: &Context) -> Vec<PackingRule> {
         }
     }
 
-    // Deduplicate rules by (driver, user) pair
     rules.sort_by_key(|r| {
         (
             r.driver.cell_type.index(),
@@ -171,11 +159,8 @@ pub fn derive_rules_from_topology(ctx: &Context) -> Vec<PackingRule> {
     rules
 }
 
-/// Derive packing rules from intra-tile-type PIPs that connect a BEL output
-/// pin directly to a BEL input pin (e.g. `LUT.F → DFF.D` via the synthetic
-/// `letter → letterX` PIP). These pairs have a 1-PIP route inside the slice;
-/// without clustering the placer is free to land driver and user in different
-/// letter slots, forcing the route to leave the slice.
+/// Pair BEL pins joined by one intra-tile PIP (e.g. `LUT.F → DFF.D`), so the
+/// placer cannot split them across letter slots and force the route out of the slice.
 pub fn derive_rules_from_pips(ctx: &Context) -> Vec<PackingRule> {
     use crate::read_packed;
     let chipdb = ctx.chipdb();
@@ -261,8 +246,7 @@ pub fn derive_rules_from_pips(ctx: &Context) -> Vec<PackingRule> {
     rules
 }
 
-/// Get packing rules. Tries chipdb extra_data first, falls back to topology
-/// derivation (shared-wire + intra-tile-pip pairs).
+/// Rules from chipdb `extra_data`, else derived from shared wires and intra-tile PIPs.
 pub fn get_packing_rules(ctx: &Context) -> Vec<PackingRule> {
     let rules = load_rules_from_extra_data(ctx);
     if !rules.is_empty() {

@@ -1,7 +1,4 @@
-"""Compare init_strategy={random_bel, centroid} on sv3 15-iter opt_trans.
-
-If init basin traps the placer, centroid should yield lower HPWL / line estimate.
-"""
+"""Compare opt_trans init_strategy random_bel against centroid on sv3 (15 iterations)."""
 
 from __future__ import annotations
 

@@ -1,11 +1,6 @@
-//! Tile-level network model for FPGA placement (Beckmann formulation).
-//!
-//! One node per tile (or per coarsened group). Bilinear interpolation across
-//! tile boundaries provides smooth gradients for the optimizer.
-//!
-//! Connections:
-//! - Inter-tile: adjacent tiles connected across tile edges (4-connected)
-//! - Long-range: multi-tile span pipes from chipdb routing analysis
+//! Tile-level pipe network for the Beckmann placer: one node per tile or
+//! coarsened group, 4-connected inter-tile pipes plus long-range span pipes
+//! from chipdb routing.
 
 use crate::chipdb::{ChipDb, TileTypeTemplate};
 use crate::context::Context;
@@ -16,61 +11,53 @@ use std::sync::Arc;
 
 use super::tile_cache::SpanCostTable;
 
-/// Direction of an inter-tile pipe between two adjacent tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     East,
     South,
 }
 
-/// Pipe type: inter-tile or long-range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipeType {
     InterTile(Direction),
-    /// Long-range pipe spanning multiple coarse cells (dx, dy in coarse coords).
+    /// Spans several coarse cells; dx, dy are in coarse coords.
     LongRange {
         dx: i32,
         dy: i32,
     },
 }
 
-/// A node in the network (one per tile or coarsened group).
 #[derive(Debug, Clone)]
 pub struct Node {
-    /// Tile coordinate.
     pub tile_x: i32,
     pub tile_y: i32,
-    /// Diagnostic pressure-like field written from path costs.
+    /// Diagnostic only, written from path costs.
     pub pressure: f64,
 }
 
-/// A pipe connecting two nodes. One exists per routing span of every tile, so
-/// its size multiplies the pipe count: node indices fit u32, and nothing that
-/// is not read by the solver is kept here.
+/// One exists per routing span of every tile, so its size multiplies the pipe
+/// count: node indices fit u32 and only what the solver reads is kept.
 #[derive(Debug, Clone)]
 pub struct Pipe {
     pub from: u32,
     pub to: u32,
-    /// Base resistance (from chipdb geometry, constant).
+    /// From chipdb geometry; constant.
     pub base_resistance: f64,
-    /// Routing capacity (wire count or BEL count).
+    /// Wire count or BEL count.
     pub capacity: f64,
-    /// Expected net usage assigned to this pipe.
+    /// Expected fractional net usage.
     pub net_count: f64,
-    /// Effective conductance used in the current Laplacian (updated each iteration).
+    /// Updated each outer iteration.
     pub eff_conductance: f64,
     pub pipe_type: PipeType,
 }
 
-/// The pipe network over the FPGA tile grid.
-/// Integer-quantization scale factor for pipe costs (`int_cost = round(f64_cost * DIST_SCALE)`).
-/// Chosen so 2-digit precision survives the quantization (BPR steps on r_eff
-/// of 0.01 are distinguishable) and typical paths fit comfortably in u32.
+/// `int_cost = round(f64_cost * DIST_SCALE)`: keeps 0.01 steps of r_eff distinct
+/// while typical paths fit in u32.
 pub const DIST_SCALE: f64 = 100.0;
 
-/// Quantize a hardening-history value into the integer cost domain. Unlike
-/// `pipe_costs_int` there is no `max(1)` floor: a pipe with no history must
-/// add exactly zero, or every edge would silently gain a unit of cost.
+/// No `max(1)` floor, unlike `pipe_costs_int`: a pipe with no history must add
+/// exactly zero.
 #[inline]
 pub fn hist_to_int(h: f64) -> u32 {
     if h <= 0.0 {
@@ -84,34 +71,19 @@ pub fn hist_to_int(h: f64) -> u32 {
     }
 }
 
-/// Grid-structured view over the pipe set used by the Fast Sweeping solver.
-///
-/// The pipe network is a regular WxH tile grid plus a sparse set of long-range
-/// pipes. FSM needs O(1) access to the cardinal pipe index at each tile edge;
-/// `pipe_e[y*w + x]` is the pipe from (x,y) to (x+1,y) (or `u32::MAX` if
-/// absent), and `pipe_s[y*w + x]` is the pipe from (x,y) to (x,y+1).
-///
-/// Costs are read through `PipeNetwork::pipe_costs_int[pipe_idx]`, so BPR
-/// refreshes flow through naturally without needing to rebuild this struct.
+/// Cardinal pipe indices per tile for the Fast Sweeping solver. Costs are read
+/// live from `PipeNetwork::pipe_costs_int`, so BPR refreshes need no rebuild.
 pub struct TileGrid {
-    /// Pipe index for the East-going edge out of (x, y). `u32::MAX` means no
-    /// such pipe (chip boundary or pruned connection). Size = `width * height`;
-    /// the x = width-1 column is always `u32::MAX`.
+    /// Pipe from (x, y) to (x+1, y), or `u32::MAX`; the last column is always `u32::MAX`.
     pub pipe_e: Vec<u32>,
-    /// Pipe index for the South-going edge out of (x, y). `u32::MAX` means no
-    /// such pipe. Size = `width * height`; the y = height-1 row is always
-    /// `u32::MAX`.
+    /// Pipe from (x, y) to (x, y+1), or `u32::MAX`; the last row is always `u32::MAX`.
     pub pipe_s: Vec<u32>,
-    /// Indices into `PipeNetwork::pipes` of every `LongRange` pipe. FSM relaxes
-    /// these as a sparse step between sweep rounds.
+    /// Every `LongRange` pipe, relaxed between sweep rounds.
     pub long_pipes: Vec<u32>,
 }
 
-/// Build a `TileTypeTemplate` for every tile type in the chipdb.
-///
-/// Each type is represented by its first-seen tile instance; types with no
-/// instance get an empty template. Empty types still occupy a slot so
-/// `templates[tile_type_index(tile)]` is always in bounds.
+/// Each type uses its first-seen tile instance; unseen types get an empty
+/// template so `templates[tile_type_index(tile)]` stays in bounds.
 pub(crate) fn build_tile_templates(chipdb: &ChipDb) -> Vec<TileTypeTemplate> {
     let num_tt = chipdb.num_tile_types();
     let num_tiles = chipdb.num_tiles();
@@ -133,29 +105,17 @@ pub(crate) fn build_tile_templates(chipdb: &ChipDb) -> Vec<TileTypeTemplate> {
     out
 }
 
-/// CSR adjacency over the pipe set: every pipe is listed under both of its
-/// endpoints, in pipe order, since the solvers traverse pipes in either
-/// direction.
-///
-///   - `offsets[n+1]` gives node `n`'s edge range in `neighbors` / `pipe_idx`.
-///   - `neighbors[e]` is the pre-resolved neighbor node, saving a random read
-///     of `pipes[pipe_idx]` just to recover `from`/`to`.
-///   - `pipe_idx[e]` keeps the original pipe index for cost lookups and usage
-///     accounting.
-///
-/// Memory: `2 * n_pipes * (4 + 4 + 4 + 4)` bytes including the cost columns.
+/// CSR adjacency: every pipe is listed under both endpoints, in pipe order,
+/// since the solvers traverse pipes both ways. `neighbors[e]` is pre-resolved to
+/// save a random read of `pipes[pipe_idx[e]]`.
 pub struct FlatAdjacency {
     pub offsets: Vec<u32>,
     pub neighbors: Vec<u32>,
     pub pipe_idx: Vec<u32>,
-    /// Per-edge u32-quantised cost, refreshed in lockstep with
-    /// `PipeNetwork::pipe_costs_int` / `SpanCostTable::costs_int`. Lives next
-    /// to `neighbors` so the Dijkstra hot loop streams it sequentially instead
-    /// of scattering into the pipe_costs_int array (9 MB) via `pipe_idx`.
+    /// Per-edge copy of the integer cost, refreshed with `pipe_costs_int`, so the
+    /// Dijkstra hot loop streams it instead of scattering through `pipe_idx`.
     pub cost_int: Vec<u32>,
-    /// Per-edge f32 cost for the link-likelihood weighting. f32 is sufficient
-    /// at `DIST_SCALE=100` and halves the footprint vs f64 (18 MB vs 36 MB
-    /// for 4.5 M edges), keeping the hot working set inside L3.
+    /// f32 suffices at `DIST_SCALE=100` and halves the hot working set.
     pub cost_f: Vec<f32>,
 }
 
@@ -199,7 +159,6 @@ impl FlatAdjacency {
 }
 
 impl TileGrid {
-    /// Build the cardinal / long-pipe index arrays from the final pipe list.
     pub(crate) fn build(pipes: &[Pipe], nodes: &[Node], width: i32, height: i32) -> Self {
         let w = width as usize;
         let h = height as usize;
@@ -260,58 +219,36 @@ impl TileGrid {
 pub struct PipeNetwork {
     pub nodes: Vec<Node>,
     pub pipes: Vec<Pipe>,
-    /// Per-pipe routing cost `1.0 / eff_conductance`. Refreshed alongside
-    /// `eff_conductance` in `update_effective_conductance`. Hot Dijkstra loop
-    /// reads this directly instead of recomputing `1.0 / g` per edge visit.
+    /// `1.0 / eff_conductance`, cached for the Dijkstra hot loop.
     pub pipe_costs: Vec<f64>,
-    /// Per-pipe congestion **history** — PathFinder's `h` term. Grows by
-    /// `step * base * overflow / eff_capacity` each outer iter for every pipe
-    /// over capacity and **never decays**; that permanence is the whole point.
-    /// The EMA on `net_count` smooths the *load*; this prices the *dual* of the
-    /// capacity constraint, so present-cost-only limit cycles cannot re-form.
-    /// Added to `pipe_cost`/`pipe_cost_int` on top of the BPR term, so it flows
-    /// into the span-cost table path and the flat path alike. Zero everywhere
-    /// when `hardening_step == 0.0`.
+    /// PathFinder `h` term: an over-capacity pipe accrues
+    /// `step * base * overflow / eff_capacity` each outer iteration and it never
+    /// decays, so present-cost limit cycles cannot re-form. Zero when
+    /// `hardening_step == 0.0`.
     pub pipe_history: Vec<f64>,
-    /// u32-quantized copy of `pipe_costs` used by the bucket-Dial Dijkstra.
-    /// `int = max(1, (pipe_costs * DIST_SCALE).round() as u32)`; the `max(1)`
-    /// guarantees strictly-positive integer weights (required for Dial).
+    /// `max(1, round(pipe_costs * DIST_SCALE))`; Dial needs strictly positive weights.
     pub pipe_costs_int: Vec<u32>,
-    /// Cache-backed span-template costs. Disabled in the flat model.
+    /// Disabled in the flat model.
     pub span_cost_table: SpanCostTable,
-    /// CSR adjacency, the only adjacency the network keeps. Built once at
-    /// construction.
     pub flat_adjacency: FlatAdjacency,
-    /// Per-tile-type internal PIP templates. Populated when the chipdb is
-    /// available (production `from_context` path); empty in test fixtures.
-    /// Indexed by `tile_type_index` returned by the chipdb.
+    /// Indexed by `tile_type_index`; empty in test fixtures.
     pub tile_templates: Arc<Vec<TileTypeTemplate>>,
-    /// Grid-structured view for the Fast Sweeping solver. Derived from `pipes`
-    /// at network construction; pipe costs are read live from `pipe_costs_int`
-    /// so this struct does not need to be rebuilt between outer iters.
     pub tile_grid: TileGrid,
-    /// Representative tile type for each network node.
     pub tile_type_by_node: Vec<u16>,
-    /// Tile grid dimensions.
     pub width: i32,
     pub height: i32,
-    /// Grid origin offset: the virtual grid starts at (x0, y0) in physical coordinates.
+    /// The virtual grid starts at (x0, y0) in physical coordinates.
     pub x0: i32,
     pub y0: i32,
-    /// Number of tiles with zero BELs (routing-only, BRAM, etc.).
     pub zero_bel_tiles: usize,
-    /// Total BEL count across all tiles.
     pub total_bels: usize,
-    /// Coarsening factor: C×C tiles grouped into one node.
+    /// C×C tiles per node.
     pub coarsen: usize,
 }
 
-/// Skip pipe enumeration entirely, via `EISENJOCH_OT_SKIP_PIPES=1`.
-///
-/// Only sound when nothing reads the pipe graph: no Dijkstra, no BPR. That is
-/// exactly the pure-analytic configuration (`EISENJOCH_OT_ANALYTIC_UNTIL` >=
-/// `EISENJOCH_OT_MAX_ITERS`), where the placer needs node coordinates and nothing
-/// else. Measured on FPGA01: the build is 52.8 s of a 106.6 s placer span.
+/// `EISENJOCH_OT_SKIP_PIPES=1` skips pipe enumeration. Sound only when nothing
+/// reads the pipe graph, i.e. pure-analytic runs (`EISENJOCH_OT_ANALYTIC_UNTIL`
+/// >= `EISENJOCH_OT_MAX_ITERS`).
 pub fn skip_pipes() -> bool {
     use std::sync::OnceLock;
     static SKIP: OnceLock<bool> = OnceLock::new();
@@ -328,17 +265,9 @@ impl PipeNetwork {
         }
     }
 
-    /// Build a network at the given resolution scale.
-    ///
-    /// `scale` controls grid granularity:
-    ///   - 0.0 → 1×1 grid (whole chip = 1 node)
-    ///   - 0.5 → coarsened: ~74×105 nodes (groups of 2×2 tiles)
-    ///   - 1.0 → tile-level: 148×209 nodes (one per tile)
-    ///
-    /// For scale < 1.0: coarsen = max(1, round(1/scale)), groups C×C tiles.
-    /// For scale >= 1.0: one node per tile.
-    ///
-    /// Cell positions are always in tile coordinates.
+    /// `scale <= 0` gives one node for the chip, `scale < 1` groups
+    /// `round(1/scale)`² tiles per node, `scale >= 1` one node per tile. Cell
+    /// positions stay in tile coordinates.
     pub fn from_context(ctx: &Context, scale: f64) -> Self {
         let full_w = ctx.chipdb().width();
         let full_h = ctx.chipdb().height();
@@ -359,10 +288,8 @@ impl PipeNetwork {
 
         let x0 = 0;
         let y0 = 0;
-        // Helper: node index for coarse cell (cx, cy).
         let idx = |cx: i32, cy: i32| -> usize { (cy * w + cx) as usize };
 
-        // Create nodes: one per coarse cell.
         let mut nodes = Vec::with_capacity(n_coarse);
         for cy in 0..h {
             for cx in 0..w {
@@ -391,11 +318,9 @@ impl PipeNetwork {
         let total_nodes = nodes.len();
         let mut pipes = Vec::new();
 
-        // 1. Aggregate tile properties into coarse cells and build connectivity.
         let mut zero_bel_tiles = 0usize;
         let mut total_bels = 0usize;
 
-        // Aggregate BEL count and routing capacity per coarse cell.
         let mut coarse_bels = vec![0usize; n_coarse];
         let mut coarse_routing = vec![0usize; n_coarse];
         for fy in 0..full_h {
@@ -420,49 +345,28 @@ impl PipeNetwork {
             "  BUILD_T coarse_aggregate: {:.1}s",
             t_build.elapsed().as_secs_f64()
         );
-        // Build span histograms first — one source of truth for both span-1
-        // (inter-tile) and span-N (long-range) pipe capacities.
-        // Only the gated pipe loop below consumes this, and it walks every pip
-        // in the chipdb to build it.
+        // Only the gated pipe loop consumes this, and building it walks every chipdb pip.
         let span_histograms = if skip_pipes() {
             Default::default()
         } else {
             build_span_histograms(ctx.chipdb())
         };
 
-        // Unified pipe creation: one aggregation pass per coarse cell sums
-        // `span_histograms` entries across ALL fine tiles inside the cell,
-        // keyed by coarse (cdx, cdy). Each unique delta becomes one directed
-        // outgoing pipe whose `capacity` reflects the real wires of that span
-        // that ORIGINATE in the source coarse cell. A wire of delta (+dx, +dy)
-        // at the source is physically distinct from a wire of delta (-dx, -dy)
-        // at the destination, so both must be emitted to preserve capacity.
-        //
-        //   base_resistance = sqrt(|cdx| + |cdy|)   (r1 = 1; same model for all spans)
-        //   capacity        = summed wire_count
-        // A coarse cell is "truly NULL" iff every fine tile inside it has no
-        // BELs AND no wires AND no pips. Such a cell represents dead silicon
-        // (padding / corner gaps in the composite fabric) — the placer can
-        // never land a cell there (CellValidityMask already disallows it), and
-        // routing through it is meaningless. Skipping it as both pipe source
-        // and destination prunes phantom edges without breaking connectivity,
-        // because genuine pure-routing tiles (INT_L, HCLK, CLK_HROW) have
-        // wires/pips and stay in the graph.
+        // One directed pipe per coarse cell and coarse delta, with capacity summed
+        // over the wires originating there; a (+dx, +dy) wire at the source differs
+        // from a (-dx, -dy) one at the destination, so both are emitted. Cells with
+        // no BELs and no routing are dead silicon, skipped as source and destination.
         let is_null_coarse = |ci: usize| coarse_bels[ci] == 0 && coarse_routing[ci] == 0;
         let n_null_coarse: usize = (0..n_coarse).filter(|&ci| is_null_coarse(ci)).count();
 
         let coarsen_i = coarsen as i32;
-        // Pipe base-cost exponent: base = span^exp. exp=0.5 (sqrt) prices long
-        // lines as a delay/resistance proxy (current default). exp=1.0 makes the
-        // base cost linear in span, so the driver-star Dijkstra distance tracks
-        // routed wirelength (matches an HPWL/wirelength objective like elfPlace).
+        // `EISENJOCH_OT_PIPE_COST_EXP`: base = span^exp. 0.5 prices long lines as a
+        // delay proxy; 1.0 makes distance track routed wirelength.
         let pipe_cost_exp = crate::env::var::<f64>("EISENJOCH_OT_PIPE_COST_EXP").unwrap_or(0.5);
         let mut n_span1 = 0usize;
         let mut n_long_range = 0usize;
         let mut n_skipped_null_src = 0usize;
         let mut n_skipped_null_dst = 0usize;
-        // Pure-analytic placement reads only node coordinates, so enumerating
-        // 2.5 M pipes off the chipdb is 52.8 s of pure waste there.
         if !skip_pipes() {
             for cy in 0..h {
                 for cx in 0..w {
@@ -492,9 +396,8 @@ impl PipeNetwork {
                                     *coarse_agg.entry((cdx, cdy)).or_insert(0) += wire_count;
                                 }
                             }
-                            // Span-1 fallback: accumulate only for fine tiles that
-                            // actually have an east/south neighbor (avoids OOB in
-                            // estimate_wire_count).
+                            // Only tiles with an east/south neighbour, which
+                            // `estimate_wire_count` requires.
                             if (fx as i32) + 1 < full_w {
                                 fallback_east +=
                                     estimate_wire_count(ctx, fx as i32, fy as i32, Direction::East);
@@ -563,9 +466,6 @@ impl PipeNetwork {
             n_long_range,
         );
 
-        // Per-span capacity summary: gives a clear read on what wire resources
-        // are actually modeled for each span bucket. Useful to sanity-check
-        // whether the span-1 pipes are being sized from the right histograms.
         {
             use rustc_hash::FxHashMap as _Map;
             let mut by_span: _Map<i32, (usize, f64, f64, f64, f64)> = _Map::default();
@@ -600,8 +500,6 @@ impl PipeNetwork {
                 );
             }
 
-            // Location of thin span-1 wires (cap<=2): tile-type pair histogram.
-            // Answers "where are these bottlenecks on the device?"
             let mut thin_by_tt: _Map<(String, String), usize> = _Map::default();
             let mut n_thin = 0usize;
             let coarsen_i32 = coarsen as i32;
@@ -627,7 +525,6 @@ impl PipeNetwork {
                 let tt = ctx.chipdb().tile_by_xy(tfx, tfy);
                 let fname = ctx.chipdb().tile_type_name(ft).to_string();
                 let tname = ctx.chipdb().tile_type_name(tt).to_string();
-                // Normalize pair (a,b) with a<=b for deduplication.
                 let key = if fname <= tname {
                     (fname, tname)
                 } else {
@@ -646,10 +543,6 @@ impl PipeNetwork {
             }
         }
 
-        // Unified sqrt pricing: base = r1 × sqrt(span) with r1 = 1. Set at
-        // pipe-creation time for both InterTile (span=1, base=1) and LongRange
-        // (span=N, base=sqrt(N)). Wire count is already baked into `capacity`;
-        // congestion-dependent R_eff rides on top via `ResistanceModel`.
         eprintln!(
             "  Pipe cost: span^{:.2} model (r1=1), span-1={:.3}, span-12={:.3}, 2×span-6={:.3}, 12×span-1={:.3}",
             pipe_cost_exp,
@@ -707,25 +600,20 @@ impl PipeNetwork {
         net
     }
 
-    /// Index of node at tile (tx, ty).
     #[inline]
     pub fn node_index(&self, tx: i32, ty: i32) -> usize {
         (ty * self.width + tx) as usize
     }
 
-    /// Number of tiles with zero BELs.
     pub fn num_zero_bel_tiles(&self) -> usize {
         self.zero_bel_tiles
     }
 
-    /// Number of nodes in the network.
-    /// Convert tile coordinate to network coordinate (accounts for coarsening).
     #[inline]
     pub fn tile_to_net(&self, tile_coord: f64) -> f64 {
         tile_coord / self.coarsen as f64
     }
 
-    /// Convert network coordinate back to tile coordinate.
     #[inline]
     pub fn net_to_tile(&self, net_coord: f64) -> f64 {
         net_coord * self.coarsen as f64
@@ -735,7 +623,6 @@ impl PipeNetwork {
         self.nodes.len()
     }
 
-    /// Number of pipes in the network.
     pub fn num_pipes(&self) -> usize {
         self.pipes.len()
     }
@@ -748,9 +635,8 @@ impl PipeNetwork {
         (to.tile_x - from.tile_x, to.tile_y - from.tile_y)
     }
 
-    /// Hardening history for a pipe, or 0.0 when the term is disabled.
-    /// Read through this so the span-cost table (which buckets pipes by
-    /// *type*, not identity) cannot silently drop the per-pipe component.
+    /// Read through this so the span-cost table, which buckets pipes by type,
+    /// cannot drop the per-pipe history.
     #[inline]
     pub fn pipe_hist(&self, pipe_idx: usize) -> f64 {
         self.pipe_history.get(pipe_idx).copied().unwrap_or(0.0)
@@ -786,15 +672,10 @@ impl PipeNetwork {
         bpr.saturating_add(hist_to_int(self.pipe_hist(pipe_idx)))
     }
 
-    /// Populate the per-edge cost arrays in `flat_adjacency` from the current
-    /// `pipe_cost` / `pipe_cost_int` (which already routes through the span
-    /// cost table when enabled). Call after every `update_effective_conductance`
-    /// or `rebuild_span_cost_table*` so the Dijkstra hot path reads the packed
-    /// per-edge costs sequentially instead of scattering through `pipe_idx`.
+    /// Call after every `update_effective_conductance` or
+    /// `rebuild_span_cost_table*` so the packed per-edge costs stay current.
     pub fn refresh_flat_edge_costs(&mut self) {
         let n_edges = self.flat_adjacency.pipe_idx.len();
-        // Split borrows so we can write into flat_adjacency while reading from
-        // self.pipe_costs / pipe_costs_int / span_cost_table.
         let pipe_idx = self.flat_adjacency.pipe_idx.as_slice();
         let cost_int_dst = self.flat_adjacency.cost_int.as_mut_slice();
         let cost_f_dst = self.flat_adjacency.cost_f.as_mut_slice();
@@ -829,7 +710,6 @@ impl PipeNetwork {
         }
     }
 
-    /// Reset all dynamic state (pressures, net counts, history).
     pub fn reset(&mut self) {
         self.nodes.par_iter_mut().for_each(|node| {
             node.pressure = 0.0;
@@ -840,13 +720,8 @@ impl PipeNetwork {
         self.pipe_history.iter_mut().for_each(|h| *h = 0.0);
     }
 
-    /// The pipe joining nodes `a` and `b`, preferring one built `a -> b`.
-    ///
-    /// Pipes are built per source cell, so a pair can carry one in each
-    /// direction; a symmetric key would silently keep whichever came last.
-    /// The reverse pipe still serves, since the solvers traverse pipes both
-    /// ways. Scans `a`'s adjacency rather than holding a pipe-count-sized map
-    /// that only the Bresenham templates ever read.
+    /// Prefers a pipe built `a -> b`; the reverse pipe also serves, since the
+    /// solvers traverse pipes both ways.
     pub fn pipe_between(&self, a: usize, b: usize) -> Option<usize> {
         let adj = &self.flat_adjacency;
         let mut reverse = None;
@@ -863,11 +738,8 @@ impl PipeNetwork {
         reverse
     }
 
-    /// Print a per-span pipe utilization histogram. For each span bucket emits
-    /// pipe count, total raw usage / capacity, and effective ratio percentiles
-    /// (p50/p90/p99/max). `effective ratio` divides raw usage by `capacity *
-    /// borrow_slack(span)` to match the BPR resistance model. Used to verify
-    /// whether the placer is actually saturating short-span pipes.
+    /// Per-span utilization percentiles against `capacity * borrow_slack(span)`,
+    /// as the BPR model measures it.
     pub fn report_span_utilization(&self, label: &str) {
         use super::resistance::borrow_slack;
         let mut by_span: FxHashMap<i32, Vec<(f64, f64)>> = FxHashMap::default();
@@ -925,19 +797,8 @@ impl PipeNetwork {
         }
     }
 
-    /// Build a 1D chain network for a single axis.
-    ///
-    /// `axis = 'x'`: chain of W nodes (one per column), connected left-to-right.
-    ///   Grid shape: width=W, height=1. Positions mapped as cell_x → node index.
-    ///
-    /// `axis = 'y'`: chain of H nodes (one per row), connected top-to-bottom.
-    ///   Grid shape: width=1, height=H. Positions mapped as cell_y → node index.
-    ///
-    /// Conductance between adjacent nodes = sum of wire counts across the boundary.
-    /// Capacity = sum of BELs in each column (x) or row (y).
-    ///
-    /// On a 1D chain, effective resistance is LINEAR in distance (not logarithmic),
-    /// producing a constant gradient that matches HPWL equilibrium.
+    /// 1D chain over columns (`axis = 'x'`) or rows (`'y'`), capacity being the
+    /// BELs per column or row.
     pub fn from_context_1d(ctx: &Context, axis: char, _scale: f64) -> Self {
         let full_w = ctx.chipdb().width();
         let full_h = ctx.chipdb().height();
@@ -948,7 +809,6 @@ impl PipeNetwork {
             _ => panic!("axis must be 'x' or 'y'"),
         };
 
-        // Create nodes: one per column (x-chain) or one per row (y-chain).
         let mut nodes = Vec::with_capacity(chain_len);
         for i in 0..chain_len {
             let (tx, ty) = match axis {
@@ -965,7 +825,6 @@ impl PipeNetwork {
         let total_nodes = nodes.len();
         let mut pipes = Vec::new();
 
-        // Aggregate BEL counts per column/row and build chain connectivity.
         let mut bels_per_node = vec![0usize; chain_len];
         let mut zero_bel_tiles = 0usize;
 
@@ -985,12 +844,9 @@ impl PipeNetwork {
             }
         }
 
-        // Build chain pipes: node[i] <-> node[i+1].
-        // Use UNIT conductance (g=1, R=1) for all pipes. On a 1D chain with
-        // unit conductance, effective resistance between nodes i and j is |i-j|,
-        // giving a constant pressure gradient -- exactly matching HPWL equilibrium.
-        // Using physical wire counts would make the chain too conductive (all wires
-        // across the orthogonal dimension are summed), producing tiny gradients.
+        // Unit conductance: effective resistance between i and j is |i-j|,
+        // matching HPWL. Physical wire counts would sum the whole orthogonal
+        // dimension and flatten the gradient.
         for i in 0..(chain_len - 1) {
             let g = 1.0;
             let cap = (bels_per_node[i] as f64 + bels_per_node[i + 1] as f64) / 2.0;
@@ -1072,7 +928,6 @@ fn add_pipe(
     });
 }
 
-/// Estimate routing capacity between adjacent tiles in the given direction.
 fn estimate_wire_count(ctx: &Context, x: i32, y: i32, direction: Direction) -> usize {
     let tile = ctx.chipdb().tile_by_xy(x, y);
     let tt = ctx.chipdb().tile_type(tile);
@@ -1094,59 +949,28 @@ fn estimate_wire_count(ctx: &Context, x: i32, y: i32, direction: Direction) -> u
     (min_cap / 4).max(1)
 }
 
-/// Per tile-type histogram: maps composite-grid (dx, dy) -> wire_count.
-/// Exactly one entry is emitted per non-internal physical wire at its
-/// max-reach composite delta (Model A: hypergraph wire approximated by its
-/// longest physical end-to-end reach; short-span usage handled separately by
-/// the BPR congestion function's mild-overflow tolerance).
+/// Composite-grid (dx, dy) -> wire_count for one tile type; each non-internal
+/// wire counts once, at its max-reach delta.
 type SpanHistogram = FxHashMap<(i32, i32), usize>;
 
-/// True for wires excluded from span histograms: constant (GND/VCC) wires and
-/// the dedicated global network. Both can span the whole chip and would
-/// otherwise corrupt the coarse pipe capacity model with pipes whose span
-/// exceeds anything general routing offers. Read from the chipdb's
-/// `const_value` and global-buffer flags, not from wire names.
+/// Constant (GND/VCC) and global-network wires, which can span the chip and
+/// would corrupt the span capacity model. Read from chipdb flags, not names.
 fn is_global_network_wire(chipdb: &ChipDb, wire: crate::chipdb::WireId) -> bool {
     let wire = chipdb.canonical_wire(wire);
     chipdb.wire_info(wire).const_value != 0 || chipdb.global_network().contains(&wire)
 }
 
-/// Analyze chipdb routing node shapes to build per-tile-type span histograms.
-///
-/// The chipdb is already composite-compressed: each tile is one composite
-/// column (CLBLL_L+INT_L+INT_R+CLBLM_R absorbed into one CLB tile type,
-/// X-stride=1 in composite grid, Y-stride=1). A wire's node-shape
-/// `tile_wires` list therefore gives tap offsets DIRECTLY in composite-grid
-/// units relative to the home tile.
-///
-/// Under Model A (one-wire-one-entry, max reach):
-///   * internal wires (all taps at dx=dy=0) are absorbed into the tile type
-///     and contribute nothing to the fabric-level pipe graph.
-///   * non-internal wires emit exactly one histogram entry at their farthest
-///     composite tap (max Manhattan distance), canonicalized to the positive
-///     half-plane so that a wire and its mirror at the destination tile
-///     merge into the same key.
-///
-/// Short-span usage of long wires (hex wires serving span-3 nets, etc.) is
-/// NOT modelled here; the BPR congestion function is tuned to accept mild
-/// short-span overflow at a penalty, which is the placer's budgeted way of
-/// representing that flexibility without double-counting physical wires.
-///
-/// Global-network wires (GCLK/HCLK/VCC/GND/CLK_HROW/CLK_BUFG) are filtered by
-/// name: they are dedicated clock/power networks, not span-wire routing
-/// resources.
-///
-/// Per-tile-type representative picker: for each tile type, pick the shape
-/// with the most distinct non-zero reach keys (typically an interior shape
-/// rather than a chip-boundary corner with missing neighbours).
+/// The chipdb is composite-compressed, so `tile_wires` offsets are already in
+/// composite-grid units. Internal wires contribute nothing; others count once
+/// at their farthest tap, canonicalized to the positive half-plane so a wire
+/// and its mirror share a key. Short-span use of long wires is left to the BPR
+/// borrow slack. Each type uses its richest shape, so a corner tile cannot drop
+/// connectivity.
 fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
     let num_tt = chipdb.num_tile_types();
     let num_tiles = chipdb.num_tiles();
     let mut histograms = vec![SpanHistogram::default(); num_tt];
 
-    // Helper: compute a wire's canonical max-reach composite delta, or None if
-    // the wire is a global-network wire, has no node shape, or is fully
-    // internal to the home composite tile (absorbed, not exposed to fabric).
     let wire_reach = |tile: i32, wire_idx: usize| -> Option<(i32, i32)> {
         let wid = crate::chipdb::WireId::new(tile, wire_idx as i32);
         if is_global_network_wire(chipdb, wid) {
@@ -1178,11 +1002,6 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
         Some((kdx, kdy))
     };
 
-    // Enumerate all unique (tile_type, tile_shape) combinations and pick the
-    // richest shape per tile type. "Richest" = highest count of distinct
-    // non-zero reach keys across all non-internal wires in that shape. This
-    // avoids the single-representative bug where a corner tile with no east
-    // neighbours dropped all horizontal connectivity.
     let mut seen: FxHashMap<(i32, i32), i32> = FxHashMap::default();
     for tile in 0..num_tiles {
         let tt = chipdb.tile_type_index(tile);
@@ -1222,7 +1041,6 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
         }
     }
 
-    // Log summary.
     let total_entries: usize = histograms.iter().map(|h| h.len()).sum();
     let max_span = histograms
         .iter()
@@ -1260,8 +1078,7 @@ mod flat_adjacency_tests {
     }
 
     /// The solvers sum over a node's edges in adjacency order, so the CSR must
-    /// list each node's pipes in pipe order, exactly as the per-node lists it
-    /// replaced did, or every label shifts in the last bits.
+    /// list each node's pipes in pipe order or every label shifts in the last bits.
     #[test]
     fn flat_adjacency_lists_each_nodes_pipes_in_pipe_order() {
         // Diamond 0-1, 0-2, 1-3, 2-3, plus a reverse 1->0 and a self loop.
@@ -1343,8 +1160,8 @@ mod flat_adjacency_tests {
         assert_eq!(net.pipe_between(0, 2), None);
     }
 
-    /// One `Pipe` exists per routing span of every tile (2.5 M on a 311x223
-    /// grid), so its size is the network's footprint. It was 88 B.
+    /// One `Pipe` exists per routing span of every tile, so its size is the
+    /// network's footprint.
     #[test]
     fn pipe_stays_small() {
         assert!(

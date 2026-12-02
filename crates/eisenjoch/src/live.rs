@@ -1,17 +1,7 @@
-//! The place-and-route state, captured for a viewer in the same process.
-//!
-//! A viewer and the flow's [`Context`] share one [`Live`]. The viewer calls
-//! [`Live::request`] each time it wants a fresh picture and reads
-//! [`Live::latest`]. The flow captures its state only after a request, at the
-//! next iteration that a placer or router offers through
-//! [`Context::offer_live`], so the viewer's request rate sets the capture rate
-//! and an unwatched flow pays one atomic load per iteration. [`Live::cancel`]
-//! stops the flow at its next offer.
-//!
-//! A frame names each placed cell's BEL as `tile/bel` and each routed net's
-//! wires in the `ROUTING` attribute's `wire;pip;strength` form, so it applies
-//! to the packed netlist that [`Live::latest`] returns beside it. A cell or
-//! net that a frame leaves out is unplaced or unrouted.
+//! Place-and-route state captured for an in-process viewer. The flow captures
+//! only after [`Live::request`], at its next [`Context::offer_live`], so an
+//! unwatched flow pays one atomic load per offer. Cells and nets a frame omits
+//! are unplaced or unrouted.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +18,6 @@ pub type PlannedNet = (NetId, Vec<(WireId, Option<PipId>)>);
 
 /// Where a frame reads routing from.
 pub enum LiveRouting<'a> {
-    /// The wires bound in the context.
     Bound,
     /// A router's working plans.
     Planned(&'a [PlannedNet]),

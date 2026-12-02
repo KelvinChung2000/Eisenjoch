@@ -6,10 +6,6 @@ fn make_pool() -> IdStringPool {
     IdStringPool::new()
 }
 
-// =========================================================================
-// Helper unit tests
-// =========================================================================
-
 #[test]
 fn test_parse_bit_value_signal() {
     let val = serde_json::json!(42);
@@ -93,10 +89,6 @@ fn test_port_bit_name_multi() {
     assert_eq!(port_bit_name("data", 3, 4), "data[3]");
 }
 
-// =========================================================================
-// Integration tests: minimal blinky design
-// =========================================================================
-
 const BLINKY_JSON: &str = r#"{
     "creator": "Yosys 0.9+4081",
     "modules": {
@@ -164,7 +156,6 @@ fn test_blinky_has_cells() {
     let pool = make_pool();
     let design = parse_json(BLINKY_JSON, &pool).unwrap();
 
-    // Should have: lut0, $PACKER_GND, $PACKER_VCC, $io$clk, $io$led
     let lut0_id = pool.intern("lut0");
     assert!(design.cell_by_name(lut0_id).is_some());
 
@@ -202,17 +193,15 @@ fn test_blinky_lut_ports() {
     let cell_idx = design.cell_by_name(lut0_id).unwrap();
     let cell = design.cell(cell_idx);
 
-    // Check port A exists and is input
     let port_a = pool.intern("A");
     assert!(cell.port(port_a).is_some());
     assert_eq!(cell.port_type(port_a), Some(PortType::In));
-    assert!(cell.port_net(port_a).is_some()); // connected to signal net 2
+    assert!(cell.port_net(port_a).is_some());
 
-    // Check port Z exists and is output
     let port_z = pool.intern("Z");
     assert!(cell.port(port_z).is_some());
     assert_eq!(cell.port_type(port_z), Some(PortType::Out));
-    assert!(cell.port_net(port_z).is_some()); // connected to signal net 3
+    assert!(cell.port_net(port_z).is_some());
 }
 
 #[test]
@@ -248,7 +237,6 @@ fn test_blinky_constant_connections() {
     let pool = make_pool();
     let design = parse_json(BLINKY_JSON, &pool).unwrap();
 
-    // Ports B, C, D of lut0 are connected to "0" -> GND net
     let lut0_id = pool.intern("lut0");
     let cell_idx = design.cell_by_name(lut0_id).unwrap();
     let cell = design.cell(cell_idx);
@@ -271,15 +259,12 @@ fn test_blinky_has_nets() {
     let pool = make_pool();
     let design = parse_json(BLINKY_JSON, &pool).unwrap();
 
-    // Should have nets: clk (renamed from $signal$2), led (renamed from $signal$3),
-    // $PACKER_GND_NET, $PACKER_VCC_NET
     let gnd_net_id = pool.intern("$PACKER_GND_NET");
     assert!(design.net_by_name(gnd_net_id).is_some());
 
     let vcc_net_id = pool.intern("$PACKER_VCC_NET");
     assert!(design.net_by_name(vcc_net_id).is_some());
 
-    // The signal nets get renamed by netnames
     let clk_net = pool.intern("clk");
     assert!(design.net_by_name(clk_net).is_some());
 
@@ -292,14 +277,12 @@ fn test_blinky_io_cells() {
     let pool = make_pool();
     let design = parse_json(BLINKY_JSON, &pool).unwrap();
 
-    // clk is an input -> $nextpnr_IBUF pseudo-cell
     let io_clk_id = pool.intern("$io$clk");
     let ibuf_type = pool.intern("$nextpnr_IBUF");
     let clk_cell_idx = design.cell_by_name(io_clk_id).unwrap();
     let clk_cell = design.cell(clk_cell_idx);
     assert_eq!(clk_cell.cell_type, ibuf_type);
 
-    // led is an output -> $nextpnr_OBUF pseudo-cell
     let io_led_id = pool.intern("$io$led");
     let obuf_type = pool.intern("$nextpnr_OBUF");
     let led_cell_idx = design.cell_by_name(io_led_id).unwrap();
@@ -312,20 +295,15 @@ fn test_blinky_net_connectivity() {
     let pool = make_pool();
     let design = parse_json(BLINKY_JSON, &pool).unwrap();
 
-    // The clk net (signal 2) should be:
-    //  - driven by the IBUF (output port O)
-    //  - used by lut0 port A
     let clk_net_id = pool.intern("clk");
     let clk_net_idx = design.net_by_name(clk_net_id).unwrap();
     let clk_net = design.net(clk_net_idx);
 
-    // The IBUF's O port drives this net
     assert!(clk_net.has_driver());
     let io_clk_id = pool.intern("$io$clk");
     let io_clk_idx = design.cell_by_name(io_clk_id).unwrap();
     assert_eq!(clk_net.driver().map(|pin| pin.cell), Some(io_clk_idx));
 
-    // lut0's A port is a user
     assert!(clk_net.num_users() >= 1);
     let lut0_id = pool.intern("lut0");
     let lut0_idx = design.cell_by_name(lut0_id).unwrap();
@@ -335,10 +313,6 @@ fn test_blinky_net_connectivity() {
         .any(|u| u.cell == lut0_idx && u.port == pool.intern("A"));
     assert!(has_lut_user);
 }
-
-// =========================================================================
-// Multi-bit port test
-// =========================================================================
 
 const MULTIBIT_JSON: &str = r#"{
     "creator": "Yosys",
@@ -380,14 +354,12 @@ fn test_multibit_port_names() {
     let cell_idx = design.cell_by_name(buf0_id).unwrap();
     let cell = design.cell(cell_idx);
 
-    // Multi-bit port I should become I[0], I[1], I[2], I[3]
     for i in 0..4 {
         let pname = pool.intern(&format!("I[{}]", i));
         assert!(cell.port(pname).is_some(), "Missing port I[{}]", i);
         assert_eq!(cell.port_type(pname), Some(PortType::In));
     }
 
-    // Multi-bit port O should become O[0], O[1], O[2], O[3]
     for i in 0..4 {
         let pname = pool.intern(&format!("O[{}]", i));
         assert!(cell.port(pname).is_some(), "Missing port O[{}]", i);
@@ -400,7 +372,6 @@ fn test_multibit_io_cells() {
     let pool = make_pool();
     let design = parse_json(MULTIBIT_JSON, &pool).unwrap();
 
-    // Multi-bit input port data_in -> 4 IBUF cells
     for i in 0..4 {
         let cell_name = pool.intern(&format!("$io$data_in[{}]", i));
         assert!(
@@ -413,7 +384,6 @@ fn test_multibit_io_cells() {
         assert_eq!(cell.cell_type, pool.intern("$nextpnr_IBUF"));
     }
 
-    // Multi-bit output port data_out -> 4 OBUF cells
     for i in 0..4 {
         let cell_name = pool.intern(&format!("$io$data_out[{}]", i));
         assert!(
@@ -435,7 +405,6 @@ fn test_multibit_net_connections() {
     let buf0_id = pool.intern("buf0");
     let buf0_idx = design.cell_by_name(buf0_id).unwrap();
 
-    // Each input bit of buf0 should be connected to the corresponding IBUF output
     for i in 0..4 {
         let port_name = pool.intern(&format!("I[{}]", i));
         assert!(
@@ -445,7 +414,6 @@ fn test_multibit_net_connections() {
         );
     }
 
-    // Each output bit of buf0 should drive a net
     for i in 0..4 {
         let port_name = pool.intern(&format!("O[{}]", i));
         assert!(
@@ -455,10 +423,6 @@ fn test_multibit_net_connections() {
         );
     }
 }
-
-// =========================================================================
-// Constant driver bits test
-// =========================================================================
 
 const CONSTANTS_JSON: &str = r#"{
     "creator": "Yosys",
@@ -503,7 +467,6 @@ fn test_constant_one_connection() {
     let cell = design.cell(cell_idx);
 
     let port_i = pool.intern("I");
-    // Should be connected to VCC net
     let vcc_net_id = pool.intern("$PACKER_VCC_NET");
     let vcc_net_idx = design.net_by_name(vcc_net_id).unwrap();
     assert_eq!(cell.port_net(port_i), Some(vcc_net_idx));
@@ -523,10 +486,6 @@ fn test_constant_x_unconnected() {
     assert!(cell.port_net(port_i).is_none());
 }
 
-// =========================================================================
-// Empty module test
-// =========================================================================
-
 #[test]
 fn test_empty_module() {
     let json = r#"{
@@ -544,14 +503,9 @@ fn test_empty_module() {
     let pool = make_pool();
     let design = parse_json(json, &pool).unwrap();
 
-    // Should have only the GND/VCC cells and nets
-    assert_eq!(design.num_cells(), 2); // GND + VCC
-    assert_eq!(design.num_nets(), 2); // GND_NET + VCC_NET
+    assert_eq!(design.num_cells(), 2);
+    assert_eq!(design.num_nets(), 2);
 }
-
-// =========================================================================
-// No modules error test
-// =========================================================================
 
 #[test]
 fn test_no_modules_error() {
@@ -572,10 +526,6 @@ fn test_invalid_json_error() {
     let pool = make_pool();
     assert!(parse_json("not json at all", &pool).is_err());
 }
-
-// =========================================================================
-// Top module selection test
-// =========================================================================
 
 #[test]
 fn test_top_module_selection_by_attribute() {
@@ -602,10 +552,6 @@ fn test_top_module_selection_by_attribute() {
     assert_eq!(pool.lookup(design.top_module), Some("main"));
 }
 
-// =========================================================================
-// Inout port test
-// =========================================================================
-
 #[test]
 fn test_inout_port() {
     let json = r#"{
@@ -630,10 +576,6 @@ fn test_inout_port() {
     assert_eq!(cell.cell_type, pool.intern("$nextpnr_IOBUF"));
 }
 
-// =========================================================================
-// GND net users test
-// =========================================================================
-
 #[test]
 fn test_gnd_net_has_users() {
     let pool = make_pool();
@@ -643,7 +585,6 @@ fn test_gnd_net_has_users() {
     let gnd_net_idx = design.net_by_name(gnd_net_id).unwrap();
     let gnd_net = design.net(gnd_net_idx);
 
-    // GND net should have users: lut0 ports B, C, D
     assert_eq!(gnd_net.num_users(), 3);
 }
 
@@ -661,10 +602,6 @@ fn test_gnd_net_has_driver() {
     let gnd_cell_idx = design.cell_by_name(gnd_cell_id).unwrap();
     assert_eq!(gnd_net.driver().map(|pin| pin.cell), Some(gnd_cell_idx));
 }
-
-// =========================================================================
-// Multiple parameters test
-// =========================================================================
 
 #[test]
 fn test_multiple_parameters() {
@@ -714,17 +651,11 @@ fn test_multiple_parameters() {
     assert_eq!(slice, &Property::string("SLICE_X0Y0"));
 }
 
-// =========================================================================
-// Net naming test
-// =========================================================================
-
 #[test]
 fn test_netnames_rename_nets() {
     let pool = make_pool();
     let design = parse_json(BLINKY_JSON, &pool).unwrap();
 
-    // After parsing, nets originally named $signal$2 and $signal$3
-    // should be renamed to "clk" and "led" respectively
     let clk_id = pool.intern("clk");
     let led_id = pool.intern("led");
 
@@ -740,7 +671,6 @@ fn test_netnames_rename_nets() {
         "Net 'led' should exist after renaming"
     );
 
-    // The actual NetInfo objects should have the renamed names
     let clk_net = design.net(clk_net_idx.unwrap());
     assert_eq!(clk_net.name, clk_id);
 
@@ -748,14 +678,7 @@ fn test_netnames_rename_nets() {
     assert_eq!(led_net.name, led_id);
 }
 
-// =========================================================================
-// Net label selection (nextpnr `prefer_netlabel`)
-// =========================================================================
-
-/// `hide_name` is written by nextpnr's JSON backend but never read by its
-/// frontend, so a hidden label is still a name. Skipping them would discard
-/// every `$abc$...`/`$auto$...` net and substitute a synthetic `$signal$N`,
-/// which breaks any cross-tool comparison keyed on net names.
+/// nextpnr's frontend ignores `hide_name`, so a hidden label is still a name.
 #[test]
 fn test_hidden_netnames_are_still_applied() {
     let json = r#"{
@@ -787,9 +710,7 @@ fn test_hidden_netnames_are_still_applied() {
     );
 }
 
-/// With several labels on one net, the primary name follows nextpnr's
-/// `prefer_netlabel`: top-level ports first, then fewer `$`, then fewer `.`,
-/// then alphabetical -- not whichever label was visited last.
+/// With several labels on one net, the primary name follows nextpnr's `prefer_netlabel`.
 #[test]
 fn test_aliased_net_prefers_the_cleanest_label() {
     let json = r#"{
@@ -850,10 +771,6 @@ fn test_toplevel_port_label_wins() {
     );
 }
 
-// =========================================================================
-// Complex design test (two cells, shared nets)
-// =========================================================================
-
 #[test]
 fn test_two_cells_shared_net() {
     let json = r#"{
@@ -893,25 +810,18 @@ fn test_two_cells_shared_net() {
     let pool = make_pool();
     let design = parse_json(json, &pool).unwrap();
 
-    // Both cells share net 42 (renamed to "wire_42")
     let wire_name = pool.intern("wire_42");
     let net_idx = design.net_by_name(wire_name).unwrap();
     let net = design.net(net_idx);
 
-    // src_cell drives it
     let src_id = pool.intern("src_cell");
     let src_idx = design.cell_by_name(src_id).unwrap();
     assert_eq!(net.driver().map(|pin| pin.cell), Some(src_idx));
 
-    // sink_cell uses it
     let sink_id = pool.intern("sink_cell");
     let sink_idx = design.cell_by_name(sink_id).unwrap();
     assert!(net.users().iter().any(|u| u.cell == sink_idx));
 }
-
-// =========================================================================
-// Netnames attributes test
-// =========================================================================
 
 #[test]
 fn test_netnames_attributes() {
@@ -948,17 +858,11 @@ fn test_netnames_attributes() {
     assert_eq!(attr.as_str(), "design.v:1");
 }
 
-// =========================================================================
-// Property edge cases
-// =========================================================================
-
 #[test]
 fn test_property_empty_binary_string() {
-    // Empty string that looks binary (all 0s and 1s) but is empty
     let val = serde_json::json!("");
     let prop = parse_property(&val).unwrap();
-    // Empty string: all chars vacuously satisfy being 0/1, but is_empty check
-    // makes it a string
+    // Vacuously all 0/1, but an empty string stays a string.
     assert!(prop.is_string());
 }
 

@@ -1,6 +1,4 @@
-//! Manhattan ring search legalization.
-//!
-//! Greedy nearest-available-BEL with expanding Manhattan rings.
+//! Greedy nearest-available-BEL legalization over expanding Manhattan rings.
 
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
@@ -18,7 +16,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Legalizer;
 
-/// Manhattan ring search legalization.
 pub struct RingLegalizer {
     pub x_offset: f64,
     pub y_offset: f64,
@@ -39,10 +36,7 @@ impl Legalizer for RingLegalizer {
     }
 }
 
-/// Greedy ring search legalization with physical coordinates.
-///
-/// Assigns each cell to nearest available BEL using expanding Manhattan-distance
-/// rings. `phys_x` and `phys_y` must be in physical (chip) coordinates.
+/// `phys_x`/`phys_y` are physical chip coordinates.
 pub fn legalize_ring(
     ctx: &mut Context,
     idx_to_cell: &[CellId],
@@ -52,11 +46,8 @@ pub fn legalize_ring(
 ) -> Result<f64, PlacerError> {
     let t_start = std::time::Instant::now();
 
-    // Pre-spread: snap to valid bucket positions and distribute overflow tiles
-    // before ring search. On collapsed DCD output (FPGA01: cells co-located),
-    // this drops shared-mux rejections by orders of magnitude — the ring
-    // search starts at a tile that already has free capacity instead of at
-    // the over-saturated centroid.  Disable with EISENJOCH_RING_PRESPREAD=0.
+    // Spread co-located cells first so each ring search starts at a tile with
+    // free capacity, not a saturated centroid. EISENJOCH_RING_PRESPREAD=0 disables.
     let t_phase = std::time::Instant::now();
     let prespread_enabled = crate::env::switch("EISENJOCH_RING_PRESPREAD").unwrap_or(true);
     let (phys_x_owned, phys_y_owned, prespread_used) = if prespread_enabled {
@@ -73,16 +64,10 @@ pub fn legalize_ring(
     unbind_movable_cells(ctx, idx_to_cell);
     let t_unbind_ms = t_phase.elapsed().as_millis();
 
-    // Seed shared-mux registry from already-bound cells (packer-placed
-    // fixed cells: BUFG, IO, clock buffers). Movable cells were just
-    // unbound so they don't contribute.
     let t_phase = std::time::Instant::now();
     let mut registry = DriverNodeRegistry::seed_from_bound(ctx);
     let t_seed_ms = t_phase.elapsed().as_millis();
 
-    // Per-cell pin-port templates built once, reused for every BEL candidate.
-    // Pre-fix this was an O(n_ports) cell.ports walk *per* `cluster_is_legal`
-    // call (~800 M calls on FPGA01); now it's an O(1) HashMap fetch.
     let t_phase = std::time::Instant::now();
     let cell_caches: rustc_hash::FxHashMap<CellId, CellLegalityCache> = idx_to_cell
         .iter()
@@ -96,7 +81,6 @@ pub fn legalize_ring(
     let mut probe_islegal_calls: u64 = 0;
     let mut probe_record_calls: u64 = 0;
 
-    // Group cells by type.
     let mut groups: FxHashMap<IdString, Vec<usize>> = FxHashMap::default();
     for (solver_idx, &cell_id) in idx_to_cell.iter().enumerate() {
         let cell_type = ctx.design.cell(cell_id).cell_type;
@@ -112,17 +96,13 @@ pub fn legalize_ring(
         let n_cells = cell_indices.len();
         let bucket = ctx.resolve_bucket(cell_type);
 
-        // Use tile_capacity from TypeAwarePlacement for the capacity check.
         let total_capacity: u32 = type_aware
             .tile_capacity
             .get(&bucket)
             .map(|cap_map| cap_map.values().sum())
             .unwrap_or(0);
         if (total_capacity as usize) < n_cells {
-            // VCC_DRV/GND_DRV are switch-matrix constants with no BEL bucket
-            // entries in `tile_capacity`; the router pulls them from PIP
-            // tieoffs. Skip placement for them; only error when other types
-            // truly lack capacity.
+            // VCC_DRV/GND_DRV have no BEL bucket; the router ties them off via PIPs.
             if total_capacity == 0 {
                 continue;
             }
@@ -134,7 +114,6 @@ pub fn legalize_ring(
             )));
         }
 
-        // Build per-position BEL lists for the ring search assignment.
         let mut bels_by_pos: FxHashMap<(i32, i32), Vec<BelId>> = FxHashMap::default();
         for b in ctx.bels_for_bucket(cell_type).filter(|b| b.is_available()) {
             let loc = b.loc();
@@ -144,11 +123,8 @@ pub fn legalize_ring(
         let mut all_positions: Vec<(i32, i32)> = bels_by_pos.keys().copied().collect();
         all_positions.sort_unstable();
 
-        // Sort cells by distance to nearest BEL (closest first). Computing
-        // the true nearest-BEL distance is O(cells × positions), which is
-        // billions of ops on FPGA01. Bucket all_positions onto a coarse
-        // grid and probe only nearby buckets — orders of magnitude faster
-        // and the sort key only needs to be approximately monotone.
+        // Closest-to-a-BEL first. The key only needs to be roughly monotone, so
+        // probe a coarse position grid instead of every position.
         let mut sorted_cells: Vec<(usize, f64)> = {
             const GRID: i32 = 8;
             let mut grid: FxHashMap<(i32, i32), Vec<(i32, i32)>> = FxHashMap::default();
@@ -199,12 +175,11 @@ pub fn legalize_ring(
             let ty = phys_y[solver_idx].round() as i32;
             let cell_id = idx_to_cell[solver_idx];
 
-            // Bels the arch refused for this cell. They stay in bels_by_pos,
-            // because the rule is tile-level: another cell may sit there.
+            // Refused BELs stay in bels_by_pos: the rule is tile-level, so another cell may fit.
             let mut refused: FxHashSet<BelId> = FxHashSet::default();
 
             'retry: loop {
-                // Best candidate across the whole search: (bel, idx_in_bel_list, x, y, sq_dist).
+                // (bel, index in bel list, x, y, squared distance)
                 let mut best: Option<(BelId, usize, i32, i32, f64)> = None;
 
                 'search: for radius in 0..=max_search_radius {
@@ -214,16 +189,8 @@ pub fn legalize_ring(
                             let px = tx + dx;
                             let py = ty + dy;
                             if let Some(bel_list) = bels_by_pos.get(&(px, py)) {
-                                // Try each BEL at this position (newest first so
-                                // the popped list semantics match the old code),
-                                // keeping the first that is legal w.r.t. the
-                                // shared-mux constraint.
                                 let mut legal_pick: Option<(BelId, usize)> = None;
-                                // Sample-based timing: time only every 4096th call
-                                // so per-call Instant::now() overhead doesn't
-                                // distort the measurement. Each call is sub-µs
-                                // and 800M calls × 100ns sampler = 80s of pure
-                                // timing overhead if we measured every call.
+                                // Time one call in 4096: Instant::now() costs more than the call.
                                 let cache = cell_caches.get(&cell_id);
                                 for (i, &bid) in bel_list.iter().enumerate().rev() {
                                     if refused.contains(&bid) {
@@ -303,9 +270,8 @@ pub fn legalize_ring(
                     .filter_map(|&child_id| ctx.design.cell(child_id).bel)
                     .collect();
 
-                // The rule is tile-level, so it can only be asked once the cell and
-                // its children are bound, and binding a child is what turns a legal
-                // lone LUT into an illegal slice.
+                // Tile-level rule: ask only once the cell and its children are
+                // bound, since a child can turn a legal lone LUT into an illegal slice.
                 if !std::iter::once(bel_id)
                     .chain(child_bels.iter().copied())
                     .all(|b| ctx.is_bel_location_valid(b))
@@ -331,9 +297,7 @@ pub fn legalize_ring(
                 let dy = by as f64 - phys_y[solver_idx];
                 total_displacement += dx * dx + dy * dy;
 
-                // Cluster children are bound via place_cluster_children; register
-                // their driver wires too so subsequent cells in the outer loop
-                // see the updated occupancy.
+                // Register children's driver wires so later cells see their occupancy.
                 for (&child_id, &child_bel) in children.iter().zip(&child_bels) {
                     probe_record_calls += 1;
                     registry.record(ctx, child_id, child_bel);
@@ -353,7 +317,6 @@ pub fn legalize_ring(
         total_ms, rms_disp, total_displacement, rejected_for_shared_mux,
         arch_validity_rejects,
     );
-    // Estimated total cluster_is_legal time = avg sampled call ns × total calls.
     let est_islegal_ns = if probe_islegal_sample_count == 0 {
         0u128
     } else {

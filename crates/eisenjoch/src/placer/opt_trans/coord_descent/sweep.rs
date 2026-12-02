@@ -13,32 +13,12 @@ use crate::placer::opt_trans::path_solver::{self, PathSolverWorkspace};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-/// Jacobi-style simultaneous DCD.
-///
-/// Phase 1: for every cell, independently find its best position against the
-///   frozen dist_cache and net_infos (no commits).
-/// Phase 2: apply damped update to all cells at once:
-///     cell_pos ← alpha * best_pos + (1 - alpha) * cell_pos
-///
-/// The damping (alpha ∈ (0, 1]) prevents overshoot when multiple cells
-/// compete for the same region — each cell moves partway toward its ideal,
-/// and shared-net conflicts resolve by compromise rather than greedy race.
-/// Online log-sum-exp softmin accumulator.
-///
-/// Tracks the softmin-weighted expected position `(Σ w_i·gx_i, Σ w_i·gy_i) / Σ w_i`
-/// where `w_i = exp(-theta · (c_i − c_min))`. Uses a running `anchor` at the
-/// lowest cost seen so far so `exp()` stays bounded in `[0, 1]`; when a new
-/// lower cost arrives the accumulated sums are rescaled down to keep the
-/// anchor fresh. Also tracks the hard argmin for fallback.
-/// Number of ranked fallback candidates retained per cell probe. Used when
-/// the primary argmin/softmin tile is rejected by the mux-slot tracker:
-/// the caller walks these in order and commits the first one that still
-/// fits.
+/// Ranked fallback candidates kept per probe, walked in order when the mux-slot
+/// tracker rejects the primary pick.
 const PROBE_TOPK: usize = 8;
 
-/// One cell's move plan: current position plus ranked candidate destinations,
-/// primary first. Produced by the sweep's probe phase and consumed by its
-/// commit phase; splitting the two is what lets commits run in a fixed order.
+/// One cell's position plus ranked candidates, primary first. Splitting probe
+/// from commit lets commits run in a fixed order.
 struct CellPlan {
     old_gx: i32,
     old_gy: i32,
@@ -47,13 +27,9 @@ struct CellPlan {
     stats: Option<PlateauStat>,
 }
 
-/// Cells probed per deterministic chunk, via `EISENJOCH_OT_DET_CHUNK`.
-///
-/// `None` (unset) means one chunk covering the sweep -- pure Jacobi, every cell
-/// probing the sweep-start occupancy. Smaller values interleave probe and
-/// commit, so later chunks see earlier commits. Only read when
-/// `deterministic_sweep()` is on. A non-numeric or zero value is a
-/// configuration error and panics rather than silently falling back.
+/// `EISENJOCH_OT_DET_CHUNK`: cells probed per deterministic chunk. Unset is one
+/// chunk, pure Jacobi; smaller chunks let later cells see earlier commits.
+/// Zero or non-numeric panics.
 fn det_sweep_chunk() -> Option<usize> {
     use std::sync::OnceLock;
     static CHUNK: OnceLock<Option<usize>> = OnceLock::new();
@@ -64,17 +40,17 @@ fn det_sweep_chunk() -> Option<usize> {
     })
 }
 
-/// Commit moves in cell order instead of racing, via `EISENJOCH_OT_DET_SWEEP=1`.
-///
-/// Off by default: it changes which cell wins a contested tile slot, so it is
-/// a placement-behaviour change, not just a reproducibility one. A non-numeric
-/// value is a configuration error and panics rather than silently falling back.
+/// `EISENJOCH_OT_DET_SWEEP=1` commits moves in cell order instead of racing.
+/// Off by default because it changes which cell wins a contested slot.
 fn deterministic_sweep() -> bool {
     use std::sync::OnceLock;
     static DET: OnceLock<bool> = OnceLock::new();
     *DET.get_or_init(|| crate::env::flag("EISENJOCH_OT_DET_SWEEP"))
 }
 
+/// Online log-sum-exp softmin: weights `exp(-theta · (c_i − anchor))` with the
+/// anchor at the lowest cost seen, rescaling the sums when it drops so `exp()`
+/// stays in [0, 1]. Also tracks the hard argmin.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SoftminAccumulator {
     anchor: f64,
@@ -85,9 +61,7 @@ pub(super) struct SoftminAccumulator {
     pub(super) best_y: i32,
     best_cost: f64,
     theta: f64,
-    /// Ranked fallback candidates sorted ascending by cost.
-    /// `topk[0]` is the argmin; `topk[topk_len-1]` is the highest-cost
-    /// candidate we're still retaining.
+    /// Ascending by cost; `topk[0]` is the argmin.
     topk: [(f64, i32, i32); PROBE_TOPK],
     topk_len: usize,
 }
@@ -108,8 +82,6 @@ impl SoftminAccumulator {
         }
     }
 
-    /// Ranked fallback candidates (argmin first, then 2nd-best, ...). Used
-    /// by the commit path when the primary pick is rejected by the tracker.
     pub(super) fn topk(&self) -> &[(f64, i32, i32)] {
         &self.topk[..self.topk_len]
     }
@@ -124,9 +96,7 @@ impl SoftminAccumulator {
             self.best_x = gx;
             self.best_y = gy;
         }
-        // Maintain the top-K sorted ascending by cost. Fast path when the
-        // buffer has a worse-than-`cost` last entry; otherwise we're not
-        // in the K best and can skip.
+        // Keep the top K ascending by cost.
         if self.topk_len < PROBE_TOPK {
             let mut i = self.topk_len;
             while i > 0 && self.topk[i - 1].0 > cost {
@@ -174,8 +144,7 @@ impl SoftminAccumulator {
         (self.best_x, self.best_y)
     }
 
-    /// Softmin expected position as continuous `(fx, fy)`. Falls back to the
-    /// argmin if we saw no finite probe or the weights underflowed.
+    /// Falls back to the argmin if no probe was finite or the weights underflowed.
     pub(super) fn softmin_continuous(&self) -> (f64, f64) {
         if self.s_w > 0.0 && self.s_w.is_finite() {
             (self.s_wx / self.s_w, self.s_wy / self.s_w)
@@ -184,9 +153,7 @@ impl SoftminAccumulator {
         }
     }
 
-    /// Rounded + grid-clamped softmin tile. Returns argmin when softmin is
-    /// disabled (`theta <= 0`) or when the rounded tile is invalid for this
-    /// cell (validity mask rejects it).
+    /// The argmin when `theta <= 0` or the rounded tile is invalid for this cell.
     fn softmin_tile(
         &self,
         cell_idx: usize,
@@ -210,10 +177,8 @@ impl SoftminAccumulator {
     }
 }
 
-/// Unified fullscan probe: one pass over the W×H grid computing both the
-/// hard argmin and the softmin accumulator under a given `theta`. When
-/// `theta <= 0` the softmin result falls back to argmin so callers can use
-/// a single code path.
+/// One pass over the grid computing the argmin and the softmin under `theta`;
+/// `theta <= 0` falls back to the argmin.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fullscan_sweep_probe(
     cell_idx: usize,
@@ -233,8 +198,7 @@ pub(super) fn fullscan_sweep_probe(
     } = *model;
     let (cur_x, cur_y) = current_tile;
     let mut acc = SoftminAccumulator::new(theta);
-    // Prime argmin with current position so a fully-INF scan still returns
-    // something sensible.
+    // Prime with the current position so a fully-INF scan still returns it.
     acc.best_x = cur_x;
     acc.best_y = cur_y;
 
@@ -250,10 +214,8 @@ pub(super) fn fullscan_sweep_probe(
     };
 
     let mut probe = |gx, gy| {
-        // Mux-slot filter: skip candidates that would exceed destination
-        // tile's output-mux capacity. This lets argmin/softmin fall
-        // through to the next-best *legal* position automatically, with
-        // no INF sentinels.
+        // Skipping tiles that would overflow output-mux capacity lets argmin and
+        // softmin fall through to the next legal position.
         if !mux_tracker.would_fit(cell_idx, cur_x, cur_y, gx, gy) {
             return;
         }
@@ -331,6 +293,8 @@ pub(super) struct SweepState<'a> {
     pub(super) diag: &'a mut DiagCtx,
 }
 
+/// Jacobi-style DCD: every cell finds its best position against the frozen
+/// field, then all move at once, damped so cells competing for a region compromise.
 pub(super) fn place_dcd_sweep(
     inputs: &SweepInputs<'_>,
     state: SweepState<'_>,
@@ -359,21 +323,10 @@ pub(super) fn place_dcd_sweep(
     let collect_stats = diag.enabled;
     let use_softmin = cfg.softmin_enabled && theta > 0.0;
 
-    // Two phases, selected by `deterministic_sweep()`:
-    //
-    //   racy (default): probe and commit inside one parallel map. A cell sees
-    //     occupancy other threads are still changing, so a contested tile slot
-    //     goes to whichever thread reaches the CAS first -- the run-to-run and
-    //     thread-count dependence measured in
-    //     `docs/opt_trans_refresh_speedup.md`.
-    //   deterministic: probe every cell against frozen occupancy, then commit
-    //     in ascending cell index. Same candidates in the same rank order; a
-    //     contested slot now goes to the lower cell index instead of the
-    //     faster thread.
-    //
-    // Both share `plan_cell` and `commit_cell`, so the only difference is when
-    // commits become visible. `net_infos` is frozen across the sweep either
-    // way; only mux-slot occupancy is live.
+    // Racy by default: probe and commit in one parallel map, so a contested slot
+    // goes to whichever thread wins the CAS. `deterministic_sweep()` probes
+    // against frozen occupancy and commits in cell index order instead. Only
+    // mux-slot occupancy is live; `net_infos` is frozen either way.
     let probes: Vec<(i32, i32, bool, Option<PlateauStat>)> = {
         let plan_cell = |ci: usize| -> CellPlan {
             let cell_nets = &cell_net_map.map[ci];
@@ -444,15 +397,9 @@ pub(super) fn place_dcd_sweep(
         };
 
         if deterministic_sweep() {
-            // Chunked schedule: probe a chunk in parallel against occupancy
-            // frozen at chunk start, commit it in index order, then let the
-            // next chunk see the update. Chunk bounds come from the cell index,
-            // never the worker count, so the result is thread-independent.
-            //
-            // `chunk = n` is pure Jacobi -- every cell probes the sweep-start
-            // state. Smaller chunks recover the Gauss-Seidel information that
-            // the racy path was getting by accident, at the cost of more
-            // barriers. This is the knob the race was setting implicitly.
+            // Probe a chunk against occupancy frozen at its start, then commit
+            // in index order. Bounds come from the cell index, never the worker
+            // count, so the result is thread-independent.
             let chunk = det_sweep_chunk().unwrap_or(n).min(n).max(1);
             let mut out: Vec<(i32, i32, bool, Option<PlateauStat>)> = Vec::with_capacity(n);
             let mut start = 0usize;
@@ -479,7 +426,6 @@ pub(super) fn place_dcd_sweep(
         }
     };
 
-    // Record plateau stats serially after the parallel phase.
     if collect_stats {
         for (ci, (_, _, _, stat)) in probes.iter().enumerate() {
             if let Some(s) = stat {
@@ -488,9 +434,6 @@ pub(super) fn place_dcd_sweep(
         }
     }
 
-    // Apply the committed positions: update cell_x/cell_y and the pin nodes
-    // in net_infos. These writes are sequential but cheap compared to the
-    // parallel probe+commit pass.
     let mut moved = 0usize;
     let mut final_positions: Vec<(i32, i32)> = Vec::with_capacity(n);
     for (ci, &(new_gx, new_gy, committed, _)) in probes.iter().enumerate() {
@@ -528,20 +471,9 @@ pub(super) fn place_dcd_sweep(
     moved
 }
 
-/// 2D coupled bisection with a `K x K` coarse seed and a quadtree refinement.
-///
-/// The seed samples a grid of `K x K` points across the whole chip and picks
-/// the cheapest one as the initial `best`. This gives us the correct basin
-/// even when the cost surface is multi-modal. The quadtree then refines in a
-/// `2q x 2q` window around the seed winner (where `q` is the seed step),
-/// recursively probing the four quadrant centers and descending into the best.
-///
-/// Properties:
-///   - Evaluations per cell ≈ K² + 4·log₂(q)  (K=8 gives ~92 probes).
-///   - Energy-monotone: only commits a probe when its cost beats the running
-///     best, so the returned cost is ≤ `start_cost` by construction.
-///   - Couples x and y: the four quadrant probes sample both axes at once, so
-///     non-separable minima are visible to the descent.
+/// A `K x K` coarse seed over the chip picks the basin, then a quadtree refines
+/// within ±q of the winner: about K² + 4·log₂(q) evaluations. Energy-monotone,
+/// so the result never exceeds `start_cost`; probing quadrants couples x and y.
 pub(super) fn bisect_2d(
     cell_idx: usize,
     cell_nets: &[(usize, usize)],
@@ -574,7 +506,6 @@ pub(super) fn bisect_2d(
     let mut n_inf = 0usize;
     let mut n_improve = 0usize;
 
-    // Phase 1: K × K coarse seed.
     for j in 0..k {
         for i in 0..k {
             let gx = ((i as f64) * step_x).round() as i32;
@@ -595,7 +526,6 @@ pub(super) fn bisect_2d(
         }
     }
 
-    // Phase 2: 2D quadtree within ±q around best.
     let q_seed_x = step_x.round() as i32;
     let q_seed_y = step_y.round() as i32;
     let mut lo_x = (best_x - q_seed_x).max(0);
@@ -613,7 +543,6 @@ pub(super) fn bisect_2d(
         let qx = ((hi_x - lo_x) / 4).max(1);
         let qy = ((hi_y - lo_y) / 4).max(1);
 
-        // Four quadrant centers.
         let probes = [
             ((lo_x + qx).min(max_x), (lo_y + qy).min(max_y)), // SW
             ((hi_x - qx).max(0), (lo_y + qy).min(max_y)),     // SE
@@ -644,7 +573,6 @@ pub(super) fn bisect_2d(
             best_y = wy;
             best_cost = wc;
             n_improve += 1;
-            // Shrink window to the winning quadrant.
             match idx {
                 0 => {
                     hi_x = cx;
@@ -675,11 +603,8 @@ pub(super) fn bisect_2d(
     (best_x, best_y, best_cost, n_probes, n_inf, n_improve)
 }
 
-/// 1D bisection on one axis with energy-monotone acceptance.
-///
-/// `fixed_coord` is the coordinate held constant on the other axis.
-/// Re-run Dial-logit loading for one net and overwrite `dist_cache[net_idx]`.
-/// Used after a driver cell moves so subsequent cells see the live field.
+/// Re-run Dial-logit loading for one net after its driver moves, so later cells
+/// see the live field.
 pub(super) fn refresh_net_dist_cache(
     net_idx: usize,
     info: &NetInfo,
@@ -691,13 +616,9 @@ pub(super) fn refresh_net_dist_cache(
     refresh_dist_row(dist_cache.row_mut(net_idx), info, network, ws);
 }
 
-/// Recompute one net's dist_cache row (driver-anchored corridor Dijkstra labels)
-/// in place. It touches only the passed-in `row` (plus the per-thread `ws`), so
-/// it is safe to call in parallel across DISJOINT rows via `rows.par_iter_mut()`
-/// — this is what the colored-GS per-color refresh relies on (no unsafe needed,
-/// unlike `solve_all_nets` which must also write shared edge_usage). A
-/// driver-less or sink-less net leaves its row unchanged (matches the prior
-/// single-net refresh semantics).
+/// Touches only `row` and `ws`, so it is safe across disjoint rows via
+/// `rows.par_iter_mut()`, which the colored-GS refresh relies on. A driver-less
+/// or sink-less net leaves its row unchanged.
 pub(super) fn refresh_dist_row(
     row: &mut FxHashMap<u32, f32>,
     info: &NetInfo,

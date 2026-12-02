@@ -9,10 +9,6 @@ use eisenjoch::metrics::{
 };
 use eisenjoch::netlist::PortType;
 
-// ---------------------------------------------------------------------------
-// Bresenham line tests
-// ---------------------------------------------------------------------------
-
 #[test]
 fn bresenham_horizontal() {
     let points = bresenham_line(0, 0, 3, 0);
@@ -35,8 +31,6 @@ fn bresenham_diagonal() {
 fn bresenham_steep() {
     let points = bresenham_line(0, 0, 1, 3);
     assert_eq!(points.len(), 4);
-    // Steep line: more vertical movement than horizontal.
-    // Check that y changes every step.
     for i in 1..points.len() {
         let dy = (points[i].1 - points[i - 1].1).abs();
         assert_eq!(dy, 1, "each step should advance y by 1 for a steep line");
@@ -83,10 +77,6 @@ fn bresenham_start_end_match() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Congestion tests
-// ---------------------------------------------------------------------------
-
 #[test]
 fn congestion_no_nets() {
     let ctx = common::make_context();
@@ -96,8 +86,6 @@ fn congestion_no_nets() {
 
 #[test]
 fn congestion_same_direction_nets() {
-    // Two nets both going east: (0,0)->(1,0).
-    // Both cross the east edge of tile (0,0), so h_demand[0][0] should be 2.0.
     let mut ctx = common::make_context();
     ctx.populate_bel_buckets();
 
@@ -105,7 +93,6 @@ fn congestion_same_direction_nets() {
     let out_port = ctx.id("Q");
     let in_port = ctx.id("A");
 
-    // Net 1: cell_a (0,0) -> cell_b (1,0)
     let cell_a_name = ctx.id("cell_a");
     let cell_b_name = ctx.id("cell_b");
     let cell_a = ctx.design.add_cell(cell_a_name, cell_type);
@@ -127,10 +114,6 @@ fn congestion_same_direction_nets() {
         .cell_edit(cell_b)
         .set_port_net(in_port, Some(net1), Some(user1));
 
-    // Net 2: cell_c (0,0) -> cell_d (1,0)
-    // But we only have 1 BEL per tile, so place cell_c at (0,1) and cell_d at (1,1) instead.
-    // Actually, we need two nets going the same direction. Let's use different tiles.
-    // cell_c at tile (0,1) = BelId::new(2,0), cell_d at tile (1,1) = BelId::new(3,0).
     let cell_c_name = ctx.id("cell_c");
     let cell_d_name = ctx.id("cell_d");
     let cell_c = ctx.design.add_cell(cell_c_name, cell_type);
@@ -152,7 +135,7 @@ fn congestion_same_direction_nets() {
         .cell_edit(cell_d)
         .set_port_net(in_port, Some(net2), Some(user2));
 
-    // Place: cell_a at (0,0), cell_b at (1,0), cell_c at (0,1), cell_d at (1,1)
+    // The test chipdb is a 2x2 grid with one BEL per tile; tile t is (t % 2, t / 2).
     ctx.bind_bel(BelId::new(0, 0), cell_a, PlaceStrength::Placer);
     ctx.bind_bel(BelId::new(1, 0), cell_b, PlaceStrength::Placer);
     ctx.bind_bel(BelId::new(2, 0), cell_c, PlaceStrength::Placer);
@@ -160,8 +143,6 @@ fn congestion_same_direction_nets() {
 
     let report = estimate_congestion(&ctx, 0.0);
 
-    // Both nets cross east edges: net1 crosses east edge at (0,0), net2 crosses east edge at (0,1).
-    // h_demand[0][0] = 1.0 (from net1), h_demand[1][0] = 1.0 (from net2).
     assert!(
         report.h_demand[0][0] >= 1.0,
         "east edge at (0,0) should have demand from net1: got {}",
@@ -180,9 +161,6 @@ fn congestion_same_direction_nets() {
 
 #[test]
 fn congestion_perpendicular_nets() {
-    // Net1 goes east: (0,0)->(1,0), crosses h-edge at (0,0).
-    // Net2 goes south: (1,0)->(1,1), crosses v-edge at (1,0).
-    // They should increment different edge types.
     let mut ctx = common::make_context();
     ctx.populate_bel_buckets();
 
@@ -190,14 +168,12 @@ fn congestion_perpendicular_nets() {
     let out_port = ctx.id("Q");
     let in_port = ctx.id("A");
 
-    // 4 cells for 2 nets.
     let names: Vec<_> = (0..4).map(|i| ctx.id(&format!("c{i}"))).collect();
     let cells: Vec<_> = names
         .iter()
         .map(|&n| ctx.design.add_cell(n, cell_type))
         .collect();
 
-    // Net1: c0 (0,0) -> c1 (1,0)
     ctx.design
         .cell_edit(cells[0])
         .add_port(out_port, PortType::Out);
@@ -215,13 +191,6 @@ fn congestion_perpendicular_nets() {
         .cell_edit(cells[1])
         .set_port_net(in_port, Some(net1), Some(u1));
 
-    // Net2: c2 (1,0) -> c3 (1,1) -- but c2 can't share tile (1,0) with c1.
-    // Use c2 at (0,1), c3 at (1,1) going east instead, or rethink.
-    // Actually with 1 BEL per tile we need unique tiles.
-    // Let net2: c2 at (0,1) -> c3 at (0,0)... wait that's west.
-    // Simplest: net2 goes south from (1,0) to (1,1) but c1 is already at (1,0).
-    // Instead: net1: c0(0,0)->c1(1,0) east. net2: c2(0,1)->c3(1,1) east+...
-    // Let's just do: net2: c2 at (0,1) driving Q, c3 at (1,1) consuming A -- going east at y=1.
     ctx.design
         .cell_edit(cells[2])
         .add_port(out_port, PortType::Out);
@@ -239,7 +208,6 @@ fn congestion_perpendicular_nets() {
         .cell_edit(cells[3])
         .set_port_net(in_port, Some(net2), Some(u2));
 
-    // Place: c0 at (0,0), c1 at (1,0), c2 at (0,1), c3 at (1,1)
     ctx.bind_bel(BelId::new(0, 0), cells[0], PlaceStrength::Placer);
     ctx.bind_bel(BelId::new(1, 0), cells[1], PlaceStrength::Placer);
     ctx.bind_bel(BelId::new(2, 0), cells[2], PlaceStrength::Placer);
@@ -247,7 +215,6 @@ fn congestion_perpendicular_nets() {
 
     let report = estimate_congestion(&ctx, 0.0);
 
-    // Both nets go east, so h_demand should be populated but v_demand should be 0.
     assert!(
         report.h_demand[0][0] >= 1.0,
         "net1 should contribute h_demand at (0,0)"
@@ -256,17 +223,12 @@ fn congestion_perpendicular_nets() {
         report.h_demand[1][0] >= 1.0,
         "net2 should contribute h_demand at (0,1)"
     );
-    // No vertical crossings since both nets are purely horizontal.
     let total_v: f64 = report.v_demand.iter().flat_map(|r| r.iter()).sum();
     assert_eq!(
         total_v, 0.0,
         "no vertical edge crossings expected for purely horizontal nets"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Density tests
-// ---------------------------------------------------------------------------
 
 #[test]
 fn density_empty() {
@@ -291,10 +253,6 @@ fn density_with_placement() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// BBox tests
-// ---------------------------------------------------------------------------
-
 #[test]
 fn bbox_contains() {
     let bb = BoundingBox {
@@ -303,11 +261,9 @@ fn bbox_contains() {
         x1: 5,
         y1: 7,
     };
-    // Inside
     assert!(bb.contains(1, 2));
     assert!(bb.contains(5, 7));
     assert!(bb.contains(3, 4));
-    // Outside
     assert!(!bb.contains(0, 2));
     assert!(!bb.contains(1, 1));
     assert!(!bb.contains(6, 4));
@@ -316,7 +272,6 @@ fn bbox_contains() {
 
 #[test]
 fn bbox_compute() {
-    // Place driver at (0,0) and sink at (1,1), verify bbox matches.
     let mut ctx = common::make_context_with_cells(2);
     let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
     let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
@@ -335,15 +290,10 @@ fn bbox_compute() {
     assert!(bb.contains(1, 1));
 }
 
-// ---------------------------------------------------------------------------
-// HPWL tests (through the new import path)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn hpwl_unplaced_is_zero() {
     let ctx = common::make_context_with_cells(2);
     let net_idx = ctx.design.net_by_name(ctx.id("net_0")).unwrap();
-    // No cells placed, HPWL should be 0.
     assert_eq!(net_hpwl(&ctx, net_idx), 0.0);
 }
 
@@ -353,7 +303,6 @@ fn hpwl_placed_net() {
     let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
     let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
 
-    // Place at (0,0) and (1,1): HPWL = |1-0| + |1-0| = 2.
     ctx.bind_bel(BelId::new(0, 0), cell0, PlaceStrength::Placer);
     ctx.bind_bel(BelId::new(3, 0), cell1, PlaceStrength::Placer);
 
@@ -376,7 +325,6 @@ fn total_hpwl_matches_sum() {
     let single = net_hpwl(&ctx, net_idx);
     let total = total_hpwl(&ctx);
 
-    // Only one net, so total should equal single net's HPWL.
     assert_eq!(total, single);
 }
 
@@ -391,7 +339,6 @@ fn line_estimate_counts_unique_edge_crossings_on_path() {
 
     let net_idx = ctx.design.net_by_name(ctx.id("net_0")).unwrap();
 
-    // Straight line from (0,0) to (1,0) crosses one tile boundary edge.
     assert_eq!(net_line_estimate(&ctx, net_idx), 1.0);
 }
 
@@ -408,20 +355,11 @@ fn line_estimate_deduplicates_edges_across_sink_paths() {
 
     let net_idx = ctx.design.net_by_name(ctx.id("net_0")).unwrap();
 
-    // Driver-to-sink lines cross edges (0,0)->(1,0) and (0,0)->(1,1).
-    // Unique crossed edges are {(0,0)-(1,0), (0,0)-(1,1)}.
     assert_eq!(net_line_estimate(&ctx, net_idx), 2.0);
 }
 
-// ---------------------------------------------------------------------------
-// Independent algorithm tests (no chipdb required)
-// ---------------------------------------------------------------------------
-
-// -- Edge crossing accumulation --
-
 #[test]
 fn edge_crossings_eastward() {
-    // Line from (0,0) to (2,0): crosses east edges at (0,0) and (1,0)
     let points = bresenham_line(0, 0, 2, 0);
     let mut h = vec![vec![0.0; 3]; 1];
     let mut v = vec![vec![0.0; 3]; 1];
@@ -435,7 +373,6 @@ fn edge_crossings_eastward() {
 
 #[test]
 fn edge_crossings_westward() {
-    // Line from (2,0) to (0,0): crosses east edges at (1,0) and (0,0) (from the west side)
     let points = bresenham_line(2, 0, 0, 0);
     let mut h = vec![vec![0.0; 3]; 1];
     let mut v = vec![vec![0.0; 3]; 1];
@@ -446,7 +383,6 @@ fn edge_crossings_westward() {
 
 #[test]
 fn edge_crossings_southward() {
-    // Line from (0,0) to (0,2): crosses south edges at (0,0) and (0,1)
     let points = bresenham_line(0, 0, 0, 2);
     let mut h = vec![vec![0.0; 1]; 3];
     let mut v = vec![vec![0.0; 1]; 3];
@@ -459,7 +395,6 @@ fn edge_crossings_southward() {
 
 #[test]
 fn edge_crossings_diagonal() {
-    // Line from (0,0) to (2,2): crosses both east and south edges
     let points = bresenham_line(0, 0, 2, 2);
     let mut h = vec![vec![0.0; 3]; 3];
     let mut v = vec![vec![0.0; 3]; 3];
@@ -472,7 +407,6 @@ fn edge_crossings_diagonal() {
 
 #[test]
 fn edge_crossings_same_point() {
-    // Single point: no crossings
     let points = bresenham_line(1, 1, 1, 1);
     let mut h = vec![vec![0.0; 3]; 3];
     let mut v = vec![vec![0.0; 3]; 3];
@@ -487,7 +421,6 @@ fn edge_crossings_same_point() {
 
 #[test]
 fn edge_crossings_multiple_nets_same_direction() {
-    // Two nets both going east from (0,0) to (2,0): demand should accumulate
     let points = bresenham_line(0, 0, 2, 0);
     let mut h = vec![vec![0.0; 3]; 1];
     let mut v = vec![vec![0.0; 3]; 1];
@@ -499,23 +432,17 @@ fn edge_crossings_multiple_nets_same_direction() {
 
 #[test]
 fn edge_crossings_perpendicular_no_interference() {
-    // Net1 goes east (0,1)->(2,1), Net2 goes south (1,0)->(1,2)
-    // They cross different edge types, so per-edge demand = 1.0 max
     let mut h = vec![vec![0.0; 3]; 3];
     let mut v = vec![vec![0.0; 3]; 3];
     let points_h = bresenham_line(0, 1, 2, 1);
     accumulate_edge_crossings(&points_h, 3, 3, &mut h, &mut v, 1.0);
     let points_v = bresenham_line(1, 0, 1, 2);
     accumulate_edge_crossings(&points_v, 3, 3, &mut h, &mut v, 1.0);
-    // East edges at row 1 should have demand from horizontal net
     assert_eq!(h[1][0], 1.0);
     assert_eq!(h[1][1], 1.0);
-    // South edges at col 1 should have demand from vertical net
     assert_eq!(v[0][1], 1.0);
     assert_eq!(v[1][1], 1.0);
 }
-
-// -- Congestion ratio computation --
 
 #[test]
 fn congestion_ratios_zero_demand() {
@@ -531,7 +458,6 @@ fn congestion_ratios_zero_demand() {
 
 #[test]
 fn congestion_ratios_uniform_demand() {
-    // All edges have demand 2.0, capacity 4.0 -> ratio 0.5
     let h_demand = vec![vec![2.0; 3]; 3];
     let v_demand = vec![vec![2.0; 3]; 3];
     let h_cap = vec![vec![4.0; 3]; 3];
@@ -539,16 +465,14 @@ fn congestion_ratios_uniform_demand() {
     let result = compute_congestion_ratios(&h_demand, &v_demand, &h_cap, &v_cap, 0.5);
     assert!((result.max_congestion - 0.5).abs() < 1e-10);
     assert!((result.avg_congestion - 0.5).abs() < 1e-10);
-    // Interior east edges should be 0.5
     assert!((result.h_congestion[0][0] - 0.5).abs() < 1e-10);
 }
 
 #[test]
 fn congestion_ratios_hotspot_detection() {
-    // One edge has high demand, rest is zero
     let mut h_demand = vec![vec![0.0; 3]; 3];
     let v_demand = vec![vec![0.0; 3]; 3];
-    h_demand[1][1] = 8.0; // hotspot at (1,1) horizontal
+    h_demand[1][1] = 8.0;
     let h_cap = vec![vec![4.0; 3]; 3];
     let v_cap = vec![vec![4.0; 3]; 3];
     let result = compute_congestion_ratios(&h_demand, &v_demand, &h_cap, &v_cap, 0.5);
@@ -563,14 +487,12 @@ fn congestion_ratios_hotspot_detection() {
 
 #[test]
 fn congestion_ratios_boundary_edges_excluded() {
-    // 2x2 grid: east edges exist at x=0 (not x=1 which is the boundary)
-    // south edges exist at y=0 (not y=1)
+    // On a 2x2 grid the x=1 east edges and y=1 south edges lead off the grid.
     let h_demand = vec![vec![1.0; 2]; 2];
     let v_demand = vec![vec![1.0; 2]; 2];
     let h_cap = vec![vec![1.0; 2]; 2];
     let v_cap = vec![vec![1.0; 2]; 2];
     let result = compute_congestion_ratios(&h_demand, &v_demand, &h_cap, &v_cap, 0.0);
-    // x=1 is boundary, so east edge at x=1 should not be computed (stays 0)
     assert_eq!(
         result.h_congestion[0][1], 0.0,
         "boundary east edge not computed"
@@ -579,7 +501,6 @@ fn congestion_ratios_boundary_edges_excluded() {
         result.h_congestion[1][1], 0.0,
         "boundary east edge not computed"
     );
-    // y=1 is boundary, so south edge at y=1 should not be computed
     assert_eq!(
         result.v_congestion[1][0], 0.0,
         "boundary south edge not computed"
@@ -588,7 +509,6 @@ fn congestion_ratios_boundary_edges_excluded() {
         result.v_congestion[1][1], 0.0,
         "boundary south edge not computed"
     );
-    // Interior edges should be 1.0
     assert!(
         (result.h_congestion[0][0] - 1.0).abs() < 1e-10,
         "interior east edge"
@@ -599,11 +519,8 @@ fn congestion_ratios_boundary_edges_excluded() {
     );
 }
 
-// -- Density sliding window --
-
 #[test]
 fn density_window_empty_grid() {
-    // 4x4 grid, nothing placed, all tiles have capacity 2
     let tile_placed = vec![0u32; 16];
     let tile_capacity = vec![2u32; 16];
     let report = compute_sliding_window_density(&tile_placed, &tile_capacity, 4, 4, 2);
@@ -614,7 +531,6 @@ fn density_window_empty_grid() {
 
 #[test]
 fn density_window_fully_packed() {
-    // 4x4 grid, every tile has 2 BELs, all placed
     let tile_placed = vec![2u32; 16];
     let tile_capacity = vec![2u32; 16];
     let report = compute_sliding_window_density(&tile_placed, &tile_capacity, 4, 4, 2);
@@ -627,44 +543,38 @@ fn density_window_fully_packed() {
 
 #[test]
 fn density_window_single_hotspot() {
-    // 4x4 grid, only tile (0,0) has cells placed
     let mut tile_placed = vec![0u32; 16];
     let tile_capacity = vec![4u32; 16];
-    tile_placed[0] = 4; // tile (0,0) fully packed
+    tile_placed[0] = 4;
     let report = compute_sliding_window_density(&tile_placed, &tile_capacity, 4, 4, 1);
     assert!(
         (report.max_density - 1.0).abs() < 1e-10,
         "hotspot tile is fully packed"
     );
     assert_eq!(report.hotspot, (0, 0));
-    // Regions with 0 placed cells have density 0, so hot_regions should be small
     assert!(report.hot_regions <= 1);
 }
 
 #[test]
 fn density_window_larger_than_grid() {
-    // Window larger than grid: should still work, just one region
     let tile_placed = vec![1u32; 4];
     let tile_capacity = vec![2u32; 4];
     let report = compute_sliding_window_density(&tile_placed, &tile_capacity, 2, 2, 10);
-    // 4 tiles, each 1/2 placed = 4/8 = 0.5 total density
     assert!((report.max_density - 0.5).abs() < 1e-10);
 }
 
 #[test]
 fn density_window_step_coverage() {
-    // 6x1 grid with window=2 (step=1): should produce windows at x=0,1,2,3,4
-    let tile_placed = vec![0, 0, 0, 0, 2, 2]; // cells only in last 2 tiles
+    // window=2 steps by 1, so windows start at x = 0..=4.
+    let tile_placed = vec![0, 0, 0, 0, 2, 2];
     let tile_capacity = vec![2u32; 6];
     let report = compute_sliding_window_density(&tile_placed, &tile_capacity, 6, 1, 2);
-    // Window at x=4 covers tiles 4,5: 4/4 = 1.0
     assert!((report.max_density - 1.0).abs() < 1e-10);
     assert_eq!(report.hotspot, (4, 0));
 }
 
 #[test]
 fn density_zero_capacity_tiles_skipped() {
-    // Grid where some tiles have zero capacity (no BELs)
     let tile_placed = vec![0u32; 4];
     let tile_capacity = vec![0, 0, 0, 0];
     let report = compute_sliding_window_density(&tile_placed, &tile_capacity, 2, 2, 1);
@@ -672,22 +582,20 @@ fn density_zero_capacity_tiles_skipped() {
     assert_eq!(report.avg_density, 0.0);
 }
 
-// -- Bresenham additional correctness --
-
 #[test]
 fn bresenham_all_octants_correct_length() {
     // For a line from origin to (dx, dy), length should be max(|dx|, |dy|) + 1
     let cases = vec![
-        (0, 0, 5, 0),   // east
-        (0, 0, -5, 0),  // west
-        (0, 0, 0, 5),   // south
-        (0, 0, 0, -5),  // north
-        (0, 0, 5, 5),   // SE diagonal
-        (0, 0, -5, -5), // NW diagonal
-        (0, 0, 5, 3),   // shallow SE
-        (0, 0, 3, 5),   // steep SE
-        (0, 0, -5, 3),  // shallow SW
-        (0, 0, 3, -5),  // steep NE reversed
+        (0, 0, 5, 0),
+        (0, 0, -5, 0),
+        (0, 0, 0, 5),
+        (0, 0, 0, -5),
+        (0, 0, 5, 5),
+        (0, 0, -5, -5),
+        (0, 0, 5, 3),
+        (0, 0, 3, 5),
+        (0, 0, -5, 3),
+        (0, 0, 3, -5),
     ];
     for (x0, y0, x1, y1) in cases {
         let points = bresenham_line(x0, y0, x1, y1);
@@ -703,7 +611,6 @@ fn bresenham_all_octants_correct_length() {
 
 #[test]
 fn bresenham_continuity() {
-    // Each consecutive pair of points should differ by at most 1 in each axis
     let cases = vec![(0, 0, 7, 3), (0, 0, 3, 7), (5, 5, -2, -3), (0, 0, 10, 1)];
     for (x0, y0, x1, y1) in cases {
         let points = bresenham_line(x0, y0, x1, y1);
@@ -724,7 +631,7 @@ fn bresenham_continuity() {
 
 #[test]
 fn bresenham_symmetry() {
-    // Bresenham from A to B should produce the reverse of B to A
+    // A->B is the reverse of B->A.
     let (x0, y0, x1, y1) = (0, 0, 7, 3);
     let forward = bresenham_line(x0, y0, x1, y1);
     let backward = bresenham_line(x1, y1, x0, y0);

@@ -1,10 +1,5 @@
-//! Type-aware snap legalization: snap + spread + BEL assignment in one pass.
-//!
-//! A complete Legalizer that:
-//! 1. Snaps each cell to the nearest tile with compatible BELs (TypeAwarePlacement)
-//! 2. Spreads overcrowded tiles to respect per-type BEL capacity
-//! 3. Unbinds movable cells and assigns them to specific BELs at their snapped positions
-//! 4. Places cluster children relative to root BELs
+//! Type-aware snap legalization: snap each cell to a compatible tile, spread
+//! overcrowded tiles, then bind BELs at the snapped positions.
 
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
@@ -20,8 +15,6 @@ use rustc_hash::FxHashMap;
 
 use super::Legalizer;
 
-/// Type-aware snap legalizer: snaps cells to valid tiles, spreads overcrowding,
-/// and assigns BELs in a single pass.
 pub struct SnapLegalizer;
 
 impl Legalizer for SnapLegalizer {
@@ -36,7 +29,6 @@ impl Legalizer for SnapLegalizer {
         let t_start = std::time::Instant::now();
         let n = cell_x.len();
 
-        // 1. Snap positions to valid tiles for each cell's type.
         let cell_buckets: Vec<IdString> = idx_to_cell
             .iter()
             .map(|&ci| ctx.resolve_bucket(ctx.design.cell(ci).cell_type))
@@ -61,9 +53,6 @@ impl Legalizer for SnapLegalizer {
 
         let snap_avg = snap_total_disp / n.max(1) as f64;
 
-        // 2. Spread overcrowded tiles, routing evictions toward each cell's
-        //    pin centroid so cells land aligned with their net structure
-        //    rather than at arbitrary first-free ring slots.
         let spread_count = spread_overcrowded(
             ctx,
             idx_to_cell,
@@ -73,17 +62,11 @@ impl Legalizer for SnapLegalizer {
             &mut snapped_y,
         );
 
-        // 3. Unbind movable cells.
         unbind_movable_cells(ctx, idx_to_cell);
 
-        // Seed shared-mux registry from cells still bound (packer-fixed
-        // BUFG/IO/clock buffers). Movable cells were just unbound so they
-        // don't contribute to seed claims.
         let mut registry = DriverNodeRegistry::seed_from_bound(ctx);
         let mut rejected_for_shared_mux: u64 = 0;
 
-        // 4. Build a per-bucket index of available BELs grouped by tile.
-        // Walk every active bucket once instead of `bels_for_bucket()`-per-cell.
         let mut active_buckets: rustc_hash::FxHashSet<IdString> = rustc_hash::FxHashSet::default();
         for &b in &cell_buckets {
             active_buckets.insert(b);
@@ -99,11 +82,8 @@ impl Legalizer for SnapLegalizer {
             }
         }
 
-        // 5. Assign BELs at snapped positions.
-        // Pass A: cluster roots — pick a tile/z where all constrained child
-        // slots are also free, otherwise the post-bind `place_cluster_children`
-        // call cannot satisfy the offset constraint.
-        // Pass B: non-cluster cells — pop any available BEL at the snapped tile.
+        // Cluster roots need a slot whose constrained child slots are free too,
+        // or `place_cluster_children` cannot satisfy the offsets.
         let mut total_displacement = 0.0f64;
         let mut assigned = 0usize;
         let max_radius: i32 = 200;
@@ -113,8 +93,7 @@ impl Legalizer for SnapLegalizer {
             let mut leaves: Vec<usize> = Vec::new();
             for (i, &cid) in idx_to_cell[..n].iter().enumerate() {
                 let cell = ctx.design.cell(cid);
-                // Cluster child: bound later by `place_cluster_children`
-                // when its root is processed. Skip here.
+                // Bound with its root by `place_cluster_children`.
                 if let Some(root_id) = cell.cluster {
                     if root_id != cid {
                         continue;
@@ -147,8 +126,6 @@ impl Legalizer for SnapLegalizer {
                 .get(&cell_id)
                 .is_some_and(|c| !c.constr_children.is_empty());
 
-            // Pop the first available BEL on the smallest Manhattan ring,
-            // honoring cluster-child slot reservation when applicable.
             let mut found: Option<(BelId, i32, i32)> = None;
             'r: for radius in 0..=max_radius {
                 for dx in -radius..=radius {
@@ -157,10 +134,6 @@ impl Legalizer for SnapLegalizer {
                         let bx = tx + dx;
                         let by = ty + dy;
                         if let Some(list) = bels_by_tile.get_mut(&(bucket, bx, by)) {
-                            // Scan the BEL list at this tile for a candidate
-                            // that is (a) still available, (b) shared-mux legal
-                            // against already-placed cells, and (c) for cluster
-                            // roots, has every child slot available and legal.
                             let mut pick_idx: Option<usize> = None;
                             for (idx, &bid) in list.iter().enumerate() {
                                 if !ctx.bel(bid).is_available() {
@@ -208,8 +181,7 @@ impl Legalizer for SnapLegalizer {
                     }
                     registry.record(ctx, cell_id, bel_id);
                     place_cluster_children(ctx, cell_id, bel_id)?;
-                    // Record cluster children that were just bound so that
-                    // later cells see their pin-wire claims.
+                    // Register children's pin-wire claims for later cells.
                     if let Some(cluster) = ctx.design.clusters.get(&cell_id) {
                         let children: Vec<CellId> = cluster.constr_children.clone();
                         for child_id in children {
@@ -243,16 +215,9 @@ impl Legalizer for SnapLegalizer {
     }
 }
 
-/// Per-cell "pin centroid": average position of the other pins on every net
-/// the cell is on. Fixed cells (already bound to a BEL — IOs, BUFGs) appear
-/// at their BEL position and serve as anchors that diversify the centroids
-/// of cells that DCD has piled together. Movable cells without a cell_to_idx
-/// entry but with a cluster root fall back to the root's snapped position
-/// plus their constraint offset.
-///
-/// Returns (centroid_x, centroid_y, has_centroid). For cells with no usable
-/// neighbour positions, `has_centroid` is false and the caller should fall
-/// back to the snapped position.
+/// Average position of the other pins on each cell's nets; fixed cells anchor
+/// at their BEL, clustered children at their root plus offset. Returns
+/// `(centroid_x, centroid_y, has_centroid)`.
 fn compute_pin_centroids(
     ctx: &Context,
     idx_to_cell: &[CellId],
@@ -342,13 +307,8 @@ fn compute_pin_centroids(
     (cx, cy, has)
 }
 
-/// Spread overcrowded tiles. Returns number of cells moved.
-///
-/// Net-aware: each over-capacity (bucket, tile) group keeps the `cap` cells
-/// whose pin centroid sits closest to the tile, and evicts the rest. Each
-/// evicted cell ring-searches outward starting from ITS OWN pin centroid
-/// rather than the pile tile, so cells land aligned with their net structure
-/// even when DCD has piled them at one tile.
+/// Each over-capacity (bucket, tile) keeps the `cap` cells whose pin centroid is
+/// closest and evicts the rest. Returns the number of cells moved.
 fn spread_overcrowded(
     ctx: &Context,
     idx_to_cell: &[CellId],
@@ -416,10 +376,6 @@ fn spread_overcrowded(
             continue;
         }
 
-        // Score each cell by squared distance from its pin centroid to this
-        // tile. Cells whose net structure agrees with this tile (low score)
-        // stay; cells pulled elsewhere (high score) get evicted first and
-        // route to their own pin centroid.
         let tx_f = *tx as f64;
         let ty_f = *ty as f64;
         let mut cell_dists: Vec<(usize, f64)> = cells
@@ -439,13 +395,8 @@ fn spread_overcrowded(
 
         remaining_cap.insert((*bucket, *tx, *ty), 0);
 
-        // Expand Manhattan rings outward from the SOURCE PILE TILE (preserves
-        // the geometric minimum eviction radius — disk fills cap-by-cap).
-        // Within each ring, gather every (bx, by) with remaining capacity and
-        // pick the one closest to the cell's pin centroid. This bounds
-        // displacement by the pile-fill geometry while still routing each
-        // cell toward its actual net structure (HPWL-optimal among slots at
-        // the same Manhattan distance from the pile).
+        // Rings grow from the pile tile, which bounds displacement; within a
+        // ring, take the free slot closest to the cell's pin centroid.
         const MAX_SPREAD_RADIUS: i32 = 200;
         let src_tx = *tx;
         let src_ty = *ty;
@@ -518,7 +469,7 @@ fn spread_overcrowded(
     spread_count
 }
 
-// Keep the old function signature for backward compatibility.
+/// Snap to compatible tiles and spread overflow without binding any BEL.
 pub fn snap_to_clb_grid(
     ctx: &Context,
     idx_to_cell: &[CellId],

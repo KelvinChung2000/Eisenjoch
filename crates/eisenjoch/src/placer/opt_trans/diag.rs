@@ -1,11 +1,6 @@
-//! Diagnostic instrumentation for the DCD placer.
-//!
-//! Enabled by `EISENJOCH_OT_DIAG=1`. Output directory defaults to `$TMPDIR/eisenjoch_ot_diag`
-//! or `EISENJOCH_OT_DIAG_DIR`. Emits per-sweep CSVs for plateau shape, move magnitude,
-//! oscillation history, per-net HPWL, and a final pipe usage histogram.
-//!
-//! Design goal: zero cost when disabled (single `if !enabled { return; }` at every
-//! entry point), and all allocations confined to the sweep boundary.
+//! DCD placer diagnostics, enabled by `EISENJOCH_OT_DIAG=1`. Writes per-sweep
+//! CSVs to `EISENJOCH_OT_DIAG_DIR` (default `$TMPDIR/eisenjoch_ot_diag`) and
+//! costs nothing when disabled.
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -17,22 +12,19 @@ use super::network::PipeNetwork;
 const OSC_HISTORY: usize = 3;
 const TOP_K: usize = 20;
 
-/// Bounding-box measurements reported per sweep.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BoundingBoxes {
-    /// BB of movable cells only.
     pub movable_w: i32,
     pub movable_h: i32,
-    /// Fill ratio: movable cells / BB area (density of placed logic).
+    /// Movable cells per bounding-box tile.
     pub movable_fill: f64,
-    /// BB of ALL pin positions (movable + fixed). Use to see IO-driven sprawl.
+    /// All pins, movable and fixed.
     pub all_w: i32,
     pub all_h: i32,
 }
 
 pub type FixedCellRow = (String, String, i32, i32, u32);
 
-/// Accumulated plateau statistics from a single fullscan.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PlateauStat {
     pub best_cost: f64,
@@ -53,13 +45,11 @@ pub struct SweepSummary {
     pub n_overflow: usize,
     pub overflow_excess: f64,
     pub moves_committed: usize,
-    /// Revert decision for the sweep.
     pub accepted: bool,
-    /// Friction delta vs best-so-far (negative = improvement).
+    /// Negative is an improvement over best-so-far.
     pub d_friction: f64,
 }
 
-/// A single committed move (old grid -> new grid position).
 #[derive(Clone, Copy, Debug)]
 pub struct MoveRecord {
     pub old_gx: i32,
@@ -71,20 +61,14 @@ pub struct MoveRecord {
 pub struct DiagCtx {
     pub enabled: bool,
     out_dir: PathBuf,
-    /// Plateau stats per cell for the current sweep (indexed by cell_idx).
     plateau: Vec<PlateauStat>,
-    /// Move records for the current sweep.
     moves: Vec<MoveRecord>,
-    /// Per-cell position history, newest-first, for oscillation detection.
+    /// Per-cell grid positions, newest first.
     history: Vec<VecDeque<(i32, i32)>>,
-    /// Per-net HPWL from previous sweep (for churn diff).
     prev_net_hpwl: Vec<f64>,
-    /// Current sweep index.
     sweep_idx: usize,
-    /// Cumulative acceptance breakdown.
     total_accept_friction_only: usize,
     total_reject: usize,
-    /// Summary CSV writer kept across sweeps.
     summary_w: Option<BufWriter<File>>,
 }
 
@@ -131,13 +115,6 @@ impl DiagCtx {
         }
     }
 
-    /// One-shot design-level summary: cell/bucket counts, IO/fixed positions, bounding boxes.
-    /// Captures:
-    ///  - total design cells by bucket (from ctx.design)
-    ///  - movable cell count by bucket (from idx_to_cell / cell_buckets)
-    ///  - IO/fixed cell count, positions, bounding box
-    ///  - Count of fixed-pin nets (nets with an IO or locked cell on any pin)
-    ///  - Chip dimensions and grid dimensions
     pub fn dump_design_summary(&self, lines: &[String]) {
         if !self.enabled {
             return;
@@ -150,7 +127,7 @@ impl DiagCtx {
         }
     }
 
-    /// One-shot CSV of fixed (IO or locked) cell positions for spatial analysis.
+    /// Fixed means IO or locked.
     pub fn dump_fixed_cells(&self, rows: &[FixedCellRow]) {
         if !self.enabled {
             return;
@@ -164,7 +141,6 @@ impl DiagCtx {
         }
     }
 
-    /// One-shot cell metadata dump.
     /// `rows` is (cell_idx, cell_name, bucket, num_nets, max_fanout_of_any_touching_net,
     ///           total_fanout_sum, has_fixed_pin_on_any_net).
     pub fn dump_cell_metadata(&self, rows: &[(usize, String, String, u32, u32, u32, bool)]) {
@@ -221,7 +197,7 @@ impl DiagCtx {
         self.moves.push(rec);
     }
 
-    /// Update per-cell position history with the final (post-Phase-2) grid position.
+    /// Takes the post-Phase-2 grid positions.
     pub fn finalize_positions(&mut self, positions: &[(i32, i32)]) {
         if !self.enabled {
             return;
@@ -238,7 +214,7 @@ impl DiagCtx {
         }
     }
 
-    /// Return the number of cells whose current position repeats any position within the last K sweeps.
+    /// Cells whose current position repeats one from the last K sweeps.
     fn count_oscillating(&self) -> usize {
         let mut n = 0usize;
         for h in &self.history {
@@ -254,7 +230,6 @@ impl DiagCtx {
         n
     }
 
-    /// Finish a sweep: write per-sweep CSVs and summary row.
     pub fn sweep_end(
         &mut self,
         summary: &SweepSummary,
@@ -278,7 +253,6 @@ impl DiagCtx {
             return;
         }
 
-        // Accept reason classification.
         let reason_str = if accepted {
             if d_friction < 0.0 {
                 self.total_accept_friction_only += 1;
@@ -291,12 +265,11 @@ impl DiagCtx {
             "reject"
         };
 
-        // Plateau stats.
         let mut sum1 = 0u64;
         let mut sum5 = 0u64;
         let mut sumt = 0u64;
         let mut cells_with_ties = 0usize;
-        let mut cells_flat = 0usize; // plateau covers >50% of scanned nodes
+        let mut cells_flat = 0usize;
         let mut n_scanned = 0u32;
         for s in &self.plateau {
             sum1 += s.n_within_1pct as u64;
@@ -320,7 +293,7 @@ impl DiagCtx {
         let mean5 = sum5 as f64 / n_valid as f64;
         let meant = sumt as f64 / n_valid as f64;
 
-        // Move magnitude stats (Chebyshev distance).
+        // Chebyshev distance.
         let mut mags: Vec<u32> = self
             .moves
             .iter()
@@ -385,16 +358,12 @@ impl DiagCtx {
             w.flush().ok();
         }
 
-        // Per-sweep plateau histogram.
         self.write_plateau_csv(n_scanned);
 
-        // Per-sweep move magnitude histogram.
         self.write_move_hist_csv(&mags);
 
-        // Per-sweep top nets by HPWL and by churn.
         self.write_net_top_csv(net_names, net_fanout, net_hpwl);
 
-        // Update prev_net_hpwl for next sweep churn diff.
         self.prev_net_hpwl.clear();
         self.prev_net_hpwl.extend_from_slice(net_hpwl);
     }
@@ -460,7 +429,6 @@ impl DiagCtx {
             return;
         }
 
-        // Top-K by absolute HPWL.
         let mut by_hpwl: Vec<usize> = (0..n).collect();
         by_hpwl.sort_unstable_by(|&a, &b| {
             net_hpwl[b]
@@ -468,7 +436,6 @@ impl DiagCtx {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        // Top-K by |delta| vs previous sweep.
         let mut by_churn: Vec<(usize, f64)> = if self.prev_net_hpwl.len() == n {
             (0..n)
                 .map(|i| (i, (net_hpwl[i] - self.prev_net_hpwl[i]).abs()))
@@ -511,13 +478,11 @@ impl DiagCtx {
         }
     }
 
-    /// Emit pipe usage histogram and top-K congested pipes at the end of the run.
     pub fn finalize(&mut self, network: &PipeNetwork) {
         if !self.enabled {
             return;
         }
 
-        // Histogram buckets.
         type UsageBucket = (&'static str, Box<dyn Fn(f64) -> bool>);
         let buckets: [UsageBucket; 6] = [
             ("0", Box::new(|n| n == 0.0)),
@@ -538,7 +503,6 @@ impl DiagCtx {
             }
         }
 
-        // Top-K congested pipes.
         let mut idx: Vec<usize> = (0..network.pipes.len()).collect();
         idx.sort_unstable_by(|&a, &b| {
             network.pipes[b]
@@ -585,7 +549,6 @@ impl DiagCtx {
             0.0
         };
 
-        // Acceptance summary.
         let p = self.out_dir.join("acceptance_summary.txt");
         if let Ok(f) = File::create(&p) {
             let mut w = BufWriter::new(f);
@@ -602,7 +565,6 @@ impl DiagCtx {
     }
 }
 
-/// Helper used inside fullscan: update plateau counters on the fly.
 #[inline(always)]
 pub fn update_plateau(stat: &mut PlateauStat, cost: f64) {
     if !cost.is_finite() {
@@ -617,7 +579,7 @@ pub fn update_plateau(stat: &mut PlateauStat, cost: f64) {
     }
 }
 
-/// Second pass after the scan: classify each cost against the best to populate the counters.
+/// Run after the scan, once the best cost is known.
 pub fn classify_plateau(stat: &mut PlateauStat, costs: &[f64], best: f64) {
     stat.best_cost = best;
     let band1 = best.abs() * 0.01;

@@ -6,23 +6,16 @@ use anyhow::{bail, Context, Result};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
-/// A bit value in a Yosys JSON connection or port bits array.
-///
-/// Yosys represents connection bits as either integers (net indices) or
-/// string constants ("0", "1", "x"/"z").
+/// Yosys encodes a bit as a net index or a constant string ("0", "1", "x"/"z").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BitValue {
-    /// A signal net identified by a unique integer index.
     Signal(i64),
-    /// Constant logic 0.
     Zero,
-    /// Constant logic 1.
     One,
-    /// Don't care / unconnected / high-impedance.
+    /// "x" or "z".
     Undef,
 }
 
-/// Parse a single element from a Yosys `bits` or `connections` array.
 pub fn parse_bit_value(val: &Value) -> Result<BitValue> {
     match val {
         Value::Number(n) => {
@@ -60,7 +53,6 @@ pub fn infer_port_direction(cell_type: &str, port_name: &str) -> PortType {
         "GND" | "VCC" | "GND_DRV" | "VCC_DRV" => PortType::Out,
         "IOB" => PortType::InOut,
         _ => {
-            // Heuristic: common output port names across LUT, DFF, BUF, IBUF, OBUF, etc.
             if port_name == "Q" || port_name == "O" || port_name == "F" || port_name == "Y" {
                 PortType::Out
             } else {
@@ -70,7 +62,6 @@ pub fn infer_port_direction(cell_type: &str, port_name: &str) -> PortType {
     }
 }
 
-/// Parse a Yosys port direction string into a [`PortType`].
 pub fn parse_port_direction(dir: &str) -> Result<PortType> {
     match dir {
         "input" => Ok(PortType::In),
@@ -80,16 +71,8 @@ pub fn parse_port_direction(dir: &str) -> Result<PortType> {
     }
 }
 
-/// Parse a Yosys property value (parameter or attribute) into a [`Property`].
-///
-/// Yosys represents parameters as:
-///  - Binary strings like `"0000000000001111"` for LUT INIT values
-///  - Decimal integer strings
-///  - Arbitrary strings (attributes like `"src": "blinky.v:5"`)
-///  - Integer JSON values
-///
-/// We try to determine if a string is a binary bit-vector (only '0'/'1' chars
-/// and either long or explicitly bit-patterned) or a plain string/number.
+/// A non-empty string of only '0'/'1' becomes a bit vector (Yosys's parameter encoding);
+/// any other string stays a string.
 pub fn parse_property(val: &Value) -> Result<Property> {
     match val {
         Value::Number(n) => {
@@ -97,9 +80,6 @@ pub fn parse_property(val: &Value) -> Result<Property> {
             Ok(Property::int(v))
         }
         Value::String(s) => {
-            // Yosys encodes parameters as binary strings of '0' and '1'.
-            // Attributes can be binary-encoded integers (32+ chars of 0/1)
-            // or plain strings.
             if !s.is_empty() && s.chars().all(|c| c == '0' || c == '1') {
                 Ok(Property::bit_vector(s.clone()))
             } else {
@@ -110,10 +90,6 @@ pub fn parse_property(val: &Value) -> Result<Property> {
     }
 }
 
-/// Compute the port name for a potentially multi-bit port.
-///
-/// If a port has a single bit, its name is used as-is.
-/// If a port has multiple bits, each bit gets an indexed name: `port[0]`, `port[1]`, etc.
 pub fn port_bit_name(base_name: &str, bit_index: usize, total_bits: usize) -> String {
     if total_bits == 1 {
         base_name.to_string()
@@ -122,15 +98,13 @@ pub fn port_bit_name(base_name: &str, bit_index: usize, total_bits: usize) -> St
     }
 }
 
-/// Scan the module JSON to collect all unique signal bit indices and create a
-/// net for each one. Returns a mapping from bit index to `NetIdx`.
+/// Creates one net per distinct signal bit in the module, keyed by bit index.
 pub fn collect_bit_indices(
     module: &Value,
     bit_to_net: &mut FxHashMap<i64, NetId>,
     design: &mut Design,
     pool: &crate::common::IdStringPool,
 ) -> Result<()> {
-    // Collect from cell connections
     if let Some(cells) = module.get("cells").and_then(|c| c.as_object()) {
         for (_cell_name, cell_json) in cells {
             if let Some(conns) = cell_json.get("connections").and_then(|c| c.as_object()) {
@@ -152,7 +126,6 @@ pub fn collect_bit_indices(
         }
     }
 
-    // Collect from top-level port bits
     if let Some(ports) = module.get("ports").and_then(|p| p.as_object()) {
         for (_port_name, port_json) in ports {
             if let Some(bits) = port_json.get("bits").and_then(|b| b.as_array()) {
@@ -172,7 +145,6 @@ pub fn collect_bit_indices(
     Ok(())
 }
 
-/// Create a constant net (GND or VCC).
 pub fn create_constant_net(
     design: &mut Design,
     pool: &crate::common::IdStringPool,
@@ -181,8 +153,6 @@ pub fn create_constant_net(
     design.add_net(pool.intern(name))
 }
 
-/// Create a constant driver cell (GND or VCC) and connect its output to the
-/// given net.
 pub fn create_constant_driver(
     design: &mut Design,
     pool: &crate::common::IdStringPool,
@@ -197,10 +167,8 @@ pub fn create_constant_driver(
 
     let cell_idx = design.add_cell(name_id, type_id);
 
-    // Add the output port
     design.cell_edit(cell_idx).add_port(port_id, PortType::Out);
 
-    // Connect: set the port's net and set the net's driver
     design
         .cell_edit(cell_idx)
         .set_port_net(port_id, Some(net_idx), None);
@@ -209,8 +177,6 @@ pub fn create_constant_driver(
     Ok(())
 }
 
-/// Connect a port on a cell to a net, updating both the port and the net
-/// (driver or user reference).
 pub fn connect_port_to_net(
     design: &mut Design,
     cell_idx: CellId,
@@ -220,14 +186,12 @@ pub fn connect_port_to_net(
 ) -> Result<()> {
     match port_type {
         PortType::Out => {
-            // Output port: this port drives the net.
             design
                 .cell_edit(cell_idx)
                 .set_port_net(port_id, Some(net_idx), None);
             design.net_edit(net_idx).set_driver(cell_idx, port_id);
         }
         PortType::In | PortType::InOut => {
-            // Input or bidirectional port: this port is a user of the net.
             let user_idx = design.net_edit(net_idx).add_user(cell_idx, port_id);
             design
                 .cell_edit(cell_idx)
@@ -238,19 +202,9 @@ pub fn connect_port_to_net(
     Ok(())
 }
 
-/// Is `a` the better primary name for a net than `b`?
-///
-/// Faithful port of `prefer_netlabel` in nextpnr `frontend/frontend_base.h`
-/// (upstream YosysHQ `main` @ `4d235150`):
-///
-/// - top-level ports always win
-/// - then fewer `$`
-/// - then fewer `.`
-/// - then alphabetical
-///
-/// `top_ports` holds the *bus* names from the JSON `ports` section, matching
-/// nextpnr's `port_to_bus` lookup: a per-bit label like `din[5]` therefore only
-/// hits this check on single-bit ports. That quirk is reproduced deliberately.
+/// Port of nextpnr's `prefer_netlabel` (`frontend/frontend_base.h`): top-level ports win,
+/// then fewer `$`, then fewer `.`, then alphabetical. `top_ports` holds bus names as in
+/// nextpnr, so a per-bit label like `din[5]` only matches single-bit ports; deliberate.
 fn prefer_netlabel(a: &str, b: &str, top_ports: &FxHashSet<String>) -> bool {
     if top_ports.contains(a) {
         return true;
@@ -273,14 +227,8 @@ fn prefer_netlabel(a: &str, b: &str, top_ports: &FxHashSet<String>) -> bool {
     a < b
 }
 
-/// Apply human-readable names from the `netnames` section to nets.
-///
-/// Every label is a candidate, including ones Yosys marks `hide_name` -- that
-/// flag is emitted by nextpnr's JSON writer but never read back by its frontend,
-/// so honouring it here would drop the majority of net names (all the
-/// `$abc$...`/`$auto$...` ones) and replace them with synthetic `$signal$N`.
-/// Where several labels alias the same net, the primary name is chosen by
-/// [`prefer_netlabel`] rather than by whichever happened to be visited last.
+/// Every label is a candidate, `hide_name` ones included, since nextpnr's frontend ignores
+/// that flag too. Aliased nets take their primary name from [`prefer_netlabel`].
 pub fn apply_net_names(
     netnames: &serde_json::Map<String, Value>,
     design: &mut Design,
@@ -309,9 +257,7 @@ pub fn apply_net_names(
             }
         }
 
-        // Apply attributes to the net
         if let Some(attrs) = nn_json.get("attributes").and_then(|a| a.as_object()) {
-            // Apply to the first signal bit's net (if it exists)
             if let Some(first_bit) = bits.first() {
                 if let BitValue::Signal(idx) = parse_bit_value(first_bit)? {
                     if let Some(&net_idx) = bit_to_net.get(&idx) {
@@ -326,7 +272,6 @@ pub fn apply_net_names(
         }
     }
 
-    // Pick each net's primary name once every candidate label is known.
     for (net_idx, names) in candidates {
         let mut best = names[0].as_str();
         for name in &names[1..] {

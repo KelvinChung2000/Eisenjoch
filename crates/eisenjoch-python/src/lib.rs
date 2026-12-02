@@ -1,6 +1,4 @@
-//! PyO3 Python bindings for the Eisenjoch FPGA place-and-route tool.
-//!
-//! Exposes the Rust implementation as `import eisenjoch` in Python.
+//! PyO3 bindings exposing both flows as `import eisenjoch`.
 
 mod context;
 mod reports;
@@ -15,7 +13,6 @@ use reports::{
 };
 use upstream::run_upstream;
 
-/// The `eisenjoch` Python module.
 #[pymodule]
 fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContext>()?;

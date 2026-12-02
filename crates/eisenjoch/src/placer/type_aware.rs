@@ -39,35 +39,26 @@ fn scatter_bilinear_tile(
     *map.entry((x1, y1)).or_insert(0.0) += weight * w11;
 }
 
-// ---------------------------------------------------------------------------
-// Type-aware tile placement
-// ---------------------------------------------------------------------------
-
 pub struct PinDemand<'a> {
     pub buckets: &'a [IdString],
     pub weights: &'a [f64],
 }
 
-/// Pre-computed per-cell-type valid tile positions and BEL capacities.
-///
-/// Shared across placers. Enables type-aware snapping (cells move only to tiles
-/// with compatible BELs) and per-type overflow detection for density control.
 pub struct TypeAwarePlacement {
-    /// For each cell type (resolved bucket): sorted list of valid x-coordinates.
+    /// Per bucket, sorted valid x-coordinates.
     pub valid_xs: FxHashMap<IdString, Vec<f64>>,
-    /// For each cell type: sorted list of valid y-coordinates per x-column.
+    /// Per bucket and x-column, sorted valid y-coordinates.
     pub valid_ys: FxHashMap<IdString, FxHashMap<i32, Vec<f64>>>,
-    /// Per-tile capacity for each cell type: (vx, vy) → n_compatible_bels.
+    /// Per bucket, compatible BELs per virtual tile.
     pub tile_capacity: FxHashMap<IdString, FxHashMap<(i32, i32), u32>>,
-    /// Per-tile pin capacity for each cell type: (vx, vy) → sum of compatible BEL pins.
+    /// Per bucket, compatible BEL pins per virtual tile.
     pub tile_pin_capacity: FxHashMap<IdString, FxHashMap<(i32, i32), u32>>,
-    /// Total per-tile pin capacity across all active placement buckets.
+    /// Summed over all active buckets.
     pub total_tile_pin_capacity: FxHashMap<(i32, i32), u32>,
 }
 
 impl TypeAwarePlacement {
-    /// Build from the chip database. `x0`/`y0` is the grid origin offset
-    /// (physical tile coords → virtual grid coords: `vx = loc.x - x0`).
+    /// `x0`/`y0` is the virtual grid origin: `vx = loc.x - x0`.
     pub fn build(ctx: &Context, x0: i32, y0: i32) -> Self {
         let mut cell_types_present: FxHashSet<IdString> = FxHashSet::default();
         for (_cell_id, cell) in ctx.design.iter_alive_cells() {
@@ -139,7 +130,6 @@ impl TypeAwarePlacement {
         }
     }
 
-    /// Snap x to nearest valid column for this cell type.
     pub fn snap_x(&self, bucket: IdString, x: f64) -> f64 {
         let xs = match self.valid_xs.get(&bucket) {
             Some(xs) if !xs.is_empty() => xs,
@@ -161,7 +151,6 @@ impl TypeAwarePlacement {
         }
     }
 
-    /// Snap y to nearest valid row for this cell type at the given x column.
     pub fn snap_y(&self, bucket: IdString, snapped_x: i32, y: f64) -> f64 {
         let ys = match self.valid_ys.get(&bucket) {
             Some(ys_map) => match ys_map.get(&snapped_x) {
@@ -186,13 +175,8 @@ impl TypeAwarePlacement {
         }
     }
 
-    /// Compute per-type tile overflow statistics.
-    ///
-    /// For each cell type, counts cells at each tile and divides by compatible
-    /// BEL capacity. Returns:
-    /// - `max_overflow_ratio`: worst tile occupancy / capacity ratio
-    /// - `n_tiles_over_capacity`: count of overflowing tiles
-    /// - `overflow_excess`: sum of overflow ratios above capacity
+    /// Per-bucket pin demand over compatible capacity, per tile. Returns
+    /// `(max_overflow_ratio, n_tiles_over_capacity, overflow_excess)`.
     pub fn compute_overflow(
         &self,
         cell_buckets: &[IdString],
@@ -206,8 +190,7 @@ impl TypeAwarePlacement {
         let mut n_over = 0usize;
         let mut overflow_excess = 0.0f64;
 
-        // Count pin demand per type per tile using bilinear scatter so the
-        // occupancy field moves continuously with pin positions.
+        // Bilinear scatter keeps the occupancy field continuous in pin position.
         let mut type_tile_count: FxHashMap<IdString, FxHashMap<(i32, i32), f64>> =
             FxHashMap::default();
         for (i, &bucket) in cell_buckets.iter().enumerate() {
@@ -230,9 +213,7 @@ impl TypeAwarePlacement {
             for (&(tx, ty), &count) in tile_counts {
                 let cap = cap_map.get(&(tx, ty)).copied().unwrap_or(0);
                 if cap == 0 {
-                    // Zero-capacity tile (wrong type): skip. Cells here will
-                    // be snapped to valid tiles during legalization. Counting
-                    // them as overflow produces misleading metrics.
+                    // Legalization snaps these cells to valid tiles; not overflow.
                     continue;
                 }
                 let ratio = count / cap as f64;
@@ -247,8 +228,7 @@ impl TypeAwarePlacement {
         (max_overflow, n_over, overflow_excess)
     }
 
-    /// Compute unified pin-demand occupancy ratio per tile:
-    /// demand / available pin capacity.
+    /// Pin demand over available pin capacity, per tile.
     pub fn compute_pin_utilization_map(
         &self,
         cell_weights: &[f64],
@@ -282,11 +262,8 @@ impl TypeAwarePlacement {
         util
     }
 
-    /// Compute the coarse-grid unified overflow hotspot field.
-    ///
-    /// For each coarse tile, this returns the maximum physical-tile
-    /// bucket-specific pin-demand / pin-capacity ratio inside that coarse tile.
-    /// This preserves local hotspots instead of averaging them away.
+    /// Per coarse tile, the maximum (not average) per-bucket pin-demand /
+    /// pin-capacity ratio of its physical tiles, so hotspots survive coarsening.
     pub fn compute_overflow_map_coarse(
         &self,
         demand: PinDemand<'_>,
@@ -341,12 +318,8 @@ impl TypeAwarePlacement {
         util
     }
 
-    /// Normalize coarse occupancy so coarse levels activate congestion on a
-    /// comparable scale to finer levels.
-    ///
-    /// The continuous scatter + coarse aggregation path dilutes L0 occupancy by
-    /// roughly the linear coarsening factor. Re-inflate by `coarsen` so a
-    /// meaningfully full coarse region produces a comparable congestion signal.
+    /// Coarse aggregation dilutes occupancy by roughly the linear coarsening
+    /// factor; re-inflate by `coarsen` to match the finer levels' scale.
     pub fn normalize_overflow_map_coarse(
         field: &FxHashMap<(i32, i32), f64>,
         coarsen: usize,
@@ -355,12 +328,8 @@ impl TypeAwarePlacement {
         field.iter().map(|(&k, &v)| (k, v * scale)).collect()
     }
 
-    /// Direct destructive energy from the coarse overflow field.
-    ///
-    /// This uses the same unified pin-demand / pin-capacity ratio as the
-    /// overflow metric. We charge occupancy directly, rather than only the
-    /// amount above 1.0, so the destructive term remains visible before bins
-    /// are formally overfull.
+    /// Charges all occupancy, not only the excess over 1.0, so the term is
+    /// visible before bins are overfull.
     pub fn overflow_energy_from_map(field: &FxHashMap<(i32, i32), f64>) -> f64 {
         field.values().map(|&u| u * u).sum()
     }

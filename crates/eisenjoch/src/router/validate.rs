@@ -9,25 +9,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::search::astar::AStarExit;
 use super::search::query::{astar_route_with_trace, MazeQuery};
 
-/// Validate the routed design against the cell netlist.
-///
-/// Parallels `placer::validate::validate_all_placed`: walks every alive net that
-/// has a connected driver and at least one user, and verifies that routing
-/// actually connects each sink back to the source. Collects every failure it
-/// finds (up to a small number of examples per category) and returns them as a
-/// single [`RouterError::ValidationFailed`] so the caller sees a complete
-/// diagnostic rather than whichever problem happened to be hit first.
-///
-/// Checks performed:
-/// 1. Driver and user cells are placed.
-/// 2. The driver BEL pin resolves to a wire, and that wire is present in the
-///    net's routing tree.
-/// 3. Every valid user's BEL pin wire is present in the routing tree.
-/// 4. Each sink wire traces back to the source through parent PIPs
-///    (no broken chains, no cycles).
-/// 5. Every wire listed in `net.wires` is bound to this net in the context's
-///    wire table, and likewise for every PIP.
-/// 6. No wire or PIP is claimed by more than one net.
+/// Checks that every routed net's tree is bound to it, reaches every sink from the
+/// driver through parent PIPs without cycles, and shares no wire or PIP with another
+/// net. Collects all failures (a few examples per category) into one
+/// [`RouterError::ValidationFailed`](super::RouterError::ValidationFailed) rather than stopping at the first.
 pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
     const MAX_EXAMPLES: usize = 10;
 
@@ -94,7 +79,6 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
 
         let net_name = ctx.name_of(net.name_id()).to_owned();
 
-        // Record claims from the wire map and check binding consistency.
         for (&wire, pm) in net.wires() {
             wire_claims.entry(wire).or_default().push(net_idx);
             match ctx.wire_binding(wire) {
@@ -141,7 +125,6 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
             }
         }
 
-        // Resolve driver.
         let driver = net
             .driver_cell_port()
             .expect("has_driver already checked above");
@@ -187,7 +170,6 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
             });
         }
 
-        // Check every user.
         for user in net.users() {
             if !user.is_valid() {
                 continue;
@@ -235,11 +217,8 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
                 continue;
             }
 
-            // Walk parent PIPs back to the source. For constant nets (GND/VCC)
-            // the chain may terminate at any wire with matching `const_value`
-            // rather than at the driver's wire: each tile's switch matrix has
-            // its own tied const wire, so different sinks legitimately anchor
-            // on different local const wires. See `find_local_const_pip`.
+            // A constant net's chain may end at any tile's tied wire with the same
+            // `const_value`, not only the driver's; see `find_local_const_pip`.
             let source_const_value = chipdb.wire_info(source_wire).const_value;
             let mut cur = sink_wire;
             let mut seen: FxHashSet<WireId> = FxHashSet::default();
@@ -284,7 +263,6 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
         }
     }
 
-    // Cross-net conflicts from the accumulated claim maps.
     for (&wire, owners) in &wire_claims {
         if owners.len() <= 1 {
             continue;
@@ -376,20 +354,8 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
     Err(super::RouterError::ValidationFailed(out))
 }
 
-/// Diagnose why Router1 fails on a specific net.
-///
-/// For every (driver, sink) pair: runs A* on an empty context with
-/// `wire_penalty` empty and no bounding box, and prints:
-///
-/// 1. Driver / sink wire names, tile coordinates, BEL pin context
-/// 2. `pips_downhill` count on the driver wire and `pips_uphill` on the sink
-///    (sanity check that the chipdb actually gives each endpoint some edges)
-/// 3. A* outcome: path length, visit count, exit reason
-/// 4. When no path is found: exploration bbox, reachable-wire count, and the
-///    closest wire to the sink that A* did visit (by estimate_delay)
-///
-/// Output goes to stderr via `eprintln!`. Returns the number of sinks that
-/// failed so callers can decide whether to continue.
+/// Prints to stderr, per driver-sink pair, an unpenalized unbounded A* attempt and,
+/// on failure, how far it explored. Returns the number of unreachable sinks.
 pub fn diagnose_unroutable_net(
     ctx: &Context,
     net_idx: NetId,
@@ -517,7 +483,6 @@ pub fn diagnose_unroutable_net(
 
         if path.is_none() {
             failed += 1;
-            // Exploration bbox + closest-reached-wire diagnostics.
             let mut min_x = i32::MAX;
             let mut max_x = i32::MIN;
             let mut min_y = i32::MAX;
@@ -564,7 +529,6 @@ pub fn diagnose_unroutable_net(
     failed
 }
 
-/// Find all wires that are used by more than one net (congested).
 pub fn find_congested_wires(ctx: &Context) -> Vec<WireId> {
     let mut wire_usage: FxHashMap<WireId, u32> = FxHashMap::default();
 

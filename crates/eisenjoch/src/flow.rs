@@ -1,10 +1,6 @@
-//! The default place-and-route flow of `eisenjoch`, as one call.
-//!
-//! A program that links Eisenjoch runs [`run`] on a thread of its own. It packs
-//! the netlist, constrains every register clock, places with HeAP, refines,
-//! routes with Router2, runs routed timing analysis, writes the outputs that
-//! [`FlowOptions`] names, and checks timing. A [`Live`] it passes watches the
-//! state as it changes and can cancel the flow between and within steps.
+//! The default `eisenjoch` flow as one call: pack, constrain clocks, place with
+//! HeAP, refine, route with Router2, sign off timing and write outputs. A
+//! [`Live`] passed to [`run`] watches progress and can cancel between and within steps.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,7 +69,6 @@ impl FlowOptions {
 /// What a flow that finished found.
 #[derive(Debug, Clone)]
 pub struct FlowSummary {
-    /// The nets the flow constrained as clocks.
     pub clocks: Vec<String>,
     /// The routed timing report as text.
     pub timing: String,

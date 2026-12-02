@@ -1,29 +1,11 @@
-"""Re-import ISPD'2016 raw .nodes/.nets/.pl/.lib preserving IBUF/OBUF/BUFGCE.
+"""Re-import ISPD'2016 raw .nodes/.nets/.pl/.lib keeping IBUF/OBUF/BUFGCE and LUT arities.
 
-Unlike `run_ispd_benchmarks.convert_manifest_to_yosys_json`, which demotes
-IBUF/OBUF/BUFGCE to top-level Yosys ports and collapses every LUT* to LUT6
-+ FDRE to DFF, this script keeps the original cell types and ports so the
-placer can use the `.pl` FIXED positions of I/O / clock cells as real
-anchors. The xc_ultrascale chipdb is the routing target; pin names are
-mapped to its conventions:
-
-  LUT{N}: cell ports I0..I{N-1}, O  -> chipdb pins I[0]..I[N-1], F
-  FDRE  : D, C, Q, (R, CE)          -> chipdb pins D, CLK, Q (R/CE dropped)
-  IBUF  : I, O                      -> kept as-is (alias IBUF -> IOB bucket)
-  OBUF  : I, O                      -> kept as-is (alias OBUF -> IOB bucket)
-  BUFGCE: I, CE, O                  -> kept as-is (alias BUFGCE -> IOB; CE drops)
-
-The output is a Yosys-JSON file plus a meta.json containing the per-cell
-`.pl` FIXED placements (`fixed_placements: [{cell, x, y, z}]`) so the probe
-runner can call `ctx.place_cell()` after pack.
+Unlike `run_ispd_benchmarks`, cells keep their types so the `.pl` FIXED positions
+can anchor I/O and clock cells; meta.json carries them as `fixed_placements`.
+Pin names map to the xc_ultrascale chipdb (LUT I0.. -> I[0].., O -> F; FDRE C -> CLK, R/CE dropped).
 
 Usage:
   python import_ispd_raw.py <design_dir> <output.json>
-
-Example:
-  python import_ispd_raw.py \
-      benchmark/ispd/extracted/2016/FPGA01/FPGA01 \
-      benchmark/ispd/generated/2016/FPGA01/FPGA01.raw.json
 """
 
 from __future__ import annotations
@@ -121,7 +103,7 @@ def parse_pl(path: Path) -> dict[str, PlacementDef]:
 
 
 def map_cell_pins(master_name: str, master_pins: list[PinDef]) -> dict[str, str]:
-    """master pin name -> chipdb-compatible cell port name."""
+    """Map a master pin name to the chipdb cell port name."""
     name = master_name.upper()
     if name.startswith("LUT"):
         m: dict[str, str] = {}

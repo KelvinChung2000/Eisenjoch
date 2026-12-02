@@ -8,25 +8,16 @@ use super::network::{Pipe, PipeNetwork, DIST_SCALE};
 
 pub(crate) const LOGIT_THETA: f64 = 0.25;
 
-/// Pick a chunk size that gives Rayon ~8 chunks per worker thread. Floor at
-/// the configured minimum so small designs keep their tuning. The per-net
-/// solve sums energy in groups of this many nets, so it fixes that rounding.
+/// About 8 Rayon chunks per worker, floored at the configured minimum. Energy
+/// is summed per chunk, so this also fixes float rounding.
 pub(crate) fn auto_batch_size(cfg_min: usize, n_items: usize, pool: &rayon::ThreadPool) -> usize {
     let cfg_min = cfg_min.max(1);
     let threads = pool.current_num_threads().max(1);
     (n_items / (threads * 8)).max(cfg_min)
 }
 
-/// Precomputed `exp(-LOGIT_THETA · slack / DIST_SCALE)` as f32, indexed by
-/// integer slack in `DIST_SCALE` units. `LOGIT_THETA = 0.25` and `DIST_SCALE =
-/// 100.0` are both compile-time constants, so this table is static for the
-/// life of the process.
-///
-/// Size: 8192 × 4 bytes = 32 KB → fits in L1d. Any slack ≥ table length
-/// produces `exp(-20.48) ≈ 1.3e-9`, which is below the downstream f64
-/// arithmetic's noise floor once multiplied by `path_weight` and clamped by
-/// the `likelihood > 0.0 && likelihood.is_finite()` guards, so we short-
-/// circuit to 0.0 (same observable behaviour as the scalar exp).
+/// `exp(-LOGIT_THETA · slack / DIST_SCALE)` indexed by integer slack. Past the
+/// table the weight is ~1.3e-9, below the callers' noise floor, so it reads as 0.0.
 const LIKELIHOOD_LUT_SIZE: usize = 8192;
 
 static LIKELIHOOD_LUT: LazyLock<[f32; LIKELIHOOD_LUT_SIZE]> = LazyLock::new(|| {
@@ -38,27 +29,16 @@ static LIKELIHOOD_LUT: LazyLock<[f32; LIKELIHOOD_LUT_SIZE]> = LazyLock::new(|| {
     table
 });
 
-/// Cached once per process from `EISENJOCH_OT_UNION_USAGE=1`. When set, per-net
-/// pipe usage is booked as the **union of the shortest-path tree's edges**,
-/// one unit per edge, instead of the Dial-logit fractional split.
-///
-/// Why: a net is one driver broadcasting to K sinks. Flow conservation says
-/// the trunk carries what the branches carry, but a Steiner branch is 1-in /
-/// 2-out — Kirchhoff forbids it. Injecting 1 unit and splitting `1/K` gets
-/// shared trunks right and under-counts every dedicated branch by K;
-/// injecting K gets branches right and over-prices shared trunks by K. No
-/// injection value gets both. The union sidesteps the choice: a net's routed
-/// wire usage simply *is* its routing tree's edge set, each edge counted once.
-///
-/// Dial-logit still produces the distance labels — only the occupancy
-/// accounting changes.
+/// `EISENJOCH_OT_UNION_USAGE=1` books a net's usage as one unit per edge of its
+/// shortest-path tree instead of the Dial-logit split. Conserved flow cannot
+/// price a broadcast: injecting 1 under-counts branches by K, injecting K
+/// over-prices the trunk; the tree's edge set is what routing consumes.
 fn use_union_usage() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::env::flag("EISENJOCH_OT_UNION_USAGE"))
 }
 
-/// Cached once per process from `EISENJOCH_OT_USE_FSM=1`. When set, `dial_logit_load`
-/// routes through `fsm::fsm_dist_and_forward` instead of the fused Dijkstra.
+/// `EISENJOCH_OT_USE_FSM=1` routes `dial_logit_load` through `fsm::fsm_dist_and_forward`.
 fn use_fsm() -> bool {
     static FLAG: OnceLock<bool> = OnceLock::new();
     *FLAG.get_or_init(|| crate::env::flag("EISENJOCH_OT_USE_FSM"))
@@ -72,24 +52,13 @@ const CORRIDOR_MIN_HALO_TIGHT: i32 = 4;
 const CORRIDOR_REL_HALO_NUM_TIGHT: i32 = 1;
 const CORRIDOR_REL_HALO_DEN_TIGHT: i32 = 8;
 
-/// Hard cap on per-net corridor halo. Without it, halo grows linearly with
-/// pin span (rel_halo = span/rel_den), so a span-200 net gets halo=25 even in
-/// tight mode and the resulting bbox covers a quarter of a large fabric.
-///
-/// The cap bounds only the ADDITIVE slack. It does not bound the settle count:
-/// `contains_xy` admits any tile with `d(src,n) + d(n,sink) <= stretch*direct
-/// + halo`, and both the multiplicative `stretch*direct` term and the pin bbox
-/// scale with net span. Measured on FPGA01 at stock (stretch 1.35, cap 12):
-/// settle_avg = 9918 nodes and settle_max = 69353 — the entire 69353-node
-/// graph — so chip-spanning nets settle everything regardless of this cap.
-/// Override via `EISENJOCH_OT_CORRIDOR_HALO_MAX`.
+/// Cap on the additive corridor halo, which otherwise grows with pin span;
+/// override via `EISENJOCH_OT_CORRIDOR_HALO_MAX`. It does not bound the settle
+/// count, since the `stretch*direct` term still scales with span.
 const CORRIDOR_MAX_HALO_DEFAULT: i32 = 12;
 
-/// Distance slack added to `max_sink_dist` when terminating Dijkstra. Once
-/// every sink has been settled, the sweep continues out to
-/// `max_sink_dist + slack` so DCD's per-cell candidate evaluation can still
-/// query distances within `slack / DIST_SCALE` tiles of any pin.
-/// Override via `EISENJOCH_OT_CACHE_SLACK_TILES`. Default = 8 tiles.
+/// Dijkstra continues this far past the farthest sink so DCD can query
+/// distances near pins; override via `EISENJOCH_OT_CACHE_SLACK_TILES`.
 const CACHE_SLACK_TILES_DEFAULT: u32 = 8;
 
 fn cache_slack_int() -> u32 {
@@ -138,10 +107,6 @@ fn corridor_params() -> CorridorParams {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Heap entry for Dijkstra
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeapEntry {
     pub dist: f64,
@@ -165,87 +130,51 @@ impl PartialOrd for HeapEntry {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Workspace — only per-solve bookkeeping, graph is read-only & shared
-// ---------------------------------------------------------------------------
-
 pub struct PathSolverWorkspace {
-    /// Per-node f64 routing cost, populated from `dist_int` after Dijkstra
-    /// completes so the Dial forward/backward passes and downstream consumers
-    /// see real-valued labels.
+    /// Real-valued copy of `dist_int`, filled after Dijkstra.
     pub dist: Vec<f64>,
-    /// Per-node u32-quantized routing cost used directly by the bucket-Dial
-    /// Dijkstra. `u32::MAX` means unreached; every settled node is written
-    /// with its min-cost label.
+    /// `u32::MAX` means unreached.
     pub(crate) dist_int: Vec<u32>,
     /// Dial forward weight at each reached node.
     pub(crate) path_weight: Vec<f64>,
     /// Dial backward demand loaded through each reached node.
     pub(crate) node_load: Vec<f64>,
-    /// The current net's pipe usage as `(pipe, flow)`, in the order the pipes
-    /// were first touched. Sized by the pipes this net reached, never by the
-    /// chip: a dense per-pipe array here cost `n_pipes` f64 per pooled
-    /// workspace, i.e. per thread.
+    /// This net's `(pipe, flow)` in first-touch order, sized by what the net
+    /// reached rather than the chip, since a workspace exists per thread.
     edge_flow: Vec<(u32, f64)>,
     /// Index into `edge_flow` by pipe, for nets that touch a pipe more than
     /// once (displacement L-paths, union dedup).
     edge_slot: FxHashMap<u32, u32>,
 
-    /// Dijkstra settle order (nodes pushed as they are popped with a fresh
-    /// min). Already in dist order.
+    /// Settle order, hence ascending distance.
     pub(crate) settle_order: Vec<usize>,
 
-    /// Every node whose `dist_int` this net wrote, settled or not.
-    ///
-    /// `settle_order` is NOT sufficient as a reset list. Sink-bounded
-    /// termination breaks out of the pop loop while relaxed nodes are still
-    /// sitting in the heap, and those nodes keep the `dist_int` this net gave
-    /// them. Since a workspace is reused across nets, resetting only settled
-    /// nodes leaves stale distances that the next net reads as if they were
-    /// its own -- which also made results depend on how rayon happened to
-    /// group nets into chunks.
+    /// Every node whose `dist_int` this net wrote, settled or not. Sink-bounded
+    /// termination leaves relaxed nodes in the heap, so resetting only
+    /// `settle_order` would leak their labels into the next net.
     pub(crate) touched_nodes: Vec<usize>,
 
-    /// Per-node bitmap: true if the node is inside the current corridor.
-    /// Populated once per net by `mark_corridor`; reset via `corridor_marked`.
+    /// Reset sparsely through `corridor_marked`.
     pub(crate) in_corridor: Vec<bool>,
-    /// Nodes whose in_corridor bit was set this net (sparse reset).
     pub(crate) corridor_marked: Vec<usize>,
-    /// Tile-space bbox of the current corridor: `(min_x, min_y, max_x, max_y)`.
-    /// `None` when `mark_corridor` wasn't called (full-graph fallback). FSM
-    /// uses this to restrict its raster sweeps to the corridor rectangle.
+    /// `(min_x, min_y, max_x, max_y)`; `None` without a corridor.
     pub(crate) corridor_bbox: Option<(i32, i32, i32, i32)>,
-    /// Subset of `network.tile_grid.long_pipes` whose endpoints are both in
-    /// the current corridor. Materialised once by `mark_corridor` so FSM's
-    /// per-round long-pipe relax step doesn't re-scan the full chip's long
-    /// pipes (a profile-confirmed bottleneck).
+    /// Long pipes with both ends in the corridor, so FSM need not scan the chip's.
     pub(crate) corridor_long_pipes: Vec<u32>,
 
-    /// Pool of CorridorSink entries reused across nets.
-    /// `build_corridor` clears and refills this.
     pub(crate) corridor_sinks: Vec<CorridorSink>,
 
-    /// Per-net sink-node scratch buffer used by `dial_logit_load_inner` to
-    /// hand the sink list to `dijkstra_and_forward` for sink-bounded
-    /// termination. Reused across nets so the hot per-net path doesn't
-    /// allocate.
+    /// Deduped sink nodes for sink-bounded termination, reused across nets.
     pub(crate) sink_nodes_scratch: Vec<usize>,
 
-    /// Per-net pin (tile_x, tile_y) scratch used by the DistCache filter
-    /// in `coord_descent::solve::solve_all_nets_with_displacement` to drop cache
-    /// entries that lie outside `R` Manhattan tiles of any pin. Reused.
+    /// Pin tiles for the DistCache radius filter in `coord_descent::solve`.
     pub(crate) pin_xy_scratch: Vec<(i32, i32)>,
 
-    /// Binary heap for the fused Dijkstra.
     pub heap: BinaryHeap<HeapEntry>,
 }
 
-/// Pool of reusable `PathSolverWorkspace`s.
-///
-/// A workspace owns per-node label arrays, so building a fresh one per rayon
-/// task per outer iteration was pure memset traffic. Only as many workspaces
-/// as there are concurrently running tasks are ever live, so the pool holds
-/// about one per thread for the whole run.
+/// Workspaces own per-node arrays, so they are reused rather than rebuilt per
+/// task; only about one per thread is ever live.
 pub(crate) struct WorkspacePool {
     free: Mutex<Vec<PathSolverWorkspace>>,
     n_nodes: usize,
@@ -336,12 +265,10 @@ impl PathSolverWorkspace {
         }
     }
 
-    /// Sparse reset: clears state written in the previous solve.
-    /// `settle_order` is the authoritative list of updated nodes.
+    /// Sparse reset of the previous solve's state.
     pub(crate) fn begin_net(&mut self) {
-        // `touched_nodes` covers the Dijkstra path; `settle_order` covers the
-        // displacement fast path, which settles without relaxing. Resetting a
-        // node twice is harmless.
+        // `touched_nodes` covers Dijkstra; `settle_order` covers the displacement
+        // path, which settles without relaxing.
         for &node in self.touched_nodes.iter().chain(self.settle_order.iter()) {
             self.dist[node] = f64::INFINITY;
             self.dist_int[node] = u32::MAX;
@@ -362,15 +289,13 @@ impl PathSolverWorkspace {
         self.heap.clear();
     }
 
-    /// Populate `in_corridor` for every node in the bbox that passes the
-    /// Steiner check. Called once per net; hot loops read the bitmap.
+    /// Marks bbox nodes that pass the Steiner check; hot loops read the bitmap.
     fn mark_corridor(&mut self, network: &PipeNetwork, corridor: &Corridor) {
         let sinks = &self.corridor_sinks[..];
         let width = network.width;
         let height = network.height;
         let bitmap_len = self.in_corridor.len();
-        // Stash the bbox so FSM can scope its raster sweeps; the Steiner
-        // inclusion still gates per-tile membership via `in_corridor`.
+        // FSM scopes its raster sweeps to this bbox.
         self.corridor_bbox = Some((
             corridor.min_x.max(0),
             corridor.min_y.max(0),
@@ -394,14 +319,8 @@ impl PathSolverWorkspace {
                 }
             }
         }
-        // Materialise the corridor-local long-pipe subset so FSM's
-        // `long_pipe_relax` step iterates O(|in-corridor-longs|) instead of
-        // scanning every long pipe on the chip each round.
-        //
-        // `corridor_long_pipes` has exactly one reader, `fsm::long_pipe_relax`,
-        // so building it when the FSM solver is off is pure waste: the scan is
-        // O(all long pipes on the chip) and runs once per net per outer
-        // iteration, independent of design size.
+        // Only `fsm::long_pipe_relax` reads `corridor_long_pipes`, and building
+        // it scans every long pipe on the chip.
         if use_fsm() {
             for &pipe_idx in &network.tile_grid.long_pipes {
                 let pipe = &network.pipes[pipe_idx as usize];
@@ -423,7 +342,6 @@ impl PathSolverWorkspace {
         true
     }
 
-    /// Accumulate this net's flow on `pipe_idx`.
     fn record_edge_usage(&mut self, pipe_idx: usize, flow: f64) {
         let slot = self.edge_flow.len() as u32;
         match self.edge_slot.entry(pipe_idx as u32) {
@@ -465,10 +383,6 @@ impl PathSolverWorkspace {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Path statistics
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PathStats {
     pub total_solves: usize,
@@ -481,40 +395,22 @@ pub(crate) struct DialLogitResult {
     pub heap_pops: usize,
     pub energy: f64,
     pub missing_demand: f64,
-    /// Retained for caller compatibility. Always false now that the
-    /// unbounded fallback is gone.
     pub corridor_fallback: bool,
-    /// Diagnostic: true when the sink-bounded distance cap actually armed
-    /// during Dijkstra (i.e. every unique sink was settled). False when
-    /// Dijkstra exhausted the corridor or heap before all sinks settled —
-    /// those are the chip-spanning / disconnected nets that pay the
-    /// `settle_order ≈ corridor_size` cost. Lets the solver fold count
-    /// how often the bound saves work.
+    /// Every unique sink settled, so the sink-bounded cap armed.
     pub cap_armed: bool,
-    /// Diagnostic: settled nodes whose label exceeds `max_sink_dist`. These
-    /// carry provably zero load — the back-pass only moves flow downhill in
-    /// `dist` from the sinks — so they exist solely to populate `dist_cache`
-    /// near pins. A large share means the post-cap slack, not the Dijkstra
-    /// ball itself, is what the solve is paying for.
-    pub settle_above_sink: usize,
-    /// Diagnostic: settled nodes the back-pass gave any nonzero load.
-    pub load_nonzero: usize,
-    /// Diagnostic: settled nodes carrying at least `LOAD_MATERIAL_FRAC` of the
-    /// net's injected demand. The logit weight is `exp(-theta*slack/DIST_SCALE)`
-    /// with theta 2.7-5.0, so load decays by ~e^-theta per tile of slack and
-    /// its support should be a narrow tube around the shortest path. If
-    /// `load_material` is a small share of `settle_order`, the corridor ellipse
-    /// is settling nodes that cannot affect congestion and exist only to fill
+    /// Settled nodes above `max_sink_dist`; they carry no load and only fill
     /// `dist_cache` near pins.
+    pub settle_above_sink: usize,
+    /// Settled nodes with nonzero back-pass load.
+    pub load_nonzero: usize,
+    /// Settled nodes carrying at least `LOAD_MATERIAL_FRAC` of the net's demand.
     pub load_material: usize,
-    /// Diagnostic: settled nodes an admissible Manhattan A* bound could have
-    /// excluded. The ceiling on search-pruning, to compare against the oracle
-    /// ceiling implied by `load_nonzero`.
+    /// Settled nodes an admissible Manhattan A* bound could have excluded.
     pub heuristic_prunable: usize,
 }
 
-/// Share of a net's injected demand below which a node's load cannot move the
-/// congestion field. Diagnostic only — nothing is pruned on this threshold.
+/// Share of a net's demand below which a node's load cannot move the congestion
+/// field. Diagnostic only.
 const LOAD_MATERIAL_FRAC: f64 = 1e-6;
 
 #[derive(Debug)]
@@ -536,8 +432,7 @@ pub(crate) struct CorridorSink {
     direct: i32,
 }
 
-/// Build a corridor from a source + sink list, writing sinks into the
-/// caller-owned scratch vec (pooled on `PathSolverWorkspace` in hot paths).
+/// Writes sinks into the caller's scratch vec.
 fn build_corridor(
     network: &PipeNetwork,
     source_node: usize,
@@ -612,10 +507,6 @@ fn manhattan_xy(ax: i32, ay: i32, bx: i32, by: i32) -> i32 {
     (ax - bx).abs() + (ay - by).abs()
 }
 
-// ---------------------------------------------------------------------------
-// Public API (standalone Dijkstra for external callers)
-// ---------------------------------------------------------------------------
-
 pub fn dijkstra_single_source(
     network: &PipeNetwork,
     source_node: usize,
@@ -665,31 +556,9 @@ pub fn dijkstra_single_source(
 }
 
 #[inline(never)]
-/// Fused binary-heap Dijkstra **and** Dial forward pass.
-///
-/// Was a bucket-Dial Dijkstra (`buckets[d]` indexed by absolute integer
-/// distance), but BPR scaling under congestion blew `cost_int` past 10⁷ per
-/// edge in iter 1+, sending `buckets.resize(idx+1, ...)` into multi-GB
-/// allocations. The binary heap is `O((V+E)·log V)` instead of
-/// `O(V+E+D_max)` but its memory footprint is proportional to live entries
-/// only, independent of the absolute distance values.
-///
-/// When a node is popped it is settled at `dist_int[node] == cur`. In the
-/// same edge iteration we already need for relaxation, we also compute
-/// `path_weight[node]` by pulling contributions from every upstream-settled
-/// predecessor (edges whose neighbour has `dist_int < cur`). Because the
-/// graph is undirected, a node's adjacency exposes both incoming (upstream)
-/// and outgoing (not-yet-settled) edges in the same adjacency list — each
-/// edge falls into exactly one branch of the dispatch below, so this fuses
-/// Dijkstra + Dial forward into a single pass over the edge set.
-/// Minimum cost of any edge that actually changes tile, cached for the process.
-///
-/// Crossing `M` tiles needs at least `M` tile-changing edges, so
-/// `M * this` lower-bounds the cost of any path covering `M` tiles -- an
-/// admissible A* heuristic. Sampled at first call (outer=0), where congestion
-/// is at its lowest and this is therefore at its smallest; congestion and
-/// history only ever add cost, so later minima cannot fall below it.
-/// Diagnostic use only -- nothing is pruned on this bound.
+/// Minimum cost of any tile-changing edge, so `M * this` lower-bounds any path
+/// crossing `M` tiles. Sampled at the first call, where congestion is lowest;
+/// costs only grow afterwards. Diagnostic only.
 fn min_inter_tile_cost(network: &PipeNetwork) -> u32 {
     static MIN: OnceLock<u32> = OnceLock::new();
     *MIN.get_or_init(|| {
@@ -708,6 +577,9 @@ fn min_inter_tile_cost(network: &PipeNetwork) -> u32 {
     })
 }
 
+/// Fused binary-heap Dijkstra and Dial forward pass: a settled node pulls
+/// `path_weight` from upstream-settled neighbours in the same edge loop. A heap,
+/// not distance buckets, because BPR pushes integer costs past 10⁷.
 fn dijkstra_and_forward(
     network: &PipeNetwork,
     source_node: usize,
@@ -740,12 +612,8 @@ fn dijkstra_and_forward(
         node: source_node,
     });
 
-    // Sink-bounded termination: stop popping once every sink has been
-    // settled and the slack budget around the farthest sink is exhausted.
-    // `max_dist_cap == u32::MAX` until that flips. Using `dist_int[sink]`
-    // as the "settled?" check (set to label, was u32::MAX) avoids a parallel
-    // bookkeeping vector at the cost of an O(n_sinks) scan when n_sinks is
-    // tiny in practice (median = 2).
+    // Stop once every sink is settled and the slack past the farthest one is
+    // spent; `dist_int[sink] != u32::MAX` doubles as the settled flag.
     let n_sinks = sink_nodes.len();
     let mut sinks_settled = 0usize;
     let mut max_sink_dist: u32 = 0;
@@ -755,15 +623,9 @@ fn dijkstra_and_forward(
     let mut pops = 0usize;
 
     while let Some(HeapEntry { dist: cur_f, node }) = heap.pop() {
-        // `dist` round-trips an integer through f64; `as u32` recovers the
-        // exact bucket value because `cost_int < 2^31` keeps the running
-        // sum well within f64's integer-exact range.
+        // `cost_int < 2^31` keeps the sum integer-exact in f64.
         let cur = cur_f as u32;
         if cur > max_dist_cap {
-            // All sinks settled and we've exhausted the slack budget around
-            // the farthest one. Anything beyond this label is uninteresting
-            // for both DCD distance lookups and the Dial flow back-pass
-            // (which only walks settled predecessors of sinks).
             break;
         }
         // Stale entry: a later push shortened this node's dist.
@@ -773,8 +635,6 @@ fn dijkstra_and_forward(
         pops += 1;
         settle_order.push(node);
 
-        // Track sink settlement. Cheap because sink_nodes is small (median
-        // 2, p99 ~30 on FPGA01); check fires once per node, exits early.
         if sinks_settled < n_sinks {
             for &sink in sink_nodes {
                 if sink == node {
@@ -790,10 +650,7 @@ fn dijkstra_and_forward(
             }
         }
 
-        // Start from whatever `path_weight[node]` already holds.
-        // - Source was pre-set to 1.0 above.
-        // - Every other settled node was initialised to 0.0 by `begin_net`;
-        //   it accumulates from its upstream-settled predecessors below.
+        // The source starts at 1.0, every other node at 0.0 from `begin_net`.
         let mut acc_weight = path_weight[node];
         // Beyond the last sink only distance labels are needed for placement.
         // Dial flow follows strictly decreasing labels on the way back.
@@ -813,7 +670,7 @@ fn dijkstra_and_forward(
                 if labels_only {
                     continue;
                 }
-                // Upstream settled predecessor: forward-pass contribution.
+                // Upstream settled predecessor.
                 let neigh_weight = path_weight[neighbour];
                 if neigh_weight > 0.0 && neigh_weight.is_finite() {
                     let likelihood = link_likelihood_from_ints(neigh_dist_int, cur, cost_int);
@@ -822,7 +679,7 @@ fn dijkstra_and_forward(
                     }
                 }
             } else {
-                // Not yet settled (or equal dist tie): standard Dijkstra relax.
+                // Not yet settled, or an equal-distance tie: relax.
                 let candidate = cur.saturating_add(cost_int);
                 if candidate < neigh_dist_int {
                     if neigh_dist_int == u32::MAX {
@@ -842,8 +699,7 @@ fn dijkstra_and_forward(
         path_weight[node] = acc_weight;
     }
 
-    // Materialise f64 labels for settled nodes; unvisited ones keep INF.
-    // Same sweep counts the above-sink tail (see `settle_above_sink`).
+    // Unvisited nodes keep INF.
     let mut above_sink = 0usize;
     let h_unit = min_inter_tile_cost(network);
     let mut heuristic_prunable = 0usize;
@@ -853,9 +709,7 @@ fn dijkstra_and_forward(
         if d > max_sink_dist {
             above_sink += 1;
         }
-        // Could an admissible Manhattan bound have proved this node cannot
-        // reach any sink within the slack budget? Measures the ceiling on
-        // A*-style pruning, against the ~90% oracle ceiling from load support.
+        // Could an admissible Manhattan bound have excluded this node?
         let here = &network.nodes[node];
         let mut reachable = false;
         for &sink in sink_nodes.iter() {
@@ -882,14 +736,8 @@ fn dijkstra_and_forward(
     (pops, cap_armed, above_sink, heuristic_prunable)
 }
 
-/// Likelihood weighting `exp(-LOGIT_THETA · slack / DIST_SCALE)` where
-/// `slack = dist_from_int + cost_int - dist_to_int`.
-/// Because Dijkstra-optimality guarantees `dist_to_int <= dist_from_int +
-/// cost_int`, the slack is a non-negative u32 and the exponent is <= 0.
-///
-/// Served from `LIKELIHOOD_LUT` (L1-resident 32 KB table). Slack values beyond
-/// the table truncate to zero, matching the underflow behaviour of the scalar
-/// exp within the callers' `> 0.0` guards.
+/// `exp(-LOGIT_THETA · slack / DIST_SCALE)` with
+/// `slack = dist_from_int + cost_int - dist_to_int`, non-negative by Dijkstra optimality.
 #[inline]
 pub(crate) fn link_likelihood_from_ints(
     dist_from_int: u32,
@@ -907,9 +755,7 @@ pub(crate) fn link_likelihood_from_ints(
     }
 }
 
-/// Test-only reference Dijkstra: runs a full single-source shortest-path
-/// computation over the network and returns `dist_int`. Used by `fsm.rs` tests
-/// to validate equivalence with the hot path.
+/// Reference full Dijkstra for checking FSM equivalence.
 #[cfg(test)]
 pub(crate) fn dijkstra_single_source_for_test(network: &PipeNetwork, source: usize) -> Vec<u32> {
     let n = network.num_nodes();
@@ -950,14 +796,8 @@ pub(crate) fn dial_logit_load(
     ws: &mut PathSolverWorkspace,
     collect_usage: bool,
 ) -> DialLogitResult {
-    // Bounded-corridor solve only. The historical "fall back to full-graph
-    // Dijkstra when the corridor fails" branch was removed: per CLAUDE.md
-    // ("Never add any fallback for any implementation"), and on FPGA01 it was
-    // pinning DistCache memory at >20 GB by letting 5 % of nets settle the
-    // entire 69 k-node graph. When the corridor cannot reach a sink, we
-    // surface that as `missing_demand`/`failures` so the caller (and
-    // pre_solve_diag) sees the gap; affected nodes simply have no entry in
-    // `dist_cache` and downstream cost lookups return INFINITY.
+    // Bounded corridor only: unreachable sinks surface as `missing_demand` and
+    // `failures`, and get no `dist_cache` entry.
     let Some(corridor) = build_corridor(network, source_node, sink_demands, &mut ws.corridor_sinks)
     else {
         return DialLogitResult {
@@ -993,19 +833,8 @@ fn dial_logit_load_inner(
     use_corridor: bool,
     union_usage: bool,
 ) -> DialLogitResult {
-    // Dijkstra + Dial forward pass are fused: `path_weight` and `dist` are
-    // already populated for every settled node when this returns. Under the
-    // `EISENJOCH_OT_USE_FSM=1` gate, substitute the discrete Fast Sweeping solver;
-    // it produces identical `dist_int` labels and matching `path_weight` from
-    // a post-sweep forward pass.
-    //
-    // Sink-bounded termination needs the sink node list separated from the
-    // demand values. Reuse the workspace buffer (`sink_nodes_scratch`) so the
-    // hot per-net path doesn't allocate. Dedup is mandatory: high-fanout nets
-    // have multiple pins on the same coarse-cell node, and the cap-fire
-    // condition `sinks_settled == n_sinks` is satisfied per UNIQUE node — if
-    // we leave duplicates in, the counter under-reports and the cap never
-    // arms, leaving Dijkstra unbounded.
+    // Sinks are deduped: the cap arms when `sinks_settled` reaches the unique
+    // node count, so duplicates would leave Dijkstra unbounded.
     ws.sink_nodes_scratch.clear();
     ws.sink_nodes_scratch.reserve(sink_demands.len());
     for &(node, _) in sink_demands {
@@ -1014,8 +843,7 @@ fn dial_logit_load_inner(
     ws.sink_nodes_scratch.sort_unstable();
     ws.sink_nodes_scratch.dedup();
     let (heap_pops, cap_armed, settle_above_sink, heuristic_prunable) = if use_fsm() {
-        // FSM path is unbounded today; sink list stays untyped here so we
-        // don't churn that signature until FSM is back on the hot path.
+        // FSM is unbounded and ignores the sink list.
         let pops = super::fsm::fsm_dist_and_forward(network, source_node, ws, use_corridor);
         (pops, false, 0, 0)
     } else {
@@ -1034,10 +862,7 @@ fn dial_logit_load_inner(
     let adj_offsets = adj.offsets.as_slice();
     let n_settled = ws.settle_order.len();
 
-    // Canonical per-net energy: `demand * label` summed across sinks.
-    // `label` is the Dijkstra shortest-path distance under R_eff edges, so this
-    // scalar blends wirelength (R_eff ≈ base when uncongested) and congestion
-    // (BPR grows R_eff with usage) in a single strictly-positive quantity.
+    // Per-net energy `Σ demand * label`; R_eff labels blend wirelength and congestion.
     let mut energy = 0.0;
     let mut missing_demand = 0.0;
     for &(node, demand) in sink_demands {
@@ -1055,15 +880,9 @@ fn dial_logit_load_inner(
     }
 
     if collect_usage && union_usage {
-        // Union accounting: walk each sink back to the source along tight
-        // predecessors and book one unit per distinct edge. `sink_nodes_
-        // scratch` is already deduped, so a node shared by several pins is
-        // walked once regardless.
-        //
-        // Termination is not just an optimisation: the predecessor choice is
-        // canonical (first tight edge in adjacency order), so each node has
-        // exactly one parent. Meeting an already-booked edge therefore means
-        // the whole remaining path to the source is already booked.
+        // Union accounting: walk each sink back along its canonical tight
+        // predecessor and book each edge once. Each node has one parent, so
+        // meeting a booked edge means the rest of the path is booked.
         let sink_ptr = ws.sink_nodes_scratch.as_ptr();
         let sink_len = ws.sink_nodes_scratch.len();
         let sinks: &[usize] = unsafe { std::slice::from_raw_parts(sink_ptr, sink_len) };
@@ -1087,20 +906,14 @@ fn dial_logit_load_inner(
                     }
                     let pred_dist = ws.dist_int[pred];
                     // Tight edge: this predecessor is on a shortest path.
-                    // Integer costs make the test exact, so a settled node
-                    // reached by relaxation always has one.
                     if pred_dist != u32::MAX && pred_dist + adj_cost_int[e] == node_dist {
                         parent = Some((pred, adj_pipe_idx[e] as usize));
                         break;
                     }
                 }
                 let Some((pred, pipe_idx)) = parent else {
-                    // Costs are integers and Dijkstra sets
-                    // `dist_int[node] = dist_int[pred] + cost_int`, so any
-                    // settled node reached by relaxation has an exact tight
-                    // predecessor. Reaching here means the labels and the
-                    // graph disagree; breaking would silently book a partial
-                    // path and under-count the net's occupancy.
+                    // Integer labels guarantee a tight predecessor; none means
+                    // labels and graph disagree, and breaking would under-count.
                     panic!(
                         "union backtrack: settled node {node} (dist_int {}) has no tight \
                          predecessor while walking from sink {sink}",
@@ -1127,16 +940,12 @@ fn dial_logit_load_inner(
         };
     }
 
-    // Backward pass: distribute loaded demand back along predecessor edges.
-    // Operates in integer-slack domain so the likelihood is a single LUT hit
-    // per edge — no libm exp on this critical path either.
+    // Backward pass in the integer-slack domain: one LUT hit per edge.
     let material_cut = LOAD_MATERIAL_FRAC * sink_demands.iter().map(|&(_, d)| d.abs()).sum::<f64>();
     let mut load_nonzero = 0usize;
     let mut load_material = 0usize;
 
-    // Dijkstra settles in label order. Once every sink settled, the suffix
-    // above the farthest sink cannot carry any demand. Other solvers report
-    // a zero tail and retain their full traversal.
+    // Labels above the farthest settled sink carry no demand.
     let load_end = if cap_armed {
         n_settled - settle_above_sink
     } else {
@@ -1204,16 +1013,9 @@ fn dial_logit_load_inner(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Displacement-table fast path (DisplacementPure / DisplacementSparse)
-// ---------------------------------------------------------------------------
-
-/// Dispatch wrapper used by `coord_descent` when a `DisplacementTable` is
-/// available. Uniform (source, sinks) pairs skip Dijkstra entirely and pull
-/// their distances from the precomputed table; all other pairs fall through
-/// to the full `dial_logit_load`. `DisplacementSparse` adds a hot-pipe
-/// pre-check so nets whose Manhattan corridor touches a congested pipe take
-/// the slow path instead.
+/// Uniform (source, sinks) pairs read the displacement table; the rest fall
+/// through to `dial_logit_load`. `DisplacementSparse` also sends nets whose
+/// L-paths touch a hot pipe down the slow path.
 pub(crate) fn dial_logit_load_dispatch(
     network: &PipeNetwork,
     source_node: usize,
@@ -1252,14 +1054,8 @@ pub(crate) fn dial_logit_load_dispatch(
     dial_logit_load(network, source_node, sink_demands, ws, collect_usage)
 }
 
-/// Fast path: populate `ws.dist / dist_int / path_weight / settle_order` for
-/// every node within the displacement radius of `source_node` from the
-/// precomputed D_ref lookup, then compute per-sink energy and splat sink
-/// demand onto a deterministic Manhattan L-path (east-first, then south).
-///
-/// Returns `None` if the fast path bails (non-uniform coarsen, hot-pipe on
-/// a Manhattan segment when `sparse_correction` is set, etc.), at which
-/// point the caller falls through to `dial_logit_load`.
+/// Fills labels within the displacement radius from D_ref and splats sink demand
+/// on an east-then-south L-path. `None` means bail to `dial_logit_load`.
 fn dial_logit_displacement(
     network: &PipeNetwork,
     source_node: usize,
@@ -1356,9 +1152,7 @@ fn dial_logit_displacement(
     })
 }
 
-/// Deterministic east-then-south L-path splat from (src_x, src_y) to
-/// (src_x + dx, src_y + dy). Pipes are looked up via `tile_grid.pipe_e /
-/// pipe_s` (O(1)) and `record_edge_usage` accumulates them on the workspace.
+/// East-then-south L-path from (src_x, src_y) to (src_x + dx, src_y + dy).
 fn splat_l_path(
     network: &PipeNetwork,
     src_x: i32,
@@ -1404,9 +1198,7 @@ fn splat_l_path(
     }
 }
 
-/// Walk the same L-path and return `true` if any pipe along it has
-/// `pipe_costs_int > 1.2 × base_int`. Used by `DisplacementSparse` to bail
-/// to full Dijkstra when the cheap table can't represent the cost.
+/// True if any pipe on the L-paths costs more than 1.2 × its base.
 fn any_hot_pipe_on_l_paths(
     network: &PipeNetwork,
     src_x: i32,
@@ -1540,9 +1332,8 @@ mod tests {
         );
     }
 
-    /// Union usage must not depend on how the demand was split across sinks:
-    /// occupancy is a property of the tree, not of the injection value. This
-    /// is exactly the choice the audit showed has no right answer under flow.
+    /// Union usage must not depend on how demand was split across sinks:
+    /// occupancy is a property of the tree, not of the injection value.
     #[test]
     fn union_usage_is_independent_of_injection_value() {
         let network = y_network();
@@ -1741,12 +1532,4 @@ mod tests {
         }
         assert_eq!(bytes[0], bytes[1]);
     }
-
-    // The historical `corridor_fallback_does_not_double_count_usage` test
-    // exercised the rollback path that fired when the corridor missed sinks
-    // and the solver re-ran on the full graph. That fallback was removed
-    // (see CLAUDE.md "no fallback" rule and the FPGA01 memory work in
-    // 2026-05-06 that capped DistCache). The "unreachable sink → missing
-    // demand" behaviour is already covered by
-    // `dial_reports_unreachable_sink_demand`.
 }

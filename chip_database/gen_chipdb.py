@@ -1,14 +1,9 @@
 """Generate a parameterized example arch chipdb for benchmarking.
 
-Usage: python gen_chipdb.py <output.bba> [--size NxN]
-Default grid size is 100x100 (~71000 LUT6s).
+Usage: python gen_chipdb.py <output.bba> [--size NxN]   (default 100x100, ~71000 LUT6s)
 
-Architecture features:
-  - LUT6 + DFF + DLATCH per slice (8 slices per LOGIC tile)
-  - Dual clock networks (CLK0 from IO tile 1,0; CLK1 from IO tile 2,0)
-  - Per-FF clock mux (each FF/latch can select CLK0 or CLK1)
-  - BRAM tiles every 15th row
-  - IO tiles on edges, NULL corners with GND/VCC drivers
+Each LOGIC tile has 8 slices of LUT6 + DFF + DLATCH with a per-FF CLK0/CLK1 mux;
+BRAM tiles sit on every 15th row, IO tiles on the edges.
 """
 
 import argparse
@@ -16,11 +11,7 @@ import os
 import sys
 from os import path
 
-# Point at the himbaechel dbgen library. This must be UPSTREAM nextpnr, not
-# the local fork: the fork's SpeedGradePOD lacks the trailing extra_data
-# field, so its dbgen emits 28-byte speed grades where chipdb.h wants 32.
-# himbaechel_dbgen comes from upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned
-# third_party/nextpnr submodule.
+# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
 CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
@@ -49,17 +40,13 @@ def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
     return bel
 
 
-# LUT input count
 K = 6
-# SLICEs per tile
 N = 8
-# IO BELs per IO tile
 N_IO = 2
-# Number of clock networks
 N_CLK = 2
-# number of local wires
+# local wires per tile
 Wl = N * (K + 1) + 16
-# 1/Fc for bel input wire pips; local wire pips and neighbour pips
+# 1/Fc: one PIP every Si wires for BEL inputs, local wires and neighbours
 Si = 6
 Sq = 6
 
@@ -89,15 +76,12 @@ def create_switch_matrix(tt, inputs, outputs):
     tt.create_wire("VCC", "VCC", const_value="VCC")
     for i in range(Wl):
         tt.create_wire(f"SWITCH{i}", "SWITCH")
-    # neighbor wires
     for i in range(Wl):
         for d, dx, dy in dirs:
             tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
-    # input pips
     for i, w in enumerate(inputs):
         for j in range((i % Si), Wl, Si):
             create_pip(tt, f"SWITCH{j}", w, timing_class="SWINPUT")
-    # output pips
     for i, w in enumerate(outputs):
         for j in range((i % Sq), Wl, Sq):
             create_pip(tt, w, f"SWITCH{j}", timing_class="SWINPUT")
@@ -106,20 +90,15 @@ def create_switch_matrix(tt, inputs, outputs):
         create_pip(tt, "VCC", f"SWITCH{i}")
     for i in range(Wl):
         for j, (d, dx, dy) in enumerate(dirs):
-            # Inbound: neighbor wire -> local switch (arrive from neighbor tile)
             create_pip(tt, f"{d}{(i + j) % Wl}", f"SWITCH{i}", timing_class="SWNEIGH")
-            # Outbound: local switch -> neighbor wire (leave to neighbor tile)
             create_pip(tt, f"SWITCH{i}", f"{d}{(i + j) % Wl}", timing_class="SWNEIGH")
-    # Dual clock distribution wires and PIPs
     for c in range(N_CLK):
         if not tt.has_wire(f"CLK{c}"):
             tt.create_wire(f"CLK{c}", "TILE_CLK")
         tt.create_wire(f"CLK{c}_PREV", "CLK_ROUTE")
         create_pip(tt, f"CLK{c}_PREV", f"CLK{c}")
-        # Allow switch matrix to drive clock wires (for general clock routing)
         for j in range(0, Wl, Si):
             create_pip(tt, f"SWITCH{j}", f"CLK{c}")
-        # Allow clock wires to feed back into switch matrix
         create_pip(tt, f"CLK{c}", f"SWITCH{c}")
     tt.create_group("SWITCHBOX", "SWITCHBOX")
 
@@ -138,32 +117,28 @@ def create_logic_tiletype(chip):
         tt.create_wire(f"L{i}_CLK", "FF_CLK")
         outputs += [f"L{i}_O", f"L{i}_Q"]
 
-    # Create dual clock wires (needed before switch matrix creates PIPs)
+    # Clock wires must exist before the switch matrix adds PIPs to them.
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
 
     for i in range(N):
-        # Clock mux: per-FF local clock can come from either CLK0 or CLK1
         for c in range(N_CLK):
             create_pip(tt, f"CLK{c}", f"L{i}_CLK")
 
-        # LUT4
         lut = create_bel(tt, f"L{i}_LUT", "LUT6", z=(i * 3 + 0))
         for j in range(K):
             tt.add_bel_pin(lut, f"I[{j}]", f"L{i}_I{j}", PinType.INPUT)
         tt.add_bel_pin(lut, "F", f"L{i}_O", PinType.OUTPUT)
 
-        # DFF data routing
         create_pip(tt, f"L{i}_O", f"L{i}_D")
         create_pip(tt, f"L{i}_I{K - 1}", f"L{i}_D")
 
-        # DFF (edge-triggered)
         ff = create_bel(tt, f"L{i}_FF", "DFF", z=(i * 3 + 1))
         tt.add_bel_pin(ff, "D", f"L{i}_D", PinType.INPUT)
         tt.add_bel_pin(ff, "CLK", f"L{i}_CLK", PinType.INPUT)
         tt.add_bel_pin(ff, "Q", f"L{i}_Q", PinType.OUTPUT)
 
-        # DLATCH (level-sensitive, shares D and Q wires with DFF)
+        # DLATCH shares D and Q wires with the DFF.
         latch = create_bel(tt, f"L{i}_LATCH", "DLATCH", z=(i * 3 + 2))
         tt.add_bel_pin(latch, "D", f"L{i}_D", PinType.INPUT)
         tt.add_bel_pin(latch, "G", f"L{i}_CLK", PinType.INPUT)
@@ -171,7 +146,7 @@ def create_logic_tiletype(chip):
 
     create_switch_matrix(tt, inputs, outputs)
 
-    # Allow GND/VCC to drive clock/gate pins (for always-transparent latches)
+    # GND/VCC drive clock/gate pins so latches can be always transparent.
     for i in range(N):
         create_pip(tt, "GND", f"L{i}_CLK")
         create_pip(tt, "VCC", f"L{i}_CLK")
@@ -190,7 +165,6 @@ def create_io_tiletype(chip):
         tt.create_wire(f"IO{i}_PAD", "IO_PAD")
         inputs += [f"IO{i}_T", f"IO{i}_I"]
         outputs += [f"IO{i}_O"]
-    # Dual clock wires
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
     for i in range(N_IO):
@@ -199,7 +173,7 @@ def create_io_tiletype(chip):
         tt.add_bel_pin(io, "T", f"IO{i}_T", PinType.INPUT)
         tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
         tt.add_bel_pin(io, "PAD", f"IO{i}_PAD", PinType.INOUT)
-    # Global clock outputs: IO0 drives GCLK0, IO1 drives GCLK1
+    # IO0 drives GCLK0, IO1 drives GCLK1.
     for c in range(N_CLK):
         tt.create_wire(f"GCLK{c}_OUT", "GCLK")
         create_pip(tt, f"IO{c}_O", f"GCLK{c}_OUT")
@@ -220,7 +194,6 @@ def create_bram_tiletype(chip):
         tt.create_wire(w, "RAM_IN")
     for w in outputs:
         tt.create_wire(w, "RAM_OUT")
-    # BRAM uses CLK0 by default
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
     tt.create_wire("RAM_CLK", "FF_CLK")
@@ -280,9 +253,8 @@ def create_nodes(ch, X, Y):
                 for n in local_nodes:
                     ch.add_node(n)
 
-            # Dual clock ladders
             for c in range(N_CLK):
-                gclk_tile_x = c + 1  # CLK0 from (1,0), CLK1 from (2,0)
+                gclk_tile_x = c + 1
                 if y != 1:
                     if y == 0:
                         if x == 0:
@@ -321,15 +293,13 @@ def set_timings(ch):
         in_cap=TimingValue(7000),
         out_res=TimingValue(1200),
     )
-    # LUT6 timing
     lut = ch.timing.add_cell_variant(speed, "LUT6")
     for j in range(K):
         lut.add_comb_arc(f"I[{j}]", "F", TimingValue(150 + j * 15))
-    # DFF timing (edge-triggered)
     dff = ch.timing.add_cell_variant(speed, "DFF")
     dff.add_setup_hold("CLK", "D", ClockEdge.RISING, TimingValue(150), TimingValue(25))
     dff.add_clock_out("CLK", "Q", ClockEdge.RISING, TimingValue(200))
-    # DLATCH timing (level-sensitive, modeled as combinational arcs)
+    # DLATCH is modeled with combinational arcs.
     dlatch = ch.timing.add_cell_variant(speed, "DLATCH")
     dlatch.add_comb_arc("D", "Q", TimingValue(180))
     dlatch.add_comb_arc("G", "Q", TimingValue(200))

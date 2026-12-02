@@ -1,17 +1,13 @@
-//! Placer-vs-placer on the shared nextpnr fabric.
-//!
-//! `tests/npnr_baseline_compare.rs` proved our `get_net_metric` is identical to
-//! upstream nextpnr's on the same chipdb and the same placement. That makes the
-//! metric a trustworthy referee, so this driver uses it to score *placements*:
-//!
-//!   - upstream nextpnr's own placement, read back from `placed.json`
-//!   - eisenjoch's `opt_trans` (DCD) placing the same netlist from scratch
-//!
-//! Both are scored by the same validated function on the same fabric, so the
-//! difference is placer quality and nothing else.
+//! Score upstream nextpnr's placement and eisenjoch's `opt_trans` placement of the same
+//! netlist with `get_net_metric` on the shared nextpnr fabric.
 //!
 //! Usage:
 //!   npnr_baseline_placers <chipdb.bin> <constids.inc> <bench.json> <placed.json>
+//!
+//! Env: OT_REFINE_VALIDATE=1 runs our refiner on nextpnr's placement (`writeonly` only
+//! rewrites it); OT_WRITE_PLACEMENT=<path> writes a placement JSON for nextpnr to route;
+//! OT_PAIR_LUTFF=1 packs LUT/FF pairs; OT_REFINE=1 runs placer1_refine after opt_trans,
+//! with OT_UNLOCK_IO=1 releasing the IO anchors first.
 
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
 use eisenjoch::common::PlaceStrength;
@@ -29,9 +25,8 @@ fn load(chipdb: &str, constids: &str, design: &str) -> Context {
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(design).expect("read design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
-    // The example uarch's pack() trims nextpnr's IO pseudo-cells because
-    // synthesis (iopadmap) already inserted real INBUF/OUTBUF. Without this the
-    // pseudo-cells compete for the same IO bels.
+    // The example uarch's pack() drops nextpnr's IO pseudo-cells, which would compete
+    // with the synthesised INBUF/OUTBUF for IO bels.
     let trimmed = eisenjoch::packer::passes::remove_nextpnr_iobs(&mut ctx).expect("trim iobs");
     eprintln!("  (trimmed {trimmed} nextpnr IO pseudo-cells)");
     adapt_cell_types(&mut ctx);
@@ -40,16 +35,8 @@ fn load(chipdb: &str, constids: &str, design: &str) -> Context {
     ctx
 }
 
-/// Honour the `BEL` attribute as a locked pre-placement.
-///
-/// nextpnr applies these as placer constraints; without them the clock buffer
-/// is free to move, and on the example fabric that is fatal -- its clock ladder
-/// is fed by a single `GCLK_OUT` pip that exists only in the tile at X1Y0, so
-/// `clk_buf` carries `(* BEL = "X1Y0/IO0" *)` and routing fails anywhere else.
-///
-/// `Locked` is what makes this stick: `lock_boundary_cells` and the warmup
-/// re-shuffle both skip cells that are already locked, and `initial_placement`
-/// skips anything already bound.
+/// Lock cells carrying a `BEL` attribute, as nextpnr's placer constraints do. The clock
+/// buffer must stay at X1Y0, the only tile with the `GCLK_OUT` pip into the clock ladder.
 fn apply_bel_constraints(ctx: &mut Context) {
     let bel_attr = ctx.id("BEL");
     let by_name = bel_name_map(ctx);
@@ -70,19 +57,9 @@ fn apply_bel_constraints(ctx: &mut Context) {
     }
 }
 
-/// Install the example uarch's `slice_valid` as this arch's validity rule.
-///
-/// Port of `ExampleImpl::slice_valid` / `isBelLocationValid` (upstream
-/// `4d235150`, `himbaechel/uarch/example/example.cc:134`). A slice holds a LUT
-/// at z and its FF at z+1; if both are occupied, the FF's D net must be the
-/// LUT's F net, or the LUT's I3 must be unused.
-///
-/// The I3 escape hatch is nearly dead in practice: `lut_i3_used` tests the
-/// *net*, and a constant tie is a real net once constants are driven, so an I3
-/// tied to '0' counts as used.
-///
-/// Keyed off bel *type*, not z parity: IO tiles put IOBs at z = i, so parity
-/// would misread them as slices.
+/// Port of upstream `ExampleImpl::slice_valid` (`himbaechel/uarch/example/example.cc`):
+/// when a slice's LUT (z) and FF (z+1) are both used, the FF's D must be the LUT's F net
+/// or the LUT's I3 unused. Keyed off bel type, since IO tiles put IOBs at z = i.
 fn install_slice_valid(ctx: &mut Context) {
     let mut by_loc: HashMap<(i32, i32, i32), BelId> = HashMap::new();
     for bel in ctx.chipdb().bels() {
@@ -107,7 +84,7 @@ fn install_slice_valid(ctx: &mut Context) {
                 .and_then(|&b| ctx.bel(b).bound_cell().map(|c| c.id()))
         };
         let (Some(lut), Some(ff)) = (lookup(lut_z), lookup(ff_z)) else {
-            return true; // only one half of the slice is used
+            return true;
         };
         if ctx.design.cell(lut).port_net(f) == ctx.design.cell(ff).port_net(d) {
             return true;
@@ -129,20 +106,9 @@ fn bel_name_map(ctx: &Context) -> HashMap<String, BelId> {
     by_name
 }
 
-/// Write the input netlist back out with our placement as `NEXTPNR_BEL` attrs.
-///
-/// This is what lets nextpnr *route* our placement. `attributesToArchInfo()`
-/// runs in upstream's JSON frontend, before `pack()`, and calls
-/// `bindBel(bel, cell, strength)` with the strength from `BEL_STRENGTH`,
-/// defaulting to `STRENGTH_USER` (6). Every placer skips cells above
-/// `STRENGTH_STRONG` (2), so omitting `BEL_STRENGTH` pins the placement: the
-/// binary re-places nothing and goes straight to routing ours.
-///
-/// Cells nextpnr's own `pack()` creates -- the constant drivers -- are not in
-/// the input JSON and so get no attribute; nextpnr places those itself.
-///
-/// Fails loudly on any mismatch: a partially-injected placement would still
-/// route, and would silently be a different experiment.
+/// Write the input netlist with our placement as `NEXTPNR_BEL` attributes for nextpnr
+/// to route. Without `BEL_STRENGTH` nextpnr binds at USER, which no placer moves; the
+/// constant drivers its pack() creates are left for it to place.
 fn write_placement_json(ctx: &Context, bench: &str, out: &str) {
     let mut root: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(bench).expect("read bench")).expect("json");
@@ -163,10 +129,8 @@ fn write_placement_json(ctx: &Context, bench: &str, out: &str) {
                 let loc = ctx.chipdb().bel_loc(bel);
                 let bel_name = format!("X{}Y{}/{}", loc.x, loc.y, ctx.chipdb().bel_name(bel));
                 cell_json["attributes"]["NEXTPNR_BEL"] = serde_json::Value::String(bel_name);
-                // Drop any `BEL` constraint, exactly as upstream's
-                // archInfoToAttributes() does. Left in place it is applied a
-                // second time by the placer's constraint pass, which then
-                // errors: "cannot be bound ... already bound to cell".
+                // Drop `BEL` like upstream archInfoToAttributes(); the placer would bind
+                // it a second time and fail.
                 if let Some(a) = cell_json["attributes"].as_object_mut() {
                     a.remove("BEL");
                 }
@@ -180,19 +144,8 @@ fn write_placement_json(ctx: &Context, bench: &str, out: &str) {
     eprintln!("  (wrote {injected} NEXTPNR_BEL attrs to {out})");
 }
 
-/// Map cell types onto this fabric's bel types, the way the example uarch does.
-///
-/// Two distinct nextpnr mechanisms, both of which reduce to a retype here:
-///
-/// - `pack()`'s `replace_constants` turns constant nets into real `GND_DRV` /
-///   `VCC_DRV` cells occupying actual bels; our frontend emits generic
-///   `GND`/`VCC`. This matters — 88 LUT4 inputs on this benchmark tie to GND,
-///   so it is a genuine high-fanout net both placers must handle.
-/// - `getBelBucketForCellType` sends `INBUF`/`OUTBUF` to the `IOB` bucket. The
-///   fabric's other bel types (LUT4, DFF, GND_DRV, VCC_DRV) are identity, so
-///   retyping is exactly equivalent to the bucket rule on this arch.
-///
-/// This is arch-specific naming, so it lives in the driver, not the packer.
+/// Retype cells as the example uarch buckets them: generic GND/VCC become
+/// GND_DRV/VCC_DRV and INBUF/OUTBUF become IOB.
 fn adapt_cell_types(ctx: &mut Context) {
     for (from, to) in [
         ("GND", "GND_DRV"),
@@ -213,7 +166,7 @@ fn adapt_cell_types(ctx: &mut Context) {
     }
 }
 
-/// Sum of `get_net_metric(WIRELENGTH)` over every net -- the referee.
+/// Sum of `get_net_metric(WIRELENGTH)` over every net.
 fn score(ctx: &Context) -> (WirelenT, usize) {
     let mut total: WirelenT = 0;
     let mut n = 0usize;
@@ -225,7 +178,7 @@ fn score(ctx: &Context) -> (WirelenT, usize) {
     (total, n)
 }
 
-/// Per-class wirelength: (total, net count) for each of three classes.
+/// (total wirelength, net count) per net class.
 #[derive(Default, Clone, Copy)]
 struct ClassStats {
     lutff: (WirelenT, usize),
@@ -233,19 +186,8 @@ struct ClassStats {
     core: (WirelenT, usize),
 }
 
-/// Split wirelength three ways.
-///
-/// `lutff` is the class nextpnr *packs*: `constrain_cell_pairs(LUT4.F ->
-/// DFF.D, delta_z=1, allow_fanout=false)` pins the DFF to constr_x/y=0,
-/// constr_z=+1 -- the same tile as its LUT, making those nets 0.
-///
-/// It is tempting to call the excess here "packing" and discount it. Measured,
-/// that is wrong: with the constraint disabled (patches/0002) HeAP still places
-/// these 128 nets at total distance 32, and its overall wirelength *improves*
-/// (1857 -> 1825). HeAP finds the co-location unaided, so this class measures
-/// placement quality like any other -- see docs/dcd_vs_nextpnr_baseline.md.
-///
-/// `io` is any remaining net touching an IO cell; `core` is the rest.
+/// Split wirelength into `lutff` (LUT4.F feeding a single DFF.D, the nets nextpnr packs
+/// into one slice), `io` (other nets touching an IO cell) and `core`.
 fn score_by_class(ctx: &Context) -> ClassStats {
     let (iob, lut4, dff) = (ctx.id("IOB"), ctx.id("LUT4"), ctx.id("DFF"));
     let mut s = ClassStats::default();
@@ -260,7 +202,6 @@ fn score_by_class(ctx: &Context) -> ClassStats {
             .collect();
         let drv = info.driver().filter(|p| p.cell.is_some());
 
-        // Mirror constrain_cell_pairs: LUT4 output, single sink, sink is a DFF.
         let is_lutff = drv.is_some_and(|d| ctx.design.cell(d.cell).cell_type == lut4)
             && live.len() == 1
             && ctx.design.cell(live[0].cell).cell_type == dff;
@@ -303,15 +244,8 @@ fn bound_count(ctx: &Context) -> (usize, usize) {
     (bound, total)
 }
 
-/// Rebuild nextpnr's placement from the `NEXTPNR_BEL` attributes.
-///
-/// Port of `BaseCtx::attributesToArchInfo` (`basectx.cc:218`): the strength
-/// comes from `BEL_STRENGTH`, defaulting to `USER` when the attribute is
-/// absent. Binding everything at one strength instead loses the distinction
-/// nextpnr wrote down -- on this benchmark every cell is `WEAK` except the
-/// clock buffer at `USER`, and flattening that makes the pinned clock buffer
-/// look movable. Moving it strands the `GCLK_OUT` pip, which exists in exactly
-/// one tile, and the clock stops routing.
+/// Rebuild nextpnr's placement from `NEXTPNR_BEL`, porting `BaseCtx::attributesToArchInfo`.
+/// Strength comes from `BEL_STRENGTH` (default USER), so the pinned clock buffer stays put.
 fn apply_nextpnr_placement(ctx: &mut Context) {
     let by_name = bel_name_map(ctx);
     let bel_attr = ctx.id("NEXTPNR_BEL");
@@ -356,7 +290,6 @@ fn main() {
     }
     let (chipdb, constids, bench, placed) = (&a[0], &a[1], &a[2], &a[3]);
 
-    // --- Reference: upstream nextpnr's placement, scored by us ---------------
     let mut ref_ctx = load(chipdb, constids, placed);
     apply_nextpnr_placement(&mut ref_ctx);
     let (ref_wl, ref_nets) = score(&ref_ctx);
@@ -365,13 +298,7 @@ fn main() {
     println!("nextpnr      : wirelength {ref_wl:>8}   nets {ref_nets:>5}   bound {rb}/{rt}");
     report_classes("", rs);
 
-    // --- Refiner validation --------------------------------------------------
-    // Run *our* refiner on nextpnr's own placement. Feed it a run made with
-    // NPNR_NO_REFINE=1 (patches/0003) and the target is that same seed's
-    // refined wirelength: the input and the goal both come from eisenjoch, so
-    // this isolates the refiner from opt_trans entirely.
-    // Control: write nextpnr's placement straight back out without refining
-    // it. If this fails to route, the writer is at fault and not the refiner.
+    // Control: rewrite nextpnr's placement unrefined, so a routing failure blames the writer.
     if std::env::var("OT_REFINE_VALIDATE").as_deref() == Ok("writeonly") {
         let path = std::env::var("OT_WRITE_PLACEMENT")
             .expect("OT_REFINE_VALIDATE=writeonly needs OT_WRITE_PLACEMENT");
@@ -380,8 +307,7 @@ fn main() {
     }
 
     if std::env::var("OT_REFINE_VALIDATE").as_deref() == Ok("1") {
-        // The timing term dies quietly if the arch has no speed grade, so say
-        // what the fabric actually offers before trusting any timing number.
+        // The timing term is silently off without a speed grade.
         let n_grades = ref_ctx.chipdb().num_speed_grades();
         let mut non_ignore = 0usize;
         for net in ref_ctx.nets() {
@@ -427,25 +353,17 @@ fn main() {
             stats.autoplaced + stats.chain_basis > 0,
             "refiner had nothing to move -- check bind strengths",
         );
-        // Emit onto the original netlist, not onto `placed`: nextpnr's output
-        // JSON still carries the IO pseudo-cells we trimmed on load, and
-        // re-reading those alongside the real buffers trips its duplicate-name
-        // assertion.
+        // Write onto the original netlist: nextpnr's output still has the IO pseudo-cells,
+        // which would trip its duplicate-name assertion.
         if let Ok(path) = std::env::var("OT_WRITE_PLACEMENT") {
             write_placement_json(&ref_ctx, bench, &path);
         }
         return;
     }
 
-    // --- Ours: opt_trans placing the same netlist from scratch ---------------
     let mut ot_ctx = load(chipdb, constids, bench);
 
-    // Optional: make slice legality structural instead of a filter, the way
-    // nextpnr's example pack() does. Off by default so the primary comparison
-    // is unpacked-vs-unpacked against placed*_nopack.json; set OT_PAIR_LUTFF=1
-    // to compare packed-vs-packed instead.
-    // Value-based, not presence-based: `OT_PAIR_LUTFF=` sets the variable to an
-    // empty string, which `is_ok()` would accept and silently enable pairing.
+    // Compare the value: an empty `OT_PAIR_LUTFF=` must not enable pairing.
     if std::env::var("OT_PAIR_LUTFF").as_deref() == Ok("1") {
         let (lut4, dff) = (ot_ctx.id("LUT4"), ot_ctx.id("DFF"));
         let (f, d) = (ot_ctx.id("F"), ot_ctx.id("D"));
@@ -479,15 +397,9 @@ fn main() {
     );
     match place_opt_trans(&mut ot_ctx, &cfg) {
         Ok(()) => {
-            // Match nextpnr's pipeline, which never stops at legalisation:
-            // HeAP always follows it with placer1_refine.
+            // nextpnr always follows legalisation with placer1_refine.
             if std::env::var("OT_REFINE").as_deref() == Ok("1") {
-                // opt_trans locks IO cells as anchors for its continuous solve
-                // (`lock_boundary_cells`), at the same LOCKED strength a real
-                // user constraint uses. The anchor has served its purpose once
-                // legalisation is done, and nextpnr's refiner moves IO freely,
-                // so release everything that is not genuinely pinned by a BEL
-                // attribute.
+                // opt_trans locks IO cells as LOCKED anchors; release those no BEL attribute pins.
                 if std::env::var("OT_UNLOCK_IO").as_deref() == Ok("1") {
                     let bel_attr = ot_ctx.id("BEL");
                     let to_free: Vec<_> = ot_ctx

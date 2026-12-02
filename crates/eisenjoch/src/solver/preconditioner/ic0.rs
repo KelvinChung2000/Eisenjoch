@@ -4,12 +4,8 @@ use std::collections::HashMap;
 
 use dyn_stack::{MemStack, StackReq};
 
-/// IC(0) / MIC(0) preconditioner storing the lower-triangular factor in CSC format.
-///
-/// When `mic_alpha > 0`, uses Modified Incomplete Cholesky (Gustafsson 1978):
-/// dropped fill-in is compensated on the diagonal, preserving the row-sum
-/// property `L*L^T * 1 ≈ A * 1`. This is guaranteed SPD for M-matrices
-/// regardless of conductance variation.
+/// IC(0), or MIC(0) when `mic_alpha > 0` (Gustafsson 1978): dropped fill-in moves onto
+/// the diagonal, preserving row sums and SPD for M-matrices.
 pub struct Ic0Preconditioner {
     n: usize,
     col_ptrs: Vec<usize>,
@@ -18,14 +14,11 @@ pub struct Ic0Preconditioner {
     row_cols: Vec<Vec<usize>>,
     row_positions: Vec<Vec<usize>>,
     lower_pos: HashMap<(usize, usize), usize>,
-    /// MIC(0) relaxation parameter. 0.0 = standard IC(0), 0.95 = recommended MIC(0).
     mic_alpha: f64,
 }
 
 impl Ic0Preconditioner {
-    /// Build the IC(0) factorization from diagonal + upper-triangle entries.
-    ///
-    /// `mic_alpha`: MIC(0) relaxation. 0.0 = standard IC(0), 0.95 = recommended MIC(0).
+    /// `mic_alpha` 0.0 gives plain IC(0); 0.95 is the usual MIC(0) choice.
     pub fn new(diag: &[f64], off_diag: &[(usize, usize, f64)], mic_alpha: f64) -> Self {
         let n = diag.len();
         let mut col_rows = vec![Vec::new(); n];
@@ -77,7 +70,7 @@ impl Ic0Preconditioner {
         this
     }
 
-    /// Refresh the numeric factorization for the same sparsity pattern.
+    /// The sparsity pattern must match the one given to [`Self::new`].
     pub fn update(&mut self, diag: &[f64], off_diag: &[(usize, usize, f64)]) {
         assert_eq!(diag.len(), self.n, "IC(0) update size mismatch");
 
@@ -148,7 +141,6 @@ impl Ic0Preconditioner {
             let col_start = diag_pos + 1;
             let col_end = self.col_ptrs[k + 1];
 
-            // Compute L[i,k] for all i > k in the sparsity pattern.
             for pos in col_start..col_end {
                 let row = self.row_indices[pos];
                 let sum = self.intersection_dot(row, k, values);
@@ -159,10 +151,7 @@ impl Ic0Preconditioner {
                 values[pos] = lik;
             }
 
-            // MIC(0) compensation (Gustafsson 1978): for each pair (i,j) both > k
-            // in column k's pattern, if (i,j) is NOT in the sparsity pattern,
-            // add alpha * L[i,k] * L[j,k] to diag(i). This preserves row sums
-            // and keeps the preconditioner SPD for M-matrices.
+            // MIC(0): fill-in (i,j) outside the pattern adds alpha·L[i,k]·L[j,k] to diag(i).
             if alpha > 0.0 {
                 for pos_i in col_start..col_end {
                     let i = self.row_indices[pos_i];
@@ -252,8 +241,7 @@ impl std::fmt::Debug for Ic0Preconditioner {
     }
 }
 
-// IC(0) is immutable after factorization — solve_in_place only reads self.values.
-// Apply methods allocate per-call scratch, so no shared mutable state.
+// SAFETY: immutable after factorization; the apply methods allocate per-call scratch.
 unsafe impl Sync for Ic0Preconditioner {}
 
 impl faer::matrix_free::LinOp<f64> for Ic0Preconditioner {
@@ -472,8 +460,7 @@ mod tests {
 
     #[test]
     fn mic0_high_contrast_grid_is_spd() {
-        // 2D grid with 100x conductance variation — this is what breaks standard IC(0).
-        // MIC(0) with alpha=0.95 should produce SPD preconditioner.
+        // 100x conductance variation breaks plain IC(0); MIC(0) must stay SPD.
         let w = 10;
         let h = 10;
         let n = w * h;
@@ -484,7 +471,6 @@ mod tests {
                 let i = y * w + x;
                 if x + 1 < w {
                     let j = y * w + x + 1;
-                    // 100x variation: conductances range from 0.1 to 10.0
                     let cond = if (x + y) % 3 == 0 { 10.0 } else { 0.1 };
                     mat.add_connection(i, j, cond);
                 }
@@ -499,7 +485,6 @@ mod tests {
 
         let mic0 = Ic0Preconditioner::new(mat.diag(), mat.off_diag(), 0.95);
 
-        // Verify SPD: r^T M^{-1} r > 0 for random RHS vectors.
         let mut rhs_data = vec![0.0; n * 4];
         for col in 0..4 {
             for i in 0..n {
@@ -525,7 +510,6 @@ mod tests {
             );
         }
 
-        // Verify CG convergence.
         let op = SparseMatrixOp::from_matrix(&mut mat);
         let mut x = vec![0.0; n];
         let mut rhs = vec![0.0; n];
@@ -544,15 +528,12 @@ mod tests {
 
     #[test]
     fn mic0_near_singular_sparse_rhs() {
-        // Mimics real Kirchhoff system: 8x11 grid, variable conductances,
-        // very small epsilon (near-singular), and SPARSE RHS vectors (per-net).
+        // Near-singular grid with sparse per-net RHS columns.
         let w = 8;
         let h = 11;
         let n = w * h;
         let mut mat = SparseMatrix::new(n);
 
-        // Conductances from real system range: off=[-9.261, -2.196], so
-        // conductance range is about 2.2 to 9.3 (4.2x variation).
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
@@ -568,7 +549,6 @@ mod tests {
                 }
             }
         }
-        // Small epsilon like real system (diag_shift_scale=1e-2 * mean_diag)
         let diag_mean = mat.diag().iter().sum::<f64>() / n as f64;
         let epsilon = 1e-2 * diag_mean;
         for i in 0..n {
@@ -577,12 +557,9 @@ mod tests {
 
         let mic0 = Ic0Preconditioner::new(mat.diag(), mat.off_diag(), 0.95);
 
-        // Test with SPARSE RHS vectors (like per-net injection):
-        // only 2-4 nonzero entries per column.
         let ncols = 20;
         let mut rhs_data = vec![0.0; n * ncols];
         for col in 0..ncols {
-            // Inject at 2-3 nodes with signed weights (sum ≈ 0, like net demand).
             let src = (col * 7 + 3) % n;
             let snk1 = (col * 13 + 17) % n;
             let snk2 = (col * 11 + 5) % n;

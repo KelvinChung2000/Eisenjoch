@@ -1,40 +1,28 @@
-//! The [`Property`] type for representing cell parameters and attributes.
-//!
-//! In Yosys JSON netlists, properties can be strings, integers, or bit vectors.
+//! Cell and net parameters and attributes, as Yosys JSON represents them.
 
 use std::fmt;
 
-/// A property value that can be attached to cells and nets.
-///
-/// Mirrors the Yosys property representation: strings, integers, or bit vectors.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Property {
-    /// A string value.
     String(String),
-    /// An integer value (64-bit signed).
     Int(i64),
-    /// A bit vector, stored as a string of '0', '1', 'x', 'z' characters.
-    /// The first character is the MSB.
+    /// '0', '1', 'x' and 'z' characters, MSB first.
     BitVector(String),
 }
 
 impl Property {
-    /// Create a string property.
     pub fn string(s: impl Into<String>) -> Self {
         Self::String(s.into())
     }
 
-    /// Create an integer property.
     pub const fn int(v: i64) -> Self {
         Self::Int(v)
     }
 
-    /// Create a bit vector property from a string of '0'/'1'/'x'/'z' characters.
     pub fn bit_vector(bits: impl Into<String>) -> Self {
         Self::BitVector(bits.into())
     }
 
-    /// Try to interpret this property as an integer.
     pub fn as_int(&self) -> Option<i64> {
         match self {
             Self::Int(v) => Some(*v),
@@ -52,7 +40,6 @@ impl Property {
         }
     }
 
-    /// Try to interpret this property as a string.
     pub fn as_str(&self) -> String {
         match self {
             Self::String(s) => s.clone(),

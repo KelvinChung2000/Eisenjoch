@@ -1,12 +1,9 @@
-"""Sweep graph-model variants on sv3 15-iter, dump CSV of wall time + quality metrics.
+"""Sweep EISENJOCH_OT_GRAPH_MODEL variants on sv3 (15 iterations) and write a CSV of time and quality.
 
 Usage:
     uv run python python/eisenjoch/benchmarks/sweep_graph_models.py [variants...]
 
-Each row runs the placer once with EISENJOCH_OT_GRAPH_MODEL set; EISENJOCH_DIAG=1 is
-exported so the baseline R_eff/base percentiles land in the stderr log. We
-recapture the last iter's diag line from the log and pull the hot-pipe counts
-and max ratio out of it.
+EISENJOCH_DIAG=1 is set so the last iteration's diag line can be parsed from the log.
 """
 
 from __future__ import annotations

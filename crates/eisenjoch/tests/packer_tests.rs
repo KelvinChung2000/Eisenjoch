@@ -5,10 +5,6 @@ mod common;
 use eisenjoch::packer::{pack, PackerError};
 use eisenjoch::plugin::{PackerPlugin, PluginContext, PluginError};
 
-// =====================================================================
-// PackerError tests
-// =====================================================================
-
 #[test]
 fn packer_error_generic_display() {
     let err = PackerError::Generic("something broke".into());
@@ -37,10 +33,6 @@ fn packer_error_from_plugin_error() {
         other => panic!("Expected Plugin variant, got {:?}", other),
     }
 }
-
-// =====================================================================
-// Plugin delegation tests
-// =====================================================================
 
 struct TrackingPacker {
     called: bool,
@@ -95,10 +87,6 @@ fn pack_without_plugin_uses_default() {
     assert!(result.is_ok());
 }
 
-// =====================================================================
-// Full pack integration tests
-// =====================================================================
-
 #[test]
 fn full_pack_default_on_empty_design() {
     let mut ctx = common::make_context();
@@ -111,13 +99,8 @@ fn full_pack_default_on_example_chipdb() {
     assert!(eisenjoch::packer::pack_default(&mut ctx).is_ok());
 }
 
-// =====================================================================
-// remove_nextpnr_iobs
-// =====================================================================
-//
-// Port of nextpnr's `HimbaechelHelpers::remove_nextpnr_iobs`, used when
-// synthesis already inserted real IO buffers. Distinct from `pack_io`, which
-// remaps the pseudo-cell onto an IOB bel instead of deleting it.
+// remove_nextpnr_iobs deletes the IO pseudo-cells when synthesis already inserted real
+// IO buffers; pack_io instead remaps them onto IOB bels.
 
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, CellPin, PortType};
@@ -238,10 +221,6 @@ fn remove_nextpnr_iobs_leaves_real_cells_alone() {
     assert!(ctx.design.cell(lut).alive);
 }
 
-// ---------------------------------------------------------------------
-// constrain_cell_pairs
-// ---------------------------------------------------------------------
-
 /// Build `LUT4.F -> net -> DFF.D`, with `extra_sinks` further DFFs on the net.
 /// Returns (lut, first dff).
 fn wire_lut_ff(ctx: &mut Context, extra_sinks: usize) -> (CellId, CellId) {
@@ -344,10 +323,6 @@ fn constrain_cell_pairs_takes_each_driver_once() {
         "a second pass must not re-constrain an existing cluster"
     );
 }
-
-// ---------------------------------------------------------------------
-// FABulous user BEL bindings
-// ---------------------------------------------------------------------
 
 use eisenjoch::chipdb::{BelId, ChipDb};
 use eisenjoch::common::PlaceStrength;

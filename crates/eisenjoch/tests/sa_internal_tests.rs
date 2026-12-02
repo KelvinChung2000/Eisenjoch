@@ -232,7 +232,6 @@ fn swap_with_congestion_returns_delta() {
     let bel1 = ctx.design.cell(cell1).bel.unwrap();
     let result = try_swap(&mut ctx, cell0, bel1, Some(&mut cache));
     assert!(result.performed);
-    // delta_congestion should be finite (could be zero for small grids).
     assert!(result.delta_congestion.is_finite());
 }
 

@@ -1,11 +1,6 @@
-//! The placer1 cost model: bounding-box wirelength plus criticality-weighted
-//! arc delay.
-//!
-//! Port of the cost half of `SAPlacer` (`common/place/placer1.cc`). The
-//! bounding boxes here carry no extremity counts, unlike upstream's
-//! `BoundingBox`: those exist only to make `CELL_MOVED_INWARDS` updates O(1),
-//! and we recompute each touched net's box outright. Same numbers, less
-//! bookkeeping -- see [`CostModel::stage`].
+//! Upstream placer1 cost model: bounding-box wirelength plus criticality-weighted
+//! arc delay. Unlike upstream, touched nets' boxes are recomputed outright rather
+//! than updated through extremity counts; the numbers are the same.
 
 use rustc_hash::FxHashMap;
 
@@ -15,7 +10,6 @@ use crate::sta::{NetSink, StaSession};
 
 use super::config::RefineCfg;
 
-/// Half-perimeter bounding box of one net.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct BoundingBox {
     pub x0: i32,
@@ -25,32 +19,25 @@ pub(super) struct BoundingBox {
 }
 
 impl BoundingBox {
-    /// `BoundingBox::hpwl` -- the scaled half-perimeter.
     #[inline]
     fn hpwl(&self, cfg: &RefineCfg) -> i64 {
         (cfg.hpwl_scale_x * (self.x1 - self.x0) + cfg.hpwl_scale_y * (self.y1 - self.y0)) as i64
     }
 }
 
-/// Per-net cost state, indexed densely; the equivalent of upstream's
-/// `net_bounds` / `net_arc_tcost` keyed by `NetInfo::udata`.
+/// Per-net cost state, indexed densely like upstream's `NetInfo::udata`.
 pub(super) struct CostModel {
-    /// Dense index -> net, upstream's `net_by_udata`.
     nets: Vec<NetId>,
-    /// `ignore_net`: no driver, unplaced driver, or a global-buffer driver.
     ignored: Vec<bool>,
     bounds: Vec<BoundingBox>,
-    /// Timing cost per (net, user index).
+    /// Indexed `[net][user]`.
     arc_cost: Vec<Vec<f64>>,
-    /// Nets touched by each cell, so a move only rescores what it can change.
     nets_of_cell: FxHashMap<CellId, Vec<usize>>,
     pub wirelen: i64,
     pub timing: f64,
 }
 
-/// A move's effect on cost, held until it is committed or rolled back.
 pub(super) struct Staged {
-    /// The nets rescored, with their replacement state.
     touched: Vec<(usize, BoundingBox, Vec<f64>)>,
     pub wirelen_delta: i64,
     pub timing_delta: f64,
@@ -62,7 +49,6 @@ impl CostModel {
         let index: FxHashMap<NetId, usize> =
             nets.iter().enumerate().map(|(i, &n)| (n, i)).collect();
 
-        // A cell's move can only change nets it is attached to.
         let mut nets_of_cell: FxHashMap<CellId, Vec<usize>> = FxHashMap::default();
         for (cell_id, _) in ctx.design.iter_alive_cells() {
             let cell = ctx.cell(cell_id);
@@ -88,8 +74,7 @@ impl CostModel {
         }
     }
 
-    /// `ignore_net` -- a net with no driver, an unplaced driver, or a driver on
-    /// a global buffer is left out of the cost entirely.
+    /// Upstream `ignore_net`: no driver, an unplaced driver, or a global-buffer driver.
     fn is_ignored(ctx: &Context, net: NetId) -> bool {
         let info = ctx.design.net(net);
         let Some(driver) = info.driver() else {
@@ -101,7 +86,6 @@ impl CostModel {
         }
     }
 
-    /// `get_net_bounds`.
     fn net_bounds(ctx: &Context, net: NetId) -> BoundingBox {
         let info = ctx.design.net(net);
         let driver = info
@@ -135,8 +119,7 @@ impl CostModel {
         bb
     }
 
-    /// `get_timing_cost` -- arc delay weighted by criticality, normalised per
-    /// `crit_norm` and raised to `crit_exp`, so the critical few dominate.
+    /// Arc delay weighted by criticality raised to `crit_exp`.
     fn arc_costs(ctx: &Context, sta: Option<&StaSession>, net: NetId, cfg: &RefineCfg) -> Vec<f64> {
         let info = ctx.design.net(net);
         let Some(sta) = sta else {
@@ -166,11 +149,8 @@ impl CostModel {
             .collect()
     }
 
-    /// `setup_costs` + `total_wirelen_cost` + `total_timing_cost` -- rebuild
-    /// everything and recompute the totals from scratch.
-    ///
-    /// Upstream does this once per outer iteration specifically so rounding
-    /// error from incremental updates cannot accumulate; keep that property.
+    /// Recompute all totals from scratch. Run once per outer iteration, as
+    /// upstream does, so incremental rounding error cannot accumulate.
     pub(super) fn refresh(&mut self, ctx: &Context, sta: Option<&StaSession>, cfg: &RefineCfg) {
         self.wirelen = 0;
         self.timing = 0.0;
@@ -189,13 +169,8 @@ impl CostModel {
         }
     }
 
-    /// Rescore every net touched by `cells` against the *current* bindings.
-    ///
-    /// Call after the move is applied: the caller then either
-    /// [`commit`](Self::commit)s the result or unwinds the bindings and drops
-    /// it. This replaces upstream's `add_move_cell` / `compute_cost_changes`
-    /// pair; recomputing a touched net's box is equivalent to its
-    /// inward/outward update and cannot drift from it.
+    /// Rescore every net touched by `cells` against the current bindings. Call
+    /// after applying the move, then [`commit`](Self::commit) or unwind and drop.
     pub(super) fn stage(
         &self,
         ctx: &Context,
@@ -231,13 +206,11 @@ impl CostModel {
         staged
     }
 
-    /// Arcs carrying a nonzero timing cost. A zero here means criticality came
-    /// back flat and the timing half of the objective is doing nothing.
+    /// Zero means criticality came back flat and the timing term is inert.
     pub(super) fn critical_arcs(&self) -> usize {
         self.arc_cost.iter().flatten().filter(|&&c| c > 0.0).count()
     }
 
-    /// `commit_cost_changes`.
     pub(super) fn commit(&mut self, staged: Staged) {
         for (i, bb, arcs) in staged.touched {
             self.bounds[i] = bb;

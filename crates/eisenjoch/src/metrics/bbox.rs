@@ -1,9 +1,6 @@
-//! Axis-aligned bounding box computation for nets.
-
 use crate::context::Context;
 use crate::netlist::NetId;
 
-/// Axis-aligned bounding box in tile coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundingBox {
     pub x0: i32,
@@ -13,16 +10,13 @@ pub struct BoundingBox {
 }
 
 impl BoundingBox {
-    /// Check whether a tile coordinate (x, y) falls within this bounding box.
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
     }
 }
 
-/// Compute a bounding box for a net based on its connected cells' BEL locations.
-///
-/// The box is expanded by `margin` tiles in each direction and clamped to the
-/// chip grid boundaries.
+/// The box around a net's placed cells, grown by `margin` tiles and clamped to
+/// the grid; the whole grid when no cell is placed.
 pub fn compute_bbox(ctx: &Context, net_idx: NetId, margin: i32) -> BoundingBox {
     let net = ctx.net(net_idx);
 

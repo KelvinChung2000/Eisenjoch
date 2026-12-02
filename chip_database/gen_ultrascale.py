@@ -1,17 +1,7 @@
-"""Generate a simplified-Ultrascale chipdb that matches ISPD'2016 design.scl.
+"""Generate a simplified-UltraScale chipdb matching an ISPD'2016 design.scl.
 
-Architecture (from Rajarathnam et al., ISPD'23, "DREAMPlaceFPGA-PL"):
-  - 168 x 480 grid
-  - SLICE tile = 16 LUT6 + 16 FDRE + 1 CARRY8 (8 BLEs x (2 LUT + 2 FF))
-  - DSP tile = 1 DSP48E2
-  - BRAM tile = 1 RAMB36E2
-  - IO tile = 64 IOB (one column has 8 tiles spaced 60 rows apart per design.scl)
-  - NULL tile = routing-only filler (BRAM/DSP/IO column gaps)
-
-The column layout, including which (x, y) cells host real tiles, is read
-verbatim from a reference design.scl in the ISPD'2016 release. Gaps in
-sparse columns (BRAM every 5 rows, DSP every ~2.5 rows, IO every 60 rows)
-are filled with NULL tiles so the grid is dense for routing.
+Architecture follows DREAMPlaceFPGA-PL (Rajarathnam et al., ISPD'23); the column
+layout is read from the reference design.scl and its gaps are filled with NULL tiles.
 
 Usage:
     python gen_ultrascale.py <output.bba> [--scl <design.scl>]
@@ -23,8 +13,7 @@ import sys
 from collections import defaultdict
 from os import path
 
-# himbaechel_dbgen comes from upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned
-# third_party/nextpnr submodule.
+# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
 CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
@@ -47,17 +36,15 @@ DEFAULT_SCL = path.join(
     "benchmark/ispd/extracted/2016/FPGA01/FPGA01/design.scl",
 )
 
-# SLICE composition.
 LUT_K = 6
 N_LUT_PER_SLICE = 16
 N_FF_PER_SLICE = 16
-N_BLE_PER_SLICE = 8  # 2 LUTs + 2 FFs per BLE
+N_BLE_PER_SLICE = 8
 N_CARRY_PER_SLICE = 1
 
-# Half-CLB clock/control sharing: BLEs 0..3 share CLK0, BLEs 4..7 share CLK1.
+# BLEs 0..3 share CLK0, BLEs 4..7 share CLK1.
 N_CLK = 2
 
-# Wide DSP/BRAM pin counts (simplified to keep tile size manageable).
 DSP_A_WIDTH = 30
 DSP_B_WIDTH = 18
 DSP_P_WIDTH = 48
@@ -66,9 +53,8 @@ BRAM_DATA_WIDTH = 36
 
 N_IO_PER_TILE = 64
 
-# Switch matrix sizing.
-WL_DEFAULT = 96  # SLICE pin count dominates; ~96 wires is enough fan-in/out
-WL_SLIM = 32  # NULL / sparse tiles get a slimmer matrix to keep db size down
+WL_DEFAULT = 96
+WL_SLIM = 32
 SI = 6
 SQ = 6
 
@@ -145,7 +131,6 @@ def create_slice_tiletype(chip):
     tt = chip.create_tile_type("SLICE")
     inputs, outputs = [], []
 
-    # Half-CLB clock fan-in.
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
 
@@ -166,28 +151,23 @@ def create_slice_tiletype(chip):
         tt.create_wire(f"F{i}_CLK", "FF_CLK")
         outputs.append(f"F{i}_Q")
 
-        # FF D can come from either LUT in the same BLE (BLE = 2 LUTs + 2 FFs).
+        # FF D can come from either LUT in the same BLE.
         ble = i // 2
         tt.create_pip(f"L{ble * 2}_O", f"F{i}_D")
         tt.create_pip(f"L{ble * 2 + 1}_O", f"F{i}_D")
-        # Bypass from switch matrix (when LUT is unused).
         tt.create_wire(f"F{i}_D_IN", "FF_DATA")
         inputs.append(f"F{i}_D_IN")
         tt.create_pip(f"F{i}_D_IN", f"F{i}_D")
 
-        # Half-CLB clock: BLEs 0..3 (FFs 0..7) -> CLK0; BLEs 4..7 (FFs 8..15) -> CLK1.
         half = i // (N_FF_PER_SLICE // N_CLK)
         tt.create_pip(f"CLK{half}", f"F{i}_CLK")
 
         ff = tt.create_bel(f"F{i}_FF", "FDRE", z=N_LUT_PER_SLICE + i)
         tt.add_bel_pin(ff, "D", f"F{i}_D", PinType.INPUT)
-        # Vivado FDRE uses "C" as the clock pin name, but the lossy ISPD-JSON
-        # converter emits cell port "CLK". Name the BEL pin to match the cell
-        # so `bel_view.pin_wire("CLK")` resolves to F{i}_CLK in the placer.
+        # FDRE's clock pin is "C", but the ISPD-JSON converter emits port "CLK".
         tt.add_bel_pin(ff, "CLK", f"F{i}_CLK", PinType.INPUT)
         tt.add_bel_pin(ff, "Q", f"F{i}_Q", PinType.OUTPUT)
 
-    # CARRY8 chain (one per slice).
     tt.create_wire("CARRY_CI", "CARRY_IN")
     tt.create_wire("CARRY_CO", "CARRY_OUT")
     inputs.append("CARRY_CI")
@@ -274,7 +254,7 @@ def create_io_tiletype(chip):
         tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
         tt.add_bel_pin(io, "PAD", f"IO{i}_PAD", PinType.INOUT)
 
-    # First two IOs in tile (0,0) (etc.) drive the global clock nets.
+    # The first IOs of the clock tile drive the global clock nets.
     for c in range(N_CLK):
         tt.create_wire(f"GCLK{c}_OUT", "GCLK")
         tt.create_pip(f"IO{c}_O", f"GCLK{c}_OUT")
@@ -290,13 +270,7 @@ def create_null_tiletype(chip):
 
 
 def create_tieoff_tiletype(chip):
-    """Singleton tile hosting one GND_DRV and one VCC_DRV BEL.
-
-    The packer's `pack_constants` pass creates `$PACKER_GND`/`$PACKER_VCC`
-    cells of type `GND_DRV`/`VCC_DRV` (with output ports named "GND"/"VCC")
-    and calls `bind_to_first_available_bel`. Without these BEL types the
-    place stage errors with "No valid BELs available for cell type GND".
-    """
+    """Tile hosting GND_DRV and VCC_DRV BELs for the packer's constant-driver cells."""
     tt = chip.create_tile_type("TIEOFF")
     tt.create_wire("GND_DRV_OUT", "TIEOFF_OUT")
     tt.create_wire("VCC_DRV_OUT", "TIEOFF_OUT")
@@ -312,11 +286,7 @@ def create_tieoff_tiletype(chip):
 
 
 def create_nodes(chip, X, Y, layout):
-    """Tile-to-tile neighbor wires + clock distribution ladders.
-
-    `layout[(x, y)]` is the tile-type name at that grid cell. Caller fills
-    every cell (NULL for gaps).
-    """
+    """Tile-to-tile neighbor wires and clock ladders; `layout` must name every cell."""
 
     def wl_of(tile_type):
         return WL_SLIM if tile_type in ("NULL", "TIEOFF") else WL_DEFAULT
@@ -338,7 +308,6 @@ def create_nodes(chip, X, Y, layout):
                 if len(node) > 1:
                     chip.add_node(node)
 
-            # Clock distribution: simple top-to-bottom ladder per column.
             for c in range(N_CLK):
                 if y == 0:
                     if x == c + 1 and layout.get((c + 1, 0)) == "IO":
@@ -374,15 +343,11 @@ def set_timings(chip):
         in_cap=TimingValue(7000),
         out_res=TimingValue(1200),
     )
-    # LUT6 + smaller-arity equivalents (the placer will treat them as drop-in).
     for lut_name in ("LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"):
         lut = chip.timing.add_cell_variant(speed, lut_name)
         for j in range(LUT_K):
             lut.add_comb_arc(f"I[{j}]", "F", TimingValue(150 + j * 15))
-    # FDRE / DFF / DLATCH share BEL pin geometry (D/CLK/Q). FDRE is the
-    # canonical type; DFF and DLATCH are the cell names emitted by the
-    # lossy ISPD-JSON converter and are aliased onto the FDRE bucket at
-    # load time.
+    # The ISPD-JSON converter emits DFF/DLATCH cells, aliased onto FDRE at load time.
     for ff_name in ("FDRE", "DFF"):
         ff = chip.timing.add_cell_variant(speed, ff_name)
         ff.add_setup_hold(
@@ -392,13 +357,11 @@ def set_timings(chip):
     dl = chip.timing.add_cell_variant(speed, "DLATCH")
     dl.add_comb_arc("D", "Q", TimingValue(180))
     dl.add_comb_arc("CLK", "Q", TimingValue(200))
-    # CARRY8 (single-arc placeholder)
+    # CARRY8 and DSP48E2 timings are placeholders.
     carry = chip.timing.add_cell_variant(speed, "CARRY8")
     carry.add_comb_arc("CI", "CO", TimingValue(60))
-    # DSP48E2 (clock-to-out placeholder)
     dsp = chip.timing.add_cell_variant(speed, "DSP48E2")
     dsp.add_clock_out("CLK", "P[0]", ClockEdge.RISING, TimingValue(800))
-    # RAMB36E2
     bram = chip.timing.add_cell_variant(speed, "RAMB36E2")
     bram.add_clock_out("CLK", "DO[0]", ClockEdge.RISING, TimingValue(900))
 
@@ -448,7 +411,6 @@ def main():
             ty = sites.get((x, y), "NULL")
             layout[(x, y)] = ty
 
-    # Replace one NULL slot with a TIEOFF tile to host GND_DRV/VCC_DRV BELs.
     tieoff_xy = next(((x, y) for (x, y), ty in layout.items() if ty == "NULL"), None)
     if tieoff_xy is None:
         raise RuntimeError("No NULL slot available to host TIEOFF tile")

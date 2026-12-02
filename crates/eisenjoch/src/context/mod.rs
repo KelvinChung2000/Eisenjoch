@@ -1,12 +1,5 @@
-//! Central context struct and architecture API for the Eisenjoch FPGA
-//! place-and-route tool.
-//!
-//! The [`Context`] ties together the read-only chip database ([`ChipDb`]) with the
-//! mutable design netlist ([`Design`]), and maintains the placement and routing
-//! state maps that track which hardware resources (bels, wires, pips) are bound
-//! to which design elements (cells, nets).
-//!
-//! All placer, router, and timing code operates through the `Context`.
+//! The [`Context`]: chip database, design netlist, and the placement and routing state
+//! binding BELs, wires and pips to cells and nets.
 
 mod arch_api;
 mod buckets;

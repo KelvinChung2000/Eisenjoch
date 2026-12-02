@@ -141,16 +141,11 @@ _LH_FILLER_TYPES = {"VBRK", "VFRAME", "CLK_FEED"}
 
 
 def _discover_resource_members(tilegrid, resource_types, site_types, name):
-    """Find the horizontal tile span that makes up one resource composite.
+    """Find the horizontal tile span forming one resource composite.
 
-    The span must include the resource tile itself and its flanking
-    INT_L/INT_R tiles (so the router-side has a switch matrix to reach the
-    site BEL). We also include any INT_INTERFACE and "filler" tiles (VBRK,
-    VFRAME, CLK_FEED) that physically sit inside the span: these carry LH
-    long-wire taps (`VBRK_LH*` etc.) that our intra-composite unification
-    step needs in order to chain the 12-tile LH wire across the composite.
-    Without them LH dies inside every DSP/BRAM column and left->right row
-    traversal is impossible.
+    The span includes the flanking INT tiles and any filler tiles inside it
+    (VBRK, VFRAME, CLK_FEED): they carry the LH long-wire taps, without which
+    LH wires cannot cross DSP/BRAM columns.
     """
     grid = _grid_by_xy(tilegrid)
     for (x, y), tile_type in sorted(grid.items(), key=lambda kv: (kv[0][1], kv[0][0])):
@@ -356,11 +351,8 @@ def build_composite_tile_type(chip, xray, spec, tileconn):
     tt.create_group("SWITCHBOX", "SWITCHBOX")
 
     wire_set = set(created) | set(wire_rename.values())
-    # Every composite tile type participates in the CLK_RELAY mesh (CLB,
-    # BRAM, DSP). CLB also taps the OUT mesh into its local M1/M2_GCLK
-    # wires for switch-matrix delivery; BRAM/DSP only pass-through. The
-    # pass-through is non-optional: without it, every BRAM and DSP column
-    # is a chain-break on y-row clock distribution, stranding BUFG_I.
+    # BRAM/DSP must pass the clock relay mesh through, or each column breaks
+    # row clock distribution.
     wire_set |= add_clock_relay_to_composite(tt, wire_set)
 
     assert "CLB" != spec.name or bel_counts["LUT6"] == 8, bel_counts
@@ -379,21 +371,12 @@ CLOCK_RELAY_DIRS = ("E", "W", "N", "S")
 
 
 def clock_relay_wire(c, direction, side="OUT"):
-    """Directional boundary wire for one of two clock PIP relay meshes.
+    """Boundary wire of a clock relay mesh.
 
-    ``side="OUT"`` is the BUFG → GCLK-track distribution mesh, carrying the
-    signal from ``BUFG{c}_O`` out to every CLB. Each CLB taps the OUT
-    mesh into the local ``M1_GCLK_L_B{c}`` / ``M2_GCLK_B{c}`` wires so
-    the intra-INT switch-matrix can drive the slice CLK BEL pin.
-
-    ``side="IN"`` is the IOB → BUFG_I input mesh: IO pads tap into IN
-    at the IOB tile, the IN mesh carries the signal across the fabric
-    to the BUFG tile, and the BUFG tile taps IN into ``BUFG{c}_I``.
-    IN has NO taps into the switch matrix; that's what keeps input-net
-    Dijkstra from leaking into the fabric and losing the sink.
-
-    Having two disjoint meshes also means an OUTPUT net driving lane-c
-    can't collide on wire capacity with an INPUT net using lane-c."""
+    ``side="OUT"`` carries BUFG{c}_O out to the CLBs, which tap it into the switch
+    matrix. ``side="IN"`` carries IO pads to BUFG{c}_I and has no fabric taps, so
+    input-net search cannot leak into the fabric. Separate meshes keep input and
+    output nets on one lane from competing for wire capacity."""
     return f"CLK_RELAY_{side}_{c}_{direction}"
 
 
@@ -409,10 +392,7 @@ def build_clk_bufg_tile_type(chip):
         tt.add_bel_pin(bel, "I", i_wire, PinType.INPUT)
         tt.add_bel_pin(bel, "O", o_wire, PinType.OUTPUT)
         wires.update((i_wire, o_wire))
-    # Clock PIP relay mesh terminals:
-    #   - OUT mesh: BUFG{c}_O → CLK_RELAY_OUT_{c}_{E,W,N,S}
-    #   - IN  mesh: CLK_RELAY_IN_{c}_{E,W,N,S} → BUFG{c}_I
-    # Each mesh is tileconn-chained through CLB and IOB pass-through PIPs.
+    # OUT mesh starts at BUFG{c}_O; IN mesh ends at BUFG{c}_I.
     for c in range(CLOCK_RELAY_LANES):
         for side in ("OUT", "IN"):
             for d in CLOCK_RELAY_DIRS:
@@ -434,13 +414,7 @@ def build_clk_bufg_tile_type(chip):
 
 
 def add_clock_relay_to_composite(tt, composite_wire_set):
-    """Add the OUT + IN clock PIP relay meshes to a CLB composite tile.
-
-    Both meshes have 4 directional boundary wires per lane with all-to-all
-    internal pass/turn PIPs. The OUT mesh additionally taps into the local
-    M1_GCLK_L_B{c} / M2_GCLK_B{c} wires so the switch-matrix can deliver
-    to the slice CLK BEL pin. The IN mesh has no taps — it's a clean
-    conduit for IOB → BUFG_I signals that never leaks into fabric."""
+    """Add the OUT and IN clock relay meshes to a CLB composite; only OUT taps the GCLK wires."""
     added = set()
     for c in range(CLOCK_RELAY_LANES):
         for side in ("OUT", "IN"):
@@ -498,9 +472,8 @@ def _add_composite_bels(tt, xray, spec, wire_rename):
         for site_idx, site in enumerate(data.get("sites", [])):
             site_type = site.get("type")
             if spec.name == "CLB" and site_type in {"SLICEL", "SLICEM"}:
-                # Collapse two source CLB tiles into one logical CLB with one
-                # SLICEL-like and one SLICEM-like slice, not all four physical
-                # slice sites present in the two prjxray tile types.
+                # Merge two source CLB tiles into one logical CLB with one
+                # SLICEL-like and one SLICEM-like slice.
                 if site_type in clb_slice_seen:
                     continue
                 add_slice_bels(
@@ -548,15 +521,10 @@ def build_synthetic_tileconn(specs, xray, tileconn):
             for b_spec, b_idx, b_member in by_type.get(b_type, []):
                 out_dx = a_member.dx + dx - b_member.dx
                 out_dy = a_member.dy + dy - b_member.dy
-                # Internal edges are copied into the composite tile type.
                 if a_spec.name == b_spec.name and out_dx == 0 and out_dy == 0:
                     continue
-                # Normalize the delta from original-grid units into
-                # composite-grid units. In the composite grid each composite
-                # occupies one column; a wire pair can physically connect
-                # only to the immediately adjacent composite (or the same
-                # column for purely vertical deltas). Composite rows map 1:1
-                # to original rows, so dy passes through.
+                # Each composite is one column, so a pair reaches at most the
+                # adjacent composite; rows map 1:1.
                 comp_dx = 0 if out_dx == 0 else (1 if out_dx > 0 else -1)
                 comp_dy = out_dy
                 if a_spec.name == b_spec.name and comp_dx == 0 and comp_dy == 0:

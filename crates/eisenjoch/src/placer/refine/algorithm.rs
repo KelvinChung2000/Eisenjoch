@@ -1,14 +1,6 @@
-//! The placer1 refinement loop.
-//!
-//! Port of `SAPlacer::place(refine = true)` (`common/place/placer1.cc:137`),
-//! which is what `placer1_refine` runs and what HeAP unconditionally calls at
-//! the end of placement (`placer_heap.cc:402-412`). Only the refinement path is
-//! ported; the from-scratch annealing path is a separate job.
-//!
-//! Refinement differs from a cold anneal in four ways, all load-bearing:
-//! `require_legal` is false, the search radius starts at 3 rather than the
-//! fabric width, the temperature starts at `1e-7`, and the loop exits after a
-//! *single* iteration that fails to improve.
+//! Port of upstream `SAPlacer::place(refine = true)` (`common/place/placer1.cc`).
+//! Unlike a cold anneal: small starting radius, near-zero temperature, and exit
+//! after a single iteration without improvement.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
@@ -27,16 +19,11 @@ use crate::sta::{
 use super::config::{RefineCfg, RefineStats};
 use super::cost::CostModel;
 
-/// `placer1_refine` -- improve an existing placement in place.
-///
-/// The placement must already be legal and bound at strength `STRONG` or
-/// below; anything stronger is treated as pinned and never moved.
+/// The placement must already be legal; cells bound above `STRONG` are pinned.
 pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStats, PlacerError> {
     let mut autoplaced: Vec<CellId> = Vec::new();
     let mut chain_basis: Vec<CellId> = Vec::new();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
-        // Refinement moves what is already placed; strength above STRONG is
-        // the arch's or the user's choice and is not ours to revisit.
         if cell.bel.is_none() || cell.bel_strength > PlaceStrength::Strong {
             continue;
         }
@@ -137,8 +124,6 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
             n_no_progress += 1;
         }
 
-        // Refinement stops the first time an iteration fails to improve;
-        // a cold anneal would allow five.
         if temp <= 1e-7 && n_no_progress >= 1 {
             break;
         }
@@ -168,9 +153,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         if let Some(sta) = &mut sta {
             sta.update_nets(ctx, InterconnectStage::Placed, &nets)?;
         }
-        // Rebuild from scratch each iteration: criticalities have moved, and
-        // upstream recomputes the totals here specifically so incremental
-        // rounding cannot accumulate.
+        // Criticalities have moved, and a full rebuild stops rounding drift.
         cost.refresh(ctx, sta.as_ref(), cfg);
     }
 
@@ -194,8 +177,7 @@ fn random_bel_for_cell(
     let curr = ctx.chipdb().bel_loc(ctx.design.cell(cell).bel?);
     let region = ctx.design.cell(cell).region;
 
-    // Upstream spins until it finds a candidate. Bound it instead: a cell whose
-    // window holds nothing placeable would otherwise hang the placer.
+    // Upstream spins forever; bounded so an empty window cannot hang the placer.
     for _ in 0..64 {
         let (nx, ny) = if cfg.min_bels_for_grid_pick >= 0
             && (bels.len() as i32) < cfg.min_bels_for_grid_pick
@@ -226,8 +208,7 @@ fn random_bel_for_cell(
     None
 }
 
-/// `try_swap_position` -- move one unclustered cell, swapping with whatever
-/// occupies the target.
+/// Move one unclustered cell, swapping with whatever occupies the target.
 fn try_swap_position(
     ctx: &mut Context,
     cost: &mut CostModel,
@@ -237,7 +218,6 @@ fn try_swap_position(
     new_bel: BelId,
     temp: f64,
 ) -> bool {
-    // Clustered cells are the chain swap's business.
     if ctx.design.cell(cell).cluster.is_some() {
         return false;
     }
@@ -282,8 +262,7 @@ fn try_swap_position(
         }
     };
 
-    // Both ends, not just the destination: ripping a cell out can invalidate
-    // the tile it left, e.g. by freeing a dedicated path its neighbour needed.
+    // Both ends: vacating a BEL can invalidate the tile it left.
     if !ctx.is_bel_location_valid(new_bel) || !ctx.is_bel_location_valid(old_bel) {
         restore(ctx);
         return false;
@@ -292,8 +271,7 @@ fn try_swap_position(
     let mut moved = vec![cell];
     moved.extend(other);
     let staged = cost.stage(ctx, sta, cfg, &moved);
-    // The constraint-distance term upstream adds here is identically zero in
-    // refinement: both cells are known unclustered by the guards above.
+    // Upstream's constraint-distance term is zero here: both cells are unclustered.
     let delta = weighted_delta(cost, &staged, cfg);
     if accept(ctx, delta, temp) {
         cost.commit(staged);
@@ -304,8 +282,8 @@ fn try_swap_position(
     }
 }
 
-/// `try_swap_chain` -- move a whole cluster to a new base, displacing whatever
-/// stands in the way (recursively, if a displaced cell is itself clustered).
+/// Move a whole cluster to a new base, displacing occupants, recursively for
+/// clustered ones.
 fn try_swap_chain(
     ctx: &mut Context,
     cost: &mut CostModel,
@@ -315,7 +293,6 @@ fn try_swap_chain(
     new_base: BelId,
     temp: f64,
 ) -> bool {
-    // Original bel of every cell this move disturbs, for rollback.
     let mut moved: FxHashMap<CellId, BelId> = FxHashMap::default();
     let mut queue: Vec<(CellId, BelId)> = vec![(root, new_base)];
     let mut ok = true;
@@ -346,15 +323,11 @@ fn try_swap_chain(
                 }
                 if moved.contains_key(&b) || ctx.design.cell(b).bel_strength > PlaceStrength::Strong
                 {
-                    // Already moved this pass, or pinned: give up rather than
-                    // move a cell twice.
                     ok = false;
                     break 'outer;
                 }
                 match ctx.design.cell(b).cluster {
                     Some(other_root) => {
-                        // Displace the whole cluster, keeping its shape, by the
-                        // same vector that moves `b` into the vacated slot.
                         let b_bel = ctx.design.cell(b).bel.expect("bound cell is placed");
                         let root_bel = ctx
                             .design
@@ -430,7 +403,6 @@ fn try_swap_chain(
         return false;
     }
 
-    // Every disturbed cell must land somewhere legal and inside its region.
     let disturbed: Vec<CellId> = moved.keys().copied().collect();
     for &cid in &disturbed {
         let Some(bel) = ctx.design.cell(cid).bel else {
@@ -464,17 +436,15 @@ fn b_bel_of(ctx: &Context, cell: CellId) -> BelId {
     ctx.design.cell(cell).bel.expect("bound cell is placed")
 }
 
-/// The blended objective: timing and wirelength deltas each normalised by their
-/// own current total, so neither unit dominates the other.
+/// Timing and wirelength deltas, each normalised by its current total so
+/// neither unit dominates.
 fn weighted_delta(cost: &CostModel, staged: &super::cost::Staged, cfg: &RefineCfg) -> f64 {
     const EPSILON: f64 = 1e-20;
     cfg.lambda * (staged.timing_delta / cost.timing.max(EPSILON))
         + (1.0 - cfg.lambda) * (staged.wirelen_delta as f64 / (cost.wirelen as f64).max(EPSILON))
 }
 
-/// Metropolis acceptance. At the refinement temperature this is downhill-only
-/// in all but a vanishing fraction of cases, but it is not *exactly* greedy and
-/// upstream's `temp > 1e-8` guard is what decides that.
+/// Metropolis acceptance; at refinement temperature almost, not exactly, greedy.
 fn accept(ctx: &mut Context, delta: f64, temp: f64) -> bool {
     if delta < 0.0 {
         return true;
@@ -493,8 +463,7 @@ fn fabric_extent(ctx: &Context) -> (i32, i32) {
     )
 }
 
-/// The bels each moving cell type may take: the context's own lists, which
-/// are tile-sorted and so double as the location index.
+/// The context's own per-type lists, tile-sorted, so they double as the location index.
 fn candidate_lists(
     ctx: &Context,
     autoplaced: &[CellId],
@@ -516,8 +485,6 @@ mod tests {
     use super::*;
     use crate::context::example_context;
 
-    /// The search's location index is the context's own list, whatever the
-    /// number of cell types: no per-type grid is allocated.
     #[test]
     fn candidate_lists_do_not_scale_with_cell_type_count() {
         let mut ctx = example_context();

@@ -1,7 +1,4 @@
-"""Comprehensive placer comparison: place + route + measure real wirelength.
-
-Compares HPWL, Bresenham line estimate, and real routed wirelength for each placer.
-Also measures congestion after placement and after routing.
+"""Place and route with each placer, comparing HPWL, line estimate and routed wirelength.
 
 Usage:
     python bench_place_route.py --chipdb path/to/chipdb.bin --design path/to/design.json
@@ -18,14 +15,8 @@ PLACERS = ["heap", "electro", "hydraulic"]
 
 
 def pre_place_clock_ios(ctx):
-    """Pre-place clock IO cells at dedicated GCLK positions.
-
-    The synthetic chipdb has clock ladders from GCLK0_OUT at (1,0) and
-    GCLK1_OUT at (2,0). If clock IOs aren't at these positions, the
-    router can't find a path through the clock network.
-    """
+    """Pre-place clock IOs on the GCLK drivers at (1,0) and (2,0); the router cannot reach the clock ladders otherwise."""
     cells = ctx.cells
-    # Look for IO cells with 'clk' in the name (e.g. $io$clk)
     for cell_name in cells:
         if "clk" in cell_name.lower() and "$io$" in cell_name:
             try:
@@ -48,7 +39,6 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     ctx.pack()
     pre_place_clock_ios(ctx)
 
-    # Place
     place_kwargs = {"placer": placer_name, "seed": seed}
     if max_iters is not None:
         place_kwargs["max_iters"] = max_iters
@@ -56,14 +46,13 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     ctx.place(eisenjoch.PlaceOptions(**place_kwargs))
     place_time = time.time() - t0
 
-    # Metrics after placement
     hpwl = ctx.total_hpwl()
     line_est = ctx.total_line_estimate()
 
     max_density = ctx.placement_density(window=10)["max_density"]
     pre_route_cong = ctx.congestion_estimate(threshold=0.5)["max_congestion"]
 
-    # Route with router1, limited iterations to keep runtime reasonable
+    # Few router1 iterations to bound runtime.
     t1 = time.time()
     try:
         ctx.route(router="router1", max_iterations=50)
@@ -72,7 +61,7 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
         route_ok = False
         print(f"  Route: {e}")
     route_time = time.time() - t1
-    # Capture routed wirelength even with partial routing (some nets routed)
+    # Partial routes still report wirelength.
     routed_wl = ctx.total_routed_wirelength()
 
     post_route_cong = ctx.congestion_estimate(threshold=0.5)["max_congestion"]
@@ -92,12 +81,10 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
 
 
 def print_table(results, design_name):
-    """Print formatted comparison table."""
     print(f"\n{'=' * 90}")
     print(f"  {design_name}")
     print(f"{'=' * 90}")
 
-    # Main metrics table
     hdr = f"{'Placer':<12} {'HPWL':>8} {'LineEst':>8} {'Routed':>8} {'PlaceT':>8} {'RouteT':>8} {'Density':>8} {'Cong':>8}"
     print(hdr)
     print("-" * len(hdr))
@@ -112,7 +99,6 @@ def print_table(results, design_name):
             f"{r['max_density']:>8.3f} {r['post_route_cong']:>8.3f}"
         )
 
-    # Relative to HeAP
     heap = next((r for r in results if r["placer"] == "heap"), None)
     if heap:
         print("\n  Relative to HeAP:")
@@ -129,7 +115,6 @@ def print_table(results, design_name):
                 f"  {r['placer']:<12} {hpwl_pct:>7.1f}% {line_pct:>7.1f}% {routed_pct:>8}"
             )
 
-    # Estimation accuracy (compare estimates to routed)
     print("\n  Estimation accuracy (ratio to routed wirelength):")
     print(f"  {'Placer':<12} {'HPWL/Routed':>12} {'LineEst/Routed':>14}")
     print(f"  {'-' * 12} {'-' * 12} {'-' * 14}")

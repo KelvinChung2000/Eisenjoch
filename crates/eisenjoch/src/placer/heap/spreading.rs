@@ -4,15 +4,13 @@ use log::debug;
 
 use super::state::HeapState;
 
-/// A rectangular region used during the spreading phase.
 pub(super) struct Region {
     pub(super) x0: i32,
     pub(super) y0: i32,
     pub(super) x1: i32,
     pub(super) y1: i32,
-    /// Indices into HeapState::movable_cells (the movable cell index, not CellIdx).
+    /// Indices into `HeapState::movable_cells`, not cell ids.
     pub(super) cells: Vec<usize>,
-    /// Number of available BELs in this region.
     pub(super) bel_count: usize,
 }
 
@@ -85,9 +83,8 @@ impl BelPrefixGrid {
 }
 
 impl HeapState {
-    /// Spread cells via recursive bisection to reduce overlap.
-    ///
-    /// Returns a quality metric in [0, 1] where 1.0 means no overlap.
+    /// Spread cells by recursive bisection. Returns the fraction of cells that
+    /// fit their leaf region, in `[0, 1]`.
     pub fn spread(&mut self, ctx: &Context) -> Result<f64, PlacerError> {
         let n = self.movable_cells.len();
         if n == 0 {
@@ -130,7 +127,6 @@ impl HeapState {
 
             let split_horizontal = width >= height;
 
-            // Compute the split midpoint along the chosen axis.
             let (lo, hi) = if split_horizontal {
                 (region.x0, region.x1)
             } else {
@@ -143,7 +139,6 @@ impl HeapState {
                 continue;
             }
 
-            // Sort cells along the split axis.
             let positions = if split_horizontal {
                 &self.cell_x
             } else {
@@ -156,7 +151,6 @@ impl HeapState {
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
 
-            // Count BELs in each sub-region.
             let (lo_bels, hi_bels) = if split_horizontal {
                 (
                     bel_grid.count_in_region(region.x0, region.y0, mid, region.y1),
@@ -169,7 +163,6 @@ impl HeapState {
                 )
             };
 
-            // Split cells proportionally to BEL counts.
             let total_bels_here = lo_bels + hi_bels;
             let lo_capacity = (sorted_cells.len() * lo_bels)
                 .checked_div(total_bels_here)
@@ -179,7 +172,6 @@ impl HeapState {
             let hi_cells = sorted_cells.split_off(lo_capacity);
             let lo_cells = sorted_cells;
 
-            // Clamp cell positions into their assigned sub-region.
             let positions = if split_horizontal {
                 &mut self.cell_x
             } else {
@@ -192,7 +184,6 @@ impl HeapState {
                 positions[idx] = positions[idx].clamp((mid + 1) as f64, hi as f64);
             }
 
-            // Push the two sub-regions.
             let (lo_region, hi_region) = if split_horizontal {
                 (
                     Region {
@@ -236,7 +227,6 @@ impl HeapState {
             stack.push(hi_region);
         }
 
-        // Quality: ratio of cells that fit into their leaf regions.
         let cells_fitting: usize = leaf_regions
             .iter()
             .map(|r| r.cells.len().min(r.bel_count))

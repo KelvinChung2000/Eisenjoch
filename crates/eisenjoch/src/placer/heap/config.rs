@@ -1,20 +1,15 @@
-/// Configuration for the HeAP placer.
 #[derive(Debug, Clone)]
 pub struct PlacerHeapCfg {
-    /// RNG seed for reproducibility.
     pub seed: u64,
     pub alpha: f64,
     pub solve_passes: usize,
     pub initial_solve_rounds: usize,
-    /// Maximum number of outer iterations.
     pub max_iterations: usize,
     pub stall_limit: usize,
     pub solved_legal_ratio: Option<f64>,
-    /// Conjugate gradient solver convergence tolerance.
     pub solver_tolerance: f64,
-    /// Maximum CG solver iterations.
     pub max_solver_iters: usize,
-    /// Weight for congestion-aware forces (0.0 = no congestion awareness).
+    /// Weight of congestion-aware forces; 0.0 disables them.
     pub congestion_weight: f64,
 }
 

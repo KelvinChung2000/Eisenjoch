@@ -14,14 +14,9 @@ use eisenjoch::router::search::query::{astar_route, MazeQuery};
 use eisenjoch::router::validate::find_congested_wires;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Helper: create an FxHashSet from a slice of WireIds.
 fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
     wires.iter().copied().collect()
 }
-
-// Heap-ordering tests previously lived here; after the A* refactor the
-// priority queue is owned by `router::search::astar`, which has its own unit test
-// covering the ordering invariant (`queue_entry_orders_by_estimate_then_cost`).
 
 #[test]
 fn astar_same_wire_returns_empty_path() {
@@ -454,7 +449,7 @@ fn compute_route_produces_valid_plan() {
     let plan = compute_route_r1(&ctx, net_idx, &penalty, 0, 50, None).unwrap();
     assert_eq!(plan.net, net_idx);
     assert!(plan.source_wire.is_valid());
-    // Driver and sink use the same wire, so sink_routes should have empty pips
+    // Driver and sink share a wire.
     assert!(!plan.sink_routes.is_empty());
     for sr in &plan.sink_routes {
         assert!(sr.pips.is_empty(), "same-pin route should have no PIPs");
@@ -506,24 +501,19 @@ fn apply_route_plan_binds_wires() {
 
     apply_route_plan(&mut ctx, &plan).unwrap();
 
-    // Source wire should be bound
     assert!(!ctx.wire(src_wire).is_available());
-    // Destination wire should be bound
     assert!(!ctx.wire(dst_wire).is_available());
-    // PIP should be bound
     assert!(!ctx.pip(pip).is_available());
-    // Net should have both wires
     assert!(ctx.net(net_idx).wires().contains_key(&src_wire));
     assert!(ctx.net(net_idx).wires().contains_key(&dst_wire));
 }
 
 #[test]
 fn compute_then_apply_matches_route_net() {
-    // Compare compute+apply vs route_net for the same setup
     let mut ctx1 = common::make_context();
     let mut ctx2 = common::make_context();
 
-    // Setup: driver BEL(0,0), sink BEL(0,0) same pin
+    // Driver and sink on the same BEL pin.
     for ctx in [&mut ctx1, &mut ctx2] {
         let lut_type = ctx.id("LUT6");
         let port = ctx.id("I0");
@@ -538,17 +528,14 @@ fn compute_then_apply_matches_route_net() {
     let penalty = FxHashMap::default();
     let net_idx = ctx1.design.net_by_name(ctx1.id("test_net")).unwrap();
 
-    // Method 1: compute + apply
     let plan = compute_route_r1(&ctx1, net_idx, &penalty, 0, 50, None).unwrap();
     if plan.source_wire.is_valid() {
         apply_route_plan(&mut ctx1, &plan).unwrap();
     }
 
-    // Method 2: route_net
     let net_idx2 = ctx2.design.net_by_name(ctx2.id("test_net")).unwrap();
     route_net(&mut ctx2, net_idx2, &penalty).unwrap();
 
-    // Both should have the same wires on the net
     let wires1: FxHashSet<WireId> = ctx1.net(net_idx).wire_ids().collect();
     let wires2: FxHashSet<WireId> = ctx2.net(net_idx2).wire_ids().collect();
     assert_eq!(wires1, wires2);

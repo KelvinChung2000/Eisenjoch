@@ -1,9 +1,6 @@
-"""Compare placement quality with and without congestion awareness.
+"""Compare placement with congestion_weight 0.0 and 0.5.
 
 Usage: python compare_congestion.py [--benchmark NAME] [--size NxN] [--placer heap|sa|both]
-
-Runs placement twice on the same design: once with congestion_weight=0.0 (off)
-and once with congestion_weight=0.5 (on), then compares HPWL and congestion metrics.
 """
 
 import argparse
@@ -28,7 +25,6 @@ def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
     width = ctx.width
     height = ctx.height
 
-    # Pre-place IO cells
     all_io = [c for c in ctx.cells if c.startswith("$io$")]
     io_bels = []
     for x in range(1, width - 1):
@@ -53,7 +49,6 @@ def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
             except ValueError, RuntimeError:
                 continue
 
-    # Place with given congestion weight
     t0 = time.time()
     ctx.place(
         eisenjoch.PlaceOptions(
@@ -62,7 +57,6 @@ def run_comparison(benchmark, chipdb_path, placer, congestion_weight):
     )
     place_time = time.time() - t0
 
-    # Compute metrics
     hpwl = ctx.total_hpwl()
     density = ctx.placement_density(window=10)
     congestion = ctx.congestion_estimate(threshold=0.5)
@@ -95,18 +89,15 @@ def main():
     )
     args = parser.parse_args()
 
-    # Check that the JSON netlist exists
     json_path = os.path.join(OUTPUT_DIR, f"{args.benchmark}.json")
     if not os.path.exists(json_path):
         print(f"ERROR: {json_path} not found. Run synthesis first:")
         print(f"  python run_benchmarks.py --benchmarks {args.benchmark} --synth-only")
         sys.exit(1)
 
-    # Find or specify chipdb
     if args.size:
         chipdb_path = os.path.join(OUTPUT_DIR, f"benchmark_{args.size}.bin")
     else:
-        # Try common sizes
         for size in ["30x30", "40x40", "50x50"]:
             chipdb_path = os.path.join(OUTPUT_DIR, f"benchmark_{size}.bin")
             if os.path.exists(chipdb_path):
@@ -129,15 +120,12 @@ def main():
         )
         print("-" * 70)
 
-        # Run without congestion
         print(f"  Running {placer} without congestion awareness...", flush=True)
         off = run_comparison(args.benchmark, chipdb_path, placer, 0.0)
 
-        # Run with congestion
         print(f"  Running {placer} with congestion awareness...", flush=True)
         on = run_comparison(args.benchmark, chipdb_path, placer, 0.5)
 
-        # Print comparison
         metrics = [
             ("HPWL", "hpwl", ".0f"),
             ("Place time (s)", "place_time", ".3f"),

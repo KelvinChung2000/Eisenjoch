@@ -1,4 +1,4 @@
-//! Shared legalization helpers: unbinding movable cells and placing cluster children.
+//! Legalization helpers shared by every legalizer: cluster placement and shared-mux checks.
 
 use crate::chipdb::{BelId, Loc, WireId};
 use crate::common::{IdString, PlaceStrength};
@@ -8,7 +8,6 @@ use crate::placer::PlacerError;
 
 use rustc_hash::FxHashMap;
 
-/// Unbind all movable cells and their cluster children.
 pub(crate) fn unbind_movable_cells(ctx: &mut Context, idx_to_cell: &[CellId]) {
     for &cell_id in idx_to_cell {
         let cell = ctx.design.cell(cell_id);
@@ -32,16 +31,8 @@ pub(crate) fn unbind_movable_cells(ctx: &mut Context, idx_to_cell: &[CellId]) {
 }
 
 /// Place cluster children at exactly `root_loc + (constr_x, constr_y, constr_z)`,
-/// honoring `constr_abs_z`. There is no fallback to a different BEL — if the
-/// required slot is unavailable, that's an error the caller must surface so
-/// the legalizer can try a different root position.
-///
-/// (The previous implementation fell back to "any available BEL of matching
-/// type", which silently nuked the cluster contract: e.g. the LUT half of a
-/// LUT-FF pair landed in the right SLICE but its FF half was rebound to a
-/// random distant SLICE, which then both wrecked routability and surfaced as
-/// shared-mux conflicts on whichever neighboring net's input mux that BEL
-/// stomped on.)
+/// honoring `constr_abs_z`. An unavailable slot is an error, never a fallback to
+/// another BEL, so the caller can try a different root position.
 pub(crate) fn place_cluster_children(
     ctx: &mut Context,
     cell_id: CellId,
@@ -77,9 +68,7 @@ pub(crate) fn place_cluster_children(
             .bucket_bel_at(child_type, Loc::new(want_x, want_y, want_z))
             .filter(|&b| ctx.bel(b).is_available());
 
-        // STRONG, not PLACER: a cluster child must stay refinable, and
-        // upstream binds cluster-constrained cells at STRONG
-        // (`placer_heap.cc:1431`, `placer1.cc:580`).
+        // STRONG, as upstream binds cluster-constrained cells, keeps children refinable.
         let mut placed = false;
         if let Some(bel_id) = candidate {
             if ctx.bind_bel(bel_id, child_id, PlaceStrength::Strong) {
@@ -115,9 +104,8 @@ pub(crate) fn place_cluster_children(
     Ok(())
 }
 
-/// Collect `(driver_wire, net)` pairs for every output port of `cell_id` that
-/// drives a live net, assuming the cell is bound to `bel`. Returns empty if
-/// the cell has no externally-driven output.
+/// `(driver_wire, net)` for each output port of `cell_id` driving a live net,
+/// as if bound to `bel`.
 pub(crate) fn cell_driver_wires(
     ctx: &Context,
     cell_id: CellId,
@@ -151,11 +139,8 @@ pub(crate) fn cell_driver_wires(
     out
 }
 
-/// Collect `(sink_wire, net)` pairs for every input port of `cell_id` that
-/// consumes a live net. Mirrors `cell_driver_wires` on the user side so that
-/// the placer can reject a placement whose BEL input-pin wire lands on the
-/// same routing node as another net's already-claimed pin wire — the
-/// shared-input-mux case in xc7 slices that the driver-only check misses.
+/// `(sink_wire, net)` for each input port of `cell_id` on a live net. Catches
+/// xc7 shared input muxes, which the driver-only check misses.
 pub(crate) fn cell_user_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<(WireId, NetId)> {
     let cell = ctx.design.cell(cell_id);
     let ports: Vec<(IdString, PortType, Option<NetId>)> = cell
@@ -187,33 +172,21 @@ pub(crate) fn cell_user_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec
     out
 }
 
-/// Union of `cell_driver_wires` and `cell_user_wires`: every BEL-pin wire
-/// that `cell_id` would claim if bound to `bel`, paired with the net each
-/// pin belongs to.
 pub(crate) fn cell_pin_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<(WireId, NetId)> {
     let mut out = cell_driver_wires(ctx, cell_id, bel);
     out.extend(cell_user_wires(ctx, cell_id, bel));
     out
 }
 
-/// Public re-export of `cell_pin_wires` for the routability module.
 pub fn cell_pin_wires_pub(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<(WireId, NetId)> {
     cell_pin_wires(ctx, cell_id, bel)
 }
 
-/// Registry of routing-node ownership claimed by already-placed cells.
-///
-/// Covers both driver output wires *and* user input wires: two cells whose
-/// BEL pin-wires belong to the same routing node (output mux or shared
-/// input mux, as in xc7 slices) can only coexist if the shared node carries
-/// a single net. This is the placer-side gate that prevents the router's
-/// later `try_bind_wire_node` from rejecting a pre-reservation as a conflict.
-///
-/// Storage is per node: pin wires are canonical, so one entry covers a node
-/// however many tiles it spans, and record and is_legal are O(1) per pin.
+/// Routing-node ownership claimed by placed cells' BEL-pin wires, driver and
+/// user. Two cells may share a node (an xc7 shared mux) only if it carries one
+/// net; otherwise the router would later reject the pre-reservation.
 pub(crate) struct DriverNodeRegistry {
-    /// Canonical node wire -> owning NetId, for every BEL-pin wire of a
-    /// placed cell.
+    /// Keyed by canonical node wire.
     claimed: FxHashMap<WireId, NetId>,
 }
 
@@ -224,17 +197,14 @@ impl DriverNodeRegistry {
         }
     }
 
-    /// Seed the registry with every cell already bound to a BEL. Captures
-    /// packer-placed fixed cells (BUFG, IO) that legalize must respect.
+    /// Claims of every cell already bound, such as packer-fixed BUFGs and IOs.
     pub fn seed_from_bound(ctx: &Context) -> Self {
         let bound: Vec<(CellId, BelId)> = ctx
             .design
             .iter_alive_cells()
             .filter_map(|(cid, cell)| cell.bel.map(|b| (cid, b)))
             .collect();
-        // Roughly one entry per pin. Growing from empty rehashed the table a
-        // dozen times over half a million inserts on FPGA01; the estimate only
-        // has to be the right order of magnitude to stop that.
+        // Order-of-magnitude pin estimate, to avoid repeated rehashing.
         let mut reg = Self::with_capacity(bound.len() * 8);
         for (cid, bel) in bound {
             reg.record(ctx, cid, bel);
@@ -254,9 +224,7 @@ impl DriverNodeRegistry {
         self.claimed.insert(ctx.chipdb().canonical_wire(wire), net);
     }
 
-    /// True iff placing `cell_id` at `bel` would not collide with an existing
-    /// claim in the same routing node — either a shared output mux or a
-    /// shared input mux from another placed cell.
+    /// True iff `cell_id` at `bel` claims no node already owned by another net.
     pub fn is_legal(&self, ctx: &Context, cell_id: CellId, bel: BelId) -> bool {
         for (w, net) in cell_pin_wires(ctx, cell_id, bel) {
             if let Some(existing) = self.lookup(ctx, w) {
@@ -268,17 +236,14 @@ impl DriverNodeRegistry {
         true
     }
 
-    /// Record `cell_id`'s driver and user pin wires as claimed. Call this
-    /// after a successful `bind_bel`.
+    /// Call after a successful `bind_bel`.
     pub fn record(&mut self, ctx: &Context, cell_id: CellId, bel: BelId) {
         for (w, net) in cell_pin_wires(ctx, cell_id, bel) {
             self.insert(ctx, w, net);
         }
     }
 
-    /// Same as `is_legal`, but takes a precomputed `CellPinTemplate` so the
-    /// per-call cost is only the `bel.pin_wire(name)` lookups + a single
-    /// `node_id` resolution per pin, skipping per-call cell-port walks.
+    /// `is_legal` against a precomputed [`CellPinTemplate`].
     pub fn is_legal_template(&self, ctx: &Context, template: &CellPinTemplate, bel: BelId) -> bool {
         for &(port_canon, net) in &template.pin_ports {
             let Some(w) = ctx.bel_pin_wire_canon(bel, port_canon) else {
@@ -295,22 +260,16 @@ impl DriverNodeRegistry {
     }
 }
 
-/// Cached cell-side pin info: filtered list of `(port_name, net_id)` for all
-/// driver/user ports of a cell that contribute to shared-mux legality.
-/// Build once per cell via `build_cell_pin_template`; reuse for every BEL
-/// candidate the cell is tested against.
+/// A cell's shared-mux-relevant ports, built once and reused for every BEL candidate.
 pub(crate) struct CellPinTemplate {
-    /// `(canonical constid of the port name, net)`. The constid is resolved
-    /// when the template is built, so testing the cell against a candidate BEL
-    /// costs an integer compare per pin and no name lookup at all.
+    /// `(canonical constid of the port name, net)`.
     pub pin_ports: Vec<(i32, NetId)>,
 }
 
 pub(crate) fn build_cell_pin_template(ctx: &Context, cell_id: CellId) -> CellPinTemplate {
     let cell = ctx.design.cell(cell_id);
     let mut pin_ports: Vec<(i32, NetId)> = Vec::with_capacity(8);
-    // A port whose name the chipdb does not know cannot match any BEL pin, so
-    // it is dropped here rather than failing to match on every candidate.
+    // A port name unknown to the chipdb can match no BEL pin; drop it once here.
     let canon = |name: IdString| ctx.chipdb().constid_for_name(ctx.name_of(name));
     for (name, data) in cell.ports().iter() {
         let port_type = data.port_type();
@@ -344,34 +303,14 @@ pub(crate) fn build_cell_pin_template(ctx: &Context, cell_id: CellId) -> CellPin
                 if let Some(c) = canon(*name) {
                     pin_ports.push((c, net_id));
                 }
-            } // No catch-all arm: Out/InOut/In are exhaustive today, and keeping
-              // the match exhaustive means a new PortType variant becomes a
-              // compile error here instead of being silently dropped.
+            }
         }
     }
     CellPinTemplate { pin_ports }
 }
 
-/// Dry-run check: would binding `root_id` at `root_bel` plus every cluster
-/// child at its `root_loc + constr_offset` slot keep the shared-mux registry
-/// consistent? Resolves child BELs the same way `place_cluster_children` will
-/// later, so a `true` here means `place_cluster_children` won't bind anything
-/// that conflicts with previously-placed cells.
-///
-/// Caller responsibility: only call when `root_bel` is itself available. The
-/// registry is **not** mutated; on success the caller still needs to bind and
-/// then `register.record(...)` for root and each child.
-///
-/// Background: `ring.rs` previously only checked `is_legal` for the cluster
-/// root, leaving cluster children to be bound blindly by `place_cluster_children`
-/// at their constraint-offset BELs. When two clusters' z=1 children landed on
-/// BELs whose pin wires shared a routing node, the runtime check passed but
-/// the post-legalization `verify_shared_mux_legality` fired. This helper
-/// closes that gap so the ring search keeps looking when a cluster's
-/// children would conflict.
-/// Cached per-cell legality data: pin-port templates for the root and every
-/// constrained cluster child, plus child constraint offsets resolved once.
-/// One cache per movable cell, built before the ring search begins.
+/// Pin templates for a cluster root and each constrained child, built once per
+/// movable cell before the ring search.
 pub(crate) struct CellLegalityCache {
     pub root_template: CellPinTemplate,
     /// `(child_id, child_cell_type, constr_x, constr_y, constr_z, constr_abs_z, template)`
@@ -401,10 +340,9 @@ pub(crate) fn build_cell_legality_cache(ctx: &Context, root_id: CellId) -> CellL
     }
 }
 
-/// Templated variant of `cluster_is_legal`: uses `CellLegalityCache` to skip
-/// per-call cell-port enumeration. Logically identical; ~2-3× faster on
-/// FPGA01 because is_legal is the hot loop and 30-40% of its cost was the
-/// repeated `cell_pin_wires` builds.
+/// Dry run: would binding the root at `root_bel` and each child at its
+/// constraint offset, as `place_cluster_children` will, conflict with existing
+/// claims? Call only when `root_bel` is available; the registry is not mutated.
 pub(crate) fn cluster_is_legal_cached(
     ctx: &Context,
     registry: &DriverNodeRegistry,
@@ -482,9 +420,8 @@ pub(crate) fn cluster_is_legal(
     true
 }
 
-/// After legalization, verify no two placed cells claim the same routing
-/// node via their BEL pin wires (driver *or* user). Returns the first
-/// offending cell pair as a `PlacerError`.
+/// Fails on the first pair of placed cells whose BEL pin wires claim the same
+/// routing node for different nets.
 pub(crate) fn verify_shared_mux_legality(ctx: &Context) -> Result<(), PlacerError> {
     let mut seen: FxHashMap<WireId, (CellId, NetId)> = FxHashMap::default();
     let bound: Vec<(CellId, BelId)> = ctx
@@ -513,10 +450,6 @@ pub(crate) fn verify_shared_mux_legality(ctx: &Context) -> Result<(), PlacerErro
     Ok(())
 }
 
-/// Format a cell as `name (cluster child of root, offset (dx,dy,dz))` when it
-/// participates in a cluster, or just `name` otherwise. Used by the checkers
-/// so error messages tell the operator whether a conflict involves a packed
-/// cluster member.
 fn describe_cell(ctx: &Context, cid: CellId) -> String {
     let cell = ctx.design.cell(cid);
     let name = ctx.name_of(cell.name).to_owned();
@@ -538,15 +471,9 @@ fn describe_cell(ctx: &Context, cid: CellId) -> String {
     )
 }
 
-/// Verify every cluster child is bound to a BEL at exactly
-/// `root_loc + (constr_x, constr_y, constr_z)`. Catches the silent
-/// fallback in `place_cluster_children` that picks any available BEL of
-/// matching type when the exact target is full — that fallback breaks the
-/// cluster contract and is a frequent root cause of routing-time failures
-/// (LUT and FF land in unrelated tiles, no local interconnect path exists).
-///
-/// Run after `verify_shared_mux_legality` so cluster errors don't get
-/// shadowed by node-conflict errors caused by the same misplacement.
+/// Verify every cluster child sits at exactly `root_loc + (constr_x, constr_y, constr_z)`.
+/// Run before `verify_shared_mux_legality`: a misplaced child usually surfaces
+/// there too, and the cluster error names the cause.
 pub(crate) fn verify_cluster_placement(ctx: &Context) -> Result<(), PlacerError> {
     let cluster_roots: Vec<CellId> = ctx.design.clusters.keys().copied().collect();
 

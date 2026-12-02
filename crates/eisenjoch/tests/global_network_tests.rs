@@ -1,11 +1,6 @@
-//! Global nets and the dedicated global network come from the chipdb's own
-//! global-buffer flag (himbaechel `BEL_FLAG_GLOBAL`) and its connectivity,
-//! never from an arch's wire names.
-//!
-//! The example fabric has a real clock tree: pad `IO0` in tile (1, 0) drives
-//! `GCLK_OUT`, which is chained tile to tile through `CLK`/`CLK_PREV` nodes.
-//! Its generator flags no BEL global, so the test sets the flag on `IO0` in a
-//! copy of the database and checks what follows from it.
+//! Global nets come from the chipdb's `BEL_FLAG_GLOBAL` and connectivity, never from
+//! wire names. The example fabric's clock tree starts at pad `IO0` of tile (1, 0); its
+//! generator flags no BEL global, so the tests flag `IO0` in a copy of the database.
 
 use eisenjoch::chipdb::{BelDataPod, BelId, ChipDb, WireId};
 use eisenjoch::common::PlaceStrength;
@@ -32,9 +27,8 @@ fn clock_pad(db: &ChipDb) -> BelId {
 fn chipdb_with_global_pad() -> ChipDb {
     let mut bytes = example_bytes();
     let plain = ChipDb::from_bytes(&bytes).unwrap();
-    // Locate the BEL's `flags` field in the file: the root pointer at offset 0
-    // gives the chip info's file offset, and the mapped addresses are
-    // relative to the same base.
+    // The root pointer at offset 0 is the chip info's file offset, and mapped
+    // addresses share its base.
     let root = i32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
     let base = plain.chip_info() as *const _ as usize - root;
     let bel = plain.bel_info(clock_pad(&plain)) as *const BelDataPod as usize;

@@ -1,13 +1,7 @@
-//! Verify driver-skip asymmetry hypothesis. For each top-fanout net, after
-//! placing with HeAP and opt_trans respectively, report:
-//!   - fanout, HPWL, driver position, sink centroid
-//!   - driver displacement from sink centroid (Manhattan)
-//!   - whether the driver cell is a "pure driver" in the solve sense
-//!     (i.e. has no sink-role nets in the placer's filter set — every
-//!     fan-in is a skipped constant/clock/dead net)
-//!
-//! If the hypothesis holds, opt_trans should show much larger
-//! driver-to-centroid displacement than HeAP on these nets.
+//! For the top-fanout nets after HeAP and opt_trans placement, report fanout, HPWL,
+//! driver displacement from the sink centroid, and whether the driver is "pure" (every
+//! fan-in net is skipped by the placer's filter), to test whether opt_trans strands
+//! pure drivers.
 
 use eisenjoch::chipdb::ChipDb;
 use eisenjoch::context::Context;
@@ -45,8 +39,7 @@ fn is_dead_net(ctx: &Context, net_idx: NetId) -> bool {
         return true;
     }
     let name = ctx.name_of(net.name_id()).to_lowercase();
-    // Match opt_trans default filter (skip_constants=true).
-    // Constants are either named gnd/vcc/0/1 or have no user bel positions.
+    // opt_trans's default filter (skip_constants) treats these as constants.
     name == "$false" || name == "$true" || name == "$undef" || name == "gnd" || name == "vcc"
 }
 
@@ -63,7 +56,6 @@ fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
     let drv_loc = drv_bel.loc();
     let fanout = net.num_users();
 
-    // Collect sink positions.
     let mut sink_xs: Vec<i32> = Vec::with_capacity(fanout);
     let mut sink_ys: Vec<i32> = Vec::with_capacity(fanout);
     for u in net.users() {
@@ -81,7 +73,6 @@ fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
         return None;
     }
 
-    // HPWL over driver + sinks.
     let mut mnx = drv_loc.x;
     let mut mxx = drv_loc.x;
     let mut mny = drv_loc.y;
@@ -94,15 +85,12 @@ fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
     }
     let hpwl = (mxx - mnx) + (mxy - mny);
 
-    // Sink centroid.
     let n = sink_xs.len() as f64;
     let cx = sink_xs.iter().map(|&x| x as f64).sum::<f64>() / n;
     let cy = sink_ys.iter().map(|&y| y as f64).sum::<f64>() / n;
 
-    // Driver-to-centroid Manhattan.
     let drv_displace = (drv_loc.x as f64 - cx).abs() + (drv_loc.y as f64 - cy).abs();
 
-    // Sink RMS spread from centroid (tells us how "clumped" the sink cloud is).
     let sum_sq = sink_xs
         .iter()
         .zip(sink_ys.iter())
@@ -110,9 +98,8 @@ fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
         .sum::<f64>();
     let sink_rms_spread = (sum_sq / n).sqrt();
 
-    // "Pure driver" heuristic: does the driver cell appear as a user on any
-    // other live non-constant net? If not, opt_trans's cost function returns
-    // 0 for its position and it can't be pulled by any sink cloud.
+    // A driver that is no user of another live non-constant net has zero opt_trans cost
+    // for its position, so no sink cloud pulls it.
     let mut drv_is_pure = true;
     'outer: for other in ctx.design.iter_net_indices() {
         if other == net_idx {
@@ -247,9 +234,7 @@ fn main() {
         );
     }
 
-    // Also count how many of the top-20 have pure drivers (in either placer's
-    // solve filter set — it's a static property of the netlist so it should
-    // match between placers, but we print both to double-check).
+    // Purity is a netlist property, so both placers' counts should match.
     let pure_count: usize = heap_diags.iter().filter(|d| d.drv_is_pure).count();
     println!(
         "\n  top-20 nets with pure-driver cells: {}/{}",

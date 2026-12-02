@@ -1,6 +1,5 @@
 //! Adam optimizer.
 
-/// Adam optimizer state for a flat parameter vector.
 pub struct AdamOptimizer {
     m: Vec<f64>,
     v: Vec<f64>,
@@ -12,7 +11,6 @@ pub struct AdamOptimizer {
 }
 
 impl AdamOptimizer {
-    /// Create a new Adam optimizer with default beta/epsilon hyperparameters.
     pub fn new(n_params: usize, lr: f64) -> Self {
         Self {
             m: vec![0.0; n_params],
@@ -25,19 +23,16 @@ impl AdamOptimizer {
         }
     }
 
-    /// Update the learning rate.
     pub fn set_lr(&mut self, lr: f64) {
         self.lr = lr;
     }
 
-    /// Reset momentum and variance accumulators (warm restart).
     pub fn reset(&mut self) {
         self.m.fill(0.0);
         self.v.fill(0.0);
         self.t = 0;
     }
 
-    /// Compute one Adam update from gradient and write step into `out`.
     pub fn step(&mut self, grad: &[f64], out: &mut [f64]) {
         debug_assert_eq!(grad.len(), self.m.len());
         debug_assert_eq!(out.len(), self.m.len());

@@ -6,43 +6,25 @@ use crate::metrics::congestion::bresenham_line_into;
 use crate::netlist::NetId;
 use rustc_hash::FxHashSet;
 
-/// Cached congestion state for incremental updates during SA.
-///
-/// Maintains per-edge demand and capacity grids that can be incrementally
-/// updated as nets are moved. Only over-capacity edges contribute to the
-/// congestion cost penalty.
-///
-/// Removing a net re-traces it from its cells' current positions. Callers
-/// remove a net's demand before moving any of its cells and add it back after,
-/// so those are the positions it was added at, and nothing per arc needs to be
-/// kept: storing the traced points scaled with total wirelength.
-///
-/// The congestion cost is tracked fully incrementally: each edge update
-/// adjusts `cached_cost` by the delta in that edge's over-capacity penalty,
-/// making `total_congestion_cost()` O(1).
+/// Per-edge routing demand, updated incrementally as nets move; only
+/// over-capacity edges add cost. Removing a net re-traces it from its cells'
+/// current positions, so callers must remove it before moving any of its cells.
 pub struct CongestionCache {
-    /// East-edge demand grid [y][x].
+    /// East edges, indexed `[y][x]`.
     h_demand: Vec<Vec<f64>>,
-    /// South-edge demand grid [y][x].
+    /// South edges, indexed `[y][x]`.
     v_demand: Vec<Vec<f64>>,
-    /// East-edge capacity grid [y][x].
     h_capacity: Vec<Vec<f64>>,
-    /// South-edge capacity grid [y][x].
     v_capacity: Vec<Vec<f64>>,
-    /// Grid width.
     grid_w: i32,
-    /// Grid height.
     grid_h: i32,
-    /// Nets whose demand is currently applied.
     applied: FxHashSet<NetId>,
-    /// Reused line buffer.
     points: Vec<(i32, i32)>,
-    /// Running congestion cost (sum of max(0, ratio-1) for over-capacity edges).
+    /// Sum over edges of `max(0, demand / capacity - 1)`.
     cached_cost: f64,
 }
 
 impl CongestionCache {
-    /// Build capacity grids from chipdb and initialize demand by tracing all placed nets.
     pub fn new(ctx: &Context) -> Self {
         let grid_w = ctx.chipdb().width();
         let grid_h = ctx.chipdb().height();
@@ -63,7 +45,6 @@ impl CongestionCache {
             cached_cost: 0.0,
         };
 
-        // Initialize demand from all current nets.
         for (net_idx, _) in ctx.design.iter_alive_nets() {
             cache.add_net_demand(ctx, net_idx, 1.0);
         }
@@ -71,12 +52,10 @@ impl CongestionCache {
         cache
     }
 
-    /// O(1) congestion cost lookup.
     pub fn total_congestion_cost(&self) -> f64 {
         self.cached_cost
     }
 
-    /// Update a single edge's demand and adjust cached_cost incrementally.
     #[inline]
     fn update_edge(demand: &mut f64, capacity: f64, sign: f64, cached_cost: &mut f64) {
         let old_ratio = *demand / capacity;
@@ -98,8 +77,6 @@ impl CongestionCache {
         *cached_cost += new_penalty - old_penalty;
     }
 
-    /// Apply the edge crossings of the line in `self.points`, updating demand
-    /// and cost.
     fn apply_crossings(&mut self, sign: f64) {
         let gw = self.grid_w;
         let gh = self.grid_h;
@@ -137,12 +114,8 @@ impl CongestionCache {
         }
     }
 
-    /// Add or remove demand for a net.
-    ///
-    /// `sign` should be +1.0 to add demand or -1.0 to remove it.
-    ///
-    /// Removing a net that is not applied does nothing, and removal must
-    /// happen before any of the net's cells move.
+    /// `sign` is +1.0 to add demand, -1.0 to remove it. Removing a net that is
+    /// not applied does nothing; removal must happen before its cells move.
     pub fn add_net_demand(&mut self, ctx: &Context, net_idx: NetId, sign: f64) {
         let net = ctx.design.net(net_idx);
         if !net.alive {

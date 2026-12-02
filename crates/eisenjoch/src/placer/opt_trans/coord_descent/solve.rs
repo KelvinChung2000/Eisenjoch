@@ -75,8 +75,7 @@ fn solve_all_nets_with_displacement(
         );
     }
 
-    // Inside the leading analytic phase nothing reads the labels, so skipping
-    // every net is the whole point: this is where the refresh time goes.
+    // Nothing reads the labels in the analytic phase, so every net is skipped.
     let analytic_skip: Option<Vec<bool>> =
         if ANALYTIC_PHASE.load(std::sync::atomic::Ordering::Relaxed) {
             Some(vec![true; net_infos.len()])
@@ -118,10 +117,8 @@ fn solve_all_nets_with_displacement(
             ws_pool.checkout()
         },
         |ws, net_idx, info, dist_out, out: &mut ChunkUsage, flows| {
-            // Skip-refresh: reuse the previous iter's dist_cache row for this
-            // net when the caller says its pin signature is unchanged. Pipe
-            // costs may have drifted slightly via BPR, but the cached labels
-            // are a good-enough approximation for the DCD sweep's argmin.
+            // Reuse last iteration's row when the pin signature is unchanged;
+            // BPR drift is small enough for the argmin.
             if skip_mask.map(|m| m[net_idx]).unwrap_or(false) {
                 return 0.0;
             }
@@ -130,7 +127,6 @@ fn solve_all_nets_with_displacement(
                 return 0.0;
             };
             // Every terminal needs a physical branch to the meeting point.
-            // The legacy driver-rooted field splits one unit among its sinks.
             let n_sinks = info.pins.iter().filter(|p| !p.is_driver).count();
             if n_sinks == 0 {
                 out.stats.failures += 1;
@@ -261,19 +257,10 @@ struct ChunkOut<S> {
     energies: Vec<f64>,
 }
 
-/// Solve every net window by window and fold usage and energy in net order.
-///
-/// `solve_net(ws, net_idx, info, slot, stats, flows)` solves one net, appends
-/// its `(pipe, flow)` pairs to `flows` and returns its energy.
-///
-/// Usage is added into `edge_usage` pair by pair in net index order, so it is
-/// the sum a one-thread run computes whatever the thread count or chunking.
-/// Summing per-workspace totals instead let scheduling decide which nets
-/// shared a partial sum, and held one `n_pipes` array per thread. The
-/// previous window merges while the next one solves.
-///
-/// Energy is summed in `batch_size` groups of consecutive nets, then over the
-/// groups, which is the association the chunked solve has always used.
+/// `solve_net(ws, net_idx, info, slot, stats, flows)` appends a net's
+/// `(pipe, flow)` pairs and returns its energy. Usage is added in net order, so
+/// it matches a one-thread run whatever the chunking; energy is summed in
+/// `batch_size` groups. The previous window merges while the next one solves.
 pub(super) fn solve_windowed<T: Send, S: Default + Send, W>(
     net_infos: &[NetInfo],
     slots: &mut [T],
@@ -360,14 +347,8 @@ pub(super) fn solve_windowed<T: Send, S: Default + Send, W>(
     (stats, energy)
 }
 
-/// Overwrite `row` with the labels of the solve just run on `ws`, keeping only
-/// nodes within `cache_radius_tiles` of one of the net's pins.
-///
-/// DCD queries `dist_cache.get(net, candidate)` only at positions a cell on
-/// this net might move to, a small window around each pin. Farther labels are
-/// needed by the Dial back-pass but never read from the cache, and storing
-/// them is what made chip-spanning nets dominate DistCache. Every writer goes
-/// through here so the bound holds whichever sweep refreshed the row.
+/// Keeps only nodes within `cache_radius_tiles` of a pin, the only positions
+/// DCD queries. Every writer goes through here so the bound always holds.
 pub(super) fn write_dist_row(
     row: &mut FxHashMap<u32, f32>,
     info: &NetInfo,
@@ -399,9 +380,7 @@ pub(super) fn write_dist_row(
     shrink_dist_row(row);
 }
 
-/// Reclaim capacity if a previous iter grew this row (e.g. the cell was near a
-/// high-fanout net then moved away). `clear()` keeps hashbrown's table, so
-/// without this a row that ever ballooned stays ballooned.
+/// `clear()` keeps hashbrown's table, so a row that once ballooned would stay ballooned.
 pub(super) fn shrink_dist_row(row: &mut FxHashMap<u32, f32>) {
     if row.capacity() > 4 * row.len().max(8) {
         row.shrink_to_fit();
@@ -423,22 +402,16 @@ pub(super) struct ChunkUsage {
     diag_load_nz_sum: u64,
     diag_heur_prune_sum: u64,
     diag_load_mat_sum: u64,
-    /// Settle-count histogram over nets, bucketed by settled-node count:
-    /// [<100, <1k, <5k, <20k, <60k, >=60k]. `_nets` counts nets in the
-    /// bucket, `_settles` the settles they account for — the mean alone
-    /// hides whether a few chip-spanning nets dominate the pass.
+    /// Nets and their settles bucketed by settled-node count:
+    /// [<100, <1k, <5k, <20k, <60k, >=60k].
     diag_hist_nets: [u64; 6],
     diag_hist_settles: [u64; 6],
-    /// Same work split, keyed on FANOUT instead of settle count:
-    /// [1, 2-4, 5-16, 17-64, 65-256, >256] sinks. Distinguishes "a few
-    /// high-fanout nets dominate" from "many long 2-pin nets dominate" —
-    /// the two have completely different fixes.
+    /// The same split by fanout: [1, 2-4, 5-16, 17-64, 65-256, >256] sinks.
     diag_fan_nets: [u64; 6],
     diag_fan_settles: [u64; 6],
 }
 
-/// Sum per-chunk scalar contributions. Usage and energy are folded by
-/// `solve_windowed`.
+/// Usage and energy are folded by `solve_windowed`.
 pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> SolveAccum {
     let mut accum = SolveAccum {
         edge_usage: Vec::new(),
@@ -483,9 +456,7 @@ pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> Sol
     accum
 }
 
-/// Dump percentiles of `R_eff / base` across the pipe graph for the current
-/// iteration. Gated on `EISENJOCH_DIAG=1` so it only runs during sweeps. Keeps
-/// everything on one line so the CSV harness can parse it with a grep.
+/// Percentiles of `R_eff / base`, gated on `EISENJOCH_DIAG=1`, on one grep-able line.
 pub(super) fn report_reff_distribution(
     network: &PipeNetwork,
     resistance_model: &ResistanceModel,
@@ -637,12 +608,9 @@ pub(super) fn solve_usage_and_energy(
     accum
 }
 
-/// Dual ascent on the per-pipe capacity constraint (PathFinder's `h`).
-///
-/// Driven by the **raw** per-iter usage rather than the EMA-blended
-/// `net_count`: the EMA deliberately forgets, and an overflow that is smoothed
-/// away before it is priced never enters the dual. Monotone by construction —
-/// there is no decay term, and there must not be one.
+/// PathFinder `h` dual ascent, driven by raw per-iteration usage: the EMA
+/// forgets, and an overflow smoothed away before it is priced never enters the
+/// dual. No decay, by design.
 pub(super) fn update_pipe_history(network: &mut PipeNetwork, usage: &[f64], step: f64) {
     if step <= 0.0 {
         return;

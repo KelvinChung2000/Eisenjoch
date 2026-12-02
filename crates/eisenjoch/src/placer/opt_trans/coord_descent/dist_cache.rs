@@ -13,14 +13,12 @@ pub(super) struct PinNode {
     pub(super) is_fixed: bool,
 }
 
-/// Where a pin's position comes from, which `pin_pos` resolves from cluster
-/// structure and BEL binding, neither of which changes while the sweep moves
-/// cells. Keeping it lets an iteration refresh `PinNode::node` in place
-/// instead of rebuilding every `NetInfo` from the netlist.
+/// Where a pin's position comes from. It is fixed while the sweep moves cells,
+/// so an iteration refreshes `PinNode::node` in place instead of rebuilding
+/// every `NetInfo`.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PinSource {
-    /// Follows movable cell `idx`, offset by a cluster constraint if the pin
-    /// belongs to a child rather than the root.
+    /// Follows movable cell `idx`, offset by the cluster constraint for a child pin.
     Movable { idx: usize, off_x: f64, off_y: f64 },
     /// Bound to a BEL the sweep does not move.
     Fixed { x: f64, y: f64 },
@@ -48,81 +46,49 @@ impl PinSource {
 #[derive(Clone, Debug)]
 pub(super) struct NetInfo {
     pub(super) net_id: NetId,
-    /// Shared rather than owned: the name breaks ties in the deterministic net
-    /// sort, and re-resolving and re-allocating it for 105 000 nets twice an
-    /// iteration cost more than the sort it feeds.
+    /// Shared: the name breaks ties in the deterministic net sort, and
+    /// re-allocating it every iteration cost more than the sort.
     pub(super) debug_name: Arc<str>,
     pub(super) pins: Vec<PinNode>,
-    /// Aligned with `pins`. Only read when refreshing positions.
+    /// Aligned with `pins`.
     pub(super) pin_src: Vec<PinSource>,
     pub(super) has_fixed_pin: bool,
 }
 
-/// Sparse per-net Dijkstra distance labels. `rows[net_idx]` holds only the
-/// nodes that the per-net solve actually settled — absent nodes implicitly
-/// have distance `INFINITY`. On a 105k-cell / 69k-node design, typical
-/// per-net settle counts are 50–500, so the sparse representation is roughly
-/// 100× smaller than the prior flat `n_nets × n_nodes` `Vec<f32>` (≈170 MB
-/// vs ≈29 GB on FPGA01).
-///
-/// Sparse storage matches the access pattern: writers (Dijkstra fold) write
-/// exactly the settled nodes via `ws.settle_order`; the dominant reader
-/// (`get`) is a single-node lookup that maps absent → INFINITY.
-///
-/// `f32` storage gives 7 digits of precision — plenty for argmin selection
-/// in the cost path; values are bounded by `chip_diameter × max_pipe_cost`.
-///
-/// Every writer keeps only nodes within `cache_radius_tiles` of a pin (see
-/// `write_dist_row`), so a row is bounded by the net's search window and never
-/// by the chip.
+/// Sparse per-net distance labels: `rows[net_idx]` holds only nodes within
+/// `cache_radius_tiles` of a pin, and absent nodes read as INFINITY. f32 is
+/// ample for argmin selection.
 pub(super) struct DistCache {
     /// A shared meeting point supplies the labels for drivers and sinks alike.
     pub(super) hub_labels: bool,
     pub(super) rows: Vec<FxHashMap<u32, f32>>,
     pub(super) n_nets: usize,
     pub(super) n_nodes: usize,
-    /// 1-Steiner pseudo-node centroids in network grid coords. One entry per
-    /// net. Zeros when `steiner_weight == 0.0` in config (term disabled).
-    /// Refreshed by `compute_steiner_centroids` at the top of each outer iter.
-    /// `net_path_weight` per net, which depends on the net id and whether the
-    /// net has a fixed pin, never on where the candidate cell sits. Evaluating
-    /// it inside the candidate loop meant a `timing_criticality` hash lookup
-    /// for every net of every candidate position of every cell.
+    /// Per-net `net_path_weight`, hoisted out of the candidate loop because it
+    /// depends only on the net.
     pub(super) path_weight: Vec<f64>,
+    /// 1-Steiner centroids in network grid coords; zeros when `steiner_weight == 0.0`.
     pub(super) steiner_cx: Vec<f64>,
     pub(super) steiner_cy: Vec<f64>,
-    /// Per-net rectilinear MST adjacency. `mst_neighbors[net_idx][pin_idx]` is
-    /// the list of pin indices that pin_idx shares an MST edge with on its
-    /// net. Net-level cost is `Σ |p_i - p_j|` over MST edges; per-pin
-    /// gradient pulls toward each MST neighbor (no central attractor).
-    /// Empty when `mst_edge_weight == 0.0`. Refreshed per outer iter.
+    /// `mst_neighbors[net_idx][pin_idx]` lists the pins sharing an MST edge with
+    /// that pin; empty when `mst_edge_weight == 0.0`.
     pub(super) mst_neighbors: Vec<Vec<Vec<u16>>>,
-    /// Per-node Lagrangian multiplier for the per-tile capacity constraint.
-    /// Updated between outer iters by `MuxSlotTracker::drain_rejection_pressure`
-    /// — each rejected commit pushes pressure on the destination tile up by
-    /// `cfg.tile_pressure_step`, decaying multiplicatively by
-    /// `cfg.tile_pressure_decay` each iter. Read in `evaluate_cell_at` as an
-    /// additive cost term scaled by `cfg.tile_pressure_weight`. Zero everywhere
-    /// when the term is disabled (`tile_pressure_weight == 0.0`).
+    /// Per-node Lagrangian multiplier on tile capacity, fed by
+    /// `MuxSlotTracker::drain_rejection_pressure`; zero when `tile_pressure_weight == 0.0`.
     pub(super) tile_pressure: Vec<f64>,
-    /// Network grid width, so a node index converts to tile coords without the
-    /// network. Zero until `calibrate_analytic` runs.
+    /// Network grid width, to convert node indices without the network. Zero
+    /// until `calibrate_analytic` runs.
     width: usize,
-    /// Per-net cost per tile of Manhattan distance from the driver, fitted to
-    /// the labels the last refresh produced. `NaN` where the net has no driver,
-    /// no sinks, or no finite label. Read only under `EISENJOCH_OT_ANALYTIC_DIST=1`.
+    /// Per-net cost per tile of Manhattan distance from the driver, fitted to the
+    /// last refresh's labels; `NaN` where nothing could be fitted.
     analytic_k: Vec<f32>,
     /// Per-net driver node, `u32::MAX` where the net has none.
     analytic_driver: Vec<u32>,
 }
 
-/// Serve `DistCache::get` from `k * manhattan(driver, node)` rather than the
-/// stored labels, via `EISENJOCH_OT_ANALYTIC_DIST=1`.
-///
-/// Measured on FPGA01 at `EISENJOCH_OT_BPR_CAP=1.2`: `star/manh` sits at 0.325-0.343
-/// across eight iterations and only 38-67 nets of 105 117 deviate more than
-/// 25 % from the fit. Uncapped the same count is 57 837, so this is a knob that
-/// only means anything under a bounded congestion price.
+/// `EISENJOCH_OT_ANALYTIC_DIST=1` serves `DistCache::get` from
+/// `k * manhattan(driver, node)` instead of the stored labels. Only meaningful
+/// under a bounded `EISENJOCH_OT_BPR_CAP`.
 pub(super) fn analytic_dist() -> bool {
     use std::sync::OnceLock;
     static ON: OnceLock<bool> = OnceLock::new();
@@ -130,49 +96,36 @@ pub(super) fn analytic_dist() -> bool {
     forced || ANALYTIC_PHASE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// True while the outer loop is inside the leading analytic phase, where no
-/// Dijkstra runs at all.
+/// True inside the leading analytic phase, where no Dijkstra runs.
 pub(super) static ANALYTIC_PHASE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Outer iterations to run on the analytic field with the per-net solve skipped
-/// entirely, via `EISENJOCH_OT_ANALYTIC_UNTIL`. Zero, the default, keeps every
-/// iteration exact.
-///
-/// Measured at `EISENJOCH_OT_BPR_CAP=1.2`: the analytic field's `line` leads the
-/// exact one through outer=9 (-14.7 % at outer=0, -3.3 % at outer=9) and only
-/// falls behind from outer=10, while outer=0 alone costs 118 s of refresh
-/// against 55 s later. So the iterations it wins are also the dear ones.
+/// `EISENJOCH_OT_ANALYTIC_UNTIL`: leading outer iterations run on the analytic
+/// field with the per-net solve skipped; 0 keeps every iteration exact. The
+/// early iterations are the costliest and the ones the analytic field wins.
 pub(super) fn analytic_until() -> usize {
     use std::sync::OnceLock;
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| crate::env::var("EISENJOCH_OT_ANALYTIC_UNTIL").unwrap_or(0))
 }
 
-/// Manhattan radius beyond which the analytic field reports INFINITY, via
-/// `EISENJOCH_OT_ANALYTIC_RADIUS`. Unset means unbounded.
-///
-/// The stored labels only exist within `cache_radius_tiles` of a pin, so the
-/// sweep used to prune distant candidates on an INFINITY it got for free. The
-/// analytic field is finite everywhere, which is why it descends faster and
-/// also why the sweep grew from 131 s to 504 s. This bounds the search without
-/// going back to the radius-12 field that pruning implied.
+/// `EISENJOCH_OT_ANALYTIC_RADIUS`: Manhattan radius beyond which the analytic
+/// field reports INFINITY; unset is unbounded. The analytic field is finite
+/// everywhere, so without it the sweep loses the pruning stored labels give.
 fn analytic_radius() -> i32 {
     use std::sync::OnceLock;
     static R: OnceLock<i32> = OnceLock::new();
     *R.get_or_init(|| crate::env::var("EISENJOCH_OT_ANALYTIC_RADIUS").unwrap_or(i32::MAX))
 }
 
-/// Cost per tile used during the analytic phase, before any solve has produced
-/// labels to fit. Default 0.33, the measured `star/manh` at cap 1.2.
+/// `EISENJOCH_OT_ANALYTIC_K`: cost per tile before any solve has labels to fit.
 pub(super) fn analytic_k_seed() -> f32 {
     use std::sync::OnceLock;
     static K: OnceLock<f32> = OnceLock::new();
     *K.get_or_init(|| crate::env::var("EISENJOCH_OT_ANALYTIC_K").unwrap_or(0.33))
 }
 
-/// Enter or leave the leading analytic phase for `outer`. Returns true while
-/// the phase is active, which is the caller's signal to skip the solve.
+/// Returns true while the analytic phase is active, signalling the caller to skip the solve.
 pub(super) fn set_analytic_phase(outer: usize) -> bool {
     let active = outer < analytic_until();
     ANALYTIC_PHASE.store(active, std::sync::atomic::Ordering::Relaxed);
@@ -197,10 +150,8 @@ impl DistCache {
         }
     }
 
-    /// Reallocates if shape changed; otherwise leaves stored rows intact
-    /// so the skip-refresh path can reuse per-net labels across iterations.
-    /// Callers that drop the skip-mask path explicitly clear rows before
-    /// re-writing them (sparse rows don't need a global INF fill).
+    /// Reallocates only on a shape change, so skip-refresh nets keep their
+    /// labels across iterations.
     pub(super) fn ensure_shape(&mut self, n_nets: usize, n_nodes: usize) {
         if self.n_nets != n_nets || self.n_nodes != n_nodes {
             *self = Self::new(n_nets, n_nodes);
@@ -217,8 +168,7 @@ impl DistCache {
         &mut self.rows[net_idx]
     }
 
-    /// Read a single dist label. Returned as `f64` so callers in the cost
-    /// path don't have to track the storage precision; absent → INFINITY.
+    /// Absent nodes read as INFINITY.
     #[inline]
     pub(super) fn get(&self, net_idx: usize, node: usize) -> f64 {
         if analytic_dist() {
@@ -230,14 +180,9 @@ impl DistCache {
         }
     }
 
-    /// `k * manhattan(driver, node)`. Uncalibrated nets return INFINITY, which
-    /// is what the stored row returns for an unsolved net, so callers need no
-    /// new case.
     #[inline]
     /// As [`DistCache::get`], for callers that already hold the node's grid
-    /// coordinates. The analytic field is a function of those coordinates, so
-    /// going through the node index divides them back out for nothing; four
-    /// integer divisions per call showed up as 9.5 % of the placement profile.
+    /// coordinates, saving the divisions that recover them.
     pub(super) fn get_at(&self, net_idx: usize, node: usize, nx: i32, ny: i32) -> f64 {
         if analytic_dist() {
             return self.analytic_get_xy(net_idx, nx, ny);
@@ -253,6 +198,8 @@ impl DistCache {
         self.analytic_get_xy(net_idx, (node % w) as i32, (node / w) as i32)
     }
 
+    /// `k * manhattan(driver, node)`. Uncalibrated nets return INFINITY, like an
+    /// unsolved stored row.
     fn analytic_get_xy(&self, net_idx: usize, nx: i32, ny: i32) -> f64 {
         let k = self.analytic_k[net_idx];
         let driver = self.analytic_driver[net_idx];
@@ -268,10 +215,7 @@ impl DistCache {
         k as f64 * manh as f64
     }
 
-    /// Fit one cost-per-tile rate per net to the labels the refresh just wrote,
-    /// summing over sinks so a multi-sink net is fitted to all of them rather
-    /// than to whichever one is read first. Costs one hash lookup per sink,
-    /// against a Dijkstra per net, so it is free at this scale.
+    /// Gives every net with a driver the same rate `k`, for use before any labels exist.
     pub(super) fn seed_analytic(&mut self, net_infos: &[NetInfo], width: usize, k: f32) {
         self.width = width;
         if self.analytic_k.len() != self.n_nets {
@@ -292,6 +236,7 @@ impl DistCache {
         }
     }
 
+    /// Fits one cost-per-tile rate per net to the fresh labels, over all of its sinks.
     pub(super) fn calibrate_analytic(&mut self, net_infos: &[NetInfo], width: usize) {
         self.width = width;
         if self.analytic_k.len() != self.n_nets {
@@ -327,9 +272,8 @@ impl DistCache {
         }
     }
 
-    /// Diagnostic: total live entries and total reserved capacity across all
-    /// rows. Returned `est_bytes` estimates hashbrown overhead (~9 B/slot:
-    /// 8 B for `(K, V)` + 1 ctrl byte) plus 48 B per FxHashMap header.
+    /// Returns (entries, capacity, est_bytes); est_bytes assumes ~9 B per
+    /// hashbrown slot plus 48 B per map.
     pub(super) fn memory_stats(&self) -> (usize, usize, usize) {
         let mut total_entries = 0usize;
         let mut total_capacity = 0usize;
@@ -342,17 +286,8 @@ impl DistCache {
     }
 }
 
-/// Read `VmRSS` (resident set size) from `/proc/self/status` in KiB. Returns
-/// 0 if unavailable. Used in DCD diagnostics so we can compare reported
-/// hashmap memory against actual process RSS each iter.
-/// Manhattan radius (in tiles) around each pin within which DistCache
-/// entries are kept. Distances to nodes farther than this radius from every
-/// pin are computed by Dijkstra (Dial back-pass needs them) but never
-/// queried by DCD, so we drop them at cache-write time. Default 12, tuned
-/// to comfortably cover the bisection step (avg ~14, max ~356 manhattan
-/// in FPGA01 iter 0 — outliers will pay an `INFINITY` cost and be skipped,
-/// which is acceptable for placement-cost surrogate use). Override via
-/// `EISENJOCH_OT_CACHE_RADIUS`.
+/// Manhattan radius around each pin within which DistCache entries are kept;
+/// DCD never queries farther nodes. Override via `EISENJOCH_OT_CACHE_RADIUS`.
 pub(super) fn cache_radius_tiles() -> i32 {
     use std::sync::OnceLock;
     static RADIUS: OnceLock<i32> = OnceLock::new();
@@ -363,6 +298,7 @@ pub(super) fn cache_radius_tiles() -> i32 {
     })
 }
 
+/// `VmRSS` from `/proc/self/status` in KiB, or 0 if unavailable.
 pub(super) fn process_rss_kb() -> usize {
     let Ok(s) = std::fs::read_to_string("/proc/self/status") else {
         return 0;

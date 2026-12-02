@@ -23,7 +23,6 @@ pub struct Design {
 
     pub top_module: IdString,
 
-    /// Region constraints for floorplanning.
     pub regions: Vec<RegionConstraint>,
 
     /// User SDC text that static timing analysis reads after the clocks of constrained nets.
@@ -268,26 +267,20 @@ impl Design {
         }
     }
 
-    // -- Region management --
-
-    /// Add a new empty region and return its index.
     pub fn add_region(&mut self, name: IdString) -> u32 {
         let idx = self.regions.len() as u32;
         self.regions.push(RegionConstraint::new(name));
         idx
     }
 
-    /// Get a reference to a region by index.
     pub fn region(&self, idx: u32) -> &RegionConstraint {
         &self.regions[idx as usize]
     }
 
-    /// Get a mutable reference to a region by index.
     pub fn region_mut(&mut self, idx: u32) -> &mut RegionConstraint {
         &mut self.regions[idx as usize]
     }
 
-    /// Find a region by name.
     pub fn region_by_name(&self, name: IdString) -> Option<u32> {
         self.regions
             .iter()

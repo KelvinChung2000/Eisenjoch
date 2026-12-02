@@ -1,10 +1,5 @@
-//! End-to-end routing on a fabric with multi-tile routing nodes.
-//!
-//! `shared_chipdb.bin` is built by upstream's own himbaechel example generator,
-//! so its inter-tile wires are real node shapes, and `placed.json` is a design
-//! upstream nextpnr placed on it. Routing that placement with each of our
-//! routers exercises node handling on every path that binds, rips up, or
-//! searches across a node -- something the single-tile test fabrics cannot.
+//! End-to-end routing of upstream nextpnr's placement on `shared_chipdb.bin`, whose
+//! inter-tile wires are real multi-tile nodes, through each of our routers.
 
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
 use eisenjoch::common::PlaceStrength;
@@ -146,12 +141,11 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
     c
 }
 
-/// Route the placed nets, report coverage and the router's result, and check that every wire a net
-/// records is the one identity its node has and is bound to that net: a node
-/// is bound once, not once per tile it crosses.
+/// Route the placed nets and check every recorded wire is its node's one identity,
+/// bound to that net: a node is bound once, not once per tile it crosses.
 ///
-/// `reserves_pins`: the router binds BEL-pin nodes up front, so some
-/// bindings belong to no routed tree; there are at most one per placed pin.
+/// `reserves_pins`: the router binds BEL-pin nodes up front, so up to one binding
+/// per placed pin belongs to no routed tree.
 fn route_and_check<R: Router>(
     router: &R,
     cfg: &R::Config,

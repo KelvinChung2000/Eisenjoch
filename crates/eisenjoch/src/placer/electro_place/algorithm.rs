@@ -1,5 +1,3 @@
-//! Main placement loop for ElectroPlace.
-
 use log::info;
 
 use crate::context::Context;
@@ -18,17 +16,13 @@ use crate::placer::legalize::legalize_electro;
 use crate::placer::type_aware::TypeAwarePlacement;
 
 const DENSITY_NORM_EPSILON: f64 = 1e-30;
-/// Initial density penalty ratio: eta * (wl_norm / den_norm).
+/// Initial density penalty is `DENSITY_ETA * wl_norm / den_norm`.
 const DENSITY_ETA: f64 = 0.1;
-/// Multiplicative growth factor for density penalty.
 const DENSITY_GROW_MULT: f64 = 1.025;
-/// Threshold after which density penalty grows additively.
+/// Penalty above which growth switches from multiplicative to additive.
 const DENSITY_GROW_ADDITIVE_THRESHOLD: f64 = 50.0;
-/// Additive growth increment.
 const DENSITY_GROW_ADDITIVE: f64 = 1.0;
-/// Overlap convergence threshold.
 const OVERLAP_CONVERGE: f64 = 0.1;
-/// Minimum iterations before checking overlap convergence.
 const CONVERGENCE_MIN_ITERS: usize = 20;
 
 pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), PlacerError> {
@@ -72,7 +66,6 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         nesterov_y.look_ahead_into(&mut cell_y);
         clamp_positions(&mut cell_x, &mut cell_y, max_x, max_y);
 
-        // WA wirelength gradient (no gamma parameter).
         let mut grad_x = vec![0.0; n];
         let mut grad_y = vec![0.0; n];
         add_wa_wirelength_gradient(
@@ -88,7 +81,6 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
             None,
         );
 
-        // DCT-based density computation.
         let concrete_density = density::compute_concrete_density(&cell_x, &cell_y, grid_w, grid_h);
         let overlap = density::compute_overlap(&concrete_density);
 
@@ -109,7 +101,6 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
             &mut density_grad_y,
         );
 
-        // Initialize or grow density penalty.
         if !density_initialized {
             let wl_norm = crate::placer::analytic::gradient_norm(&grad_x, &grad_y);
             let den_norm = crate::placer::analytic::gradient_norm(&density_grad_x, &density_grad_y);
@@ -123,20 +114,17 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
             density_penalty += DENSITY_GROW_ADDITIVE;
         }
 
-        // Combine gradients.
         for i in 0..n {
             grad_x[i] += density_penalty * density_grad_x[i];
             grad_y[i] += density_penalty * density_grad_y[i];
         }
 
-        // Simple preconditioner: precond[i] = max(1.0, pin_count[i] + density_penalty).
         for i in 0..n {
             let precond = (pin_weights[i] + density_penalty).max(1.0);
             grad_x[i] /= precond;
             grad_y[i] /= precond;
         }
 
-        // Barzilai-Borwein step size (after first iteration).
         if iter > 0 {
             if let Some(bb_x) = nesterov_x.bb_step_size(&loop_state.prev_grad_x, &grad_x) {
                 nesterov_x.set_step_size(bb_x.clamp(1e-4, 1.0));
@@ -153,7 +141,6 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         nesterov_x.clamp_positions_range(0.0, max_x);
         nesterov_y.clamp_positions_range(0.0, max_y);
 
-        // Periodic legalization + convergence check.
         if iter % cfg.legalize_interval == 0 || iter == cfg.max_iters - 1 {
             cell_x.copy_from_slice(nesterov_x.positions());
             cell_y.copy_from_slice(nesterov_y.positions());
@@ -168,8 +155,7 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
                 iter, hpwl, displacement, step_x, step_y, density_penalty, overlap,
             );
 
-            // Overlap-based convergence (only after minimum iterations to avoid
-            // premature exit on sparse designs where initial overlap is already low).
+            // Sparse designs start with low overlap; don't exit before they spread.
             if iter >= CONVERGENCE_MIN_ITERS && overlap < OVERLAP_CONVERGE {
                 eprintln!(
                     "ElectroPlace converged at iteration {} (overlap {:.4} < {})",

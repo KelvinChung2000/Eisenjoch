@@ -1,7 +1,4 @@
-//! Thin wrapper around faer's conjugate_gradient solver.
-//!
-//! Provides a simple interface for solving A*x = rhs using preconditioned CG
-//! via faer's matrix-free operator framework.
+//! Preconditioned conjugate gradient on top of faer.
 
 use dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::matrix_free::conjugate_gradient::{
@@ -9,24 +6,14 @@ use faer::matrix_free::conjugate_gradient::{
 };
 use faer::matrix_free::{LinOp, Precond};
 
-/// Result of a CG solve.
 pub struct CgResult {
-    /// Number of iterations performed.
     pub iterations: usize,
-    /// Whether the solver converged within tolerance.
     pub converged: bool,
-    /// Final relative residual norm.
+    /// Relative residual norm at exit.
     pub residual: f64,
 }
 
-/// Solve A*x = rhs using preconditioned CG via faer.
-///
-/// `mat` implements `LinOp<f64>` (the system matrix A).
-/// `precond` implements `Precond<f64>` (the preconditioner M).
-/// `rhs_mat` is the right-hand side matrix (n × nrhs).
-/// `x_mat` is the initial guess on input, solution on output.
-/// `tol` is the relative tolerance for convergence.
-/// `max_iters` is the maximum number of CG iterations.
+/// `x_mat` holds the initial guess on input and the solution on output; `tol` is relative.
 pub fn solve_cg(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -139,7 +126,7 @@ fn solve_cg_deflated_single(
         };
     }
 
-    // Deflate r (remove constant component — it's in the null space of the Laplacian)
+    // The constant vector spans the Laplacian's null space; keep r and p orthogonal to it.
     subtract_mean(&mut r);
     abs_residual = norm_l2(&r);
     if abs_residual <= threshold {
@@ -187,7 +174,7 @@ fn solve_cg_deflated_single(
             x[i] += alpha * p[i];
             r[i] -= alpha * ap[i];
         }
-        subtract_mean(&mut r); // keep r deflated
+        subtract_mean(&mut r);
 
         abs_residual = norm_l2(&r);
         if abs_residual <= threshold {
@@ -219,7 +206,7 @@ fn solve_cg_deflated_single(
         for i in 0..n {
             p[i] = z[i] + beta * p[i];
         }
-        subtract_mean(&mut p); // keep p deflated
+        subtract_mean(&mut p);
         rtz = rtz_new;
     }
 
@@ -230,11 +217,8 @@ fn solve_cg_deflated_single(
     }
 }
 
-/// Solve A*x = rhs using deflated preconditioned CG for near-singular Laplacians.
-///
-/// The solver projects the preconditioned residual and each updated search
-/// direction onto the zero-mean subspace, which removes the constant null-space
-/// mode common in graph Laplacians.
+/// CG that projects the preconditioned residual and each search direction onto the
+/// zero-mean subspace, removing the constant null-space mode of a graph Laplacian.
 pub fn solve_cg_deflated(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -260,7 +244,6 @@ pub fn solve_cg_deflated(
     };
 
     for col in 0..nrhs {
-        // Use column views directly — no element-by-element copies
         let rhs_col = rhs_mat.col(col).try_as_col_major().unwrap().as_slice();
         let x_slice = x_mat
             .as_mut()
@@ -310,7 +293,6 @@ pub fn solve_cg_with_par(
         ..Default::default()
     };
 
-    // Compute workspace requirement and allocate
     let scratch = conjugate_gradient_scratch(precond, mat, 1, par);
     let mut buf = MemBuffer::new(scratch);
     let stack = MemStack::new(&mut buf);
@@ -354,8 +336,7 @@ pub fn solve_cg_with_par(
     }
 }
 
-/// Compute the scratch size needed for CG with the given matrix and preconditioner.
-/// Use this to pre-allocate a MemBuffer that can be reused across multiple solves.
+/// Lets callers allocate one `MemBuffer` and reuse it across solves.
 pub fn cg_scratch_size(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -363,7 +344,6 @@ pub fn cg_scratch_size(
     conjugate_gradient_scratch(precond, mat, 1, crate::solver::par())
 }
 
-/// Compute the scratch size needed for CG with `nrhs` right-hand sides.
 pub fn cg_scratch_size_nrhs(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -372,8 +352,7 @@ pub fn cg_scratch_size_nrhs(
     conjugate_gradient_scratch(precond, mat, nrhs.max(1), crate::solver::par())
 }
 
-/// Solve A*x = rhs using a pre-allocated scratch buffer, reusing matrix objects.
-/// The buffer must have been allocated with at least `cg_scratch_size()` bytes.
+/// `buf` must hold at least [`cg_scratch_size`] bytes.
 pub fn solve_cg_reuse(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -433,10 +412,7 @@ pub fn solve_cg_reuse(
     }
 }
 
-/// Batched CG solve: A * X = B where X and B are matrices.
-///
-/// Returns one CgResult (the aggregate). Each column converges independently
-/// inside faer's block CG, leveraging BLAS3 for the mat-vecs.
+/// Block CG over every column of `rhs_mat`, returning one aggregate result.
 pub fn solve_cg_batched(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -524,7 +500,6 @@ pub fn solve_cg_batched_with_par(
     }
 }
 
-/// Batched CG solve using a pre-allocated scratch buffer.
 pub fn solve_cg_batched_reuse(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -550,10 +525,8 @@ pub fn solve_cg_batched_reuse(
     )
 }
 
-/// Solve A*x = rhs column-by-column using single-RHS CG.
-///
-/// This avoids faer's multi-RHS CG which has false-positive NonPositiveDefiniteOperator
-/// detection with strong preconditioners on near-singular systems.
+/// Single-RHS CG per column. Avoids faer's multi-RHS CG, which falsely reports
+/// `NonPositiveDefiniteOperator` with strong preconditioners on near-singular systems.
 pub fn solve_cg_columnwise(
     mat: &(impl LinOp<f64> + Sized),
     precond: &(impl Precond<f64> + Sized),
@@ -573,7 +546,6 @@ pub fn solve_cg_columnwise(
         };
     }
 
-    // Ensure buffer is large enough for single-RHS CG.
     let scratch_req = conjugate_gradient_scratch(precond, mat, 1, par);
     if buf.len() < scratch_req.size_bytes() {
         *buf = MemBuffer::new(scratch_req);
@@ -584,8 +556,7 @@ pub fn solve_cg_columnwise(
     let mut all_converged = true;
 
     for col in 0..ncols {
-        // Skip zero RHS columns — at coarse levels, some nets have all pins
-        // in the same grid cell, producing zero RHS. CG can't proceed (r^T z = 0).
+        // Coarse levels have nets with every pin in one cell: a zero RHS stalls CG (rᵀz = 0).
         let rhs_norm_sq: f64 = (0..n)
             .map(|i| {
                 let v = rhs_mat[(i, col)];
@@ -673,8 +644,7 @@ pub fn solve_cg_batched_reuse_with_par(
         | Err(CgError::NonPositiveDefinitePreconditioner)
             if nrhs > 1 =>
         {
-            // faer's multi-RHS CG can give false positives on near-singular systems
-            // with strong preconditioners. Fall back to column-by-column single-RHS CG.
+            // faer's multi-RHS CG misreports near-singular systems; retry column by column.
             solve_cg_columnwise(mat, precond, rhs_mat, x_mat, params, par, buf)
         }
         Err(CgError::NonPositiveDefiniteOperator) => CgResult {
@@ -698,7 +668,6 @@ mod tests {
 
     #[test]
     fn cg_simple_diagonal() {
-        // A = diag(2, 3), b = (4, 9) => x = (2, 3)
         let mut mat = SparseMatrix::new(2);
         mat.set_diag(0, 2.0);
         mat.set_diag(1, 3.0);
@@ -720,7 +689,6 @@ mod tests {
 
     #[test]
     fn cg_with_offdiag() {
-        // A = [[4, -1], [-1, 4]], b = (3, 3) => x = (1, 1)
         let mut mat = SparseMatrix::new(2);
         mat.set_diag(0, 4.0);
         mat.set_diag(1, 4.0);
@@ -743,7 +711,6 @@ mod tests {
 
     #[test]
     fn cg_larger_system() {
-        // 4x4 tridiagonal: A[i,i] = 4, A[i,i+1] = -1
         let n = 4;
         let mut mat = SparseMatrix::new(n);
         for i in 0..n {
@@ -765,7 +732,6 @@ mod tests {
 
         assert!(result.converged);
 
-        // Verify A*x approx= rhs
         let mut ax = vec![0.0; n];
         mat.spmv(&x, &mut ax);
         for i in 0..n {
@@ -781,13 +747,11 @@ mod tests {
 
     #[test]
     fn cg_graph_laplacian() {
-        // 10-node chain Laplacian with regularization (mimics Kirchhoff)
         let n = 10;
         let mut mat = SparseMatrix::new(n);
         for i in 0..n - 1 {
-            mat.add_connection(i, i + 1, 1.0); // diag += 1, off = -1
+            mat.add_connection(i, i + 1, 1.0);
         }
-        // Global regularization (like Kirchhoff anchor)
         for i in 0..n {
             mat.add_diagonal(i, 0.01);
         }
@@ -859,11 +823,10 @@ mod tests {
 
     #[test]
     fn cg_large_graph_laplacian() {
-        // 1000-node chain with variable conductance (mimics heterogeneous Kirchhoff)
         let n = 1000;
         let mut mat = SparseMatrix::new(n);
         for i in 0..n - 1 {
-            let cond = if i % 3 == 0 { 10.0 } else { 0.1 }; // 100x variation
+            let cond = if i % 3 == 0 { 10.0 } else { 0.1 };
             mat.add_connection(i, i + 1, cond);
         }
         for i in 0..n {
@@ -896,7 +859,6 @@ mod tests {
 
     #[test]
     fn cg_2d_grid_laplacian() {
-        // 50x50 = 2500 node grid with 4-point stencil + variable conductance
         let w = 50;
         let h = 50;
         let n = w * h;
@@ -905,19 +867,16 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
-                // Right neighbor
                 if x + 1 < w {
                     let j = y * w + (x + 1);
-                    let cond = if (x + y) % 5 == 0 { 50.0 } else { 0.5 }; // 100x variation
+                    let cond = if (x + y) % 5 == 0 { 50.0 } else { 0.5 };
                     mat.add_connection(i, j, cond);
                 }
-                // Bottom neighbor
                 if y + 1 < h {
                     let j = (y + 1) * w + x;
                     let cond = if (x + y) % 7 == 0 { 30.0 } else { 1.0 };
                     mat.add_connection(i, j, cond);
                 }
-                // Regularization
                 mat.add_diagonal(i, 0.001);
             }
         }
@@ -981,8 +940,6 @@ mod tests {
     fn cg_with_amg_2d_grid() {
         use crate::solver::preconditioner::AmgPreconditioner;
 
-        // 30x30 = 900 nodes, 4-point stencil, variable conductance, regularized
-        // This mimics the Kirchhoff Laplacian from the pipe network
         let w = 30;
         let h = 30;
         let n = w * h;
@@ -1005,7 +962,6 @@ mod tests {
             }
         }
 
-        // Test Jacobi CG
         let op_j = SparseMatrixOp::from_matrix(&mut mat);
         let jacobi = JacobiPreconditioner::new(mat.diag());
         let mut rhs = vec![0.0; n];
@@ -1016,7 +972,6 @@ mod tests {
         let x_j_mat = faer::MatMut::from_column_major_slice_mut(&mut x_j, n, 1);
         let result_j = solve_cg(&op_j, &jacobi, rhs_mat, x_j_mat, 1e-6, 2000);
 
-        // Test AMG CG
         let op_a = SparseMatrixOp::from_matrix(&mut mat);
         let amg = AmgPreconditioner::setup(n, mat.diag(), mat.off_diag());
         let mut x_a = vec![0.0; n];
@@ -1029,14 +984,12 @@ mod tests {
             w, h, n, result_j.iterations, result_a.iterations
         );
 
-        // Verify AMG solution quality
         let mut ax = vec![0.0; n];
         mat.spmv(&x_a, &mut ax);
         let rhs_norm: f64 = rhs.iter().map(|v| v * v).sum::<f64>().sqrt();
         let residual: f64 = (0..n).map(|i| (ax[i] - rhs[i]).powi(2)).sum::<f64>().sqrt();
         eprintln!("AMG actual residual: {:.3e}", residual / rhs_norm);
 
-        // AMG should converge faster than Jacobi
         assert!(
             result_a.iterations < result_j.iterations || result_a.iterations < 50,
             "AMG should be faster: AMG={} vs Jacobi={}",
@@ -1053,15 +1006,8 @@ mod tests {
         let ny = 11;
         let n = nx * ny;
         let epsilon = 1e-5;
-        // The diagonal has to carry the 4 that `SpectralPreconditioner`
-        // models (its eigenvalues are `4 - 2cos(tx) - 2cos(ty) + epsilon`).
-        // With `epsilon` alone this is a pure Neumann graph Laplacian: the
-        // constant vector is a null vector, the right-hand sides below have
-        // nonzero mean, and the solution is dominated by that near-null
-        // direction at magnitude ~0.5/epsilon. CG stagnates there -- measured
-        // at 5000 iterations it still reported rel_residual 1.0, while the
-        // same system with a diagonal converges in 10. That was a broken test
-        // premise, not a solver bug.
+        // The diagonal carries the 4 that `SpectralPreconditioner` models; with `epsilon`
+        // alone the constant null mode dominates and CG stagnates.
         let mut mat = SparseMatrix::new(n);
         for y in 0..ny {
             for x in 0..nx {
@@ -1083,7 +1029,6 @@ mod tests {
         let op = SparseMatrixOp::from_matrix(&mut mat);
         let spectral = SpectralPreconditioner::new(nx, ny, epsilon);
 
-        // Test with 4 RHS columns (batched)
         let nrhs = 4;
         let mut rhs_data = vec![0.0; n * nrhs];
         for col in 0..nrhs {

@@ -3,10 +3,6 @@
 
 use rustc_hash::FxHashSet;
 
-// ---------------------------------------------------------------------------
-// CongestionMap
-// ---------------------------------------------------------------------------
-
 pub(super) struct CongestionMap {
     usage: Vec<f32>,
     history: Vec<f32>,
@@ -37,17 +33,15 @@ impl CongestionMap {
         for i in 0..self.usage.len() {
             let excess = self.usage[i] - 1.0;
             if excess > 0.0 {
-                // Blend: keep 50% of old history + add new excess.
                 self.history[i] = self.history[i] * 0.5 + excess;
             } else {
-                // Decay history on non-congested tiles.
                 self.history[i] *= 0.5;
             }
         }
     }
 
     pub(super) fn congestion_at(&self, tile: i32) -> f32 {
-        // History only - usage is reset each pass.
+        // History only: usage is reset each pass.
         self.history[tile as usize]
     }
 
@@ -60,13 +54,9 @@ impl CongestionMap {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Gupta-Sproull rasterizer
-// ---------------------------------------------------------------------------
-
-/// Build a set of tiles that form the routing corridor via Gupta-Sproull
-/// anti-aliased line drawing. Returns a HashSet for O(1) corridor membership
-/// testing, plus the ordered path for direction guidance.
+/// Gupta-Sproull anti-aliased line from driver to sink, biased away from
+/// congested tiles. Returns the ordered path and the corridor tile set, which
+/// includes both minor-axis neighbours of every step to widen the beam.
 pub(super) fn raster_corridor(
     x0: i32,
     y0: i32,
@@ -124,7 +114,6 @@ pub(super) fn raster_corridor(
         coverage - cong_weight * cong.congestion_at(tile_idx(cx, cy))
     };
 
-    // Add all three candidate pixels to corridor (wider corridor for beam search).
     let mut add_pixel = |major: i32, minor: i32| {
         let (cx, cy) = to_tile(major, minor);
         if cx >= 0 && cx < chip_width && cy >= 0 && cy < chip_height {
@@ -132,7 +121,6 @@ pub(super) fn raster_corridor(
         }
     };
 
-    // First pixel.
     let (fx, fy) = to_tile(px, py);
     path.push((fx, fy));
     add_pixel(px, py);
@@ -175,7 +163,6 @@ pub(super) fn raster_corridor(
             path.push((cx, cy));
         }
 
-        // Add all three candidates to the corridor for beam width.
         add_pixel(px, py);
         add_pixel(px, py + step_y);
         add_pixel(px, py - step_y);
@@ -183,7 +170,6 @@ pub(super) fn raster_corridor(
         py = chosen_minor;
     }
 
-    // Ensure endpoint.
     let (ex, ey) = to_tile(end_x, _end_y);
     if path.last() != Some(&(ex, ey)) {
         path.push((ex, ey));

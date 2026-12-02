@@ -1,26 +1,19 @@
-//! Spatial placement density metric.
-
 use crate::context::Context;
 
-/// Placement density report.
 #[derive(Debug, Clone)]
 pub struct DensityReport {
-    /// Highest regional density (0.0-1.0).
+    /// Fraction of BELs occupied, 0.0 to 1.0.
     pub max_density: f64,
-    /// Average regional density.
     pub avg_density: f64,
-    /// (x, y) tile coords of the densest region's top-left corner.
+    /// Top-left tile of the densest region.
     pub hotspot: (i32, i32),
-    /// Count of regions above 50% density.
+    /// Regions above 50% density.
     pub hot_regions: usize,
-    /// List of (x, y, density) for regions above 50%.
+    /// `(x, y, density)` of each region above 50%.
     pub grid: Vec<(i32, i32, f64)>,
 }
 
-/// Compute spatial placement density using a sliding window.
-///
-/// Divides the chip into regions of `window` x `window` tiles and computes
-/// the fraction of BELs occupied in each region.
+/// Fraction of BELs occupied in each `window` x `window` tile region.
 pub fn placement_density(ctx: &Context, window: i32) -> DensityReport {
     let chipdb = ctx.chipdb();
     let grid_w = chipdb.width();
@@ -50,11 +43,8 @@ pub fn placement_density(ctx: &Context, window: i32) -> DensityReport {
     compute_sliding_window_density(&tile_placed, &tile_capacity, grid_w, grid_h, window)
 }
 
-/// Compute sliding window density from pre-computed tile arrays.
-///
-/// `tile_placed[idx]` = number of placed cells in tile idx.
-/// `tile_capacity[idx]` = number of BELs in tile idx.
-/// Tile index = y * grid_w + x.
+/// `tile_placed` and `tile_capacity` count placed cells and BELs per tile,
+/// indexed `y * grid_w + x`.
 pub fn compute_sliding_window_density(
     tile_placed: &[u32],
     tile_capacity: &[u32],

@@ -19,8 +19,7 @@ if TYPE_CHECKING:
 
 NEXTPNR_DEFAULT_TARGET_MHZ = 12.0
 
-# What the bindings raise on bad input or a failed stage: RuntimeError,
-# ValueError, or an OSError for a file they cannot read or write.
+# What the bindings raise on bad input, a failed stage, or an unreadable file.
 EISENJOCH_ERRORS = (RuntimeError, ValueError, OSError)
 
 app = typer.Typer(
@@ -117,7 +116,6 @@ def main(
         )
         raise typer.Exit(1)
 
-    # Validate inputs
     if chipdb is None and device is None:
         typer.echo("Error: Either --chipdb or --device must be specified", err=True)
         raise typer.Exit(1)
@@ -137,7 +135,6 @@ def main(
         typer.echo(f"Error creating context: {e}", err=True)
         raise typer.Exit(1)
 
-    # Run script mode
     if script is not None:
         script_globals = {"ctx": ctx, "eisenjoch": eisenjoch}
         try:
@@ -170,7 +167,6 @@ def main(
         raise typer.Exit(1)
     timed = timing_driven or report is not None or freq is not None or sdc is not None
 
-    # Load design
     if json is not None:
         try:
             ctx.load_design(str(json))
@@ -183,7 +179,6 @@ def main(
             f"Loaded design: {ctx.width}x{ctx.height} grid, {len(ctx.cells)} cells, {len(ctx.nets)} nets"
         )
 
-    # Apply region constraints
     if constraints is not None:
         import json as json_mod
 
@@ -205,7 +200,6 @@ def main(
             if not force:
                 raise typer.Exit(1)
 
-    # Load checkpoint for incremental flow
     if checkpoint is not None:
         try:
             ctx.load_checkpoint(str(checkpoint))
@@ -216,7 +210,6 @@ def main(
             if not force:
                 raise typer.Exit(1)
 
-    # Run P&R flow
     try:
         if verbose:
             typer.echo("Running packer...")
@@ -294,7 +287,6 @@ def main(
         if not force:
             raise typer.Exit(1)
 
-    # Save checkpoint
     if save_checkpoint is not None:
         try:
             ctx.save_checkpoint(str(save_checkpoint))

@@ -1,8 +1,5 @@
 //! Router2: PathFinder negotiated-congestion router, optionally timing-driven.
-//!
-//! Nets are planned against shared present and history congestion costs,
-//! every net is replanned each pass until no routing node is overused, and
-//! the converged plans are then bound into the context.
+//! Every net is replanned each pass until no node is overused, then the plans are bound.
 
 pub mod cost_to_go;
 #[cfg(feature = "router-profile")]
@@ -37,19 +34,15 @@ use two_heap::two_heap_search;
 const R2_COST_SCALE: f64 = 100.0;
 const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> 12;
 
-/// Configuration parameters for the Router2 (negotiation-based) algorithm.
 #[derive(Clone)]
 pub struct Router2Cfg {
-    /// Shared negotiation cost-model parameters.
     pub negotiation: NegotiationCfg,
-    /// Maximum number of negotiation iterations after the initial pass.
+    /// Negotiation iterations after the initial pass.
     pub max_iterations: usize,
-    /// Margin (in tiles) added around the bounding box of each net before
-    /// any growth.
+    /// Tiles around each net's bounding box before any growth.
     pub bb_margin: i32,
     /// Passes a net ends on an overused wire per tile its margin grows.
     pub bb_growth_period: NonZeroU32,
-    /// Whether to log each negotiation iteration.
     pub verbose: bool,
     /// Weight each sink's delay by its STA criticality; `None` routes for congestion only.
     pub timing: Option<TimingDrivenCfg>,
@@ -800,7 +793,6 @@ fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, Ro
     Ok(sources)
 }
 
-/// Router2: Negotiation-based PathFinder router.
 pub struct Router2;
 
 impl Router2 {

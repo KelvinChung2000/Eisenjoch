@@ -1,8 +1,4 @@
-//! Yosys JSON netlist parser for the Eisenjoch FPGA place-and-route tool.
-//!
-//! This module reads the JSON output produced by Yosys (`write_json`) and
-//! populates a [`Design`](crate::netlist::Design) with cells, nets, ports, parameters,
-//! and attributes.
+//! Yosys `write_json` netlist parser.
 
 mod helpers;
 mod parser;

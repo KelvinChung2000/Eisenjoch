@@ -1,29 +1,19 @@
 use std::fmt;
 
-/// Strength of a cell's placement constraint.
-///
-/// Higher values indicate stronger constraints that are harder to override.
-///
-/// Ordered because nextpnr's placers compare strengths directly
-/// (`belStrength >= STRENGTH_STRONG`) to decide what may be ripped up, so the
-/// ordering is part of the API rather than incidental.
+/// Higher is harder to override. Ordered because nextpnr's placers compare strengths
+/// (`belStrength >= STRENGTH_STRONG`) to decide what may be ripped up.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum PlaceStrength {
-    /// No placement constraint.
     #[default]
     None = 0,
-    /// Weak preference (e.g., from initial placement hints).
     Weak = 1,
-    /// Strong preference.
     Strong = 2,
-    /// Placed by the placer algorithm.
     Placer = 3,
-    /// Fixed by the user or constraints file (cannot be moved by placer).
+    /// Set by the user or a constraints file; the placer cannot move it.
     Fixed = 4,
-    /// Locked (stronger than fixed, e.g., from bitstream).
+    /// Stronger than `Fixed`, e.g. from a bitstream.
     Locked = 5,
-    /// User-specified absolute constraint.
     User = 6,
 }
 
@@ -51,7 +41,6 @@ impl TryFrom<i64> for PlaceStrength {
 }
 
 impl PlaceStrength {
-    /// Returns true if this placement strength prevents the placer from moving the cell.
     #[inline]
     pub fn is_locked(self) -> bool {
         matches!(self, Self::Fixed | Self::Locked | Self::User)

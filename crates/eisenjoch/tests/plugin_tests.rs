@@ -1,7 +1,4 @@
-//! Integration tests for the plugin module.
-//!
-//! Tests for the plugin error types, PluginContext, default plugin
-//! implementations, PluginManager, and custom plugin dispatch.
+//! Plugin errors, PluginContext, default plugins, PluginManager and custom dispatch.
 
 use std::path::Path;
 
@@ -17,8 +14,6 @@ use eisenjoch::plugin::{
 fn make_test_chipdb_helper() -> ChipDb {
     make_test_chipdb()
 }
-
-// -- PluginError tests ------------------------------------------------
 
 #[test]
 fn plugin_error_generic_display() {
@@ -45,8 +40,6 @@ fn plugin_error_debug() {
     assert!(debug.contains("Generic"));
     assert!(debug.contains("test"));
 }
-
-// -- PluginContext tests ----------------------------------------------
 
 #[test]
 fn plugin_context_design_access() {
@@ -80,7 +73,6 @@ fn plugin_context_chipdb_access() {
     let mut design = Design::new();
 
     let ctx = PluginContext::new(&mut design, &chipdb, &pool);
-    // Just verify we can call a method on the chipdb without panicking.
     let _name = ctx.chipdb().name();
 }
 
@@ -94,11 +86,9 @@ fn plugin_context_id_interning() {
     let id = ctx.id("my_cell");
     assert!(!id.is_empty());
 
-    // Same string yields same id.
     let id2 = ctx.id("my_cell");
     assert_eq!(id, id2);
 
-    // Different string yields different id.
     let id3 = ctx.id("other_cell");
     assert_ne!(id, id3);
 }
@@ -134,8 +124,6 @@ fn plugin_context_name_of_invalid() {
     assert_eq!(ctx.name_of(IdString(9999)), None);
 }
 
-// -- DefaultPacker tests ----------------------------------------------
-
 #[test]
 fn default_packer_returns_ok() {
     let chipdb = make_test_chipdb_helper();
@@ -147,8 +135,6 @@ fn default_packer_returns_ok() {
     assert!(packer.pack(&mut ctx).is_ok());
 }
 
-// -- DefaultPlacerHooks tests -----------------------------------------
-
 #[test]
 fn default_placer_hooks_pre_place() {
     let chipdb = make_test_chipdb_helper();
@@ -157,7 +143,6 @@ fn default_placer_hooks_pre_place() {
     let mut ctx = PluginContext::new(&mut design, &chipdb, &pool);
 
     let mut placer = DefaultPlacerHooks;
-    // Should not panic.
     placer.pre_place(&mut ctx);
 }
 
@@ -180,13 +165,10 @@ fn default_placer_hooks_validity_always_true() {
     let ctx = PluginContext::new(&mut design, &chipdb, &pool);
 
     let placer = DefaultPlacerHooks;
-    // Should return true for any bel.
     assert!(placer.check_placement_validity(&ctx, BelId::new(0, 0)));
     assert!(placer.check_placement_validity(&ctx, BelId::INVALID));
     assert!(placer.check_placement_validity(&ctx, BelId::new(100, 200)));
 }
-
-// -- DefaultRouterHooks tests -----------------------------------------
 
 #[test]
 fn default_router_hooks_pre_route() {
@@ -209,8 +191,6 @@ fn default_router_hooks_post_route() {
     let mut router = DefaultRouterHooks;
     router.post_route(&mut ctx);
 }
-
-// -- PluginManager tests ----------------------------------------------
 
 #[test]
 fn manager_default_construction() {
@@ -311,8 +291,6 @@ fn manager_default_router_works() {
         mgr.router_mut().post_route(&mut ctx);
     }
 }
-
-// -- Custom plugin tests (verifies trait object dispatch) ---------------
 
 /// A test packer that records whether it was called.
 struct TestPacker {
@@ -529,16 +507,13 @@ fn manager_set_custom_router() {
         let mut ctx = PluginContext::new(&mut design, &chipdb, &pool);
         mgr.router_mut().pre_route(&mut ctx);
     }
-    // We cannot inspect the TestRouterHooks through the Box<dyn>, but at
-    // least we verified it does not panic. For thorough checking, the
-    // standalone custom_router_hooks_are_called test covers call tracking.
+    // TestRouterHooks is opaque behind Box<dyn>; custom_router_hooks_are_called covers calls.
 }
 
 #[test]
 fn manager_replace_plugin_multiple_times() {
     let mut mgr = PluginManager::new();
 
-    // Replace packer several times -- each old plugin is dropped.
     mgr.set_packer(Box::new(DefaultPacker));
     mgr.set_packer(Box::new(FailingPacker));
     mgr.set_packer(Box::new(DefaultPacker));
@@ -548,6 +523,5 @@ fn manager_replace_plugin_multiple_times() {
     let mut design = Design::new();
     let mut ctx = PluginContext::new(&mut design, &chipdb, &pool);
 
-    // The last one set was DefaultPacker, so pack should succeed.
     assert!(mgr.packer_mut().pack(&mut ctx).is_ok());
 }

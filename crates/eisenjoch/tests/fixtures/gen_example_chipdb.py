@@ -1,18 +1,19 @@
 """Generate a small (10x10) example arch chipdb for integration testing.
 
-Adapted from eisenjoch himbaechel/uarch/example/example_arch_gen.py with a
-reduced grid size to keep the .bin file small (~50KB) while preserving all
-tile types and routing structure.
+Adapted from upstream nextpnr himbaechel/uarch/example/example_arch_gen.py.
 """
 
 import os
 import sys
 from os import path
 
-# Point at the himbaechel dbgen library. This must be UPSTREAM nextpnr, not
-# the local fork: the fork's SpeedGradePOD lacks the trailing extra_data
-# field, so its dbgen emits 28-byte speed grades where chipdb.h wants 32.
-CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM", "/home/kelvin/nextpnr-upstream")
+# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
+_REPO = path.dirname(
+    path.dirname(path.dirname(path.dirname(path.dirname(path.abspath(__file__)))))
+)
+CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
+    _REPO, "third_party", "nextpnr"
+)
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
 from himbaechel_dbgen.bba import BBAWriter
 from himbaechel_dbgen.chip import *
@@ -38,16 +39,14 @@ def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
     return bel
 
 
-# Grid size including IOBs at edges — reduced from 100x100
+# Includes the edge IOBs.
 X = 10
 Y = 10
-# LUT input count
 K = 6
-# SLICEs per tile
 N = 8
-# number of local wires
+# local wires per tile
 Wl = N * (K + 1) + 16
-# 1/Fc for bel input wire pips; local wire pips and neighbour pips
+# 1/Fc: one PIP every Si wires for BEL inputs, local wires and neighbours
 Si = 6
 Sq = 6
 Sl = 1
@@ -65,33 +64,25 @@ dirs = [  # name, dx, dy
 
 
 def create_switch_matrix(tt: TileType, inputs: list[str], outputs: list[str]):
-    # constant wires
     tt.create_wire("GND", "GND", const_value="GND")
     tt.create_wire("VCC", "VCC", const_value="VCC")
-    # switch wires
     for i in range(Wl):
         tt.create_wire(f"SWITCH{i}", "SWITCH")
-    # neighbor wires
     for i in range(Wl):
         for d, dx, dy in dirs:
             tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
-    # input pips
     for i, w in enumerate(inputs):
         for j in range((i % Si), Wl, Si):
             create_pip(tt, f"SWITCH{j}", w, timing_class="SWINPUT")
-    # output pips
     for i, w in enumerate(outputs):
         for j in range((i % Sq), Wl, Sq):
             create_pip(tt, w, f"SWITCH{j}", timing_class="SWINPUT")
-    # constant pips
     for i in range(Wl):
         create_pip(tt, "GND", f"SWITCH{i}")
         create_pip(tt, "VCC", f"SWITCH{i}")
-    # neighbour local pips
     for i in range(Wl):
         for j, (d, dx, dy) in enumerate(dirs):
             create_pip(tt, f"{d}{(i + j) % Wl}", f"SWITCH{i}", timing_class="SWNEIGH")
-    # clock "ladder"
     if not tt.has_wire("CLK"):
         tt.create_wire("CLK", "TILE_CLK")
     tt.create_wire("CLK_PREV", "CLK_ROUTE")
@@ -114,15 +105,12 @@ def create_logic_tiletype(chip: Chip):
         outputs += [f"L{i}_O", f"L{i}_Q"]
     tt.create_wire("CLK", "TILE_CLK")
     for i in range(N):
-        # LUT
         lut = create_bel(tt, f"L{i}_LUT", "LUT6", z=(i * 2 + 0))
         for j in range(K):
             tt.add_bel_pin(lut, f"I[{j}]", f"L{i}_I{j}", PinType.INPUT)
         tt.add_bel_pin(lut, "F", f"L{i}_O", PinType.OUTPUT)
-        # FF data can come from LUT output or LUT I3
         create_pip(tt, f"L{i}_O", f"L{i}_D")
         create_pip(tt, f"L{i}_I{K - 1}", f"L{i}_D")
-        # FF
         ff = create_bel(tt, f"L{i}_FF", "DFF", z=(i * 2 + 1))
         tt.add_bel_pin(ff, "D", f"L{i}_D", PinType.INPUT)
         tt.add_bel_pin(ff, "CLK", "CLK", PinType.INPUT)
@@ -152,7 +140,7 @@ def create_io_tiletype(chip: Chip):
         tt.add_bel_pin(io, "T", f"IO{i}_T", PinType.INPUT)
         tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
         tt.add_bel_pin(io, "PAD", f"IO{i}_PAD", PinType.INOUT)
-    # Used in top left IO only
+    # Only the top-left IO tile uses it.
     tt.create_wire("GCLK_OUT", "GCLK")
     create_pip(tt, "IO0_O", "GCLK_OUT")
     create_switch_matrix(tt, inputs, outputs)
@@ -223,7 +211,6 @@ def create_nodes(ch):
                         local_nodes[i].append(NodeWire(x1, y1, f"{d}{i}"))
                 for n in local_nodes:
                     ch.add_node(n)
-            # connect up clock ladder
             if y != 1:
                 if y == 0:
                     if x == 0:
@@ -290,7 +277,6 @@ def main():
     create_io_tiletype(ch)
     create_bram_tiletype(ch)
     create_corner_tiletype(ch)
-    # Setup tile grid
     for x in range(X):
         for y in range(Y):
             if x == 0 or x == X - 1:
@@ -306,9 +292,7 @@ def main():
                 ch.set_tile_type(x, y, "LOGIC")
     create_nodes(ch)
     set_timings(ch)
-    # Force all constid strings into bba_ids so the Rust loader can resolve them.
-    # The C++ nextpnr has known IDs compiled in, but the Rust code reads them
-    # from the chipdb, so we set known_id_count=0 to include all strings.
+    # The Rust loader reads every constid from the chipdb, unlike C++ nextpnr's compiled-in IDs.
     ch.strs.known_id_count = 0
     ch.write_bba(sys.argv[1])
 

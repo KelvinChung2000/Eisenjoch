@@ -14,16 +14,9 @@ use crate::router::search::astar::{
     VisitBudget,
 };
 
-// ---------------------------------------------------------------------------
-// Per-sink A* (bbox-pruned, lookahead heuristic)
-// ---------------------------------------------------------------------------
-
-/// Weighted A* cost model: uniform pip cost (g = number of pips) and
-/// manhattan heuristic. The lookahead build measures ≈2.789 pips per tile of
-/// manhattan distance, so `H_WEIGHT = 2` was still admissible and searched
-/// near-optimally. 5 is ~1.79× weighted, the knee of the 2026-08-26 FPGA01
-/// sweep over weights 3 to 6: pass-0 unrouted 41560 → 17010 and wall
-/// 1005s → 469s, with 6 regressing on both failure classes.
+/// Pips per tile of manhattan distance in the per-sink heuristic. About 2.8
+/// pips per tile is the measured average, so up to 2 stays admissible; 5 is
+/// deliberately inadmissible, trading optimality for far fewer pops.
 pub(super) const H_WEIGHT: DelayT = 5;
 
 pub(super) struct RasterCostModel<'a> {
@@ -63,10 +56,7 @@ impl<'a> PathCostModel for RasterCostModel<'a> {
     }
 }
 
-/// Per-sink A* cost, accumulated across a pass. The progress line reports
-/// ~320ms per net processed on FPGA01 without saying where it goes; these
-/// counters split it by search outcome so a cheap `Reached` is distinguishable
-/// from one that grinds to `max_visits`.
+/// Per-sink A* pops accumulated across a pass, split by search outcome.
 pub(super) mod astar_probe {
     use super::AStarExit;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -113,7 +103,6 @@ pub(super) mod astar_probe {
         }
     }
 
-    /// One line summarising mean pops per sink by exit reason.
     pub fn summary() -> String {
         let mut out = String::new();
         for (name, b) in [
@@ -153,13 +142,8 @@ pub(super) fn route_sink_astar(
     (res.path, res.trace.exit, res.trace.min_approach)
 }
 
-// ---------------------------------------------------------------------------
-// Segment decomposition + bounded local search
-// ---------------------------------------------------------------------------
-
-/// Decompose a rasterized tile path into segments at direction changes.
-/// Each segment is a run of consecutive same-direction tiles.
-/// Returns vec of (start_idx, end_idx) into the path array.
+/// Split a tile path at direction changes into inclusive `(start, end)`
+/// index ranges; adjacent segments share their boundary tile.
 fn decompose_segments(path: &[(i32, i32)]) -> Vec<(usize, usize)> {
     if path.len() < 2 {
         return vec![(0, path.len().saturating_sub(1))];
@@ -175,7 +159,7 @@ fn decompose_segments(path: &[(i32, i32)]) -> Vec<(usize, usize)> {
         let dy = path[i].1 - path[i - 1].1;
         if (dx.signum(), dy.signum()) != (prev_dx.signum(), prev_dy.signum()) {
             segments.push((seg_start, i - 1));
-            seg_start = i - 1; // overlap: end of prev = start of next
+            seg_start = i - 1;
             prev_dx = dx;
             prev_dy = dy;
         }
@@ -184,9 +168,6 @@ fn decompose_segments(path: &[(i32, i32)]) -> Vec<(usize, usize)> {
     segments
 }
 
-/// Cost model for `segment_astar`. Corridor pruning is expressed as a union
-/// of small per-path-point bboxes (see `bboxes`); congestion enters the cost
-/// as a per-wire penalty proportional to the arrival tile's usage.
 struct SegmentCostModel<'a> {
     bboxes: &'a [BoundingBox],
     cong: &'a CongestionMap,
@@ -211,10 +192,8 @@ impl<'a> PathCostModel for SegmentCostModel<'a> {
     }
 }
 
-/// Build a union of small bboxes covering a corridor: one
-/// `(2*margin+1) × (2*margin+1)` box around each tile on the path, clamped
-/// to the grid. Used by `segment_astar` to express corridor-shaped tile
-/// pruning via `PathCostModel::bboxes`.
+/// One `(2*margin+1)`-square box per path tile, clamped to the grid; their
+/// union is the corridor.
 fn corridor_bboxes(
     chipdb: &crate::chipdb::ChipDb,
     path: &[(i32, i32)],
@@ -235,14 +214,10 @@ fn corridor_bboxes(
     out
 }
 
-/// Pick a representative wire in `target_tile`: the tile wire with the most
-/// `pips_uphill`, so it's reachable from many directions. Used as the
-/// destination anchor when the actual goal is "any wire in `target_tile`".
-/// Returned as its node's canonical wire, which is what searches reach.
-fn representative_wire_in_tile(
-    chipdb: &crate::chipdb::ChipDb,
-    target_tile: i32,
-) -> Option<WireId> {
+/// The tile wire with the most `pips_uphill`, as its node's canonical wire
+/// (which is what searches reach). Anchors a search whose goal is any wire in
+/// the tile.
+fn representative_wire_in_tile(chipdb: &crate::chipdb::ChipDb, target_tile: i32) -> Option<WireId> {
     let tt = chipdb.tile_type(target_tile);
     let n_wires = tt.wires.get().len();
     let mut best: Option<(WireId, usize)> = None;
@@ -257,7 +232,6 @@ fn representative_wire_in_tile(
     best.map(|(w, _)| chipdb.canonical_wire(w))
 }
 
-/// True iff `wire`'s node has a tile wire in `tile`.
 fn node_touches_tile(chipdb: &crate::chipdb::ChipDb, wire: WireId, tile: i32) -> bool {
     let mut hit = false;
     chipdb.node_members_cb(wire, |m| hit |= m.tile() == tile);
@@ -269,18 +243,9 @@ struct SegmentGoal {
     sink: Option<WireId>,
 }
 
-/// Confined A* search within a segment's tile region.
-///
-/// Thin wrapper over [`astar_search`] that expresses the corridor as a union
-/// of small bboxes (`PathCostModel::bboxes`). The destination is the final
-/// sink when this is the last segment; otherwise a representative wire in
-/// `target_tile` (the one with the most `pips_uphill`), which the search
-/// will reach after any wire in `target_tile` enters the frontier via
-/// intra-tile switch-matrix PIPs.
-///
-/// Returns `(pips, end_wire)` on success. `end_wire` is the `dst` wire
-/// (reached by the path); callers seed the next segment from it plus its
-/// node peers.
+/// A* confined to `bboxes`. The last segment targets the real sink; earlier
+/// ones accept the cheapest visited node touching the goal tile. Returns the
+/// pips and the wire reached, which seeds the next segment.
 fn segment_astar(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
@@ -297,9 +262,6 @@ fn segment_astar(
     let chipdb = ctx.chipdb();
     let (target_x, target_y) = chipdb.tile_xy(target_tile);
 
-    // Anchor for the heuristic. For the final segment this is the real
-    // sink; for intermediate segments we pick any well-connected wire in
-    // `target_tile` so the search has a pole to aim at.
     let anchor = match final_dst {
         Some(w) => w,
         None => representative_wire_in_tile(chipdb, target_tile)?,
@@ -318,10 +280,8 @@ fn segment_astar(
     };
     let opts = AStarOptions {
         visit_limit: VisitBudget::Limit(max_expansions),
-        // Intermediate segments need the search to keep expanding even
-        // after the anchor wire pops so we can harvest any other wire in
-        // target_tile reached along the way. Final segments stop on the
-        // real sink (exhaustive=false) for speed.
+        // Intermediate segments keep expanding past the anchor so any other
+        // wire reaching the target tile can be harvested from the trace.
         exhaustive: final_dst.is_none(),
         retain_trace: final_dst.is_none(),
         stop_on_first_touch: false,
@@ -331,10 +291,6 @@ fn segment_astar(
     match final_dst {
         Some(dst) => result.path.map(|pips| (pips, dst)),
         None => {
-            // Scan the visited map for the lowest-cost node that reaches
-            // into `target_tile`; reconstruct a path to it. This
-            // generalises the old "accept any wire in target_tile" hit
-            // condition without adding multi-goal support to the kernel.
             let mut best: Option<(WireId, DelayT)> = None;
             for (&w, &(cost, pen, _, _)) in result.trace.visited.iter() {
                 if !node_touches_tile(chipdb, w, target_tile) {
@@ -352,12 +308,8 @@ fn segment_astar(
     }
 }
 
-/// Unrestricted A* for same-tile (or short-distance) routing: no bbox
-/// pruning, manhattan heuristic, 20k-pop budget.
-///
-/// Wrapper over [`astar_search`]; kept separate from the full router
-/// `astar_route` because this path never uses the lookahead and never sees
-/// wire-penalty state.
+/// Unpruned A* with a manhattan heuristic and a 20k-pop budget, for
+/// same-tile or short routes.
 pub(super) fn local_route(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
@@ -384,8 +336,6 @@ pub(super) fn local_route(
     astar_search(ctx, &LocalModel, src_wires, dst_wire, &opts).path
 }
 
-/// Route using segment decomposition: break the rasterized line into
-/// direction-change segments, do confined A* within each segment's tiles.
 pub(super) fn segment_route(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
@@ -400,7 +350,6 @@ pub(super) fn segment_route(
         return Some(Vec::new());
     }
 
-    // Same-tile: use local route (no tile confinement, generous budget).
     if path.len() < 2 {
         return local_route(ctx, src_wires, dst_wire);
     }
@@ -415,19 +364,14 @@ pub(super) fn segment_route(
 
         let margin: i32 = 1;
 
-        // Corridor pruning: one small bbox per path tile, union = corridor.
         let bboxes = corridor_bboxes(chipdb, path, start, end, margin);
 
         let (tx, ty) = path[end];
-        // For the final segment the real sink wire is the goal. For
-        // intermediate segments we only need to *reach* the target tile; the
-        // wrapper picks a representative wire with the most pips_uphill.
         let goal = SegmentGoal {
             tile: chipdb.tile_by_xy(tx, ty),
             sink: if is_last { Some(dst_wire) } else { None },
         };
 
-        // Confined A* within this segment's tiles.
         let budget = (seg_len * 3000).max(5000);
         match segment_astar(
             ctx,
@@ -441,16 +385,13 @@ pub(super) fn segment_route(
             Some((pips, end_wire)) => {
                 all_pips.extend_from_slice(&pips);
 
-                // Update current wires for next segment.
                 current_wires.clear();
                 current_wires.insert(end_wire);
-                // Also add PIP destination wires.
                 for &pip in &pips {
                     current_wires.insert(chipdb.pip_dst_wire(pip));
                 }
             }
             None => {
-                // Diagnostic: which segment failed?
                 let (sx, sy) = path[start];
                 let (ex, ey) = path[end];
                 let seg_len = end - start + 1;

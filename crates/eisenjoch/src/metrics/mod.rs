@@ -1,5 +1,3 @@
-//! Shared metric computations for the Eisenjoch FPGA place-and-route tool.
-
 pub mod bbox;
 pub mod congestion;
 pub mod density;

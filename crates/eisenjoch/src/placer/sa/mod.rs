@@ -1,10 +1,5 @@
-//! Simulated Annealing (SA) placer for FPGA cell placement.
-//!
-//! This implements the Placer1/SA algorithm: cells are initially placed at random
-//! valid BELs, then iteratively improved by proposing random swap moves and
-//! accepting or rejecting them via the Metropolis criterion. The cost function
-//! combines HPWL (Half-Perimeter Wire Length) with optional congestion-awareness
-//! via edge-based demand tracking. It is not timing-driven.
+//! Simulated-annealing placer: random swaps accepted by the Metropolis
+//! criterion on HPWL plus optional congestion cost. Not timing-driven.
 
 pub mod algorithm;
 pub mod config;
@@ -19,7 +14,6 @@ pub use swap::{revert_swap, try_swap, SwapResult};
 use crate::context::Context;
 use crate::netlist::CellId;
 
-/// Simulated annealing placer.
 pub struct PlacerSa;
 
 impl super::Placer for PlacerSa {

@@ -1,4 +1,4 @@
-//! ChipDb struct and associated validation/construction functions.
+//! The `ChipDb` handle and its loading.
 
 #[cfg(feature = "mmap")]
 use memmap2::Mmap;
@@ -10,13 +10,8 @@ use super::ChipDbError;
 use super::WireId;
 use crate::read_packed;
 
-/// One entry of the resolved constid table.
-///
-/// A himbaechel chipdb only embeds the strings the arch does *not* already
-/// know: `known_id_count` ids are compiled into the C++ binary from the uarch's
-/// `constids.inc`, and the file stores only what comes after them. So the table
-/// is genuinely mixed -- borrowed pointers into the backing bytes for embedded strings,
-/// owned strings for the ones the caller had to supply.
+/// One constid table entry. The file stores only ids past `known_id_count`; the uarch's
+/// `constids.inc` supplies the rest, so entries are borrowed or owned.
 pub(super) enum ConstIdStr {
     /// Points into the backing bytes; valid for as long as the `ChipDb` lives.
     Embedded(*const u8),
@@ -70,16 +65,11 @@ pub struct ChipDb {
     pub(super) flat_pips: std::sync::OnceLock<super::FlatPips>,
 }
 
-/// Constids that spell the same string collapsed to one representative, so a
-/// name comparison becomes an integer comparison.
-///
-/// `bel_pin_wire` matched a port against a BEL's pins by resolving both sides
-/// to `&str` and calling `memcmp` for each pin of each candidate BEL, which the
-/// legalizer does millions of times.
+/// Constids that spell the same string collapsed to one representative, so a name comparison
+/// becomes an integer comparison.
 pub struct ConstIdCanon {
     /// `canon[i]` is the lowest constid spelling the same string as `i`.
     pub(super) canon: Vec<i32>,
-    /// Name to canonical constid.
     pub(super) by_name: rustc_hash::FxHashMap<String, i32>,
 }
 
@@ -144,14 +134,9 @@ pub(super) fn compiled_constids(uarch: &str) -> Vec<String> {
     }
 }
 
-/// Resolve the chipdb's id table, splicing in the arch's compiled-in constids.
-///
-/// `known` holds the uarch's `constids.inc` entries, which occupy ids
-/// `1..=known.len()`; id 0 is always the empty string. A database generated
-/// with `known_id_count = 0` embeds every string itself and needs `known` to be
-/// empty. Any other combination is a mismatch between the database and the arch
-/// it was generated for, and is rejected rather than papered over -- a silent
-/// off-by-one here would shift every bel type and wire name by a constant.
+/// `known` holds the uarch's `constids.inc` entries, ids `1..=known.len()`; id 0 is the empty
+/// string. A `known_id_count = 0` database needs `known` empty. Any other mismatch is
+/// rejected, since an off-by-one would shift every name by a constant.
 pub(crate) unsafe fn build_constid_table(
     chip_info: *const ChipInfoPod,
     known: &[String],

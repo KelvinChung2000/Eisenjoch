@@ -1,9 +1,5 @@
-//! Router1: A* rip-up and reroute router.
-//!
-//! Implements an A* routing algorithm with estimate-based pruning (matching
-//! the C++ nextpnr router1 approach). Routes each net independently, then
-//! detects congestion and rips up congested nets for rerouting with increased
-//! penalties.
+//! Router1: A* rip-up and reroute with estimate-based pruning, after upstream
+//! nextpnr's router1.
 
 use crate::chipdb::WireId;
 use crate::common::DelayT;
@@ -21,26 +17,15 @@ use super::search::query::{astar_route, MazeQuery};
 use super::validate::find_congested_wires;
 use super::RouterError;
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/// Configuration parameters for the Router1 algorithm.
 #[derive(Debug, Clone)]
 pub struct Router1Cfg {
-    /// Maximum number of rip-up-and-reroute iterations.
     pub max_iterations: usize,
-    /// Penalty added to a wire each time it is involved in congestion.
     pub rip_up_penalty: DelayT,
-    /// Weight multiplier for congestion cost.
     pub congestion_weight: f64,
-    /// Margin (in tiles) added around each net's bounding box for A* pruning.
-    /// Set to 0 to disable bounding-box pruning.
+    /// Tiles added around each net's bounding box for A* pruning; 0 disables pruning.
     pub bb_margin: i32,
-    /// Precision slack for estimate-based pruning. Candidates within this
-    /// margin of the best estimate are kept. Higher = more exploration.
+    /// Candidates within this margin of the best estimate survive pruning.
     pub estimate_precision: DelayT,
-    /// Whether to emit verbose log messages.
     pub verbose: bool,
 }
 
@@ -57,11 +42,6 @@ impl Default for Router1Cfg {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Router state
-// ---------------------------------------------------------------------------
-
-/// Internal mutable state for the Router1 algorithm.
 pub struct Router1State {
     pub wire_penalty: FxHashMap<WireId, DelayT>,
     pub wire_usage: FxHashMap<WireId, u32>,
@@ -83,10 +63,6 @@ impl Default for Router1State {
         Self::new()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Public entry point
-// ---------------------------------------------------------------------------
 
 pub struct Router1;
 
@@ -126,11 +102,9 @@ impl super::Router for Router1 {
 
         let mut state = Router1State::new();
 
-        // Build lookahead table for A* heuristic.
         let lookahead = Lookahead::build(ctx);
         let lookahead = std::sync::Arc::new(lookahead);
 
-        // Phase 1: Parallel initial route computation.
         let plans: Vec<Result<RoutePlan, RouterError>> = nets
             .par_iter()
             .map(|&net| {
@@ -145,14 +119,12 @@ impl super::Router for Router1 {
             })
             .collect();
 
-        // Phase 2: Serial apply + build wire->net reverse index.
         for plan in plans {
             let plan = plan?;
             commit_plan(ctx, &plan)?;
             add_wire_usage(ctx, &mut state, plan.net);
         }
 
-        // Phase 3: Rip-up-and-reroute loop.
         let net_set: FxHashSet<NetId> = nets.iter().copied().collect();
         for iter in 0..cfg.max_iterations {
             ctx.live_cancelled()?;
@@ -180,7 +152,6 @@ impl super::Router for Router1 {
                 );
             }
 
-            // Increase penalties for congested wires.
             let congested_wires: Vec<WireId> = state
                 .wire_usage
                 .iter()
@@ -190,13 +161,11 @@ impl super::Router for Router1 {
                 *state.wire_penalty.entry(*wire).or_insert(0) += cfg.rip_up_penalty;
             }
 
-            // Rip up congested nets.
             for &net in &congested {
                 remove_wire_usage(ctx, &mut state, net);
                 unroute_net(ctx, net);
             }
 
-            // Parallel reroute.
             let plans: Vec<Result<RoutePlan, RouterError>> = congested
                 .par_iter()
                 .map(|&net| {
@@ -226,10 +195,6 @@ impl super::Router for Router1 {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Single-net routing
-// ---------------------------------------------------------------------------
 
 pub fn route_net(
     ctx: &mut Context,
@@ -345,10 +310,6 @@ pub fn compute_route_r1(
         sink_routes,
     })
 }
-
-// ---------------------------------------------------------------------------
-// Congestion detection
-// ---------------------------------------------------------------------------
 
 fn add_wire_usage(ctx: &Context, state: &mut Router1State, net_idx: NetId) {
     let net = ctx.net(net_idx);

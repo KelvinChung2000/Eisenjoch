@@ -1,7 +1,5 @@
-//! Integration tests that assert the `xc7_large` chipdb encodes long wires
-//! (LH/LV) as fully connected nodes. These tests load the real `.bin`
-//! produced by the generator in `chip_database/`. If the chipdb has not
-//! been built yet the tests skip themselves.
+//! The `xc7_large` chipdb must encode long wires (LH/LV) as connected nodes. Loads the
+//! `.bin` built from `chip_database/` and skips when it has not been built.
 
 use eisenjoch::chipdb::{ChipDb, PipId, WireId};
 use rustc_hash::FxHashSet;
@@ -60,9 +58,8 @@ fn find_wires_by_name_prefix(db: &ChipDb, tile: i32, prefix: &str) -> Vec<(Strin
     out
 }
 
-/// LH (long horizontal, 12-tile span) must form cross-composite nodes.
-/// INT_L's LH wires land in the composite as `M1_LH*`. Each LH tap should
-/// belong to a node spanning at least two composite columns.
+/// LH (12-tile long horizontal) taps, `M1_LH*` in the composite, must belong to nodes
+/// spanning at least two composite columns.
 #[test]
 fn m1_lh_wires_have_node_peers() {
     let Some(db) = load_db() else {
@@ -92,11 +89,8 @@ fn m1_lh_wires_have_node_peers() {
     );
 }
 
-/// The combined LH tap set (M0/M1/M2/M3 long-horizontal wires at the same
-/// tap index in one composite) should unify into a node reaching across
-/// at least 3 composite columns. With the prior generator every LH tap
-/// was isolated inside a single composite, so the max dx seen via node
-/// equivalence was 0 or 1.
+/// The M0..M3 LH wires at one tap index of a composite must unify into a node reaching
+/// at least 3 composite columns.
 #[test]
 fn lh_nodes_span_multiple_columns() {
     let Some(db) = load_db() else {
@@ -126,9 +120,8 @@ fn lh_nodes_span_multiple_columns() {
             }
         }
     }
-    // Physical xc7 LH wire spans 12 INT tiles = 6 composite columns.
-    // Allow a little slack, but a chipdb where the best LH node spans 1
-    // column or less has definitely lost the long-wire topology.
+    // LH spans 12 INT tiles = 6 composite columns; one column or less means the
+    // long-wire topology is lost.
     assert!(
         max_dx_span >= 3,
         "best LH node only spans {} composite columns; expected >= 3",
@@ -136,12 +129,8 @@ fn lh_nodes_span_multiple_columns() {
     );
 }
 
-/// Pure-chipdb BFS test: starting from a mid-row left-column IOB
-/// `IO{N}_O` pad-output wire, can we reach *any* right-column IOB
-/// `IO{N}_I` pad-input wire via PIP hops + node equivalence? This catches
-/// LH-chain gaps across DSP/BRAM composites (previously LH broke at the
-/// first non-CLB column). Replaces the old IO_BRIDGE-based probe now that
-/// IOB tiles use real prjxray IO_INT_INTERFACE wires.
+/// Pure-chipdb BFS from a left-column IOB `IO{N}_O` to any right-column IOB `IO{N}_I`
+/// through PIPs and node equivalence, catching LH gaps across DSP/BRAM composites.
 #[test]
 fn left_io_reaches_right_io() {
     let Some(db) = load_db() else {
@@ -195,17 +184,12 @@ fn left_io_reaches_right_io() {
         }
         out
     };
-    // IO{N}_O is the pad-output wire (IOB → fabric); IO{N}_I is the
-    // pad-input wire (fabric → IOB). We want a BFS path between them.
     let left_sources = collect_wires(min_iob_x, "IO0_O");
     let right_sinks: FxHashSet<WireId> = collect_wires(max_iob_x, "IO0_I").into_iter().collect();
     assert!(!left_sources.is_empty(), "no left IO0_O source wires found");
     assert!(!right_sinks.is_empty(), "no right IO0_I sinks found");
 
-    // Cap the BFS — the chipdb has ~60M wires so unconditional BFS is slow.
-    // The real prjxray IO_INT_INTERFACE bridge explores the span network
-    // much more widely than the old IO_BRIDGE IMUX fan-out, so bump the
-    // default cap; 150M pops comfortably reaches the right column on sv3.
+    // The chipdb has ~60M wires, so BFS_CAP bounds the search.
     let cap = eisenjoch::env::var::<usize>("BFS_CAP").unwrap_or(150_000_000);
 
     let src = left_sources[0];
@@ -261,8 +245,7 @@ fn left_io_reaches_right_io() {
     );
 }
 
-/// Sanity check that LV (long vertical, 18-tile span) is already correct.
-/// If this test fails, the whole generator regressed (not only LH is broken).
+/// LV (18-tile long vertical) must form nodes; failure means more than LH regressed.
 #[test]
 fn lv_nodes_span_multiple_rows() {
     let Some(db) = load_db() else {

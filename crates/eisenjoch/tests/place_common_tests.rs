@@ -1,15 +1,6 @@
-//! Tests for the faithful `place_common` port.
-//!
-//! `IncreasingDiameterSearch` is checked against a golden trace produced by the
-//! real C++ class, copied verbatim into
-//! `fixtures/nextpnr_ids_golden.gen.cc` from upstream YosysHQ nextpnr `main`
-//! @ `4d235150`.
-//!
-//! This one is worth pinning: the traversal emits *clamped duplicates* once one
-//! side of the range is exhausted (`5 6 4 7 3 8 2 9 1 10 0 10 10 10 10 10` for
-//! `start=5, min=0, max=10`). A tidier implementation that skipped the repeats
-//! would silently change how many candidate locations the constraint legaliser
-//! evaluates before giving up.
+//! Tests for the `place_common` port. `IncreasingDiameterSearch` is checked against a
+//! golden trace of the C++ class in `fixtures/nextpnr_ids_golden.gen.cc`, including the
+//! clamped duplicates it emits once one side of the range is exhausted.
 
 use eisenjoch::placer::place_common::IncreasingDiameterSearch;
 use std::collections::HashMap;

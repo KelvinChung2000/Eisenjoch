@@ -1,14 +1,5 @@
-//! HeAP (Heterogeneous Analytical Placer) for FPGA cell placement.
-//!
-//! This implements the HeAP algorithm: cells are positioned by solving a
-//! quadratic optimization problem (analytical placement), then spread to
-//! reduce overlap via recursive bisection, and finally legalized by snapping
-//! each cell to the nearest available BEL of matching type.
-//!
-//! The cost function minimizes squared wirelength. For each net, connections
-//! between cell pairs contribute quadratic terms. Multi-pin nets use a star
-//! model with a virtual node at the net centroid. Anchor forces pull cells
-//! toward their current spread positions, growing stronger each iteration.
+//! HeAP analytical placer: quadratic wirelength solve, spreading by recursive
+//! bisection, then legalization onto BELs of matching type.
 
 pub mod algorithm;
 pub mod analytical;
@@ -27,7 +18,6 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashSet;
 
-/// HeAP analytical placer.
 pub struct PlacerHeap;
 
 impl super::Placer for PlacerHeap {

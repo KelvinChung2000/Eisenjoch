@@ -1,16 +1,7 @@
-"""Convert ISPD FPGA placement benchmarks into Yosys JSON and run them approximately.
+"""Convert ISPD FPGA placement benchmarks into Yosys JSON and run them on the synthetic chipdb.
 
-This script makes the local ISPD 2016/2017 benchmark datasets usable with the
-existing Eisenjoch benchmark flow by:
-
-1. Loading an extracted benchmark described by the ISPD manifest.
-2. Converting the enhanced-Bookshelf netlist into a minimal Yosys JSON design.
-3. Running the existing synthetic-chipdb pack/place/route flow on that JSON.
-
-Important limitation: this is an approximate compatibility path. The contest
-device geometry, BEL numbering, and 2017 clock legalization rules are not
-modeled directly by the current architecture. Fixed IOs are therefore preserved
-as fixed terminals in intent, but not at the original contest coordinates.
+Approximate only: contest device geometry, BEL numbering and 2017 clock legalization
+are not modelled, so fixed IOs stay fixed but not at their contest coordinates.
 """
 
 from __future__ import annotations
@@ -401,7 +392,6 @@ def make_terminal_port(
     outputs = [pin for pin in master.pins if pin.direction == "output"]
     master_name = master.name.upper()
 
-    # IBUF/BUFG-like cells drive the fabric, so expose them as top-level inputs.
     if master_name in {"IBUF", "BUFGCE", "BUFG", "BUFGCTRL"}:
         for pin in outputs:
             if pin.name in node_nets:
@@ -417,7 +407,6 @@ def make_terminal_port(
     for pin in outputs:
         if pin.name in node_nets:
             return PortSpec(name=node_name, direction="input", bit=node_nets[pin.name])
-    # OBUF-like cells sink a fabric signal, so expose them as top-level outputs.
     for pin in inputs:
         if pin.name in node_nets:
             return PortSpec(name=node_name, direction="output", bit=node_nets[pin.name])
@@ -587,8 +576,7 @@ def run_flow(
 
 
 def preplace_fixed_ios(ctx, fixed_port_names: list[str]) -> None:
-    # Map the fixed top-level port names to the synthetic IO pseudo-cell names
-    # emitted by the Yosys JSON frontend.
+    # The Yosys JSON frontend names IO pseudo-cells `$io$<port>`.
     fixed_cells = [
         f"$io${name}" for name in fixed_port_names if f"$io${name}" in ctx.cells
     ]

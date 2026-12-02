@@ -1,14 +1,12 @@
-//! Simple diagonal (Jacobi) preconditioner implementing faer Precond<f64>.
+//! Diagonal (Jacobi) preconditioner.
 
 use dyn_stack::{MemStack, StackReq};
 
-/// Diagonal preconditioner: M = diag(A), M^{-1} x = x / diag(A).
 pub struct JacobiPreconditioner {
     inv_diag: Vec<f64>,
 }
 
 impl JacobiPreconditioner {
-    /// Build from the diagonal of the system matrix.
     pub fn new(diag: &[f64]) -> Self {
         let inv_diag = diag
             .iter()
@@ -17,7 +15,6 @@ impl JacobiPreconditioner {
         Self { inv_diag }
     }
 
-    /// Refresh the preconditioner values without reallocating.
     pub fn update(&mut self, diag: &[f64]) {
         if self.inv_diag.len() != diag.len() {
             self.inv_diag.resize(diag.len(), 1.0);
@@ -133,7 +130,6 @@ mod tests {
     fn jacobi_handles_near_zero_diagonal() {
         let diag = vec![0.0, 1e-15, 3.0];
         let precond = JacobiPreconditioner::new(&diag);
-        // Near-zero diag should use 1.0 as inv_diag
         assert!((precond.inv_diag[0] - 1.0).abs() < 1e-12);
         assert!((precond.inv_diag[1] - 1.0).abs() < 1e-12);
     }

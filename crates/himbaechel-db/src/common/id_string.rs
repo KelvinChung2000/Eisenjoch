@@ -1,7 +1,4 @@
-//! Thread-safe string interning via [`IdString`] and [`IdStringPool`].
-//!
-//! [`IdString`] is a lightweight handle (an i32 index) that represents an
-//! interned string. The actual strings are stored in an [`IdStringPool`].
+//! Thread-safe string interning: an [`IdString`] is an i32 handle into an [`IdStringPool`].
 
 use lasso::{Key, Spur, ThreadedRodeo};
 use std::fmt;
@@ -46,23 +43,18 @@ impl InternerBackend for LassoBackend {
 
 type Backend = LassoBackend;
 
-/// A lightweight handle to an interned string.
-///
-/// Index 0 represents the empty string. Valid interned strings have indices >= 1.
+/// Index 0 is the empty string.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct IdString(pub i32);
 
 impl IdString {
-    /// The empty/null IdString (index 0).
     pub const EMPTY: Self = Self(0);
 
-    /// Returns true if this IdString is the empty/null value.
     #[inline]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
-    /// Returns the raw index value.
     #[inline]
     pub const fn index(self) -> i32 {
         self.0
@@ -75,26 +67,18 @@ impl fmt::Debug for IdString {
     }
 }
 
-/// A thread-safe pool for interning strings.
-///
-/// Strings are stored once and can be referenced by their [`IdString`] handle.
-/// The pool is safe to access from multiple threads.
 pub struct IdStringPool {
     backend: Backend,
 }
 
 impl IdStringPool {
-    /// Create a new empty pool.
     pub fn new() -> Self {
         Self {
             backend: Backend::new(),
         }
     }
 
-    /// Intern a string, returning its [`IdString`] handle.
-    ///
-    /// If the string has already been interned, returns the existing handle.
-    /// If the string is empty, returns [`IdString::EMPTY`].
+    /// Returns the existing handle when already interned, and [`IdString::EMPTY`] for "".
     pub fn intern(&self, s: &str) -> IdString {
         if s.is_empty() {
             return IdString::EMPTY;
@@ -104,9 +88,6 @@ impl IdStringPool {
         IdString(key as i32 + 1)
     }
 
-    /// Look up the string corresponding to an [`IdString`] handle.
-    ///
-    /// Returns `None` if the index is out of range.
     pub fn lookup(&self, id: IdString) -> Option<&str> {
         if id.is_empty() {
             return Some("");
@@ -120,12 +101,12 @@ impl IdStringPool {
         self.backend.resolve(key_idx)
     }
 
-    /// Returns the number of interned strings (including the empty string at index 0).
+    /// Includes the empty string at index 0.
     pub fn len(&self) -> usize {
         self.backend.len() + 1
     }
 
-    /// Returns true if no strings have been interned (only the empty string exists).
+    /// True when only the empty string exists.
     pub fn is_empty(&self) -> bool {
         self.len() <= 1
     }
@@ -146,7 +127,6 @@ impl fmt::Debug for IdStringPool {
     }
 }
 
-/// Trait for types that can be converted to an IdString via a pool.
 pub trait IntoIdString {
     fn into_id(self, pool: &IdStringPool) -> IdString;
 }

@@ -1,17 +1,13 @@
-//! Checkpoint save and build logic.
-
 use crate::context::Context;
 
 use super::restore::compute_fingerprint;
 use super::types::{CellPlacement, Checkpoint, CheckpointError, NetRoute, CHECKPOINT_VERSION};
 
-/// Save the current placement and routing state as a checkpoint.
 pub fn save(ctx: &Context, path: &std::path::Path) -> Result<(), CheckpointError> {
     let checkpoint = build_checkpoint(ctx);
     checkpoint.save_to_file(path)
 }
 
-/// Build a checkpoint from the current context state.
 pub fn build_checkpoint(ctx: &Context) -> Checkpoint {
     let chipdb = ctx.chipdb();
     let placements: Vec<CellPlacement> = ctx

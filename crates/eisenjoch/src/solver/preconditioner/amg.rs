@@ -1,13 +1,5 @@
-//! Smoothed Aggregation AMG preconditioner for graph Laplacians.
-//!
-//! SA-AMG is robust for irregular graphs with variable conductances (Kirchhoff networks):
-//! - Strength-of-connection aggregation (theta = 0.08)
-//! - Tentative prolongation preserves constant near-null space by construction
-//! - Jacobi-smoothed prolongation: P = (I - omega * D^{-1} * A) * P_tent
-//! - Galerkin coarse operator: A_c = P^T A P (SPD by construction)
-//! - Weighted Jacobi smoother (omega = 2/3)
-//!
-//! Single-pass hierarchy: aggregation + numerics built together level-by-level.
+//! Aggregation AMG preconditioner for graph Laplacians: strength-of-connection aggregation,
+//! unsmoothed tentative prolongation, Galerkin coarse operators, weighted Jacobi smoothing.
 
 use std::cell::UnsafeCell;
 
@@ -15,16 +7,14 @@ use dyn_stack::{MemStack, StackReq};
 use faer::matrix_free::LinOp;
 use faer::sparse::{SparseColMat, Triplet};
 
-/// Data for one SA-AMG level.
 struct Level {
     n: usize,
     diag: Vec<f64>,
     off_diag_pattern: Vec<(usize, usize)>,
     off_diag_values: Vec<f64>,
     inv_diag: Vec<f64>,
-    /// Full symmetric operator as faer CSC.
     operator_csc: SparseColMat<usize, f64>,
-    /// Smoothed prolongation P (fine × coarse) as faer CSC. None for coarsest level.
+    /// `None` on the coarsest level.
     prolongation_csc: Option<SparseColMat<usize, f64>>,
     n_coarse: usize,
 }
@@ -36,9 +26,6 @@ struct LevelWork {
     scratch: Vec<f64>,
 }
 
-/// Smoothed Aggregation AMG preconditioner.
-///
-/// Implements `faer::matrix_free::Precond<f64>` for use with faer's CG.
 pub struct AmgPreconditioner {
     levels: Vec<Level>,
     work: UnsafeCell<Vec<LevelWork>>,
@@ -55,7 +42,6 @@ const SMOOTH_ITERS: usize = 2;
 const THETA: f64 = 0.08;
 
 impl AmgPreconditioner {
-    /// Build SA-AMG hierarchy.
     pub fn setup(n: usize, diag: &[f64], off_diag: &[(usize, usize, f64)]) -> Self {
         let mut levels = Vec::new();
         let mut work_vec = Vec::new();
@@ -69,7 +55,6 @@ impl AmgPreconditioner {
                 break;
             }
 
-            // Build adjacency with values.
             let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); cur_n];
             for &(i, j, v) in &cur_off_diag {
                 adj[i].push((j, v));
@@ -88,16 +73,13 @@ impl AmgPreconditioner {
                 }
             }
 
-            // Greedy aggregation.
-            let mut agg = vec![usize::MAX; cur_n]; // aggregate assignment
+            let mut agg = vec![usize::MAX; cur_n];
             let mut n_agg = 0usize;
 
-            // Phase 1: seed aggregates from unaggregated nodes with unaggregated strong neighbors.
             for i in 0..cur_n {
                 if agg[i] != usize::MAX {
                     continue;
                 }
-                // Check all strong neighbors are unaggregated.
                 let all_free = strong_adj[i].iter().all(|&j| agg[j] == usize::MAX);
                 if !all_free {
                     continue;
@@ -110,12 +92,10 @@ impl AmgPreconditioner {
                 }
             }
 
-            // Phase 2: assign remaining nodes to neighbor's aggregate.
             for i in 0..cur_n {
                 if agg[i] != usize::MAX {
                     continue;
                 }
-                // Find strongest-connected aggregated neighbor.
                 let mut best_agg = usize::MAX;
                 let mut best_strength = 0.0f64;
                 for &(j, v) in &adj[i] {
@@ -127,7 +107,6 @@ impl AmgPreconditioner {
                 if best_agg != usize::MAX {
                     agg[i] = best_agg;
                 } else {
-                    // Isolated node: own aggregate.
                     agg[i] = n_agg;
                     n_agg += 1;
                 }
@@ -137,8 +116,7 @@ impl AmgPreconditioner {
                 break;
             }
 
-            // Tentative prolongation: P_tent[i, agg(i)] = 1.
-            // This preserves the constant near-null space: P_tent * 1 = 1.
+            // P_tent[i, agg(i)] = 1 keeps the constant near-null vector exact: P_tent · 1 = 1.
             let mut p_tent_triplets = Vec::with_capacity(cur_n);
             for (i, &agg_i) in agg[..cur_n].iter().enumerate() {
                 p_tent_triplets.push(Triplet {
@@ -151,8 +129,6 @@ impl AmgPreconditioner {
                 SparseColMat::<usize, f64>::try_new_from_triplets(cur_n, n_agg, &p_tent_triplets)
                     .unwrap();
 
-            // Smoothed prolongation: P = (I - omega * D^{-1} * A) * P_tent.
-            // Compute inv_diag.
             let diag_mean = cur_diag.iter().sum::<f64>() / cur_n.max(1) as f64;
             let inv_diag_cap = 1.0 / (1e-6 * diag_mean.abs().max(1e-12));
             let inv_diag: Vec<f64> = cur_diag
@@ -163,20 +139,16 @@ impl AmgPreconditioner {
                 })
                 .collect();
 
-            // Build operator CSC for this level.
             let off_diag_pattern: Vec<(usize, usize)> =
                 cur_off_diag.iter().map(|&(i, j, _)| (i, j)).collect();
             let off_diag_values: Vec<f64> = cur_off_diag.iter().map(|&(_, _, v)| v).collect();
             let operator_csc =
                 build_symmetric_csc(cur_n, &cur_diag, &off_diag_pattern, &off_diag_values);
 
-            // Use unsmoothed P_tent as prolongation.
-            // Smoothed P = (I - ω D^{-1} A) P_tent breaks null-space preservation
-            // when the system has regularization (A = L + εI), causing V-cycle
-            // to lose SPD property. P_tent exactly preserves the constant vector.
+            // Unsmoothed P_tent: smoothing breaks null-space preservation when A = L + εI,
+            // and the V-cycle loses SPD.
             let p_csc = p_tent;
 
-            // Galerkin: A_c = P^T A P (using faer sparse matmul).
             let (coarse_diag, coarse_off_diag) =
                 galerkin_coarse_operator(cur_n, n_agg, &cur_diag, &cur_off_diag, &p_csc);
 
@@ -203,7 +175,6 @@ impl AmgPreconditioner {
             cur_off_diag = coarse_off_diag;
         }
 
-        // Coarsest level.
         let off_diag_pattern: Vec<(usize, usize)> =
             cur_off_diag.iter().map(|&(i, j, _)| (i, j)).collect();
         let off_diag_values: Vec<f64> = cur_off_diag.iter().map(|&(_, _, v)| v).collect();
@@ -246,13 +217,12 @@ impl AmgPreconditioner {
         amg
     }
 
-    /// Update numeric values (full rebuild since aggregation depends on values).
+    /// Rebuilds the whole hierarchy, since aggregation depends on the values.
     pub fn update_values(&mut self, diag: &[f64], off_diag: &[(usize, usize, f64)]) {
         let n = self.levels[0].n;
         *self = Self::setup(n, diag, off_diag);
     }
 
-    /// Check if structure needs rebuild.
     pub fn needs_rebuild(&self, new_diag: &[f64], new_off_diag: &[(usize, usize, f64)]) -> bool {
         let lvl = &self.levels[0];
         if new_off_diag.len() != lvl.off_diag_pattern.len() {
@@ -278,7 +248,6 @@ impl AmgPreconditioner {
         diff_norm_sq.sqrt() / old_norm > 0.1
     }
 
-    /// Apply one V-cycle: z = M^{-1} r.
     pub fn v_cycle(&mut self, rhs: &[f64], z: &mut [f64]) {
         let work = self.work.get_mut();
         work[0].rhs.copy_from_slice(rhs);
@@ -293,7 +262,6 @@ impl AmgPreconditioner {
         let csc = &lvl.operator_csc;
 
         if level == levels.len() - 1 {
-            // Coarsest level: many Jacobi iterations.
             let wrk = &mut work[level];
             let iters = (n * 3).clamp(20, 200);
             for _ in 0..iters {
@@ -312,7 +280,6 @@ impl AmgPreconditioner {
         let p_csc = lvl.prolongation_csc.as_ref().unwrap();
         let n_coarse = lvl.n_coarse;
 
-        // Pre-smooth.
         for _ in 0..SMOOTH_ITERS {
             let wrk = &mut work[level];
             jacobi_smooth(
@@ -325,7 +292,6 @@ impl AmgPreconditioner {
             );
         }
 
-        // Residual: r = rhs - A*x.
         {
             let wrk = &mut work[level];
             let x_col = faer::MatRef::from_column_major_slice(&wrk.x, n, 1);
@@ -343,7 +309,6 @@ impl AmgPreconditioner {
             }
         }
 
-        // Restrict: rhs_coarse = P^T * r_fine.
         {
             let (work_fine, work_rest) = work.split_at_mut(level + 1);
             let wrk_fine = &work_fine[level];
@@ -363,10 +328,8 @@ impl AmgPreconditioner {
             );
         }
 
-        // Recurse.
         Self::v_cycle_level(levels, work, level + 1);
 
-        // Prolongate: x_fine += P * x_coarse.
         {
             let (work_fine, work_rest) = work.split_at_mut(level + 1);
             let wrk_fine = &mut work_fine[level];
@@ -384,7 +347,6 @@ impl AmgPreconditioner {
             );
         }
 
-        // Post-smooth.
         for _ in 0..SMOOTH_ITERS {
             let wrk = &mut work[level];
             jacobi_smooth(
@@ -535,7 +497,7 @@ impl faer::matrix_free::Precond<f64> for AmgPreconditioner {
     }
 }
 
-/// Build full symmetric CSC from diagonal + upper-triangle off-diagonal.
+/// `offdiag_pattern` holds the upper triangle only.
 fn build_symmetric_csc(
     n: usize,
     diag: &[f64],
@@ -566,9 +528,7 @@ fn build_symmetric_csc(
     SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &triplets).unwrap()
 }
 
-/// Compute Galerkin coarse operator A_c = P^T A P.
-///
-/// Returns (coarse_diag, coarse_off_diag) in upper-triangle format.
+/// A_c = Pᵀ A P as (diagonal, upper-triangle off-diagonal).
 fn galerkin_coarse_operator(
     n: usize,
     n_coarse: usize,
@@ -576,8 +536,6 @@ fn galerkin_coarse_operator(
     off_diag: &[(usize, usize, f64)],
     p_csc: &SparseColMat<usize, f64>,
 ) -> (Vec<f64>, Vec<(usize, usize, f64)>) {
-    // Extract P entries per row for efficient access.
-    // P is stored as CSC, convert to per-row.
     let mut p_rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     let p_ref = p_csc.as_ref();
     for col in 0..n_coarse {
@@ -586,12 +544,10 @@ fn galerkin_coarse_operator(
         }
     }
 
-    // A_c[ci, cj] = sum_{i,j} P[i,ci] * A[i,j] * P[j,cj]
     let mut coarse_diag = vec![0.0f64; n_coarse];
     let mut coarse_offdiag_map: std::collections::BTreeMap<(usize, usize), f64> =
         std::collections::BTreeMap::new();
 
-    // Diagonal contributions: A[i,i] * P[i,ci] * P[i,cj].
     for i in 0..n {
         let a_ii = diag[i];
         for k1 in 0..p_rows[i].len() {
@@ -605,13 +561,13 @@ fn galerkin_coarse_operator(
         }
     }
 
-    // Off-diagonal contributions: A[i,j] * P[i,ci] * P[j,cj] (symmetric: count both directions).
+    // `off_diag` is upper-triangle, so each entry stands for both (i,j) and (j,i).
     for &(i, j, a_ij) in off_diag {
         for &(ci, pi) in &p_rows[i] {
             for &(cj, pj) in &p_rows[j] {
                 let val = pi * a_ij * pj;
                 if ci == cj {
-                    coarse_diag[ci] += 2.0 * val; // both (i,j) and (j,i)
+                    coarse_diag[ci] += 2.0 * val;
                 } else {
                     let (lo, hi) = if ci < cj { (ci, cj) } else { (cj, ci) };
                     *coarse_offdiag_map.entry((lo, hi)).or_insert(0.0) += val;
@@ -620,7 +576,6 @@ fn galerkin_coarse_operator(
         }
     }
 
-    // Floor coarse diagonals.
     let fine_diag_mean = diag.iter().sum::<f64>() / n.max(1) as f64;
     let floor = 1e-3 * fine_diag_mean.abs().max(1e-12);
     for d in coarse_diag.iter_mut() {
@@ -637,7 +592,6 @@ fn galerkin_coarse_operator(
     (coarse_diag, coarse_off_diag)
 }
 
-/// Weighted Jacobi smoother: x += omega * D^{-1} * (rhs - A*x).
 fn jacobi_smooth(
     operator_csc: &SparseColMat<usize, f64>,
     inv_diag: &[f64],
@@ -661,13 +615,11 @@ fn jacobi_smooth(
     }
 }
 
-/// Dot product.
 pub fn dot(a: &[f64], b: &[f64]) -> f64 {
     debug_assert_eq!(a.len(), b.len());
     a.iter().zip(b.iter()).map(|(ai, bi)| ai * bi).sum()
 }
 
-/// Sparse matrix-vector product using (diag, off_diag) representation.
 pub fn spmv(diag: &[f64], off_diag: &[(usize, usize, f64)], x: &[f64], result: &mut [f64]) {
     let n = diag.len();
     for i in 0..n {
@@ -712,7 +664,6 @@ mod tests {
         let z_norm: f64 = z.iter().map(|v| v * v).sum::<f64>().sqrt();
         assert!(z_norm > 1e-10, "V-cycle result should be non-trivial");
 
-        // Check SPD: r^T z > 0.
         let rtz: f64 = rhs.iter().zip(z.iter()).map(|(r, z)| r * z).sum();
         assert!(rtz > 0.0, "V-cycle should be SPD, got rtz={:.6e}", rtz);
     }
@@ -800,19 +751,16 @@ mod tests {
 
     #[test]
     fn amg_irregular_graph_laplacian() {
-        // Irregular graph with variable conductances (mimics Kirchhoff network).
         let n = 100;
         let mut diag = vec![0.0f64; n];
         let mut off_diag = Vec::new();
 
-        // Chain backbone with unit conductance.
         for i in 0..n - 1 {
             diag[i] += 1.0;
             diag[i + 1] += 1.0;
             off_diag.push((i, i + 1, -1.0));
         }
 
-        // Long-range connections with 100x higher conductance.
         let strong_pairs = [(0, 50, 100.0), (10, 90, 50.0), (25, 75, 200.0)];
         for &(i, j, w) in &strong_pairs {
             diag[i] += w;
@@ -820,7 +768,6 @@ mod tests {
             off_diag.push((i, j, -w));
         }
 
-        // Small anchor.
         for d in diag.iter_mut() {
             *d += 0.01;
         }
@@ -852,17 +799,15 @@ mod tests {
 
     #[test]
     fn amg_kirchhoff_like_2d() {
-        // 2D grid with highly variable conductances (100x range).
         let nx = 20;
         let ny = 20;
         let n = nx * ny;
-        let mut diag = vec![0.01f64; n]; // small regularization
+        let mut diag = vec![0.01f64; n];
         let mut off_diag = Vec::new();
 
         for y in 0..ny {
             for x in 0..nx {
                 let i = y * nx + x;
-                // Horizontal.
                 if x + 1 < nx {
                     let j = y * nx + (x + 1);
                     let w = 1.0 + 99.0 * ((i * 7 + j * 13) % 100) as f64 / 100.0;
@@ -870,7 +815,6 @@ mod tests {
                     diag[j] += w;
                     off_diag.push((i, j, -w));
                 }
-                // Vertical.
                 if y + 1 < ny {
                     let j = (y + 1) * nx + x;
                     let w = 1.0 + 99.0 * ((i * 11 + j * 3) % 100) as f64 / 100.0;

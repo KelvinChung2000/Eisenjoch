@@ -1,20 +1,11 @@
-//! Golden tests for HeAP's `EquationSystem` and its solver.
-//!
-//! The fixture was produced by `fixtures/nextpnr_eqsys_golden.gen.cc`, which
-//! embeds nextpnr's `EquationSystem<double>` verbatim (upstream YosysHQ nextpnr
-//! `main` @ `4d235150`) and links against real Eigen, so the reference values
-//! come from the actual `ConjugateGradient<SparseMatrix<double>, Lower|Upper>`
-//! solve path. Regenerate with:
+//! Golden tests for HeAP's `EquationSystem` and its solver against nextpnr's
+//! `EquationSystem<double>` solved by Eigen's ConjugateGradient, as embedded in
+//! `fixtures/nextpnr_eqsys_golden.gen.cc`. Regenerate with:
 //!
 //! ```sh
 //! g++ -O0 -std=c++17 -I/usr/include/eigen3 \
 //!     nextpnr_eqsys_golden.gen.cc -o gen && ./gen > golden.txt
 //! ```
-//!
-//! This is the component of HeAP where "plausible but different" is otherwise
-//! undetectable: a CG that converges to the same *solution* by a different
-//! iteration path yields different intermediate placements, and HeAP feeds
-//! every intermediate back into spreading and legalisation.
 
 use eisenjoch::placer::heap::equation_system::EquationSystem;
 use std::collections::HashMap;
@@ -55,9 +46,8 @@ impl Frand {
     }
 }
 
-/// Build the same banded SPD system the generator builds: symmetric
-/// off-diagonal pairs plus a dominant diagonal, as the bound2bound net model
-/// produces.
+/// The generator's banded SPD system: symmetric off-diagonal pairs plus a dominant
+/// diagonal, as the bound2bound net model produces.
 fn build(n: i32, band: i32) -> EquationSystem {
     let mut es = EquationSystem::new(n as usize, n as usize);
     let mut r = Frand::new();
@@ -128,11 +118,8 @@ fn assert_close(got: &[f64], want: &[f64], eps: f64, what: &str) {
     }
 }
 
-/// Compare two solution vectors by relative L2 norm, `||got - want|| / ||want||`.
-///
-/// The right instrument for a linear solve: an element-wise bound punishes
-/// small components for absolute differences that are negligible against the
-/// vector as a whole, which says nothing about whether the two solvers agree.
+/// Assert `||got - want|| / ||want|| <= eps`; an element-wise bound would over-punish
+/// small components of a linear solve.
 fn assert_close_norm(got: &[f64], want: &[f64], eps: f64, what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: length mismatch");
     let diff: f64 = got
@@ -166,34 +153,21 @@ fn relative_residual(es: &EquationSystem, x: &[f64]) -> f64 {
     num / den
 }
 
-/// Two independently-compiled CG implementations do not agree bit for bit:
-/// Eigen vectorises its dot products, so the summation order differs and the
-/// iterates drift by roughly 1e-9 relative. When the solve tolerance is loose
-/// the iteration stops early, and that drift is preserved in the answer.
-///
-/// So each case is checked by relative L2 norm against its own solve
-/// tolerance -- the two answers must agree at least as closely as the accuracy
-/// either was asked for, which is the strongest statement that means anything
-/// about an iterative solver stopped early -- and each is additionally required
-/// to *meet* that requested residual.
-///
-/// The real proof of algorithmic equivalence is
-/// [`solve_converges_to_the_same_answer_as_eigen`] below: run both to 1e-13 and
-/// they agree to 1e-12. A wrong preconditioner, a different convergence test or
-/// a reordered update would not converge to the same point at any tolerance.
+/// Eigen vectorises its dot products, so early-stopped iterates drift ~1e-9 from ours:
+/// each case must agree within its own solve tolerance and also meet that residual.
+/// [`solve_converges_to_the_same_answer_as_eigen`] checks equivalence at 1e-13.
 fn eps_for(tol: f32) -> f64 {
     tol as f64
 }
 
-/// Used where the comparison is against an exactly-known answer rather than
-/// against an early-stopped Eigen iterate.
+/// For exactly-known answers rather than early-stopped Eigen iterates.
 const EXACT_EPS: f64 = 1e-12;
 
 #[test]
 fn solve_matches_eigen() {
     let golden = load_golden();
 
-    // (n, band, tolerance) -- from a 1x1 system up to 100x100 with bandwidth 5.
+    // (n, band, tolerance)
     let cases = [
         (1i32, 0i32, 1e-5f32, "solve 1 0 1e-05"),
         (2, 1, 1e-5, "solve 2 1 1e-05"),
@@ -229,10 +203,8 @@ fn solve_matches_eigen() {
 
 #[test]
 fn solve_converges_to_the_same_answer_as_eigen() {
-    // Run both implementations essentially to convergence. Any genuine
-    // algorithmic difference -- preconditioner, convergence test, update order
-    // -- survives tightening the tolerance; floating-point summation order does
-    // not.
+    // Near full convergence only a genuine algorithmic difference survives, not
+    // floating-point summation order.
     let golden = load_golden();
 
     for (n, band, key) in [
@@ -256,8 +228,7 @@ fn solve_converges_to_the_same_answer_as_eigen() {
 
 #[test]
 fn solve_with_nonzero_guess_matches_eigen() {
-    // Exercises the warm start: HeAP always re-solves from the previous
-    // placement, never from zero.
+    // HeAP re-solves from the previous placement, never from zero.
     let golden = load_golden();
     let want: Vec<f64> = golden["solve_guess 20 3 1e-06"]
         .iter()
@@ -338,8 +309,7 @@ fn zero_rhs_gives_zero_solution() {
 
 #[test]
 fn diagonal_system_solves_exactly() {
-    // A sanity check independent of the golden data: for a diagonal matrix the
-    // Jacobi preconditioner is exact, so CG converges in one step.
+    // Jacobi is exact for a diagonal matrix, so CG converges in one step.
     let mut es = EquationSystem::new(3, 3);
     es.add_coeff(0, 0, 2.0);
     es.add_coeff(1, 1, 4.0);

@@ -1,10 +1,6 @@
-//! Generic `opt_trans` trace driver: run the placer on any (chipdb, design)
-//! pair and let the per-iter `E_decomp` lines out on stderr.
-//!
-//! Both paths are required env vars and a missing one is a hard error, not a
-//! default.
-//! FPGA01 in particular lives only in the main checkout: `benchmark/**/*.json`
-//! is gitignored, so it never materialises inside a worktree.
+//! Run `opt_trans` on any (chipdb, design) pair, printing per-iteration `E_decomp`
+//! lines on stderr. Both env vars are required; `benchmark/**/*.json` is gitignored,
+//! so the designs exist only in the main checkout.
 //!
 //!   EISENJOCH_OT_TRACE_CHIPDB=chip_database/xc7_large.bin \
 //!   EISENJOCH_OT_TRACE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
@@ -27,9 +23,7 @@ fn required(var: &str) -> String {
     env::var(var).unwrap_or_else(|_| panic!("{var} must be set"))
 }
 
-/// Background RSS sampler. Prints VmRSS/VmHWM every 250ms on stderr so the
-/// growth curve interleaves with the placer's own phase markers. Diagnostic
-/// only -- this driver is a measurement vehicle, not a shipped path.
+/// Prints VmRSS/VmHWM every 250ms on stderr, interleaved with the placer's phase markers.
 fn spawn_rss_sampler() {
     std::thread::spawn(|| {
         let t0 = std::time::Instant::now();
@@ -58,12 +52,8 @@ fn spawn_rss_sampler() {
     });
 }
 
-/// Router-agnostic congestion of the placement currently bound in `ctx`.
-///
-/// Demand is one Bresenham line per driver-sink pair and capacity is the
-/// chipdb wire count over four, so the absolute ratio is an overcount on
-/// high-fanout nets. It is comparable between two placements of the same
-/// design on the same device, which is what it is used for here.
+/// Router-agnostic congestion: one Bresenham line per driver-sink pair against a quarter
+/// of the chipdb wire count. Overcounts high fanout; compare only placements of one design.
 fn report_congestion(ctx: &eisenjoch::context::Context, tag: &str) {
     use eisenjoch::metrics::congestion::estimate_congestion;
     let report = estimate_congestion(ctx, 1.0);
@@ -111,17 +101,15 @@ fn main() {
         report_interval: 1,
         ..OptTransPlacerCfg::default()
     };
-    // Everything else — iteration count, hardening step, BPR alpha, sweep
-    // mode — comes from the placer's own env overrides so an arm is exactly
-    // the set of vars named on the command line.
+    // Every other knob comes from the placer's env overrides, so an arm is exactly the
+    // vars on the command line.
     cfg.apply_env_overrides();
     eprintln!(
         "cfg: max_outer_iters={} blend_alpha={} hardening_step={} graph_model={:?}",
         cfg.max_outer_iters, cfg.blend_alpha, cfg.hardening_step, cfg.graph_model,
     );
 
-    // Timed the same way `heap_trace_design` times its placer, so the two
-    // numbers can be divided: the placer call and nothing around it.
+    // Times only the placer call, as `heap_trace_design` does.
     let t_place = std::time::Instant::now();
     PlacerOptTrans.place(&mut ctx, &cfg).expect("place");
     let place_secs = t_place.elapsed().as_secs_f64();

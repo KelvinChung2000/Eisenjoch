@@ -23,10 +23,6 @@ fn setup_simple_ctx(ctx: &mut eisenjoch::context::Context) {
         .add_port(port_i, PortType::In);
 }
 
-// =====================================================================
-// Helper function tests (unchanged)
-// =====================================================================
-
 #[test]
 fn get_net_for_port_connected() {
     let mut ctx = common::make_context();
@@ -176,10 +172,6 @@ fn is_single_fanout_false_no_users() {
     assert!(!is_single_fanout(&ctx, net_idx));
 }
 
-// =====================================================================
-// Constant packing tests (unchanged)
-// =====================================================================
-
 #[test]
 fn pack_constants_creates_gnd_vcc() {
     let mut ctx = common::make_context();
@@ -199,10 +191,6 @@ fn pack_constants_idempotent() {
     passes::pack_constants(&mut ctx).unwrap();
     assert!(ctx.design.cell_by_name(ctx.id("$PACKER_GND")).is_some());
 }
-
-// =====================================================================
-// IO packing tests (unchanged)
-// =====================================================================
 
 fn setup_io_cell(
     ctx: &mut eisenjoch::context::Context,
@@ -254,10 +242,6 @@ fn pack_io_leaves_non_io_cells_alone() {
     assert_eq!(ctx.design.cell(cell_idx).cell_type, lut_type);
 }
 
-// =====================================================================
-// Cell removal tests (unchanged)
-// =====================================================================
-
 #[test]
 fn remove_cell_marks_dead() {
     let mut ctx = common::make_context();
@@ -275,10 +259,6 @@ fn remove_cell_nonexistent_is_noop() {
     ctx.design.remove_cell(bogus);
 }
 
-// =====================================================================
-// Database-driven packer tests (new)
-// =====================================================================
-
 use eisenjoch::packer::extractor::{CellTags, Extractor, SharedWireExtractor, TileTypeExtractor};
 use eisenjoch::packer::rules;
 use eisenjoch::packer::tagger::CellTagger;
@@ -289,7 +269,6 @@ fn tagger_extracts_compatible_tile_types_on_example_chipdb() {
     let cell_idx = ctx.design.add_cell(ctx.id("lut0"), ctx.id("LUT6"));
     let mut tags = CellTags::default();
     TileTypeExtractor.extract(&ctx, cell_idx, &mut tags);
-    // LUT6 should be found in at least one tile type
     assert!(!tags.compatible_tile_types.is_empty());
 }
 
@@ -297,7 +276,6 @@ fn tagger_extracts_compatible_tile_types_on_example_chipdb() {
 fn tagger_extracts_shared_wire_constraints_on_example_chipdb() {
     let mut ctx = common::make_example_context();
 
-    // Create a DFF cell with a CLK port connected to a net
     let cell_idx = ctx.design.add_cell(ctx.id("ff0"), ctx.id("DFF"));
     let clk_port = ctx.id("CLK");
     ctx.design
@@ -306,25 +284,18 @@ fn tagger_extracts_shared_wire_constraints_on_example_chipdb() {
     let net_idx = ctx.design.add_net(ctx.id("clk_net"));
     connect_port(&mut ctx, cell_idx, clk_port, net_idx);
 
-    // First extract tile types, then shared wires
     let mut tags = CellTags::default();
     TileTypeExtractor.extract(&ctx, cell_idx, &mut tags);
     SharedWireExtractor.extract(&ctx, cell_idx, &mut tags);
 
-    // If the chipdb has shared CLK wires (multiple BEL pins on CLK wire),
-    // we should get SharedWire constraints. Otherwise this is just a smoke test.
-    // The important thing is it doesn't crash.
+    // Smoke test: whether SharedWire constraints appear depends on the chipdb.
 }
 
 #[test]
 fn derive_rules_from_topology_on_example_chipdb() {
     let ctx = common::make_example_context();
     let derived = rules::derive_rules_from_topology(&ctx);
-    // The example chipdb has shared wires (e.g., CLK wire connecting to
-    // both LUT6 and DFF bels), so topology derivation should find rules.
-    // Even if it finds none, the function should not crash.
-    // On a real chipdb with shared wires, we expect rules.
-    // (The exact count depends on the chipdb content.)
+    // Smoke test: the derived rule count depends on the chipdb.
     let _ = derived;
 }
 
@@ -332,7 +303,6 @@ fn derive_rules_from_topology_on_example_chipdb() {
 fn get_packing_rules_on_example_chipdb() {
     let ctx = common::make_example_context();
     let all_rules = rules::get_packing_rules(&ctx);
-    // Should get rules from topology (example chipdb has no extra_data packing rules)
     let _ = all_rules;
 }
 
@@ -340,8 +310,7 @@ fn get_packing_rules_on_example_chipdb() {
 fn shared_wire_validator_allows_same_net() {
     let mut ctx = common::make_context();
 
-    // Use different cell types so site capacity validator doesn't reject
-    // (minimal chipdb has 1 LUT6 BEL per tile, so two LUT6s would exceed capacity)
+    // The minimal chipdb has one LUT6 BEL per tile, so two LUT6s would exceed capacity.
     let c1 = ctx.design.add_cell(ctx.id("c1"), ctx.id("LUT6"));
     let c2 = ctx.design.add_cell(ctx.id("c2"), ctx.id("DFF"));
 
@@ -349,8 +318,7 @@ fn shared_wire_validator_allows_same_net() {
     tagger.tag_cell(&ctx, c1);
     tagger.tag_cell(&ctx, c2);
 
-    // Should pass: no shared wire constraints and DFF has no compatible tile types
-    // in minimal chipdb (only LUT6 exists), so capacity check is skipped
+    // DFF has no compatible tile type in the minimal chipdb, so capacity is not checked.
     assert!(tagger.check_packing(&ctx, c1, c2).is_ok());
 }
 
@@ -365,13 +333,8 @@ fn site_capacity_validator_allows_within_limit() {
     tagger.tag_cell(&ctx, c1);
     tagger.tag_cell(&ctx, c2);
 
-    // Minimal chipdb has 1 LUT6 BEL per tile type. c1 is not yet in a cluster,
-    // so the count of LUT6s in its cluster is effectively 0 or 1.
-    // The validator checks whether adding another LUT6 exceeds tile capacity.
+    // Smoke test: the verdict depends on the minimal chipdb's BEL count.
     let result = tagger.check_packing(&ctx, c1, c2);
-    // Whether this passes or fails depends on the minimal chipdb BEL count.
-    // With 1 LUT6 per tile, adding a second should be rejected.
-    // This verifies the validator actually runs.
     let _ = result;
 }
 
@@ -411,13 +374,10 @@ fn apply_packing_rule_creates_cluster() {
         is_absolute: false,
     };
 
-    // Apply the rule directly
     let applied = eisenjoch::packer::pack_default(&mut ctx);
     assert!(applied.is_ok());
 
-    // We can't directly call apply_packing_rule (it's private), but
-    // pack_default will pick up the rule if topology derives one.
-    // Instead, verify the rule struct is well-formed.
+    // apply_packing_rule is private; check the rule is well-formed instead.
     assert!(rule.is_local());
     assert!(!rule.is_chain());
 }
@@ -432,7 +392,6 @@ fn full_pack_default_on_empty_design() {
 fn full_pack_default_with_cells_on_example_chipdb() {
     let mut ctx = common::make_example_context();
 
-    // Create a LUT6 driving a DFF via a shared output
     let lut_type = ctx.id("LUT6");
     let dff_type = ctx.id("DFF");
     let f_port = ctx.id("F");
@@ -450,9 +409,7 @@ fn full_pack_default_with_cells_on_example_chipdb() {
     let result = pack_default(&mut ctx);
     assert!(result.is_ok());
 
-    // If the chipdb topology produces a rule for LUT6:F -> DFF:D,
-    // these cells should be clustered. Otherwise they remain unclustered.
-    // Either way, the packer should not crash.
+    // Smoke test: clustering depends on whether the topology yields a LUT6:F -> DFF:D rule.
 }
 
 #[test]
@@ -460,16 +417,13 @@ fn full_pack_creates_clusters_on_example_chipdb() {
     let mut ctx = common::make_example_context();
     ctx.populate_bel_buckets();
 
-    // Check what rules the example chipdb provides
     let rules_list = rules::get_packing_rules(&ctx);
 
     if rules_list.is_empty() {
-        // No rules = no clustering expected, just verify no crash
         assert!(pack_default(&mut ctx).is_ok());
         return;
     }
 
-    // Use the first rule to create matching cells and verify clustering
     let rule = &rules_list[0];
     let drv_type = rule.driver.cell_type;
     let usr_type = rule.user.cell_type;
@@ -487,7 +441,6 @@ fn full_pack_creates_clusters_on_example_chipdb() {
 
     assert!(pack_default(&mut ctx).is_ok());
 
-    // Check that the cells are clustered together
     let drv_cluster = ctx.design.cell(drv).cluster;
     let usr_cluster = ctx.design.cell(usr).cluster;
     assert!(drv_cluster.is_some(), "driver cell should be in a cluster");
@@ -496,7 +449,6 @@ fn full_pack_creates_clusters_on_example_chipdb() {
         "driver and user should be in the same cluster"
     );
 
-    // Verify constraint fields
     let drv_cell = ctx.design.cell(drv);
     assert_eq!(drv_cell.constr_z, rule.base_z);
     let usr_cell = ctx.design.cell(usr);
@@ -573,9 +525,8 @@ fn packing_rule_local_vs_chain() {
 #[test]
 fn chipdb_shared_wires_in_tile_type() {
     let ctx = common::make_context();
-    // Minimal chipdb tile type 0 has 2 wires, each with at most 1 BEL pin
     let shared = ctx.chipdb().shared_wires_in_tile_type(0);
-    // No shared wires in minimal chipdb (each wire has 0 or 1 bel pin)
+    // Minimal chipdb wires have at most one BEL pin each.
     assert!(shared.is_empty());
 }
 
@@ -583,7 +534,7 @@ fn chipdb_shared_wires_in_tile_type() {
 fn chipdb_compatible_tile_types_for_bel_type() {
     let ctx = common::make_context();
     let compatible = ctx.chipdb().compatible_tile_types_for_bel_type("LUT6");
-    assert_eq!(compatible, vec![0]); // tile type 0 has LUT6
+    assert_eq!(compatible, vec![0]);
 }
 
 #[test]
@@ -609,10 +560,6 @@ fn pack_remaining_passes_through() {
     passes::pack_remaining(&mut ctx).unwrap();
     assert!(ctx.design.cell(cell_idx).alive);
 }
-
-// =====================================================================
-// Example chipdb-specific query tests
-// =====================================================================
 
 #[test]
 fn example_chipdb_shared_wires_exist() {

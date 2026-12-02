@@ -1,12 +1,6 @@
-"""Compare all four placers (HeAP, SA, Hydraulic, ElectroPlace) on benchmarks.
+"""Compare HPWL, runtime, density and congestion of the HeAP, SA, Hydraulic and ElectroPlace placers.
 
 Usage: python compare_placers.py [--benchmark ch_intrinsics] [--size 20x20]
-
-Runs each placer and reports:
-  - HPWL (half-perimeter wirelength)
-  - Runtime (seconds)
-  - Max density
-  - Max congestion
 """
 
 import argparse
@@ -45,7 +39,6 @@ def run_comparison(chipdb_path, json_path, placers, seed=1):
             ctx.place(eisenjoch.PlaceOptions(placer=placer_name, seed=seed))
             elapsed = time.time() - start
 
-            # Collect metrics
             hpwl = ctx.total_hpwl()
             density = ctx.placement_density(window=10)
             max_density = density["max_density"]
@@ -91,7 +84,6 @@ def print_comparison_table(results):
                 f"{data['max_density']:>10.3f} {data['max_congestion']:>10.3f}"
             )
 
-    # Compute relative metrics (normalized to HeAP if available)
     if "heap" in results and "error" not in results["heap"]:
         base = results["heap"]
         print(f"\n{'Relative to HeAP:'}")

@@ -1,25 +1,17 @@
-//! Nesterov accelerated gradient descent solver.
-//!
-//! Uses the FISTA (Fast Iterative Shrinkage-Thresholding Algorithm) momentum
-//! sequence for O(1/k^2) convergence on smooth convex objectives. Includes
-//! Lipschitz-based step size estimation and adaptive restart for non-convex
-//! regions (ePlace/DREAMPlace/OpenROAD style).
+//! FISTA-accelerated gradient descent with Lipschitz step estimation and adaptive restart.
 
-/// Minimum gradient norm denominator to avoid division by zero.
 const GRAD_EPSILON: f64 = 1e-30;
 
-/// Nesterov accelerated gradient descent solver with FISTA momentum.
 pub struct NesterovSolver {
     x: Vec<f64>,
     x_prev: Vec<f64>,
     step_size: f64,
     iter: usize,
-    /// FISTA sequence parameter (starts at 1.0, grows each step).
+    /// FISTA sequence parameter, starting at 1.0.
     a: f64,
 }
 
 impl NesterovSolver {
-    /// Create a new solver with `n` variables and the given initial step size.
     pub fn new(n: usize, step_size: f64) -> Self {
         Self {
             x: vec![0.0; n],
@@ -30,21 +22,13 @@ impl NesterovSolver {
         }
     }
 
-    /// Perform one Nesterov step given the gradient evaluated at the look-ahead point.
-    ///
-    /// The caller should:
-    /// 1. Compute the look-ahead point via `look_ahead()`
-    /// 2. Evaluate the gradient at that point
-    /// 3. Call `step()` with that gradient
-    ///
-    /// Returns the L2 norm of the step (for convergence checking).
+    /// `grad` must be evaluated at [`Self::look_ahead`]. Returns the L2 norm of the step.
     pub fn step(&mut self, grad: &[f64]) -> f64 {
         let n = self.x.len();
         debug_assert_eq!(grad.len(), n);
 
         self.iter += 1;
 
-        // FISTA momentum sequence
         let a_next = (1.0 + (1.0 + 4.0 * self.a * self.a).sqrt()) / 2.0;
         let momentum = (self.a - 1.0) / a_next;
         self.a = a_next;
@@ -63,7 +47,7 @@ impl NesterovSolver {
         step_norm_sq.sqrt()
     }
 
-    /// Clamp all internal positions (current and previous) to [lo, hi].
+    /// Clamps both the current and the previous positions.
     pub fn clamp_positions_range(&mut self, lo: f64, hi: f64) {
         for i in 0..self.x.len() {
             self.x[i] = self.x[i].clamp(lo, hi);
@@ -71,7 +55,6 @@ impl NesterovSolver {
         }
     }
 
-    /// Current FISTA momentum coefficient.
     fn momentum(&self) -> f64 {
         if self.iter == 0 {
             0.0
@@ -81,17 +64,13 @@ impl NesterovSolver {
         }
     }
 
-    /// Get the look-ahead point where the gradient should be evaluated.
-    ///
-    /// Returns a newly allocated vector. For zero-allocation usage, use
-    /// `look_ahead_into()`.
+    /// Point where the caller evaluates the gradient for the next [`Self::step`].
     pub fn look_ahead(&self) -> Vec<f64> {
         let mut y = vec![0.0; self.x.len()];
         self.look_ahead_into(&mut y);
         y
     }
 
-    /// Write the look-ahead point into the provided buffer.
     pub fn look_ahead_into(&self, y: &mut [f64]) {
         debug_assert_eq!(y.len(), self.x.len());
         let momentum = self.momentum();
@@ -100,28 +79,22 @@ impl NesterovSolver {
         }
     }
 
-    /// Current positions (solution vector).
     pub fn positions(&self) -> &[f64] {
         &self.x
     }
 
-    /// Mutable access to current positions.
     pub fn positions_mut(&mut self) -> &mut [f64] {
         &mut self.x
     }
 
-    /// Set positions directly (also resets x_prev to the same values).
+    /// Also resets the previous positions, dropping momentum.
     pub fn set_positions(&mut self, x: &[f64]) {
         debug_assert_eq!(x.len(), self.x.len());
         self.x.copy_from_slice(x);
         self.x_prev.copy_from_slice(x);
     }
 
-    /// Adaptive restart: reset momentum if gradient opposes the step direction.
-    ///
-    /// If grad . (x - x_prev) > 0, the momentum is pushing against the gradient,
-    /// so we restart by setting x_prev = x and resetting both the iteration counter
-    /// and the FISTA parameter `a`.
+    /// Restarts momentum when grad · (x - x_prev) > 0, i.e. momentum opposes descent.
     pub fn adaptive_restart(&mut self, grad: &[f64]) {
         let n = self.x.len();
         debug_assert_eq!(grad.len(), n);
@@ -138,36 +111,27 @@ impl NesterovSolver {
         }
     }
 
-    /// Current step size.
     pub fn step_size(&self) -> f64 {
         self.step_size
     }
 
-    /// Set the step size.
     pub fn set_step_size(&mut self, step_size: f64) {
         self.step_size = step_size;
     }
 
-    /// Current iteration count.
     pub fn iter_count(&self) -> usize {
         self.iter
     }
 
-    /// Number of variables.
     pub fn len(&self) -> usize {
         self.x.len()
     }
 
-    /// Whether the solver has zero variables.
     pub fn is_empty(&self) -> bool {
         self.x.is_empty()
     }
 
-    /// Estimate step size using Lipschitz constant from consecutive gradients.
-    ///
-    /// Computes step = ||x - x_prev|| / ||grad - prev_grad||, which approximates
-    /// the inverse Lipschitz constant of the gradient (1/L). This is the theoretically
-    /// optimal step size for FISTA on L-smooth functions.
+    /// ‖Δx‖ / ‖Δgrad‖, an estimate of 1/L for the gradient's Lipschitz constant L.
     pub fn lipschitz_step_size(&self, prev_grad: &[f64], curr_grad: &[f64]) -> f64 {
         let n = self.x.len();
         debug_assert_eq!(prev_grad.len(), n);
@@ -190,12 +154,7 @@ impl NesterovSolver {
         }
     }
 
-    /// Estimate step size using the Barzilai-Borwein method.
-    ///
-    /// Given the previous gradient and current gradient, estimates a good step size:
-    /// step = |dx . dx| / |dx . dg| (BB1 formula)
-    ///
-    /// Returns the estimated step size, or None if the estimate is degenerate.
+    /// Barzilai-Borwein BB1 step |Δx·Δx| / |Δx·Δg|; `None` when degenerate.
     pub fn bb_step_size(&self, prev_grad: &[f64], curr_grad: &[f64]) -> Option<f64> {
         let n = self.x.len();
         debug_assert_eq!(prev_grad.len(), n);
@@ -217,7 +176,6 @@ impl NesterovSolver {
         }
     }
 
-    /// Current FISTA parameter value.
     pub fn fista_param(&self) -> f64 {
         self.a
     }
@@ -229,14 +187,12 @@ mod tests {
 
     #[test]
     fn quadratic_minimization() {
-        // Minimize f(x) = 0.5 * (x0^2 + x1^2), gradient = (x0, x1)
-        // Optimal: (0, 0)
         let mut solver = NesterovSolver::new(2, 0.1);
         solver.set_positions(&[5.0, 3.0]);
 
         for _ in 0..500 {
             let y = solver.look_ahead();
-            let grad = vec![y[0], y[1]]; // grad f = (x0, x1)
+            let grad = vec![y[0], y[1]];
             solver.step(&grad);
         }
 

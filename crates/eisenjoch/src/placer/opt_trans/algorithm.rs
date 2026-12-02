@@ -1,8 +1,5 @@
-//! Main Beckmann OT placement algorithm.
-//!
-//! Uses inner/outer decomposition: expensive Dial-logit solves in the outer
-//! loop cache soft-cost fields, cheap discrete coordinate descent in the inner
-//! loop moves cells to minimum-cost grid nodes.
+//! Beckmann OT placement: outer Dial-logit solves cache soft-cost fields, inner
+//! discrete coordinate descent moves cells to minimum-cost nodes.
 
 use crate::common::IdString;
 use crate::context::Context;
@@ -19,7 +16,6 @@ use super::coord_descent::DcdInputs;
 use super::network::PipeNetwork;
 use super::resistance::ResistanceModel;
 
-/// Main Beckmann OT placement using inner/outer coordinate descent.
 pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(), PlacerError> {
     let mut cfg = cfg.clone();
     cfg.apply_env_overrides();
@@ -119,11 +115,8 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         n, target_scale
     );
 
-    // Multi-start warm-up: try several random initial placements with a short
-    // DCD each, keep the lowest-energy one as the starting point for the full
-    // run. Empirically the energy landscape has multiple basins that differ
-    // by 30-40% in final energy; picking among warmups avoids the lottery
-    // of single-seed initialization.
+    // `EISENJOCH_OT_WARMUP_STARTS`: run N short random-start DCDs and keep the
+    // lowest-energy one; the energy landscape has several basins.
     let warmup_starts = crate::env::var::<usize>("EISENJOCH_OT_WARMUP_STARTS").unwrap_or(0);
     let warmup_iters = crate::env::var::<usize>("EISENJOCH_OT_WARMUP_ITERS").unwrap_or(5);
 
@@ -139,16 +132,12 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         for k in 0..warmup_starts {
             let mut wx = cell_x.clone();
             let mut wy = cell_y.clone();
-            // Re-shuffle the BEL bindings under a per-warmup seed to give
-            // each candidate a different initial layout. Cells stay within
-            // their valid bucket; only WHICH valid BEL is picked changes.
+            // Cells stay in their valid bucket; only which valid BEL they get changes.
             let warmup_seed = cfg
                 .seed
                 .wrapping_add(k as u64)
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15);
             ctx.reseed_rng(warmup_seed);
-            // Unbind movable cells, rebind randomly via prepare_discrete's
-            // helper, then re-read positions.
             for &cid in &idx_to_cell {
                 if let Some(bel) = ctx.design.cell(cid).bel {
                     if !ctx.design.cell(cid).bel_strength.is_locked() {
@@ -163,7 +152,6 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
                 wy.par_iter_mut().for_each(|v| *v -= network.y0 as f64);
             });
 
-            // Fresh dynamic state for the warmup attempt.
             network.reset();
 
             let mut warmup_cfg = cfg.clone();
@@ -217,11 +205,8 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     let phys_x: Vec<f64> = cell_x.iter().map(|x| x + network.x0 as f64).collect();
     let phys_y: Vec<f64> = cell_y.iter().map(|y| y + network.y0 as f64).collect();
 
-    // Two full wirelength passes that no placement decision reads. HeAP's
-    // driver computes its equivalent after stopping the clock, so keeping
-    // them inside `place()` charged us for measurement HeAP is not charged
-    // for. `EISENJOCH_OT_REPORT_HPWL=1` puts them back for anything that parses
-    // the lines.
+    // `EISENJOCH_OT_REPORT_HPWL=1`: report two wirelength passes no placement
+    // decision reads; off by default so place time excludes measurement.
     let report_hpwl = crate::env::flag("EISENJOCH_OT_REPORT_HPWL");
     if report_hpwl {
         let pre_legal_hpwl = continuous_hpwl(ctx, &cell_to_idx, &phys_x, &phys_y);
@@ -284,10 +269,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     if report_hpwl {
         report::report_post_legalization(ctx);
     }
-    // Ranking 105 000 nets by wirelength is a diagnostic, and it cost 1.5s of
-    // the 5.3s run -- more than legalisation. HeAP's driver computes its
-    // equivalent after stopping the clock, so leaving this on by default made
-    // every place-time comparison against it wrong by that much.
+    // `EISENJOCH_OT_REPORT_TOP_NETS`: costly wirelength ranking, off by default.
     if crate::env::flag("EISENJOCH_OT_REPORT_TOP_NETS") {
         report::report_top_net_hpwl(ctx, 10);
     }
@@ -304,9 +286,6 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     Ok(())
 }
 
-/// Dump distribution stats for continuous positions: centroid, std dev,
-/// bounding box, and a coarse occupancy histogram. Useful for tracing
-/// where cells actually end up at each pipeline stage.
 fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64) {
     let n = x.len();
     if n == 0 {
@@ -336,7 +315,6 @@ fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64
             max_yv = y[i];
         }
     }
-    // 8x8 coarse occupancy
     let bw = (max_x + 1.0) / 8.0;
     let bh = (max_y + 1.0) / 8.0;
     let mut bins = [[0u32; 8]; 8];
@@ -345,7 +323,6 @@ fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64
         let by = ((y[i] / bh).floor() as i32).clamp(0, 7) as usize;
         bins[by][bx] += 1;
     }
-    // Within-1-tile-of-centroid fraction
     let mut piled = 0u32;
     for i in 0..n {
         let dx = (x[i] - mean_x).abs();
@@ -367,10 +344,7 @@ fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64
     }
 }
 
-/// Compute HPWL from continuous (physical) cell positions, mirroring
-/// `metrics::wirelength::total_hpwl` but reading from `cell_x`/`cell_y`
-/// indexed by `cell_to_idx`. Cluster children move rigidly with their root,
-/// so their pin position is `root_pos + (constr_x, constr_y)`.
+/// HPWL from continuous cell positions; mirrors `metrics::wirelength::total_hpwl`.
 fn continuous_hpwl(
     ctx: &Context,
     cell_to_idx: &rustc_hash::FxHashMap<crate::netlist::CellId, usize>,

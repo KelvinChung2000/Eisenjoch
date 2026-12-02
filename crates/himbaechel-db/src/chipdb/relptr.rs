@@ -1,19 +1,10 @@
-//! Relative pointer types for zero-copy access to binary chip database data.
-//!
-//! These types are used to represent self-referential pointers within the
-//! memory-mapped binary format. The offset field stores a byte offset relative
-//! to the address of the offset field itself.
+//! Self-relative pointers into the chipdb blob: each offset counts from the offset field itself.
 
 use std::fmt;
 use std::marker::PhantomData;
 
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
-/// A relative pointer to a single value of type `T`.
-///
-/// The pointer is stored as an `i32` offset relative to the address of the
-/// `offset` field itself. This allows the binary format to be loaded at any
-/// base address without relocation.
 #[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct RelPtr<T> {
@@ -22,9 +13,6 @@ pub struct RelPtr<T> {
 }
 
 impl<T> RelPtr<T> {
-    /// Resolve this relative pointer to an absolute pointer.
-    ///
-    /// Computes `(address_of_self + offset)` to get the absolute address.
     #[inline]
     pub fn get(&self) -> *const T {
         let self_addr = std::ptr::addr_of!(self.offset) as usize;
@@ -32,7 +20,6 @@ impl<T> RelPtr<T> {
         self_addr.wrapping_add(offset as isize as usize) as *const T
     }
 
-    /// Returns true if this pointer has a zero offset (likely null/empty).
     #[inline]
     pub fn is_null(&self) -> bool {
         let offset = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.offset)) };
@@ -51,10 +38,6 @@ impl<T> fmt::Debug for RelPtr<T> {
 unsafe impl<T: Send> Send for RelPtr<T> {}
 unsafe impl<T: Sync> Sync for RelPtr<T> {}
 
-/// A relative pointer to a slice of `T` values.
-///
-/// Combines a relative offset (to the first element) with a length, providing
-/// access to a contiguous array of `T` values in the binary format.
 #[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct RelSlice<T> {
@@ -64,10 +47,8 @@ pub struct RelSlice<T> {
 }
 
 impl<T> RelSlice<T> {
-    /// Resolve this relative slice to a Rust slice reference.
-    ///
-    /// Sound for a `RelSlice` inside a `ChipDb`'s validated buffer, which holds
-    /// every non-empty range in bounds and aligned for `T`.
+    /// Sound for a `RelSlice` inside a `ChipDb`'s validated buffer, which keeps every non-empty
+    /// range in bounds and aligned for `T`.
     #[inline]
     pub fn get(&self) -> &[T] {
         let self_addr = std::ptr::addr_of!(self.offset) as usize;
@@ -80,14 +61,12 @@ impl<T> RelSlice<T> {
         unsafe { std::slice::from_raw_parts(ptr, length as usize) }
     }
 
-    /// Returns the number of elements.
     #[inline]
     pub fn len(&self) -> usize {
         let length = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.length)) };
         length as usize
     }
 
-    /// Returns true if the slice is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0

@@ -1,22 +1,11 @@
-//! Per-tile-type PIP graph + boundary-wire classification.
-//!
-//! Shared between `placer::opt_trans` (switch-matrix cost cache) and
-//! `router::search::lookahead` (per-class span heuristic). Both consumers need:
-//!   * A CSR of intra-tile PIP connectivity keyed by wire index.
-//!   * Each boundary wire's dominant-axis `Side` and `span_bucket`
-//!     (one-hop reach categorised by the chipdb's natural span tiers).
-//!   * A pooled workspace for bucket-Dial Dijkstra over the CSR.
-//!
-//! Span buckets `{0-1, 2-3, 4-6, 7-12, >12}` match the per-wire node-span
-//! histogram on xc7_large (single/double/quad-hex/longline/chip-wide).
+//! Per-tile-type intra-tile PIP graph (CSR) and boundary-wire classification by side and span
+//! bucket, shared by the opt_trans switch-matrix cache and the router lookahead.
 
 use rustc_hash::FxHashMap;
 
 use crate::chipdb::ChipDb;
 use crate::read_packed;
 
-/// Cardinal side of a tile boundary port. Packed with a span bucket into a
-/// u16 for compact cache keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Side {
@@ -27,8 +16,7 @@ pub enum Side {
 }
 
 impl Side {
-    /// Classify a `(dx, dy)` boundary delta into a cardinal side.
-    /// Dominant-axis rule: larger `|dx|` wins; ties go to east/west.
+    /// Dominant axis: larger `|dx|` wins; ties go east/west.
     pub fn from_delta(dx: i32, dy: i32) -> Option<Self> {
         if dx == 0 && dy == 0 {
             return None;
@@ -47,7 +35,7 @@ impl Side {
     }
 }
 
-/// Bucket a span into one of five categories: 1 / 2-3 / 4-6 / 7-12 / >12.
+/// Spans 0-1 / 2-3 / 4-6 / 7-12 / >12: xc7's single / double / quad-hex / longline / chip-wide tiers.
 #[inline]
 pub fn span_bucket_of(span: i32) -> u8 {
     match span {
@@ -60,21 +48,14 @@ pub fn span_bucket_of(span: i32) -> u8 {
     }
 }
 
-/// Pack `(side, span_bucket)` into a cache-key nibble.
 #[inline]
 pub fn port_key(side: Side, span_bucket: u8) -> u16 {
     ((side as u16) << 8) | span_bucket as u16
 }
 
-/// Per-PIP base cost in `DIST_SCALE`-integer units for the opt_trans v2
-/// switch-matrix cache. A single PIP hop ≈ 0.1 × one-tile wire cost.
+/// Per-PIP hop cost in `DIST_SCALE` integer units: about 0.1 × one tile of wire.
 pub const PIP_BASE_COST_INT: u32 = 10;
 
-/// Per-tile-type internal PIP graph + boundary-wire classification.
-///
-/// Memory: `O(n_wires + n_pips)` per tile type. On xc7_large the worst type
-/// (BRAM) has ~4.4k wires and ~16k PIPs — under 100 KB per type, and ≤ 1 MB
-/// total across all tile types.
 #[derive(Clone, Debug, Default)]
 pub struct TileTypeTemplate {
     pub n_wires: usize,
@@ -83,8 +64,7 @@ pub struct TileTypeTemplate {
     /// `pip_dst[pip_offsets[w]..pip_offsets[w+1]]`.
     pub pip_offsets: Vec<u32>,
     pub pip_dst: Vec<u32>,
-    /// Base cost per PIP hop in `DIST_SCALE`-integer units (uniform for
-    /// v2 phase 1).
+    /// Per-PIP hop cost in `DIST_SCALE` integer units, uniform across PIPs.
     pub pip_base_cost: u32,
     /// Boundary wires grouped by `port_key(side, span_bucket)`.
     pub boundary_wires_by_port: FxHashMap<u16, Vec<u32>>,
@@ -114,7 +94,6 @@ impl TileTypeTemplate {
         let pips = tt.pips.get();
         let n_pips = pips.len();
 
-        // Count outgoing PIPs per source wire, then CSR-assemble.
         let mut out_deg = vec![0u32; n_wires];
         for pip in pips {
             let src: i32 = unsafe { read_packed!(*pip, src_wire) };
@@ -143,10 +122,8 @@ impl TileTypeTemplate {
             }
         }
 
-        // Boundary classification via wire_node_shape — each wire whose node
-        // shape extends outside the representative tile (any non-zero
-        // `(dx, dy)`) is a boundary wire. Dominant-axis delta sets the side;
-        // span bucket follows from the max `|dx|+|dy|`.
+        // A wire whose node shape leaves the tile is a boundary wire: the dominant-axis delta
+        // sets its side, the max `|dx|+|dy|` its span bucket.
         let mut boundary_wires_by_port: FxHashMap<u16, Vec<u32>> = FxHashMap::default();
         let mut boundary_all = Vec::new();
         for wire_idx in 0..n_wires {
@@ -197,8 +174,7 @@ impl TileTypeTemplate {
     }
 }
 
-/// Per-thread workspace for tile-local Dijkstra. Pooled via `thread_local!`
-/// at the call site to avoid per-miss allocation.
+/// Pooled per thread at the call site to avoid per-miss allocation.
 #[derive(Debug)]
 pub struct TileLocalWs {
     /// Shortest-path distance per wire (`u32::MAX` = unreached).

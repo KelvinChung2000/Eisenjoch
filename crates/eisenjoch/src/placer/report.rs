@@ -6,7 +6,7 @@ use crate::context::Context;
 use crate::metrics::{total_hpwl, total_line_estimate};
 use crate::netlist::CellId;
 
-/// Print the HPWL/line metrics after legalization and return the post-legalization values.
+/// Returns `(hpwl, line_estimate)`.
 pub fn report_post_legalization(ctx: &Context) -> (f64, f64) {
     let post_hpwl = total_hpwl(ctx);
     let post_line = total_line_estimate(ctx);
@@ -54,7 +54,6 @@ pub fn report_top_net_hpwl(ctx: &Context, top_n: usize) {
     }
 }
 
-/// Dump continuous and legalized cell positions to CSV.
 pub fn dump_position_csv(
     ctx: &Context,
     path: &str,
@@ -84,7 +83,7 @@ pub fn dump_position_csv(
     Ok(continuous_x.len())
 }
 
-/// Dump placement CSV when the given environment variable is set.
+/// `env_var` names the CSV path; unset means no dump.
 pub fn dump_position_csv_from_env(
     ctx: &Context,
     env_var: &str,

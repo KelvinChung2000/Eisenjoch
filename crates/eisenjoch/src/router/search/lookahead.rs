@@ -1,32 +1,6 @@
-//! Routing-cost lookahead, per driver-BEL class.
-//!
-//! Each net's reachable subgraph depends on what drives it. A SLICE-
-//! driven data net cannot reach the GCLK backbone; a BUFG-driven clock
-//! net can. So the lookahead computes one rate per driver-BEL type,
-//! based on a fabric-reachability BFS from that type's output pins.
-//!
-//! ## Build
-//!
-//! For each unique driver-BEL type seen in the chipdb (e.g. SLICEL,
-//! SLICEM, BUFG, IOB, RAMB36E1, DSP48E1):
-//!
-//! 1. Seed: every output pin wire of every BEL of that type, in every
-//!    tile type that has one.
-//! 2. Closure: BFS forward through (intra-tile pips) and (inter-tile
-//!    node-share peers) until fixpoint. Result: the per-tile-type set
-//!    of wires fabric-reachable from this driver class.
-//! 3. Rate: `min over pips P with src_wire(P) ∈ reachable[class]
-//!    of pip_cost(P) / max_node_share_offset(dst_wire(P))`.
-//!    Stored as a (num, den) rational so floor division stays
-//!    admissible.
-//!
-//! ## Query
-//!
-//! `estimate_delay(src, dst, class) = manhattan(src, dst) × rate[class]`.
-//! Floor-divided integer math. Admissible because every fabric-reachable
-//! pip from this class achieves at most this rate per tile, so any
-//! actual route that respects class reachability pays at least this
-//! per tile of advance.
+//! Routing-cost lookahead per driver-BEL class: a BFS from each class's output pins
+//! gives its reachable wires and its cheapest cost per tile of advance, so
+//! `manhattan × rate` is an admissible estimate for nets of that class.
 
 use crate::chipdb::{ChipDb, PipId, WireId};
 use crate::common::DelayT;
@@ -36,36 +10,22 @@ use rustc_hash::FxHashMap;
 
 use super::astar::default_pip_cost;
 
-/// Compact identifier for a driver-BEL class. Indexes `Lookahead::rates`.
 pub type LookaheadClass = u32;
 
-/// Sentinel for "no class info available" (e.g. constant-driven net or
-/// driver BEL not yet placed). Treated as: no class-based gating in
-/// [`Lookahead::is_reachable`], and the loosest-rate class for h.
+/// No class known: no reachability gating, and the loosest-rate class for h.
 pub const UNKNOWN_CLASS: LookaheadClass = LookaheadClass::MAX;
 
 pub struct Lookahead {
-    /// Per-class min per-tile rate, as (num, den).
+    /// Per-class min cost per tile, as a (num, den) rational so floor division stays admissible.
     rates: Vec<(i64, i64)>,
-    /// Driver-BEL type constid → class index.
     class_of_bel_type: FxHashMap<i32, LookaheadClass>,
-    /// Class to use when the driver BEL type is unknown — the loosest
-    /// (smallest rate) class, so unknown drivers stay admissible.
+    /// The smallest-rate class, so unknown drivers stay admissible.
     default_class: LookaheadClass,
-    /// Diagnostic names per class.
     class_names: Vec<String>,
-    /// `reachable[class][tile_type][wire_idx]`: whether this wire is in
-    /// the class's fabric-reachability closure. Used by the router to
-    /// hard-gate A* expansion — a fabric net cannot traverse clock-
-    /// only wires (and vice-versa) regardless of cost.
+    /// `[class][tile_type][wire_idx]`: whether the wire is in the class's reachability closure.
     reachable: Vec<Vec<Vec<bool>>>,
-    /// Precomputed per-pip cost in the wire-RC + amortized-mux model:
-    /// `cost = floor(base * sqrt(span)) + floor(orig_pip_delay / span)`,
-    /// where `base` is the cheapest single-tile pip's original delay and
-    /// `span` is the dst-wire's electrical-net diameter. Indexed
-    /// `[tile_type][pip_idx]`. Queried by the router via [`Lookahead::pip_cost`]
-    /// so that the heuristic and the actual A* path cost stay in the
-    /// same units (admissibility).
+    /// `[tile_type][pip_idx]` cost `floor(base * sqrt(span)) + floor(orig_delay / span)`,
+    /// where `base` is the cheapest span-1 pip's delay and `span` the dst node's diameter.
     pip_costs: Vec<Vec<i64>>,
 }
 
@@ -76,8 +36,8 @@ impl Lookahead {
         let h = chipdb.height();
         let num_tile_types = chipdb.num_tile_types();
 
-        // Pick one interior-preferred rep per tile type so longline
-        // pip dst-wire spans aren't truncated by the chip edge.
+        // Prefer an interior representative per tile type so longline spans aren't
+        // truncated by the chip edge.
         const REP_MARGIN: i32 = 13;
         let is_interior = |tile: i32| -> bool {
             let (x, y) = chipdb.tile_xy(tile);
@@ -95,9 +55,6 @@ impl Lookahead {
             }
         }
 
-        // Per-tt forward pip adjacency and node-share adjacency between
-        // rep tiles (tt, wire_idx) ↔ (tt, wire_idx). Used by every
-        // class's BFS — built once.
         let mut adj_per_tt: Vec<Vec<Vec<i32>>> = Vec::with_capacity(num_tile_types);
         let mut wires_per_tt: Vec<usize> = Vec::with_capacity(num_tile_types);
         for tt in 0..num_tile_types {
@@ -135,7 +92,6 @@ impl Lookahead {
             }
         }
 
-        // Group output pin seeds by driver BEL type constid.
         let mut class_seeds: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
         let mut class_name_map: FxHashMap<i32, String> = FxHashMap::default();
         for tt in 0..num_tile_types {
@@ -168,11 +124,7 @@ impl Lookahead {
             }
         }
 
-        // For each class, run BFS over (pips, node-share) to closure;
-        // then compute min(cost/span) over reachable pips.
-        // Precompute once, used by every class's rate scan: per-(tt,
-        // pip_idx) the (orig_cost, span, src_wire) needed to score a pip.
-        // src_wire = -1 marks "skip" (invalid pip).
+        // Per (tile type, pip): (orig_cost, span, src_wire); src_wire = -1 marks an invalid pip.
         let mut pip_raw: Vec<Vec<(i64, i64, i32)>> = Vec::with_capacity(num_tile_types);
         for (tt, &rep) in rep_of_type.iter().enumerate() {
             let Some(rep_tile) = rep else {
@@ -205,14 +157,8 @@ impl Lookahead {
             pip_raw.push(data);
         }
 
-        // Apply the wire-RC + amortized-mux cost model:
-        //   new_cost = floor(base * sqrt(span)) + floor(orig_cost / span)
-        // where `base` is the cheapest span=1 pip's original cost across
-        // the whole chipdb. The wire-RC term inflates long-span pips so
-        // they no longer look "almost free" to A*; the amortized-mux term
-        // keeps the prjxray timing as a per-tile contribution. Both
-        // router and lookahead read these costs (via `pip_cost`), so g
-        // and h stay in the same units and h remains admissible.
+        // The sqrt(span) wire-RC term keeps long-span pips from looking almost free to A*;
+        // router and lookahead share these costs, so g and h stay in the same units.
         let mut base_1span_cost: i64 = i64::MAX;
         for raw in &pip_raw {
             for &(cost, span, src) in raw {
@@ -265,9 +211,6 @@ impl Lookahead {
             class_of_bel_type.insert(bel_type, cls);
             let name = class_name_map[&bel_type].clone();
 
-            // Per-tile-type bitmap of reachable wires. Vec<bool> is fine
-            // here — total size is num_classes × num_tile_types ×
-            // wires_per_tt, on the order of a few hundred kB for xc7.
             let mut reach_bits: Vec<Vec<bool>> = (0..num_tile_types)
                 .map(|tt| vec![false; wires_per_tt[tt]])
                 .collect();
@@ -337,8 +280,6 @@ impl Lookahead {
             reachable_per_class.push(reach_bits);
         }
 
-        // Default class = the one with the SMALLEST rate (loosest h),
-        // so unknown drivers stay admissible by construction.
         let mut default_class: LookaheadClass = 0;
         if !rates.is_empty() {
             let mut best = rates[0];
@@ -351,8 +292,7 @@ impl Lookahead {
         }
 
         if rates.is_empty() {
-            // No BELs at all in the chipdb — degenerate case. One class
-            // with rate 1/1 and an empty reachable set.
+            // A chipdb with no BELs gets one rate-1 class that reaches every wire.
             rates.push((1, 1));
             class_names.push("DEFAULT".into());
             reachable_per_class.push(
@@ -379,11 +319,7 @@ impl Lookahead {
         }
     }
 
-    /// Per-pip cost in the wire-RC + amortized-mux model. Returns the
-    /// canonical `default_pip_cost` value for any pip whose tile-type or
-    /// pip index falls outside the precomputed table (degenerate /
-    /// out-of-chip pips). Router callers use this so that g and h are
-    /// in the same units.
+    /// The pip cost the heuristic is measured in; pips outside the table cost 1.
     #[inline]
     pub fn pip_cost(&self, chipdb: &ChipDb, pip: PipId) -> DelayT {
         let tt = chipdb.tile_type_index(pip.tile()) as usize;
@@ -394,11 +330,8 @@ impl Lookahead {
         }
     }
 
-    /// Map a driver BEL type constid to a class index. Returns `None`
-    /// for unrecognized types; callers should treat that as
-    /// [`UNKNOWN_CLASS`] (no gate, default-rate h) rather than picking
-    /// `default_class`, since `default_class`'s reachable set is one
-    /// specific driver type's, not a superset of all types'.
+    /// `None` should become [`UNKNOWN_CLASS`], not `default_class`: the default's
+    /// reachable set belongs to one driver type and is no superset of the others.
     pub fn class_for_bel_type(&self, bel_type: i32) -> Option<LookaheadClass> {
         self.class_of_bel_type.get(&bel_type).copied()
     }
@@ -414,10 +347,6 @@ impl Lookahead {
             .unwrap_or("?")
     }
 
-    /// Whether `wire` is in `class`'s fabric-reachability closure. The
-    /// router uses this to hard-gate A* expansion: a fabric-driven net
-    /// cannot legally land on clock-only wires regardless of cost, so
-    /// they shouldn't be considered as candidates at all.
     #[inline]
     pub fn is_reachable(&self, chipdb: &ChipDb, wire: WireId, class: LookaheadClass) -> bool {
         let cls = class as usize;
@@ -432,10 +361,8 @@ impl Lookahead {
         bits.get(wi).copied().unwrap_or(false)
     }
 
-    /// Admissible lower bound on routing cost from `src` to `dst` for a
-    /// net whose driver belongs to `class`. `UNKNOWN_CLASS` falls back
-    /// to the loosest-rate (default) class so unknown drivers stay
-    /// admissible against any actual driver class.
+    /// Admissible lower bound from `src` to `dst` for a `class` driver; an unknown
+    /// class uses the loosest rate, admissible for every driver.
     pub fn estimate_delay(
         &self,
         chipdb: &ChipDb,

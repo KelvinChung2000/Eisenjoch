@@ -19,10 +19,6 @@ use rstest::rstest;
 use rustc_hash::FxHashMap;
 use std::num::NonZeroU32;
 
-// =====================================================================
-// Config defaults
-// =====================================================================
-
 #[test]
 fn default_config() {
     let cfg = Router2Cfg::default();
@@ -36,12 +32,6 @@ fn default_config() {
     assert!(!cfg.verbose);
     assert!(cfg.timing.is_none());
 }
-
-// RouterError display tests are in router1_tests.rs (shared enum).
-
-// =====================================================================
-// Integration: Router2.route()
-// =====================================================================
 
 #[test]
 fn route_r2_empty_design() {
@@ -114,10 +104,6 @@ fn route_r2_via_trait() {
         .route(&mut ctx, &cfg)
         .expect("trait dispatch should work");
 }
-
-// =====================================================================
-// Negotiation on a placed design
-// =====================================================================
 
 fn clocked_baseline(period_ps: Option<DelayT>) -> Context {
     let mut ctx = common::placed_npnr_baseline();
@@ -522,10 +508,6 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
     }
     validate_all_routed(&ctx).expect("every net is routed and no wire is shared");
 }
-
-// =====================================================================
-// Constant nets: uphill search to the nearest matching constant wire
-// =====================================================================
 
 struct ConstModel;
 

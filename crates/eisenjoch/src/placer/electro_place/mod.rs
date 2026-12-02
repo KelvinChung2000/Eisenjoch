@@ -1,12 +1,5 @@
-//! ElectroPlace: RePlAce-style analytical placer aligned with placer_static.cc.
-//!
-//! Uses Nesterov accelerated gradient descent with:
-//! - Weighted-Average (WA) smooth wirelength (no gamma annealing)
-//! - DCT-based density penalty (Poisson field)
-//! - Growing density penalty (multiplicative then additive)
-//! - Overlap-based convergence (not HPWL stagnation)
-//! - Spacer insertion to target utilization
-//! - Barzilai-Borwein step size
+//! RePlAce-style analytical placer following upstream `placer_static.cc`:
+//! Nesterov descent on weighted-average wirelength plus a DCT density penalty.
 
 mod algorithm;
 pub mod config;

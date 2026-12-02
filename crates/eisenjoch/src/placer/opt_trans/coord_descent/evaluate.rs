@@ -34,9 +34,7 @@ pub(super) fn evaluate_cell_at(
         network,
         cfg,
     } = *model;
-    // Refuse tiles that can't host this cell type. This propagates
-    // through every caller (BB, fullscan, bisection) via their
-    // existing "pick min finite cost" logic — no per-caller edit needed.
+    // Every caller picks the minimum finite cost, so refusing here covers them all.
     if !validity.is_valid(cell_idx, gx, gy) {
         return f64::INFINITY;
     }
@@ -48,8 +46,6 @@ pub(super) fn evaluate_cell_at(
     let steiner_w = cfg.steiner_weight;
     let mst_w = cfg.mst_edge_weight;
     let width = network.width as usize;
-    // Candidate position in network grid coords. `gx`/`gy` are already in
-    // that system (see `coord_to_node` call above), so no conversion.
     let cand_nx = gx as f64;
     let cand_ny = gy as f64;
     let mut cost = 0.0;
@@ -84,9 +80,7 @@ pub(super) fn evaluate_cell_at(
             cost += weight * d;
         }
 
-        // 1-Steiner pseudo-node term: pull every pin (driver + sinks) toward
-        // the shared per-net centroid. This is the pairwise sink-sink
-        // coupling that the driver-anchored star model is missing.
+        // 1-Steiner term: the sink-sink coupling the driver-anchored star model lacks.
         if steiner_w > 0.0 {
             let cx = dist_cache.steiner_cx[net_idx];
             let cy = dist_cache.steiner_cy[net_idx];
@@ -95,10 +89,7 @@ pub(super) fn evaluate_cell_at(
             cost += steiner_w * weight * (dx + dy);
         }
 
-        // MST edge pull: net-level cost is `Σ |p_i - p_j|` over MST edges;
-        // per-pin contribution is the sum of distances from candidate
-        // position to each MST neighbour. No central attractor → no
-        // crowding pathology of the centroid term.
+        // MST pull: no central attractor, so no centroid crowding.
         if mst_w > 0.0 && net_idx < dist_cache.mst_neighbors.len() {
             let nbrs = &dist_cache.mst_neighbors[net_idx];
             if pin_idx < nbrs.len() {
@@ -114,33 +105,16 @@ pub(super) fn evaluate_cell_at(
         }
     }
 
-    // Lagrangian capacity term: pile on a per-tile pressure that grew
-    // each iter from the count of rejected commits at this node. This is
-    // a cell-density signal (not routing demand), so it bites tiles that
-    // are full even when no net actually passes through them — the failure
-    // mode that pure BPR misses.
+    // Lagrangian capacity term from rejected commits: a cell-density signal that
+    // bites full tiles no net passes through, which BPR misses.
     let tp_w = cfg.tile_pressure_weight;
     if tp_w > 0.0 && node < dist_cache.tile_pressure.len() {
         cost += tp_w * dist_cache.tile_pressure[node];
     }
 
-    // Proximal term: `mu * |x - x_k|`, the displacement from where this cell
-    // already sits. Two things at once.
-    //
-    // As optimisation, it turns each sweep into a proximal-point step —
-    // minimise `f(x) + mu*|x - x_k|` rather than `f(x)` — which is the
-    // standard way to make an iteration a descent on a surface you only
-    // trust locally. The frozen dist_cache is exactly such a surface: it was
-    // computed for the *previous* configuration.
-    //
-    // As mechanics, it damps the Jacobi swap. Every cell picks its argmin
-    // against the same frozen field and all moves commit at once, so two
-    // cells can trade places and re-create the configuration they left —
-    // the move-level twin of the usage-level limit cycle. Charging for
-    // distance travelled makes a swap cost something.
-    //
-    // Zero at the current tile by construction, so mu only ever breaks ties
-    // in favour of staying put.
+    // Proximal term `mu * |x - x_k|`: a proximal-point step on the frozen,
+    // locally trusted dist_cache, and a charge that makes Jacobi swaps cost
+    // something. Zero at the current tile, so it only breaks ties toward staying.
     let prox_w = cfg.proximal_weight;
     if prox_w > 0.0 {
         let cur_node = current_cell_node(cell_idx, cell_nets, net_infos);
@@ -205,7 +179,6 @@ fn fullscan_find_best_position_with_stats(
     let mut best_y = network.nodes[cur_node].tile_y;
     let mut best_cost = evaluate_cell_at(cell_idx, best_x, best_y, cell_nets, model, validity);
 
-    // Buffer of all scanned finite costs (only when collecting stats).
     let mut cost_buf: Vec<f64> = if collect_stats {
         Vec::with_capacity((network.width as usize) * (network.height as usize))
     } else {
@@ -252,7 +225,6 @@ pub(super) fn compute_bounding_boxes(
     net_infos: &[NetInfo],
     network: &PipeNetwork,
 ) -> BoundingBoxes {
-    // Movable BB — from cell_x / cell_y.
     let n = cell_x.len();
     let mut mnx = f64::INFINITY;
     let mut mxx = f64::NEG_INFINITY;
@@ -277,7 +249,7 @@ pub(super) fn compute_bounding_boxes(
     let area = (movable_w as f64) * (movable_h as f64);
     let fill = if area > 0.0 { n as f64 / area } else { 0.0 };
 
-    // All-pin BB — includes fixed pins too (sampled via net_infos pin nodes).
+    // All-pin bounding box, fixed pins included.
     let mut amnx = i32::MAX;
     let mut amxx = i32::MIN;
     let mut amny = i32::MAX;
@@ -311,7 +283,6 @@ pub(super) fn compute_bounding_boxes(
     }
 }
 
-/// Compute design-level summary for synthesis/mapping sanity check.
 /// Returns (summary_lines, fixed_cell_rows).
 pub(super) fn collect_design_summary(
     ctx: &Context,
@@ -339,7 +310,6 @@ pub(super) fn collect_design_summary(
         network.y0,
     ));
 
-    // Count cells in design by bucket.
     let mut design_by_bucket: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     // (total, with_bel, locked)
     let mut total_cells = 0usize;
@@ -380,7 +350,6 @@ pub(super) fn collect_design_summary(
         summary.push(format!("{:<12} {:>6} {:>6} {:>6}", b, tot, wb, lk));
     }
 
-    // Count movable cells by bucket (the subset the placer touches).
     let mut movable_by_bucket: BTreeMap<String, usize> = BTreeMap::new();
     for &b in cell_buckets {
         *movable_by_bucket
@@ -394,7 +363,6 @@ pub(super) fn collect_design_summary(
         summary.push(format!("{:<12} {:>6}", b, c));
     }
 
-    // Chipdb BEL capacity per bucket (from type_aware).
     summary.push(String::new());
     summary.push("=== Chipdb BEL capacity (from TypeAwarePlacement) ===".to_string());
     for (bucket, cap_map) in &type_aware.tile_capacity {
@@ -412,7 +380,6 @@ pub(super) fn collect_design_summary(
         ));
     }
 
-    // IO / fixed cells positions.
     let mut fixed_rows: Vec<FixedCellRow> = Vec::new();
     let mut io_xs = Vec::<i32>::new();
     let mut io_ys = Vec::<i32>::new();
@@ -467,7 +434,6 @@ pub(super) fn collect_design_summary(
             100.0 * (mxy - mny) as f64 / ctx.chipdb().height().max(1) as f64,
         ));
 
-        // Histogram of IO positions by chip quadrant.
         let cx = ctx.chipdb().width() / 2;
         let cy = ctx.chipdb().height() / 2;
         let (mut q00, mut q10, mut q01, mut q11) = (0usize, 0usize, 0usize, 0usize);
@@ -484,7 +450,6 @@ pub(super) fn collect_design_summary(
             q00, q10, q01, q11
         ));
 
-        // Edge count: IOs within 5% of any edge.
         let ew = (ctx.chipdb().width() as f64 * 0.05).round() as i32;
         let eh = (ctx.chipdb().height() as f64 * 0.05).round() as i32;
         let edge = io_xs
@@ -500,7 +465,6 @@ pub(super) fn collect_design_summary(
         summary.push(format!("near chip edge (<5%): {}/{}", edge, io_xs.len()));
     }
 
-    // Per-net: fixed-pin presence.
     let mut n_nets_total = 0usize;
     let mut n_nets_with_fixed = 0usize;
     let mut fanout_hist: BTreeMap<u32, usize> = BTreeMap::new();

@@ -1,10 +1,5 @@
-//! HeAP counterpart to `ot_trace_design`: same chipdb, same design, same load
-//! path, so placer wall-clock and peak RSS are directly comparable.
-//!
-//! It exists to answer "how long *should* this design take?" — `opt_trans`
-//! being slow is only meaningful against the algorithm it is standing in for.
-//! Both placers default to 20 outer iterations, so the comparison is at equal
-//! iteration counts.
+//! HeAP counterpart to `ot_trace_design` on the same chipdb and design, so placer
+//! wall-clock and peak RSS compare directly at equal (20) outer iterations.
 //!
 //!   EISENJOCH_HEAP_TRACE_CHIPDB=chip_database/xc7_large.bin \
 //!   EISENJOCH_HEAP_TRACE_DESIGN=benchmark/ispd/generated/2016/FPGA01/FPGA01.json \
@@ -28,8 +23,7 @@ fn required(var: &str) -> String {
     env::var(var).unwrap_or_else(|_| panic!("{var} must be set"))
 }
 
-/// Background RSS sampler, byte-for-byte the behaviour of `ot_trace_design`'s
-/// so the two logs can be compared with the same greps.
+/// The same RSS sampler as `ot_trace_design`, so both logs grep alike.
 fn spawn_rss_sampler() {
     std::thread::spawn(|| {
         let t0 = Instant::now();
@@ -58,8 +52,7 @@ fn spawn_rss_sampler() {
     });
 }
 
-/// Sum of `get_net_metric(WIRELENGTH)` over every net — the same referee
-/// `npnr_baseline_placers` uses, validated against upstream's own function.
+/// Sum of `get_net_metric(WIRELENGTH)` over every net, as `npnr_baseline_placers` scores.
 fn score(ctx: &Context) -> (WirelenT, usize) {
     let mut total: WirelenT = 0;
     let mut nets = 0usize;
@@ -75,12 +68,8 @@ fn score(ctx: &Context) -> (WirelenT, usize) {
     (total, nets)
 }
 
-/// Router-agnostic congestion of the placement currently bound in `ctx`.
-///
-/// Demand is one Bresenham line per driver-sink pair and capacity is the
-/// chipdb wire count over four, so the absolute ratio is an overcount on
-/// high-fanout nets. It is comparable between two placements of the same
-/// design on the same device, which is what it is used for here.
+/// Router-agnostic congestion: one Bresenham line per driver-sink pair against a quarter
+/// of the chipdb wire count. Overcounts high fanout; compare only placements of one design.
 fn report_congestion(ctx: &eisenjoch::context::Context, tag: &str) {
     use eisenjoch::metrics::congestion::estimate_congestion;
     let report = estimate_congestion(ctx, 1.0);
@@ -140,8 +129,7 @@ fn main() {
     PlacerHeap.place(&mut ctx, &cfg).expect("place");
     let place_secs = t_place.elapsed().as_secs_f64();
 
-    // Same gate and same metric opt_trans applies to its own result, so the two
-    // placements can be compared on routability rather than wirelength alone.
+    // The same congestion gate opt_trans applies to its own result.
     if std::env::var("EISENJOCH_OT_CHECK_CONGESTION")
         .ok()
         .as_deref()
@@ -166,14 +154,9 @@ fn main() {
         );
     }
 
-    // Two metrics on purpose. `total_hpwl` is what opt_trans's own
-    // post-legalization line reports, so it is the only one comparable against
-    // `ot_trace_design`'s output; `get_net_metric` is the referee validated
-    // against upstream nextpnr. Printing both keeps the comparison honest and
-    // shows how far apart the two definitions actually are.
-    // Guard the comparison: an unplaced or origin-stacked cell would make the
-    // HPWL look *better*, not worse, so the count has to be checked before any
-    // quality claim is made from it.
+    // `total_hpwl` matches ot_trace_design's output; `get_net_metric` is the referee
+    // validated against nextpnr. Unplaced or origin-stacked cells would make HPWL look
+    // better, so count placed cells first.
     let mut placed = 0usize;
     let mut unplaced = 0usize;
     for (c, _) in ctx.design.iter_alive_cells() {

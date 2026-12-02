@@ -1,12 +1,6 @@
-"""Run VTR benchmarks through the Eisenjoch toolchain.
+"""Run VTR benchmarks through Yosys and the Eisenjoch pack/place/route/timing flow.
 
 Usage: python run_benchmarks.py [--size NxN] [--benchmarks name1,name2,...] [--placer heap|sa]
-
-Architecture: LUT6 + DFF + DLATCH, dual clock networks, fixed 100x100 grid (~71K LUTs).
-Steps for each benchmark:
-  1. Yosys synthesis (Verilog -> LUT6+DFF+DLATCH -> JSON)
-  2. Generate or reuse chipdb (default 100x100)
-  3. Eisenjoch pack -> place -> route -> timing
 """
 
 import argparse
@@ -18,9 +12,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(HERE))
-)  # python/eisenjoch/benchmarks -> repo root
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
 DEMO_DIR = os.path.join(ROOT, "demo")
 # Upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned submodule, as in chip_database/.
@@ -30,10 +22,8 @@ UPSTREAM = os.environ.get("EISENJOCH_UPSTREAM") or os.path.join(
 BBASM = os.path.join(UPSTREAM, "build", "bba", "bbasm")
 RAM_PRIMITIVES = os.path.join(VERILOG_DIR, "ram_primitives.v")
 
-# Benchmarks that need RAM primitives
 NEEDS_RAM = {"ch_intrinsics", "mkPktMerge", "or1200", "LU8PEEng", "spree", "raygentop"}
 
-# Benchmark top module names (VTR conventions)
 TOP_MODULES = {
     "diffeq1": "diffeq_paj_convert",
     "diffeq2": "diffeq_f_systemC",
@@ -52,37 +42,24 @@ TOP_MODULES = {
     "spree": "system",
 }
 
-# SLICEs per logic tile
 N_SLICES = 8
 
 
 def compute_grid_size(lut_count, io_count=0, headroom=2.0):
-    """Compute minimum grid NxN for a given LUT count and IO count.
-
-    Layout: NxN grid, IO on edges, BRAM every 15th row, corners are NULL.
-    Logic tiles: (N-2)*(N-2) minus ~1/15 for BRAM rows.
-    Each logic tile has N_SLICES=8 LUT6s.
-    IO BELs: 4*(N-2)*2 on edges.
-    Uses 2x headroom for comfortable routing.
-    """
+    """Smallest grid side, rounded up to 10, that fits lut_count * headroom LUTs and io_count edge IOs."""
     target = int(lut_count * headroom)
-    # LUTs per grid ≈ (N-2)^2 * (14/15) * 8
     luts_per_inner = (14.0 / 15.0) * N_SLICES
     inner_needed = target / luts_per_inner
     n_logic = math.ceil(math.sqrt(inner_needed)) + 2
 
-    # IO constraint: need 4*(N-2)*2 >= io_count
-    # N >= io_count/8 + 2
     n_io = math.ceil(io_count / 8.0) + 2 if io_count > 0 else 0
 
     n = max(n_logic, n_io)
-    # Round up to nearest 10 for cleaner sizes
     n = ((n + 9) // 10) * 10
     return max(n, 30)
 
 
 def generate_chipdb(size, output_bin):
-    """Generate a chipdb of the given size."""
     bba_path = output_bin.replace(".bin", ".bba")
 
     print(f"  Generating {size} chipdb...")
@@ -123,7 +100,6 @@ def generate_chipdb(size, output_bin):
 
 
 def get_or_create_chipdb(grid_n, out_dir):
-    """Get or create a chipdb for a given grid size, returns path."""
     size_str = f"{grid_n}x{grid_n}"
     chipdb_path = os.path.join(out_dir, f"benchmark_{size_str}.bin")
     if os.path.exists(chipdb_path):
@@ -136,7 +112,6 @@ def get_or_create_chipdb(grid_n, out_dir):
 
 
 def synthesize(benchmark_name, verilog_path, output_json):
-    """Synthesize a Verilog file to JSON using Yosys."""
     top = TOP_MODULES.get(benchmark_name, benchmark_name)
 
     ram_read = (
@@ -170,7 +145,6 @@ write_json {output_json}
 
     _insert_clock_bufgs(output_json)
 
-    # Parse cell counts from the JSON
     with open(output_json) as f:
         design = json.load(f)
 
@@ -185,7 +159,7 @@ write_json {output_json}
         ct = cell.get("type", "?")
         cell_types[ct] = cell_types.get(ct, 0) + 1
 
-    # Count IO bits (each bit becomes an IO cell after packing)
+    # Each port bit becomes one IO cell after packing.
     ports = top_mod.get("ports", {})
     io_count = sum(len(p.get("bits", [])) for p in ports.values())
     cell_types["_io_count"] = io_count
@@ -194,11 +168,9 @@ write_json {output_json}
 
 
 def _insert_clock_bufgs(output_json):
-    """Insert BUFG cells on top-level clock inputs for the simplified chipdb flow.
+    """Add BUFG cells on nets driving DFF.CLK.
 
-    The local flow maps flops to the synthetic DFF cell before JSON emission,
-    so yosys clkbufmap no longer has clock-pin metadata to work from. Keep the
-    LUT6/DFF abstraction and add BUFG cells on nets that drive DFF.CLK pins.
+    Mapping flops to the synthetic DFF hides clock pins from yosys clkbufmap.
     """
     with open(output_json) as f:
         design = json.load(f)
@@ -284,23 +256,18 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
 
     ctx = eisenjoch.Context(chipdb=chipdb_path)
 
-    # Load design
     t0 = time.time()
     ctx.load_design(json_path)
     results["load_time"] = time.time() - t0
     results["cells"] = len(ctx.cells)
     results["nets"] = len(ctx.nets)
 
-    # Pack
     t0 = time.time()
     ctx.pack()
     results["pack_time"] = time.time() - t0
 
-    # Pre-place IO cells at IO tiles for clock network access.
-    # Dual clock architecture: CLK0 from IO tile (1,0) IO0, CLK1 from (2,0) IO0.
     all_io = [c for c in ctx.cells if c.startswith("$io$")]
 
-    # Identify clock IO cells and assign them to clock driver tiles.
     def is_clock_io(name):
         lower = name.lower()
         return "clk" in lower or "clock" in lower
@@ -311,14 +278,11 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
     width = ctx.width
     height = ctx.height
 
-    # Reserve clock driver BELs:
-    # CLK0: IO0_O → GCLK0_OUT at tile (1,0), so use IO0
-    # CLK1: IO1_O → GCLK1_OUT at tile (2,0), so use IO1
+    # The clock ladders start at GCLK0_OUT of tile (1,0) and GCLK1_OUT of tile (2,0).
     clock_bels = [(1, 0, "IO0"), (2, 0, "IO1")]
     placed_io = 0
     failed_io = []
 
-    # Place clock IOs first at the clock driver tiles
     for i, cell_name in enumerate(clk_io):
         if i < len(clock_bels):
             x, y, bel_name = clock_bels[i]
@@ -328,10 +292,8 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
                 continue
             except ValueError, RuntimeError:
                 pass
-        # If clock BEL placement failed or we have >2 clocks, add to non-clock list
         non_clk_io.append(cell_name)
 
-    # Build remaining IO BEL list, excluding reserved clock BELs
     reserved = set(clock_bels[: min(len(clk_io), len(clock_bels))])
     io_bels = []
     for x in range(1, width - 1):
@@ -368,12 +330,10 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
     elif all_io:
         print(f"    Pre-placed {placed_io}/{len(all_io)} IO cells", end=" ", flush=True)
 
-    # Place
     t0 = time.time()
     ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=42))
     results["place_time"] = time.time() - t0
 
-    # Spatial placement density report (sliding window)
     density = ctx.placement_density(window=10)
     max_dens = density["max_density"]
     avg_dens = density["avg_density"]
@@ -393,7 +353,6 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
     if n_hot > 0:
         print(f"hotspot=({hotspot[0]},{hotspot[1]})", end=" ", flush=True)
 
-    # Early stop if local density is too high (>70% in any region = likely unroutable)
     density_threshold = 0.70
     if max_dens > density_threshold:
         print(
@@ -406,20 +365,17 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
         )
         return False
 
-    # Add clock constraints for all clock-like nets in the design
     clock_names = [n for n in ctx.nets if "clk" in n.lower() or "clock" in n.lower()]
     for clk_name in clock_names:
         ctx.add_clock(clk_name, freq_mhz=100.0)
 
-    # Route
     t0 = time.time()
-    # Router2 needs a larger bounding box margin on large grids to find paths
+    # Router2 needs a larger bounding-box margin on large grids.
     grid_size = max(ctx.width, ctx.height)
     bb_margin = max(3, grid_size // 10)
     ctx.route(router=router, bb_margin=bb_margin)
     results["route_time"] = time.time() - t0
 
-    # Timing
     t0 = time.time()
     timing = ctx.timing_report(stage="routed")
     results["timing_time"] = time.time() - t0
@@ -463,7 +419,6 @@ def main():
     )
     args = parser.parse_args()
 
-    # Discover available benchmarks
     available = sorted(
         os.path.splitext(f)[0]
         for f in os.listdir(VERILOG_DIR)
@@ -488,11 +443,9 @@ def main():
     print(f"Benchmarks: {', '.join(benchmarks)}")
     print()
 
-    # Create output directory
     out_dir = os.path.join(HERE, "output")
     os.makedirs(out_dir, exist_ok=True)
 
-    # Step 1: Synthesize all benchmarks
     print("--- Phase 1: Yosys Synthesis ---")
     synth_results = {}
     for name in benchmarks:
@@ -527,9 +480,8 @@ def main():
         print_synth_summary(synth_results)
         return
 
-    # Step 2 + 3: Generate chipdb per benchmark and run P&R
     print("--- Phase 2+3: Generate Chipdbs & Place & Route ---")
-    chipdb_cache = {}  # grid_n -> chipdb_path
+    chipdb_cache = {}
     all_results = {}
     for name in benchmarks:
         sr = synth_results.get(name, {})
@@ -542,14 +494,12 @@ def main():
         ios = sr.get("ios", 0)
         total_cells = luts + dffs
 
-        # Determine grid size
         if args.size:
             parts = args.size.lower().split("x")
             grid_n = int(parts[0])
         else:
             grid_n = compute_grid_size(total_cells, io_count=ios)
 
-        # Get or create chipdb
         if grid_n not in chipdb_cache:
             print(
                 f"  [{name}] needs {grid_n}x{grid_n} grid for {luts} LUTs + {dffs} DFFs"
@@ -595,12 +545,10 @@ def main():
 
     print()
 
-    # Save results
     results_path = os.path.join(out_dir, "results.json")
     with open(results_path, "w") as f:
         json.dump(all_results, f, indent=2)
 
-    # Print summary table
     print_summary(all_results)
 
 

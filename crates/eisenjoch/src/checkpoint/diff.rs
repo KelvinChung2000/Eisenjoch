@@ -1,8 +1,6 @@
-//! Diff utility for comparing named item collections.
-
 use rustc_hash::FxHashMap;
 
-/// Diff two slices of named items, returning (added, removed, changed) name lists.
+/// Returns the (added, removed, changed) names.
 pub fn diff_by_name<'a, T>(
     old_items: &'a [T],
     new_items: &'a [T],

@@ -1,21 +1,10 @@
-//! Cross-tool baseline: does our ported wirelength model agree with nextpnr's?
+//! Does our ported wirelength model agree exactly with nextpnr's on the same chipdb
+//! and placement? Fixtures come from `tools/npnr_compare/regen.sh`: `shared_chipdb.bin`
+//! (upstream's 12x12 example arch), `placed.json` (nextpnr's placement as `NEXTPNR_BEL`)
+//! and `golden_net_metric.txt` (nextpnr's own `get_net_metric` per net).
 //!
-//! Both sides read the *same* himbaechel chipdb and the *same* placement, so
-//! nothing here depends on the two tools agreeing about anything else. The
-//! fixtures are produced by `tools/npnr_compare/regen.sh`:
-//!
-//! - `shared_chipdb.bin` -- a synthetic 12x12 fabric built by upstream's own
-//!   `example_arch_gen.py`, loaded by nextpnr and by us.
-//! - `placed.json` -- upstream nextpnr's place+route output, carrying a
-//!   `NEXTPNR_BEL` attribute per cell.
-//! - `golden_net_metric.txt` -- per-net wirelength, emitted by upstream nextpnr
-//!   calling its *own* `get_net_metric`. It is not a reimplementation: the
-//!   numbers come from `common/place/place_common.cc` at the pinned hash.
-//!
-//! `MetricType::WIRELENGTH` short-circuits the timing weighting in both
-//! implementations (`timing_driven` requires `type == COST`), so these are pure
-//! integer HPWL values. They must match **exactly** -- an off-by-one is a
-//! defect, not noise.
+//! WIRELENGTH skips timing weighting on both sides, so values are integer HPWL and
+//! must match exactly.
 
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
 use eisenjoch::common::PlaceStrength;
@@ -67,8 +56,7 @@ fn load_unplaced_context() -> Context {
 fn load_placed_context() -> Context {
     let mut ctx = load_unplaced_context();
 
-    // nextpnr names bels "X<x>Y<y>/<name>"; we index them the same way so the
-    // attribute can be resolved without depending on bel ordering.
+    // Resolve bels by nextpnr's "X<x>Y<y>/<name>" so the attribute does not depend on bel order.
     let mut by_name: HashMap<String, BelId> = HashMap::new();
     for bel in ctx.chipdb().bels() {
         let loc = ctx.chipdb().bel_loc(bel);
@@ -155,23 +143,14 @@ fn every_net_matches_nextpnrs_own_get_net_metric() {
     println!("matched {checked} nets, total wirelength {ours_total} (nextpnr: {golden_total})");
 }
 
-/// The default opt_trans flow (JacobiHub + DialLogit + pin-access legalization) must keep producing
-/// this exact placement. Memory work on the placer may change how labels and
-/// usage are stored, never what they are, so drift here is a numeric change
-/// that has to be justified on its own.
-///
-/// The default sweep commits moves racily, so whichever thread reaches a
-/// contested tile slot first wins it and the placement differs run to run even
-/// on one solve thread. `EISENJOCH_OT_DET_SWEEP=1` orders those commits by cell
-/// index and touches nothing else, so it pins everything the default path
-/// computes: labels, usage, costs and candidates.
+/// The default opt_trans flow must keep producing this exact placement; drift is a
+/// numeric change that needs its own justification. `EISENJOCH_OT_DET_SWEEP=1` orders
+/// the otherwise racy move commits by cell index without changing anything else.
 #[test]
 fn opt_trans_default_placement_is_pinned() {
-    // Read once per process by the placer; no other test in this binary
-    // runs opt_trans.
+    // Read once per process; no other test in this binary runs opt_trans.
     std::env::set_var("EISENJOCH_OT_DET_SWEEP", "1");
-    // Several runs and thread counts: a pin that only holds on some runs would
-    // say nothing about the code under test.
+    // Several runs and thread counts, so a pin that holds only sometimes fails.
     let runs: Vec<_> = [1, 4, 4]
         .map(|threads| place_fixture_opt_trans(|cfg| cfg.num_threads = threads))
         .to_vec();
@@ -196,12 +175,10 @@ fn place_fixture_opt_trans(
     use eisenjoch::packer::passes::remove_nextpnr_iobs;
     use eisenjoch::placer::opt_trans::{place_opt_trans, OptTransPlacerCfg};
 
-    // Start from eisenjoch's placement so that cells whose type has no bucket
-    // (constant drivers) keep their bel, fixed; everything else is unbound
-    // and left to the placer.
+    // Start from the placed context so bucketless cells (constant drivers) keep their
+    // bel; everything else is unbound.
     let mut ctx = load_placed_context();
-    // The fixture is packed with real IO buffers, so the frontend's port
-    // pseudo-cells would only double-book the IO sites.
+    // The fixture is packed with real IO buffers; port pseudo-cells would double-book IO sites.
     remove_nextpnr_iobs(&mut ctx).unwrap();
     ctx.populate_bel_buckets();
     let bound: Vec<_> = ctx
@@ -217,8 +194,7 @@ fn place_fixture_opt_trans(
             assert!(ctx.bind_bel(bel, ci, PlaceStrength::Fixed));
         }
     }
-    // The JSON frontend adds its own constant drivers; the packed fixture
-    // already carries placed ones, so these drive nothing and have no bel.
+    // The frontend's own constant drivers are redundant with the fixture's placed ones.
     let dangling: Vec<_> = ctx
         .design
         .iter_alive_nets()
@@ -253,7 +229,6 @@ fn place_fixture_opt_trans(
         })
         .collect();
     placed.sort();
-    // FNV-1a over the sorted cell->bel list.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for (cell, bel) in &placed {
         for b in cell.bytes().chain([0]).chain(bel.bytes()).chain([0]) {

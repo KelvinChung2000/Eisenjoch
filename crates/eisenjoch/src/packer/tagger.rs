@@ -1,5 +1,3 @@
-//! CellTagger: orchestrates extraction and validation for the database-driven packer.
-
 use super::extractor::{CellTags, Extractor, SharedWireExtractor, TileTypeExtractor};
 use super::validator::{SharedWireValidator, SiteCapacityValidator, Validator};
 use crate::context::Context;
@@ -24,7 +22,6 @@ impl CellTagger {
         }
     }
 
-    /// Run all extractors on a cell, caching results.
     pub fn tag_cell(&mut self, ctx: &Context, cell: CellId) {
         let mut tags = CellTags::default();
         for extractor in &self.extractors {
@@ -33,7 +30,6 @@ impl CellTagger {
         self.tags.insert(cell, tags);
     }
 
-    /// Run all extractors on all alive cells.
     pub fn tag_all(&mut self, ctx: &Context) {
         let cells: Vec<CellId> = ctx
             .design
@@ -45,7 +41,6 @@ impl CellTagger {
         }
     }
 
-    /// Check if two cells can be packed together.
     pub fn check_packing(&self, ctx: &Context, base: CellId, new: CellId) -> Result<(), String> {
         for validator in &self.validators {
             validator.check(ctx, self, base, new)?;

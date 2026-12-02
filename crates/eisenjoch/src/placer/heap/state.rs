@@ -5,31 +5,23 @@ use rustc_hash::FxHashMap;
 use super::config::PlacerHeapCfg;
 use crate::placer::PlacerError;
 
-/// Internal state for the HeAP algorithm.
 pub struct HeapState {
     pub(super) cfg: PlacerHeapCfg,
-    /// Movable cells (alive, not locked).
     pub(super) movable_cells: Vec<CellId>,
-    /// Map from CellIdx to index in movable_cells.
     pub(super) cell_to_idx: FxHashMap<CellId, usize>,
-    /// Current X positions (continuous).
     pub cell_x: Vec<f64>,
-    /// Current Y positions (continuous).
     pub cell_y: Vec<f64>,
     pub(super) legal_x: Vec<f64>,
     pub(super) legal_y: Vec<f64>,
-    /// Region constraint for each movable cell (parallel to movable_cells).
     pub(super) cell_region: Vec<Option<u32>>,
     pub(super) alpha: f64,
-    /// Grid dimensions.
     pub(super) grid_w: i32,
     pub(super) grid_h: i32,
-    /// Congestion-aware displacement targets (target_x, target_y, force_weight).
+    /// Per movable cell: `(target_x, target_y, force_weight)`.
     pub(super) congestion_targets: Option<Vec<(f64, f64, f64)>>,
 }
 
 impl HeapState {
-    /// Build a new HeapState from the context and configuration.
     pub fn new(ctx: &Context, cfg: &PlacerHeapCfg) -> Result<Self, PlacerError> {
         let mut movable_cells = Vec::new();
         let mut cell_to_idx = FxHashMap::default();
@@ -48,8 +40,6 @@ impl HeapState {
         let grid_w = ctx.chipdb().width();
         let grid_h = ctx.chipdb().height();
 
-        // Initialize cell positions: region-constrained cells start at region center,
-        // unconstrained cells at grid center.
         let cx = (grid_w as f64 - 1.0) / 2.0;
         let cy = (grid_h as f64 - 1.0) / 2.0;
         let mut cell_x = vec![cx; n];
@@ -120,9 +110,6 @@ impl HeapState {
         total
     }
 
-    /// Sync analytical positions from the current BEL placements.
-    ///
-    /// Call this after `PlacerPipeline::prepare_discrete` has placed all cells.
     pub(super) fn sync_positions_from_bels(&mut self, ctx: &Context) {
         for (idx, &cell_idx) in self.movable_cells.iter().enumerate() {
             let cell = ctx.cell(cell_idx);

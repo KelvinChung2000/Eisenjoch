@@ -1,21 +1,9 @@
 //! Congestion metrics derived from pipe usage and resistance.
-//!
-//! Two quantities:
-//! - **Congestion pressure** (per-node): mean excess resistance of adjacent
-//!   pipes, used for diagnostics and logging.
-//! - **Friction energy** (scalar): total dissipation from congestion,
-//!   `Σ_pipe usage × (R_eff - R_base)`. Added to the objective energy for
-//!   step acceptance so the optimizer penalizes congestion-increasing moves
-//!   without altering the gradient direction.
 
 use super::network::PipeNetwork;
 use super::resistance::ResistanceModel;
 
-/// Compute per-node congestion pressure from pipe excess resistance.
-///
-/// `P_cong[node] = mean_{adj pipes} (R_eff(pipe) - R_base(pipe))`
-///
-/// Returns a Vec<f64> of length `network.num_nodes()`.
+/// `P_cong[node] = mean over adjacent pipes of (R_eff - R_base)`, indexed by node.
 pub fn compute_congestion_pressure(
     network: &PipeNetwork,
     resistance_model: &ResistanceModel,
@@ -42,13 +30,8 @@ pub fn compute_congestion_pressure(
     pressure
 }
 
-/// Compute the friction energy: mean congestion ratio squared across all pipes.
-///
-/// `E_friction = Σ_pipe (usage / capacity)²`
-///
-/// Each term is in [0, 1] for non-overloaded pipes, giving a scale-matched
-/// diagnostic alongside the attraction energy. Long-range pipes with high
-/// capacity naturally produce lower ratios unless genuinely congested.
+/// `E_friction = Σ_pipe (usage / capacity)²`; each term is in [0, 1] for a
+/// non-overloaded pipe.
 pub fn compute_friction_energy(network: &PipeNetwork) -> f64 {
     let mut friction = 0.0f64;
     for pipe in &network.pipes {
@@ -62,21 +45,9 @@ pub fn compute_friction_energy(network: &PipeNetwork) -> f64 {
     friction
 }
 
-/// Beckmann's potential — the functional whose stationary point IS the
-/// user-equilibrium assignment:
-///
-/// `Φ_total = Σ_pipe ∫₀^u t(w) dw = Σ base·(u + α·u^(β+1) / ((β+1)·c_eff^β))`
-///
-/// The placer's own `energy` is `Σ demand·label`, i.e. `u·t(u)` — the same
-/// integrand evaluated at the endpoint rather than integrated, so it misses
-/// the `β+1` divisor and overstates the congestion part by a factor of 5 at
-/// the default β=4. Worse, its `u` comes from the new loading while its `t`
-/// comes from the previous iteration's frozen usage, so it is a Lyapunov
-/// function of nothing.
-///
-/// This is monitor-only: it is the scalar that *should* descend, reported so
-/// a run can be judged against the right quantity instead of against a
-/// mixed one.
+/// Beckmann potential `Φ = Σ_pipe ∫₀^u t(w) dw = Σ base·(u + α·u^(β+1) / ((β+1)·c_eff^β))`,
+/// whose stationary point is the user equilibrium. Monitor-only: unlike the
+/// placer's `Σ demand·label` energy, this is the scalar that should descend.
 pub fn compute_beckmann_potential(network: &PipeNetwork) -> f64 {
     use super::resistance::{bpr_alpha, bpr_beta, effective_capacity};
     let alpha = bpr_alpha();

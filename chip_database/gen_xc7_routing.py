@@ -1,18 +1,10 @@
-"""Generate a chipdb with real Xilinx Series 7 routing but simplified BELs.
-
-Reads the xc7a50t routing graph from Project X-Ray and overlays simple
-LUT6/DFF/IOB BELs connected to the INT tile wires. This gives us
-a realistic routing fabric to benchmark against while using our
-existing synthetic-arch packer and placer.
+"""Generate a chipdb with real xc7a50t routing from Project X-Ray and simple LUT6/DFF/IOB BELs.
 
 Usage:
     python gen_xc7_routing.py <output.bba> \\
         --xray /path/to/prjxray-db/artix7 \\
         --tileconn /path/to/prjxray-db/artix7/xc7a50t/tileconn.json \\
         --tilegrid /path/to/prjxray-db/artix7/xc7a50t/tilegrid.json
-
-The output uses our synthetic arch cell types (LUT6, DFF, IOB) so
-existing benchmarks work without modification.
 """
 
 import argparse
@@ -22,8 +14,7 @@ import sys
 from collections import defaultdict
 from os import path
 
-# himbaechel_dbgen comes from upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned
-# third_party/nextpnr submodule.
+# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
 CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
@@ -34,15 +25,13 @@ HERE = path.dirname(path.abspath(__file__))
 ROOT = path.dirname(HERE)
 FIXTURES_DIR = path.join(ROOT, "crates", "eisenjoch", "tests", "fixtures")
 
-# Our synthetic arch parameters
-K = 6  # LUT inputs
-N = 8  # SLICEs per logic tile
+K = 6
+N = 8
 N_IO = 2
 N_CLK = 2
 
 
 def load_tile_type_data(xray_root, tile_type_name):
-    """Load wire and PIP data for a tile type from prjxray JSON."""
     fpath = path.join(xray_root, f"tile_type_{tile_type_name}.json")
     if not path.exists(fpath):
         return None
@@ -51,7 +40,7 @@ def load_tile_type_data(xray_root, tile_type_name):
 
 
 def _xray_bool(value):
-    """Parse a prjxray JSON boolean field (strings "0"/"1" or ints 0/1)."""
+    """prjxray stores booleans as "0"/"1" strings or as 0/1 ints."""
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -70,7 +59,6 @@ def create_routing_tile(
     wires = xray_data.get("wires", {})
     pips = xray_data.get("pips", {})
 
-    # Create all wires
     wire_names = sorted(wires.keys())
     for wname in wire_names:
         wire_type = "ROUTING"
@@ -81,9 +69,6 @@ def create_routing_tile(
         else:
             tt.create_wire(wname, wire_type)
 
-    # Create all PIPs with timing. Honour prjxray is_directional (bidi PIPs
-    # get a reverse edge), is_pseudo, and is_pass_transistor by routing each
-    # class of PIP to a distinct timing bucket.
     for pdata in pips.values():
         src = pdata["src_wire"]
         dst = pdata["dst_wire"]
@@ -103,21 +88,14 @@ def create_routing_tile(
             tt.create_pip(dst, src, timing_class=tc)
 
     if add_logic_bels:
-        # In Xilinx CLB tiles, the SLICE site wires follow a pattern:
-        # Inputs:  PREFIX_A1..A6, PREFIX_B1..B6, PREFIX_C1..C6, PREFIX_D1..D6
-        # Outputs: PREFIX_A (LUT out), PREFIX_AQ (FF out), PREFIX_AMUX (mux out)
-        # Clock:   PREFIX_CLK
-        # The CLB has 2 SLICEs (L and LL, or L and M).
-        # We detect the prefixes from existing wires.
-
-        # Find SLICE prefixes (e.g. "CLBLL_L", "CLBLL_LL")
+        # SLICE wires are <prefix>_A1..D6 (LUT inputs), <prefix>_A..D (LUT out),
+        # <prefix>_AQ..DQ (FF out) and <prefix>_CLK; detect the prefixes from the wires.
         slice_prefixes = set()
         for w in wire_names:
             for letter in "ABCD":
                 suffix = f"_{letter}1"
                 if w.endswith(suffix):
                     prefix = w[: -len(suffix)]
-                    # Verify this prefix has full set
                     if f"{prefix}_{letter}" in wires and f"{prefix}_{letter}Q" in wires:
                         slice_prefixes.add(prefix)
         slice_prefixes = sorted(slice_prefixes)
@@ -139,16 +117,13 @@ def create_routing_tile(
                 if len(lut_in_wires) < K:
                     continue
 
-                # LUT BEL: use existing SLICE wires directly
                 lut_name = f"{sp}_{letter}_LUT"
                 lut = tt.create_bel(lut_name, "LUT6", z=slot)
                 for j, iw in enumerate(lut_in_wires[:K]):
                     tt.add_bel_pin(lut, f"I[{j}]", iw, PinType.INPUT)
                 tt.add_bel_pin(lut, "F", lut_out_wire, PinType.OUTPUT)
 
-                # DFF BEL
                 ff_name = f"{sp}_{letter}_FF"
-                # Create a data wire for LUT->FF connection
                 ff_d_wire = f"{sp}_{letter}_FFDATA"
                 tt.create_wire(ff_d_wire, "FF_DATA")
                 tt.create_pip(lut_out_wire, ff_d_wire)
@@ -162,7 +137,6 @@ def create_routing_tile(
                 slot += 2
 
     if add_io_bels:
-        # Simple IO BELs connected to routing
         logic_outs = sorted([w for w in wire_names if "LOGIC_OUTS" in w])
         imux_wires = sorted([w for w in wire_names if "IMUX" in w])
         for i in range(N_IO):
@@ -172,7 +146,6 @@ def create_routing_tile(
             tt.create_wire(io_i, "IO_I")
             tt.create_wire(io_o, "IO_O")
             tt.create_wire(io_pad, "IO_PAD")
-            # Connect IO to routing
             if i < len(imux_wires):
                 tt.create_pip(imux_wires[i], io_i)
             if i < len(logic_outs):
@@ -196,15 +169,12 @@ def main():
     parser.add_argument("--tileconn", required=True, help="Path to tileconn.json")
     args = parser.parse_args()
 
-    # Load tilegrid
     with open(args.tilegrid) as f:
         tilegrid = json.load(f)
 
-    # Load tileconn
     with open(args.tileconn) as f:
         tileconn = json.load(f)
 
-    # Determine grid dimensions
     max_x = max_y = 0
     for tdata in tilegrid.values():
         max_x = max(max_x, tdata["grid_x"])
@@ -217,15 +187,8 @@ def main():
     ch.strs.read_constids(path.join(FIXTURES_DIR, "constids.inc"))
     ch.read_gfxids(path.join(FIXTURES_DIR, "gfxids.inc"))
 
-    # Classify tile types: which get logic BELs, which get IO BELs
-    # CLB tiles (CLBLL_L, CLBLL_R, CLBLM_L, CLBLM_R) -> logic BELs
-    # IO tiles (LIOB33, RIOB33, etc) -> IO BELs
-    # INT tiles -> routing only (no BELs, but create routing)
-    # Others -> NULL (routing passthrough or skip)
-
-    # Collect unique tile types used
     tile_types_used = set()
-    tile_grid = {}  # (x,y) -> (tile_name, tile_type)
+    tile_grid = {}
     for tname, tdata in tilegrid.items():
         x, y = tdata["grid_x"], tdata["grid_y"]
         tt = tdata["type"]
@@ -234,7 +197,6 @@ def main():
 
     print(f"Unique tile types: {len(tile_types_used)}")
 
-    # Create tile types
     created_types = {}
     clb_types = {"CLBLL_L", "CLBLL_R", "CLBLM_L", "CLBLM_R"}
     io_types = {
@@ -264,7 +226,6 @@ def main():
         "IO_INT_INTERFACE_R",
     }
 
-    # Create a NULL tile type for tiles we skip
     null_tt = ch.create_tile_type("NULL")
     null_tt.create_wire("GND", "GND", const_value="GND")
     null_tt.create_wire("VCC", "VCC", const_value="VCC")
@@ -296,7 +257,6 @@ def main():
             label = "CLB" if is_clb else ("IO" if is_io else "INT")
             print(f"  {tt_name} [{label}]: {n_wires} wires, {n_pips} pips")
 
-    # Assign tile types to grid positions
     n_logic = n_io = n_int = n_null = 0
     for y in range(Y):
         for x in range(X):
@@ -321,15 +281,12 @@ def main():
 
     print(f"\nGrid assignment: {n_logic} CLB, {n_io} IO, {n_int} INT, {n_null} NULL")
 
-    # Create inter-tile routing nodes from tileconn
     print("Creating inter-tile routing nodes...")
 
-    # Build index: tile_type -> list of (x, y)
     tiles_by_type = defaultdict(list)
     for (x, y), (tname, ttype) in tile_grid.items():
         tiles_by_type[ttype].append((x, y))
 
-    # Cache tile type wire sets
     wire_sets_cache = {}
 
     def get_wire_set(ttype):
@@ -340,7 +297,6 @@ def main():
             )
         return wire_sets_cache[ttype]
 
-    # Track which (x, y, wire) are already in a node to avoid duplicates
     wires_in_nodes = set()
     node_count = 0
     for conn in tileconn:
@@ -354,7 +310,6 @@ def main():
         dx = conn.get("grid_deltas", [0, 0])[0]
         dy = conn.get("grid_deltas", [0, 0])[1]
 
-        # Filter wire pairs to those that exist in both tile types
         valid_pairs = [
             (wp[0], wp[1])
             for wp in conn["wire_pairs"]
@@ -363,7 +318,6 @@ def main():
         if not valid_pairs:
             continue
 
-        # For each tile of type A, check if partner exists
         for ax, ay in tiles_by_type.get(tile_a_type, []):
             bx, by = ax + dx, ay + dy
             if (bx, by) not in tile_grid:
@@ -392,14 +346,13 @@ def main():
 
     print(f"Created {node_count} inter-tile routing nodes")
 
-    # Set timing
     speed = "DEFAULT"
     tmg = ch.set_speed_grades([speed])
     for name, delay in [
         ("TILE_ROUTING", 100),
-        # PSEUDO: site route-through / default-on PIPs from prjxray.
+        # PSEUDO: site route-through / default-on PIPs.
         ("PSEUDO", 30),
-        # PASS: pass-transistor PIPs (mostly hard-IP-internal BRAM/DSP/PCIE).
+        # PASS: pass-transistor PIPs, mostly inside BRAM/DSP/PCIE.
         ("PASS", 200),
     ]:
         tmg.set_pip_class(

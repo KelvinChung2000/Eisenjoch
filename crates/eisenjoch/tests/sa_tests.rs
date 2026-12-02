@@ -3,10 +3,6 @@ mod common;
 use eisenjoch::placer::sa::{place_sa, PlacerSaCfg};
 use eisenjoch::placer::{Placer, PlacerSa};
 
-// =====================================================================
-// Temperature cooling tests
-// =====================================================================
-
 #[test]
 fn cooling_rate_reduces_temperature() {
     let cfg = PlacerSaCfg::default();
@@ -42,10 +38,6 @@ fn default_config_values() {
     assert!(cfg.slack_redistribution);
     assert_eq!(cfg.congestion_weight, 0.0);
 }
-
-// =====================================================================
-// Integration test: full SA run
-// =====================================================================
 
 #[test]
 fn full_sa_placement_2_cells() {

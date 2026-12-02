@@ -1,21 +1,14 @@
-//! Configuration for the ElectroPlace (RePlAce-style) placer.
-
-/// Configuration for the ElectroPlace analytical placer.
 #[derive(Debug, Clone)]
 pub struct ElectroPlaceCfg {
-    /// RNG seed for reproducibility.
     pub seed: u64,
-    /// WA wirelength coefficient (fixed, no annealing). Default 0.5.
+    /// Weighted-average wirelength coefficient; fixed, not annealed.
     pub wl_coeff: f64,
-    /// Target utilization for spacer insertion. Default 0.7.
+    /// Target utilization for spacer insertion.
     pub target_util: f64,
-    /// Target density (typically 0.9-1.0).
     pub target_density: f64,
-    /// Initial Nesterov step size.
     pub nesterov_step_size: f64,
-    /// Maximum outer iterations (safety limit).
     pub max_iters: usize,
-    /// Legalize every N iterations.
+    /// Legalize every this many iterations.
     pub legalize_interval: usize,
 }
 

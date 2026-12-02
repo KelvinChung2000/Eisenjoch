@@ -1,18 +1,6 @@
-//! Per-net region-minimum pyramid over a net's dist_cache row.
-//!
-//! On a `width × height` grid (node index `y*width + x`), level `k` cell
-//! `(cx, cy)` holds the minimum label over the rectangle
-//! `[2^k·cx, 2^k·(cx+1)) × [2^k·cy, 2^k·(cy+1))`, clamped to the grid. Level 0
-//! is the row itself and is not stored here — callers read `dist_cache`.
-//!
-//! The pyramid is used by the branch-and-bound search in `bb_2d` to prune
-//! rectangles whose lower bound already exceeds the current best cost.
-//!
-//! Levels are sparse like the row: a cell no row node falls in is absent and
-//! reads as `INFINITY`, which is exactly what a dense level would have held
-//! there. Each level therefore stores at most one entry per row entry, so a
-//! pyramid costs `O(row_len · levels)` however large the chip is. Dense levels
-//! cost `n_nodes / 3` floats per net, ~9 GB per sweep at 100k nets.
+//! Sparse per-net region-minimum pyramid over a dist_cache row, used by `bb_2d`
+//! to prune rectangles. Level `k` cell `(cx, cy)` holds the minimum over
+//! `[2^k·cx, 2^k·(cx+1)) × [2^k·cy, 2^k·(cy+1))`; absent cells read as `INFINITY`.
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -32,8 +20,7 @@ pub(crate) struct RegionMinPyramid {
 }
 
 impl RegionMinPyramid {
-    /// Highest level index (inclusive). At `max_level()` there is a single
-    /// cell covering the whole grid.
+    /// Highest level index; that level is one cell covering the whole grid.
     #[inline]
     pub fn max_level(&self) -> i32 {
         self.levels.len() as i32
@@ -52,8 +39,7 @@ impl RegionMinPyramid {
             .unwrap_or(f32::INFINITY)
     }
 
-    /// Build a pyramid from a sparse row of `node -> label` on a
-    /// `width × height` grid; absent nodes are `INFINITY`.
+    /// Build from a sparse `node -> label` row; absent nodes are `INFINITY`.
     pub fn build(row: &FxHashMap<u32, f32>, width: i32, height: i32) -> Self {
         let mut levels: Vec<PyrLevel> = Vec::new();
         let (mut cur_w, mut cur_h) = (width, height);
@@ -86,7 +72,6 @@ impl RegionMinPyramid {
         Self { levels }
     }
 
-    /// Bytes held on the heap.
     pub fn heap_bytes(&self) -> usize {
         // hashbrown: one (key, value) slot plus one control byte per bucket.
         let slot = std::mem::size_of::<(u32, f32)>() + 1;
@@ -99,7 +84,6 @@ impl RegionMinPyramid {
     }
 }
 
-/// Build pyramids for every net in parallel from sparse per-net rows.
 pub(crate) fn build_all(
     rows: &[FxHashMap<u32, f32>],
     width: i32,
@@ -193,7 +177,7 @@ mod tests {
             large.heap_bytes(),
             small.heap_bytes()
         );
-        // The dense pyramid this replaced: a third of the grid in f32.
+        // Far below a dense pyramid, which holds a third of the grid in f32.
         assert!(large.heap_bytes() * 20 < 311 * 223 * 4 / 3);
     }
 }
