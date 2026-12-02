@@ -63,13 +63,13 @@ fn apply_bel_constraints(ctx: &mut Context) {
 fn install_slice_valid(ctx: &mut Context) {
     let mut by_loc: HashMap<(i32, i32, i32), BelId> = HashMap::new();
     for bel in ctx.chipdb().bels() {
-        let t = ctx.chipdb().bel_type(bel);
-        if t == "LUT4" || t == "DFF" {
-            let l = ctx.chipdb().bel_loc(bel);
-            by_loc.insert((l.x, l.y, l.z), bel);
+        let bel_type = ctx.chipdb().bel_type(bel);
+        if bel_type == "LUT4" || bel_type == "DFF" {
+            let loc = ctx.chipdb().bel_loc(bel);
+            by_loc.insert((loc.x, loc.y, loc.z), bel);
         }
     }
-    let (f, d, i3) = (ctx.id("F"), ctx.id("D"), ctx.id("I[3]"));
+    let (lut_f, ff_d, lut_i3) = (ctx.id("F"), ctx.id("D"), ctx.id("I[3]"));
 
     ctx.set_validity_check(std::sync::Arc::new(move |ctx: &Context, bel: BelId| {
         let loc = ctx.chipdb().bel_loc(bel);
@@ -78,18 +78,17 @@ fn install_slice_valid(ctx: &mut Context) {
             "DFF" => (loc.z - 1, loc.z),
             _ => return true,
         };
-        let lookup = |z| {
+        let cell_at_z = |z| {
             by_loc
                 .get(&(loc.x, loc.y, z))
                 .and_then(|&b| ctx.bel(b).bound_cell().map(|c| c.id()))
         };
-        let (Some(lut), Some(ff)) = (lookup(lut_z), lookup(ff_z)) else {
+        let (Some(lut), Some(ff)) = (cell_at_z(lut_z), cell_at_z(ff_z)) else {
             return true;
         };
-        if ctx.design.cell(lut).port_net(f) == ctx.design.cell(ff).port_net(d) {
-            return true;
-        }
-        ctx.design.cell(lut).port_net(i3).is_none()
+        let ff_fed_by_lut =
+            ctx.design.cell(lut).port_net(lut_f) == ctx.design.cell(ff).port_net(ff_d);
+        ff_fed_by_lut || ctx.design.cell(lut).port_net(lut_i3).is_none()
     }));
 }
 

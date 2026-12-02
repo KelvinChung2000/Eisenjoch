@@ -1,9 +1,15 @@
 mod common;
 
+use common::{add_cell, add_net, drive, make_example_context};
 use eisenjoch::checkpoint::{
     self, CellPlacement, CellSig, Checkpoint, DesignDiff, DesignFingerprint, NetRoute, NetSig,
     CHECKPOINT_VERSION,
 };
+use eisenjoch::chipdb::PipId;
+use eisenjoch::common::PlaceStrength;
+use eisenjoch::context::Context;
+use eisenjoch::netlist::NetId;
+use eisenjoch::router::net::bind_net_tree;
 
 #[test]
 fn checkpoint_save_load_roundtrip() {
@@ -177,4 +183,67 @@ fn fingerprint_from_context() {
     assert_eq!(fp.cell_signatures.len(), 2);
     assert_eq!(fp.net_signatures.len(), 1);
     assert!(fp.cell_signatures[0].name < fp.cell_signatures[1].name);
+}
+
+const LOGIC_TILE: (i32, i32) = (3, 3);
+
+/// A LUT on the example chipdb's logic tile driving net "o" through one pip,
+/// routed when `routed` is set.
+fn lut_driving_o(ctx: &mut Context, routed: bool) -> (NetId, PipId) {
+    let chipdb = ctx.chipdb();
+    let tile = chipdb.tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1);
+    let bel = chipdb
+        .bels()
+        .find(|&bel| bel.tile() == tile && chipdb.bel_name(bel) == "L0_LUT")
+        .expect("logic tile has L0_LUT");
+    let pip = chipdb
+        .pips()
+        .find(|&pip| {
+            pip.tile() == tile
+                && chipdb.wire_name(chipdb.pip_src_tile_wire(pip)) == "L0_O"
+                && chipdb.wire_name(chipdb.pip_dst_tile_wire(pip)) == "L0_D"
+        })
+        .expect("logic tile has pip L0_O -> L0_D");
+    let lut = add_cell(ctx, "lut", "LUT6");
+    let net = add_net(ctx, "o");
+    drive(ctx, net, lut, "O");
+    if routed {
+        assert!(ctx.bind_bel(bel, lut, PlaceStrength::Placer));
+        let source = ctx.chipdb().pip_src_wire(pip);
+        bind_net_tree(ctx, net, source, [pip]).expect("wires are free");
+    }
+    (net, pip)
+}
+
+#[test]
+fn restore_rebinds_saved_route() {
+    let mut saved = make_example_context();
+    lut_driving_o(&mut saved, true);
+    let cp = checkpoint::build_checkpoint(&saved);
+
+    let mut ctx = make_example_context();
+    let (net, pip) = lut_driving_o(&mut ctx, false);
+    let report = checkpoint::restore(&mut ctx, &cp).expect("restore");
+
+    assert_eq!((report.nets_restored, report.nets_skipped), (1, 0));
+    let dst = ctx.chipdb().pip_dst_wire(pip);
+    assert_eq!(ctx.net(net).wires()[&dst].pip, Some(pip));
+}
+
+#[test]
+fn restore_drops_a_route_whose_wire_another_net_owns() {
+    let mut saved = make_example_context();
+    lut_driving_o(&mut saved, true);
+    let cp = checkpoint::build_checkpoint(&saved);
+
+    let mut ctx = make_example_context();
+    let (net, pip) = lut_driving_o(&mut ctx, false);
+    let blocker = add_net(&mut ctx, "blocker");
+    let dst = ctx.chipdb().pip_dst_wire(pip);
+    ctx.bind_wire(dst, blocker, PlaceStrength::Strong);
+    let report = checkpoint::restore(&mut ctx, &cp).expect("restore");
+
+    assert_eq!((report.nets_restored, report.nets_skipped), (0, 1));
+    assert!(ctx.net(net).wires().is_empty());
+    assert_eq!(ctx.wire_binding(dst).map(|(owner, _)| owner), Some(blocker));
 }

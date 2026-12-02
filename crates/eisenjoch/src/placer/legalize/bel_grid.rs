@@ -18,8 +18,7 @@ pub(crate) struct RingCandidates<'a> {
     cy: i32,
     /// Rings `0..=radius` have been pushed; `-1` before the first expansion.
     radius: i32,
-    /// Smallest `dist_sq` any not-yet-pushed BEL can have.
-    guard: f64,
+    unpushed_min_dist_sq: f64,
     exhausted: bool,
     /// `(dist_sq bits, enum_index)`; `BelId` has no `Ord`, and `enum_index` is unique.
     heap: BinaryHeap<Reverse<(u64, u32)>>,
@@ -45,11 +44,11 @@ impl<'a> RingCandidates<'a> {
             cx: target_x.round() as i32,
             cy: target_y.round() as i32,
             radius: -1,
-            guard: 0.0,
+            unpushed_min_dist_sq: 0.0,
             exhausted: false,
             heap: BinaryHeap::new(),
         };
-        walk.guard = walk.ring_min_dist_sq(0);
+        walk.unpushed_min_dist_sq = walk.ring_min_dist_sq(0);
         walk
     }
 
@@ -114,7 +113,7 @@ impl<'a> RingCandidates<'a> {
                 self.push_tile(cx + r, y);
             }
         }
-        self.guard = self.ring_min_dist_sq(r + 1);
+        self.unpushed_min_dist_sq = self.ring_min_dist_sq(r + 1);
         self.exhausted = cx - r <= 0
             && cy - r <= 0
             && cx + r >= self.grid.width() - 1
@@ -132,7 +131,7 @@ impl Iterator for RingCandidates<'_> {
                 // Strictly `<`: on a tie an unexplored BEL may hold a lower
                 // `enum_index`, and ties are common since a tile shares one `dist_sq`.
                 Some(&Reverse((bits, _)))
-                    if self.exhausted || f64::from_bits(bits) < self.guard =>
+                    if self.exhausted || f64::from_bits(bits) < self.unpushed_min_dist_sq =>
                 {
                     let Reverse((_, e)) = self.heap.pop().expect("just peeked");
                     return Some((self.grid.bels()[e as usize], e));
@@ -270,7 +269,7 @@ mod tests {
         }
     }
 
-    /// A dense grid binds in ring 0 and never exercises the guard.
+    /// A dense grid binds in ring 0 and never exercises `unpushed_min_dist_sq`.
     #[test]
     fn sparse_grids_match_the_reference_order() {
         let mut bels: Vec<BelId> = [(1, 1), (1, 18), (18, 1), (18, 18), (9, 10)]

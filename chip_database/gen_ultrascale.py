@@ -23,8 +23,6 @@ from himbaechel_dbgen.chip import *
 FIXTURES_DIR = path.join(
     path.dirname(path.abspath(__file__)),
     "..",
-    "..",
-    "..",
     "crates",
     "eisenjoch",
     "tests",
@@ -53,10 +51,10 @@ BRAM_DATA_WIDTH = 36
 
 N_IO_PER_TILE = 64
 
-WL_DEFAULT = 96
-WL_SLIM = 32
-SI = 6
-SQ = 6
+SWITCH_WIRES_PER_TILE = 96
+EMPTY_TILE_SWITCH_WIRES = 32
+INPUT_PIP_STRIDE = 6
+OUTPUT_PIP_STRIDE = 6
 
 DIRS = [
     ("N", 0, -1),
@@ -95,33 +93,39 @@ def parse_scl_sitemap(scl_path):
     return X, Y, sites
 
 
-def create_switch_matrix(tt, inputs, outputs, *, wl=WL_DEFAULT, n_clk=N_CLK):
+def create_switch_matrix(
+    tt, inputs, outputs, *, switch_wires=SWITCH_WIRES_PER_TILE, n_clk=N_CLK
+):
     tt.create_wire("GND", "GND", const_value="GND")
     tt.create_wire("VCC", "VCC", const_value="VCC")
-    for i in range(wl):
+    for i in range(switch_wires):
         tt.create_wire(f"SWITCH{i}", "SWITCH")
-    for i in range(wl):
+    for i in range(switch_wires):
         for d, _, _ in DIRS:
             tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
     for i, w in enumerate(inputs):
-        for j in range((i % SI), wl, SI):
+        for j in range((i % INPUT_PIP_STRIDE), switch_wires, INPUT_PIP_STRIDE):
             tt.create_pip(f"SWITCH{j}", w, timing_class="SWINPUT")
     for i, w in enumerate(outputs):
-        for j in range((i % SQ), wl, SQ):
+        for j in range((i % OUTPUT_PIP_STRIDE), switch_wires, OUTPUT_PIP_STRIDE):
             tt.create_pip(w, f"SWITCH{j}", timing_class="SWINPUT")
-    for i in range(wl):
+    for i in range(switch_wires):
         tt.create_pip("GND", f"SWITCH{i}")
         tt.create_pip("VCC", f"SWITCH{i}")
-    for i in range(wl):
+    for i in range(switch_wires):
         for j, (d, _, _) in enumerate(DIRS):
-            tt.create_pip(f"{d}{(i + j) % wl}", f"SWITCH{i}", timing_class="SWNEIGH")
-            tt.create_pip(f"SWITCH{i}", f"{d}{(i + j) % wl}", timing_class="SWNEIGH")
+            tt.create_pip(
+                f"{d}{(i + j) % switch_wires}", f"SWITCH{i}", timing_class="SWNEIGH"
+            )
+            tt.create_pip(
+                f"SWITCH{i}", f"{d}{(i + j) % switch_wires}", timing_class="SWNEIGH"
+            )
     for c in range(n_clk):
         if not tt.has_wire(f"CLK{c}"):
             tt.create_wire(f"CLK{c}", "TILE_CLK")
         tt.create_wire(f"CLK{c}_PREV", "CLK_ROUTE")
         tt.create_pip(f"CLK{c}_PREV", f"CLK{c}")
-        for j in range(0, wl, SI):
+        for j in range(0, switch_wires, INPUT_PIP_STRIDE):
             tt.create_pip(f"SWITCH{j}", f"CLK{c}")
         tt.create_pip(f"CLK{c}", f"SWITCH{c}")
     tt.create_group("SWITCHBOX", "SWITCHBOX")
@@ -265,7 +269,7 @@ def create_io_tiletype(chip):
 
 def create_null_tiletype(chip):
     tt = chip.create_tile_type("NULL")
-    create_switch_matrix(tt, [], [], wl=WL_SLIM)
+    create_switch_matrix(tt, [], [], switch_wires=EMPTY_TILE_SWITCH_WIRES)
     return tt
 
 
@@ -281,28 +285,34 @@ def create_tieoff_tiletype(chip):
     vcc = tt.create_bel("VCC_DRV", "VCC_DRV", z=1)
     tt.add_bel_pin(vcc, "VCC", "VCC_DRV_OUT", PinType.OUTPUT)
 
-    create_switch_matrix(tt, [], ["GND_DRV_OUT", "VCC_DRV_OUT"], wl=WL_SLIM)
+    create_switch_matrix(
+        tt, [], ["GND_DRV_OUT", "VCC_DRV_OUT"], switch_wires=EMPTY_TILE_SWITCH_WIRES
+    )
     return tt
 
 
 def create_nodes(chip, X, Y, layout):
     """Tile-to-tile neighbor wires and clock ladders; `layout` must name every cell."""
 
-    def wl_of(tile_type):
-        return WL_SLIM if tile_type in ("NULL", "TIEOFF") else WL_DEFAULT
+    def switch_wires_of(tile_type):
+        return (
+            EMPTY_TILE_SWITCH_WIRES
+            if tile_type in ("NULL", "TIEOFF")
+            else SWITCH_WIRES_PER_TILE
+        )
 
     for y in range(Y):
         for x in range(X):
             ty_here = layout[(x, y)]
-            wl_here = wl_of(ty_here)
-            for i in range(wl_here):
+            switch_wires_here = switch_wires_of(ty_here)
+            for i in range(switch_wires_here):
                 node = [NodeWire(x, y, f"SWITCH{i}")]
                 for d, dx, dy in DIRS:
                     nx, ny = x - dx, y - dy
                     if not (0 <= nx < X and 0 <= ny < Y):
                         continue
-                    wl_there = wl_of(layout[(nx, ny)])
-                    if i >= wl_there:
+                    switch_wires_there = switch_wires_of(layout[(nx, ny)])
+                    if i >= switch_wires_there:
                         continue
                     node.append(NodeWire(nx, ny, f"{d}{i}"))
                 if len(node) > 1:
@@ -311,13 +321,12 @@ def create_nodes(chip, X, Y, layout):
             for c in range(N_CLK):
                 if y == 0:
                     if x == c + 1 and layout.get((c + 1, 0)) == "IO":
-                        clk_node = [
-                            NodeWire(c + 1, 0, f"GCLK{c}_OUT"),
-                            NodeWire(c + 1, 0, f"CLK{c}_PREV"),
-                        ]
-                        if Y > 1:
-                            clk_node.append(NodeWire(c + 1, 1, f"CLK{c}_PREV"))
-                        chip.add_node(clk_node)
+                        chip.add_node(
+                            [
+                                NodeWire(c + 1, 0, f"GCLK{c}_OUT"),
+                                NodeWire(c + 1, 0, f"CLK{c}_PREV"),
+                            ]
+                        )
                     continue
                 clk_node = [
                     NodeWire(x, y - 1, f"CLK{c}"),

@@ -259,6 +259,22 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
     };
 }
 
+const MAX_SM_TILE_USAGE: u16 = 1024;
+
+fn side_byte_of_port_key(port: u16) -> u8 {
+    (port >> 8) as u8
+}
+
+fn side_of_port_key(port: u16) -> Option<Side> {
+    match side_byte_of_port_key(port) {
+        0 => Some(Side::North),
+        1 => Some(Side::East),
+        2 => Some(Side::South),
+        3 => Some(Side::West),
+        _ => None,
+    }
+}
+
 /// Switch-matrix cost per out port of one tile type at a quantised usage. One
 /// search per present `out_side`, seeded from boundary wires on the other
 /// sides, so the cost is to arrive from a neighbour and reach the out port.
@@ -273,21 +289,17 @@ pub fn compute_switch_matrix_costs(
     }
 
     // Synthetic capacity is 1 per PIP, so the BPR ratio is raw tile usage,
-    // capped at 1024 against α·u^β overflow. This second congestion channel
-    // saturates harder than pipe BPR, so `EISENJOCH_OT_BPR_CAP` must bound it too.
-    let usage = tile_usage_q.min(1024) as f64;
+    // capped against α·u^β overflow. This second congestion channel saturates
+    // harder than pipe BPR, so `EISENJOCH_OT_BPR_CAP` must bound it too.
+    let usage = tile_usage_q.min(MAX_SM_TILE_USAGE) as f64;
     let scale = bpr_multiplier(bpr_alpha(), usage, bpr_beta(), bpr_cap());
     let scaled_pip_cost =
         ((template.pip_base_cost as f64 * scale).round() as u32).max(template.pip_base_cost);
 
     let mut sides_present: Vec<Side> = Vec::new();
     for &port in template.boundary_wires_by_port.keys() {
-        let side = match (port >> 8) as u8 {
-            0 => Side::North,
-            1 => Side::East,
-            2 => Side::South,
-            3 => Side::West,
-            _ => continue,
+        let Some(side) = side_of_port_key(port) else {
+            continue;
         };
         if !sides_present.contains(&side) {
             sides_present.push(side);
@@ -304,7 +316,7 @@ pub fn compute_switch_matrix_costs(
         let mut next_frontier: Vec<u32> = Vec::new();
         let mut seeded = 0usize;
         for (&port, wires) in &template.boundary_wires_by_port {
-            let port_side = (port >> 8) as u8;
+            let port_side = side_byte_of_port_key(port);
             if port_side == target_side as u8 {
                 continue;
             }
@@ -346,7 +358,7 @@ pub fn compute_switch_matrix_costs(
 
         // Hop counts scale to `scaled_pip_cost` units, saturating at u32::MAX.
         for (&port, wires) in &template.boundary_wires_by_port {
-            let port_side = (port >> 8) as u8;
+            let port_side = side_byte_of_port_key(port);
             if port_side != target_side as u8 {
                 continue;
             }

@@ -6,7 +6,7 @@
 use eisenjoch::chipdb::ChipDb;
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
-use eisenjoch::netlist::NetId;
+use eisenjoch::netlist::{CellId, NetId};
 use eisenjoch::packer;
 use eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use eisenjoch::placer::opt_trans::{place_opt_trans, OptTransPlacerCfg};
@@ -43,6 +43,20 @@ fn is_dead_net(ctx: &Context, net_idx: NetId) -> bool {
     name == "$false" || name == "$true" || name == "$undef" || name == "gnd" || name == "vcc"
 }
 
+// A driver that is no user of another live non-constant net has zero opt_trans cost
+// for its position, so no sink cloud pulls it.
+fn driver_is_pure(ctx: &Context, net_idx: NetId, driver_cell: CellId) -> bool {
+    !ctx.design.iter_net_indices().any(|other| {
+        other != net_idx
+            && !is_dead_net(ctx, other)
+            && ctx
+                .net(other)
+                .users()
+                .iter()
+                .any(|u| u.is_valid() && u.cell == driver_cell)
+    })
+}
+
 fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
     let net = ctx.net(net_idx);
     if is_dead_net(ctx, net_idx) {
@@ -73,49 +87,32 @@ fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
         return None;
     }
 
-    let mut mnx = drv_loc.x;
-    let mut mxx = drv_loc.x;
-    let mut mny = drv_loc.y;
-    let mut mxy = drv_loc.y;
+    let mut min_x = drv_loc.x;
+    let mut max_x = drv_loc.x;
+    let mut min_y = drv_loc.y;
+    let mut max_y = drv_loc.y;
     for (&sx, &sy) in sink_xs.iter().zip(sink_ys.iter()) {
-        mnx = mnx.min(sx);
-        mxx = mxx.max(sx);
-        mny = mny.min(sy);
-        mxy = mxy.max(sy);
+        min_x = min_x.min(sx);
+        max_x = max_x.max(sx);
+        min_y = min_y.min(sy);
+        max_y = max_y.max(sy);
     }
-    let hpwl = (mxx - mnx) + (mxy - mny);
+    let hpwl = (max_x - min_x) + (max_y - min_y);
 
     let n = sink_xs.len() as f64;
-    let cx = sink_xs.iter().map(|&x| x as f64).sum::<f64>() / n;
-    let cy = sink_ys.iter().map(|&y| y as f64).sum::<f64>() / n;
+    let centroid_x = sink_xs.iter().map(|&x| x as f64).sum::<f64>() / n;
+    let centroid_y = sink_ys.iter().map(|&y| y as f64).sum::<f64>() / n;
 
-    let drv_displace = (drv_loc.x as f64 - cx).abs() + (drv_loc.y as f64 - cy).abs();
+    let drv_displace =
+        (drv_loc.x as f64 - centroid_x).abs() + (drv_loc.y as f64 - centroid_y).abs();
 
-    let sum_sq = sink_xs
+    let sum_sq_dist_from_centroid = sink_xs
         .iter()
         .zip(sink_ys.iter())
-        .map(|(&x, &y)| (x as f64 - cx).powi(2) + (y as f64 - cy).powi(2))
+        .map(|(&x, &y)| (x as f64 - centroid_x).powi(2) + (y as f64 - centroid_y).powi(2))
         .sum::<f64>();
-    let sink_rms_spread = (sum_sq / n).sqrt();
-
-    // A driver that is no user of another live non-constant net has zero opt_trans cost
-    // for its position, so no sink cloud pulls it.
-    let mut drv_is_pure = true;
-    'outer: for other in ctx.design.iter_net_indices() {
-        if other == net_idx {
-            continue;
-        }
-        if is_dead_net(ctx, other) {
-            continue;
-        }
-        let other_net = ctx.net(other);
-        for u in other_net.users() {
-            if u.is_valid() && u.cell == drv.cell {
-                drv_is_pure = false;
-                break 'outer;
-            }
-        }
-    }
+    let sink_rms_spread = (sum_sq_dist_from_centroid / n).sqrt();
+    let drv_is_pure = driver_is_pure(ctx, net_idx, drv.cell);
 
     Some(NetDiag {
         name: ctx.name_of(net.name_id()).to_owned(),

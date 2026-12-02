@@ -112,10 +112,10 @@ impl Context {
     /// [`Context::estimate_delay`] applies to wires, lifted to BEL endpoints.
     #[inline]
     pub fn predict_bel_delay(&self, src: BelId, dst: BelId) -> DelayT {
-        let (sx, sy) = self.chipdb().tile_xy(src.tile());
-        let (dx, dy) = self.chipdb().tile_xy(dst.tile());
-        // Must match `context::timing`'s DELAY_SCALE so placement and routing estimates agree.
-        ((sx - dx).abs() + (sy - dy).abs()) * 10
+        super::timing::manhattan_delay(
+            self.chipdb().tile_xy(src.tile()),
+            self.chipdb().tile_xy(dst.tile()),
+        )
     }
 
     /// `getPortTimingClass` without the clock count. Untimed ports, or no speed grade, give

@@ -72,21 +72,6 @@ impl Context {
     }
 
     #[inline]
-    pub fn verbose(&self) -> bool {
-        self.verbose
-    }
-
-    #[inline]
-    pub fn debug(&self) -> bool {
-        self.debug
-    }
-
-    #[inline]
-    pub fn force(&self) -> bool {
-        self.force
-    }
-
-    #[inline]
     pub fn id_ref(&self, id: IdString) -> IdStringView<'_> {
         IdStringView::new(self, id)
     }

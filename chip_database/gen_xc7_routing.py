@@ -25,8 +25,7 @@ HERE = path.dirname(path.abspath(__file__))
 ROOT = path.dirname(HERE)
 FIXTURES_DIR = path.join(ROOT, "crates", "eisenjoch", "tests", "fixtures")
 
-K = 6
-N = 8
+LUT_INPUTS = 6
 N_IO = 2
 N_CLK = 2
 
@@ -101,30 +100,30 @@ def create_routing_tile(
         slice_prefixes = sorted(slice_prefixes)
 
         slot = 0
-        for sp in slice_prefixes:
+        for slice_prefix in slice_prefixes:
             for letter in "ABCD":
                 lut_in_wires = [
-                    f"{sp}_{letter}{j}"
-                    for j in range(1, K + 1)
-                    if f"{sp}_{letter}{j}" in wires
+                    f"{slice_prefix}_{letter}{j}"
+                    for j in range(1, LUT_INPUTS + 1)
+                    if f"{slice_prefix}_{letter}{j}" in wires
                 ]
-                lut_out_wire = f"{sp}_{letter}"
-                ff_out_wire = f"{sp}_{letter}Q"
-                clk_wire = f"{sp}_CLK"
+                lut_out_wire = f"{slice_prefix}_{letter}"
+                ff_out_wire = f"{slice_prefix}_{letter}Q"
+                clk_wire = f"{slice_prefix}_CLK"
 
                 if lut_out_wire not in wires or ff_out_wire not in wires:
                     continue
-                if len(lut_in_wires) < K:
+                if len(lut_in_wires) < LUT_INPUTS:
                     continue
 
-                lut_name = f"{sp}_{letter}_LUT"
+                lut_name = f"{slice_prefix}_{letter}_LUT"
                 lut = tt.create_bel(lut_name, "LUT6", z=slot)
-                for j, iw in enumerate(lut_in_wires[:K]):
+                for j, iw in enumerate(lut_in_wires[:LUT_INPUTS]):
                     tt.add_bel_pin(lut, f"I[{j}]", iw, PinType.INPUT)
                 tt.add_bel_pin(lut, "F", lut_out_wire, PinType.OUTPUT)
 
-                ff_name = f"{sp}_{letter}_FF"
-                ff_d_wire = f"{sp}_{letter}_FFDATA"
+                ff_name = f"{slice_prefix}_{letter}_FF"
+                ff_d_wire = f"{slice_prefix}_{letter}_FFDATA"
                 tt.create_wire(ff_d_wire, "FF_DATA")
                 tt.create_pip(lut_out_wire, ff_d_wire)
 

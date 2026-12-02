@@ -160,7 +160,7 @@ fn congestion_same_direction_nets() {
 }
 
 #[test]
-fn congestion_perpendicular_nets() {
+fn congestion_parallel_nets_in_different_rows() {
     let mut ctx = common::make_context();
     ctx.populate_bel_buckets();
 

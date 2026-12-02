@@ -1,4 +1,4 @@
-//! Route one net: the greedy and raster per-net strategies.
+//! Route one net: the corridor and raster per-net strategies.
 
 use crate::chipdb::WireId;
 use crate::context::Context;
@@ -7,16 +7,18 @@ use rustc_hash::FxHashSet;
 
 use super::corridor::{raster_corridor, CongestionMap};
 use super::segment::{local_route, route_sink_astar, segment_route, RasterCostModel};
-use super::RasterRouterCfg;
+use super::{RasterRouterCfg, NET_DEADLINE_PER_SINK_MS};
 use crate::router::net::{
     collect_sink_wires, resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
 };
 use crate::router::search::astar::AStarExit;
 use crate::router::RouterError;
 
+const MAX_FAIL_PRINTS: usize = 100;
+
 /// Grows the tree toward the nearest sink, routing each hop along a
 /// rasterized corridor.
-pub(super) fn route_net_greedy(
+pub(super) fn route_net_corridor(
     ctx: &Context,
     net: NetId,
     cong: &CongestionMap,
@@ -95,11 +97,9 @@ pub(super) fn route_net_greedy(
             continue;
         }
 
-        let same_tile =
-            best_dist == 0 || (sink_x == best_tree_tile.0 && sink_y == best_tree_tile.1);
-        let use_local = same_tile;
+        let same_tile = sink_x == best_tree_tile.0 && sink_y == best_tree_tile.1;
 
-        let route_result = if use_local {
+        let route_result = if same_tile {
             local_route(ctx, &tree_wires, sink_wire)
         } else {
             let (path, _corridor) = raster_corridor(
@@ -118,9 +118,8 @@ pub(super) fn route_net_greedy(
             Some(pips) => {
                 for &pip in &pips {
                     let dst = chipdb.pip_dst_wire(pip);
-                    // Where the pip sits, not where its node is rooted.
-                    let (tx, ty) = chipdb.tile_xy(pip.tile());
-                    tree_tiles.push((tx, ty));
+                    let (pip_x, pip_y) = chipdb.tile_xy(pip.tile());
+                    tree_tiles.push((pip_x, pip_y));
                     tree_wires.insert(dst);
                 }
                 tree_wires.insert(sink_wire);
@@ -135,7 +134,7 @@ pub(super) fn route_net_greedy(
                 eprintln!(
                     "  FAIL net={} src=({},{}) sink=({},{}) dist={} delay={} clk={} users={} local={}",
                     ctx.name_of(net_name), sx, sy, sink_x, sink_y,
-                    best_dist, est_delay, constraint, n_users, use_local,
+                    best_dist, est_delay, constraint, n_users, same_tile,
                 );
                 return Err(RouterError::NoPath(ctx.name_of(net_name).to_owned()));
             }
@@ -346,12 +345,14 @@ pub(super) fn route_net_raster(
         .collect();
     remaining_sinks.sort_by_key(|&(_, sx, sy)| (sx - src_x).abs() + (sy - src_y).abs());
 
-    // Wall-clock budget (base + 10ms per sink) so high-fanout nets cannot
-    // monopolize a pass; it makes outcomes load-dependent, so `None` disables it.
+    // Wall-clock budget so high-fanout nets cannot monopolize a pass; it makes
+    // outcomes load-dependent, so `None` disables it.
     let net_deadline = cfg.finish_net_deadline.map(|base| {
         std::time::Instant::now()
             + base
-            + std::time::Duration::from_millis(remaining_sinks.len() as u64 * 10)
+            + std::time::Duration::from_millis(
+                remaining_sinks.len() as u64 * NET_DEADLINE_PER_SINK_MS,
+            )
     });
 
     let mut sink_routes = Vec::new();
@@ -397,9 +398,8 @@ pub(super) fn route_net_raster(
                 let n = FAIL_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (sxw, syw) = chipdb.tile_xy(source_wire.tile());
                 let dist = (sink_x - sxw).abs() + (sink_y - syw).abs();
-                // The search starts from the tree, so distance to the nearest
-                // tree wire, not the source, describes how far it had to go.
-                let tree_dist = tree_wires
+                // The search starts from the tree, not the source.
+                let dist_to_tree = tree_wires
                     .iter()
                     .map(|&w| {
                         let (tx, ty) = chipdb.tile_xy(w.tile());
@@ -410,11 +410,11 @@ pub(super) fn route_net_raster(
                 partial_census::note_astar_fail(
                     dist,
                     tree_wires.len(),
-                    tree_dist,
+                    dist_to_tree,
                     sink_exit,
                     sink_approach,
                 );
-                if n < 100 {
+                if n < MAX_FAIL_PRINTS {
                     let net_name = ctx.net(net).name_id();
                     eprintln!(
                         "  raster_fail #{}: net='{}' src=({},{}) sink=({},{}) dist={} tree={}",

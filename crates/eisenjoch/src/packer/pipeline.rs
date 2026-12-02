@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::common::IdString;
 use crate::context::{shared_wire_rule, site_routing_rule, Context, XILINX_UARCH};
 use crate::netlist::{CellId, Cluster};
 use crate::plugin::{PackerPlugin, PluginContext};
@@ -89,7 +90,6 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
         fail_count
     );
 
-    passes::pack_remaining(ctx)?;
     Ok(())
 }
 
@@ -107,32 +107,22 @@ pub fn apply_packing_rule(
         return false;
     }
 
-    // Two same-type cells in one xc7 SLICE conflict on CE/CLK/RST even at
-    // distinct z, because the SLICE input muxes resolve those pins to one node.
     let new_type = ctx.design.cell(new_cell).cell_type;
     if let Some(root_id) = base_cluster {
-        if let Some(cluster) = ctx.design.clusters.get(&root_id) {
-            for &child_id in &cluster.constr_children {
-                let child = ctx.design.cell(child_id);
-                if child.constr_x == rule.rel_x
-                    && child.constr_y == rule.rel_y
-                    && child.constr_abs_z == rule.is_absolute
-                    && (child.constr_z == rule.rel_z || child.cell_type == new_type)
-                {
-                    return false;
-                }
-            }
+        if cluster_has_conflicting_child(ctx, root_id, rule, new_type) {
+            return false;
         }
     }
 
     if base_cluster.is_none() {
-        // Relative rules leave the root's z free; pinning it to base_z would
-        // force every instance of the rule into the same letter slot.
-        let base_z = if rule.is_absolute { rule.base_z } else { 0 };
+        // Pinning a relative rule's root z would force every instance of the
+        // rule into the same letter slot.
+        let pins_root_z = rule.is_absolute;
+        let root_z = if pins_root_z { rule.base_z } else { 0 };
         ctx.design
             .cell_edit(base_cell)
             .set_cluster(Some(base_cell))
-            .set_constraints(0, 0, base_z, rule.is_absolute);
+            .set_constraints(0, 0, root_z, rule.is_absolute);
         ctx.design
             .clusters
             .entry(base_cell)
@@ -151,4 +141,24 @@ pub fn apply_packing_rule(
     }
 
     true
+}
+
+/// Two same-type cells in one xc7 SLICE conflict on CE/CLK/RST even at
+/// distinct z, because the SLICE input muxes resolve those pins to one node.
+fn cluster_has_conflicting_child(
+    ctx: &Context,
+    root_id: CellId,
+    rule: &PackingRule,
+    new_type: IdString,
+) -> bool {
+    let Some(cluster) = ctx.design.clusters.get(&root_id) else {
+        return false;
+    };
+    cluster.constr_children.iter().any(|&child_id| {
+        let child = ctx.design.cell(child_id);
+        child.constr_x == rule.rel_x
+            && child.constr_y == rule.rel_y
+            && child.constr_abs_z == rule.is_absolute
+            && (child.constr_z == rule.rel_z || child.cell_type == new_type)
+    })
 }

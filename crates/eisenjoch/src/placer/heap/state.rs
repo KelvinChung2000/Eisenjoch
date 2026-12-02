@@ -17,8 +17,13 @@ pub struct HeapState {
     pub(super) alpha: f64,
     pub(super) grid_w: i32,
     pub(super) grid_h: i32,
-    /// Per movable cell: `(target_x, target_y, force_weight)`.
-    pub(super) congestion_targets: Option<Vec<(f64, f64, f64)>>,
+    pub(super) congestion_targets: Option<Vec<CongestionTarget>>,
+}
+
+pub(super) struct CongestionTarget {
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) weight: f64,
 }
 
 impl HeapState {

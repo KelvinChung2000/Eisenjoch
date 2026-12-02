@@ -1,11 +1,12 @@
 //! Synthetic in-memory chipdb blobs for tests (`feature = "test-utils"`).
 
 use std::marker::PhantomData;
-use std::mem;
+use std::mem::{self, offset_of};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
 use super::{CHIPDB_MAGIC, CHIPDB_VERSION};
+use crate::netlist::PortType;
 
 pub struct SyntheticChipDbBuilder {
     buf: Vec<u8>,
@@ -121,6 +122,10 @@ impl SyntheticChipDbBuilder {
         const ID_W0: i32 = 4;
         const ID_LOCAL: i32 = 5;
         const ID_W1: i32 = 6;
+        const ID_TILE_0_0: i32 = 7;
+        const ID_TILE_1_0: i32 = 8;
+        const ID_TILE_0_1: i32 = 9;
+        const ID_TILE_1_1: i32 = 10;
         const ID_O: i32 = 11;
         const ID_DEFAULT: i32 = 12;
 
@@ -138,7 +143,7 @@ impl SyntheticChipDbBuilder {
         }
 
         let constid_data_offset = db.buf.len();
-        let constid_bba_field = constid_data_offset + 4; // after known_id_count
+        let constid_bba_field = constid_data_offset + offset_of!(ConstIdDataPod, bba_ids);
         let constid_data = ConstIdDataPod {
             known_id_count: 0,
             bba_ids: Self::make_relslice(
@@ -153,18 +158,18 @@ impl SyntheticChipDbBuilder {
         let bel_pin0 = BelPinPod {
             name: ID_I0,
             wire: 0,
-            dir: 0, // PortType::In
+            dir: PortType::In as i32,
         };
         db.append_val(&bel_pin0);
         let bel_pin1 = BelPinPod {
             name: ID_O,
             wire: 1,
-            dir: 1, // PortType::Out
+            dir: PortType::Out as i32,
         };
         db.append_val(&bel_pin1);
 
         let bel_data_offset = db.buf.len();
-        let bel_pins_field = bel_data_offset + 24; // name(4)+type(4)+z(2)+pad(2)+flags(4)+site(4)+checker_idx(4)=24
+        let bel_pins_field = bel_data_offset + offset_of!(BelDataPod, pins);
 
         let bel = BelDataPod {
             name: ID_LUT0,
@@ -204,9 +209,8 @@ impl SyntheticChipDbBuilder {
         db.append_val(&bel_pin_ref1);
 
         let wire0_offset = db.buf.len();
-        // name(4)+type(4)+tile_wire(4)+const(4)+flags(4)+timing(4)=24, then 8-byte relslices.
-        let w0_pips_down_field = wire0_offset + 32;
-        let w0_belpins_field = wire0_offset + 40;
+        let w0_pips_down_field = wire0_offset + offset_of!(TileWireDataPod, pips_downhill);
+        let w0_belpins_field = wire0_offset + offset_of!(TileWireDataPod, bel_pins);
 
         let wire0 = TileWireDataPod {
             name: ID_W0,
@@ -222,8 +226,8 @@ impl SyntheticChipDbBuilder {
         db.append_val(&wire0);
 
         let wire1_offset = db.buf.len();
-        let w1_pips_up_field = wire1_offset + 24;
-        let w1_belpins_field = wire1_offset + 40;
+        let w1_pips_up_field = wire1_offset + offset_of!(TileWireDataPod, pips_uphill);
+        let w1_belpins_field = wire1_offset + offset_of!(TileWireDataPod, bel_pins);
 
         let wire1 = TileWireDataPod {
             name: ID_W1,
@@ -239,9 +243,9 @@ impl SyntheticChipDbBuilder {
         db.append_val(&wire1);
 
         let tile_type_offset = db.buf.len();
-        let tt_bels_field = tile_type_offset + 4; // after type_name(4)
-        let tt_wires_field = tile_type_offset + 12; // +8
-        let tt_pips_field = tile_type_offset + 20; // +8
+        let tt_bels_field = tile_type_offset + offset_of!(TileTypePod, bels);
+        let tt_wires_field = tile_type_offset + offset_of!(TileTypePod, wires);
+        let tt_pips_field = tile_type_offset + offset_of!(TileTypePod, pips);
 
         let tile_type = TileTypePod {
             type_name: ID_LOGIC,
@@ -261,7 +265,7 @@ impl SyntheticChipDbBuilder {
         db.append_val(&tile_routing_shape);
 
         let tile_insts_offset = db.buf.len();
-        let tile_name_constids: [i32; 4] = [7, 8, 9, 10]; // TILE_0_0, TILE_1_0, TILE_0_1, TILE_1_1
+        let tile_name_constids: [i32; 4] = [ID_TILE_0_0, ID_TILE_1_0, ID_TILE_0_1, ID_TILE_1_1];
 
         for &name_id in &tile_name_constids {
             let inst = TileInstPod {
@@ -303,8 +307,7 @@ impl SyntheticChipDbBuilder {
         db.append_val(&comb_arc);
 
         let cell_pin_timing_offset = db.buf.len();
-        // Fields: pin(4) + flags(4) + comb_arcs(8) + reg_arcs(8) = 24
-        let cpt_comb_field = cell_pin_timing_offset + 8;
+        let cpt_comb_field = cell_pin_timing_offset + offset_of!(CellPinTimingPod, comb_arcs);
         let cell_pin_timing = CellPinTimingPod {
             pin: ID_O,
             flags: 0,
@@ -314,8 +317,7 @@ impl SyntheticChipDbBuilder {
         db.append_val(&cell_pin_timing);
 
         let cell_timing_offset = db.buf.len();
-        // Fields: type_variant(4) + pins(8) = 12
-        let ct_pins_field = cell_timing_offset + 4;
+        let ct_pins_field = cell_timing_offset + offset_of!(CellTimingPod, pins);
         let cell_timing = CellTimingPod {
             type_variant: ID_LUT6,
             pins: Self::make_relslice(ct_pins_field, cell_pin_timing_offset, 1),
@@ -323,11 +325,9 @@ impl SyntheticChipDbBuilder {
         db.append_val(&cell_timing);
 
         let speed_grade_offset = db.buf.len();
-        // Fields: name(4) + pip_classes(8) + node_classes(8) + cell_types(8)
-        //       + extra_data(4) = 32
-        let sg_pip_field = speed_grade_offset + 4;
-        let sg_node_field = speed_grade_offset + 12;
-        let sg_cell_field = speed_grade_offset + 20;
+        let sg_pip_field = speed_grade_offset + offset_of!(SpeedGradePod, pip_classes);
+        let sg_node_field = speed_grade_offset + offset_of!(SpeedGradePod, node_classes);
+        let sg_cell_field = speed_grade_offset + offset_of!(SpeedGradePod, cell_types);
         let speed_grade = SpeedGradePod {
             name: ID_DEFAULT,
             pip_classes: Self::make_relslice(sg_pip_field, pip_timing_offset, 1),
@@ -338,14 +338,14 @@ impl SyntheticChipDbBuilder {
         db.append_val(&speed_grade);
 
         let ci = chip_info_offset;
-        let ci_uarch_field = ci + 16; // magic(4)+version(4)+width(4)+height(4)
-        let ci_name_field = ci + 20;
-        let ci_gen_field = ci + 24;
-        let ci_tile_types_field = ci + 28;
-        let ci_tile_insts_field = ci + 36; // +8 (RelSlice)
-        let ci_tile_shapes_field = ci + 52; // +8+8 (skip node_shapes)
-        let ci_speed_grades_field = ci + 68; // +8+8 (skip packages)
-        let ci_extra_constids_field = ci + 76; // +8 (skip speed_grades)
+        let ci_uarch_field = ci + offset_of!(ChipInfoPod, uarch);
+        let ci_name_field = ci + offset_of!(ChipInfoPod, name);
+        let ci_gen_field = ci + offset_of!(ChipInfoPod, generator);
+        let ci_tile_types_field = ci + offset_of!(ChipInfoPod, tile_types);
+        let ci_tile_insts_field = ci + offset_of!(ChipInfoPod, tile_insts);
+        let ci_tile_shapes_field = ci + offset_of!(ChipInfoPod, tile_shapes);
+        let ci_speed_grades_field = ci + offset_of!(ChipInfoPod, speed_grades);
+        let ci_extra_constids_field = ci + offset_of!(ChipInfoPod, extra_constids);
 
         let chip_info = ChipInfoPod {
             magic: CHIPDB_MAGIC,

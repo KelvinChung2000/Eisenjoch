@@ -10,27 +10,33 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::analytic::clamp_positions;
 use super::PlacerError;
 
-/// Lock cells whose BELs exist only on boundary tiles (IOBs, clock buffers).
-/// Their sparse edge positions gain nothing from the continuous solve, and as
-/// fixed anchors they pull connected logic toward the boundary.
-pub(crate) fn lock_boundary_cells(ctx: &mut Context) {
-    let mut cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
+const MIN_CLB_TILE_BELS: usize = 4;
+
+/// Cell types with a BEL on some CLB tile; the rest are boundary types.
+fn clb_cell_types(ctx: &Context) -> FxHashSet<IdString> {
+    let mut cell_types: FxHashSet<IdString> = FxHashSet::default();
     for (_id, cell) in ctx.design.iter_alive_cells() {
         cell_types.insert(cell.cell_type);
     }
-
-    // A CLB tile holds at least 4 BELs; types with none on CLB tiles are boundary types.
-    let mut clb_cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
+    let mut clb_cell_types: FxHashSet<IdString> = FxHashSet::default();
     for &ct in &cell_types {
         let on_clb = ctx.bels_for_bucket(ct).any(|b| {
             let loc = b.loc();
             let tile = ctx.chipdb().tile_by_xy(loc.x, loc.y);
-            ctx.chipdb().tile_type(tile).bels.len() >= 4
+            ctx.chipdb().tile_type(tile).bels.len() >= MIN_CLB_TILE_BELS
         });
         if on_clb {
             clb_cell_types.insert(ct);
         }
     }
+    clb_cell_types
+}
+
+/// Lock cells whose BELs exist only on boundary tiles (IOBs, clock buffers).
+/// Their sparse edge positions gain nothing from the continuous solve, and as
+/// fixed anchors they pull connected logic toward the boundary.
+pub(crate) fn lock_boundary_cells(ctx: &mut Context) {
+    let clb_cell_types = clb_cell_types(ctx);
 
     let mut locked_count = 0usize;
     let cell_ids: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
@@ -75,21 +81,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
 ) {
     use std::cmp::Ordering;
 
-    let mut cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
-    for (_id, cell) in ctx.design.iter_alive_cells() {
-        cell_types.insert(cell.cell_type);
-    }
-    let mut clb_cell_types: FxHashSet<crate::common::IdString> = FxHashSet::default();
-    for &ct in &cell_types {
-        let on_clb = ctx.bels_for_bucket(ct).any(|b| {
-            let loc = b.loc();
-            let tile = ctx.chipdb().tile_by_xy(loc.x, loc.y);
-            ctx.chipdb().tile_type(tile).bels.len() >= 4
-        });
-        if on_clb {
-            clb_cell_types.insert(ct);
-        }
-    }
+    let clb_cell_types = clb_cell_types(ctx);
 
     let cell_ids: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
     let mut targets: Vec<(CellId, f64, f64)> = Vec::new();
@@ -833,6 +825,10 @@ pub fn init_positions_topological(
     let target_density = crate::env::var::<f64>("EISENJOCH_OT_TOPO_DENSITY").unwrap_or(0.6);
     if target_density > 0.0 && target_density < 1.0 && n >= 2 {
         const CAP_PER_TILE: f64 = 8.0;
+        const DENSITY_SCALE_MAX_STEPS: usize = 120;
+        const DENSITY_RATIO_TOLERANCE: std::ops::RangeInclusive<f64> = 0.95..=1.05;
+        const DENSITY_SHRINK_FACTOR: f64 = 0.92;
+        const DENSITY_GROW_FACTOR: f64 = 1.08;
         let target_tiles = (n as f64 / (target_density * CAP_PER_TILE)).max(1.0);
         let cx: f64 = pos_x.iter().sum::<f64>() / n as f64;
         let cy: f64 = pos_y.iter().sum::<f64>() / n as f64;
@@ -841,7 +837,7 @@ pub fn init_positions_topological(
         let mut scale = 1.0_f64;
         let mut final_tiles = 0usize;
         // Expand as well as shrink: an overly dense start forces long legalization moves.
-        for _ in 0..120 {
+        for _ in 0..DENSITY_SCALE_MAX_STEPS {
             let mut occupied: FxHashSet<(i32, i32)> = FxHashSet::default();
             for v in 0..n {
                 let nx = cx + (orig_x[v] - cx) * scale;
@@ -850,13 +846,13 @@ pub fn init_positions_topological(
             }
             final_tiles = occupied.len();
             let ratio = final_tiles as f64 / target_tiles;
-            if (0.95..=1.05).contains(&ratio) {
+            if DENSITY_RATIO_TOLERANCE.contains(&ratio) {
                 break;
             }
             if ratio > 1.0 {
-                scale *= 0.92;
+                scale *= DENSITY_SHRINK_FACTOR;
             } else {
-                scale *= 1.08;
+                scale *= DENSITY_GROW_FACTOR;
             }
         }
         for v in 0..n {

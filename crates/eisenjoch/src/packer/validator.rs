@@ -93,7 +93,7 @@ impl Validator for SiteCapacityValidator {
         let base_cell = ctx.design.cell(base);
         let cluster_root = base_cell.cluster.unwrap_or(base);
 
-        let cluster_count = match ctx.design.clusters.get(&cluster_root) {
+        let same_type_in_cluster = match ctx.design.clusters.get(&cluster_root) {
             Some(cluster) => cluster
                 .members
                 .iter()
@@ -104,17 +104,17 @@ impl Validator for SiteCapacityValidator {
         };
 
         let chipdb = ctx.chipdb();
-        let max_count = new_tags
+        let max_bels_per_tile = new_tags
             .compatible_tile_types
             .iter()
             .map(|&tt_idx| chipdb.bel_count_in_tile_type(tt_idx, new_type_str))
             .max()
             .unwrap_or(0);
 
-        if cluster_count >= max_count {
+        if same_type_in_cluster >= max_bels_per_tile {
             return Err(format!(
                 "tile capacity exceeded for type {}: {} already placed, max {}",
-                new_type_str, cluster_count, max_count
+                new_type_str, same_type_in_cluster, max_bels_per_tile
             ));
         }
 

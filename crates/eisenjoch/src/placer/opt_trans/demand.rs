@@ -2,6 +2,7 @@
 
 use crate::context::Context;
 use crate::netlist::CellId;
+use crate::placer::analytic::NetFilter;
 use rustc_hash::FxHashMap;
 
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
@@ -70,12 +71,10 @@ pub fn continuous_line_estimate(
     cell_x: &[f64],
     cell_y: &[f64],
     network: &PipeNetwork,
+    net_filter: &NetFilter,
 ) -> f64 {
     let coord_scale = 1.0;
     let width = ctx.chipdb().width();
-    let skip_constants = !crate::env::flag("EISENJOCH_OT_INCLUDE_CONSTANTS");
-    let skip_clocks = crate::env::flag("EISENJOCH_OT_EXCLUDE_CLOCKS")
-        || crate::env::flag("EISENJOCH_OT_EXCLUDE_GLOBALS");
     let net_ids: Vec<_> = ctx
         .design
         .iter_alive_nets()
@@ -86,16 +85,8 @@ pub fn continuous_line_estimate(
         .par_iter()
         .map(|&net_id| {
             let net = ctx.design.net(net_id);
-            let net_name = ctx.name_of(net.name);
-            let is_const = net_name == "$PACKER_GND_NET" || net_name == "$PACKER_VCC_NET";
-            if skip_constants && is_const {
+            if net_filter.skips_name(ctx.name_of(net.name)) {
                 return 0.0;
-            }
-            if skip_clocks {
-                let lower = net_name.to_ascii_lowercase();
-                if lower.contains("clk") || lower.contains("clock") {
-                    return 0.0;
-                }
             }
             let Some(dp) = net.driver() else {
                 return 0.0;

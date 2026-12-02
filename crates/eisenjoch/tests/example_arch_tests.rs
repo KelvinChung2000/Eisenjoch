@@ -919,7 +919,7 @@ fn utilization_report_format() {
 }
 
 #[test]
-fn clock_wire_exists_in_all_non_null_tiles() {
+fn clock_wire_exists_in_every_tile() {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
 
@@ -1080,7 +1080,7 @@ fn sorted_legalize_honours_the_arch_validity_rule() {
     use eisenjoch::placer::legalize::sorted_legalize;
     use eisenjoch::placer::type_aware::TypeAwarePlacement;
 
-    for banned in [0usize, 2usize] {
+    for banned_bel_count in [0usize, 2usize] {
         let mut ctx = common::make_example_context();
         let lut6 = ctx.id("LUT6");
 
@@ -1091,11 +1091,14 @@ fn sorted_legalize_honours_the_arch_validity_rule() {
         ctx.populate_bel_buckets();
 
         let bels: Vec<BelId> = ctx.bels_for_bucket(lut6).map(|b| b.id()).collect();
-        assert!(bels.len() > banned + 2, "need spare bels for the test");
+        assert!(
+            bels.len() > banned_bel_count + 2,
+            "need spare bels for the test"
+        );
 
         // Ban the bels nearest the target, so the rule actually has to bite.
         let rejected: std::collections::HashSet<BelId> =
-            bels.iter().copied().take(banned).collect();
+            bels.iter().copied().take(banned_bel_count).collect();
         ctx.set_validity_check(std::sync::Arc::new(move |_: &Context, bel: BelId| {
             !rejected.contains(&bel)
         }));
@@ -1103,14 +1106,15 @@ fn sorted_legalize_honours_the_arch_validity_rule() {
         let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
         let xs = vec![0.0; cells.len()];
         let ys = vec![0.0; cells.len()];
-        sorted_legalize(&mut ctx, &cells, &xs, &ys, &type_aware)
-            .unwrap_or_else(|e| panic!("banned={banned}: legalize failed: {e}"));
+        sorted_legalize(&mut ctx, &cells, &xs, &ys, &type_aware).unwrap_or_else(|e| {
+            panic!("banned_bel_count={banned_bel_count}: legalize failed: {e}")
+        });
 
         for &c in &cells {
             let bel = ctx.design.cell(c).bel.expect("cell must be placed");
             assert!(
                 ctx.is_bel_location_valid(bel),
-                "banned={banned}: cell landed on a bel the arch rejects"
+                "banned_bel_count={banned_bel_count}: cell landed on a bel the arch rejects"
             );
         }
     }
@@ -1263,7 +1267,7 @@ fn refine_moves_only_cells_at_or_below_strong() {
 fn refine_never_lands_a_cell_on_an_arch_rejected_bel() {
     use eisenjoch::placer::{refine_placement, RefineCfg};
 
-    for banned in [0usize, 3usize] {
+    for banned_bel_count in [0usize, 3usize] {
         let mut ctx = common::make_example_context();
         let cells = seed_refine_design(&mut ctx, 4, PlaceStrength::Weak);
 
@@ -1271,19 +1275,19 @@ fn refine_never_lands_a_cell_on_an_arch_rejected_bel() {
         let lut6 = ctx.id("LUT6");
         let all: Vec<BelId> = ctx.bels_for_bucket(lut6).map(|b| b.id()).collect();
         let rejected: std::collections::HashSet<BelId> =
-            all.iter().rev().copied().take(banned).collect();
+            all.iter().rev().copied().take(banned_bel_count).collect();
         ctx.set_validity_check(std::sync::Arc::new(move |_: &Context, bel: BelId| {
             !rejected.contains(&bel)
         }));
 
         refine_placement(&mut ctx, &RefineCfg::default())
-            .unwrap_or_else(|e| panic!("banned={banned}: refine failed: {e}"));
+            .unwrap_or_else(|e| panic!("banned_bel_count={banned_bel_count}: refine failed: {e}"));
 
         for &c in &cells {
             let bel = ctx.design.cell(c).bel.expect("cell must stay placed");
             assert!(
                 ctx.is_bel_location_valid(bel),
-                "banned={banned}: refinement left a cell on a rejected bel",
+                "banned_bel_count={banned_bel_count}: refinement left a cell on a rejected bel",
             );
         }
     }

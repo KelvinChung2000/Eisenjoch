@@ -136,6 +136,13 @@ fn bbox_area(bb: &BoundingBox) -> usize {
     width.saturating_mul(height)
 }
 
+const DISTANCE_SLACK_TILES: usize = 8;
+const VISITS_PER_DISTANCE_SQ: usize = 128;
+const MIN_VISITS: usize = 10_000;
+const VISITS_PER_REGION_TILE: usize = 256;
+const VISITS_PER_GRID_TILE: usize = 10;
+const MIN_GRID_VISITS: usize = 100_000;
+
 #[inline]
 fn default_visit_limit_for_search(
     grid_area: usize,
@@ -143,17 +150,19 @@ fn default_visit_limit_for_search(
     region_tiles: Option<usize>,
 ) -> usize {
     let distance_budget = min_manhattan
-        .saturating_add(8)
+        .saturating_add(DISTANCE_SLACK_TILES)
         .saturating_pow(2)
-        .saturating_mul(128)
-        .max(10_000);
+        .saturating_mul(VISITS_PER_DISTANCE_SQ)
+        .max(MIN_VISITS);
     let region_budget = region_tiles
         .unwrap_or(grid_area)
-        .saturating_mul(256)
-        .max(10_000);
-    distance_budget
-        .min(region_budget)
-        .min(grid_area.saturating_mul(10).max(100_000))
+        .saturating_mul(VISITS_PER_REGION_TILE)
+        .max(MIN_VISITS);
+    distance_budget.min(region_budget).min(
+        grid_area
+            .saturating_mul(VISITS_PER_GRID_TILE)
+            .max(MIN_GRID_VISITS),
+    )
 }
 
 enum SearchRegion<'a> {
@@ -653,8 +662,8 @@ fn search<M: PathCostModel>(
             if touched_dst {
                 return;
             }
-            // A pip sits in one tile; that is where the search would be.
-            if !search_region.contains_tile(chipdb, pip.tile()) {
+            let pip_tile = pip.tile();
+            if !search_region.contains_tile(chipdb, pip_tile) {
                 return;
             }
             let next_wire = chipdb.pip_dst_wire(pip);

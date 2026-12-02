@@ -43,9 +43,15 @@ ROOT = path.dirname(HERE)
 FIXTURES_DIR = path.join(ROOT, "crates", "eisenjoch", "tests", "fixtures")
 CHIPDB_DIR = HERE
 
-K = 6
+LUT_INPUTS = 6
 N_IO = 2
 N_CLK = 2
+SLICE_Z_SLOTS = 12
+CLOCK_RELAY_LANES = 12
+CLOCK_RELAY_DIRS = ("E", "W", "N", "S")
+LOGIC_OUTS_PER_INTERFACE = 24
+IMUX_PER_INTERFACE = 48
+BYP_PER_INTERFACE = 8
 
 BRAM_TILE_TYPES = {"BRAM_L", "BRAM_R"}
 DSP_TILE_TYPES = {"DSP_L", "DSP_R"}
@@ -185,6 +191,7 @@ def _xray_bool(value):
     return False
 
 
+_SHORT_SPAN_LENGTHS = (1, 2, 4, 6)
 # The digits after the directional prefix are the span length in tiles.
 _SHORT_SPAN_PREFIXES = (
     "EE",
@@ -223,7 +230,7 @@ def _span_length_from_wire(wname):
                 while i < len(rest) and rest[i].isdigit():
                     n = n * 10 + int(rest[i])
                     i += 1
-                if n in (1, 2, 4, 6):
+                if n in _SHORT_SPAN_LENGTHS:
                     return n
             return None
     return None
@@ -266,27 +273,29 @@ def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
     ff_type = "DFF"
 
     a1_wire = pins["A1"]["wire"]
-    prefix = a1_wire[: a1_wire.rfind("A1")]
+    site_wire_prefix = a1_wire[: a1_wire.rfind("A1")]
 
     for i, letter in enumerate("ABCD"):
         z = z_offset + i * (1 + dff_copies + int(include_latches))
 
-        lut = tt.create_bel(f"{prefix}{letter}_LUT", "LUT6", z=z)
-        for j in range(K):
+        lut = tt.create_bel(f"{site_wire_prefix}{letter}_LUT", "LUT6", z=z)
+        for j in range(LUT_INPUTS):
             pin_name = f"{letter}{j + 1}"
             tt.add_bel_pin(lut, f"I[{j}]", pins[pin_name]["wire"], PinType.INPUT)
         tt.add_bel_pin(lut, "F", pins[letter]["wire"], PinType.OUTPUT)
 
         for copy_idx in range(dff_copies):
             suffix = "_FF" if dff_copies == 1 else f"_FF{copy_idx}"
-            ff = tt.create_bel(f"{prefix}{letter}{suffix}", ff_type, z=z + 1 + copy_idx)
+            ff = tt.create_bel(
+                f"{site_wire_prefix}{letter}{suffix}", ff_type, z=z + 1 + copy_idx
+            )
             tt.add_bel_pin(ff, "D", pins[f"{letter}X"]["wire"], PinType.INPUT)
             tt.add_bel_pin(ff, "CLK", pins["CLK"]["wire"], PinType.INPUT)
             tt.add_bel_pin(ff, "Q", pins[f"{letter}Q"]["wire"], PinType.OUTPUT)
 
         if include_latches:
             latch = tt.create_bel(
-                f"{prefix}{letter}_LATCH", "DLATCH", z=z + 1 + dff_copies
+                f"{site_wire_prefix}{letter}_LATCH", "DLATCH", z=z + 1 + dff_copies
             )
             tt.add_bel_pin(latch, "D", pins[f"{letter}X"]["wire"], PinType.INPUT)
             tt.add_bel_pin(latch, "G", pins["CLK"]["wire"], PinType.INPUT)
@@ -295,7 +304,7 @@ def add_slice_bels(tt, site_data, z_offset, dff_copies=1, include_latches=True):
         tt.create_pip(pins[letter]["wire"], pins[f"{letter}X"]["wire"])
 
     for letter in "ABCD":
-        for j in range(1, K + 1):
+        for j in range(1, LUT_INPUTS + 1):
             tt.create_pip("GND", pins[f"{letter}{j}"]["wire"])
             tt.create_pip("VCC", pins[f"{letter}{j}"]["wire"])
         tt.create_pip("GND", pins[f"{letter}X"]["wire"])
@@ -364,17 +373,13 @@ def _infer_pin_dir(site_type, pin_name):
     return PinType.INPUT
 
 
-def _site_bel_type(site_type):
-    return site_type
-
-
 def _site_bel_types(site_type):
     """prjxray names the 36K BRAM site RAMBFIFO36E1; also expose the RAMB/FIFO names netlists use."""
     if site_type == "RAMBFIFO36E1":
         return ("RAMBFIFO36E1", "RAMB36E1", "FIFO36E1")
     if site_type in {"RAMB18E1", "FIFO18E1"}:
         return ("RAMB18E1", "FIFO18E1")
-    return (_site_bel_type(site_type),)
+    return (site_type,)
 
 
 def _logical_pin_names(pin_name):
@@ -405,7 +410,7 @@ def add_site_bel(tt, site_data, z, bel_type=None, name_suffix=None):
     """
     site_type = site_data["type"]
     pins = site_data.get("site_pins", {})
-    bel_type = bel_type or _site_bel_type(site_type)
+    bel_type = bel_type or site_type
     bel_name = site_data["name"]
     if name_suffix:
         bel_name = f"{bel_name}_{name_suffix}"
@@ -556,28 +561,29 @@ def create_io_tile(chip, xray, side="L"):
     # Pads reach the fabric through LOGIC_OUTS and are fed from IMUX (I) and BYP (T):
     # only fabric-sink wires are reachable from the span network.
     for i in range(N_IO):
-        lo_l_b = f"INT_INTERFACE_LOGIC_OUTS_L_B{i % 24}"
-        lo_b = f"INT_INTERFACE_LOGIC_OUTS_B{i % 24}"
+        logic_out = i % LOGIC_OUTS_PER_INTERFACE
+        logic_out_l_buffered = f"INT_INTERFACE_LOGIC_OUTS_L_B{logic_out}"
+        logic_out_buffered = f"INT_INTERFACE_LOGIC_OUTS_B{logic_out}"
         # The unbuffered LOGIC_OUTS wires tileconn straight to the neighbour composite;
         # the buffered path is a two-hop in-tile chain that beam search cannot rank.
-        lo_l = f"INT_INTERFACE_LOGIC_OUTS_L{i % 24}"
-        lo = f"INT_INTERFACE_LOGIC_OUTS{i % 24}"
-        imux = f"INT_INTERFACE_IMUX{i % 48}"
-        byp = f"INT_INTERFACE_BYP{i % 8}"
-        tt.create_pip(f"IO{i}_O", lo_l_b, timing_class="DELIVER")
-        tt.create_pip(f"IO{i}_O", lo_b, timing_class="DELIVER")
-        if lo_l in iface_wires:
-            tt.create_pip(f"IO{i}_O", lo_l, timing_class="DELIVER")
-        if lo in iface_wires:
-            tt.create_pip(f"IO{i}_O", lo, timing_class="DELIVER")
+        logic_out_l_direct = f"INT_INTERFACE_LOGIC_OUTS_L{logic_out}"
+        logic_out_direct = f"INT_INTERFACE_LOGIC_OUTS{logic_out}"
+        imux = f"INT_INTERFACE_IMUX{i % IMUX_PER_INTERFACE}"
+        byp = f"INT_INTERFACE_BYP{i % BYP_PER_INTERFACE}"
+        tt.create_pip(f"IO{i}_O", logic_out_l_buffered, timing_class="DELIVER")
+        tt.create_pip(f"IO{i}_O", logic_out_buffered, timing_class="DELIVER")
+        if logic_out_l_direct in iface_wires:
+            tt.create_pip(f"IO{i}_O", logic_out_l_direct, timing_class="DELIVER")
+        if logic_out_direct in iface_wires:
+            tt.create_pip(f"IO{i}_O", logic_out_direct, timing_class="DELIVER")
         tt.create_pip(imux, f"IO{i}_I", timing_class="DELIVER")
         tt.create_pip(byp, f"IO{i}_T", timing_class="DELIVER")
 
     # Clock relay meshes: OUT carries BUFG->CLB distribution through the IO column,
     # IN lets IO pads reach BUFG_I. Wire names match the CLB composite.
-    for c in range(12):
+    for c in range(CLOCK_RELAY_LANES):
         for mesh_side in ("OUT", "IN"):
-            dirs = [f"CLK_RELAY_{mesh_side}_{c}_{d}" for d in ("E", "W", "N", "S")]
+            dirs = [f"CLK_RELAY_{mesh_side}_{c}_{d}" for d in CLOCK_RELAY_DIRS]
             for wname in dirs:
                 tt.create_wire(wname, "GCLK")
             for i, src in enumerate(dirs):
@@ -742,8 +748,8 @@ def generate_xc7_hybrid(
     _io_clock_relay_wires = {
         f"CLK_RELAY_{side}_{c}_{d}"
         for side in ("OUT", "IN")
-        for c in range(12)
-        for d in ("E", "W", "N", "S")
+        for c in range(CLOCK_RELAY_LANES)
+        for d in CLOCK_RELAY_DIRS
     }
     tile_wire_sets["IOB_W"] = set(_io_clock_relay_wires) | set(iob_w_iface)
     tile_wire_sets["IOB_E"] = set(_io_clock_relay_wires) | set(iob_e_iface)
@@ -790,7 +796,7 @@ def generate_xc7_hybrid(
         if xc7_type in clb_types and data:
             for idx, site in enumerate(data.get("sites", [])):
                 if site.get("type") in ("SLICEL", "SLICEM"):
-                    add_slice_bels(tt, site, z_offset=idx * 12)
+                    add_slice_bels(tt, site, z_offset=idx * SLICE_Z_SLOTS)
                     bel_capacity["LUT6"] += 4
                     bel_capacity["DFF"] += 4
                     bel_types_created.update(("LUT6", "DFF", "DLATCH"))
@@ -1069,12 +1075,12 @@ def generate_xc7_hybrid(
     clock_relay_pairs_h = [
         [f"CLK_RELAY_{side}_{c}_E", f"CLK_RELAY_{side}_{c}_W"]
         for side in ("OUT", "IN")
-        for c in range(12)
+        for c in range(CLOCK_RELAY_LANES)
     ]
     clock_relay_pairs_v = [
         [f"CLK_RELAY_{side}_{c}_S", f"CLK_RELAY_{side}_{c}_N"]
         for side in ("OUT", "IN")
-        for c in range(12)
+        for c in range(CLOCK_RELAY_LANES)
     ]
     _relay_types = ("CLB", "BRAM", "DSP", "IOB_W", "IOB_E", "CLK_BUFG")
     for lhs in _relay_types:
@@ -1218,7 +1224,10 @@ def generate_xc7_hybrid(
             for conn in tileconn:
                 a_type = conn["tile_types"][0]
                 b_type = conn["tile_types"][1]
-                if a_type in direct_tileconn_types or b_type in direct_tileconn_types:
+                touches_direct_type = (
+                    a_type in direct_tileconn_types or b_type in direct_tileconn_types
+                )
+                if touches_direct_type:
                     continue
                 dx = conn.get("grid_deltas", [0, 0])[0]
                 dy = conn.get("grid_deltas", [0, 0])[1]
@@ -1252,10 +1261,10 @@ def generate_xc7_hybrid(
             a_type = conn["tile_types"][0]
             b_type = conn["tile_types"][1]
             # The other side may be a composite, so IOB<->composite pairs fire here.
-            if (
-                a_type not in direct_tileconn_types
-                and b_type not in direct_tileconn_types
-            ):
+            touches_direct_type = (
+                a_type in direct_tileconn_types or b_type in direct_tileconn_types
+            )
+            if not touches_direct_type:
                 continue
             dx = conn.get("grid_deltas", [0, 0])[0]
             dy = conn.get("grid_deltas", [0, 0])[1]

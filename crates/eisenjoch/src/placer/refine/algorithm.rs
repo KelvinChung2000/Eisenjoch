@@ -19,6 +19,10 @@ use crate::sta::{
 use super::config::{RefineCfg, RefineStats};
 use super::cost::CostModel;
 
+const EXIT_TEMPERATURE: f64 = 1e-7;
+const GREEDY_TEMPERATURE: f64 = 1e-8;
+const MAX_PICK_ATTEMPTS: usize = 64;
+
 /// The placement must already be legal; cells bound above `STRONG` are pinned.
 pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStats, PlacerError> {
     let mut autoplaced: Vec<CellId> = Vec::new();
@@ -124,7 +128,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
             n_no_progress += 1;
         }
 
-        if temp <= 1e-7 && n_no_progress >= 1 {
+        if temp <= EXIT_TEMPERATURE && n_no_progress >= 1 {
             break;
         }
 
@@ -178,7 +182,7 @@ fn random_bel_for_cell(
     let region = ctx.design.cell(cell).region;
 
     // Upstream spins forever; bounded so an empty window cannot hang the placer.
-    for _ in 0..64 {
+    for _ in 0..MAX_PICK_ATTEMPTS {
         let (nx, ny) = if cfg.min_bels_for_grid_pick >= 0
             && (bels.len() as i32) < cfg.min_bels_for_grid_pick
         {
@@ -449,7 +453,7 @@ fn accept(ctx: &mut Context, delta: f64, temp: f64) -> bool {
     if delta < 0.0 {
         return true;
     }
-    if temp <= 1e-8 {
+    if temp <= GREEDY_TEMPERATURE {
         return false;
     }
     let r = ctx.rng_mut().rng() as f64 / 0x3fff_ffff as f64;

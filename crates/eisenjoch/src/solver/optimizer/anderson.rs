@@ -1,10 +1,8 @@
 //! Type-I Anderson mixing for fixed-point iteration x = g(x).
 
 pub struct AndersonAccelerator {
-    /// Mixing depth.
-    m: usize,
-    /// Problem dimension.
-    n: usize,
+    depth: usize,
+    dim: usize,
     /// Ring buffer of residuals g(x_k) - x_k.
     residuals: Vec<Vec<f64>>,
     iterates: Vec<Vec<f64>>,
@@ -13,12 +11,12 @@ pub struct AndersonAccelerator {
 }
 
 impl AndersonAccelerator {
-    pub fn new(m: usize, n: usize) -> Self {
+    pub fn new(depth: usize, dim: usize) -> Self {
         Self {
-            m,
-            n,
-            residuals: Vec::with_capacity(m + 1),
-            iterates: Vec::with_capacity(m + 1),
+            depth,
+            dim,
+            residuals: Vec::with_capacity(depth + 1),
+            iterates: Vec::with_capacity(depth + 1),
             count: 0,
             last_residual_norm: f64::INFINITY,
         }
@@ -26,16 +24,16 @@ impl AndersonAccelerator {
 
     /// `residual` is g(x) - x. Returns the accelerated next iterate.
     pub fn step(&mut self, x: &[f64], residual: &[f64]) -> Vec<f64> {
-        debug_assert_eq!(x.len(), self.n);
-        debug_assert_eq!(residual.len(), self.n);
+        debug_assert_eq!(x.len(), self.dim);
+        debug_assert_eq!(residual.len(), self.dim);
 
         self.last_residual_norm = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
 
-        if self.residuals.len() < self.m + 1 {
+        if self.residuals.len() < self.depth + 1 {
             self.residuals.push(residual.to_vec());
             self.iterates.push(x.to_vec());
         } else {
-            let idx = self.count % (self.m + 1);
+            let idx = self.count % (self.depth + 1);
             self.residuals[idx].copy_from_slice(residual);
             self.iterates[idx].copy_from_slice(x);
         }
@@ -43,25 +41,26 @@ impl AndersonAccelerator {
 
         let k = self.residuals.len().min(self.count);
 
-        if k < 2 {
-            let mut result = vec![0.0; self.n];
-            for i in 0..self.n {
+        let too_little_history = k < 2;
+        if too_little_history {
+            let mut result = vec![0.0; self.dim];
+            for i in 0..self.dim {
                 result[i] = x[i] + residual[i];
             }
             return result;
         }
 
         // Least squares: minimize ‖R_newest - Σ α_i dR_i‖ with dR_i = R_newest - R_{newest-i}.
-        let m_k = k - 1;
+        let n_differences = k - 1;
 
         let newest = (self.count - 1) % k;
         let r_newest = &self.residuals[newest];
 
-        let mut dr: Vec<Vec<f64>> = Vec::with_capacity(m_k);
-        for i in 1..=m_k {
+        let mut dr: Vec<Vec<f64>> = Vec::with_capacity(n_differences);
+        for i in 1..=n_differences {
             let idx = ((self.count as isize - 1 - i as isize).rem_euclid(k as isize)) as usize;
             let r_old = &self.residuals[idx];
-            let diff: Vec<f64> = (0..self.n).map(|j| r_newest[j] - r_old[j]).collect();
+            let diff: Vec<f64> = (0..self.dim).map(|j| r_newest[j] - r_old[j]).collect();
             dr.push(diff);
         }
 
@@ -79,11 +78,11 @@ impl AndersonAccelerator {
         let alpha = solve_small_ls(&mut gram, &mut rhs, mm);
 
         // x_new = (1 - Σα) g(x_newest) + Σ α_i g(x_{newest-i}), with g(x) = x + r.
-        let mut result = vec![0.0; self.n];
+        let mut result = vec![0.0; self.dim];
         let sum_alpha: f64 = alpha.iter().sum();
 
         let x_newest = &self.iterates[newest];
-        for j in 0..self.n {
+        for j in 0..self.dim {
             result[j] = (1.0 - sum_alpha) * (x_newest[j] + r_newest[j]);
         }
 
@@ -92,7 +91,7 @@ impl AndersonAccelerator {
                 ((self.count as isize - 1 - (i + 1) as isize).rem_euclid(k as isize)) as usize;
             let x_old = &self.iterates[idx];
             let r_old = &self.residuals[idx];
-            for j in 0..self.n {
+            for j in 0..self.dim {
                 result[j] += alpha_i * (x_old[j] + r_old[j]);
             }
         }

@@ -7,7 +7,7 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, Property};
 use eisenjoch::output::fasm::{fasm_features, FasmError, FasmFeature, FeatureSetting};
-use eisenjoch::router::net::bind_route;
+use eisenjoch::router::net::bind_net_tree;
 use rstest::rstest;
 
 const LOGIC_TILE: (i32, i32) = (3, 3);
@@ -44,11 +44,7 @@ fn routed_lut(ctx: &mut Context, param: Option<(&str, Property)>) -> CellId {
     drive(ctx, net, lut, "O");
     let pip = pip_at(ctx, "L0_O", "L0_D");
     let source = ctx.chipdb().pip_src_wire(pip);
-    ctx.bind_wire(source, net, PlaceStrength::Strong);
-    ctx.design
-        .net_edit(net)
-        .add_wire(source, None, PlaceStrength::Strong);
-    bind_route(ctx, net, &[pip]);
+    bind_net_tree(ctx, net, source, [pip]).expect("wires are free");
     lut
 }
 
@@ -152,11 +148,7 @@ fn fabulous_features_follow_the_bitstream_spec_names(#[case] feature: &str) {
     let net = add_net(&mut ctx, "o");
     drive(&mut ctx, net, lc, "O");
     let source = ctx.chipdb().pip_src_wire(pip);
-    ctx.bind_wire(source, net, PlaceStrength::Strong);
-    ctx.design
-        .net_edit(net)
-        .add_wire(source, None, PlaceStrength::Strong);
-    bind_route(&mut ctx, net, &[pip]);
+    bind_net_tree(&mut ctx, net, source, [pip]).expect("wires are free");
     let features = fasm_features(&ctx).expect("features");
     assert!(
         features
@@ -179,7 +171,8 @@ fn feature(tile: &str, name: &str, bits: Option<&[bool]>) -> eisenjoch::output::
     }
 }
 
-// The expected text is what fasm_toolkit's FasmBuilder writes for the same features.
+// The expected text is what fasm_toolkit's FasmBuilder writes for the same features, so
+// files from the Rust writer read back with fasm_toolkit.
 #[rstest]
 #[case::enabled(feature("X1Y1", "LC_O.N1BEG0", None), "X1Y1.LC_O.N1BEG0\n")]
 #[case::value(feature("X1Y1", "C.INIT", Some(&[true, false, true, false])), "X1Y1.C.INIT[3:0] = 4'b101\n")]

@@ -269,7 +269,7 @@ impl DiagCtx {
         let mut sum5 = 0u64;
         let mut sumt = 0u64;
         let mut cells_with_ties = 0usize;
-        let mut cells_flat = 0usize;
+        let mut cells_mostly_plateau = 0usize;
         let mut n_scanned = 0u32;
         for s in &self.plateau {
             sum1 += s.n_within_1pct as u64;
@@ -279,7 +279,7 @@ impl DiagCtx {
                 cells_with_ties += 1;
             }
             if s.n_scanned > 0 && s.n_within_5pct * 2 > s.n_scanned {
-                cells_flat += 1;
+                cells_mostly_plateau += 1;
             }
             n_scanned = n_scanned.max(s.n_scanned);
         }
@@ -293,29 +293,29 @@ impl DiagCtx {
         let mean5 = sum5 as f64 / n_valid as f64;
         let meant = sumt as f64 / n_valid as f64;
 
-        // Chebyshev distance.
-        let mut mags: Vec<u32> = self
+        let mut chebyshev_move_dists: Vec<u32> = self
             .moves
             .iter()
             .map(|m| (m.new_gx - m.old_gx).abs().max((m.new_gy - m.old_gy).abs()) as u32)
             .collect();
-        mags.sort_unstable();
-        let move_mag_mean = if mags.is_empty() {
+        chebyshev_move_dists.sort_unstable();
+        let move_mag_mean = if chebyshev_move_dists.is_empty() {
             0.0
         } else {
-            mags.iter().map(|&x| x as f64).sum::<f64>() / mags.len() as f64
+            chebyshev_move_dists.iter().map(|&x| x as f64).sum::<f64>()
+                / chebyshev_move_dists.len() as f64
         };
         let pct = |p: f64| -> u32 {
-            if mags.is_empty() {
+            if chebyshev_move_dists.is_empty() {
                 0
             } else {
-                let idx = ((mags.len() as f64 - 1.0) * p).round() as usize;
-                mags[idx.min(mags.len() - 1)]
+                let idx = ((chebyshev_move_dists.len() as f64 - 1.0) * p).round() as usize;
+                chebyshev_move_dists[idx.min(chebyshev_move_dists.len() - 1)]
             }
         };
         let move_mag_p50 = pct(0.50);
         let move_mag_p90 = pct(0.90);
-        let move_mag_max = *mags.last().unwrap_or(&0);
+        let move_mag_max = *chebyshev_move_dists.last().unwrap_or(&0);
 
         let oscillating = self.count_oscillating();
 
@@ -341,7 +341,7 @@ impl DiagCtx {
                 mean5,
                 meant,
                 cells_with_ties,
-                cells_flat,
+                cells_mostly_plateau,
                 move_mag_mean,
                 move_mag_p50,
                 move_mag_p90,
@@ -360,7 +360,7 @@ impl DiagCtx {
 
         self.write_plateau_csv(n_scanned);
 
-        self.write_move_hist_csv(&mags);
+        self.write_move_hist_csv(&chebyshev_move_dists);
 
         self.write_net_top_csv(net_names, net_fanout, net_hpwl);
 
@@ -400,8 +400,8 @@ impl DiagCtx {
         }
     }
 
-    fn write_move_hist_csv(&self, mags: &[u32]) {
-        if mags.is_empty() {
+    fn write_move_hist_csv(&self, chebyshev_move_dists: &[u32]) {
+        if chebyshev_move_dists.is_empty() {
             return;
         }
         let p = self
@@ -410,9 +410,9 @@ impl DiagCtx {
         let Ok(f) = File::create(&p) else { return };
         let mut w = BufWriter::new(f);
         let _ = writeln!(w, "cheb_distance,count");
-        let mut prev = mags[0];
+        let mut prev = chebyshev_move_dists[0];
         let mut count = 0usize;
-        for &m in mags {
+        for &m in chebyshev_move_dists {
             if m != prev {
                 let _ = writeln!(w, "{},{}", prev, count);
                 prev = m;

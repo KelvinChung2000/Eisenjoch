@@ -354,16 +354,14 @@ impl PipeNetwork {
 
         // One directed pipe per coarse cell and coarse delta, with capacity summed
         // over the wires originating there; a (+dx, +dy) wire at the source differs
-        // from a (-dx, -dy) one at the destination, so both are emitted. Cells with
-        // no BELs and no routing are dead silicon, skipped as source and destination.
-        let is_null_coarse = |ci: usize| coarse_bels[ci] == 0 && coarse_routing[ci] == 0;
-        let n_null_coarse: usize = (0..n_coarse).filter(|&ci| is_null_coarse(ci)).count();
+        // from a (-dx, -dy) one at the destination, so both are emitted.
+        let is_dead_coarse_cell = |ci: usize| coarse_bels[ci] == 0 && coarse_routing[ci] == 0;
+        let n_null_coarse: usize = (0..n_coarse).filter(|&ci| is_dead_coarse_cell(ci)).count();
 
         let coarsen_i = coarsen as i32;
         // `EISENJOCH_OT_PIPE_COST_EXP`: base = span^exp. 0.5 prices long lines as a
         // delay proxy; 1.0 makes distance track routed wirelength.
         let pipe_cost_exp = crate::env::var::<f64>("EISENJOCH_OT_PIPE_COST_EXP").unwrap_or(0.5);
-        let mut n_span1 = 0usize;
         let mut n_long_range = 0usize;
         let mut n_skipped_null_src = 0usize;
         let mut n_skipped_null_dst = 0usize;
@@ -371,7 +369,7 @@ impl PipeNetwork {
             for cy in 0..h {
                 for cx in 0..w {
                     let src_ci = idx(cx, cy);
-                    if is_null_coarse(src_ci) {
+                    if is_dead_coarse_cell(src_ci) {
                         n_skipped_null_src += 1;
                         continue;
                     }
@@ -426,7 +424,7 @@ impl PipeNetwork {
                             continue;
                         }
                         let dst_ci = idx(nx, ny);
-                        if is_null_coarse(dst_ci) {
+                        if is_dead_coarse_cell(dst_ci) {
                             n_skipped_null_dst += 1;
                             continue;
                         }
@@ -434,7 +432,6 @@ impl PipeNetwork {
                         let base = (span as f64).powf(pipe_cost_exp);
                         let cap = (wire_count as f64).max(1.0);
                         let pipe_type = if span == 1 {
-                            n_span1 += 1;
                             let dir = if cdx.abs() >= cdy.abs() {
                                 Direction::East
                             } else {
@@ -450,7 +447,6 @@ impl PipeNetwork {
                 }
             }
         }
-        let _ = n_span1;
         eprintln!(
             "  Skipped truly-null coarse cells: {} (of {} total); pruned pipes: src_null={} dst_null={}",
             n_null_coarse, n_coarse, n_skipped_null_src, n_skipped_null_dst,
@@ -466,82 +462,8 @@ impl PipeNetwork {
             n_long_range,
         );
 
-        {
-            use rustc_hash::FxHashMap as _Map;
-            let mut by_span: _Map<i32, (usize, f64, f64, f64, f64)> = _Map::default();
-            // (count, sum_cap, min_cap, max_cap, sum_cap_sq)
-            for pipe in &pipes {
-                let span = match pipe.pipe_type {
-                    PipeType::InterTile(_) => 1i32,
-                    PipeType::LongRange { dx, dy } => dx.abs() + dy.abs(),
-                };
-                let e = by_span
-                    .entry(span)
-                    .or_insert((0usize, 0.0, f64::INFINITY, 0.0, 0.0));
-                e.0 += 1;
-                e.1 += pipe.capacity;
-                if pipe.capacity < e.2 {
-                    e.2 = pipe.capacity;
-                }
-                if pipe.capacity > e.3 {
-                    e.3 = pipe.capacity;
-                }
-                e.4 += pipe.capacity * pipe.capacity;
-            }
-            let mut spans: Vec<i32> = by_span.keys().copied().collect();
-            spans.sort();
-            eprintln!("  Pipe capacity by span:");
-            for s in spans {
-                let (n, sum, mn, mx, _) = by_span[&s];
-                let avg = sum / n as f64;
-                eprintln!(
-                    "    span={:3}: {} pipes, cap min={:.0} avg={:.1} max={:.0}",
-                    s, n, mn, avg, mx,
-                );
-            }
-
-            let mut thin_by_tt: _Map<(String, String), usize> = _Map::default();
-            let mut n_thin = 0usize;
-            let coarsen_i32 = coarsen as i32;
-            for pipe in &pipes {
-                let is_span1 = matches!(pipe.pipe_type, PipeType::InterTile(_));
-                if !is_span1 || pipe.capacity > 2.0 {
-                    continue;
-                }
-                n_thin += 1;
-                let fn_ = &nodes[pipe.from as usize];
-                let tn_ = &nodes[pipe.to as usize];
-                let ffx = fn_.tile_x * coarsen_i32;
-                let ffy = fn_.tile_y * coarsen_i32;
-                let tfx = tn_.tile_x * coarsen_i32;
-                let tfy = tn_.tile_y * coarsen_i32;
-                if ffx < 0 || ffx >= full_w || ffy < 0 || ffy >= full_h {
-                    continue;
-                }
-                if tfx < 0 || tfx >= full_w || tfy < 0 || tfy >= full_h {
-                    continue;
-                }
-                let ft = ctx.chipdb().tile_by_xy(ffx, ffy);
-                let tt = ctx.chipdb().tile_by_xy(tfx, tfy);
-                let fname = ctx.chipdb().tile_type_name(ft).to_string();
-                let tname = ctx.chipdb().tile_type_name(tt).to_string();
-                let key = if fname <= tname {
-                    (fname, tname)
-                } else {
-                    (tname, fname)
-                };
-                *thin_by_tt.entry(key).or_insert(0) += 1;
-            }
-            let mut items: Vec<_> = thin_by_tt.into_iter().collect();
-            items.sort_by_key(|item| std::cmp::Reverse(item.1));
-            eprintln!(
-                "  Thin span-1 pipes (cap<=2): {} total, by tile-type pair (top 20):",
-                n_thin
-            );
-            for ((a, b), cnt) in items.iter().take(20) {
-                eprintln!("    {} <-> {}: {}", a, b, cnt);
-            }
-        }
+        report_pipe_capacity_by_span(&pipes);
+        report_thin_span1_pipes(ctx, &pipes, &nodes, coarsen, full_w, full_h);
 
         eprintln!(
             "  Pipe cost: span^{:.2} model (r1=1), span-1={:.3}, span-12={:.3}, 2×span-6={:.3}, 12×span-1={:.3}",
@@ -796,117 +718,6 @@ impl PipeNetwork {
             );
         }
     }
-
-    /// 1D chain over columns (`axis = 'x'`) or rows (`'y'`), capacity being the
-    /// BELs per column or row.
-    pub fn from_context_1d(ctx: &Context, axis: char, _scale: f64) -> Self {
-        let full_w = ctx.chipdb().width();
-        let full_h = ctx.chipdb().height();
-
-        let (chain_len, grid_w, grid_h) = match axis {
-            'x' => (full_w as usize, full_w, 1),
-            'y' => (full_h as usize, 1, full_h),
-            _ => panic!("axis must be 'x' or 'y'"),
-        };
-
-        let mut nodes = Vec::with_capacity(chain_len);
-        for i in 0..chain_len {
-            let (tx, ty) = match axis {
-                'x' => (i as i32, 0),
-                _ => (0, i as i32),
-            };
-            nodes.push(Node {
-                tile_x: tx,
-                tile_y: ty,
-                pressure: 0.0,
-            });
-        }
-
-        let total_nodes = nodes.len();
-        let mut pipes = Vec::new();
-
-        let mut bels_per_node = vec![0usize; chain_len];
-        let mut zero_bel_tiles = 0usize;
-
-        for fy in 0..full_h {
-            for fx in 0..full_w {
-                let tile = ctx.chipdb().tile_by_xy(fx, fy);
-                let tt = ctx.chipdb().tile_type(tile);
-                let n_bels = tt.bels.len();
-                if n_bels == 0 {
-                    zero_bel_tiles += 1;
-                }
-                let node_idx = match axis {
-                    'x' => fx as usize,
-                    _ => fy as usize,
-                };
-                bels_per_node[node_idx] += n_bels;
-            }
-        }
-
-        // Unit conductance: effective resistance between i and j is |i-j|,
-        // matching HPWL. Physical wire counts would sum the whole orthogonal
-        // dimension and flatten the gradient.
-        for i in 0..(chain_len - 1) {
-            let g = 1.0;
-            let cap = (bels_per_node[i] as f64 + bels_per_node[i + 1] as f64) / 2.0;
-            let direction = match axis {
-                'x' => Direction::East,
-                _ => Direction::South,
-            };
-            add_pipe(
-                &mut pipes,
-                i,
-                i + 1,
-                1.0 / g,
-                cap.max(1.0),
-                PipeType::InterTile(direction),
-            );
-        }
-
-        log::debug!(
-            "network_1d: axis={} {}x{} = {} nodes, {} pipes",
-            axis,
-            grid_w,
-            grid_h,
-            total_nodes,
-            pipes.len(),
-        );
-        let pipe_costs: Vec<f64> = pipes
-            .iter()
-            .map(|pipe| 1.0 / pipe.eff_conductance.max(1e-12))
-            .collect();
-        let pipe_costs_int: Vec<u32> = pipe_costs
-            .iter()
-            .map(|&c| ((c * DIST_SCALE).round() as u32).max(1))
-            .collect();
-        let span_cost_table = SpanCostTable::disabled();
-        let tile_grid = TileGrid::build(&pipes, &nodes, grid_w, grid_h);
-        let flat_adjacency = FlatAdjacency::build(nodes.len(), &pipes);
-        let tile_templates = Arc::new(build_tile_templates(ctx.chipdb()));
-
-        let mut net = Self {
-            nodes,
-            pipes,
-            pipe_costs,
-            pipe_history: vec![0.0; pipe_costs_int.len()],
-            pipe_costs_int,
-            span_cost_table,
-            flat_adjacency,
-            tile_templates,
-            tile_grid,
-            tile_type_by_node: vec![0; total_nodes],
-            width: grid_w,
-            height: grid_h,
-            x0: 0,
-            y0: 0,
-            zero_bel_tiles,
-            total_bels: bels_per_node.iter().sum(),
-            coarsen: 1,
-        };
-        net.refresh_flat_edge_costs();
-        net
-    }
 }
 
 fn add_pipe(
@@ -926,6 +737,102 @@ fn add_pipe(
         eff_conductance: 1.0 / base_resistance.max(1e-12),
         pipe_type,
     });
+}
+
+struct SpanCapStats {
+    count: usize,
+    sum_cap: f64,
+    min_cap: f64,
+    max_cap: f64,
+}
+
+fn report_pipe_capacity_by_span(pipes: &[Pipe]) {
+    let mut by_span: FxHashMap<i32, SpanCapStats> = FxHashMap::default();
+    for pipe in pipes {
+        let span = match pipe.pipe_type {
+            PipeType::InterTile(_) => 1i32,
+            PipeType::LongRange { dx, dy } => dx.abs() + dy.abs(),
+        };
+        let e = by_span.entry(span).or_insert(SpanCapStats {
+            count: 0,
+            sum_cap: 0.0,
+            min_cap: f64::INFINITY,
+            max_cap: 0.0,
+        });
+        e.count += 1;
+        e.sum_cap += pipe.capacity;
+        if pipe.capacity < e.min_cap {
+            e.min_cap = pipe.capacity;
+        }
+        if pipe.capacity > e.max_cap {
+            e.max_cap = pipe.capacity;
+        }
+    }
+    let mut spans: Vec<i32> = by_span.keys().copied().collect();
+    spans.sort();
+    eprintln!("  Pipe capacity by span:");
+    for s in spans {
+        let stats = &by_span[&s];
+        let avg = stats.sum_cap / stats.count as f64;
+        eprintln!(
+            "    span={:3}: {} pipes, cap min={:.0} avg={:.1} max={:.0}",
+            s, stats.count, stats.min_cap, avg, stats.max_cap,
+        );
+    }
+}
+
+const THIN_PIPE_MAX_CAP: f64 = 2.0;
+const THIN_PIPE_REPORT_TOP: usize = 20;
+
+fn report_thin_span1_pipes(
+    ctx: &Context,
+    pipes: &[Pipe],
+    nodes: &[Node],
+    coarsen: usize,
+    full_w: i32,
+    full_h: i32,
+) {
+    let mut thin_by_tt: FxHashMap<(String, String), usize> = FxHashMap::default();
+    let mut n_thin = 0usize;
+    let coarsen_i32 = coarsen as i32;
+    for pipe in pipes {
+        let is_span1 = matches!(pipe.pipe_type, PipeType::InterTile(_));
+        if !is_span1 || pipe.capacity > THIN_PIPE_MAX_CAP {
+            continue;
+        }
+        n_thin += 1;
+        let fn_ = &nodes[pipe.from as usize];
+        let tn_ = &nodes[pipe.to as usize];
+        let ffx = fn_.tile_x * coarsen_i32;
+        let ffy = fn_.tile_y * coarsen_i32;
+        let tfx = tn_.tile_x * coarsen_i32;
+        let tfy = tn_.tile_y * coarsen_i32;
+        if ffx < 0 || ffx >= full_w || ffy < 0 || ffy >= full_h {
+            continue;
+        }
+        if tfx < 0 || tfx >= full_w || tfy < 0 || tfy >= full_h {
+            continue;
+        }
+        let ft = ctx.chipdb().tile_by_xy(ffx, ffy);
+        let tt = ctx.chipdb().tile_by_xy(tfx, tfy);
+        let fname = ctx.chipdb().tile_type_name(ft).to_string();
+        let tname = ctx.chipdb().tile_type_name(tt).to_string();
+        let key = if fname <= tname {
+            (fname, tname)
+        } else {
+            (tname, fname)
+        };
+        *thin_by_tt.entry(key).or_insert(0) += 1;
+    }
+    let mut items: Vec<_> = thin_by_tt.into_iter().collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.1));
+    eprintln!(
+        "  Thin span-1 pipes (cap<=2): {} total, by tile-type pair (top 20):",
+        n_thin
+    );
+    for ((a, b), cnt) in items.iter().take(THIN_PIPE_REPORT_TOP) {
+        eprintln!("    {} <-> {}: {}", a, b, cnt);
+    }
 }
 
 fn estimate_wire_count(ctx: &Context, x: i32, y: i32, direction: Direction) -> usize {
@@ -966,6 +873,12 @@ fn is_global_network_wire(chipdb: &ChipDb, wire: crate::chipdb::WireId) -> bool 
 /// and its mirror share a key. Short-span use of long wires is left to the BPR
 /// borrow slack. Each type uses its richest shape, so a corner tile cannot drop
 /// connectivity.
+struct FarthestTap {
+    reach: i32,
+    dx: i32,
+    dy: i32,
+}
+
 fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
     let num_tt = chipdb.num_tile_types();
     let num_tiles = chipdb.num_tiles();
@@ -976,22 +889,20 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
         if is_global_network_wire(chipdb, wid) {
             return None;
         }
-        let ns = chipdb.wire_node_shape(tile, wire_idx)?;
-        let mut best: Option<(i32, i32, i32)> = None; // (|dx|+|dy|, dx, dy)
-        for tw in ns.tile_wires.get() {
+        let node_shape = chipdb.wire_node_shape(tile, wire_idx)?;
+        let mut farthest: Option<FarthestTap> = None;
+        for tw in node_shape.tile_wires.get() {
             let dx: i16 = unsafe { read_packed!(*tw, dx) };
             let dy: i16 = unsafe { read_packed!(*tw, dy) };
             let dx = dx as i32;
             let dy = dy as i32;
-            let mag = dx.abs() + dy.abs();
-            match best {
-                None => best = Some((mag, dx, dy)),
-                Some((m, _, _)) if mag > m => best = Some((mag, dx, dy)),
-                _ => {}
+            let reach = dx.abs() + dy.abs();
+            if farthest.as_ref().is_none_or(|f| reach > f.reach) {
+                farthest = Some(FarthestTap { reach, dx, dy });
             }
         }
-        let (mag, dx, dy) = best?;
-        if mag == 0 {
+        let FarthestTap { reach, dx, dy } = farthest?;
+        if reach == 0 {
             return None; // fully internal → absorbed into the tile type
         }
         let (kdx, kdy) = if dx > 0 || (dx == 0 && dy > 0) {

@@ -5,7 +5,7 @@ use crate::solver::{Solver, SparseSystemBuilder};
 use log::debug;
 
 use super::config::PlacerHeapCfg;
-use super::state::HeapState;
+use super::state::{CongestionTarget, HeapState};
 
 #[derive(Clone, Copy)]
 enum Pin {
@@ -38,7 +38,7 @@ struct AxisSolve<'a> {
     legal: &'a [f64],
     bounds: &'a [Span],
     anchor_weight: f64,
-    congestion: Option<&'a [(f64, f64, f64)]>,
+    congestion: Option<&'a [CongestionTarget]>,
     yaxis: bool,
 }
 
@@ -133,9 +133,13 @@ impl AxisSolve<'_> {
         }
         if let Some(targets) = self.congestion {
             for (row, &cell) in self.rows.iter().enumerate() {
-                let (target_x, target_y, weight) = targets[cell];
-                if weight > 0.0 {
-                    sys.add_anchor(row, if self.yaxis { target_y } else { target_x }, weight);
+                let target = &targets[cell];
+                if target.weight > 0.0 {
+                    sys.add_anchor(
+                        row,
+                        if self.yaxis { target.y } else { target.x },
+                        target.weight,
+                    );
                 }
             }
         }

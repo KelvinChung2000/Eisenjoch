@@ -5,7 +5,9 @@ use super::bresenham::solve_all_nets_bresenham_logit;
 use super::dist_cache::{
     analytic_dist, analytic_k_seed, cache_radius_tiles, DistCache, NetInfo, ANALYTIC_PHASE,
 };
-use super::net_info::{net_path_weight, source_node, SolveAccum};
+use super::net_info::{
+    fanout_hist_bucket, net_path_weight, settle_hist_bucket, source_node, SolveAccum, HIST_BUCKETS,
+};
 use crate::placer::opt_trans::config::{GraphModel, OptTransPlacerCfg, PathModel};
 use crate::placer::opt_trans::network::PipeNetwork;
 use crate::placer::opt_trans::path_solver::{self, PathSolverWorkspace, PathStats, WorkspacePool};
@@ -184,31 +186,14 @@ fn solve_all_nets_with_displacement(
             out.diag_load_nz_sum += result.load_nonzero as u64;
             out.diag_heur_prune_sum += result.heuristic_prunable as u64;
             out.diag_load_mat_sum += result.load_material as u64;
-            let bucket = match settle_len {
-                0..=99 => 0,
-                100..=999 => 1,
-                1_000..=4_999 => 2,
-                5_000..=19_999 => 3,
-                20_000..=59_999 => 4,
-                _ => 5,
-            };
+            let bucket = settle_hist_bucket(settle_len);
             out.diag_hist_nets[bucket] += 1;
             out.diag_hist_settles[bucket] += settle_len;
-            let fan_bucket = match n_sinks {
-                0..=1 => 0,
-                2..=4 => 1,
-                5..=16 => 2,
-                17..=64 => 3,
-                65..=256 => 4,
-                _ => 5,
-            };
+            let fan_bucket = fanout_hist_bucket(n_sinks);
             out.diag_fan_nets[fan_bucket] += 1;
             out.diag_fan_settles[fan_bucket] += settle_len;
             if settle_len as u32 > out.diag_settle_max {
                 out.diag_settle_max = settle_len as u32;
-            }
-            if result.corridor_fallback {
-                out.diag_corridor_fallback += 1;
             }
             if result.cap_armed {
                 out.diag_cap_armed += 1;
@@ -391,7 +376,6 @@ pub(super) fn shrink_dist_row(row: &mut FxHashMap<u32, f32>) {
 #[derive(Default)]
 pub(super) struct ChunkUsage {
     stats: PathStats,
-    diag_corridor_fallback: u64,
     diag_cap_armed: u64,
     diag_solves: u64,
     diag_settle_sum: u64,
@@ -402,13 +386,10 @@ pub(super) struct ChunkUsage {
     diag_load_nz_sum: u64,
     diag_heur_prune_sum: u64,
     diag_load_mat_sum: u64,
-    /// Nets and their settles bucketed by settled-node count:
-    /// [<100, <1k, <5k, <20k, <60k, >=60k].
-    diag_hist_nets: [u64; 6],
-    diag_hist_settles: [u64; 6],
-    /// The same split by fanout: [1, 2-4, 5-16, 17-64, 65-256, >256] sinks.
-    diag_fan_nets: [u64; 6],
-    diag_fan_settles: [u64; 6],
+    diag_hist_nets: [u64; HIST_BUCKETS],
+    diag_hist_settles: [u64; HIST_BUCKETS],
+    diag_fan_nets: [u64; HIST_BUCKETS],
+    diag_fan_settles: [u64; HIST_BUCKETS],
 }
 
 /// Usage and energy are folded by `solve_windowed`.
@@ -417,7 +398,6 @@ pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> Sol
         edge_usage: Vec::new(),
         energy: 0.0,
         stats: PathStats::default(),
-        diag_corridor_fallback: 0,
         diag_cap_armed: 0,
         diag_solves: 0,
         diag_settle_sum: 0,
@@ -426,10 +406,10 @@ pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> Sol
         diag_load_nz_sum: 0,
         diag_load_mat_sum: 0,
         diag_heur_prune_sum: 0,
-        diag_hist_nets: [0; 6],
-        diag_hist_settles: [0; 6],
-        diag_fan_nets: [0; 6],
-        diag_fan_settles: [0; 6],
+        diag_hist_nets: [0; HIST_BUCKETS],
+        diag_hist_settles: [0; HIST_BUCKETS],
+        diag_fan_nets: [0; HIST_BUCKETS],
+        diag_fan_settles: [0; HIST_BUCKETS],
         diag_init_count: init_count,
     };
     for chunk in chunks {
@@ -437,7 +417,6 @@ pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> Sol
         accum.stats.total_heap_pops += chunk.stats.total_heap_pops;
         accum.stats.max_heap_pops = accum.stats.max_heap_pops.max(chunk.stats.max_heap_pops);
         accum.stats.failures += chunk.stats.failures;
-        accum.diag_corridor_fallback += chunk.diag_corridor_fallback;
         accum.diag_cap_armed += chunk.diag_cap_armed;
         accum.diag_solves += chunk.diag_solves;
         accum.diag_settle_sum += chunk.diag_settle_sum;
@@ -445,7 +424,7 @@ pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> Sol
         accum.diag_load_nz_sum += chunk.diag_load_nz_sum;
         accum.diag_heur_prune_sum += chunk.diag_heur_prune_sum;
         accum.diag_load_mat_sum += chunk.diag_load_mat_sum;
-        for b in 0..6 {
+        for b in 0..HIST_BUCKETS {
             accum.diag_hist_nets[b] += chunk.diag_hist_nets[b];
             accum.diag_hist_settles[b] += chunk.diag_hist_settles[b];
             accum.diag_fan_nets[b] += chunk.diag_fan_nets[b];

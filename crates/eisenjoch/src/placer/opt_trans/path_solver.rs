@@ -395,7 +395,6 @@ pub(crate) struct DialLogitResult {
     pub heap_pops: usize,
     pub energy: f64,
     pub missing_demand: f64,
-    pub corridor_fallback: bool,
     /// Every unique sink settled, so the sink-bounded cap armed.
     pub cap_armed: bool,
     /// Settled nodes above `max_sink_dist`; they carry no load and only fill
@@ -577,6 +576,13 @@ fn min_inter_tile_cost(network: &PipeNetwork) -> u32 {
     })
 }
 
+struct DijkstraOutcome {
+    heap_pops: usize,
+    cap_armed: bool,
+    settle_above_sink: usize,
+    heuristic_prunable: usize,
+}
+
 /// Fused binary-heap Dijkstra and Dial forward pass: a settled node pulls
 /// `path_weight` from upstream-settled neighbours in the same edge loop. A heap,
 /// not distance buckets, because BPR pushes integer costs past 10⁷.
@@ -586,7 +592,7 @@ fn dijkstra_and_forward(
     sink_nodes: &[usize],
     ws: &mut PathSolverWorkspace,
     use_corridor: bool,
-) -> (usize, bool, usize, usize) {
+) -> DijkstraOutcome {
     use super::network::DIST_SCALE;
     let inv_scale = 1.0 / DIST_SCALE;
 
@@ -732,8 +738,12 @@ fn dijkstra_and_forward(
         }
     }
 
-    let cap_armed = max_dist_cap != u32::MAX;
-    (pops, cap_armed, above_sink, heuristic_prunable)
+    DijkstraOutcome {
+        heap_pops: pops,
+        cap_armed: max_dist_cap != u32::MAX,
+        settle_above_sink: above_sink,
+        heuristic_prunable,
+    }
 }
 
 /// `exp(-LOGIT_THETA · slack / DIST_SCALE)` with
@@ -804,7 +814,6 @@ pub(crate) fn dial_logit_load(
             heap_pops: 0,
             energy: 0.0,
             missing_demand: sink_demands.iter().map(|(_, d)| d.abs()).sum(),
-            corridor_fallback: false,
             cap_armed: false,
             settle_above_sink: 0,
             load_nonzero: 0,
@@ -842,17 +851,25 @@ fn dial_logit_load_inner(
     }
     ws.sink_nodes_scratch.sort_unstable();
     ws.sink_nodes_scratch.dedup();
-    let (heap_pops, cap_armed, settle_above_sink, heuristic_prunable) = if use_fsm() {
+    let DijkstraOutcome {
+        heap_pops,
+        cap_armed,
+        settle_above_sink,
+        heuristic_prunable,
+    } = if use_fsm() {
         // FSM is unbounded and ignores the sink list.
         let pops = super::fsm::fsm_dist_and_forward(network, source_node, ws, use_corridor);
-        (pops, false, 0, 0)
+        DijkstraOutcome {
+            heap_pops: pops,
+            cap_armed: false,
+            settle_above_sink: 0,
+            heuristic_prunable: 0,
+        }
     } else {
-        // Borrow split: sink_nodes_scratch lives on `ws`. Take a raw pointer
-        // to the slice so the rest of `ws` stays mutable for the inner loop.
-        let sink_ptr = ws.sink_nodes_scratch.as_ptr();
-        let sink_len = ws.sink_nodes_scratch.len();
-        let sinks: &[usize] = unsafe { std::slice::from_raw_parts(sink_ptr, sink_len) };
-        dijkstra_and_forward(network, source_node, sinks, ws, use_corridor)
+        let sinks = std::mem::take(&mut ws.sink_nodes_scratch);
+        let outcome = dijkstra_and_forward(network, source_node, &sinks, ws, use_corridor);
+        ws.sink_nodes_scratch = sinks;
+        outcome
     };
 
     let adj = &network.flat_adjacency;
@@ -883,10 +900,8 @@ fn dial_logit_load_inner(
         // Union accounting: walk each sink back along its canonical tight
         // predecessor and book each edge once. Each node has one parent, so
         // meeting a booked edge means the rest of the path is booked.
-        let sink_ptr = ws.sink_nodes_scratch.as_ptr();
-        let sink_len = ws.sink_nodes_scratch.len();
-        let sinks: &[usize] = unsafe { std::slice::from_raw_parts(sink_ptr, sink_len) };
-        for &sink in sinks {
+        let sinks = std::mem::take(&mut ws.sink_nodes_scratch);
+        for &sink in &sinks {
             if !ws.dist[sink].is_finite() {
                 continue;
             }
@@ -926,12 +941,12 @@ fn dial_logit_load_inner(
                 node = pred;
             }
         }
+        ws.sink_nodes_scratch = sinks;
 
         return DialLogitResult {
             heap_pops,
             energy,
             missing_demand,
-            corridor_fallback: false,
             cap_armed,
             settle_above_sink,
             load_nonzero: 0,
@@ -1004,7 +1019,6 @@ fn dial_logit_load_inner(
         heap_pops,
         energy,
         missing_demand,
-        corridor_fallback: false,
         cap_armed,
         settle_above_sink,
         load_nonzero,
@@ -1075,9 +1089,7 @@ fn dial_logit_displacement(
     let src_x = src_node.tile_x;
     let src_y = src_node.tile_y;
 
-    if sparse_correction
-        && any_hot_pipe_on_l_paths(network, src_x, src_y, source_node, sink_demands)
-    {
+    if sparse_correction && any_hot_pipe_on_l_paths(network, src_x, src_y, sink_demands) {
         return None;
     }
 
@@ -1142,7 +1154,6 @@ fn dial_logit_displacement(
         heap_pops: 0,
         energy,
         missing_demand,
-        corridor_fallback: false,
         cap_armed: true,
         // Displacement fast path never runs Dijkstra, so there is no tail.
         settle_above_sink: 0,
@@ -1198,12 +1209,14 @@ fn splat_l_path(
     }
 }
 
+const HOT_PIPE_RATIO_NUM: u32 = 6;
+const HOT_PIPE_RATIO_DEN: u32 = 5;
+
 /// True if any pipe on the L-paths costs more than 1.2 × its base.
 fn any_hot_pipe_on_l_paths(
     network: &PipeNetwork,
     src_x: i32,
     src_y: i32,
-    _source_node: usize,
     sink_demands: &[(usize, f64)],
 ) -> bool {
     let width = network.width;
@@ -1217,7 +1230,7 @@ fn any_hot_pipe_on_l_paths(
         let idx = pipe_idx as usize;
         let pipe = &pipes[idx];
         let base_int = (pipe.base_resistance * DIST_SCALE).max(1.0) as u32;
-        let threshold = base_int.saturating_mul(6) / 5; // 1.2×
+        let threshold = base_int.saturating_mul(HOT_PIPE_RATIO_NUM) / HOT_PIPE_RATIO_DEN;
         cost_int.get(idx).copied().unwrap_or(0) > threshold
     };
     for &(sink_node, demand) in sink_demands {

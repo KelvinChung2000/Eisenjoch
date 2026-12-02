@@ -167,7 +167,6 @@ const EXACT_EPS: f64 = 1e-12;
 fn solve_matches_eigen() {
     let golden = load_golden();
 
-    // (n, band, tolerance)
     let cases = [
         (1i32, 0i32, 1e-5f32, "solve 1 0 1e-05"),
         (2, 1, 1e-5, "solve 2 1 1e-05"),

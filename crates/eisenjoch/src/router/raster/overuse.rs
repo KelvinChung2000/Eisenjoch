@@ -9,10 +9,12 @@ use crate::metrics::BoundingBox;
 use crate::netlist::NetId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::ripup::{EXPLORE_BBOX_MARGIN_MIN, EXPLORE_BBOX_SPAN_MULT};
+use super::ripup::explore_bbox;
 use super::segment::{astar_probe, H_WEIGHT};
-use super::{route_nets_exclusive, RasterRouterCfg};
-use crate::router::net::net_fully_routed;
+use super::{
+    needs_routing, route_nets_exclusive, RasterRouterCfg, NET_DEADLINE_BASE_MS,
+    NET_DEADLINE_PER_SINK_MS, PROGRESS_EVERY_NETS, PROGRESS_INTERVAL,
+};
 use crate::router::net::{
     apply_route_plan, collect_sink_wires, is_global_net, resolve_source_wire,
     source_wire_const_value, RoutePlan, SinkRoute,
@@ -24,6 +26,41 @@ use crate::router::RouterError;
 /// Fixed-point scale on every term of the over-use cost model, so prices
 /// below 1.0 survive the cast to integer `DelayT`.
 const OVERUSE_COST_SCALE: DelayT = 16;
+
+const RESERVED_WALL_COST: DelayT = DelayT::MAX / 4;
+const MAX_ESCALATION_SHIFT: u8 = 3;
+const MAX_MISS_LEVEL: u8 = 8;
+const PAR_FRAC_RESOLUTION: u64 = 1000;
+const COOLDOWN_PASS_MULT: f64 = 2.5;
+const HIST_FLOOR: f32 = 0.01;
+const HEAVY_OCC: u16 = 4;
+
+struct Bitset {
+    words: Vec<u64>,
+}
+
+impl Bitset {
+    fn empty() -> Self {
+        Self { words: Vec::new() }
+    }
+
+    fn with_len(len: usize) -> Self {
+        Self {
+            words: vec![0u64; len.div_ceil(64)],
+        }
+    }
+
+    /// Indices past the sized length read as unset.
+    fn contains(&self, i: usize) -> bool {
+        self.words
+            .get(i >> 6)
+            .is_some_and(|word| word & (1u64 << (i & 63)) != 0)
+    }
+
+    fn insert(&mut self, i: usize) {
+        self.words[i >> 6] |= 1u64 << (i & 63);
+    }
+}
 
 /// Compact indices for the routing nodes plans have used, so occupancy and
 /// history are flat vectors sized by the design rather than the device.
@@ -102,7 +139,7 @@ struct OverusePrices<'a> {
     nt: &'a NodeTable,
     occ: &'a [u16],
     hist: &'a [f32],
-    reserved: &'a FxHashMap<WireId, NetId>,
+    pin_owner: &'a FxHashMap<WireId, NetId>,
     present: f32,
     /// Heuristic multiplier ≥ 1.0, scaled with the price level: prices inflate
     /// g but not the manhattan h, so without it pruning decays as prices grow.
@@ -116,9 +153,9 @@ impl<'a> PathCostModel for OveruseCostModel<'a> {
 
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         let prices = self.prices;
-        if let Some(&owner) = prices.reserved.get(&wire) {
+        if let Some(&owner) = prices.pin_owner.get(&wire) {
             if owner != self.net {
-                return DelayT::MAX / 4;
+                return RESERVED_WALL_COST;
             }
         }
         let Some(i) = prices.nt.get(wire) else {
@@ -171,14 +208,14 @@ struct PlanOutcome {
 }
 
 /// Plan one net under congestion pricing; missing sinks keep it dirty next
-/// pass. With `escalate`, a sink in `missed` retries with the visit cap
-/// doubled per consecutive miss (up to 8×) inside the wide explore bbox.
+/// pass. With `escalate`, a sink in `consecutive_misses` retries with the visit
+/// cap doubled per consecutive miss (up to 8×) inside the wide explore bbox.
 fn plan_net_overuse(
     ctx: &Context,
     net: NetId,
     source_wire: WireId,
     prices: &OverusePrices,
-    missed: &FxHashMap<(NetId, WireId), u8>,
+    consecutive_misses: &FxHashMap<(NetId, WireId), u8>,
     escalate: bool,
     cfg: &RasterRouterCfg,
 ) -> PlanOutcome {
@@ -201,9 +238,8 @@ fn plan_net_overuse(
     } else {
         None
     };
-    // Lazy: most nets have no escalated sink. Reusable across sinks since it
-    // depends only on the net.
-    let mut wide_bbox: Option<BoundingBox> = None;
+    // Lazy: most nets have no escalated sink.
+    let mut net_wide_bbox: Option<BoundingBox> = None;
 
     let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
     tree_wires.insert(source_wire);
@@ -219,8 +255,10 @@ fn plan_net_overuse(
     remaining_sinks.sort_by_key(|&(_, sx, sy)| (sx - src_x).abs() + (sy - src_y).abs());
 
     let n_sinks = remaining_sinks.len();
-    let net_deadline =
-        std::time::Instant::now() + std::time::Duration::from_millis(2000 + n_sinks as u64 * 10);
+    let net_deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(
+            NET_DEADLINE_BASE_MS + n_sinks as u64 * NET_DEADLINE_PER_SINK_MS,
+        );
 
     let mut sink_routes = Vec::new();
     let mut missing: Vec<WireId> = Vec::new();
@@ -239,22 +277,21 @@ fn plan_net_overuse(
             continue;
         }
         let level = if escalate {
-            missed.get(&(net, sink_wire)).copied().unwrap_or(0)
+            consecutive_misses
+                .get(&(net, sink_wire))
+                .copied()
+                .unwrap_or(0)
         } else {
             0
         };
         let (sink_bbox, sink_limit) = if level > 0 {
-            if wide_bbox.is_none() {
-                let bel_bbox = crate::metrics::compute_bbox(ctx, net, 0);
-                let span = (bel_bbox.x1 - bel_bbox.x0)
-                    .max(bel_bbox.y1 - bel_bbox.y0)
-                    .max(0);
-                let margin = EXPLORE_BBOX_MARGIN_MIN.max(span * EXPLORE_BBOX_SPAN_MULT);
-                wide_bbox = Some(crate::metrics::compute_bbox(ctx, net, margin));
+            if net_wide_bbox.is_none() {
+                net_wide_bbox = Some(explore_bbox(ctx, net));
             }
             (
-                wide_bbox.as_ref(),
-                cfg.sink_visit_limit.map(|v| v << level.min(3)),
+                net_wide_bbox.as_ref(),
+                cfg.sink_visit_limit
+                    .map(|v| v << level.min(MAX_ESCALATION_SHIFT)),
             )
         } else {
             (bbox.as_ref(), cfg.sink_visit_limit)
@@ -285,6 +322,48 @@ fn plan_net_overuse(
         },
         missing,
         deadline_missing,
+    }
+}
+
+struct PlanEntry {
+    plan: RoutePlan,
+    idxs: Vec<u32>,
+    missing: usize,
+}
+
+impl PlanEntry {
+    fn shares_node(&self, occ: &[u16]) -> bool {
+        self.idxs.iter().any(|&i| occ[i as usize] > 1)
+    }
+
+    fn is_dirty(&self, occ: &[u16]) -> bool {
+        self.missing > 0 || self.shares_node(occ)
+    }
+}
+
+/// Decay, not clear, a routed sink's miss level: a recovered sink dropped
+/// straight to the cheap cap re-strands under the now-higher prices.
+fn record_sink_outcomes(
+    consecutive_misses: &mut FxHashMap<(NetId, WireId), u8>,
+    net: NetId,
+    plan: &RoutePlan,
+    missing_sinks: &[WireId],
+) {
+    for sr in &plan.sink_routes {
+        if let std::collections::hash_map::Entry::Occupied(mut e) =
+            consecutive_misses.entry((net, sr.sink_wire))
+        {
+            let l = *e.get();
+            if l <= 1 {
+                e.remove();
+            } else {
+                e.insert(l - 1);
+            }
+        }
+    }
+    for &s in missing_sinks {
+        let e = consecutive_misses.entry((net, s)).or_insert(0);
+        *e = (*e + 1).min(MAX_MISS_LEVEL);
     }
 }
 
@@ -320,7 +399,7 @@ pub(super) fn route_nets_overuse(
     // EISENJOCH_ROUTE_HIST_DECAY: per-pass history decay, applied before new
     // excess lands, so history stays bounded and stale congestion fades.
     let hist_decay = env_f32("EISENJOCH_ROUTE_HIST_DECAY", 0.9);
-    let h_max = env_f32("EISENJOCH_ROUTE_H_MAX", 6.0);
+    let h_scale_cap = env_f32("EISENJOCH_ROUTE_H_MAX", 6.0);
     // EISENJOCH_ROUTE_PAR_CHUNK: usage applies between chunks, bounding
     // staleness; whole-pass frozen costs barely drain over-use.
     let par_chunk = env_f32("EISENJOCH_ROUTE_PAR_CHUNK", 4096.0) as usize;
@@ -342,7 +421,7 @@ pub(super) fn route_nets_overuse(
 
     // Pin reservations mirror the exclusive pre-reserve but stay in router
     // state: nothing binds into ctx until commit.
-    let mut reserved: FxHashMap<WireId, NetId> = FxHashMap::default();
+    let mut pin_owner: FxHashMap<WireId, NetId> = FxHashMap::default();
     let mut reservation_conflicts = 0usize;
     for &net in nets {
         let n = ctx.net(net);
@@ -368,7 +447,7 @@ pub(super) fn route_nets_overuse(
             }
         }
         for w in pins {
-            match reserved.entry(w) {
+            match pin_owner.entry(w) {
                 std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert(net);
                 }
@@ -382,30 +461,24 @@ pub(super) fn route_nets_overuse(
     }
     eprintln!(
         "RasterRouter[overuse]: {} reserved pin wires ({} conflicts)",
-        reserved.len(),
+        pin_owner.len(),
         reservation_conflicts,
     );
 
     // Const and global nets go straight to the finisher, whose cleanup owns
     // their routing.
-    let mut ordinary: Vec<NetId> = Vec::new();
+    let mut negotiable_nets: Vec<NetId> = Vec::new();
     for &net in nets {
         if let Ok(Some(w)) = resolve_source_wire(ctx, net) {
             if source_wire_const_value(ctx, w) == 0 && !is_global_net(ctx, net) {
-                ordinary.push(net);
+                negotiable_nets.push(net);
             }
         }
     }
-    ordinary.sort_by_key(|&n| (usize::MAX - ctx.net(n).num_users(), n));
+    negotiable_nets.sort_by_key(|&n| (usize::MAX - ctx.net(n).num_users(), n));
 
-    struct PlanEntry {
-        plan: RoutePlan,
-        idxs: Vec<u32>,
-        missing: usize,
-    }
     let mut plans: FxHashMap<NetId, PlanEntry> = FxHashMap::default();
-    // (net, sink) -> consecutive misses, driving the escalated retry.
-    let mut missed: FxHashMap<(NetId, WireId), u8> = FxHashMap::default();
+    let mut consecutive_misses: FxHashMap<(NetId, WireId), u8> = FxHashMap::default();
     let mut prev_overused = usize::MAX;
     let mut last_pass_secs = 0f64;
     let mut mean_pen = 0f32;
@@ -416,27 +489,27 @@ pub(super) fn route_nets_overuse(
 
     for iter in 0..cfg.max_iterations {
         // Empty outside single-mover mode; kept for the pass diagnostics.
-        let mut claimed: Vec<u64> = Vec::new();
+        let mut incumbent_claims = Bitset::empty();
         let mut mover_contested = 0usize;
         let mut mover_missing = 0usize;
         let mut mover_noplan = 0usize;
         let mut plan_unchanged = 0usize;
         let mut deadline_missing_total = 0usize;
         let dirty: Vec<NetId> = if iter == 0 {
-            ordinary.clone()
+            negotiable_nets.clone()
         } else if single_mover {
-            claimed = vec![0u64; nt.len().div_ceil(64)];
+            incumbent_claims = Bitset::with_len(nt.len());
             let mut movers: Vec<NetId> = Vec::new();
-            for &n in &ordinary {
+            for &n in &negotiable_nets {
                 let Some(e) = plans.get(&n) else {
                     mover_noplan += 1;
                     movers.push(n);
                     continue;
                 };
-                let contested = e.idxs.iter().any(|&i| {
-                    let i = i as usize;
-                    claimed[i >> 6] & (1u64 << (i & 63)) != 0
-                });
+                let contested = e
+                    .idxs
+                    .iter()
+                    .any(|&i| incumbent_claims.contains(i as usize));
                 if contested {
                     mover_contested += 1;
                     movers.push(n);
@@ -445,20 +518,16 @@ pub(super) fn route_nets_overuse(
                     movers.push(n);
                 } else {
                     for &i in &e.idxs {
-                        let i = i as usize;
-                        claimed[i >> 6] |= 1u64 << (i & 63);
+                        incumbent_claims.insert(i as usize);
                     }
                 }
             }
             movers
         } else {
-            ordinary
+            negotiable_nets
                 .iter()
                 .copied()
-                .filter(|n| match plans.get(n) {
-                    Some(e) => e.missing > 0 || e.idxs.iter().any(|&i| occ[i as usize] > 1),
-                    None => true,
-                })
+                .filter(|n| plans.get(n).is_none_or(|e| e.is_dirty(&occ)))
                 .collect()
         };
         // Convergence is judged on the full dirty set; the fraction filter
@@ -473,7 +542,8 @@ pub(super) fn route_nets_overuse(
                     use std::hash::{Hash, Hasher};
                     let mut h = rustc_hash::FxHasher::default();
                     (*n, iter).hash(&mut h);
-                    (h.finish() % 1000) < (par_frac * 1000.0) as u64
+                    (h.finish() % PAR_FRAC_RESOLUTION)
+                        < (par_frac * PAR_FRAC_RESOLUTION as f32) as u64
                 })
                 .collect()
         } else {
@@ -494,18 +564,19 @@ pub(super) fn route_nets_overuse(
         // Escalation reinflates over-use, so near the wall it yields to cheap
         // passes and commit lands on a settled state.
         let remaining = neg_wall.as_secs_f64() - t_all.elapsed().as_secs_f64();
-        // Sequential-only: in parallel the window flip-flops between pass kinds.
-        let cooldown = !par_plan && last_pass_secs > 0.0 && remaining < 2.5 * last_pass_secs;
-        if cooldown && prev_overused < esc_gate {
+        // In parallel the window flip-flops between pass kinds.
+        let seq_commit_cooldown =
+            !par_plan && last_pass_secs > 0.0 && remaining < COOLDOWN_PASS_MULT * last_pass_secs;
+        if seq_commit_cooldown && prev_overused < esc_gate {
             eprintln!(
                 "RasterRouter[overuse]: {:.0}s wall left, escalation cooling down for commit",
                 remaining
             );
         }
-        let escalate = prev_overused < esc_gate && !cooldown;
+        let escalate = prev_overused < esc_gate && !seq_commit_cooldown;
         // Capped: too large an h_scale hides detours from the heuristic and
         // negotiation stalls.
-        let h_scale = (1.0 + h_price * (present + mean_pen)).min(h_max);
+        let h_scale = (1.0 + h_price * (present + mean_pen)).min(h_scale_cap);
         let t_pass = std::time::Instant::now();
         if par_plan {
             use rayon::prelude::*;
@@ -518,12 +589,12 @@ pub(super) fn route_nets_overuse(
                     }
                 }
                 let ctx_ref: &Context = ctx;
-                let missed_ref = &missed;
+                let consecutive_misses_ref = &consecutive_misses;
                 let prices = OverusePrices {
                     nt: &nt,
                     occ: &occ,
                     hist: &hist,
-                    reserved: &reserved,
+                    pin_owner: &pin_owner,
                     present,
                     h_scale,
                 };
@@ -536,7 +607,7 @@ pub(super) fn route_nets_overuse(
                             net,
                             source_wire,
                             &prices,
-                            missed_ref,
+                            consecutive_misses_ref,
                             escalate,
                             cfg,
                         );
@@ -559,22 +630,7 @@ pub(super) fn route_nets_overuse(
                     for &wi in &idxs {
                         occ[wi as usize] = occ[wi as usize].saturating_add(1);
                     }
-                    for sr in &plan.sink_routes {
-                        if let std::collections::hash_map::Entry::Occupied(mut e) =
-                            missed.entry((net, sr.sink_wire))
-                        {
-                            let l = *e.get();
-                            if l <= 1 {
-                                e.remove();
-                            } else {
-                                e.insert(l - 1);
-                            }
-                        }
-                    }
-                    for &s in &missing_list {
-                        let e = missed.entry((net, s)).or_insert(0);
-                        *e = (*e + 1).min(8);
-                    }
+                    record_sink_outcomes(&mut consecutive_misses, net, &plan, &missing_list);
                     let missing = missing_list.len();
                     plans.insert(
                         net,
@@ -610,11 +666,11 @@ pub(super) fn route_nets_overuse(
                         nt: &nt,
                         occ: &occ,
                         hist: &hist,
-                        reserved: &reserved,
+                        pin_owner: &pin_owner,
                         present,
                         h_scale,
                     },
-                    &missed,
+                    &consecutive_misses,
                     escalate,
                     cfg,
                 );
@@ -626,24 +682,7 @@ pub(super) fn route_nets_overuse(
                 for &wi in &idxs {
                     occ[wi as usize] = occ[wi as usize].saturating_add(1);
                 }
-                // Decay, not clear: a recovered sink dropped straight to the
-                // cheap cap re-strands under the now-higher prices.
-                for sr in &plan.sink_routes {
-                    if let std::collections::hash_map::Entry::Occupied(mut e) =
-                        missed.entry((net, sr.sink_wire))
-                    {
-                        let l = *e.get();
-                        if l <= 1 {
-                            e.remove();
-                        } else {
-                            e.insert(l - 1);
-                        }
-                    }
-                }
-                for &s in &missing_list {
-                    let e = missed.entry((net, s)).or_insert(0);
-                    *e = (*e + 1).min(8);
-                }
+                record_sink_outcomes(&mut consecutive_misses, net, &plan, &missing_list);
                 let missing = missing_list.len();
                 plans.insert(
                     net,
@@ -654,8 +693,8 @@ pub(super) fn route_nets_overuse(
                     },
                 );
                 if cfg.verbose
-                    && ((i + 1) % 5000 == 0
-                        || last_progress.elapsed() >= std::time::Duration::from_secs(60))
+                    && ((i + 1) % PROGRESS_EVERY_NETS == 0
+                        || last_progress.elapsed() >= PROGRESS_INTERVAL)
                 {
                     last_progress = std::time::Instant::now();
                     let secs = t_pass.elapsed().as_secs_f64();
@@ -674,8 +713,8 @@ pub(super) fn route_nets_overuse(
 
         let mut overused = 0usize;
         let mut max_occ = 0u16;
-        let mut pen_sum = 0f64;
-        let mut pen_cnt = 0usize;
+        let mut paid_penalty_sum = 0f64;
+        let mut used_node_count = 0usize;
         let mut occ2 = 0usize;
         let mut occ3 = 0usize;
         let mut occ4p = 0usize;
@@ -683,15 +722,15 @@ pub(super) fn route_nets_overuse(
         for i in 0..nt.len() {
             if hist[i] > 0.0 {
                 hist[i] *= hist_decay;
-                if hist[i] < 0.01 {
+                if hist[i] < HIST_FLOOR {
                     hist[i] = 0.0;
                 }
             }
             let o = occ[i];
             if o > 0 {
                 // Mean paid penalty scales the next pass's heuristic.
-                pen_sum += (present * o as f32 + hist[i]) as f64;
-                pen_cnt += 1;
+                paid_penalty_sum += (present * o as f32 + hist[i]) as f64;
+                used_node_count += 1;
             }
             if o > 1 {
                 overused += 1;
@@ -721,8 +760,8 @@ pub(super) fn route_nets_overuse(
             0.0
         };
         let tiles_touched = tile_counts.len();
-        mean_pen = if pen_cnt > 0 {
-            (pen_sum / pen_cnt as f64) as f32
+        mean_pen = if used_node_count > 0 {
+            (paid_penalty_sum / used_node_count as f64) as f32
         } else {
             0.0
         };
@@ -734,7 +773,7 @@ pub(super) fn route_nets_overuse(
             overused,
             max_occ,
             missing_total,
-            missed.len(),
+            consecutive_misses.len(),
             escalate,
             present,
             mean_pen,
@@ -754,10 +793,7 @@ pub(super) fn route_nets_overuse(
                 let i = i as usize;
                 // Plans made this pass can name nodes interned after the
                 // claim sweep sized the bitset; those are unclaimed.
-                if claimed
-                    .get(i >> 6)
-                    .is_some_and(|word| word & (1u64 << (i & 63)) != 0)
-                {
+                if incumbent_claims.contains(i) {
                     mover_on_claimed += 1;
                 } else if occ[i] > 1 {
                     mover_on_shared += 1;
@@ -790,7 +826,7 @@ pub(super) fn route_nets_overuse(
                 _ => 4,
             };
             for &i in &e.idxs {
-                if occ[i as usize] >= 4 {
+                if occ[i as usize] >= HEAVY_OCC {
                     occ4_fanout[b] += 1;
                 }
             }
@@ -838,13 +874,10 @@ pub(super) fn route_nets_overuse(
 
     // Unshared plans cannot conflict and commit first; contended ones commit
     // greedily and losers fall through to the finisher.
-    let mut commit_order: Vec<NetId> = ordinary.clone();
+    let mut commit_order: Vec<NetId> = negotiable_nets.clone();
     commit_order.sort_by_key(|n| {
-        let dirty = plans
-            .get(n)
-            .map(|e| e.idxs.iter().any(|&i| occ[i as usize] > 1))
-            .unwrap_or(true);
-        (dirty, *n)
+        let shared = plans.get(n).is_none_or(|e| e.shares_node(&occ));
+        (shared, *n)
     });
     let mut committed = 0usize;
     let mut commit_conflicts = 0usize;
@@ -875,10 +908,7 @@ pub(super) fn route_nets_overuse(
     let finish: Vec<NetId> = nets
         .iter()
         .copied()
-        .filter(|&n| {
-            let net = ctx.net(n);
-            net.is_alive() && net.has_driver() && net.num_users() > 0 && !net_fully_routed(ctx, n)
-        })
+        .filter(|&n| needs_routing(ctx, n))
         .collect();
     if finish.is_empty() {
         return validate_all_routed(ctx);

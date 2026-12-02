@@ -9,7 +9,7 @@ use super::Context;
 /// admissibility.
 const DELAY_SCALE: i32 = 10;
 
-fn manhattan_delay(loc_a: (i32, i32), loc_b: (i32, i32)) -> DelayT {
+pub(super) fn manhattan_delay(loc_a: (i32, i32), loc_b: (i32, i32)) -> DelayT {
     let dx = (loc_a.0 - loc_b.0).abs();
     let dy = (loc_a.1 - loc_b.1).abs();
     (dx + dy) * DELAY_SCALE

@@ -40,6 +40,15 @@ pub(crate) fn driver_class_for_net(
     la.class_for_bel_type(bel_type_id).unwrap_or(UNKNOWN_CLASS)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchMode {
+    /// Binding-aware search for a path the caller may commit.
+    Commit,
+    /// Ignore bindings so the scoped rip-up sees the shortest corridor and can
+    /// name the nets blocking it.
+    Explore,
+}
+
 /// `pip_delay + 1` per PIP plus `wire_penalty`; the lookahead's `per_tile_cost` comes
 /// from the same per-PIP cost, so the unweighted heuristic stays admissible.
 struct MazeCostModel<'a> {
@@ -50,9 +59,7 @@ struct MazeCostModel<'a> {
     net: NetId,
     /// Blocks wires this driver class cannot reach, e.g. the GCLK backbone for data nets.
     driver_class: LookaheadClass,
-    /// Explore mode: ignore bindings so the scoped rip-up sees the shortest
-    /// corridor and can name the nets blocking it.
-    ignore_bindings: bool,
+    mode: SearchMode,
 }
 
 impl<'a> MazeCostModel<'a> {
@@ -62,7 +69,7 @@ impl<'a> MazeCostModel<'a> {
         wire_penalty: &'a FxHashMap<WireId, DelayT>,
         bbox: Option<&'a BoundingBox>,
         lookahead: Option<&'a Lookahead>,
-        ignore_bindings: bool,
+        mode: SearchMode,
     ) -> Self {
         let driver_class = driver_class_for_net(ctx, net, lookahead);
         Self {
@@ -71,7 +78,7 @@ impl<'a> MazeCostModel<'a> {
             lookahead,
             net,
             driver_class,
-            ignore_bindings,
+            mode,
         }
     }
 }
@@ -80,7 +87,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         // Explore mode uses uniform cost: non-uniform costs inflate visits through
         // stale re-pops, and the caller recomputes delay on the found path anyway.
-        if self.ignore_bindings {
+        if self.mode == SearchMode::Explore {
             return 1;
         }
         match self.lookahead {
@@ -94,7 +101,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         // Explore mode skips the class gate: the reachability bitmap has false
         // negatives that could hide a corridor, and explore paths are never committed.
-        if self.ignore_bindings {
+        if self.mode == SearchMode::Explore {
             return false;
         }
         if let Some(la) = self.lookahead {
@@ -107,7 +114,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
     }
     fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
         // Explore mode is plain Dijkstra so the corridor probe never misses a real path.
-        if self.ignore_bindings {
+        if self.mode == SearchMode::Explore {
             return 0;
         }
         let h = match self.lookahead {
@@ -147,20 +154,20 @@ impl MazeQuery<'_> {
         }
     }
 
-    fn cost_model<'q>(&'q self, ctx: &Context, ignore_bindings: bool) -> MazeCostModel<'q> {
+    fn cost_model<'q>(&'q self, ctx: &Context, mode: SearchMode) -> MazeCostModel<'q> {
         MazeCostModel::new(
             ctx,
             self.net,
             self.wire_penalty,
             self.bbox,
             self.lookahead,
-            ignore_bindings,
+            mode,
         )
     }
 }
 
 pub fn astar_route(ctx: &Context, query: &MazeQuery) -> Option<Vec<PipId>> {
-    let model = query.cost_model(ctx, false);
+    let model = query.cost_model(ctx, SearchMode::Commit);
     astar_search(
         ctx,
         &model,
@@ -183,7 +190,7 @@ pub fn astar_route_explore_exit(
     ctx: &Context,
     query: &MazeQuery,
 ) -> (Option<Vec<PipId>>, AStarExit) {
-    let model = query.cost_model(ctx, true);
+    let model = query.cost_model(ctx, SearchMode::Explore);
     let result = astar_search(
         ctx,
         &model,
@@ -199,7 +206,7 @@ pub fn astar_route_with_trace(
     ctx: &Context,
     query: &MazeQuery,
 ) -> (Option<Vec<PipId>>, AStarTrace) {
-    let model = query.cost_model(ctx, false);
+    let model = query.cost_model(ctx, SearchMode::Commit);
     let result = astar_search(
         ctx,
         &model,

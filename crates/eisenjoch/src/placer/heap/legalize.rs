@@ -5,7 +5,7 @@ use crate::placer::legalize::sorted::sorted_legalize;
 use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
-use super::state::HeapState;
+use super::state::{CongestionTarget, HeapState};
 
 impl HeapState {
     pub(super) fn legalize(&mut self, ctx: &mut Context) -> Result<(), PlacerError> {
@@ -32,9 +32,8 @@ impl HeapState {
         Ok(())
     }
 
-    /// Per movable cell, a target shifted away from over-capacity routing edges,
-    /// as `(target_x, target_y, force_weight)`.
-    pub(super) fn compute_congestion_targets(&self, ctx: &Context) -> Vec<(f64, f64, f64)> {
+    /// Per movable cell, a target shifted away from over-capacity routing edges.
+    pub(super) fn compute_congestion_targets(&self, ctx: &Context) -> Vec<CongestionTarget> {
         let n = self.movable_cells.len();
         let grid_w = self.grid_w;
         let grid_h = self.grid_h;
@@ -56,41 +55,53 @@ impl HeapState {
                 let ix = cx.round() as i32;
                 let iy = cy.round() as i32;
 
-                let east_c = if ix >= 0 && (ix as usize) + 1 < wu && iy >= 0 && (iy as usize) < hu {
-                    h_demand[iy as usize][ix as usize] / h_capacity[iy as usize][ix as usize]
-                } else {
-                    0.0
-                };
-                let west_c = if ix > 0 && (ix as usize) < wu && iy >= 0 && (iy as usize) < hu {
-                    h_demand[iy as usize][(ix - 1) as usize]
-                        / h_capacity[iy as usize][(ix - 1) as usize]
-                } else {
-                    0.0
-                };
-                let south_c = if iy >= 0 && (iy as usize) + 1 < hu && ix >= 0 && (ix as usize) < wu
-                {
-                    v_demand[iy as usize][ix as usize] / v_capacity[iy as usize][ix as usize]
-                } else {
-                    0.0
-                };
-                let north_c = if iy > 0 && (iy as usize) < hu && ix >= 0 && (ix as usize) < wu {
-                    v_demand[(iy - 1) as usize][ix as usize]
-                        / v_capacity[(iy - 1) as usize][ix as usize]
-                } else {
-                    0.0
-                };
+                let east_congestion =
+                    if ix >= 0 && (ix as usize) + 1 < wu && iy >= 0 && (iy as usize) < hu {
+                        h_demand[iy as usize][ix as usize] / h_capacity[iy as usize][ix as usize]
+                    } else {
+                        0.0
+                    };
+                let west_congestion =
+                    if ix > 0 && (ix as usize) < wu && iy >= 0 && (iy as usize) < hu {
+                        h_demand[iy as usize][(ix - 1) as usize]
+                            / h_capacity[iy as usize][(ix - 1) as usize]
+                    } else {
+                        0.0
+                    };
+                let south_congestion =
+                    if iy >= 0 && (iy as usize) + 1 < hu && ix >= 0 && (ix as usize) < wu {
+                        v_demand[iy as usize][ix as usize] / v_capacity[iy as usize][ix as usize]
+                    } else {
+                        0.0
+                    };
+                let north_congestion =
+                    if iy > 0 && (iy as usize) < hu && ix >= 0 && (ix as usize) < wu {
+                        v_demand[(iy - 1) as usize][ix as usize]
+                            / v_capacity[(iy - 1) as usize][ix as usize]
+                    } else {
+                        0.0
+                    };
 
-                let dx = west_c - east_c;
-                let dy = north_c - south_c;
-                let max_c = east_c.max(west_c).max(south_c).max(north_c);
+                let dx = west_congestion - east_congestion;
+                let dy = north_congestion - south_congestion;
+                let max_congestion = east_congestion
+                    .max(west_congestion)
+                    .max(south_congestion)
+                    .max(north_congestion);
 
-                if max_c > 1.0 {
-                    let target_x = (cx + dx).clamp(0.0, max_x);
-                    let target_y = (cy + dy).clamp(0.0, max_y);
-                    let force = self.alpha * congestion_weight * (max_c - 1.0);
-                    (target_x, target_y, force)
+                let over_capacity = max_congestion > 1.0;
+                if over_capacity {
+                    CongestionTarget {
+                        x: (cx + dx).clamp(0.0, max_x),
+                        y: (cy + dy).clamp(0.0, max_y),
+                        weight: self.alpha * congestion_weight * (max_congestion - 1.0),
+                    }
                 } else {
-                    (cx, cy, 0.0)
+                    CongestionTarget {
+                        x: cx,
+                        y: cy,
+                        weight: 0.0,
+                    }
                 }
             })
             .collect()

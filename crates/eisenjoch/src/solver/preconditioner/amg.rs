@@ -37,9 +37,18 @@ unsafe impl Sync for AmgPreconditioner {}
 
 const MAX_LEVELS: usize = 20;
 const COARSE_SIZE: usize = 50;
-const OMEGA: f64 = 2.0 / 3.0;
+const JACOBI_WEIGHT: f64 = 2.0 / 3.0;
 const SMOOTH_ITERS: usize = 2;
-const THETA: f64 = 0.08;
+const STRENGTH_THRESHOLD: f64 = 0.08;
+const UNASSIGNED: usize = usize::MAX;
+const REBUILD_RELATIVE_CHANGE: f64 = 0.1;
+const COARSEST_JACOBI_ITERS_PER_NODE: usize = 3;
+const COARSEST_JACOBI_ITERS_MIN: usize = 20;
+const COARSEST_JACOBI_ITERS_MAX: usize = 200;
+const COARSE_DIAG_FLOOR_RATIO: f64 = 1e-3;
+const INV_DIAG_CAP_RATIO: f64 = 1e-6;
+const DIAG_MEAN_FLOOR: f64 = 1e-12;
+const ZERO_PIVOT_EPS: f64 = 1e-30;
 
 impl AmgPreconditioner {
     pub fn setup(n: usize, diag: &[f64], off_diag: &[(usize, usize, f64)]) -> Self {
@@ -61,56 +70,10 @@ impl AmgPreconditioner {
                 adj[j].push((i, v));
             }
 
-            // Strength of connection: |a_ij| >= theta * max_k |a_ik|.
-            let mut strong_adj: Vec<Vec<usize>> = vec![Vec::new(); cur_n];
-            for i in 0..cur_n {
-                let max_abs = adj[i].iter().map(|&(_, v)| v.abs()).fold(0.0f64, f64::max);
-                let threshold = THETA * max_abs;
-                for &(j, v) in &adj[i] {
-                    if v.abs() >= threshold {
-                        strong_adj[i].push(j);
-                    }
-                }
-            }
-
-            let mut agg = vec![usize::MAX; cur_n];
-            let mut n_agg = 0usize;
-
-            for i in 0..cur_n {
-                if agg[i] != usize::MAX {
-                    continue;
-                }
-                let all_free = strong_adj[i].iter().all(|&j| agg[j] == usize::MAX);
-                if !all_free {
-                    continue;
-                }
-                let ag = n_agg;
-                n_agg += 1;
-                agg[i] = ag;
-                for &j in &strong_adj[i] {
-                    agg[j] = ag;
-                }
-            }
-
-            for i in 0..cur_n {
-                if agg[i] != usize::MAX {
-                    continue;
-                }
-                let mut best_agg = usize::MAX;
-                let mut best_strength = 0.0f64;
-                for &(j, v) in &adj[i] {
-                    if agg[j] != usize::MAX && v.abs() > best_strength {
-                        best_strength = v.abs();
-                        best_agg = agg[j];
-                    }
-                }
-                if best_agg != usize::MAX {
-                    agg[i] = best_agg;
-                } else {
-                    agg[i] = n_agg;
-                    n_agg += 1;
-                }
-            }
+            let strong_adj = strong_connections(&adj);
+            let mut aggregate_of = vec![UNASSIGNED; cur_n];
+            let mut n_agg = seed_aggregates(&strong_adj, &mut aggregate_of);
+            attach_to_strongest_neighbor(&adj, &mut aggregate_of, &mut n_agg);
 
             if n_agg == 0 || n_agg >= cur_n {
                 break;
@@ -118,7 +81,7 @@ impl AmgPreconditioner {
 
             // P_tent[i, agg(i)] = 1 keeps the constant near-null vector exact: P_tent · 1 = 1.
             let mut p_tent_triplets = Vec::with_capacity(cur_n);
-            for (i, &agg_i) in agg[..cur_n].iter().enumerate() {
+            for (i, &agg_i) in aggregate_of[..cur_n].iter().enumerate() {
                 p_tent_triplets.push(Triplet {
                     row: i,
                     col: agg_i,
@@ -129,15 +92,7 @@ impl AmgPreconditioner {
                 SparseColMat::<usize, f64>::try_new_from_triplets(cur_n, n_agg, &p_tent_triplets)
                     .unwrap();
 
-            let diag_mean = cur_diag.iter().sum::<f64>() / cur_n.max(1) as f64;
-            let inv_diag_cap = 1.0 / (1e-6 * diag_mean.abs().max(1e-12));
-            let inv_diag: Vec<f64> = cur_diag
-                .iter()
-                .map(|&d| {
-                    let inv = if d.abs() > 1e-30 { 1.0 / d } else { 1.0 };
-                    inv.min(inv_diag_cap)
-                })
-                .collect();
+            let inv_diag = capped_inverse_diag(&cur_diag, cur_n);
 
             let off_diag_pattern: Vec<(usize, usize)> =
                 cur_off_diag.iter().map(|&(i, j, _)| (i, j)).collect();
@@ -181,15 +136,7 @@ impl AmgPreconditioner {
         let operator_csc =
             build_symmetric_csc(cur_n, &cur_diag, &off_diag_pattern, &off_diag_values);
 
-        let diag_mean = cur_diag.iter().sum::<f64>() / cur_n.max(1) as f64;
-        let inv_diag_cap = 1.0 / (1e-6 * diag_mean.abs().max(1e-12));
-        let inv_diag: Vec<f64> = cur_diag
-            .iter()
-            .map(|&d| {
-                let inv = if d.abs() > 1e-30 { 1.0 / d } else { 1.0 };
-                inv.min(inv_diag_cap)
-            })
-            .collect();
+        let inv_diag = capped_inverse_diag(&cur_diag, cur_n);
 
         levels.push(Level {
             n: cur_n,
@@ -245,7 +192,7 @@ impl AmgPreconditioner {
             diff_norm_sq += delta * delta;
         }
         let old_norm = old_norm_sq.sqrt().max(1e-30);
-        diff_norm_sq.sqrt() / old_norm > 0.1
+        diff_norm_sq.sqrt() / old_norm > REBUILD_RELATIVE_CHANGE
     }
 
     pub fn v_cycle(&mut self, rhs: &[f64], z: &mut [f64]) {
@@ -263,7 +210,8 @@ impl AmgPreconditioner {
 
         if level == levels.len() - 1 {
             let wrk = &mut work[level];
-            let iters = (n * 3).clamp(20, 200);
+            let iters = (n * COARSEST_JACOBI_ITERS_PER_NODE)
+                .clamp(COARSEST_JACOBI_ITERS_MIN, COARSEST_JACOBI_ITERS_MAX);
             for _ in 0..iters {
                 jacobi_smooth(
                     csc,
@@ -528,6 +476,86 @@ fn build_symmetric_csc(
     SparseColMat::<usize, f64>::try_new_from_triplets(n, n, &triplets).unwrap()
 }
 
+fn strong_connections(adj: &[Vec<(usize, f64)>]) -> Vec<Vec<usize>> {
+    adj.iter()
+        .map(|neighbors| {
+            let max_abs = neighbors
+                .iter()
+                .map(|&(_, v)| v.abs())
+                .fold(0.0f64, f64::max);
+            let threshold = STRENGTH_THRESHOLD * max_abs;
+            neighbors
+                .iter()
+                .filter(|&&(_, v)| v.abs() >= threshold)
+                .map(|&(j, _)| j)
+                .collect()
+        })
+        .collect()
+}
+
+/// Returns the number of aggregates created.
+fn seed_aggregates(strong_adj: &[Vec<usize>], aggregate_of: &mut [usize]) -> usize {
+    let mut n_agg = 0usize;
+    for i in 0..strong_adj.len() {
+        if aggregate_of[i] != UNASSIGNED {
+            continue;
+        }
+        let all_free = strong_adj[i].iter().all(|&j| aggregate_of[j] == UNASSIGNED);
+        if !all_free {
+            continue;
+        }
+        let ag = n_agg;
+        n_agg += 1;
+        aggregate_of[i] = ag;
+        for &j in &strong_adj[i] {
+            aggregate_of[j] = ag;
+        }
+    }
+    n_agg
+}
+
+/// Nodes with no assigned neighbor become singleton aggregates.
+fn attach_to_strongest_neighbor(
+    adj: &[Vec<(usize, f64)>],
+    aggregate_of: &mut [usize],
+    n_agg: &mut usize,
+) {
+    for i in 0..adj.len() {
+        if aggregate_of[i] != UNASSIGNED {
+            continue;
+        }
+        let mut best_agg = UNASSIGNED;
+        let mut best_strength = 0.0f64;
+        for &(j, v) in &adj[i] {
+            if aggregate_of[j] != UNASSIGNED && v.abs() > best_strength {
+                best_strength = v.abs();
+                best_agg = aggregate_of[j];
+            }
+        }
+        if best_agg != UNASSIGNED {
+            aggregate_of[i] = best_agg;
+        } else {
+            aggregate_of[i] = *n_agg;
+            *n_agg += 1;
+        }
+    }
+}
+
+fn capped_inverse_diag(diag: &[f64], n: usize) -> Vec<f64> {
+    let diag_mean = diag.iter().sum::<f64>() / n.max(1) as f64;
+    let inv_diag_cap = 1.0 / (INV_DIAG_CAP_RATIO * diag_mean.abs().max(DIAG_MEAN_FLOOR));
+    diag.iter()
+        .map(|&d| {
+            let inv = if d.abs() > ZERO_PIVOT_EPS {
+                1.0 / d
+            } else {
+                1.0
+            };
+            inv.min(inv_diag_cap)
+        })
+        .collect()
+}
+
 /// A_c = Pᵀ A P as (diagonal, upper-triangle off-diagonal).
 fn galerkin_coarse_operator(
     n: usize,
@@ -577,7 +605,7 @@ fn galerkin_coarse_operator(
     }
 
     let fine_diag_mean = diag.iter().sum::<f64>() / n.max(1) as f64;
-    let floor = 1e-3 * fine_diag_mean.abs().max(1e-12);
+    let floor = COARSE_DIAG_FLOOR_RATIO * fine_diag_mean.abs().max(DIAG_MEAN_FLOOR);
     for d in coarse_diag.iter_mut() {
         if *d < floor {
             *d = floor;
@@ -611,7 +639,7 @@ fn jacobi_smooth(
         faer::Par::Seq,
     );
     for i in 0..n {
-        x[i] += OMEGA * inv_diag[i] * (rhs[i] - scratch[i]);
+        x[i] += JACOBI_WEIGHT * inv_diag[i] * (rhs[i] - scratch[i]);
     }
 }
 

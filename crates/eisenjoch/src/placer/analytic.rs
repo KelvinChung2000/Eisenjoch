@@ -8,33 +8,48 @@ use rustc_hash::FxHashMap;
 /// Which GND/VCC/clock nets count toward placement cost. Constants are skipped
 /// by default: they use local switch-matrix tieoffs, so they would only add
 /// phantom anchors.
-///
-/// - `EISENJOCH_INCLUDE_CONSTANTS=1` counts GND/VCC nets.
-/// - `EISENJOCH_EXCLUDE_CLOCKS=1` drops clock-like nets.
-/// - `EISENJOCH_OT_INCLUDE_CONSTANTS`, `EISENJOCH_OT_EXCLUDE_CLOCKS` and
-///   `EISENJOCH_OT_EXCLUDE_GLOBALS` are aliases of the two above.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetFilter {
+    /// Skip the packer's GND and VCC nets.
     pub skip_constants: bool,
+    /// Skip nets whose name contains "clk" or "clock".
     pub skip_clocks: bool,
 }
 
-impl NetFilter {
-    pub fn from_env() -> Self {
-        let include_const = crate::env::flag("EISENJOCH_INCLUDE_CONSTANTS")
-            || crate::env::flag("EISENJOCH_OT_INCLUDE_CONSTANTS");
-        let skip_clocks = crate::env::flag("EISENJOCH_EXCLUDE_CLOCKS")
-            || crate::env::flag("EISENJOCH_OT_EXCLUDE_CLOCKS")
-            || crate::env::flag("EISENJOCH_OT_EXCLUDE_GLOBALS");
+impl Default for NetFilter {
+    fn default() -> Self {
         Self {
-            skip_constants: !include_const,
-            skip_clocks,
+            skip_constants: true,
+            skip_clocks: false,
+        }
+    }
+}
+
+impl NetFilter {
+    /// The default filter with the environment's overrides applied.
+    pub fn from_env() -> Self {
+        let mut filter = Self::default();
+        filter.apply_env_overrides();
+        filter
+    }
+
+    /// `EISENJOCH_INCLUDE_CONSTANTS=1` counts GND/VCC nets;
+    /// `EISENJOCH_EXCLUDE_CLOCKS=1` drops clock-like nets.
+    pub fn apply_env_overrides(&mut self) {
+        if crate::env::flag("EISENJOCH_INCLUDE_CONSTANTS") {
+            self.skip_constants = false;
+        }
+        if crate::env::flag("EISENJOCH_EXCLUDE_CLOCKS") {
+            self.skip_clocks = true;
         }
     }
 
     /// Also excludes the net from the HPWL used for acceptance decisions.
     pub fn should_skip(&self, ctx: &Context, net_id: NetId) -> bool {
-        let net_name = ctx.name_of(ctx.design.net(net_id).name);
+        self.skips_name(ctx.name_of(ctx.design.net(net_id).name))
+    }
+
+    pub fn skips_name(&self, net_name: &str) -> bool {
         if self.skip_constants && (net_name == "$PACKER_GND_NET" || net_name == "$PACKER_VCC_NET") {
             return true;
         }
@@ -198,11 +213,6 @@ pub(crate) fn gradient_norm(grad_x: &[f64], grad_y: &[f64]) -> f64 {
         .sqrt()
 }
 
-#[allow(dead_code)]
-const LIPSCHITZ_STEP_MIN: f64 = 1e-2;
-#[allow(dead_code)]
-const LIPSCHITZ_STEP_MAX: f64 = 0.2;
-
 /// Previous gradients for step-size estimation and the best legalized snapshot
 /// for divergence recovery.
 pub(crate) struct NesterovLoopState {
@@ -224,20 +234,6 @@ impl NesterovLoopState {
             best_positions_x: initial_x.to_vec(),
             best_positions_y: initial_y.to_vec(),
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn update_step_sizes(
-        &mut self,
-        nesterov_x: &mut crate::solver::NesterovSolver,
-        nesterov_y: &mut crate::solver::NesterovSolver,
-        grad_x: &[f64],
-        grad_y: &[f64],
-    ) {
-        let lip_x = nesterov_x.lipschitz_step_size(&self.prev_grad_x, grad_x);
-        let lip_y = nesterov_y.lipschitz_step_size(&self.prev_grad_y, grad_y);
-        nesterov_x.set_step_size(lip_x.clamp(LIPSCHITZ_STEP_MIN, LIPSCHITZ_STEP_MAX));
-        nesterov_y.set_step_size(lip_y.clamp(LIPSCHITZ_STEP_MIN, LIPSCHITZ_STEP_MAX));
     }
 
     pub fn save_gradients(&mut self, grad_x: &[f64], grad_y: &[f64]) {

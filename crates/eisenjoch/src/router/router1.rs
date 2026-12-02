@@ -1,7 +1,7 @@
 //! Router1: A* rip-up and reroute with estimate-based pruning, after upstream
 //! nextpnr's router1.
 
-use crate::chipdb::WireId;
+use crate::chipdb::{ChipDb, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::live::{LiveProgress, LiveRouting};
@@ -16,6 +16,8 @@ use super::search::lookahead::Lookahead;
 use super::search::query::{astar_route, MazeQuery};
 use super::validate::find_congested_wires;
 use super::RouterError;
+
+const NO_BBOX_MARGIN: i32 = 0;
 
 #[derive(Debug, Clone)]
 pub struct Router1Cfg {
@@ -201,7 +203,14 @@ pub fn route_net(
     net: NetId,
     wire_penalty: &FxHashMap<WireId, DelayT>,
 ) -> Result<(), RouterError> {
-    let plan = compute_route_r1(ctx, net, wire_penalty, 0, 50, None)?;
+    let plan = compute_route_r1(
+        ctx,
+        net,
+        wire_penalty,
+        NO_BBOX_MARGIN,
+        Router1Cfg::default().estimate_precision,
+        None,
+    )?;
     commit_plan(ctx, &plan)
 }
 
@@ -242,14 +251,9 @@ pub fn compute_route_r1(
     };
 
     let mut sink_wires = collect_sink_wires(ctx, net);
-    // Sort sinks nearest-first so the routing tree grows toward the destination,
-    // making subsequent A* calls cheaper.
+    // The tree grows toward later sinks, making their A* calls cheaper.
     let chipdb = ctx.chipdb();
-    let (src_x, src_y) = chipdb.tile_xy(source_wire.tile());
-    sink_wires.sort_by_key(|&sw| {
-        let (wx, wy) = chipdb.tile_xy(sw.tile());
-        (wx - src_x).abs() + (wy - src_y).abs()
-    });
+    sink_wires.sort_by_key(|&sw| manhattan_tiles(chipdb, source_wire, sw));
 
     let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
     tree_wires.insert(source_wire);
@@ -309,6 +313,12 @@ pub fn compute_route_r1(
         source_wire,
         sink_routes,
     })
+}
+
+fn manhattan_tiles(chipdb: &ChipDb, from: WireId, to: WireId) -> i32 {
+    let (from_x, from_y) = chipdb.tile_xy(from.tile());
+    let (to_x, to_y) = chipdb.tile_xy(to.tile());
+    (to_x - from_x).abs() + (to_y - from_y).abs()
 }
 
 fn add_wire_usage(ctx: &Context, state: &mut Router1State, net_idx: NetId) {

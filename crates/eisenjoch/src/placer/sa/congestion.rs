@@ -10,12 +10,10 @@ use rustc_hash::FxHashSet;
 /// over-capacity edges add cost. Removing a net re-traces it from its cells'
 /// current positions, so callers must remove it before moving any of its cells.
 pub struct CongestionCache {
-    /// East edges, indexed `[y][x]`.
-    h_demand: Vec<Vec<f64>>,
-    /// South edges, indexed `[y][x]`.
-    v_demand: Vec<Vec<f64>>,
-    h_capacity: Vec<Vec<f64>>,
-    v_capacity: Vec<Vec<f64>>,
+    east_demand: Vec<Vec<f64>>,
+    south_demand: Vec<Vec<f64>>,
+    east_capacity: Vec<Vec<f64>>,
+    south_capacity: Vec<Vec<f64>>,
     grid_w: i32,
     grid_h: i32,
     applied: FxHashSet<NetId>,
@@ -31,13 +29,13 @@ impl CongestionCache {
         let wu = grid_w as usize;
         let hu = grid_h as usize;
 
-        let (h_capacity, v_capacity) = compute_tile_capacities(ctx);
+        let (east_capacity, south_capacity) = compute_tile_capacities(ctx);
 
         let mut cache = Self {
-            h_demand: vec![vec![0.0; wu]; hu],
-            v_demand: vec![vec![0.0; wu]; hu],
-            h_capacity,
-            v_capacity,
+            east_demand: vec![vec![0.0; wu]; hu],
+            south_demand: vec![vec![0.0; wu]; hu],
+            east_capacity,
+            south_capacity,
             grid_w,
             grid_h,
             applied: FxHashSet::default(),
@@ -92,8 +90,8 @@ impl CongestionCache {
                 let ey = y1;
                 if ex >= 0 && ex < gw - 1 && ey >= 0 && ey < gh {
                     Self::update_edge(
-                        &mut self.h_demand[ey as usize][ex as usize],
-                        self.h_capacity[ey as usize][ex as usize],
+                        &mut self.east_demand[ey as usize][ex as usize],
+                        self.east_capacity[ey as usize][ex as usize],
                         sign,
                         &mut self.cached_cost,
                     );
@@ -104,8 +102,8 @@ impl CongestionCache {
                 let ey = if dy > 0 { y1 } else { y2 };
                 if ex >= 0 && ex < gw && ey >= 0 && ey < gh - 1 {
                     Self::update_edge(
-                        &mut self.v_demand[ey as usize][ex as usize],
-                        self.v_capacity[ey as usize][ex as usize],
+                        &mut self.south_demand[ey as usize][ex as usize],
+                        self.south_capacity[ey as usize][ex as usize],
                         sign,
                         &mut self.cached_cost,
                     );
@@ -199,8 +197,9 @@ mod tests {
 
         let mut cache = CongestionCache::new(&ctx);
         assert_eq!(cache.applied.len(), 1);
-        let total =
-            |c: &CongestionCache| -> f64 { c.h_demand.iter().chain(&c.v_demand).flatten().sum() };
+        let total = |c: &CongestionCache| -> f64 {
+            c.east_demand.iter().chain(&c.south_demand).flatten().sum()
+        };
         assert!(total(&cache) > 0.0);
 
         cache.add_net_demand(&ctx, net, -1.0);

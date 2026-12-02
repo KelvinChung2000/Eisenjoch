@@ -6,6 +6,8 @@ use faer::matrix_free::conjugate_gradient::{
 };
 use faer::matrix_free::{LinOp, Precond};
 
+const ZERO_RHS_NORM_SQ: f64 = 1e-30;
+
 pub struct CgResult {
     pub iterations: usize,
     pub converged: bool,
@@ -563,7 +565,8 @@ pub fn solve_cg_columnwise(
                 v * v
             })
             .sum();
-        if rhs_norm_sq < 1e-30 {
+        let rhs_is_zero = rhs_norm_sq < ZERO_RHS_NORM_SQ;
+        if rhs_is_zero {
             for i in 0..n {
                 x_mat[(i, col)] = 0.0;
             }

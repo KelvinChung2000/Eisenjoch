@@ -43,6 +43,8 @@ impl Ord for GlobalEntry {
 
 /// Minimum halo in tiles around the per-pair bbox.
 const PERPAIR_HALO_FLOOR: i32 = 12;
+/// Long routes get more detour room without bloating short searches.
+const PERPAIR_HALO_DIVISOR: i32 = 16;
 /// Smaller than the per-pair halo: the union bbox is already wider.
 const GLOBAL_HALO: i32 = 8;
 /// Small nets are dominated by graph branching, not bbox area.
@@ -110,7 +112,7 @@ impl PinOwnership {
             .filter_map(|(cid, cell)| cell.bel.map(|b| (cid, b)))
             .collect();
         for (cid, bel) in bound {
-            for (w, net) in crate::placer::legalize::common::cell_pin_wires_pub(ctx, cid, bel) {
+            for (w, net) in crate::placer::legalize::common::cell_pin_wires(ctx, cid, bel) {
                 map.insert(ctx.chipdb().canonical_wire(w), net);
             }
         }
@@ -308,8 +310,7 @@ fn check_net_perpair(
 
         let (tx, ty) = chipdb.tile_xy(sink_wire.tile());
         let manhattan = (sx - tx).abs() + (sy - ty).abs();
-        // Long routes get more detour room without bloating short searches.
-        let halo = PERPAIR_HALO_FLOOR.max(manhattan / 16);
+        let halo = PERPAIR_HALO_FLOOR.max(manhattan / PERPAIR_HALO_DIVISOR);
         let xmin = sx.min(tx) - halo;
         let xmax = sx.max(tx) + halo;
         let ymin = sy.min(ty) - halo;

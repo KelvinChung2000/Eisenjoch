@@ -8,7 +8,6 @@ pub struct PlacerSaCfg {
     /// Initial temperature as a multiple of the initial cost.
     pub initial_temp_factor: f64,
     pub min_temp: f64,
-    pub slack_redistribution: bool,
     /// Weight of congestion cost relative to HPWL; 0.0 disables it.
     pub congestion_weight: f64,
 }
@@ -21,7 +20,6 @@ impl Default for PlacerSaCfg {
             inner_iters_per_cell: 10,
             initial_temp_factor: 1.5,
             min_temp: 1e-6,
-            slack_redistribution: true,
             congestion_weight: 0.0,
         }
     }

@@ -107,20 +107,20 @@ pub(super) fn evaluate_cell_at(
 
     // Lagrangian capacity term from rejected commits: a cell-density signal that
     // bites full tiles no net passes through, which BPR misses.
-    let tp_w = cfg.tile_pressure_weight;
-    if tp_w > 0.0 && node < dist_cache.tile_pressure.len() {
-        cost += tp_w * dist_cache.tile_pressure[node];
+    let tile_pressure_w = cfg.tile_pressure_weight;
+    if tile_pressure_w > 0.0 && node < dist_cache.tile_pressure.len() {
+        cost += tile_pressure_w * dist_cache.tile_pressure[node];
     }
 
     // Proximal term `mu * |x - x_k|`: a proximal-point step on the frozen,
     // locally trusted dist_cache, and a charge that makes Jacobi swaps cost
     // something. Zero at the current tile, so it only breaks ties toward staying.
-    let prox_w = cfg.proximal_weight;
-    if prox_w > 0.0 {
+    let proximal_w = cfg.proximal_weight;
+    if proximal_w > 0.0 {
         let cur_node = current_cell_node(cell_idx, cell_nets, net_infos);
         let cur_x = (cur_node % width) as f64;
         let cur_y = (cur_node / width) as f64;
-        cost += prox_w * ((cand_nx - cur_x).abs() + (cand_ny - cur_y).abs());
+        cost += proximal_w * ((cand_nx - cur_x).abs() + (cand_ny - cur_y).abs());
     }
 
     cost
@@ -226,53 +226,53 @@ pub(super) fn compute_bounding_boxes(
     network: &PipeNetwork,
 ) -> BoundingBoxes {
     let n = cell_x.len();
-    let mut mnx = f64::INFINITY;
-    let mut mxx = f64::NEG_INFINITY;
-    let mut mny = f64::INFINITY;
-    let mut mxy = f64::NEG_INFINITY;
+    let mut movable_min_x = f64::INFINITY;
+    let mut movable_max_x = f64::NEG_INFINITY;
+    let mut movable_min_y = f64::INFINITY;
+    let mut movable_max_y = f64::NEG_INFINITY;
     for i in 0..n {
-        if cell_x[i] < mnx {
-            mnx = cell_x[i];
+        if cell_x[i] < movable_min_x {
+            movable_min_x = cell_x[i];
         }
-        if cell_x[i] > mxx {
-            mxx = cell_x[i];
+        if cell_x[i] > movable_max_x {
+            movable_max_x = cell_x[i];
         }
-        if cell_y[i] < mny {
-            mny = cell_y[i];
+        if cell_y[i] < movable_min_y {
+            movable_min_y = cell_y[i];
         }
-        if cell_y[i] > mxy {
-            mxy = cell_y[i];
+        if cell_y[i] > movable_max_y {
+            movable_max_y = cell_y[i];
         }
     }
-    let movable_w = (mxx - mnx).max(0.0).round() as i32;
-    let movable_h = (mxy - mny).max(0.0).round() as i32;
+    let movable_w = (movable_max_x - movable_min_x).max(0.0).round() as i32;
+    let movable_h = (movable_max_y - movable_min_y).max(0.0).round() as i32;
     let area = (movable_w as f64) * (movable_h as f64);
     let fill = if area > 0.0 { n as f64 / area } else { 0.0 };
 
-    // All-pin bounding box, fixed pins included.
-    let mut amnx = i32::MAX;
-    let mut amxx = i32::MIN;
-    let mut amny = i32::MAX;
-    let mut amxy = i32::MIN;
+    // Fixed pins included.
+    let mut all_min_x = i32::MAX;
+    let mut all_max_x = i32::MIN;
+    let mut all_min_y = i32::MAX;
+    let mut all_max_y = i32::MIN;
     for info in net_infos {
         for pin in &info.pins {
             let node = &network.nodes[pin.node];
-            if node.tile_x < amnx {
-                amnx = node.tile_x;
+            if node.tile_x < all_min_x {
+                all_min_x = node.tile_x;
             }
-            if node.tile_x > amxx {
-                amxx = node.tile_x;
+            if node.tile_x > all_max_x {
+                all_max_x = node.tile_x;
             }
-            if node.tile_y < amny {
-                amny = node.tile_y;
+            if node.tile_y < all_min_y {
+                all_min_y = node.tile_y;
             }
-            if node.tile_y > amxy {
-                amxy = node.tile_y;
+            if node.tile_y > all_max_y {
+                all_max_y = node.tile_y;
             }
         }
     }
-    let all_w = (amxx - amnx).max(0);
-    let all_h = (amxy - amny).max(0);
+    let all_w = (all_max_x - all_min_x).max(0);
+    let all_h = (all_max_y - all_min_y).max(0);
 
     BoundingBoxes {
         movable_w,
@@ -282,6 +282,15 @@ pub(super) fn compute_bounding_boxes(
         all_h,
     }
 }
+
+#[derive(Default)]
+struct BucketCellCounts {
+    total: usize,
+    with_bel: usize,
+    locked: usize,
+}
+
+const EDGE_BAND_FRAC: f64 = 0.05;
 
 /// Returns (summary_lines, fixed_cell_rows).
 pub(super) fn collect_design_summary(
@@ -310,12 +319,11 @@ pub(super) fn collect_design_summary(
         network.y0,
     ));
 
-    let mut design_by_bucket: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
-    // (total, with_bel, locked)
+    let mut design_by_bucket: BTreeMap<String, BucketCellCounts> = BTreeMap::new();
     let mut total_cells = 0usize;
     let mut cells_with_bel = 0usize;
     let mut locked_cells = 0usize;
-    for (cell_id, cell) in ctx.design.iter_alive_cells() {
+    for (_, cell) in ctx.design.iter_alive_cells() {
         total_cells += 1;
         let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_string();
         let has_bel = cell.bel.is_some();
@@ -326,15 +334,14 @@ pub(super) fn collect_design_summary(
         if locked {
             locked_cells += 1;
         }
-        let entry = design_by_bucket.entry(bucket).or_insert((0, 0, 0));
-        entry.0 += 1;
+        let entry = design_by_bucket.entry(bucket).or_default();
+        entry.total += 1;
         if has_bel {
-            entry.1 += 1;
+            entry.with_bel += 1;
         }
         if locked {
-            entry.2 += 1;
+            entry.locked += 1;
         }
-        let _ = cell_id;
     }
 
     summary.push(String::new());
@@ -346,8 +353,11 @@ pub(super) fn collect_design_summary(
         "{:<12} {:>6} {:>6} {:>6}",
         "bucket", "total", "w_bel", "locked"
     ));
-    for (b, (tot, wb, lk)) in &design_by_bucket {
-        summary.push(format!("{:<12} {:>6} {:>6} {:>6}", b, tot, wb, lk));
+    for (b, counts) in &design_by_bucket {
+        summary.push(format!(
+            "{:<12} {:>6} {:>6} {:>6}",
+            b, counts.total, counts.with_bel, counts.locked
+        ));
     }
 
     let mut movable_by_bucket: BTreeMap<String, usize> = BTreeMap::new();
@@ -450,8 +460,8 @@ pub(super) fn collect_design_summary(
             q00, q10, q01, q11
         ));
 
-        let ew = (ctx.chipdb().width() as f64 * 0.05).round() as i32;
-        let eh = (ctx.chipdb().height() as f64 * 0.05).round() as i32;
+        let ew = (ctx.chipdb().width() as f64 * EDGE_BAND_FRAC).round() as i32;
+        let eh = (ctx.chipdb().height() as f64 * EDGE_BAND_FRAC).round() as i32;
         let edge = io_xs
             .iter()
             .zip(&io_ys)

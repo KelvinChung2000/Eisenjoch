@@ -40,15 +40,13 @@ def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
     return bel
 
 
-K = 6
-N = 8
+LUT_INPUTS = 6
+SLICES_PER_TILE = 8
 N_IO = 2
 N_CLK = 2
-# local wires per tile
-Wl = N * (K + 1) + 16
-# 1/Fc: one PIP every Si wires for BEL inputs, local wires and neighbours
-Si = 6
-Sq = 6
+LOCAL_WIRES_PER_TILE = SLICES_PER_TILE * (LUT_INPUTS + 1) + 16
+INPUT_PIP_STRIDE = 6
+OUTPUT_PIP_STRIDE = 6
 
 dirs = [  # name, dx, dy
     ("N", 0, -1),
@@ -74,30 +72,42 @@ FIXTURES_DIR = path.join(
 def create_switch_matrix(tt, inputs, outputs):
     tt.create_wire("GND", "GND", const_value="GND")
     tt.create_wire("VCC", "VCC", const_value="VCC")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         tt.create_wire(f"SWITCH{i}", "SWITCH")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         for d, dx, dy in dirs:
             tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
     for i, w in enumerate(inputs):
-        for j in range((i % Si), Wl, Si):
+        for j in range((i % INPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, INPUT_PIP_STRIDE):
             create_pip(tt, f"SWITCH{j}", w, timing_class="SWINPUT")
     for i, w in enumerate(outputs):
-        for j in range((i % Sq), Wl, Sq):
+        for j in range(
+            (i % OUTPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, OUTPUT_PIP_STRIDE
+        ):
             create_pip(tt, w, f"SWITCH{j}", timing_class="SWINPUT")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         create_pip(tt, "GND", f"SWITCH{i}")
         create_pip(tt, "VCC", f"SWITCH{i}")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         for j, (d, dx, dy) in enumerate(dirs):
-            create_pip(tt, f"{d}{(i + j) % Wl}", f"SWITCH{i}", timing_class="SWNEIGH")
-            create_pip(tt, f"SWITCH{i}", f"{d}{(i + j) % Wl}", timing_class="SWNEIGH")
+            create_pip(
+                tt,
+                f"{d}{(i + j) % LOCAL_WIRES_PER_TILE}",
+                f"SWITCH{i}",
+                timing_class="SWNEIGH",
+            )
+            create_pip(
+                tt,
+                f"SWITCH{i}",
+                f"{d}{(i + j) % LOCAL_WIRES_PER_TILE}",
+                timing_class="SWNEIGH",
+            )
     for c in range(N_CLK):
         if not tt.has_wire(f"CLK{c}"):
             tt.create_wire(f"CLK{c}", "TILE_CLK")
         tt.create_wire(f"CLK{c}_PREV", "CLK_ROUTE")
         create_pip(tt, f"CLK{c}_PREV", f"CLK{c}")
-        for j in range(0, Wl, Si):
+        for j in range(0, LOCAL_WIRES_PER_TILE, INPUT_PIP_STRIDE):
             create_pip(tt, f"SWITCH{j}", f"CLK{c}")
         create_pip(tt, f"CLK{c}", f"SWITCH{c}")
     tt.create_group("SWITCHBOX", "SWITCHBOX")
@@ -107,8 +117,8 @@ def create_logic_tiletype(chip):
     tt = chip.create_tile_type("LOGIC")
     inputs = []
     outputs = []
-    for i in range(N):
-        for j in range(K):
+    for i in range(SLICES_PER_TILE):
+        for j in range(LUT_INPUTS):
             inputs.append(f"L{i}_I{j}")
             tt.create_wire(f"L{i}_I{j}", "LUT_INPUT")
         tt.create_wire(f"L{i}_D", "FF_DATA")
@@ -121,17 +131,17 @@ def create_logic_tiletype(chip):
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
 
-    for i in range(N):
+    for i in range(SLICES_PER_TILE):
         for c in range(N_CLK):
             create_pip(tt, f"CLK{c}", f"L{i}_CLK")
 
         lut = create_bel(tt, f"L{i}_LUT", "LUT6", z=(i * 3 + 0))
-        for j in range(K):
+        for j in range(LUT_INPUTS):
             tt.add_bel_pin(lut, f"I[{j}]", f"L{i}_I{j}", PinType.INPUT)
         tt.add_bel_pin(lut, "F", f"L{i}_O", PinType.OUTPUT)
 
         create_pip(tt, f"L{i}_O", f"L{i}_D")
-        create_pip(tt, f"L{i}_I{K - 1}", f"L{i}_D")
+        create_pip(tt, f"L{i}_I{LUT_INPUTS - 1}", f"L{i}_D")
 
         ff = create_bel(tt, f"L{i}_FF", "DFF", z=(i * 3 + 1))
         tt.add_bel_pin(ff, "D", f"L{i}_D", PinType.INPUT)
@@ -147,7 +157,7 @@ def create_logic_tiletype(chip):
     create_switch_matrix(tt, inputs, outputs)
 
     # GND/VCC drive clock/gate pins so latches can be always transparent.
-    for i in range(N):
+    for i in range(SLICES_PER_TILE):
         create_pip(tt, "GND", f"L{i}_CLK")
         create_pip(tt, "VCC", f"L{i}_CLK")
 
@@ -182,14 +192,14 @@ def create_io_tiletype(chip):
 
 
 def create_bram_tiletype(chip):
-    Aw = 9
-    Dw = 16
+    addr_bits = 9
+    data_bits = 16
     tt = chip.create_tile_type("BRAM")
-    inputs = [f"RAM_WA{i}" for i in range(Aw)]
-    inputs += [f"RAM_RA{i}" for i in range(Aw)]
-    inputs += [f"RAM_WE{i}" for i in range(Dw // 8)]
-    inputs += [f"RAM_DI{i}" for i in range(Dw)]
-    outputs = [f"RAM_DO{i}" for i in range(Dw)]
+    inputs = [f"RAM_WA{i}" for i in range(addr_bits)]
+    inputs += [f"RAM_RA{i}" for i in range(addr_bits)]
+    inputs += [f"RAM_WE{i}" for i in range(data_bits // 8)]
+    inputs += [f"RAM_DI{i}" for i in range(data_bits)]
+    outputs = [f"RAM_DO{i}" for i in range(data_bits)]
     for w in inputs:
         tt.create_wire(w, "RAM_IN")
     for w in outputs:
@@ -199,14 +209,14 @@ def create_bram_tiletype(chip):
     tt.create_wire("RAM_CLK", "FF_CLK")
     for c in range(N_CLK):
         create_pip(tt, f"CLK{c}", "RAM_CLK")
-    ram = create_bel(tt, "RAM", f"BRAM_{2**Aw}X{Dw}", z=0)
+    ram = create_bel(tt, "RAM", f"BRAM_{2**addr_bits}X{data_bits}", z=0)
     tt.add_bel_pin(ram, "CLK", "RAM_CLK", PinType.INPUT)
-    for i in range(Aw):
+    for i in range(addr_bits):
         tt.add_bel_pin(ram, f"WA[{i}]", f"RAM_WA{i}", PinType.INPUT)
         tt.add_bel_pin(ram, f"RA[{i}]", f"RAM_RA{i}", PinType.INPUT)
-    for i in range(Dw // 8):
+    for i in range(data_bits // 8):
         tt.add_bel_pin(ram, f"WE[{i}]", f"RAM_WE{i}", PinType.INPUT)
-    for i in range(Dw):
+    for i in range(data_bits):
         tt.add_bel_pin(ram, f"DI[{i}]", f"RAM_DI{i}", PinType.INPUT)
         tt.add_bel_pin(ram, f"DO[{i}]", f"RAM_DO{i}", PinType.OUTPUT)
     create_switch_matrix(tt, inputs, outputs)
@@ -236,7 +246,9 @@ def create_nodes(ch, X, Y):
     for y in range(Y):
         for x in range(X):
             if not is_corner(x, y, X, Y):
-                local_nodes = [[NodeWire(x, y, f"SWITCH{i}")] for i in range(Wl)]
+                local_nodes = [
+                    [NodeWire(x, y, f"SWITCH{i}")] for i in range(LOCAL_WIRES_PER_TILE)
+                ]
                 for d, dx, dy in dirs:
                     x1 = x - dx
                     y1 = y - dy
@@ -248,7 +260,7 @@ def create_nodes(ch, X, Y):
                         or is_corner(x1, y1, X, Y)
                     ):
                         continue
-                    for i in range(Wl):
+                    for i in range(LOCAL_WIRES_PER_TILE):
                         local_nodes[i].append(NodeWire(x1, y1, f"{d}{i}"))
                 for n in local_nodes:
                     ch.add_node(n)
@@ -294,7 +306,7 @@ def set_timings(ch):
         out_res=TimingValue(1200),
     )
     lut = ch.timing.add_cell_variant(speed, "LUT6")
-    for j in range(K):
+    for j in range(LUT_INPUTS):
         lut.add_comb_arc(f"I[{j}]", "F", TimingValue(150 + j * 15))
     dff = ch.timing.add_cell_variant(speed, "DFF")
     dff.add_setup_hold("CLK", "D", ClockEdge.RISING, TimingValue(150), TimingValue(25))
@@ -325,7 +337,9 @@ def main():
         and not (x == 0 or x == X - 1 or y == 0 or y == Y - 1)
         and y % 15 != 7
     )
-    print(f"Grid: {X}x{Y}, ~{logic_tiles * N} LUT6s, ~{logic_tiles * N} DFFs/DLATCHes")
+    print(
+        f"Grid: {X}x{Y}, ~{logic_tiles * SLICES_PER_TILE} LUT6s, ~{logic_tiles * SLICES_PER_TILE} DFFs/DLATCHes"
+    )
 
     ch = Chip("example", "EX1", X, Y)
     ch.strs.read_constids(path.join(FIXTURES_DIR, "constids.inc"))

@@ -1,5 +1,7 @@
 use crate::context::Context;
 
+const HOT_REGION_DENSITY: f64 = 0.5;
+
 #[derive(Debug, Clone)]
 pub struct DensityReport {
     /// Fraction of BELs occupied, 0.0 to 1.0.
@@ -82,7 +84,7 @@ pub fn compute_sliding_window_density(
                     max_density = density;
                     hotspot = (wx, wy);
                 }
-                if density > 0.5 {
+                if density > HOT_REGION_DENSITY {
                     hot_regions.push((wx, wy, density));
                 }
             }

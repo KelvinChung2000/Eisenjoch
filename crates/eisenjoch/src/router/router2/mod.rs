@@ -32,7 +32,8 @@ use cost_to_go::{CostToGo, FloorPenalty};
 use two_heap::two_heap_search;
 
 const R2_COST_SCALE: f64 = 100.0;
-const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> 12;
+const EDGE_SUM_HEADROOM_BITS: u32 = 12;
+const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> EDGE_SUM_HEADROOM_BITS;
 
 #[derive(Clone)]
 pub struct Router2Cfg {

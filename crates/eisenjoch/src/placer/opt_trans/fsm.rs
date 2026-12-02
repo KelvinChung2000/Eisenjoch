@@ -15,8 +15,6 @@ pub(crate) fn fsm_dist_and_forward(
     ws: &mut PathSolverWorkspace,
     use_corridor: bool,
 ) -> usize {
-    let w = network.width;
-    let h = network.height;
     let inv_scale = 1.0 / DIST_SCALE;
 
     ws.dist_int[source_node] = 0;
@@ -96,7 +94,6 @@ pub(crate) fn fsm_dist_and_forward(
         ws.path_weight[node] = acc;
     }
 
-    let _ = (w, h);
     relax_count
 }
 
@@ -110,9 +107,8 @@ fn sparse_sweep(
     y_fwd: bool,
     mut max_d: u32,
 ) -> (usize, u32) {
-    let w = network.width;
     let marked = &ws.corridor_marked;
-    let w_us = w as usize;
+    let width = network.width as usize;
 
     let mut count = 0usize;
 
@@ -120,11 +116,11 @@ fn sparse_sweep(
         (true, true) => {
             let nodes: Vec<usize> = marked.clone();
             for node in nodes {
-                let (did_relax, nd) = relax_tile(network, ws, node, x_fwd, y_fwd, w_us);
+                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
                 if did_relax {
                     count += 1;
-                    if nd > max_d {
-                        max_d = nd;
+                    if new_dist > max_d {
+                        max_d = new_dist;
                     }
                 }
             }
@@ -132,35 +128,35 @@ fn sparse_sweep(
         (false, false) => {
             let nodes: Vec<usize> = marked.iter().rev().copied().collect();
             for node in nodes {
-                let (did_relax, nd) = relax_tile(network, ws, node, x_fwd, y_fwd, w_us);
+                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
                 if did_relax {
                     count += 1;
-                    if nd > max_d {
-                        max_d = nd;
+                    if new_dist > max_d {
+                        max_d = new_dist;
                     }
                 }
             }
         }
         (false, true) => {
-            let nodes = per_row_reversed(marked, w_us);
+            let nodes = per_row_reversed(marked, width);
             for node in nodes {
-                let (did_relax, nd) = relax_tile(network, ws, node, x_fwd, y_fwd, w_us);
+                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
                 if did_relax {
                     count += 1;
-                    if nd > max_d {
-                        max_d = nd;
+                    if new_dist > max_d {
+                        max_d = new_dist;
                     }
                 }
             }
         }
         (true, false) => {
-            let nodes = rows_reversed(marked, w_us);
+            let nodes = rows_reversed(marked, width);
             for node in nodes {
-                let (did_relax, nd) = relax_tile(network, ws, node, x_fwd, y_fwd, w_us);
+                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
                 if did_relax {
                     count += 1;
-                    if nd > max_d {
-                        max_d = nd;
+                    if new_dist > max_d {
+                        max_d = new_dist;
                     }
                 }
             }
@@ -171,13 +167,13 @@ fn sparse_sweep(
 }
 
 /// Rows ascending, x descending within each row (SE→NW).
-fn per_row_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
+fn per_row_reversed(marked: &[usize], width: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(marked.len());
     let mut i = 0;
     while i < marked.len() {
-        let y = marked[i] / w_us;
+        let y = marked[i] / width;
         let start = i;
-        while i < marked.len() && marked[i] / w_us == y {
+        while i < marked.len() && marked[i] / width == y {
             i += 1;
         }
         for &node in marked[start..i].iter().rev() {
@@ -188,14 +184,14 @@ fn per_row_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
 }
 
 /// Rows descending, x ascending within each row (NW→SE).
-fn rows_reversed(marked: &[usize], w_us: usize) -> Vec<usize> {
+fn rows_reversed(marked: &[usize], width: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(marked.len());
     let mut row_starts: Vec<usize> = Vec::with_capacity(32);
     let mut i = 0;
     while i < marked.len() {
         row_starts.push(i);
-        let y = marked[i] / w_us;
-        while i < marked.len() && marked[i] / w_us == y {
+        let y = marked[i] / width;
+        while i < marked.len() && marked[i] / width == y {
             i += 1;
         }
     }
@@ -217,10 +213,10 @@ fn relax_tile(
     node: usize,
     x_fwd: bool,
     y_fwd: bool,
-    w_us: usize,
+    width: usize,
 ) -> (bool, u32) {
-    let y = node / w_us;
-    let x = node - y * w_us;
+    let y = node / width;
+    let x = node - y * width;
     let tg = &network.tile_grid;
     let pipe_e: &[u32] = &tg.pipe_e;
     let pipe_s: &[u32] = &tg.pipe_s;
@@ -242,7 +238,7 @@ fn relax_tile(
             }
         }
     }
-    if !x_fwd && x + 1 < w_us {
+    if !x_fwd && x + 1 < width {
         let slot = node;
         let pipe = pipe_e[slot];
         if pipe != u32::MAX {
@@ -256,7 +252,7 @@ fn relax_tile(
         }
     }
     if y_fwd && y > 0 {
-        let slot = node - w_us;
+        let slot = node - width;
         let pipe = pipe_s[slot];
         if pipe != u32::MAX {
             let up = ws.dist_int[slot];
@@ -272,7 +268,7 @@ fn relax_tile(
         let slot = node;
         let pipe = pipe_s[slot];
         if pipe != u32::MAX {
-            let up = ws.dist_int[slot + w_us];
+            let up = ws.dist_int[slot + width];
             if up != u32::MAX {
                 let cand = up.saturating_add(network.pipe_cost_int(pipe as usize));
                 if cand < new_d {
@@ -299,7 +295,7 @@ fn full_sweep(
 ) -> (usize, u32) {
     let w = network.width;
     let h = network.height;
-    let w_us = w as usize;
+    let width = w as usize;
     let mut count = 0usize;
 
     for yi in 0..h {
@@ -308,11 +304,11 @@ fn full_sweep(
         for xi in 0..w {
             let x = if x_fwd { xi } else { w - 1 - xi };
             let node = row_base + x as usize;
-            let (did_relax, nd) = relax_tile(network, ws, node, x_fwd, y_fwd, w_us);
+            let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
             if did_relax {
                 count += 1;
-                if nd > max_d {
-                    max_d = nd;
+                if new_dist > max_d {
+                    max_d = new_dist;
                 }
             }
         }

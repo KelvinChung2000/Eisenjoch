@@ -29,10 +29,6 @@ pub struct Context {
     /// See [`Context::pip_max_delay`]. Reset with the speed grade.
     pub(super) pip_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
     pub(super) rng: DeterministicRng,
-    pub(super) verbose: bool,
-    pub(super) debug: bool,
-    /// Force operations even when validity checks fail.
-    pub(super) force: bool,
     /// nextpnr's uarch `isBelLocationValid` rule; `None` is `BaseArch`'s always-valid default.
     pub(super) validity_check: Option<ArchValidityCheck>,
     /// The state shared with a viewer in the same process, once `attach_live` shares it.
@@ -85,9 +81,6 @@ impl Context {
             speed_grade_idx: 0,
             pip_max_delays: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),
-            verbose: false,
-            debug: false,
-            force: false,
             validity_check: None,
             live: None,
         }

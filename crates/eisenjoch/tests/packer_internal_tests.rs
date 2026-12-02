@@ -554,14 +554,6 @@ fn chipdb_bel_count_in_tile_type() {
 }
 
 #[test]
-fn pack_remaining_passes_through() {
-    let mut ctx = common::make_context();
-    let cell_idx = ctx.design.add_cell(ctx.id("misc0"), ctx.id("BRAM"));
-    passes::pack_remaining(&mut ctx).unwrap();
-    assert!(ctx.design.cell(cell_idx).alive);
-}
-
-#[test]
 fn example_chipdb_shared_wires_exist() {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();

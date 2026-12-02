@@ -53,13 +53,17 @@ pub fn infer_port_direction(cell_type: &str, port_name: &str) -> PortType {
         "GND" | "VCC" | "GND_DRV" | "VCC_DRV" => PortType::Out,
         "IOB" => PortType::InOut,
         _ => {
-            if port_name == "Q" || port_name == "O" || port_name == "F" || port_name == "Y" {
+            if is_common_output_port_name(port_name) {
                 PortType::Out
             } else {
                 PortType::In
             }
         }
     }
+}
+
+fn is_common_output_port_name(port_name: &str) -> bool {
+    matches!(port_name, "Q" | "O" | "F" | "Y")
 }
 
 pub fn parse_port_direction(dir: &str) -> Result<PortType> {

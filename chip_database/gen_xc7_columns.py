@@ -11,8 +11,11 @@ from dataclasses import dataclass
 from chip_database.gen_xc7_hybrid import (
     BRAM_SITE_TYPES,
     BUFG_SITE_TYPES,
+    CLOCK_RELAY_DIRS,
+    CLOCK_RELAY_LANES,
     DSP_SITE_TYPES,
     IMPORTANT_SITE_TYPES,
+    SLICE_Z_SLOTS,
     PinType,
     _pip_timing_class,
     _site_bel_types,
@@ -366,10 +369,6 @@ def build_composite_tile_type(chip, xray, spec, tileconn):
     }
 
 
-CLOCK_RELAY_LANES = 12
-CLOCK_RELAY_DIRS = ("E", "W", "N", "S")
-
-
 def clock_relay_wire(c, direction, side="OUT"):
     """Boundary wire of a clock relay mesh.
 
@@ -487,7 +486,7 @@ def _add_composite_bels(tt, xray, spec, wire_rename):
                 bel_counts["LUT6"] += 4
                 bel_counts["DFF"] += 8
                 bel_types.update(("LUT6", "DFF"))
-                z += 12
+                z += SLICE_Z_SLOTS
                 continue
             if site_type in IMPORTANT_SITE_TYPES:
                 for bel_type in _site_bel_types(site_type):

@@ -30,7 +30,7 @@
 /// zero seed.
 const DEFAULT_STATE: u64 = 0x3141_5926_5358_9793;
 
-const MULTIPLIER: u64 = 0x2545_F491_4F6C_DD1D;
+const XORSHIFT64STAR_MULTIPLIER: u64 = 0x2545_F491_4F6C_DD1D;
 
 pub struct DeterministicRng {
     /// `rngstate` in nextpnr.
@@ -66,7 +66,7 @@ impl DeterministicRng {
 
     /// `rng64`, xorshift64*: the multiply uses the state before it advances.
     pub fn rng64(&mut self) -> u64 {
-        let retval = self.state.wrapping_mul(MULTIPLIER);
+        let retval = self.state.wrapping_mul(XORSHIFT64STAR_MULTIPLIER);
 
         self.state ^= self.state >> 12;
         self.state ^= self.state << 25;

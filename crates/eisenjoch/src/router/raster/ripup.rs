@@ -29,6 +29,9 @@ const EXPLORE_VISIT_LIMIT: usize = 10_000_000;
 pub(super) const EXPLORE_BBOX_MARGIN_MIN: i32 = 60;
 pub(super) const EXPLORE_BBOX_SPAN_MULT: i32 = 3;
 
+const DEAD_SHORT_MAX: i32 = 20;
+const DEAD_MID_MAX: i32 = 60;
+
 /// Visit budget for the stuck net's detour and post-rip-up reroute. Smaller
 /// than the explore budget since the heuristic prunes; some paths need ~3M
 /// pops before it pulls tight.
@@ -57,6 +60,19 @@ const INLOOP_MAX_BLOCKERS: usize = 8;
 const INLOOP_MAX_FANOUT: usize = 64;
 /// Per-victim rip count per sweep, capping two nets trading one corridor.
 const INLOOP_RIPS_PER_VICTIM: u32 = 2;
+
+/// The larger side of the net's BEL bounding box, in tiles.
+pub(super) fn net_span(ctx: &Context, net: NetId) -> i32 {
+    let bel_bbox = crate::metrics::compute_bbox(ctx, net, 0);
+    (bel_bbox.x1 - bel_bbox.x0)
+        .max(bel_bbox.y1 - bel_bbox.y0)
+        .max(0)
+}
+
+pub(super) fn explore_bbox(ctx: &Context, net: NetId) -> crate::metrics::BoundingBox {
+    let margin = EXPLORE_BBOX_MARGIN_MIN.max(net_span(ctx, net) * EXPLORE_BBOX_SPAN_MULT);
+    crate::metrics::compute_bbox(ctx, net, margin)
+}
 
 /// Route an unbound net from scratch with the binding-aware cost model. On
 /// failure the caller rolls back, unrouting the net before restoring snapshots.
@@ -159,18 +175,13 @@ pub(super) fn scoped_ripup_route(
     // Bindings-ignored shortest path names the blockers; the bbox keeps the
     // explore heap from spanning the whole chip.
     let first_sink = sink_wires[0];
-    let bel_bbox_for_span = crate::metrics::compute_bbox(ctx, net, 0);
-    let span = (bel_bbox_for_span.x1 - bel_bbox_for_span.x0)
-        .max(bel_bbox_for_span.y1 - bel_bbox_for_span.y0)
-        .max(0);
-    let explore_margin = EXPLORE_BBOX_MARGIN_MIN.max(span * EXPLORE_BBOX_SPAN_MULT);
-    let explore_bbox = crate::metrics::compute_bbox(ctx, net, explore_margin);
+    let net_explore_bbox = explore_bbox(ctx, net);
     let explore_query = MazeQuery {
         net,
         src_wires: &src_set,
         dst_wire: first_sink,
         wire_penalty,
-        bbox: Some(&explore_bbox),
+        bbox: Some(&net_explore_bbox),
         lookahead: Some(lookahead),
         visit_limit: Some(EXPLORE_VISIT_LIMIT),
     };
@@ -178,7 +189,7 @@ pub(super) fn scoped_ripup_route(
         Some(p) => p,
         None => return false,
     };
-    let min_cost: i64 = explore_path
+    let unbound_path_cost: i64 = explore_path
         .iter()
         .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
         .sum();
@@ -213,26 +224,26 @@ pub(super) fn scoped_ripup_route(
             .iter()
             .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
             .sum();
-        let ok = reroute_from_scratch(
+        let detour_applied = reroute_from_scratch(
             ctx,
             net,
             wire_penalty,
             lookahead,
             SCOPED_RIPUP_RETRY_LIMIT,
-            Some(&explore_bbox),
+            Some(&net_explore_bbox),
         );
         eprintln!(
             "  scoped_ripup: detour cost {} (min {}) accepted (applied={})",
-            detour_cost, min_cost, ok,
+            detour_cost, unbound_path_cost, detour_applied,
         );
-        if ok {
+        if detour_applied {
             return true;
         }
         // Routing all sinks failed even though first_sink had a detour.
     } else {
         eprintln!(
             "  scoped_ripup: no detour at all (min_cost={} blockers={}), ripping up",
-            min_cost,
+            unbound_path_cost,
             blockers.len(),
         );
     }
@@ -252,7 +263,7 @@ pub(super) fn scoped_ripup_route(
         wire_penalty,
         lookahead,
         SCOPED_RIPUP_RETRY_LIMIT,
-        Some(&explore_bbox),
+        Some(&net_explore_bbox),
     ) {
         unroute_net(ctx, net);
         for snap in &snapshots {
@@ -268,12 +279,7 @@ pub(super) fn scoped_ripup_route(
 
     for (i, &b) in blocker_list.iter().enumerate() {
         // The blocker's own wide bbox: it may have to detour well away from us.
-        let blocker_span_bbox = crate::metrics::compute_bbox(ctx, b, 0);
-        let blocker_span = (blocker_span_bbox.x1 - blocker_span_bbox.x0)
-            .max(blocker_span_bbox.y1 - blocker_span_bbox.y0)
-            .max(0);
-        let blocker_margin = EXPLORE_BBOX_MARGIN_MIN.max(blocker_span * EXPLORE_BBOX_SPAN_MULT);
-        let blocker_bbox = crate::metrics::compute_bbox(ctx, b, blocker_margin);
+        let blocker_bbox = explore_bbox(ctx, b);
         if !reroute_from_scratch(
             ctx,
             b,
@@ -384,12 +390,7 @@ pub(super) fn inloop_ripup_net(
         .collect();
 
     let tight_bbox = crate::metrics::compute_bbox(ctx, net, cfg.bbox_margin.max(1));
-    let bel_bbox = crate::metrics::compute_bbox(ctx, net, 0);
-    let span = (bel_bbox.x1 - bel_bbox.x0)
-        .max(bel_bbox.y1 - bel_bbox.y0)
-        .max(0);
-    let wide_margin = EXPLORE_BBOX_MARGIN_MIN.max(span * EXPLORE_BBOX_SPAN_MULT);
-    let wide_bbox = crate::metrics::compute_bbox(ctx, net, wide_margin);
+    let wide_bbox = explore_bbox(ctx, net);
 
     for &sink in missing.iter().take(INLOOP_SINKS_PER_NET) {
         if dead_ends.contains(&(net, sink)) {
@@ -435,9 +436,9 @@ pub(super) fn inloop_ripup_net(
                             let (sx, sy) = ctx.chipdb().tile_xy(source_wire.tile());
                             let (tx, ty) = ctx.chipdb().tile_xy(sink.tile());
                             let dist = (tx - sx).abs() + (ty - sy).abs();
-                            if dist <= 20 {
+                            if dist <= DEAD_SHORT_MAX {
                                 stats.dead_short += 1;
-                            } else if dist <= 60 {
+                            } else if dist <= DEAD_MID_MAX {
                                 stats.dead_mid += 1;
                             } else {
                                 stats.dead_long += 1;
@@ -531,12 +532,7 @@ pub(super) fn inloop_ripup_net(
 
         let mut victims_ok = true;
         for (i, &b) in blocker_list.iter().enumerate() {
-            let vb_span_bbox = crate::metrics::compute_bbox(ctx, b, 0);
-            let vb_span = (vb_span_bbox.x1 - vb_span_bbox.x0)
-                .max(vb_span_bbox.y1 - vb_span_bbox.y0)
-                .max(0);
-            let vb_margin = EXPLORE_BBOX_MARGIN_MIN.max(vb_span * EXPLORE_BBOX_SPAN_MULT);
-            let victim_bbox = crate::metrics::compute_bbox(ctx, b, vb_margin);
+            let victim_bbox = explore_bbox(ctx, b);
             if !reroute_from_scratch(
                 ctx,
                 b,

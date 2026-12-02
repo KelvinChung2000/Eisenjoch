@@ -4,12 +4,12 @@ use super::helpers::connect_port;
 use super::PackerError;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
-use crate::netlist::{CellId, Cluster, PortType};
+use crate::netlist::{CellId, Cluster, NetId, PortType};
 
 /// Ensure the `$PACKER_GND`/`$PACKER_VCC` driver cells and their `_NET` nets
 /// exist. Idempotent.
 pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
-    let y_port = ctx.id("Y");
+    let default_out_port = ctx.id("Y");
     let (gnd_type, gnd_port) =
         constant_driver(ctx, [("GND_DRV", "GND"), ("PSEUDO_GND", "Y")], "GND");
     let (vcc_type, vcc_port) =
@@ -21,7 +21,7 @@ pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
         "$PACKER_GND_NET",
         gnd_type,
         gnd_port,
-        y_port,
+        default_out_port,
     );
     let vcc_idx = ensure_const_driver(
         ctx,
@@ -29,7 +29,7 @@ pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
         "$PACKER_VCC_NET",
         vcc_type,
         vcc_port,
-        y_port,
+        default_out_port,
     );
 
     // The router resolves their output wires through the bound BELs.
@@ -59,7 +59,7 @@ fn ensure_const_driver(
     net_name: &str,
     cell_type: IdString,
     out_port: IdString,
-    y_port: IdString,
+    default_out_port: IdString,
 ) -> CellId {
     let cell_name_id = ctx.id(cell_name);
     let net_name_id = ctx.id(net_name);
@@ -71,8 +71,10 @@ fn ensure_const_driver(
 
     if let Some(idx) = ctx.design.cell_by_name(cell_name_id) {
         ctx.design.cell_edit(idx).set_type(cell_type);
-        if out_port != y_port {
-            ctx.design.cell_edit(idx).rename_port(y_port, out_port);
+        if out_port != default_out_port {
+            ctx.design
+                .cell_edit(idx)
+                .rename_port(default_out_port, out_port);
             ctx.design.net_edit(net_idx).set_driver(idx, out_port);
         }
         idx
@@ -192,24 +194,13 @@ pub fn constrain_cell_pairs(
         if ctx.design.cell(root).cluster.is_some() {
             continue;
         }
-        let root_type = ctx.design.cell(root).cell_type;
 
-        let Some((net, _)) = src_ports
-            .iter()
-            .filter(|s| s.cell_type == root_type)
-            .find_map(|s| {
-                let cell = ctx.design.cell(root);
-                if cell.port_type(s.port) != Some(PortType::Out) {
-                    return None;
-                }
-                cell.port_net(s.port).map(|net| (net, s.port))
-            })
-        else {
+        let Some(net) = driven_source_net(ctx, root, src_ports) else {
             continue;
         };
 
-        // `users` keeps blanked slots after disconnect_user, so count live ones.
-        let live: Vec<_> = ctx
+        // `users` keeps blanked slots after disconnect_user.
+        let connected_users: Vec<_> = ctx
             .design
             .net(net)
             .users()
@@ -217,11 +208,11 @@ pub fn constrain_cell_pairs(
             .copied()
             .filter(|u| u.cell.is_some())
             .collect();
-        if !allow_fanout && live.len() > 1 {
+        if !allow_fanout && connected_users.len() > 1 {
             continue;
         }
 
-        let Some(sink) = live.into_iter().find(|u| {
+        let Some(sink) = connected_users.into_iter().find(|u| {
             let sink_cell = ctx.design.cell(u.cell);
             sink_cell.cluster.is_none()
                 && sink_ports
@@ -274,8 +265,18 @@ pub fn pack_bufg(ctx: &mut Context) -> Result<(), PackerError> {
     Ok(())
 }
 
-pub fn pack_remaining(_ctx: &mut Context) -> Result<(), PackerError> {
-    Ok(())
+/// The net on the first of `cell`'s output ports listed in `src_ports`.
+fn driven_source_net(ctx: &Context, cell_idx: CellId, src_ports: &[CellTypePort]) -> Option<NetId> {
+    let cell = ctx.design.cell(cell_idx);
+    src_ports
+        .iter()
+        .filter(|s| s.cell_type == cell.cell_type)
+        .find_map(|s| {
+            if cell.port_type(s.port) != Some(PortType::Out) {
+                return None;
+            }
+            cell.port_net(s.port)
+        })
 }
 
 /// Leaves the cell unbound when no BEL of `bel_type` is free.

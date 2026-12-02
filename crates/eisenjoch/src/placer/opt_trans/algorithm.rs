@@ -286,6 +286,8 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     Ok(())
 }
 
+const OCCUPANCY_BINS: usize = 8;
+
 fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64) {
     let n = x.len();
     if n == 0 {
@@ -297,48 +299,48 @@ fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64
     let mean_y: f64 = y.iter().sum::<f64>() / nf;
     let var_x: f64 = x.iter().map(|v| (v - mean_x).powi(2)).sum::<f64>() / nf;
     let var_y: f64 = y.iter().map(|v| (v - mean_y).powi(2)).sum::<f64>() / nf;
-    let mut min_x = f64::INFINITY;
-    let mut max_xv = f64::NEG_INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_yv = f64::NEG_INFINITY;
+    let mut observed_min_x = f64::INFINITY;
+    let mut observed_max_x = f64::NEG_INFINITY;
+    let mut observed_min_y = f64::INFINITY;
+    let mut observed_max_y = f64::NEG_INFINITY;
     for i in 0..n {
-        if x[i] < min_x {
-            min_x = x[i];
+        if x[i] < observed_min_x {
+            observed_min_x = x[i];
         }
-        if x[i] > max_xv {
-            max_xv = x[i];
+        if x[i] > observed_max_x {
+            observed_max_x = x[i];
         }
-        if y[i] < min_y {
-            min_y = y[i];
+        if y[i] < observed_min_y {
+            observed_min_y = y[i];
         }
-        if y[i] > max_yv {
-            max_yv = y[i];
+        if y[i] > observed_max_y {
+            observed_max_y = y[i];
         }
     }
-    let bw = (max_x + 1.0) / 8.0;
-    let bh = (max_y + 1.0) / 8.0;
-    let mut bins = [[0u32; 8]; 8];
+    let bin_width = (max_x + 1.0) / OCCUPANCY_BINS as f64;
+    let bin_height = (max_y + 1.0) / OCCUPANCY_BINS as f64;
+    let mut bins = [[0u32; OCCUPANCY_BINS]; OCCUPANCY_BINS];
     for i in 0..n {
-        let bx = ((x[i] / bw).floor() as i32).clamp(0, 7) as usize;
-        let by = ((y[i] / bh).floor() as i32).clamp(0, 7) as usize;
+        let bx = ((x[i] / bin_width).floor() as i32).clamp(0, OCCUPANCY_BINS as i32 - 1) as usize;
+        let by = ((y[i] / bin_height).floor() as i32).clamp(0, OCCUPANCY_BINS as i32 - 1) as usize;
         bins[by][bx] += 1;
     }
-    let mut piled = 0u32;
+    let mut near_centroid = 0u32;
     for i in 0..n {
         let dx = (x[i] - mean_x).abs();
         let dy = (y[i] - mean_y).abs();
         if dx <= 1.0 && dy <= 1.0 {
-            piled += 1;
+            near_centroid += 1;
         }
     }
     eprintln!(
         "[dist {}] n={} centroid=({:.1},{:.1}) std=({:.2},{:.2}) bbox=({:.0},{:.0})-({:.0},{:.0}) piled<=1tile={:.1}%",
         stage, n, mean_x, mean_y, var_x.sqrt(), var_y.sqrt(),
-        min_x, min_y, max_xv, max_yv,
-        100.0 * piled as f64 / nf,
+        observed_min_x, observed_min_y, observed_max_x, observed_max_y,
+        100.0 * near_centroid as f64 / nf,
     );
     eprintln!("[dist {}] 8x8 occupancy (row top->bottom):", stage);
-    for row in (0..8).rev() {
+    for row in (0..OCCUPANCY_BINS).rev() {
         let line: Vec<String> = bins[row].iter().map(|c| format!("{:>6}", c)).collect();
         eprintln!("  {}", line.join(" "));
     }

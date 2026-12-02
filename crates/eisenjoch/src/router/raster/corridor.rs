@@ -3,6 +3,8 @@
 
 use rustc_hash::FxHashSet;
 
+const HISTORY_RETAIN: f32 = 0.5;
+
 pub(super) struct CongestionMap {
     usage: Vec<f32>,
     history: Vec<f32>,
@@ -33,15 +35,14 @@ impl CongestionMap {
         for i in 0..self.usage.len() {
             let excess = self.usage[i] - 1.0;
             if excess > 0.0 {
-                self.history[i] = self.history[i] * 0.5 + excess;
+                self.history[i] = self.history[i] * HISTORY_RETAIN + excess;
             } else {
-                self.history[i] *= 0.5;
+                self.history[i] *= HISTORY_RETAIN;
             }
         }
     }
 
-    pub(super) fn congestion_at(&self, tile: i32) -> f32 {
-        // History only: usage is reset each pass.
+    pub(super) fn history_at(&self, tile: i32) -> f32 {
         self.history[tile as usize]
     }
 
@@ -111,7 +112,7 @@ pub(super) fn raster_corridor(
             return f32::NEG_INFINITY;
         }
         let coverage = (1.0 - dist / filter_radius).max(0.0);
-        coverage - cong_weight * cong.congestion_at(tile_idx(cx, cy))
+        coverage - cong_weight * cong.history_at(tile_idx(cx, cy))
     };
 
     let mut add_pixel = |major: i32, minor: i32| {

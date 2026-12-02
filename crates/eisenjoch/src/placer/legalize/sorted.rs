@@ -1,13 +1,14 @@
 //! Nearest-BEL legalization with region support: greedy sequential assignment,
 //! outer cells first, from one BEL pool per bucket.
 
-use crate::chipdb::{BelId, Loc};
+use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::{BucketGrid, Context};
 use crate::netlist::CellId;
 use crate::placer::legalize::bel_grid::RingCandidates;
 use crate::placer::legalize::common::{
-    build_cell_pin_template, place_cluster_children, unbind_movable_cells, DriverNodeRegistry,
+    build_cell_pin_template, place_cluster_children, unbind_movable_cells, ChildConstraint,
+    DriverNodeRegistry,
 };
 use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
@@ -78,8 +79,7 @@ struct CellLegalizeInfo {
     target_x: f64,
     target_y: f64,
     is_cluster_child: bool,
-    /// For cluster roots: `(child_id, child_type, constr_x, constr_y, constr_z, abs_z)`.
-    cluster_children: Vec<(CellId, IdString, i32, i32, i32, bool)>,
+    cluster_children: Vec<ChildConstraint>,
 }
 
 /// The BELs at `positions` of `info`'s bucket, sorted by `(dist_sq, enum_index)`.
@@ -133,7 +133,7 @@ fn try_bind_cell(
     let child_templates: Vec<_> = info
         .cluster_children
         .iter()
-        .map(|&(child_id, ..)| build_cell_pin_template(ctx, child_id))
+        .map(|child| build_cell_pin_template(ctx, child.cell))
         .collect();
 
     let mut candidates = candidates.peekable();
@@ -149,11 +149,8 @@ fn try_bind_cell(
         let root_loc = bel_view.loc();
 
         let mut child_bels: Vec<(CellId, BelId)> = Vec::new();
-        for &(child_id, child_type, cx_off, cy_off, cz_off, abs_z) in &info.cluster_children {
-            let want_x = root_loc.x + cx_off;
-            let want_y = root_loc.y + cy_off;
-            let want_z = if abs_z { cz_off } else { root_loc.z + cz_off };
-            let Some(child_bel) = ctx.bucket_bel_at(child_type, Loc::new(want_x, want_y, want_z))
+        for child in &info.cluster_children {
+            let Some(child_bel) = ctx.bucket_bel_at(child.cell_type, child.target_loc(root_loc))
             else {
                 *cluster_footprint_rejects += 1;
                 continue 'outer;
@@ -162,7 +159,7 @@ fn try_bind_cell(
                 *cluster_footprint_rejects += 1;
                 continue 'outer;
             }
-            child_bels.push((child_id, child_bel));
+            child_bels.push((child.cell, child_bel));
         }
 
         if !registry.is_legal_template(ctx, &root_template, bel) {
@@ -285,7 +282,7 @@ fn place_sorted(
             let cell_idx = idx_to_cell[idx];
             let cell = ctx.cell(cell_idx);
             let is_cluster_child = cell.cluster().is_some_and(|root_id| root_id != cell_idx);
-            let cluster_children: Vec<(CellId, IdString, i32, i32, i32, bool)> = ctx
+            let cluster_children: Vec<ChildConstraint> = ctx
                 .design
                 .clusters
                 .get(&cell_idx)
@@ -293,17 +290,7 @@ fn place_sorted(
                     cluster
                         .constr_children
                         .iter()
-                        .map(|&child_id| {
-                            let child = ctx.design.cell(child_id);
-                            (
-                                child_id,
-                                child.cell_type,
-                                child.constr_x,
-                                child.constr_y,
-                                child.constr_z,
-                                child.constr_abs_z,
-                            )
-                        })
+                        .map(|&child_id| ChildConstraint::of(ctx, child_id))
                         .collect()
                 })
                 .unwrap_or_default();

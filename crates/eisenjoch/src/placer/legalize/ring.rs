@@ -16,6 +16,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Legalizer;
 
+const ISLEGAL_SAMPLE_MASK: u64 = 0xFFF;
+
+struct RingPick {
+    bel: BelId,
+    index_in_bel_list: usize,
+    x: i32,
+    y: i32,
+    dist_sq: f64,
+}
+
 pub struct RingLegalizer {
     pub x_offset: f64,
     pub y_offset: f64,
@@ -89,7 +99,7 @@ pub fn legalize_ring(
 
     let mut total_displacement = 0.0;
     let t_assign_start = std::time::Instant::now();
-    let mut probe_islegal_only_us: u128 = 0;
+    let mut sampled_islegal_ns: u128 = 0;
     let mut probe_islegal_sample_count: u64 = 0;
 
     for (&cell_type, cell_indices) in &groups {
@@ -179,8 +189,7 @@ pub fn legalize_ring(
             let mut refused: FxHashSet<BelId> = FxHashSet::default();
 
             'retry: loop {
-                // (bel, index in bel list, x, y, squared distance)
-                let mut best: Option<(BelId, usize, i32, i32, f64)> = None;
+                let mut best: Option<RingPick> = None;
 
                 'search: for radius in 0..=max_search_radius {
                     for dx in -radius..=radius {
@@ -190,20 +199,20 @@ pub fn legalize_ring(
                             let py = ty + dy;
                             if let Some(bel_list) = bels_by_pos.get(&(px, py)) {
                                 let mut legal_pick: Option<(BelId, usize)> = None;
-                                // Time one call in 4096: Instant::now() costs more than the call.
+                                // Sampled: Instant::now() costs more than the call.
                                 let cache = cell_caches.get(&cell_id);
                                 for (i, &bid) in bel_list.iter().enumerate().rev() {
                                     if refused.contains(&bid) {
                                         continue;
                                     }
                                     probe_islegal_calls += 1;
-                                    let sample = (probe_islegal_calls & 0xFFF) == 0;
+                                    let sample = (probe_islegal_calls & ISLEGAL_SAMPLE_MASK) == 0;
                                     let legal = if let Some(cache) = cache {
                                         if sample {
                                             let t = std::time::Instant::now();
                                             let r =
                                                 cluster_is_legal_cached(ctx, &registry, cache, bid);
-                                            probe_islegal_only_us += t.elapsed().as_nanos();
+                                            sampled_islegal_ns += t.elapsed().as_nanos();
                                             probe_islegal_sample_count += 1;
                                             r
                                         } else {
@@ -222,8 +231,14 @@ pub fn legalize_ring(
                                 if let Some((bid, bi)) = legal_pick {
                                     let dist = (px as f64 - phys_x[solver_idx]).powi(2)
                                         + (py as f64 - phys_y[solver_idx]).powi(2);
-                                    if best.is_none() || dist < best.as_ref().unwrap().4 {
-                                        best = Some((bid, bi, px, py, dist));
+                                    if best.is_none() || dist < best.as_ref().unwrap().dist_sq {
+                                        best = Some(RingPick {
+                                            bel: bid,
+                                            index_in_bel_list: bi,
+                                            x: px,
+                                            y: py,
+                                            dist_sq: dist,
+                                        });
                                     }
                                 }
                             }
@@ -237,7 +252,13 @@ pub fn legalize_ring(
                     }
                 }
 
-                let (bel_id, bi, bx, by, _dist) = best.ok_or_else(|| {
+                let RingPick {
+                    bel: bel_id,
+                    index_in_bel_list: bi,
+                    x: bx,
+                    y: by,
+                    ..
+                } = best.ok_or_else(|| {
                     PlacerError::PlacementFailed(format!(
                         "No legal BEL found for cell {} of type {} near ({}, {}) \
                      ({} shared-mux rejections, {} arch-validity rejections)",
@@ -310,7 +331,6 @@ pub fn legalize_ring(
     let probe_assign_phase_ms = t_assign_start.elapsed().as_millis();
     let n = idx_to_cell.len() as f64;
     let rms_disp = (total_displacement / n.max(1.0)).sqrt();
-    let _max_disp = total_displacement;
     let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
         "  Legalization: {:.0}ms, rms_disp={:.2}, total_sq_disp={:.1}, shared_mux_rejects={} arch_validity_rejects={}",
@@ -320,7 +340,7 @@ pub fn legalize_ring(
     let est_islegal_ns = if probe_islegal_sample_count == 0 {
         0u128
     } else {
-        (probe_islegal_only_us / probe_islegal_sample_count as u128) * probe_islegal_calls as u128
+        (sampled_islegal_ns / probe_islegal_sample_count as u128) * probe_islegal_calls as u128
     };
     eprintln!(
         "  ring_phase_ms: prespread={} unbind={} seed={} cache={} assign_loop={} (total={}); est_islegal_ms={} prespread_used={}",
@@ -340,7 +360,7 @@ pub fn legalize_ring(
         if probe_islegal_sample_count == 0 {
             0
         } else {
-            probe_islegal_only_us / probe_islegal_sample_count as u128
+            sampled_islegal_ns / probe_islegal_sample_count as u128
         },
     );
 

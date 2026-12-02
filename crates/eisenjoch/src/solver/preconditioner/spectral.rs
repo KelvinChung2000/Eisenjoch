@@ -13,6 +13,18 @@ pub struct SpectralPreconditioner {
     round_trip_scale: f64,
 }
 
+struct DstCache {
+    nx: usize,
+    ny: usize,
+    row_dst: Arc<dyn Dst1<f64>>,
+    col_dst: Arc<dyn Dst1<f64>>,
+    row_buf: Vec<f64>,
+    col_buf: Vec<f64>,
+    row_scratch: Vec<f64>,
+    col_scratch: Vec<f64>,
+    field: Vec<f64>,
+}
+
 impl SpectralPreconditioner {
     /// Build the spectral inverse for an `nx x ny` grid with diagonal regularization `epsilon`.
     pub fn new(nx: usize, ny: usize, epsilon: f64) -> Self {
@@ -45,19 +57,8 @@ impl SpectralPreconditioner {
         debug_assert_eq!(rhs.len(), self.nx * self.ny);
         debug_assert_eq!(out.len(), self.nx * self.ny);
 
-        type DstCacheEntry = (
-            usize,
-            usize,
-            Arc<dyn Dst1<f64>>,
-            Arc<dyn Dst1<f64>>,
-            Vec<f64>,
-            Vec<f64>,
-            Vec<f64>,
-            Vec<f64>,
-            Vec<f64>,
-        );
         thread_local! {
-            static DST_CACHE: RefCell<Option<DstCacheEntry>> = const { RefCell::new(None) };
+            static DST_CACHE: RefCell<Option<DstCache>> = const { RefCell::new(None) };
         }
 
         let nx = self.nx;
@@ -67,7 +68,7 @@ impl SpectralPreconditioner {
             let mut cache = cache.borrow_mut();
 
             let needs_rebuild = match &*cache {
-                Some((cnx, cny, ..)) => *cnx != nx || *cny != ny,
+                Some(cached) => cached.nx != nx || cached.ny != ny,
                 None => true,
             };
             if needs_rebuild {
@@ -76,21 +77,29 @@ impl SpectralPreconditioner {
                 let col_dst = planner.plan_dst1(ny);
                 let row_scratch_len = row_dst.get_scratch_len();
                 let col_scratch_len = col_dst.get_scratch_len();
-                *cache = Some((
+                *cache = Some(DstCache {
                     nx,
                     ny,
                     row_dst,
                     col_dst,
-                    vec![0.0; nx],
-                    vec![0.0; ny],
-                    vec![0.0; row_scratch_len],
-                    vec![0.0; col_scratch_len],
-                    vec![0.0; nx * ny],
-                ));
+                    row_buf: vec![0.0; nx],
+                    col_buf: vec![0.0; ny],
+                    row_scratch: vec![0.0; row_scratch_len],
+                    col_scratch: vec![0.0; col_scratch_len],
+                    field: vec![0.0; nx * ny],
+                });
             }
 
-            let (_, _, row_dst, col_dst, row_buf, col_buf, row_scratch, col_scratch, field) =
-                cache.as_mut().unwrap();
+            let DstCache {
+                row_dst,
+                col_dst,
+                row_buf,
+                col_buf,
+                row_scratch,
+                col_scratch,
+                field,
+                ..
+            } = cache.as_mut().unwrap();
 
             field.copy_from_slice(rhs);
 

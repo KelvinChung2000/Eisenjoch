@@ -32,7 +32,7 @@ fn chipdb_with_global_pad() -> ChipDb {
     let root = i32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
     let base = plain.chip_info() as *const _ as usize - root;
     let bel = plain.bel_info(clock_pad(&plain)) as *const BelDataPod as usize;
-    let flags_at = bel - base + 12; // name(4) + type(4) + z(2) + padding(2)
+    let flags_at = bel - base + std::mem::offset_of!(BelDataPod, flags);
     let flags = u32::from_le_bytes(bytes[flags_at..flags_at + 4].try_into().unwrap());
     bytes[flags_at..flags_at + 4].copy_from_slice(&(flags | BelDataPod::FLAG_GLOBAL).to_le_bytes());
     drop(plain);

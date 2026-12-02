@@ -25,6 +25,8 @@ use std::env;
 use std::path::Path;
 use std::time::Instant;
 
+const DEFAULT_BBOX_MARGIN: i32 = 8;
+
 fn required(var: &str) -> String {
     env::var(var).unwrap_or_else(|_| panic!("{var} must be set"))
 }
@@ -179,7 +181,7 @@ fn main() {
             v.parse()
                 .expect("EISENJOCH_ROUTE_BBOX_MARGIN must be an integer")
         })
-        .unwrap_or(8);
+        .unwrap_or(DEFAULT_BBOX_MARGIN);
     eprintln!("bbox_margin: {bbox_margin}");
 
     let cfg = RasterRouterCfg {

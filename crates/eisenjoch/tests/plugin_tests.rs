@@ -1,7 +1,5 @@
 //! Plugin errors, PluginContext, default plugins, PluginManager and custom dispatch.
 
-use std::path::Path;
-
 use eisenjoch::chipdb::testutil::make_test_chipdb;
 use eisenjoch::chipdb::{BelId, ChipDb};
 use eisenjoch::common::{IdString, IdStringPool};
@@ -19,18 +17,6 @@ fn make_test_chipdb_helper() -> ChipDb {
 fn plugin_error_generic_display() {
     let err = PluginError::Generic("something went wrong".into());
     assert_eq!(err.to_string(), "Plugin error: something went wrong");
-}
-
-#[test]
-fn plugin_error_load_display() {
-    let err = PluginError::LoadError("missing symbol".into());
-    assert_eq!(err.to_string(), "Plugin load error: missing symbol");
-}
-
-#[test]
-fn plugin_error_not_found_display() {
-    let err = PluginError::NotFound("my_plugin.so".into());
-    assert_eq!(err.to_string(), "Plugin not found: my_plugin.so");
 }
 
 #[test]
@@ -200,45 +186,6 @@ fn manager_default_construction() {
 #[test]
 fn manager_default_trait() {
     let _mgr = PluginManager::default();
-}
-
-#[test]
-fn manager_load_packer_stub_returns_error() {
-    let mut mgr = PluginManager::new();
-    let result = mgr.load_packer(Path::new("nonexistent.so"));
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        PluginError::LoadError(msg) => {
-            assert!(msg.contains("not yet implemented"));
-        }
-        other => panic!("Expected LoadError, got {:?}", other),
-    }
-}
-
-#[test]
-fn manager_load_placer_stub_returns_error() {
-    let mut mgr = PluginManager::new();
-    let result = mgr.load_placer(Path::new("nonexistent.so"));
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        PluginError::LoadError(msg) => {
-            assert!(msg.contains("not yet implemented"));
-        }
-        other => panic!("Expected LoadError, got {:?}", other),
-    }
-}
-
-#[test]
-fn manager_load_router_stub_returns_error() {
-    let mut mgr = PluginManager::new();
-    let result = mgr.load_router(Path::new("nonexistent.so"));
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        PluginError::LoadError(msg) => {
-            assert!(msg.contains("not yet implemented"));
-        }
-        other => panic!("Expected LoadError, got {:?}", other),
-    }
 }
 
 #[test]

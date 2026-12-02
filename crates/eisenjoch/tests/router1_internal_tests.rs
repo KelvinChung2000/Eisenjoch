@@ -5,7 +5,7 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::net::{
-    apply_route_plan, bind_route, collect_routable_nets, unroute_net, RoutePlan, SinkRoute,
+    apply_route_plan, bind_net_tree, collect_routable_nets, unroute_net, RoutePlan, SinkRoute,
 };
 use eisenjoch::router::router1::{
     compute_route_r1, find_congested_nets, route_net, Router1Cfg, Router1State,
@@ -185,13 +185,15 @@ fn astar_empty_sources_returns_none() {
 }
 
 #[test]
-fn bind_route_records_wires_and_pips() {
+fn bind_net_tree_records_wires_and_pips() {
     let mut ctx = common::make_context();
     let net_name = ctx.id("net_bind");
     let net_idx = ctx.design.add_net(net_name);
     let pip = PipId::new(0, 0);
+    let src_wire = ctx.pip(pip).src_wire().id();
     let dst_wire = ctx.pip(pip).dst_wire().id();
-    bind_route(&mut ctx, net_idx, &[pip]);
+    bind_net_tree(&mut ctx, net_idx, src_wire, [pip]).unwrap();
+    assert_eq!(ctx.net(net_idx).wires()[&src_wire].pip, None);
     assert!(!ctx.wire(dst_wire).is_available());
     assert_eq!(
         ctx.wire(dst_wire).bound_net().map(|n| n.name_id()),
@@ -203,11 +205,13 @@ fn bind_route_records_wires_and_pips() {
 }
 
 #[test]
-fn bind_empty_route() {
+fn bind_net_tree_without_pips_binds_only_the_source() {
     let mut ctx = common::make_context();
     let net_idx = ctx.design.add_net(ctx.id("net_empty"));
-    bind_route(&mut ctx, net_idx, &[]);
-    assert!(ctx.net(net_idx).wires().is_empty());
+    let src_wire = WireId::new(0, 1);
+    bind_net_tree(&mut ctx, net_idx, src_wire, []).unwrap();
+    assert_eq!(ctx.net(net_idx).wires().len(), 1);
+    assert!(ctx.net(net_idx).wires().contains_key(&src_wire));
 }
 
 #[test]

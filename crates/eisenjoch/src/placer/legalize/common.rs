@@ -30,6 +30,38 @@ pub(crate) fn unbind_movable_cells(ctx: &mut Context, idx_to_cell: &[CellId]) {
     }
 }
 
+pub(crate) struct ChildConstraint {
+    pub cell: CellId,
+    pub cell_type: IdString,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub offset_z: i32,
+    pub abs_z: bool,
+}
+
+impl ChildConstraint {
+    pub fn of(ctx: &Context, child_id: CellId) -> Self {
+        let child = ctx.design.cell(child_id);
+        Self {
+            cell: child_id,
+            cell_type: child.cell_type,
+            offset_x: child.constr_x,
+            offset_y: child.constr_y,
+            offset_z: child.constr_z,
+            abs_z: child.constr_abs_z,
+        }
+    }
+
+    pub fn target_loc(&self, root_loc: Loc) -> Loc {
+        let z = if self.abs_z {
+            self.offset_z
+        } else {
+            root_loc.z + self.offset_z
+        };
+        Loc::new(root_loc.x + self.offset_x, root_loc.y + self.offset_y, z)
+    }
+}
+
 /// Place cluster children at exactly `root_loc + (constr_x, constr_y, constr_z)`,
 /// honoring `constr_abs_z`. An unavailable slot is an error, never a fallback to
 /// another BEL, so the caller can try a different root position.
@@ -46,26 +78,11 @@ pub(crate) fn place_cluster_children(
     let root_loc = ctx.bel(root_bel).loc();
 
     for child_id in children {
-        let (child_type, constr_x, constr_y, constr_z, constr_abs_z) = {
-            let child = ctx.design.cell(child_id);
-            (
-                child.cell_type,
-                child.constr_x,
-                child.constr_y,
-                child.constr_z,
-                child.constr_abs_z,
-            )
-        };
-        let want_x = root_loc.x + constr_x;
-        let want_y = root_loc.y + constr_y;
-        let want_z = if constr_abs_z {
-            constr_z
-        } else {
-            root_loc.z + constr_z
-        };
+        let constraint = ChildConstraint::of(ctx, child_id);
+        let want = constraint.target_loc(root_loc);
 
         let candidate = ctx
-            .bucket_bel_at(child_type, Loc::new(want_x, want_y, want_z))
+            .bucket_bel_at(constraint.cell_type, want)
             .filter(|&b| ctx.bel(b).is_available());
 
         // STRONG, as upstream binds cluster-constrained cells, keeps children refinable.
@@ -79,24 +96,24 @@ pub(crate) fn place_cluster_children(
         if !placed {
             let child_name = ctx.name_of(ctx.design.cell(child_id).name).to_owned();
             let root_name = ctx.name_of(ctx.design.cell(cell_id).name).to_owned();
-            let child_type_name = ctx.name_of(child_type).to_owned();
+            let child_type_name = ctx.name_of(constraint.cell_type).to_owned();
             return Err(PlacerError::PlacementFailed(format!(
                 "Cannot place cluster child {} of root {}: required BEL slot \
                  ({},{},{}) of type {} is unavailable (root at ({},{},{}), \
                  constr_offset=({},{},{}){})",
                 child_name,
                 root_name,
-                want_x,
-                want_y,
-                want_z,
+                want.x,
+                want.y,
+                want.z,
                 child_type_name,
                 root_loc.x,
                 root_loc.y,
                 root_loc.z,
-                constr_x,
-                constr_y,
-                constr_z,
-                if constr_abs_z { ", abs_z" } else { "" },
+                constraint.offset_x,
+                constraint.offset_y,
+                constraint.offset_z,
+                if constraint.abs_z { ", abs_z" } else { "" },
             )));
         }
     }
@@ -176,10 +193,6 @@ pub(crate) fn cell_pin_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<
     let mut out = cell_driver_wires(ctx, cell_id, bel);
     out.extend(cell_user_wires(ctx, cell_id, bel));
     out
-}
-
-pub fn cell_pin_wires_pub(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<(WireId, NetId)> {
-    cell_pin_wires(ctx, cell_id, bel)
 }
 
 /// Routing-node ownership claimed by placed cells' BEL-pin wires, driver and
@@ -313,23 +326,16 @@ pub(crate) fn build_cell_pin_template(ctx: &Context, cell_id: CellId) -> CellPin
 /// movable cell before the ring search.
 pub(crate) struct CellLegalityCache {
     pub root_template: CellPinTemplate,
-    /// `(child_id, child_cell_type, constr_x, constr_y, constr_z, constr_abs_z, template)`
-    pub children: Vec<(CellId, IdString, i32, i32, i32, bool, CellPinTemplate)>,
+    pub children: Vec<(ChildConstraint, CellPinTemplate)>,
 }
 
 pub(crate) fn build_cell_legality_cache(ctx: &Context, root_id: CellId) -> CellLegalityCache {
     let root_template = build_cell_pin_template(ctx, root_id);
-    let mut children: Vec<(CellId, IdString, i32, i32, i32, bool, CellPinTemplate)> = Vec::new();
+    let mut children: Vec<(ChildConstraint, CellPinTemplate)> = Vec::new();
     if let Some(cluster) = ctx.design.clusters.get(&root_id) {
         for &child_id in &cluster.constr_children {
-            let child = ctx.design.cell(child_id);
             children.push((
-                child_id,
-                child.cell_type,
-                child.constr_x,
-                child.constr_y,
-                child.constr_z,
-                child.constr_abs_z,
+                ChildConstraint::of(ctx, child_id),
                 build_cell_pin_template(ctx, child_id),
             ));
         }
@@ -356,11 +362,9 @@ pub(crate) fn cluster_is_legal_cached(
         return true;
     }
     let root_loc = ctx.bel(root_bel).loc();
-    for (_, child_type, cx, cy, cz, abs_z, child_template) in &cache.children {
-        let want_x = root_loc.x + cx;
-        let want_y = root_loc.y + cy;
-        let want_z = if *abs_z { *cz } else { root_loc.z + cz };
-        let Some(child_bel) = ctx.bucket_bel_at(*child_type, Loc::new(want_x, want_y, want_z))
+    for (constraint, child_template) in &cache.children {
+        let Some(child_bel) =
+            ctx.bucket_bel_at(constraint.cell_type, constraint.target_loc(root_loc))
         else {
             return false;
         };
@@ -389,24 +393,9 @@ pub(crate) fn cluster_is_legal(
     let root_loc = ctx.bel(root_bel).loc();
     let children: Vec<CellId> = cluster.constr_children.clone();
     for child_id in children {
-        let (child_type, constr_x, constr_y, constr_z, constr_abs_z) = {
-            let child = ctx.design.cell(child_id);
-            (
-                child.cell_type,
-                child.constr_x,
-                child.constr_y,
-                child.constr_z,
-                child.constr_abs_z,
-            )
-        };
-        let want_x = root_loc.x + constr_x;
-        let want_y = root_loc.y + constr_y;
-        let want_z = if constr_abs_z {
-            constr_z
-        } else {
-            root_loc.z + constr_z
-        };
-        let Some(child_bel) = ctx.bucket_bel_at(child_type, Loc::new(want_x, want_y, want_z))
+        let constraint = ChildConstraint::of(ctx, child_id);
+        let Some(child_bel) =
+            ctx.bucket_bel_at(constraint.cell_type, constraint.target_loc(root_loc))
         else {
             return false;
         };

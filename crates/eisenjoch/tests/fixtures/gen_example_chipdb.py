@@ -42,14 +42,11 @@ def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
 # Includes the edge IOBs.
 X = 10
 Y = 10
-K = 6
-N = 8
-# local wires per tile
-Wl = N * (K + 1) + 16
-# 1/Fc: one PIP every Si wires for BEL inputs, local wires and neighbours
-Si = 6
-Sq = 6
-Sl = 1
+LUT_INPUTS = 6
+SLICES_PER_TILE = 8
+LOCAL_WIRES_PER_TILE = SLICES_PER_TILE * (LUT_INPUTS + 1) + 16
+INPUT_PIP_STRIDE = 6
+OUTPUT_PIP_STRIDE = 6
 
 dirs = [  # name, dx, dy
     ("N", 0, -1),
@@ -66,23 +63,30 @@ dirs = [  # name, dx, dy
 def create_switch_matrix(tt: TileType, inputs: list[str], outputs: list[str]):
     tt.create_wire("GND", "GND", const_value="GND")
     tt.create_wire("VCC", "VCC", const_value="VCC")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         tt.create_wire(f"SWITCH{i}", "SWITCH")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         for d, dx, dy in dirs:
             tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
     for i, w in enumerate(inputs):
-        for j in range((i % Si), Wl, Si):
+        for j in range((i % INPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, INPUT_PIP_STRIDE):
             create_pip(tt, f"SWITCH{j}", w, timing_class="SWINPUT")
     for i, w in enumerate(outputs):
-        for j in range((i % Sq), Wl, Sq):
+        for j in range(
+            (i % OUTPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, OUTPUT_PIP_STRIDE
+        ):
             create_pip(tt, w, f"SWITCH{j}", timing_class="SWINPUT")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         create_pip(tt, "GND", f"SWITCH{i}")
         create_pip(tt, "VCC", f"SWITCH{i}")
-    for i in range(Wl):
+    for i in range(LOCAL_WIRES_PER_TILE):
         for j, (d, dx, dy) in enumerate(dirs):
-            create_pip(tt, f"{d}{(i + j) % Wl}", f"SWITCH{i}", timing_class="SWNEIGH")
+            create_pip(
+                tt,
+                f"{d}{(i + j) % LOCAL_WIRES_PER_TILE}",
+                f"SWITCH{i}",
+                timing_class="SWNEIGH",
+            )
     if not tt.has_wire("CLK"):
         tt.create_wire("CLK", "TILE_CLK")
     tt.create_wire("CLK_PREV", "CLK_ROUTE")
@@ -95,8 +99,8 @@ def create_logic_tiletype(chip: Chip):
     tt = chip.create_tile_type("LOGIC")
     inputs = []
     outputs = []
-    for i in range(N):
-        for j in range(K):
+    for i in range(SLICES_PER_TILE):
+        for j in range(LUT_INPUTS):
             inputs.append(f"L{i}_I{j}")
             tt.create_wire(f"L{i}_I{j}", "LUT_INPUT")
         tt.create_wire(f"L{i}_D", "FF_DATA")
@@ -104,13 +108,13 @@ def create_logic_tiletype(chip: Chip):
         tt.create_wire(f"L{i}_Q", "FF_OUT")
         outputs += [f"L{i}_O", f"L{i}_Q"]
     tt.create_wire("CLK", "TILE_CLK")
-    for i in range(N):
+    for i in range(SLICES_PER_TILE):
         lut = create_bel(tt, f"L{i}_LUT", "LUT6", z=(i * 2 + 0))
-        for j in range(K):
+        for j in range(LUT_INPUTS):
             tt.add_bel_pin(lut, f"I[{j}]", f"L{i}_I{j}", PinType.INPUT)
         tt.add_bel_pin(lut, "F", f"L{i}_O", PinType.OUTPUT)
         create_pip(tt, f"L{i}_O", f"L{i}_D")
-        create_pip(tt, f"L{i}_I{K - 1}", f"L{i}_D")
+        create_pip(tt, f"L{i}_I{LUT_INPUTS - 1}", f"L{i}_D")
         ff = create_bel(tt, f"L{i}_FF", "DFF", z=(i * 2 + 1))
         tt.add_bel_pin(ff, "D", f"L{i}_D", PinType.INPUT)
         tt.add_bel_pin(ff, "CLK", "CLK", PinType.INPUT)
@@ -148,28 +152,28 @@ def create_io_tiletype(chip: Chip):
 
 
 def create_bram_tiletype(chip: Chip):
-    Aw = 9
-    Dw = 16
+    addr_bits = 9
+    data_bits = 16
 
     tt = chip.create_tile_type("BRAM")
-    inputs = [f"RAM_WA{i}" for i in range(Aw)]
-    inputs += [f"RAM_RA{i}" for i in range(Aw)]
-    inputs += [f"RAM_WE{i}" for i in range(Dw // 8)]
-    inputs += [f"RAM_DI{i}" for i in range(Dw)]
-    outputs = [f"RAM_DO{i}" for i in range(Dw)]
+    inputs = [f"RAM_WA{i}" for i in range(addr_bits)]
+    inputs += [f"RAM_RA{i}" for i in range(addr_bits)]
+    inputs += [f"RAM_WE{i}" for i in range(data_bits // 8)]
+    inputs += [f"RAM_DI{i}" for i in range(data_bits)]
+    outputs = [f"RAM_DO{i}" for i in range(data_bits)]
     for w in inputs:
         tt.create_wire(w, "RAM_IN")
     for w in outputs:
         tt.create_wire(w, "RAM_OUT")
     tt.create_wire("CLK", "TILE_CLK")
-    ram = create_bel(tt, "RAM", f"BRAM_{2**Aw}X{Dw}", z=0)
+    ram = create_bel(tt, "RAM", f"BRAM_{2**addr_bits}X{data_bits}", z=0)
     tt.add_bel_pin(ram, "CLK", "CLK", PinType.INPUT)
-    for i in range(Aw):
+    for i in range(addr_bits):
         tt.add_bel_pin(ram, f"WA[{i}]", f"RAM_WA{i}", PinType.INPUT)
         tt.add_bel_pin(ram, f"RA[{i}]", f"RAM_RA{i}", PinType.INPUT)
-    for i in range(Dw // 8):
+    for i in range(data_bits // 8):
         tt.add_bel_pin(ram, f"WE[{i}]", f"RAM_WE{i}", PinType.INPUT)
-    for i in range(Dw):
+    for i in range(data_bits):
         tt.add_bel_pin(ram, f"DI[{i}]", f"RAM_DI{i}", PinType.INPUT)
         tt.add_bel_pin(ram, f"DO[{i}]", f"RAM_DO{i}", PinType.OUTPUT)
     create_switch_matrix(tt, inputs, outputs)
@@ -201,13 +205,15 @@ def create_nodes(ch):
     for y in range(Y):
         for x in range(X):
             if not is_corner(x, y):
-                local_nodes = [[NodeWire(x, y, f"SWITCH{i}")] for i in range(Wl)]
+                local_nodes = [
+                    [NodeWire(x, y, f"SWITCH{i}")] for i in range(LOCAL_WIRES_PER_TILE)
+                ]
                 for d, dx, dy in dirs:
                     x1 = x - dx
                     y1 = y - dy
                     if x1 < 0 or x1 >= X or y1 < 0 or y1 >= Y or is_corner(x1, y1):
                         continue
-                    for i in range(Wl):
+                    for i in range(LOCAL_WIRES_PER_TILE):
                         local_nodes[i].append(NodeWire(x1, y1, f"{d}{i}"))
                 for n in local_nodes:
                     ch.add_node(n)
@@ -250,7 +256,7 @@ def set_timings(ch):
         out_res=TimingValue(1200),
     )
     lut = ch.timing.add_cell_variant(speed, "LUT6")
-    for j in range(K):
+    for j in range(LUT_INPUTS):
         late = 150 + j * 15
         lut.add_comb_arc(
             f"I[{j}]",

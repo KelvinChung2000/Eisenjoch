@@ -16,9 +16,6 @@ fn context_creation() {
     let ctx = common::make_context();
     assert_eq!(ctx.chipdb().width(), 2);
     assert_eq!(ctx.chipdb().height(), 2);
-    assert!(!ctx.verbose());
-    assert!(!ctx.debug());
-    assert!(!ctx.force());
 }
 
 #[test]

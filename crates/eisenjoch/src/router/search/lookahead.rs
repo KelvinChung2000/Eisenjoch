@@ -15,6 +15,23 @@ pub type LookaheadClass = u32;
 /// No class known: no reachability gating, and the loosest-rate class for h.
 pub const UNKNOWN_CLASS: LookaheadClass = LookaheadClass::MAX;
 
+const LONGLINE_REACH_TILES: i32 = 13;
+
+/// A representative-tile pip before span costing. `None` in its slot marks a pip
+/// with no valid source or destination wire.
+struct RawPip {
+    orig_cost: i64,
+    span: i64,
+    src_wire: i32,
+}
+
+/// A pip under the lookahead's span-aware cost.
+struct RatedPip {
+    cost: i64,
+    span: i64,
+    src_wire: i32,
+}
+
 pub struct Lookahead {
     /// Per-class min cost per tile, as a (num, den) rational so floor division stays admissible.
     rates: Vec<(i64, i64)>,
@@ -36,20 +53,20 @@ impl Lookahead {
         let h = chipdb.height();
         let num_tile_types = chipdb.num_tile_types();
 
-        // Prefer an interior representative per tile type so longline spans aren't
-        // truncated by the chip edge.
-        const REP_MARGIN: i32 = 13;
         let is_interior = |tile: i32| -> bool {
             let (x, y) = chipdb.tile_xy(tile);
-            x >= REP_MARGIN && x < w - REP_MARGIN && y >= REP_MARGIN && y < h - REP_MARGIN
+            x >= LONGLINE_REACH_TILES
+                && x < w - LONGLINE_REACH_TILES
+                && y >= LONGLINE_REACH_TILES
+                && y < h - LONGLINE_REACH_TILES
         };
-        let mut rep_of_type: Vec<Option<i32>> = vec![None; num_tile_types];
+        let mut interior_rep_of_type: Vec<Option<i32>> = vec![None; num_tile_types];
         for tile in 0..(w * h) {
             let tt = chipdb.tile_type_index(tile) as usize;
-            match rep_of_type[tt] {
-                None => rep_of_type[tt] = Some(tile),
+            match interior_rep_of_type[tt] {
+                None => interior_rep_of_type[tt] = Some(tile),
                 Some(curr) if !is_interior(curr) && is_interior(tile) => {
-                    rep_of_type[tt] = Some(tile);
+                    interior_rep_of_type[tt] = Some(tile);
                 }
                 _ => {}
             }
@@ -74,7 +91,9 @@ impl Lookahead {
 
         let mut node_share: FxHashMap<(usize, i32), Vec<(usize, i32)>> = FxHashMap::default();
         for tt in 0..num_tile_types {
-            let Some(rep) = rep_of_type[tt] else { continue };
+            let Some(rep) = interior_rep_of_type[tt] else {
+                continue;
+            };
             for wi in 0..wires_per_tt[tt] {
                 let wire = WireId::new(rep, wi as i32);
                 let mut peers: Vec<(usize, i32)> = Vec::new();
@@ -95,7 +114,7 @@ impl Lookahead {
         let mut class_seeds: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
         let mut class_name_map: FxHashMap<i32, String> = FxHashMap::default();
         for tt in 0..num_tile_types {
-            if rep_of_type[tt].is_none() {
+            if interior_rep_of_type[tt].is_none() {
                 continue;
             }
             let bels = chipdb.tile_type_by_index(tt as i32).bels.get();
@@ -124,9 +143,8 @@ impl Lookahead {
             }
         }
 
-        // Per (tile type, pip): (orig_cost, span, src_wire); src_wire = -1 marks an invalid pip.
-        let mut pip_raw: Vec<Vec<(i64, i64, i32)>> = Vec::with_capacity(num_tile_types);
-        for (tt, &rep) in rep_of_type.iter().enumerate() {
+        let mut pip_raw: Vec<Vec<Option<RawPip>>> = Vec::with_capacity(num_tile_types);
+        for (tt, &rep) in interior_rep_of_type.iter().enumerate() {
             let Some(rep_tile) = rep else {
                 pip_raw.push(Vec::new());
                 continue;
@@ -138,7 +156,7 @@ impl Lookahead {
                 let src: i32 = unsafe { read_packed!(*pip, src_wire) };
                 let dst_wi: i32 = unsafe { read_packed!(*pip, dst_wire) };
                 if dst_wi < 0 {
-                    data.push((0, 1, -1));
+                    data.push(None);
                     continue;
                 }
                 let pid = PipId::new(rep_tile, pip_idx as i32);
@@ -152,48 +170,62 @@ impl Lookahead {
                         max_span = s;
                     }
                 });
-                data.push((cost, max_span.max(1), src));
+                data.push((src >= 0).then_some(RawPip {
+                    orig_cost: cost,
+                    span: max_span.max(1),
+                    src_wire: src,
+                }));
             }
             pip_raw.push(data);
         }
 
         // The sqrt(span) wire-RC term keeps long-span pips from looking almost free to A*;
         // router and lookahead share these costs, so g and h stay in the same units.
-        let mut base_1span_cost: i64 = i64::MAX;
+        let mut cheapest_span1_pip_cost: i64 = i64::MAX;
         for raw in &pip_raw {
-            for &(cost, span, src) in raw {
-                if src < 0 || span != 1 {
+            for pip in raw.iter().flatten() {
+                if pip.span != 1 {
                     continue;
                 }
-                if cost < base_1span_cost {
-                    base_1span_cost = cost;
+                if pip.orig_cost < cheapest_span1_pip_cost {
+                    cheapest_span1_pip_cost = pip.orig_cost;
                 }
             }
         }
-        if base_1span_cost == i64::MAX {
-            base_1span_cost = 1;
+        if cheapest_span1_pip_cost == i64::MAX {
+            cheapest_span1_pip_cost = 1;
         }
         eprintln!(
             "Lookahead pip-cost model: cost = {}*sqrt(span) + orig_delay/span",
-            base_1span_cost,
+            cheapest_span1_pip_cost,
         );
 
         let mut pip_costs: Vec<Vec<i64>> = Vec::with_capacity(num_tile_types);
-        let mut pip_rate_data: Vec<Vec<(i64, i64, i32)>> = Vec::with_capacity(num_tile_types);
+        let mut pip_rate_data: Vec<Vec<Option<RatedPip>>> = Vec::with_capacity(num_tile_types);
         for raw in &pip_raw {
             let mut costs: Vec<i64> = Vec::with_capacity(raw.len());
-            let mut rated: Vec<(i64, i64, i32)> = Vec::with_capacity(raw.len());
-            for &(orig_cost, span, src) in raw {
-                if src < 0 {
+            let mut rated: Vec<Option<RatedPip>> = Vec::with_capacity(raw.len());
+            for pip in raw {
+                let Some(&RawPip {
+                    orig_cost,
+                    span,
+                    src_wire,
+                }) = pip.as_ref()
+                else {
                     costs.push(1);
-                    rated.push((0, 1, -1));
+                    rated.push(None);
                     continue;
-                }
-                let wire_rc = (base_1span_cost as f64 * (span as f64).sqrt()).floor() as i64;
+                };
+                let wire_rc =
+                    (cheapest_span1_pip_cost as f64 * (span as f64).sqrt()).floor() as i64;
                 let amort_mux = orig_cost / span;
                 let new_cost = (wire_rc + amort_mux).max(1);
                 costs.push(new_cost);
-                rated.push((new_cost, span, src));
+                rated.push(Some(RatedPip {
+                    cost: new_cost,
+                    span,
+                    src_wire,
+                }));
             }
             pip_costs.push(costs);
             pip_rate_data.push(rated);
@@ -247,11 +279,13 @@ impl Lookahead {
             let mut best_den: i64 = 1;
             let mut pips_in_class = 0usize;
             for tt in 0..num_tile_types {
-                for &(cost, span, src) in &pip_rate_data[tt] {
-                    if src < 0 {
-                        continue;
-                    }
-                    let su = src as usize;
+                for &RatedPip {
+                    cost,
+                    span,
+                    src_wire,
+                } in pip_rate_data[tt].iter().flatten()
+                {
+                    let su = src_wire as usize;
                     if su >= reach_bits[tt].len() || !reach_bits[tt][su] {
                         continue;
                     }

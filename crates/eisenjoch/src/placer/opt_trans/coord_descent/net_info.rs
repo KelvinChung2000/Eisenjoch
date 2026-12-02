@@ -271,11 +271,44 @@ impl CellNetMap {
     }
 }
 
+pub(super) const HIST_BUCKETS: usize = 6;
+pub(super) const SETTLE_HIST_LABELS: [&str; HIST_BUCKETS] =
+    ["<100", "<1k", "<5k", "<20k", "<60k", ">=60k"];
+pub(super) const FANOUT_HIST_LABELS: [&str; HIST_BUCKETS] = [
+    "fan1",
+    "fan2-4",
+    "fan5-16",
+    "fan17-64",
+    "fan65-256",
+    "fan>256",
+];
+
+pub(super) fn settle_hist_bucket(settle_len: u64) -> usize {
+    match settle_len {
+        0..=99 => 0,
+        100..=999 => 1,
+        1_000..=4_999 => 2,
+        5_000..=19_999 => 3,
+        20_000..=59_999 => 4,
+        _ => 5,
+    }
+}
+
+pub(super) fn fanout_hist_bucket(n_sinks: usize) -> usize {
+    match n_sinks {
+        0..=1 => 0,
+        2..=4 => 1,
+        5..=16 => 2,
+        17..=64 => 3,
+        65..=256 => 4,
+        _ => 5,
+    }
+}
+
 pub(super) struct SolveAccum {
     pub(super) edge_usage: Vec<f64>,
     pub(super) energy: f64,
     pub(super) stats: PathStats,
-    pub(super) diag_corridor_fallback: u64,
     /// Nets whose sink-bounded cap armed; the rest pay the full corridor settle cost.
     pub(super) diag_cap_armed: u64,
     pub(super) diag_solves: u64,
@@ -287,13 +320,12 @@ pub(super) struct SolveAccum {
     pub(super) diag_load_nz_sum: u64,
     pub(super) diag_heur_prune_sum: u64,
     pub(super) diag_load_mat_sum: u64,
-    /// Nets and their settles bucketed by settled-node count:
-    /// [<100, <1k, <5k, <20k, <60k, >=60k].
-    pub(super) diag_hist_nets: [u64; 6],
-    pub(super) diag_hist_settles: [u64; 6],
-    /// The same split by fanout: [1, 2-4, 5-16, 17-64, 65-256, >256] sinks.
-    pub(super) diag_fan_nets: [u64; 6],
-    pub(super) diag_fan_settles: [u64; 6],
+    /// Nets and their settles bucketed by [`settle_hist_bucket`].
+    pub(super) diag_hist_nets: [u64; HIST_BUCKETS],
+    pub(super) diag_hist_settles: [u64; HIST_BUCKETS],
+    /// The same split by [`fanout_hist_bucket`].
+    pub(super) diag_fan_nets: [u64; HIST_BUCKETS],
+    pub(super) diag_fan_settles: [u64; HIST_BUCKETS],
     /// Pooled workspace checkouts by the rayon map-init closure.
     pub(super) diag_init_count: u32,
 }
@@ -385,25 +417,12 @@ pub(super) struct NameFilteredNets {
 
 impl NameFilteredNets {
     pub(super) fn new(ctx: &Context, alive_net_ids: &[NetId], cfg: &OptTransPlacerCfg) -> Self {
-        let skip_constants = cfg.skip_constants;
-        let skip_clocks = cfg.skip_clocks || cfg.exclude_globals;
         let nets = alive_net_ids
             .iter()
             .copied()
             .filter_map(|net_id| {
                 let net_name = ctx.name_of(ctx.design.net(net_id).name);
-                if skip_constants
-                    && (net_name == "$PACKER_GND_NET" || net_name == "$PACKER_VCC_NET")
-                {
-                    return None;
-                }
-                if skip_clocks {
-                    let lower = net_name.to_ascii_lowercase();
-                    if lower.contains("clk") || lower.contains("clock") {
-                        return None;
-                    }
-                }
-                Some((net_id, Arc::from(net_name)))
+                (!cfg.net_filter.skips_name(net_name)).then(|| (net_id, Arc::from(net_name)))
             })
             .collect();
         Self { nets }

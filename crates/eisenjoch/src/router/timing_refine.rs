@@ -17,6 +17,12 @@ use crate::{
 use anyhow::{bail, ensure, Context as _, Result};
 use std::collections::{HashMap, VecDeque};
 
+const REFINE_VISIT_LIMIT: usize = 20_000;
+
+fn is_constant_driver(cell_type: &str) -> bool {
+    matches!(cell_type, "GND_DRV" | "VCC_DRV")
+}
+
 fn topological_cells(ctx: &Context) -> Result<Vec<CellId>> {
     let cells: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
     let mut incoming: HashMap<_, usize> = cells.iter().map(|&id| (id, 0)).collect();
@@ -110,7 +116,7 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
                 .driver_cell_port()
                 .context("input net without driver")?;
             // Constant drivers do not launch input-to-output timing paths.
-            if matches!(ctx.cell(driver.cell).cell_type(), "GND_DRV" | "VCC_DRV") {
+            if is_constant_driver(ctx.cell(driver.cell).cell_type()) {
                 continue;
             }
             let Some(mut at) = arrivals
@@ -250,7 +256,7 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
     unroute_net(ctx, net);
     let sources = [source_wire].into_iter().collect();
     let options = AStarOptions {
-        visit_limit: VisitBudget::Limit(20_000),
+        visit_limit: VisitBudget::Limit(REFINE_VISIT_LIMIT),
         retain_trace: false,
         ..AStarOptions::default()
     };
@@ -262,13 +268,8 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
             break;
         };
         let after: DelayT = pips.iter().map(|&p| model.pip_cost(ctx, p)).sum();
-        if after > before
-            || pips.iter().any(|&p| {
-                parents
-                    .insert(ctx.chipdb().pip_dst_wire(p), p)
-                    .is_some_and(|old| old != p)
-            })
-        {
+        let slower = after > before;
+        if slower || forks_existing_tree(ctx, &mut parents, &pips) {
             break;
         }
         improved |= after < before;
@@ -289,6 +290,19 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
     }
     apply_route_plan(ctx, &old).unwrap();
     false
+}
+
+/// Records each pip as its destination wire's parent.
+fn forks_existing_tree(
+    ctx: &Context,
+    parents: &mut HashMap<WireId, PipId>,
+    pips: &[PipId],
+) -> bool {
+    pips.iter().any(|&p| {
+        parents
+            .insert(ctx.chipdb().pip_dst_wire(p), p)
+            .is_some_and(|old| old != p)
+    })
 }
 
 /// Modeled timing after a route-refinement pass. Pass zero describes the input.

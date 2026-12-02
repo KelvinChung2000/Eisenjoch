@@ -5,6 +5,8 @@ use crate::context::Context;
 use crate::netlist::NetId;
 use rayon::prelude::*;
 
+const WIRES_PER_EDGE_TRACK: f64 = 4.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
     /// Crosses an east edge.
@@ -73,8 +75,8 @@ pub fn bresenham_line_into(points: &mut Vec<(i32, i32)>, x0: i32, y0: i32, x1: i
     }
 }
 
-/// `(east, south)` edge capacity per tile, `max(nwires / 4, 1)`: the generic
-/// chipdb has no per-direction wire types.
+/// `(east, south)` edge capacity per tile, `max(nwires / WIRES_PER_EDGE_TRACK, 1)`:
+/// the generic chipdb has no per-direction wire types.
 pub fn compute_tile_capacities(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
     let w = ctx.chipdb().width();
     let h = ctx.chipdb().height();
@@ -88,7 +90,7 @@ pub fn compute_tile_capacities(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) 
             let tile_idx = ty * w + tx;
             let tt = ctx.chipdb().tile_type(tile_idx);
             let nwires = tt.wires.get().len() as f64;
-            let cap = (nwires / 4.0).max(1.0);
+            let cap = (nwires / WIRES_PER_EDGE_TRACK).max(1.0);
             h_capacity[ty as usize][tx as usize] = cap;
             v_capacity[ty as usize][tx as usize] = cap;
         }

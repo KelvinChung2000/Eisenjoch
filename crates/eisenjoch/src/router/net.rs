@@ -58,38 +58,54 @@ pub fn resolve_source_wire(
 /// Binds the plan atomically: if any wire (or node-equivalent) belongs to another
 /// net, returns that wire and changes nothing.
 pub fn apply_route_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), WireId> {
+    let pips = plan
+        .sink_routes
+        .iter()
+        .flat_map(|sink| sink.pips.iter().copied());
+    bind_net_tree(ctx, plan.net, plan.source_wire, pips)
+}
+
+/// Binds `source_wire` and every pip of a routing tree to `net` atomically: if any
+/// wire (or node-equivalent) belongs to another net, returns that wire and
+/// changes nothing.
+pub fn bind_net_tree<I>(
+    ctx: &mut Context,
+    net: NetId,
+    source_wire: WireId,
+    pips: I,
+) -> Result<(), WireId>
+where
+    I: IntoIterator<Item = PipId>,
+    I::IntoIter: Clone,
+{
+    let pips = pips.into_iter();
     // Check everything first: a rollback would unbind reused wires and destroy
     // older reservations or tree branches.
-    let pips = || {
-        plan.sink_routes
-            .iter()
-            .flat_map(|sink| sink.pips.iter().copied())
-    };
     let db = ctx.chipdb();
-    let wires = std::iter::once(plan.source_wire).chain(pips().map(|pip| db.pip_dst_wire(pip)));
+    let wires = std::iter::once(source_wire).chain(pips.clone().map(|pip| db.pip_dst_wire(pip)));
     for wire in wires {
         if ctx
             .wire_binding(wire)
-            .is_some_and(|(owner, _)| owner != plan.net)
+            .is_some_and(|(owner, _)| owner != net)
         {
             return Err(wire);
         }
     }
 
-    if ctx.wire_binding(plan.source_wire).is_none() {
-        ctx.bind_wire(plan.source_wire, plan.net, PlaceStrength::Strong);
+    if ctx.wire_binding(source_wire).is_none() {
+        ctx.bind_wire(source_wire, net, PlaceStrength::Strong);
     }
-    if !ctx.net(plan.net).wires().contains_key(&plan.source_wire) {
+    if !ctx.net(net).wires().contains_key(&source_wire) {
         ctx.design
-            .net_edit(plan.net)
-            .add_wire(plan.source_wire, None, PlaceStrength::Strong);
+            .net_edit(net)
+            .add_wire(source_wire, None, PlaceStrength::Strong);
     }
-    for pip in pips() {
+    for pip in pips {
         let dst = ctx.chipdb().pip_dst_wire(pip);
-        ctx.bind_wire(dst, plan.net, PlaceStrength::Strong);
-        ctx.bind_pip(pip, plan.net, PlaceStrength::Strong);
+        ctx.bind_wire(dst, net, PlaceStrength::Strong);
+        ctx.bind_pip(pip, net, PlaceStrength::Strong);
         ctx.design
-            .net_edit(plan.net)
+            .net_edit(net)
             .add_wire(dst, Some(pip), PlaceStrength::Strong);
     }
     Ok(())
@@ -103,17 +119,6 @@ pub fn collect_routable_nets(ctx: &Context) -> Vec<NetId> {
             net.is_alive() && net.has_driver() && net.num_users() > 0
         })
         .collect()
-}
-
-pub fn bind_route(ctx: &mut Context, net_idx: NetId, path: &[PipId]) {
-    for &pip in path {
-        let dst_wire = ctx.pip(pip).dst_wire().id();
-        ctx.bind_pip(pip, net_idx, PlaceStrength::Strong);
-        ctx.bind_wire(dst_wire, net_idx, PlaceStrength::Strong);
-        ctx.design
-            .net_edit(net_idx)
-            .add_wire(dst_wire, Some(pip), PlaceStrength::Strong);
-    }
 }
 
 pub fn unroute_net(ctx: &mut Context, net_idx: NetId) {

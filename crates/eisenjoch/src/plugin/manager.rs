@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use crate::chipdb::ChipDb;
 use crate::common::{IdString, IdStringPool};
 use crate::netlist::Design;
@@ -12,12 +10,6 @@ use super::traits::{
 pub enum PluginError {
     #[error("Plugin error: {0}")]
     Generic(String),
-
-    #[error("Plugin load error: {0}")]
-    LoadError(String),
-
-    #[error("Plugin not found: {0}")]
-    NotFound(String),
 }
 
 /// The only window plugins get onto the design and chipdb, kept small so a
@@ -79,27 +71,6 @@ impl PluginManager {
             placer: Box::new(DefaultPlacerHooks),
             router: Box::new(DefaultRouterHooks),
         }
-    }
-
-    /// Unimplemented: always returns [`PluginError::LoadError`].
-    pub fn load_packer(&mut self, _path: &Path) -> Result<(), PluginError> {
-        Err(PluginError::LoadError(
-            "Native plugin loading not yet implemented".into(),
-        ))
-    }
-
-    /// Unimplemented: always returns [`PluginError::LoadError`].
-    pub fn load_placer(&mut self, _path: &Path) -> Result<(), PluginError> {
-        Err(PluginError::LoadError(
-            "Native plugin loading not yet implemented".into(),
-        ))
-    }
-
-    /// Unimplemented: always returns [`PluginError::LoadError`].
-    pub fn load_router(&mut self, _path: &Path) -> Result<(), PluginError> {
-        Err(PluginError::LoadError(
-            "Native plugin loading not yet implemented".into(),
-        ))
     }
 
     pub fn set_packer(&mut self, packer: Box<dyn PackerPlugin>) {

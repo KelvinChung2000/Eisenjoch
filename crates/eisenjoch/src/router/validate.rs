@@ -1,8 +1,8 @@
 //! Post-route checks: validate every routed net against the cell netlist, find
 //! wires that more than one net claims, and diagnose a net no search can route.
 
-use crate::chipdb::{PipId, WireId};
-use crate::context::Context;
+use crate::chipdb::{ChipDb, PipId, WireId};
+use crate::context::{Context, Net};
 use crate::netlist::NetId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -217,8 +217,6 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
                 continue;
             }
 
-            // A constant net's chain may end at any tile's tied wire with the same
-            // `const_value`, not only the driver's; see `find_local_const_pip`.
             let source_const_value = chipdb.wire_info(source_wire).const_value;
             let mut cur = sink_wire;
             let mut seen: FxHashSet<WireId> = FxHashSet::default();
@@ -229,10 +227,7 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
                     reached_source = true;
                     break;
                 }
-                if source_const_value != 0
-                    && chipdb.wire_info(cur).const_value == source_const_value
-                    && net.wires().contains_key(&cur)
-                {
+                if is_tied_const_anchor(chipdb, &net, cur, source_const_value) {
                     reached_source = true;
                     break;
                 }
@@ -352,6 +347,14 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
     );
 
     Err(super::RouterError::ValidationFailed(out))
+}
+
+/// A constant net's chain may end at any tile's tied wire with the same
+/// `const_value`, not only the driver's; see `find_local_const_pip`.
+fn is_tied_const_anchor(chipdb: &ChipDb, net: &Net<'_>, wire: WireId, const_value: i32) -> bool {
+    const_value != 0
+        && chipdb.wire_info(wire).const_value == const_value
+        && net.wires().contains_key(&wire)
 }
 
 /// Prints to stderr, per driver-sink pair, an unpenalized unbounded A* attempt and,

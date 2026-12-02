@@ -9,7 +9,7 @@ use eisenjoch::frontend::{parse_routed_json, AttributeFault, RoutedAttribute};
 use eisenjoch::netlist::{CellId, Cluster, Design, NetId, Property, Rect};
 use eisenjoch::output::routed_json::{reopen, routed_json, ReopenError, RoutedJsonError};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
-use eisenjoch::router::net::{bind_route, collect_routable_nets, unroute_net};
+use eisenjoch::router::net::{bind_net_tree, collect_routable_nets, unroute_net};
 use eisenjoch::router::router2::Router2Cfg;
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::Router2;
@@ -43,11 +43,7 @@ fn routed_lut(ctx: &mut Context) {
     let net = add_net(ctx, "o");
     drive(ctx, net, lut, "O");
     let source = ctx.chipdb().pip_src_wire(pip);
-    ctx.bind_wire(source, net, PlaceStrength::Strong);
-    ctx.design
-        .net_edit(net)
-        .add_wire(source, None, PlaceStrength::Strong);
-    bind_route(ctx, net, &[pip]);
+    bind_net_tree(ctx, net, source, [pip]).expect("wires are free");
 }
 
 fn top_module(json: &Value) -> &Value {

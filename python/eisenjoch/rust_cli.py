@@ -36,7 +36,8 @@ def main(
     json: Path | None = typer.Option(None, "--json", help="Input Yosys JSON netlist"),
     placer: str = typer.Option("heap", help="Placer algorithm [heap|sa]"),
     router: str = typer.Option(
-        "router2", help="Router algorithm [router1|router2|raster|native-router2]"
+        "router2",
+        help="Router algorithm [router1|router2|raster|corridor|native-router2]",
     ),
     native_router2: Path | None = typer.Option(
         None, help="Path to a Python-enabled nextpnr-generic executable"
@@ -328,13 +329,9 @@ def main(
             typer.echo(f"Wrote SDF to {sdf}")
 
     if fasm is not None:
-        from fasm_toolkit.errors import FasmError
-
-        from eisenjoch.fasm_export import write_fasm
-
         try:
-            write_fasm(ctx.fasm_features(), fasm)
-        except (*EISENJOCH_ERRORS, FasmError) as e:
+            fasm.write_text(ctx.fasm_text())
+        except EISENJOCH_ERRORS as e:
             typer.echo(f"Error writing FASM: {e}", err=True)
             raise typer.Exit(1)
         if verbose:

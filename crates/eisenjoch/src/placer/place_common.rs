@@ -50,6 +50,9 @@ fn cell_ids(ctx: &Context) -> Vec<CellId> {
 /// Dominates any real offset sum.
 const UNPLACED_DISTANCE: i32 = 100000;
 
+const MAX_TIMING_WEIGHT: f64 = 5.0;
+const SLACK_FALLOFF_NS: f64 = 5.0;
+
 /// HPWL of one net, optionally timing-weighted, accumulating negative slack
 /// into `tns`. Zero for global-buffer drivers: they use dedicated routing, and
 /// costing them would drag placement toward the clock source.
@@ -113,7 +116,8 @@ pub fn get_net_metric(
     let hpwl = ((ymax - ymin) + (xmax - xmin)) as f64;
     let wirelength = if timing_driven {
         // Truncated, not rounded, exactly as upstream's cast.
-        (hpwl * 5.0_f64.min(1.0 + (-ctx.delay_ns(worst_slack) / 5.0).exp())) as WirelenT
+        (hpwl * MAX_TIMING_WEIGHT.min(1.0 + (-ctx.delay_ns(worst_slack) / SLACK_FALLOFF_NS).exp()))
+            as WirelenT
     } else {
         hpwl as WirelenT
     };

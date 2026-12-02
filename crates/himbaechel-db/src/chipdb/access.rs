@@ -6,6 +6,9 @@ use crate::read_packed;
 use std::borrow::Cow;
 use std::ffi::CStr;
 
+const BINARY_SEARCH_MIN_LEN: usize = 7;
+const NOTIONAL_PIP_DELAY: DelayT = 100;
+
 /// Where a chipdb keeps the FASM names of its pips and BELs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FasmNaming {
@@ -809,8 +812,7 @@ impl ChipDb {
 
     /// `slice` must be sorted by `key_fn`.
     fn db_binary_search<T, F: Fn(&T) -> i32>(slice: &[T], key_fn: F, key: i32) -> Option<usize> {
-        if slice.len() < 7 {
-            // Linear scan for small slices (matches C++ pattern).
+        if slice.len() < BINARY_SEARCH_MIN_LEN {
             for (i, item) in slice.iter().enumerate() {
                 if key_fn(item) == key {
                     return Some(i);
@@ -958,7 +960,7 @@ impl ChipDb {
     pub fn compute_pip_delay(&self, speed_grade: &SpeedGradePod, pip: PipId) -> DelayT {
         let pip_tmg = match self.pip_timing(speed_grade, pip) {
             Some(t) => t,
-            None => return 100, // Default notional delay (matches C++)
+            None => return NOTIONAL_PIP_DELAY,
         };
 
         let int_delay = unsafe { read_packed!(*pip_tmg, int_delay) };

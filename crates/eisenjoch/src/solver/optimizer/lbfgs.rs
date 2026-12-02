@@ -1,10 +1,11 @@
-//! L-BFGS: two-loop recursion over the last `m` step/gradient-difference pairs.
+//! L-BFGS: two-loop recursion over the last `history_depth` step/gradient-difference pairs.
 
 use std::collections::VecDeque;
 
+const MIN_CURVATURE: f64 = 1e-16;
+
 pub struct LbfgsOptimizer {
-    /// History depth.
-    m: usize,
+    history_depth: usize,
     /// Position differences: s_i = x_{i+1} - x_i.
     s_history: VecDeque<Vec<f64>>,
     /// Gradient differences: y_i = grad_{i+1} - grad_i.
@@ -16,12 +17,12 @@ pub struct LbfgsOptimizer {
 }
 
 impl LbfgsOptimizer {
-    pub fn new(m: usize) -> Self {
+    pub fn new(history_depth: usize) -> Self {
         Self {
-            m: m.max(1),
-            s_history: VecDeque::with_capacity(m),
-            y_history: VecDeque::with_capacity(m),
-            rho_history: VecDeque::with_capacity(m),
+            history_depth: history_depth.max(1),
+            s_history: VecDeque::with_capacity(history_depth),
+            y_history: VecDeque::with_capacity(history_depth),
+            rho_history: VecDeque::with_capacity(history_depth),
             prev_x: None,
             prev_grad: None,
         }
@@ -51,10 +52,10 @@ impl LbfgsOptimizer {
             let ys: f64 = y.iter().zip(&s).map(|(yi, si)| yi * si).sum();
 
             // Curvature condition: yᵀs > 0 keeps the Hessian approximation positive definite.
-            if ys > 1e-16 {
+            if ys > MIN_CURVATURE {
                 let rho = 1.0 / ys;
 
-                if self.s_history.len() >= self.m {
+                if self.s_history.len() >= self.history_depth {
                     self.s_history.pop_front();
                     self.y_history.pop_front();
                     self.rho_history.pop_front();

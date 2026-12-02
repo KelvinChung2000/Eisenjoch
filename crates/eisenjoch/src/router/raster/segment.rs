@@ -19,6 +19,11 @@ use crate::router::search::astar::{
 /// deliberately inadmissible, trading optimality for far fewer pops.
 pub(super) const H_WEIGHT: DelayT = 5;
 
+const LOCAL_ROUTE_VISIT_LIMIT: usize = 20_000;
+const SEGMENT_CORRIDOR_MARGIN: i32 = 1;
+const SEGMENT_VISITS_PER_TILE: usize = 3000;
+const SEGMENT_MIN_VISITS: usize = 5000;
+
 pub(super) struct RasterCostModel<'a> {
     pub(super) net: NetId,
     pub(super) bbox: Option<&'a BoundingBox>,
@@ -37,7 +42,7 @@ impl<'a> PathCostModel for RasterCostModel<'a> {
     }
 
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        (self.cong_weight * self.cong.congestion_at(wire.tile())) as DelayT
+        (self.cong_weight * self.cong.history_at(wire.tile())) as DelayT
     }
 
     fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
@@ -88,6 +93,9 @@ pub(super) mod astar_probe {
     pub static DRAINED: Bucket = Bucket::new();
     pub static LIMITED: Bucket = Bucket::new();
 
+    const AT_LIMIT_NUMERATOR: usize = 9;
+    const AT_LIMIT_DENOMINATOR: usize = 10;
+
     /// `at_limit` counts searches that used at least 90% of the budget in
     /// effect, which catches a `Reached` that only just beat the cap.
     pub fn record(exit: AStarExit, visit_count: usize, max_visits: usize) {
@@ -98,7 +106,7 @@ pub(super) mod astar_probe {
         };
         b.calls.fetch_add(1, Relaxed);
         b.pops.fetch_add(visit_count, Relaxed);
-        if max_visits > 0 && visit_count * 10 >= max_visits * 9 {
+        if max_visits > 0 && visit_count * AT_LIMIT_DENOMINATOR >= max_visits * AT_LIMIT_NUMERATOR {
             b.at_limit.fetch_add(1, Relaxed);
         }
     }
@@ -181,7 +189,7 @@ impl<'a> PathCostModel for SegmentCostModel<'a> {
         default_pip_cost(ctx, pip)
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        (self.cong_weight * self.cong.congestion_at(wire.tile())) as DelayT
+        (self.cong_weight * self.cong.history_at(wire.tile())) as DelayT
     }
     fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> DelayT {
         let (wx, wy) = ctx.chipdb().tile_xy(wire.tile());
@@ -278,12 +286,11 @@ fn segment_astar(
         target_x,
         target_y,
     };
+    let harvest_target_tile = final_dst.is_none();
     let opts = AStarOptions {
         visit_limit: VisitBudget::Limit(max_expansions),
-        // Intermediate segments keep expanding past the anchor so any other
-        // wire reaching the target tile can be harvested from the trace.
-        exhaustive: final_dst.is_none(),
-        retain_trace: final_dst.is_none(),
+        exhaustive: harvest_target_tile,
+        retain_trace: harvest_target_tile,
         stop_on_first_touch: false,
     };
     let result = astar_search(ctx, &model, src_wires, anchor, &opts);
@@ -308,8 +315,8 @@ fn segment_astar(
     }
 }
 
-/// Unpruned A* with a manhattan heuristic and a 20k-pop budget, for
-/// same-tile or short routes.
+/// Unpruned A* with a manhattan heuristic and a `LOCAL_ROUTE_VISIT_LIMIT`
+/// budget, for same-tile or short routes.
 pub(super) fn local_route(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
@@ -328,7 +335,7 @@ pub(super) fn local_route(
         }
     }
     let opts = AStarOptions {
-        visit_limit: VisitBudget::Limit(20_000),
+        visit_limit: VisitBudget::Limit(LOCAL_ROUTE_VISIT_LIMIT),
         exhaustive: false,
         retain_trace: false,
         stop_on_first_touch: false,
@@ -362,9 +369,7 @@ pub(super) fn segment_route(
         let is_last = seg_idx == segments.len() - 1;
         let seg_len = end - start + 1;
 
-        let margin: i32 = 1;
-
-        let bboxes = corridor_bboxes(chipdb, path, start, end, margin);
+        let bboxes = corridor_bboxes(chipdb, path, start, end, SEGMENT_CORRIDOR_MARGIN);
 
         let (tx, ty) = path[end];
         let goal = SegmentGoal {
@@ -372,7 +377,7 @@ pub(super) fn segment_route(
             sink: if is_last { Some(dst_wire) } else { None },
         };
 
-        let budget = (seg_len * 3000).max(5000);
+        let budget = (seg_len * SEGMENT_VISITS_PER_TILE).max(SEGMENT_MIN_VISITS);
         match segment_astar(
             ctx,
             &current_wires,
@@ -394,7 +399,6 @@ pub(super) fn segment_route(
             None => {
                 let (sx, sy) = path[start];
                 let (ex, ey) = path[end];
-                let seg_len = end - start + 1;
                 eprintln!(
                     "  seg_fail: seg {}/{} ({},{})→({},{}) len={} tiles={} is_last={}",
                     seg_idx,

@@ -9,7 +9,7 @@ use ::eisenjoch::chipdb::ChipDb;
 use ::eisenjoch::common::DelayT;
 use ::eisenjoch::context::Context;
 use ::eisenjoch::frontend::parse_json;
-use ::eisenjoch::netlist::{NetId, Rect};
+use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
 use ::eisenjoch::output::report_json::report_json;
 use ::eisenjoch::output::routed_json::routed_json;
@@ -313,7 +313,7 @@ impl PyContext {
     /// Run a router on the design.
     ///
     /// Args:
-    ///     router: Router name ("router1", "router2", "raster", or "native-router2").
+    ///     router: Router name ("router1", "router2", "raster", "corridor", or "native-router2").
     ///     bb_margin: Bounding box margin in tiles for A* pruning. Default 3.
     ///     max_iterations: Max routing iterations. Router1 default 500, Router2 default 50.
     ///     skip_unplaced: If true, skip nets whose driver cell is not placed. Default false.
@@ -360,27 +360,13 @@ impl PyContext {
                 .into_iter()
                 .filter(|&net_idx| {
                     let net = self.ctx.net(net_idx);
-                    if let Some(dp) = net.driver_cell_port() {
-                        let cell = self.ctx.cell(dp.cell);
-                        if cell.bel().is_none() {
-                            return false;
-                        }
-                        let name_str = self.ctx.name_of(cell.name_id());
-                        if name_str.starts_with("$io$") || name_str.starts_with("$PACKER_") {
-                            return false;
-                        }
-                    }
-                    net.users().iter().all(|user| {
-                        if !user.is_valid() {
-                            return true;
-                        }
-                        let cell = self.ctx.cell(user.cell);
-                        if cell.bel().is_none() {
-                            return false;
-                        }
-                        let name_str = self.ctx.name_of(cell.name_id());
-                        !name_str.starts_with("$io$") && !name_str.starts_with("$PACKER_")
-                    })
+                    let driver_ok = net
+                        .driver_cell_port()
+                        .is_none_or(|dp| is_routable_endpoint(&self.ctx, dp.cell));
+                    driver_ok
+                        && net.users().iter().all(|user| {
+                            !user.is_valid() || is_routable_endpoint(&self.ctx, user.cell)
+                        })
                 })
                 .collect::<Vec<_>>()
         } else {
@@ -425,9 +411,9 @@ impl PyContext {
                     .route_nets(&mut self.ctx, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {}", e)))
             }
-            "greedy" => {
+            "corridor" => {
                 let mut cfg = RasterRouterCfg {
-                    use_greedy: true,
+                    use_corridor: true,
                     max_iterations: 1,
                     ..RasterRouterCfg::default()
                 };
@@ -564,6 +550,15 @@ impl PyContext {
     fn fasm_features(&self) -> PyResult<Vec<PyFasmFeature>> {
         fasm::fasm_features(&self.ctx)
             .map(|features| features.into_iter().map(PyFasmFeature::from).collect())
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// The routed design as FASM text, one feature per line.
+    ///
+    /// Raises RuntimeError for the same reasons as `fasm_features`, or when a value has no bits.
+    fn fasm_text(&self) -> PyResult<String> {
+        fasm::fasm_features(&self.ctx)
+            .and_then(|features| fasm::fasm_text(&features))
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 
@@ -714,6 +709,15 @@ fn clock_period_ps(freq_mhz: f64) -> PyResult<DelayT> {
         )));
     }
     Ok((PS_PER_US / freq_mhz).round() as DelayT)
+}
+
+fn is_routable_endpoint(ctx: &Context, cell_idx: CellId) -> bool {
+    let cell = ctx.cell(cell_idx);
+    if cell.bel().is_none() {
+        return false;
+    }
+    let name = ctx.name_of(cell.name_id());
+    !name.starts_with("$io$") && !name.starts_with("$PACKER_")
 }
 
 fn sta_error(error: StaSessionError) -> PyErr {

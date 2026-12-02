@@ -155,16 +155,15 @@ fn wire_pseudo_iob(
 
 #[test]
 fn remove_nextpnr_iobs_trims_every_pseudo_type() {
-    // (type, port, does the pseudo-cell drive the pad net?)
     let cases = [
         ("$nextpnr_IBUF", "O", true),
         ("$nextpnr_OBUF", "I", false),
         ("$nextpnr_IOBUF", "IO", false),
     ];
 
-    for (ty, port, drives) in cases {
+    for (ty, port, pseudo_drives_pad_net) in cases {
         let mut ctx = common::make_context();
-        let (pseudo, real, net, user) = wire_pseudo_iob(&mut ctx, ty, port, drives);
+        let (pseudo, real, net, user) = wire_pseudo_iob(&mut ctx, ty, port, pseudo_drives_pad_net);
 
         assert_eq!(
             remove_nextpnr_iobs(&mut ctx).unwrap(),
@@ -177,7 +176,7 @@ fn remove_nextpnr_iobs_trims_every_pseudo_type() {
             "{ty}: the real buffer must survive"
         );
 
-        if drives {
+        if pseudo_drives_pad_net {
             assert!(
                 ctx.design
                     .net(net)
@@ -257,7 +256,6 @@ fn lutff_ports(ctx: &Context) -> (Vec<CellTypePort>, Vec<CellTypePort>) {
 
 #[test]
 fn constrain_cell_pairs_respects_fanout_and_prior_clusters() {
-    // (extra sinks, allow_fanout, pre-cluster the FF?, expected pairs)
     let cases = [
         (0, false, false, 1), // the ordinary case
         (1, false, false, 0), // fanout 2 with allow_fanout=false -> skipped
@@ -265,19 +263,21 @@ fn constrain_cell_pairs_respects_fanout_and_prior_clusters() {
         (0, false, true, 0),  // FF already clustered -> left alone
     ];
 
-    for (extra, allow_fanout, precluster, expect) in cases {
-        let label = format!("extra={extra} fanout={allow_fanout} precluster={precluster}");
+    for (extra_sinks, allow_fanout, precluster_ff, expected_pairs) in cases {
+        let label = format!(
+            "extra_sinks={extra_sinks} fanout={allow_fanout} precluster_ff={precluster_ff}"
+        );
         let mut ctx = common::make_context();
-        let (lut, ff) = wire_lut_ff(&mut ctx, extra);
-        if precluster {
+        let (lut, ff) = wire_lut_ff(&mut ctx, extra_sinks);
+        if precluster_ff {
             ctx.design.cell_edit(ff).set_cluster(Some(ff));
         }
         let (src, sink) = lutff_ports(&ctx);
 
         let n = constrain_cell_pairs(&mut ctx, &src, &sink, 1, allow_fanout);
-        assert_eq!(n, expect, "{label}: pair count");
+        assert_eq!(n, expected_pairs, "{label}: pair count");
 
-        if expect == 1 {
+        if expected_pairs == 1 {
             assert_eq!(
                 ctx.design.cell(lut).cluster,
                 Some(lut),
@@ -298,7 +298,7 @@ fn constrain_cell_pairs_respects_fanout_and_prior_clusters() {
                 vec![ff],
                 "{label}: child registered on the cluster"
             );
-        } else if !precluster {
+        } else if !precluster_ff {
             assert!(
                 ctx.design.cell(lut).cluster.is_none(),
                 "{label}: root left free"

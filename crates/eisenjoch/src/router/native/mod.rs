@@ -30,7 +30,13 @@ fn export(ctx: &Context, nets: &[NetId], mut out: impl Write) -> Result<()> {
             db.pip_src_wire(pip)
         )?;
     }
-    // The placement is fixed. Only its connected terminals participate in routing.
+    export_net_terminals(ctx, nets, &mut out)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// The placement is fixed. Only its connected terminals participate in routing.
+fn export_net_terminals(ctx: &Context, nets: &[NetId], out: &mut impl Write) -> Result<()> {
     for &net in nets {
         let n = ctx.net(net);
         let driver = n.driver_cell_port().context("missing driver")?;
@@ -53,7 +59,6 @@ fn export(ctx: &Context, nets: &[NetId], mut out: impl Write) -> Result<()> {
             writeln!(out, "T {}", serde_json::to_string(&record)?)?;
         }
     }
-    out.flush()?;
     Ok(())
 }
 

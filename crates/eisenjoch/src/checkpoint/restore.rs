@@ -6,7 +6,7 @@ use crate::chipdb::{BelId, PipId, WireId};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, NetId};
-use crate::router::net::bind_route;
+use crate::router::net::bind_net_tree;
 
 pub struct RestoreReport {
     pub cells_restored: usize,
@@ -77,7 +77,7 @@ pub fn restore(
 
     let mut nets_restored = 0usize;
     let mut nets_skipped = 0usize;
-    let mut nets_to_route_set: FxHashSet<NetId> = FxHashSet::default();
+    let mut nets_with_unrestored_cells: FxHashSet<NetId> = FxHashSet::default();
 
     for nr in &checkpoint.routes {
         if skip_nets.contains(nr.net_name.as_str()) {
@@ -107,23 +107,22 @@ pub fn restore(
 
         if !driver_restored || !users_restored {
             nets_skipped += 1;
-            nets_to_route_set.insert(net_idx);
+            nets_with_unrestored_cells.insert(net_idx);
             continue;
         }
 
-        // A saved source wire may name any member of its node.
-        let src_wire = ctx
+        // A saved route that no longer fits (its source is gone or another net
+        // owns one of its wires) is dropped, leaving the net to be re-routed.
+        let canonical_src_wire = ctx
             .chipdb()
             .canonical_wire(WireId::new(nr.source_wire_tile, nr.source_wire_index));
-        if src_wire.is_valid() && ctx.wire(src_wire).is_available() {
-            ctx.bind_wire(src_wire, net_idx, PlaceStrength::Strong);
-            ctx.design
-                .net_edit(net_idx)
-                .add_wire(src_wire, None, PlaceStrength::Strong);
+        let pips = nr.pips.iter().map(|&(t, i)| PipId::new(t, i));
+        if !canonical_src_wire.is_valid()
+            || bind_net_tree(ctx, net_idx, canonical_src_wire, pips).is_err()
+        {
+            nets_skipped += 1;
+            continue;
         }
-
-        let pips: Vec<PipId> = nr.pips.iter().map(|&(t, i)| PipId::new(t, i)).collect();
-        bind_route(ctx, net_idx, &pips);
         nets_restored += 1;
     }
 
@@ -142,7 +141,7 @@ pub fn restore(
             if !net.has_driver() || net.num_users() == 0 {
                 return None;
             }
-            if net.wires.is_empty() || nets_to_route_set.contains(&ni) {
+            if net.wires.is_empty() || nets_with_unrestored_cells.contains(&ni) {
                 Some(ni)
             } else {
                 None

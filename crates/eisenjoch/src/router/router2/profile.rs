@@ -464,6 +464,7 @@ fn min_manhattan(ctx: &Context, sources: &FxHashSet<WireId>, sink: WireId) -> Op
 /// [`SearchRecord`]. `elapsed` covers the whole search, reverse settles
 /// included; the record keeps the forward part. `model` holds the heuristic
 /// the search ended with, for the reruns.
+#[allow(clippy::too_many_arguments)]
 pub fn record_forward_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,

@@ -1,6 +1,7 @@
 //! Configuration for the Beckmann optimal transport placer.
 
 use crate::netlist::NetId;
+use crate::placer::analytic::NetFilter;
 use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -173,12 +174,8 @@ pub struct OptTransPlacerCfg {
     pub softmin_theta_start: f64,
     /// Ending softmin stiffness (high is argmin-like).
     pub softmin_theta_end: f64,
-    /// Exclude constant (GND/VCC) nets from the solve set.
-    pub skip_constants: bool,
-    /// Exclude nets whose name contains "clk"/"clock".
-    pub skip_clocks: bool,
-    /// Sets both `skip_constants` and `skip_clocks`.
-    pub exclude_globals: bool,
+    /// Which nets the solve set leaves out.
+    pub net_filter: NetFilter,
 
     /// Weight of the per-tile rejection-pressure term in `evaluate_cell_at`: a
     /// Lagrangian multiplier on tile capacity, built from `MuxSlotTracker`
@@ -244,9 +241,7 @@ impl Default for OptTransPlacerCfg {
             steiner_weight: 0.0,
             mst_edge_weight: 0.0,
             locked_pin_weight: 1.5,
-            skip_constants: true,
-            skip_clocks: false,
-            exclude_globals: false,
+            net_filter: NetFilter::default(),
             softmin_enabled: true,
             softmin_theta_start: 0.25,
             softmin_theta_end: 5.0,
@@ -301,17 +296,7 @@ impl OptTransPlacerCfg {
                 ),
             };
         }
-        // EISENJOCH_OT_INCLUDE_CONSTANTS=1 disables the default skip_constants.
-        if crate::env::flag("EISENJOCH_OT_INCLUDE_CONSTANTS") {
-            self.skip_constants = false;
-        }
-        if crate::env::flag("EISENJOCH_OT_EXCLUDE_CLOCKS") {
-            self.skip_clocks = true;
-        }
-        if crate::env::flag("EISENJOCH_OT_EXCLUDE_GLOBALS") {
-            self.exclude_globals = true;
-            self.skip_clocks = true;
-        }
+        self.net_filter.apply_env_overrides();
         if crate::env::flag("EISENJOCH_OT_BRESENHAM_LOGIT") {
             self.path_model = PathModel::BresenhamLogit;
         }

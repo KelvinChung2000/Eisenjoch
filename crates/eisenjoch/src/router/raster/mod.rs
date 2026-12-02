@@ -25,11 +25,50 @@ use super::RouterError;
 use corridor::{raster_corridor, CongestionMap};
 use overuse::route_nets_overuse;
 use ripup::{
-    inloop_ripup_net, scoped_ripup_route, InloopStats, InloopSweep, EXPLORE_BBOX_MARGIN_MIN,
-    EXPLORE_BBOX_SPAN_MULT, INLOOP_SWEEP_WALL_SECS, MAX_RIPUP_ATTEMPTS_PER_RUN,
+    inloop_ripup_net, net_span, scoped_ripup_route, InloopStats, InloopSweep,
+    EXPLORE_BBOX_MARGIN_MIN, EXPLORE_BBOX_SPAN_MULT, INLOOP_SWEEP_WALL_SECS,
+    MAX_RIPUP_ATTEMPTS_PER_RUN,
 };
-use route_net::{partial_census, route_net_greedy, route_net_raster};
+use route_net::{partial_census, route_net_corridor, route_net_raster};
 use segment::astar_probe;
+
+const PROGRESS_EVERY_NETS: usize = 5000;
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+const NET_DEADLINE_BASE_MS: u64 = 2000;
+const NET_DEADLINE_PER_SINK_MS: u64 = 10;
+
+const HIGH_FANOUT_MIN_USERS: usize = 20;
+const PRESENT_COST_CAP: f64 = 8.0;
+/// The in-loop reroute gets this multiple of the per-sink cap: with the
+/// corridor just emptied, a success lands well under it.
+const INLOOP_REROUTE_LIMIT_MULT: usize = 2;
+const INLOOP_REROUTE_LIMIT_DEFAULT: usize = 100_000;
+/// History added to every node of a failed cleanup sink's corridor, so later
+/// iterations steer away from it.
+const CORRIDOR_HISTORY_BUMP: f64 = 0.5;
+
+fn needs_routing(ctx: &Context, net: NetId) -> bool {
+    let n = ctx.net(net);
+    n.is_alive() && n.has_driver() && n.num_users() > 0 && !net_fully_routed(ctx, net)
+}
+
+/// Const nets first: their lookup is cheap and deterministic, so slow A*
+/// elsewhere never starves them. Global nets next.
+fn cleanup_priority(ctx: &Context, net: NetId) -> u8 {
+    let const_value = resolve_source_wire(ctx, net)
+        .ok()
+        .flatten()
+        .map(|w| source_wire_const_value(ctx, w))
+        .unwrap_or(0);
+    if const_value != 0 {
+        0
+    } else if is_global_net(ctx, net) {
+        1
+    } else {
+        2
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RasterRouterCfg {
@@ -37,12 +76,11 @@ pub struct RasterRouterCfg {
     pub initial_cong_weight: f32,
     pub cong_growth: f32,
     pub filter_radius: f32,
-    pub beam_width: usize,
-    pub max_beam_steps: usize,
     /// Tiles added around each net's bbox for A* pruning; 0 searches the whole chip.
     pub bbox_margin: i32,
-    /// Route each sink along a rasterized corridor instead of bbox-pruned A*.
-    pub use_greedy: bool,
+    /// Grow each net nearest-sink first, searching inside a rasterized
+    /// corridor per sink instead of bbox-pruned A*.
+    pub use_corridor: bool,
     /// Per-sink A* pop budget; `None` uses the kernel default. A flat cap stops
     /// doomed sinks from dominating total pops at the cost of late finds.
     pub sink_visit_limit: Option<usize>,
@@ -76,14 +114,12 @@ impl Default for RasterRouterCfg {
             initial_cong_weight: 0.05,
             cong_growth: 1.1,
             filter_radius: 1.0,
-            beam_width: 128,
-            max_beam_steps: 1000,
             bbox_margin: 8,
-            use_greedy: false,
+            use_corridor: false,
             sink_visit_limit: None,
             cleanup_visit_limit: None,
             finish_visit_limit: None,
-            finish_net_deadline: Some(std::time::Duration::from_millis(2000)),
+            finish_net_deadline: Some(std::time::Duration::from_millis(NET_DEADLINE_BASE_MS)),
             skip_cleanup: false,
             inloop_ripup: false,
             overuse: false,
@@ -128,19 +164,11 @@ fn route_nets_exclusive(
         let chip_w = ctx.chipdb().width();
         let chip_h = ctx.chipdb().height();
 
-        eprintln!(
-            "RasterRouter: {} nets on {}x{}, beam_width={}, max_steps={}",
-            nets.len(),
-            chip_w,
-            chip_h,
-            cfg.beam_width,
-            cfg.max_beam_steps,
-        );
+        eprintln!("RasterRouter: {} nets on {}x{}", nets.len(), chip_w, chip_h,);
 
         let mut cong = CongestionMap::new(chip_w, chip_h);
         let mut cong_weight = cfg.initial_cong_weight;
         let mut best_routed = 0usize;
-        let mut best_wl = 0u64;
 
         // Bind every net's BEL-pin wires up front so no route can claim a
         // node containing another net's pin (adjacent BEL outputs can share one).
@@ -190,12 +218,10 @@ fn route_nets_exclusive(
 
         let lookahead = super::search::lookahead::Lookahead::build(ctx);
 
-        // Shared across all passes of this run.
-        let mut ripup_budget: u32 = MAX_RIPUP_ATTEMPTS_PER_RUN;
+        let mut run_ripup_budget: u32 = MAX_RIPUP_ATTEMPTS_PER_RUN;
 
-        // (net, sink) pairs whose wide unbound explore drained; the unbound
-        // graph is fixed, so they stay unreachable for the whole run.
-        let mut inloop_dead: FxHashSet<(NetId, WireId)> = FxHashSet::default();
+        // Their wide unbound explore drained, and the unbound graph is fixed.
+        let mut unreachable_sinks_for_run: FxHashSet<(NetId, WireId)> = FxHashSet::default();
 
         for iter in 0..cfg.max_iterations {
             let nets_to_route: Vec<NetId>;
@@ -209,12 +235,12 @@ fn route_nets_exclusive(
                 let congested = neg_state.find_congested_nets(&ctx.design);
                 // Sticky nets keep their tree for cleanup A* to extend; ripping
                 // a partial and routing from scratch tends to repeat the failure.
-                let mut sticky_skipped = 0usize;
+                let mut preserved_trees = 0usize;
                 let mut bumped_in_pass = 0usize;
                 let mut to_retry: Vec<NetId> = Vec::with_capacity(congested.len());
                 for &net in &congested {
                     if neg_state.is_sticky(net) {
-                        sticky_skipped += 1;
+                        preserved_trees += 1;
                         continue;
                     }
                     neg_state.remove_net_usage(&ctx.design, net);
@@ -233,7 +259,8 @@ fn route_nets_exclusive(
                     }
                     let empty = n.wires().is_empty();
                     if empty || !net_fully_routed(ctx, idx) {
-                        if !empty && cfg.skip_cleanup {
+                        let rip_partial = !empty && cfg.skip_cleanup;
+                        if rip_partial {
                             // Ripped up after the loop: `iter_net_indices`
                             // holds ctx immutably.
                             partials_to_rip.push(idx);
@@ -242,7 +269,7 @@ fn route_nets_exclusive(
                         if !empty {
                             // Partials stay for cleanup A* to extend.
                             neg_state.ever_seen_partial.insert(idx);
-                            sticky_skipped += 1;
+                            preserved_trees += 1;
                             continue;
                         }
                         to_retry.push(idx);
@@ -263,11 +290,11 @@ fn route_nets_exclusive(
                 }
                 eprintln!(
                     "  pass {} gate: bumped={} sticky_skipped={} (threshold={})",
-                    iter, bumped_in_pass, sticky_skipped, neg_state.cfg.sticky_ripup_threshold,
+                    iter, bumped_in_pass, preserved_trees, neg_state.cfg.sticky_ripup_threshold,
                 );
                 to_retry.sort_unstable();
                 to_retry.dedup();
-                if to_retry.is_empty() && sticky_skipped == 0 {
+                if to_retry.is_empty() && preserved_trees == 0 {
                     eprintln!(
                         "RasterRouter: no wire congestion at pass {}, validating",
                         iter
@@ -285,32 +312,22 @@ fn route_nets_exclusive(
                 nets_to_route = to_retry;
             }
 
-            let mut sorted_nets: Vec<(NetId, f64)> = nets_to_route
-                .iter()
-                .map(|&net| {
-                    let n_users = ctx.net(net).num_users() as f64;
-                    let score = n_users * 100.0;
-                    (net, score)
-                })
-                .collect();
-            sorted_nets.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            let mut ordered_nets: Vec<NetId> = nets_to_route;
+            ordered_nets.sort_by_key(|&net| std::cmp::Reverse(ctx.net(net).num_users()));
 
             if iter == 0 {
-                let top5: Vec<(f64, usize)> = sorted_nets
+                let top5: Vec<usize> = ordered_nets
                     .iter()
                     .take(5)
-                    .map(|(net, s)| (*s, ctx.net(*net).num_users()))
+                    .map(|&net| ctx.net(net).num_users())
                     .collect();
-                eprintln!("  priority top-5 (score, fanout): {:?}", top5);
+                eprintln!("  priority top-5 (fanout): {:?}", top5);
             }
 
-            let ordered_nets: Vec<NetId> = sorted_nets.iter().map(|x| x.0).collect();
-
-            let hf_cutoff = 20usize;
             let mut hf_nets: Vec<NetId> = Vec::new();
             let mut lf_nets: Vec<NetId> = Vec::new();
             for &net in &ordered_nets {
-                if ctx.net(net).num_users() >= hf_cutoff {
+                if ctx.net(net).num_users() >= HIGH_FANOUT_MIN_USERS {
                     hf_nets.push(net);
                 } else {
                     lf_nets.push(net);
@@ -321,8 +338,8 @@ fn route_nets_exclusive(
             let mut apply_conflicts = 0usize;
             let mut empty_plans = 0usize;
             for &net in &hf_nets {
-                let result = if cfg.use_greedy {
-                    route_net_greedy(ctx, net, &cong, cong_weight, cfg)
+                let result = if cfg.use_corridor {
+                    route_net_corridor(ctx, net, &cong, cong_weight, cfg)
                 } else {
                     route_net_raster(ctx, net, &cong, cong_weight, cfg)
                 };
@@ -368,8 +385,8 @@ fn route_nets_exclusive(
             let t_lf = std::time::Instant::now();
             let mut last_progress = t_lf;
             for (i, &net) in lf_nets.iter().enumerate() {
-                let result = if cfg.use_greedy {
-                    route_net_greedy(ctx, net, &cong, cong_weight, cfg)
+                let result = if cfg.use_corridor {
+                    route_net_corridor(ctx, net, &cong, cong_weight, cfg)
                 } else {
                     route_net_raster(ctx, net, &cong, cong_weight, cfg)
                 };
@@ -397,8 +414,8 @@ fn route_nets_exclusive(
                     }
                 }
                 if cfg.verbose
-                    && ((i + 1) % 5000 == 0
-                        || last_progress.elapsed() >= std::time::Duration::from_secs(60))
+                    && ((i + 1) % PROGRESS_EVERY_NETS == 0
+                        || last_progress.elapsed() >= PROGRESS_INTERVAL)
                 {
                     last_progress = std::time::Instant::now();
                     let secs = t_lf.elapsed().as_secs_f64();
@@ -419,15 +436,14 @@ fn route_nets_exclusive(
             neg_state.update_usage(&ctx.design);
             neg_state.update_history();
             neg_state.present_cost *= neg_state.cfg.present_cost_growth;
-            neg_state.present_cost = neg_state.present_cost.min(8.0);
+            neg_state.present_cost = neg_state.present_cost.min(PRESENT_COST_CAP);
 
             let congested = cong.num_congested_tiles();
             let wire_congested = neg_state.count_congested_wires();
-            let wl = routed as u64;
 
             eprintln!(
                 "RasterRouter pass {}: routed={}, failed={}, tile_cong={}, wire_cong={}, max_usage={:.0}, wl={}, cong_w={:.2}",
-                iter, routed, failed, congested, wire_congested, cong.max_usage(), wl, cong_weight,
+                iter, routed, failed, congested, wire_congested, cong.max_usage(), routed, cong_weight,
             );
             eprintln!("  pass {} astar: {}", iter, astar_probe::summary());
             eprintln!(
@@ -439,10 +455,7 @@ fn route_nets_exclusive(
             );
             eprintln!("  pass {} partials: {}", iter, partial_census::summary());
 
-            if routed > best_routed || (routed == best_routed && wl < best_wl) {
-                best_routed = routed;
-                best_wl = wl;
-            }
+            best_routed = best_routed.max(routed);
 
             if congested == 0 && wire_congested == 0 && failed == 0 {
                 eprintln!("RasterRouter: converged at pass {}", iter);
@@ -454,13 +467,7 @@ fn route_nets_exclusive(
             let mut failed_nets: Vec<NetId> = ctx
                 .design
                 .iter_net_indices()
-                .filter(|&net| {
-                    let n = ctx.net(net);
-                    n.is_alive()
-                        && n.has_driver()
-                        && n.num_users() > 0
-                        && !net_fully_routed(ctx, net)
-                })
+                .filter(|&net| needs_routing(ctx, net))
                 .collect();
             // Each in-loop attempt fully routes the net or rolls back exactly,
             // so partial trees survive a failed try.
@@ -479,22 +486,18 @@ fn route_nets_exclusive(
                     cfg,
                     wire_penalty: &wire_penalty,
                     lookahead: &lookahead,
-                    // Twice the per-sink cap: with the corridor just emptied, a
-                    // success lands well under it.
-                    reroute_limit: cfg.sink_visit_limit.map(|v| v * 2).unwrap_or(100_000),
+                    reroute_limit: cfg
+                        .sink_visit_limit
+                        .map(|v| v * INLOOP_REROUTE_LIMIT_MULT)
+                        .unwrap_or(INLOOP_REROUTE_LIMIT_DEFAULT),
                 };
                 let mut victim_ledger: FxHashMap<NetId, u32> = FxHashMap::default();
                 let mut stats = InloopStats::default();
                 let t_sweep = std::time::Instant::now();
                 let mut last_sweep_report = t_sweep;
                 // Shortest spans first so the wall budget goes where attempts are cheap.
-                let mut sweep_targets: Vec<(NetId, i32)> = failed_nets
-                    .iter()
-                    .map(|&n| {
-                        let bb = crate::metrics::compute_bbox(ctx, n, 0);
-                        (n, (bb.x1 - bb.x0).max(bb.y1 - bb.y0).max(0))
-                    })
-                    .collect();
+                let mut sweep_targets: Vec<(NetId, i32)> =
+                    failed_nets.iter().map(|&n| (n, net_span(ctx, n))).collect();
                 sweep_targets.sort_by_key(|&(n, span)| (span, n));
                 let mut sweep_visited = 0usize;
                 for (i, &(net, _)) in sweep_targets.iter().enumerate() {
@@ -502,9 +505,7 @@ fn route_nets_exclusive(
                         break;
                     }
                     sweep_visited = i + 1;
-                    if cfg.verbose
-                        && last_sweep_report.elapsed() >= std::time::Duration::from_secs(60)
-                    {
+                    if cfg.verbose && last_sweep_report.elapsed() >= PROGRESS_INTERVAL {
                         last_sweep_report = std::time::Instant::now();
                         eprintln!(
                             "  inloop_ripup progress: {}/{} nets, nets_rec={}, sinks_rec={}, ripups={}, {:.1}s",
@@ -522,7 +523,7 @@ fn route_nets_exclusive(
                         &sweep,
                         &mut neg_state,
                         &mut victim_ledger,
-                        &mut inloop_dead,
+                        &mut unreachable_sinks_for_run,
                         &mut stats,
                     );
                 }
@@ -553,13 +554,7 @@ fn route_nets_exclusive(
                 failed_nets = ctx
                     .design
                     .iter_net_indices()
-                    .filter(|&net| {
-                        let n = ctx.net(net);
-                        n.is_alive()
-                            && n.has_driver()
-                            && n.num_users() > 0
-                            && !net_fully_routed(ctx, net)
-                    })
+                    .filter(|&net| needs_routing(ctx, net))
                     .collect();
                 failed = failed_nets.len();
                 // Ordinary nets had their in-loop chance; cleanup keeps const and global nets.
@@ -588,22 +583,7 @@ fn route_nets_exclusive(
                     failed - empty_trees,
                 );
             } else if !failed_nets.is_empty() {
-                // Const nets first: their lookup is cheap and deterministic, so
-                // slow A* elsewhere never starves them.
-                failed_nets.sort_by_key(|&n| {
-                    let cv = resolve_source_wire(ctx, n)
-                        .ok()
-                        .flatten()
-                        .map(|w| source_wire_const_value(ctx, w))
-                        .unwrap_or(0);
-                    if cv != 0 {
-                        0
-                    } else if is_global_net(ctx, n) {
-                        1
-                    } else {
-                        2
-                    }
-                });
+                failed_nets.sort_by_key(|&n| cleanup_priority(ctx, n));
 
                 if !failed_nets.is_empty() {
                     let wire_penalty: FxHashMap<WireId, crate::common::DelayT> = neg_state
@@ -630,9 +610,7 @@ fn route_nets_exclusive(
                     let mut last_cleanup_report = t_cleanup;
 
                     for (cleanup_i, &net) in failed_nets.iter().enumerate() {
-                        if cfg.verbose
-                            && last_cleanup_report.elapsed() >= std::time::Duration::from_secs(60)
-                        {
+                        if cfg.verbose && last_cleanup_report.elapsed() >= PROGRESS_INTERVAL {
                             last_cleanup_report = std::time::Instant::now();
                             let secs = t_cleanup.elapsed().as_secs_f64();
                             eprintln!(
@@ -669,9 +647,9 @@ fn route_nets_exclusive(
                         let global = is_global_net(ctx, net);
 
                         let mut sink_routes = Vec::new();
-                        // Const anchors are bound as leaves after apply so the
-                        // validator's chain walk can terminate at them.
-                        let mut const_anchors: FxHashSet<WireId> = FxHashSet::default();
+                        // Bound after apply so the validator's chain walk can
+                        // terminate at them.
+                        let mut const_leaf_anchors: FxHashSet<WireId> = FxHashSet::default();
 
                         for &sink_wire in &sink_wires {
                             // Each tile's switch matrix ties GND/VCC to a local
@@ -680,7 +658,7 @@ fn route_nets_exclusive(
                             if src_const != 0 {
                                 if let Some(pip) = find_local_const_pip(ctx, sink_wire, src_const) {
                                     let anchor = ctx.chipdb().pip_src_wire(pip);
-                                    const_anchors.insert(anchor);
+                                    const_leaf_anchors.insert(anchor);
                                     tree_wires.insert(anchor);
                                     tree_wires.insert(sink_wire);
                                     sink_routes.push(SinkRoute {
@@ -765,8 +743,6 @@ fn route_nets_exclusive(
                                     sink_routes.push(SinkRoute { sink_wire, pips });
                                 }
                                 None => {
-                                    // Bump history along the corridor so later
-                                    // iterations steer away from it.
                                     let (sink_tx, sink_ty) = ctx.chipdb().tile_xy(sink_wire.tile());
                                     let (_path, corridor_tiles) = raster_corridor(
                                         sx,
@@ -781,8 +757,7 @@ fn route_nets_exclusive(
                                     // corridor tiles is still one conductor.
                                     let mut corridor_nodes: FxHashSet<WireId> =
                                         FxHashSet::default();
-                                    for &tile_idx in &corridor_tiles {
-                                        let tile = tile_idx;
+                                    for &tile in &corridor_tiles {
                                         let num_wires =
                                             ctx.chipdb().tile_type(tile).wires.get().len();
                                         for wi in 0..num_wires {
@@ -791,7 +766,7 @@ fn route_nets_exclusive(
                                                 .canonical_wire(WireId::new(tile, wi as i32));
                                             if corridor_nodes.insert(w) {
                                                 *neg_state.wire_history.entry(w).or_insert(0.0) +=
-                                                    0.5;
+                                                    CORRIDOR_HISTORY_BUMP;
                                             }
                                         }
                                     }
@@ -800,17 +775,18 @@ fn route_nets_exclusive(
                             }
                         }
 
-                        // Nothing routed means foreign nets block the corridor:
-                        // rip up the blockers, reroute all, roll back on failure.
-                        if sink_routes.is_empty()
-                            && ctx.net(net).wires().is_empty()
-                            && ripup_budget > 0
+                        // Foreign nets block the corridor: rip up the blockers,
+                        // reroute all, roll back on failure.
+                        let fully_blocked =
+                            sink_routes.is_empty() && ctx.net(net).wires().is_empty();
+                        if fully_blocked
+                            && run_ripup_budget > 0
                             && scoped_ripup_route(
                                 ctx,
                                 net,
                                 &wire_penalty,
                                 &lookahead,
-                                &mut ripup_budget,
+                                &mut run_ripup_budget,
                                 &mut neg_state,
                             )
                         {
@@ -827,7 +803,7 @@ fn route_nets_exclusive(
                                     if let Some(&first_pip) = sink.pips.first() {
                                         let anchor = ctx.chipdb().pip_src_wire(first_pip);
                                         if ctx.chipdb().wire_info(anchor).const_value == src_const {
-                                            const_anchors.insert(anchor);
+                                            const_leaf_anchors.insert(anchor);
                                         }
                                     }
                                 }
@@ -843,7 +819,7 @@ fn route_nets_exclusive(
                                 // Anchors are tile-local, so a conflict means two
                                 // nets carry the same const value.
                                 let mut anchor_conflict = false;
-                                for &anchor in &const_anchors {
+                                for &anchor in &const_leaf_anchors {
                                     if ctx
                                         .try_bind_wire_node(
                                             anchor,
@@ -876,13 +852,7 @@ fn route_nets_exclusive(
                     failed = ctx
                         .design
                         .iter_net_indices()
-                        .filter(|&n| {
-                            let net = ctx.net(n);
-                            net.is_alive()
-                                && net.has_driver()
-                                && net.num_users() > 0
-                                && !net_fully_routed(ctx, n)
-                        })
+                        .filter(|&n| needs_routing(ctx, n))
                         .count();
                     eprintln!(
                         "  A* cleanup: +{} fully-routed, {} still partial/failed",

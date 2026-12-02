@@ -7,8 +7,7 @@ pub struct NesterovSolver {
     x_prev: Vec<f64>,
     step_size: f64,
     iter: usize,
-    /// FISTA sequence parameter, starting at 1.0.
-    a: f64,
+    fista_t: f64,
 }
 
 impl NesterovSolver {
@@ -18,7 +17,7 @@ impl NesterovSolver {
             x_prev: vec![0.0; n],
             step_size,
             iter: 0,
-            a: 1.0,
+            fista_t: 1.0,
         }
     }
 
@@ -29,9 +28,9 @@ impl NesterovSolver {
 
         self.iter += 1;
 
-        let a_next = (1.0 + (1.0 + 4.0 * self.a * self.a).sqrt()) / 2.0;
-        let momentum = (self.a - 1.0) / a_next;
-        self.a = a_next;
+        let fista_t_next = (1.0 + (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt()) / 2.0;
+        let momentum = (self.fista_t - 1.0) / fista_t_next;
+        self.fista_t = fista_t_next;
 
         let mut step_norm_sq = 0.0;
         for i in 0..n {
@@ -59,8 +58,8 @@ impl NesterovSolver {
         if self.iter == 0 {
             0.0
         } else {
-            let a_next = (1.0 + (1.0 + 4.0 * self.a * self.a).sqrt()) / 2.0;
-            (self.a - 1.0) / a_next
+            let fista_t_next = (1.0 + (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt()) / 2.0;
+            (self.fista_t - 1.0) / fista_t_next
         }
     }
 
@@ -107,7 +106,7 @@ impl NesterovSolver {
         if dot > 0.0 {
             self.x_prev.copy_from_slice(&self.x);
             self.iter = 0;
-            self.a = 1.0;
+            self.fista_t = 1.0;
         }
     }
 
@@ -131,29 +130,6 @@ impl NesterovSolver {
         self.x.is_empty()
     }
 
-    /// ‖Δx‖ / ‖Δgrad‖, an estimate of 1/L for the gradient's Lipschitz constant L.
-    pub fn lipschitz_step_size(&self, prev_grad: &[f64], curr_grad: &[f64]) -> f64 {
-        let n = self.x.len();
-        debug_assert_eq!(prev_grad.len(), n);
-        debug_assert_eq!(curr_grad.len(), n);
-
-        let mut dx_norm_sq = 0.0;
-        let mut dg_norm_sq = 0.0;
-        for i in 0..n {
-            let dx = self.x[i] - self.x_prev[i];
-            let dg = curr_grad[i] - prev_grad[i];
-            dx_norm_sq += dx * dx;
-            dg_norm_sq += dg * dg;
-        }
-
-        let dg_norm = dg_norm_sq.sqrt();
-        if dg_norm > GRAD_EPSILON {
-            dx_norm_sq.sqrt() / dg_norm
-        } else {
-            self.step_size
-        }
-    }
-
     /// Barzilai-Borwein BB1 step |Δx·Δx| / |Δx·Δg|; `None` when degenerate.
     pub fn bb_step_size(&self, prev_grad: &[f64], curr_grad: &[f64]) -> Option<f64> {
         let n = self.x.len();
@@ -174,10 +150,6 @@ impl NesterovSolver {
         } else {
             Some((dx_dx / dx_dg).abs())
         }
-    }
-
-    pub fn fista_param(&self) -> f64 {
-        self.a
     }
 }
 
@@ -248,7 +220,7 @@ mod tests {
         solver.set_positions(&[1.0, 1.0]);
         solver.step(&[0.1, 0.1]);
         assert!(solver.iter_count() > 0);
-        assert!(solver.fista_param() > 1.0);
+        assert!(solver.fista_t > 1.0);
 
         let disp = [
             solver.positions()[0] - solver.x_prev[0],
@@ -257,7 +229,7 @@ mod tests {
         solver.adaptive_restart(&disp);
         assert_eq!(solver.iter_count(), 0);
         assert!(
-            (solver.fista_param() - 1.0).abs() < 1e-10,
+            (solver.fista_t - 1.0).abs() < 1e-10,
             "FISTA param should reset to 1.0"
         );
     }

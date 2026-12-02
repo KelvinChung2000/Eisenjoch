@@ -138,12 +138,12 @@ fn dominant_tile_type(network: &PipeNetwork) -> Option<u16> {
 }
 
 /// Dominant-type node nearest the grid center, ties to the lower node index.
-fn find_center_uniform_node(network: &PipeNetwork, tt: u16) -> Option<usize> {
+fn find_center_uniform_node(network: &PipeNetwork, uniform_tile_type: u16) -> Option<usize> {
     let cx = network.width / 2;
     let cy = network.height / 2;
     let mut best: Option<(usize, i32)> = None;
     for (i, node) in network.nodes.iter().enumerate() {
-        if network.tile_type_by_node.get(i).copied() != Some(tt) {
+        if network.tile_type_by_node.get(i).copied() != Some(uniform_tile_type) {
             continue;
         }
         let d = (node.tile_x - cx).abs() + (node.tile_y - cy).abs();

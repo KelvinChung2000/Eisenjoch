@@ -12,7 +12,7 @@ use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, NetId, Property};
 use eisenjoch::output::report_json::report_json;
 use eisenjoch::packer::passes::remove_nextpnr_iobs;
-use eisenjoch::router::net::{bind_route, unroute_net};
+use eisenjoch::router::net::{bind_net_tree, unroute_net};
 use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::{Router, Router1};
 use eisenjoch::sta::{
@@ -187,11 +187,7 @@ impl QRoute {
 }
 
 fn route_by_hand(ctx: &mut Context, net: NetId, source: WireId, pips: &[PipId]) {
-    ctx.bind_wire(source, net, PlaceStrength::Strong);
-    ctx.design
-        .net_edit(net)
-        .add_wire(source, None, PlaceStrength::Strong);
-    bind_route(ctx, net, pips);
+    bind_net_tree(ctx, net, source, pips.iter().copied()).expect("wires are free");
 }
 
 fn route_q(ctx: &mut Context, chain: &Chain, route: QRoute) {

@@ -42,17 +42,20 @@ TOP_MODULES = {
     "spree": "system",
 }
 
-N_SLICES = 8
+SLICES_PER_TILE = 8
+NON_BRAM_ROW_FRACTION = 14.0 / 15.0
+EDGE_IOS_PER_UNIT_SIDE = 8.0
+UNROUTABLE_DENSITY = 0.70
 
 
 def compute_grid_size(lut_count, io_count=0, headroom=2.0):
     """Smallest grid side, rounded up to 10, that fits lut_count * headroom LUTs and io_count edge IOs."""
     target = int(lut_count * headroom)
-    luts_per_inner = (14.0 / 15.0) * N_SLICES
+    luts_per_inner = NON_BRAM_ROW_FRACTION * SLICES_PER_TILE
     inner_needed = target / luts_per_inner
     n_logic = math.ceil(math.sqrt(inner_needed)) + 2
 
-    n_io = math.ceil(io_count / 8.0) + 2 if io_count > 0 else 0
+    n_io = math.ceil(io_count / EDGE_IOS_PER_UNIT_SIDE) + 2 if io_count > 0 else 0
 
     n = max(n_logic, n_io)
     n = ((n + 9) // 10) * 10
@@ -353,11 +356,10 @@ def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
     if n_hot > 0:
         print(f"hotspot=({hotspot[0]},{hotspot[1]})", end=" ", flush=True)
 
-    density_threshold = 0.70
-    if max_dens > density_threshold:
+    if max_dens > UNROUTABLE_DENSITY:
         print(
             f"\n    SKIP: local density {max_dens:.0%} at ({hotspot[0]},{hotspot[1]}) "
-            f"exceeds {density_threshold:.0%} -- likely unroutable"
+            f"exceeds {UNROUTABLE_DENSITY:.0%} -- likely unroutable"
         )
         results["status"] = "density_skip"
         results["skip_reason"] = (
