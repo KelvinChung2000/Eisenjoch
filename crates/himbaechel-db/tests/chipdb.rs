@@ -2,8 +2,9 @@
 
 use std::mem;
 
-use himbaechel_db::chipdb::testutil::make_test_chipdb;
+use himbaechel_db::chipdb::testutil::{make_test_chipdb, make_test_chipdb_with_rc, PipRc};
 use himbaechel_db::chipdb::*;
+use rstest::rstest;
 
 #[test]
 fn pod_struct_sizes() {
@@ -492,4 +493,20 @@ fn fabulous_chipdb_resolves_compiled_in_constids(
         .find(|&b| db.tile_name(b.tile()) == tile && db.bel_name(b) == bel)
         .unwrap_or_else(|| panic!("{tile}/{bel} exists"));
     assert_eq!(db.bel_type(found), bel_type);
+}
+
+#[rstest]
+#[case::no_rc(PipRc { out_res: 0, node_res: 0, node_cap: 0 }, 150)]
+#[case::node_res_without_cap(PipRc { out_res: 0, node_res: 309_800, node_cap: 0 }, 150)]
+#[case::xc7_long_wire(PipRc { out_res: 2_000, node_res: 309_800, node_cap: 3_000 }, 150 + 470)]
+#[case::out_res_only(PipRc { out_res: 1_000_000, node_res: 0, node_cap: 2_000 }, 150 + 2_000)]
+fn pip_delay_is_upstream_fast_mode(#[case] rc: PipRc, #[case] expected_ps: i32) {
+    let chipdb = make_test_chipdb_with_rc(rc);
+    let speed_grade = chipdb
+        .speed_grade(0)
+        .expect("synthetic chipdb has speed grade DEFAULT");
+    assert_eq!(
+        chipdb.compute_pip_delay(speed_grade, PipId::new(0, 0)),
+        expected_ps
+    );
 }

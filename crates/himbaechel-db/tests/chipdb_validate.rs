@@ -2,7 +2,7 @@
 
 use std::mem::offset_of;
 
-use himbaechel_db::chipdb::testutil::SyntheticChipDbBuilder;
+use himbaechel_db::chipdb::testutil::{PipRc, SyntheticChipDbBuilder};
 use himbaechel_db::chipdb::*;
 use rstest::rstest;
 
@@ -162,7 +162,7 @@ const CHIP: usize = 4;
     malformed("chip_info.tile_shapes[0].wire_to_node[0]", entry, Fault::NotNodeRoot)
 })]
 fn corrupt_chipdb_is_rejected(#[case] corrupt: fn(&mut Vec<u8>) -> Rejection) {
-    let mut bytes = SyntheticChipDbBuilder::build_minimal();
+    let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
     let expected = corrupt(&mut bytes);
     let err = ChipDb::from_bytes(&bytes).expect_err("corrupt chipdb must not load");
     assert_eq!(rejection(err), expected);

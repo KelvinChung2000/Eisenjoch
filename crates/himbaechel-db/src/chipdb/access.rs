@@ -953,9 +953,10 @@ impl ChipDb {
         }
     }
 
-    /// Compute PIP delay using the RC model from C++ himbaechel.
+    /// PIP delay in ps as upstream Himbächel's `getPipDelay` gives it with `fast_pip_delays`.
     ///
-    /// Formula: int_delay + in_cap * in_res / 1e6 + (out_res + node_res/2) * node_cap / 1e6
+    /// Formula: int_delay + (out_res + node_res/2) * node_cap / 1e6, resistance in mOhm and
+    /// capacitance in fF. Fast mode has no input load capacitance, so the source node adds nothing.
     #[inline]
     pub fn compute_pip_delay(&self, speed_grade: &SpeedGradePod, pip: PipId) -> DelayT {
         let pip_tmg = match self.pip_timing(speed_grade, pip) {
@@ -965,12 +966,6 @@ impl ChipDb {
 
         let int_delay = unsafe { read_packed!(*pip_tmg, int_delay) };
         let mut total_delay = int_delay.slow_max as i64;
-
-        let src_wire = self.pip_src_wire(pip);
-        if let Some(src_tmg) = self.node_timing(speed_grade, src_wire) {
-            let src_res = unsafe { read_packed!(*src_tmg, res) };
-            total_delay += (src_res.slow_max as i64) / 2;
-        }
 
         let dst_wire = self.pip_dst_wire(pip);
         if let Some(dst_tmg) = self.node_timing(speed_grade, dst_wire) {

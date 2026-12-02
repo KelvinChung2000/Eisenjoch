@@ -87,9 +87,9 @@ impl SyntheticChipDbBuilder {
         }
     }
 
-    /// The blob behind [`make_test_chipdb`]; every string is a `bba_ids` entry
+    /// The blob behind [`make_test_chipdb_with_rc`]; every string is a `bba_ids` entry
     /// (`known_id_count = 0`).
-    pub fn build_minimal() -> Vec<u8> {
+    pub fn build_minimal(rc: PipRc) -> Vec<u8> {
         let mut db = SyntheticChipDbBuilder { buf: Vec::new() };
 
         let root_relptr_offset = 0usize;
@@ -286,15 +286,15 @@ impl SyntheticChipDbBuilder {
         let pip_timing = PipTimingPod {
             int_delay: tv_pip_delay,
             in_cap: tv_zero,
-            out_res: tv_zero,
+            out_res: Self::tv(rc.out_res, rc.out_res),
             flags: 0,
         };
         db.append_val(&pip_timing);
 
         let node_timing_offset = db.buf.len();
         let node_timing = NodeTimingPod {
-            cap: tv_zero,
-            res: tv_zero,
+            cap: Self::tv(rc.node_cap, rc.node_cap),
+            res: Self::tv(rc.node_res, rc.node_res),
             delay: tv_node_delay,
         };
         db.append_val(&node_timing);
@@ -378,7 +378,21 @@ impl SyntheticChipDbBuilder {
 /// "W0" (on I0) and "W1" (on O), one pip W0 -> W1. Speed grade "DEFAULT", fast/slow ps:
 /// pip 100/150, node 50/75, LUT6 I0→O 200/300.
 pub fn make_test_chipdb() -> super::ChipDb {
-    let bytes = SyntheticChipDbBuilder::build_minimal();
+    make_test_chipdb_with_rc(PipRc::default())
+}
+
+/// RC terms of the pip class (`out_res`, mOhm) and the node class shared by W0 and W1
+/// (`node_res` mOhm, `node_cap` fF) in [`make_test_chipdb_with_rc`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PipRc {
+    pub out_res: i32,
+    pub node_res: i32,
+    pub node_cap: i32,
+}
+
+/// [`make_test_chipdb`] with the given RC terms.
+pub fn make_test_chipdb_with_rc(rc: PipRc) -> super::ChipDb {
+    let bytes = SyntheticChipDbBuilder::build_minimal(rc);
     match super::ChipDb::from_bytes(&bytes) {
         Ok(chipdb) => chipdb,
         Err(err) => panic!("failed to load synthetic chipdb: {err}"),
