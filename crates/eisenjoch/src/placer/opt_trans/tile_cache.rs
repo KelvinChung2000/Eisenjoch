@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use crate::chipdb::{port_key, span_bucket_of, Side, TileLocalWs, TileTypeTemplate};
 
-use super::network::{PipeNetwork, DIST_SCALE};
+use super::network::{Pipe, PipeNetwork, DIST_SCALE};
 use super::resistance::ResistanceModel;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -71,6 +71,16 @@ fn quantize_base(base: f64) -> u16 {
     (base.max(0.0) * DIST_SCALE).round().min(u16::MAX as f64) as u16
 }
 
+fn key_wire_cost(resistance_model: &ResistanceModel, pipe: &Pipe, key: &TileSpanCostKey) -> f64 {
+    let representative = Pipe {
+        net_count: key.usage as f64,
+        capacity: key.capacity as f64,
+        base_resistance: key.base_q as f64 / DIST_SCALE,
+        ..pipe.clone()
+    };
+    resistance_model.effective_resistance(&representative).max(1e-12)
+}
+
 #[inline]
 fn quantize_cost_int(cost: f64) -> u32 {
     let scaled = (cost.max(1e-12) * DIST_SCALE).round();
@@ -120,7 +130,7 @@ pub fn rebuild_span_cost_table_pip(
         let entry = if let Some(&entry) = map.get(&key) {
             entry
         } else {
-            let wire_cost = resistance_model.effective_resistance(pipe).max(1e-12);
+            let wire_cost = key_wire_cost(resistance_model, pipe, &key);
 
             stats.switch_lookups += 1;
             match sm_cache.entry(tile_type) {
@@ -202,7 +212,7 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
         let entry = if let Some(&entry) = map.get(&key) {
             entry
         } else {
-            let cost = resistance_model.effective_resistance(pipe).max(1e-12);
+            let cost = key_wire_cost(resistance_model, pipe, &key);
             let entry = costs.len() as u32;
             costs.push(cost);
             costs_int.push(quantize_cost_int(cost));

@@ -218,6 +218,21 @@ mod hardening_tests {
         assert_eq!(net.pipe_history[0], 0.0);
     }
 
+    #[rstest::rstest]
+    #[case::low_usage_first(0.6, 1.4)]
+    #[case::high_usage_first(1.4, 0.6)]
+    fn span_cost_table_entry_ignores_pipe_order(#[case] first: f64, #[case] second: f64) {
+        let mut net = chain(3, 1.0, 0.0);
+        net.pipes[0].net_count = first;
+        net.pipes[1].net_count = second;
+        rebuild_span_cost_table(&mut net, &ResistanceModel);
+        assert_eq!(net.span_cost_table.pipe_entry[0], net.span_cost_table.pipe_entry[1]);
+        let mut rounded = net.pipes[0].clone();
+        rounded.net_count = 1.0;
+        let want = ResistanceModel.effective_resistance(&rounded);
+        assert!((net.pipe_cost(0) - want).abs() < 1e-12, "{} vs {want}", net.pipe_cost(0));
+    }
+
     /// Two pipes identical in every `TileSpanCostKey` field share a
     /// `SpanCostTable` entry; history must survive as a per-pipe addend on the
     /// packed edge arrays Dijkstra reads.
