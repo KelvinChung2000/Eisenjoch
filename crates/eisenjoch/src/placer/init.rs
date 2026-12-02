@@ -534,6 +534,10 @@ pub(crate) fn init_positions_from_bels(
     }
 }
 
+fn unit_hash32(key: u32, multiplier: u32) -> f64 {
+    key.wrapping_mul(multiplier) as f64 / (1u64 << 32) as f64
+}
+
 /// Drop every movable cell at the centroid of the fixed cells (else the grid
 /// center), with deterministic jitter to break symmetry.
 pub(crate) fn init_positions_center_drop(
@@ -568,10 +572,8 @@ pub(crate) fn init_positions_center_drop(
 
     let n = idx_to_cell.len();
     for i in 0..n {
-        let hash_x = ((i as u64).wrapping_mul(2654435761)) as f64 / u64::MAX as f64;
-        let hash_y = ((i as u64 + 1).wrapping_mul(2246822519)) as f64 / u64::MAX as f64;
-        cell_x[i] = center_x + (hash_x - 0.5) * 2.0;
-        cell_y[i] = center_y + (hash_y - 0.5) * 2.0;
+        cell_x[i] = center_x + (unit_hash32(i as u32, 2654435761) - 0.5) * 2.0;
+        cell_y[i] = center_y + (unit_hash32(i as u32 + 1, 2246822519) - 0.5) * 2.0;
     }
 
     let max_x = (w - 1) as f64;
@@ -878,4 +880,18 @@ pub fn init_positions_topological(
         back_edge.iter().filter(|&&b| b).count(),
         anchor_w.iter().filter(|&&w| w > 0.0).count(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unit_hash32;
+
+    #[test]
+    fn unit_hash32_spreads_small_keys_over_the_unit_interval() {
+        let values: Vec<f64> = (0..4395u32).map(|i| unit_hash32(i, 2654435761)).collect();
+        assert!(values.iter().all(|v| (0.0..1.0).contains(v)));
+        let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(hi - lo > 0.99, "hash spans only [{lo}, {hi}]");
+    }
 }
