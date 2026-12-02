@@ -9,6 +9,7 @@
 //!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
 
 pub mod edit;
+pub mod lut_permutation;
 pub mod native;
 pub mod negotiation;
 pub mod net;

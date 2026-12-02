@@ -5,14 +5,11 @@
 
 mod common;
 
-use std::path::PathBuf;
-
-use eisenjoch::chipdb::{parse_constids_inc, ChipDb, PipId, WireId};
+use eisenjoch::chipdb::{PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::BoundingBox;
 use eisenjoch::netlist::NetId;
-use eisenjoch::packer;
 use eisenjoch::router::nroute::cost_to_go::CostToGo;
 use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState,
@@ -34,23 +31,6 @@ const RAMB36_RSTRAM: [&str; 2] = [
 ];
 const ILOGIC_IDELMUX: [&str; 2] = ["X1Y3/ILOGIC_X0Y0.DDLY", "X1Y3/ILOGIC_X0Y0.IDELMUX_OUT"];
 const IOB33_OINMUX: [&str; 2] = ["X0Y3/IOB_X0Y0.O", "X0Y3/IOB_X0Y0.OINMUX_OUT"];
-
-fn env_path(var: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(var).unwrap_or_else(|| panic!("set {var}")))
-}
-
-fn xc7a50t() -> Context {
-    let constids =
-        std::fs::read_to_string(env_path("XILINX_CONSTIDS")).expect("read XILINX_CONSTIDS");
-    let chipdb = ChipDb::load_with_known_constids(
-        &env_path("XC7A50T_CHIPDB"),
-        &parse_constids_inc(&constids),
-    )
-    .expect("load XC7A50T_CHIPDB");
-    let mut ctx = Context::new(chipdb);
-    packer::pack(&mut ctx, None).expect("pack the empty design");
-    ctx
-}
 
 struct PipDelay;
 
@@ -123,7 +103,7 @@ fn variant_pip_routes_only_in_its_site_variant(
     #[case] bound: Option<(&str, &str)>,
     #[case] routable: bool,
 ) {
-    let mut ctx = xc7a50t();
+    let mut ctx = common::xc7a50t();
     if let Some((bel, cell_type)) = bound {
         let bel = ctx.chipdb().bel_by_name(bel).expect("BEL exists");
         let cell = common::add_cell(&mut ctx, "variant_cell", cell_type);

@@ -189,3 +189,22 @@ pub fn placed_npnr_baseline() -> Context {
     }
     ctx
 }
+
+fn env_path(var: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os(var).unwrap_or_else(|| panic!("set {var}")))
+}
+
+/// xc7a50t from the chipdb and constids that `XC7A50T_CHIPDB` and `XILINX_CONSTIDS` name,
+/// packed with an empty design so the xilinx site rules are installed.
+pub fn xc7a50t() -> Context {
+    let constids =
+        std::fs::read_to_string(env_path("XILINX_CONSTIDS")).expect("read XILINX_CONSTIDS");
+    let chipdb = ChipDb::load_with_known_constids(
+        &env_path("XC7A50T_CHIPDB"),
+        &eisenjoch::chipdb::parse_constids_inc(&constids),
+    )
+    .expect("load XC7A50T_CHIPDB");
+    let mut ctx = Context::new(chipdb);
+    eisenjoch::packer::pack(&mut ctx, None).expect("pack the empty design");
+    ctx
+}

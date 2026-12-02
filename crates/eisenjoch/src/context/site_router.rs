@@ -8,7 +8,7 @@
 use rustc_hash::FxHashMap;
 
 use super::Context;
-use crate::chipdb::{BelId, PipId, RelPtr};
+use crate::chipdb::{BelId, ChipDb, PipId, RelPtr};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
@@ -48,6 +48,8 @@ impl XilinxPipClass {
 #[repr(C, packed)]
 struct XlnxPipExtraData {
     site_key: i32,
+    _bel_name: i32,
+    pip_config: i32,
 }
 
 fn pip_extra_data(extra_data: &RelPtr<u8>) -> XlnxPipExtraData {
@@ -56,6 +58,28 @@ fn pip_extra_data(extra_data: &RelPtr<u8>) -> XlnxPipExtraData {
         "Himbächel xilinx site pip has no XlnxPipExtraDataPOD"
     );
     unsafe { (extra_data.get() as *const XlnxPipExtraData).read_unaligned() }
+}
+
+/// A Himbächel xilinx LUT permutation pip: tile input `from` drives LUT input `to` of `eighth`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LutPermutationPip {
+    pub eighth: u8,
+    pub from: u8,
+    pub to: u8,
+}
+
+/// Decode `pip` as a LUT permutation pip; `None` for every other pip class.
+pub(crate) fn lut_permutation_pip(chipdb: &ChipDb, pip: PipId) -> Option<LutPermutationPip> {
+    let info = chipdb.pip_info(pip);
+    (XilinxPipClass::from_flags(info.flags) == XilinxPipClass::LutPermutation).then(|| {
+        let config = pip_extra_data(&info.extra_data).pip_config;
+        let nibble = |shift: u32| ((config >> shift) & 0xF) as u8;
+        LutPermutationPip {
+            eighth: nibble(8),
+            from: nibble(4),
+            to: nibble(0),
+        }
+    })
 }
 
 #[derive(Clone, Copy)]
