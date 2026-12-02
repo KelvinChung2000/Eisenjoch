@@ -523,17 +523,51 @@ struct NetPlan {
     wires: Vec<WireId>,
 }
 
+/// The pass whose searches read the costs: the initial pass searches before
+/// any usage exists, every later one under costs fixed by `advance_costs`.
+#[derive(Clone, Copy)]
+enum Pass {
+    Initial,
+    Negotiating {
+        iteration: usize,
+        uncongested_wire_cost: f64,
+    },
+}
+
 struct Negotiation {
     state: NRouteState,
     plans: FxHashMap<NetId, NetPlan>,
     max_pip_cost: DelayT,
+    pass: Pass,
 }
 
 impl Negotiation {
-    fn insert(&mut self, ctx: &Context, plan: RoutePlan) {
+    /// Counts `plan`'s usage. In a negotiating pass, fails once a node's new
+    /// usage prices an edge above `EDGE_COST_LIMIT` for the searches after it.
+    fn insert(&mut self, ctx: &Context, plan: RoutePlan) -> Result<(), RouterError> {
         let constant_roots = constant_roots(ctx, &plan);
         let wires = plan_wires(ctx, &plan, &constant_roots);
         self.state.add_wire_usage(plan.net, &wires);
+        if let Pass::Negotiating {
+            iteration,
+            uncongested_wire_cost,
+        } = self.pass
+        {
+            let usage = wires
+                .iter()
+                .map(|wire| self.state.wire_usage[wire])
+                .max()
+                .unwrap_or(0);
+            if self.max_edge_cost(usage, uncongested_wire_cost) > i64::from(EDGE_COST_LIMIT) {
+                return Err(RouterError::UsageRange {
+                    iteration,
+                    net: ctx.name_of(ctx.net(plan.net).name_id()).to_owned(),
+                    usage,
+                    present_cost: self.state.present_cost,
+                    edge_cost_limit: EDGE_COST_LIMIT,
+                });
+            }
+        }
         self.plans.insert(
             plan.net,
             NetPlan {
@@ -542,6 +576,7 @@ impl Negotiation {
                 wires,
             },
         );
+        Ok(())
     }
 
     fn withdraw(&mut self, net: NetId) {
@@ -623,25 +658,28 @@ impl Negotiation {
         state.cfg.base_cost + history * state.cfg.history_cost_multiplier + hint
     }
 
-    fn max_wire_cost(&self) -> f64 {
+    /// The largest A* edge cost onto a node of `usage`, in the arithmetic of
+    /// `NRouteCostModel`: the weighted pip cost plus the scaled wire cost.
+    fn max_edge_cost(&self, usage: u32, uncongested_wire_cost: f64) -> i64 {
         let state = &self.state;
-        self.max_uncongested_wire_cost()
-            + f64::from(self.max_usage()) * state.present_cost * state.cfg.present_cost_multiplier
+        let wire_cost = uncongested_wire_cost
+            + f64::from(usage) * state.present_cost * state.cfg.present_cost_multiplier;
+        i64::from(self.max_pip_cost) + i64::from(scaled_wire_cost(wire_cost))
     }
 
-    fn present_cost_ceiling(&self) -> f64 {
+    fn present_cost_ceiling(&self, uncongested_wire_cost: f64) -> f64 {
         let wire_cost_limit =
             (f64::from(EDGE_COST_LIMIT) - f64::from(self.max_pip_cost)) / NROUTE_COST_SCALE;
-        (wire_cost_limit - self.max_uncongested_wire_cost())
+        (wire_cost_limit - uncongested_wire_cost)
             / (f64::from(self.max_usage() + 1) * self.state.cfg.present_cost_multiplier)
     }
 
-    fn cost_range(&self, iteration: usize) -> RouterError {
+    fn cost_range(&self, iteration: usize, uncongested_wire_cost: f64) -> RouterError {
         RouterError::CostRange {
             iteration,
             max_pip_cost: self.max_pip_cost,
             wire_cost_scale: NROUTE_COST_SCALE,
-            uncongested_wire_cost: self.max_uncongested_wire_cost(),
+            uncongested_wire_cost,
             edge_cost_limit: EDGE_COST_LIMIT,
         }
     }
@@ -667,18 +705,23 @@ impl Negotiation {
                     max_allowed: max_allowed_criticality(unweighted_max_pip_cost, pip_cost_room),
                 })
             }
-            _ => Err(self.cost_range(0)),
+            _ => Err(self.cost_range(0, self.max_uncongested_wire_cost())),
         }
     }
 
     fn advance_costs(&mut self, iteration: usize) -> Result<(), RouterError> {
         self.state.update_history();
+        let uncongested_wire_cost = self.max_uncongested_wire_cost();
         self.state.present_cost = (self.state.present_cost * self.state.cfg.present_cost_growth)
-            .min(self.present_cost_ceiling());
-        let edge_cost = f64::from(self.max_pip_cost) + self.max_wire_cost() * NROUTE_COST_SCALE;
-        match self.state.present_cost >= 0.0 && edge_cost <= f64::from(EDGE_COST_LIMIT) {
+            .min(self.present_cost_ceiling(uncongested_wire_cost));
+        self.pass = Pass::Negotiating {
+            iteration,
+            uncongested_wire_cost,
+        };
+        let edge_cost = self.max_edge_cost(self.max_usage(), uncongested_wire_cost);
+        match self.state.present_cost >= 0.0 && edge_cost <= i64::from(EDGE_COST_LIMIT) {
             true => Ok(()),
-            false => Err(self.cost_range(iteration)),
+            false => Err(self.cost_range(iteration, uncongested_wire_cost)),
         }
     }
 
@@ -1064,6 +1107,7 @@ impl NRoute {
             state: NegotiationState::new(cfg.negotiation.clone()),
             plans: FxHashMap::default(),
             max_pip_cost: max_delay_weight(&timing).scale_cost(unweighted_max_pip_cost),
+            pass: Pass::Initial,
         };
         negotiation.check_pip_cost_range(unweighted_max_pip_cost, &timing)?;
 
@@ -1096,7 +1140,7 @@ impl NRoute {
         let mut costs_to_go: FxHashMap<NetId, SinkCostsToGo> = FxHashMap::default();
         for (plan, net_costs_to_go) in initial {
             costs_to_go.insert(plan.net, net_costs_to_go);
-            negotiation.insert(ctx, plan);
+            negotiation.insert(ctx, plan)?;
         }
         negotiation.offer_live(ctx, 0)?;
         #[cfg(feature = "router-profile")]
@@ -1171,7 +1215,7 @@ impl NRoute {
                         .expect("every replanned net was planned in the first pass"),
                 )?;
                 rerouted_connections += plan.sink_routes.len() - kept_connections;
-                negotiation.insert(ctx, plan);
+                negotiation.insert(ctx, plan)?;
                 negotiation.offer_live(ctx, iteration)?;
                 replanned.push(net);
             }
@@ -1239,5 +1283,62 @@ impl super::Router for NRoute {
         nets: &[NetId],
     ) -> Result<(), RouterError> {
         self.route_nets_report(ctx, cfg, nets).map(|_| ())
+    }
+}
+
+#[cfg(all(test, feature = "test-utils"))]
+mod tests {
+    use super::*;
+    use crate::chipdb::testutil::make_test_chipdb;
+    use rstest::rstest;
+
+    const LIMIT_USAGE: u32 = 10;
+    const UNCONGESTED_WIRE_COST: f64 = 1.0;
+    const NEGOTIATING: Pass = Pass::Negotiating {
+        iteration: 1,
+        uncongested_wire_cost: UNCONGESTED_WIRE_COST,
+    };
+
+    #[rstest]
+    #[case::initial_pass_past_the_limit(Pass::Initial, LIMIT_USAGE, true)]
+    #[case::negotiating_up_to_the_limit(NEGOTIATING, LIMIT_USAGE - 1, true)]
+    #[case::negotiating_past_the_limit(NEGOTIATING, LIMIT_USAGE, false)]
+    fn insert_rejects_a_usage_that_prices_an_edge_past_the_limit(
+        #[case] pass: Pass,
+        #[case] prior_usage: u32,
+        #[case] accepted: bool,
+    ) {
+        let mut ctx = Context::new(make_test_chipdb());
+        let name = ctx.id("net");
+        let net = ctx.design.add_net(name);
+        let chipdb = ctx.chipdb();
+        let pip = chipdb.pips().next().expect("the test chipdb has a pip");
+        let (source_wire, sink_wire) = (chipdb.pip_src_wire(pip), chipdb.pip_dst_wire(pip));
+        let mut state = NegotiationState::new(NegotiationCfg::default());
+        state.wire_usage.insert(sink_wire, prior_usage);
+        let limit_wire_cost = UNCONGESTED_WIRE_COST
+            + f64::from(LIMIT_USAGE) * state.present_cost * state.cfg.present_cost_multiplier;
+        let mut negotiation = Negotiation {
+            state,
+            plans: FxHashMap::default(),
+            max_pip_cost: EDGE_COST_LIMIT - scaled_wire_cost(limit_wire_cost),
+            pass,
+        };
+        let plan = RoutePlan {
+            net,
+            source_wire,
+            sink_routes: vec![SinkRoute {
+                sink_wire,
+                pips: vec![pip],
+            }],
+        };
+        match negotiation.insert(&ctx, plan) {
+            Ok(()) => assert!(accepted, "prior usage {prior_usage} was accepted"),
+            Err(RouterError::UsageRange { usage, .. }) => {
+                assert!(!accepted, "prior usage {prior_usage} was rejected");
+                assert_eq!(usage, LIMIT_USAGE + 1);
+            }
+            Err(other) => panic!("prior usage {prior_usage} gave {other:?}"),
+        }
     }
 }

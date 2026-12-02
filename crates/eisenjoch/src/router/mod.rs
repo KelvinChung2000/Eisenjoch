@@ -47,6 +47,14 @@ pub enum RouterError {
         uncongested_wire_cost: f64,
         edge_cost_limit: DelayT,
     },
+    #[error("net {net} raised a node's usage to {usage} at iteration {iteration}, which at present cost {present_cost} prices an edge above the A* edge cost limit {edge_cost_limit} for the searches after it; lower present_cost_growth or present_cost_multiplier")]
+    UsageRange {
+        iteration: usize,
+        net: String,
+        usage: u32,
+        present_cost: f64,
+        edge_cost_limit: DelayT,
+    },
     #[error("max_criticality must lie in [0, 1), got {0}")]
     CriticalityCap(f64),
     #[error("max_criticality {max_criticality} weights the largest pip cost to {weighted_max_pip_cost}, above the {pip_cost_room} the A* edge cost limit leaves beside the uncongested wire cost; this chipdb allows max_criticality up to {max_allowed}")]
