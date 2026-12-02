@@ -53,14 +53,14 @@ struct PlaceOptions {
 
 #[pymethods]
 impl PyContext {
-    /// Create a new context.
+    /// Create a new context from the `.bin` chip database at `chipdb`.
     ///
     /// Args:
-    ///     chipdb: Path to a `.bin` chip database file.
     ///     device: Device name (not yet implemented).
+    ///     constids: `constids.inc` the chipdb was built with, when not the compiled-in one.
     #[new]
-    #[pyo3(signature = (*, chipdb=None, device=None))]
-    fn new(chipdb: Option<&str>, device: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (*, chipdb=None, device=None, constids=None))]
+    fn new(chipdb: Option<&str>, device: Option<&str>, constids: Option<&str>) -> PyResult<Self> {
         let chipdb_path = match (chipdb, device) {
             (Some(path), _) => path.to_string(),
             (None, Some(_dev)) => {
@@ -75,8 +75,19 @@ impl PyContext {
             }
         };
 
-        let db = ChipDb::load(Path::new(&chipdb_path))
-            .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to load chipdb: {}", e)))?;
+        let db = match constids {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    PyFileNotFoundError::new_err(format!("Failed to read constids {path}: {e}"))
+                })?;
+                ChipDb::load_with_known_constids(
+                    Path::new(&chipdb_path),
+                    &::eisenjoch::chipdb::parse_constids_inc(&text),
+                )
+            }
+            None => ChipDb::load(Path::new(&chipdb_path)),
+        }
+        .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to load chipdb: {}", e)))?;
 
         Ok(Self {
             ctx: Context::new(db),
