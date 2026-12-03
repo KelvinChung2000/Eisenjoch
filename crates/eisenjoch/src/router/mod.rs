@@ -41,6 +41,12 @@ pub enum RouterError {
     /// The payload is the multi-line diagnostic from [`validate::validate_all_routed`].
     #[error("{0}")]
     ValidationFailed(String),
+    #[error("net {net} sinks port {port} of cell {cell}, whose BEL has no wire for that pin; fix the placement or the chipdb's BEL pins")]
+    SinkWireMissing {
+        net: String,
+        cell: String,
+        port: String,
+    },
     #[error("committing net {net} was rejected at wire {wire}")]
     CommitRejected { net: String, wire: String },
     #[error("net {net} drives wire {wire} through pip {pip:?}, but its tree already drives it through pip {held:?}")]

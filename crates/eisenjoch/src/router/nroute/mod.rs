@@ -454,7 +454,7 @@ fn compute_route_nroute(
     );
     let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
 
-    for sink_wire in collect_sink_wires(ctx, net)
+    for sink_wire in collect_sink_wires(ctx, net)?
         .into_iter()
         .filter(|sink_wire| !kept_sinks.contains(sink_wire))
     {

@@ -194,8 +194,12 @@ pub fn unroute_net(ctx: &mut Context, net_idx: NetId) {
     ctx.design.net_edit(net_idx).clear_wires();
 }
 
-/// Sink wires of the net's users, skipping unconnected or unplaced ones.
-pub fn collect_sink_wires(ctx: &Context, net_idx: NetId) -> Vec<WireId> {
+/// Sink wires of the net's users, skipping unconnected or unplaced ones. Fails with
+/// [`super::RouterError::SinkWireMissing`] for a placed user whose BEL has no wire for its port.
+pub fn collect_sink_wires(
+    ctx: &Context,
+    net_idx: NetId,
+) -> Result<Vec<WireId>, super::RouterError> {
     let net = ctx.net(net_idx);
     let mut sink_wires = Vec::with_capacity(net.num_users());
     for user in net.users() {
@@ -208,11 +212,17 @@ pub fn collect_sink_wires(ctx: &Context, net_idx: NetId) -> Vec<WireId> {
             Some(bel) => bel,
             None => continue,
         };
-        if let Some(sink_wire) = user_bel.pin_wire(user.port) {
-            sink_wires.push(sink_wire.id());
-        }
+        let sink_wire =
+            user_bel
+                .pin_wire(user.port)
+                .ok_or_else(|| super::RouterError::SinkWireMissing {
+                    net: ctx.name_of(net.name_id()).to_owned(),
+                    cell: user_cell.name().to_owned(),
+                    port: ctx.name_of(user.port).to_owned(),
+                })?;
+        sink_wires.push(sink_wire.id());
     }
-    sink_wires
+    Ok(sink_wires)
 }
 
 /// Every wire with the given `const_value`: extra sources for a GND/VCC net, since
@@ -255,7 +265,7 @@ pub fn is_global_net(ctx: &Context, net: NetId) -> bool {
         .is_some_and(|bel| ctx.bel_global_buf(bel.id()))
 }
 
-/// True iff every placed, connected sink of the net is in its routing tree.
+/// True iff every placed, connected sink of the net has a wire and that wire is in its routing tree.
 pub(crate) fn net_fully_routed(ctx: &Context, net_id: NetId) -> bool {
     let net = ctx.net(net_id);
     for user in net.users().iter() {
@@ -266,7 +276,7 @@ pub(crate) fn net_fully_routed(ctx: &Context, net_id: NetId) -> bool {
             continue;
         };
         let Some(sink_wv) = bel.pin_wire(user.port) else {
-            continue;
+            return false;
         };
         if !net.wires().contains_key(&sink_wv.id()) {
             return false;

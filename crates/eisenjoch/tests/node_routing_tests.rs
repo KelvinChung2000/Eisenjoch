@@ -115,7 +115,7 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
             continue;
         };
         let source = chipdb.canonical_wire(source);
-        let sinks = collect_sink_wires(ctx, n);
+        let sinks = collect_sink_wires(ctx, n).expect("every sink has a wire");
         let mut all = true;
         for sink in sinks {
             c.sinks += 1;

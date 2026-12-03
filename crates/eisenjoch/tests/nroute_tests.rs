@@ -12,8 +12,10 @@ use eisenjoch::router::net::{
     collect_routable_nets, collect_sink_wires, resolve_source_wire, unroute_net,
 };
 use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
+use eisenjoch::router::raster::RasterRouterCfg;
+use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::{NRoute, Router, RouterError};
+use eisenjoch::router::{NRoute, RasterRouter, Router, Router1, RouterError};
 use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
     NOTIONAL_CLASSLESS_PIPS,
@@ -581,7 +583,7 @@ fn subset_route_avoids_a_wire_bound_to_another_net(#[case] from: usize) {
     let trees = free_trees();
     let mut ctx = clocked_baseline(None);
     let interior_wire = |net: NetId, tree: &Tree| {
-        let sinks = collect_sink_wires(&ctx, net);
+        let sinks = collect_sink_wires(&ctx, net).expect("every sink has a wire");
         tree.iter()
             .filter_map(|(&wire, &pip)| pip.map(|_| wire))
             .filter(|wire| !sinks.contains(wire))
@@ -629,7 +631,7 @@ fn route_keeps_user_arcs_of_partly_routed_nets(
     let arcs: Vec<(NetId, Tree)> = trees
         .iter()
         .filter_map(|(net, tree)| {
-            let sinks = collect_sink_wires(&ctx, *net);
+            let sinks = collect_sink_wires(&ctx, *net).expect("every sink has a wire");
             (sinks.len() >= 2).then(|| {
                 let arc = sinks
                     .iter()
@@ -775,7 +777,7 @@ fn a_constant_sink_joins_the_tree_its_net_already_holds(
         .iter()
         .map(|(&wire, entry)| (wire, entry.pip))
         .collect();
-    let sink_wire = collect_sink_wires(&free, net)[0];
+    let sink_wire = collect_sink_wires(&free, net).expect("every sink has a wire")[0];
     let arc = sink_arc(&free, net, &tree, sink_wire);
     let detour = constant_detour_nearest_the_sink(&free, &arc, sink_wire);
 
@@ -999,7 +1001,7 @@ fn block_sink_feeders(ctx: &mut Context, nets: &[NetId]) {
     let chipdb = ctx.chipdb();
     let mut feeders = FxHashSet::default();
     for &net in nets {
-        for sink in collect_sink_wires(ctx, net) {
+        for sink in collect_sink_wires(ctx, net).expect("every sink has a wire") {
             chipdb.pips_uphill_cb(sink, |pip| {
                 feeders.insert(chipdb.canonical_wire(chipdb.pip_src_wire(pip)));
             });
@@ -1058,4 +1060,40 @@ fn the_initial_pass_names_the_lowest_net_with_no_path(#[case] reversed: bool) {
         matches!(&error, RouterError::NoPath(net) if *net == lowest),
         "{error:?} against the lowest net {lowest}"
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RouterKind {
+    NRoute,
+    Router1,
+    Raster,
+}
+
+#[rstest]
+fn a_user_pin_with_no_bel_wire_fails_the_route(
+    #[values(RouterKind::NRoute, RouterKind::Router1, RouterKind::Raster)] router: RouterKind,
+) {
+    let mut ctx = common::placed_npnr_baseline();
+    let net = collect_routable_nets(&ctx)
+        .into_iter()
+        .find(|&net| !ctx.name_of(ctx.design.net(net).name).starts_with("$PACKER"))
+        .expect("the fixture has a logic net");
+    let cell = ctx.net(net).users()[0].cell;
+    common::sink(&mut ctx, net, cell, "NO_SUCH_PIN");
+    let error = match router {
+        RouterKind::NRoute => NRoute.route_nets(&mut ctx, &NRouteCfg::default(), &[net]),
+        RouterKind::Router1 => Router1.route_nets(&mut ctx, &Router1Cfg::default(), &[net]),
+        RouterKind::Raster => {
+            RasterRouter.route_nets(&mut ctx, &RasterRouterCfg::default(), &[net])
+        }
+    }
+    .expect_err("a sink with no wire cannot be routed");
+    let message = error.to_string();
+    for name in [
+        ctx.name_of(ctx.design.net(net).name),
+        ctx.name_of(ctx.design.cell(cell).name),
+        "NO_SUCH_PIN",
+    ] {
+        assert!(message.contains(name), "{name} not in: {message}");
+    }
 }

@@ -88,7 +88,8 @@ fn reroute_from_scratch(
         Ok(Some(w)) => w,
         _ => return false,
     };
-    let sink_wires = collect_sink_wires(ctx, net);
+    let sink_wires =
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
     if sink_wires.is_empty() {
         return true;
     }
@@ -164,7 +165,8 @@ pub(super) fn scoped_ripup_route(
         Ok(Some(w)) => w,
         _ => return false,
     };
-    let sink_wires = collect_sink_wires(ctx, net);
+    let sink_wires =
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
     if sink_wires.is_empty() {
         return false;
     }
@@ -375,7 +377,8 @@ pub(super) fn inloop_ripup_net(
         Ok(Some(w)) => w,
         _ => return false,
     };
-    let sink_wires = collect_sink_wires(ctx, net);
+    let sink_wires =
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
     if sink_wires.is_empty() {
         return false;
     }

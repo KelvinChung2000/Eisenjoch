@@ -429,7 +429,9 @@ fn write_nets(ctx: &Context, nets: &[NetId], out: &Path) {
             net.raw(),
             ctx.name_of(info.name_id()),
             info.num_users(),
-            collect_sink_wires(ctx, net).len(),
+            collect_sink_wires(ctx, net)
+                .expect("a routed net has every sink wire")
+                .len(),
             const_value,
             is_global_net(ctx, net),
             ctx.cell(driver.cell).cell_type(),

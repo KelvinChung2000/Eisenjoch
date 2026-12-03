@@ -144,6 +144,9 @@ impl super::Router for RasterRouter {
         cfg: &Self::Config,
         nets: &[NetId],
     ) -> Result<(), RouterError> {
+        for &net in nets {
+            collect_sink_wires(ctx, net)?;
+        }
         if cfg.overuse {
             route_nets_overuse(ctx, cfg, nets)
         } else {
@@ -628,7 +631,7 @@ fn route_nets_exclusive(
                             _ => continue,
                         };
 
-                        let mut sink_wires = collect_sink_wires(ctx, net);
+                        let mut sink_wires = collect_sink_wires(ctx, net)?;
 
                         let (sx, sy) = ctx.chipdb().tile_xy(source_wire.tile());
                         sink_wires.sort_by_key(|&sw| {

@@ -47,7 +47,7 @@ pub(super) fn route_net_corridor(
         });
     }
 
-    let sink_wires = collect_sink_wires(ctx, net);
+    let sink_wires = collect_sink_wires(ctx, net)?;
     if sink_wires.is_empty() {
         return Ok(RoutePlan {
             net,
@@ -316,7 +316,7 @@ pub(super) fn route_net_raster(
         });
     }
 
-    let sink_wires = collect_sink_wires(ctx, net);
+    let sink_wires = collect_sink_wires(ctx, net)?;
     if sink_wires.is_empty() {
         return Ok(RoutePlan {
             net,

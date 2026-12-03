@@ -221,7 +221,7 @@ impl PathCostModel for DelayModel {
 
 fn shorten(ctx: &mut Context, net: NetId) -> bool {
     let source_wire = resolve_source_wire(ctx, net).unwrap().unwrap();
-    let sinks = collect_sink_wires(ctx, net);
+    let sinks = collect_sink_wires(ctx, net).expect("validate_all_routed found every sink wire");
     let sink_count = sinks.len();
     let old = RoutePlan {
         net,

@@ -247,7 +247,7 @@ pub fn compute_route_r1(
         None
     };
 
-    let mut sink_wires = collect_sink_wires(ctx, net);
+    let mut sink_wires = collect_sink_wires(ctx, net)?;
     // The tree grows toward later sinks, making their A* calls cheaper.
     let chipdb = ctx.chipdb();
     sink_wires.sort_by_key(|&sw| manhattan_tiles(chipdb, source_wire, sw));

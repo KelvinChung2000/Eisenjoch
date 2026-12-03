@@ -220,7 +220,8 @@ fn plan_net_overuse(
     cfg: &RasterRouterCfg,
 ) -> PlanOutcome {
     let chipdb = ctx.chipdb();
-    let sink_wires = collect_sink_wires(ctx, net);
+    let sink_wires =
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
     if sink_wires.is_empty() {
         return PlanOutcome {
             plan: RoutePlan {
