@@ -14,7 +14,7 @@ use eisenjoch::router::net::{
 use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::raster::RasterRouterCfg;
 use eisenjoch::router::router1::Router1Cfg;
-use eisenjoch::router::search::astar::PathCost;
+use eisenjoch::router::search::astar::{default_pip_cost, PathCost};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, Router1, RouterError};
 use eisenjoch::sta::{
@@ -344,13 +344,26 @@ fn route_capped(max_criticality: f64) -> Result<NRouteReport, RouterError> {
 }
 
 fn criticality_range_cap(max_criticality: f64) -> f64 {
+    let ctx = clocked_baseline(Some(4000));
+    let unweighted_max_pip_cost = ctx
+        .chipdb()
+        .pips()
+        .map(|pip| default_pip_cost(&ctx, pip))
+        .max()
+        .expect("the baseline chipdb has a pip");
+    let delay_weight = 1.0 / (1.0 - max_criticality);
     match route_capped(max_criticality) {
         Err(RouterError::CriticalityRange {
             max_criticality: reported,
+            weighted_max_pip_cost,
             max_allowed,
             ..
         }) => {
             assert_eq!(reported, max_criticality);
+            assert_eq!(
+                f64::from(weighted_max_pip_cost),
+                (f64::from(unweighted_max_pip_cost) * delay_weight).ceil()
+            );
             max_allowed
         }
         other => panic!("max_criticality {max_criticality} gave {other:?}"),

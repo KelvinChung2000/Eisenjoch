@@ -85,7 +85,7 @@ pub enum RouterError {
     #[error("negotiation at iteration {iteration} leaves no edge cost for present congestion: the largest weighted pip cost {max_pip_cost} plus {wire_cost_scale} times the uncongested wire cost {uncongested_wire_cost} (base, history and hint) exceeds the A* edge cost limit {edge_cost_limit}; lower max_criticality, base_cost or history_cost_multiplier")]
     CostRange {
         iteration: usize,
-        max_pip_cost: DelayT,
+        max_pip_cost: f64,
         wire_cost_scale: f64,
         uncongested_wire_cost: f64,
         edge_cost_limit: DelayT,
@@ -103,7 +103,7 @@ pub enum RouterError {
     #[error("max_criticality {max_criticality} weights the largest pip cost to {weighted_max_pip_cost}, above the {pip_cost_room} the A* edge cost limit leaves beside the uncongested wire cost; this chipdb allows max_criticality up to {max_allowed}")]
     CriticalityRange {
         max_criticality: f64,
-        weighted_max_pip_cost: DelayT,
+        weighted_max_pip_cost: f64,
         pip_cost_room: DelayT,
         max_allowed: f64,
     },
