@@ -79,7 +79,9 @@ fn key_wire_cost(resistance_model: &ResistanceModel, pipe: &Pipe, key: &TileSpan
         base_resistance: key.base_q as f64 / DIST_SCALE,
         ..pipe.clone()
     };
-    resistance_model.effective_resistance(&representative).max(1e-12)
+    resistance_model
+        .effective_resistance(&representative)
+        .max(1e-12)
 }
 
 #[inline]

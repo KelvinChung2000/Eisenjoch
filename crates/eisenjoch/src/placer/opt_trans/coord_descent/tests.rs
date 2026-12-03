@@ -226,11 +226,18 @@ mod hardening_tests {
         net.pipes[0].net_count = first;
         net.pipes[1].net_count = second;
         rebuild_span_cost_table(&mut net, &ResistanceModel);
-        assert_eq!(net.span_cost_table.pipe_entry[0], net.span_cost_table.pipe_entry[1]);
+        assert_eq!(
+            net.span_cost_table.pipe_entry[0],
+            net.span_cost_table.pipe_entry[1]
+        );
         let mut rounded = net.pipes[0].clone();
         rounded.net_count = 1.0;
         let want = ResistanceModel.effective_resistance(&rounded);
-        assert!((net.pipe_cost(0) - want).abs() < 1e-12, "{} vs {want}", net.pipe_cost(0));
+        assert!(
+            (net.pipe_cost(0) - want).abs() < 1e-12,
+            "{} vs {want}",
+            net.pipe_cost(0)
+        );
     }
 
     /// Two pipes identical in every `TileSpanCostKey` field share a
@@ -875,7 +882,10 @@ mod energy_decomposition_tests {
         };
         let d = energy_decomposition(&network, &ResistanceModel);
         let total_nets = net_count * n_pipes as f64;
-        assert!((d.static_cost - static_cost * total_nets).abs() < 1e-6, "{d:?}");
+        assert!(
+            (d.static_cost - static_cost * total_nets).abs() < 1e-6,
+            "{d:?}"
+        );
         assert!((d.congestion_share() - want_share).abs() < 1e-6, "{d:?}");
     }
 }
