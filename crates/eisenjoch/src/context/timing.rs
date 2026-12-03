@@ -30,11 +30,16 @@ impl Context {
         self.chipdb.speed_grade(self.speed_grade_idx)
     }
 
-    /// `self.pip(pip).delay().max_delay()`, read from a table of every pip
-    /// that the first call builds for the active speed grade.
+    /// `self.pip(pip).delay().max_delay()`, read from [`Self::pip_max_delays`].
     #[inline]
     pub fn pip_max_delay(&self, pip: PipId) -> DelayT {
-        let delays = self.pip_max_delays.get_or_init(|| {
+        self.pip_max_delays()[self.chipdb.flat_pips().flat(pip).index()]
+    }
+
+    /// `self.pip(pip).delay().max_delay()` of every pip, indexed by flat pip,
+    /// built by the first call for the active speed grade.
+    pub fn pip_max_delays(&self) -> &[DelayT] {
+        self.pip_max_delays.get_or_init(|| {
             let delays: Box<[DelayT]> = self
                 .chipdb
                 .pips()
@@ -46,8 +51,7 @@ impl Context {
                 "one delay per flat pip"
             );
             delays
-        });
-        delays[self.chipdb.flat_pips().flat(pip).index()]
+        })
     }
 
     /// The uphill arcs of every node at the active speed grade, built on first use.

@@ -1214,6 +1214,7 @@ impl NRoute {
             .map(|pip| default_pip_cost(ctx, pip))
             .max()
             .unwrap_or(0);
+        ctx.reverse_arcs();
         let state = NegotiationState::new(cfg.negotiation.clone());
         let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost, &timing)?;
         let mut negotiation = Negotiation {

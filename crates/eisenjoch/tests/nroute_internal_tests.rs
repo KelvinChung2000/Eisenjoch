@@ -8,6 +8,7 @@ use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
+use eisenjoch::router::nroute::reverse_arcs::ReverseArcs;
 use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState, NetMargins,
 };
@@ -719,4 +720,24 @@ fn an_external_hint_must_be_finite_and_non_negative(#[case] hint: f64) {
 #[should_panic(expected = "is non-negative for the nRoute lookahead")]
 fn the_floor_penalty_rejects_a_negative_cost_term(#[case] cfg: NegotiationCfg) {
     let _ = floor_penalty(&cfg);
+}
+
+#[rstest]
+#[case::test_chipdb(common::make_context)]
+#[case::example_arch(common::make_example_context)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+#[case::xc7a50t(common::xc7a50t)]
+fn the_reverse_arcs_do_not_depend_on_the_pool_size(#[case] context: fn() -> Context) {
+    let ctx = context();
+    let build = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("a rayon pool")
+            .install(|| ReverseArcs::new(&ctx))
+    };
+    assert!(
+        build(1) == build(4),
+        "the parallel build equals the serial one"
+    );
 }

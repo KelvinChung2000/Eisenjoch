@@ -745,7 +745,13 @@ fn search<M: PathCostModel>(
 /// lookahead so their costs agree.
 #[inline]
 pub fn default_pip_cost(ctx: &Context, pip: PipId) -> DelayT {
-    ctx.pip_max_delay(pip) + 1
+    pip_cost(ctx.pip_max_delay(pip))
+}
+
+/// [`default_pip_cost`] of a pip whose max delay is `max_delay`.
+#[inline]
+pub const fn pip_cost(max_delay: DelayT) -> DelayT {
+    max_delay + 1
 }
 
 /// What arriving at a goal wire of [`uphill_search_to`] costs.
