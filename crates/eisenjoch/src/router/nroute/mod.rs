@@ -1106,11 +1106,18 @@ pub struct NRouteReport {
     pub timing: Option<RoutedTiming>,
 }
 
-/// The source wire of each of `nets` with a driver. Fails before any search when another
-/// net holds a source wire, since that net's plan could never commit.
+/// The source wire of each of `nets` with a driver. Fails before any search when a net
+/// repeats, since its usage would count twice, or when another net holds a source wire,
+/// since that net's plan could never commit.
 fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, RouterError> {
     let mut sources = Vec::with_capacity(nets.len());
+    let mut seen = FxHashSet::default();
     for &net in nets {
+        if !seen.insert(net) {
+            return Err(RouterError::RepeatedNet(
+                ctx.name_of(ctx.net(net).name_id()).to_owned(),
+            ));
+        }
         let Some(source) = resolve_source_wire(ctx, net)? else {
             continue;
         };

@@ -53,6 +53,8 @@ pub enum RouterError {
         wire: String,
         owner: String,
     },
+    #[error("net {0} appears more than once in the nets to route; pass each net once")]
+    RepeatedNet(String),
     #[error("committing net {net} was rejected at wire {wire}")]
     CommitRejected { net: String, wire: String },
     #[error("net {net} drives wire {wire} through pip {pip:?}, but its tree already drives it through pip {held:?}")]

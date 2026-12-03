@@ -1196,3 +1196,18 @@ fn a_source_wire_another_net_holds_fails_before_any_net_binds() {
         .collect();
     assert_eq!(bound, Vec::<NetId>::new(), "no net binds a route");
 }
+
+#[test]
+fn a_repeated_net_fails_the_route() {
+    let mut ctx = clocked_baseline(None);
+    let net = collect_routable_nets(&ctx)
+        .into_iter()
+        .find(|&net| ctx.design.net(net).users().len() >= 2)
+        .expect("the fixture has a net with two users");
+    let error = NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &[net, net])
+        .expect_err("a net is routed once");
+    let name = ctx.name_of(ctx.design.net(net).name);
+    assert!(error.to_string().contains(name), "{name} not in: {error}");
+    assert!(ctx.design.net(net).wires.is_empty());
+}
