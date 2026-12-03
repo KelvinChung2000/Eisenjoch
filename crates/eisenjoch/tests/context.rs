@@ -1208,3 +1208,39 @@ fn refused_edit_leaves_placement_unchanged(#[case] setup: fn() -> Refusal) {
     edit.apply(&mut ctx).unwrap_err();
     assert_eq!(placement(&ctx), before);
 }
+
+#[rstest]
+#[case::no_package(None, &[("TILE_1_0X1Y0", "LUT0")], vec![BelId::new(0, 0), BelId::new(1, 0), BelId::new(2, 0), BelId::new(3, 0)])]
+#[case::one_bonded_site(Some("PKG"), &[("TILE_1_0X1Y0", "LUT0")], vec![BelId::new(1, 0)])]
+#[case::two_bonded_sites(Some("PKG"), &[("TILE_0_0X0Y0", "LUT0"), ("TILE_1_1X1Y1", "LUT0")], vec![BelId::new(0, 0), BelId::new(3, 0)])]
+fn package_keeps_only_bonded_pad_sites(
+    #[case] package: Option<&str>,
+    #[case] pads: &[(&str, &str)],
+    #[case] expected: Vec<BelId>,
+) {
+    let mut ctx = Context::new(eisenjoch::chipdb::testutil::make_test_chipdb_with_pads(
+        pads,
+    ));
+    match package {
+        Some(package) => ctx.set_package(package).expect("package exists"),
+        None => ctx.populate_bel_buckets(),
+    }
+    let mut bels: Vec<BelId> = ctx
+        .bels_for_bucket(ctx.id("LUT6"))
+        .map(|b| b.id())
+        .collect();
+    bels.sort_by_key(|b| (b.tile(), b.index()));
+    assert_eq!(bels, expected);
+}
+
+#[test]
+fn unknown_package_names_the_available_ones() {
+    let mut ctx = Context::new(eisenjoch::chipdb::testutil::make_test_chipdb_with_pads(&[
+        ("TILE_0_0X0Y0", "LUT0"),
+    ]));
+    let err = ctx.set_package("ffg1156").expect_err("no such package");
+    assert_eq!(
+        err.to_string(),
+        "the chipdb has no package \"ffg1156\"; it has [\"PKG\"]"
+    );
+}

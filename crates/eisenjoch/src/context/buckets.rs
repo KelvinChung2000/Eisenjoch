@@ -136,9 +136,26 @@ impl Context {
             .find(|&bel| self.chipdb.bel_loc(bel).z == loc.z)
     }
 
+    /// Restrict pad sites to those `package` bonds, as upstream `Arch::set_package`
+    /// selects one package. Fails when the chipdb has no such package.
+    pub fn set_package(&mut self, package: &str) -> Result<(), crate::chipdb::PackageError> {
+        self.package = Some(self.chipdb.package_sites(package)?);
+        self.populate_bel_buckets();
+        Ok(())
+    }
+
+    pub fn package(&self) -> Option<&str> {
+        self.package.as_ref().map(|p| p.name.as_str())
+    }
+
     pub fn populate_bel_buckets(&mut self) {
         let mut lists: FxHashMap<IdString, Vec<BelId>> = FxHashMap::default();
-        for bel in self.chipdb.bels() {
+        let admitted = |bel: &BelId| {
+            self.package
+                .as_ref()
+                .is_none_or(|package| package.admits(&self.chipdb, *bel))
+        };
+        for bel in self.chipdb.bels().filter(admitted) {
             let bucket_id = self.id_pool.intern(self.chipdb.bel_type(bel));
             lists.entry(bucket_id).or_default().push(bel);
         }

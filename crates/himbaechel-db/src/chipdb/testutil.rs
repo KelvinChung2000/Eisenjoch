@@ -77,7 +77,8 @@ impl SyntheticChipDbBuilder {
         }
     }
 
-    /// Create a `TimingValue` with symmetric min/max for fast and slow corners.
+    /// Append package `PKG` with one pad per `(tile, bel)` pair. A name already
+    /// in the constid table reuses its id, as the upstream generator does.
     fn append_package(
         &mut self,
         base_strs: &[usize],
@@ -86,8 +87,16 @@ impl SyntheticChipDbBuilder {
     ) -> usize {
         let mut strs = base_strs.to_vec();
         let mut intern = |db: &mut Self, s: &str| -> i32 {
-            strs.push(db.append_str(s));
-            strs.len() as i32 - 1
+            let existing = strs.iter().position(|&offset| {
+                db.buf[offset..].split(|&b| b == 0).next() == Some(s.as_bytes())
+            });
+            existing.map_or_else(
+                || {
+                    strs.push(db.append_str(s));
+                    strs.len() as i32 - 1
+                },
+                |index| index as i32,
+            )
         };
         let package_name = intern(self, "PKG");
         let pad_ids: Vec<(i32, i32, i32)> = pads
@@ -401,8 +410,8 @@ impl SyntheticChipDbBuilder {
         };
         db.append_val(&speed_grade);
 
-        let package_offset = (!pads.is_empty())
-            .then(|| db.append_package(&str_offsets, constid_data_offset, pads));
+        let package_offset =
+            (!pads.is_empty()).then(|| db.append_package(&str_offsets, constid_data_offset, pads));
 
         let ci = chip_info_offset;
         let ci_uarch_field = ci + offset_of!(ChipInfoPod, uarch);

@@ -23,6 +23,8 @@ pub struct Context {
     pub(super) bucket_bels: FxHashMap<IdString, std::sync::Arc<[BelId]>>,
     /// Netlist cell type to BEL bucket (e.g. "FDRE" → "AFF"), for archs whose names differ.
     pub(super) cell_type_aliases: FxHashMap<IdString, IdString>,
+    /// `None` keeps every pad site placeable.
+    pub(super) package: Option<crate::chipdb::PackageSites>,
 
     pub(super) settings: FxHashMap<IdString, Property>,
     pub(super) speed_grade_idx: usize,
@@ -81,6 +83,7 @@ impl Context {
             pip_to_net: FxHashMap::default(),
             bucket_bels: FxHashMap::default(),
             cell_type_aliases: FxHashMap::default(),
+            package: None,
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
             pip_max_delays: std::sync::OnceLock::new(),

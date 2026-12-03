@@ -4,7 +4,7 @@ use std::hash::Hash;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{BelId, ChipDb, PipId, TileTypePod, WireId};
+use super::{BelId, ChipDb, PackageInfoPod, PipId, TileTypePod, WireId};
 use crate::read_packed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,35 @@ impl fmt::Display for NameKind {
             Self::Pip => "pip",
         })
     }
+}
+
+/// The pad sites of one package. A BEL on a tile type that bonds a pad in some
+/// package stays placeable only if its site is bonded here.
+#[derive(Debug, Clone)]
+pub struct PackageSites {
+    pub name: String,
+    pad_tile_types: FxHashSet<i32>,
+    bonded: FxHashSet<(i32, i32)>,
+}
+
+impl PackageSites {
+    pub fn admits(&self, chipdb: &ChipDb, bel: BelId) -> bool {
+        !self
+            .pad_tile_types
+            .contains(&chipdb.tile_type_index(bel.tile()))
+            || self.bonded.contains(&(bel.tile(), chipdb.bel_site(bel)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PackageError {
+    #[error("the chipdb has no package {name:?}; it has {available:?}")]
+    Unknown {
+        name: String,
+        available: Vec<String>,
+    },
+    #[error(transparent)]
+    Name(#[from] NameError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -212,27 +241,72 @@ impl ChipDb {
     pub fn package_pad_bels(&self) -> Result<FxHashSet<BelId>, NameError> {
         let mut bels = FxHashSet::default();
         for package in self.chip_info().packages.get() {
-            for pad in package.pads.get() {
-                let (tile, bel) = (pad.tile, pad.bel);
-                let name = format!("{}/{}", self.pad_name(tile), self.pad_name(bel));
-                match self.bel_by_name(&name) {
-                    Ok(bel) => {
-                        bels.insert(bel);
-                    }
-                    Err(NameError::Unknown {
-                        segment_kind: NameKind::Bel,
-                        ..
-                    }) => {}
-                    Err(err) => return Err(err),
-                }
+            bels.extend(self.resolve_pads(package)?);
+        }
+        Ok(bels)
+    }
+
+    /// The sites `package` bonds to a pad. Fails when the chipdb has no such
+    /// package, naming the ones it has.
+    pub fn package_sites(&self, package: &str) -> Result<PackageSites, PackageError> {
+        let packages = self.chip_info().packages.get();
+        let Some(selected) = packages
+            .iter()
+            .find(|p| self.constid_str(p.name) == Some(package))
+        else {
+            return Err(PackageError::Unknown {
+                name: package.to_owned(),
+                available: packages
+                    .iter()
+                    .map(|p| self.pad_name(p.name).to_owned())
+                    .collect(),
+            });
+        };
+        let mut pad_tile_types = FxHashSet::default();
+        for package in packages {
+            for bel in self.resolve_pads(package)? {
+                pad_tile_types.insert(self.tile_type_index(bel.tile()));
+            }
+        }
+        let bonded = self
+            .resolve_pads(selected)?
+            .into_iter()
+            .map(|bel| (bel.tile(), self.bel_site(bel)))
+            .collect();
+        Ok(PackageSites {
+            name: package.to_owned(),
+            pad_tile_types,
+            bonded,
+        })
+    }
+
+    /// The site index the xilinx generator stores above the variant byte of
+    /// `BelDataPod::site`; generators that leave the field 0 put a tile in one site.
+    pub fn bel_site(&self, bel: BelId) -> i32 {
+        let site: i32 = unsafe { read_packed!(*self.bel_info(bel), site) };
+        site >> 8
+    }
+
+    fn resolve_pads(&self, package: &PackageInfoPod) -> Result<Vec<BelId>, NameError> {
+        let mut bels = Vec::new();
+        for pad in package.pads.get() {
+            let name = format!("{}/{}", self.pad_name(pad.tile), self.pad_name(pad.bel));
+            match self.bel_by_name(&name) {
+                Ok(bel) => bels.push(bel),
+                Err(NameError::Unknown {
+                    segment_kind: NameKind::Bel,
+                    ..
+                }) => {}
+                Err(err) => return Err(err),
             }
         }
         Ok(bels)
     }
 
     fn pad_name(&self, constid: i32) -> &str {
-        self.constid_str(constid)
-            .unwrap_or_else(|| panic!("package pad names constid {constid}, which the chipdb lacks"))
+        self.constid_str(constid).unwrap_or_else(|| {
+            panic!("package pad names constid {constid}, which the chipdb lacks")
+        })
     }
 
     /// The node that upstream nextpnr names `<tile>/<wire>`, as its canonical wire.

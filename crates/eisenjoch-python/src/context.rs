@@ -57,9 +57,15 @@ impl PyContext {
     /// Args:
     ///     device: Device name (not yet implemented).
     ///     constids: `constids.inc` the chipdb was built with, when not the compiled-in one.
+    ///     package: Package whose bonded pads IO may use, e.g. `ffg1156`; all pads when omitted.
     #[new]
-    #[pyo3(signature = (*, chipdb=None, device=None, constids=None))]
-    fn new(chipdb: Option<&str>, device: Option<&str>, constids: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (*, chipdb=None, device=None, constids=None, package=None))]
+    fn new(
+        chipdb: Option<&str>,
+        device: Option<&str>,
+        constids: Option<&str>,
+        package: Option<&str>,
+    ) -> PyResult<Self> {
         let chipdb_path = match (chipdb, device) {
             (Some(path), _) => path.to_string(),
             (None, Some(_dev)) => {
@@ -88,9 +94,12 @@ impl PyContext {
         }
         .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to load chipdb: {}", e)))?;
 
-        Ok(Self {
-            ctx: Context::new(db),
-        })
+        let mut ctx = Context::new(db);
+        if let Some(package) = package {
+            ctx.set_package(package)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        }
+        Ok(Self { ctx })
     }
 
     /// Load a Yosys JSON netlist into the design.
