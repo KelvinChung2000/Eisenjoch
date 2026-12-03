@@ -693,6 +693,9 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
     let is_constant = |ctx: &Context, wire: WireId| {
         eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value
     };
+    let constant_goal = |ctx: &Context, wire: WireId| {
+        is_constant(ctx, wire).then_some(eisenjoch::router::search::astar::UphillGoal::Claimed)
+    };
     steps
         .into_iter()
         .filter(|&(wire, _)| wire != sink_wire)
@@ -711,7 +714,7 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
                                 ctx,
                                 &DetourModel { avoid: wire },
                                 feeder,
-                                is_constant,
+                                constant_goal,
                                 eisenjoch::router::search::astar::VisitBudget::Unbounded,
                             )
                             .path?
@@ -828,7 +831,8 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
         .expect("a LUT input in another tile");
 
     let is_goal = |ctx: &Context, wire: WireId| {
-        eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value
+        (eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value)
+            .then_some(eisenjoch::router::search::astar::UphillGoal::Claimed)
     };
     let res = eisenjoch::router::search::astar::uphill_search_to(
         &ctx,
@@ -857,6 +861,65 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
         res.trace.visit_count < 1_000,
         "the uphill search explored {} wires for a route inside one tile",
         res.trace.visit_count
+    );
+}
+
+struct CongestedFeeder {
+    congested: WireId,
+}
+
+impl eisenjoch::router::search::astar::PathCostModel for CongestedFeeder {
+    fn pip_cost(&self, _ctx: &Context, _pip: PipId) -> DelayT {
+        1
+    }
+    fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
+        match wire == self.congested {
+            true => 1_000,
+            false => 10,
+        }
+    }
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+        0
+    }
+}
+
+#[rstest]
+fn an_uphill_search_reuses_a_held_goal_before_claiming_a_root(#[values(0, 1)] held_feeder: usize) {
+    let ctx = common::make_example_context();
+    let db = ctx.chipdb();
+    let sink = db
+        .wires()
+        .find(|&w| db.wire_name(w) == "L0_I2")
+        .expect("the example fabric has a LUT input");
+    let mut feeders: Vec<WireId> = Vec::new();
+    db.pips_uphill_cb(sink, |pip| {
+        let feeder = db.pip_src_wire(pip);
+        if ctx.check_pip_avail(pip) && !feeders.contains(&feeder) {
+            feeders.push(feeder);
+        }
+    });
+    assert!(feeders.len() >= 2, "the LUT input has two feeders");
+    let held = feeders[held_feeder];
+    let claimed = feeders[1 - held_feeder];
+
+    let is_goal = |_ctx: &Context, wire: WireId| match wire {
+        w if w == held => Some(eisenjoch::router::search::astar::UphillGoal::Held),
+        w if w == claimed => Some(eisenjoch::router::search::astar::UphillGoal::Claimed),
+        _ => None,
+    };
+    let res = eisenjoch::router::search::astar::uphill_search_to(
+        &ctx,
+        &CongestedFeeder { congested: held },
+        sink,
+        is_goal,
+        eisenjoch::router::search::astar::VisitBudget::Unbounded,
+    );
+
+    let pips = res.path.expect("both feeders reach the sink in one pip");
+    assert_eq!(
+        db.pip_src_wire(pips[0]),
+        held,
+        "the search claimed a new root although the net already holds a feeder"
     );
 }
 

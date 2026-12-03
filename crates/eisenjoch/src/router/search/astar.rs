@@ -745,7 +745,16 @@ pub fn default_pip_cost(ctx: &Context, pip: PipId) -> DelayT {
     ctx.pip_max_delay(pip) + 1
 }
 
-/// Uniform-cost search uphill from `sink` to the cheapest wire satisfying `is_goal`,
+/// What arriving at a goal wire of [`uphill_search_to`] costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UphillGoal {
+    /// A wire the net already holds; arriving is free, as for a forward search's source.
+    Held,
+    /// A wire the net would newly claim; arriving pays the model's wire penalty.
+    Claimed,
+}
+
+/// Uniform-cost search uphill from `sink` to the cheapest wire `is_goal` classifies,
 /// for a goal set with no single-destination heuristic. The chain runs source to sink.
 pub fn uphill_search_to<M, G>(
     ctx: &Context,
@@ -756,7 +765,7 @@ pub fn uphill_search_to<M, G>(
 ) -> AStarResult
 where
     M: PathCostModel,
-    G: Fn(&Context, WireId) -> bool,
+    G: Fn(&Context, WireId) -> Option<UphillGoal>,
 {
     let chipdb = ctx.chipdb();
     let grid_area = (chipdb.width() as usize) * (chipdb.height() as usize);
@@ -790,7 +799,7 @@ where
         if scores.get(&entry.wire).is_some_and(|&prev| score > prev) {
             continue;
         }
-        if entry.wire != sink && is_goal(ctx, entry.wire) {
+        if entry.wire != sink && is_goal(ctx, entry.wire).is_some() {
             goal = Some((entry.wire, score));
             break;
         }
@@ -806,7 +815,11 @@ where
                 return;
             }
             let new_cost = entry.cost + model.pip_cost(ctx, pip);
-            let new_pen = entry.penalty + model.wire_penalty(ctx, next_wire);
+            let arrival = match is_goal(ctx, next_wire) {
+                Some(UphillGoal::Held) => 0,
+                Some(UphillGoal::Claimed) | None => model.wire_penalty(ctx, next_wire),
+            };
+            let new_pen = entry.penalty + arrival;
             let new_score = new_cost + new_pen;
             match scores.entry(next_wire) {
                 Entry::Occupied(mut slot) => {

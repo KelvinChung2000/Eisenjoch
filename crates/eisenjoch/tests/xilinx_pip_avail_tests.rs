@@ -15,7 +15,8 @@ use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState,
 };
 use eisenjoch::router::search::astar::{
-    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, VisitBudget,
+    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, UphillGoal,
+    VisitBudget,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
@@ -58,7 +59,7 @@ fn search(ctx: &Context, kernel: Kernel, src: WireId, dst: WireId) -> Option<Vec
             astar_search(ctx, &PipDelay, &sources, dst, &AStarOptions::default()).path
         }
         Kernel::Uphill => {
-            let is_source = |_: &Context, wire: WireId| wire == src;
+            let is_source = |_: &Context, wire: WireId| (wire == src).then_some(UphillGoal::Held);
             uphill_search_to(ctx, &PipDelay, dst, is_source, VisitBudget::Unbounded).path
         }
         Kernel::TwoHeap => {

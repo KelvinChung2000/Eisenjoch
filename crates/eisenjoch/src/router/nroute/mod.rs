@@ -6,7 +6,7 @@ pub mod cost_to_go;
 pub mod profile;
 pub mod two_heap;
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{ChipDb, PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::Context;
 use crate::live::{LiveProgress, LiveRouting, PlannedNet};
@@ -23,10 +23,12 @@ use std::time::{Duration, Instant};
 
 use super::negotiation::{NegotiationCfg, NegotiationState};
 use super::net::{
-    apply_route_plan, collect_constant_source_wires, collect_routable_nets, collect_sink_wires,
-    commit_error, resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
+    apply_route_plan, collect_routable_nets, collect_sink_wires, commit_error, resolve_source_wire,
+    source_wire_const_value, RoutePlan, SinkRoute,
 };
-use super::search::astar::{default_pip_cost, uphill_search_to, PathCostModel, VisitBudget};
+use super::search::astar::{
+    default_pip_cost, uphill_search_to, PathCostModel, UphillGoal, VisitBudget,
+};
 use super::RouterError;
 use cost_to_go::{CostToGo, FloorPenalty};
 use two_heap::two_heap_search;
@@ -330,8 +332,9 @@ fn const_route_nroute(
         bbox,
         weight,
     };
-    let is_goal = |ctx: &Context, wire: WireId| {
-        source_wire_const_value(ctx, wire) == const_val || tree_wires.contains(&wire)
+    let is_goal = |ctx: &Context, wire: WireId| match tree_wires.contains(&wire) {
+        true => Some(UphillGoal::Held),
+        false => (source_wire_const_value(ctx, wire) == const_val).then_some(UphillGoal::Claimed),
     };
     #[cfg(not(feature = "router-profile"))]
     let path = uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path;
@@ -442,15 +445,11 @@ fn compute_route_nroute(
     let mut tree_wires: FxHashSet<WireId> = ctx.net(net).wire_ids().collect();
     tree_wires.insert(source_wire);
     let const_val = source_wire_const_value(ctx, source_wire);
-    if const_val != 0 {
-        tree_wires.extend(collect_constant_source_wires(ctx, const_val));
-    }
     let chipdb = ctx.chipdb();
     tree_wires.extend(
         sink_routes
             .iter()
-            .flat_map(|route| &route.pips)
-            .map(|&pip| chipdb.pip_dst_wire(pip)),
+            .flat_map(|route| path_wires(chipdb, &route.pips)),
     );
     let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
 
@@ -458,7 +457,9 @@ fn compute_route_nroute(
         .into_iter()
         .filter(|sink_wire| !kept_sinks.contains(sink_wire))
     {
-        if tree_wires.contains(&sink_wire) {
+        if tree_wires.contains(&sink_wire)
+            || (const_val != 0 && source_wire_const_value(ctx, sink_wire) == const_val)
+        {
             sink_routes.push(SinkRoute {
                 sink_wire,
                 pips: vec![],
@@ -504,7 +505,7 @@ fn compute_route_nroute(
             }
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
-        tree_wires.extend(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)));
+        tree_wires.extend(path_wires(chipdb, &pips));
         sink_routes.push(SinkRoute { sink_wire, pips });
     }
 
@@ -513,6 +514,14 @@ fn compute_route_nroute(
         source_wire,
         sink_routes,
     })
+}
+
+/// Every wire a source-to-sink pip chain holds, its root included.
+fn path_wires<'a>(chipdb: &'a ChipDb, pips: &'a [PipId]) -> impl Iterator<Item = WireId> + 'a {
+    pips.first()
+        .map(|&pip| chipdb.pip_src_wire(pip))
+        .into_iter()
+        .chain(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)))
 }
 
 fn constant_roots(ctx: &Context, plan: &RoutePlan) -> Vec<WireId> {
