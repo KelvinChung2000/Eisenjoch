@@ -52,6 +52,17 @@ impl Context {
         self.pip_to_net.get(&(tile, index)).copied()
     }
 
+    /// Every bound pip with its net and strength, in no fixed order.
+    pub fn bound_pips(&self) -> impl Iterator<Item = (PipId, NetId, PlaceStrength)> + '_ {
+        self.pip_to_net
+            .iter()
+            .map(|(&(tile, index), &(net, strength))| {
+                let tile = i32::try_from(tile).expect("a bound pip's tile fits an i32");
+                let index = i32::try_from(index).expect("a bound pip's index fits an i32");
+                (PipId::new(tile, index), net, strength)
+            })
+    }
+
     pub fn bind_bel(
         &mut self,
         bel: impl Into<BelId>,

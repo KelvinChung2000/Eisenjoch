@@ -9,11 +9,18 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::search::astar::AStarExit;
 use super::search::query::{astar_route_with_trace, MazeQuery};
 
-/// Checks that every routed net's tree is bound to it, reaches every sink from the
-/// driver through parent PIPs without cycles, and shares no wire or PIP with another
-/// net. Collects all failures (a few examples per category) into one
-/// [`RouterError::ValidationFailed`](super::RouterError::ValidationFailed) rather than stopping at the first.
+/// [`validate_nets`] over every net with a driver and a user.
 pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
+    validate_nets(ctx, &super::net::collect_routable_nets(ctx))
+}
+
+/// Checks that the tree of each of `nets` with a driver and a user is bound to it, lists
+/// each pip under the wire it drives, holds every pip the context binds to the net and no
+/// second driver of a wire, reaches every sink from the driver through parent PIPs without
+/// cycles, and shares no wire or PIP with another of `nets`. Collects all failures (a few
+/// examples per category) into one
+/// [`RouterError::ValidationFailed`](super::RouterError::ValidationFailed) rather than stopping at the first.
+pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterError> {
     const MAX_EXAMPLES: usize = 10;
 
     struct Bucket {
@@ -66,13 +73,16 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
     let mut wire_binding_mismatch = Bucket::new();
     let mut pip_binding_mismatch = Bucket::new();
     let mut unavailable_pip = Bucket::new();
+    let mut pip_drives_another_wire = Bucket::new();
+    let mut unlisted_bound_pip = Bucket::new();
+    let mut wire_driven_twice = Bucket::new();
 
     let mut wire_claims: FxHashMap<WireId, Vec<NetId>> = FxHashMap::default();
     let mut pip_claims: FxHashMap<PipId, Vec<NetId>> = FxHashMap::default();
 
     let chipdb = ctx.chipdb();
 
-    for net_idx in ctx.design.iter_net_indices() {
+    for &net_idx in nets {
         let net = ctx.net(net_idx);
         if !net.is_alive() || !net.has_driver() || net.num_users() == 0 {
             continue;
@@ -106,6 +116,16 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
             }
             if let Some(pip) = pm.pip {
                 pip_claims.entry(pip).or_default().push(net_idx);
+                let driven = chipdb.pip_dst_wire(pip);
+                if driven != wire {
+                    let (wn, dn) = (chipdb.wire_name(wire), chipdb.wire_name(driven));
+                    pip_drives_another_wire.add(|| {
+                        format!(
+                            "net '{}' lists wire {} ({}) through pip {}, which drives wire {} ({})",
+                            net_name, wn, wire, pip, dn, driven,
+                        )
+                    });
+                }
                 if !ctx.check_pip_avail(pip) {
                     unavailable_pip
                         .add(|| format!("net '{}' uses unavailable pip {}", net_name, pip));
@@ -263,6 +283,44 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
         }
     }
 
+    let checked: FxHashSet<NetId> = nets.iter().copied().collect();
+    let mut drivers: FxHashMap<(NetId, WireId), Vec<PipId>> = FxHashMap::default();
+    for (pip, net_idx, _) in ctx.bound_pips() {
+        if !checked.contains(&net_idx) {
+            continue;
+        }
+        let wire = chipdb.pip_dst_wire(pip);
+        drivers.entry((net_idx, wire)).or_default().push(pip);
+        let listed = ctx.net(net_idx).wires().get(&wire).and_then(|pm| pm.pip);
+        if listed != Some(pip) {
+            let net_name = ctx.name_of(ctx.net(net_idx).name_id()).to_owned();
+            let wn = chipdb.wire_name(wire).to_owned();
+            unlisted_bound_pip.add(|| {
+                format!(
+                    "net '{}' binds pip {} into wire {} ({}), but its tree lists {:?} there",
+                    net_name, pip, wn, wire, listed,
+                )
+            });
+        }
+    }
+    for ((net_idx, wire), pips) in &drivers {
+        if pips.len() <= 1 {
+            continue;
+        }
+        let net_name = ctx.name_of(ctx.net(*net_idx).name_id()).to_owned();
+        let wn = chipdb.wire_name(*wire).to_owned();
+        wire_driven_twice.add(|| {
+            format!(
+                "net '{}' binds {} pips that drive wire {} ({}): {:?}",
+                net_name,
+                pips.len(),
+                wn,
+                wire,
+                pips,
+            )
+        });
+    }
+
     for (&wire, owners) in &wire_claims {
         if owners.len() <= 1 {
             continue;
@@ -325,7 +383,10 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
         + pip_conflict.total
         + wire_binding_mismatch.total
         + pip_binding_mismatch.total
-        + unavailable_pip.total;
+        + unavailable_pip.total
+        + pip_drives_another_wire.total
+        + unlisted_bound_pip.total
+        + wire_driven_twice.total;
     if total == 0 {
         return Ok(());
     }
@@ -355,6 +416,13 @@ pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
         &mut out,
         "pips the arch makes unavailable in the current placement",
     );
+
+    pip_drives_another_wire.append(&mut out, "listed pips that drive another wire");
+    unlisted_bound_pip.append(
+        &mut out,
+        "pips bound to a net in the context but not listed in its tree",
+    );
+    wire_driven_twice.append(&mut out, "wires a net drives through two pips");
 
     Err(super::RouterError::ValidationFailed(out))
 }

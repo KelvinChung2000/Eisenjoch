@@ -128,7 +128,8 @@ pub trait Router {
 }
 
 /// Route `nets` with `router`, then on the xilinx uarch move LUT inputs onto their routed pins
-/// with [`fixup_lut_permutations`]. Fails with the router's error or the fixup's.
+/// with [`fixup_lut_permutations`], then check the trees of `nets` with
+/// [`validate::validate_nets`]. Fails with the router's, the fixup's or the validator's error.
 pub fn route<R: Router>(
     ctx: &mut Context,
     router: &R,
@@ -144,5 +145,5 @@ pub fn route<R: Router>(
             fixup.replaced_pips
         );
     }
-    Ok(())
+    validate::validate_nets(ctx, nets)
 }

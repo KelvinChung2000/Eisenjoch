@@ -1097,3 +1097,73 @@ fn a_user_pin_with_no_bel_wire_fails_the_route(
         assert!(message.contains(name), "{name} not in: {message}");
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Corruption {
+    SecondPipIntoARoutedWire,
+    ListedPipDrivesAnotherWire,
+}
+
+fn is_free(ctx: &Context, pip: PipId) -> bool {
+    ctx.pip(pip).bound_net().is_none() && ctx.check_pip_avail(pip)
+}
+
+fn corrupt(ctx: &mut Context, corruption: Corruption) {
+    let chipdb = ctx.chipdb();
+    let free_sibling = |wire: WireId, held: PipId| {
+        let mut sibling = None;
+        match corruption {
+            Corruption::SecondPipIntoARoutedWire => chipdb.pips_uphill_cb(wire, |pip| {
+                if sibling.is_none() && pip != held && is_free(ctx, pip) {
+                    sibling = Some(pip);
+                }
+            }),
+            Corruption::ListedPipDrivesAnotherWire => {
+                chipdb.pips_downhill_cb(chipdb.pip_src_wire(held), |pip| {
+                    let dst = chipdb.pip_dst_wire(pip);
+                    if sibling.is_none()
+                        && dst != wire
+                        && ctx.wire_binding(dst).is_none()
+                        && is_free(ctx, pip)
+                    {
+                        sibling = Some(pip);
+                    }
+                })
+            }
+        }
+        sibling
+    };
+    let (net, wire, held, sibling) = collect_routable_nets(ctx)
+        .into_iter()
+        .find_map(|net| {
+            ctx.design.net(net).wires.iter().find_map(|(&wire, entry)| {
+                let held = entry.pip?;
+                free_sibling(wire, held).map(|sibling| (net, wire, held, sibling))
+            })
+        })
+        .expect("some routed pip has a free sibling");
+    ctx.bind_pip(sibling, net, PlaceStrength::Strong);
+    if let Corruption::ListedPipDrivesAnotherWire = corruption {
+        ctx.unbind_pip(held);
+        ctx.design
+            .net_edit(net)
+            .add_wire(wire, Some(sibling), PlaceStrength::Strong);
+    }
+}
+
+#[rstest]
+#[case::second_pip_into_a_routed_wire(Corruption::SecondPipIntoARoutedWire, "drive wire")]
+#[case::listed_pip_drives_another_wire(Corruption::ListedPipDrivesAnotherWire, "drives wire")]
+fn the_validator_rejects_a_pip_that_drives_no_listed_wire(
+    #[case] corruption: Corruption,
+    #[case] expected: &str,
+) {
+    let mut ctx = clocked_baseline(None);
+    NRoute
+        .route(&mut ctx, &NRouteCfg::default())
+        .expect("the baseline routes");
+    validate_all_routed(&ctx).expect("a routed tree is valid");
+    corrupt(&mut ctx, corruption);
+    let error = validate_all_routed(&ctx).expect_err("the corrupt tree is rejected");
+    assert!(error.to_string().contains(expected), "{error}");
+}
