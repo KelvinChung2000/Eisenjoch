@@ -258,6 +258,7 @@ fn status_kb(field: &str) -> u64 {
 
 /// Footprint of every cost-to-go in `costs_to_go` once pass `iteration` ends.
 pub(super) fn end_pass_footprint(
+    ctx: &Context,
     iteration: usize,
     costs_to_go: &FxHashMap<NetId, super::SinkCostsToGo>,
 ) {
@@ -295,9 +296,9 @@ pub(super) fn end_pass_footprint(
             let Some(cost_to_go) = cost_to_go.cost_to_go() else {
                 continue;
             };
-            let footprint = cost_to_go.footprint();
+            let footprint = cost_to_go.footprint(ctx);
             overlap.settled_sum += footprint.settled;
-            settled_union.extend(cost_to_go.settled_keys());
+            settled_union.extend(cost_to_go.settled_keys(ctx));
             sinks.push(SinkFootprint {
                 iteration,
                 net,

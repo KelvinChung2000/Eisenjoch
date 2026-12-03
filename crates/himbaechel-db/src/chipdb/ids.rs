@@ -209,6 +209,16 @@ impl FlatWire {
     pub const fn index(self) -> usize {
         self.0 as usize
     }
+
+    #[inline]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
 }
 
 /// Numbers every tile wire of one chipdb `0..len()` in [`WireId::raw`] order.
@@ -234,6 +244,13 @@ impl FlatWires {
     #[inline]
     pub fn flat(&self, wire: WireId) -> FlatWire {
         FlatWire(self.0.flat(wire.tile(), wire.index()))
+    }
+
+    /// Panics when `flat` is out of range.
+    #[inline]
+    pub fn wire(&self, flat: FlatWire) -> WireId {
+        let (tile, index) = self.0.element(flat.0);
+        WireId::new(tile, index)
     }
 }
 

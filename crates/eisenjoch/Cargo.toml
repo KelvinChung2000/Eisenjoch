@@ -11,6 +11,7 @@ router-profile = ["dep:pprof", "dep:libc"]
 [dependencies]
 himbaechel-db = { workspace = true, features = ["mmap"] }
 rustc-hash = { workspace = true }
+radsort = "0.1"
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 log = { workspace = true }
 thiserror = { workspace = true }

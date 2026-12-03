@@ -9,7 +9,7 @@ use std::collections::BinaryHeap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::chipdb::{DenseWire, WireId};
+use crate::chipdb::{FlatWire, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 
@@ -77,12 +77,12 @@ impl Ord for Ranked {
 /// Arrivals at nodes the reverse search has not settled, keyed by g.
 #[derive(Default)]
 struct Group {
-    heap: BinaryHeap<Reverse<(PathCost, DenseWire, u64)>>,
-    waiting: FxHashMap<DenseWire, Vec<(WireId, WireId)>>,
+    heap: BinaryHeap<Reverse<(PathCost, FlatWire, u64)>>,
+    waiting: FxHashMap<FlatWire, Vec<(WireId, WireId)>>,
 }
 
 impl Group {
-    fn push(&mut self, node: DenseWire, arrival: Arrival) {
+    fn push(&mut self, node: FlatWire, arrival: Arrival) {
         self.heap
             .push(Reverse((arrival.score(), node, arrival.wire.raw())));
         let waiting = self.waiting.entry(node).or_default();
@@ -103,7 +103,7 @@ impl Group {
         None
     }
 
-    fn take(&mut self, node: DenseWire) -> Vec<(WireId, WireId)> {
+    fn take(&mut self, node: FlatWire) -> Vec<(WireId, WireId)> {
         self.waiting.remove(&node).unwrap_or_default()
     }
 
@@ -153,7 +153,7 @@ impl<M: PathCostModel> Search<'_, M> {
     fn settle_while_group_leads(&mut self, reverse: &mut ReverseSearch) {
         while self.group_leads(reverse) {
             let (node, distance) = reverse
-                .settle_next(self.ctx)
+                .settle_next()
                 .expect("the group waits only while the radius is open");
             #[cfg(feature = "router-profile")]
             {
@@ -245,7 +245,7 @@ pub fn two_heap_search<M: PathCostModel>(
         };
     }
 
-    let mut reverse = cost_to_go.reverse_search();
+    let mut reverse = cost_to_go.reverse_search(ctx);
     let mut search = Search {
         ctx,
         model,

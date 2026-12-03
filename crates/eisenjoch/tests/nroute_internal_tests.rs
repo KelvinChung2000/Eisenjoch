@@ -517,16 +517,16 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         .iter()
         .map(|&pip| default_pip_cost(&ctx, pip) + floor)
         .sum();
-    assert_eq!(cost_to_go.lower_bound(source), uncongested);
+    assert_eq!(cost_to_go.lower_bound(&ctx, source), uncongested);
 }
 
 /// Settle `cost_to_go` until `stop` is settled, or exhaust it for `None`.
 fn settle_until(ctx: &Context, cost_to_go: &mut CostToGo, stop: Option<WireId>) -> usize {
-    let mut reverse = cost_to_go.reverse_search();
+    let mut reverse = cost_to_go.reverse_search(ctx);
     let stop = stop.map(|wire| reverse.node(wire));
     let mut settled = 0;
     while stop.is_none_or(|node| !matches!(reverse.reach(node), Reach::Settled(_))) {
-        match reverse.settle_next(ctx) {
+        match reverse.settle_next() {
             Some(_) => settled += 1,
             None => break,
         }
@@ -549,7 +549,7 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     let mut settle_order: Vec<(DelayT, WireId)> = ctx
         .chipdb()
         .wires()
-        .map(|wire| (exhausted.lower_bound(wire), wire))
+        .map(|wire| (exhausted.lower_bound(&ctx, wire), wire))
         .filter(|&(distance, _)| distance < UNREACHABLE)
         .collect();
     settle_order.sort_by_key(|&(distance, wire)| (distance, wire.raw()));
@@ -571,11 +571,45 @@ fn resumed_cost_to_go_matches_one_settled_in_a_single_call(
     assert_eq!(resumed_settled, single_settled);
     for wire in ctx.chipdb().wires() {
         assert_eq!(
-            resumed.lower_bound(wire),
-            single.lower_bound(wire),
+            resumed.lower_bound(&ctx, wire),
+            single.lower_bound(&ctx, wire),
             "lower bound of {wire:?}"
         );
     }
+}
+
+#[rstest]
+fn reverse_search_split_by_a_close_settles_in_one_shot_order(
+    #[values(1, 2, 17, 300)] split: usize,
+    #[values(10, 1_500)] source_rank: usize,
+) {
+    let ctx = common::make_example_context();
+    let state = nroute_state(&NRouteCfg::default());
+    let (_, sink) = source_and_sink(&ctx, source_rank, 3);
+    let penalty = floor_penalty(&state.cfg);
+    let settle = |cost_to_go: &mut CostToGo, limit: usize| {
+        let mut reverse = cost_to_go.reverse_search(&ctx);
+        let settled: Vec<_> = std::iter::from_fn(|| reverse.settle_next())
+            .take(limit)
+            .collect();
+        reverse.close();
+        settled
+    };
+    let mut one_shot = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    let expected = settle(&mut one_shot, usize::MAX);
+    assert!(expected.len() > split, "the sink settles past the split");
+    assert!(
+        expected
+            .windows(2)
+            .all(|pair| (pair[0].1, pair[0].0) < (pair[1].1, pair[1].0)),
+        "settles come in (distance, node) order"
+    );
+
+    let mut resumed = CostToGo::new(&ctx, sink, full_device(&ctx), penalty);
+    let mut settled = settle(&mut resumed, split);
+    settled.extend(settle(&mut resumed, usize::MAX));
+
+    assert_eq!(settled, expected);
 }
 
 struct Dijkstra<'a> {

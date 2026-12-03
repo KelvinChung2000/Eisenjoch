@@ -19,6 +19,7 @@ impl Context {
     pub fn set_speed_grade(&mut self, index: usize) {
         self.speed_grade_idx = index;
         self.pip_max_delays = std::sync::OnceLock::new();
+        self.reverse_arcs = std::sync::OnceLock::new();
     }
 
     pub fn speed_grade_idx(&self) -> usize {
@@ -47,6 +48,12 @@ impl Context {
             delays
         });
         delays[self.chipdb.flat_pips().flat(pip).index()]
+    }
+
+    /// The uphill arcs of every node at the active speed grade, built on first use.
+    pub fn reverse_arcs(&self) -> &crate::router::nroute::reverse_arcs::ReverseArcs {
+        self.reverse_arcs
+            .get_or_init(|| crate::router::nroute::reverse_arcs::ReverseArcs::new(self))
     }
 
     pub fn estimate_delay(&self, src: impl Into<WireId>, dst: impl Into<WireId>) -> DelayT {

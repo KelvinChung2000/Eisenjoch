@@ -28,6 +28,8 @@ pub struct Context {
     pub(super) speed_grade_idx: usize,
     /// See [`Context::pip_max_delay`]. Reset with the speed grade.
     pub(super) pip_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
+    /// See [`Context::reverse_arcs`]. Reset with the speed grade.
+    pub(super) reverse_arcs: std::sync::OnceLock<crate::router::nroute::reverse_arcs::ReverseArcs>,
     pub(super) rng: DeterministicRng,
     /// nextpnr's uarch `isBelLocationValid` rule; `None` is `BaseArch`'s always-valid default.
     pub(super) validity_check: Option<ArchValidityCheck>,
@@ -82,6 +84,7 @@ impl Context {
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
             pip_max_delays: std::sync::OnceLock::new(),
+            reverse_arcs: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),
             validity_check: None,
             site_router: None,

@@ -4,6 +4,7 @@
 pub mod cost_to_go;
 #[cfg(feature = "router-profile")]
 pub mod profile;
+pub mod reverse_arcs;
 pub mod two_heap;
 
 use crate::chipdb::{ChipDb, PipId, WireId};
@@ -275,7 +276,7 @@ impl<'a> PathCostModel for SinkSearch<'a> {
     fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> PathCost {
         PathCost::from(
             self.cost_to_go
-                .lower_bound(ctx.chipdb().canonical_wire(wire)),
+                .lower_bound(ctx, ctx.chipdb().canonical_wire(wire)),
         )
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
@@ -1265,7 +1266,7 @@ impl NRoute {
         }
         negotiation.offer_live(ctx, 0)?;
         #[cfg(feature = "router-profile")]
-        profile::end_pass_footprint(0, &costs_to_go);
+        profile::end_pass_footprint(ctx, 0, &costs_to_go);
         let timing_refresh = timing
             .as_mut()
             .map(|timing| timing.refresh(ctx, &negotiation.plans, &routed))
@@ -1345,7 +1346,7 @@ impl NRoute {
                 .map(|timing| timing.refresh(ctx, &negotiation.plans, &replanned))
                 .transpose()?;
             #[cfg(feature = "router-profile")]
-            profile::end_pass_footprint(iteration, &costs_to_go);
+            profile::end_pass_footprint(ctx, iteration, &costs_to_go);
             let record = IterationRecord {
                 replanned_nets: replanned.len(),
                 rerouted_connections,
