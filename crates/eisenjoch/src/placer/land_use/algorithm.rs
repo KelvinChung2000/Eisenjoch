@@ -312,6 +312,10 @@ fn anneal(
     let mut updates = 0;
     let mut steps = 0;
     let started = Instant::now();
+    let mut t_grad = 0.0;
+    let mut t_sink = 0.0;
+    let mut t_rest = 0.0;
+    let mut total_sweeps = 0usize;
     'schedule: loop {
         steps += 1;
         let mut energy = 0.0;
@@ -320,8 +324,10 @@ fn anneal(
         let mut change = f64::INFINITY;
         let mut inner = 0;
         while inner < cfg.anneal.inner_max && change > cfg.anneal.inner_tolerance {
+            let tg = Instant::now();
             let mut g = vec![0.0; asg.support.entries()];
             energy = gradient(asg, inter, cfg.cost_x, cfg.cost_y, &mut g);
+            t_grad += tg.elapsed().as_secs_f64();
             let spread = match scale {
                 Some(s) => s,
                 None => *scale.insert(median_spread(asg, &g)?),
@@ -338,7 +344,8 @@ fn anneal(
                 })
                 .collect();
             let mut next = vec![0.0; asg.support.entries()];
-            match sinkhorn(
+            let ts = Instant::now();
+            let outcome = sinkhorn(
                 &asg.support,
                 &logits,
                 &asg.level.cap,
@@ -346,11 +353,16 @@ fn anneal(
                 &mut duals,
                 &cfg.sinkhorn,
                 &mut next,
-            ) {
+            );
+            t_sink += ts.elapsed().as_secs_f64();
+            match outcome {
                 SinkhornOutcome::Converged {
                     sweeps: s,
                     overload: o,
-                } => (sweeps, overload) = (s, o),
+                } => {
+                    (sweeps, overload) = (s, o);
+                    total_sweeps += s;
+                }
                 SinkhornOutcome::Exhausted { overload: o } if updates > 0 => {
                     eprintln!(
                         "[land_use] L{depth} stops at gamma={gamma:.3}: Sinkhorn overload {o:.4} after {} sweeps",
@@ -379,19 +391,22 @@ fn anneal(
             updates += 1;
             inner += 1;
         }
+        let tr = Instant::now();
         let (hard, entropy) = hardness(asg);
         eprintln!(
             "[land_use] L{depth} {}x{} step={steps} gamma={gamma:.3} inner={inner} dP={change:.4} E={energy:.1} sweeps={sweeps} overload={overload:.4} hard={hard:.3} H={entropy:.3} entries={}",
             asg.level.zw, asg.level.zh, asg.support.entries()
         );
         prune(asg)?;
+        t_rest += tr.elapsed().as_secs_f64();
         if hard >= cfg.anneal.hard_fraction || gamma >= cfg.anneal.gamma_max {
             break;
         }
         gamma *= cfg.anneal.gamma_growth;
     }
     eprintln!(
-        "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {} entries at start, {:.2}s",
+        "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {total_sweeps} sweeps, {} zones, {} entries at start, grad {t_grad:.2}s sinkhorn {t_sink:.2}s prune {t_rest:.2}s, {:.2}s",
+        asg.level.zones(),
         entries,
         started.elapsed().as_secs_f64()
     );
