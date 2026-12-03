@@ -19,7 +19,9 @@ use crate::router::net::{
     apply_route_plan, collect_sink_wires, is_global_net, resolve_source_wire,
     source_wire_const_value, RoutePlan, SinkRoute,
 };
-use crate::router::search::astar::{astar_search, AStarOptions, PathCostModel, VisitBudget};
+use crate::router::search::astar::{
+    astar_search, AStarOptions, PathCost, PathCostModel, VisitBudget,
+};
 use crate::router::validate::validate_all_routed;
 use crate::router::RouterError;
 
@@ -165,12 +167,14 @@ impl<'a> PathCostModel for OveruseCostModel<'a> {
         (price * OVERUSE_COST_SCALE as f32).round() as DelayT
     }
 
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
         let chipdb = ctx.chipdb();
         let (wx, wy) = chipdb.tile_xy(wire.tile());
         let (dx, dy) = chipdb.tile_xy(dst.tile());
         let m = ((wx - dx).abs() + (wy - dy).abs()) as f32;
-        (m * H_WEIGHT as f32 * self.prices.h_scale * OVERUSE_COST_SCALE as f32) as DelayT
+        PathCost::from(
+            (m * H_WEIGHT as f32 * self.prices.h_scale * OVERUSE_COST_SCALE as f32) as DelayT,
+        )
     }
 
     fn bboxes(&self) -> &[BoundingBox] {

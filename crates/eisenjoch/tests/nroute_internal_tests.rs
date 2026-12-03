@@ -12,7 +12,7 @@ use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState, NetMargins,
 };
 use eisenjoch::router::search::astar::{
-    astar_search, default_pip_cost, AStarOptions, PathCostModel, VisitBudget,
+    astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
@@ -590,7 +590,7 @@ impl PathCostModel for Dijkstra<'_> {
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         (self.state.wire_cost(wire) * 100.0) as DelayT
     }
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
     }
     fn bboxes(&self) -> &[BoundingBox] {
@@ -652,10 +652,11 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
             ..AStarOptions::default()
         },
     );
-    let path_cost = |path: Vec<PipId>| -> DelayT {
+    let path_cost = |path: Vec<PipId>| -> PathCost {
         path.iter()
             .map(|&pip| {
-                model.pip_cost(&ctx, pip) + model.wire_penalty(&ctx, chipdb.pip_dst_wire(pip))
+                PathCost::from(model.pip_cost(&ctx, pip))
+                    + PathCost::from(model.wire_penalty(&ctx, chipdb.pip_dst_wire(pip)))
             })
             .sum()
     };

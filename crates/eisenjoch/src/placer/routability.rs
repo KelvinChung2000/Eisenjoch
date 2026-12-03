@@ -8,7 +8,7 @@ use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::netlist::{CellPin, NetId};
 use crate::router::search::astar::{
-    astar_search, AStarExit, AStarOptions, PathCostModel, VisitBudget,
+    astar_search, AStarExit, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -140,14 +140,14 @@ impl<'a> PathCostModel for ReachabilityModel<'a> {
     }
 
     #[inline]
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
         if !self.use_heuristic {
             return 0;
         }
         let chipdb = ctx.chipdb();
         let (wx, wy) = chipdb.tile_xy(wire.tile());
         let (dx, dy) = chipdb.tile_xy(dst.tile());
-        ((wx - dx).abs() + (wy - dy).abs()) as DelayT
+        PathCost::from((wx - dx).abs() + (wy - dy).abs())
     }
 
     #[inline]

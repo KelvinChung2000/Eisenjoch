@@ -10,8 +10,8 @@ use rustc_hash::FxHashSet;
 
 use super::corridor::CongestionMap;
 use crate::router::search::astar::{
-    astar_search, default_pip_cost, reconstruct_path_to, AStarExit, AStarOptions, PathCostModel,
-    VisitBudget,
+    astar_search, default_pip_cost, reconstruct_path_to, AStarExit, AStarOptions, PathCost,
+    PathCostModel, VisitBudget,
 };
 
 /// Pips per tile of manhattan distance in the per-sink heuristic. About 2.8
@@ -45,12 +45,12 @@ impl<'a> PathCostModel for RasterCostModel<'a> {
         (self.cong_weight * self.cong.history_at(wire.tile())) as DelayT
     }
 
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
         let chipdb = ctx.chipdb();
         let (wx, wy) = chipdb.tile_xy(wire.tile());
         let (dx, dy) = chipdb.tile_xy(dst.tile());
         let m = ((wx - dx).abs() + (wy - dy).abs()) as DelayT;
-        m.saturating_mul(H_WEIGHT)
+        PathCost::from(m.saturating_mul(H_WEIGHT))
     }
 
     fn bboxes(&self) -> &[BoundingBox] {
@@ -191,9 +191,9 @@ impl<'a> PathCostModel for SegmentCostModel<'a> {
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         (self.cong_weight * self.cong.history_at(wire.tile())) as DelayT
     }
-    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> PathCost {
         let (wx, wy) = ctx.chipdb().tile_xy(wire.tile());
-        (wx - self.target_x).abs() + (wy - self.target_y).abs()
+        PathCost::from((wx - self.target_x).abs() + (wy - self.target_y).abs())
     }
     fn bboxes(&self) -> &[BoundingBox] {
         self.bboxes
@@ -298,7 +298,7 @@ fn segment_astar(
     match final_dst {
         Some(dst) => result.path.map(|pips| (pips, dst)),
         None => {
-            let mut best: Option<(WireId, DelayT)> = None;
+            let mut best: Option<(WireId, PathCost)> = None;
             for (&w, &(cost, pen, _, _)) in result.trace.visited.iter() {
                 if !node_touches_tile(chipdb, w, target_tile) {
                     continue;
@@ -327,11 +327,11 @@ pub(super) fn local_route(
         fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
             default_pip_cost(ctx, pip)
         }
-        fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+        fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
             let chipdb = ctx.chipdb();
             let (wx, wy) = chipdb.tile_xy(wire.tile());
             let (dx, dy) = chipdb.tile_xy(dst.tile());
-            (wx - dx).abs() + (wy - dy).abs()
+            PathCost::from((wx - dx).abs() + (wy - dy).abs())
         }
     }
     let opts = AStarOptions {

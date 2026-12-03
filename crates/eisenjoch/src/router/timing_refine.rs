@@ -10,7 +10,7 @@ use crate::{
             apply_route_plan, collect_sink_wires, resolve_source_wire, unroute_net, RoutePlan,
             SinkRoute,
         },
-        search::astar::{astar_search, AStarOptions, PathCostModel, VisitBudget},
+        search::astar::{astar_search, AStarOptions, PathCost, PathCostModel, VisitBudget},
         validate::validate_all_routed,
     },
 };
@@ -209,7 +209,7 @@ impl PathCostModel for DelayModel {
             + ctx.wire(ctx.chipdb().pip_dst_wire(pip)).delay().max_delay()
     }
 
-    fn heuristic(&self, _: &Context, _: WireId, _: WireId) -> DelayT {
+    fn heuristic(&self, _: &Context, _: WireId, _: WireId) -> PathCost {
         0
     }
 

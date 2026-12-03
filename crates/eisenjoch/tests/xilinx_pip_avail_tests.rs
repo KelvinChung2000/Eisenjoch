@@ -15,8 +15,8 @@ use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState,
 };
 use eisenjoch::router::search::astar::{
-    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCostModel, UphillGoal,
-    VisitBudget,
+    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCost, PathCostModel,
+    UphillGoal, VisitBudget,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
@@ -40,7 +40,7 @@ impl PathCostModel for PipDelay {
         default_pip_cost(ctx, pip)
     }
 
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
     }
 }

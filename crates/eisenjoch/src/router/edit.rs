@@ -8,7 +8,7 @@ use std::iter;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::search::astar::{astar_search, default_pip_cost, AStarOptions, PathCostModel};
+use super::search::astar::{astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel};
 use crate::chipdb::{PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::Context;
@@ -369,8 +369,8 @@ impl PathCostModel for FreeWireCost<'_> {
         default_pip_cost(ctx, pip)
     }
 
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
-        ctx.estimate_delay(wire, dst)
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
+        PathCost::from(ctx.estimate_delay(wire, dst))
     }
 
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {

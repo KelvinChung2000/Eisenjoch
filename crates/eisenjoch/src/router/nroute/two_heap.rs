@@ -9,27 +9,25 @@ use std::collections::BinaryHeap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::chipdb::{DenseWire, PipId, WireId};
+use crate::chipdb::{DenseWire, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 
 use super::cost_to_go::{CostToGo, Radius, Reach, ReverseSearch};
 use crate::router::search::astar::{
-    reconstruct_path_to, AStarExit, AStarResult, AStarTrace, PathCostModel,
+    reconstruct_path_to, AStarExit, AStarResult, AStarTrace, PathCost, PathCostModel, TraceVisit,
 };
-
-type Visit = (DelayT, DelayT, Option<PipId>, WireId);
 
 #[derive(Clone, Copy)]
 struct Arrival {
     wire: WireId,
     at: WireId,
-    cost: DelayT,
-    penalty: DelayT,
+    cost: PathCost,
+    penalty: PathCost,
 }
 
 impl Arrival {
-    fn score(self) -> DelayT {
+    fn score(self) -> PathCost {
         self.cost + self.penalty
     }
 }
@@ -37,14 +35,14 @@ impl Arrival {
 #[derive(Clone, Copy)]
 struct Ranked {
     arrival: Arrival,
-    estimate: DelayT,
+    estimate: PathCost,
 }
 
 impl Ranked {
     fn new(arrival: Arrival, cost_to_go: DelayT) -> Self {
         Self {
             arrival,
-            estimate: arrival.score().saturating_add(cost_to_go),
+            estimate: arrival.score().saturating_add(PathCost::from(cost_to_go)),
         }
     }
 }
@@ -79,7 +77,7 @@ impl Ord for Ranked {
 /// Arrivals at nodes the reverse search has not settled, keyed by g.
 #[derive(Default)]
 struct Group {
-    heap: BinaryHeap<Reverse<(DelayT, DenseWire, u64)>>,
+    heap: BinaryHeap<Reverse<(PathCost, DenseWire, u64)>>,
     waiting: FxHashMap<DenseWire, Vec<(WireId, WireId)>>,
 }
 
@@ -94,7 +92,7 @@ impl Group {
         }
     }
 
-    fn least_score(&mut self, visited: &FxHashMap<WireId, Visit>) -> Option<DelayT> {
+    fn least_score(&mut self, visited: &FxHashMap<WireId, TraceVisit>) -> Option<PathCost> {
         while let Some(&Reverse((score, node, wire))) = self.heap.peek() {
             let (cost, penalty, _, _) = visited[&WireId::from_raw(wire)];
             if self.waiting.contains_key(&node) && cost + penalty == score {
@@ -120,7 +118,7 @@ struct Search<'a, M> {
     model: &'a M,
     main: BinaryHeap<Ranked>,
     group: Group,
-    visited: FxHashMap<WireId, Visit>,
+    visited: FxHashMap<WireId, TraceVisit>,
     #[cfg(feature = "router-profile")]
     counters: super::profile::SearchCounters,
 }
@@ -149,7 +147,7 @@ impl<M: PathCostModel> Search<'_, M> {
         };
         self.main
             .peek()
-            .is_none_or(|ranked| score.saturating_add(radius) < ranked.estimate)
+            .is_none_or(|ranked| score.saturating_add(PathCost::from(radius)) < ranked.estimate)
     }
 
     fn settle_while_group_leads(&mut self, reverse: &mut ReverseSearch) {
@@ -197,8 +195,8 @@ impl<M: PathCostModel> Search<'_, M> {
             let arrival = Arrival {
                 wire: next,
                 at: chipdb.pip_dst_tile_wire(pip),
-                cost: from.cost + self.model.pip_cost(ctx, pip),
-                penalty: from.penalty + self.model.wire_penalty(ctx, next),
+                cost: from.cost + PathCost::from(self.model.pip_cost(ctx, pip)),
+                penalty: from.penalty + PathCost::from(self.model.wire_penalty(ctx, next)),
             };
             if self
                 .visited
@@ -256,7 +254,7 @@ pub fn two_heap_search<M: PathCostModel>(
         visited: FxHashMap::default(),
         #[cfg(feature = "router-profile")]
         counters: super::profile::SearchCounters {
-            source_estimate: DelayT::MAX,
+            source_estimate: PathCost::MAX,
             ..Default::default()
         },
     };
@@ -278,7 +276,10 @@ pub fn two_heap_search<M: PathCostModel>(
                     super::cost_to_go::UNREACHABLE
                 }
             };
-            search.counters.source_estimate = search.counters.source_estimate.min(estimate);
+            search.counters.source_estimate = search
+                .counters
+                .source_estimate
+                .min(PathCost::from(estimate));
         }
         search.offer(&reverse, arrival);
     }
@@ -340,7 +341,7 @@ pub fn two_heap_search<M: PathCostModel>(
         trace: AStarTrace {
             visit_count,
             max_visits: usize::MAX,
-            best_score: reached.map_or(DelayT::MAX, Arrival::score),
+            best_score: reached.map_or(PathCost::MAX, Arrival::score),
             exit: match reached {
                 Some(_) => AStarExit::Reached,
                 None => AStarExit::HeapDrained,

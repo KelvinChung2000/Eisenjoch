@@ -255,7 +255,7 @@ fn write_profile(profile: &Profile, out: &Path) {
             r.reverse.known,
             r.reverse.elapsed.as_nanos(),
             c.group_moves,
-            r.nearest_source_cost.map_or(-1, i64::from)
+            r.nearest_source_cost.unwrap_or(-1)
         )
         .unwrap();
     }

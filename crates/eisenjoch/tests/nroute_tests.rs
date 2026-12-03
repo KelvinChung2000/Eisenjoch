@@ -14,6 +14,7 @@ use eisenjoch::router::net::{
 use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::raster::RasterRouterCfg;
 use eisenjoch::router::router1::Router1Cfg;
+use eisenjoch::router::search::astar::PathCost;
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, Router1, RouterError};
 use eisenjoch::sta::{
@@ -175,23 +176,34 @@ fn timed_sinks(ctx: &Context) -> Vec<NetSink> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct Clocked {
+    period_ps: DelayT,
+    max_criticality: f64,
+}
+
 #[rstest]
 #[case::default_margin(3, 6, None)]
 #[case::tight_margin(1, 6, None)]
 #[case::tight_margin_growing_every_pass(1, 1, None)]
 #[case::single_tile_margin_growing_every_pass(0, 1, None)]
-#[case::timing_driven_4ns(3, 6, Some(4000))]
+#[case::timing_driven_4ns(3, 6, Some(Clocked { period_ps: 4000, max_criticality: 0.99 }))]
+#[case::timing_driven_4ns_criticality_0_999(3, 6, Some(Clocked { period_ps: 4000, max_criticality: 0.999 }))]
+#[case::timing_driven_2ns_criticality_0_999(3, 6, Some(Clocked { period_ps: 2000, max_criticality: 0.999 }))]
 fn negotiation_resolves_npnr_baseline_congestion(
     #[case] bb_margin: i32,
     #[case] bb_growth_period: u32,
-    #[case] timed_period_ps: Option<DelayT>,
+    #[case] clocked: Option<Clocked>,
     #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
-    let mut ctx = clocked_baseline(timed_period_ps);
+    let mut ctx = clocked_baseline(clocked.map(|clocked| clocked.period_ps));
     let cfg = NRouteCfg {
         bb_margin,
         bb_growth_period: NonZeroU32::new(bb_growth_period).unwrap(),
-        timing: timed_period_ps.map(|_| TimingDrivenCfg::default()),
+        timing: clocked.map(|clocked| TimingDrivenCfg {
+            max_criticality: clocked.max_criticality,
+            ..TimingDrivenCfg::default()
+        }),
         rip_up,
         ..NRouteCfg::default()
     };
@@ -348,8 +360,9 @@ fn criticality_range_cap(max_criticality: f64) -> f64 {
 #[rstest]
 #[case::two_nines(0.99, true)]
 #[case::three_nines(0.999, true)]
-#[case::four_nines(0.9999, false)]
-#[case::six_nines(0.999999, false)]
+#[case::six_nines(0.999999, true)]
+#[case::eight_nines(0.99999999, false)]
+#[case::ten_nines(0.9999999999, false)]
 fn a_criticality_cap_that_weights_a_pip_past_the_edge_cost_limit_is_rejected_before_routing(
     #[case] max_criticality: f64,
     #[case] converges: bool,
@@ -365,7 +378,7 @@ fn a_criticality_cap_that_weights_a_pip_past_the_edge_cost_limit_is_rejected_bef
             0
         ),
         false => {
-            assert!((0.999..max_criticality).contains(&criticality_range_cap(max_criticality)))
+            assert!((0.999999..max_criticality).contains(&criticality_range_cap(max_criticality)))
         }
     }
 }
@@ -377,7 +390,7 @@ fn the_criticality_cap_a_rejection_names_is_the_largest_one_accepted(
     #[case] offset: fn(f64) -> f64,
     #[case] rejected: bool,
 ) {
-    let max_criticality = offset(criticality_range_cap(0.9999));
+    let max_criticality = offset(criticality_range_cap(0.99999999));
     let result = route_capped(max_criticality);
     assert_eq!(
         matches!(result, Err(RouterError::CriticalityRange { .. })),
@@ -668,7 +681,7 @@ impl eisenjoch::router::search::astar::PathCostModel for DetourModel {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         eisenjoch::router::search::astar::default_pip_cost(ctx, pip)
     }
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
     }
     fn is_blocked(&self, _ctx: &Context, wire: WireId) -> bool {
@@ -809,7 +822,7 @@ impl eisenjoch::router::search::astar::PathCostModel for ConstModel {
     fn wire_penalty(&self, _ctx: &Context, _wire: WireId) -> DelayT {
         100
     }
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
     }
 }
@@ -878,7 +891,7 @@ impl eisenjoch::router::search::astar::PathCostModel for CongestedFeeder {
             false => 10,
         }
     }
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
     }
 }

@@ -27,15 +27,14 @@ use super::net::{
     source_wire_const_value, RoutePlan, SinkRoute,
 };
 use super::search::astar::{
-    default_pip_cost, uphill_search_to, PathCostModel, UphillGoal, VisitBudget,
+    default_pip_cost, uphill_search_to, PathCost, PathCostModel, UphillGoal, VisitBudget,
 };
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
 use two_heap::two_heap_search;
 
 const NROUTE_COST_SCALE: f64 = 100.0;
-const EDGE_SUM_HEADROOM_BITS: u32 = 12;
-const EDGE_COST_LIMIT: DelayT = DelayT::MAX >> EDGE_SUM_HEADROOM_BITS;
+const EDGE_COST_LIMIT: DelayT = DelayT::MAX;
 
 #[derive(Clone)]
 pub struct NRouteCfg {
@@ -222,7 +221,7 @@ impl<'a> PathCostModel for NRouteCostModel<'a> {
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         scaled_wire_cost(self.state.wire_cost(wire))
     }
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
@@ -248,9 +247,11 @@ impl<'a> PathCostModel for SinkSearch<'a> {
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.costs.wire_penalty(ctx, wire)
     }
-    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> DelayT {
-        self.cost_to_go
-            .lower_bound(ctx.chipdb().canonical_wire(wire))
+    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> PathCost {
+        PathCost::from(
+            self.cost_to_go
+                .lower_bound(ctx.chipdb().canonical_wire(wire)),
+        )
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         self.costs.is_blocked(ctx, wire)

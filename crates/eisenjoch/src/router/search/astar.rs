@@ -24,6 +24,11 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 
+/// A sum of [`PathCostModel`] edge costs. An edge is a pip cost plus a wire
+/// penalty, two `DelayT`s, so a simple path below 2^31 nodes sums below
+/// `PathCost::MAX`.
+pub type PathCost = i64;
+
 /// Cost and heuristic for [`astar_search`]; an inconsistent heuristic may yield a
 /// suboptimal path.
 pub trait PathCostModel {
@@ -37,7 +42,7 @@ pub trait PathCostModel {
     }
 
     /// Lower bound on the remaining cost to `dst`; `0` makes the search Dijkstra.
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT;
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost;
 
     /// Excludes `wire` from expansion. Blocking foreign-bound wires outright, rather
     /// than pricing them high, drains the heap fast when no free path exists.
@@ -110,15 +115,15 @@ pub struct AStarTrace {
     /// Heap pops, including stale entries.
     pub visit_count: usize,
     pub max_visits: usize,
-    /// `DelayT::MAX` if `dst` was never reached.
-    pub best_score: DelayT,
+    /// `PathCost::MAX` if `dst` was never reached.
+    pub best_score: PathCost,
     pub exit: AStarExit,
     /// Closest manhattan distance to `dst` of any popped wire (`usize::MAX` if none):
     /// separates a search walled at the pin from one starved en route.
     pub min_approach: usize,
     /// `wire -> (cost, penalty, parent_pip, came_from_wire)`; `parent_pip` is `None`
     /// for a free node hop.
-    pub visited: FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
+    pub visited: FxHashMap<WireId, TraceVisit>,
     #[cfg(feature = "router-profile")]
     pub counters: crate::router::nroute::profile::SearchCounters,
 }
@@ -255,12 +260,12 @@ fn build_search_region<'a>(
     }
 }
 
-type TraceVisit = (DelayT, DelayT, Option<PipId>, WireId);
+pub type TraceVisit = (PathCost, PathCost, Option<PipId>, WireId);
 
 #[derive(Clone, Copy, FromZeros)]
 struct Visit {
     stamp: u32,
-    score: DelayT,
+    score: PathCost,
     parent: Option<NonZeroU32>,
 }
 
@@ -343,7 +348,7 @@ impl VisitState<'_> {
     }
 
     #[inline]
-    fn score(&self, wire: WireId) -> Option<DelayT> {
+    fn score(&self, wire: WireId) -> Option<PathCost> {
         match self {
             Self::Trace { visited, .. } => visited
                 .get(&wire)
@@ -374,8 +379,8 @@ impl VisitState<'_> {
     fn update_step(
         &mut self,
         wire: WireId,
-        cost: DelayT,
-        penalty: DelayT,
+        cost: PathCost,
+        penalty: PathCost,
         pip: PipId,
         from: WireId,
     ) -> bool {
@@ -471,9 +476,9 @@ struct QueueEntry {
     wire: WireId,
     /// The tile wire the search entered the node through.
     at: WireId,
-    cost: DelayT,
-    penalty: DelayT,
-    estimate: DelayT,
+    cost: PathCost,
+    penalty: PathCost,
+    estimate: PathCost,
 }
 
 impl PartialEq for QueueEntry {
@@ -591,7 +596,7 @@ fn search<M: PathCostModel>(
 
     #[cfg(feature = "router-profile")]
     let mut counters = crate::router::nroute::profile::SearchCounters {
-        source_estimate: DelayT::MAX,
+        source_estimate: PathCost::MAX,
         ..Default::default()
     };
     for &src in src_wires {
@@ -612,7 +617,7 @@ fn search<M: PathCostModel>(
     }
 
     let mut visit_count: usize = 0;
-    let mut best_score: DelayT = DelayT::MAX;
+    let mut best_score: PathCost = PathCost::MAX;
     let mut hit_visit_limit = false;
     let mut reached = false;
     let mut min_approach = usize::MAX;
@@ -672,10 +677,8 @@ fn search<M: PathCostModel>(
                 return;
             }
 
-            let pip_cost = model.pip_cost(ctx, pip);
-            let penalty = model.wire_penalty(ctx, next_wire);
-            let new_cost = entry.cost + pip_cost;
-            let new_pen = entry.penalty + penalty;
+            let new_cost = entry.cost + PathCost::from(model.pip_cost(ctx, pip));
+            let new_pen = entry.penalty + PathCost::from(model.wire_penalty(ctx, next_wire));
             let new_score = new_cost + new_pen;
 
             if !visited.update_step(next_wire, new_cost, new_pen, pip, entry.wire) {
@@ -703,7 +706,7 @@ fn search<M: PathCostModel>(
         });
 
         if touched_dst {
-            best_score = visited.score(dst_wire).unwrap_or(DelayT::MAX);
+            best_score = visited.score(dst_wire).unwrap_or(PathCost::MAX);
             reached = true;
             break;
         }
@@ -775,7 +778,7 @@ where
 
     let mut heap: BinaryHeap<QueueEntry> = BinaryHeap::with_capacity(16);
     let mut steps: FxHashMap<WireId, (PipId, WireId)> = FxHashMap::default();
-    let mut scores: FxHashMap<WireId, DelayT> = FxHashMap::default();
+    let mut scores: FxHashMap<WireId, PathCost> = FxHashMap::default();
     let mut expanded: FxHashSet<WireId> = FxHashSet::default();
     heap.push(QueueEntry {
         wire: sink,
@@ -788,7 +791,7 @@ where
 
     let mut visit_count = 0usize;
     let mut hit_visit_limit = false;
-    let mut goal: Option<(WireId, DelayT)> = None;
+    let mut goal: Option<(WireId, PathCost)> = None;
     while let Some(entry) = heap.pop() {
         visit_count += 1;
         if visit_count > max_visits {
@@ -814,12 +817,12 @@ where
             if model.is_blocked(ctx, next_wire) {
                 return;
             }
-            let new_cost = entry.cost + model.pip_cost(ctx, pip);
+            let new_cost = entry.cost + PathCost::from(model.pip_cost(ctx, pip));
             let arrival = match is_goal(ctx, next_wire) {
                 Some(UphillGoal::Held) => 0,
                 Some(UphillGoal::Claimed) | None => model.wire_penalty(ctx, next_wire),
             };
-            let new_pen = entry.penalty + arrival;
+            let new_pen = entry.penalty + PathCost::from(arrival);
             let new_score = new_cost + new_pen;
             match scores.entry(next_wire) {
                 Entry::Occupied(mut slot) => {
@@ -849,8 +852,8 @@ where
             score,
             Some(walk_steps_to_sink(&steps, wire, sink)),
         ),
-        None if hit_visit_limit => (AStarExit::VisitLimit, DelayT::MAX, None),
-        None => (AStarExit::HeapDrained, DelayT::MAX, None),
+        None if hit_visit_limit => (AStarExit::VisitLimit, PathCost::MAX, None),
+        None => (AStarExit::HeapDrained, PathCost::MAX, None),
     };
     AStarResult {
         path,
@@ -892,7 +895,7 @@ fn walk_steps_to_sink(
 /// is any wire of a set; `None` if `end` was not visited.
 pub fn reconstruct_path_to(
     chipdb: &ChipDb,
-    visited: &FxHashMap<WireId, (DelayT, DelayT, Option<PipId>, WireId)>,
+    visited: &FxHashMap<WireId, TraceVisit>,
     end: WireId,
 ) -> Option<Vec<PipId>> {
     if !visited.contains_key(&end) {

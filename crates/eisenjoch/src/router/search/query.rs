@@ -10,7 +10,8 @@ use crate::metrics::BoundingBox;
 use crate::netlist::NetId;
 
 use super::astar::{
-    astar_search, default_pip_cost, AStarExit, AStarOptions, AStarTrace, PathCostModel, VisitBudget,
+    astar_search, default_pip_cost, AStarExit, AStarOptions, AStarTrace, PathCost, PathCostModel,
+    VisitBudget,
 };
 use super::lookahead::{Lookahead, LookaheadClass, UNKNOWN_CLASS};
 
@@ -112,7 +113,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
         ctx.wire_binding(wire)
             .is_some_and(|(owner, _)| owner != self.net)
     }
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
         // Explore mode is plain Dijkstra so the corridor probe never misses a real path.
         if self.mode == SearchMode::Explore {
             return 0;
@@ -121,7 +122,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
             Some(la) => la.estimate_delay(ctx.chipdb(), wire, dst, self.driver_class),
             None => ctx.estimate_delay(wire, dst),
         };
-        h.saturating_mul(HEURISTIC_WEIGHT_NUM) / HEURISTIC_WEIGHT_DEN
+        PathCost::from(h.saturating_mul(HEURISTIC_WEIGHT_NUM) / HEURISTIC_WEIGHT_DEN)
     }
     fn bboxes(&self) -> &[BoundingBox] {
         match self.bbox {

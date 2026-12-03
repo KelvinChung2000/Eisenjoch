@@ -22,7 +22,7 @@ use super::cost_to_go::{Footprint, UNREACHABLE};
 use crate::router::negotiation::NegotiationState;
 use crate::router::net::RoutePlan;
 use crate::router::search::astar::{
-    astar_search, AStarExit, AStarOptions, AStarResult, PathCostModel,
+    astar_search, AStarExit, AStarOptions, AStarResult, PathCost, PathCostModel,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,9 +30,9 @@ pub struct SearchCounters {
     pub pushes: u32,
     pub expanded: u32,
     pub stale_pops: u32,
-    pub source_estimate: DelayT,
-    pub reached_cost: DelayT,
-    pub reached_penalty: DelayT,
+    pub source_estimate: PathCost,
+    pub reached_cost: PathCost,
+    pub reached_penalty: PathCost,
     pub group_moves: u32,
     pub reverse_settled: u32,
     pub reverse_elapsed: Duration,
@@ -61,7 +61,7 @@ pub struct SearchRecord {
     pub reached_wires: Option<u32>,
     pub elapsed: Duration,
     pub reverse: ReverseWork,
-    pub nearest_source_cost: Option<DelayT>,
+    pub nearest_source_cost: Option<PathCost>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,7 +112,7 @@ impl CeilingHeuristic {
 pub struct CeilingRun {
     pub heuristic: CeilingHeuristic,
     pub pops: u32,
-    pub cost: DelayT,
+    pub cost: PathCost,
     pub path_digest: u64,
 }
 
@@ -645,7 +645,7 @@ struct CeilingSearch<'a> {
     net: NetId,
     path_pips: u32,
     pops: u32,
-    cost: DelayT,
+    cost: PathCost,
     path_digest: u64,
 }
 
@@ -661,9 +661,9 @@ fn backward_distances<M: PathCostModel>(
     ctx: &Context,
     model: &M,
     sink: WireId,
-) -> FxHashMap<WireId, DelayT> {
+) -> FxHashMap<WireId, PathCost> {
     let chipdb = ctx.chipdb();
-    let mut dist: FxHashMap<WireId, DelayT> = FxHashMap::default();
+    let mut dist: FxHashMap<WireId, PathCost> = FxHashMap::default();
     let mut heap = BinaryHeap::new();
     dist.insert(sink, 0);
     heap.push(Reverse((0, sink.raw())));
@@ -677,7 +677,9 @@ fn backward_distances<M: PathCostModel>(
                 return;
             }
             let from = chipdb.pip_src_wire(pip);
-            let next = d + model.pip_cost(ctx, pip) + model.wire_penalty(ctx, node);
+            let next = d
+                + PathCost::from(model.pip_cost(ctx, pip))
+                + PathCost::from(model.wire_penalty(ctx, node));
             if dist.get(&from).is_none_or(|&known| next < known) {
                 dist.insert(from, next);
                 heap.push(Reverse((next, from.raw())));
@@ -689,7 +691,7 @@ fn backward_distances<M: PathCostModel>(
 
 struct TableHeuristic<'a, M> {
     inner: &'a M,
-    table: &'a FxHashMap<WireId, DelayT>,
+    table: &'a FxHashMap<WireId, PathCost>,
 }
 
 impl<M: PathCostModel> PathCostModel for TableHeuristic<'_, M> {
@@ -699,9 +701,12 @@ impl<M: PathCostModel> PathCostModel for TableHeuristic<'_, M> {
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.inner.wire_penalty(ctx, wire)
     }
-    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> PathCost {
         let node = ctx.chipdb().canonical_wire(wire);
-        self.table.get(&node).copied().unwrap_or(UNREACHABLE)
+        self.table
+            .get(&node)
+            .copied()
+            .unwrap_or(PathCost::from(UNREACHABLE))
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         self.inner.is_blocked(ctx, wire)
@@ -713,7 +718,7 @@ impl<M: PathCostModel> PathCostModel for TableHeuristic<'_, M> {
 
 struct CappedHeuristic<'a, M> {
     inner: &'a M,
-    cap: DelayT,
+    cap: PathCost,
 }
 
 impl<M: PathCostModel> PathCostModel for CappedHeuristic<'_, M> {
@@ -723,7 +728,7 @@ impl<M: PathCostModel> PathCostModel for CappedHeuristic<'_, M> {
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.inner.wire_penalty(ctx, wire)
     }
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
         self.inner.heuristic(ctx, wire, dst).min(self.cap)
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
@@ -745,8 +750,8 @@ impl<M: PathCostModel> PathCostModel for ManhattanHeuristic<'_, M> {
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.inner.wire_penalty(ctx, wire)
     }
-    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> DelayT {
-        ctx.estimate_delay(wire, dst)
+    fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
+        PathCost::from(ctx.estimate_delay(wire, dst))
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         self.inner.is_blocked(ctx, wire)
@@ -774,7 +779,8 @@ fn consistency_checks<M: PathCostModel>(
             if model.is_blocked(ctx, next) {
                 return;
             }
-            let edge = model.pip_cost(ctx, pip) + model.wire_penalty(ctx, next);
+            let edge =
+                PathCost::from(model.pip_cost(ctx, pip)) + PathCost::from(model.wire_penalty(ctx, next));
             let next_bound = model.heuristic(ctx, chipdb.pip_dst_tile_wire(pip), sink);
             assert!(
                 bound <= edge.saturating_add(next_bound),
