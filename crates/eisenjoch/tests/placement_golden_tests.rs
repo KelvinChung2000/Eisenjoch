@@ -251,6 +251,7 @@ fn run_all() -> String {
         let (cells, xs, ys) = legalizer_inputs(&ctx);
         let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
         let r = create_legalizer(name)
+            .expect("known legaliser")
             .legalize(&mut ctx, &cells, &xs, &ys, &type_aware)
             .map(|_| ());
         record(&mut out, &format!("legalize {name}"), &ctx, r);
@@ -281,6 +282,7 @@ fn sorted_legalizer_places_an_aliased_cluster_child() {
 
     let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
     create_legalizer("sorted")
+        .expect("known legaliser")
         .legalize(&mut ctx, &[root], &[4.0], &[4.0], &type_aware)
         .expect("sorted legalisation");
 

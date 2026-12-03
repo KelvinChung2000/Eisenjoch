@@ -35,10 +35,14 @@ impl PlacerPipeline {
         })
     }
 
-    /// Init for discrete placers that don't need continuous positions.
-    pub fn prepare_discrete(ctx: &mut Context, seed: u64) -> Result<(), PlacerError> {
+    /// Bind every cell with `init`, for placers that don't need continuous positions.
+    pub fn prepare_discrete(
+        ctx: &mut Context,
+        seed: u64,
+        init: InitStrategy,
+    ) -> Result<(), PlacerError> {
         ctx.reseed_rng(seed);
-        InitStrategy::from_env_or(InitStrategy::Topological).initial_placement(ctx)
+        init.initial_placement(ctx)
     }
 
     pub fn validate(ctx: &Context) -> Result<(), PlacerError> {

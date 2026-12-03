@@ -556,9 +556,10 @@ pub fn dijkstra_single_source(
 }
 
 #[inline(never)]
-/// Minimum cost of any tile-changing edge, so `M * this` lower-bounds any path
-/// crossing `M` tiles. Sampled at the first call, where congestion is lowest;
-/// costs only grow afterwards. Diagnostic only.
+/// Minimum cost of any tile-changing edge. A span pipe crosses several tiles in
+/// one edge, so `M * this` lower-bounds a path of `M` tile-changing edges, not a
+/// path crossing `M` tiles. Sampled at the first call, where congestion is
+/// lowest; costs only grow afterwards. Diagnostic only.
 fn min_inter_tile_cost(network: &PipeNetwork) -> u32 {
     static MIN: OnceLock<u32> = OnceLock::new();
     *MIN.get_or_init(|| {

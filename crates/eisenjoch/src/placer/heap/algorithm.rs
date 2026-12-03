@@ -15,7 +15,11 @@ type Placement = Vec<(CellId, BelId, PlaceStrength)>;
 pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerError> {
     info!("HeAP Placer: starting...");
 
-    PlacerPipeline::prepare_discrete(ctx, cfg.seed)?;
+    PlacerPipeline::prepare_discrete(
+        ctx,
+        cfg.seed,
+        crate::placer::opt_trans::InitStrategy::Topological,
+    )?;
 
     let mut state = HeapState::new(ctx, cfg)?;
 

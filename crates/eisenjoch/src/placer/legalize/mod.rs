@@ -33,9 +33,9 @@ pub trait Legalizer {
     ) -> Result<f64, PlacerError>;
 }
 
-/// Unknown names fall back to `"snap"`.
-pub fn create_legalizer(name: &str) -> Box<dyn Legalizer> {
-    match name {
+/// Fails with [`PlacerError::PlacementFailed`] when `name` names no legaliser.
+pub fn create_legalizer(name: &str) -> Result<Box<dyn Legalizer>, PlacerError> {
+    Ok(match name {
         "ring" => Box::new(RingLegalizer {
             x_offset: 0.0,
             y_offset: 0.0,
@@ -47,8 +47,13 @@ pub fn create_legalizer(name: &str) -> Box<dyn Legalizer> {
             lap_max_cells: 10000,
         }),
         "greedy" => Box::new(GreedyLegalizer),
-        _ => Box::new(SnapLegalizer),
-    }
+        "snap" => Box::new(SnapLegalizer),
+        other => {
+            return Err(PlacerError::PlacementFailed(format!(
+                "legalization={other:?} is not a legaliser: use pin_access, sorted, ring, bipartite, greedy or snap"
+            )))
+        }
+    })
 }
 
 /// `EISENJOCH_LEG_TIMERS`: print per-phase legalisation timings to stderr.
@@ -71,7 +76,7 @@ pub fn legalize(
     if leg_timers() {
         eprintln!("  LEG_T type_aware: {:.3}s", t.elapsed().as_secs_f64());
     }
-    let legalizer = create_legalizer(strategy);
+    let legalizer = create_legalizer(strategy)?;
     let displacement = legalizer.legalize(ctx, idx_to_cell, cell_x, cell_y, &type_aware)?;
     if leg_timers() {
         eprintln!("  LEG_T legalizer: {:.3}s", t.elapsed().as_secs_f64());

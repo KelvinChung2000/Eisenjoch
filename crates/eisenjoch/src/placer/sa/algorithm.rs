@@ -52,7 +52,11 @@ fn candidate_lists(ctx: &Context, moveable: &[CellId]) -> CandidateLists {
 
 pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError> {
     info!("SA Placer: performing initial placement...");
-    PlacerPipeline::prepare_discrete(ctx, cfg.seed)?;
+    PlacerPipeline::prepare_discrete(
+        ctx,
+        cfg.seed,
+        crate::placer::opt_trans::InitStrategy::Topological,
+    )?;
 
     let moveable = moveable_cells(ctx);
     let num_cells = moveable.len();

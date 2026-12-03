@@ -20,7 +20,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     let mut cfg = cfg.clone();
     cfg.apply_env_overrides();
     let t_alg = std::time::Instant::now();
-    PlacerPipeline::prepare_discrete(ctx, cfg.seed)?;
+    PlacerPipeline::prepare_discrete(ctx, cfg.seed, cfg.init_strategy)?;
     eprintln!(
         "  ALG_T prepare_discrete: {:.1}s",
         t_alg.elapsed().as_secs_f64()
