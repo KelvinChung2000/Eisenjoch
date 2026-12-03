@@ -67,9 +67,16 @@ fn row_demands(
 }
 
 fn zone_sizes(cfg: &LandUseCfg) -> Result<Vec<(usize, usize)>, PlacerError> {
+    let finest = (cfg.finest_zone, cfg.finest_zone);
     let mut sizes = vec![(cfg.zone_w, cfg.zone_h)];
-    while *sizes.last().unwrap() != (1, 1) {
+    while *sizes.last().unwrap() != finest {
         let (w, h) = *sizes.last().unwrap();
+        if w < finest.0 || h < finest.1 {
+            return Err(failed(format!(
+                "land_use zone halving from {}x{} never reaches the finest {}x{}",
+                cfg.zone_w, cfg.zone_h, finest.0, finest.1
+            )));
+        }
         let next = (w.div_ceil(2), h.div_ceil(2));
         if w % next.0 != 0 || h % next.1 != 0 {
             return Err(failed(format!(
@@ -335,12 +342,17 @@ fn anneal(
             let beta = gamma / spread;
             let amplify = cfg.anneal.self_amplification * spread;
             let step = cfg.anneal.step;
+            let memory = 1.0 - step;
             let logits: Vec<f64> = g
                 .par_iter()
                 .zip(&asg.p)
                 .map(|(&ge, &pe)| {
-                    -step * beta * (ge - amplify * pe)
-                        + (1.0 - step) * pe.max(f64::MIN_POSITIVE).ln()
+                    let fresh = -step * beta * (ge - amplify * pe);
+                    if memory == 0.0 {
+                        fresh
+                    } else {
+                        fresh + memory * pe.max(f64::MIN_POSITIVE).ln()
+                    }
                 })
                 .collect();
             let mut next = vec![0.0; asg.support.entries()];
@@ -378,7 +390,7 @@ fn anneal(
                 }
             }
             change = next
-                .iter()
+                .par_iter()
                 .zip(&asg.p)
                 .map(|(a, b)| (a - b).abs())
                 .sum::<f64>()
@@ -386,7 +398,7 @@ fn anneal(
             asg.p = next;
             let (mean_x, mean_y) = mean_position(asg);
             eprintln!(
-                "[land_use]   L{depth} update={updates} gamma={gamma:.3} E={energy:.1} dP={change:.4} mean=({mean_x:.1},{mean_y:.1})"
+                "[land_use]   L{depth} update={updates} gamma={gamma:.3} sweeps={sweeps} E={energy:.1} dP={change:.4} mean=({mean_x:.1},{mean_y:.1})"
             );
             updates += 1;
             inner += 1;
@@ -403,6 +415,10 @@ fn anneal(
             break;
         }
         gamma *= cfg.anneal.gamma_growth;
+        duals
+            .v
+            .iter_mut()
+            .for_each(|v| *v *= cfg.anneal.gamma_growth);
     }
     eprintln!(
         "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {total_sweeps} sweeps, {} zones, {} entries at start, grad {t_grad:.2}s sinkhorn {t_sink:.2}s prune {t_rest:.2}s, {:.2}s",
@@ -518,8 +534,8 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
                 .row(i)
                 .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
                 .unwrap();
-            let (x, y) = asg.level.coords(asg.support.zone[best]);
-            (x as f64, y as f64)
+            let (zx, zy) = asg.level.coords(asg.support.zone[best]);
+            (asg.level.col_x[zx], asg.level.row_y[zy])
         })
         .unzip();
     eprintln!(

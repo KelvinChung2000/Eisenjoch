@@ -45,6 +45,8 @@ pub struct LandUseCfg {
     pub legalization: String,
     pub zone_w: usize,
     pub zone_h: usize,
+    /// Side of the finest zone level; its argmax zone centroids go to the legaliser.
+    pub finest_zone: usize,
     pub cost_x: f64,
     pub cost_y: f64,
     pub lut_sites: LutSites,
@@ -61,8 +63,9 @@ impl Default for LandUseCfg {
         Self {
             seed: 1,
             legalization: "pin_access".into(),
-            zone_w: 8,
-            zone_h: 8,
+            zone_w: 16,
+            zone_h: 16,
+            finest_zone: 2,
             cost_x: 1.0,
             cost_y: 2.0,
             lut_sites: LutSites::SixOnly,
@@ -77,7 +80,7 @@ impl Default for LandUseCfg {
                 hard_fraction: 0.95,
                 step: 1.0,
                 self_amplification: 0.0,
-                inner_max: 30,
+                inner_max: 8,
                 inner_tolerance: 0.01,
             },
             sinkhorn: SinkhornCfg {
@@ -89,8 +92,9 @@ impl Default for LandUseCfg {
 }
 
 impl LandUseCfg {
-    /// `EISENJOCH_LU_INNER`, `EISENJOCH_LU_SELF_AMP`, `EISENJOCH_LU_GROWTH`, `EISENJOCH_LU_COST_Y`
-    /// and `EISENJOCH_LU_GAMMA_START` override the matching fields.
+    /// `EISENJOCH_LU_INNER`, `EISENJOCH_LU_SELF_AMP`, `EISENJOCH_LU_GROWTH`, `EISENJOCH_LU_COST_Y`,
+    /// `EISENJOCH_LU_GAMMA_START`, `EISENJOCH_LU_ZONE` (both sides of the first zone level) and
+    /// `EISENJOCH_LU_FINEST` override the matching fields.
     pub fn apply_env_overrides(&mut self) {
         if let Some(v) = crate::env::var("EISENJOCH_LU_INNER") {
             self.anneal.inner_max = v;
@@ -106,6 +110,12 @@ impl LandUseCfg {
         }
         if let Some(v) = crate::env::var("EISENJOCH_LU_GAMMA_START") {
             self.anneal.gamma_start = v;
+        }
+        if let Some(v) = crate::env::var("EISENJOCH_LU_ZONE") {
+            (self.zone_w, self.zone_h) = (v, v);
+        }
+        if let Some(v) = crate::env::var("EISENJOCH_LU_FINEST") {
+            self.finest_zone = v;
         }
     }
 }
