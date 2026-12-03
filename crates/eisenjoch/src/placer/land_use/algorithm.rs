@@ -283,6 +283,21 @@ fn prune(asg: &mut Assignment) -> Result<(), PlacerError> {
     Ok(())
 }
 
+fn mean_position(asg: &Assignment) -> (f64, f64) {
+    let (sx, sy) = (0..asg.support.entries())
+        .into_par_iter()
+        .map(|e| {
+            let (zx, zy) = asg.level.coords(asg.support.zone[e]);
+            (
+                asg.p[e] * asg.level.col_x[zx],
+                asg.p[e] * asg.level.row_y[zy],
+            )
+        })
+        .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let rows = asg.support.rows() as f64;
+    (sx / rows, sy / rows)
+}
+
 fn anneal(
     asg: &mut Assignment,
     inter: &Interaction,
@@ -343,10 +358,12 @@ fn anneal(
                     );
                     break 'schedule;
                 }
-                SinkhornOutcome::Exhausted { overload: o } => return Err(failed(format!(
+                SinkhornOutcome::Exhausted { overload: o } => {
+                    return Err(failed(format!(
                     "land_use L{depth}: Sinkhorn overload {o:.4} after {} sweeps at the first step",
                     cfg.sinkhorn.max_sweeps
-                ))),
+                )))
+                }
             }
             change = next
                 .iter()
@@ -355,6 +372,10 @@ fn anneal(
                 .sum::<f64>()
                 / asg.support.rows() as f64;
             asg.p = next;
+            let (mean_x, mean_y) = mean_position(asg);
+            eprintln!(
+                "[land_use]   L{depth} update={updates} gamma={gamma:.3} E={energy:.1} dP={change:.4} mean=({mean_x:.1},{mean_y:.1})"
+            );
             updates += 1;
             inner += 1;
         }

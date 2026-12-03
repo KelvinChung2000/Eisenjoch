@@ -72,12 +72,12 @@ impl Default for LandUseCfg {
             init_noise: 0.05,
             anneal: AnnealCfg {
                 gamma_start: 2.0,
-                gamma_growth: 1.3,
+                gamma_growth: 1.1,
                 gamma_max: 1000.0,
                 hard_fraction: 0.95,
                 step: 1.0,
-                self_amplification: 0.1,
-                inner_max: 1,
+                self_amplification: 0.0,
+                inner_max: 30,
                 inner_tolerance: 0.01,
             },
             sinkhorn: SinkhornCfg {
