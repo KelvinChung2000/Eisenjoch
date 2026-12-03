@@ -141,33 +141,52 @@ pub(super) fn sinkhorn(
             *u = -(peak + sum.ln());
         });
         let u = &duals.u;
-        let zone_loads = |vz: &[f64], c: usize| -> [f64; MAX_RESOURCES] {
-            let mut loads = [0.0; MAX_RESOURCES];
-            for &e in support.col(c) {
-                let i = support.entry_row[e] as usize;
-                let d = support.demand[i];
-                let mass = (logits[e] + u[i] + d.iter().map(|q| vz[q]).sum::<f64>()).exp();
-                d.iter().for_each(|r| loads[r] += mass);
-            }
-            loads
-        };
         let v = &duals.v;
-        let overload = support
+        let columns: Vec<(f64, [f64; MAX_RESOURCES])> = support
             .col_zone
             .par_iter()
             .enumerate()
-            .map(|(c, &z)| {
+            .map_init(Vec::new, |mass, (c, &z)| {
+                let col = support.col(c);
+                let demand = |e: usize| support.demand[support.entry_row[e] as usize];
+                mass.clear();
+                mass.extend(col.iter().map(|&e| {
+                    (logits[e] + u[support.entry_row[e] as usize] + shift(v, k, z, demand(e))).exp()
+                }));
+                let load = |mass: &[f64], r: usize| -> f64 {
+                    col.iter()
+                        .zip(mass)
+                        .filter(|&(&e, _)| demand(e).contains(r))
+                        .map(|(_, &m)| m)
+                        .sum()
+                };
                 let z = z as usize;
-                let loads = zone_loads(&v[z * k..(z + 1) * k], c);
-                (0..k)
-                    .filter(|&r| cap[z * k + r] > 0.0)
-                    .map(|r| loads[r] / cap[z * k + r] - 1.0)
-                    .fold(0.0, f64::max)
+                let cap = &cap[z * k..(z + 1) * k];
+                let overload = (0..k)
+                    .filter(|&r| cap[r] > 0.0)
+                    .map(|r| load(mass, r) / cap[r] - 1.0)
+                    .fold(0.0, f64::max);
+                let mut vz = [0.0; MAX_RESOURCES];
+                vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
+                for r in 0..k {
+                    let lr = load(mass, r);
+                    if (lr > cap[r] || vz[r] < 0.0) && lr > 0.0 {
+                        let next = (vz[r] + (cap[r] / lr).ln()).min(0.0);
+                        let scale = (next - vz[r]).exp();
+                        for (m, &e) in mass.iter_mut().zip(col) {
+                            if demand(e).contains(r) {
+                                *m *= scale;
+                            }
+                        }
+                        vz[r] = next;
+                    }
+                }
+                (overload, vz)
             })
-            .reduce(|| 0.0, f64::max);
+            .collect();
+        let overload = columns.iter().map(|c| c.0).fold(0.0, f64::max);
         last_overload = overload;
         if overload <= cfg.tolerance {
-            let v = &duals.v;
             p.par_iter_mut().enumerate().for_each(|(e, pe)| {
                 let i = support.entry_row[e] as usize;
                 *pe = (logits[e] + u[i] + shift(v, k, support.zone[e], support.demand[i])).exp();
@@ -177,25 +196,7 @@ pub(super) fn sinkhorn(
                 overload,
             };
         }
-        let updated: Vec<[f64; MAX_RESOURCES]> = support
-            .col_zone
-            .par_iter()
-            .enumerate()
-            .map(|(c, &z)| {
-                let z = z as usize;
-                let mut vz = [0.0; MAX_RESOURCES];
-                vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
-                for r in 0..k {
-                    let loads = zone_loads(&vz[..k], c);
-                    let active = loads[r] > cap[z * k + r] || vz[r] < 0.0;
-                    if active && loads[r] > 0.0 {
-                        vz[r] = (vz[r] + (cap[z * k + r] / loads[r]).ln()).min(0.0);
-                    }
-                }
-                vz
-            })
-            .collect();
-        for (&z, vz) in support.col_zone.iter().zip(&updated) {
+        for (&z, (_, vz)) in support.col_zone.iter().zip(&columns) {
             let z = z as usize;
             duals.v[z * k..(z + 1) * k].copy_from_slice(&vz[..k]);
         }
