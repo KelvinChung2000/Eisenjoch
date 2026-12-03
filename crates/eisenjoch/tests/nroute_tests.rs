@@ -1167,3 +1167,32 @@ fn the_validator_rejects_a_pip_that_drives_no_listed_wire(
     let error = validate_all_routed(&ctx).expect_err("the corrupt tree is rejected");
     assert!(error.to_string().contains(expected), "{error}");
 }
+
+#[test]
+fn a_source_wire_another_net_holds_fails_before_any_net_binds() {
+    let mut ctx = clocked_baseline(None);
+    let nets = collect_routable_nets(&ctx);
+    let (owner, victim) = (nets[0], *nets.last().expect("the fixture has nets"));
+    let source = resolve_source_wire(&ctx, victim)
+        .expect("the victim's driver is placed")
+        .expect("the victim has a driver");
+    ctx.bind_wire(source, owner, PlaceStrength::User);
+    ctx.design
+        .net_edit(owner)
+        .add_wire(source, None, PlaceStrength::User);
+
+    let error = NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &nets)
+        .expect_err("the victim's source wire belongs to another net");
+    let message = error.to_string();
+    for net in [owner, victim] {
+        let name = ctx.name_of(ctx.design.net(net).name);
+        assert!(message.contains(name), "{name} not in: {message}");
+    }
+    let bound: Vec<NetId> = nets
+        .iter()
+        .copied()
+        .filter(|&net| ctx.design.net(net).wires.len() > usize::from(net == owner))
+        .collect();
+    assert_eq!(bound, Vec::<NetId>::new(), "no net binds a route");
+}

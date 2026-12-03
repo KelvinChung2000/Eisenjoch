@@ -47,6 +47,12 @@ pub enum RouterError {
         cell: String,
         port: String,
     },
+    #[error("net {net} has source wire {wire}, which net {owner} holds; unroute {owner} or reroute the design")]
+    SourceWireTaken {
+        net: String,
+        wire: String,
+        owner: String,
+    },
     #[error("committing net {net} was rejected at wire {wire}")]
     CommitRejected { net: String, wire: String },
     #[error("net {net} drives wire {wire} through pip {pip:?}, but its tree already drives it through pip {held:?}")]

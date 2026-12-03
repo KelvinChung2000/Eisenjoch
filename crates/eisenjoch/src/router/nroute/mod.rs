@@ -1106,12 +1106,23 @@ pub struct NRouteReport {
     pub timing: Option<RoutedTiming>,
 }
 
+/// The source wire of each of `nets` with a driver. Fails before any search when another
+/// net holds a source wire, since that net's plan could never commit.
 fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, RouterError> {
     let mut sources = Vec::with_capacity(nets.len());
     for &net in nets {
-        if let Some(source) = resolve_source_wire(ctx, net)? {
-            sources.push((net, source));
+        let Some(source) = resolve_source_wire(ctx, net)? else {
+            continue;
+        };
+        if let Some((owner, _)) = ctx.wire_binding(source).filter(|&(owner, _)| owner != net) {
+            let name = |net: NetId| ctx.name_of(ctx.net(net).name_id()).to_owned();
+            return Err(RouterError::SourceWireTaken {
+                net: name(net),
+                wire: ctx.chipdb().wire_name(source).to_owned(),
+                owner: name(owner),
+            });
         }
+        sources.push((net, source));
     }
     Ok(sources)
 }
