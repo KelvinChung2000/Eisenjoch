@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::chipdb::ChipDb;
 use crate::common::DelayT;
-use crate::context::Context;
+use crate::context::{fixup_lut_pairs, Context};
 use crate::live::{Cancelled, Live, LiveProgress};
 use crate::netlist::NetId;
 use crate::output::fasm::{fasm_features, fasm_text, FasmError};
@@ -171,6 +171,7 @@ pub fn run(
     log("Refining the placement");
     refine(&mut ctx, options)?;
     log("Routing with nRoute");
+    fixup_lut_pairs(&mut ctx);
     let nets = collect_routable_nets(&ctx);
     route(&mut ctx, options, &nets)?;
     cancelled()?;

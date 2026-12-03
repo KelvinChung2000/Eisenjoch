@@ -368,6 +368,7 @@ impl PyContext {
                 "Router {router} is not timing-driven; only nroute is"
             )));
         }
+        ::eisenjoch::context::fixup_lut_pairs(&mut self.ctx);
         if router == "native-router2" {
             let binary = native_binary
                 .ok_or_else(|| PyValueError::new_err("native-router2 requires native_binary"))?;
