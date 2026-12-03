@@ -4,9 +4,11 @@
 //! This subsumes the hand-coded slice rules of upstream `xilinx_place.cc` (X input, MUX output).
 //! The same site variant gates upstream `checkPipAvail`: a site-internal pip of variant `v > 0`
 //! is available only while the site's bound BELs are of variant `v`.
+//! LUT A pins are site entries, so the site router skips them and the LUT pair rule decides.
 
 use rustc_hash::FxHashMap;
 
+use super::xc7_lut::{LutPin, LutPorts, LUT_CELL_TYPE};
 use super::Context;
 use crate::chipdb::{BelId, ChipDb, PipId, RelPtr};
 use crate::common::IdString;
@@ -221,11 +223,20 @@ impl TileSites {
             .iter()
             .map(|bel| {
                 let key = SiteKey::unpack(bel.site)?;
+                let is_lut = chipdb.constid_str(bel.bel_type()) == Some(LUT_CELL_TYPE);
                 let pins = bel
                     .pins
                     .get()
                     .iter()
                     .filter(|pin| wires.contains_key(&pin.wire()))
+                    .filter(|pin| {
+                        !is_lut
+                            || LutPin::of(
+                                chipdb
+                                    .constid_str(pin.name())
+                                    .expect("chipdb BEL pin name has no constid string"),
+                            ) != LutPin::Input
+                    })
                     .map(|pin| BelPin {
                         name: pin_id(pin.name()),
                         wire: pin.wire(),
@@ -444,6 +455,7 @@ impl Search<'_> {
 /// variant pip availability for `checkPipAvail`.
 pub struct SiteRouter {
     tile_types: Box<[Option<TileSites>]>,
+    lut: LutPorts,
 }
 
 impl SiteRouter {
@@ -457,7 +469,10 @@ impl SiteRouter {
         let tile_types = (0..ctx.chipdb().num_tile_types() as i32)
             .map(|tt_idx| TileSites::new(ctx, tt_idx))
             .collect();
-        Self { tile_types }
+        Self {
+            tile_types,
+            lut: LutPorts::new(ctx),
+        }
     }
 
     /// `isBelLocationValid` for a BEL of a Himbächel xilinx site.
@@ -477,7 +492,8 @@ impl SiteRouter {
         for &(bel, cell_id) in &bound {
             let cell = ctx.design.cell(cell_id);
             for pin in &bel.pins {
-                let Some(net_id) = cell.port_net(pin.name) else {
+                let port = self.lut.pin_port(ctx, cell_id, pin.name);
+                let Some(net_id) = cell.port_net(port) else {
                     continue;
                 };
                 let net = ctx.design.net(net_id);
@@ -490,7 +506,7 @@ impl SiteRouter {
                 });
                 let drives = net
                     .driver()
-                    .is_some_and(|d| d.cell == cell_id && d.port == pin.name);
+                    .is_some_and(|d| d.cell == cell_id && d.port == port);
                 if !drives {
                     site_net.sinks.push(pin.wire);
                 } else if site_net.driver.replace(pin.wire).is_some() {

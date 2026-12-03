@@ -4,7 +4,7 @@
 
 use crate::chipdb::WireId;
 use crate::common::DelayT;
-use crate::context::Context;
+use crate::context::{Context, LutPorts};
 use crate::metrics::BoundingBox;
 use crate::netlist::{CellPin, NetId};
 use crate::router::search::astar::{
@@ -111,8 +111,11 @@ impl PinOwnership {
             .iter_alive_cells()
             .filter_map(|(cid, cell)| cell.bel.map(|b| (cid, b)))
             .collect();
+        let lut = LutPorts::of(ctx);
         for (cid, bel) in bound {
-            for (w, net) in crate::placer::legalize::common::cell_pin_wires(ctx, cid, bel) {
+            for (w, net) in
+                crate::placer::legalize::common::cell_pin_wires(ctx, lut.as_ref(), cid, bel)
+            {
                 map.insert(ctx.chipdb().canonical_wire(w), net);
             }
         }

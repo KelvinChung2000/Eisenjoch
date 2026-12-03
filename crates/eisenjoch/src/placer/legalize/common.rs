@@ -2,7 +2,7 @@
 
 use crate::chipdb::{BelId, Loc, WireId};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::Context;
+use crate::context::{Context, LutPorts};
 use crate::netlist::{CellId, NetId, PortType};
 use crate::placer::PlacerError;
 
@@ -157,12 +157,19 @@ pub(crate) fn cell_driver_wires(
 }
 
 /// `(sink_wire, net)` for each input port of `cell_id` on a live net. Catches
-/// xc7 shared input muxes, which the driver-only check misses.
-pub(crate) fn cell_user_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<(WireId, NetId)> {
+/// xc7 shared input muxes, which the driver-only check misses. LUT inputs stay logical
+/// until [`crate::context::fixup_lut_pairs`], so the LUT pair rule decides them instead.
+pub(crate) fn cell_user_wires(
+    ctx: &Context,
+    lut: Option<&LutPorts>,
+    cell_id: CellId,
+    bel: BelId,
+) -> Vec<(WireId, NetId)> {
     let cell = ctx.design.cell(cell_id);
     let ports: Vec<(IdString, PortType, Option<NetId>)> = cell
         .ports()
         .iter()
+        .filter(|(name, _)| !lut.is_some_and(|lut| lut.is_input(cell.cell_type, **name)))
         .map(|(name, data)| (*name, data.port_type(), data.net()))
         .collect();
 
@@ -189,9 +196,14 @@ pub(crate) fn cell_user_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec
     out
 }
 
-pub(crate) fn cell_pin_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<(WireId, NetId)> {
+pub(crate) fn cell_pin_wires(
+    ctx: &Context,
+    lut: Option<&LutPorts>,
+    cell_id: CellId,
+    bel: BelId,
+) -> Vec<(WireId, NetId)> {
     let mut out = cell_driver_wires(ctx, cell_id, bel);
-    out.extend(cell_user_wires(ctx, cell_id, bel));
+    out.extend(cell_user_wires(ctx, lut, cell_id, bel));
     out
 }
 
@@ -201,12 +213,14 @@ pub(crate) fn cell_pin_wires(ctx: &Context, cell_id: CellId, bel: BelId) -> Vec<
 pub(crate) struct DriverNodeRegistry {
     /// Keyed by canonical node wire.
     claimed: FxHashMap<WireId, NetId>,
+    lut: Option<LutPorts>,
 }
 
 impl DriverNodeRegistry {
-    fn with_capacity(pins: usize) -> Self {
+    fn with_capacity(ctx: &Context, pins: usize) -> Self {
         Self {
             claimed: FxHashMap::with_capacity_and_hasher(pins, Default::default()),
+            lut: LutPorts::of(ctx),
         }
     }
 
@@ -218,7 +232,7 @@ impl DriverNodeRegistry {
             .filter_map(|(cid, cell)| cell.bel.map(|b| (cid, b)))
             .collect();
         // Order-of-magnitude pin estimate, to avoid repeated rehashing.
-        let mut reg = Self::with_capacity(bound.len() * 8);
+        let mut reg = Self::with_capacity(ctx, bound.len() * 8);
         for (cid, bel) in bound {
             reg.record(ctx, cid, bel);
         }
@@ -239,7 +253,7 @@ impl DriverNodeRegistry {
 
     /// True iff `cell_id` at `bel` claims no node already owned by another net.
     pub fn is_legal(&self, ctx: &Context, cell_id: CellId, bel: BelId) -> bool {
-        for (w, net) in cell_pin_wires(ctx, cell_id, bel) {
+        for (w, net) in cell_pin_wires(ctx, self.lut.as_ref(), cell_id, bel) {
             if let Some(existing) = self.lookup(ctx, w) {
                 if existing != net {
                     return false;
@@ -251,7 +265,7 @@ impl DriverNodeRegistry {
 
     /// Call after a successful `bind_bel`.
     pub fn record(&mut self, ctx: &Context, cell_id: CellId, bel: BelId) {
-        for (w, net) in cell_pin_wires(ctx, cell_id, bel) {
+        for (w, net) in cell_pin_wires(ctx, self.lut.as_ref(), cell_id, bel) {
             self.insert(ctx, w, net);
         }
     }
@@ -281,6 +295,7 @@ pub(crate) struct CellPinTemplate {
 
 pub(crate) fn build_cell_pin_template(ctx: &Context, cell_id: CellId) -> CellPinTemplate {
     let cell = ctx.design.cell(cell_id);
+    let lut = LutPorts::of(ctx);
     let mut pin_ports: Vec<(i32, NetId)> = Vec::with_capacity(8);
     // A port name unknown to the chipdb can match no BEL pin; drop it once here.
     let canon = |name: IdString| ctx.chipdb().constid_for_name(ctx.name_of(name));
@@ -312,6 +327,10 @@ pub(crate) fn build_cell_pin_template(ctx: &Context, cell_id: CellId) -> CellPin
                     pin_ports.push((c, net_id));
                 }
             }
+            PortType::In
+                if lut
+                    .as_ref()
+                    .is_some_and(|lut| lut.is_input(cell.cell_type, *name)) => {}
             PortType::In => {
                 if let Some(c) = canon(*name) {
                     pin_ports.push((c, net_id));
@@ -413,6 +432,7 @@ pub(crate) fn cluster_is_legal(
 /// routing node for different nets.
 pub(crate) fn verify_shared_mux_legality(ctx: &Context) -> Result<(), PlacerError> {
     let mut seen: FxHashMap<WireId, (CellId, NetId)> = FxHashMap::default();
+    let lut = LutPorts::of(ctx);
     let bound: Vec<(CellId, BelId)> = ctx
         .design
         .iter_alive_cells()
@@ -420,7 +440,7 @@ pub(crate) fn verify_shared_mux_legality(ctx: &Context) -> Result<(), PlacerErro
         .collect();
 
     for (cid, bel) in bound {
-        for (w, net) in cell_pin_wires(ctx, cid, bel) {
+        for (w, net) in cell_pin_wires(ctx, lut.as_ref(), cid, bel) {
             let node = ctx.chipdb().canonical_wire(w);
             if let Some(&(other_cid, other_net)) = seen.get(&node) {
                 if other_net != net {

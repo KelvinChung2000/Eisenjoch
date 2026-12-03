@@ -176,8 +176,29 @@ impl Context {
     }
 
     /// [`Context::bel_pin_wire`] for a port already resolved by [`ChipDb::constid_for_name`].
+    /// A logical LUT on a Himbächel xilinx xN5LUT drives O6, which resolves to the O5 pin.
     #[inline]
     pub fn bel_pin_wire_canon(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
+        self.find_bel_pin_wire(bel, want)
+            .or_else(|| self.lut5_o6_wire(bel, want))
+    }
+
+    fn lut5_o6_wire(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
+        let is_lut5_o6 = self.chipdb.uarch() == super::XILINX_UARCH
+            && self.chipdb.constid_for_name("O6") == Some(want)
+            && self.chipdb.bel_type(bel) == super::xc7_lut::LUT_CELL_TYPE;
+        is_lut5_o6
+            .then(|| {
+                let o5 = self
+                    .chipdb
+                    .constid_for_name("O5")
+                    .expect("a Himbächel xilinx chipdb names the O5 pin");
+                self.find_bel_pin_wire(bel, o5)
+            })
+            .flatten()
+    }
+
+    fn find_bel_pin_wire(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
         let bel_info = self.chipdb.bel_info(bel);
         bel_info.pins.get().iter().find_map(|pin| {
             let (name_constid, wire_idx, _dir) = self.chipdb.bel_pin_fields(pin);

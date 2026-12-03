@@ -29,3 +29,5 @@ pub use views::{
     Bel, BelPin, BelPinView, Cell, CellPinView, ChipView, IdStringView, Net, Pip, PlacementView,
     TileView, Wire,
 };
+pub use xc7_lut::fixup_lut_pairs;
+pub(crate) use xc7_lut::LutPorts;
