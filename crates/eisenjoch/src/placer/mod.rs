@@ -4,6 +4,7 @@ pub mod analytic;
 pub mod electro_place;
 pub mod heap;
 pub mod init;
+pub mod land_use;
 pub mod legalize;
 pub mod opt_trans;
 pub mod pipeline;
@@ -19,6 +20,7 @@ pub use refine::{refine_placement, RefineCfg, RefineStats};
 
 pub use electro_place::PlacerElectro;
 pub use heap::PlacerHeap;
+pub use land_use::PlacerLandUse;
 pub use legalize::Legalizer;
 pub use opt_trans::PlacerOptTrans;
 pub use pipeline::{PlacerPipeline, PlacerSetup};

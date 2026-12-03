@@ -15,6 +15,7 @@ use ::eisenjoch::output::report_json::report_json;
 use ::eisenjoch::output::routed_json::routed_json;
 use ::eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
 use ::eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
+use ::eisenjoch::placer::land_use::{LandUseCfg, PlacerLandUse};
 use ::eisenjoch::placer::opt_trans::config::InitStrategy;
 use ::eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use ::eisenjoch::placer::sa::{PlacerSa, PlacerSaCfg};
@@ -284,6 +285,17 @@ impl PyContext {
                     .place(&mut self.ctx, &cfg)
                     .map_err(|e| PyRuntimeError::new_err(format!("OptTrans placer error: {}", e)))
             }
+            "land_use" => {
+                let cfg = LandUseCfg {
+                    seed,
+                    legalization,
+                    num_threads,
+                    ..LandUseCfg::default()
+                };
+                PlacerLandUse
+                    .place(&mut self.ctx, &cfg)
+                    .map_err(|e| PyRuntimeError::new_err(format!("Land-use placer error: {}", e)))
+            }
             "electro" => {
                 let mut cfg = ElectroPlaceCfg {
                     seed,
@@ -297,7 +309,7 @@ impl PyContext {
                     .map_err(|e| PyRuntimeError::new_err(format!("ElectroPlace error: {}", e)))
             }
             _ => Err(PyValueError::new_err(format!(
-                "Unknown placer: {}. Available: heap, sa, opt_trans, hydraulic, electro",
+                "Unknown placer: {}. Available: heap, sa, opt_trans, hydraulic, land_use, electro",
                 placer
             ))),
         }
