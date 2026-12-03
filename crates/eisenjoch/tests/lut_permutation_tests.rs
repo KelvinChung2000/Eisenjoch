@@ -10,8 +10,8 @@ use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, Property};
 use eisenjoch::output::routed_json::routed_json;
 use eisenjoch::router::lut_permutation::{
-    fixup_lut_permutations, permute, LutInputs, LutPermutationFixup, LutPin, Permutation,
-    SplitTileInput,
+    fixup_lut_permutations, permute, LutInputs, LutPermutationError, LutPermutationFixup, LutPin,
+    Permutation, PermuteError,
 };
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::nroute::NRouteCfg;
@@ -42,12 +42,13 @@ fn lut(inputs: &[(u8, u32)], orig_ports: &[(u8, &str)]) -> LutInputs {
     lut
 }
 
-fn perms(pairs: &[(u8, u8)]) -> Vec<Permutation> {
-    pairs
+fn perms(routed: &[(u8, u8, u32)]) -> Vec<Permutation> {
+    routed
         .iter()
-        .map(|&(from, to)| Permutation {
+        .map(|&(from, to, index)| Permutation {
             from: pin(from),
             to: pin(to),
+            net: net(index),
         })
         .collect()
 }
@@ -101,20 +102,25 @@ fn second_pass(after: &LutInputs, permutations: &[Permutation]) -> Vec<Permutati
     froms.dedup();
     froms
         .into_iter()
-        .filter(|&from| after.nets[from.index()].is_some())
-        .map(|from| Permutation { from, to: from })
+        .filter_map(|from| {
+            after.nets[from.index()].map(|net| Permutation {
+                from,
+                to: from,
+                net,
+            })
+        })
         .collect()
 }
 
 #[rstest]
-#[case::identity(lut(&[(1, 1), (2, 2)], &[]), perms(&[(1, 1), (2, 2)]), lut(&[(1, 1), (2, 2)], &[(1, "A1"), (2, "A2")]))]
-#[case::swap(lut(&[(1, 1), (2, 2)], &[]), perms(&[(2, 1), (1, 2)]), lut(&[(2, 1), (1, 2)], &[(2, "A1"), (1, "A2")]))]
-#[case::rotation(lut(&[(1, 1), (2, 2), (3, 3)], &[]), perms(&[(2, 1), (3, 2), (1, 3)]), lut(&[(2, 1), (3, 2), (1, 3)], &[(2, "A1"), (3, "A2"), (1, "A3")]))]
-#[case::tile_input_feeds_two_inputs(lut(&[(2, 7), (4, 7)], &[]), perms(&[(1, 2), (1, 4)]), lut(&[(1, 7)], &[(1, "A2 A4")]))]
-#[case::untouched_input_kept(lut(&[(1, 1), (6, 6)], &[]), perms(&[(3, 1)]), lut(&[(3, 1), (6, 6)], &[(3, "A1")]))]
-#[case::recorded_orig_port_moves(lut(&[(1, 1), (2, 2)], &[(1, "A2"), (2, "A1")]), perms(&[(5, 1), (2, 2)]), lut(&[(5, 1), (2, 2)], &[(5, "A2"), (2, "A1")]))]
-#[case::lut6_of_pair(lut(&[(1, 1), (2, 2)], &[]), perms(&[(3, 1), (1, 2), (5, 4)]), lut(&[(3, 1), (1, 2)], &[(3, "A1"), (1, "A2")]))]
-#[case::lut5_of_pair(lut(&[(2, 2), (4, 4)], &[]), perms(&[(3, 1), (1, 2), (5, 4)]), lut(&[(1, 2), (5, 4)], &[(1, "A2"), (5, "A4")]))]
+#[case::identity(lut(&[(1, 1), (2, 2)], &[]), perms(&[(1, 1, 1), (2, 2, 2)]), lut(&[(1, 1), (2, 2)], &[(1, "A1"), (2, "A2")]))]
+#[case::swap(lut(&[(1, 1), (2, 2)], &[]), perms(&[(2, 1, 1), (1, 2, 2)]), lut(&[(2, 1), (1, 2)], &[(2, "A1"), (1, "A2")]))]
+#[case::rotation(lut(&[(1, 1), (2, 2), (3, 3)], &[]), perms(&[(2, 1, 1), (3, 2, 2), (1, 3, 3)]), lut(&[(2, 1), (3, 2), (1, 3)], &[(2, "A1"), (3, "A2"), (1, "A3")]))]
+#[case::tile_input_feeds_two_inputs(lut(&[(2, 7), (4, 7)], &[]), perms(&[(1, 2, 7), (1, 4, 7)]), lut(&[(1, 7)], &[(1, "A2 A4")]))]
+#[case::untouched_input_kept(lut(&[(1, 1), (6, 6)], &[]), perms(&[(3, 1, 1)]), lut(&[(3, 1), (6, 6)], &[(3, "A1")]))]
+#[case::recorded_orig_port_moves(lut(&[(1, 1), (2, 2)], &[(1, "A2"), (2, "A1")]), perms(&[(5, 1, 1), (2, 2, 2)]), lut(&[(5, 1), (2, 2)], &[(5, "A2"), (2, "A1")]))]
+#[case::lut6_of_pair(lut(&[(1, 1), (2, 2)], &[]), perms(&[(3, 1, 1), (1, 2, 2), (5, 4, 4)]), lut(&[(3, 1), (1, 2)], &[(3, "A1"), (1, "A2")]))]
+#[case::lut5_of_pair(lut(&[(2, 2), (4, 4)], &[]), perms(&[(3, 1, 1), (1, 2, 2), (5, 4, 4)]), lut(&[(1, 2), (5, 4)], &[(1, "A2"), (5, "A4")]))]
 fn permute_keeps_the_lut_function(
     #[case] before: LutInputs,
     #[case] permutations: Vec<Permutation>,
@@ -127,17 +133,16 @@ fn permute_keeps_the_lut_function(
     assert_eq!(again, after);
 }
 
-#[test]
-fn permute_rejects_a_tile_input_on_two_nets() {
-    let before = lut(&[(1, 1), (2, 2)], &[]);
-    assert_eq!(
-        permute(&before, &perms(&[(1, 1), (1, 2)])),
-        Err(SplitTileInput {
-            from: pin(1),
-            first: net(1),
-            second: net(2),
-        })
-    );
+#[rstest]
+#[case::tile_input_on_two_nets(lut(&[(1, 1), (2, 2)], &[]), perms(&[(1, 1, 1), (1, 2, 2)]), PermuteError::SplitTileInput { from: pin(1), first: net(1), second: net(2) })]
+#[case::tile_input_of_an_unrouted_net(lut(&[(1, 1), (2, 2)], &[]), perms(&[(2, 1, 1)]), PermuteError::InputOnAnotherNet { pin: pin(2), held: net(2), routed: net(1) })]
+#[case::lut_input_of_an_unrouted_net(lut(&[(1, 2)], &[]), perms(&[(3, 1, 1)]), PermuteError::InputOnAnotherNet { pin: pin(1), held: net(2), routed: net(1) })]
+fn permute_rejects_an_input_its_routing_cannot_carry(
+    #[case] before: LutInputs,
+    #[case] permutations: Vec<Permutation>,
+    #[case] expected: PermuteError,
+) {
+    assert_eq!(permute(&before, &permutations), Err(expected));
 }
 
 const SINK_LUT6: &str = "X10Y3/SLICE_X0Y0.A6LUT";
@@ -310,4 +315,36 @@ fn the_route_entry_moves_lut_inputs_onto_their_routed_pins(
             replaced_pips: 0,
         }
     );
+}
+
+#[test]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn the_fixup_rejects_an_input_whose_net_is_not_routed() {
+    let mut ctx = common::xc7a50t();
+    let sink = place(&mut ctx, "sink", SINK_LUT6);
+    let routed = common::add_net(&mut ctx, "routed");
+    let other = common::add_net(&mut ctx, "other");
+    let driver = place(&mut ctx, "drive_routed", "X10Y4/SLICE_X0Y0.A6LUT");
+    common::drive(&mut ctx, routed, driver, "O6");
+    common::sink(&mut ctx, routed, sink, "A1");
+    common::sink(&mut ctx, other, sink, "A2");
+    let blocker = common::add_net(&mut ctx, "blocker");
+    let blocked: Vec<_> = [1, 3, 4, 5, 6].map(|port| tile_input(&ctx, port)).to_vec();
+    for &wire in &blocked {
+        ctx.bind_wire(wire, blocker, PlaceStrength::Fixed);
+    }
+    NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &[routed])
+        .expect("route through tile input A2");
+
+    let error = fixup_lut_permutations(&mut ctx).expect_err("A2 holds a net the routing drops");
+    assert!(
+        matches!(
+            &error,
+            LutPermutationError::InputOnAnotherNet { cell, pin: held_pin, held, routed }
+                if cell == "sink" && *held_pin == pin(2) && held == "other" && routed == "routed"
+        ),
+        "{error}"
+    );
+    assert_eq!(ctx.design.cell(sink).port_net(ctx.id("A2")), Some(other));
 }
