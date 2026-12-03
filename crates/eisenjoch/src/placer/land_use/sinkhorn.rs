@@ -7,13 +7,15 @@ use crate::placer::PlacerError;
 use super::config::SinkhornCfg;
 use super::zones::{Demand, MAX_RESOURCES};
 
-/// The sparse pattern of the soft assignment, indexed by row (CSR) and by zone.
+/// The sparse pattern of the soft assignment, indexed by row (CSR) and by occupied zone.
+/// Column `c` lists the entries of zone `col_zone[c]`; zones with no entry have no column.
 pub(super) struct Support {
     pub row_ptr: Vec<usize>,
     pub zone: Vec<u32>,
     pub entry_row: Vec<u32>,
-    pub col_ptr: Vec<usize>,
-    pub col_entry: Vec<usize>,
+    col_zone: Vec<u32>,
+    col_ptr: Vec<usize>,
+    col_entry: Vec<usize>,
     pub demand: Vec<Demand>,
 }
 
@@ -43,11 +45,16 @@ impl Support {
             }
             row_ptr.push(zone.len());
         }
-        let mut col_ptr = vec![0usize; zones + 1];
-        for z in 0..zones {
-            col_ptr[z + 1] = col_ptr[z] + col_count[z];
+        let col_zone: Vec<u32> = (0..zones as u32)
+            .filter(|&z| col_count[z as usize] > 0)
+            .collect();
+        let mut col_ptr = Vec::with_capacity(col_zone.len() + 1);
+        col_ptr.push(0);
+        let mut fill = vec![0usize; zones];
+        for &z in &col_zone {
+            fill[z as usize] = *col_ptr.last().unwrap();
+            col_ptr.push(fill[z as usize] + col_count[z as usize]);
         }
-        let mut fill = col_ptr.clone();
         let mut col_entry = vec![0usize; zone.len()];
         for (e, &z) in zone.iter().enumerate() {
             col_entry[fill[z as usize]] = e;
@@ -57,6 +64,7 @@ impl Support {
             row_ptr,
             zone,
             entry_row,
+            col_zone,
             col_ptr,
             col_entry,
             demand,
@@ -75,8 +83,8 @@ impl Support {
         self.row_ptr[i]..self.row_ptr[i + 1]
     }
 
-    fn col(&self, z: usize) -> &[usize] {
-        &self.col_entry[self.col_ptr[z]..self.col_ptr[z + 1]]
+    fn col(&self, c: usize) -> &[usize] {
+        &self.col_entry[self.col_ptr[c]..self.col_ptr[c + 1]]
     }
 }
 
@@ -120,8 +128,7 @@ pub(super) fn sinkhorn(
 ) -> SinkhornOutcome {
     assert_eq!(logits.len(), support.entries());
     assert_eq!(p.len(), support.entries());
-    let zones = support.col_ptr.len() - 1;
-    assert_eq!(cap.len(), zones * k);
+    assert_eq!(cap.len(), duals.v.len());
     let mut last_overload = f64::INFINITY;
     for sweep in 1..=cfg.max_sweeps {
         let v = &duals.v;
@@ -134,9 +141,9 @@ pub(super) fn sinkhorn(
             *u = -(peak + sum.ln());
         });
         let u = &duals.u;
-        let zone_loads = |vz: &[f64], z: usize| -> [f64; MAX_RESOURCES] {
+        let zone_loads = |vz: &[f64], c: usize| -> [f64; MAX_RESOURCES] {
             let mut loads = [0.0; MAX_RESOURCES];
-            for &e in support.col(z) {
+            for &e in support.col(c) {
                 let i = support.entry_row[e] as usize;
                 let d = support.demand[i];
                 let mass = (logits[e] + u[i] + d.iter().map(|q| vz[q]).sum::<f64>()).exp();
@@ -144,12 +151,14 @@ pub(super) fn sinkhorn(
             }
             loads
         };
-        let overload = duals
-            .v
-            .par_chunks(k)
+        let v = &duals.v;
+        let overload = support
+            .col_zone
+            .par_iter()
             .enumerate()
-            .map(|(z, vz)| {
-                let loads = zone_loads(vz, z);
+            .map(|(c, &z)| {
+                let z = z as usize;
+                let loads = zone_loads(&v[z * k..(z + 1) * k], c);
                 (0..k)
                     .filter(|&r| cap[z * k + r] > 0.0)
                     .map(|r| loads[r] / cap[z * k + r] - 1.0)
@@ -168,18 +177,28 @@ pub(super) fn sinkhorn(
                 overload,
             };
         }
-        duals.v.par_chunks_mut(k).enumerate().for_each(|(z, vz)| {
-            let mut loads = zone_loads(vz, z);
-            for r in 0..k {
-                if r > 0 {
-                    loads = zone_loads(vz, z);
+        let updated: Vec<[f64; MAX_RESOURCES]> = support
+            .col_zone
+            .par_iter()
+            .enumerate()
+            .map(|(c, &z)| {
+                let z = z as usize;
+                let mut vz = [0.0; MAX_RESOURCES];
+                vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
+                for r in 0..k {
+                    let loads = zone_loads(&vz[..k], c);
+                    let active = loads[r] > cap[z * k + r] || vz[r] < 0.0;
+                    if active && loads[r] > 0.0 {
+                        vz[r] = (vz[r] + (cap[z * k + r] / loads[r]).ln()).min(0.0);
+                    }
                 }
-                let active = loads[r] > cap[z * k + r] || vz[r] < 0.0;
-                if active && loads[r] > 0.0 {
-                    vz[r] = (vz[r] + (cap[z * k + r] / loads[r]).ln()).min(0.0);
-                }
-            }
-        });
+                vz
+            })
+            .collect();
+        for (&z, vz) in support.col_zone.iter().zip(&updated) {
+            let z = z as usize;
+            duals.v[z * k..(z + 1) * k].copy_from_slice(&vz[..k]);
+        }
     }
     SinkhornOutcome::Exhausted {
         overload: last_overload,
@@ -257,10 +276,11 @@ mod tests {
             let sum: f64 = support.row(i).map(|e| p[e]).sum();
             assert!((sum - 1.0).abs() < 1e-9, "row {i} sums to {sum}");
         }
-        for z in 0..zones {
+        for (c, &z) in support.col_zone.iter().enumerate() {
+            let z = z as usize;
             for r in 0..k {
                 let load: f64 = support
-                    .col(z)
+                    .col(c)
                     .iter()
                     .filter(|&&e| support.demand[support.entry_row[e] as usize].contains(r))
                     .map(|&e| p[e])
