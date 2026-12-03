@@ -546,8 +546,9 @@ impl Frontier {
     fn fold(mut self, folded: &SettledNodes) -> (SettledNodes, Box<[FrontierEntry]>) {
         let scratch = self.scratch_mut();
         let settled = folded.merged(&mut scratch.settles);
-        let boundary = scratch.buckets.live(&scratch.labels).collect();
-        (settled, boundary)
+        let mut boundary = Vec::with_capacity(scratch.buckets.live(&scratch.labels).count());
+        boundary.extend(scratch.buckets.live(&scratch.labels));
+        (settled, boundary.into_boxed_slice())
     }
 }
 
