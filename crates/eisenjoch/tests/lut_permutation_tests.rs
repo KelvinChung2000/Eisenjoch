@@ -13,9 +13,11 @@ use eisenjoch::router::lut_permutation::{
     fixup_lut_permutations, permute, LutInputs, LutPermutationFixup, LutPin, Permutation,
     SplitTileInput,
 };
+use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::nroute::NRouteCfg;
+use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::{NRoute, Router};
+use eisenjoch::router::{route, NRoute, Router, Router1};
 use rstest::rstest;
 use rustc_hash::FxHashMap;
 
@@ -264,4 +266,48 @@ fn routed_permutations_move_onto_their_tile_inputs() {
         }
     );
     assert_eq!(routed_json(&ctx).expect("routed JSON"), json);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RouterKind {
+    NRoute,
+    Router1,
+}
+
+#[rstest]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn the_route_entry_moves_lut_inputs_onto_their_routed_pins(
+    #[values(RouterKind::NRoute, RouterKind::Router1)] router: RouterKind,
+) {
+    let mut ctx = common::xc7a50t();
+    let sink = place(&mut ctx, "sink", SINK_LUT6);
+    let single = common::add_net(&mut ctx, "single");
+    let driver = place(&mut ctx, "drive_single", "X10Y4/SLICE_X0Y0.A6LUT");
+    common::drive(&mut ctx, single, driver, "O6");
+    common::sink(&mut ctx, single, sink, "A1");
+    let blocker = common::add_net(&mut ctx, "blocker");
+    let blocked = tile_input(&ctx, 1);
+    ctx.bind_wire(blocked, blocker, PlaceStrength::Fixed);
+    let nets = collect_routable_nets(&ctx);
+    match router {
+        RouterKind::NRoute => route(&mut ctx, &NRoute, &NRouteCfg::default(), &nets),
+        RouterKind::Router1 => route(&mut ctx, &Router1, &Router1Cfg::default(), &nets),
+    }
+    .expect("route around the blocked tile input");
+
+    let after = read_inputs(&ctx, sink);
+    assert_eq!(after.nets[pin(1).index()], None, "{after:?}");
+    assert_eq!(
+        after.orig_ports.iter().flatten().collect::<Vec<_>>(),
+        ["A1"],
+        "{after:?}"
+    );
+    ctx.unbind_wire(blocked);
+    assert_eq!(
+        fixup_lut_permutations(&mut ctx).expect("second fixup"),
+        LutPermutationFixup {
+            luts: 1,
+            replaced_pips: 0,
+        }
+    );
 }

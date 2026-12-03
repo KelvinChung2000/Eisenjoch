@@ -22,7 +22,6 @@ use ::eisenjoch::placer::{refine_placement, Placer, PlacerPipeline, RefineCfg};
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::router1::{Router1, Router1Cfg};
-use ::eisenjoch::router::Router;
 use ::eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, CritNorm, Criticality, InterconnectModel,
     InterconnectStage, PlacedEstimate, RustSta, StaSession, StaSessionError,
@@ -364,6 +363,7 @@ impl PyContext {
             .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {e:#}")));
         }
         use ::eisenjoch::router::net::collect_routable_nets;
+        use ::eisenjoch::router::route;
 
         // IO and packer cells are skipped because their routing may not be modelled.
         let nets = if skip_unplaced {
@@ -393,8 +393,7 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
-                Router1
-                    .route_nets(&mut self.ctx, &cfg, &nets)
+                route(&mut self.ctx, &Router1, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("Router1 error: {}", e)))
             }
             "nroute" => {
@@ -408,8 +407,7 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
-                NRoute
-                    .route_nets(&mut self.ctx, &cfg, &nets)
+                route(&mut self.ctx, &NRoute, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("nRoute error: {}", e)))
             }
             "raster" => {
@@ -418,8 +416,7 @@ impl PyContext {
                     cfg.max_iterations = iters;
                 }
                 cfg.verbose = true;
-                RasterRouter
-                    .route_nets(&mut self.ctx, &cfg, &nets)
+                route(&mut self.ctx, &RasterRouter, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {}", e)))
             }
             "corridor" => {
@@ -431,8 +428,7 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
-                RasterRouter
-                    .route_nets(&mut self.ctx, &cfg, &nets)
+                route(&mut self.ctx, &RasterRouter, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {}", e)))
             }
             _ => Err(PyValueError::new_err(format!("Unknown router: {}", router))),

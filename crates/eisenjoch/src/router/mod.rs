@@ -4,7 +4,8 @@
 //!   (and the placer's routability check) searches with.
 //! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
 //!   PathFinder congestion state and post-route checks the routers share.
-//! - [`router1`], [`nroute`] and [`raster`] are the routers; [`edit`] makes
+//! - [`router1`], [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
+//!   design-level caller routes through; [`edit`] makes
 //!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
 //!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
 
@@ -27,8 +28,9 @@ pub use router1::Router1;
 
 use crate::chipdb::PipId;
 use crate::common::DelayT;
-use crate::context::Context;
+use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::NetId;
+use lut_permutation::{fixup_lut_permutations, LutPermutationError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
@@ -81,6 +83,8 @@ pub enum RouterError {
     Timing(#[from] crate::sta::StaSessionError),
     #[error(transparent)]
     Cancelled(#[from] crate::live::Cancelled),
+    #[error("Legalise LUT input permutations: {0}")]
+    LutPermutation(#[from] LutPermutationError),
     #[error("Router error: {0}")]
     Generic(String),
 }
@@ -115,4 +119,24 @@ pub trait Router {
         }
         Ok(())
     }
+}
+
+/// Route `nets` with `router`, then on the xilinx uarch move LUT inputs onto their routed pins
+/// with [`fixup_lut_permutations`]. Fails with the router's error or the fixup's.
+pub fn route<R: Router>(
+    ctx: &mut Context,
+    router: &R,
+    cfg: &R::Config,
+    nets: &[NetId],
+) -> Result<(), RouterError> {
+    router.route_nets(ctx, cfg, nets)?;
+    if ctx.chipdb().uarch() == XILINX_UARCH {
+        let fixup = fixup_lut_permutations(ctx)?;
+        log::info!(
+            "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",
+            fixup.luts,
+            fixup.replaced_pips
+        );
+    }
+    Ok(())
 }

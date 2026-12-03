@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::chipdb::ChipDb;
 use crate::common::DelayT;
-use crate::context::{Context, XILINX_UARCH};
+use crate::context::Context;
 use crate::live::{Cancelled, Live, LiveProgress};
 use crate::netlist::NetId;
 use crate::output::fasm::{fasm_features, fasm_text, FasmError};
@@ -17,10 +17,9 @@ use crate::output::report_json::report_json;
 use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use crate::placer::{refine_placement, Placer, PlacerError, PlacerPipeline, RefineCfg};
-use crate::router::lut_permutation::{fixup_lut_permutations, LutPermutationError};
 use crate::router::net::collect_routable_nets;
 use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
-use crate::router::{NRoute, Router, RouterError};
+use crate::router::{NRoute, RouterError};
 use crate::sta::{
     register_clock_nets, CritNorm, InterconnectModel, InterconnectStage, PlacedEstimate,
     StaSession, StaSessionError, TimingReport, NOTIONAL_CLASSLESS_PIPS,
@@ -97,8 +96,6 @@ pub enum FlowError {
     Refine(PlacerError),
     #[error("Route: {0}")]
     Route(RouterError),
-    #[error("Legalise LUT input permutations: {0}")]
-    LutPermutation(#[from] LutPermutationError),
     #[error("Timing analysis: {0}")]
     Timing(#[from] StaSessionError),
     #[error("Write the routed netlist: {0}")]
@@ -244,27 +241,17 @@ pub fn refine(ctx: &mut Context, options: &FlowOptions) -> Result<(), FlowError>
     Ok(())
 }
 
-/// Route `nets` with nRoute, timing-driven when `options.timing_driven`; on the xilinx uarch,
-/// then move LUT inputs onto their routed pins with [`fixup_lut_permutations`].
+/// Route `nets` with nRoute through [`crate::router::route`], timing-driven when
+/// `options.timing_driven`.
 pub fn route(ctx: &mut Context, options: &FlowOptions, nets: &[NetId]) -> Result<(), FlowError> {
     let router = NRouteCfg {
         timing: options.timing_driven.then(TimingDrivenCfg::default),
         ..NRouteCfg::default()
     };
-    NRoute
-        .route_nets(ctx, &router, nets)
-        .map_err(|error| match error {
-            RouterError::Cancelled(cancelled) => FlowError::Cancelled(cancelled),
-            error => FlowError::Route(error),
-        })?;
-    if ctx.chipdb().uarch() == XILINX_UARCH {
-        let fixup = fixup_lut_permutations(ctx)?;
-        log::info!(
-            "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",
-            fixup.luts,
-            fixup.replaced_pips
-        );
-    }
+    crate::router::route(ctx, &NRoute, &router, nets).map_err(|error| match error {
+        RouterError::Cancelled(cancelled) => FlowError::Cancelled(cancelled),
+        error => FlowError::Route(error),
+    })?;
     ctx.publish_live(LiveProgress::bound("routed", None));
     Ok(())
 }
