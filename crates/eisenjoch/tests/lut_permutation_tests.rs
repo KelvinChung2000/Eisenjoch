@@ -1,6 +1,7 @@
 //! Himbächel xilinx LUT permutation fixup. A LUT computes the same function before and after the
 //! fixup when its physical inputs and `X_ORIG_PORT` map are read as upstream `fasm.cc`
-//! `get_lut_init` reads them, an absent attribute naming the input itself. The xc7a50t case reads the chipdb and the
+//! `get_lut_init` reads them, except that an input without the attribute carries its own name,
+//! where upstream reads it as feeding no logical pin. The xc7a50t cases read the chipdb and the
 //! constids that `XC7A50T_CHIPDB` and `XILINX_CONSTIDS` name.
 
 mod common;
@@ -187,8 +188,20 @@ fn tile_input(ctx: &Context, port: u8) -> eisenjoch::chipdb::WireId {
     tile_input.expect("the identity permutation pip exists")
 }
 
+fn assert_pair_is_legal(ctx: &Context, pair: [CellId; 2]) {
+    for cell in pair {
+        let bel = ctx.design.cell(cell).bel.expect("the LUT is placed");
+        assert!(
+            ctx.is_bel_location_valid(bel),
+            "the LUT pair disagrees on a shared input wire at {}",
+            ctx.chipdb().bel_name(bel)
+        );
+    }
+}
+
 /// A LUT6 and LUT5 pair whose A1, A2 and A4 tile inputs are held by another net: its two nets
-/// must enter on A3 and A5, so one tile input feeds A2 and A4 of the LUT6 and A2 of the LUT5.
+/// must enter on A3 and A5, so one tile input feeds A2 and A4 of both LUTs. The pair shares its
+/// A1 to A5 wires, so both LUTs connect the same net on each of them.
 #[test]
 #[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
 fn routed_permutations_move_onto_their_tile_inputs() {
@@ -204,10 +217,12 @@ fn routed_permutations_move_onto_their_tile_inputs() {
         let driver = place(&mut ctx, driver, bel);
         common::drive(&mut ctx, net, driver, "O6");
     }
-    common::sink(&mut ctx, single, sink, "A1");
-    common::sink(&mut ctx, shared, sink, "A2");
-    common::sink(&mut ctx, shared, sink, "A4");
-    common::sink(&mut ctx, shared, sink5, "A2");
+    for lut in [sink, sink5] {
+        common::sink(&mut ctx, single, lut, "A1");
+        common::sink(&mut ctx, shared, lut, "A2");
+        common::sink(&mut ctx, shared, lut, "A4");
+    }
+    assert_pair_is_legal(&ctx, [sink, sink5]);
     let blocker = common::add_net(&mut ctx, "blocker");
     let blocked: Vec<_> = BLOCKED_TILE_INPUTS
         .map(|port| tile_input(&ctx, port))
@@ -236,11 +251,7 @@ fn routed_permutations_move_onto_their_tile_inputs() {
     assert_same_function(INIT, &before, &after);
     let after5 = read_inputs(&ctx, sink5);
     assert_same_function(INIT, &before5, &after5);
-    assert_eq!(
-        after5.nets.iter().flatten().count(),
-        1,
-        "the LUT5 gains no input it did not use: {after5:?}"
-    );
+    assert_pair_is_legal(&ctx, [sink, sink5]);
     let fan_out = after
         .orig_ports
         .iter()

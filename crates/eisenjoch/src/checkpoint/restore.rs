@@ -1,4 +1,4 @@
-use log::info;
+use log::{info, warn};
 use rustc_hash::FxHashSet;
 
 use super::{CellSig, Checkpoint, CheckpointError, DesignDiff, DesignFingerprint, NetSig};
@@ -111,15 +111,19 @@ pub fn restore(
             continue;
         }
 
-        // A saved route that no longer fits (its source is gone or another net
-        // owns one of its wires) is dropped, leaving the net to be re-routed.
         let canonical_src_wire = ctx
             .chipdb()
             .canonical_wire(WireId::new(nr.source_wire_tile, nr.source_wire_index));
+        if !canonical_src_wire.is_valid() {
+            nets_skipped += 1;
+            continue;
+        }
         let pips = nr.pips.iter().map(|&(t, i)| PipId::new(t, i));
-        if !canonical_src_wire.is_valid()
-            || bind_net_tree(ctx, net_idx, canonical_src_wire, pips).is_err()
-        {
+        if let Err(error) = bind_net_tree(ctx, net_idx, canonical_src_wire, pips) {
+            warn!(
+                "Checkpoint restore: dropped the saved route of net {}, which is routed again: {error}",
+                nr.net_name
+            );
             nets_skipped += 1;
             continue;
         }

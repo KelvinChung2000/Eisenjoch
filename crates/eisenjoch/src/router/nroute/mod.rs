@@ -29,7 +29,7 @@ use super::net::{
 use super::search::astar::{
     default_pip_cost, uphill_search_to, PathCostModel, UphillGoal, VisitBudget,
 };
-use super::RouterError;
+use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
 use two_heap::two_heap_search;
 
@@ -700,7 +700,16 @@ impl Negotiation {
     fn max_uncongested_wire_cost(&self) -> f64 {
         let state = &self.state;
         let history = state.wire_history.values().copied().fold(0.0, f64::max);
-        let hint = state.external_hints().values().copied().fold(0.0, f64::max);
+        let hint = state
+            .external_hints()
+            .iter()
+            .fold(0.0, |max: f64, (wire, &hint)| {
+                assert!(
+                    hint.is_finite() && hint >= 0.0,
+                    "external hint {hint} on {wire:?} breaks the edge cost bound; set hints through set_external_hint"
+                );
+                max.max(hint)
+            });
         state.cfg.base_cost + history * state.cfg.history_cost_multiplier + hint
     }
 
@@ -1320,7 +1329,10 @@ impl NRoute {
         profile::end_routing();
         let overused = negotiation.overused_wires();
         if overused != 0 {
-            return Err(RouterError::Congestion(cfg.max_iterations, overused));
+            return Err(RouterError::Congestion(
+                cfg.max_iterations,
+                Congested::OverusedNodes(overused),
+            ));
         }
         negotiation.commit(ctx)?;
         Ok(NRouteReport {

@@ -15,7 +15,7 @@ use super::net::{
 use super::search::lookahead::Lookahead;
 use super::search::query::{astar_route, MazeQuery};
 use super::validate::find_congested_wires;
-use super::RouterError;
+use super::{Congested, RouterError};
 
 const NO_BBOX_MARGIN: i32 = 0;
 
@@ -193,7 +193,10 @@ impl super::Router for Router1 {
         if remaining.is_empty() {
             Ok(())
         } else {
-            Err(RouterError::Congestion(cfg.max_iterations, remaining.len()))
+            Err(RouterError::Congestion(
+                cfg.max_iterations,
+                Congested::Nets(remaining.len()),
+            ))
         }
     }
 }

@@ -15,7 +15,7 @@ use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, Tim
 use eisenjoch::router::raster::RasterRouterCfg;
 use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::{NRoute, RasterRouter, Router, Router1, RouterError};
+use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, Router1, RouterError};
 use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
     NOTIONAL_CLASSLESS_PIPS,
@@ -229,7 +229,7 @@ fn the_initial_pass_counts_each_overused_node_once(#[case] bb_margin: i32) {
         .route_nets_report(&mut ctx, &cfg, &nets)
         .expect_err("no negotiation pass follows the initial one");
     assert!(
-        matches!(error, RouterError::Congestion(0, overused) if overused == overused_nodes),
+        matches!(error, RouterError::Congestion(0, Congested::OverusedNodes(overused)) if overused == overused_nodes),
         "{error:?} against {overused_nodes} nodes that two nets hold alone"
     );
 }

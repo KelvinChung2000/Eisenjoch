@@ -1,8 +1,8 @@
 //! Himbächel xilinx `fixup_routing`: a routed LUT permutation pip `A{from} -> A{to}` makes tile
 //! input `from` carry the net of LUT input `to`. The fixup moves each LUT input to the pin its net
-//! arrives on, names the logical pins it carries in `X_ORIG_PORT_A{from}`, and swaps the perm pip
-//! for the identity pip of `from`, so the routing tree ends on the pins the netlist connects.
-//! A LUT input with no `X_ORIG_PORT` attribute carries the logical pin of its own name.
+//! arrives on, names the logical pins it carries in `X_ORIG_PORT_A{from}` and swaps in the identity
+//! pip of `from`. An input without `X_ORIG_PORT` carries its own name, as Eisenjoch's packer writes
+//! none; upstream `fasm.cc` `get_lut_init` reads such an input as feeding no logical pin.
 
 use std::collections::{BTreeMap, BTreeSet};
 

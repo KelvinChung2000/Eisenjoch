@@ -32,12 +32,30 @@ use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::NetId;
 use lut_permutation::{fixup_lut_permutations, LutPermutationError};
 
+/// What a router still finds congested when it gives up, in the unit it counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Congested {
+    Nets(usize),
+    OverusedNodes(usize),
+    Tiles(usize),
+}
+
+impl std::fmt::Display for Congested {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Congested::Nets(n) => write!(f, "{n} nets still congested"),
+            Congested::OverusedNodes(n) => write!(f, "{n} routing nodes still overused"),
+            Congested::Tiles(n) => write!(f, "{n} tiles still congested"),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
     #[error("Failed to route net {0}: no path found")]
     NoPath(String),
-    #[error("Routing failed after {0} iterations, {1} nets still congested")]
-    Congestion(usize, usize),
+    #[error("Routing failed after {0} iterations, {1}")]
+    Congestion(usize, Congested),
     /// The payload is the multi-line diagnostic from [`validate::validate_all_routed`].
     #[error("{0}")]
     ValidationFailed(String),

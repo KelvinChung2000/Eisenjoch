@@ -673,7 +673,7 @@ fn backward_distances<M: PathCostModel>(
             continue;
         }
         chipdb.pips_uphill_cb(node, |pip| {
-            if !in_region(ctx, model.bboxes(), pip) {
+            if !in_region(ctx, model.bboxes(), pip) || !ctx.check_pip_avail(pip) {
                 return;
             }
             let from = chipdb.pip_src_wire(pip);

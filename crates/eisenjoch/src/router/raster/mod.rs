@@ -21,7 +21,7 @@ use super::net::{
 use super::search::astar::AStarExit;
 use super::search::query::{astar_route, astar_route_with_trace, MazeQuery};
 use super::validate::validate_all_routed;
-use super::RouterError;
+use super::{Congested, RouterError};
 use corridor::{raster_corridor, CongestionMap};
 use overuse::route_nets_overuse;
 use ripup::{
@@ -878,7 +878,7 @@ fn route_nets_exclusive(
         );
         Err(RouterError::Congestion(
             cfg.max_iterations,
-            cong.num_congested_tiles(),
+            Congested::Tiles(cong.num_congested_tiles()),
         ))
     }
 }

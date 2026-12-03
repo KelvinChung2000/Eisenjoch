@@ -4,7 +4,8 @@ use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::router1::Router1Cfg;
-use eisenjoch::router::{Router, Router1, RouterError};
+use eisenjoch::router::{Congested, Router, Router1, RouterError};
+use rstest::rstest;
 
 #[test]
 fn default_config() {
@@ -24,12 +25,15 @@ fn router_error_no_path() {
     assert!(msg.contains("no path"));
 }
 
-#[test]
-fn router_error_congestion() {
-    let err = RouterError::Congestion(100, 5);
-    let msg = format!("{}", err);
-    assert!(msg.contains("100"));
-    assert!(msg.contains("5"));
+#[rstest]
+#[case::router1(Congested::Nets(5), "5 nets still congested")]
+#[case::nroute(Congested::OverusedNodes(5), "5 routing nodes still overused")]
+#[case::raster(Congested::Tiles(5), "5 tiles still congested")]
+fn router_error_congestion_names_its_unit(#[case] congested: Congested, #[case] text: &str) {
+    assert_eq!(
+        RouterError::Congestion(100, congested).to_string(),
+        format!("Routing failed after 100 iterations, {text}")
+    );
 }
 
 #[test]
