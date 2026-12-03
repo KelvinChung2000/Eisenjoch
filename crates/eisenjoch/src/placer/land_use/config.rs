@@ -1,5 +1,5 @@
-/// Which LUT BELs count as land capacity. A lone 5LUT shares the A1-A5 input
-/// wires of its 6LUT, so the legaliser can fill it only when inputs coincide.
+/// Which LUT BELs count as land capacity. `SixOnly` matches the pin_access
+/// legaliser, which leaves A5-D5 empty on the xc7 benchmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LutSites {
     SixOnly,
