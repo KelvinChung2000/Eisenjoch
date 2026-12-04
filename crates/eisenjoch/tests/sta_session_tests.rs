@@ -4,7 +4,8 @@ use common::{add_cell, add_net, drive, sink};
 
 use std::collections::HashMap;
 
-use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId, WireId};
+use eisenjoch::chipdb::testutil::{make_test_chipdb_with_wire_rc, SyntheticWireRc};
+use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId, TimingValue, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::common::{ClockEdge, DelayT};
 use eisenjoch::context::Context;
@@ -1452,4 +1453,34 @@ fn fabulous_lc_timing_feature_is_a_single_bit(#[case] value: &str) {
         }
         other => panic!("expected an invalid FF value, got {other:?}"),
     }
+}
+
+fn corners(fast: i32, slow: i32) -> TimingValue {
+    TimingValue {
+        fast_min: fast,
+        fast_max: fast,
+        slow_min: slow,
+        slow_max: slow,
+    }
+}
+
+#[rstest]
+#[case::wire_without_node_class(-1, DelayBounds { early_ps: 100, late_ps: 150 })]
+#[case::wire_rc_truncated_per_corner(0, DelayBounds { early_ps: 112, late_ps: 205 })]
+fn pip_delay_adds_the_driven_node_wire_rc(
+    #[case] driven_node_class: i32,
+    #[case] expected: DelayBounds,
+) {
+    let ctx = Context::new(make_test_chipdb_with_wire_rc(SyntheticWireRc {
+        pip_out_res: corners(200_000, 400_000),
+        driven_node_class,
+        node_res: corners(100_000, 300_000),
+        node_cap: corners(50, 100),
+    }));
+    let model = InterconnectModel::new(&ctx, ClasslessPips::Reject, PlacedEstimate::ExactSearch)
+        .expect("every pip and wire class is in range");
+    assert_eq!(
+        model.pip_delay(ctx.chipdb(), PipId::new(0, 0)),
+        Some(expected)
+    );
 }

@@ -673,7 +673,9 @@ impl ChipDb {
         (dy as u16 as u32) | ((wire as u32) << 16)
     }
 
-    fn wire_timing_index(&self, wire: WireId) -> i32 {
+    /// The node timing class of `wire`: its node shape's when it belongs to one, else its own.
+    /// Negative means no class, as in [`pip_timing_index`](Self::pip_timing_index).
+    pub fn wire_timing_index(&self, wire: WireId) -> i32 {
         let tile = wire.tile();
         let wire_idx = wire.index();
         let shape = self.tile_shape(tile);

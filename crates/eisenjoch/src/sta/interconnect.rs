@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use super::delay_table::{DelayTable, Reach, TableEntry, TableKey, TileOffset};
 use super::PS_IN_NS;
-use crate::chipdb::{ChipDb, PipId, TimingValue, WireId};
+use crate::chipdb::{ChipDb, NodeTimingPod, PipId, PipTimingPod, TimingValue, WireId};
 use crate::common::DelayT;
 use crate::context::{BelPin, Context};
 use crate::netlist::{CellPin, NetId, NetInfo, PipMap};
@@ -86,16 +86,23 @@ pub enum PlacedEstimate {
 pub enum InterconnectError {
     #[error("chipdb has no speed grade {index}")]
     MissingSpeedGrade { index: usize },
-    #[error(
-        "speed grade has {count} node timing classes; the interconnect model has no wire RC term"
-    )]
-    NodeClassesUnsupported { count: usize },
     #[error("pip {pip} names timing class {class}, the speed grade has {classes}")]
     PipClassOutOfRange {
         pip: PipId,
         class: i32,
         classes: usize,
     },
+    #[error(
+        "pip {pip} drives wire {wire} of node timing class {class}, the speed grade has {classes}"
+    )]
+    NodeClassOutOfRange {
+        pip: PipId,
+        wire: WireId,
+        class: i32,
+        classes: usize,
+    },
+    #[error("pip class {pip_class} into node class {node_class}: the wire RC term is negative or overflows a delay")]
+    WireRcOutOfRange { pip_class: usize, node_class: usize },
     #[error("pip {pip} has no timing class and classless pips are rejected")]
     ClasslessPip { pip: PipId },
     #[error("net '{net}' has no driver")]
@@ -136,16 +143,99 @@ pub enum InterconnectError {
     },
 }
 
+const MILLIOHM_FEMTOFARAD_PER_PS: u64 = 1_000_000;
+
+/// Upstream himbaechel's pre-route wire RC term `(out_res + res / 2) * cap`, in mOhm and fF.
+fn wire_rc(pip: &PipTimingPod, node: &NodeTimingPod) -> Option<DelayBounds> {
+    let corner = |out_res: i32, res: i32, cap: i32| {
+        let [out_res, res, cap] = [out_res, res, cap].map(u64::try_from);
+        let ps = (out_res.ok()? + res.ok()? / 2) * cap.ok()? / MILLIOHM_FEMTOFARAD_PER_PS;
+        DelayT::try_from(ps).ok()
+    };
+    let (out_res, res, cap) = (pip.out_res, node.res, node.cap);
+    Some(DelayBounds {
+        early_ps: corner(out_res.fast_min, res.fast_min, cap.fast_min)?,
+        late_ps: corner(out_res.slow_max, res.slow_max, cap.slow_max)?,
+    })
+}
+
+/// Per pip class, the pip delay into a wire of no node class, then into each node class.
+#[derive(Debug, Clone)]
+struct ClassDelays(Vec<Box<[DelayBounds]>>);
+
+impl ClassDelays {
+    fn build(pips: &[PipTimingPod], nodes: &[NodeTimingPod]) -> Result<Self, InterconnectError> {
+        let row = |(pip_class, pip): (usize, &PipTimingPod)| {
+            let int_delay = DelayBounds::of(pip.int_delay);
+            let into_nodes = nodes.iter().enumerate().map(|(node_class, node)| {
+                wire_rc(pip, node).map(|rc| int_delay + rc).ok_or(
+                    InterconnectError::WireRcOutOfRange {
+                        pip_class,
+                        node_class,
+                    },
+                )
+            });
+            std::iter::once(Ok(int_delay))
+                .chain(into_nodes)
+                .collect::<Result<Box<[_]>, _>>()
+        };
+        Ok(Self(
+            pips.iter().enumerate().map(row).collect::<Result<_, _>>()?,
+        ))
+    }
+
+    fn delay(&self, pip_class: usize, node_class: i32) -> DelayBounds {
+        let slot = usize::try_from(node_class).map_or(0, |class| class + 1);
+        self.0[pip_class][slot]
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PipDelays {
-    classes: Vec<DelayBounds>,
+    classes: ClassDelays,
     classless: ClasslessPips,
 }
 
 impl PipDelays {
+    fn new(
+        chipdb: &ChipDb,
+        pips: &[PipTimingPod],
+        nodes: &[NodeTimingPod],
+        classless: ClasslessPips,
+    ) -> Result<Self, InterconnectError> {
+        chipdb.pips().try_for_each(|pip| {
+            let class = chipdb.pip_timing_index(pip);
+            if class >= pips.len() as i32 {
+                return Err(InterconnectError::PipClassOutOfRange {
+                    pip,
+                    class,
+                    classes: pips.len(),
+                });
+            }
+            let wire = chipdb.pip_dst_wire(pip);
+            let node_class = chipdb.wire_timing_index(wire);
+            match class >= 0 && node_class >= nodes.len() as i32 {
+                true => Err(InterconnectError::NodeClassOutOfRange {
+                    pip,
+                    wire,
+                    class: node_class,
+                    classes: nodes.len(),
+                }),
+                false => Ok(()),
+            }
+        })?;
+        Ok(Self {
+            classes: ClassDelays::build(pips, nodes)?,
+            classless,
+        })
+    }
+
     fn delay(&self, chipdb: &ChipDb, pip: PipId) -> Option<DelayBounds> {
         match usize::try_from(chipdb.pip_timing_index(pip)) {
-            Ok(class) => Some(self.classes[class]),
+            Ok(class) => Some(
+                self.classes
+                    .delay(class, chipdb.wire_timing_index(chipdb.pip_dst_wire(pip))),
+            ),
             Err(_) => match self.classless {
                 ClasslessPips::Notional(delay) => Some(delay),
                 ClasslessPips::Reject => None,
@@ -320,33 +410,12 @@ impl InterconnectModel {
                 .ok_or_else(|| InterconnectError::MissingSpeedGrade {
                     index: ctx.speed_grade_idx(),
                 })?;
-        let node_classes = speed_grade.node_classes.get().len();
-        if node_classes > 0 {
-            return Err(InterconnectError::NodeClassesUnsupported {
-                count: node_classes,
-            });
-        }
-        let classes: Vec<DelayBounds> = speed_grade
-            .pip_classes
-            .get()
-            .iter()
-            .map(|class| DelayBounds::of(class.int_delay))
-            .collect();
-        let chipdb = ctx.chipdb();
-        if let Some(pip) = chipdb
-            .pips()
-            .find(|&pip| chipdb.pip_timing_index(pip) >= classes.len() as i32)
-        {
-            return Err(InterconnectError::PipClassOutOfRange {
-                pip,
-                class: chipdb.pip_timing_index(pip),
-                classes: classes.len(),
-            });
-        }
-        let pips = PipDelays {
-            classes,
-            classless: classless_pips,
-        };
+        let pips = PipDelays::new(
+            ctx.chipdb(),
+            speed_grade.pip_classes.get(),
+            speed_grade.node_classes.get(),
+            classless_pips,
+        )?;
         let placed = match placed {
             PlacedEstimate::DelayTable => PlacedEstimator::Table(OnceLock::new()),
             PlacedEstimate::ExactSearch => PlacedEstimator::Search,

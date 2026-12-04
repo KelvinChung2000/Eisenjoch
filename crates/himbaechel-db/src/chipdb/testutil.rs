@@ -12,6 +12,43 @@ pub struct SyntheticChipDbBuilder {
     buf: Vec<u8>,
 }
 
+/// Wire RC of the pip W0 -> W1: the pip's output resistance (mOhm), the node class W1
+/// belongs to (negative for none) and that class's resistance (mOhm) and capacitance (fF).
+#[derive(Clone, Copy)]
+pub struct SyntheticWireRc {
+    pub pip_out_res: TimingValue,
+    pub driven_node_class: i32,
+    pub node_res: TimingValue,
+    pub node_cap: TimingValue,
+}
+
+impl From<PipRc> for SyntheticWireRc {
+    fn from(rc: PipRc) -> Self {
+        Self {
+            pip_out_res: SyntheticChipDbBuilder::tv(rc.out_res, rc.out_res),
+            driven_node_class: 0,
+            node_res: SyntheticChipDbBuilder::tv(rc.node_res, rc.node_res),
+            node_cap: SyntheticChipDbBuilder::tv(rc.node_cap, rc.node_cap),
+        }
+    }
+}
+
+impl SyntheticWireRc {
+    const ZERO_RC: TimingValue = TimingValue {
+        fast_min: 0,
+        fast_max: 0,
+        slow_min: 0,
+        slow_max: 0,
+    };
+
+    pub const NONE: Self = Self {
+        pip_out_res: Self::ZERO_RC,
+        driven_node_class: 0,
+        node_res: Self::ZERO_RC,
+        node_cap: Self::ZERO_RC,
+    };
+}
+
 impl SyntheticChipDbBuilder {
     fn append_str(&mut self, s: &str) -> usize {
         let offset = self.buf.len();
@@ -157,12 +194,21 @@ impl SyntheticChipDbBuilder {
     /// The blob behind [`make_test_chipdb_with_rc`]; every string is a `bba_ids` entry
     /// (`known_id_count = 0`).
     pub fn build_minimal(rc: PipRc) -> Vec<u8> {
-        Self::build_with_pads(rc, &[])
+        Self::build(&[], rc.into())
     }
 
     /// [`Self::build_minimal`] plus one package whose pads name `(tile, bel)`
     /// strings, appended after the minimal layout so its offsets do not move.
-    pub fn build_with_pads(rc: PipRc, pads: &[(&str, &str)]) -> Vec<u8> {
+    pub fn build_with_pads(pads: &[(&str, &str)]) -> Vec<u8> {
+        Self::build(pads, SyntheticWireRc::NONE)
+    }
+
+    /// [`Self::build_minimal`] with the pip W0 -> W1 and the wire W1 timed by `rc`.
+    pub fn build_with_wire_rc(rc: SyntheticWireRc) -> Vec<u8> {
+        Self::build(&[], rc)
+    }
+
+    fn build(pads: &[(&str, &str)], rc: SyntheticWireRc) -> Vec<u8> {
         let mut db = SyntheticChipDbBuilder { buf: Vec::new() };
 
         let root_relptr_offset = 0usize;
@@ -308,7 +354,7 @@ impl SyntheticChipDbBuilder {
             tile_wire: 1,
             const_value: 0,
             flags: 0,
-            timing_idx: 0,
+            timing_idx: rc.driven_node_class,
             pips_uphill: Self::make_relslice(w1_pips_up_field, pip_idx_offset, 1),
             pips_downhill: Self::empty_relslice(),
             bel_pins: Self::make_relslice(w1_belpins_field, bel_pin_ref1_offset, 1),
@@ -359,15 +405,15 @@ impl SyntheticChipDbBuilder {
         let pip_timing = PipTimingPod {
             int_delay: tv_pip_delay,
             in_cap: tv_zero,
-            out_res: Self::tv(rc.out_res, rc.out_res),
+            out_res: rc.pip_out_res,
             flags: 0,
         };
         db.append_val(&pip_timing);
 
         let node_timing_offset = db.buf.len();
         let node_timing = NodeTimingPod {
-            cap: Self::tv(rc.node_cap, rc.node_cap),
-            res: Self::tv(rc.node_res, rc.node_res),
+            cap: rc.node_cap,
+            res: rc.node_res,
             delay: tv_node_delay,
         };
         db.append_val(&node_timing);
@@ -472,17 +518,21 @@ pub struct PipRc {
 
 /// [`make_test_chipdb`] with the given RC terms.
 pub fn make_test_chipdb_with_rc(rc: PipRc) -> super::ChipDb {
-    let bytes = SyntheticChipDbBuilder::build_minimal(rc);
-    match super::ChipDb::from_bytes(&bytes) {
-        Ok(chipdb) => chipdb,
-        Err(err) => panic!("failed to load synthetic chipdb: {err}"),
-    }
+    load(&SyntheticChipDbBuilder::build_minimal(rc))
 }
 
 /// [`make_test_chipdb`] with one package bonding a pad to each `(tile, bel)` name pair.
 pub fn make_test_chipdb_with_pads(pads: &[(&str, &str)]) -> super::ChipDb {
-    let bytes = SyntheticChipDbBuilder::build_with_pads(PipRc::default(), pads);
-    match super::ChipDb::from_bytes(&bytes) {
+    load(&SyntheticChipDbBuilder::build_with_pads(pads))
+}
+
+/// [`make_test_chipdb`] with the pip W0 -> W1 and the wire W1 timed by `rc`.
+pub fn make_test_chipdb_with_wire_rc(rc: SyntheticWireRc) -> super::ChipDb {
+    load(&SyntheticChipDbBuilder::build_with_wire_rc(rc))
+}
+
+fn load(bytes: &[u8]) -> super::ChipDb {
+    match super::ChipDb::from_bytes(bytes) {
         Ok(chipdb) => chipdb,
         Err(err) => panic!("failed to load synthetic chipdb: {err}"),
     }
