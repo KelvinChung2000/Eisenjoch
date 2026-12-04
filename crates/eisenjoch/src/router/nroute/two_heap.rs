@@ -125,8 +125,7 @@ struct Search<'a, M> {
 
 impl<M: PathCostModel> Search<'_, M> {
     #[cfg_attr(not(feature = "router-profile"), allow(clippy::needless_return))]
-    fn offer(&mut self, reverse: &ReverseSearch, arrival: Arrival) {
-        let node = reverse.node(self.ctx.chipdb().canonical_wire(arrival.at));
+    fn offer(&mut self, reverse: &ReverseSearch, node: FlatWire, arrival: Arrival) {
         match reverse.reach(node) {
             Reach::Settled(distance) => self.main.push(Ranked::new(arrival, distance)),
             Reach::BeyondRadius => self.group.push(node, arrival),
@@ -188,13 +187,14 @@ impl<M: PathCostModel> Search<'_, M> {
             if !bbox.contains(x, y) || !ctx.check_pip_avail(pip) {
                 return;
             }
-            let next = chipdb.pip_dst_wire(pip);
+            let at = chipdb.pip_dst_tile_wire(pip);
+            let next = chipdb.canonical_wire(at);
             if self.model.is_blocked(ctx, next) {
                 return;
             }
             let arrival = Arrival {
                 wire: next,
-                at: chipdb.pip_dst_tile_wire(pip),
+                at,
                 cost: from.cost + PathCost::from(self.model.pip_cost(ctx, pip)),
                 penalty: from.penalty + PathCost::from(self.model.wire_penalty(ctx, next)),
             };
@@ -207,7 +207,7 @@ impl<M: PathCostModel> Search<'_, M> {
             }
             self.visited
                 .insert(next, (arrival.cost, arrival.penalty, Some(pip), from.wire));
-            self.offer(reverse, arrival);
+            self.offer(reverse, reverse.node(next), arrival);
         });
     }
 }
@@ -259,6 +259,7 @@ pub fn two_heap_search<M: PathCostModel>(
         },
     };
     for &source in sources {
+        let node = reverse.node(chipdb.canonical_wire(source));
         search.visited.insert(source, (0, 0, None, source));
         let arrival = Arrival {
             wire: source,
@@ -268,7 +269,6 @@ pub fn two_heap_search<M: PathCostModel>(
         };
         #[cfg(feature = "router-profile")]
         {
-            let node = reverse.node(chipdb.canonical_wire(source));
             let estimate = match (reverse.reach(node), reverse.radius()) {
                 (Reach::Settled(distance), _) => distance,
                 (Reach::BeyondRadius, Radius::Open(radius)) => radius,
@@ -281,7 +281,7 @@ pub fn two_heap_search<M: PathCostModel>(
                 .source_estimate
                 .min(PathCost::from(estimate));
         }
-        search.offer(&reverse, arrival);
+        search.offer(&reverse, node, arrival);
     }
 
     let (sink_x, sink_y) = chipdb.tile_xy(sink.tile());
