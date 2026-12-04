@@ -19,6 +19,7 @@ use crate::netlist::NetId;
 use crate::metrics::BoundingBox;
 
 use super::cost_to_go::{Footprint, UNREACHABLE};
+use super::two_heap::ForwardResult;
 use crate::router::negotiation::NegotiationState;
 use crate::router::net::RoutePlan;
 use crate::router::search::astar::{
@@ -215,6 +216,11 @@ static CEILING_RATE: AtomicU64 = AtomicU64::new(0);
 static NEAREST_SOURCE_RERUN: AtomicBool = AtomicBool::new(false);
 static ITERATION: AtomicU32 = AtomicU32::new(0);
 static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(Mutex::default);
+
+/// Whether forward searches list the wires they reached, for the stats profile.
+pub fn retains_reached() -> bool {
+    STATS.load(Ordering::Relaxed)
+}
 
 /// Clear the session. `stats` retains each search's reached set, which
 /// costs time, so a run timed with a sampler passes `false`.
@@ -476,7 +482,7 @@ pub fn record_forward_search<M: PathCostModel>(
     sources: &FxHashSet<WireId>,
     sink: WireId,
     net: NetId,
-    result: &AStarResult,
+    result: &ForwardResult,
     elapsed: Duration,
     reverse_known: usize,
 ) {
@@ -487,14 +493,13 @@ pub fn record_forward_search<M: PathCostModel>(
         retain_trace: stats,
         stop_on_first_touch: false,
     };
-    let counters = result.trace.counters;
+    let counters = result.counters;
     let reverse = ReverseWork {
         settled: counters.reverse_settled,
         known: u32::try_from(reverse_known).expect("settled nodes fit in u32"),
         elapsed: counters.reverse_elapsed,
     };
     let elapsed = elapsed.saturating_sub(counters.reverse_elapsed);
-    let trace = &result.trace;
     let record = SearchRecord {
         kind: SearchKind::Forward,
         iteration: ITERATION.load(Ordering::Relaxed),
@@ -505,10 +510,10 @@ pub fn record_forward_search<M: PathCostModel>(
         path_digest: result.path.as_deref().map_or(0, path_digest),
         path_pips: result.path.as_ref().map(|path| path.len() as u32),
         manhattan: stats.then(|| min_manhattan(ctx, sources, sink)).flatten(),
-        pops: trace.visit_count as u32,
+        pops: result.pops as u32,
         counters,
-        exit: trace.exit,
-        reached_wires: stats.then_some(trace.visited.len() as u32),
+        exit: result.exit,
+        reached_wires: stats.then_some(result.reached.len() as u32),
         elapsed,
         reverse,
         nearest_source_cost: NEAREST_SOURCE_RERUN.load(Ordering::Relaxed).then(|| {
@@ -518,7 +523,7 @@ pub fn record_forward_search<M: PathCostModel>(
             };
             let rerun = astar_search(ctx, &model, sources, sink, &opts);
             assert_eq!(
-                rerun.trace.best_score, trace.best_score,
+                rerun.trace.best_score, result.best_score,
                 "net {net:?} sink {sink:?} costs the same under the heuristic capped at the nearest source"
             );
             rerun.trace.best_score
@@ -539,7 +544,7 @@ pub fn record_forward_search<M: PathCostModel>(
                     net,
                     path_pips: path.len() as u32,
                     pops: record.pops,
-                    cost: trace.best_score,
+                    cost: result.best_score,
                     path_digest: record.path_digest,
                 },
             ))
@@ -550,7 +555,7 @@ pub fn record_forward_search<M: PathCostModel>(
     session.profile.searches.push(record);
     session.profile.ceiling.extend(ceiling);
     if stats {
-        session.reached.extend(trace.visited.keys().copied());
+        session.reached.extend(result.reached.iter().copied());
     }
 }
 
