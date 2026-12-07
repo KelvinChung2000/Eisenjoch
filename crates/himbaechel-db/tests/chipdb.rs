@@ -477,7 +477,7 @@ fn relslice_debug() {
 #[rstest::rstest]
 #[case::lc("X1Y1", "A", "FABULOUS_LC")]
 #[case::io("X0Y1", "B", "IO_1_bidirectional_frame_config_pass")]
-#[case::compiled_in_type("X0Y1", "CLK_DRV", "CLK_DRV")]
+#[case::compiled_in_type("X0Y0", "GND_DRV", "GND_DRV")]
 fn fabulous_chipdb_resolves_compiled_in_constids(
     #[case] tile: &str,
     #[case] bel: &str,

@@ -1420,22 +1420,25 @@ fn fabulous_lc_context(features: &[(&str, &str)]) -> Context {
 }
 
 #[rstest]
-#[case::combinational(&[], "FABULOUS_LC")]
-#[case::cleared_ff(&[("FF", "0")], "FABULOUS_LC")]
-#[case::registered(&[("FF", "1")], "FABULOUS_LC_FF")]
-#[case::i0mux(&[("I0MUX", "1")], "FABULOUS_LC_I0MUX")]
-#[case::registered_i0mux(&[("I0MUX", "1"), ("FF", "1")], "FABULOUS_LC_FF_I0MUX")]
-fn fabulous_lc_timing_variant_names_its_set_features(
+#[case::combinational(&[], false)]
+#[case::cleared_ff(&[("FF", "0")], false)]
+#[case::registered(&[("FF", "1")], true)]
+#[case::i0mux(&[("I0MUX", "1")], false)]
+#[case::registered_i0mux(&[("I0MUX", "1"), ("FF", "1")], true)]
+fn fabulous_lc_clocks_its_clk_net_only_in_a_registered_timing_variant(
     #[case] features: &[(&str, &str)],
-    #[case] expected: &str,
+    #[case] clocked: bool,
 ) {
-    let ctx = fabulous_lc_context(features);
-    match register_clock_nets(&ctx) {
-        Err(StaBuildError::MissingTimingVariant { cell, variant }) => {
-            assert_eq!((cell.as_str(), variant.as_str()), ("lc", expected))
-        }
-        other => panic!("expected a missing {expected} variant, got {other:?}"),
-    }
+    let mut ctx = fabulous_lc_context(features);
+    let lc = ctx.design.cell_by_name(ctx.id("lc")).expect("LC cell");
+    let clk = add_net(&mut ctx, "clk");
+    sink(&mut ctx, clk, lc, "CLK");
+    let out = add_net(&mut ctx, "out");
+    drive(&mut ctx, out, lc, "O");
+
+    let clocks = register_clock_nets(&ctx).expect("the chipdb has every FABULOUS_LC variant");
+
+    assert_eq!(clocks.contains(&clk), clocked);
 }
 
 #[rstest]
