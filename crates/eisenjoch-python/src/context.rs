@@ -15,7 +15,7 @@ use ::eisenjoch::output::report_json::report_json;
 use ::eisenjoch::output::routed_json::routed_json;
 use ::eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
 use ::eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
-use ::eisenjoch::placer::land_use::{LandUseCfg, PlacerLandUse};
+use ::eisenjoch::placer::land_use::{CriticalityEstimate, LandUseCfg, PlacerLandUse, TimingTerm};
 use ::eisenjoch::placer::opt_trans::config::InitStrategy;
 use ::eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use ::eisenjoch::placer::sa::{PlacerSa, PlacerSaCfg};
@@ -49,6 +49,7 @@ struct PlaceOptions {
     init_strategy: String,
     num_threads: usize,
     legalization: String,
+    timing_criticality: String,
 }
 
 #[pymethods]
@@ -232,6 +233,7 @@ impl PyContext {
             init_strategy,
             num_threads,
             legalization,
+            timing_criticality,
         } = options;
         match placer.as_str() {
             "heap" => {
@@ -286,10 +288,20 @@ impl PyContext {
                     .map_err(|e| PyRuntimeError::new_err(format!("OptTrans placer error: {}", e)))
             }
             "land_use" => {
+                let estimate = match timing_criticality.as_str() {
+                    "ideal" => CriticalityEstimate::Ideal,
+                    "zone_placed" => CriticalityEstimate::ZonePlaced,
+                    other => {
+                        return Err(PyValueError::new_err(format!(
+                            "Unknown timing_criticality: {other}. Available: ideal, zone_placed"
+                        )))
+                    }
+                };
                 let cfg = LandUseCfg {
                     seed,
                     legalization,
                     num_threads,
+                    timing: (timing_weight > 0.0).then(|| TimingTerm::new(estimate, timing_weight)),
                     ..LandUseCfg::default()
                 };
                 PlacerLandUse

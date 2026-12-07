@@ -9,9 +9,10 @@ use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
 use crate::placer::PlacerError;
 
-use super::config::LandUseCfg;
+use super::config::{CriticalityEstimate, LandUseCfg};
 use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
+use super::timing::Timing;
 use super::transform::l1_transform;
 use super::zones::{Demand, Resources, TileCapacity, ZoneLevel};
 
@@ -429,21 +430,48 @@ fn anneal(
     Ok(())
 }
 
-/// HPWL (dx + dy) of the targets before legalisation; cluster children sit at their root.
+fn row_of(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, c: CellId) -> Option<u32> {
+    let cell = ctx.design.cell(c);
+    cell_row
+        .get(&c)
+        .or_else(|| cell.cluster.and_then(|r| cell_row.get(&r)))
+        .copied()
+}
+
+/// A row's target, or a bound cell's tile; cluster children sit at their root.
+fn cell_xy(
+    ctx: &Context,
+    cell_row: &FxHashMap<CellId, u32>,
+    (x, y): (&[f64], &[f64]),
+    c: CellId,
+) -> Option<(f64, f64)> {
+    match row_of(ctx, cell_row, c) {
+        Some(i) => Some((x[i as usize], y[i as usize])),
+        None => ctx.design.cell(c).bel.map(|b| {
+            let loc = ctx.bel(b).loc();
+            (loc.x as f64, loc.y as f64)
+        }),
+    }
+}
+
+/// Centroid of each row's most likely zone.
+fn argmax_targets(asg: &Assignment) -> (Vec<f64>, Vec<f64>) {
+    (0..asg.support.rows())
+        .map(|i| {
+            let best = asg
+                .support
+                .row(i)
+                .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
+                .unwrap();
+            let (zx, zy) = asg.level.coords(asg.support.zone[best]);
+            (asg.level.col_x[zx], asg.level.row_y[zy])
+        })
+        .unzip()
+}
+
+/// HPWL (dx + dy) of the targets before legalisation.
 fn target_hpwl(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, x: &[f64], y: &[f64]) -> f64 {
-    let at = |c: CellId| -> Option<(f64, f64)> {
-        let cell = ctx.design.cell(c);
-        let row = cell_row
-            .get(&c)
-            .or_else(|| cell.cluster.and_then(|r| cell_row.get(&r)));
-        match row {
-            Some(&i) => Some((x[i as usize], y[i as usize])),
-            None => cell.bel.map(|b| {
-                let loc = ctx.bel(b).loc();
-                (loc.x as f64, loc.y as f64)
-            }),
-        }
-    };
+    let at = |c: CellId| cell_xy(ctx, cell_row, (x, y), c);
     ctx.design
         .iter_alive_nets()
         .filter_map(|(_, net)| {
@@ -495,7 +523,18 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
     };
     let demand = row_demands(ctx, &rows, &mut resources)?;
     let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
-    let inter = interaction::build(ctx, &cell_row, rows.len(), cfg.clique_max_pins)?;
+    let mut timing = cfg
+        .timing
+        .map(|term| Timing::ideal(ctx, term))
+        .transpose()?;
+    let scale = timing.as_ref().map(|t| t.scale(ctx)).transpose()?;
+    let mut inter = interaction::build(
+        ctx,
+        &cell_row,
+        rows.len(),
+        cfg.clique_max_pins,
+        scale.as_ref(),
+    )?;
     eprintln!(
         "[land_use] {} rows, resources {:?}, nnz(A)={}, {:?}, setup {:.2}s",
         rows.len(),
@@ -522,22 +561,42 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         )?;
         anneal(&mut asg, &inter, cfg, 0)?;
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
+            if let Some(t) = timing
+                .as_mut()
+                .filter(|t| t.term.estimate == CriticalityEstimate::ZonePlaced)
+            {
+                let tt = Instant::now();
+                let (x, y) = argmax_targets(&asg);
+                t.refresh(
+                    |a, b| row_of(ctx, &cell_row, a) == row_of(ctx, &cell_row, b),
+                    |c| {
+                        cell_xy(ctx, &cell_row, (&x, &y), c).ok_or_else(|| {
+                            failed(format!(
+                                "land_use timing: cell {} is neither movable nor bound",
+                                ctx.name_of(ctx.design.cell(c).name)
+                            ))
+                        })
+                    },
+                )?;
+                let scale = t.scale(ctx)?;
+                inter = interaction::build(
+                    ctx,
+                    &cell_row,
+                    rows.len(),
+                    cfg.clique_max_pins,
+                    Some(&scale),
+                )?;
+                eprintln!(
+                    "[land_use] L{depth} timing refresh {:.2}s",
+                    tt.elapsed().as_secs_f64()
+                );
+            }
             asg = refine(&asg, ZoneLevel::build(&tiles, zw, zh), cfg.support_radius)?;
             anneal(&mut asg, &inter, cfg, depth)?;
         }
         Ok(asg)
     })?;
-    let (target_x, target_y): (Vec<f64>, Vec<f64>) = (0..rows.len())
-        .map(|i| {
-            let best = asg
-                .support
-                .row(i)
-                .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
-                .unwrap();
-            let (zx, zy) = asg.level.coords(asg.support.zone[best]);
-            (asg.level.col_x[zx], asg.level.row_y[zy])
-        })
-        .unzip();
+    let (target_x, target_y) = argmax_targets(&asg);
     eprintln!(
         "[land_use] global {:.2}s, target HPWL {:.0}",
         started.elapsed().as_secs_f64(),

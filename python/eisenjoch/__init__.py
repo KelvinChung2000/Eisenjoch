@@ -5,3 +5,4 @@ except ImportError:
     pass
 
 from .place_options import PlaceOptions as PlaceOptions
+from .place_options import TimingCriticality as TimingCriticality

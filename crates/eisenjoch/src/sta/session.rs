@@ -375,6 +375,10 @@ impl StaSession {
         Ok(&self.timing[self.index.range(net)?])
     }
 
+    pub fn timed_users(&self, net: NetId) -> Result<Vec<u32>, StaSessionError> {
+        Ok(timed_users(&self.links[self.index.range(net)?]))
+    }
+
     pub fn connection_delay(&self, sink: NetSink) -> Result<DelayBounds, StaSessionError> {
         match self.links[self.index.entry(sink)?] {
             SinkLink::Arc(link) => Ok(link.delay),

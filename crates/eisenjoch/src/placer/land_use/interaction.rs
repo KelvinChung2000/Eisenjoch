@@ -6,6 +6,8 @@ use crate::netlist::CellId;
 use crate::placer::analytic::NetFilter;
 use crate::placer::PlacerError;
 
+use super::timing::NetScale;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Endpoint {
     Row(u32),
@@ -70,12 +72,13 @@ fn endpoint(
 
 /// Expands nets with at most `clique_max_pins` endpoints as cliques of weight `1/(k-1)` and
 /// larger ones as driver stars whose total weight equals that of the largest clique.
-/// Skips GND, VCC and global-buffer nets.
+/// Skips GND, VCC and global-buffer nets. `scale` multiplies every weight of a net.
 pub(super) fn build(
     ctx: &Context,
     cell_row: &FxHashMap<CellId, u32>,
     rows: usize,
     clique_max_pins: usize,
+    scale: Option<&NetScale>,
 ) -> Result<Interaction, PlacerError> {
     let star_total = clique_max_pins as f64 / 2.0;
     let filter = NetFilter::default();
@@ -117,8 +120,9 @@ pub(super) fn build(
         if k < 2 {
             continue;
         }
+        let net_scale = scale.map_or(1.0, |s| s.of(net_id));
         if k <= clique_max_pins {
-            let w = 1.0 / (k - 1) as f64;
+            let w = net_scale / (k - 1) as f64;
             let ends: Vec<Endpoint> = std::iter::once(driver_end).chain(sinks).collect();
             for p in 0..k {
                 for q in p + 1..k {
@@ -128,12 +132,12 @@ pub(super) fn build(
             stats.cliques += 1;
             stats.clique_weight += w * (k * (k - 1) / 2) as f64;
         } else {
-            let w = star_total / (k - 1) as f64;
+            let w = net_scale * star_total / (k - 1) as f64;
             for &s in &sinks {
                 link(driver_end, s, w);
             }
             stats.stars += 1;
-            stats.star_weight += star_total;
+            stats.star_weight += net_scale * star_total;
         }
     }
     let triplets: Vec<Triplet<usize, usize, f64>> = pair

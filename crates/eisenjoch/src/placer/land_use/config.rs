@@ -15,6 +15,41 @@ impl LutSites {
     }
 }
 
+/// Where the net criticalities of the timing term come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CriticalityEstimate {
+    /// RustSTA with zero interconnect delay, timed once before the first zone level.
+    Ideal,
+    /// `Ideal` at the first level, then RustSTA on zone-centroid delays before each finer level.
+    ZonePlaced,
+}
+
+/// Scales each net's interaction weight by `1 + weight * crit^exponent`, as HeAP does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimingTerm {
+    pub estimate: CriticalityEstimate,
+    pub weight: f64,
+    pub exponent: f64,
+}
+
+impl TimingTerm {
+    /// Upstream HeAP's default `placerHeap/criticalityExponent`.
+    pub const UPSTREAM_EXPONENT: f64 = 2.0;
+
+    /// Panics unless `weight` is finite and positive.
+    pub fn new(estimate: CriticalityEstimate, weight: f64) -> Self {
+        assert!(
+            weight.is_finite() && weight > 0.0,
+            "timing weight must be finite and positive, got {weight}"
+        );
+        Self {
+            estimate,
+            weight,
+            exponent: Self::UPSTREAM_EXPONENT,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SinkhornCfg {
     pub max_sweeps: usize,
@@ -56,6 +91,7 @@ pub struct LandUseCfg {
     pub init_noise: f64,
     pub anneal: AnnealCfg,
     pub sinkhorn: SinkhornCfg,
+    pub timing: Option<TimingTerm>,
 }
 
 impl Default for LandUseCfg {
@@ -87,6 +123,7 @@ impl Default for LandUseCfg {
                 max_sweeps: 500,
                 tolerance: 1e-2,
             },
+            timing: None,
         }
     }
 }
@@ -94,7 +131,8 @@ impl Default for LandUseCfg {
 impl LandUseCfg {
     /// `EISENJOCH_LU_INNER`, `EISENJOCH_LU_SELF_AMP`, `EISENJOCH_LU_GROWTH`, `EISENJOCH_LU_COST_Y`,
     /// `EISENJOCH_LU_GAMMA_START`, `EISENJOCH_LU_ZONE` (both sides of the first zone level) and
-    /// `EISENJOCH_LU_FINEST` override the matching fields.
+    /// `EISENJOCH_LU_FINEST` override the matching fields; `EISENJOCH_LU_CRIT_EXP` overrides the
+    /// timing exponent and panics when no timing term is set.
     pub fn apply_env_overrides(&mut self) {
         if let Some(v) = crate::env::var("EISENJOCH_LU_INNER") {
             self.anneal.inner_max = v;
@@ -116,6 +154,12 @@ impl LandUseCfg {
         }
         if let Some(v) = crate::env::var("EISENJOCH_LU_FINEST") {
             self.finest_zone = v;
+        }
+        if let Some(v) = crate::env::var("EISENJOCH_LU_CRIT_EXP") {
+            self.timing
+                .as_mut()
+                .expect("EISENJOCH_LU_CRIT_EXP needs a timing term")
+                .exponent = v;
         }
     }
 }
