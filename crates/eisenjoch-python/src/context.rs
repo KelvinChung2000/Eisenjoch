@@ -603,6 +603,51 @@ impl PyContext {
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 
+    /// Route constant net `net` onto one of `wires` (named `tile/wire`) through free wires.
+    ///
+    /// Returns the first name in `wires` for the node it reached. Raises ValueError for an
+    /// unknown net or wire name, RuntimeError when `net` is not constant or no free chain
+    /// from a constant wire reaches any of `wires`.
+    #[pyo3(signature = (net, *, wires))]
+    fn tie_off(&mut self, net: &str, wires: Vec<String>) -> PyResult<String> {
+        let net_id = self
+            .ctx
+            .design
+            .net_by_name(self.ctx.id_pool.intern(net))
+            .ok_or_else(|| PyValueError::new_err(format!("Unknown net: {net}")))?;
+        let chipdb = self.ctx.chipdb();
+        let candidates = wires
+            .iter()
+            .map(|name| chipdb.wire_by_name(name))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let tied = ::eisenjoch::router::tie_off::tie_off(&mut self.ctx, net_id, &candidates)
+            .map_err(|error| PyRuntimeError::new_err(format!("Tie-off of {net}: {error}")))?;
+        let index = candidates
+            .iter()
+            .position(|&wire| wire == tied)
+            .expect("tie_off returns one of its candidates");
+        Ok(wires[index].clone())
+    }
+
+    /// Set each of `features` on BEL `bel` (named `tile/bel`) through a placeholder cell of its type.
+    ///
+    /// Returns False, adding nothing, when a cell already holds `bel`. Raises ValueError for an
+    /// unknown BEL name.
+    #[pyo3(signature = (bel, *, features))]
+    fn configure_unused_bel(&mut self, bel: &str, features: Vec<String>) -> PyResult<bool> {
+        let bel_id = self
+            .ctx
+            .chipdb()
+            .bel_by_name(bel)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let features: Vec<&str> = features.iter().map(String::as_str).collect();
+        Ok(
+            ::eisenjoch::router::tie_off::configure_unused_bel(&mut self.ctx, bel_id, &features)
+                .is_some(),
+        )
+    }
+
     /// The routed design as nextpnr `write_json` text, with NEXTPNR_BEL on cells and ROUTING on nets.
     ///
     /// Raises RuntimeError when a property is an integer wider than 32 bits.

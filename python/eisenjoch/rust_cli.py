@@ -14,6 +14,8 @@ except ImportError:
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from eisenjoch.config_loops import break_loops, load_fabric
+
 if TYPE_CHECKING:
     from eisenjoch import Context, TimingReport
 
@@ -68,6 +70,14 @@ def main(
     sdf: Path | None = typer.Option(None, help="Write routed delays as SDF 3.0"),
     fasm: Path | None = typer.Option(
         None, help="Write the configured features as FASM, named by the chipdb"
+    ),
+    break_config_loops: Path | None = typer.Option(
+        None,
+        "--break-config-loops",
+        exists=True,
+        file_okay=False,
+        help="FABulous .FABulous directory with pips.txt, bel.v2.txt and bitStreamSpec.csv; "
+        "after routing, route GND onto each loop that unset config latches close",
     ),
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Verbose output"),
     debug: bool = typer.Option(False, "--debug", help="Debug output"),
@@ -281,6 +291,23 @@ def main(
             delays = ctx.refine_routed_timing(route_refine_passes)
             typer.echo(
                 f"Modeled route timing: {delays[0] / 1000:.3f} ns → {delays[-1] / 1000:.3f} ns"
+            )
+        if break_config_loops is not None:
+            breaks = break_loops(
+                ctx,
+                load_fabric(
+                    break_config_loops / "pips.txt",
+                    break_config_loops / "bel.v2.txt",
+                    break_config_loops / "bitStreamSpec.csv",
+                ),
+            )
+            typer.echo(
+                f"Registered {len(breaks.registered)} unused BEL(s) on config-0 loops: "
+                f"{', '.join(breaks.registered)}"
+            )
+            typer.echo(
+                f"Routed GND onto {len(breaks.tied)} wire(s) of config-0 loops: "
+                f"{', '.join(breaks.tied)}"
             )
         snapshot("3-routed")
     except EISENJOCH_ERRORS as e:

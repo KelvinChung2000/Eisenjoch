@@ -1,4 +1,4 @@
-"""Combinational loops a FABulous fabric closes from its config bits, and FASM that breaks them.
+"""Combinational loops a FABulous fabric closes from its config bits, and breaking them.
 
 An unset config latch holds 0, so `bitStreamSpec.csv` says which input an unused mux selects.
 Decoding from bits rather than FASM names also covers each state of a frame-by-frame write.
@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 Node = str
 """A routing node, `X<x>Y<y>.<wire>`, the name `pips.txt` and `bel.v2.txt` use."""
@@ -505,154 +506,6 @@ def _loops(state: _State) -> list[Loop]:
     return sorted(loops, key=lambda loop: loop.cycle)
 
 
-@dataclass(frozen=True)
-class Patch:
-    features: tuple[tuple[str, str], ...]
-    """`(tile, feature)` pairs to append to the design's FASM."""
-    unbroken: tuple[Loop, ...]
-    """Loops with no unused BEL or mux to reconfigure, which the design itself closes."""
-
-    def fasm(self) -> str:
-        return "".join(f"{tile}.{feature}\n" for tile, feature in self.features)
-
-
-def _used_nodes(fabric: Fabric, design: FasmConfig) -> set[Node]:
-    connections = [(dst, i) for dst, inputs in fabric.muxes.items() for i in inputs]
-    connections += list(fabric.fixed.items())
-    return {
-        node
-        for dst, connection in connections
-        if (connection.tile, connection.feature) in design.enabled
-        for node in (dst, connection.source)
-    }
-
-
-def _bel_is_used(bel: Bel, used: set[Node], design: FasmConfig) -> bool:
-    return any(
-        node in used for node in (*bel.inputs.values(), *bel.outputs.values())
-    ) or any(
-        tile == bel.tile and feature.startswith(f"{bel.letter}.")
-        for tile, feature in design.enabled
-    )
-
-
-def patch_loops(fabric: Fabric, design: FasmConfig) -> Patch:
-    """FASM on resources `design` leaves unused that breaks every loop it can.
-
-    Sets breaker features on unused BELs of a loop, else re-points one unused mux to an
-    input its output cannot reach; neither adds a cycle, so the rounds terminate.
-    """
-    used = _used_nodes(fabric, design)
-    bel_outputs = {node for bel in fabric.bels for node in bel.outputs.values()}
-    unused_bels: dict[Node, list[Bel]] = defaultdict(list)
-    for bel in fabric.bels:
-        if not _bel_is_used(bel, used, design):
-            for node in bel.outputs.values():
-                unused_bels[node].append(bel)
-    bel_features: list[tuple[str, str]] = []
-    repointed: dict[Node, MuxInput] = {}
-
-    def config() -> dict[str, dict[int, bool]]:
-        bits = {tile: dict(tile_bits) for tile, tile_bits in design.bits.items()}
-        for tile, feature in bel_features:
-            bits.setdefault(tile, {}).update(fabric.features[tile][feature])
-        for choice in repointed.values():
-            bits.setdefault(choice.tile, {}).update(choice.pattern)
-        return bits
-
-    while True:
-        bits = config()
-        state = _state(fabric, bits)
-        edges = {node: set(succs) for node, succs in state.edges.items()}
-        unbroken = []
-        progressed = False
-        for loop in _loops(state):
-            fix = _bel_fix(loop, unused_bels, fabric, bel_features)
-            if fix:
-                bel_features += fix
-                progressed = True
-                continue
-            choice = _mux_fix(loop, fabric, used, bel_outputs, edges)
-            if choice is None:
-                unbroken.append(loop)
-                continue
-            dst, chosen = choice
-            _repoint_edge(edges, fabric.muxes[dst], dst, chosen.source)
-            repointed[dst] = chosen
-            progressed = True
-        if not progressed:
-            features = bel_features + [(i.tile, i.feature) for i in repointed.values()]
-            return Patch(tuple(features), tuple(unbroken))
-
-
-def _bel_fix(
-    loop: Loop,
-    unused_bels: Mapping[Node, list[Bel]],
-    fabric: Fabric,
-    applied: list[tuple[str, str]],
-) -> list[tuple[str, str]]:
-    names = {entry.split(":", 1)[0] for entry in loop.bels}
-    fix = []
-    for node in sorted(loop.nodes):
-        for bel in unused_bels.get(node, ()):
-            if bel.name not in names:
-                continue
-            for breaker in model_of(bel.type).breakers:
-                feature = (bel.tile, f"{bel.letter}.{breaker}")
-                if (
-                    feature[1] in fabric.features.get(bel.tile, {})
-                    and feature not in applied + fix
-                ):
-                    fix.append(feature)
-    return fix
-
-
-def _repoint_edge(
-    edges: dict[Node, set[Node]], inputs: tuple[MuxInput, ...], dst: Node, source: Node
-) -> None:
-    for mux_input in inputs:
-        edges.get(mux_input.source, set()).discard(dst)
-    edges.setdefault(source, set()).add(dst)
-
-
-def _transient_risk(
-    mux_input: MuxInput, bel_outputs: set[Node]
-) -> tuple[bool, bool, Node]:
-    is_constant = mux_input.source.split(".", 1)[1] in CONSTANT_WIRES
-    return (not is_constant, mux_input.source in bel_outputs, mux_input.source)
-
-
-def _reachable(start: Node, edges: Mapping[Node, set[Node]]) -> set[Node]:
-    seen = {start}
-    frontier = [start]
-    while frontier:
-        node = frontier.pop()
-        for succ in edges.get(node, ()):
-            if succ not in seen:
-                seen.add(succ)
-                frontier.append(succ)
-    return seen
-
-
-def _mux_fix(
-    loop: Loop,
-    fabric: Fabric,
-    used: set[Node],
-    bel_outputs: set[Node],
-    edges: Mapping[Node, set[Node]],
-) -> tuple[Node, MuxInput] | None:
-    for dst in loop.cycle[1:]:
-        inputs = fabric.muxes.get(dst)
-        if inputs is None or dst in used:
-            continue
-        downstream = _reachable(dst, edges)
-        candidates = [i for i in inputs if i.source not in downstream]
-        candidates.sort(key=lambda i: _transient_risk(i, bel_outputs))
-        if candidates:
-            return dst, candidates[0]
-    return None
-
-
 def frame_steps(
     old: Config, new: Config, frame_bits: int
 ) -> Iterator[tuple[tuple[int, int], Config]]:
@@ -704,3 +557,95 @@ def describe(loop: Loop, limit: int = 12) -> str:
         " -> ..." if len(loop.cycle) > limit else ""
     )
     return f"{len(loop.nodes)} nodes, {kind}\n    {path}"
+
+
+GROUND_NET = "$PACKER_GND_NET"
+
+
+class RoutedDesign(Protocol):
+    """The part of `eisenjoch.RustContext` that `break_loops` drives."""
+
+    def fasm_text(self) -> str: ...
+
+    def configure_unused_bel(self, bel: str, *, features: list[str]) -> bool: ...
+
+    def tie_off(self, net: str, *, wires: list[str]) -> str: ...
+
+
+@dataclass(frozen=True)
+class LoopBreaks:
+    registered: tuple[str, ...]
+    """`tile.letter` of each unused BEL whose breaker features `break_loops` set."""
+    tied: tuple[Node, ...]
+    """Mux outputs `break_loops` routed GND onto."""
+
+
+def break_loops(design: RoutedDesign, fabric: Fabric) -> LoopBreaks:
+    """Break every loop the routed design closes at rest, decoding its FASM once per round.
+
+    On each loop, set the breaker features of every unused BEL it runs through, then route GND
+    onto mux outputs until no cycle is left. Raises ConfigLoopError naming a loop no free chain
+    from a GND0 wire reaches, or one that closes again through an earlier tie-off.
+    """
+    registered: list[str] = []
+    tied: list[Node] = []
+    while True:
+        state = _state(fabric, parse_fasm(design.fasm_text(), fabric).bits)
+        loops = _loops(state)
+        if not loops:
+            return LoopBreaks(tuple(registered), tuple(tied))
+        earlier = set(tied)
+        for loop in loops:
+            edges = {node: state.edges[node] & loop.nodes for node in loop.nodes}
+            for bel in _bels_on(loop, state):
+                breakers = list(model_of(bel.type).breakers)
+                if breakers and design.configure_unused_bel(
+                    f"{bel.tile}/{bel.letter}", features=breakers
+                ):
+                    registered.append(bel.name)
+                    edges = {
+                        src: frozenset(
+                            dst
+                            for dst in dsts
+                            if state.arc_bels.get((src, dst)) is not bel
+                        )
+                        for src, dsts in edges.items()
+                    }
+            edges = _cyclic(edges)
+            while edges:
+                node = _tie(design, fabric, loop, edges)
+                if node in earlier:
+                    raise ConfigLoopError(
+                        f"GND already holds {node}, yet this loop closes: {describe(loop)}"
+                    )
+                tied.append(node)
+                edges = _cyclic({src: dsts - {node} for src, dsts in edges.items()})
+
+
+def _bels_on(loop: Loop, state: _State) -> list[Bel]:
+    on_loop = {
+        bel.name: bel
+        for (src, dst), bel in state.arc_bels.items()
+        if src in loop.nodes and dst in loop.nodes
+    }
+    return [on_loop[name] for name in sorted(on_loop)]
+
+
+def _cyclic(edges: Mapping[Node, frozenset[Node]]) -> dict[Node, frozenset[Node]]:
+    live = {member for cycle in _components(edges) for member in cycle}
+    return {member: edges[member] & live for member in live}
+
+
+def _tie(
+    design: RoutedDesign,
+    fabric: Fabric,
+    loop: Loop,
+    edges: Mapping[Node, frozenset[Node]],
+) -> Node:
+    wires = [
+        node.replace(".", "/", 1) for node in sorted(edges) if node in fabric.muxes
+    ]
+    try:
+        return design.tie_off(GROUND_NET, wires=wires).replace("/", ".", 1)
+    except RuntimeError as error:
+        raise ConfigLoopError(f"{error}\n  on the loop {describe(loop)}") from error

@@ -4,6 +4,7 @@
 //!   (and the placer's routability check) searches with.
 //! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
 //!   PathFinder congestion state and post-route checks the routers share.
+//! - [`tie_off`] binds a constant net onto a wire no sink needs and configures unused BELs.
 //! - [`router1`], [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
 //!   design-level caller routes through; [`edit`] makes
 //!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
@@ -18,6 +19,7 @@ pub mod nroute;
 pub mod raster;
 pub mod router1;
 pub mod search;
+pub mod tie_off;
 pub mod timing_refine;
 pub mod validate;
 

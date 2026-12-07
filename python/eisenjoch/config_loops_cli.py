@@ -13,7 +13,6 @@ from eisenjoch.config_loops import (
     find_loops,
     load_fabric,
     parse_fasm,
-    patch_loops,
     transient_loops,
     unmodelled_types,
 )
@@ -43,12 +42,6 @@ def check(
             help="Design FASM; without it, a blank bitstream",
         ),
     ] = None,
-    patch: Annotated[
-        Path | None,
-        typer.Option(
-            help="Write FASM that breaks the loops on unused resources; append it to the design FASM"
-        ),
-    ] = None,
     previous: Annotated[
         Path | None,
         typer.Option(
@@ -64,8 +57,8 @@ def check(
 ) -> None:
     """Report combinational loops a configured FABulous fabric closes at rest and while being reconfigured.
 
-    Exits 1 when a loop remains: in the design itself, or after the patch when
-    --patch is given, or part-way through the write when --from is given.
+    Exits 1 when the design closes a loop at rest, or part-way through the write when --from
+    is given. `eisenjoch --break-config-loops` breaks the loops at rest during place and route.
     """
     logger.remove()
     logger.add(
@@ -93,27 +86,14 @@ def check(
     for loop in loops:
         typer.echo(f"  {describe(loop)}")
 
-    final = design.bits
-    remaining = loops
-    if patch is not None:
-        fix = patch_loops(fabric, design)
-        patch.write_text(fix.fasm())
-        final = parse_fasm((fasm.read_text() if fasm else "") + fix.fasm(), fabric).bits
-        remaining = find_loops(fabric, final)
-        typer.echo(
-            f"Wrote {len(fix.features)} feature(s) to {patch}; {len(remaining)} loop(s) remain with it"
-        )
-        for loop in fix.unbroken:
-            typer.echo(f"  no unused resource on {describe(loop)}")
-
     transients = []
     if old is not None:
-        transients = transient_loops(fabric, old.bits, final, frame_bits)
+        transients = transient_loops(fabric, old.bits, design.bits, frame_bits)
         typer.echo(f"{len(transients)} loop(s) while writing over {previous}")
         for (column, frame), loop in transients:
             typer.echo(f"  column {column} frame {frame}: {describe(loop)}")
 
-    if remaining or transients:
+    if loops or transients:
         raise typer.Exit(code=1)
 
 

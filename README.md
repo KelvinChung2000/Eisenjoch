@@ -81,16 +81,26 @@ It reports every loop and exits 1 while one remains.
 ```sh
 uv run --extra cli eisenjoch-config-loops \
   --pips fabric/.FABulous/pips.txt --bels fabric/.FABulous/bel.v2.txt \
-  --spec fabric/bitStreamSpec.csv --fasm design.fasm --patch loop_patch.fasm
+  --spec fabric/.FABulous/bitStreamSpec.csv --fasm design.fasm
 ```
 
-Omit `--fasm` to check a blank bitstream. `--patch` writes FASM to append to the
-design. It registers unused RegFile read ports (`AD_reg`, `BD_reg`) and unused
-MULADD outputs (`ACCout`) on a loop, then re-points one unused mux on any loop
-that remains. `--from old.fasm` also checks each state the latches pass through
-while `bit_gen` writes the new configuration over `old.fasm`, column by column
-and frame by frame. The latches have no reset, so the first configuration after
-power-up starts from undefined state and no FASM can describe it.
+Omit `--fasm` to check a blank bitstream. `--from old.fasm` also checks each
+state the latches pass through while `bit_gen` writes the new configuration over
+`old.fasm`, column by column and frame by frame. The latches have no reset, so the
+first configuration after power-up starts from undefined state and no FASM can
+describe it.
+
+To break the loops inside the flow, pass the `.FABulous` directory to `eisenjoch`.
+After routing, `--break-config-loops` places a cell on each unused RegFile or MULADD
+on a loop, which registers its read ports (`AD_reg`, `BD_reg`) or output (`ACCout`).
+It then routes the GND net onto a free mux output of each cycle left. It fails when
+no chain of free wires from a GND0 wire reaches a loop, which includes a loop the
+design closes through its own nets.
+
+```sh
+uv run --extra cli eisenjoch --chipdb fabulous.bin --json design.json \
+  --fasm design.fasm --break-config-loops fabric/.FABulous
+```
 
 ## Compare against the upstream executable
 
