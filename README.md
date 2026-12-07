@@ -68,6 +68,30 @@ or `--stop-after place` to write an intermediate netlist. From Rust, call
 `nextpnr_upstream::Nextpnr::load` and `Nextpnr::run`. The Python entry point is
 `eisenjoch.run_upstream`.
 
+## Check a FABulous bitstream for combinational loops
+
+A FABulous config latch holds 0 unless the bitstream sets it. So every mux the
+design leaves unused selects its all-zero input, and every unused BEL keeps
+its default mode. On a fabric with a RegFile or MULADD, those defaults can
+close combinational loops through blocks no design placed.
+`eisenjoch-config-loops` reads the FABulous project's `pips.txt`, `bel.v2.txt`
+and `bitStreamSpec.csv` and decodes the configuration a FASM file writes.
+It reports every loop and exits 1 while one remains.
+
+```sh
+uv run --extra cli eisenjoch-config-loops \
+  --pips fabric/.FABulous/pips.txt --bels fabric/.FABulous/bel.v2.txt \
+  --spec fabric/bitStreamSpec.csv --fasm design.fasm --patch loop_patch.fasm
+```
+
+Omit `--fasm` to check a blank bitstream. `--patch` writes FASM to append to the
+design. It registers unused RegFile read ports (`AD_reg`, `BD_reg`) and unused
+MULADD outputs (`ACCout`) on a loop, then re-points one unused mux on any loop
+that remains. `--from old.fasm` also checks each state the latches pass through
+while `bit_gen` writes the new configuration over `old.fasm`, column by column
+and frame by frame. The latches have no reset, so the first configuration after
+power-up starts from undefined state and no FASM can describe it.
+
 ## Compare against the upstream executable
 
 ```sh

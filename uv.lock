@@ -94,9 +94,11 @@ chipdb = [
     { name = "sdf-toolkit" },
 ]
 dev = [
+    { name = "loguru" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "sdf-toolkit" },
+    { name = "typer" },
 ]
 
 [package.metadata]
@@ -112,9 +114,11 @@ provides-extras = ["benchmark", "cli"]
 [package.metadata.requires-dev]
 chipdb = [{ name = "sdf-toolkit", git = "https://github.com/FPGA-Research/SDF-toolkit.git?rev=adecec94d993aed96b880b6eafc1308bfe97e460" }]
 dev = [
+    { name = "loguru", specifier = ">=0.7" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "sdf-toolkit", git = "https://github.com/FPGA-Research/SDF-toolkit.git?rev=adecec94d993aed96b880b6eafc1308bfe97e460" },
+    { name = "typer", specifier = ">=0.24" },
 ]
 
 [[package]]

@@ -18,6 +18,7 @@ module-name = "eisenjoch.eisenjoch"
 [project.scripts]
 nextpnr = "eisenjoch.cli:cli"
 eisenjoch = "eisenjoch.rust_cli:cli"
+eisenjoch-config-loops = "eisenjoch.config_loops_cli:app"
 eisenjoch-ispd-benchmarks = "eisenjoch.benchmarks.ispd_benchmarks:main"
 
 [project.optional-dependencies]
@@ -25,13 +26,13 @@ cli = ["loguru>=0.7", "typer>=0.24", "sdf-toolkit"]
 benchmark = ["matplotlib", "numpy"]
 
 [tool.pytest.ini_options]
-testpaths = ["chip_database/test", "python/eisenjoch/benchmarks"]
+testpaths = ["chip_database/test", "python/eisenjoch/benchmarks", "python/eisenjoch/tests"]
 # Repository root, so the tests can import the `chip_database` generators.
 pythonpath = ["."]
 
 [dependency-groups]
 chipdb = ["sdf-toolkit"]
-dev = ["pytest", "pytest-mock", {include-group = "chipdb"}]
+dev = ["pytest", "pytest-mock", "loguru>=0.7", "typer>=0.24", {include-group = "chipdb"}]
 
 [tool.uv]
 cache-keys = [
