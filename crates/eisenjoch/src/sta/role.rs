@@ -124,8 +124,8 @@ fn cell_role(
         Some(IoKind::TopPort) => top_port_role(ctx, off_chip_nets, cell),
         Some(IoKind::Buffer) => buffer_role(ctx, off_chip_nets, cell),
         None => match ctx.name_of(cell.cell_type) {
-            "GND" | "GND_DRV" => Ok(CellRole::Constant(Level::Low)),
-            "VCC" | "VCC_DRV" => Ok(CellRole::Constant(Level::High)),
+            "GND" | "GND_DRV" | "PSEUDO_GND" => Ok(CellRole::Constant(Level::Low)),
+            "VCC" | "VCC_DRV" | "PSEUDO_VCC" => Ok(CellRole::Constant(Level::High)),
             FABULOUS_LC => fabulous_lc_role(ctx, speed_grade, cell),
             _ => Ok(CellRole::Instance(
                 match ctx
