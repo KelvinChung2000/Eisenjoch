@@ -2,7 +2,8 @@ mod common;
 
 use eisenjoch::chipdb::{BelId, ChipDb};
 use eisenjoch::context::Context;
-use eisenjoch::netlist::{CellId, PortType};
+use eisenjoch::flow::{place, FlowOptions};
+use eisenjoch::netlist::{CellId, PortType, Property};
 use eisenjoch::packer::pack_default;
 use eisenjoch::pcf::{apply, parse, ApplyError, Command, Located, ParseFault, PlugArc, PlugPort};
 use rstest::rstest;
@@ -144,17 +145,52 @@ fn set_frequency_constrains_the_net() {
     assert_eq!(ctx.design.net(net).clock_constraint, 10_000);
 }
 
+fn names_of_type(ctx: &Context, bel_type: &str) -> Vec<String> {
+    let chipdb = ctx.chipdb();
+    chipdb
+        .bels()
+        .filter(|&bel| chipdb.bel_type(bel) == bel_type)
+        .map(|bel| format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel)))
+        .collect()
+}
+
+fn placed(ctx: &mut Context) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
+    let mut options = FlowOptions::new(path, "unused.json");
+    options.timing_driven = false;
+    place(ctx, &options).expect("places");
+}
+
 #[test]
-fn prohibit_bel_keeps_matching_bels_out_of_their_bucket() {
+fn prohibit_bel_leaves_the_placer_only_the_free_io_bel() {
     let mut ctx = fabulous_context();
-    applied(&mut ctx, "prohibit_bel X0Y[12]/A").expect("applies");
-    let banned = [bel_named(&ctx, "X0Y1/A"), bel_named(&ctx, "X0Y2/A")];
-    let left: Vec<BelId> = ctx
-        .bels_for_bucket(ctx.id(FABULOUS_IO))
-        .map(|bel| bel.id())
-        .collect();
-    assert!(!left.is_empty());
-    assert!(banned.iter().all(|bel| !left.contains(bel)), "{left:?}");
+    let pad = top_input(&mut ctx, "din");
+    let mut io_bels = names_of_type(&ctx, FABULOUS_IO);
+    let free = io_bels.pop().expect("an IO BEL");
+    applied(&mut ctx, &format!("prohibit_bel {}", io_bels.join("|"))).expect("applies");
+    pack_default(&mut ctx).expect("pack");
+    placed(&mut ctx);
+    assert_eq!(ctx.design.cell(pad).bel, Some(bel_named(&ctx, &free)));
+}
+
+#[test]
+fn set_cell_binds_a_lut_to_its_lc_after_packing() {
+    let mut ctx = fabulous_context();
+    let pad = top_input(&mut ctx, "din");
+    let d = common::add_net(&mut ctx, "d");
+    common::drive(&mut ctx, d, pad, "O");
+    let lut = common::add_cell(&mut ctx, "lut", "LUT1");
+    let init = ctx.id("INIT");
+    ctx.design
+        .cell_edit(lut)
+        .set_param(init, Property::bit_vector("10"));
+    common::sink(&mut ctx, d, lut, "I0");
+    let y = common::add_net(&mut ctx, "y");
+    common::drive(&mut ctx, y, lut, "O");
+    let target = names_of_type(&ctx, "FABULOUS_LC").pop().expect("an LC BEL");
+    applied(&mut ctx, &format!("set_cell lut {target}")).expect("applies");
+    pack_default(&mut ctx).expect("pack");
+    assert_eq!(ctx.design.cell(lut).bel, Some(bel_named(&ctx, &target)));
 }
 
 #[rstest]
@@ -165,6 +201,7 @@ fn prohibit_bel_keeps_matching_bels_out_of_their_bucket() {
 #[case::bel_type("set_io din X0Y0/GND_DRV", 1, "BelType")]
 #[case::constrained_twice("set_io din X0Y1/A\nset_cell din_pad X0Y1/B", 2, "AlreadyConstrained")]
 #[case::bel_taken("set_io din X0Y1/A\nset_cell other_pad X0Y1/A", 2, "BelTaken")]
+#[case::prohibits_constrained("set_io din X0Y1/A\nprohibit_bel X0Y1/A", 2, "BelTaken")]
 #[case::prohibited_target("prohibit_bel X0Y1/A\nset_io din X0Y1/A", 2, "Prohibited")]
 #[case::no_match("prohibit_bel X99Y.*", 1, "NoMatch")]
 #[case::pseudo_plug("set_pseudo_plug din_pad --port PAD:X0Y1/A", 1, "Unsupported")]

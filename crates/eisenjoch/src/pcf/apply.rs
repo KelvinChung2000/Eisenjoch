@@ -142,7 +142,7 @@ fn apply_one(
                 mhz: *mhz,
             })
         }
-        Command::ProhibitBel(pattern) => prohibit_bels(ctx, pattern),
+        Command::ProhibitBel(pattern) => prohibit_bels(ctx, pattern, taken),
         Command::ProhibitWire(_) => Err(ApplyFault::Unsupported("prohibit_wire")),
         Command::ProhibitPip(_) => Err(ApplyFault::Unsupported("prohibit_pip")),
         Command::SetPseudoPlug { .. } => Err(ApplyFault::Unsupported("set_pseudo_plug")),
@@ -205,7 +205,11 @@ fn constrain(
     })
 }
 
-fn prohibit_bels(ctx: &mut Context, pattern: &NamePattern) -> Result<Applied, ApplyFault> {
+fn prohibit_bels(
+    ctx: &mut Context,
+    pattern: &NamePattern,
+    taken: &FxHashMap<BelId, (String, usize)>,
+) -> Result<Applied, ApplyFault> {
     let matched: Vec<BelId> = ctx
         .chipdb()
         .bels()
@@ -213,6 +217,14 @@ fn prohibit_bels(ctx: &mut Context, pattern: &NamePattern) -> Result<Applied, Ap
         .collect();
     if matched.is_empty() {
         return Err(ApplyFault::NoMatch(pattern.source.clone()));
+    }
+    if let Some((bel, (holder, line))) = matched.iter().find_map(|bel| Some((bel, taken.get(bel)?)))
+    {
+        return Err(ApplyFault::BelTaken {
+            bel: bel_name(ctx, *bel),
+            holder: holder.clone(),
+            line: *line,
+        });
     }
     for &bel in &matched {
         ctx.prohibit_bel(bel);
