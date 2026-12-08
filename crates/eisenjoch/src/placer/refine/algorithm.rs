@@ -20,6 +20,7 @@ use super::config::{RefineCfg, RefineDelays, RefineStats};
 use super::cost::CostModel;
 
 const EXIT_TEMPERATURE: f64 = 1e-7;
+const ACCEPT_COLLAPSE_RATIO: u64 = 5;
 const GREEDY_TEMPERATURE: f64 = 1e-8;
 const MAX_PICK_ATTEMPTS: usize = 64;
 
@@ -83,6 +84,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
     let mut avg_wirelen = cost.wirelen;
     let mut min_wirelen = cost.wirelen;
     let mut n_no_progress = 0usize;
+    let mut peak_accept = 0u64;
 
     for iter in 1.. {
         let mut n_move = 0u64;
@@ -127,6 +129,10 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         stats.iterations = iter;
         ctx.offer_live(crate::live::LiveProgress::bound("refine", Some(iter)))?;
 
+        peak_accept = peak_accept.max(n_accept);
+        let tail_stop = cfg.tail_gain.is_some_and(|gain| {
+            stops_in_tail(n_accept, peak_accept, cost.wirelen, min_wirelen, gain)
+        });
         if cost.wirelen < min_wirelen {
             min_wirelen = cost.wirelen;
             improved = true;
@@ -137,7 +143,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
             n_no_progress += 1;
         }
 
-        if temp <= EXIT_TEMPERATURE && n_no_progress >= 1 {
+        if (temp <= EXIT_TEMPERATURE && n_no_progress >= 1) || tail_stop {
             break;
         }
 
@@ -181,6 +187,12 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
     stats.wirelen_after = cost.wirelen;
     stats.timing.cost_after = cost.timing;
     Ok(stats)
+}
+
+/// True once the accept rate has collapsed, leaving greedy diameter-1 moves, and the
+/// iteration ended less than `gain` of `best` below it.
+fn stops_in_tail(n_accept: u64, peak_accept: u64, wirelen: i64, best: i64, gain: f64) -> bool {
+    n_accept * ACCEPT_COLLAPSE_RATIO < peak_accept && wirelen as f64 > best as f64 * (1.0 - gain)
 }
 
 /// Every timed connection at [`Context::predict_arc_delay`], the estimate the move cost
@@ -527,6 +539,26 @@ fn candidate_lists(
 mod tests {
     use super::*;
     use crate::context::example_context;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::before_collapse(1_000, 1_000, 99_990, 100_000, false)]
+    #[case::collapsed_small_gain(100, 1_000, 99_990, 100_000, true)]
+    #[case::collapsed_large_gain(100, 1_000, 99_000, 100_000, false)]
+    #[case::collapsed_no_gain(100, 1_000, 100_000, 100_000, true)]
+    #[case::at_collapse_ratio(200, 1_000, 99_990, 100_000, false)]
+    fn tail_stop_needs_collapse_and_small_gain(
+        #[case] n_accept: u64,
+        #[case] peak_accept: u64,
+        #[case] wirelen: i64,
+        #[case] best: i64,
+        #[case] stops: bool,
+    ) {
+        assert_eq!(
+            stops_in_tail(n_accept, peak_accept, wirelen, best, 0.0005),
+            stops
+        );
+    }
 
     #[test]
     fn candidate_lists_do_not_scale_with_cell_type_count() {

@@ -334,8 +334,20 @@ impl PyContext {
     ///     timing_driven: Weight moves by RustSTA criticality on placed-wire estimates.
     ///     crit_norm: "required_time" (1 - s/D_req) or "wns_relaxed" (required times shifted by a failing WNS).
     ///     delay_model: "exact_search" (pip-graph shortest path) or "predicted" (Manhattan, as upstream).
-    #[pyo3(signature = (*, timing_driven, crit_norm, delay_model))]
-    fn refine(&mut self, timing_driven: bool, crit_norm: &str, delay_model: &str) -> PyResult<()> {
+    ///     tail_gain: Stop once the accept rate collapses and an iteration gains under this wirelength fraction; None keeps upstream's rule.
+    #[pyo3(signature = (*, timing_driven, crit_norm, delay_model, tail_gain=None))]
+    fn refine(
+        &mut self,
+        timing_driven: bool,
+        crit_norm: &str,
+        delay_model: &str,
+        tail_gain: Option<f64>,
+    ) -> PyResult<()> {
+        if let Some(gain) = tail_gain.filter(|gain| !(0.0..1.0).contains(gain)) {
+            return Err(PyValueError::new_err(format!(
+                "tail_gain {gain} is outside [0, 1). Pass a wirelength fraction such as 0.0005, or None for upstream's stop rule."
+            )));
+        }
         let delays = match delay_model {
             "exact_search" => RefineDelays::ExactSearch,
             "predicted" => RefineDelays::Predicted,
@@ -358,6 +370,7 @@ impl PyContext {
             timing_driven,
             crit_norm,
             delays,
+            tail_gain,
             ..RefineCfg::default()
         };
         refine_placement(&mut self.ctx, &cfg)

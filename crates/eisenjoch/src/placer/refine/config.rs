@@ -37,6 +37,10 @@ pub struct RefineCfg {
     pub temp: f64,
     /// Passes over every movable cell per outer iteration.
     pub inner_iters: usize,
+    /// Once an iteration accepts under a fifth of the peak accepted moves, stop at the first
+    /// iteration whose wirelength gain over the best so far is below this fraction.
+    /// `None` keeps upstream's stop rule alone.
+    pub tail_gain: Option<f64>,
 }
 
 impl Default for RefineCfg {
@@ -55,6 +59,7 @@ impl Default for RefineCfg {
             diameter: 3,
             temp: 1e-7,
             inner_iters: 15,
+            tail_gain: None,
         }
     }
 }
