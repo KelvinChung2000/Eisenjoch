@@ -6,6 +6,8 @@
 //! is available only while the site's bound BELs are of variant `v`.
 //! LUT A pins are site entries, so the site router skips them and the LUT pair rule decides.
 
+use std::sync::{Arc, Mutex};
+
 use rustc_hash::FxHashMap;
 
 use super::xc7_lut::{LutPin, LutPorts, LUT_CELL_TYPE};
@@ -115,6 +117,7 @@ struct TileSites {
     bels: Box<[Option<SiteBel>]>,
     site_bels: FxHashMap<u16, Box<[i32]>>,
     variant_pips: Box<[Option<SiteKey>]>,
+    routes: Mutex<RouteCache>,
 }
 
 #[derive(Clone, Copy)]
@@ -263,6 +266,7 @@ impl TileSites {
                 .map(|(site, bels)| (site, bels.into_boxed_slice()))
                 .collect(),
             variant_pips,
+            routes: Mutex::default(),
         })
     }
 
@@ -309,8 +313,25 @@ enum DemandKind {
 struct Demand {
     net: usize,
     kind: DemandKind,
-    routes: Vec<Route>,
+    routes: Arc<[Route]>,
 }
+
+/// The site routes of one demand, which depend only on the tile type and these fields.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RouteKey {
+    Sink {
+        variant: u8,
+        sink: Wire,
+        driver: Option<Wire>,
+    },
+    Exit {
+        variant: u8,
+        driver: Wire,
+    },
+    Driver(Wire),
+}
+
+type RouteCache = FxHashMap<RouteKey, Arc<[Route]>>;
 
 struct SiteProblem<'a> {
     wires: &'a FxHashMap<Wire, SiteWire>,
@@ -439,7 +460,7 @@ impl Search<'_> {
                 return self.solve(next + 1);
             }
         }
-        for route in &demand.routes {
+        for route in demand.routes.iter() {
             if self.claim(demand.net, route) {
                 if self.solve(next + 1) {
                     return true;
@@ -526,12 +547,14 @@ impl SiteRouter {
                 site_net
             })
             .collect();
+        let problem = SiteProblem {
+            wires: &sites.wires,
+            variant,
+        };
         route_site(
-            &SiteProblem {
-                wires: &sites.wires,
-                variant,
-            },
+            &problem,
             &nets,
+            &mut sites.routes.lock().expect("site route cache lock"),
         )
     }
 
@@ -559,12 +582,35 @@ impl SiteRouter {
     }
 }
 
-fn route_site(problem: &SiteProblem, nets: &[SiteNet]) -> bool {
+fn cached_routes(problem: &SiteProblem, cache: &mut RouteCache, key: RouteKey) -> Arc<[Route]> {
+    Arc::clone(cache.entry(key).or_insert_with(|| {
+        match key {
+            RouteKey::Sink { sink, driver, .. } => problem.sink_routes(sink, driver).into(),
+            RouteKey::Exit { driver, .. } => problem.exit_routes(driver).into(),
+            RouteKey::Driver(driver) => [Route {
+                wires: vec![driver],
+                via_entry: false,
+            }]
+            .into(),
+        }
+    }))
+}
+
+fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -> bool {
+    let variant = problem.variant;
     let mut demands = Vec::new();
     let mut exits = Vec::new();
     for (net, pins) in nets.iter().enumerate() {
         for &sink in &pins.sinks {
-            let routes = problem.sink_routes(sink, pins.driver);
+            let routes = cached_routes(
+                problem,
+                cache,
+                RouteKey::Sink {
+                    variant,
+                    sink,
+                    driver: pins.driver,
+                },
+            );
             if routes.is_empty() {
                 return false;
             }
@@ -576,17 +622,14 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet]) -> bool {
         }
         if let Some(driver) = pins.driver {
             let forced = pins.users > pins.sinks.len();
-            let routes = problem.exit_routes(driver);
+            let routes = cached_routes(problem, cache, RouteKey::Exit { variant, driver });
             if forced && routes.is_empty() {
                 return false;
             }
             demands.push(Demand {
                 net,
                 kind: DemandKind::Sink,
-                routes: vec![Route {
-                    wires: vec![driver],
-                    via_entry: false,
-                }],
+                routes: cached_routes(problem, cache, RouteKey::Driver(driver)),
             });
             exits.push(Demand {
                 net,
@@ -621,7 +664,7 @@ mod tests {
     const AMUX: Wire = 7;
     const FF5_Q: Wire = 8;
 
-    fn letter_a() -> FxHashMap<Wire, SiteWire> {
+    fn letter_a_pips() -> Vec<ClassifiedPip> {
         let pip = |class, src, dst| ClassifiedPip {
             class,
             src,
@@ -629,7 +672,7 @@ mod tests {
             variant: 0,
         };
         let internal = |src, dst| pip(XilinxPipClass::SiteInternal, src, dst);
-        site_wires([
+        vec![
             pip(XilinxPipClass::SiteEntry, FABRIC, AX),
             pip(XilinxPipClass::SiteExit, A, FABRIC),
             pip(XilinxPipClass::SiteExit, AMUX, FABRIC),
@@ -642,7 +685,11 @@ mod tests {
             internal(AX, FF_D),
             internal(AX, FF5_D),
             internal(FF5_Q, AMUX),
-        ])
+        ]
+    }
+
+    fn letter_a() -> FxHashMap<Wire, SiteWire> {
+        site_wires(letter_a_pips())
     }
 
     fn net(driver: Option<Wire>, sinks: &[Wire], users: usize) -> SiteNet {
@@ -669,9 +716,39 @@ mod tests {
                     wires: &wires,
                     variant: 0
                 },
-                &nets
+                &nets,
+                &mut RouteCache::default()
             ),
             routable
         );
+    }
+
+    #[rstest]
+    #[case::variant_zero_first(&[0, 1, 0, 1])]
+    #[case::variant_one_first(&[1, 0, 1, 0])]
+    fn shared_route_cache_keeps_variant_verdicts(#[case] variants: &[u8]) {
+        let o5_to_a_in_variant_one = ClassifiedPip {
+            class: XilinxPipClass::SiteInternal,
+            src: O5,
+            dst: A,
+            variant: 1,
+        };
+        let wires = site_wires(letter_a_pips().into_iter().chain([o5_to_a_in_variant_one]));
+        let nets = [net(Some(O5), &[], 1), net(Some(FF5_Q), &[], 1)];
+        let mut cache = RouteCache::default();
+        for &variant in variants {
+            assert_eq!(
+                route_site(
+                    &SiteProblem {
+                        wires: &wires,
+                        variant
+                    },
+                    &nets,
+                    &mut cache
+                ),
+                variant == 1,
+                "variant {variant}"
+            );
+        }
     }
 }
