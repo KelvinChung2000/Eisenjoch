@@ -100,7 +100,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
                     continue;
                 }
                 n_move += 1;
-                if try_swap_position(ctx, &mut cost, sta.as_ref(), cfg, cell, target, temp) {
+                if try_swap_position(ctx, &mut cost, cfg, cell, target, temp) {
                     n_accept += 1;
                 }
             }
@@ -116,7 +116,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
                     continue;
                 }
                 n_move += 1;
-                if try_swap_chain(ctx, &mut cost, sta.as_ref(), cfg, root, target, temp) {
+                if try_swap_chain(ctx, &mut cost, cfg, root, target, temp) {
                     n_accept += 1;
                 }
             }
@@ -257,7 +257,6 @@ fn random_bel_for_cell(
 fn try_swap_position(
     ctx: &mut Context,
     cost: &mut CostModel,
-    sta: Option<&StaSession>,
     cfg: &RefineCfg,
     cell: CellId,
     new_bel: BelId,
@@ -315,7 +314,7 @@ fn try_swap_position(
 
     let mut moved = vec![cell];
     moved.extend(other);
-    let staged = cost.stage(ctx, sta, cfg, &moved);
+    let staged = cost.stage(ctx, cfg, &moved);
     // Upstream's constraint-distance term is zero here: both cells are unclustered.
     let delta = weighted_delta(cost, &staged, cfg);
     if accept(ctx, delta, temp) {
@@ -332,7 +331,6 @@ fn try_swap_position(
 fn try_swap_chain(
     ctx: &mut Context,
     cost: &mut CostModel,
-    sta: Option<&StaSession>,
     cfg: &RefineCfg,
     root: CellId,
     new_base: BelId,
@@ -466,7 +464,7 @@ fn try_swap_chain(
         }
     }
 
-    let staged = cost.stage(ctx, sta, cfg, &disturbed);
+    let staged = cost.stage(ctx, cfg, &disturbed);
     let delta = weighted_delta(cost, &staged, cfg);
     if accept(ctx, delta, temp) {
         cost.commit(staged);
