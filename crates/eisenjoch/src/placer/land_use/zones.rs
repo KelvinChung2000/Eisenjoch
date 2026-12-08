@@ -6,27 +6,54 @@ use super::config::LutSites;
 
 pub(super) const MAX_RESOURCES: usize = 8;
 
-/// The BEL buckets that the movable rows occupy. Each bucket is one land-use resource.
+/// X inputs per flip-flop BEL of an xc7 slice: AX to DX serve its eight flip-flops.
+const X_INPUTS_PER_FF: f64 = 0.5;
+
+/// One land-use resource. `XInput` is the xc7 slice X input (AX to DX) that a flip-flop
+/// takes when its D pin is driven from outside its cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Resource {
+    Bucket(IdString),
+    XInput { ff: IdString },
+}
+
+impl Resource {
+    fn bels_and_share(self) -> (IdString, f64) {
+        match self {
+            Resource::Bucket(bucket) => (bucket, 1.0),
+            Resource::XInput { ff } => (ff, X_INPUTS_PER_FF),
+        }
+    }
+
+    pub fn describe(self, ctx: &Context) -> String {
+        match self {
+            Resource::Bucket(bucket) => ctx.name_of(bucket).to_owned(),
+            Resource::XInput { ff } => format!("{} X input", ctx.name_of(ff)),
+        }
+    }
+}
+
+/// The resources that the movable rows occupy.
 pub(super) struct Resources {
-    pub buckets: Vec<IdString>,
+    pub items: Vec<Resource>,
 }
 
 impl Resources {
-    pub fn index_of(&mut self, bucket: IdString) -> Result<usize, PlacerError> {
-        if let Some(r) = self.buckets.iter().position(|&b| b == bucket) {
+    pub fn index_of(&mut self, resource: Resource) -> Result<usize, PlacerError> {
+        if let Some(r) = self.items.iter().position(|&item| item == resource) {
             return Ok(r);
         }
-        if self.buckets.len() == MAX_RESOURCES {
+        if self.items.len() == MAX_RESOURCES {
             return Err(PlacerError::PlacementFailed(format!(
-                "land_use supports at most {MAX_RESOURCES} BEL buckets among movable cells"
+                "land_use supports at most {MAX_RESOURCES} resources among movable cells"
             )));
         }
-        self.buckets.push(bucket);
-        Ok(self.buckets.len() - 1)
+        self.items.push(resource);
+        Ok(self.items.len() - 1)
     }
 
     pub fn len(&self) -> usize {
-        self.buckets.len()
+        self.items.len()
     }
 }
 
@@ -67,14 +94,15 @@ impl TileCapacity {
         let height = ctx.chipdb().height() as usize;
         let k = resources.len();
         let mut cap = vec![0.0; width * height * k];
-        for (r, &bucket) in resources.buckets.iter().enumerate() {
+        for (r, resource) in resources.items.iter().enumerate() {
+            let (bucket, share) = resource.bels_and_share();
             for &bel in ctx.bucket_bel_list(bucket).iter() {
                 let view = ctx.bel(bel);
                 if !view.is_available() || !lut_sites.admits(view.name()) {
                     continue;
                 }
                 let loc = view.loc();
-                cap[(loc.y as usize * width + loc.x as usize) * k + r] += 1.0;
+                cap[(loc.y as usize * width + loc.x as usize) * k + r] += share;
             }
         }
         Self {

@@ -3,7 +3,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::context::Context;
+use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::CellId;
 use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
@@ -14,7 +14,7 @@ use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
 use super::timing::Timing;
 use super::transform::l1_transform;
-use super::zones::{Demand, Resources, TileCapacity, ZoneLevel};
+use super::zones::{Demand, Resource, Resources, TileCapacity, ZoneLevel};
 
 const HARD_ROW: f64 = 0.9;
 const PROLONG_FLOOR: f64 = 1e-3;
@@ -37,11 +37,14 @@ fn splitmix(mut x: u64) -> f64 {
     ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
+const XC7_FF_BUCKET: &str = "SLICE_FFX";
+
 fn row_demands(
     ctx: &Context,
     rows: &[CellId],
     resources: &mut Resources,
 ) -> Result<Vec<Demand>, PlacerError> {
+    let x_input_ff = (ctx.chipdb().uarch() == XILINX_UARCH).then(|| ctx.id(XC7_FF_BUCKET));
     rows.iter()
         .map(|&c| {
             let mut demand = Demand::default();
@@ -51,9 +54,17 @@ fn row_demands(
                 .get(&c)
                 .map(|cl| cl.constr_children.clone())
                 .unwrap_or_default();
+            let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
+            if children.is_empty() && Some(bucket) == x_input_ff {
+                let r = resources.index_of(Resource::XInput { ff: bucket })?;
+                demand
+                    .add(r)
+                    .map_err(|e| failed(format!("land_use X input: {e}")))?;
+            }
             for member in std::iter::once(c).chain(children) {
-                let r =
-                    resources.index_of(ctx.resolve_bucket(ctx.design.cell(member).cell_type))?;
+                let r = resources.index_of(Resource::Bucket(
+                    ctx.resolve_bucket(ctx.design.cell(member).cell_type),
+                ))?;
                 demand.add(r).map_err(|e| {
                     failed(format!(
                         "land_use: {} in cluster {}",
@@ -515,9 +526,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         .enumerate()
         .map(|(i, &c)| (c, i as u32))
         .collect();
-    let mut resources = Resources {
-        buckets: Vec::new(),
-    };
+    let mut resources = Resources { items: Vec::new() };
     let demand = row_demands(ctx, &rows, &mut resources)?;
     let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
     let mut timing = cfg
@@ -536,9 +545,9 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         "[land_use] {} rows, resources {:?}, nnz(A)={}, {:?}, setup {:.2}s",
         rows.len(),
         resources
-            .buckets
+            .items
             .iter()
-            .map(|&b| ctx.name_of(b).to_owned())
+            .map(|&resource| resource.describe(ctx))
             .collect::<Vec<_>>(),
         inter.a.compute_nnz(),
         inter.stats,
