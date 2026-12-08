@@ -8,6 +8,7 @@ pub mod live;
 pub mod metrics;
 pub mod output;
 pub mod packer;
+pub mod pcf;
 pub mod placer;
 pub mod plugin;
 pub mod router;

@@ -148,12 +148,24 @@ impl Context {
         self.package.as_ref().map(|p| p.name.as_str())
     }
 
+    /// Keep `bel` out of every bucket, so no placer chooses it. Explicit bindings still reach it.
+    pub fn prohibit_bel(&mut self, bel: BelId) {
+        self.prohibited_bels.insert(bel);
+        self.populate_bel_buckets();
+    }
+
+    pub fn is_bel_prohibited(&self, bel: BelId) -> bool {
+        self.prohibited_bels.contains(&bel)
+    }
+
     pub fn populate_bel_buckets(&mut self) {
         let mut lists: FxHashMap<IdString, Vec<BelId>> = FxHashMap::default();
         let admitted = |bel: &BelId| {
-            self.package
-                .as_ref()
-                .is_none_or(|package| package.admits(&self.chipdb, *bel))
+            !self.prohibited_bels.contains(bel)
+                && self
+                    .package
+                    .as_ref()
+                    .is_none_or(|package| package.admits(&self.chipdb, *bel))
         };
         for bel in self.chipdb.bels().filter(admitted) {
             let bucket_id = self.id_pool.intern(self.chipdb.bel_type(bel));
@@ -162,8 +174,8 @@ impl Context {
         self.bucket_bels = lists.into_iter().map(|(k, v)| (k, v.into())).collect();
     }
 
-    /// Populate the buckets unless that is done. They derive from the chipdb
-    /// alone, so a filled table is never stale.
+    /// Populate the buckets unless that is done. They derive from the chipdb, the package and the
+    /// prohibited BELs, and each setter repopulates, so a filled table is never stale.
     pub fn ensure_bel_buckets(&mut self) {
         if self.bucket_bels.is_empty() {
             self.populate_bel_buckets();

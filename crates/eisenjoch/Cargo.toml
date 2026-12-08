@@ -12,6 +12,7 @@ router-profile = ["dep:pprof", "dep:libc"]
 himbaechel-db = { workspace = true, features = ["mmap"] }
 rustc-hash = { workspace = true }
 radsort = "0.1"
+regex = "1.13"
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 log = { workspace = true }
 thiserror = { workspace = true }
@@ -79,6 +80,11 @@ required-features = ["test-utils"]
 [[test]]
 name = "packer_tests"
 path = "tests/packer_tests.rs"
+required-features = ["test-utils"]
+
+[[test]]
+name = "pcf_tests"
+path = "tests/pcf_tests.rs"
 required-features = ["test-utils"]
 
 [[test]]

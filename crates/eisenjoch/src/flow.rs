@@ -36,6 +36,8 @@ pub struct FlowOptions {
     pub chipdb: PathBuf,
     /// The synthesised Yosys JSON netlist.
     pub netlist: PathBuf,
+    /// FABulous physical constraints, applied before packing.
+    pub pcf: Option<PathBuf>,
     /// The clock target for every register clock; [`DEFAULT_TARGET_MHZ`] when `None`.
     pub freq_mhz: Option<f64>,
     pub seed: u64,
@@ -55,6 +57,7 @@ impl FlowOptions {
         Self {
             chipdb: chipdb.into(),
             netlist: netlist.into(),
+            pcf: None,
             freq_mhz: None,
             seed: 1,
             timing_driven: true,
@@ -84,6 +87,8 @@ pub enum FlowError {
     Chipdb { path: PathBuf, message: String },
     #[error("Read the netlist {path}: {message}")]
     Netlist { path: PathBuf, message: String },
+    #[error("Read the PCF {path}: {message}")]
+    Pcf { path: PathBuf, message: String },
     #[error("Pack the netlist: {0}")]
     Pack(String),
     #[error("Clock frequency must be positive and finite, got {0} MHz")]
@@ -148,6 +153,11 @@ pub fn run(
         .map_err(|error| netlist_error(format!("{error:#}")))?;
     cancelled()?;
 
+    if let Some(path) = &options.pcf {
+        for applied in apply_pcf(&mut ctx, path)? {
+            log(&applied);
+        }
+    }
     log("Packing");
     crate::packer::pack(&mut ctx, None).map_err(|error| FlowError::Pack(error.to_string()))?;
     ctx.publish_live(LiveProgress::bound("pack", None));
@@ -194,12 +204,29 @@ pub fn run(
     })
 }
 
+/// Parse and apply the PCF at `path`; returns one log line per command.
+fn apply_pcf(ctx: &mut Context, path: &Path) -> Result<Vec<String>, FlowError> {
+    let error = |message: String| FlowError::Pcf {
+        path: path.to_path_buf(),
+        message,
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    let commands = crate::pcf::parse(&text).map_err(|e| error(e.to_string()))?;
+    let applied = crate::pcf::apply(ctx, &commands).map_err(|e| error(e.to_string()))?;
+    Ok(applied.iter().map(ToString::to_string).collect())
+}
+
+/// The clock period, in ps, of a positive finite `freq_mhz`.
+pub fn clock_period_ps(freq_mhz: f64) -> DelayT {
+    (PS_PER_US / freq_mhz).round() as DelayT
+}
+
 /// Constrain every unconstrained net that drives a register clock pin; returns their names.
 pub fn constrain_clocks(ctx: &mut Context, freq_mhz: f64) -> Result<Vec<String>, FlowError> {
     if !(freq_mhz.is_finite() && freq_mhz > 0.0) {
         return Err(FlowError::Frequency(freq_mhz));
     }
-    let period_ps = (PS_PER_US / freq_mhz).round() as DelayT;
+    let period_ps = clock_period_ps(freq_mhz);
     let nets: Vec<NetId> = register_clock_nets(ctx)
         .map_err(StaSessionError::from)?
         .into_iter()

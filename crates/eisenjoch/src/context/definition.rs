@@ -25,6 +25,8 @@ pub struct Context {
     pub(super) cell_type_aliases: FxHashMap<IdString, IdString>,
     /// `None` keeps every pad site placeable.
     pub(super) package: Option<crate::chipdb::PackageSites>,
+    /// BELs no placer may choose, from PCF `prohibit_bel`.
+    pub(super) prohibited_bels: rustc_hash::FxHashSet<BelId>,
 
     pub(super) settings: FxHashMap<IdString, Property>,
     pub(super) speed_grade_idx: usize,
@@ -84,6 +86,7 @@ impl Context {
             bucket_bels: FxHashMap::default(),
             cell_type_aliases: FxHashMap::default(),
             package: None,
+            prohibited_bels: rustc_hash::FxHashSet::default(),
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
             pip_max_delays: std::sync::OnceLock::new(),
