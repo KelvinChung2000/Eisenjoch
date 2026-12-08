@@ -8,6 +8,7 @@ use ::eisenjoch::checkpoint;
 use ::eisenjoch::chipdb::ChipDb;
 use ::eisenjoch::common::DelayT;
 use ::eisenjoch::context::Context;
+use ::eisenjoch::flow::{self, FlowError};
 use ::eisenjoch::frontend::parse_json;
 use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
@@ -25,9 +26,8 @@ use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::router1::{Router1, Router1Cfg};
 use ::eisenjoch::sta::{
-    register_clock_nets, routed_back_annotation, CritNorm, Criticality, InterconnectModel,
-    InterconnectStage, PlacedEstimate, RustSta, StaSession, StaSessionError,
-    NOTIONAL_CLASSLESS_PIPS,
+    routed_back_annotation, CritNorm, Criticality, InterconnectModel, InterconnectStage,
+    PlacedEstimate, RustSta, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
 };
 use rustc_hash::FxHashMap;
 use std::path::Path;
@@ -494,25 +494,13 @@ impl PyContext {
         Ok(())
     }
 
-    /// Constrain every unconstrained net that drives a register clock pin; returns their names.
+    /// Constrain every unconstrained register clock net to `freq_mhz`; returns all register clock nets.
     #[pyo3(signature = (*, freq_mhz))]
     fn constrain_clocks(&mut self, freq_mhz: f64) -> PyResult<Vec<String>> {
-        let period_ps = clock_period_ps(freq_mhz)?;
-        let nets: Vec<NetId> = register_clock_nets(&self.ctx)
-            .map_err(|e| sta_error(StaSessionError::from(e)))?
-            .into_iter()
-            .filter(|&net| self.ctx.design.net(net).clock_constraint == 0)
-            .collect();
-        for &net in &nets {
-            self.ctx
-                .design
-                .net_edit(net)
-                .set_clock_constraint(period_ps);
-        }
-        Ok(nets
-            .iter()
-            .map(|&net| self.ctx.name_of(self.ctx.design.net(net).name).to_owned())
-            .collect())
+        flow::constrain_clocks(&mut self.ctx, freq_mhz).map_err(|e| match e {
+            FlowError::Timing(e) => sta_error(e),
+            e => PyValueError::new_err(e.to_string()),
+        })
     }
 
     /// Apply FABulous PCF commands to the unpacked design; returns one log line per command.

@@ -167,7 +167,7 @@ pub fn run(
         return Err(FlowError::NoClock);
     }
     log(&format!(
-        "Constrained {} to {target_mhz} MHz",
+        "Clocks {}, each without a constraint now at {target_mhz} MHz",
         if clocks.is_empty() {
             "no net".to_owned()
         } else {
@@ -221,19 +221,18 @@ pub fn clock_period_ps(freq_mhz: f64) -> DelayT {
     (PS_PER_US / freq_mhz).round() as DelayT
 }
 
-/// Constrain every unconstrained net that drives a register clock pin; returns their names.
+/// Constrain every unconstrained net that drives a register clock pin to `freq_mhz`; returns the
+/// names of all register clock nets, including those a PCF or an earlier call already constrained.
 pub fn constrain_clocks(ctx: &mut Context, freq_mhz: f64) -> Result<Vec<String>, FlowError> {
     if !(freq_mhz.is_finite() && freq_mhz > 0.0) {
         return Err(FlowError::Frequency(freq_mhz));
     }
     let period_ps = clock_period_ps(freq_mhz);
-    let nets: Vec<NetId> = register_clock_nets(ctx)
-        .map_err(StaSessionError::from)?
-        .into_iter()
-        .filter(|&net| ctx.design.net(net).clock_constraint == 0)
-        .collect();
+    let nets = register_clock_nets(ctx).map_err(StaSessionError::from)?;
     for &net in &nets {
-        ctx.design.net_edit(net).set_clock_constraint(period_ps);
+        if ctx.design.net(net).clock_constraint == 0 {
+            ctx.design.net_edit(net).set_clock_constraint(period_ps);
+        }
     }
     Ok(nets
         .iter()

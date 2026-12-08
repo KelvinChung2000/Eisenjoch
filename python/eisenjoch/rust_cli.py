@@ -259,7 +259,8 @@ def main(
             raise typer.Exit(1)
         if verbose:
             typer.echo(
-                f"Constrained {', '.join(clocks) or 'no net'} to {target_mhz} MHz"
+                f"Clocks {', '.join(clocks) or 'none'}, each without a constraint "
+                f"now at {target_mhz} MHz"
             )
 
     if sdc is not None:

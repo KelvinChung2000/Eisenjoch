@@ -72,3 +72,17 @@ fn a_clock_target_must_be_positive_and_finite(#[case] mhz: f64) {
     assert_eq!(lines, ["Packing"]);
     assert_eq!(live.latest().unwrap().frame.phase, "pack");
 }
+
+#[test]
+fn a_pcf_frequency_clocks_the_flow_without_a_default() {
+    let report = tempfile::NamedTempFile::new().expect("temp file");
+    let mut options = FlowOptions::new(fixture("fabulous.bin"), fixture("fabulous_two_flops.json"));
+    options.pcf = Some(fixture("fabulous_two_flops.pcf"));
+    options.report = Some(report.path().to_path_buf());
+    let summary = run(&options, None, &mut |_| {}).expect("flow");
+    assert_eq!(summary.clocks, ["clk_i"]);
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(report.path()).expect("report"))
+            .expect("JSON");
+    assert_eq!(report["fmax"]["clk_i"]["constraint"], 25.0);
+}
