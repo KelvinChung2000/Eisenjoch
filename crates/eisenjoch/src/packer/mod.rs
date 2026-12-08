@@ -33,6 +33,20 @@ pub enum PackerError {
         bel: String,
         fault: BindingFault,
     },
+
+    #[error("Top-level port {port}: {fault}")]
+    TopLevelPort { port: String, fault: PadFault },
+}
+
+/// Why a top-level port does not reach exactly one IO cell through its PAD port.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PadFault {
+    #[error("it connects to {0}, which is not a PAD port")]
+    NotPad(String),
+    #[error("it connects to the PAD ports of both {0} and {1}")]
+    TwoPads(String, String),
+    #[error("no IO cell connects to it through a PAD port. Run iopadmap in Yosys")]
+    NoPad,
 }
 
 /// Why a cell's BEL binding cannot hold after packing.

@@ -7,13 +7,15 @@
 use std::collections::BTreeMap;
 
 use super::helpers::{connect_port, disconnect_port};
-use super::{BindingFault, PackerError};
+use super::{passes, BindingFault, PackerError, PadFault};
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::{BelPin, Context};
-use crate::netlist::{CellId, NetId, PortType, Property};
+use crate::frontend::IO_CELL_PREFIX;
+use crate::netlist::{CellId, CellPin, NetId, PortType, Property};
 
 pub const UARCH: &str = "FABulous";
+const PAD_PORT: &str = "PAD";
 const LC_TYPE: &str = "FABULOUS_LC";
 const LC_INIT_BITS: usize = 16;
 const PASS_THROUGH_I0_INIT: &str = "1010101010101010";
@@ -97,6 +99,61 @@ pub fn pack_fabulous(ctx: &mut Context) -> Result<(), PackerError> {
     drive_far_constants(ctx, GND_NET, '0')?;
     drive_far_constants(ctx, VCC_NET, '1')?;
     Ok(())
+}
+
+/// Delete every top-level port pseudo-buffer once each reaches exactly one IO cell's PAD port.
+///
+/// The fabric has no BEL for a pseudo-buffer, so the iopadmap IO cell carries the port.
+pub fn remove_pad_buffers(ctx: &mut Context) -> Result<(), PackerError> {
+    for buffer in passes::nextpnr_iobs(ctx) {
+        pad_peer(ctx, buffer)?;
+    }
+    passes::remove_nextpnr_iobs(ctx)?;
+    Ok(())
+}
+
+/// The iopadmap IO cell whose PAD port shares a net with the pseudo-buffer `buffer`.
+///
+/// Fails when a net of the buffer reaches a port other than PAD, the PAD ports of two cells, or no
+/// PAD port.
+pub fn pad_peer(ctx: &Context, buffer: CellId) -> Result<CellId, PackerError> {
+    let pad = ctx.id(PAD_PORT);
+    let cell = ctx.design.cell(buffer);
+    let port = ctx
+        .name_of(cell.name)
+        .trim_start_matches(IO_CELL_PREFIX)
+        .to_owned();
+    let pin_name = |pin: CellPin| {
+        format!(
+            "{}.{}",
+            ctx.name_of(ctx.design.cell(pin.cell).name),
+            ctx.name_of(pin.port)
+        )
+    };
+    let fault = |fault| PackerError::TopLevelPort {
+        port: port.clone(),
+        fault,
+    };
+    let mut peer: Option<CellId> = None;
+    for net in cell.ports().keys().filter_map(|&name| cell.port_net(name)) {
+        let net = ctx.design.net(net);
+        let pins = net.driver().into_iter().chain(net.users().iter().copied());
+        for pin in pins.filter(|pin| pin.is_connected() && pin.cell != buffer) {
+            if pin.port != pad {
+                return Err(fault(PadFault::NotPad(pin_name(pin))));
+            }
+            match peer {
+                Some(found) if found != pin.cell => {
+                    return Err(fault(PadFault::TwoPads(
+                        pin_name(CellPin::new(found, pad)),
+                        pin_name(pin),
+                    )));
+                }
+                _ => peer = Some(pin.cell),
+            }
+        }
+    }
+    peer.ok_or_else(|| fault(PadFault::NoPad))
 }
 
 fn drive_far_constants(

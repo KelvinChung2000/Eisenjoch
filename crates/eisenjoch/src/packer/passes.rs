@@ -117,19 +117,8 @@ pub fn pack_io(ctx: &mut Context) -> Result<(), PackerError> {
 /// upstream `HimbaechelHelpers::remove_nextpnr_iobs`, without its top-level
 /// port-type check. Returns the number removed.
 pub fn remove_nextpnr_iobs(ctx: &mut Context) -> Result<usize, PackerError> {
-    let pseudo_types = [
-        ctx.id("$nextpnr_IBUF"),
-        ctx.id("$nextpnr_OBUF"),
-        ctx.id("$nextpnr_IOBUF"),
-    ];
     let pseudo_ports = [ctx.id("I"), ctx.id("O"), ctx.id("IO")];
-
-    let victims: Vec<CellId> = ctx
-        .design
-        .iter_alive_cells()
-        .filter(|(_, cell)| pseudo_types.contains(&cell.cell_type))
-        .map(|(idx, _)| idx)
-        .collect();
+    let victims = nextpnr_iobs(ctx);
 
     for idx in &victims {
         for &port in &pseudo_ports {
@@ -155,6 +144,20 @@ pub fn remove_nextpnr_iobs(ctx: &mut Context) -> Result<usize, PackerError> {
     }
 
     Ok(victims.len())
+}
+
+/// The alive `$nextpnr_IBUF`, `OBUF` and `IOBUF` pseudo-cells the frontend made for top-level ports.
+pub fn nextpnr_iobs(ctx: &Context) -> Vec<CellId> {
+    let pseudo_types = [
+        ctx.id("$nextpnr_IBUF"),
+        ctx.id("$nextpnr_OBUF"),
+        ctx.id("$nextpnr_IOBUF"),
+    ];
+    ctx.design
+        .iter_alive_cells()
+        .filter(|(_, cell)| pseudo_types.contains(&cell.cell_type))
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 /// A (cell type, port) pair. Upstream's `CellTypePort`.

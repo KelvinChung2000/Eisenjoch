@@ -29,7 +29,7 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
     passes::pack_constants(ctx)?;
     match ctx.chipdb().uarch() {
         fabulous::UARCH => {
-            passes::pack_io(ctx)?;
+            fabulous::remove_pad_buffers(ctx)?;
             passes::pack_bufg(ctx)?;
             return fabulous::pack_fabulous(ctx);
         }

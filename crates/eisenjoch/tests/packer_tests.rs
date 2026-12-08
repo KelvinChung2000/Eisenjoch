@@ -563,3 +563,72 @@ fn fabulous_flop_chain_keeps_one_register_per_flop(#[case] flops: usize) {
     pack_default(&mut ctx).expect("pack");
     assert_eq!(registered_stages(&ctx, lut), flops);
 }
+
+use eisenjoch::flow::{place, FlowOptions};
+use eisenjoch::packer::PadFault;
+
+const FABULOUS_IO: &str = "IO_1_bidirectional_frame_config_pass";
+
+/// A `$nextpnr_IBUF` for top-level port `port` whose net reaches each `(cell, port)` peer.
+fn top_input(ctx: &mut Context, port: &str, peers: &[(&str, &str)]) -> CellId {
+    let buffer = common::add_cell(ctx, &format!("$io${port}"), "$nextpnr_IBUF");
+    let net = common::add_net(ctx, port);
+    common::drive(ctx, net, buffer, "O");
+    for &(cell, pin) in peers {
+        let peer = match ctx.design.cell_by_name(ctx.id(cell)) {
+            Some(peer) => peer,
+            None => common::add_cell(ctx, cell, FABULOUS_IO),
+        };
+        common::sink_as(ctx, net, peer, pin, PortType::InOut);
+    }
+    buffer
+}
+
+#[test]
+fn fabulous_pad_buffers_leave_only_placeable_io_cells() {
+    let mut ctx = fabulous_context();
+    top_input(&mut ctx, "din", &[("din_pad", "PAD")]);
+    let dout_pad = common::add_cell(&mut ctx, "dout_pad", FABULOUS_IO);
+    let dout = common::add_net(&mut ctx, "dout");
+    common::drive(&mut ctx, dout, dout_pad, "PAD");
+    let obuf = common::add_cell(&mut ctx, "$io$dout", "$nextpnr_OBUF");
+    common::sink(&mut ctx, dout, obuf, "I");
+
+    pack_default(&mut ctx).expect("pack");
+    let types: Vec<&str> = ctx
+        .design
+        .iter_alive_cells()
+        .map(|(_, cell)| ctx.name_of(cell.cell_type))
+        .collect();
+    assert!(
+        types
+            .iter()
+            .all(|t| !t.starts_with("$nextpnr_") && *t != "IOB"),
+        "pseudo-buffers survive packing: {types:?}"
+    );
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
+    let mut options = FlowOptions::new(path, "unused.json");
+    options.timing_driven = false;
+    place(&mut ctx, &options).expect("both IO cells take IO BELs");
+}
+
+#[rstest]
+#[case::no_peer(&[], PadFault::NoPad)]
+#[case::not_a_pad(&[("pad", "O")], PadFault::NotPad("pad.O".into()))]
+#[case::two_pads(
+    &[("pad_a", "PAD"), ("pad_b", "PAD")],
+    PadFault::TwoPads("pad_a.PAD".into(), "pad_b.PAD".into())
+)]
+fn fabulous_pad_buffer_without_one_pad_peer_is_rejected(
+    #[case] peers: &[(&str, &str)],
+    #[case] expected: PadFault,
+) {
+    let mut ctx = fabulous_context();
+    top_input(&mut ctx, "din", peers);
+    match pack_default(&mut ctx) {
+        Err(PackerError::TopLevelPort { port, fault }) => {
+            assert_eq!((port.as_str(), fault), ("din", expected));
+        }
+        other => panic!("expected a TopLevelPort error, got {other:?}"),
+    }
+}
