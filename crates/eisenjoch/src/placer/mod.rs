@@ -16,7 +16,7 @@ pub mod sa;
 pub mod type_aware;
 pub mod validate;
 
-pub use refine::{refine_placement, RefineCfg, RefineStats};
+pub use refine::{refine_placement, RefineCfg, RefineDelays, RefineStats};
 
 pub use electro_place::PlacerElectro;
 pub use heap::PlacerHeap;

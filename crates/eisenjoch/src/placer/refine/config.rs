@@ -1,5 +1,14 @@
 use crate::sta::CritNorm;
 
+/// Interconnect delays behind the criticalities refinement re-times each outer iteration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefineDelays {
+    /// Shortest pip-graph delay per connection.
+    ExactSearch,
+    /// [`crate::context::Context::predict_arc_delay`], as upstream `placer1` times with `predictArcDelay`.
+    Predicted,
+}
+
 /// Upstream `Placer1Cfg` with its defaults, restricted to what refinement reads.
 /// `net_share_weight` is omitted: upstream defaults it to 0, which zeroes the
 /// whole `nets_by_tile` term.
@@ -10,6 +19,7 @@ pub struct RefineCfg {
     /// Exponent applied to criticality, so near-critical arcs dominate.
     pub crit_exp: f64,
     pub crit_norm: CritNorm,
+    pub delays: RefineDelays,
     /// Blend between timing (`lambda`) and wirelength (`1 - lambda`).
     pub lambda: f64,
     pub hpwl_scale_x: i32,
@@ -35,6 +45,7 @@ impl Default for RefineCfg {
             constraint_weight: 10.0,
             crit_exp: 8.0,
             crit_norm: CritNorm::RequiredTime,
+            delays: RefineDelays::ExactSearch,
             lambda: 0.5,
             hpwl_scale_x: 1,
             hpwl_scale_y: 1,

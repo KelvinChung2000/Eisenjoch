@@ -12,11 +12,11 @@ use crate::netlist::CellId;
 use crate::netlist::NetId;
 use crate::placer::PlacerError;
 use crate::sta::{
-    InterconnectModel, InterconnectStage, PlacedEstimate, StaSession, StaSessionError,
-    NOTIONAL_CLASSLESS_PIPS,
+    DelayBounds, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
+    StaSessionError, NOTIONAL_CLASSLESS_PIPS,
 };
 
-use super::config::{RefineCfg, RefineStats};
+use super::config::{RefineCfg, RefineDelays, RefineStats};
 use super::cost::CostModel;
 
 const EXIT_TEMPERATURE: f64 = 1e-7;
@@ -58,7 +58,16 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
             let model =
                 InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
                     .map_err(StaSessionError::from)?;
-            Some(StaSession::build(ctx, model, InterconnectStage::Placed)?)
+            Some(match cfg.delays {
+                RefineDelays::ExactSearch => {
+                    StaSession::build(ctx, model, InterconnectStage::Placed)?
+                }
+                RefineDelays::Predicted => {
+                    let mut sta = StaSession::build_ideal(ctx, model)?;
+                    sta.set_connection_delays(&predicted_delays(ctx, &sta, &nets)?)?;
+                    sta
+                }
+            })
         }
         false => None,
     };
@@ -155,7 +164,15 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         }
 
         if let Some(sta) = &mut sta {
-            sta.update_nets(ctx, InterconnectStage::Placed, &nets)?;
+            match cfg.delays {
+                RefineDelays::ExactSearch => {
+                    sta.update_nets(ctx, InterconnectStage::Placed, &nets)?;
+                }
+                RefineDelays::Predicted => {
+                    let delays = predicted_delays(ctx, sta, &nets)?;
+                    sta.set_connection_delays(&delays)?;
+                }
+            }
         }
         // Criticalities have moved, and a full rebuild stops rounding drift.
         cost.refresh(ctx, sta.as_ref(), cfg);
@@ -164,6 +181,30 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
     stats.wirelen_after = cost.wirelen;
     stats.timing.cost_after = cost.timing;
     Ok(stats)
+}
+
+/// Every timed connection at [`Context::predict_arc_delay`], the estimate the move cost
+/// uses, as upstream `placer1` times with `predictArcDelay`.
+fn predicted_delays(
+    ctx: &Context,
+    sta: &StaSession,
+    nets: &[NetId],
+) -> Result<Vec<(NetSink, DelayBounds)>, StaSessionError> {
+    let mut delays = Vec::new();
+    for &net in nets {
+        let users = ctx.design.net(net).users();
+        for user in sta.timed_users(net)? {
+            let delay = ctx.predict_arc_delay(net, users[user as usize]);
+            delays.push((
+                NetSink { net, user },
+                DelayBounds {
+                    early_ps: delay,
+                    late_ps: delay,
+                },
+            ));
+        }
+    }
+    Ok(delays)
 }
 
 /// Bels within `diameter` of the cell, drawn uniformly; `force_z` pins the

@@ -6,4 +6,4 @@ mod config;
 mod cost;
 
 pub use algorithm::refine_placement;
-pub use config::{RefineCfg, RefineStats, RefineTiming};
+pub use config::{RefineCfg, RefineDelays, RefineStats, RefineTiming};

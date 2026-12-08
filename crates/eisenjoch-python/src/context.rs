@@ -21,7 +21,7 @@ use ::eisenjoch::placer::land_use::{CriticalityEstimate, LandUseCfg, PlacerLandU
 use ::eisenjoch::placer::opt_trans::config::InitStrategy;
 use ::eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use ::eisenjoch::placer::sa::{PlacerSa, PlacerSaCfg};
-use ::eisenjoch::placer::{refine_placement, Placer, PlacerPipeline, RefineCfg};
+use ::eisenjoch::placer::{refine_placement, Placer, PlacerPipeline, RefineCfg, RefineDelays};
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::router1::{Router1, Router1Cfg};
@@ -333,8 +333,18 @@ impl PyContext {
     /// Args:
     ///     timing_driven: Weight moves by RustSTA criticality on placed-wire estimates.
     ///     crit_norm: "required_time" (1 - s/D_req) or "wns_relaxed" (required times shifted by a failing WNS).
-    #[pyo3(signature = (*, timing_driven, crit_norm))]
-    fn refine(&mut self, timing_driven: bool, crit_norm: &str) -> PyResult<()> {
+    ///     delay_model: "exact_search" (pip-graph shortest path) or "predicted" (Manhattan, as upstream).
+    #[pyo3(signature = (*, timing_driven, crit_norm, delay_model))]
+    fn refine(&mut self, timing_driven: bool, crit_norm: &str, delay_model: &str) -> PyResult<()> {
+        let delays = match delay_model {
+            "exact_search" => RefineDelays::ExactSearch,
+            "predicted" => RefineDelays::Predicted,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "Unknown delay_model: {other}. Available: exact_search, predicted"
+                )))
+            }
+        };
         let crit_norm = match crit_norm {
             "required_time" => CritNorm::RequiredTime,
             "wns_relaxed" => CritNorm::WnsRelaxed,
@@ -347,6 +357,7 @@ impl PyContext {
         let cfg = RefineCfg {
             timing_driven,
             crit_norm,
+            delays,
             ..RefineCfg::default()
         };
         refine_placement(&mut self.ctx, &cfg)

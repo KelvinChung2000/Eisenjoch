@@ -290,7 +290,11 @@ def main(
 
         if verbose:
             typer.echo(f"Running refinement (timing-driven: {timing_driven})...")
-        ctx.refine(timing_driven=timing_driven, crit_norm="wns_relaxed")
+        ctx.refine(
+            timing_driven=timing_driven,
+            crit_norm="wns_relaxed",
+            delay_model="exact_search",
+        )
         snapshot("2-refined")
 
         if verbose:
