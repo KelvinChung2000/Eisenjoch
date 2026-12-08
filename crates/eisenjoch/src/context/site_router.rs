@@ -500,10 +500,7 @@ impl SiteRouter {
                 if !net.has_driver() {
                     continue;
                 }
-                let site_net = nets.entry(net_id).or_insert_with(|| SiteNet {
-                    users: net.users().iter().filter(|user| user.is_valid()).count(),
-                    ..SiteNet::default()
-                });
+                let site_net = nets.entry(net_id).or_default();
                 let drives = net
                     .driver()
                     .is_some_and(|d| d.cell == cell_id && d.port == port);
@@ -514,7 +511,21 @@ impl SiteRouter {
                 }
             }
         }
-        let nets: Vec<SiteNet> = nets.into_values().collect();
+        let nets: Vec<SiteNet> = nets
+            .into_iter()
+            .map(|(net_id, mut site_net)| {
+                let enough = site_net.sinks.len() + 1;
+                site_net.users = ctx
+                    .design
+                    .net(net_id)
+                    .users()
+                    .iter()
+                    .filter(|user| user.is_valid())
+                    .take(enough)
+                    .count();
+                site_net
+            })
+            .collect();
         route_site(
             &SiteProblem {
                 wires: &sites.wires,
