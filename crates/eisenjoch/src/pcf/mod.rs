@@ -4,7 +4,7 @@
 
 mod apply;
 
-pub use apply::{apply, Applied, ApplyError, ApplyFault};
+pub use apply::{apply, Applied, ApplyError, ApplyFault, Element};
 
 use regex::Regex;
 use thiserror::Error;

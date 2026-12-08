@@ -1,11 +1,17 @@
 mod common;
 
-use eisenjoch::chipdb::{BelId, ChipDb};
+use eisenjoch::chipdb::{BelId, ChipDb, PipId, WireId};
 use eisenjoch::context::Context;
-use eisenjoch::flow::{place, FlowOptions};
+use eisenjoch::flow::{place, route, FlowOptions};
+use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, PortType, Property};
+use eisenjoch::output::routed_json::{pip_name, wire_name};
 use eisenjoch::packer::pack_default;
-use eisenjoch::pcf::{apply, parse, ApplyError, Command, Located, ParseFault, PlugArc, PlugPort};
+use eisenjoch::pcf::{
+    apply, parse, ApplyError, Command, Element, Located, ParseFault, PlugArc, PlugPort,
+};
+use eisenjoch::router::net::collect_routable_nets;
+use eisenjoch::router::validate::validate_all_routed;
 use rstest::rstest;
 
 const FABULOUS_IO: &str = "IO_1_bidirectional_frame_config_pass";
@@ -203,7 +209,9 @@ fn set_cell_binds_a_lut_to_its_lc_after_packing() {
 #[case::bel_taken("set_io din X0Y1/A\nset_cell other_pad X0Y1/A", 2, "BelTaken")]
 #[case::prohibits_constrained("set_io din X0Y1/A\nprohibit_bel X0Y1/A", 2, "BelTaken")]
 #[case::prohibited_target("prohibit_bel X0Y1/A\nset_io din X0Y1/A", 2, "Prohibited")]
-#[case::no_match("prohibit_bel X99Y.*", 1, "NoMatch")]
+#[case::no_bel_match("prohibit_bel X99Y.*", 1, "NoMatch { kind: Bel")]
+#[case::no_wire_match("prohibit_wire X99Y.*", 1, "NoMatch { kind: Wire")]
+#[case::no_pip_match("prohibit_pip X99Y.*", 1, "NoMatch { kind: Pip")]
 #[case::pseudo_plug("set_pseudo_plug din_pad --port PAD:X0Y1/A", 1, "Unsupported")]
 fn rejects_commands_the_design_cannot_take(
     #[case] text: &str,
@@ -236,4 +244,90 @@ fn rejects_a_chipdb_that_is_not_fabulous() {
         applied(&mut ctx, "set_frequency clk 10"),
         Err(ApplyError::Uarch(_))
     ));
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The two-flop design under its fixture PCF plus `extra`, packed, placed and routed.
+fn routed_two_flops(extra: &str) -> Context {
+    let mut ctx = fabulous_context();
+    let json = std::fs::read_to_string(fixture("fabulous_two_flops.json")).expect("netlist");
+    ctx.design = parse_json(&json, &ctx.id_pool).expect("parses");
+    let pcf = std::fs::read_to_string(fixture("fabulous_two_flops.pcf")).expect("PCF");
+    applied(&mut ctx, &format!("{pcf}\n{extra}")).expect("applies");
+    pack_default(&mut ctx).expect("pack");
+    let mut options = FlowOptions::new(fixture("fabulous.bin"), "unused.json");
+    options.timing_driven = false;
+    place(&mut ctx, &options).expect("places");
+    let nets = collect_routable_nets(&ctx);
+    route(&mut ctx, &options, &nets).expect("routes");
+    ctx
+}
+
+/// A node one routed net passes through, with the pip that enters it: neither a pin wire nor a source.
+fn through_hop(ctx: &Context) -> (WireId, PipId) {
+    let chipdb = ctx.chipdb();
+    ctx.nets()
+        .flat_map(|net| {
+            let routes = net.wires();
+            routes.iter().filter_map(move |(&wire, pm)| {
+                let pip = pm.pip?;
+                routes
+                    .values()
+                    .any(|next| next.pip.is_some_and(|out| chipdb.pip_src_wire(out) == wire))
+                    .then_some((wire, pip))
+            })
+        })
+        .next()
+        .expect("a routed net with a hop")
+}
+
+fn bound_wires_and_pips(ctx: &Context) -> (Vec<WireId>, Vec<PipId>) {
+    let wires = ctx
+        .nets()
+        .flat_map(|net| net.wires().keys().copied())
+        .collect();
+    let pips = ctx
+        .nets()
+        .flat_map(|net| net.wires().values().filter_map(|pm| pm.pip))
+        .collect();
+    (wires, pips)
+}
+
+#[rstest]
+#[case::wire(Element::Wire)]
+#[case::pip(Element::Pip)]
+fn the_router_detours_around_a_prohibited_hop(#[case] kind: Element) {
+    let (wire, pip) = through_hop(&routed_two_flops(""));
+    let ctx = fabulous_context();
+    let command = match kind {
+        Element::Wire => format!("prohibit_wire {}", regex::escape(&wire_name(&ctx, wire))),
+        Element::Pip => format!("prohibit_pip {}", regex::escape(&pip_name(&ctx, pip))),
+        Element::Bel => unreachable!("BEL prohibition has its own test"),
+    };
+    let detoured = routed_two_flops(&command);
+    validate_all_routed(&detoured).expect("valid routing");
+    let (wires, pips) = bound_wires_and_pips(&detoured);
+    assert!(
+        !pips.contains(&pip),
+        "{command} still routes through the pip"
+    );
+    if kind == Element::Wire {
+        assert!(!wires.contains(&wire), "{command} still binds the wire");
+    }
+}
+
+#[test]
+fn validation_rejects_a_route_through_a_prohibited_wire() {
+    let mut ctx = routed_two_flops("");
+    let (wire, _) = through_hop(&ctx);
+    ctx.prohibit_wire(wire);
+    let error = validate_all_routed(&ctx)
+        .expect_err("prohibited wire is bound")
+        .to_string();
+    assert!(error.contains("wires a PCF prohibits"), "{error}");
 }

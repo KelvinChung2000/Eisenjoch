@@ -373,12 +373,12 @@ fn net_bit(net: NetId) -> u32 {
     net.slot() + 2
 }
 
-pub(crate) fn bel_name(ctx: &Context, bel: BelId) -> String {
+pub fn bel_name(ctx: &Context, bel: BelId) -> String {
     let chipdb = ctx.chipdb();
     format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
 }
 
-pub(crate) fn wire_name(ctx: &Context, wire: WireId) -> String {
+pub fn wire_name(ctx: &Context, wire: WireId) -> String {
     let chipdb = ctx.chipdb();
     format!(
         "{}/{}",
@@ -387,7 +387,7 @@ pub(crate) fn wire_name(ctx: &Context, wire: WireId) -> String {
     )
 }
 
-pub(crate) fn pip_name(ctx: &Context, pip: PipId) -> String {
+pub fn pip_name(ctx: &Context, pip: PipId) -> String {
     let chipdb = ctx.chipdb();
     format!(
         "{}/{}/{}",

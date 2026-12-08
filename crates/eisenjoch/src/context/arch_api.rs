@@ -76,13 +76,38 @@ impl Context {
         self.validity_check = Some(check);
     }
 
-    /// `checkPipAvail`: whether a router may use `pip` given the BELs bound now. Every pip
-    /// is available until [`Self::set_site_router`] installs the Himbächel xilinx rule.
+    /// `checkPipAvail`: whether a router may use `pip` given the BELs bound now. A prohibited
+    /// pip is never available. Otherwise every pip is available until [`Self::set_site_router`]
+    /// installs the Himbächel xilinx rule.
     #[inline]
     pub fn check_pip_avail(&self, pip: PipId) -> bool {
-        self.site_router
-            .as_ref()
-            .is_none_or(|router| router.check_pip_avail(self, pip))
+        !self.prohibited_pips.contains(&pip)
+            && self
+                .site_router
+                .as_ref()
+                .is_none_or(|router| router.check_pip_avail(self, pip))
+    }
+
+    /// Keep every net off the node of `wire`, by prohibiting each pip into or out of it.
+    pub fn prohibit_wire(&mut self, wire: WireId) {
+        let node = self.chipdb.canonical_wire(wire);
+        self.prohibited_wires.insert(node);
+        let pips = &mut self.prohibited_pips;
+        self.chipdb.pips_uphill_cb(node, |pip| {
+            pips.insert(pip);
+        });
+        self.chipdb.pips_downhill_cb(node, |pip| {
+            pips.insert(pip);
+        });
+    }
+
+    pub fn is_wire_prohibited(&self, wire: WireId) -> bool {
+        self.prohibited_wires.contains(&wire)
+    }
+
+    /// Make `pip` unavailable to every router.
+    pub fn prohibit_pip(&mut self, pip: PipId) {
+        self.prohibited_pips.insert(pip);
     }
 
     /// Install the Himbächel xilinx site rule that [`Self::check_pip_avail`] consults.

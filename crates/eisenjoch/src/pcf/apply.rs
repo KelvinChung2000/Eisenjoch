@@ -1,14 +1,15 @@
 use std::fmt;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
 
 use super::{Command, Located, NamePattern};
-use crate::chipdb::BelId;
+use crate::chipdb::{BelId, PipId, WireId};
 use crate::context::Context;
 use crate::flow::clock_period_ps;
 use crate::frontend::IO_CELL_PREFIX;
 use crate::netlist::{CellId, Property};
+use crate::output::routed_json::{bel_name, pip_name};
 use crate::packer::fabulous::{self, pad_peer};
 use crate::packer::PackerError;
 
@@ -49,18 +50,46 @@ pub enum ApplyFault {
     },
     #[error("BEL {0} is prohibited")]
     Prohibited(String),
-    #[error("no BEL matches '{0}'")]
-    NoMatch(String),
+    #[error("no {kind} matches '{pattern}'")]
+    NoMatch { kind: Element, pattern: String },
     #[error("{0} is not supported yet")]
     Unsupported(&'static str),
+}
+
+/// The chipdb element a `prohibit_*` command names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Element {
+    Bel,
+    Wire,
+    Pip,
+}
+
+impl fmt::Display for Element {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Bel => "BEL",
+            Self::Wire => "wire",
+            Self::Pip => "pip",
+        })
+    }
 }
 
 /// What one command changed, for the log.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
-    Bel { cell: String, bel: String },
-    Frequency { net: String, mhz: f64 },
-    ProhibitedBels { pattern: String, count: usize },
+    Bel {
+        cell: String,
+        bel: String,
+    },
+    Frequency {
+        net: String,
+        mhz: f64,
+    },
+    Prohibited {
+        kind: Element,
+        pattern: String,
+        count: usize,
+    },
 }
 
 impl fmt::Display for Applied {
@@ -68,9 +97,11 @@ impl fmt::Display for Applied {
         match self {
             Self::Bel { cell, bel } => write!(f, "Constrained {cell} to BEL {bel}"),
             Self::Frequency { net, mhz } => write!(f, "Constrained {net} to {mhz} MHz"),
-            Self::ProhibitedBels { pattern, count } => {
-                write!(f, "Prohibited {count} BELs matching '{pattern}'")
-            }
+            Self::Prohibited {
+                kind,
+                pattern,
+                count,
+            } => write!(f, "Prohibited {count} {kind}s matching '{pattern}'"),
         }
     }
 }
@@ -143,15 +174,22 @@ fn apply_one(
             })
         }
         Command::ProhibitBel(pattern) => prohibit_bels(ctx, pattern, taken),
-        Command::ProhibitWire(_) => Err(ApplyFault::Unsupported("prohibit_wire")),
-        Command::ProhibitPip(_) => Err(ApplyFault::Unsupported("prohibit_pip")),
+        Command::ProhibitWire(pattern) => {
+            let nodes = matching_nodes(ctx, pattern)?;
+            for &node in &nodes {
+                ctx.prohibit_wire(node);
+            }
+            Ok(prohibited(Element::Wire, pattern, nodes.len()))
+        }
+        Command::ProhibitPip(pattern) => {
+            let pips = matching(Element::Pip, pattern, matching_pips(ctx, pattern))?;
+            for &pip in &pips {
+                ctx.prohibit_pip(pip);
+            }
+            Ok(prohibited(Element::Pip, pattern, pips.len()))
+        }
         Command::SetPseudoPlug { .. } => Err(ApplyFault::Unsupported("set_pseudo_plug")),
     }
-}
-
-fn bel_name(ctx: &Context, bel: BelId) -> String {
-    let chipdb = ctx.chipdb();
-    format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
 }
 
 fn find_bel(ctx: &Context, name: &str) -> Result<BelId, ApplyFault> {
@@ -210,14 +248,14 @@ fn prohibit_bels(
     pattern: &NamePattern,
     taken: &FxHashMap<BelId, (String, usize)>,
 ) -> Result<Applied, ApplyFault> {
-    let matched: Vec<BelId> = ctx
-        .chipdb()
-        .bels()
-        .filter(|&bel| pattern.matches(&bel_name(ctx, bel)))
-        .collect();
-    if matched.is_empty() {
-        return Err(ApplyFault::NoMatch(pattern.source.clone()));
-    }
+    let matched = matching(
+        Element::Bel,
+        pattern,
+        ctx.chipdb()
+            .bels()
+            .filter(|&bel| pattern.matches(&bel_name(ctx, bel)))
+            .collect(),
+    )?;
     if let Some((bel, (holder, line))) = matched.iter().find_map(|bel| Some((bel, taken.get(bel)?)))
     {
         return Err(ApplyFault::BelTaken {
@@ -229,8 +267,47 @@ fn prohibit_bels(
     for &bel in &matched {
         ctx.prohibit_bel(bel);
     }
-    Ok(Applied::ProhibitedBels {
+    Ok(prohibited(Element::Bel, pattern, matched.len()))
+}
+
+fn matching<T>(kind: Element, pattern: &NamePattern, found: Vec<T>) -> Result<Vec<T>, ApplyFault> {
+    if found.is_empty() {
+        return Err(ApplyFault::NoMatch {
+            kind,
+            pattern: pattern.source.clone(),
+        });
+    }
+    Ok(found)
+}
+
+fn prohibited(kind: Element, pattern: &NamePattern, count: usize) -> Applied {
+    Applied::Prohibited {
+        kind,
         pattern: pattern.source.clone(),
-        count: matched.len(),
-    })
+        count,
+    }
+}
+
+/// Each node with a tile wire named `<tile>/<wire>` that `pattern` matches, as its canonical wire.
+fn matching_nodes(ctx: &Context, pattern: &NamePattern) -> Result<Vec<WireId>, ApplyFault> {
+    let chipdb = ctx.chipdb();
+    let nodes: FxHashSet<WireId> = chipdb
+        .tile_wires()
+        .filter(|&wire| {
+            pattern.matches(&format!(
+                "{}/{}",
+                chipdb.tile_name(wire.tile()),
+                chipdb.wire_name(wire)
+            ))
+        })
+        .map(|wire| chipdb.canonical_wire(wire))
+        .collect();
+    matching(Element::Wire, pattern, nodes.into_iter().collect())
+}
+
+fn matching_pips(ctx: &Context, pattern: &NamePattern) -> Vec<PipId> {
+    ctx.chipdb()
+        .pips()
+        .filter(|&pip| pattern.matches(&pip_name(ctx, pip)))
+        .collect()
 }

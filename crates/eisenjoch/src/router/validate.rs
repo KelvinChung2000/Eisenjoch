@@ -73,6 +73,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
     let mut wire_binding_mismatch = Bucket::new();
     let mut pip_binding_mismatch = Bucket::new();
     let mut unavailable_pip = Bucket::new();
+    let mut prohibited_wire = Bucket::new();
     let mut pip_drives_another_wire = Bucket::new();
     let mut unlisted_bound_pip = Bucket::new();
     let mut wire_driven_twice = Bucket::new();
@@ -92,6 +93,11 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
 
         for (&wire, pm) in net.wires() {
             wire_claims.entry(wire).or_default().push(net_idx);
+            if ctx.is_wire_prohibited(wire) {
+                let wn = chipdb.wire_name(wire).to_owned();
+                prohibited_wire
+                    .add(|| format!("net '{}' binds prohibited wire {} ({})", net_name, wn, wire));
+            }
             match ctx.wire_binding(wire) {
                 Some((owner, _)) if owner == net_idx => {}
                 Some((owner, _)) => {
@@ -384,6 +390,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
         + wire_binding_mismatch.total
         + pip_binding_mismatch.total
         + unavailable_pip.total
+        + prohibited_wire.total
         + pip_drives_another_wire.total
         + unlisted_bound_pip.total
         + wire_driven_twice.total;
@@ -416,6 +423,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
         &mut out,
         "pips the arch makes unavailable in the current placement",
     );
+    prohibited_wire.append(&mut out, "wires a PCF prohibits");
 
     pip_drives_another_wire.append(&mut out, "listed pips that drive another wire");
     unlisted_bound_pip.append(

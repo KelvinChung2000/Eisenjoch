@@ -2,7 +2,7 @@
 
 use super::storage::TileSlotMap;
 use super::DeterministicRng;
-use crate::chipdb::{BelId, ChipDb};
+use crate::chipdb::{BelId, ChipDb, PipId, WireId};
 use crate::common::{IdString, IdStringPool, PlaceStrength};
 use crate::netlist::{CellId, Design, NetId, Property};
 use rustc_hash::FxHashMap;
@@ -27,6 +27,10 @@ pub struct Context {
     pub(super) package: Option<crate::chipdb::PackageSites>,
     /// BELs no placer may choose, from PCF `prohibit_bel`.
     pub(super) prohibited_bels: rustc_hash::FxHashSet<BelId>,
+    /// Canonical nodes no net may bind, from PCF `prohibit_wire`.
+    pub(super) prohibited_wires: rustc_hash::FxHashSet<WireId>,
+    /// Pips no router may take: those PCF `prohibit_pip` names and those touching a prohibited node.
+    pub(super) prohibited_pips: rustc_hash::FxHashSet<PipId>,
 
     pub(super) settings: FxHashMap<IdString, Property>,
     pub(super) speed_grade_idx: usize,
@@ -87,6 +91,8 @@ impl Context {
             cell_type_aliases: FxHashMap::default(),
             package: None,
             prohibited_bels: rustc_hash::FxHashSet::default(),
+            prohibited_wires: rustc_hash::FxHashSet::default(),
+            prohibited_pips: rustc_hash::FxHashSet::default(),
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
             pip_max_delays: std::sync::OnceLock::new(),
