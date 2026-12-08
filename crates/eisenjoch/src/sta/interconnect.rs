@@ -203,27 +203,33 @@ impl PipDelays {
         nodes: &[NodeTimingPod],
         classless: ClasslessPips,
     ) -> Result<Self, InterconnectError> {
-        chipdb.pips().try_for_each(|pip| {
-            let class = chipdb.pip_timing_index(pip);
-            if class >= pips.len() as i32 {
-                return Err(InterconnectError::PipClassOutOfRange {
-                    pip,
-                    class,
-                    classes: pips.len(),
-                });
-            }
-            let wire = chipdb.pip_dst_wire(pip);
-            let node_class = chipdb.wire_timing_index(wire);
-            match class >= 0 && node_class >= nodes.len() as i32 {
-                true => Err(InterconnectError::NodeClassOutOfRange {
-                    pip,
-                    wire,
-                    class: node_class,
-                    classes: nodes.len(),
-                }),
-                false => Ok(()),
-            }
-        })?;
+        let tile_pips = |tile: i32| {
+            (0..chipdb.tile_type(tile).pips.get().len()).map(move |i| PipId::new(tile, i as i32))
+        };
+        (0..chipdb.num_tiles())
+            .into_par_iter()
+            .flat_map_iter(tile_pips)
+            .try_for_each(|pip| {
+                let class = chipdb.pip_timing_index(pip);
+                if class >= pips.len() as i32 {
+                    return Err(InterconnectError::PipClassOutOfRange {
+                        pip,
+                        class,
+                        classes: pips.len(),
+                    });
+                }
+                let wire = chipdb.pip_dst_wire(pip);
+                let node_class = chipdb.wire_timing_index(wire);
+                match class >= 0 && node_class >= nodes.len() as i32 {
+                    true => Err(InterconnectError::NodeClassOutOfRange {
+                        pip,
+                        wire,
+                        class: node_class,
+                        classes: nodes.len(),
+                    }),
+                    false => Ok(()),
+                }
+            })?;
         Ok(Self {
             classes: ClassDelays::build(pips, nodes)?,
             classless,
