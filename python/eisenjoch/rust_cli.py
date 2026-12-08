@@ -58,6 +58,9 @@ def main(
     package: str | None = typer.Option(None, help="Package name"),
     speed: str | None = typer.Option(None, help="Speed grade"),
     sdc: Path | None = typer.Option(None, help="SDC constraints file"),
+    pcf: Path | None = typer.Option(
+        None, help="FABulous physical constraints file, applied before packing"
+    ),
     report: Path | None = typer.Option(None, help="Timing/utilization report (JSON)"),
     write: Path | None = typer.Option(
         None, help="Write the routed design as nextpnr JSON"
@@ -189,6 +192,16 @@ def main(
         typer.echo(
             f"Loaded design: {ctx.width}x{ctx.height} grid, {len(ctx.cells)} cells, {len(ctx.nets)} nets"
         )
+
+    if pcf is not None:
+        try:
+            applied = ctx.apply_pcf(pcf=pcf.read_text())
+        except EISENJOCH_ERRORS as e:
+            typer.echo(f"Error loading PCF constraints: {e}", err=True)
+            raise typer.Exit(1)
+        if verbose:
+            for line in applied:
+                typer.echo(line)
 
     if constraints is not None:
         import json as json_mod

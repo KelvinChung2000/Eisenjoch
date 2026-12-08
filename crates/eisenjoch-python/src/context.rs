@@ -13,6 +13,7 @@ use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
 use ::eisenjoch::output::report_json::report_json;
 use ::eisenjoch::output::routed_json::routed_json;
+use ::eisenjoch::pcf;
 use ::eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
 use ::eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use ::eisenjoch::placer::land_use::{CriticalityEstimate, LandUseCfg, PlacerLandUse, TimingTerm};
@@ -512,6 +513,18 @@ impl PyContext {
             .iter()
             .map(|&net| self.ctx.name_of(self.ctx.design.net(net).name).to_owned())
             .collect())
+    }
+
+    /// Apply FABulous PCF commands to the unpacked design; returns one log line per command.
+    ///
+    /// Raises ValueError on a malformed command or one naming something the design or chipdb
+    /// lacks. Commands before the failing one stay applied.
+    #[pyo3(signature = (*, pcf))]
+    fn apply_pcf(&mut self, pcf: &str) -> PyResult<Vec<String>> {
+        let commands = pcf::parse(pcf).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let applied = pcf::apply(&mut self.ctx, &commands)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(applied.iter().map(ToString::to_string).collect())
     }
 
     /// Append SDC commands (times in ns) and check them against the current netlist.
