@@ -68,6 +68,98 @@ or `--stop-after place` to write an intermediate netlist. From Rust, call
 `nextpnr_upstream::Nextpnr::load` and `Nextpnr::run`. The Python entry point is
 `eisenjoch.run_upstream`.
 
+## Place and route a FABulous project
+
+`eisenjoch` reads a Himbächel chipdb that the FABulous `himbaechel_db` plugin
+exports from the fabric model. The chipdb names the FABulous uarch, so
+`eisenjoch` selects the FABulous packer without `--device`. The plugin lives in
+`experimental_plugin/himbaechel_db` on the FABulous branch
+`feat/himbaechel-db-export-plugin`. Stock FABulous cannot load it.
+
+The exporter rejects a fabric whose tile X0Y0 is not `NULL`, since that tile
+holds the global clock and constant driver BELs. It also rejects a fabric with
+more than one user clock domain. The chipdb carries a fixed pip delay and
+placeholder BEL delays, so Fmax that `eisenjoch` reports is not a silicon figure.
+
+Check out that branch at `$FABULOUS` and install it with `uv sync`. Initialise
+the nextpnr submodule there, which provides `himbaechel_dbgen`. Build `bbasm`
+from the same submodule. FABulous loads the fabric through Yosys and
+`synth_fabulous` reads the project's `yosys/` library, so Yosys must be on
+`PATH`. The FABulous docs ask for 0.67 or later and this flow ran on 0.70.
+
+```sh
+git -C "$FABULOUS" submodule update --init experimental_plugin/himbaechel_db/_nextpnr
+uv sync --directory "$FABULOUS"
+cmake -S "$FABULOUS/experimental_plugin/himbaechel_db/_nextpnr/bba" -B build/bba
+cmake --build build/bba
+export PATH="$PWD/build/bba:$FABULOUS/.venv/bin:$PATH"
+```
+
+Export the chipdb from a project that has run `run_fab`. Rerun the export after
+every fabric change, because the chipdb copies the fabric's tiles, BELs and pips.
+
+```sh
+FABulous -p my-project run --plugin "$FABULOUS/experimental_plugin/himbaechel_db" \
+  "gen_routing_model --backend nextpnr-himbaechel"
+```
+
+The command writes `my-project/.FABulous/chipdb-fabulous.bin`. When FABulous
+fails to load the fabric, for example with no Yosys on `PATH`, `FABulous run`
+still exits 0 and writes nothing. Check that the log prints the chipdb path.
+
+Synthesise with `synth_fabulous` and the project's `yosys/` library, as the
+project's `Test/Taskfile.yml` `run-yosys` task does. The `BEL` attributes in
+`top_wrapper.v` fix each IO cell to its BEL, and the FABulous packer keeps them.
+
+```sh
+cd my-project/user_design
+yosys -p "read_verilog sequential_16bit_en.v; synth_fabulous -top top_wrapper \
+  -json ../../design.json -extra-plib ../yosys/primitives/prims.v \
+  -cells-map ../yosys/techmap/cells_map.v -arith-map ../yosys/techmap/arith_map.v \
+  -extra-map ../yosys/techmap/ff_map.v -extra-map ../yosys/techmap/latches_map.v \
+  -extra-map ../yosys/techmap/io_map.v -extra-mlibmap ../yosys/memlib/ram_regfile.txt \
+  -extra-map ../yosys/techmap/regfile_map.v \
+  -ff \$_DFF_P_ 0 -ff \$_DLATCH_?_ x -latches warn" top_wrapper.v
+cd ../..
+```
+
+Place, route and write the bitstream with the project's `bitStreamSpec.bin`.
+`$EISENJOCH` is this repository's checkout. The commands run from the directory
+that holds `my-project`.
+
+```sh
+uv run --project "$EISENJOCH" --extra cli eisenjoch \
+  --chipdb my-project/.FABulous/chipdb-fabulous.bin --json design.json --fasm design.fasm
+bit_gen -genBitstream design.fasm my-project/.FABulous/bitStreamSpec.bin design.bin
+```
+
+Timing-driven placement and routing is on by default and needs a net that
+drives a register clock pin. Pass `--no-timing-driven` for a purely
+combinational design. `--freq 50` sets a 50 MHz target on every register clock
+net, and the target is 12 MHz without it. `eisenjoch` reads no PCF, so the IO
+placement comes only from the `BEL` attributes in `top_wrapper.v`.
+
+`--sdc design.sdc` replaces `--freq` and reads times in ns. Queries match the
+netlist's own cell, net and pin names. A FABulous `top_wrapper` has no ports, so
+the clock source is the `Global_Clock` cell's `CLK` pin. IO delays go on the IO
+cells' fabric-side pins, `O` for an input and `I` for an output.
+
+```tcl
+create_clock -name clk -period 20 [get_pins {clk_i/CLK}]
+set_input_delay -clock clk -max 5 [get_pins {io*_i/O}]
+set_input_delay -clock clk -min 1 [get_pins {io*_i/O}]
+set_output_delay -clock clk -max 5 [get_pins {io*_i/I}]
+set_output_delay -clock clk -min 1 [get_pins {io*_i/I}]
+```
+
+The IO cells are untimed black boxes, so each IO delay must include the IO BEL's
+own pad-to-fabric delay. Inside a pattern, a `/` in a cell or net name is
+written `\\/` and a `\` is written `\\\\`, as in `{u_core\\/q_reg/D}`.
+
+Add `--break-config-loops`, which the next section explains, before the
+bitstream goes onto silicon. FABulous 4dc66b20a, nextpnr 856ef0ff and Yosys 0.70
+run this flow on the stock `sequential_16bit_en` demo.
+
 ## Check a FABulous bitstream for combinational loops
 
 A FABulous config latch holds 0 unless the bitstream sets it. So every mux the
@@ -80,8 +172,8 @@ It reports every loop and exits 1 while one remains.
 
 ```sh
 uv run --extra cli eisenjoch-config-loops \
-  --pips fabric/.FABulous/pips.txt --bels fabric/.FABulous/bel.v2.txt \
-  --spec fabric/.FABulous/bitStreamSpec.csv --fasm design.fasm
+  --pips my-project/.FABulous/pips.txt --bels my-project/.FABulous/bel.v2.txt \
+  --spec my-project/.FABulous/bitStreamSpec.csv --fasm design.fasm
 ```
 
 Omit `--fasm` to check a blank bitstream. `--from old.fasm` also checks each
@@ -98,8 +190,8 @@ no chain of free wires from a GND0 wire reaches a loop, which includes a loop th
 design closes through its own nets.
 
 ```sh
-uv run --extra cli eisenjoch --chipdb fabulous.bin --json design.json \
-  --fasm design.fasm --break-config-loops fabric/.FABulous
+uv run --extra cli eisenjoch --chipdb my-project/.FABulous/chipdb-fabulous.bin \
+  --json design.json --fasm design.fasm --break-config-loops my-project/.FABulous
 ```
 
 ## Compare against the upstream executable

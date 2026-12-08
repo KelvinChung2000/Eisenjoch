@@ -22,8 +22,8 @@ use thiserror::Error;
 
 use crate::chipdb::SpeedGradePod;
 use crate::context::Context;
-use crate::netlist::{CellId, CellPin, NetId, NetInfo, PortType};
-use role::{CellRole, CellTiming, Roles};
+use crate::netlist::{CellPin, NetId, NetInfo, PortType};
+use role::{CellRole, CellTiming, Pad, Roles};
 
 pub use delay_table::{DelayTable, PinWire, Reach, TableEntry, TableKey, TileOffset};
 pub use interconnect::{
@@ -228,19 +228,33 @@ fn gate_design(
             netlist.add_cell_type(&cell.name, &pins)?,
         );
     }
+    let port_named_pad_nets: FxHashSet<(NetId, &str)> = roles
+        .cells
+        .values()
+        .filter_map(|role| match role {
+            CellRole::Pad(Pad {
+                name,
+                net: Some(net),
+                ..
+            }) => Some((*net, name.as_str())),
+            _ => None,
+        })
+        .collect();
     let mut nets = FxHashMap::default();
-    for (net, _) in ctx.design.iter_alive_nets() {
+    for (net, info) in ctx.design.iter_alive_nets() {
         if roles.off_chip_nets.contains(&net) {
             continue;
         }
-        nets.insert(net, netlist.add_net(Some(&net_name(net)), None)?);
+        let name = flat_name(ctx.name_of(info.name));
+        let named = !port_named_pad_nets.contains(&(net, name.as_str()));
+        nets.insert(net, netlist.add_net(named.then_some(name.as_str()), None)?);
     }
     let mut pins = FxHashMap::default();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
             CellRole::Instance(_) => {
                 let inst = netlist.add_instance(
-                    &instance_name(cell_id),
+                    &flat_name(ctx.name_of(cell.name)),
                     cell_types[ctx.name_of(cell.cell_type)],
                 )?;
                 for (&port, data) in cell.ports() {
@@ -312,7 +326,7 @@ fn clock_sdc(ctx: &Context, roles: &Roles) -> Result<String, StaBuildError> {
         let source = match &roles.cells[&driver.cell] {
             CellRole::Instance(_) => format!(
                 "get_pins {{{}/{}}}",
-                instance_name(driver.cell),
+                glob_escape(&flat_name(ctx.name_of(ctx.design.cell(driver.cell).name))),
                 glob_escape(ctx.name_of(driver.port)),
             ),
             CellRole::Pad(pad) => format!("get_ports {{{}}}", glob_escape(&pad.name)),
@@ -388,12 +402,14 @@ fn link_ids(
     }
 }
 
-fn instance_name(cell: CellId) -> String {
-    format!("c{}", cell.slot())
-}
-
-fn net_name(net: NetId) -> String {
-    format!("n{}", net.slot())
+fn flat_name(name: &str) -> String {
+    name.chars().fold(String::new(), |mut escaped, ch| {
+        if matches!(ch, '\\' | '/') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+        escaped
+    })
 }
 
 fn glob_escape(name: &str) -> String {

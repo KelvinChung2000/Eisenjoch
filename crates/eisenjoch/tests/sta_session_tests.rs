@@ -126,6 +126,15 @@ impl Chain {
 }
 
 fn placed_chain(ctx: &mut Context, launch_slice: usize, period_ps: DelayT) -> Chain {
+    placed_chain_capturing_in(ctx, launch_slice, period_ps, "capture")
+}
+
+fn placed_chain_capturing_in(
+    ctx: &mut Context,
+    launch_slice: usize,
+    period_ps: DelayT,
+    capture_name: &str,
+) -> Chain {
     let lut_input = (2 * launch_slice + 1) % 6;
     let clk = add_net(ctx, "clk");
     ctx.design.net_edit(clk).set_clock_constraint(period_ps);
@@ -135,7 +144,7 @@ fn placed_chain(ctx: &mut Context, launch_slice: usize, period_ps: DelayT) -> Ch
     let (launch, lut, capture) = (
         add_cell(ctx, "launch", "DFF"),
         add_cell(ctx, "lut", "LUT6"),
-        add_cell(ctx, "capture", "DFF"),
+        add_cell(ctx, capture_name, "DFF"),
     );
     sink(ctx, clk, launch, "CLK");
     sink(ctx, clk, capture, "CLK");
@@ -900,6 +909,23 @@ fn user_sdc_reads_ns_like_the_net_clock_constraint() {
 }
 
 #[rstest]
+#[case::plain("capture_reg", "capture_reg")]
+#[case::slash("u_core/capture", r"u_core\\/capture")]
+#[case::yosys_flatten(r"$flatten\u_core.capture", r"$flatten\\\\u_core.capture")]
+#[case::bus_bit("capture[3]", r"capture\[3\]")]
+fn user_sdc_names_a_design_pin_by_its_cell_name(#[case] capture: &str, #[case] pattern: &str) {
+    let mut ctx = common::make_example_context();
+    let chain = placed_chain_capturing_in(&mut ctx, 0, 1000, capture);
+    ctx.design.sdc = format!("set_false_path -to [get_pins {{{pattern}/D}}]\n");
+    let session = session(&ctx, InterconnectStage::Placed);
+
+    let timing = session
+        .sink_timing(chain.d_sink())
+        .expect("chain sink is timed");
+    assert_eq!(timing.setup_slack_ns(), None);
+}
+
+#[rstest]
 #[case::launched_by_the_capture_clock("", "sys")]
 #[case::launched_by_a_virtual_clock("create_clock -name vclk -period 4\n", "vclk")]
 fn input_delay_from_user_sdc_seeds_the_pad_arrival(
@@ -924,6 +950,48 @@ fn input_delay_from_user_sdc_seeds_the_pad_arrival(
     assert!(
         (from_inputs.pins[0].arrival_ns - INPUT_DELAY_NS).abs() < SLACK_TOLERANCE_NS,
         "the input delay is the pad arrival: {report}"
+    );
+}
+
+const IO_DELAY_NS: f64 = 2.0;
+
+#[rstest]
+#[case::min_moves_only_hold("-min", 0.0, IO_DELAY_NS)]
+#[case::max_moves_only_setup("-max", -IO_DELAY_NS, 0.0)]
+fn input_delay_bound_moves_only_its_own_check(
+    #[case] bound: &str,
+    #[case] setup_shift_ns: f64,
+    #[case] hold_shift_ns: f64,
+) {
+    let din = r"[get_ports {din\[*\]}]";
+    let slacks = |bounded_delay: &str| {
+        let mut ctx = placed_npnr_baseline(false);
+        ctx.design.sdc =
+            format!("{BASELINE_SDC_CLOCK}set_input_delay -clock sys 0 {din}\n{bounded_delay}");
+        let net = ctx
+            .design
+            .net_by_name(ctx.id("$iopadmap$din[9]"))
+            .expect("din[9] buffer drives a net");
+        let timing = session(&ctx, InterconnectStage::Placed)
+            .sink_timing(NetSink { net, user: 0 })
+            .expect("din[9] sink is timed");
+        (
+            timing.setup_slack_ns().expect("setup reaches din[9]"),
+            timing.hold_slack_ns().expect("hold reaches din[9]"),
+        )
+    };
+    let (setup, hold) = slacks("");
+    let (bounded_setup, bounded_hold) = slacks(&format!(
+        "set_input_delay -clock sys {bound} {IO_DELAY_NS} {din}\n"
+    ));
+
+    assert!(
+        (bounded_setup - setup - setup_shift_ns).abs() < SLACK_TOLERANCE_NS,
+        "setup slack {setup} ns -> {bounded_setup} ns"
+    );
+    assert!(
+        (bounded_hold - hold - hold_shift_ns).abs() < SLACK_TOLERANCE_NS,
+        "hold slack {hold} ns -> {bounded_hold} ns"
     );
 }
 
