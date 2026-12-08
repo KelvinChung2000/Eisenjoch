@@ -69,7 +69,7 @@ pub fn utilization_report(ctx: &Context) -> UtilizationReport {
     for cell in ctx.cells() {
         total_cells += 1;
         *used.entry(cell.cell_type()).or_insert(0) += 1;
-        if cell.bel_id().is_some() {
+        if ctx.design.cell(cell.id()).is_placed() {
             placed_cells += 1;
         }
     }

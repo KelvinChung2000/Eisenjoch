@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::helpers::{connect_port, disconnect_port};
 use super::{passes, BindingFault, PackerError, PadFault};
-use crate::chipdb::BelId;
+use crate::chipdb::{BelId, WireId};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::{BelPin, Context, PinWireFault};
 use crate::frontend::IO_CELL_PREFIX;
@@ -229,25 +229,27 @@ fn driven_const_value(ctx: &Context, net: NetId) -> Result<i32, PackerError> {
 }
 
 fn reaches_constant_locally(ctx: &Context, cell: CellId, port: IdString, const_id: i32) -> bool {
-    let info = ctx.design.cell(cell);
-    let bels: Vec<BelId> = match info.bel {
-        Some(bel) => vec![bel],
-        None => ctx
-            .bels_for_bucket(info.cell_type)
-            .map(|bel| bel.id())
+    let candidates: Vec<Option<WireId>> = match ctx.cell_pin_wire(CellPin::new(cell, port)) {
+        Ok(wire) => vec![Some(wire)],
+        Err(PinWireFault::NoWire) => vec![None],
+        Err(PinWireFault::Unplaced) => ctx
+            .bels_for_bucket(ctx.design.cell(cell).cell_type)
+            .map(|bel| {
+                ctx.bel_pin_wire(BelPin::new(bel.id(), port))
+                    .map(|wire| wire.id())
+            })
             .collect(),
     };
     let chipdb = ctx.chipdb();
-    bels.into_iter().all(|bel| {
-        ctx.bel_pin_wire(BelPin::new(bel, port))
-            .is_some_and(|wire| {
-                let mut found = false;
-                chipdb.pips_uphill_cb(wire.id(), |pip| {
-                    let source = chipdb.wire_info(chipdb.pip_src_wire(pip)).const_value;
-                    found |= chipdb.constid_canon(source) == const_id;
-                });
-                found
-            })
+    candidates.into_iter().all(|wire| {
+        wire.is_some_and(|wire| {
+            let mut found = false;
+            chipdb.pips_uphill_cb(wire, |pip| {
+                let source = chipdb.wire_info(chipdb.pip_src_wire(pip)).const_value;
+                found |= chipdb.constid_canon(source) == const_id;
+            });
+            found
+        })
     })
 }
 

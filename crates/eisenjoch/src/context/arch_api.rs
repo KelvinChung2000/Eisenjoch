@@ -58,26 +58,32 @@ impl Context {
             .find(|&bel| self.chipdb().bel_loc(bel).z == loc.z)
     }
 
-    /// The wire `pin` connects to: its cell's BEL pin wire.
+    /// The wire `pin` connects to: its region plug's port wire, else its cell's BEL pin wire.
     #[inline]
     pub fn cell_pin_wire(&self, pin: CellPin) -> Result<WireId, PinWireFault> {
-        let bel = self
-            .design
-            .cell(pin.cell)
-            .bel
-            .ok_or(PinWireFault::Unplaced)?;
+        let cell = self.design.cell(pin.cell);
+        if let Some(plug) = cell.plug() {
+            return plug
+                .port_wires
+                .get(&pin.port)
+                .copied()
+                .ok_or(PinWireFault::NoWire);
+        }
+        let bel = cell.bel.ok_or(PinWireFault::Unplaced)?;
         self.bel_pin_wire(BelPin::new(bel, pin.port))
             .map(|wire| wire.id())
             .ok_or(PinWireFault::NoWire)
     }
 
-    /// `CellInfo::getLocation`: the location of the cell's BEL, `None` when unplaced.
+    /// `CellInfo::getLocation`: a region plug's notional location, else its BEL's location.
+    /// `None` when unplaced.
     #[inline]
     pub fn cell_loc(&self, cell: CellId) -> Option<Loc> {
-        self.design
-            .cell(cell)
-            .bel
-            .map(|bel| self.chipdb.bel_loc(bel))
+        let cell = self.design.cell(cell);
+        match cell.plug() {
+            Some(plug) => Some(plug.loc),
+            None => cell.bel.map(|bel| self.chipdb.bel_loc(bel)),
+        }
     }
 
     /// `getBelGlobalBuf`, read from the chipdb's `BEL_FLAG_GLOBAL` as himbaechel does.

@@ -3,13 +3,14 @@ use std::fmt;
 use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
 
-use super::{Command, Located, NamePattern};
-use crate::chipdb::{BelId, PipId, WireId};
+use super::{Command, Located, NamePattern, PlugArc, PlugPort};
+use crate::chipdb::{BelId, Loc, PipId, WireId};
+use crate::common::{DelayPair, DelayT, IdString};
 use crate::context::Context;
 use crate::flow::clock_period_ps;
 use crate::frontend::IO_CELL_PREFIX;
-use crate::netlist::{CellId, Property};
-use crate::output::routed_json::{bel_name, pip_name};
+use crate::netlist::{self, CellId, PortType, Property, RegionPlug};
+use crate::output::routed_json::{bel_name, pip_name, wire_name};
 use crate::packer::fabulous::{self, pad_peer};
 use crate::packer::PackerError;
 
@@ -40,20 +41,35 @@ pub enum ApplyFault {
         cell: String,
         cell_type: String,
     },
-    #[error("cell {cell} is already constrained to BEL {bel}")]
-    AlreadyConstrained { cell: String, bel: String },
-    #[error("BEL {bel} is already taken by cell {holder} on line {line}")]
-    BelTaken {
-        bel: String,
+    #[error("the chipdb has no wire '{0}'")]
+    UnknownWire(String),
+    #[error("cell {cell} has no port '{port}'")]
+    UnknownCellPort { cell: String, port: String },
+    #[error("cell {cell} is already constrained to {to}")]
+    AlreadyConstrained { cell: String, to: String },
+    #[error("{kind} {name} is already taken by cell {holder} on line {line}")]
+    Taken {
+        kind: Element,
+        name: String,
         holder: String,
         line: usize,
     },
-    #[error("BEL {0} is prohibited")]
-    Prohibited(String),
+    #[error("{kind} {name} is prohibited")]
+    Prohibited { kind: Element, name: String },
+    #[error("region plug {cell} maps port {port} twice")]
+    PlugPortTwice { cell: String, port: String },
+    #[error("region plug {cell} leaves ports {ports:?} unmapped, but a plug maps every port")]
+    PlugUnmapped { cell: String, ports: Vec<String> },
+    #[error("region plug {cell} maps no port, so it has no location")]
+    PlugWithoutPorts { cell: String },
+    #[error("timing arc {from}:{to} on {cell} must run from an input port to an output port")]
+    ArcDirection {
+        cell: String,
+        from: String,
+        to: String,
+    },
     #[error("no {kind} matches '{pattern}'")]
     NoMatch { kind: Element, pattern: String },
-    #[error("{0} is not supported yet")]
-    Unsupported(&'static str),
 }
 
 /// The chipdb element a `prohibit_*` command names.
@@ -85,6 +101,11 @@ pub enum Applied {
         net: String,
         mhz: f64,
     },
+    Plug {
+        cell: String,
+        ports: usize,
+        arcs: usize,
+    },
     Prohibited {
         kind: Element,
         pattern: String,
@@ -97,6 +118,10 @@ impl fmt::Display for Applied {
         match self {
             Self::Bel { cell, bel } => write!(f, "Constrained {cell} to BEL {bel}"),
             Self::Frequency { net, mhz } => write!(f, "Constrained {net} to {mhz} MHz"),
+            Self::Plug { cell, ports, arcs } => write!(
+                f,
+                "Made {cell} a region plug with {ports} port wires and {arcs} timing arcs"
+            ),
             Self::Prohibited {
                 kind,
                 pattern,
@@ -109,17 +134,17 @@ impl fmt::Display for Applied {
 /// Apply parsed PCF commands to an unpacked FABulous design, before packing.
 ///
 /// `set_io` and `set_cell` write the `BEL` attribute the FABulous packer binds from. Fails on the
-/// first command naming something the design or chipdb lacks, or a BEL taken twice.
+/// first command naming something the design or chipdb lacks, or a BEL or wire taken twice.
 pub fn apply(ctx: &mut Context, commands: &[Located]) -> Result<Vec<Applied>, ApplyError> {
     let uarch = ctx.chipdb().uarch();
     if uarch != fabulous::UARCH {
         return Err(ApplyError::Uarch(uarch.to_owned()));
     }
-    let mut taken: FxHashMap<BelId, (String, usize)> = FxHashMap::default();
+    let mut claims = Claims::default();
     commands
         .iter()
         .map(|located| {
-            apply_one(ctx, located, &mut taken).map_err(|fault| ApplyError::Command {
+            apply_one(ctx, located, &mut claims).map_err(|fault| ApplyError::Command {
                 line: located.line,
                 fault,
             })
@@ -127,10 +152,34 @@ pub fn apply(ctx: &mut Context, commands: &[Located]) -> Result<Vec<Applied>, Ap
         .collect()
 }
 
+#[derive(Debug, Clone)]
+struct Claim {
+    holder: String,
+    line: usize,
+}
+
+/// The BELs and plug wires earlier lines took, which a later line may neither take nor prohibit.
+#[derive(Debug, Default)]
+struct Claims {
+    bels: FxHashMap<BelId, Claim>,
+    wires: FxHashMap<WireId, Claim>,
+}
+
+impl Claim {
+    fn taken(&self, kind: Element, name: String) -> ApplyFault {
+        ApplyFault::Taken {
+            kind,
+            name,
+            holder: self.holder.clone(),
+            line: self.line,
+        }
+    }
+}
+
 fn apply_one(
     ctx: &mut Context,
     located: &Located,
-    taken: &mut FxHashMap<BelId, (String, usize)>,
+    claims: &mut Claims,
 ) -> Result<Applied, ApplyFault> {
     match &located.command {
         Command::SetIo { port, pin } => {
@@ -150,15 +199,12 @@ fn apply_one(
                     cell_type: cell_type.to_owned(),
                 });
             }
-            constrain(ctx, io_cell, bel, pin, located.line, taken)
+            constrain(ctx, io_cell, bel, pin, located.line, claims)
         }
         Command::SetCell { cell, bel: name } => {
-            let cell_id = ctx
-                .design
-                .cell_by_name(ctx.id(cell.as_str()))
-                .ok_or_else(|| ApplyFault::UnknownCell(cell.clone()))?;
+            let cell_id = find_cell(ctx, cell)?;
             let bel = find_bel(ctx, name)?;
-            constrain(ctx, cell_id, bel, name, located.line, taken)
+            constrain(ctx, cell_id, bel, name, located.line, claims)
         }
         Command::SetFrequency { net, mhz } => {
             let net_id = ctx
@@ -173,9 +219,15 @@ fn apply_one(
                 mhz: *mhz,
             })
         }
-        Command::ProhibitBel(pattern) => prohibit_bels(ctx, pattern, taken),
+        Command::ProhibitBel(pattern) => prohibit_bels(ctx, pattern, claims),
         Command::ProhibitWire(pattern) => {
             let nodes = matching_nodes(ctx, pattern)?;
+            if let Some((node, claim)) = nodes
+                .iter()
+                .find_map(|node| Some((node, claims.wires.get(node)?)))
+            {
+                return Err(claim.taken(Element::Wire, wire_name(ctx, *node)));
+            }
             for &node in &nodes {
                 ctx.prohibit_wire(node);
             }
@@ -188,7 +240,36 @@ fn apply_one(
             }
             Ok(prohibited(Element::Pip, pattern, pips.len()))
         }
-        Command::SetPseudoPlug { .. } => Err(ApplyFault::Unsupported("set_pseudo_plug")),
+        Command::SetPseudoPlug { plug, ports, arcs } => {
+            set_pseudo_plug(ctx, plug, ports, arcs, located.line, claims)
+        }
+    }
+}
+
+fn find_cell(ctx: &Context, name: &str) -> Result<CellId, ApplyFault> {
+    ctx.design
+        .cell_by_name(ctx.id(name))
+        .ok_or_else(|| ApplyFault::UnknownCell(name.to_owned()))
+}
+
+/// Fails when an earlier line, a `BEL` attribute or a bound BEL already places `cell`.
+fn unconstrained(ctx: &Context, cell: CellId) -> Result<(), ApplyFault> {
+    let info = ctx.design.cell(cell);
+    let existing = info
+        .attrs
+        .get(&ctx.id("BEL"))
+        .map(|attr| format!("BEL {}", attr.as_str()))
+        .or_else(|| {
+            info.bel
+                .map(|bound| format!("BEL {}", bel_name(ctx, bound)))
+        })
+        .or_else(|| info.plug().map(|_| "a region plug".to_owned()));
+    match existing {
+        Some(to) => Err(ApplyFault::AlreadyConstrained {
+            cell: ctx.name_of(info.name).to_owned(),
+            to,
+        }),
+        None => Ok(()),
     }
 }
 
@@ -205,33 +286,27 @@ fn constrain(
     bel: BelId,
     bel_label: &str,
     line: usize,
-    taken: &mut FxHashMap<BelId, (String, usize)>,
+    claims: &mut Claims,
 ) -> Result<Applied, ApplyFault> {
-    let bel_attr = ctx.id("BEL");
-    let info = ctx.design.cell(cell);
-    let cell_name = ctx.name_of(info.name).to_owned();
-    let existing = info
-        .attrs
-        .get(&bel_attr)
-        .map(|attr| attr.as_str().to_owned())
-        .or_else(|| info.bel.map(|bound| bel_name(ctx, bound)));
-    if let Some(existing) = existing {
-        return Err(ApplyFault::AlreadyConstrained {
-            cell: cell_name,
-            bel: existing,
-        });
-    }
+    unconstrained(ctx, cell)?;
+    let cell_name = ctx.name_of(ctx.design.cell(cell).name).to_owned();
     if ctx.is_bel_prohibited(bel) {
-        return Err(ApplyFault::Prohibited(bel_label.to_owned()));
-    }
-    if let Some((holder, line)) = taken.get(&bel) {
-        return Err(ApplyFault::BelTaken {
-            bel: bel_label.to_owned(),
-            holder: holder.clone(),
-            line: *line,
+        return Err(ApplyFault::Prohibited {
+            kind: Element::Bel,
+            name: bel_label.to_owned(),
         });
     }
-    taken.insert(bel, (cell_name.clone(), line));
+    if let Some(claim) = claims.bels.get(&bel) {
+        return Err(claim.taken(Element::Bel, bel_label.to_owned()));
+    }
+    claims.bels.insert(
+        bel,
+        Claim {
+            holder: cell_name.clone(),
+            line,
+        },
+    );
+    let bel_attr = ctx.id("BEL");
     let chipdb = ctx.chipdb();
     let attribute = format!("{}.{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel));
     ctx.design
@@ -246,7 +321,7 @@ fn constrain(
 fn prohibit_bels(
     ctx: &mut Context,
     pattern: &NamePattern,
-    taken: &FxHashMap<BelId, (String, usize)>,
+    claims: &Claims,
 ) -> Result<Applied, ApplyFault> {
     let matched = matching(
         Element::Bel,
@@ -256,13 +331,11 @@ fn prohibit_bels(
             .filter(|&bel| pattern.matches(&bel_name(ctx, bel)))
             .collect(),
     )?;
-    if let Some((bel, (holder, line))) = matched.iter().find_map(|bel| Some((bel, taken.get(bel)?)))
+    if let Some((bel, claim)) = matched
+        .iter()
+        .find_map(|bel| Some((bel, claims.bels.get(bel)?)))
     {
-        return Err(ApplyFault::BelTaken {
-            bel: bel_name(ctx, *bel),
-            holder: holder.clone(),
-            line: *line,
-        });
+        return Err(claim.taken(Element::Bel, bel_name(ctx, *bel)));
     }
     for &bel in &matched {
         ctx.prohibit_bel(bel);
@@ -310,4 +383,134 @@ fn matching_pips(ctx: &Context, pattern: &NamePattern) -> Vec<PipId> {
         .pips()
         .filter(|&pip| pattern.matches(&pip_name(ctx, pip)))
         .collect()
+}
+
+/// Make `name` a region plug: each port on its node, each arc a timed input-to-output delay.
+fn set_pseudo_plug(
+    ctx: &mut Context,
+    name: &str,
+    ports: &[PlugPort],
+    arcs: &[PlugArc],
+    line: usize,
+    claims: &mut Claims,
+) -> Result<Applied, ApplyFault> {
+    let cell = find_cell(ctx, name)?;
+    unconstrained(ctx, cell)?;
+    let mut port_wires: FxHashMap<IdString, WireId> = FxHashMap::default();
+    for mapping in ports {
+        let (port, _) = cell_port(ctx, cell, &mapping.port)?;
+        let wire = ctx
+            .chipdb()
+            .wire_by_name(&mapping.wire)
+            .map_err(|_| ApplyFault::UnknownWire(mapping.wire.clone()))?;
+        if ctx.is_wire_prohibited(wire) {
+            return Err(ApplyFault::Prohibited {
+                kind: Element::Wire,
+                name: mapping.wire.clone(),
+            });
+        }
+        if let Some(claim) = claims.wires.get(&wire) {
+            return Err(claim.taken(Element::Wire, mapping.wire.clone()));
+        }
+        claims.wires.insert(
+            wire,
+            Claim {
+                holder: name.to_owned(),
+                line,
+            },
+        );
+        if port_wires.insert(port, wire).is_some() {
+            return Err(ApplyFault::PlugPortTwice {
+                cell: name.to_owned(),
+                port: mapping.port.clone(),
+            });
+        }
+    }
+    let unmapped: Vec<String> = ctx
+        .design
+        .cell(cell)
+        .ports()
+        .keys()
+        .filter(|port| !port_wires.contains_key(port))
+        .map(|&port| ctx.name_of(port).to_owned())
+        .collect();
+    if !unmapped.is_empty() {
+        return Err(ApplyFault::PlugUnmapped {
+            cell: name.to_owned(),
+            ports: unmapped,
+        });
+    }
+    let loc = centroid(ctx, port_wires.values()).ok_or_else(|| ApplyFault::PlugWithoutPorts {
+        cell: name.to_owned(),
+    })?;
+    let arcs = arcs
+        .iter()
+        .map(|arc| plug_arc(ctx, cell, name, arc))
+        .collect::<Result<Vec<_>, _>>()?;
+    let applied = Applied::Plug {
+        cell: name.to_owned(),
+        ports: port_wires.len(),
+        arcs: arcs.len(),
+    };
+    ctx.design.cell_edit(cell).set_plug(RegionPlug {
+        loc,
+        port_wires,
+        arcs,
+    });
+    Ok(applied)
+}
+
+fn cell_port(ctx: &Context, cell: CellId, port: &str) -> Result<(IdString, PortType), ApplyFault> {
+    let id = ctx.id(port);
+    ctx.design
+        .cell(cell)
+        .ports()
+        .get(&id)
+        .map(|data| (id, data.port_type()))
+        .ok_or_else(|| ApplyFault::UnknownCellPort {
+            cell: ctx.name_of(ctx.design.cell(cell).name).to_owned(),
+            port: port.to_owned(),
+        })
+}
+
+fn plug_arc(
+    ctx: &Context,
+    cell: CellId,
+    name: &str,
+    arc: &PlugArc,
+) -> Result<netlist::PlugArc, ApplyFault> {
+    let (from, from_dir) = cell_port(ctx, cell, &arc.from)?;
+    let (to, to_dir) = cell_port(ctx, cell, &arc.to)?;
+    if from_dir == PortType::Out || to_dir == PortType::In {
+        return Err(ApplyFault::ArcDirection {
+            cell: name.to_owned(),
+            from: arc.from.clone(),
+            to: arc.to.clone(),
+        });
+    }
+    Ok(netlist::PlugArc {
+        from,
+        to,
+        delay: DelayPair::new(ns_to_ps(arc.min_ns), ns_to_ps(arc.max_ns)),
+    })
+}
+
+fn ns_to_ps(ns: f64) -> DelayT {
+    (ns * 1000.0).round() as DelayT
+}
+
+/// The rounded mean tile of `wires`, at `z = 0`; `None` for no wire.
+fn centroid<'a>(ctx: &Context, wires: impl ExactSizeIterator<Item = &'a WireId>) -> Option<Loc> {
+    let count = i32::try_from(wires.len()).expect("plug port count fits in i32");
+    if count == 0 {
+        return None;
+    }
+    let (x, y) = wires
+        .map(|wire| ctx.chipdb().tile_xy(wire.tile()))
+        .fold((0, 0), |(sx, sy), (x, y)| (sx + x, sy + y));
+    Some(Loc::new(
+        (x + count / 2) / count,
+        (y + count / 2) / count,
+        0,
+    ))
 }

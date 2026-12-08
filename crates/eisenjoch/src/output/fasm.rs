@@ -76,12 +76,17 @@ pub fn fasm_text(features: &[FasmFeature]) -> Result<String, FasmError> {
     Ok(text)
 }
 
-/// Features of every bound pip and every placed cell parameter, sorted by tile then feature.
+/// Features of every bound pip and every BEL-placed cell parameter, sorted by tile then feature.
+/// A region plug configures nothing in this fabric, so it has none.
 ///
 /// Fails when the chipdb lacks FASM data, a cell is unplaced or a parameter has no exact bits.
 pub fn fasm_features(ctx: &Context) -> Result<Vec<FasmFeature>, FasmError> {
     let mut features = pip_features(ctx)?;
-    for (_, cell) in ctx.design.iter_alive_cells() {
+    for (_, cell) in ctx
+        .design
+        .iter_alive_cells()
+        .filter(|(_, cell)| cell.plug().is_none())
+    {
         features.extend(cell_features(ctx, cell)?);
     }
     features.sort_by(|a, b| (&a.tile, &a.feature).cmp(&(&b.tile, &b.feature)));

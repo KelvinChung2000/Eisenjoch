@@ -36,6 +36,7 @@ pub(super) struct Pad {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CellTiming {
     SpeedGrade { type_idx: usize },
+    Plug,
     BlackBox,
 }
 
@@ -113,6 +114,12 @@ fn cell_role(
     off_chip_nets: &FxHashSet<NetId>,
     cell: &CellInfo,
 ) -> Result<CellRole, StaBuildError> {
+    if let Some(plug) = cell.plug() {
+        return Ok(CellRole::Instance(match plug.arcs.is_empty() {
+            true => CellTiming::BlackBox,
+            false => CellTiming::Plug,
+        }));
+    }
     match io_kind(ctx, cell) {
         Some(IoKind::TopPort) => top_port_role(ctx, off_chip_nets, cell),
         Some(IoKind::Buffer) => buffer_role(ctx, off_chip_nets, cell),

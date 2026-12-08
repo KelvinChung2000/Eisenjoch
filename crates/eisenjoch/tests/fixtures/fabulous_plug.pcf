@@ -1,0 +1,4 @@
+set_io din X0Y1/B
+set_io dout X0Y2/A
+set_frequency clk_i 25
+set_pseudo_plug blk --port I:X1Y1/E1BEG0 O:X1Y1/S1BEG0 --timing I:O:1.0:2.0

@@ -252,10 +252,10 @@ fn gate_design(
     let mut pins = FxHashMap::default();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
-            CellRole::Instance(_) => {
+            &CellRole::Instance(timing) => {
                 let inst = netlist.add_instance(
                     &flat_name(ctx.name_of(cell.name)),
-                    cell_types[ctx.name_of(cell.cell_type)],
+                    cell_types[library::liberty_name(ctx, timing, cell).as_str()],
                 )?;
                 for (&port, data) in cell.ports() {
                     let Some(net) = data.net() else { continue };

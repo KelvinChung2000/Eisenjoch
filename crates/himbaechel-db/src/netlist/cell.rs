@@ -2,7 +2,7 @@ use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use rustc_hash::FxHashMap;
 
-use super::{CellId, CellPin, FlatIndex, PortData, PortType, Property, TimingIndex};
+use super::{CellId, CellPin, FlatIndex, PortData, PortType, Property, RegionPlug, TimingIndex};
 
 pub struct CellInfo {
     pub name: IdString,
@@ -13,6 +13,7 @@ pub struct CellInfo {
 
     pub bel: Option<BelId>,
     pub bel_strength: PlaceStrength,
+    pub(crate) plug: Option<RegionPlug>,
 
     pub cluster: Option<CellId>,
     pub constr_x: i32,
@@ -37,6 +38,7 @@ impl CellInfo {
             params: FxHashMap::default(),
             bel: None,
             bel_strength: PlaceStrength::None,
+            plug: None,
             cluster: None,
             constr_x: 0,
             constr_y: 0,
@@ -53,6 +55,18 @@ impl CellInfo {
         self.ports
             .entry(name)
             .or_insert_with(|| PortData::new(port_type));
+    }
+
+    /// The region plug standing in for a BEL, set only by [`super::CellEditor::set_plug`].
+    #[inline]
+    pub fn plug(&self) -> Option<&RegionPlug> {
+        self.plug.as_ref()
+    }
+
+    /// Whether a BEL or a region plug fixes where the cell sits.
+    #[inline]
+    pub fn is_placed(&self) -> bool {
+        self.bel.is_some() || self.plug.is_some()
     }
 
     #[inline]

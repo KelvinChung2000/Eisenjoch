@@ -86,3 +86,35 @@ fn a_pcf_frequency_clocks_the_flow_without_a_default() {
             .expect("JSON");
     assert_eq!(report["fmax"]["clk_i"]["constraint"], 25.0);
 }
+
+fn plug_period_ns(max_ns: f64) -> f64 {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pcf = std::fs::read_to_string(fixture("fabulous_plug.pcf"))
+        .expect("PCF")
+        .replace("I:O:1.0:2.0", &format!("I:O:1.0:{max_ns}"));
+    let pcf_path = dir.path().join("plug.pcf");
+    std::fs::write(&pcf_path, pcf).expect("write PCF");
+    let mut options = FlowOptions::new(fixture("fabulous.bin"), fixture("fabulous_plug.json"));
+    options.pcf = Some(pcf_path);
+    options.timing_driven = false;
+    options.fasm = Some(dir.path().join("plug.fasm"));
+    options.report = Some(dir.path().join("report.json"));
+    run(&options, None, &mut |_| {}).expect("flow");
+    let report: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("report.json")).expect("report"),
+    )
+    .expect("JSON");
+    1000.0
+        / report["fmax"]["clk_i"]["achieved"]
+            .as_f64()
+            .expect("achieved Fmax")
+}
+
+#[test]
+fn a_region_plug_arc_delay_lengthens_the_clock_period() {
+    let (short, long) = (plug_period_ns(2.0), plug_period_ns(5.0));
+    assert!(
+        (long - short - 3.0).abs() < 1e-3,
+        "periods {short} ns and {long} ns"
+    );
+}

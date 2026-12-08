@@ -51,7 +51,7 @@ pub(crate) fn validate_arch_validity(ctx: &Context) -> Result<(), PlacerError> {
 
 pub(crate) fn validate_all_placed(ctx: &Context) -> Result<(), PlacerError> {
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
-        if cell.bel.is_none() {
+        if !cell.is_placed() {
             return Err(PlacerError::PlacementFailed(format!(
                 "Cell {} (index {}) is alive but has no BEL after placement",
                 ctx.name_of(cell.name),

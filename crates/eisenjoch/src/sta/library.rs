@@ -13,7 +13,7 @@ use crate::chipdb::{ChipDb, SpeedGradePod};
 use crate::common::IdString;
 use crate::common::{ClockEdge, DelayT};
 use crate::context::Context;
-use crate::netlist::{CellPin, NetId, PortType};
+use crate::netlist::{CellInfo, CellPin, NetId, PortType};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TypePort {
@@ -42,6 +42,21 @@ pub(super) struct CellType {
     delay_arcs: Vec<DelayArc>,
 }
 
+/// The liberty cell `cell` instantiates: its own for a timed region plug, whose arcs are
+/// per instance, else its netlist type.
+pub(super) fn liberty_name(ctx: &Context, timing: CellTiming, cell: &CellInfo) -> String {
+    match timing {
+        CellTiming::Plug => format!(
+            "{}$plug${}",
+            ctx.name_of(cell.cell_type),
+            ctx.name_of(cell.name)
+        ),
+        CellTiming::SpeedGrade { .. } | CellTiming::BlackBox => {
+            ctx.name_of(cell.cell_type).to_owned()
+        }
+    }
+}
+
 pub(super) fn cell_types(
     ctx: &Context,
     speed_grade: &SpeedGradePod,
@@ -52,7 +67,7 @@ pub(super) fn cell_types(
         let CellRole::Instance(timing) = roles.cells[&cell_id] else {
             continue;
         };
-        let type_name = ctx.name_of(cell.cell_type).to_owned();
+        let type_name = liberty_name(ctx, timing, cell);
         let cell_type = types.entry(type_name.clone()).or_insert_with(|| CellType {
             timing,
             ports: BTreeMap::new(),
@@ -81,7 +96,29 @@ pub(super) fn cell_types(
         declare_clock_pins(ctx, speed_grade, cell_type);
     }
     for cell_type in types.values_mut() {
-        cell_type.delay_arcs = delay_arcs(ctx, speed_grade, cell_type);
+        if let CellTiming::SpeedGrade { .. } = cell_type.timing {
+            cell_type.delay_arcs = delay_arcs(ctx, speed_grade, cell_type);
+        }
+    }
+    for (_, cell) in ctx.design.iter_alive_cells() {
+        if let Some(plug) = cell.plug().filter(|plug| !plug.arcs.is_empty()) {
+            let cell_type = types
+                .get_mut(&liberty_name(ctx, CellTiming::Plug, cell))
+                .expect("every timed plug has its own liberty cell");
+            cell_type.delay_arcs = plug
+                .arcs
+                .iter()
+                .map(|arc| DelayArc {
+                    from: cell_type.ports[ctx.name_of(arc.from)],
+                    to: cell_type.ports[ctx.name_of(arc.to)],
+                    kind: DelayArcKind::Combinational,
+                    bounds: DelayBounds {
+                        early_ps: arc.delay.min_delay,
+                        late_ps: arc.delay.max_delay,
+                    },
+                })
+                .collect();
+        }
     }
     Ok(types)
 }
@@ -221,10 +258,10 @@ pub(super) fn cell_delay_annotations(
 ) -> DelayAnnotations<SessionNodeKey> {
     let mut annotations = DelayAnnotations::new();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
-        let CellRole::Instance(_) = roles.cells[&cell_id] else {
+        let CellRole::Instance(timing) = roles.cells[&cell_id] else {
             continue;
         };
-        for arc in &types[ctx.name_of(cell.cell_type)].delay_arcs {
+        for arc in &types[&liberty_name(ctx, timing, cell)].delay_arcs {
             let ends = (
                 pins.get(&CellPin::new(cell_id, arc.from.id)),
                 pins.get(&CellPin::new(cell_id, arc.to.id)),

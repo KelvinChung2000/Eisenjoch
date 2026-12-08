@@ -1,0 +1,173 @@
+{
+ "modules": {
+  "top": {
+   "attributes": {
+    "top": "00000000000000000000000000000001"
+   },
+   "ports": {
+    "din": {
+     "direction": "input",
+     "bits": [
+      3
+     ]
+    },
+    "dout": {
+     "direction": "output",
+     "bits": [
+      4
+     ]
+    }
+   },
+   "cells": {
+    "clk_buf": {
+     "type": "Global_Clock",
+     "port_directions": {
+      "CLK": "output"
+     },
+     "connections": {
+      "CLK": [
+       5
+      ]
+     }
+    },
+    "din_pad": {
+     "type": "IO_1_bidirectional_frame_config_pass",
+     "port_directions": {
+      "PAD": "inout",
+      "O": "output"
+     },
+     "connections": {
+      "PAD": [
+       3
+      ],
+      "O": [
+       6
+      ]
+     }
+    },
+    "dout_pad": {
+     "type": "IO_1_bidirectional_frame_config_pass",
+     "port_directions": {
+      "PAD": "inout",
+      "I": "input"
+     },
+     "connections": {
+      "PAD": [
+       4
+      ],
+      "I": [
+       7
+      ]
+     }
+    },
+    "ff": {
+     "type": "LUTFF",
+     "port_directions": {
+      "D": "input",
+      "CLK": "input",
+      "O": "output"
+     },
+     "connections": {
+      "D": [
+       6
+      ],
+      "CLK": [
+       5
+      ],
+      "O": [
+       8
+      ]
+     }
+    },
+    "ff2": {
+     "type": "LUTFF",
+     "port_directions": {
+      "D": "input",
+      "CLK": "input",
+      "O": "output"
+     },
+     "connections": {
+      "D": [
+       9
+      ],
+      "CLK": [
+       5
+      ],
+      "O": [
+       7
+      ]
+     }
+    },
+    "blk": {
+     "hide_name": 0,
+     "type": "REGION_PLUG",
+     "parameters": {},
+     "attributes": {},
+     "port_directions": {
+      "I": "input",
+      "O": "output"
+     },
+     "connections": {
+      "I": [
+       8
+      ],
+      "O": [
+       9
+      ]
+     }
+    }
+   },
+   "netnames": {
+    "din": {
+     "bits": [
+      3
+     ],
+     "hide_name": 0,
+     "attributes": {}
+    },
+    "dout": {
+     "bits": [
+      4
+     ],
+     "hide_name": 0,
+     "attributes": {}
+    },
+    "clk_i": {
+     "bits": [
+      5
+     ],
+     "hide_name": 0,
+     "attributes": {}
+    },
+    "d": {
+     "bits": [
+      6
+     ],
+     "hide_name": 0,
+     "attributes": {}
+    },
+    "q": {
+     "bits": [
+      7
+     ],
+     "hide_name": 0,
+     "attributes": {}
+    },
+    "mid": {
+     "bits": [
+      8
+     ],
+     "hide_name": 0,
+     "attributes": {}
+    },
+    "plug_out": {
+     "hide_name": 0,
+     "bits": [
+      9
+     ],
+     "attributes": {}
+    }
+   }
+  }
+ }
+}

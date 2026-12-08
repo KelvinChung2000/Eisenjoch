@@ -77,14 +77,14 @@ fn cell_delays(
     let mut cells: Vec<CellDelays> = ctx
         .design
         .iter_alive_cells()
-        .filter(|(cell_id, _)| {
-            matches!(
-                roles.cells[cell_id],
-                CellRole::Instance(CellTiming::SpeedGrade { .. })
-            )
+        .filter_map(|(cell_id, cell)| match roles.cells[&cell_id] {
+            CellRole::Instance(timing @ (CellTiming::SpeedGrade { .. } | CellTiming::Plug)) => {
+                Some((timing, cell))
+            }
+            _ => None,
         })
-        .map(|(_, cell)| {
-            let cell_type = &types[ctx.name_of(cell.cell_type)];
+        .map(|(timing, cell)| {
+            let cell_type = &types[&library::liberty_name(ctx, timing, cell)];
             CellDelays {
                 instance: ctx.name_of(cell.name).to_owned(),
                 cell_type: ctx.name_of(cell.cell_type).to_owned(),

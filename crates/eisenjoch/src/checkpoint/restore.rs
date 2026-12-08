@@ -130,11 +130,10 @@ pub fn restore(
         nets_restored += 1;
     }
 
-    // Collect cells that still need placement (alive, no BEL).
     let cells_to_place: Vec<CellId> = ctx
         .design
         .iter_alive_cells()
-        .filter(|(_, cell)| cell.bel.is_none())
+        .filter(|(_, cell)| !cell.is_placed())
         .map(|(ci, _)| ci)
         .collect();
 

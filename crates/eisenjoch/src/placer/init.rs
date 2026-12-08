@@ -219,7 +219,7 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
         let mut unconstrained: Vec<CellId> = Vec::new();
         for &ci in cell_indices {
             let cell = &ctx.design.cell(ci);
-            if cell.bel.is_some() {
+            if cell.is_placed() {
                 continue;
             }
             if let Some(region_idx) = cell.region {
@@ -295,7 +295,7 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
         let cell_type_name = ctx.name_of(cell_type).to_owned();
         for &ci in cell_indices {
             let cell = ctx.design.cell(ci);
-            if cell.bel.is_some() {
+            if cell.is_placed() {
                 continue;
             }
             let Some(region_idx) = cell.region else {
@@ -320,7 +320,7 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
 
     let mut idx_to_cell: Vec<CellId> = Vec::new();
     for (cell_idx, cell) in ctx.design.iter_alive_cells() {
-        if cell.bel.is_some() {
+        if cell.is_placed() {
             continue;
         }
         if let Some(root_id) = cell.cluster {

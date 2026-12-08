@@ -3,7 +3,8 @@ use crate::common::DelayT;
 use crate::common::{IdString, PlaceStrength};
 
 use super::{
-    CellId, CellInfo, CellPin, FlatIndex, NetId, NetInfo, PipMap, PortType, Property, TimingIndex,
+    CellId, CellInfo, CellPin, FlatIndex, NetId, NetInfo, PipMap, PortType, Property, RegionPlug,
+    TimingIndex,
 };
 
 pub struct CellEditor<'a> {
@@ -15,9 +16,22 @@ impl<'a> CellEditor<'a> {
         Self { cell }
     }
 
+    /// Panics when binding a BEL to a region plug cell, which never takes one.
     pub fn set_bel(&mut self, bel: Option<BelId>, strength: PlaceStrength) -> &mut Self {
+        assert!(
+            bel.is_none() || self.cell.plug.is_none(),
+            "a region plug cell takes no BEL"
+        );
         self.cell.bel = bel;
         self.cell.bel_strength = strength;
+        self
+    }
+
+    /// Make the cell a region plug, locked so no placer moves it. Panics when it has a BEL.
+    pub fn set_plug(&mut self, plug: RegionPlug) -> &mut Self {
+        assert!(self.cell.bel.is_none(), "a region plug cell has no BEL");
+        self.cell.plug = Some(plug);
+        self.cell.bel_strength = PlaceStrength::Locked;
         self
     }
 

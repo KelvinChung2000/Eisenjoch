@@ -199,6 +199,21 @@ fn set_cell_binds_a_lut_to_its_lc_after_packing() {
     assert_eq!(ctx.design.cell(lut).bel, Some(bel_named(&ctx, &target)));
 }
 
+fn plug(cell: &str, input: &str, output: &str) -> String {
+    format!("set_pseudo_plug {cell} --port I:{input} O:{output}")
+}
+
+/// A cell with input `I` and output `O`, for `set_pseudo_plug`.
+fn plug_cell(ctx: &mut Context, name: &str) -> CellId {
+    let cell = common::add_cell(ctx, name, "REGION_PLUG");
+    let (input, output) = (ctx.id("I"), ctx.id("O"));
+    ctx.design
+        .cell_edit(cell)
+        .add_port(input, PortType::In)
+        .add_port(output, PortType::Out);
+    cell
+}
+
 #[rstest]
 #[case::unknown_port("set_io dout X0Y1/A", 1, "UnknownPort")]
 #[case::unknown_bel("set_io din X99Y99/A", 1, "UnknownBel")]
@@ -206,13 +221,42 @@ fn set_cell_binds_a_lut_to_its_lc_after_packing() {
 #[case::unknown_net("set_frequency nothing 10", 1, "UnknownNet")]
 #[case::bel_type("set_io din X0Y0/GND_DRV", 1, "BelType")]
 #[case::constrained_twice("set_io din X0Y1/A\nset_cell din_pad X0Y1/B", 2, "AlreadyConstrained")]
-#[case::bel_taken("set_io din X0Y1/A\nset_cell other_pad X0Y1/A", 2, "BelTaken")]
-#[case::prohibits_constrained("set_io din X0Y1/A\nprohibit_bel X0Y1/A", 2, "BelTaken")]
+#[case::bel_taken("set_io din X0Y1/A\nset_cell other_pad X0Y1/A", 2, "Taken { kind: Bel")]
+#[case::prohibits_constrained("set_io din X0Y1/A\nprohibit_bel X0Y1/A", 2, "Taken { kind: Bel")]
 #[case::prohibited_target("prohibit_bel X0Y1/A\nset_io din X0Y1/A", 2, "Prohibited")]
 #[case::no_bel_match("prohibit_bel X99Y.*", 1, "NoMatch { kind: Bel")]
 #[case::no_wire_match("prohibit_wire X99Y.*", 1, "NoMatch { kind: Wire")]
 #[case::no_pip_match("prohibit_pip X99Y.*", 1, "NoMatch { kind: Pip")]
-#[case::pseudo_plug("set_pseudo_plug din_pad --port PAD:X0Y1/A", 1, "Unsupported")]
+#[case::plug_unknown_wire(&plug("blk", "X99Y99/E1BEG0", "X1Y1/S1BEG0"), 1, "UnknownWire")]
+#[case::plug_unknown_port("set_pseudo_plug blk --port Q:X1Y1/E1BEG0", 1, "UnknownCellPort")]
+#[case::plug_port_twice(
+    "set_pseudo_plug blk --port I:X1Y1/E1BEG0 I:X1Y1/S1BEG0",
+    1,
+    "PlugPortTwice"
+)]
+#[case::plug_ports_share_a_wire(&plug("blk", "X1Y1/E1BEG0", "X1Y1/E1BEG0"), 1, "Taken { kind: Wire")]
+#[case::plug_unmapped("set_pseudo_plug blk --port I:X1Y1/E1BEG0", 1, "PlugUnmapped")]
+#[case::plug_arc_backwards(&format!("{} --timing O:I:1:2", plug("blk", "X1Y1/E1BEG0", "X1Y1/S1BEG0")), 1, "ArcDirection")]
+#[case::plug_wire_taken(
+    &format!("{}\n{}", plug("blk", "X1Y1/E1BEG0", "X1Y1/S1BEG0"), plug("blk2", "X1Y1/E1BEG0", "X1Y1/S1BEG1")),
+    2,
+    "Taken { kind: Wire"
+)]
+#[case::prohibits_plug_wire(
+    &format!("{}\nprohibit_wire X1Y1/E1BEG0", plug("blk", "X1Y1/E1BEG0", "X1Y1/S1BEG0")),
+    2,
+    "Taken { kind: Wire"
+)]
+#[case::plug_on_prohibited_wire(
+    &format!("prohibit_wire X1Y1/E1BEG0\n{}", plug("blk", "X1Y1/E1BEG0", "X1Y1/S1BEG0")),
+    2,
+    "Prohibited { kind: Wire"
+)]
+#[case::plug_already_placed(
+    &format!("set_cell blk X1Y1/A\n{}", plug("blk", "X1Y1/E1BEG0", "X1Y1/S1BEG0")),
+    2,
+    "AlreadyConstrained"
+)]
 fn rejects_commands_the_design_cannot_take(
     #[case] text: &str,
     #[case] line: usize,
@@ -221,6 +265,8 @@ fn rejects_commands_the_design_cannot_take(
     let mut ctx = fabulous_context();
     top_input(&mut ctx, "din");
     common::add_cell(&mut ctx, "other_pad", FABULOUS_IO);
+    plug_cell(&mut ctx, "blk");
+    plug_cell(&mut ctx, "blk2");
     match applied(&mut ctx, text) {
         Err(ApplyError::Command {
             line: got,
@@ -254,10 +300,15 @@ fn fixture(name: &str) -> std::path::PathBuf {
 
 /// The two-flop design under its fixture PCF plus `extra`, packed, placed and routed.
 fn routed_two_flops(extra: &str) -> Context {
+    routed("fabulous_two_flops", extra)
+}
+
+/// The `<design>.json` netlist under `<design>.pcf` plus `extra`, packed, placed and routed.
+fn routed(design: &str, extra: &str) -> Context {
     let mut ctx = fabulous_context();
-    let json = std::fs::read_to_string(fixture("fabulous_two_flops.json")).expect("netlist");
+    let json = std::fs::read_to_string(fixture(&format!("{design}.json"))).expect("netlist");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parses");
-    let pcf = std::fs::read_to_string(fixture("fabulous_two_flops.pcf")).expect("PCF");
+    let pcf = std::fs::read_to_string(fixture(&format!("{design}.pcf"))).expect("PCF");
     applied(&mut ctx, &format!("{pcf}\n{extra}")).expect("applies");
     pack_default(&mut ctx).expect("pack");
     let mut options = FlowOptions::new(fixture("fabulous.bin"), "unused.json");
@@ -330,4 +381,18 @@ fn validation_rejects_a_route_through_a_prohibited_wire() {
         .expect_err("prohibited wire is bound")
         .to_string();
     assert!(error.contains("wires a PCF prohibits"), "{error}");
+}
+
+#[rstest]
+#[case::sink("mid", "X1Y1/E1BEG0")]
+#[case::source("plug_out", "X1Y1/S1BEG0")]
+fn a_net_routes_to_its_region_plug_port_wire(#[case] net: &str, #[case] wire: &str) {
+    let ctx = routed("fabulous_plug", "");
+    validate_all_routed(&ctx).expect("valid routing");
+    let node = ctx.chipdb().wire_by_name(wire).expect("plug wire exists");
+    let net = ctx.design.net_by_name(ctx.id(net)).expect("net");
+    assert!(
+        ctx.net(net).wires().contains_key(&node),
+        "{wire} is not in the route"
+    );
 }
