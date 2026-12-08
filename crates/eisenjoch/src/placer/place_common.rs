@@ -67,10 +67,15 @@ pub fn get_net_metric(
         return 0;
     };
     let driver_cell = driver.cell;
-    let Some(driver_bel) = ctx.design.cell(driver_cell).bel else {
+    let Some(driver_loc) = ctx.cell_loc(driver_cell) else {
         return 0;
     };
-    if ctx.bel_global_buf(driver_bel) {
+    if ctx
+        .design
+        .cell(driver_cell)
+        .bel
+        .is_some_and(|bel| ctx.bel_global_buf(bel))
+    {
         return 0;
     }
 
@@ -81,7 +86,6 @@ pub fn get_net_metric(
     let mut negative_slack = 0;
     let mut worst_slack = i32::MAX;
 
-    let driver_loc = ctx.chipdb().bel_loc(driver_bel);
     let (mut xmin, mut xmax) = (driver_loc.x, driver_loc.x);
     let (mut ymin, mut ymax) = (driver_loc.y, driver_loc.y);
 
@@ -89,7 +93,7 @@ pub fn get_net_metric(
         if !load.is_valid() {
             continue;
         }
-        let Some(load_bel) = ctx.design.cell(load.cell).bel else {
+        let Some(load_loc) = ctx.cell_loc(load.cell) else {
             continue;
         };
 
@@ -103,10 +107,14 @@ pub fn get_net_metric(
             worst_slack = worst_slack.min(slack);
         }
 
-        if ctx.bel_global_buf(load_bel) {
+        if ctx
+            .design
+            .cell(load.cell)
+            .bel
+            .is_some_and(|bel| ctx.bel_global_buf(bel))
+        {
             continue;
         }
-        let load_loc = ctx.chipdb().bel_loc(load_bel);
         xmin = xmin.min(load_loc.x);
         ymin = ymin.min(load_loc.y);
         xmax = xmax.max(load_loc.x);

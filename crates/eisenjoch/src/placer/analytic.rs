@@ -157,9 +157,7 @@ fn collect_pin_position_xy(
         ys.push(cell_y[idx]);
         indices.push(idx);
     } else {
-        let cell = ctx.design.cell(cell_id);
-        if let Some(bel) = cell.bel {
-            let loc = ctx.bel(bel).loc();
+        if let Some(loc) = ctx.cell_loc(cell_id) {
             xs.push(loc.x as f64);
             ys.push(loc.y as f64);
             indices.push(usize::MAX);

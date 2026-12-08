@@ -897,10 +897,7 @@ fn sink_pins(
         if !pin.is_valid() {
             continue;
         }
-        let Some(bel) = ctx.design.cell(pin.cell).bel else {
-            continue;
-        };
-        let Some(wire) = ctx.bel(bel).pin_wire(pin.port) else {
+        let Ok(wire) = ctx.cell_pin_wire(*pin) else {
             continue;
         };
         let user = u32::try_from(user).expect("net user index fits in u32");
@@ -913,11 +910,7 @@ fn sink_pins(
             ) => false,
             Err(error) => return Err(error),
         };
-        pins.push(SinkPin {
-            user,
-            wire: wire.id(),
-            timed,
-        });
+        pins.push(SinkPin { user, wire, timed });
     }
     Ok(pins)
 }

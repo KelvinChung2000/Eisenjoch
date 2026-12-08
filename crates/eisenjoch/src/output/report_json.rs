@@ -223,9 +223,6 @@ fn endpoint(ctx: &Context, pin: CellPin) -> Endpoint {
     Endpoint {
         cell: ctx.name_of(cell.name).to_owned(),
         port: ctx.name_of(pin.port).to_owned(),
-        loc: cell.bel.map(|bel| {
-            let loc = ctx.chipdb().bel_loc(bel);
-            [loc.x, loc.y]
-        }),
+        loc: ctx.cell_loc(pin.cell).map(|loc| [loc.x, loc.y]),
     }
 }

@@ -799,11 +799,10 @@ fn clock_period_ps(freq_mhz: f64) -> PyResult<DelayT> {
 }
 
 fn is_routable_endpoint(ctx: &Context, cell_idx: CellId) -> bool {
-    let cell = ctx.cell(cell_idx);
-    if cell.bel().is_none() {
+    if ctx.cell_loc(cell_idx).is_none() {
         return false;
     }
-    let name = ctx.name_of(cell.name_id());
+    let name = ctx.name_of(ctx.cell(cell_idx).name_id());
     !name.starts_with("$io$") && !name.starts_with("$PACKER_")
 }
 

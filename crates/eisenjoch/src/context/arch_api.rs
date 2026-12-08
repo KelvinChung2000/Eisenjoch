@@ -7,7 +7,16 @@ use crate::common::IdString;
 use crate::common::{DelayT, TimingPortClass};
 use crate::netlist::{CellId, CellPin, NetId};
 
-use super::Context;
+use super::{BelPin, Context};
+
+/// Why [`Context::cell_pin_wire`] found no wire for a cell port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PinWireFault {
+    #[error("is not placed")]
+    Unplaced,
+    #[error("has no wire for the port")]
+    NoWire,
+}
 
 impl Context {
     /// `getGridDimX`.
@@ -47,6 +56,28 @@ impl Context {
         self.bels_by_tile(loc.x, loc.y)
             .into_iter()
             .find(|&bel| self.chipdb().bel_loc(bel).z == loc.z)
+    }
+
+    /// The wire `pin` connects to: its cell's BEL pin wire.
+    #[inline]
+    pub fn cell_pin_wire(&self, pin: CellPin) -> Result<WireId, PinWireFault> {
+        let bel = self
+            .design
+            .cell(pin.cell)
+            .bel
+            .ok_or(PinWireFault::Unplaced)?;
+        self.bel_pin_wire(BelPin::new(bel, pin.port))
+            .map(|wire| wire.id())
+            .ok_or(PinWireFault::NoWire)
+    }
+
+    /// `CellInfo::getLocation`: the location of the cell's BEL, `None` when unplaced.
+    #[inline]
+    pub fn cell_loc(&self, cell: CellId) -> Option<Loc> {
+        self.design
+            .cell(cell)
+            .bel
+            .map(|bel| self.chipdb.bel_loc(bel))
     }
 
     /// `getBelGlobalBuf`, read from the chipdb's `BEL_FLAG_GLOBAL` as himbaechel does.
@@ -138,23 +169,13 @@ impl Context {
         let Some(driver) = net_info.driver() else {
             return 0;
         };
-        let Some(driver_bel) = self.design.cell(driver.cell).bel else {
+        let Some(driver_loc) = self.cell_loc(driver.cell) else {
             return 0;
         };
-        let Some(user_bel) = self.design.cell(user.cell).bel else {
+        let Some(user_loc) = self.cell_loc(user.cell) else {
             return 0;
         };
-        self.predict_bel_delay(driver_bel, user_bel)
-    }
-
-    /// `predictDelay` between two BELs -- the same Manhattan estimate
-    /// [`Context::estimate_delay`] applies to wires, lifted to BEL endpoints.
-    #[inline]
-    pub fn predict_bel_delay(&self, src: BelId, dst: BelId) -> DelayT {
-        super::timing::manhattan_delay(
-            self.chipdb().tile_xy(src.tile()),
-            self.chipdb().tile_xy(dst.tile()),
-        )
+        super::timing::manhattan_delay((driver_loc.x, driver_loc.y), (user_loc.x, user_loc.y))
     }
 
     /// `getPortTimingClass` without the clock count. Untimed ports, or no speed grade, give

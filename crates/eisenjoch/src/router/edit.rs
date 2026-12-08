@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::search::astar::{astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel};
 use crate::chipdb::{PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
-use crate::context::Context;
+use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellPin, NetId};
 use crate::output::routed_json::{pip_name, wire_name};
 
@@ -128,19 +128,13 @@ fn pin_name(ctx: &Context, pin: CellPin) -> String {
 }
 
 fn pin_wire(ctx: &Context, net: &str, pin: CellPin) -> Result<WireId, ArcEditError> {
-    let bel = ctx
-        .cell(pin.cell)
-        .bel()
-        .ok_or_else(|| ArcEditError::Unplaced {
-            net: net.to_owned(),
-            pin: pin_name(ctx, pin),
-        })?;
-    bel.pin_wire(pin.port)
-        .map(|wire| wire.id())
-        .ok_or_else(|| ArcEditError::NoPinWire {
-            net: net.to_owned(),
-            pin: pin_name(ctx, pin),
-        })
+    ctx.cell_pin_wire(pin).map_err(|fault| {
+        let (net, pin) = (net.to_owned(), pin_name(ctx, pin));
+        match fault {
+            PinWireFault::Unplaced => ArcEditError::Unplaced { net, pin },
+            PinWireFault::NoWire => ArcEditError::NoPinWire { net, pin },
+        }
+    })
 }
 
 /// Unbind `sink`'s arc and return the other sinks of `net` that lose their route with it.
@@ -211,7 +205,7 @@ fn arc_cut(
         .users()
         .iter()
         .filter(|&&user| user.is_valid() && user != sink)
-        .filter_map(|&user| Some((user, ctx.cell(user.cell).bel()?.pin_wire(user.port)?.id())))
+        .filter_map(|&user| Some((user, ctx.cell_pin_wire(user).ok()?)))
         .collect();
     let disconnected = other_sinks
         .iter()

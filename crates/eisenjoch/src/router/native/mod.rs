@@ -5,9 +5,9 @@ use super::net::{
 };
 use super::validate::validate_all_routed;
 use crate::chipdb::PipId;
-use crate::context::Context;
+use crate::context::{Context, PinWireFault};
 use crate::netlist::NetId;
-use anyhow::{ensure, Context as _, Result};
+use anyhow::{anyhow, ensure, Context as _, Result};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{BufWriter, Write};
@@ -42,8 +42,11 @@ fn export_net_terminals(ctx: &Context, nets: &[NetId], out: &mut impl Write) -> 
         let driver = n.driver_cell_port().context("missing driver")?;
         writeln!(out, "N {}", net.raw())?;
         for pin in std::iter::once(&driver).chain(n.users().iter().filter(|p| p.is_valid())) {
-            let bel = ctx.cell(pin.cell).bel().context("unplaced terminal")?;
-            let wire = bel.pin_wire(pin.port).context("unmapped BEL pin")?.id();
+            let wire = ctx.cell_pin_wire(*pin).map_err(|fault| match fault {
+                PinWireFault::Unplaced => anyhow!("unplaced terminal"),
+                PinWireFault::NoWire => anyhow!("unmapped BEL pin"),
+            })?;
+            let bel = ctx.cell(pin.cell).bel().context("terminal has no BEL")?;
             let loc = bel.loc();
             let record = (
                 net.raw(),
@@ -141,7 +144,7 @@ pub fn route(ctx: &mut Context, binary: &OsStr, seed: u64) -> Result<()> {
     let apply = (|| {
         for &net in &nets {
             apply_route_plan(ctx, &plans[&net])
-                .map_err(|error| anyhow::anyhow!("native routes conflict: {error}"))?;
+                .map_err(|error| anyhow!("native routes conflict: {error}"))?;
         }
         validate_all_routed(ctx)?;
         Ok(())

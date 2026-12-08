@@ -80,10 +80,12 @@ impl CostModel {
         let Some(driver) = info.driver() else {
             return true;
         };
-        match ctx.design.cell(driver.cell).bel {
-            None => true,
-            Some(bel) => ctx.bel_global_buf(bel),
-        }
+        ctx.cell_loc(driver.cell).is_none()
+            || ctx
+                .design
+                .cell(driver.cell)
+                .bel
+                .is_some_and(|bel| ctx.bel_global_buf(bel))
     }
 
     fn net_bounds(ctx: &Context, net: NetId) -> BoundingBox {
@@ -91,12 +93,9 @@ impl CostModel {
         let driver = info
             .driver()
             .expect("ignored nets are filtered before bounds are taken");
-        let driver_bel = ctx
-            .design
-            .cell(driver.cell)
-            .bel
+        let dloc = ctx
+            .cell_loc(driver.cell)
             .expect("ignored nets are filtered before bounds are taken");
-        let dloc = ctx.chipdb().bel_loc(driver_bel);
         let mut bb = BoundingBox {
             x0: dloc.x,
             x1: dloc.x,
@@ -107,10 +106,9 @@ impl CostModel {
             if !user.is_valid() {
                 continue;
             }
-            let Some(bel) = ctx.design.cell(user.cell).bel else {
+            let Some(loc) = ctx.cell_loc(user.cell) else {
                 continue;
             };
-            let loc = ctx.chipdb().bel_loc(bel);
             bb.x0 = bb.x0.min(loc.x);
             bb.x1 = bb.x1.max(loc.x);
             bb.y0 = bb.y0.min(loc.y);

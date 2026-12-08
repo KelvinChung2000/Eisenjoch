@@ -182,20 +182,16 @@ fn route_nets_exclusive(
                 continue;
             }
             if let Some(driver) = n.driver_cell_port() {
-                if let Some(bel) = ctx.cell(driver.cell).bel() {
-                    if let Some(w) = bel.pin_wire(driver.port) {
-                        pin_wires.push((w.id(), net));
-                    }
+                if let Ok(w) = ctx.cell_pin_wire(driver) {
+                    pin_wires.push((w, net));
                 }
             }
             for user in n.users() {
                 if !user.is_valid() {
                     continue;
                 }
-                if let Some(ubel) = ctx.cell(user.cell).bel() {
-                    if let Some(uw) = ubel.pin_wire(user.port) {
-                        pin_wires.push((uw.id(), net));
-                    }
+                if let Ok(uw) = ctx.cell_pin_wire(*user) {
+                    pin_wires.push((uw, net));
                 }
             }
         }

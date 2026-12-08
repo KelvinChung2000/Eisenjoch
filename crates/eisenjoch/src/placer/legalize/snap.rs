@@ -246,11 +246,7 @@ fn compute_pin_centroids(
                 }
             }
         }
-        if let Some(bel) = cell.bel {
-            let loc = ctx.bel(bel).loc();
-            return Some((loc.x as f64, loc.y as f64));
-        }
-        None
+        ctx.cell_loc(cid).map(|loc| (loc.x as f64, loc.y as f64))
     };
 
     let mut sum_x = vec![0.0f64; n];

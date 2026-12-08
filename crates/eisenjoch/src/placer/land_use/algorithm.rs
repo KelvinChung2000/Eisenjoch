@@ -447,10 +447,7 @@ fn cell_xy(
 ) -> Option<(f64, f64)> {
     match row_of(ctx, cell_row, c) {
         Some(i) => Some((x[i as usize], y[i as usize])),
-        None => ctx.design.cell(c).bel.map(|b| {
-            let loc = ctx.bel(b).loc();
-            (loc.x as f64, loc.y as f64)
-        }),
+        None => ctx.cell_loc(c).map(|loc| (loc.x as f64, loc.y as f64)),
     }
 }
 

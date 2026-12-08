@@ -90,22 +90,21 @@ impl Context {
         let Some(driver) = net.driver() else {
             return 0;
         };
-        let driver_cell = driver.cell;
-        let Some(driver_bel) = self.design.cell(driver_cell).bel else {
+        let Some(driver_loc) = self.cell_loc(driver.cell) else {
             return 0;
         };
-        let driver_loc = self.chipdb.tile_xy(driver_bel.tile());
         let mut max_delay: DelayT = 0;
         for user in net.users() {
             if !user.is_valid() {
                 continue;
             }
-            let user_cell = user.cell;
-            let Some(user_bel) = self.design.cell(user_cell).bel else {
+            let Some(user_loc) = self.cell_loc(user.cell) else {
                 continue;
             };
-            let user_loc = self.chipdb.tile_xy(user_bel.tile());
-            max_delay = max_delay.max(manhattan_delay(driver_loc, user_loc));
+            max_delay = max_delay.max(manhattan_delay(
+                (driver_loc.x, driver_loc.y),
+                (user_loc.x, user_loc.y),
+            ));
         }
         max_delay
     }

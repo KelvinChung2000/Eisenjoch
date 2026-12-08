@@ -99,11 +99,8 @@ impl HeapState {
             for cell_idx in cells {
                 let (x, y) = match self.cell_to_idx.get(&cell_idx) {
                     Some(&i) => (self.cell_x[i], self.cell_y[i]),
-                    None => match ctx.cell(cell_idx).bel() {
-                        Some(bel) => {
-                            let loc = bel.loc();
-                            (loc.x as f64, loc.y as f64)
-                        }
+                    None => match ctx.cell_loc(cell_idx) {
+                        Some(loc) => (loc.x as f64, loc.y as f64),
                         None => continue,
                     },
                 };

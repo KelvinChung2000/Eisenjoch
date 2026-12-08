@@ -6,7 +6,7 @@ use crate::chipdb::WireId;
 use crate::common::DelayT;
 use crate::context::{Context, LutPorts};
 use crate::metrics::BoundingBox;
-use crate::netlist::{CellPin, NetId};
+use crate::netlist::NetId;
 use crate::router::search::astar::{
     astar_search, AStarExit, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
@@ -259,21 +259,14 @@ pub fn check_routability_global(ctx: &Context) -> RoutabilityReport {
     }
 }
 
-fn cell_pin_wire(ctx: &Context, pin: CellPin) -> Option<WireId> {
-    let cell = ctx.cell(pin.cell);
-    let bel = cell.bel()?;
-    bel.pin_wire(pin.port).map(|w| w.id())
-}
-
 fn collect_sinks(ctx: &Context, net_id: NetId) -> (Option<WireId>, Vec<(WireId, usize)>) {
     let net = ctx.net(net_id);
     let driver = match net.driver() {
         Some(d) => d,
         None => return (None, Vec::new()),
     };
-    let src_wire = match cell_pin_wire(ctx, driver) {
-        Some(w) => w,
-        None => return (None, Vec::new()),
+    let Ok(src_wire) = ctx.cell_pin_wire(driver) else {
+        return (None, Vec::new());
     };
 
     let mut sinks: Vec<(WireId, usize)> = Vec::new();
@@ -281,7 +274,7 @@ fn collect_sinks(ctx: &Context, net_id: NetId) -> (Option<WireId>, Vec<(WireId, 
         if !user.is_valid() {
             continue;
         }
-        if let Some(w) = cell_pin_wire(ctx, *user) {
+        if let Ok(w) = ctx.cell_pin_wire(*user) {
             sinks.push((w, i));
         }
     }

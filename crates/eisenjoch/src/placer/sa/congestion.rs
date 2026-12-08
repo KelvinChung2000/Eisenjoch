@@ -127,21 +127,17 @@ impl CongestionCache {
             Some(pin) => pin,
             None => return,
         };
-        let driver_bel = match ctx.design.cell(driver.cell).bel {
-            Some(bel) => bel,
-            None => return,
+        let Some(driver_loc) = ctx.cell_loc(driver.cell) else {
+            return;
         };
-        let driver_loc = ctx.chipdb().bel_loc(driver_bel);
 
         for user in net.users() {
             if !user.is_valid() {
                 continue;
             }
-            let sink_bel = match ctx.design.cell(user.cell).bel {
-                Some(bel) => bel,
-                None => continue,
+            let Some(sink_loc) = ctx.cell_loc(user.cell) else {
+                continue;
             };
-            let sink_loc = ctx.chipdb().bel_loc(sink_bel);
 
             bresenham_line_into(
                 &mut self.points,

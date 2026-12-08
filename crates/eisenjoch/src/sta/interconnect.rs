@@ -12,7 +12,7 @@ use super::delay_table::{DelayTable, Reach, TableEntry, TableKey, TileOffset};
 use super::PS_IN_NS;
 use crate::chipdb::{ChipDb, NodeTimingPod, PipId, PipTimingPod, TimingValue, WireId};
 use crate::common::DelayT;
-use crate::context::{BelPin, Context};
+use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellPin, NetId, NetInfo, PipMap};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -634,19 +634,15 @@ fn tree_entry<'a>(chipdb: &ChipDb, net: &'a NetInfo, wire: WireId) -> Option<&'a
 }
 
 fn pin_wire(ctx: &Context, pin: CellPin) -> Result<WireId, InterconnectError> {
-    let bel = ctx
-        .design
-        .cell(pin.cell)
-        .bel
-        .ok_or_else(|| InterconnectError::UnplacedCell {
+    ctx.cell_pin_wire(pin).map_err(|fault| match fault {
+        PinWireFault::Unplaced => InterconnectError::UnplacedCell {
             cell: cell_name(ctx, pin),
-        })?;
-    ctx.bel_pin_wire(BelPin::new(bel, pin.port))
-        .map(|wire| wire.id())
-        .ok_or_else(|| InterconnectError::NoPinWire {
+        },
+        PinWireFault::NoWire => InterconnectError::NoPinWire {
             cell: cell_name(ctx, pin),
             port: ctx.name_of(pin.port).to_owned(),
-        })
+        },
+    })
 }
 
 fn cell_name(ctx: &Context, pin: CellPin) -> String {

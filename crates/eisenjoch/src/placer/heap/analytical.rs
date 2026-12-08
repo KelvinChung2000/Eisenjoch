@@ -220,12 +220,9 @@ impl HeapState {
     fn pin_for(&self, ctx: &Context, cell_idx: CellId) -> Option<Pin> {
         match self.cell_to_idx.get(&cell_idx) {
             Some(&i) => Some(Pin::Movable(i)),
-            None => ctx.cell(cell_idx).bel().map(|bel| {
-                let loc = bel.loc();
-                Pin::Fixed {
-                    x: loc.x as f64,
-                    y: loc.y as f64,
-                }
+            None => ctx.cell_loc(cell_idx).map(|loc| Pin::Fixed {
+                x: loc.x as f64,
+                y: loc.y as f64,
             }),
         }
     }

@@ -395,8 +395,7 @@ fn pin_pos_src(
         }
     }
 
-    if let Some(bel) = cell.bel {
-        let loc = ctx.bel(bel).loc();
+    if let Some(loc) = ctx.cell_loc(cell_id) {
         let x = (loc.x - network.x0) as f64;
         let y = (loc.y - network.y0) as f64;
         return (x, y, None, PinSource::Fixed { x, y });

@@ -396,8 +396,7 @@ fn continuous_hpwl(
                         }
                     }
                 }
-                if let Some(bel) = cell.bel {
-                    let loc = ctx.bel(bel).loc();
+                if let Some(loc) = ctx.cell_loc(cid) {
                     min_x = min_x.min(loc.x as f64);
                     max_x = max_x.max(loc.x as f64);
                     min_y = min_y.min(loc.y as f64);

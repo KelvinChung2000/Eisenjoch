@@ -3,7 +3,7 @@
 use crate::{
     chipdb::{PipId, WireId},
     common::DelayT,
-    context::Context,
+    context::{Context, PinWireFault},
     netlist::{CellId, NetId, PortType},
     router::{
         net::{
@@ -128,12 +128,11 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
             };
             let base = at.total();
             let src = resolve_source_wire(ctx, net)?.context("missing driver wire")?;
-            let mut wire = cell
-                .bel()
-                .unwrap()
-                .pin_wire(port)
-                .context("missing sink wire")?
-                .id();
+            let mut wire = match ctx.cell_pin_wire(pin) {
+                Ok(wire) => wire,
+                Err(PinWireFault::Unplaced) => panic!("timed cell {} is not placed", cell.name()),
+                Err(PinWireFault::NoWire) => bail!("missing sink wire"),
+            };
             let model = DelayModel(net);
             while wire != src {
                 let pip = ctx.net(net).wires()[&wire]

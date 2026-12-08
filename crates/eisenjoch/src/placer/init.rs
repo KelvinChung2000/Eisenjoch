@@ -40,10 +40,7 @@ fn io_cell_types(ctx: &Context) -> Result<FxHashSet<IdString>, PlacerError> {
 /// the random BEL `initial_placement` gave them.
 pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) -> Result<(), PlacerError> {
     centroid_place_boundary_cells_with_lookup(ctx, &|ctx, cid| {
-        ctx.design.cell(cid).bel.map(|bel| {
-            let loc = ctx.bel(bel).loc();
-            (loc.x as f64, loc.y as f64)
-        })
+        ctx.cell_loc(cid).map(|loc| (loc.x as f64, loc.y as f64))
     })
 }
 
@@ -518,12 +515,11 @@ pub(crate) fn init_positions_center_drop(
     let mut cx_sum = 0.0f64;
     let mut cy_sum = 0.0f64;
     let mut n_fixed = 0usize;
-    for (_cell_id, cell) in ctx.design.iter_alive_cells() {
+    for (cell_id, cell) in ctx.design.iter_alive_cells() {
         if !cell.bel_strength.is_locked() {
             continue;
         }
-        if let Some(bel) = cell.bel {
-            let loc = ctx.bel(bel).loc();
+        if let Some(loc) = ctx.cell_loc(cell_id) {
             cx_sum += loc.x as f64;
             cy_sum += loc.y as f64;
             n_fixed += 1;
@@ -595,13 +591,10 @@ pub fn init_positions_topological(
         if let Some(&idx) = cell_to_idx.get(&effective) {
             return Endpoint::Movable(idx);
         }
-        let eff_cell = ctx.design.cell(effective);
-        if let Some(bel) = eff_cell.bel {
-            let loc = ctx.bel(bel).loc();
+        if let Some(loc) = ctx.cell_loc(effective) {
             return Endpoint::Fixed(loc.x as f64, loc.y as f64);
         }
-        if let Some(bel) = cell.bel {
-            let loc = ctx.bel(bel).loc();
+        if let Some(loc) = ctx.cell_loc(cid) {
             return Endpoint::Fixed(loc.x as f64, loc.y as f64);
         }
         Endpoint::None

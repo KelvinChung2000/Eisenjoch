@@ -10,7 +10,7 @@ use super::helpers::{connect_port, disconnect_port};
 use super::{passes, BindingFault, PackerError, PadFault};
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
-use crate::context::{BelPin, Context};
+use crate::context::{BelPin, Context, PinWireFault};
 use crate::frontend::IO_CELL_PREFIX;
 use crate::netlist::{CellId, CellPin, NetId, PortType, Property};
 
@@ -208,23 +208,21 @@ fn driven_const_value(ctx: &Context, net: NetId) -> Result<i32, PackerError> {
         ctx.design.net(net).driver().ok_or_else(|| {
             PackerError::Generic(format!("Constant net {net_name} has no driver."))
         })?;
-    let bel = ctx.design.cell(driver.cell).bel.ok_or_else(|| {
-        PackerError::Generic(format!(
-            "The driver of constant net {net_name} is unplaced. The chipdb needs GND_DRV and VCC_DRV BELs."
-        ))
+    let wire = ctx.cell_pin_wire(driver).map_err(|fault| {
+        PackerError::Generic(match fault {
+            PinWireFault::Unplaced => format!(
+                "The driver of constant net {net_name} is unplaced. The chipdb needs GND_DRV and VCC_DRV BELs."
+            ),
+            PinWireFault::NoWire => {
+                format!("The driver of constant net {net_name} has no output wire.")
+            }
+        })
     })?;
-    let wire = ctx
-        .bel_pin_wire(BelPin::new(bel, driver.port))
-        .ok_or_else(|| {
-            PackerError::Generic(format!(
-                "The driver of constant net {net_name} has no output wire."
-            ))
-        })?;
     let chipdb = ctx.chipdb();
-    match chipdb.wire_info(wire.id()).const_value {
+    match chipdb.wire_info(wire).const_value {
         0 => Err(PackerError::Generic(format!(
             "Constant net {net_name} is driven onto wire {}, which has no const_value.",
-            chipdb.wire_name(wire.id())
+            chipdb.wire_name(wire)
         ))),
         value => Ok(chipdb.constid_canon(value)),
     }

@@ -50,8 +50,7 @@ fn pin_pos(
         }
     }
 
-    if let Some(bel) = cell.bel {
-        let loc = ctx.bel(bel).loc();
+    if let Some(loc) = ctx.cell_loc(cell_id) {
         return (
             (loc.x - network.x0) as f64 / coord_scale,
             (loc.y - network.y0) as f64 / coord_scale,

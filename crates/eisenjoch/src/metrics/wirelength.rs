@@ -21,8 +21,7 @@ pub fn net_hpwl(ctx: &Context, net_idx: NetId) -> f64 {
         .chain(net.users().iter().filter(|u| u.is_valid()).map(|u| u.cell));
 
     for cell_idx in cell_indices {
-        if let Some(bel) = ctx.cell(cell_idx).bel() {
-            let loc = bel.loc();
+        if let Some(loc) = ctx.cell_loc(cell_idx) {
             min_x = min_x.min(loc.x);
             max_x = max_x.max(loc.x);
             min_y = min_y.min(loc.y);
@@ -68,8 +67,7 @@ pub fn net_hpwl_locked_only(ctx: &Context, net_idx: NetId) -> f64 {
         if !cell.bel_strength().is_locked() {
             continue;
         }
-        if let Some(bel) = cell.bel() {
-            let loc = bel.loc();
+        if let Some(loc) = ctx.cell_loc(cell_idx) {
             min_x = min_x.min(loc.x);
             max_x = max_x.max(loc.x);
             min_y = min_y.min(loc.y);
@@ -107,10 +105,9 @@ pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
     let Some(driver_pin) = net.driver_cell_port() else {
         return 0.0;
     };
-    let Some(driver_bel) = ctx.cell(driver_pin.cell).bel() else {
+    let Some(driver_loc) = ctx.cell_loc(driver_pin.cell) else {
         return 0.0;
     };
-    let driver_loc = driver_bel.loc();
     let width = ctx.chipdb().width();
     let estimated_edge_count = net.users().iter().filter(|u| u.is_valid()).count().max(1) * 16;
 
@@ -121,10 +118,9 @@ pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
         if !user.is_valid() {
             continue;
         }
-        let Some(sink_bel) = ctx.cell(user.cell).bel() else {
+        let Some(sink_loc) = ctx.cell_loc(user.cell) else {
             continue;
         };
-        let sink_loc = sink_bel.loc();
         let points =
             super::congestion::bresenham_line(driver_loc.x, driver_loc.y, sink_loc.x, sink_loc.y);
         for pair in points.windows(2) {

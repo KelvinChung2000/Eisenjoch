@@ -33,8 +33,7 @@ pub fn compute_bbox(ctx: &Context, net_idx: NetId, margin: i32) -> BoundingBox {
         .chain(net.users().iter().filter(|u| u.is_valid()).map(|u| u.cell));
 
     for cell_idx in cell_indices {
-        if let Some(bel) = ctx.cell(cell_idx).bel() {
-            let loc = bel.loc();
+        if let Some(loc) = ctx.cell_loc(cell_idx) {
             x0 = x0.min(loc.x);
             y0 = y0.min(loc.y);
             x1 = x1.max(loc.x);

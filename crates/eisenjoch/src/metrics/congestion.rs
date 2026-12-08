@@ -260,19 +260,17 @@ fn accumulate_net_demand(
     let Some(driver_pin) = net.driver() else {
         return;
     };
-    let Some(driver_bel) = ctx.cell(driver_pin.cell).bel() else {
+    let Some(driver_loc) = ctx.cell_loc(driver_pin.cell) else {
         return;
     };
-    let driver_loc = driver_bel.loc();
 
     for user in net.users() {
         if !user.is_valid() {
             continue;
         }
-        let Some(sink_bel) = ctx.cell(user.cell).bel() else {
+        let Some(sink_loc) = ctx.cell_loc(user.cell) else {
             continue;
         };
-        let sink_loc = sink_bel.loc();
 
         let points = bresenham_line(driver_loc.x, driver_loc.y, sink_loc.x, sink_loc.y);
         accumulate_edge_crossings(&points, grid_w, grid_h, h_demand, v_demand, 1.0);

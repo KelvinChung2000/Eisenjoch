@@ -3,7 +3,7 @@
 
 use crate::chipdb::{PipId, WireId};
 use crate::common::PlaceStrength;
-use crate::context::Context;
+use crate::context::{Context, PinWireFault};
 use crate::netlist::NetId;
 use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
@@ -33,26 +33,13 @@ pub fn resolve_source_wire(
         return Ok(None);
     };
 
-    let driver_cell = ctx.cell(driver_pin.cell);
-    let driver_bel = match driver_cell.bel() {
-        Some(bel) => bel,
-        None => {
-            return Err(super::RouterError::Generic(format!(
-                "Driver cell for net {} is not placed",
-                ctx.name_of(net_name)
-            )));
-        }
-    };
-
-    let src_wire = driver_bel
-        .pin_wire(driver_pin.port)
-        .map(|w| w.id())
-        .ok_or_else(|| {
-            super::RouterError::Generic(format!(
-                "Cannot find driver wire for net {}",
-                ctx.name_of(net_name)
-            ))
-        })?;
+    let src_wire = ctx.cell_pin_wire(driver_pin).map_err(|fault| {
+        let net_name = ctx.name_of(net_name);
+        super::RouterError::Generic(match fault {
+            PinWireFault::Unplaced => format!("Driver cell for net {net_name} is not placed"),
+            PinWireFault::NoWire => format!("Cannot find driver wire for net {net_name}"),
+        })
+    })?;
 
     Ok(Some(src_wire))
 }
@@ -195,7 +182,7 @@ pub fn unroute_net(ctx: &mut Context, net_idx: NetId) {
 }
 
 /// Sink wires of the net's users, skipping unconnected or unplaced ones. Fails with
-/// [`super::RouterError::SinkWireMissing`] for a placed user whose BEL has no wire for its port.
+/// [`super::RouterError::SinkWireMissing`] for a placed user with no wire for its port.
 pub fn collect_sink_wires(
     ctx: &Context,
     net_idx: NetId,
@@ -206,21 +193,18 @@ pub fn collect_sink_wires(
         if !user.is_valid() {
             continue;
         }
-        let user_cell_idx = user.cell;
-        let user_cell = ctx.cell(user_cell_idx);
-        let user_bel = match user_cell.bel() {
-            Some(bel) => bel,
-            None => continue,
-        };
-        let sink_wire =
-            user_bel
-                .pin_wire(user.port)
-                .ok_or_else(|| super::RouterError::SinkWireMissing {
+        let sink_wire = match ctx.cell_pin_wire(*user) {
+            Ok(wire) => wire,
+            Err(PinWireFault::Unplaced) => continue,
+            Err(PinWireFault::NoWire) => {
+                return Err(super::RouterError::SinkWireMissing {
                     net: ctx.name_of(net.name_id()).to_owned(),
-                    cell: user_cell.name().to_owned(),
+                    cell: ctx.cell(user.cell).name().to_owned(),
                     port: ctx.name_of(user.port).to_owned(),
-                })?;
-        sink_wires.push(sink_wire.id());
+                })
+            }
+        };
+        sink_wires.push(sink_wire);
     }
     Ok(sink_wires)
 }
@@ -272,13 +256,12 @@ pub(crate) fn net_fully_routed(ctx: &Context, net_id: NetId) -> bool {
         if !user.is_valid() {
             continue;
         }
-        let Some(bel) = ctx.cell(user.cell).bel() else {
-            continue;
+        let sink_wire = match ctx.cell_pin_wire(*user) {
+            Ok(wire) => wire,
+            Err(PinWireFault::Unplaced) => continue,
+            Err(PinWireFault::NoWire) => return false,
         };
-        let Some(sink_wv) = bel.pin_wire(user.port) else {
-            return false;
-        };
-        if !net.wires().contains_key(&sink_wv.id()) {
+        if !net.wires().contains_key(&sink_wire) {
             return false;
         }
     }

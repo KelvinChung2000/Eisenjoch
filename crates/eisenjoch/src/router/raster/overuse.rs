@@ -435,20 +435,16 @@ pub(super) fn route_nets_overuse(
         }
         let mut pins: Vec<WireId> = Vec::new();
         if let Some(driver) = n.driver_cell_port() {
-            if let Some(bel) = ctx.cell(driver.cell).bel() {
-                if let Some(w) = bel.pin_wire(driver.port) {
-                    pins.push(w.id());
-                }
+            if let Ok(w) = ctx.cell_pin_wire(driver) {
+                pins.push(w);
             }
         }
         for user in n.users() {
             if !user.is_valid() {
                 continue;
             }
-            if let Some(ubel) = ctx.cell(user.cell).bel() {
-                if let Some(uw) = ubel.pin_wire(user.port) {
-                    pins.push(uw.id());
-                }
+            if let Ok(uw) = ctx.cell_pin_wire(*user) {
+                pins.push(uw);
             }
         }
         for w in pins {

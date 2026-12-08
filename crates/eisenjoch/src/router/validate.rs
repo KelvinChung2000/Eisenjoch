@@ -2,8 +2,8 @@
 //! wires that more than one net claims, and diagnose a net no search can route.
 
 use crate::chipdb::{ChipDb, PipId, WireId};
-use crate::context::{Context, Net};
-use crate::netlist::NetId;
+use crate::context::{Context, Net, PinWireFault};
+use crate::netlist::{CellId, NetId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::search::astar::AStarExit;
@@ -160,9 +160,9 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
             .driver_cell_port()
             .expect("has_driver already checked above");
         let driver_cell = ctx.cell(driver.cell);
-        let driver_bel = match driver_cell.bel() {
-            Some(b) => b,
-            None => {
+        let source_wire = match ctx.cell_pin_wire(driver) {
+            Ok(wire) => wire,
+            Err(PinWireFault::Unplaced) => {
                 let cell_name = driver_cell.name().to_owned();
                 let port_name = ctx.name_of(driver.port).to_owned();
                 unplaced_driver.add(|| {
@@ -173,11 +173,8 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                 });
                 continue;
             }
-        };
-        let source_wire = match driver_bel.pin_wire(driver.port) {
-            Some(w) => w.id(),
-            None => {
-                let bel_name = driver_bel.name().to_owned();
+            Err(PinWireFault::NoWire) => {
+                let bel_name = placed_bel_name(ctx, driver.cell).to_owned();
                 let port_name = ctx.name_of(driver.port).to_owned();
                 missing_source_wire.add(|| {
                     format!(
@@ -206,9 +203,9 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                 continue;
             }
             let user_cell = ctx.cell(user.cell);
-            let user_bel = match user_cell.bel() {
-                Some(b) => b,
-                None => {
+            let sink_wire = match ctx.cell_pin_wire(*user) {
+                Ok(wire) => wire,
+                Err(PinWireFault::Unplaced) => {
                     let cell_name = user_cell.name().to_owned();
                     let port_name = ctx.name_of(user.port).to_owned();
                     unplaced_user.add(|| {
@@ -219,11 +216,8 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                     });
                     continue;
                 }
-            };
-            let sink_wire = match user_bel.pin_wire(user.port) {
-                Some(w) => w.id(),
-                None => {
-                    let bel_name = user_bel.name().to_owned();
+                Err(PinWireFault::NoWire) => {
+                    let bel_name = placed_bel_name(ctx, user.cell).to_owned();
                     let port_name = ctx.name_of(user.port).to_owned();
                     missing_sink_wire.add(|| {
                         format!(
@@ -443,6 +437,13 @@ fn is_tied_const_anchor(chipdb: &ChipDb, net: &Net<'_>, wire: WireId, const_valu
         && net.wires().contains_key(&wire)
 }
 
+fn placed_bel_name(ctx: &Context, cell: CellId) -> &str {
+    ctx.cell(cell)
+        .bel()
+        .expect("only a placed cell reaches a pin wire lookup's result")
+        .name()
+}
+
 /// Prints to stderr, per driver-sink pair, an unpenalized unbounded A* attempt and,
 /// on failure, how far it explored. Returns the number of unreachable sinks.
 pub fn diagnose_unroutable_net(
@@ -459,19 +460,21 @@ pub fn diagnose_unroutable_net(
         return 0;
     };
     let driver_cell = ctx.cell(driver_pin.cell);
-    let Some(driver_bel) = driver_cell.bel() else {
-        eprintln!("  driver cell '{}' unplaced; aborting", driver_cell.name());
-        return 0;
+    let src_wire = match ctx.cell_pin_wire(driver_pin) {
+        Ok(wire) => wire,
+        Err(PinWireFault::Unplaced) => {
+            eprintln!("  driver cell '{}' unplaced; aborting", driver_cell.name());
+            return 0;
+        }
+        Err(PinWireFault::NoWire) => {
+            eprintln!(
+                "  driver BEL '{}' has no wire for pin '{}'; aborting",
+                placed_bel_name(ctx, driver_pin.cell),
+                ctx.name_of(driver_pin.port)
+            );
+            return 0;
+        }
     };
-    let Some(src_wire_v) = driver_bel.pin_wire(driver_pin.port) else {
-        eprintln!(
-            "  driver BEL '{}' has no wire for pin '{}'; aborting",
-            driver_bel.name(),
-            ctx.name_of(driver_pin.port)
-        );
-        return 0;
-    };
-    let src_wire = src_wire_v.id();
     let chipdb = ctx.chipdb();
     let (sx, sy) = chipdb.tile_xy(src_wire.tile());
     let mut src_downhill = 0usize;
@@ -480,7 +483,7 @@ pub fn diagnose_unroutable_net(
         "  driver: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); pips_downhill={}",
         driver_cell.name(),
         ctx.name_of(driver_pin.port),
-        driver_bel.name(),
+        placed_bel_name(ctx, driver_pin.cell),
         chipdb.wire_name(src_wire),
         src_wire,
         sx,
@@ -498,26 +501,28 @@ pub fn diagnose_unroutable_net(
             continue;
         }
         let user_cell = ctx.cell(user.cell);
-        let Some(user_bel) = user_cell.bel() else {
-            eprintln!(
-                "  user[{}]: cell '{}' unplaced; skipping",
-                ui,
-                user_cell.name()
-            );
-            failed += 1;
-            continue;
+        let dst_wire = match ctx.cell_pin_wire(*user) {
+            Ok(wire) => wire,
+            Err(PinWireFault::Unplaced) => {
+                eprintln!(
+                    "  user[{}]: cell '{}' unplaced; skipping",
+                    ui,
+                    user_cell.name()
+                );
+                failed += 1;
+                continue;
+            }
+            Err(PinWireFault::NoWire) => {
+                eprintln!(
+                    "  user[{}]: BEL '{}' pin '{}' has no wire; skipping",
+                    ui,
+                    placed_bel_name(ctx, user.cell),
+                    ctx.name_of(user.port)
+                );
+                failed += 1;
+                continue;
+            }
         };
-        let Some(dst_wire_v) = user_bel.pin_wire(user.port) else {
-            eprintln!(
-                "  user[{}]: BEL '{}' pin '{}' has no wire; skipping",
-                ui,
-                user_bel.name(),
-                ctx.name_of(user.port)
-            );
-            failed += 1;
-            continue;
-        };
-        let dst_wire = dst_wire_v.id();
         let (dx, dy) = chipdb.tile_xy(dst_wire.tile());
         let manhattan = (dx - sx).abs() + (dy - sy).abs();
         let mut dst_uphill = 0usize;
@@ -527,7 +532,7 @@ pub fn diagnose_unroutable_net(
             ui,
             user_cell.name(),
             ctx.name_of(user.port),
-            user_bel.name(),
+            placed_bel_name(ctx, user.cell),
             chipdb.wire_name(dst_wire),
             dst_wire,
             dx,
