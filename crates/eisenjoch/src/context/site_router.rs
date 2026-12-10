@@ -118,6 +118,7 @@ struct TileSites {
     site_bels: FxHashMap<u16, Box<[i32]>>,
     variant_pips: Box<[Option<SiteKey>]>,
     routes: Mutex<RouteCache>,
+    verdicts: Mutex<FxHashMap<SiteShape, bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -267,6 +268,7 @@ impl TileSites {
                 .collect(),
             variant_pips,
             routes: Mutex::default(),
+            verdicts: Mutex::default(),
         })
     }
 
@@ -404,6 +406,35 @@ struct SiteNet {
     driver: Option<Wire>,
     sinks: Vec<Wire>,
     users: usize,
+}
+
+impl SiteNet {
+    fn forced_exit(&self) -> bool {
+        self.users > self.sinks.len()
+    }
+}
+
+/// Everything [`route_site`] reads from one site's nets: its search is exhaustive,
+/// so the verdict does not depend on net order or net identity.
+#[derive(PartialEq, Eq, Hash)]
+struct SiteShape {
+    variant: u8,
+    nets: Vec<(Option<Wire>, Vec<Wire>, bool)>,
+}
+
+impl SiteShape {
+    fn new(variant: u8, nets: &[SiteNet]) -> Self {
+        let mut nets: Vec<_> = nets
+            .iter()
+            .map(|net| {
+                let mut sinks = net.sinks.clone();
+                sinks.sort_unstable();
+                (net.driver, sinks, net.forced_exit())
+            })
+            .collect();
+        nets.sort_unstable();
+        Self { variant, nets }
+    }
 }
 
 struct Search<'a> {
@@ -547,15 +578,20 @@ impl SiteRouter {
                 site_net
             })
             .collect();
-        let problem = SiteProblem {
-            wires: &sites.wires,
-            variant,
-        };
-        route_site(
-            &problem,
-            &nets,
-            &mut sites.routes.lock().expect("site route cache lock"),
-        )
+        let mut verdicts = sites.verdicts.lock().expect("site verdict cache lock");
+        *verdicts
+            .entry(SiteShape::new(variant, &nets))
+            .or_insert_with(|| {
+                let problem = SiteProblem {
+                    wires: &sites.wires,
+                    variant,
+                };
+                route_site(
+                    &problem,
+                    &nets,
+                    &mut sites.routes.lock().expect("site route cache lock"),
+                )
+            })
     }
 
     /// `checkPipAvail`: false for a site-internal pip of variant `v > 0` unless its site is
@@ -621,7 +657,7 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
             });
         }
         if let Some(driver) = pins.driver {
-            let forced = pins.users > pins.sinks.len();
+            let forced = pins.forced_exit();
             let routes = cached_routes(problem, cache, RouteKey::Exit { variant, driver });
             if forced && routes.is_empty() {
                 return false;
@@ -750,5 +786,38 @@ mod tests {
                 "variant {variant}"
             );
         }
+    }
+
+    #[rstest]
+    #[case::two_ff_need_x_with_different_nets(vec![net(None, &[FF_D], 1), net(None, &[FF5_D], 1)])]
+    #[case::two_ff_share_x_net(vec![net(None, &[FF_D, FF5_D], 2)])]
+    #[case::ff_d_from_own_lut6(vec![net(Some(O6), &[FF_D], 1), net(None, &[FF5_D], 1)])]
+    #[case::o5_feeds_5ff_and_leaves_while_5ff_q_leaves(vec![net(Some(O5), &[FF5_D], 2), net(Some(FF5_Q), &[], 1)])]
+    #[case::o5_feeds_only_5ff(vec![net(Some(O5), &[FF5_D], 1), net(Some(FF5_Q), &[], 1)])]
+    fn site_shape_ignores_net_and_sink_order(#[case] nets: Vec<SiteNet>) {
+        let reordered: Vec<SiteNet> = nets
+            .iter()
+            .rev()
+            .map(|n| {
+                net(
+                    n.driver,
+                    &n.sinks.iter().rev().copied().collect::<Vec<_>>(),
+                    n.users,
+                )
+            })
+            .collect();
+        let wires = letter_a();
+        let verdict = |nets: &[SiteNet]| {
+            route_site(
+                &SiteProblem {
+                    wires: &wires,
+                    variant: 0,
+                },
+                nets,
+                &mut RouteCache::default(),
+            )
+        };
+        assert!(SiteShape::new(0, &nets) == SiteShape::new(0, &reordered));
+        assert_eq!(verdict(&nets), verdict(&reordered));
     }
 }
