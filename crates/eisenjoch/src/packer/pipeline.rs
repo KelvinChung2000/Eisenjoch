@@ -7,7 +7,7 @@ use crate::plugin::{PackerPlugin, PluginContext};
 
 use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
-use super::{fabulous, passes, PackerError};
+use super::{cgra, fabulous, passes, PackerError};
 
 /// Pack with `plugin` when given, else with [`pack_default`].
 pub fn pack(ctx: &mut Context, plugin: Option<&mut dyn PackerPlugin>) -> Result<(), PackerError> {
@@ -31,7 +31,9 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
         fabulous::UARCH => {
             fabulous::remove_pad_buffers(ctx)?;
             passes::pack_bufg(ctx)?;
-            return fabulous::pack_fabulous(ctx);
+            fabulous::pack_fabulous(ctx)?;
+            cgra::index_single_bit_ports(ctx);
+            return Ok(());
         }
         XILINX_UARCH => {
             passes::remove_nextpnr_iobs(ctx)?;

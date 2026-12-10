@@ -2,6 +2,7 @@
 //! one, else the chipdb-driven packer: constants and IO first, then chipdb
 //! packing rules checked against shared wires and site capacity.
 
+pub mod cgra;
 pub mod extractor;
 pub mod fabulous;
 pub mod helpers;
