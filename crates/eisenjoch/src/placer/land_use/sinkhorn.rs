@@ -9,6 +9,7 @@ use super::zones::{Demand, MAX_RESOURCES};
 
 /// The sparse pattern of the soft assignment, indexed by row (CSR) and by occupied zone.
 /// Column `c` lists the entries of zone `col_zone[c]`; zones with no entry have no column.
+/// `col_row` and `col_demand` hold each column entry's row and demand in column order.
 pub(super) struct Support {
     pub row_ptr: Vec<usize>,
     pub zone: Vec<u32>,
@@ -16,6 +17,8 @@ pub(super) struct Support {
     col_zone: Vec<u32>,
     col_ptr: Vec<usize>,
     col_entry: Vec<usize>,
+    col_row: Vec<u32>,
+    col_demand: Vec<Demand>,
     pub demand: Vec<Demand>,
 }
 
@@ -60,6 +63,8 @@ impl Support {
             col_entry[fill[z as usize]] = e;
             fill[z as usize] += 1;
         }
+        let col_row: Vec<u32> = col_entry.iter().map(|&e| entry_row[e]).collect();
+        let col_demand = col_row.iter().map(|&i| demand[i as usize]).collect();
         Ok(Self {
             row_ptr,
             zone,
@@ -67,6 +72,8 @@ impl Support {
             col_zone,
             col_ptr,
             col_entry,
+            col_row,
+            col_demand,
             demand,
         })
     }
@@ -83,8 +90,23 @@ impl Support {
         self.row_ptr[i]..self.row_ptr[i + 1]
     }
 
+    #[cfg(test)]
     fn col(&self, c: usize) -> &[usize] {
         &self.col_entry[self.col_ptr[c]..self.col_ptr[c + 1]]
+    }
+
+    /// Column `c`'s slices of `col_values` (indexed like `col_entry`), rows and demands.
+    fn col_slices<'a>(
+        &'a self,
+        c: usize,
+        col_values: &'a [f64],
+    ) -> (&'a [f64], &'a [u32], &'a [Demand]) {
+        let range = self.col_ptr[c]..self.col_ptr[c + 1];
+        (
+            &col_values[range.clone()],
+            &self.col_row[range.clone()],
+            &self.col_demand[range],
+        )
     }
 }
 
@@ -129,61 +151,68 @@ pub(super) fn sinkhorn(
     assert_eq!(logits.len(), support.entries());
     assert_eq!(p.len(), support.entries());
     assert_eq!(cap.len(), duals.v.len());
+    let col_logits: Vec<f64> = support.col_entry.par_iter().map(|&e| logits[e]).collect();
     let mut last_overload = f64::INFINITY;
     for sweep in 1..=cfg.max_sweeps {
         let v = &duals.v;
-        duals.u.par_iter_mut().enumerate().for_each(|(i, u)| {
-            let d = support.demand[i];
-            let range = support.row(i);
-            let shifted = |e: usize| logits[e] + shift(v, k, support.zone[e], d);
-            let peak = range.clone().map(shifted).fold(f64::NEG_INFINITY, f64::max);
-            let sum: f64 = range.map(|e| (shifted(e) - peak).exp()).sum();
-            *u = -(peak + sum.ln());
-        });
+        duals
+            .u
+            .par_iter_mut()
+            .enumerate()
+            .for_each_init(Vec::new, |shifted, (i, u)| {
+                let d = support.demand[i];
+                let range = support.row(i);
+                shifted.clear();
+                shifted.extend(range.map(|e| logits[e] + shift(v, k, support.zone[e], d)));
+                let peak = shifted.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let sum: f64 = shifted.iter().map(|&x| (x - peak).exp()).sum();
+                *u = -(peak + sum.ln());
+            });
         let u = &duals.u;
         let v = &duals.v;
-        let columns: Vec<(f64, [f64; MAX_RESOURCES])> = support
-            .col_zone
-            .par_iter()
-            .enumerate()
-            .map_init(Vec::new, |mass, (c, &z)| {
-                let col = support.col(c);
-                let demand = |e: usize| support.demand[support.entry_row[e] as usize];
-                mass.clear();
-                mass.extend(col.iter().map(|&e| {
-                    (logits[e] + u[support.entry_row[e] as usize] + shift(v, k, z, demand(e))).exp()
-                }));
-                let load = |mass: &[f64], r: usize| -> f64 {
-                    col.iter()
-                        .zip(mass)
-                        .filter(|&(&e, _)| demand(e).contains(r))
-                        .map(|(_, &m)| m)
-                        .sum()
-                };
-                let z = z as usize;
-                let cap = &cap[z * k..(z + 1) * k];
-                let overload = (0..k)
-                    .filter(|&r| cap[r] > 0.0)
-                    .map(|r| load(mass, r) / cap[r] - 1.0)
-                    .fold(0.0, f64::max);
-                let mut vz = [0.0; MAX_RESOURCES];
-                vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
-                for r in 0..k {
-                    let lr = load(mass, r);
-                    if (lr > cap[r] || vz[r] < 0.0) && lr > 0.0 {
-                        let next = (vz[r] + (cap[r] / lr).ln()).min(0.0);
-                        let scale = (next - vz[r]).exp();
-                        for (m, &e) in mass.iter_mut().zip(col) {
-                            if demand(e).contains(r) {
-                                *m *= scale;
+        let columns: Vec<(f64, [f64; MAX_RESOURCES])> =
+            support
+                .col_zone
+                .par_iter()
+                .enumerate()
+                .map_init(Vec::new, |mass, (c, &z)| {
+                    let (col_logits, rows, demands) = support.col_slices(c, &col_logits);
+                    mass.clear();
+                    mass.extend(col_logits.iter().zip(rows).zip(demands).map(
+                        |((&logit, &i), &d)| (logit + u[i as usize] + shift(v, k, z, d)).exp(),
+                    ));
+                    let load = |mass: &[f64], r: usize| -> f64 {
+                        demands
+                            .iter()
+                            .zip(mass)
+                            .filter(|&(d, _)| d.contains(r))
+                            .map(|(_, &m)| m)
+                            .sum()
+                    };
+                    let z = z as usize;
+                    let cap = &cap[z * k..(z + 1) * k];
+                    let overload = (0..k)
+                        .filter(|&r| cap[r] > 0.0)
+                        .map(|r| load(mass, r) / cap[r] - 1.0)
+                        .fold(0.0, f64::max);
+                    let mut vz = [0.0; MAX_RESOURCES];
+                    vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
+                    for r in 0..k {
+                        let lr = load(mass, r);
+                        if (lr > cap[r] || vz[r] < 0.0) && lr > 0.0 {
+                            let next = (vz[r] + (cap[r] / lr).ln()).min(0.0);
+                            let scale = (next - vz[r]).exp();
+                            for (m, d) in mass.iter_mut().zip(demands) {
+                                if d.contains(r) {
+                                    *m *= scale;
+                                }
                             }
+                            vz[r] = next;
                         }
-                        vz[r] = next;
                     }
-                }
-                (overload, vz)
-            })
-            .collect();
+                    (overload, vz)
+                })
+                .collect();
         let overload = columns.iter().map(|c| c.0).fold(0.0, f64::max);
         last_overload = overload;
         if overload <= cfg.tolerance {
