@@ -1,10 +1,14 @@
 //! FASM features of a routed design, named by the chipdb's pip and BEL naming rule.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use regex::Regex;
 use thiserror::Error;
 
-use crate::chipdb::{BelId, PipId};
+use crate::chipdb::{BelId, PipId, PseudoPip, UnknownPipFlags};
 use crate::context::Context;
-use crate::netlist::{CellInfo, Property};
+use crate::netlist::{CellInfo, NetInfo, Property};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeatureSetting {
@@ -23,6 +27,10 @@ pub struct FasmFeature {
 pub enum FasmError {
     #[error("Pip {pip} of net {net} has no FASM feature in the chipdb. Regenerate the chipdb with FASM data.")]
     PipWithoutFeature { pip: String, net: String },
+    #[error("Pseudo-pip chain end {pip} of net {net} has no chain start upstream. Route the net through a whole FABulous pseudo-pip chain.")]
+    PseudoPipWithoutStart { pip: String, net: String },
+    #[error(transparent)]
+    UnknownPipFlags(#[from] UnknownPipFlags),
     #[error("BEL {bel} of cell {cell} has no FASM prefix in the chipdb. Regenerate the chipdb with FASM data.")]
     BelWithoutPrefix { bel: String, cell: String },
     #[error("Cell {cell} is not placed on a BEL. Place the design before writing FASM.")]
@@ -77,9 +85,10 @@ pub fn fasm_text(features: &[FasmFeature]) -> Result<String, FasmError> {
 }
 
 /// Features of every bound pip and every BEL-placed cell parameter, sorted by tile then feature.
-/// A region plug configures nothing in this fabric, so it has none.
+/// A FABulous pseudo-pip chain gives one feature, at its end pip. A region plug configures nothing.
 ///
-/// Fails when the chipdb lacks FASM data, a cell is unplaced or a parameter has no exact bits.
+/// Fails when the chipdb lacks FASM data, a chain is incomplete, a cell is unplaced or a parameter
+/// has no exact bits.
 pub fn fasm_features(ctx: &Context) -> Result<Vec<FasmFeature>, FasmError> {
     let mut features = pip_features(ctx)?;
     for (_, cell) in ctx
@@ -98,21 +107,57 @@ fn pip_features(ctx: &Context) -> Result<Vec<FasmFeature>, FasmError> {
     let mut features = Vec::new();
     for (_, net) in ctx.design.iter_alive_nets() {
         for pip in net.wires.values().filter_map(|binding| binding.pip) {
-            let feature =
-                chipdb
+            let feature = match chipdb.pseudo_pip(pip)? {
+                PseudoPip::Normal => chipdb
                     .pip_fasm_feature(pip)
                     .ok_or_else(|| FasmError::PipWithoutFeature {
                         pip: pip_name(ctx, pip),
                         net: ctx.name_of(net.name).to_owned(),
-                    })?;
+                    })?
+                    .into_owned(),
+                PseudoPip::Start | PseudoPip::Mid => continue,
+                PseudoPip::End => pseudo_pip_chain_feature(ctx, net, pip)?,
+            };
             features.push(FasmFeature {
                 tile: chipdb.tile_name(pip.tile()),
-                feature: feature.into_owned(),
+                feature,
                 setting: FeatureSetting::Enabled,
             });
         }
     }
     Ok(features)
+}
+
+/// The one feature of the pseudo-pip chain that `end` closes: `<end dst>.<start src>`, the
+/// switch-matrix connection the chain configures, with bus indices `[N]` written `__N`.
+fn pseudo_pip_chain_feature(ctx: &Context, net: &NetInfo, end: PipId) -> Result<String, FasmError> {
+    let chipdb = ctx.chipdb();
+    let mut pip = end;
+    for _ in 0..net.wires.len() {
+        let upstream = net
+            .wires
+            .get(&chipdb.pip_src_wire(pip))
+            .and_then(|binding| binding.pip);
+        let Some(upstream) = upstream else { break };
+        if chipdb.pseudo_pip(upstream)? == PseudoPip::Start {
+            return Ok(format!(
+                "{}.{}",
+                bus_index_names(chipdb.wire_name(chipdb.pip_dst_tile_wire(end))),
+                bus_index_names(chipdb.wire_name(chipdb.pip_src_tile_wire(upstream))),
+            ));
+        }
+        pip = upstream;
+    }
+    Err(FasmError::PseudoPipWithoutStart {
+        pip: pip_name(ctx, end),
+        net: ctx.name_of(net.name).to_owned(),
+    })
+}
+
+fn bus_index_names(wire: &str) -> Cow<'_, str> {
+    static BUS_INDEX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[(\d+)\]").expect("bus index pattern compiles"));
+    BUS_INDEX.replace_all(wire, "__$1")
 }
 
 fn pip_name(ctx: &Context, pip: PipId) -> String {

@@ -23,6 +23,22 @@ pub(super) enum FasmNaming {
     XilinxUnported,
 }
 
+/// A pip's place in a FABulous pseudo-pip chain, which configures as one switch-matrix feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PseudoPip {
+    Normal,
+    Start,
+    Mid,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("pip {pip} has flags {flags}, and FABulous pips carry 0 to 3. Regenerate the chipdb with FABulous's chip_database_generator.")]
+pub struct UnknownPipFlags {
+    pub pip: PipId,
+    pub flags: u32,
+}
+
 impl FasmNaming {
     pub(super) fn of(uarch: &[u8]) -> Self {
         match uarch {
@@ -408,6 +424,25 @@ impl ChipDb {
         let (x, y) = self.tile_xy(bel.tile());
         let info = self.bel_info(bel);
         Loc::new(x, y, info.z() as i32)
+    }
+
+    pub fn pip_flags(&self, pip: PipId) -> u32 {
+        let info = self.pip_info(pip);
+        unsafe { read_packed!(*info, flags) }
+    }
+
+    /// The pip's place in a FABulous pseudo-pip chain. Pips of other uarches are always `Normal`.
+    pub fn pseudo_pip(&self, pip: PipId) -> Result<PseudoPip, UnknownPipFlags> {
+        if self.fasm_naming() != FasmNaming::FabulousNames {
+            return Ok(PseudoPip::Normal);
+        }
+        match self.pip_flags(pip) {
+            0 => Ok(PseudoPip::Normal),
+            1 => Ok(PseudoPip::Start),
+            2 => Ok(PseudoPip::Mid),
+            3 => Ok(PseudoPip::End),
+            flags => Err(UnknownPipFlags { pip, flags }),
+        }
     }
 
     pub fn pip_timing_index(&self, pip: PipId) -> i32 {

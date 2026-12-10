@@ -158,6 +158,72 @@ fn fabulous_features_follow_the_bitstream_spec_names(#[case] feature: &str) {
     );
 }
 
+const CGRA_IO_TILE: (i32, i32) = (1, 0);
+const CONTEXT_0_TO_PORT: [(&str, &str); 2] = [
+    ("c0.S_to_fabric[0]", "c0.out0[0]_internal"),
+    ("c0.out0[0]_internal", "c0.out0[0]"),
+];
+const CONTEXT_0_TO_1: [(&str, &str); 3] = [
+    ("c0.S_to_fabric[0]", "c0.out0[0]_internal"),
+    ("c0.out0[0]_internal", "out0_0_to_1_NextCycle[0]"),
+    ("out0_0_to_1_NextCycle[0]", "c1.out0[0]"),
+];
+
+fn cgra_chain(chain: &[(&str, &str)]) -> Context {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous_cgra.bin");
+    let mut ctx = Context::new(eisenjoch::chipdb::ChipDb::load(&path).expect("CGRA chipdb loads"));
+    let chipdb = ctx.chipdb();
+    let tile = chipdb.tile_by_xy(CGRA_IO_TILE.0, CGRA_IO_TILE.1);
+    let pips: Vec<PipId> = chain
+        .iter()
+        .map(|&(src, dst)| {
+            chipdb
+                .pips()
+                .find(|&pip| {
+                    pip.tile() == tile
+                        && chipdb.wire_name(chipdb.pip_src_tile_wire(pip)) == src
+                        && chipdb.wire_name(chipdb.pip_dst_tile_wire(pip)) == dst
+                })
+                .unwrap_or_else(|| panic!("X1Y0 has pip {src} -> {dst}"))
+        })
+        .collect();
+    let source = chipdb.pip_src_wire(pips[0]);
+    let net = add_net(&mut ctx, "o");
+    bind_net_tree(&mut ctx, net, source, pips).expect("wires are free");
+    ctx
+}
+
+#[rstest]
+#[case::within_context(&CONTEXT_0_TO_PORT, "c0.out0__0.c0.S_to_fabric__0")]
+#[case::next_cycle_crossing(&CONTEXT_0_TO_1, "c1.out0__0.c0.out0__0_internal")]
+fn pseudo_pip_chain_is_one_feature_from_end_dst_to_start_src(
+    #[case] chain: &[(&str, &str)],
+    #[case] feature: &str,
+) {
+    let ctx = cgra_chain(chain);
+    assert_eq!(
+        fasm_features(&ctx),
+        Ok(vec![FasmFeature {
+            tile: "X1Y0".into(),
+            feature: feature.into(),
+            setting: FeatureSetting::Enabled,
+        }])
+    );
+}
+
+#[test]
+fn pseudo_pip_chain_end_without_start_is_rejected() {
+    let ctx = cgra_chain(&CONTEXT_0_TO_1[2..]);
+    assert_eq!(
+        fasm_features(&ctx),
+        Err(FasmError::PseudoPipWithoutStart {
+            pip: "X1Y0/out0_0_to_1_NextCycle[0]->c1.out0[0]".into(),
+            net: "o".into(),
+        })
+    );
+}
+
 fn feature(tile: &str, name: &str, bits: Option<&[bool]>) -> eisenjoch::output::fasm::FasmFeature {
     eisenjoch::output::fasm::FasmFeature {
         tile: tile.into(),

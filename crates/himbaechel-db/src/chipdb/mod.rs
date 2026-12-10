@@ -12,7 +12,7 @@ mod relptr;
 pub mod tile_template;
 mod validate;
 
-pub use access::{RegArcInfo, NOTIONAL_PIP_DELAY};
+pub use access::{PseudoPip, RegArcInfo, UnknownPipFlags, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
 pub use grid::Loc;
 pub use ids::{
