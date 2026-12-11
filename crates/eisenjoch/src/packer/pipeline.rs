@@ -1,13 +1,17 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::common::IdString;
-use crate::context::{shared_wire_rule, Context, SiteRouter, XILINX_UARCH};
+use crate::context::{
+    shared_wire_rule, Context, FabulousPinRules, ModuloSharing, Reachability, SiteRouter,
+    XILINX_UARCH,
+};
 use crate::netlist::{CellId, Cluster};
 use crate::plugin::{PackerPlugin, PluginContext};
 
 use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
-use super::{cgra, fabulous, passes, PackerError};
+use super::{cgra, fabulous, passes, PackOptions, PackerError};
 
 /// Pack with `plugin` when given, else with [`pack_default`].
 pub fn pack(ctx: &mut Context, plugin: Option<&mut dyn PackerPlugin>) -> Result<(), PackerError> {
@@ -21,8 +25,13 @@ pub fn pack(ctx: &mut Context, plugin: Option<&mut dyn PackerPlugin>) -> Result<
     Ok(())
 }
 
-/// The built-in chipdb-driven packer.
+/// [`pack_default_with`] under the default [`PackOptions`].
 pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
+    pack_default_with(ctx, &PackOptions::default())
+}
+
+/// The built-in chipdb-driven packer.
+pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(), PackerError> {
     // pack_constants reads the BEL buckets to detect arch-specific types.
     ctx.populate_bel_buckets();
 
@@ -35,7 +44,7 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
             cgra::index_single_bit_ports(ctx);
             let joined = cgra::constrain_macros(ctx);
             log::info!("Joined {joined} drivers to CGRA macros");
-            return Ok(());
+            return install_fabulous_validity(ctx, options);
         }
         XILINX_UARCH => {
             passes::remove_nextpnr_iobs(ctx)?;
@@ -95,6 +104,37 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
         fail_count
     );
 
+    Ok(())
+}
+
+/// Install the FABulous `isBelLocationValid`: modulo sharing on a multi-context
+/// fabric, the pin flag rules and routability. Errors when a cell port has no
+/// BEL pin or the context layout rejects the minII.
+fn install_fabulous_validity(ctx: &mut Context, options: &PackOptions) -> Result<(), PackerError> {
+    cgra::check_bel_pins(ctx)?;
+    let extra = ctx
+        .chipdb()
+        .chip_extra_data()
+        .ok_or(PackerError::NoChipExtraData)?;
+    let (contexts, real_bels) = (extra.context as u32, extra.real_bel_count as u32);
+    let sharing = match contexts > 1 {
+        true => {
+            let min_ii = options.min_ii.unwrap_or_else(|| {
+                let cells = ctx.design.iter_alive_cells().count() as u32;
+                NonZeroU32::new(cells.div_ceil(real_bels.max(1))).unwrap_or(NonZeroU32::MIN)
+            });
+            log::info!("Sharing BELs across {contexts} contexts at minII {min_ii}");
+            Some(ModuloSharing::new(ctx, contexts, min_ii)?)
+        }
+        false => None,
+    };
+    let pins = FabulousPinRules::new(ctx);
+    let reach = Reachability::new();
+    ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
+        sharing.as_ref().is_none_or(|s| s.is_valid(ctx, bel))
+            && pins.is_valid(ctx, bel)
+            && reach.is_valid(ctx, bel)
+    }));
     Ok(())
 }
 

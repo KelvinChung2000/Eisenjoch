@@ -50,6 +50,8 @@ pub struct FlowOptions {
     pub fasm: Option<PathBuf>,
     /// Where to write the timing and utilisation report in nextpnr's `--report` schema.
     pub report: Option<PathBuf>,
+    /// The modulo schedule's initiation interval on a multi-context FABulous fabric.
+    pub min_ii: Option<std::num::NonZeroU32>,
 }
 
 impl FlowOptions {
@@ -65,6 +67,7 @@ impl FlowOptions {
             routed: None,
             fasm: None,
             report: None,
+            min_ii: None,
         }
     }
 }
@@ -159,7 +162,11 @@ pub fn run(
         }
     }
     log("Packing");
-    crate::packer::pack(&mut ctx, None).map_err(|error| FlowError::Pack(error.to_string()))?;
+    let pack_options = crate::packer::PackOptions {
+        min_ii: options.min_ii,
+    };
+    crate::packer::pack_default_with(&mut ctx, &pack_options)
+        .map_err(|error| FlowError::Pack(error.to_string()))?;
     ctx.publish_live(LiveProgress::bound("pack", None));
     let target_mhz = options.freq_mhz.unwrap_or(DEFAULT_TARGET_MHZ);
     let clocks = constrain_clocks(&mut ctx, target_mhz)?;

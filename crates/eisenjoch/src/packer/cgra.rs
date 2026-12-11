@@ -6,10 +6,11 @@
 use super::helpers::{connect_port, disconnect_port};
 use super::rules::{load_rules_from_extra_data, CellTypePort, PackingRule};
 use super::tagger::CellTagger;
+use super::PackerError;
 use crate::chipdb::BelPinFlagPod;
 use crate::common::IdString;
 use crate::context::Context;
-use crate::netlist::{CellId, Cluster};
+use crate::netlist::{CellId, Cluster, NetId};
 
 /// Rename each cell port `P` to `P[0]` where the BELs of the cell's type have
 /// no pin `P` but have pin `P[0]`. Needs the BEL buckets populated.
@@ -199,4 +200,37 @@ fn macro_offsets(ctx: &Context, root: CellId) -> impl Iterator<Item = MacroOffse
     std::iter::once(root)
         .chain(children)
         .map(move |cell| cell_offset(ctx, cell, root))
+}
+
+/// Errors on the first port of a placeable cell that shares a net with another
+/// cell but has no pin on the BELs of the cell's type.
+pub fn check_bel_pins(ctx: &Context) -> Result<(), PackerError> {
+    for (cell, info) in ctx.design.iter_alive_cells() {
+        let Some(&bel) = ctx.bels_valid_for_cell_type(info.cell_type).first() else {
+            continue;
+        };
+        let missing = info.ports().iter().find(|(&port, data)| {
+            data.net()
+                .is_some_and(|net| net_reaches_another_cell(ctx, net, cell))
+                && ctx.bel(bel).pin_wire(port).is_none()
+        });
+        if let Some((&port, _)) = missing {
+            return Err(PackerError::MissingBelPin {
+                cell: ctx.name_of(info.name).to_owned(),
+                port: ctx.name_of(port).to_owned(),
+                bel_type: ctx.chipdb().bel_type(bel).to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn net_reaches_another_cell(ctx: &Context, net: NetId, cell: CellId) -> bool {
+    let net = ctx.design.net(net);
+    let driver = net.driver().map(|driver| driver.cell);
+    let users = net.users().iter().filter(|user| user.is_connected());
+    driver
+        .into_iter()
+        .chain(users.map(|user| user.cell))
+        .any(|end| end != cell)
 }

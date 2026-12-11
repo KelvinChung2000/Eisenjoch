@@ -12,9 +12,20 @@ pub mod rules;
 pub mod tagger;
 pub mod validator;
 
-pub use pipeline::{pack, pack_default};
+pub use pipeline::{pack, pack_default, pack_default_with};
 
+use std::num::NonZeroU32;
+
+use crate::context::ContextLayoutError;
 use crate::plugin::PluginError;
+
+/// Choices the built-in packer takes from the flow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PackOptions {
+    /// The initiation interval of a multi-context FABulous fabric's modulo
+    /// schedule. `None` takes `max(ceil(cells / real BELs), 1)`.
+    pub min_ii: Option<NonZeroU32>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PackerError {
@@ -40,6 +51,25 @@ pub enum PackerError {
 
     #[error("Carry chain at cell {cell}: {fault}")]
     CarryChain { cell: String, fault: CarryFault },
+
+    #[error(transparent)]
+    ContextLayout(#[from] ContextLayoutError),
+
+    #[error(
+        "Cell {cell} port {port} has no pin on BEL type {bel_type}. Synthesise the design \
+         against the techmap of this fabric"
+    )]
+    MissingBelPin {
+        cell: String,
+        port: String,
+        bel_type: String,
+    },
+
+    #[error(
+        "The FABulous chipdb has no chip extra data, so its context count is unknown. \
+         Regenerate it with the FABulous chipdb generator"
+    )]
+    NoChipExtraData,
 }
 
 /// Why the fabric's dedicated Co -> Ci wiring cannot carry a chain.

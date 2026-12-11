@@ -116,14 +116,23 @@ impl PyContext {
     }
 
     /// Run the packer. `plugin`, a packer plugin path, is not yet implemented.
-    #[pyo3(signature = (*, plugin=None))]
-    fn pack(&mut self, plugin: Option<&str>) -> PyResult<()> {
+    /// `min_ii` sets the modulo schedule's initiation interval on a
+    /// multi-context FABulous fabric; it must be positive.
+    #[pyo3(signature = (*, plugin=None, min_ii=None))]
+    fn pack(&mut self, plugin: Option<&str>, min_ii: Option<u32>) -> PyResult<()> {
         if plugin.is_some() {
             return Err(PyRuntimeError::new_err(
                 "Plugin loading not yet implemented",
             ));
         }
-        ::eisenjoch::packer::pack(&mut self.ctx, None)
+        let min_ii = min_ii
+            .map(|ii| {
+                std::num::NonZeroU32::new(ii)
+                    .ok_or_else(|| PyValueError::new_err("min_ii must be positive, got 0"))
+            })
+            .transpose()?;
+        let options = ::eisenjoch::packer::PackOptions { min_ii };
+        ::eisenjoch::packer::pack_default_with(&mut self.ctx, &options)
             .map_err(|e| PyRuntimeError::new_err(format!("Packer error: {}", e)))
     }
 

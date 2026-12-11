@@ -1,9 +1,12 @@
 mod common;
 
-use eisenjoch::chipdb::ChipDb;
-use eisenjoch::context::Context;
+use std::num::NonZeroU32;
+
+use eisenjoch::chipdb::{BelId, ChipDb};
+use eisenjoch::common::PlaceStrength;
+use eisenjoch::context::{Context, ContextLayoutError};
 use eisenjoch::netlist::{CellId, NetId, PortType};
-use eisenjoch::packer::pack_default;
+use eisenjoch::packer::{pack_default, pack_default_with, PackOptions, PackerError};
 use rstest::rstest;
 
 fn cgra_context() -> Context {
@@ -107,4 +110,89 @@ fn a_packing_rule_places_the_driver_at_its_offset_from_the_user(
         });
         assert_eq!(got, want, "cell {name}");
     }
+}
+
+fn bel_named(ctx: &Context, name: &str) -> BelId {
+    let chipdb = ctx.chipdb();
+    chipdb
+        .bels()
+        .find(|&bel| format!("{}.{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel)) == name)
+        .unwrap_or_else(|| panic!("no BEL {name}"))
+}
+
+fn pack_with_min_ii(ctx: &mut Context, min_ii: u32) -> Result<(), PackerError> {
+    let options = PackOptions {
+        min_ii: Some(NonZeroU32::new(min_ii).expect("positive minII")),
+    };
+    pack_default_with(ctx, &options)
+}
+
+/// Bind each `(cell, BEL name)` and report whether the last BEL is valid.
+fn last_binding_valid(ctx: &mut Context, bindings: &[(&str, &str)]) -> bool {
+    let mut last = None;
+    for &(cell, bel) in bindings {
+        let (id, bel) = (
+            ctx.design.cell_by_name(ctx.id(cell)).expect("cell"),
+            bel_named(ctx, bel),
+        );
+        assert!(ctx.bind_bel(bel, id, PlaceStrength::Placer), "bind {cell}");
+        last = Some(bel);
+    }
+    ctx.is_bel_location_valid(last.expect("a binding"))
+}
+
+#[test]
+fn a_min_ii_above_the_context_count_is_rejected() {
+    let mut ctx = cgra_context();
+    assert!(matches!(
+        pack_with_min_ii(&mut ctx, 3),
+        Err(PackerError::ContextLayout(
+            ContextLayoutError::MinIiTooLarge {
+                min_ii: 3,
+                contexts: 2
+            }
+        ))
+    ));
+}
+
+#[rstest]
+#[case::ii_one_shares_every_context(1, false)]
+#[case::ii_two_frees_the_second_context(2, true)]
+fn context_copies_share_hardware_under_the_min_ii(#[case] min_ii: u32, #[case] valid: bool) {
+    let mut ctx = cgra_context();
+    common::add_cell(&mut ctx, "alu_a", "ALU");
+    common::add_cell(&mut ctx, "alu_b", "ALU");
+    pack_with_min_ii(&mut ctx, min_ii).expect("pack");
+    let bindings = [("alu_a", "X1Y1.c0.ALU"), ("alu_b", "X1Y1.c1.ALU")];
+    assert_eq!(last_binding_valid(&mut ctx, &bindings), valid);
+}
+
+#[rstest]
+#[case::same_context(("io", "X1Y0.c1.S_IO"), ("alu", "X1Y1.c1.ALU"), true)]
+#[case::no_path_back_to_an_earlier_context(("io", "X1Y0.c1.S_IO"), ("alu", "X1Y1.c0.ALU"), false)]
+fn a_cell_must_reach_its_placed_driver(
+    #[case] driver: (&str, &str),
+    #[case] user: (&str, &str),
+    #[case] valid: bool,
+) {
+    let mut ctx = cgra_context();
+    wire(
+        &mut ctx,
+        &[(("io", "IO", "to_fabric"), ("alu", "ALU", "data_in1"))],
+    );
+    pack_with_min_ii(&mut ctx, 2).expect("pack");
+    assert_eq!(last_binding_valid(&mut ctx, &[driver, user]), valid);
+}
+
+#[rstest]
+#[case::driver_in_its_macro(("alu", "ALU", "data_out"), true)]
+#[case::driver_outside_any_macro(("io", "IO", "to_fabric"), false)]
+fn an_internal_pin_needs_its_driver_in_the_macro(#[case] driver: Pin, #[case] valid: bool) {
+    let mut ctx = cgra_context();
+    wire(&mut ctx, &[(driver, ("reg", "reg_unit", "reg_in"))]);
+    pack_with_min_ii(&mut ctx, 2).expect("pack");
+    assert_eq!(
+        last_binding_valid(&mut ctx, &[("reg", "X1Y1.c0.RES_reg_unit")]),
+        valid
+    );
 }

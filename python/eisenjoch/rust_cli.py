@@ -98,6 +98,13 @@ def main(
     vopt: list[str] | None = typer.Option(
         None, "-o", "--vopt", help="Arch-specific options (key=value)"
     ),
+    min_ii: int | None = typer.Option(
+        None,
+        "--min-ii",
+        min=1,
+        help="Initiation interval of the modulo schedule on a multi-context FABulous "
+        "fabric; default max(ceil(cells / real BELs), 1)",
+    ),
     packer_plugin: Path | None = typer.Option(
         None, "--packer-plugin", help="Packer plugin (.so/.dll or .py)"
     ),
@@ -237,7 +244,7 @@ def main(
     try:
         if verbose:
             typer.echo("Running packer...")
-        ctx.pack()
+        ctx.pack(min_ii=min_ii)
     except EISENJOCH_ERRORS as e:
         typer.echo(f"Packer error: {e}", err=True)
         raise typer.Exit(1)
