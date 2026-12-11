@@ -10,10 +10,16 @@ use crate::netlist::{CellId, Cluster, NetId, PortType};
 /// exist. Idempotent.
 pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
     let default_out_port = ctx.id("Y");
-    let (gnd_type, gnd_port) =
-        constant_driver(ctx, [("GND_DRV", "GND"), ("PSEUDO_GND", "Y")], "GND");
-    let (vcc_type, vcc_port) =
-        constant_driver(ctx, [("VCC_DRV", "VCC"), ("PSEUDO_VCC", "Y")], "VCC");
+    let (gnd_type, gnd_port) = constant_driver(
+        ctx,
+        &[("GND_DRV", "GND"), ("GND_DRV", "O"), ("PSEUDO_GND", "Y")],
+        "GND",
+    );
+    let (vcc_type, vcc_port) = constant_driver(
+        ctx,
+        &[("VCC_DRV", "VCC"), ("VCC_DRV", "O"), ("PSEUDO_VCC", "Y")],
+        "VCC",
+    );
 
     let gnd_idx = ensure_const_driver(
         ctx,
@@ -40,15 +46,22 @@ pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
 }
 
 /// The first `(bel type, output pin)` the chipdb has, else `generic` with pin `Y`.
+/// The FABulous LUT generator names the constant pin `GND`/`VCC`, the CGRA one `O`.
 fn constant_driver(
     ctx: &Context,
-    candidates: [(&str, &str); 2],
+    candidates: &[(&str, &str)],
     generic: &str,
 ) -> (IdString, IdString) {
     candidates
-        .into_iter()
-        .map(|(bel_type, pin)| (ctx.id(bel_type), ctx.id(pin)))
-        .find(|&(bel_type, _)| ctx.has_bel_type(bel_type))
+        .iter()
+        .map(|&(bel_type, pin)| (ctx.id(bel_type), ctx.id(pin)))
+        .find(|&(bel_type, pin)| {
+            ctx.has_bel_type(bel_type)
+                && ctx
+                    .bels_valid_for_cell_type(bel_type)
+                    .first()
+                    .is_some_and(|&bel| ctx.bel(bel).pin_wire(pin).is_some())
+        })
         .unwrap_or_else(|| (ctx.id(generic), ctx.id("Y")))
 }
 
