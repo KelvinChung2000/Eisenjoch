@@ -39,6 +39,8 @@ pub struct UnknownPipFlags {
     pub flags: u32,
 }
 
+const NEXT_CYCLE_WIRE_TYPE: &str = "NEXT_CYCLE";
+
 impl FasmNaming {
     pub(super) fn of(uarch: &[u8]) -> Self {
         match uarch {
@@ -443,6 +445,17 @@ impl ChipDb {
             3 => Ok(PseudoPip::End),
             flags => Err(UnknownPipFlags { pip, flags }),
         }
+    }
+
+    /// Whether the chipdb has FABulous NextCycle wires, which hold a value from one context into the next.
+    pub fn has_next_cycle_wires(&self) -> bool {
+        self.fasm_naming() == FasmNaming::FabulousNames
+            && self.constid_for_name(NEXT_CYCLE_WIRE_TYPE).is_some()
+    }
+
+    pub fn is_next_cycle_wire(&self, wire: WireId) -> bool {
+        self.fasm_naming() == FasmNaming::FabulousNames
+            && self.wire_type(wire) == NEXT_CYCLE_WIRE_TYPE
     }
 
     pub fn pip_timing_index(&self, pip: PipId) -> i32 {

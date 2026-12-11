@@ -10,7 +10,7 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::common::{ClockEdge, DelayT};
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
-use eisenjoch::netlist::{CellId, NetId, Property};
+use eisenjoch::netlist::{CellId, CellPin, NetId, Property};
 use eisenjoch::output::report_json::report_json;
 use eisenjoch::packer::passes::remove_nextpnr_iobs;
 use eisenjoch::router::net::{bind_net_tree, unroute_net};
@@ -19,8 +19,8 @@ use eisenjoch::router::{Router, Router1};
 use eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, CritNorm,
     DelayBounds, InterconnectError, InterconnectModel, InterconnectStage, IopathDelay, NetSink,
-    PairBudget, PinRef, PlacedEstimate, Reach, SinkTiming, StaBuildError, StaSession,
-    StaSessionError, TableEntry, TimingCheck, Untimed,
+    NextCyclePoint, PairBudget, PathPoint, PinRef, PlacedEstimate, Reach, RegisterSide, SinkTiming,
+    StaBuildError, StaSession, StaSessionError, TableEntry, TimingCheck, Untimed,
 };
 use rayon::prelude::*;
 use rstest::rstest;
@@ -1559,5 +1559,154 @@ fn pip_delay_adds_the_driven_node_wire_rc(
     assert_eq!(
         model.pip_delay(ctx.chipdb(), PipId::new(0, 0)),
         Some(expected)
+    );
+}
+
+const CGRA_IO_TILE: (i32, i32) = (1, 0);
+const CGRA_PE_TILE: (i32, i32) = (1, 1);
+const CGRA_PERIOD_PS: i32 = 10_000;
+const BEFORE_NEXT_CYCLE: [((i32, i32), &str, &str); 1] =
+    [(CGRA_IO_TILE, "c0.S_to_fabric[0]", "c0.out0[0]_internal")];
+const NEXT_CYCLE: [((i32, i32), &str, &str); 2] = [
+    (
+        CGRA_IO_TILE,
+        "c0.out0[0]_internal",
+        "out0_0_to_1_NextCycle[0]",
+    ),
+    (CGRA_IO_TILE, "out0_0_to_1_NextCycle[0]", "c1.out0[0]"),
+];
+const AFTER_NEXT_CYCLE: [((i32, i32), &str, &str); 3] = [
+    (CGRA_PE_TILE, "c1.in2[0]", "c1.out2[0]_internal"),
+    (CGRA_PE_TILE, "c1.out2[0]_internal", "c1.out2[0]"),
+    (CGRA_IO_TILE, "c1.in0[0]", "c1.S_from_fabric[0]"),
+];
+
+fn cgra_pip(ctx: &Context, ((x, y), src, dst): ((i32, i32), &str, &str)) -> PipId {
+    let chipdb = ctx.chipdb();
+    let tile = chipdb.tile_by_xy(x, y);
+    chipdb
+        .pips()
+        .find(|&pip| {
+            pip.tile() == tile
+                && chipdb.wire_name(chipdb.pip_src_tile_wire(pip)) == src
+                && chipdb.wire_name(chipdb.pip_dst_tile_wire(pip)) == dst
+        })
+        .unwrap_or_else(|| panic!("X{x}Y{y} has pip {src} -> {dst}"))
+}
+
+/// Pad `a` in context 0 drives pad `b` in context 1 through one NextCycle register, with each
+/// clock in `clocks` driven by its own unplaced pad and the pads timed against the first clock.
+fn cgra_next_cycle_net(clocks: &[&str]) -> (Context, NetId) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous_cgra.bin");
+    let mut ctx = Context::new(ChipDb::load(&path).expect("CGRA chipdb loads"));
+    for &clock in clocks {
+        let pad = add_cell(&mut ctx, &format!("$io${clock}"), "$nextpnr_IBUF");
+        let net = add_net(&mut ctx, clock);
+        drive(&mut ctx, net, pad, "O");
+        ctx.design
+            .net_edit(net)
+            .set_clock_constraint(CGRA_PERIOD_PS);
+    }
+    if let Some(clock) = clocks.first() {
+        ctx.design.sdc = format!(
+            "set_input_delay -clock {clock} 0 [get_ports a]\nset_output_delay -clock {clock} 0 [get_ports b]\n"
+        );
+    }
+    let a = add_cell(&mut ctx, "$io$a", "$nextpnr_IBUF");
+    let b = add_cell(&mut ctx, "$io$b", "$nextpnr_OBUF");
+    let net = add_net(&mut ctx, "ab");
+    drive(&mut ctx, net, a, "to_fabric[0]");
+    sink(&mut ctx, net, b, "from_fabric[0]");
+    place(&mut ctx, a, CGRA_IO_TILE, "c0.S_IO");
+    place(&mut ctx, b, CGRA_IO_TILE, "c1.S_IO");
+    let pips: Vec<PipId> = BEFORE_NEXT_CYCLE
+        .into_iter()
+        .chain(NEXT_CYCLE)
+        .chain(AFTER_NEXT_CYCLE)
+        .map(|pip| cgra_pip(&ctx, pip))
+        .collect();
+    let source = ctx.chipdb().pip_src_wire(pips[0]);
+    bind_net_tree(&mut ctx, net, source, pips).expect("wires are free");
+    (ctx, net)
+}
+
+fn cgra_pad(ctx: &Context, name: &str, port: &str) -> PathPoint {
+    let cell = ctx.design.cell_by_name(ctx.id(name)).expect("pad exists");
+    PathPoint::Pin(CellPin::new(cell, ctx.id(port)))
+}
+
+#[rstest]
+#[case::capture_ends_the_path(RegisterSide::Capture, &BEFORE_NEXT_CYCLE[..])]
+#[case::launch_starts_the_path(RegisterSide::Launch, &AFTER_NEXT_CYCLE[..])]
+fn next_cycle_crossing_is_a_register_on_the_clock(
+    #[case] side: RegisterSide,
+    #[case] segment: &[((i32, i32), &str, &str)],
+) {
+    let (ctx, net) = cgra_next_cycle_net(&["clk"]);
+    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::ExactSearch).expect("model");
+    let segment_ps: DelayT = segment
+        .iter()
+        .map(|&pip| {
+            model
+                .pip_delay(ctx.chipdb(), cgra_pip(&ctx, pip))
+                .expect("CGRA pips are timed")
+                .late_ps
+        })
+        .sum();
+    let register = PathPoint::NextCycle(NextCyclePoint {
+        sink: NetSink { net, user: 0 },
+        register: 0,
+        side,
+    });
+    let (start, end) = match side {
+        RegisterSide::Capture => (cgra_pad(&ctx, "$io$a", "to_fabric[0]"), register),
+        RegisterSide::Launch => (register, cgra_pad(&ctx, "$io$b", "from_fabric[0]")),
+    };
+    let session = StaSession::build(&ctx, model, InterconnectStage::Routed).expect("session");
+    let report = session.report(&ctx, 2).expect("the crossing reports");
+    let [domain] = &report.domains[..] else {
+        panic!("one clock gives one domain: {report}");
+    };
+    let path = domain
+        .worst_paths
+        .iter()
+        .find(|path| path.pins.last().map(|pin| pin.point) == Some(end))
+        .unwrap_or_else(|| panic!("a path ends at {end:?}: {report}"));
+    let last = path.pins.last().expect("a path has pins");
+    assert_eq!(path.pins[0].point, start);
+    assert!((last.arrival_ns - f64::from(segment_ps) / 1000.0).abs() < SLACK_TOLERANCE_NS);
+    assert!(
+        (path.slack_ns - f64::from(CGRA_PERIOD_PS - segment_ps) / 1000.0).abs()
+            < SLACK_TOLERANCE_NS
+    );
+}
+
+#[rstest]
+#[case::no_clock(&[])]
+#[case::two_clocks(&["clk", "clk2"])]
+fn next_cycle_crossing_needs_exactly_one_clock(#[case] clocks: &[&str]) {
+    let (ctx, _) = cgra_next_cycle_net(clocks);
+    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::ExactSearch).expect("model");
+    let err = StaSession::build(&ctx, model, InterconnectStage::Routed)
+        .expect_err("the cut needs one clock");
+    assert!(
+        matches!(err, StaSessionError::Build(StaBuildError::NextCycleClock { clocks: count }) if count == clocks.len()),
+        "{err}"
+    );
+}
+
+#[test]
+fn next_cycle_sink_rejects_a_single_connection_delay() {
+    let (ctx, net) = cgra_next_cycle_net(&["clk"]);
+    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::ExactSearch).expect("model");
+    let mut session = StaSession::build(&ctx, model, InterconnectStage::Routed).expect("session");
+    let sink = NetSink { net, user: 0 };
+    let err = session
+        .set_connection_delays(&[(sink, DelayBounds::ZERO)])
+        .expect_err("a cut sink has one delay per segment");
+    assert!(
+        matches!(err, StaSessionError::NextCycleSink(rejected) if rejected == sink),
+        "{err}"
     );
 }

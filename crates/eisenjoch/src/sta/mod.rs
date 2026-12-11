@@ -40,7 +40,10 @@ pub use back_annotation::{
     TimingCheck,
 };
 pub use criticality::{CritNorm, PairBudget};
-pub use report::{DomainReport, HoldReport, PathPinReport, PathReport, TimingReport};
+pub use report::{
+    DomainReport, HoldReport, NextCyclePoint, PathPinReport, PathPoint, PathReport, RegisterSide,
+    TimingReport,
+};
 pub use ruststa::engine::incr::{ArcTiming, Criticality};
 pub use ruststa::engine::types::ClockId;
 pub use session::{DomainSummary, SinkTiming, StaSession, StaSessionError, Untimed};
@@ -91,9 +94,13 @@ pub enum StaBuildError {
     Netlist(#[from] NetlistError),
     #[error("RustSTA session: {0}")]
     Session(#[from] SessionError),
+    #[error("a NextCycle crossing is a register on the context clock, and the design has {clocks} clock nets. Constrain exactly one clock net.")]
+    NextCycleClock { clocks: usize },
+    #[error(transparent)]
+    Route(#[from] InterconnectError),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NetSink {
     pub net: NetId,
     pub user: u32,
@@ -105,12 +112,23 @@ pub struct PinLink {
     pub node: NodeId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentArc {
+    pub from: SessionNodeKey,
+    pub to: SessionNodeKey,
+    pub arc: usize,
+}
+
 #[derive(Debug)]
 pub struct StaIds {
     pub pins: FxHashMap<CellPin, PinLink>,
     pub node_pins: Vec<Option<CellPin>>,
     pub nets: FxHashMap<NetId, gate::NetId>,
+    /// The arc into each sink pin: from the driver, or from the last NextCycle register before it.
     pub net_arcs: FxHashMap<NetSink, usize>,
+    /// For each sink behind NextCycle registers, the arcs of its segments, driver side first.
+    pub next_cycle_segments: FxHashMap<NetSink, Vec<SegmentArc>>,
+    pub next_cycle_points: FxHashMap<NodeId, NextCyclePoint>,
     pub off_chip_nets: FxHashSet<NetId>,
 }
 
@@ -135,26 +153,53 @@ pub fn register_clock_nets(ctx: &Context) -> Result<BTreeSet<NetId>, StaBuildErr
     Ok(library::register_clock_nets(ctx, speed_grade, &roles))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Routes {
+    Ignored,
+    CutAtNextCycle,
+}
+
 impl RustSta {
+    /// The timing graph of the netlist alone, one arc from each driver to each of its sinks.
     pub fn build(ctx: &Context) -> Result<Self, StaBuildError> {
+        Self::assemble(ctx, Routes::Ignored)
+    }
+
+    /// The timing graph with each routed NextCycle crossing cut into a register: an output port
+    /// captures and an input port launches, both at zero delay on the one clock net.
+    pub fn build_routed(ctx: &Context) -> Result<Self, StaBuildError> {
+        Self::assemble(ctx, Routes::CutAtNextCycle)
+    }
+
+    fn assemble(ctx: &Context, routes: Routes) -> Result<Self, StaBuildError> {
         let speed_grade = speed_grade(ctx)?;
         let roles = role::roles(ctx, speed_grade)?;
         let black_boxes = black_boxes(ctx, &roles);
         let types = library::cell_types(ctx, speed_grade, &roles)?;
         let library = library::library(ctx, speed_grade, &types);
+        let register_counts = match routes {
+            Routes::Ignored => BTreeMap::new(),
+            Routes::CutAtNextCycle => next_cycle_registers(ctx, &roles)?,
+        };
         let GateDesign {
             netlist,
             pins,
             nets,
-        } = gate_design(ctx, &library, &roles)?;
+            registers,
+        } = gate_design(ctx, &library, &roles, &register_counts)?;
         let cell_delays = library::cell_delay_annotations(ctx, &roles, &types, &pins);
-        let sdc = format!("{}{}", clock_sdc(ctx, &roles)?, ctx.design.sdc);
+        let sdc = format!(
+            "{}{}{}",
+            clock_sdc(ctx, &roles)?,
+            next_cycle_sdc(ctx, &registers)?,
+            ctx.design.sdc
+        );
         let options = AnalysisOptions {
             wire_model: WireModelOption::Ideal,
             ..AnalysisOptions::default()
         };
         let session = TimingSession::new(netlist, vec![library], &sdc, options)?;
-        let ids = link_ids(ctx, &session, roles, pins, nets);
+        let ids = link_ids(ctx, &session, roles, pins, nets, &registers);
         let mut sta = Self {
             session,
             ids,
@@ -204,16 +249,70 @@ impl RustSta {
     }
 }
 
+struct RegisterPorts {
+    name: String,
+    capture: u32,
+    launch: u32,
+}
+
+impl RegisterPorts {
+    fn port_name(&self, side: RegisterSide) -> String {
+        register_port_name(&self.name, side)
+    }
+}
+
+fn register_port_name(register: &str, side: RegisterSide) -> String {
+    format!("{register}${}", side.port_name())
+}
+
 struct GateDesign {
     netlist: GateNetlist,
     pins: FxHashMap<CellPin, SessionNodeKey>,
     nets: FxHashMap<NetId, gate::NetId>,
+    registers: BTreeMap<NetSink, Vec<RegisterPorts>>,
+}
+
+fn next_cycle_registers(
+    ctx: &Context,
+    roles: &Roles,
+) -> Result<BTreeMap<NetSink, usize>, StaBuildError> {
+    let mut registers = BTreeMap::new();
+    if !ctx.chipdb().has_next_cycle_wires() {
+        return Ok(registers);
+    }
+    for (net, info) in ctx.design.iter_alive_nets() {
+        let Some(driver) = info.driver() else {
+            continue;
+        };
+        if roles.off_chip_nets.contains(&net)
+            || matches!(roles.cells[&driver.cell], CellRole::Constant(_))
+        {
+            continue;
+        }
+        for (user, pin) in info.users().iter().enumerate() {
+            if !pin.is_valid() {
+                continue;
+            }
+            let user = u32::try_from(user).expect("net user index fits in u32");
+            let sink = NetSink { net, user };
+            let count = interconnect::next_cycle_registers(ctx, sink)?;
+            if count > 0 {
+                registers.insert(sink, count);
+            }
+        }
+    }
+    Ok(registers)
+}
+
+fn port_bit(port: usize) -> u32 {
+    u32::try_from(port).expect("scalar port index fits in u32")
 }
 
 fn gate_design(
     ctx: &Context,
     library: &Library,
     roles: &Roles,
+    register_counts: &BTreeMap<NetSink, usize>,
 ) -> Result<GateDesign, StaBuildError> {
     let mut netlist = GateNetlist::new("top")?;
     let mut cell_types = BTreeMap::new();
@@ -249,6 +348,41 @@ fn gate_design(
         let named = !port_named_pad_nets.contains(&(net, name.as_str()));
         nets.insert(net, netlist.add_net(named.then_some(name.as_str()), None)?);
     }
+    let mut sink_nets = FxHashMap::default();
+    let mut registers = BTreeMap::new();
+    for (&sink, &count) in register_counts {
+        let info = ctx.design.net(sink.net);
+        let mut feed = nets[&sink.net];
+        let mut ports = Vec::with_capacity(count);
+        for register in 0..count {
+            let name = format!(
+                "{}$user{}$next_cycle{register}",
+                flat_name(ctx.name_of(info.name)),
+                sink.user
+            );
+            let capture = netlist.add_port(
+                &register_port_name(&name, RegisterSide::Capture),
+                PortDir::Output,
+                None,
+            )?;
+            netlist.add_assign(netlist.ports()[capture].bits[0], Conn::Net(feed))?;
+            let launch = netlist.add_port(
+                &register_port_name(&name, RegisterSide::Launch),
+                PortDir::Input,
+                None,
+            )?;
+            feed = netlist.add_net(None, None)?;
+            netlist.add_assign(feed, Conn::Net(netlist.ports()[launch].bits[0]))?;
+            ports.push(RegisterPorts {
+                name,
+                capture: port_bit(capture),
+                launch: port_bit(launch),
+            });
+        }
+        sink_nets.insert(info.users()[sink.user as usize], feed);
+        registers.insert(sink, ports);
+    }
+    let sink_net = |pin: CellPin, net: NetId| sink_nets.get(&pin).copied().unwrap_or(nets[&net]);
     let mut pins = FxHashMap::default();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
@@ -259,24 +393,28 @@ fn gate_design(
                 )?;
                 for (&port, data) in cell.ports() {
                     let Some(net) = data.net() else { continue };
-                    let pin = netlist.connect(inst, ctx.name_of(port), Conn::Net(nets[&net]))?;
+                    let pin = netlist.connect(
+                        inst,
+                        ctx.name_of(port),
+                        Conn::Net(sink_net(CellPin::new(cell_id, port), net)),
+                    )?;
                     pins.insert(CellPin::new(cell_id, port), SessionNodeKey::Pin(pin));
                 }
             }
             CellRole::Pad(pad) => {
                 let port = netlist.add_port(&pad.name, pad.dir, None)?;
                 let Some(net) = pad.net else { continue };
-                let (design_net, port_net) = (nets[&net], netlist.ports()[port].bits[0]);
+                let design_net = sink_net(CellPin::new(cell_id, pad.port), net);
+                let port_net = netlist.ports()[port].bits[0];
                 match pad.dir {
                     PortDir::Input | PortDir::Inout => {
                         netlist.add_assign(design_net, Conn::Net(port_net))?
                     }
                     PortDir::Output => netlist.add_assign(port_net, Conn::Net(design_net))?,
                 }
-                let bit = u32::try_from(port).expect("scalar port index fits in u32");
                 pins.insert(
                     CellPin::new(cell_id, pad.port),
-                    SessionNodeKey::PortBit(bit),
+                    SessionNodeKey::PortBit(port_bit(port)),
                 );
             }
             CellRole::Constant(level) => {
@@ -292,6 +430,7 @@ fn gate_design(
         netlist,
         pins,
         nets,
+        registers,
     })
 }
 
@@ -348,12 +487,44 @@ fn clock_sdc(ctx: &Context, roles: &Roles) -> Result<String, StaBuildError> {
     Ok(sdc)
 }
 
+fn next_cycle_sdc(
+    ctx: &Context,
+    registers: &BTreeMap<NetSink, Vec<RegisterPorts>>,
+) -> Result<String, StaBuildError> {
+    let mut sdc = String::new();
+    if registers.is_empty() {
+        return Ok(sdc);
+    }
+    let clocks: Vec<&str> = ctx
+        .design
+        .iter_alive_nets()
+        .filter(|(_, net)| is_clock_net(net))
+        .map(|(_, net)| ctx.name_of(net.name))
+        .collect();
+    let [clock] = clocks[..] else {
+        return Err(StaBuildError::NextCycleClock {
+            clocks: clocks.len(),
+        });
+    };
+    for ports in registers.values().flatten() {
+        writeln!(
+            sdc,
+            "set_output_delay -clock {{{clock}}} 0 [get_ports {{{}}}]\nset_input_delay -clock {{{clock}}} 0 [get_ports {{{}}}]",
+            glob_escape(&ports.port_name(RegisterSide::Capture)),
+            glob_escape(&ports.port_name(RegisterSide::Launch)),
+        )
+        .expect("writing to a String cannot fail");
+    }
+    Ok(sdc)
+}
+
 fn link_ids(
     ctx: &Context,
     session: &TimingSession,
     roles: Roles,
     gate_pins: FxHashMap<CellPin, SessionNodeKey>,
     nets: FxHashMap<NetId, gate::NetId>,
+    registers: &BTreeMap<NetSink, Vec<RegisterPorts>>,
 ) -> StaIds {
     let mut node_pins = vec![None; session.graph().num_nodes()];
     let pins: FxHashMap<CellPin, PinLink> = gate_pins
@@ -374,6 +545,48 @@ fn link_ids(
         .filter(|(_, arc)| arc.kind.is_net())
         .map(|(index, arc)| ((arc.src, arc.dst), index))
         .collect();
+    let node = |key: SessionNodeKey| {
+        session
+            .node_of_key(key)
+            .expect("every connected pin and port is a timing graph node")
+    };
+    let mut next_cycle_segments = FxHashMap::default();
+    let mut next_cycle_points = FxHashMap::default();
+    for (&sink, ports) in registers {
+        let net = ctx.design.net(sink.net);
+        let driver = net
+            .driver()
+            .expect("a net with NextCycle registers has a driver");
+        let mut from = pins[&driver].key;
+        let mut segments = Vec::with_capacity(ports.len() + 1);
+        for (register, ports) in (0..).zip(ports) {
+            let capture = SessionNodeKey::PortBit(ports.capture);
+            let launch = SessionNodeKey::PortBit(ports.launch);
+            for (key, side) in [
+                (capture, RegisterSide::Capture),
+                (launch, RegisterSide::Launch),
+            ] {
+                let point = NextCyclePoint {
+                    sink,
+                    register,
+                    side,
+                };
+                next_cycle_points.insert(node(key), point);
+            }
+            segments.push((from, capture));
+            from = launch;
+        }
+        segments.push((from, pins[&net.users()[sink.user as usize]].key));
+        let segments: Vec<SegmentArc> = segments
+            .into_iter()
+            .map(|(from, to)| SegmentArc {
+                from,
+                to,
+                arc: arc_by_nodes[&(node(from), node(to))],
+            })
+            .collect();
+        next_cycle_segments.insert(sink, segments);
+    }
     let mut net_arcs = FxHashMap::default();
     for (net_id, net) in ctx.design.iter_alive_nets() {
         let Some(driver) = net.driver() else { continue };
@@ -388,9 +601,13 @@ fn link_ids(
             if !sink.is_valid() {
                 continue;
             }
-            let arc = arc_by_nodes[&(driver_node, pins[&sink].node)];
             let user = u32::try_from(user).expect("net user index fits in u32");
-            net_arcs.insert(NetSink { net: net_id, user }, arc);
+            let net_sink = NetSink { net: net_id, user };
+            let arc = match next_cycle_segments.get(&net_sink) {
+                Some(segments) => segments.last().expect("a cut sink has segments").arc,
+                None => arc_by_nodes[&(driver_node, pins[&sink].node)],
+            };
+            net_arcs.insert(net_sink, arc);
         }
     }
     StaIds {
@@ -398,6 +615,8 @@ fn link_ids(
         node_pins,
         nets,
         net_arcs,
+        next_cycle_segments,
+        next_cycle_points,
         off_chip_nets: roles.off_chip_nets,
     }
 }

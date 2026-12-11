@@ -5,15 +5,36 @@ use ruststa::engine::incr::{PathPin, PathStart, ReportedPath};
 use ruststa::engine::types::{An, NodeId, Tr};
 
 use super::session::{DomainSummary, StaSession, StaSessionError};
+use super::NetSink;
 use crate::common::ClockEdge;
 use crate::context::Context;
 use crate::netlist::CellPin;
 
 const MHZ_NS: f64 = 1000.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterSide {
+    Capture,
+    Launch,
+}
+
+/// A port of the `register`-th NextCycle register on the route to `sink`, counted from the driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextCyclePoint {
+    pub sink: NetSink,
+    pub register: u32,
+    pub side: RegisterSide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathPoint {
+    Pin(CellPin),
+    NextCycle(NextCyclePoint),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathPinReport {
-    pub cell_pin: CellPin,
+    pub point: PathPoint,
     pub pin: String,
     pub arrival_ns: f64,
     /// Delay of the arc into this pin. On the first pin, its seeded arrival or launch delay.
@@ -234,14 +255,20 @@ impl StaSession {
     }
 
     fn pin_report(&self, ctx: &Context, pin: &PathPin, delay_ns: f64) -> PathPinReport {
-        let cell_pin = self.cell_pin(pin.node);
-        PathPinReport {
-            cell_pin,
-            pin: format!(
-                "{}/{}",
-                ctx.name_of(ctx.design.cell(cell_pin.cell).name),
-                ctx.name_of(cell_pin.port),
+        let ids = self.sta().ids();
+        let point = match (
+            ids.node_pins[pin.node.index()],
+            ids.next_cycle_points.get(&pin.node),
+        ) {
+            (Some(cell_pin), _) => PathPoint::Pin(cell_pin),
+            (None, Some(&point)) => PathPoint::NextCycle(point),
+            (None, None) => unreachable!(
+                "every timing graph node is a design pin, port or NextCycle register port"
             ),
+        };
+        PathPinReport {
+            point,
+            pin: point.name(ctx),
             arrival_ns: pin.arrival_ns,
             delay_ns,
         }
@@ -250,6 +277,41 @@ impl StaSession {
     fn cell_pin(&self, node: NodeId) -> CellPin {
         self.sta().ids().node_pins[node.index()]
             .expect("every timing graph node is a design pin or port")
+    }
+}
+
+impl PathPoint {
+    pub fn name(self, ctx: &Context) -> String {
+        match self {
+            PathPoint::Pin(pin) => format!(
+                "{}/{}",
+                ctx.name_of(ctx.design.cell(pin.cell).name),
+                ctx.name_of(pin.port),
+            ),
+            PathPoint::NextCycle(point) => {
+                format!("{}/{}", point.register_name(ctx), point.side.port_name(),)
+            }
+        }
+    }
+}
+
+impl RegisterSide {
+    pub fn port_name(self) -> &'static str {
+        match self {
+            RegisterSide::Capture => "capture",
+            RegisterSide::Launch => "launch",
+        }
+    }
+}
+
+impl NextCyclePoint {
+    pub fn register_name(self, ctx: &Context) -> String {
+        format!(
+            "{}$user{}$next_cycle{}",
+            ctx.name_of(ctx.design.net(self.sink.net).name),
+            self.sink.user,
+            self.register,
+        )
     }
 }
 

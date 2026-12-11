@@ -7,8 +7,7 @@ use serde::Serialize;
 
 use crate::common::ClockEdge;
 use crate::context::Context;
-use crate::netlist::CellPin;
-use crate::sta::{PathPinReport, PathReport, TimingReport};
+use crate::sta::{PathPinReport, PathPoint, PathReport, TimingReport};
 
 const MHZ_NS: f64 = 1000.0;
 
@@ -139,15 +138,15 @@ fn segments(ctx: &Context, path: &PathReport) -> Vec<Segment> {
             ctx,
             SegmentType::ClkToQ,
             first.delay_ns,
-            clock_pin,
-            first.cell_pin,
+            PathPoint::Pin(clock_pin),
+            first.point,
         ),
         None => segment(
             ctx,
             SegmentType::Source,
             first.delay_ns,
-            first.cell_pin,
-            first.cell_pin,
+            first.point,
+            first.point,
         ),
     };
     let arcs = path
@@ -158,8 +157,8 @@ fn segments(ctx: &Context, path: &PathReport) -> Vec<Segment> {
         ctx,
         SegmentType::Setup,
         path.setup_ns,
-        last.cell_pin,
-        last.cell_pin,
+        last.point,
+        last.point,
     );
     std::iter::once(start)
         .chain(arcs)
@@ -168,20 +167,17 @@ fn segments(ctx: &Context, path: &PathReport) -> Vec<Segment> {
 }
 
 fn arc_segment(ctx: &Context, from: &PathPinReport, to: &PathPinReport) -> Segment {
-    let driven_net = ctx
-        .design
-        .cell(from.cell_pin.cell)
-        .port_net(from.cell_pin.port)
-        .map(|net| ctx.design.net(net))
-        .filter(|net| net.driver() == Some(from.cell_pin));
+    let driven_net = match from.point {
+        PathPoint::Pin(pin) => ctx
+            .design
+            .cell(pin.cell)
+            .port_net(pin.port)
+            .map(|net| ctx.design.net(net))
+            .filter(|net| net.driver() == Some(pin)),
+        PathPoint::NextCycle(point) => Some(ctx.design.net(point.sink.net)),
+    };
     let Some(net) = driven_net else {
-        return segment(
-            ctx,
-            SegmentType::Logic,
-            to.delay_ns,
-            from.cell_pin,
-            to.cell_pin,
-        );
+        return segment(ctx, SegmentType::Logic, to.delay_ns, from.point, to.point);
     };
     let sources = net
         .attrs
@@ -191,13 +187,7 @@ fn arc_segment(ctx: &Context, from: &PathPinReport, to: &PathPinReport) -> Segme
     Segment {
         net: Some(ctx.name_of(net.name).to_owned()),
         sources: Some(sources),
-        ..segment(
-            ctx,
-            SegmentType::Routing,
-            to.delay_ns,
-            from.cell_pin,
-            to.cell_pin,
-        )
+        ..segment(ctx, SegmentType::Routing, to.delay_ns, from.point, to.point)
     }
 }
 
@@ -205,8 +195,8 @@ fn segment(
     ctx: &Context,
     segment_type: SegmentType,
     delay: f64,
-    from: CellPin,
-    to: CellPin,
+    from: PathPoint,
+    to: PathPoint,
 ) -> Segment {
     Segment {
         segment_type,
@@ -218,11 +208,17 @@ fn segment(
     }
 }
 
-fn endpoint(ctx: &Context, pin: CellPin) -> Endpoint {
-    let cell = ctx.design.cell(pin.cell);
-    Endpoint {
-        cell: ctx.name_of(cell.name).to_owned(),
-        port: ctx.name_of(pin.port).to_owned(),
-        loc: ctx.cell_loc(pin.cell).map(|loc| [loc.x, loc.y]),
+fn endpoint(ctx: &Context, point: PathPoint) -> Endpoint {
+    match point {
+        PathPoint::Pin(pin) => Endpoint {
+            cell: ctx.name_of(ctx.design.cell(pin.cell).name).to_owned(),
+            port: ctx.name_of(pin.port).to_owned(),
+            loc: ctx.cell_loc(pin.cell).map(|loc| [loc.x, loc.y]),
+        },
+        PathPoint::NextCycle(point) => Endpoint {
+            cell: point.register_name(ctx),
+            port: point.side.port_name().to_owned(),
+            loc: None,
+        },
     }
 }

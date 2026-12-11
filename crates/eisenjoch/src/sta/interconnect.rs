@@ -9,7 +9,7 @@ use ruststa::engine::delay::annotate::ArcDelays;
 use thiserror::Error;
 
 use super::delay_table::{DelayTable, Reach, TableEntry, TableKey, TileOffset};
-use super::PS_IN_NS;
+use super::{NetSink, PS_IN_NS};
 use crate::chipdb::{ChipDb, NodeTimingPod, PipId, PipTimingPod, TimingValue, WireId};
 use crate::common::DelayT;
 use crate::context::{Context, PinWireFault};
@@ -140,6 +140,15 @@ pub enum InterconnectError {
         net: String,
         cell: String,
         port: String,
+    },
+    #[error(
+        "net '{net}': the route to pin '{port}' of cell '{cell}' crosses {registers} NextCycle registers, so no single interconnect delay reaches the pin. Time the routed design with StaSession::build at the routed stage."
+    )]
+    NextCycleCrossing {
+        net: String,
+        cell: String,
+        port: String,
+        registers: usize,
     },
 }
 
@@ -514,41 +523,116 @@ impl InterconnectModel {
         sink: CellPin,
         sink_wire: WireId,
     ) -> Result<DelayBounds, InterconnectError> {
-        let chipdb = ctx.chipdb();
-        let source_node = chipdb.node_id(source);
-        let at_source = |wire: WireId| {
-            wire == source || (source_node.is_some() && chipdb.node_id(wire) == source_node)
-        };
-        let error = |unrouted: bool| {
-            let (net, cell, port) = (
-                ctx.name_of(net.name).to_owned(),
-                cell_name(ctx, sink),
-                ctx.name_of(sink.port).to_owned(),
-            );
-            match unrouted {
-                true => InterconnectError::Unrouted { net, cell, port },
-                false => InterconnectError::BrokenRoute { net, cell, port },
-            }
-        };
-        let mut delay = DelayBounds::ZERO;
-        let mut wire = sink_wire;
-        for hop in 0..=net.wires.len() {
-            if at_source(wire) {
-                return Ok(delay);
-            }
-            let pip = tree_entry(chipdb, net, wire)
-                .ok_or_else(|| error(hop == 0))?
-                .pip
-                .ok_or_else(|| error(false))?;
-            delay = delay
+        match &route_segments(ctx, net, source, sink, sink_wire)?[..] {
+            [pips] => self.segment_delay(ctx.chipdb(), pips),
+            segments => Err(InterconnectError::NextCycleCrossing {
+                net: ctx.name_of(net.name).to_owned(),
+                cell: cell_name(ctx, sink),
+                port: ctx.name_of(sink.port).to_owned(),
+                registers: segments.len() - 1,
+            }),
+        }
+    }
+
+    /// Routed delay of each segment between the NextCycle registers on the route to `sink`,
+    /// driver side first. A crossing's own pips belong to the register, not to a segment.
+    pub fn routed_segments(
+        &self,
+        ctx: &Context,
+        sink: NetSink,
+    ) -> Result<Vec<DelayBounds>, InterconnectError> {
+        let (net, source, pin, wire) = connection(ctx, sink)?;
+        route_segments(ctx, net, source, pin, wire)?
+            .iter()
+            .map(|pips| self.segment_delay(ctx.chipdb(), pips))
+            .collect()
+    }
+
+    fn segment_delay(
+        &self,
+        chipdb: &ChipDb,
+        pips: &[PipId],
+    ) -> Result<DelayBounds, InterconnectError> {
+        pips.iter().try_fold(DelayBounds::ZERO, |delay, &pip| {
+            Ok(delay
                 + self
                     .pips
                     .delay(chipdb, pip)
-                    .ok_or(InterconnectError::ClasslessPip { pip })?;
-            wire = chipdb.pip_src_wire(pip);
-        }
-        Err(error(false))
+                    .ok_or(InterconnectError::ClasslessPip { pip })?)
+        })
     }
+}
+
+/// How many NextCycle registers the route to `sink` crosses.
+pub(super) fn next_cycle_registers(
+    ctx: &Context,
+    sink: NetSink,
+) -> Result<usize, InterconnectError> {
+    let (net, source, pin, wire) = connection(ctx, sink)?;
+    Ok(route_segments(ctx, net, source, pin, wire)?.len() - 1)
+}
+
+fn connection(
+    ctx: &Context,
+    sink: NetSink,
+) -> Result<(&NetInfo, WireId, CellPin, WireId), InterconnectError> {
+    let net = ctx.design.net(sink.net);
+    let driver = net.driver().ok_or_else(|| InterconnectError::Undriven {
+        net: ctx.name_of(net.name).to_owned(),
+    })?;
+    let pin = net.users()[sink.user as usize];
+    Ok((net, pin_wire(ctx, driver)?, pin, pin_wire(ctx, pin)?))
+}
+
+/// Pips of the routed connection to `sink`, split at each NextCycle crossing, driver side first.
+/// The pips into, along and out of NextCycle wires form the crossing and belong to no segment.
+fn route_segments(
+    ctx: &Context,
+    net: &NetInfo,
+    source: WireId,
+    sink: CellPin,
+    sink_wire: WireId,
+) -> Result<Vec<Vec<PipId>>, InterconnectError> {
+    let chipdb = ctx.chipdb();
+    let crossings = chipdb.has_next_cycle_wires();
+    let source_node = chipdb.node_id(source);
+    let at_source = |wire: WireId| {
+        wire == source || (source_node.is_some() && chipdb.node_id(wire) == source_node)
+    };
+    let error = |unrouted: bool| {
+        let (net, cell, port) = (
+            ctx.name_of(net.name).to_owned(),
+            cell_name(ctx, sink),
+            ctx.name_of(sink.port).to_owned(),
+        );
+        match unrouted {
+            true => InterconnectError::Unrouted { net, cell, port },
+            false => InterconnectError::BrokenRoute { net, cell, port },
+        }
+    };
+    let mut segments = Vec::new();
+    let mut segment = Vec::new();
+    let mut wire = sink_wire;
+    for hop in 0..=net.wires.len() {
+        if at_source(wire) {
+            segments.push(segment);
+            segments.reverse();
+            return Ok(segments);
+        }
+        let pip = tree_entry(chipdb, net, wire)
+            .ok_or_else(|| error(hop == 0))?
+            .pip
+            .ok_or_else(|| error(false))?;
+        let enters = crossings && chipdb.is_next_cycle_wire(chipdb.pip_dst_tile_wire(pip));
+        let leaves = crossings && chipdb.is_next_cycle_wire(chipdb.pip_src_tile_wire(pip));
+        match (enters, leaves) {
+            (false, false) => segment.push(pip),
+            (false, true) => segments.push(std::mem::take(&mut segment)),
+            (true, _) => {}
+        }
+        wire = chipdb.pip_src_wire(pip);
+    }
+    Err(error(false))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

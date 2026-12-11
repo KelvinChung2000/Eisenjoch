@@ -92,6 +92,8 @@ pub enum StaSessionError {
     PropagatedClock { clock: String },
     #[error("the check records of the corner were released")]
     CheckRecordsReleased,
+    #[error("{0:?} is reached through NextCycle registers, so its segment delays come from the routes when the session is built. Rebuild the session after rerouting.")]
+    NextCycleSink(NetSink),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +124,7 @@ enum SinkLink {
     Untimed(Untimed),
     ClockPin { arc: usize, pin: ClockPin },
     Arc(ArcLink),
+    NextCycle { sink_arc: usize },
 }
 
 #[derive(Debug)]
@@ -207,7 +210,10 @@ impl StaSession {
         model: InterconnectModel,
         stage: Option<InterconnectStage>,
     ) -> Result<Self, StaSessionError> {
-        let mut sta = RustSta::build(ctx)?;
+        let mut sta = match stage {
+            Some(InterconnectStage::Routed) => RustSta::build_routed(ctx)?,
+            Some(InterconnectStage::Placed) | None => RustSta::build(ctx)?,
+        };
         let index = SinkIndex::new(ctx);
         let mut links = sink_links(ctx, &sta, &index)?;
         let graph_net_arcs = sta
@@ -220,7 +226,13 @@ impl StaSession {
         let mapped = links
             .iter()
             .filter(|link| matches!(link, SinkLink::Arc(_) | SinkLink::ClockPin { .. }))
-            .count();
+            .count()
+            + sta
+                .ids()
+                .next_cycle_segments
+                .values()
+                .map(Vec::len)
+                .sum::<usize>();
         if graph_net_arcs != mapped {
             return Err(StaSessionError::UnmappedNetArcs {
                 graph: graph_net_arcs,
@@ -247,6 +259,17 @@ impl StaSession {
         for link in &links {
             if let SinkLink::Arc(link) = link {
                 annotations.insert(link.from, link.to, link.delay.arc_delays());
+            }
+        }
+        for (&sink, segments) in &sta.ids().next_cycle_segments {
+            let delays = model.routed_segments(ctx, sink)?;
+            assert_eq!(
+                delays.len(),
+                segments.len(),
+                "the routes the cut was built from give its segment delays"
+            );
+            for (segment, delay) in segments.iter().zip(delays) {
+                annotations.insert(segment.from, segment.to, delay.arc_delays());
             }
         }
         sta.set_net_delays(annotations)?;
@@ -314,6 +337,7 @@ impl StaSession {
             let link = match self.links[entry] {
                 SinkLink::Arc(link) => link,
                 SinkLink::ClockPin { pin, .. } => return Err(pin.sink_error(sink)),
+                SinkLink::NextCycle { .. } => return Err(StaSessionError::NextCycleSink(sink)),
                 SinkLink::Untimed(reason) => {
                     return Err(StaSessionError::UntimedSink { sink, reason })
                 }
@@ -353,7 +377,9 @@ impl StaSession {
     ) -> Result<Option<f64>, StaSessionError> {
         let arc = match self.links[self.index.entry(sink)?] {
             SinkLink::Untimed(_) => return Ok(None),
-            SinkLink::ClockPin { arc, .. } | SinkLink::Arc(ArcLink { arc, .. }) => arc,
+            SinkLink::ClockPin { arc, .. }
+            | SinkLink::Arc(ArcLink { arc, .. })
+            | SinkLink::NextCycle { sink_arc: arc } => arc,
         };
         Ok(self
             .budgets
@@ -383,6 +409,7 @@ impl StaSession {
         match self.links[self.index.entry(sink)?] {
             SinkLink::Arc(link) => Ok(link.delay),
             SinkLink::ClockPin { pin, .. } => Err(pin.sink_error(sink)),
+            SinkLink::NextCycle { .. } => Err(StaSessionError::NextCycleSink(sink)),
             SinkLink::Untimed(reason) => Err(StaSessionError::UntimedSink { sink, reason }),
         }
     }
@@ -411,6 +438,7 @@ impl StaSession {
                 SinkLink::Untimed(reason) => SinkTiming::Untimed(*reason),
                 SinkLink::ClockPin { arc, .. } => SinkTiming::Arc(rows[*arc].timing),
                 SinkLink::Arc(link) => SinkTiming::Arc(rows[link.arc].timing),
+                SinkLink::NextCycle { sink_arc } => SinkTiming::Arc(rows[*sink_arc].timing),
             };
         }
         self.domains = domain_summaries(&self.sta.session, EndpointCheckKind::is_setup_family)?;
@@ -487,7 +515,11 @@ fn sink_links(
         let off_chip = ids.off_chip_nets.contains(&net);
         for (user, &sink) in info.users().iter().enumerate() {
             let user = u32::try_from(user).expect("net user index fits in u32");
-            let link = match (ids.net_arcs.get(&NetSink { net, user }), info.driver()) {
+            let net_sink = NetSink { net, user };
+            let link = match (ids.net_arcs.get(&net_sink), info.driver()) {
+                (Some(&arc), Some(_)) if ids.next_cycle_segments.contains_key(&net_sink) => {
+                    SinkLink::NextCycle { sink_arc: arc }
+                }
                 (Some(&arc), Some(driver)) => match clock_pins.get(&ids.pins[&sink].node) {
                     Some(&pin) => SinkLink::ClockPin { arc, pin },
                     None => SinkLink::Arc(ArcLink {
