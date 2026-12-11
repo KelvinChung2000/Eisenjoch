@@ -219,8 +219,9 @@ fn predicted_delays(
     Ok(delays)
 }
 
-/// Bels within `diameter` of the cell, drawn uniformly; `force_z` pins the
-/// sub-tile slot so a chain keeps its shape.
+/// Bels within `diameter` of the cell, drawn uniformly, or any BEL of a type
+/// rarer than `min_bels_for_grid_pick`, as upstream `FastBels` files every such
+/// BEL under tile `(0, 0)`; `force_z` pins the sub-tile slot so a chain keeps its shape.
 fn random_bel_for_cell(
     ctx: &mut Context,
     bels_by_type: &FxHashMap<IdString, Arc<[BelId]>>,
@@ -233,19 +234,19 @@ fn random_bel_for_cell(
     let bels = bels_by_type.get(&cell_type)?;
     let curr = ctx.chipdb().bel_loc(ctx.design.cell(cell).bel?);
     let region = ctx.design.cell(cell).region;
+    let whole_fabric =
+        cfg.min_bels_for_grid_pick >= 0 && (bels.len() as i32) < cfg.min_bels_for_grid_pick;
 
     // Upstream spins forever; bounded so an empty window cannot hang the placer.
     for _ in 0..MAX_PICK_ATTEMPTS {
-        let (nx, ny) = if cfg.min_bels_for_grid_pick >= 0
-            && (bels.len() as i32) < cfg.min_bels_for_grid_pick
-        {
-            (0, 0)
-        } else {
-            let dx = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.x - diameter).max(0);
-            let dy = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.y - diameter).max(0);
-            (dx, dy)
+        let bucket = match whole_fabric {
+            true => &bels[..],
+            false => {
+                let nx = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.x - diameter).max(0);
+                let ny = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.y - diameter).max(0);
+                ctx.bucket_grid(bels).at(nx, ny)
+            }
         };
-        let bucket = ctx.bucket_grid(bels).at(nx, ny);
         if bucket.is_empty() {
             continue;
         }

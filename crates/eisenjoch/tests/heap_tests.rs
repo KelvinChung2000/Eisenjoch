@@ -190,6 +190,24 @@ fn refine_never_moves_user_locked_cells(#[case] lock_every: usize) {
     assert_user_locked(&ctx, &locked);
 }
 
+#[rstest]
+#[case::window_around_the_cell(-1)]
+#[case::whole_fabric_for_a_rare_type(i32::MAX)]
+fn refine_shortens_wirelength_under_either_bel_pick(#[case] min_bels_for_grid_pick: i32) {
+    let (mut ctx, _) = lut_design(2, Some(PlaceStrength::Weak));
+    let cfg = RefineCfg {
+        min_bels_for_grid_pick,
+        ..RefineCfg::default()
+    };
+    let stats = refine_placement(&mut ctx, &cfg).expect("refinement runs");
+    assert!(
+        stats.wirelen_after < stats.wirelen_before,
+        "refinement left wirelength at {} from {}",
+        stats.wirelen_after,
+        stats.wirelen_before
+    );
+}
+
 const PAIR_COUNT: usize = 16;
 
 #[test]
