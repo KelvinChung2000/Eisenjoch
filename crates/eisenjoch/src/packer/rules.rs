@@ -40,6 +40,22 @@ impl PackingRule {
         !self.is_local()
     }
 
+    /// The rule for bit `i` of a bus rule, on ports `driver[i]` and `user[i]`.
+    fn bit(&self, ctx: &Context, i: i32) -> Self {
+        let indexed = |port: IdString| ctx.id(&format!("{}[{i}]", ctx.name_of(port)));
+        Self {
+            driver: CellTypePort {
+                port: indexed(self.driver.port),
+                ..self.driver
+            },
+            user: CellTypePort {
+                port: indexed(self.user.port),
+                ..self.user
+            },
+            ..self.clone()
+        }
+    }
+
     pub fn from_pod(pod: &crate::chipdb::PackingRulePod, ctx: &Context) -> Self {
         let chipdb = ctx.chipdb();
         let intern = |id: i32| intern_constid(chipdb, ctx, id);
@@ -64,6 +80,8 @@ impl PackingRule {
     }
 }
 
+/// The chipdb's packing rules, a `width`-bit rule expanded into one rule per
+/// bit on ports `P[0]..P[width-1]`.
 pub fn load_rules_from_extra_data(ctx: &Context) -> Vec<PackingRule> {
     let Some(extra) = ctx.chipdb().chip_extra_data() else {
         return Vec::new();
@@ -73,7 +91,13 @@ pub fn load_rules_from_extra_data(ctx: &Context) -> Vec<PackingRule> {
         .packing_rules
         .get()
         .iter()
-        .map(|pod| PackingRule::from_pod(pod, ctx))
+        .flat_map(|pod| {
+            let rule = PackingRule::from_pod(pod, ctx);
+            match pod.width {
+                1 => vec![rule],
+                width => (0..width).map(|i| rule.bit(ctx, i)).collect(),
+            }
+        })
         .collect()
 }
 

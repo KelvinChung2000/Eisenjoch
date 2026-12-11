@@ -33,6 +33,8 @@ pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {
             passes::pack_bufg(ctx)?;
             fabulous::pack_fabulous(ctx)?;
             cgra::index_single_bit_ports(ctx);
+            let joined = cgra::constrain_macros(ctx);
+            log::info!("Joined {joined} drivers to CGRA macros");
             return Ok(());
         }
         XILINX_UARCH => {

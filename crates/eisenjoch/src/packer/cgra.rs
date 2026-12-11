@@ -1,11 +1,14 @@
 //! Packing for FABulous CGRA fabrics. Yosys names the one bit of a 1-bit port
 //! `P`, but the chipdb names every bit of a bus BEL pin `P[i]`, so a `WIDTH=1`
-//! cell on a bus BEL takes `P[0]`.
+//! cell on a bus BEL takes `P[0]`. A pin driven only by other BELs of the tile
+//! needs its driver in the cell's macro, which the chipdb packing rules build.
 
 use super::helpers::{connect_port, disconnect_port};
+use super::rules::{load_rules_from_extra_data, CellTypePort, PackingRule};
+use super::tagger::CellTagger;
 use crate::common::IdString;
 use crate::context::Context;
-use crate::netlist::CellId;
+use crate::netlist::{CellId, Cluster};
 
 /// Rename each cell port `P` to `P[0]` where the BELs of the cell's type have
 /// no pin `P` but have pin `P[0]`. Needs the BEL buckets populated.
@@ -38,4 +41,134 @@ fn single_bit_port_renames(ctx: &Context) -> Vec<(CellId, IdString, IdString)> {
             })
         })
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MacroOffset {
+    x: i32,
+    y: i32,
+    z: i32,
+    abs_z: bool,
+}
+
+/// Cluster each net's user with its driver as the chipdb's packing rules ask.
+/// The FABulous generator writes `rel_z = driver.z - user.z`, so the user is the
+/// macro base and the driver joins at the rule's offset from it. Returns the
+/// number of drivers joined.
+pub fn constrain_macros(ctx: &mut Context) -> usize {
+    let rules = load_rules_from_extra_data(ctx);
+    let mut tagger = CellTagger::new();
+    tagger.tag_all(ctx);
+    let mut joined = 0;
+    for rule in &rules {
+        for (user, driver) in rule_matches(ctx, rule) {
+            if tagger.check_packing(ctx, user, driver).is_ok()
+                && join_macro(ctx, user, driver, rule)
+            {
+                joined += 1;
+            }
+        }
+    }
+    joined
+}
+
+fn rule_matches(ctx: &Context, rule: &PackingRule) -> Vec<(CellId, CellId)> {
+    let has = |cell: CellId, port: IdString, want: CellTypePort| {
+        ctx.design.cell(cell).cell_type == want.cell_type && port == want.port
+    };
+    ctx.design
+        .iter_alive_nets()
+        .filter_map(|(_, net)| {
+            let driver = net.driver()?;
+            has(driver.cell, driver.port, rule.driver).then_some((net, driver.cell))
+        })
+        .flat_map(|(net, driver)| {
+            net.users()
+                .iter()
+                .filter(move |user| {
+                    user.is_connected()
+                        && user.cell != driver
+                        && has(user.cell, user.port, rule.user)
+                })
+                .map(move |user| (user.cell, driver))
+        })
+        .collect()
+}
+
+fn join_macro(ctx: &mut Context, base: CellId, new: CellId, rule: &PackingRule) -> bool {
+    if ctx.design.cell(new).cluster.is_some() {
+        return false;
+    }
+    if ctx.design.cell(base).cluster.is_none() {
+        let root_z = match rule.is_absolute && rule.is_base_rule {
+            true => rule.base_z,
+            false => 0,
+        };
+        ctx.design
+            .cell_edit(base)
+            .set_cluster(Some(base))
+            .set_constraints(0, 0, root_z, rule.is_absolute);
+        ctx.design.clusters.insert(base, Cluster::new(base));
+    }
+    let root = ctx
+        .design
+        .cell(base)
+        .cluster
+        .expect("the base heads or joins a macro");
+    let offset = child_offset(ctx, base, root, rule);
+    if macro_offsets(ctx, root).any(|taken| taken == offset) {
+        return false;
+    }
+    ctx.design
+        .cell_edit(new)
+        .set_cluster(Some(root))
+        .set_constraints(offset.x, offset.y, offset.z, offset.abs_z);
+    let cluster = ctx
+        .design
+        .clusters
+        .get_mut(&root)
+        .expect("every macro root has a cluster entry");
+    cluster.add_member(new);
+    cluster.add_constrained_child(new);
+    true
+}
+
+fn cell_offset(ctx: &Context, cell: CellId, root: CellId) -> MacroOffset {
+    let info = ctx.design.cell(cell);
+    let (x, y, z) = match (cell == root, info.constr_abs_z) {
+        (true, false) => (0, 0, 0),
+        (true, true) => (0, 0, info.constr_z),
+        (false, _) => (info.constr_x, info.constr_y, info.constr_z),
+    };
+    MacroOffset {
+        x,
+        y,
+        z,
+        abs_z: info.constr_abs_z,
+    }
+}
+
+fn child_offset(ctx: &Context, base: CellId, root: CellId, rule: &PackingRule) -> MacroOffset {
+    let base = cell_offset(ctx, base, root);
+    match rule.is_absolute {
+        true => MacroOffset {
+            x: rule.rel_x,
+            y: rule.rel_y,
+            z: rule.rel_z,
+            abs_z: true,
+        },
+        false => MacroOffset {
+            x: base.x + rule.rel_x,
+            y: base.y + rule.rel_y,
+            z: base.z + rule.rel_z,
+            abs_z: base.abs_z,
+        },
+    }
+}
+
+fn macro_offsets(ctx: &Context, root: CellId) -> impl Iterator<Item = MacroOffset> + '_ {
+    let children = ctx.design.clusters[&root].constr_children.iter().copied();
+    std::iter::once(root)
+        .chain(children)
+        .map(move |cell| cell_offset(ctx, cell, root))
 }
