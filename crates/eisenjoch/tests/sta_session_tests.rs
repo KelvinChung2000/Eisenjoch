@@ -1497,8 +1497,8 @@ fn fabulous_lc_context(features: &[(&str, &str)]) -> Context {
 #[case::combinational(&[], false)]
 #[case::cleared_ff(&[("FF", "0")], false)]
 #[case::registered(&[("FF", "1")], true)]
-#[case::i0mux(&[("I0MUX", "1")], false)]
-#[case::registered_i0mux(&[("I0MUX", "1"), ("FF", "1")], true)]
+#[case::i0mux(&[("I0mux", "1")], false)]
+#[case::registered_i0mux(&[("I0mux", "1"), ("FF", "1")], true)]
 fn fabulous_lc_clocks_its_clk_net_only_in_a_registered_timing_variant(
     #[case] features: &[(&str, &str)],
     #[case] clocked: bool,

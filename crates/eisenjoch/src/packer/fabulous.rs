@@ -1,8 +1,10 @@
-//! Maps `synth_fabulous` LUTn and LUTFF cells onto the FABULOUS_LC BELs of a
+//! Maps `synth_fabulous` LUTn, LUT4_HA and LUTFF cells onto the FABULOUS_LC BELs of a
 //! FABulous `himbaechel_db` chipdb. A flop merges into the LUT that alone drives
 //! its D input, holds no flop yet and requests no other BEL, else into a
 //! pass-through LC, and sets FF to register O. Unused EN and SR tie to VCC and
 //! GND; a constant pin with no GND0 or VCC0 pip into it gets its own constant LC.
+
+mod carry;
 
 use std::collections::BTreeMap;
 
@@ -18,6 +20,9 @@ pub const UARCH: &str = "FABulous";
 const PAD_PORT: &str = "PAD";
 const LC_TYPE: &str = "FABULOUS_LC";
 const LC_INIT_BITS: usize = 16;
+const CARRY_LUT_TYPE: &str = "LUT4_HA";
+const I0MUX_PARAM: &str = "I0MUX";
+const I0MUX_FEATURE: &str = "I0mux";
 const PASS_THROUGH_I0_INIT: &str = "1010101010101010";
 const GND_NET: &str = "$PACKER_GND_NET";
 const VCC_NET: &str = "$PACKER_VCC_NET";
@@ -58,43 +63,61 @@ impl FlopVariant {
     }
 }
 
-fn lut_inputs(cell_type: &str) -> Option<usize> {
-    match cell_type {
-        "LUT1" => Some(1),
-        "LUT2" => Some(2),
-        "LUT3" => Some(3),
-        "LUT4" => Some(4),
-        _ => None,
+/// A synthesised cell that becomes, or merges into, one FABULOUS_LC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LcSource {
+    Lut { inputs: usize },
+    CarryLut,
+    Flop(FlopVariant),
+}
+
+impl LcSource {
+    fn of(cell_type: &str) -> Option<Self> {
+        match cell_type {
+            "LUT1" => Some(Self::Lut { inputs: 1 }),
+            "LUT2" => Some(Self::Lut { inputs: 2 }),
+            "LUT3" => Some(Self::Lut { inputs: 3 }),
+            "LUT4" => Some(Self::Lut { inputs: 4 }),
+            CARRY_LUT_TYPE => Some(Self::CarryLut),
+            _ => FlopVariant::from_cell_type(cell_type).map(Self::Flop),
+        }
     }
 }
 
-/// Merge flops into LCs, retype every LUT as FABULOUS_LC and bind each cell that a `BEL="X0Y14.B"`
-/// attribute or an earlier binding places. A bound flop merges only into an LUT that requests no
-/// other BEL; the LC inherits the flop's BEL. Fails on a LUT or LUTFF type this fabric's LC cannot
-/// implement, a malformed INIT, a bad BEL attribute or an illegal binding.
+/// Merge flops into LCs, retype every LUT as FABULOUS_LC, cluster carry chains and bind each cell
+/// that a `BEL="X0Y14.B"` attribute or an earlier binding places. A bound flop merges only into an
+/// LUT that requests no other BEL; the LC inherits the flop's BEL. Fails on a LUT or LUTFF type this
+/// fabric's LC cannot implement, a malformed INIT, an unroutable carry chain, a bad BEL attribute or
+/// an illegal binding.
 pub fn pack_fabulous(ctx: &mut Context) -> Result<(), PackerError> {
     let mut requests = take_bel_requests(ctx)?;
-    let mut flops = Vec::new();
-    let mut luts = Vec::new();
+    let mut sources = Vec::new();
     for (id, cell) in ctx.design.iter_alive_cells() {
         let cell_type = ctx.name_of(cell.cell_type);
-        if let Some(variant) = FlopVariant::from_cell_type(cell_type) {
-            flops.push((id, variant));
-        } else if let Some(inputs) = lut_inputs(cell_type) {
-            luts.push((id, inputs));
-        } else if cell_type.starts_with("LUT") {
-            return Err(PackerError::UnsupportedCellType(format!(
-                "{cell_type} (cell {}) has no FABULOUS_LC mapping",
-                ctx.name_of(cell.name)
-            )));
+        match LcSource::of(cell_type) {
+            Some(source) => sources.push((id, source)),
+            None if cell_type.starts_with("LUT") => {
+                return Err(PackerError::UnsupportedCellType(format!(
+                    "{cell_type} (cell {}) has no FABULOUS_LC mapping",
+                    ctx.name_of(cell.name)
+                )));
+            }
+            None => {}
         }
     }
-    for (lut, inputs) in luts {
-        retype_lut(ctx, lut, inputs)?;
+    for &(cell, source) in &sources {
+        match source {
+            LcSource::Lut { inputs } => retype_lut(ctx, cell, inputs)?,
+            LcSource::CarryLut => lower_carry_lut(ctx, cell)?,
+            LcSource::Flop(_) => {}
+        }
     }
-    for (flop, variant) in flops {
-        merge_flop(ctx, flop, variant, &mut requests)?;
+    for (flop, source) in sources {
+        if let LcSource::Flop(variant) = source {
+            merge_flop(ctx, flop, variant, &mut requests)?;
+        }
     }
+    carry::cluster_carry_chains(ctx, &requests)?;
     bind_requests(ctx, requests)?;
     drive_far_constants(ctx, GND_NET, '0')?;
     drive_far_constants(ctx, VCC_NET, '1')?;
@@ -254,7 +277,7 @@ fn reaches_constant_locally(ctx: &Context, cell: CellId, port: IdString, const_i
 }
 
 fn packed_type(cell_type: &str) -> &str {
-    if lut_inputs(cell_type).is_some() || FlopVariant::from_cell_type(cell_type).is_some() {
+    if LcSource::of(cell_type).is_some() {
         LC_TYPE
     } else {
         cell_type
@@ -491,32 +514,88 @@ fn tie(ctx: &mut Context, cell: CellId, port: IdString, net_name: &str) -> Resul
 
 fn retype_lut(ctx: &mut Context, lut: CellId, inputs: usize) -> Result<(), PackerError> {
     let init = ctx.id("INIT");
-    let cell = ctx.design.cell(lut);
-    let cell_name = ctx.name_of(cell.name).to_owned();
-    if let Some(param) = cell.params.keys().find(|&&key| key != init) {
-        return Err(PackerError::Generic(format!(
-            "LUT {cell_name} has parameter {}, which FABULOUS_LC does not configure.",
-            ctx.name_of(*param)
-        )));
-    }
+    reject_other_params(ctx, lut, &[init])?;
     let width = 1 << inputs;
-    let msb_first = match cell.params.get(&init) {
-        Some(Property::BitVector(bits))
-            if bits.len() == width && bits.chars().all(|bit| matches!(bit, '0' | '1')) =>
-        {
-            bits.clone()
-        }
-        other => {
-            return Err(PackerError::Generic(format!(
-                "LUT {cell_name} has INIT {other:?}. Give it as a {width}-bit 0/1 vector."
-            )));
-        }
-    };
-    let expanded = msb_first.repeat(LC_INIT_BITS / width);
+    let expanded = lut_init(ctx, lut, width)?.repeat(LC_INIT_BITS / width);
     let lc_type = ctx.id(LC_TYPE);
     ctx.design
         .cell_edit(lut)
         .set_type(lc_type)
         .set_param(init, Property::bit_vector(expanded));
     Ok(())
+}
+
+/// Retype a LUT4_HA as FABULOUS_LC, keeping INIT, Ci and Co and naming the I0MUX parameter by its
+/// BelMap key `I0mux`. An absent I0MUX selects Ci, as in the primitive. Fails on another parameter,
+/// a malformed INIT or I0MUX, or an I0 that I0MUX leaves unread.
+fn lower_carry_lut(ctx: &mut Context, lut: CellId) -> Result<(), PackerError> {
+    let [init, i0mux_param, i0mux_feature, i0] =
+        ["INIT", I0MUX_PARAM, I0MUX_FEATURE, "I0"].map(|name| ctx.id(name));
+    reject_other_params(ctx, lut, &[init, i0mux_param])?;
+    let init_bits = lut_init(ctx, lut, LC_INIT_BITS)?;
+    let cell = ctx.design.cell(lut);
+    let cell_name = ctx.name_of(cell.name);
+    let selects_carry = match cell
+        .params
+        .get(&i0mux_param)
+        .map(|value| (value, value.as_int()))
+    {
+        None | Some((_, Some(1))) => true,
+        Some((_, Some(0))) => false,
+        Some((value, _)) => {
+            return Err(PackerError::Generic(format!(
+                "{CARRY_LUT_TYPE} {cell_name} has {I0MUX_PARAM} {value:?}. Give it as 0 or 1."
+            )));
+        }
+    };
+    if selects_carry && cell.port_net(i0).is_some() {
+        return Err(PackerError::Generic(format!(
+            "{CARRY_LUT_TYPE} {cell_name} connects I0, but its {I0MUX_PARAM} feeds Ci to LUT input 0. Leave I0 unconnected or clear {I0MUX_PARAM}."
+        )));
+    }
+    let lc_type = ctx.id(LC_TYPE);
+    ctx.design.cell_mut(lut).params.remove(&i0mux_param);
+    ctx.design
+        .cell_edit(lut)
+        .set_type(lc_type)
+        .set_param(init, Property::bit_vector(init_bits))
+        .set_param(
+            i0mux_feature,
+            Property::bit_vector(if selects_carry { "1" } else { "0" }),
+        );
+    Ok(())
+}
+
+fn reject_other_params(
+    ctx: &Context,
+    lut: CellId,
+    allowed: &[IdString],
+) -> Result<(), PackerError> {
+    let cell = ctx.design.cell(lut);
+    match cell.params.keys().find(|key| !allowed.contains(key)) {
+        Some(param) => Err(PackerError::Generic(format!(
+            "{} {} has parameter {}, which FABULOUS_LC does not configure.",
+            ctx.name_of(cell.cell_type),
+            ctx.name_of(cell.name),
+            ctx.name_of(*param)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The `width`-bit INIT of `lut`, MSB first. Fails unless INIT is exactly `width` 0/1 bits.
+fn lut_init(ctx: &Context, lut: CellId, width: usize) -> Result<String, PackerError> {
+    let cell = ctx.design.cell(lut);
+    match cell.params.get(&ctx.id("INIT")) {
+        Some(Property::BitVector(bits))
+            if bits.len() == width && bits.chars().all(|bit| matches!(bit, '0' | '1')) =>
+        {
+            Ok(bits.clone())
+        }
+        other => Err(PackerError::Generic(format!(
+            "{} {} has INIT {other:?}. Give it as a {width}-bit 0/1 vector.",
+            ctx.name_of(cell.cell_type),
+            ctx.name_of(cell.name)
+        ))),
+    }
 }

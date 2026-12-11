@@ -36,6 +36,30 @@ pub enum PackerError {
 
     #[error("Top-level port {port}: {fault}")]
     TopLevelPort { port: String, fault: PadFault },
+
+    #[error("Carry chain at cell {cell}: {fault}")]
+    CarryChain { cell: String, fault: CarryFault },
+}
+
+/// Why the fabric's dedicated Co -> Ci wiring cannot carry a chain.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CarryFault {
+    #[error("Co drives {0}, but Co reaches only the next LC's Ci. Bring a carry out through a LUT input, as Yosys arith_map does")]
+    CoLeavesChain(String),
+    #[error("Ci is driven by {0}, but only the preceding LC's Co reaches Ci. Start the chain with an LC that forms the carry-in from I1 and I2, as Yosys arith_map's carry_statrt does")]
+    CiNotFromCarry(String),
+    #[error("the Co -> Ci chain closes on itself")]
+    Loop,
+    #[error("the cell requests BEL {0}, but a carry chain is placed as one macro. Remove the BEL attribute from every chain member")]
+    Pinned(String),
+    #[error("the chain has {len} LCs, but LC slot z={z} has no dedicated Co -> Ci successor in the chipdb. Split the adder")]
+    TooLong { len: usize, z: i32 },
+    #[error("no FABULOUS_LC Co reaches another LC's Ci through dedicated wires in the chipdb")]
+    NoCarryWiring,
+    #[error("LC BELs {first} and {second} share a slot but step to their Co -> Ci successors by different offsets, which one cluster offset per slot cannot express")]
+    IrregularStep { first: String, second: String },
+    #[error("the Co of LC BEL {bel} reaches the Ci of {count} LCs through dedicated wires")]
+    AmbiguousSuccessor { bel: String, count: usize },
 }
 
 /// Why a top-level port does not reach exactly one IO cell through its PAD port.

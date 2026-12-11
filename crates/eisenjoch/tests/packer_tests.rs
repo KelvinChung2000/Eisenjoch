@@ -632,3 +632,197 @@ fn fabulous_pad_buffer_without_one_pad_peer_is_rejected(
         other => panic!("expected a TopLevelPort error, got {other:?}"),
     }
 }
+
+use eisenjoch::chipdb::Loc;
+use eisenjoch::packer::CarryFault;
+
+const FULL_ADDER_SUM: &str = "1001011010010110";
+
+/// `len` `LUT4_HA` cells `ha0..`, joined Co -> Ci from `ha0`, whose Ci is unconnected. A LUT1
+/// `operand` feeds every I2, and the last Co drives a net with no user.
+fn carry_chain(ctx: &mut Context, len: usize) -> Vec<CellId> {
+    let source = common::add_cell(ctx, "operand", "LUT1");
+    let init = ctx.id("INIT");
+    ctx.design
+        .cell_edit(source)
+        .set_param(init, Property::bit_vector("10"));
+    let operand = common::add_net(ctx, "operand_o");
+    common::drive(ctx, operand, source, "O");
+    let mut carry_in: Option<NetId> = None;
+    (0..len)
+        .map(|k| {
+            let cell = common::add_cell(ctx, &format!("ha{k}"), "LUT4_HA");
+            ctx.design
+                .cell_edit(cell)
+                .set_param(init, Property::bit_vector(FULL_ADDER_SUM));
+            common::sink(ctx, operand, cell, "I2");
+            if let Some(net) = carry_in {
+                common::sink(ctx, net, cell, "Ci");
+            }
+            let carry_out = common::add_net(ctx, &format!("c{k}"));
+            common::drive(ctx, carry_out, cell, "Co");
+            carry_in = Some(carry_out);
+            cell
+        })
+        .collect()
+}
+
+#[rstest]
+#[case::selects_ci(Some("1"), "1")]
+#[case::selects_ci_by_default(None, "1")]
+#[case::reads_i0(Some("0"), "0")]
+fn fabulous_carry_lut_becomes_an_lc_that_names_i0mux_by_its_belmap_key(
+    #[case] i0mux: Option<&str>,
+    #[case] feature: &str,
+) {
+    let mut ctx = fabulous_context();
+    let [ha] = carry_chain(&mut ctx, 1)[..] else {
+        unreachable!("one carry LUT")
+    };
+    if let Some(value) = i0mux {
+        let key = ctx.id("I0MUX");
+        ctx.design
+            .cell_edit(ha)
+            .set_param(key, Property::bit_vector(value));
+    }
+    pack_default(&mut ctx).expect("pack");
+    let cell = ctx.design.cell(ha);
+    let param = |name: &str| cell.params.get(&ctx.id(name)).cloned();
+    assert_eq!(ctx.name_of(cell.cell_type), "FABULOUS_LC");
+    assert_eq!(
+        (param("INIT"), param("I0mux"), param("I0MUX")),
+        (
+            Some(Property::bit_vector(FULL_ADDER_SUM)),
+            Some(Property::bit_vector(feature)),
+            None
+        )
+    );
+}
+
+fn chain_locations(ctx: &Context, chain: &[CellId], head_bel: BelId) -> Vec<Loc> {
+    let placement = ctx
+        .cluster_placement(chain[0], head_bel)
+        .expect("the chain fits below its head");
+    chain
+        .iter()
+        .map(|cell| {
+            let (_, bel) = placement
+                .iter()
+                .find(|(member, _)| member == cell)
+                .expect("every chain member is in the cluster");
+            ctx.chipdb().bel_loc(*bel)
+        })
+        .collect()
+}
+
+/// The stock LUT4AB tile chains LA..LH, then LH_Co reaches LA_Ci of the tile at y - 1.
+fn lut4ab_chain(head: Loc, len: usize) -> Vec<Loc> {
+    (0..len as i32)
+        .map(|k| Loc::new(head.x, head.y - k / 8, k % 8))
+        .collect()
+}
+
+#[rstest]
+#[case::within_a_tile(2)]
+#[case::into_the_next_tile(9)]
+#[case::across_three_tiles(17)]
+fn fabulous_carry_chain_follows_the_dedicated_co_to_ci_wiring(#[case] len: usize) {
+    let mut ctx = fabulous_context();
+    let chain = carry_chain(&mut ctx, len);
+    pack_default(&mut ctx).expect("pack");
+    let head = Loc::new(1, 14, 0);
+    let head_bel = ctx.bel_by_location(head).expect("X1Y14 has LC A");
+    assert_eq!(
+        chain_locations(&ctx, &chain, head_bel),
+        lut4ab_chain(head, len)
+    );
+}
+
+#[test]
+fn fabulous_carry_chain_places_as_one_macro() {
+    let mut ctx = fabulous_context();
+    let chain = carry_chain(&mut ctx, 17);
+    pack_default(&mut ctx).expect("pack");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
+    let mut options = FlowOptions::new(path, "unused.json");
+    options.timing_driven = false;
+    place(&mut ctx, &options).expect("a column holds the chain");
+    let placed: Vec<Loc> = chain
+        .iter()
+        .map(|&cell| {
+            let bel = ctx.design.cell(cell).bel.expect("chain member placed");
+            ctx.chipdb().bel_loc(bel)
+        })
+        .collect();
+    assert_eq!(placed, lut4ab_chain(placed[0], chain.len()));
+}
+
+#[test]
+fn fabulous_carry_lut_keeps_its_chain_when_a_flop_merges_into_it() {
+    let mut ctx = fabulous_context();
+    let ctrl = common::add_cell(&mut ctx, "ctrl", "CTRL");
+    for (port, net) in [("EN", "en"), ("RST", "rst")] {
+        let net = common::add_net(&mut ctx, net);
+        common::drive(&mut ctx, net, ctrl, port);
+    }
+    let chain = carry_chain(&mut ctx, 2);
+    let sum = common::add_net(&mut ctx, "sum");
+    common::drive(&mut ctx, sum, chain[1], "O");
+    add_flop(&mut ctx, "ff", sum);
+    pack_default(&mut ctx).expect("pack");
+    assert!(registers(&ctx, chain[1]));
+    assert_eq!(ctx.design.cell(chain[1]).cluster, Some(chain[0]));
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Miswire {
+    CoIntoLut,
+    CiFromLut,
+    PinnedMember,
+}
+
+fn miswire(ctx: &mut Context, chain: &[CellId], miswire: Miswire) {
+    let lut = common::add_cell(ctx, "lut", "LUT1");
+    let init = ctx.id("INIT");
+    ctx.design
+        .cell_edit(lut)
+        .set_param(init, Property::bit_vector("10"));
+    match miswire {
+        Miswire::CoIntoLut => {
+            let co = ctx.id("Co");
+            let carry_out = ctx.design.cell(chain[1]).port_net(co).expect("Co net");
+            common::sink(ctx, carry_out, lut, "I0");
+        }
+        Miswire::CiFromLut => {
+            let net = common::add_net(ctx, "lut_o");
+            common::drive(ctx, net, lut, "O");
+            common::sink(ctx, net, chain[0], "Ci");
+        }
+        Miswire::PinnedMember => {
+            let bel = ctx
+                .bel_by_location(Loc::new(1, 14, 1))
+                .expect("X1Y14 has LC B");
+            request_bel(ctx, chain[1], bel, BindingSource::Attribute);
+        }
+    }
+}
+
+#[rstest]
+#[case::co_into_a_lut(Miswire::CoIntoLut, "ha1", CarryFault::CoLeavesChain("lut.I0".into()))]
+#[case::ci_from_a_lut(Miswire::CiFromLut, "ha0", CarryFault::CiNotFromCarry("lut.O".into()))]
+#[case::pinned_member(Miswire::PinnedMember, "ha1", CarryFault::Pinned("X1Y14.B".into()))]
+fn fabulous_carry_chain_the_dedicated_wiring_cannot_carry_is_rejected(
+    #[case] wiring: Miswire,
+    #[case] cell: &str,
+    #[case] expected: CarryFault,
+) {
+    let mut ctx = fabulous_context();
+    let chain = carry_chain(&mut ctx, 2);
+    miswire(&mut ctx, &chain, wiring);
+    match pack_default(&mut ctx) {
+        Err(PackerError::CarryChain { cell: got, fault }) => {
+            assert_eq!((got.as_str(), fault), (cell, expected));
+        }
+        other => panic!("expected a CarryChain error, got {other:?}"),
+    }
+}

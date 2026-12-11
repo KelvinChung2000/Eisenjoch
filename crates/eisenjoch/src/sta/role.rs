@@ -11,7 +11,7 @@ use crate::netlist::{CellId, CellInfo, NetId, PortType};
 const TOP_PORT_TYPES: [&str; 3] = ["$nextpnr_IBUF", "$nextpnr_OBUF", "$nextpnr_IOBUF"];
 const IO_BUFFER_TYPES: [&str; 5] = ["IOB", "INBUF", "OUTBUF", "IBUF", "OBUF"];
 const FABULOUS_LC: &str = "FABULOUS_LC";
-const FABULOUS_LC_TIMING_FEATURES: [&str; 2] = ["FF", "I0MUX"];
+const FABULOUS_LC_TIMING_FEATURES: [(&str, &str); 2] = [("FF", "FF"), ("I0mux", "I0MUX")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Level {
@@ -159,10 +159,10 @@ fn fabulous_lc_role(
 
 fn fabulous_lc_timing_variant(ctx: &Context, cell: &CellInfo) -> Result<String, StaBuildError> {
     let mut variant = FABULOUS_LC.to_owned();
-    for feature in FABULOUS_LC_TIMING_FEATURES {
-        if feature_enabled(ctx, cell, feature)? {
+    for (belmap_key, variant_suffix) in FABULOUS_LC_TIMING_FEATURES {
+        if feature_enabled(ctx, cell, belmap_key)? {
             variant.push('_');
-            variant.push_str(feature);
+            variant.push_str(variant_suffix);
         }
     }
     Ok(variant)
