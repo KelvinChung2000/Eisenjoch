@@ -22,15 +22,19 @@ fn cell(ctx: &mut Context, (name, cell_type, _): Pin) -> CellId {
         .unwrap_or_else(|| common::add_cell(ctx, name, cell_type))
 }
 
-/// One net per `(driver, user)` edge, creating each named cell on first use.
+/// One net per driver pin, creating each named cell on first use.
 fn wire(ctx: &mut Context, edges: &[(Pin, Pin)]) -> Vec<NetId> {
     edges
         .iter()
-        .enumerate()
-        .map(|(i, &(driver, user))| {
-            let net = common::add_net(ctx, &format!("n{i}"));
-            let (driver_cell, user_cell) = (cell(ctx, driver), cell(ctx, user));
-            common::drive(ctx, net, driver_cell, driver.2);
+        .map(|&(driver, user)| {
+            let name = format!("{}.{}", driver.0, driver.2);
+            let driver_cell = cell(ctx, driver);
+            let net = ctx.design.net_by_name(ctx.id(&name)).unwrap_or_else(|| {
+                let net = common::add_net(ctx, &name);
+                common::drive(ctx, net, driver_cell, driver.2);
+                net
+            });
+            let user_cell = cell(ctx, user);
             common::sink_as(ctx, net, user_cell, user.2, PortType::In);
             net
         })
@@ -75,6 +79,14 @@ const SECOND_CONST_INTO_ALU: (Pin, Pin) = (
 #[case::chain_offsets_add(
     &[ALU_INTO_REG, CONST_INTO_ALU],
     &[("alu", Some(("reg", 1))), ("konst", Some(("reg", 2)))]
+)]
+#[case::shared_driver_stays_out(
+    &[CONST_INTO_ALU, (("konst", "const_unit", "const_out"), ("alu_b", "ALU", "data_in1"))],
+    &[("konst", None), ("alu_b", None)]
+)]
+#[case::internal_pin_takes_shared_driver(
+    &[ALU_INTO_REG, (("alu", "ALU", "data_out"), ("io", "IO", "from_fabric"))],
+    &[("alu", Some(("reg", 1))), ("io", None)]
 )]
 #[case::taken_offset_leaves_driver_out(
     &[CONST_INTO_ALU, SECOND_CONST_INTO_ALU],

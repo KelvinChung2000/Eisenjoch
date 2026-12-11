@@ -6,6 +6,7 @@
 use super::helpers::{connect_port, disconnect_port};
 use super::rules::{load_rules_from_extra_data, CellTypePort, PackingRule};
 use super::tagger::CellTagger;
+use crate::chipdb::BelPinFlagPod;
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::{CellId, Cluster};
@@ -72,10 +73,14 @@ pub fn constrain_macros(ctx: &mut Context) -> usize {
     joined
 }
 
+/// The `(user, driver)` pairs `rule` joins. A driver with other users joins only
+/// a user whose pin is INTERNAL: its macro slot may reach no other user, while
+/// an unclustered driver can take a slot that reaches every one.
 fn rule_matches(ctx: &Context, rule: &PackingRule) -> Vec<(CellId, CellId)> {
     let has = |cell: CellId, port: IdString, want: CellTypePort| {
         ctx.design.cell(cell).cell_type == want.cell_type && port == want.port
     };
+    let internal = is_internal_pin(ctx, rule.user);
     ctx.design
         .iter_alive_nets()
         .filter_map(|(_, net)| {
@@ -83,16 +88,39 @@ fn rule_matches(ctx: &Context, rule: &PackingRule) -> Vec<(CellId, CellId)> {
             has(driver.cell, driver.port, rule.driver).then_some((net, driver.cell))
         })
         .flat_map(|(net, driver)| {
-            net.users()
+            let users: Vec<_> = net
+                .users()
                 .iter()
+                .filter(|user| user.is_connected())
+                .collect();
+            let sole = users.len() == 1;
+            users
+                .into_iter()
                 .filter(move |user| {
-                    user.is_connected()
+                    (sole || internal)
                         && user.cell != driver
                         && has(user.cell, user.port, rule.user)
                 })
                 .map(move |user| (user.cell, driver))
         })
         .collect()
+}
+
+fn is_internal_pin(ctx: &Context, pin: CellTypePort) -> bool {
+    let chipdb = ctx.chipdb();
+    let Some(&bel) = ctx.bels_valid_for_cell_type(pin.cell_type).first() else {
+        return false;
+    };
+    let name = ctx.name_of(pin.port);
+    chipdb
+        .fabulous_bel_extra(bel)
+        .pin_flags
+        .get()
+        .iter()
+        .any(|flag| {
+            let (id, flags) = (flag.pin, flag.flags);
+            flags == BelPinFlagPod::FLAG_INTERNAL && chipdb.constid_str(id) == Some(name)
+        })
 }
 
 fn join_macro(ctx: &mut Context, base: CellId, new: CellId, rule: &PackingRule) -> bool {

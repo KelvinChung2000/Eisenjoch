@@ -443,6 +443,29 @@ pub struct ChipExtraDataPod {
     pub packing_rules: RelSlice<PackingRulePod>,
 }
 
+/// How a FABulous BEL pin reaches the routing fabric (matches C++ `Bel_pin_flag_POD`).
+#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct BelPinFlagPod {
+    pub pin: i32,
+    pub flags: i32,
+}
+
+impl BelPinFlagPod {
+    /// Only other BELs of the tile drive the pin, so its driver must share the cell's macro.
+    pub const FLAG_INTERNAL: i32 = 0x01;
+    /// The pin's wire is shared with pins of other BELs in the tile.
+    pub const FLAG_SHARED: i32 = 0x02;
+}
+
+/// A FABulous BEL's configuration context and pin flags (matches C++ `Bel_extra_data_POD`).
+#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct BelExtraDataPod {
+    pub context: i32,
+    pub pin_flags: RelSlice<BelPinFlagPod>,
+}
+
 /// The FASM name of a pip feature or BEL feature prefix, held in its `extra_data`.
 #[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
@@ -484,4 +507,6 @@ const _: () = {
     assert!(std::mem::size_of::<CellPortPod>() == 8);
     assert!(std::mem::size_of::<PackingRulePod>() == 40);
     assert!(std::mem::size_of::<ChipExtraDataPod>() == 16);
+    assert!(std::mem::size_of::<BelPinFlagPod>() == 8);
+    assert!(std::mem::size_of::<BelExtraDataPod>() == 12);
 };

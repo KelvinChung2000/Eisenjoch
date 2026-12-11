@@ -611,6 +611,24 @@ impl ChipDb {
         Some(unsafe { &*(ci.extra_data.get() as *const ChipExtraDataPod) })
     }
 
+    /// The FABulous `Bel_extra_data_POD` of `bel`. Panics on another uarch, whose BEL
+    /// `extra_data` has another layout, or when the BEL has none.
+    pub fn fabulous_bel_extra(&self, bel: BelId) -> &BelExtraDataPod {
+        assert_eq!(
+            self.uarch(),
+            "FABulous",
+            "BEL extra data holds context and pin flags only in a FABulous chipdb"
+        );
+        let extra = &self.bel_info(bel).extra_data;
+        assert!(
+            !extra.is_null(),
+            "FABulous BEL {} has no extra data. Regenerate the chipdb with a FABulous \
+             generator that writes the BEL context and pin flags",
+            self.bel_name(bel)
+        );
+        unsafe { &*(extra.get() as *const BelExtraDataPod) }
+    }
+
     /// `(wire_index, [(bel_index, pin_constid)])` for each wire on more than one BEL pin.
     pub fn shared_wires_in_tile_type(&self, tile_type_idx: i32) -> Vec<(i32, Vec<(i32, i32)>)> {
         let tt = &self.chip_info().tile_types.get()[tile_type_idx as usize];
