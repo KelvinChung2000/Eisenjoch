@@ -33,6 +33,11 @@ pub enum ContextLayoutError {
          Regenerate the chipdb with the FABulous generator"
     )]
     MismatchedCopy { bel: String, peer: String },
+    #[error(
+        "the chipdb has {contexts} contexts but a real BEL count of 0, so no default minII \
+         exists. Pass --min-ii, or regenerate the chipdb with the FABulous generator"
+    )]
+    NoRealBels { contexts: u32 },
 }
 
 /// For each context BEL, the copies of its physical BEL that share hardware

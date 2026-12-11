@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::common::IdString;
 use crate::context::{
-    shared_wire_rule, Context, FabulousPinRules, ModuloSharing, Reachability, SiteRouter,
-    XILINX_UARCH,
+    shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModuloSharing, Reachability,
+    SiteRouter, XILINX_UARCH,
 };
 use crate::netlist::{CellId, Cluster};
 use crate::plugin::{PackerPlugin, PluginContext};
@@ -119,10 +119,15 @@ fn install_fabulous_validity(ctx: &mut Context, options: &PackOptions) -> Result
     let (contexts, real_bels) = (extra.context as u32, extra.real_bel_count as u32);
     let sharing = match contexts > 1 {
         true => {
-            let min_ii = options.min_ii.unwrap_or_else(|| {
-                let cells = ctx.design.iter_alive_cells().count() as u32;
-                NonZeroU32::new(cells.div_ceil(real_bels.max(1))).unwrap_or(NonZeroU32::MIN)
-            });
+            let min_ii = match options.min_ii {
+                Some(min_ii) => min_ii,
+                None => {
+                    let real_bels = NonZeroU32::new(real_bels)
+                        .ok_or(ContextLayoutError::NoRealBels { contexts })?;
+                    let cells = ctx.design.iter_alive_cells().count() as u32;
+                    NonZeroU32::new(cells.div_ceil(real_bels.get())).unwrap_or(NonZeroU32::MIN)
+                }
+            };
             log::info!("Sharing BELs across {contexts} contexts at minII {min_ii}");
             Some(ModuloSharing::new(ctx, contexts, min_ii)?)
         }
