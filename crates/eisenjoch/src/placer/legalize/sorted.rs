@@ -79,6 +79,8 @@ struct CellLegalizeInfo {
     target_x: f64,
     target_y: f64,
     is_cluster_child: bool,
+    /// The slot a cluster root with `constr_abs_z` must take.
+    root_z: Option<i32>,
     cluster_children: Vec<ChildConstraint>,
 }
 
@@ -147,6 +149,10 @@ fn try_bind_cell(
             continue;
         }
         let root_loc = bel_view.loc();
+        if info.root_z.is_some_and(|z| z != root_loc.z) {
+            *cluster_footprint_rejects += 1;
+            continue 'outer;
+        }
 
         let mut child_bels: Vec<(CellId, BelId)> = Vec::new();
         for child in &info.cluster_children {
@@ -282,6 +288,9 @@ fn place_sorted(
             let cell_idx = idx_to_cell[idx];
             let cell = ctx.cell(cell_idx);
             let is_cluster_child = cell.cluster().is_some_and(|root_id| root_id != cell_idx);
+            let info = ctx.design.cell(cell_idx);
+            let root_z =
+                (info.cluster == Some(cell_idx) && info.constr_abs_z).then_some(info.constr_z);
             let cluster_children: Vec<ChildConstraint> = ctx
                 .design
                 .clusters
@@ -303,6 +312,7 @@ fn place_sorted(
                 target_x: cell_x[idx],
                 target_y: cell_y[idx],
                 is_cluster_child,
+                root_z,
                 cluster_children,
             }
         })
@@ -429,6 +439,7 @@ mod candidate_list_tests {
             target_x,
             target_y,
             is_cluster_child: false,
+            root_z: None,
             cluster_children: Vec::new(),
         }
     }
