@@ -1,0 +1,178 @@
+{
+ "modules": {
+  "top": {
+   "attributes": {
+    "top": "00000000000000000000000000000001"
+   },
+   "ports": {
+    "din": {
+     "direction": "input",
+     "bits": [
+      3
+     ]
+    },
+    "dout": {
+     "direction": "output",
+     "bits": [
+      4
+     ]
+    }
+   },
+   "cells": {
+    "clk_buf": {
+     "type": "Global_Clock",
+     "port_directions": {
+      "CLK": "output"
+     },
+     "connections": {
+      "CLK": [
+       5
+      ]
+     }
+    },
+    "din_pad": {
+     "type": "IO_1_bidirectional_frame_config_pass",
+     "port_directions": {
+      "PAD": "inout",
+      "O": "output"
+     },
+     "connections": {
+      "PAD": [
+       3
+      ],
+      "O": [
+       6
+      ]
+     }
+    },
+    "dout_pad": {
+     "type": "IO_1_bidirectional_frame_config_pass",
+     "port_directions": {
+      "PAD": "inout",
+      "I": "input"
+     },
+     "connections": {
+      "PAD": [
+       4
+      ],
+      "I": [
+       7
+      ]
+     }
+    },
+    "lc_reg": {
+     "type": "LUT4c_frame_config_dffesr",
+     "parameters": {
+      "INIT": "1010101010101010",
+      "FF": "1",
+      "I0mux": "0",
+      "SET_NORESET": "0"
+     },
+     "port_directions": {
+      "I": "input",
+      "O": "output",
+      "Ci": "input",
+      "SR": "input",
+      "EN": "input",
+      "UserCLK": "input"
+     },
+     "connections": {
+      "I": [
+       6,
+       "0",
+       "0",
+       "0"
+      ],
+      "O": [
+       8
+      ],
+      "Ci": [
+       "0"
+      ],
+      "SR": [
+       "0"
+      ],
+      "EN": [
+       "1"
+      ],
+      "UserCLK": [
+       5
+      ]
+     }
+    },
+    "lc_not": {
+     "type": "LUT4c_frame_config_dffesr",
+     "parameters": {
+      "INIT": "0101010101010101",
+      "FF": "1",
+      "I0mux": "0",
+      "SET_NORESET": "0"
+     },
+     "port_directions": {
+      "I": "input",
+      "O": "output",
+      "Ci": "input",
+      "SR": "input",
+      "EN": "input",
+      "UserCLK": "input"
+     },
+     "connections": {
+      "I": [
+       8,
+       "0",
+       "0",
+       "0"
+      ],
+      "O": [
+       7
+      ],
+      "Ci": [
+       "0"
+      ],
+      "SR": [
+       "0"
+      ],
+      "EN": [
+       "1"
+      ],
+      "UserCLK": [
+       5
+      ]
+     }
+    }
+   },
+   "netnames": {
+    "din": {
+     "bits": [
+      3
+     ]
+    },
+    "dout": {
+     "bits": [
+      4
+     ]
+    },
+    "clk_i": {
+     "bits": [
+      5
+     ]
+    },
+    "d": {
+     "bits": [
+      6
+     ]
+    },
+    "q": {
+     "bits": [
+      7
+     ]
+    },
+    "mid": {
+     "bits": [
+      8
+     ]
+    }
+   }
+  }
+ }
+}

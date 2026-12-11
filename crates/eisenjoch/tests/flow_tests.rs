@@ -118,3 +118,34 @@ fn a_region_plug_arc_delay_lengthens_the_clock_period() {
         "periods {short} ns and {long} ns"
     );
 }
+
+#[test]
+fn a_premapped_lc_netlist_keeps_its_belmap_parameters_in_the_fasm() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fasm = dir.path().join("lc.fasm");
+    let mut options = FlowOptions::new(
+        fixture("fabulous.bin"),
+        fixture("fabulous_premapped_lc.json"),
+    );
+    options.pcf = Some(fixture("fabulous_premapped_lc.pcf"));
+    options.fasm = Some(fasm.clone());
+    let summary = run(&options, None, &mut |_| {}).expect("flow");
+    assert_eq!(summary.clocks, ["clk_i"]);
+    let fasm = std::fs::read_to_string(fasm).expect("FASM");
+    let lc_features: std::collections::BTreeSet<&str> = fasm
+        .lines()
+        .filter_map(|line| line.split_once('.')?.1.split_once('.'))
+        .filter(|(bel, _)| bel.len() == 1)
+        .map(|(_, feature)| feature)
+        .collect();
+    let belmap_features: std::collections::BTreeSet<&str> = [
+        "FF",
+        "INIT[15:0] = 16'b1010101010101010",
+        "INIT[15:0] = 16'b101010101010101",
+    ]
+    .into();
+    assert!(
+        belmap_features.is_subset(&lc_features),
+        "{belmap_features:?} in {lc_features:?}"
+    );
+}

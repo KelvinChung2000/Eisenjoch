@@ -826,3 +826,72 @@ fn fabulous_carry_chain_the_dedicated_wiring_cannot_carry_is_rejected(
         other => panic!("expected a CarryChain error, got {other:?}"),
     }
 }
+
+const PREMAPPED_LC: &str = "LUT4c_frame_config_dffesr";
+
+/// A fabmap-style `lc` with BelMap parameters `params` and port `port` tied to GND.
+fn premapped_lc_tied(ctx: &mut Context, params: &[(&str, &str)], port: &str) -> CellId {
+    let lc = common::add_cell(ctx, "lc", PREMAPPED_LC);
+    for &(key, value) in params {
+        let key = ctx.id(key);
+        ctx.design
+            .cell_edit(lc)
+            .set_param(key, Property::bit_vector(value));
+    }
+    let o = common::add_net(ctx, "lc_o");
+    common::drive(ctx, o, lc, "O");
+    let gnd = common::add_net(ctx, "$PACKER_GND_NET");
+    common::sink(ctx, gnd, lc, port);
+    lc
+}
+
+#[rstest]
+#[case::clock_of_an_unregistered_lc(&[("FF", "0")], "UserCLK", "CLK", false)]
+#[case::carry_in_nothing_reads(&[("I0mux", "0")], "Ci", "Ci", false)]
+#[case::input_0_under_i0mux(&[("I0mux", "1")], "I[0]", "I0", false)]
+#[case::lut_input(&[("FF", "0")], "I[1]", "I1", true)]
+fn fabulous_premapped_lc_keeps_a_constant_tie_only_on_a_pin_it_reads(
+    #[case] params: &[(&str, &str)],
+    #[case] port: &str,
+    #[case] pin: &str,
+    #[case] kept: bool,
+) {
+    let mut ctx = fabulous_context();
+    let lc = premapped_lc_tied(&mut ctx, params, port);
+    pack_default(&mut ctx).expect("pack");
+    let cell = ctx.design.cell(lc);
+    assert_eq!(ctx.name_of(cell.cell_type), "FABULOUS_LC");
+    assert_eq!(cell.port_net(ctx.id(pin)).is_some(), kept);
+    assert!(cell.port_net(ctx.id(port)).is_none() || port == pin);
+}
+
+#[test]
+fn fabulous_premapped_lc_with_a_configuration_port_is_rejected() {
+    let mut ctx = fabulous_context();
+    premapped_lc_tied(&mut ctx, &[("FF", "0")], "ConfigBits[0]");
+    match pack_default(&mut ctx) {
+        Err(PackerError::Generic(message)) => {
+            assert!(message.contains("port ConfigBits[0]"), "{message}");
+        }
+        other => panic!("expected a Generic error, got {other:?}"),
+    }
+}
+
+#[test]
+fn fabulous_premapped_lc_with_ff_cleared_absorbs_the_flop_it_alone_drives() {
+    let mut ctx = fabulous_context();
+    let ctrl = common::add_cell(&mut ctx, "ctrl", "CTRL");
+    for (port, net) in [("EN", "en"), ("RST", "rst")] {
+        let net = common::add_net(&mut ctx, net);
+        common::drive(&mut ctx, net, ctrl, port);
+    }
+    let lc = premapped_lc_tied(&mut ctx, &[("FF", "0")], "I[1]");
+    let o = ctx
+        .design
+        .net_by_name(ctx.id("lc_o"))
+        .expect("LC output net");
+    add_flop(&mut ctx, "ff", o);
+    pack_default(&mut ctx).expect("pack");
+    assert!(registers(&ctx, lc));
+    assert!(ctx.design.cell_by_name(ctx.id("ff$lc")).is_none());
+}

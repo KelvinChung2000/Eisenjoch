@@ -1,10 +1,11 @@
-//! Maps `synth_fabulous` LUTn, LUT4_HA and LUTFF cells onto the FABULOUS_LC BELs of a
+//! Maps `synth_fabulous` LUTn, LUT4_HA and LUTFF cells, and pre-mapped LC instances, onto the FABULOUS_LC BELs of a
 //! FABulous `himbaechel_db` chipdb. A flop merges into the LUT that alone drives
 //! its D input, holds no flop yet and requests no other BEL, else into a
 //! pass-through LC, and sets FF to register O. Unused EN and SR tie to VCC and
 //! GND; a constant pin with no GND0 or VCC0 pip into it gets its own constant LC.
 
 mod carry;
+mod premapped;
 
 use std::collections::BTreeMap;
 
@@ -68,6 +69,7 @@ impl FlopVariant {
 enum LcSource {
     Lut { inputs: usize },
     CarryLut,
+    Premapped,
     Flop(FlopVariant),
 }
 
@@ -79,6 +81,7 @@ impl LcSource {
             "LUT3" => Some(Self::Lut { inputs: 3 }),
             "LUT4" => Some(Self::Lut { inputs: 4 }),
             CARRY_LUT_TYPE => Some(Self::CarryLut),
+            hdl_type if premapped::LC_HDL_TYPES.contains(&hdl_type) => Some(Self::Premapped),
             _ => FlopVariant::from_cell_type(cell_type).map(Self::Flop),
         }
     }
@@ -109,9 +112,15 @@ pub fn pack_fabulous(ctx: &mut Context) -> Result<(), PackerError> {
         match source {
             LcSource::Lut { inputs } => retype_lut(ctx, cell, inputs)?,
             LcSource::CarryLut => lower_carry_lut(ctx, cell)?,
-            LcSource::Flop(_) => {}
+            LcSource::Premapped | LcSource::Flop(_) => {}
         }
     }
+    let premapped: Vec<CellId> = sources
+        .iter()
+        .filter(|&&(_, source)| source == LcSource::Premapped)
+        .map(|&(cell, _)| cell)
+        .collect();
+    premapped::adopt_premapped_lcs(ctx, &premapped)?;
     for (flop, source) in sources {
         if let LcSource::Flop(variant) = source {
             merge_flop(ctx, flop, variant, &mut requests)?;
@@ -472,7 +481,7 @@ fn sole_lut_driver(ctx: &Context, net: NetId) -> Option<CellId> {
     let driver = info.driver()?;
     let cell = ctx.design.cell(driver.cell);
     let is_lc = ctx.name_of(cell.cell_type) == LC_TYPE;
-    let has_flop = cell.params.contains_key(&ctx.id("FF"));
+    let has_flop = cell.params.get(&ctx.id("FF")).and_then(Property::as_int) == Some(1);
     let users = info
         .users()
         .iter()

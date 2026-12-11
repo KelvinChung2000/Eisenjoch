@@ -1,0 +1,3 @@
+set_io din X0Y1/B
+set_io dout X0Y2/A
+set_frequency clk_i 25
