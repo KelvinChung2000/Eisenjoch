@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[2]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
 LOG_DIR = Path(tempfile.gettempdir()) / "eisenjoch_init_ablation"

@@ -13,11 +13,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from eisenjoch.benchmarks.ispd_benchmarks import get_roots, inspect_benchmark
-from eisenjoch.benchmarks.run_benchmarks import compute_grid_size, get_or_create_chipdb
+from ispd_benchmarks import get_roots, inspect_benchmark
+from run_benchmarks import compute_grid_size, get_or_create_chipdb
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parents[2]
+REPO_ROOT = HERE.parents[1]
 DEFAULT_ISPD_ROOT = REPO_ROOT / "benchmark" / "ispd"
 DEFAULT_OUTPUT_ROOT = DEFAULT_ISPD_ROOT / "generated"
 REQUIRED_CONVERSION_FILES = {"lib", "nodes", "nets", "pl"}

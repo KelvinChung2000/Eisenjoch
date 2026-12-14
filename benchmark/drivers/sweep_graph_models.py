@@ -1,7 +1,7 @@
 """Sweep EISENJOCH_OT_GRAPH_MODEL variants on sv3 (15 iterations) and write a CSV of time and quality.
 
 Usage:
-    uv run python python/eisenjoch/benchmarks/sweep_graph_models.py [variants...]
+    uv run python benchmark/drivers/sweep_graph_models.py [variants...]
 
 EISENJOCH_DIAG=1 is set so the last iteration's diag line can be parsed from the log.
 """
@@ -17,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[2]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
 DEFAULT_VARIANTS = ("flat", "disp_pure", "disp_sparse", "corridor", "corridor_warm")

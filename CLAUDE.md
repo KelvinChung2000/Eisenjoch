@@ -48,7 +48,7 @@ parity test against upstream's own executable.
 
 Run benchmarks with UV, not bare Python:
 ```
-uv run python python/eisenjoch/benchmarks/<benchmark_script>.py
+uv run python benchmark/drivers/<benchmark_script>.py
 ```
 
 ## Project Structure
@@ -56,7 +56,8 @@ uv run python python/eisenjoch/benchmarks/<benchmark_script>.py
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
 - `crates/eisenjoch-python/` - PyO3 Python bindings for `crates/eisenjoch`
-- `python/eisenjoch/` - Python package (SDC parsing, benchmarks, CLIs)
+- `python/eisenjoch/` - Python package (scripting API, CLIs, SDF export, config-loop breaking)
+- `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
 
@@ -76,8 +77,8 @@ Use `pytest` for Python tests and `pytest-mock` for mocking. Run via:
 uv run pytest
 ```
 The Python unit tests cover the chipdb generators (`chip_database/test/`) and
-the ISPD benchmark import (`python/eisenjoch/benchmarks/test_*.py`). The
+the ISPD benchmark import (`benchmark/drivers/test_*.py`). The
 generators import `himbaechel_dbgen` from `$EISENJOCH_UPSTREAM`, falling back to the
 `third_party/nextpnr` submodule. The other scripts under
-`python/eisenjoch/benchmarks/` are benchmark drivers that need a chipdb; keep
+`benchmark/drivers/` are benchmark drivers that need a chipdb; keep
 them out of `test_*.py` names so pytest does not collect them.

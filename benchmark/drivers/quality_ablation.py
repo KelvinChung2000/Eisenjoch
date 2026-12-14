@@ -4,7 +4,7 @@ Measures the HPWL floor of the IO-locked cells after pack, then compares BPR
 alpha 0.05 against 0. Each run is its own subprocess so env-read OnceLocks reset.
 
 Usage:
-    uv run python python/eisenjoch/benchmarks/quality_ablation.py
+    uv run python benchmark/drivers/quality_ablation.py
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[2]
 CHIP = REPO / "chip_database" / "xc7_large.bin"
 DESIGN = REPO / "benchmark" / "output" / "stereovision3.json"
 LOG_DIR = Path(tempfile.gettempdir()) / "eisenjoch_quality_ablation"

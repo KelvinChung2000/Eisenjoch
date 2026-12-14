@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parents[2]
+REPO_ROOT = HERE.parents[1]
 DEFAULT_ROOT = REPO_ROOT / "benchmark" / "ispd"
 
 REQUIRED_FILE_TYPES = ("aux", "nodes", "nets", "pl", "scl", "wts", "shapes", "lib")

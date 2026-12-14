@@ -12,7 +12,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
 DEMO_DIR = os.path.join(ROOT, "demo")
 # Upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned submodule, as in chip_database/.
@@ -445,7 +445,7 @@ def main():
     print(f"Benchmarks: {', '.join(benchmarks)}")
     print()
 
-    out_dir = os.path.join(HERE, "output")
+    out_dir = os.path.join(ROOT, "benchmark", "output")
     os.makedirs(out_dir, exist_ok=True)
 
     print("--- Phase 1: Yosys Synthesis ---")

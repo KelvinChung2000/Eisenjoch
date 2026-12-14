@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from eisenjoch.benchmarks import run_ispd_benchmarks as rib
+import run_ispd_benchmarks as rib
 
 
 def write(path: Path, text: str) -> None:

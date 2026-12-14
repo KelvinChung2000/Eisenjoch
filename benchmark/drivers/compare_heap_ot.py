@@ -1,7 +1,7 @@
 """Compare the HeAP and OT (MIC0) placers through place, route and all metrics.
 
 Usage:
-    uv run python python/eisenjoch/benchmarks/compare_heap_ot.py
+    uv run python benchmark/drivers/compare_heap_ot.py
 """
 
 import os
@@ -9,7 +9,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
 def run_placer(chipdb, design, placer, router="raster", seed=42, **place_kwargs):

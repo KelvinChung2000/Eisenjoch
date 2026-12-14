@@ -16,41 +16,41 @@ The repository tracks the tooling and documentation, but not the large benchmark
 List the official datasets:
 
 ```bash
-eisenjoch-ispd-benchmarks list
+uv run python benchmark/drivers/ispd_benchmarks.py list
 ```
 
 Download the official archives into `benchmark/ispd/raw`:
 
 ```bash
-eisenjoch-ispd-benchmarks fetch --year 2016 --all
-eisenjoch-ispd-benchmarks fetch --year 2017 --all
+uv run python benchmark/drivers/ispd_benchmarks.py fetch --year 2016 --all
+uv run python benchmark/drivers/ispd_benchmarks.py fetch --year 2017 --all
 ```
 
 Extract the archives and generate manifests:
 
 ```bash
-eisenjoch-ispd-benchmarks import --year 2016 --all
-eisenjoch-ispd-benchmarks import --year 2017 --all
+uv run python benchmark/drivers/ispd_benchmarks.py import --year 2016 --all
+uv run python benchmark/drivers/ispd_benchmarks.py import --year 2017 --all
 ```
 
 Validate the local benchmark trees:
 
 ```bash
-eisenjoch-ispd-benchmarks validate --year 2016 --all
-eisenjoch-ispd-benchmarks validate --year 2017 --all
+uv run python benchmark/drivers/ispd_benchmarks.py validate --year 2016 --all
+uv run python benchmark/drivers/ispd_benchmarks.py validate --year 2017 --all
 ```
 
 Convert one benchmark into the repo's existing Yosys-JSON-based flow, then run
 it on the current synthetic architecture:
 
 ```bash
-uv run python -m eisenjoch.benchmarks.run_ispd_benchmarks --year 2016 --benchmark FPGA01
+uv run python benchmark/drivers/run_ispd_benchmarks.py --year 2016 --benchmark FPGA01
 ```
 
 Emit only the converted JSON and metadata without running P&R:
 
 ```bash
-uv run python -m eisenjoch.benchmarks.run_ispd_benchmarks --year 2017 --benchmark clk_design1 --convert-only
+uv run python benchmark/drivers/run_ispd_benchmarks.py --year 2017 --benchmark clk_design1 --convert-only
 ```
 
 ## Current Boundary
