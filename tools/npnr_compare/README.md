@@ -33,7 +33,7 @@ nets, total wirelength 203. An off-by-one here is a defect, not noise.
 
 This validates the ported wirelength model, the arch-API shim underneath it, and
 the database bridge. It does **not** yet compare placer against placer -- the
-nextpnr placer bodies are not ported (see `docs/nextpnr_faithful_port_plan.md`).
+nextpnr placer bodies are not ported.
 When they are, this harness is where they get measured.
 
 ## Setup
@@ -41,8 +41,9 @@ When they are, this harness is where they get measured.
 The pinned reference is upstream YosysHQ nextpnr `main` @ `4d235150`.
 
 ```bash
-git -C ~/nextpnr worktree add ~/nextpnr-upstream 4d235150
-cd ~/nextpnr-upstream
+export EISENJOCH_UPSTREAM=~/nextpnr-upstream
+git -C ~/nextpnr worktree add "$EISENJOCH_UPSTREAM" 4d235150
+cd "$EISENJOCH_UPSTREAM"
 git apply /path/to/eisenjoch/tools/npnr_compare/patches/0001-dump-net-metric.patch
 git apply /path/to/eisenjoch/tools/npnr_compare/patches/0002-optional-lutff-pack.patch
 git apply /path/to/eisenjoch/tools/npnr_compare/patches/0003-optional-refine.patch
@@ -59,7 +60,7 @@ no placement or routing behaviour.
 `NPNR_NO_LUTFF_PACK=1`. Default behaviour is unchanged. It exists to answer
 "how much of the placement gap is packing?" by removing packing from the
 reference — measured answer: about −1.7%, i.e. it slightly *hurts* nextpnr's
-wirelength. See `docs/dcd_vs_nextpnr_baseline.md`.
+wirelength.
 
 `0003` makes the post-legalisation SA refinement pass skippable, via
 `NPNR_NO_REFINE=1`. Default behaviour is unchanged.
@@ -100,7 +101,7 @@ any placed JSON including ones our own placer wrote.
 SIZE=24 WIDTH=32 SEED=7 ./regen.sh
 ```
 
-Set `EISENJOCH_UPSTREAM` if the checkout is elsewhere. Outputs land in `out/` and the
+`regen.sh` reads the checkout from `EISENJOCH_UPSTREAM` and stops when it is unset. Outputs land in `out/` and the
 four files the Rust test needs are copied to
 `crates/eisenjoch/tests/fixtures/npnr_baseline/`.
 

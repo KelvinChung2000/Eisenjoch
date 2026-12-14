@@ -11,7 +11,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-NPNR="${EISENJOCH_UPSTREAM:-/home/kelvin/nextpnr-upstream}"
+NPNR="${EISENJOCH_UPSTREAM:?Set EISENJOCH_UPSTREAM to the patched nextpnr checkout that README.md describes.}"
 NPNR_BIN="$NPNR/build/nextpnr-himbaechel"
 BBASM="$NPNR/build/bba/bbasm"
 EXAMPLE="$NPNR/himbaechel/uarch/example"
@@ -29,7 +29,7 @@ done
 mkdir -p "$HERE/out" "$FIXTURES"
 
 echo "==> chipdb (${SIZE}x${SIZE})"
-python3 "$HERE/gen_shared_chipdb.py" "$HERE/out/synth${SIZE}.bba" --size "$SIZE"
+EISENJOCH_UPSTREAM="$NPNR" uv run python "$HERE/gen_shared_chipdb.py" "$HERE/out/synth${SIZE}.bba" --size "$SIZE"
 "$BBASM" --le "$HERE/out/synth${SIZE}.bba" "$HERE/out/synth${SIZE}.bin"
 
 echo "==> synthesis (W=${WIDTH})"

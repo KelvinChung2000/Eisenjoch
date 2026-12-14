@@ -8,15 +8,21 @@ Usage:
     gen_shared_chipdb.py <out.bba> [--size N] [--known-id-count N]
 
 `--known-id-count 0` embeds every constid for the Rust side, which has no
-compiled-in table; C++ expects ids 1..N absent. See `docs/nextpnr_faithful_port_plan.md`.
+compiled-in table; C++ expects ids 1..N absent.
 """
 
 import argparse
 import importlib.util
+import os
 import sys
 from os import path
 
-UPSTREAM = "/home/kelvin/nextpnr-upstream"
+if "EISENJOCH_UPSTREAM" not in os.environ:
+    sys.exit(
+        "Set EISENJOCH_UPSTREAM to the patched nextpnr checkout that "
+        "tools/npnr_compare/README.md describes."
+    )
+UPSTREAM = os.environ["EISENJOCH_UPSTREAM"]
 EXAMPLE_DIR = path.join(UPSTREAM, "himbaechel/uarch/example")
 
 
