@@ -16,7 +16,7 @@ python-source = "python"
 module-name = "eisenjoch.eisenjoch"
 
 [project.scripts]
-eisenjoch = "eisenjoch.rust_cli:cli"
+eisenjoch = "eisenjoch.cli:cli"
 eisenjoch-config-loops = "eisenjoch.config_loops_cli:app"
 eisenjoch-ispd-benchmarks = "eisenjoch.benchmarks.ispd_benchmarks:main"
 

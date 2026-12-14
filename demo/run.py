@@ -18,7 +18,7 @@ print("Eisenjoch demo: blinky on example arch")
 print("=" * 60)
 print()
 
-ctx = eisenjoch.RustContext(chipdb=chipdb_path)
+ctx = eisenjoch.Context(chipdb=chipdb_path)
 print(f"Chip: {ctx.width}x{ctx.height} grid")
 
 # Load synthesized design

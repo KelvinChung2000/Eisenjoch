@@ -17,7 +17,6 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[pymodule]
 fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContext>()?;
-    m.add("RustContext", m.getattr("Context")?)?;
     m.add_class::<PyTimingReport>()?;
     m.add_class::<PyUtilizationReport>()?;
     m.add_class::<PyBackAnnotation>()?;

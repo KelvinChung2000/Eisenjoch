@@ -26,7 +26,7 @@ EISENJOCH_ERRORS = (RuntimeError, ValueError, OSError)
 
 app = typer.Typer(
     name="eisenjoch",
-    help="FPGA place-and-route tool (Rust implementation)",
+    help="FPGA place-and-route for Himbächel chip databases",
     add_completion=False,
 )
 
@@ -151,7 +151,7 @@ def main(
             ctx_kwargs["chipdb"] = str(chipdb)
         if device is not None:
             ctx_kwargs["device"] = device
-        ctx = eisenjoch.RustContext(**ctx_kwargs)
+        ctx = eisenjoch.Context(**ctx_kwargs)
     except EISENJOCH_ERRORS as e:
         typer.echo(f"Error creating context: {e}", err=True)
         raise typer.Exit(1)

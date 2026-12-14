@@ -106,7 +106,7 @@ def ground_ring_fabric(root: Path) -> Fabric:
 
 
 class LocalDesign:
-    """Stands in for `RustContext`: holds the BELs in `held`, ties a wire through its own GND0 pip."""
+    """Stands in for `eisenjoch.Context`: holds the BELs in `held`, ties a wire through its own GND0 pip."""
 
     def __init__(self, fabric: Fabric, held: frozenset[str] = frozenset()) -> None:
         self.fabric = fabric

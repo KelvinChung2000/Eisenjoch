@@ -563,7 +563,7 @@ GROUND_NET = "$PACKER_GND_NET"
 
 
 class RoutedDesign(Protocol):
-    """The part of `eisenjoch.RustContext` that `break_loops` drives."""
+    """The part of `eisenjoch.Context` that `break_loops` drives."""
 
     def fasm_text(self) -> str: ...
 
