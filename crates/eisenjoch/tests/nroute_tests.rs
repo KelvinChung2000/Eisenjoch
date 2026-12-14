@@ -361,7 +361,7 @@ fn criticality_range_cap(max_criticality: f64) -> f64 {
         }) => {
             assert_eq!(reported, max_criticality);
             assert_eq!(
-                f64::from(weighted_max_pip_cost),
+                weighted_max_pip_cost,
                 (f64::from(unweighted_max_pip_cost) * delay_weight).ceil()
             );
             max_allowed

@@ -113,12 +113,12 @@ fn initial_assignment(
         .collect();
     let support = Support::new(rows, demand.to_vec(), level.zones())?;
     let mut p = vec![0.0; support.entries()];
-    for i in 0..support.rows() {
+    for (i, &d) in demand.iter().enumerate() {
         let range = support.row(i);
         let mut total = 0.0;
         for e in range.clone() {
             let jitter = 1.0 + noise * (2.0 * splitmix(seed ^ ((i as u64) << 32) ^ e as u64) - 1.0);
-            p[e] = level.demand_capacity(support.zone[e], demand[i]) * jitter;
+            p[e] = level.demand_capacity(support.zone[e], d) * jitter;
             total += p[e];
         }
         range.for_each(|e| p[e] /= total);
