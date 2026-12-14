@@ -53,7 +53,6 @@ jobs:
           shared-key: python-extension
       - run: uv sync --locked --extra cli
       - run: uv run --locked python -c "import eisenjoch.eisenjoch"
-      - run: uv run --locked nextpnr --help
       - run: uv run --locked eisenjoch --help
 
   lint:

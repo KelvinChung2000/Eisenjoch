@@ -1,9 +1,9 @@
 # Eisenjoch - FPGA Place-and-Route
 
-Two place-and-route flows behind one Python package. `nextpnr` runs upstream
-nextpnr's own packing, placement and routing through a native bridge that loads
-the Himbächel core as a shared library. `eisenjoch` runs
-Eisenjoch's own Rust algorithms.
+Eisenjoch's own place-and-route algorithms in Rust, exposed as the `eisenjoch`
+Python package and CLI. The `nextpnr-upstream` crate runs upstream nextpnr's
+Himbächel flow from Rust through a native bridge that loads the Himbächel core
+as a shared library.
 
 ## Build and Run
 
@@ -40,7 +40,7 @@ loads the `.so` whose tag matches the running interpreter.
 
 ### Building the upstream bridge
 
-The `nextpnr` flow needs a bridge library built from the pinned
+The `nextpnr-upstream` crate needs a bridge library built from the pinned
 `third_party/nextpnr` submodule. README.md carries the cmake invocation and the
 parity test against upstream's own executable.
 
@@ -55,7 +55,7 @@ uv run python python/eisenjoch/benchmarks/<benchmark_script>.py
 
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
-- `crates/eisenjoch-python/` - PyO3 Python bindings for both flows
+- `crates/eisenjoch-python/` - PyO3 Python bindings for `crates/eisenjoch`
 - `python/eisenjoch/` - Python package (SDC parsing, benchmarks, CLIs)
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision

@@ -20,7 +20,6 @@ ndarray = "0.16"
 lapjv = "0.3"
 eisenjoch = { path = "crates/eisenjoch" }
 himbaechel-db = { path = "crates/himbaechel-db" }
-nextpnr-upstream = { path = "crates/nextpnr-upstream" }
 
 [patch."https://github.com/lab-emi/RustEDA-Common.git"]
 rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }

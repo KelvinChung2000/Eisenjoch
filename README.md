@@ -5,17 +5,18 @@
   </picture>
 </h1>
 
-Use `nextpnr` to run upstream nextpnr packing, placement, and routing. It loads a
-native nextpnr shared library in the Rust process. The first supported device is
-the Himbächel `EXAMPLE` device.
+Eisenjoch is an FPGA place-and-route tool for Himbächel chip databases. Run it
+with the `eisenjoch` command, from Python with `eisenjoch.Context`, or from Rust
+with `-p eisenjoch`.
 
-Use `eisenjoch` for Eisenjoch's Rust algorithms. In Python, use
-`eisenjoch.RustContext` for this flow. The existing `eisenjoch.Context` name also works.
-In Cargo, select the Rust implementation with `-p eisenjoch`.
+The `nextpnr-upstream` crate runs upstream nextpnr packing, placement and routing
+by loading a bridge library built from the pinned `third_party/nextpnr`
+submodule. Its parity tests check the bridge against upstream's executable and
+the `himbaechel-db` chipdb reader against upstream's reader.
 
 ## Run opt_trans with native router2
 
-The Rust flow includes a native C++ router2 adapter for a Python-enabled
+Eisenjoch includes a native C++ router2 adapter for a Python-enabled
 `nextpnr-generic` executable. It exports the chipdb routing graph and fixed
 placement and validates the returned routes against the original chipdb.
 
@@ -52,21 +53,12 @@ cmake -S third_party/nextpnr -B build/nextpnr -DARCH=himbaechel \
 cmake --build build/nextpnr --target eisenjoch-nextpnr
 ```
 
-## Run a design
+## Run upstream nextpnr from Rust
 
-Use a Yosys JSON netlist synthesized for the example device. Pass a chip database
-for that device and a bridge library built from the revision above.
-
-```sh
-uv run --extra cli nextpnr --library build/nextpnr/libeisenjoch-nextpnr.so \
-  --device EXAMPLE --chipdb crates/eisenjoch/tests/fixtures/npnr_baseline/shared_chipdb.bin \
-  --json design.json --write routed.json --placer heap --router router2
-```
-
-Omit `--placer` and `--router` to use the upstream defaults. Use `--stop-after pack`
-or `--stop-after place` to write an intermediate netlist. From Rust, call
-`nextpnr_upstream::Nextpnr::load` and `Nextpnr::run`. The Python entry point is
-`eisenjoch.run_upstream`.
+Load the bridge with `nextpnr_upstream::Nextpnr::load` and pass a `Request` to
+`Nextpnr::run`. The request names the Himbächel device, the chip database, the
+Yosys JSON input, the output path, the placer, the router, the seed and the last
+stage to run. The first supported device is the Himbächel `EXAMPLE` device.
 
 ## Place and route a FABulous project
 

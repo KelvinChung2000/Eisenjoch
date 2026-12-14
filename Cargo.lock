@@ -359,7 +359,6 @@ version = "0.1.0"
 dependencies = [
  "eisenjoch",
  "mimalloc",
- "nextpnr-upstream",
  "pyo3",
  "rustc-hash",
  "serde_json",
