@@ -21,10 +21,13 @@ use ::eisenjoch::placer::land_use::{CriticalityEstimate, LandUseCfg, PlacerLandU
 use ::eisenjoch::placer::opt_trans::config::InitStrategy;
 use ::eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use ::eisenjoch::placer::sa::{PlacerSa, PlacerSaCfg};
-use ::eisenjoch::placer::{refine_placement, Placer, PlacerPipeline, RefineCfg, RefineDelays};
+use ::eisenjoch::placer::{
+    refine_placement, Placer, PlacerKind, PlacerPipeline, RefineCfg, RefineDelays,
+};
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::router1::{Router1, Router1Cfg};
+use ::eisenjoch::router::RouterKind;
 use ::eisenjoch::sta::{
     routed_back_annotation, CritNorm, Criticality, InterconnectModel, InterconnectStage,
     PlacedEstimate, RustSta, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
@@ -38,6 +41,18 @@ use crate::reports::{PyBackAnnotation, PyFasmFeature, PyTimingReport, PyUtilizat
 #[pyclass(name = "Context")]
 pub struct PyContext {
     ctx: Context,
+}
+
+fn parse_choice<T>(field: &str, value: &str) -> PyResult<T>
+where
+    T: std::str::FromStr + strum::VariantNames,
+{
+    value.parse().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{field} {value:?} is not one of {}",
+            T::VARIANTS.join(", ")
+        ))
+    })
 }
 
 #[derive(FromPyObject)]
@@ -245,8 +260,8 @@ impl PyContext {
             legalization,
             timing_criticality,
         } = options;
-        match placer.as_str() {
-            "heap" => {
+        match parse_choice::<PlacerKind>("placer", &placer)? {
+            PlacerKind::Heap => {
                 let cfg = PlacerHeapCfg {
                     seed,
                     congestion_weight,
@@ -256,7 +271,7 @@ impl PyContext {
                     .place(&mut self.ctx, &cfg)
                     .map_err(|e| PyRuntimeError::new_err(format!("HeAP placer error: {}", e)))
             }
-            "sa" => {
+            PlacerKind::Sa => {
                 let cfg = PlacerSaCfg {
                     seed,
                     congestion_weight,
@@ -266,19 +281,8 @@ impl PyContext {
                     .place(&mut self.ctx, &cfg)
                     .map_err(|e| PyRuntimeError::new_err(format!("SA placer error: {}", e)))
             }
-            "opt_trans" | "hydraulic" => {
-                let init_strategy = match init_strategy.as_str() {
-                    "centroid" => InitStrategy::Centroid,
-                    "uniform" => InitStrategy::Uniform,
-                    "random_bel" => InitStrategy::RandomBel,
-                    "topological" | "topo" => InitStrategy::Topological,
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "Unknown init_strategy: {}. Available: centroid, uniform, random_bel, topological",
-                            other
-                        )))
-                    }
-                };
+            PlacerKind::OptTrans => {
+                let init_strategy = parse_choice::<InitStrategy>("init_strategy", &init_strategy)?;
                 let mut cfg = OptTransPlacerCfg {
                     seed,
                     timing_weight,
@@ -297,7 +301,7 @@ impl PyContext {
                     .place(&mut self.ctx, &cfg)
                     .map_err(|e| PyRuntimeError::new_err(format!("OptTrans placer error: {}", e)))
             }
-            "land_use" => {
+            PlacerKind::LandUse => {
                 let estimate = match timing_criticality.as_str() {
                     "ideal" => CriticalityEstimate::Ideal,
                     "zone_placed" => CriticalityEstimate::ZonePlaced,
@@ -318,7 +322,7 @@ impl PyContext {
                     .place(&mut self.ctx, &cfg)
                     .map_err(|e| PyRuntimeError::new_err(format!("Land-use placer error: {}", e)))
             }
-            "electro" => {
+            PlacerKind::Electro => {
                 let mut cfg = ElectroPlaceCfg {
                     seed,
                     ..ElectroPlaceCfg::default()
@@ -330,10 +334,6 @@ impl PyContext {
                     .place(&mut self.ctx, &cfg)
                     .map_err(|e| PyRuntimeError::new_err(format!("ElectroPlace error: {}", e)))
             }
-            _ => Err(PyValueError::new_err(format!(
-                "Unknown placer: {}. Available: heap, sa, opt_trans, hydraulic, land_use, electro",
-                placer
-            ))),
         }
     }
 
@@ -409,51 +409,34 @@ impl PyContext {
         native_binary: Option<&str>,
         seed: u64,
     ) -> PyResult<()> {
-        if timing_driven && router != "nroute" {
+        let router = parse_choice::<RouterKind>("router", router)?;
+        if timing_driven && router != RouterKind::NRoute {
             return Err(PyValueError::new_err(format!(
-                "Router {router} is not timing-driven; only nroute is"
+                "Router {} is not timing-driven; only nroute is",
+                <&str>::from(router)
             )));
         }
         ::eisenjoch::context::fixup_lut_pairs(&mut self.ctx);
-        if router == "native-router2" {
-            let binary = native_binary
-                .ok_or_else(|| PyValueError::new_err("native-router2 requires native_binary"))?;
-            if skip_unplaced || bb_margin.is_some() || max_iterations.is_some() {
-                return Err(PyValueError::new_err(
-                    "native-router2 requires a fully placed design and uses upstream router settings",
-                ));
-            }
-            return ::eisenjoch::router::native::route(
-                &mut self.ctx,
-                Path::new(binary).as_os_str(),
-                seed,
-            )
-            .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {e:#}")));
-        }
-        use ::eisenjoch::router::net::collect_routable_nets;
         use ::eisenjoch::router::route;
 
-        // IO and packer cells are skipped because their routing may not be modelled.
-        let nets = if skip_unplaced {
-            collect_routable_nets(&self.ctx)
-                .into_iter()
-                .filter(|&net_idx| {
-                    let net = self.ctx.net(net_idx);
-                    let driver_ok = net
-                        .driver_cell_port()
-                        .is_none_or(|dp| is_routable_endpoint(&self.ctx, dp.cell));
-                    driver_ok
-                        && net.users().iter().all(|user| {
-                            !user.is_valid() || is_routable_endpoint(&self.ctx, user.cell)
-                        })
-                })
-                .collect::<Vec<_>>()
-        } else {
-            collect_routable_nets(&self.ctx)
-        };
-
         match router {
-            "router1" => {
+            RouterKind::NativeRouter2 => {
+                let binary = native_binary.ok_or_else(|| {
+                    PyValueError::new_err("native-router2 requires native_binary")
+                })?;
+                if skip_unplaced || bb_margin.is_some() || max_iterations.is_some() {
+                    return Err(PyValueError::new_err(
+                        "native-router2 requires a fully placed design and uses upstream router settings",
+                    ));
+                }
+                ::eisenjoch::router::native::route(
+                    &mut self.ctx,
+                    Path::new(binary).as_os_str(),
+                    seed,
+                )
+                .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {e:#}")))
+            }
+            RouterKind::Router1 => {
                 let mut cfg = Router1Cfg::default();
                 if let Some(margin) = bb_margin {
                     cfg.bb_margin = margin;
@@ -461,10 +444,11 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
+                let nets = routable_nets(&self.ctx, skip_unplaced);
                 route(&mut self.ctx, &Router1, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("Router1 error: {}", e)))
             }
-            "nroute" => {
+            RouterKind::NRoute => {
                 let mut cfg = NRouteCfg {
                     timing: timing_driven.then(TimingDrivenCfg::default),
                     ..NRouteCfg::default()
@@ -475,19 +459,21 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
+                let nets = routable_nets(&self.ctx, skip_unplaced);
                 route(&mut self.ctx, &NRoute, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("nRoute error: {}", e)))
             }
-            "raster" => {
+            RouterKind::Raster => {
                 let mut cfg = RasterRouterCfg::default();
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
                 cfg.verbose = true;
+                let nets = routable_nets(&self.ctx, skip_unplaced);
                 route(&mut self.ctx, &RasterRouter, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {}", e)))
             }
-            "corridor" => {
+            RouterKind::Corridor => {
                 let mut cfg = RasterRouterCfg {
                     use_corridor: true,
                     max_iterations: 1,
@@ -496,10 +482,10 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
+                let nets = routable_nets(&self.ctx, skip_unplaced);
                 route(&mut self.ctx, &RasterRouter, &cfg, &nets)
                     .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {}", e)))
             }
-            _ => Err(PyValueError::new_err(format!("Unknown router: {}", router))),
         }
     }
 
@@ -829,6 +815,24 @@ fn clock_period_ps(freq_mhz: f64) -> PyResult<DelayT> {
         )));
     }
     Ok((PS_PER_US / freq_mhz).round() as DelayT)
+}
+
+fn routable_nets(ctx: &Context, skip_unplaced: bool) -> Vec<NetId> {
+    let nets = ::eisenjoch::router::net::collect_routable_nets(ctx);
+    if !skip_unplaced {
+        return nets;
+    }
+    nets.into_iter()
+        .filter(|&net_idx| {
+            let net = ctx.net(net_idx);
+            net.driver_cell_port()
+                .is_none_or(|dp| is_routable_endpoint(ctx, dp.cell))
+                && net
+                    .users()
+                    .iter()
+                    .all(|user| !user.is_valid() || is_routable_endpoint(ctx, user.cell))
+        })
+        .collect()
 }
 
 fn is_routable_endpoint(ctx: &Context, cell_idx: CellId) -> bool {

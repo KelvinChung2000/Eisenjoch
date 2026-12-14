@@ -3,7 +3,11 @@
 mod context;
 mod reports;
 
+use ::eisenjoch::placer::opt_trans::config::InitStrategy;
+use ::eisenjoch::placer::PlacerKind;
+use ::eisenjoch::router::RouterKind;
 use pyo3::prelude::*;
+use strum::VariantNames;
 
 use context::PyContext;
 use reports::{
@@ -25,5 +29,8 @@ fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTimingCheck>()?;
     m.add_class::<PyInterconnectDelay>()?;
     m.add_class::<PyFasmFeature>()?;
+    m.add("PLACERS", PlacerKind::VARIANTS)?;
+    m.add("ROUTERS", RouterKind::VARIANTS)?;
+    m.add("INIT_STRATEGIES", InitStrategy::VARIANTS)?;
     Ok(())
 }

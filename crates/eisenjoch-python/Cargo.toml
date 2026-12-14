@@ -13,3 +13,4 @@ mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 pyo3 = { workspace = true }
 rustc-hash = { workspace = true }
 serde_json = { workspace = true }
+strum = { workspace = true }

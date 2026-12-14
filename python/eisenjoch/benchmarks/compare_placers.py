@@ -11,7 +11,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
-PLACERS = ["heap", "sa", "hydraulic", "electro"]
+PLACERS = ["heap", "sa", "opt_trans", "electro"]
 
 
 def run_comparison(chipdb_path, json_path, placers, seed=1):

@@ -18,6 +18,7 @@ lasso = { version = "0.7", features = ["multi-threaded"] }
 rayon = "1"
 ndarray = "0.16"
 lapjv = "0.3"
+strum = { version = "0.27", features = ["derive"] }
 eisenjoch = { path = "crates/eisenjoch" }
 himbaechel-db = { path = "crates/himbaechel-db" }
 

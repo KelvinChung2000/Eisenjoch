@@ -42,6 +42,22 @@ where
     }
 }
 
+/// Read the enum knob `name`, or `None` when it is unset. A value that names
+/// no variant panics with the accepted spellings.
+pub fn choice<T>(name: &str) -> Option<T>
+where
+    T: FromStr + strum::VariantNames,
+{
+    let raw = var::<String>(name)?;
+    let parsed = raw.parse().unwrap_or_else(|_| {
+        panic!(
+            "{name}={raw:?} is not one of {}. Set one of those, or unset it.",
+            T::VARIANTS.join(", ")
+        )
+    });
+    Some(parsed)
+}
+
 /// Read the on/off knob `name`, or `None` when it is unset. `1`/`true` is on
 /// and `0`/`false` is off, in any case. Any other value panics, so a typo
 /// cannot pass as the knob at its default.

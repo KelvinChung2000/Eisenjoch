@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Generated output root (default: {DEFAULT_OUTPUT_ROOT})",
     )
     parser.add_argument(
-        "--placer", default="heap", choices=["heap", "sa", "hydraulic", "electro"]
+        "--placer", default="heap", choices=["heap", "sa", "opt_trans", "electro"]
     )
     parser.add_argument(
         "--router", default="router1", choices=["router1", "nroute", "raster"]

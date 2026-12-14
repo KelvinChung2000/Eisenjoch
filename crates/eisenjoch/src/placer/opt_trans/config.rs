@@ -65,7 +65,18 @@ pub enum GraphModel {
     CorridorWarmstart,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantNames,
+)]
+#[strum(serialize_all = "snake_case")]
 pub enum InitStrategy {
     #[default]
     RandomBel,
@@ -77,21 +88,10 @@ pub enum InitStrategy {
 }
 
 impl InitStrategy {
-    /// Parses `EISENJOCH_OT_INIT`, falling back to `default` when unset; an
-    /// unrecognized value panics.
+    /// `EISENJOCH_OT_INIT`, or `default` when unset; a value that names no
+    /// strategy panics.
     pub fn from_env_or(default: Self) -> Self {
-        match crate::env::var::<String>("EISENJOCH_OT_INIT").as_deref() {
-            None => default,
-            Some("random") | Some("RandomBel") | Some("RANDOM") => Self::RandomBel,
-            Some("centroid") | Some("Centroid") | Some("CENTROID") => Self::Centroid,
-            Some("uniform") | Some("Uniform") | Some("UNIFORM") => Self::Uniform,
-            Some("topo") | Some("topological") | Some("Topological") | Some("TOPO") => {
-                Self::Topological
-            }
-            Some(other) => panic!(
-                "EISENJOCH_OT_INIT={other:?} is not an init strategy: use random, centroid, uniform or topo"
-            ),
-        }
+        crate::env::choice("EISENJOCH_OT_INIT").unwrap_or(default)
     }
 
     /// Binds every cell, boundary cells included, to a BEL; there is no

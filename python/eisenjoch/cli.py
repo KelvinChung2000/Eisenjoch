@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from eisenjoch.config_loops import break_loops, load_fabric
+from eisenjoch.place_options import Placer, Router
 
 if TYPE_CHECKING:
     from eisenjoch import Context, TimingReport
@@ -36,11 +37,8 @@ def main(
     device: str | None = typer.Option(None, help="Target device name"),
     chipdb: Path | None = typer.Option(None, help="ChipDB binary path"),
     json: Path | None = typer.Option(None, "--json", help="Input Yosys JSON netlist"),
-    placer: str = typer.Option("heap", help="Placer algorithm [heap|sa]"),
-    router: str = typer.Option(
-        "nroute",
-        help="Router algorithm [router1|nroute|raster|corridor|native-router2]",
-    ),
+    placer: Placer = typer.Option(Placer.HEAP, help="Placer algorithm"),
+    router: Router = typer.Option(Router.NROUTE, help="Router algorithm"),
     native_router2: Path | None = typer.Option(
         None, help="Path to a Python-enabled nextpnr-generic executable"
     ),
@@ -171,15 +169,15 @@ def main(
             err=True,
         )
         raise typer.Exit(1)
-    if router == "native-router2" and native_router2 is None:
+    if router == Router.NATIVE_ROUTER2 and native_router2 is None:
         typer.echo(
             "Error: --router native-router2 requires --native-router2 PATH", err=True
         )
         raise typer.Exit(1)
-    if native_router2 is not None and router != "native-router2":
+    if native_router2 is not None and router != Router.NATIVE_ROUTER2:
         typer.echo("Error: --native-router2 requires --router native-router2", err=True)
         raise typer.Exit(1)
-    if timing_driven and router != "nroute":
+    if timing_driven and router != Router.NROUTE:
         typer.echo(
             f"Error: router {router} is not timing-driven; pass --router nroute "
             "or --no-timing-driven",

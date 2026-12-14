@@ -34,6 +34,22 @@ use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::NetId;
 use lut_permutation::{fixup_lut_permutations, LutPermutationError};
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr, strum::VariantNames,
+)]
+pub enum RouterKind {
+    #[strum(serialize = "router1")]
+    Router1,
+    #[strum(serialize = "nroute")]
+    NRoute,
+    #[strum(serialize = "raster")]
+    Raster,
+    #[strum(serialize = "corridor")]
+    Corridor,
+    #[strum(serialize = "native-router2")]
+    NativeRouter2,
+}
+
 /// What a router still finds congested when it gives up, in the unit it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Congested {

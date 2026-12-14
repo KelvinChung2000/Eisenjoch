@@ -116,7 +116,7 @@ def main():
 
     configs = [
         ("HeAP", {"placer": "heap"}),
-        ("OT-path", {"placer": "hydraulic", "max_iters": 50}),
+        ("OT-path", {"placer": "opt_trans", "max_iters": 50}),
     ]
 
     results = []

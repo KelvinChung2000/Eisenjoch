@@ -31,6 +31,18 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use rustc_hash::FxHashSet;
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr, strum::VariantNames,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum PlacerKind {
+    Heap,
+    Sa,
+    OptTrans,
+    LandUse,
+    Electro,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PlacerError {
     #[error("No valid BELs available for cell type {0}")]

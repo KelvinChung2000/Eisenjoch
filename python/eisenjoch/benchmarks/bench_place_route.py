@@ -11,7 +11,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
-PLACERS = ["heap", "electro", "hydraulic"]
+PLACERS = ["heap", "electro", "opt_trans"]
 
 
 def pre_place_clock_ios(ctx):

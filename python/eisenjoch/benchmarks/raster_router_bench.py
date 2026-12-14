@@ -11,7 +11,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
-PLACERS = ["heap", "hydraulic"]
+PLACERS = ["heap", "opt_trans"]
 
 
 def is_clock_io(cell_name):
