@@ -4,31 +4,48 @@ use crate::netlist::NetId;
 use crate::placer::analytic::NetFilter;
 use rustc_hash::FxHashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantNames,
+)]
 pub enum SweepMode {
     /// Route from a shared terminal meeting point and move both ends against
     /// the resulting congestion-priced distance field.
     #[default]
+    #[strum(serialize = "hub")]
     JacobiHub,
     /// Every cell scans the full grid against a frozen dist_cache; winning moves
     /// apply together, damped by `jacobi_alpha`.
+    #[strum(serialize = "jacobi")]
     JacobiFullscan,
     /// Cells in topo order bisect x then y, commit immediately, and refresh
     /// dist_cache for the nets they drive.
+    #[strum(serialize = "seq")]
     SequentialBisection,
     /// Every cell runs the 2D quadtree with a K×K seed against a frozen
     /// dist_cache in parallel; winning moves apply together.
+    #[strum(serialize = "jacobi_bisect")]
     JacobiBisection,
     /// Best-first branch-and-bound over a per-net region-min pyramid; returns
     /// the same argmin as fullscan under the frozen `dist_cache`.
+    #[strum(serialize = "jacobi_bb")]
     JacobiBB,
     /// Cells greedy-colored by net adjacency (high-fanout nets excluded); each
     /// color argmins in parallel against a field holding earlier colors' moves,
     /// then refreshes only the touched nets' dist_cache rows.
+    #[strum(serialize = "colored_gs")]
     ColoredGs,
     /// Diagnostic: each cell jumps to the weighted median of its nets' other
     /// pins, ignoring the dist_cache objective, to separate objective fidelity
     /// from local-descent limits.
+    #[strum(serialize = "median")]
     MedianDiag,
 }
 
@@ -42,26 +59,43 @@ pub enum PathModel {
 }
 
 /// Graph/cost representation used by the path solvers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantNames,
+)]
 pub enum GraphModel {
     /// Flat per-pipe cost arrays.
     #[default]
+    #[strum(serialize = "flat")]
     FlatPipe,
     /// Cache costs by source tile type, span delta, usage, and capacity/base
     /// buckets over the existing pipe graph.
+    #[strum(serialize = "span")]
     TwoLevelSpan,
     /// `TwoLevelSpan` plus a per-tile-type switch-matrix cost from chipdb PIPs.
+    #[strum(serialize = "pip")]
     TwoLevelPip,
     /// Uniform (src, sink) pairs read a shift-invariant displacement table in
     /// O(1); others fall back to per-net bucket-Dial. No congestion correction.
+    #[strum(serialize = "disp")]
     DisplacementPure,
     /// `DisplacementPure` plus a sparse correction for nets whose bounding box
     /// touches a pipe with R_eff > 1.2 * base.
+    #[strum(serialize = "disp_sparse")]
     DisplacementSparse,
     /// Limit per-net bucket-Dial to the (src, sinks) bounding box plus a margin,
     /// stopping once every sink is reached.
+    #[strum(serialize = "corridor")]
     CorridorPrune,
     /// `CorridorPrune` plus D_ref as a priority upper bound to prune the frontier.
+    #[strum(serialize = "corridor_warm")]
     CorridorWarmstart,
 }
 
@@ -281,55 +315,16 @@ impl OptTransPlacerCfg {
         if let Some(v) = crate::env::var::<usize>("EISENJOCH_OT_MAX_ITERS") {
             self.max_outer_iters = v;
         }
-        if let Some(v) = crate::env::var::<String>("EISENJOCH_OT_SWEEP") {
-            self.sweep_mode = match v.as_str() {
-                "hub" | "JacobiHub" => SweepMode::JacobiHub,
-                "jacobi" | "JacobiFullscan" => SweepMode::JacobiFullscan,
-                "seq" | "SequentialBisection" => SweepMode::SequentialBisection,
-                "jacobi_bb" | "JacobiBB" => SweepMode::JacobiBB,
-                "jacobi_bisect" | "JacobiBisection" => SweepMode::JacobiBisection,
-                "median" | "MedianDiag" => SweepMode::MedianDiag,
-                "colored_gs" | "colored" | "ColoredGs" => SweepMode::ColoredGs,
-                other => panic!(
-                    "EISENJOCH_OT_SWEEP={other:?} is not a sweep mode: use hub, jacobi, seq, jacobi_bb, jacobi_bisect, median or colored_gs"
-                ),
-            };
+        if let Some(mode) = crate::env::choice("EISENJOCH_OT_SWEEP") {
+            self.sweep_mode = mode;
         }
         self.net_filter.apply_env_overrides();
         if crate::env::flag("EISENJOCH_OT_BRESENHAM_LOGIT") {
             self.path_model = PathModel::BresenhamLogit;
         }
         self.init_strategy = InitStrategy::from_env_or(self.init_strategy);
-        if let Some(v) = crate::env::var::<String>("EISENJOCH_OT_GRAPH_MODEL") {
-            self.graph_model = match v.as_str() {
-                "flat" | "FlatPipe" | "FLAT" => GraphModel::FlatPipe,
-                "span" | "twolevel_span" | "TwoLevelSpan" | "TWOLEVEL_SPAN" => {
-                    GraphModel::TwoLevelSpan
-                }
-                "pip" | "twolevel_pip" | "TwoLevelPip" | "TWOLEVEL_PIP" => GraphModel::TwoLevelPip,
-                "disp" | "disp_pure" | "DisplacementPure" | "DISP_PURE" => {
-                    GraphModel::DisplacementPure
-                }
-                "disp_sparse" | "DisplacementSparse" | "DISP_SPARSE" => {
-                    GraphModel::DisplacementSparse
-                }
-                "corridor" | "corridor_prune" | "CorridorPrune" | "CORRIDOR" => {
-                    GraphModel::CorridorPrune
-                }
-                "corridor_warm" | "CorridorWarmstart" | "CORRIDOR_WARM" => {
-                    GraphModel::CorridorWarmstart
-                }
-                other => panic!(
-                    "EISENJOCH_OT_GRAPH_MODEL={other:?} is not a graph model: use flat, span, pip, disp, disp_sparse, corridor or corridor_warm"
-                ),
-            };
-        }
-        if let Some(two_level) = crate::env::switch("EISENJOCH_OT_TWOLEVEL") {
-            self.graph_model = if two_level {
-                GraphModel::TwoLevelSpan
-            } else {
-                GraphModel::FlatPipe
-            };
+        if let Some(model) = crate::env::choice("EISENJOCH_OT_GRAPH_MODEL") {
+            self.graph_model = model;
         }
         if let Some(softmin) = crate::env::switch("EISENJOCH_OT_SOFTMIN") {
             self.softmin_enabled = softmin;
