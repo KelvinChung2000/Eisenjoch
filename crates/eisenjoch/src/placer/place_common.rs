@@ -29,7 +29,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::chipdb::{BelId, Loc};
 use crate::common::PlaceStrength;
 use crate::common::TimingPortClass;
-use crate::context::Context;
+use crate::context::{BoolSettingError, Context};
 use crate::netlist::{CellId, NetId, Property};
 use crate::placer::PlacerError;
 
@@ -37,8 +37,8 @@ pub type WirelenT = i64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetricType {
-    /// Timing-weighted, drives placement decisions.
-    Cost,
+    /// Drives placement decisions; weighted by slack when `timing_driven`.
+    Cost { timing_driven: bool },
     /// Raw HPWL, for reporting.
     Wirelength,
 }
@@ -79,9 +79,13 @@ pub fn get_net_metric(
         return 0;
     }
 
-    let timing_driven = ctx.timing_driven()
-        && metric_type == MetricType::Cost
-        && ctx.port_timing_class(driver_cell, driver.port) != TimingPortClass::Ignore;
+    let timing_driven = matches!(
+        metric_type,
+        MetricType::Cost {
+            timing_driven: true
+        }
+    ) && ctx.port_timing_class(driver_cell, driver.port)
+        != TimingPortClass::Ignore;
 
     let mut negative_slack = 0;
     let mut worst_slack = i32::MAX;
@@ -298,6 +302,7 @@ impl IncreasingDiameterSearch {
 }
 
 pub struct ConstraintLegaliseWorker {
+    cost: MetricType,
     ripped_cells: FxHashSet<CellId>,
     old_locations: FxHashMap<CellId, Loc>,
     cluster2cells: FxHashMap<CellId, Vec<CellId>>,
@@ -306,18 +311,23 @@ pub struct ConstraintLegaliseWorker {
 type CellLocations = FxHashMap<CellId, Loc>;
 
 impl ConstraintLegaliseWorker {
-    pub fn new(ctx: &Context) -> Self {
+    /// Fails when the `timing_driven` setting is not a boolean.
+    pub fn new(ctx: &Context) -> Result<Self, BoolSettingError> {
+        let cost = MetricType::Cost {
+            timing_driven: ctx.timing_driven()?,
+        };
         let mut cluster2cells: FxHashMap<CellId, Vec<CellId>> = FxHashMap::default();
         for cell in cell_ids(ctx) {
             if let Some(cluster) = ctx.design.cell(cell).cluster {
                 cluster2cells.entry(cluster).or_default().push(cell);
             }
         }
-        Self {
+        Ok(Self {
+            cost,
             ripped_cells: FxHashSet::default(),
             old_locations: FxHashMap::default(),
             cluster2cells,
-        }
+        })
     }
 
     /// The cluster placement for `cell` at `loc`, if any. Tiles holding a
@@ -602,7 +612,7 @@ impl ConstraintLegaliseWorker {
                     continue;
                 }
 
-                let mut new_metric = get_cell_metric(ctx, cell, MetricType::Cost);
+                let mut new_metric = get_cell_metric(ctx, cell, self.cost);
                 if ripup_target.is_some() {
                     new_metric *= 5;
                 }
@@ -739,6 +749,6 @@ impl ConstraintLegaliseWorker {
 /// True when the pass had to move something.
 pub fn legalise_relative_constraints(ctx: &mut Context) -> Result<bool, PlacerError> {
     ctx.ensure_bel_buckets();
-    let mut worker = ConstraintLegaliseWorker::new(ctx);
+    let mut worker = ConstraintLegaliseWorker::new(ctx)?;
     Ok(worker.legalise_constraints(ctx)? > 0)
 }

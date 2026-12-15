@@ -2,7 +2,10 @@
 //! golden trace of the C++ class in `fixtures/nextpnr_ids_golden.gen.cc`, including the
 //! clamped duplicates it emits once one side of the range is exhausted.
 
-use eisenjoch::placer::place_common::IncreasingDiameterSearch;
+mod common;
+
+use eisenjoch::netlist::Property;
+use eisenjoch::placer::place_common::{legalise_relative_constraints, IncreasingDiameterSearch};
 use std::collections::HashMap;
 
 fn load_golden() -> HashMap<String, Vec<i32>> {
@@ -127,4 +130,15 @@ fn traversal_covers_every_value_in_range() {
             );
         }
     }
+}
+
+#[test]
+fn legaliser_rejects_a_misspelt_timing_driven_setting() {
+    let mut ctx = common::make_context();
+    let key = ctx.id("timing_driven");
+    ctx.settings_mut().insert(key, Property::string("ture"));
+    let error = legalise_relative_constraints(&mut ctx).expect_err("'ture' is not a boolean");
+    let message = error.to_string();
+    assert!(message.contains("timing_driven"), "{message}");
+    assert!(message.contains("ture"), "{message}");
 }

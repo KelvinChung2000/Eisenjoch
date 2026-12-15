@@ -6,7 +6,7 @@ mod common;
 use eisenjoch::chipdb::{BelId, Loc, PipId, WireId, NOTIONAL_PIP_DELAY};
 use eisenjoch::common::{DelayQuad, DelayT};
 use eisenjoch::common::{IdString, PlaceStrength};
-use eisenjoch::context::{BelBindError, BelLocation, BelPin, Context};
+use eisenjoch::context::{BelBindError, BelLocation, BelPin, BoolSettingError, Context};
 use eisenjoch::netlist::{CellId, PortType, Property};
 use rstest::rstest;
 use std::sync::Arc;
@@ -487,6 +487,37 @@ fn settings_operations() {
     let key = ctx.id("opt_level");
     ctx.settings_mut().insert(key, Property::int(2));
     assert_eq!(ctx.settings().get(&key).and_then(|p| p.as_int()), Some(2));
+}
+
+#[rstest]
+#[case::unset(None, Ok(true))]
+#[case::int_zero(Some(Property::int(0)), Ok(false))]
+#[case::int_nonzero(Some(Property::int(2)), Ok(true))]
+#[case::digit_zero(Some(Property::string("0")), Ok(false))]
+#[case::digit_one(Some(Property::string("1")), Ok(true))]
+#[case::word_true(Some(Property::string("True")), Ok(true))]
+#[case::word_yes(Some(Property::string("yes")), Ok(true))]
+#[case::word_false(Some(Property::string("FALSE")), Ok(false))]
+#[case::word_no(Some(Property::string("no")), Ok(false))]
+#[case::bits_zero(Some(Property::bit_vector("00")), Ok(false))]
+#[case::bits_wider_than_i64(Some(Property::bit_vector("1".repeat(65))), Ok(true))]
+#[case::misspelt(Some(Property::string("ture")), Err(Property::string("ture")))]
+#[case::empty(Some(Property::string("")), Err(Property::string("")))]
+#[case::undefined_bit(Some(Property::bit_vector("x")), Err(Property::bit_vector("x")))]
+fn boolean_setting_is_read_or_rejected(
+    #[case] value: Option<Property>,
+    #[case] expected: Result<bool, Property>,
+) {
+    let mut ctx = common::make_context();
+    let key = ctx.id("flag");
+    if let Some(value) = value {
+        ctx.settings_mut().insert(key, value);
+    }
+    let expected = expected.map_err(|value| BoolSettingError {
+        name: "flag".into(),
+        value,
+    });
+    assert_eq!(ctx.setting_bool_or("flag", true), expected);
 }
 
 #[test]

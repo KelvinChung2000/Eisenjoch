@@ -18,7 +18,7 @@ mod views;
 mod xc7_lut;
 
 pub use crate::metrics::{ResourceRow, UtilizationReport};
-pub use arch_api::{BoundingBox, PinWireFault};
+pub use arch_api::{BoolSettingError, BoundingBox, PinWireFault};
 #[cfg(test)]
 pub(crate) use buckets::example_context;
 pub use buckets::BucketGrid;

@@ -54,6 +54,8 @@ pub enum PlacerError {
     #[error("timing analysis: {0}")]
     Timing(#[from] crate::sta::StaSessionError),
     #[error(transparent)]
+    Setting(#[from] crate::context::BoolSettingError),
+    #[error(transparent)]
     Cancelled(#[from] crate::live::Cancelled),
 }
 

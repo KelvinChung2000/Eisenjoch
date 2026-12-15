@@ -5,7 +5,7 @@
 use crate::chipdb::{BelId, Loc, PipId, WireId};
 use crate::common::IdString;
 use crate::common::{DelayT, TimingPortClass};
-use crate::netlist::{CellId, CellPin, NetId};
+use crate::netlist::{CellId, CellPin, NetId, Property};
 
 use super::{BelPin, Context};
 
@@ -16,6 +16,14 @@ pub enum PinWireFault {
     Unplaced,
     #[error("has no wire for the port")]
     NoWire,
+}
+
+/// A setting [`Context::setting_bool`] cannot read as a boolean.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("setting {name} is \"{value}\", which is not a boolean. Set it to an integer, or to true, yes, false or no.")]
+pub struct BoolSettingError {
+    pub name: Box<str>,
+    pub value: Property,
 }
 
 impl Context {
@@ -205,31 +213,28 @@ impl Context {
             .port_timing_class(speed_grade, type_idx, port.index(), port_info.port_type())
     }
 
-    /// `setting<bool>`, default false. Integers are truthy when non-zero, strings when "1",
-    /// "true" or "yes".
-    pub fn setting_bool(&self, name: &str) -> bool {
+    /// `setting<bool>`, default false. Integers are true when non-zero; strings may be an
+    /// integer, "true", "yes", "false" or "no" in any case. Fails on any other value.
+    pub fn setting_bool(&self, name: &str) -> Result<bool, BoolSettingError> {
         self.setting_bool_or(name, false)
     }
 
     /// nextpnr seeds some settings in `command.cc`; mirrors of those must pass the seeded
     /// value as `default` (see [`Self::timing_driven`]).
-    pub fn setting_bool_or(&self, name: &str, default: bool) -> bool {
+    pub fn setting_bool_or(&self, name: &str, default: bool) -> Result<bool, BoolSettingError> {
         let key = self.id(name);
-        let Some(prop) = self.settings().get(&key) else {
-            return default;
+        let Some(value) = self.settings().get(&key) else {
+            return Ok(default);
         };
-        if let Some(v) = prop.as_int() {
-            return v != 0;
-        }
-        matches!(
-            prop.as_str().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes"
-        )
+        parse_bool(value).ok_or_else(|| BoolSettingError {
+            name: name.into(),
+            value: value.clone(),
+        })
     }
 
     /// Defaults to true, as nextpnr's `command.cc` seeds it unless `--no-tmdriv` is passed.
     #[inline]
-    pub fn timing_driven(&self) -> bool {
+    pub fn timing_driven(&self) -> Result<bool, BoolSettingError> {
         self.setting_bool_or("timing_driven", true)
     }
 
@@ -356,5 +361,20 @@ impl BoundingBox {
             x1: self.x1 + d,
             y1: self.y1 + d,
         }
+    }
+}
+
+fn parse_bool(value: &Property) -> Option<bool> {
+    match value {
+        Property::Int(v) => Some(*v != 0),
+        Property::BitVector(bits) => {
+            let defined = !bits.is_empty() && bits.chars().all(|bit| matches!(bit, '0' | '1'));
+            defined.then(|| bits.contains('1'))
+        }
+        Property::String(text) => match text.to_ascii_lowercase().as_str() {
+            "true" | "yes" => Some(true),
+            "false" | "no" => Some(false),
+            number => number.parse::<i64>().ok().map(|v| v != 0),
+        },
     }
 }
