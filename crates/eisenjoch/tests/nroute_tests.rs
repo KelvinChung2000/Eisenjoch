@@ -13,10 +13,9 @@ use eisenjoch::router::net::{
 };
 use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
 use eisenjoch::router::raster::RasterRouterCfg;
-use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::search::astar::{default_pip_cost, PathCost};
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, Router1, RouterError};
+use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, RouterError};
 use eisenjoch::sta::{
     CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
     NOTIONAL_CLASSLESS_PIPS,
@@ -1154,13 +1153,12 @@ fn the_initial_pass_names_the_lowest_net_with_no_path(#[case] reversed: bool) {
 #[derive(Clone, Copy, Debug)]
 enum RouterKind {
     NRoute,
-    Router1,
     Raster,
 }
 
 #[rstest]
 fn a_user_pin_with_no_bel_wire_fails_the_route(
-    #[values(RouterKind::NRoute, RouterKind::Router1, RouterKind::Raster)] router: RouterKind,
+    #[values(RouterKind::NRoute, RouterKind::Raster)] router: RouterKind,
 ) {
     let mut ctx = common::placed_npnr_baseline();
     let net = collect_routable_nets(&ctx)
@@ -1171,7 +1169,6 @@ fn a_user_pin_with_no_bel_wire_fails_the_route(
     common::sink(&mut ctx, net, cell, "NO_SUCH_PIN");
     let error = match router {
         RouterKind::NRoute => NRoute.route_nets(&mut ctx, &NRouteCfg::default(), &[net]),
-        RouterKind::Router1 => Router1.route_nets(&mut ctx, &Router1Cfg::default(), &[net]),
         RouterKind::Raster => {
             RasterRouter.route_nets(&mut ctx, &RasterRouterCfg::default(), &[net])
         }

@@ -5,7 +5,7 @@
 //! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
 //!   PathFinder congestion state and post-route checks the routers share.
 //! - [`tie_off`] binds a constant net onto a wire no sink needs and configures unused BELs.
-//! - [`router1`], [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
+//! - [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
 //!   design-level caller routes through; [`edit`] makes
 //!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
 //!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
@@ -17,7 +17,6 @@ pub mod negotiation;
 pub mod net;
 pub mod nroute;
 pub mod raster;
-pub mod router1;
 pub mod search;
 pub mod tie_off;
 pub mod timing_refine;
@@ -26,7 +25,6 @@ pub mod validate;
 pub use negotiation::{NegotiationCfg, NegotiationState};
 pub use nroute::NRoute;
 pub use raster::RasterRouter;
-pub use router1::Router1;
 
 use crate::chipdb::PipId;
 use crate::common::DelayT;
@@ -38,8 +36,6 @@ use lut_permutation::{fixup_lut_permutations, LutPermutationError};
     Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr, strum::VariantNames,
 )]
 pub enum RouterKind {
-    #[strum(serialize = "router1")]
-    Router1,
     #[strum(serialize = "nroute")]
     NRoute,
     #[strum(serialize = "raster")]
@@ -53,7 +49,6 @@ pub enum RouterKind {
 /// What a router still finds congested when it gives up, in the unit it counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Congested {
-    Nets(usize),
     OverusedNodes(usize),
     Tiles(usize),
 }
@@ -61,7 +56,6 @@ pub enum Congested {
 impl std::fmt::Display for Congested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Congested::Nets(n) => write!(f, "{n} nets still congested"),
             Congested::OverusedNodes(n) => write!(f, "{n} routing nodes still overused"),
             Congested::Tiles(n) => write!(f, "{n} tiles still congested"),
         }

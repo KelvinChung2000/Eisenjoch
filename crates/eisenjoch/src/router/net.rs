@@ -209,15 +209,6 @@ pub fn collect_sink_wires(
     Ok(sink_wires)
 }
 
-/// Every wire with the given `const_value`: extra sources for a GND/VCC net, since
-/// each tile ties its own constant wire into its switch matrix.
-pub fn collect_constant_source_wires(ctx: &Context, const_value: i32) -> Vec<WireId> {
-    ctx.chipdb()
-        .wires()
-        .filter(|&wire| ctx.chipdb().wire_info(wire).const_value == const_value)
-        .collect()
-}
-
 /// Nonzero when the driver wire is a constant (GND/VCC) wire.
 pub fn source_wire_const_value(ctx: &Context, source_wire: WireId) -> i32 {
     ctx.chipdb().wire_info(source_wire).const_value

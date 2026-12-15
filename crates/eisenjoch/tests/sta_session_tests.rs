@@ -14,8 +14,8 @@ use eisenjoch::netlist::{CellId, CellPin, NetId, Property};
 use eisenjoch::output::report_json::report_json;
 use eisenjoch::packer::passes::remove_nextpnr_iobs;
 use eisenjoch::router::net::{bind_net_tree, unroute_net};
-use eisenjoch::router::router1::Router1Cfg;
-use eisenjoch::router::{Router, Router1};
+use eisenjoch::router::nroute::NRouteCfg;
+use eisenjoch::router::{NRoute, Router};
 use eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, CritNorm,
     DelayBounds, InterconnectError, InterconnectModel, InterconnectStage, IopathDelay, NetSink,
@@ -214,8 +214,8 @@ fn routed_chain(ctx: &mut Context, route: QRoute, period_ps: DelayT) -> Chain {
     let d_pip = pip_at(ctx, LOGIC_TILE, &lut_out, &ff_data);
     let source = wire_at(ctx, LOGIC_TILE, &lut_out);
     route_by_hand(ctx, chain.d, source, &[d_pip]);
-    Router1
-        .route_net(ctx, &Router1Cfg::default(), chain.clk)
+    NRoute
+        .route_net(ctx, &NRouteCfg::default(), chain.clk)
         .expect("router reaches both clock sinks");
     chain
 }

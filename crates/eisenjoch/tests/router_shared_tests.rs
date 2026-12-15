@@ -2,17 +2,15 @@ mod common;
 
 use eisenjoch::chipdb::{BelId, PipId, WireId};
 use eisenjoch::common::PlaceStrength;
-use eisenjoch::netlist::NetId;
-use eisenjoch::netlist::PortType;
+use eisenjoch::netlist::{NetId, PortType};
+use eisenjoch::packer::passes::pack_constants;
 use eisenjoch::router::net::{
     apply_route_plan, bind_net_tree, collect_routable_nets, unroute_net, BindError, RoutePlan,
     SinkRoute,
 };
-use eisenjoch::router::router1::{
-    compute_route_r1, find_congested_nets, route_net, Router1Cfg, Router1State,
-};
+use eisenjoch::router::search::lookahead::Lookahead;
 use eisenjoch::router::search::query::{astar_route, MazeQuery};
-use eisenjoch::router::validate::find_congested_wires;
+use eisenjoch::router::{Congested, RouterError};
 use rstest::rstest;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -271,106 +269,6 @@ fn unroute_multiple_wires() {
 }
 
 #[test]
-fn no_congestion_with_no_nets() {
-    let ctx = common::make_context();
-    assert!(find_congested_wires(&ctx).is_empty());
-    assert!(find_congested_nets(&ctx).is_empty());
-}
-
-#[test]
-fn no_congestion_with_single_net() {
-    let mut ctx = common::make_context();
-    let net_idx = ctx.design.add_net(ctx.id("net_a"));
-    ctx.design
-        .net_edit(net_idx)
-        .add_wire(WireId::new(0, 0), None, PlaceStrength::Strong);
-    assert!(find_congested_wires(&ctx).is_empty());
-}
-
-#[test]
-fn congestion_detected_with_shared_wire() {
-    let mut ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    let net_a_idx = ctx.design.add_net(ctx.id("net_a"));
-    ctx.design
-        .net_edit(net_a_idx)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    let net_b_idx = ctx.design.add_net(ctx.id("net_b"));
-    ctx.design
-        .net_edit(net_b_idx)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    let congested = find_congested_wires(&ctx);
-    assert_eq!(congested, vec![wire]);
-}
-
-#[test]
-fn congested_nets_identified() {
-    let mut ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    let net_a_idx = ctx.design.add_net(ctx.id("net_a"));
-    ctx.design
-        .net_edit(net_a_idx)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    let net_b_idx = ctx.design.add_net(ctx.id("net_b"));
-    ctx.design
-        .net_edit(net_b_idx)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    let net_set: FxHashSet<NetId> = find_congested_nets(&ctx).into_iter().collect();
-    assert!(net_set.contains(&net_a_idx));
-    assert!(net_set.contains(&net_b_idx));
-}
-
-#[test]
-fn non_shared_wires_not_congested() {
-    let mut ctx = common::make_context();
-    let net_a_idx = ctx.design.add_net(ctx.id("net_a"));
-    ctx.design
-        .net_edit(net_a_idx)
-        .add_wire(WireId::new(0, 0), None, PlaceStrength::Strong);
-    let net_b_idx = ctx.design.add_net(ctx.id("net_b"));
-    ctx.design
-        .net_edit(net_b_idx)
-        .add_wire(WireId::new(1, 0), None, PlaceStrength::Strong);
-    assert!(find_congested_wires(&ctx).is_empty());
-    assert!(find_congested_nets(&ctx).is_empty());
-}
-
-#[test]
-fn route_net_same_pin_driver_and_sink() {
-    let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
-    let port_name = ctx.id("I0");
-    let cell_idx = ctx.design.add_cell(ctx.id("cell_a"), lut_type);
-    ctx.design
-        .cell_edit(cell_idx)
-        .add_port(port_name, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("net_self"));
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, port_name);
-    ctx.design.net_edit(net_idx).add_user(cell_idx, port_name);
-    assert!(route_net(&mut ctx, net_idx, &FxHashMap::default()).is_ok());
-}
-
-#[test]
-fn route_net_cross_tile_fails_in_minimal_chipdb() {
-    let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
-    let port = ctx.id("I0");
-    let driver_idx = ctx.design.add_cell(ctx.id("driver"), lut_type);
-    ctx.design
-        .cell_edit(driver_idx)
-        .add_port(port, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), driver_idx, PlaceStrength::Placer);
-    let sink_idx = ctx.design.add_cell(ctx.id("sink"), lut_type);
-    ctx.design.cell_edit(sink_idx).add_port(port, PortType::In);
-    ctx.bind_bel(BelId::new(1, 0), sink_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("test_net"));
-    ctx.design.net_edit(net_idx).set_driver(driver_idx, port);
-    ctx.design.net_edit(net_idx).add_user(sink_idx, port);
-    assert!(route_net(&mut ctx, net_idx, &FxHashMap::default()).is_err());
-}
-
-#[test]
 fn bel_pin_wire_valid() {
     let ctx = common::make_context();
     assert_eq!(
@@ -404,16 +302,6 @@ fn bel_pin_wire_invalid_port() {
 }
 
 #[test]
-fn wire_penalty_accumulates() {
-    let cfg = Router1Cfg::default();
-    let mut state = Router1State::new();
-    let wire = WireId::new(0, 0);
-    *state.wire_penalty.entry(wire).or_insert(0) += cfg.rip_up_penalty;
-    *state.wire_penalty.entry(wire).or_insert(0) += cfg.rip_up_penalty;
-    assert_eq!(state.wire_penalty[&wire], 20);
-}
-
-#[test]
 fn collect_routable_nets_empty_design() {
     let ctx = common::make_context();
     assert!(collect_routable_nets(&ctx).is_empty());
@@ -437,29 +325,6 @@ fn collect_routable_nets_finds_valid_net() {
     ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
     ctx.design.net_edit(net_idx).add_user(cell_idx, port);
     assert_eq!(collect_routable_nets(&ctx), vec![net_idx]);
-}
-
-#[test]
-fn compute_route_produces_valid_plan() {
-    let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
-    let port = ctx.id("I0");
-    let cell_idx = ctx.design.add_cell(ctx.id("cell_a"), lut_type);
-    ctx.design.cell_edit(cell_idx).add_port(port, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("test_net"));
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
-    ctx.design.net_edit(net_idx).add_user(cell_idx, port);
-
-    let penalty = FxHashMap::default();
-    let plan = compute_route_r1(&ctx, net_idx, &penalty, 0, 50, None).unwrap();
-    assert_eq!(plan.net, net_idx);
-    assert!(plan.source_wire.is_valid());
-    // Driver and sink share a wire.
-    assert!(!plan.sink_routes.is_empty());
-    for sr in &plan.sink_routes {
-        assert!(sr.pips.is_empty(), "same-pin route should have no PIPs");
-    }
 }
 
 #[test]
@@ -557,35 +422,50 @@ fn apply_route_plan_binds_wires() {
     assert!(ctx.net(net_idx).wires().contains_key(&dst_wire));
 }
 
-#[test]
-fn compute_then_apply_matches_route_net() {
-    let mut ctx1 = common::make_context();
-    let mut ctx2 = common::make_context();
+#[rstest]
+#[case::no_path(RouterError::NoPath("my_net".to_owned()), "Failed to route net my_net: no path found")]
+#[case::nroute(
+    RouterError::Congestion(100, Congested::OverusedNodes(5)),
+    "Routing failed after 100 iterations, 5 routing nodes still overused"
+)]
+#[case::raster(
+    RouterError::Congestion(100, Congested::Tiles(5)),
+    "Routing failed after 100 iterations, 5 tiles still congested"
+)]
+#[case::generic(RouterError::Generic("oops".to_owned()), "Router error: oops")]
+fn a_router_error_names_its_cause(#[case] error: RouterError, #[case] text: &str) {
+    assert_eq!(error.to_string(), text);
+}
 
-    // Driver and sink on the same BEL pin.
-    for ctx in [&mut ctx1, &mut ctx2] {
-        let lut_type = ctx.id("LUT6");
-        let port = ctx.id("I0");
-        let cell_idx = ctx.design.add_cell(ctx.id("cell_a"), lut_type);
-        ctx.design.cell_edit(cell_idx).add_port(port, PortType::Out);
-        ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-        let net_idx = ctx.design.add_net(ctx.id("test_net"));
-        ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
-        ctx.design.net_edit(net_idx).add_user(cell_idx, port);
-    }
+#[rstest]
+#[case::ground("$PACKER_GND_NET", "X1Y1/GND")]
+#[case::power("$PACKER_VCC_NET", "X1Y1/VCC")]
+fn a_constant_net_searches_from_a_tied_wire_outside_its_driver_tile(
+    #[case] net: &str,
+    #[case] tied: &str,
+) {
+    let mut ctx = common::make_example_context();
+    ctx.populate_bel_buckets();
+    pack_constants(&mut ctx).expect("the example chipdb has constant driver BELs");
+    let net = ctx
+        .design
+        .net_by_name(ctx.id(net))
+        .expect("pack_constants adds the net");
+    let wire = |name: &str| ctx.chipdb().wire_by_name(name).expect("example wire");
 
-    let penalty = FxHashMap::default();
-    let net_idx = ctx1.design.net_by_name(ctx1.id("test_net")).unwrap();
+    let path = astar_route(
+        &ctx,
+        &MazeQuery {
+            net,
+            src_wires: &wire_set(&[wire(tied)]),
+            dst_wire: wire("X1Y1/L0_I2"),
+            wire_penalty: &FxHashMap::default(),
+            bbox: None,
+            lookahead: Some(&Lookahead::build(&ctx)),
+            visit_limit: None,
+        },
+    )
+    .expect("the tied wire reaches the LUT input");
 
-    let plan = compute_route_r1(&ctx1, net_idx, &penalty, 0, 50, None).unwrap();
-    if plan.source_wire.is_valid() {
-        apply_route_plan(&mut ctx1, &plan).unwrap();
-    }
-
-    let net_idx2 = ctx2.design.net_by_name(ctx2.id("test_net")).unwrap();
-    route_net(&mut ctx2, net_idx2, &penalty).unwrap();
-
-    let wires1: FxHashSet<WireId> = ctx1.net(net_idx).wire_ids().collect();
-    let wires2: FxHashSet<WireId> = ctx2.net(net_idx2).wire_ids().collect();
-    assert_eq!(wires1, wires2);
+    assert_eq!(ctx.chipdb().pip_src_wire(path[0]), wire(tied));
 }

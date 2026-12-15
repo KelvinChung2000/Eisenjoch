@@ -26,7 +26,6 @@ use ::eisenjoch::placer::{
 };
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
-use ::eisenjoch::router::router1::{Router1, Router1Cfg};
 use ::eisenjoch::router::RouterKind;
 use ::eisenjoch::sta::{
     routed_back_annotation, CritNorm, Criticality, InterconnectModel, InterconnectStage,
@@ -390,14 +389,14 @@ impl PyContext {
     /// Run a router on the design.
     ///
     /// Args:
-    ///     router: Router name ("router1", "nroute", "raster", "corridor", or "native-router2").
+    ///     router: Router name ("nroute", "raster", "corridor", or "native-router2").
     ///     bb_margin: Bounding box margin in tiles for A* pruning. Default 3.
-    ///     max_iterations: Max routing iterations. Router1 default 500, nRoute default 50.
+    ///     max_iterations: Max routing iterations. nRoute default 50.
     ///     skip_unplaced: If true, skip nets whose driver cell is not placed. Default false.
     ///     timing_driven: Weight each connection's delay by its STA criticality (nroute only). Default false.
     ///     native_binary: Path to Python-enabled nextpnr-generic for native-router2.
     ///     seed: Native router2 seed.
-    #[pyo3(signature = (*, router="router1", bb_margin=None, max_iterations=None, skip_unplaced=false, timing_driven=false, native_binary=None, seed=1))]
+    #[pyo3(signature = (*, router="nroute", bb_margin=None, max_iterations=None, skip_unplaced=false, timing_driven=false, native_binary=None, seed=1))]
     #[allow(clippy::too_many_arguments)]
     fn route(
         &mut self,
@@ -435,18 +434,6 @@ impl PyContext {
                     seed,
                 )
                 .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {e:#}")))
-            }
-            RouterKind::Router1 => {
-                let mut cfg = Router1Cfg::default();
-                if let Some(margin) = bb_margin {
-                    cfg.bb_margin = margin;
-                }
-                if let Some(iters) = max_iterations {
-                    cfg.max_iterations = iters;
-                }
-                let nets = routable_nets(&self.ctx, skip_unplaced);
-                route(&mut self.ctx, &Router1, &cfg, &nets)
-                    .map_err(|e| PyRuntimeError::new_err(format!("Router1 error: {}", e)))
             }
             RouterKind::NRoute => {
                 let mut cfg = NRouteCfg {

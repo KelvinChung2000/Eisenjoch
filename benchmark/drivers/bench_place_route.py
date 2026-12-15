@@ -52,10 +52,9 @@ def run_one(chipdb_path, json_path, placer_name, seed=1, max_iters=None):
     max_density = ctx.placement_density(window=10)["max_density"]
     pre_route_cong = ctx.congestion_estimate(threshold=0.5)["max_congestion"]
 
-    # Few router1 iterations to bound runtime.
     t1 = time.time()
     try:
-        ctx.route(router="router1", max_iterations=50)
+        ctx.route(router="nroute", max_iterations=50)
         route_ok = True
     except (ValueError, RuntimeError) as e:
         route_ok = False

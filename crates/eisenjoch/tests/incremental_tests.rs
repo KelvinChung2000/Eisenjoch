@@ -4,7 +4,7 @@ use eisenjoch::checkpoint;
 use eisenjoch::placer::heap::PlacerHeapCfg;
 use eisenjoch::placer::sa::PlacerSaCfg;
 use eisenjoch::placer::{Placer, PlacerHeap, PlacerSa};
-use eisenjoch::router::router1::{Router1, Router1Cfg};
+use eisenjoch::router::nroute::{NRoute, NRouteCfg};
 use eisenjoch::router::Router;
 
 #[test]
@@ -60,20 +60,20 @@ fn sa_place_cells_places_only_target() {
 }
 
 #[test]
-fn router1_route_net_on_empty_design() {
+fn nroute_route_net_on_empty_design() {
     // The synthetic chipdb has no BEL pin wires, so only an empty design can route.
     let mut ctx = common::make_context();
-    let cfg = Router1Cfg::default();
-    Router1
+    let cfg = NRouteCfg::default();
+    NRoute
         .route(&mut ctx, &cfg)
         .expect("routing empty design should succeed");
 }
 
 #[test]
-fn router1_route_nets_empty() {
+fn nroute_route_nets_empty() {
     let mut ctx = common::make_context();
-    let cfg = Router1Cfg::default();
-    Router1
+    let cfg = NRouteCfg::default();
+    NRoute
         .route_nets(&mut ctx, &cfg, &[])
         .expect("route_nets with empty list should succeed");
 }

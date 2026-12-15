@@ -11,7 +11,6 @@ class Placer(StrEnum):
 
 
 class Router(StrEnum):
-    ROUTER1 = "router1"
     NROUTE = "nroute"
     RASTER = "raster"
     CORRIDOR = "corridor"

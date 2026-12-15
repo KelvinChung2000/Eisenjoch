@@ -6,11 +6,10 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::NetId;
-use eisenjoch::router::net::{collect_sink_wires, resolve_source_wire, source_wire_const_value};
+use eisenjoch::router::net::{collect_sink_wires, resolve_source_wire};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::raster::RasterRouterCfg;
-use eisenjoch::router::router1::Router1Cfg;
-use eisenjoch::router::{NRoute, RasterRouter, Router, Router1, RouterError};
+use eisenjoch::router::{NRoute, RasterRouter, Router, RouterError};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -65,19 +64,6 @@ fn placed_nets(ctx: &Context) -> Vec<NetId> {
                 && net.num_users() > 0
                 && net.driver().is_some_and(|d| d.is_valid() && placed(d.cell))
                 && net.users().iter().all(|u| u.is_valid() && placed(u.cell))
-        })
-        .collect()
-}
-
-/// The placed nets not driven from a constant wire.
-fn placed_signal_nets(ctx: &Context) -> Vec<NetId> {
-    placed_nets(ctx)
-        .into_iter()
-        .filter(|&n| {
-            let source = resolve_source_wire(ctx, n)
-                .expect("a placed net resolves its source")
-                .expect("a placed net has a source wire");
-            source_wire_const_value(ctx, source) == 0
         })
         .collect()
 }
@@ -204,25 +190,6 @@ fn route_and_check<R: Router>(
         );
     }
     (c, result)
-}
-
-#[test]
-fn router1_returns_ok_only_with_every_sink_connected() {
-    // No constant net routes on this fabric. Leaving them out keeps Router1
-    // from stopping on their NoPath before it binds the signal nets.
-    let (c, result) = route_and_check(
-        &Router1,
-        &Router1Cfg::default(),
-        "router1",
-        false,
-        placed_signal_nets,
-    );
-    assert!(
-        result.is_err() || c.sinks_connected == c.sinks,
-        "router1 returned Ok with {} of {} sinks connected",
-        c.sinks_connected,
-        c.sinks
-    );
 }
 
 #[test]

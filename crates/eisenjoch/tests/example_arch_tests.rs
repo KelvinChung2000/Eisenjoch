@@ -10,8 +10,8 @@ use eisenjoch::context::{BelPin, Context};
 use eisenjoch::netlist::CellId;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::read_packed;
-use eisenjoch::router::router1::Router1Cfg;
-use eisenjoch::router::{Router, Router1};
+use eisenjoch::router::nroute::NRouteCfg;
+use eisenjoch::router::{NRoute, Router};
 
 fn find_bel(ctx: &Context, bel_type: &str) -> BelId {
     ctx.chipdb()
@@ -1000,11 +1000,11 @@ fn route_single_net_on_real_chipdb() {
     assert!(ctx.bind_bel(driver_bel, cell0, PlaceStrength::Placer));
     assert!(ctx.bind_bel(consumers[0], cell1, PlaceStrength::Placer));
 
-    let router_cfg = Router1Cfg::default();
+    let router_cfg = NRouteCfg::default();
     let net_name = ctx.id("net_0");
     let net_idx = ctx.design.net_by_name(net_name).unwrap();
 
-    Router1
+    NRoute
         .route_net(&mut ctx, &router_cfg, net_idx)
         .expect("routing single net should succeed");
 
@@ -1029,11 +1029,11 @@ fn route_nets_subset() {
         assert!(ctx.bind_bel(consumer_bel, cell_idx, PlaceStrength::Placer));
     }
 
-    let router_cfg = Router1Cfg::default();
+    let router_cfg = NRouteCfg::default();
     let net_name = ctx.id("net_0");
     let net_idx = ctx.design.net_by_name(net_name).unwrap();
 
-    Router1
+    NRoute
         .route_nets(&mut ctx, &router_cfg, &[net_idx])
         .expect("routing net subset should succeed");
 
@@ -1058,8 +1058,8 @@ fn route_all_via_trait() {
         assert!(ctx.bind_bel(consumer_bel, cell_idx, PlaceStrength::Placer));
     }
 
-    let router_cfg = Router1Cfg::default();
-    Router1
+    let router_cfg = NRouteCfg::default();
+    NRoute
         .route(&mut ctx, &router_cfg)
         .expect("full routing should succeed");
 
@@ -1154,8 +1154,8 @@ fn pin_access_legalization_uses_the_dedicated_lut_to_ff_pip() {
         (loc.x, loc.y, loc.z + 1)
     );
     let net = ctx.design.net_by_name(ctx.id("link")).unwrap();
-    Router1
-        .route_net(&mut ctx, &Router1Cfg::default(), net)
+    NRoute
+        .route_net(&mut ctx, &NRouteCfg::default(), net)
         .unwrap();
     eisenjoch::router::validate::validate_all_routed(&ctx).unwrap();
     assert_eq!(

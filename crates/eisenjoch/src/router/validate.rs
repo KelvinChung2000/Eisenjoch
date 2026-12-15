@@ -629,23 +629,3 @@ pub fn diagnose_unroutable_net(
     }
     failed
 }
-
-pub fn find_congested_wires(ctx: &Context) -> Vec<WireId> {
-    let mut wire_usage: FxHashMap<WireId, u32> = FxHashMap::default();
-
-    for net_idx in ctx.design.iter_net_indices() {
-        let net = ctx.net(net_idx);
-        if !net.is_alive() {
-            continue;
-        }
-        for &wire in net.wires().keys() {
-            *wire_usage.entry(wire).or_default() += 1;
-        }
-    }
-
-    wire_usage
-        .into_iter()
-        .filter(|&(_, count)| count > 1)
-        .map(|(wire, _)| wire)
-        .collect()
-}

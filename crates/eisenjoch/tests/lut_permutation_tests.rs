@@ -16,9 +16,8 @@ use eisenjoch::router::lut_permutation::{
 };
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::nroute::NRouteCfg;
-use eisenjoch::router::router1::Router1Cfg;
 use eisenjoch::router::validate::validate_all_routed;
-use eisenjoch::router::{route, NRoute, Router, Router1};
+use eisenjoch::router::{route, NRoute, Router};
 use rstest::rstest;
 use rustc_hash::FxHashMap;
 
@@ -287,13 +286,12 @@ fn routed_permutations_move_onto_their_tile_inputs() {
 #[derive(Clone, Copy, Debug)]
 enum RouterKind {
     NRoute,
-    Router1,
 }
 
 #[rstest]
 #[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
 fn the_route_entry_moves_lut_inputs_onto_their_routed_pins(
-    #[values(RouterKind::NRoute, RouterKind::Router1)] router: RouterKind,
+    #[values(RouterKind::NRoute)] router: RouterKind,
 ) {
     let mut ctx = common::xc7a50t();
     let sink = place(&mut ctx, "sink", SINK_LUT6);
@@ -307,7 +305,6 @@ fn the_route_entry_moves_lut_inputs_onto_their_routed_pins(
     let nets = collect_routable_nets(&ctx);
     match router {
         RouterKind::NRoute => route(&mut ctx, &NRoute, &NRouteCfg::default(), &nets),
-        RouterKind::Router1 => route(&mut ctx, &Router1, &Router1Cfg::default(), &nets),
     }
     .expect("route around the blocked tile input");
 

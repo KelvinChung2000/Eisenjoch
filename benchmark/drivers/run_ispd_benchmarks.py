@@ -74,9 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--placer", default="heap", choices=["heap", "sa", "opt_trans", "electro"]
     )
-    parser.add_argument(
-        "--router", default="router1", choices=["router1", "nroute", "raster"]
-    )
+    parser.add_argument("--router", default="nroute", choices=["nroute", "raster"])
     parser.add_argument(
         "--size", default=None, help="Override synthetic chipdb size NxN"
     )

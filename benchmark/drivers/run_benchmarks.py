@@ -412,8 +412,8 @@ def main():
     )
     parser.add_argument(
         "--router",
-        default="router1",
-        choices=["router1", "nroute"],
+        default="nroute",
+        choices=["nroute", "raster"],
         help="Router algorithm",
     )
     parser.add_argument(

@@ -59,8 +59,8 @@ path = "tests/heap_tests.rs"
 required-features = ["test-utils"]
 
 [[test]]
-name = "router1_tests"
-path = "tests/router1_tests.rs"
+name = "router_shared_tests"
+path = "tests/router_shared_tests.rs"
 required-features = ["test-utils"]
 
 [[test]]
