@@ -430,7 +430,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
 }
 
 /// A constant net's chain may end at any tile's tied wire with the same
-/// `const_value`, not only the driver's; see `find_local_const_pip`.
+/// `const_value`, not only the driver's.
 fn is_tied_const_anchor(chipdb: &ChipDb, net: &Net<'_>, wire: WireId, const_value: i32) -> bool {
     const_value != 0
         && chipdb.wire_info(wire).const_value == const_value

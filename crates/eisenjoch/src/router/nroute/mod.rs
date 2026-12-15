@@ -7,8 +7,8 @@ pub mod profile;
 pub mod reverse_arcs;
 pub mod two_heap;
 
-use crate::chipdb::{ChipDb, PipId, WireId};
-use crate::common::{DelayT, PlaceStrength};
+use crate::chipdb::{PipId, WireId};
+use crate::common::DelayT;
 use crate::context::Context;
 use crate::live::{LiveProgress, LiveRouting, PlannedNet};
 use crate::metrics::{compute_bbox, BoundingBox};
@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 
 use super::negotiation::{NegotiationCfg, NegotiationState};
 use super::net::{
-    apply_route_plan, collect_routable_nets, collect_sink_wires, commit_error, resolve_source_wire,
-    source_wire_const_value, RoutePlan, SinkRoute,
+    apply_route_plan, collect_sink_wires, commit_error, constant_roots, net_tree, path_wires,
+    resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
 };
+use super::scope::RouteScope;
 use super::search::astar::{
     default_pip_cost, uphill_search_to, PathCost, PathCostModel, UphillGoal, VisitBudget,
 };
@@ -469,8 +470,7 @@ fn compute_route_nroute(
         mut sink_routes,
     } = partial;
     let bbox = compute_bbox(ctx, net, bb_margin);
-    let mut tree_wires: FxHashSet<WireId> = ctx.net(net).wire_ids().collect();
-    tree_wires.insert(source_wire);
+    let mut tree_wires = net_tree(ctx, net, source_wire);
     let const_val = source_wire_const_value(ctx, source_wire);
     let chipdb = ctx.chipdb();
     tree_wires.extend(
@@ -541,31 +541,6 @@ fn compute_route_nroute(
         source_wire,
         sink_routes,
     })
-}
-
-/// Every wire a source-to-sink pip chain holds, its root included.
-fn path_wires<'a>(chipdb: &'a ChipDb, pips: &'a [PipId]) -> impl Iterator<Item = WireId> + 'a {
-    pips.first()
-        .map(|&pip| chipdb.pip_src_wire(pip))
-        .into_iter()
-        .chain(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)))
-}
-
-fn constant_roots(ctx: &Context, plan: &RoutePlan) -> Vec<WireId> {
-    let chipdb = ctx.chipdb();
-    let const_val = source_wire_const_value(ctx, plan.source_wire);
-    if const_val == 0 {
-        return Vec::new();
-    }
-    let roots: FxHashSet<WireId> = plan
-        .sink_routes
-        .iter()
-        .filter_map(|route| route.pips.first())
-        .map(|&pip| chipdb.pip_src_wire(pip))
-        .filter(|&wire| wire != plan.source_wire && source_wire_const_value(ctx, wire) == const_val)
-        .filter(|&wire| ctx.wire_binding(wire).map(|(owner, _)| owner) != Some(plan.net))
-        .collect();
-    roots.into_iter().collect()
 }
 
 /// The canonical wire of every node the plan's tree holds, one per node.
@@ -821,24 +796,8 @@ impl Negotiation {
     fn commit(self, ctx: &mut Context) -> Result<(), RouterError> {
         let mut plans: Vec<NetPlan> = self.plans.into_values().collect();
         plans.sort_unstable_by_key(|planned| planned.plan.net);
-        for NetPlan {
-            plan,
-            constant_roots,
-            ..
-        } in plans
-        {
-            let rejected = |ctx: &Context, wire: WireId| RouterError::CommitRejected {
-                net: ctx.name_of(ctx.net(plan.net).name_id()).to_owned(),
-                wire: ctx.chipdb().wire_name(wire).to_owned(),
-            };
+        for NetPlan { plan, .. } in plans {
             apply_route_plan(ctx, &plan).map_err(|error| commit_error(ctx, plan.net, error))?;
-            for root in constant_roots {
-                ctx.try_bind_wire_node(root, plan.net, PlaceStrength::Strong)
-                    .map_err(|wire| rejected(ctx, wire))?;
-                ctx.design
-                    .net_edit(plan.net)
-                    .add_wire(root, None, PlaceStrength::Strong);
-            }
         }
         Ok(())
     }
@@ -1155,18 +1114,11 @@ pub struct NRouteReport {
     pub timing: Option<RoutedTiming>,
 }
 
-/// The source wire of each of `nets` with a driver. Fails before any search when a net
-/// repeats, since its usage would count twice, or when another net holds a source wire,
-/// since that net's plan could never commit.
+/// The source wire of each of `nets` with a driver. Fails before any search when another net
+/// holds a source wire, since that net's plan could never commit.
 fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, RouterError> {
     let mut sources = Vec::with_capacity(nets.len());
-    let mut seen = FxHashSet::default();
     for &net in nets {
-        if !seen.insert(net) {
-            return Err(RouterError::RepeatedNet(
-                ctx.name_of(ctx.net(net).name_id()).to_owned(),
-            ));
-        }
         let Some(source) = resolve_source_wire(ctx, net)? else {
             continue;
         };
@@ -1186,9 +1138,20 @@ fn net_sources(ctx: &Context, nets: &[NetId]) -> Result<Vec<(NetId, WireId)>, Ro
 pub struct NRoute;
 
 impl NRoute {
+    /// [`Router::route_nets`](super::Router::route_nets) that reports each pass.
+    pub fn route_nets_report(
+        &self,
+        ctx: &mut Context,
+        cfg: &NRouteCfg,
+        nets: &[NetId],
+    ) -> Result<NRouteReport, RouterError> {
+        RouteScope::new(ctx, nets)?
+            .attempt(ctx, |ctx, scope| self.negotiate(ctx, cfg, scope.nets()))
+    }
+
     /// Route the unrouted sinks of `nets` to convergence, growing each net
     /// from the wires it already holds, bind them, and report each pass.
-    pub fn route_nets_report(
+    fn negotiate(
         &self,
         ctx: &mut Context,
         cfg: &NRouteCfg,
@@ -1381,27 +1344,13 @@ impl NRoute {
 impl super::Router for NRoute {
     type Config = NRouteCfg;
 
-    fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError> {
-        let nets = collect_routable_nets(ctx);
-        self.route_nets(ctx, cfg, &nets)
-    }
-
-    fn route_net(
+    fn route_scope(
         &self,
         ctx: &mut Context,
         cfg: &Self::Config,
-        net: NetId,
+        scope: &RouteScope,
     ) -> Result<(), RouterError> {
-        self.route_nets(ctx, cfg, &[net])
-    }
-
-    fn route_nets(
-        &self,
-        ctx: &mut Context,
-        cfg: &Self::Config,
-        nets: &[NetId],
-    ) -> Result<(), RouterError> {
-        self.route_nets_report(ctx, cfg, nets).map(|_| ())
+        self.negotiate(ctx, cfg, scope.nets()).map(|_| ())
     }
 }
 

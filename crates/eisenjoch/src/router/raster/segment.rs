@@ -9,6 +9,7 @@ use crate::netlist::NetId;
 use rustc_hash::FxHashSet;
 
 use super::corridor::CongestionMap;
+use crate::router::net::is_taken;
 use crate::router::search::astar::{
     astar_search, default_pip_cost, reconstruct_path_to, AStarExit, AStarOptions, PathCost,
     PathCostModel, VisitBudget,
@@ -37,8 +38,7 @@ impl<'a> PathCostModel for RasterCostModel<'a> {
     }
 
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        ctx.wire_binding(wire)
-            .is_some_and(|(owner, _)| owner != self.net)
+        is_taken(ctx, wire, self.net)
     }
 
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
@@ -177,6 +177,7 @@ fn decompose_segments(path: &[(i32, i32)]) -> Vec<(usize, usize)> {
 }
 
 struct SegmentCostModel<'a> {
+    net: NetId,
     bboxes: &'a [BoundingBox],
     cong: &'a CongestionMap,
     cong_weight: f32,
@@ -187,6 +188,9 @@ struct SegmentCostModel<'a> {
 impl<'a> PathCostModel for SegmentCostModel<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         default_pip_cost(ctx, pip)
+    }
+    fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
+        is_taken(ctx, wire, self.net)
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         (self.cong_weight * self.cong.history_at(wire.tile())) as DelayT
@@ -247,6 +251,7 @@ fn node_touches_tile(chipdb: &crate::chipdb::ChipDb, wire: WireId, tile: i32) ->
 }
 
 struct SegmentGoal {
+    net: NetId,
     tile: i32,
     sink: Option<WireId>,
 }
@@ -264,6 +269,7 @@ fn segment_astar(
     max_expansions: usize,
 ) -> Option<(Vec<PipId>, WireId)> {
     let &SegmentGoal {
+        net,
         tile: target_tile,
         sink: final_dst,
     } = goal;
@@ -280,6 +286,7 @@ fn segment_astar(
     }
 
     let model = SegmentCostModel {
+        net,
         bboxes,
         cong,
         cong_weight,
@@ -319,13 +326,19 @@ fn segment_astar(
 /// budget, for same-tile or short routes.
 pub(super) fn local_route(
     ctx: &Context,
+    net: NetId,
     src_wires: &FxHashSet<WireId>,
     dst_wire: WireId,
 ) -> Option<Vec<PipId>> {
-    struct LocalModel;
+    struct LocalModel {
+        net: NetId,
+    }
     impl PathCostModel for LocalModel {
         fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
             default_pip_cost(ctx, pip)
+        }
+        fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
+            is_taken(ctx, wire, self.net)
         }
         fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
             let chipdb = ctx.chipdb();
@@ -340,11 +353,12 @@ pub(super) fn local_route(
         retain_trace: false,
         stop_on_first_touch: false,
     };
-    astar_search(ctx, &LocalModel, src_wires, dst_wire, &opts).path
+    astar_search(ctx, &LocalModel { net }, src_wires, dst_wire, &opts).path
 }
 
 pub(super) fn segment_route(
     ctx: &Context,
+    net: NetId,
     src_wires: &FxHashSet<WireId>,
     dst_wire: WireId,
     path: &[(i32, i32)],
@@ -358,7 +372,7 @@ pub(super) fn segment_route(
     }
 
     if path.len() < 2 {
-        return local_route(ctx, src_wires, dst_wire);
+        return local_route(ctx, net, src_wires, dst_wire);
     }
 
     let segments = decompose_segments(path);
@@ -373,6 +387,7 @@ pub(super) fn segment_route(
 
         let (tx, ty) = path[end];
         let goal = SegmentGoal {
+            net,
             tile: chipdb.tile_by_xy(tx, ty),
             sink: if is_last { Some(dst_wire) } else { None },
         };

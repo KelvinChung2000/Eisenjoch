@@ -20,7 +20,7 @@ use eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use eisenjoch::placer::Placer;
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
-use eisenjoch::router::Router;
+use eisenjoch::router::{RouteScope, Router};
 use std::env;
 use std::path::Path;
 use std::time::Instant;
@@ -198,7 +198,8 @@ fn main() {
         ..RasterRouterCfg::default()
     };
     let t_route = Instant::now();
-    let outcome = RasterRouter.route_nets(&mut ctx, &cfg, &nets);
+    let scope = RouteScope::new(&ctx, &nets).expect("each net is listed once");
+    let outcome = RasterRouter.route_scope(&mut ctx, &cfg, &scope);
     let route_secs = t_route.elapsed().as_secs_f64();
 
     // An unrouted design is a measurement, not a crash.

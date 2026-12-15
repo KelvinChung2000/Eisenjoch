@@ -4,6 +4,7 @@
 //!   (and the placer's routability check) searches with.
 //! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
 //!   PathFinder congestion state and post-route checks the routers share.
+//! - [`Router`] is what a router implements and [`scope`] is what one request may change.
 //! - [`tie_off`] binds a constant net onto a wire no sink needs and configures unused BELs.
 //! - [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
 //!   design-level caller routes through; [`edit`] makes
@@ -17,6 +18,7 @@ pub mod negotiation;
 pub mod net;
 pub mod nroute;
 pub mod raster;
+pub mod scope;
 pub mod search;
 pub mod tie_off;
 pub mod timing_refine;
@@ -25,12 +27,14 @@ pub mod validate;
 pub use negotiation::{NegotiationCfg, NegotiationState};
 pub use nroute::NRoute;
 pub use raster::RasterRouter;
+pub use scope::RouteScope;
 
 use crate::chipdb::PipId;
 use crate::common::DelayT;
 use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::NetId;
 use lut_permutation::{fixup_lut_permutations, LutPermutationError};
+use net::collect_routable_nets;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr, strum::VariantNames,
@@ -136,52 +140,64 @@ pub enum RouterError {
 pub trait Router {
     type Config;
 
-    /// Routes every unrouted net.
-    fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError>;
-
-    /// Routes one net for incremental flows; the default reports it unsupported.
-    fn route_net(
+    /// Connects every sink of the scope's nets, growing each net from the wires it holds and
+    /// ripping up only wires that [`RouteScope::can_rip`] allows. It may fail with partial
+    /// trees bound, since [`Self::route_nets`] undoes them.
+    fn route_scope(
         &self,
         ctx: &mut Context,
         cfg: &Self::Config,
-        net: NetId,
-    ) -> Result<(), RouterError> {
-        let _ = (ctx, cfg, net);
-        Err(RouterError::Generic(
-            "incremental routing not supported by this algorithm".into(),
-        ))
-    }
+        scope: &RouteScope,
+    ) -> Result<(), RouterError>;
 
+    /// Connects every sink of `nets`, keeping every wire that is bound when it starts. An
+    /// error leaves every net as it was.
     fn route_nets(
         &self,
         ctx: &mut Context,
         cfg: &Self::Config,
         nets: &[NetId],
     ) -> Result<(), RouterError> {
-        for &net in nets {
-            self.route_net(ctx, cfg, net)?;
-        }
-        Ok(())
+        RouteScope::new(ctx, nets)?.attempt(ctx, |ctx, scope| self.route_scope(ctx, cfg, scope))
+    }
+
+    /// [`Self::route_nets`] for one net.
+    fn route_net(
+        &self,
+        ctx: &mut Context,
+        cfg: &Self::Config,
+        net: NetId,
+    ) -> Result<(), RouterError> {
+        self.route_nets(ctx, cfg, &[net])
+    }
+
+    /// [`Self::route_nets`] for every net with a driver and a user.
+    fn route(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), RouterError> {
+        let nets = collect_routable_nets(ctx);
+        self.route_nets(ctx, cfg, &nets)
     }
 }
 
 /// Route `nets` with `router`, then on the xilinx uarch move LUT inputs onto their routed pins
 /// with [`fixup_lut_permutations`], then check the trees of `nets` with
-/// [`validate::validate_nets`]. Fails with the router's, the fixup's or the validator's error.
+/// [`validate::validate_nets`]. Fails with the router's, the fixup's or the validator's error,
+/// leaving the trees of `nets` as they were.
 pub fn route<R: Router>(
     ctx: &mut Context,
     router: &R,
     cfg: &R::Config,
     nets: &[NetId],
 ) -> Result<(), RouterError> {
-    router.route_nets(ctx, cfg, nets)?;
-    if ctx.chipdb().uarch() == XILINX_UARCH {
-        let fixup = fixup_lut_permutations(ctx)?;
-        log::info!(
-            "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",
-            fixup.luts,
-            fixup.replaced_pips
-        );
-    }
-    validate::validate_nets(ctx, nets)
+    RouteScope::new(ctx, nets)?.attempt(ctx, |ctx, scope| {
+        router.route_scope(ctx, cfg, scope)?;
+        if ctx.chipdb().uarch() == XILINX_UARCH {
+            let fixup = fixup_lut_permutations(ctx)?;
+            log::info!(
+                "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",
+                fixup.luts,
+                fixup.replaced_pips
+            );
+        }
+        validate::validate_nets(ctx, scope.nets())
+    })
 }

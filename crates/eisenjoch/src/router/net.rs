@@ -1,11 +1,11 @@
 //! One net's route: the plan a router computes, binding and ripping it up in the
 //! context, and the source, sink and constant-network wires a router starts from.
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{ChipDb, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::{Context, PinWireFault};
-use crate::netlist::NetId;
-use rustc_hash::FxHashMap;
+use crate::netlist::{NetId, PipMap};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::hash_map::Entry;
 
 /// A net's computed route, before binding.
@@ -75,13 +75,54 @@ pub fn commit_error(ctx: &Context, net: NetId, error: BindError) -> super::Route
     }
 }
 
-/// Binds the plan atomically, or changes nothing and returns why not.
+/// Binds the plan and its [`constant_roots`] atomically, or changes nothing and returns why not.
 pub fn apply_route_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), BindError> {
+    let roots = constant_roots(ctx, plan);
+    if let Some(&taken) = roots.iter().find(|&&root| ctx.wire_binding(root).is_some()) {
+        return Err(BindError::Foreign(taken));
+    }
     let pips = plan
         .sink_routes
         .iter()
         .flat_map(|sink| sink.pips.iter().copied());
-    bind_net_tree(ctx, plan.net, plan.source_wire, pips)
+    bind_net_tree(ctx, plan.net, plan.source_wire, pips)?;
+    for root in roots {
+        ctx.bind_wire(root, plan.net, PlaceStrength::Strong);
+        ctx.design
+            .net_edit(plan.net)
+            .add_wire(root, None, PlaceStrength::Strong);
+    }
+    Ok(())
+}
+
+/// Every wire a source-to-sink pip chain holds, its root included.
+pub(crate) fn path_wires<'a>(
+    chipdb: &'a ChipDb,
+    pips: &'a [PipId],
+) -> impl Iterator<Item = WireId> + 'a {
+    pips.first()
+        .map(|&pip| chipdb.pip_src_wire(pip))
+        .into_iter()
+        .chain(pips.iter().map(|&pip| chipdb.pip_dst_wire(pip)))
+}
+
+/// The tied wires, other than the source, that a constant net's plan starts at and the net
+/// does not hold yet.
+pub(crate) fn constant_roots(ctx: &Context, plan: &RoutePlan) -> Vec<WireId> {
+    let chipdb = ctx.chipdb();
+    let const_val = source_wire_const_value(ctx, plan.source_wire);
+    if const_val == 0 {
+        return Vec::new();
+    }
+    let roots: FxHashSet<WireId> = plan
+        .sink_routes
+        .iter()
+        .filter_map(|route| route.pips.first())
+        .map(|&pip| chipdb.pip_src_wire(pip))
+        .filter(|&wire| wire != plan.source_wire && source_wire_const_value(ctx, wire) == const_val)
+        .filter(|&wire| ctx.wire_binding(wire).map(|(owner, _)| owner) != Some(plan.net))
+        .collect();
+    roots.into_iter().collect()
 }
 
 /// Binds `source_wire` and every pip of a routing tree to `net` atomically. It
@@ -214,21 +255,29 @@ pub fn source_wire_const_value(ctx: &Context, source_wire: WireId) -> i32 {
     ctx.chipdb().wire_info(source_wire).const_value
 }
 
-/// The uphill PIP from `sink` whose source is the switch matrix's tied wire with
-/// `const_value`, letting constant nets skip A*. `None` means no tied wire there;
-/// callers fall back to generic routing.
-pub fn find_local_const_pip(ctx: &Context, sink: WireId, const_value: i32) -> Option<PipId> {
-    let chipdb = ctx.chipdb();
-    let mut result: Option<PipId> = None;
-    chipdb.pips_uphill_cb(sink, |pip| {
-        if result.is_none()
-            && ctx.check_pip_avail(pip)
-            && chipdb.wire_info(chipdb.pip_src_wire(pip)).const_value == const_value
-        {
-            result = Some(pip);
-        }
-    });
-    result
+/// The value of the constant net `net`, or `None` for a net whose driver wire is not tied.
+pub(crate) fn net_const_value(
+    ctx: &Context,
+    net: NetId,
+) -> Result<Option<i32>, super::RouterError> {
+    let source = resolve_source_wire(ctx, net)?;
+    Ok(source
+        .map(|wire| source_wire_const_value(ctx, wire))
+        .filter(|&value| value != 0))
+}
+
+/// True iff a net other than `net` is bound to `wire`.
+pub(crate) fn is_taken(ctx: &Context, wire: WireId, net: NetId) -> bool {
+    ctx.wire_binding(wire)
+        .is_some_and(|(owner, _)| owner != net)
+}
+
+/// The wires a search may grow `net` from: those it holds and `source_wire`.
+pub(crate) fn net_tree(ctx: &Context, net: NetId, source_wire: WireId) -> FxHashSet<WireId> {
+    ctx.net(net)
+        .wire_ids()
+        .chain(std::iter::once(source_wire))
+        .collect()
 }
 
 /// True iff `net`'s placed driver sits on a BEL the chipdb flags global
@@ -259,38 +308,32 @@ pub(crate) fn net_fully_routed(ctx: &Context, net_id: NetId) -> bool {
     true
 }
 
-/// A net's wire/pip pairs, enough to restore it after a failed rip-up and retry;
-/// node-equivalent wires are re-derived at restore time.
+/// A net's routing tree, enough to restore it after a failed rip-up and retry.
 pub(crate) struct NetSnapshot {
     pub(crate) net: NetId,
-    pub(crate) wires: Vec<(WireId, Option<PipId>)>,
+    pub(crate) wires: FxHashMap<WireId, PipMap>,
 }
 
 pub(crate) fn snapshot_net(ctx: &Context, net: NetId) -> NetSnapshot {
-    let wires: Vec<(WireId, Option<PipId>)> = ctx
+    let wires = ctx
         .net(net)
         .wires()
         .iter()
-        .map(|(&w, pm)| (w, pm.pip))
+        .map(|(&wire, entry)| (wire, entry.clone()))
         .collect();
     NetSnapshot { net, wires }
 }
 
-/// False if a wire cannot be re-bound, which means corrupted state: a hard error.
-pub(crate) fn restore_net(ctx: &mut Context, snap: &NetSnapshot) -> bool {
-    for (wire, pip) in &snap.wires {
-        if ctx
-            .try_bind_wire_node(*wire, snap.net, PlaceStrength::Strong)
-            .is_err()
-        {
-            return false;
+/// Binds the snapshot's wires and pips at their old strengths. Panics if another net took one
+/// since, which a router that unroutes what it bound cannot cause.
+pub(crate) fn restore_net(ctx: &mut Context, snapshot: &NetSnapshot) {
+    let net = snapshot.net;
+    for (&wire, &PipMap { pip, strength }) in &snapshot.wires {
+        ctx.try_bind_wire_node(wire, net, strength)
+            .unwrap_or_else(|wire| panic!("another net took {wire:?} from {net:?}"));
+        if let Some(pip) = pip {
+            ctx.bind_pip(pip, net, strength);
         }
-        if let Some(p) = pip {
-            ctx.bind_pip(*p, snap.net, PlaceStrength::Strong);
-        }
-        ctx.design
-            .net_edit(snap.net)
-            .add_wire(*wire, *pip, PlaceStrength::Strong);
+        ctx.design.net_edit(net).add_wire(wire, pip, strength);
     }
-    true
 }

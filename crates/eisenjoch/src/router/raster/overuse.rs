@@ -16,13 +16,13 @@ use super::{
     NET_DEADLINE_PER_SINK_MS, PROGRESS_EVERY_NETS, PROGRESS_INTERVAL,
 };
 use crate::router::net::{
-    apply_route_plan, collect_sink_wires, is_global_net, resolve_source_wire,
+    apply_route_plan, collect_sink_wires, is_global_net, is_taken, net_tree, resolve_source_wire,
     source_wire_const_value, RoutePlan, SinkRoute,
 };
+use crate::router::scope::RouteScope;
 use crate::router::search::astar::{
     astar_search, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
-use crate::router::validate::validate_all_routed;
 use crate::router::RouterError;
 
 /// Fixed-point scale on every term of the over-use cost model, so prices
@@ -177,6 +177,10 @@ impl<'a> PathCostModel for OveruseCostModel<'a> {
         )
     }
 
+    fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
+        is_taken(ctx, wire, self.net)
+    }
+
     fn bboxes(&self) -> &[BoundingBox] {
         match self.bbox {
             Some(bb) => std::slice::from_ref(bb),
@@ -225,7 +229,7 @@ fn plan_net_overuse(
 ) -> PlanOutcome {
     let chipdb = ctx.chipdb();
     let sink_wires =
-        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
     if sink_wires.is_empty() {
         return PlanOutcome {
             plan: RoutePlan {
@@ -246,8 +250,7 @@ fn plan_net_overuse(
     // Lazy: most nets have no escalated sink.
     let mut net_wide_bbox: Option<BoundingBox> = None;
 
-    let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
-    tree_wires.insert(source_wire);
+    let mut tree_wires = net_tree(ctx, net, source_wire);
 
     let (src_x, src_y) = chipdb.tile_xy(source_wire.tile());
     let mut remaining_sinks: Vec<(WireId, i32, i32)> = sink_wires
@@ -378,8 +381,9 @@ fn record_sink_outcomes(
 pub(super) fn route_nets_overuse(
     ctx: &mut Context,
     cfg: &RasterRouterCfg,
-    nets: &[NetId],
+    scope: &RouteScope,
 ) -> Result<(), RouterError> {
+    let nets = scope.nets();
     let env_f32 = |name: &str, default: f32| crate::env::var::<f32>(name).unwrap_or(default);
     let present0 = env_f32("EISENJOCH_ROUTE_PRESENT", 0.5);
     let growth = env_f32("EISENJOCH_ROUTE_PRESENT_GROWTH", 1.4);
@@ -471,7 +475,10 @@ pub(super) fn route_nets_overuse(
     let mut negotiable_nets: Vec<NetId> = Vec::new();
     for &net in nets {
         if let Ok(Some(w)) = resolve_source_wire(ctx, net) {
-            if source_wire_const_value(ctx, w) == 0 && !is_global_net(ctx, net) {
+            if source_wire_const_value(ctx, w) == 0
+                && !is_global_net(ctx, net)
+                && needs_routing(ctx, net)
+            {
                 negotiable_nets.push(net);
             }
         }
@@ -906,19 +913,11 @@ pub(super) fn route_nets_overuse(
         t_all.elapsed().as_secs_f64(),
     );
 
-    let finish: Vec<NetId> = nets
-        .iter()
-        .copied()
-        .filter(|&n| needs_routing(ctx, n))
-        .collect();
-    if finish.is_empty() {
-        return validate_all_routed(ctx);
-    }
     eprintln!(
         "RasterRouter[overuse]: {} nets to the exclusive finisher",
-        finish.len()
+        nets.iter().filter(|&&n| needs_routing(ctx, n)).count()
     );
     let mut fcfg = cfg.clone();
     fcfg.overuse = false;
-    route_nets_exclusive(ctx, &fcfg, &finish)
+    route_nets_exclusive(ctx, &fcfg, scope)
 }

@@ -8,10 +8,12 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::netlist::NetId;
+use crate::router::net::{is_taken, net_const_value};
+use crate::router::scope::RouteScope;
 
 use super::astar::{
-    astar_search, default_pip_cost, AStarExit, AStarOptions, AStarTrace, PathCost, PathCostModel,
-    VisitBudget,
+    astar_search, default_pip_cost, uphill_search_to, AStarExit, AStarOptions, AStarResult,
+    AStarTrace, PathCost, PathCostModel, UphillGoal, VisitBudget,
 };
 use super::lookahead::{Lookahead, LookaheadClass, UNKNOWN_CLASS};
 
@@ -41,13 +43,13 @@ pub(crate) fn driver_class_for_net(
     la.class_for_bel_type(bel_type_id).unwrap_or(UNKNOWN_CLASS)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SearchMode {
+#[derive(Clone, Copy)]
+enum SearchMode<'a> {
     /// Binding-aware search for a path the caller may commit.
     Commit,
-    /// Ignore bindings so the scoped rip-up sees the shortest corridor and can
-    /// name the nets blocking it.
-    Explore,
+    /// Cross the wires the scope can rip up, so the scoped rip-up sees the shortest
+    /// corridor and can name the nets blocking it.
+    Explore(&'a RouteScope),
 }
 
 /// `pip_delay + 1` per PIP plus `wire_penalty`; the lookahead's `per_tile_cost` comes
@@ -60,7 +62,7 @@ struct MazeCostModel<'a> {
     net: NetId,
     /// Blocks wires this driver class cannot reach, e.g. the GCLK backbone for data nets.
     driver_class: LookaheadClass,
-    mode: SearchMode,
+    mode: SearchMode<'a>,
 }
 
 impl<'a> MazeCostModel<'a> {
@@ -70,7 +72,7 @@ impl<'a> MazeCostModel<'a> {
         wire_penalty: &'a FxHashMap<WireId, DelayT>,
         bbox: Option<&'a BoundingBox>,
         lookahead: Option<&'a Lookahead>,
-        mode: SearchMode,
+        mode: SearchMode<'a>,
     ) -> Self {
         let driver_class = driver_class_for_net(ctx, net, lookahead);
         Self {
@@ -88,7 +90,7 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
     fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
         // Explore mode uses uniform cost: non-uniform costs inflate visits through
         // stale re-pops, and the caller recomputes delay on the found path anyway.
-        if self.mode == SearchMode::Explore {
+        if matches!(self.mode, SearchMode::Explore(_)) {
             return 1;
         }
         match self.lookahead {
@@ -100,22 +102,22 @@ impl<'a> PathCostModel for MazeCostModel<'a> {
         self.wire_penalty.get(&wire).copied().unwrap_or(0)
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        // Explore mode skips the class gate: the reachability bitmap has false
-        // negatives that could hide a corridor, and explore paths are never committed.
-        if self.mode == SearchMode::Explore {
-            return false;
-        }
-        if let Some(la) = self.lookahead {
-            if !la.is_reachable(ctx.chipdb(), wire, self.driver_class) {
-                return true;
+        let taken = is_taken(ctx, wire, self.net);
+        match self.mode {
+            // The class gate has false negatives that could hide a corridor, and explore
+            // paths are never committed.
+            SearchMode::Explore(scope) => taken && !scope.can_rip(ctx, wire),
+            SearchMode::Commit => {
+                taken
+                    || self
+                        .lookahead
+                        .is_some_and(|la| !la.is_reachable(ctx.chipdb(), wire, self.driver_class))
             }
         }
-        ctx.wire_binding(wire)
-            .is_some_and(|(owner, _)| owner != self.net)
     }
     fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {
         // Explore mode is plain Dijkstra so the corridor probe never misses a real path.
-        if self.mode == SearchMode::Explore {
+        if matches!(self.mode, SearchMode::Explore(_)) {
             return 0;
         }
         let h = match self.lookahead {
@@ -155,7 +157,7 @@ impl MazeQuery<'_> {
         }
     }
 
-    fn cost_model<'q>(&'q self, ctx: &Context, mode: SearchMode) -> MazeCostModel<'q> {
+    fn cost_model<'q>(&'q self, ctx: &Context, mode: SearchMode<'q>) -> MazeCostModel<'q> {
         MazeCostModel::new(
             ctx,
             self.net,
@@ -164,6 +166,31 @@ impl MazeQuery<'_> {
             self.lookahead,
             mode,
         )
+    }
+
+    fn grow(&self, ctx: &Context, mode: SearchMode) -> AStarResult {
+        let model = self.cost_model(ctx, mode);
+        let const_value = net_const_value(ctx, self.net)
+            .expect("a net's driver wire resolves before its sinks are searched");
+        let Some(const_value) = const_value else {
+            return astar_search(
+                ctx,
+                &model,
+                self.src_wires,
+                self.dst_wire,
+                &self.options(false),
+            );
+        };
+        let start = |ctx: &Context, wire: WireId| {
+            if self.src_wires.contains(&wire) {
+                Some(UphillGoal::Held)
+            } else {
+                (ctx.chipdb().wire_info(wire).const_value == const_value)
+                    .then_some(UphillGoal::Claimed)
+            }
+        };
+        let budget = VisitBudget::limit_or_scaled(self.visit_limit);
+        uphill_search_to(ctx, &model, self.dst_wire, start, budget)
     }
 }
 
@@ -179,26 +206,21 @@ pub fn astar_route(ctx: &Context, query: &MazeQuery) -> Option<Vec<PipId>> {
     .path
 }
 
-/// [`astar_route`] ignoring bindings, so the path shows the shortest corridor and
-/// the nets that block it.
-pub fn astar_route_explore(ctx: &Context, query: &MazeQuery) -> Option<Vec<PipId>> {
-    astar_route_explore_exit(ctx, query).0
+/// [`astar_route`], except that a constant net may also start at any free wire tied to its
+/// value.
+pub fn astar_grow_net(ctx: &Context, query: &MazeQuery) -> Option<Vec<PipId>> {
+    query.grow(ctx, SearchMode::Commit).path
 }
 
-/// [`astar_route_explore`] with the exit reason. `HeapDrained` proves the bbox
-/// infeasible for the rest of the run and may be cached; `VisitLimit` may be retried.
-pub fn astar_route_explore_exit(
+/// [`astar_grow_net`] through every wire `scope` can rip up, so the path shows the shortest
+/// corridor and the nets that block it. `HeapDrained` proves the bbox infeasible for the rest
+/// of the run and may be cached; `VisitLimit` may be retried.
+pub fn astar_explore_net(
     ctx: &Context,
     query: &MazeQuery,
+    scope: &RouteScope,
 ) -> (Option<Vec<PipId>>, AStarExit) {
-    let model = query.cost_model(ctx, SearchMode::Explore);
-    let result = astar_search(
-        ctx,
-        &model,
-        query.src_wires,
-        query.dst_wire,
-        &query.options(false),
-    );
+    let result = query.grow(ctx, SearchMode::Explore(scope));
     (result.path, result.trace.exit)
 }
 

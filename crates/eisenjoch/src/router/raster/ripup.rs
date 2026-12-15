@@ -1,7 +1,7 @@
 //! Scoped rip-up: free a stuck net by ripping up the few nets blocking its
 //! shortest corridor, rerouting them, and rolling everything back on failure.
 
-use crate::chipdb::WireId;
+use crate::chipdb::{PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -9,13 +9,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::RasterRouterCfg;
 use crate::router::net::{
-    apply_route_plan, collect_sink_wires, resolve_source_wire, unroute_net, RoutePlan, SinkRoute,
+    apply_route_plan, collect_sink_wires, net_tree, path_wires, resolve_source_wire, unroute_net,
+    RoutePlan, SinkRoute,
 };
 use crate::router::net::{net_fully_routed, restore_net, snapshot_net, NetSnapshot};
+use crate::router::scope::RouteScope;
 use crate::router::search::astar::AStarExit;
-use crate::router::search::query::{
-    astar_route, astar_route_explore, astar_route_explore_exit, MazeQuery,
-};
+use crate::router::search::query::{astar_explore_net, astar_grow_net, MazeQuery};
 
 /// Rip-up attempts per router run, bounding mutual-blocker loops.
 pub(super) const MAX_RIPUP_ATTEMPTS_PER_RUN: u32 = 8;
@@ -74,9 +74,32 @@ pub(super) fn explore_bbox(ctx: &Context, net: NetId) -> crate::metrics::Boundin
     crate::metrics::compute_bbox(ctx, net, margin)
 }
 
-/// Route an unbound net from scratch with the binding-aware cost model. On
-/// failure the caller rolls back, unrouting the net before restoring snapshots.
-fn reroute_from_scratch(
+/// Unroutes the net of every snapshot, then restores them all.
+fn roll_back(ctx: &mut Context, snapshots: &[NetSnapshot]) {
+    for snapshot in snapshots {
+        unroute_net(ctx, snapshot.net);
+    }
+    for snapshot in snapshots {
+        restore_net(ctx, snapshot);
+    }
+}
+
+/// The nets other than `net` on the wires `path` enters, in a fixed order.
+fn blockers_on(ctx: &Context, net: NetId, path: &[PipId]) -> Vec<NetId> {
+    let mut blockers: Vec<NetId> = path
+        .iter()
+        .filter_map(|&pip| ctx.wire_binding(ctx.chipdb().pip_dst_wire(pip)))
+        .map(|(owner, _)| owner)
+        .filter(|&owner| owner != net)
+        .collect();
+    blockers.sort_unstable();
+    blockers.dedup();
+    blockers
+}
+
+/// Route every missing sink of `net` from the wires it holds, with the binding-aware cost
+/// model. Binds nothing when it returns false.
+fn complete_net(
     ctx: &mut Context,
     net: NetId,
     wire_penalty: &FxHashMap<WireId, DelayT>,
@@ -89,13 +112,12 @@ fn reroute_from_scratch(
         _ => return false,
     };
     let sink_wires =
-        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
     if sink_wires.is_empty() {
         return true;
     }
 
-    let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
-    tree_wires.insert(source_wire);
+    let mut tree_wires = net_tree(ctx, net, source_wire);
 
     let mut sink_routes = Vec::new();
     for &sink_wire in &sink_wires {
@@ -115,11 +137,9 @@ fn reroute_from_scratch(
             lookahead: Some(lookahead),
             visit_limit: Some(visit_limit),
         };
-        match astar_route(ctx, &query) {
+        match astar_grow_net(ctx, &query) {
             Some(pips) => {
-                for &pip in &pips {
-                    tree_wires.insert(ctx.chipdb().pip_dst_wire(pip));
-                }
+                tree_wires.extend(path_wires(ctx.chipdb(), &pips));
                 sink_routes.push(SinkRoute { sink_wire, pips });
             }
             None => {
@@ -130,7 +150,7 @@ fn reroute_from_scratch(
                     .map(|b| format!("[{},{}]x[{},{}]", b.x0, b.x1, b.y0, b.y1))
                     .unwrap_or_else(|| "none".to_string());
                 eprintln!(
-                    "    reroute_from_scratch FAIL: net='{}' src=({},{}) sink=({},{}) bbox={}",
+                    "    complete_net FAIL: net='{}' src=({},{}) sink=({},{}) bbox={}",
                     net_name, srx, sry, sxt, syt, bbox_str,
                 );
                 return false;
@@ -146,12 +166,13 @@ fn reroute_from_scratch(
     apply_route_plan(ctx, &plan).is_ok()
 }
 
-/// Route a net whose tree is empty: take a binding-free detour if one exists,
-/// otherwise rip up the foreign nets on its bindings-ignored shortest corridor
-/// and reroute them. On failure all state is rolled back and false returned.
+/// Route a net that could not grow: take a detour if one exists, otherwise rip up
+/// the nets on its shortest corridor that `scope` allows and reroute them. On
+/// failure all state is rolled back and false returned.
 pub(super) fn scoped_ripup_route(
     ctx: &mut Context,
     net: NetId,
+    scope: &RouteScope,
     wire_penalty: &FxHashMap<WireId, DelayT>,
     lookahead: &crate::router::search::lookahead::Lookahead,
     budget: &mut u32,
@@ -166,17 +187,13 @@ pub(super) fn scoped_ripup_route(
         _ => return false,
     };
     let sink_wires =
-        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
-    if sink_wires.is_empty() {
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
+    let src_set = net_tree(ctx, net, source_wire);
+    let Some(&first_sink) = sink_wires.iter().find(|sink| !src_set.contains(sink)) else {
         return false;
-    }
+    };
 
-    let mut src_set: FxHashSet<WireId> = FxHashSet::default();
-    src_set.insert(source_wire);
-
-    // Bindings-ignored shortest path names the blockers; the bbox keeps the
-    // explore heap from spanning the whole chip.
-    let first_sink = sink_wires[0];
+    // The bbox keeps the explore heap from spanning the whole chip.
     let net_explore_bbox = explore_bbox(ctx, net);
     let explore_query = MazeQuery {
         net,
@@ -187,25 +204,15 @@ pub(super) fn scoped_ripup_route(
         lookahead: Some(lookahead),
         visit_limit: Some(EXPLORE_VISIT_LIMIT),
     };
-    let explore_path = match astar_route_explore(ctx, &explore_query) {
-        Some(p) => p,
-        None => return false,
+    let (Some(explore_path), _) = astar_explore_net(ctx, &explore_query, scope) else {
+        return false;
     };
     let unbound_path_cost: i64 = explore_path
         .iter()
         .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
         .sum();
 
-    let mut blockers: FxHashSet<NetId> = FxHashSet::default();
-    for &pip in &explore_path {
-        // Binding is per node, so the node's one binding names its owner.
-        let dst = ctx.chipdb().pip_dst_wire(pip);
-        if let Some((owner, _)) = ctx.wire_binding(dst) {
-            if owner != net {
-                blockers.insert(owner);
-            }
-        }
-    }
+    let blockers = blockers_on(ctx, net, &explore_path);
     if blockers.is_empty() {
         // Corridor already clear: the failure was some other limit.
         return false;
@@ -218,7 +225,7 @@ pub(super) fn scoped_ripup_route(
         visit_limit: Some(SCOPED_RIPUP_RETRY_LIMIT),
         ..explore_query
     };
-    let detour_path = astar_route(ctx, &detour_query);
+    let detour_path = astar_grow_net(ctx, &detour_query);
 
     // Accept any detour regardless of cost: routed-but-slow beats unrouted.
     if let Some(detour) = &detour_path {
@@ -226,7 +233,7 @@ pub(super) fn scoped_ripup_route(
             .iter()
             .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
             .sum();
-        let detour_applied = reroute_from_scratch(
+        let detour_applied = complete_net(
             ctx,
             net,
             wire_penalty,
@@ -250,16 +257,18 @@ pub(super) fn scoped_ripup_route(
         );
     }
 
-    let blocker_list: Vec<NetId> = blockers.iter().copied().collect();
-    let snapshots: Vec<NetSnapshot> = blocker_list.iter().map(|&b| snapshot_net(ctx, b)).collect();
+    let snapshots: Vec<NetSnapshot> = std::iter::once(&net)
+        .chain(&blockers)
+        .map(|&n| snapshot_net(ctx, n))
+        .collect();
 
     *budget -= 1;
-    for &b in &blocker_list {
-        unroute_net(ctx, b);
+    for &b in &blockers {
+        scope.rip_up(ctx, b);
         neg_state.bump_rip_up(b);
     }
 
-    if !reroute_from_scratch(
+    if !complete_net(
         ctx,
         net,
         wire_penalty,
@@ -267,22 +276,14 @@ pub(super) fn scoped_ripup_route(
         SCOPED_RIPUP_RETRY_LIMIT,
         Some(&net_explore_bbox),
     ) {
-        unroute_net(ctx, net);
-        for snap in &snapshots {
-            if !restore_net(ctx, snap) {
-                eprintln!(
-                    "  scoped_ripup: CRITICAL restore failure for blocker net (idx={:?})",
-                    snap.net
-                );
-            }
-        }
+        roll_back(ctx, &snapshots);
         return false;
     }
 
-    for (i, &b) in blocker_list.iter().enumerate() {
+    for &b in &blockers {
         // The blocker's own wide bbox: it may have to detour well away from us.
         let blocker_bbox = explore_bbox(ctx, b);
-        if !reroute_from_scratch(
+        if !complete_net(
             ctx,
             b,
             wire_penalty,
@@ -290,28 +291,14 @@ pub(super) fn scoped_ripup_route(
             RIPUP_REROUTE_LIMIT,
             Some(&blocker_bbox),
         ) {
-            // Roll back: the failed blocker, our net, the blockers already
-            // rerouted, then restore every snapshot.
-            unroute_net(ctx, b);
-            unroute_net(ctx, net);
-            for snap in &snapshots[..i] {
-                unroute_net(ctx, snap.net);
-            }
-            for snap in &snapshots {
-                if !restore_net(ctx, snap) {
-                    eprintln!(
-                        "  scoped_ripup: CRITICAL restore failure for blocker net (idx={:?})",
-                        snap.net
-                    );
-                }
-            }
+            roll_back(ctx, &snapshots);
             return false;
         }
     }
 
     eprintln!(
         "  scoped_ripup: routed net via {} blocker rip-ups (budget={} left)",
-        blocker_list.len(),
+        blockers.len(),
         *budget
     );
     true
@@ -342,6 +329,7 @@ pub(super) struct InloopStats {
 }
 
 pub(super) struct InloopSweep<'a> {
+    pub(super) scope: &'a RouteScope,
     pub(super) cfg: &'a RasterRouterCfg,
     pub(super) wire_penalty: &'a FxHashMap<WireId, DelayT>,
     pub(super) lookahead: &'a crate::router::search::lookahead::Lookahead,
@@ -349,7 +337,7 @@ pub(super) struct InloopSweep<'a> {
 }
 
 /// One in-loop recovery pass over a net's missing sinks. Each sink is
-/// recovered independently: explore unbound, rip the blockers, extend the
+/// recovered independently: explore the corridor, rip the blockers, extend the
 /// existing tree to the sink, reroute the victims; any failure restores the
 /// exact prior state. An explore that drains at the routing margin retries
 /// once at the wide margin; draining there too is permanent, so the
@@ -364,6 +352,7 @@ pub(super) fn inloop_ripup_net(
     stats: &mut InloopStats,
 ) -> bool {
     let &InloopSweep {
+        scope,
         cfg,
         wire_penalty,
         lookahead,
@@ -378,13 +367,12 @@ pub(super) fn inloop_ripup_net(
         _ => return false,
     };
     let sink_wires =
-        collect_sink_wires(ctx, net).expect("RasterRouter::route_nets checked every sink wire");
+        collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
     if sink_wires.is_empty() {
         return false;
     }
 
-    let mut tree_wires: FxHashSet<WireId> = ctx.net(net).wires().keys().copied().collect();
-    tree_wires.insert(source_wire);
+    let mut tree_wires = net_tree(ctx, net, source_wire);
 
     let missing: Vec<WireId> = sink_wires
         .iter()
@@ -413,7 +401,7 @@ pub(super) fn inloop_ripup_net(
             lookahead: Some(lookahead),
             visit_limit: Some(INLOOP_EXPLORE_LIMIT),
         };
-        let (mut explore_path, exit) = astar_route_explore_exit(ctx, &tight_query);
+        let (mut explore_path, exit) = astar_explore_net(ctx, &tight_query, scope);
         let mut attempt_bbox = &tight_bbox;
         if explore_path.is_none() {
             match exit {
@@ -427,7 +415,7 @@ pub(super) fn inloop_ripup_net(
                         visit_limit: Some(INLOOP_WIDE_EXPLORE_LIMIT),
                         ..tight_query
                     };
-                    let (wide_path, wide_exit) = astar_route_explore_exit(ctx, &wide_query);
+                    let (wide_path, wide_exit) = astar_explore_net(ctx, &wide_query, scope);
                     match (wide_path, wide_exit) {
                         (Some(p), _) => {
                             stats.wide_found += 1;
@@ -459,30 +447,19 @@ pub(super) fn inloop_ripup_net(
         }
         let explore_path = explore_path.unwrap();
 
-        let mut blockers: FxHashSet<NetId> = FxHashSet::default();
-        for &pip in &explore_path {
-            let dst = ctx.chipdb().pip_dst_wire(pip);
-            if let Some((owner, _)) = ctx.wire_binding(dst) {
-                if owner != net {
-                    blockers.insert(owner);
-                }
-            }
-        }
-
-        let mut blocker_list: Vec<NetId> = blockers.into_iter().collect();
-        blocker_list.sort_unstable();
-        if blocker_list.len() > INLOOP_MAX_BLOCKERS {
+        let blockers = blockers_on(ctx, net, &explore_path);
+        if blockers.len() > INLOOP_MAX_BLOCKERS {
             stats.skip_too_many += 1;
             continue;
         }
-        if blocker_list
+        if blockers
             .iter()
             .any(|&b| ctx.net(b).num_users() > INLOOP_MAX_FANOUT)
         {
             stats.skip_fanout += 1;
             continue;
         }
-        if blocker_list
+        if blockers
             .iter()
             .any(|&b| victim_ledger.get(&b).copied().unwrap_or(0) >= INLOOP_RIPS_PER_VICTIM)
         {
@@ -490,23 +467,22 @@ pub(super) fn inloop_ripup_net(
             continue;
         }
 
-        let own_snapshot = snapshot_net(ctx, net);
-        let snapshots: Vec<NetSnapshot> =
-            blocker_list.iter().map(|&b| snapshot_net(ctx, b)).collect();
-        for &b in &blocker_list {
-            unroute_net(ctx, b);
+        let snapshots: Vec<NetSnapshot> = std::iter::once(&net)
+            .chain(&blockers)
+            .map(|&n| snapshot_net(ctx, n))
+            .collect();
+        for &b in &blockers {
+            scope.rip_up(ctx, b);
             *victim_ledger.entry(b).or_insert(0) += 1;
             neg_state.bump_rip_up(b);
         }
 
-        // Extension binds nothing until apply_route_plan, and that call is
-        // atomic, so the only state to restore on failure is the victims'.
         let extension_query = MazeQuery {
             bbox: Some(attempt_bbox),
             visit_limit: Some(reroute_limit),
             ..tight_query
         };
-        let extension = astar_route(ctx, &extension_query).and_then(|pips| {
+        let extension = astar_grow_net(ctx, &extension_query).and_then(|pips| {
             let plan = RoutePlan {
                 net,
                 source_wire,
@@ -520,23 +496,16 @@ pub(super) fn inloop_ripup_net(
         let plan = match extension {
             Some(p) => p,
             None => {
-                for snap in &snapshots {
-                    if !restore_net(ctx, snap) {
-                        eprintln!(
-                            "  inloop_ripup: CRITICAL restore failure for victim {:?}",
-                            snap.net
-                        );
-                    }
-                }
+                roll_back(ctx, &snapshots);
                 stats.extend_fail += 1;
                 continue;
             }
         };
 
         let mut victims_ok = true;
-        for (i, &b) in blocker_list.iter().enumerate() {
+        for &b in &blockers {
             let victim_bbox = explore_bbox(ctx, b);
-            if !reroute_from_scratch(
+            if !complete_net(
                 ctx,
                 b,
                 wire_penalty,
@@ -544,27 +513,7 @@ pub(super) fn inloop_ripup_net(
                 reroute_limit,
                 Some(&victim_bbox),
             ) {
-                // Roll back: the failed victim, our extension, the victims
-                // already rerouted, then restore every snapshot.
-                unroute_net(ctx, b);
-                unroute_net(ctx, net);
-                for snap in &snapshots[..i] {
-                    unroute_net(ctx, snap.net);
-                }
-                if !restore_net(ctx, &own_snapshot) {
-                    eprintln!(
-                        "  inloop_ripup: CRITICAL restore failure for own net {:?}",
-                        net
-                    );
-                }
-                for snap in &snapshots {
-                    if !restore_net(ctx, snap) {
-                        eprintln!(
-                            "  inloop_ripup: CRITICAL restore failure for victim {:?}",
-                            snap.net
-                        );
-                    }
-                }
+                roll_back(ctx, &snapshots);
                 stats.victim_fail += 1;
                 victims_ok = false;
                 break;
@@ -575,16 +524,13 @@ pub(super) fn inloop_ripup_net(
         }
 
         for sr in &plan.sink_routes {
-            for &pip in &sr.pips {
-                tree_wires.insert(ctx.chipdb().pip_dst_wire(pip));
-            }
-            tree_wires.insert(sr.sink_wire);
+            tree_wires.extend(path_wires(ctx.chipdb(), &sr.pips));
         }
         stats.sinks_recovered += 1;
-        if blocker_list.is_empty() {
+        if blockers.is_empty() {
             stats.free_extends += 1;
         }
-        stats.ripups += blocker_list.len();
+        stats.ripups += blockers.len();
     }
 
     let fully = net_fully_routed(ctx, net);

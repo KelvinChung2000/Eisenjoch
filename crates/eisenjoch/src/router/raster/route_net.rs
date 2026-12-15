@@ -3,13 +3,13 @@
 use crate::chipdb::WireId;
 use crate::context::Context;
 use crate::netlist::NetId;
-use rustc_hash::FxHashSet;
 
 use super::corridor::{raster_corridor, CongestionMap};
 use super::segment::{local_route, route_sink_astar, segment_route, RasterCostModel};
 use super::{RasterRouterCfg, NET_DEADLINE_PER_SINK_MS};
 use crate::router::net::{
-    collect_sink_wires, resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
+    collect_sink_wires, net_tree, resolve_source_wire, source_wire_const_value, RoutePlan,
+    SinkRoute,
 };
 use crate::router::search::astar::AStarExit;
 use crate::router::RouterError;
@@ -56,11 +56,12 @@ pub(super) fn route_net_corridor(
         });
     }
 
-    let (src_x, src_y) = chipdb.tile_xy(source_wire.tile());
-
-    let mut tree_tiles: Vec<(i32, i32)> = vec![(src_x, src_y)];
-    let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
-    tree_wires.insert(source_wire);
+    let mut tree_wires = net_tree(ctx, net, source_wire);
+    let mut tree_tiles: Vec<(i32, i32)> = tree_wires
+        .iter()
+        .map(|wire| chipdb.tile_xy(wire.tile()))
+        .collect();
+    tree_tiles.sort_unstable();
 
     let mut remaining_sinks: Vec<(WireId, i32, i32)> = sink_wires
         .iter()
@@ -100,7 +101,7 @@ pub(super) fn route_net_corridor(
         let same_tile = sink_x == best_tree_tile.0 && sink_y == best_tree_tile.1;
 
         let route_result = if same_tile {
-            local_route(ctx, &tree_wires, sink_wire)
+            local_route(ctx, net, &tree_wires, sink_wire)
         } else {
             let (path, _corridor) = raster_corridor(
                 best_tree_tile.0,
@@ -111,7 +112,7 @@ pub(super) fn route_net_corridor(
                 cong_weight,
                 cfg.filter_radius,
             );
-            segment_route(ctx, &tree_wires, sink_wire, &path, cong, cong_weight)
+            segment_route(ctx, net, &tree_wires, sink_wire, &path, cong, cong_weight)
         };
 
         match route_result {
@@ -331,8 +332,7 @@ pub(super) fn route_net_raster(
         None
     };
 
-    let mut tree_wires: FxHashSet<WireId> = FxHashSet::default();
-    tree_wires.insert(source_wire);
+    let mut tree_wires = net_tree(ctx, net, source_wire);
 
     // Nearest sinks first; later sinks attach anywhere on `tree_wires`.
     let (src_x, src_y) = chipdb.tile_xy(source_wire.tile());

@@ -42,6 +42,7 @@ himbaechel-db = { workspace = true, features = ["mmap", "test-utils"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"
+rstest_reuse = "0.7.2"
 
 [[test]]
 name = "context"

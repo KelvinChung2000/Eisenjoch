@@ -386,7 +386,8 @@ impl PyContext {
             .map_err(|e| PyRuntimeError::new_err(format!("Refine placer error: {}", e)))
     }
 
-    /// Run a router on the design.
+    /// Route every unrouted connection, keeping the routes that exist. A failure leaves the
+    /// routes as they were.
     ///
     /// Args:
     ///     router: Router name ("nroute", "raster", "corridor", or "native-router2").

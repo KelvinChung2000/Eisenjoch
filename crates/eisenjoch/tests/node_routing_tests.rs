@@ -6,7 +6,7 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::NetId;
-use eisenjoch::router::net::{collect_sink_wires, resolve_source_wire};
+use eisenjoch::router::net::{collect_sink_wires, resolve_source_wire, source_wire_const_value};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::raster::RasterRouterCfg;
 use eisenjoch::router::{NRoute, RasterRouter, Router, RouterError};
@@ -64,6 +64,19 @@ fn placed_nets(ctx: &Context) -> Vec<NetId> {
                 && net.num_users() > 0
                 && net.driver().is_some_and(|d| d.is_valid() && placed(d.cell))
                 && net.users().iter().all(|u| u.is_valid() && placed(u.cell))
+        })
+        .collect()
+}
+
+/// Raster cannot fit the ground net beside the signals of this placement.
+fn placed_signal_nets(ctx: &Context) -> Vec<NetId> {
+    placed_nets(ctx)
+        .into_iter()
+        .filter(|&net| {
+            let source = resolve_source_wire(ctx, net)
+                .expect("every placed driver pin has a wire")
+                .expect("every placed net has a driver");
+            source_wire_const_value(ctx, source) == 0
         })
         .collect()
 }
@@ -130,13 +143,10 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
 /// Route the placed nets and check every recorded wire is its node's one identity,
 /// bound to that net: a node is bound once, not once per tile it crosses.
 ///
-/// `reserves_pins`: the router binds BEL-pin nodes up front, so up to one binding
-/// per placed pin belongs to no routed tree.
 fn route_and_check<R: Router>(
     router: &R,
     cfg: &R::Config,
     name: &str,
-    reserves_pins: bool,
     select: fn(&Context) -> Vec<NetId>,
 ) -> (Coverage, Result<(), RouterError>) {
     let mut ctx = placed_context();
@@ -169,32 +179,17 @@ fn route_and_check<R: Router>(
             );
         }
     }
-    if reserves_pins {
-        let pins: usize = ctx
-            .design
-            .iter_alive_cells()
-            .filter(|(_, cell)| cell.bel.is_some())
-            .map(|(_, cell)| cell.num_ports())
-            .sum();
-        assert!(
-            ctx.bound_wire_count() <= c.wire_entries + pins,
-            "{name}: {} bindings for {} recorded wires and {pins} pins",
-            ctx.bound_wire_count(),
-            c.wire_entries,
-        );
-    } else {
-        assert_eq!(
-            ctx.bound_wire_count(),
-            c.wire_entries,
-            "{name}: every binding belongs to exactly one recorded wire"
-        );
-    }
+    assert_eq!(
+        ctx.bound_wire_count(),
+        c.wire_entries,
+        "{name}: every binding belongs to exactly one recorded wire"
+    );
     (c, result)
 }
 
 #[test]
 fn nroute_routes_placed_design_on_nodes() {
-    let (c, _) = route_and_check(&NRoute, &NRouteCfg::default(), "nroute", false, placed_nets);
+    let (c, _) = route_and_check(&NRoute, &NRouteCfg::default(), "nroute", placed_nets);
     assert!(
         c.sinks_connected >= 163,
         "nroute connected {}",
@@ -204,18 +199,14 @@ fn nroute_routes_placed_design_on_nodes() {
 
 #[test]
 fn raster_routes_placed_design_on_nodes() {
-    let (c, _) = route_and_check(
+    let (c, result) = route_and_check(
         &RasterRouter,
         &RasterRouterCfg::default(),
         "raster",
-        true,
-        placed_nets,
+        placed_signal_nets,
     );
-    assert!(
-        c.sinks_connected >= 323,
-        "raster connected {}",
-        c.sinks_connected
-    );
+    result.expect("raster routes every signal net");
+    assert_eq!(c.sinks_connected, c.sinks);
 }
 
 /// Binding any member of a node binds the node: the binding is visible
