@@ -1,5 +1,5 @@
 {
-  "creator": "Yosys 0.54+29 (git sha1 7b0c1fe49, clang++ 18.1.8 -fPIC -O3)",
+  "creator": "Yosys 0.71 (git sha1 b4c586fd37d0ec61bb38fc1a85fd6a2fde48fcd1, Release, Clang /nix/store/jk1gs3v3ykcn4k7kdwrl5i20gpf6g7nj-clang-wrapper-21.1.8/bin/clang++ 21.1.8)",
   "modules": {
     "top": {
       "attributes": {
@@ -59,58 +59,24 @@
             "Q": [ 9 ]
           }
         },
-        "clk_DFF_CLK_2_D_LUT4_F": {
+        "clk_DFF_CLK_D_LUT6_F": {
           "hide_name": 0,
-          "type": "LUT4",
+          "type": "LUT6",
           "parameters": {
-            "INIT": "0101010101010101"
+            "INIT": "0000000000000000000000000000000000000000000000000000000000000001"
           },
           "attributes": {
             "module_not_derived": "00000000000000000000000000000001",
-            "src": "cells_map.v:13.42-15.14"
-          },
-          "connections": {
-            "F": [ 8 ],
-            "I[0]": [ 9 ],
-            "I[1]": [ "0" ],
-            "I[2]": [ "0" ],
-            "I[3]": [ "0" ]
-          }
-        },
-        "counter_LUT4_I[0]": {
-          "hide_name": 0,
-          "type": "LUT4",
-          "parameters": {
-            "INIT": "0110011001100110"
-          },
-          "attributes": {
-            "module_not_derived": "00000000000000000000000000000001",
-            "src": "cells_map.v:17.42-19.14"
-          },
-          "connections": {
-            "F": [ 6 ],
-            "I[0]": [ 7 ],
-            "I[1]": [ 9 ],
-            "I[2]": [ "0" ],
-            "I[3]": [ "0" ]
-          }
-        },
-        "counter_LUT4_I[0]_1": {
-          "hide_name": 0,
-          "type": "LUT4",
-          "parameters": {
-            "INIT": "0111100001111000"
-          },
-          "attributes": {
-            "module_not_derived": "00000000000000000000000000000001",
-            "src": "cells_map.v:21.42-23.14"
+            "src": "cells_map.v:13.32-15.14"
           },
           "connections": {
             "F": [ 4 ],
-            "I[0]": [ 7 ],
-            "I[1]": [ 9 ],
-            "I[2]": [ 5 ],
-            "I[3]": [ "0" ]
+            "I[0]": [ 5 ],
+            "I[1]": [ "0" ],
+            "I[2]": [ "0" ],
+            "I[3]": [ "0" ],
+            "I[4]": [ "0" ],
+            "I[5]": [ "0" ]
           }
         },
         "led_DFF_Q": {
@@ -127,22 +93,64 @@
             "Q": [ 3 ]
           }
         },
-        "led_LUT4_I[3]": {
+        "led_DFF_Q_D_LUT6_F": {
           "hide_name": 0,
-          "type": "LUT4",
+          "type": "LUT6",
           "parameters": {
-            "INIT": "0111111110000000"
+            "INIT": "0000000000000000000000000000000000000000000000000000000000000110"
           },
           "attributes": {
             "module_not_derived": "00000000000000000000000000000001",
-            "src": "cells_map.v:25.38-27.14"
+            "src": "cells_map.v:17.32-19.14"
+          },
+          "connections": {
+            "F": [ 6 ],
+            "I[0]": [ 5 ],
+            "I[1]": [ 7 ],
+            "I[2]": [ "0" ],
+            "I[3]": [ "0" ],
+            "I[4]": [ "0" ],
+            "I[5]": [ "0" ]
+          }
+        },
+        "led_DFF_Q_D_LUT6_F_1": {
+          "hide_name": 0,
+          "type": "LUT6",
+          "parameters": {
+            "INIT": "0000000000000000000000000000000000000000000000000000000001111000"
+          },
+          "attributes": {
+            "module_not_derived": "00000000000000000000000000000001",
+            "src": "cells_map.v:21.32-23.14"
+          },
+          "connections": {
+            "F": [ 8 ],
+            "I[0]": [ 5 ],
+            "I[1]": [ 7 ],
+            "I[2]": [ 9 ],
+            "I[3]": [ "0" ],
+            "I[4]": [ "0" ],
+            "I[5]": [ "0" ]
+          }
+        },
+        "led_LUT6_I[3]": {
+          "hide_name": 0,
+          "type": "LUT6",
+          "parameters": {
+            "INIT": "0000000000000000000000000000000000000000000000000111111110000000"
+          },
+          "attributes": {
+            "module_not_derived": "00000000000000000000000000000001",
+            "src": "cells_map.v:25.32-27.14"
           },
           "connections": {
             "F": [ 10 ],
-            "I[0]": [ 7 ],
+            "I[0]": [ 5 ],
             "I[1]": [ 9 ],
-            "I[2]": [ 5 ],
-            "I[3]": [ 3 ]
+            "I[2]": [ 7 ],
+            "I[3]": [ 3 ],
+            "I[4]": [ "0" ],
+            "I[5]": [ "0" ]
           }
         }
       },
@@ -154,17 +162,17 @@
             "src": "blinky.v:5.17-5.20"
           }
         },
-        "clk_DFF_CLK_2_D": {
+        "clk_DFF_CLK_D": {
           "hide_name": 0,
-          "bits": [ 8, 7, 5, 3 ],
+          "bits": [ 4, 7, 9, 3 ],
           "attributes": {
             "force_downto": "00000000000000000000000000000001",
-            "src": "blinky.v:12.20-12.34|/opt/oss-cad-suite/lib/../share/yosys/techmap.v:270.23-270.24"
+            "src": "blinky.v:12.20-12.34|/nix/store/sb5jl6i95l4g1wzv91ykhyyqmj7604gy-yosys-0.71/bin/../share/yosys/techmap.v:287.21-287.22"
           }
         },
         "counter": {
           "hide_name": 0,
-          "bits": [ 9, 7, 5, 3 ],
+          "bits": [ 5, 7, 9, 3 ],
           "attributes": {
             "src": "blinky.v:9.15-9.22"
           }
@@ -178,10 +186,10 @@
         },
         "led_DFF_Q_D": {
           "hide_name": 0,
-          "bits": [ 8, 6, 4, 10 ],
+          "bits": [ 4, 6, 8, 10 ],
           "attributes": {
             "force_downto": "00000000000000000000000000000001",
-            "src": "blinky.v:12.20-12.34|/opt/oss-cad-suite/lib/../share/yosys/techmap.v:270.26-270.27"
+            "src": "blinky.v:12.20-12.34|/nix/store/sb5jl6i95l4g1wzv91ykhyyqmj7604gy-yosys-0.71/bin/../share/yosys/techmap.v:270.26-270.27"
           }
         }
       }

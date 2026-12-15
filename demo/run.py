@@ -48,9 +48,9 @@ print()
 # Add clock constraint
 ctx.add_clock("clk", freq_mhz=100.0)
 
-# Route (Router1)
-print("--- Routing (Router1) ---")
-ctx.route(router="router1")
+# Route (nRoute)
+print("--- Routing (nRoute) ---")
+ctx.route(router="nroute")
 print("Routing complete.")
 print()
 

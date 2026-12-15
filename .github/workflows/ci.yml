@@ -54,6 +54,7 @@ jobs:
       - run: uv sync --locked --extra cli
       - run: uv run --locked python -c "import eisenjoch.eisenjoch"
       - run: uv run --locked eisenjoch --help
+      - run: uv run --locked python demo/run.py
 
   lint:
     runs-on: ubuntu-24.04
