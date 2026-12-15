@@ -17,10 +17,11 @@ use eisenjoch::router::net::{bind_net_tree, unroute_net};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router};
 use eisenjoch::sta::{
-    register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, CritNorm,
-    DelayBounds, InterconnectError, InterconnectModel, InterconnectStage, IopathDelay, NetSink,
-    NextCyclePoint, PairBudget, PathPoint, PinRef, PlacedEstimate, Reach, RegisterSide, SinkTiming,
-    StaBuildError, StaSession, StaSessionError, TableEntry, TimingCheck, Untimed,
+    register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, ClockModel,
+    ClockSkewTable, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
+    IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef, PlacedEstimate, Reach,
+    RegisterSide, SinkTiming, StaBuildError, StaSession, StaSessionError, TableEntry, TimingCheck,
+    Untimed,
 };
 use rayon::prelude::*;
 use rstest::rstest;
@@ -400,6 +401,111 @@ fn nextpnr_report_types_a_net_back_into_its_own_cell_as_routing() {
             ("setup", "D", "D")
         ]
     );
+}
+
+const LAUNCH_TILE: (i32, i32) = (4, 4);
+
+fn skew_table(ctx: &Context) -> serde_json::Value {
+    let tile = |(x, y): (i32, i32), region: usize, delays: [DelayT; 4]| {
+        serde_json::json!({
+            "x": x,
+            "y": y,
+            "region": region,
+            "launch_setup_ps": delays[0],
+            "capture_setup_ps": delays[1],
+            "launch_hold_ps": delays[2],
+            "capture_hold_ps": delays[3],
+        })
+    };
+    serde_json::json!({
+        "part": format!("{}-1", ctx.chipdb().name()),
+        "clock_buffer": "IOB",
+        "regions": ["west", "east"],
+        "credits_ps": {"setup": [[31, 7], [7, 29]], "hold": [[23, 5], [5, 19]]},
+        "tiles": [
+            tile(LOGIC_TILE, 0, [140, 90, 60, 80]),
+            tile(LAUNCH_TILE, 1, [170, 110, 75, 95]),
+        ],
+    })
+}
+
+fn skewed_session(
+    ctx: &mut Context,
+    table: &serde_json::Value,
+) -> Result<StaSession, StaSessionError> {
+    let table = ClockSkewTable::from_json(&table.to_string())?;
+    ctx.set_clock_skew(table)?;
+    session(ctx, InterconnectStage::Placed).with_clock_skew(ctx)
+}
+
+#[rstest]
+#[case::same_region(LOGIC_TILE, 90 - 140 + 31, 60 - 80 + 23)]
+#[case::other_region(LAUNCH_TILE, 90 - 170 + 7, 75 - 80 + 5)]
+fn clock_skew_moves_both_slacks_by_the_delays_and_the_credit_of_the_regions(
+    #[case] launch_tile: (i32, i32),
+    #[case] setup_gain_ps: DelayT,
+    #[case] hold_gain_ps: DelayT,
+) {
+    let mut ctx = common::make_example_context();
+    let chain = placed_chain(&mut ctx, 0, 1000);
+    let launch = ctx
+        .design
+        .cell_by_name(ctx.id("launch"))
+        .expect("chain has a launch register");
+    ctx.unbind_bel(ctx.design.cell(launch).bel.expect("launch is placed"));
+    place(&mut ctx, launch, launch_tile, "L0_FF");
+    let slacks = |session: &StaSession| {
+        let timing = session.sink_timing(chain.d_sink()).expect("D is timed");
+        [timing.setup_slack_ns(), timing.hold_slack_ns()].map(|slack| slack.expect("constrained"))
+    };
+    let ideal = session(&ctx, InterconnectStage::Placed);
+    let table = skew_table(&ctx);
+    let skewed = skewed_session(&mut ctx, &table).expect("the table covers the registers");
+
+    let ([ideal_setup, ideal_hold], [setup, hold]) = (slacks(&ideal), slacks(&skewed));
+    assert_ns(setup - ideal_setup, setup_gain_ps);
+    assert_ns(hold - ideal_hold, hold_gain_ps);
+
+    let report = skewed.report(&ctx, 1).expect("the chain reports");
+    let part = format!("{}-1", ctx.chipdb().name());
+    assert_eq!(report.clock_model, ClockModel::Skewed { part });
+    let path = &report.domains[0].worst_paths[0];
+    assert_ns(path.setup_ns, SETUP_PS);
+    assert_ns(path.clock_skew_ns, -setup_gain_ps);
+    let json = report_json(&ctx, &report);
+    let segments = json["critical_paths"][0]["path"].as_array().unwrap();
+    let total_ns: f64 = segments.iter().map(|s| s["delay"].as_f64().unwrap()).sum();
+    assert!((total_ns + path.slack_ns - 1.0).abs() < SLACK_TOLERANCE_NS);
+    assert_eq!(segments[0]["type"], "clk-skew");
+
+    let report = ideal.report(&ctx, 1).expect("the chain reports");
+    assert_eq!(report.clock_model, ClockModel::Ideal);
+}
+
+#[rstest]
+#[case::other_part("/part", "other".into(), "is measured on part 'other'")]
+#[case::other_clock_buffer("/clock_buffer", "BUFG".into(), "measured from a BUFG")]
+#[case::uncovered_tile("/tiles/0/x", 9.into(), "is clocked in tile (3, 3)")]
+#[case::tile_twice("/tiles/1", "/tiles/0".into(), "is twice")]
+#[case::unknown_region("/tiles/0/region", 2.into(), "is in region 2")]
+#[case::ragged_credits("/credits_ps/hold/1", serde_json::json!([5]), "hold credits")]
+#[case::negative_credit("/credits_ps/setup/0/0", (-1).into(), "RustSTA rejects")]
+#[case::missing_field("/tiles/0", serde_json::json!({"x": 3}), "missing field")]
+fn a_clock_skew_table_that_does_not_fit_fails(
+    #[case] field: &str,
+    #[case] value: serde_json::Value,
+    #[case] message: &str,
+) {
+    let mut ctx = common::make_example_context();
+    placed_chain(&mut ctx, 0, 1000);
+    let mut table = skew_table(&ctx);
+    let value = match value.as_str().and_then(|from| table.pointer(from)) {
+        Some(copied) => copied.clone(),
+        None => value,
+    };
+    *table.pointer_mut(field).expect("the table has the field") = value;
+    let error = skewed_session(&mut ctx, &table).expect_err("the table does not fit");
+    assert!(error.to_string().contains(message), "{error}");
 }
 
 #[rstest]

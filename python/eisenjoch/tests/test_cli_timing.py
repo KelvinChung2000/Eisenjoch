@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -39,3 +40,32 @@ def test_failed_timing_exits_1_without_fasm(
     assert result.exit_code == exit_code, result.output
     assert fasm.exists() == (exit_code == 0)
     assert report.exists()
+
+
+def test_a_clock_skew_table_of_another_part_exits_1(tmp_path: Path) -> None:
+    table = tmp_path / "skew.json"
+    credits = {"setup": [[0]], "hold": [[0]]}
+    table.write_text(
+        json.dumps(
+            {
+                "part": "other",
+                "clock_buffer": "BUFG",
+                "regions": ["all"],
+                "credits_ps": credits,
+                "tiles": [],
+            }
+        )
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "--chipdb",
+            str(FIXTURES / "fabulous.bin"),
+            "--json",
+            str(FIXTURES / "fabulous_two_flops.json"),
+            "--clock-skew",
+            str(table),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "measured on part 'other'" in result.output

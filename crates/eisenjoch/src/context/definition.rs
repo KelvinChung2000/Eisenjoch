@@ -34,6 +34,8 @@ pub struct Context {
 
     pub(super) settings: FxHashMap<IdString, Property>,
     pub(super) speed_grade_idx: usize,
+    /// `None` times every clock as ideal.
+    pub(super) clock_skew: Option<std::sync::Arc<crate::sta::ClockSkewTable>>,
     /// See [`Context::pip_max_delay`]. Reset with the speed grade.
     pub(super) pip_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
     /// See [`Context::reverse_arcs`]. Reset with the speed grade.
@@ -95,6 +97,7 @@ impl Context {
             prohibited_pips: rustc_hash::FxHashSet::default(),
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
+            clock_skew: None,
             pip_max_delays: std::sync::OnceLock::new(),
             reverse_arcs: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),

@@ -1,4 +1,5 @@
 mod back_annotation;
+mod clock_skew;
 mod criticality;
 mod delay_table;
 mod interconnect;
@@ -39,10 +40,11 @@ pub use back_annotation::{
     routed_back_annotation, BackAnnotation, CellDelays, InterconnectDelay, IopathDelay, PinRef,
     TimingCheck,
 };
+pub use clock_skew::{ClockSkewError, ClockSkewTable};
 pub use criticality::{CritNorm, PairBudget};
 pub use report::{
-    DomainReport, HoldReport, NextCyclePoint, PathPinReport, PathPoint, PathReport, RegisterSide,
-    TimingReport,
+    ClockModel, DomainReport, HoldReport, NextCyclePoint, PathPinReport, PathPoint, PathReport,
+    RegisterSide, TimingReport,
 };
 pub use ruststa::engine::incr::{ArcTiming, Criticality};
 pub use ruststa::engine::types::ClockId;

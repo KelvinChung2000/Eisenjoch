@@ -139,6 +139,19 @@ netlist's own cell, net and pin names. A FABulous `top_wrapper` has no ports, so
 the clock source is the `Global_Clock` cell's `CLK` pin. IO delays go on the IO
 cells' fabric-side pins, `O` for an input and `I` for an output.
 
+Clocks are ideal by default, so the report excludes clock skew.
+`--clock-skew skew.json` adds the clock delays and pessimism credits of a table
+to routing and the final timing check. Placement still uses ideal clocks. Hold
+is checked with fast delays only.
+
+Measure the table of a 7-series part with a local Vivado.
+
+```sh
+uv run python -m chip_database.measure_clock_skew \
+  --vivado /opt/Xilinx/2026.2/Vivado/bin/vivado --part xc7a50tcsg324-1 \
+  --work build/skew --output skew.json
+```
+
 ```tcl
 create_clock -name clk -period 20 [get_pins {clk_i/CLK}]
 set_input_delay -clock clk -max 5 [get_pins {io*_i/O}]

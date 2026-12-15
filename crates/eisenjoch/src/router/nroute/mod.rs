@@ -1127,7 +1127,8 @@ impl TimingDriven {
         }
         let model = InterconnectModel::new(ctx, cfg.classless_pips, PlacedEstimate::ExactSearch)
             .map_err(StaSessionError::from)?;
-        let session = StaSession::build(ctx, model.clone(), InterconnectStage::Placed)?;
+        let session = StaSession::build(ctx, model.clone(), InterconnectStage::Placed)?
+            .with_clock_skew(ctx)?;
         let clocks = &session.sta().session().state().constraints.clocks;
         if clocks.is_empty() {
             return Err(RouterError::NoClock);

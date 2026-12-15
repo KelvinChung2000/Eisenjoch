@@ -11,6 +11,7 @@ use ruststa::engine::prop::EndpointCheckKind;
 use ruststa::engine::types::{ClockId, NodeId};
 use thiserror::Error;
 
+use super::clock_skew::ClockSkewError;
 use super::criticality::{CritNorm, PairBudget};
 use super::interconnect::{DelayBounds, InterconnectError, InterconnectModel, InterconnectStage};
 use super::{NetSink, RustSta, StaBuildError};
@@ -90,6 +91,8 @@ pub enum StaSessionError {
     UnclockedClockSink(NetSink),
     #[error("clock '{clock}' is propagated, but clock pins carry no interconnect delay, so its skew would time as zero")]
     PropagatedClock { clock: String },
+    #[error(transparent)]
+    ClockSkew(#[from] ClockSkewError),
     #[error("the check records of the corner were released")]
     CheckRecordsReleased,
     #[error("{0:?} is reached through NextCycle registers, so its segment delays come from the routes when the session is built. Rebuild the session after rerouting.")]
@@ -289,6 +292,22 @@ impl StaSession {
         };
         session.sync_table()?;
         Ok(session)
+    }
+
+    /// Times the placed registers with the clock skew table of `ctx`, when it has one. The delays
+    /// hold for the current placement only.
+    pub fn with_clock_skew(mut self, ctx: &Context) -> Result<Self, StaSessionError> {
+        let Some(table) = ctx.clock_skew() else {
+            return Ok(self);
+        };
+        let clocked = clock_pins(&self.sta.session)?
+            .into_iter()
+            .filter(|(_, state)| matches!(state, ClockPin::Ideal))
+            .map(|(pin, _)| pin);
+        let skew = table.annotate(ctx, &self.sta, clocked)?;
+        self.sta.session.set_clock_skew(&self.corner, Some(skew))?;
+        self.refresh()?;
+        Ok(self)
     }
 
     pub fn update_cells(

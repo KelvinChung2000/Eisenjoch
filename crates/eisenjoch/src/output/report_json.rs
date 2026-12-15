@@ -45,6 +45,7 @@ enum SegmentType {
     Logic,
     Routing,
     Setup,
+    ClkSkew,
 }
 
 #[derive(Serialize)]
@@ -160,7 +161,17 @@ fn segments(ctx: &Context, path: &PathReport) -> Vec<Segment> {
         last.point,
         last.point,
     );
-    std::iter::once(start)
+    let skew = (path.clock_skew_ns != 0.0).then(|| {
+        segment(
+            ctx,
+            SegmentType::ClkSkew,
+            path.clock_skew_ns,
+            path.launch_clock_pin.map_or(first.point, PathPoint::Pin),
+            last.point,
+        )
+    });
+    skew.into_iter()
+        .chain(std::iter::once(start))
         .chain(arcs)
         .chain(std::iter::once(setup))
         .collect()

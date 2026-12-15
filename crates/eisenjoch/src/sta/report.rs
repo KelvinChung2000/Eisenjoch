@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ruststa::engine::incr::{PathPin, PathStart, ReportedPath};
+use ruststa::engine::prop::exceptions::resolve::AnalysisKind;
 use ruststa::engine::types::{An, NodeId, Tr};
 
 use super::session::{DomainSummary, StaSession, StaSessionError};
@@ -49,8 +50,10 @@ pub struct PathReport {
     /// The launching register's clock pin. `None` when an input delay or a clock source seeds the path.
     pub launch_clock_pin: Option<CellPin>,
     pub pins: Vec<PathPinReport>,
-    /// Check relation less required time: the capture setup time plus clock uncertainty.
+    /// The capture setup time plus clock uncertainty.
     pub setup_ns: f64,
+    /// Launch less capture clock delay, less the pessimism credit. Positive skew lowers the slack.
+    pub clock_skew_ns: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,8 +73,27 @@ pub struct HoldReport {
     pub summary: DomainSummary,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClockModel {
+    Ideal,
+    /// Clock delays and pessimism credits from the clock skew table of `part`.
+    Skewed {
+        part: String,
+    },
+}
+
+impl fmt::Display for ClockModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ClockModel::Ideal => write!(f, "clock skew is not modelled, every clock is ideal"),
+            ClockModel::Skewed { part } => write!(f, "clock skew from the table of {part}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimingReport {
+    pub clock_model: ClockModel,
     pub domains: Vec<DomainReport>,
     pub hold: Vec<HoldReport>,
     pub black_boxes: BTreeMap<String, usize>,
@@ -138,6 +160,7 @@ impl TimingReport {
 
 impl fmt::Display for TimingReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.clock_model)?;
         for domain in &self.domains {
             let summary = &domain.summary;
             write!(
@@ -155,7 +178,14 @@ impl fmt::Display for TimingReport {
                 None => writeln!(f)?,
             }
             for path in &domain.worst_paths {
-                writeln!(f, "  slack {:.3} ns", path.slack_ns)?;
+                match path.clock_skew_ns {
+                    0.0 => writeln!(f, "  slack {:.3} ns", path.slack_ns)?,
+                    skew => writeln!(
+                        f,
+                        "  slack {:.3} ns, clock skew {skew:.3} ns",
+                        path.slack_ns
+                    )?,
+                }
                 for pin in &path.pins {
                     writeln!(f, "    {:>10.3} ns  {}", pin.arrival_ns, pin.pin)?;
                 }
@@ -224,7 +254,14 @@ impl StaSession {
                 summary: *summary,
             })
             .collect();
+        let clock_model = match (session.clock_skew(corner), ctx.clock_skew()) {
+            (Some(_), Some(table)) => ClockModel::Skewed {
+                part: table.part().to_owned(),
+            },
+            _ => ClockModel::Ideal,
+        };
         Ok(TimingReport {
+            clock_model,
             domains,
             hold,
             black_boxes: self.sta().black_boxes().clone(),
@@ -244,13 +281,41 @@ impl StaSession {
             .chain(path.steps.iter().map(|step| (&step.pin, step.delay_ns)))
             .map(|(pin, delay_ns)| self.pin_report(ctx, pin, delay_ns))
             .collect();
+        let skew = self.path_skew(path);
         PathReport {
             slack_ns: path.record.slack,
             launch_edge: clock_edge(path.record.launch_edge),
             capture_edge: clock_edge(path.record.capture_edge),
             launch_clock_pin,
             pins,
-            setup_ns: path.record.relation - path.record.required,
+            setup_ns: path.record.relation - path.record.required + skew.capture_gain_ns,
+            clock_skew_ns: skew.launch_ns - skew.capture_gain_ns,
+        }
+    }
+
+    fn path_skew(&self, path: &ReportedPath) -> PathSkew {
+        let session = self.sta().session();
+        let pin_skew = |node: NodeId| {
+            let skew = session.clock_skew(&session.default_corner().corner_name)?;
+            let key = self.sta().ids().pins[&self.cell_pin(node)].key;
+            Some((skew, skew.pin(key)?))
+        };
+        let launch = match path.launch {
+            PathStart::Seed => None,
+            PathStart::Launch { clock_pin, .. } => pin_skew(clock_pin),
+        };
+        let capture = path.record.clock_pin.and_then(pin_skew);
+        let credit_ns = match (launch, capture) {
+            (Some((skew, launch)), Some((_, capture)))
+                if path.record.launch_clock == path.record.capture_clock =>
+            {
+                skew.credit_ns(AnalysisKind::Setup, launch.class, capture.class)
+            }
+            _ => 0.0,
+        };
+        PathSkew {
+            launch_ns: launch.map_or(0.0, |(_, pin)| pin.launch_late_ns),
+            capture_gain_ns: capture.map_or(0.0, |(_, pin)| pin.capture_setup_ns) + credit_ns,
         }
     }
 
@@ -278,6 +343,12 @@ impl StaSession {
         self.sta().ids().node_pins[node.index()]
             .expect("every timing graph node is a design pin or port")
     }
+}
+
+struct PathSkew {
+    launch_ns: f64,
+    /// Capture clock delay plus the pessimism credit.
+    capture_gain_ns: f64,
 }
 
 impl PathPoint {

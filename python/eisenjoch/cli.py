@@ -59,6 +59,11 @@ def main(
     pcf: Path | None = typer.Option(
         None, help="FABulous physical constraints file, applied before packing"
     ),
+    clock_skew: Path | None = typer.Option(
+        None,
+        "--clock-skew",
+        help="Clock skew table of the part (JSON); without it every clock is ideal",
+    ),
     report: Path | None = typer.Option(None, help="Timing/utilization report (JSON)"),
     write: Path | None = typer.Option(
         None, help="Write the routed design as nextpnr JSON"
@@ -207,6 +212,13 @@ def main(
         if verbose:
             for line in applied:
                 typer.echo(line)
+
+    if clock_skew is not None:
+        try:
+            ctx.set_clock_skew(table=clock_skew.read_text())
+        except EISENJOCH_ERRORS as e:
+            typer.echo(f"Error loading the clock skew table: {e}", err=True)
+            raise typer.Exit(1)
 
     if constraints is not None:
         import json as json_mod

@@ -29,8 +29,9 @@ use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::RouterKind;
 use ::eisenjoch::sta::{
-    routed_back_annotation, CritNorm, Criticality, InterconnectModel, InterconnectStage,
-    PlacedEstimate, RustSta, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
+    routed_back_annotation, ClockSkewTable, CritNorm, Criticality, InterconnectModel,
+    InterconnectStage, PlacedEstimate, RustSta, StaSession, StaSessionError,
+    NOTIONAL_CLASSLESS_PIPS,
 };
 use rustc_hash::FxHashMap;
 use std::path::Path;
@@ -524,6 +525,17 @@ impl PyContext {
         Ok(applied.iter().map(ToString::to_string).collect())
     }
 
+    /// Time routing and timing reports with a clock skew table in the JSON format of
+    /// `chip_database/measure_clock_skew.py`.
+    ///
+    /// Raises ValueError when the table is malformed or is for another part than the chipdb.
+    #[pyo3(signature = (*, table))]
+    fn set_clock_skew(&mut self, table: &str) -> PyResult<()> {
+        ClockSkewTable::from_json(table)
+            .and_then(|table| self.ctx.set_clock_skew(table))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
     /// Append SDC commands (times in ns) and check them against the current netlist.
     ///
     /// Raises ValueError, leaving the constraints unchanged, when RustSTA rejects the text.
@@ -560,7 +572,9 @@ impl PyContext {
             PlacedEstimate::ExactSearch,
         )
         .map_err(|e| sta_error(StaSessionError::from(e)))?;
-        let session = StaSession::build(&self.ctx, model, stage).map_err(sta_error)?;
+        let session = StaSession::build(&self.ctx, model, stage)
+            .and_then(|session| session.with_clock_skew(&self.ctx))
+            .map_err(sta_error)?;
         let report = session
             .report(&self.ctx, paths_per_domain)
             .map_err(sta_error)?;

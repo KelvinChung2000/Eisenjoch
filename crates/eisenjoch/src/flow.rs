@@ -21,8 +21,9 @@ use crate::router::net::collect_routable_nets;
 use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
 use crate::router::{NRoute, RouterError};
 use crate::sta::{
-    register_clock_nets, CritNorm, InterconnectModel, InterconnectStage, PlacedEstimate,
-    StaSession, StaSessionError, TimingReport, NOTIONAL_CLASSLESS_PIPS,
+    register_clock_nets, ClockSkewError, ClockSkewTable, CritNorm, InterconnectModel,
+    InterconnectStage, PlacedEstimate, StaSession, StaSessionError, TimingReport,
+    NOTIONAL_CLASSLESS_PIPS,
 };
 
 /// The clock target, in MHz, of a flow given no frequency, as nextpnr's default.
@@ -38,6 +39,8 @@ pub struct FlowOptions {
     pub netlist: PathBuf,
     /// FABulous physical constraints, applied before packing.
     pub pcf: Option<PathBuf>,
+    /// The clock skew table of the part; clocks are ideal when `None`.
+    pub clock_skew: Option<PathBuf>,
     /// The clock target for every register clock; [`DEFAULT_TARGET_MHZ`] when `None`.
     pub freq_mhz: Option<f64>,
     pub seed: u64,
@@ -60,6 +63,7 @@ impl FlowOptions {
             chipdb: chipdb.into(),
             netlist: netlist.into(),
             pcf: None,
+            clock_skew: None,
             freq_mhz: None,
             seed: 1,
             timing_driven: true,
@@ -92,6 +96,8 @@ pub enum FlowError {
     Netlist { path: PathBuf, message: String },
     #[error("Read the PCF {path}: {message}")]
     Pcf { path: PathBuf, message: String },
+    #[error(transparent)]
+    ClockSkew(#[from] ClockSkewError),
     #[error("Pack the netlist: {0}")]
     Pack(String),
     #[error("Clock frequency must be positive and finite, got {0} MHz")]
@@ -143,6 +149,9 @@ pub fn run(
         message: error.to_string(),
     })?;
     let mut ctx = Context::new(chipdb);
+    if let Some(path) = &options.clock_skew {
+        ctx.set_clock_skew(ClockSkewTable::load(path)?)?;
+    }
     if let Some(live) = &live {
         ctx.attach_live(Arc::clone(live));
     }
@@ -313,7 +322,9 @@ pub fn write_outputs(
 /// Time the routed design with the interconnect model the flow signs off with.
 pub fn routed_timing(ctx: &Context) -> Result<TimingReport, StaSessionError> {
     let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)?;
-    StaSession::build(ctx, model, InterconnectStage::Routed)?.report(ctx, 1)
+    StaSession::build(ctx, model, InterconnectStage::Routed)?
+        .with_clock_skew(ctx)?
+        .report(ctx, 1)
 }
 
 /// One message per failed sign-off check; none means timing is met.

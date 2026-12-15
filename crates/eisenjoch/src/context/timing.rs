@@ -2,6 +2,7 @@ use crate::chipdb::SpeedGradePod;
 use crate::chipdb::{PipId, WireId};
 use crate::common::DelayT;
 use crate::netlist::NetId;
+use crate::sta::{ClockSkewError, ClockSkewTable};
 
 use super::Context;
 
@@ -24,6 +25,18 @@ impl Context {
 
     pub fn speed_grade_idx(&self) -> usize {
         self.speed_grade_idx
+    }
+
+    /// Times routing and the routed sign-off with the clock skew of `table`. Fails when the table
+    /// is for another part than the chipdb.
+    pub fn set_clock_skew(&mut self, table: ClockSkewTable) -> Result<(), ClockSkewError> {
+        table.check_part(self.chipdb.name())?;
+        self.clock_skew = Some(std::sync::Arc::new(table));
+        Ok(())
+    }
+
+    pub fn clock_skew(&self) -> Option<&ClockSkewTable> {
+        self.clock_skew.as_deref()
     }
 
     pub fn speed_grade(&self) -> Option<&SpeedGradePod> {

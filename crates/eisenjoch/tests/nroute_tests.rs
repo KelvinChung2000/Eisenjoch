@@ -17,8 +17,8 @@ use eisenjoch::router::search::astar::{default_pip_cost, PathCost};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, RouterError};
 use eisenjoch::sta::{
-    CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
-    NOTIONAL_CLASSLESS_PIPS,
+    register_clock_nets, ClockSkewTable, CritNorm, InterconnectModel, InterconnectStage, NetSink,
+    PlacedEstimate, StaSession, NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -532,6 +532,59 @@ fn a_design_that_meets_timing_is_not_repaired() {
     let mut ctx = clocked_baseline(Some(20_000));
     let report = route_baseline(&mut ctx, &timing_cfg(TimingDrivenCfg::default()));
     assert_eq!(report.repair, None);
+}
+
+/// A table whose odd columns capture hold checks `late_ps` after the even columns launch.
+fn odd_columns_capture_late(ctx: &Context, late_ps: DelayT) -> ClockSkewTable {
+    let chipdb = ctx.chipdb();
+    let clock = register_clock_nets(ctx).expect("the baseline has clocks");
+    let clock = *clock.first().expect("the baseline has a clock");
+    let driver = ctx.design.net(clock).driver().expect("the clock is driven");
+    let tiles: Vec<_> = (0..chipdb.width())
+        .flat_map(|x| (0..chipdb.height()).map(move |y| (x, y)))
+        .map(|(x, y)| {
+            let region = x % 2;
+            serde_json::json!({
+                "x": x,
+                "y": y,
+                "region": region,
+                "launch_setup_ps": 0,
+                "capture_setup_ps": 0,
+                "launch_hold_ps": 0,
+                "capture_hold_ps": region * late_ps,
+            })
+        })
+        .collect();
+    let table = serde_json::json!({
+        "part": chipdb.name(),
+        "clock_buffer": ctx.name_of(ctx.design.cell(driver.cell).cell_type),
+        "regions": ["even", "odd"],
+        "credits_ps": {"setup": [[0, 0], [0, 0]], "hold": [[0, 0], [0, late_ps]]},
+        "tiles": tiles,
+    });
+    ClockSkewTable::from_json(&table.to_string()).expect("the table parses")
+}
+
+#[rstest]
+#[case::off(false)]
+#[case::on(true)]
+fn the_hold_fix_clears_hold_that_clock_skew_breaks(#[case] hold_fix: bool) {
+    let mut ctx = clocked_baseline(Some(20_000));
+    let table = odd_columns_capture_late(&ctx, 2000);
+    ctx.set_clock_skew(table)
+        .expect("the table fits the chipdb");
+    let cfg = timing_cfg(TimingDrivenCfg {
+        hold_fix,
+        ..TimingDrivenCfg::default()
+    });
+    route_baseline(&mut ctx, &cfg);
+    let ideal = session(&ctx, InterconnectStage::Routed);
+    assert_eq!(ideal.hold_domains()[0].failing_endpoints, 0);
+    let signed_off = ideal.with_clock_skew(&ctx).expect("the table covers it");
+    assert_eq!(
+        signed_off.hold_domains()[0].failing_endpoints == 0,
+        hold_fix
+    );
 }
 
 #[rstest]
