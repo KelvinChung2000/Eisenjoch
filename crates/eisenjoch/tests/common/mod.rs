@@ -190,7 +190,7 @@ pub fn placed_npnr_baseline() -> Context {
     ctx
 }
 
-fn env_path(var: &str) -> std::path::PathBuf {
+pub fn env_path(var: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os(var).unwrap_or_else(|| panic!("set {var}")))
 }
 

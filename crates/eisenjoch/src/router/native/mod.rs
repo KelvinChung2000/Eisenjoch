@@ -1,25 +1,109 @@
-//! Exchange a fixed placement and its physical routing graph with nextpnr-generic.
-//! The generic timing model is for connectivity experiments, not timing signoff.
+//! Routes with the router2 of a Python-enabled nextpnr-generic, over the fixed placement and
+//! the chipdb's routing graph. The generic timing model is for connectivity experiments, not
+//! timing signoff.
+//!
+//! nextpnr sees what is bound only through the graph it gets. A pip into a bound wire is left
+//! out, and a virtual pip joins a net's source to each wire the net may start from.
+
 use super::net::{
-    apply_route_plan, collect_routable_nets, resolve_source_wire, unroute_net, RoutePlan, SinkRoute,
+    apply_route_plan, collect_sink_wires, commit_error, net_fully_routed, net_tree,
+    resolve_source_wire, source_wire_const_value, RoutePlan, SinkRoute,
 };
-use super::validate::validate_all_routed;
-use crate::chipdb::PipId;
-use crate::context::{Context, PinWireFault};
-use crate::netlist::NetId;
-use anyhow::{anyhow, ensure, Context as _, Result};
-use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use super::scope::RouteScope;
+use super::{Router, RouterError};
+use crate::chipdb::{PipId, WireId};
+use crate::context::Context;
+use crate::netlist::{CellPin, NetId};
+use anyhow::{ensure, Context as _, Result};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn export(ctx: &Context, nets: &[NetId], mut out: impl Write) -> Result<()> {
+const VIRTUAL_PIP: &str = "virtual";
+
+pub struct NativeRouter2;
+
+#[derive(Debug, Clone)]
+pub struct NativeRouter2Cfg {
+    /// A nextpnr-generic built with Python support.
+    pub binary: PathBuf,
+    pub seed: u64,
+}
+
+impl Router for NativeRouter2 {
+    type Config = NativeRouter2Cfg;
+
+    fn route_scope(
+        &self,
+        ctx: &mut Context,
+        cfg: &Self::Config,
+        scope: &RouteScope,
+    ) -> Result<(), RouterError> {
+        let mut sources: BTreeMap<NetId, WireId> = BTreeMap::new();
+        for &net in scope.nets() {
+            let sinks = collect_sink_wires(ctx, net)?;
+            if let Some(source) = resolve_source_wire(ctx, net)? {
+                if !sinks.is_empty() && !net_fully_routed(ctx, net) {
+                    sources.insert(net, source);
+                }
+            }
+        }
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let routed = run_router2(ctx, cfg, &sources)?;
+        for plan in import(ctx, &sources, &routed)? {
+            apply_route_plan(ctx, &plan).map_err(|error| commit_error(ctx, plan.net, error))?;
+        }
+        Ok(())
+    }
+}
+
+/// What nextpnr-generic printed after routing the nets of `sources`.
+fn run_router2(
+    ctx: &Context,
+    cfg: &NativeRouter2Cfg,
+    sources: &BTreeMap<NetId, WireId>,
+) -> Result<String> {
+    let mut script = tempfile::Builder::new().suffix(".py").tempfile()?;
+    script.write_all(include_bytes!("router2.py"))?;
+    script.flush()?;
+    let mut child = spawn(&cfg.binary, cfg.seed, script.path())?;
+    let stdin = child.stdin.take().expect("the child's stdin is piped");
+    let written = export(ctx, sources, BufWriter::new(stdin));
+    let output = child.wait_with_output()?;
+    ensure!(
+        output.status.success(),
+        "nextpnr-generic exited with {}",
+        output.status
+    );
+    written?;
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn spawn(binary: &Path, seed: u64, script: &Path) -> Result<std::process::Child> {
+    Command::new(binary)
+        .args(["--router", "router2", "--threads", "1", "--seed"])
+        .arg(seed.to_string())
+        .arg("--run")
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("run {}", binary.display()))
+}
+
+fn export(ctx: &Context, sources: &BTreeMap<NetId, WireId>, mut out: impl Write) -> Result<()> {
     let db = ctx.chipdb();
     for w in db.wires() {
         let (x, y) = db.tile_xy(w.tile());
         writeln!(out, "W {w} {x} {y}")?;
     }
-    for pip in db.pips().filter(|&pip| ctx.check_pip_avail(pip)) {
+    let open = |pip: &PipId| {
+        ctx.check_pip_avail(*pip) && ctx.wire_binding(db.pip_dst_wire(*pip)).is_none()
+    };
+    for pip in db.pips().filter(open) {
         let (x, y) = db.tile_xy(pip.tile());
         let dst = db.pip_dst_wire(pip);
         let delay = ctx.delay_ns(ctx.pip(pip).delay().max_delay())
@@ -30,88 +114,107 @@ fn export(ctx: &Context, nets: &[NetId], mut out: impl Write) -> Result<()> {
             db.pip_src_wire(pip)
         )?;
     }
-    export_net_terminals(ctx, nets, &mut out)?;
+    for (&net, &source) in sources {
+        for wire in other_starts(ctx, net, source) {
+            let (x, y) = db.tile_xy(wire.tile());
+            let net = net.raw();
+            writeln!(
+                out,
+                "P {VIRTUAL_PIP}:{net}:{wire} {source} {wire} {x} {y} 0"
+            )?;
+        }
+        export_net_terminals(ctx, net, &mut out)?;
+    }
     out.flush()?;
     Ok(())
 }
 
-/// The placement is fixed. Only its connected terminals participate in routing.
-fn export_net_terminals(ctx: &Context, nets: &[NetId], out: &mut impl Write) -> Result<()> {
-    for &net in nets {
-        let n = ctx.net(net);
-        let driver = n.driver_cell_port().context("missing driver")?;
-        writeln!(out, "N {}", net.raw())?;
-        for pin in std::iter::once(&driver).chain(n.users().iter().filter(|p| p.is_valid())) {
-            let wire = ctx.cell_pin_wire(*pin).map_err(|fault| match fault {
-                PinWireFault::Unplaced => anyhow!("unplaced terminal"),
-                PinWireFault::NoWire => anyhow!("unmapped BEL pin"),
-            })?;
-            let bel = ctx.cell(pin.cell).bel().context("terminal has no BEL")?;
-            let loc = bel.loc();
-            let record = (
-                net.raw(),
-                pin.cell.raw(),
-                bel.id().to_string(),
-                loc.x,
-                loc.y,
-                loc.z,
-                ctx.name_of(pin.port),
-                wire.to_string(),
-                pin == &driver,
-            );
-            writeln!(out, "T {}", serde_json::to_string(&record)?)?;
-        }
+/// The wires besides `source` that a route of `net` may start from: those the net holds and,
+/// for a constant net, every free wire tied to its value.
+fn other_starts(ctx: &Context, net: NetId, source: WireId) -> Vec<WireId> {
+    let const_value = source_wire_const_value(ctx, source);
+    let tied = ctx.chipdb().wires().filter(|&wire| {
+        const_value != 0
+            && source_wire_const_value(ctx, wire) == const_value
+            && ctx.wire_binding(wire).is_none()
+    });
+    let mut starts = net_tree(ctx, net, source);
+    starts.extend(tied);
+    starts.remove(&source);
+    let mut starts: Vec<WireId> = starts.into_iter().collect();
+    starts.sort_unstable_by_key(|wire| (wire.tile(), wire.index()));
+    starts
+}
+
+/// The placement is fixed. Only its placed terminals participate in routing.
+fn export_net_terminals(ctx: &Context, net: NetId, out: &mut impl Write) -> Result<()> {
+    let view = ctx.net(net);
+    let driver = view
+        .driver_cell_port()
+        .expect("a net with a source wire has a driver");
+    writeln!(out, "N {}", net.raw())?;
+    let sinks = view
+        .users()
+        .iter()
+        .copied()
+        .filter(|user| user.is_valid() && ctx.cell(user.cell).bel().is_some());
+    export_terminal(ctx, net, driver, true, out)?;
+    for sink in sinks {
+        export_terminal(ctx, net, sink, false, out)?;
     }
     Ok(())
 }
 
-/// Route a fully placed design with a Python-enabled nextpnr-generic binary.
-/// The adapter exports electrical nodes and PIPs from the Rust chipdb.
-pub fn route(ctx: &mut Context, binary: &OsStr, seed: u64) -> Result<()> {
-    let nets = collect_routable_nets(ctx);
-    ensure!(
-        ctx.bound_wire_count() == 0,
-        "native router2 requires a fresh routing context"
+fn export_terminal(
+    ctx: &Context,
+    net: NetId,
+    pin: CellPin,
+    drives: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let wire = ctx
+        .cell_pin_wire(pin)
+        .expect("route_scope resolved every terminal's wire");
+    let bel = ctx.cell(pin.cell).bel().context("terminal has no BEL")?;
+    let loc = bel.loc();
+    let record = (
+        net.raw(),
+        pin.cell.raw(),
+        bel.id().to_string(),
+        loc.x,
+        loc.y,
+        loc.z,
+        ctx.name_of(pin.port),
+        wire.to_string(),
+        drives,
     );
-    if nets.is_empty() {
-        return Ok(());
-    }
-    let mut script = tempfile::Builder::new().suffix(".py").tempfile()?;
-    script.write_all(include_bytes!("router2.py"))?;
-    script.flush()?;
-    let mut child = Command::new(binary)
-        .args(["--router", "router2", "--threads", "1", "--seed"])
-        .arg(seed.to_string())
-        .arg("--run")
-        .arg(script.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let written = export(ctx, &nets, BufWriter::new(child.stdin.take().unwrap()));
-    let output = child.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "native nextpnr exited with {}",
-        output.status
-    );
-    written?;
-    let mut plans = HashMap::new();
-    let mut roots = HashSet::new();
-    for &net in &nets {
-        let source_wire = resolve_source_wire(ctx, net)?.context("missing source")?;
-        plans.insert(
-            net,
-            RoutePlan {
+    writeln!(out, "T {}", serde_json::to_string(&record)?)?;
+    Ok(())
+}
+
+/// The routes in nextpnr's output, one plan per net of `sources`.
+fn import(
+    ctx: &Context,
+    sources: &BTreeMap<NetId, WireId>,
+    routed: &str,
+) -> Result<Vec<RoutePlan>> {
+    let db = ctx.chipdb();
+    let mut plans: BTreeMap<NetId, RoutePlan> = sources
+        .iter()
+        .map(|(&net, &source_wire)| {
+            let plan = RoutePlan {
                 net,
                 source_wire,
                 sink_routes: Vec::new(),
-            },
-        );
-    }
-    for line in std::str::from_utf8(&output.stdout)?.lines() {
-        let Some(record) = line.strip_prefix("ROUTED_WIRE ") else {
-            continue;
-        };
+            };
+            (net, plan)
+        })
+        .collect();
+    let mut roots = HashSet::new();
+    for record in routed
+        .lines()
+        .filter_map(|line| line.strip_prefix("ROUTED_WIRE "))
+    {
         let mut fields = record.split_whitespace();
         let raw = fields.next().context("missing net")?.parse()?;
         let net = NetId::from_raw(raw);
@@ -126,8 +229,10 @@ pub fn route(ctx: &mut Context, binary: &OsStr, seed: u64) -> Result<()> {
             continue;
         }
         let (tile, index) = parent.split_once(':').context("invalid pip")?;
+        if tile == VIRTUAL_PIP {
+            continue;
+        }
         let pip = PipId::new(tile.parse()?, index.parse()?);
-        let db = ctx.chipdb();
         ensure!(
             (0..db.num_tiles()).contains(&pip.tile())
                 && (0..db.tile_type(pip.tile()).pips.get().len() as i32).contains(&pip.index()),
@@ -140,19 +245,6 @@ pub fn route(ctx: &mut Context, binary: &OsStr, seed: u64) -> Result<()> {
             pips: vec![pip],
         });
     }
-    ensure!(roots.len() == nets.len(), "missing native route roots");
-    let apply = (|| {
-        for &net in &nets {
-            apply_route_plan(ctx, &plans[&net])
-                .map_err(|error| anyhow!("native routes conflict: {error}"))?;
-        }
-        validate_all_routed(ctx)?;
-        Ok(())
-    })();
-    if apply.is_err() {
-        for net in nets {
-            unroute_net(ctx, net);
-        }
-    }
-    apply
+    ensure!(roots.len() == plans.len(), "missing native route roots");
+    Ok(plans.into_values().collect())
 }

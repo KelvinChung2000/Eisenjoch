@@ -18,6 +18,7 @@ use eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
 use eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use eisenjoch::placer::Placer;
+use eisenjoch::router::native::{NativeRouter2, NativeRouter2Cfg};
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use eisenjoch::router::{RouteScope, Router};
@@ -110,8 +111,11 @@ fn main() {
 
     if let Some(binary) = env::var_os("EISENJOCH_NATIVE_ROUTER2") {
         let start = Instant::now();
-        eisenjoch::router::native::route(&mut ctx, &binary, 42).expect("native router2");
-        eisenjoch::router::validate::validate_all_routed(&ctx).expect("physical route validation");
+        let cfg = NativeRouter2Cfg {
+            binary: binary.into(),
+            seed: 42,
+        };
+        eisenjoch::router::route(&mut ctx, &NativeRouter2, &cfg, &nets).expect("native router2");
         if let Some(path) = env::var_os("EISENJOCH_ROUTE_CHECKPOINT") {
             eisenjoch::checkpoint::save(&ctx, Path::new(&path)).expect("save routed checkpoint");
         }

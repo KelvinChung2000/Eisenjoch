@@ -10,11 +10,12 @@ use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::NetId;
 use eisenjoch::placer::heap::PlacerHeapCfg;
 use eisenjoch::placer::{Placer, PlacerHeap};
+use eisenjoch::router::native::NativeRouter2Cfg;
 use eisenjoch::router::net::{collect_routable_nets, collect_sink_wires};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::raster::RasterRouterCfg;
 use eisenjoch::router::validate::{validate_all_routed, validate_nets};
-use eisenjoch::router::{NRoute, RasterRouter, Router, RouterError};
+use eisenjoch::router::{NRoute, NativeRouter2, RasterRouter, Router, RouterError};
 use rstest::rstest;
 use rstest_reuse::{apply, template};
 
@@ -25,6 +26,7 @@ enum Method {
     RasterInloopRipup,
     RasterOveruse,
     Corridor,
+    NativeRouter2,
 }
 
 impl Method {
@@ -57,6 +59,14 @@ impl Method {
                 },
                 nets,
             ),
+            Self::NativeRouter2 => NativeRouter2.route_nets(
+                ctx,
+                &NativeRouter2Cfg {
+                    binary: common::env_path("EISENJOCH_NATIVE_ROUTER2"),
+                    seed: 42,
+                },
+                nets,
+            ),
         }
     }
 }
@@ -68,6 +78,8 @@ impl Method {
 #[case::raster_inloop_ripup(Method::RasterInloopRipup)]
 #[case::raster_overuse(Method::RasterOveruse)]
 #[case::corridor(Method::Corridor)]
+#[ignore = "needs EISENJOCH_NATIVE_ROUTER2, a nextpnr-generic with Python"]
+#[case::native_router2(Method::NativeRouter2)]
 fn every_router(#[case] method: Method) {}
 
 type Tree = BTreeMap<(i32, i32), (WireId, Option<PipId>, PlaceStrength)>;

@@ -24,6 +24,7 @@ use ::eisenjoch::placer::sa::{PlacerSa, PlacerSaCfg};
 use ::eisenjoch::placer::{
     refine_placement, Placer, PlacerKind, PlacerPipeline, RefineCfg, RefineDelays,
 };
+use ::eisenjoch::router::native::{NativeRouter2, NativeRouter2Cfg};
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::RouterKind;
@@ -424,17 +425,18 @@ impl PyContext {
                 let binary = native_binary.ok_or_else(|| {
                     PyValueError::new_err("native-router2 requires native_binary")
                 })?;
-                if skip_unplaced || bb_margin.is_some() || max_iterations.is_some() {
+                if bb_margin.is_some() || max_iterations.is_some() {
                     return Err(PyValueError::new_err(
-                        "native-router2 requires a fully placed design and uses upstream router settings",
+                        "native-router2 uses upstream router settings; drop bb_margin and max_iterations",
                     ));
                 }
-                ::eisenjoch::router::native::route(
-                    &mut self.ctx,
-                    Path::new(binary).as_os_str(),
+                let cfg = NativeRouter2Cfg {
+                    binary: binary.into(),
                     seed,
-                )
-                .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {e:#}")))
+                };
+                let nets = routable_nets(&self.ctx, skip_unplaced);
+                route(&mut self.ctx, &NativeRouter2, &cfg, &nets)
+                    .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {}", e)))
             }
             RouterKind::NRoute => {
                 let mut cfg = NRouteCfg {

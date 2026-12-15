@@ -24,6 +24,7 @@ pub mod tie_off;
 pub mod timing_refine;
 pub mod validate;
 
+pub use native::NativeRouter2;
 pub use negotiation::{NegotiationCfg, NegotiationState};
 pub use nroute::NRoute;
 pub use raster::RasterRouter;
@@ -133,6 +134,8 @@ pub enum RouterError {
     Cancelled(#[from] crate::live::Cancelled),
     #[error("Legalise LUT input permutations: {0}")]
     LutPermutation(#[from] LutPermutationError),
+    #[error("{0:#}")]
+    NativeRouter2(#[from] anyhow::Error),
     #[error("Router error: {0}")]
     Generic(String),
 }
