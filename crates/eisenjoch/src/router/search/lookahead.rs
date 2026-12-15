@@ -32,6 +32,23 @@ struct RatedPip {
     src_wire: i32,
 }
 
+fn wires_by_const_value(
+    chipdb: &ChipDb,
+    rep_of_type: &[Option<i32>],
+) -> FxHashMap<i32, Vec<(usize, i32)>> {
+    let mut tied: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
+    for tt in (0..rep_of_type.len()).filter(|&tt| rep_of_type[tt].is_some()) {
+        let wires = chipdb.tile_type_by_index(tt as i32).wires.get();
+        for (wi, wire) in wires.iter().enumerate() {
+            let const_value = wire.const_value;
+            if const_value != 0 {
+                tied.entry(const_value).or_default().push((tt, wi as i32));
+            }
+        }
+    }
+    tied
+}
+
 pub struct Lookahead {
     /// Per-class min cost per tile, as a (num, den) rational so floor division stays admissible.
     rates: Vec<(i64, i64)>,
@@ -111,6 +128,7 @@ impl Lookahead {
             }
         }
 
+        let tied_wires = wires_by_const_value(chipdb, &interior_rep_of_type);
         let mut class_seeds: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
         let mut class_name_map: FxHashMap<i32, String> = FxHashMap::default();
         for tt in 0..num_tile_types {
@@ -129,7 +147,13 @@ impl Lookahead {
                     if wi < 0 || (wi as usize) >= wires_per_tt[tt] {
                         continue;
                     }
-                    class_seeds.entry(bel_type_id).or_default().push((tt, wi));
+                    let const_value =
+                        chipdb.tile_type_by_index(tt as i32).wires.get()[wi as usize].const_value;
+                    let seeds = class_seeds.entry(bel_type_id).or_default();
+                    match tied_wires.get(&const_value) {
+                        Some(tied) => seeds.extend(tied),
+                        None => seeds.push((tt, wi)),
+                    }
                     had_output = true;
                 }
                 if had_output {
