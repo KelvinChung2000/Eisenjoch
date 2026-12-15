@@ -399,7 +399,7 @@ fn search<M: PathCostModel>(
         let arrival = Arrival {
             node: reverse.node(source),
             at: source,
-            cost: 0,
+            cost: model.source_cost(source),
             penalty: 0,
         };
         search.visits.record(arrival.node, source, arrival, None);

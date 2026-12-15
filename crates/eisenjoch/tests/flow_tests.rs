@@ -149,3 +149,32 @@ fn a_premapped_lc_netlist_keeps_its_belmap_parameters_in_the_fasm() {
         "{belmap_features:?} in {lc_features:?}"
     );
 }
+
+#[rstest]
+#[case::met(25.0, false, true)]
+#[case::failing(100_000.0, false, false)]
+#[case::failing_but_allowed(100_000.0, true, true)]
+fn a_design_that_fails_timing_fails_the_flow_and_gets_no_fasm(
+    #[case] mhz: f64,
+    #[case] allow_timing_failure: bool,
+    #[case] accepted: bool,
+) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut options = FlowOptions::new(fixture("fabulous.bin"), fixture("fabulous_two_flops.json"));
+    options.freq_mhz = Some(mhz);
+    options.allow_timing_failure = allow_timing_failure;
+    options.fasm = Some(dir.path().join("design.fasm"));
+    options.report = Some(dir.path().join("report.json"));
+    options.routed = Some(dir.path().join("routed.json"));
+    let (result, _) = flow(&options, None);
+    match accepted {
+        true => result.expect("flow"),
+        false => assert!(
+            matches!(result, Err(FlowError::TimingFailed(_))),
+            "{result:?}"
+        ),
+    }
+    assert_eq!(dir.path().join("design.fasm").exists(), accepted);
+    assert!(dir.path().join("report.json").exists());
+    assert!(dir.path().join("routed.json").exists());
+}

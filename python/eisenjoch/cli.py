@@ -91,7 +91,7 @@ def main(
     timing_allow_fail: bool = typer.Option(
         False,
         "--timing-allow-fail",
-        help="Exit 0 despite negative setup or hold slack",
+        help="Exit 0 and write the FASM despite negative setup or hold slack",
     ),
     vopt: list[str] | None = typer.Option(
         None, "-o", "--vopt", help="Arch-specific options (key=value)"
@@ -378,6 +378,17 @@ def main(
         if verbose:
             typer.echo(f"Wrote SDF to {sdf}")
 
+    failures = [] if timing is None else timing_failures(timing)
+    for failure in failures:
+        typer.echo(f"Timing check failed: {failure}", err=True)
+    if failures and not timing_allow_fail:
+        typer.echo(
+            "Error: timing constraints not met, so no FASM is written; "
+            "pass --timing-allow-fail to accept",
+            err=True,
+        )
+        raise typer.Exit(1)
+
     if fasm is not None:
         try:
             fasm.write_text(ctx.fasm_text())
@@ -386,16 +397,6 @@ def main(
             raise typer.Exit(1)
         if verbose:
             typer.echo(f"Wrote FASM to {fasm}")
-
-    failures = [] if timing is None else timing_failures(timing)
-    for failure in failures:
-        typer.echo(f"Timing check failed: {failure}", err=True)
-    if failures and not timing_allow_fail:
-        typer.echo(
-            "Error: timing constraints not met; pass --timing-allow-fail to accept",
-            err=True,
-        )
-        raise typer.Exit(1)
 
     if verbose:
         typer.echo("Done.")

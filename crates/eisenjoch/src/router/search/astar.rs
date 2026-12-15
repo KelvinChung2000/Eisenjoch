@@ -51,6 +51,13 @@ pub trait PathCostModel {
         false
     }
 
+    /// Cost already paid on reaching the source `wire`. Only nRoute's
+    /// forward search reads it.
+    #[inline]
+    fn source_cost(&self, _wire: WireId) -> PathCost {
+        0
+    }
+
     /// The search region as a union of boxes; empty means unbounded.
     #[inline]
     fn bboxes(&self) -> &[BoundingBox] {

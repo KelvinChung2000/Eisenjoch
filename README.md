@@ -128,7 +128,10 @@ bit_gen -genBitstream design.fasm my-project/.FABulous/bitStreamSpec.bin design.
 Timing-driven placement and routing is on by default and needs a net that
 drives a register clock pin. Pass `--no-timing-driven` for a purely
 combinational design. `--freq 50` sets a 50 MHz target on every register clock
-net, and the target is 12 MHz without it. `eisenjoch` reads no PCF, so the IO
+net, and the target is 12 MHz without it. After nRoute resolves congestion, it
+reroutes connections that fail setup and then adds delay to paths that fail
+hold. Hold has priority, so that step can use up setup slack. A design that still
+fails exits 1 and gets no FASM unless `--timing-allow-fail` is passed. `eisenjoch` reads no PCF, so the IO
 placement comes only from the `BEL` attributes in `top_wrapper.v`.
 
 `--sdc design.sdc` replaces `--freq` and reads times in ns. Queries match the

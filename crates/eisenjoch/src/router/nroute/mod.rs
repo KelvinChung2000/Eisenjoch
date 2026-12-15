@@ -4,6 +4,7 @@
 pub mod cost_to_go;
 #[cfg(feature = "router-profile")]
 pub mod profile;
+mod repair;
 pub mod reverse_arcs;
 pub mod two_heap;
 
@@ -14,8 +15,9 @@ use crate::live::{LiveProgress, LiveRouting, PlannedNet};
 use crate::metrics::{compute_bbox, BoundingBox};
 use crate::netlist::NetId;
 use crate::sta::{
-    ClasslessPips, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
-    NetSink, PlacedEstimate, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
+    ClasslessPips, CritNorm, DelayBounds, DomainSummary, InterconnectError, InterconnectModel,
+    InterconnectStage, NetSink, PlacedEstimate, StaSession, StaSessionError,
+    NOTIONAL_CLASSLESS_PIPS,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -33,6 +35,7 @@ use super::search::astar::{
 };
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
+pub use repair::{SlackSummary, TimingRepair};
 use two_heap::two_heap_search;
 
 const NROUTE_COST_SCALE: f64 = 100.0;
@@ -82,25 +85,38 @@ impl RipUp {
     }
 }
 
-/// The plan's connections that cross no overused wire, each cut back to the
-/// pips no earlier kept connection already holds.
+/// The plan's connections that cross no overused wire.
 fn legal_routes(ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
     let parents = plan_parents(ctx, plan);
-    let (legal, ripped): (Vec<&SinkRoute>, Vec<&SinkRoute>) = plan
+    let legal: Vec<WireId> = plan
         .sink_routes
         .iter()
-        .partition(|route| !walks_overused_wire(ctx, state, &parents, route.sink_wire));
-    if ripped.is_empty() {
-        return NetRipUp::Keep;
+        .map(|route| route.sink_wire)
+        .filter(|&sink| !walks_overused_wire(ctx, state, &parents, sink))
+        .collect();
+    match legal.len() == plan.sink_routes.len() {
+        true => NetRipUp::Keep,
+        false => NetRipUp::Reroute {
+            kept: kept_routes(ctx, &parents, &legal),
+        },
     }
+}
+
+/// The routes to `sinks` along `parents`, each cut back to the pips no
+/// earlier one already holds.
+fn kept_routes(
+    ctx: &Context,
+    parents: &FxHashMap<WireId, PipId>,
+    sinks: &[WireId],
+) -> Vec<SinkRoute> {
     let chipdb = ctx.chipdb();
     let mut kept_pips: FxHashSet<PipId> = FxHashSet::default();
-    let kept = legal
-        .into_iter()
-        .map(|route| {
+    sinks
+        .iter()
+        .map(|&sink_wire| {
             let mut pips = Vec::new();
-            let mut cursor = route.sink_wire;
-            while let Some(pip) = tree_parent(ctx, &parents, cursor) {
+            let mut cursor = sink_wire;
+            while let Some(pip) = tree_parent(ctx, parents, cursor) {
                 if !kept_pips.insert(pip) {
                     break;
                 }
@@ -108,13 +124,9 @@ fn legal_routes(ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipU
                 cursor = chipdb.pip_src_wire(pip);
             }
             pips.reverse();
-            SinkRoute {
-                sink_wire: route.sink_wire,
-                pips,
-            }
+            SinkRoute { sink_wire, pips }
         })
-        .collect();
-    NetRipUp::Reroute { kept }
+        .collect()
 }
 
 /// Criticality c = min(max_criticality, crit^criticality_exponent) sets the
@@ -125,6 +137,11 @@ pub struct TimingDrivenCfg {
     pub max_criticality: f64,
     pub norm: CritNorm,
     pub classless_pips: ClasslessPips,
+    /// Most passes that reroute the connections failing setup once negotiation
+    /// has converged. A pass that improves neither WNS nor TNS is undone.
+    pub setup_repair_passes: usize,
+    /// Then lengthen the routes of paths failing hold, beyond setup slack if needed.
+    pub hold_fix: bool,
 }
 
 impl Default for TimingDrivenCfg {
@@ -134,6 +151,8 @@ impl Default for TimingDrivenCfg {
             max_criticality: 0.99,
             norm: CritNorm::default(),
             classless_pips: NOTIONAL_CLASSLESS_PIPS,
+            setup_repair_passes: 10,
+            hold_fix: true,
         }
     }
 }
@@ -239,6 +258,39 @@ struct NRouteCostModel<'a> {
     net_idx: NetId,
     bbox: &'a BoundingBox,
     weight: DelayWeight,
+    growth: &'a TreeGrowth,
+}
+
+/// What a search pays to leave the net's tree from a wire it already holds.
+enum TreeGrowth {
+    /// Nothing, so a new connection joins the nearest wire.
+    Free,
+    /// The delay cost from the net's source to that wire, so a critical
+    /// connection joins where its whole path is fastest.
+    DelayFromSource(FxHashMap<WireId, PathCost>),
+}
+
+impl TreeGrowth {
+    fn extend(&mut self, ctx: &Context, pips: &[PipId]) {
+        let TreeGrowth::DelayFromSource(delays) = self else {
+            return;
+        };
+        let chipdb = ctx.chipdb();
+        for &pip in pips {
+            let delay =
+                delays[&chipdb.pip_src_wire(pip)] + PathCost::from(default_pip_cost(ctx, pip));
+            delays.insert(chipdb.pip_dst_wire(pip), delay);
+        }
+    }
+}
+
+/// How a replanned net grows: which sink routes first and what leaving its tree costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinkOrder {
+    /// Sinks in user order, joining the nearest wire of the tree.
+    User,
+    /// Sinks by falling delay weight, joining where the path from the source is fastest.
+    Criticality,
 }
 
 impl<'a> PathCostModel for NRouteCostModel<'a> {
@@ -252,8 +304,22 @@ impl<'a> PathCostModel for NRouteCostModel<'a> {
         0
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        ctx.wire_binding(wire)
-            .is_some_and(|(owner, _)| owner != self.net_idx)
+        let in_tree = match self.growth {
+            TreeGrowth::Free => false,
+            TreeGrowth::DelayFromSource(delays) => delays.contains_key(&wire),
+        };
+        in_tree
+            || ctx
+                .wire_binding(wire)
+                .is_some_and(|(owner, _)| owner != self.net_idx)
+    }
+    fn source_cost(&self, wire: WireId) -> PathCost {
+        match self.growth {
+            TreeGrowth::Free => 0,
+            TreeGrowth::DelayFromSource(delays) => {
+                (delays[&wire] as f64 * self.weight.0).ceil() as PathCost
+            }
+        }
     }
     fn bboxes(&self) -> &[BoundingBox] {
         std::slice::from_ref(self.bbox)
@@ -282,6 +348,9 @@ impl<'a> PathCostModel for SinkSearch<'a> {
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         self.costs.is_blocked(ctx, wire)
+    }
+    fn source_cost(&self, wire: WireId) -> PathCost {
+        self.costs.source_cost(wire)
     }
     fn bboxes(&self) -> &[BoundingBox] {
         self.costs.bboxes()
@@ -319,12 +388,26 @@ pub fn astar_route_nroute(
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
 ) -> Option<Vec<PipId>> {
+    let growth = TreeGrowth::Free;
+    astar_from_tree(ctx, src_wires, net_idx, state, cost_to_go, weight, &growth)
+}
+
+fn astar_from_tree(
+    ctx: &Context,
+    src_wires: &FxHashSet<WireId>,
+    net_idx: NetId,
+    state: &NRouteState,
+    cost_to_go: &mut CostToGo,
+    weight: DelayWeight,
+    growth: &TreeGrowth,
+) -> Option<Vec<PipId>> {
     let bbox = *cost_to_go.bbox();
     let costs = NRouteCostModel {
         state,
         net_idx,
         bbox: &bbox,
         weight,
+        growth,
     };
     #[cfg(feature = "router-profile")]
     let start = Instant::now();
@@ -359,6 +442,7 @@ fn const_route_nroute(
         net_idx,
         bbox,
         weight,
+        growth: &TreeGrowth::Free,
     };
     let is_goal = |ctx: &Context, wire: WireId| match tree_wires.contains(&wire) {
         true => Some(UphillGoal::Held),
@@ -419,6 +503,7 @@ fn route_sink(
     net_box: BoundingBox,
     sink_wire: WireId,
     weight: DelayWeight,
+    growth: &TreeGrowth,
     sink: &mut SinkCostToGo,
 ) -> Option<Vec<PipId>> {
     let in_box = match sink {
@@ -426,7 +511,7 @@ fn route_sink(
             panic!("signal net {net_idx:?} has a constant sink entry for {sink_wire:?}")
         }
         SinkCostToGo::Device(cost_to_go) => {
-            return astar_route_nroute(ctx, src_wires, net_idx, state, cost_to_go, weight)
+            return astar_from_tree(ctx, src_wires, net_idx, state, cost_to_go, weight, growth)
         }
         SinkCostToGo::NetBox(cost_to_go) => {
             assert_eq!(
@@ -434,14 +519,14 @@ fn route_sink(
                 net_box,
                 "the box of net {net_idx:?} is fixed while it routes"
             );
-            astar_route_nroute(ctx, src_wires, net_idx, state, cost_to_go, weight)
+            astar_from_tree(ctx, src_wires, net_idx, state, cost_to_go, weight, growth)
         }
     };
     if in_box.is_some() {
         return in_box;
     }
     let mut device = CostToGo::new(ctx, sink_wire, device_box(ctx), floor_penalty(&state.cfg));
-    let path = astar_route_nroute(ctx, src_wires, net_idx, state, &mut device, weight);
+    let path = astar_from_tree(ctx, src_wires, net_idx, state, &mut device, weight, growth);
     *sink = SinkCostToGo::Device(device);
     path
 }
@@ -462,6 +547,7 @@ fn compute_route_nroute(
     state: &NRouteState,
     bb_margin: i32,
     weights: &SinkWeights,
+    order: SinkOrder,
     costs_to_go: &mut SinkCostsToGo,
 ) -> Result<RoutePlan, RouterError> {
     let RoutePlan {
@@ -480,10 +566,18 @@ fn compute_route_nroute(
     );
     let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
 
-    for sink_wire in collect_sink_wires(ctx, net)?
+    let mut sinks: Vec<WireId> = collect_sink_wires(ctx, net)?
         .into_iter()
         .filter(|sink_wire| !kept_sinks.contains(sink_wire))
-    {
+        .collect();
+    let mut growth = match order {
+        SinkOrder::Criticality if const_val == 0 => {
+            sinks.sort_by(|&a, &b| weights.of(b).0.total_cmp(&weights.of(a).0));
+            TreeGrowth::DelayFromSource(delays_from_source(ctx, net, &sink_routes, &tree_wires))
+        }
+        SinkOrder::Criticality | SinkOrder::User => TreeGrowth::Free,
+    };
+    for sink_wire in sinks {
         if tree_wires.contains(&sink_wire)
             || (const_val != 0 && source_wire_const_value(ctx, sink_wire) == const_val)
         {
@@ -504,7 +598,17 @@ fn compute_route_nroute(
                         floor_penalty(&state.cfg),
                     ))
                 });
-                route_sink(ctx, &tree_wires, net, state, bbox, sink_wire, weight, sink)
+                route_sink(
+                    ctx,
+                    &tree_wires,
+                    net,
+                    state,
+                    bbox,
+                    sink_wire,
+                    weight,
+                    &growth,
+                    sink,
+                )
             }
             _ => {
                 let search = |bbox: &BoundingBox| {
@@ -533,6 +637,7 @@ fn compute_route_nroute(
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(path_wires(chipdb, &pips));
+        growth.extend(ctx, &pips);
         sink_routes.push(SinkRoute { sink_wire, pips });
     }
 
@@ -541,6 +646,52 @@ fn compute_route_nroute(
         source_wire,
         sink_routes,
     })
+}
+
+/// The pip into each wire the net holds or `routes` adds.
+fn tree_parents(ctx: &Context, net: NetId, routes: &[SinkRoute]) -> FxHashMap<WireId, PipId> {
+    let held = ctx
+        .design
+        .net(net)
+        .wires
+        .iter()
+        .filter_map(|(&wire, entry)| entry.pip.map(|pip| (wire, pip)));
+    let planned = routes
+        .iter()
+        .flat_map(|route| &route.pips)
+        .map(|&pip| (ctx.chipdb().pip_dst_wire(pip), pip));
+    held.chain(planned).collect()
+}
+
+/// Delay cost from the net's source to each of `tree_wires`.
+fn delays_from_source(
+    ctx: &Context,
+    net: NetId,
+    routes: &[SinkRoute],
+    tree_wires: &FxHashSet<WireId>,
+) -> FxHashMap<WireId, PathCost> {
+    let parents = tree_parents(ctx, net, routes);
+    let mut delays: FxHashMap<WireId, PathCost> = FxHashMap::default();
+    for &wire in tree_wires {
+        let mut unsettled = Vec::new();
+        let mut cursor = wire;
+        let mut delay = loop {
+            if let Some(&delay) = delays.get(&cursor) {
+                break delay;
+            }
+            let Some(pip) = tree_parent(ctx, &parents, cursor) else {
+                delays.insert(cursor, 0);
+                break 0;
+            };
+            unsettled.push((cursor, pip));
+            cursor = ctx.chipdb().pip_src_wire(pip);
+        };
+        for (wire, pip) in unsettled.into_iter().rev() {
+            delay += PathCost::from(default_pip_cost(ctx, pip));
+            delays.insert(wire, delay);
+        }
+    }
+    delays
 }
 
 /// The canonical wire of every node the plan's tree holds, one per node.
@@ -645,8 +796,9 @@ fn checked_max_pip_cost(
 }
 
 impl Negotiation {
-    /// Counts `plan`'s usage. In a negotiating pass, fails once a node's new
-    /// usage prices an edge above `EDGE_COST_LIMIT` for the searches after it.
+    /// Counts `plan`'s usage. In a negotiating pass, fails without counting it
+    /// once a node's new usage prices an edge above `EDGE_COST_LIMIT` for the
+    /// searches after it.
     fn insert(&mut self, ctx: &Context, plan: RoutePlan) -> Result<(), RouterError> {
         let constant_roots = constant_roots(ctx, &plan);
         let wires = plan_wires(ctx, &plan, &constant_roots);
@@ -662,6 +814,7 @@ impl Negotiation {
                 .max()
                 .unwrap_or(0);
             if !self.edge_cost_fits(usage, uncongested_wire_cost) {
+                self.state.remove_wire_usage(&wires);
                 return Err(RouterError::UsageRange {
                     iteration,
                     net: ctx.name_of(ctx.net(plan.net).name_id()).to_owned(),
@@ -682,12 +835,18 @@ impl Negotiation {
         Ok(())
     }
 
-    fn withdraw(&mut self, net: NetId) {
+    fn withdraw(&mut self, net: NetId) -> NetPlan {
         let planned = self
             .plans
             .remove(&net)
             .expect("only planned nets are withdrawn");
         self.state.remove_wire_usage(&planned.wires);
+        planned
+    }
+
+    fn reinstate(&mut self, planned: NetPlan) {
+        self.state.add_wire_usage(&planned.wires);
+        self.plans.insert(planned.plan.net, planned);
     }
 
     fn offer_live(&self, ctx: &Context, iteration: usize) -> Result<(), RouterError> {
@@ -986,7 +1145,7 @@ impl TimingDriven {
         })
     }
 
-    fn weights(&self, net: NetId) -> Result<SinkWeights, RouterError> {
+    fn weights(&self, net: NetId, norm: CritNorm) -> Result<SinkWeights, RouterError> {
         let mut weights = FxHashMap::default();
         for pin in &self.pins[&net] {
             let criticality = self.session.normalised_criticality(
@@ -994,7 +1153,7 @@ impl TimingDriven {
                     net,
                     user: pin.user,
                 },
-                self.cfg.norm,
+                norm,
             )?;
             let weight = match criticality {
                 None => DelayWeight::UNIT,
@@ -1018,18 +1177,7 @@ impl TimingDriven {
         let mut delays = Vec::new();
         for &net in nets {
             let plan = &plans[&net].plan;
-            let held = ctx
-                .design
-                .net(net)
-                .wires
-                .iter()
-                .filter_map(|(&wire, entry)| entry.pip.map(|pip| (wire, pip)));
-            let planned = plan
-                .sink_routes
-                .iter()
-                .flat_map(|route| &route.pips)
-                .map(|&pip| (ctx.chipdb().pip_dst_wire(pip), pip));
-            let parents: FxHashMap<WireId, PipId> = held.chain(planned).collect();
+            let parents = tree_parents(ctx, net, &plan.sink_routes);
             for pin in self.pins[&net].iter().filter(|pin| pin.timed) {
                 let delay = plan_delay(ctx, &self.model, plan, &parents, pin.wire)
                     .map_err(StaSessionError::from)?;
@@ -1058,7 +1206,7 @@ fn max_delay_weight(timing: &Option<TimingDriven>) -> DelayWeight {
 fn sink_weights(timing: &Option<TimingDriven>, net: NetId) -> Result<SinkWeights, RouterError> {
     match timing {
         None => Ok(SinkWeights::Uniform),
-        Some(timing) => timing.weights(net),
+        Some(timing) => timing.weights(net, timing.cfg.norm),
     }
 }
 
@@ -1112,6 +1260,10 @@ impl RoutedTiming {
 pub struct NRouteReport {
     pub iterations: Vec<IterationRecord>,
     pub timing: Option<RoutedTiming>,
+    /// The repair after convergence; `None` when timing is off, when the
+    /// negotiated routing already met setup and hold, or on a fabric with
+    /// NextCycle wires, whose registers this session does not cut.
+    pub repair: Option<TimingRepair>,
 }
 
 /// The source wire of each of `nets` with a driver. Fails before any search when another net
@@ -1201,6 +1353,7 @@ impl NRoute {
                     &negotiation.state,
                     cfg.bb_margin,
                     weights,
+                    SinkOrder::User,
                     &mut costs_to_go,
                 );
                 (net, plan.map(|plan| (plan, costs_to_go)))
@@ -1289,6 +1442,7 @@ impl NRoute {
                     &negotiation.state,
                     margins.of(net),
                     &weights,
+                    SinkOrder::User,
                     costs_to_go
                         .get_mut(&net)
                         .expect("every replanned net was planned in the first pass"),
@@ -1330,9 +1484,21 @@ impl NRoute {
                 Congested::OverusedNodes(overused),
             ));
         }
+        let repair = match &mut timing {
+            Some(timing) if !ctx.chipdb().has_next_cycle_wires() => repair::repair_timing(
+                ctx,
+                cfg,
+                &margins,
+                &mut negotiation,
+                timing,
+                &mut costs_to_go,
+            )?,
+            _ => None,
+        };
         negotiation.commit(ctx)?;
         Ok(NRouteReport {
             iterations,
+            repair,
             timing: timing.map(|timing| RoutedTiming {
                 session: timing.session,
                 routed: timing.routed,

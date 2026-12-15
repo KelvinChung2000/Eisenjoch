@@ -1,0 +1,672 @@
+//! Timing repair of a converged nRoute run, in the order of a vendor router:
+//! setup repair first, then a hold fix that may spend setup slack. A setup pass
+//! is kept only when it is legal and improves setup; otherwise its nets get
+//! their earlier plans back.
+
+use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+
+use super::*;
+use crate::netlist::CellPin;
+
+const PS_PER_NS: f64 = 1_000.0;
+/// Slack changes below this are floating-point noise, as delays are whole ps.
+const SLACK_RESOLUTION_NS: f64 = 1e-6;
+
+/// Slack a hold detour aims for, as a sum of ns delays meant to be zero can
+/// round below it and fail sign-off.
+const HOLD_MARGIN_PS: DelayT = 1;
+
+/// Setup repair gives up after this many passes in a row that did not help.
+const MAX_UNDONE_IN_A_ROW: usize = 3;
+
+/// A detour search that fails widens its radius by a quarter. The wires it
+/// reaches grow far faster than the radius, so larger steps cost more.
+const RADIUS_GROWTH_DIVISOR: DelayT = 4;
+
+/// Worst and total negative slack of the in-router session, which differ from
+/// sign-off only for nets this run did not route.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlackSummary {
+    /// Infinite without an endpoint.
+    pub wns_ns: f64,
+    pub tns_ns: f64,
+}
+
+impl SlackSummary {
+    fn of(domains: &[DomainSummary]) -> Self {
+        Self {
+            wns_ns: domains
+                .iter()
+                .map(|domain| domain.wns_ns)
+                .fold(f64::INFINITY, f64::min),
+            tns_ns: domains.iter().map(|domain| domain.tns_ns).sum(),
+        }
+    }
+
+    pub fn is_met(self) -> bool {
+        self.wns_ns >= 0.0
+    }
+
+    /// Whether WNS rises, or TNS rises with WNS no worse.
+    fn improves_on(self, before: Self) -> bool {
+        self.wns_ns > before.wns_ns + SLACK_RESOLUTION_NS
+            || (self.wns_ns >= before.wns_ns - SLACK_RESOLUTION_NS
+                && self.tns_ns > before.tns_ns + SLACK_RESOLUTION_NS)
+    }
+}
+
+/// Setup and hold slack on either side of the repair, the setup passes it kept
+/// and the hold detours it added.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimingRepair {
+    pub setup_before: SlackSummary,
+    pub setup_after: SlackSummary,
+    pub hold_before: SlackSummary,
+    pub hold_after: SlackSummary,
+    pub setup_passes: usize,
+    pub hold_detours: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Legality {
+    Legal,
+    Overused,
+}
+
+struct Repair<'a> {
+    ctx: &'a Context,
+    cfg: &'a NRouteCfg,
+    margins: &'a NetMargins,
+    negotiation: &'a mut Negotiation,
+    timing: &'a mut TimingDriven,
+    costs_to_go: &'a mut FxHashMap<NetId, SinkCostsToGo>,
+    /// The plan each net had before the current setup pass first replaced it.
+    displaced: FxHashMap<NetId, NetPlan>,
+}
+
+pub(super) fn repair_timing(
+    ctx: &Context,
+    cfg: &NRouteCfg,
+    margins: &NetMargins,
+    negotiation: &mut Negotiation,
+    timing: &mut TimingDriven,
+    costs_to_go: &mut FxHashMap<NetId, SinkCostsToGo>,
+) -> Result<Option<TimingRepair>, RouterError> {
+    let mut repair = Repair {
+        ctx,
+        cfg,
+        margins,
+        negotiation,
+        timing,
+        costs_to_go,
+        displaced: FxHashMap::default(),
+    };
+    let (setup_before, hold_before) = (repair.setup(), repair.hold());
+    if setup_before.is_met() && hold_before.is_met() {
+        return Ok(None);
+    }
+    let setup_passes = repair.setup_passes()?;
+    let hold_detours = match repair.timing.cfg.hold_fix {
+        true => repair.fix_hold()?,
+        false => 0,
+    };
+    let outcome = TimingRepair {
+        setup_before,
+        setup_after: repair.setup(),
+        hold_before,
+        hold_after: repair.hold(),
+        setup_passes,
+        hold_detours,
+    };
+    if cfg.verbose {
+        eprintln!("nRoute timing repair: {outcome:?}");
+    }
+    Ok(Some(outcome))
+}
+
+impl Repair<'_> {
+    fn setup(&self) -> SlackSummary {
+        SlackSummary::of(self.timing.session.domains())
+    }
+
+    fn hold(&self) -> SlackSummary {
+        SlackSummary::of(self.timing.session.hold_domains())
+    }
+
+    /// Repair setup and return how many passes were kept. A pass that outruns
+    /// the negotiation's cost range is undone like one that stays overused.
+    /// Congestion history survives, so the next pass routes differently.
+    fn setup_passes(&mut self) -> Result<usize, RouterError> {
+        let mut kept = 0;
+        let mut undone_in_a_row = 0;
+        for _ in 0..self.timing.cfg.setup_repair_passes {
+            let before = self.setup();
+            if before.is_met() || undone_in_a_row == MAX_UNDONE_IN_A_ROW {
+                break;
+            }
+            let legality = match self.reroute_failing_setup() {
+                Err(RouterError::UsageRange { .. } | RouterError::CostRange { .. }) => {
+                    Legality::Overused
+                }
+                outcome => outcome?,
+            };
+            if legality == Legality::Legal && self.setup().improves_on(before) {
+                self.displaced.clear();
+                kept += 1;
+                undone_in_a_row = 0;
+            } else {
+                self.restore()?;
+                undone_in_a_row += 1;
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Lengthen routes until no endpoint fails hold or none can be lengthened,
+    /// first within setup slack and then, for what still fails, beyond it.
+    fn fix_hold(&mut self) -> Result<usize, RouterError> {
+        let mut detours = 0;
+        for budget in [SetupBudget::Slack, SetupBudget::Unlimited] {
+            let mut tried = FxHashSet::default();
+            for endpoint in self.endpoints_failing_hold() {
+                self.negotiation.offer_live(self.ctx, detours)?;
+                detours += self.lengthen_paths_into(endpoint, budget, &mut tried)?;
+            }
+        }
+        Ok(detours)
+    }
+
+    fn withdraw(&mut self, net: NetId) {
+        let planned = self.negotiation.withdraw(net);
+        self.displaced.entry(net).or_insert(planned);
+    }
+
+    fn restore(&mut self) -> Result<(), RouterError> {
+        let mut nets = Vec::with_capacity(self.displaced.len());
+        for (net, planned) in std::mem::take(&mut self.displaced) {
+            if self.negotiation.plans.contains_key(&net) {
+                self.negotiation.withdraw(net);
+            }
+            self.negotiation.reinstate(planned);
+            nets.push(net);
+        }
+        nets.sort_unstable();
+        self.refresh(&nets)
+    }
+
+    fn refresh(&mut self, nets: &[NetId]) -> Result<(), RouterError> {
+        self.timing
+            .refresh(self.ctx, &self.negotiation.plans, nets)
+            .map(|_| ())
+    }
+
+    /// Nets with a connection of negative setup slack, worst first.
+    fn nets_failing_setup(&self) -> Result<Vec<NetId>, RouterError> {
+        let mut failing = Vec::new();
+        for net in self.negotiation.planned_nets() {
+            let mut worst = f64::INFINITY;
+            for pin in self.timing.pins[&net].iter().filter(|pin| pin.timed) {
+                let sink = NetSink {
+                    net,
+                    user: pin.user,
+                };
+                let slack = self.timing.session.sink_timing(sink)?.setup_slack_ns();
+                worst = slack.into_iter().fold(worst, f64::min);
+            }
+            if worst < 0.0 {
+                failing.push((worst, net));
+            }
+        }
+        failing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        Ok(failing.into_iter().map(|(_, net)| net).collect())
+    }
+
+    /// Replan every net failing setup from its source, then reroute only the
+    /// connections on overused wires until none is left. Present cost restarts,
+    /// so delay outweighs congestion again on the critical connections.
+    fn reroute_failing_setup(&mut self) -> Result<Legality, RouterError> {
+        let failing = self.nets_failing_setup()?;
+        self.negotiation.state.present_cost = self.cfg.negotiation.initial_present_cost;
+        self.negotiation.advance_costs(1)?;
+        for &net in &failing {
+            self.replan(net, Vec::new())?;
+        }
+        self.refresh(&failing)?;
+        for iteration in 2..=self.cfg.max_iterations {
+            let overused = self.negotiation.overused_nets();
+            if overused.is_empty() {
+                return Ok(Legality::Legal);
+            }
+            self.negotiation.offer_live(self.ctx, iteration)?;
+            self.negotiation.advance_costs(iteration)?;
+            let mut replanned = Vec::new();
+            for net in overused {
+                let plan = &self.negotiation.plans[&net].plan;
+                let NetRipUp::Reroute { kept } =
+                    legal_routes(self.ctx, &self.negotiation.state, plan)
+                else {
+                    continue;
+                };
+                self.replan(net, kept)?;
+                replanned.push(net);
+            }
+            self.refresh(&replanned)?;
+        }
+        Ok(match self.negotiation.overused_wires() {
+            0 => Legality::Legal,
+            _ => Legality::Overused,
+        })
+    }
+
+    fn replan(&mut self, net: NetId, kept: Vec<SinkRoute>) -> Result<(), RouterError> {
+        let source_wire = self.negotiation.plans[&net].plan.source_wire;
+        self.withdraw(net);
+        let weights = self.timing.weights(net, CritNorm::WnsRelaxed)?;
+        let plan = compute_route_nroute(
+            self.ctx,
+            RoutePlan {
+                net,
+                source_wire,
+                sink_routes: kept,
+            },
+            &self.negotiation.state,
+            self.margins.of(net),
+            &weights,
+            SinkOrder::Criticality,
+            self.costs_to_go
+                .get_mut(&net)
+                .expect("every planned net was planned in the first pass"),
+        )?;
+        self.negotiation.insert(self.ctx, plan)
+    }
+
+    /// Lengthen the connection into `endpoint` and, while it still fails hold,
+    /// the failing connections ahead of it. Slack is re-timed after each
+    /// detour, so a later one adds only the delay still missing.
+    fn lengthen_paths_into(
+        &mut self,
+        endpoint: NetSink,
+        budget: SetupBudget,
+        tried: &mut FxHashSet<NetSink>,
+    ) -> Result<usize, RouterError> {
+        let mut detours = 0;
+        let mut pending = VecDeque::from([endpoint]);
+        while let Some(sink) = pending.pop_front() {
+            if !tried.insert(sink) {
+                continue;
+            }
+            let Some(target) = self.detour_target(sink, budget)? else {
+                continue;
+            };
+            if self.detour(sink, budget, target)? {
+                detours += 1;
+                self.refresh(&[sink.net])?;
+            }
+            if self.detour_target(sink, budget)?.is_some() {
+                pending.extend(self.connections_ahead_of(sink));
+            }
+        }
+        Ok(detours)
+    }
+
+    /// What clears the hold violation of the worst path through `sink`, or
+    /// `None` when no path through it fails hold.
+    fn detour_target(
+        &self,
+        sink: NetSink,
+        budget: SetupBudget,
+    ) -> Result<Option<DetourTarget>, RouterError> {
+        let timing = self.timing.session.sink_timing(sink)?;
+        let Some(hold_slack_ns) = timing.hold_slack_ns().filter(|&slack| slack < 0.0) else {
+            return Ok(None);
+        };
+        let current = self.timing.session.connection_delay(sink)?;
+        let missing_ps = (-hold_slack_ns * PS_PER_NS).round() as DelayT + HOLD_MARGIN_PS;
+        let late_budget_ps = match (budget, timing.setup_slack_ns()) {
+            (SetupBudget::Slack, Some(slack_ns)) => {
+                current.late_ps + (slack_ns.max(0.0) * PS_PER_NS).floor() as DelayT
+            }
+            (SetupBudget::Slack, None) | (SetupBudget::Unlimited, _) => DelayT::MAX,
+        };
+        Ok(Some(DetourTarget {
+            current,
+            early_ps: current.early_ps + missing_ps,
+            late_budget_ps,
+        }))
+    }
+
+    /// The timed connections of this run into the cell that drives `sink`,
+    /// without those that end at a register.
+    fn connections_ahead_of(&self, sink: NetSink) -> Vec<NetSink> {
+        let design = &self.ctx.design;
+        let driver = design
+            .net(sink.net)
+            .driver()
+            .expect("a timed connection has a driver");
+        let mut ahead: Vec<NetSink> = design
+            .cell(driver.cell)
+            .ports()
+            .iter()
+            .filter_map(|(&port, data)| Some((CellPin::new(driver.cell, port), data.net()?)))
+            .filter(|&(pin, _)| self.timing.session.sta().endpoint_slack(pin).is_none())
+            .filter_map(|(cell_pin, net)| {
+                let users = design.net(net).users();
+                self.timing
+                    .pins
+                    .get(&net)?
+                    .iter()
+                    .find(|pin| pin.timed && users[pin.user as usize] == cell_pin)
+                    .map(|pin| NetSink {
+                        net,
+                        user: pin.user,
+                    })
+            })
+            .collect();
+        ahead.sort_unstable();
+        ahead
+    }
+
+    /// The endpoints failing hold, worst first.
+    fn endpoints_failing_hold(&self) -> Vec<NetSink> {
+        let sta = self.timing.session.sta();
+        let mut failing: Vec<(f64, NetSink)> = Vec::new();
+        for net in self.negotiation.planned_nets() {
+            let users = self.ctx.design.net(net).users();
+            for pin in self.timing.pins[&net].iter().filter(|pin| pin.timed) {
+                let slack = sta
+                    .endpoint_slack(users[pin.user as usize])
+                    .and_then(|endpoint| endpoint.hold_ns)
+                    .filter(|&slack| slack < 0.0);
+                failing.extend(slack.map(|slack| {
+                    let user = pin.user;
+                    (slack, NetSink { net, user })
+                }));
+            }
+        }
+        failing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        failing.into_iter().map(|(_, sink)| sink).collect()
+    }
+
+    /// Replace the route to `sink` by a longer one through wires no net uses,
+    /// searched within a growing delay radius of the sink, up to the setup
+    /// budget. Returns false, with the plan unchanged, when none helps.
+    fn detour(
+        &mut self,
+        sink: NetSink,
+        budget: SetupBudget,
+        target: DetourTarget,
+    ) -> Result<bool, RouterError> {
+        let net = sink.net;
+        let sink_wire = self.timing.pins[&net]
+            .iter()
+            .find(|pin| pin.user == sink.user)
+            .expect("a timed connection of this run has a sink pin")
+            .wire;
+        let plan = &self.negotiation.plans[&net].plan;
+        let source_wire = plan.source_wire;
+        let others: Vec<WireId> = plan
+            .sink_routes
+            .iter()
+            .map(|route| route.sink_wire)
+            .filter(|&other| other != sink_wire)
+            .collect();
+        let mut sink_routes = kept_routes(self.ctx, &plan_parents(self.ctx, plan), &others);
+        let tree = self.tree_bounds(net, source_wire, &sink_routes)?;
+        if tree.contains_key(&sink_wire) {
+            return Ok(false);
+        }
+        let current = self.negotiation.withdraw(net);
+        let space = FreeSpace {
+            ctx: self.ctx,
+            model: &self.timing.model,
+            state: &self.negotiation.state,
+            net,
+            tree: &tree,
+        };
+        let added_ps = target.early_ps - target.current.early_ps;
+        let mut radius_ps = added_ps.max(target.current.late_ps / 2);
+        let mut partial = None;
+        let pips = loop {
+            let clipped = Cell::new(false);
+            let behind = space.fastest(
+                std::iter::once((sink_wire, DelayBounds::ZERO)),
+                Toward::Source,
+                |_, delay| {
+                    let reached = delay.late_ps <= radius_ps;
+                    clipped.set(clipped.get() || !reached);
+                    reached
+                },
+            );
+            match space.detour(&behind, target) {
+                Some(Detour::Clears(pips)) => break Some(pips),
+                Some(Detour::Shortens(pips)) if budget == SetupBudget::Slack => {
+                    partial = Some(pips)
+                }
+                Some(Detour::Shortens(_)) | None => {}
+            }
+            if !clipped.get() || radius_ps >= target.late_budget_ps {
+                break partial;
+            }
+            radius_ps = radius_ps.saturating_add(radius_ps / RADIUS_GROWTH_DIVISOR + 1);
+        };
+        let Some(pips) = pips else {
+            self.negotiation.reinstate(current);
+            return Ok(false);
+        };
+        sink_routes.push(SinkRoute { sink_wire, pips });
+        self.negotiation.insert(
+            self.ctx,
+            RoutePlan {
+                net,
+                source_wire,
+                sink_routes,
+            },
+        )?;
+        Ok(true)
+    }
+
+    /// Routed delay from the source to every wire the net holds or `kept` adds.
+    fn tree_bounds(
+        &self,
+        net: NetId,
+        source_wire: WireId,
+        kept: &[SinkRoute],
+    ) -> Result<FxHashMap<WireId, DelayBounds>, RouterError> {
+        let parents = tree_parents(self.ctx, net, kept);
+        let plan = RoutePlan {
+            net,
+            source_wire,
+            sink_routes: Vec::new(),
+        };
+        std::iter::once(source_wire)
+            .chain(parents.keys().copied())
+            .map(|wire| {
+                let delay = plan_delay(self.ctx, &self.timing.model, &plan, &parents, wire)
+                    .map_err(StaSessionError::from)?;
+                Ok((wire, delay))
+            })
+            .collect()
+    }
+}
+
+/// How much late delay the hold fix may add to a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetupBudget {
+    /// The connection's setup slack.
+    Slack,
+    /// Any amount that clears the violation, as hold outranks setup.
+    Unlimited,
+}
+
+/// What a hold detour has to reach, from the delay the connection has now.
+#[derive(Debug, Clone, Copy)]
+struct DetourTarget {
+    current: DelayBounds,
+    /// The early delay that clears the hold violation.
+    early_ps: DelayT,
+    /// The late delay it may not exceed.
+    late_budget_ps: DelayT,
+}
+
+enum Detour {
+    /// Clears the violation at the least late delay.
+    Clears(Vec<PipId>),
+    /// Only shrinks the violation, as far as it can.
+    Shortens(Vec<PipId>),
+}
+
+#[derive(Clone, Copy)]
+struct Label {
+    delay: DelayBounds,
+    pip: Option<PipId>,
+}
+
+#[derive(Clone, Copy)]
+enum Toward {
+    Sink,
+    Source,
+}
+
+/// The wires one connection may detour through: free and off the net's own tree.
+struct FreeSpace<'a> {
+    ctx: &'a Context,
+    model: &'a InterconnectModel,
+    state: &'a NRouteState,
+    net: NetId,
+    tree: &'a FxHashMap<WireId, DelayBounds>,
+}
+
+impl FreeSpace<'_> {
+    fn is_free(&self, wire: WireId) -> bool {
+        !self.tree.contains_key(&wire)
+            && !self.state.wire_usage.contains_key(&wire)
+            && self
+                .ctx
+                .wire_binding(wire)
+                .is_none_or(|(owner, _)| owner == self.net)
+    }
+
+    /// Fastest delays from `origins` over the free wires `within` accepts,
+    /// downhill or uphill.
+    fn fastest(
+        &self,
+        origins: impl Iterator<Item = (WireId, DelayBounds)>,
+        toward: Toward,
+        within: impl Fn(WireId, DelayBounds) -> bool,
+    ) -> FxHashMap<WireId, Label> {
+        let chipdb = self.ctx.chipdb();
+        let mut labels: FxHashMap<WireId, Label> = origins
+            .map(|(wire, delay)| (wire, Label { delay, pip: None }))
+            .collect();
+        let mut frontier: BinaryHeap<Reverse<(DelayT, DelayT, u64)>> = labels
+            .iter()
+            .map(|(&wire, label)| Reverse((label.delay.late_ps, label.delay.early_ps, wire.raw())))
+            .collect();
+        while let Some(Reverse((late_ps, early_ps, raw))) = frontier.pop() {
+            let wire = WireId::from_raw(raw);
+            let delay = DelayBounds { early_ps, late_ps };
+            if labels[&wire].delay != delay {
+                continue;
+            }
+            let mut relax = |pip: PipId| {
+                if !self.ctx.check_pip_avail(pip) {
+                    return;
+                }
+                let next = match toward {
+                    Toward::Sink => chipdb.pip_dst_wire(pip),
+                    Toward::Source => chipdb.pip_src_wire(pip),
+                };
+                let Some(pip_delay) = self.model.pip_delay(chipdb, pip) else {
+                    return;
+                };
+                let delay = delay + pip_delay;
+                if !self.is_free(next) || !within(next, delay) {
+                    return;
+                }
+                let slower = labels.get(&next).is_some_and(|label| {
+                    (label.delay.late_ps, label.delay.early_ps) <= (delay.late_ps, delay.early_ps)
+                });
+                if !slower {
+                    labels.insert(
+                        next,
+                        Label {
+                            delay,
+                            pip: Some(pip),
+                        },
+                    );
+                    frontier.push(Reverse((delay.late_ps, delay.early_ps, next.raw())));
+                }
+            };
+            match toward {
+                Toward::Sink => chipdb.pips_downhill_cb(wire, &mut relax),
+                Toward::Source => chipdb.pips_uphill_cb(wire, &mut relax),
+            }
+        }
+        labels
+    }
+
+    /// The best route from the tree to `sink_wire` through one waypoint, each
+    /// half of it the fastest, over every waypoint both halves reach. The first
+    /// half keeps to the wires of `behind`.
+    fn detour(&self, behind: &FxHashMap<WireId, Label>, target: DetourTarget) -> Option<Detour> {
+        let ahead = self.fastest(
+            self.tree.iter().map(|(&wire, &delay)| (wire, delay)),
+            Toward::Sink,
+            |wire, _| behind.contains_key(&wire),
+        );
+        let through: Vec<(DelayBounds, WireId)> = ahead
+            .iter()
+            .filter_map(|(&wire, label)| Some((label.delay + behind.get(&wire)?.delay, wire)))
+            .filter(|(delay, _)| delay.late_ps <= target.late_budget_ps)
+            .collect();
+        let path =
+            |&(_, waypoint): &(DelayBounds, WireId)| self.simple_path(&ahead, behind, waypoint);
+        let mut clearing: Vec<(DelayBounds, WireId)> = through
+            .iter()
+            .copied()
+            .filter(|(delay, _)| delay.early_ps >= target.early_ps)
+            .collect();
+        clearing.sort_unstable_by_key(|&(delay, wire)| (delay.late_ps, delay.early_ps, wire.raw()));
+        if let Some(pips) = clearing.iter().find_map(path) {
+            return Some(Detour::Clears(pips));
+        }
+        let mut shortening: Vec<(DelayBounds, WireId)> = through
+            .into_iter()
+            .filter(|(delay, _)| delay.early_ps > target.current.early_ps)
+            .collect();
+        shortening.sort_unstable_by_key(|&(delay, wire)| {
+            (Reverse(delay.early_ps), delay.late_ps, wire.raw())
+        });
+        shortening.iter().find_map(path).map(Detour::Shortens)
+    }
+
+    /// The pips through `waypoint`, unless its two halves share another wire.
+    fn simple_path(
+        &self,
+        ahead: &FxHashMap<WireId, Label>,
+        behind: &FxHashMap<WireId, Label>,
+        waypoint: WireId,
+    ) -> Option<Vec<PipId>> {
+        let chipdb = self.ctx.chipdb();
+        let mut pips = Vec::new();
+        let mut wires: FxHashSet<WireId> = std::iter::once(waypoint).collect();
+        let mut cursor = waypoint;
+        while let Some(pip) = ahead[&cursor].pip {
+            pips.push(pip);
+            cursor = chipdb.pip_src_wire(pip);
+            wires.insert(cursor);
+        }
+        pips.reverse();
+        cursor = waypoint;
+        while let Some(pip) = behind[&cursor].pip {
+            pips.push(pip);
+            cursor = chipdb.pip_dst_wire(pip);
+            if !wires.insert(cursor) {
+                return None;
+            }
+        }
+        Some(pips)
+    }
+}

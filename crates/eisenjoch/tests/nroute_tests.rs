@@ -316,6 +316,7 @@ fn zero_criticality_cap_routes_like_timing_off(#[case] period_ps: DelayT) {
     let mut capped = clocked_baseline(Some(period_ps));
     let cap = TimingDrivenCfg {
         max_criticality: 0.0,
+        setup_repair_passes: 0,
         ..TimingDrivenCfg::default()
     };
     route_baseline(&mut capped, &timing_cfg(cap));
@@ -500,6 +501,56 @@ fn timing_takes_a_detouring_critical_connection_to_its_fastest_route(#[case] per
             .any(|&(sink, fastest)| off(sink) > fastest && on(sink) == fastest),
         "a critical connection that detours with timing off takes its fastest route with timing on"
     );
+}
+
+#[rstest]
+#[case::failing_6ns(6000)]
+#[case::failing_4ns(4000)]
+#[case::failing_2ns(2000)]
+fn setup_repair_raises_the_worst_slack_of_a_failing_design(
+    #[case] period_ps: DelayT,
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
+) {
+    let signed_off_wns = |setup_repair_passes: usize| {
+        let mut ctx = clocked_baseline(Some(period_ps));
+        let cfg = NRouteCfg {
+            rip_up,
+            ..timing_cfg(TimingDrivenCfg {
+                setup_repair_passes,
+                ..TimingDrivenCfg::default()
+            })
+        };
+        route_baseline(&mut ctx, &cfg);
+        session(&ctx, InterconnectStage::Routed).domains()[0].wns_ns
+    };
+    let (off, on) = (signed_off_wns(0), signed_off_wns(10));
+    assert!(off < 0.0 && on > off, "WNS {off} ns becomes {on} ns");
+}
+
+#[test]
+fn a_design_that_meets_timing_is_not_repaired() {
+    let mut ctx = clocked_baseline(Some(20_000));
+    let report = route_baseline(&mut ctx, &timing_cfg(TimingDrivenCfg::default()));
+    assert_eq!(report.repair, None);
+}
+
+#[rstest]
+#[case::off(false)]
+#[case::on(true)]
+fn the_hold_fix_clears_hold_within_setup_slack(#[case] hold_fix: bool) {
+    let mut ctx = clocked_baseline(Some(20_000));
+    ctx.design.sdc = "set_clock_uncertainty -hold 1 [all_clocks]\n".to_owned();
+    let cfg = timing_cfg(TimingDrivenCfg {
+        hold_fix,
+        ..TimingDrivenCfg::default()
+    });
+    route_baseline(&mut ctx, &cfg);
+    let signed_off = session(&ctx, InterconnectStage::Routed);
+    assert_eq!(
+        signed_off.hold_domains()[0].failing_endpoints == 0,
+        hold_fix
+    );
+    assert_eq!(signed_off.domains()[0].failing_endpoints, 0);
 }
 
 type Tree = FxHashMap<WireId, Option<PipId>>;

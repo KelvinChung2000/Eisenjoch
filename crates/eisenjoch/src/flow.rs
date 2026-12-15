@@ -291,6 +291,7 @@ pub fn route(ctx: &mut Context, options: &FlowOptions, nets: &[NetId]) -> Result
 }
 
 /// Write the report, routed JSON and FASM that `options` names, overwriting each file.
+/// A design that fails timing gets no FASM unless `options.allow_timing_failure`.
 pub fn write_outputs(
     ctx: &Context,
     options: &FlowOptions,
@@ -302,7 +303,8 @@ pub fn write_outputs(
     if let Some(path) = &options.routed {
         write(path, pretty(&routed_json(ctx)?))?;
     }
-    if let Some(path) = &options.fasm {
+    let accepted = options.allow_timing_failure || timing_failures(report).is_empty();
+    if let Some(path) = options.fasm.as_ref().filter(|_| accepted) {
         write(path, fasm_text(&fasm_features(ctx)?)?)?;
     }
     Ok(())
