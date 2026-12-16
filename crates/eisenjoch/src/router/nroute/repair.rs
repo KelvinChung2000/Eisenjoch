@@ -9,15 +9,18 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use super::*;
 use crate::netlist::CellPin;
-use crate::sta::SlackSummary;
+use crate::sta::{SlackSummary, SLACK_RESOLUTION_NS};
 
 const PS_PER_NS: f64 = 1_000.0;
 /// Slack a hold detour aims for, as a sum of ns delays meant to be zero can
 /// round below it and fail sign-off.
 const HOLD_MARGIN_PS: DelayT = 1;
 
-/// Setup repair gives up after this many passes in a row that did not help.
+/// A setup repair stage gives up after this many passes in a row that did not help.
 const MAX_UNDONE_IN_A_ROW: usize = 3;
+
+/// Iterations in which the nets a [`SetupStage::WorstPath`] pass replanned keep their wires.
+const PROTECTED_ITERATIONS: usize = 8;
 
 /// A detour search that fails widens its radius by a quarter. The wires it
 /// reaches grow far faster than the radius, so larger steps cost more.
@@ -39,6 +42,15 @@ pub struct TimingRepair {
 enum Legality {
     Legal,
     Overused,
+}
+
+/// What a setup repair pass replans first, and who then gives up overused wires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetupStage {
+    /// Every net failing setup; all nets compete.
+    FailingNets,
+    /// The nets on the worst path; at first they yield only to one another.
+    WorstPath,
 }
 
 struct Repair<'a> {
@@ -101,10 +113,18 @@ impl Repair<'_> {
         self.timing.session.hold_summary()
     }
 
-    /// Repair setup and return how many passes were kept. A pass that outruns
-    /// the negotiation's cost range is undone like one that stays overused.
-    /// Congestion history survives, so the next pass routes differently.
+    /// Repair setup in stages and return how many passes were kept.
     fn setup_passes(&mut self) -> Result<usize, RouterError> {
+        let mut kept = 0;
+        for stage in [SetupStage::FailingNets, SetupStage::WorstPath] {
+            kept += self.passes_of(stage)?;
+        }
+        Ok(kept)
+    }
+
+    /// A pass that outruns the negotiation's cost range is undone like one that stays
+    /// overused. Congestion history survives, so the next pass routes differently.
+    fn passes_of(&mut self, stage: SetupStage) -> Result<usize, RouterError> {
         let mut kept = 0;
         let mut undone_in_a_row = 0;
         for _ in 0..self.timing.cfg.setup_repair_passes {
@@ -112,7 +132,7 @@ impl Repair<'_> {
             if before.is_met() || undone_in_a_row == MAX_UNDONE_IN_A_ROW {
                 break;
             }
-            let legality = match self.reroute_failing_setup() {
+            let legality = match self.reroute_for_setup(stage) {
                 Err(RouterError::UsageRange { .. } | RouterError::CostRange { .. }) => {
                     Legality::Overused
                 }
@@ -168,8 +188,12 @@ impl Repair<'_> {
             .map(|_| ())
     }
 
-    /// Nets with a connection of negative setup slack, worst first.
-    fn nets_failing_setup(&self) -> Result<Vec<NetId>, RouterError> {
+    /// The nets `stage` replans first, worst first.
+    fn nets_to_replan(&self, stage: SetupStage) -> Result<Vec<NetId>, RouterError> {
+        let below_ns = match stage {
+            SetupStage::FailingNets => 0.0,
+            SetupStage::WorstPath => self.setup().wns_ns + SLACK_RESOLUTION_NS,
+        };
         let mut failing = Vec::new();
         for net in self.negotiation.planned_nets() {
             let mut worst = f64::INFINITY;
@@ -181,7 +205,7 @@ impl Repair<'_> {
                 let slack = self.timing.session.sink_timing(sink)?.setup_slack_ns();
                 worst = slack.into_iter().fold(worst, f64::min);
             }
-            if worst < 0.0 {
+            if worst < below_ns {
                 failing.push((worst, net));
             }
         }
@@ -189,26 +213,59 @@ impl Repair<'_> {
         Ok(failing.into_iter().map(|(_, net)| net).collect())
     }
 
-    /// Replan every net failing setup from its source, then reroute only the
-    /// connections on overused wires until none is left. Present cost restarts,
-    /// so delay outweighs congestion again on the critical connections.
-    fn reroute_failing_setup(&mut self) -> Result<Legality, RouterError> {
-        let failing = self.nets_failing_setup()?;
+    /// Of `overused`, the nets that give up their overused wires: all but the `protected` ones
+    /// that share such a wire with no other protected net.
+    fn yielding(&self, overused: Vec<NetId>, protected: &FxHashSet<NetId>) -> Vec<NetId> {
+        let usage = &self.negotiation.state.wire_usage;
+        let overused_wires = |net: &NetId| {
+            let wires = self.negotiation.plans[net].wires.iter().copied();
+            wires.filter(|wire| usage[wire] > 1)
+        };
+        let mut protected_users: FxHashMap<WireId, u32> = FxHashMap::default();
+        for wire in overused
+            .iter()
+            .filter(|net| protected.contains(net))
+            .flat_map(overused_wires)
+        {
+            *protected_users.entry(wire).or_default() += 1;
+        }
+        overused
+            .into_iter()
+            .filter(|net| {
+                !protected.contains(net)
+                    || overused_wires(net).any(|wire| protected_users[&wire] > 1)
+            })
+            .collect()
+    }
+
+    /// Replan the nets of `stage` from their sources, then reroute only the connections on
+    /// overused wires until none is left. Present cost restarts, so delay outweighs
+    /// congestion again on the critical connections.
+    fn reroute_for_setup(&mut self, stage: SetupStage) -> Result<Legality, RouterError> {
+        let first = self.nets_to_replan(stage)?;
         self.negotiation.state.present_cost = self.cfg.negotiation.initial_present_cost;
         self.negotiation.advance_costs(1)?;
-        for &net in &failing {
+        for &net in &first {
             self.replan(net, Vec::new())?;
         }
-        self.refresh(&failing)?;
+        self.refresh(&first)?;
+        let protected: FxHashSet<NetId> = match stage {
+            SetupStage::FailingNets => FxHashSet::default(),
+            SetupStage::WorstPath => first.into_iter().collect(),
+        };
         for iteration in 2..=self.cfg.max_iterations {
             let overused = self.negotiation.overused_nets();
             if overused.is_empty() {
                 return Ok(Legality::Legal);
             }
             self.negotiation.offer_live(self.ctx, iteration)?;
+            let yielding = match iteration <= PROTECTED_ITERATIONS {
+                true => self.yielding(overused, &protected),
+                false => overused,
+            };
             self.negotiation.advance_costs(iteration)?;
             let mut replanned = Vec::new();
-            for net in overused {
+            for net in yielding {
                 let plan = &self.negotiation.plans[&net].plan;
                 let NetRipUp::Reroute { kept } =
                     legal_routes(self.ctx, &self.negotiation.state, plan)

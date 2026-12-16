@@ -136,8 +136,9 @@ pub struct TimingDrivenCfg {
     pub max_criticality: f64,
     pub norm: CritNorm,
     pub classless_pips: ClasslessPips,
-    /// Most passes that reroute the connections failing setup once negotiation
-    /// has converged. A pass that improves neither WNS nor TNS is undone.
+    /// Once negotiation has converged, most passes that reroute the nets failing setup,
+    /// and as many again that reroute the worst path. A pass that improves neither WNS
+    /// nor TNS is undone.
     pub setup_repair_passes: usize,
     /// Then lengthen the routes of paths failing hold, beyond setup slack if needed.
     pub hold_fix: bool,

@@ -70,7 +70,7 @@ pub struct DomainSummary {
 }
 
 /// Slack changes below this are floating-point noise, as delays are whole ps.
-const SLACK_RESOLUTION_NS: f64 = 1e-6;
+pub(crate) const SLACK_RESOLUTION_NS: f64 = 1e-6;
 
 /// Worst and total negative slack over every clock domain pair.
 #[derive(Debug, Clone, Copy, PartialEq)]
