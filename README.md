@@ -128,11 +128,18 @@ bit_gen -genBitstream design.fasm my-project/.FABulous/bitStreamSpec.bin design.
 Timing-driven placement and routing is on by default and needs a net that
 drives a register clock pin. Pass `--no-timing-driven` for a purely
 combinational design. `--freq 50` sets a 50 MHz target on every register clock
-net, and the target is 12 MHz without it. After nRoute resolves congestion, it
-reroutes connections that fail setup and then adds delay to paths that fail
-hold. Hold has priority, so that step can use up setup slack. A design that still
-fails exits 1 and gets no FASM unless `--timing-allow-fail` is passed. `eisenjoch` reads no PCF, so the IO
+net, and the target is 12 MHz without it. A design that fails timing after routing
+exits 1 and gets no FASM unless `--timing-allow-fail` is passed. `eisenjoch` reads no PCF, so the IO
 placement comes only from the `BEL` attributes in `top_wrapper.v`.
+
+Timing is repaired before and after routing. Before routing, cells on failing
+setup paths move, or their drivers are replicated. On 7-series parts, LUT1
+buffers then go into paths that fail hold by more than 250 ps and have setup slack
+to spare.
+
+After nRoute resolves congestion, it reroutes connections that fail setup and
+then adds wire delay to paths that fail hold. Hold has priority in that last step,
+so it can use up setup slack.
 
 `--sdc design.sdc` replaces `--freq` and reads times in ns. Queries match the
 netlist's own cell, net and pin names. A FABulous `top_wrapper` has no ports, so
@@ -141,8 +148,8 @@ cells' fabric-side pins, `O` for an input and `I` for an output.
 
 Clocks are ideal by default, so the report excludes clock skew.
 `--clock-skew skew.json` adds the clock delays and pessimism credits of a table
-to routing and the final timing check. Placement still uses ideal clocks. Hold
-is checked with fast delays only.
+to the timing repair, to routing and to the final timing check. The placer itself
+uses ideal clocks. Hold is checked with fast delays only.
 
 Measure the table of a 7-series part with a local Vivado.
 

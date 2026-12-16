@@ -7,6 +7,7 @@ pub mod init;
 pub mod land_use;
 pub mod legalize;
 pub mod opt_trans;
+pub mod phys_opt;
 pub mod pipeline;
 pub mod place_common;
 pub mod refine;
@@ -16,6 +17,10 @@ pub mod sa;
 pub mod type_aware;
 pub mod validate;
 
+pub use phys_opt::{
+    insert_hold_buffers, optimise_setup, phys_opt, HoldBufferCfg, HoldBufferStats, PhysOptStats,
+    SetupOptCfg, SetupOptStats,
+};
 pub use refine::{refine_placement, RefineCfg, RefineDelays, RefineStats};
 
 pub use electro_place::PlacerElectro;

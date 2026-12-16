@@ -388,6 +388,15 @@ impl PyContext {
             .map_err(|e| PyRuntimeError::new_err(format!("Refine placer error: {}", e)))
     }
 
+    /// Fix setup violations with moves and replicas, then large hold violations with LUT1 buffers.
+    ///
+    /// Call it between placement and routing. Returns a one-line summary.
+    fn phys_opt(&mut self) -> PyResult<String> {
+        flow::phys_opt(&mut self.ctx)
+            .map(|stats| stats.to_string())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
     /// Route every unrouted connection, keeping the routes that exist. A failure leaves the
     /// routes as they were.
     ///

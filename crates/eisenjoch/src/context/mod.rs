@@ -36,4 +36,4 @@ pub use views::{
     TileView, Wire,
 };
 pub use xc7_lut::fixup_lut_pairs;
-pub(crate) use xc7_lut::LutPorts;
+pub(crate) use xc7_lut::{LutPorts, LUT_CELL_TYPE};

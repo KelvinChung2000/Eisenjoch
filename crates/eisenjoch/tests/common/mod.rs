@@ -208,3 +208,37 @@ pub fn xc7a50t() -> Context {
     eisenjoch::packer::pack(&mut ctx, None).expect("pack the empty design");
     ctx
 }
+
+/// A table whose odd columns capture hold checks `late_ps` after the even columns launch.
+pub fn odd_columns_capture_late(
+    ctx: &Context,
+    late_ps: eisenjoch::common::DelayT,
+) -> eisenjoch::sta::ClockSkewTable {
+    let chipdb = ctx.chipdb();
+    let clock = eisenjoch::sta::register_clock_nets(ctx).expect("the baseline has clocks");
+    let clock = *clock.first().expect("the baseline has a clock");
+    let driver = ctx.design.net(clock).driver().expect("the clock is driven");
+    let tiles: Vec<_> = (0..chipdb.width())
+        .flat_map(|x| (0..chipdb.height()).map(move |y| (x, y)))
+        .map(|(x, y)| {
+            let region = x % 2;
+            serde_json::json!({
+                "x": x,
+                "y": y,
+                "region": region,
+                "launch_setup_ps": 0,
+                "capture_setup_ps": 0,
+                "launch_hold_ps": 0,
+                "capture_hold_ps": region * late_ps,
+            })
+        })
+        .collect();
+    let table = serde_json::json!({
+        "part": chipdb.name(),
+        "clock_buffer": ctx.name_of(ctx.design.cell(driver.cell).cell_type),
+        "regions": ["even", "odd"],
+        "credits_ps": {"setup": [[0, 0], [0, 0]], "hold": [[0, 0], [0, late_ps]]},
+        "tiles": tiles,
+    });
+    eisenjoch::sta::ClockSkewTable::from_json(&table.to_string()).expect("the table parses")
+}

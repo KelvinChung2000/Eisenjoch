@@ -314,6 +314,11 @@ def main(
         )
         snapshot("2-refined")
 
+        if timing_driven:
+            if verbose:
+                typer.echo("Optimising the placed design...")
+            typer.echo(f"Physical optimisation: {ctx.phys_opt()}")
+
         if verbose:
             typer.echo(f"Running router ({router})...")
         ctx.route(

@@ -16,7 +16,9 @@ use crate::output::fasm::{fasm_features, fasm_text, FasmError};
 use crate::output::report_json::report_json;
 use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
-use crate::placer::{refine_placement, Placer, PlacerError, PlacerPipeline, RefineCfg};
+use crate::placer::{
+    refine_placement, PhysOptStats, Placer, PlacerError, PlacerPipeline, RefineCfg,
+};
 use crate::router::net::collect_routable_nets;
 use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
 use crate::router::{NRoute, RouterError};
@@ -108,6 +110,8 @@ pub enum FlowError {
     Place(PlacerError),
     #[error("Refine the placement: {0}")]
     Refine(PlacerError),
+    #[error("Optimise the placed design: {0}")]
+    PhysOpt(PlacerError),
     #[error("Route: {0}")]
     Route(RouterError),
     #[error("Timing analysis: {0}")]
@@ -196,6 +200,10 @@ pub fn run(
     place(&mut ctx, options)?;
     log("Refining the placement");
     refine(&mut ctx, options)?;
+    if options.timing_driven {
+        log("Optimising the placed design");
+        log(&phys_opt(&mut ctx)?.to_string());
+    }
     log("Routing with nRoute");
     fixup_lut_pairs(&mut ctx);
     let nets = collect_routable_nets(&ctx);
@@ -282,6 +290,16 @@ pub fn refine(ctx: &mut Context, options: &FlowOptions) -> Result<(), FlowError>
         .map_err(|error| FlowError::placer(error, FlowError::Refine))?;
     ctx.publish_live(LiveProgress::bound("refined", None));
     Ok(())
+}
+
+/// Fix setup and large hold violations of the refined placement with
+/// [`crate::placer::phys_opt`], then validate it.
+pub fn phys_opt(ctx: &mut Context) -> Result<PhysOptStats, FlowError> {
+    let stats = crate::placer::phys_opt(ctx)
+        .and_then(|stats| PlacerPipeline::validate(ctx).map(|()| stats))
+        .map_err(|error| FlowError::placer(error, FlowError::PhysOpt))?;
+    ctx.publish_live(LiveProgress::bound("optimised", None));
+    Ok(stats)
 }
 
 /// Route `nets` with nRoute through [`crate::router::route`], timing-driven when
