@@ -29,7 +29,7 @@ use role::{CellRole, CellTiming, Pad, Roles};
 pub use delay_table::{DelayTable, PinWire, Reach, TableEntry, TableKey, TileOffset};
 pub use interconnect::{
     ClasslessPips, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
-    PlacedEstimate, Untabulated,
+    PlacedEstimate, SearchedDelays, Untabulated,
 };
 
 pub const NOTIONAL_CLASSLESS_PIPS: ClasslessPips = ClasslessPips::Notional(DelayBounds {
@@ -48,7 +48,7 @@ pub use report::{
 };
 pub use ruststa::engine::incr::{ArcTiming, Criticality};
 pub use ruststa::engine::types::ClockId;
-pub use session::{DomainSummary, SinkTiming, StaSession, StaSessionError, Untimed};
+pub use session::{DomainSummary, SinkTiming, SlackSummary, StaSession, StaSessionError, Untimed};
 
 const PS_IN_NS: f64 = 0.001;
 const PS_PER_NS: f64 = 1000.0;

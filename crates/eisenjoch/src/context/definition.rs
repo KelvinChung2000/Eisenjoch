@@ -38,6 +38,8 @@ pub struct Context {
     pub(super) clock_skew: Option<std::sync::Arc<crate::sta::ClockSkewTable>>,
     /// See [`Context::pip_max_delay`]. Reset with the speed grade.
     pub(super) pip_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
+    /// See [`Context::searched_delays`]. Reset with the speed grade.
+    pub(super) searched_delays: std::sync::Arc<crate::sta::SearchedDelays>,
     /// See [`Context::reverse_arcs`]. Reset with the speed grade.
     pub(super) reverse_arcs: std::sync::OnceLock<crate::router::nroute::reverse_arcs::ReverseArcs>,
     pub(super) rng: DeterministicRng,
@@ -99,6 +101,7 @@ impl Context {
             speed_grade_idx: 0,
             clock_skew: None,
             pip_max_delays: std::sync::OnceLock::new(),
+            searched_delays: std::sync::Arc::default(),
             reverse_arcs: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),
             validity_check: None,

@@ -69,6 +69,40 @@ pub struct DomainSummary {
     pub failing_endpoints: usize,
 }
 
+/// Slack changes below this are floating-point noise, as delays are whole ps.
+const SLACK_RESOLUTION_NS: f64 = 1e-6;
+
+/// Worst and total negative slack over every clock domain pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlackSummary {
+    /// Infinite without an endpoint.
+    pub wns_ns: f64,
+    pub tns_ns: f64,
+}
+
+impl SlackSummary {
+    fn of(domains: &[DomainSummary]) -> Self {
+        Self {
+            wns_ns: domains
+                .iter()
+                .map(|domain| domain.wns_ns)
+                .fold(f64::INFINITY, f64::min),
+            tns_ns: domains.iter().map(|domain| domain.tns_ns).sum(),
+        }
+    }
+
+    pub fn is_met(self) -> bool {
+        self.wns_ns >= 0.0
+    }
+
+    /// Whether WNS rises, or TNS rises with WNS no worse.
+    pub(crate) fn improves_on(self, before: Self) -> bool {
+        self.wns_ns > before.wns_ns + SLACK_RESOLUTION_NS
+            || (self.wns_ns >= before.wns_ns - SLACK_RESOLUTION_NS
+                && self.tns_ns > before.tns_ns + SLACK_RESOLUTION_NS)
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum StaSessionError {
     #[error(transparent)]
@@ -242,17 +276,12 @@ impl StaSession {
                 mapped,
             });
         }
-        let annotated_nets = stage
-            .into_iter()
-            .flat_map(|stage| index.nets.iter().flatten().map(move |&net| (net, stage)));
-        for (net, stage) in annotated_nets {
-            let range = index.range(net)?;
-            let users = timed_users(&links[range.clone()]);
-            if users.is_empty() {
-                continue;
-            }
-            for (user, delay) in model.net_delays(ctx, stage, net, &users)? {
-                let SinkLink::Arc(link) = &mut links[range.start + user as usize] else {
+        if let Some(stage) = stage {
+            let nets = index.nets.iter().flatten().copied();
+            for (sink, delay) in
+                model.connection_delays(ctx, stage, &timed_nets(&index, &links, nets)?)?
+            {
+                let SinkLink::Arc(link) = &mut links[index.entry(sink)?] else {
                     unreachable!("every placed user of a timed net has a timing arc");
                 };
                 link.delay = delay;
@@ -295,10 +324,15 @@ impl StaSession {
     }
 
     /// Times the placed registers with the clock skew table of `ctx`, when it has one. The delays
-    /// hold for the current placement only.
+    /// hold until a register moves; call [`Self::update_clock_skew`] then.
     pub fn with_clock_skew(mut self, ctx: &Context) -> Result<Self, StaSessionError> {
+        self.update_clock_skew(ctx)?;
+        Ok(self)
+    }
+
+    pub fn update_clock_skew(&mut self, ctx: &Context) -> Result<(), StaSessionError> {
         let Some(table) = ctx.clock_skew() else {
-            return Ok(self);
+            return Ok(());
         };
         let clocked = clock_pins(&self.sta.session)?
             .into_iter()
@@ -306,8 +340,7 @@ impl StaSession {
             .map(|(pin, _)| pin);
         let skew = table.annotate(ctx, &self.sta, clocked)?;
         self.sta.session.set_clock_skew(&self.corner, Some(skew))?;
-        self.refresh()?;
-        Ok(self)
+        self.refresh()
     }
 
     pub fn update_cells(
@@ -332,16 +365,8 @@ impl StaSession {
         stage: InterconnectStage,
         nets: &[NetId],
     ) -> Result<IncrementalStats, StaSessionError> {
-        let mut delays = Vec::new();
-        for &net in nets {
-            let users = timed_users(&self.links[self.index.range(net)?]);
-            if users.is_empty() {
-                continue;
-            }
-            for (user, delay) in self.model.net_delays(ctx, stage, net, &users)? {
-                delays.push((NetSink { net, user }, delay));
-            }
-        }
+        let timed = timed_nets(&self.index, &self.links, nets.iter().copied())?;
+        let delays = self.model.connection_delays(ctx, stage, &timed)?;
         self.set_connection_delays(&delays)
     }
 
@@ -437,6 +462,14 @@ impl StaSession {
         &self.domains
     }
 
+    pub fn setup_summary(&self) -> SlackSummary {
+        SlackSummary::of(&self.domains)
+    }
+
+    pub fn hold_summary(&self) -> SlackSummary {
+        SlackSummary::of(&self.hold_domains)
+    }
+
     pub fn hold_domains(&self) -> &[DomainSummary] {
         &self.hold_domains
     }
@@ -481,6 +514,22 @@ fn pair_budgets(table: &ArcTimingTable) -> Vec<PairBudget> {
                 .fold(f64::INFINITY, f64::min),
         })
         .collect()
+}
+
+/// Each of `nets` that has timed users, with those users.
+fn timed_nets(
+    index: &SinkIndex,
+    links: &[SinkLink],
+    nets: impl Iterator<Item = NetId>,
+) -> Result<Vec<(NetId, Vec<u32>)>, StaSessionError> {
+    let mut timed = Vec::new();
+    for net in nets {
+        let users = timed_users(&links[index.range(net)?]);
+        if !users.is_empty() {
+            timed.push((net, users));
+        }
+    }
+    Ok(timed)
 }
 
 fn timed_users(links: &[SinkLink]) -> Vec<u32> {
@@ -559,15 +608,18 @@ fn sink_links(
     Ok(links)
 }
 
-fn domain_summaries(
+/// The worst slack of each endpoint per launch and capture clock.
+type EndpointSlacks = BTreeMap<(ClockId, ClockId), BTreeMap<NodeId, f64>>;
+
+fn endpoint_slacks(
     session: &TimingSession,
     in_family: fn(EndpointCheckKind) -> bool,
-) -> Result<Vec<DomainSummary>, StaSessionError> {
+) -> Result<EndpointSlacks, StaSessionError> {
     let endpoints = &session.default_corner().endpoints;
     if endpoints.records_released() {
         return Err(StaSessionError::CheckRecordsReleased);
     }
-    let mut worst: BTreeMap<(ClockId, ClockId), BTreeMap<NodeId, f64>> = BTreeMap::new();
+    let mut worst = EndpointSlacks::new();
     for record in endpoints
         .records
         .iter()
@@ -580,7 +632,14 @@ fn domain_summaries(
             .and_modify(|slack| *slack = slack.min(record.slack))
             .or_insert(record.slack);
     }
-    Ok(worst
+    Ok(worst)
+}
+
+fn domain_summaries(
+    session: &TimingSession,
+    in_family: fn(EndpointCheckKind) -> bool,
+) -> Result<Vec<DomainSummary>, StaSessionError> {
+    Ok(endpoint_slacks(session, in_family)?
         .into_iter()
         .map(|((launch, capture), slacks)| DomainSummary {
             launch,

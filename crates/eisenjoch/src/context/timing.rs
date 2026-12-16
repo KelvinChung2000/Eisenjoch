@@ -20,6 +20,7 @@ impl Context {
     pub fn set_speed_grade(&mut self, index: usize) {
         self.speed_grade_idx = index;
         self.pip_max_delays = std::sync::OnceLock::new();
+        self.searched_delays = std::sync::Arc::default();
         self.reverse_arcs = std::sync::OnceLock::new();
     }
 
@@ -65,6 +66,11 @@ impl Context {
             );
             delays
         })
+    }
+
+    /// Placed delays already searched at the active speed grade, shared by every timing session.
+    pub(crate) fn searched_delays(&self) -> &std::sync::Arc<crate::sta::SearchedDelays> {
+        &self.searched_delays
     }
 
     /// The uphill arcs of every node at the active speed grade, built on first use.

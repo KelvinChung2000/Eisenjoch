@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ops::Add;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -15,7 +15,7 @@ use crate::common::DelayT;
 use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellPin, NetId, NetInfo, PipMap};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DelayBounds {
     pub early_ps: DelayT,
     pub late_ps: DelayT,
@@ -27,7 +27,7 @@ impl DelayBounds {
         late_ps: 0,
     };
 
-    pub(super) fn of(value: TimingValue) -> Self {
+    pub(crate) fn of(value: TimingValue) -> Self {
         Self {
             early_ps: value.fast_min,
             late_ps: value.slow_max,
@@ -58,7 +58,7 @@ impl Add for DelayBounds {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClasslessPips {
     Reject,
     Notional(DelayBounds),
@@ -402,10 +402,38 @@ impl Search {
     }
 }
 
+/// Delays [`PlacedEstimate::ExactSearch`] has found between two wires at one speed grade,
+/// `None` where no timed path exists.
+#[derive(Debug, Default)]
+pub struct SearchedDelays(Mutex<FxHashMap<(ClasslessPips, WireId, WireId), Option<DelayBounds>>>);
+
+impl SearchedDelays {
+    fn get_or_search(
+        &self,
+        chipdb: &ChipDb,
+        pips: &PipDelays,
+        source: WireId,
+        sink: WireId,
+    ) -> Option<DelayBounds> {
+        let key = (pips.classless, source, sink);
+        let pairs = || {
+            self.0
+                .lock()
+                .expect("no thread panics while it holds the pairs")
+        };
+        let known = pairs().get(&key).copied();
+        known.unwrap_or_else(|| {
+            let delay = pips.pair_delay(chipdb, source, sink);
+            pairs().insert(key, delay);
+            delay
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PlacedEstimator {
     Table(OnceLock<DelayTable>),
-    Search,
+    Search(Arc<SearchedDelays>),
 }
 
 #[derive(Debug, Clone)]
@@ -433,7 +461,9 @@ impl InterconnectModel {
         )?;
         let placed = match placed {
             PlacedEstimate::DelayTable => PlacedEstimator::Table(OnceLock::new()),
-            PlacedEstimate::ExactSearch => PlacedEstimator::Search,
+            PlacedEstimate::ExactSearch => {
+                PlacedEstimator::Search(Arc::clone(ctx.searched_delays()))
+            }
         };
         Ok(Self { pips, placed })
     }
@@ -445,7 +475,7 @@ impl InterconnectModel {
     pub fn delay_table(&self, chipdb: &ChipDb) -> Option<&DelayTable> {
         match &self.placed {
             PlacedEstimator::Table(table) => Some(self.built(table, chipdb)),
-            PlacedEstimator::Search => None,
+            PlacedEstimator::Search(_) => None,
         }
     }
 
@@ -481,8 +511,8 @@ impl InterconnectModel {
             })
             .collect::<Result<Vec<_>, InterconnectError>>()?;
         match (stage, &self.placed) {
-            (InterconnectStage::Placed, PlacedEstimator::Search) => {
-                self.estimate(ctx, info, source, &sinks)
+            (InterconnectStage::Placed, PlacedEstimator::Search(searched)) => {
+                self.estimate(ctx, searched, info, source, &sinks)
             }
             (InterconnectStage::Placed, PlacedEstimator::Table(table)) => {
                 look_up(self.built(table, ctx.chipdb()), ctx, info, source, &sinks)
@@ -494,16 +524,43 @@ impl InterconnectModel {
         }
     }
 
+    /// [`Self::net_delays`] of many nets, in parallel. The delay table is built first, as a
+    /// worker that waits for it could run a search that waits for it too.
+    pub(super) fn connection_delays(
+        &self,
+        ctx: &Context,
+        stage: InterconnectStage,
+        nets: &[(NetId, Vec<u32>)],
+    ) -> Result<Vec<(NetSink, DelayBounds)>, InterconnectError> {
+        if let (InterconnectStage::Placed, PlacedEstimator::Table(table)) = (stage, &self.placed) {
+            self.built(table, ctx.chipdb());
+        }
+        let per_net = nets
+            .par_iter()
+            .map(|(net, users)| self.net_delays(ctx, stage, *net, users))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(nets
+            .iter()
+            .zip(per_net)
+            .flat_map(|(&(net, _), delays)| {
+                delays
+                    .into_iter()
+                    .map(move |(user, delay)| (NetSink { net, user }, delay))
+            })
+            .collect())
+    }
+
     fn estimate(
         &self,
         ctx: &Context,
+        searched: &SearchedDelays,
         net: &NetInfo,
         source: WireId,
         sinks: &[(u32, CellPin, WireId)],
     ) -> Result<Vec<(u32, DelayBounds)>, InterconnectError> {
         let delays: Vec<Option<DelayBounds>> = sinks
             .par_iter()
-            .map(|&(_, _, wire)| self.pips.pair_delay(ctx.chipdb(), source, wire))
+            .map(|&(_, _, wire)| searched.get_or_search(ctx.chipdb(), &self.pips, source, wire))
             .collect();
         sinks
             .iter()

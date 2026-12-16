@@ -15,9 +15,8 @@ use crate::live::{LiveProgress, LiveRouting, PlannedNet};
 use crate::metrics::{compute_bbox, BoundingBox};
 use crate::netlist::NetId;
 use crate::sta::{
-    ClasslessPips, CritNorm, DelayBounds, DomainSummary, InterconnectError, InterconnectModel,
-    InterconnectStage, NetSink, PlacedEstimate, StaSession, StaSessionError,
-    NOTIONAL_CLASSLESS_PIPS,
+    ClasslessPips, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
+    NetSink, PlacedEstimate, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -35,7 +34,7 @@ use super::search::astar::{
 };
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
-pub use repair::{SlackSummary, TimingRepair};
+pub use repair::TimingRepair;
 use two_heap::two_heap_search;
 
 const NROUTE_COST_SCALE: f64 = 100.0;

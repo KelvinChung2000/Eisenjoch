@@ -9,11 +9,9 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use super::*;
 use crate::netlist::CellPin;
+use crate::sta::SlackSummary;
 
 const PS_PER_NS: f64 = 1_000.0;
-/// Slack changes below this are floating-point noise, as delays are whole ps.
-const SLACK_RESOLUTION_NS: f64 = 1e-6;
-
 /// Slack a hold detour aims for, as a sum of ns delays meant to be zero can
 /// round below it and fail sign-off.
 const HOLD_MARGIN_PS: DelayT = 1;
@@ -25,40 +23,8 @@ const MAX_UNDONE_IN_A_ROW: usize = 3;
 /// reaches grow far faster than the radius, so larger steps cost more.
 const RADIUS_GROWTH_DIVISOR: DelayT = 4;
 
-/// Worst and total negative slack of the in-router session, which differ from
-/// sign-off only for nets this run did not route.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SlackSummary {
-    /// Infinite without an endpoint.
-    pub wns_ns: f64,
-    pub tns_ns: f64,
-}
-
-impl SlackSummary {
-    fn of(domains: &[DomainSummary]) -> Self {
-        Self {
-            wns_ns: domains
-                .iter()
-                .map(|domain| domain.wns_ns)
-                .fold(f64::INFINITY, f64::min),
-            tns_ns: domains.iter().map(|domain| domain.tns_ns).sum(),
-        }
-    }
-
-    pub fn is_met(self) -> bool {
-        self.wns_ns >= 0.0
-    }
-
-    /// Whether WNS rises, or TNS rises with WNS no worse.
-    fn improves_on(self, before: Self) -> bool {
-        self.wns_ns > before.wns_ns + SLACK_RESOLUTION_NS
-            || (self.wns_ns >= before.wns_ns - SLACK_RESOLUTION_NS
-                && self.tns_ns > before.tns_ns + SLACK_RESOLUTION_NS)
-    }
-}
-
-/// Setup and hold slack on either side of the repair, the setup passes it kept
-/// and the hold detours it added.
+/// Setup and hold slack of the in-router session on either side of the repair, which differs
+/// from sign-off only for nets this run did not route, with the passes kept and detours added.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingRepair {
     pub setup_before: SlackSummary,
@@ -128,11 +94,11 @@ pub(super) fn repair_timing(
 
 impl Repair<'_> {
     fn setup(&self) -> SlackSummary {
-        SlackSummary::of(self.timing.session.domains())
+        self.timing.session.setup_summary()
     }
 
     fn hold(&self) -> SlackSummary {
-        SlackSummary::of(self.timing.session.hold_domains())
+        self.timing.session.hold_summary()
     }
 
     /// Repair setup and return how many passes were kept. A pass that outruns
