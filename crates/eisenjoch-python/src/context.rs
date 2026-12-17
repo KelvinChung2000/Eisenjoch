@@ -389,6 +389,7 @@ impl PyContext {
     }
 
     /// Fix setup violations with moves and replicas, then large hold violations with LUT1 buffers.
+    /// Then move cells again by trial routes of the critical connections.
     ///
     /// Call it between placement and routing. Returns a one-line summary.
     fn phys_opt(&mut self) -> PyResult<String> {

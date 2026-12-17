@@ -135,7 +135,8 @@ placement comes only from the `BEL` attributes in `top_wrapper.v`.
 Timing is repaired before and after routing. Before routing, cells on failing
 setup paths move, or their drivers are replicated. On 7-series parts, LUT1
 buffers then go into paths that fail hold by more than 250 ps and have setup slack
-to spare.
+to spare. Last, the critical connections get trial routes that share no wire, and
+cells move while those routes gain setup slack. This step can take many minutes.
 
 After nRoute resolves congestion, it reroutes connections that fail setup and
 then adds wire delay to paths that fail hold. Hold has priority in that last step,

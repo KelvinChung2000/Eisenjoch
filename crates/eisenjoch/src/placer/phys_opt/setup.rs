@@ -1,4 +1,5 @@
-use rustc_hash::FxHashSet;
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{connection_delay, nearest_bels, remove_added, unused_name, PS_PER_NS};
 use crate::chipdb::{BelId, Loc};
@@ -40,7 +41,7 @@ pub struct SetupOptStats {
 
 /// A connection of a cell under optimisation, as the session last timed it.
 #[derive(Debug, Clone, Copy)]
-struct Connection {
+pub(crate) struct Connection {
     sink: CellPin,
     late_ps: DelayT,
     slack_ps: DelayT,
@@ -48,7 +49,7 @@ struct Connection {
 
 /// The timed connections whose delay changes when one cell moves.
 #[derive(Debug, Default)]
-struct Surroundings {
+pub(crate) struct Surroundings {
     /// Into pins that continue to an output of the cell.
     through: Vec<Connection>,
     /// Into pins that end a path, as a register's D.
@@ -58,19 +59,19 @@ struct Surroundings {
 
 /// Cells swapped onto each other's BELs, or one moved onto a free BEL.
 #[derive(Debug, Clone, Copy)]
-struct Move {
-    cell: CellId,
-    from: BelId,
-    to: BelId,
-    displaced: Option<CellId>,
+pub(crate) struct Move {
+    pub(crate) cell: CellId,
+    pub(crate) from: BelId,
+    pub(crate) to: BelId,
+    pub(crate) displaced: Option<CellId>,
 }
 
-struct SetupOpt<'a> {
-    ctx: &'a mut Context,
-    cfg: SetupOptCfg,
-    model: InterconnectModel,
-    session: StaSession,
-    replicable: Replicable,
+pub(crate) struct SetupOpt<'a> {
+    pub(crate) ctx: &'a mut Context,
+    pub(crate) cfg: SetupOptCfg,
+    pub(crate) model: InterconnectModel,
+    pub(crate) session: StaSession,
+    pub(crate) replicable: Replicable,
 }
 
 /// Raise the worst setup slack of a legal placement until setup is met or nothing helps. Each
@@ -111,13 +112,16 @@ pub fn optimise_setup(ctx: &mut Context, cfg: &SetupOptCfg) -> Result<SetupOptSt
     })
 }
 
-fn timed(ctx: &Context, model: &InterconnectModel) -> Result<StaSession, StaSessionError> {
+pub(crate) fn timed(
+    ctx: &Context,
+    model: &InterconnectModel,
+) -> Result<StaSession, StaSessionError> {
     StaSession::build(ctx, model.clone(), InterconnectStage::Placed)?.with_clock_skew(ctx)
 }
 
 impl SetupOpt<'_> {
     /// The sinks of the connections on the worst paths, in net order.
-    fn worst_sinks(&self) -> Result<Vec<CellPin>, PlacerError> {
+    pub(crate) fn worst_sinks(&self) -> Result<Vec<CellPin>, PlacerError> {
         let limit = self.session.setup_summary().wns_ns + WORST_PATH_TOLERANCE_NS;
         let mut worst = Vec::new();
         for (net, _) in self.ctx.design.iter_alive_nets() {
@@ -141,7 +145,7 @@ impl SetupOpt<'_> {
         net.expect("a timed sink has a net")
     }
 
-    fn driver(&self, sink: CellPin) -> CellPin {
+    pub(crate) fn driver(&self, sink: CellPin) -> CellPin {
         let driver = self.ctx.design.net(self.net(sink)).driver();
         driver.expect("a timed net has a driver")
     }
@@ -178,7 +182,7 @@ impl SetupOpt<'_> {
         Ok(false)
     }
 
-    fn retime(&mut self, change: Move) -> Result<(), PlacerError> {
+    pub(crate) fn retime(&mut self, change: Move) -> Result<(), PlacerError> {
         let cells: Vec<CellId> = std::iter::once(change.cell)
             .chain(change.displaced)
             .collect();
@@ -206,7 +210,7 @@ impl SetupOpt<'_> {
         }))
     }
 
-    fn surroundings(&self, cell: CellId) -> Result<Surroundings, PlacerError> {
+    pub(crate) fn surroundings(&self, cell: CellId) -> Result<Surroundings, PlacerError> {
         let mut around = Surroundings::default();
         for (&port, data) in self.ctx.design.cell(cell).ports() {
             let Some(net) = data.net() else {
@@ -233,7 +237,7 @@ impl SetupOpt<'_> {
     }
 
     /// The critical drivers and sinks next to `cell`, then the points half way between.
-    fn centres(&self, cell: CellId, worst: &[CellPin]) -> Vec<Loc> {
+    pub(crate) fn centres(&self, cell: CellId, worst: &[CellPin]) -> Vec<Loc> {
         let loc = |cell| self.ctx.cell_loc(cell).expect("a timed cell is placed");
         let (mut ahead, mut behind) = (Vec::new(), Vec::new());
         for &sink in worst {
@@ -283,7 +287,7 @@ impl SetupOpt<'_> {
     }
 
     /// The BELs nearest each of `centres` that `cell` may take and `usable` accepts.
-    fn candidates(
+    pub(crate) fn candidates(
         &self,
         cell: CellId,
         centres: &[Loc],
@@ -370,34 +374,38 @@ impl SetupOpt<'_> {
 
 impl Surroundings {
     /// The worst slack of any path that touches the cell.
-    fn slack_ps(&self) -> DelayT {
+    pub(crate) fn slack_ps(&self) -> DelayT {
         self.worst_slack_ps(|connection| connection.late_ps)
     }
 
     /// The same with `cell` where it is bound now, or `None` when a pin has no path there.
     /// `cell` may stand for another cell with the same ports, as a replica does.
-    fn estimated_slack_ps(
+    pub(crate) fn estimated_slack_ps(
         &self,
         ctx: &Context,
         model: &InterconnectModel,
         cell: CellId,
     ) -> Result<Option<DelayT>, PlacerError> {
         let into_cell = |connection: &Connection| CellPin::new(cell, connection.sink.port);
-        let mut late_ps = rustc_hash::FxHashMap::default();
         let into = self.through.iter().chain(&self.ending);
-        let sinks = into
+        let sinks: Vec<(CellPin, CellPin)> = into
             .map(|connection| (connection.sink, into_cell(connection)))
             .chain(
                 self.leaving
                     .iter()
                     .map(|leaving| (leaving.sink, leaving.sink)),
-            );
-        for (sink, now) in sinks {
-            let Some(delay) = connection_delay(ctx, model, now)? else {
-                return Ok(None);
-            };
-            late_ps.insert(sink, delay.late_ps);
-        }
+            )
+            .collect();
+        let late_ps = sinks
+            .into_par_iter()
+            .map(|(sink, now)| {
+                let delay = connection_delay(ctx, model, now)?;
+                Ok(delay.map(|delay| (sink, delay.late_ps)))
+            })
+            .collect::<Result<Vec<_>, PlacerError>>()?;
+        let Some(late_ps) = late_ps.into_iter().collect::<Option<FxHashMap<_, _>>>() else {
+            return Ok(None);
+        };
         Ok(Some(
             self.worst_slack_ps(|connection| late_ps[&connection.sink]),
         ))
@@ -424,7 +432,7 @@ impl Surroundings {
 
 impl Move {
     /// `None` when `to` holds `cell` or a cell that may not move.
-    fn new(ctx: &Context, cell: CellId, to: BelId) -> Option<Self> {
+    pub(crate) fn new(ctx: &Context, cell: CellId, to: BelId) -> Option<Self> {
         let from = placed_bel(ctx, cell);
         let displaced = ctx.conflicting_bel_cell(to);
         let frees_target = displaced.is_none_or(|other| {
@@ -442,11 +450,11 @@ impl Move {
         })
     }
 
-    fn apply(self, ctx: &mut Context) {
+    pub(crate) fn apply(self, ctx: &mut Context) {
         self.exchange(ctx, self.from, self.to);
     }
 
-    fn undo(self, ctx: &mut Context) {
+    pub(crate) fn undo(self, ctx: &mut Context) {
         self.exchange(ctx, self.to, self.from);
     }
 
@@ -462,7 +470,7 @@ impl Move {
     }
 
     /// Apply the move, or leave the placement unchanged when a tile would become illegal.
-    fn apply_if_legal(self, ctx: &mut Context) -> bool {
+    pub(crate) fn apply_if_legal(self, ctx: &mut Context) -> bool {
         self.apply(ctx);
         let legal = [self.from, self.to]
             .iter()
@@ -485,19 +493,19 @@ fn bind(ctx: &mut Context, bel: BelId, cell: CellId) {
     );
 }
 
-fn is_movable(ctx: &Context, cell: CellId) -> bool {
+pub(crate) fn is_movable(ctx: &Context, cell: CellId) -> bool {
     let cell = ctx.design.cell(cell);
     cell.cluster.is_none() && cell.bel.is_some() && cell.bel_strength <= PlaceStrength::Strong
 }
 
 /// The cell types a copy of which computes the same output from the same inputs.
-struct Replicable {
+pub(crate) struct Replicable {
     types: Vec<IdString>,
     lut_ports: Option<LutPorts>,
 }
 
 impl Replicable {
-    fn of(ctx: &Context) -> Self {
+    pub(crate) fn of(ctx: &Context) -> Self {
         let types: &[&str] = match ctx.chipdb().uarch() {
             XILINX_UARCH => &[LUT_CELL_TYPE, "SLICE_FFX"],
             "example" => &["LUT4", "DFF"],

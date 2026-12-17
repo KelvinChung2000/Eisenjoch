@@ -213,31 +213,6 @@ impl Repair<'_> {
         Ok(failing.into_iter().map(|(_, net)| net).collect())
     }
 
-    /// Of `overused`, the nets that give up their overused wires: all but the `protected` ones
-    /// that share such a wire with no other protected net.
-    fn yielding(&self, overused: Vec<NetId>, protected: &FxHashSet<NetId>) -> Vec<NetId> {
-        let usage = &self.negotiation.state.wire_usage;
-        let overused_wires = |net: &NetId| {
-            let wires = self.negotiation.plans[net].wires.iter().copied();
-            wires.filter(|wire| usage[wire] > 1)
-        };
-        let mut protected_users: FxHashMap<WireId, u32> = FxHashMap::default();
-        for wire in overused
-            .iter()
-            .filter(|net| protected.contains(net))
-            .flat_map(overused_wires)
-        {
-            *protected_users.entry(wire).or_default() += 1;
-        }
-        overused
-            .into_iter()
-            .filter(|net| {
-                !protected.contains(net)
-                    || overused_wires(net).any(|wire| protected_users[&wire] > 1)
-            })
-            .collect()
-    }
-
     /// Replan the nets of `stage` from their sources, then reroute only the connections on
     /// overused wires until none is left. Present cost restarts, so delay outweighs
     /// congestion again on the critical connections.
@@ -260,7 +235,7 @@ impl Repair<'_> {
             }
             self.negotiation.offer_live(self.ctx, iteration)?;
             let yielding = match iteration <= PROTECTED_ITERATIONS {
-                true => self.yielding(overused, &protected),
+                true => self.negotiation.yielding(overused, &protected),
                 false => overused,
             };
             self.negotiation.advance_costs(iteration)?;

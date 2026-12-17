@@ -10,7 +10,9 @@ use eisenjoch::placer::{
     insert_hold_buffers, optimise_setup, HoldBufferCfg, HoldBufferStats, SetupOptCfg, SetupOptStats,
 };
 use eisenjoch::router::net::collect_routable_nets;
-use eisenjoch::router::nroute::{NRouteCfg, TimingDrivenCfg};
+use eisenjoch::router::nroute::{
+    optimise_with_trial_routes, NRouteCfg, TimingDrivenCfg, TrialRouteCfg, TrialRouteOutcome,
+};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::NRoute;
 use eisenjoch::sta::{
@@ -190,10 +192,34 @@ fn replicas_raise_the_worst_setup_slack(#[case] missed_by_ps: DelayT, #[case] me
     }
 }
 
+fn moves_by_placed_delay(ctx: &mut Context) -> usize {
+    optimise(ctx).moves
+}
+
+fn moves_by_trial_routes(ctx: &mut Context) -> usize {
+    let cfg = TrialRouteCfg {
+        target_slack_ns: 0.0,
+        ..TrialRouteCfg::default()
+    };
+    let outcome = optimise_with_trial_routes(ctx, &cfg).expect("the baseline times");
+    let TrialRouteOutcome::Optimised(stats) = outcome else {
+        panic!("the critical nets of the baseline route together");
+    };
+    assert_legal(ctx);
+    assert!(stats.after.wns_ns > stats.before.wns_ns);
+    let placed_wns_ps = setup_wns_ps(ctx);
+    let trial_wns_ps = (stats.after.wns_ns * 1_000.0).round() as DelayT;
+    assert!(trial_wns_ps <= placed_wns_ps, "a route beats the fastest");
+    stats.moves
+}
+
 #[rstest]
 #[case::lut("LUT4")]
 #[case::register("DFF")]
-fn a_badly_placed_cell_moves_back(#[case] cell_type: &str) {
+fn a_badly_placed_cell_moves_back(
+    #[case] cell_type: &str,
+    #[values(moves_by_placed_delay, moves_by_trial_routes)] moves: fn(&mut Context) -> usize,
+) {
     let just_met_ps = 20_000 - setup_wns_ps(&skewed_baseline(20_000));
     let mut ctx = skewed_baseline(just_met_ps);
     ctx.ensure_bel_buckets();
@@ -218,7 +244,7 @@ fn a_badly_placed_cell_moves_back(#[case] cell_type: &str) {
             ctx.unbind_bel(home);
             assert!(ctx.bind_bel(bel, cell, PlaceStrength::Weak));
             if slice_is_valid(&ctx, bel) && setup_wns_ps(&ctx) < 0 {
-                assert!(optimise(&mut ctx).moves > 0);
+                assert!(moves(&mut ctx) > 0);
                 return;
             }
             ctx.unbind_bel(bel);

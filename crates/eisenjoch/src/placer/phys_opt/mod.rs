@@ -3,7 +3,7 @@
 
 mod hold_buffer;
 mod lut_buffer;
-mod setup;
+pub(crate) mod setup;
 
 pub use hold_buffer::{insert_hold_buffers, HoldBufferCfg, HoldBufferStats};
 pub use setup::{optimise_setup, SetupOptCfg, SetupOptStats};
@@ -12,10 +12,11 @@ use std::fmt;
 
 use crate::chipdb::{BelId, Loc};
 use crate::common::IdString;
-use crate::context::{BucketGrid, Context};
+use crate::context::{fixup_lut_pairs, BucketGrid, Context};
 use crate::netlist::{CellId, CellPin};
 use crate::packer::helpers::disconnect_port;
 use crate::placer::PlacerError;
+use crate::router::nroute::{optimise_with_trial_routes, TrialRouteCfg, TrialRouteOutcome};
 use crate::sta::{
     DelayBounds, InterconnectError, InterconnectModel, InterconnectStage, NetSink, StaSession,
     StaSessionError,
@@ -23,20 +24,25 @@ use crate::sta::{
 
 const PS_PER_NS: f64 = 1_000.0;
 
-/// What [`phys_opt`] did for setup and then for hold.
+/// What each step of [`phys_opt`] did, in order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysOptStats {
     pub setup: SetupOptStats,
     pub hold: HoldBufferStats,
+    pub trial_routes: TrialRouteOutcome,
 }
 
 impl fmt::Display for PhysOptStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { setup, hold } = self;
+        let Self {
+            setup,
+            hold,
+            trial_routes,
+        } = self;
         write!(
             f,
             "{} moves and {} replicas took placed setup WNS from {:.3} to {:.3} ns; \
-             inserted {} hold buffers, {} large hold violations left to the router",
+             inserted {} hold buffers, {} large hold violations left to the router; {trial_routes}",
             setup.moves,
             setup.replicas,
             setup.before.wns_ns,
@@ -48,11 +54,16 @@ impl fmt::Display for PhysOptStats {
 }
 
 /// Optimise setup, then buffer the hold violations too large for the router's detours within
-/// the setup slack that leaves.
+/// the setup slack that leaves. Last, fix the LUT pairs and raise setup slack again with
+/// trial routes.
 pub fn phys_opt(ctx: &mut Context) -> Result<PhysOptStats, PlacerError> {
+    let setup = optimise_setup(ctx, &SetupOptCfg::default())?;
+    let hold = insert_hold_buffers(ctx, &HoldBufferCfg::default())?;
+    fixup_lut_pairs(ctx);
     Ok(PhysOptStats {
-        setup: optimise_setup(ctx, &SetupOptCfg::default())?,
-        hold: insert_hold_buffers(ctx, &HoldBufferCfg::default())?,
+        setup,
+        hold,
+        trial_routes: optimise_with_trial_routes(ctx, &TrialRouteCfg::default())?,
     })
 }
 

@@ -6,6 +6,7 @@ pub mod cost_to_go;
 pub mod profile;
 mod repair;
 pub mod reverse_arcs;
+mod trial_routes;
 pub mod two_heap;
 
 use crate::chipdb::{PipId, WireId};
@@ -35,6 +36,9 @@ use super::search::astar::{
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
 pub use repair::TimingRepair;
+pub use trial_routes::{
+    optimise_with_trial_routes, TrialRouteCfg, TrialRouteOutcome, TrialRouteStats,
+};
 use two_heap::two_heap_search;
 
 const NROUTE_COST_SCALE: f64 = 100.0;
@@ -765,6 +769,13 @@ fn cost_range(iteration: usize, max_pip_cost: f64, uncongested_wire_cost: f64) -
     }
 }
 
+fn unweighted_max_pip_cost(ctx: &Context) -> DelayT {
+    let pips = ctx.chipdb().pips();
+    pips.map(|pip| default_pip_cost(ctx, pip))
+        .max()
+        .unwrap_or(0)
+}
+
 /// The weighted largest pip cost, or the error that rejects a run whose
 /// initial pass would price an edge above `EDGE_COST_LIMIT`, naming the
 /// criticality cap that would fit.
@@ -901,6 +912,31 @@ impl Negotiation {
             .collect();
         nets.sort_unstable();
         nets
+    }
+
+    /// Of `overused`, the nets that give up their overused wires: all but the `protected` ones
+    /// that share such a wire with no other protected net.
+    fn yielding(&self, overused: Vec<NetId>, protected: &FxHashSet<NetId>) -> Vec<NetId> {
+        let usage = &self.state.wire_usage;
+        let overused_wires = |net: &NetId| {
+            let wires = self.plans[net].wires.iter().copied();
+            wires.filter(|wire| usage[wire] > 1)
+        };
+        let mut protected_users: FxHashMap<WireId, u32> = FxHashMap::default();
+        for wire in overused
+            .iter()
+            .filter(|net| protected.contains(net))
+            .flat_map(overused_wires)
+        {
+            *protected_users.entry(wire).or_default() += 1;
+        }
+        overused
+            .into_iter()
+            .filter(|net| {
+                !protected.contains(net)
+                    || overused_wires(net).any(|wire| protected_users[&wire] > 1)
+            })
+            .collect()
     }
 
     fn planned_nets(&self) -> Vec<NetId> {
@@ -1317,15 +1353,9 @@ impl NRoute {
             .timing
             .map(|timing_cfg| TimingDriven::build(ctx, timing_cfg, &routed))
             .transpose()?;
-        let unweighted_max_pip_cost = ctx
-            .chipdb()
-            .pips()
-            .map(|pip| default_pip_cost(ctx, pip))
-            .max()
-            .unwrap_or(0);
         ctx.reverse_arcs();
         let state = NegotiationState::new(cfg.negotiation.clone());
-        let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost, &timing)?;
+        let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost(ctx), &timing)?;
         let mut negotiation = Negotiation {
             state,
             plans: FxHashMap::default(),

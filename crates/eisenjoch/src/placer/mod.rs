@@ -58,6 +58,8 @@ pub enum PlacerError {
     InitialPlacementFailed(String),
     #[error("timing analysis: {0}")]
     Timing(#[from] crate::sta::StaSessionError),
+    #[error("trial routes: {0}")]
+    TrialRoutes(#[from] crate::router::RouterError),
     #[error(transparent)]
     Setting(#[from] crate::context::BoolSettingError),
     #[error(transparent)]
