@@ -21,7 +21,7 @@ use eisenjoch::sta::{
     ClockSkewTable, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
     IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef, PlacedEstimate, Reach,
     RegisterSide, SinkTiming, StaBuildError, StaSession, StaSessionError, TableEntry, TimingCheck,
-    Untimed,
+    UncheckedEndpoints, Untimed,
 };
 use rayon::prelude::*;
 use rstest::rstest;
@@ -34,6 +34,7 @@ const DETOUR_TILE: (i32, i32) = (2, 4);
 const MOVED_LUT_TILE: (i32, i32) = (4, 4);
 const CLOCK_PAD_TILE: (i32, i32) = (1, 0);
 const OUTPUT_PAD_TILE: (i32, i32) = (9, 3);
+const INPUT_PAD_TILE: (i32, i32) = (9, 4);
 const CAPTURE_SLICE: usize = 3;
 
 const CLK_TO_Q: DelayBounds = DelayBounds {
@@ -1105,6 +1106,72 @@ fn input_delay_bound_moves_only_its_own_check(
         (bounded_hold - hold - hold_shift_ns).abs() < SLACK_TOLERANCE_NS,
         "hold slack {hold} ns -> {bounded_hold} ns"
     );
+}
+
+const OUTPUT_DELAY: &str = "set_output_delay -clock sys 0 [get_ports {dout\\[*\\]}]\n";
+const OUTPUT_FALSE_PATH: &str = "set_output_delay -clock sys 0 [get_ports {dout\\[*\\]}]\nset_false_path -to [get_ports {dout\\[*\\]}]\n";
+
+#[rstest]
+#[case::no_clock("", "", 32, 16, 0)]
+#[case::no_output_delay(BASELINE_SDC_CLOCK, "", 0, 16, 0)]
+#[case::output_delay(BASELINE_SDC_CLOCK, OUTPUT_DELAY, 0, 0, 0)]
+#[case::false_path(BASELINE_SDC_CLOCK, OUTPUT_FALSE_PATH, 0, 0, 16)]
+fn report_counts_the_endpoints_it_does_not_check(
+    #[case] clock: &str,
+    #[case] io_constraints: &str,
+    #[case] unclocked: usize,
+    #[case] no_capture: usize,
+    #[case] excluded: usize,
+) {
+    let mut ctx = placed_npnr_baseline(false);
+    ctx.design.sdc = format!("{clock}{io_constraints}");
+    let report = session(&ctx, InterconnectStage::Placed)
+        .report(&ctx, 0)
+        .expect("the fixture reports");
+    let expected = UncheckedEndpoints {
+        unclocked,
+        no_launch: 0,
+        no_capture,
+        excluded,
+    };
+    assert_eq!(report.unchecked, expected, "{report}");
+}
+
+#[rstest]
+#[case::no_io_delay("", 1, 1)]
+#[case::input_delay("set_input_delay -clock clk 0 [get_pins {din_buf/O}]\n", 0, 1)]
+#[case::output_delay("set_output_delay -clock clk 0 [get_pins {dout_buf/I}]\n", 1, 0)]
+fn untimed_io_buffers_leave_their_endpoints_unchecked(
+    #[case] io_delay: &str,
+    #[case] no_launch: usize,
+    #[case] no_capture: usize,
+) {
+    let mut ctx = common::make_example_context();
+    let chain = placed_chain(&mut ctx, 0, 1000);
+    ctx.design.sdc = io_delay.to_owned();
+    let (din, dout) = (add_net(&mut ctx, "din"), add_net(&mut ctx, "dout"));
+    let input_buffer = add_cell(&mut ctx, "din_buf", "IOB33_INBUF_EN");
+    let register = add_cell(&mut ctx, "input_reg", "DFF");
+    let output_buffer = add_cell(&mut ctx, "dout_buf", "IOB33_OUTBUF");
+    drive(&mut ctx, din, input_buffer, "O");
+    sink(&mut ctx, din, register, "D");
+    sink(&mut ctx, chain.clk, register, "CLK");
+    let capture = capture_register(&ctx);
+    drive(&mut ctx, dout, capture, "Q");
+    sink(&mut ctx, dout, output_buffer, "I");
+
+    place(&mut ctx, input_buffer, INPUT_PAD_TILE, "IO0");
+    place(&mut ctx, register, DETOUR_TILE, "L0_FF");
+    place(&mut ctx, output_buffer, OUTPUT_PAD_TILE, "IO0");
+
+    let unchecked = session(&ctx, InterconnectStage::Placed).unchecked_endpoints();
+    let expected = UncheckedEndpoints {
+        unclocked: 0,
+        no_launch,
+        no_capture,
+        excluded: 0,
+    };
+    assert_eq!(unchecked, expected);
 }
 
 const LOGIC_ROWS: [i32; 7] = [1, 2, 3, 4, 5, 6, 8];

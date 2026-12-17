@@ -145,6 +145,8 @@ so it can use up setup slack.
 netlist's own cell, net and pin names. A FABulous `top_wrapper` has no ports, so
 the clock source is the `Global_Clock` cell's `CLK` pin. IO delays go on the IO
 cells' fabric-side pins, `O` for an input and `I` for an output.
+The report counts the endpoints left unchecked, such as those without an IO delay.
+They do not fail the timing check.
 
 Clocks are ideal by default, so the report excludes clock skew.
 `--clock-skew skew.json` adds the clock delays and pessimism credits of a table

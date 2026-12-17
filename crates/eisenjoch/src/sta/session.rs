@@ -69,6 +69,19 @@ pub struct DomainSummary {
     pub failing_endpoints: usize,
 }
 
+/// Endpoints that setup and hold leave unchecked, by the missing part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UncheckedEndpoints {
+    /// No defined clock reaches the register.
+    pub unclocked: usize,
+    /// No path from a clock or an input delay reaches the endpoint.
+    pub no_launch: usize,
+    /// A path ends at an output or a black box that has no output delay.
+    pub no_capture: usize,
+    /// A false path or clock group excludes every path to the endpoint.
+    pub excluded: usize,
+}
+
 /// Slack changes below this are floating-point noise, as delays are whole ps.
 pub(crate) const SLACK_RESOLUTION_NS: f64 = 1e-6;
 
@@ -472,6 +485,30 @@ impl StaSession {
 
     pub fn hold_domains(&self) -> &[DomainSummary] {
         &self.hold_domains
+    }
+
+    pub fn unchecked_endpoints(&self) -> UncheckedEndpoints {
+        let endpoints = &self.sta.session.default_corner().endpoints;
+        let counts = endpoints.unconstrained;
+        let rows = self.table.rows();
+        let path_sources: FxHashSet<NodeId> = rows.iter().map(|row| row.from).collect();
+        let reached_ends_without_check = self
+            .links
+            .iter()
+            .filter_map(|link| match link {
+                SinkLink::Arc(link) => Some(&rows[link.arc]),
+                _ => None,
+            })
+            .filter(|row| matches!(row.timing, ArcTiming::Propagated { .. }))
+            .filter(|row| !path_sources.contains(&row.to))
+            .filter(|row| !endpoints.endpoints.contains_key(&row.to))
+            .count();
+        UncheckedEndpoints {
+            unclocked: counts.unclocked as usize,
+            no_launch: counts.no_arrival as usize,
+            no_capture: counts.unconstrained_output as usize + reached_ends_without_check,
+            excluded: counts.false_path_only as usize,
+        }
     }
 
     pub fn sta(&self) -> &RustSta {

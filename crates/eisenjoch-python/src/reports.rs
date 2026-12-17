@@ -36,6 +36,15 @@ pub struct PyTimingReport {
     /// Hold-checked endpoints, summed over domain pairs.
     #[pyo3(get)]
     pub num_hold_endpoints: usize,
+    /// Endpoints of registers that no defined clock reaches.
+    #[pyo3(get)]
+    pub num_unclocked: usize,
+    /// Endpoints that no clock or input delay reaches.
+    #[pyo3(get)]
+    pub num_no_launch: usize,
+    /// Reached outputs and black box inputs without an output delay.
+    #[pyo3(get)]
+    pub num_no_capture: usize,
     /// Utilization, Fmax and critical paths in the JSON schema of nextpnr's --report.
     #[pyo3(get)]
     pub nextpnr_json: String,

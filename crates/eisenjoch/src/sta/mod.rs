@@ -49,7 +49,10 @@ pub use report::{
 pub use ruststa::engine::incr::{ArcTiming, Criticality};
 pub use ruststa::engine::types::ClockId;
 pub(crate) use session::SLACK_RESOLUTION_NS;
-pub use session::{DomainSummary, SinkTiming, SlackSummary, StaSession, StaSessionError, Untimed};
+pub use session::{
+    DomainSummary, SinkTiming, SlackSummary, StaSession, StaSessionError, UncheckedEndpoints,
+    Untimed,
+};
 
 const PS_IN_NS: f64 = 0.001;
 const PS_PER_NS: f64 = 1000.0;

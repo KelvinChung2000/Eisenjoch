@@ -5,7 +5,7 @@ use ruststa::engine::incr::{PathPin, PathStart, ReportedPath};
 use ruststa::engine::prop::exceptions::resolve::AnalysisKind;
 use ruststa::engine::types::{An, NodeId, Tr};
 
-use super::session::{DomainSummary, StaSession, StaSessionError};
+use super::session::{DomainSummary, StaSession, StaSessionError, UncheckedEndpoints};
 use super::NetSink;
 use crate::common::ClockEdge;
 use crate::context::Context;
@@ -96,6 +96,7 @@ pub struct TimingReport {
     pub clock_model: ClockModel,
     pub domains: Vec<DomainReport>,
     pub hold: Vec<HoldReport>,
+    pub unchecked: UncheckedEndpoints,
     pub black_boxes: BTreeMap<String, usize>,
 }
 
@@ -204,6 +205,22 @@ impl fmt::Display for TimingReport {
                 summary.endpoints,
             )?;
         }
+        let UncheckedEndpoints {
+            unclocked,
+            no_launch,
+            no_capture,
+            excluded,
+        } = self.unchecked;
+        for (endpoints, reason) in [
+            (unclocked, "no defined clock reaches their register"),
+            (no_launch, "no clock or input delay reaches them"),
+            (no_capture, "paths end there without an output delay"),
+            (excluded, "a false path or clock group excludes them"),
+        ] {
+            if endpoints > 0 {
+                writeln!(f, "unchecked endpoints: {endpoints}, {reason}")?;
+            }
+        }
         for (cell_type, cells) in &self.black_boxes {
             writeln!(f, "untimed black box: {cells} cells of type {cell_type}")?;
         }
@@ -264,6 +281,7 @@ impl StaSession {
             clock_model,
             domains,
             hold,
+            unchecked: self.unchecked_endpoints(),
             black_boxes: self.sta().black_boxes().clone(),
         })
     }

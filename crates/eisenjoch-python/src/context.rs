@@ -597,6 +597,9 @@ impl PyContext {
             hold_tns_ns: report.hold_tns_ns(),
             num_hold_failing: report.hold_failing_endpoints(),
             num_hold_endpoints: report.hold_endpoints(),
+            num_unclocked: report.unchecked.unclocked,
+            num_no_launch: report.unchecked.no_launch,
+            num_no_capture: report.unchecked.no_capture,
             nextpnr_json: serde_json::to_string_pretty(&report_json(&self.ctx, &report))
                 .expect("a JSON value serialises"),
             text: report.to_string(),
