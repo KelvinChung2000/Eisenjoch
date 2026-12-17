@@ -6,12 +6,16 @@
 
 mod compile;
 mod error;
+mod lift;
 mod repr;
+mod route;
 
 pub use compile::{DesignError, Diagnostic, Fault, Occupancy, WireDriver, compile, occupy};
 pub use error::{DeviceError, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
+pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
+pub use route::{RouteSearch, Unroutable};
 
 use std::fmt::Debug;
 use std::hash::Hash;
