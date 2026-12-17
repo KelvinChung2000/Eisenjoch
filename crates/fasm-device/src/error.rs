@@ -23,6 +23,13 @@ pub enum DeviceError {
     UnknownSite { name: String },
     #[error("site {site} has no routable pin {}", Repr(.name))]
     UnknownPin { site: String, name: String },
+    #[error(transparent)]
+    Unsupported(#[from] Unsupported),
+}
+
+/// The device has the thing asked about, but no way to configure it is known.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Unsupported {
     #[error("the database has no feature for PIP {name}")]
     UndocumentedPip { name: String },
     #[error(
@@ -39,16 +46,4 @@ pub enum DeviceError {
         entry: String,
         exit: String,
     },
-}
-
-impl DeviceError {
-    /// Whether the device has the thing asked about but cannot configure it.
-    pub fn is_unsupported(&self) -> bool {
-        matches!(
-            self,
-            Self::UndocumentedPip { .. }
-                | Self::UnknownSitePrefix { .. }
-                | Self::UnknownRouteThrough { .. }
-        )
-    }
 }

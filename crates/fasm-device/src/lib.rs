@@ -4,10 +4,12 @@
 //! [`Routing`] covers tiles, wires, PIPs and nodes, and [`Sites`] adds sites. Each
 //! device picks its own ID types, so a place-and-route tool keeps its IDs.
 
+mod compile;
 mod error;
 mod repr;
 
-pub use error::DeviceError;
+pub use compile::{DesignError, Diagnostic, Fault, Occupancy, WireDriver, compile, occupy};
+pub use error::{DeviceError, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
 pub use repr::Repr;
 
@@ -95,7 +97,7 @@ pub trait Routing {
     fn kind(&self, pip: Self::Pip) -> PipKind;
 
     /// The feature that names `pip`. Fails for a [`PipKind::Undocumented`] PIP.
-    fn feature(&self, pip: Self::Pip) -> Result<SetFeature, DeviceError>;
+    fn feature(&self, pip: Self::Pip) -> Result<SetFeature, Unsupported>;
 
     /// What `feature` configures. Fails unless every addressed bit exists.
     fn resolve(&self, feature: &SetFeature) -> Result<Target<Self::Pip, Self::Tile>, DeviceError>;
@@ -119,7 +121,7 @@ pub trait Routing {
 
     /// The features that switch `pip` on. Fails if `pip` passes through a site in a
     /// way whose features are not known.
-    fn configuration(&self, pip: Self::Pip) -> Result<Vec<SetFeature>, DeviceError>;
+    fn configuration(&self, pip: Self::Pip) -> Result<Vec<SetFeature>, Unsupported>;
 }
 
 /// Sites, their pins and the routes through them.
@@ -145,7 +147,7 @@ pub trait Sites: Routing {
 
     /// The full name of the feature that `site` calls `name`. Fails for a site type
     /// whose prefix is not known.
-    fn site_feature(&self, site: Self::Site, name: &str) -> Result<String, DeviceError>;
+    fn site_feature(&self, site: Self::Site, name: &str) -> Result<String, Unsupported>;
 
     /// The site feature with the full name `name`, if a site has it.
     fn find_site_feature(&self, name: &str) -> Option<SiteFeature<Self::Site>>;
