@@ -1,0 +1,17 @@
+[package]
+name = "fasm-device"
+version.workspace = true
+description = "Device interface for FASM tools, with a FASM++ compiler, lifter and route search"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["fasm", "fpga", "eda", "place-and-route", "bitstream"]
+categories = ["science"]
+
+[dependencies]
+fasm.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
