@@ -32,7 +32,6 @@ pub struct ReverseArcs {
     node_tiles: Box<[u32]>,
     tiles: Box<[PipTile]>,
     arcs: Box<[ReverseArc]>,
-    max_cost: DelayT,
 }
 
 fn offset(len: usize) -> u32 {
@@ -182,11 +181,10 @@ struct TileFill<'a> {
     arcs: &'a mut [ReverseArc],
     wires: usize,
     filled: Extent,
-    max_cost: DelayT,
 }
 
 impl TileFill<'_> {
-    fn run(mut self) -> DelayT {
+    fn run(mut self) {
         walk_tile(self.chipdb, self.wire_nodes, self.tile, &mut self);
         assert_eq!(
             self.wires,
@@ -203,7 +201,6 @@ impl TileFill<'_> {
             self.arcs.len(),
             "every counted arc is filled"
         );
-        self.max_cost
     }
 }
 
@@ -234,7 +231,6 @@ impl TileSink for TileFill<'_> {
                 "{:?} costs {cost}, at least 1",
                 PipId::new(member.tile(), pip)
             );
-            self.max_cost = self.max_cost.max(cost);
             self.arcs[self.filled.arcs] = ReverseArc {
                 source: sources[wire_index(pips[index].src_wire)],
                 cost,
@@ -296,12 +292,11 @@ impl ReverseArcs {
                 arcs: arc_rest.split_off_mut(..extent.arcs).expect("counted arcs"),
                 wires: 0,
                 filled: Extent::default(),
-                max_cost: 0,
             });
             start = start.plus(extent);
         }
         assert!(node_rest.is_empty(), "one entry per tile wire");
-        let max_cost = fills.into_par_iter().map(TileFill::run).max().unwrap_or(0);
+        fills.into_par_iter().for_each(TileFill::run);
 
         node_tiles[wires] = offset(total.groups);
         pip_tiles[total.groups] = PipTile {
@@ -313,13 +308,7 @@ impl ReverseArcs {
             node_tiles: node_tiles.into_boxed_slice(),
             tiles: pip_tiles.into_boxed_slice(),
             arcs: arcs.into_boxed_slice(),
-            max_cost,
         }
-    }
-
-    /// The largest arc cost.
-    pub fn max_cost(&self) -> DelayT {
-        self.max_cost
     }
 
     /// Call `relax` with the source and cost of every arc into `node` whose

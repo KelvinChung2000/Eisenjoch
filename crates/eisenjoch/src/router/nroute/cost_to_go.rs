@@ -6,6 +6,8 @@
 //! settled and tentative labels back when it closes.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use crate::chipdb::{FlatWire, WireId};
 use crate::common::DelayT;
@@ -296,113 +298,54 @@ impl Labels {
     }
 }
 
-/// Dial's bucket queue on a ring wider than any arc. A bucket is sorted by
-/// node when it becomes the head, which no later push can enter because every
-/// arc costs at least 1, so pops follow [`FrontierEntry`] order.
-struct Buckets {
-    ring: Box<[Vec<FlatWire>]>,
-    least: DelayT,
-    head_sorted: bool,
-    head_popped: usize,
-    queued: usize,
-}
+/// Tentative labels in [`FrontierEntry`] order. An entry whose node has since
+/// settled or taken a lower label is dropped when it reaches the head.
+#[derive(Default)]
+struct Queue(BinaryHeap<Reverse<FrontierEntry>>);
 
-impl Buckets {
-    fn new(span: usize) -> Self {
-        Self {
-            ring: (0..span).map(|_| Vec::new()).collect(),
-            least: 0,
-            head_sorted: false,
-            head_popped: 0,
-            queued: 0,
-        }
-    }
-
-    fn span(&self) -> usize {
-        self.ring.len()
-    }
-
-    fn reset(&mut self, least: DelayT) {
-        self.ring.iter_mut().for_each(Vec::clear);
-        self.least = least;
-        self.head_sorted = false;
-        self.head_popped = 0;
-        self.queued = 0;
+impl Queue {
+    fn clear(&mut self) {
+        self.0.clear();
     }
 
     #[inline]
-    fn slot(&self, distance: DelayT) -> usize {
-        distance as usize % self.ring.len()
+    fn push(&mut self, entry: FrontierEntry) {
+        self.0.push(Reverse(entry));
     }
 
-    #[inline]
-    fn push(&mut self, node: FlatWire, distance: DelayT) {
-        assert!(
-            distance > self.least || (distance == self.least && !self.head_sorted),
-            "distance {distance} joins the queue at or after its head {}",
-            self.least
-        );
-        assert!(
-            ((distance - self.least) as usize) < self.ring.len(),
-            "distance {distance} lies within the ring from {}",
-            self.least
-        );
-        let slot = self.slot(distance);
-        self.ring[slot].push(node);
-        self.queued += 1;
+    fn is_live(entry: FrontierEntry, labels: &Labels) -> bool {
+        labels.get(entry.node()) == Some(Label::Tentative(entry.distance()))
     }
 
     /// The least live entry, dropping stale ones on the way.
     fn head(&mut self, labels: &Labels) -> Option<FrontierEntry> {
-        while self.queued > 0 {
-            let slot = self.slot(self.least);
-            let least = self.least;
-            let bucket = &mut self.ring[slot];
-            if !self.head_sorted {
-                let queued = bucket.len();
-                bucket.retain(|&node| labels.get(node) == Some(Label::Tentative(least)));
-                self.queued -= queued - bucket.len();
-                bucket.sort_unstable();
-                self.head_sorted = true;
-                self.head_popped = 0;
+        while let Some(&Reverse(entry)) = self.0.peek() {
+            if Self::is_live(entry, labels) {
+                return Some(entry);
             }
-            if let Some(&node) = bucket.get(self.head_popped) {
-                return Some(FrontierEntry::new(least, node));
-            }
-            bucket.clear();
-            self.least += 1;
-            self.head_sorted = false;
+            self.0.pop();
         }
         None
     }
 
     fn pop_head(&mut self) {
-        self.head_popped += 1;
-        self.queued -= 1;
+        self.0.pop();
     }
 
     fn live<'a>(&'a self, labels: &'a Labels) -> impl Iterator<Item = FrontierEntry> + 'a {
-        self.ring
+        self.0
             .iter()
-            .enumerate()
-            .flat_map(move |(slot, bucket)| {
-                bucket
-                    .iter()
-                    .filter_map(move |&node| match labels.get(node) {
-                        Some(Label::Tentative(distance)) if self.slot(distance) == slot => {
-                            Some(FrontierEntry::new(distance, node))
-                        }
-                        _ => None,
-                    })
-            })
+            .map(|&Reverse(entry)| entry)
+            .filter(move |&entry| Self::is_live(entry, labels))
     }
 }
 
 /// The per-thread arrays one reverse search works in.
 struct Scratch {
     labels: Labels,
-    buckets: Buckets,
+    queue: Queue,
     settles: Vec<(FlatWire, DelayT)>,
+    boundary: Vec<FrontierEntry>,
 }
 
 enum ScratchSlot {
@@ -416,20 +359,17 @@ thread_local! {
 }
 
 impl Scratch {
-    /// This thread's scratch, sized for `nodes` and a ring of `span`.
+    /// This thread's scratch, sized for `nodes`.
     /// Panics while another reverse search on this thread holds it.
-    fn lend(nodes: usize, span: usize) -> Box<Self> {
+    fn lend(nodes: usize) -> Box<Self> {
         SCRATCH.with_borrow_mut(|slot| match std::mem::replace(slot, ScratchSlot::Lent) {
             ScratchSlot::Lent => panic!("one reverse search per thread holds the scratch"),
-            ScratchSlot::Idle(scratch)
-                if scratch.labels.stamped.len() == nodes && scratch.buckets.span() == span =>
-            {
-                scratch
-            }
+            ScratchSlot::Idle(scratch) if scratch.labels.stamped.len() == nodes => scratch,
             ScratchSlot::Idle(_) | ScratchSlot::Unallocated => Box::new(Self {
                 labels: Labels::new(nodes),
-                buckets: Buckets::new(span),
+                queue: Queue::default(),
                 settles: Vec::new(),
+                boundary: Vec::new(),
             }),
         })
     }
@@ -456,7 +396,7 @@ impl Scratch {
             }
         }
         self.labels.set(node, Label::Tentative(distance));
-        self.buckets.push(node, distance);
+        self.queue.push(FrontierEntry::new(distance, node));
     }
 }
 
@@ -474,16 +414,16 @@ impl Drop for Frontier {
 }
 
 impl Frontier {
-    fn load(boundary: &[FrontierEntry], radius: DelayT, nodes: usize, span: usize) -> Self {
-        let mut scratch = Scratch::lend(nodes, span);
+    fn load(boundary: &[FrontierEntry], nodes: usize) -> Self {
+        let mut scratch = Scratch::lend(nodes);
         scratch.labels.begin();
-        scratch.buckets.reset(radius);
+        scratch.queue.clear();
         scratch.settles.clear();
-        for entry in boundary {
+        for &entry in boundary {
             scratch
                 .labels
                 .set(entry.node(), Label::Tentative(entry.distance()));
-            scratch.buckets.push(entry.node(), entry.distance());
+            scratch.queue.push(entry);
         }
         Self {
             scratch: Some(scratch),
@@ -512,11 +452,11 @@ impl Frontier {
 
     fn settle_next(&mut self) -> Option<FrontierEntry> {
         let scratch = self.scratch_mut();
-        let entry = scratch.buckets.head(&scratch.labels)?;
+        let entry = scratch.queue.head(&scratch.labels)?;
         scratch
             .labels
             .set(entry.node(), Label::Settled(entry.distance()));
-        scratch.buckets.pop_head();
+        scratch.queue.pop_head();
         scratch.settles.push((entry.node(), entry.distance()));
         Some(entry)
     }
@@ -524,7 +464,7 @@ impl Frontier {
     fn radius(&mut self) -> Radius {
         let scratch = self.scratch_mut();
         scratch
-            .buckets
+            .queue
             .head(&scratch.labels)
             .map_or(Radius::Exhausted, |entry| Radius::Open(entry.distance()))
     }
@@ -546,9 +486,9 @@ impl Frontier {
     fn fold(mut self, folded: &SettledNodes) -> (SettledNodes, Box<[FrontierEntry]>) {
         let scratch = self.scratch_mut();
         let settled = folded.merged(&mut scratch.settles);
-        let mut boundary = Vec::with_capacity(scratch.buckets.live(&scratch.labels).count());
-        boundary.extend(scratch.buckets.live(&scratch.labels));
-        (settled, boundary.into_boxed_slice())
+        scratch.boundary.clear();
+        scratch.boundary.extend(scratch.queue.live(&scratch.labels));
+        (settled, Box::from(scratch.boundary.as_slice()))
     }
 }
 
@@ -618,13 +558,7 @@ impl CostToGo {
             Radius::Open(radius),
             "the radius is the least boundary distance"
         );
-        let span = self.floor_penalty.0 + ctx.reverse_arcs().max_cost() + 1;
-        Frontier::load(
-            &self.boundary,
-            radius,
-            ctx.chipdb().flat_wires().len(),
-            usize::try_from(span).expect("the ring span is positive"),
-        )
+        Frontier::load(&self.boundary, ctx.chipdb().flat_wires().len())
     }
 
     #[cfg(feature = "router-profile")]
