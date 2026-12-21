@@ -3,6 +3,7 @@
 
 pub mod cost_to_go;
 pub mod forward_field;
+pub mod node_arcs;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 mod repair;
