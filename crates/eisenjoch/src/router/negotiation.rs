@@ -12,6 +12,9 @@ pub struct NegotiationCfg {
     pub history_cost_multiplier: f64,
     /// Factor each pass applies to a wire's history before it adds the new excess usage.
     pub history_decay: f64,
+    /// Share of the present cost that one pass adds to a wire's history per
+    /// unit of excess usage, which is never less than 1.
+    pub history_present_share: f64,
     pub initial_present_cost: f64,
     pub present_cost_growth: f64,
     /// Rip-ups after which a net turns sticky: its tree is kept and its conflict
@@ -26,6 +29,7 @@ impl Default for NegotiationCfg {
             present_cost_multiplier: 2.0,
             history_cost_multiplier: 1.0,
             history_decay: 0.9,
+            history_present_share: 0.0,
             initial_present_cost: 1.0,
             present_cost_growth: 1.5,
             sticky_ripup_threshold: 1,
@@ -93,14 +97,16 @@ impl NegotiationState {
     }
 
     /// Decays every wire's history by `history_decay`, then adds each wire's
-    /// excess usage (usage - 1).
+    /// excess usage (usage - 1), scaled up with the present cost by
+    /// `history_present_share`.
     pub fn update_history(&mut self) {
         for v in self.wire_history.values_mut() {
             *v *= self.cfg.history_decay;
         }
+        let toll = (self.cfg.history_present_share * self.present_cost).max(1.0);
         for (&wire, &usage) in &self.wire_usage {
             if usage > 1 {
-                *self.wire_history.entry(wire).or_default() += (usage - 1) as f64;
+                *self.wire_history.entry(wire).or_default() += f64::from(usage - 1) * toll;
             }
         }
     }

@@ -241,6 +241,29 @@ fn update_history_accumulates(#[case] history_decay: f64, #[case] after_two_pass
     assert!(after_two > after_one, "repeated overuse must accumulate");
 }
 
+#[rstest]
+#[case::cheap_present_cost(0.5, 1.0, 1.0)]
+#[case::dear_present_cost(0.5, 10.0, 5.0)]
+#[case::no_share(0.0, 10.0, 1.0)]
+fn history_grows_with_the_present_cost(
+    #[case] history_present_share: f64,
+    #[case] present_cost: f64,
+    #[case] history_per_excess: f64,
+) {
+    let mut state = nroute_state(&NRouteCfg {
+        negotiation: NegotiationCfg {
+            history_present_share,
+            ..NegotiationCfg::default()
+        },
+        ..NRouteCfg::default()
+    });
+    state.present_cost = present_cost;
+    let wire = WireId::new(0, 0);
+    state.wire_usage.insert(wire, 3);
+    state.update_history();
+    assert!((state.wire_history[&wire] - 2.0 * history_per_excess).abs() < 1e-12);
+}
+
 #[test]
 fn update_usage_empty_design() {
     let ctx = common::make_context();
@@ -929,6 +952,10 @@ fn an_external_hint_must_be_finite_and_non_negative(#[case] hint: f64) {
 #[rstest]
 #[case::base_cost(NegotiationCfg { base_cost: -1.0, ..NegotiationCfg::default() })]
 #[case::history_decay(NegotiationCfg { history_decay: -1.0, ..NegotiationCfg::default() })]
+#[case::history_present_share(NegotiationCfg {
+    history_present_share: -1.0,
+    ..NegotiationCfg::default()
+})]
 #[case::history_cost_multiplier(NegotiationCfg {
     history_cost_multiplier: -1.0,
     ..NegotiationCfg::default()

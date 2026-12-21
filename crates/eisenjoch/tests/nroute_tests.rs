@@ -34,6 +34,7 @@ fn default_config() {
     assert!((cfg.negotiation.present_cost_multiplier - 1.0).abs() < f64::EPSILON);
     assert!((cfg.negotiation.history_cost_multiplier - 0.5).abs() < f64::EPSILON);
     assert!((cfg.negotiation.history_decay - 1.0).abs() < f64::EPSILON);
+    assert!((cfg.negotiation.history_present_share - 0.6).abs() < f64::EPSILON);
     assert!((cfg.negotiation.initial_present_cost - 0.33).abs() < f64::EPSILON);
     assert!((cfg.negotiation.present_cost_growth - 1.5).abs() < f64::EPSILON);
     assert_eq!(cfg.rip_up, RipUp::OverusedConnections);

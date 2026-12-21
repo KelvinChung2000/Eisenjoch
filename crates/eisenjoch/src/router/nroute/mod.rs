@@ -260,6 +260,7 @@ impl Default for NRouteCfg {
                 present_cost_multiplier: 1.0,
                 history_cost_multiplier: 0.5,
                 history_decay: 1.0,
+                history_present_share: 0.6,
                 initial_present_cost: 0.33,
                 ..NegotiationCfg::default()
             },
@@ -416,6 +417,7 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
         ("present_cost_multiplier", cfg.present_cost_multiplier),
         ("history_cost_multiplier", cfg.history_cost_multiplier),
         ("history_decay", cfg.history_decay),
+        ("history_present_share", cfg.history_present_share),
         ("initial_present_cost", cfg.initial_present_cost),
         ("present_cost_growth", cfg.present_cost_growth),
     ] {
