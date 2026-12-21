@@ -82,10 +82,6 @@ impl NesterovSolver {
         &self.x
     }
 
-    pub fn positions_mut(&mut self) -> &mut [f64] {
-        &mut self.x
-    }
-
     /// Also resets the previous positions, dropping momentum.
     pub fn set_positions(&mut self, x: &[f64]) {
         debug_assert_eq!(x.len(), self.x.len());

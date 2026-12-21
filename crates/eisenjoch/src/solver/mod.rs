@@ -1,21 +1,11 @@
-//! Sparse linear algebra, preconditioners, and optimizers shared by the placers.
+//! Sparse linear algebra and gradient descent shared by the placers.
 
-pub mod cg;
-pub mod compressed;
-pub mod direct;
-pub mod lse;
-pub mod optimizer;
-pub mod preconditioner;
-pub mod sparse_matrix;
+pub mod nesterov;
 pub mod system;
 pub mod wa;
 
-pub use cg::solve_cg;
-pub use direct::FaerDirectSolver;
-pub use optimizer::NesterovSolver;
-pub use preconditioner::{AmgPreconditioner, JacobiPreconditioner};
-pub use sparse_matrix::SparseMatrix;
-pub use system::{Solver, SparseSystemBuilder};
+pub use nesterov::NesterovSolver;
+pub use system::SparseSystemBuilder;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

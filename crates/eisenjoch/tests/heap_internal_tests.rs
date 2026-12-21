@@ -1,7 +1,7 @@
 mod common;
 
 use eisenjoch::placer::heap::{count_bels_in_region, place_heap, HeapState, PlacerHeapCfg};
-use eisenjoch::solver::{Solver, SparseSystemBuilder};
+use eisenjoch::solver::SparseSystemBuilder;
 use rstest::rstest;
 
 /// Local spmv for tests: A*x where A is diag + symmetric off_diag.
@@ -25,23 +25,13 @@ fn solve_cg_simple(
     tol: f64,
     max_iters: usize,
 ) -> usize {
-    let n = diag.len();
-    if n == 0 {
-        return 0;
+    SparseSystemBuilder {
+        n: diag.len(),
+        diag: diag.to_vec(),
+        off_diag: off_diag.to_vec(),
+        rhs: rhs.to_vec(),
     }
-    let mut mat = eisenjoch::solver::SparseMatrix::new(n);
-    for (i, &d) in diag.iter().enumerate() {
-        mat.set_diag(i, d);
-    }
-    for &(lo, hi, val) in off_diag {
-        mat.add_entry(lo, hi, val);
-    }
-    let op = eisenjoch::solver::sparse_matrix::SparseMatrixOp::from_matrix(&mut mat);
-    let precond = eisenjoch::solver::JacobiPreconditioner::new(diag);
-    let rhs_mat = faer::MatRef::from_column_major_slice(rhs, n, 1);
-    let x_mat = faer::MatMut::from_column_major_slice_mut(x, n, 1);
-    let result = eisenjoch::solver::solve_cg(&op, &precond, rhs_mat, x_mat, tol, max_iters);
-    result.iterations
+    .solve(x, tol, max_iters)
 }
 
 #[test]

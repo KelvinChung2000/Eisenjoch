@@ -1,7 +1,7 @@
 use crate::context::Context;
 use crate::netlist::CellId;
 use crate::placer::PlacerError;
-use crate::solver::{Solver, SparseSystemBuilder};
+use crate::solver::SparseSystemBuilder;
 use log::debug;
 
 use super::config::PlacerHeapCfg;
