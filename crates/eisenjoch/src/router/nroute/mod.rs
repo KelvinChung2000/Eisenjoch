@@ -69,12 +69,12 @@ pub struct NRouteCfg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RipUp {
     /// Every connection of every net, each net replanned from the wires it held before nRoute.
-    #[default]
     EveryConnection,
     /// At each net's turn, only the connections whose sink-to-source path then
     /// crosses an overused wire, tested as upstream nextpnr router2 tests arcs.
     /// Every other path stays, and the ripped connections regrow from the
     /// wires their net keeps.
+    #[default]
     OverusedConnections,
 }
 
@@ -219,7 +219,13 @@ impl SinkWeights {
 impl Default for NRouteCfg {
     fn default() -> Self {
         Self {
-            negotiation: NegotiationCfg::default(),
+            negotiation: NegotiationCfg {
+                present_cost_multiplier: 1.0,
+                history_cost_multiplier: 0.5,
+                history_decay: 1.0,
+                initial_present_cost: 0.33,
+                ..NegotiationCfg::default()
+            },
             max_iterations: 50,
             bb_margin: 3,
             bb_growth_period: NonZeroU32::new(6).expect("6 is non-zero"),
@@ -295,8 +301,8 @@ impl TreeGrowth {
 /// How a replanned net grows: which sink routes first and what leaving its tree costs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SinkOrder {
-    /// Sinks in user order, joining the nearest wire of the tree.
-    User,
+    /// Sinks by rising distance from the source, joining the nearest wire of the tree.
+    Nearest,
     /// Sinks by falling delay weight, joining where the path from the source is fastest.
     Criticality,
 }
@@ -372,6 +378,7 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
         ("base_cost", cfg.base_cost),
         ("present_cost_multiplier", cfg.present_cost_multiplier),
         ("history_cost_multiplier", cfg.history_cost_multiplier),
+        ("history_decay", cfg.history_decay),
         ("initial_present_cost", cfg.initial_present_cost),
         ("present_cost_growth", cfg.present_cost_growth),
     ] {
@@ -610,7 +617,15 @@ fn compute_route_nroute(
             sinks.sort_by(|&a, &b| weights.of(b).0.total_cmp(&weights.of(a).0));
             TreeGrowth::DelayFromSource(delays_from_source(ctx, net, &sink_routes, &tree_wires))
         }
-        SinkOrder::Criticality | SinkOrder::User => TreeGrowth::Free,
+        SinkOrder::Criticality => TreeGrowth::Free,
+        SinkOrder::Nearest => {
+            let (source_x, source_y) = chipdb.tile_xy(source_wire.tile());
+            sinks.sort_by_key(|sink| {
+                let (x, y) = chipdb.tile_xy(sink.tile());
+                (x - source_x).abs() + (y - source_y).abs()
+            });
+            TreeGrowth::Free
+        }
     };
     let mut field = (const_val == 0).then(|| {
         let mut field = ForwardField::new(ctx, bbox, floor_penalty(&state.cfg));
@@ -1426,7 +1441,7 @@ impl NRoute {
                     &negotiation.state,
                     cfg.bb_margin,
                     weights,
-                    SinkOrder::User,
+                    SinkOrder::Nearest,
                     &mut costs_to_go,
                 );
                 (net, plan.map(|plan| (plan, costs_to_go)))
@@ -1515,7 +1530,7 @@ impl NRoute {
                     &negotiation.state,
                     margins.of(net),
                     &weights,
-                    SinkOrder::User,
+                    SinkOrder::Nearest,
                     costs_to_go
                         .get_mut(&net)
                         .expect("every replanned net was planned in the first pass"),

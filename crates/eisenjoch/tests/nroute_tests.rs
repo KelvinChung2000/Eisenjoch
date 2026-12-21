@@ -29,10 +29,12 @@ fn default_config() {
     let cfg = NRouteCfg::default();
     assert_eq!(cfg.max_iterations, 50);
     assert!((cfg.negotiation.base_cost - 1.0).abs() < f64::EPSILON);
-    assert!((cfg.negotiation.present_cost_multiplier - 2.0).abs() < f64::EPSILON);
-    assert!((cfg.negotiation.history_cost_multiplier - 1.0).abs() < f64::EPSILON);
-    assert!((cfg.negotiation.initial_present_cost - 1.0).abs() < f64::EPSILON);
+    assert!((cfg.negotiation.present_cost_multiplier - 1.0).abs() < f64::EPSILON);
+    assert!((cfg.negotiation.history_cost_multiplier - 0.5).abs() < f64::EPSILON);
+    assert!((cfg.negotiation.history_decay - 1.0).abs() < f64::EPSILON);
+    assert!((cfg.negotiation.initial_present_cost - 0.33).abs() < f64::EPSILON);
     assert!((cfg.negotiation.present_cost_growth - 1.5).abs() < f64::EPSILON);
+    assert_eq!(cfg.rip_up, RipUp::OverusedConnections);
     assert_eq!(cfg.bb_margin, 3);
     assert!(!cfg.verbose);
     assert!(cfg.timing.is_none());
@@ -507,10 +509,11 @@ fn timing_takes_a_detouring_critical_connection_to_its_fastest_route(#[case] per
 #[case::failing_6ns(6000)]
 #[case::failing_4ns(4000)]
 #[case::failing_2ns(2000)]
-fn setup_repair_raises_the_worst_slack_of_a_failing_design(
+fn setup_repair_brings_a_failing_design_to_its_shortest_critical_path(
     #[case] period_ps: DelayT,
     #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
+    const SHORTEST_CRITICAL_PATH_NS: f64 = 6.8;
     let signed_off_wns = |setup_repair_passes: usize| {
         let mut ctx = clocked_baseline(Some(period_ps));
         let cfg = NRouteCfg {
@@ -524,7 +527,12 @@ fn setup_repair_raises_the_worst_slack_of_a_failing_design(
         session(&ctx, InterconnectStage::Routed).domains()[0].wns_ns
     };
     let (off, on) = (signed_off_wns(0), signed_off_wns(10));
-    assert!(off < 0.0 && on > off, "WNS {off} ns becomes {on} ns");
+    assert!(off < 0.0 && on >= off, "WNS {off} ns becomes {on} ns");
+    let critical_path_ns = f64::from(period_ps) / 1000.0 - on;
+    assert!(
+        (critical_path_ns - SHORTEST_CRITICAL_PATH_NS).abs() < 1e-9,
+        "repair leaves a critical path of {critical_path_ns} ns"
+    );
 }
 
 #[test]

@@ -218,9 +218,17 @@ fn update_history_with_congestion() {
     assert!((state.wire_history[&wire] - 2.0).abs() < f64::EPSILON);
 }
 
-#[test]
-fn update_history_accumulates() {
-    let mut state = nroute_state(&NRouteCfg::default());
+#[rstest]
+#[case::kept(1.0, 2.0)]
+#[case::decayed(0.9, 1.9)]
+fn update_history_accumulates(#[case] history_decay: f64, #[case] after_two_passes: f64) {
+    let mut state = nroute_state(&NRouteCfg {
+        negotiation: NegotiationCfg {
+            history_decay,
+            ..NegotiationCfg::default()
+        },
+        ..NRouteCfg::default()
+    });
     let wire = WireId::new(0, 0);
     state.wire_usage.insert(wire, 2);
     state.update_history();
@@ -228,10 +236,8 @@ fn update_history_accumulates() {
     state.update_history();
     let after_two = state.wire_history[&wire];
 
-    // update_history decays existing history by 0.9 before adding the excess
-    // (usage - 1), so two passes give 0.9 * 1.0 + 1.0.
     assert!((after_one - 1.0).abs() < 1e-12);
-    assert!((after_two - 1.9).abs() < 1e-12);
+    assert!((after_two - after_two_passes).abs() < 1e-12);
     assert!(after_two > after_one, "repeated overuse must accumulate");
 }
 
@@ -922,6 +928,7 @@ fn an_external_hint_must_be_finite_and_non_negative(#[case] hint: f64) {
 
 #[rstest]
 #[case::base_cost(NegotiationCfg { base_cost: -1.0, ..NegotiationCfg::default() })]
+#[case::history_decay(NegotiationCfg { history_decay: -1.0, ..NegotiationCfg::default() })]
 #[case::history_cost_multiplier(NegotiationCfg {
     history_cost_multiplier: -1.0,
     ..NegotiationCfg::default()

@@ -5,13 +5,13 @@ use crate::chipdb::WireId;
 use crate::netlist::NetId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-const HISTORY_DECAY: f64 = 0.9;
-
 #[derive(Clone)]
 pub struct NegotiationCfg {
     pub base_cost: f64,
     pub present_cost_multiplier: f64,
     pub history_cost_multiplier: f64,
+    /// Factor each pass applies to a wire's history before it adds the new excess usage.
+    pub history_decay: f64,
     pub initial_present_cost: f64,
     pub present_cost_growth: f64,
     /// Rip-ups after which a net turns sticky: its tree is kept and its conflict
@@ -25,6 +25,7 @@ impl Default for NegotiationCfg {
             base_cost: 1.0,
             present_cost_multiplier: 2.0,
             history_cost_multiplier: 1.0,
+            history_decay: 0.9,
             initial_present_cost: 1.0,
             present_cost_growth: 1.5,
             sticky_ripup_threshold: 1,
@@ -91,11 +92,11 @@ impl NegotiationState {
             + hint
     }
 
-    /// Decays every wire's history by `HISTORY_DECAY` so stale congestion fades,
-    /// then adds each wire's excess usage (usage - 1).
+    /// Decays every wire's history by `history_decay`, then adds each wire's
+    /// excess usage (usage - 1).
     pub fn update_history(&mut self) {
         for v in self.wire_history.values_mut() {
-            *v *= HISTORY_DECAY;
+            *v *= self.cfg.history_decay;
         }
         for (&wire, &usage) in &self.wire_usage {
             if usage > 1 {
