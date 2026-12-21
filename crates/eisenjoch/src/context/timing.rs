@@ -1,3 +1,5 @@
+use rayon::prelude::*;
+
 use crate::chipdb::SpeedGradePod;
 use crate::chipdb::{PipId, WireId};
 use crate::common::DelayT;
@@ -55,17 +57,21 @@ impl Context {
     /// built by the first call for the active speed grade.
     pub fn pip_max_delays(&self) -> &[DelayT] {
         self.pip_max_delays.get_or_init(|| {
-            let delays: Box<[DelayT]> = self
-                .chipdb
-                .pips()
-                .map(|pip| self.pip(pip).delay().max_delay())
+            let delays: Vec<DelayT> = (0..self.chipdb.num_tiles())
+                .into_par_iter()
+                .flat_map_iter(|tile| {
+                    (0..)
+                        .zip(self.chipdb.tile_type(tile).pips.get())
+                        .map(move |(index, _)| self.pip(PipId::new(tile, index)))
+                })
+                .map(|pip| pip.delay().max_delay())
                 .collect();
             assert_eq!(
                 delays.len(),
                 self.chipdb.flat_pips().len(),
                 "one delay per flat pip"
             );
-            delays
+            delays.into_boxed_slice()
         })
     }
 
