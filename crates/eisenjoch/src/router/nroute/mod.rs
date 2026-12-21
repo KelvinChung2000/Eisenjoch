@@ -2,6 +2,7 @@
 //! Every net is replanned each pass until no node is overused, then the plans are bound.
 
 pub mod cost_to_go;
+pub mod downhill_arcs;
 pub mod forward_field;
 pub mod node_arcs;
 #[cfg(feature = "router-profile")]
@@ -1394,6 +1395,7 @@ impl NRoute {
             .map(|timing_cfg| TimingDriven::build(ctx, timing_cfg, &routed))
             .transpose()?;
         ctx.reverse_arcs();
+        ctx.downhill_arcs();
         let state = NegotiationState::new(cfg.negotiation.clone());
         let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost(ctx), &timing)?;
         let mut negotiation = Negotiation {

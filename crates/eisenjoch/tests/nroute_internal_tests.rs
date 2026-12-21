@@ -1,6 +1,6 @@
 mod common;
 
-use eisenjoch::chipdb::{BelId, PipId, WireId};
+use eisenjoch::chipdb::{BelId, FlatWire, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
@@ -8,6 +8,7 @@ use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
+use eisenjoch::router::nroute::downhill_arcs::DownhillArcs;
 use eisenjoch::router::nroute::forward_field::ForwardField;
 use eisenjoch::router::nroute::reverse_arcs::ReverseArcs;
 use eisenjoch::router::nroute::{
@@ -935,17 +936,52 @@ fn the_floor_penalty_rejects_a_negative_cost_term(#[case] cfg: NegotiationCfg) {
 #[case::example_arch(common::make_example_context)]
 #[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
 #[case::xc7a50t(common::xc7a50t)]
-fn the_reverse_arcs_do_not_depend_on_the_pool_size(#[case] context: fn() -> Context) {
+fn the_node_arcs_do_not_depend_on_the_pool_size(#[case] context: fn() -> Context) {
     let ctx = context();
     let build = |threads| {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .expect("a rayon pool")
-            .install(|| ReverseArcs::new(&ctx))
+            .install(|| (ReverseArcs::new(&ctx), DownhillArcs::new(&ctx)))
     };
     assert!(
         build(1) == build(4),
         "the parallel build equals the serial one"
     );
+}
+
+#[rstest]
+#[case::test_chipdb(common::make_context)]
+#[case::example_arch(common::make_example_context)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+#[case::xc7a50t(common::xc7a50t)]
+fn the_downhill_arcs_are_the_reverse_arcs_reversed(
+    #[case] context: fn() -> Context,
+    #[values(false, true)] half: bool,
+) {
+    let ctx = context();
+    let device = full_device(&ctx);
+    let bbox = BoundingBox {
+        x1: if half { device.x1 / 2 } else { device.x1 },
+        ..device
+    };
+    let nodes = (0..ctx.chipdb().flat_wires().len())
+        .map(|index| FlatWire::from_raw(u32::try_from(index).expect("a flat wire fits u32")));
+    let mut uphill = Vec::new();
+    let mut downhill = Vec::new();
+    for node in nodes {
+        ctx.reverse_arcs()
+            .for_each_uphill(node, &bbox, |source, cost| {
+                uphill.push((source, node, cost))
+            });
+        ctx.downhill_arcs()
+            .for_each_downhill(node, &bbox, |target, cost| {
+                downhill.push((node, target, cost))
+            });
+    }
+    uphill.sort_unstable();
+    downhill.sort_unstable();
+    assert!(!uphill.is_empty(), "the box holds arcs");
+    assert!(uphill == downhill, "every arc appears once on each side");
 }

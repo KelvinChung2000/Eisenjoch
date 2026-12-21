@@ -1,6 +1,6 @@
 //! The forward field of one net: the congestion-free distance F from the
-//! net's tree to each node, over the arcs of [`ReverseArcs`](super::reverse_arcs::ReverseArcs)
-//! inside the net's box. pi = min(F, cap) is then a consistent potential for a
+//! net's tree to each node, over the arcs of [`DownhillArcs`](super::downhill_arcs::DownhillArcs)
+//! inside the net's box: the arcs of [`ReverseArcs`](super::reverse_arcs::ReverseArcs) reversed. pi = min(F, cap) is then a consistent potential for a
 //! reverse search in that box and a lower bound on the cost of any forward
 //! arrival there, so ordering the reverse queue by d + pi keeps every label exact.
 
@@ -12,7 +12,6 @@ use crate::chipdb::{FlatWire, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
-use crate::router::search::astar::default_pip_cost;
 
 use super::cost_to_go::FloorPenalty;
 
@@ -204,8 +203,7 @@ impl ForwardField {
         limit: DelayT,
         mut settled: impl FnMut(FlatWire, DelayT),
     ) {
-        let chipdb = ctx.chipdb();
-        let flat_wires = chipdb.flat_wires();
+        let arcs = ctx.downhill_arcs();
         let floor = self.floor_penalty.get();
         let bbox = self.bbox;
         let scratch = self
@@ -226,13 +224,8 @@ impl ForwardField {
             }
             settled(entry.node(), entry.distance());
             let arrival = entry.distance() + floor;
-            chipdb.pips_downhill_cb(flat_wires.wire(entry.node()), |pip| {
-                let (x, y) = chipdb.tile_xy(pip.tile());
-                if !bbox.contains(x, y) {
-                    return;
-                }
-                let next = flat_wires.flat(chipdb.canonical_wire(chipdb.pip_dst_tile_wire(pip)));
-                scratch.offer(next, arrival + default_pip_cost(ctx, pip));
+            arcs.for_each_downhill(entry.node(), &bbox, |target, cost| {
+                scratch.offer(target, arrival + cost);
             });
         }
     }

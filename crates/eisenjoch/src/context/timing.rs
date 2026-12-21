@@ -22,6 +22,7 @@ impl Context {
         self.pip_max_delays = std::sync::OnceLock::new();
         self.searched_delays = std::sync::Arc::default();
         self.reverse_arcs = std::sync::OnceLock::new();
+        self.downhill_arcs = std::sync::OnceLock::new();
     }
 
     pub fn speed_grade_idx(&self) -> usize {
@@ -77,6 +78,12 @@ impl Context {
     pub fn reverse_arcs(&self) -> &crate::router::nroute::reverse_arcs::ReverseArcs {
         self.reverse_arcs
             .get_or_init(|| crate::router::nroute::reverse_arcs::ReverseArcs::new(self))
+    }
+
+    /// The downhill arcs of every node at the active speed grade, built on first use.
+    pub fn downhill_arcs(&self) -> &crate::router::nroute::downhill_arcs::DownhillArcs {
+        self.downhill_arcs
+            .get_or_init(|| crate::router::nroute::downhill_arcs::DownhillArcs::new(self))
     }
 
     pub fn estimate_delay(&self, src: impl Into<WireId>, dst: impl Into<WireId>) -> DelayT {
