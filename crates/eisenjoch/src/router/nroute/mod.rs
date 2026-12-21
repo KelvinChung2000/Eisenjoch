@@ -47,6 +47,9 @@ use two_heap::two_heap_search;
 
 const NROUTE_COST_SCALE: f64 = 100.0;
 const EDGE_COST_LIMIT: DelayT = DelayT::MAX;
+/// From this criticality on, a connection reroutes every pass and its net grows
+/// by [`SinkOrder::Criticality`].
+pub const PRIORITY_CRITICALITY: f64 = 0.95;
 
 #[derive(Clone)]
 pub struct NRouteCfg {
@@ -70,10 +73,10 @@ pub struct NRouteCfg {
 pub enum RipUp {
     /// Every connection of every net, each net replanned from the wires it held before nRoute.
     EveryConnection,
-    /// At each net's turn, only the connections whose sink-to-source path then
-    /// crosses an overused wire, tested as upstream nextpnr router2 tests arcs.
-    /// Every other path stays, and the ripped connections regrow from the
-    /// wires their net keeps.
+    /// At each net's turn, the connections of criticality [`PRIORITY_CRITICALITY`]
+    /// or more and those whose sink-to-source path then crosses an overused wire,
+    /// tested as upstream nextpnr router2 tests arcs. Every other path stays, and
+    /// the ripped connections regrow from the wires their net keeps.
     #[default]
     OverusedConnections,
 }
@@ -84,27 +87,45 @@ enum NetRipUp {
 }
 
 impl RipUp {
-    fn net(self, ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
+    fn net(
+        self,
+        ctx: &Context,
+        state: &NRouteState,
+        plan: &RoutePlan,
+        weights: &SinkWeights,
+    ) -> NetRipUp {
         match self {
             RipUp::EveryConnection => NetRipUp::Reroute { kept: Vec::new() },
-            RipUp::OverusedConnections => legal_routes(ctx, state, plan),
+            RipUp::OverusedConnections => {
+                kept_where(ctx, state, plan, |sink| !weights.is_critical(sink))
+            }
         }
     }
 }
 
 /// The plan's connections that cross no overused wire.
 fn legal_routes(ctx: &Context, state: &NRouteState, plan: &RoutePlan) -> NetRipUp {
+    kept_where(ctx, state, plan, |_| true)
+}
+
+/// The plan's connections that cross no overused wire and whose sink `keeps`.
+fn kept_where(
+    ctx: &Context,
+    state: &NRouteState,
+    plan: &RoutePlan,
+    keeps: impl Fn(WireId) -> bool,
+) -> NetRipUp {
     let parents = plan_parents(ctx, plan);
-    let legal: Vec<WireId> = plan
+    let kept: Vec<WireId> = plan
         .sink_routes
         .iter()
         .map(|route| route.sink_wire)
-        .filter(|&sink| !walks_overused_wire(ctx, state, &parents, sink))
+        .filter(|&sink| keeps(sink) && !walks_overused_wire(ctx, state, &parents, sink))
         .collect();
-    match legal.len() == plan.sink_routes.len() {
+    match kept.len() == plan.sink_routes.len() {
         true => NetRipUp::Keep,
         false => NetRipUp::Reroute {
-            kept: kept_routes(ctx, &parents, &legal),
+            kept: kept_routes(ctx, &parents, &kept),
         },
     }
 }
@@ -212,6 +233,22 @@ impl SinkWeights {
         match self {
             SinkWeights::Uniform => DelayWeight::UNIT,
             SinkWeights::Timed(weights) => weights[&sink_wire],
+        }
+    }
+
+    fn is_critical(&self, sink_wire: WireId) -> bool {
+        self.of(sink_wire).0 >= DelayWeight::of_criticality(PRIORITY_CRITICALITY).0
+    }
+
+    /// How a net with these weights grows while it negotiates.
+    fn sink_order(&self) -> SinkOrder {
+        let critical = match self {
+            SinkWeights::Uniform => false,
+            SinkWeights::Timed(weights) => weights.keys().any(|&sink| self.is_critical(sink)),
+        };
+        match critical {
+            true => SinkOrder::Criticality,
+            false => SinkOrder::Nearest,
         }
     }
 }
@@ -1511,15 +1548,15 @@ impl NRoute {
             let mut replanned = Vec::new();
             let mut rerouted_connections = 0;
             for net in negotiation.planned_nets() {
+                let weights = sink_weights(&timing, net)?;
+                let plan = &negotiation.plans[&net].plan;
                 let NetRipUp::Reroute { kept } =
-                    cfg.rip_up
-                        .net(ctx, &negotiation.state, &negotiation.plans[&net].plan)
+                    cfg.rip_up.net(ctx, &negotiation.state, plan, &weights)
                 else {
                     continue;
                 };
                 let kept_connections = kept.len();
                 negotiation.withdraw(net);
-                let weights = sink_weights(&timing, net)?;
                 let plan = compute_route_nroute(
                     ctx,
                     RoutePlan {
@@ -1530,7 +1567,7 @@ impl NRoute {
                     &negotiation.state,
                     margins.of(net),
                     &weights,
-                    SinkOrder::Nearest,
+                    weights.sink_order(),
                     costs_to_go
                         .get_mut(&net)
                         .expect("every replanned net was planned in the first pass"),

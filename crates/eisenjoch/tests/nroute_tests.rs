@@ -11,7 +11,9 @@ use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::net::{
     collect_routable_nets, collect_sink_wires, resolve_source_wire, unroute_net,
 };
-use eisenjoch::router::nroute::{DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg};
+use eisenjoch::router::nroute::{
+    DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg, PRIORITY_CRITICALITY,
+};
 use eisenjoch::router::raster::RasterRouterCfg;
 use eisenjoch::router::search::astar::{default_pip_cost, PathCost};
 use eisenjoch::router::validate::validate_all_routed;
@@ -505,34 +507,58 @@ fn timing_takes_a_detouring_critical_connection_to_its_fastest_route(#[case] per
     );
 }
 
+const SHORTEST_CRITICAL_PATH_NS: f64 = 6.8;
+
+fn signed_off_critical_path_ns(
+    period_ps: DelayT,
+    rip_up: RipUp,
+    max_criticality: f64,
+    setup_repair_passes: usize,
+) -> f64 {
+    let mut ctx = clocked_baseline(Some(period_ps));
+    let cfg = NRouteCfg {
+        rip_up,
+        ..timing_cfg(TimingDrivenCfg {
+            max_criticality,
+            setup_repair_passes,
+            ..TimingDrivenCfg::default()
+        })
+    };
+    route_baseline(&mut ctx, &cfg);
+    let wns_ns = session(&ctx, InterconnectStage::Routed).domains()[0].wns_ns;
+    f64::from(period_ps) / 1000.0 - wns_ns
+}
+
 #[rstest]
 #[case::failing_6ns(6000)]
 #[case::failing_4ns(4000)]
 #[case::failing_2ns(2000)]
-fn setup_repair_brings_a_failing_design_to_its_shortest_critical_path(
+fn negotiation_alone_reaches_the_shortest_critical_path(
     #[case] period_ps: DelayT,
     #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
 ) {
-    const SHORTEST_CRITICAL_PATH_NS: f64 = 6.8;
-    let signed_off_wns = |setup_repair_passes: usize| {
-        let mut ctx = clocked_baseline(Some(period_ps));
-        let cfg = NRouteCfg {
-            rip_up,
-            ..timing_cfg(TimingDrivenCfg {
-                setup_repair_passes,
-                ..TimingDrivenCfg::default()
-            })
-        };
-        route_baseline(&mut ctx, &cfg);
-        session(&ctx, InterconnectStage::Routed).domains()[0].wns_ns
-    };
-    let (off, on) = (signed_off_wns(0), signed_off_wns(10));
-    assert!(off < 0.0 && on >= off, "WNS {off} ns becomes {on} ns");
-    let critical_path_ns = f64::from(period_ps) / 1000.0 - on;
+    let cap = TimingDrivenCfg::default().max_criticality;
+    assert!(cap >= PRIORITY_CRITICALITY);
+    let path_ns = signed_off_critical_path_ns(period_ps, rip_up, cap, 0);
     assert!(
-        (critical_path_ns - SHORTEST_CRITICAL_PATH_NS).abs() < 1e-9,
-        "repair leaves a critical path of {critical_path_ns} ns"
+        (path_ns - SHORTEST_CRITICAL_PATH_NS).abs() < 1e-9,
+        "negotiation leaves a critical path of {path_ns} ns"
     );
+}
+
+#[rstest]
+#[case::failing_6ns(6000)]
+#[case::failing_4ns(4000)]
+#[case::failing_2ns(2000)]
+fn setup_repair_shortens_the_critical_path_of_a_route_without_priority(
+    #[case] period_ps: DelayT,
+    #[values(RipUp::EveryConnection, RipUp::OverusedConnections)] rip_up: RipUp,
+) {
+    let cap = 0.9;
+    assert!(cap < PRIORITY_CRITICALITY);
+    let path_ns = |passes| signed_off_critical_path_ns(period_ps, rip_up, cap, passes);
+    let (off, on) = (path_ns(0), path_ns(10));
+    assert!(on < off, "a critical path of {off} ns becomes {on} ns");
 }
 
 #[test]
