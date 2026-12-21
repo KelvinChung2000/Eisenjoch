@@ -127,25 +127,20 @@ fn dedicated_sinks(
     source: WireId,
     ci_owner: &FxHashMap<WireId, BelId>,
 ) -> Vec<BelId> {
-    let chipdb = ctx.chipdb();
-    let has_one_driver = |wire: WireId| {
-        let mut drivers = 0;
-        chipdb.pips_uphill_cb(wire, |_| drivers += 1);
-        drivers == 1
-    };
+    let graph = ctx.chipdb().routing_graph();
     let mut sinks = Vec::new();
     let mut seen = FxHashSet::default();
     let mut frontier = vec![source];
     while let Some(wire) = frontier.pop() {
-        chipdb.pips_downhill_cb(wire, |pip| {
-            let dst = chipdb.pip_dst_wire(pip);
-            if has_one_driver(dst) && seen.insert(dst) {
+        for arc in graph.downhill_of(wire) {
+            let dst = graph.wire(arc.node);
+            if graph.uphill_of(dst).count() == 1 && seen.insert(dst) {
                 match ci_owner.get(&dst) {
                     Some(&bel) => sinks.push(bel),
                     None => frontier.push(dst),
                 }
             }
-        });
+        }
     }
     sinks
 }

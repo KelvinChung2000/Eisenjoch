@@ -5,7 +5,7 @@
 
 mod common;
 
-use eisenjoch::chipdb::{PipId, WireId};
+use eisenjoch::chipdb::{PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::BoundingBox;
@@ -15,8 +15,8 @@ use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState,
 };
 use eisenjoch::router::search::astar::{
-    astar_search, default_pip_cost, uphill_search_to, AStarOptions, PathCost, PathCostModel,
-    UphillGoal, VisitBudget,
+    arc_cost, astar_search, uphill_search_to, AStarOptions, PathCost, PathCostModel, UphillGoal,
+    VisitBudget,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
@@ -36,8 +36,8 @@ const IOB33_OINMUX: [&str; 2] = ["X0Y3/IOB_X0Y0.O", "X0Y3/IOB_X0Y0.OINMUX_OUT"];
 struct PipDelay;
 
 impl PathCostModel for PipDelay {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        default_pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        arc_cost(ctx, arc)
     }
 
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {

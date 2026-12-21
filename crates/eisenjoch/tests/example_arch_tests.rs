@@ -3,7 +3,7 @@
 
 mod common;
 
-use eisenjoch::chipdb::{BelId, ChipDb, TileTypePod};
+use eisenjoch::chipdb::{BelId, ChipDb, PipArc, TileTypePod};
 use eisenjoch::common::ClockEdge;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{BelPin, Context};
@@ -969,15 +969,11 @@ fn find_routable_lut6_bels(ctx: &Context) -> (BelId, Vec<BelId>) {
                 Some(w) => w.id(),
                 None => continue,
             };
-            let src_info = chipdb.wire_info(src_wire);
-            let reachable_via_switch = src_info.pips_downhill.get().iter().any(|&pip_idx| {
-                let pip = eisenjoch::chipdb::PipId::new(logic_tile, pip_idx);
-                let sw_wire = chipdb.pip_dst_wire(pip);
-                let sw_info = chipdb.wire_info(sw_wire);
-                sw_info.pips_downhill.get().iter().any(|&pip_idx2| {
-                    let pip2 = eisenjoch::chipdb::PipId::new(logic_tile, pip_idx2);
-                    chipdb.pip_dst_wire(pip2) == sink_wire
-                })
+            let graph = chipdb.routing_graph();
+            let in_tile = |arc: &PipArc| arc.pip.tile() == logic_tile;
+            let reachable_via_switch = graph.downhill_of(src_wire).filter(in_tile).any(|arc| {
+                let mut onward = graph.downhill_of(graph.wire(arc.node)).filter(in_tile);
+                onward.any(|arc| arc.node == graph.node(sink_wire))
             });
             if reachable_via_switch {
                 reachable.push(consumer_bel);
@@ -1202,11 +1198,10 @@ fn pin_access_separates_launch_wires_of_independent_nets() {
     assert_eq!(chosen.id().tile(), fixed_bel.tile());
     let exits = |bel: BelId| {
         let pin = ctx.bel(bel).pin_wire(ctx.id("F")).unwrap().id();
-        let mut wires = std::collections::HashSet::new();
-        ctx.chipdb().pips_downhill_cb(pin, |pip| {
-            wires.insert(ctx.chipdb().pip_dst_wire(pip));
-        });
-        wires
+        let exits = ctx.chipdb().routing_graph().downhill_of(pin);
+        exits
+            .map(|arc| arc.node)
+            .collect::<std::collections::HashSet<_>>()
     };
     let chosen_exits = exits(chosen.id());
     assert!(!chosen_exits.is_empty());

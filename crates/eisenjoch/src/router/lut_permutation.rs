@@ -436,16 +436,16 @@ fn identity_pip(ctx: &Context, r: &RoutedPermutation) -> Result<PipId, LutPermut
         .expect("a routed permutation is a LUT permutation pip")
         .eighth;
     let from = r.permutation.from;
-    let mut identity = None;
-    chipdb.pips_downhill_cb(chipdb.pip_src_wire(r.pip), |pip| {
-        let is_identity = pip.tile() == r.pip.tile()
-            && lut_permutation_pip(chipdb, pip).is_some_and(|decoded| {
+    let is_identity = |pip: &PipId| {
+        pip.tile() == r.pip.tile()
+            && lut_permutation_pip(chipdb, *pip).is_some_and(|decoded| {
                 decoded.eighth == eighth && decoded.from == from.0 && decoded.to == from.0
-            });
-        if is_identity {
-            identity = Some(pip);
-        }
-    });
+            })
+    };
+    let siblings = chipdb
+        .routing_graph()
+        .downhill_of(chipdb.pip_src_wire(r.pip));
+    let identity = siblings.map(|arc| arc.pip).filter(is_identity).last();
     identity.ok_or_else(|| LutPermutationError::NoIdentityPip {
         pip: pip_name(ctx, r.pip),
         from,

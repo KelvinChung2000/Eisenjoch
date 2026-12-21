@@ -83,11 +83,12 @@ impl DelayTable {
             .par_iter()
             .map(|&(sample, wire)| {
                 let source = WireId::new(sample, wire);
+                let graph = chipdb.routing_graph();
                 let settled = pips.shortest_delays(chipdb, source);
                 grid.sink_pins()
                     .map(|sink| {
                         let reach = settled
-                            .get(&sink)
+                            .get(graph.node(sink))
                             .map_or(Reach::Unreachable, |&delay| Reach::Delay(delay));
                         (
                             TableKey::between(chipdb, source, sink),

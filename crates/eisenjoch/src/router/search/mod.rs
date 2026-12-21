@@ -5,3 +5,4 @@
 pub mod astar;
 pub mod lookahead;
 pub mod query;
+pub mod visits;

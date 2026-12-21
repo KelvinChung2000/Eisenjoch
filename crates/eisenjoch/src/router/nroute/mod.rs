@@ -2,17 +2,14 @@
 //! Every net is replanned each pass until no node is overused, then the plans are bound.
 
 pub mod cost_to_go;
-pub mod downhill_arcs;
 pub mod forward_field;
-pub mod node_arcs;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 mod repair;
-pub mod reverse_arcs;
 mod trial_routes;
 pub mod two_heap;
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::live::{LiveProgress, LiveRouting, PlannedNet};
@@ -34,7 +31,8 @@ use super::net::{
 };
 use super::scope::RouteScope;
 use super::search::astar::{
-    default_pip_cost, uphill_search_to, PathCost, PathCostModel, UphillGoal, VisitBudget,
+    arc_cost, default_pip_cost, pip_cost, uphill_search_to, PathCost, PathCostModel, UphillGoal,
+    VisitBudget,
 };
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
@@ -346,8 +344,8 @@ enum SinkOrder {
 }
 
 impl<'a> PathCostModel for NRouteCostModel<'a> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        self.weight.scale_cost(default_pip_cost(ctx, pip))
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        self.weight.scale_cost(arc_cost(ctx, arc))
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         scaled_wire_cost(self.state.wire_cost(wire))
@@ -386,8 +384,8 @@ struct SinkSearch<'a> {
 
 #[cfg(feature = "router-profile")]
 impl<'a> PathCostModel for SinkSearch<'a> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        self.costs.pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        self.costs.pip_cost(ctx, arc)
     }
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.costs.wire_penalty(ctx, wire)
@@ -864,11 +862,10 @@ fn cost_range(iteration: usize, max_pip_cost: f64, uncongested_wire_cost: f64) -
     }
 }
 
+/// The largest [`arc_cost`] on the device, 0 if it has no pips.
 fn unweighted_max_pip_cost(ctx: &Context) -> DelayT {
-    let pips = ctx.chipdb().pips();
-    pips.map(|pip| default_pip_cost(ctx, pip))
-        .max()
-        .unwrap_or(0)
+    let delays = ctx.class_max_delays().iter();
+    delays.max().map_or(0, |&delay| pip_cost(delay))
 }
 
 /// The weighted largest pip cost, or the error that rejects a run whose
@@ -1448,8 +1445,7 @@ impl NRoute {
             .timing
             .map(|timing_cfg| TimingDriven::build(ctx, timing_cfg, &routed))
             .transpose()?;
-        ctx.reverse_arcs();
-        ctx.downhill_arcs();
+        ctx.chipdb().routing_graph();
         let state = NegotiationState::new(cfg.negotiation.clone());
         let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost(ctx), &timing)?;
         let mut negotiation = Negotiation {

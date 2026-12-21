@@ -8,8 +8,8 @@ use std::iter;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::search::astar::{astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel};
-use crate::chipdb::{PipId, WireId};
+use super::search::astar::{arc_cost, astar_search, AStarOptions, PathCost, PathCostModel};
+use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
 use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellPin, NetId};
@@ -359,8 +359,8 @@ struct FreeWireCost<'a> {
 }
 
 impl PathCostModel for FreeWireCost<'_> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        default_pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        arc_cost(ctx, arc)
     }
 
     fn heuristic(&self, ctx: &Context, wire: WireId, dst: WireId) -> PathCost {

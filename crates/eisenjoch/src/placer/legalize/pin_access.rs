@@ -2,7 +2,7 @@
 //! nodes one programmable switch away from each connected BEL pin.
 
 use super::common::DriverNodeRegistry;
-use crate::chipdb::{BelId, WireId};
+use crate::chipdb::{BelId, PipArc, WireId};
 use crate::context::Context;
 use crate::netlist::{CellId, CellPin, NetId};
 use rustc_hash::FxHashMap;
@@ -16,27 +16,23 @@ fn local_hops(
     from: WireId,
     to: WireId,
 ) -> u32 {
-    let db = ctx.chipdb();
+    let graph = ctx.chipdb().routing_graph();
     if from == to {
         return 0;
     }
-    let mut downhill = Vec::new();
-    db.pips_downhill_cb(from, |p| {
-        let wire = db.pip_dst_wire(p);
-        if registry.lookup(ctx, wire).is_none_or(|owner| owner == net) {
-            downhill.push(wire);
-        }
-    });
+    let downhill: Vec<WireId> = graph
+        .downhill_of(from)
+        .map(|arc| graph.wire(arc.node))
+        .filter(|&wire| registry.lookup(ctx, wire).is_none_or(|owner| owner == net))
+        .collect();
     if downhill.contains(&to) {
         return 1;
     }
-    let mut hops = 3;
-    db.pips_uphill_cb(to, |p| {
-        if downhill.contains(&db.pip_src_wire(p)) {
-            hops = 2;
-        }
-    });
-    hops
+    let meets = |arc: PipArc| downhill.contains(&graph.wire(arc.node));
+    match graph.uphill_of(to).any(meets) {
+        true => 2,
+        false => 3,
+    }
 }
 
 fn rank_pin_access(
@@ -118,7 +114,7 @@ impl AccessDemand {
     }
 
     fn visit(ctx: &Context, cell: CellId, bel: BelId, mut visit: impl FnMut(WireId, NetId, f64)) {
-        let db = ctx.chipdb();
+        let graph = ctx.chipdb().routing_graph();
         let mut choices = Vec::new();
         for (&port, data) in ctx.design.cell(cell).ports() {
             let Some(net) = data.net() else { continue };
@@ -133,9 +129,9 @@ impl AccessDemand {
             };
             choices.clear();
             if driver == CellPin::new(cell, port) {
-                db.pips_downhill_cb(pin.id(), |p| choices.push(db.pip_dst_wire(p)));
+                choices.extend(graph.downhill_of(pin.id()).map(|arc| graph.wire(arc.node)));
             } else {
-                db.pips_uphill_cb(pin.id(), |p| choices.push(db.pip_src_wire(p)));
+                choices.extend(graph.uphill_of(pin.id()).map(|arc| graph.wire(arc.node)));
             }
             choices.sort_unstable_by_key(|w| (w.tile(), w.index()));
             choices.dedup();

@@ -273,14 +273,13 @@ fn reaches_constant_locally(ctx: &Context, cell: CellId, port: IdString, const_i
             .collect(),
     };
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     candidates.into_iter().all(|wire| {
         wire.is_some_and(|wire| {
-            let mut found = false;
-            chipdb.pips_uphill_cb(wire, |pip| {
-                let source = chipdb.wire_info(chipdb.pip_src_wire(pip)).const_value;
-                found |= chipdb.constid_canon(source) == const_id;
-            });
-            found
+            graph.uphill_of(wire).any(|arc| {
+                let source = chipdb.wire_info(graph.wire(arc.node)).const_value;
+                chipdb.constid_canon(source) == const_id
+            })
         })
     })
 }

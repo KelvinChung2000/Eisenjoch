@@ -4,18 +4,22 @@ use std::ops::Add;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use ruststa::engine::delay::annotate::ArcDelays;
 use thiserror::Error;
+use zerocopy::FromZeros;
 
 use super::delay_table::{DelayTable, Reach, TableEntry, TableKey, TileOffset};
 use super::{NetSink, PS_IN_NS};
-use crate::chipdb::{ChipDb, NodeTimingPod, PipId, PipTimingPod, TimingValue, WireId};
+use crate::chipdb::{
+    ChipDb, NodeId, NodeMap, NodeTimingPod, PipArc, PipId, PipTimingPod, RoutingGraph, TimingClass,
+    TimingValue, WireId,
+};
 use crate::common::DelayT;
 use crate::context::{Context, PinWireFault};
 use crate::netlist::{CellPin, NetId, NetInfo, PipMap};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, FromZeros)]
 pub struct DelayBounds {
     pub early_ps: DelayT,
     pub late_ps: DelayT,
@@ -246,11 +250,12 @@ impl PipDelays {
     }
 
     fn delay(&self, chipdb: &ChipDb, pip: PipId) -> Option<DelayBounds> {
-        match usize::try_from(chipdb.pip_timing_index(pip)) {
-            Ok(class) => Some(
-                self.classes
-                    .delay(class, chipdb.wire_timing_index(chipdb.pip_dst_wire(pip))),
-            ),
+        self.class_delay(chipdb.timing_class(pip))
+    }
+
+    fn class_delay(&self, class: TimingClass) -> Option<DelayBounds> {
+        match usize::try_from(class.pip) {
+            Ok(pip) => Some(self.classes.delay(pip, class.node)),
             Err(_) => match self.classless {
                 ClasslessPips::Notional(delay) => Some(delay),
                 ClasslessPips::Reject => None,
@@ -258,40 +263,48 @@ impl PipDelays {
         }
     }
 
-    pub(super) fn shortest_delays(
-        &self,
-        chipdb: &ChipDb,
-        source: WireId,
-    ) -> FxHashMap<WireId, DelayBounds> {
-        let mut settled: FxHashMap<WireId, DelayBounds> = FxHashMap::default();
-        let mut frontier = BinaryHeap::new();
-        frontier.push(Reverse(SearchEntry::new(DelayBounds::ZERO, source)));
-        while let Some(Reverse(entry)) = frontier.pop() {
-            let (wire, delay) = (entry.wire(), entry.delay());
-            if settled.contains_key(&wire) {
+    /// The delay of every arc, indexed by its class.
+    fn arc_delays(&self, graph: &RoutingGraph) -> Vec<Option<DelayBounds>> {
+        let classes = graph.timing_classes().iter();
+        classes.map(|&class| self.class_delay(class)).collect()
+    }
+
+    /// The fastest delay from `source` to every node it reaches.
+    pub(super) fn shortest_delays(&self, chipdb: &ChipDb, source: WireId) -> NodeMap<DelayBounds> {
+        let graph = chipdb.routing_graph();
+        let delays = self.arc_delays(graph);
+        let origin = graph.node(source);
+        let mut labels = NodeMap::default();
+        labels.reset(graph.nodes());
+        labels.insert(origin, DelayBounds::ZERO);
+        let mut frontier = BinaryHeap::from([Reverse(SearchEntry::new(DelayBounds::ZERO, origin))]);
+        while let Some(Reverse(SearchEntry { order, node })) = frontier.pop() {
+            let delay = *labels.get(node).expect("a queued node has a label");
+            if delay.order() != order {
                 continue;
             }
-            settled.insert(wire, delay);
-            chipdb.node_wires_cb(wire, |peer| {
-                frontier.push(Reverse(SearchEntry::new(delay, peer)));
-            });
-            for &pip_index in chipdb.wire_info(wire).pips_downhill.get() {
-                let pip = PipId::new(wire.tile(), pip_index);
-                let Some(pip_delay) = self.delay(chipdb, pip) else {
+            for arc in graph.downhill(node).flat_map(|arcs| arcs.iter()) {
+                let Some(pip_delay) = delays[arc.class.index()] else {
                     continue;
                 };
-                frontier.push(Reverse(SearchEntry::new(
-                    delay + pip_delay,
-                    chipdb.pip_dst_wire(pip),
-                )));
+                let through = delay + pip_delay;
+                if labels
+                    .get(arc.node)
+                    .is_none_or(|label| through.order() < label.order())
+                {
+                    labels.insert(arc.node, through);
+                    frontier.push(Reverse(SearchEntry::new(through, arc.node)));
+                }
             }
         }
-        settled
+        labels
     }
 
     fn pair_delay(&self, chipdb: &ChipDb, source: WireId, sink: WireId) -> Option<DelayBounds> {
-        let mut forward = Search::new(Direction::Downhill, source);
-        let mut backward = Search::new(Direction::Uphill, sink);
+        let graph = chipdb.routing_graph();
+        let delays = self.arc_delays(graph);
+        let mut forward = Search::new(Direction::Downhill, graph.node(source));
+        let mut backward = Search::new(Direction::Uphill, graph.node(sink));
         let mut best: Option<DelayBounds> = None;
         loop {
             let (Some(ahead), Some(behind)) = (forward.next_delay(), backward.next_delay()) else {
@@ -304,8 +317,8 @@ impl PipDelays {
                 true => (&mut forward, &backward),
                 false => (&mut backward, &forward),
             };
-            expanding.settle_next(chipdb, self, |wire, delay| {
-                if let Some(&rest) = opposite.labels.get(&wire) {
+            expanding.settle_next(graph, &delays, |node, delay| {
+                if let Some(&rest) = opposite.labels.get(&node) {
                     let through = delay + rest;
                     if best.is_none_or(|best| through.order() < best.order()) {
                         best = Some(through);
@@ -324,38 +337,37 @@ enum Direction {
 
 struct Search {
     direction: Direction,
-    labels: FxHashMap<WireId, DelayBounds>,
-    settled: FxHashSet<WireId>,
+    labels: FxHashMap<NodeId, DelayBounds>,
     frontier: BinaryHeap<Reverse<SearchEntry>>,
 }
 
 impl Search {
-    fn new(direction: Direction, origin: WireId) -> Self {
+    fn new(direction: Direction, origin: NodeId) -> Self {
         let mut search = Self {
             direction,
             labels: FxHashMap::default(),
-            settled: FxHashSet::default(),
             frontier: BinaryHeap::new(),
         };
         search.relax(origin, DelayBounds::ZERO);
         search
     }
 
-    fn relax(&mut self, wire: WireId, delay: DelayBounds) {
+    fn relax(&mut self, node: NodeId, delay: DelayBounds) {
         let improves = self
             .labels
-            .get(&wire)
+            .get(&node)
             .is_none_or(|label| delay.order() < label.order());
         if improves {
-            self.labels.insert(wire, delay);
-            self.frontier.push(Reverse(SearchEntry::new(delay, wire)));
+            self.labels.insert(node, delay);
+            self.frontier.push(Reverse(SearchEntry::new(delay, node)));
         }
     }
 
     fn next_delay(&mut self) -> Option<DelayBounds> {
         while let Some(Reverse(entry)) = self.frontier.peek() {
-            if !self.settled.contains(&entry.wire()) {
-                return Some(entry.delay());
+            let label = self.labels[&entry.node];
+            if label.order() == entry.order {
+                return Some(label);
             }
             self.frontier.pop();
         }
@@ -364,40 +376,30 @@ impl Search {
 
     fn settle_next(
         &mut self,
-        chipdb: &ChipDb,
-        pips: &PipDelays,
-        mut reached: impl FnMut(WireId, DelayBounds),
+        graph: &RoutingGraph,
+        delays: &[Option<DelayBounds>],
+        mut reached: impl FnMut(NodeId, DelayBounds),
     ) {
-        let Reverse(entry) = self
+        let Reverse(SearchEntry { node, .. }) = self
             .frontier
             .pop()
             .expect("the expanding side has a frontier");
-        let delay = entry.delay();
-        let mut node = vec![entry.wire()];
-        chipdb.node_wires_cb(entry.wire(), |peer| node.push(peer));
-        for wire in node {
-            if !self.settled.insert(wire) {
-                continue;
+        let delay = self.labels[&node];
+        reached(node, delay);
+        let direction = self.direction;
+        let mut relax = |arc: PipArc| {
+            if let Some(pip_delay) = delays[arc.class.index()] {
+                reached(arc.node, delay + pip_delay);
+                self.relax(arc.node, delay + pip_delay);
             }
-            self.labels.insert(wire, delay);
-            reached(wire, delay);
-            let info = chipdb.wire_info(wire);
-            let pips_out = match self.direction {
-                Direction::Downhill => info.pips_downhill.get(),
-                Direction::Uphill => info.pips_uphill.get(),
-            };
-            for &pip_index in pips_out {
-                let pip = PipId::new(wire.tile(), pip_index);
-                let Some(pip_delay) = pips.delay(chipdb, pip) else {
-                    continue;
-                };
-                let next = match self.direction {
-                    Direction::Downhill => chipdb.pip_dst_wire(pip),
-                    Direction::Uphill => chipdb.pip_src_wire(pip),
-                };
-                reached(next, delay + pip_delay);
-                self.relax(next, delay + pip_delay);
-            }
+        };
+        match direction {
+            Direction::Downhill => graph
+                .downhill(node)
+                .for_each(|arcs| arcs.iter().for_each(&mut relax)),
+            Direction::Uphill => graph
+                .uphill(node)
+                .for_each(|arcs| arcs.iter().for_each(&mut relax)),
         }
     }
 }
@@ -483,11 +485,8 @@ impl InterconnectModel {
         table.get_or_init(|| DelayTable::build(chipdb, &self.pips))
     }
 
-    pub fn exact_delays_from(
-        &self,
-        chipdb: &ChipDb,
-        source: WireId,
-    ) -> FxHashMap<WireId, DelayBounds> {
+    /// The fastest placed delay from `source` to every node it reaches.
+    pub fn exact_delays_from(&self, chipdb: &ChipDb, source: WireId) -> NodeMap<DelayBounds> {
         self.pips.shortest_delays(chipdb, source)
     }
 
@@ -694,30 +693,15 @@ fn route_segments(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SearchEntry {
-    late_ps: DelayT,
-    early_ps: DelayT,
-    tile: i32,
-    index: i32,
+    order: (DelayT, DelayT),
+    node: NodeId,
 }
 
 impl SearchEntry {
-    fn new(delay: DelayBounds, wire: WireId) -> Self {
+    fn new(delay: DelayBounds, node: NodeId) -> Self {
         Self {
-            late_ps: delay.late_ps,
-            early_ps: delay.early_ps,
-            tile: wire.tile(),
-            index: wire.index(),
-        }
-    }
-
-    fn wire(self) -> WireId {
-        WireId::new(self.tile, self.index)
-    }
-
-    fn delay(self) -> DelayBounds {
-        DelayBounds {
-            early_ps: self.early_ps,
-            late_ps: self.late_ps,
+            order: delay.order(),
+            node,
         }
     }
 }

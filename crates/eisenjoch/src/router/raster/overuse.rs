@@ -2,7 +2,7 @@
 //! routing nodes under PathFinder prices that grow until sharing stops paying,
 //! and the exclusive pass finishes whatever negotiation leaves.
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -149,7 +149,7 @@ struct OverusePrices<'a> {
 }
 
 impl<'a> PathCostModel for OveruseCostModel<'a> {
-    fn pip_cost(&self, _ctx: &Context, _pip: PipId) -> DelayT {
+    fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         OVERUSE_COST_SCALE
     }
 

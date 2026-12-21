@@ -16,11 +16,9 @@ mod validate;
 
 pub use access::{PseudoPip, RegArcInfo, UnknownPipFlags, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
-pub use graph::{NodeId, PipArc, RoutingGraph, TileArcs};
+pub use graph::{ArcClass, NodeId, PipArc, RoutingGraph, TileArcs, TimingClass};
 pub use grid::Loc;
-pub use ids::{
-    BelId, DenseWire, DenseWires, FlatPip, FlatPips, FlatWire, FlatWires, PipId, WireId,
-};
+pub use ids::{BelId, PipId, WireId};
 pub use names::{NameError, NameKind, PackageError, PackageSites};
 pub use node_map::NodeMap;
 pub use pod::*;

@@ -137,13 +137,9 @@ impl Context {
     pub fn prohibit_wire(&mut self, wire: WireId) {
         let node = self.chipdb.canonical_wire(wire);
         self.prohibited_wires.insert(node);
-        let pips = &mut self.prohibited_pips;
-        self.chipdb.pips_uphill_cb(node, |pip| {
-            pips.insert(pip);
-        });
-        self.chipdb.pips_downhill_cb(node, |pip| {
-            pips.insert(pip);
-        });
+        let graph = self.chipdb.routing_graph();
+        let arcs = graph.uphill_of(node).chain(graph.downhill_of(node));
+        self.prohibited_pips.extend(arcs.map(|arc| arc.pip));
     }
 
     pub fn is_wire_prohibited(&self, wire: WireId) -> bool {

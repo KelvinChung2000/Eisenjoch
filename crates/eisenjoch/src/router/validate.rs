@@ -484,8 +484,8 @@ pub fn diagnose_unroutable_net(
     };
     let chipdb = ctx.chipdb();
     let (sx, sy) = chipdb.tile_xy(src_wire.tile());
-    let mut src_downhill = 0usize;
-    chipdb.pips_downhill_cb(src_wire, |_| src_downhill += 1);
+    let graph = chipdb.routing_graph();
+    let src_downhill = graph.downhill_of(src_wire).count();
     eprintln!(
         "  driver: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); pips_downhill={}",
         driver_cell.name(),
@@ -532,8 +532,7 @@ pub fn diagnose_unroutable_net(
         };
         let (dx, dy) = chipdb.tile_xy(dst_wire.tile());
         let manhattan = (dx - sx).abs() + (dy - sy).abs();
-        let mut dst_uphill = 0usize;
-        chipdb.pips_uphill_cb(dst_wire, |_| dst_uphill += 1);
+        let dst_uphill = graph.uphill_of(dst_wire).count();
         eprintln!(
             "  user[{}]: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); manhattan={}; pips_uphill={}",
             ui,

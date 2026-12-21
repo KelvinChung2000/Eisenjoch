@@ -177,14 +177,12 @@ fn tile_input(ctx: &Context, port: u8) -> eisenjoch::chipdb::WireId {
     let lut_input = chipdb
         .wire_by_name(&format!("X10Y3/SLICE_X0Y0.A{port}"))
         .expect("LUT input wire exists");
-    let mut tile_input = None;
-    chipdb.pips_uphill_cb(lut_input, |pip| {
-        let src = chipdb.pip_src_wire(pip);
-        if chipdb.wire_name(src).ends_with(&format!("_A{port}")) {
-            tile_input = Some(src);
-        }
-    });
-    tile_input.expect("the identity permutation pip exists")
+    let graph = chipdb.routing_graph();
+    graph
+        .uphill_of(lut_input)
+        .map(|arc| graph.wire(arc.node))
+        .find(|&src| chipdb.wire_name(src).ends_with(&format!("_A{port}")))
+        .expect("the identity permutation pip exists")
 }
 
 fn assert_pair_is_legal(ctx: &Context, pair: [CellId; 2]) {

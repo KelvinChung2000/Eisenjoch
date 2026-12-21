@@ -1,17 +1,19 @@
 //! The forward field of one net: the congestion-free distance F from the
-//! net's tree to each node, over the arcs of [`DownhillArcs`](super::downhill_arcs::DownhillArcs)
-//! inside the net's box: the arcs of [`ReverseArcs`](super::reverse_arcs::ReverseArcs) reversed. pi = min(F, cap) is then a consistent potential for a
-//! reverse search in that box and a lower bound on the cost of any forward
-//! arrival there, so ordering the reverse queue by d + pi keeps every label exact.
+//! net's tree to each node, over the downhill arcs of the
+//! routing graph inside the net's box, which are its uphill arcs reversed.
+//! pi = min(F, cap) is then a consistent potential for a reverse search in that
+//! box and a lower bound on the cost of any forward arrival there, so ordering
+//! the reverse queue by d + pi keeps every label exact.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::chipdb::{FlatWire, WireId};
+use crate::chipdb::{NodeId, NodeMap, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
+use crate::router::search::astar::arc_cost;
 
 use super::cost_to_go::FloorPenalty;
 
@@ -23,7 +25,7 @@ pub const CAP_DIVISOR: DelayT = 4;
 struct FieldEntry(u64);
 
 impl FieldEntry {
-    fn new(distance: DelayT, node: FlatWire) -> Self {
+    fn new(distance: DelayT, node: NodeId) -> Self {
         let distance = u32::try_from(distance).expect("a field distance is non-negative");
         Self((u64::from(distance) << 32) | u64::from(node.raw()))
     }
@@ -32,16 +34,16 @@ impl FieldEntry {
         (self.0 >> 32) as DelayT
     }
 
-    fn node(self) -> FlatWire {
-        FlatWire::from_raw(self.0 as u32)
+    fn node(self) -> NodeId {
+        NodeId::from_raw(self.0 as u32)
     }
 }
 
-/// One distance slot per flat wire, stamped with the epoch that wrote it,
-/// and the queue of distances not yet relaxed.
+/// The distance of every node one field has reached, and the queue of
+/// distances not yet relaxed.
+#[derive(Default)]
 struct FieldScratch {
-    epoch: u32,
-    stamped: Box<[u64]>,
+    labels: NodeMap<u32>,
     queue: BinaryHeap<Reverse<FieldEntry>>,
 }
 
@@ -56,25 +58,17 @@ thread_local! {
 }
 
 impl FieldScratch {
-    /// This thread's scratch for `nodes` flat wires, every label forgotten.
+    /// This thread's scratch for `nodes` nodes, every label forgotten.
     /// Panics while another field on this thread holds it.
     fn lend(nodes: usize) -> Box<Self> {
         let mut scratch =
             FIELD.with_borrow_mut(|slot| match std::mem::replace(slot, FieldSlot::Lent) {
                 FieldSlot::Lent => panic!("one forward field per thread holds the scratch"),
-                FieldSlot::Idle(scratch) if scratch.stamped.len() == nodes => scratch,
-                FieldSlot::Idle(_) | FieldSlot::Unallocated => Box::new(Self {
-                    epoch: 0,
-                    stamped: vec![0; nodes].into_boxed_slice(),
-                    queue: BinaryHeap::new(),
-                }),
+                FieldSlot::Idle(scratch) => scratch,
+                FieldSlot::Unallocated => Box::default(),
             });
         scratch.queue.clear();
-        scratch.epoch = scratch.epoch.wrapping_add(1);
-        if scratch.epoch == 0 {
-            scratch.stamped.fill(0);
-            scratch.epoch = 1;
-        }
+        scratch.labels.reset(nodes);
         scratch
     }
 
@@ -89,20 +83,19 @@ impl FieldScratch {
     }
 
     #[inline]
-    fn get(&self, node: FlatWire) -> Option<DelayT> {
-        let stamped = self.stamped[node.index()];
-        ((stamped >> 32) as u32 == self.epoch).then_some(stamped as u32 as DelayT)
+    fn get(&self, node: NodeId) -> Option<DelayT> {
+        self.labels.get(node).map(|&distance| distance as DelayT)
     }
 
     /// Lower the label of `node` to `distance` and queue it, unless it is
     /// already that low.
     #[inline]
-    fn offer(&mut self, node: FlatWire, distance: DelayT) -> bool {
+    fn offer(&mut self, node: NodeId, distance: DelayT) -> bool {
         if self.get(node).is_some_and(|label| label <= distance) {
             return false;
         }
         let distance32 = u32::try_from(distance).expect("a field distance is non-negative");
-        self.stamped[node.index()] = (u64::from(self.epoch) << 32) | u64::from(distance32);
+        self.labels.insert(node, distance32);
         self.queue.push(Reverse(FieldEntry::new(distance, node)));
         true
     }
@@ -137,7 +130,7 @@ impl ForwardField {
             floor_penalty,
             seeds: 0,
             exact_below: 0,
-            scratch: Some(FieldScratch::lend(ctx.chipdb().flat_wires().len())),
+            scratch: Some(FieldScratch::lend(ctx.chipdb().routing_graph().nodes())),
             #[cfg(feature = "router-profile")]
             settles: 0,
         }
@@ -160,7 +153,7 @@ impl ForwardField {
     /// The label of `node`: an upper bound on F(node), equal to it when it
     /// lies below the level the field is settled to.
     #[inline]
-    pub fn label(&self, node: FlatWire) -> Option<DelayT> {
+    pub fn label(&self, node: NodeId) -> Option<DelayT> {
         self.scratch
             .as_deref()
             .expect("a live field holds its scratch")
@@ -170,13 +163,13 @@ impl ForwardField {
     /// Add canonical tree wires at distance 0. No label is F again until
     /// the next [`Self::settle_below`].
     pub fn grow(&mut self, ctx: &Context, wires: impl IntoIterator<Item = WireId>) {
-        let flat_wires = ctx.chipdb().flat_wires();
+        let graph = ctx.chipdb().routing_graph();
         let scratch = self
             .scratch
             .as_deref_mut()
             .expect("a live field holds its scratch");
         for wire in wires {
-            if scratch.offer(flat_wires.flat(wire), 0) {
+            if scratch.offer(graph.node(wire), 0) {
                 self.seeds += 1;
             }
         }
@@ -189,7 +182,7 @@ impl ForwardField {
         &mut self,
         ctx: &Context,
         cap: DelayT,
-        settled: impl FnMut(FlatWire, DelayT),
+        settled: impl FnMut(NodeId, DelayT),
     ) {
         if cap > self.exact_below {
             self.relax_below(ctx, cap, settled);
@@ -201,9 +194,9 @@ impl ForwardField {
         &mut self,
         ctx: &Context,
         limit: DelayT,
-        mut settled: impl FnMut(FlatWire, DelayT),
+        mut settled: impl FnMut(NodeId, DelayT),
     ) {
-        let arcs = ctx.downhill_arcs();
+        let graph = ctx.chipdb().routing_graph();
         let floor = self.floor_penalty.get();
         let bbox = self.bbox;
         let scratch = self
@@ -224,9 +217,15 @@ impl ForwardField {
             }
             settled(entry.node(), entry.distance());
             let arrival = entry.distance() + floor;
-            arcs.for_each_downhill(entry.node(), &bbox, |target, cost| {
-                scratch.offer(target, arrival + cost);
-            });
+            for arcs in graph.downhill(entry.node()) {
+                let (x, y) = arcs.tile_xy();
+                if !bbox.contains(x, y) {
+                    continue;
+                }
+                for arc in arcs.iter() {
+                    scratch.offer(arc.node, arrival + arc_cost(ctx, &arc));
+                }
+            }
         }
     }
 }

@@ -11,13 +11,13 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::chipdb::{FlatWire, WireId};
+use crate::chipdb::{NodeId, NodeMap, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
+use crate::router::search::astar::arc_cost;
 
 use super::forward_field::{ForwardField, CAP_DIVISOR};
-use super::reverse_arcs::ReverseArcs;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
 pub const UNREACHABLE: DelayT = DelayT::MAX / 4;
@@ -68,7 +68,7 @@ pub enum Reach {
 struct FrontierEntry(u64);
 
 impl FrontierEntry {
-    fn new(distance: DelayT, node: FlatWire) -> Self {
+    fn new(distance: DelayT, node: NodeId) -> Self {
         let distance = u32::try_from(distance).expect("a cost-to-go distance is non-negative");
         Self((u64::from(distance) << 32) | u64::from(node.raw()))
     }
@@ -77,8 +77,8 @@ impl FrontierEntry {
         (self.0 >> 32) as DelayT
     }
 
-    fn node(self) -> FlatWire {
-        FlatWire::from_raw(self.0 as u32)
+    fn node(self) -> NodeId {
+        NodeId::from_raw(self.0 as u32)
     }
 }
 
@@ -146,12 +146,12 @@ struct SettledNodes {
     distances: Distances,
 }
 
-fn split(node: FlatWire) -> (u16, u16) {
+fn split(node: NodeId) -> (u16, u16) {
     ((node.raw() >> 16) as u16, node.raw() as u16)
 }
 
-fn join(high: u16, low: u16) -> FlatWire {
-    FlatWire::from_raw((u32::from(high) << 16) | u32::from(low))
+fn join(high: u16, low: u16) -> NodeId {
+    NodeId::from_raw((u32::from(high) << 16) | u32::from(low))
 }
 
 impl SettledNodes {
@@ -166,14 +166,14 @@ impl SettledNodes {
         start as usize..self.group_ends[group] as usize
     }
 
-    fn get(&self, node: FlatWire) -> Option<DelayT> {
+    fn get(&self, node: NodeId) -> Option<DelayT> {
         let (high, low) = split(node);
         let group = self.group(self.group_highs.binary_search(&high).ok()?);
         let offset = self.lows[group.clone()].binary_search(&low).ok()?;
         Some(self.distances.get(group.start + offset))
     }
 
-    fn iter(&self) -> impl Iterator<Item = (FlatWire, DelayT)> + '_ {
+    fn iter(&self) -> impl Iterator<Item = (NodeId, DelayT)> + '_ {
         self.group_highs
             .iter()
             .enumerate()
@@ -185,7 +185,7 @@ impl SettledNodes {
 
     /// This store with `fresh` merged in, every array allocated at its final
     /// length. Panics if `fresh` holds a node already stored.
-    fn merged(&self, fresh: &mut [(FlatWire, DelayT)]) -> Self {
+    fn merged(&self, fresh: &mut [(NodeId, DelayT)]) -> Self {
         radsort::sort_by_key(fresh, |&(node, _)| node.raw());
         let len = self.len() + fresh.len();
         let narrow = self.distances.is_narrow()
@@ -287,38 +287,19 @@ impl Label {
     }
 }
 
-/// One label slot per tile wire, each stamped with the epoch that wrote it,
-/// so a new search forgets every label by moving to the next epoch.
-struct Labels {
-    epoch: u32,
-    stamped: Box<[u64]>,
-}
+/// The packed [`Label`] of every node one reverse search has reached.
+#[derive(Default)]
+struct Labels(NodeMap<u32>);
 
 impl Labels {
-    fn new(nodes: usize) -> Self {
-        Self {
-            epoch: 0,
-            stamped: vec![0; nodes].into_boxed_slice(),
-        }
-    }
-
-    fn begin(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.stamped.fill(0);
-            self.epoch = 1;
-        }
+    #[inline]
+    fn get(&self, node: NodeId) -> Option<Label> {
+        self.0.get(node).copied().map(Label::unpack)
     }
 
     #[inline]
-    fn get(&self, node: FlatWire) -> Option<Label> {
-        let stamped = self.stamped[node.index()];
-        ((stamped >> 32) as u32 == self.epoch).then(|| Label::unpack(stamped as u32))
-    }
-
-    #[inline]
-    fn set(&mut self, node: FlatWire, label: Label) {
-        self.stamped[node.index()] = (u64::from(self.epoch) << 32) | u64::from(label.pack());
+    fn set(&mut self, node: NodeId, label: Label) {
+        self.0.insert(node, label.pack());
     }
 }
 
@@ -330,7 +311,7 @@ struct Keyed {
 }
 
 impl Keyed {
-    fn new(key: DelayT, node: FlatWire, distance: DelayT) -> Self {
+    fn new(key: DelayT, node: NodeId, distance: DelayT) -> Self {
         Self {
             order: FrontierEntry::new(key, node),
             distance,
@@ -341,7 +322,7 @@ impl Keyed {
         self.order.distance()
     }
 
-    fn node(self) -> FlatWire {
+    fn node(self) -> NodeId {
         self.order.node()
     }
 }
@@ -383,7 +364,7 @@ struct Potential<'a> {
 
 impl Potential<'_> {
     /// pi(node). Panics unless the field is settled below the cap.
-    fn of(&self, node: FlatWire) -> DelayT {
+    fn of(&self, node: NodeId) -> DelayT {
         self.field.as_deref().map_or(0, |field| {
             field
                 .label(node)
@@ -392,7 +373,7 @@ impl Potential<'_> {
     }
 
     #[inline]
-    fn class(&self, node: FlatWire) -> Class {
+    fn class(&self, node: NodeId) -> Class {
         let Some(field) = self.field.as_deref() else {
             return Class::Capped;
         };
@@ -417,7 +398,7 @@ impl Head {
         self.order.distance()
     }
 
-    fn node(self) -> FlatWire {
+    fn node(self) -> NodeId {
         self.order.node()
     }
 }
@@ -435,10 +416,11 @@ struct Queues {
 }
 
 /// The per-thread arrays one reverse search works in.
+#[derive(Default)]
 struct Scratch {
     labels: Labels,
     queues: Queues,
-    settles: Vec<(FlatWire, DelayT)>,
+    settles: Vec<(NodeId, DelayT)>,
     boundary: Vec<FrontierEntry>,
 }
 
@@ -453,18 +435,13 @@ thread_local! {
 }
 
 impl Scratch {
-    /// This thread's scratch, sized for `nodes`.
+    /// This thread's scratch.
     /// Panics while another reverse search on this thread holds it.
-    fn lend(nodes: usize) -> Box<Self> {
+    fn lend() -> Box<Self> {
         SCRATCH.with_borrow_mut(|slot| match std::mem::replace(slot, ScratchSlot::Lent) {
             ScratchSlot::Lent => panic!("one reverse search per thread holds the scratch"),
-            ScratchSlot::Idle(scratch) if scratch.labels.stamped.len() == nodes => scratch,
-            ScratchSlot::Idle(_) | ScratchSlot::Unallocated => Box::new(Self {
-                labels: Labels::new(nodes),
-                queues: Queues::default(),
-                settles: Vec::new(),
-                boundary: Vec::new(),
-            }),
+            ScratchSlot::Idle(scratch) => scratch,
+            ScratchSlot::Unallocated => Box::default(),
         })
     }
 
@@ -480,7 +457,7 @@ impl Scratch {
 
     fn offer(
         &mut self,
-        node: FlatWire,
+        node: NodeId,
         distance: DelayT,
         folded: &SettledNodes,
         potential: &Potential,
@@ -523,7 +500,7 @@ impl Scratch {
     }
 
     /// Move a capped node whose F now lies below the cap to the near queue.
-    fn promote(&mut self, node: FlatWire, field: DelayT) {
+    fn promote(&mut self, node: NodeId, field: DelayT) {
         if let Some(Label::Capped(distance)) = self.labels.get(node) {
             self.labels.set(node, Label::Near(distance));
             self.queues
@@ -599,8 +576,8 @@ impl Drop for Frontier {
 
 impl Frontier {
     fn load(boundary: &[FrontierEntry], nodes: usize, potential: &Potential) -> Self {
-        let mut scratch = Scratch::lend(nodes);
-        scratch.labels.begin();
+        let mut scratch = Scratch::lend();
+        scratch.labels.0.reset(nodes);
         scratch.settles.clear();
         scratch.queues.near.clear();
         scratch.queues.promoted = 0;
@@ -640,7 +617,7 @@ impl Frontier {
             .expect("a live frontier holds its scratch")
     }
 
-    fn settled(&self, node: FlatWire, folded: &SettledNodes) -> Option<DelayT> {
+    fn settled(&self, node: NodeId, folded: &SettledNodes) -> Option<DelayT> {
         match self.scratch().labels.get(node) {
             Some(Label::Settled(distance)) => Some(distance),
             Some(Label::Capped(_) | Label::Near(_)) => None,
@@ -696,17 +673,23 @@ impl Frontier {
 
     fn relax_uphill(
         &mut self,
-        arcs: &ReverseArcs,
+        ctx: &Context,
         bbox: &BoundingBox,
         arrival: DelayT,
-        node: FlatWire,
+        node: NodeId,
         folded: &SettledNodes,
         potential: &Potential,
     ) {
         let scratch = self.scratch_mut();
-        arcs.for_each_uphill(node, bbox, |source, cost| {
-            scratch.offer(source, arrival + cost, folded, potential);
-        });
+        for arcs in ctx.chipdb().routing_graph().uphill(node) {
+            let (x, y) = arcs.tile_xy();
+            if !bbox.contains(x, y) {
+                continue;
+            }
+            for arc in arcs.iter() {
+                scratch.offer(arc.node, arrival + arc_cost(ctx, &arc), folded, potential);
+            }
+        }
     }
 
     fn fold(mut self, folded: &SettledNodes) -> (SettledNodes, Box<[FrontierEntry]>) {
@@ -750,7 +733,10 @@ impl CostToGo {
             bbox,
             floor_penalty,
             settled: SettledNodes::default(),
-            boundary: Box::new([FrontierEntry::new(0, ctx.chipdb().flat_wires().flat(sink))]),
+            boundary: Box::new([FrontierEntry::new(
+                0,
+                ctx.chipdb().routing_graph().node(sink),
+            )]),
             radius: Radius::Open(0),
         }
     }
@@ -803,12 +789,16 @@ impl CostToGo {
             potential.cap, 0,
             "a search loads its boundary before the cap rises"
         );
-        Frontier::load(&self.boundary, ctx.chipdb().flat_wires().len(), potential)
+        Frontier::load(
+            &self.boundary,
+            ctx.chipdb().routing_graph().nodes(),
+            potential,
+        )
     }
 
     #[cfg(feature = "router-profile")]
     pub fn footprint(&self, ctx: &Context) -> Footprint {
-        let flat_wires = ctx.chipdb().flat_wires();
+        let graph = ctx.chipdb().routing_graph();
         Footprint {
             settled: self.settled.len(),
             boundary: self.boundary.len(),
@@ -817,7 +807,7 @@ impl CostToGo {
                 .settled
                 .iter()
                 .collect::<Vec<_>>()
-                .chunk_by(|&(a, _), &(b, _)| flat_wires.wire(a).tile() == flat_wires.wire(b).tile())
+                .chunk_by(|&(a, _), &(b, _)| graph.wire(a).tile() == graph.wire(b).tile())
                 .count(),
             max_distance: self
                 .settled
@@ -830,15 +820,15 @@ impl CostToGo {
 
     #[cfg(feature = "router-profile")]
     pub fn settled_keys<'a>(&'a self, ctx: &'a Context) -> impl Iterator<Item = WireId> + 'a {
-        let flat_wires = ctx.chipdb().flat_wires();
-        self.settled.iter().map(|(node, _)| flat_wires.wire(node))
+        let graph = ctx.chipdb().routing_graph();
+        self.settled.iter().map(|(node, _)| graph.wire(node))
     }
 
     /// Lower bound on the nRoute cost from `node` to the sink: the settled
     /// distance, else [`Self::unsettled_bound`].
     pub fn lower_bound(&self, ctx: &Context, node: WireId) -> DelayT {
         self.settled
-            .get(ctx.chipdb().flat_wires().flat(node))
+            .get(ctx.chipdb().routing_graph().node(node))
             .unwrap_or_else(|| self.unsettled_bound())
     }
 
@@ -891,12 +881,7 @@ impl ReverseSearch<'_> {
             .map_or(0, ForwardField::settles)
     }
 
-    /// The reverse-search node of `canonical`, a canonical wire.
-    pub fn node(&self, canonical: WireId) -> FlatWire {
-        self.ctx.chipdb().flat_wires().flat(canonical)
-    }
-
-    pub fn reach(&self, node: FlatWire) -> Reach {
+    pub fn reach(&self, node: NodeId) -> Reach {
         let folded = &self.cost_to_go.settled;
         let settled = match &self.frontier {
             Some(frontier) => frontier.settled(node, folded),
@@ -911,7 +896,7 @@ impl ReverseSearch<'_> {
 
     /// Settle the tentative node of least key and return it with its
     /// distance, or `None` once the box is exhausted.
-    pub fn settle_next(&mut self) -> Option<(FlatWire, DelayT)> {
+    pub fn settle_next(&mut self) -> Option<(NodeId, DelayT)> {
         let Radius::Open(least_key) = self.least_key else {
             return None;
         };
@@ -932,7 +917,7 @@ impl ReverseSearch<'_> {
             head.node()
         );
         frontier.relax_uphill(
-            ctx.reverse_arcs(),
+            ctx,
             &cost_to_go.bbox,
             head.distance + cost_to_go.floor_penalty.0,
             head.node(),

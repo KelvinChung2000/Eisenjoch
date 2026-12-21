@@ -189,12 +189,15 @@ fn stereovision3_placed_session_matches_exhaustive_search(#[case] net_name: &str
         ctx.chipdb(),
         pin_wire(&ctx, info.driver().expect("driven net")),
     );
+    let graph = ctx.chipdb().routing_graph();
     let searched: Vec<(u32, DelayBounds)> = users
         .iter()
         .map(|&user| {
             (
                 user,
-                exhaustive[&pin_wire(&ctx, info.users()[user as usize])],
+                *exhaustive
+                    .get(graph.node(pin_wire(&ctx, info.users()[user as usize])))
+                    .expect("every sink is reachable"),
             )
         })
         .collect();

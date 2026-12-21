@@ -1,7 +1,7 @@
 //! Searches inside the corridor: bbox-pruned per-sink A* and the segment
 //! decomposition with bounded local search.
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -11,8 +11,8 @@ use rustc_hash::FxHashSet;
 use super::corridor::CongestionMap;
 use crate::router::net::is_taken;
 use crate::router::search::astar::{
-    astar_search, default_pip_cost, reconstruct_path_to, AStarExit, AStarOptions, PathCost,
-    PathCostModel, VisitBudget,
+    arc_cost, astar_search, reconstruct_path_to, AStarExit, AStarOptions, PathCost, PathCostModel,
+    VisitBudget,
 };
 
 /// Pips per tile of manhattan distance in the per-sink heuristic. About 2.8
@@ -33,7 +33,7 @@ pub(super) struct RasterCostModel<'a> {
 }
 
 impl<'a> PathCostModel for RasterCostModel<'a> {
-    fn pip_cost(&self, _ctx: &Context, _pip: PipId) -> DelayT {
+    fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         1
     }
 
@@ -186,8 +186,8 @@ struct SegmentCostModel<'a> {
 }
 
 impl<'a> PathCostModel for SegmentCostModel<'a> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        default_pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        arc_cost(ctx, arc)
     }
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
         is_taken(ctx, wire, self.net)
@@ -226,16 +226,20 @@ fn corridor_bboxes(
     out
 }
 
-/// The tile wire with the most `pips_uphill`, as its node's canonical wire
+/// The tile wire most pips drive, as its node's canonical wire
 /// (which is what searches reach). Anchors a search whose goal is any wire in
 /// the tile.
 fn representative_wire_in_tile(chipdb: &crate::chipdb::ChipDb, target_tile: i32) -> Option<WireId> {
     let tt = chipdb.tile_type(target_tile);
     let n_wires = tt.wires.get().len();
+    let graph = chipdb.routing_graph();
     let mut best: Option<(WireId, usize)> = None;
     for wi in 0..n_wires {
         let w = WireId::new(target_tile, wi as i32);
-        let up = chipdb.wire_info(w).pips_uphill.get().len();
+        let up = graph
+            .uphill_of(w)
+            .filter(|arc| chipdb.pip_dst_tile_wire(arc.pip) == w)
+            .count();
         match best {
             Some((_, bu)) if up <= bu => {}
             _ => best = Some((w, up)),
@@ -334,8 +338,8 @@ pub(super) fn local_route(
         net: NetId,
     }
     impl PathCostModel for LocalModel {
-        fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-            default_pip_cost(ctx, pip)
+        fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+            arc_cost(ctx, arc)
         }
         fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
             is_taken(ctx, wire, self.net)

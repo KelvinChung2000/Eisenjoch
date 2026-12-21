@@ -87,28 +87,26 @@ fn global_network_is_what_only_global_buffers_drive() {
         tiles.len()
     );
 
+    let graph = db.routing_graph();
+    let driven_from_outside = |wire| {
+        let mut drivers = graph.uphill_of(wire).map(|arc| graph.wire(arc.node));
+        drivers.any(|driver| !net.contains(&driver))
+    };
     // Dedicated means dedicated: nothing outside the network drives it, and
     // every node it leaves for is also driven from elsewhere.
     for &w in net {
         if w == seed {
             continue;
         }
-        db.pips_uphill_cb(w, |pip| {
-            assert!(
-                net.contains(&db.pip_src_wire(pip)),
-                "{w} driven from outside"
-            );
-        });
+        assert!(!driven_from_outside(w), "{w} driven from outside");
     }
     for &w in net {
-        db.pips_downhill_cb(w, |pip| {
-            let dst = db.pip_dst_wire(pip);
-            if !net.contains(&dst) {
-                let mut foreign = false;
-                db.pips_uphill_cb(dst, |up| foreign |= !net.contains(&db.pip_src_wire(up)));
-                assert!(foreign, "{dst} is only driven by the network but left out");
-            }
-        });
+        for dst in graph.downhill_of(w).map(|arc| graph.wire(arc.node)) {
+            assert!(
+                net.contains(&dst) || driven_from_outside(dst),
+                "{dst} is only driven by the network but left out"
+            );
+        }
     }
 }
 

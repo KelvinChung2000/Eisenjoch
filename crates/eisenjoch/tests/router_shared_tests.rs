@@ -373,9 +373,8 @@ fn a_second_pip_into_a_wire_the_net_drives_is_rejected(#[case] first: FirstDrive
         .wires()
         .filter(|&wire| chipdb.canonical_wire(wire) == wire)
         .find_map(|wire| {
-            let mut uphill = Vec::new();
-            chipdb.pips_uphill_cb(wire, |pip| uphill.push(pip));
-            (uphill.len() >= 2).then(|| (uphill[0], uphill[1]))
+            let mut uphill = chipdb.routing_graph().uphill_of(wire);
+            Some((uphill.next()?.pip, uphill.next()?.pip))
         })
         .expect("some wire has two uphill pips");
     let wire = chipdb.pip_dst_wire(held);

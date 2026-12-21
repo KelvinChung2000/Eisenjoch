@@ -216,17 +216,17 @@ impl ChipDb {
                     }
                 }
             }
+            let graph = self.routing_graph();
             while let Some(node) = queue.pop() {
-                let mut next: Vec<WireId> = Vec::new();
-                self.pips_downhill_cb(node, |pip| next.push(self.pip_dst_wire(pip)));
-                for dst in next {
+                for arc in graph.downhill_of(node) {
+                    let dst = graph.wire(arc.node);
                     if net.contains(&dst) {
                         continue;
                     }
-                    let mut only_global = true;
-                    self.pips_uphill_cb(dst, |pip| {
-                        only_global &= net.contains(&self.pip_src_wire(pip));
-                    });
+                    let only_global = graph
+                        .uphill(arc.node)
+                        .flat_map(|arcs| arcs.iter())
+                        .all(|arc| net.contains(&graph.wire(arc.node)));
                     if only_global && net.insert(dst) {
                         queue.push(dst);
                     }
@@ -299,31 +299,6 @@ impl ChipDb {
         self.width() * self.height()
     }
 
-    /// The 32-bit packing of this chipdb's tile wires. Built once, on first use.
-    pub fn dense_wires(&self) -> DenseWires {
-        *self.dense_wires.get_or_init(|| {
-            let max_tile_wires = self
-                .chip_info()
-                .tile_types
-                .get()
-                .iter()
-                .map(|tile_type| tile_type.wires.get().len())
-                .max()
-                .unwrap_or(0);
-            DenseWires::new(self.num_tiles(), max_tile_wires)
-        })
-    }
-
-    /// The consecutive numbering of this chipdb's tile wires. Built once, on first use.
-    pub fn flat_wires(&self) -> &FlatWires {
-        self.flat_wires.get_or_init(|| {
-            FlatWires::new(
-                self.iter_tile_elements(|tt| tt.wires.get().len())
-                    .map(|(_, count)| count),
-            )
-        })
-    }
-
     pub(super) fn tile_wire_counts(&self) -> impl Iterator<Item = usize> + '_ {
         self.iter_tile_elements(|tt| tt.wires.get().len())
             .map(|(_, count)| count)
@@ -340,16 +315,6 @@ impl ChipDb {
     /// over the routing fabric. Built once, on first use, on all cores.
     pub fn routing_graph(&self) -> &RoutingGraph {
         self.routing_graph.get_or_init(|| RoutingGraph::new(self))
-    }
-
-    /// The consecutive numbering of this chipdb's pips. Built once, on first use.
-    pub fn flat_pips(&self) -> &FlatPips {
-        self.flat_pips.get_or_init(|| {
-            FlatPips::new(
-                self.iter_tile_elements(|tt| tt.pips.get().len())
-                    .map(|(_, count)| count),
-            )
-        })
     }
 
     pub fn name(&self) -> &str {
@@ -517,28 +482,6 @@ impl ChipDb {
     pub fn node_members_cb<F: FnMut(WireId)>(&self, wire: WireId, mut f: F) {
         f(wire);
         self.node_wires_cb(wire, f);
-    }
-
-    /// Call `f` for every pip driven by `wire`'s node, from whichever of its
-    /// tiles the pip sits in.
-    #[inline]
-    pub fn pips_downhill_cb<F: FnMut(PipId)>(&self, wire: WireId, mut f: F) {
-        self.node_members_cb(wire, |member| {
-            for &pip_idx in self.wire_info(member).pips_downhill.get() {
-                f(PipId::new(member.tile(), pip_idx));
-            }
-        });
-    }
-
-    /// Call `f` for every pip driving `wire`'s node, from whichever of its
-    /// tiles the pip sits in.
-    #[inline]
-    pub fn pips_uphill_cb<F: FnMut(PipId)>(&self, wire: WireId, mut f: F) {
-        self.node_members_cb(wire, |member| {
-            for &pip_idx in self.wire_info(member).pips_uphill.get() {
-                f(PipId::new(member.tile(), pip_idx));
-            }
-        });
     }
 
     #[inline]
@@ -717,11 +660,7 @@ impl ChipDb {
         speed_grade: &'a SpeedGradePod,
         pip: PipId,
     ) -> Option<&'a PipTimingPod> {
-        let idx = self.pip_timing_index(pip);
-        if idx < 0 {
-            return None;
-        }
-        speed_grade.pip_classes.get().get(idx as usize)
+        speed_grade.pip_class(self.pip_timing_index(pip))
     }
 
     /// Through the wire's node shape when it belongs to one, else its own timing index.
@@ -730,12 +669,7 @@ impl ChipDb {
         speed_grade: &'a SpeedGradePod,
         wire: WireId,
     ) -> Option<&'a NodeTimingPod> {
-        let idx = self.wire_timing_index(wire);
-        if idx < 0 {
-            return None;
-        }
-        let classes = speed_grade.node_classes.get();
-        classes.get(idx as usize)
+        speed_grade.node_class(self.wire_timing_index(wire))
     }
 
     /// If wire `wire_idx` in `tile` is a routing node root, return its NodeShapePod.
@@ -1031,31 +965,19 @@ impl ChipDb {
         }
     }
 
-    /// PIP delay in ps as upstream Himbächel's `getPipDelay` gives it with `fast_pip_delays`.
-    ///
-    /// Formula: int_delay + (out_res + node_res/2) * node_cap / 1e6, resistance in mOhm and
-    /// capacitance in fF. Fast mode has no input load capacitance, so the source node adds nothing.
+    /// PIP delay in ps. See [`SpeedGradePod::class_delay`].
     #[inline]
     pub fn compute_pip_delay(&self, speed_grade: &SpeedGradePod, pip: PipId) -> DelayT {
-        let pip_tmg = match self.pip_timing(speed_grade, pip) {
-            Some(t) => t,
-            None => return NOTIONAL_PIP_DELAY,
-        };
+        speed_grade.class_delay(self.timing_class(pip))
+    }
 
-        let int_delay = unsafe { read_packed!(*pip_tmg, int_delay) };
-        let mut total_delay = int_delay.slow_max as i64;
-
-        let dst_wire = self.pip_dst_wire(pip);
-        if let Some(dst_tmg) = self.node_timing(speed_grade, dst_wire) {
-            let out_res = unsafe { read_packed!(*pip_tmg, out_res) };
-            let dst_res = unsafe { read_packed!(*dst_tmg, res) };
-            let dst_cap = unsafe { read_packed!(*dst_tmg, cap) };
-            total_delay += ((out_res.slow_max as i64 + dst_res.slow_max as i64 / 2)
-                * dst_cap.slow_max as i64)
-                / 1_000_000;
+    /// What the delay of `pip` depends on besides the speed grade.
+    #[inline]
+    pub fn timing_class(&self, pip: PipId) -> TimingClass {
+        TimingClass {
+            pip: self.pip_timing_index(pip),
+            node: self.wire_timing_index(self.pip_dst_tile_wire(pip)),
         }
-
-        total_delay as DelayT
     }
 
     pub fn compute_wire_delay(&self, speed_grade: &SpeedGradePod, wire: WireId) -> DelayQuad {
@@ -1077,4 +999,35 @@ pub struct RegArcInfo {
     pub setup: DelayPair,
     pub hold: DelayPair,
     pub clock_to_q: DelayQuad,
+}
+
+impl SpeedGradePod {
+    fn pip_class(&self, index: i32) -> Option<&PipTimingPod> {
+        self.pip_classes.get().get(usize::try_from(index).ok()?)
+    }
+
+    fn node_class(&self, index: i32) -> Option<&NodeTimingPod> {
+        self.node_classes.get().get(usize::try_from(index).ok()?)
+    }
+
+    /// PIP delay in ps as upstream Himbächel's `getPipDelay` gives it with `fast_pip_delays`.
+    ///
+    /// Formula: int_delay + (out_res + node_res/2) * node_cap / 1e6, resistance in mOhm and
+    /// capacitance in fF. Fast mode has no input load capacitance, so the source node adds nothing.
+    pub fn class_delay(&self, class: TimingClass) -> DelayT {
+        let Some(pip) = self.pip_class(class.pip) else {
+            return NOTIONAL_PIP_DELAY;
+        };
+        let int_delay = unsafe { read_packed!(*pip, int_delay) };
+        let mut total_delay = int_delay.slow_max as i64;
+        if let Some(node) = self.node_class(class.node) {
+            let out_res = unsafe { read_packed!(*pip, out_res) };
+            let node_res = unsafe { read_packed!(*node, res) };
+            let node_cap = unsafe { read_packed!(*node, cap) };
+            total_delay += ((out_res.slow_max as i64 + node_res.slow_max as i64 / 2)
+                * node_cap.slow_max as i64)
+                / 1_000_000;
+        }
+        total_delay as DelayT
+    }
 }

@@ -150,7 +150,7 @@ impl ZoneDelay {
                     (loc.x - origin.x).abs() as f64,
                     (loc.y - origin.y).abs() as f64,
                 );
-                match reached.get(&wire) {
+                match reached.get(ctx.chipdb().routing_graph().node(wire)) {
                     Some(d) => {
                         early.push(Sample {
                             dx,

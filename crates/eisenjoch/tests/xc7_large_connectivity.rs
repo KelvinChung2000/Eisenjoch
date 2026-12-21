@@ -1,7 +1,7 @@
 //! The `xc7_large` chipdb must encode long wires (LH/LV) as connected nodes. Loads the
 //! `.bin` built from `chip_database/` and skips when it has not been built.
 
-use eisenjoch::chipdb::{ChipDb, PipId, WireId};
+use eisenjoch::chipdb::{ChipDb, WireId};
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -202,6 +202,7 @@ fn left_io_reaches_right_io() {
     let mut popped = 0usize;
     let mut max_dx = 0i32;
     let mut reached: Option<WireId> = None;
+    let graph = db.routing_graph();
     while let Some(wire) = queue.pop_front() {
         popped += 1;
         if popped > cap {
@@ -217,10 +218,8 @@ fn left_io_reaches_right_io() {
             max_dx = dx.abs();
         }
 
-        let info = db.wire_info(wire);
-        for &pip_idx in info.pips_downhill.get() {
-            let pip = PipId::new(wire.tile(), pip_idx);
-            let dst = db.pip_dst_wire(pip);
+        for arc in graph.downhill_of(wire) {
+            let dst = graph.wire(arc.node);
             if visited.insert(dst) {
                 queue.push_back(dst);
             }

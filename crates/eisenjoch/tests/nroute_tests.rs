@@ -1,7 +1,7 @@
 mod common;
 
 use eisenjoch::chipdb::BelId;
-use eisenjoch::chipdb::{PipId, WireId};
+use eisenjoch::chipdb::{PipArc, PipId, WireId};
 use eisenjoch::common::DelayT;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
@@ -15,7 +15,7 @@ use eisenjoch::router::nroute::{
     DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg, PRIORITY_CRITICALITY,
 };
 use eisenjoch::router::raster::RasterRouterCfg;
-use eisenjoch::router::search::astar::{default_pip_cost, PathCost};
+use eisenjoch::router::search::astar::{arc_cost, default_pip_cost, PathCost};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, RouterError};
 use eisenjoch::sta::{
@@ -798,8 +798,8 @@ struct DetourModel {
 }
 
 impl eisenjoch::router::search::astar::PathCostModel for DetourModel {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        eisenjoch::router::search::astar::default_pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        arc_cost(ctx, arc)
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
         0
@@ -833,10 +833,10 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
         .into_iter()
         .filter(|&(wire, _)| wire != sink_wire)
         .find_map(|(wire, arc_pip)| {
-            let mut uphill = Vec::new();
-            chipdb.pips_uphill_cb(wire, |pip| uphill.push(pip));
-            uphill
-                .into_iter()
+            let graph = chipdb.routing_graph();
+            graph
+                .uphill_of(wire)
+                .map(|arc| arc.pip)
                 .filter(|&pip| pip != arc_pip)
                 .find_map(|pip| {
                     let feeder = chipdb.pip_src_wire(pip);
@@ -936,8 +936,8 @@ fn a_constant_sink_joins_the_tree_its_net_already_holds(
 struct ConstModel;
 
 impl eisenjoch::router::search::astar::PathCostModel for ConstModel {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        eisenjoch::router::search::astar::default_pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        arc_cost(ctx, arc)
     }
     fn wire_penalty(&self, _ctx: &Context, _wire: WireId) -> DelayT {
         100
@@ -1002,7 +1002,7 @@ struct CongestedFeeder {
 }
 
 impl eisenjoch::router::search::astar::PathCostModel for CongestedFeeder {
-    fn pip_cost(&self, _ctx: &Context, _pip: PipId) -> DelayT {
+    fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         1
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
@@ -1025,12 +1025,13 @@ fn an_uphill_search_reuses_a_held_goal_before_claiming_a_root(#[values(0, 1)] he
         .find(|&w| db.wire_name(w) == "L0_I2")
         .expect("the example fabric has a LUT input");
     let mut feeders: Vec<WireId> = Vec::new();
-    db.pips_uphill_cb(sink, |pip| {
-        let feeder = db.pip_src_wire(pip);
-        if ctx.check_pip_avail(pip) && !feeders.contains(&feeder) {
+    let graph = db.routing_graph();
+    for arc in graph.uphill_of(sink) {
+        let feeder = graph.wire(arc.node);
+        if ctx.check_pip_avail(arc.pip) && !feeders.contains(&feeder) {
             feeders.push(feeder);
         }
-    });
+    }
     assert!(feeders.len() >= 2, "the LUT input has two feeders");
     let held = feeders[held_feeder];
     let claimed = feeders[1 - held_feeder];
@@ -1194,13 +1195,11 @@ fn a_constant_sink_with_no_path_in_its_net_box_routes_outside_it(#[case] leaves_
 }
 
 fn block_sink_feeders(ctx: &mut Context, nets: &[NetId]) {
-    let chipdb = ctx.chipdb();
+    let graph = ctx.chipdb().routing_graph();
     let mut feeders = FxHashSet::default();
     for &net in nets {
         for sink in collect_sink_wires(ctx, net).expect("every sink has a wire") {
-            chipdb.pips_uphill_cb(sink, |pip| {
-                feeders.insert(chipdb.canonical_wire(chipdb.pip_src_wire(pip)));
-            });
+            feeders.extend(graph.uphill_of(sink).map(|arc| graph.wire(arc.node)));
         }
     }
     assert!(!feeders.is_empty(), "the sinks have feeders to block");
@@ -1305,27 +1304,20 @@ fn is_free(ctx: &Context, pip: PipId) -> bool {
 fn corrupt(ctx: &mut Context, corruption: Corruption) {
     let chipdb = ctx.chipdb();
     let free_sibling = |wire: WireId, held: PipId| {
-        let mut sibling = None;
+        let graph = chipdb.routing_graph();
         match corruption {
-            Corruption::SecondPipIntoARoutedWire => chipdb.pips_uphill_cb(wire, |pip| {
-                if sibling.is_none() && pip != held && is_free(ctx, pip) {
-                    sibling = Some(pip);
-                }
-            }),
-            Corruption::ListedPipDrivesAnotherWire => {
-                chipdb.pips_downhill_cb(chipdb.pip_src_wire(held), |pip| {
-                    let dst = chipdb.pip_dst_wire(pip);
-                    if sibling.is_none()
-                        && dst != wire
-                        && ctx.wire_binding(dst).is_none()
-                        && is_free(ctx, pip)
-                    {
-                        sibling = Some(pip);
-                    }
+            Corruption::SecondPipIntoARoutedWire => graph
+                .uphill_of(wire)
+                .map(|arc| arc.pip)
+                .find(|&pip| pip != held && is_free(ctx, pip)),
+            Corruption::ListedPipDrivesAnotherWire => graph
+                .downhill_of(chipdb.pip_src_wire(held))
+                .find(|arc| {
+                    let dst = graph.wire(arc.node);
+                    dst != wire && ctx.wire_binding(dst).is_none() && is_free(ctx, arc.pip)
                 })
-            }
+                .map(|arc| arc.pip),
         }
-        sibling
     };
     let (net, wire, held, sibling) = collect_routable_nets(ctx)
         .into_iter()

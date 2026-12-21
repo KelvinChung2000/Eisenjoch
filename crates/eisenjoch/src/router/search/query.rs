@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
@@ -12,8 +12,8 @@ use crate::router::net::{is_taken, net_const_value};
 use crate::router::scope::RouteScope;
 
 use super::astar::{
-    astar_search, default_pip_cost, uphill_search_to, AStarExit, AStarOptions, AStarResult,
-    AStarTrace, PathCost, PathCostModel, UphillGoal, VisitBudget,
+    arc_cost, astar_search, uphill_search_to, AStarExit, AStarOptions, AStarResult, AStarTrace,
+    PathCost, PathCostModel, UphillGoal, VisitBudget,
 };
 use super::lookahead::{Lookahead, LookaheadClass, UNKNOWN_CLASS};
 
@@ -87,15 +87,15 @@ impl<'a> MazeCostModel<'a> {
 }
 
 impl<'a> PathCostModel for MazeCostModel<'a> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
         // Explore mode uses uniform cost: non-uniform costs inflate visits through
         // stale re-pops, and the caller recomputes delay on the found path anyway.
         if matches!(self.mode, SearchMode::Explore(_)) {
             return 1;
         }
         match self.lookahead {
-            Some(la) => la.pip_cost(ctx.chipdb(), pip),
-            None => default_pip_cost(ctx, pip),
+            Some(la) => la.pip_cost(ctx.chipdb(), arc.pip),
+            None => arc_cost(ctx, arc),
         }
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {

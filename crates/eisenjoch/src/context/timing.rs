@@ -1,7 +1,4 @@
-use rayon::prelude::*;
-
-use crate::chipdb::SpeedGradePod;
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{PipArc, PipId, SpeedGradePod, WireId, NOTIONAL_PIP_DELAY};
 use crate::common::DelayT;
 use crate::netlist::NetId;
 use crate::sta::{ClockSkewError, ClockSkewTable};
@@ -21,10 +18,8 @@ pub(super) fn manhattan_delay(loc_a: (i32, i32), loc_b: (i32, i32)) -> DelayT {
 impl Context {
     pub fn set_speed_grade(&mut self, index: usize) {
         self.speed_grade_idx = index;
-        self.pip_max_delays = std::sync::OnceLock::new();
+        self.class_max_delays = std::sync::OnceLock::new();
         self.searched_delays = std::sync::Arc::default();
-        self.reverse_arcs = std::sync::OnceLock::new();
-        self.downhill_arcs = std::sync::OnceLock::new();
     }
 
     pub fn speed_grade_idx(&self) -> usize {
@@ -47,49 +42,33 @@ impl Context {
         self.chipdb.speed_grade(self.speed_grade_idx)
     }
 
-    /// `self.pip(pip).delay().max_delay()`, read from [`Self::pip_max_delays`].
-    #[inline]
+    /// `self.pip(pip).delay().max_delay()`.
     pub fn pip_max_delay(&self, pip: PipId) -> DelayT {
-        self.pip_max_delays()[self.chipdb.flat_pips().flat(pip).index()]
+        self.pip(pip).delay().max_delay()
     }
 
-    /// `self.pip(pip).delay().max_delay()` of every pip, indexed by flat pip,
-    /// built by the first call for the active speed grade.
-    pub fn pip_max_delays(&self) -> &[DelayT] {
-        self.pip_max_delays.get_or_init(|| {
-            let delays: Vec<DelayT> = (0..self.chipdb.num_tiles())
-                .into_par_iter()
-                .flat_map_iter(|tile| {
-                    (0..)
-                        .zip(self.chipdb.tile_type(tile).pips.get())
-                        .map(move |(index, _)| self.pip(PipId::new(tile, index)))
-                })
-                .map(|pip| pip.delay().max_delay())
-                .collect();
-            assert_eq!(
-                delays.len(),
-                self.chipdb.flat_pips().len(),
-                "one delay per flat pip"
-            );
-            delays.into_boxed_slice()
+    /// [`Self::pip_max_delay`] of the pip of `arc`, without reading the chipdb.
+    #[inline]
+    pub fn arc_max_delay(&self, arc: &PipArc) -> DelayT {
+        self.class_max_delays()[arc.class.index()]
+    }
+
+    /// The max delay of every [timing class](crate::chipdb::RoutingGraph::timing_classes) at
+    /// the active speed grade, built on first use.
+    pub fn class_max_delays(&self) -> &[DelayT] {
+        self.class_max_delays.get_or_init(|| {
+            let classes = self.chipdb.routing_graph().timing_classes().iter();
+            let delay = |&class| match self.speed_grade() {
+                Some(speed_grade) => speed_grade.class_delay(class),
+                None => NOTIONAL_PIP_DELAY,
+            };
+            classes.map(delay).collect()
         })
     }
 
     /// Placed delays already searched at the active speed grade, shared by every timing session.
     pub(crate) fn searched_delays(&self) -> &std::sync::Arc<crate::sta::SearchedDelays> {
         &self.searched_delays
-    }
-
-    /// The uphill arcs of every node at the active speed grade, built on first use.
-    pub fn reverse_arcs(&self) -> &crate::router::nroute::reverse_arcs::ReverseArcs {
-        self.reverse_arcs
-            .get_or_init(|| crate::router::nroute::reverse_arcs::ReverseArcs::new(self))
-    }
-
-    /// The downhill arcs of every node at the active speed grade, built on first use.
-    pub fn downhill_arcs(&self) -> &crate::router::nroute::downhill_arcs::DownhillArcs {
-        self.downhill_arcs
-            .get_or_init(|| crate::router::nroute::downhill_arcs::DownhillArcs::new(self))
     }
 
     pub fn estimate_delay(&self, src: impl Into<WireId>, dst: impl Into<WireId>) -> DelayT {

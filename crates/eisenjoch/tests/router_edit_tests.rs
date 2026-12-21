@@ -207,16 +207,13 @@ fn route_arc_via_passes_through_each_waypoint_in_order(#[case] joint_as_tile_wir
     let mut f = fixture();
     let chipdb = f.ctx.chipdb();
     let default_hop = chipdb.pip_dst_wire(f.arc0[0]);
-    let mut detour = None;
-    chipdb.pips_downhill_cb(source_wire(&f), |pip| {
-        let wire = chipdb.pip_dst_wire(pip);
-        let mut drives_on = false;
-        chipdb.pips_downhill_cb(wire, |_| drives_on = true);
-        if wire != default_hop && drives_on && detour.is_none() {
-            detour = Some(wire);
-        }
-    });
-    let detour = detour.expect("source wire drives more than one node");
+    let graph = chipdb.routing_graph();
+    let drives_on = |wire| graph.downhill_of(wire).next().is_some();
+    let detour = graph
+        .downhill_of(source_wire(&f))
+        .map(|arc| graph.wire(arc.node))
+        .find(|&wire| wire != default_hop && drives_on(wire))
+        .expect("source wire drives more than one node");
     let joint_pip = f.arc0[f.arc0.len() - 2];
     let joint = chipdb.pip_src_wire(joint_pip);
     let tile_wire = chipdb.pip_src_tile_wire(joint_pip);

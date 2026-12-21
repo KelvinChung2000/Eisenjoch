@@ -106,9 +106,11 @@ pub struct TileWireDataPod {
     pub flags: i32,
     /// Timing index; used only when wire is not part of a node.
     pub timing_idx: i32,
-    /// PIPs that drive this wire (indices into tile's pip array).
+    /// PIPs that drive this wire (indices into tile's pip array), as stored.
+    /// Walk the fabric through [`RoutingGraph`](super::RoutingGraph).
     pub pips_uphill: RelSlice<i32>,
-    /// PIPs driven by this wire (indices into tile's pip array).
+    /// PIPs driven by this wire (indices into tile's pip array), as stored.
+    /// Walk the fabric through [`RoutingGraph`](super::RoutingGraph).
     pub pips_downhill: RelSlice<i32>,
     pub bel_pins: RelSlice<BelPinRefPod>,
 }

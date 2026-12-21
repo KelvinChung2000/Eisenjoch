@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::net::{bind_net_tree, resolve_source_wire, BindError};
-use crate::chipdb::{BelId, PipId, WireId};
+use crate::chipdb::{BelId, PipArc, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::{CellId, NetId, Property};
@@ -81,17 +81,16 @@ fn shortest_free_chain(
     targets: &[WireId],
 ) -> Option<(WireId, Vec<PipId>)> {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let mut toward_target: FxHashMap<WireId, PipId> = FxHashMap::default();
     let mut seen: FxHashSet<WireId> = targets.iter().copied().collect();
     let mut queue: VecDeque<WireId> = targets.iter().copied().collect();
     while let Some(wire) = queue.pop_front() {
-        let mut uphill = Vec::new();
-        chipdb.pips_uphill_cb(wire, |pip| uphill.push(pip));
-        for pip in uphill {
+        for PipArc { pip, node, .. } in graph.uphill_of(wire) {
             if ctx.pip_binding(pip).is_some() || !ctx.check_pip_avail(pip) {
                 continue;
             }
-            let source = chipdb.pip_src_wire(pip);
+            let source = graph.wire(node);
             let owner = ctx.wire_binding(source).map(|(owner, _)| owner);
             if chipdb.wire_info(source).const_value == const_value
                 && owner.is_none_or(|owner| owner == net)

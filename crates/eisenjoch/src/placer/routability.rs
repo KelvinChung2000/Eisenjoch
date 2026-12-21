@@ -2,7 +2,7 @@
 //! path that avoids other nets' claimed BEL pin wires? A sink is reported
 //! unreached only when a search drains; budget exits count as inconclusive.
 
-use crate::chipdb::WireId;
+use crate::chipdb::{PipArc, WireId};
 use crate::common::DelayT;
 use crate::context::{Context, LutPorts};
 use crate::metrics::BoundingBox;
@@ -132,7 +132,7 @@ struct ReachabilityModel<'a> {
 
 impl<'a> PathCostModel for ReachabilityModel<'a> {
     #[inline]
-    fn pip_cost(&self, _ctx: &Context, _pip: crate::chipdb::PipId) -> DelayT {
+    fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         1
     }
 
@@ -484,6 +484,7 @@ fn multi_target_search(
     visit_limit: usize,
 ) -> MultiSearchResult {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
 
     let mut remaining: FxHashSet<WireId> = sinks.iter().map(|&(w, _)| w).collect();
     let mut reached: FxHashSet<WireId> = FxHashSet::default();
@@ -557,21 +558,21 @@ fn multi_target_search(
             break;
         }
 
-        chipdb.pips_downhill_cb(wire, |pip| {
+        for PipArc { pip, node, .. } in graph.downhill_of(wire) {
             let (px, py) = chipdb.tile_xy(pip.tile());
             if !bbox.contains(px, py) {
-                return;
+                continue;
             }
-            let next = chipdb.pip_dst_wire(pip);
+            let next = graph.wire(node);
             if let Some(owner) = ownership.owner(next) {
                 if owner != own_net {
-                    return;
+                    continue;
                 }
             }
             let new_cost = cost + 1;
             let prev = best_cost.get(&next).copied().unwrap_or(i32::MAX);
             if new_cost >= prev {
-                return;
+                continue;
             }
             best_cost.insert(next, new_cost);
             // From the pip's tile, which can be far from the node's root.
@@ -581,7 +582,7 @@ fn multi_target_search(
                 cost: new_cost,
                 estimate: new_cost + h,
             });
-        });
+        }
     }
 
     let reached_count = reached.len();

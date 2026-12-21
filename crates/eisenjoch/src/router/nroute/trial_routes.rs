@@ -125,8 +125,7 @@ pub fn optimise_with_trial_routes(
         Err(RouterError::NoClock) => return Ok(TrialRouteOutcome::NotApplicable),
         built => Some(built?),
     };
-    ctx.reverse_arcs();
-    ctx.downhill_arcs();
+    ctx.chipdb().routing_graph();
     let nroute = NRouteCfg::default();
     let state = NegotiationState::new(nroute.negotiation.clone());
     let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost(ctx), &timing)?;

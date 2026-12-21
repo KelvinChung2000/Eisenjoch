@@ -36,15 +36,10 @@ pub struct Context {
     pub(super) speed_grade_idx: usize,
     /// `None` times every clock as ideal.
     pub(super) clock_skew: Option<std::sync::Arc<crate::sta::ClockSkewTable>>,
-    /// See [`Context::pip_max_delay`]. Reset with the speed grade.
-    pub(super) pip_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
+    /// See [`Context::class_max_delays`]. Reset with the speed grade.
+    pub(super) class_max_delays: std::sync::OnceLock<Box<[crate::common::DelayT]>>,
     /// See [`Context::searched_delays`]. Reset with the speed grade.
     pub(super) searched_delays: std::sync::Arc<crate::sta::SearchedDelays>,
-    /// See [`Context::reverse_arcs`]. Reset with the speed grade.
-    pub(super) reverse_arcs: std::sync::OnceLock<crate::router::nroute::reverse_arcs::ReverseArcs>,
-    /// See [`Context::downhill_arcs`]. Reset with the speed grade.
-    pub(super) downhill_arcs:
-        std::sync::OnceLock<crate::router::nroute::downhill_arcs::DownhillArcs>,
     pub(super) rng: DeterministicRng,
     /// nextpnr's uarch `isBelLocationValid` rule; `None` is `BaseArch`'s always-valid default.
     pub(super) validity_check: Option<ArchValidityCheck>,
@@ -103,10 +98,8 @@ impl Context {
             settings: FxHashMap::default(),
             speed_grade_idx: 0,
             clock_skew: None,
-            pip_max_delays: std::sync::OnceLock::new(),
+            class_max_delays: std::sync::OnceLock::new(),
             searched_delays: std::sync::Arc::default(),
-            reverse_arcs: std::sync::OnceLock::new(),
-            downhill_arcs: std::sync::OnceLock::new(),
             rng: DeterministicRng::new(1),
             validity_check: None,
             site_router: None,

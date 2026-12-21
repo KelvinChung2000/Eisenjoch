@@ -347,6 +347,28 @@ fn a_pip_without_a_speed_grade_has_the_notional_delay(#[case] mut ctx: Context) 
     assert_eq!(ctx.pip_max_delay(pip), NOTIONAL_PIP_DELAY);
 }
 
+#[rstest]
+fn an_arc_has_the_delay_of_its_pip(
+    #[values(common::make_context(), common::make_example_context())] mut ctx: Context,
+    #[values(true, false)] with_speed_grade: bool,
+) {
+    assert!(!ctx.class_max_delays().is_empty());
+    if !with_speed_grade {
+        ctx.set_speed_grade(ctx.chipdb().num_speed_grades());
+    }
+    assert_eq!(ctx.speed_grade().is_some(), with_speed_grade);
+    let graph = ctx.chipdb().routing_graph();
+    let arcs = ctx.chipdb().pips().map(|pip| {
+        graph
+            .downhill_of(ctx.chipdb().pip_src_wire(pip))
+            .find(|arc| arc.pip == pip)
+            .expect("the graph holds every pip")
+    });
+    for arc in arcs {
+        assert_eq!(ctx.arc_max_delay(&arc), ctx.pip_max_delay(arc.pip));
+    }
+}
+
 #[test]
 fn wire_delay_from_timing_data() {
     let ctx = common::make_context();

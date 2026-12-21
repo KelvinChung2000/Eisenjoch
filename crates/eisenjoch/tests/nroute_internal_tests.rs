@@ -1,6 +1,6 @@
 mod common;
 
-use eisenjoch::chipdb::{BelId, FlatWire, PipId, WireId};
+use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
@@ -8,14 +8,12 @@ use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
-use eisenjoch::router::nroute::downhill_arcs::DownhillArcs;
 use eisenjoch::router::nroute::forward_field::ForwardField;
-use eisenjoch::router::nroute::reverse_arcs::ReverseArcs;
 use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState, NetMargins,
 };
 use eisenjoch::router::search::astar::{
-    astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel, VisitBudget,
+    arc_cost, astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
 use rstest::rstest;
 use rustc_hash::FxHashSet;
@@ -487,13 +485,10 @@ fn count_congested_wires_some() {
 
 fn source_and_sink(ctx: &Context, source_rank: usize, hops: usize) -> (WireId, WireId) {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let source = chipdb
         .wires()
-        .filter(|&wire| {
-            let mut drives = false;
-            chipdb.pips_downhill_cb(wire, |_| drives = true);
-            drives
-        })
+        .filter(|&wire| graph.downhill_of(wire).next().is_some())
         .nth(source_rank)
         .expect("the example chipdb has the ranked node");
     let mut seen: FxHashSet<WireId> = wire_set(&[source]);
@@ -501,12 +496,12 @@ fn source_and_sink(ctx: &Context, source_rank: usize, hops: usize) -> (WireId, W
     for _ in 0..hops {
         let mut next = Vec::new();
         for &wire in &level {
-            chipdb.pips_downhill_cb(wire, |pip| {
-                let driven = chipdb.pip_dst_wire(pip);
+            for arc in graph.downhill_of(wire) {
+                let driven = graph.wire(arc.node);
                 if seen.insert(driven) {
                     next.push(driven);
                 }
-            });
+            }
         }
         level = next;
     }
@@ -557,7 +552,7 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
 /// Settle `cost_to_go` until `stop` is settled, or exhaust it for `None`.
 fn settle_until(ctx: &Context, cost_to_go: &mut CostToGo, stop: Option<WireId>) -> usize {
     let mut reverse = cost_to_go.reverse_search(ctx, None);
-    let stop = stop.map(|wire| reverse.node(wire));
+    let stop = stop.map(|wire| ctx.chipdb().routing_graph().node(wire));
     let mut settled = 0;
     while stop.is_none_or(|node| !matches!(reverse.reach(node), Reach::Settled(_))) {
         match reverse.settle_next() {
@@ -654,18 +649,18 @@ fn field_of(ctx: &Context, bbox: BoundingBox, tree: &FxHashSet<WireId>) -> Forwa
 
 /// The canonical wires exactly `hops` pips uphill of `sink`, in wire order.
 fn uphill_of(ctx: &Context, sink: WireId, hops: usize) -> Vec<WireId> {
-    let chipdb = ctx.chipdb();
+    let graph = ctx.chipdb().routing_graph();
     let mut seen: FxHashSet<WireId> = wire_set(&[sink]);
     let mut level = vec![sink];
     for _ in 0..hops {
         let mut next = Vec::new();
         for &wire in &level {
-            chipdb.pips_uphill_cb(wire, |pip| {
-                let driver = chipdb.canonical_wire(chipdb.pip_src_wire(pip));
+            for arc in graph.uphill_of(wire) {
+                let driver = graph.wire(arc.node);
                 if seen.insert(driver) {
                     next.push(driver);
                 }
-            });
+            }
         }
         level = next;
     }
@@ -710,10 +705,12 @@ fn a_directed_reverse_search_keeps_every_settled_distance_exact(
         let settled: Vec<(WireId, DelayT)> = chipdb
             .wires()
             .filter(|&wire| chipdb.canonical_wire(wire) == wire)
-            .filter_map(|wire| match reverse.reach(reverse.node(wire)) {
-                Reach::Settled(distance) => Some((wire, distance)),
-                Reach::BeyondRadius | Reach::Unreachable => None,
-            })
+            .filter_map(
+                |wire| match reverse.reach(chipdb.routing_graph().node(wire)) {
+                    Reach::Settled(distance) => Some((wire, distance)),
+                    Reach::BeyondRadius | Reach::Unreachable => None,
+                },
+            )
             .collect();
         reverse.close();
         assert!(!settled.is_empty(), "the search settles the sink");
@@ -824,7 +821,7 @@ fn a_sink_outside_the_field_box_routes_undirected_on_the_device(
     let cost: PathCost = path
         .iter()
         .map(|&pip| {
-            PathCost::from(model.pip_cost(&ctx, pip))
+            PathCost::from(default_pip_cost(&ctx, pip))
                 + PathCost::from(model.wire_penalty(&ctx, chipdb.pip_dst_wire(pip)))
         })
         .sum();
@@ -853,8 +850,8 @@ struct Dijkstra<'a> {
 }
 
 impl PathCostModel for Dijkstra<'_> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        default_pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        arc_cost(ctx, arc)
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         (self.state.wire_cost(wire) * 100.0) as DelayT
@@ -928,7 +925,12 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     let path_cost = |path: Vec<PipId>| -> PathCost {
         path.iter()
             .map(|&pip| {
-                PathCost::from(model.pip_cost(&ctx, pip))
+                let arc = chipdb
+                    .routing_graph()
+                    .downhill_of(chipdb.pip_src_wire(pip))
+                    .find(|arc| arc.pip == pip)
+                    .expect("the graph holds every pip of a path");
+                PathCost::from(model.pip_cost(&ctx, &arc))
                     + PathCost::from(model.wire_penalty(&ctx, chipdb.pip_dst_wire(pip)))
             })
             .sum()
@@ -970,52 +972,30 @@ fn the_floor_penalty_rejects_a_negative_cost_term(#[case] cfg: NegotiationCfg) {
 #[case::example_arch(common::make_example_context)]
 #[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
 #[case::xc7a50t(common::xc7a50t)]
-fn the_node_arcs_do_not_depend_on_the_pool_size(#[case] context: fn() -> Context) {
+fn the_downhill_arcs_are_the_uphill_arcs_reversed(#[case] context: fn() -> Context) {
     let ctx = context();
-    let build = |threads| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("a rayon pool")
-            .install(|| (ReverseArcs::new(&ctx), DownhillArcs::new(&ctx)))
-    };
-    assert!(
-        build(1) == build(4),
-        "the parallel build equals the serial one"
-    );
-}
-
-#[rstest]
-#[case::test_chipdb(common::make_context)]
-#[case::example_arch(common::make_example_context)]
-#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
-#[case::xc7a50t(common::xc7a50t)]
-fn the_downhill_arcs_are_the_reverse_arcs_reversed(
-    #[case] context: fn() -> Context,
-    #[values(false, true)] half: bool,
-) {
-    let ctx = context();
-    let device = full_device(&ctx);
-    let bbox = BoundingBox {
-        x1: if half { device.x1 / 2 } else { device.x1 },
-        ..device
-    };
-    let nodes = (0..ctx.chipdb().flat_wires().len())
-        .map(|index| FlatWire::from_raw(u32::try_from(index).expect("a flat wire fits u32")));
+    let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let mut uphill = Vec::new();
     let mut downhill = Vec::new();
-    for node in nodes {
-        ctx.reverse_arcs()
-            .for_each_uphill(node, &bbox, |source, cost| {
-                uphill.push((source, node, cost))
-            });
-        ctx.downhill_arcs()
-            .for_each_downhill(node, &bbox, |target, cost| {
-                downhill.push((node, target, cost))
-            });
+    for wire in chipdb
+        .wires()
+        .filter(|&wire| chipdb.canonical_wire(wire) == wire)
+    {
+        let node = graph.node(wire);
+        uphill.extend(
+            graph
+                .uphill_of(wire)
+                .map(|arc| (arc.pip.raw(), arc.node, node, arc_cost(&ctx, &arc))),
+        );
+        downhill.extend(
+            graph
+                .downhill_of(wire)
+                .map(|arc| (arc.pip.raw(), node, arc.node, arc_cost(&ctx, &arc))),
+        );
     }
     uphill.sort_unstable();
     downhill.sort_unstable();
-    assert!(!uphill.is_empty(), "the box holds arcs");
+    assert!(!uphill.is_empty(), "the graph holds arcs");
     assert!(uphill == downhill, "every arc appears once on each side");
 }

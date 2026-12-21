@@ -14,15 +14,15 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{hash_map::Entry, BinaryHeap};
-use std::num::NonZeroU32;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use zerocopy::FromZeros;
 
-use crate::chipdb::{ChipDb, FlatPip, FlatPips, FlatWire, FlatWires, PipId, WireId};
+use crate::chipdb::{ChipDb, NodeId, PipArc, PipId, RoutingGraph, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
+
+use super::visits::{Visit, Visits};
 
 /// A sum of [`PathCostModel`] edge costs. An edge is a pip cost plus a wire
 /// penalty, two `DelayT`s, so a simple path below 2^31 nodes sums below
@@ -33,7 +33,7 @@ pub type PathCost = i64;
 /// suboptimal path.
 pub trait PathCostModel {
     /// Must be non-negative.
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT;
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT;
 
     /// Extra cost paid on arriving at `wire`, e.g. congestion.
     #[inline]
@@ -237,17 +237,11 @@ impl RegionMask {
 
 impl<'a> SearchRegion<'a> {
     #[inline]
-    fn contains_tile(&self, chipdb: &ChipDb, tile: i32) -> bool {
+    fn contains(&self, (x, y): (i32, i32)) -> bool {
         match self {
             Self::Unbounded => true,
-            Self::Single(bb) => {
-                let (x, y) = chipdb.tile_xy(tile);
-                bb.contains(x, y)
-            }
-            Self::Mask(mask) => {
-                let (x, y) = chipdb.tile_xy(tile);
-                mask.contains(x, y)
-            }
+            Self::Single(bb) => bb.contains(x, y),
+            Self::Mask(mask) => mask.contains(x, y),
         }
     }
 }
@@ -269,69 +263,8 @@ fn build_search_region<'a>(
 
 pub type TraceVisit = (PathCost, PathCost, Option<PipId>, WireId);
 
-#[derive(Clone, Copy, FromZeros)]
-struct Visit {
-    stamp: u32,
-    score: PathCost,
-    parent: Option<NonZeroU32>,
-}
-
-struct VisitArena {
-    epoch: u32,
-    visits: Box<[Visit]>,
-}
-
-impl VisitArena {
-    const LAST_EPOCH: u32 = u32::MAX / 2;
-
-    fn begin(&mut self, wires: &FlatWires) {
-        if self.visits.len() < wires.len() {
-            self.visits = <[Visit]>::new_box_zeroed_with_elems(wires.len())
-                .expect("the visit arena fits in memory");
-            self.epoch = 0;
-        }
-        if self.epoch == Self::LAST_EPOCH {
-            self.visits.fill(Visit::new_zeroed());
-            self.epoch = 0;
-        }
-        self.epoch += 1;
-    }
-
-    #[inline]
-    fn seen_stamp(&self) -> u32 {
-        self.epoch * 2
-    }
-
-    #[inline]
-    fn expanded_stamp(&self) -> u32 {
-        self.epoch * 2 + 1
-    }
-
-    #[inline]
-    fn seen(&self, wire: FlatWire) -> Option<&Visit> {
-        let visit = &self.visits[wire.index()];
-        (visit.stamp >> 1 == self.epoch).then_some(visit)
-    }
-}
-
 thread_local! {
-    static VISIT_ARENA: RefCell<VisitArena> = RefCell::new(VisitArena {
-        epoch: 0,
-        visits: Box::default(),
-    });
-}
-
-#[inline]
-fn encode_parent(pip: FlatPip) -> NonZeroU32 {
-    pip.raw()
-        .checked_add(1)
-        .and_then(NonZeroU32::new)
-        .expect("a flat pip index is below u32::MAX")
-}
-
-#[inline]
-fn decode_parent(parent: NonZeroU32) -> FlatPip {
-    FlatPip::from_raw(parent.get() - 1)
+    static VISITS: RefCell<Visits<()>> = RefCell::default();
 }
 
 enum VisitState<'a> {
@@ -339,148 +272,109 @@ enum VisitState<'a> {
         visited: FxHashMap<WireId, TraceVisit>,
         expanded: FxHashSet<WireId>,
     },
-    Fast {
-        arena: &'a mut VisitArena,
-        wires: &'a FlatWires,
-        pips: &'a FlatPips,
-    },
+    Fast(&'a mut Visits<()>),
 }
 
-impl VisitState<'_> {
-    fn traced(cap: usize) -> Self {
-        Self::Trace {
-            visited: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
-            expanded: FxHashSet::with_capacity_and_hasher(cap, Default::default()),
+struct Visited<'a> {
+    chipdb: &'a ChipDb,
+    graph: &'a RoutingGraph,
+    state: VisitState<'a>,
+}
+
+impl<'a> Visited<'a> {
+    fn new(chipdb: &'a ChipDb, state: VisitState<'a>) -> Self {
+        Self {
+            chipdb,
+            graph: chipdb.routing_graph(),
+            state,
         }
     }
 
     #[inline]
-    fn score(&self, wire: WireId) -> Option<PathCost> {
-        match self {
-            Self::Trace { visited, .. } => visited
-                .get(&wire)
+    fn score(&self, node: NodeId) -> Option<PathCost> {
+        match &self.state {
+            VisitState::Trace { visited, .. } => visited
+                .get(&self.graph.wire(node))
                 .map(|&(cost, penalty, _, _)| cost + penalty),
-            Self::Fast { arena, wires, .. } => {
-                arena.seen(wires.flat(wire)).map(|visit| visit.score)
-            }
+            VisitState::Fast(visits) => visits.get(node).map(Visit::score),
         }
     }
 
-    fn insert_source(&mut self, wire: WireId) {
-        match self {
-            Self::Trace { visited, .. } => {
+    fn insert_source(&mut self, node: NodeId) {
+        match &mut self.state {
+            VisitState::Trace { visited, .. } => {
+                let wire = self.graph.wire(node);
                 visited.insert(wire, (0, 0, None, wire));
             }
-            Self::Fast { arena, wires, .. } => {
-                let stamp = arena.seen_stamp();
-                arena.visits[wires.flat(wire).index()] = Visit {
-                    stamp,
-                    score: 0,
-                    parent: None,
-                };
+            VisitState::Fast(visits) => {
+                visits.improve(node, 0, 0, None);
             }
         }
     }
 
+    /// Record the arrival at `arc.node` from `from` if it scores below the best so far.
     #[inline]
     fn update_step(
         &mut self,
-        wire: WireId,
+        arc: PipArc,
         cost: PathCost,
         penalty: PathCost,
-        pip: PipId,
-        from: WireId,
+        from: NodeId,
     ) -> bool {
-        let score = cost + penalty;
-        match self {
-            Self::Trace { visited, .. } => match visited.entry(wire) {
-                Entry::Occupied(mut entry) => {
-                    let &(prev_cost, prev_penalty, _, _) = entry.get();
-                    if prev_cost + prev_penalty <= score {
-                        false
-                    } else {
-                        entry.insert((cost, penalty, Some(pip), from));
-                        true
-                    }
+        match &mut self.state {
+            VisitState::Trace { visited, .. } => {
+                let wire = self.graph.wire(arc.node);
+                let improves = visited
+                    .get(&wire)
+                    .is_none_or(|&(old_cost, old_penalty, _, _)| {
+                        cost + penalty < old_cost + old_penalty
+                    });
+                if improves {
+                    let from = self.graph.wire(from);
+                    visited.insert(wire, (cost, penalty, Some(arc.pip), from));
                 }
-                Entry::Vacant(entry) => {
-                    entry.insert((cost, penalty, Some(pip), from));
-                    true
-                }
-            },
-            Self::Fast { arena, wires, pips } => {
-                let epoch = arena.epoch;
-                let stamp = arena.seen_stamp();
-                let visit = &mut arena.visits[wires.flat(wire).index()];
-                let parent = Some(encode_parent(pips.flat(pip)));
-                if visit.stamp >> 1 != epoch {
-                    *visit = Visit {
-                        stamp,
-                        score,
-                        parent,
-                    };
-                    true
-                } else if visit.score <= score {
-                    false
-                } else {
-                    visit.score = score;
-                    visit.parent = parent;
-                    true
-                }
+                improves
+            }
+            VisitState::Fast(visits) => {
+                visits.improve(arc.node, cost, penalty, Some((arc.pip, from)))
             }
         }
     }
 
+    /// Mark `node` expanded; false if it already was.
     #[inline]
-    fn expand(&mut self, wire: WireId) -> bool {
-        match self {
-            Self::Trace { expanded, .. } => expanded.insert(wire),
-            Self::Fast { arena, wires, .. } => {
-                let (epoch, expanded) = (arena.epoch, arena.expanded_stamp());
-                let visit = &mut arena.visits[wires.flat(wire).index()];
-                assert_eq!(
-                    visit.stamp >> 1,
-                    epoch,
-                    "{wire:?} is seen before it is expanded"
-                );
-                let first = visit.stamp != expanded;
-                visit.stamp = expanded;
-                first
+    fn expand(&mut self, node: NodeId) -> bool {
+        match &mut self.state {
+            VisitState::Trace { expanded, .. } => expanded.insert(self.graph.wire(node)),
+            VisitState::Fast(visits) => {
+                let visit = visits
+                    .get_mut(node)
+                    .expect("a node is seen before it is expanded");
+                !std::mem::replace(&mut visit.expanded, true)
             }
         }
     }
 
-    fn reconstruct_path(&self, chipdb: &ChipDb, end: WireId) -> Option<Vec<PipId>> {
-        match self {
-            Self::Trace { visited, .. } => reconstruct_path_to(chipdb, visited, end),
-            Self::Fast { arena, wires, pips } => {
-                let mut visit = arena.seen(wires.flat(end))?;
-                let mut path = Vec::new();
-                while let Some(parent) = visit.parent {
-                    let pip = pips.pip(decode_parent(parent));
-                    path.push(pip);
-                    visit = arena
-                        .seen(wires.flat(chipdb.pip_src_wire(pip)))
-                        .expect("every parent pip leaves a seen node");
-                }
-                path.reverse();
-                Some(path)
+    fn reconstruct_path(&self, end: NodeId) -> Option<Vec<PipId>> {
+        match &self.state {
+            VisitState::Trace { visited, .. } => {
+                reconstruct_path_to(self.chipdb, visited, self.graph.wire(end))
             }
+            VisitState::Fast(visits) => Some(visits.path_to(end)),
         }
     }
 
     fn into_trace_visited(self) -> FxHashMap<WireId, TraceVisit> {
-        match self {
-            Self::Trace { visited, .. } => visited,
-            Self::Fast { .. } => FxHashMap::default(),
+        match self.state {
+            VisitState::Trace { visited, .. } => visited,
+            VisitState::Fast(_) => FxHashMap::default(),
         }
     }
 }
 
 #[derive(Clone, Copy)]
 struct QueueEntry {
-    /// The node, as its canonical wire.
-    wire: WireId,
+    node: NodeId,
     /// The tile wire the search entered the node through.
     at: WireId,
     cost: PathCost,
@@ -503,14 +397,14 @@ impl PartialOrd for QueueEntry {
 
 impl Ord for QueueEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Ties go to lower cost; the wire keys make the order total so pop order never
+        // Ties go to lower cost; the node and wire keys make the order total so pop order never
         // depends on the hash order sources were pushed in.
         other
             .estimate
             .cmp(&self.estimate)
             .then_with(|| other.cost.cmp(&self.cost))
             .then_with(|| other.penalty.cmp(&self.penalty))
-            .then_with(|| other.wire.raw().cmp(&self.wire.raw()))
+            .then_with(|| other.node.cmp(&self.node))
             .then_with(|| other.at.raw().cmp(&self.at.raw()))
     }
 }
@@ -552,23 +446,16 @@ pub fn astar_search<M: PathCostModel>(
 
     let init_cap = src_wires.len().saturating_mul(8).max(16);
     if opts.retain_trace {
-        return search(
-            ctx,
-            model,
-            src_wires,
-            dst_wire,
-            opts,
-            VisitState::traced(init_cap),
-        );
-    }
-    VISIT_ARENA.with_borrow_mut(|arena| {
-        let wires = chipdb.flat_wires();
-        arena.begin(wires);
-        let visited = VisitState::Fast {
-            arena,
-            wires,
-            pips: chipdb.flat_pips(),
+        let trace = VisitState::Trace {
+            visited: FxHashMap::with_capacity_and_hasher(init_cap, Default::default()),
+            expanded: FxHashSet::with_capacity_and_hasher(init_cap, Default::default()),
         };
+        let visited = Visited::new(chipdb, trace);
+        return search(ctx, model, src_wires, dst_wire, opts, visited);
+    }
+    VISITS.with_borrow_mut(|visits| {
+        visits.begin(chipdb.routing_graph().nodes());
+        let visited = Visited::new(chipdb, VisitState::Fast(visits));
         search(ctx, model, src_wires, dst_wire, opts, visited)
     })
 }
@@ -579,9 +466,11 @@ fn search<M: PathCostModel>(
     src_wires: &FxHashSet<WireId>,
     dst_wire: WireId,
     opts: &AStarOptions,
-    mut visited: VisitState,
+    mut visited: Visited,
 ) -> AStarResult {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
+    let dst_node = graph.node(dst_wire);
     let init_cap = src_wires.len().saturating_mul(8).max(16);
     let mut heap: BinaryHeap<QueueEntry> = BinaryHeap::with_capacity(init_cap);
 
@@ -613,14 +502,15 @@ fn search<M: PathCostModel>(
             counters.pushes += 1;
             counters.source_estimate = counters.source_estimate.min(hval);
         }
+        let node = graph.node(src);
         heap.push(QueueEntry {
-            wire: src,
+            node,
             at: src,
             cost: 0,
             penalty: 0,
             estimate: hval,
         });
-        visited.insert_source(src);
+        visited.insert_source(node);
     }
 
     let mut visit_count: usize = 0;
@@ -640,7 +530,7 @@ fn search<M: PathCostModel>(
         let (ex, ey) = chipdb.tile_xy(entry.at.tile());
         min_approach = min_approach.min(((ex - dst_x).abs() + (ey - dst_y).abs()) as usize);
 
-        if let Some(prev_score) = visited.score(entry.wire) {
+        if let Some(prev_score) = visited.score(entry.node) {
             if entry.cost + entry.penalty > prev_score {
                 #[cfg(feature = "router-profile")]
                 {
@@ -650,7 +540,7 @@ fn search<M: PathCostModel>(
             }
         }
 
-        if !opts.exhaustive && entry.wire == dst_wire {
+        if !opts.exhaustive && entry.node == dst_node {
             best_score = entry.cost + entry.penalty;
             reached = true;
             #[cfg(feature = "router-profile")]
@@ -661,7 +551,7 @@ fn search<M: PathCostModel>(
             break;
         }
 
-        if !visited.expand(entry.wire) {
+        if !visited.expand(entry.node) {
             continue;
         }
         #[cfg(feature = "router-profile")]
@@ -670,50 +560,49 @@ fn search<M: PathCostModel>(
         }
 
         let mut touched_dst = false;
-        chipdb.pips_downhill_cb(entry.wire, |pip| {
-            if touched_dst {
-                return;
+        'arcs: for arcs in graph.downhill(entry.node) {
+            if !search_region.contains(arcs.tile_xy()) {
+                continue;
             }
-            let pip_tile = pip.tile();
-            if !search_region.contains_tile(chipdb, pip_tile) || !ctx.check_pip_avail(pip) {
-                return;
-            }
-            let next_wire = chipdb.pip_dst_wire(pip);
+            for arc in arcs.iter() {
+                let PipArc { pip, node, .. } = arc;
+                if !ctx.check_pip_avail(pip) {
+                    continue;
+                }
+                let next_wire = graph.wire(node);
+                if model.is_blocked(ctx, next_wire) {
+                    continue;
+                }
 
-            if model.is_blocked(ctx, next_wire) {
-                return;
-            }
+                let new_cost = entry.cost + PathCost::from(model.pip_cost(ctx, &arc));
+                let new_pen = entry.penalty + PathCost::from(model.wire_penalty(ctx, next_wire));
+                if !visited.update_step(arc, new_cost, new_pen, entry.node) {
+                    continue;
+                }
 
-            let new_cost = entry.cost + PathCost::from(model.pip_cost(ctx, pip));
-            let new_pen = entry.penalty + PathCost::from(model.wire_penalty(ctx, next_wire));
-            let new_score = new_cost + new_pen;
+                if stop_on_touch && node == dst_node {
+                    touched_dst = true;
+                    break 'arcs;
+                }
 
-            if !visited.update_step(next_wire, new_cost, new_pen, pip, entry.wire) {
-                return;
+                let at = chipdb.pip_dst_tile_wire(pip);
+                let hval = model.heuristic(ctx, at, dst_wire);
+                #[cfg(feature = "router-profile")]
+                {
+                    counters.pushes += 1;
+                }
+                heap.push(QueueEntry {
+                    node,
+                    at,
+                    cost: new_cost,
+                    penalty: new_pen,
+                    estimate: (new_cost + new_pen).saturating_add(hval),
+                });
             }
-
-            if stop_on_touch && next_wire == dst_wire {
-                touched_dst = true;
-                return;
-            }
-
-            let at = chipdb.pip_dst_tile_wire(pip);
-            let hval = model.heuristic(ctx, at, dst_wire);
-            #[cfg(feature = "router-profile")]
-            {
-                counters.pushes += 1;
-            }
-            heap.push(QueueEntry {
-                wire: next_wire,
-                at,
-                cost: new_cost,
-                penalty: new_pen,
-                estimate: new_score.saturating_add(hval),
-            });
-        });
+        }
 
         if touched_dst {
-            best_score = visited.score(dst_wire).unwrap_or(PathCost::MAX);
+            best_score = visited.score(dst_node).unwrap_or(PathCost::MAX);
             reached = true;
             break;
         }
@@ -728,7 +617,7 @@ fn search<M: PathCostModel>(
     };
 
     let path = if reached {
-        visited.reconstruct_path(chipdb, dst_wire)
+        visited.reconstruct_path(dst_node)
     } else {
         None
     };
@@ -748,14 +637,19 @@ fn search<M: PathCostModel>(
     }
 }
 
-/// Pip delay plus one, so every edge is strictly positive; shared by router and
-/// lookahead so their costs agree.
-#[inline]
+/// [`pip_cost`] of any pip. Searches use [`arc_cost`], which reads no chipdb.
 pub fn default_pip_cost(ctx: &Context, pip: PipId) -> DelayT {
     pip_cost(ctx.pip_max_delay(pip))
 }
 
-/// [`default_pip_cost`] of a pip whose max delay is `max_delay`.
+/// [`pip_cost`] of an arc's pip.
+#[inline]
+pub fn arc_cost(ctx: &Context, arc: &PipArc) -> DelayT {
+    pip_cost(ctx.arc_max_delay(arc))
+}
+
+/// Pip delay plus one, so every edge is strictly positive; shared by router and
+/// lookahead so their costs agree.
 #[inline]
 pub const fn pip_cost(max_delay: DelayT) -> DelayT {
     max_delay + 1
@@ -784,6 +678,7 @@ where
     G: Fn(&Context, WireId) -> Option<UphillGoal>,
 {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let grid_area = (chipdb.width() as usize) * (chipdb.height() as usize);
     let (search_region, region_tiles) = build_search_region(chipdb, model.bboxes());
     let max_visits =
@@ -794,7 +689,7 @@ where
     let mut scores: FxHashMap<WireId, PathCost> = FxHashMap::default();
     let mut expanded: FxHashSet<WireId> = FxHashSet::default();
     heap.push(QueueEntry {
-        wire: sink,
+        node: graph.node(sink),
         at: sink,
         cost: 0,
         penalty: 0,
@@ -811,26 +706,32 @@ where
             hit_visit_limit = true;
             break;
         }
+        let wire = graph.wire(entry.node);
         let score = entry.cost + entry.penalty;
-        if scores.get(&entry.wire).is_some_and(|&prev| score > prev) {
+        if scores.get(&wire).is_some_and(|&prev| score > prev) {
             continue;
         }
-        if entry.wire != sink && is_goal(ctx, entry.wire).is_some() {
-            goal = Some((entry.wire, score));
+        if wire != sink && is_goal(ctx, wire).is_some() {
+            goal = Some((wire, score));
             break;
         }
-        if !expanded.insert(entry.wire) {
+        if !expanded.insert(wire) {
             continue;
         }
-        chipdb.pips_uphill_cb(entry.wire, |pip| {
-            if !search_region.contains_tile(chipdb, pip.tile()) || !ctx.check_pip_avail(pip) {
-                return;
+        let arcs = graph
+            .uphill(entry.node)
+            .filter(|arcs| search_region.contains(arcs.tile_xy()))
+            .flat_map(|arcs| arcs.iter());
+        for arc in arcs {
+            let PipArc { pip, node, .. } = arc;
+            if !ctx.check_pip_avail(pip) {
+                continue;
             }
-            let next_wire = chipdb.pip_src_wire(pip);
+            let next_wire = graph.wire(node);
             if model.is_blocked(ctx, next_wire) {
-                return;
+                continue;
             }
-            let new_cost = entry.cost + PathCost::from(model.pip_cost(ctx, pip));
+            let new_cost = entry.cost + PathCost::from(model.pip_cost(ctx, &arc));
             let arrival = match is_goal(ctx, next_wire) {
                 Some(UphillGoal::Held) => 0,
                 Some(UphillGoal::Claimed) | None => model.wire_penalty(ctx, next_wire),
@@ -840,7 +741,7 @@ where
             match scores.entry(next_wire) {
                 Entry::Occupied(mut slot) => {
                     if *slot.get() <= new_score {
-                        return;
+                        continue;
                     }
                     slot.insert(new_score);
                 }
@@ -848,15 +749,15 @@ where
                     slot.insert(new_score);
                 }
             }
-            steps.insert(next_wire, (pip, entry.wire));
+            steps.insert(next_wire, (pip, wire));
             heap.push(QueueEntry {
-                wire: next_wire,
+                node,
                 at: chipdb.pip_src_tile_wire(pip),
                 cost: new_cost,
                 penalty: new_pen,
                 estimate: new_score,
             });
-        });
+        }
     }
 
     let (exit, best_score, path) = match goal {
@@ -957,14 +858,14 @@ mod tests {
     #[test]
     fn queue_entry_orders_by_estimate_then_cost() {
         let a = QueueEntry {
-            wire: WireId::new(0, 0),
+            node: NodeId::from_raw(0),
             at: WireId::new(0, 0),
             cost: 10,
             penalty: 0,
             estimate: 100,
         };
         let b = QueueEntry {
-            wire: WireId::new(0, 1),
+            node: NodeId::from_raw(1),
             at: WireId::new(0, 1),
             cost: 5,
             penalty: 0,
@@ -974,7 +875,7 @@ mod tests {
         assert!(b > a);
 
         let c = QueueEntry {
-            wire: WireId::new(0, 2),
+            node: NodeId::from_raw(2),
             at: WireId::new(0, 2),
             cost: 1000,
             penalty: 0,

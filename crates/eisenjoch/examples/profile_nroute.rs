@@ -158,8 +158,7 @@ fn write_graph(ctx: &Context, out: &Path) {
     let mut degrees: BTreeMap<usize, usize> = BTreeMap::new();
     let mut nodes = 0usize;
     for node in chipdb.wires() {
-        let mut degree = 0usize;
-        chipdb.pips_downhill_cb(node, |_| degree += 1);
+        let degree = chipdb.routing_graph().downhill_of(node).count();
         *degrees.entry(degree).or_default() += 1;
         nodes += 1;
     }

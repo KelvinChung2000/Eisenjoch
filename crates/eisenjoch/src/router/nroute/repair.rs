@@ -8,6 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
 use super::*;
+use crate::chipdb::PipArc;
 use crate::netlist::CellPin;
 use crate::sta::{SlackSummary, SLACK_RESOLUTION_NS};
 
@@ -555,6 +556,7 @@ impl FreeSpace<'_> {
         within: impl Fn(WireId, DelayBounds) -> bool,
     ) -> FxHashMap<WireId, Label> {
         let chipdb = self.ctx.chipdb();
+        let graph = chipdb.routing_graph();
         let mut labels: FxHashMap<WireId, Label> = origins
             .map(|(wire, delay)| (wire, Label { delay, pip: None }))
             .collect();
@@ -568,14 +570,11 @@ impl FreeSpace<'_> {
             if labels[&wire].delay != delay {
                 continue;
             }
-            let mut relax = |pip: PipId| {
+            let mut relax = |PipArc { pip, node, .. }| {
                 if !self.ctx.check_pip_avail(pip) {
                     return;
                 }
-                let next = match toward {
-                    Toward::Sink => chipdb.pip_dst_wire(pip),
-                    Toward::Source => chipdb.pip_src_wire(pip),
-                };
+                let next = graph.wire(node);
                 let Some(pip_delay) = self.model.pip_delay(chipdb, pip) else {
                     return;
                 };
@@ -598,8 +597,8 @@ impl FreeSpace<'_> {
                 }
             };
             match toward {
-                Toward::Sink => chipdb.pips_downhill_cb(wire, &mut relax),
-                Toward::Source => chipdb.pips_uphill_cb(wire, &mut relax),
+                Toward::Sink => graph.downhill_of(wire).for_each(&mut relax),
+                Toward::Source => graph.uphill_of(wire).for_each(&mut relax),
             }
         }
         labels

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
@@ -671,7 +671,7 @@ fn backward_distances<M: PathCostModel>(
     model: &M,
     sink: WireId,
 ) -> FxHashMap<WireId, PathCost> {
-    let chipdb = ctx.chipdb();
+    let graph = ctx.chipdb().routing_graph();
     let mut dist: FxHashMap<WireId, PathCost> = FxHashMap::default();
     let mut heap = BinaryHeap::new();
     dist.insert(sink, 0);
@@ -681,19 +681,20 @@ fn backward_distances<M: PathCostModel>(
         if dist[&node] < d || model.is_blocked(ctx, node) {
             continue;
         }
-        chipdb.pips_uphill_cb(node, |pip| {
+        for arc in graph.uphill_of(node) {
+            let pip = arc.pip;
             if !in_region(ctx, model.bboxes(), pip) || !ctx.check_pip_avail(pip) {
-                return;
+                continue;
             }
-            let from = chipdb.pip_src_wire(pip);
+            let from = graph.wire(arc.node);
             let next = d
-                + PathCost::from(model.pip_cost(ctx, pip))
+                + PathCost::from(model.pip_cost(ctx, &arc))
                 + PathCost::from(model.wire_penalty(ctx, node));
             if dist.get(&from).is_none_or(|&known| next < known) {
                 dist.insert(from, next);
                 heap.push(Reverse((next, from.raw())));
             }
-        });
+        }
     }
     dist
 }
@@ -704,8 +705,8 @@ struct TableHeuristic<'a, M> {
 }
 
 impl<M: PathCostModel> PathCostModel for TableHeuristic<'_, M> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        self.inner.pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        self.inner.pip_cost(ctx, arc)
     }
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.inner.wire_penalty(ctx, wire)
@@ -731,8 +732,8 @@ struct CappedHeuristic<'a, M> {
 }
 
 impl<M: PathCostModel> PathCostModel for CappedHeuristic<'_, M> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        self.inner.pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        self.inner.pip_cost(ctx, arc)
     }
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.inner.wire_penalty(ctx, wire)
@@ -753,8 +754,8 @@ struct ManhattanHeuristic<'a, M> {
 }
 
 impl<M: PathCostModel> PathCostModel for ManhattanHeuristic<'_, M> {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        self.inner.pip_cost(ctx, pip)
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        self.inner.pip_cost(ctx, arc)
     }
     fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
         self.inner.wire_penalty(ctx, wire)
@@ -777,26 +778,28 @@ fn consistency_checks<M: PathCostModel>(
     nodes: impl Iterator<Item = WireId>,
 ) -> u32 {
     let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
     let mut checks = 0u32;
     for node in nodes {
         let bound = model.heuristic(ctx, node, sink);
-        chipdb.pips_downhill_cb(node, |pip| {
+        for arc in graph.downhill_of(node) {
+            let pip = arc.pip;
             if !in_region(ctx, model.bboxes(), pip) {
-                return;
+                continue;
             }
-            let next = chipdb.pip_dst_wire(pip);
+            let next = graph.wire(arc.node);
             if model.is_blocked(ctx, next) {
-                return;
+                continue;
             }
-            let edge =
-                PathCost::from(model.pip_cost(ctx, pip)) + PathCost::from(model.wire_penalty(ctx, next));
+            let edge = PathCost::from(model.pip_cost(ctx, &arc))
+                + PathCost::from(model.wire_penalty(ctx, next));
             let next_bound = model.heuristic(ctx, chipdb.pip_dst_tile_wire(pip), sink);
             assert!(
                 bound <= edge.saturating_add(next_bound),
                 "h is consistent on {node:?} -> {next:?} toward {sink:?}: {bound} > {edge} + {next_bound}"
             );
             checks += 1;
-        });
+        }
     }
     checks
 }

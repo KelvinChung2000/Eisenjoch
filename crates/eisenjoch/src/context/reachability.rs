@@ -122,34 +122,34 @@ fn pin_wire(ctx: &Context, pin: CellPin) -> Option<WireId> {
 }
 
 fn closure(ctx: &Context, sources: impl Iterator<Item = WireId>) -> FxHashSet<WireId> {
-    let chipdb = ctx.chipdb();
+    let graph = ctx.chipdb().routing_graph();
     let mut stack: Vec<WireId> = sources.collect();
     let mut visited: FxHashSet<WireId> = stack.iter().copied().collect();
     while let Some(wire) = stack.pop() {
-        chipdb.pips_downhill_cb(wire, |pip| {
-            let next = chipdb.pip_dst_wire(pip);
+        for arc in graph.downhill_of(wire) {
+            let next = graph.wire(arc.node);
             if visited.insert(next) {
                 stack.push(next);
             }
-        });
+        }
     }
     visited
 }
 
 fn search(ctx: &Context, source: WireId, sink: WireId) -> bool {
-    let chipdb = ctx.chipdb();
+    let graph = ctx.chipdb().routing_graph();
     let mut stack = vec![source];
     let mut visited = FxHashSet::from_iter([source]);
     while let Some(wire) = stack.pop() {
         if wire == sink {
             return true;
         }
-        chipdb.pips_downhill_cb(wire, |pip| {
-            let next = chipdb.pip_dst_wire(pip);
+        for arc in graph.downhill_of(wire) {
+            let next = graph.wire(arc.node);
             if visited.insert(next) {
                 stack.push(next);
             }
-        });
+        }
     }
     false
 }

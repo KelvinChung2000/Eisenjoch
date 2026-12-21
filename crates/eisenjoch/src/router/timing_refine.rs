@@ -1,7 +1,7 @@
 //! Post-route timing refinement for the combinational LUT6/IOB example fabric.
 
 use crate::{
-    chipdb::{PipId, WireId},
+    chipdb::{PipArc, PipId, WireId},
     common::DelayT,
     context::{Context, PinWireFault},
     netlist::{CellId, NetId, PortType},
@@ -133,12 +133,11 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
                 Err(PinWireFault::Unplaced) => panic!("timed cell {} is not placed", cell.name()),
                 Err(PinWireFault::NoWire) => bail!("missing sink wire"),
             };
-            let model = DelayModel(net);
             while wire != src {
                 let pip = ctx.net(net).wires()[&wire]
                     .pip
                     .context("missing route parent")?;
-                at.route += i64::from(model.pip_cost(ctx, pip));
+                at.route += i64::from(pip_and_wire_delay(ctx, pip));
                 wire = db.pip_src_wire(pip);
             }
             if lut {
@@ -200,12 +199,16 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
     Ok((worst, nets))
 }
 
+fn pip_and_wire_delay(ctx: &Context, pip: PipId) -> DelayT {
+    let driven = ctx.wire(ctx.chipdb().pip_dst_wire(pip));
+    ctx.pip_max_delay(pip) + driven.delay().max_delay()
+}
+
 struct DelayModel(NetId);
 
 impl PathCostModel for DelayModel {
-    fn pip_cost(&self, ctx: &Context, pip: PipId) -> DelayT {
-        ctx.pip(pip).delay().max_delay()
-            + ctx.wire(ctx.chipdb().pip_dst_wire(pip)).delay().max_delay()
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        pip_and_wire_delay(ctx, arc.pip)
     }
 
     fn heuristic(&self, _: &Context, _: WireId, _: WireId) -> PathCost {
@@ -244,7 +247,7 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
             let mut delay = 0;
             while wire != source_wire {
                 let pip = ctx.net(net).wires()[&wire].pip.unwrap();
-                delay += model.pip_cost(ctx, pip);
+                delay += pip_and_wire_delay(ctx, pip);
                 wire = ctx.chipdb().pip_src_wire(pip);
             }
             delay
@@ -266,7 +269,7 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
         let Some(pips) = astar_search(ctx, &model, &sources, sink, &options).path else {
             break;
         };
-        let after: DelayT = pips.iter().map(|&p| model.pip_cost(ctx, p)).sum();
+        let after: DelayT = pips.iter().map(|&p| pip_and_wire_delay(ctx, p)).sum();
         let slower = after > before;
         if slower || forks_existing_tree(ctx, &mut parents, &pips) {
             break;

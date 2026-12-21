@@ -80,11 +80,10 @@ fn pip_at(ctx: &Context, tile: (i32, i32), src: &str, dst: &str) -> PipId {
     let chipdb = ctx.chipdb();
     let src_wire = wire_at(ctx, tile, src);
     chipdb
-        .wire_info(src_wire)
-        .pips_downhill
-        .get()
-        .iter()
-        .map(|&index| PipId::new(src_wire.tile(), index))
+        .routing_graph()
+        .downhill_of(src_wire)
+        .map(|arc| arc.pip)
+        .filter(|pip| pip.tile() == src_wire.tile())
         .find(|&pip| {
             let dst_wire = chipdb.pip_dst_wire(pip);
             dst_wire.tile() == src_wire.tile() && chipdb.wire_name(dst_wire) == dst
@@ -1292,7 +1291,7 @@ fn table_entries_equal_exact_search_at_their_sample(#[case] classless_pips: Clas
         .flat_map_iter(|(&source, sinks)| {
             let exact = table_model.exact_delays_from(chipdb, source);
             sinks.iter().filter_map(move |&(sink, reach)| {
-                let searched = exact.get(&sink).copied();
+                let searched = exact.get(chipdb.routing_graph().node(sink)).copied();
                 let agrees = match reach {
                     Reach::Delay(delay) => searched == Some(delay),
                     Reach::Unreachable => searched.is_none(),
