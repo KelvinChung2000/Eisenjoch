@@ -1305,6 +1305,43 @@ fn table_entries_equal_exact_search_at_their_sample(#[case] classless_pips: Clas
 }
 
 #[rstest]
+#[case::one_search_per_sink(15)]
+#[case::one_shared_search(16)]
+fn exact_search_equals_exhaustive_search_when_sinks_are_added(#[case] first: usize) {
+    let mut ctx = common::make_example_context();
+    scattered(&mut ctx);
+    let pin_wire = |pin| ctx.cell_pin_wire(pin).expect("every pin is placed");
+    let net = ctx
+        .design
+        .net_by_name(ctx.id("clk"))
+        .expect("the clock pad drives clk");
+    let info = ctx.design.net(net);
+    let model = model(&ctx, NOTIONAL, PlacedEstimate::ExactSearch);
+    let exhaustive = model.exact_delays_from(
+        ctx.chipdb(),
+        pin_wire(info.driver().expect("clk is driven")),
+    );
+    let expected: Vec<(u32, DelayBounds)> = (0..)
+        .zip(info.users())
+        .map(|(user, &pin)| {
+            let node = ctx.chipdb().routing_graph().node(pin_wire(pin));
+            let delay = exhaustive
+                .get(node)
+                .expect("every sink of clk is reachable");
+            (user, *delay)
+        })
+        .collect();
+    assert!(expected.len() > first, "clk has too few sinks");
+    for expected in [&expected[..first], &expected[..]] {
+        let users: Vec<u32> = expected.iter().map(|&(user, _)| user).collect();
+        let searched = model
+            .net_delays(&ctx, InterconnectStage::Placed, net, &users)
+            .expect("every sink of clk is reachable");
+        assert_eq!(searched, expected);
+    }
+}
+
+#[rstest]
 #[case::luts_ffs_pads(scattered)]
 #[case::luts_ffs_pads_bram(scattered_with_bram)]
 fn table_estimate_equals_exact_search_on_placed_design(

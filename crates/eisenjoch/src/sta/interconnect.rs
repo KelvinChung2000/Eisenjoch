@@ -1,18 +1,18 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ops::Add;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use ruststa::engine::delay::annotate::ArcDelays;
 use thiserror::Error;
 use zerocopy::FromZeros;
 
+use super::delay_search::SearchedDelays;
 use super::delay_table::{DelayTable, Reach, TableEntry, TableKey, TileOffset};
 use super::{NetSink, PS_IN_NS};
 use crate::chipdb::{
-    ChipDb, NodeId, NodeMap, NodeTimingPod, PipArc, PipId, PipTimingPod, RoutingGraph, TimingClass,
+    ChipDb, NodeId, NodeMap, NodeTimingPod, PipId, PipTimingPod, RoutingGraph, TimingClass,
     TimingValue, WireId,
 };
 use crate::common::DelayT;
@@ -249,11 +249,15 @@ impl PipDelays {
         })
     }
 
-    fn delay(&self, chipdb: &ChipDb, pip: PipId) -> Option<DelayBounds> {
+    pub(super) fn classless(&self) -> ClasslessPips {
+        self.classless
+    }
+
+    pub(super) fn delay(&self, chipdb: &ChipDb, pip: PipId) -> Option<DelayBounds> {
         self.class_delay(chipdb.timing_class(pip))
     }
 
-    fn class_delay(&self, class: TimingClass) -> Option<DelayBounds> {
+    pub(super) fn class_delay(&self, class: TimingClass) -> Option<DelayBounds> {
         match usize::try_from(class.pip) {
             Ok(pip) => Some(self.classes.delay(pip, class.node)),
             Err(_) => match self.classless {
@@ -264,7 +268,7 @@ impl PipDelays {
     }
 
     /// The delay of every arc, indexed by its class.
-    fn arc_delays(&self, graph: &RoutingGraph) -> Vec<Option<DelayBounds>> {
+    pub(super) fn arc_delays(&self, graph: &RoutingGraph) -> Vec<Option<DelayBounds>> {
         let classes = graph.timing_classes().iter();
         classes.map(|&class| self.class_delay(class)).collect()
     }
@@ -298,137 +302,6 @@ impl PipDelays {
             }
         }
         labels
-    }
-
-    fn pair_delay(&self, chipdb: &ChipDb, source: WireId, sink: WireId) -> Option<DelayBounds> {
-        let graph = chipdb.routing_graph();
-        let delays = self.arc_delays(graph);
-        let mut forward = Search::new(Direction::Downhill, graph.node(source));
-        let mut backward = Search::new(Direction::Uphill, graph.node(sink));
-        let mut best: Option<DelayBounds> = None;
-        loop {
-            let (Some(ahead), Some(behind)) = (forward.next_delay(), backward.next_delay()) else {
-                return best;
-            };
-            if best.is_some_and(|best| (ahead + behind).order() >= best.order()) {
-                return best;
-            }
-            let (expanding, opposite) = match forward.frontier.len() <= backward.frontier.len() {
-                true => (&mut forward, &backward),
-                false => (&mut backward, &forward),
-            };
-            expanding.settle_next(graph, &delays, |node, delay| {
-                if let Some(&rest) = opposite.labels.get(&node) {
-                    let through = delay + rest;
-                    if best.is_none_or(|best| through.order() < best.order()) {
-                        best = Some(through);
-                    }
-                }
-            });
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Direction {
-    Downhill,
-    Uphill,
-}
-
-struct Search {
-    direction: Direction,
-    labels: FxHashMap<NodeId, DelayBounds>,
-    frontier: BinaryHeap<Reverse<SearchEntry>>,
-}
-
-impl Search {
-    fn new(direction: Direction, origin: NodeId) -> Self {
-        let mut search = Self {
-            direction,
-            labels: FxHashMap::default(),
-            frontier: BinaryHeap::new(),
-        };
-        search.relax(origin, DelayBounds::ZERO);
-        search
-    }
-
-    fn relax(&mut self, node: NodeId, delay: DelayBounds) {
-        let improves = self
-            .labels
-            .get(&node)
-            .is_none_or(|label| delay.order() < label.order());
-        if improves {
-            self.labels.insert(node, delay);
-            self.frontier.push(Reverse(SearchEntry::new(delay, node)));
-        }
-    }
-
-    fn next_delay(&mut self) -> Option<DelayBounds> {
-        while let Some(Reverse(entry)) = self.frontier.peek() {
-            let label = self.labels[&entry.node];
-            if label.order() == entry.order {
-                return Some(label);
-            }
-            self.frontier.pop();
-        }
-        None
-    }
-
-    fn settle_next(
-        &mut self,
-        graph: &RoutingGraph,
-        delays: &[Option<DelayBounds>],
-        mut reached: impl FnMut(NodeId, DelayBounds),
-    ) {
-        let Reverse(SearchEntry { node, .. }) = self
-            .frontier
-            .pop()
-            .expect("the expanding side has a frontier");
-        let delay = self.labels[&node];
-        reached(node, delay);
-        let direction = self.direction;
-        let mut relax = |arc: PipArc| {
-            if let Some(pip_delay) = delays[arc.class.index()] {
-                reached(arc.node, delay + pip_delay);
-                self.relax(arc.node, delay + pip_delay);
-            }
-        };
-        match direction {
-            Direction::Downhill => graph
-                .downhill(node)
-                .for_each(|arcs| arcs.iter().for_each(&mut relax)),
-            Direction::Uphill => graph
-                .uphill(node)
-                .for_each(|arcs| arcs.iter().for_each(&mut relax)),
-        }
-    }
-}
-
-/// Delays [`PlacedEstimate::ExactSearch`] has found between two wires at one speed grade,
-/// `None` where no timed path exists.
-#[derive(Debug, Default)]
-pub struct SearchedDelays(Mutex<FxHashMap<(ClasslessPips, WireId, WireId), Option<DelayBounds>>>);
-
-impl SearchedDelays {
-    fn get_or_search(
-        &self,
-        chipdb: &ChipDb,
-        pips: &PipDelays,
-        source: WireId,
-        sink: WireId,
-    ) -> Option<DelayBounds> {
-        let key = (pips.classless, source, sink);
-        let pairs = || {
-            self.0
-                .lock()
-                .expect("no thread panics while it holds the pairs")
-        };
-        let known = pairs().get(&key).copied();
-        known.unwrap_or_else(|| {
-            let delay = pips.pair_delay(chipdb, source, sink);
-            pairs().insert(key, delay);
-            delay
-        })
     }
 }
 
@@ -562,10 +435,8 @@ impl InterconnectModel {
         source: WireId,
         sinks: &[(u32, CellPin, WireId)],
     ) -> Result<Vec<(u32, DelayBounds)>, InterconnectError> {
-        let delays: Vec<Option<DelayBounds>> = sinks
-            .par_iter()
-            .map(|&(_, _, wire)| searched.get_or_search(ctx.chipdb(), &self.pips, source, wire))
-            .collect();
+        let wires: Vec<WireId> = sinks.iter().map(|&(_, _, wire)| wire).collect();
+        let delays = searched.from_source(ctx.chipdb(), &self.pips, source, &wires);
         sinks
             .iter()
             .zip(delays)
