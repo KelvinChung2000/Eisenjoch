@@ -3,7 +3,9 @@
 //! (Silver's Reverse Resumable A*). Between searches the settled distances,
 //! the boundary of tentative labels and the radius persist; a
 //! [`ReverseSearch`] loads the boundary on its first settle and folds the
-//! settled and tentative labels back when it closes.
+//! settled and tentative labels back when it closes. Given the net's
+//! [`ForwardField`], a search pops by d + min(F, cap), which settles towards
+//! the net's tree and keeps every settled d exact.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
@@ -14,6 +16,7 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 
+use super::forward_field::{ForwardField, CAP_DIVISOR};
 use super::reverse_arcs::ReverseArcs;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
@@ -28,6 +31,10 @@ impl FloorPenalty {
         assert!(penalty >= 0, "floor penalty {penalty} is non-negative");
         Self(penalty)
     }
+
+    pub fn get(self) -> DelayT {
+        self.0
+    }
 }
 
 #[cfg(feature = "router-profile")]
@@ -40,7 +47,8 @@ pub struct Footprint {
     pub max_distance: DelayT,
 }
 
-/// The least tentative distance of the reverse search.
+/// The least distance or key among the tentative labels, or `Exhausted`
+/// once none is left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Radius {
     Open(DelayT),
@@ -238,27 +246,43 @@ impl SettledNodes {
     }
 }
 
+/// A tentative label waits as `Capped` in the queue ordered by d, under key
+/// d + cap, or as `Near` in the queue keyed by d + F, once F lies below the cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Label {
-    Tentative(DelayT),
+    Capped(DelayT),
+    Near(DelayT),
     Settled(DelayT),
 }
 
 impl Label {
     fn pack(self) -> u32 {
-        let (distance, settled) = match self {
-            Self::Tentative(distance) => (distance, 0),
-            Self::Settled(distance) => (distance, 1),
+        let (distance, tag) = match self {
+            Self::Capped(distance) => (distance, 0),
+            Self::Near(distance) => (distance, 1),
+            Self::Settled(distance) => (distance, 2),
         };
         let distance = u32::try_from(distance).expect("a cost-to-go distance is non-negative");
-        (distance << 1) | settled
+        assert!(
+            distance < 1 << 30,
+            "a cost-to-go distance {distance} fits in 30 bits"
+        );
+        (distance << 2) | tag
     }
 
     fn unpack(packed: u32) -> Self {
-        let distance = (packed >> 1) as DelayT;
-        match packed & 1 {
-            0 => Self::Tentative(distance),
+        let distance = (packed >> 2) as DelayT;
+        match packed & 3 {
+            0 => Self::Capped(distance),
+            1 => Self::Near(distance),
             _ => Self::Settled(distance),
+        }
+    }
+
+    fn tentative(self) -> Option<DelayT> {
+        match self {
+            Self::Capped(distance) | Self::Near(distance) => Some(distance),
+            Self::Settled(_) => None,
         }
     }
 }
@@ -298,52 +322,122 @@ impl Labels {
     }
 }
 
-/// Tentative labels in [`FrontierEntry`] order. An entry whose node has since
-/// settled or taken a lower label is dropped when it reaches the head.
-#[derive(Default)]
-struct Queue(BinaryHeap<Reverse<FrontierEntry>>);
+/// A tentative label under a fixed order key, compared by `(key, node)` only.
+#[derive(Clone, Copy, Debug)]
+struct Keyed {
+    order: FrontierEntry,
+    distance: DelayT,
+}
 
-impl Queue {
-    fn clear(&mut self) {
-        self.0.clear();
+impl Keyed {
+    fn new(key: DelayT, node: FlatWire, distance: DelayT) -> Self {
+        Self {
+            order: FrontierEntry::new(key, node),
+            distance,
+        }
+    }
+
+    fn key(self) -> DelayT {
+        self.order.distance()
+    }
+
+    fn node(self) -> FlatWire {
+        self.order.node()
+    }
+}
+
+impl PartialEq for Keyed {
+    fn eq(&self, other: &Self) -> bool {
+        self.order == other.order
+    }
+}
+
+impl Eq for Keyed {}
+
+impl PartialOrd for Keyed {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Keyed {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order.cmp(&other.order)
+    }
+}
+
+/// Which queue a tentative node joins: the capped queue, the capped queue
+/// with a field label for a later promotion, or the near queue under d + F.
+enum Class {
+    Capped,
+    Pending(DelayT),
+    Near(DelayT),
+}
+
+/// pi = min(F, cap) over the net's forward field, or 0 without one. Within
+/// one search the cap only rises; the field is settled below it.
+struct Potential<'a> {
+    field: Option<&'a mut ForwardField>,
+    cap: DelayT,
+}
+
+impl Potential<'_> {
+    /// pi(node). Panics unless the field is settled below the cap.
+    fn of(&self, node: FlatWire) -> DelayT {
+        self.field.as_deref().map_or(0, |field| {
+            field
+                .label(node)
+                .map_or(self.cap, |distance| distance.min(self.cap))
+        })
     }
 
     #[inline]
-    fn push(&mut self, entry: FrontierEntry) {
-        self.0.push(Reverse(entry));
-    }
-
-    fn is_live(entry: FrontierEntry, labels: &Labels) -> bool {
-        labels.get(entry.node()) == Some(Label::Tentative(entry.distance()))
-    }
-
-    /// The least live entry, dropping stale ones on the way.
-    fn head(&mut self, labels: &Labels) -> Option<FrontierEntry> {
-        while let Some(&Reverse(entry)) = self.0.peek() {
-            if Self::is_live(entry, labels) {
-                return Some(entry);
-            }
-            self.0.pop();
+    fn class(&self, node: FlatWire) -> Class {
+        let Some(field) = self.field.as_deref() else {
+            return Class::Capped;
+        };
+        match field.label(node) {
+            Some(distance) if distance < self.cap => Class::Near(distance),
+            Some(distance) => Class::Pending(distance),
+            None => Class::Capped,
         }
-        None
+    }
+}
+
+/// The least live entry of the two queues, the order key packed with its node.
+#[derive(Clone, Copy)]
+struct Head {
+    order: FrontierEntry,
+    distance: DelayT,
+    near: bool,
+}
+
+impl Head {
+    fn key(self) -> DelayT {
+        self.order.distance()
     }
 
-    fn pop_head(&mut self) {
-        self.0.pop();
+    fn node(self) -> FlatWire {
+        self.order.node()
     }
+}
 
-    fn live<'a>(&'a self, labels: &'a Labels) -> impl Iterator<Item = FrontierEntry> + 'a {
-        self.0
-            .iter()
-            .map(|&Reverse(entry)| entry)
-            .filter(move |&entry| Self::is_live(entry, labels))
-    }
+/// The capped queue in d order, whose keys all carry the same cap, the near
+/// queue under fixed keys d + F, and the capped nodes with a field label, in
+/// label order. A capped node joins the near queue when the cap passes its
+/// label or the field settles it below the cap, so no key rises in place.
+#[derive(Default)]
+struct Queues {
+    capped: BinaryHeap<Reverse<FrontierEntry>>,
+    near: BinaryHeap<Reverse<Keyed>>,
+    pending: BinaryHeap<Reverse<Keyed>>,
+    promoted: u32,
 }
 
 /// The per-thread arrays one reverse search works in.
 struct Scratch {
     labels: Labels,
-    queue: Queue,
+    queues: Queues,
     settles: Vec<(FlatWire, DelayT)>,
     boundary: Vec<FrontierEntry>,
 }
@@ -367,7 +461,7 @@ impl Scratch {
             ScratchSlot::Idle(scratch) if scratch.labels.stamped.len() == nodes => scratch,
             ScratchSlot::Idle(_) | ScratchSlot::Unallocated => Box::new(Self {
                 labels: Labels::new(nodes),
-                queue: Queue::default(),
+                queues: Queues::default(),
                 settles: Vec::new(),
                 boundary: Vec::new(),
             }),
@@ -384,10 +478,18 @@ impl Scratch {
         });
     }
 
-    fn offer(&mut self, node: FlatWire, distance: DelayT, folded: &SettledNodes) {
+    fn offer(
+        &mut self,
+        node: FlatWire,
+        distance: DelayT,
+        folded: &SettledNodes,
+        potential: &Potential,
+    ) {
         match self.labels.get(node) {
-            Some(Label::Tentative(previous)) if distance < previous => {}
-            Some(Label::Tentative(_) | Label::Settled(_)) => return,
+            Some(label) => match label.tentative() {
+                Some(previous) if distance < previous => {}
+                Some(_) | None => return,
+            },
             None => {
                 if let Some(stored) = folded.get(node) {
                     self.labels.set(node, Label::Settled(stored));
@@ -395,8 +497,90 @@ impl Scratch {
                 }
             }
         }
-        self.labels.set(node, Label::Tentative(distance));
-        self.queue.push(FrontierEntry::new(distance, node));
+        match potential.class(node) {
+            Class::Near(field) => {
+                self.labels.set(node, Label::Near(distance));
+                self.queues
+                    .near
+                    .push(Reverse(Keyed::new(distance + field, node, distance)));
+            }
+            Class::Pending(field) => {
+                self.labels.set(node, Label::Capped(distance));
+                self.queues
+                    .capped
+                    .push(Reverse(FrontierEntry::new(distance, node)));
+                self.queues
+                    .pending
+                    .push(Reverse(Keyed::new(field, node, distance)));
+            }
+            Class::Capped => {
+                self.labels.set(node, Label::Capped(distance));
+                self.queues
+                    .capped
+                    .push(Reverse(FrontierEntry::new(distance, node)));
+            }
+        }
+    }
+
+    /// Move a capped node whose F now lies below the cap to the near queue.
+    fn promote(&mut self, node: FlatWire, field: DelayT) {
+        if let Some(Label::Capped(distance)) = self.labels.get(node) {
+            self.labels.set(node, Label::Near(distance));
+            self.queues
+                .near
+                .push(Reverse(Keyed::new(distance + field, node, distance)));
+            self.queues.promoted += 1;
+        }
+    }
+
+    /// The least live entry under `cap`, dropping stale entries on the way.
+    fn head(&mut self, cap: DelayT) -> Option<Head> {
+        let labels = &self.labels;
+        let queues = &mut self.queues;
+        while let Some(&Reverse(entry)) = queues.capped.peek() {
+            if labels.get(entry.node()) == Some(Label::Capped(entry.distance())) {
+                break;
+            }
+            queues.capped.pop();
+        }
+        while let Some(&Reverse(keyed)) = queues.near.peek() {
+            if labels.get(keyed.node()) == Some(Label::Near(keyed.distance)) {
+                break;
+            }
+            queues.near.pop();
+        }
+        let capped = queues.capped.peek().map(|&Reverse(entry)| Head {
+            order: FrontierEntry::new(entry.distance() + cap, entry.node()),
+            distance: entry.distance(),
+            near: false,
+        });
+        let near = queues.near.peek().map(|&Reverse(keyed)| Head {
+            order: keyed.order,
+            distance: keyed.distance,
+            near: true,
+        });
+        match (capped, near) {
+            (Some(capped), Some(near)) if near.order < capped.order => Some(near),
+            (Some(capped), _) => Some(capped),
+            (None, near) => near,
+        }
+    }
+
+    fn live(&self) -> impl Iterator<Item = FrontierEntry> + '_ {
+        let capped = self
+            .queues
+            .capped
+            .iter()
+            .map(|&Reverse(entry)| entry)
+            .filter(|entry| self.labels.get(entry.node()) == Some(Label::Capped(entry.distance())));
+        let near = self
+            .queues
+            .near
+            .iter()
+            .map(|&Reverse(keyed)| keyed)
+            .filter(|keyed| self.labels.get(keyed.node()) == Some(Label::Near(keyed.distance)))
+            .map(|keyed| FrontierEntry::new(keyed.distance, keyed.node()));
+        capped.chain(near)
     }
 }
 
@@ -414,17 +598,31 @@ impl Drop for Frontier {
 }
 
 impl Frontier {
-    fn load(boundary: &[FrontierEntry], nodes: usize) -> Self {
+    fn load(boundary: &[FrontierEntry], nodes: usize, potential: &Potential) -> Self {
         let mut scratch = Scratch::lend(nodes);
         scratch.labels.begin();
-        scratch.queue.clear();
         scratch.settles.clear();
+        scratch.queues.near.clear();
+        scratch.queues.promoted = 0;
+        let mut capped = std::mem::take(&mut scratch.queues.capped).into_vec();
+        let mut pending = std::mem::take(&mut scratch.queues.pending).into_vec();
+        capped.clear();
+        pending.clear();
         for &entry in boundary {
             scratch
                 .labels
-                .set(entry.node(), Label::Tentative(entry.distance()));
-            scratch.queue.push(entry);
+                .set(entry.node(), Label::Capped(entry.distance()));
+            capped.push(Reverse(entry));
+            match potential.class(entry.node()) {
+                Class::Capped => {}
+                Class::Pending(field) => {
+                    pending.push(Reverse(Keyed::new(field, entry.node(), entry.distance())))
+                }
+                Class::Near(_) => panic!("a search loads its boundary before the cap rises"),
+            }
         }
+        scratch.queues.capped = BinaryHeap::from(capped);
+        scratch.queues.pending = BinaryHeap::from(pending);
         Self {
             scratch: Some(scratch),
         }
@@ -445,28 +643,55 @@ impl Frontier {
     fn settled(&self, node: FlatWire, folded: &SettledNodes) -> Option<DelayT> {
         match self.scratch().labels.get(node) {
             Some(Label::Settled(distance)) => Some(distance),
-            Some(Label::Tentative(_)) => None,
+            Some(Label::Capped(_) | Label::Near(_)) => None,
             None => folded.get(node),
         }
     }
 
-    fn settle_next(&mut self) -> Option<FrontierEntry> {
+    fn settle_next(&mut self, cap: DelayT) -> Option<Head> {
         let scratch = self.scratch_mut();
-        let entry = scratch.queue.head(&scratch.labels)?;
+        let head = scratch.head(cap)?;
+        if head.near {
+            scratch.queues.near.pop();
+        } else {
+            scratch.queues.capped.pop();
+        }
         scratch
             .labels
-            .set(entry.node(), Label::Settled(entry.distance()));
-        scratch.queue.pop_head();
-        scratch.settles.push((entry.node(), entry.distance()));
-        Some(entry)
+            .set(head.node(), Label::Settled(head.distance));
+        scratch.settles.push((head.node(), head.distance));
+        Some(head)
     }
 
-    fn radius(&mut self) -> Radius {
+    fn head(&mut self, cap: DelayT) -> Option<Head> {
+        self.scratch_mut().head(cap)
+    }
+
+    /// Raise the cap to `least_key` / [`CAP_DIVISOR`] when that is higher,
+    /// settling the field below it and promoting each capped node it passes.
+    fn raise(&mut self, ctx: &Context, potential: &mut Potential, least_key: DelayT) -> bool {
+        let Some(field) = potential.field.as_deref_mut() else {
+            return false;
+        };
+        let cap = least_key / CAP_DIVISOR;
+        if cap <= potential.cap {
+            return false;
+        }
         let scratch = self.scratch_mut();
-        scratch
-            .queue
-            .head(&scratch.labels)
-            .map_or(Radius::Exhausted, |entry| Radius::Open(entry.distance()))
+        field.settle_below(ctx, cap, |node, distance| scratch.promote(node, distance));
+        while let Some(&Reverse(pending)) = scratch.queues.pending.peek() {
+            if pending.key() >= cap {
+                break;
+            }
+            scratch.queues.pending.pop();
+            scratch.promote(pending.node(), pending.key());
+        }
+        potential.cap = cap;
+        true
+    }
+
+    fn promoted(&self) -> u32 {
+        self.scratch().queues.promoted
     }
 
     fn relax_uphill(
@@ -476,18 +701,21 @@ impl Frontier {
         arrival: DelayT,
         node: FlatWire,
         folded: &SettledNodes,
+        potential: &Potential,
     ) {
         let scratch = self.scratch_mut();
         arcs.for_each_uphill(node, bbox, |source, cost| {
-            scratch.offer(source, arrival + cost, folded);
+            scratch.offer(source, arrival + cost, folded, potential);
         });
     }
 
     fn fold(mut self, folded: &SettledNodes) -> (SettledNodes, Box<[FrontierEntry]>) {
         let scratch = self.scratch_mut();
         let settled = folded.merged(&mut scratch.settles);
-        scratch.boundary.clear();
-        scratch.boundary.extend(scratch.queue.live(&scratch.labels));
+        let mut boundary = std::mem::take(&mut scratch.boundary);
+        boundary.clear();
+        boundary.extend(scratch.live());
+        scratch.boundary = boundary;
         (settled, Box::from(scratch.boundary.as_slice()))
     }
 }
@@ -540,25 +768,42 @@ impl CostToGo {
         self.settled.len()
     }
 
-    /// Open the reverse search for one forward search. The boundary is not
-    /// loaded until the first [`ReverseSearch::settle_next`].
-    pub fn reverse_search<'a>(&'a mut self, ctx: &'a Context) -> ReverseSearch<'a> {
-        let radius = self.radius;
+    /// Open the reverse search for one forward search, directed by `field`
+    /// when given. The boundary is not loaded until the first
+    /// [`ReverseSearch::settle_next`]. Panics if `field` covers another box.
+    pub fn reverse_search<'a>(
+        &'a mut self,
+        ctx: &'a Context,
+        field: Option<&'a mut ForwardField>,
+    ) -> ReverseSearch<'a> {
+        if let Some(field) = &field {
+            assert_eq!(
+                field.bbox(),
+                &self.bbox,
+                "a forward field directs only a reverse search in its own box"
+            );
+        }
+        let least_key = self.radius;
         ReverseSearch {
             ctx,
             cost_to_go: self,
             frontier: None,
-            radius,
+            potential: Potential { field, cap: 0 },
+            least_key,
         }
     }
 
-    fn load_frontier(&self, ctx: &Context, radius: DelayT) -> Frontier {
+    fn load_frontier(&self, ctx: &Context, potential: &Potential) -> Frontier {
         assert_eq!(
             least_distance(&self.boundary),
-            Radius::Open(radius),
+            self.radius,
             "the radius is the least boundary distance"
         );
-        Frontier::load(&self.boundary, ctx.chipdb().flat_wires().len())
+        assert_eq!(
+            potential.cap, 0,
+            "a search loads its boundary before the cap rises"
+        );
+        Frontier::load(&self.boundary, ctx.chipdb().flat_wires().len(), potential)
     }
 
     #[cfg(feature = "router-profile")]
@@ -590,15 +835,19 @@ impl CostToGo {
     }
 
     /// Lower bound on the nRoute cost from `node` to the sink: the settled
-    /// distance, else the frontier radius, else [`UNREACHABLE`].
+    /// distance, else [`Self::unsettled_bound`].
     pub fn lower_bound(&self, ctx: &Context, node: WireId) -> DelayT {
-        match (
-            self.settled.get(ctx.chipdb().flat_wires().flat(node)),
-            self.radius,
-        ) {
-            (Some(distance), _) => distance,
-            (None, Radius::Open(radius)) => radius,
-            (None, Radius::Exhausted) => UNREACHABLE,
+        self.settled
+            .get(ctx.chipdb().flat_wires().flat(node))
+            .unwrap_or_else(|| self.unsettled_bound())
+    }
+
+    /// Lower bound on the distance of every unsettled node: the least boundary
+    /// distance, else [`UNREACHABLE`]. Settled distances may exceed it.
+    pub fn unsettled_bound(&self) -> DelayT {
+        match self.radius {
+            Radius::Open(radius) => radius,
+            Radius::Exhausted => UNREACHABLE,
         }
     }
 }
@@ -608,7 +857,8 @@ pub struct ReverseSearch<'a> {
     ctx: &'a Context,
     cost_to_go: &'a mut CostToGo,
     frontier: Option<Frontier>,
-    radius: Radius,
+    potential: Potential<'a>,
+    least_key: Radius,
 }
 
 impl ReverseSearch<'_> {
@@ -616,8 +866,29 @@ impl ReverseSearch<'_> {
         &self.cost_to_go.bbox
     }
 
-    pub fn radius(&self) -> Radius {
-        self.radius
+    /// The least key d + pi among the tentative labels. An unsettled node u
+    /// has d(u) >= least key - pi(u).
+    pub fn least_key(&self) -> Radius {
+        self.least_key
+    }
+
+    /// The cap on pi, so pi(u) <= min(cap, F(u)) for every node u.
+    pub fn potential_cap(&self) -> DelayT {
+        self.potential.cap
+    }
+
+    /// Capped nodes this search moved to the near queue as the cap passed F.
+    pub fn promoted(&self) -> u32 {
+        self.frontier.as_ref().map_or(0, Frontier::promoted)
+    }
+
+    /// Nodes the directing field has settled since it was made.
+    #[cfg(feature = "router-profile")]
+    pub fn field_settles(&self) -> u64 {
+        self.potential
+            .field
+            .as_deref()
+            .map_or(0, ForwardField::settles)
     }
 
     /// The reverse-search node of `canonical`, a canonical wire.
@@ -631,36 +902,58 @@ impl ReverseSearch<'_> {
             Some(frontier) => frontier.settled(node, folded),
             None => folded.get(node),
         };
-        match (settled, self.radius) {
+        match (settled, self.least_key) {
             (Some(distance), _) => Reach::Settled(distance),
             (None, Radius::Open(_)) => Reach::BeyondRadius,
             (None, Radius::Exhausted) => Reach::Unreachable,
         }
     }
 
-    /// Settle the nearest tentative node and return it with its distance,
-    /// or `None` once the box is exhausted.
+    /// Settle the tentative node of least key and return it with its
+    /// distance, or `None` once the box is exhausted.
     pub fn settle_next(&mut self) -> Option<(FlatWire, DelayT)> {
-        let Radius::Open(radius) = self.radius else {
+        let Radius::Open(least_key) = self.least_key else {
             return None;
         };
         let ctx = self.ctx;
         let cost_to_go = &*self.cost_to_go;
+        let potential = &mut self.potential;
         let frontier = self
             .frontier
-            .get_or_insert_with(|| cost_to_go.load_frontier(ctx, radius));
-        let entry = frontier
-            .settle_next()
-            .expect("an open radius belongs to a live frontier entry");
+            .get_or_insert_with(|| cost_to_go.load_frontier(ctx, potential));
+        let head = frontier
+            .settle_next(potential.cap)
+            .expect("an open least key belongs to a live frontier entry");
+        assert_eq!(head.key(), least_key, "the settle pops the least key");
+        assert_eq!(
+            head.key(),
+            head.distance + potential.of(head.node()),
+            "{:?} settles under its key d + pi",
+            head.node()
+        );
         frontier.relax_uphill(
             ctx.reverse_arcs(),
             &cost_to_go.bbox,
-            entry.distance() + cost_to_go.floor_penalty.0,
-            entry.node(),
+            head.distance + cost_to_go.floor_penalty.0,
+            head.node(),
             &cost_to_go.settled,
+            potential,
         );
-        self.radius = frontier.radius();
-        Some((entry.node(), entry.distance()))
+        let mut next = frontier.head(potential.cap);
+        if let Some(least) = next {
+            if frontier.raise(ctx, potential, least.key()) {
+                next = frontier.head(potential.cap);
+            }
+        }
+        self.least_key = next.map_or(Radius::Exhausted, |least| {
+            assert!(
+                least.key() >= least_key,
+                "the least key {} never falls below a settled key {least_key}",
+                least.key()
+            );
+            Radius::Open(least.key())
+        });
+        Some((head.node(), head.distance))
     }
 
     /// Fold what this search settled into the compact store and keep its
@@ -668,7 +961,7 @@ impl ReverseSearch<'_> {
     pub fn close(self) {
         if let Some(frontier) = self.frontier {
             let (settled, boundary) = frontier.fold(&self.cost_to_go.settled);
-            self.cost_to_go.radius = self.radius;
+            self.cost_to_go.radius = least_distance(&boundary);
             self.cost_to_go.settled = settled;
             self.cost_to_go.boundary = boundary;
         }

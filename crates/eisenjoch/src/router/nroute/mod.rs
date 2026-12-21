@@ -2,6 +2,7 @@
 //! Every net is replanned each pass until no node is overused, then the plans are bound.
 
 pub mod cost_to_go;
+pub mod forward_field;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 mod repair;
@@ -35,6 +36,7 @@ use super::search::astar::{
 };
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
+use forward_field::ForwardField;
 pub use repair::TimingRepair;
 pub use trial_routes::{
     optimise_with_trial_routes, TrialRouteCfg, TrialRouteOutcome, TrialRouteStats,
@@ -381,7 +383,8 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
 
 /// A* from `src_wires` to the sink of `cost_to_go` inside its box, under the
 /// negotiation costs in `state`, with the delay term of every edge scaled by
-/// `weight`. `cost_to_go` settles only as far as the search needs it.
+/// `weight`. `cost_to_go` settles only as far as the search needs it, towards
+/// `src_wires` when `field` holds them.
 ///
 /// The search has no visit cap, so `None` means no path inside the box.
 pub fn astar_route_nroute(
@@ -391,11 +394,15 @@ pub fn astar_route_nroute(
     state: &NRouteState,
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
+    field: Option<&mut ForwardField>,
 ) -> Option<Vec<PipId>> {
     let growth = TreeGrowth::Free;
-    astar_from_tree(ctx, src_wires, net_idx, state, cost_to_go, weight, &growth)
+    astar_from_tree(
+        ctx, src_wires, net_idx, state, cost_to_go, weight, &growth, field,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn astar_from_tree(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
@@ -404,6 +411,7 @@ fn astar_from_tree(
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
     growth: &TreeGrowth,
+    field: Option<&mut ForwardField>,
 ) -> Option<Vec<PipId>> {
     let bbox = *cost_to_go.bbox();
     let costs = NRouteCostModel {
@@ -415,7 +423,7 @@ fn astar_from_tree(
     };
     #[cfg(feature = "router-profile")]
     let start = Instant::now();
-    let result = two_heap_search(ctx, &costs, src_wires, cost_to_go);
+    let result = two_heap_search(ctx, &costs, src_wires, cost_to_go, field);
     #[cfg(feature = "router-profile")]
     profile::record_forward_search(
         ctx,
@@ -496,15 +504,16 @@ fn device_box(ctx: &Context) -> BoundingBox {
 }
 
 /// A* from `src_wires` to `sink_wire` in the region of `sink`. A sink still
-/// searching `net_box` moves to the whole device the first time the box holds
-/// no path, so `None` means no path on the device.
+/// searching the box of `field` moves to the whole device the first time the
+/// box holds no path, so `None` means no path on the device. Only a search in
+/// the box is directed by `field`, which is no lower bound outside it.
 #[allow(clippy::too_many_arguments)]
 fn route_sink(
     ctx: &Context,
     src_wires: &FxHashSet<WireId>,
     net_idx: NetId,
     state: &NRouteState,
-    net_box: BoundingBox,
+    field: &mut ForwardField,
     sink_wire: WireId,
     weight: DelayWeight,
     growth: &TreeGrowth,
@@ -515,22 +524,42 @@ fn route_sink(
             panic!("signal net {net_idx:?} has a constant sink entry for {sink_wire:?}")
         }
         SinkCostToGo::Device(cost_to_go) => {
-            return astar_from_tree(ctx, src_wires, net_idx, state, cost_to_go, weight, growth)
+            return astar_from_tree(
+                ctx, src_wires, net_idx, state, cost_to_go, weight, growth, None,
+            )
         }
         SinkCostToGo::NetBox(cost_to_go) => {
             assert_eq!(
-                *cost_to_go.bbox(),
-                net_box,
+                cost_to_go.bbox(),
+                field.bbox(),
                 "the box of net {net_idx:?} is fixed while it routes"
             );
-            astar_from_tree(ctx, src_wires, net_idx, state, cost_to_go, weight, growth)
+            astar_from_tree(
+                ctx,
+                src_wires,
+                net_idx,
+                state,
+                cost_to_go,
+                weight,
+                growth,
+                Some(field),
+            )
         }
     };
     if in_box.is_some() {
         return in_box;
     }
     let mut device = CostToGo::new(ctx, sink_wire, device_box(ctx), floor_penalty(&state.cfg));
-    let path = astar_from_tree(ctx, src_wires, net_idx, state, &mut device, weight, growth);
+    let path = astar_from_tree(
+        ctx,
+        src_wires,
+        net_idx,
+        state,
+        &mut device,
+        weight,
+        growth,
+        None,
+    );
     *sink = SinkCostToGo::Device(device);
     path
 }
@@ -581,6 +610,11 @@ fn compute_route_nroute(
         }
         SinkOrder::Criticality | SinkOrder::User => TreeGrowth::Free,
     };
+    let mut field = (const_val == 0).then(|| {
+        let mut field = ForwardField::new(ctx, bbox, floor_penalty(&state.cfg));
+        field.grow(ctx, tree_wires.iter().copied());
+        field
+    });
     for sink_wire in sinks {
         if tree_wires.contains(&sink_wire)
             || (const_val != 0 && source_wire_const_value(ctx, sink_wire) == const_val)
@@ -607,7 +641,9 @@ fn compute_route_nroute(
                     &tree_wires,
                     net,
                     state,
-                    bbox,
+                    field
+                        .as_mut()
+                        .expect("a signal net routes with a forward field"),
                     sink_wire,
                     weight,
                     &growth,
@@ -641,6 +677,9 @@ fn compute_route_nroute(
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(path_wires(chipdb, &pips));
+        if let Some(field) = &mut field {
+            field.grow(ctx, path_wires(chipdb, &pips));
+        }
         growth.extend(ctx, &pips);
         sink_routes.push(SinkRoute { sink_wire, pips });
     }

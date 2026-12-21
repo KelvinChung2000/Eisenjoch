@@ -5,7 +5,7 @@
 //!   EISENJOCH_PROFILE_PLACEMENT=<checkpoint>, written by HeAP when absent
 //!   EISENJOCH_PROFILE_CONSTIDS=<constids.inc> the chipdb was built with, when not the compiled-in one
 //!   EISENJOCH_PROFILE_FOOTPRINT=1 writes the cost-to-go and allocator footprint after every pass
-//!   EISENJOCH_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and asserts equal cost
+//!   EISENJOCH_PROFILE_NEAREST_RERUN=1 re-runs every search with h capped at the nearest source and the least unsettled distance, and asserts equal cost
 //!   EISENJOCH_PROFILE_RIPUP=every|overused reroutes every connection or only overused ones each pass
 
 use eisenjoch::checkpoint::{self, Checkpoint};
@@ -226,12 +226,12 @@ fn write_net_pips(ctx: &Context, out: &Path) {
 
 fn write_profile(profile: &Profile, out: &Path) {
     let mut file = create(out, "searches.csv");
-    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,group_moves,nearest_source_cost").unwrap();
+    writeln!(file, "kind,iteration,net,sink,sources,source_digest,path_digest,path_pips,manhattan,pops,pushes,expanded,stale_pops,source_estimate,reached_cost,reached_penalty,exit,reached_wires,ns,reverse_settled,reverse_known,reverse_ns,group_moves,nearest_source_cost,reverse_promoted,field_settled").unwrap();
     for r in &profile.searches {
         let c = r.counters;
         writeln!(
             file,
-            "{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{},{},{}",
+            "{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:?},{},{},{},{},{},{},{},{},{}",
             r.kind,
             r.iteration,
             r.net.raw(),
@@ -255,7 +255,9 @@ fn write_profile(profile: &Profile, out: &Path) {
             r.reverse.known,
             r.reverse.elapsed.as_nanos(),
             c.group_moves,
-            r.nearest_source_cost.unwrap_or(-1)
+            r.nearest_source_cost.unwrap_or(-1),
+            c.reverse_promoted,
+            c.field_settled
         )
         .unwrap();
     }

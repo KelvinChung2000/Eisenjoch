@@ -8,6 +8,7 @@ use eisenjoch::netlist::NetId;
 use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
+use eisenjoch::router::nroute::forward_field::ForwardField;
 use eisenjoch::router::nroute::reverse_arcs::ReverseArcs;
 use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState, NetMargins,
@@ -42,6 +43,7 @@ fn route_nroute(
         state,
         &mut cost_to_go,
         DelayWeight::UNIT,
+        None,
     )
 }
 
@@ -511,6 +513,7 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
         &state,
         &mut cost_to_go,
         DelayWeight::UNIT,
+        None,
     )
     .expect("the sink is reachable from its uphill chain");
     let floor = (state.cfg.base_cost * 100.0) as DelayT;
@@ -523,7 +526,7 @@ fn cost_to_go_of_the_source_is_the_uncongested_path_cost(
 
 /// Settle `cost_to_go` until `stop` is settled, or exhaust it for `None`.
 fn settle_until(ctx: &Context, cost_to_go: &mut CostToGo, stop: Option<WireId>) -> usize {
-    let mut reverse = cost_to_go.reverse_search(ctx);
+    let mut reverse = cost_to_go.reverse_search(ctx, None);
     let stop = stop.map(|wire| reverse.node(wire));
     let mut settled = 0;
     while stop.is_none_or(|node| !matches!(reverse.reach(node), Reach::Settled(_))) {
@@ -589,7 +592,7 @@ fn reverse_search_split_by_a_close_settles_in_one_shot_order(
     let (_, sink) = source_and_sink(&ctx, source_rank, 3);
     let penalty = floor_penalty(&state.cfg);
     let settle = |cost_to_go: &mut CostToGo, limit: usize| {
-        let mut reverse = cost_to_go.reverse_search(&ctx);
+        let mut reverse = cost_to_go.reverse_search(&ctx, None);
         let settled: Vec<_> = std::iter::from_fn(|| reverse.settle_next())
             .take(limit)
             .collect();
@@ -611,6 +614,207 @@ fn reverse_search_split_by_a_close_settles_in_one_shot_order(
     settled.extend(settle(&mut resumed, usize::MAX));
 
     assert_eq!(settled, expected);
+}
+
+fn field_of(ctx: &Context, bbox: BoundingBox, tree: &FxHashSet<WireId>) -> ForwardField {
+    let mut field = ForwardField::new(ctx, bbox, floor_penalty(&NRouteCfg::default().negotiation));
+    field.grow(ctx, tree.iter().copied());
+    field
+}
+
+/// The canonical wires exactly `hops` pips uphill of `sink`, in wire order.
+fn uphill_of(ctx: &Context, sink: WireId, hops: usize) -> Vec<WireId> {
+    let chipdb = ctx.chipdb();
+    let mut seen: FxHashSet<WireId> = wire_set(&[sink]);
+    let mut level = vec![sink];
+    for _ in 0..hops {
+        let mut next = Vec::new();
+        for &wire in &level {
+            chipdb.pips_uphill_cb(wire, |pip| {
+                let driver = chipdb.canonical_wire(chipdb.pip_src_wire(pip));
+                if seen.insert(driver) {
+                    next.push(driver);
+                }
+            });
+        }
+        level = next;
+    }
+    level.sort_by_key(|wire| wire.raw());
+    level
+}
+
+#[rstest]
+fn a_directed_reverse_search_keeps_every_settled_distance_exact(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(4, 6)] hops: usize,
+) {
+    let ctx = common::make_example_context();
+    let chipdb = ctx.chipdb();
+    let state = nroute_state(&NRouteCfg::default());
+    let (_, sink) = source_and_sink(&ctx, source_rank, 3);
+    let bbox = full_device(&ctx);
+    let penalty = floor_penalty(&state.cfg);
+    let mut exhausted = CostToGo::new(&ctx, sink, bbox, penalty);
+    settle_until(&ctx, &mut exhausted, None);
+    let far = uphill_of(&ctx, sink, hops);
+    let near = uphill_of(&ctx, sink, hops - 2);
+    let farther = uphill_of(&ctx, sink, hops + 2);
+    let pick = |level: &[WireId], rank: usize| level[rank % level.len()];
+    let first = wire_set(&[pick(&far, 0)]);
+    let grown = wire_set(&[pick(&far, 0), pick(&near, near.len() / 2)]);
+    let changed = wire_set(&[pick(&farther, farther.len() - 1)]);
+
+    let mut directed = CostToGo::new(&ctx, sink, bbox, penalty);
+    let mut search = |sources: &FxHashSet<WireId>, field: &mut ForwardField| {
+        astar_route_nroute(
+            &ctx,
+            sources,
+            NetId::from_raw(0),
+            &state,
+            &mut directed,
+            DelayWeight::UNIT,
+            Some(field),
+        )
+        .expect("every source lies uphill of the sink");
+        let reverse = directed.reverse_search(&ctx, None);
+        let settled: Vec<(WireId, DelayT)> = chipdb
+            .wires()
+            .filter(|&wire| chipdb.canonical_wire(wire) == wire)
+            .filter_map(|wire| match reverse.reach(reverse.node(wire)) {
+                Reach::Settled(distance) => Some((wire, distance)),
+                Reach::BeyondRadius | Reach::Unreachable => None,
+            })
+            .collect();
+        reverse.close();
+        assert!(!settled.is_empty(), "the search settles the sink");
+        for (wire, distance) in settled {
+            assert_eq!(
+                distance,
+                exhausted.lower_bound(&ctx, wire),
+                "settled distance of {wire:?}"
+            );
+        }
+    };
+    let mut field = field_of(&ctx, bbox, &first);
+    search(&first, &mut field);
+    field.grow(&ctx, grown.iter().copied());
+    search(&grown, &mut field);
+    drop(field);
+    let mut field = field_of(&ctx, bbox, &changed);
+    search(&changed, &mut field);
+}
+
+#[rstest]
+#[case::example_arch(common::make_example_context)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+#[case::xc7a50t(common::xc7a50t)]
+fn an_exhausted_directed_reverse_search_raises_its_cap_and_settles_every_distance(
+    #[case] context: fn() -> Context,
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(4, 6)] hops: usize,
+) {
+    let ctx = context();
+    let state = nroute_state(&NRouteCfg::default());
+    let (_, sink) = source_and_sink(&ctx, source_rank, 1);
+    let bbox = full_device(&ctx);
+    let penalty = floor_penalty(&state.cfg);
+    let mut undirected = CostToGo::new(&ctx, sink, bbox, penalty);
+    settle_until(&ctx, &mut undirected, None);
+    let tree = wire_set(&uphill_of(&ctx, sink, hops)[..1]);
+    let mut field = field_of(&ctx, bbox, &tree);
+    let mut directed = CostToGo::new(&ctx, sink, bbox, penalty);
+    let mut reverse = directed.reverse_search(&ctx, Some(&mut field));
+    let mut cap = 0;
+    while reverse.settle_next().is_some() {
+        cap = cap.max(reverse.potential_cap());
+    }
+    reverse.close();
+    assert!(cap > 0, "the cap rises while the search settles");
+    for wire in ctx.chipdb().wires() {
+        assert_eq!(
+            directed.lower_bound(&ctx, wire),
+            undirected.lower_bound(&ctx, wire),
+            "distance of {wire:?}"
+        );
+    }
+}
+
+#[rstest]
+fn a_sink_outside_the_field_box_routes_undirected_on_the_device(
+    #[values(10, 300, 1_500)] source_rank: usize,
+) {
+    let ctx = common::make_example_context();
+    let chipdb = ctx.chipdb();
+    let state = nroute_state(&NRouteCfg::default());
+    let (source, sink) = source_and_sink(&ctx, source_rank, 6);
+    let sources = wire_set(&[source]);
+    let (x, y) = chipdb.tile_xy(source.tile());
+    let source_tile = BoundingBox {
+        x0: x,
+        y0: y,
+        x1: x,
+        y1: y,
+    };
+    let penalty = floor_penalty(&state.cfg);
+    let mut field = field_of(&ctx, source_tile, &sources);
+    let route = |cost_to_go: &mut CostToGo, field: Option<&mut ForwardField>| {
+        astar_route_nroute(
+            &ctx,
+            &sources,
+            NetId::from_raw(0),
+            &state,
+            cost_to_go,
+            DelayWeight::UNIT,
+            field,
+        )
+    };
+    let in_box = route(
+        &mut CostToGo::new(&ctx, sink, source_tile, penalty),
+        Some(&mut field),
+    );
+    assert_eq!(in_box, None, "the source tile holds no path to the sink");
+
+    let device = full_device(&ctx);
+    let path = route(&mut CostToGo::new(&ctx, sink, device, penalty), None)
+        .expect("the device holds a path to the sink");
+    let model = Dijkstra {
+        state: &state,
+        bbox: device,
+    };
+    let dijkstra = astar_search(
+        &ctx,
+        &model,
+        &sources,
+        sink,
+        &AStarOptions {
+            visit_limit: VisitBudget::Unbounded,
+            ..AStarOptions::default()
+        },
+    );
+    let cost: PathCost = path
+        .iter()
+        .map(|&pip| {
+            PathCost::from(model.pip_cost(&ctx, pip))
+                + PathCost::from(model.wire_penalty(&ctx, chipdb.pip_dst_wire(pip)))
+        })
+        .sum();
+    assert_eq!(cost, dijkstra.trace.best_score);
+}
+
+#[test]
+#[should_panic(expected = "a forward field directs only a reverse search in its own box")]
+fn a_field_directs_no_reverse_search_in_another_box() {
+    let ctx = common::make_example_context();
+    let (source, sink) = source_and_sink(&ctx, 10, 3);
+    let device = full_device(&ctx);
+    let inner = BoundingBox {
+        x1: device.x1 - 1,
+        ..device
+    };
+    let mut field = field_of(&ctx, inner, &wire_set(&[source]));
+    let penalty = floor_penalty(&NRouteCfg::default().negotiation);
+    let mut cost_to_go = CostToGo::new(&ctx, sink, device, penalty);
+    let _ = cost_to_go.reverse_search(&ctx, Some(&mut field));
 }
 
 struct Dijkstra<'a> {
@@ -638,6 +842,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     #[values(10, 300, 1_500)] source_rank: usize,
     #[values(1, 3, 6)] hops: usize,
     #[values(false, true)] resumed: bool,
+    #[values(false, true)] directed: bool,
 ) {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
@@ -646,6 +851,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     let sources = wire_set(&[source]);
     let bbox = full_device(&ctx);
     let penalty = floor_penalty(&state.cfg);
+    let mut field = directed.then(|| field_of(&ctx, bbox, &sources));
     let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
     let uncongested = astar_route_nroute(
         &ctx,
@@ -654,6 +860,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
         &state,
         &mut cost_to_go,
         DelayWeight::UNIT,
+        field.as_mut(),
     )
     .expect("the sink is reachable from its uphill chain");
     for &pip in &uncongested {
@@ -672,6 +879,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
         &state,
         &mut cost_to_go,
         DelayWeight::UNIT,
+        field.as_mut(),
     );
     let model = Dijkstra {
         state: &state,

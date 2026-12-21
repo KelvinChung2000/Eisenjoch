@@ -1,8 +1,8 @@
 //! nRoute's forward A*, with the sink's reverse cost-to-go extended only as
 //! far as the search needs. Arrivals at settled nodes wait in the main heap
-//! under g + d. Arrivals at unsettled nodes share h = radius, so one group
-//! heap orders them by g. The reverse search settles while the group's least
-//! g + radius is below the main heap's least key.
+//! under g + d. An arrival at an unsettled node u costs at least
+//! g + K - pi(u) >= K + max(0, g - cap), where K is the reverse least key, so one
+//! group heap orders them by g. The reverse search settles while that bound leads.
 //!
 //! Every key the search keeps is a canonical wire, so its per-node state is
 //! one thread-local slot per flat wire, stamped with the search's epoch. A
@@ -19,6 +19,7 @@ use crate::common::DelayT;
 use crate::context::Context;
 
 use super::cost_to_go::{CostToGo, Radius, Reach, ReverseSearch};
+use super::forward_field::ForwardField;
 use crate::router::search::astar::{AStarExit, PathCost, PathCostModel};
 
 #[derive(Clone, Copy)]
@@ -235,15 +236,17 @@ impl<M: PathCostModel> Search<'_, M> {
     }
 
     fn group_leads(&mut self, reverse: &ReverseSearch) -> bool {
-        let Radius::Open(radius) = reverse.radius() else {
+        let Radius::Open(least_key) = reverse.least_key() else {
             return false;
         };
         let Some(score) = self.least_waiting_score() else {
             return false;
         };
+        let beyond_cap = (score - PathCost::from(reverse.potential_cap())).max(0);
+        let bound = PathCost::from(least_key).saturating_add(beyond_cap);
         self.main
             .peek()
-            .is_none_or(|ranked| score.saturating_add(PathCost::from(radius)) < ranked.estimate)
+            .is_none_or(|ranked| bound < ranked.estimate)
     }
 
     fn settle_while_group_leads(&mut self, reverse: &mut ReverseSearch) {
@@ -270,7 +273,7 @@ impl<M: PathCostModel> Search<'_, M> {
                     }
                 }
             }
-            if reverse.radius() == Radius::Exhausted {
+            if reverse.least_key() == Radius::Exhausted {
                 for Reverse((_, node)) in self.group.drain() {
                     self.visits
                         .get_mut(node)
@@ -333,21 +336,29 @@ impl<M: PathCostModel> Search<'_, M> {
 }
 
 /// A* from `sources` to the sink of `cost_to_go` inside its box, under the
-/// edge costs of `model`; `cost_to_go` supplies h, so `model`'s heuristic is
-/// unused. Optimal because h = min(d, radius) is consistent at every step and
-/// only grows. Panics unless `model`'s one box is the box of `cost_to_go` and
-/// every source is a canonical wire.
+/// edge costs of `model`, with the reverse search directed by `field` when
+/// given. Optimal because d is consistent and every arrival leaves the group
+/// only once its lower bound no longer leads. Panics unless `model`'s box is
+/// that of `cost_to_go`, every source is canonical and `field` holds them all.
 pub fn two_heap_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
     sources: &FxHashSet<WireId>,
     cost_to_go: &mut CostToGo,
+    field: Option<&mut ForwardField>,
 ) -> ForwardResult {
     assert_eq!(
         model.bboxes(),
         std::slice::from_ref(cost_to_go.bbox()),
         "the forward search keeps to the box of its cost-to-go"
     );
+    if let Some(field) = &field {
+        assert_eq!(
+            field.seeds(),
+            sources.len(),
+            "the forward field holds every source at 0"
+        );
+    }
     let sink = cost_to_go.sink();
     if sources.contains(&sink) {
         return ForwardResult {
@@ -363,7 +374,7 @@ pub fn two_heap_search<M: PathCostModel>(
     }
     VISITS.with_borrow_mut(|visits| {
         visits.begin(ctx.chipdb().flat_wires().len());
-        search(ctx, model, sources, cost_to_go, visits)
+        search(ctx, model, sources, cost_to_go, field, visits)
     })
 }
 
@@ -372,11 +383,14 @@ fn search<M: PathCostModel>(
     model: &M,
     sources: &FxHashSet<WireId>,
     cost_to_go: &mut CostToGo,
+    field: Option<&mut ForwardField>,
     visits: &mut Visits,
 ) -> ForwardResult {
     let chipdb = ctx.chipdb();
     let sink = cost_to_go.sink();
-    let mut reverse = cost_to_go.reverse_search(ctx);
+    #[cfg(feature = "router-profile")]
+    let field_settles = field.as_deref().map_or(0, ForwardField::settles);
+    let mut reverse = cost_to_go.reverse_search(ctx, field);
     let sink_node = reverse.node(sink);
     let mut search = Search {
         ctx,
@@ -405,7 +419,7 @@ fn search<M: PathCostModel>(
         search.visits.record(arrival.node, source, arrival, None);
         #[cfg(feature = "router-profile")]
         {
-            let estimate = match (reverse.reach(arrival.node), reverse.radius()) {
+            let estimate = match (reverse.reach(arrival.node), reverse.least_key()) {
                 (Reach::Settled(distance), _) => distance,
                 (Reach::BeyondRadius, Radius::Open(radius)) => radius,
                 (Reach::BeyondRadius, Radius::Exhausted) | (Reach::Unreachable, _) => {
@@ -460,11 +474,21 @@ fn search<M: PathCostModel>(
     };
     let path = reached.map(|_| search.path_to(&reverse, sink_node));
     #[cfg(feature = "router-profile")]
+    {
+        search.counters.reverse_promoted = reverse.promoted();
+        search.counters.field_settled = u32::try_from(reverse.field_settles() - field_settles)
+            .expect("one search settles fewer than 2^32 field nodes");
+    }
+    #[cfg(feature = "router-profile")]
     let closing = std::time::Instant::now();
     reverse.close();
     #[cfg(feature = "router-profile")]
     {
         search.counters.reverse_elapsed += closing.elapsed();
+        search.counters.rerun_cap = search
+            .counters
+            .source_estimate
+            .min(PathCost::from(cost_to_go.unsettled_bound()));
         if let Some(arrival) = reached {
             search.counters.reached_cost = arrival.cost;
             search.counters.reached_penalty = arrival.penalty;

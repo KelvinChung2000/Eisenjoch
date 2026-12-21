@@ -80,6 +80,7 @@ fn search(ctx: &Context, kernel: Kernel, src: WireId, dst: WireId) -> Option<Vec
                 &state,
                 &mut cost_to_go,
                 DelayWeight::UNIT,
+                None,
             )
         }
     }

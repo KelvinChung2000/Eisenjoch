@@ -36,6 +36,9 @@ pub struct SearchCounters {
     pub reached_penalty: PathCost,
     pub group_moves: u32,
     pub reverse_settled: u32,
+    pub reverse_promoted: u32,
+    pub field_settled: u32,
+    pub rerun_cap: PathCost,
     pub reverse_elapsed: Duration,
 }
 
@@ -519,7 +522,7 @@ pub fn record_forward_search<M: PathCostModel>(
         nearest_source_cost: NEAREST_SOURCE_RERUN.load(Ordering::Relaxed).then(|| {
             let model = CappedHeuristic {
                 inner: model,
-                cap: counters.source_estimate,
+                cap: counters.rerun_cap,
             };
             let rerun = astar_search(ctx, &model, sources, sink, &opts);
             assert_eq!(
