@@ -32,8 +32,7 @@ pub use shared_wires::shared_wire_rule;
 pub(crate) use site_router::lut_permutation_pip;
 pub use site_router::{SiteRouter, XILINX_UARCH};
 pub use views::{
-    Bel, BelPin, BelPinView, Cell, CellPinView, ChipView, IdStringView, Net, Pip, PlacementView,
-    TileView, Wire,
+    Bel, BelPin, BelPinView, Cell, CellPinView, IdStringView, Net, Pip, TileView, Wire,
 };
 pub use xc7_lut::fixup_lut_pairs;
 pub(crate) use xc7_lut::{LutPorts, LUT_CELL_TYPE};

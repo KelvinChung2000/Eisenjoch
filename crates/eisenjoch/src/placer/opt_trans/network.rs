@@ -513,10 +513,6 @@ impl PipeNetwork {
         (ty * self.width + tx) as usize
     }
 
-    pub fn num_zero_bel_tiles(&self) -> usize {
-        self.zero_bel_tiles
-    }
-
     #[inline]
     pub fn tile_to_net(&self, tile_coord: f64) -> f64 {
         tile_coord / self.coarsen as f64

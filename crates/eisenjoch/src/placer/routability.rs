@@ -84,12 +84,6 @@ pub struct RoutabilityReport {
     pub n_inconclusive: usize,
 }
 
-impl RoutabilityReport {
-    pub fn is_feasible(&self) -> bool {
-        self.infeasible.is_empty()
-    }
-}
-
 /// Packer constant nets use local tieoffs, not fabric. Clock nets cannot be
 /// identified from the netlist, so they are kept and may end inconclusive.
 fn should_skip_net(ctx: &Context, net_id: NetId) -> bool {

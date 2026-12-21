@@ -4,12 +4,6 @@
 use rustdct::DctPlanner;
 use std::f64::consts::PI;
 
-/// Next power of two at or above `max(width, height)`.
-pub fn grid_size(width: usize, height: usize) -> usize {
-    let m = width.max(height);
-    m.next_power_of_two().max(4)
-}
-
 /// Returns `(x_lo, x_hi, y_lo, y_hi, bx_lo, bx_hi, by_lo, by_hi)` for a
 /// unit-area cell centered at `(cx, cy)`.
 #[inline]

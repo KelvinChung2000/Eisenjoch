@@ -8,8 +8,7 @@ use crate::netlist::{PortType, Property};
 use rustc_hash::FxHashMap;
 
 use super::common::define_view;
-use super::hardware::{Bel, Wire};
-use super::pins::CellPinView;
+use super::hardware::Bel;
 
 define_view!(Cell, CellId);
 define_view!(Net, NetId);
@@ -43,11 +42,6 @@ impl<'a> Net<'a> {
     }
 
     #[inline]
-    pub fn wire_views(&self) -> impl Iterator<Item = Wire<'a>> + 'a {
-        self.wire_ids().map(|wire| Wire::new(self.ctx, wire))
-    }
-
-    #[inline]
     pub fn name_id(&self) -> IdString {
         self.info().name
     }
@@ -55,11 +49,6 @@ impl<'a> Net<'a> {
     #[inline]
     pub fn driver(&self) -> Option<crate::netlist::CellPin> {
         self.info().driver()
-    }
-
-    #[inline]
-    pub fn driver_view(&self) -> Option<CellPinView<'a>> {
-        self.driver().map(|pin| self.ctx.cell_pin(pin))
     }
 
     #[inline]
@@ -178,11 +167,6 @@ impl<'a> Cell<'a> {
         self.info()
             .port_data(name)
             .map(|_| crate::netlist::CellPin::new(self.id, name))
-    }
-
-    #[inline]
-    pub fn port_view(&self, name: IdString) -> Option<CellPinView<'a>> {
-        self.port(name).map(|pin| self.ctx.cell_pin(pin))
     }
 
     #[inline]

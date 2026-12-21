@@ -418,17 +418,6 @@ impl MuxSlotTracker {
         true
     }
 
-    pub fn capacity_at(&self, gx: i32, gy: i32) -> u32 {
-        self.capacity.get(&(gx, gy)).copied().unwrap_or(0)
-    }
-
-    pub fn used_at(&self, gx: i32, gy: i32) -> u32 {
-        self.used
-            .get(&(gx, gy))
-            .map(|c| c.load(Ordering::Relaxed))
-            .unwrap_or(0)
-    }
-
     pub fn report(&self, label: &str) {
         use std::collections::BTreeMap;
         let mut cap_hist: BTreeMap<u32, u32> = BTreeMap::new();

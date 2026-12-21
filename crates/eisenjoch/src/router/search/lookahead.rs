@@ -55,7 +55,6 @@ pub struct Lookahead {
     class_of_bel_type: FxHashMap<i32, LookaheadClass>,
     /// The smallest-rate class, so unknown drivers stay admissible.
     default_class: LookaheadClass,
-    class_names: Vec<String>,
     /// `[class][tile_type][wire_idx]`: whether the wire is in the class's reachability closure.
     reachable: Vec<Vec<Vec<bool>>>,
     /// `[tile_type][pip_idx]` cost `floor(base * sqrt(span)) + floor(orig_delay / span)`,
@@ -371,7 +370,6 @@ impl Lookahead {
             rates,
             class_of_bel_type,
             default_class,
-            class_names,
             reachable: reachable_per_class,
             pip_costs,
         }
@@ -396,13 +394,6 @@ impl Lookahead {
 
     pub fn default_class(&self) -> LookaheadClass {
         self.default_class
-    }
-
-    pub fn class_name(&self, class: LookaheadClass) -> &str {
-        self.class_names
-            .get(class as usize)
-            .map(|s| s.as_str())
-            .unwrap_or("?")
     }
 
     #[inline]

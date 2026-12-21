@@ -39,11 +39,6 @@ fn scatter_bilinear_tile(
     *map.entry((x1, y1)).or_insert(0.0) += weight * w11;
 }
 
-pub struct PinDemand<'a> {
-    pub buckets: &'a [IdString],
-    pub weights: &'a [f64],
-}
-
 pub struct TypeAwarePlacement {
     /// Per bucket, sorted valid x-coordinates.
     pub valid_xs: FxHashMap<IdString, Vec<f64>>,
@@ -226,111 +221,5 @@ impl TypeAwarePlacement {
         }
 
         (max_overflow, n_over, overflow_excess)
-    }
-
-    /// Pin demand over available pin capacity, per tile.
-    pub fn compute_pin_utilization_map(
-        &self,
-        cell_weights: &[f64],
-        cell_x: &[f64],
-        cell_y: &[f64],
-        grid_w: usize,
-        grid_h: usize,
-    ) -> FxHashMap<(i32, i32), f64> {
-        let mut demand_per_tile: FxHashMap<(i32, i32), f64> = FxHashMap::default();
-        for i in 0..cell_weights.len() {
-            scatter_bilinear_tile(
-                &mut demand_per_tile,
-                cell_x[i],
-                cell_y[i],
-                cell_weights[i],
-                grid_w,
-                grid_h,
-            );
-        }
-
-        let mut util = FxHashMap::default();
-        for (tile, demand) in demand_per_tile {
-            let cap = self
-                .total_tile_pin_capacity
-                .get(&tile)
-                .copied()
-                .unwrap_or(0) as f64;
-            let ratio = if cap > 0.0 { demand / cap } else { demand };
-            util.insert(tile, ratio);
-        }
-        util
-    }
-
-    /// Per coarse tile, the maximum (not average) per-bucket pin-demand /
-    /// pin-capacity ratio of its physical tiles, so hotspots survive coarsening.
-    pub fn compute_overflow_map_coarse(
-        &self,
-        demand: PinDemand<'_>,
-        cell_x: &[f64],
-        cell_y: &[f64],
-        coarsen: usize,
-        grid_w: usize,
-        grid_h: usize,
-    ) -> FxHashMap<(i32, i32), f64> {
-        let PinDemand {
-            buckets: cell_buckets,
-            weights: cell_weights,
-        } = demand;
-        let coarsen = coarsen.max(1);
-        let coarse_w = grid_w.div_ceil(coarsen) as i32;
-        let coarse_h = grid_h.div_ceil(coarsen) as i32;
-
-        let mut demand_per_bucket_tile: FxHashMap<IdString, FxHashMap<(i32, i32), f64>> =
-            FxHashMap::default();
-        for (i, &bucket) in cell_buckets.iter().enumerate() {
-            scatter_bilinear_tile(
-                demand_per_bucket_tile.entry(bucket).or_default(),
-                cell_x[i],
-                cell_y[i],
-                cell_weights[i],
-                grid_w,
-                grid_h,
-            );
-        }
-
-        let mut util = FxHashMap::default();
-        let mut coarse_accum: FxHashMap<(i32, i32), (f64, f64)> = FxHashMap::default();
-        for (bucket, tile_demands) in demand_per_bucket_tile {
-            let Some(cap_map) = self.tile_pin_capacity.get(&bucket) else {
-                continue;
-            };
-            for ((tx, ty), demand) in tile_demands {
-                let cap = cap_map.get(&(tx, ty)).copied().unwrap_or(0) as f64;
-                let ratio = if cap > 0.0 { demand / cap } else { demand };
-                let cx = (tx / coarsen as i32).clamp(0, coarse_w - 1);
-                let cy = (ty / coarsen as i32).clamp(0, coarse_h - 1);
-                let entry = coarse_accum.entry((cx, cy)).or_insert((0.0, 0.0));
-                entry.0 += ratio * ratio;
-                entry.1 += 1.0;
-            }
-        }
-
-        for (coord, (sum_sq, count)) in coarse_accum {
-            util.insert(coord, (sum_sq / count.max(1.0)).sqrt());
-        }
-
-        util
-    }
-
-    /// Coarse aggregation dilutes occupancy by roughly the linear coarsening
-    /// factor; re-inflate by `coarsen` to match the finer levels' scale.
-    pub fn normalize_overflow_map_coarse(
-        field: &FxHashMap<(i32, i32), f64>,
-        coarsen: usize,
-    ) -> FxHashMap<(i32, i32), f64> {
-        let scale = coarsen.max(1) as f64;
-        field.iter().map(|(&k, &v)| (k, v * scale)).collect()
-    }
-
-    /// Charges all occupancy, not only the excess over 1.0, so the term is
-    /// visible before bins are overfull.
-    pub fn overflow_energy_from_map(field: &FxHashMap<(i32, i32), f64>) -> f64 {
-        field.values().map(|&u| u * u).sum()
     }
 }

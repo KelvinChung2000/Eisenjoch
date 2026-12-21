@@ -160,17 +160,6 @@ impl Context {
         self.site_router = Some(router);
     }
 
-    /// `isBelLocationValid`, consulting a placer plugin as himbaechel consults
-    /// its uarch.
-    #[inline]
-    pub fn is_bel_location_valid_with(
-        &self,
-        bel: BelId,
-        check: &dyn Fn(&Context, BelId) -> bool,
-    ) -> bool {
-        check(self, bel)
-    }
-
     /// `getDelayNS`. Stays `f64` like nextpnr's `double`, since the placers feed it into `exp`.
     #[inline]
     pub fn delay_ns(&self, delay: DelayT) -> f64 {
@@ -213,12 +202,6 @@ impl Context {
             .port_timing_class(speed_grade, type_idx, port.index(), port_info.port_type())
     }
 
-    /// `setting<bool>`, default false. Integers are true when non-zero; strings may be an
-    /// integer, "true", "yes", "false" or "no" in any case. Fails on any other value.
-    pub fn setting_bool(&self, name: &str) -> Result<bool, BoolSettingError> {
-        self.setting_bool_or(name, false)
-    }
-
     /// nextpnr seeds some settings in `command.cc`; mirrors of those must pass the seeded
     /// value as `default` (see [`Self::timing_driven`]).
     pub fn setting_bool_or(&self, name: &str, default: bool) -> Result<bool, BoolSettingError> {
@@ -236,18 +219,6 @@ impl Context {
     #[inline]
     pub fn timing_driven(&self) -> Result<bool, BoolSettingError> {
         self.setting_bool_or("timing_driven", true)
-    }
-
-    /// `getRouteBoundingBox`: the endpoints' tight box. Routers widen it themselves.
-    pub fn route_bounding_box(&self, src: WireId, dst: WireId) -> BoundingBox {
-        let (sx, sy) = self.chipdb().tile_xy(src.tile());
-        let (dx, dy) = self.chipdb().tile_xy(dst.tile());
-        BoundingBox {
-            x0: sx.min(dx),
-            y0: sy.min(dy),
-            x1: sx.max(dx),
-            y1: sy.max(dy),
-        }
     }
 
     /// `getClusterOffset`, read from the cell's `constr_*` fields so it holds before

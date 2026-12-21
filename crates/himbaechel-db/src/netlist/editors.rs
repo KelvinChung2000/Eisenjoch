@@ -179,11 +179,6 @@ impl<'a> NetEditor<'a> {
         self
     }
 
-    pub fn set_name(&mut self, name: IdString) -> &mut Self {
-        self.net.name = name;
-        self
-    }
-
     pub fn set_clock_constraint(&mut self, period_ps: DelayT) -> &mut Self {
         self.net.clock_constraint = period_ps;
         self

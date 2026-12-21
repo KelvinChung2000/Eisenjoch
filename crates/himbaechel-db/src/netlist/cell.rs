@@ -70,11 +70,6 @@ impl CellInfo {
     }
 
     #[inline]
-    pub fn has_port(&self, name: IdString) -> bool {
-        self.ports.contains_key(&name)
-    }
-
-    #[inline]
     pub fn num_ports(&self) -> usize {
         self.ports.len()
     }

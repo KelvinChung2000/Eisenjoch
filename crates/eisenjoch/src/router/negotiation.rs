@@ -124,17 +124,6 @@ impl NegotiationState {
         }
     }
 
-    pub fn add_net_usage(&mut self, design: &crate::netlist::Design, net_idx: NetId) {
-        let net = design.net(net_idx);
-        if !net.alive {
-            return;
-        }
-
-        for &wire in net.wires.keys() {
-            *self.wire_usage.entry(wire).or_default() += 1;
-        }
-    }
-
     pub fn remove_net_usage(&mut self, design: &crate::netlist::Design, net_idx: NetId) {
         let net = design.net(net_idx);
         if !net.alive {

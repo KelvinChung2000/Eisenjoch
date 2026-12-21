@@ -4,10 +4,7 @@ use crate::netlist::Property;
 use crate::netlist::{CellId, CellPin, Design, NetId};
 use rustc_hash::FxHashMap;
 
-use super::views::{
-    Bel, BelPin, BelPinView, Cell, CellPinView, ChipView, IdStringView, Net, Pip, PlacementView,
-    Wire,
-};
+use super::views::{Bel, BelPin, BelPinView, Cell, CellPinView, Net, Pip, Wire};
 use super::Context;
 
 impl Context {
@@ -25,20 +22,6 @@ impl Context {
     #[inline]
     pub fn chipdb(&self) -> &ChipDb {
         &self.chipdb
-    }
-
-    pub fn chip_view(&self) -> ChipView<'_> {
-        ChipView {
-            chipdb: &self.chipdb,
-            id_pool: &self.id_pool,
-        }
-    }
-
-    pub fn placement_view(&self) -> PlacementView<'_> {
-        PlacementView {
-            chipdb: &self.chipdb,
-            bel_to_cell: &self.bel_to_cell,
-        }
     }
 
     /// Split borrow: returns mutable design + immutable chipdb + immutable id pool.
@@ -69,11 +52,6 @@ impl Context {
     #[inline]
     pub fn settings_mut(&mut self) -> &mut FxHashMap<IdString, Property> {
         &mut self.settings
-    }
-
-    #[inline]
-    pub fn id_ref(&self, id: IdString) -> IdStringView<'_> {
-        IdStringView::new(self, id)
     }
 
     #[inline]

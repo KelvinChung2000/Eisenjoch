@@ -160,21 +160,6 @@ pub fn get_cell_metric(ctx: &Context, cell: CellId, metric_type: MetricType) -> 
     wirelength
 }
 
-/// The cell's metric as if it sat on `bel`. Takes `&mut` because, like
-/// upstream, it rebinds temporarily and restores.
-pub fn get_cell_metric_at_bel(
-    ctx: &mut Context,
-    cell: CellId,
-    bel: BelId,
-    metric_type: MetricType,
-) -> WirelenT {
-    let old_bel = ctx.design.cell(cell).bel;
-    ctx.design.cell_mut(cell).bel = Some(bel);
-    let wirelen = get_cell_metric(ctx, cell, metric_type);
-    ctx.design.cell_mut(cell).bel = old_bel;
-    wirelen
-}
-
 /// Summed Manhattan offset error from the cell's cluster constraints; zero when
 /// satisfied, `UNPLACED_DISTANCE` when unplaced or unresolvable.
 pub fn get_constraints_distance(ctx: &Context, cell: CellId) -> i32 {

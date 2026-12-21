@@ -92,25 +92,6 @@ impl Context {
         manhattan_delay(src_loc, dst_loc)
     }
 
-    /// Tighter than [`Self::estimate_delay`] for wires on long-range nodes: measures from
-    /// the node's closest tile.
-    pub fn estimate_delay_node_aware(
-        &self,
-        src: impl Into<WireId>,
-        dst: impl Into<WireId>,
-    ) -> DelayT {
-        let src_wire = src.into();
-        let dst_loc = self.chipdb.tile_xy(dst.into().tile());
-        let mut best = manhattan_delay(self.chipdb.tile_xy(src_wire.tile()), dst_loc);
-        self.chipdb.node_wires_cb(src_wire, |nw| {
-            let d = manhattan_delay(self.chipdb.tile_xy(nw.tile()), dst_loc);
-            if d < best {
-                best = d;
-            }
-        });
-        best
-    }
-
     pub fn estimate_delay_for_net(&self, net_idx: NetId) -> DelayT {
         let net = self.design.net(net_idx);
         let Some(driver) = net.driver() else {

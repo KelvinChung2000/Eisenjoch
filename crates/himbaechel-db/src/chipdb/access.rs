@@ -870,16 +870,6 @@ impl ChipDb {
         }
     }
 
-    /// Empty for a tile-local wire; otherwise every wire of the node, `wire` included.
-    pub fn node_wires(&self, wire: WireId) -> Vec<WireId> {
-        let mut result = Vec::new();
-        self.node_wires_cb(wire, |nw| result.push(nw));
-        if !result.is_empty() {
-            result.push(wire);
-        }
-        result
-    }
-
     /// `slice` must be sorted by `key_fn`.
     fn db_binary_search<T, F: Fn(&T) -> i32>(slice: &[T], key_fn: F, key: i32) -> Option<usize> {
         if slice.len() < BINARY_SEARCH_MIN_LEN {
