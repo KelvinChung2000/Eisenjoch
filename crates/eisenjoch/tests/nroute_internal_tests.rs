@@ -870,7 +870,7 @@ impl PathCostModel for Dijkstra<'_> {
 fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     #[values(10, 300, 1_500)] source_rank: usize,
     #[values(1, 3, 6)] hops: usize,
-    #[values(1, 60)] tree_size: usize,
+    #[values((1, 1), (60, 60), (1, 60), (60, 1))] (earlier_tree, tree): (usize, usize),
     #[values(false, true)] resumed: bool,
     #[values(false, true)] directed: bool,
     #[values(0.0, 0.99)] earlier_criticality: f64,
@@ -880,21 +880,24 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     let chipdb = ctx.chipdb();
     let mut state = nroute_state(&NRouteCfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
-    let tree = chipdb
-        .wires()
-        .filter(|&wire| chipdb.canonical_wire(wire) == wire && wire != sink)
-        .step_by(97);
-    let sources: FxHashSet<WireId> = std::iter::once(source)
-        .chain(tree)
-        .take(tree_size)
-        .collect();
+    let sources_of = |tree_size: usize| -> FxHashSet<WireId> {
+        let others = chipdb
+            .wires()
+            .filter(|&wire| chipdb.canonical_wire(wire) == wire && wire != sink)
+            .step_by(97);
+        std::iter::once(source)
+            .chain(others)
+            .take(tree_size)
+            .collect()
+    };
+    let (earlier_sources, sources) = (sources_of(earlier_tree), sources_of(tree));
     let bbox = full_device(&ctx);
     let penalty = floor_penalty(&state.cfg);
-    let mut field = directed.then(|| field_of(&ctx, bbox, &sources));
+    let mut field = directed.then(|| field_of(&ctx, bbox, &earlier_sources));
     let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
     let uncongested = astar_route_nroute(
         &ctx,
-        &sources,
+        &earlier_sources,
         NetId::from_raw(0),
         &state,
         &mut cost_to_go,
@@ -910,6 +913,8 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     if !resumed {
         cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
     }
+    drop(field);
+    let mut field = directed.then(|| field_of(&ctx, bbox, &sources));
 
     let path = astar_route_nroute(
         &ctx,

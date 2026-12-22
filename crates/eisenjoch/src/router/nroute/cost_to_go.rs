@@ -19,7 +19,7 @@ use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::router::search::astar::arc_cost;
 
-use super::forward_field::{ForwardField, CAP_DIVISOR};
+use super::forward_field::{ForwardField, TreeStamp, CAP_DIVISOR};
 use super::DelayWeight;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
@@ -756,6 +756,14 @@ impl Frontier {
     }
 }
 
+/// The least key of a closed boundary under the potential of one tree.
+#[derive(Clone, Copy)]
+struct TreeBound {
+    tree: TreeStamp,
+    cap: DelayT,
+    least_key: DelayT,
+}
+
 /// Exact congestion-free distance to `sink` of every node settled so far,
 /// over pips whose tile lies in `bbox`, with every pip delay scaled by `weight`.
 pub struct CostToGo {
@@ -766,6 +774,7 @@ pub struct CostToGo {
     settled: NodeDistances,
     boundary: NodeDistances,
     radius: Radius,
+    tree_bound: Option<TreeBound>,
 }
 
 impl CostToGo {
@@ -784,6 +793,7 @@ impl CostToGo {
             boundary: NodeDistances::default()
                 .merged(&mut [(ctx.chipdb().routing_graph().node(sink), 0)]),
             radius: Radius::Open(0),
+            tree_bound: None,
         }
     }
 
@@ -849,12 +859,18 @@ impl CostToGo {
                 "a forward field directs only a reverse search in its own box"
             );
         }
-        let least_key = self.radius;
+        let known = field.as_deref().and_then(|field| {
+            self.tree_bound
+                .filter(|bound| bound.tree == field.tree() && self.radius != Radius::Exhausted)
+        });
+        let (least_key, cap) = known.map_or((self.radius, 0), |bound| {
+            (Radius::Open(bound.least_key), bound.cap)
+        });
         ReverseSearch {
             ctx,
             cost_to_go: self,
             frontier: None,
-            potential: Potential { field, cap: 0 },
+            potential: Potential { field, cap },
             least_key,
         }
     }
@@ -1013,9 +1029,12 @@ impl ReverseSearch<'_> {
         let ctx = self.ctx;
         let cost_to_go = &*self.cost_to_go;
         let potential = &mut self.potential;
-        let frontier = self
-            .frontier
-            .get_or_insert_with(|| cost_to_go.load_frontier(ctx, potential));
+        let frontier = self.frontier.get_or_insert_with(|| {
+            if let Some(field) = potential.field.as_deref_mut() {
+                field.settle_below(ctx, potential.cap, |_, _| {});
+            }
+            cost_to_go.load_frontier(ctx, potential)
+        });
         let head = frontier
             .settle_next(potential.cap)
             .expect("an open least key belongs to a live frontier entry");
@@ -1053,6 +1072,14 @@ impl ReverseSearch<'_> {
     /// Fold what this search settled into the compact store and keep its
     /// tentative labels as the boundary.
     pub fn close(self) {
+        self.cost_to_go.tree_bound = match (&self.potential.field, self.least_key) {
+            (Some(field), Radius::Open(least_key)) => Some(TreeBound {
+                tree: field.tree(),
+                cap: self.potential.cap,
+                least_key,
+            }),
+            (None, _) | (_, Radius::Exhausted) => None,
+        };
         if let Some(frontier) = self.frontier {
             let (settled, boundary) = frontier.fold(&self.cost_to_go.settled);
             self.cost_to_go.radius = boundary.radius();

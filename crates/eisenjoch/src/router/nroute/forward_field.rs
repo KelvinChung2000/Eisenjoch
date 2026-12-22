@@ -102,6 +102,20 @@ impl FieldScratch {
     }
 }
 
+/// Which wires a net's tree holds, as the sum of their mixed node numbers.
+/// Two trees share a stamp with a chance near 2^-64.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeStamp(u64);
+
+impl TreeStamp {
+    fn add(&mut self, node: NodeId) {
+        let mut mixed = u64::from(node.raw()).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        self.0 = self.0.wrapping_add(mixed ^ (mixed >> 31));
+    }
+}
+
 /// F for one net while it routes. A label is an upper bound on F, and F
 /// itself below the level of the last [`Self::settle_below`]. A tree wire
 /// joins at 0 through [`Self::grow`], whose decreases wait for the next settle.
@@ -110,6 +124,7 @@ pub struct ForwardField {
     weight: DelayWeight,
     floor_penalty: FloorPenalty,
     seeds: usize,
+    tree: TreeStamp,
     exact_below: DelayT,
     scratch: Option<Box<FieldScratch>>,
     #[cfg(feature = "router-profile")]
@@ -132,6 +147,7 @@ impl ForwardField {
             weight: DelayWeight::UNIT,
             floor_penalty,
             seeds: 0,
+            tree: TreeStamp::default(),
             exact_below: 0,
             scratch: Some(FieldScratch::lend(ctx.chipdb().routing_graph().nodes())),
             #[cfg(feature = "router-profile")]
@@ -152,6 +168,7 @@ impl ForwardField {
         }
         self.weight = weight;
         self.seeds = 0;
+        self.tree = TreeStamp::default();
         self.scratch
             .take()
             .expect("a live field holds its scratch")
@@ -167,6 +184,10 @@ impl ForwardField {
     /// Distinct tree wires the field holds at 0.
     pub fn seeds(&self) -> usize {
         self.seeds
+    }
+
+    pub fn tree(&self) -> TreeStamp {
+        self.tree
     }
 
     #[cfg(feature = "router-profile")]
@@ -200,8 +221,10 @@ impl ForwardField {
             .as_deref_mut()
             .expect("a live field holds its scratch");
         for wire in wires {
-            if scratch.offer(graph.node(wire), 0) {
+            let node = graph.node(wire);
+            if scratch.offer(node, 0) {
                 self.seeds += 1;
+                self.tree.add(node);
             }
         }
         self.exact_below = 0;
