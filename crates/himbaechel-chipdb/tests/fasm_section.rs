@@ -1,6 +1,9 @@
-use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
+use himbaechel_chipdb::chipdb::fabric::{
+    Fabric, FabricBel, FabricBelPin, FabricPip, FabricTileType,
+};
 use himbaechel_chipdb::chipdb::*;
 use himbaechel_chipdb::fasm_section::*;
+use himbaechel_chipdb::netlist::PortType;
 use rstest::rstest;
 
 fn texts(names: &[&str]) -> Vec<String> {
@@ -211,6 +214,43 @@ fn a_section_reads_back_as_it_was_written() {
     for db in [ChipDb::from_bytes(&bytes), ChipDb::load(on_disk.path())] {
         assert_eq!(db.expect("loads").fasm(), Some(&section()));
     }
+}
+
+#[rstest]
+#[case::every_pin(&[("A1", 0, PortType::In), ("O", 1, PortType::Out)], &["SLICE", "TIE"], Some(0))]
+#[case::some_pins(&[("O", 1, PortType::Out)], &["TIE", "SLICE"], Some(1))]
+#[case::a_pin_of_another_name(&[("O6", 1, PortType::Out)], &["SLICE", "TIE"], None)]
+#[case::a_pin_on_another_wire(&[("A1", 1, PortType::In)], &["SLICE", "TIE"], None)]
+#[case::two_sites(&[("O", 1, PortType::Out)], &["SLICE", "SLICE"], None)]
+fn a_bel_is_in_the_only_site_with_its_pins(
+    #[case] pins: &[(&str, usize, PortType)],
+    #[case] sites: &[&str],
+    #[case] expected: Option<u32>,
+) {
+    let mut fabric = fabric();
+    fabric.tile_types[1].bels.push(FabricBel {
+        name: "ALUT".to_owned(),
+        bel_type: "LUT".to_owned(),
+        pins: (pins.iter())
+            .map(|&(name, wire, direction)| FabricBelPin {
+                name: name.to_owned(),
+                wire,
+                direction,
+            })
+            .collect(),
+    });
+    let mut section = section();
+    section.tile_types[2].pips = vec![None];
+    let [slice, tie] = <[Site; 2]>::try_from(logic().sites).expect("logic has two sites");
+    section.tile_types[2].sites = (sites.iter())
+        .map(|&name| match name {
+            "SLICE" => slice.clone(),
+            _ => tie.clone(),
+        })
+        .collect();
+    let file = with_fasm_section(&fabric.to_bytes(FormatVersion::V6), &section).expect("fits");
+    let chipdb = ChipDb::from_bytes(&file).expect("loads");
+    assert_eq!(chipdb.bel_fasm_site(BelId::new(1, 0)), expected);
 }
 
 #[test]
