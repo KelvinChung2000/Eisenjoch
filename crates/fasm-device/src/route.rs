@@ -10,7 +10,10 @@ pub enum Unroutable {
     AlreadyReached,
     #[error("{driver} already drives the sink")]
     AlreadyDriven { driver: WireDriver },
-    #[error("no route outside the clock network has {max_pips} PIPs or fewer")]
+    #[error(
+        "no route has {max_pips} PIPs or fewer. PIPs that need features in other tiles are not \
+         searched"
+    )]
     TooLong { max_pips: usize },
 }
 
