@@ -266,6 +266,14 @@ impl SearchedDelays {
         sinks.iter().map(|&sink| known[&key(sink)]).collect()
     }
 
+    /// Free the arrays kept for the next search. The delays found stay known.
+    pub(crate) fn release_arenas(&self) {
+        self.idle
+            .lock()
+            .expect("no thread panics while it holds the arenas")
+            .clear();
+    }
+
     fn with_arena<T>(&self, search: impl FnOnce(&mut SearchArena) -> T) -> T {
         let idle = || {
             self.idle

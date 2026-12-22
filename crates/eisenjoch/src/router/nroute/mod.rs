@@ -1556,6 +1556,7 @@ impl NRoute {
             .map(|timing_cfg| TimingDriven::build(ctx, timing_cfg, &routed))
             .transpose()?;
         ctx.chipdb().routing_graph();
+        ctx.searched_delays().release_arenas();
         let state = NegotiationState::new(cfg.negotiation.clone());
         let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost(ctx), &timing)?;
         let mut negotiation = Negotiation {
