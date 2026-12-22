@@ -959,6 +959,8 @@ struct Negotiation {
     plans: FxHashMap<NetId, NetPlan>,
     max_pip_cost: DelayT,
     pass: Pass,
+    /// Overused wires when the costs last advanced.
+    last_overused: Option<usize>,
 }
 
 fn max_uncongested_wire_cost(state: &NegotiationState) -> f64 {
@@ -1183,10 +1185,27 @@ impl Negotiation {
             / (f64::from(self.max_usage() + 1) * self.state.cfg.present_cost_multiplier)
     }
 
+    /// Negotiate afresh, with the history that earlier passes left.
+    fn restart_costs(&mut self) {
+        self.state.present_cost = self.state.cfg.initial_present_cost;
+        self.last_overused = None;
+    }
+
+    /// Raise the costs for the next pass. After a pass that left as many wires
+    /// overused, the present cost holds for one pass, so that history alone
+    /// makes a contested wire dearer than a detour over held ones.
     fn advance_costs(&mut self, iteration: usize) -> Result<(), RouterError> {
         self.state.update_history();
         let uncongested_wire_cost = max_uncongested_wire_cost(&self.state);
-        self.state.present_cost = (self.state.present_cost * self.state.cfg.present_cost_growth)
+        let overused = self.overused_wires();
+        let growth = match self.last_overused.replace(overused) {
+            Some(last) if overused >= last => {
+                self.last_overused = None;
+                1.0
+            }
+            Some(_) | None => self.state.cfg.present_cost_growth,
+        };
+        self.state.present_cost = (self.state.present_cost * growth)
             .min(self.present_cost_ceiling(uncongested_wire_cost));
         self.pass = Pass::Negotiating {
             iteration,
@@ -1583,6 +1602,7 @@ impl NRoute {
             plans: FxHashMap::default(),
             max_pip_cost,
             pass: Pass::Initial,
+            last_overused: None,
         };
 
         let weights = routed
@@ -1797,6 +1817,7 @@ mod tests {
             plans: FxHashMap::default(),
             max_pip_cost: EDGE_COST_LIMIT - scaled_wire_cost(limit_wire_cost),
             pass,
+            last_overused: None,
         };
         let plan = RoutePlan {
             net,
@@ -1814,5 +1835,39 @@ mod tests {
             }
             Err(other) => panic!("prior usage {prior_usage} gave {other:?}"),
         }
+    }
+
+    #[rstest]
+    #[case::every_pass_gains(&[5, 4, 3], &[true, true, true])]
+    #[case::one_stalled_pass(&[5, 5, 4], &[true, false, true])]
+    #[case::a_lasting_stall_grows_every_second_pass(&[5, 5, 5, 6, 7], &[true, false, true, false, true])]
+    fn the_present_cost_holds_for_one_pass_after_a_stall(
+        #[case] overused: &[u32],
+        #[case] grows: &[bool],
+    ) {
+        let cfg = NegotiationCfg::default();
+        let growth = cfg.present_cost_growth;
+        let mut negotiation = Negotiation {
+            state: NegotiationState::new(cfg),
+            plans: FxHashMap::default(),
+            max_pip_cost: 0,
+            pass: Pass::Initial,
+            last_overused: None,
+        };
+        let grown: Vec<bool> = overused
+            .iter()
+            .enumerate()
+            .map(|(iteration, &wires)| {
+                negotiation.state.wire_usage = (0..wires)
+                    .map(|wire| (WireId::new(0, i32::try_from(wire).unwrap()), 2))
+                    .collect();
+                let before = negotiation.state.present_cost;
+                negotiation.advance_costs(iteration + 1).unwrap();
+                let after = negotiation.state.present_cost;
+                assert!(after == before || after == before * growth);
+                after > before
+            })
+            .collect();
+        assert_eq!(grown, grows);
     }
 }

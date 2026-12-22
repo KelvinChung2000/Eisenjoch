@@ -269,7 +269,7 @@ impl Repair<'_> {
     /// congestion again on the critical connections.
     fn reroute_for_setup(&mut self, stage: SetupStage) -> Result<Legality, RouterError> {
         let first = self.nets_to_replan(stage)?;
-        self.negotiation.state.present_cost = self.cfg.negotiation.initial_present_cost;
+        self.negotiation.restart_costs();
         self.negotiation.advance_costs(1)?;
         self.settle_ahead(&first, |_, _| Some(Vec::new()))?;
         for &net in &first {

@@ -150,6 +150,7 @@ pub fn optimise_with_trial_routes(
             plans: FxHashMap::default(),
             max_pip_cost,
             pass: Pass::Initial,
+            last_overused: None,
         },
         costs_to_go: FxHashMap::default(),
         displaced: FxHashMap::default(),
@@ -355,7 +356,7 @@ impl TrialRoutes<'_> {
         protected: &FxHashSet<NetId>,
         floor: Option<SlackSummary>,
     ) -> Result<Negotiated, RouterError> {
-        self.negotiation.state.present_cost = self.nroute.negotiation.initial_present_cost;
+        self.negotiation.restart_costs();
         for iteration in 1..=self.nroute.max_iterations {
             if !self.beats(floor) {
                 return Ok(Negotiated::Rejected);
@@ -401,7 +402,7 @@ impl TrialRoutes<'_> {
 
     /// Replan `nets` from their sources and settle what they then share.
     fn replan(&mut self, nets: &[NetId], floor: SlackSummary) -> Result<Negotiated, RouterError> {
-        self.negotiation.state.present_cost = self.nroute.negotiation.initial_present_cost;
+        self.negotiation.restart_costs();
         let mut sources = Vec::with_capacity(nets.len());
         for &net in nets {
             let source = resolve_source_wire(self.opt.ctx, net)?;
