@@ -8,7 +8,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
-use super::{ChipDb, ChipDbError, CHIPDB_MAGIC, CHIPDB_VERSION};
+use super::{ChipDb, ChipDbError, CHIPDB_MAGIC, CHIPDB_VERSIONS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathSegment {
@@ -85,10 +85,11 @@ pub(super) fn validate(bytes: &[u8]) -> Result<usize, ChipDbError> {
             got: chip.magic as u32,
         });
     }
-    if chip.version != CHIPDB_VERSION {
+    let version = chip.version;
+    if !CHIPDB_VERSIONS.contains(&version) {
         return Err(ChipDbError::VersionMismatch {
-            expected: CHIPDB_VERSION,
-            got: chip.version,
+            supported: CHIPDB_VERSIONS,
+            got: version,
         });
     }
     let at = Site::root("chip_info", chip_info);

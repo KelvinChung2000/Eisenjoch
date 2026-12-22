@@ -5,7 +5,7 @@ use std::mem::{self, offset_of};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
-use super::{CHIPDB_MAGIC, CHIPDB_VERSION};
+use super::{CHIPDB_MAGIC, CHIPDB_VERSIONS};
 use crate::netlist::PortType;
 
 pub struct SyntheticChipDbBuilder {
@@ -472,7 +472,7 @@ impl SyntheticChipDbBuilder {
 
         let chip_info = ChipInfoPod {
             magic: CHIPDB_MAGIC,
-            version: CHIPDB_VERSION,
+            version: *CHIPDB_VERSIONS.start(),
             width: 2,
             height: 2,
             uarch: Self::make_relptr(ci_uarch_field, uarch_offset),

@@ -8,7 +8,7 @@ use zerocopy::FromZeros;
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
 use super::relwriter::{positions, RelRangeError, RelWriter};
-use super::{CHIPDB_MAGIC, CHIPDB_VERSION};
+use super::{CHIPDB_MAGIC, CHIPDB_VERSIONS};
 use crate::netlist::PortType;
 
 /// Tiles are numbered row by row, so tile `y * width + x` has the tile type `grid[y][x]`.
@@ -71,7 +71,7 @@ impl Fabric {
         let root = out.push(&[0i32]);
         let chip = out.push(&[ChipInfoPod {
             magic: CHIPDB_MAGIC,
-            version: CHIPDB_VERSION,
+            version: *CHIPDB_VERSIONS.start(),
             width: int(self.width()),
             height: int(self.grid.len()),
             ..ChipInfoPod::new_zeroed()

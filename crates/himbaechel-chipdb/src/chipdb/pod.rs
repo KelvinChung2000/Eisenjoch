@@ -1,4 +1,4 @@
-//! `#[repr(C, packed)]` mirrors of upstream nextpnr-himbaechel's chipdb.h (version 6); field
+//! `#[repr(C, packed)]` mirrors of upstream nextpnr-himbaechel's chipdb.h (versions 6 and 7); field
 //! order is the file layout and must not change. Name fields are `i32` constids resolved
 //! through `ConstIdDataPod`. Databases must come from upstream's `himbaechel_dbgen`.
 
@@ -39,6 +39,7 @@ pub struct BelDataPod {
 impl BelDataPod {
     pub const FLAG_GLOBAL: u32 = 0x01;
     pub const FLAG_HIDDEN: u32 = 0x02;
+    pub const FLAG_PKGPIN: u32 = 0x04;
 
     #[inline]
     pub fn bel_type(&self) -> i32 {
@@ -345,7 +346,7 @@ pub struct ConstIdDataPod {
 pub struct ChipInfoPod {
     /// Magic number (must be 0x00ca7ca7).
     pub magic: i32,
-    /// Format version number (must match CHIPDB_VERSION = 6).
+    /// Format version number (must be in `CHIPDB_VERSIONS`).
     pub version: i32,
     /// Grid width in tiles.
     pub width: i32,

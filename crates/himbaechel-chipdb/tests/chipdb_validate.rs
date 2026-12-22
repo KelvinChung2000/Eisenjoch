@@ -16,9 +16,6 @@ enum Rejection {
     Magic {
         got: u32,
     },
-    Version {
-        got: i32,
-    },
 }
 
 fn malformed(field: &str, offset: usize, fault: Fault) -> Rejection {
@@ -37,7 +34,6 @@ fn rejection(err: ChipDbError) -> Rejection {
             fault,
         } => malformed(&field.to_string(), offset, fault),
         ChipDbError::MagicMismatch { got, .. } => Rejection::Magic { got },
-        ChipDbError::VersionMismatch { got, .. } => Rejection::Version { got },
         other => panic!("unexpected error: {other}"),
     }
 }
@@ -84,6 +80,34 @@ fn with_wire_to_node(bytes: &mut Vec<u8>, refs: &[RelNodeRefPod]) -> usize {
 
 const CHIP: usize = 4;
 
+fn with_version(version: i32) -> Result<ChipDb, ChipDbError> {
+    let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
+    write_i32(&mut bytes, CHIP + offset_of!(ChipInfoPod, version), version);
+    ChipDb::from_bytes(&bytes)
+}
+
+#[rstest]
+#[case(6)]
+#[case(7)]
+fn supported_version_loads(#[case] version: i32) {
+    let chipdb = with_version(version).unwrap();
+    assert_eq!(chipdb.chip_db_version(), version);
+}
+
+#[rstest]
+#[case(5)]
+#[case(8)]
+fn other_version_is_rejected(#[case] version: i32) {
+    let error = with_version(version).expect_err("the layout of this version is unknown");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the chip database has format version {version}, and this release reads versions 6 to \
+             7. Regenerate the chip database with a matching version of nextpnr."
+        )
+    );
+}
+
 #[rstest]
 #[case::root_past_end(|b: &mut Vec<u8>| {
     let len = b.len();
@@ -125,10 +149,6 @@ const CHIP: usize = 4;
 #[case::bad_magic(|b: &mut Vec<u8>| {
     write_i32(b, CHIP + offset_of!(ChipInfoPod, magic), 0x0bad_f00d);
     Rejection::Magic { got: 0x0bad_f00d }
-})]
-#[case::bad_version(|b: &mut Vec<u8>| {
-    write_i32(b, CHIP + offset_of!(ChipInfoPod, version), CHIPDB_VERSION - 1);
-    Rejection::Version { got: CHIPDB_VERSION - 1 }
 })]
 #[case::null_uarch(|b: &mut Vec<u8>| {
     let field = CHIP + offset_of!(ChipInfoPod, uarch);

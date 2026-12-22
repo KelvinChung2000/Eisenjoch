@@ -40,7 +40,7 @@ fn pod_struct_sizes() {
 fn load_synthetic_chipdb() {
     let db = make_test_chipdb();
     assert_eq!(db.chip_magic(), CHIPDB_MAGIC);
-    assert_eq!(db.chip_db_version(), CHIPDB_VERSION);
+    assert_eq!(db.chip_db_version(), 6);
 }
 
 #[test]
