@@ -233,6 +233,12 @@ impl DelayWeight {
         }
     }
 
+    /// Factor c / (1 - c) on delay the net's tree already has, which a sink of
+    /// no criticality joins for free.
+    fn of_shared_delay(self) -> f64 {
+        self.0 - 1.0
+    }
+
     fn weighted(self, cost: DelayT) -> f64 {
         (f64::from(cost) * self.0).ceil()
     }
@@ -454,7 +460,7 @@ impl<'a> PathCostModel for NRouteCostModel<'a> {
         match self.growth {
             TreeGrowth::Free => 0,
             TreeGrowth::DelayFromSource(delays) => {
-                (delays[&wire] as f64 * self.weight.0).ceil() as PathCost
+                (delays[&wire] as f64 * self.weight.of_shared_delay()).ceil() as PathCost
             }
         }
     }
@@ -1870,5 +1876,32 @@ mod tests {
             })
             .collect();
         assert_eq!(grown, grows);
+    }
+
+    #[rstest]
+    #[case::uncritical(0.0, 0)]
+    #[case::half(0.5, 1_000)]
+    #[case::three_quarters(0.75, 3_000)]
+    fn joining_the_tree_costs_its_delay_by_criticality(
+        #[case] criticality: f64,
+        #[case] cost: PathCost,
+    ) {
+        let wire = WireId::new(0, 0);
+        let state = NegotiationState::new(NegotiationCfg::default());
+        let growth = TreeGrowth::DelayFromSource(FxHashMap::from_iter([(wire, 1_000)]));
+        let bbox = BoundingBox {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 0,
+        };
+        let model = NRouteCostModel {
+            rivals: RivalCosts::new(&state),
+            net_idx: NetId::from_raw(0),
+            bbox: &bbox,
+            weight: DelayWeight::of_criticality(criticality),
+            growth: &growth,
+        };
+        assert_eq!(model.source_cost(wire), cost);
     }
 }
