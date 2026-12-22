@@ -627,7 +627,32 @@ impl Device {
         wire_tile(wire)
     }
 
-    pub(crate) fn tile_name(&self, tile: TileId) -> &str {
+    /// The sites of the device, in the order of its tiles.
+    pub fn sites(&self) -> impl Iterator<Item = SiteId> {
+        (0..self.site_places.len() as u32).map(SiteId)
+    }
+
+    pub fn site_tile(&self, site: SiteId) -> TileId {
+        self.site_data(site).0
+    }
+
+    /// The pins of `site` with their directions.
+    pub fn site_pins(&self, site: SiteId) -> impl Iterator<Item = (&str, PinDirection)> {
+        let pins = self.site_data(site).1.pins.iter();
+        pins.map(|pin| (pin.name.as_str(), pin.direction.into()))
+    }
+
+    /// The number of bits of `feature`, which a [`Lut`] or a [`Setting`] of `site` refers to.
+    pub fn feature_width(&self, site: SiteId, feature: u32) -> u32 {
+        self.feature_data(self.site_feature_id(site, feature)).width
+    }
+
+    /// The type of `tile`, such as `CLBLM_R`.
+    pub fn tile_type_name(&self, tile: TileId) -> &str {
+        self.chipdb.tile_type_name(tile.0 as i32)
+    }
+
+    pub fn tile_name(&self, tile: TileId) -> &str {
         &self.tile_data(tile).name
     }
 

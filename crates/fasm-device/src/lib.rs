@@ -23,11 +23,12 @@ mod reserve;
 mod route;
 mod route_reader;
 mod route_writer;
+mod steps;
 mod stub;
 mod upgrade;
 mod words;
 
-pub use compile::{Occupancy, compile, occupy};
+pub use compile::{Occupancy, compile, diagnose, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
 pub use elaborate::elaborate;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
@@ -42,6 +43,7 @@ pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};
+pub use steps::{NextStep, Routing};
 pub use stub::{Hdl, stub};
 pub use upgrade::upgrade;
 
