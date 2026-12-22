@@ -87,7 +87,12 @@ impl NegotiationState {
 
     /// The cost of entering `wire` for a net whose own usage is withdrawn.
     pub fn wire_cost(&self, wire: WireId) -> f64 {
-        self.wire_cost_at(wire, self.wire_usage.get(&wire).copied().unwrap_or(0))
+        self.wire_cost_at(wire, self.usage(wire))
+    }
+
+    /// How many nets use `wire`.
+    pub fn usage(&self, wire: WireId) -> u32 {
+        self.wire_usage.get(&wire).copied().unwrap_or(0)
     }
 
     /// The cost of entering `wire` while `rivals` other nets use it.

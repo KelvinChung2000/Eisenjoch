@@ -3,6 +3,7 @@
 
 pub mod cost_to_go;
 pub mod forward_field;
+mod optimistic_sweep;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 mod repair;
@@ -22,6 +23,7 @@ use crate::sta::{
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
@@ -38,8 +40,9 @@ use super::search::astar::{
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
 use forward_field::ForwardField;
+use optimistic_sweep::{Sweep, Swept};
 pub use repair::TimingRepair;
-use settle_ahead::{settle_ahead, IdleTables, Reroute};
+use settle_ahead::{settle_ahead, Reroute};
 pub use trial_routes::{
     optimise_with_trial_routes, TrialRouteCfg, TrialRouteOutcome, TrialRouteStats,
 };
@@ -314,12 +317,18 @@ struct RivalCosts<'a> {
     state: &'a NRouteState,
     /// The wires `state` still counts the net on.
     own: Option<&'a FxHashSet<WireId>>,
+    /// Takes every wire whose cost is read.
+    log: Option<&'a RefCell<Vec<WireId>>>,
 }
 
 impl<'a> RivalCosts<'a> {
     /// For a net whose usage is withdrawn from `state`.
     fn new(state: &'a NRouteState) -> Self {
-        Self { state, own: None }
+        Self {
+            state,
+            own: None,
+            log: None,
+        }
     }
 
     /// For a net `state` counts once on each of `own`.
@@ -327,10 +336,21 @@ impl<'a> RivalCosts<'a> {
         Self {
             state,
             own: Some(own),
+            log: None,
+        }
+    }
+
+    fn logging(self, log: &'a RefCell<Vec<WireId>>) -> Self {
+        Self {
+            log: Some(log),
+            ..self
         }
     }
 
     fn wire_cost(&self, wire: WireId) -> f64 {
+        if let Some(log) = self.log {
+            log.borrow_mut().push(wire);
+        }
         match self.own {
             Some(own) if own.contains(&wire) => self
                 .state
@@ -1549,7 +1569,6 @@ impl NRoute {
         nets: &[NetId],
     ) -> Result<NRouteReport, RouterError> {
         let sources = net_sources(ctx, nets)?;
-        let source_of: FxHashMap<NetId, WireId> = sources.iter().copied().collect();
         let routed: Vec<NetId> = sources.iter().map(|&(net, _)| net).collect();
         let mut timing = cfg
             .timing
@@ -1654,58 +1673,16 @@ impl NRoute {
             );
             #[cfg(feature = "router-profile")]
             profile::begin_iteration(iteration, &negotiation.state);
-            settle_ahead(
+            let sweep = Sweep {
                 ctx,
-                &negotiation,
-                &margins,
-                &mut costs_to_go,
-                IdleTables::Freed,
-                |net| {
-                    let weights = sink_weights(&timing, net)?;
-                    let plan = &negotiation.plans[&net].plan;
-                    let rip_up = cfg.rip_up.net(ctx, &negotiation.state, plan, &weights);
-                    Ok(match rip_up {
-                        NetRipUp::Keep => None,
-                        NetRipUp::Reroute { kept } => Some(Reroute {
-                            kept,
-                            order: weights.sink_order(),
-                            weights,
-                        }),
-                    })
-                },
-            )?;
-            let mut replanned = Vec::new();
-            let mut rerouted_connections = 0;
-            for net in negotiation.planned_nets() {
-                let weights = sink_weights(&timing, net)?;
-                let plan = &negotiation.plans[&net].plan;
-                let NetRipUp::Reroute { kept } =
-                    cfg.rip_up.net(ctx, &negotiation.state, plan, &weights)
-                else {
-                    continue;
-                };
-                let kept_connections = kept.len();
-                negotiation.withdraw(net);
-                let plan = compute_route_nroute(
-                    ctx,
-                    RoutePlan {
-                        net,
-                        source_wire: source_of[&net],
-                        sink_routes: kept,
-                    },
-                    RivalCosts::new(&negotiation.state),
-                    margins.of(net),
-                    &weights,
-                    weights.sink_order(),
-                    costs_to_go
-                        .get_mut(&net)
-                        .expect("every replanned net was planned in the first pass"),
-                )?;
-                rerouted_connections += plan.sink_routes.len() - kept_connections;
-                negotiation.insert(ctx, plan)?;
-                negotiation.offer_live(ctx, iteration)?;
-                replanned.push(net);
-            }
+                cfg,
+                timing: &timing,
+                margins: &margins,
+            };
+            let Swept {
+                nets: replanned,
+                connections: rerouted_connections,
+            } = sweep.run(iteration, &mut negotiation, &mut costs_to_go)?;
             let timing_refresh = timing
                 .as_mut()
                 .map(|timing| timing.refresh(ctx, &negotiation.plans, &replanned))

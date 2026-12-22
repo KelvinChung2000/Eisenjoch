@@ -9,8 +9,8 @@ use crate::context::Context;
 use crate::netlist::NetId;
 
 use super::{
-    compute_route_nroute, Negotiation, NetMargins, RivalCosts, RouterError, SinkCostToGo,
-    SinkCostsToGo, SinkOrder, SinkWeights,
+    compute_route_nroute, Negotiation, NetMargins, RivalCosts, RouterError, SinkCostsToGo,
+    SinkOrder, SinkWeights,
 };
 use crate::router::net::{RoutePlan, SinkRoute};
 
@@ -21,13 +21,6 @@ pub(super) struct Reroute {
     pub order: SinkOrder,
 }
 
-/// What happens to the tables of sinks that keep their route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IdleTables {
-    Kept,
-    Freed,
-}
-
 /// Route every net `reroute` names under the present costs, all in parallel,
 /// and drop the routes: only the tables the searches extend remain. No net
 /// reads another's tables, so the result is the same for any thread count.
@@ -36,22 +29,17 @@ pub(super) fn settle_ahead(
     negotiation: &Negotiation,
     margins: &NetMargins,
     costs_to_go: &mut FxHashMap<NetId, SinkCostsToGo>,
-    idle: IdleTables,
     reroute: impl Fn(NetId) -> Result<Option<Reroute>, RouterError> + Sync,
 ) -> Result<(), RouterError> {
     let nets: Vec<(&NetId, &mut SinkCostsToGo)> = costs_to_go.iter_mut().collect();
     nets.into_par_iter()
         .with_max_len(1)
         .try_for_each(|(&net, tables)| {
-            let reroute = reroute(net)?;
-            if idle == IdleTables::Freed {
-                free_idle(tables, reroute.as_ref());
-            }
             let Some(Reroute {
                 kept,
                 weights,
                 order,
-            }) = reroute
+            }) = reroute(net)?
             else {
                 return Ok(());
             };
@@ -72,14 +60,4 @@ pub(super) fn settle_ahead(
             )
             .map(|_| ())
         })
-}
-
-fn free_idle(tables: &mut SinkCostsToGo, reroute: Option<&Reroute>) {
-    let kept: Option<FxHashSet<WireId>> =
-        reroute.map(|reroute| reroute.kept.iter().map(|route| route.sink_wire).collect());
-    tables.retain(|sink, table| match table {
-        SinkCostToGo::NetBox(_) => kept.as_ref().is_some_and(|kept| !kept.contains(sink)),
-        SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,
-    });
-    tables.shrink_to_fit();
 }

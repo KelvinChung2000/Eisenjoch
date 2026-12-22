@@ -328,6 +328,23 @@ fn zero_criticality_cap_routes_like_timing_off(#[case] period_ps: DelayT) {
     assert!(routed_trees(&off) == routed_trees(&capped));
 }
 
+#[rstest]
+#[case::untimed(NRouteCfg::default())]
+#[case::timing_driven(timing_cfg(TimingDrivenCfg::default()))]
+fn the_route_does_not_depend_on_the_thread_count(#[case] cfg: NRouteCfg) {
+    let trees = [1, 2, 7].map(|threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut ctx = clocked_baseline(Some(4000));
+        let report = pool.install(|| route_baseline(&mut ctx, &cfg));
+        assert!(report.iterations.len() > 1, "negotiation replans");
+        routed_trees(&ctx)
+    });
+    assert!(trees[0] == trees[1] && trees[0] == trees[2]);
+}
+
 #[test]
 fn timing_driven_without_a_clock_is_rejected() {
     let mut ctx = clocked_baseline(None);

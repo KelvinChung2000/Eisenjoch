@@ -199,7 +199,6 @@ impl Repair<'_> {
             negotiation,
             self.margins,
             self.costs_to_go,
-            IdleTables::Kept,
             |net| {
                 if !nets.contains(&net) {
                     return Ok(None);
