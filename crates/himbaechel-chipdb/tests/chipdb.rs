@@ -506,6 +506,24 @@ fn known_constids_precede_the_embedded_ones() {
 }
 
 #[test]
+fn the_uarch_selects_the_known_constids() {
+    let bytes = chipdb_with_known_id_count(3);
+    let file = write_chipdb(&bytes);
+    let constids_of = |uarch: &str| {
+        assert_eq!(uarch, "test_uarch");
+        parse_constids_inc("X(CLK)\nX(RST)\n")
+    };
+    for db in [
+        ChipDb::from_bytes_with_uarch_constids(&bytes, constids_of),
+        ChipDb::load_with_uarch_constids(file.path(), constids_of),
+    ] {
+        let db = db.expect("the constids of the uarch fill the ids the file leaves out");
+        let names: Vec<_> = (0..4).map(|id| db.constid_str(id)).collect();
+        assert_eq!(names, [Some(""), Some("CLK"), Some("RST"), Some("LOGIC")]);
+    }
+}
+
+#[test]
 fn a_file_that_embeds_all_but_the_empty_string_needs_no_known_constids() {
     let db = ChipDb::from_bytes(&chipdb_with_known_id_count(1)).unwrap();
     assert_eq!(

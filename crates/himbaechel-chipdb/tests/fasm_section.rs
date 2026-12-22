@@ -268,6 +268,13 @@ fn supplied_constids_must_equal_those_of_the_section(
     assert_eq!(found, conflict);
 }
 
+#[test]
+fn a_section_replaces_the_constids_of_the_uarch() {
+    let db = ChipDb::from_bytes_with_uarch_constids(&file(), |_| texts(&["OLD"])).expect("loads");
+    let names: Vec<_> = (0..4).map(|id| db.constid_str(id)).collect();
+    assert_eq!(names, [Some(""), Some("CLK"), Some("RST"), Some("SWITCH")]);
+}
+
 #[rstest]
 #[case::none(&[])]
 #[case::one_too_many(&["CLK", "RST", "SET"])]

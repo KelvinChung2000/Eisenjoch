@@ -1,5 +1,8 @@
 //! The `ChipDb` handle and its loading.
 
+use std::borrow::Cow;
+use std::ffi::CStr;
+
 use memmap2::Mmap;
 use zerocopy::IntoBytes;
 
@@ -20,6 +23,13 @@ pub(super) enum ConstIdStr {
     Known(String),
     /// A null entry in the file's id table.
     Missing,
+}
+
+/// Where the constids that a file only counts come from, unless its FASM section has them.
+pub(super) enum KnownIds<'a> {
+    Embedded,
+    Exactly(&'a [String]),
+    OfUarch(&'a dyn Fn(&str) -> Vec<String>),
 }
 
 /// The bytes a `ChipDb` points into, 8-byte aligned so `RelSlice<i32>` can be.
@@ -88,7 +98,7 @@ unsafe impl Sync for ChipDb {}
 impl ChipDb {
     /// Load a database that embeds every constid string, or whose FASM section has the known ones.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChipDbError> {
-        Self::open(Backing::copy_of(bytes), None)
+        Self::open(Backing::copy_of(bytes), KnownIds::Embedded)
     }
 
     /// Load a database from bytes with the generator's `constids.inc` in file order.
@@ -97,7 +107,16 @@ impl ChipDb {
         bytes: &[u8],
         known: &[String],
     ) -> Result<Self, ChipDbError> {
-        Self::open(Backing::copy_of(bytes), Some(known))
+        Self::open(Backing::copy_of(bytes), KnownIds::Exactly(known))
+    }
+
+    /// Load a database from bytes with the `constids.inc` that `constids_of` gives for its uarch.
+    /// The known IDs of a FASM section come first, so `constids_of` is then not asked.
+    pub fn from_bytes_with_uarch_constids(
+        bytes: &[u8],
+        constids_of: impl Fn(&str) -> Vec<String>,
+    ) -> Result<Self, ChipDbError> {
+        Self::open(Backing::copy_of(bytes), KnownIds::OfUarch(&constids_of))
     }
 
     /// The FASM names, for a database whose file has a FASM section.
@@ -105,7 +124,7 @@ impl ChipDb {
         self.fasm.as_ref()
     }
 
-    pub(super) fn open(backing: Backing, known: Option<&[String]>) -> Result<Self, ChipDbError> {
+    pub(super) fn open(backing: Backing, known: KnownIds<'_>) -> Result<Self, ChipDbError> {
         let bytes = backing.bytes();
         let section = fasm_section::locate(bytes)?;
         let chip_data = match &section {
@@ -122,9 +141,10 @@ impl ChipDb {
             None => None,
         };
         let section_ids = named.as_ref().map(|(_, known_ids)| known_ids.as_slice());
-        let known_ids = agreed_known_ids(section_ids, known)?;
+        let uarch = unsafe { CStr::from_ptr((*chip_info).uarch.get().cast()) };
+        let known_ids = agreed_known_ids(section_ids, known, &uarch.to_string_lossy())?;
         let constid_strs =
-            unsafe { build_constid_table(tail(chip_info, version), known_ids, named.is_some())? };
+            unsafe { build_constid_table(tail(chip_info, version), &known_ids, named.is_some())? };
         let mut chipdb = Self {
             _backing: backing,
             chip_info,
@@ -155,10 +175,11 @@ pub(super) fn tail(
 
 fn agreed_known_ids<'a>(
     section: Option<&'a [String]>,
-    supplied: Option<&'a [String]>,
-) -> Result<&'a [String], ChipDbError> {
-    match (section, supplied) {
-        (Some(section), Some(supplied)) if section != supplied => {
+    known: KnownIds<'a>,
+    uarch: &str,
+) -> Result<Cow<'a, [String]>, ChipDbError> {
+    match (section, known) {
+        (Some(section), KnownIds::Exactly(supplied)) if section != supplied => {
             let same = section
                 .iter()
                 .zip(supplied)
@@ -166,7 +187,9 @@ fn agreed_known_ids<'a>(
                 .count();
             Err(ChipDbError::KnownConstidConflict { id: same + 1 })
         }
-        (section, supplied) => Ok(section.or(supplied).unwrap_or_default()),
+        (Some(ids), _) | (None, KnownIds::Exactly(ids)) => Ok(Cow::Borrowed(ids)),
+        (None, KnownIds::OfUarch(constids_of)) => Ok(Cow::Owned(constids_of(uarch))),
+        (None, KnownIds::Embedded) => Ok(Cow::Borrowed(&[])),
     }
 }
 
