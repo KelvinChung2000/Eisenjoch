@@ -570,6 +570,15 @@ impl Device {
         (self.chipdb.width(), self.chipdb.height())
     }
 
+    pub(crate) fn tiles(&self) -> impl Iterator<Item = TileId> {
+        (0..self.section().tiles.len() as u32).map(TileId)
+    }
+
+    /// The FASM tile type of `tile`. Tiles of one type have the same wires, sites and pins.
+    pub(crate) fn tile_type_id(&self, tile: TileId) -> u32 {
+        self.tile_data(tile).tile_type
+    }
+
     /// The column and the row of `tile` in the grid.
     pub(crate) fn grid_place(&self, tile: TileId) -> (i32, i32) {
         self.chipdb.tile_xy(tile.0 as i32)

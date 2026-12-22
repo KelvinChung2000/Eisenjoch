@@ -10,8 +10,9 @@ const INNER: usize = 4;
 /// The wire that the last tile does not have.
 const MISSING_WIRE: &str = "TAP";
 
-/// A line of six tiles. The first has no sites. The next four are of the type `inner`. The
-/// last lacks a wire, has another site in the place of `MIX`, and none in the place of `PAD`.
+/// A line of six tiles. The first has the wires of the next four, and a `MIX` without pins as
+/// its last site. The next four are of the type `inner`. The last lacks a wire, has another
+/// site in the place of `MIX`, and none in the place of `PAD`.
 ///
 /// `MEET` of an inner tile is on one node with `MIX_I0` of the next one, and `TAP_OUT` of the
 /// first inner tile is on one node with `MIX_I1` of the others.
@@ -64,18 +65,22 @@ impl Grid<'_> {
         }
         .to_bytes(version);
 
-        let undocumented = |chip_type, pips: &[PipRow], sites: usize| {
+        let undocumented = |chip_type, pips: &[PipRow], site_types: &[&str]| {
             let pips = pips
                 .iter()
                 .map(|row| pip(row.source, row.destination, unnamed(Undocumented)));
             TileType {
                 chip_type,
                 pips: fasm_pips(&pips.collect::<Vec<_>>(), &[]),
-                sites: (0..sites).map(|_| site("KNOB", None, &[], &[])).collect(),
+                sites: (site_types.iter())
+                    .map(|site_type| site(site_type, None, &[], &[]))
+                    .collect(),
                 features: vec![],
             }
         };
-        let last_sites = self.sites[INNER + 1].len();
+        let mut first_sites = vec!["KNOB"; self.sites[0].len()];
+        *first_sites.last_mut().unwrap() = "MIX";
+        let last_sites = vec!["KNOB"; self.sites[INNER + 1].len()];
         let tiles = std::iter::zip(self.tile_names, self.sites)
             .zip([0, 1, 1, 1, 1, 2])
             .map(|((name, sites), tile_type)| Tile {
@@ -88,9 +93,9 @@ impl Grid<'_> {
             parts: texts(&[self.part]),
             tiles: tiles.collect(),
             tile_types: vec![
-                undocumented(0, self.pips, 0),
+                undocumented(0, self.pips, &first_sites),
                 self.inner,
-                undocumented(1, &last_pips, last_sites),
+                undocumented(1, &last_pips, &last_sites),
             ],
         };
         with_fasm_section(&chip_data, &section).expect("the names fit the chip data")

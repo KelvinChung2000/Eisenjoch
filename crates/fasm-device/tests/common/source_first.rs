@@ -227,6 +227,7 @@ pub fn grid(version: FormatVersion) -> Vec<u8> {
     let rows = rows_with_pads();
     let tile_names = ["X0Y0", "X1Y0", "X2Y0", "X3Y0", "X4Y0", "X5Y0"];
     let sites = |tile: usize| tile_sites(tile_names[tile], &SITES_WITH_PADS);
+    let first = tile_sites(tile_names[0], &["K0", "K1", "M"]);
     let knobs = tile_sites(tile_names[5], &["K0", "K1", "K2"]);
     Grid {
         is_row: true,
@@ -236,7 +237,7 @@ pub fn grid(version: FormatVersion) -> Vec<u8> {
         inner: tile_type(&rows),
         twins: &[["TWIN0", "TWIN1"]],
         tile_names,
-        sites: [vec![], sites(1), sites(2), sites(3), sites(4), knobs],
+        sites: [first, sites(1), sites(2), sites(3), sites(4), knobs],
     }
     .file(version)
 }

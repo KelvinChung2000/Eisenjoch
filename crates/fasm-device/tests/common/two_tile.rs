@@ -355,6 +355,13 @@ pub fn grid(version: FormatVersion) -> Vec<u8> {
         .map(|site| format!("{site}Y{tile}"))
         .to_vec()
     };
+    let first = [
+        "KNOB_X0Y0",
+        "KNOB_X1Y0",
+        "KNOB_X2Y0",
+        "KNOB_X3Y0",
+        "MIX_X0Y0",
+    ];
     let knobs = (0..5).map(|x| format!("KNOB_X{x}Y5")).collect();
     Grid {
         is_row: false,
@@ -371,7 +378,7 @@ pub fn grid(version: FormatVersion) -> Vec<u8> {
             "INT_X0Y4",
             "ODD_X0Y5",
         ],
-        sites: [vec![], sites(1), sites(2), sites(3), sites(4), knobs],
+        sites: [texts(&first), sites(1), sites(2), sites(3), sites(4), knobs],
     }
     .file(version)
 }

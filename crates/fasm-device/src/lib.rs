@@ -10,6 +10,8 @@ mod elaborate;
 mod error;
 mod fault;
 mod flat;
+mod footprint;
+mod hdl_words;
 mod lift;
 mod macros;
 mod names;
@@ -18,6 +20,7 @@ mod repr;
 mod route;
 mod route_reader;
 mod route_writer;
+mod stub;
 mod upgrade;
 mod words;
 
@@ -29,11 +32,13 @@ pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
     DesignError, Diagnostic, Fault, Location, Named, TableEntry, Through, Via, WireDriver,
 };
+pub use footprint::{Footprint, PortWire, anchors, footprint};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};
+pub use stub::{Hdl, stub};
 pub use upgrade::upgrade;
 
 /// How a PIP is configured.
