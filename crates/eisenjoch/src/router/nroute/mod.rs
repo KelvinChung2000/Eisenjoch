@@ -57,7 +57,7 @@ pub struct NRouteCfg {
     /// Tiles around each net's bounding box before any growth. A sink with no
     /// path inside its net's box searches the whole device from then on.
     pub bb_margin: i32,
-    /// Passes a net ends on an overused wire per tile its margin grows.
+    /// Passes a net ends on an overused wire before its margin grows again.
     pub bb_growth_period: NonZeroU32,
     pub verbose: bool,
     /// Weight each sink's delay by its STA criticality; `None` routes for congestion only.
@@ -296,7 +296,7 @@ impl Default for NRouteCfg {
             },
             max_iterations: 50,
             bb_margin: 3,
-            bb_growth_period: NonZeroU32::new(6).expect("6 is non-zero"),
+            bb_growth_period: NonZeroU32::new(2).expect("2 is non-zero"),
             verbose: false,
             timing: None,
             rip_up: RipUp::default(),
@@ -1126,8 +1126,11 @@ impl Negotiation {
     }
 }
 
-/// Bounding-box margin of each net. A net's margin grows by one tile on
-/// every `period`-th pass that ends with the net on an overused wire.
+/// Doublings after which a margin covers any device.
+const MAX_MARGIN_DOUBLINGS: u32 = 20;
+
+/// Bounding-box margin of each net. A net's margin grows by 1, 2, 4 and so on
+/// tiles, once on every `period`-th pass that ends with the net on an overused wire.
 pub struct NetMargins {
     base: i32,
     period: NonZeroU32,
@@ -1145,8 +1148,8 @@ impl NetMargins {
 
     pub fn of(&self, net: NetId) -> i32 {
         let passes = self.overused_passes.get(&net).copied().unwrap_or(0);
-        let growth = i32::try_from(passes / self.period).expect("margin growth fits in i32");
-        self.base + growth
+        let doublings = (passes / self.period).min(MAX_MARGIN_DOUBLINGS);
+        self.base + (1 << doublings) - 1
     }
 
     /// Count one more overused pass for each of `nets` and return those whose margin grew.

@@ -436,7 +436,7 @@ fn nets(raw: &[u32]) -> Vec<NetId> {
 }
 
 #[rstest]
-#[case::every_pass(1, vec![vec![0], vec![0]], vec![vec![0], vec![0]], [5, 3, 3])]
+#[case::every_pass(1, vec![vec![0]; 3], vec![vec![0]; 3], [10, 3, 3])]
 #[case::every_third_pass(
     3,
     vec![vec![0, 1], vec![0], vec![0], vec![0]],
