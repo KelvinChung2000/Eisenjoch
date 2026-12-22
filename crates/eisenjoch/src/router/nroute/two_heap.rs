@@ -223,7 +223,7 @@ impl<M: PathCostModel> Search<'_, M> {
         let graph = ctx.chipdb().routing_graph();
         for arcs in graph.downhill(from.node) {
             let (x, y) = arcs.tile_xy();
-            if !reverse.bbox().contains(x, y) {
+            if !self.model.bboxes()[0].contains(x, y) {
                 continue;
             }
             for arc in arcs.iter() {
@@ -269,9 +269,11 @@ pub fn two_heap_search<M: PathCostModel>(
     cost_to_go: &mut CostToGo,
     field: Option<&mut ForwardField>,
 ) -> ForwardResult {
-    assert_eq!(
-        model.bboxes(),
-        std::slice::from_ref(cost_to_go.bbox()),
+    let [search_box] = model.bboxes() else {
+        panic!("a two-heap search keeps to one box");
+    };
+    assert!(
+        cost_to_go.bbox().covers(search_box),
         "the forward search keeps to the box of its cost-to-go"
     );
     if let Some(field) = &field {

@@ -87,7 +87,12 @@ impl NegotiationState {
 
     /// The cost of entering `wire` for a net whose own usage is withdrawn.
     pub fn wire_cost(&self, wire: WireId) -> f64 {
-        let present_penalty = f64::from(self.wire_usage.get(&wire).copied().unwrap_or(0));
+        self.wire_cost_at(wire, self.wire_usage.get(&wire).copied().unwrap_or(0))
+    }
+
+    /// The cost of entering `wire` while `rivals` other nets use it.
+    pub fn wire_cost_at(&self, wire: WireId, rivals: u32) -> f64 {
+        let present_penalty = f64::from(rivals);
         let history = self.wire_history.get(&wire).copied().unwrap_or(0.0);
         let hint = self.external_hints.get(&wire).copied().unwrap_or(0.0);
         self.cfg.base_cost

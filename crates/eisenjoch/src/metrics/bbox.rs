@@ -13,6 +13,10 @@ impl BoundingBox {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
     }
+
+    pub fn covers(&self, inner: &Self) -> bool {
+        self.contains(inner.x0, inner.y0) && self.contains(inner.x1, inner.y1)
+    }
 }
 
 /// The box around a net's placed cells, grown by `margin` tiles and clamped to

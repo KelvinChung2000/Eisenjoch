@@ -170,6 +170,37 @@ impl Repair<'_> {
         Ok(detours)
     }
 
+    /// Extend in parallel the tables the replans of `nets` are about to read,
+    /// where each net keeps the routes `kept` gives, or stays when it gives `None`.
+    fn settle_ahead(
+        &mut self,
+        nets: &[NetId],
+        kept: impl Fn(&Negotiation, NetId) -> Option<Vec<SinkRoute>> + Sync,
+    ) -> Result<(), RouterError> {
+        let nets: FxHashSet<NetId> = nets.iter().copied().collect();
+        let (negotiation, timing) = (&*self.negotiation, &*self.timing);
+        settle_ahead(
+            self.ctx,
+            negotiation,
+            self.margins,
+            self.costs_to_go,
+            IdleTables::Kept,
+            |net| {
+                if !nets.contains(&net) {
+                    return Ok(None);
+                }
+                let Some(kept) = kept(negotiation, net) else {
+                    return Ok(None);
+                };
+                Ok(Some(Reroute {
+                    kept,
+                    weights: timing.weights(net, CritNorm::WnsRelaxed)?,
+                    order: SinkOrder::Criticality,
+                }))
+            },
+        )
+    }
+
     fn withdraw(&mut self, net: NetId) {
         let planned = self.negotiation.withdraw(net);
         self.displaced.entry(net).or_insert(planned);
@@ -226,6 +257,7 @@ impl Repair<'_> {
         let first = self.nets_to_replan(stage)?;
         self.negotiation.state.present_cost = self.cfg.negotiation.initial_present_cost;
         self.negotiation.advance_costs(1)?;
+        self.settle_ahead(&first, |_, _| Some(Vec::new()))?;
         for &net in &first {
             self.replan(net, Vec::new())?;
         }
@@ -245,6 +277,14 @@ impl Repair<'_> {
                 false => overused,
             };
             self.negotiation.advance_costs(iteration)?;
+            let ctx = self.ctx;
+            self.settle_ahead(&yielding, |negotiation, net| {
+                let plan = &negotiation.plans[&net].plan;
+                match legal_routes(ctx, &negotiation.state, plan) {
+                    NetRipUp::Keep => None,
+                    NetRipUp::Reroute { kept } => Some(kept),
+                }
+            })?;
             let mut replanned = Vec::new();
             for net in yielding {
                 let plan = &self.negotiation.plans[&net].plan;
@@ -275,7 +315,7 @@ impl Repair<'_> {
                 source_wire,
                 sink_routes: kept,
             },
-            &self.negotiation.state,
+            RivalCosts::new(&self.negotiation.state),
             self.margins.of(net),
             &weights,
             SinkOrder::Criticality,

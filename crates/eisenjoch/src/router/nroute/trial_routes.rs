@@ -282,7 +282,7 @@ impl TrialRoutes<'_> {
                     let plan = compute_route_nroute(
                         ctx,
                         unrouted,
-                        state,
+                        RivalCosts::new(state),
                         bb_margin,
                         &weights,
                         SinkOrder::Criticality,
@@ -315,7 +315,7 @@ impl TrialRoutes<'_> {
                     source_wire,
                     sink_routes: kept,
                 },
-                &this.negotiation.state,
+                RivalCosts::new(&this.negotiation.state),
                 this.cfg.bb_margin,
                 &weights,
                 SinkOrder::Criticality,
