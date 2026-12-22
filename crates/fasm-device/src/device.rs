@@ -609,6 +609,20 @@ impl Device {
         self.wire(tile, self.chipdb.wire_name(wire)).ok()
     }
 
+    /// The PIP of `tile` between the wires with the names of those of `pip`.
+    pub(crate) fn same_pip(&self, pip: PipId, tile: TileId) -> Option<PipId> {
+        if self.tile_type_id(pip_tile(pip)) == self.tile_type_id(tile) {
+            return Some(PipId::new(tile.0 as i32, pip.index()));
+        }
+        let (source, destination) = self.endpoints(pip);
+        let source = self.same_wire(source, tile)?;
+        self.pip(source, self.same_wire(destination, tile)?).ok()
+    }
+
+    pub(crate) fn tile_of_pip(&self, pip: PipId) -> TileId {
+        pip_tile(pip)
+    }
+
     pub(crate) fn tile_of(&self, wire: WireId) -> TileId {
         wire_tile(wire)
     }

@@ -9,12 +9,14 @@ mod device;
 mod elaborate;
 mod error;
 mod fault;
+mod fill;
 mod flat;
 mod footprint;
 mod hdl_words;
 mod lift;
 mod macros;
 mod names;
+mod places;
 mod relocation;
 mod repr;
 mod reserve;
@@ -31,8 +33,9 @@ pub use elaborate::elaborate;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
-    DesignError, Diagnostic, Fault, Location, Named, TableEntry, Through, Via, WireDriver,
+    DesignError, Diagnostic, Fault, Location, Named, Obstacle, TableEntry, Through, Via, WireDriver,
 };
+pub use fill::{RouteOptions, route};
 pub use footprint::{Footprint, PortWire, anchors, footprint};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
