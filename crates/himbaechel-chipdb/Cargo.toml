@@ -1,0 +1,24 @@
+[package]
+name = "himbaechel-chipdb"
+version.workspace = true
+description = "Reader for the chip databases of nextpnr-himbaechel"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["fpga", "eda", "nextpnr", "himbaechel", "place-and-route"]
+categories = ["science"]
+
+[features]
+test-utils = []
+
+[dependencies]
+memmap2.workspace = true
+rustc-hash.workspace = true
+thiserror.workspace = true
+zerocopy.workspace = true
+
+[dev-dependencies]
+himbaechel-chipdb = { path = ".", features = ["test-utils"] }
+rstest.workspace = true
+tempfile.workspace = true
