@@ -1,7 +1,7 @@
 [package]
 name = "fasm-device"
 version.workspace = true
-description = "Device interface for FASM tools, with a FASM++ compiler, lifter and route search"
+description = "FPGA devices from nextpnr-himbaechel chip databases, with a FASM++ compiler, lifter and route search"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

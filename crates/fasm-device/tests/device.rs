@@ -1,6 +1,5 @@
 use fasm_device::{
-    Constant, Device, DeviceError, LoadError, NodeId, PipId, PipKind, Routing, SetFeature, Sites,
-    Target,
+    Constant, Device, DeviceError, LoadError, NodeId, PipId, PipKind, SetFeature, Target,
 };
 use himbaechel_chipdb::chipdb::ChipDbError;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricTileType};

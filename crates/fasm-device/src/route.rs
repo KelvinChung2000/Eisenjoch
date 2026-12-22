@@ -1,4 +1,4 @@
-use crate::{Occupancy, Routing, Sites, WireDriver};
+use crate::{Device, NodeId, Occupancy, PipId, WireDriver};
 use std::collections::HashMap;
 use std::sync::Arc;
 use thiserror::Error;
@@ -21,15 +21,15 @@ enum Direction {
 }
 
 /// A breadth-first search from one end of a route.
-struct Wave<N> {
+struct Wave {
     direction: Direction,
     depth: usize,
-    front: Vec<N>,
-    distance: HashMap<N, usize>,
+    front: Vec<NodeId>,
+    distance: HashMap<NodeId, usize>,
 }
 
-impl<N: Copy + Eq + std::hash::Hash + Ord> Wave<N> {
-    fn new(start: impl IntoIterator<Item = N>, direction: Direction) -> Self {
+impl Wave {
+    fn new(start: impl IntoIterator<Item = NodeId>, direction: Direction) -> Self {
         let mut front: Vec<_> = start.into_iter().collect();
         front.sort_unstable();
         Self {
@@ -41,7 +41,7 @@ impl<N: Copy + Eq + std::hash::Hash + Ord> Wave<N> {
     }
 }
 
-fn steps<D: Routing>(device: &D, direction: Direction, node: D::Node) -> Vec<(D::Pip, D::Node)> {
+fn steps(device: &Device, direction: Direction, node: NodeId) -> Vec<(PipId, NodeId)> {
     let pips = match direction {
         Direction::Downhill => device.downhill(node),
         Direction::Uphill => device.uphill(node),
@@ -59,21 +59,22 @@ fn steps<D: Routing>(device: &D, direction: Direction, node: D::Node) -> Vec<(D:
 }
 
 /// The search for every route with the fewest PIPs from a net to a sink. A route may
-/// start anywhere that the net already reaches. Clock tiles are left out.
-pub struct RouteSearch<'o, 'd, D: Sites> {
-    occupancy: &'o Occupancy<'d, D>,
-    down: Arc<Wave<D::Node>>,
-    up: Arc<Wave<D::Node>>,
-    meeting: Vec<D::Node>,
+/// start anywhere that the net already reaches. PIPs that need features in other tiles,
+/// such as those of a clock network, are left out.
+pub struct RouteSearch<'o, 'd> {
+    occupancy: &'o Occupancy<'d>,
+    down: Arc<Wave>,
+    up: Arc<Wave>,
+    meeting: Vec<NodeId>,
 }
 
-impl<'o, 'd, D: Sites> RouteSearch<'o, 'd, D> {
+impl<'o, 'd> RouteSearch<'o, 'd> {
     /// Searches from the net that `source` drives in `occupancy`. Fails if no route
     /// has `max_pips` or fewer.
     pub fn new(
-        source: D::Node,
-        sink: D::Node,
-        occupancy: &'o Occupancy<'d, D>,
+        source: NodeId,
+        sink: NodeId,
+        occupancy: &'o Occupancy<'d>,
         max_pips: usize,
     ) -> Result<Self, Unroutable> {
         let start = occupancy
@@ -125,7 +126,7 @@ impl<'o, 'd, D: Sites> RouteSearch<'o, 'd, D> {
 
     /// Every route with the fewest PIPs, each in order from the net to the sink.
     /// The iterator borrows the occupancy but not the search.
-    pub fn routes(&self) -> impl Iterator<Item = Vec<D::Pip>> + use<'o, 'd, D> {
+    pub fn routes(&self) -> impl Iterator<Item = Vec<PipId>> + use<'o, 'd> {
         let (occupancy, down, up) = (self.occupancy, self.down.clone(), self.up.clone());
         self.meeting.clone().into_iter().flat_map(move |node| {
             let up = up.clone();
@@ -137,27 +138,22 @@ impl<'o, 'd, D: Sites> RouteSearch<'o, 'd, D> {
     }
 }
 
-fn search_usable<D: Sites>(occupancy: &Occupancy<'_, D>, pip: D::Pip) -> bool {
-    !occupancy.device.is_clock_pip(pip) && occupancy.is_free(pip)
+fn search_usable(occupancy: &Occupancy<'_>, pip: PipId) -> bool {
+    !occupancy.device.needs_other_tiles(pip) && occupancy.is_free(pip)
 }
 
 /// The PIPs from a node back to the start of a wave, depth first.
-struct Retrace<'o, 'd, D: Sites> {
-    occupancy: &'o Occupancy<'d, D>,
-    wave: Arc<Wave<D::Node>>,
+struct Retrace<'o, 'd> {
+    occupancy: &'o Occupancy<'d>,
+    wave: Arc<Wave>,
     back: Direction,
-    frames: Vec<std::vec::IntoIter<(D::Pip, D::Node)>>,
-    path: Vec<D::Pip>,
+    frames: Vec<std::vec::IntoIter<(PipId, NodeId)>>,
+    path: Vec<PipId>,
     at_start: bool,
 }
 
-impl<'o, 'd, D: Sites> Retrace<'o, 'd, D> {
-    fn new(
-        occupancy: &'o Occupancy<'d, D>,
-        wave: Arc<Wave<D::Node>>,
-        back: Direction,
-        node: D::Node,
-    ) -> Self {
+impl<'o, 'd> Retrace<'o, 'd> {
+    fn new(occupancy: &'o Occupancy<'d>, wave: Arc<Wave>, back: Direction, node: NodeId) -> Self {
         let at_start = wave.distance[&node] == 0;
         let mut retrace = Self {
             occupancy,
@@ -173,7 +169,7 @@ impl<'o, 'd, D: Sites> Retrace<'o, 'd, D> {
         retrace
     }
 
-    fn closer(&self, node: D::Node) -> std::vec::IntoIter<(D::Pip, D::Node)> {
+    fn closer(&self, node: NodeId) -> std::vec::IntoIter<(PipId, NodeId)> {
         let distance = self.wave.distance[&node];
         let occupancy = self.occupancy;
         steps(occupancy.device, self.back, node)
@@ -187,10 +183,10 @@ impl<'o, 'd, D: Sites> Retrace<'o, 'd, D> {
     }
 }
 
-impl<D: Sites> Iterator for Retrace<'_, '_, D> {
-    type Item = Vec<D::Pip>;
+impl Iterator for Retrace<'_, '_> {
+    type Item = Vec<PipId>;
 
-    fn next(&mut self) -> Option<Vec<D::Pip>> {
+    fn next(&mut self) -> Option<Vec<PipId>> {
         if self.at_start {
             self.at_start = false;
             return Some(Vec::new());

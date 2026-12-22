@@ -1,7 +1,7 @@
 use crate::names::NameIndex;
 use crate::{
-    Constant, DeviceError, LoadError, Origin, PinDirection, PipKind, PipName, Routing, SetFeature,
-    SiteFeature, SitePin, Sites, Target, Unsupported,
+    Constant, DeviceError, LoadError, Origin, PinDirection, PipKind, PipName, SetFeature,
+    SiteFeature, SitePin, Target, Unsupported,
 };
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection};
@@ -116,7 +116,7 @@ impl Device {
         Self::new(ChipDb::from_bytes(bytes), Origin::Bytes)
     }
 
-    /// The parts that the chip database serves. There is at least one.
+    /// The parts that the device serves, such as `xc7a35tcsg324-1`. There is at least one.
     pub fn parts(&self) -> &[String] {
         &self.section().parts
     }
@@ -284,17 +284,8 @@ fn constant(constant: fasm_section::Constant) -> Constant {
     }
 }
 
-impl Routing for Device {
-    type Tile = TileId;
-    type Wire = WireId;
-    type Pip = PipId;
-    type Node = NodeId;
-
-    fn parts(&self) -> &[String] {
-        self.parts()
-    }
-
-    fn tile(&self, name: &str) -> Result<TileId, DeviceError> {
+impl Device {
+    pub fn tile(&self, name: &str) -> Result<TileId, DeviceError> {
         let tiles = &self.section().tiles;
         self.tiles
             .find(name, |tile| &tiles[tile as usize].name)
@@ -304,7 +295,7 @@ impl Routing for Device {
             })
     }
 
-    fn wire(&self, tile: TileId, name: &str) -> Result<WireId, DeviceError> {
+    pub fn wire(&self, tile: TileId, name: &str) -> Result<WireId, DeviceError> {
         let chip_type = self.tile_type(tile).chip_type;
         self.wires[chip_type as usize]
             .find(name, |wire| chip_wire_name(&self.chipdb, chip_type, wire))
@@ -315,7 +306,8 @@ impl Routing for Device {
             })
     }
 
-    fn pip(&self, source: WireId, destination: WireId) -> Result<PipId, DeviceError> {
+    /// Each direction of a bidirectional PIP has its own ID.
+    pub fn pip(&self, source: WireId, destination: WireId) -> Result<PipId, DeviceError> {
         let downhill = self.chipdb.wire_info(source).pips_downhill.get();
         downhill
             .iter()
@@ -329,11 +321,12 @@ impl Routing for Device {
             })
     }
 
-    fn kind(&self, pip: PipId) -> PipKind {
+    pub fn kind(&self, pip: PipId) -> PipKind {
         self.pip_data(pip).kind.into()
     }
 
-    fn resolve(&self, feature: &SetFeature) -> Result<Target<PipId, TileId>, DeviceError> {
+    /// What `feature` configures. Fails unless every addressed bit exists.
+    pub fn resolve(&self, feature: &SetFeature) -> Result<Target, DeviceError> {
         let full = feature.feature();
         let (tile_name, name) = full.split_once('.').unwrap_or((full, ""));
         let tile = self.tile(tile_name)?;
@@ -364,30 +357,34 @@ impl Routing for Device {
         })
     }
 
-    fn endpoints(&self, pip: PipId) -> (WireId, WireId) {
+    /// The source and destination of `pip`.
+    pub fn endpoints(&self, pip: PipId) -> (WireId, WireId) {
         (
             self.chipdb.pip_src_tile_wire(pip),
             self.chipdb.pip_dst_tile_wire(pip),
         )
     }
 
-    fn node(&self, wire: WireId) -> NodeId {
+    /// The node of `wire`. Wires joined across tiles share a node.
+    pub fn node(&self, wire: WireId) -> NodeId {
         NodeId(self.chipdb.canonical_wire(wire))
     }
 
-    fn downhill(&self, node: NodeId) -> Vec<PipId> {
+    /// The PIPs that `node` can drive, in every tile it crosses.
+    pub fn downhill(&self, node: NodeId) -> Vec<PipId> {
         let mut pips = Vec::new();
         self.chipdb.pips_downhill_cb(node.0, |pip| pips.push(pip));
         self.sorted_nameable(pips)
     }
 
-    fn uphill(&self, node: NodeId) -> Vec<PipId> {
+    /// The PIPs that can drive `node`, in every tile it crosses.
+    pub fn uphill(&self, node: NodeId) -> Vec<PipId> {
         let mut pips = Vec::new();
         self.chipdb.pips_uphill_cb(node.0, |pip| pips.push(pip));
         self.sorted_nameable(pips)
     }
 
-    fn pip_name(&self, pip: PipId) -> PipName {
+    pub fn pip_name(&self, pip: PipId) -> PipName {
         let (source, destination) = self.endpoints(pip);
         PipName {
             tile: self.tile_data(pip_tile(pip)).name.clone(),
@@ -396,11 +393,15 @@ impl Routing for Device {
         }
     }
 
-    fn is_clock_pip(&self, pip: PipId) -> bool {
+    /// Whether `pip` may need more than its [`Device::configuration`], because it also
+    /// needs features in other tiles.
+    pub fn needs_other_tiles(&self, pip: PipId) -> bool {
         self.pip_data(pip).elsewhere
     }
 
-    fn configuration(&self, pip: PipId) -> Result<Vec<SetFeature>, Unsupported> {
+    /// The features that switch `pip` on. A feature that names `pip` comes first.
+    /// Fails for a [`PipKind::Undocumented`] PIP.
+    pub fn configuration(&self, pip: PipId) -> Result<Vec<SetFeature>, Unsupported> {
         let data = self.pip_data(pip);
         if data.kind == fasm_section::PipKind::Undocumented {
             return Err(self.undocumented(pip, data.through));
@@ -413,12 +414,9 @@ impl Routing for Device {
             .map(|&feature| self.enabled(tile, feature))
             .collect())
     }
-}
 
-impl Sites for Device {
-    type Site = SiteId;
-
-    fn site(&self, name: &str) -> Result<SiteId, DeviceError> {
+    /// The site called `name`, such as `SLICE_X64Y50`.
+    pub fn site(&self, name: &str) -> Result<SiteId, DeviceError> {
         self.sites
             .find(name, |site| self.site_name(SiteId(site)))
             .map(SiteId)
@@ -427,15 +425,17 @@ impl Sites for Device {
             })
     }
 
-    fn site_name(&self, site: SiteId) -> &str {
+    pub fn site_name(&self, site: SiteId) -> &str {
         section_site_name(self.section(), self.site_places[site.0 as usize])
     }
 
-    fn site_type(&self, site: SiteId) -> &str {
+    /// The type of `site`, such as `SLICEM`.
+    pub fn site_type(&self, site: SiteId) -> &str {
         &self.site_data(site).1.site_type
     }
 
-    fn pin(&self, site: SiteId, name: &str) -> Result<WireId, DeviceError> {
+    /// The wire at the pin called `name` of `site`.
+    pub fn pin(&self, site: SiteId, name: &str) -> Result<WireId, DeviceError> {
         let (tile, data) = self.site_data(site);
         data.pins
             .iter()
@@ -447,7 +447,8 @@ impl Sites for Device {
             })
     }
 
-    fn pins(&self, node: NodeId) -> Vec<SitePin<SiteId>> {
+    /// The site pins on `node`.
+    pub fn pins(&self, node: NodeId) -> Vec<SitePin> {
         let mut wires = Vec::new();
         self.chipdb.node_members_cb(node.0, |wire| wires.push(wire));
         wires.sort_unstable();
@@ -462,13 +463,16 @@ impl Sites for Device {
             .collect()
     }
 
-    fn tie_off(&self, wire: WireId) -> Option<Constant> {
+    /// The constant that a tie-off site drives onto `wire`, if any.
+    pub fn tie_off(&self, wire: WireId) -> Option<Constant> {
         self.pins_on(wire)
             .find_map(|(_, pin)| pin.constant)
             .map(constant)
     }
 
-    fn site_feature(&self, site: SiteId, name: &str) -> Result<String, Unsupported> {
+    /// The full name of the feature that `site` calls `name`. Fails for a site type
+    /// whose prefix is not known.
+    pub fn site_feature(&self, site: SiteId, name: &str) -> Result<String, Unsupported> {
         let (tile, data) = self.site_data(site);
         match &data.prefix {
             Some(prefix) => Ok(format!("{}.{prefix}.{name}", self.tile_data(tile).name)),
@@ -479,7 +483,8 @@ impl Sites for Device {
         }
     }
 
-    fn find_site_feature(&self, name: &str) -> Option<SiteFeature<SiteId>> {
+    /// The site feature with the full name `name`, if a site has it.
+    pub fn find_site_feature(&self, name: &str) -> Option<SiteFeature> {
         let (tile_name, feature) = name.split_once('.')?;
         let tile = self.tile(tile_name).ok()?;
         (0..)
@@ -495,7 +500,8 @@ impl Sites for Device {
             })
     }
 
-    fn site_through(&self, pip: PipId) -> Option<SiteId> {
+    /// The site that `pip` passes through, if any.
+    pub fn site_through(&self, pip: PipId) -> Option<SiteId> {
         let site = self.pip_data(pip).through?;
         Some(self.site_at(pip_tile(pip), site))
     }
