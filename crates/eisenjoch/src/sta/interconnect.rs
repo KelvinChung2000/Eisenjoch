@@ -38,7 +38,7 @@ impl DelayBounds {
         }
     }
 
-    fn order(self) -> (DelayT, DelayT) {
+    pub(crate) fn order(self) -> (DelayT, DelayT) {
         (self.late_ps, self.early_ps)
     }
 
@@ -472,6 +472,11 @@ impl InterconnectModel {
 
     pub fn pip_delay(&self, chipdb: &ChipDb, pip: PipId) -> Option<DelayBounds> {
         self.pips.delay(chipdb, pip)
+    }
+
+    /// The delay of every arc, indexed by its class.
+    pub(crate) fn arc_delays(&self, chipdb: &ChipDb) -> Vec<Option<DelayBounds>> {
+        self.pips.arc_delays(chipdb.routing_graph())
     }
 
     pub fn delay_table(&self, chipdb: &ChipDb) -> Option<&DelayTable> {

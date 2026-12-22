@@ -3,12 +3,12 @@
 //! is kept only when it is legal and improves setup; otherwise its nets get
 //! their earlier plans back.
 
-use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
 
 use super::*;
-use crate::chipdb::PipArc;
+use crate::chipdb::{NodeId, NodeMap};
+use crate::common::BucketQueue;
 use crate::netlist::CellPin;
 use crate::sta::{SlackSummary, SLACK_RESOLUTION_NS};
 
@@ -63,6 +63,9 @@ struct Repair<'a> {
     costs_to_go: &'a mut FxHashMap<NetId, SinkCostsToGo>,
     /// The plan each net had before the current setup pass first replaced it.
     displaced: FxHashMap<NetId, NetPlan>,
+    /// The delay of every arc, indexed by its class.
+    arc_delays: Vec<Option<DelayBounds>>,
+    searches: DetourSearches,
 }
 
 pub(super) fn repair_timing(
@@ -78,9 +81,11 @@ pub(super) fn repair_timing(
         cfg,
         margins,
         negotiation,
+        arc_delays: timing.model.arc_delays(ctx.chipdb()),
         timing,
         costs_to_go,
         displaced: FxHashMap::default(),
+        searches: DetourSearches::default(),
     };
     let (setup_before, hold_before) = (repair.setup(), repair.hold());
     if setup_before.is_met() && hold_before.is_met() {
@@ -419,33 +424,27 @@ impl Repair<'_> {
         let current = self.negotiation.withdraw(net);
         let space = FreeSpace {
             ctx: self.ctx,
-            model: &self.timing.model,
+            arc_delays: &self.arc_delays,
             state: &self.negotiation.state,
             net,
             tree: &tree,
         };
+        let DetourSearches { ahead, behind } = &mut self.searches;
+        let sink_node = self.ctx.chipdb().routing_graph().node(sink_wire);
+        space.start(behind, &[(sink_node, DelayBounds::ZERO)]);
         let added_ps = target.early_ps - target.current.early_ps;
         let mut radius_ps = added_ps.max(target.current.late_ps / 2);
         let mut partial = None;
         let pips = loop {
-            let clipped = Cell::new(false);
-            let behind = space.fastest(
-                std::iter::once((sink_wire, DelayBounds::ZERO)),
-                Toward::Source,
-                |_, delay| {
-                    let reached = delay.late_ps <= radius_ps;
-                    clipped.set(clipped.get() || !reached);
-                    reached
-                },
-            );
-            match space.detour(&behind, target) {
+            let more_beyond = space.grow(behind, Toward::Source, radius_ps, |_| true);
+            match space.detour(ahead, behind, radius_ps, target) {
                 Some(Detour::Clears(pips)) => break Some(pips),
                 Some(Detour::Shortens(pips)) if budget == SetupBudget::Slack => {
                     partial = Some(pips)
                 }
                 Some(Detour::Shortens(_)) | None => {}
             }
-            if !clipped.get() || radius_ps >= target.late_budget_ps {
+            if !more_beyond || radius_ps >= target.late_budget_ps {
                 break partial;
             }
             radius_ps = radius_ps.saturating_add(radius_ps / RADIUS_GROWTH_DIVISOR + 1);
@@ -517,21 +516,84 @@ enum Detour {
 }
 
 #[derive(Clone, Copy)]
-struct Label {
-    delay: DelayBounds,
-    pip: Option<PipId>,
-}
-
-#[derive(Clone, Copy)]
 enum Toward {
     Sink,
     Source,
 }
 
+/// The fastest route found from the origins of a search to one node, and the
+/// pip that ends it.
+#[derive(Clone, Copy)]
+struct Reached {
+    node: NodeId,
+    delay: DelayBounds,
+    pip: Option<PipId>,
+}
+
+/// A Dijkstra search in (late, early) order that can stop at one radius and
+/// later grow to a larger one.
+#[derive(Default)]
+struct FastestRoutes {
+    index: NodeMap<u32>,
+    reached: Vec<Reached>,
+    frontier: BucketQueue<(DelayT, NodeId)>,
+}
+
+impl FastestRoutes {
+    fn get(&self, node: NodeId) -> Option<&Reached> {
+        self.index
+            .get(node)
+            .map(|&index| &self.reached[index as usize])
+    }
+
+    fn within(&self, node: NodeId, radius_ps: DelayT) -> Option<&Reached> {
+        self.get(node)
+            .filter(|reached| reached.delay.late_ps <= radius_ps)
+    }
+
+    fn is_improved_by(&self, node: NodeId, delay: DelayBounds) -> bool {
+        self.get(node)
+            .is_none_or(|reached| delay.order() < reached.delay.order())
+    }
+
+    fn reach(&mut self, reached: Reached) {
+        let Reached { node, delay, .. } = reached;
+        match self.index.get(node) {
+            Some(&index) => self.reached[index as usize] = reached,
+            None => {
+                let index = u32::try_from(self.reached.len()).expect("a node id fits u32");
+                self.index.insert(node, index);
+                self.reached.push(reached);
+            }
+        }
+        self.frontier.push(delay.late_ps, (delay.early_ps, node));
+    }
+
+    fn nearest(&mut self) -> Option<Reached> {
+        let Self {
+            index,
+            reached,
+            frontier,
+        } = self;
+        let label = |node| reached[*index.get(node).expect("a queued node is reached") as usize];
+        let (_, (_, node)) = frontier.peek(|late_ps, (early_ps, node)| {
+            label(node).delay == DelayBounds { early_ps, late_ps }
+        })?;
+        Some(label(node))
+    }
+}
+
+/// The two halves of a detour search, kept to reuse their memory.
+#[derive(Default)]
+struct DetourSearches {
+    ahead: FastestRoutes,
+    behind: FastestRoutes,
+}
+
 /// The wires one connection may detour through: free and off the net's own tree.
 struct FreeSpace<'a> {
     ctx: &'a Context,
-    model: &'a InterconnectModel,
+    arc_delays: &'a [Option<DelayBounds>],
     state: &'a NRouteState,
     net: NetId,
     tree: &'a FxHashMap<WireId, DelayBounds>,
@@ -547,120 +609,147 @@ impl FreeSpace<'_> {
                 .is_none_or(|(owner, _)| owner == self.net)
     }
 
-    /// Fastest delays from `origins` over the free wires `within` accepts,
-    /// downhill or uphill.
-    fn fastest(
+    fn start(&self, routes: &mut FastestRoutes, origins: &[(NodeId, DelayBounds)]) {
+        let arcs = self.arc_delays.iter().flatten();
+        let starts = origins.iter().map(|(_, delay)| delay);
+        let latest_ps = arcs.chain(starts).map(|delay| delay.late_ps).max();
+        let span = usize::try_from(latest_ps.unwrap_or(0)).expect("a delay is non-negative") + 1;
+        routes
+            .index
+            .reset(self.ctx.chipdb().routing_graph().nodes());
+        routes.reached.clear();
+        routes.frontier.reset(span, 0);
+        for &(node, delay) in origins {
+            routes.reach(Reached {
+                node,
+                delay,
+                pip: None,
+            });
+        }
+    }
+
+    /// Grow `routes` over the free wires `within` accepts, downhill or uphill,
+    /// to every one at most `radius_ps` away. True if some lie beyond.
+    fn grow(
         &self,
-        origins: impl Iterator<Item = (WireId, DelayBounds)>,
+        routes: &mut FastestRoutes,
         toward: Toward,
-        within: impl Fn(WireId, DelayBounds) -> bool,
-    ) -> FxHashMap<WireId, Label> {
-        let chipdb = self.ctx.chipdb();
-        let graph = chipdb.routing_graph();
-        let mut labels: FxHashMap<WireId, Label> = origins
-            .map(|(wire, delay)| (wire, Label { delay, pip: None }))
-            .collect();
-        let mut frontier: BinaryHeap<Reverse<(DelayT, DelayT, u64)>> = labels
-            .iter()
-            .map(|(&wire, label)| Reverse((label.delay.late_ps, label.delay.early_ps, wire.raw())))
-            .collect();
-        while let Some(Reverse((late_ps, early_ps, raw))) = frontier.pop() {
-            let wire = WireId::from_raw(raw);
-            let delay = DelayBounds { early_ps, late_ps };
-            if labels[&wire].delay != delay {
-                continue;
+        radius_ps: DelayT,
+        within: impl Fn(NodeId) -> bool,
+    ) -> bool {
+        let graph = self.ctx.chipdb().routing_graph();
+        while let Some(Reached { node, delay, .. }) = routes.nearest() {
+            if delay.late_ps > radius_ps {
+                return true;
             }
-            let mut relax = |PipArc { pip, node, .. }| {
-                if !self.ctx.check_pip_avail(pip) {
-                    return;
-                }
-                let next = graph.wire(node);
-                let Some(pip_delay) = self.model.pip_delay(chipdb, pip) else {
+            routes.frontier.pop();
+            let mut relax = |arc: PipArc| {
+                let Some(arc_delay) = self.arc_delays[arc.class.index()] else {
                     return;
                 };
-                let delay = delay + pip_delay;
-                if !self.is_free(next) || !within(next, delay) {
-                    return;
-                }
-                let slower = labels.get(&next).is_some_and(|label| {
-                    (label.delay.late_ps, label.delay.early_ps) <= (delay.late_ps, delay.early_ps)
-                });
-                if !slower {
-                    labels.insert(
-                        next,
-                        Label {
-                            delay,
-                            pip: Some(pip),
-                        },
-                    );
-                    frontier.push(Reverse((delay.late_ps, delay.early_ps, next.raw())));
+                let next = Reached {
+                    node: arc.node,
+                    delay: delay + arc_delay,
+                    pip: Some(arc.pip),
+                };
+                if routes.is_improved_by(next.node, next.delay)
+                    && within(next.node)
+                    && self.is_free(graph.wire(next.node))
+                    && self.ctx.check_pip_avail(arc.pip)
+                {
+                    routes.reach(next);
                 }
             };
             match toward {
-                Toward::Sink => graph.downhill_of(wire).for_each(&mut relax),
-                Toward::Source => graph.uphill_of(wire).for_each(&mut relax),
+                Toward::Sink => graph
+                    .downhill(node)
+                    .for_each(|arcs| arcs.iter().for_each(&mut relax)),
+                Toward::Source => graph
+                    .uphill(node)
+                    .for_each(|arcs| arcs.iter().for_each(&mut relax)),
             }
         }
-        labels
+        false
     }
 
-    /// The best route from the tree to `sink_wire` through one waypoint, each
-    /// half of it the fastest, over every waypoint both halves reach. The first
-    /// half keeps to the wires of `behind`.
-    fn detour(&self, behind: &FxHashMap<WireId, Label>, target: DetourTarget) -> Option<Detour> {
-        let ahead = self.fastest(
-            self.tree.iter().map(|(&wire, &delay)| (wire, delay)),
-            Toward::Sink,
-            |wire, _| behind.contains_key(&wire),
-        );
-        let through: Vec<(DelayBounds, WireId)> = ahead
+    /// The best route from the tree to the origin of `behind` through one
+    /// waypoint, each half of it the fastest, over every waypoint both halves
+    /// reach. The first half keeps to the wires `behind` has within its radius.
+    fn detour(
+        &self,
+        ahead: &mut FastestRoutes,
+        behind: &FastestRoutes,
+        radius_ps: DelayT,
+        target: DetourTarget,
+    ) -> Option<Detour> {
+        let graph = self.ctx.chipdb().routing_graph();
+        let tree: Vec<(NodeId, DelayBounds)> = self
+            .tree
             .iter()
-            .filter_map(|(&wire, label)| Some((label.delay + behind.get(&wire)?.delay, wire)))
+            .map(|(&wire, &delay)| (graph.node(wire), delay))
+            .collect();
+        self.start(ahead, &tree);
+        self.grow(ahead, Toward::Sink, DelayT::MAX, |node| {
+            behind.within(node, radius_ps).is_some()
+        });
+        let through: Vec<(DelayBounds, NodeId)> = ahead
+            .reached
+            .iter()
+            .filter_map(|reached| {
+                let rest = behind.within(reached.node, radius_ps)?;
+                Some((reached.delay + rest.delay, reached.node))
+            })
             .filter(|(delay, _)| delay.late_ps <= target.late_budget_ps)
             .collect();
         let path =
-            |&(_, waypoint): &(DelayBounds, WireId)| self.simple_path(&ahead, behind, waypoint);
-        let mut clearing: Vec<(DelayBounds, WireId)> = through
+            |&(_, waypoint): &(DelayBounds, NodeId)| self.simple_path(ahead, behind, waypoint);
+        let mut clearing: Vec<(DelayBounds, NodeId)> = through
             .iter()
             .copied()
             .filter(|(delay, _)| delay.early_ps >= target.early_ps)
             .collect();
-        clearing.sort_unstable_by_key(|&(delay, wire)| (delay.late_ps, delay.early_ps, wire.raw()));
+        clearing.sort_unstable_by_key(|&(delay, node)| (delay.order(), node));
         if let Some(pips) = clearing.iter().find_map(path) {
             return Some(Detour::Clears(pips));
         }
-        let mut shortening: Vec<(DelayBounds, WireId)> = through
+        let mut shortening: Vec<(DelayBounds, NodeId)> = through
             .into_iter()
             .filter(|(delay, _)| delay.early_ps > target.current.early_ps)
             .collect();
-        shortening.sort_unstable_by_key(|&(delay, wire)| {
-            (Reverse(delay.early_ps), delay.late_ps, wire.raw())
-        });
+        shortening
+            .sort_unstable_by_key(|&(delay, node)| (Reverse(delay.early_ps), delay.late_ps, node));
         shortening.iter().find_map(path).map(Detour::Shortens)
     }
 
-    /// The pips through `waypoint`, unless its two halves share another wire.
+    /// The pips through `waypoint`, unless its two halves share another node.
     fn simple_path(
         &self,
-        ahead: &FxHashMap<WireId, Label>,
-        behind: &FxHashMap<WireId, Label>,
-        waypoint: WireId,
+        ahead: &FastestRoutes,
+        behind: &FastestRoutes,
+        waypoint: NodeId,
     ) -> Option<Vec<PipId>> {
         let chipdb = self.ctx.chipdb();
+        let graph = chipdb.routing_graph();
+        let pip_into = |routes: &FastestRoutes, node| {
+            let reached = routes.get(node);
+            reached
+                .expect("both halves reach every node of a detour")
+                .pip
+        };
         let mut pips = Vec::new();
-        let mut wires: FxHashSet<WireId> = std::iter::once(waypoint).collect();
+        let mut nodes: FxHashSet<NodeId> = std::iter::once(waypoint).collect();
         let mut cursor = waypoint;
-        while let Some(pip) = ahead[&cursor].pip {
+        while let Some(pip) = pip_into(ahead, cursor) {
             pips.push(pip);
-            cursor = chipdb.pip_src_wire(pip);
-            wires.insert(cursor);
+            cursor = graph.node(chipdb.pip_src_wire(pip));
+            nodes.insert(cursor);
         }
         pips.reverse();
         cursor = waypoint;
-        while let Some(pip) = behind[&cursor].pip {
+        while let Some(pip) = pip_into(behind, cursor) {
             pips.push(pip);
-            cursor = chipdb.pip_dst_wire(pip);
-            if !wires.insert(cursor) {
+            cursor = graph.node(chipdb.pip_dst_wire(pip));
+            if !nodes.insert(cursor) {
                 return None;
             }
         }
