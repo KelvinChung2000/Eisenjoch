@@ -235,16 +235,19 @@ impl WireToNodePod {
         zerocopy::transmute_ref!(self)
     }
 
+    #[inline(never)]
+    fn chunked_node_ref(&self, wire: usize) -> Option<&RelNodeRefPod> {
+        let chunk = self.chunks().get().get(wire / NodeRefChunkPod::WIRES)?;
+        let refs = unsafe { &(*chunk.get()).refs };
+        Some(&refs[wire % NodeRefChunkPod::WIRES])
+    }
+
     /// Sound where [`RelSlice::get`] is, for a file of `version`.
     #[inline]
     pub(super) fn node_ref(&self, version: FormatVersion, wire: usize) -> Option<&RelNodeRefPod> {
         match version {
             FormatVersion::V6 | FormatVersion::V7 => self.refs().get().get(wire),
-            FormatVersion::V9 => {
-                let chunk = self.chunks().get().get(wire / NodeRefChunkPod::WIRES)?;
-                let refs = unsafe { &(*chunk.get()).refs };
-                Some(&refs[wire % NodeRefChunkPod::WIRES])
-            }
+            FormatVersion::V9 => self.chunked_node_ref(wire),
         }
     }
 }
