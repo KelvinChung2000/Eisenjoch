@@ -4,6 +4,7 @@
 //! g + K - pi(u) >= K + max(0, g - cap), where K is the reverse least key, so one
 //! group heap orders them by g. The reverse search settles while that bound leads.
 //! Sources the field holds wait outside both heaps, under g = 0, until settled.
+//! A [`SinkSide`] search meets it, so congestion near the sink costs no flood.
 
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
@@ -17,6 +18,7 @@ use crate::context::Context;
 
 use super::cost_to_go::{CostToGo, Radius, Reach, ReverseSearch};
 use super::forward_field::ForwardField;
+use super::sink_side::SinkSide;
 use crate::router::search::astar::{AStarExit, PathCost, PathCostModel};
 use crate::router::search::visits::Visits;
 
@@ -83,7 +85,7 @@ enum Queue {
 }
 
 thread_local! {
-    static VISITS: RefCell<Visits<Queue>> = RefCell::default();
+    static VISITS: RefCell<(Visits<Queue>, Visits<()>)> = RefCell::default();
 }
 
 /// One forward search's path, cost and exit. `reached` lists every wire the
@@ -105,6 +107,7 @@ struct Search<'a, M> {
     main: BinaryHeap<Ranked>,
     group: BinaryHeap<Reverse<(PathCost, NodeId)>>,
     visits: &'a mut Visits<Queue>,
+    sink_side: SinkSide<'a>,
     /// Sources the reverse search has yet to settle, when a field holds them.
     waiting_sources: usize,
     #[cfg(feature = "router-profile")]
@@ -115,7 +118,13 @@ impl<M: PathCostModel> Search<'_, M> {
     #[cfg_attr(not(feature = "router-profile"), allow(clippy::needless_return))]
     fn offer(&mut self, reverse: &ReverseSearch, arrival: Arrival) {
         match reverse.reach(arrival.node) {
-            Reach::Settled(distance) => self.main.push(Ranked::new(arrival, distance)),
+            Reach::Settled(distance) => {
+                let ranked = Ranked::new(arrival, distance);
+                if ranked.estimate >= self.sink_side.estimate_limit() {
+                    return;
+                }
+                self.main.push(ranked);
+            }
             Reach::BeyondRadius => {
                 self.group.push(Reverse((arrival.score(), arrival.node)));
                 self.visits
@@ -156,9 +165,11 @@ impl<M: PathCostModel> Search<'_, M> {
         };
         let beyond_cap = (score - PathCost::from(reverse.potential_cap())).max(0);
         let bound = PathCost::from(least_key).saturating_add(beyond_cap);
-        self.main
-            .peek()
-            .is_none_or(|ranked| bound < ranked.estimate)
+        bound < self.sink_side.estimate_limit()
+            && self
+                .main
+                .peek()
+                .is_none_or(|ranked| bound < ranked.estimate)
     }
 
     fn settle_while_group_leads(&mut self, reverse: &mut ReverseSearch) {
@@ -253,7 +264,11 @@ impl<M: PathCostModel> Search<'_, M> {
             cost,
             penalty,
         } = arrival;
-        self.visits.improve(node, cost, penalty, parent)
+        let improves = self.visits.improve(node, cost, penalty, parent);
+        if improves {
+            self.sink_side.meet(node, arrival.score());
+        }
+        improves
     }
 }
 
@@ -296,9 +311,11 @@ pub fn two_heap_search<M: PathCostModel>(
             counters: Default::default(),
         };
     }
-    VISITS.with_borrow_mut(|visits| {
-        visits.begin(ctx.chipdb().routing_graph().nodes());
-        search(ctx, model, sources, cost_to_go, field, visits)
+    VISITS.with_borrow_mut(|(visits, sink_visits)| {
+        let nodes = ctx.chipdb().routing_graph().nodes();
+        visits.begin(nodes);
+        sink_visits.begin(nodes);
+        search(ctx, model, sources, cost_to_go, field, visits, sink_visits)
     })
 }
 
@@ -309,6 +326,7 @@ fn search<M: PathCostModel>(
     cost_to_go: &mut CostToGo,
     field: Option<&mut ForwardField>,
     visits: &mut Visits<Queue>,
+    sink_visits: &mut Visits<()>,
 ) -> ForwardResult {
     let chipdb = ctx.chipdb();
     let sink = cost_to_go.sink();
@@ -326,6 +344,7 @@ fn search<M: PathCostModel>(
         main: BinaryHeap::new(),
         group: BinaryHeap::new(),
         visits,
+        sink_side: SinkSide::new(sink_node, sink_visits),
         waiting_sources: 0,
         #[cfg(feature = "router-profile")]
         counters: super::profile::SearchCounters {
@@ -372,7 +391,8 @@ fn search<M: PathCostModel>(
     }
 
     let mut pops = 0usize;
-    let reached = loop {
+    loop {
+        search.sink_side.settle(ctx, model, &reverse, search.visits);
         #[cfg(feature = "router-profile")]
         let settling = std::time::Instant::now();
         search.settle_while_group_leads(&mut reverse);
@@ -380,8 +400,11 @@ fn search<M: PathCostModel>(
         {
             search.counters.reverse_elapsed += settling.elapsed();
         }
-        let Some(Ranked { arrival, .. }) = search.main.pop() else {
-            break None;
+        let limit = search.sink_side.estimate_limit();
+        let Some(Ranked { arrival, .. }) =
+            search.main.pop().filter(|ranked| ranked.estimate < limit)
+        else {
+            break;
         };
         pops += 1;
         let visit = search
@@ -395,10 +418,7 @@ fn search<M: PathCostModel>(
             }
             continue;
         }
-        if arrival.node == sink_node {
-            break Some(arrival);
-        }
-        if visit.expanded {
+        if visit.expanded || search.sink_side.has_settled(arrival.node) {
             continue;
         }
         visit.expanded = true;
@@ -407,8 +427,24 @@ fn search<M: PathCostModel>(
             search.counters.expanded += 1;
         }
         search.expand(&reverse, arrival);
-    };
-    let path = reached.map(|_| search.visits.path_to(sink_node));
+    }
+    let reached = search.sink_side.meeting().map(|node| {
+        let ahead = search
+            .visits
+            .get(node)
+            .expect("both searches reached the meeting node");
+        let behind = search.sink_side.arrival(node);
+        Arrival {
+            node,
+            cost: ahead.cost + behind.cost,
+            penalty: ahead.penalty + behind.penalty,
+        }
+    });
+    let path = reached.map(|Arrival { node, .. }| {
+        let mut pips = search.visits.path_to(node);
+        pips.extend(search.sink_side.path_from(node));
+        pips
+    });
     #[cfg(feature = "router-profile")]
     {
         search.counters.reverse_promoted = reverse.promoted();

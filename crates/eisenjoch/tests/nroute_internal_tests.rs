@@ -9,6 +9,7 @@ use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
 use eisenjoch::router::nroute::forward_field::ForwardField;
+use eisenjoch::router::nroute::two_heap::two_heap_search;
 use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState, NetMargins,
 };
@@ -864,6 +865,36 @@ impl PathCostModel for Dijkstra<'_> {
     fn bboxes(&self) -> &[BoundingBox] {
         std::slice::from_ref(&self.bbox)
     }
+}
+
+#[rstest]
+fn a_price_every_path_pays_at_the_sink_widens_no_search(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(1.0e3, 1.0e5)] history: f64,
+) {
+    let ctx = common::make_example_context();
+    let (source, sink) = source_and_sink(&ctx, source_rank, 6);
+    let bbox = full_device(&ctx);
+    let search = |sink_history: f64| {
+        let mut state = nroute_state(&NRouteCfg::default());
+        state.wire_history.insert(sink, sink_history);
+        let model = Dijkstra {
+            state: &state,
+            delay_weight: 1.0,
+            bbox,
+        };
+        let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, floor_penalty(&state.cfg));
+        two_heap_search(&ctx, &model, &wire_set(&[source]), &mut cost_to_go, None)
+    };
+    let (free, priced) = (search(0.0), search(history));
+    assert!(free.path.is_some());
+    assert_eq!(priced.path, free.path);
+    assert!(
+        priced.pops <= 2 * free.pops,
+        "a price of {history} on the sink took {} pops, not {}",
+        priced.pops,
+        free.pops
+    );
 }
 
 #[rstest]

@@ -8,6 +8,7 @@ mod optimistic_sweep;
 pub mod profile;
 mod repair;
 mod settle_ahead;
+mod sink_side;
 mod trial_routes;
 pub mod two_heap;
 
