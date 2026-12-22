@@ -2,6 +2,7 @@ use super::{
     FeatureRow, PinRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, named,
     pin, pip, position, site, texts, unnamed,
 };
+use himbaechel_chipdb::chipdb::FormatVersion;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
 use himbaechel_chipdb::fasm_section::PinDirection::{Input, Output};
 use himbaechel_chipdb::fasm_section::PipKind::{Always, Default, Hint, Programmable, Undocumented};
@@ -65,7 +66,7 @@ const INT_FEATURES: &[FeatureRow] = &[
     feature("CLK_IN.LUT_OUT", 1, &[]),
 ];
 
-fn chip_data() -> Vec<u8> {
+fn chip_data(version: FormatVersion) -> Vec<u8> {
     let wire = |name| position(WIRES.iter().copied(), name);
     let (half, int) = (0, 1);
     Fabric {
@@ -83,7 +84,7 @@ fn chip_data() -> Vec<u8> {
             },
         ]],
     }
-    .to_bytes()
+    .to_bytes(version)
 }
 
 fn int() -> TileType {
@@ -144,7 +145,7 @@ fn half() -> TileType {
 
 /// Two tiles of one chip tile type. `HALF_X0Y1` has almost none of the features of
 /// `INT_X0Y0`, so it has a FASM tile type of its own.
-pub fn file() -> Vec<u8> {
+pub fn file(version: FormatVersion) -> Vec<u8> {
     let section = FasmSection {
         known_ids: vec![],
         parts: texts(&["part-1"]),
@@ -162,5 +163,5 @@ pub fn file() -> Vec<u8> {
         ],
         tile_types: vec![int(), half()],
     };
-    with_fasm_section(&chip_data(), &section).expect("the names fit the chip data")
+    with_fasm_section(&chip_data(version), &section).expect("the names fit the chip data")
 }

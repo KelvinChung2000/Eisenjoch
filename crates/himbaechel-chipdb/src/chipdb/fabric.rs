@@ -2,14 +2,20 @@
 
 use std::mem::offset_of;
 
-use indexmap::IndexSet;
-use zerocopy::FromZeros;
+use indexmap::{IndexMap, IndexSet};
+use zerocopy::{FromZeros, IntoBytes};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
 use super::relwriter::{positions, RelRangeError, RelWriter};
-use super::{CHIPDB_MAGIC, CHIPDB_VERSIONS};
+use super::{FormatVersion, CHIPDB_MAGIC};
 use crate::netlist::PortType;
+
+const TILE_WIRE: RelNodeRefPod = RelNodeRefPod {
+    dx_mode: RelNodeRefPod::MODE_TILE_WIRE,
+    dy: 0,
+    wire: 0,
+};
 
 /// Tiles are numbered row by row, so tile `y * width + x` has the tile type `grid[y][x]`.
 /// `known_ids` are constids that the chip data only counts, as a generator compiles them in.
@@ -58,12 +64,12 @@ pub struct FabricWire {
 
 impl Fabric {
     /// Panics when the chip data format cannot hold the fabric.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.write()
+    pub fn to_bytes(&self, version: FormatVersion) -> Vec<u8> {
+        self.write(version)
             .expect("the chip data of a test fabric is below 2 GiB")
     }
 
-    fn write(&self) -> Result<Vec<u8>, RelRangeError> {
+    fn write(&self, version: FormatVersion) -> Result<Vec<u8>, RelRangeError> {
         let mut out = RelWriter::new(Vec::new());
         let mut ids: IndexSet<&str> = IndexSet::from([""]);
         ids.extend(self.known_ids.iter().map(String::as_str));
@@ -71,11 +77,13 @@ impl Fabric {
         let root = out.push(&[0i32]);
         let chip = out.push(&[ChipInfoPod {
             magic: CHIPDB_MAGIC,
-            version: *CHIPDB_VERSIONS.start(),
+            version: version as i32,
             width: int(self.width()),
             height: int(self.grid.len()),
             ..ChipInfoPod::new_zeroed()
         }]);
+        out.push(&vec![0u8; version.part_numbers_size()]);
+        let tail = out.push(&[ChipInfoTailPod::new_zeroed()]);
         out.point(root, chip)?;
         for (field, text) in [
             (offset_of!(ChipInfoPod, uarch), "test"),
@@ -87,8 +95,8 @@ impl Fabric {
 
         self.write_tile_types(&mut out, &mut ids, chip)?;
         self.write_tiles(&mut out, &mut ids, chip)?;
-        self.write_nodes(&mut out, chip)?;
-        self.write_ids(&mut out, &ids, chip)?;
+        self.write_nodes(&mut out, version, chip)?;
+        self.write_ids(&mut out, &ids, tail)?;
         Ok(out.into_bytes())
     }
 
@@ -135,17 +143,17 @@ impl Fabric {
         Ok(())
     }
 
-    fn write_nodes(&self, out: &mut RelWriter, chip: usize) -> Result<(), RelRangeError> {
-        let tile_wire = RelNodeRefPod {
-            dx_mode: RelNodeRefPod::MODE_TILE_WIRE,
-            dy: 0,
-            wire: 0,
-        };
+    fn write_nodes(
+        &self,
+        out: &mut RelWriter,
+        version: FormatVersion,
+        chip: usize,
+    ) -> Result<(), RelRangeError> {
         let mut tiles: Vec<Vec<RelNodeRefPod>> = self
             .grid
             .iter()
             .flatten()
-            .map(|&tile_type| vec![tile_wire; self.tile_types[tile_type].wires.len()])
+            .map(|&tile_type| vec![TILE_WIRE; self.tile_types[tile_type].wires.len()])
             .collect();
         for (index, node) in self.nodes.iter().enumerate() {
             let root = node[0];
@@ -166,8 +174,15 @@ impl Fabric {
 
         let shapes = vec![TileRoutingShapePod::new_zeroed(); tiles.len()];
         let start = out.link(chip + offset_of!(ChipInfoPod, tile_shapes), &shapes)?;
-        for (at, wires) in positions::<TileRoutingShapePod>(start).zip(&tiles) {
-            out.link(at + offset_of!(TileRoutingShapePod, wire_to_node), wires)?;
+        let fields = positions::<TileRoutingShapePod>(start)
+            .map(|at| at + offset_of!(TileRoutingShapePod, wire_to_node));
+        match version {
+            FormatVersion::V6 | FormatVersion::V7 => {
+                for (field, wires) in fields.zip(&tiles) {
+                    out.link(field, wires)?;
+                }
+            }
+            FormatVersion::V9 => write_chunks(out, fields.zip(&tiles))?,
         }
 
         let shapes = vec![
@@ -199,7 +214,7 @@ impl Fabric {
         &self,
         out: &mut RelWriter,
         ids: &IndexSet<&str>,
-        chip: usize,
+        tail: usize,
     ) -> Result<(), RelRangeError> {
         let known = match self.known_ids.len() {
             0 => 0,
@@ -209,7 +224,7 @@ impl Fabric {
             known_id_count: int(known),
             bba_ids: RelSlice::EMPTY,
         }]);
-        out.point(chip + offset_of!(ChipInfoPod, extra_constids), data)?;
+        out.point(tail + offset_of!(ChipInfoTailPod, extra_constids), data)?;
         let pointers = vec![RelPtr::<u8>::NULL; ids.len() - known];
         let start = out.link(data + offset_of!(ConstIdDataPod, bba_ids), &pointers)?;
         for (at, text) in positions::<RelPtr<u8>>(start).zip(ids.iter().skip(known)) {
@@ -320,6 +335,33 @@ impl FabricTileType {
             .filter_map(|(index, pip)| wanted(pip).then_some(index))
             .collect()
     }
+}
+
+/// Like nextpnr's generator, shares equal chunks and ends a shape at its last wire in a node.
+fn write_chunks<'t>(
+    out: &mut RelWriter,
+    shapes: impl Iterator<Item = (usize, &'t Vec<RelNodeRefPod>)>,
+) -> Result<(), RelRangeError> {
+    let in_node = |node_ref: &RelNodeRefPod| node_ref.dx_mode != TILE_WIRE.dx_mode;
+    let mut written = IndexMap::new();
+    for (field, wires) in shapes {
+        let used = wires.iter().rposition(in_node).map_or(0, |last| last + 1);
+        let chunks: Vec<_> = wires[..used]
+            .chunks(NodeRefChunkPod::WIRES)
+            .map(|wires| {
+                let mut refs = [TILE_WIRE; NodeRefChunkPod::WIRES];
+                refs[..wires.len()].copy_from_slice(wires);
+                *written
+                    .entry(refs.as_bytes().to_vec())
+                    .or_insert_with(|| out.push(&refs))
+            })
+            .collect();
+        let start = out.link(field, &vec![RelPtr::<NodeRefChunkPod>::NULL; chunks.len()])?;
+        for (pointer, chunk) in positions::<RelPtr<NodeRefChunkPod>>(start).zip(chunks) {
+            out.point(pointer, chunk)?;
+        }
+    }
+    Ok(())
 }
 
 fn int(value: usize) -> i32 {

@@ -33,7 +33,8 @@ fn pod_struct_sizes() {
     assert_eq!(mem::size_of::<CellTimingPod>(), 12);
     assert_eq!(mem::size_of::<SpeedGradePod>(), 32);
     assert_eq!(mem::size_of::<ConstIdDataPod>(), 12);
-    assert_eq!(mem::size_of::<ChipInfoPod>(), 84);
+    assert_eq!(mem::size_of::<ChipInfoPod>(), 76);
+    assert_eq!(mem::size_of::<ChipInfoTailPod>(), 8);
 }
 
 #[test]
@@ -283,8 +284,7 @@ fn constid_lookup() {
 #[test]
 fn tile_shape_access() {
     let db = make_test_chipdb();
-    let shape = db.tile_shape(0);
-    assert_eq!(shape.wire_to_node.len(), 0);
+    assert!(db.node_ref(WireId::new(0, 0)).is_none());
     assert_eq!(db.tile_shape_timing_index(0), 0);
 }
 
@@ -476,7 +476,8 @@ fn relslice_debug() {
 
 fn chipdb_with_known_id_count(count: i32) -> Vec<u8> {
     let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
-    let field = 4 + mem::offset_of!(ChipInfoPod, extra_constids);
+    let field =
+        4 + mem::size_of::<ChipInfoPod>() + mem::offset_of!(ChipInfoTailPod, extra_constids);
     let offset = i32::from_le_bytes(bytes[field..field + 4].try_into().unwrap());
     let known_id_count = (field as i32 + offset) as usize;
     bytes[known_id_count..known_id_count + 4].copy_from_slice(&count.to_le_bytes());

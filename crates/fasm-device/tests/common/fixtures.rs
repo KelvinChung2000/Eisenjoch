@@ -1,4 +1,5 @@
 use crate::common::{source_first, two_tile};
+use himbaechel_chipdb::chipdb::FormatVersion;
 use std::path::{Path, PathBuf};
 
 pub struct Fixture {
@@ -12,11 +13,11 @@ pub fn fixtures() -> [Fixture; 2] {
     [
         Fixture {
             path: data.join("two-tile.bin"),
-            bytes: two_tile::file(),
+            bytes: two_tile::file(FormatVersion::V6),
         },
         Fixture {
             path: data.join("source-first.bin"),
-            bytes: source_first::file(),
+            bytes: source_first::file(FormatVersion::V6),
         },
     ]
 }

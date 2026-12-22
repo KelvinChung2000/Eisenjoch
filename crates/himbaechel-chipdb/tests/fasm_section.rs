@@ -8,7 +8,7 @@ fn texts(names: &[&str]) -> Vec<String> {
 }
 
 fn chip_data() -> Vec<u8> {
-    fabric().to_bytes()
+    fabric().to_bytes(FormatVersion::V6)
 }
 
 fn fabric() -> Fabric {
@@ -254,7 +254,7 @@ fn chip_data_that_fasm_cannot_name_is_rejected(
 ) {
     let mut fabric = fabric();
     change(&mut fabric);
-    match with_fasm_section(&fabric.to_bytes(), &section()) {
+    match with_fasm_section(&fabric.to_bytes(FormatVersion::V6), &section()) {
         Err(ChipDbError::FasmSection(error)) => assert_eq!(error, expected),
         other => panic!("unexpected result: {other:?}"),
     }

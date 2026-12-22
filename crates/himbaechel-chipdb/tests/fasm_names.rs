@@ -1,5 +1,5 @@
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
-use himbaechel_chipdb::chipdb::ChipDb;
+use himbaechel_chipdb::chipdb::{ChipDb, FormatVersion};
 use himbaechel_chipdb::fasm_names::*;
 use himbaechel_chipdb::fasm_section::{self as section, with_fasm_section, FasmSection};
 use rstest::rstest;
@@ -33,7 +33,7 @@ fn chip_data() -> Vec<u8> {
         grid: vec![vec![0, 1], vec![1, 0]],
         nodes: vec![],
     }
-    .to_bytes()
+    .to_bytes(FormatVersion::V6)
 }
 
 fn ends(source: &str, destination: &str) -> (String, String) {

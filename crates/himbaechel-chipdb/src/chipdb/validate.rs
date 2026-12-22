@@ -8,7 +8,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
-use super::{ChipDb, ChipDbError, CHIPDB_MAGIC, CHIPDB_VERSIONS};
+use super::{ChipDb, ChipDbError, FormatVersion, CHIPDB_MAGIC};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathSegment {
@@ -70,8 +70,9 @@ pub enum Fault {
     NamedInternalPip,
 }
 
-/// Check `bytes` as a himbaechel chip database and return the position of its `ChipInfoPod`.
-pub(super) fn validate(bytes: &[u8]) -> Result<usize, ChipDbError> {
+/// Check `bytes` as a himbaechel chip database and return the position of its `ChipInfoPod`
+/// and its format version.
+pub(super) fn validate(bytes: &[u8]) -> Result<(usize, FormatVersion), ChipDbError> {
     let (root_ptr, _) =
         RelPtr::<ChipInfoPod>::read_from_prefix(bytes).map_err(|_| ChipDbError::TooSmall {
             size: bytes.len(),
@@ -85,17 +86,16 @@ pub(super) fn validate(bytes: &[u8]) -> Result<usize, ChipDbError> {
             got: chip.magic as u32,
         });
     }
-    let version = chip.version;
-    if !CHIPDB_VERSIONS.contains(&version) {
-        return Err(ChipDbError::VersionMismatch {
-            supported: CHIPDB_VERSIONS,
-            got: version,
-        });
-    }
+    let version = FormatVersion::from_number(chip.version)
+        .ok_or(ChipDbError::VersionMismatch { got: chip.version })?;
     let at = Site::root("chip_info", chip_info);
+    let (tail_start, tail) = v.pointee::<ChipInfoTailPod>(&at, version.tail_offset() as i32)?;
+    let tail_at = at.at(tail_start);
     chip.walk(&v, &at)?;
-    v.indices(&chip, &at)?;
-    Ok(chip_info)
+    tail.walk(&v, &tail_at)?;
+    let constids = v.constids(&tail, &tail_at)?;
+    v.indices(&chip, &at, version, &constids)?;
+    Ok((chip_info, version))
 }
 
 #[derive(Clone, Copy)]
@@ -344,9 +344,13 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn indices(&self, chip: &ChipInfoPod, at: &Site<'_>) -> Result<(), ChipDbError> {
-        let constids = self.constids(chip, at)?;
-
+    fn indices(
+        &self,
+        chip: &ChipInfoPod,
+        at: &Site<'_>,
+        version: FormatVersion,
+        constids: &ConstIds<'_>,
+    ) -> Result<(), ChipDbError> {
         let types_at = field!(at, ChipInfoPod, tile_types);
         let types = self.slice(&types_at, chip.tile_types)?;
         let mut type_wires = Vec::with_capacity(types.len());
@@ -356,10 +360,8 @@ impl<'a> Validator<'a> {
 
         let shapes_at = field!(at, ChipInfoPod, tile_shapes);
         let shapes = self.slice(&shapes_at, chip.tile_shapes)?;
-        let mut shape_nodes = Vec::with_capacity(shapes.len());
         for (site, shape) in shapes.sites(&shapes_at) {
-            let nodes_at = field!(site, TileRoutingShapePod, wire_to_node);
-            shape_nodes.push(self.slice(&nodes_at, shape.wire_to_node)?);
+            self.node_refs(&site, shape, version, |_, _| Ok(()))?;
         }
 
         let node_shapes_at = field!(at, ChipInfoPod, node_shapes);
@@ -393,11 +395,12 @@ impl<'a> Validator<'a> {
         }
 
         let fabric = Fabric {
+            validator: self,
+            version,
             grid,
             tiles,
             shapes_at,
             shapes,
-            shape_nodes,
             node_shapes_at,
             node_shapes,
             node_members,
@@ -405,15 +408,55 @@ impl<'a> Validator<'a> {
         fabric.check_nodes()
     }
 
-    fn constids(&self, chip: &ChipInfoPod, at: &Site<'_>) -> Result<ConstIds<'a>, ChipDbError> {
-        if chip.extra_constids.offset == 0 {
+    /// Calls `visit` for each run of node references that lies in one piece in the file.
+    fn node_refs(
+        &self,
+        shape_at: &Site<'_>,
+        shape: &TileRoutingShapePod,
+        version: FormatVersion,
+        mut visit: impl FnMut(&Site<'_>, Items<'a, RelNodeRefPod>) -> Result<(), ChipDbError>,
+    ) -> Result<(), ChipDbError> {
+        let at = field!(shape_at, TileRoutingShapePod, wire_to_node);
+        match version {
+            FormatVersion::V6 | FormatVersion::V7 => {
+                visit(&at, self.slice(&at, *shape.wire_to_node.refs())?)
+            }
+            FormatVersion::V9 => {
+                for (site, &chunk) in self.slice(&at, *shape.wire_to_node.chunks())?.sites(&at) {
+                    visit(&site, self.chunk(&site, chunk)?)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn chunk(
+        &self,
+        at: &Site<'_>,
+        chunk: RelPtr<NodeRefChunkPod>,
+    ) -> Result<Items<'a, RelNodeRefPod>, ChipDbError> {
+        if chunk.offset == 0 {
+            return Err(at.fault(Fault::Null));
+        }
+        let start = self.target(at, chunk.offset)?;
+        self.tail(start)
+            .and_then(|(start, tail)| {
+                let (chunk, _) = NodeRefChunkPod::ref_from_prefix(tail).ok()?;
+                let items = &chunk.refs;
+                Some(Items { start, items })
+            })
+            .ok_or_else(|| self.out_of_bounds(at, start, size_of::<NodeRefChunkPod>() as u64))
+    }
+
+    fn constids(&self, tail: &ChipInfoTailPod, at: &Site<'_>) -> Result<ConstIds<'a>, ChipDbError> {
+        if tail.extra_constids.offset == 0 {
             return Ok(ConstIds {
                 known: 0,
                 embedded: &[],
             });
         }
-        let ptr_at = field!(at, ChipInfoPod, extra_constids);
-        let (start, data) = self.pointee::<ConstIdDataPod>(&ptr_at, chip.extra_constids.offset)?;
+        let ptr_at = field!(at, ChipInfoTailPod, extra_constids);
+        let (start, data) = self.pointee::<ConstIdDataPod>(&ptr_at, tail.extra_constids.offset)?;
         let embedded = self
             .slice(
                 &field!(ptr_at.at(start), ConstIdDataPod, bba_ids),
@@ -556,11 +599,12 @@ struct Tile {
 }
 
 struct Fabric<'a, 'p> {
+    validator: &'p Validator<'a>,
+    version: FormatVersion,
     grid: Grid,
     tiles: Vec<Tile>,
     shapes_at: Site<'p>,
     shapes: Items<'a, TileRoutingShapePod>,
-    shape_nodes: Vec<Items<'a, RelNodeRefPod>>,
     node_shapes_at: Site<'p>,
     node_shapes: Items<'a, NodeShapePod>,
     node_members: Vec<Items<'a, RelTileWireRefPod>>,
@@ -571,13 +615,26 @@ impl Fabric<'_, '_> {
         for (tile, entry) in self.tiles.iter().enumerate() {
             let xy = (tile % self.grid.width, tile / self.grid.width);
             let shape_at = self.shapes.site(&self.shapes_at, entry.shape);
-            let nodes_at = field!(shape_at, TileRoutingShapePod, wire_to_node);
-            for (site, node_ref) in self.shape_nodes[entry.shape].sites(&nodes_at) {
-                match node_ref.dx_mode {
-                    RelNodeRefPod::MODE_TILE_WIRE => {}
-                    RelNodeRefPod::MODE_IS_ROOT => self.check_root(&site, node_ref, xy)?,
-                    _ => self.check_member(&site, node_ref, xy)?,
-                }
+            let shape = &self.shapes.items[entry.shape];
+            self.validator
+                .node_refs(&shape_at, shape, self.version, |at, refs| {
+                    self.check_refs(at, &refs, xy)
+                })?;
+        }
+        Ok(())
+    }
+
+    fn check_refs(
+        &self,
+        at: &Site<'_>,
+        refs: &Items<'_, RelNodeRefPod>,
+        xy: (usize, usize),
+    ) -> Result<(), ChipDbError> {
+        for (site, node_ref) in refs.sites(at) {
+            match node_ref.dx_mode {
+                RelNodeRefPod::MODE_TILE_WIRE => {}
+                RelNodeRefPod::MODE_IS_ROOT => self.check_root(&site, node_ref, xy)?,
+                _ => self.check_member(&site, node_ref, xy)?,
             }
         }
         Ok(())
@@ -622,7 +679,8 @@ impl Fabric<'_, '_> {
             node_ref.wire.into(),
             target.wires,
         )?;
-        let root = self.shape_nodes[target.shape].items.get(wire);
+        let wire_to_node = &self.shapes.items[target.shape].wire_to_node;
+        let root = wire_to_node.node_ref(self.version, wire);
         match root.map(|root| root.dx_mode) {
             Some(RelNodeRefPod::MODE_IS_ROOT) => Ok(()),
             _ => Err(at.fault(Fault::NotNodeRoot)),
@@ -653,9 +711,11 @@ walk! {
         tile_types: nested,
         tile_insts: nested,
         node_shapes: nested,
-        tile_shapes: nested,
+        tile_shapes: flat,
         packages: nested,
         speed_grades: nested,
+    }
+    ChipInfoTailPod {
         extra_constids: opt_nested,
         extra_data: blob,
     }
@@ -672,7 +732,6 @@ walk! {
         extra_data: blob,
     }
     NodeShapePod { tile_wires: flat }
-    TileRoutingShapePod { wire_to_node: flat }
     TileInstPod { extra_data: blob }
     PackageInfoPod { pads: nested, extra_data: blob }
     PadInfoPod { extra_data: blob }

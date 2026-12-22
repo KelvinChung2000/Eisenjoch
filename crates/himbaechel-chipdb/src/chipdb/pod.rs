@@ -1,10 +1,11 @@
-//! `#[repr(C, packed)]` mirrors of upstream nextpnr-himbaechel's chipdb.h (versions 6 and 7); field
-//! order is the file layout and must not change. Name fields are `i32` constids resolved
+//! `#[repr(C, packed)]` mirrors of upstream nextpnr-himbaechel's chipdb.h (versions 6, 7 and 9);
+//! field order is the file layout and must not change. Name fields are `i32` constids resolved
 //! through `ConstIdDataPod`. Databases must come from upstream's `himbaechel_dbgen`.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::relptr::{RelPtr, RelSlice};
+use super::FormatVersion;
 
 #[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
@@ -198,11 +199,61 @@ impl RelNodeRefPod {
     pub const MODE_USR_BEGIN: i16 = 0x7010;
 }
 
+/// The node references of consecutive wires. Tile shapes can share a chunk.
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct NodeRefChunkPod {
+    pub refs: [RelNodeRefPod; Self::WIRES],
+}
+
+impl NodeRefChunkPod {
+    pub const WIRES: usize = 16;
+}
+
+/// The node references of a tile shape, by wire index. Versions 6 and 7 list the references,
+/// and version 9 lists pointers to chunks. [`ChipDb::node_ref`](super::ChipDb::node_ref) reads both.
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct WireToNodePod {
+    offset: i32,
+    length: u32,
+}
+
+impl WireToNodePod {
+    pub const EMPTY: Self = Self {
+        offset: 0,
+        length: 0,
+    };
+
+    #[inline]
+    pub(super) fn refs(&self) -> &RelSlice<RelNodeRefPod> {
+        zerocopy::transmute_ref!(self)
+    }
+
+    #[inline]
+    pub(super) fn chunks(&self) -> &RelSlice<RelPtr<NodeRefChunkPod>> {
+        zerocopy::transmute_ref!(self)
+    }
+
+    /// Sound where [`RelSlice::get`] is, for a file of `version`.
+    #[inline]
+    pub(super) fn node_ref(&self, version: FormatVersion, wire: usize) -> Option<&RelNodeRefPod> {
+        match version {
+            FormatVersion::V6 | FormatVersion::V7 => self.refs().get().get(wire),
+            FormatVersion::V9 => {
+                let chunk = self.chunks().get().get(wire / NodeRefChunkPod::WIRES)?;
+                let refs = unsafe { &(*chunk.get()).refs };
+                Some(&refs[wire % NodeRefChunkPod::WIRES])
+            }
+        }
+    }
+}
+
 /// Per-tile routing shape, mapping wires to nodes.
 #[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct TileRoutingShapePod {
-    pub wire_to_node: RelSlice<RelNodeRefPod>,
+    pub wire_to_node: WireToNodePod,
     pub timing_index: i32,
 }
 
@@ -340,13 +391,14 @@ pub struct ConstIdDataPod {
     pub bba_ids: RelSlice<RelPtr<u8>>,
 }
 
-/// Root structure; the file starts with a `RelPtr<ChipInfoPod>` at offset 0.
+/// Root structure, as far as every version has the same layout; the file starts with a
+/// `RelPtr<ChipInfoPod>` at offset 0.
 #[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct ChipInfoPod {
     /// Magic number (must be 0x00ca7ca7).
     pub magic: i32,
-    /// Format version number (must be in `CHIPDB_VERSIONS`).
+    /// Format version number (must be in [`FormatVersion::ALL`](super::FormatVersion::ALL)).
     pub version: i32,
     /// Grid width in tiles.
     pub width: i32,
@@ -365,6 +417,12 @@ pub struct ChipInfoPod {
     pub tile_shapes: RelSlice<TileRoutingShapePod>,
     pub packages: RelSlice<PackageInfoPod>,
     pub speed_grades: RelSlice<SpeedGradePod>,
+}
+
+/// The end of the root structure. Version 9 has a list of part numbers in front of it.
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct ChipInfoTailPod {
     pub extra_constids: RelPtr<ConstIdDataPod>,
     pub extra_data: RelPtr<u8>,
 }
@@ -383,6 +441,7 @@ const _: () = {
     assert!(std::mem::size_of::<GroupDataPod>() == 44);
     assert!(std::mem::size_of::<TileTypePod>() == 40);
     assert!(std::mem::size_of::<RelNodeRefPod>() == 6);
+    assert!(std::mem::size_of::<NodeRefChunkPod>() == 96);
     assert!(std::mem::size_of::<TileRoutingShapePod>() == 12);
     assert!(std::mem::size_of::<TileInstPod>() == 16);
     assert!(std::mem::size_of::<PadInfoPod>() == 28);
@@ -396,5 +455,6 @@ const _: () = {
     assert!(std::mem::size_of::<CellTimingPod>() == 12);
     assert!(std::mem::size_of::<SpeedGradePod>() == 32);
     assert!(std::mem::size_of::<ConstIdDataPod>() == 12);
-    assert!(std::mem::size_of::<ChipInfoPod>() == 84);
+    assert!(std::mem::size_of::<ChipInfoPod>() == 76);
+    assert!(std::mem::size_of::<ChipInfoTailPod>() == 8);
 };

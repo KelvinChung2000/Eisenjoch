@@ -2,6 +2,7 @@
 
 use std::mem::offset_of;
 
+use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricTileType, FabricWire};
 use himbaechel_chipdb::chipdb::testutil::{PipRc, SyntheticChipDbBuilder};
 use himbaechel_chipdb::chipdb::*;
 use rstest::rstest;
@@ -80,6 +81,28 @@ fn with_wire_to_node(bytes: &mut Vec<u8>, refs: &[RelNodeRefPod]) -> usize {
 
 const CHIP: usize = 4;
 
+/// Two tiles in a row. The node of wire 0 has its root in the first tile.
+fn chunked() -> Vec<u8> {
+    Fabric {
+        tile_types: vec![FabricTileType {
+            name: "LOGIC".to_owned(),
+            wires: vec!["A".to_owned()],
+            ..FabricTileType::default()
+        }],
+        grid: vec![vec![0, 0]],
+        nodes: vec![[0, 1].map(|tile| FabricWire { tile, wire: 0 }).to_vec()],
+        ..Fabric::default()
+    }
+    .to_bytes(FormatVersion::V9)
+}
+
+/// The position of the only chunk pointer of `tile` in [`chunked`].
+fn chunk_pointer(bytes: &[u8], tile: usize) -> usize {
+    let shapes = locate(bytes, &[offset_of!(ChipInfoPod, tile_shapes)]);
+    let shape = shapes + tile * size_of::<TileRoutingShapePod>();
+    follow(bytes, shape + offset_of!(TileRoutingShapePod, wire_to_node))
+}
+
 fn with_version(version: i32) -> Result<ChipDb, ChipDbError> {
     let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
     write_i32(&mut bytes, CHIP + offset_of!(ChipInfoPod, version), version);
@@ -97,13 +120,14 @@ fn supported_version_loads(#[case] version: i32) {
 #[rstest]
 #[case(5)]
 #[case(8)]
+#[case(10)]
 fn other_version_is_rejected(#[case] version: i32) {
     let error = with_version(version).expect_err("the layout of this version is unknown");
     assert_eq!(
         error.to_string(),
         format!(
-            "the chip database has format version {version}, and this release reads versions 6 to \
-             7. Regenerate the chip database with a matching version of nextpnr."
+            "the chip database has format version {version}, and this release reads versions 6, 7, \
+             9. Regenerate the chip database with a matching version of nextpnr."
         )
     );
 }
@@ -113,7 +137,7 @@ fn other_version_is_rejected(#[case] version: i32) {
     let len = b.len();
     write_i32(b, 0, len as i32);
     let start = len as i64;
-    malformed("root", 0, Fault::OutOfBounds { start, end: start + 84, len })
+    malformed("root", 0, Fault::OutOfBounds { start, end: start + 76, len })
 })]
 #[case::slice_length_overflow(|b: &mut Vec<u8>| {
     let field = CHIP + offset_of!(ChipInfoPod, tile_types);
@@ -156,7 +180,8 @@ fn other_version_is_rejected(#[case] version: i32) {
     malformed("chip_info.uarch", field, Fault::Null)
 })]
 #[case::tile_name_names_null_constid(|b: &mut Vec<u8>| {
-    let ids = locate(b, &[offset_of!(ChipInfoPod, extra_constids), offset_of!(ConstIdDataPod, bba_ids)]);
+    let constids = size_of::<ChipInfoPod>() + offset_of!(ChipInfoTailPod, extra_constids);
+    let ids = locate(b, &[constids, offset_of!(ConstIdDataPod, bba_ids)]);
     write_i32(b, ids + 7 * 4, 0);
     let inst = locate(b, &[offset_of!(ChipInfoPod, tile_insts)]);
     let field = inst + offset_of!(TileInstPod, name_prefix);
@@ -185,5 +210,44 @@ fn corrupt_chipdb_is_rejected(#[case] corrupt: fn(&mut Vec<u8>) -> Rejection) {
     let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
     let expected = corrupt(&mut bytes);
     let err = ChipDb::from_bytes(&bytes).expect_err("corrupt chipdb must not load");
+    assert_eq!(rejection(err), expected);
+}
+
+#[rstest]
+#[case::null_chunk(|b: &mut Vec<u8>| {
+    let pointer = chunk_pointer(b, 1);
+    write_i32(b, pointer, 0);
+    malformed("chip_info.tile_shapes[1].wire_to_node[0]", pointer, Fault::Null)
+})]
+#[case::chunk_past_end(|b: &mut Vec<u8>| {
+    let pointer = chunk_pointer(b, 1);
+    let target = point_at_end(b, pointer, &[0; 95]);
+    let (start, len) = (target as i64, b.len());
+    malformed("chip_info.tile_shapes[1].wire_to_node[0]", pointer, Fault::OutOfBounds { start, end: start + 96, len })
+})]
+#[case::member_leaves_grid(|b: &mut Vec<u8>| {
+    let pointer = chunk_pointer(b, 1);
+    let entry = follow(b, pointer);
+    b[entry..entry + 2].copy_from_slice(&1i16.to_le_bytes());
+    malformed("chip_info.tile_shapes[1].wire_to_node[0][0].dx_mode", entry, Fault::IndexOutOfRange { index: 2, len: 2 })
+})]
+#[case::member_without_a_root(|b: &mut Vec<u8>| {
+    let shape = locate(b, &[offset_of!(ChipInfoPod, tile_shapes)]);
+    write_i32(b, shape + offset_of!(TileRoutingShapePod, wire_to_node) + 4, 0);
+    let entry = follow(b, chunk_pointer(b, 1));
+    malformed("chip_info.tile_shapes[1].wire_to_node[0][0]", entry, Fault::NotNodeRoot)
+})]
+#[case::chunk_list_past_end(|b: &mut Vec<u8>| {
+    let shape = locate(b, &[offset_of!(ChipInfoPod, tile_shapes)]);
+    let field = shape + offset_of!(TileRoutingShapePod, wire_to_node);
+    write_i32(b, field + 4, i32::MAX);
+    let start = follow(b, field) as i64;
+    let end = start + i64::from(i32::MAX) * 4;
+    malformed("chip_info.tile_shapes[0].wire_to_node", field, Fault::OutOfBounds { start, end, len: b.len() })
+})]
+fn corrupt_chunk_is_rejected(#[case] corrupt: fn(&mut Vec<u8>) -> Rejection) {
+    let mut bytes = chunked();
+    let expected = corrupt(&mut bytes);
+    let err = ChipDb::from_bytes(&bytes).expect_err("a corrupt chip database must not load");
     assert_eq!(rejection(err), expected);
 }

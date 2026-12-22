@@ -5,7 +5,7 @@ use std::mem::{self, offset_of};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
-use super::{CHIPDB_MAGIC, CHIPDB_VERSIONS};
+use super::{FormatVersion, CHIPDB_MAGIC};
 use crate::netlist::PortType;
 
 pub struct SyntheticChipDbBuilder {
@@ -217,6 +217,9 @@ impl SyntheticChipDbBuilder {
         let chip_info_offset = db.buf.len();
         let chip_info_size = mem::size_of::<ChipInfoPod>();
         db.buf.resize(chip_info_offset + chip_info_size, 0);
+        let chip_info_tail_offset = db.buf.len();
+        db.buf
+            .resize(chip_info_tail_offset + mem::size_of::<ChipInfoTailPod>(), 0);
 
         let str_offsets = [
             db.append_str("LOGIC"),
@@ -378,7 +381,7 @@ impl SyntheticChipDbBuilder {
 
         let tile_shape_offset = db.buf.len();
         let tile_routing_shape = TileRoutingShapePod {
-            wire_to_node: Self::empty_relslice(),
+            wire_to_node: WireToNodePod::EMPTY,
             timing_index: 0,
         };
         db.append_val(&tile_routing_shape);
@@ -467,12 +470,11 @@ impl SyntheticChipDbBuilder {
         let ci_tile_insts_field = ci + offset_of!(ChipInfoPod, tile_insts);
         let ci_tile_shapes_field = ci + offset_of!(ChipInfoPod, tile_shapes);
         let ci_speed_grades_field = ci + offset_of!(ChipInfoPod, speed_grades);
-        let ci_extra_constids_field = ci + offset_of!(ChipInfoPod, extra_constids);
         let ci_packages_field = ci + offset_of!(ChipInfoPod, packages);
 
         let chip_info = ChipInfoPod {
             magic: CHIPDB_MAGIC,
-            version: *CHIPDB_VERSIONS.start(),
+            version: FormatVersion::V6 as i32,
             width: 2,
             height: 2,
             uarch: Self::make_relptr(ci_uarch_field, uarch_offset),
@@ -487,10 +489,15 @@ impl SyntheticChipDbBuilder {
                 None => Self::empty_relslice(),
             },
             speed_grades: Self::make_relslice(ci_speed_grades_field, speed_grade_offset, 1),
-            extra_constids: Self::make_relptr(ci_extra_constids_field, constid_data_offset),
-            extra_data: Self::null_relptr(),
         };
         db.write_at(chip_info_offset, &chip_info);
+        let extra_constids_field =
+            chip_info_tail_offset + offset_of!(ChipInfoTailPod, extra_constids);
+        let chip_info_tail = ChipInfoTailPod {
+            extra_constids: Self::make_relptr(extra_constids_field, constid_data_offset),
+            extra_data: Self::null_relptr(),
+        };
+        db.write_at(chip_info_tail_offset, &chip_info_tail);
 
         let root_relptr: RelPtr<ChipInfoPod> =
             Self::make_relptr(root_relptr_offset, chip_info_offset);

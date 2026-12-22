@@ -56,6 +56,11 @@ impl ChipDb {
         unsafe { &*self.chip_info }
     }
 
+    /// The fields of the root structure whose position depends on the format version.
+    pub fn chip_info_tail(&self) -> &ChipInfoTailPod {
+        unsafe { &*super::chip::tail(self.chip_info, self.version) }
+    }
+
     #[inline]
     pub fn chip_magic(&self) -> i32 {
         unsafe { read_packed!(*self.chip_info(), magic) }
@@ -121,11 +126,11 @@ impl ChipDb {
     }
 
     pub fn extra_constids(&self) -> &[RelPtr<u8>] {
-        let ci = self.chip_info();
-        if ci.extra_constids.is_null() {
+        let tail = self.chip_info_tail();
+        if tail.extra_constids.is_null() {
             return &[];
         }
-        let data = unsafe { &*ci.extra_constids.get() };
+        let data = unsafe { &*tail.extra_constids.get() };
         data.bba_ids.get()
     }
 
@@ -325,6 +330,15 @@ impl ChipDb {
     pub fn tile_shape(&self, tile: i32) -> &TileRoutingShapePod {
         let shape_idx = self.tile_shape_index(tile);
         &self.chip_info().tile_shapes.get()[shape_idx as usize]
+    }
+
+    /// The entry of `wire` in its tile's routing shape. `None` for a wire past the end of the
+    /// shape, which belongs to no node.
+    #[inline]
+    pub fn node_ref(&self, wire: WireId) -> Option<&RelNodeRefPod> {
+        let shape = self.tile_shape(wire.tile());
+        let index = wire.index() as usize;
+        shape.wire_to_node.node_ref(self.version, index)
     }
 
     #[inline]
@@ -589,8 +603,7 @@ impl ChipDb {
 
     /// If wire `wire_idx` in `tile` is a routing node root, return its NodeShapePod.
     pub fn wire_node_shape(&self, tile: i32, wire_idx: usize) -> Option<&NodeShapePod> {
-        let shape = self.tile_shape(tile);
-        let node_ref = shape.wire_to_node.get().get(wire_idx)?;
+        let node_ref = self.node_ref(WireId::new(tile, wire_idx as i32))?;
         let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
         if dx_mode != RelNodeRefPod::MODE_IS_ROOT {
             return None;
@@ -609,11 +622,7 @@ impl ChipDb {
     /// The node timing class of `wire`: its node shape's when it belongs to one, else its own.
     /// Negative means no class, as in [`pip_timing_index`](Self::pip_timing_index).
     pub fn wire_timing_index(&self, wire: WireId) -> i32 {
-        let tile = wire.tile();
-        let wire_idx = wire.index();
-        let shape = self.tile_shape(tile);
-        let wire_to_node = shape.wire_to_node.get();
-        if let Some(node_ref) = wire_to_node.get(wire_idx as usize) {
+        if let Some(node_ref) = self.node_ref(wire) {
             let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
             if dx_mode == RelNodeRefPod::MODE_IS_ROOT {
                 let shape_idx = Self::node_shape_idx(node_ref);
@@ -625,7 +634,7 @@ impl ChipDb {
             } else if dx_mode != RelNodeRefPod::MODE_TILE_WIRE {
                 let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
                 let wire_field: u16 = unsafe { read_packed!(*node_ref, wire) };
-                let root_tile = self.rel_tile(tile, dx_mode as i32, dy as i32);
+                let root_tile = self.rel_tile(wire.tile(), dx_mode as i32, dy as i32);
                 return self.wire_timing_index(WireId::new(root_tile, wire_field as i32));
             }
         }
@@ -638,13 +647,7 @@ impl ChipDb {
     /// hands out is already canonical. Matches himbaechel's `normalise_wire`.
     #[inline]
     pub fn canonical_wire(&self, wire: WireId) -> WireId {
-        let tile = wire.tile();
-        let Some(node_ref) = self
-            .tile_shape(tile)
-            .wire_to_node
-            .get()
-            .get(wire.index() as usize)
-        else {
+        let Some(node_ref) = self.node_ref(wire) else {
             return wire;
         };
         let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
@@ -654,7 +657,7 @@ impl ChipDb {
         let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
         let root_wire: u16 = unsafe { read_packed!(*node_ref, wire) };
         WireId::new(
-            self.rel_tile(tile, dx_mode as i32, dy as i32),
+            self.rel_tile(wire.tile(), dx_mode as i32, dy as i32),
             root_wire as i32,
         )
     }
@@ -664,10 +667,7 @@ impl ChipDb {
     #[inline]
     pub fn node_id(&self, wire: WireId) -> Option<u64> {
         let tile = wire.tile();
-        let wire_idx = wire.index();
-        let shape = self.tile_shape(tile);
-        let wire_to_node = shape.wire_to_node.get();
-        let node_ref = wire_to_node.get(wire_idx as usize)?;
+        let node_ref = self.node_ref(wire)?;
         let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
         if dx_mode == RelNodeRefPod::MODE_TILE_WIRE {
             return None;
@@ -678,9 +678,7 @@ impl ChipDb {
             let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
             let w: u16 = unsafe { read_packed!(*node_ref, wire) };
             let root_tile = self.rel_tile(tile, dx_mode as i32, dy as i32);
-            let root_shape = self.tile_shape(root_tile);
-            let root_w2n = root_shape.wire_to_node.get();
-            let root_ref = root_w2n.get(w as usize)?;
+            let root_ref = self.node_ref(WireId::new(root_tile, w as i32))?;
             (root_tile, Self::node_shape_idx(root_ref))
         };
         Some(((root_tile as u64) << 32) | (shape_idx as u64))
@@ -691,11 +689,7 @@ impl ChipDb {
     #[inline]
     pub fn node_wires_cb<F: FnMut(WireId)>(&self, wire: WireId, mut f: F) {
         let tile = wire.tile();
-        let wire_idx = wire.index();
-        let shape = self.tile_shape(tile);
-        let wire_to_node = shape.wire_to_node.get();
-
-        let Some(node_ref) = wire_to_node.get(wire_idx as usize) else {
+        let Some(node_ref) = self.node_ref(wire) else {
             return;
         };
         let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
@@ -710,9 +704,7 @@ impl ChipDb {
             let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
             let w: u16 = unsafe { read_packed!(*node_ref, wire) };
             let root_tile = self.rel_tile(tile, dx_mode as i32, dy as i32);
-            let root_shape = self.tile_shape(root_tile);
-            let root_w2n = root_shape.wire_to_node.get();
-            if let Some(root_ref) = root_w2n.get(w as usize) {
+            if let Some(root_ref) = self.node_ref(WireId::new(root_tile, w as i32)) {
                 (root_tile, Self::node_shape_idx(root_ref))
             } else {
                 return;

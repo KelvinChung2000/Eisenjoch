@@ -1,8 +1,8 @@
 use fasm_device::{
     Constant, Device, DeviceError, LoadError, NodeId, PipId, PipKind, SetFeature, Target,
 };
-use himbaechel_chipdb::chipdb::ChipDbError;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricTileType};
+use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
 use rstest::{fixture, rstest};
 use std::path::Path;
 
@@ -10,13 +10,13 @@ mod common;
 use common::{source_first, two_tile};
 
 #[fixture]
-fn device() -> Device {
-    Device::from_bytes(&two_tile::file()).unwrap()
+fn device(#[default(FormatVersion::V6)] version: FormatVersion) -> Device {
+    Device::from_bytes(&two_tile::file(version)).unwrap()
 }
 
 #[fixture]
-fn source_first_device() -> Device {
-    Device::from_bytes(&source_first::file()).unwrap()
+fn source_first_device(#[default(FormatVersion::V6)] version: FormatVersion) -> Device {
+    Device::from_bytes(&source_first::file(version)).unwrap()
 }
 
 fn pip(device: &Device, (tile, source): (&str, &str), destination: &str) -> PipId {
@@ -34,19 +34,21 @@ fn feature(text: &str) -> SetFeature {
 }
 
 #[rstest]
-#[case(device(), ("INT_X0Y0", "A"), "B", PipKind::Programmable)]
-#[case(device(), ("INT_X0Y0", "LONG0"), "LONG1", PipKind::Programmable)]
-#[case(device(), ("INT_X0Y0", "LONG1"), "LONG0", PipKind::Programmable)]
-#[case(device(), ("INT_X0Y0", "B"), "C", PipKind::Always)]
-#[case(device(), ("INT_X0Y0", "VCC"), "B", PipKind::Default)]
-#[case(device(), ("INT_X0Y0", "A"), "C", PipKind::Hint)]
-#[case(source_first_device(), ("X1Y0", "IN"), "I3", PipKind::Programmable)]
+#[case(device, ("INT_X0Y0", "A"), "B", PipKind::Programmable)]
+#[case(device, ("INT_X0Y0", "LONG0"), "LONG1", PipKind::Programmable)]
+#[case(device, ("INT_X0Y0", "LONG1"), "LONG0", PipKind::Programmable)]
+#[case(device, ("INT_X0Y0", "B"), "C", PipKind::Always)]
+#[case(device, ("INT_X0Y0", "VCC"), "B", PipKind::Default)]
+#[case(device, ("INT_X0Y0", "A"), "C", PipKind::Hint)]
+#[case(source_first_device, ("X1Y0", "IN"), "I3", PipKind::Programmable)]
 fn pip_feature_resolves_to_the_same_pip(
-    #[case] device: Device,
+    #[case] device: fn(FormatVersion) -> Device,
     #[case] source: (&str, &str),
     #[case] destination: &str,
     #[case] kind: PipKind,
+    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
 ) {
+    let device = device(version);
     let pip = pip(&device, source, destination);
     assert_eq!(device.kind(pip), kind);
     let configuration = device.configuration(pip).unwrap();
@@ -67,10 +69,10 @@ fn undocumented_pip_has_no_configuration(
 }
 
 #[rstest]
-#[case::site_setting(device(), "INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE")]
-#[case::other_tile_type(device(), "HALF_X0Y1.FF.ZINI")]
-#[case::needed_by_a_named_pip(source_first_device(), "X0Y0.OUT.DRIVE")]
-#[case::highest_bit(source_first_device(), "X0Y0.A.INIT[15:0] = 16'h8000")]
+#[case::site_setting(device(FormatVersion::V6), "INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE")]
+#[case::other_tile_type(device(FormatVersion::V6), "HALF_X0Y1.FF.ZINI")]
+#[case::needed_by_a_named_pip(source_first_device(FormatVersion::V6), "X0Y0.OUT.DRIVE")]
+#[case::highest_bit(source_first_device(FormatVersion::V6), "X0Y0.A.INIT[15:0] = 16'h8000")]
 fn feature_that_names_no_pip_resolves_to_its_tile(#[case] device: Device, #[case] text: &str) {
     let feature = feature(text);
     let (tile, name) = feature.feature().split_once('.').unwrap();
@@ -114,7 +116,7 @@ fn unknown_feature_is_rejected(device: Device, #[case] text: &str, #[case] messa
 #[case(("INT_X0Y0", "LONG0"), ("HALF_X0Y1", "LONG0"), false)]
 #[case(("INT_X0Y0", "A"), ("INT_X0Y0", "B"), false)]
 fn wires_joined_across_tiles_share_a_node(
-    device: Device,
+    #[values(device(FormatVersion::V6), device(FormatVersion::V9))] device: Device,
     #[case] first: (&str, &str),
     #[case] second: (&str, &str),
     #[case] shared: bool,
@@ -132,6 +134,10 @@ fn wires_joined_across_tiles_share_a_node(
 #[case::downhill_into_a_site(Device::downhill, "I0", &[])]
 #[case::uphill_into_a_site(Device::uphill, "O", &[])]
 fn node_lists_its_nameable_pips_in_id_order(
+    #[values(
+        source_first_device(FormatVersion::V6),
+        source_first_device(FormatVersion::V9)
+    )]
     source_first_device: Device,
     #[case] pips: fn(&Device, NodeId) -> Vec<PipId>,
     #[case] wire: &str,
@@ -153,6 +159,10 @@ fn node_lists_its_nameable_pips_in_id_order(
 #[case::inside_a_site("I0", "O")]
 #[case::reversed("I0", "IN")]
 fn missing_pip_is_rejected(
+    #[values(
+        source_first_device(FormatVersion::V6),
+        source_first_device(FormatVersion::V9)
+    )]
     source_first_device: Device,
     #[case] source: &str,
     #[case] destination: &str,
@@ -178,32 +188,34 @@ fn tie_off(device: Device, #[case] wire: &str, #[case] constant: Option<Constant
 }
 
 #[rstest]
-#[case::plain(device(), ("INT_X0Y0", "A"), "B", Ok(vec!["INT_X0Y0.B.A"]))]
+#[case::plain(device, ("INT_X0Y0", "A"), "B", Ok(vec!["INT_X0Y0.B.A"]))]
 #[case::route_through(
-    device(),
+    device,
     ("INT_X0Y0", "CLK_IN"),
     "CLK_OUT",
     Ok(vec!["INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE", "INT_X0Y0.BUFHCE.BUFHCE_X1Y1.ZINV_CE"])
 )]
 #[case::unknown_route_through(
-    device(),
+    device,
     ("INT_X0Y0", "LUT_IN"),
     "LUT_OUT",
     Err("no configuration is known for a route through SLICEL SLICE_X3Y0 from A1 to A")
 )]
 #[case::name_before_needs(
-    source_first_device(),
+    source_first_device,
     ("X1Y0", "O"),
     "OUT",
     Ok(vec!["X1Y0.O.OUT", "X1Y0.A.FF.BYPASS", "X1Y0.OUT.DRIVE"])
 )]
-#[case::permanent_without_a_feature(source_first_device(), ("X0Y0", "O"), "D", Ok(vec![]))]
+#[case::permanent_without_a_feature(source_first_device, ("X0Y0", "O"), "D", Ok(vec![]))]
 fn pip_configuration(
-    #[case] device: Device,
+    #[case] device: fn(FormatVersion) -> Device,
     #[case] source: (&str, &str),
     #[case] destination: &str,
     #[case] expected: Result<Vec<&str>, &str>,
+    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
 ) {
+    let device = device(version);
     let pip = pip(&device, source, destination);
     let configuration = device.configuration(pip).map_err(|error| error.to_string());
     let names = configuration.map(|features| {
@@ -221,11 +233,11 @@ fn pip_configuration(
 }
 
 #[rstest]
-#[case(device(), "INT_X0Y0.SLICEL_X1.ALUT.INIT", Some(("SLICE_X3Y0", "ALUT.INIT")))]
-#[case(device(), "INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE", Some(("BUFHCE_X1Y13", "IN_USE")))]
-#[case(device(), "INT_X0Y0.LUT.INIT", None)]
-#[case(source_first_device(), "X1Y0.A.INIT", Some(("X1Y0.A", "INIT")))]
-#[case::longest_prefix(source_first_device(), "X1Y0.A.FF.ENABLE", Some(("X1Y0.A.FF", "ENABLE")))]
+#[case(device(FormatVersion::V6), "INT_X0Y0.SLICEL_X1.ALUT.INIT", Some(("SLICE_X3Y0", "ALUT.INIT")))]
+#[case(device(FormatVersion::V6), "INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE", Some(("BUFHCE_X1Y13", "IN_USE")))]
+#[case(device(FormatVersion::V6), "INT_X0Y0.LUT.INIT", None)]
+#[case(source_first_device(FormatVersion::V6), "X1Y0.A.INIT", Some(("X1Y0.A", "INIT")))]
+#[case::longest_prefix(source_first_device(FormatVersion::V6), "X1Y0.A.FF.ENABLE", Some(("X1Y0.A.FF", "ENABLE")))]
 fn site_feature_is_found_by_its_full_name(
     #[case] device: Device,
     #[case] name: &str,
@@ -262,8 +274,8 @@ fn unknown_site_names_are_rejected(device: Device) {
 }
 
 #[rstest]
-#[case(device(), &["part-1"])]
-#[case(source_first_device(), &["part-a", "part-b"])]
+#[case(device(FormatVersion::V6), &["part-1"])]
+#[case(source_first_device(FormatVersion::V6), &["part-a", "part-b"])]
 fn device_lists_its_parts(#[case] device: Device, #[case] parts: &[&str]) {
     assert_eq!(device.parts(), parts);
 }
@@ -296,7 +308,7 @@ fn file_without_fasm_names_is_rejected(#[case] known_ids: &[&str]) {
         grid: vec![vec![0]],
         nodes: vec![],
     }
-    .to_bytes();
+    .to_bytes(FormatVersion::V6);
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), &chip_data).unwrap();
     for (loaded, name) in [

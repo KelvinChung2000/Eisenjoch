@@ -10,6 +10,7 @@ mod pod;
 mod relptr;
 pub(crate) mod relwriter;
 pub(crate) mod validate;
+mod version;
 
 pub use access::{RegArcInfo, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
@@ -22,14 +23,11 @@ pub use pod::*;
 pub use relptr::{RelPtr, RelSlice};
 pub use relwriter::RelRangeError;
 pub use validate::{Fault, FieldPath, PathSegment};
-
-use std::ops::RangeInclusive;
+pub use version::FormatVersion;
 
 use crate::fasm_section::FasmSectionError;
 
 pub const CHIPDB_MAGIC: i32 = 0x00ca7ca7u32 as i32;
-/// The format versions that the reader accepts. They have the same layout.
-pub const CHIPDB_VERSIONS: RangeInclusive<i32> = 6..=7;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChipDbError {
@@ -40,15 +38,11 @@ pub enum ChipDbError {
     #[error("chip database magic mismatch: expected 0x{expected:08x}, got 0x{got:08x}")]
     MagicMismatch { expected: u32, got: u32 },
     #[error(
-        "the chip database has format version {got}, and this release reads versions {} to {}. \
+        "the chip database has format version {got}, and this release reads versions {}. \
          Regenerate the chip database with a matching version of nextpnr.",
-        supported.start(),
-        supported.end()
+        FormatVersion::list()
     )]
-    VersionMismatch {
-        supported: RangeInclusive<i32>,
-        got: i32,
-    },
+    VersionMismatch { got: i32 },
     #[error("chip database malformed at {field} (byte offset {offset}): {fault:?}")]
     Malformed {
         field: FieldPath,

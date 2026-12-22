@@ -2,6 +2,7 @@ use super::{
     FeatureRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, named, pin,
     pip, position, site, texts, unnamed,
 };
+use himbaechel_chipdb::chipdb::FormatVersion;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
 use himbaechel_chipdb::fasm_section::PinDirection::{Input, Output};
 use himbaechel_chipdb::fasm_section::PipKind::{Always, Programmable};
@@ -55,7 +56,7 @@ const FEATURES: &[FeatureRow] = &[
     feature("A.FF.BYPASS", 1, &[(0, 7, true)]),
 ];
 
-fn chip_data() -> Vec<u8> {
+fn chip_data(version: FormatVersion) -> Vec<u8> {
     let wire = |name| position(WIRES.iter().copied(), name);
     let link = |from, to| {
         vec![
@@ -75,7 +76,7 @@ fn chip_data() -> Vec<u8> {
         grid: vec![vec![0, 0]],
         nodes: vec![link(0, 1), link(1, 0)],
     }
-    .to_bytes()
+    .to_bytes(version)
 }
 
 fn tile(name: &str) -> Tile {
@@ -88,7 +89,7 @@ fn tile(name: &str) -> Tile {
 
 /// Two equal tiles in a ring. The output of each drives the input of the other. A LUT has
 /// four inputs, and a feature names the source of a PIP first. `SPINE -> CLK` also needs features elsewhere.
-pub fn file() -> Vec<u8> {
+pub fn file(version: FormatVersion) -> Vec<u8> {
     let section = FasmSection {
         known_ids: texts(&["LOGIC", "OUT"]),
         parts: texts(&["part-a", "part-b"]),
@@ -119,5 +120,5 @@ pub fn file() -> Vec<u8> {
             features: fasm_features(FEATURES),
         }],
     };
-    with_fasm_section(&chip_data(), &section).expect("the names fit the chip data")
+    with_fasm_section(&chip_data(version), &section).expect("the names fit the chip data")
 }

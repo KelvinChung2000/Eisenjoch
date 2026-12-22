@@ -3,9 +3,10 @@
 use memmap2::Mmap;
 use zerocopy::IntoBytes;
 
-use super::pod::ChipInfoPod;
+use super::pod::{ChipInfoPod, ChipInfoTailPod};
 use super::validate::validate;
 use super::ChipDbError;
+use super::FormatVersion;
 use super::WireId;
 use crate::fasm_section::{self, FasmSection, SectionReader};
 use crate::read_packed;
@@ -48,6 +49,7 @@ impl Backing {
 pub struct ChipDb {
     pub(super) _backing: Backing,
     pub(super) chip_info: *const ChipInfoPod,
+    pub(super) version: FormatVersion,
     pub(super) constid_strs: Vec<ConstIdStr>,
     /// Built on first use. See [`ChipDb::constid_canon`].
     pub(super) constid_canon: std::sync::OnceLock<ConstIdCanon>,
@@ -110,7 +112,8 @@ impl ChipDb {
             Some(section) => &bytes[..section.start],
             None => bytes,
         };
-        let chip_info = chip_data.as_ptr().wrapping_add(validate(chip_data)?) as *const ChipInfoPod;
+        let (chip_info, version) = validate(chip_data)?;
+        let chip_info = chip_data.as_ptr().wrapping_add(chip_info) as *const ChipInfoPod;
         let named = match section {
             Some(section) => {
                 let known_ids = SectionReader::open(bytes, &section)?.known_ids()?;
@@ -120,10 +123,12 @@ impl ChipDb {
         };
         let section_ids = named.as_ref().map(|(_, known_ids)| known_ids.as_slice());
         let known_ids = agreed_known_ids(section_ids, known)?;
-        let constid_strs = unsafe { build_constid_table(chip_info, known_ids, named.is_some())? };
+        let constid_strs =
+            unsafe { build_constid_table(tail(chip_info, version), known_ids, named.is_some())? };
         let mut chipdb = Self {
             _backing: backing,
             chip_info,
+            version,
             constid_strs,
             constid_canon: std::sync::OnceLock::new(),
             global_network: std::sync::OnceLock::new(),
@@ -139,6 +144,13 @@ impl ChipDb {
         }
         Ok(chipdb)
     }
+}
+
+pub(super) fn tail(
+    chip_info: *const ChipInfoPod,
+    version: FormatVersion,
+) -> *const ChipInfoTailPod {
+    chip_info.wrapping_byte_add(version.tail_offset()).cast()
 }
 
 fn agreed_known_ids<'a>(
@@ -162,12 +174,12 @@ fn agreed_known_ids<'a>(
 /// string, which `known_id_count` counts too. A `known_id_count` of 0 or 1 needs `known` empty.
 /// Any other mismatch is rejected, since an off-by-one would shift every name by a constant.
 pub(crate) unsafe fn build_constid_table(
-    chip_info: *const ChipInfoPod,
+    chip_info_tail: *const ChipInfoTailPod,
     known: &[String],
     has_fasm_section: bool,
 ) -> Result<Vec<ConstIdStr>, ChipDbError> {
-    let extra_constids_ptr = (*chip_info).extra_constids.get();
-    if extra_constids_ptr.is_null() || (*chip_info).extra_constids.is_null() {
+    let extra_constids_ptr = (*chip_info_tail).extra_constids.get();
+    if extra_constids_ptr.is_null() || (*chip_info_tail).extra_constids.is_null() {
         return Ok(Vec::new());
     }
 
