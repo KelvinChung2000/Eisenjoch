@@ -17,6 +17,7 @@ pub use device::{Device, NodeId, SiteId, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
+pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};

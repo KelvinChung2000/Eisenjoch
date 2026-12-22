@@ -13,9 +13,10 @@ mod write;
 use std::ops::Range;
 
 pub(crate) use check::check_wire_names;
-pub use error::FasmSectionError;
+pub use error::{FasmSectionError, SiteFault};
 pub use model::{
-    Bit, Constant, FasmSection, Feature, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
+    Bit, Constant, FasmSection, Feature, Lut, LutOutput, Pin, PinDirection, Pip, PipKind, Setting,
+    SettingKind, Site, Tile, TileType,
 };
 pub(crate) use read::SectionReader;
 
@@ -23,7 +24,7 @@ use crate::chipdb::{ChipDb, ChipDbError};
 
 const TRAILER_MAGIC: &[u8; 8] = b"FASMSECT";
 const SECTION_ALIGN: usize = 8;
-const SECTION_VERSION: u32 = 1;
+const SECTION_VERSION: u32 = 2;
 
 /// The bytes of `chipdb` with `section`, which replaces a section that is already there.
 /// The result passed every check of the reader, so it loads.

@@ -1,12 +1,12 @@
 use super::{
-    FeatureRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, named, pin,
-    pip, position, site, texts, unnamed,
+    FeatureRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, lut, named,
+    options, pin, pip, position, site, texts, unnamed, word,
 };
 use himbaechel_chipdb::chipdb::FormatVersion;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
 use himbaechel_chipdb::fasm_section::PinDirection::{Input, Output};
 use himbaechel_chipdb::fasm_section::PipKind::{Always, Programmable};
-use himbaechel_chipdb::fasm_section::{FasmSection, Tile, TileType, with_fasm_section};
+use himbaechel_chipdb::fasm_section::{FasmSection, Site, Tile, TileType, with_fasm_section};
 
 const WIRES: &[&str] = &[
     "IN", "I0", "I1", "I2", "I3", "O", "D", "Q", "OUT", "SPINE", "CLK",
@@ -90,6 +90,7 @@ fn tile(name: &str) -> Tile {
 /// Two equal tiles in a ring. The output of each drives the input of the other. A LUT has
 /// four inputs, and a feature names the source of a PIP first. `SPINE -> CLK` also needs features elsewhere.
 pub fn file(version: FormatVersion) -> Vec<u8> {
+    let switch = |name, feature| options(FEATURES, name, &[("ON", &[feature]), ("OFF", &[])]);
     let section = FasmSection {
         known_ids: texts(&["LOGIC", "OUT"]),
         parts: texts(&["part-a", "part-b"]),
@@ -98,24 +99,39 @@ pub fn file(version: FormatVersion) -> Vec<u8> {
             chip_type: 0,
             pips: fasm_pips(PIPS, FEATURES),
             sites: vec![
-                site(
-                    "LUT4",
-                    Some("A"),
-                    WIRES,
-                    &[
-                        pin("I0", "I0", Input),
-                        pin("I1", "I1", Input),
-                        pin("I2", "I2", Input),
-                        pin("I3", "I3", Input),
-                        pin("O", "O", Output),
+                Site {
+                    luts: vec![lut(
+                        FEATURES,
+                        "LUT",
+                        "A.INIT",
+                        &[("O", &["I0", "I1", "I2", "I3"])],
+                    )],
+                    settings: vec![word(FEATURES, "INIT", "A.INIT")],
+                    ..site(
+                        "LUT4",
+                        Some("A"),
+                        WIRES,
+                        &[
+                            pin("I0", "I0", Input),
+                            pin("I1", "I1", Input),
+                            pin("I2", "I2", Input),
+                            pin("I3", "I3", Input),
+                            pin("O", "O", Output),
+                        ],
+                    )
+                },
+                Site {
+                    settings: vec![
+                        switch("ENABLE", "A.FF.ENABLE"),
+                        switch("BYPASS", "A.FF.BYPASS"),
                     ],
-                ),
-                site(
-                    "FF",
-                    Some("A.FF"),
-                    WIRES,
-                    &[pin("D", "D", Input), pin("Q", "Q", Output)],
-                ),
+                    ..site(
+                        "FF",
+                        Some("A.FF"),
+                        WIRES,
+                        &[pin("D", "D", Input), pin("Q", "Q", Output)],
+                    )
+                },
             ],
             features: fasm_features(FEATURES),
         }],

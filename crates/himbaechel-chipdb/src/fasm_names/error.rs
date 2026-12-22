@@ -60,6 +60,26 @@ pub enum FasmNamesError {
         pin: String,
         wire: String,
     },
+    #[error(
+        "LUT {lut} of a {site_type} site of tile type {tile_type} uses feature {feature}, which \
+         the tile type does not have. Add it to the features of the tile type."
+    )]
+    UnknownLutFeature {
+        tile_type: String,
+        site_type: String,
+        lut: String,
+        feature: String,
+    },
+    #[error(
+        "setting {setting} of a {site_type} site of tile type {tile_type} uses feature {feature}, \
+         which the tile type does not have. Add it to the features of the tile type."
+    )]
+    UnknownSettingFeature {
+        tile_type: String,
+        site_type: String,
+        setting: String,
+        feature: String,
+    },
     #[error("the tile at X{x}Y{y} has no FASM names. Add an entry for each tile of the grid.")]
     MissingTile { x: i32, y: i32 },
     #[error(

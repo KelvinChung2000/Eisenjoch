@@ -13,12 +13,17 @@ from fasm_toolkit.chipdb import (
     Bit,
     FasmNames,
     Feature,
+    Lut,
+    LutOutput,
     Pin,
     Pip,
+    Setting,
     Site,
     Tile,
     TileType,
+    Word,
     add_fasm_names,
+    site_settings,
 )
 
 CHIP_DATA = Path(__file__).parent.parent / "tests" / "data" / "source-first.bin"
@@ -32,6 +37,24 @@ def _enable(name: str, *, bit: int) -> Feature:
 
 def _pins(names: str, direction: PinDirection) -> list[Pin]:
     return [Pin(name=name, wire=name, direction=direction) for name in names.split()]
+
+
+FEATURES = [
+    _enable("IN.I0", bit=0),
+    _enable("IN.I3", bit=1),
+    _enable("OUT.I1", bit=2),
+    _enable("Q.OUT", bit=3),
+    _enable("O.OUT", bit=4),
+    _enable("SPINE.CLK", bit=8),
+    _enable("OUT.DRIVE", bit=5),
+    Feature(
+        name="A.INIT",
+        width=16,
+        bits=[Bit(address=0, number=16), Bit(address=15, number=31)],
+    ),
+    _enable("A.FF.ENABLE", bit=6),
+    _enable("A.FF.BYPASS", bit=7),
+]
 
 
 def logic_tile_type() -> TileType:
@@ -63,29 +86,23 @@ def logic_tile_type() -> TileType:
                 prefix="A",
                 pins=_pins("I0 I1 I2 I3", PinDirection.INPUT)
                 + _pins("O", PinDirection.OUTPUT),
+                luts=[
+                    Lut(
+                        name="LUT",
+                        init="A.INIT",
+                        outputs=[LutOutput(name="O", inputs=["I0", "I1", "I2", "I3"])],
+                    )
+                ],
+                settings=[Setting(name="INIT", value=Word("A.INIT"))],
             ),
             Site(
                 site_type="FF",
                 prefix="A.FF",
                 pins=_pins("D", PinDirection.INPUT) + _pins("Q", PinDirection.OUTPUT),
+                settings=site_settings("A.FF", FEATURES),
             ),
         ],
-        features=[
-            _enable("IN.I0", bit=0),
-            _enable("IN.I3", bit=1),
-            _enable("OUT.I1", bit=2),
-            _enable("Q.OUT", bit=3),
-            _enable("O.OUT", bit=4),
-            _enable("SPINE.CLK", bit=8),
-            _enable("OUT.DRIVE", bit=5),
-            Feature(
-                name="A.INIT",
-                width=16,
-                bits=[Bit(address=0, number=16), Bit(address=15, number=31)],
-            ),
-            _enable("A.FF.ENABLE", bit=6),
-            _enable("A.FF.BYPASS", bit=7),
-        ],
+        features=FEATURES,
     )
 
 

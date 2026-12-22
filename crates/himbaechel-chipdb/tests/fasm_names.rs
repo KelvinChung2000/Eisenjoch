@@ -87,6 +87,21 @@ fn switch(prefix: &str) -> TileType {
     }
 }
 
+fn init() -> Feature {
+    Feature {
+        width: 2,
+        ..feature("A.INIT")
+    }
+}
+
+fn lut_output() -> LutOutput {
+    LutOutput {
+        name: "O".to_owned(),
+        inputs: texts(&["I0"]),
+        first_bit: 0,
+    }
+}
+
 fn logic() -> TileType {
     let pin = |name: &str, wire: &str, direction, constant| Pin {
         name: name.to_owned(),
@@ -114,8 +129,26 @@ fn logic() -> TileType {
                 pin("O", "F", PinDirection::Output, Some(Constant::Vcc)),
                 pin("I0", "A", PinDirection::Input, None),
             ],
+            luts: vec![Lut {
+                name: "LUT".to_owned(),
+                init: "A.INIT".to_owned(),
+                outputs: vec![lut_output()],
+            }],
+            settings: vec![
+                Setting {
+                    name: "INIT".to_owned(),
+                    value: SettingKind::Word("A.INIT".to_owned()),
+                },
+                Setting {
+                    name: "EN".to_owned(),
+                    value: SettingKind::Options(vec![
+                        ("OFF".to_owned(), vec![]),
+                        ("ON".to_owned(), texts(&["A.EN", "A.CLK"])),
+                    ]),
+                },
+            ],
         }],
-        features: vec![],
+        features: vec![feature("A.CLK"), feature("A.EN"), init()],
     }
 }
 
@@ -222,8 +255,26 @@ fn expected_section() -> FasmSection {
                             constant: None,
                         },
                     ],
+                    luts: vec![section::Lut {
+                        name: "LUT".to_owned(),
+                        init: 2,
+                        outputs: vec![lut_output()],
+                    }],
+                    settings: vec![
+                        section::Setting {
+                            name: "INIT".to_owned(),
+                            value: section::SettingKind::Word(2),
+                        },
+                        section::Setting {
+                            name: "EN".to_owned(),
+                            value: section::SettingKind::Options(vec![
+                                ("OFF".to_owned(), vec![]),
+                                ("ON".to_owned(), vec![1, 0]),
+                            ]),
+                        },
+                    ],
                 }],
-                features: vec![],
+                features: vec![feature("A.CLK"), feature("A.EN"), init()],
             },
             switch_section("RIGHT"),
         ],
@@ -307,6 +358,24 @@ fn names_replace_a_section_that_is_already_there() {
     |n: &mut FasmNames| n.tile_types["logic"].sites[0].pins[1].wire = "IN".to_owned(),
     "pin I0 of a LUT1 site of tile type logic is on wire IN, which the chip data does not have. \
      Use the name of a wire of the tile type."
+)]
+#[case::unknown_lut_feature(
+    |n: &mut FasmNames| n.tile_types["logic"].sites[0].luts[0].init = "INIT".to_owned(),
+    "LUT LUT of a LUT1 site of tile type logic uses feature INIT, which the tile type does not \
+     have. Add it to the features of the tile type."
+)]
+#[case::unknown_word_feature(
+    |n: &mut FasmNames| {
+        let word = SettingKind::Word("A.INITIAL".to_owned());
+        n.tile_types["logic"].sites[0].settings[0].value = word;
+    },
+    "setting INIT of a LUT1 site of tile type logic uses feature A.INITIAL, which the tile type \
+     does not have. Add it to the features of the tile type."
+)]
+#[case::unknown_option_feature(
+    |n: &mut FasmNames| { n.tile_types["logic"].features.remove(0); },
+    "setting EN of a LUT1 site of tile type logic uses feature A.CLK, which the tile type does not \
+     have. Add it to the features of the tile type."
 )]
 #[case::missing_tile(
     |n: &mut FasmNames| { n.tiles.swap_remove(&(1, 0)); },

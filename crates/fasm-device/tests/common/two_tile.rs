@@ -1,16 +1,18 @@
 use super::{
-    FeatureRow, PinRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, named,
-    pin, pip, position, site, texts, unnamed,
+    FeatureRow, PinRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, lut,
+    named, options, pin, pip, position, site, texts, unnamed, word,
 };
 use himbaechel_chipdb::chipdb::FormatVersion;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
 use himbaechel_chipdb::fasm_section::PinDirection::{Input, Output};
 use himbaechel_chipdb::fasm_section::PipKind::{Always, Default, Hint, Programmable, Undocumented};
-use himbaechel_chipdb::fasm_section::{Constant, FasmSection, Tile, TileType, with_fasm_section};
+use himbaechel_chipdb::fasm_section::{
+    Constant, FasmSection, Site, Tile, TileType, with_fasm_section,
+};
 
 const WIRES: &[&str] = &[
     "A", "B", "C", "GND", "VCC", "LONG0", "LONG1", "CLK_IN", "CLK_OUT", "SPINE", "LUT_IN",
-    "LUT_OUT",
+    "LUT_OUT", "LUT_IN2",
 ];
 
 const BUFHCE: u32 = 1;
@@ -57,9 +59,15 @@ const INT_FEATURES: &[FeatureRow] = &[
     feature("LUT.INIT", 2, &[(0, 5, true), (1, 6, true)]),
     FF_ZINI,
     feature("SLICEL_X0.AFF.ZINI", 1, &[(0, 8, true)]),
-    feature("SLICEL_X1.ALUT.INIT", 2, &[(0, 9, true), (1, 10, true)]),
+    feature(
+        "SLICEL_X1.ALUT.INIT",
+        4,
+        &[(0, 9, true), (1, 10, true), (2, 14, true), (3, 15, true)],
+    ),
     feature("BUFHCE.BUFHCE_X1Y1.IN_USE", 1, &[(0, 11, true)]),
     feature("BUFHCE.BUFHCE_X1Y1.ZINV_CE", 1, &[(0, 12, true)]),
+    feature("SLICEL_X0.AFFMUX.O6", 1, &[(0, 16, true), (0, 17, false)]),
+    feature("SLICEL_X0.AFFMUX.O5", 1, &[(0, 16, false), (0, 17, true)]),
     feature("C.B", 1, &[]),
     feature("B.VCC", 1, &[]),
     feature("C.A", 1, &[]),
@@ -105,28 +113,69 @@ fn int() -> TileType {
                     tie_off("HARD1", "VCC", Constant::Vcc),
                 ],
             ),
-            site(
-                "BUFHCE",
-                Some("BUFHCE.BUFHCE_X1Y1"),
-                WIRES,
-                &[pin("I", "CLK_IN", Input), pin("O", "CLK_OUT", Output)],
-            ),
-            site(
-                "SLICEL",
-                Some("SLICEL_X0"),
-                WIRES,
-                &[pin("AQ", "A", Output)],
-            ),
-            site(
-                "SLICEL",
-                Some("SLICEL_X1"),
-                WIRES,
-                &[
-                    pin("AX", "C", Input),
-                    pin("A1", "LUT_IN", Input),
-                    pin("A", "LUT_OUT", Output),
+            Site {
+                settings: vec![options(
+                    INT_FEATURES,
+                    "CE",
+                    &[
+                        ("USED", &["BUFHCE.BUFHCE_X1Y1.IN_USE"]),
+                        (
+                            "ALWAYS",
+                            &["BUFHCE.BUFHCE_X1Y1.IN_USE", "BUFHCE.BUFHCE_X1Y1.ZINV_CE"],
+                        ),
+                    ],
+                )],
+                ..site(
+                    "BUFHCE",
+                    Some("BUFHCE.BUFHCE_X1Y1"),
+                    WIRES,
+                    &[pin("I", "CLK_IN", Input), pin("O", "CLK_OUT", Output)],
+                )
+            },
+            Site {
+                settings: vec![
+                    options(
+                        INT_FEATURES,
+                        "AFF.ZINI",
+                        &[("ON", &["SLICEL_X0.AFF.ZINI"]), ("OFF", &[])],
+                    ),
+                    options(
+                        INT_FEATURES,
+                        "AFFMUX",
+                        &[
+                            ("NONE", &[]),
+                            ("O6", &["SLICEL_X0.AFFMUX.O6"]),
+                            ("O5", &["SLICEL_X0.AFFMUX.O5"]),
+                        ],
+                    ),
                 ],
-            ),
+                ..site(
+                    "SLICEL",
+                    Some("SLICEL_X0"),
+                    WIRES,
+                    &[pin("AQ", "A", Output)],
+                )
+            },
+            Site {
+                luts: vec![lut(
+                    INT_FEATURES,
+                    "ALUT",
+                    "SLICEL_X1.ALUT.INIT",
+                    &[("O6", &["A1", "A2"]), ("O5", &["A1"])],
+                )],
+                settings: vec![word(INT_FEATURES, "ALUT.INIT", "SLICEL_X1.ALUT.INIT")],
+                ..site(
+                    "SLICEL",
+                    Some("SLICEL_X1"),
+                    WIRES,
+                    &[
+                        pin("AX", "C", Input),
+                        pin("A1", "LUT_IN", Input),
+                        pin("A2", "LUT_IN2", Input),
+                        pin("A", "LUT_OUT", Output),
+                    ],
+                )
+            },
         ],
         features: fasm_features(INT_FEATURES),
     }

@@ -4,7 +4,7 @@ use crate::{
     SiteFeature, SitePin, Target, Unsupported,
 };
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
-use himbaechel_chipdb::fasm_section::{self, FasmSection};
+use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
 use std::path::Path;
 
@@ -107,6 +107,21 @@ fn section_site_name(section: &FasmSection, place: SitePlace) -> &str {
     &section.tiles[place.tile as usize].sites[place.index as usize]
 }
 
+fn lut_names(lut: &Lut) -> impl Iterator<Item = (NameKind, &str)> {
+    let outputs = lut.outputs.iter();
+    iter::once((NameKind::Lut, &*lut.name))
+        .chain(outputs.map(|output| (NameKind::LutOutput, &*output.name)))
+}
+
+fn setting_names(setting: &Setting) -> impl Iterator<Item = (NameKind, &str)> {
+    let options = match &setting.value {
+        SettingKind::Options(options) => options.as_slice(),
+        SettingKind::Word(_) => &[],
+    };
+    iter::once((NameKind::Setting, &*setting.name))
+        .chain(options.iter().map(|(name, _)| (NameKind::Option, &**name)))
+}
+
 fn unwritable_name<'d>(
     chipdb: &'d ChipDb,
     section: &'d FasmSection,
@@ -121,7 +136,10 @@ fn unwritable_name<'d>(
         .flat_map(|tile_type| &tile_type.sites)
         .flat_map(|site| {
             let pins = site.pins.iter().map(|pin| (NameKind::Pin, &*pin.name));
-            iter::once((NameKind::SiteType, &*site.site_type)).chain(pins)
+            iter::once((NameKind::SiteType, &*site.site_type))
+                .chain(pins)
+                .chain(site.luts.iter().flat_map(lut_names))
+                .chain(site.settings.iter().flat_map(setting_names))
         });
     let of_pips = section.tile_types.iter().flat_map(|tile_type| {
         let chip_type = tile_type.chip_type;
@@ -250,9 +268,9 @@ impl Device {
         )
     }
 
-    fn enabled(&self, tile: TileId, feature: u32) -> SetFeature {
+    fn full_name(&self, tile: TileId, feature: u32) -> String {
         let name = &self.tile_type(tile).features[feature as usize].name;
-        SetFeature::enabled(format!("{}.{name}", self.tile_data(tile).name), None)
+        format!("{}.{name}", self.tile_data(tile).name)
     }
 
     fn site_data(&self, site: SiteId) -> (TileId, &fasm_section::Site) {
@@ -454,7 +472,7 @@ impl Device {
             .feature
             .iter()
             .chain(&data.needs)
-            .map(|&feature| self.enabled(tile, feature))
+            .map(|&feature| SetFeature::enabled(self.full_name(tile, feature), None))
             .collect())
     }
 
@@ -488,6 +506,39 @@ impl Device {
                 site: self.site_name(site).to_owned(),
                 name: name.to_owned(),
             })
+    }
+
+    pub fn luts(&self, site: SiteId) -> &[Lut] {
+        &self.site_data(site).1.luts
+    }
+
+    pub fn lut(&self, site: SiteId, name: &str) -> Result<&Lut, DeviceError> {
+        self.luts(site)
+            .iter()
+            .find(|lut| lut.name == name)
+            .ok_or_else(|| DeviceError::UnknownLut {
+                site: self.site_name(site).to_owned(),
+                name: name.to_owned(),
+            })
+    }
+
+    pub fn settings(&self, site: SiteId) -> &[Setting] {
+        &self.site_data(site).1.settings
+    }
+
+    pub fn setting(&self, site: SiteId, name: &str) -> Result<&Setting, DeviceError> {
+        self.settings(site)
+            .iter()
+            .find(|setting| setting.name == name)
+            .ok_or_else(|| DeviceError::UnknownSetting {
+                site: self.site_name(site).to_owned(),
+                name: name.to_owned(),
+            })
+    }
+
+    /// The full name of `feature`, which a [`Lut`] or a [`Setting`] of `site` refers to.
+    pub fn feature_name(&self, site: SiteId, feature: u32) -> String {
+        self.full_name(self.site_data(site).0, feature)
     }
 
     /// The site pins on `node`.

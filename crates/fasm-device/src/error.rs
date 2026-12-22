@@ -28,13 +28,20 @@ pub enum NameKind {
     SiteType,
     Pin,
     Wire,
+    Lut,
+    LutOutput,
+    Setting,
+    Option,
 }
 
 impl NameKind {
     pub(crate) fn accepts(self, name: &str) -> bool {
         match self {
-            Self::Site => fasm::is_site_name(name),
-            Self::Tile | Self::SiteType | Self::Pin | Self::Wire => fasm::is_name(name),
+            Self::Site | Self::Setting => fasm::is_site_name(name),
+            Self::Tile | Self::SiteType | Self::Pin | Self::Wire | Self::Lut | Self::LutOutput => {
+                fasm::is_name(name)
+            }
+            Self::Option => !name.contains('\n'),
         }
     }
 }
@@ -47,6 +54,10 @@ impl Display for NameKind {
             Self::SiteType => "site type",
             Self::Pin => "pin",
             Self::Wire => "wire",
+            Self::Lut => "LUT",
+            Self::LutOutput => "LUT output",
+            Self::Setting => "setting",
+            Self::Option => "option",
         })
     }
 }
@@ -60,8 +71,9 @@ pub enum LoadError {
     NoFasmSection { origin: Origin },
     #[error(
         "{origin}: FASM++ cannot write the {kind} name {}. A name starts with a letter and has \
-         only letters, digits and '_'. A site name can join such names with dots. Correct the \
-         chip database generator.",
+         only letters, digits and '_'. The name of a site or a setting can join such names with \
+         dots. The name of an option can be any text on one line. Correct the chip database \
+         generator.",
         Repr(.name)
     )]
     UnwritableName {
@@ -93,6 +105,10 @@ pub enum DeviceError {
     UnknownSite { name: String },
     #[error("site {site} has no routable pin {}", Repr(.name))]
     UnknownPin { site: String, name: String },
+    #[error("site {site} has no LUT {}", Repr(.name))]
+    UnknownLut { site: String, name: String },
+    #[error("site {site} has no setting {}", Repr(.name))]
+    UnknownSetting { site: String, name: String },
     #[error(transparent)]
     Unsupported(#[from] Unsupported),
 }

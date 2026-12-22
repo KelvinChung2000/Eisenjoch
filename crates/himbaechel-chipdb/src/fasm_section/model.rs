@@ -55,6 +55,43 @@ pub struct Site {
     /// The start of each feature name of the site.
     pub prefix: Option<String>,
     pub pins: Vec<Pin>,
+    pub luts: Vec<Lut>,
+    pub settings: Vec<Setting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lut {
+    /// Unique within the site.
+    pub name: String,
+    /// The feature whose value holds the table.
+    pub init: u32,
+    pub outputs: Vec<LutOutput>,
+}
+
+/// Input `i` is bit `i` of the table index. Entry `n` of the table is bit `first_bit + n` of
+/// the value of [`Lut::init`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LutOutput {
+    /// Unique within the LUT.
+    pub name: String,
+    /// Pin names of the site.
+    pub inputs: Vec<String>,
+    pub first_bit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    /// Unique within the site.
+    pub name: String,
+    pub value: SettingKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingKind {
+    /// Each option with the features that it sets. An option without features is a default.
+    Options(Vec<(String, Vec<u32>)>),
+    /// A number, which is the value of the feature.
+    Word(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

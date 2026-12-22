@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-use super::{Constant, Feature, PinDirection, PipKind};
+use super::{Constant, Feature, LutOutput, PinDirection, PipKind};
 
 /// `known_ids` holds the strings of the generator's `constids.inc`, in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -55,6 +55,32 @@ pub struct Site {
     /// The start of each feature name of the site.
     pub prefix: Option<String>,
     pub pins: Vec<Pin>,
+    pub luts: Vec<Lut>,
+    pub settings: Vec<Setting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lut {
+    /// Unique within the site.
+    pub name: String,
+    /// The feature whose value holds the table.
+    pub init: String,
+    pub outputs: Vec<LutOutput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    /// Unique within the site.
+    pub name: String,
+    pub value: SettingKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingKind {
+    /// Each option with the features that it sets. An option without features is a default.
+    Options(Vec<(String, Vec<String>)>),
+    /// A number, which is the value of the feature.
+    Word(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use crate::device::DeviceDatabaseError;
 use himbaechel_chipdb::fasm_names::{
-    Bit, Constant, FasmNames, Feature, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
-    with_fasm_names,
+    Bit, Constant, FasmNames, Feature, Lut, LutOutput, Pin, PinDirection, Pip, PipKind, Setting,
+    SettingKind, Site, Tile, TileType, with_fasm_names,
 };
 use indexmap::IndexMap;
 use pyo3::exceptions::PyTypeError;
@@ -31,6 +31,7 @@ struct NameTypes<'py> {
     kinds: [(PipKind, Bound<'py, PyAny>); 5],
     directions: [(PinDirection, Bound<'py, PyAny>); 2],
     constants: [(Constant, Bound<'py, PyAny>); 2],
+    word: Bound<'py, PyAny>,
 }
 
 impl<'py> NameTypes<'py> {
@@ -55,6 +56,9 @@ impl<'py> NameTypes<'py> {
                 (Constant::Gnd, constant.getattr("GND")?),
                 (Constant::Vcc, constant.getattr("VCC")?),
             ],
+            word: py
+                .import(intern!(py, "fasm_toolkit.chipdb"))?
+                .getattr(intern!(py, "Word"))?,
         })
     }
 
@@ -103,6 +107,24 @@ impl<'py> NameTypes<'py> {
             site_type: source.getattr(intern!(py, "site_type"))?.extract()?,
             prefix: source.getattr(intern!(py, "prefix"))?.extract()?,
             pins: read_sequence(&source.getattr(intern!(py, "pins"))?, |pin| self.pin(pin))?,
+            luts: read_sequence(&source.getattr(intern!(py, "luts"))?, read_lut)?,
+            settings: read_sequence(&source.getattr(intern!(py, "settings"))?, |setting| {
+                self.setting(setting)
+            })?,
+        })
+    }
+
+    fn setting(&self, source: &Bound<'py, PyAny>) -> PyResult<Setting> {
+        let py = source.py();
+        let value = source.getattr(intern!(py, "value"))?;
+        Ok(Setting {
+            name: source.getattr(intern!(py, "name"))?.extract()?,
+            value: if value.is_instance(&self.word)? {
+                SettingKind::Word(value.getattr(intern!(py, "feature"))?.extract()?)
+            } else {
+                let options = read_mapping(&value, |features| features.extract())?;
+                SettingKind::Options(options.into_iter().collect())
+            },
         })
     }
 
@@ -126,6 +148,24 @@ fn read_tile(source: &Bound<'_, PyAny>) -> PyResult<Tile> {
         name: source.getattr(intern!(py, "name"))?.extract()?,
         tile_type: source.getattr(intern!(py, "tile_type"))?.extract()?,
         sites: source.getattr(intern!(py, "sites"))?.extract()?,
+    })
+}
+
+fn read_lut(source: &Bound<'_, PyAny>) -> PyResult<Lut> {
+    let py = source.py();
+    Ok(Lut {
+        name: source.getattr(intern!(py, "name"))?.extract()?,
+        init: source.getattr(intern!(py, "init"))?.extract()?,
+        outputs: read_sequence(&source.getattr(intern!(py, "outputs"))?, read_lut_output)?,
+    })
+}
+
+fn read_lut_output(source: &Bound<'_, PyAny>) -> PyResult<LutOutput> {
+    let py = source.py();
+    Ok(LutOutput {
+        name: source.getattr(intern!(py, "name"))?.extract()?,
+        inputs: source.getattr(intern!(py, "inputs"))?.extract()?,
+        first_bit: source.getattr(intern!(py, "first_bit"))?.extract()?,
     })
 }
 

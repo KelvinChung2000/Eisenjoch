@@ -2,7 +2,7 @@ use std::mem::offset_of;
 
 use indexmap::IndexSet;
 
-use super::model::{FasmSection, Feature, Pip, Site, Tile, TileType};
+use super::model::{FasmSection, Feature, Lut, Pip, Setting, SettingKind, Site, Tile, TileType};
 use super::records::*;
 use super::{FasmSectionError, SECTION_ALIGN, SECTION_VERSION, TRAILER_MAGIC};
 use crate::chipdb::relwriter::{positions, RelWriter};
@@ -134,6 +134,8 @@ impl<'a> Encoder<'a> {
                     None => ABSENT,
                 },
                 pins: RelSlice::EMPTY,
+                luts: RelSlice::EMPTY,
+                settings: RelSlice::EMPTY,
             })
             .collect();
         let start = self.out.link(field, &records)?;
@@ -149,6 +151,77 @@ impl<'a> Encoder<'a> {
                 })
                 .collect();
             self.out.link(at + offset_of!(SiteRecord, pins), &pins)?;
+            self.luts(at + offset_of!(SiteRecord, luts), &site.luts)?;
+            self.settings(at + offset_of!(SiteRecord, settings), &site.settings)?;
+        }
+        Ok(())
+    }
+
+    fn luts(&mut self, field: usize, luts: &'a [Lut]) -> Written {
+        let records: Vec<_> = luts
+            .iter()
+            .map(|lut| LutRecord {
+                name: self.text(&lut.name),
+                init: lut.init,
+                outputs: RelSlice::EMPTY,
+            })
+            .collect();
+        let start = self.out.link(field, &records)?;
+        for (at, lut) in positions::<LutRecord>(start).zip(luts) {
+            let outputs: Vec<_> = lut
+                .outputs
+                .iter()
+                .map(|output| LutOutputRecord {
+                    name: self.text(&output.name),
+                    first_bit: output.first_bit,
+                    inputs: RelSlice::EMPTY,
+                })
+                .collect();
+            let start = self
+                .out
+                .link(at + offset_of!(LutRecord, outputs), &outputs)?;
+            for (at, output) in positions::<LutOutputRecord>(start).zip(&lut.outputs) {
+                self.texts(at + offset_of!(LutOutputRecord, inputs), &output.inputs)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn settings(&mut self, field: usize, settings: &'a [Setting]) -> Written {
+        let records = settings
+            .iter()
+            .map(|setting| {
+                Ok(SettingRecord {
+                    name: self.text(&setting.name),
+                    word: optional(match setting.value {
+                        SettingKind::Options(_) => None,
+                        SettingKind::Word(feature) => Some(feature),
+                    })?,
+                    options: RelSlice::EMPTY,
+                })
+            })
+            .collect::<Result<Vec<_>, FasmSectionError>>()?;
+        let start = self.out.link(field, &records)?;
+        for (at, setting) in positions::<SettingRecord>(start).zip(settings) {
+            if let SettingKind::Options(options) = &setting.value {
+                self.options(at + offset_of!(SettingRecord, options), options)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn options(&mut self, field: usize, options: &'a [(String, Vec<u32>)]) -> Written {
+        let records: Vec<_> = options
+            .iter()
+            .map(|(name, _)| OptionRecord {
+                name: self.text(name),
+                features: RelSlice::EMPTY,
+            })
+            .collect();
+        let start = self.out.link(field, &records)?;
+        for (at, (_, features)) in positions::<OptionRecord>(start).zip(options) {
+            self.out
+                .link(at + offset_of!(OptionRecord, features), features)?;
         }
         Ok(())
     }

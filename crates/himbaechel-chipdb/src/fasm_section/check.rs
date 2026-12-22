@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
-use super::model::{FasmSection, TileType};
-use super::FasmSectionError;
+use super::model::{FasmSection, Feature, LutOutput, SettingKind, Site, TileType};
+use super::{FasmSectionError, SiteFault};
 use crate::chipdb::{ChipDb, PipDataPod};
 
 pub(super) fn check(section: &FasmSection, chipdb: &ChipDb) -> Result<(), FasmSectionError> {
@@ -89,7 +89,88 @@ fn check_tile_type(tile_type: &TileType, chipdb: &ChipDb) -> Result<(), FasmSect
             });
         }
     }
+    for site in &tile_type.sites {
+        check_luts(site, &tile_type.features)
+            .and_then(|()| check_settings(site))
+            .map_err(|fault| FasmSectionError::Site {
+                tile_type: type_name(),
+                site_type: site.site_type.clone(),
+                fault: Box::new(fault),
+            })?;
+    }
     Ok(())
+}
+
+fn check_luts(site: &Site, features: &[Feature]) -> Result<(), SiteFault> {
+    if let Some(lut) = repeated(site.luts.iter().map(|lut| &lut.name)) {
+        return Err(SiteFault::DuplicateLut { lut });
+    }
+    let pins: FxHashSet<_> = site.pins.iter().map(|pin| &pin.name).collect();
+    for lut in &site.luts {
+        if let Some(output) = repeated(lut.outputs.iter().map(|output| &output.name)) {
+            return Err(SiteFault::DuplicateOutput {
+                lut: lut.name.clone(),
+                output,
+            });
+        }
+        for output in &lut.outputs {
+            if let Some(input) = repeated(&output.inputs) {
+                return Err(SiteFault::DuplicateInput {
+                    lut: lut.name.clone(),
+                    output: output.name.clone(),
+                    input,
+                });
+            }
+            if let Some(input) = output.inputs.iter().find(|input| !pins.contains(input)) {
+                return Err(SiteFault::InputWithoutPin {
+                    lut: lut.name.clone(),
+                    output: output.name.clone(),
+                    input: input.clone(),
+                });
+            }
+            let init = &features[lut.init as usize];
+            if !table_fits(output, init.width) {
+                return Err(SiteFault::TableTooLarge {
+                    lut: lut.name.clone(),
+                    output: output.name.clone(),
+                    inputs: output.inputs.len(),
+                    first_bit: output.first_bit,
+                    feature: init.name.clone(),
+                    width: init.width,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn table_fits(output: &LutOutput, width: u32) -> bool {
+    u32::try_from(output.inputs.len())
+        .ok()
+        .and_then(|inputs| 1u64.checked_shl(inputs))
+        .is_some_and(|entries| u64::from(output.first_bit) + entries <= width.into())
+}
+
+fn check_settings(site: &Site) -> Result<(), SiteFault> {
+    if let Some(setting) = repeated(site.settings.iter().map(|setting| &setting.name)) {
+        return Err(SiteFault::DuplicateSetting { setting });
+    }
+    for setting in &site.settings {
+        if let SettingKind::Options(options) = &setting.value {
+            if let Some(option) = repeated(options.iter().map(|(option, _)| option)) {
+                return Err(SiteFault::DuplicateOption {
+                    setting: setting.name.clone(),
+                    option,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn repeated<'n>(names: impl IntoIterator<Item = &'n String>) -> Option<String> {
+    let mut seen = FxHashSet::default();
+    names.into_iter().find(|name| !seen.insert(*name)).cloned()
 }
 
 fn check_ends(

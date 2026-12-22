@@ -90,6 +90,30 @@ fn switch(prefix: &str) -> TileType {
     }
 }
 
+fn output(name: &str, inputs: &[&str], first_bit: u32) -> LutOutput {
+    LutOutput {
+        name: name.to_owned(),
+        inputs: texts(inputs),
+        first_bit,
+    }
+}
+
+fn setting(name: &str, value: SettingKind) -> Setting {
+    Setting {
+        name: name.to_owned(),
+        value,
+    }
+}
+
+fn options(options: &[(&str, &[u32])]) -> SettingKind {
+    let options = options.iter();
+    SettingKind::Options(
+        options
+            .map(|&(name, features)| (name.to_owned(), features.to_vec()))
+            .collect(),
+    )
+}
+
 fn logic() -> TileType {
     TileType {
         chip_type: 1,
@@ -114,15 +138,42 @@ fn logic() -> TileType {
                         direction: PinDirection::Output,
                         constant: Some(Constant::Vcc),
                     },
+                    Pin {
+                        name: "A2".to_owned(),
+                        wire: 0,
+                        direction: PinDirection::Input,
+                        constant: None,
+                    },
+                ],
+                luts: vec![Lut {
+                    name: "ALUT".to_owned(),
+                    init: 1,
+                    outputs: vec![output("O6", &["A2", "A1"], 0), output("O5", &["A1"], 2)],
+                }],
+                settings: vec![
+                    setting("ALUT.INIT", SettingKind::Word(1)),
+                    setting(
+                        "MUX",
+                        options(&[("NONE", &[]), ("O6", &[0]), ("1.0", &[2, 0])]),
+                    ),
                 ],
             },
             Site {
                 site_type: "TIE\u{2013}OFF".to_owned(),
                 prefix: None,
                 pins: vec![],
+                luts: vec![],
+                settings: vec![],
             },
         ],
-        features: vec![],
+        features: vec![
+            feature("A.MUX.O6", &[]),
+            Feature {
+                width: 4,
+                ..feature("A.ALUT.INIT", &[])
+            },
+            feature("A.MUX.O5", &[]),
+        ],
     }
 }
 
@@ -330,6 +381,12 @@ fn chip_data_that_fasm_cannot_name_is_rejected(
     |s: &mut FasmSection| s.tile_types[0].pips[2] = Some(pip(PipKind::Always, Some(u32::MAX))),
     FasmSectionError::ReservedIndex
 )]
+#[case::reserved_word_index(
+    |s: &mut FasmSection| {
+        s.tile_types[2].sites[0].settings[0].value = SettingKind::Word(u32::MAX);
+    },
+    FasmSectionError::ReservedIndex
+)]
 fn a_section_that_breaks_a_rule_is_not_written(
     #[case] change: fn(&mut FasmSection),
     #[case] expected: FasmSectionError,
@@ -340,6 +397,68 @@ fn a_section_that_breaks_a_rule_is_not_written(
         Err(ChipDbError::FasmSection(error)) => assert_eq!(error, expected),
         other => panic!("unexpected result: {other:?}"),
     }
+}
+
+#[rstest]
+#[case::two_luts_with_one_name(
+    |site: &mut Site| site.luts.push(site.luts[0].clone()),
+    "LUT ALUT twice"
+)]
+#[case::two_outputs_with_one_name(
+    |site: &mut Site| site.luts[0].outputs[1].name = "O6".to_owned(),
+    "output O6 twice in LUT ALUT"
+)]
+#[case::two_inputs_on_one_pin(
+    |site: &mut Site| site.luts[0].outputs[0] = output("O6", &["A1", "A1"], 0),
+    "input A1 twice in output O6 of LUT ALUT"
+)]
+#[case::input_that_is_no_pin(
+    |site: &mut Site| site.luts[0].outputs[1] = output("O5", &["B1"], 0),
+    "no pin B1, which is an input of output O5 of LUT ALUT"
+)]
+#[case::too_many_inputs(
+    |site: &mut Site| site.luts[0].outputs[0] = output("O6", &["A1", "A2", "O"], 0),
+    "a table (inputs: 3, first bit: 0) for output O6 of LUT ALUT, which does not fit the 4 bits of \
+     feature A.ALUT.INIT"
+)]
+#[case::table_that_starts_too_high(
+    |site: &mut Site| site.luts[0].outputs[1].first_bit = 3,
+    "a table (inputs: 1, first bit: 3) for output O5 of LUT ALUT, which does not fit the 4 bits of \
+     feature A.ALUT.INIT"
+)]
+#[case::table_that_starts_at_the_last_number(
+    |site: &mut Site| site.luts[0].outputs[1].first_bit = u32::MAX,
+    "a table (inputs: 1, first bit: 4294967295) for output O5 of LUT ALUT, which does not fit the 4 \
+     bits of feature A.ALUT.INIT"
+)]
+#[case::more_inputs_than_any_width_holds(
+    |site: &mut Site| {
+        let names: Vec<_> = (0..70).map(|pin| format!("I{pin}")).collect();
+        let pin = site.pins[0].clone();
+        site.pins.extend(names.iter().map(|name| Pin { name: name.clone(), ..pin.clone() }));
+        site.luts[0].outputs[0].inputs = names;
+    },
+    "a table (inputs: 70, first bit: 0) for output O6 of LUT ALUT, which does not fit the 4 bits of \
+     feature A.ALUT.INIT"
+)]
+#[case::two_settings_with_one_name(
+    |site: &mut Site| site.settings[1].name = "ALUT.INIT".to_owned(),
+    "setting ALUT.INIT twice"
+)]
+#[case::two_options_with_one_name(
+    |site: &mut Site| site.settings[1].value = options(&[("O6", &[0]), ("O5", &[]), ("O6", &[2])]),
+    "option O6 twice in setting MUX"
+)]
+fn a_site_that_breaks_a_rule_is_not_written(#[case] change: fn(&mut Site), #[case] expected: &str) {
+    let mut section = section();
+    change(&mut section.tile_types[2].sites[0]);
+    let error = with_fasm_section(&chip_data(), &section).expect_err("the site breaks a rule");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "a SLICE site of tile type LOGIC has {expected}. Correct the chip database generator."
+        )
+    );
 }
 
 fn malformed(result: Result<ChipDb, ChipDbError>) -> (String, Fault) {
@@ -367,6 +486,20 @@ fn malformed(result: Result<ChipDb, ChipDbError>) -> (String, Fault) {
 #[case::wire(
     |s: &mut FasmSection| s.tile_types[2].sites[0].pins[1].wire = 2,
     "tile_types[2].sites[0].pins[1].wire", 2, 2
+)]
+#[case::init(
+    |s: &mut FasmSection| s.tile_types[2].sites[0].luts[0].init = 3,
+    "tile_types[2].sites[0].luts[0].init", 3, 3
+)]
+#[case::word(
+    |s: &mut FasmSection| s.tile_types[2].sites[0].settings[0].value = SettingKind::Word(3),
+    "tile_types[2].sites[0].settings[0].word", 3, 3
+)]
+#[case::option(
+    |s: &mut FasmSection| {
+        s.tile_types[2].sites[0].settings[1].value = options(&[("A", &[]), ("B", &[0, 3])]);
+    },
+    "tile_types[2].sites[0].settings[1].options[1].features[1]", 3, 3
 )]
 fn an_index_out_of_range_is_not_written(
     #[case] change: fn(&mut FasmSection),
@@ -468,6 +601,32 @@ fn a_corrupt_record_is_rejected(
 }
 
 #[test]
+fn a_word_with_options_is_rejected() {
+    let mut file = file();
+    let mux = follow(&file, tile_type_list(&file, 2, 12) + 24) + 16;
+    file[mux + 4..mux + 8].copy_from_slice(&1u32.to_le_bytes());
+    let (path, fault) = malformed(ChipDb::from_bytes(&file));
+    assert_eq!(path, "fasm_section.tile_types[2].sites[0].settings[1]");
+    assert_eq!(fault, Fault::WordWithOptions);
+}
+
+#[test]
+fn lists_that_share_bytes_are_rejected() {
+    let mut section = section();
+    let names = (0..300).map(|number| feature(&format!("F{number}"), &[]));
+    section.tile_types[0].features.extend(names);
+    let mut file = with_fasm_section(&chip_data(), &section).unwrap();
+    let types = follow(&file, section_start(&file) + TILE_TYPES);
+    let [first, second] = [0, 1].map(|index| types + index * TILE_TYPE_SIZE + 20);
+    let offset = (follow(&file, first) as i64 - second as i64) as i32;
+    file.copy_within(first + 4..first + 8, second + 4);
+    file[second..second + 4].copy_from_slice(&offset.to_le_bytes());
+    let (path, fault) = malformed(ChipDb::from_bytes(&file));
+    assert_eq!(path, "fasm_section.tile_types[1].features");
+    assert_eq!(fault, Fault::SharedList);
+}
+
+#[test]
 fn a_list_that_leaves_the_file_is_rejected() {
     let mut file = file();
     let field = section_start(&file) + TILES;
@@ -481,7 +640,7 @@ fn a_list_that_leaves_the_file_is_rejected() {
 #[case::another_version(
     |f: &[u8]| section_start(f),
     3,
-    FasmSectionError::Version { found: 2, supported: 1 }
+    FasmSectionError::Version { found: 1, supported: 2 }
 )]
 #[case::length_beyond_the_file(
     |f: &[u8]| f.len() - 9,

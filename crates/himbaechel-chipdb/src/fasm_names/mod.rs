@@ -8,9 +8,9 @@ mod model;
 mod resolve;
 
 pub use error::FasmNamesError;
-pub use model::{FasmNames, Pin, Pip, Site, Tile, TileType};
+pub use model::{FasmNames, Lut, Pin, Pip, Setting, SettingKind, Site, Tile, TileType};
 
-pub use crate::fasm_section::{Bit, Constant, Feature, PinDirection, PipKind};
+pub use crate::fasm_section::{Bit, Constant, Feature, LutOutput, PinDirection, PipKind};
 
 use crate::chipdb::{ChipDb, ChipDbError};
 use crate::fasm_section::{self, with_fasm_section};

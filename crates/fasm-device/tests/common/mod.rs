@@ -3,7 +3,8 @@ pub mod two_tile;
 
 use himbaechel_chipdb::chipdb::fabric::{FabricPip, FabricTileType};
 use himbaechel_chipdb::fasm_section::{
-    Bit, Constant, Feature, Pin, PinDirection, Pip, PipKind, Site,
+    Bit, Constant, Feature, Lut, LutOutput, Pin, PinDirection, Pip, PipKind, Setting, SettingKind,
+    Site,
 };
 
 #[derive(Clone, Copy)]
@@ -103,8 +104,12 @@ fn chip_tile_type(name: &str, wires: &[&str], pips: &[PipRow]) -> FabricTileType
     }
 }
 
+fn feature_index(features: &[FeatureRow], name: &str) -> u32 {
+    position(features.iter().map(|feature| feature.name), name) as u32
+}
+
 fn fasm_pips(pips: &[PipRow], features: &[FeatureRow]) -> Vec<Option<Pip>> {
-    let index = |name| position(features.iter().map(|feature| feature.name), name) as u32;
+    let index = |name| feature_index(features, name);
     pips.iter()
         .map(|pip| {
             pip.fasm.map(|fasm| Pip {
@@ -149,5 +154,40 @@ fn site(site_type: &str, prefix: Option<&str>, wires: &[&str], pins: &[PinRow]) 
                 constant: pin.constant,
             })
             .collect(),
+        luts: vec![],
+        settings: vec![],
+    }
+}
+
+fn lut(features: &[FeatureRow], name: &str, init: &str, outputs: &[(&str, &[&str])]) -> Lut {
+    Lut {
+        name: name.to_owned(),
+        init: feature_index(features, init),
+        outputs: outputs
+            .iter()
+            .map(|(name, inputs)| LutOutput {
+                name: (*name).to_owned(),
+                inputs: texts(inputs),
+                first_bit: 0,
+            })
+            .collect(),
+    }
+}
+
+fn word(features: &[FeatureRow], name: &str, feature: &str) -> Setting {
+    Setting {
+        name: name.to_owned(),
+        value: SettingKind::Word(feature_index(features, feature)),
+    }
+}
+
+fn options(features: &[FeatureRow], name: &str, options: &[(&str, &[&str])]) -> Setting {
+    let options = options.iter().map(|(option, sets)| {
+        let sets = sets.iter().map(|name| feature_index(features, name));
+        ((*option).to_owned(), sets.collect())
+    });
+    Setting {
+        name: name.to_owned(),
+        value: SettingKind::Options(options.collect()),
     }
 }

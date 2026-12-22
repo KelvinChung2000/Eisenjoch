@@ -96,10 +96,56 @@ pub enum FasmSectionError {
         width: u32,
     },
     #[error(
+        "a {site_type} site of tile type {tile_type} has {fault}. \
+         Correct the chip database generator."
+    )]
+    Site {
+        tile_type: String,
+        site_type: String,
+        fault: Box<SiteFault>,
+    },
+    #[error(
         "index {} marks an absent index in the file. Use a lower index.",
         u32::MAX
     )]
     ReservedIndex,
     #[error(transparent)]
     TooLarge(#[from] RelRangeError),
+}
+
+/// What is wrong with the LUTs or the settings of a site.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SiteFault {
+    #[error("LUT {lut} twice")]
+    DuplicateLut { lut: String },
+    #[error("output {output} twice in LUT {lut}")]
+    DuplicateOutput { lut: String, output: String },
+    #[error("input {input} twice in output {output} of LUT {lut}")]
+    DuplicateInput {
+        lut: String,
+        output: String,
+        input: String,
+    },
+    #[error("no pin {input}, which is an input of output {output} of LUT {lut}")]
+    InputWithoutPin {
+        lut: String,
+        output: String,
+        input: String,
+    },
+    #[error(
+        "a table (inputs: {inputs}, first bit: {first_bit}) for output {output} of LUT {lut}, \
+         which does not fit the {width} bits of feature {feature}"
+    )]
+    TableTooLarge {
+        lut: String,
+        output: String,
+        inputs: usize,
+        first_bit: u32,
+        feature: String,
+        width: u32,
+    },
+    #[error("setting {setting} twice")]
+    DuplicateSetting { setting: String },
+    #[error("option {option} twice in setting {setting}")]
+    DuplicateOption { setting: String, option: String },
 }

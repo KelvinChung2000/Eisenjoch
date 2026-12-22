@@ -1,5 +1,6 @@
 use fasm_device::{
-    Constant, Device, DeviceError, LoadError, NameKind, NodeId, PipId, PipKind, SetFeature, Target,
+    Constant, Device, DeviceError, LoadError, Lut, LutOutput, NameKind, NodeId, PipId, PipKind,
+    SetFeature, Setting, SettingKind, SiteId, Target,
 };
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
@@ -274,6 +275,122 @@ fn unknown_site_names_are_rejected(device: Device) {
     );
 }
 
+fn written_setting(device: &Device, site: SiteId, setting: &Setting) -> String {
+    match &setting.value {
+        SettingKind::Word(feature) => {
+            format!("{} = {}", setting.name, device.feature_name(site, *feature))
+        }
+        SettingKind::Options(options) => {
+            let options = options.iter().map(|(option, features)| {
+                let features = features.iter();
+                let names = features.map(|&feature| device.feature_name(site, feature));
+                format!("{option}: {}", names.collect::<Vec<_>>().join(" + "))
+            });
+            format!(
+                "{} = {}",
+                setting.name,
+                options.collect::<Vec<_>>().join(", ")
+            )
+        }
+    }
+}
+
+#[rstest]
+#[case::word(device, "SLICE_X3Y0", &["ALUT.INIT = INT_X0Y0.SLICEL_X1.ALUT.INIT"])]
+#[case::options(
+    device,
+    "SLICE_X2Y0",
+    &[
+        "AFF.ZINI = ON: INT_X0Y0.SLICEL_X0.AFF.ZINI, OFF: ",
+        "AFFMUX = NONE: , O6: INT_X0Y0.SLICEL_X0.AFFMUX.O6, O5: INT_X0Y0.SLICEL_X0.AFFMUX.O5",
+    ]
+)]
+#[case::option_with_two_features(
+    device,
+    "BUFHCE_X1Y13",
+    &[
+        "CE = USED: INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE, ALWAYS: \
+         INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE + INT_X0Y0.BUFHCE.BUFHCE_X1Y1.ZINV_CE",
+    ]
+)]
+#[case::none(device, "TIEOFF_X0Y0", &[])]
+#[case::second_tile_of_a_type(source_first_device, "X1Y0.A", &["INIT = X1Y0.A.INIT"])]
+#[case::site_inside_the_prefix_of_another(
+    source_first_device,
+    "X0Y0.A.FF",
+    &["ENABLE = ON: X0Y0.A.FF.ENABLE, OFF: ", "BYPASS = ON: X0Y0.A.FF.BYPASS, OFF: "]
+)]
+fn site_lists_its_settings(
+    #[case] device: fn(FormatVersion) -> Device,
+    #[case] site: &str,
+    #[case] expected: &[&str],
+) {
+    let device = device(FormatVersion::V6);
+    let site = device.site(site).unwrap();
+    let settings = device.settings(site);
+    let texts: Vec<_> = settings
+        .iter()
+        .map(|setting| written_setting(&device, site, setting))
+        .collect();
+    assert_eq!(texts, expected);
+    for setting in settings {
+        assert_eq!(device.setting(site, &setting.name), Ok(setting));
+    }
+}
+
+fn written_lut(device: &Device, site: SiteId, lut: &Lut) -> String {
+    let outputs = lut.outputs.iter();
+    let outputs = outputs.map(|output| format!("; {} = {}", output.name, output.inputs.join(" ")));
+    let init = device.feature_name(site, lut.init);
+    format!("{} {init}{}", lut.name, outputs.collect::<String>())
+}
+
+#[rstest]
+#[case::two_outputs(
+    device,
+    "SLICE_X3Y0",
+    &["ALUT INT_X0Y0.SLICEL_X1.ALUT.INIT; O6 = A1 A2; O5 = A1"]
+)]
+#[case::one_output(source_first_device, "X1Y0.A", &["LUT X1Y0.A.INIT; O = I0 I1 I2 I3"])]
+#[case::none(source_first_device, "X1Y0.A.FF", &[])]
+fn site_lists_its_luts(
+    #[case] device: fn(FormatVersion) -> Device,
+    #[case] site: &str,
+    #[case] expected: &[&str],
+) {
+    let device = device(FormatVersion::V6);
+    let site = device.site(site).unwrap();
+    let luts = device.luts(site);
+    let texts: Vec<_> = luts
+        .iter()
+        .map(|lut| written_lut(&device, site, lut))
+        .collect();
+    assert_eq!(texts, expected);
+    for lut in luts {
+        assert_eq!(device.lut(site, &lut.name), Ok(lut));
+    }
+}
+
+#[rstest]
+#[case(device(FormatVersion::V6), "SLICE_X2Y0", "ALUT", "ALUT.INIT")]
+#[case(source_first_device(FormatVersion::V6), "X0Y0.A.FF", "LUT", "INIT")]
+fn unknown_lut_or_setting_is_rejected(
+    #[case] device: Device,
+    #[case] name: &str,
+    #[case] lut: &str,
+    #[case] setting: &str,
+) {
+    let site = device.site(name).unwrap();
+    assert_eq!(
+        device.lut(site, lut).unwrap_err().to_string(),
+        format!("site {name} has no LUT '{lut}'")
+    );
+    assert_eq!(
+        device.setting(site, setting).unwrap_err().to_string(),
+        format!("site {name} has no setting '{setting}'")
+    );
+}
+
 #[rstest]
 #[case(device(FormatVersion::V6), &["part-1"])]
 #[case(source_first_device(FormatVersion::V6), &["part-a", "part-b"])]
@@ -339,6 +456,10 @@ struct Names {
     source: &'static str,
     destination: &'static str,
     inside: &'static str,
+    lut: &'static str,
+    lut_output: &'static str,
+    setting: &'static str,
+    option: &'static str,
 }
 
 const NAMES: Names = Names {
@@ -349,6 +470,10 @@ const NAMES: Names = Names {
     source: "IN",
     destination: "OUT",
     inside: "$UserCLK",
+    lut: "ALUT",
+    lut_output: "O6",
+    setting: "AFF.INIT",
+    option: "1.0 \"V\"",
 };
 
 impl Names {
@@ -399,8 +524,25 @@ impl Names {
                         direction: fasm_section::PinDirection::Input,
                         constant: None,
                     }],
+                    luts: vec![Lut {
+                        name: self.lut.to_owned(),
+                        init: 0,
+                        outputs: vec![LutOutput {
+                            name: self.lut_output.to_owned(),
+                            inputs: vec![],
+                            first_bit: 0,
+                        }],
+                    }],
+                    settings: vec![Setting {
+                        name: self.setting.to_owned(),
+                        value: SettingKind::Options(vec![(self.option.to_owned(), vec![])]),
+                    }],
                 }],
-                features: vec![],
+                features: vec![fasm_section::Feature {
+                    name: "INIT".to_owned(),
+                    width: 1,
+                    bits: vec![],
+                }],
             }],
         };
         Device::from_bytes(&with_fasm_section(&chip_data, &section).unwrap())
@@ -421,6 +563,10 @@ fn wire_that_no_nameable_pip_touches_can_have_any_name() {
 #[case::pin(Names { pin: "I[0]", ..NAMES }, NameKind::Pin, "I[0]")]
 #[case::source(Names { source: "0IN", ..NAMES }, NameKind::Wire, "0IN")]
 #[case::destination(Names { destination: "A.OUT", ..NAMES }, NameKind::Wire, "A.OUT")]
+#[case::lut(Names { lut: "A.LUT", ..NAMES }, NameKind::Lut, "A.LUT")]
+#[case::lut_output(Names { lut_output: "6", ..NAMES }, NameKind::LutOutput, "6")]
+#[case::setting(Names { setting: "AFF.0", ..NAMES }, NameKind::Setting, "AFF.0")]
+#[case::option(Names { option: "A\nB", ..NAMES }, NameKind::Option, "A\\nB")]
 fn name_that_fasmpp_cannot_write_is_rejected(
     #[case] names: Names,
     #[case] expected: NameKind,
@@ -433,8 +579,9 @@ fn name_that_fasmpp_cannot_write_is_rejected(
         error.to_string(),
         format!(
             "the chip database: FASM++ cannot write the {expected} name '{text}'. A name starts \
-             with a letter and has only letters, digits and '_'. A site name can join such names \
-             with dots. Correct the chip database generator."
+             with a letter and has only letters, digits and '_'. The name of a site or a setting \
+             can join such names with dots. The name of an option can be any text on one line. \
+             Correct the chip database generator."
         )
     );
 }

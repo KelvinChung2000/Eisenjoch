@@ -51,8 +51,18 @@ records! {
         feature: u32,
         needs: RelSlice<u32>,
     }
-    SiteRecord { site_type: u32, prefix: u32, pins: RelSlice<PinRecord> }
+    SiteRecord {
+        site_type: u32,
+        prefix: u32,
+        pins: RelSlice<PinRecord>,
+        luts: RelSlice<LutRecord>,
+        settings: RelSlice<SettingRecord>,
+    }
     PinRecord { name: u32, wire: u32, direction: u16, constant: u16 }
+    LutRecord { name: u32, init: u32, outputs: RelSlice<LutOutputRecord> }
+    LutOutputRecord { name: u32, first_bit: u32, inputs: RelSlice<u32> }
+    SettingRecord { name: u32, word: u32, options: RelSlice<OptionRecord> }
+    OptionRecord { name: u32, features: RelSlice<u32> }
     FeatureRecord { name: u32, width: u32, bits: RelSlice<BitRecord> }
     BitRecord { address: u32, number: u32, value: u32 }
 }

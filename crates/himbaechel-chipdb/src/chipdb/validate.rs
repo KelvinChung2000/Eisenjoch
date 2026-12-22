@@ -68,6 +68,11 @@ pub enum Fault {
     NotUtf8,
     /// A PIP inside a site has a flag, a site or a feature.
     NamedInternalPip,
+    /// A setting is a word and also has options.
+    WordWithOptions,
+    /// The lists of the FASM section up to this one are together longer than the section, so
+    /// some of them share bytes.
+    SharedList,
 }
 
 /// Check `bytes` as a himbaechel chip database and return the position of its `ChipInfoPod`

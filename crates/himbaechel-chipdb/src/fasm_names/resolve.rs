@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::model::{FasmNames, Pip, Site, Tile, TileType};
+use super::model::{FasmNames, Lut, Pip, Setting, SettingKind, Site, Tile, TileType};
 use super::FasmNamesError;
 use crate::chipdb::{ChipDb, ChipDbError};
 use crate::fasm_section::{self as section, check_wire_names, FasmSection};
@@ -119,18 +119,26 @@ impl<'a> TileTypeResolver<'a> {
             .collect()
     }
 
+    fn feature(
+        &self,
+        name: &str,
+        unknown: impl FnOnce(String) -> FasmNamesError,
+    ) -> Result<u32, FasmNamesError> {
+        let index = self.features.get(name).copied();
+        index.ok_or_else(|| unknown(name.to_owned()))
+    }
+
     fn pip(
         &self,
         (source, destination): (&str, &str),
         pip: &Pip,
     ) -> Result<section::Pip, FasmNamesError> {
         let feature = |name: &String| {
-            let index = self.features.get(name.as_str()).copied();
-            index.ok_or_else(|| FasmNamesError::UnknownFeature {
+            self.feature(name, |feature| FasmNamesError::UnknownFeature {
                 tile_type: self.key.to_owned(),
                 source_wire: source.to_owned(),
                 destination_wire: destination.to_owned(),
-                feature: name.clone(),
+                feature,
             })
         };
         let sites = self.names.sites.len();
@@ -173,6 +181,61 @@ impl<'a> TileTypeResolver<'a> {
             site_type: site.site_type.clone(),
             prefix: site.prefix.clone(),
             pins: pins.collect::<Result<_, _>>()?,
+            luts: site
+                .luts
+                .iter()
+                .map(|lut| self.lut(&site.site_type, lut))
+                .collect::<Result<_, _>>()?,
+            settings: site
+                .settings
+                .iter()
+                .map(|setting| self.setting(&site.site_type, setting))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn lut(&self, site_type: &str, lut: &Lut) -> Result<section::Lut, FasmNamesError> {
+        let init = self.feature(&lut.init, |feature| FasmNamesError::UnknownLutFeature {
+            tile_type: self.key.to_owned(),
+            site_type: site_type.to_owned(),
+            lut: lut.name.clone(),
+            feature,
+        })?;
+        Ok(section::Lut {
+            name: lut.name.clone(),
+            init,
+            outputs: lut.outputs.clone(),
+        })
+    }
+
+    fn setting(
+        &self,
+        site_type: &str,
+        setting: &Setting,
+    ) -> Result<section::Setting, FasmNamesError> {
+        let feature = |name: &String| {
+            self.feature(name, |feature| FasmNamesError::UnknownSettingFeature {
+                tile_type: self.key.to_owned(),
+                site_type: site_type.to_owned(),
+                setting: setting.name.clone(),
+                feature,
+            })
+        };
+        let value = match &setting.value {
+            SettingKind::Word(name) => section::SettingKind::Word(feature(name)?),
+            SettingKind::Options(options) => section::SettingKind::Options(
+                options
+                    .iter()
+                    .map(|(name, features)| {
+                        let features = features.iter().map(feature).collect::<Result<_, _>>()?;
+                        Ok((name.clone(), features))
+                    })
+                    .collect::<Result<_, FasmNamesError>>()?,
+            ),
+        };
+        Ok(section::Setting {
+            name: setting.name.clone(),
+            value,
         })
     }
 }
