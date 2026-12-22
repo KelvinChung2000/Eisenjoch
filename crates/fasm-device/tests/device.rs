@@ -349,7 +349,7 @@ fn written_lut(device: &Device, site: SiteId, lut: &Lut) -> String {
 #[case::two_outputs(
     device,
     "SLICE_X3Y0",
-    &["ALUT INT_X0Y0.SLICEL_X1.ALUT.INIT; O6 = A1 A2; O5 = A1"]
+    &["ALUT INT_X0Y0.SLICEL_X1.ALUT.INIT; O6 = A1 A2; O5 = A1; HIGH = A1"]
 )]
 #[case::one_output(source_first_device, "X1Y0.A", &["LUT X1Y0.A.INIT; O = I0 I1 I2 I3"])]
 #[case::none(source_first_device, "X1Y0.A.FF", &[])]

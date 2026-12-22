@@ -67,6 +67,8 @@ const PIPS: &[PipRow] = &[
             ..unnamed(Undocumented)
         },
     ),
+    pip("VCC", "LUT_IN2", named(Programmable, "LUT_IN2.VCC")),
+    pip("GND", "LUT_IN2", named(Programmable, "LUT_IN2.GND")),
     pip("LUT_OUT", "CLK_IN", named(Always, "CLK_IN.LUT_OUT")),
     pip("CLK_OUT", "SPINE", named(Programmable, "SPINE.CLK_OUT")),
     pip("PAD_OUT", "TWIN0", unnamed(Always)),
@@ -123,6 +125,8 @@ const INT_FEATURES: &[FeatureRow] = &[
     feature("PAD_Y0.SLOW", 1, &[(0, 61, true)]),
     feature("PAD_Y0.KEEPER", 1, &[(0, 62, true)]),
     feature("STRAP_OUT.STRAP", 1, &[(0, 63, true)]),
+    feature("LUT_IN2.VCC", 1, &[(0, 64, true)]),
+    feature("LUT_IN2.GND", 1, &[(0, 65, true)]),
 ];
 
 fn chip_data(version: FormatVersion) -> Vec<u8> {
@@ -234,7 +238,11 @@ fn int() -> TileType {
                     INT_FEATURES,
                     "ALUT",
                     "SLICEL_X1.ALUT.INIT",
-                    &[("O6", &["A1", "A2"], 0), ("O5", &["A1"], 0)],
+                    &[
+                        ("O6", &["A1", "A2"], 0),
+                        ("O5", &["A1"], 0),
+                        ("HIGH", &["A1"], 2),
+                    ],
                 )],
                 settings: vec![word(INT_FEATURES, "ALUT.INIT", "SLICEL_X1.ALUT.INIT")],
                 ..site(
