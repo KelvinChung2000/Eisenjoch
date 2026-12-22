@@ -159,8 +159,8 @@ fn agreed_known_ids<'a>(
 }
 
 /// `known` holds the generator's `constids.inc` entries, ids `1..=known.len()`; id 0 is the empty
-/// string. A `known_id_count = 0` database needs `known` empty. Any other mismatch is
-/// rejected, since an off-by-one would shift every name by a constant.
+/// string, which `known_id_count` counts too. A `known_id_count` of 0 or 1 needs `known` empty.
+/// Any other mismatch is rejected, since an off-by-one would shift every name by a constant.
 pub(crate) unsafe fn build_constid_table(
     chip_info: *const ChipInfoPod,
     known: &[String],
@@ -173,14 +173,8 @@ pub(crate) unsafe fn build_constid_table(
 
     let known_id_count: i32 = read_packed!(*extra_constids_ptr, known_id_count);
 
-    // `known_id_count` counts id 0 (the empty string) as known, so a database
-    // expecting N named constids reports N + 1.
-    let expected_known = if known.is_empty() {
-        0
-    } else {
-        known.len() as i32 + 1
-    };
-    if known_id_count != expected_known {
+    let embeds_all = known_id_count == 0 && known.is_empty();
+    if !embeds_all && known_id_count != known.len() as i32 + 1 {
         return Err(ChipDbError::KnownConstidMismatch {
             db_count: known_id_count,
             supplied: known.len() as i32,

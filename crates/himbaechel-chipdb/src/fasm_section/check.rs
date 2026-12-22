@@ -8,16 +8,20 @@ pub(super) fn check(section: &FasmSection, chipdb: &ChipDb) -> Result<(), FasmSe
     if section.parts.is_empty() {
         return Err(FasmSectionError::NoParts);
     }
-    for chip_type in 0..chipdb.num_tile_types() as u32 {
-        check_wire_names(chip_type, chipdb)?;
-    }
+    check_wire_names(chipdb)?;
     for tile_type in &section.tile_types {
         check_tile_type(tile_type, chipdb)?;
     }
     check_tiles(section, chipdb)
 }
 
-fn check_wire_names(chip_type: u32, chipdb: &ChipDb) -> Result<(), FasmSectionError> {
+/// FASM names refer to wires by name, so each wire of a tile type needs its own.
+pub(crate) fn check_wire_names(chipdb: &ChipDb) -> Result<(), FasmSectionError> {
+    (0..chipdb.num_tile_types() as u32)
+        .try_for_each(|chip_type| check_wire_names_of(chip_type, chipdb))
+}
+
+fn check_wire_names_of(chip_type: u32, chipdb: &ChipDb) -> Result<(), FasmSectionError> {
     let type_name = || chip_type_name(chipdb, chip_type);
     let mut names = FxHashSet::default();
     let wires = chipdb.tile_type_by_index(chip_type as i32).wires.get();
