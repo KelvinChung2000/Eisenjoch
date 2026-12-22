@@ -4,7 +4,7 @@ use std::fmt;
 use std::mem::{align_of, offset_of, size_of};
 
 use zerocopy::error::ConvertError;
-use zerocopy::{FromBytes, Immutable, KnownLayout};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use super::pod::*;
 use super::relptr::{RelPtr, RelSlice};
@@ -260,6 +260,17 @@ impl<'a> Validator<'a> {
             .ok_or_else(|| self.out_of_bounds(at, start, size_of::<T>() as u64))
     }
 
+    pub(crate) fn reference<T: FromBytes + KnownLayout + Immutable + Unaligned>(
+        &self,
+        at: &Site<'_>,
+        offset: i32,
+    ) -> Result<(usize, &'a T), ChipDbError> {
+        let start = self.target(at, offset)?;
+        self.tail(start)
+            .and_then(|(pos, tail)| Some((pos, T::ref_from_prefix(tail).ok()?.0)))
+            .ok_or_else(|| self.out_of_bounds(at, start, size_of::<T>() as u64))
+    }
+
     pub(crate) fn slice<T: FromBytes + KnownLayout + Immutable>(
         &self,
         at: &Site<'_>,
@@ -443,14 +454,9 @@ impl<'a> Validator<'a> {
         if chunk.offset == 0 {
             return Err(at.fault(Fault::Null));
         }
-        let start = self.target(at, chunk.offset)?;
-        self.tail(start)
-            .and_then(|(start, tail)| {
-                let (chunk, _) = NodeRefChunkPod::ref_from_prefix(tail).ok()?;
-                let items = &chunk.refs;
-                Some(Items { start, items })
-            })
-            .ok_or_else(|| self.out_of_bounds(at, start, size_of::<NodeRefChunkPod>() as u64))
+        let (start, chunk) = self.reference::<NodeRefChunkPod>(at, chunk.offset)?;
+        let items = &chunk.refs;
+        Ok(Items { start, items })
     }
 
     fn constids(&self, tail: &ChipInfoTailPod, at: &Site<'_>) -> Result<ConstIds<'a>, ChipDbError> {

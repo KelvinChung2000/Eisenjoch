@@ -2,6 +2,7 @@
 
 mod access;
 mod chip;
+mod extra;
 mod grid;
 mod ids;
 mod load;

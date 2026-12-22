@@ -119,6 +119,10 @@ impl ChipDb {
         Self::open(Backing::copy_of(bytes), KnownIds::OfUarch(&constids_of))
     }
 
+    pub(super) fn bytes(&self) -> &[u8] {
+        self._backing.bytes()
+    }
+
     /// The FASM names, for a database whose file has a FASM section.
     pub fn fasm(&self) -> Option<&FasmSection> {
         self.fasm.as_ref()
