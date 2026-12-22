@@ -1,0 +1,96 @@
+/// `known_ids` holds the constids from index 1 on, as
+/// [`ChipDb::load_with_known_constids`](crate::chipdb::ChipDb::load_with_known_constids) takes them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FasmSection {
+    pub known_ids: Vec<String>,
+    pub parts: Vec<String>,
+    /// One for each tile of the chip data, in its order.
+    pub tiles: Vec<Tile>,
+    pub tile_types: Vec<TileType>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tile {
+    pub name: String,
+    pub tile_type: u32,
+    /// The name of each site of the tile type, in its order.
+    pub sites: Vec<String>,
+}
+
+/// Tiles of one chip tile type can have different FASM tile types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileType {
+    pub chip_type: u32,
+    /// One for each PIP of the chip tile type. `None` is inside a site and has no FASM name.
+    pub pips: Vec<Option<Pip>>,
+    pub sites: Vec<Site>,
+    pub features: Vec<Feature>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pip {
+    pub kind: PipKind,
+    /// The PIP also needs features in other tiles.
+    pub elsewhere: bool,
+    /// The site that the PIP passes through.
+    pub through: Option<u32>,
+    /// The feature that names the PIP. It names no other PIP.
+    pub feature: Option<u32>,
+    /// The other features that switch the PIP on.
+    pub needs: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PipKind {
+    Programmable,
+    Always,
+    Default,
+    Hint,
+    Undocumented,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    pub site_type: String,
+    /// The start of each feature name of the site.
+    pub prefix: Option<String>,
+    pub pins: Vec<Pin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub name: String,
+    pub wire: u32,
+    pub direction: PinDirection,
+    /// The constant that the pin drives.
+    pub constant: Option<Constant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinDirection {
+    Input,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Constant {
+    Gnd,
+    Vcc,
+}
+
+/// `name` is relative to the tile. An empty bit list is a feature that sets nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feature {
+    pub name: String,
+    pub width: u32,
+    pub bits: Vec<Bit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bit {
+    /// The place in the value of the feature.
+    pub address: u32,
+    /// Unique within the tile type.
+    pub number: u32,
+    pub value: bool,
+}

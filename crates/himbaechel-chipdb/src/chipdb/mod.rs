@@ -8,7 +8,8 @@ mod load;
 mod names;
 mod pod;
 mod relptr;
-mod validate;
+pub(crate) mod relwriter;
+pub(crate) mod validate;
 
 pub use access::{RegArcInfo, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
@@ -19,7 +20,10 @@ pub use ids::{
 pub use names::{NameError, NameKind, PackageError, PackageSites};
 pub use pod::*;
 pub use relptr::{RelPtr, RelSlice};
+pub use relwriter::RelRangeError;
 pub use validate::{Fault, FieldPath, PathSegment};
+
+use crate::fasm_section::FasmSectionError;
 
 pub const CHIPDB_MAGIC: i32 = 0x00ca7ca7u32 as i32;
 pub const CHIPDB_VERSION: i32 = 6;
@@ -42,9 +46,17 @@ pub enum ChipDbError {
     },
     #[error(
         "chip database expects {db_count} compiled-in constids but {supplied} were supplied; \
-         load with the uarch's constids.inc (or none, for a database built with known_id_count=0)"
+         load with the uarch's constids.inc (or none, for a database built with known_id_count=0), \
+         or put its entries in the known IDs of the FASM section"
     )]
     KnownConstidMismatch { db_count: i32, supplied: i32 },
+    #[error(
+        "the supplied constids and the known IDs of the FASM section differ from id {id} on. \
+         Load the chip database without known constids, or regenerate its FASM section."
+    )]
+    KnownConstidConflict { id: usize },
+    #[error(transparent)]
+    FasmSection(#[from] FasmSectionError),
 }
 
 #[macro_export]
@@ -54,5 +66,7 @@ macro_rules! read_packed {
     };
 }
 
+#[cfg(feature = "test-utils")]
+pub mod fabric;
 #[cfg(feature = "test-utils")]
 pub mod testutil;

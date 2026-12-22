@@ -13,6 +13,7 @@ categories = ["science"]
 test-utils = []
 
 [dependencies]
+indexmap.workspace = true
 memmap2.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true

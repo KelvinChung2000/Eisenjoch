@@ -64,6 +64,10 @@ pub enum Fault {
     },
     /// A node member's root wire is not marked as the root of a node.
     NotNodeRoot,
+    /// The bytes of a string are not UTF-8.
+    NotUtf8,
+    /// A PIP inside a site has a flag, a site or a feature.
+    NamedInternalPip,
 }
 
 /// Check `bytes` as a himbaechel chip database and return the position of its `ChipInfoPod`.
@@ -73,10 +77,7 @@ pub(super) fn validate(bytes: &[u8]) -> Result<usize, ChipDbError> {
             size: bytes.len(),
             min: size_of::<RelPtr<ChipInfoPod>>(),
         })?;
-    let v = Validator {
-        bytes,
-        last_nul: bytes.iter().rposition(|&byte| byte == 0),
-    };
+    let v = Validator::new(bytes);
     let (chip_info, chip) = v.pointee::<ChipInfoPod>(&Site::root("root", 0), root_ptr.offset)?;
     if chip.magic != CHIPDB_MAGIC {
         return Err(ChipDbError::MagicMismatch {
@@ -104,20 +105,20 @@ enum Trail<'p> {
 }
 
 #[derive(Clone, Copy)]
-struct Site<'p> {
+pub(crate) struct Site<'p> {
     trail: Trail<'p>,
     pos: usize,
 }
 
 impl<'p> Site<'p> {
-    fn root(name: &'static str, pos: usize) -> Self {
+    pub(crate) fn root(name: &'static str, pos: usize) -> Self {
         Site {
             trail: Trail::Root(name),
             pos,
         }
     }
 
-    fn field(&self, name: &'static str, offset: usize) -> Site<'_> {
+    pub(crate) fn field(&self, name: &'static str, offset: usize) -> Site<'_> {
         Site {
             trail: Trail::Field(self, name),
             pos: self.pos + offset,
@@ -138,7 +139,7 @@ impl<'p> Site<'p> {
         }
     }
 
-    fn fault(&self, fault: Fault) -> ChipDbError {
+    pub(crate) fn fault(&self, fault: Fault) -> ChipDbError {
         ChipDbError::Malformed {
             field: self.path(),
             offset: self.pos,
@@ -175,18 +176,23 @@ macro_rules! field {
         $site.field(stringify!($field), offset_of!($pod, $field))
     };
 }
+pub(crate) use field;
 
-struct Items<'a, T> {
+pub(crate) struct Items<'a, T> {
     start: usize,
-    items: &'a [T],
+    pub(crate) items: &'a [T],
 }
 
 impl<'a, T> Items<'a, T> {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.items.len()
     }
 
-    fn sites<'s>(&self, at: &'s Site<'s>) -> impl Iterator<Item = (Site<'s>, &'a T)> + 's
+    pub(crate) fn site<'s>(&self, at: &'s Site<'s>, index: usize) -> Site<'s> {
+        at.index(index as u32, self.start + index * size_of::<T>())
+    }
+
+    pub(crate) fn sites<'s>(&self, at: &'s Site<'s>) -> impl Iterator<Item = (Site<'s>, &'a T)> + 's
     where
         'a: 's,
     {
@@ -198,19 +204,26 @@ impl<'a, T> Items<'a, T> {
     }
 }
 
-fn index(at: &Site<'_>, value: i64, len: usize) -> Result<usize, ChipDbError> {
+pub(crate) fn index(at: &Site<'_>, value: i64, len: usize) -> Result<usize, ChipDbError> {
     usize::try_from(value)
         .ok()
         .filter(|&index| index < len)
         .ok_or_else(|| at.fault(Fault::IndexOutOfRange { index: value, len }))
 }
 
-struct Validator<'a> {
+pub(crate) struct Validator<'a> {
     bytes: &'a [u8],
     last_nul: Option<usize>,
 }
 
 impl<'a> Validator<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            last_nul: bytes.iter().rposition(|&byte| byte == 0),
+        }
+    }
+
     fn target(&self, at: &Site<'_>, offset: i32) -> Result<i64, ChipDbError> {
         (at.pos as i64)
             .checked_add(i64::from(offset))
@@ -230,14 +243,18 @@ impl<'a> Validator<'a> {
         })
     }
 
-    fn pointee<T: FromBytes>(&self, at: &Site<'_>, offset: i32) -> Result<(usize, T), ChipDbError> {
+    pub(crate) fn pointee<T: FromBytes>(
+        &self,
+        at: &Site<'_>,
+        offset: i32,
+    ) -> Result<(usize, T), ChipDbError> {
         let start = self.target(at, offset)?;
         self.tail(start)
             .and_then(|(pos, tail)| Some((pos, T::read_from_prefix(tail).ok()?.0)))
             .ok_or_else(|| self.out_of_bounds(at, start, size_of::<T>() as u64))
     }
 
-    fn slice<T: FromBytes + KnownLayout + Immutable>(
+    pub(crate) fn slice<T: FromBytes + KnownLayout + Immutable>(
         &self,
         at: &Site<'_>,
         slice: RelSlice<T>,
@@ -552,9 +569,7 @@ impl Fabric<'_, '_> {
     fn check_nodes(&self) -> Result<(), ChipDbError> {
         for (tile, entry) in self.tiles.iter().enumerate() {
             let xy = (tile % self.grid.width, tile / self.grid.width);
-            let shape_at = self
-                .shapes_at
-                .index(entry.shape as u32, self.shape_pos(entry.shape));
+            let shape_at = self.shapes.site(&self.shapes_at, entry.shape);
             let nodes_at = field!(shape_at, TileRoutingShapePod, wire_to_node);
             for (site, node_ref) in self.shape_nodes[entry.shape].sites(&nodes_at) {
                 match node_ref.dx_mode {
@@ -567,10 +582,6 @@ impl Fabric<'_, '_> {
         Ok(())
     }
 
-    fn shape_pos(&self, shape: usize) -> usize {
-        self.shapes.start + shape * size_of::<TileRoutingShapePod>()
-    }
-
     fn check_root(
         &self,
         at: &Site<'_>,
@@ -579,8 +590,7 @@ impl Fabric<'_, '_> {
     ) -> Result<(), ChipDbError> {
         let node = ChipDb::node_shape_idx(node_ref);
         let node = index(at, node.into(), self.node_shapes.len())?;
-        let node_pos = self.node_shapes.start + node * size_of::<NodeShapePod>();
-        let node_at = self.node_shapes_at.index(node as u32, node_pos);
+        let node_at = self.node_shapes.site(&self.node_shapes_at, node);
         let members_at = field!(node_at, NodeShapePod, tile_wires);
         for (site, member) in self.node_members[node].sites(&members_at) {
             let dx_at = field!(site, RelTileWireRefPod, dx);

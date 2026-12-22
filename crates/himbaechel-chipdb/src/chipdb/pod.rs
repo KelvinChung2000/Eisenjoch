@@ -2,11 +2,11 @@
 //! order is the file layout and must not change. Name fields are `i32` constids resolved
 //! through `ConstIdDataPod`. Databases must come from upstream's `himbaechel_dbgen`.
 
-use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::relptr::{RelPtr, RelSlice};
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct BelPinPod {
     /// Pin name (constid index).
@@ -17,7 +17,7 @@ pub struct BelPinPod {
     pub dir: i32,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct BelDataPod {
     /// BEL name (constid index).
@@ -73,7 +73,7 @@ impl BelPinPod {
     }
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct BelPinRefPod {
     /// BEL index within the tile.
@@ -94,7 +94,7 @@ impl BelPinRefPod {
     }
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct TileWireDataPod {
     /// Wire name (constid index).
@@ -113,7 +113,7 @@ pub struct TileWireDataPod {
     pub bel_pins: RelSlice<BelPinRefPod>,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct PipDataPod {
     /// Source wire index in the tile's wire array.
@@ -127,7 +127,7 @@ pub struct PipDataPod {
     pub extra_data: RelPtr<u8>,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct RelTileWireRefPod {
     /// Delta X from the reference tile.
@@ -139,14 +139,14 @@ pub struct RelTileWireRefPod {
 }
 
 /// Wires across tiles that form one logical routing node.
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct NodeShapePod {
     pub tile_wires: RelSlice<RelTileWireRefPod>,
     pub timing_idx: i32,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct GroupDataPod {
     /// Group name (constid index).
@@ -160,7 +160,7 @@ pub struct GroupDataPod {
     pub extra_data: RelPtr<u8>,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct TileTypePod {
     /// Tile type name (constid index).
@@ -173,7 +173,7 @@ pub struct TileTypePod {
 }
 
 /// A wire reference within a tile routing shape, using relative node refs.
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct RelNodeRefPod {
     /// Relative X-coord, or a special mode value.
@@ -198,14 +198,14 @@ impl RelNodeRefPod {
 }
 
 /// Per-tile routing shape, mapping wires to nodes.
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct TileRoutingShapePod {
     pub wire_to_node: RelSlice<RelNodeRefPod>,
     pub timing_index: i32,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct TileInstPod {
     /// Tile name prefix (constid index).
@@ -217,7 +217,7 @@ pub struct TileInstPod {
     pub extra_data: RelPtr<u8>,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct PadInfoPod {
     /// Package pin name (constid index).
@@ -233,7 +233,7 @@ pub struct PadInfoPod {
     pub extra_data: RelPtr<u8>,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct PackageInfoPod {
     /// Package name (constid index).
@@ -243,7 +243,7 @@ pub struct PackageInfoPod {
 }
 
 /// Four-corner timing value (fast/slow x min/max).
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct TimingValue {
     pub fast_min: i32,
@@ -252,7 +252,7 @@ pub struct TimingValue {
     pub slow_max: i32,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct PipTimingPod {
     pub int_delay: TimingValue,
@@ -265,7 +265,7 @@ impl PipTimingPod {
     pub const UNBUFFERED: u32 = 0x1;
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct NodeTimingPod {
     pub cap: TimingValue,
@@ -273,7 +273,7 @@ pub struct NodeTimingPod {
     pub delay: TimingValue,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct CellPinCombArcPod {
     /// Input pin (constid index).
@@ -281,7 +281,7 @@ pub struct CellPinCombArcPod {
     pub delay: TimingValue,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct CellPinRegArcPod {
     /// Clock pin (constid index).
@@ -293,7 +293,7 @@ pub struct CellPinRegArcPod {
 }
 
 /// Cell pin timing data.
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct CellPinTimingPod {
     /// Pin name (constid index).
@@ -308,7 +308,7 @@ impl CellPinTimingPod {
     pub const FLAG_CLK: i32 = 1;
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct CellTimingPod {
     /// Type variant (constid index).
@@ -316,7 +316,7 @@ pub struct CellTimingPod {
     pub pins: RelSlice<CellPinTimingPod>,
 }
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct SpeedGradePod {
     /// Speed grade name (constid index).
@@ -330,7 +330,7 @@ pub struct SpeedGradePod {
 /// Constid strings. Ids `1..known_id_count` are compiled into C++ nextpnr from the uarch's
 /// `constids.inc` and absent from the file; supply them via
 /// [`ChipDb::load_with_known_constids`](super::ChipDb::load_with_known_constids).
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct ConstIdDataPod {
     /// Number of ids the arch compiles in ahead of `bba_ids`.
@@ -340,7 +340,7 @@ pub struct ConstIdDataPod {
 }
 
 /// Root structure; the file starts with a `RelPtr<ChipInfoPod>` at offset 0.
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct ChipInfoPod {
     /// Magic number (must be 0x00ca7ca7).

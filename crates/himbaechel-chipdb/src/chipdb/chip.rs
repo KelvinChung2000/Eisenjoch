@@ -7,6 +7,7 @@ use super::pod::ChipInfoPod;
 use super::validate::validate;
 use super::ChipDbError;
 use super::WireId;
+use crate::fasm_section::{self, FasmSection, SectionReader};
 use crate::read_packed;
 
 /// One constid table entry. The file stores only ids past `known_id_count`; the generator's
@@ -57,6 +58,7 @@ pub struct ChipDb {
     pub(super) dense_wires: std::sync::OnceLock<super::DenseWires>,
     pub(super) flat_wires: std::sync::OnceLock<super::FlatWires>,
     pub(super) flat_pips: std::sync::OnceLock<super::FlatPips>,
+    fasm: Option<FasmSection>,
 }
 
 /// Constids that spell the same string collapsed to one representative, so a name comparison
@@ -82,24 +84,44 @@ unsafe impl Send for ChipDb {}
 unsafe impl Sync for ChipDb {}
 
 impl ChipDb {
-    /// Load a database that embeds every constid string.
+    /// Load a database that embeds every constid string, or whose FASM section has the known ones.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChipDbError> {
-        Self::open(Backing::copy_of(bytes), &[])
+        Self::open(Backing::copy_of(bytes), None)
     }
 
     /// Load a database from bytes with the generator's `constids.inc` in file order.
+    /// A FASM section must have the same list.
     pub fn from_bytes_with_known_constids(
         bytes: &[u8],
         known: &[String],
     ) -> Result<Self, ChipDbError> {
-        Self::open(Backing::copy_of(bytes), known)
+        Self::open(Backing::copy_of(bytes), Some(known))
     }
 
-    pub(super) fn open(backing: Backing, known: &[String]) -> Result<Self, ChipDbError> {
+    /// The FASM names, for a database whose file has a FASM section.
+    pub fn fasm(&self) -> Option<&FasmSection> {
+        self.fasm.as_ref()
+    }
+
+    pub(super) fn open(backing: Backing, known: Option<&[String]>) -> Result<Self, ChipDbError> {
         let bytes = backing.bytes();
-        let chip_info = bytes.as_ptr().wrapping_add(validate(bytes)?) as *const ChipInfoPod;
-        let constid_strs = unsafe { build_constid_table(chip_info, known)? };
-        Ok(Self {
+        let section = fasm_section::locate(bytes)?;
+        let chip_data = match &section {
+            Some(section) => &bytes[..section.start],
+            None => bytes,
+        };
+        let chip_info = chip_data.as_ptr().wrapping_add(validate(chip_data)?) as *const ChipInfoPod;
+        let named = match section {
+            Some(section) => {
+                let known_ids = SectionReader::open(bytes, &section)?.known_ids()?;
+                Some((section, known_ids))
+            }
+            None => None,
+        };
+        let section_ids = named.as_ref().map(|(_, known_ids)| known_ids.as_slice());
+        let known_ids = agreed_known_ids(section_ids, known)?;
+        let constid_strs = unsafe { build_constid_table(chip_info, known_ids)? };
+        let mut chipdb = Self {
             _backing: backing,
             chip_info,
             constid_strs,
@@ -109,7 +131,30 @@ impl ChipDb {
             dense_wires: std::sync::OnceLock::new(),
             flat_wires: std::sync::OnceLock::new(),
             flat_pips: std::sync::OnceLock::new(),
-        })
+            fasm: None,
+        };
+        if let Some((section, known_ids)) = named {
+            let reader = SectionReader::open(chipdb._backing.bytes(), &section)?;
+            chipdb.fasm = Some(reader.read(known_ids, &chipdb)?);
+        }
+        Ok(chipdb)
+    }
+}
+
+fn agreed_known_ids<'a>(
+    section: Option<&'a [String]>,
+    supplied: Option<&'a [String]>,
+) -> Result<&'a [String], ChipDbError> {
+    match (section, supplied) {
+        (Some(section), Some(supplied)) if section != supplied => {
+            let same = section
+                .iter()
+                .zip(supplied)
+                .take_while(|(section, supplied)| section == supplied)
+                .count();
+            Err(ChipDbError::KnownConstidConflict { id: same + 1 })
+        }
+        (section, supplied) => Ok(section.or(supplied).unwrap_or_default()),
     }
 }
 

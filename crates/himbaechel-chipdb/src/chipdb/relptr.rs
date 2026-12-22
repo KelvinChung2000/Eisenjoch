@@ -3,9 +3,9 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct RelPtr<T> {
     pub offset: i32,
@@ -13,6 +13,11 @@ pub struct RelPtr<T> {
 }
 
 impl<T> RelPtr<T> {
+    pub const NULL: Self = Self {
+        offset: 0,
+        _phantom: PhantomData,
+    };
+
     #[inline]
     pub fn get(&self) -> *const T {
         let self_addr = std::ptr::addr_of!(self.offset) as usize;
@@ -38,7 +43,7 @@ impl<T> fmt::Debug for RelPtr<T> {
 unsafe impl<T: Send> Send for RelPtr<T> {}
 unsafe impl<T: Sync> Sync for RelPtr<T> {}
 
-#[derive(Copy, Clone, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct RelSlice<T> {
     pub offset: i32,
@@ -47,6 +52,12 @@ pub struct RelSlice<T> {
 }
 
 impl<T> RelSlice<T> {
+    pub const EMPTY: Self = Self {
+        offset: 0,
+        length: 0,
+        _phantom: PhantomData,
+    };
+
     /// Sound for a `RelSlice` inside a `ChipDb`'s validated buffer, which keeps every non-empty
     /// range in bounds and aligned for `T`.
     #[inline]
