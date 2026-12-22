@@ -16,6 +16,7 @@ struct PipRow {
 #[derive(Clone, Copy)]
 struct PipFasm {
     kind: PipKind,
+    elsewhere: bool,
     through: Option<u32>,
     feature: Option<&'static str>,
     needs: &'static [&'static str],
@@ -45,6 +46,7 @@ const fn pip(source: &'static str, destination: &'static str, fasm: PipFasm) -> 
 const fn named(kind: PipKind, feature: &'static str) -> PipFasm {
     PipFasm {
         kind,
+        elsewhere: false,
         through: None,
         feature: Some(feature),
         needs: &[],
@@ -54,6 +56,7 @@ const fn named(kind: PipKind, feature: &'static str) -> PipFasm {
 const fn unnamed(kind: PipKind) -> PipFasm {
     PipFasm {
         kind,
+        elsewhere: false,
         through: None,
         feature: None,
         needs: &[],
@@ -106,7 +109,7 @@ fn fasm_pips(pips: &[PipRow], features: &[FeatureRow]) -> Vec<Option<Pip>> {
         .map(|pip| {
             pip.fasm.map(|fasm| Pip {
                 kind: fasm.kind,
-                elsewhere: false,
+                elsewhere: fasm.elsewhere,
                 through: fasm.through,
                 feature: fasm.feature.map(index),
                 needs: fasm.needs.iter().copied().map(index).collect(),

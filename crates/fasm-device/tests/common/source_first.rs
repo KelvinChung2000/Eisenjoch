@@ -7,7 +7,9 @@ use himbaechel_chipdb::fasm_section::PinDirection::{Input, Output};
 use himbaechel_chipdb::fasm_section::PipKind::{Always, Programmable};
 use himbaechel_chipdb::fasm_section::{FasmSection, Tile, TileType, with_fasm_section};
 
-const WIRES: &[&str] = &["IN", "I0", "I1", "I2", "I3", "O", "D", "Q", "OUT"];
+const WIRES: &[&str] = &[
+    "IN", "I0", "I1", "I2", "I3", "O", "D", "Q", "OUT", "SPINE", "CLK",
+];
 
 const PIPS: &[PipRow] = &[
     pip("IN", "I0", named(Programmable, "IN.I0")),
@@ -24,6 +26,14 @@ const PIPS: &[PipRow] = &[
             ..named(Programmable, "O.OUT")
         },
     ),
+    pip(
+        "SPINE",
+        "CLK",
+        PipFasm {
+            elsewhere: true,
+            ..named(Programmable, "SPINE.CLK")
+        },
+    ),
 ];
 
 const INSIDE_THE_LUT: PipRow = PipRow {
@@ -38,6 +48,7 @@ const FEATURES: &[FeatureRow] = &[
     feature("OUT.I1", 1, &[(0, 2, true)]),
     feature("Q.OUT", 1, &[(0, 3, true)]),
     feature("O.OUT", 1, &[(0, 4, true)]),
+    feature("SPINE.CLK", 1, &[(0, 8, true)]),
     feature("OUT.DRIVE", 1, &[(0, 5, true)]),
     feature("A.INIT", 16, &[(0, 16, true), (15, 31, true)]),
     feature("A.FF.ENABLE", 1, &[(0, 6, true)]),
@@ -76,7 +87,7 @@ fn tile(name: &str) -> Tile {
 }
 
 /// Two equal tiles in a ring. The output of each drives the input of the other. A LUT has
-/// four inputs, and a feature names the source of a PIP first.
+/// four inputs, and a feature names the source of a PIP first. `SPINE -> CLK` also needs features elsewhere.
 pub fn file() -> Vec<u8> {
     let section = FasmSection {
         known_ids: texts(&["LOGIC", "OUT"]),

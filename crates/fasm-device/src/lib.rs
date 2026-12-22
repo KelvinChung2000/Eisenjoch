@@ -17,7 +17,7 @@ pub use compile::{DesignError, Diagnostic, Fault, Occupancy, WireDriver, compile
 pub use device::{Device, NodeId, SiteId, TileId};
 pub use error::{DeviceError, LoadError, Origin, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
-pub use himbaechel_chipdb::chipdb::{PipId, WireId};
+pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};
@@ -93,8 +93,8 @@ pub trait Routing {
     /// Wires joined across tiles share a node.
     type Node: Id;
 
-    /// The part, such as `xc7a35tcsg324-1`.
-    fn part(&self) -> &str;
+    /// The parts that the device serves, such as `xc7a35tcsg324-1`. There is at least one.
+    fn parts(&self) -> &[String];
 
     fn tile(&self, name: &str) -> Result<Self::Tile, DeviceError>;
 
@@ -104,9 +104,6 @@ pub trait Routing {
     fn pip(&self, source: Self::Wire, destination: Self::Wire) -> Result<Self::Pip, DeviceError>;
 
     fn kind(&self, pip: Self::Pip) -> PipKind;
-
-    /// The feature that names `pip`. Fails for a [`PipKind::Undocumented`] PIP.
-    fn feature(&self, pip: Self::Pip) -> Result<SetFeature, Unsupported>;
 
     /// What `feature` configures. Fails unless every addressed bit exists.
     fn resolve(&self, feature: &SetFeature) -> Result<Target<Self::Pip, Self::Tile>, DeviceError>;
@@ -128,8 +125,8 @@ pub trait Routing {
     /// clock network has features that switch on whole rows or columns.
     fn is_clock_pip(&self, pip: Self::Pip) -> bool;
 
-    /// The features that switch `pip` on. Fails if `pip` passes through a site in a
-    /// way whose features are not known.
+    /// The features that switch `pip` on. A feature that names `pip` comes first.
+    /// Fails for a [`PipKind::Undocumented`] PIP.
     fn configuration(&self, pip: Self::Pip) -> Result<Vec<SetFeature>, Unsupported>;
 }
 

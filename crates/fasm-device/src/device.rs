@@ -290,8 +290,8 @@ impl Routing for Device {
     type Pip = PipId;
     type Node = NodeId;
 
-    fn part(&self) -> &str {
-        &self.parts()[0]
+    fn parts(&self) -> &[String] {
+        self.parts()
     }
 
     fn tile(&self, name: &str) -> Result<TileId, DeviceError> {
@@ -331,13 +331,6 @@ impl Routing for Device {
 
     fn kind(&self, pip: PipId) -> PipKind {
         self.pip_data(pip).kind.into()
-    }
-
-    fn feature(&self, pip: PipId) -> Result<SetFeature, Unsupported> {
-        self.pip_data(pip)
-            .feature
-            .map(|feature| self.enabled(pip_tile(pip), feature))
-            .ok_or_else(|| self.undocumented(pip, None))
     }
 
     fn resolve(&self, feature: &SetFeature) -> Result<Target<PipId, TileId>, DeviceError> {

@@ -50,16 +50,19 @@ fn pip_feature_resolves_to_the_same_pip(
 ) {
     let pip = pip(&device, source, destination);
     assert_eq!(device.kind(pip), kind);
-    let feature = device.feature(pip).unwrap();
-    assert_eq!(device.resolve(&feature).unwrap(), Target::Pip(pip));
+    let configuration = device.configuration(pip).unwrap();
+    assert_eq!(device.resolve(&configuration[0]).unwrap(), Target::Pip(pip));
 }
 
 #[rstest]
-fn undocumented_pip_has_no_feature(device: Device, #[values("INT_X0Y0", "HALF_X0Y1")] tile: &str) {
+fn undocumented_pip_has_no_configuration(
+    device: Device,
+    #[values("INT_X0Y0", "HALF_X0Y1")] tile: &str,
+) {
     let pip = pip(&device, (tile, "VCC"), "C");
     assert_eq!(device.kind(pip), PipKind::Undocumented);
     assert_eq!(
-        device.feature(pip).unwrap_err().to_string(),
+        device.configuration(pip).unwrap_err().to_string(),
         format!("the database has no feature for PIP {tile} VCC -> C")
     );
 }
@@ -188,12 +191,6 @@ fn tie_off(device: Device, #[case] wire: &str, #[case] constant: Option<Constant
     ("INT_X0Y0", "LUT_IN"),
     "LUT_OUT",
     Err("no configuration is known for a route through SLICEL SLICE_X3Y0 from A1 to A")
-)]
-#[case::undocumented(
-    device(),
-    ("INT_X0Y0", "VCC"),
-    "C",
-    Err("the database has no feature for PIP INT_X0Y0 VCC -> C")
 )]
 #[case::name_before_needs(
     source_first_device(),
