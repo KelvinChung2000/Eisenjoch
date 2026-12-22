@@ -11,7 +11,7 @@
 use eisenjoch::checkpoint::{self, Checkpoint};
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
 use eisenjoch::common::PlaceStrength;
-use eisenjoch::context::Context;
+use eisenjoch::context::{fixup_lut_pairs, Context};
 use eisenjoch::frontend::parse_json;
 use eisenjoch::metrics::compute_bbox;
 use eisenjoch::netlist::NetId;
@@ -507,6 +507,7 @@ fn main() {
         rip_up: rip_up(),
         ..NRouteCfg::default()
     };
+    fixup_lut_pairs(&mut ctx);
     let nets = collect_routable_nets(&ctx);
     eprintln!("routable nets: {}", nets.len());
     write_bboxes(&ctx, &nets, cfg.bb_margin, &out);
