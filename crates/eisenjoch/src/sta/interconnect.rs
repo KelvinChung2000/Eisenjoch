@@ -436,7 +436,7 @@ impl InterconnectModel {
         sinks: &[(u32, CellPin, WireId)],
     ) -> Result<Vec<(u32, DelayBounds)>, InterconnectError> {
         let wires: Vec<WireId> = sinks.iter().map(|&(_, _, wire)| wire).collect();
-        let delays = searched.from_source(ctx.chipdb(), &self.pips, source, &wires);
+        let delays = searched.delays_to(ctx.chipdb(), &self.pips, source, &wires);
         sinks
             .iter()
             .zip(delays)

@@ -1,17 +1,15 @@
 //! Fastest timed routes between wires of an empty device, by Dijkstra over
 //! routing nodes in (late, early) order.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::sync::Mutex;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use zerocopy::native_endian::U64;
+use zerocopy::FromZeros;
 
 use super::interconnect::{ClasslessPips, DelayBounds, PipDelays};
 use crate::chipdb::{ChipDb, NodeId, NodeMap, PipArc, RoutingGraph, WireId};
-use crate::common::DelayT;
+use crate::common::{BucketQueue, DelayT};
 
 /// Unknown sinks of one source from which a single search over all of them
 /// replaces one bidirectional search per sink.
@@ -19,19 +17,26 @@ const SHARED_SEARCH_SINKS: usize = 16;
 
 /// A delay packed so that integer order is (late, early) order and integer
 /// addition adds both bounds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, FromZeros)]
 struct Distance(u64);
 
 impl Distance {
     const ZERO: Self = Self(0);
 
     fn new(delay: DelayBounds) -> Self {
-        let bits = |ps: DelayT| u64::from(ps.unsigned_abs());
         assert!(
             delay.early_ps >= 0 && delay.late_ps >= 0,
             "a pip delay is non-negative, got {delay:?}"
         );
-        Self((bits(delay.late_ps) << 32) | bits(delay.early_ps))
+        Self::pack(delay.late_ps, delay.early_ps.unsigned_abs())
+    }
+
+    fn pack(late_ps: DelayT, early_ps: u32) -> Self {
+        Self((u64::from(late_ps.unsigned_abs()) << 32) | u64::from(early_ps))
+    }
+
+    fn late_ps(self) -> DelayT {
+        (self.0 >> 32) as DelayT
     }
 
     fn plus(self, rest: Self) -> Self {
@@ -57,9 +62,8 @@ enum Direction {
 #[derive(Debug)]
 struct Search {
     direction: Direction,
-    /// Unaligned, so that a slot of the map takes 12 bytes and not 16.
-    labels: NodeMap<U64>,
-    frontier: BinaryHeap<Reverse<(Distance, NodeId)>>,
+    labels: NodeMap<Distance>,
+    frontier: BucketQueue<(u32, NodeId)>,
 }
 
 impl Search {
@@ -67,19 +71,19 @@ impl Search {
         Self {
             direction,
             labels: NodeMap::default(),
-            frontier: BinaryHeap::new(),
+            frontier: BucketQueue::default(),
         }
     }
 
-    fn restart(&mut self, nodes: usize, origin: NodeId) {
+    fn restart(&mut self, nodes: usize, span: usize, origin: NodeId) {
         self.labels.reset(nodes);
-        self.frontier.clear();
+        self.frontier.reset(span, 0);
         self.relax(origin, Distance::ZERO);
     }
 
     #[inline]
     fn label(&self, node: NodeId) -> Option<Distance> {
-        self.labels.get(node).map(|label| Distance(label.get()))
+        self.labels.get(node).copied()
     }
 
     /// Label `node` if `distance` improves on what it has; true if it did.
@@ -87,21 +91,22 @@ impl Search {
     fn relax(&mut self, node: NodeId, distance: Distance) -> bool {
         let improves = self.label(node).is_none_or(|label| distance < label);
         if improves {
-            self.labels.insert(node, U64::new(distance.0));
-            self.frontier.push(Reverse((distance, node)));
+            self.labels.insert(node, distance);
+            self.frontier
+                .push(distance.late_ps(), (distance.0 as u32, node));
         }
         improves
     }
 
     /// The nearest node left to settle, dropping superseded entries on the way.
     fn nearest(&mut self) -> Option<(Distance, NodeId)> {
-        while let Some(&Reverse((distance, node))) = self.frontier.peek() {
-            if self.label(node) == Some(distance) {
-                return Some((distance, node));
-            }
-            self.frontier.pop();
-        }
-        None
+        let Self {
+            labels, frontier, ..
+        } = self;
+        let (late_ps, (early_ps, node)) = frontier.peek(|late_ps, (early_ps, node)| {
+            labels.get(node) == Some(&Distance::pack(late_ps, early_ps))
+        })?;
+        Some((Distance::pack(late_ps, early_ps), node))
     }
 
     /// Settle `nearest`, what [`Self::nearest`] returned, and call `improved`
@@ -134,6 +139,12 @@ impl Search {
     }
 }
 
+/// One more than the late delay of the slowest arc.
+fn span(delays: &[Option<Distance>]) -> usize {
+    let slowest = delays.iter().flatten().map(|delay| delay.late_ps()).max();
+    slowest.unwrap_or(0) as usize + 1
+}
+
 #[derive(Debug)]
 struct SearchArena {
     forward: Search,
@@ -158,8 +169,8 @@ impl SearchArena {
     ) -> Option<DelayBounds> {
         let Self { forward, backward } = self;
         let (source, sink) = (graph.node(source), graph.node(sink));
-        forward.restart(graph.nodes(), source);
-        backward.restart(graph.nodes(), sink);
+        forward.restart(graph.nodes(), span(delays), source);
+        backward.restart(graph.nodes(), span(delays), sink);
         let mut best = (source == sink).then_some(Distance::ZERO);
         while let (Some(ahead), Some(behind)) = (forward.nearest(), backward.nearest()) {
             if best.is_some_and(|best| ahead.0.plus(behind.0) >= best) {
@@ -181,7 +192,7 @@ impl SearchArena {
     }
 
     /// One forward search that ends once every sink has settled.
-    fn from_source(
+    fn reach(
         &mut self,
         graph: &RoutingGraph,
         delays: &[Option<Distance>],
@@ -191,7 +202,7 @@ impl SearchArena {
         let search = &mut self.forward;
         let sinks: Vec<NodeId> = sinks.iter().map(|&sink| graph.node(sink)).collect();
         let mut unsettled: FxHashSet<NodeId> = sinks.iter().copied().collect();
-        search.restart(graph.nodes(), graph.node(source));
+        search.restart(graph.nodes(), span(delays), graph.node(source));
         while let Some(nearest) = search.nearest() {
             unsettled.remove(&nearest.1);
             if unsettled.is_empty() {
@@ -216,7 +227,7 @@ pub struct SearchedDelays {
 
 impl SearchedDelays {
     /// The delay from `source` to each of `sinks`, searching only for those not yet known.
-    pub(super) fn from_source(
+    pub(super) fn delays_to(
         &self,
         chipdb: &ChipDb,
         pips: &PipDelays,
@@ -243,7 +254,7 @@ impl SearchedDelays {
             .map(|delay| delay.map(Distance::new))
             .collect();
         let found = if unknown.len() >= SHARED_SEARCH_SINKS {
-            self.with_arena(|arena| arena.from_source(graph, &delays, source, &unknown))
+            self.with_arena(|arena| arena.reach(graph, &delays, source, &unknown))
         } else {
             unknown
                 .par_iter()
