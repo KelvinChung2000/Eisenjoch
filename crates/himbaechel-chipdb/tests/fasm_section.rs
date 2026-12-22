@@ -216,6 +216,13 @@ fn a_section_reads_back_as_it_was_written() {
     }
 }
 
+#[test]
+fn the_bytes_of_a_database_are_those_of_its_file() {
+    let file = file();
+    let chipdb = ChipDb::from_bytes(&file).expect("loads");
+    assert_eq!(chipdb.bytes(), file);
+}
+
 #[rstest]
 #[case::every_pin(&[("A1", 0, PortType::In), ("O", 1, PortType::Out)], &["SLICE", "TIE"], Some(0))]
 #[case::some_pins(&[("O", 1, PortType::Out)], &["TIE", "SLICE"], Some(1))]

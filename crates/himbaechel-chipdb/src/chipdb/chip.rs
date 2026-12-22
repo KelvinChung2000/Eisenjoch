@@ -119,7 +119,8 @@ impl ChipDb {
         Self::open(Backing::copy_of(bytes), KnownIds::OfUarch(&constids_of))
     }
 
-    pub(super) fn bytes(&self) -> &[u8] {
+    /// The bytes of the file, FASM section included.
+    pub fn bytes(&self) -> &[u8] {
         self._backing.bytes()
     }
 
