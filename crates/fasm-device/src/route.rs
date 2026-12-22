@@ -10,6 +10,8 @@ pub enum Unroutable {
     AlreadyReached,
     #[error("{driver} already drives the sink")]
     AlreadyDriven { driver: WireDriver },
+    #[error("the sink is reserved. Choose another sink, or change the `reserve`")]
+    Reserved,
     #[error(
         "no route has {max_pips} PIPs or fewer. PIPs that need features in other tiles are not \
          searched"
@@ -91,6 +93,9 @@ impl<'o, 'd> RouteSearch<'o, 'd> {
             return Err(Unroutable::AlreadyDriven {
                 driver: driver.clone(),
             });
+        }
+        if occupancy.is_reserved(sink) {
+            return Err(Unroutable::Reserved);
         }
         let mut down = Wave::new(start, Direction::Downhill);
         let mut up = Wave::new([sink], Direction::Uphill);

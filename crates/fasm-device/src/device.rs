@@ -699,12 +699,17 @@ impl Device {
         self.full_name(self.site_data(site).0, feature)
     }
 
-    /// The site pins on `node`.
-    pub fn pins(&self, node: NodeId) -> Vec<SitePin> {
+    /// The wires on `node`, in every tile it crosses.
+    pub(crate) fn wires(&self, node: NodeId) -> Vec<WireId> {
         let mut wires = Vec::new();
         self.chipdb.node_members_cb(node.0, |wire| wires.push(wire));
         wires.sort_unstable();
         wires
+    }
+
+    /// The site pins on `node`.
+    pub fn pins(&self, node: NodeId) -> Vec<SitePin> {
+        self.wires(node)
             .into_iter()
             .flat_map(|wire| self.pins_on(wire))
             .map(|(site, pin)| SitePin {
