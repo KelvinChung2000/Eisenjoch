@@ -89,6 +89,9 @@ const PAD_FEATURES: &[FeatureRow] = &[
     feature("M.L0", 1, &[(0, 57, true)]),
     feature("M.L1", 1, &[(0, 58, true)]),
     feature("M.BYPASS", 1, &[(0, 59, true)]),
+    feature("P.FAST", 1, &[(0, 60, true)]),
+    feature("P.SLOW", 1, &[(0, 61, true)]),
+    feature("P.KEEPER", 1, &[(0, 62, true)]),
 ];
 
 /// The rows of the fabric.
@@ -177,7 +180,16 @@ fn pad_sites(
             )
         },
         Site {
-            settings: vec![clock_edge()],
+            settings: vec![
+                clock_edge(),
+                options(
+                    features,
+                    "SPEED",
+                    &[("FAST", &["P.FAST"]), ("SLOW", &["P.SLOW"])],
+                ),
+                options(features, "PULL", &[("KEEPER", &["P.KEEPER"])]),
+                options(features, "HOLD", &[("ON", &["P.KEEPER"])]),
+            ],
             ..site(
                 "PAD",
                 Some("P"),

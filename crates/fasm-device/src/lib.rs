@@ -14,6 +14,8 @@ mod names;
 mod repr;
 mod route;
 mod route_reader;
+mod route_writer;
+mod upgrade;
 mod words;
 
 pub use compile::{Occupancy, compile, occupy};
@@ -26,6 +28,7 @@ pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};
+pub use upgrade::upgrade;
 
 /// How a PIP is configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

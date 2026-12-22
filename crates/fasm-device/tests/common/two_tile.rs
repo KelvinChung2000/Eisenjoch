@@ -11,9 +11,29 @@ use himbaechel_chipdb::fasm_section::{
 };
 
 const WIRES: &[&str] = &[
-    "A", "B", "C", "GND", "VCC", "LONG0", "LONG1", "CLK_IN", "CLK_OUT", "SPINE", "LUT_IN",
-    "LUT_OUT", "LUT_IN2", "PAD_OUT", "TWIN0", "TWIN1", "MEET", "TAP", "TAP_OUT", "MIX_I0",
+    "A",
+    "B",
+    "C",
+    "GND",
+    "VCC",
+    "LONG0",
+    "LONG1",
+    "CLK_IN",
+    "CLK_OUT",
+    "SPINE",
+    "LUT_IN",
+    "LUT_OUT",
+    "LUT_IN2",
+    "PAD_OUT",
+    "TWIN0",
+    "TWIN1",
+    "MEET",
+    "TAP",
+    "TAP_OUT",
+    "MIX_I0",
     "MIX_I1",
+    "STRAP",
+    "STRAP_OUT",
 ];
 
 const BUFHCE: u32 = 1;
@@ -61,6 +81,7 @@ const PIPS: &[PipRow] = &[
             ..unnamed(Programmable)
         },
     ),
+    pip("STRAP", "STRAP_OUT", named(Programmable, "STRAP_OUT.STRAP")),
 ];
 
 const FF_ZINI: FeatureRow = feature("FF.ZINI", 1, &[(0, 40, true)]);
@@ -97,11 +118,23 @@ const INT_FEATURES: &[FeatureRow] = &[
     feature("MIX_Y0.L0", 1, &[(0, 57, true)]),
     feature("MIX_Y0.L1", 1, &[(0, 58, true)]),
     feature("MIX_Y0.BYPASS", 1, &[(0, 59, true)]),
+    feature("PAD_Y0.FAST", 1, &[(0, 60, true)]),
+    feature("PAD_Y0.SLOW", 1, &[(0, 61, true)]),
+    feature("PAD_Y0.KEEPER", 1, &[(0, 62, true)]),
+    feature("STRAP_OUT.STRAP", 1, &[(0, 63, true)]),
 ];
 
 fn chip_data(version: FormatVersion) -> Vec<u8> {
     let wire = |name| position(WIRES.iter().copied(), name);
     let (half, int) = (0, 1);
+    let twins = |names: [&'static str; 2]| {
+        names
+            .map(|name| FabricWire {
+                tile: int,
+                wire: wire(name),
+            })
+            .to_vec()
+    };
     Fabric {
         known_ids: vec![],
         tile_types: vec![chip_tile_type("INT", WIRES, PIPS)],
@@ -117,12 +150,8 @@ fn chip_data(version: FormatVersion) -> Vec<u8> {
                     wire: wire("LONG1"),
                 },
             ],
-            ["TWIN0", "TWIN1"]
-                .map(|name| FabricWire {
-                    tile: int,
-                    wire: wire(name),
-                })
-                .to_vec(),
+            twins(["TWIN0", "TWIN1"]),
+            twins(["GND", "STRAP"]),
         ],
     }
     .to_bytes(version)
@@ -248,7 +277,16 @@ fn int() -> TileType {
                 )
             },
             Site {
-                settings: vec![clock_edge()],
+                settings: vec![
+                    clock_edge(),
+                    options(
+                        INT_FEATURES,
+                        "SPEED",
+                        &[("FAST", &["PAD_Y0.FAST"]), ("SLOW", &["PAD_Y0.SLOW"])],
+                    ),
+                    options(INT_FEATURES, "PULL", &[("KEEPER", &["PAD_Y0.KEEPER"])]),
+                    options(INT_FEATURES, "HOLD", &[("ON", &["PAD_Y0.KEEPER"])]),
+                ],
                 ..site(
                     "PAD",
                     Some("PAD_Y0"),

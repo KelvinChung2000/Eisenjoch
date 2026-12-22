@@ -1,5 +1,10 @@
 #[allow(
     dead_code,
+    reason = "each test program compiles this file, and not every one uses the names"
+)]
+pub mod names;
+#[allow(
+    dead_code,
     reason = "each test program compiles this file and uses one of its two fabrics"
 )]
 pub mod source_first;
