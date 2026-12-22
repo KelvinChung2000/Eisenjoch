@@ -515,17 +515,21 @@ fn a_file_that_embeds_all_but_the_empty_string_needs_no_known_constids() {
 }
 
 #[rstest]
-#[case::file_expects_two(3, &[])]
-#[case::file_expects_one(2, &["CLK", "RST"])]
-#[case::file_embeds_all(0, &["CLK"])]
-#[case::file_embeds_all_but_the_empty_string(1, &["CLK"])]
-fn a_wrong_number_of_known_constids_is_rejected(#[case] count: i32, #[case] known: &[&str]) {
+#[case::file_expects_two(3, &[], 2)]
+#[case::file_expects_one(2, &["CLK", "RST"], 1)]
+#[case::file_embeds_all(0, &["CLK"], 0)]
+#[case::file_embeds_all_but_the_empty_string(1, &["CLK"], 0)]
+fn a_wrong_number_of_known_constids_is_rejected(
+    #[case] count: i32,
+    #[case] known: &[&str],
+    #[case] expected: i32,
+) {
     let known: Vec<String> = known.iter().map(|&name| name.to_owned()).collect();
     let result = ChipDb::from_bytes_with_known_constids(&chipdb_with_known_id_count(count), &known);
     assert!(matches!(
         result,
         Err(ChipDbError::KnownConstidMismatch { db_count, supplied, has_fasm_section: false })
-            if db_count == count && supplied == known.len() as i32
+            if db_count == expected && supplied == known.len() as i32
     ));
 }
 

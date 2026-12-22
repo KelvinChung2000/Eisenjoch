@@ -185,11 +185,12 @@ pub(crate) unsafe fn build_constid_table(
 
     let known_id_count: i32 = read_packed!(*extra_constids_ptr, known_id_count);
 
-    let embeds_all = known_id_count == 0 && known.is_empty();
-    if !embeds_all && known_id_count != known.len() as i32 + 1 {
+    let empty_string = i32::from(known_id_count > 0);
+    let (db_count, supplied) = (known_id_count - empty_string, known.len() as i32);
+    if db_count != supplied {
         return Err(ChipDbError::KnownConstidMismatch {
-            db_count: known_id_count,
-            supplied: known.len() as i32,
+            db_count,
+            supplied,
             has_fasm_section,
         });
     }

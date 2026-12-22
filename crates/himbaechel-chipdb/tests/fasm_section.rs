@@ -228,7 +228,7 @@ fn a_section_with_a_wrong_number_of_known_constids_is_rejected(#[case] known_ids
     assert!(matches!(
         with_fasm_section(&chip_data(), &section),
         Err(ChipDbError::KnownConstidMismatch {
-            db_count: 3,
+            db_count: 2,
             has_fasm_section: true,
             ..
         })
