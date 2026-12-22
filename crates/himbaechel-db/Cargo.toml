@@ -16,7 +16,7 @@ thiserror = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 lasso = { workspace = true }
-zerocopy = { version = "0.8", features = ["derive"] }
+zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 
 [dev-dependencies]
 rstest = "0.28"

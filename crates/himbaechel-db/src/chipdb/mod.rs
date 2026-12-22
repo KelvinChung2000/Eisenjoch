@@ -2,11 +2,13 @@
 
 mod access;
 mod chip;
+mod graph;
 mod grid;
 mod ids;
 #[cfg(feature = "mmap")]
 mod load;
 mod names;
+mod node_map;
 mod pod;
 mod relptr;
 pub mod tile_template;
@@ -14,11 +16,13 @@ mod validate;
 
 pub use access::{PseudoPip, RegArcInfo, UnknownPipFlags, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
+pub use graph::{NodeId, PipArc, RoutingGraph, TileArcs};
 pub use grid::Loc;
 pub use ids::{
     BelId, DenseWire, DenseWires, FlatPip, FlatPips, FlatWire, FlatWires, PipId, WireId,
 };
 pub use names::{NameError, NameKind, PackageError, PackageSites};
+pub use node_map::NodeMap;
 pub use pod::*;
 pub use relptr::{RelPtr, RelSlice};
 pub use tile_template::{

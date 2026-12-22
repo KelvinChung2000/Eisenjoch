@@ -324,6 +324,24 @@ impl ChipDb {
         })
     }
 
+    pub(super) fn tile_wire_counts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.iter_tile_elements(|tt| tt.wires.get().len())
+            .map(|(_, count)| count)
+    }
+
+    pub(super) fn wires_of_tile(&self, tile: usize) -> impl Iterator<Item = WireId> + '_ {
+        let tile = i32::try_from(tile).expect("a tile fits i32");
+        (0..)
+            .zip(self.tile_type(tile).wires.get())
+            .map(move |(index, _)| WireId::new(tile, index))
+    }
+
+    /// The nodes of this chipdb and the pips between them, for every walk
+    /// over the routing fabric. Built once, on first use, on all cores.
+    pub fn routing_graph(&self) -> &RoutingGraph {
+        self.routing_graph.get_or_init(|| RoutingGraph::new(self))
+    }
+
     /// The consecutive numbering of this chipdb's pips. Built once, on first use.
     pub fn flat_pips(&self) -> &FlatPips {
         self.flat_pips.get_or_init(|| {

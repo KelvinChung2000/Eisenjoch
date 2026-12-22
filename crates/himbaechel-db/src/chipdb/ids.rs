@@ -157,13 +157,14 @@ impl DenseWires {
     }
 }
 
-#[derive(Debug)]
-struct TileOffsets {
+/// Numbers the elements of one kind consecutively, tile by tile.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TileOffsets {
     starts: Box<[u32]>,
 }
 
 impl TileOffsets {
-    fn new(counts: impl Iterator<Item = usize>) -> Self {
+    pub(super) fn new(counts: impl Iterator<Item = usize>) -> Self {
         let mut starts = vec![0u32];
         let mut total = 0u32;
         for count in counts {
@@ -178,13 +179,17 @@ impl TileOffsets {
         }
     }
 
+    pub(super) fn tiles(&self) -> usize {
+        self.starts.len() - 1
+    }
+
     #[inline]
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.starts[self.starts.len() - 1] as usize
     }
 
     #[inline]
-    fn flat(&self, tile: i32, index: i32) -> u32 {
+    pub(super) fn flat(&self, tile: i32, index: i32) -> u32 {
         let tile = usize::try_from(tile).expect("the tile is non-negative");
         let (start, end) = (self.starts[tile], self.starts[tile + 1]);
         let index = u32::try_from(index).expect("the element index is non-negative");

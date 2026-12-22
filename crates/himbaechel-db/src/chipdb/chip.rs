@@ -63,6 +63,7 @@ pub struct ChipDb {
     pub(super) dense_wires: std::sync::OnceLock<super::DenseWires>,
     pub(super) flat_wires: std::sync::OnceLock<super::FlatWires>,
     pub(super) flat_pips: std::sync::OnceLock<super::FlatPips>,
+    pub(super) routing_graph: std::sync::OnceLock<super::RoutingGraph>,
 }
 
 /// Constids that spell the same string collapsed to one representative, so a name comparison
@@ -122,6 +123,7 @@ impl ChipDb {
             dense_wires: std::sync::OnceLock::new(),
             flat_wires: std::sync::OnceLock::new(),
             flat_pips: std::sync::OnceLock::new(),
+            routing_graph: std::sync::OnceLock::new(),
         })
     }
 }
