@@ -12,6 +12,12 @@ const WIRES: &[&str] = &[
     "IN", "I0", "I1", "I2", "I3", "O", "D", "Q", "OUT", "SPINE", "CLK",
 ];
 
+const PAD_WIRES: &[&str] = &[
+    "PAD_OUT", "TWIN0", "TWIN1", "MEET", "TAP", "TAP_OUT", "MIX_I0", "MIX_I1",
+];
+
+const MIX: u32 = 2;
+
 const PIPS: &[PipRow] = &[
     pip("IN", "I0", named(Programmable, "IN.I0")),
     pip("IN", "I3", named(Programmable, "IN.I3")),
@@ -37,6 +43,22 @@ const PIPS: &[PipRow] = &[
     ),
 ];
 
+const PAD_PIPS: &[PipRow] = &[
+    pip("PAD_OUT", "TWIN0", unnamed(Always)),
+    pip("TWIN0", "MEET", named(Programmable, "TWIN0.MEET")),
+    pip("TWIN1", "MEET", named(Programmable, "TWIN1.MEET")),
+    pip("TWIN0", "TAP", named(Programmable, "TWIN0.TAP")),
+    pip(
+        "TAP",
+        "TAP_OUT",
+        PipFasm {
+            through: Some(MIX),
+            needs: &["M.BYPASS"],
+            ..unnamed(Programmable)
+        },
+    ),
+];
+
 const INSIDE_THE_LUT: PipRow = PipRow {
     source: "I0",
     destination: "O",
@@ -56,85 +78,194 @@ const FEATURES: &[FeatureRow] = &[
     feature("A.FF.BYPASS", 1, &[(0, 7, true)]),
 ];
 
-fn chip_data(version: FormatVersion) -> Vec<u8> {
-    let wire = |name| position(WIRES.iter().copied(), name);
-    let link = |from, to| {
-        vec![
-            FabricWire {
-                tile: from,
-                wire: wire("OUT"),
-            },
-            FabricWire {
-                tile: to,
-                wire: wire("IN"),
-            },
-        ]
+const PAD_FEATURES: &[FeatureRow] = &[
+    feature("TWIN0.MEET", 1, &[(0, 50, true), (0, 51, false)]),
+    feature("TWIN1.MEET", 1, &[(0, 50, false), (0, 51, true)]),
+    feature("TWIN0.TAP", 1, &[(0, 52, true)]),
+    feature("CLOCK.RISING", 1, &[(0, 53, true)]),
+    feature("CLOCK.FALLING", 1, &[(0, 53, false), (0, 54, true)]),
+    feature("CLOCK.GATED", 1, &[(0, 50, false), (0, 51, true)]),
+    feature("M.INIT", 8, &[(0, 55, true), (5, 56, true)]),
+    feature("M.L0", 1, &[(0, 57, true)]),
+    feature("M.L1", 1, &[(0, 58, true)]),
+    feature("M.BYPASS", 1, &[(0, 59, true)]),
+];
+
+/// The rows of the fabric.
+struct Rows {
+    wires: Vec<&'static str>,
+    pips: Vec<PipRow>,
+    features: Vec<FeatureRow>,
+    has_pads: bool,
+}
+
+fn chip_data(version: FormatVersion, rows: &Rows) -> Vec<u8> {
+    let wire = |name| position(rows.wires.iter().copied(), name);
+    let fabric_wire = |tile, name| FabricWire {
+        tile,
+        wire: wire(name),
     };
+    let link = |from, to| vec![fabric_wire(from, "OUT"), fabric_wire(to, "IN")];
+    let mut nodes = vec![link(0, 1), link(1, 0)];
+    if rows.has_pads {
+        nodes.extend([0, 1].map(|tile| {
+            ["TWIN0", "TWIN1"]
+                .map(|name| fabric_wire(tile, name))
+                .to_vec()
+        }));
+    }
     Fabric {
         known_ids: texts(&["LOGIC", "OUT"]),
-        tile_types: vec![chip_tile_type("LOGIC", WIRES, PIPS)],
+        tile_types: vec![chip_tile_type("LOGIC", &rows.wires, &rows.pips)],
         grid: vec![vec![0, 0]],
-        nodes: vec![link(0, 1), link(1, 0)],
+        nodes,
     }
     .to_bytes(version)
 }
 
-fn tile(name: &str) -> Tile {
+fn tile(name: &str, sites: &[&str]) -> Tile {
     Tile {
         name: name.to_owned(),
         tile_type: 0,
-        sites: vec![format!("{name}.A"), format!("{name}.A.FF")],
+        sites: sites.iter().map(|site| format!("{name}.{site}")).collect(),
     }
+}
+
+/// The sites that have settings with several features, and a path that is no LUT.
+fn pad_sites(
+    Rows {
+        wires, features, ..
+    }: &Rows,
+) -> Vec<Site> {
+    let clock_edge = || {
+        options(
+            features,
+            "CLOCK",
+            &[
+                ("RISING", &["CLOCK.RISING"]),
+                ("FALLING", &["CLOCK.FALLING"]),
+            ],
+        )
+    };
+    vec![
+        Site {
+            luts: vec![lut(
+                features,
+                "TABLE",
+                "M.INIT",
+                &[("LOW", &["I0", "I1"], 0), ("HIGH", &["I1", "I0"], 4)],
+            )],
+            settings: vec![
+                clock_edge(),
+                word(features, "TABLE", "M.INIT"),
+                options(
+                    features,
+                    "LEVEL",
+                    &[("1.0", &[]), ("1.8", &["M.L0", "M.L1"])],
+                ),
+            ],
+            ..site(
+                "MIX",
+                Some("M"),
+                wires,
+                &[
+                    pin("I", "TAP", Input),
+                    pin("O", "TAP_OUT", Output),
+                    pin("I0", "MIX_I0", Input),
+                    pin("I1", "MIX_I1", Input),
+                ],
+            )
+        },
+        Site {
+            settings: vec![clock_edge()],
+            ..site(
+                "PAD",
+                Some("P"),
+                wires,
+                &[pin("D", "MEET", Input), pin("Z", "PAD_OUT", Output)],
+            )
+        },
+    ]
 }
 
 /// Two equal tiles in a ring. The output of each drives the input of the other. A LUT has
 /// four inputs, and a feature names the source of a PIP first. `SPINE -> CLK` also needs features elsewhere.
 pub fn file(version: FormatVersion) -> Vec<u8> {
-    let switch = |name, feature| options(FEATURES, name, &[("ON", &[feature]), ("OFF", &[])]);
+    let rows = Rows {
+        wires: WIRES.to_vec(),
+        pips: PIPS.to_vec(),
+        features: FEATURES.to_vec(),
+        has_pads: false,
+    };
+    named_file(version, &rows)
+}
+
+/// The fabric of [`file`] with a `MIX` and a `PAD` site in each tile, as `two_tile` has.
+pub fn file_with_pads(version: FormatVersion) -> Vec<u8> {
+    let rows = Rows {
+        wires: [WIRES, PAD_WIRES].concat(),
+        pips: [PIPS, PAD_PIPS].concat(),
+        features: [FEATURES, PAD_FEATURES].concat(),
+        has_pads: true,
+    };
+    named_file(version, &rows)
+}
+
+fn named_file(version: FormatVersion, rows: &Rows) -> Vec<u8> {
+    let Rows {
+        wires, features, ..
+    } = rows;
+    let switch = |name, feature| options(features, name, &[("ON", &[feature]), ("OFF", &[])]);
+    let mut sites = vec![
+        Site {
+            luts: vec![lut(
+                features,
+                "LUT",
+                "A.INIT",
+                &[("O", &["I0", "I1", "I2", "I3"], 0)],
+            )],
+            settings: vec![word(features, "INIT", "A.INIT")],
+            ..site(
+                "LUT4",
+                Some("A"),
+                wires,
+                &[
+                    pin("I0", "I0", Input),
+                    pin("I1", "I1", Input),
+                    pin("I2", "I2", Input),
+                    pin("I3", "I3", Input),
+                    pin("O", "O", Output),
+                ],
+            )
+        },
+        Site {
+            settings: vec![
+                switch("ENABLE", "A.FF.ENABLE"),
+                switch("BYPASS", "A.FF.BYPASS"),
+            ],
+            ..site(
+                "FF",
+                Some("A.FF"),
+                wires,
+                &[pin("D", "D", Input), pin("Q", "Q", Output)],
+            )
+        },
+    ];
+    let mut site_names = vec!["A", "A.FF"];
+    if rows.has_pads {
+        sites.extend(pad_sites(rows));
+        site_names.extend(["M", "P"]);
+    }
     let section = FasmSection {
         known_ids: texts(&["LOGIC", "OUT"]),
         parts: texts(&["part-a", "part-b"]),
-        tiles: vec![tile("X0Y0"), tile("X1Y0")],
+        tiles: vec![tile("X0Y0", &site_names), tile("X1Y0", &site_names)],
         tile_types: vec![TileType {
             chip_type: 0,
-            pips: fasm_pips(PIPS, FEATURES),
-            sites: vec![
-                Site {
-                    luts: vec![lut(
-                        FEATURES,
-                        "LUT",
-                        "A.INIT",
-                        &[("O", &["I0", "I1", "I2", "I3"])],
-                    )],
-                    settings: vec![word(FEATURES, "INIT", "A.INIT")],
-                    ..site(
-                        "LUT4",
-                        Some("A"),
-                        WIRES,
-                        &[
-                            pin("I0", "I0", Input),
-                            pin("I1", "I1", Input),
-                            pin("I2", "I2", Input),
-                            pin("I3", "I3", Input),
-                            pin("O", "O", Output),
-                        ],
-                    )
-                },
-                Site {
-                    settings: vec![
-                        switch("ENABLE", "A.FF.ENABLE"),
-                        switch("BYPASS", "A.FF.BYPASS"),
-                    ],
-                    ..site(
-                        "FF",
-                        Some("A.FF"),
-                        WIRES,
-                        &[pin("D", "D", Input), pin("Q", "Q", Output)],
-                    )
-                },
-            ],
-            features: fasm_features(FEATURES),
+            pips: fasm_pips(&rows.pips, features),
+            sites,
+            features: fasm_features(features),
         }],
     };
-    with_fasm_section(&chip_data(version), &section).expect("the names fit the chip data")
+    with_fasm_section(&chip_data(version, rows), &section).expect("the names fit the chip data")
 }

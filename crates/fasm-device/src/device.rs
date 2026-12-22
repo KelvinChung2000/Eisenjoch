@@ -1,8 +1,9 @@
 use crate::names::NameIndex;
 use crate::{
     Constant, DeviceError, LoadError, NameKind, Origin, PinDirection, PipKind, PipName, SetFeature,
-    SiteFeature, SitePin, Target, Unsupported,
+    SiteFeature, SitePin, Target, Through, Unsupported,
 };
+use fasm::WireName;
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
@@ -19,6 +20,13 @@ pub struct SiteId(pub u32);
 /// A node, named by its canonical wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub WireId);
+
+/// A feature, by its place in the FASM tile type of its tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FeatureId {
+    pub(crate) tile: TileId,
+    pub(crate) index: u32,
+}
 
 #[derive(Clone, Copy)]
 struct SitePlace {
@@ -295,12 +303,30 @@ impl Device {
             })
     }
 
-    fn undocumented(&self, pip: PipId, through: Option<u32>) -> Unsupported {
-        let Some(site) = through.map(|index| self.site_at(pip_tile(pip), index)) else {
-            return Unsupported::UndocumentedPip {
+    fn undocumented(&self, pip: PipId) -> Unsupported {
+        match (self.site_through(pip), self.path_through(pip)) {
+            (
+                Some(site),
+                Some(Through {
+                    site: name,
+                    entry,
+                    exit,
+                }),
+            ) => Unsupported::UnknownRouteThrough {
+                site_type: self.site_type(site).to_owned(),
+                site: name,
+                entry,
+                exit,
+            },
+            _ => Unsupported::UndocumentedPip {
                 name: self.pip_name(pip).to_string(),
-            };
-        };
+            },
+        }
+    }
+
+    /// The path of `pip` through the inside of a site, if it passes through one.
+    pub(crate) fn path_through(&self, pip: PipId) -> Option<Through> {
+        let site = self.site_through(pip)?;
         let (source, destination) = self.endpoints(pip);
         let pin_name = |wire| {
             self.pins_on(wire)
@@ -308,12 +334,21 @@ impl Device {
                 .map(|(_, pin)| pin.name.clone())
                 .expect("the chip database reader checks that the site has pins on both wires")
         };
-        Unsupported::UnknownRouteThrough {
-            site_type: self.site_type(site).to_owned(),
+        Some(Through {
             site: self.site_name(site).to_owned(),
             entry: pin_name(source),
             exit: pin_name(destination),
-        }
+        })
+    }
+
+    /// The paths through the inside of `site`.
+    pub(crate) fn paths_through(&self, site: SiteId) -> Vec<Through> {
+        let tile = self.site_data(site).0;
+        (0..self.tile_type(tile).pips.len() as i32)
+            .map(|index| PipId::new(tile.0 as i32, index))
+            .filter(|&pip| self.nameable(pip).is_some() && self.site_through(pip) == Some(site))
+            .filter_map(|pip| self.path_through(pip))
+            .collect()
     }
 }
 
@@ -388,6 +423,24 @@ impl Device {
 
     /// What `feature` configures. Fails unless every addressed bit exists.
     pub fn resolve(&self, feature: &SetFeature) -> Result<Target, DeviceError> {
+        let found = self.find_feature(feature)?;
+        Ok(match self.pip_of(found) {
+            Some(pip) => Target::Pip(pip),
+            None => Target::TileFeature {
+                tile: found.tile,
+                name: self.feature_data(found).name.clone(),
+            },
+        })
+    }
+
+    /// The PIP that `feature` names, if it names one.
+    pub(crate) fn pip_of(&self, feature: FeatureId) -> Option<PipId> {
+        let index = self.tile_type_index(feature.tile).pip_of_feature[feature.index as usize]?;
+        Some(PipId::new(feature.tile.0 as i32, index))
+    }
+
+    /// The feature that `feature` names. Fails unless every addressed bit exists.
+    pub(crate) fn find_feature(&self, feature: &SetFeature) -> Result<FeatureId, DeviceError> {
         let full = feature.feature();
         let (tile_name, name) = full.split_once('.').unwrap_or((full, ""));
         let tile = self.tile(tile_name)?;
@@ -409,13 +462,7 @@ impl Device {
                 bit: first.max(width),
             });
         }
-        Ok(match types.pip_of_feature[index as usize] {
-            Some(pip) => Target::Pip(PipId::new(tile.0 as i32, pip)),
-            None => Target::TileFeature {
-                tile,
-                name: name.to_owned(),
-            },
-        })
+        Ok(FeatureId { tile, index })
     }
 
     /// The source and destination of `pip`.
@@ -445,6 +492,31 @@ impl Device {
         self.sorted_nameable(pips)
     }
 
+    /// The PIPs that drive `wire` in its own tile.
+    pub(crate) fn pips_into(&self, wire: WireId) -> Vec<PipId> {
+        let uphill = self.chipdb.wire_info(wire).pips_uphill.get();
+        let pips = uphill.iter().map(|&index| PipId::new(wire.tile(), index));
+        self.sorted_nameable(pips.collect())
+    }
+
+    /// The PIP without bits that must drive `node`, if there is one.
+    pub(crate) fn only_way_in(&self, node: NodeId) -> Option<PipId> {
+        let uphill = self.uphill(node);
+        let mut defaults = (uphill.iter()).filter(|&&pip| self.kind(pip) == PipKind::Default);
+        match (defaults.next(), defaults.next(), uphill.as_slice()) {
+            (Some(&default), None, _) => Some(default),
+            (_, _, &[pip]) if self.kind(pip) == PipKind::Always => Some(pip),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn wire_name(&self, wire: WireId) -> WireName {
+        WireName {
+            tile: self.tile_data(wire_tile(wire)).name.clone(),
+            wire: self.chipdb.wire_name(wire).to_owned(),
+        }
+    }
+
     pub fn pip_name(&self, pip: PipId) -> PipName {
         let (source, destination) = self.endpoints(pip);
         PipName {
@@ -465,15 +537,42 @@ impl Device {
     pub fn configuration(&self, pip: PipId) -> Result<Vec<SetFeature>, Unsupported> {
         let data = self.pip_data(pip);
         if data.kind == fasm_section::PipKind::Undocumented {
-            return Err(self.undocumented(pip, data.through));
+            return Err(self.undocumented(pip));
         }
-        let tile = pip_tile(pip);
-        Ok(data
-            .feature
-            .iter()
-            .chain(&data.needs)
-            .map(|&feature| SetFeature::enabled(self.full_name(tile, feature), None))
+        Ok(self
+            .pip_features(pip)
+            .map(|feature| self.enabled(feature))
             .collect())
+    }
+
+    /// The features of [`Device::configuration`], also for an undocumented PIP.
+    pub(crate) fn pip_features(&self, pip: PipId) -> impl Iterator<Item = FeatureId> {
+        let data = self.pip_data(pip);
+        let tile = pip_tile(pip);
+        (data.feature.iter().chain(&data.needs)).map(move |&index| FeatureId { tile, index })
+    }
+
+    /// `feature` without an address or a value.
+    pub(crate) fn enabled(&self, feature: FeatureId) -> SetFeature {
+        SetFeature::enabled(self.feature_full_name(feature), None)
+    }
+
+    pub(crate) fn feature_data(&self, feature: FeatureId) -> &fasm_section::Feature {
+        &self.tile_type(feature.tile).features[feature.index as usize]
+    }
+
+    pub(crate) fn feature_full_name(&self, feature: FeatureId) -> String {
+        self.full_name(feature.tile, feature.index)
+    }
+
+    pub(crate) fn tile_name(&self, tile: TileId) -> &str {
+        &self.tile_data(tile).name
+    }
+
+    /// The feature of the tile of `site` that a [`Lut`] or a [`Setting`] refers to.
+    pub(crate) fn site_feature_id(&self, site: SiteId, index: u32) -> FeatureId {
+        let (tile, _) = self.site_data(site);
+        FeatureId { tile, index }
     }
 
     /// The site called `name`, such as `SLICE_X64Y50`.
@@ -519,6 +618,7 @@ impl Device {
             .ok_or_else(|| DeviceError::UnknownLut {
                 site: self.site_name(site).to_owned(),
                 name: name.to_owned(),
+                known: self.luts(site).iter().map(|lut| lut.name.clone()).collect(),
             })
     }
 
@@ -533,6 +633,9 @@ impl Device {
             .ok_or_else(|| DeviceError::UnknownSetting {
                 site: self.site_name(site).to_owned(),
                 name: name.to_owned(),
+                known: (self.settings(site).iter())
+                    .map(|setting| setting.name.clone())
+                    .collect(),
             })
     }
 

@@ -83,6 +83,13 @@ pub enum LoadError {
     },
 }
 
+fn known_names(kind: &str, known: &[String]) -> String {
+    match known {
+        [] => format!("It has no {kind}"),
+        _ => format!("Its {kind} are {}", known.join(", ")),
+    }
+}
+
 /// A query that the device cannot answer. The text matches fasm-toolkit's Python
 /// messages, which quote names as Python does.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -105,12 +112,39 @@ pub enum DeviceError {
     UnknownSite { name: String },
     #[error("site {site} has no routable pin {}", Repr(.name))]
     UnknownPin { site: String, name: String },
-    #[error("site {site} has no LUT {}", Repr(.name))]
-    UnknownLut { site: String, name: String },
-    #[error("site {site} has no setting {}", Repr(.name))]
-    UnknownSetting { site: String, name: String },
+    #[error("site {site} has no LUT {}. {}", Repr(.name), known_names("LUTs", .known))]
+    UnknownLut {
+        site: String,
+        name: String,
+        known: Vec<String>,
+    },
+    #[error("site {site} has no setting {}. {}", Repr(.name), known_names("settings", .known))]
+    UnknownSetting {
+        site: String,
+        name: String,
+        known: Vec<String>,
+    },
     #[error(transparent)]
     Unsupported(#[from] Unsupported),
+}
+
+impl DeviceError {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownTile { .. } => "unknown-tile",
+            Self::UnknownWire { .. } => "unknown-wire",
+            Self::UnknownPip { .. } => "unknown-pip",
+            Self::UnknownFeature { .. } => "unknown-feature",
+            Self::UnknownBit { .. } => "unknown-bit",
+            Self::UnknownSite { .. } => "unknown-site",
+            Self::UnknownPin { .. } => "unknown-pin",
+            Self::UnknownLut { .. } => "unknown-lut",
+            Self::UnknownSetting { .. } => "unknown-setting",
+            Self::Unsupported(Unsupported::UndocumentedPip { .. }) => "undocumented-pip",
+            Self::Unsupported(Unsupported::UnknownSitePrefix { .. }) => "unknown-site-prefix",
+            Self::Unsupported(Unsupported::UnknownRouteThrough { .. }) => "unknown-route-through",
+        }
+    }
 }
 
 /// The device has the thing asked about, but no way to configure it is known.

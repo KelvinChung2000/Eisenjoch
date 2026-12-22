@@ -1,3 +1,7 @@
+#[allow(
+    dead_code,
+    reason = "each test program compiles this file and uses one of its two fabrics"
+)]
 pub mod source_first;
 pub mod two_tile;
 
@@ -23,6 +27,7 @@ struct PipFasm {
     needs: &'static [&'static str],
 }
 
+#[derive(Clone, Copy)]
 struct FeatureRow {
     name: &'static str,
     width: u32,
@@ -159,16 +164,19 @@ fn site(site_type: &str, prefix: Option<&str>, wires: &[&str], pins: &[PinRow]) 
     }
 }
 
-fn lut(features: &[FeatureRow], name: &str, init: &str, outputs: &[(&str, &[&str])]) -> Lut {
+/// An output has a name, its inputs and its first bit.
+type OutputRow<'n> = (&'n str, &'n [&'n str], u32);
+
+fn lut(features: &[FeatureRow], name: &str, init: &str, outputs: &[OutputRow]) -> Lut {
     Lut {
         name: name.to_owned(),
         init: feature_index(features, init),
         outputs: outputs
             .iter()
-            .map(|(name, inputs)| LutOutput {
-                name: (*name).to_owned(),
+            .map(|&(name, inputs, first_bit)| LutOutput {
+                name: name.to_owned(),
                 inputs: texts(inputs),
-                first_bit: 0,
+                first_bit,
             })
             .collect(),
     }

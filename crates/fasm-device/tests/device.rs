@@ -372,22 +372,35 @@ fn site_lists_its_luts(
 }
 
 #[rstest]
-#[case(device(FormatVersion::V6), "SLICE_X2Y0", "ALUT", "ALUT.INIT")]
-#[case(source_first_device(FormatVersion::V6), "X0Y0.A.FF", "LUT", "INIT")]
+#[case(
+    device(FormatVersion::V6),
+    "SLICE_X2Y0",
+    "ALUT",
+    "ALUT.INIT",
+    "AFF.ZINI, AFFMUX"
+)]
+#[case(
+    source_first_device(FormatVersion::V6),
+    "X0Y0.A.FF",
+    "LUT",
+    "INIT",
+    "ENABLE, BYPASS"
+)]
 fn unknown_lut_or_setting_is_rejected(
     #[case] device: Device,
     #[case] name: &str,
     #[case] lut: &str,
     #[case] setting: &str,
+    #[case] known: &str,
 ) {
     let site = device.site(name).unwrap();
     assert_eq!(
         device.lut(site, lut).unwrap_err().to_string(),
-        format!("site {name} has no LUT '{lut}'")
+        format!("site {name} has no LUT '{lut}'. It has no LUTs")
     );
     assert_eq!(
         device.setting(site, setting).unwrap_err().to_string(),
-        format!("site {name} has no setting '{setting}'")
+        format!("site {name} has no setting '{setting}'. Its settings are {known}")
     );
 }
 

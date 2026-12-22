@@ -12,11 +12,13 @@ use himbaechel_chipdb::fasm_section::{
 
 const WIRES: &[&str] = &[
     "A", "B", "C", "GND", "VCC", "LONG0", "LONG1", "CLK_IN", "CLK_OUT", "SPINE", "LUT_IN",
-    "LUT_OUT", "LUT_IN2",
+    "LUT_OUT", "LUT_IN2", "PAD_OUT", "TWIN0", "TWIN1", "MEET", "TAP", "TAP_OUT", "MIX_I0",
+    "MIX_I1",
 ];
 
 const BUFHCE: u32 = 1;
 const SECOND_SLICE: u32 = 3;
+const MIX: u32 = 4;
 
 const PIPS: &[PipRow] = &[
     pip("A", "B", named(Programmable, "B.A")),
@@ -46,6 +48,19 @@ const PIPS: &[PipRow] = &[
     ),
     pip("LUT_OUT", "CLK_IN", named(Always, "CLK_IN.LUT_OUT")),
     pip("CLK_OUT", "SPINE", named(Programmable, "SPINE.CLK_OUT")),
+    pip("PAD_OUT", "TWIN0", unnamed(Always)),
+    pip("TWIN0", "MEET", named(Programmable, "MEET.TWIN0")),
+    pip("TWIN1", "MEET", named(Programmable, "MEET.TWIN1")),
+    pip("TWIN0", "TAP", named(Programmable, "TAP.TWIN0")),
+    pip(
+        "TAP",
+        "TAP_OUT",
+        PipFasm {
+            through: Some(MIX),
+            needs: &["MIX_Y0.BYPASS"],
+            ..unnamed(Programmable)
+        },
+    ),
 ];
 
 const FF_ZINI: FeatureRow = feature("FF.ZINI", 1, &[(0, 40, true)]);
@@ -72,6 +87,16 @@ const INT_FEATURES: &[FeatureRow] = &[
     feature("B.VCC", 1, &[]),
     feature("C.A", 1, &[]),
     feature("CLK_IN.LUT_OUT", 1, &[]),
+    feature("MEET.TWIN0", 1, &[(0, 50, true), (0, 51, false)]),
+    feature("MEET.TWIN1", 1, &[(0, 50, false), (0, 51, true)]),
+    feature("TAP.TWIN0", 1, &[(0, 52, true)]),
+    feature("CLOCK.RISING", 1, &[(0, 53, true)]),
+    feature("CLOCK.FALLING", 1, &[(0, 53, false), (0, 54, true)]),
+    feature("CLOCK.GATED", 1, &[(0, 50, false), (0, 51, true)]),
+    feature("MIX_Y0.INIT", 8, &[(0, 55, true), (5, 56, true)]),
+    feature("MIX_Y0.L0", 1, &[(0, 57, true)]),
+    feature("MIX_Y0.L1", 1, &[(0, 58, true)]),
+    feature("MIX_Y0.BYPASS", 1, &[(0, 59, true)]),
 ];
 
 fn chip_data(version: FormatVersion) -> Vec<u8> {
@@ -81,16 +106,24 @@ fn chip_data(version: FormatVersion) -> Vec<u8> {
         known_ids: vec![],
         tile_types: vec![chip_tile_type("INT", WIRES, PIPS)],
         grid: vec![vec![0], vec![0]],
-        nodes: vec![vec![
-            FabricWire {
-                tile: half,
-                wire: wire("LONG0"),
-            },
-            FabricWire {
-                tile: int,
-                wire: wire("LONG1"),
-            },
-        ]],
+        nodes: vec![
+            vec![
+                FabricWire {
+                    tile: half,
+                    wire: wire("LONG0"),
+                },
+                FabricWire {
+                    tile: int,
+                    wire: wire("LONG1"),
+                },
+            ],
+            ["TWIN0", "TWIN1"]
+                .map(|name| FabricWire {
+                    tile: int,
+                    wire: wire(name),
+                })
+                .to_vec(),
+        ],
     }
     .to_bytes(version)
 }
@@ -99,6 +132,16 @@ fn int() -> TileType {
     let tie_off = |name, wire, constant| PinRow {
         constant: Some(constant),
         ..pin(name, wire, Output)
+    };
+    let clock_edge = || {
+        options(
+            INT_FEATURES,
+            "CLOCK",
+            &[
+                ("RISING", &["CLOCK.RISING"]),
+                ("FALLING", &["CLOCK.FALLING"]),
+            ],
+        )
     };
     TileType {
         chip_type: 0,
@@ -161,7 +204,7 @@ fn int() -> TileType {
                     INT_FEATURES,
                     "ALUT",
                     "SLICEL_X1.ALUT.INIT",
-                    &[("O6", &["A1", "A2"]), ("O5", &["A1"])],
+                    &[("O6", &["A1", "A2"], 0), ("O5", &["A1"], 0)],
                 )],
                 settings: vec![word(INT_FEATURES, "ALUT.INIT", "SLICEL_X1.ALUT.INIT")],
                 ..site(
@@ -174,6 +217,43 @@ fn int() -> TileType {
                         pin("A2", "LUT_IN2", Input),
                         pin("A", "LUT_OUT", Output),
                     ],
+                )
+            },
+            Site {
+                luts: vec![lut(
+                    INT_FEATURES,
+                    "TABLE",
+                    "MIX_Y0.INIT",
+                    &[("LOW", &["I0", "I1"], 0), ("HIGH", &["I1", "I0"], 4)],
+                )],
+                settings: vec![
+                    clock_edge(),
+                    word(INT_FEATURES, "TABLE", "MIX_Y0.INIT"),
+                    options(
+                        INT_FEATURES,
+                        "LEVEL",
+                        &[("1.0", &[]), ("1.8", &["MIX_Y0.L0", "MIX_Y0.L1"])],
+                    ),
+                ],
+                ..site(
+                    "MIX",
+                    Some("MIX_Y0"),
+                    WIRES,
+                    &[
+                        pin("I", "TAP", Input),
+                        pin("O", "TAP_OUT", Output),
+                        pin("I0", "MIX_I0", Input),
+                        pin("I1", "MIX_I1", Input),
+                    ],
+                )
+            },
+            Site {
+                settings: vec![clock_edge()],
+                ..site(
+                    "PAD",
+                    Some("PAD_Y0"),
+                    WIRES,
+                    &[pin("D", "MEET", Input), pin("Z", "PAD_OUT", Output)],
                 )
             },
         ],
@@ -207,7 +287,14 @@ pub fn file(version: FormatVersion) -> Vec<u8> {
             Tile {
                 name: "INT_X0Y0".to_owned(),
                 tile_type: 0,
-                sites: texts(&["TIEOFF_X0Y0", "BUFHCE_X1Y13", "SLICE_X2Y0", "SLICE_X3Y0"]),
+                sites: texts(&[
+                    "TIEOFF_X0Y0",
+                    "BUFHCE_X1Y13",
+                    "SLICE_X2Y0",
+                    "SLICE_X3Y0",
+                    "MIX_X0Y0",
+                    "PAD_X0Y0",
+                ]),
             },
         ],
         tile_types: vec![int(), half()],

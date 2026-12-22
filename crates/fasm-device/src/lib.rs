@@ -7,15 +7,20 @@
 mod compile;
 mod device;
 mod error;
+mod fault;
+mod flat;
 mod lift;
 mod names;
 mod repr;
 mod route;
+mod route_reader;
+mod words;
 
-pub use compile::{DesignError, Diagnostic, Fault, Occupancy, WireDriver, compile, occupy};
+pub use compile::{Occupancy, compile, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
+pub use fault::{DesignError, Diagnostic, Fault, TableEntry, Through, WireDriver};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
