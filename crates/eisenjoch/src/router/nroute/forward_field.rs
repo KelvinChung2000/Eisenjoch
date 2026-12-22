@@ -184,6 +184,13 @@ impl ForwardField {
             .get(node)
     }
 
+    /// Whether `node` is a tree wire. No other node lies at 0, since every
+    /// arc costs at least 1.
+    #[inline]
+    pub fn is_seed(&self, node: NodeId) -> bool {
+        self.label(node) == Some(0)
+    }
+
     /// Add canonical tree wires at distance 0. No label is F again until
     /// the next [`Self::settle_below`].
     pub fn grow(&mut self, ctx: &Context, wires: impl IntoIterator<Item = WireId>) {

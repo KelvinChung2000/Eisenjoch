@@ -870,6 +870,7 @@ impl PathCostModel for Dijkstra<'_> {
 fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     #[values(10, 300, 1_500)] source_rank: usize,
     #[values(1, 3, 6)] hops: usize,
+    #[values(1, 60)] tree_size: usize,
     #[values(false, true)] resumed: bool,
     #[values(false, true)] directed: bool,
     #[values(0.0, 0.99)] earlier_criticality: f64,
@@ -879,7 +880,14 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     let chipdb = ctx.chipdb();
     let mut state = nroute_state(&NRouteCfg::default());
     let (source, sink) = source_and_sink(&ctx, source_rank, hops);
-    let sources = wire_set(&[source]);
+    let tree = chipdb
+        .wires()
+        .filter(|&wire| chipdb.canonical_wire(wire) == wire && wire != sink)
+        .step_by(97);
+    let sources: FxHashSet<WireId> = std::iter::once(source)
+        .chain(tree)
+        .take(tree_size)
+        .collect();
     let bbox = full_device(&ctx);
     let penalty = floor_penalty(&state.cfg);
     let mut field = directed.then(|| field_of(&ctx, bbox, &sources));

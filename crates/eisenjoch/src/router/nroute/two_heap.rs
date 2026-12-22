@@ -3,6 +3,7 @@
 //! under g + d. An arrival at an unsettled node u costs at least
 //! g + K - pi(u) >= K + max(0, g - cap), where K is the reverse least key, so one
 //! group heap orders them by g. The reverse search settles while that bound leads.
+//! Sources the field holds wait outside both heaps, under g = 0, until settled.
 
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
@@ -104,6 +105,8 @@ struct Search<'a, M> {
     main: BinaryHeap<Ranked>,
     group: BinaryHeap<Reverse<(PathCost, NodeId)>>,
     visits: &'a mut Visits<Queue>,
+    /// Sources the reverse search has yet to settle, when a field holds them.
+    waiting_sources: usize,
     #[cfg(feature = "router-profile")]
     counters: super::profile::SearchCounters,
 }
@@ -128,9 +131,12 @@ impl<M: PathCostModel> Search<'_, M> {
         }
     }
 
-    /// The least g of an arrival still waiting in the group, dropping
-    /// entries a later arrival or a settle has replaced.
+    /// A lower bound on the g of every arrival still waiting for a settle,
+    /// dropping entries a later arrival or a settle has replaced.
     fn least_waiting_score(&mut self) -> Option<PathCost> {
+        if self.waiting_sources > 0 {
+            return Some(0);
+        }
         while let Some(&Reverse((score, node))) = self.group.peek() {
             let visit = self.visits.get(node).expect("a group entry has a visit");
             if visit.state == Queue::Group && visit.score() == score {
@@ -164,7 +170,10 @@ impl<M: PathCostModel> Search<'_, M> {
             {
                 self.counters.reverse_settled += 1;
             }
-            if let Some(visit) = self.visits.get_mut(node) {
+            if reverse.holds_source(node) {
+                self.waiting_sources -= 1;
+                self.start(node, distance);
+            } else if let Some(visit) = self.visits.get_mut(node) {
                 if std::mem::take(&mut visit.state) == Queue::Group {
                     let arrival = Arrival {
                         node,
@@ -179,6 +188,7 @@ impl<M: PathCostModel> Search<'_, M> {
                 }
             }
             if reverse.least_key() == Radius::Exhausted {
+                self.waiting_sources = 0;
                 for Reverse((_, node)) in self.group.drain() {
                     self.visits
                         .get_mut(node)
@@ -187,6 +197,22 @@ impl<M: PathCostModel> Search<'_, M> {
                 }
             }
         }
+    }
+
+    fn source_arrival(&self, node: NodeId) -> Arrival {
+        let wire = self.ctx.chipdb().routing_graph().wire(node);
+        Arrival {
+            node,
+            cost: self.model.source_cost(wire),
+            penalty: 0,
+        }
+    }
+
+    /// Queue the source at `node`, whose cost-to-go is `distance`.
+    fn start(&mut self, node: NodeId, distance: DelayT) {
+        let arrival = self.source_arrival(node);
+        self.record(arrival, None);
+        self.main.push(Ranked::new(arrival, distance));
     }
 
     fn expand(&mut self, reverse: &ReverseSearch, from: Arrival) {
@@ -199,7 +225,7 @@ impl<M: PathCostModel> Search<'_, M> {
             }
             for arc in arcs.iter() {
                 let PipArc { pip, node, .. } = arc;
-                if !ctx.check_pip_avail(pip) {
+                if reverse.holds_source(node) || !ctx.check_pip_avail(pip) {
                     continue;
                 }
                 let next = graph.wire(node);
@@ -283,6 +309,9 @@ fn search<M: PathCostModel>(
     let sink = cost_to_go.sink();
     #[cfg(feature = "router-profile")]
     let field_settles = field.as_deref().map_or(0, ForwardField::settles);
+    let settled_sources = field
+        .as_deref()
+        .map(|field| cost_to_go.settled_sources(ctx, sources, field));
     let mut reverse = cost_to_go.reverse_search(ctx, field);
     let graph = chipdb.routing_graph();
     let sink_node = graph.node(sink);
@@ -292,39 +321,49 @@ fn search<M: PathCostModel>(
         main: BinaryHeap::new(),
         group: BinaryHeap::new(),
         visits,
+        waiting_sources: 0,
         #[cfg(feature = "router-profile")]
         counters: super::profile::SearchCounters {
             source_estimate: PathCost::MAX,
             ..Default::default()
         },
     };
-    for &source in sources {
-        assert_eq!(
-            chipdb.canonical_wire(source),
-            source,
-            "source {source:?} is a canonical wire"
-        );
-        let arrival = Arrival {
-            node: graph.node(source),
-            cost: model.source_cost(source),
-            penalty: 0,
-        };
-        search.record(arrival, None);
-        #[cfg(feature = "router-profile")]
-        {
-            let estimate = match (reverse.reach(arrival.node), reverse.least_key()) {
-                (Reach::Settled(distance), _) => distance,
-                (Reach::BeyondRadius, Radius::Open(radius)) => radius,
-                (Reach::BeyondRadius, Radius::Exhausted) | (Reach::Unreachable, _) => {
-                    super::cost_to_go::UNREACHABLE
-                }
-            };
-            search.counters.source_estimate = search
-                .counters
-                .source_estimate
-                .min(PathCost::from(estimate));
+    match settled_sources {
+        Some(settled) => {
+            if reverse.least_key() != Radius::Exhausted {
+                search.waiting_sources = sources.len() - settled.len();
+            }
+            for (node, distance) in settled {
+                search.start(node, distance);
+            }
         }
-        search.offer(&reverse, arrival);
+        None => {
+            for &source in sources {
+                assert_eq!(
+                    chipdb.canonical_wire(source),
+                    source,
+                    "source {source:?} is a canonical wire"
+                );
+                let arrival = search.source_arrival(graph.node(source));
+                search.record(arrival, None);
+                search.offer(&reverse, arrival);
+            }
+        }
+    }
+    #[cfg(feature = "router-profile")]
+    {
+        let settled = search
+            .main
+            .iter()
+            .map(|ranked| ranked.estimate - ranked.arrival.cost);
+        let waiting = match reverse.least_key() {
+            Radius::Open(radius) => radius,
+            Radius::Exhausted => super::cost_to_go::UNREACHABLE,
+        };
+        search.counters.source_estimate = match settled.len() == sources.len() {
+            true => settled.min().unwrap_or(PathCost::MAX),
+            false => settled.min().unwrap_or(PathCost::MAX).min(waiting.into()),
+        };
     }
 
     let mut pops = 0usize;

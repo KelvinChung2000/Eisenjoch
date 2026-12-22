@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use rustc_hash::FxHashSet;
+
 use crate::chipdb::{NodeId, NodeMap, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
@@ -761,6 +763,25 @@ impl CostToGo {
         }
     }
 
+    /// The `sources` this cost-to-go has settled, with their distances. `field`
+    /// must hold exactly `sources`, all at 0.
+    pub fn settled_sources(
+        &self,
+        ctx: &Context,
+        sources: &FxHashSet<WireId>,
+        field: &ForwardField,
+    ) -> Vec<(NodeId, DelayT)> {
+        if self.settled.len() < sources.len() {
+            let settled = self.settled.iter();
+            return settled.filter(|&(node, _)| field.is_seed(node)).collect();
+        }
+        let graph = ctx.chipdb().routing_graph();
+        let nodes = sources.iter().map(|&source| graph.node(source));
+        nodes
+            .filter_map(|node| Some((node, self.settled.get(node)?)))
+            .collect()
+    }
+
     pub fn weight(&self) -> DelayWeight {
         self.weight
     }
@@ -878,6 +899,13 @@ pub struct ReverseSearch<'a> {
 impl ReverseSearch<'_> {
     pub fn bbox(&self) -> &BoundingBox {
         &self.cost_to_go.bbox
+    }
+
+    /// Whether the directing field holds `node` as a source.
+    #[inline]
+    pub fn holds_source(&self, node: NodeId) -> bool {
+        let field = self.potential.field.as_deref();
+        field.is_some_and(|field| field.is_seed(node))
     }
 
     /// The least key d + pi among the tentative labels. An unsettled node u
