@@ -1,5 +1,10 @@
 #[allow(
     dead_code,
+    reason = "each test program compiles this file, and not every one uses the grids"
+)]
+pub mod grid;
+#[allow(
+    dead_code,
     reason = "each test program compiles this file, and not every one uses the names"
 )]
 pub mod names;
@@ -8,6 +13,10 @@ pub mod names;
     reason = "each test program compiles this file and uses one of its two fabrics"
 )]
 pub mod source_first;
+#[allow(
+    dead_code,
+    reason = "each test program compiles this file, and not every one uses its grid"
+)]
 pub mod two_tile;
 
 use himbaechel_chipdb::chipdb::fabric::{FabricPip, FabricTileType};

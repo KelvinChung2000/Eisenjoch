@@ -565,6 +565,45 @@ impl Device {
         self.full_name(feature.tile, feature.index)
     }
 
+    /// The number of columns and of rows of the grid.
+    pub(crate) fn grid_size(&self) -> (i32, i32) {
+        (self.chipdb.width(), self.chipdb.height())
+    }
+
+    /// The column and the row of `tile` in the grid.
+    pub(crate) fn grid_place(&self, tile: TileId) -> (i32, i32) {
+        self.chipdb.tile_xy(tile.0 as i32)
+    }
+
+    pub(crate) fn tile_at(&self, column: i32, row: i32) -> Option<TileId> {
+        let (columns, rows) = self.grid_size();
+        let is_inside = (0..columns).contains(&column) && (0..rows).contains(&row);
+        is_inside.then(|| TileId(self.chipdb.tile_by_xy(column, row) as u32))
+    }
+
+    /// The tile of `site`, and the place of the site in it.
+    pub(crate) fn site_place(&self, site: SiteId) -> (TileId, u32) {
+        let place = self.site_places[site.0 as usize];
+        (TileId(place.tile), place.index)
+    }
+
+    pub(crate) fn site_in(&self, tile: TileId, index: u32) -> Option<SiteId> {
+        let has_site = (index as usize) < self.tile_data(tile).sites.len();
+        has_site.then(|| self.site_at(tile, index))
+    }
+
+    /// The wire of `tile` with the name of `wire`.
+    pub(crate) fn same_wire(&self, wire: WireId, tile: TileId) -> Option<WireId> {
+        if self.tile_type(wire_tile(wire)).chip_type == self.tile_type(tile).chip_type {
+            return Some(WireId::new(tile.0 as i32, wire.index()));
+        }
+        self.wire(tile, self.chipdb.wire_name(wire)).ok()
+    }
+
+    pub(crate) fn tile_of(&self, wire: WireId) -> TileId {
+        wire_tile(wire)
+    }
+
     pub(crate) fn tile_name(&self, tile: TileId) -> &str {
         &self.tile_data(tile).name
     }
@@ -596,15 +635,22 @@ impl Device {
 
     /// The wire at the pin called `name` of `site`.
     pub fn pin(&self, site: SiteId, name: &str) -> Result<WireId, DeviceError> {
+        Ok(self.pin_and_direction(site, name)?.0)
+    }
+
+    pub(crate) fn pin_and_direction(
+        &self,
+        site: SiteId,
+        name: &str,
+    ) -> Result<(WireId, PinDirection), DeviceError> {
         let (tile, data) = self.site_data(site);
-        data.pins
-            .iter()
-            .find(|pin| pin.name == name)
-            .map(|pin| WireId::new(tile.0 as i32, pin.wire as i32))
-            .ok_or_else(|| DeviceError::UnknownPin {
-                site: self.site_name(site).to_owned(),
-                name: name.to_owned(),
-            })
+        let pin = data.pins.iter().find(|pin| pin.name == name);
+        let pin = pin.ok_or_else(|| DeviceError::UnknownPin {
+            site: self.site_name(site).to_owned(),
+            name: name.to_owned(),
+        })?;
+        let wire = WireId::new(tile.0 as i32, pin.wire as i32);
+        Ok((wire, pin.direction.into()))
     }
 
     pub fn luts(&self, site: SiteId) -> &[Lut] {

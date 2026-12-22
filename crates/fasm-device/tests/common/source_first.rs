@@ -1,3 +1,4 @@
+use super::grid::Grid;
 use super::{
     FeatureRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, lut, named,
     options, pin, pip, position, site, texts, unnamed, word,
@@ -126,11 +127,15 @@ fn chip_data(version: FormatVersion, rows: &Rows) -> Vec<u8> {
     .to_bytes(version)
 }
 
+fn tile_sites(tile: &str, sites: &[&str]) -> Vec<String> {
+    sites.iter().map(|site| format!("{tile}.{site}")).collect()
+}
+
 fn tile(name: &str, sites: &[&str]) -> Tile {
     Tile {
         name: name.to_owned(),
         tile_type: 0,
-        sites: sites.iter().map(|site| format!("{name}.{site}")).collect(),
+        sites: tile_sites(name, sites),
     }
 }
 
@@ -214,16 +219,40 @@ pub fn file(version: FormatVersion) -> Vec<u8> {
 
 /// The fabric of [`file`] with a `MIX` and a `PAD` site in each tile, as `two_tile` has.
 pub fn file_with_pads(version: FormatVersion) -> Vec<u8> {
-    let rows = Rows {
+    named_file(version, &rows_with_pads())
+}
+
+/// Six tiles in a row, the inner ones with the names of [`file_with_pads`].
+pub fn grid(version: FormatVersion) -> Vec<u8> {
+    let rows = rows_with_pads();
+    let tile_names = ["X0Y0", "X1Y0", "X2Y0", "X3Y0", "X4Y0", "X5Y0"];
+    let sites = |tile: usize| tile_sites(tile_names[tile], &SITES_WITH_PADS);
+    let knobs = tile_sites(tile_names[5], &["K0", "K1", "K2"]);
+    Grid {
+        is_row: true,
+        part: "part-b",
+        wires: &rows.wires,
+        pips: &rows.pips,
+        inner: tile_type(&rows),
+        twins: &[["TWIN0", "TWIN1"]],
+        tile_names,
+        sites: [vec![], sites(1), sites(2), sites(3), sites(4), knobs],
+    }
+    .file(version)
+}
+
+const SITES_WITH_PADS: [&str; 4] = ["A", "A.FF", "M", "P"];
+
+fn rows_with_pads() -> Rows {
+    Rows {
         wires: [WIRES, PAD_WIRES].concat(),
         pips: [PIPS, PAD_PIPS].concat(),
         features: [FEATURES, PAD_FEATURES].concat(),
         has_pads: true,
-    };
-    named_file(version, &rows)
+    }
 }
 
-fn named_file(version: FormatVersion, rows: &Rows) -> Vec<u8> {
+fn tile_type(rows: &Rows) -> TileType {
     let Rows {
         wires, features, ..
     } = rows;
@@ -263,21 +292,24 @@ fn named_file(version: FormatVersion, rows: &Rows) -> Vec<u8> {
             )
         },
     ];
-    let mut site_names = vec!["A", "A.FF"];
     if rows.has_pads {
         sites.extend(pad_sites(rows));
-        site_names.extend(["M", "P"]);
     }
+    TileType {
+        chip_type: 0,
+        pips: fasm_pips(&rows.pips, features),
+        sites,
+        features: fasm_features(features),
+    }
+}
+
+fn named_file(version: FormatVersion, rows: &Rows) -> Vec<u8> {
+    let site_names = &SITES_WITH_PADS[..if rows.has_pads { 4 } else { 2 }];
     let section = FasmSection {
         known_ids: texts(&["LOGIC", "OUT"]),
         parts: texts(&["part-a", "part-b"]),
-        tiles: vec![tile("X0Y0", &site_names), tile("X1Y0", &site_names)],
-        tile_types: vec![TileType {
-            chip_type: 0,
-            pips: fasm_pips(&rows.pips, features),
-            sites,
-            features: fasm_features(features),
-        }],
+        tiles: vec![tile("X0Y0", site_names), tile("X1Y0", site_names)],
+        tile_types: vec![tile_type(rows)],
     };
     with_fasm_section(&chip_data(version, rows), &section).expect("the names fit the chip data")
 }

@@ -1,3 +1,4 @@
+use super::grid::Grid;
 use super::{
     FeatureRow, PinRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, lut,
     named, options, pin, pip, position, site, texts, unnamed, word,
@@ -338,4 +339,39 @@ pub fn file(version: FormatVersion) -> Vec<u8> {
         tile_types: vec![int(), half()],
     };
     with_fasm_section(&chip_data(version), &section).expect("the names fit the chip data")
+}
+
+/// Six tiles in a column, the inner ones with the names of `INT_X0Y0`.
+pub fn grid(version: FormatVersion) -> Vec<u8> {
+    let sites = |tile: usize| {
+        [
+            "TIEOFF_X0",
+            "BUFHCE_X1",
+            "SLICE_X2",
+            "SLICE_X3",
+            "MIX_X0",
+            "PAD_X0",
+        ]
+        .map(|site| format!("{site}Y{tile}"))
+        .to_vec()
+    };
+    let knobs = (0..5).map(|x| format!("KNOB_X{x}Y5")).collect();
+    Grid {
+        is_row: false,
+        part: "part-1",
+        wires: WIRES,
+        pips: PIPS,
+        inner: int(),
+        twins: &[["TWIN0", "TWIN1"], ["GND", "STRAP"]],
+        tile_names: [
+            "EDGE_X0Y0",
+            "INT_X0Y1",
+            "INT_X0Y2",
+            "INT_X0Y3",
+            "INT_X0Y4",
+            "ODD_X0Y5",
+        ],
+        sites: [vec![], sites(1), sites(2), sites(3), sites(4), knobs],
+    }
+    .file(version)
 }
