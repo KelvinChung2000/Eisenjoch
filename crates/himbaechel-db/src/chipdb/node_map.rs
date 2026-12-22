@@ -36,8 +36,8 @@ pub struct NodeMap<V> {
     epoch: u32,
     nodes: usize,
     directory: Box<[PageRef]>,
-    /// Handed out in order, so the pages never used stay at the end.
-    pages: Box<[Page<V>]>,
+    /// The pages claimed since the reset, then those left from longer searches.
+    pages: Vec<Page<V>>,
     claimed: usize,
 }
 
@@ -47,19 +47,19 @@ impl<V> Default for NodeMap<V> {
             epoch: 0,
             nodes: 0,
             directory: Box::default(),
-            pages: Box::default(),
+            pages: Vec::new(),
             claimed: 0,
         }
     }
 }
 
 impl<V: Copy + FromZeros> NodeMap<V> {
-    /// Forget every value and make room for nodes `0..nodes`. The pages are
-    /// allocated zeroed, so one never claimed costs no resident memory.
+    /// Forget every value and make room for nodes `0..nodes`. Only the directory
+    /// takes memory for every node; pages are kept for the next search.
     pub fn reset(&mut self, nodes: usize) {
         if self.nodes != nodes {
-            self.directory = zeroed(nodes.div_ceil(PAGE));
-            self.pages = zeroed(nodes.div_ceil(PAGE));
+            self.directory = <[PageRef]>::new_box_zeroed_with_elems(nodes.div_ceil(PAGE))
+                .expect("the page directory fits in memory");
             self.nodes = nodes;
             self.epoch = 0;
         }
@@ -108,17 +108,16 @@ impl<V: Copy + FromZeros> NodeMap<V> {
     fn claim(&mut self, node: NodeId) -> usize {
         let page = self.claimed;
         self.claimed += 1;
-        self.pages[page].present = [0; 2];
+        match self.pages.get_mut(page) {
+            Some(page) => page.present = [0; 2],
+            None => self.pages.push(Page::new_zeroed()),
+        }
         self.directory[node.index() / PAGE] = PageRef {
             epoch: self.epoch,
             page: u32::try_from(page).expect("a page index fits in u32"),
         };
         page
     }
-}
-
-fn zeroed<T: FromZeros>(len: usize) -> Box<[T]> {
-    <[T]>::new_box_zeroed_with_elems(len).expect("one slot per routing node fits in memory")
 }
 
 #[cfg(test)]
@@ -155,7 +154,7 @@ mod tests {
                 .flat_map(|page| (0..PAGE).map(move |slot| (page, slot)))
                 .filter(|&(page, slot)| map.get(node(page, slot)).is_some());
             assert!(held.eq([(page, page), (page, 64 + page)]));
-            assert_eq!(map.claimed, 1);
+            assert_eq!(map.pages.len(), 1);
         }
     }
 }
