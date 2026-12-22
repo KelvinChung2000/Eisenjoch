@@ -163,6 +163,9 @@ impl<M: PathCostModel> Search<'_, M> {
 
     fn settle_while_group_leads(&mut self, reverse: &mut ReverseSearch) {
         while self.group_leads(reverse) {
+            if reverse.tighten() {
+                continue;
+            }
             let (node, distance) = reverse
                 .settle_next()
                 .expect("the group waits only while the radius is open");
