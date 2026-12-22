@@ -1,68 +1,124 @@
-//! Search labels keyed by routing node: one slot per node, stamped with the
-//! epoch that wrote it, so a search forgets every label by starting an epoch.
+//! Search labels keyed by routing node, on pages claimed when first written. A
+//! new epoch disowns every page, so a search forgets its labels in constant time.
 
 use zerocopy::FromZeros;
 
 use super::graph::NodeId;
 
+/// Nodes on one page, one bit of `Page::present` each.
+const PAGE: usize = u64::BITS as usize * 2;
+
 #[derive(Clone, Copy, Debug, FromZeros)]
 #[repr(C)]
-struct Slot<V> {
+struct PageRef {
     epoch: u32,
-    value: V,
+    page: u32,
 }
 
-/// A map from [`NodeId`] to `V` with constant-time lookup and clearing.
+#[derive(Debug, FromZeros)]
+#[repr(C)]
+struct Page<V> {
+    present: [u64; 2],
+    values: [V; PAGE],
+}
+
+impl<V> Page<V> {
+    #[inline]
+    fn has(&self, slot: usize) -> bool {
+        self.present[slot / 64] >> (slot % 64) & 1 != 0
+    }
+}
+
+/// A map from [`NodeId`] to `V` with constant-time lookup and clearing. Its
+/// resident memory follows the most pages written between two resets.
 #[derive(Debug)]
 pub struct NodeMap<V> {
     epoch: u32,
-    slots: Box<[Slot<V>]>,
+    nodes: usize,
+    directory: Box<[PageRef]>,
+    /// Handed out in order, so the pages never used stay at the end.
+    pages: Box<[Page<V>]>,
+    claimed: usize,
 }
 
 impl<V> Default for NodeMap<V> {
     fn default() -> Self {
         Self {
             epoch: 0,
-            slots: Box::default(),
+            nodes: 0,
+            directory: Box::default(),
+            pages: Box::default(),
+            claimed: 0,
         }
     }
 }
 
 impl<V: Copy + FromZeros> NodeMap<V> {
-    /// Forget every value and make room for nodes `0..nodes`. The slots are
-    /// allocated zeroed, so a node never written costs no resident memory.
+    /// Forget every value and make room for nodes `0..nodes`. The pages are
+    /// allocated zeroed, so one never claimed costs no resident memory.
     pub fn reset(&mut self, nodes: usize) {
-        if self.slots.len() != nodes {
-            self.slots = <[Slot<V>]>::new_box_zeroed_with_elems(nodes)
-                .expect("one slot per routing node fits in memory");
+        if self.nodes != nodes {
+            self.directory = zeroed(nodes.div_ceil(PAGE));
+            self.pages = zeroed(nodes.div_ceil(PAGE));
+            self.nodes = nodes;
             self.epoch = 0;
         }
+        self.claimed = 0;
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
-            self.slots.zero();
+            self.directory.zero();
             self.epoch = 1;
         }
     }
 
     #[inline]
+    fn page(&self, node: NodeId) -> Option<usize> {
+        let entry = self.directory[node.index() / PAGE];
+        (entry.epoch == self.epoch).then_some(entry.page as usize)
+    }
+
+    #[inline]
     pub fn get(&self, node: NodeId) -> Option<&V> {
-        let slot = &self.slots[node.index()];
-        (slot.epoch == self.epoch).then_some(&slot.value)
+        let page = &self.pages[self.page(node)?];
+        let slot = node.index() % PAGE;
+        page.has(slot).then(|| &page.values[slot])
     }
 
     #[inline]
     pub fn get_mut(&mut self, node: NodeId) -> Option<&mut V> {
-        let slot = &mut self.slots[node.index()];
-        (slot.epoch == self.epoch).then_some(&mut slot.value)
+        let page = self.page(node)?;
+        let page = &mut self.pages[page];
+        let slot = node.index() % PAGE;
+        page.has(slot).then(|| &mut page.values[slot])
     }
 
     #[inline]
     pub fn insert(&mut self, node: NodeId, value: V) {
-        self.slots[node.index()] = Slot {
-            epoch: self.epoch,
-            value,
+        let page = match self.page(node) {
+            Some(page) => page,
+            None => self.claim(node),
         };
+        let page = &mut self.pages[page];
+        let slot = node.index() % PAGE;
+        page.present[slot / 64] |= 1 << (slot % 64);
+        page.values[slot] = value;
     }
+
+    #[cold]
+    fn claim(&mut self, node: NodeId) -> usize {
+        let page = self.claimed;
+        self.claimed += 1;
+        self.pages[page].present = [0; 2];
+        self.directory[node.index() / PAGE] = PageRef {
+            epoch: self.epoch,
+            page: u32::try_from(page).expect("a page index fits in u32"),
+        };
+        page
+    }
+}
+
+fn zeroed<T: FromZeros>(len: usize) -> Box<[T]> {
+    <[T]>::new_box_zeroed_with_elems(len).expect("one slot per routing node fits in memory")
 }
 
 #[cfg(test)]
@@ -84,5 +140,22 @@ mod tests {
         map.epoch = u32::MAX;
         map.reset(2);
         assert_eq!(map.get(node), None);
+    }
+
+    #[test]
+    fn a_reused_page_holds_only_what_the_new_epoch_wrote() {
+        let node = |page: usize, slot: usize| NodeId::from_raw((page * PAGE + slot) as u32);
+        let mut map: NodeMap<usize> = NodeMap::default();
+        for page in 0..4 {
+            map.reset(4 * PAGE);
+            for slot in [page, 64 + page] {
+                map.insert(node(page, slot), slot);
+            }
+            let held = (0..4)
+                .flat_map(|page| (0..PAGE).map(move |slot| (page, slot)))
+                .filter(|&(page, slot)| map.get(node(page, slot)).is_some());
+            assert!(held.eq([(page, page), (page, 64 + page)]));
+            assert_eq!(map.claimed, 1);
+        }
     }
 }
