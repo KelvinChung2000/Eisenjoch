@@ -1,10 +1,11 @@
 use crate::names::NameIndex;
 use crate::{
-    Constant, DeviceError, LoadError, Origin, PinDirection, PipKind, PipName, SetFeature,
+    Constant, DeviceError, LoadError, NameKind, Origin, PinDirection, PipKind, PipName, SetFeature,
     SiteFeature, SitePin, Target, Unsupported,
 };
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection};
+use std::iter;
 use std::path::Path;
 
 /// A tile, by its place in the chip database.
@@ -106,6 +107,41 @@ fn section_site_name(section: &FasmSection, place: SitePlace) -> &str {
     &section.tiles[place.tile as usize].sites[place.index as usize]
 }
 
+fn unwritable_name<'d>(
+    chipdb: &'d ChipDb,
+    section: &'d FasmSection,
+) -> Option<(NameKind, &'d str)> {
+    let of_tiles = section.tiles.iter().flat_map(|tile| {
+        let sites = tile.sites.iter().map(|site| (NameKind::Site, &**site));
+        iter::once((NameKind::Tile, &*tile.name)).chain(sites)
+    });
+    let of_sites = section
+        .tile_types
+        .iter()
+        .flat_map(|tile_type| &tile_type.sites)
+        .flat_map(|site| {
+            let pins = site.pins.iter().map(|pin| (NameKind::Pin, &*pin.name));
+            iter::once((NameKind::SiteType, &*site.site_type)).chain(pins)
+        });
+    let of_pips = section.tile_types.iter().flat_map(|tile_type| {
+        let chip_type = tile_type.chip_type;
+        let chip_pips = chipdb.tile_type_by_index(chip_type as i32).pips.get();
+        iter::zip(&tile_type.pips, chip_pips)
+            .filter(|(pip, _)| pip.is_some())
+            .flat_map(|(_, chip_pip)| [chip_pip.src_wire, chip_pip.dst_wire])
+            .map(move |wire| {
+                (
+                    NameKind::Wire,
+                    chip_wire_name(chipdb, chip_type, wire as u32),
+                )
+            })
+    });
+    of_tiles
+        .chain(of_sites)
+        .chain(of_pips)
+        .find(|(kind, name)| !kind.accepts(name))
+}
+
 impl Device {
     /// Reads the chip database at `path`.
     pub fn open(path: &Path) -> Result<Self, LoadError> {
@@ -133,6 +169,13 @@ impl Device {
         let Some(section) = chipdb.fasm() else {
             return Err(LoadError::NoFasmSection { origin });
         };
+        if let Some((kind, name)) = unwritable_name(&chipdb, section) {
+            return Err(LoadError::UnwritableName {
+                origin,
+                kind,
+                name: name.to_owned(),
+            });
+        }
 
         let mut first_sites = Vec::with_capacity(section.tiles.len());
         let mut site_places = Vec::new();

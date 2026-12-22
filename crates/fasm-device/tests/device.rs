@@ -1,8 +1,9 @@
 use fasm_device::{
-    Constant, Device, DeviceError, LoadError, NodeId, PipId, PipKind, SetFeature, Target,
+    Constant, Device, DeviceError, LoadError, NameKind, NodeId, PipId, PipKind, SetFeature, Target,
 };
-use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricTileType};
+use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
+use himbaechel_chipdb::fasm_section::{self, FasmSection, with_fasm_section};
 use rstest::{fixture, rstest};
 use std::path::Path;
 
@@ -326,4 +327,114 @@ fn file_without_fasm_names_is_rejected(#[case] known_ids: &[&str]) {
             format!("{name} has no FASM section. Regenerate it with FASM names.")
         );
     }
+}
+
+/// One tile with a site on `source` and `destination`. FASM names the PIP between them, and
+/// not the PIP from `inside`.
+struct Names {
+    tile: &'static str,
+    site: &'static str,
+    site_type: &'static str,
+    pin: &'static str,
+    source: &'static str,
+    destination: &'static str,
+    inside: &'static str,
+}
+
+const NAMES: Names = Names {
+    tile: "X1Y2",
+    site: "X1Y2.A.FF",
+    site_type: "FF",
+    pin: "D",
+    source: "IN",
+    destination: "OUT",
+    inside: "$UserCLK",
+};
+
+impl Names {
+    fn load(&self) -> Result<Device, LoadError> {
+        let pip = |source| FabricPip {
+            source,
+            destination: 1,
+        };
+        let chip_data = Fabric {
+            tile_types: vec![FabricTileType {
+                name: "LOGIC".to_owned(),
+                wires: [self.source, self.destination, self.inside]
+                    .map(str::to_owned)
+                    .to_vec(),
+                pips: vec![pip(0), pip(2)],
+                ..FabricTileType::default()
+            }],
+            grid: vec![vec![0]],
+            ..Fabric::default()
+        }
+        .to_bytes(FormatVersion::V6);
+        let section = FasmSection {
+            known_ids: vec![],
+            parts: vec!["part-1".to_owned()],
+            tiles: vec![fasm_section::Tile {
+                name: self.tile.to_owned(),
+                tile_type: 0,
+                sites: vec![self.site.to_owned()],
+            }],
+            tile_types: vec![fasm_section::TileType {
+                chip_type: 0,
+                pips: vec![
+                    Some(fasm_section::Pip {
+                        kind: fasm_section::PipKind::Always,
+                        elsewhere: false,
+                        through: None,
+                        feature: None,
+                        needs: vec![],
+                    }),
+                    None,
+                ],
+                sites: vec![fasm_section::Site {
+                    site_type: self.site_type.to_owned(),
+                    prefix: None,
+                    pins: vec![fasm_section::Pin {
+                        name: self.pin.to_owned(),
+                        wire: 0,
+                        direction: fasm_section::PinDirection::Input,
+                        constant: None,
+                    }],
+                }],
+                features: vec![],
+            }],
+        };
+        Device::from_bytes(&with_fasm_section(&chip_data, &section).unwrap())
+    }
+}
+
+#[test]
+fn wire_that_no_nameable_pip_touches_can_have_any_name() {
+    let device = NAMES.load().unwrap();
+    let tile = device.tile(NAMES.tile).unwrap();
+    assert!(device.wire(tile, NAMES.inside).is_ok());
+}
+
+#[rstest]
+#[case::tile(Names { tile: "X1.Y2", ..NAMES }, NameKind::Tile, "X1.Y2")]
+#[case::site(Names { site: "X1Y2.0", ..NAMES }, NameKind::Site, "X1Y2.0")]
+#[case::site_type(Names { site_type: "LUT-4", ..NAMES }, NameKind::SiteType, "LUT-4")]
+#[case::pin(Names { pin: "I[0]", ..NAMES }, NameKind::Pin, "I[0]")]
+#[case::source(Names { source: "0IN", ..NAMES }, NameKind::Wire, "0IN")]
+#[case::destination(Names { destination: "A.OUT", ..NAMES }, NameKind::Wire, "A.OUT")]
+fn name_that_fasmpp_cannot_write_is_rejected(
+    #[case] names: Names,
+    #[case] expected: NameKind,
+    #[case] text: &str,
+) {
+    let Err(error) = names.load() else {
+        panic!("a device with the {expected} name {text} loaded");
+    };
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the chip database: FASM++ cannot write the {expected} name '{text}'. A name starts \
+             with a letter and has only letters, digits and '_'. A site name can join such names \
+             with dots. Correct the chip database generator."
+        )
+    );
 }

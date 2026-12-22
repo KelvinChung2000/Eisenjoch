@@ -14,7 +14,7 @@ mod route;
 
 pub use compile::{DesignError, Diagnostic, Fault, Occupancy, WireDriver, compile, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
-pub use error::{DeviceError, LoadError, Origin, Unsupported};
+pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};

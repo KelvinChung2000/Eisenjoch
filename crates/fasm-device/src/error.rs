@@ -20,6 +20,37 @@ impl Display for Origin {
     }
 }
 
+/// What a name in a chip database belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    Tile,
+    Site,
+    SiteType,
+    Pin,
+    Wire,
+}
+
+impl NameKind {
+    pub(crate) fn accepts(self, name: &str) -> bool {
+        match self {
+            Self::Site => fasm::is_site_name(name),
+            Self::Tile | Self::SiteType | Self::Pin | Self::Wire => fasm::is_name(name),
+        }
+    }
+}
+
+impl Display for NameKind {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Tile => "tile",
+            Self::Site => "site",
+            Self::SiteType => "site type",
+            Self::Pin => "pin",
+            Self::Wire => "wire",
+        })
+    }
+}
+
 /// A chip database that gives no device.
 #[derive(Debug, Error)]
 pub enum LoadError {
@@ -27,6 +58,17 @@ pub enum LoadError {
     ChipDb { origin: Origin, source: ChipDbError },
     #[error("{origin} has no FASM section. Regenerate it with FASM names.")]
     NoFasmSection { origin: Origin },
+    #[error(
+        "{origin}: FASM++ cannot write the {kind} name {}. A name starts with a letter and has \
+         only letters, digits and '_'. A site name can join such names with dots. Correct the \
+         chip database generator.",
+        Repr(.name)
+    )]
+    UnwritableName {
+        origin: Origin,
+        kind: NameKind,
+        name: String,
+    },
 }
 
 /// A query that the device cannot answer. The text matches fasm-toolkit's Python
