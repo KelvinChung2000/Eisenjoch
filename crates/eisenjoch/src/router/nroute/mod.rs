@@ -18,7 +18,7 @@ use crate::metrics::{compute_bbox, BoundingBox};
 use crate::netlist::NetId;
 use crate::sta::{
     ClasslessPips, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
-    NetSink, PlacedEstimate, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
+    NetSink, PlacedEstimate, SlackSummary, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1348,6 +1348,8 @@ struct TimingDriven {
     cfg: TimingDrivenCfg,
     model: InterconnectModel,
     session: StaSession,
+    /// Setup with every connection at the least delay its placement allows.
+    setup_bound: SlackSummary,
     pins: FxHashMap<NetId, Vec<SinkPin>>,
     routed: FxHashSet<NetId>,
 }
@@ -1375,6 +1377,7 @@ impl TimingDriven {
         Ok(Self {
             cfg,
             model,
+            setup_bound: session.setup_summary(),
             session,
             pins,
             routed: FxHashSet::default(),

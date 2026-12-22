@@ -54,6 +54,10 @@ enum SetupStage {
     WorstPath,
 }
 
+/// Setup repair stops once ideal routes would recover less than this share of
+/// the worst and of the total violation.
+const LEAST_RECOVERABLE_SHARE: f64 = 0.01;
+
 struct Repair<'a> {
     ctx: &'a Context,
     cfg: &'a NRouteCfg,
@@ -115,6 +119,14 @@ impl Repair<'_> {
         self.timing.session.setup_summary()
     }
 
+    /// Whether routes at their least delay would recover a worthwhile share of
+    /// the violation in `setup`.
+    fn setup_is_recoverable(&self, setup: SlackSummary) -> bool {
+        let bound = self.timing.setup_bound;
+        bound.wns_ns - setup.wns_ns > -LEAST_RECOVERABLE_SHARE * setup.wns_ns
+            || bound.tns_ns - setup.tns_ns > -LEAST_RECOVERABLE_SHARE * setup.tns_ns
+    }
+
     fn hold(&self) -> SlackSummary {
         self.timing.session.hold_summary()
     }
@@ -135,7 +147,10 @@ impl Repair<'_> {
         let mut undone_in_a_row = 0;
         for _ in 0..self.timing.cfg.setup_repair_passes {
             let before = self.setup();
-            if before.is_met() || undone_in_a_row == MAX_UNDONE_IN_A_ROW {
+            if before.is_met()
+                || !self.setup_is_recoverable(before)
+                || undone_in_a_row == MAX_UNDONE_IN_A_ROW
+            {
                 break;
             }
             let legality = match self.reroute_for_setup(stage) {
