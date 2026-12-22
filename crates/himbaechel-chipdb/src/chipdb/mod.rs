@@ -49,7 +49,11 @@ pub enum ChipDbError {
          load with the uarch's constids.inc (or none, for a database built with known_id_count=0), \
          or put its entries in the known IDs of the FASM section"
     )]
-    KnownConstidMismatch { db_count: i32, supplied: i32 },
+    KnownConstidMismatch {
+        db_count: i32,
+        supplied: i32,
+        has_fasm_section: bool,
+    },
     #[error(
         "the supplied constids and the known IDs of the FASM section differ from id {id} on. \
          Load the chip database without known constids, or regenerate its FASM section."

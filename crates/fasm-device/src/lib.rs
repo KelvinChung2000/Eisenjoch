@@ -3,16 +3,21 @@
 //!
 //! [`Routing`] covers tiles, wires, PIPs and nodes, and [`Sites`] adds sites. Each
 //! device picks its own ID types, so a place-and-route tool keeps its IDs.
+//! [`Device`] is the one that a chip database with FASM names gives.
 
 mod compile;
+mod device;
 mod error;
 mod lift;
+mod names;
 mod repr;
 mod route;
 
 pub use compile::{DesignError, Diagnostic, Fault, Occupancy, WireDriver, compile, occupy};
-pub use error::{DeviceError, Unsupported};
+pub use device::{Device, NodeId, SiteId, TileId};
+pub use error::{DeviceError, LoadError, Origin, Unsupported};
 pub use fasm::{Constant, PipName, SetFeature};
+pub use himbaechel_chipdb::chipdb::{PipId, WireId};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};

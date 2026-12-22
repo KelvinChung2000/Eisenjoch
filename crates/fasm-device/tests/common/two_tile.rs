@@ -1,0 +1,166 @@
+use super::{
+    FeatureRow, PinRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, named,
+    pin, pip, position, site, texts, unnamed,
+};
+use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
+use himbaechel_chipdb::fasm_section::PinDirection::{Input, Output};
+use himbaechel_chipdb::fasm_section::PipKind::{Always, Default, Hint, Programmable, Undocumented};
+use himbaechel_chipdb::fasm_section::{Constant, FasmSection, Tile, TileType, with_fasm_section};
+
+const WIRES: &[&str] = &[
+    "A", "B", "C", "GND", "VCC", "LONG0", "LONG1", "CLK_IN", "CLK_OUT", "SPINE", "LUT_IN",
+    "LUT_OUT",
+];
+
+const BUFHCE: u32 = 1;
+const SECOND_SLICE: u32 = 3;
+
+const PIPS: &[PipRow] = &[
+    pip("A", "B", named(Programmable, "B.A")),
+    pip("B", "C", named(Always, "C.B")),
+    pip("VCC", "B", named(Default, "B.VCC")),
+    pip("GND", "B", named(Programmable, "B.GND")),
+    pip("A", "C", named(Hint, "C.A")),
+    pip("VCC", "C", unnamed(Undocumented)),
+    pip("LONG0", "LONG1", named(Programmable, "LONG1.LONG0")),
+    pip("LONG1", "LONG0", named(Programmable, "LONG0.LONG1")),
+    pip(
+        "CLK_IN",
+        "CLK_OUT",
+        PipFasm {
+            through: Some(BUFHCE),
+            needs: &["BUFHCE.BUFHCE_X1Y1.IN_USE", "BUFHCE.BUFHCE_X1Y1.ZINV_CE"],
+            ..unnamed(Programmable)
+        },
+    ),
+    pip(
+        "LUT_IN",
+        "LUT_OUT",
+        PipFasm {
+            through: Some(SECOND_SLICE),
+            ..unnamed(Undocumented)
+        },
+    ),
+    pip("LUT_OUT", "CLK_IN", named(Always, "CLK_IN.LUT_OUT")),
+    pip("CLK_OUT", "SPINE", named(Programmable, "SPINE.CLK_OUT")),
+];
+
+const FF_ZINI: FeatureRow = feature("FF.ZINI", 1, &[(0, 40, true)]);
+
+const INT_FEATURES: &[FeatureRow] = &[
+    feature("B.A", 1, &[(0, 1, true), (0, 2, false)]),
+    feature("B.GND", 1, &[(0, 7, true)]),
+    feature("LONG1.LONG0", 1, &[(0, 3, true)]),
+    feature("LONG0.LONG1", 1, &[(0, 4, true)]),
+    feature("SPINE.CLK_OUT", 1, &[(0, 13, true)]),
+    feature("LUT.INIT", 2, &[(0, 5, true), (1, 6, true)]),
+    FF_ZINI,
+    feature("SLICEL_X0.AFF.ZINI", 1, &[(0, 8, true)]),
+    feature("SLICEL_X1.ALUT.INIT", 2, &[(0, 9, true), (1, 10, true)]),
+    feature("BUFHCE.BUFHCE_X1Y1.IN_USE", 1, &[(0, 11, true)]),
+    feature("BUFHCE.BUFHCE_X1Y1.ZINV_CE", 1, &[(0, 12, true)]),
+    feature("C.B", 1, &[]),
+    feature("B.VCC", 1, &[]),
+    feature("C.A", 1, &[]),
+    feature("CLK_IN.LUT_OUT", 1, &[]),
+];
+
+fn chip_data() -> Vec<u8> {
+    let wire = |name| position(WIRES.iter().copied(), name);
+    let (half, int) = (0, 1);
+    Fabric {
+        known_ids: vec![],
+        tile_types: vec![chip_tile_type("INT", WIRES, PIPS)],
+        grid: vec![vec![0], vec![0]],
+        nodes: vec![vec![
+            FabricWire {
+                tile: half,
+                wire: wire("LONG0"),
+            },
+            FabricWire {
+                tile: int,
+                wire: wire("LONG1"),
+            },
+        ]],
+    }
+    .to_bytes()
+}
+
+fn int() -> TileType {
+    let tie_off = |name, wire, constant| PinRow {
+        constant: Some(constant),
+        ..pin(name, wire, Output)
+    };
+    TileType {
+        chip_type: 0,
+        pips: fasm_pips(PIPS, INT_FEATURES),
+        sites: vec![
+            site(
+                "TIEOFF",
+                None,
+                WIRES,
+                &[
+                    tie_off("HARD0", "GND", Constant::Gnd),
+                    tie_off("HARD1", "VCC", Constant::Vcc),
+                ],
+            ),
+            site(
+                "BUFHCE",
+                Some("BUFHCE.BUFHCE_X1Y1"),
+                WIRES,
+                &[pin("I", "CLK_IN", Input), pin("O", "CLK_OUT", Output)],
+            ),
+            site(
+                "SLICEL",
+                Some("SLICEL_X0"),
+                WIRES,
+                &[pin("AQ", "A", Output)],
+            ),
+            site(
+                "SLICEL",
+                Some("SLICEL_X1"),
+                WIRES,
+                &[
+                    pin("AX", "C", Input),
+                    pin("A1", "LUT_IN", Input),
+                    pin("A", "LUT_OUT", Output),
+                ],
+            ),
+        ],
+        features: fasm_features(INT_FEATURES),
+    }
+}
+
+fn half() -> TileType {
+    let undocumented = |row: &PipRow| pip(row.source, row.destination, unnamed(Undocumented));
+    let pips: Vec<_> = PIPS.iter().map(undocumented).collect();
+    TileType {
+        chip_type: 0,
+        pips: fasm_pips(&pips, &[]),
+        sites: vec![],
+        features: fasm_features(&[FF_ZINI]),
+    }
+}
+
+/// Two tiles of one chip tile type. `HALF_X0Y1` has almost none of the features of
+/// `INT_X0Y0`, so it has a FASM tile type of its own.
+pub fn file() -> Vec<u8> {
+    let section = FasmSection {
+        known_ids: vec![],
+        parts: texts(&["part-1"]),
+        tiles: vec![
+            Tile {
+                name: "HALF_X0Y1".to_owned(),
+                tile_type: 1,
+                sites: vec![],
+            },
+            Tile {
+                name: "INT_X0Y0".to_owned(),
+                tile_type: 0,
+                sites: texts(&["TIEOFF_X0Y0", "BUFHCE_X1Y13", "SLICE_X2Y0", "SLICE_X3Y0"]),
+            },
+        ],
+        tile_types: vec![int(), half()],
+    };
+    with_fasm_section(&chip_data(), &section).expect("the names fit the chip data")
+}

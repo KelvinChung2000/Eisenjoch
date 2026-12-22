@@ -120,7 +120,7 @@ impl ChipDb {
         };
         let section_ids = named.as_ref().map(|(_, known_ids)| known_ids.as_slice());
         let known_ids = agreed_known_ids(section_ids, known)?;
-        let constid_strs = unsafe { build_constid_table(chip_info, known_ids)? };
+        let constid_strs = unsafe { build_constid_table(chip_info, known_ids, named.is_some())? };
         let mut chipdb = Self {
             _backing: backing,
             chip_info,
@@ -164,6 +164,7 @@ fn agreed_known_ids<'a>(
 pub(crate) unsafe fn build_constid_table(
     chip_info: *const ChipInfoPod,
     known: &[String],
+    has_fasm_section: bool,
 ) -> Result<Vec<ConstIdStr>, ChipDbError> {
     let extra_constids_ptr = (*chip_info).extra_constids.get();
     if extra_constids_ptr.is_null() || (*chip_info).extra_constids.is_null() {
@@ -183,6 +184,7 @@ pub(crate) unsafe fn build_constid_table(
         return Err(ChipDbError::KnownConstidMismatch {
             db_count: known_id_count,
             supplied: known.len() as i32,
+            has_fasm_section,
         });
     }
 

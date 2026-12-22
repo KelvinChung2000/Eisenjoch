@@ -1,5 +1,33 @@
 use crate::repr::Repr;
+use himbaechel_chipdb::chipdb::ChipDbError;
+use std::fmt::{self, Display, Formatter};
+use std::path::PathBuf;
 use thiserror::Error;
+
+/// Where a chip database came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    File(PathBuf),
+    Bytes,
+}
+
+impl Display for Origin {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => path.display().fmt(f),
+            Self::Bytes => f.write_str("the chip database"),
+        }
+    }
+}
+
+/// A chip database that gives no device.
+#[derive(Debug, Error)]
+pub enum LoadError {
+    #[error("{origin}: {source}")]
+    ChipDb { origin: Origin, source: ChipDbError },
+    #[error("{origin} has no FASM section. Regenerate it with FASM names.")]
+    NoFasmSection { origin: Origin },
+}
 
 /// A query that the device cannot answer. The text matches fasm-toolkit's Python
 /// messages, which quote names as Python does.

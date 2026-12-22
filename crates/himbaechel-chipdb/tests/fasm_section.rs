@@ -8,6 +8,10 @@ fn texts(names: &[&str]) -> Vec<String> {
 }
 
 fn chip_data() -> Vec<u8> {
+    fabric().to_bytes()
+}
+
+fn fabric() -> Fabric {
     let pip = |source, destination| FabricPip {
         source,
         destination,
@@ -31,7 +35,6 @@ fn chip_data() -> Vec<u8> {
         grid: vec![vec![0, 1], vec![1, 0]],
         nodes: vec![],
     }
-    .to_bytes()
 }
 
 fn pip(kind: PipKind, feature: Option<u32>) -> Pip {
@@ -186,7 +189,10 @@ fn a_second_write_replaces_the_section(#[values(0, 1, 4, 7)] tail: usize) {
 fn a_section_supplies_the_known_constids() {
     assert!(matches!(
         ChipDb::from_bytes(&chip_data()),
-        Err(ChipDbError::KnownConstidMismatch { .. })
+        Err(ChipDbError::KnownConstidMismatch {
+            has_fasm_section: false,
+            ..
+        })
     ));
     let db = ChipDb::from_bytes(&file()).expect("loads");
     let names: Vec<_> = (0..4).map(|id| db.constid_str(id)).collect();
@@ -221,11 +227,41 @@ fn a_section_with_a_wrong_number_of_known_constids_is_rejected(#[case] known_ids
     };
     assert!(matches!(
         with_fasm_section(&chip_data(), &section),
-        Err(ChipDbError::KnownConstidMismatch { db_count: 3, .. })
+        Err(ChipDbError::KnownConstidMismatch {
+            db_count: 3,
+            has_fasm_section: true,
+            ..
+        })
     ));
 }
 
 #[rstest]
+#[case::two_wires_with_one_name(
+    |f: &mut Fabric| f.tile_types[0].wires[2] = "IN".to_owned(),
+    FasmSectionError::DuplicateWire { tile_type: "SWITCH".to_owned(), wire: "IN".to_owned() }
+)]
+#[case::parallel_pips(
+    |f: &mut Fabric| f.tile_types[0].pips[2].destination = 1,
+    FasmSectionError::ParallelPips {
+        tile_type: "SWITCH".to_owned(),
+        from: "IN".to_owned(),
+        to: "CLK".to_owned(),
+    }
+)]
+fn chip_data_that_fasm_cannot_name_is_rejected(
+    #[case] change: fn(&mut Fabric),
+    #[case] expected: FasmSectionError,
+) {
+    let mut fabric = fabric();
+    change(&mut fabric);
+    match with_fasm_section(&fabric.to_bytes(), &section()) {
+        Err(ChipDbError::FasmSection(error)) => assert_eq!(error, expected),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::no_part(|s: &mut FasmSection| s.parts.clear(), FasmSectionError::NoParts)]
 #[case::tile_count(
     |s: &mut FasmSection| { s.tiles.pop(); },
     FasmSectionError::TileCount { section: 3, chip: 4 }
@@ -241,6 +277,15 @@ fn a_section_with_a_wrong_number_of_known_constids_is_rejected(#[case] known_ids
 #[case::pip_count(
     |s: &mut FasmSection| s.tile_types[2].pips.push(None),
     FasmSectionError::PipCount { tile_type: "LOGIC".to_owned(), section: 2, chip: 1 }
+)]
+#[case::through_a_site_without_a_pin(
+    |s: &mut FasmSection| s.tile_types[2].pips[0].as_mut().unwrap().through = Some(1),
+    FasmSectionError::ThroughWithoutPin {
+        tile_type: "LOGIC".to_owned(),
+        from: "A".to_owned(),
+        to: "F".to_owned(),
+        wire: "A".to_owned(),
+    }
 )]
 #[case::site_count(
     |s: &mut FasmSection| { s.tiles[1].sites.pop(); },

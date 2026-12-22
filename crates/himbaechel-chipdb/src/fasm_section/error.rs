@@ -9,6 +9,18 @@ pub enum FasmSectionError {
          Regenerate the chip database with a matching writer."
     )]
     Version { found: u32, supported: u32 },
+    #[error("the FASM section names no part. Correct the chip database generator.")]
+    NoParts,
+    #[error(
+        "wire {index} of tile type {tile_type} has no name. \
+         Correct the chip database generator."
+    )]
+    UnnamedWire { tile_type: String, index: usize },
+    #[error(
+        "tile type {tile_type} has two wires with the name {wire}. \
+         Correct the chip database generator."
+    )]
+    DuplicateWire { tile_type: String, wire: String },
     #[error(
         "the FASM section has {section} tiles, and the chip data has {chip}. \
          Regenerate the chip database."
@@ -31,6 +43,25 @@ pub enum FasmSectionError {
         tile_type: String,
         section: usize,
         chip: usize,
+    },
+    #[error(
+        "tile type {tile_type} has two PIPs from {from} to {to} that FASM can name. \
+         Correct the chip database generator."
+    )]
+    ParallelPips {
+        tile_type: String,
+        from: String,
+        to: String,
+    },
+    #[error(
+        "the PIP from {from} to {to} of tile type {tile_type} passes through a site without a pin \
+         on {wire}. Correct the chip database generator."
+    )]
+    ThroughWithoutPin {
+        tile_type: String,
+        from: String,
+        to: String,
+        wire: String,
     },
     #[error(
         "tile {tile} names {names} sites, and its tile type has {sites}. \

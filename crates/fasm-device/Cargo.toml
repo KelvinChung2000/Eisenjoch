@@ -11,8 +11,13 @@ categories = ["science"]
 
 [dependencies]
 fasm.workspace = true
+hashbrown.workspace = true
+himbaechel-chipdb.workspace = true
 indexmap.workspace = true
+rustc-hash.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+himbaechel-chipdb = { workspace = true, features = ["test-utils"] }
 rstest.workspace = true
+tempfile.workspace = true
