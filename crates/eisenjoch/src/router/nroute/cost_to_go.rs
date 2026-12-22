@@ -18,6 +18,7 @@ use crate::metrics::BoundingBox;
 use crate::router::search::astar::arc_cost;
 
 use super::forward_field::{ForwardField, CAP_DIVISOR};
+use super::DelayWeight;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
 pub const UNREACHABLE: DelayT = DelayT::MAX / 4;
@@ -674,12 +675,17 @@ impl Frontier {
     fn relax_uphill(
         &mut self,
         ctx: &Context,
-        bbox: &BoundingBox,
+        cost_to_go: &CostToGo,
         arrival: DelayT,
         node: NodeId,
-        folded: &SettledNodes,
         potential: &Potential,
     ) {
+        let CostToGo {
+            bbox,
+            weight,
+            settled,
+            ..
+        } = cost_to_go;
         let scratch = self.scratch_mut();
         for arcs in ctx.chipdb().routing_graph().uphill(node) {
             let (x, y) = arcs.tile_xy();
@@ -687,7 +693,8 @@ impl Frontier {
                 continue;
             }
             for arc in arcs.iter() {
-                scratch.offer(arc.node, arrival + arc_cost(ctx, &arc), folded, potential);
+                let distance = arrival + weight.scale_cost(arc_cost(ctx, &arc));
+                scratch.offer(arc.node, distance, settled, potential);
             }
         }
     }
@@ -711,10 +718,11 @@ fn least_distance(boundary: &[FrontierEntry]) -> Radius {
 }
 
 /// Exact congestion-free distance to `sink` of every node settled so far,
-/// over pips whose tile lies in `bbox`.
+/// over pips whose tile lies in `bbox`, with every pip delay scaled by `weight`.
 pub struct CostToGo {
     sink: WireId,
     bbox: BoundingBox,
+    weight: DelayWeight,
     floor_penalty: FloorPenalty,
     settled: SettledNodes,
     boundary: Box<[FrontierEntry]>,
@@ -731,6 +739,7 @@ impl CostToGo {
         Self {
             sink,
             bbox,
+            weight: DelayWeight::UNIT,
             floor_penalty,
             settled: SettledNodes::default(),
             boundary: Box::new([FrontierEntry::new(
@@ -739,6 +748,21 @@ impl CostToGo {
             )]),
             radius: Radius::Open(0),
         }
+    }
+
+    /// Forget every distance and restart under `weight` rounded down, unless
+    /// the distances already bound searches of that weight closely.
+    pub fn fit_weight(&mut self, ctx: &Context, weight: DelayWeight) {
+        if !self.weight.bounds(weight) {
+            *self = Self {
+                weight: weight.rounded_down(),
+                ..Self::new(ctx, self.sink, self.bbox, self.floor_penalty)
+            };
+        }
+    }
+
+    pub fn weight(&self) -> DelayWeight {
+        self.weight
     }
 
     pub fn sink(&self) -> WireId {
@@ -918,10 +942,9 @@ impl ReverseSearch<'_> {
         );
         frontier.relax_uphill(
             ctx,
-            &cost_to_go.bbox,
+            cost_to_go,
             head.distance + cost_to_go.floor_penalty.0,
             head.node(),
-            &cost_to_go.settled,
             potential,
         );
         let mut next = frontier.head(potential.cap);

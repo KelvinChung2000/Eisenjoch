@@ -16,6 +16,7 @@ use crate::metrics::BoundingBox;
 use crate::router::search::astar::arc_cost;
 
 use super::cost_to_go::FloorPenalty;
+use super::DelayWeight;
 
 /// The reverse search's cap grows to this fraction of its least key.
 pub const CAP_DIVISOR: DelayT = 4;
@@ -106,6 +107,7 @@ impl FieldScratch {
 /// joins at 0 through [`Self::grow`], whose decreases wait for the next settle.
 pub struct ForwardField {
     bbox: BoundingBox,
+    weight: DelayWeight,
     floor_penalty: FloorPenalty,
     seeds: usize,
     exact_below: DelayT,
@@ -127,6 +129,7 @@ impl ForwardField {
     pub fn new(ctx: &Context, bbox: BoundingBox, floor_penalty: FloorPenalty) -> Self {
         Self {
             bbox,
+            weight: DelayWeight::UNIT,
             floor_penalty,
             seeds: 0,
             exact_below: 0,
@@ -134,6 +137,27 @@ impl ForwardField {
             #[cfg(feature = "router-profile")]
             settles: 0,
         }
+    }
+
+    /// Restart from `tree` with every pip delay scaled by `weight`, unless
+    /// the field already has that weight.
+    pub fn fit_weight(
+        &mut self,
+        ctx: &Context,
+        weight: DelayWeight,
+        tree: impl IntoIterator<Item = WireId>,
+    ) {
+        if self.weight == weight {
+            return;
+        }
+        self.weight = weight;
+        self.seeds = 0;
+        self.scratch
+            .take()
+            .expect("a live field holds its scratch")
+            .give_back();
+        self.scratch = Some(FieldScratch::lend(ctx.chipdb().routing_graph().nodes()));
+        self.grow(ctx, tree);
     }
 
     pub fn bbox(&self) -> &BoundingBox {
@@ -199,6 +223,7 @@ impl ForwardField {
         let graph = ctx.chipdb().routing_graph();
         let floor = self.floor_penalty.get();
         let bbox = self.bbox;
+        let weight = self.weight;
         let scratch = self
             .scratch
             .as_deref_mut()
@@ -223,7 +248,8 @@ impl ForwardField {
                     continue;
                 }
                 for arc in arcs.iter() {
-                    scratch.offer(arc.node, arrival + arc_cost(ctx, &arc));
+                    let distance = arrival + weight.scale_cost(arc_cost(ctx, &arc));
+                    scratch.offer(arc.node, distance);
                 }
             }
         }

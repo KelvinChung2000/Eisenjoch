@@ -184,6 +184,14 @@ impl Default for TimingDrivenCfg {
     }
 }
 
+/// The delay weight of a search stays below this factor times the weight its
+/// cost-to-go was settled under.
+const MAX_WEIGHT_GAP: f64 = 2.0;
+
+/// The largest weight a cost-to-go is settled under, which keeps path distances
+/// within `DelayT`. Heavier searches still read a lower bound.
+const MAX_COST_TO_GO_WEIGHT: DelayWeight = DelayWeight(128.0);
+
 /// Factor k = 1 / (1 - c) >= 1 on the delay term of one sink's edge cost.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DelayWeight(f64);
@@ -199,11 +207,35 @@ impl DelayWeight {
         Self(1.0 / (1.0 - criticality))
     }
 
+    /// Whether a lower bound on path costs under `self` is one under `weight`
+    /// too, and no looser than [`MAX_WEIGHT_GAP`] on the delay term up to
+    /// [`MAX_COST_TO_GO_WEIGHT`].
+    fn bounds(self, weight: Self) -> bool {
+        let weight = weight.0.min(MAX_COST_TO_GO_WEIGHT.0);
+        self.0 <= weight && weight < self.0 * MAX_WEIGHT_GAP
+    }
+
+    /// The largest power of sqrt([`MAX_WEIGHT_GAP`]) that is at most this
+    /// weight and [`MAX_COST_TO_GO_WEIGHT`].
+    fn rounded_down(self) -> Self {
+        let weight = self.0.min(MAX_COST_TO_GO_WEIGHT.0);
+        let step = MAX_WEIGHT_GAP.sqrt();
+        let rounded = step.powi((weight.ln() / step.ln()).floor() as i32);
+        match rounded <= weight {
+            true => Self(rounded),
+            false => Self((rounded / step).max(1.0)),
+        }
+    }
+
     fn weighted(self, cost: DelayT) -> f64 {
         (f64::from(cost) * self.0).ceil()
     }
 
+    #[inline]
     fn scale_cost(self, cost: DelayT) -> DelayT {
+        if self == Self::UNIT {
+            return cost;
+        }
         let weighted = self.weighted(cost);
         delay_of(weighted).unwrap_or_else(|| {
             panic!(
@@ -457,8 +489,12 @@ fn astar_from_tree(
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
     growth: &TreeGrowth,
-    field: Option<&mut ForwardField>,
+    mut field: Option<&mut ForwardField>,
 ) -> Option<Vec<PipId>> {
+    cost_to_go.fit_weight(ctx, weight);
+    if let Some(field) = field.as_deref_mut() {
+        field.fit_weight(ctx, cost_to_go.weight(), src_wires.iter().copied());
+    }
     let bbox = *cost_to_go.bbox();
     let costs = NRouteCostModel {
         state,

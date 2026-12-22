@@ -806,6 +806,7 @@ fn a_sink_outside_the_field_box_routes_undirected_on_the_device(
         .expect("the device holds a path to the sink");
     let model = Dijkstra {
         state: &state,
+        delay_weight: 1.0,
         bbox: device,
     };
     let dijkstra = astar_search(
@@ -846,12 +847,13 @@ fn a_field_directs_no_reverse_search_in_another_box() {
 
 struct Dijkstra<'a> {
     state: &'a NRouteState,
+    delay_weight: f64,
     bbox: BoundingBox,
 }
 
 impl PathCostModel for Dijkstra<'_> {
     fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
-        arc_cost(ctx, arc)
+        (f64::from(arc_cost(ctx, arc)) * self.delay_weight).ceil() as DelayT
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
         (self.state.wire_cost(wire) * 100.0) as DelayT
@@ -870,6 +872,8 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
     #[values(1, 3, 6)] hops: usize,
     #[values(false, true)] resumed: bool,
     #[values(false, true)] directed: bool,
+    #[values(0.0, 0.99)] earlier_criticality: f64,
+    #[values(0.0, 0.5, 0.99, 0.9999)] criticality: f64,
 ) {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
@@ -886,7 +890,7 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
         NetId::from_raw(0),
         &state,
         &mut cost_to_go,
-        DelayWeight::UNIT,
+        DelayWeight::of_criticality(earlier_criticality),
         field.as_mut(),
     )
     .expect("the sink is reachable from its uphill chain");
@@ -905,11 +909,12 @@ fn two_heap_search_costs_what_dijkstra_costs_on_a_congested_path(
         NetId::from_raw(0),
         &state,
         &mut cost_to_go,
-        DelayWeight::UNIT,
+        DelayWeight::of_criticality(criticality),
         field.as_mut(),
     );
     let model = Dijkstra {
         state: &state,
+        delay_weight: 1.0 / (1.0 - criticality),
         bbox,
     };
     let dijkstra = astar_search(
