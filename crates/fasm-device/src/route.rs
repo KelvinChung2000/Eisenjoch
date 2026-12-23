@@ -86,12 +86,12 @@ pub fn route(
 
 /// Checks everything but the gaps.
 fn check_but_gaps<'a>(design: &'a Design, device: &'a Device) -> Result<Checked<'a>, DesignError> {
-    check(design, device, design.version(), drop).map_err(without_open)
+    check(design, device, drop).map_err(without_open)
 }
 
 fn route_of(statement: &NetStatement) -> Option<&Route> {
     match &statement.kind {
-        Some(NetStatementKind::Route(route)) => Some(route),
+        NetStatementKind::Route(route) => Some(route),
         _ => None,
     }
 }
@@ -149,7 +149,7 @@ impl Filler<'_> {
         for index in 0..net.statements.len() {
             if is_open(&net.statements[index]) {
                 let route = self.route(&net, place, index);
-                net.statements[index].kind = Some(NetStatementKind::Route(route));
+                net.statements[index].kind = NetStatementKind::Route(route);
             }
         }
         net
@@ -263,10 +263,10 @@ fn names_start(net: &Net, index: usize) -> bool {
     }
     let others = (net.statements.iter().enumerate()).filter(|(other, _)| *other != index);
     { others }.any(|(_, other)| match &other.kind {
-        Some(NetStatementKind::Outpin(pin)) => {
+        NetStatementKind::Outpin(pin) => {
             matches!(start, RouteStart::Pin(name) if name == pin)
         }
-        Some(NetStatementKind::Route(route)) => route.start == *start || has_step(route, start),
+        NetStatementKind::Route(route) => route.start == *start || has_step(route, start),
         _ => false,
     })
 }

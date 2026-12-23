@@ -3,7 +3,7 @@ use crate::{
     Constant, DeviceError, LoadError, LutOutput, NameKind, Origin, PinDirection, PipKind, PipName,
     SetFeature, SiteFeature, SitePin, Target, Through, Unsupported,
 };
-use fasm::{Version, WireName};
+use fasm::WireName;
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
@@ -319,7 +319,6 @@ impl Device {
             },
             _ => Unsupported::UndocumentedPip {
                 pip: self.pip_name(pip),
-                version: Version::V1,
             },
         }
     }

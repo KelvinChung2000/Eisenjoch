@@ -56,7 +56,7 @@ fn undocumented_pip_has_no_configuration(
     assert_eq!(device.kind(pip), PipKind::Undocumented);
     assert_eq!(
         device.configuration(pip).unwrap_err().to_string(),
-        format!("the database has no feature for PIP {tile} VCC -> C")
+        format!("the database has no feature for PIP {tile}/VCC -> C")
     );
 }
 
@@ -120,9 +120,9 @@ fn wires_joined_across_tiles_share_a_node(
 #[case::downhill_in_every_tile(
     Device::downhill,
     "OUT",
-    &["X0Y0 IN -> I0", "X0Y0 IN -> I3", "X1Y0 OUT -> I1"]
+    &["X0Y0/IN -> I0", "X0Y0/IN -> I3", "X1Y0/OUT -> I1"]
 )]
-#[case::uphill(Device::uphill, "OUT", &["X1Y0 Q -> OUT", "X1Y0 O -> OUT"])]
+#[case::uphill(Device::uphill, "OUT", &["X1Y0/Q -> OUT", "X1Y0/O -> OUT"])]
 #[case::downhill_into_a_site(Device::downhill, "I0", &[])]
 #[case::uphill_into_a_site(Device::uphill, "O", &[])]
 fn node_lists_its_nameable_pips_in_id_order(

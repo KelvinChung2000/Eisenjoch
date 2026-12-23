@@ -1,5 +1,5 @@
 use crate::repr::Repr;
-use fasm::{PipName, Version};
+use fasm::PipName;
 use himbaechel_chipdb::chipdb::ChipDbError;
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
@@ -150,8 +150,8 @@ impl DeviceError {
 /// The device has the thing asked about, but no way to configure it is known.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Unsupported {
-    #[error("the database has no feature for PIP {}", .pip.text(*.version))]
-    UndocumentedPip { pip: PipName, version: Version },
+    #[error("the database has no feature for PIP {}", .pip)]
+    UndocumentedPip { pip: PipName },
     #[error(
         "the feature prefix of {site_type} Bels such as {site} is not known. Write the features \
          on lines of their own, with their full names"
@@ -166,14 +166,4 @@ pub enum Unsupported {
         entry: String,
         exit: String,
     },
-}
-
-impl Unsupported {
-    /// The same answer with its names as a design of `version` writes them.
-    pub(crate) fn written_in(self, version: Version) -> Self {
-        match self {
-            Self::UndocumentedPip { pip, .. } => Self::UndocumentedPip { pip, version },
-            other => other,
-        }
-    }
 }
