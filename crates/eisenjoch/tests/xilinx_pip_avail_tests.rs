@@ -5,9 +5,9 @@
 
 mod common;
 
-use eisenjoch::chipdb::{PipArc, PipId, WireId};
+use eisenjoch::chipdb::{ChipDb, PipArc, PipDataPod, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
-use eisenjoch::context::Context;
+use eisenjoch::context::{Context, SiteRouter};
 use eisenjoch::metrics::BoundingBox;
 use eisenjoch::netlist::NetId;
 use eisenjoch::router::nroute::cost_to_go::CostToGo;
@@ -114,4 +114,36 @@ fn variant_pip_routes_only_in_its_site_variant(
     let wire = |name: &str| ctx.chipdb().wire_by_name(name).expect("wire exists");
     let [src, dst] = wires.map(wire);
     assert_eq!(search(&ctx, kernel, src, dst).is_some(), routable);
+}
+
+/// The example chipdb under the uarch name `xilinx`, with the PIP class `flags` on `pip`.
+fn example_as_xilinx(pip: PipId, flags: u32) -> Context {
+    let mut bytes = std::fs::read(common::example_chipdb_path()).expect("example chipdb");
+    let plain = ChipDb::from_bytes(&bytes).expect("example chipdb loads");
+    let root = i32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let base = std::ptr::from_ref(plain.chip_info()).addr() - root;
+    let flags_at = std::ptr::from_ref(plain.pip_info(pip)).addr() - base
+        + std::mem::offset_of!(PipDataPod, flags);
+    let uarch_at = plain.uarch().as_ptr().addr() - base;
+    bytes[flags_at..flags_at + 4].copy_from_slice(&flags.to_le_bytes());
+    bytes[uarch_at..uarch_at + 7].copy_from_slice(b"xilinx\0");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &bytes).unwrap();
+    let chipdb = ChipDb::load_with_known_constids(file.path(), &[]).expect("patched chipdb loads");
+    let mut ctx = Context::new(chipdb);
+    let site_router = SiteRouter::new(&ctx);
+    ctx.set_site_router(std::sync::Arc::new(site_router));
+    ctx
+}
+
+#[rstest]
+#[case::tile_routing(0, true)]
+#[case::unroutable(7, false)]
+fn an_unroutable_pip_is_never_available(#[case] flags: u32, #[case] available: bool) {
+    let example = common::make_example_context();
+    let pip = example.chipdb().pips().next().expect("example has a pip");
+    assert_eq!(
+        example_as_xilinx(pip, flags).check_pip_avail(pip),
+        available
+    );
 }

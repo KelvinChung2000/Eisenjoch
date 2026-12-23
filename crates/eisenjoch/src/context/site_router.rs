@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 
 use super::xc7_lut::{LutPin, LutPorts, LUT_CELL_TYPE};
 use super::Context;
-use crate::chipdb::{BelId, ChipDb, PipId, RelPtr};
+use crate::chipdb::{BelId, ChipDb, PipDataPod, PipId, RelPtr};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
@@ -29,6 +29,7 @@ enum XilinxPipClass {
     LutPermutation,
     LutRoutethru,
     ConstDriver,
+    Unroutable,
 }
 
 impl XilinxPipClass {
@@ -41,6 +42,7 @@ impl XilinxPipClass {
             4 => Self::LutPermutation,
             5 => Self::LutRoutethru,
             6 => Self::ConstDriver,
+            7 => Self::Unroutable,
             other => {
                 panic!("pip flags {other} is not an XlnxPipType of the Himbächel xilinx uarch")
             }
@@ -116,15 +118,44 @@ struct TileSites {
     wires: FxHashMap<Wire, SiteWire>,
     bels: Box<[Option<SiteBel>]>,
     site_bels: FxHashMap<u16, Box<[i32]>>,
-    variant_pips: Box<[Option<SiteKey>]>,
+    pip_rules: Box<[PipRule]>,
     routes: Mutex<RouteCache>,
     verdicts: Mutex<FxHashMap<SiteShape, bool>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct SiteKey {
     site: u16,
     variant: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PipRule {
+    Always,
+    InVariant(SiteKey),
+    Never,
+}
+
+impl PipRule {
+    fn new(pip: &PipDataPod) -> Self {
+        match XilinxPipClass::from_flags(pip.flags) {
+            XilinxPipClass::SiteInternal => {
+                match SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key) {
+                    Some(key) if key.variant > 0 => Self::InVariant(key),
+                    _ => Self::Always,
+                }
+            }
+            XilinxPipClass::Unroutable => Self::Never,
+            _ => Self::Always,
+        }
+    }
+
+    fn variant(self) -> u8 {
+        match self {
+            Self::InVariant(key) => key.variant,
+            Self::Always | Self::Never => 0,
+        }
+    }
 }
 
 impl SiteKey {
@@ -171,7 +202,8 @@ fn site_wires(pips: impl IntoIterator<Item = ClassifiedPip>) -> FxHashMap<Wire, 
             }
             XilinxPipClass::TileRouting
             | XilinxPipClass::LutRoutethru
-            | XilinxPipClass::ConstDriver => {}
+            | XilinxPipClass::ConstDriver
+            | XilinxPipClass::Unroutable => {}
         }
     }
     wires
@@ -181,41 +213,24 @@ impl TileSites {
     fn new(ctx: &Context, tt_idx: i32) -> Option<Self> {
         let chipdb = ctx.chipdb();
         let tile_type = chipdb.tile_type_by_index(tt_idx);
-        let site_keys: Vec<Option<SiteKey>> = tile_type
-            .pips
-            .get()
-            .iter()
-            .map(|pip| {
-                (XilinxPipClass::from_flags(pip.flags) == XilinxPipClass::SiteInternal)
-                    .then(|| SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key))
-                    .flatten()
-            })
-            .collect();
+        let pips = tile_type.pips.get();
+        let mut pip_rules: Vec<PipRule> = pips.iter().map(PipRule::new).collect();
         let wires = site_wires(
-            tile_type
-                .pips
-                .get()
-                .iter()
-                .zip(&site_keys)
-                .map(|(pip, key)| ClassifiedPip {
+            pips.iter()
+                .zip(&pip_rules)
+                .map(|(pip, rule)| ClassifiedPip {
                     class: XilinxPipClass::from_flags(pip.flags),
                     src: pip.src_wire,
                     dst: pip.dst_wire,
-                    variant: key.map_or(0, |key| key.variant),
+                    variant: rule.variant(),
                 }),
         );
-        if wires.is_empty() {
+        if pip_rules.iter().all(|&rule| rule == PipRule::Always) {
+            pip_rules.clear();
+        }
+        if wires.is_empty() && pip_rules.is_empty() {
             return None;
         }
-        let variant_pips: Box<[Option<SiteKey>]> =
-            if site_keys.iter().flatten().any(|key| key.variant > 0) {
-                site_keys
-                    .into_iter()
-                    .map(|key| key.filter(|key| key.variant > 0))
-                    .collect()
-            } else {
-                Box::new([])
-            };
         let pin_id = |constid: i32| {
             ctx.id(chipdb
                 .constid_str(constid)
@@ -266,7 +281,7 @@ impl TileSites {
                 .into_iter()
                 .map(|(site, bels)| (site, bels.into_boxed_slice()))
                 .collect(),
-            variant_pips,
+            pip_rules: pip_rules.into_boxed_slice(),
             routes: Mutex::default(),
             verdicts: Mutex::default(),
         })
@@ -595,26 +610,21 @@ impl SiteRouter {
     }
 
     /// `checkPipAvail`: false for a site-internal pip of variant `v > 0` unless its site is
-    /// configured in variant `v`.
+    /// configured in variant `v`, and for a pip that the chipdb marks as unroutable.
     #[inline]
     pub fn check_pip_avail(&self, ctx: &Context, pip: PipId) -> bool {
         let tile = pip.tile();
         let Some(sites) = &self.tile_types[ctx.chipdb().tile_type_index(tile) as usize] else {
             return true;
         };
-        let Some(key) = sites
-            .variant_pips
-            .get(pip.index() as usize)
-            .copied()
-            .flatten()
-        else {
-            return true;
-        };
-        site_variant(
-            sites
-                .bound_bels(ctx, tile, key.site)
-                .map(|(bel, _)| bel.variant),
-        ) == Some(key.variant)
+        match sites.pip_rules.get(pip.index() as usize) {
+            None | Some(PipRule::Always) => true,
+            Some(PipRule::Never) => false,
+            Some(PipRule::InVariant(key)) => {
+                let bound = sites.bound_bels(ctx, tile, key.site);
+                site_variant(bound.map(|(bel, _)| bel.variant)) == Some(key.variant)
+            }
+        }
     }
 }
 
