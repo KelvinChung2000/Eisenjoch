@@ -8,6 +8,7 @@ mod compile;
 mod device;
 mod elaborate;
 mod error;
+mod evaluate;
 mod fault;
 mod fill;
 mod flat;
@@ -33,6 +34,10 @@ pub use compile::{Occupancy, compile, diagnose, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
 pub use elaborate::elaborate;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
+pub use evaluate::{
+    FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, Owner, Part,
+    ProgramFault, Renamed, Role, evaluate, evaluate_macro, flat_program,
+};
 pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
     DesignError, Diagnostic, Fault, Location, Named, Obstacle, TableEntry, Through, Via, WireDriver,
@@ -43,6 +48,7 @@ pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use repr::Repr;
+pub use reserve::Keeper;
 pub use route::{RouteSearch, Unroutable};
 pub use steps::{NextStep, Routing};
 pub use stub::{Hdl, stub};

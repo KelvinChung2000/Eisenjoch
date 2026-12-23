@@ -29,6 +29,13 @@ pub(crate) struct FeatureId {
     pub(crate) index: u32,
 }
 
+/// A pin, by its place in the type of its site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PinId {
+    pub(crate) site: SiteId,
+    index: u32,
+}
+
 #[derive(Clone, Copy)]
 struct SitePlace {
     tile: u32,
@@ -617,6 +624,23 @@ impl Device {
         has_site.then(|| self.site_at(tile, index))
     }
 
+    pub(crate) fn sites_in(&self, tile: TileId) -> impl Iterator<Item = SiteId> {
+        let count = self.tile_data(tile).sites.len();
+        (0..count as u32).map(move |index| self.site_at(tile, index))
+    }
+
+    pub(crate) fn wires_in(&self, tile: TileId) -> impl Iterator<Item = WireId> {
+        let chip_type = self.tile_type(tile).chip_type;
+        let count = (self.chipdb.tile_type_by_index(chip_type as i32).wires).len();
+        (0..count as i32).map(move |wire| WireId::new(tile.0 as i32, wire))
+    }
+
+    pub(crate) fn pips_in(&self, tile: TileId) -> impl Iterator<Item = PipId> {
+        let pips = (0..).zip(&self.tile_type(tile).pips);
+        pips.filter(|(_, pip)| pip.is_some())
+            .map(move |(index, _)| PipId::new(tile.0 as i32, index))
+    }
+
     /// The wire of `tile` with the name of `wire`.
     pub(crate) fn same_wire(&self, wire: WireId, tile: TileId) -> Option<WireId> {
         if self.tile_type(wire_tile(wire)).chip_type == self.tile_type(tile).chip_type {
@@ -720,6 +744,34 @@ impl Device {
         })?;
         let wire = WireId::new(tile.0 as i32, pin.wire as i32);
         Ok((wire, pin.direction.into()))
+    }
+
+    pub(crate) fn find_pin(&self, site: SiteId, name: &str) -> Option<PinId> {
+        let pins = &self.site_data(site).1.pins;
+        let index = (0..).zip(pins).find(|(_, pin)| pin.name == name)?.0;
+        Some(PinId { site, index })
+    }
+
+    fn pin_data(&self, pin: PinId) -> &fasm_section::Pin {
+        &self.site_data(pin.site).1.pins[pin.index as usize]
+    }
+
+    pub(crate) fn pin_name(&self, pin: PinId) -> &str {
+        &self.pin_data(pin).name
+    }
+
+    /// The name of `pin` after the one of its site.
+    pub(crate) fn pin_text(&self, pin: PinId) -> String {
+        format!("{}.{}", self.site_name(pin.site), self.pin_name(pin))
+    }
+
+    pub(crate) fn pin_wire(&self, pin: PinId) -> WireId {
+        let (tile, _) = self.site_data(pin.site);
+        WireId::new(tile.0 as i32, self.pin_data(pin).wire as i32)
+    }
+
+    pub(crate) fn pin_direction(&self, pin: PinId) -> PinDirection {
+        self.pin_data(pin).direction.into()
     }
 
     pub fn luts(&self, site: SiteId) -> &[Lut] {
