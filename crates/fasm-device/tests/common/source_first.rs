@@ -193,7 +193,7 @@ fn pad_sites(
                     &[("FAST", &["P.FAST"]), ("SLOW", &["P.SLOW"])],
                 ),
                 options(features, "PULL", &[("KEEPER", &["P.KEEPER"])]),
-                options(features, "HOLD", &[("ON", &["P.KEEPER"])]),
+                options(features, "HOLD", &[("ON", &["P.KEEPER"]), ("false", &[])]),
             ],
             ..site(
                 "PAD",

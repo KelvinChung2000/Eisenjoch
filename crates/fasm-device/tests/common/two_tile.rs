@@ -294,7 +294,11 @@ fn int() -> TileType {
                         &[("FAST", &["PAD_Y0.FAST"]), ("SLOW", &["PAD_Y0.SLOW"])],
                     ),
                     options(INT_FEATURES, "PULL", &[("KEEPER", &["PAD_Y0.KEEPER"])]),
-                    options(INT_FEATURES, "HOLD", &[("ON", &["PAD_Y0.KEEPER"])]),
+                    options(
+                        INT_FEATURES,
+                        "HOLD",
+                        &[("ON", &["PAD_Y0.KEEPER"]), ("false", &[])],
+                    ),
                 ],
                 ..site(
                     "PAD",
