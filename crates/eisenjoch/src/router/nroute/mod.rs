@@ -3,12 +3,12 @@
 
 pub mod cost_to_go;
 pub mod forward_field;
-mod optimistic_sweep;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 mod repair;
 mod settle_ahead;
 mod sink_side;
+mod sweep;
 mod trial_routes;
 pub mod two_heap;
 
@@ -24,7 +24,6 @@ use crate::sta::{
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
@@ -41,9 +40,9 @@ use super::search::astar::{
 use super::{Congested, RouterError};
 use cost_to_go::{CostToGo, FloorPenalty};
 use forward_field::ForwardField;
-use optimistic_sweep::{Sweep, Swept};
 pub use repair::TimingRepair;
 use settle_ahead::{settle_ahead, Reroute};
+use sweep::{Sweep, Swept};
 pub use trial_routes::{
     optimise_with_trial_routes, TrialRouteCfg, TrialRouteOutcome, TrialRouteStats,
 };
@@ -324,18 +323,12 @@ struct RivalCosts<'a> {
     state: &'a NRouteState,
     /// The wires `state` still counts the net on.
     own: Option<&'a FxHashSet<WireId>>,
-    /// Takes every wire whose cost is read.
-    log: Option<&'a RefCell<Vec<WireId>>>,
 }
 
 impl<'a> RivalCosts<'a> {
     /// For a net whose usage is withdrawn from `state`.
     fn new(state: &'a NRouteState) -> Self {
-        Self {
-            state,
-            own: None,
-            log: None,
-        }
+        Self { state, own: None }
     }
 
     /// For a net `state` counts once on each of `own`.
@@ -343,21 +336,10 @@ impl<'a> RivalCosts<'a> {
         Self {
             state,
             own: Some(own),
-            log: None,
-        }
-    }
-
-    fn logging(self, log: &'a RefCell<Vec<WireId>>) -> Self {
-        Self {
-            log: Some(log),
-            ..self
         }
     }
 
     fn wire_cost(&self, wire: WireId) -> f64 {
-        if let Some(log) = self.log {
-            log.borrow_mut().push(wire);
-        }
         match self.own {
             Some(own) if own.contains(&wire) => self
                 .state
