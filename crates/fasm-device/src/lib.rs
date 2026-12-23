@@ -34,8 +34,8 @@ pub use direction::Direction;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
     FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
-    NameUse, NamedValue, Owner, Part, ProgramFault, Reachable, Renamed, Role, Subject, evaluate,
-    flat_program, name_at, names_at,
+    NameUse, NamedValue, Offset, Owner, Part, ProgramFault, Reachable, Renamed, Role, Subject,
+    evaluate, flat_program, name_at, names_at,
 };
 pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
