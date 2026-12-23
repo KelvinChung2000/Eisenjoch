@@ -66,10 +66,6 @@ pub struct ChipDb {
     /// Built on first use. See [`ChipDb::global_network`].
     pub(super) global_network: std::sync::OnceLock<rustc_hash::FxHashSet<WireId>>,
     pub(super) names: std::sync::OnceLock<super::names::NameIndex>,
-    /// Built on first use. See [`ChipDb::dense_wires`].
-    pub(super) dense_wires: std::sync::OnceLock<super::DenseWires>,
-    pub(super) flat_wires: std::sync::OnceLock<super::FlatWires>,
-    pub(super) flat_pips: std::sync::OnceLock<super::FlatPips>,
     fasm: Option<FasmSection>,
 }
 
@@ -158,9 +154,6 @@ impl ChipDb {
             constid_canon: std::sync::OnceLock::new(),
             global_network: std::sync::OnceLock::new(),
             names: std::sync::OnceLock::new(),
-            dense_wires: std::sync::OnceLock::new(),
-            flat_wires: std::sync::OnceLock::new(),
-            flat_pips: std::sync::OnceLock::new(),
             fasm: None,
         };
         if let Some((section, known_ids)) = named {

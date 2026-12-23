@@ -263,41 +263,6 @@ impl ChipDb {
         self.width() * self.height()
     }
 
-    /// The 32-bit packing of this chipdb's tile wires. Built once, on first use.
-    pub fn dense_wires(&self) -> DenseWires {
-        *self.dense_wires.get_or_init(|| {
-            let max_tile_wires = self
-                .chip_info()
-                .tile_types
-                .get()
-                .iter()
-                .map(|tile_type| tile_type.wires.get().len())
-                .max()
-                .unwrap_or(0);
-            DenseWires::new(self.num_tiles(), max_tile_wires)
-        })
-    }
-
-    /// The consecutive numbering of this chipdb's tile wires. Built once, on first use.
-    pub fn flat_wires(&self) -> &FlatWires {
-        self.flat_wires.get_or_init(|| {
-            FlatWires::new(
-                self.iter_tile_elements(|tt| tt.wires.get().len())
-                    .map(|(_, count)| count),
-            )
-        })
-    }
-
-    /// The consecutive numbering of this chipdb's pips. Built once, on first use.
-    pub fn flat_pips(&self) -> &FlatPips {
-        self.flat_pips.get_or_init(|| {
-            FlatPips::new(
-                self.iter_tile_elements(|tt| tt.pips.get().len())
-                    .map(|(_, count)| count),
-            )
-        })
-    }
-
     pub fn name(&self) -> &str {
         let ptr = self.chip_info().name.get();
         unsafe {
@@ -685,7 +650,6 @@ impl ChipDb {
     }
 
     /// Calls `f` for every other wire of `wire`'s multi-tile node; nothing if tile-local.
-    /// Allocation-free variant of [`Self::node_wires`].
     #[inline]
     pub fn node_wires_cb<F: FnMut(WireId)>(&self, wire: WireId, mut f: F) {
         let tile = wire.tile();
@@ -727,16 +691,6 @@ impl ChipDb {
                 f(nw);
             }
         }
-    }
-
-    /// Empty for a tile-local wire; otherwise every wire of the node, `wire` included.
-    pub fn node_wires(&self, wire: WireId) -> Vec<WireId> {
-        let mut result = Vec::new();
-        self.node_wires_cb(wire, |nw| result.push(nw));
-        if !result.is_empty() {
-            result.push(wire);
-        }
-        result
     }
 
     /// `slice` must be sorted by `key_fn`.

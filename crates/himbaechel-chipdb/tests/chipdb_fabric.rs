@@ -145,7 +145,8 @@ fn a_node_reaches_across_tiles(
 ) {
     let db = load(&[], version);
     assert_eq!(db.canonical_wire(wire), WireId::new(4, 2));
-    let mut members = db.node_wires(wire);
+    let mut members = Vec::new();
+    db.node_members_cb(wire, |member| members.push(member));
     members.sort();
     assert_eq!(
         members,
@@ -189,10 +190,9 @@ fn every_version_gives_a_wire_the_same_node(
     assert_eq!(db.canonical_wire(wire), root.unwrap_or(wire));
     assert_eq!(db.node_id(wire), root.and_then(|root| db.node_id(root)));
     assert_eq!(db.node_id(wire).is_some(), root.is_some());
-    assert_eq!(
-        db.node_wires(wire).len(),
-        if root.is_some() { 2 } else { 0 }
-    );
+    let mut others = 0;
+    db.node_wires_cb(wire, |_| others += 1);
+    assert_eq!(others, usize::from(root.is_some()));
     assert_eq!(db.wire_timing_index(wire), -1);
 }
 
