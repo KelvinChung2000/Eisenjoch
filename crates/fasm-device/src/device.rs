@@ -6,6 +6,7 @@ use crate::{
 use fasm::WireName;
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
+use rustc_hash::FxHashSet;
 use std::iter;
 use std::path::Path;
 
@@ -94,6 +95,7 @@ pub struct Device {
     first_sites: Vec<u32>,
     site_places: Vec<SitePlace>,
     sites: NameIndex,
+    site_types: FxHashSet<String>,
 }
 
 fn wire_tile(wire: WireId) -> TileId {
@@ -223,7 +225,14 @@ impl Device {
             })
             .collect();
         let tile_types = section.tile_types.iter().map(TileTypeIndex::new).collect();
+        let site_types = (section
+            .tile_types
+            .iter()
+            .flat_map(|tile_type| &tile_type.sites))
+        .map(|site| site.site_type.clone())
+        .collect();
         Ok(Self {
+            site_types,
             tiles,
             wires,
             tile_types,
@@ -389,6 +398,13 @@ impl Device {
             .ok_or_else(|| DeviceError::UnknownTile {
                 name: name.to_owned(),
             })
+    }
+
+    /// The names of the wires of `tile`.
+    pub fn wire_names(&self, tile: TileId) -> impl Iterator<Item = &str> {
+        let chip_type = self.tile_type(tile).chip_type;
+        let count = (self.chipdb.tile_type_by_index(chip_type as i32).wires).len();
+        (0..count as u32).map(move |wire| chip_wire_name(&self.chipdb, chip_type, wire))
     }
 
     pub fn wire(&self, tile: TileId, name: &str) -> Result<WireId, DeviceError> {
@@ -679,6 +695,11 @@ impl Device {
     /// The type of `site`, such as `SLICEM`.
     pub fn site_type(&self, site: SiteId) -> &str {
         &self.site_data(site).1.site_type
+    }
+
+    /// Whether the device has sites of the type `name`.
+    pub fn has_site_type(&self, name: &str) -> bool {
+        self.site_types.contains(name)
     }
 
     /// The wire at the pin called `name` of `site`.

@@ -13,6 +13,7 @@ mod fill;
 mod flat;
 mod footprint;
 mod hdl_words;
+mod layout;
 mod lift;
 mod macros;
 mod names;
