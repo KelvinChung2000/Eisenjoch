@@ -25,10 +25,10 @@ mod route_reader;
 mod route_writer;
 mod router;
 mod search;
+mod settings;
 mod source;
 mod stub;
 mod unknown;
-mod upgrade;
 mod words;
 
 pub use compile::{compile, diagnose, occupy};
@@ -54,7 +54,6 @@ pub use route::{RouteOptions, route};
 pub use search::{RouteSearch, Unroutable};
 pub use source::{ReadError, WrittenDesign, load_design, write_design};
 pub use stub::{Hdl, stub};
-pub use upgrade::upgrade;
 
 /// What a feature configures.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
