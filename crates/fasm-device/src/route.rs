@@ -1,8 +1,7 @@
 use crate::compile::{Checked, check};
 use crate::fault::{Faults, Sources, settled, without_open};
-use crate::flat::{exit_name, start_name, step_name};
 use crate::prepare::prepared;
-use crate::route_reader::{self, Position};
+use crate::route_reader::{self, Position, exit_name, start_name, step_name};
 use crate::route_writer::{End, Track, hops, through_step};
 use crate::router::{Found, Gap, Router};
 use crate::{DesignError, Device, Diagnostic, Fault};

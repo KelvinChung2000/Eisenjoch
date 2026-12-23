@@ -16,6 +16,7 @@ mod lift;
 mod macros;
 mod name_index;
 mod occupancy;
+mod placement;
 mod prepare;
 mod prohibit;
 mod repr;
