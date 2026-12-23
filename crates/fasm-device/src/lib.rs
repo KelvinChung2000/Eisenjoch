@@ -6,7 +6,6 @@
 
 mod compile;
 mod device;
-mod direction;
 mod error;
 mod evaluate;
 mod fault;
@@ -30,7 +29,6 @@ mod words;
 
 pub use compile::{Occupancy, compile, diagnose, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
-pub use direction::Direction;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
     FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
