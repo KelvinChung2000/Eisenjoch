@@ -3,10 +3,9 @@ use crate::{
     Constant, DeviceError, LoadError, NameKind, Origin, PinDirection, PipKind, PipName, SetFeature,
     SiteFeature, SitePin, Target, Through, Unsupported,
 };
-use fasm::WireName;
+use fasm::{Version, WireName};
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
-use rustc_hash::FxHashSet;
 use std::iter;
 use std::path::Path;
 
@@ -102,7 +101,6 @@ pub struct Device {
     first_sites: Vec<u32>,
     site_places: Vec<SitePlace>,
     sites: NameIndex,
-    site_types: FxHashSet<String>,
 }
 
 fn wire_tile(wire: WireId) -> TileId {
@@ -232,14 +230,7 @@ impl Device {
             })
             .collect();
         let tile_types = section.tile_types.iter().map(TileTypeIndex::new).collect();
-        let site_types = (section
-            .tile_types
-            .iter()
-            .flat_map(|tile_type| &tile_type.sites))
-        .map(|site| site.site_type.clone())
-        .collect();
         Ok(Self {
-            site_types,
             tiles,
             wires,
             tile_types,
@@ -335,7 +326,8 @@ impl Device {
                 exit,
             },
             _ => Unsupported::UndocumentedPip {
-                name: self.pip_name(pip).to_string(),
+                pip: self.pip_name(pip),
+                version: Version::V1,
             },
         }
     }
@@ -462,23 +454,26 @@ impl Device {
         Some(PipId::new(feature.tile.0 as i32, index))
     }
 
+    fn feature_index(&self, tile: TileId, name: &str) -> Option<u32> {
+        let features = &self.tile_type(tile).features;
+        let index = &self.tile_type_index(tile).features;
+        index.find(name, |feature| &features[feature as usize].name)
+    }
+
     /// The feature that `feature` names. Fails unless every addressed bit exists.
     pub(crate) fn find_feature(&self, feature: &SetFeature) -> Result<FeatureId, DeviceError> {
         let full = feature.feature();
         let (tile_name, name) = full.split_once('.').unwrap_or((full, ""));
         let tile = self.tile(tile_name)?;
-        let features = &self.tile_type(tile).features;
-        let types = self.tile_type_index(tile);
-        let index = types
-            .features
-            .find(name, |feature| &features[feature as usize].name)
+        let index = self
+            .feature_index(tile, name)
             .ok_or_else(|| DeviceError::UnknownFeature {
                 tile_type: self.chipdb.tile_type_name(tile.0 as i32).to_owned(),
                 name: name.to_owned(),
                 feature: full.to_owned(),
             })?;
         let first = u64::from(feature.address().map_or(0, |address| address.low()));
-        let width = u64::from(features[index as usize].width);
+        let width = u64::from(self.tile_type(tile).features[index as usize].width);
         if first + feature.width() > width {
             return Err(DeviceError::UnknownBit {
                 feature: full.to_owned(),
@@ -706,11 +701,6 @@ impl Device {
         &self.site_data(site).1.site_type
     }
 
-    /// Whether the device has sites of the type `name`.
-    pub fn has_site_type(&self, name: &str) -> bool {
-        self.site_types.contains(name)
-    }
-
     /// The wire at the pin called `name` of `site`.
     pub fn pin(&self, site: SiteId, name: &str) -> Result<WireId, DeviceError> {
         Ok(self.pin_and_direction(site, name)?.0)
@@ -835,6 +825,28 @@ impl Device {
                 site: self.site_name(site).to_owned(),
             }),
         }
+    }
+
+    /// Whether `site` has the feature that it calls `name`. Fails for a site type whose
+    /// prefix is not known.
+    pub(crate) fn has_site_feature(&self, site: SiteId, name: &str) -> Result<bool, Unsupported> {
+        let full = self.site_feature(site, name)?;
+        let tile = self.site_tile(site);
+        let name = &full[self.tile_name(tile).len() + 1..];
+        Ok(self.feature_index(tile, name).is_some())
+    }
+
+    /// The features with the prefix of `site`, without it.
+    pub(crate) fn site_features(&self, site: SiteId) -> impl Iterator<Item = &str> {
+        let (tile, data) = self.site_data(site);
+        (data.prefix.iter()).flat_map(move |prefix| {
+            (self.tile_type(tile).features.iter()).filter_map(move |feature| {
+                feature
+                    .name
+                    .strip_prefix(prefix.as_str())?
+                    .strip_prefix('.')
+            })
+        })
     }
 
     /// The site feature with the full name `name`, if a site has it.

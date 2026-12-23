@@ -6,13 +6,13 @@
 
 mod compile;
 mod device;
+mod direction;
 mod error;
 mod evaluate;
 mod fault;
 mod fill;
 mod flat;
 mod hdl_words;
-mod layout;
 mod lift;
 mod macros;
 mod names;
@@ -24,13 +24,13 @@ mod route_reader;
 mod route_writer;
 mod router;
 mod source;
-mod steps;
 mod stub;
 mod upgrade;
 mod words;
 
 pub use compile::{Occupancy, compile, diagnose, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
+pub use direction::Direction;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
     FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
@@ -49,7 +49,6 @@ pub use macros::{Footprint, PortWire, anchors, footprint};
 pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};
 pub use source::{ReadError, WrittenDesign, load_design, write_design};
-pub use steps::{NextStep, Routing};
 pub use stub::{Hdl, stub};
 pub use upgrade::upgrade;
 
@@ -66,13 +65,6 @@ pub enum PipKind {
     Hint,
     /// The device has the PIP, but the database has no feature for it.
     Undocumented,
-}
-
-impl PipKind {
-    /// Whether the PIP has no bits but the database knows it.
-    pub fn is_pseudo(self) -> bool {
-        matches!(self, Self::Always | Self::Default | Self::Hint)
-    }
 }
 
 /// What a feature configures.
