@@ -593,7 +593,8 @@ impl Device {
         (self.chipdb.width(), self.chipdb.height())
     }
 
-    pub(crate) fn tiles(&self) -> impl Iterator<Item = TileId> {
+    /// Every tile, in the order of the database.
+    pub fn tiles(&self) -> impl Iterator<Item = TileId> {
         (0..self.section().tiles.len() as u32).map(TileId)
     }
 
@@ -624,7 +625,8 @@ impl Device {
         has_site.then(|| self.site_at(tile, index))
     }
 
-    pub(crate) fn sites_in(&self, tile: TileId) -> impl Iterator<Item = SiteId> {
+    /// The sites of `tile`.
+    pub fn sites_in(&self, tile: TileId) -> impl Iterator<Item = SiteId> {
         let count = self.tile_data(tile).sites.len();
         (0..count as u32).map(move |index| self.site_at(tile, index))
     }

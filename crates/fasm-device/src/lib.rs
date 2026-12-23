@@ -35,8 +35,9 @@ pub use device::{Device, NodeId, SiteId, TileId};
 pub use elaborate::elaborate;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
-    FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, Owner, Part,
-    ProgramFault, Renamed, Role, evaluate, evaluate_macro, flat_program,
+    FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
+    NameUse, NamedValue, Owner, Part, ProgramFault, Reachable, Renamed, Role, Subject, evaluate,
+    evaluate_macro, flat_program, name_at, names_at,
 };
 pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
