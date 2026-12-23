@@ -24,15 +24,15 @@ pub struct NodeId(pub WireId);
 
 /// A feature, by its place in the FASM tile type of its tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct FeatureId {
-    pub(crate) tile: TileId,
-    pub(crate) index: u32,
+pub struct FeatureId {
+    pub tile: TileId,
+    pub index: u32,
 }
 
 /// A pin, by its place in the type of its site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct PinId {
-    pub(crate) site: SiteId,
+pub struct PinId {
+    pub site: SiteId,
     index: u32,
 }
 
@@ -334,7 +334,7 @@ impl Device {
     }
 
     /// The path of `pip` through the inside of a site, if it passes through one.
-    pub(crate) fn path_through(&self, pip: PipId) -> Option<Through> {
+    pub fn path_through(&self, pip: PipId) -> Option<Through> {
         let site = self.site_through(pip)?;
         let (source, destination) = self.endpoints(pip);
         let pin_name = |wire| {
@@ -351,7 +351,7 @@ impl Device {
     }
 
     /// The paths through the inside of `site`.
-    pub(crate) fn paths_through(&self, site: SiteId) -> Vec<Through> {
+    pub fn paths_through(&self, site: SiteId) -> Vec<Through> {
         let tile = self.site_data(site).0;
         (self.pips_in(tile))
             .filter(|&pip| self.site_through(pip) == Some(site))
@@ -428,7 +428,7 @@ impl Device {
     }
 
     /// The PIP that `feature` names, if it names one.
-    pub(crate) fn pip_of(&self, feature: FeatureId) -> Option<PipId> {
+    pub fn pip_of(&self, feature: FeatureId) -> Option<PipId> {
         let index = self.tile_type_index(feature.tile).pip_of_feature[feature.index as usize]?;
         Some(PipId::new(feature.tile.0 as i32, index))
     }
@@ -440,7 +440,7 @@ impl Device {
     }
 
     /// The feature that `feature` names. Fails unless every addressed bit exists.
-    pub(crate) fn find_feature(&self, feature: &SetFeature) -> Result<FeatureId, DeviceError> {
+    pub fn find_feature(&self, feature: &SetFeature) -> Result<FeatureId, DeviceError> {
         let full = feature.feature();
         let (tile_name, name) = full.split_once('.').unwrap_or((full, ""));
         let tile = self.tile(tile_name)?;
@@ -475,11 +475,11 @@ impl Device {
         NodeId(self.chipdb.canonical_wire(wire))
     }
 
-    pub(crate) fn source_node(&self, pip: PipId) -> NodeId {
+    pub fn source_node(&self, pip: PipId) -> NodeId {
         self.node(self.chipdb.pip_src_tile_wire(pip))
     }
 
-    pub(crate) fn destination_node(&self, pip: PipId) -> NodeId {
+    pub fn destination_node(&self, pip: PipId) -> NodeId {
         self.node(self.chipdb.pip_dst_tile_wire(pip))
     }
 
@@ -498,14 +498,14 @@ impl Device {
     }
 
     /// The PIPs that drive `wire` in its own tile.
-    pub(crate) fn pips_into(&self, wire: WireId) -> Vec<PipId> {
+    pub fn pips_into(&self, wire: WireId) -> Vec<PipId> {
         let uphill = self.chipdb.wire_info(wire).pips_uphill.get();
         let pips = uphill.iter().map(|&index| PipId::new(wire.tile(), index));
         self.sorted_nameable(pips.collect())
     }
 
     /// The PIP without bits that must drive `node`, if there is one.
-    pub(crate) fn only_way_in(&self, node: NodeId) -> Option<PipId> {
+    pub fn only_way_in(&self, node: NodeId) -> Option<PipId> {
         let uphill = self.uphill(node);
         let mut defaults = (uphill.iter()).filter(|&&pip| self.kind(pip) == PipKind::Default);
         match (defaults.next(), defaults.next(), uphill.as_slice()) {
@@ -517,11 +517,7 @@ impl Device {
 
     /// The PIPs without bits, in order, that must lead to `end` from the first wire that
     /// `is_reached` accepts.
-    pub(crate) fn way_in(
-        &self,
-        end: WireId,
-        is_reached: impl Fn(WireId) -> bool,
-    ) -> Option<Vec<PipId>> {
+    pub fn way_in(&self, end: WireId, is_reached: impl Fn(WireId) -> bool) -> Option<Vec<PipId>> {
         let mut way = Vec::new();
         let mut wire = end;
         while !is_reached(wire) {
@@ -536,7 +532,7 @@ impl Device {
         Some(way)
     }
 
-    pub(crate) fn wire_name(&self, wire: WireId) -> WireName {
+    pub fn wire_name(&self, wire: WireId) -> WireName {
         WireName {
             tile: self.tile_data(wire_tile(wire)).name.clone(),
             wire: self.chipdb.wire_name(wire).to_owned(),
@@ -552,7 +548,7 @@ impl Device {
         }
     }
 
-    pub(crate) fn find_pip(&self, name: &PipName) -> Result<PipId, DeviceError> {
+    pub fn find_pip(&self, name: &PipName) -> Result<PipId, DeviceError> {
         let tile = self.tile(&name.tile)?;
         let source = self.wire(tile, &name.source)?;
         self.pip(source, self.wire(tile, &name.destination)?)
@@ -578,27 +574,27 @@ impl Device {
     }
 
     /// The features of [`Device::configuration`], also for an undocumented PIP.
-    pub(crate) fn pip_features(&self, pip: PipId) -> impl Iterator<Item = FeatureId> {
+    pub fn pip_features(&self, pip: PipId) -> impl Iterator<Item = FeatureId> {
         let data = self.pip_data(pip);
         let tile = pip_tile(pip);
         (data.feature.iter().chain(&data.needs)).map(move |&index| FeatureId { tile, index })
     }
 
     /// `feature` without an address or a value.
-    pub(crate) fn enabled(&self, feature: FeatureId) -> SetFeature {
+    pub fn enabled(&self, feature: FeatureId) -> SetFeature {
         SetFeature::enabled(self.feature_full_name(feature), None)
     }
 
-    pub(crate) fn feature_data(&self, feature: FeatureId) -> &fasm_section::Feature {
+    pub fn feature_data(&self, feature: FeatureId) -> &fasm_section::Feature {
         &self.tile_type(feature.tile).features[feature.index as usize]
     }
 
-    pub(crate) fn feature_full_name(&self, feature: FeatureId) -> String {
+    pub fn feature_full_name(&self, feature: FeatureId) -> String {
         self.full_name(feature.tile, feature.index)
     }
 
     /// The number of columns and of rows of the grid.
-    pub(crate) fn grid_size(&self) -> (i32, i32) {
+    pub fn grid_size(&self) -> (i32, i32) {
         (self.chipdb.width(), self.chipdb.height())
     }
 
@@ -608,23 +604,23 @@ impl Device {
     }
 
     /// The column and the row of `tile` in the grid.
-    pub(crate) fn grid_place(&self, tile: TileId) -> (i32, i32) {
+    pub fn grid_place(&self, tile: TileId) -> (i32, i32) {
         self.chipdb.tile_xy(tile.0 as i32)
     }
 
-    pub(crate) fn tile_at(&self, column: i32, row: i32) -> Option<TileId> {
+    pub fn tile_at(&self, column: i32, row: i32) -> Option<TileId> {
         let (columns, rows) = self.grid_size();
         let is_inside = (0..columns).contains(&column) && (0..rows).contains(&row);
         is_inside.then(|| TileId(self.chipdb.tile_by_xy(column, row) as u32))
     }
 
     /// The tile of `site`, and the place of the site in it.
-    pub(crate) fn site_place(&self, site: SiteId) -> (TileId, u32) {
+    pub fn site_place(&self, site: SiteId) -> (TileId, u32) {
         let place = self.site_places[site.0 as usize];
         (TileId(place.tile), place.index)
     }
 
-    pub(crate) fn site_in(&self, tile: TileId, index: u32) -> Option<SiteId> {
+    pub fn site_in(&self, tile: TileId, index: u32) -> Option<SiteId> {
         let has_site = (index as usize) < self.tile_data(tile).sites.len();
         has_site.then(|| self.site_at(tile, index))
     }
@@ -635,23 +631,23 @@ impl Device {
         (0..count as u32).map(move |index| self.site_at(tile, index))
     }
 
-    pub(crate) fn wires_in(&self, tile: TileId) -> impl Iterator<Item = WireId> {
+    pub fn wires_in(&self, tile: TileId) -> impl Iterator<Item = WireId> {
         let chip_type = self.tile_type(tile).chip_type;
         let count = (self.chipdb.tile_type_by_index(chip_type as i32).wires).len();
         (0..count as i32).map(move |wire| WireId::new(tile.0 as i32, wire))
     }
 
-    pub(crate) fn pips_in(&self, tile: TileId) -> impl Iterator<Item = PipId> {
+    pub fn pips_in(&self, tile: TileId) -> impl Iterator<Item = PipId> {
         let pips = (0..).zip(&self.tile_type(tile).pips);
         pips.filter(|(_, pip)| pip.is_some())
             .map(move |(index, _)| PipId::new(tile.0 as i32, index))
     }
 
-    pub(crate) fn tile_of_pip(&self, pip: PipId) -> TileId {
+    pub fn tile_of_pip(&self, pip: PipId) -> TileId {
         pip_tile(pip)
     }
 
-    pub(crate) fn tile_of(&self, wire: WireId) -> TileId {
+    pub fn tile_of(&self, wire: WireId) -> TileId {
         wire_tile(wire)
     }
 
@@ -685,7 +681,7 @@ impl Device {
     }
 
     /// The feature of the tile of `site` that a [`Lut`] or a [`Setting`] refers to.
-    pub(crate) fn site_feature_id(&self, site: SiteId, index: u32) -> FeatureId {
+    pub fn site_feature_id(&self, site: SiteId, index: u32) -> FeatureId {
         let (tile, _) = self.site_data(site);
         FeatureId { tile, index }
     }
@@ -720,7 +716,7 @@ impl Device {
         Ok(self.pin_wire(self.site_pin(site, name)?))
     }
 
-    pub(crate) fn site_pin(&self, site: SiteId, name: &str) -> Result<PinId, DeviceError> {
+    pub fn site_pin(&self, site: SiteId, name: &str) -> Result<PinId, DeviceError> {
         let pin = self.find_pin(site, name);
         pin.ok_or_else(|| DeviceError::UnknownPin {
             site: self.site_name(site).to_owned(),
@@ -728,7 +724,7 @@ impl Device {
         })
     }
 
-    pub(crate) fn find_pin(&self, site: SiteId, name: &str) -> Option<PinId> {
+    pub fn find_pin(&self, site: SiteId, name: &str) -> Option<PinId> {
         let pins = &self.site_data(site).1.pins;
         let index = (0..).zip(pins).find(|(_, pin)| pin.name == name)?.0;
         Some(PinId { site, index })
@@ -738,21 +734,21 @@ impl Device {
         &self.site_data(pin.site).1.pins[pin.index as usize]
     }
 
-    pub(crate) fn pin_name(&self, pin: PinId) -> &str {
+    pub fn pin_name(&self, pin: PinId) -> &str {
         &self.pin_data(pin).name
     }
 
     /// The name of `pin` after the one of its site.
-    pub(crate) fn pin_text(&self, pin: PinId) -> String {
+    pub fn pin_text(&self, pin: PinId) -> String {
         format!("{}.{}", self.site_name(pin.site), self.pin_name(pin))
     }
 
-    pub(crate) fn pin_wire(&self, pin: PinId) -> WireId {
+    pub fn pin_wire(&self, pin: PinId) -> WireId {
         let (tile, _) = self.site_data(pin.site);
         WireId::new(tile.0 as i32, self.pin_data(pin).wire as i32)
     }
 
-    pub(crate) fn pin_direction(&self, pin: PinId) -> PinDirection {
+    pub fn pin_direction(&self, pin: PinId) -> PinDirection {
         self.pin_data(pin).direction
     }
 
@@ -802,7 +798,7 @@ impl Device {
     }
 
     /// The wires on `node`, in every tile it crosses.
-    pub(crate) fn wires(&self, node: NodeId) -> Vec<WireId> {
+    pub fn wires(&self, node: NodeId) -> Vec<WireId> {
         let mut wires = Vec::new();
         self.chipdb.node_members_cb(node.0, |wire| wires.push(wire));
         wires.sort_unstable();
@@ -844,7 +840,7 @@ impl Device {
 
     /// Whether `site` has the feature that it calls `name`. Fails for a site type whose
     /// prefix is not known.
-    pub(crate) fn has_site_feature(&self, site: SiteId, name: &str) -> Result<bool, Unsupported> {
+    pub fn has_site_feature(&self, site: SiteId, name: &str) -> Result<bool, Unsupported> {
         let full = self.site_feature(site, name)?;
         let tile = self.site_tile(site);
         let name = &full[self.tile_name(tile).len() + 1..];
@@ -852,7 +848,7 @@ impl Device {
     }
 
     /// The features with the prefix of `site`, without it.
-    pub(crate) fn site_features(&self, site: SiteId) -> impl Iterator<Item = &str> {
+    pub fn site_features(&self, site: SiteId) -> impl Iterator<Item = &str> {
         let (tile, data) = self.site_data(site);
         (data.prefix.iter()).flat_map(move |prefix| {
             (self.tile_type(tile).features.iter()).filter_map(move |feature| {

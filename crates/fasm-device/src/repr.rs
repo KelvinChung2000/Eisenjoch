@@ -1,7 +1,7 @@
 use std::fmt::{self, Display, Formatter, Write};
 
 /// Text quoted as Python's `repr` quotes a string, such as `'ff'`.
-pub(crate) struct Repr<'a>(pub(crate) &'a str);
+pub struct Repr<'a>(pub &'a str);
 
 impl Display for Repr<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

@@ -1,4 +1,6 @@
-use crate::{Device, NodeId, Occupancy, PipId, WireDriver};
+use crate::Occupancy;
+use fasm_device::{Device, NodeId, PipId};
+use fasm_elaborate::WireDriver;
 use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
