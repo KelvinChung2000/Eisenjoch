@@ -1196,17 +1196,17 @@ impl Negotiation {
 
     /// Raise the costs for the next pass. After a pass that left as many wires
     /// overused, the present cost holds for one pass, so that history alone
-    /// makes a contested wire dearer than a detour over held ones.
+    /// makes a contested wire dearer than a detour over held ones. Usage from before
+    /// the first pass was not negotiated, so that pass cannot stall.
     fn advance_costs(&mut self, iteration: usize) -> Result<(), RouterError> {
         self.state.update_history();
         let uncongested_wire_cost = max_uncongested_wire_cost(&self.state);
         let overused = self.overused_wires();
-        let growth = match self.last_overused.replace(overused) {
-            Some(last) if overused >= last => {
-                self.last_overused = None;
-                1.0
-            }
-            Some(_) | None => self.state.cfg.present_cost_growth,
+        let stalled = self.last_overused.is_some_and(|last| overused >= last);
+        self.last_overused = (iteration > 1 && !stalled).then_some(overused);
+        let growth = match stalled {
+            true => 1.0,
+            false => self.state.cfg.present_cost_growth,
         };
         self.state.present_cost = (self.state.present_cost * growth)
             .min(self.present_cost_ceiling(uncongested_wire_cost));
@@ -1860,8 +1860,9 @@ mod tests {
 
     #[rstest]
     #[case::every_pass_gains(&[5, 4, 3], &[true, true, true])]
-    #[case::one_stalled_pass(&[5, 5, 4], &[true, false, true])]
-    #[case::a_lasting_stall_grows_every_second_pass(&[5, 5, 5, 6, 7], &[true, false, true, false, true])]
+    #[case::the_first_pass_cannot_stall(&[5, 6, 5], &[true, true, true])]
+    #[case::one_stalled_pass(&[5, 5, 5, 4], &[true, true, false, true])]
+    #[case::a_lasting_stall_grows_every_second_pass(&[5, 5, 5, 5, 6, 7], &[true, true, false, true, false, true])]
     fn the_present_cost_holds_for_one_pass_after_a_stall(
         #[case] overused: &[u32],
         #[case] grows: &[bool],
