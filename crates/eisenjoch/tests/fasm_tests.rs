@@ -1,8 +1,9 @@
 mod common;
 
-use common::{add_cell, add_net, drive, make_example_context};
+use common::{add_cell, add_net, context_with_fasm_names, drive, fasm_feature};
 
-use eisenjoch::chipdb::{BelId, PipId};
+use eisenjoch::chipdb::fasm_section::{FasmSection, Pip, PipKind, TileType};
+use eisenjoch::chipdb::{BelId, ChipDb, PipId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, Property};
@@ -11,6 +12,34 @@ use eisenjoch::router::net::bind_net_tree;
 use rstest::rstest;
 
 const LOGIC_TILE: (i32, i32) = (3, 3);
+const LUT_FEATURES: [(&str, u32); 3] = [
+    ("L0_LUT.INIT", 4),
+    ("L0_LUT.FLAG", 1),
+    ("L0_LUT.MODE.FAST", 1),
+];
+
+/// The FASM tile type of the logic tile.
+fn logic(section: &mut FasmSection) -> &mut TileType {
+    let tile = section.tiles.iter().find(|tile| tile.name == "T3_3");
+    let tile_type = tile.expect("the grid has T3_3").tile_type;
+    &mut section.tile_types[tile_type as usize]
+}
+
+/// The names of the pip from `L0_O` to `L0_D`.
+fn routed_pip(section: &mut FasmSection) -> &mut Option<Pip> {
+    let logic = logic(section);
+    let mut features = logic.features.iter();
+    let pip = features.position(|feature| feature.name == "L0_O.L0_D");
+    &mut logic.pips[pip.expect("the logic tile has the pip")]
+}
+
+fn example(change: impl FnOnce(&mut FasmSection)) -> Context {
+    context_with_fasm_names("example.bin", |section| {
+        let features = LUT_FEATURES.map(|(name, width)| fasm_feature(name, width));
+        logic(section).features.extend(features);
+        change(section);
+    })
+}
 
 fn bel_at(ctx: &Context, name: &str) -> BelId {
     let tile = ctx.chipdb().tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1);
@@ -48,11 +77,9 @@ fn routed_lut(ctx: &mut Context, param: Option<(&str, Property)>) -> CellId {
     lut
 }
 
-fn logic_feature(ctx: &Context, feature: &str, setting: FeatureSetting) -> FasmFeature {
+fn logic_feature(feature: &str, setting: FeatureSetting) -> FasmFeature {
     FasmFeature {
-        tile: ctx
-            .chipdb()
-            .tile_name(ctx.chipdb().tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1)),
+        tile: "T3_3".to_owned(),
         feature: feature.to_owned(),
         setting,
     }
@@ -67,17 +94,17 @@ fn logic_feature(ctx: &Context, feature: &str, setting: FeatureSetting) -> FasmF
 #[case::set_bit(Some(("FLAG", Property::bit_vector("1"))), Some(("L0_LUT.FLAG", FeatureSetting::Enabled)))]
 #[case::clear_bit(Some(("FLAG", Property::bit_vector("0"))), None)]
 #[case::enum_value(Some(("MODE", Property::string("FAST"))), Some(("L0_LUT.MODE.FAST", FeatureSetting::Enabled)))]
-fn features_name_the_pip_and_bel_from_the_chipdb(
+fn features_name_the_tile_pip_and_bel_from_the_fasm_section(
     #[case] param: Option<(&str, Property)>,
     #[case] cell_feature: Option<(&str, FeatureSetting)>,
 ) {
-    let mut ctx = make_example_context();
+    let mut ctx = example(|_| {});
     routed_lut(&mut ctx, param);
     let mut expected: Vec<FasmFeature> = cell_feature
         .into_iter()
-        .map(|(feature, setting)| logic_feature(&ctx, feature, setting))
+        .map(|(feature, setting)| logic_feature(feature, setting))
         .collect();
-    expected.push(logic_feature(&ctx, "L0_D.L0_O", FeatureSetting::Enabled));
+    expected.push(logic_feature("L0_O.L0_D", FeatureSetting::Enabled));
     expected.sort_by(|a, b| a.feature.cmp(&b.feature));
     assert_eq!(fasm_features(&ctx), Ok(expected));
 }
@@ -100,14 +127,81 @@ fn features_name_the_pip_and_bel_from_the_chipdb(
     FasmError::UnsizedParameter { cell: "lut".into(), param: "INIT".into() }
 )]
 fn parameters_without_exact_bits_are_rejected(#[case] value: Property, #[case] error: FasmError) {
-    let mut ctx = make_example_context();
+    let mut ctx = example(|_| {});
     routed_lut(&mut ctx, Some(("INIT", value)));
     assert_eq!(fasm_features(&ctx), Err(error));
 }
 
+#[rstest]
+#[case::pip_without_bits(|pip: &mut Pip| pip.kind = PipKind::Always, &["L0_O.L0_D"])]
+#[case::pip_with_needs(|pip: &mut Pip| pip.needs = vec![1], &["L0_I5.L0_D", "L0_O.L0_D"])]
+#[case::pip_with_only_needs(|pip: &mut Pip| { pip.feature = None; pip.needs = vec![1] }, &["L0_I5.L0_D"])]
+fn a_pip_writes_each_feature_that_switches_it_on(
+    #[case] change: fn(&mut Pip),
+    #[case] expected: &[&str],
+) {
+    let mut ctx = example(|section| {
+        change(routed_pip(section).as_mut().expect("the pip has names"));
+    });
+    routed_lut(&mut ctx, None);
+    let expected = (expected.iter()).map(|name| logic_feature(name, FeatureSetting::Enabled));
+    assert_eq!(fasm_features(&ctx), Ok(expected.collect()));
+}
+
+#[rstest]
+#[case::inside_a_site(|pip: &mut Option<Pip>| *pip = None, |pip, net| FasmError::PipInsideSite { pip, net })]
+#[case::undocumented(
+    |pip: &mut Option<Pip>| *pip = Some(Pip { kind: PipKind::Undocumented, elsewhere: false, through: None, feature: None, needs: vec![] }),
+    |pip, net| FasmError::UndocumentedPip { pip, net }
+)]
+#[case::needs_other_tiles(
+    |pip: &mut Option<Pip>| pip.as_mut().expect("the pip has names").elsewhere = true,
+    |pip, net| FasmError::PipNeedsOtherTiles { pip, net }
+)]
+fn a_pip_that_the_section_does_not_configure_is_rejected(
+    #[case] change: fn(&mut Option<Pip>),
+    #[case] error: fn(String, String) -> FasmError,
+) {
+    let mut ctx = example(|section| change(routed_pip(section)));
+    routed_lut(&mut ctx, None);
+    let error = error("X3Y3/L0_O->L0_D".into(), "o".into());
+    assert_eq!(fasm_features(&ctx), Err(error));
+}
+
+#[rstest]
+#[case::no_prefix(
+    "FLAG",
+    |section: &mut FasmSection| logic(section).sites[0].prefix = None,
+    FasmError::BelWithoutPrefix { bel: "X3Y3/L0_LUT".into(), cell: "lut".into() }
+)]
+#[case::no_such_feature(
+    "K",
+    |_: &mut FasmSection| {},
+    FasmError::UnknownFeature { cell: "lut".into(), param: "K".into(), feature: "T3_3.L0_LUT.K".into() }
+)]
+fn a_parameter_that_names_no_feature_is_rejected(
+    #[case] param: &str,
+    #[case] change: fn(&mut FasmSection),
+    #[case] error: FasmError,
+) {
+    let mut ctx = example(change);
+    routed_lut(&mut ctx, Some((param, Property::bit_vector("1"))));
+    assert_eq!(fasm_features(&ctx), Err(error));
+}
+
+#[test]
+fn a_chipdb_without_fasm_names_is_rejected() {
+    let ctx = common::make_example_context();
+    let chipdb = ctx.chipdb().name().to_owned();
+    assert_eq!(
+        fasm_features(&ctx),
+        Err(FasmError::NoFasmSection { chipdb })
+    );
+}
+
 #[test]
 fn unplaced_cell_is_rejected() {
-    let mut ctx = make_example_context();
+    let mut ctx = example(|_| {});
     add_cell(&mut ctx, "floating", "LUT6");
     assert_eq!(
         fasm_features(&ctx),
@@ -123,8 +217,7 @@ fn unplaced_cell_is_rejected() {
 fn fabulous_features_follow_the_bitstream_spec_names(#[case] feature: &str) {
     let (src, dst) = ("LC_O", "N1BEG0");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
-    let mut ctx =
-        Context::new(eisenjoch::chipdb::ChipDb::load(&path).expect("FABulous chipdb loads"));
+    let mut ctx = Context::new(ChipDb::load(&path).expect("FABulous chipdb loads"));
     let lc = add_cell(&mut ctx, "lc", "FABULOUS_LC");
     let ff = ctx.id("FF");
     ctx.design
@@ -170,9 +263,7 @@ const CONTEXT_0_TO_1: [(&str, &str); 3] = [
 ];
 
 fn cgra_chain(chain: &[(&str, &str)]) -> Context {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous_cgra.bin");
-    let mut ctx = Context::new(eisenjoch::chipdb::ChipDb::load(&path).expect("CGRA chipdb loads"));
+    let mut ctx = context_with_fasm_names("fabulous_cgra.bin", |_| {});
     let chipdb = ctx.chipdb();
     let tile = chipdb.tile_by_xy(CGRA_IO_TILE.0, CGRA_IO_TILE.1);
     let pips: Vec<PipId> = chain
@@ -205,7 +296,7 @@ fn pseudo_pip_chain_is_one_feature_from_end_dst_to_start_src(
     assert_eq!(
         fasm_features(&ctx),
         Ok(vec![FasmFeature {
-            tile: "X1Y0".into(),
+            tile: "T1_0".into(),
             feature: feature.into(),
             setting: FeatureSetting::Enabled,
         }])

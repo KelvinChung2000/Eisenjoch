@@ -75,7 +75,7 @@ def main(
     ),
     sdf: Path | None = typer.Option(None, help="Write routed delays as SDF 3.0"),
     fasm: Path | None = typer.Option(
-        None, help="Write the configured features as FASM, named by the chipdb"
+        None, help="Write the configured features as FASM, named by the FASM section of the chipdb"
     ),
     break_config_loops: Path | None = typer.Option(
         None,
@@ -155,6 +155,8 @@ def main(
         if device is not None:
             ctx_kwargs["device"] = device
         ctx = eisenjoch.Context(**ctx_kwargs)
+        if fasm is not None:
+            ctx.require_fasm_names()
     except EISENJOCH_ERRORS as e:
         typer.echo(f"Error creating context: {e}", err=True)
         raise typer.Exit(1)

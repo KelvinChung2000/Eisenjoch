@@ -99,6 +99,9 @@ The command writes `my-project/.FABulous/chipdb-fabulous.bin`. When FABulous
 fails to load the fabric, for example with no Yosys on `PATH`, `FABulous run`
 still exits 0 and writes nothing. Check that the log prints the chipdb path.
 
+`--fasm` takes each FASM name from the chipdb. The plugin must be a version that
+writes a FASM section, or `eisenjoch` stops before placement.
+
 Synthesise with `synth_fabulous` and the project's `yosys/` library, as the
 project's `Test/Taskfile.yml` `run-yosys` task does. The `BEL` attributes in
 `top_wrapper.v` fix each IO cell to its BEL, and the FABulous packer keeps them.

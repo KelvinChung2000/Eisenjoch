@@ -622,9 +622,17 @@ impl PyContext {
             .map_err(sta_error)
     }
 
-    /// FASM features of the routed design, named by the chipdb's pip and BEL data.
+    /// Raise RuntimeError when the chip database has no FASM names, which `fasm_text` needs.
+    fn require_fasm_names(&self) -> PyResult<()> {
+        fasm::fasm_section(&self.ctx)
+            .map(|_| ())
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// FASM features of the routed design, named by the FASM section of the chip database.
     ///
-    /// Raises RuntimeError when the chipdb lacks FASM data, a cell is unplaced or a parameter has no exact bits.
+    /// Raises RuntimeError when the section does not name what the design uses, a cell is unplaced
+    /// or a parameter has no exact bits.
     fn fasm_features(&self) -> PyResult<Vec<PyFasmFeature>> {
         fasm::fasm_features(&self.ctx)
             .map(|features| features.into_iter().map(PyFasmFeature::from).collect())

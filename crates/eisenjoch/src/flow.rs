@@ -12,7 +12,7 @@ use crate::common::DelayT;
 use crate::context::{fixup_lut_pairs, Context};
 use crate::live::{Cancelled, Live, LiveProgress};
 use crate::netlist::NetId;
-use crate::output::fasm::{fasm_features, fasm_text, FasmError};
+use crate::output::fasm::{fasm_features, fasm_section, fasm_text, FasmError};
 use crate::output::report_json::report_json;
 use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
@@ -153,6 +153,9 @@ pub fn run(
         message: error.to_string(),
     })?;
     let mut ctx = Context::new(chipdb);
+    if options.fasm.is_some() {
+        fasm_section(&ctx)?;
+    }
     if let Some(path) = &options.clock_skew {
         ctx.set_clock_skew(ClockSkewTable::load(path)?)?;
     }

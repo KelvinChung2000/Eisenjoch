@@ -4,7 +4,6 @@
 
 mod database;
 mod fabulous;
-mod fasm_naming;
 mod graph;
 mod node_map;
 pub mod tile_template;
@@ -19,6 +18,7 @@ pub use fabulous::{
     UnknownPipFlags,
 };
 pub use graph::{ArcClass, NodeId, PipArc, RoutingGraph, TileArcs};
+pub use himbaechel_chipdb::fasm_section;
 pub use node_map::NodeMap;
 pub use reader::*;
 pub use tile_template::{

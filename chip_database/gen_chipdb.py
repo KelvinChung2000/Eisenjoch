@@ -16,28 +16,7 @@ CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
     path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
 )
 sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.bba import BBAWriter
 from himbaechel_dbgen.chip import *
-
-
-@dataclass
-class FasmFeature(BBAStruct):
-    feature: IdString
-
-    def serialise(self, context: str, bba: BBAWriter):
-        bba.u32(self.feature.index)
-
-
-def create_pip(tt: TileType, src: str, dst: str, timing_class: str = "") -> PipData:
-    pip = tt.create_pip(src, dst, timing_class=timing_class)
-    pip.extra_data = FasmFeature(tt.strs.id(f"{dst}.{src}"))
-    return pip
-
-
-def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
-    bel = tt.create_bel(name, type, z=z)
-    bel.extra_data = FasmFeature(bel.name)
-    return bel
 
 
 LUT_INPUTS = 6
@@ -79,25 +58,23 @@ def create_switch_matrix(tt, inputs, outputs):
             tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
     for i, w in enumerate(inputs):
         for j in range((i % INPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, INPUT_PIP_STRIDE):
-            create_pip(tt, f"SWITCH{j}", w, timing_class="SWINPUT")
+            tt.create_pip(f"SWITCH{j}", w, timing_class="SWINPUT")
     for i, w in enumerate(outputs):
         for j in range(
             (i % OUTPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, OUTPUT_PIP_STRIDE
         ):
-            create_pip(tt, w, f"SWITCH{j}", timing_class="SWINPUT")
+            tt.create_pip(w, f"SWITCH{j}", timing_class="SWINPUT")
     for i in range(LOCAL_WIRES_PER_TILE):
-        create_pip(tt, "GND", f"SWITCH{i}")
-        create_pip(tt, "VCC", f"SWITCH{i}")
+        tt.create_pip("GND", f"SWITCH{i}")
+        tt.create_pip("VCC", f"SWITCH{i}")
     for i in range(LOCAL_WIRES_PER_TILE):
         for j, (d, dx, dy) in enumerate(dirs):
-            create_pip(
-                tt,
+            tt.create_pip(
                 f"{d}{(i + j) % LOCAL_WIRES_PER_TILE}",
                 f"SWITCH{i}",
                 timing_class="SWNEIGH",
             )
-            create_pip(
-                tt,
+            tt.create_pip(
                 f"SWITCH{i}",
                 f"{d}{(i + j) % LOCAL_WIRES_PER_TILE}",
                 timing_class="SWNEIGH",
@@ -106,10 +83,10 @@ def create_switch_matrix(tt, inputs, outputs):
         if not tt.has_wire(f"CLK{c}"):
             tt.create_wire(f"CLK{c}", "TILE_CLK")
         tt.create_wire(f"CLK{c}_PREV", "CLK_ROUTE")
-        create_pip(tt, f"CLK{c}_PREV", f"CLK{c}")
+        tt.create_pip(f"CLK{c}_PREV", f"CLK{c}")
         for j in range(0, LOCAL_WIRES_PER_TILE, INPUT_PIP_STRIDE):
-            create_pip(tt, f"SWITCH{j}", f"CLK{c}")
-        create_pip(tt, f"CLK{c}", f"SWITCH{c}")
+            tt.create_pip(f"SWITCH{j}", f"CLK{c}")
+        tt.create_pip(f"CLK{c}", f"SWITCH{c}")
     tt.create_group("SWITCHBOX", "SWITCHBOX")
 
 
@@ -133,23 +110,23 @@ def create_logic_tiletype(chip):
 
     for i in range(SLICES_PER_TILE):
         for c in range(N_CLK):
-            create_pip(tt, f"CLK{c}", f"L{i}_CLK")
+            tt.create_pip(f"CLK{c}", f"L{i}_CLK")
 
-        lut = create_bel(tt, f"L{i}_LUT", "LUT6", z=(i * 3 + 0))
+        lut = tt.create_bel(f"L{i}_LUT", "LUT6", z=(i * 3 + 0))
         for j in range(LUT_INPUTS):
             tt.add_bel_pin(lut, f"I[{j}]", f"L{i}_I{j}", PinType.INPUT)
         tt.add_bel_pin(lut, "F", f"L{i}_O", PinType.OUTPUT)
 
-        create_pip(tt, f"L{i}_O", f"L{i}_D")
-        create_pip(tt, f"L{i}_I{LUT_INPUTS - 1}", f"L{i}_D")
+        tt.create_pip(f"L{i}_O", f"L{i}_D")
+        tt.create_pip(f"L{i}_I{LUT_INPUTS - 1}", f"L{i}_D")
 
-        ff = create_bel(tt, f"L{i}_FF", "DFF", z=(i * 3 + 1))
+        ff = tt.create_bel(f"L{i}_FF", "DFF", z=(i * 3 + 1))
         tt.add_bel_pin(ff, "D", f"L{i}_D", PinType.INPUT)
         tt.add_bel_pin(ff, "CLK", f"L{i}_CLK", PinType.INPUT)
         tt.add_bel_pin(ff, "Q", f"L{i}_Q", PinType.OUTPUT)
 
         # DLATCH shares D and Q wires with the DFF.
-        latch = create_bel(tt, f"L{i}_LATCH", "DLATCH", z=(i * 3 + 2))
+        latch = tt.create_bel(f"L{i}_LATCH", "DLATCH", z=(i * 3 + 2))
         tt.add_bel_pin(latch, "D", f"L{i}_D", PinType.INPUT)
         tt.add_bel_pin(latch, "G", f"L{i}_CLK", PinType.INPUT)
         tt.add_bel_pin(latch, "Q", f"L{i}_Q", PinType.OUTPUT)
@@ -158,8 +135,8 @@ def create_logic_tiletype(chip):
 
     # GND/VCC drive clock/gate pins so latches can be always transparent.
     for i in range(SLICES_PER_TILE):
-        create_pip(tt, "GND", f"L{i}_CLK")
-        create_pip(tt, "VCC", f"L{i}_CLK")
+        tt.create_pip("GND", f"L{i}_CLK")
+        tt.create_pip("VCC", f"L{i}_CLK")
 
     return tt
 
@@ -178,7 +155,7 @@ def create_io_tiletype(chip):
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
     for i in range(N_IO):
-        io = create_bel(tt, f"IO{i}", "IOB", z=i)
+        io = tt.create_bel(f"IO{i}", "IOB", z=i)
         tt.add_bel_pin(io, "I", f"IO{i}_I", PinType.INPUT)
         tt.add_bel_pin(io, "T", f"IO{i}_T", PinType.INPUT)
         tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
@@ -186,7 +163,7 @@ def create_io_tiletype(chip):
     # IO0 drives GCLK0, IO1 drives GCLK1.
     for c in range(N_CLK):
         tt.create_wire(f"GCLK{c}_OUT", "GCLK")
-        create_pip(tt, f"IO{c}_O", f"GCLK{c}_OUT")
+        tt.create_pip(f"IO{c}_O", f"GCLK{c}_OUT")
     create_switch_matrix(tt, inputs, outputs)
     return tt
 
@@ -208,8 +185,8 @@ def create_bram_tiletype(chip):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
     tt.create_wire("RAM_CLK", "FF_CLK")
     for c in range(N_CLK):
-        create_pip(tt, f"CLK{c}", "RAM_CLK")
-    ram = create_bel(tt, "RAM", f"BRAM_{2**addr_bits}X{data_bits}", z=0)
+        tt.create_pip(f"CLK{c}", "RAM_CLK")
+    ram = tt.create_bel("RAM", f"BRAM_{2**addr_bits}X{data_bits}", z=0)
     tt.add_bel_pin(ram, "CLK", "RAM_CLK", PinType.INPUT)
     for i in range(addr_bits):
         tt.add_bel_pin(ram, f"WA[{i}]", f"RAM_WA{i}", PinType.INPUT)
@@ -228,12 +205,12 @@ def create_corner_tiletype(chip):
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
         tt.create_wire(f"CLK{c}_PREV", "CLK_ROUTE")
-        create_pip(tt, f"CLK{c}_PREV", f"CLK{c}")
+        tt.create_pip(f"CLK{c}_PREV", f"CLK{c}")
     tt.create_wire("GND", "GND", const_value="GND")
     tt.create_wire("VCC", "VCC", const_value="VCC")
-    gnd = create_bel(tt, "GND_DRV", "GND_DRV", z=0)
+    gnd = tt.create_bel("GND_DRV", "GND_DRV", z=0)
     tt.add_bel_pin(gnd, "GND", "GND", PinType.OUTPUT)
-    vcc = create_bel(tt, "VCC_DRV", "VCC_DRV", z=1)
+    vcc = tt.create_bel("VCC_DRV", "VCC_DRV", z=1)
     tt.add_bel_pin(vcc, "VCC", "VCC", PinType.OUTPUT)
     return tt
 

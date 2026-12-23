@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use eisenjoch::flow::{run, FlowError, FlowOptions};
 use eisenjoch::live::{Cancelled, Live};
+use eisenjoch::output::fasm::FasmError;
 use rstest::rstest;
 
 fn fixture(name: &str) -> PathBuf {
@@ -57,6 +58,21 @@ fn a_cancelled_flow_stops_before_packing() {
     );
     assert!(lines.is_empty());
     assert!(live.latest().is_none());
+}
+
+#[test]
+fn a_chipdb_without_fasm_names_stops_a_flow_that_writes_fasm() {
+    let mut options = FlowOptions::new(fixture("example.bin"), blinky());
+    options.fasm = Some("design.fasm".into());
+    let (result, lines) = flow(&options, None);
+    assert!(
+        matches!(
+            result,
+            Err(FlowError::Fasm(FasmError::NoFasmSection { .. }))
+        ),
+        "{result:?}"
+    );
+    assert!(lines.is_empty());
 }
 
 #[rstest]

@@ -40,7 +40,6 @@ impl TryFrom<reader::ChipDb> for ChipDb {
             routing_graph: OnceLock::new(),
         };
         chipdb.check_fabulous()?;
-        chipdb.check_fasm_features()?;
         Ok(chipdb)
     }
 }
