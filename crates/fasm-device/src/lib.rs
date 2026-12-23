@@ -10,7 +10,6 @@ mod device;
 mod error;
 mod evaluate;
 mod fault;
-mod fill;
 mod flat;
 mod hdl_words;
 mod lift;
@@ -20,6 +19,7 @@ mod occupancy;
 mod prepare;
 mod prohibit;
 mod repr;
+mod route;
 mod route_reader;
 mod route_writer;
 mod router;
@@ -41,7 +41,6 @@ pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
     DesignError, Diagnostic, Fault, Location, Obstacle, TableEntry, Through, Via, WireDriver,
 };
-pub use fill::{RouteOptions, route};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{
     Lut, LutOutput, PinDirection, PipKind, Setting, SettingKind,
@@ -49,6 +48,7 @@ pub use himbaechel_chipdb::fasm_section::{
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use macros::{Footprint, PortWire, anchors, footprint};
 pub use occupancy::Occupancy;
+pub use route::{RouteOptions, route};
 pub use search::{RouteSearch, Unroutable};
 pub use source::{ReadError, WrittenDesign, load_design, write_design};
 pub use stub::{Hdl, stub};
