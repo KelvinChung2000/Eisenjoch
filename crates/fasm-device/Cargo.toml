@@ -16,4 +16,5 @@ himbaechel-chipdb.workspace = true
 indexmap.workspace = true
 num-bigint.workspace = true
 rustc-hash.workspace = true
+strum.workspace = true
 thiserror.workspace = true

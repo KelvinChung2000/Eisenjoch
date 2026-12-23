@@ -3,6 +3,7 @@ use fasm::PipName;
 use himbaechel_chipdb::chipdb::ChipDbError;
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
+use strum::IntoStaticStr;
 use thiserror::Error;
 
 /// Where a chip database came from.
@@ -92,7 +93,8 @@ fn known_names(kind: &str, known: &[String]) -> String {
 }
 
 /// A query that the device cannot answer.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error, IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
 pub enum DeviceError {
     #[error("the device has no tile {}", Repr(.name))]
     UnknownTile { name: String },
@@ -125,30 +127,13 @@ pub enum DeviceError {
         known: Vec<String>,
     },
     #[error(transparent)]
+    #[strum(transparent)]
     Unsupported(#[from] Unsupported),
 }
 
-impl DeviceError {
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::UnknownTile { .. } => "unknown-tile",
-            Self::UnknownWire { .. } => "unknown-wire",
-            Self::UnknownPip { .. } => "unknown-pip",
-            Self::UnknownFeature { .. } => "unknown-feature",
-            Self::UnknownBit { .. } => "unknown-bit",
-            Self::UnknownSite { .. } => "unknown-site",
-            Self::UnknownPin { .. } => "unknown-pin",
-            Self::UnknownLut { .. } => "unknown-lut",
-            Self::UnknownSetting { .. } => "unknown-setting",
-            Self::Unsupported(Unsupported::UndocumentedPip { .. }) => "undocumented-pip",
-            Self::Unsupported(Unsupported::UnknownSitePrefix { .. }) => "unknown-site-prefix",
-            Self::Unsupported(Unsupported::UnknownRouteThrough { .. }) => "unknown-route-through",
-        }
-    }
-}
-
 /// The device has the thing asked about, but no way to configure it is known.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error, IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
 pub enum Unsupported {
     #[error("the database has no feature for PIP {}", .pip)]
     UndocumentedPip { pip: PipName },
