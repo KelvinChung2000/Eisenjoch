@@ -299,7 +299,8 @@ impl ForwardField {
     }
 
     /// Settle at most `step` nodes on credit, up to F = `limit`, calling `settled`
-    /// with each node and its F. Every label below the level this returns is F.
+    /// with each node and its F. Every label below the level this returns is F. An
+    /// exhausted field keeps its level, as no node it missed has an F to bound.
     pub fn advance(
         &mut self,
         ctx: &Context,
@@ -310,8 +311,10 @@ impl ForwardField {
         let mut left = step.min(self.credit);
         self.credit -= left;
         while self.exact_below < limit {
-            let level = self.least_queued().map_or(limit, FieldEntry::distance);
-            self.exact_below = self.exact_below.max(level.min(limit));
+            let Some(least) = self.least_queued() else {
+                break;
+            };
+            self.exact_below = self.exact_below.max(least.distance().min(limit));
             if left == 0 || self.exact_below == limit {
                 break;
             }

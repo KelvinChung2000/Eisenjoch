@@ -773,6 +773,51 @@ fn an_exhausted_directed_reverse_search_raises_its_cap_and_settles_every_distanc
 }
 
 #[rstest]
+#[case::example_arch(common::make_example_context)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+#[case::xc7a50t(common::xc7a50t)]
+fn an_exhausted_field_raises_no_cap_for_a_sink_its_tree_cannot_reach(
+    #[case] context: fn() -> Context,
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(0, 500)] credit: usize,
+) {
+    let ctx = context();
+    let graph = ctx.chipdb().routing_graph();
+    let state = nroute_state(&NRouteCfg::default());
+    let (_, sink) = source_and_sink(&ctx, source_rank, 1);
+    let bbox = full_device(&ctx);
+    let penalty = floor_penalty(&state.cfg);
+    let dead_end = ctx
+        .chipdb()
+        .wires()
+        .find(|&wire| wire != sink && graph.downhill_of(wire).next().is_none())
+        .expect("the device has a second wire that drives nothing");
+    let tree = wire_set(&[dead_end]);
+    let mut field = ForwardField::new(&ctx, bbox, penalty, credit);
+    field.grow(&ctx, [(dead_end, 0)].into_iter());
+    let mut table = CostToGo::new(&ctx, sink, bbox, penalty);
+    let mut reverse = table.reverse_search(&ctx, Some(&mut field));
+    while reverse.settle_next().is_some() {
+        assert_eq!(
+            reverse.potential_cap(),
+            0,
+            "the field reaches no node beyond {dead_end:?} at 0"
+        );
+    }
+    reverse.close();
+    let route = astar_route_nroute(
+        &ctx,
+        &tree,
+        NetId::from_raw(0),
+        &state,
+        &mut table,
+        DelayWeight::UNIT,
+        Some(&mut field),
+    );
+    assert!(route.is_none(), "no pip leaves {dead_end:?}");
+}
+
+#[rstest]
 fn a_sink_outside_the_field_box_routes_undirected_on_the_device(
     #[values(10, 300, 1_500)] source_rank: usize,
 ) {
