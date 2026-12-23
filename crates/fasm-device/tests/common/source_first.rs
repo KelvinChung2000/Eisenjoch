@@ -194,6 +194,7 @@ fn pad_sites(
                 ),
                 options(features, "PULL", &[("KEEPER", &["P.KEEPER"])]),
                 options(features, "HOLD", &[("ON", &["P.KEEPER"]), ("false", &[])]),
+                options(features, "in", &[("ON", &["P.KEEPER"])]),
             ],
             ..site(
                 "PAD",

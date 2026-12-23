@@ -299,6 +299,7 @@ fn int() -> TileType {
                         "HOLD",
                         &[("ON", &["PAD_Y0.KEEPER"]), ("false", &[])],
                     ),
+                    options(INT_FEATURES, "in", &[("ON", &["PAD_Y0.KEEPER"])]),
                 ],
                 ..site(
                     "PAD",
