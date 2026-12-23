@@ -1,14 +1,13 @@
 //! nRoute: PathFinder negotiated-congestion router, optionally timing-driven.
 //! Every net is replanned each pass until no node is overused, then the plans are bound.
 
+mod better_responses;
 pub mod cost_to_go;
 pub mod forward_field;
 #[cfg(feature = "router-profile")]
 pub mod profile;
 mod repair;
-mod settle_ahead;
 mod sink_side;
-mod sweep;
 mod trial_routes;
 pub mod two_heap;
 
@@ -38,11 +37,10 @@ use super::search::astar::{
     VisitBudget,
 };
 use super::{Congested, RouterError};
+use better_responses::{BetterResponses, Reroute};
 use cost_to_go::{CostToGo, FloorPenalty};
 use forward_field::ForwardField;
 pub use repair::TimingRepair;
-use settle_ahead::{settle_ahead, Reroute};
-use sweep::{Sweep, Swept};
 pub use trial_routes::{
     optimise_with_trial_routes, TrialRouteCfg, TrialRouteOutcome, TrialRouteStats,
 };
@@ -1699,16 +1697,33 @@ impl NRoute {
             );
             #[cfg(feature = "router-profile")]
             profile::begin_iteration(iteration, &negotiation.state);
-            let sweep = Sweep {
+            let responses = BetterResponses {
                 ctx,
-                cfg,
-                timing: &timing,
                 margins: &margins,
+                iteration,
             };
-            let Swept {
-                nets: replanned,
-                connections: rerouted_connections,
-            } = sweep.run(iteration, &mut negotiation, &mut costs_to_go)?;
+            let mut replanned = Vec::new();
+            let nets = negotiation.planned_nets();
+            let rerouted_connections = responses.run(
+                &mut negotiation,
+                &mut costs_to_go,
+                nets,
+                |negotiation, net| {
+                    let weights = sink_weights(&timing, net)?;
+                    let plan = &negotiation.plans[&net].plan;
+                    Ok(
+                        match cfg.rip_up.net(ctx, &negotiation.state, plan, &weights) {
+                            NetRipUp::Keep => None,
+                            NetRipUp::Reroute { kept } => Some(Reroute {
+                                kept,
+                                order: weights.sink_order(),
+                                weights,
+                            }),
+                        },
+                    )
+                },
+                |held| replanned.push(held.plan.net),
+            )?;
             let timing_refresh = timing
                 .as_mut()
                 .map(|timing| timing.refresh(ctx, &negotiation.plans, &replanned))

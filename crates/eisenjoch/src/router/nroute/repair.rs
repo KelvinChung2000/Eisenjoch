@@ -185,24 +185,27 @@ impl Repair<'_> {
         Ok(detours)
     }
 
-    /// Extend in parallel the tables the replans of `nets` are about to read,
-    /// where each net keeps the routes `kept` gives, or stays when it gives `None`.
-    fn settle_ahead(
+    /// Let `nets` respond to one another, each keeping the routes `kept` gives,
+    /// or staying when it gives `None`. Returns the nets that moved.
+    fn respond(
         &mut self,
-        nets: &[NetId],
+        iteration: usize,
+        nets: Vec<NetId>,
         kept: impl Fn(&Negotiation, NetId) -> Option<Vec<SinkRoute>> + Sync,
-    ) -> Result<(), RouterError> {
-        let nets: FxHashSet<NetId> = nets.iter().copied().collect();
-        let (negotiation, timing) = (&*self.negotiation, &*self.timing);
-        settle_ahead(
-            self.ctx,
-            negotiation,
-            self.margins,
+    ) -> Result<Vec<NetId>, RouterError> {
+        let timing = &*self.timing;
+        let displaced = &mut self.displaced;
+        let mut moved = Vec::new();
+        let responses = BetterResponses {
+            ctx: self.ctx,
+            margins: self.margins,
+            iteration,
+        };
+        responses.run(
+            self.negotiation,
             self.costs_to_go,
-            |net| {
-                if !nets.contains(&net) {
-                    return Ok(None);
-                }
+            nets,
+            |negotiation, net| {
                 let Some(kept) = kept(negotiation, net) else {
                     return Ok(None);
                 };
@@ -212,12 +215,12 @@ impl Repair<'_> {
                     order: SinkOrder::Criticality,
                 }))
             },
-        )
-    }
-
-    fn withdraw(&mut self, net: NetId) {
-        let planned = self.negotiation.withdraw(net);
-        self.displaced.entry(net).or_insert(planned);
+            |held| {
+                moved.push(held.plan.net);
+                displaced.entry(held.plan.net).or_insert(held);
+            },
+        )?;
+        Ok(moved)
     }
 
     fn restore(&mut self) -> Result<(), RouterError> {
@@ -271,11 +274,8 @@ impl Repair<'_> {
         let first = self.nets_to_replan(stage)?;
         self.negotiation.restart_costs();
         self.negotiation.advance_costs(1)?;
-        self.settle_ahead(&first, |_, _| Some(Vec::new()))?;
-        for &net in &first {
-            self.replan(net, Vec::new())?;
-        }
-        self.refresh(&first)?;
+        let moved = self.respond(1, first.clone(), |_, _| Some(Vec::new()))?;
+        self.refresh(&moved)?;
         let protected: FxHashSet<NetId> = match stage {
             SetupStage::FailingNets => FxHashSet::default(),
             SetupStage::WorstPath => first.into_iter().collect(),
@@ -285,59 +285,25 @@ impl Repair<'_> {
             if overused.is_empty() {
                 return Ok(Legality::Legal);
             }
-            self.negotiation.offer_live(self.ctx, iteration)?;
             let yielding = match iteration <= PROTECTED_ITERATIONS {
                 true => self.negotiation.yielding(overused, &protected),
                 false => overused,
             };
             self.negotiation.advance_costs(iteration)?;
             let ctx = self.ctx;
-            self.settle_ahead(&yielding, |negotiation, net| {
+            let moved = self.respond(iteration, yielding, |negotiation, net| {
                 let plan = &negotiation.plans[&net].plan;
                 match legal_routes(ctx, &negotiation.state, plan) {
                     NetRipUp::Keep => None,
                     NetRipUp::Reroute { kept } => Some(kept),
                 }
             })?;
-            let mut replanned = Vec::new();
-            for net in yielding {
-                let plan = &self.negotiation.plans[&net].plan;
-                let NetRipUp::Reroute { kept } =
-                    legal_routes(self.ctx, &self.negotiation.state, plan)
-                else {
-                    continue;
-                };
-                self.replan(net, kept)?;
-                replanned.push(net);
-            }
-            self.refresh(&replanned)?;
+            self.refresh(&moved)?;
         }
         Ok(match self.negotiation.overused_wires() {
             0 => Legality::Legal,
             _ => Legality::Overused,
         })
-    }
-
-    fn replan(&mut self, net: NetId, kept: Vec<SinkRoute>) -> Result<(), RouterError> {
-        let source_wire = self.negotiation.plans[&net].plan.source_wire;
-        self.withdraw(net);
-        let weights = self.timing.weights(net, CritNorm::WnsRelaxed)?;
-        let plan = compute_route_nroute(
-            self.ctx,
-            RoutePlan {
-                net,
-                source_wire,
-                sink_routes: kept,
-            },
-            RivalCosts::new(&self.negotiation.state),
-            self.margins.of(net),
-            &weights,
-            SinkOrder::Criticality,
-            self.costs_to_go
-                .get_mut(&net)
-                .expect("every planned net was planned in the first pass"),
-        )?;
-        self.negotiation.insert(self.ctx, plan)
     }
 
     /// Lengthen the connection into `endpoint` and, while it still fails hold,
