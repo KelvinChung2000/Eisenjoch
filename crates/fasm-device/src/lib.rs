@@ -4,6 +4,7 @@
 //! A [`Device`] answers questions about tiles, wires, PIPs, nodes and sites. [`PipId`] and
 //! [`WireId`] are the IDs of the chip database, so a place-and-route tool shares them.
 
+mod bits;
 mod compile;
 mod device;
 mod error;
@@ -15,6 +16,7 @@ mod hdl_words;
 mod lift;
 mod macros;
 mod names;
+mod occupancy;
 mod prepare;
 mod prohibit;
 mod repr;
@@ -27,7 +29,7 @@ mod stub;
 mod upgrade;
 mod words;
 
-pub use compile::{Occupancy, compile, diagnose, occupy};
+pub use compile::{compile, diagnose, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
@@ -46,6 +48,7 @@ pub use himbaechel_chipdb::fasm_section::{
 };
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use macros::{Footprint, PortWire, anchors, footprint};
+pub use occupancy::Occupancy;
 pub use route::{RouteSearch, Unroutable};
 pub use source::{ReadError, WrittenDesign, load_design, write_design};
 pub use stub::{Hdl, stub};
