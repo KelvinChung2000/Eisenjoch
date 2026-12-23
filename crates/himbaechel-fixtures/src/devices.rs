@@ -1,4 +1,4 @@
-use crate::common::{source_first, two_tile};
+use super::{source_first, two_tile};
 use fasm_device::Device;
 use himbaechel_chipdb::chipdb::FormatVersion;
 use rstest::fixture;

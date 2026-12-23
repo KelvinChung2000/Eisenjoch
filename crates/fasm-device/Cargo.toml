@@ -17,8 +17,3 @@ indexmap.workspace = true
 num-bigint.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
-himbaechel-chipdb = { workspace = true, features = ["test-utils"] }
-rstest.workspace = true
-tempfile.workspace = true

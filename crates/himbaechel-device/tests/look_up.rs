@@ -8,8 +8,7 @@ use himbaechel_chipdb::fasm_section::{self, FasmSection, with_fasm_section};
 use rstest::rstest;
 use std::path::Path;
 
-mod common;
-use common::devices::{device, source_first_device};
+use crate::support::devices::{device, source_first_device};
 
 fn pip(device: &Device, (tile, source): (&str, &str), destination: &str) -> PipId {
     let tile = device.tile(tile).unwrap();

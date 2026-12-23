@@ -1,7 +1,7 @@
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDb, FormatVersion};
 use himbaechel_chipdb::fasm_names::*;
-use himbaechel_chipdb::fasm_section::{self as section, with_fasm_section, FasmSection};
+use himbaechel_chipdb::fasm_section::{self as section, FasmSection, with_fasm_section};
 use rstest::rstest;
 
 fn texts(names: &[&str]) -> Vec<String> {

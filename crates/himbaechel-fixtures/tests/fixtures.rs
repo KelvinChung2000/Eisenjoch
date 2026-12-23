@@ -1,20 +1,18 @@
-mod common;
-#[path = "common/fixtures.rs"]
-mod fixtures;
+use crate::support::fixtures::fixtures;
 
 #[test]
 fn committed_fixtures_are_current() {
-    for fixture in fixtures::fixtures() {
+    for fixture in fixtures() {
         let path = fixture.path.display();
         let committed = std::fs::read(&fixture.path).unwrap_or_else(|error| {
             panic!(
-                "{path}: {error}. Run `cargo run -p fasm-device --example write_fixtures` to \
+                "{path}: {error}. Run `cargo run -p fasm-tests` to \
                  write it"
             )
         });
         assert!(
             committed == fixture.bytes,
-            "{path} is stale. Run `cargo run -p fasm-device --example write_fixtures` to update it"
+            "{path} is stale. Run `cargo run -p fasm-tests` to update it"
         );
     }
 }

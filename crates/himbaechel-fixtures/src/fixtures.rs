@@ -1,4 +1,4 @@
-use crate::common::{source_first, two_tile};
+use super::{source_first, two_tile};
 use himbaechel_chipdb::chipdb::FormatVersion;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ pub struct Fixture {
 
 /// The chip databases that the Python tests open.
 pub fn fixtures() -> [Fixture; 2] {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
     [
         Fixture {
             path: data.join("two-tile.bin"),

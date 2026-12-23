@@ -18,8 +18,3 @@ memmap2.workspace = true
 rustc-hash.workspace = true
 thiserror.workspace = true
 zerocopy.workspace = true
-
-[dev-dependencies]
-himbaechel-chipdb = { path = ".", features = ["test-utils"] }
-rstest.workspace = true
-tempfile.workspace = true
