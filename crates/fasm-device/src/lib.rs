@@ -27,6 +27,7 @@ mod router;
 mod search;
 mod source;
 mod stub;
+mod unknown;
 mod upgrade;
 mod words;
 

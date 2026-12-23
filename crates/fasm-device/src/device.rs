@@ -687,12 +687,15 @@ impl Device {
 
     /// The wire at the pin called `name` of `site`.
     pub fn pin(&self, site: SiteId, name: &str) -> Result<WireId, DeviceError> {
+        Ok(self.pin_wire(self.site_pin(site, name)?))
+    }
+
+    pub(crate) fn site_pin(&self, site: SiteId, name: &str) -> Result<PinId, DeviceError> {
         let pin = self.find_pin(site, name);
-        let pin = pin.ok_or_else(|| DeviceError::UnknownPin {
+        pin.ok_or_else(|| DeviceError::UnknownPin {
             site: self.site_name(site).to_owned(),
             name: name.to_owned(),
-        })?;
-        Ok(self.pin_wire(pin))
+        })
     }
 
     pub(crate) fn find_pin(&self, site: SiteId, name: &str) -> Option<PinId> {
