@@ -6,12 +6,12 @@
 
 use std::cell::RefCell;
 
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::chipdb::WireId;
 use crate::context::Context;
 use crate::netlist::NetId;
+use crate::speculation::{interleaved_rounds, speculate_round};
 
 use super::{
     compute_route_nroute, sink_weights, NRouteCfg, NRouteState, Negotiation, NetMargins, NetPlan,
@@ -96,11 +96,10 @@ impl Sweep<'_> {
     ) -> Result<Swept, RouterError> {
         let mut swept = Swept::default();
         let nets = negotiation.planned_nets();
-        for first in 0..WINDOWS.min(nets.len()) {
-            let window: Vec<(NetId, NetTables)> = nets[first..]
-                .iter()
-                .step_by(WINDOWS)
-                .map(|&net| {
+        for window in interleaved_rounds(nets, WINDOWS) {
+            let window = window
+                .into_iter()
+                .map(|net| {
                     let tables = costs_to_go.get_mut(&net);
                     (
                         net,
@@ -108,16 +107,17 @@ impl Sweep<'_> {
                     )
                 })
                 .collect();
-            let drafts: Vec<Draft> = window
-                .into_par_iter()
-                .with_max_len(1)
-                .map(|(net, tables)| self.draft(negotiation, net, tables))
-                .collect();
             let mut moves = Moves::default();
-            for draft in drafts {
-                let (net, tables) = self.commit(negotiation, draft, &mut moves, &mut swept)?;
-                costs_to_go.insert(net, tables);
-            }
+            speculate_round(
+                negotiation,
+                window,
+                |negotiation, (net, tables)| self.draft(negotiation, net, tables),
+                |negotiation, draft| {
+                    let (net, tables) = self.commit(negotiation, draft, &mut moves, &mut swept)?;
+                    costs_to_go.insert(net, tables);
+                    Ok::<(), RouterError>(())
+                },
+            )?;
             negotiation.offer_live(self.ctx, iteration)?;
         }
         Ok(swept)
