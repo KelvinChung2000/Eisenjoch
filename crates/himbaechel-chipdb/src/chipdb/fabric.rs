@@ -74,29 +74,20 @@ impl Fabric {
         let mut ids: IndexSet<&str> = IndexSet::from([""]);
         ids.extend(self.known_ids.iter().map(String::as_str));
 
-        let root = out.push(&[0i32]);
-        let chip = out.push(&[ChipInfoPod {
-            magic: CHIPDB_MAGIC,
-            version: version as i32,
-            width: int(self.width()),
-            height: int(self.grid.len()),
-            ..ChipInfoPod::new_zeroed()
-        }]);
-        out.push(&vec![0u8; version.part_numbers_size()]);
-        let tail = out.push(&[ChipInfoTailPod::new_zeroed()]);
-        out.point(root, chip)?;
-        for (field, text) in [
-            (offset_of!(ChipInfoPod, uarch), "test"),
-            (offset_of!(ChipInfoPod, name), "test-fabric"),
-            (offset_of!(ChipInfoPod, generator), "fasm-toolkit"),
-        ] {
-            write_text(&mut out, chip + field, text)?;
-        }
-
+        let (chip, tail) = write_root(
+            &mut out,
+            version,
+            [int(self.width()), int(self.grid.len())],
+            ["test", "test-fabric", "fasm-toolkit"],
+        )?;
         self.write_tile_types(&mut out, &mut ids, chip)?;
         self.write_tiles(&mut out, &mut ids, chip)?;
         self.write_nodes(&mut out, version, chip)?;
-        self.write_ids(&mut out, &ids, tail)?;
+        let known = match self.known_ids.len() {
+            0 => 0,
+            named => named + 1,
+        };
+        write_ids(&mut out, &ids, known, tail)?;
         Ok(out.into_bytes())
     }
 
@@ -210,29 +201,6 @@ impl Fabric {
         Ok(())
     }
 
-    fn write_ids(
-        &self,
-        out: &mut RelWriter,
-        ids: &IndexSet<&str>,
-        tail: usize,
-    ) -> Result<(), RelRangeError> {
-        let known = match self.known_ids.len() {
-            0 => 0,
-            named => named + 1,
-        };
-        let data = out.push(&[ConstIdDataPod {
-            known_id_count: int(known),
-            bba_ids: RelSlice::EMPTY,
-        }]);
-        out.point(tail + offset_of!(ChipInfoTailPod, extra_constids), data)?;
-        let pointers = vec![RelPtr::<u8>::NULL; ids.len() - known];
-        let start = out.link(data + offset_of!(ConstIdDataPod, bba_ids), &pointers)?;
-        for (at, text) in positions::<RelPtr<u8>>(start).zip(ids.iter().skip(known)) {
-            write_text(out, at, text)?;
-        }
-        Ok(())
-    }
-
     fn width(&self) -> usize {
         self.grid.first().map_or(0, Vec::len)
     }
@@ -337,6 +305,56 @@ impl FabricTileType {
     }
 }
 
+/// Writes the root structure and gives the positions of its two parts. `texts` are the names of
+/// the micro-architecture, the chip and the generator.
+pub(super) fn write_root(
+    out: &mut RelWriter,
+    version: FormatVersion,
+    [width, height]: [i32; 2],
+    texts: [&str; 3],
+) -> Result<(usize, usize), RelRangeError> {
+    let root = out.push(&[0i32]);
+    let chip = out.push(&[ChipInfoPod {
+        magic: CHIPDB_MAGIC,
+        version: version as i32,
+        width,
+        height,
+        ..ChipInfoPod::new_zeroed()
+    }]);
+    out.push(&vec![0u8; version.part_numbers_size()]);
+    let tail = out.push(&[ChipInfoTailPod::new_zeroed()]);
+    out.point(root, chip)?;
+    let fields = [
+        offset_of!(ChipInfoPod, uarch),
+        offset_of!(ChipInfoPod, name),
+        offset_of!(ChipInfoPod, generator),
+    ];
+    for (field, text) in fields.into_iter().zip(texts) {
+        write_text(out, chip + field, text)?;
+    }
+    Ok((chip, tail))
+}
+
+/// Writes the constids after the first `known`, which the database only counts.
+pub(super) fn write_ids(
+    out: &mut RelWriter,
+    ids: &IndexSet<&str>,
+    known: usize,
+    tail: usize,
+) -> Result<(), RelRangeError> {
+    let data = out.push(&[ConstIdDataPod {
+        known_id_count: int(known),
+        bba_ids: RelSlice::EMPTY,
+    }]);
+    out.point(tail + offset_of!(ChipInfoTailPod, extra_constids), data)?;
+    let pointers = vec![RelPtr::<u8>::NULL; ids.len() - known];
+    let start = out.link(data + offset_of!(ConstIdDataPod, bba_ids), &pointers)?;
+    for (at, text) in positions::<RelPtr<u8>>(start).zip(ids.iter().skip(known)) {
+        write_text(out, at, text)?;
+    }
+    Ok(())
+}
+
 /// Like nextpnr's generator, shares equal chunks and ends a shape at its last wire in a node.
 fn write_chunks<'t>(
     out: &mut RelWriter,
@@ -364,13 +382,13 @@ fn write_chunks<'t>(
     Ok(())
 }
 
-fn int(value: usize) -> i32 {
+pub(super) fn int(value: usize) -> i32 {
     value
         .try_into()
         .expect("a count or index of a test fabric fits 31 bits")
 }
 
-fn intern<'a>(ids: &mut IndexSet<&'a str>, name: &'a str) -> i32 {
+pub(super) fn intern<'a>(ids: &mut IndexSet<&'a str>, name: &'a str) -> i32 {
     int(ids.insert_full(name).0)
 }
 
