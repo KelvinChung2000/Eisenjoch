@@ -7,13 +7,12 @@ from types import MappingProxyType
 from typing import cast
 
 import pytest
-from conftest import load_example
+from conftest import load_example, load_text
 
 from fasm_toolkit import (
     Device,
     DeviceDatabaseError,
     compile_design,
-    parse_design,
 )
 from fasm_toolkit.chipdb import (
     Bit,
@@ -32,21 +31,18 @@ from fasm_toolkit.chipdb import (
 _TRAILER = 16
 
 _DESIGN = """\
-inst "ff" FF at F0 {
+design d for "part-b"
+ff = F0 {
   ENABLE
 }
-inst "lut" LUT4 at L1 {
+lut = L1 {
   INIT[15:0] = 16'h8000
 }
-net "q" {
-  outpin "ff" Q
-  inpin "lut" I0
-  pip LEFT0 Q -> OUT
-  pip LEFT1 IN -> I0
-}
+q = ff.Q -> LEFT0/OUT -> LEFT1/I0 -> lut.I0
 """
 
 _FASM = """\
+{ part = "part-b" }
 LEFT0.A.FF.ENABLE
 LEFT1.A.INIT[15:0] = 16'h8000
 # net q
@@ -89,7 +85,9 @@ def test_design_compiles_with_the_added_names(
     }
     path = tmp_path / "chipdb.bin"
     path.write_bytes(add_fasm_names(chip_data, names=replace(names, tiles=tiles)))
-    compiled = compile_design(parse_design(_DESIGN), device=Device.open(path))
+    device = Device.open(path)
+    design = load_text(_DESIGN, folder=tmp_path, device=device)
+    compiled = compile_design(design, device=device)
     assert compiled.to_string() == _FASM
 
 
