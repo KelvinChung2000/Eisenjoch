@@ -360,27 +360,6 @@ impl Device {
     }
 }
 
-impl From<fasm_section::PipKind> for PipKind {
-    fn from(kind: fasm_section::PipKind) -> Self {
-        match kind {
-            fasm_section::PipKind::Programmable => Self::Programmable,
-            fasm_section::PipKind::Always => Self::Always,
-            fasm_section::PipKind::Default => Self::Default,
-            fasm_section::PipKind::Hint => Self::Hint,
-            fasm_section::PipKind::Undocumented => Self::Undocumented,
-        }
-    }
-}
-
-impl From<fasm_section::PinDirection> for PinDirection {
-    fn from(direction: fasm_section::PinDirection) -> Self {
-        match direction {
-            fasm_section::PinDirection::Input => Self::Input,
-            fasm_section::PinDirection::Output => Self::Output,
-        }
-    }
-}
-
 fn constant(constant: fasm_section::Constant) -> Constant {
     match constant {
         fasm_section::Constant::Gnd => Constant::Gnd,
@@ -433,7 +412,7 @@ impl Device {
     }
 
     pub fn kind(&self, pip: PipId) -> PipKind {
-        self.pip_data(pip).kind.into()
+        self.pip_data(pip).kind
     }
 
     /// What `feature` configures. Fails unless every addressed bit exists.
@@ -659,7 +638,7 @@ impl Device {
     /// The pins of `site` with their directions.
     pub fn site_pins(&self, site: SiteId) -> impl Iterator<Item = (&str, PinDirection)> {
         let pins = self.site_data(site).1.pins.iter();
-        pins.map(|pin| (pin.name.as_str(), pin.direction.into()))
+        pins.map(|pin| (pin.name.as_str(), pin.direction))
     }
 
     /// The number of bits of `feature`, which a [`Lut`] or a [`Setting`] of `site` refers to.
@@ -692,6 +671,12 @@ impl Device {
             })
     }
 
+    /// The name of `site` after that of its tile and a dot, if it starts so.
+    pub fn name_in_tile(&self, site: SiteId) -> Option<&str> {
+        let rest = (self.site_name(site)).strip_prefix(self.tile_name(self.site_tile(site)))?;
+        rest.strip_prefix('.')
+    }
+
     pub fn site_name(&self, site: SiteId) -> &str {
         section_site_name(self.section(), self.site_places[site.0 as usize])
     }
@@ -718,7 +703,7 @@ impl Device {
             name: name.to_owned(),
         })?;
         let wire = WireId::new(tile.0 as i32, pin.wire as i32);
-        Ok((wire, pin.direction.into()))
+        Ok((wire, pin.direction))
     }
 
     pub(crate) fn find_pin(&self, site: SiteId, name: &str) -> Option<PinId> {
@@ -746,7 +731,7 @@ impl Device {
     }
 
     pub(crate) fn pin_direction(&self, pin: PinId) -> PinDirection {
-        self.pin_data(pin).direction.into()
+        self.pin_data(pin).direction
     }
 
     pub fn luts(&self, site: SiteId) -> &[Lut] {
@@ -802,7 +787,7 @@ impl Device {
             .map(|(site, pin)| SitePin {
                 site,
                 name: pin.name.clone(),
-                direction: pin.direction.into(),
+                direction: pin.direction,
             })
             .collect()
     }

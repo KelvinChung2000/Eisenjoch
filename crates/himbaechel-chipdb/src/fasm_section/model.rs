@@ -40,12 +40,18 @@ pub struct Pip {
     pub needs: Vec<u32>,
 }
 
+/// How a PIP is configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PipKind {
+    /// Configuration bits select it.
     Programmable,
+    /// A permanent connection, without bits.
     Always,
+    /// Connected when nothing else drives the destination, without bits.
     Default,
+    /// A router hint that two outputs carry the same value, without bits.
     Hint,
+    /// The device has the PIP, but the database has no feature for it.
     Undocumented,
 }
 
@@ -103,6 +109,7 @@ pub struct Pin {
     pub constant: Option<Constant>,
 }
 
+/// Whether a site pin drives its wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PinDirection {
     Input,

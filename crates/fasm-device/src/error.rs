@@ -91,8 +91,7 @@ fn known_names(kind: &str, known: &[String]) -> String {
     }
 }
 
-/// A query that the device cannot answer. The text matches fasm-toolkit's Python
-/// messages, which quote names as Python does.
+/// A query that the device cannot answer.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DeviceError {
     #[error("the device has no tile {}", Repr(.name))]

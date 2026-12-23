@@ -32,8 +32,8 @@ pub use device::{Device, NodeId, SiteId, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
     FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
-    NameUse, NamedValue, Offset, Owner, Part, ProgramFault, Reachable, Renamed, Role, Subject,
-    evaluate, flat_program, name_at, names_at,
+    NameUse, NamedValue, Offset, Owner, ProgramFault, Reachable, Renamed, Role, Subject, evaluate,
+    flat_program, name_at, names_at,
 };
 pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
@@ -41,29 +41,15 @@ pub use fault::{
 };
 pub use fill::{RouteOptions, route};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
-pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
+pub use himbaechel_chipdb::fasm_section::{
+    Lut, LutOutput, PinDirection, PipKind, Setting, SettingKind,
+};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use macros::{Footprint, PortWire, anchors, footprint};
-pub use repr::Repr;
 pub use route::{RouteSearch, Unroutable};
 pub use source::{ReadError, WrittenDesign, load_design, write_design};
 pub use stub::{Hdl, stub};
 pub use upgrade::upgrade;
-
-/// How a PIP is configured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PipKind {
-    /// Configuration bits select it.
-    Programmable,
-    /// A permanent connection, without bits.
-    Always,
-    /// Connected when nothing else drives the destination, without bits.
-    Default,
-    /// A router hint that two outputs carry the same value, without bits.
-    Hint,
-    /// The device has the PIP, but the database has no feature for it.
-    Undocumented,
-}
 
 /// What a feature configures.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -74,13 +60,6 @@ pub enum Target {
         tile: TileId,
         name: String,
     },
-}
-
-/// Whether a site pin drives its wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PinDirection {
-    Input,
-    Output,
 }
 
 /// A pin of a site.
