@@ -545,11 +545,7 @@ impl ChipDb {
         speed_grade: &'a SpeedGradePod,
         pip: PipId,
     ) -> Option<&'a PipTimingPod> {
-        let idx = self.pip_timing_index(pip);
-        if idx < 0 {
-            return None;
-        }
-        speed_grade.pip_classes.get().get(idx as usize)
+        speed_grade.pip_class(self.pip_timing_index(pip))
     }
 
     /// Through the wire's node shape when it belongs to one, else its own timing index.
@@ -558,12 +554,7 @@ impl ChipDb {
         speed_grade: &'a SpeedGradePod,
         wire: WireId,
     ) -> Option<&'a NodeTimingPod> {
-        let idx = self.wire_timing_index(wire);
-        if idx < 0 {
-            return None;
-        }
-        let classes = speed_grade.node_classes.get();
-        classes.get(idx as usize)
+        speed_grade.node_class(self.wire_timing_index(wire))
     }
 
     /// If wire `wire_idx` in `tile` is a routing node root, return its NodeShapePod.
@@ -836,31 +827,19 @@ impl ChipDb {
         }
     }
 
-    /// PIP delay in ps as upstream Himbächel's `getPipDelay` gives it with `fast_pip_delays`.
-    ///
-    /// Formula: int_delay + (out_res + node_res/2) * node_cap / 1e6, resistance in mOhm and
-    /// capacitance in fF. Fast mode has no input load capacitance, so the source node adds nothing.
+    /// PIP delay in ps. See [`SpeedGradePod::class_delay`].
     #[inline]
     pub fn compute_pip_delay(&self, speed_grade: &SpeedGradePod, pip: PipId) -> DelayT {
-        let pip_tmg = match self.pip_timing(speed_grade, pip) {
-            Some(t) => t,
-            None => return NOTIONAL_PIP_DELAY,
-        };
+        speed_grade.class_delay(self.timing_class(pip))
+    }
 
-        let int_delay = unsafe { read_packed!(*pip_tmg, int_delay) };
-        let mut total_delay = int_delay.slow_max as i64;
-
-        let dst_wire = self.pip_dst_wire(pip);
-        if let Some(dst_tmg) = self.node_timing(speed_grade, dst_wire) {
-            let out_res = unsafe { read_packed!(*pip_tmg, out_res) };
-            let dst_res = unsafe { read_packed!(*dst_tmg, res) };
-            let dst_cap = unsafe { read_packed!(*dst_tmg, cap) };
-            total_delay += ((out_res.slow_max as i64 + dst_res.slow_max as i64 / 2)
-                * dst_cap.slow_max as i64)
-                / 1_000_000;
+    /// What the delay of `pip` depends on besides the speed grade.
+    #[inline]
+    pub fn timing_class(&self, pip: PipId) -> TimingClass {
+        TimingClass {
+            pip: self.pip_timing_index(pip),
+            node: self.wire_timing_index(self.pip_dst_tile_wire(pip)),
         }
-
-        total_delay as DelayT
     }
 
     pub fn compute_wire_delay(&self, speed_grade: &SpeedGradePod, wire: WireId) -> DelayQuad {
@@ -882,4 +861,43 @@ pub struct RegArcInfo {
     pub setup: DelayPair,
     pub hold: DelayPair,
     pub clock_to_q: DelayQuad,
+}
+
+/// The indices of the timing classes that a PIP's delay depends on at each speed grade: its own
+/// and that of the node it drives. An index is negative where there is no class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimingClass {
+    pub pip: i32,
+    pub node: i32,
+}
+
+impl SpeedGradePod {
+    fn pip_class(&self, index: i32) -> Option<&PipTimingPod> {
+        self.pip_classes.get().get(usize::try_from(index).ok()?)
+    }
+
+    fn node_class(&self, index: i32) -> Option<&NodeTimingPod> {
+        self.node_classes.get().get(usize::try_from(index).ok()?)
+    }
+
+    /// PIP delay in ps as upstream Himbächel's `getPipDelay` gives it with `fast_pip_delays`.
+    ///
+    /// Formula: int_delay + (out_res + node_res/2) * node_cap / 1e6, resistance in mOhm and
+    /// capacitance in fF. Fast mode has no input load capacitance, so the source node adds nothing.
+    pub fn class_delay(&self, class: TimingClass) -> DelayT {
+        let Some(pip) = self.pip_class(class.pip) else {
+            return NOTIONAL_PIP_DELAY;
+        };
+        let int_delay = unsafe { read_packed!(*pip, int_delay) };
+        let mut total_delay = int_delay.slow_max as i64;
+        if let Some(node) = self.node_class(class.node) {
+            let out_res = unsafe { read_packed!(*pip, out_res) };
+            let node_res = unsafe { read_packed!(*node, res) };
+            let node_cap = unsafe { read_packed!(*node, cap) };
+            total_delay += ((out_res.slow_max as i64 + node_res.slow_max as i64 / 2)
+                * node_cap.slow_max as i64)
+                / 1_000_000;
+        }
+        total_delay as DelayT
+    }
 }

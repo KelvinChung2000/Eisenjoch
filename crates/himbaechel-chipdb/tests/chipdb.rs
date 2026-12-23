@@ -1,7 +1,8 @@
 use std::mem;
 
 use himbaechel_chipdb::chipdb::testutil::{
-    make_test_chipdb, make_test_chipdb_with_rc, PipRc, SyntheticChipDbBuilder,
+    make_test_chipdb, make_test_chipdb_with_rc, make_test_chipdb_with_wire_rc, PipRc,
+    SyntheticChipDbBuilder, SyntheticWireRc,
 };
 use himbaechel_chipdb::chipdb::*;
 use rstest::rstest;
@@ -588,5 +589,40 @@ fn pip_delay_is_upstream_fast_mode(#[case] rc: PipRc, #[case] expected_ps: i32) 
     assert_eq!(
         chipdb.compute_pip_delay(speed_grade, PipId::new(0, 0)),
         expected_ps
+    );
+}
+
+#[rstest]
+#[case::pip_and_node(TimingClass { pip: 0, node: 0 }, 150 + 470)]
+#[case::no_node(TimingClass { pip: 0, node: -1 }, 150)]
+#[case::node_past_the_speed_grade(TimingClass { pip: 0, node: 1 }, 150)]
+#[case::no_pip(TimingClass { pip: -1, node: 0 }, NOTIONAL_PIP_DELAY)]
+#[case::pip_past_the_speed_grade(TimingClass { pip: 1, node: 0 }, NOTIONAL_PIP_DELAY)]
+fn a_speed_grade_gives_the_delay_of_a_timing_class(
+    #[case] class: TimingClass,
+    #[case] expected_ps: i32,
+) {
+    let chipdb = make_test_chipdb_with_rc(PipRc {
+        out_res: 2_000,
+        node_res: 309_800,
+        node_cap: 3_000,
+    });
+    let speed_grade = chipdb
+        .speed_grade(0)
+        .expect("synthetic chipdb has speed grade DEFAULT");
+    assert_eq!(speed_grade.class_delay(class), expected_ps);
+}
+
+#[rstest]
+#[case::timed_node(0)]
+#[case::untimed_node(-1)]
+fn the_timing_class_of_a_pip_has_its_own_index_and_that_of_its_node(#[case] node: i32) {
+    let chipdb = make_test_chipdb_with_wire_rc(SyntheticWireRc {
+        driven_node_class: node,
+        ..SyntheticWireRc::NONE
+    });
+    assert_eq!(
+        chipdb.timing_class(PipId::new(0, 0)),
+        TimingClass { pip: 0, node }
     );
 }

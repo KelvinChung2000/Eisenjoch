@@ -13,7 +13,7 @@ pub(crate) mod relwriter;
 pub(crate) mod validate;
 mod version;
 
-pub use access::{RegArcInfo, NOTIONAL_PIP_DELAY};
+pub use access::{RegArcInfo, TimingClass, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
 pub use grid::Loc;
 pub use ids::{BelId, PipId, WireId};
