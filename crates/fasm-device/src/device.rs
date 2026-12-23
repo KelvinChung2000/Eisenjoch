@@ -1,4 +1,4 @@
-use crate::names::NameIndex;
+use crate::name_index::NameIndex;
 use crate::{
     Constant, DeviceError, LoadError, NameKind, Origin, PinDirection, PipKind, PipName, SetFeature,
     SiteFeature, SitePin, Target, Through, Unsupported,
