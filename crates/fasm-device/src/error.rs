@@ -108,17 +108,17 @@ pub enum DeviceError {
     },
     #[error("feature {feature} has no bit {bit}")]
     UnknownBit { feature: String, bit: u64 },
-    #[error("the device has no site {}", Repr(.name))]
+    #[error("the device has no Bel {}", Repr(.name))]
     UnknownSite { name: String },
-    #[error("site {site} has no routable pin {}", Repr(.name))]
+    #[error("Bel {site} has no routable pin {}", Repr(.name))]
     UnknownPin { site: String, name: String },
-    #[error("site {site} has no LUT {}. {}", Repr(.name), known_names("LUTs", .known))]
+    #[error("Bel {site} has no LUT {}. {}", Repr(.name), known_names("LUTs", .known))]
     UnknownLut {
         site: String,
         name: String,
         known: Vec<String>,
     },
-    #[error("site {site} has no setting {}. {}", Repr(.name), known_names("settings", .known))]
+    #[error("Bel {site} has no setting {}. {}", Repr(.name), known_names("settings", .known))]
     UnknownSetting {
         site: String,
         name: String,
@@ -153,8 +153,8 @@ pub enum Unsupported {
     #[error("the database has no feature for PIP {name}")]
     UndocumentedPip { name: String },
     #[error(
-        "the feature prefix of {site_type} sites such as {site} is not known. Write the \
-         features with their full names outside the instance"
+        "the feature prefix of {site_type} Bels such as {site} is not known. Write the features \
+         on lines of their own, with their full names"
     )]
     UnknownSitePrefix { site_type: String, site: String },
     #[error(

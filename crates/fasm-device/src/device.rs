@@ -549,6 +549,12 @@ impl Device {
         }
     }
 
+    pub(crate) fn find_pip(&self, name: &PipName) -> Result<PipId, DeviceError> {
+        let tile = self.tile(&name.tile)?;
+        let source = self.wire(tile, &name.source)?;
+        self.pip(source, self.wire(tile, &name.destination)?)
+    }
+
     /// Whether `pip` may need more than its [`Device::configuration`], because it also
     /// needs features in other tiles.
     pub fn needs_other_tiles(&self, pip: PipId) -> bool {
@@ -598,11 +604,6 @@ impl Device {
         (0..self.section().tiles.len() as u32).map(TileId)
     }
 
-    /// The FASM tile type of `tile`. Tiles of one type have the same wires, sites and pins.
-    pub(crate) fn tile_type_id(&self, tile: TileId) -> u32 {
-        self.tile_data(tile).tile_type
-    }
-
     /// The column and the row of `tile` in the grid.
     pub(crate) fn grid_place(&self, tile: TileId) -> (i32, i32) {
         self.chipdb.tile_xy(tile.0 as i32)
@@ -641,24 +642,6 @@ impl Device {
         let pips = (0..).zip(&self.tile_type(tile).pips);
         pips.filter(|(_, pip)| pip.is_some())
             .map(move |(index, _)| PipId::new(tile.0 as i32, index))
-    }
-
-    /// The wire of `tile` with the name of `wire`.
-    pub(crate) fn same_wire(&self, wire: WireId, tile: TileId) -> Option<WireId> {
-        if self.tile_type(wire_tile(wire)).chip_type == self.tile_type(tile).chip_type {
-            return Some(WireId::new(tile.0 as i32, wire.index()));
-        }
-        self.wire(tile, self.chipdb.wire_name(wire)).ok()
-    }
-
-    /// The PIP of `tile` between the wires with the names of those of `pip`.
-    pub(crate) fn same_pip(&self, pip: PipId, tile: TileId) -> Option<PipId> {
-        if self.tile_type_id(pip_tile(pip)) == self.tile_type_id(tile) {
-            return Some(PipId::new(tile.0 as i32, pip.index()));
-        }
-        let (source, destination) = self.endpoints(pip);
-        let source = self.same_wire(source, tile)?;
-        self.pip(source, self.same_wire(destination, tile)?).ok()
     }
 
     pub(crate) fn tile_of_pip(&self, pip: PipId) -> TileId {

@@ -1,7 +1,6 @@
 use crate::{Device, NodeId, Occupancy, PipId, WireDriver};
-use hashbrown::HashTable;
-use rustc_hash::FxBuildHasher;
-use std::hash::BuildHasher;
+use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -12,8 +11,8 @@ pub enum Unroutable {
     AlreadyReached,
     #[error("{driver} already drives the sink")]
     AlreadyDriven { driver: WireDriver },
-    #[error("the sink is reserved. Choose another sink, or change the `reserve`")]
-    Reserved,
+    #[error("the sink is prohibited. Choose another sink, or change the `prohibit`")]
+    Prohibited,
     #[error(
         "no route has {max_pips} PIPs or fewer. PIPs that need features in other tiles are not \
          searched"
@@ -22,7 +21,7 @@ pub enum Unroutable {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Direction {
+enum Direction {
     Downhill,
     Uphill,
 }
@@ -34,53 +33,25 @@ impl Direction {
             Self::Uphill => Self::Downhill,
         }
     }
-
-    /// The near and the far end of a PIP from `source` to `destination`.
-    pub(crate) fn order<T>(self, (source, destination): (T, T)) -> (T, T) {
-        match self {
-            Self::Downhill => (source, destination),
-            Self::Uphill => (destination, source),
-        }
-    }
 }
 
-/// The parts of a device that a search may use. A search takes one path at `width` places at
-/// once, so its state has a node for each place. A PIP is the one of the first place.
+/// The parts of a device that a search may use.
 pub(crate) trait Space: Clone {
-    fn width(&self) -> usize;
-
     fn device(&self) -> &Device;
 
-    /// Adds the nodes at the far end of `pip` to `next`, unless `pip` is not free or does not
-    /// touch `nodes` at each place.
-    fn step(
-        &self,
-        direction: Direction,
-        nodes: &[NodeId],
-        pip: PipId,
-        next: &mut Vec<NodeId>,
-    ) -> bool;
+    fn is_free(&self, pip: PipId) -> bool;
 
     /// Whether `pip` leaves a tie-off that can start the route.
     fn is_tied(&self, pip: PipId) -> bool;
 }
 
 impl Space for &Occupancy<'_> {
-    fn width(&self) -> usize {
-        1
-    }
-
     fn device(&self) -> &Device {
         self.device
     }
 
-    fn step(&self, direction: Direction, _: &[NodeId], pip: PipId, next: &mut Vec<NodeId>) -> bool {
-        let is_usable = !self.device.needs_other_tiles(pip) && self.is_free(pip);
-        if is_usable {
-            let (_, far) = direction.order(self.device.endpoints(pip));
-            next.push(self.device.node(far));
-        }
-        is_usable
+    fn is_free(&self, pip: PipId) -> bool {
+        !self.device.needs_other_tiles(pip) && Occupancy::is_free(self, pip)
     }
 
     fn is_tied(&self, _: PipId) -> bool {
@@ -88,89 +59,59 @@ impl Space for &Occupancy<'_> {
     }
 }
 
-/// The states that a wave has reached, each with its distance from the start.
-struct States {
-    width: usize,
-    nodes: Vec<NodeId>,
-    distances: Vec<usize>,
-    table: HashTable<usize>,
-}
-
-impl States {
-    fn new(width: usize) -> Self {
-        Self {
-            width,
-            nodes: Vec::new(),
-            distances: Vec::new(),
-            table: HashTable::new(),
-        }
-    }
-
-    fn get(&self, state: usize) -> &[NodeId] {
-        &self.nodes[state * self.width..][..self.width]
-    }
-
-    fn find(&self, nodes: &[NodeId]) -> Option<usize> {
-        let hash = FxBuildHasher.hash_one(nodes);
-        (self.table.find(hash, |&state| self.get(state) == nodes)).copied()
-    }
-
-    /// Returns the new state, or `None` if a wave reached it before.
-    fn add(&mut self, nodes: &[NodeId], distance: usize) -> Option<usize> {
-        if self.find(nodes).is_some() {
-            return None;
-        }
-        let state = self.distances.len();
-        self.nodes.extend_from_slice(nodes);
-        self.distances.push(distance);
-        let (all, width) = (&self.nodes, self.width);
-        let hash = |&state: &usize| FxBuildHasher.hash_one(&all[state * width..][..width]);
-        self.table.insert_unique(hash(&state), state, hash);
-        Some(state)
-    }
-}
-
 /// A breadth-first search from one end of a route.
 struct Wave {
     direction: Direction,
     depth: usize,
-    front: Vec<usize>,
-    states: States,
+    front: Vec<NodeId>,
+    /// The distance of each node that the wave has reached.
+    distances: FxHashMap<NodeId, usize>,
 }
 
 impl Wave {
-    fn new(width: usize, start: &[Vec<NodeId>], direction: Direction) -> Self {
-        let mut states = States::new(width);
+    fn new(start: &[NodeId], direction: Direction) -> Self {
+        let mut distances = FxHashMap::default();
         Self {
             direction,
             depth: 0,
-            front: (start.iter())
-                .filter_map(|nodes| states.add(nodes, 0))
+            front: (start.iter().copied())
+                .filter(|&node| distances.insert(node, 0).is_none())
                 .collect(),
-            states,
+            distances,
         }
     }
 
-    /// Goes one PIP further. Returns each state with a PIP from a tie-off.
+    /// Goes one PIP further. Returns each node with a PIP from a tie-off.
     fn advance(&mut self, space: &impl Space) -> Vec<Meeting> {
         self.depth += 1;
+        let device = space.device();
         let mut tied = Vec::new();
-        let mut next = Vec::with_capacity(self.states.width);
-        for state in std::mem::take(&mut self.front) {
-            let nodes = self.states.get(state).to_vec();
-            for pip in pips(space.device(), self.direction, nodes[0]) {
-                next.clear();
-                if !space.step(self.direction, &nodes, pip, &mut next) {
+        for up in std::mem::take(&mut self.front) {
+            for pip in pips(device, self.direction, up) {
+                if !space.is_free(pip) {
                     continue;
                 }
                 if self.direction == Direction::Uphill && space.is_tied(pip) {
-                    tied.push(Meeting::TieOff { pip, up: state });
+                    tied.push(Meeting::TieOff { pip, up });
                 }
-                self.front.extend(self.states.add(&next, self.depth));
+                let next = far_node(device, self.direction, pip);
+                if let Entry::Vacant(entry) = self.distances.entry(next) {
+                    entry.insert(self.depth);
+                    self.front.push(next);
+                }
             }
         }
         tied
     }
+}
+
+/// The node at the end of `pip` that a search in `direction` reaches.
+fn far_node(device: &Device, direction: Direction, pip: PipId) -> NodeId {
+    let (source, destination) = device.endpoints(pip);
+    device.node(match direction {
+        Direction::Downhill => destination,
+        Direction::Uphill => source,
+    })
 }
 
 fn pips(device: &Device, direction: Direction, node: NodeId) -> Vec<PipId> {
@@ -183,11 +124,11 @@ fn pips(device: &Device, direction: Direction, node: NodeId) -> Vec<PipId> {
 /// Where the two halves of a route join.
 #[derive(Clone, Copy)]
 enum Meeting {
-    State { down: usize, up: usize },
-    TieOff { pip: PipId, up: usize },
+    Node(NodeId),
+    TieOff { pip: PipId, up: NodeId },
 }
 
-/// The search for every path with the fewest PIPs from one of several states to another.
+/// The search for every path with the fewest PIPs from one of several nodes to another.
 pub(crate) struct Search<S> {
     space: S,
     down: Arc<Wave>,
@@ -196,18 +137,17 @@ pub(crate) struct Search<S> {
 }
 
 impl<S: Space> Search<S> {
-    /// Searches from the states of `start` or, with `from_tie_off`, from a tie-off too.
+    /// Searches from the nodes of `start` or, with `from_tie_off`, from a tie-off too.
     /// Returns `None` if no path has `max_pips` or fewer.
     pub(crate) fn new(
         space: S,
-        start: &[Vec<NodeId>],
+        start: &[NodeId],
         from_tie_off: bool,
-        sink: Vec<NodeId>,
+        sink: NodeId,
         max_pips: usize,
     ) -> Option<Self> {
-        let width = space.width();
-        let mut down = Wave::new(width, start, Direction::Downhill);
-        let mut up = Wave::new(width, &[sink], Direction::Uphill);
+        let mut down = Wave::new(start, Direction::Downhill);
+        let mut up = Wave::new(&[sink], Direction::Uphill);
         let mut meetings = Vec::new();
         while meetings.is_empty() {
             let is_stuck = up.front.is_empty() || (down.front.is_empty() && !from_tie_off);
@@ -216,14 +156,16 @@ impl<S: Space> Search<S> {
             }
             let goes_down = !from_tie_off && down.front.len() <= up.front.len();
             meetings = if goes_down { &mut down } else { &mut up }.advance(&space);
-            let near = if goes_down { &down } else { &up };
-            meetings.extend(near.front.iter().filter_map(|&state| {
-                let nodes = near.states.get(state);
-                Some(Meeting::State {
-                    down: down.states.find(nodes)?,
-                    up: up.states.find(nodes)?,
-                })
-            }));
+            let (near, far) = if goes_down {
+                (&down, &up)
+            } else {
+                (&up, &down)
+            };
+            let met = near.front.iter().copied();
+            meetings.extend(
+                met.filter(|node| far.distances.contains_key(node))
+                    .map(Meeting::Node),
+            );
         }
         Some(Self {
             space,
@@ -238,13 +180,14 @@ impl<S: Space> Search<S> {
         let (space, down, up) = (self.space.clone(), self.down.clone(), self.up.clone());
         self.meetings.clone().into_iter().flat_map(move |meeting| {
             let (heads, tail) = match meeting {
-                Meeting::State { down: state, up } => {
-                    (Some(Retrace::new(space.clone(), down.clone(), state)), up)
+                Meeting::Node(node) => {
+                    let head = Retrace::new(space.clone(), down.clone(), node);
+                    (Some(head), node)
                 }
                 Meeting::TieOff { up, .. } => (None, up),
             };
             let tied = match meeting {
-                Meeting::State { .. } => None,
+                Meeting::Node(_) => None,
                 Meeting::TieOff { pip, .. } => Some(vec![pip]),
             };
             let (space, up) = (space.clone(), up.clone());
@@ -272,7 +215,7 @@ impl<'o, 'd> RouteSearch<'o, 'd> {
         occupancy: &'o Occupancy<'d>,
         max_pips: usize,
     ) -> Result<Self, Unroutable> {
-        let start = occupancy
+        let mut start = occupancy
             .reached
             .get(&source)
             .map_or_else(|| vec![source], |nodes| nodes.iter().copied().collect());
@@ -284,12 +227,11 @@ impl<'o, 'd> RouteSearch<'o, 'd> {
                 driver: driver.clone(),
             });
         }
-        if occupancy.is_reserved(sink) {
-            return Err(Unroutable::Reserved);
+        if occupancy.is_prohibited(sink) {
+            return Err(Unroutable::Prohibited);
         }
-        let mut start: Vec<_> = start.into_iter().map(|node| vec![node]).collect();
         start.sort_unstable();
-        Search::new(occupancy, &start, false, vec![sink], max_pips)
+        Search::new(occupancy, &start, false, sink, max_pips)
             .map(Self)
             .ok_or(Unroutable::TooLong { max_pips })
     }
@@ -301,18 +243,18 @@ impl<'o, 'd> RouteSearch<'o, 'd> {
     }
 }
 
-/// The PIPs from a state back to the start of a wave, depth first.
+/// The PIPs from a node back to the start of a wave, depth first.
 struct Retrace<S> {
     space: S,
     wave: Arc<Wave>,
-    frames: Vec<std::vec::IntoIter<(PipId, usize)>>,
+    frames: Vec<std::vec::IntoIter<(PipId, NodeId)>>,
     path: Vec<PipId>,
     at_start: bool,
 }
 
 impl<S: Space> Retrace<S> {
-    fn new(space: S, wave: Arc<Wave>, state: usize) -> Self {
-        let at_start = wave.states.distances[state] == 0;
+    fn new(space: S, wave: Arc<Wave>, node: NodeId) -> Self {
+        let at_start = wave.distances[&node] == 0;
         let mut retrace = Self {
             space,
             wave,
@@ -321,27 +263,20 @@ impl<S: Space> Retrace<S> {
             at_start,
         };
         if !retrace.at_start {
-            retrace.frames.push(retrace.closer(state));
+            retrace.frames.push(retrace.closer(node));
         }
         retrace
     }
 
-    fn closer(&self, state: usize) -> std::vec::IntoIter<(PipId, usize)> {
-        let states = &self.wave.states;
+    fn closer(&self, node: NodeId) -> std::vec::IntoIter<(PipId, NodeId)> {
+        let (device, distances) = (self.space.device(), &self.wave.distances);
         let back = self.wave.direction.back();
-        let nodes = states.get(state);
-        let mut next = Vec::with_capacity(states.width);
-        let mut found = Vec::new();
-        for pip in pips(self.space.device(), back, nodes[0]) {
-            next.clear();
-            if self.space.step(back, nodes, pip, &mut next)
-                && let Some(other) = states.find(&next)
-                && states.distances[other] + 1 == states.distances[state]
-            {
-                found.push((pip, other));
-            }
-        }
-        found.into_iter()
+        let closer = pips(device, back, node).into_iter().filter_map(|pip| {
+            let other = far_node(device, back, pip);
+            let is_closer = distances.get(&other)? + 1 == distances[&node];
+            (is_closer && self.space.is_free(pip)).then_some((pip, other))
+        });
+        closer.collect::<Vec<_>>().into_iter()
     }
 }
 
@@ -360,7 +295,7 @@ impl<S: Space> Iterator for Retrace<S> {
                 continue;
             };
             self.path.push(pip);
-            if self.wave.states.distances[other] == 0 {
+            if self.wave.distances[&other] == 0 {
                 let path = self.path.clone();
                 self.path.pop();
                 return Some(path);

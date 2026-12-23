@@ -265,13 +265,13 @@ fn unknown_site_names_are_rejected(device: Device) {
     let site = device.site("SLICE_X2Y0").unwrap();
     assert_eq!(
         device.pin(site, "NC").unwrap_err().to_string(),
-        "site SLICE_X2Y0 has no routable pin 'NC'"
+        "Bel SLICE_X2Y0 has no routable pin 'NC'"
     );
     let tie_off = device.site("TIEOFF_X0Y0").unwrap();
     assert_eq!(
         device.site_feature(tie_off, "X").unwrap_err().to_string(),
-        "the feature prefix of TIEOFF sites such as TIEOFF_X0Y0 is not known. Write the \
-         features with their full names outside the instance"
+        "the feature prefix of TIEOFF Bels such as TIEOFF_X0Y0 is not known. Write the features \
+         on lines of their own, with their full names"
     );
 }
 
@@ -396,11 +396,11 @@ fn unknown_lut_or_setting_is_rejected(
     let site = device.site(name).unwrap();
     assert_eq!(
         device.lut(site, lut).unwrap_err().to_string(),
-        format!("site {name} has no LUT '{lut}'. It has no LUTs")
+        format!("Bel {name} has no LUT '{lut}'. It has no LUTs")
     );
     assert_eq!(
         device.setting(site, setting).unwrap_err().to_string(),
-        format!("site {name} has no setting '{setting}'. Its settings are {known}")
+        format!("Bel {name} has no setting '{setting}'. Its settings are {known}")
     );
 }
 

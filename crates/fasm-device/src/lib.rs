@@ -6,25 +6,24 @@
 
 mod compile;
 mod device;
-mod elaborate;
 mod error;
 mod evaluate;
 mod fault;
 mod fill;
 mod flat;
-mod footprint;
 mod hdl_words;
 mod layout;
 mod lift;
 mod macros;
 mod names;
-mod places;
-mod relocation;
+mod prepare;
+mod prohibit;
 mod repr;
-mod reserve;
 mod route;
 mod route_reader;
 mod route_writer;
+mod router;
+mod source;
 mod steps;
 mod stub;
 mod upgrade;
@@ -32,25 +31,24 @@ mod words;
 
 pub use compile::{Occupancy, compile, diagnose, occupy};
 pub use device::{Device, NodeId, SiteId, TileId};
-pub use elaborate::elaborate;
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
     FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
     NameUse, NamedValue, Owner, Part, ProgramFault, Reachable, Renamed, Role, Subject, evaluate,
-    evaluate_macro, flat_program, name_at, names_at,
+    flat_program, name_at, names_at,
 };
 pub use fasm::{Constant, PipName, SetFeature};
 pub use fault::{
-    DesignError, Diagnostic, Fault, Location, Named, Obstacle, TableEntry, Through, Via, WireDriver,
+    DesignError, Diagnostic, Fault, Location, Obstacle, TableEntry, Through, Via, WireDriver,
 };
 pub use fill::{RouteOptions, route};
-pub use footprint::{Footprint, PortWire, anchors, footprint};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{Lut, LutOutput, Setting, SettingKind};
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
+pub use macros::{Footprint, PortWire, anchors, footprint};
 pub use repr::Repr;
-pub use reserve::Keeper;
 pub use route::{RouteSearch, Unroutable};
+pub use source::{ReadError, WrittenDesign, load_design, write_design};
 pub use steps::{NextStep, Routing};
 pub use stub::{Hdl, stub};
 pub use upgrade::upgrade;
