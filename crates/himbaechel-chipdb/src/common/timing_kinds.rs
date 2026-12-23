@@ -1,8 +1,9 @@
 //! Shared timing enums and classifications.
 
-use std::fmt;
+use derive_more::Display;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Display)]
+#[display(rename_all = "SCREAMING_SNAKE_CASE")]
 #[repr(u8)]
 pub enum TimingPortClass {
     #[default]
@@ -13,19 +14,6 @@ pub enum TimingPortClass {
     ClockInput = 3,
     GenClock = 4,
     Ignore = 5,
-}
-
-impl fmt::Display for TimingPortClass {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Combinational => write!(f, "COMBINATIONAL"),
-            Self::RegisterInput => write!(f, "REGISTER_INPUT"),
-            Self::RegisterOutput => write!(f, "REGISTER_OUTPUT"),
-            Self::ClockInput => write!(f, "CLOCK_INPUT"),
-            Self::GenClock => write!(f, "GEN_CLOCK"),
-            Self::Ignore => write!(f, "IGNORE"),
-        }
-    }
 }
 
 impl TimingPortClass {
@@ -40,7 +28,8 @@ impl TimingPortClass {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Display)]
+#[display(rename_all = "UPPERCASE")]
 #[repr(u8)]
 pub enum ClockEdge {
     #[default]
@@ -54,15 +43,6 @@ impl ClockEdge {
         match self {
             Self::Rising => Self::Falling,
             Self::Falling => Self::Rising,
-        }
-    }
-}
-
-impl fmt::Display for ClockEdge {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Rising => write!(f, "RISING"),
-            Self::Falling => write!(f, "FALLING"),
         }
     }
 }

@@ -1,12 +1,13 @@
 //! Delay types; every delay is i32 picoseconds.
 
+use derive_more::{Add, Debug, Sub};
 use std::fmt;
-use std::ops::{Add, Sub};
 
 /// Delay value in picoseconds.
 pub type DelayT = i32;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Add, Sub)]
+#[debug("DelayPair(min={min_delay}, max={max_delay})")]
 pub struct DelayPair {
     pub min_delay: DelayT,
     pub max_delay: DelayT,
@@ -35,40 +36,6 @@ impl DelayPair {
     }
 }
 
-impl Add for DelayPair {
-    type Output = Self;
-
-    #[inline]
-    fn add(self, rhs: Self) -> Self {
-        Self {
-            min_delay: self.min_delay + rhs.min_delay,
-            max_delay: self.max_delay + rhs.max_delay,
-        }
-    }
-}
-
-impl Sub for DelayPair {
-    type Output = Self;
-
-    #[inline]
-    fn sub(self, rhs: Self) -> Self {
-        Self {
-            min_delay: self.min_delay - rhs.min_delay,
-            max_delay: self.max_delay - rhs.max_delay,
-        }
-    }
-}
-
-impl fmt::Debug for DelayPair {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "DelayPair(min={}, max={})",
-            self.min_delay, self.max_delay
-        )
-    }
-}
-
 impl fmt::Display for DelayPair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.min_delay == self.max_delay {
@@ -79,7 +46,7 @@ impl fmt::Display for DelayPair {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Add)]
 pub struct DelayQuad {
     pub rise: DelayPair,
     pub fall: DelayPair,
@@ -121,26 +88,5 @@ impl DelayQuad {
     #[inline]
     pub fn as_delay_pair(self) -> DelayPair {
         DelayPair::new(self.min_delay(), self.max_delay())
-    }
-}
-
-impl Add for DelayQuad {
-    type Output = Self;
-
-    #[inline]
-    fn add(self, rhs: Self) -> Self {
-        Self {
-            rise: self.rise + rhs.rise,
-            fall: self.fall + rhs.fall,
-        }
-    }
-}
-
-impl fmt::Debug for DelayQuad {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DelayQuad")
-            .field("rise", &self.rise)
-            .field("fall", &self.fall)
-            .finish()
     }
 }

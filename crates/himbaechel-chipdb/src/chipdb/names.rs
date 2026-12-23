@@ -1,30 +1,21 @@
 use std::borrow::Borrow;
-use std::fmt;
 use std::hash::Hash;
 
+use derive_more::Display;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{BelId, ChipDb, PackageInfoPod, PipId, TileTypePod, WireId};
 use crate::fasm_section::Site;
 use crate::read_packed;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
+#[display(rename_all = "lowercase")]
 pub enum NameKind {
     Tile,
+    #[display("BEL")]
     Bel,
     Wire,
     Pip,
-}
-
-impl fmt::Display for NameKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Tile => "tile",
-            Self::Bel => "BEL",
-            Self::Wire => "wire",
-            Self::Pip => "pip",
-        })
-    }
 }
 
 /// The pad sites of one package. A BEL on a tile type that bonds a pad in some

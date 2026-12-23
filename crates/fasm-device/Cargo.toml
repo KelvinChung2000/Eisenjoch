@@ -10,6 +10,7 @@ keywords = ["fasm", "fpga", "eda", "place-and-route", "bitstream"]
 categories = ["science"]
 
 [dependencies]
+derive_more.workspace = true
 fasm.workspace = true
 hashbrown.workspace = true
 himbaechel-chipdb.workspace = true

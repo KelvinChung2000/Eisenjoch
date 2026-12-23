@@ -1,36 +1,33 @@
 use crate::repr::Repr;
+use derive_more::Display;
 use fasm::PipName;
 use himbaechel_chipdb::chipdb::ChipDbError;
-use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
 use strum::IntoStaticStr;
 use thiserror::Error;
 
 /// Where a chip database came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Display)]
 pub enum Origin {
+    #[display("{}", _0.display())]
     File(PathBuf),
+    #[display("the chip database")]
     Bytes,
 }
 
-impl Display for Origin {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::File(path) => path.display().fmt(f),
-            Self::Bytes => f.write_str("the chip database"),
-        }
-    }
-}
-
 /// What a name in a chip database belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
+#[display(rename_all = "lowercase")]
 pub enum NameKind {
     Tile,
     Site,
+    #[display("site type")]
     SiteType,
     Pin,
     Wire,
+    #[display("LUT")]
     Lut,
+    #[display("LUT output")]
     LutOutput,
     Setting,
     Option,
@@ -45,22 +42,6 @@ impl NameKind {
             }
             Self::Option => !name.contains('\n'),
         }
-    }
-}
-
-impl Display for NameKind {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Tile => "tile",
-            Self::Site => "site",
-            Self::SiteType => "site type",
-            Self::Pin => "pin",
-            Self::Wire => "wire",
-            Self::Lut => "LUT",
-            Self::LutOutput => "LUT output",
-            Self::Setting => "setting",
-            Self::Option => "option",
-        })
     }
 }
 
