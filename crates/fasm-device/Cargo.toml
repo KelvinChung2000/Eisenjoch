@@ -15,6 +15,7 @@ fasm.workspace = true
 hashbrown.workspace = true
 himbaechel-chipdb.workspace = true
 indexmap.workspace = true
+itertools.workspace = true
 num-bigint.workspace = true
 rustc-hash.workspace = true
 strum.workspace = true
