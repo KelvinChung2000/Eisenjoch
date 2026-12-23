@@ -107,11 +107,10 @@ impl Wave {
 
 /// The node at the end of `pip` that a search in `direction` reaches.
 fn far_node(device: &Device, direction: Direction, pip: PipId) -> NodeId {
-    let (source, destination) = device.endpoints(pip);
-    device.node(match direction {
-        Direction::Downhill => destination,
-        Direction::Uphill => source,
-    })
+    match direction {
+        Direction::Downhill => device.destination_node(pip),
+        Direction::Uphill => device.source_node(pip),
+    }
 }
 
 fn pips(device: &Device, direction: Direction, node: NodeId) -> Vec<PipId> {

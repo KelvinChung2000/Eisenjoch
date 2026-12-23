@@ -475,6 +475,14 @@ impl Device {
         NodeId(self.chipdb.canonical_wire(wire))
     }
 
+    pub(crate) fn source_node(&self, pip: PipId) -> NodeId {
+        self.node(self.chipdb.pip_src_tile_wire(pip))
+    }
+
+    pub(crate) fn destination_node(&self, pip: PipId) -> NodeId {
+        self.node(self.chipdb.pip_dst_tile_wire(pip))
+    }
+
     /// The PIPs that `node` can drive, in every tile it crosses.
     pub fn downhill(&self, node: NodeId) -> Vec<PipId> {
         let mut pips = Vec::new();
