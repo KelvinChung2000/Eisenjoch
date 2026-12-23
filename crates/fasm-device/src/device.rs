@@ -1,7 +1,7 @@
 use crate::name_index::NameIndex;
 use crate::{
-    Constant, DeviceError, LoadError, NameKind, Origin, PinDirection, PipKind, PipName, SetFeature,
-    SiteFeature, SitePin, Target, Through, Unsupported,
+    Constant, DeviceError, LoadError, LutOutput, NameKind, Origin, PinDirection, PipKind, PipName,
+    SetFeature, SiteFeature, SitePin, Target, Through, Unsupported,
 };
 use fasm::{Version, WireName};
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
@@ -725,6 +725,14 @@ impl Device {
 
     pub fn luts(&self, site: SiteId) -> &[Lut] {
         &self.site_data(site).1.luts
+    }
+
+    /// The LUT outputs of `site`, each with its name in a design, such as `LUT6.O6`.
+    pub fn lut_outputs(&self, site: SiteId) -> impl Iterator<Item = (String, &LutOutput)> {
+        self.luts(site).iter().flat_map(|lut| {
+            let outputs = lut.outputs.iter();
+            outputs.map(|output| (format!("{}.{}", lut.name, output.name), output))
+        })
     }
 
     pub fn lut(&self, site: SiteId, name: &str) -> Result<&Lut, DeviceError> {
