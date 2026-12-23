@@ -328,6 +328,8 @@ dependencies = [
  "anyhow",
  "dyn-stack",
  "faer",
+ "fasm-device",
+ "fasm-toolkit",
  "himbaechel-db",
  "lapjv",
  "lasso",
@@ -497,6 +499,30 @@ dependencies = [
  "pulp",
  "qd",
  "reborrow",
+]
+
+[[package]]
+name = "fasm-device"
+version = "0.1.3"
+source = "git+https://github.com/KelvinChung2000/fasm-toolkit?rev=6d606926fdd8c482be6bad71ace81ad8bb3aef4a#6d606926fdd8c482be6bad71ace81ad8bb3aef4a"
+dependencies = [
+ "fasm-toolkit",
+ "hashbrown 0.17.2",
+ "himbaechel-chipdb",
+ "indexmap",
+ "num-bigint",
+ "rustc-hash",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "fasm-toolkit"
+version = "0.1.3"
+source = "git+https://github.com/KelvinChung2000/fasm-toolkit?rev=6d606926fdd8c482be6bad71ace81ad8bb3aef4a#6d606926fdd8c482be6bad71ace81ad8bb3aef4a"
+dependencies = [
+ "num-bigint",
+ "thiserror 2.0.18",
+ "winnow",
 ]
 
 [[package]]

@@ -19,6 +19,8 @@ ndarray = "0.16"
 lapjv = "0.3"
 strum = { version = "0.27", features = ["derive"] }
 eisenjoch = { path = "crates/eisenjoch" }
+fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
+fasm-device = { git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
 himbaechel-chipdb = { git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
 himbaechel-db = { path = "crates/himbaechel-db" }
 

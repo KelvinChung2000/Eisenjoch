@@ -101,7 +101,7 @@ pub fn fasm_text(features: &[FasmFeature]) -> Result<String, FasmError> {
 }
 
 /// The FASM names of a chip database, by the tiles, pips and BELs of the database.
-struct FasmNames<'a> {
+pub(super) struct FasmNames<'a> {
     ctx: &'a Context,
     section: &'a FasmSection,
     /// The name of each feature with the FASM tile type that has it.
@@ -109,7 +109,7 @@ struct FasmNames<'a> {
 }
 
 impl<'a> FasmNames<'a> {
-    fn of(ctx: &'a Context) -> Result<Self, FasmError> {
+    pub(super) fn of(ctx: &'a Context) -> Result<Self, FasmError> {
         let section = fasm_section(ctx)?;
         let features = (0..)
             .zip(&section.tile_types)
@@ -161,6 +161,12 @@ impl<'a> FasmNames<'a> {
                     .collect())
             }
         }
+    }
+
+    /// The name of the site that holds `bel`.
+    pub(super) fn site_name(&self, bel: BelId) -> Option<&'a str> {
+        let site = self.ctx.chipdb().bel_fasm_site(bel)?;
+        Some(&self.tile(bel.tile()).sites[site as usize])
     }
 
     fn bel_prefix(&self, bel: BelId) -> Option<&'a str> {
@@ -249,7 +255,7 @@ fn bus_index_names(wire: &str) -> Cow<'_, str> {
     BUS_INDEX.replace_all(wire, "__$1")
 }
 
-fn pip_name(ctx: &Context, pip: PipId) -> String {
+pub(super) fn pip_name(ctx: &Context, pip: PipId) -> String {
     let chipdb = ctx.chipdb();
     format!(
         "{}/{}->{}",
@@ -259,12 +265,16 @@ fn pip_name(ctx: &Context, pip: PipId) -> String {
     )
 }
 
-fn cell_features(
+pub(super) fn bel_name(ctx: &Context, bel: BelId) -> String {
+    let chipdb = ctx.chipdb();
+    format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
+}
+
+pub(super) fn cell_features(
     ctx: &Context,
     names: &FasmNames,
     cell: &CellInfo,
 ) -> Result<Vec<FasmFeature>, FasmError> {
-    let chipdb = ctx.chipdb();
     let cell_name = ctx.name_of(cell.name);
     let bel = cell.bel.ok_or_else(|| FasmError::UnplacedCell {
         cell: cell_name.to_owned(),
@@ -277,7 +287,7 @@ fn cell_features(
             continue;
         };
         let prefix = (names.bel_prefix(bel)).ok_or_else(|| FasmError::BelWithoutPrefix {
-            bel: format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel)),
+            bel: bel_name(ctx, bel),
             cell: cell_name.to_owned(),
         })?;
         let feature = format!("{prefix}.{name}");
