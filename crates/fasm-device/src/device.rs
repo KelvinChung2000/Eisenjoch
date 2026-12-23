@@ -275,14 +275,6 @@ impl Device {
         pips
     }
 
-    fn wire_path(&self, wire: WireId) -> String {
-        format!(
-            "{}/{}",
-            self.tile_data(wire_tile(wire)).name,
-            self.chipdb.wire_name(wire)
-        )
-    }
-
     fn full_name(&self, tile: TileId, feature: u32) -> String {
         let name = &self.tile_type(tile).features[feature as usize].name;
         format!("{}.{name}", self.tile_data(tile).name)
@@ -352,9 +344,8 @@ impl Device {
     /// The paths through the inside of `site`.
     pub(crate) fn paths_through(&self, site: SiteId) -> Vec<Through> {
         let tile = self.site_data(site).0;
-        (0..self.tile_type(tile).pips.len() as i32)
-            .map(|index| PipId::new(tile.0 as i32, index))
-            .filter(|&pip| self.nameable(pip).is_some() && self.site_through(pip) == Some(site))
+        (self.pips_in(tile))
+            .filter(|&pip| self.site_through(pip) == Some(site))
             .filter_map(|pip| self.path_through(pip))
             .collect()
     }
@@ -406,8 +397,8 @@ impl Device {
                 self.chipdb.pip_dst_tile_wire(pip) == destination && self.nameable(pip).is_some()
             })
             .ok_or_else(|| DeviceError::UnknownPip {
-                from: self.wire_path(source),
-                to: self.wire_path(destination),
+                from: self.wire_name(source).to_string(),
+                to: self.wire_name(destination).to_string(),
             })
     }
 
@@ -696,22 +687,12 @@ impl Device {
 
     /// The wire at the pin called `name` of `site`.
     pub fn pin(&self, site: SiteId, name: &str) -> Result<WireId, DeviceError> {
-        Ok(self.pin_and_direction(site, name)?.0)
-    }
-
-    pub(crate) fn pin_and_direction(
-        &self,
-        site: SiteId,
-        name: &str,
-    ) -> Result<(WireId, PinDirection), DeviceError> {
-        let (tile, data) = self.site_data(site);
-        let pin = data.pins.iter().find(|pin| pin.name == name);
+        let pin = self.find_pin(site, name);
         let pin = pin.ok_or_else(|| DeviceError::UnknownPin {
             site: self.site_name(site).to_owned(),
             name: name.to_owned(),
         })?;
-        let wire = WireId::new(tile.0 as i32, pin.wire as i32);
-        Ok((wire, pin.direction))
+        Ok(self.pin_wire(pin))
     }
 
     pub(crate) fn find_pin(&self, site: SiteId, name: &str) -> Option<PinId> {
