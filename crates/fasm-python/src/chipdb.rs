@@ -1,4 +1,5 @@
-use crate::device::DeviceDatabaseError;
+use crate::convert::Members;
+use crate::device::{DeviceDatabaseError, pin_directions, pip_kinds};
 use himbaechel_chipdb::fasm_names::{
     Bit, Constant, FasmNames, Feature, Lut, LutOutput, Pin, PinDirection, Pip, PipKind, Setting,
     SettingKind, Site, Tile, TileType, with_fasm_names,
@@ -28,34 +29,25 @@ pub fn add_fasm_names<'py>(
 }
 
 struct NameTypes<'py> {
-    kinds: [(PipKind, Bound<'py, PyAny>); 5],
-    directions: [(PinDirection, Bound<'py, PyAny>); 2],
-    constants: [(Constant, Bound<'py, PyAny>); 2],
+    kinds: Members<PipKind>,
+    directions: Members<PinDirection>,
+    constants: Members<Constant>,
     word: Bound<'py, PyAny>,
 }
 
 impl<'py> NameTypes<'py> {
     fn load(py: Python<'py>) -> PyResult<Self> {
         let device = py.import(intern!(py, "fasm_toolkit.device"))?;
-        let kind = device.getattr(intern!(py, "PipKind"))?;
-        let direction = device.getattr(intern!(py, "PinDirection"))?;
-        let constant = device.getattr(intern!(py, "Constant"))?;
         Ok(Self {
-            kinds: [
-                (PipKind::Programmable, kind.getattr("PROGRAMMABLE")?),
-                (PipKind::Always, kind.getattr("ALWAYS")?),
-                (PipKind::Default, kind.getattr("DEFAULT")?),
-                (PipKind::Hint, kind.getattr("HINT")?),
-                (PipKind::Undocumented, kind.getattr("UNDOCUMENTED")?),
-            ],
-            directions: [
-                (PinDirection::Input, direction.getattr("INPUT")?),
-                (PinDirection::Output, direction.getattr("OUTPUT")?),
-            ],
-            constants: [
-                (Constant::Gnd, constant.getattr("GND")?),
-                (Constant::Vcc, constant.getattr("VCC")?),
-            ],
+            kinds: pip_kinds(&device)?,
+            directions: pin_directions(&device)?,
+            constants: Members::load(
+                &device.getattr(intern!(py, "Constant"))?,
+                [
+                    (Constant::Gnd, intern!(py, "GND")),
+                    (Constant::Vcc, intern!(py, "VCC")),
+                ],
+            )?,
             word: py
                 .import(intern!(py, "fasm_toolkit.chipdb"))?
                 .getattr(intern!(py, "Word"))?,
@@ -91,7 +83,11 @@ impl<'py> NameTypes<'py> {
     fn pip(&self, source: &Bound<'py, PyAny>) -> PyResult<Pip> {
         let py = source.py();
         Ok(Pip {
-            kind: read_member(&self.kinds, &source.getattr(intern!(py, "kind"))?)?,
+            kind: read_member(
+                &self.kinds,
+                "PipKind",
+                &source.getattr(intern!(py, "kind"))?,
+            )?,
             feature: source.getattr(intern!(py, "feature"))?.extract()?,
             needs: source.getattr(intern!(py, "needs"))?.extract()?,
             through: source.getattr(intern!(py, "through"))?.extract()?,
@@ -134,9 +130,13 @@ impl<'py> NameTypes<'py> {
         Ok(Pin {
             name: source.getattr(intern!(py, "name"))?.extract()?,
             wire: source.getattr(intern!(py, "wire"))?.extract()?,
-            direction: read_member(&self.directions, &source.getattr(intern!(py, "direction"))?)?,
+            direction: read_member(
+                &self.directions,
+                "PinDirection",
+                &source.getattr(intern!(py, "direction"))?,
+            )?,
             constant: (!constant.is_none())
-                .then(|| read_member(&self.constants, &constant))
+                .then(|| read_member(&self.constants, "Constant", &constant))
                 .transpose()?,
         })
     }
@@ -187,19 +187,17 @@ fn read_bit(source: &Bound<'_, PyAny>) -> PyResult<Bit> {
     })
 }
 
-fn read_member<T: Copy>(
-    members: &[(T, Bound<'_, PyAny>)],
+fn read_member<T: Copy + PartialEq>(
+    members: &Members<T>,
+    enum_name: &str,
     source: &Bound<'_, PyAny>,
 ) -> PyResult<T> {
-    match members.iter().find(|(_, member)| member.is(source)) {
-        Some((value, _)) => Ok(*value),
-        None => {
-            let expected = members[0].1.get_type().name()?;
-            Err(PyTypeError::new_err(format!(
-                "{} is not a {expected}. Use a member of that enum.",
-                source.repr()?
-            )))
-        }
+    match members.find(source) {
+        Some(value) => Ok(value),
+        None => Err(PyTypeError::new_err(format!(
+            "{} is not a {enum_name}. Use a member of that enum.",
+            source.repr()?
+        ))),
     }
 }
 
