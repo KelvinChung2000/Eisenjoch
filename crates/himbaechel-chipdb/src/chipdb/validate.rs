@@ -184,6 +184,13 @@ macro_rules! field {
 }
 pub(crate) use field;
 
+/// The field of `$item` as an index into a table of `$len` entries.
+macro_rules! checked_index {
+    ($site:expr, $pod:ty, $item:ident.$field:ident, $len:expr) => {
+        index(&field!($site, $pod, $field), $item.$field.into(), $len)
+    };
+}
+
 pub(crate) struct Items<'a, T> {
     start: usize,
     pub(crate) items: &'a [T],
@@ -393,16 +400,8 @@ impl<'a> Validator<'a> {
         let grid = Grid::of(chip, at, insts.len())?;
         let mut tiles = Vec::with_capacity(insts.len());
         for (site, inst) in insts.sites(&insts_at) {
-            let tile_type = index(
-                &field!(site, TileInstPod, tile_type),
-                inst.tile_type.into(),
-                types.len(),
-            )?;
-            let shape = index(
-                &field!(site, TileInstPod, shape),
-                inst.shape.into(),
-                shapes.len(),
-            )?;
+            let tile_type = checked_index!(site, TileInstPod, inst.tile_type, types.len())?;
+            let shape = checked_index!(site, TileInstPod, inst.shape, shapes.len())?;
             constids.check(&field!(site, TileInstPod, name_prefix), inst.name_prefix)?;
             tiles.push(Tile {
                 wires: type_wires[tile_type],
@@ -491,11 +490,7 @@ impl<'a> Validator<'a> {
         for (site, bel) in bels.sites(&bels_at) {
             let pins_at = field!(site, BelDataPod, pins);
             for (pin_at, pin) in self.slice(&pins_at, bel.pins)?.sites(&pins_at) {
-                index(
-                    &field!(pin_at, BelPinPod, wire),
-                    pin.wire.into(),
-                    wires.len(),
-                )?;
+                checked_index!(pin_at, BelPinPod, pin.wire, wires.len())?;
             }
         }
 
@@ -512,25 +507,13 @@ impl<'a> Validator<'a> {
             }
             let refs_at = field!(site, TileWireDataPod, bel_pins);
             for (ref_at, bel_pin) in self.slice(&refs_at, wire.bel_pins)?.sites(&refs_at) {
-                index(
-                    &field!(ref_at, BelPinRefPod, bel),
-                    bel_pin.bel.into(),
-                    bels.len(),
-                )?;
+                checked_index!(ref_at, BelPinRefPod, bel_pin.bel, bels.len())?;
             }
         }
 
         for (site, pip) in pips.sites(&pips_at) {
-            index(
-                &field!(site, PipDataPod, src_wire),
-                pip.src_wire.into(),
-                wires.len(),
-            )?;
-            index(
-                &field!(site, PipDataPod, dst_wire),
-                pip.dst_wire.into(),
-                wires.len(),
-            )?;
+            checked_index!(site, PipDataPod, pip.src_wire, wires.len())?;
+            checked_index!(site, PipDataPod, pip.dst_wire, wires.len())?;
         }
         Ok(wires.len())
     }
@@ -667,8 +650,12 @@ impl Fabric<'_, '_> {
             let target = self
                 .grid
                 .relative(xy, (&dx_at, &dy_at), member.dx, member.dy)?;
-            let wire_at = field!(site, RelTileWireRefPod, wire);
-            index(&wire_at, member.wire.into(), self.tiles[target].wires)?;
+            checked_index!(
+                site,
+                RelTileWireRefPod,
+                member.wire,
+                self.tiles[target].wires
+            )?;
         }
         Ok(())
     }
@@ -685,11 +672,7 @@ impl Fabric<'_, '_> {
             .grid
             .relative(xy, (&dx_at, &dy_at), node_ref.dx_mode, node_ref.dy)?;
         let target = &self.tiles[target];
-        let wire = index(
-            &field!(at, RelNodeRefPod, wire),
-            node_ref.wire.into(),
-            target.wires,
-        )?;
+        let wire = checked_index!(at, RelNodeRefPod, node_ref.wire, target.wires)?;
         let wire_to_node = &self.shapes.items[target.shape].wire_to_node;
         let root = wire_to_node.node_ref(self.version, wire);
         match root.map(|root| root.dx_mode) {
