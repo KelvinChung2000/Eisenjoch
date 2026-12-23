@@ -10,8 +10,10 @@ use crate::placer::opt_trans::diag::{self, DiagCtx, MoveRecord, PlateauStat};
 use crate::placer::opt_trans::legality::{CellValidityMask, MuxSlotTracker};
 use crate::placer::opt_trans::network::PipeNetwork;
 use crate::placer::opt_trans::path_solver::{self, PathSolverWorkspace};
+use crate::speculation::speculate_round;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use std::convert::Infallible;
 
 /// Ranked fallback candidates kept per probe, walked in order when the mux-slot
 /// tracker rejects the primary pick.
@@ -402,16 +404,18 @@ pub(super) fn place_dcd_sweep(
             // count, so the result is thread-independent.
             let chunk = det_sweep_chunk().unwrap_or(n).min(n).max(1);
             let mut out: Vec<(i32, i32, bool, Option<PlateauStat>)> = Vec::with_capacity(n);
-            let mut start = 0usize;
-            while start < n {
-                let end = (start + chunk).min(n);
-                let plans: Vec<CellPlan> = (start..end).into_par_iter().map(&plan_cell).collect();
-                for (offset, plan) in plans.into_iter().enumerate() {
-                    let ci = start + offset;
-                    let (gx, gy, committed) = commit_cell(ci, &plan);
-                    out.push((gx, gy, committed, plan.stats));
-                }
-                start = end;
+            for start in (0..n).step_by(chunk) {
+                let cells = (start..(start + chunk).min(n)).collect();
+                let Ok(()) = speculate_round(
+                    &mut out,
+                    cells,
+                    |_, ci| (ci, plan_cell(ci)),
+                    |out, (ci, plan)| {
+                        let (gx, gy, committed) = commit_cell(ci, &plan);
+                        out.push((gx, gy, committed, plan.stats));
+                        Ok::<(), Infallible>(())
+                    },
+                );
             }
             out
         } else {
