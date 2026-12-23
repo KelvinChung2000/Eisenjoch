@@ -1,8 +1,9 @@
 use crate::name_index::NameIndex;
 use crate::{
     Constant, DeviceError, LoadError, LutOutput, NameKind, Origin, PinDirection, PipKind, PipName,
-    SetFeature, SiteFeature, SitePin, Target, Through, Unsupported,
+    SetFeature, SiteFeature, SitePin, Target, Unsupported,
 };
+use derive_more::Display;
 use fasm::WireName;
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
@@ -33,6 +34,15 @@ pub(crate) struct FeatureId {
 pub(crate) struct PinId {
     pub(crate) site: SiteId,
     index: u32,
+}
+
+/// A path through the inside of a site. It prints as the two steps of a path.
+#[derive(Debug, Clone, PartialEq, Eq, Display)]
+#[display("{site}.{entry} -> {site}.{exit}")]
+pub struct Through {
+    pub site: String,
+    pub entry: String,
+    pub exit: String,
 }
 
 #[derive(Clone, Copy)]
@@ -503,6 +513,27 @@ impl Device {
             (_, _, &[pip]) if self.kind(pip) == PipKind::Always => Some(pip),
             _ => None,
         }
+    }
+
+    /// The PIPs without bits, in order, that must lead to `end` from the first wire that
+    /// `is_reached` accepts.
+    pub(crate) fn way_in(
+        &self,
+        end: WireId,
+        is_reached: impl Fn(WireId) -> bool,
+    ) -> Option<Vec<PipId>> {
+        let mut way = Vec::new();
+        let mut wire = end;
+        while !is_reached(wire) {
+            let pip = self.only_way_in(self.node(wire))?;
+            if way.contains(&pip) {
+                return None;
+            }
+            way.push(pip);
+            (wire, _) = self.endpoints(pip);
+        }
+        way.reverse();
+        Some(way)
     }
 
     pub(crate) fn wire_name(&self, wire: WireId) -> WireName {

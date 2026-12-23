@@ -33,7 +33,7 @@ mod unknown;
 mod words;
 
 pub use compile::{compile, diagnose, occupy};
-pub use device::{Device, NodeId, SiteId, TileId};
+pub use device::{Device, NodeId, SiteId, Through, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
 pub use evaluate::{
     FlatProgram, Hardware, Kind, LIBRARY, LibraryFunction, LibraryParameter, Meaning, NameMeaning,
@@ -41,9 +41,7 @@ pub use evaluate::{
     flat_program, name_at, names_at,
 };
 pub use fasm::{Constant, PipName, SetFeature};
-pub use fault::{
-    DesignError, Diagnostic, Fault, Location, Obstacle, TableEntry, Through, Via, WireDriver,
-};
+pub use fault::{DesignError, Diagnostic, Fault, Location, Obstacle, TableEntry, Via, WireDriver};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{
     Lut, LutOutput, PinDirection, PipKind, Setting, SettingKind,
