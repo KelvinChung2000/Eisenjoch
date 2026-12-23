@@ -6,7 +6,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{BelId, ChipDb, PackageInfoPod, PipId, TileTypePod, WireId};
 use crate::fasm_section::Site;
-use crate::read_packed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
 #[display(rename_all = "lowercase")]
@@ -118,15 +117,16 @@ impl TileTypeNames {
                     .get()
                     .iter()
                     .zip(0..)
-                    .map(|(wire, index)| (canon(unsafe { read_packed!(*wire, name) }), index)),
+                    .map(|(wire, index)| (canon(wire.name), index)),
             ),
-            pips: NameMap::from_entries(tile_type.pips.get().iter().zip(0..).map(
-                |(pip, index)| {
-                    let dst: i32 = unsafe { read_packed!(*pip, dst_wire) };
-                    let src: i32 = unsafe { read_packed!(*pip, src_wire) };
-                    ((dst, src), index)
-                },
-            )),
+            pips: NameMap::from_entries(
+                tile_type
+                    .pips
+                    .get()
+                    .iter()
+                    .zip(0..)
+                    .map(|(pip, index)| ((pip.dst_wire, pip.src_wire), index)),
+            ),
         }
     }
 }
@@ -275,8 +275,7 @@ impl ChipDb {
     /// The site index above the variant byte of `BelDataPod::site`. A database that leaves the
     /// field 0 puts a tile in one site.
     pub fn bel_site(&self, bel: BelId) -> i32 {
-        let site: i32 = unsafe { read_packed!(*self.bel_info(bel), site) };
-        site >> 8
+        self.bel_info(bel).site >> 8
     }
 
     /// The FASM site of `bel`, as an index in the sites of its FASM tile type: the only site

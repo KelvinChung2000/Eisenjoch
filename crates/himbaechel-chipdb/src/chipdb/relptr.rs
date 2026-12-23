@@ -21,27 +21,21 @@ impl<T> RelPtr<T> {
     #[inline]
     pub fn get(&self) -> *const T {
         let self_addr = std::ptr::addr_of!(self.offset) as usize;
-        let offset = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.offset)) };
-        self_addr.wrapping_add(offset as isize as usize) as *const T
+        self_addr.wrapping_add(self.offset as isize as usize) as *const T
     }
 
     #[inline]
     pub fn is_null(&self) -> bool {
-        let offset = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.offset)) };
-        offset == 0
+        self.offset == 0
     }
 }
 
 impl<T> fmt::Debug for RelPtr<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let offset = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.offset)) };
+        let offset = self.offset;
         write!(f, "RelPtr(offset={})", offset)
     }
 }
-
-// SAFETY: RelPtr is just an offset value, it does not own anything.
-unsafe impl<T: Send> Send for RelPtr<T> {}
-unsafe impl<T: Sync> Sync for RelPtr<T> {}
 
 #[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
@@ -63,19 +57,16 @@ impl<T> RelSlice<T> {
     #[inline]
     pub fn get(&self) -> &[T] {
         let self_addr = std::ptr::addr_of!(self.offset) as usize;
-        let offset = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.offset)) };
-        let length = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.length)) };
-        if length == 0 {
+        if self.is_empty() {
             return &[];
         }
-        let ptr = self_addr.wrapping_add(offset as isize as usize) as *const T;
-        unsafe { std::slice::from_raw_parts(ptr, length as usize) }
+        let ptr = self_addr.wrapping_add(self.offset as isize as usize) as *const T;
+        unsafe { std::slice::from_raw_parts(ptr, self.len()) }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        let length = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.length)) };
-        length as usize
+        self.length as usize
     }
 
     #[inline]
@@ -86,12 +77,8 @@ impl<T> RelSlice<T> {
 
 impl<T> fmt::Debug for RelSlice<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let offset = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.offset)) };
-        let length = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(self.length)) };
+        let offset = self.offset;
+        let length = self.length;
         write!(f, "RelSlice(offset={}, length={})", offset, length)
     }
 }
-
-// SAFETY: RelSlice is just offset + length values, it does not own anything.
-unsafe impl<T: Send> Send for RelSlice<T> {}
-unsafe impl<T: Sync> Sync for RelSlice<T> {}

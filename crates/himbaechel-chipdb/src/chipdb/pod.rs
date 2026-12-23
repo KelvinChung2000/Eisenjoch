@@ -44,34 +44,34 @@ impl BelDataPod {
 
     #[inline]
     pub fn bel_type(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, bel_type) }
+        self.bel_type
     }
 
     #[inline]
     pub fn z(&self) -> i16 {
-        unsafe { crate::read_packed!(*self, z) }
+        self.z
     }
 
     #[inline]
     pub fn name(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, name) }
+        self.name
     }
 }
 
 impl BelPinPod {
     #[inline]
     pub fn name(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, name) }
+        self.name
     }
 
     #[inline]
     pub fn dir(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, dir) }
+        self.dir
     }
 
     #[inline]
     pub fn wire(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, wire) }
+        self.wire
     }
 }
 
@@ -87,12 +87,12 @@ pub struct BelPinRefPod {
 impl BelPinRefPod {
     #[inline]
     pub fn bel(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, bel) }
+        self.bel
     }
 
     #[inline]
     pub fn pin(&self) -> i32 {
-        unsafe { crate::read_packed!(*self, pin) }
+        self.pin
     }
 }
 

@@ -2,7 +2,6 @@ use super::chip::ConstIdStr;
 use super::*;
 use crate::common::{ClockEdge, DelayPair, DelayQuad, DelayT, TimingPortClass};
 use crate::netlist::PortType;
-use crate::read_packed;
 use std::ffi::CStr;
 
 const BINARY_SEARCH_MIN_LEN: usize = 7;
@@ -10,14 +9,31 @@ const BINARY_SEARCH_MIN_LEN: usize = 7;
 /// timing, whether its class or the speed grade itself is missing.
 pub const NOTIONAL_PIP_DELAY: DelayT = 100;
 
+/// # Safety
+///
+/// `start` must point to a string with a NUL at its end that lives for `'a`.
+unsafe fn text<'a>(start: *const u8) -> &'a str {
+    CStr::from_ptr(start.cast())
+        .to_str()
+        .unwrap_or("<invalid utf8>")
+}
+
+impl From<TimingValue> for DelayQuad {
+    fn from(value: TimingValue) -> Self {
+        Self::new(
+            DelayPair::new(value.fast_min, value.fast_max),
+            DelayPair::new(value.slow_min, value.slow_max),
+        )
+    }
+}
+
 impl ChipDb {
     fn tile_type_checked(&self, tile: i32) -> Option<&TileTypePod> {
         let ci = self.chip_info();
         let tile_idx = usize::try_from(tile).ok()?;
         let inst = ci.tile_insts.get().get(tile_idx)?;
-        let tt_idx: i32 = unsafe { read_packed!(*inst, tile_type) };
-        let tt_usize = usize::try_from(tt_idx).ok()?;
-        ci.tile_types.get().get(tt_usize)
+        let tt = usize::try_from(inst.tile_type).ok()?;
+        ci.tile_types.get().get(tt)
     }
 
     fn tile_inst_checked(&self, tile: i32) -> Option<&TileInstPod> {
@@ -63,12 +79,12 @@ impl ChipDb {
 
     #[inline]
     pub fn chip_magic(&self) -> i32 {
-        unsafe { read_packed!(*self.chip_info(), magic) }
+        self.chip_info().magic
     }
 
     #[inline]
     pub fn chip_db_version(&self) -> i32 {
-        unsafe { read_packed!(*self.chip_info(), version) }
+        self.chip_info().version
     }
 
     /// Size of the constid table, id 0 (the empty string) included. Its indices are the ids used
@@ -112,14 +128,8 @@ impl ChipDb {
     }
 
     pub fn constid_str(&self, index: i32) -> Option<&str> {
-        if index < 0 || (index as usize) >= self.constid_strs.len() {
-            return None;
-        }
-        match &self.constid_strs[index as usize] {
-            ConstIdStr::Embedded(ptr) => Some(unsafe {
-                let cstr = CStr::from_ptr(*ptr as *const std::ffi::c_char);
-                cstr.to_str().unwrap_or("<invalid utf8>")
-            }),
+        match self.constid_strs.get(usize::try_from(index).ok()?)? {
+            ConstIdStr::Embedded(ptr) => Some(unsafe { text(*ptr) }),
             ConstIdStr::Known(s) => Some(s.as_str()),
             ConstIdStr::Missing => None,
         }
@@ -145,7 +155,7 @@ impl ChipDb {
         let inst = self
             .tile_inst_checked(tile)
             .expect("tile_type_index: tile index out of bounds");
-        unsafe { read_packed!(*inst, tile_type) }
+        inst.tile_type
     }
 
     #[inline]
@@ -157,8 +167,7 @@ impl ChipDb {
     /// himbaechel's `BEL_FLAG_GLOBAL`: nets this BEL drives run on dedicated global routing.
     #[inline]
     pub fn bel_is_global(&self, bel: BelId) -> bool {
-        let flags: u32 = unsafe { read_packed!(*self.bel_info(bel), flags) };
-        flags & BelDataPod::FLAG_GLOBAL != 0
+        self.bel_info(bel).flags & BelDataPod::FLAG_GLOBAL != 0
     }
 
     /// Every node only global buffers can drive, directly or through other such nodes; empty
@@ -250,12 +259,12 @@ impl ChipDb {
 
     #[inline]
     pub fn width(&self) -> i32 {
-        unsafe { read_packed!(*self.chip_info(), width) }
+        self.chip_info().width
     }
 
     #[inline]
     pub fn height(&self) -> i32 {
-        unsafe { read_packed!(*self.chip_info(), height) }
+        self.chip_info().height
     }
 
     #[inline]
@@ -264,31 +273,21 @@ impl ChipDb {
     }
 
     pub fn name(&self) -> &str {
-        let ptr = self.chip_info().name.get();
-        unsafe {
-            let cstr = CStr::from_ptr(ptr as *const std::ffi::c_char);
-            cstr.to_str().unwrap_or("<invalid utf8>")
-        }
+        unsafe { text(self.chip_info().name.get()) }
     }
 
     pub fn uarch(&self) -> &str {
-        let ptr = self.chip_info().uarch.get();
-        unsafe {
-            let cstr = CStr::from_ptr(ptr as *const std::ffi::c_char);
-            cstr.to_str().unwrap_or("<invalid utf8>")
-        }
+        unsafe { text(self.chip_info().uarch.get()) }
     }
 
     #[inline]
     pub fn tile_shape_index(&self, tile: i32) -> i32 {
-        let inst = self.tile_inst(tile);
-        unsafe { read_packed!(*inst, shape) }
+        self.tile_inst(tile).shape
     }
 
     #[inline]
     pub fn tile_shape_timing_index(&self, tile: i32) -> i32 {
-        let shape = self.tile_shape(tile);
-        unsafe { read_packed!(*shape, timing_index) }
+        self.tile_shape(tile).timing_index
     }
 
     #[inline]
@@ -320,8 +319,7 @@ impl ChipDb {
         let tile_types = ci.tile_types.get();
 
         tile_insts.iter().enumerate().map(move |(tile_idx, inst)| {
-            let tt_idx: i32 = unsafe { read_packed!(*inst, tile_type) };
-            let tt = &tile_types[tt_idx as usize];
+            let tt = &tile_types[inst.tile_type as usize];
             (tile_idx as i32, count_fn(tt))
         })
     }
@@ -351,13 +349,13 @@ impl ChipDb {
     }
 
     pub fn bel_name(&self, bel: BelId) -> &str {
-        let info = self.bel_info(bel);
-        self.constid_str(info.name()).unwrap_or("<unknown>")
+        self.constid_str(self.bel_info(bel).name())
+            .unwrap_or("<unknown>")
     }
 
     pub fn bel_type(&self, bel: BelId) -> &str {
-        let info = self.bel_info(bel);
-        self.constid_str(info.bel_type()).unwrap_or("<unknown>")
+        self.constid_str(self.bel_info(bel).bel_type())
+            .unwrap_or("<unknown>")
     }
 
     pub fn bel_loc(&self, bel: BelId) -> Loc {
@@ -367,13 +365,11 @@ impl ChipDb {
     }
 
     pub fn pip_flags(&self, pip: PipId) -> u32 {
-        let info = self.pip_info(pip);
-        unsafe { read_packed!(*info, flags) }
+        self.pip_info(pip).flags
     }
 
     pub fn pip_timing_index(&self, pip: PipId) -> i32 {
-        let info = self.pip_info(pip);
-        unsafe { read_packed!(*info, timing_idx) }
+        self.pip_info(pip).timing_idx
     }
 
     /// The node a pip is driven from, as its [canonical](Self::canonical_wire)
@@ -393,18 +389,14 @@ impl ChipDb {
     /// pip physically sits, not which node it reads.
     #[inline]
     pub fn pip_src_tile_wire(&self, pip: PipId) -> WireId {
-        let info = self.pip_info(pip);
-        let src_wire: i32 = unsafe { read_packed!(*info, src_wire) };
-        WireId::new(pip.tile(), src_wire)
+        WireId::new(pip.tile(), self.pip_info(pip).src_wire)
     }
 
     /// The pip's destination as the tile wire in the pip's own tile: where a
     /// search enters the driven node, which can be far from the node's root.
     #[inline]
     pub fn pip_dst_tile_wire(&self, pip: PipId) -> WireId {
-        let info = self.pip_info(pip);
-        let dst_wire: i32 = unsafe { read_packed!(*info, dst_wire) };
-        WireId::new(pip.tile(), dst_wire)
+        WireId::new(pip.tile(), self.pip_info(pip).dst_wire)
     }
 
     /// Call `f` for every tile wire of `wire`'s node, `wire` included.
@@ -443,36 +435,30 @@ impl ChipDb {
     }
 
     pub fn wire_flags(&self, wire: WireId) -> i32 {
-        let info = self.wire_info(wire);
-        unsafe { read_packed!(*info, flags) }
+        self.wire_info(wire).flags
     }
 
     pub fn wire_name(&self, wire: WireId) -> &str {
-        let info = self.wire_info(wire);
-        let name_id: i32 = unsafe { read_packed!(*info, name) };
-        self.constid_str(name_id).unwrap_or("<unknown>")
+        self.constid_str(self.wire_info(wire).name)
+            .unwrap_or("<unknown>")
     }
 
     pub fn wire_type(&self, wire: WireId) -> &str {
-        let info = self.wire_info(wire);
-        let wire_type_id: i32 = unsafe { read_packed!(*info, wire_type) };
-        self.constid_str(wire_type_id).unwrap_or("<unknown>")
+        self.constid_str(self.wire_info(wire).wire_type)
+            .unwrap_or("<unknown>")
     }
 
     pub fn tile_name(&self, tile: i32) -> String {
-        let inst = self.tile_inst(tile);
-        let prefix = unsafe { read_packed!(*inst, name_prefix) };
         let prefix = self
-            .constid_str(prefix)
+            .constid_str(self.tile_inst(tile).name_prefix)
             .expect("chipdb tile name prefix names a valid constid");
         let (x, y) = self.tile_xy(tile);
         format!("{prefix}X{x}Y{y}")
     }
 
     pub fn tile_type_name(&self, tile: i32) -> &str {
-        let tt = self.tile_type(tile);
-        let type_name_id: i32 = unsafe { read_packed!(*tt, type_name) };
-        self.constid_str(type_name_id).unwrap_or("<unknown>")
+        self.constid_str(self.tile_type(tile).type_name)
+            .unwrap_or("<unknown>")
     }
 
     /// `(wire_index, [(bel_index, pin_constid)])` for each wire on more than one BEL pin.
@@ -559,43 +545,45 @@ impl ChipDb {
 
     /// If wire `wire_idx` in `tile` is a routing node root, return its NodeShapePod.
     pub fn wire_node_shape(&self, tile: i32, wire_idx: usize) -> Option<&NodeShapePod> {
-        let node_ref = self.node_ref(WireId::new(tile, wire_idx as i32))?;
-        let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
-        if dx_mode != RelNodeRefPod::MODE_IS_ROOT {
-            return None;
-        }
-        let shape_idx = Self::node_shape_idx(node_ref);
-        self.chip_info().node_shapes.get().get(shape_idx as usize)
+        let node_ref = self
+            .node_ref(WireId::new(tile, wire_idx as i32))
+            .filter(|node_ref| node_ref.dx_mode == RelNodeRefPod::MODE_IS_ROOT)?;
+        Some(self.node_shape(Self::node_shape_idx(node_ref)))
     }
 
     /// Matches C++ `uint16_t(dy) | (uint32_t(wire) << 16)`.
     pub(super) fn node_shape_idx(node_ref: &RelNodeRefPod) -> u32 {
-        let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
-        let wire: u16 = unsafe { read_packed!(*node_ref, wire) };
-        (dy as u16 as u32) | ((wire as u32) << 16)
+        (node_ref.dy as u16 as u32) | ((node_ref.wire as u32) << 16)
+    }
+
+    /// The root of the node of `wire`, whose own reference `node_ref` leads there.
+    #[inline]
+    fn member_root(&self, wire: WireId, node_ref: &RelNodeRefPod) -> WireId {
+        let (dx, dy) = (node_ref.dx_mode as i32, node_ref.dy as i32);
+        WireId::new(self.rel_tile(wire.tile(), dx, dy), node_ref.wire as i32)
+    }
+
+    /// The tile of the root of the node of `wire` and the index of its shape. `None` if tile-local.
+    #[inline(always)]
+    fn node_root(&self, wire: WireId) -> Option<(i32, u32)> {
+        let node_ref = self.node_ref(wire)?;
+        match node_ref.dx_mode {
+            RelNodeRefPod::MODE_TILE_WIRE => None,
+            RelNodeRefPod::MODE_IS_ROOT => Some((wire.tile(), Self::node_shape_idx(node_ref))),
+            _ => {
+                let root = self.member_root(wire, node_ref);
+                Some((root.tile(), Self::node_shape_idx(self.node_ref(root)?)))
+            }
+        }
     }
 
     /// The node timing class of `wire`: its node shape's when it belongs to one, else its own.
     /// Negative means no class, as in [`pip_timing_index`](Self::pip_timing_index).
     pub fn wire_timing_index(&self, wire: WireId) -> i32 {
-        if let Some(node_ref) = self.node_ref(wire) {
-            let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
-            if dx_mode == RelNodeRefPod::MODE_IS_ROOT {
-                let shape_idx = Self::node_shape_idx(node_ref);
-                let node_shapes = self.chip_info().node_shapes.get();
-                if let Some(ns) = node_shapes.get(shape_idx as usize) {
-                    let timing_idx: i32 = unsafe { read_packed!(*ns, timing_idx) };
-                    return timing_idx;
-                }
-            } else if dx_mode != RelNodeRefPod::MODE_TILE_WIRE {
-                let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
-                let wire_field: u16 = unsafe { read_packed!(*node_ref, wire) };
-                let root_tile = self.rel_tile(wire.tile(), dx_mode as i32, dy as i32);
-                return self.wire_timing_index(WireId::new(root_tile, wire_field as i32));
-            }
+        match self.node_root(wire) {
+            Some((_, shape)) => self.node_shape(shape).timing_idx,
+            None => self.wire_info(wire).timing_idx,
         }
-        let wire_data = self.wire_info(wire);
-        unsafe { read_packed!(*wire_data, timing_idx) }
     }
 
     /// The node's root tile wire, or `wire` itself when tile-local or already the root, so
@@ -606,80 +594,31 @@ impl ChipDb {
         let Some(node_ref) = self.node_ref(wire) else {
             return wire;
         };
-        let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
-        if dx_mode == RelNodeRefPod::MODE_TILE_WIRE || dx_mode == RelNodeRefPod::MODE_IS_ROOT {
-            return wire;
+        match node_ref.dx_mode {
+            RelNodeRefPod::MODE_TILE_WIRE | RelNodeRefPod::MODE_IS_ROOT => wire,
+            _ => self.member_root(wire, node_ref),
         }
-        let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
-        let root_wire: u16 = unsafe { read_packed!(*node_ref, wire) };
-        WireId::new(
-            self.rel_tile(wire.tile(), dx_mode as i32, dy as i32),
-            root_wire as i32,
-        )
     }
 
     /// Stable id of the multi-tile node `wire` belongs to, `None` if tile-local; lets callers
     /// skip repeated O(N) node walks.
     #[inline]
     pub fn node_id(&self, wire: WireId) -> Option<u64> {
-        let tile = wire.tile();
-        let node_ref = self.node_ref(wire)?;
-        let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
-        if dx_mode == RelNodeRefPod::MODE_TILE_WIRE {
-            return None;
-        }
-        let (root_tile, shape_idx) = if dx_mode == RelNodeRefPod::MODE_IS_ROOT {
-            (tile, Self::node_shape_idx(node_ref))
-        } else {
-            let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
-            let w: u16 = unsafe { read_packed!(*node_ref, wire) };
-            let root_tile = self.rel_tile(tile, dx_mode as i32, dy as i32);
-            let root_ref = self.node_ref(WireId::new(root_tile, w as i32))?;
-            (root_tile, Self::node_shape_idx(root_ref))
-        };
-        Some(((root_tile as u64) << 32) | (shape_idx as u64))
+        let (root_tile, shape) = self.node_root(wire)?;
+        Some(((root_tile as u64) << 32) | (shape as u64))
     }
 
     /// Calls `f` for every other wire of `wire`'s multi-tile node; nothing if tile-local.
     #[inline]
     pub fn node_wires_cb<F: FnMut(WireId)>(&self, wire: WireId, mut f: F) {
-        let tile = wire.tile();
-        let Some(node_ref) = self.node_ref(wire) else {
+        let Some((root_tile, shape)) = self.node_root(wire) else {
             return;
         };
-        let dx_mode: i16 = unsafe { read_packed!(*node_ref, dx_mode) };
-
-        if dx_mode == RelNodeRefPod::MODE_TILE_WIRE {
-            return;
-        }
-
-        let (root_tile, shape_idx) = if dx_mode == RelNodeRefPod::MODE_IS_ROOT {
-            (tile, Self::node_shape_idx(node_ref))
-        } else {
-            let dy: i16 = unsafe { read_packed!(*node_ref, dy) };
-            let w: u16 = unsafe { read_packed!(*node_ref, wire) };
-            let root_tile = self.rel_tile(tile, dx_mode as i32, dy as i32);
-            if let Some(root_ref) = self.node_ref(WireId::new(root_tile, w as i32)) {
-                (root_tile, Self::node_shape_idx(root_ref))
-            } else {
-                return;
-            }
-        };
-
-        let node_shapes = self.chip_info().node_shapes.get();
-        let Some(ns) = node_shapes.get(shape_idx as usize) else {
-            return;
-        };
-
-        let tile_wires = ns.tile_wires.get();
-        for tw in tile_wires {
-            let dx: i16 = unsafe { read_packed!(*tw, dx) };
-            let dy: i16 = unsafe { read_packed!(*tw, dy) };
-            let w: i16 = unsafe { read_packed!(*tw, wire) };
-            let dest_tile = self.rel_tile(root_tile, dx as i32, dy as i32);
-            let nw = WireId::new(dest_tile, w as i32);
-            if nw != wire {
-                f(nw);
+        for member in self.node_shape(shape).tile_wires.get() {
+            let tile = self.rel_tile(root_tile, member.dx as i32, member.dy as i32);
+            let member = WireId::new(tile, member.wire as i32);
+            if member != wire {
+                f(member);
             }
         }
     }
@@ -704,11 +643,7 @@ impl ChipDb {
         type_variant: i32,
     ) -> Option<usize> {
         let cell_types = speed_grade.cell_types.get();
-        Self::db_binary_search(
-            cell_types,
-            |ct| unsafe { read_packed!(*ct, type_variant) },
-            type_variant,
-        )
+        Self::db_binary_search(cell_types, |ct| ct.type_variant, type_variant)
     }
 
     pub fn cell_delay(
@@ -718,11 +653,8 @@ impl ChipDb {
         from_port: i32,
         to_port: i32,
     ) -> Option<DelayQuad> {
-        let delay = self.cell_comb_timing(speed_grade, type_idx, from_port, to_port)?;
-        Some(DelayQuad::new(
-            DelayPair::new(delay.fast_min, delay.fast_max),
-            DelayPair::new(delay.slow_min, delay.slow_max),
-        ))
+        self.cell_comb_timing(speed_grade, type_idx, from_port, to_port)
+            .map(DelayQuad::from)
     }
 
     /// The four-corner combinational delay of a cell arc, as stored in the chipdb.
@@ -735,17 +667,12 @@ impl ChipDb {
     ) -> Option<TimingValue> {
         let ct = &speed_grade.cell_types.get()[type_idx];
         let pins = ct.pins.get();
-        let to_pin_idx =
-            Self::db_binary_search(pins, |pd| unsafe { read_packed!(*pd, pin) }, to_port)?;
+        let to_pin_idx = Self::db_binary_search(pins, |pd| pd.pin, to_port)?;
         let tp = &pins[to_pin_idx];
         let comb_arcs = tp.comb_arcs.get();
-        let arc_idx = Self::db_binary_search(
-            comb_arcs,
-            |arc| unsafe { read_packed!(*arc, input) },
-            from_port,
-        )?;
+        let arc_idx = Self::db_binary_search(comb_arcs, |arc| arc.input, from_port)?;
         let arc = &comb_arcs[arc_idx];
-        Some(unsafe { read_packed!(*arc, delay) })
+        Some(arc.delay)
     }
 
     pub fn cell_reg_arcs<'a>(
@@ -756,7 +683,7 @@ impl ChipDb {
     ) -> Option<&'a [CellPinRegArcPod]> {
         let ct = &speed_grade.cell_types.get()[type_idx];
         let pins = ct.pins.get();
-        let pin_idx = Self::db_binary_search(pins, |pd| unsafe { read_packed!(*pd, pin) }, port)?;
+        let pin_idx = Self::db_binary_search(pins, |pd| pd.pin, port)?;
         Some(pins[pin_idx].reg_arcs.get())
     }
 
@@ -769,7 +696,7 @@ impl ChipDb {
     ) -> TimingPortClass {
         let ct = &speed_grade.cell_types.get()[type_idx];
         let pins = ct.pins.get();
-        let pin_idx = Self::db_binary_search(pins, |pd| unsafe { read_packed!(*pd, pin) }, port);
+        let pin_idx = Self::db_binary_search(pins, |pd| pd.pin, port);
         let Some(pin_idx) = pin_idx else {
             return match dir {
                 PortType::Out => TimingPortClass::Ignore,
@@ -777,12 +704,11 @@ impl ChipDb {
             };
         };
         let pin = &pins[pin_idx];
-        let flags: i32 = unsafe { read_packed!(*pin, flags) };
         let reg_arcs = pin.reg_arcs.get();
 
         match dir {
             PortType::In => {
-                if flags & CellPinTimingPod::FLAG_CLK != 0 {
+                if pin.flags & CellPinTimingPod::FLAG_CLK != 0 {
                     TimingPortClass::ClockInput
                 } else if !reg_arcs.is_empty() {
                     TimingPortClass::RegisterInput
@@ -802,28 +728,20 @@ impl ChipDb {
 
     /// The four-corner clock-to-output delay of a register arc, as stored in the chipdb.
     pub fn reg_arc_clock_to_q(arc: &CellPinRegArcPod) -> TimingValue {
-        unsafe { read_packed!(*arc, clk_q) }
+        arc.clk_q
     }
 
     pub fn reg_arc_info(arc: &CellPinRegArcPod) -> RegArcInfo {
-        let clock: i32 = unsafe { read_packed!(*arc, clock) };
-        let edge: i32 = unsafe { read_packed!(*arc, edge) };
-        let setup = unsafe { read_packed!(*arc, setup) };
-        let hold = unsafe { read_packed!(*arc, hold) };
-        let clk_q = unsafe { read_packed!(*arc, clk_q) };
         RegArcInfo {
-            clock_port: clock,
-            edge: if edge == 0 {
+            clock_port: arc.clock,
+            edge: if arc.edge == 0 {
                 ClockEdge::Rising
             } else {
                 ClockEdge::Falling
             },
-            setup: DelayPair::new(setup.fast_min, setup.slow_max),
-            hold: DelayPair::new(hold.fast_min, hold.slow_max),
-            clock_to_q: DelayQuad::new(
-                DelayPair::new(clk_q.fast_min, clk_q.fast_max),
-                DelayPair::new(clk_q.slow_min, clk_q.slow_max),
-            ),
+            setup: DelayPair::new(arc.setup.fast_min, arc.setup.slow_max),
+            hold: DelayPair::new(arc.hold.fast_min, arc.hold.slow_max),
+            clock_to_q: arc.clk_q.into(),
         }
     }
 
@@ -843,15 +761,9 @@ impl ChipDb {
     }
 
     pub fn compute_wire_delay(&self, speed_grade: &SpeedGradePod, wire: WireId) -> DelayQuad {
-        if let Some(tmg) = self.node_timing(speed_grade, wire) {
-            let delay = unsafe { read_packed!(*tmg, delay) };
-            DelayQuad::new(
-                DelayPair::new(delay.fast_min, delay.fast_max),
-                DelayPair::new(delay.slow_min, delay.slow_max),
-            )
-        } else {
-            DelayQuad::default()
-        }
+        self.node_timing(speed_grade, wire)
+            .map(|timing| timing.delay.into())
+            .unwrap_or_default()
     }
 }
 
@@ -888,14 +800,10 @@ impl SpeedGradePod {
         let Some(pip) = self.pip_class(class.pip) else {
             return NOTIONAL_PIP_DELAY;
         };
-        let int_delay = unsafe { read_packed!(*pip, int_delay) };
-        let mut total_delay = int_delay.slow_max as i64;
+        let mut total_delay = pip.int_delay.slow_max as i64;
         if let Some(node) = self.node_class(class.node) {
-            let out_res = unsafe { read_packed!(*pip, out_res) };
-            let node_res = unsafe { read_packed!(*node, res) };
-            let node_cap = unsafe { read_packed!(*node, cap) };
-            total_delay += ((out_res.slow_max as i64 + node_res.slow_max as i64 / 2)
-                * node_cap.slow_max as i64)
+            total_delay += ((pip.out_res.slow_max as i64 + node.res.slow_max as i64 / 2)
+                * node.cap.slow_max as i64)
                 / 1_000_000;
         }
         total_delay as DelayT
