@@ -12,7 +12,7 @@ with `-p eisenjoch`.
 The `nextpnr-upstream` crate runs upstream nextpnr packing, placement and routing
 by loading a bridge library built from the pinned `third_party/nextpnr`
 submodule. Its parity tests check the bridge against upstream's executable and
-the `himbaechel-db` chipdb reader against upstream's reader.
+the `himbaechel-chipdb` reader against upstream's reader.
 
 ## Run opt_trans with native router2
 
@@ -220,13 +220,13 @@ NEXTPNR_BUILD="$PWD/build/nextpnr" cargo test -p nextpnr-upstream -- --ignored
 ```
 
 These tests check two things. The bridge must route like `nextpnr-himbaechel`.
-Upstream and `himbaechel-db` must read the same BEL, wire and pip counts from
+Upstream and `himbaechel-chipdb` must read the same BEL, wire and pip counts from
 `npnr_baseline/shared_chipdb.bin`.
 
 ## Update the nextpnr revision
 
 Fetch upstream and check out the new revision in the submodule. Run
-`cargo test -p chipdb-layout`, which compares the `himbaechel-db` chipdb structs
+`cargo test -p chipdb-layout`, which compares the `himbaechel-chipdb` structs
 with upstream's `himbaechel/chipdb.h`. Rebuild the bridge and the upstream
 executable, then run the tests above. Stage `third_party/nextpnr` to record the
 new revision in Eisenjoch.

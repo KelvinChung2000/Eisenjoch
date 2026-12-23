@@ -54,6 +54,9 @@ uv run python benchmark/drivers/<benchmark_script>.py
 ## Project Structure
 
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
+- `crates/himbaechel-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
+  `himbaechel-chipdb` reader from fasm-toolkit (a git dependency pinned in `Cargo.toml`)
+- `crates/chipdb-layout/` - checks the `himbaechel-chipdb` structs against upstream's `chipdb.h`
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
 - `crates/eisenjoch-python/` - PyO3 Python bindings for `crates/eisenjoch`
 - `python/eisenjoch/` - Python package (scripting API, CLIs, SDF export, config-loop breaking)

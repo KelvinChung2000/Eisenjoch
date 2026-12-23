@@ -9,7 +9,7 @@ test-utils = ["himbaechel-db/test-utils"]
 router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
-himbaechel-db = { workspace = true, features = ["mmap"] }
+himbaechel-db = { workspace = true }
 rustc-hash = { workspace = true }
 radsort = "0.1"
 regex = "1.13"
@@ -38,7 +38,7 @@ rusteda-core = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "e
 faer = { version = "0.24", default-features = false, features = ["rayon"] }
 
 [dev-dependencies]
-himbaechel-db = { workspace = true, features = ["mmap", "test-utils"] }
+himbaechel-db = { workspace = true, features = ["test-utils"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"

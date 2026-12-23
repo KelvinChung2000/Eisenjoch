@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout};
 
-use super::{ChipDb, PipId, WireId};
+use super::{ChipDb, PipId, TimingClass, WireId};
 
 /// A routing node: every tile wire joined to one [canonical](ChipDb::canonical_wire)
 /// wire. Nodes with arcs come first, then those without, each part in order of
@@ -51,14 +51,6 @@ impl NodeId {
     fn at(index: usize) -> Self {
         Self(offset(index))
     }
-}
-
-/// The chipdb timing indices a pip's delay depends on at any speed grade: the
-/// pip's own and that of the node it drives, each negative where it has none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TimingClass {
-    pub pip: i32,
-    pub node: i32,
 }
 
 /// The place of an arc's [`TimingClass`] in [`RoutingGraph::timing_classes`].
@@ -429,7 +421,9 @@ pub struct RoutingGraph {
 
 impl RoutingGraph {
     pub(super) fn new(chipdb: &ChipDb) -> Self {
-        let wire_numbers = WireNumbers::new(chipdb.tile_wire_counts());
+        let wires_of = |tile: i32| chipdb.tile_type(tile).wires.get();
+        let wire_numbers =
+            WireNumbers::new((0..chipdb.num_tiles()).map(|tile| wires_of(tile).len()));
         let number = |wire| wire_numbers.number(wire);
         let has_arcs = |wire| {
             let mut has_arcs = false;
@@ -442,7 +436,9 @@ impl RoutingGraph {
         let roots = on_every_core(parts_of(wire_numbers.tiles()), |tiles| {
             let mut roots = Roots::default();
             for tile in tiles {
-                for wire in chipdb.wires_of_tile(tile) {
+                let tile = i32::try_from(tile).expect("a tile fits i32");
+                for (index, _) in (0..).zip(wires_of(tile)) {
+                    let wire = WireId::new(tile, index);
                     let root = chipdb.canonical_wire(wire);
                     roots.root_of_wire.push(number(root));
                     if root == wire {

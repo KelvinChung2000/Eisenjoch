@@ -28,6 +28,7 @@ pods! {
     ConstIdDataPod => ConstIDDataPOD { known_id_count, bba_ids },
     ChipInfoPod => ChipInfoPOD {
         magic, version, width, height, uarch, name, generator, tile_types, tile_insts, node_shapes,
-        tile_shapes, packages, speed_grades, extra_constids, extra_data
+        tile_shapes, packages, speed_grades
     },
+    ChipInfoTailPod => ChipInfoPOD { extra_constids, extra_data },
 }

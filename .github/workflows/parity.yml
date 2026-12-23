@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - Cargo.toml
       - third_party/nextpnr
       - crates/nextpnr-upstream/**
       - crates/himbaechel-db/**

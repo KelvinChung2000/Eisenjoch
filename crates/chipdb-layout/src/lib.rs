@@ -5,7 +5,7 @@ mod tests {
     use std::fmt::Debug;
     use std::mem::{offset_of, size_of};
 
-    use himbaechel_db::chipdb::*;
+    use himbaechel_chipdb::chipdb::*;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct FieldSpan {
@@ -90,12 +90,13 @@ mod tests {
                 let mut layout = Layout::default();
                 $(
                     let pod = stringify!($upstream_pod).to_owned();
-                    layout.pod_sizes.insert(pod.clone(), size_of::<$rust_pod>());
+                    let start = layout.pod_sizes.get(&pod).copied().unwrap_or_default();
+                    layout.pod_sizes.insert(pod.clone(), start + size_of::<$rust_pod>());
                     $(
                         layout.fields.insert(
                             (pod.clone(), upstream_field!($rust $($upstream)?).to_owned()),
                             FieldSpan {
-                                offset: offset_of!($rust_pod, $rust),
+                                offset: start + offset_of!($rust_pod, $rust),
                                 size: field_size(|p: $rust_pod| p.$rust),
                             },
                         );
@@ -128,7 +129,10 @@ mod tests {
     #[test]
     fn pod_sizes_match_upstream() {
         let diff = mismatches(&rust_layout().pod_sizes, &upstream_layout().pod_sizes);
-        assert!(diff.is_empty(), "(pod, himbaechel-db, upstream): {diff:#?}");
+        assert!(
+            diff.is_empty(),
+            "(pod, himbaechel-chipdb, upstream): {diff:#?}"
+        );
     }
 
     #[test]
@@ -150,7 +154,7 @@ mod tests {
         let diff = mismatches(&rust_layout().fields, &upstream_layout().fields);
         assert!(
             diff.is_empty(),
-            "((pod, field), himbaechel-db, upstream): {diff:#?}"
+            "((pod, field), himbaechel-chipdb, upstream): {diff:#?}"
         );
     }
 }

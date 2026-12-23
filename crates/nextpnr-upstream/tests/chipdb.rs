@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use himbaechel_db::chipdb::{parse_constids_inc, ChipDb, CHIPDB_VERSION};
+use himbaechel_db::chipdb::{parse_constids_inc, ChipDb, FormatVersion};
 use nextpnr_upstream::{ChipdbSummary, Nextpnr};
 use rstest::rstest;
 
@@ -32,9 +32,8 @@ fn rust_loader_reads_what_upstream_reads(#[case] fixture: &str, #[case] constids
     let known = parse_constids_inc(&fs::read_to_string(fixtures.join(constids)).unwrap());
 
     let upstream = unsafe { bridge.chipdb_summary("EXAMPLE", &chipdb) }.unwrap();
-    let bytes = fs::read(&chipdb).unwrap();
-    let rust = rust_summary(&ChipDb::from_bytes_with_known_constids(&bytes, &known).unwrap());
+    let rust = rust_summary(&ChipDb::load_with_known_constids(&chipdb, &known).unwrap());
 
-    assert_eq!(upstream.version, CHIPDB_VERSION);
+    assert_eq!(upstream.version, FormatVersion::V6 as i32);
     assert_eq!(rust, upstream);
 }

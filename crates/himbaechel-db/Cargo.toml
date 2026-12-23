@@ -2,16 +2,15 @@
 name = "himbaechel-db"
 version = "0.1.0"
 edition = "2021"
-description = "Himbaechel chip database reader, netlist model and Yosys JSON frontend"
+description = "Netlist model and Yosys JSON frontend on a Himbaechel chip database"
 
 [features]
 default = []
-mmap = ["dep:memmap2"]
-test-utils = []
+test-utils = ["himbaechel-chipdb/test-utils"]
 
 [dependencies]
+himbaechel-chipdb = { workspace = true }
 rustc-hash = { workspace = true }
-memmap2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
@@ -20,21 +19,6 @@ zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 
 [dev-dependencies]
 rstest = "0.28"
-
-[[test]]
-name = "chipdb"
-path = "tests/chipdb.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "chipdb_validate"
-path = "tests/chipdb_validate.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "chipdb_names"
-path = "tests/chipdb_names.rs"
-required-features = ["test-utils"]
 
 [[test]]
 name = "routed_json"

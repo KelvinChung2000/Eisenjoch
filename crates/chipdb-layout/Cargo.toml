@@ -3,10 +3,10 @@ name = "chipdb-layout"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Checks himbaechel-db chipdb PODs against upstream himbaechel/chipdb.h"
+description = "Checks himbaechel-chipdb PODs against upstream himbaechel/chipdb.h"
 
 [dev-dependencies]
-himbaechel-db = { workspace = true }
+himbaechel-chipdb = { workspace = true }
 
 [build-dependencies]
 cc = "1"
