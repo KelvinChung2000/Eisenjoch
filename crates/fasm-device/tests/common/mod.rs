@@ -1,5 +1,10 @@
 #[allow(
     dead_code,
+    reason = "each test program compiles this file, and not every one uses the devices"
+)]
+pub mod devices;
+#[allow(
+    dead_code,
     reason = "each test program compiles this file, and not every one uses the grids"
 )]
 pub mod grid;

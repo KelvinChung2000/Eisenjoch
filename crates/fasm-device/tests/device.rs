@@ -5,21 +5,11 @@ use fasm_device::{
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, with_fasm_section};
-use rstest::{fixture, rstest};
+use rstest::rstest;
 use std::path::Path;
 
 mod common;
-use common::{source_first, two_tile};
-
-#[fixture]
-fn device(#[default(FormatVersion::V6)] version: FormatVersion) -> Device {
-    Device::from_bytes(&two_tile::file(version)).unwrap()
-}
-
-#[fixture]
-fn source_first_device(#[default(FormatVersion::V6)] version: FormatVersion) -> Device {
-    Device::from_bytes(&source_first::file(version)).unwrap()
-}
+use common::devices::{device, source_first_device};
 
 fn pip(device: &Device, (tile, source): (&str, &str), destination: &str) -> PipId {
     let tile = device.tile(tile).unwrap();
