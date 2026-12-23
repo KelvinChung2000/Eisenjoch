@@ -16,6 +16,7 @@ mod lift;
 mod macros;
 mod name_index;
 mod occupancy;
+mod physical;
 mod placement;
 mod prepare;
 mod prohibit;
@@ -50,6 +51,7 @@ pub use himbaechel_chipdb::fasm_section::{
 pub use lift::{LiftError, LiftWarning, Lifted, lift};
 pub use macros::{Footprint, PortWire, anchors, footprint};
 pub use occupancy::Occupancy;
+pub use physical::{NetDriver, PhysicalCell, PhysicalNet, PhysicalNetlist, assemble};
 pub use route::{RouteOptions, route};
 pub use search::{RouteSearch, Unroutable};
 pub use source::{ReadError, WrittenDesign, load_design, write_design};
