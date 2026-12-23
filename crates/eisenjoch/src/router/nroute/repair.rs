@@ -64,7 +64,7 @@ struct Repair<'a> {
     margins: &'a NetMargins,
     negotiation: &'a mut Negotiation,
     timing: &'a mut TimingDriven,
-    costs_to_go: &'a mut FxHashMap<NetId, SinkCostsToGo>,
+    costs_to_go: &'a mut FxHashMap<NetId, NetTables>,
     /// The plan each net had before the current setup pass first replaced it.
     displaced: FxHashMap<NetId, NetPlan>,
     /// The delay of every arc, indexed by its class.
@@ -78,7 +78,7 @@ pub(super) fn repair_timing(
     margins: &NetMargins,
     negotiation: &mut Negotiation,
     timing: &mut TimingDriven,
-    costs_to_go: &mut FxHashMap<NetId, SinkCostsToGo>,
+    costs_to_go: &mut FxHashMap<NetId, NetTables>,
 ) -> Result<Option<TimingRepair>, RouterError> {
     let mut repair = Repair {
         ctx,

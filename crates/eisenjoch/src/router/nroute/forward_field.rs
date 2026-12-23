@@ -9,17 +9,16 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use zerocopy::FromZeros;
+
 use crate::chipdb::{NodeId, NodeMap, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
-use crate::router::search::astar::arc_cost;
+use crate::router::search::astar::{arc_cost, PathCost};
 
-use super::cost_to_go::FloorPenalty;
+use super::cost_to_go::{FloorPenalty, UNREACHABLE};
 use super::DelayWeight;
-
-/// The reverse search's cap grows to this fraction of its least key.
-pub const CAP_DIVISOR: DelayT = 4;
 
 /// `(distance, node)` packed so that integer order is the Dijkstra pop order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,11 +39,34 @@ impl FieldEntry {
     }
 }
 
+/// The distance of one node, and whether the net's tree holds it.
+#[derive(Clone, Copy, FromZeros)]
+struct FieldLabel(u32);
+
+impl FieldLabel {
+    const SEED: u32 = 1 << 31;
+
+    fn new(distance: DelayT, seed: bool) -> Self {
+        let distance = u32::try_from(distance).expect("a field distance is non-negative");
+        Self(distance | if seed { Self::SEED } else { 0 })
+    }
+
+    #[inline]
+    fn distance(self) -> DelayT {
+        (self.0 & !Self::SEED) as DelayT
+    }
+
+    #[inline]
+    fn is_seed(self) -> bool {
+        self.0 & Self::SEED != 0
+    }
+}
+
 /// The distance of every node one field has reached, and the queue of
 /// distances not yet relaxed.
 #[derive(Default)]
 struct FieldScratch {
-    labels: NodeMap<u32>,
+    labels: NodeMap<FieldLabel>,
     queue: BinaryHeap<Reverse<FieldEntry>>,
 }
 
@@ -85,7 +107,24 @@ impl FieldScratch {
 
     #[inline]
     fn get(&self, node: NodeId) -> Option<DelayT> {
-        self.labels.get(node).map(|&distance| distance as DelayT)
+        self.labels.get(node).map(|label| label.distance())
+    }
+
+    #[inline]
+    fn is_seed(&self, node: NodeId) -> bool {
+        self.labels.get(node).is_some_and(|label| label.is_seed())
+    }
+
+    /// Mark `node` as a tree wire the net reaches for `distance`. False when
+    /// it already was one.
+    fn seed(&mut self, node: NodeId, distance: DelayT) -> bool {
+        if self.is_seed(node) {
+            return false;
+        }
+        self.offer(node, distance);
+        let label = self.get(node).expect("the offer labelled the node");
+        self.labels.insert(node, FieldLabel::new(label, true));
+        true
     }
 
     /// Lower the label of `node` to `distance` and queue it, unless it is
@@ -95,21 +134,22 @@ impl FieldScratch {
         if self.get(node).is_some_and(|label| label <= distance) {
             return false;
         }
-        let distance32 = u32::try_from(distance).expect("a field distance is non-negative");
-        self.labels.insert(node, distance32);
+        let label = FieldLabel::new(distance, self.is_seed(node));
+        self.labels.insert(node, label);
         self.queue.push(Reverse(FieldEntry::new(distance, node)));
         true
     }
 }
 
-/// Which wires a net's tree holds, as the sum of their mixed node numbers.
+/// Which wires a net's tree holds and the delay to each, as a sum of mixes.
 /// Two trees share a stamp with a chance near 2^-64.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeStamp(u64);
 
 impl TreeStamp {
-    fn add(&mut self, node: NodeId) {
-        let mut mixed = u64::from(node.raw()).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    fn add(&mut self, node: NodeId, delay: PathCost) {
+        let wire = (delay as u64).rotate_left(32) ^ u64::from(node.raw());
+        let mut mixed = wire.wrapping_add(0x9E37_79B9_7F4A_7C15);
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         self.0 = self.0.wrapping_add(mixed ^ (mixed >> 31));
@@ -117,8 +157,8 @@ impl TreeStamp {
 }
 
 /// F for one net while it routes. A label is an upper bound on F, and F
-/// itself below the level of the last [`Self::settle_below`]. A tree wire
-/// joins at 0 through [`Self::grow`], whose decreases wait for the next settle.
+/// itself below the level of the last settle. A tree wire joins through
+/// [`Self::grow`] at what leaving it costs, and its decreases wait for a settle.
 pub struct ForwardField {
     bbox: BoundingBox,
     weight: DelayWeight,
@@ -126,9 +166,10 @@ pub struct ForwardField {
     seeds: usize,
     tree: TreeStamp,
     exact_below: DelayT,
+    /// Nodes this field may still settle to raise its level.
+    credit: usize,
     scratch: Option<Box<FieldScratch>>,
-    #[cfg(feature = "router-profile")]
-    settles: u64,
+    settles: usize,
 }
 
 impl Drop for ForwardField {
@@ -140,8 +181,14 @@ impl Drop for ForwardField {
 }
 
 impl ForwardField {
-    /// An empty field over `bbox`. Panics while another field on this thread lives.
-    pub fn new(ctx: &Context, bbox: BoundingBox, floor_penalty: FloorPenalty) -> Self {
+    /// An empty field over `bbox` that may settle `credit` nodes, and one more for
+    /// each [`Self::earn`]. Panics while another field on this thread lives.
+    pub fn new(
+        ctx: &Context,
+        bbox: BoundingBox,
+        floor_penalty: FloorPenalty,
+        credit: usize,
+    ) -> Self {
         Self {
             bbox,
             weight: DelayWeight::UNIT,
@@ -149,8 +196,8 @@ impl ForwardField {
             seeds: 0,
             tree: TreeStamp::default(),
             exact_below: 0,
+            credit,
             scratch: Some(FieldScratch::lend(ctx.chipdb().routing_graph().nodes())),
-            #[cfg(feature = "router-profile")]
             settles: 0,
         }
     }
@@ -161,7 +208,7 @@ impl ForwardField {
         &mut self,
         ctx: &Context,
         weight: DelayWeight,
-        tree: impl IntoIterator<Item = WireId>,
+        tree: impl IntoIterator<Item = (WireId, PathCost)>,
     ) {
         if self.weight == weight {
             return;
@@ -181,7 +228,7 @@ impl ForwardField {
         &self.bbox
     }
 
-    /// Distinct tree wires the field holds at 0.
+    /// Distinct tree wires the field holds.
     pub fn seeds(&self) -> usize {
         self.seeds
     }
@@ -190,8 +237,7 @@ impl ForwardField {
         self.tree
     }
 
-    #[cfg(feature = "router-profile")]
-    pub fn settles(&self) -> u64 {
+    pub fn settles(&self) -> usize {
         self.settles
     }
 
@@ -205,83 +251,113 @@ impl ForwardField {
             .get(node)
     }
 
-    /// Whether `node` is a tree wire. No other node lies at 0, since every
-    /// arc costs at least 1.
+    /// Whether `node` is a tree wire.
     #[inline]
     pub fn is_seed(&self, node: NodeId) -> bool {
-        self.label(node) == Some(0)
+        self.scratch
+            .as_deref()
+            .expect("a live field holds its scratch")
+            .is_seed(node)
     }
 
-    /// Add canonical tree wires at distance 0. No label is F again until
-    /// the next [`Self::settle_below`].
-    pub fn grow(&mut self, ctx: &Context, wires: impl IntoIterator<Item = WireId>) {
+    /// Add canonical tree wires, each with the delay cost from the net's source
+    /// that a connection leaving it pays. No label is F again until the next settle.
+    pub fn grow(&mut self, ctx: &Context, tree: impl IntoIterator<Item = (WireId, PathCost)>) {
+        let shared = self.weight.of_shared_delay();
         let graph = ctx.chipdb().routing_graph();
         let scratch = self
             .scratch
             .as_deref_mut()
             .expect("a live field holds its scratch");
-        for wire in wires {
+        for (wire, delay) in tree {
             let node = graph.node(wire);
-            if scratch.offer(node, 0) {
+            let distance = (delay as f64 * shared).min(f64::from(UNREACHABLE)) as DelayT;
+            if scratch.seed(node, distance) {
                 self.seeds += 1;
-                self.tree.add(node);
+                self.tree.add(node, delay);
             }
         }
         self.exact_below = 0;
     }
 
-    /// Settle every node with F below `cap`, calling `settled` with each node
-    /// and F that this call settles. Every label below `cap` is then F.
-    pub fn settle_below(
-        &mut self,
-        ctx: &Context,
-        cap: DelayT,
-        settled: impl FnMut(NodeId, DelayT),
-    ) {
+    /// Settle every node with F below `cap`, whatever the credit.
+    pub fn settle_below(&mut self, ctx: &Context, cap: DelayT) {
         if cap > self.exact_below {
-            self.relax_below(ctx, cap, settled);
+            while self
+                .least_queued()
+                .is_some_and(|entry| entry.distance() < cap)
+            {
+                self.settle_least(ctx);
+            }
             self.exact_below = cap;
         }
     }
 
-    fn relax_below(
+    /// Pay for one more settle here, as the reverse search made one.
+    pub fn earn(&mut self) {
+        self.credit += 1;
+    }
+
+    /// Settle at most `step` nodes on credit, up to F = `limit`, calling `settled`
+    /// with each node and its F. Every label below the level this returns is F.
+    pub fn advance(
         &mut self,
         ctx: &Context,
+        step: usize,
         limit: DelayT,
         mut settled: impl FnMut(NodeId, DelayT),
-    ) {
-        let graph = ctx.chipdb().routing_graph();
-        let floor = self.floor_penalty.get();
-        let bbox = self.bbox;
-        let weight = self.weight;
+    ) -> DelayT {
+        let mut left = step.min(self.credit);
+        self.credit -= left;
+        while self.exact_below < limit {
+            let level = self.least_queued().map_or(limit, FieldEntry::distance);
+            self.exact_below = self.exact_below.max(level.min(limit));
+            if left == 0 || self.exact_below == limit {
+                break;
+            }
+            let entry = self.settle_least(ctx);
+            left -= 1;
+            settled(entry.node(), entry.distance());
+        }
+        self.credit += left;
+        self.exact_below
+    }
+
+    /// The least live entry of the queue, dropping stale ones on the way.
+    fn least_queued(&mut self) -> Option<FieldEntry> {
         let scratch = self
             .scratch
             .as_deref_mut()
             .expect("a live field holds its scratch");
         while let Some(&Reverse(entry)) = scratch.queue.peek() {
-            if entry.distance() >= limit {
-                break;
+            if scratch.get(entry.node()) == Some(entry.distance()) {
+                return Some(entry);
             }
             scratch.queue.pop();
-            if scratch.get(entry.node()) != Some(entry.distance()) {
+        }
+        None
+    }
+
+    /// Settle the least live entry, which [`Self::least_queued`] has found.
+    fn settle_least(&mut self, ctx: &Context) -> FieldEntry {
+        let graph = ctx.chipdb().routing_graph();
+        let scratch = self
+            .scratch
+            .as_deref_mut()
+            .expect("a live field holds its scratch");
+        let Reverse(entry) = scratch.queue.pop().expect("the queue holds a live entry");
+        self.settles += 1;
+        let arrival = entry.distance() + self.floor_penalty.get();
+        for arcs in graph.downhill(entry.node()) {
+            let (x, y) = arcs.tile_xy();
+            if !self.bbox.contains(x, y) {
                 continue;
             }
-            #[cfg(feature = "router-profile")]
-            {
-                self.settles += 1;
-            }
-            settled(entry.node(), entry.distance());
-            let arrival = entry.distance() + floor;
-            for arcs in graph.downhill(entry.node()) {
-                let (x, y) = arcs.tile_xy();
-                if !bbox.contains(x, y) {
-                    continue;
-                }
-                for arc in arcs.iter() {
-                    let distance = arrival + weight.scale_cost(arc_cost(ctx, &arc));
-                    scratch.offer(arc.node, distance);
-                }
+            for arc in arcs.iter() {
+                let distance = arrival + self.weight.scale_cost(arc_cost(ctx, &arc));
+                scratch.offer(arc.node, distance);
             }
         }
+        entry
     }
 }

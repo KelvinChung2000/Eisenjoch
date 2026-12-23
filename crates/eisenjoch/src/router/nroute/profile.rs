@@ -269,7 +269,7 @@ fn status_kb(field: &str) -> u64 {
 pub(super) fn end_pass_footprint(
     ctx: &Context,
     iteration: usize,
-    costs_to_go: &FxHashMap<NetId, super::SinkCostsToGo>,
+    costs_to_go: &FxHashMap<NetId, super::NetTables>,
 ) {
     if !FOOTPRINT.load(Ordering::SeqCst) {
         return;
@@ -291,7 +291,7 @@ pub(super) fn end_pass_footprint(
     let mut sinks = Vec::new();
     let mut overlaps = Vec::new();
     for net in nets {
-        let net_costs = &costs_to_go[&net];
+        let net_costs = &costs_to_go[&net].sinks;
         let mut settled_union = FxHashSet::default();
         let mut overlap = NetOverlap {
             iteration,

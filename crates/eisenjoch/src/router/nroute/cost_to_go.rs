@@ -19,7 +19,7 @@ use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::router::search::astar::arc_cost;
 
-use super::forward_field::{ForwardField, TreeStamp, CAP_DIVISOR};
+use super::forward_field::{ForwardField, TreeStamp};
 use super::DelayWeight;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
@@ -690,18 +690,20 @@ impl Frontier {
         self.scratch_mut().head(cap)
     }
 
-    /// Raise the cap to `least_key` / [`CAP_DIVISOR`] when that is higher,
-    /// settling the field below it and promoting each capped node it passes.
+    /// Let the field settle one node for the one settled here, raise the cap to
+    /// the level it reaches and promote each capped node the cap passes.
     fn raise(&mut self, ctx: &Context, potential: &mut Potential, least_key: DelayT) -> bool {
         let Some(field) = potential.field.as_deref_mut() else {
             return false;
         };
-        let cap = least_key / CAP_DIVISOR;
+        let scratch = self.scratch_mut();
+        field.earn();
+        let cap = field.advance(ctx, 1, least_key, |node, distance| {
+            scratch.promote(node, distance)
+        });
         if cap <= potential.cap {
             return false;
         }
-        let scratch = self.scratch_mut();
-        field.settle_below(ctx, cap, |node, distance| scratch.promote(node, distance));
         while let Some(&Reverse(pending)) = scratch.queues.pending.peek() {
             if pending.key() >= cap {
                 break;
@@ -809,7 +811,7 @@ impl CostToGo {
     }
 
     /// The `sources` this cost-to-go has settled, with their distances. `field`
-    /// must hold exactly `sources`, all at 0.
+    /// must hold exactly `sources`.
     pub fn settled_sources(
         &self,
         ctx: &Context,
@@ -962,15 +964,17 @@ impl ReverseSearch<'_> {
         let Radius::Open(radius) = self.cost_to_go.radius else {
             return false;
         };
-        let mut least = stored;
-        while self.frontier.is_none() && least / CAP_DIVISOR > self.potential.cap {
-            let cap = least / CAP_DIVISOR;
-            field.settle_below(self.ctx, cap, |_, _| {});
-            self.potential.cap = cap;
-            least = boundary.least_key(radius + cap, |node| {
-                field.label(node).map_or(cap, |distance| distance.min(cap))
-            });
+        if self.frontier.is_some() {
+            return false;
         }
+        let cap = field.advance(self.ctx, boundary.len(), stored, |_, _| {});
+        if cap <= self.potential.cap {
+            return false;
+        }
+        self.potential.cap = cap;
+        let least = boundary.least_key(radius + cap, |node| {
+            field.label(node).map_or(cap, |distance| distance.min(cap))
+        });
         self.least_key = Radius::Open(least);
         least > stored
     }
@@ -1000,7 +1004,7 @@ impl ReverseSearch<'_> {
 
     /// Nodes the directing field has settled since it was made.
     #[cfg(feature = "router-profile")]
-    pub fn field_settles(&self) -> u64 {
+    pub fn field_settles(&self) -> usize {
         self.potential
             .field
             .as_deref()
@@ -1031,7 +1035,7 @@ impl ReverseSearch<'_> {
         let potential = &mut self.potential;
         let frontier = self.frontier.get_or_insert_with(|| {
             if let Some(field) = potential.field.as_deref_mut() {
-                field.settle_below(ctx, potential.cap, |_, _| {});
+                field.settle_below(ctx, potential.cap);
             }
             cost_to_go.load_frontier(ctx, potential)
         });

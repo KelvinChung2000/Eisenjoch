@@ -295,7 +295,7 @@ pub fn two_heap_search<M: PathCostModel>(
         assert_eq!(
             field.seeds(),
             sources.len(),
-            "the forward field holds every source at 0"
+            "the forward field holds every source"
         );
     }
     let sink = cost_to_go.sink();

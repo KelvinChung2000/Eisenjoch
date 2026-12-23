@@ -17,7 +17,7 @@ use eisenjoch::router::search::astar::{
     arc_cost, astar_search, default_pip_cost, AStarOptions, PathCost, PathCostModel, VisitBudget,
 };
 use rstest::rstest;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::num::NonZeroU32;
 
 fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
@@ -643,8 +643,13 @@ fn reverse_search_split_by_a_close_settles_in_one_shot_order(
 }
 
 fn field_of(ctx: &Context, bbox: BoundingBox, tree: &FxHashSet<WireId>) -> ForwardField {
-    let mut field = ForwardField::new(ctx, bbox, floor_penalty(&NRouteCfg::default().negotiation));
-    field.grow(ctx, tree.iter().copied());
+    let mut field = ForwardField::new(
+        ctx,
+        bbox,
+        floor_penalty(&NRouteCfg::default().negotiation),
+        0,
+    );
+    field.grow(ctx, tree.iter().map(|&wire| (wire, 0)));
     field
 }
 
@@ -725,7 +730,7 @@ fn a_directed_reverse_search_keeps_every_settled_distance_exact(
     };
     let mut field = field_of(&ctx, bbox, &first);
     search(&first, &mut field);
-    field.grow(&ctx, grown.iter().copied());
+    field.grow(&ctx, grown.iter().map(|&wire| (wire, 0)));
     search(&grown, &mut field);
     drop(field);
     let mut field = field_of(&ctx, bbox, &changed);
@@ -850,6 +855,103 @@ struct Dijkstra<'a> {
     state: &'a NRouteState,
     delay_weight: f64,
     bbox: BoundingBox,
+}
+
+/// [`Dijkstra`] from a tree whose wires lie `delays` behind the net's source.
+struct FromTree<'a> {
+    edges: Dijkstra<'a>,
+    delays: &'a FxHashMap<WireId, PathCost>,
+}
+
+impl PathCostModel for FromTree<'_> {
+    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
+        self.edges.pip_cost(ctx, arc)
+    }
+    fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
+        self.edges.wire_penalty(ctx, wire)
+    }
+    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
+        0
+    }
+    fn is_blocked(&self, _ctx: &Context, wire: WireId) -> bool {
+        self.delays.contains_key(&wire)
+    }
+    fn source_cost(&self, wire: WireId) -> PathCost {
+        (self.delays[&wire] as f64 * (self.edges.delay_weight - 1.0)).ceil() as PathCost
+    }
+    fn bboxes(&self) -> &[BoundingBox] {
+        self.edges.bboxes()
+    }
+}
+
+#[rstest]
+fn a_tree_with_delay_behind_it_costs_what_dijkstra_costs(
+    #[values(10, 300, 1_500)] source_rank: usize,
+    #[values(3, 6)] hops: usize,
+    #[values(2, 20)] tree_size: usize,
+    #[values(0, 40, 4_000)] delay_step: PathCost,
+    #[values(0, 500)] credit: usize,
+    #[values(0.0, 0.5, 0.97, 0.99)] criticality: f64,
+) {
+    let ctx = common::make_example_context();
+    let chipdb = ctx.chipdb();
+    let mut state = nroute_state(&NRouteCfg::default());
+    let (source, sink) = source_and_sink(&ctx, source_rank, hops);
+    let mut tree = vec![source];
+    tree.extend(uphill_of(&ctx, sink, hops - 1));
+    tree.extend(
+        chipdb
+            .wires()
+            .filter(|&wire| chipdb.canonical_wire(wire) == wire)
+            .step_by(97),
+    );
+    tree.retain(|&wire| wire != sink);
+    let delays: FxHashMap<WireId, PathCost> = tree
+        .into_iter()
+        .take(tree_size)
+        .enumerate()
+        .map(|(rank, wire)| (wire, delay_step * (1 + rank as PathCost % 7)))
+        .collect();
+    let sources: FxHashSet<WireId> = delays.keys().copied().collect();
+    let bbox = full_device(&ctx);
+    let penalty = floor_penalty(&state.cfg);
+    let weight = DelayWeight::of_criticality(criticality);
+    let mut cost_to_go = CostToGo::new(&ctx, sink, bbox, penalty);
+    let mut field = ForwardField::new(&ctx, bbox, penalty, credit);
+
+    for _ in 0..2 {
+        cost_to_go.fit_weight(&ctx, weight);
+        let seeds = || delays.iter().map(|(&wire, &delay)| (wire, delay));
+        field.fit_weight(&ctx, cost_to_go.weight(), seeds());
+        field.grow(&ctx, seeds());
+        let model = FromTree {
+            edges: Dijkstra {
+                state: &state,
+                delay_weight: 1.0 / (1.0 - criticality),
+                bbox,
+            },
+            delays: &delays,
+        };
+        let found = two_heap_search(&ctx, &model, &sources, &mut cost_to_go, Some(&mut field));
+        let cheapest = sources
+            .iter()
+            .filter_map(|&source| {
+                let options = AStarOptions {
+                    visit_limit: VisitBudget::Unbounded,
+                    ..AStarOptions::default()
+                };
+                let from = astar_search(&ctx, &model, &wire_set(&[source]), sink, &options);
+                from.path?;
+                Some(model.source_cost(source) + from.trace.best_score)
+            })
+            .min();
+        assert_eq!(Some(found.best_score), cheapest);
+        for pip in found.path.expect("the tree reaches the sink") {
+            let wire = chipdb.pip_dst_wire(pip);
+            state.wire_usage.insert(wire, 1);
+            state.wire_history.insert(wire, 4.0);
+        }
+    }
 }
 
 impl PathCostModel for Dijkstra<'_> {

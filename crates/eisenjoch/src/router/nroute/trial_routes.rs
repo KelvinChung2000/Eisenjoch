@@ -89,7 +89,7 @@ enum Negotiated {
 struct PinnedNet {
     net: NetId,
     pins: Vec<SinkPin>,
-    costs_to_go: SinkCostsToGo,
+    costs_to_go: NetTables,
 }
 
 struct TrialRoutes<'a> {
@@ -99,7 +99,7 @@ struct TrialRoutes<'a> {
     critical_below_ns: f64,
     nroute: NRouteCfg,
     negotiation: Negotiation,
-    costs_to_go: FxHashMap<NetId, SinkCostsToGo>,
+    costs_to_go: FxHashMap<NetId, NetTables>,
     displaced: FxHashMap<NetId, NetPlan>,
     trials: usize,
 }

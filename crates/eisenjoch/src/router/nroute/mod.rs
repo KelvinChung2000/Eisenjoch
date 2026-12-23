@@ -414,6 +414,14 @@ enum TreeGrowth {
 }
 
 impl TreeGrowth {
+    /// The delay from the source that a connection leaving `wire` pays.
+    fn delay(&self, wire: WireId) -> PathCost {
+        match self {
+            TreeGrowth::Free => 0,
+            TreeGrowth::DelayFromSource(delays) => delays[&wire],
+        }
+    }
+
     fn extend(&mut self, ctx: &Context, pips: &[PipId]) {
         let TreeGrowth::DelayFromSource(delays) = self else {
             return;
@@ -457,12 +465,7 @@ impl<'a> PathCostModel for NRouteCostModel<'a> {
                 .is_some_and(|(owner, _)| owner != self.net_idx)
     }
     fn source_cost(&self, wire: WireId) -> PathCost {
-        match self.growth {
-            TreeGrowth::Free => 0,
-            TreeGrowth::DelayFromSource(delays) => {
-                (delays[&wire] as f64 * self.weight.of_shared_delay()).ceil() as PathCost
-            }
-        }
+        (self.growth.delay(wire) as f64 * self.weight.of_shared_delay()).ceil() as PathCost
     }
     fn bboxes(&self) -> &[BoundingBox] {
         std::slice::from_ref(self.bbox)
@@ -563,7 +566,8 @@ fn astar_from_tree(
 ) -> Option<Vec<PipId>> {
     cost_to_go.fit_weight(ctx, weight);
     if let Some(field) = field.as_deref_mut() {
-        field.fit_weight(ctx, cost_to_go.weight(), src_wires.iter().copied());
+        let tree = src_wires.iter().map(|&wire| (wire, growth.delay(wire)));
+        field.fit_weight(ctx, cost_to_go.weight(), tree);
     }
     let bbox = search_box.unwrap_or(*cost_to_go.bbox());
     let costs = NRouteCostModel {
@@ -641,9 +645,15 @@ impl SinkCostToGo {
     }
 }
 
-type SinkCostsToGo = FxHashMap<WireId, SinkCostToGo>;
+/// What a net keeps between its reroutes: the cost-to-go of each sink, and how
+/// many nodes its forward field settled last time, which the next one may too.
+#[derive(Default)]
+struct NetTables {
+    sinks: FxHashMap<WireId, SinkCostToGo>,
+    field_settles: usize,
+}
 
-type InitialPlan = (RoutePlan, SinkCostsToGo);
+type InitialPlan = (RoutePlan, NetTables);
 
 fn device_box(ctx: &Context) -> BoundingBox {
     let chipdb = ctx.chipdb();
@@ -739,10 +749,10 @@ fn route_sink(
     path
 }
 
-fn device_sinks(costs_to_go: &FxHashMap<NetId, SinkCostsToGo>) -> usize {
+fn device_sinks(costs_to_go: &FxHashMap<NetId, NetTables>) -> usize {
     costs_to_go
         .values()
-        .flat_map(|sinks| sinks.values())
+        .flat_map(|tables| tables.sinks.values())
         .filter(|sink| matches!(sink, SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice))
         .count()
 }
@@ -756,7 +766,7 @@ fn compute_route_nroute(
     bb_margin: i32,
     weights: &SinkWeights,
     order: SinkOrder,
-    costs_to_go: &mut SinkCostsToGo,
+    tables: &mut NetTables,
 ) -> Result<RoutePlan, RouterError> {
     let RoutePlan {
         net,
@@ -795,8 +805,10 @@ fn compute_route_nroute(
         }
     };
     let mut field = (const_val == 0).then(|| {
-        let mut field = ForwardField::new(ctx, table_box, floor_penalty(&rivals.state.cfg));
-        field.grow(ctx, tree_wires.iter().copied());
+        let floor = floor_penalty(&rivals.state.cfg);
+        let mut field = ForwardField::new(ctx, table_box, floor, tables.field_settles);
+        let tree = tree_wires.iter().map(|&wire| (wire, growth.delay(wire)));
+        field.grow(ctx, tree);
         field
     });
     for sink_wire in sinks {
@@ -812,7 +824,7 @@ fn compute_route_nroute(
         let weight = weights.of(sink_wire);
         let pips = match const_val {
             0 => {
-                let sink = costs_to_go.entry(sink_wire).or_insert_with(|| {
+                let sink = tables.sinks.entry(sink_wire).or_insert_with(|| {
                     SinkCostToGo::NetBox(CostToGo::new(
                         ctx,
                         sink_wire,
@@ -848,13 +860,13 @@ fn compute_route_nroute(
                         weight,
                     )
                 };
-                match costs_to_go.get(&sink_wire) {
+                match tables.sinks.get(&sink_wire) {
                     Some(SinkCostToGo::ConstantDevice) => search(&device_box(ctx)),
                     Some(SinkCostToGo::NetBox(_) | SinkCostToGo::Device(_)) => {
                         panic!("constant net {net:?} has a signal cost-to-go for {sink_wire:?}")
                     }
                     None => search(&bbox).or_else(|| {
-                        costs_to_go.insert(sink_wire, SinkCostToGo::ConstantDevice);
+                        tables.sinks.insert(sink_wire, SinkCostToGo::ConstantDevice);
                         search(&device_box(ctx))
                     }),
                 }
@@ -862,11 +874,15 @@ fn compute_route_nroute(
         }
         .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
         tree_wires.extend(path_wires(chipdb, &pips));
-        if let Some(field) = &mut field {
-            field.grow(ctx, path_wires(chipdb, &pips));
-        }
         growth.extend(ctx, &pips);
+        if let Some(field) = &mut field {
+            let path = path_wires(chipdb, &pips).map(|wire| (wire, growth.delay(wire)));
+            field.grow(ctx, path);
+        }
         sink_routes.push(SinkRoute { sink_wire, pips });
+    }
+    if let Some(field) = &field {
+        tables.field_settles = field.settles();
     }
 
     Ok(RoutePlan {
@@ -1622,7 +1638,7 @@ impl NRoute {
             .par_iter()
             .zip(&weights)
             .map(|(&(net, source), weights)| {
-                let mut costs_to_go = SinkCostsToGo::default();
+                let mut costs_to_go = NetTables::default();
                 let plan = compute_route_nroute(
                     ctx,
                     RoutePlan {
@@ -1649,7 +1665,7 @@ impl NRoute {
             .filter(|&(net, ref attempt)| attempt.is_ok() || Some(net) == lowest_failed)
             .map(|(_, attempt)| attempt)
             .collect::<Result<_, RouterError>>()?;
-        let mut costs_to_go: FxHashMap<NetId, SinkCostsToGo> = FxHashMap::default();
+        let mut costs_to_go: FxHashMap<NetId, NetTables> = FxHashMap::default();
         for (plan, net_costs_to_go) in initial {
             costs_to_go.insert(plan.net, net_costs_to_go);
             negotiation.insert(ctx, plan)?;
@@ -1686,6 +1702,7 @@ impl NRoute {
                 costs_to_go
                     .get_mut(&net)
                     .expect("every overused net was planned in the first pass")
+                    .sinks
                     .retain(|_, sink| match sink {
                         SinkCostToGo::NetBox(cost_to_go) => *cost_to_go.bbox() == table_box,
                         SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,

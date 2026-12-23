@@ -9,8 +9,8 @@ use crate::context::Context;
 use crate::netlist::NetId;
 
 use super::{
-    compute_route_nroute, Negotiation, NetMargins, RivalCosts, RouterError, SinkCostsToGo,
-    SinkOrder, SinkWeights,
+    compute_route_nroute, Negotiation, NetMargins, NetTables, RivalCosts, RouterError, SinkOrder,
+    SinkWeights,
 };
 use crate::router::net::{RoutePlan, SinkRoute};
 
@@ -28,10 +28,10 @@ pub(super) fn settle_ahead(
     ctx: &Context,
     negotiation: &Negotiation,
     margins: &NetMargins,
-    costs_to_go: &mut FxHashMap<NetId, SinkCostsToGo>,
+    costs_to_go: &mut FxHashMap<NetId, NetTables>,
     reroute: impl Fn(NetId) -> Result<Option<Reroute>, RouterError> + Sync,
 ) -> Result<(), RouterError> {
-    let nets: Vec<(&NetId, &mut SinkCostsToGo)> = costs_to_go.iter_mut().collect();
+    let nets: Vec<(&NetId, &mut NetTables)> = costs_to_go.iter_mut().collect();
     nets.into_par_iter()
         .with_max_len(1)
         .try_for_each(|(&net, tables)| {

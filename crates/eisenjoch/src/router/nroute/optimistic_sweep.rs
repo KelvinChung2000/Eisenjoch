@@ -15,7 +15,7 @@ use crate::netlist::NetId;
 
 use super::{
     compute_route_nroute, sink_weights, NRouteCfg, NRouteState, Negotiation, NetMargins, NetPlan,
-    NetRipUp, RivalCosts, RouterError, SinkCostToGo, SinkCostsToGo, SinkWeights, TimingDriven,
+    NetRipUp, NetTables, RivalCosts, RouterError, SinkCostToGo, SinkWeights, TimingDriven,
 };
 use crate::router::net::{RoutePlan, SinkRoute};
 
@@ -76,7 +76,7 @@ struct Draft {
     net: NetId,
     reroute: Result<Option<Reroute>, RouterError>,
     reads: Vec<WireId>,
-    tables: SinkCostsToGo,
+    tables: NetTables,
 }
 
 pub(super) struct Sweep<'a> {
@@ -92,12 +92,12 @@ impl Sweep<'_> {
         &self,
         iteration: usize,
         negotiation: &mut Negotiation,
-        costs_to_go: &mut FxHashMap<NetId, SinkCostsToGo>,
+        costs_to_go: &mut FxHashMap<NetId, NetTables>,
     ) -> Result<Swept, RouterError> {
         let mut swept = Swept::default();
         let nets = negotiation.planned_nets();
         for first in 0..WINDOWS.min(nets.len()) {
-            let window: Vec<(NetId, SinkCostsToGo)> = nets[first..]
+            let window: Vec<(NetId, NetTables)> = nets[first..]
                 .iter()
                 .step_by(WINDOWS)
                 .map(|&net| {
@@ -130,7 +130,7 @@ impl Sweep<'_> {
             .net(self.ctx, &negotiation.state, plan, weights)
     }
 
-    fn draft(&self, negotiation: &Negotiation, net: NetId, mut tables: SinkCostsToGo) -> Draft {
+    fn draft(&self, negotiation: &Negotiation, net: NetId, mut tables: NetTables) -> Draft {
         let reads = RefCell::default();
         let planned = &negotiation.plans[&net];
         let reroute = sink_weights(self.timing, net).and_then(|weights| {
@@ -158,7 +158,7 @@ impl Sweep<'_> {
         kept: Vec<SinkRoute>,
         rivals: RivalCosts,
         weights: &SinkWeights,
-        tables: &mut SinkCostsToGo,
+        tables: &mut NetTables,
     ) -> Result<Reroute, RouterError> {
         let net = planned.plan.net;
         let kept_connections = kept.len();
@@ -206,7 +206,7 @@ impl Sweep<'_> {
         draft: Draft,
         moves: &mut Moves,
         swept: &mut Swept,
-    ) -> Result<(NetId, SinkCostsToGo), RouterError> {
+    ) -> Result<(NetId, NetTables), RouterError> {
         let stale = self.is_stale(negotiation, &draft, moves);
         let Draft {
             net,
@@ -246,13 +246,13 @@ impl Sweep<'_> {
 
 /// Drop the tables of sinks that keep their route: those in `kept`, or all
 /// sinks when the net does not reroute.
-fn free_idle(mut tables: SinkCostsToGo, kept: Option<&[SinkRoute]>) -> SinkCostsToGo {
+fn free_idle(mut tables: NetTables, kept: Option<&[SinkRoute]>) -> NetTables {
     let kept: Option<FxHashSet<WireId>> =
         kept.map(|kept| kept.iter().map(|route| route.sink_wire).collect());
-    tables.retain(|sink, table| match table {
+    tables.sinks.retain(|sink, table| match table {
         SinkCostToGo::NetBox(_) => kept.as_ref().is_some_and(|kept| !kept.contains(sink)),
         SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,
     });
-    tables.shrink_to_fit();
+    tables.sinks.shrink_to_fit();
     tables
 }
