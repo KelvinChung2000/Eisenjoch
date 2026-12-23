@@ -109,18 +109,11 @@ fn bel_iteration() {
     }
 }
 
-#[test]
-fn wire_iteration() {
-    let db = make_test_chipdb();
-    let wires: Vec<_> = db.wires().collect();
-    assert_eq!(wires.len(), 8);
-}
-
-#[test]
-fn pip_iteration() {
-    let db = make_test_chipdb();
-    let pips: Vec<_> = db.pips().collect();
-    assert_eq!(pips.len(), 4);
+#[rstest]
+#[case::wires(make_test_chipdb().wires().count(), 8)]
+#[case::pips(make_test_chipdb().pips().count(), 4)]
+fn iteration_visits_every_item(#[case] count: usize, #[case] expected: usize) {
+    assert_eq!(count, expected);
 }
 
 #[test]
@@ -344,6 +337,21 @@ fn cell_timing_has_lut6_comb_arc() {
 
 use std::marker::PhantomData;
 
+fn relptr<T>(offset: i32) -> RelPtr<T> {
+    RelPtr {
+        offset,
+        _phantom: PhantomData,
+    }
+}
+
+fn relslice<T>(offset: i32, length: u32) -> RelSlice<T> {
+    RelSlice {
+        offset,
+        length,
+        _phantom: PhantomData,
+    }
+}
+
 #[test]
 fn relptr_size() {
     assert_eq!(mem::size_of::<RelPtr<u8>>(), 4);
@@ -364,10 +372,7 @@ fn relptr_resolve() {
         value: u32,
     }
     let data = TestData {
-        ptr: RelPtr {
-            offset: 4, // points to the next field
-            _phantom: PhantomData,
-        },
+        ptr: relptr(4), // points to the next field
         value: 0xDEADBEEF,
     };
     let resolved = data.ptr.get();
@@ -377,10 +382,7 @@ fn relptr_resolve() {
 
 #[test]
 fn relptr_self_reference() {
-    let ptr: RelPtr<i32> = RelPtr {
-        offset: 0,
-        _phantom: PhantomData,
-    };
+    let ptr: RelPtr<i32> = relptr(0);
     let resolved = ptr.get();
     assert_eq!(resolved as usize, std::ptr::addr_of!(ptr.offset) as usize);
 }
@@ -394,10 +396,7 @@ fn relptr_negative_offset() {
     }
     let data = TestData {
         value: 42,
-        ptr: RelPtr {
-            offset: -4, // points back to the previous field
-            _phantom: PhantomData,
-        },
+        ptr: relptr(-4), // points back to the previous field
     };
     let resolved = data.ptr.get();
     let val = unsafe { std::ptr::read_unaligned(resolved) };
@@ -413,11 +412,7 @@ fn relslice_resolve() {
         values: [u32; 3],
     }
     let data = TestData {
-        slice: RelSlice {
-            offset: 8, // skip past offset(4) + length(4)
-            length: 3,
-            _phantom: PhantomData,
-        },
+        slice: relslice(8, 3), // skip past offset(4) + length(4)
         values: [10, 20, 30],
     };
     let resolved = data.slice.get();
@@ -429,11 +424,7 @@ fn relslice_resolve() {
 
 #[test]
 fn relslice_empty() {
-    let slice: RelSlice<u32> = RelSlice {
-        offset: 0,
-        length: 0,
-        _phantom: PhantomData,
-    };
+    let slice: RelSlice<u32> = relslice(0, 0);
     assert!(slice.is_empty());
     assert_eq!(slice.len(), 0);
     assert_eq!(slice.get().len(), 0);
@@ -441,36 +432,23 @@ fn relslice_empty() {
 
 #[test]
 fn relptr_is_null() {
-    let null_ptr: RelPtr<u8> = RelPtr {
-        offset: 0,
-        _phantom: PhantomData,
-    };
+    let null_ptr: RelPtr<u8> = relptr(0);
     assert!(null_ptr.is_null());
 
-    let non_null_ptr: RelPtr<u8> = RelPtr {
-        offset: 42,
-        _phantom: PhantomData,
-    };
+    let non_null_ptr: RelPtr<u8> = relptr(42);
     assert!(!non_null_ptr.is_null());
 }
 
 #[test]
 fn relptr_debug() {
-    let ptr: RelPtr<u8> = RelPtr {
-        offset: 123,
-        _phantom: PhantomData,
-    };
+    let ptr: RelPtr<u8> = relptr(123);
     let debug = format!("{:?}", ptr);
     assert_eq!(debug, "RelPtr(offset=123)");
 }
 
 #[test]
 fn relslice_debug() {
-    let slice: RelSlice<u8> = RelSlice {
-        offset: 10,
-        length: 5,
-        _phantom: PhantomData,
-    };
+    let slice: RelSlice<u8> = relslice(10, 5);
     let debug = format!("{:?}", slice);
     assert_eq!(debug, "RelSlice(offset=10, length=5)");
 }
