@@ -1,8 +1,8 @@
 use crate::compile::{Checked, check};
 use crate::fault::{Faults, Sources, settled, without_open};
 use crate::prepare::prepared;
-use crate::route_reader::{self, Position, exit_name, start_name, step_name};
-use crate::route_writer::{End, Track, hops, through_step};
+use crate::route_reader::{FoundStep, Position, exit_name, start_name, step_name};
+use crate::route_writer::{End, Track, fewest_steps, through_step};
 use crate::router::{Found, Gap, Router};
 use crate::{DesignError, Device, Diagnostic, Fault};
 use fasm::{
@@ -49,7 +49,7 @@ pub fn route(
 ) -> Result<Design, DesignError> {
     check_patterns(design, options)?;
     let open = prepared(design, device)?;
-    let checked = check_closed(&open, device)?;
+    let checked = check_but_gaps(&open, device)?;
     let is_chosen = |net: &Net| options.has(&net.name) && net.statements.iter().any(is_open);
     if !nets(&open).any(is_chosen) {
         return Ok(design.clone());
@@ -80,12 +80,12 @@ pub fn route(
         ..design.clone()
     };
     settled(filler.faults.found)?;
-    check_closed(&*prepared(&result, device)?, device)?;
+    check_but_gaps(&*prepared(&result, device)?, device)?;
     Ok(result)
 }
 
 /// Checks everything but the gaps.
-fn check_closed<'a>(design: &'a Design, device: &'a Device) -> Result<Checked<'a>, DesignError> {
+fn check_but_gaps<'a>(design: &'a Design, device: &'a Device) -> Result<Checked<'a>, DesignError> {
     check(design, device, design.version(), drop).map_err(without_open)
 }
 
@@ -211,7 +211,7 @@ impl Filler<'_> {
     /// the rest of its net.
     fn text(&self, gap: Gap, Found { known, new }: Found, may_leave: bool) -> Text {
         let device = self.device;
-        let is_wire = matches!(gap.sink, route_reader::Hop::Wire(_));
+        let is_wire = matches!(gap.sink, FoundStep::Wire(_));
         let leaves = may_leave && !known.is_empty() && !(new.is_empty() && is_wire);
         let pips = if leaves { new } else { [known, new].concat() };
         let first = pips.first().map(|&pip| device.endpoints(pip).0);
@@ -227,13 +227,13 @@ impl Filler<'_> {
                 false => End::Pin(entry),
             },
         };
-        let mut steps = hops(device, &track);
+        let mut steps = fewest_steps(device, &track);
         steps.pop();
-        let steps = steps.into_iter().map(|hop| {
-            let (step, tile) = match hop {
-                route_reader::Hop::Through(pip) => (through_step(device, pip), None),
-                hop => {
-                    let WireName { tile, wire } = device.wire_name(hop.entry(device));
+        let steps = steps.into_iter().map(|found| {
+            let (step, tile) = match found {
+                FoundStep::Through(pip) => (through_step(device, pip), None),
+                found => {
+                    let WireName { tile, wire } = device.wire_name(found.entry(device));
                     (Step::Wire { tile: None, wire }, Some(tile))
                 }
             };
