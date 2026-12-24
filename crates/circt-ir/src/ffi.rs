@@ -33,8 +33,9 @@ macro_rules! handles {
 
 handles! {
     MlirAttribute MlirBlock MlirContext MlirDiagnostic MlirDialect MlirDialectHandle
-    MlirIdentifier MlirLocation MlirModule MlirOpOperand MlirOpPassManager MlirOperation
-    MlirPassManager MlirRegion MlirType MlirValue
+    MlirExternalPass MlirIdentifier MlirLocation MlirModule MlirOpOperand MlirOpPassManager
+    MlirOperation MlirPass MlirPassManager MlirRegion MlirRewriterBase MlirType MlirTypeID
+    MlirValue
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +102,15 @@ pub(crate) struct MlirOperationState {
     attribute_count: isize,
     attributes: *mut MlirNamedAttribute,
     enable_result_type_inference: bool,
+}
+
+#[repr(C)]
+pub(crate) struct MlirExternalPassCallbacks {
+    pub(crate) construct: extern "C" fn(*mut c_void),
+    pub(crate) destruct: extern "C" fn(*mut c_void),
+    pub(crate) initialize: Option<extern "C" fn(MlirContext, *mut c_void) -> MlirLogicalResult>,
+    pub(crate) clone: extern "C" fn(*mut c_void) -> *mut c_void,
+    pub(crate) run: extern "C" fn(MlirOperation, MlirExternalPass, *mut c_void),
 }
 
 #[repr(C)]
@@ -171,7 +181,6 @@ c_api! {
         fn mlirBlockGetArgument(MlirBlock, isize) -> MlirValue;
         fn mlirBlockGetFirstOperation(MlirBlock) -> MlirOperation;
         fn mlirBlockGetTerminator(MlirBlock) -> MlirOperation;
-        fn mlirBlockInsertOwnedOperationBefore(MlirBlock, MlirOperation, MlirOperation);
         fn mlirContextAttachDiagnosticHandler(
             MlirContext,
             DiagnosticHandler,
@@ -180,6 +189,17 @@ c_api! {
         ) -> u64;
         fn mlirContextCreate() -> MlirContext;
         fn mlirContextDestroy(MlirContext);
+        fn mlirCreateExternalPass(
+            MlirTypeID,
+            MlirStringRef,
+            MlirStringRef,
+            MlirStringRef,
+            MlirStringRef,
+            isize,
+            *const MlirDialectHandle,
+            MlirExternalPassCallbacks,
+            *mut c_void
+        ) -> MlirPass;
         fn mlirDenseArrayGetNumElements(MlirAttribute) -> isize;
         fn mlirDenseBoolArrayGetElement(MlirAttribute, isize) -> bool;
         fn mlirDenseI32ArrayGet(MlirContext, isize, *const i32) -> MlirAttribute;
@@ -214,18 +234,18 @@ c_api! {
         fn mlirModuleGetOperation(MlirModule) -> MlirOperation;
         fn mlirOpOperandGetNextUse(MlirOpOperand) -> MlirOpOperand;
         fn mlirOpOperandGetOwner(MlirOpOperand) -> MlirOperation;
+        fn mlirOpPassManagerAddOwnedPass(MlirOpPassManager, MlirPass);
         fn mlirOpPassManagerAddPipeline(
             MlirOpPassManager,
             MlirStringRef,
             StringCallback,
             *mut c_void
         ) -> MlirLogicalResult;
+        fn mlirOpPassManagerGetNestedUnder(MlirOpPassManager, MlirStringRef) -> MlirOpPassManager;
         fn mlirOpResultGetOwner(MlirValue) -> MlirOperation;
         fn mlirOperationClone(MlirOperation) -> MlirOperation;
         fn mlirOperationCreate(*mut MlirOperationState) -> MlirOperation;
-        fn mlirOperationDestroy(MlirOperation);
         fn mlirOperationGetAttributeByName(MlirOperation, MlirStringRef) -> MlirAttribute;
-        fn mlirOperationGetBlock(MlirOperation) -> MlirBlock;
         fn mlirOperationGetContext(MlirOperation) -> MlirContext;
         fn mlirOperationGetLocation(MlirOperation) -> MlirLocation;
         fn mlirOperationGetName(MlirOperation) -> MlirIdentifier;
@@ -244,7 +264,6 @@ c_api! {
         fn mlirOperationStateAddOperands(*mut MlirOperationState, isize, *const MlirValue);
         fn mlirOperationStateAddResults(*mut MlirOperationState, isize, *const MlirType);
         fn mlirOperationStateGet(MlirStringRef, MlirLocation) -> MlirOperationState;
-        fn mlirOperationVerify(MlirOperation) -> bool;
         fn mlirPassManagerCreate(MlirContext) -> MlirPassManager;
         fn mlirPassManagerDestroy(MlirPassManager);
         fn mlirPassManagerGetAsOpPassManager(MlirPassManager) -> MlirOpPassManager;
@@ -254,15 +273,21 @@ c_api! {
         fn mlirStringAttrGetValue(MlirAttribute) -> MlirStringRef;
         fn mlirSymbolRefAttrGetRootReference(MlirAttribute) -> MlirStringRef;
         fn mlirTypeAttrGetValue(MlirAttribute) -> MlirType;
+        fn mlirTypeIDCreate(*const c_void) -> MlirTypeID;
         fn mlirTypeIsAInteger(MlirType) -> bool;
         fn mlirValueGetFirstUse(MlirValue) -> MlirOpOperand;
         fn mlirValueGetLocation(MlirValue) -> MlirLocation;
         fn mlirValueGetType(MlirValue) -> MlirType;
         fn mlirValueIsAOpResult(MlirValue) -> bool;
-        fn mlirValueReplaceAllUsesOfWith(MlirValue, MlirValue);
     }
     MLIRCAPITransforms {
+        fn mlirIRRewriterCreateFromOp(MlirOperation) -> MlirRewriterBase;
+        fn mlirIRRewriterDestroy(MlirRewriterBase);
         fn mlirRegisterTransformsPasses();
+        fn mlirRewriterBaseEraseOp(MlirRewriterBase, MlirOperation);
+        fn mlirRewriterBaseInsert(MlirRewriterBase, MlirOperation) -> MlirOperation;
+        fn mlirRewriterBaseReplaceOpWithValues(MlirRewriterBase, MlirOperation, isize, *const MlirValue);
+        fn mlirRewriterBaseSetInsertionPointBefore(MlirRewriterBase, MlirOperation);
     }
     MLIRCAPIArith {
         fn mlirGetDialectHandle__arith__() -> MlirDialectHandle;

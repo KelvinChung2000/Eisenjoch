@@ -1,15 +1,18 @@
-mod build;
 mod context;
 mod ffi;
-mod memory;
 mod operation;
+mod pass;
+mod passes;
 mod residue;
+mod rewrite;
 mod view;
 
 use std::path::{Path, PathBuf};
 
 pub use context::{Context, Module, VerilogSources};
 pub use operation::{Location, Value};
+pub use pass::PassInfo;
+pub use passes::PASSES;
 pub use residue::{Residue, ResidueCause, Residues};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
@@ -52,10 +55,6 @@ pub enum Error {
         pipeline: String,
         diagnostics: String,
     },
-    #[error(
-        "An IR rewrite made ops that MLIR rejects. Report the design as a bug in circt-ir.\n{0}"
-    )]
-    Rewrite(String),
     #[error("CIRCT cannot export the module to Verilog.\n{0}")]
     Export(String),
     #[error("{0}")]

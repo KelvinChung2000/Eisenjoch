@@ -7,7 +7,7 @@ fn verilog_through_circt(prefix: &Path, sources: &VerilogSources) -> Result<Stri
     let circt = unsafe { Circt::load(prefix) }?;
     let context = Context::new(&circt);
     let mut module = context.import_verilog(sources)?;
-    module.recover_memories()?;
+    module.run_passes("recover-memories")?;
     module.export_verilog()
 }
 

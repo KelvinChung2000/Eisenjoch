@@ -610,6 +610,10 @@ impl<'m> HwModule<'m> {
         Self(operation)
     }
 
+    pub(crate) fn operation(self) -> Operation<'m> {
+        self.0
+    }
+
     pub fn name(&self) -> &'m str {
         self.0
             .string("sym_name")

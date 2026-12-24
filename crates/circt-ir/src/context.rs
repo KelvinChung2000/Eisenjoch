@@ -8,10 +8,10 @@ use crate::ffi::{
     collect_text, Api, Handle, MlirContext, MlirDiagnostic, MlirLogicalResult, MlirModule,
     MlirPassManager, MlirStringRef,
 };
-use crate::memory;
 use crate::operation::{Location, Operation};
+use crate::pass::{split_pipeline, PipelineElement};
 use crate::residue::Residues;
-use crate::view::HwModule;
+use crate::view::{HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
 use crate::{Circt, Error};
 
 const EXPORT_PIPELINE: &str = "lower-comb,lower-seq-firmem,\
@@ -184,27 +184,20 @@ pub struct Module<'ctx> {
 }
 
 impl Module<'_> {
-    /// Runs an MLIR pipeline such as `canonicalize,cse`.
-    /// The module stays unchanged if a pass fails or leaves an op without an
-    /// [`OpKind`](crate::OpKind).
+    /// Runs a pipeline such as `canonicalize,recover-memories`. A name comes from
+    /// [`PASSES`](crate::PASSES), or from MLIR and CIRCT. The module stays unchanged
+    /// if a pass fails or leaves an op without an [`OpKind`](crate::OpKind).
     pub fn run_passes(&mut self, pipeline: &str) -> Result<(), Error> {
         let result = self.raw.duplicate();
         self.run_pipeline(&result, pipeline)?;
-        self.commit(result)
-    }
-
-    /// Turns each array register that behaves as a RAM into an [`OpKind::Memory`](crate::OpKind)
-    /// with its ports. Other registers stay as they are.
-    pub fn recover_memories(&mut self) -> Result<(), Error> {
-        let result = self.raw.duplicate();
-        memory::recover(result.operation());
-        self.verify(&result)?;
-        self.commit(result)
+        result.check()?;
+        self.raw = result;
+        Ok(())
     }
 
     /// Lowers the module to SystemVerilog, which consumes it.
     pub fn export_verilog(self) -> Result<String, Error> {
-        memory::link_ports_in_block_order(self.raw.operation());
+        link_memory_ports_in_block_order(self.raw.operation());
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
         let mut exported = false;
@@ -228,20 +221,6 @@ impl Module<'_> {
         })
     }
 
-    fn commit(&mut self, result: OwnedModule) -> Result<(), Error> {
-        result.check()?;
-        self.raw = result;
-        Ok(())
-    }
-
-    fn verify(&self, module: &OwnedModule) -> Result<(), Error> {
-        self.context.diagnostics.clear();
-        if !unsafe { (module.api.mlirOperationVerify)(module.operation().raw) } {
-            return Err(Error::Rewrite(self.context.diagnostics.take()));
-        }
-        Ok(())
-    }
-
     fn run_pipeline(&self, module: &OwnedModule, pipeline: &str) -> Result<(), Error> {
         let api = module.api;
         let failure = |diagnostics| Error::Passes {
@@ -253,20 +232,23 @@ impl Module<'_> {
             api,
             raw: unsafe { (api.mlirPassManagerCreate)(self.context.raw) },
         };
-        let mut parsed = false;
-        let complaint = collect_text(|append, sink| {
-            parsed = unsafe {
-                (api.mlirOpPassManagerAddPipeline)(
-                    (api.mlirPassManagerGetAsOpPassManager)(manager.raw),
-                    MlirStringRef::new(pipeline),
-                    append,
-                    sink,
-                )
+        let passes = unsafe { (api.mlirPassManagerGetAsOpPassManager)(manager.raw) };
+        for element in split_pipeline(pipeline) {
+            let text = match element {
+                PipelineElement::Registered(info) => {
+                    info.append_to(api, passes);
+                    continue;
+                }
+                PipelineElement::Mlir(text) => MlirStringRef::new(text),
+            };
+            let mut parsed = false;
+            let complaint = collect_text(|append, sink| {
+                parsed = unsafe { (api.mlirOpPassManagerAddPipeline)(passes, text, append, sink) }
+                    .is_success();
+            });
+            if !parsed {
+                return Err(failure(complaint));
             }
-            .is_success();
-        });
-        if !parsed {
-            return Err(failure(complaint));
         }
         let status = unsafe { (api.mlirPassManagerRunOnOp)(manager.raw, module.operation().raw) };
         if !status.is_success() {
@@ -284,5 +266,21 @@ struct PassManager {
 impl Drop for PassManager {
     fn drop(&mut self) {
         unsafe { (self.api.mlirPassManagerDestroy)(self.raw) };
+    }
+}
+
+fn link_memory_ports_in_block_order(design: Operation<'_>) {
+    for module in design.body() {
+        let operations: Vec<_> = module.body().collect();
+        for operation in operations.into_iter().rev() {
+            if let Some(
+                OpKind::MemoryRead(MemoryRead { memory, .. })
+                | OpKind::MemoryWrite(MemoryWrite { memory, .. })
+                | OpKind::MemoryReadWrite(MemoryReadWrite { memory, .. }),
+            ) = OpKind::read(operation)
+            {
+                operation.set_operand(0, memory);
+            }
+        }
     }
 }

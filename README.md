@@ -82,6 +82,14 @@ cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
 cargo test -p circt-ir -- --include-ignored
 ```
 
+`opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline
+takes the passes that `opt --list-passes` prints and those of CIRCT.
+
+```sh
+cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
+  --passes=canonicalize,recover-memories design.mlir
+```
+
 ## Place and route a FABulous project
 
 `eisenjoch` reads a Himbächel chipdb that the FABulous `himbaechel_db` plugin

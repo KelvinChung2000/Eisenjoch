@@ -1,14 +1,36 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::build::Builder;
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
+use crate::pass::Pass;
+use crate::rewrite::{rewrite_module, Rewriter};
 use crate::view::{
-    Memory, MemoryRead, MemoryReadWrite, MemoryWrite, Op, OpKind, ReadUnderWrite, Register, Type,
+    HwModule, Memory, MemoryRead, MemoryWrite, OpKind, ReadUnderWrite, Register, Type,
     WriteUnderWrite,
 };
 
 const MAX_EXPANSIONS_PER_NODE: usize = 4;
+
+#[derive(Clone, Default)]
+pub(crate) struct RecoverMemories;
+
+impl Pass for RecoverMemories {
+    const NAME: &'static str = "recover-memories";
+    const SUMMARY: &'static str = "Turn array registers that behave as RAMs into memories";
+
+    fn run(&self, module: HwModule<'_>) {
+        let registers: Vec<_> = module
+            .operation()
+            .body()
+            .filter(|operation| matches!(OpKind::read(*operation), Some(OpKind::Register(_))))
+            .collect();
+        rewrite_module(module, |rewriter| {
+            for ram in registers.into_iter().filter_map(Ram::read) {
+                ram.rewrite(rewriter);
+            }
+        });
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Literal<'m> {
@@ -52,8 +74,7 @@ enum Step<'m> {
 
 impl<'m> Step<'m> {
     fn read(operation: Operation<'m>) -> Option<Self> {
-        let op = Op::read(operation).expect("a checked module has typed ops only");
-        match (op.kind, op.operands.as_slice()) {
+        match (OpKind::read(operation)?, operation.operands().as_slice()) {
             (OpKind::ArrayInject, &[state, address, data]) => Some(Self::Inject {
                 state,
                 address,
@@ -278,89 +299,55 @@ impl<'m> Ram<'m> {
         })
     }
 
-    fn rewrite(self) {
+    fn rewrite(self, rewriter: &mut Rewriter<'m>) {
         let Self {
             register, clock, ..
         } = self;
-        let api = register.api;
-        let at_register = |origin| Builder {
-            anchor: register,
-            origin,
-        };
-        let memory = at_register(register).memory(&self.memory);
+        rewriter.insert_before(register, register);
+        let memory = rewriter.memory(&self.memory);
         for write in self.writes {
-            let builder = at_register(write.origin);
-            builder.memory_write(MemoryWrite {
+            rewriter.insert_before(register, write.origin);
+            let enable = enable(rewriter, &write.guard);
+            rewriter.memory_write(MemoryWrite {
                 memory,
                 address: write.address,
                 clock,
-                enable: enable(builder, &write.guard),
+                enable,
                 data: write.data,
                 mask: None,
             });
         }
         for read in self.reads {
-            let builder = Builder {
-                anchor: read,
-                origin: read,
-            };
+            rewriter.insert_before(read, read);
             let port = MemoryRead {
                 memory,
                 address: read.operands()[1],
                 clock,
                 enable: None,
             };
-            let data = read.results()[0];
-            data.replace_uses(api, builder.memory_read(port, data.raw_type(api)));
-            unsafe { read.erase() };
+            let ty = read.results()[0].raw_type(read.api);
+            let data = rewriter.memory_read(port, ty);
+            unsafe { rewriter.replace(read, data) };
         }
         register.drop_operands();
         for node in self.tree.nodes.into_iter().rev() {
-            unsafe { node.operation.erase() };
+            unsafe { rewriter.erase(node.operation) };
         }
-        unsafe { register.erase() };
+        unsafe { rewriter.erase(register) };
     }
 }
 
-fn enable<'m>(builder: Builder<'m>, guard: &[Literal<'m>]) -> Option<Value<'m>> {
+fn enable<'m>(rewriter: &Rewriter<'m>, guard: &[Literal<'m>]) -> Option<Value<'m>> {
     let conditions: Vec<_> = guard
         .iter()
         .map(|literal| match literal.polarity {
             true => literal.value,
-            false => builder.not(literal.value),
+            false => rewriter.not(literal.value),
         })
         .collect();
     match conditions.as_slice() {
         [] => None,
         [condition] => Some(*condition),
-        conditions => Some(builder.and(conditions)),
-    }
-}
-
-pub(crate) fn recover(design: Operation<'_>) {
-    for module in design.body() {
-        let registers: Vec<_> = module
-            .body()
-            .filter(|operation| matches!(OpKind::read(*operation), Some(OpKind::Register(_))))
-            .collect();
-        for ram in registers.into_iter().filter_map(Ram::read) {
-            ram.rewrite();
-        }
-    }
-}
-
-pub(crate) fn link_ports_in_block_order(design: Operation<'_>) {
-    for module in design.body() {
-        let operations: Vec<_> = module.body().collect();
-        for operation in operations.into_iter().rev() {
-            if let Some(
-                OpKind::MemoryRead(MemoryRead { memory, .. })
-                | OpKind::MemoryWrite(MemoryWrite { memory, .. })
-                | OpKind::MemoryReadWrite(MemoryReadWrite { memory, .. }),
-            ) = OpKind::read(operation)
-            {
-                operation.set_operand(0, memory);
-            }
-        }
+        conditions => Some(rewriter.and(conditions)),
     }
 }

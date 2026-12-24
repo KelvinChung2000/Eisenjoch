@@ -1,21 +1,15 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use circt_ir::{
     Aggregate, Circt, ClockLevel, Constant, Context, Direction, Error, HwModule, Memory,
     MemoryRead, MemoryReadWrite, MemoryWrite, Module, OpKind, Port, Predicate, ReadUnderWrite,
     Register, Reset, ResetKind, ResidueCause, Type, Value, VerilogSources, WriteUnderWrite,
 };
+use common::circt;
 use rstest::rstest;
-
-fn circt() -> &'static Circt {
-    static CIRCT: OnceLock<Circt> = OnceLock::new();
-    CIRCT.get_or_init(|| {
-        let root = std::env::var_os("CIRCT_ROOT").expect("set CIRCT_ROOT");
-        unsafe { Circt::load(Path::new(&root)) }.unwrap()
-    })
-}
 
 fn design(name: &str, top: &str) -> VerilogSources {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benchmark/verilog");
@@ -72,7 +66,7 @@ fn missing_prefix_is_an_error() {
 fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
     let context = Context::new(circt());
     let mut module = context.import_verilog(&design(name, top)).unwrap();
-    module.recover_memories().unwrap();
+    module.run_passes("recover-memories").unwrap();
     assert!(module.hw_modules().all(|hw| array_registers(&hw) == 0));
 
     let text = module.to_text();
@@ -343,13 +337,7 @@ fn describe(hw: &HwModule<'_>, value: Value<'_>) -> String {
     }
     let op = hw.ops().find(|op| op.results.contains(&value)).unwrap();
     let parts: Vec<_> = op.operands.iter().map(|part| describe(hw, *part)).collect();
-    match &op.kind {
-        OpKind::And => parts.join(" & "),
-        OpKind::Xor => format!("!{}", parts[0]),
-        OpKind::MemoryRead(read) => format!("m[{}]", describe(hw, read.address)),
-        OpKind::Constant(constant) => format!("{:?}", constant.words),
-        other => format!("{other:?}({})", parts.join(", ")),
-    }
+    format!("{:?}({})", op.kind, parts.join(", "))
 }
 
 fn ports_of_the_only_memory(module: &Module<'_>) -> (Vec<String>, Vec<String>) {
@@ -397,90 +385,7 @@ fn ports_of_the_only_memory(module: &Module<'_>) -> (Vec<String>, Vec<String>) {
     (reads, writes)
 }
 
-#[rstest]
-#[case::two_ports("%w1 = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %s1 = comb.mux %a, %w1, %m : !hw.array<4xi8>
-    %w2 = hw.array_inject %s1[%y], %e : !hw.array<4xi8>, i2
-    %s2 = comb.mux %b, %w2, %s1 : !hw.array<4xi8>
-    %any = comb.or %b, %a : i1
-    %n = comb.mux bin %any, %s2, %m : !hw.array<4xi8>
-    %q = hw.array_get %m[%x] : !hw.array<4xi8>, i2
-    %r = hw.array_get %m[%y] : !hw.array<4xi8>, i2",
-    &["x", "y"], &["a: m[x] = d", "b: m[y] = e"])]
-#[case::unconditional("%n = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %q = hw.array_get %m[%y] : !hw.array<4xi8>, i2",
-    &["y"], &["always: m[x] = d"])]
-#[case::exclusive("%w1 = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %w2 = hw.array_inject %m[%y], %e : !hw.array<4xi8>, i2
-    %n = comb.mux %a, %w1, %w2 : !hw.array<4xi8>
-    %q = hw.array_get %m[%y] : !hw.array<4xi8>, i2",
-    &["y"], &["a: m[x] = d", "!a: m[y] = e"])]
-#[case::write_below_exclusive_writes("%w0 = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %w1 = hw.array_inject %w0[%y], %d : !hw.array<4xi8>, i2
-    %w2 = hw.array_inject %w0[%y], %e : !hw.array<4xi8>, i2
-    %n = comb.mux %a, %w1, %w2 : !hw.array<4xi8>
-    %q = hw.array_get %m[%y] : !hw.array<4xi8>, i2",
-    &["y"], &["always: m[x] = d", "a: m[y] = d", "!a: m[y] = e"])]
-#[case::arm_that_only_sometimes_keeps_a_write("%w0 = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %w1 = hw.array_inject %w0[%y], %e : !hw.array<4xi8>, i2
-    %w2 = hw.array_inject %m[%y], %d : !hw.array<4xi8>, i2
-    %s = comb.mux %b, %w1, %w2 : !hw.array<4xi8>
-    %n = comb.mux %a, %s, %w0 : !hw.array<4xi8>
-    %q = hw.array_get %m[%y] : !hw.array<4xi8>, i2",
-    &["y"], &["a & b: m[x] = d", "a & b: m[y] = e", "a & !b: m[y] = d", "!a: m[x] = d"])]
-#[case::swap("%dx = hw.array_get %m[%x] : !hw.array<4xi8>, i2
-    %q = hw.array_get %m[%y] : !hw.array<4xi8>, i2
-    %w1 = hw.array_inject %m[%x], %q : !hw.array<4xi8>, i2
-    %n = hw.array_inject %w1[%y], %dx : !hw.array<4xi8>, i2",
-    &["x", "y"], &["always: m[x] = m[y]", "always: m[y] = m[x]"])]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn array_register_becomes_a_memory(
-    #[case] body: &str,
-    #[case] reads: &[&str],
-    #[case] writes: &[&str],
-) {
-    let context = Context::new(circt());
-    let register = "%m = seq.firreg %n clock %clk : !hw.array<4xi8>";
-    let text = array_register(&format!("{body}\n{register}"));
-    let mut module = context.parse(&text).unwrap();
-    module.recover_memories().unwrap();
-    let (found_reads, found_writes) = ports_of_the_only_memory(&module);
-    assert_eq!(found_reads, reads);
-    assert_eq!(found_writes, writes);
-    module.export_verilog().unwrap();
-}
-
-const WRITE: &str = "%w = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %n = comb.mux %a, %w, %m : !hw.array<4xi8>";
 const READ: &str = "%q = hw.array_get %m[%y] : !hw.array<4xi8>, i2";
-const ZERO: &str = "%z = hw.aggregate_constant [0 : i8, 0 : i8, 0 : i8, 0 : i8] : !hw.array<4xi8>";
-
-#[rstest]
-#[case::asynchronous_reset(&[ZERO, WRITE, READ, "%m = seq.firreg %n clock %clk reset async %rst, %z : !hw.array<4xi8>"])]
-#[case::synchronous_reset(&[ZERO, WRITE, READ, "%m = seq.firreg %n clock %clk reset sync %rst, %z : !hw.array<4xi8>"])]
-#[case::synchronous_reset_in_the_next_value(&[ZERO, WRITE, READ, "%s = comb.mux %rst, %z, %n : !hw.array<4xi8>",
-    "%m = seq.firreg %s clock %clk : !hw.array<4xi8>"])]
-#[case::preset(&[WRITE, READ, "%m = seq.firreg %n clock %clk preset 7 : !hw.array<4xi8>"])]
-#[case::write_through_read(&[WRITE, "%q = hw.array_get %n[%y] : !hw.array<4xi8>, i2",
-    "%r = hw.array_get %m[%y] : !hw.array<4xi8>, i2", "%m = seq.firreg %n clock %clk : !hw.array<4xi8>"])]
-#[case::whole_array_read(&[WRITE, READ, "%all = hw.bitcast %m : (!hw.array<4xi8>) -> i32",
-    "%m = seq.firreg %n clock %clk : !hw.array<4xi8>"])]
-#[case::next_value_of_another_register(&[WRITE, READ, "%m = seq.firreg %n clock %clk : !hw.array<4xi8>",
-    "%late = seq.firreg %n clock %clk : !hw.array<4xi8>"])]
-#[case::no_read(&[WRITE, "%q = comb.add %d, %e : i8", "%m = seq.firreg %n clock %clk : !hw.array<4xi8>"])]
-#[case::no_write(&[READ, "%m = seq.firreg %m clock %clk : !hw.array<4xi8>"])]
-#[case::one_word(&["%i = comb.extract %x from 0 : (i2) -> i0", "%n = hw.array_inject %m[%i], %d : !hw.array<1xi8>, i0",
-    "%q = hw.array_get %m[%i] : !hw.array<1xi8>, i0", "%m = seq.firreg %n clock %clk : !hw.array<1xi8>"])]
-#[case::combinational_loop(&[READ, "%l = comb.mux %a, %l, %m : !hw.array<4xi8>",
-    "%m = seq.firreg %l clock %clk : !hw.array<4xi8>"])]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn array_register_that_is_not_a_ram_stays(#[case] lines: &[&str]) {
-    let context = Context::new(circt());
-    let mut module = context.parse(&array_register(&lines.join("\n"))).unwrap();
-    let before = module.to_text();
-    module.recover_memories().unwrap();
-    assert_eq!(module.to_text(), before);
-}
 
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
@@ -511,7 +416,7 @@ fn write_chain_becomes_one_port_per_write() {
     );
     let context = Context::new(circt());
     let mut module = context.parse(&text).unwrap();
-    module.recover_memories().unwrap();
+    module.run_passes("recover-memories").unwrap();
     let expected: Vec<_> = (0..writes)
         .map(|low_bit| format!("Extract {{ low_bit: {low_bit} }}(cs): m[x] = d"))
         .collect();
@@ -543,7 +448,7 @@ fn write_tree_with_exponential_paths_stays() {
     let context = Context::new(circt());
     let mut module = context.parse(&array_register(&body)).unwrap();
     let before = module.to_text();
-    module.recover_memories().unwrap();
+    module.run_passes("recover-memories").unwrap();
     assert_eq!(module.to_text(), before);
 }
 
@@ -571,7 +476,7 @@ fn imported_array_is_recovered_only_without_a_reset(
                  input [7:0] d, input [7:0] e, output [7:0] q";
     let body = format!("reg [7:0] m [0:3];\n{body}\nassign q = m[y];");
     let mut module = import_top(&context, ports, &body).unwrap();
-    module.recover_memories().unwrap();
+    module.run_passes("recover-memories").unwrap();
     let found = (array_registers(&module.hw_modules().next().unwrap()) == 0).then(|| {
         let (reads, writes) = ports_of_the_only_memory(&module);
         (reads.len(), writes.len())
@@ -600,7 +505,7 @@ fn imported_array_is_recovered_only_without_a_reset(
 fn export_numbers_memory_ports_in_block_order(#[case] body: &str) {
     let context = Context::new(circt());
     let mut module = context.parse(&array_register(body)).unwrap();
-    module.recover_memories().unwrap();
+    module.run_passes("recover-memories").unwrap();
     let verilog = module.export_verilog().unwrap();
     let connections: Vec<_> = verilog
         .split_once("m_ext (")

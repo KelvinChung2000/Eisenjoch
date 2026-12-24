@@ -43,10 +43,6 @@ impl<'m> Value<'m> {
     pub(crate) fn raw_type(self, api: &Api) -> MlirType {
         unsafe { (api.mlirValueGetType)(self.0) }
     }
-
-    pub(crate) fn replace_uses(self, api: &Api, replacement: Self) {
-        unsafe { (api.mlirValueReplaceAllUsesOfWith)(self.0, replacement.0) };
-    }
 }
 
 /// A position in a source file, with the path as the importer printed it,
@@ -107,14 +103,26 @@ pub(crate) struct Operation<'m> {
 }
 
 impl<'m> Operation<'m> {
+    /// # Safety
+    /// The op must stay alive for `'m`.
+    pub(crate) unsafe fn from_raw(api: &'static Api, raw: MlirOperation) -> Self {
+        Self {
+            api,
+            raw,
+            module: PhantomData,
+        }
+    }
+
     pub(crate) fn name(self) -> &'m str {
         unsafe { (self.api.mlirIdentifierStr)((self.api.mlirOperationGetName)(self.raw)).str() }
     }
 
     pub(crate) fn location(self) -> Option<Location> {
-        Location::resolve(self.api, unsafe {
-            (self.api.mlirOperationGetLocation)(self.raw)
-        })
+        Location::resolve(self.api, self.raw_location())
+    }
+
+    pub(crate) fn raw_location(self) -> MlirLocation {
+        unsafe { (self.api.mlirOperationGetLocation)(self.raw) }
     }
 
     pub(crate) fn operands(self) -> Vec<Value<'m>> {
@@ -137,12 +145,6 @@ impl<'m> Operation<'m> {
 
     pub(crate) fn drop_operands(self) {
         unsafe { (self.api.mlirOperationSetOperands)(self.raw, 0, ptr::null()) };
-    }
-
-    /// # Safety
-    /// The results must have no uses, and no copy of the op or of a result may be used again.
-    pub(crate) unsafe fn erase(self) {
-        unsafe { (self.api.mlirOperationDestroy)(self.raw) };
     }
 
     pub(crate) fn operand_segments<const N: usize>(self) -> [Vec<Value<'m>>; N] {
