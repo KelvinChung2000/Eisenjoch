@@ -1,0 +1,129 @@
+name: RustSTA upstream
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/rusteda.yml
+      - .github/scripts/update-rusteda.sh
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      outdated: ${{ steps.update.outputs.outdated }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: eisenjoch
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Merge upstream main into both forks and pin the result
+        id: update
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          eisenjoch/.github/scripts/update-rusteda.sh eisenjoch forks
+      - run: tar -cf update.tar forks eisenjoch/Cargo.lock eisenjoch/crates/eisenjoch/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: update
+          path: update.tar
+          retention-days: 1
+
+  test:
+    needs: update
+    if: needs.update.outputs.outdated == 'true' || github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: RustEDA-Common
+            directory: forks/RustEDA-Common
+          - name: RustSTA
+            directory: forks/RustSTA
+            args: --locked
+          - name: eisenjoch
+            directory: eisenjoch
+            args: --locked --release --features test-utils
+    name: test (${{ matrix.name }})
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: eisenjoch
+      - uses: actions/download-artifact@v8
+        with:
+          name: update
+      - run: tar -xf update.tar
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends xxhash
+      - name: Check out third_party/nextpnr for the chipdb-layout probe
+        run: git -C eisenjoch submodule update --init --checkout --depth 1 third_party/nextpnr
+      - name: Point PyO3 at Python ${{ env.PYTHON_VERSION }}
+        run: |
+          uv python install "$PYTHON_VERSION"
+          echo "PYO3_PYTHON=$(uv python find --managed-python "$PYTHON_VERSION")" >> "$GITHUB_ENV"
+      - name: Fetch both forks from the merged trees
+        run: |
+          for name in RustEDA-Common RustSTA; do
+            git config --global url."file://$PWD/forks/$name".insteadOf "https://github.com/KelvinChung2000/$name.git"
+          done
+      - run: cargo test --workspace --no-fail-fast ${{ matrix.args }}
+        working-directory: ${{ matrix.directory }}
+
+  publish:
+    needs: [update, test]
+    if: needs.update.outputs.outdated == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.RUSTEDA_SYNC_TOKEN }}
+    steps:
+      - name: Require the token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::RUSTEDA_SYNC_TOKEN is not set. Add a token that can write contents and workflows of RustSTA and RustEDA-Common, and contents and pull requests of eisenjoch."
+            exit 1
+          fi
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: eisenjoch
+      - uses: actions/download-artifact@v8
+        with:
+          name: update
+      - run: tar -xf update.tar
+      - name: Push main of both forks
+        run: |
+          gh auth setup-git
+          for name in RustEDA-Common RustSTA; do
+            git -C "forks/$name" push origin HEAD:main
+          done
+      - uses: peter-evans/create-pull-request@v8.1.4
+        with:
+          path: eisenjoch
+          token: ${{ secrets.RUSTEDA_SYNC_TOKEN }}
+          branch: build/rusteda-upstream
+          author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+          commit-message: "build: follow RustSTA and RustEDA-Common main"
+          title: "build: follow RustSTA and RustEDA-Common main"
+          body: |
+            Moves both pins to `main` of the forks, which now have the latest upstream commits.
+            The tests of both forks and of eisenjoch passed on these revisions in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.

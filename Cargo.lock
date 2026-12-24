@@ -168,6 +168,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "convert_case"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "cpp_demangle"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,6 +305,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
 
 [[package]]
+name = "derive_more"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
+dependencies = [
+ "derive_more-impl",
+]
+
+[[package]]
+name = "derive_more-impl"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "syn 2.0.117",
+ "unicode-xid",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -327,14 +359,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dyn-stack",
+ "eisenjoch-db",
  "faer",
- "himbaechel-db",
+ "fasm-toolkit",
  "lapjv",
  "lasso",
  "libc",
  "log",
  "mimalloc",
  "ndarray",
+ "num-bigint",
  "petgraph",
  "pprof",
  "radsort",
@@ -356,10 +390,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "eisenjoch-db"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "himbaechel-chipdb",
+ "himbaechel-device",
+ "himbaechel-fixtures",
+ "lasso",
+ "rstest",
+ "rustc-hash",
+ "serde_json",
+ "thiserror 2.0.18",
+ "zerocopy",
+]
+
+[[package]]
 name = "eisenjoch-python"
 version = "0.1.0"
 dependencies = [
  "eisenjoch",
+ "fasm-toolkit",
+ "himbaechel-chipdb",
+ "indexmap",
  "mimalloc",
  "pyo3",
  "rustc-hash",
@@ -497,6 +550,16 @@ dependencies = [
  "pulp",
  "qd",
  "reborrow",
+]
+
+[[package]]
+name = "fasm-toolkit"
+version = "0.1.3"
+source = "git+https://github.com/KelvinChung2000/fasm-toolkit?rev=6d606926fdd8c482be6bad71ace81ad8bb3aef4a#6d606926fdd8c482be6bad71ace81ad8bb3aef4a"
+dependencies = [
+ "num-bigint",
+ "thiserror 2.0.18",
+ "winnow",
 ]
 
 [[package]]
@@ -797,28 +860,41 @@ checksum = "fc0fef456e4baa96da950455cd02c081ca953b141298e41db3fc7e36b1da849c"
 
 [[package]]
 name = "himbaechel-chipdb"
-version = "0.1.3"
-source = "git+https://github.com/KelvinChung2000/fasm-toolkit?rev=6d606926fdd8c482be6bad71ace81ad8bb3aef4a#6d606926fdd8c482be6bad71ace81ad8bb3aef4a"
+version = "0.1.0"
 dependencies = [
+ "derive_more",
+ "himbaechel-chipdb",
  "indexmap",
  "memmap2",
+ "rstest",
  "rustc-hash",
+ "tempfile",
  "thiserror 2.0.18",
  "zerocopy",
 ]
 
 [[package]]
-name = "himbaechel-db"
+name = "himbaechel-device"
 version = "0.1.0"
 dependencies = [
- "anyhow",
+ "derive_more",
+ "hashbrown 0.17.2",
  "himbaechel-chipdb",
- "lasso",
+ "himbaechel-fixtures",
  "rstest",
  "rustc-hash",
- "serde_json",
+ "strum",
+ "tempfile",
  "thiserror 2.0.18",
- "zerocopy",
+]
+
+[[package]]
+name = "himbaechel-fixtures"
+version = "0.1.0"
+dependencies = [
+ "himbaechel-chipdb",
+ "himbaechel-device",
+ "rstest",
 ]
 
 [[package]]
@@ -1093,7 +1169,7 @@ dependencies = [
 name = "nextpnr-upstream"
 version = "0.1.0"
 dependencies = [
- "himbaechel-db",
+ "eisenjoch-db",
  "libloading",
  "rstest",
  "tempfile",
@@ -1715,7 +1791,7 @@ dependencies = [
 [[package]]
 name = "rusteda-compute"
 version = "0.1.0"
-source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0256d752f451845228bfd23d82837008c5de849b#0256d752f451845228bfd23d82837008c5de849b"
 dependencies = [
  "bytemuck",
  "rayon",
@@ -1725,7 +1801,7 @@ dependencies = [
 [[package]]
 name = "rusteda-core"
 version = "0.1.0"
-source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0256d752f451845228bfd23d82837008c5de849b#0256d752f451845228bfd23d82837008c5de849b"
 dependencies = [
  "bytemuck",
  "rustc-hash",
@@ -1734,7 +1810,7 @@ dependencies = [
 [[package]]
 name = "rusteda-formats"
 version = "0.1.0"
-source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0256d752f451845228bfd23d82837008c5de849b#0256d752f451845228bfd23d82837008c5de849b"
 dependencies = [
  "flate2",
  "rayon",
@@ -1748,7 +1824,7 @@ dependencies = [
 [[package]]
 name = "rusteda-workspace"
 version = "0.1.0"
-source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0000eddda623758702cb21f360d2e577eeb26c57#0000eddda623758702cb21f360d2e577eeb26c57"
+source = "git+https://github.com/KelvinChung2000/RustEDA-Common.git?rev=0256d752f451845228bfd23d82837008c5de849b#0256d752f451845228bfd23d82837008c5de849b"
 dependencies = [
  "bytemuck",
  "memmap2",
@@ -1789,7 +1865,7 @@ dependencies = [
 [[package]]
 name = "ruststa"
 version = "0.4.3"
-source = "git+https://github.com/KelvinChung2000/RustSTA.git?rev=8c1a72f5773fc1dc958855bbde17dffe7c773a41#8c1a72f5773fc1dc958855bbde17dffe7c773a41"
+source = "git+https://github.com/KelvinChung2000/RustSTA.git?rev=7926442ff273b7b59dd2ef62d09cce67d7a808ff#7926442ff273b7b59dd2ef62d09cce67d7a808ff"
 dependencies = [
  "bytemuck",
  "rayon",
@@ -1875,9 +1951,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -2229,6 +2305,18 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+
+[[package]]
+name = "unicode-xid"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uuid"

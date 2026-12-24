@@ -43,7 +43,7 @@ git submodule update --init --checkout --recursive -- third_party/nextpnr
 ```
 
 `.gitmodules` sets `update = none` for this submodule, so a plain
-`git submodule update` and a Cargo git dependency on `himbaechel-db` skip it.
+`git submodule update` and a Cargo git dependency on `eisenjoch-db` skip it.
 `--checkout` overrides that setting.
 
 ```sh
@@ -98,6 +98,13 @@ FABulous -p my-project run --plugin "$FABULOUS/experimental_plugin/himbaechel_db
 The command writes `my-project/.FABulous/chipdb-fabulous.bin`. When FABulous
 fails to load the fabric, for example with no Yosys on `PATH`, `FABulous run`
 still exits 0 and writes nothing. Check that the log prints the chipdb path.
+
+`--fasm` takes each FASM name from the chipdb. The plugin must be a version that
+writes a FASM section, or `eisenjoch` stops before placement.
+
+With `--annotate-fasm`, the file also names the part, the site of each cell and the
+net of each routed feature, as FASM annotations. The configured bits are the same.
+Give `--part` when the chipdb serves several parts.
 
 Synthesise with `synth_fabulous` and the project's `yosys/` library, as the
 project's `Test/Taskfile.yml` `run-yosys` task does. The `BEL` attributes in
@@ -177,6 +184,59 @@ written `\\/` and a `\` is written `\\\\`, as in `{u_core\\/q_reg/D}`.
 Add `--break-config-loops`, which the next section explains, before the
 bitstream goes onto silicon. FABulous 4dc66b20a, nextpnr 856ef0ff and Yosys 0.70
 run this flow on the stock `sequential_16bit_en` demo.
+
+## Add FASM names to a chip database
+
+`--fasm` needs a chip database with a FASM section, which holds the names of its
+tiles, sites, pins and features. A generator creates every tile and pip, so it knows
+these names. It passes them to `add_fasm_names` together with the finished chip data:
+
+```python
+from pathlib import Path
+
+from eisenjoch.chipdb import (
+    Bit,
+    FasmNames,
+    Feature,
+    Pip,
+    PipKind,
+    Tile,
+    TileType,
+    add_fasm_names,
+)
+
+switch = TileType(
+    chip_type="SWITCH",
+    pips={("IN", "OUT"): Pip(kind=PipKind.PROGRAMMABLE, feature="IN.OUT")},
+    sites=[],
+    features=[Feature(name="IN.OUT", bits=[Bit(number=0)])],
+)
+names = FasmNames(
+    known_ids=[],  # the strings of constids.inc, if the generator has that file
+    parts=["my-part"],
+    tile_types={"SWITCH": switch},
+    tiles={(0, 0): Tile(name="X0Y0", tile_type="SWITCH", sites=[])},
+)
+Path("chipdb.bin").write_bytes(add_fasm_names(chip_data, names=names))
+```
+
+Every pip of a tile type and every tile of the grid must have an entry. A pip inside a
+site has no FASM name, so its entry is `None`.
+
+The bits of a `Feature` tell which features exclude each other: two features of a tile that need
+different values for one bit cannot both be on. The number of a `Bit` is any number that is unique
+within the tile type. It is not a place in the bitstream, which the bitstream specification gives.
+
+A `Site` lists its LUTs with the pins that each output reads, and its settings. A setting is
+a number (`Word`) or a choice of options, where each option sets some features.
+`site_settings(prefix, features)` makes the settings of a site from its features.
+
+A name starts with a letter and has only letters, digits and `_`. The name of a site
+or a setting can join such names with dots, and an option can be any text on one line.
+`himbaechel_device::Device` rejects any other name, except on a wire that no named pip touches.
+[`examples/add_fasm_names.py`](examples/add_fasm_names.py) names tiles with sites.
+Rust programs call `with_fasm_names` of the crate
+[`himbaechel-chipdb`](crates/himbaechel-chipdb).
 
 ## Check a FABulous bitstream for combinational loops
 

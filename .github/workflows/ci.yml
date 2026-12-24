@@ -42,6 +42,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Check out third_party/nextpnr for the chipdb generators
+        run: git submodule update --init --checkout --depth 1 third_party/nextpnr
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: astral-sh/setup-uv@v10.4.0
         with:
@@ -54,6 +56,7 @@ jobs:
       - run: uv sync --locked --extra cli
       - run: uv run --locked python -c "import eisenjoch.eisenjoch"
       - run: uv run --locked eisenjoch --help
+      - run: uv run --locked pytest
       - run: uv run --locked python demo/run.py
 
   lint:

@@ -622,9 +622,17 @@ impl PyContext {
             .map_err(sta_error)
     }
 
-    /// FASM features of the routed design, named by the chipdb's pip and BEL data.
+    /// Raise RuntimeError when the chip database has no FASM names, which `fasm_text` needs.
+    fn require_fasm_names(&self) -> PyResult<()> {
+        fasm::fasm_section(&self.ctx)
+            .map(|_| ())
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// FASM features of the routed design, named by the FASM section of the chip database.
     ///
-    /// Raises RuntimeError when the chipdb lacks FASM data, a cell is unplaced or a parameter has no exact bits.
+    /// Raises RuntimeError when the section does not name what the design uses, a cell is unplaced
+    /// or a parameter has no exact bits.
     fn fasm_features(&self) -> PyResult<Vec<PyFasmFeature>> {
         fasm::fasm_features(&self.ctx)
             .map(|features| features.into_iter().map(PyFasmFeature::from).collect())
@@ -633,10 +641,29 @@ impl PyContext {
 
     /// The routed design as FASM text, one feature per line.
     ///
-    /// Raises RuntimeError for the same reasons as `fasm_features`, or when a value has no bits.
+    /// Raises RuntimeError for the same reasons as `fasm_features`.
     fn fasm_text(&self) -> PyResult<String> {
-        fasm::fasm_features(&self.ctx)
-            .and_then(|features| fasm::fasm_text(&features))
+        fasm::fasm_text(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// `fasm_text` with the producer, part and design, the site of each cell and the net of each
+    /// routed feature as annotations. `fasmpp lift` reads them.
+    ///
+    /// `part` may be left out for a chip database of one part. Raises RuntimeError for the same
+    /// reasons as `fasm_features`, or when the part is not clear or a cell has no site.
+    #[pyo3(signature = (part = None))]
+    fn annotated_fasm_text(&self, part: Option<&str>) -> PyResult<String> {
+        fasm::annotated_fasm_text(&self.ctx, part)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// The part of the chip database that `part` names, or its only part.
+    ///
+    /// Raises RuntimeError when the chip database does not serve `part`, or serves several parts
+    /// and `part` is None.
+    #[pyo3(signature = (part = None))]
+    fn fasm_part(&self, part: Option<&str>) -> PyResult<&str> {
+        fasm::design_part(&self.ctx, part)
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 

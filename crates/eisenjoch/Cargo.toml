@@ -5,16 +5,18 @@ edition = "2021"
 description = "Rust reimplementation of nextpnr FPGA place-and-route"
 
 [features]
-test-utils = ["himbaechel-db/test-utils"]
+test-utils = ["eisenjoch-db/test-utils"]
 router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
-himbaechel-db = { workspace = true }
+fasm = { workspace = true }
+eisenjoch-db = { workspace = true }
 rustc-hash = { workspace = true }
 radsort = "0.1"
 regex = "1.13"
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 log = { workspace = true }
+num-bigint = "0.4.6"
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,16 +31,16 @@ ndarray = { workspace = true }
 lapjv = { workspace = true }
 faer = { version = "0.24", default-features = false, features = ["std", "sparse", "sparse-linalg", "rand", "npy"] }
 dyn-stack = { version = "0.13", features = ["alloc"] }
-ruststa = { git = "https://github.com/KelvinChung2000/RustSTA.git", rev = "8c1a72f5773fc1dc958855bbde17dffe7c773a41" }
+ruststa = { git = "https://github.com/KelvinChung2000/RustSTA.git", rev = "7926442ff273b7b59dd2ef62d09cce67d7a808ff" }
 pprof = { version = "0.15", optional = true }
 libc = { version = "0.2", optional = true }
-rusteda-core = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed0a8e6ecd3cf4b56586a26ab845e29e6e58ca56" }
+rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0256d752f451845228bfd23d82837008c5de849b" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 faer = { version = "0.24", default-features = false, features = ["rayon"] }
 
 [dev-dependencies]
-himbaechel-db = { workspace = true, features = ["test-utils"] }
+eisenjoch-db = { workspace = true, features = ["test-utils"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"

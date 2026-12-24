@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 
+use eisenjoch::chipdb::fasm_section::{
+    with_fasm_section, FasmSection, Feature, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
+};
 use eisenjoch::chipdb::testutil::make_test_chipdb;
-use eisenjoch::chipdb::ChipDb;
+use eisenjoch::chipdb::{BelId, ChipDb, PipId};
 use eisenjoch::common::IdString;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, PortType};
@@ -21,6 +24,121 @@ pub fn make_example_context() -> Context {
     let path = example_chipdb_path();
     let chipdb = ChipDb::load(&path).expect("failed to load example chipdb");
     Context::new(chipdb)
+}
+
+/// FASM names for each tile, pip and BEL of `chipdb`. Tile X3Y2 is `T3_2`, a pip is `source.sink`
+/// and a BEL has its own name as prefix.
+pub fn fasm_section_for(chipdb: &ChipDb) -> FasmSection {
+    let known_ids = (1..chipdb.num_constids() - chipdb.extra_constids().len())
+        .map(|index| constid(chipdb, index as i32))
+        .collect();
+    let tiles: Vec<Tile> = (0..chipdb.num_tiles())
+        .map(|tile| {
+            let (x, y) = chipdb.tile_xy(tile);
+            let name = format!("T{x}_{y}");
+            Tile {
+                tile_type: chipdb.tile_type_index(tile) as u32,
+                sites: (0..chipdb.tile_type(tile).bels.get().len())
+                    .map(|bel| {
+                        let bel = chipdb.bel_name(BelId::new(tile, bel as i32));
+                        format!("{name}.{bel}")
+                    })
+                    .collect(),
+                name,
+            }
+        })
+        .collect();
+    let tile_types = (0..chipdb.num_tile_types() as u32)
+        .map(|index| {
+            let tile = tiles.iter().position(|tile| tile.tile_type == index);
+            fasm_tile_type(
+                chipdb,
+                index,
+                tile.expect("each tile type has a tile") as i32,
+            )
+        })
+        .collect();
+    FasmSection {
+        known_ids,
+        parts: vec![chipdb.name().to_owned()],
+        tiles,
+        tile_types,
+    }
+}
+
+fn fasm_tile_type(chipdb: &ChipDb, index: u32, tile: i32) -> TileType {
+    let tile_type = chipdb.tile_type(tile);
+    let features: Vec<Feature> = (0..tile_type.pips.get().len())
+        .map(|pip| {
+            let pip = PipId::new(tile, pip as i32);
+            let source = chipdb.wire_name(chipdb.pip_src_tile_wire(pip));
+            let sink = chipdb.wire_name(chipdb.pip_dst_tile_wire(pip));
+            fasm_feature(
+                &format!("{source}.{sink}")
+                    .replace('[', "__")
+                    .replace(']', ""),
+                1,
+            )
+        })
+        .collect();
+    TileType {
+        chip_type: index,
+        pips: (0..features.len() as u32)
+            .map(|feature| {
+                Some(Pip {
+                    kind: PipKind::Programmable,
+                    elsewhere: false,
+                    through: None,
+                    feature: Some(feature),
+                    needs: vec![],
+                })
+            })
+            .collect(),
+        sites: (tile_type.bels.get().iter())
+            .map(|bel| Site {
+                site_type: constid(chipdb, bel.bel_type()),
+                prefix: Some(constid(chipdb, bel.name())),
+                pins: (bel.pins.get().iter())
+                    .map(|pin| Pin {
+                        name: constid(chipdb, pin.name()),
+                        wire: pin.wire() as u32,
+                        direction: match pin.dir() == PortType::In as i32 {
+                            true => PinDirection::Input,
+                            false => PinDirection::Output,
+                        },
+                        constant: None,
+                    })
+                    .collect(),
+                luts: vec![],
+                settings: vec![],
+            })
+            .collect(),
+        features,
+    }
+}
+
+pub fn fasm_feature(name: &str, width: u32) -> Feature {
+    Feature {
+        name: name.to_owned(),
+        width,
+        bits: vec![],
+    }
+}
+
+fn constid(chipdb: &ChipDb, index: i32) -> String {
+    (chipdb.constid_str(index).expect("a constid has a string")).to_owned()
+}
+
+/// A context on the database fixture `name`, with [`fasm_section_for`] it after `change`.
+pub fn context_with_fasm_names(name: &str, change: impl FnOnce(&mut FasmSection)) -> Context {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(path).expect("the fixture reads");
+    let mut section = fasm_section_for(&ChipDb::from_bytes(&bytes).expect("the fixture loads"));
+    change(&mut section);
+    let named = with_fasm_section(&bytes, &section).expect("the section fits the fixture");
+    Context::new(ChipDb::from_bytes(&named).expect("the named fixture loads"))
 }
 
 /// cell_0 drives `out_port` and cells 1..n read `in_port` on one net; no net when n < 2.

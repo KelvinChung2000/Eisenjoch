@@ -1,0 +1,99 @@
+use std::mem::offset_of;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eisenjoch_db::chipdb::*;
+use himbaechel_device::Device;
+use himbaechel_fixtures::source_first;
+use rstest::rstest;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../eisenjoch/tests/fixtures")
+        .join(name)
+}
+
+fn read_i32(bytes: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn target(bytes: &[u8], pointer: usize) -> usize {
+    pointer
+        .checked_add_signed(read_i32(bytes, pointer) as isize)
+        .unwrap()
+}
+
+/// The position of the FABulous chip extra data of a version 6 file.
+fn chip_extra(bytes: &[u8]) -> usize {
+    let tail = target(bytes, 0) + size_of::<ChipInfoPod>();
+    target(bytes, tail + offset_of!(ChipInfoTailPod, extra_data))
+}
+
+/// The position of the extra data of the first BEL with pin flags.
+fn bel_extra(bytes: &[u8]) -> usize {
+    let types = target(bytes, 0) + offset_of!(ChipInfoPod, tile_types);
+    let list_start = |list: usize| target(bytes, list);
+    let length = |list: usize| read_i32(bytes, list + offset_of!(RelSlice<u8>, length)) as usize;
+    (0..length(types))
+        .map(|index| list_start(types) + index * size_of::<TileTypePod>())
+        .map(|tile_type| tile_type + offset_of!(TileTypePod, bels))
+        .flat_map(|bels| (0..length(bels)).map(move |bel| (bels, bel)))
+        .map(|(bels, bel)| list_start(bels) + bel * size_of::<BelDataPod>())
+        .map(|bel| target(bytes, bel + offset_of!(BelDataPod, extra_data)))
+        .find(|extra| length(extra + offset_of!(BelExtraDataPod, pin_flags)) > 0)
+        .expect("a BEL has pin flags")
+}
+
+#[rstest]
+#[case::lc("X1Y1", "A", "FABULOUS_LC")]
+#[case::io("X0Y1", "B", "IO_1_bidirectional_frame_config_pass")]
+#[case::compiled_in_type("X0Y0", "GND_DRV", "GND_DRV")]
+fn fabulous_chipdb_resolves_compiled_in_constids(
+    #[case] tile: &str,
+    #[case] bel: &str,
+    #[case] bel_type: &str,
+) {
+    let path = fixture("fabulous.bin");
+    let bytes = std::fs::read(&path).expect("FABulous fixture");
+    for db in [ChipDb::load(&path), ChipDb::from_bytes(&bytes)] {
+        let db = db.expect("FABulous chipdb loads with its compiled-in constids");
+        let found = db
+            .bels()
+            .find(|&b| db.tile_name(b.tile()) == tile && db.bel_name(b) == bel)
+            .unwrap_or_else(|| panic!("{tile}/{bel} exists"));
+        assert_eq!(db.bel_type(found), bel_type);
+    }
+}
+
+#[rstest]
+#[case::packing_rules(
+    "chip_extra.packing_rules",
+    |b: &[u8]| chip_extra(b) + offset_of!(ChipExtraDataPod, packing_rules)
+)]
+#[case::pin_flags(
+    "bel_extra.pin_flags",
+    |b: &[u8]| bel_extra(b) + offset_of!(BelExtraDataPod, pin_flags)
+)]
+fn fabulous_records_outside_the_file_are_rejected(
+    #[case] name: &str,
+    #[case] list: fn(&[u8]) -> usize,
+) {
+    let mut bytes = std::fs::read(fixture("fabulous_cgra.bin")).expect("FABulous fixture");
+    let length = list(&bytes) + offset_of!(RelSlice<u8>, length);
+    bytes[length..length + 4].copy_from_slice(&i32::MAX.to_le_bytes());
+    let error = ChipDb::from_bytes(&bytes).expect_err("a corrupt chipdb must not load");
+    assert!(
+        matches!(&error, ChipDbError::Malformed { field, .. } if field.to_string() == name),
+        "{error}"
+    );
+}
+
+#[test]
+fn chipdb_shares_the_database_of_a_device() {
+    let device = Device::from_bytes(&source_first::file(FormatVersion::V6)).expect("a device");
+    let db = ChipDb::try_from(Arc::clone(device.chipdb())).expect("Eisenjoch reads the device");
+    assert!(std::ptr::eq::<himbaechel_chipdb::chipdb::ChipDb>(
+        &*db,
+        &**device.chipdb()
+    ));
+}
