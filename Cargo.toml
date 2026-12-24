@@ -31,7 +31,7 @@ derive_more = { version = "2.1.1", features = ["add", "debug", "display", "eq"] 
 indexmap = "2.15.0"
 eisenjoch = { path = "crates/eisenjoch" }
 eisenjoch-db = { path = "crates/eisenjoch-db" }
-fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
+fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fasm-toolkit", branch = "master" }
 himbaechel-chipdb = { path = "crates/himbaechel-chipdb" }
 himbaechel-device = { path = "crates/himbaechel-device" }
 himbaechel-fixtures = { path = "crates/himbaechel-fixtures" }

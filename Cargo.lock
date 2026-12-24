@@ -555,8 +555,9 @@ dependencies = [
 [[package]]
 name = "fasm-toolkit"
 version = "0.1.3"
-source = "git+https://github.com/KelvinChung2000/fasm-toolkit?rev=6d606926fdd8c482be6bad71ace81ad8bb3aef4a#6d606926fdd8c482be6bad71ace81ad8bb3aef4a"
+source = "git+https://github.com/KelvinChung2000/fasm-toolkit?branch=master#56f3ab75180afb686d694ef6236359eb56614afa"
 dependencies = [
+ "itertools",
  "num-bigint",
  "thiserror 2.0.18",
  "winnow",
@@ -916,6 +917,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+dependencies = [
+ "either",
 ]
 
 [[package]]
