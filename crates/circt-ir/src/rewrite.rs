@@ -202,6 +202,10 @@ impl<'m> Rewriter<'m> {
     }
 
     /// The constant `value` modulo 2 to the power of `width`.
+    pub(crate) fn wire(&self, value: Value<'m>) -> Value<'m> {
+        self.value("hw.wire", &[value], value.raw_type(self.api), &[])
+    }
+
     pub(crate) fn constant(&self, width: u32, value: &BigUint) -> Value<'m> {
         let mut words = (value % (BigUint::from(1_u8) << width)).to_u64_digits();
         words.resize(width.div_ceil(64).max(1) as usize, 0);

@@ -12,8 +12,11 @@ use crate::lower::lower;
 use crate::operation::{Location, Operation};
 use crate::pass::{split_pipeline, PipelineElement, Unit};
 use crate::residue::Residues;
+use crate::rewrite::rewrite_module;
 use crate::target::{Resources, TargetCosts};
-use crate::view::{Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
+use crate::view::{
+    Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind, Register, ResetKind,
+};
 use crate::{sv_elab, Circt, Error};
 
 const EXPORT_PIPELINE: &str = "lower-comb,lower-seq-firmem,\
@@ -190,6 +193,7 @@ impl Module<'_> {
     /// Lowers the module to SystemVerilog, which consumes it.
     pub fn export_verilog(self) -> Result<String, Error> {
         link_memory_ports_in_block_order(self.raw.operation());
+        separate_registers_from_their_resets(self.raw.operation());
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
         let mut exported = false;
@@ -274,6 +278,34 @@ struct PassManager {
 impl Drop for PassManager {
     fn drop(&mut self) {
         unsafe { (self.api.mlirPassManagerDestroy)(self.raw) };
+    }
+}
+
+/// CIRCT's lowering of an asynchronous reset keeps the values that it reads after
+/// it replaced the register that makes them. A wire outlives the register.
+fn separate_registers_from_their_resets(design: Operation<'_>) {
+    for module in HwModule::defined_in(design) {
+        let operations: Vec<_> = module.operation().body().collect();
+        rewrite_module(module, |rewriter| {
+            for operation in operations {
+                let Some(OpKind::Register(Register {
+                    reset: Some(reset), ..
+                })) = OpKind::read(operation)
+                else {
+                    continue;
+                };
+                if reset.kind != ResetKind::Asynchronous {
+                    continue;
+                }
+                for (index, value) in operation.operands().into_iter().enumerate().skip(2) {
+                    let source = value.defining_operation(operation.api);
+                    if let Some(OpKind::Register(_)) = source.and_then(OpKind::read) {
+                        rewriter.insert_before(operation, operation);
+                        operation.set_operand(index, rewriter.wire(value));
+                    }
+                }
+            }
+        });
     }
 }
 

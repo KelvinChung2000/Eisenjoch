@@ -473,6 +473,26 @@ const ADDER: &str = "hw.module @top(in %d : i4, in %clk : !seq.clock, out q : i4
     hw.output %q : i4
 }";
 
+#[rstest]
+#[case::reset("reg s; always @(posedge c or posedge s) if (s) q <= 0; else q <= d; always @(posedge c) s <= r;")]
+#[case::value("reg [3:0] s; always @(posedge c or posedge r) if (r) q <= s; else q <= d; always @(posedge c) s <= d;")]
+#[case::both_ways(
+    "reg s; always @(posedge c or posedge s) if (s) q <= 0; else q <= d;
+    always @(posedge c or posedge q[0]) if (q[0]) s <= 0; else s <= r;"
+)]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
+fn export_reads_a_reset_from_another_register(#[case] body: &str) {
+    let context = Context::new(circt(), xc7a100t());
+    let ports = "input c, input r, input [3:0] d, output reg [3:0] q";
+    let module = import_top(&context, ports, body).unwrap();
+    let verilog = module.export_verilog().unwrap();
+    assert_eq!(
+        verilog.matches("or posedge").count(),
+        body.matches("or posedge").count(),
+        "{verilog}"
+    );
+}
+
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn passes_change_the_module() {
