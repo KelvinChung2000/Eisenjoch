@@ -26,6 +26,22 @@ hw.module @late_select_with_slack(in %a : i8, in %b : i8, in %c : i8, out y : i8
   hw.output %2, %slow : i8, i8
 }
 
+// CHECK-LABEL: hw.module @late_select_near_the_slowest_path(
+// CHECK:      [[KEEP:%.+]] = comb.icmp ult %a, %c : i8
+// CHECK-NEXT: [[DIFFERENCE:%.+]] = comb.sub %a, %b : i8
+// CHECK-NEXT: comb.mux [[KEEP]], %a, [[DIFFERENCE]] : i8
+hw.module @late_select_near_the_slowest_path(in %a : i8, in %b : i8, in %c : i8, out y : i8, out slow : i8) {
+  %p = comb.add %a, %b : i8
+  %q = comb.xor %p, %a : i8
+  %r = comb.add %q, %b : i8
+  %s = comb.xor %r, %a : i8
+  %slow = comb.add %s, %b : i8
+  %0 = comb.icmp ult %a, %c : i8
+  %1 = comb.sub %a, %b : i8
+  %2 = comb.mux %0, %a, %1 : i8
+  hw.output %2, %slow : i8, i8
+}
+
 // CHECK-LABEL: hw.module @two_rewrites_do_not_share_slack(
 // CHECK-DAG:  comb.icmp ult %a, %c : i8
 // CHECK-DAG:  comb.mux {{.+}} : i8
@@ -33,17 +49,17 @@ hw.module @late_select_with_slack(in %a : i8, in %b : i8, in %c : i8, out y : i8
 // CHECK-NOT:  comb.mux
 // CHECK-NOT:  comb.and
 // CHECK:      hw.output
-hw.module @two_rewrites_do_not_share_slack(in %a : i8, in %b : i8, in %c : i8, in %d : i8, in %e : i8, in %f : i8, out y : i8, out slow : i8) {
-  %p = comb.mul %e, %f : i8
-  %q = comb.xor %p, %e : i8
-  %slow = comb.add %q, %f : i8
+hw.module @two_rewrites_do_not_share_slack(in %a : i8, in %b : i8, in %c : i8, in %d : i8, in %e : i32, in %f : i32, out y : i8, out slow : i32) {
+  %p = comb.mul %e, %f : i32
+  %q = comb.xor %p, %e : i32
+  %slow = comb.add %q, %f : i32
   %0 = comb.icmp ult %a, %c : i8
   %1 = comb.sub %a, %b : i8
   %2 = comb.mux %0, %a, %1 : i8
   %3 = comb.icmp ult %2, %d : i8
   %4 = comb.sub %2, %d : i8
   %5 = comb.mux %3, %2, %4 : i8
-  hw.output %5, %slow : i8, i8
+  hw.output %5, %slow : i8, i32
 }
 
 // CHECK-LABEL: hw.module @chain_of_gates_gives_no_slack(

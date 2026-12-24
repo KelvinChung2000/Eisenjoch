@@ -13,8 +13,12 @@ use crate::target::{Picoseconds, TargetCosts};
 use crate::view::{HwModule, OpKind, Predicate};
 use crate::word::Word;
 
-/// The timing of a module that rewrites change. Its slowest path at the start is
-/// the limit for all others. A module where a path closes on itself has no slack.
+/// The mean error of the estimates against mapped delay, as a part of the delay.
+const MODEL_ERROR: f64 = 1.0 / 6.0;
+
+/// The timing of a module that rewrites change. The limit for the paths that they
+/// delay is the slowest path at the start, less the model error. A module where a
+/// path closes on itself has no slack.
 pub(crate) struct Slack<'c, 'm> {
     graph: Graph<'c, 'm>,
     /// The products that use DSPs.
@@ -61,7 +65,8 @@ impl<'c, 'm> Slack<'c, 'm> {
         let paths = Paths::through(graph);
         let in_dsps = paths.fastest_choice();
         let signals = paths.signals(&in_dsps);
-        let limit = paths.slowest(&in_dsps).overall();
+        let slowest = paths.slowest(&in_dsps).overall();
+        let limit = slowest.scaled(1.0 - MODEL_ERROR);
         let graph = paths.graph;
         let mut slack = Self {
             graph,
@@ -157,8 +162,8 @@ impl<'c, 'm> Slack<'c, 'm> {
         self.graph.delays.block(inputs, self.graph.shift(width))
     }
 
-    /// Whether the results of the ops may arrive at these times instead, so that no
-    /// path that becomes slower misses the limit.
+    /// Whether the results of the ops may arrive at these times instead. The slowest
+    /// path that changes may then not get slower, or has to stay within the limit.
     pub(crate) fn allows(&self, replaced: &[(Operation<'m>, Arrival)]) -> bool {
         let delays = &self.graph.delays;
         let replaced: HashMap<_, _> = replaced
@@ -177,21 +182,16 @@ impl<'c, 'm> Slack<'c, 'm> {
                 !signal.arrival.is_later_than(arrival)
             });
         }
-        let is_end = |id: &NodeId| self.graph.nodes[id.0].is_end();
-        let is_in_time = |id: &NodeId, signal: &Signal| {
-            let before = self.graph.settled(self.signals[id.0]);
-            self.graph.settled(*signal) <= self.limit.max(before)
-        };
-        let ends_in_time = replaced
+        let readers = replaced.keys().flat_map(|id| &self.readers[id.0]);
+        let changed = self.propagate(readers.copied().collect(), &replaced);
+        let ends = changed
             .iter()
-            .filter(|(id, _)| self.readers[id.0].iter().any(is_end))
-            .all(|(id, signal)| is_in_time(id, signal));
-        ends_in_time && {
-            let readers = replaced.keys().flat_map(|id| &self.readers[id.0]);
-            let changed = self.propagate(readers.copied().collect(), &replaced);
-            let mut ends = changed.iter().filter(|(id, _)| is_end(id));
-            ends.all(|(id, signal)| is_in_time(id, signal))
-        }
+            .filter(|(id, _)| self.graph.nodes[id.0].is_end());
+        let arrivals = ends.map(|(id, after)| (self.signals[id.0], *after));
+        let (before, after): (Vec<_>, Vec<_>) = arrivals
+            .map(|(before, after)| (self.graph.settled(before), self.graph.settled(after)))
+            .unzip();
+        after.into_iter().max() <= before.into_iter().chain([self.limit]).max()
     }
 
     /// Takes in a rewrite that made the ops `made`, drivers first, and gave `values`
