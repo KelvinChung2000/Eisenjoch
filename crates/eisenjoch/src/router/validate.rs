@@ -1,424 +1,348 @@
-//! Post-route checks: validate every routed net against the cell netlist, find
-//! wires that more than one net claims, and diagnose a net no search can route.
+//! Post-route checks of every routed net against the cell netlist and the context's bindings.
 
 use crate::chipdb::{ChipDb, PipId, WireId};
+use crate::common::PlaceStrength;
 use crate::context::{Context, Net, PinWireFault};
-use crate::netlist::{CellId, NetId};
+use crate::netlist::{CellId, CellPin, NetId};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 
-use super::search::astar::AStarExit;
-use super::search::query::{astar_route_with_trace, MazeQuery};
+use super::net::collect_routable_nets;
+use super::RouterError;
 
 /// [`validate_nets`] over every net with a driver and a user.
-pub fn validate_all_routed(ctx: &Context) -> Result<(), super::RouterError> {
-    validate_nets(ctx, &super::net::collect_routable_nets(ctx))
+pub fn validate_all_routed(ctx: &Context) -> Result<(), RouterError> {
+    validate_nets(ctx, &collect_routable_nets(ctx))
 }
 
-/// Checks that the tree of each of `nets` with a driver and a user is bound to it, lists
-/// each pip under the wire it drives, holds every pip the context binds to the net and no
-/// second driver of a wire, reaches every sink from the driver through parent PIPs without
-/// cycles, and shares no wire or PIP with another of `nets`. Collects all failures (a few
-/// examples per category) into one
-/// [`RouterError::ValidationFailed`](super::RouterError::ValidationFailed) rather than stopping at the first.
-pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterError> {
-    const MAX_EXAMPLES: usize = 10;
-
-    struct Bucket {
-        total: usize,
-        examples: Vec<String>,
-    }
-
-    impl Bucket {
-        fn new() -> Self {
-            Self {
-                total: 0,
-                examples: Vec::new(),
-            }
-        }
-
-        fn add(&mut self, msg: impl FnOnce() -> String) {
-            self.total += 1;
-            if self.examples.len() < MAX_EXAMPLES {
-                self.examples.push(msg());
-            }
-        }
-
-        fn append(&self, out: &mut String, label: &str) {
-            if self.total == 0 {
-                return;
-            }
-            out.push_str(&format!("  {} ({} total", label, self.total));
-            if self.total > self.examples.len() {
-                out.push_str(&format!(", showing first {})\n", self.examples.len()));
-            } else {
-                out.push_str(")\n");
-            }
-            for ex in &self.examples {
-                out.push_str("    - ");
-                out.push_str(ex);
-                out.push('\n');
-            }
-        }
-    }
-
-    let mut source_not_in_tree = Bucket::new();
-    let mut unplaced_driver = Bucket::new();
-    let mut unplaced_user = Bucket::new();
-    let mut missing_source_wire = Bucket::new();
-    let mut missing_sink_wire = Bucket::new();
-    let mut sink_not_in_tree = Bucket::new();
-    let mut disconnected_sink = Bucket::new();
-    let mut wire_conflict = Bucket::new();
-    let mut pip_conflict = Bucket::new();
-    let mut wire_binding_mismatch = Bucket::new();
-    let mut pip_binding_mismatch = Bucket::new();
-    let mut unavailable_pip = Bucket::new();
-    let mut prohibited_wire = Bucket::new();
-    let mut pip_drives_another_wire = Bucket::new();
-    let mut unlisted_bound_pip = Bucket::new();
-    let mut wire_driven_twice = Bucket::new();
-
+/// Checks that the tree of each of `nets` with a driver and a user is bound to it, matches the
+/// pips the context binds to the net, reaches every sink from the driver without cycles and
+/// shares no wire or pip with another of `nets`. Collects every failure into one
+/// [`RouterError::ValidationFailed`], with a few examples per category.
+pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), RouterError> {
+    let mut report = Report::default();
     let mut wire_claims: FxHashMap<WireId, Vec<NetId>> = FxHashMap::default();
     let mut pip_claims: FxHashMap<PipId, Vec<NetId>> = FxHashMap::default();
-
-    let chipdb = ctx.chipdb();
-
     for &net_idx in nets {
         let net = ctx.net(net_idx);
-        if !net.is_alive() || !net.has_driver() || net.num_users() == 0 {
+        if !net.is_alive() || net.num_users() == 0 {
             continue;
         }
-
-        let net_name = ctx.name_of(net.name_id()).to_owned();
-
-        for (&wire, pm) in net.wires() {
+        let Some(driver) = net.driver_cell_port() else {
+            continue;
+        };
+        for (&wire, entry) in net.wires() {
             wire_claims.entry(wire).or_default().push(net_idx);
-            if ctx.is_wire_prohibited(wire) {
-                let wn = chipdb.wire_name(wire).to_owned();
-                prohibited_wire
-                    .add(|| format!("net '{net_name}' binds prohibited wire {wn} ({wire})"));
-            }
-            match ctx.wire_binding(wire) {
-                Some((owner, _)) if owner == net_idx => {}
-                Some((owner, _)) => {
-                    let other = ctx.name_of(ctx.net(owner).name_id()).to_owned();
-                    let wn = chipdb.wire_name(wire).to_owned();
-                    wire_binding_mismatch.add(|| {
-                        format!(
-                            "net '{net_name}' lists wire {wn} ({wire}) but wire is bound to net '{other}'",
-                        )
-                    });
-                }
-                None => {
-                    let wn = chipdb.wire_name(wire).to_owned();
-                    wire_binding_mismatch.add(|| {
-                        format!("net '{net_name}' lists wire {wn} ({wire}) but wire is unbound",)
-                    });
-                }
-            }
-            if let Some(pip) = pm.pip {
+            if let Some(pip) = entry.pip {
                 pip_claims.entry(pip).or_default().push(net_idx);
-                let driven = chipdb.pip_dst_wire(pip);
-                if driven != wire {
-                    let (wn, dn) = (chipdb.wire_name(wire), chipdb.wire_name(driven));
-                    pip_drives_another_wire.add(|| {
-                        format!(
-                            "net '{net_name}' lists wire {wn} ({wire}) through pip {pip}, which drives wire {dn} ({driven})",
-                        )
-                    });
-                }
-                if !ctx.check_pip_avail(pip) {
-                    unavailable_pip.add(|| format!("net '{net_name}' uses unavailable pip {pip}"));
-                }
-                match ctx.pip_binding(pip) {
-                    Some((owner, _)) if owner == net_idx => {}
-                    Some((owner, _)) => {
-                        let other = ctx.name_of(ctx.net(owner).name_id()).to_owned();
-                        pip_binding_mismatch.add(|| {
-                            format!(
-                                "net '{net_name}' lists pip {pip} but pip is bound to net '{other}'",
-                            )
-                        });
-                    }
-                    None => {
-                        pip_binding_mismatch
-                            .add(|| format!("net '{net_name}' lists pip {pip} but pip is unbound"));
-                    }
-                }
             }
+            check_tree_wire(ctx, net_idx, wire, entry.pip, &mut report);
         }
+        check_connections(ctx, &net, driver, &mut report);
+    }
+    check_bound_pips(ctx, nets, &mut report);
 
-        let driver = net
-            .driver_cell_port()
-            .expect("has_driver already checked above");
-        let driver_cell = ctx.cell(driver.cell);
-        let source_wire = match ctx.cell_pin_wire(driver) {
+    let chipdb = ctx.chipdb();
+    report_shared(
+        ctx,
+        Issue::WireConflict,
+        &wire_claims,
+        &mut report,
+        |wire| format!("wire {} ({wire})", chipdb.wire_name(wire)),
+    );
+    report_shared(ctx, Issue::PipConflict, &pip_claims, &mut report, |pip| {
+        format!("pip {pip}")
+    });
+    report.finish()
+}
+
+/// A category of failure, in the order the report lists them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::IntoStaticStr)]
+enum Issue {
+    #[strum(serialize = "nets with unplaced driver cell")]
+    UnplacedDriver,
+    #[strum(serialize = "nets with unplaced user cell")]
+    UnplacedUser,
+    #[strum(serialize = "driver BEL pins with no wire")]
+    MissingSourceWire,
+    #[strum(serialize = "user BEL pins with no wire")]
+    MissingSinkWire,
+    #[strum(serialize = "nets whose source wire is not in the routing tree")]
+    SourceNotInTree,
+    #[strum(serialize = "sink wires missing from the routing tree")]
+    SinkNotInTree,
+    #[strum(serialize = "sinks not connected back to the source")]
+    DisconnectedSink,
+    #[strum(serialize = "wires claimed by more than one net")]
+    WireConflict,
+    #[strum(serialize = "pips claimed by more than one net")]
+    PipConflict,
+    #[strum(serialize = "wires listed in a net but not bound to it in the context")]
+    WireBindingMismatch,
+    #[strum(serialize = "pips listed in a net but not bound to it in the context")]
+    PipBindingMismatch,
+    #[strum(serialize = "pips the arch makes unavailable in the current placement")]
+    UnavailablePip,
+    #[strum(serialize = "wires a PCF prohibits")]
+    ProhibitedWire,
+    #[strum(serialize = "listed pips that drive another wire")]
+    PipDrivesAnotherWire,
+    #[strum(serialize = "pips bound to a net in the context but not listed in its tree")]
+    UnlistedBoundPip,
+    #[strum(serialize = "wires a net drives through two pips")]
+    WireDrivenTwice,
+}
+
+#[derive(Default)]
+struct Bucket {
+    total: usize,
+    examples: Vec<String>,
+}
+
+#[derive(Default)]
+struct Report {
+    buckets: BTreeMap<Issue, Bucket>,
+}
+
+impl Report {
+    const MAX_EXAMPLES: usize = 10;
+
+    fn add(&mut self, issue: Issue, example: impl FnOnce() -> String) {
+        let bucket = self.buckets.entry(issue).or_default();
+        bucket.total += 1;
+        if bucket.examples.len() < Self::MAX_EXAMPLES {
+            bucket.examples.push(example());
+        }
+    }
+
+    fn finish(self) -> Result<(), RouterError> {
+        if self.buckets.is_empty() {
+            return Ok(());
+        }
+        let total: usize = self.buckets.values().map(|bucket| bucket.total).sum();
+        let mut lines = vec![format!("Routing validation failed ({total} issues):")];
+        for (issue, Bucket { total, examples }) in self.buckets {
+            let label: &str = issue.into();
+            let shown = if total > examples.len() {
+                format!(", showing first {}", examples.len())
+            } else {
+                String::new()
+            };
+            lines.push(format!("  {label} ({total} total{shown})"));
+            lines.extend(examples.iter().map(|example| format!("    - {example}")));
+        }
+        Err(RouterError::ValidationFailed(lines.join("\n") + "\n"))
+    }
+}
+
+fn check_tree_wire(
+    ctx: &Context,
+    net: NetId,
+    wire: WireId,
+    pip: Option<PipId>,
+    report: &mut Report,
+) {
+    let chipdb = ctx.chipdb();
+    let net_name = ctx.net(net).name();
+    let wire_name = chipdb.wire_name(wire);
+    let mismatch = |binding: Option<(NetId, PlaceStrength)>| match binding {
+        Some((owner, _)) if owner == net => None,
+        Some((owner, _)) => Some(format!("bound to net '{}'", ctx.net(owner).name())),
+        None => Some("unbound".to_owned()),
+    };
+    if ctx.is_wire_prohibited(wire) {
+        report.add(Issue::ProhibitedWire, || {
+            format!("net '{net_name}' binds prohibited wire {wire_name} ({wire})")
+        });
+    }
+    if let Some(state) = mismatch(ctx.wire_binding(wire)) {
+        report.add(Issue::WireBindingMismatch, || {
+            format!("net '{net_name}' lists wire {wire_name} ({wire}) but wire is {state}")
+        });
+    }
+    let Some(pip) = pip else {
+        return;
+    };
+    let driven = chipdb.pip_dst_wire(pip);
+    if driven != wire {
+        report.add(Issue::PipDrivesAnotherWire, || {
+            format!(
+                "net '{net_name}' lists wire {wire_name} ({wire}) through pip {pip}, which drives wire {} ({driven})",
+                chipdb.wire_name(driven)
+            )
+        });
+    }
+    if !ctx.check_pip_avail(pip) {
+        report.add(Issue::UnavailablePip, || {
+            format!("net '{net_name}' uses unavailable pip {pip}")
+        });
+    }
+    if let Some(state) = mismatch(ctx.pip_binding(pip)) {
+        report.add(Issue::PipBindingMismatch, || {
+            format!("net '{net_name}' lists pip {pip} but pip is {state}")
+        });
+    }
+}
+
+fn check_connections(ctx: &Context, net: &Net<'_>, driver: CellPin, report: &mut Report) {
+    let chipdb = ctx.chipdb();
+    let net_name = net.name();
+    let pin_of = |pin: CellPin| {
+        let cell = ctx.cell(pin.cell).name();
+        format!("cell '{cell}' pin '{}'", ctx.name_of(pin.port))
+    };
+    let pin_without_wire = |pin: CellPin| {
+        let bel = placement_name(ctx, pin.cell);
+        format!(
+            "BEL '{bel}' has no wire for pin '{}'",
+            ctx.name_of(pin.port)
+        )
+    };
+    let source_wire = match ctx.cell_pin_wire(driver) {
+        Ok(wire) => wire,
+        Err(PinWireFault::Unplaced) => {
+            return report.add(Issue::UnplacedDriver, || {
+                format!("net '{net_name}': driver {} is not placed", pin_of(driver))
+            });
+        }
+        Err(PinWireFault::NoWire) => {
+            return report.add(Issue::MissingSourceWire, || {
+                format!("net '{net_name}': driver {}", pin_without_wire(driver))
+            });
+        }
+    };
+    if !net.wires().contains_key(&source_wire) {
+        report.add(Issue::SourceNotInTree, || {
+            format!(
+                "net '{net_name}': source wire {} ({source_wire}) not present in routing tree (tree has {} wires)",
+                chipdb.wire_name(source_wire),
+                net.wires().len()
+            )
+        });
+    }
+    for &user in net.users().iter().filter(|user| user.is_valid()) {
+        let sink_wire = match ctx.cell_pin_wire(user) {
             Ok(wire) => wire,
             Err(PinWireFault::Unplaced) => {
-                let cell_name = driver_cell.name().to_owned();
-                let port_name = ctx.name_of(driver.port).to_owned();
-                unplaced_driver.add(|| {
-                    format!(
-                        "net '{net_name}': driver cell '{cell_name}' pin '{port_name}' is not placed",
-                    )
+                report.add(Issue::UnplacedUser, || {
+                    format!("net '{net_name}': user {} is not placed", pin_of(user))
                 });
                 continue;
             }
             Err(PinWireFault::NoWire) => {
-                let bel_name = placement_name(ctx, driver.cell);
-                let port_name = ctx.name_of(driver.port).to_owned();
-                missing_source_wire.add(|| {
-                    format!(
-                        "net '{net_name}': driver BEL '{bel_name}' has no wire for pin '{port_name}'",
-                    )
+                report.add(Issue::MissingSinkWire, || {
+                    format!("net '{net_name}': user {}", pin_without_wire(user))
                 });
                 continue;
             }
         };
-        // Wires are canonical: a node is in the tree under exactly one id.
-        let source_in_tree = net.wires().contains_key(&source_wire);
-        if !source_in_tree {
-            let sn = chipdb.wire_name(source_wire).to_owned();
-            let wires_len = net.wires().len();
-            source_not_in_tree.add(|| {
-                format!(
-                    "net '{net_name}': source wire {sn} ({source_wire}) not present in routing tree (tree has {wires_len} wires)",
-                )
+        let sink = || {
+            format!(
+                "net '{net_name}': sink wire {} ({sink_wire}) for {}",
+                chipdb.wire_name(sink_wire),
+                pin_of(user)
+            )
+        };
+        if !net.wires().contains_key(&sink_wire) {
+            report.add(Issue::SinkNotInTree, || {
+                format!("{} not in routing tree", sink())
+            });
+        } else if let Err(cause) = climb_to_source(chipdb, net, sink_wire, source_wire) {
+            report.add(Issue::DisconnectedSink, || {
+                format!("{} not connected to source ({cause})", sink())
             });
         }
-
-        for user in net.users() {
-            if !user.is_valid() {
-                continue;
-            }
-            let user_cell = ctx.cell(user.cell);
-            let sink_wire = match ctx.cell_pin_wire(*user) {
-                Ok(wire) => wire,
-                Err(PinWireFault::Unplaced) => {
-                    let cell_name = user_cell.name().to_owned();
-                    let port_name = ctx.name_of(user.port).to_owned();
-                    unplaced_user.add(|| {
-                        format!(
-                            "net '{net_name}': user cell '{cell_name}' pin '{port_name}' is not placed",
-                        )
-                    });
-                    continue;
-                }
-                Err(PinWireFault::NoWire) => {
-                    let bel_name = placement_name(ctx, user.cell);
-                    let port_name = ctx.name_of(user.port).to_owned();
-                    missing_sink_wire.add(|| {
-                        format!(
-                            "net '{net_name}': user BEL '{bel_name}' has no wire for pin '{port_name}'",
-                        )
-                    });
-                    continue;
-                }
-            };
-            let sink_in_tree = net.wires().contains_key(&sink_wire);
-            if !sink_in_tree {
-                let sn = chipdb.wire_name(sink_wire).to_owned();
-                let cell_name = user_cell.name().to_owned();
-                let port_name = ctx.name_of(user.port).to_owned();
-                sink_not_in_tree.add(|| {
-                    format!(
-                        "net '{net_name}': sink wire {sn} ({sink_wire}) for cell '{cell_name}' pin '{port_name}' not in routing tree",
-                    )
-                });
-                continue;
-            }
-
-            let source_const_value = chipdb.wire_info(source_wire).const_value;
-            let mut cur = sink_wire;
-            let mut seen: FxHashSet<WireId> = FxHashSet::default();
-            let mut reached_source = false;
-            let mut cause = "reached a wire with no parent pip";
-            loop {
-                if cur == source_wire {
-                    reached_source = true;
-                    break;
-                }
-                if is_tied_const_anchor(chipdb, &net, cur, source_const_value) {
-                    reached_source = true;
-                    break;
-                }
-                if !seen.insert(cur) {
-                    cause = "cycle detected in parent-pip chain";
-                    break;
-                }
-                let Some(pm) = net.wires().get(&cur) else {
-                    cause = "parent chain left the routing tree";
-                    break;
-                };
-                let Some(parent_pip) = pm.pip else {
-                    cause = "reached a wire with no parent pip before hitting the source";
-                    break;
-                };
-                cur = chipdb.pip_src_wire(parent_pip);
-            }
-            if !reached_source {
-                let sn = chipdb.wire_name(sink_wire).to_owned();
-                let cell_name = user_cell.name().to_owned();
-                let port_name = ctx.name_of(user.port).to_owned();
-                let cause = cause.to_owned();
-                disconnected_sink.add(|| format!(
-                    "net '{net_name}': sink wire {sn} ({sink_wire}) for cell '{cell_name}' pin '{port_name}' not connected to source ({cause})",
-                ));
-            }
-        }
     }
+}
 
+/// Follows parent pips from `sink_wire`. A constant net's chain may end at any tile's tied wire
+/// with the driver's `const_value`, not only at `source_wire`.
+fn climb_to_source(
+    chipdb: &ChipDb,
+    net: &Net<'_>,
+    sink_wire: WireId,
+    source_wire: WireId,
+) -> Result<(), &'static str> {
+    let const_value = chipdb.wire_info(source_wire).const_value;
+    let mut seen: FxHashSet<WireId> = FxHashSet::default();
+    let mut wire = sink_wire;
+    while wire != source_wire {
+        let entry = net.wires().get(&wire);
+        if entry.is_some() && const_value != 0 && chipdb.wire_info(wire).const_value == const_value
+        {
+            break;
+        }
+        if !seen.insert(wire) {
+            return Err("cycle detected in parent-pip chain");
+        }
+        let parent = entry.ok_or("parent chain left the routing tree")?.pip;
+        let pip = parent.ok_or("reached a wire with no parent pip before hitting the source")?;
+        wire = chipdb.pip_src_wire(pip);
+    }
+    Ok(())
+}
+
+fn check_bound_pips(ctx: &Context, nets: &[NetId], report: &mut Report) {
+    let chipdb = ctx.chipdb();
     let checked: FxHashSet<NetId> = nets.iter().copied().collect();
     let mut drivers: FxHashMap<(NetId, WireId), Vec<PipId>> = FxHashMap::default();
-    for (pip, net_idx, _) in ctx.bound_pips() {
-        if !checked.contains(&net_idx) {
+    for (pip, net, _) in ctx.bound_pips() {
+        if !checked.contains(&net) {
             continue;
         }
         let wire = chipdb.pip_dst_wire(pip);
-        drivers.entry((net_idx, wire)).or_default().push(pip);
-        let listed = ctx.net(net_idx).wires().get(&wire).and_then(|pm| pm.pip);
+        drivers.entry((net, wire)).or_default().push(pip);
+        let listed = ctx.net(net).wires().get(&wire).and_then(|entry| entry.pip);
         if listed != Some(pip) {
-            let net_name = ctx.name_of(ctx.net(net_idx).name_id()).to_owned();
-            let wn = chipdb.wire_name(wire).to_owned();
-            unlisted_bound_pip.add(|| {
+            report.add(Issue::UnlistedBoundPip, || {
                 format!(
-                    "net '{net_name}' binds pip {pip} into wire {wn} ({wire}), but its tree lists {listed:?} there",
+                    "net '{}' binds pip {pip} into wire {} ({wire}), but its tree lists {listed:?} there",
+                    ctx.net(net).name(),
+                    chipdb.wire_name(wire)
                 )
             });
         }
     }
-    for ((net_idx, wire), pips) in &drivers {
-        if pips.len() <= 1 {
-            continue;
-        }
-        let net_name = ctx.name_of(ctx.net(*net_idx).name_id()).to_owned();
-        let wn = chipdb.wire_name(*wire).to_owned();
-        wire_driven_twice.add(|| {
+    for ((net, wire), pips) in drivers.iter().filter(|(_, pips)| pips.len() > 1) {
+        report.add(Issue::WireDrivenTwice, || {
             format!(
-                "net '{}' binds {} pips that drive wire {} ({}): {:?}",
-                net_name,
+                "net '{}' binds {} pips that drive wire {} ({wire}): {pips:?}",
+                ctx.net(*net).name(),
                 pips.len(),
-                wn,
-                wire,
-                pips,
+                chipdb.wire_name(*wire)
             )
         });
     }
-
-    for (&wire, owners) in &wire_claims {
-        if owners.len() <= 1 {
-            continue;
-        }
-        let wn = chipdb.wire_name(wire).to_owned();
-        let sample: Vec<String> = owners
-            .iter()
-            .take(3)
-            .map(|&n| ctx.name_of(ctx.net(n).name_id()).to_owned())
-            .collect();
-        let more = if owners.len() > sample.len() {
-            ", ..."
-        } else {
-            ""
-        };
-        wire_conflict.add(|| {
-            format!(
-                "wire {} ({}) claimed by {} nets: {}{}",
-                wn,
-                wire,
-                owners.len(),
-                sample.join(", "),
-                more,
-            )
-        });
-    }
-    for (&pip, owners) in &pip_claims {
-        if owners.len() <= 1 {
-            continue;
-        }
-        let sample: Vec<String> = owners
-            .iter()
-            .take(3)
-            .map(|&n| ctx.name_of(ctx.net(n).name_id()).to_owned())
-            .collect();
-        let more = if owners.len() > sample.len() {
-            ", ..."
-        } else {
-            ""
-        };
-        pip_conflict.add(|| {
-            format!(
-                "pip {} claimed by {} nets: {}{}",
-                pip,
-                owners.len(),
-                sample.join(", "),
-                more,
-            )
-        });
-    }
-
-    let total = source_not_in_tree.total
-        + unplaced_driver.total
-        + unplaced_user.total
-        + missing_source_wire.total
-        + missing_sink_wire.total
-        + sink_not_in_tree.total
-        + disconnected_sink.total
-        + wire_conflict.total
-        + pip_conflict.total
-        + wire_binding_mismatch.total
-        + pip_binding_mismatch.total
-        + unavailable_pip.total
-        + prohibited_wire.total
-        + pip_drives_another_wire.total
-        + unlisted_bound_pip.total
-        + wire_driven_twice.total;
-    if total == 0 {
-        return Ok(());
-    }
-
-    let mut out = format!("Routing validation failed ({total} issues):\n");
-    unplaced_driver.append(&mut out, "nets with unplaced driver cell");
-    unplaced_user.append(&mut out, "nets with unplaced user cell");
-    missing_source_wire.append(&mut out, "driver BEL pins with no wire");
-    missing_sink_wire.append(&mut out, "user BEL pins with no wire");
-    source_not_in_tree.append(
-        &mut out,
-        "nets whose source wire is not in the routing tree",
-    );
-    sink_not_in_tree.append(&mut out, "sink wires missing from the routing tree");
-    disconnected_sink.append(&mut out, "sinks not connected back to the source");
-    wire_conflict.append(&mut out, "wires claimed by more than one net");
-    pip_conflict.append(&mut out, "pips claimed by more than one net");
-    wire_binding_mismatch.append(
-        &mut out,
-        "wires listed in a net but not bound to it in the context",
-    );
-    pip_binding_mismatch.append(
-        &mut out,
-        "pips listed in a net but not bound to it in the context",
-    );
-    unavailable_pip.append(
-        &mut out,
-        "pips the arch makes unavailable in the current placement",
-    );
-    prohibited_wire.append(&mut out, "wires a PCF prohibits");
-
-    pip_drives_another_wire.append(&mut out, "listed pips that drive another wire");
-    unlisted_bound_pip.append(
-        &mut out,
-        "pips bound to a net in the context but not listed in its tree",
-    );
-    wire_driven_twice.append(&mut out, "wires a net drives through two pips");
-
-    Err(super::RouterError::ValidationFailed(out))
 }
 
-/// A constant net's chain may end at any tile's tied wire with the same
-/// `const_value`, not only the driver's.
-fn is_tied_const_anchor(chipdb: &ChipDb, net: &Net<'_>, wire: WireId, const_value: i32) -> bool {
-    const_value != 0
-        && chipdb.wire_info(wire).const_value == const_value
-        && net.wires().contains_key(&wire)
+fn report_shared<K: Copy>(
+    ctx: &Context,
+    issue: Issue,
+    claims: &FxHashMap<K, Vec<NetId>>,
+    report: &mut Report,
+    describe: impl Fn(K) -> String,
+) {
+    const NAMED_OWNERS: usize = 3;
+    for (&resource, owners) in claims.iter().filter(|(_, owners)| owners.len() > 1) {
+        report.add(issue, || {
+            let named: Vec<&str> = owners
+                .iter()
+                .take(NAMED_OWNERS)
+                .map(|&net| ctx.net(net).name())
+                .collect();
+            let more = if owners.len() > NAMED_OWNERS {
+                ", ..."
+            } else {
+                ""
+            };
+            format!(
+                "{} claimed by {} nets: {}{more}",
+                describe(resource),
+                owners.len(),
+                named.join(", ")
+            )
+        });
+    }
 }
 
 fn placement_name(ctx: &Context, cell: CellId) -> String {
@@ -433,182 +357,4 @@ fn placement_name(ctx: &Context, cell: CellId) -> String {
             format!("region plug {}", view.name())
         }
     }
-}
-
-/// Prints to stderr, per driver-sink pair, an unpenalized unbounded A* attempt and,
-/// on failure, how far it explored. Returns the number of unreachable sinks.
-pub fn diagnose_unroutable_net(
-    ctx: &Context,
-    net_idx: NetId,
-    visit_budget: Option<usize>,
-) -> usize {
-    let net = ctx.net(net_idx);
-    let net_name = ctx.name_of(net.name_id()).to_owned();
-    log::info!("=== diagnose_unroutable_net('{net_name}') ===");
-
-    let Some(driver_pin) = net.driver_cell_port() else {
-        log::info!("  no driver; aborting");
-        return 0;
-    };
-    let driver_cell = ctx.cell(driver_pin.cell);
-    let src_wire = match ctx.cell_pin_wire(driver_pin) {
-        Ok(wire) => wire,
-        Err(PinWireFault::Unplaced) => {
-            log::info!("  driver cell '{}' unplaced; aborting", driver_cell.name());
-            return 0;
-        }
-        Err(PinWireFault::NoWire) => {
-            log::info!(
-                "  driver BEL '{}' has no wire for pin '{}'; aborting",
-                placement_name(ctx, driver_pin.cell),
-                ctx.name_of(driver_pin.port)
-            );
-            return 0;
-        }
-    };
-    let chipdb = ctx.chipdb();
-    let (sx, sy) = chipdb.tile_xy(src_wire.tile());
-    let graph = chipdb.routing_graph();
-    let src_downhill = graph.downhill_of(src_wire).count();
-    log::info!(
-        "  driver: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); pips_downhill={}",
-        driver_cell.name(),
-        ctx.name_of(driver_pin.port),
-        placement_name(ctx, driver_pin.cell),
-        chipdb.wire_name(src_wire),
-        src_wire,
-        sx,
-        sy,
-        src_downhill,
-    );
-
-    let mut src_set = rustc_hash::FxHashSet::default();
-    src_set.insert(src_wire);
-    let empty_penalty: FxHashMap<WireId, crate::common::DelayT> = FxHashMap::default();
-
-    let mut failed = 0usize;
-    for (ui, user) in net.users().iter().enumerate() {
-        if !user.is_valid() {
-            continue;
-        }
-        let user_cell = ctx.cell(user.cell);
-        let dst_wire = match ctx.cell_pin_wire(*user) {
-            Ok(wire) => wire,
-            Err(PinWireFault::Unplaced) => {
-                log::info!(
-                    "  user[{}]: cell '{}' unplaced; skipping",
-                    ui,
-                    user_cell.name()
-                );
-                failed += 1;
-                continue;
-            }
-            Err(PinWireFault::NoWire) => {
-                log::info!(
-                    "  user[{}]: BEL '{}' pin '{}' has no wire; skipping",
-                    ui,
-                    placement_name(ctx, user.cell),
-                    ctx.name_of(user.port)
-                );
-                failed += 1;
-                continue;
-            }
-        };
-        let (dx, dy) = chipdb.tile_xy(dst_wire.tile());
-        let manhattan = (dx - sx).abs() + (dy - sy).abs();
-        let dst_uphill = graph.uphill_of(dst_wire).count();
-        log::info!(
-            "  user[{}]: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); manhattan={}; pips_uphill={}",
-            ui,
-            user_cell.name(),
-            ctx.name_of(user.port),
-            placement_name(ctx, user.cell),
-            chipdb.wire_name(dst_wire),
-            dst_wire,
-            dx,
-            dy,
-            manhattan,
-            dst_uphill,
-        );
-
-        let (path, trace) = astar_route_with_trace(
-            ctx,
-            &MazeQuery {
-                net: net_idx,
-                src_wires: &src_set,
-                dst_wire,
-                wire_penalty: &empty_penalty,
-                bbox: None,
-                lookahead: None,
-                visit_limit: visit_budget,
-            },
-        );
-        let outcome = match (path.as_ref(), trace.exit) {
-            (Some(p), AStarExit::Reached) => format!(
-                "REACHED ({} pips, cost={}, visits={}/{})",
-                p.len(),
-                trace.best_score,
-                trace.visit_count,
-                trace.max_visits
-            ),
-            (None, AStarExit::HeapDrained) => format!(
-                "UNREACHABLE (heap drained, visited {} wires after {} visits)",
-                trace.visited.len(),
-                trace.visit_count
-            ),
-            (None, AStarExit::VisitLimit) => format!(
-                "VISIT_LIMIT (budget {} hit, visited {} wires)",
-                trace.max_visits,
-                trace.visited.len()
-            ),
-            (_, e) => format!("UNEXPECTED exit={e:?}"),
-        };
-        log::info!("    A*: {outcome}");
-
-        if path.is_none() {
-            failed += 1;
-            let mut min_x = i32::MAX;
-            let mut max_x = i32::MIN;
-            let mut min_y = i32::MAX;
-            let mut max_y = i32::MIN;
-            let mut closest_dist = i32::MAX;
-            let mut closest_wire: Option<WireId> = None;
-            for &w in trace.visited.keys() {
-                let (wx, wy) = chipdb.tile_xy(w.tile());
-                min_x = min_x.min(wx);
-                max_x = max_x.max(wx);
-                min_y = min_y.min(wy);
-                max_y = max_y.max(wy);
-                let d = (wx - dx).abs() + (wy - dy).abs();
-                if d < closest_dist {
-                    closest_dist = d;
-                    closest_wire = Some(w);
-                }
-            }
-            if trace.visited.is_empty() {
-                log::info!("    explored: 0 wires (seed already visited set only)");
-            } else {
-                log::info!(
-                    "    explored bbox: x=[{}..{}] y=[{}..{}] ({} wires)",
-                    min_x,
-                    max_x,
-                    min_y,
-                    max_y,
-                    trace.visited.len()
-                );
-                if let Some(cw) = closest_wire {
-                    let (cx, cy) = chipdb.tile_xy(cw.tile());
-                    log::info!(
-                        "    closest reached: '{}' ({}) at ({},{}), manhattan={} from dst",
-                        chipdb.wire_name(cw),
-                        cw,
-                        cx,
-                        cy,
-                        closest_dist,
-                    );
-                }
-            }
-        }
-    }
-    failed
 }
