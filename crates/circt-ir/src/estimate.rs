@@ -62,9 +62,9 @@ fn logic(costs: &dyn TargetCosts, operation: Operation<'_>, kind: &OpKind<'_>) -
     let operands = operation.operands();
     let is_constant = |value: &Value<'_>| constant(api, *value).is_some();
     let variables = operands.iter().filter(|value| !is_constant(value)).count() as u64;
-    let widths = operands.iter().map(|value| extent(api, *value).width);
+    let widths = operands.iter().map(|value| bits(api, *value));
     let widest = widths.max().unwrap_or(0);
-    let result = || extent(api, operation.results()[0]).width;
+    let result = || bits(api, operation.results()[0]);
     match kind {
         OpKind::Add | OpKind::Sub => costs.adder(result()).sites * (operands.len() as u64 - 1),
         OpKind::ICmp(_) if variables < 2 => costs.comparison_with_constant(widest).sites,
@@ -85,6 +85,15 @@ fn logic(costs: &dyn TargetCosts, operation: Operation<'_>, kind: &OpKind<'_>) -
         }
         OpKind::Memory(memory) => costs.memory(memory.depth, memory.width).sites,
         _ => Sites(0),
+    }
+}
+
+/// The bits of a value that carry information.
+fn bits(api: &'static Api, value: Value<'_>) -> u32 {
+    match Type::of(api, value) {
+        Some(Type::Integer { .. }) => extent(api, value).width,
+        Some(Type::Memory { .. }) | None => 0,
+        Some(aggregate) => aggregate.width() as u32,
     }
 }
 

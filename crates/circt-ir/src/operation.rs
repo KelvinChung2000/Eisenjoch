@@ -46,6 +46,7 @@ impl<'m> Value<'m> {
 
     /// The width of an integer value.
     pub(crate) fn width(self, api: &Api) -> u32 {
+        assert!(unsafe { (api.mlirTypeIsAInteger)(self.raw_type(api)) });
         unsafe { (api.mlirIntegerTypeGetWidth)(self.raw_type(api)) }
     }
 
