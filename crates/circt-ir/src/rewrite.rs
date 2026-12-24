@@ -16,6 +16,8 @@ use crate::target::TargetCosts;
 use crate::timing::Timing;
 use crate::view::{HwModule, Predicate};
 
+/// A chain of registers takes several iterations, one after the other.
+const MAX_ITERATIONS: i64 = 1000;
 const TWO_STATE: &str = "twoState";
 const NAME_HINT: &str = "sv.namehint";
 
@@ -25,6 +27,7 @@ pub(crate) enum Root {
     Mul,
     Sub,
     Mux,
+    Register,
 }
 
 impl Root {
@@ -34,6 +37,7 @@ impl Root {
             Self::Mul => "comb.mul",
             Self::Sub => "comb.sub",
             Self::Mux => "comb.mux",
+            Self::Register => "seq.firreg",
         }
     }
 }
@@ -155,6 +159,7 @@ fn drive_greedily<'m>(
         }
         let set = (api.mlirFreezeRewritePattern)(set);
         let config = (api.mlirGreedyRewriteDriverConfigCreate)();
+        (api.mlirGreedyRewriteDriverConfigSetMaxIterations)(config, MAX_ITERATIONS);
         let status = (api.mlirApplyPatternsAndFoldGreedilyWithOp)(raw, set, config);
         (api.mlirGreedyRewriteDriverConfigDestroy)(config);
         (api.mlirFrozenRewritePatternSetDestroy)(set);

@@ -314,6 +314,10 @@ c_api! {
         fn mlirFrozenRewritePatternSetDestroy(MlirFrozenRewritePatternSet);
         fn mlirGreedyRewriteDriverConfigCreate() -> MlirGreedyRewriteDriverConfig;
         fn mlirGreedyRewriteDriverConfigDestroy(MlirGreedyRewriteDriverConfig);
+        fn mlirGreedyRewriteDriverConfigSetMaxIterations(
+            MlirGreedyRewriteDriverConfig,
+            i64
+        );
         fn mlirIRRewriterCreateFromOp(MlirOperation) -> MlirRewriterBase;
         fn mlirIRRewriterDestroy(MlirRewriterBase);
         fn mlirOpRewritePatternCreate(
