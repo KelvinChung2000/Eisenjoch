@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 [dependencies]
 eisenjoch = { workspace = true }
 fasm = { workspace = true }
+himbaechel-chipdb = { workspace = true }
+indexmap = { workspace = true }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 pyo3 = { workspace = true }
 rustc-hash = { workspace = true }

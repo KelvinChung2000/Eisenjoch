@@ -1,6 +1,6 @@
 """Add FASM names to chip data, as a chip database generator does.
 
-Run with ``uv run python examples/03_add_fasm_names.py``. The chip data has two tiles of
+Run with ``uv run python examples/add_fasm_names.py``. The chip data has two tiles of
 the type ``LOGIC``, each with a LUT and a flip-flop. It comes from a file that has names
 already, and the new names replace them.
 """
@@ -8,15 +8,17 @@ already, and the new names replace them.
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from fasm_toolkit import Device, PinDirection, PipKind
-from fasm_toolkit.chipdb import (
+from eisenjoch import Context
+from eisenjoch.chipdb import (
     Bit,
     FasmNames,
     Feature,
     Lut,
     LutOutput,
     Pin,
+    PinDirection,
     Pip,
+    PipKind,
     Setting,
     Site,
     Tile,
@@ -26,7 +28,8 @@ from fasm_toolkit.chipdb import (
     site_settings,
 )
 
-CHIP_DATA = Path(__file__).parent.parent / "tests" / "data" / "source-first.bin"
+ROOT = Path(__file__).parent.parent
+CHIP_DATA = ROOT / "crates/himbaechel-fixtures/data/source-first.bin"
 
 SWITCHES = [("IN", "I0"), ("IN", "I3"), ("OUT", "I1"), ("Q", "OUT")]
 
@@ -121,20 +124,16 @@ def fasm_names() -> FasmNames:
     )
 
 
-def main() -> str:
-    """Return the features that connect the LUT to the output of a tile."""
+def main() -> Context:
+    """Open the chip data with its new names."""
     named = add_fasm_names(CHIP_DATA.read_bytes(), names=fasm_names())
     with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         chipdb = Path(directory) / "chipdb.bin"
         chipdb.write_bytes(named)
-        device = Device.open(chipdb)
-        tile = device.tile("X0Y0")
-        pip = device.pip(
-            source=device.wire(tile=tile, name="O"),
-            destination=device.wire(tile=tile, name="OUT"),
-        )
-        return "".join(f"{feature.name}\n" for feature in device.configuration(pip))
+        context = Context(chipdb=str(chipdb))
+    context.require_fasm_names()
+    return context
 
 
 if __name__ == "__main__":
-    print(main(), end="")
+    print(main())

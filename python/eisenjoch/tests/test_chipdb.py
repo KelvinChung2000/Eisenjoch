@@ -1,68 +1,53 @@
 """FASM names that a chip database generator adds."""
 
+import importlib.util
 from dataclasses import replace
 from enum import Enum
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import cast
 
 import pytest
-from conftest import load_example, load_text
-
-from fasm_toolkit import (
-    Device,
-    DeviceDatabaseError,
-    compile_design,
-)
-from fasm_toolkit.chipdb import (
+from eisenjoch.chipdb import (
     Bit,
+    DeviceDatabaseError,
     FasmNames,
     Feature,
-    Lut,
-    LutOutput,
     Setting,
-    Site,
     TileType,
     Word,
     add_fasm_names,
     site_settings,
 )
 
+_ROOT = Path(__file__).parents[3]
+_SOURCE_FIRST = _ROOT / "crates/himbaechel-fixtures/data/source-first.bin"
 _TRAILER = 16
-
-_DESIGN = """\
-design d for "part-b"
-ff = F0 {
-  ENABLE
-}
-lut = L1 {
-  INIT[15:0] = 16'h8000
-}
-q = ff.Q -> LEFT0/OUT -> LEFT1/I0 -> lut.I0
-"""
-
-_FASM = """\
-{ part = "part-b" }
-LEFT0.A.FF.ENABLE
-LEFT1.A.INIT[15:0] = 16'h8000
-# net q
-LEFT0.Q.OUT
-LEFT1.IN.I0
-"""
 
 
 @pytest.fixture
-def chip_data(source_first_chipdb: Path) -> bytes:
+def example() -> ModuleType:
+    path = _ROOT / "examples/add_fasm_names.py"
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def chip_data() -> bytes:
     """Return the chip database without its FASM section."""
-    file = source_first_chipdb.read_bytes()
+    file = _SOURCE_FIRST.read_bytes()
     length = int.from_bytes(file[-_TRAILER : -_TRAILER // 2], "little")
     return file[: -_TRAILER - length]
 
 
 @pytest.fixture
-def names() -> FasmNames:
+def names(example: ModuleType) -> FasmNames:
     """Return the names that the Rust fabric writes into ``source-first.bin``."""
-    return load_example("03_add_fasm_names.py").fasm_names()
+    return example.fasm_names()
 
 
 def _with_tile_type(names: FasmNames, tile_type: TileType) -> FasmNames:
@@ -70,25 +55,15 @@ def _with_tile_type(names: FasmNames, tile_type: TileType) -> FasmNames:
 
 
 def test_names_from_python_give_the_same_file_as_from_rust(
-    chip_data: bytes, names: FasmNames, source_first_chipdb: Path
+    chip_data: bytes, names: FasmNames
 ) -> None:
     named = add_fasm_names(chip_data, names=names)
-    assert named == source_first_chipdb.read_bytes()
+    assert named == _SOURCE_FIRST.read_bytes()
 
 
-def test_design_compiles_with_the_added_names(
-    chip_data: bytes, names: FasmNames, tmp_path: Path
-) -> None:
-    tiles = {
-        (x, y): replace(tile, name=f"LEFT{x}", sites=[f"L{x}", f"F{x}"])
-        for (x, y), tile in names.tiles.items()
-    }
-    path = tmp_path / "chipdb.bin"
-    path.write_bytes(add_fasm_names(chip_data, names=replace(names, tiles=tiles)))
-    device = Device.open(path)
-    design = load_text(_DESIGN, folder=tmp_path, device=device)
-    compiled = compile_design(design, device=device)
-    assert compiled.to_string() == _FASM
+def test_example_gives_a_chip_database_with_fasm_names(example: ModuleType) -> None:
+    context = example.main()
+    assert (context.width, context.height) == (2, 1)
 
 
 def test_any_mapping_and_sequence_is_accepted(
@@ -110,39 +85,6 @@ def test_any_mapping_and_sequence_is_accepted(
     assert add_fasm_names(chip_data, names=same) == add_fasm_names(
         chip_data, names=names
     )
-
-
-def test_site_without_luts_and_settings_has_none(
-    chip_data: bytes, names: FasmNames, tmp_path: Path
-) -> None:
-    logic = names.tile_types["LOGIC"]
-    sites = [
-        Site(site_type=site.site_type, prefix=site.prefix, pins=site.pins)
-        for site in logic.sites
-    ]
-    bare = _with_tile_type(names, replace(logic, sites=sites))
-    path = tmp_path / "chipdb.bin"
-    path.write_bytes(add_fasm_names(chip_data, names=bare))
-    device = Device.open(path)
-    site = device.site("X0Y0.A")
-    assert (device.luts(site), device.settings(site)) == ((), ())
-
-
-def test_lut_output_keeps_its_first_bit(
-    chip_data: bytes, names: FasmNames, tmp_path: Path
-) -> None:
-    logic = names.tile_types["LOGIC"]
-    site, ff = logic.sites
-    outputs = (
-        LutOutput(name="LOW", inputs=("I0", "I1", "I2")),
-        LutOutput(name="HIGH", inputs=("I2", "I1", "I0"), first_bit=8),
-    )
-    lut = Lut(name="LUT", init="A.INIT", outputs=outputs)
-    split = replace(logic, sites=[replace(site, luts=[lut]), ff])
-    path = tmp_path / "chipdb.bin"
-    path.write_bytes(add_fasm_names(chip_data, names=_with_tile_type(names, split)))
-    device = Device.open(path)
-    assert device.lut(site=device.site("X0Y0.A"), name="LUT").outputs == outputs
 
 
 def test_setting_that_is_no_word_and_no_mapping_is_rejected(

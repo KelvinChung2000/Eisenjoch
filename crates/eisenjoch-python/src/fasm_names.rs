@@ -1,15 +1,23 @@
-use super::{DeviceDatabaseError, constants, pin_directions, pip_kinds};
-use crate::python::{Members, field, read_all};
+//! The Python conversions of `eisenjoch.chipdb.add_fasm_names`.
+
 use himbaechel_chipdb::fasm_names::{
-    Bit, Constant, FasmNames, Feature, Lut, LutOutput, Pin, PinDirection, Pip, PipKind, Setting,
-    SettingKind, Site, Tile, TileType, with_fasm_names,
+    with_fasm_names, Bit, Constant, FasmNames, Feature, Lut, LutOutput, Pin, PinDirection, Pip,
+    PipKind, Setting, SettingKind, Site, Tile, TileType,
 };
 use indexmap::IndexMap;
 use pyo3::exceptions::PyTypeError;
-use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyMapping};
+use pyo3::types::{PyBytes, PyMapping, PyString};
 use std::hash::Hash;
+
+pyo3::import_exception!(eisenjoch.chipdb, DeviceDatabaseError);
+
+/// The attribute of a Python object, as the type that its place needs.
+macro_rules! field {
+    ($source:expr, $name:literal) => {
+        read_field($source, pyo3::intern!($source.py(), $name))
+    };
+}
 
 /// The bytes of a chip database with FASM names.
 #[pyfunction]
@@ -29,22 +37,41 @@ pub fn add_fasm_names<'py>(
 }
 
 struct NameTypes<'py> {
-    kinds: Members<PipKind>,
-    directions: Members<PinDirection>,
-    constants: Members<Constant>,
+    kinds: Members<'py, PipKind>,
+    directions: Members<'py, PinDirection>,
+    constants: Members<'py, Constant>,
     word: Bound<'py, PyAny>,
 }
 
 impl<'py> NameTypes<'py> {
     fn load(py: Python<'py>) -> PyResult<Self> {
-        let device = py.import(intern!(py, "fasm_toolkit.device"))?;
+        let chipdb = py.import("eisenjoch.chipdb")?;
         Ok(Self {
-            kinds: pip_kinds(&device)?,
-            directions: pin_directions(&device)?,
-            constants: constants(&device)?,
-            word: py
-                .import(intern!(py, "fasm_toolkit.chipdb"))?
-                .getattr(intern!(py, "Word"))?,
+            kinds: Members::load(
+                &chipdb,
+                "PipKind",
+                [
+                    ("PROGRAMMABLE", PipKind::Programmable),
+                    ("ALWAYS", PipKind::Always),
+                    ("DEFAULT", PipKind::Default),
+                    ("HINT", PipKind::Hint),
+                    ("UNDOCUMENTED", PipKind::Undocumented),
+                ],
+            )?,
+            directions: Members::load(
+                &chipdb,
+                "PinDirection",
+                [
+                    ("INPUT", PinDirection::Input),
+                    ("OUTPUT", PinDirection::Output),
+                ],
+            )?,
+            constants: Members::load(
+                &chipdb,
+                "Constant",
+                [("GND", Constant::Gnd), ("VCC", Constant::Vcc)],
+            )?,
+            word: chipdb.getattr("Word")?,
         })
     }
 
@@ -72,7 +99,7 @@ impl<'py> NameTypes<'py> {
 
     fn pip(&self, source: &Bound<'py, PyAny>) -> PyResult<Pip> {
         Ok(Pip {
-            kind: read_member(&self.kinds, "PipKind", &field!(source, "kind")?)?,
+            kind: self.kinds.read(&field!(source, "kind")?)?,
             feature: field!(source, "feature")?,
             needs: field!(source, "needs")?,
             through: field!(source, "through")?,
@@ -110,13 +137,9 @@ impl<'py> NameTypes<'py> {
         Ok(Pin {
             name: field!(source, "name")?,
             wire: field!(source, "wire")?,
-            direction: read_member(
-                &self.directions,
-                "PinDirection",
-                &field!(source, "direction")?,
-            )?,
+            direction: self.directions.read(&field!(source, "direction")?)?,
             constant: constant
-                .map(|constant| read_member(&self.constants, "Constant", &constant))
+                .map(|constant| self.constants.read(&constant))
                 .transpose()?,
         })
     }
@@ -162,18 +185,51 @@ fn read_bit(source: &Bound<'_, PyAny>) -> PyResult<Bit> {
     })
 }
 
-fn read_member<T: Copy + PartialEq>(
-    members: &Members<T>,
-    enum_name: &str,
-    source: &Bound<'_, PyAny>,
-) -> PyResult<T> {
-    match members.find(source) {
-        Some(value) => Ok(value),
-        None => Err(PyTypeError::new_err(format!(
-            "{} is not a {enum_name}. Use a member of that enum.",
-            source.repr()?
-        ))),
+/// The members of a Python enum, each with the Rust value for it.
+struct Members<'py, T> {
+    enum_name: &'static str,
+    members: Vec<(Bound<'py, PyAny>, T)>,
+}
+
+impl<'py, T: Copy> Members<'py, T> {
+    fn load<const N: usize>(
+        module: &Bound<'py, PyModule>,
+        enum_name: &'static str,
+        members: [(&str, T); N],
+    ) -> PyResult<Self> {
+        let class = module.getattr(enum_name)?;
+        let members = members
+            .into_iter()
+            .map(|(name, value)| Ok((class.getattr(name)?, value)))
+            .collect::<PyResult<_>>()?;
+        Ok(Self { enum_name, members })
     }
+
+    fn read(&self, source: &Bound<'py, PyAny>) -> PyResult<T> {
+        let found = self.members.iter().find(|(member, _)| member.is(source));
+        match found {
+            Some(&(_, value)) => Ok(value),
+            None => Err(PyTypeError::new_err(format!(
+                "{} is not a {}. Use a member of that enum.",
+                source.repr()?,
+                self.enum_name
+            ))),
+        }
+    }
+}
+
+fn read_field<'py, T: FromPyObjectOwned<'py>>(
+    source: &Bound<'py, PyAny>,
+    name: &Bound<'py, PyString>,
+) -> PyResult<T> {
+    source.getattr(name)?.extract().map_err(Into::into)
+}
+
+fn read_all<'py, T>(
+    items: &Bound<'py, PyAny>,
+    read: impl Fn(&Bound<'py, PyAny>) -> PyResult<T>,
+) -> PyResult<Vec<T>> {
+    items.try_iter()?.map(|item| read(&item?)).collect()
 }
 
 fn read_mapping<'py, K, V>(

@@ -1,4 +1,4 @@
-"""Adds FASM names to a nextpnr-himbaechel chip database.
+"""Add FASM names to a nextpnr-himbaechel chip database.
 
 A chip database generator lists the names of its tiles, PIPs and sites in a
 :class:`FasmNames` and calls :func:`add_fasm_names` with the finished chip data.
@@ -6,10 +6,43 @@ A chip database generator lists the names of its tiles, PIPs and sites in a
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 from itertools import combinations
 
-from fasm_toolkit import _native
-from fasm_toolkit.device import Constant, PinDirection, PipKind
+from eisenjoch import eisenjoch as _native
+
+
+class DeviceDatabaseError(Exception):
+    """Raised when a chip database is malformed, or the FASM names do not fit it."""
+
+
+class Constant(Enum):
+    """A net that tie-off sites drive."""
+
+    GND = "gnd"
+    VCC = "vcc"
+
+
+class PipKind(Enum):
+    """How a PIP is configured."""
+
+    PROGRAMMABLE = auto()
+    """Configuration bits select it."""
+    ALWAYS = auto()
+    """A permanent connection, without bits."""
+    DEFAULT = auto()
+    """Connected when nothing else drives the destination, without bits."""
+    HINT = auto()
+    """A router hint that two outputs carry the same value, without bits."""
+    UNDOCUMENTED = auto()
+    """The device has the PIP, but the chip database has no feature for it."""
+
+
+class PinDirection(Enum):
+    """Whether a site pin drives its wire."""
+
+    INPUT = auto()
+    OUTPUT = auto()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -215,10 +248,9 @@ def site_settings(prefix: str, features: Iterable[Feature]) -> list[Setting]:
 
 
 def add_fasm_names(chip_data: bytes, *, names: FasmNames) -> bytes:
-    """Return ``chip_data`` with ``names``, for :meth:`Device.open` to read.
+    """Return ``chip_data`` with ``names`` in its FASM section.
 
-    Names that are already there are replaced. Raises
-    :class:`~fasm_toolkit.DeviceDatabaseError` if ``chip_data`` is not a chip database
-    or ``names`` does not fit it.
+    Names that are already there are replaced. Raises :class:`DeviceDatabaseError` if
+    ``chip_data`` is not a chip database or ``names`` does not fit it.
     """
     return _native.add_fasm_names(chip_data, names=names)

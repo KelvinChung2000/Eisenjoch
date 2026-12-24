@@ -409,6 +409,8 @@ version = "0.1.0"
 dependencies = [
  "eisenjoch",
  "fasm-toolkit",
+ "himbaechel-chipdb",
+ "indexmap",
  "mimalloc",
  "pyo3",
  "rustc-hash",
