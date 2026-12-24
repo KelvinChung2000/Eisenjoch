@@ -1,0 +1,99 @@
+name: RustSTA upstream
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/rusteda.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      behind: ${{ steps.merge.outputs.behind }}
+    steps:
+      - name: Merge upstream main into the main branch of each fork
+        id: merge
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          behind=0
+          for name in RustEDA-Common RustSTA; do
+            git clone --quiet "https://github.com/KelvinChung2000/$name.git"
+            git -C "$name" fetch --quiet "https://github.com/lab-emi/$name.git" main
+            count=$(git -C "$name" rev-list --count HEAD..FETCH_HEAD)
+            behind=$((behind + count))
+            echo "$name: $count new upstream commits" | tee -a "$GITHUB_STEP_SUMMARY"
+            if ! git -C "$name" merge --no-edit FETCH_HEAD; then
+              echo "::error::$name conflicts with upstream in $(git -C "$name" diff --name-only --diff-filter=U | xargs)"
+              exit 1
+            fi
+          done
+          echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          tar -cf forks.tar RustEDA-Common RustSTA
+      - uses: actions/upload-artifact@v7
+        with:
+          name: forks
+          path: forks.tar
+          retention-days: 1
+
+  test:
+    needs: merge
+    if: needs.merge.outputs.behind != '0' || github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: RustEDA-Common
+            directory: forks/RustEDA-Common
+          - name: RustSTA
+            directory: forks/RustSTA
+          - name: eisenjoch
+            directory: .
+            args: --release --features test-utils
+    name: test (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: forks
+      - run: mkdir forks && tar -xf forks.tar -C forks
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends xxhash
+      - name: Check out third_party/nextpnr for the chipdb-layout probe
+        run: git submodule update --init --checkout --depth 1 third_party/nextpnr
+      - name: Take both forks from the merged trees
+        run: |
+          uv python install "$PYTHON_VERSION"
+          echo "PYO3_PYTHON=$(uv python find --managed-python "$PYTHON_VERSION")" >> "$GITHUB_ENV"
+          mkdir -p ~/.cargo
+          {
+            echo '[patch."https://github.com/KelvinChung2000/RustEDA-Common.git"]'
+            for crate in core workspace compute formats cli-common; do
+              echo "rusteda-$crate = { git = \"file://$PWD/forks/RustEDA-Common\", branch = \"main\" }"
+            done
+            echo '[patch."https://github.com/KelvinChung2000/RustSTA.git"]'
+            echo "ruststa = { git = \"file://$PWD/forks/RustSTA\", branch = \"main\" }"
+          } >> ~/.cargo/config.toml
+      - name: Unlock the dependencies that the forks may need in a newer version
+        if: matrix.name == 'eisenjoch'
+        run: cargo update ruststa rusteda-core --recursive
+      - run: cargo test --workspace --no-fail-fast ${{ matrix.args }}
+        working-directory: ${{ matrix.directory }}
