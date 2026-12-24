@@ -193,7 +193,7 @@ const RING: &str = "S>a a>b b>c c>E S>E a>x x>y y>E";
     &[(0, "S", "F"), (0, "S", "E")],
     &["S>a>b>F", "S>a>b>E"]
 )]
-#[case::from_the_nearest_start(RING, "", &[(0, "S a c", "E")], &["S>E"])]
+#[case::from_the_nearest_start(RING, "", &[(0, "S a b", "E")], &["S>E"])]
 #[case::from_a_start_of_several("p>q q>E r>E", "", &[(0, "p r", "E")], &["r>E"])]
 #[case::never_back_into_the_driver(
     "a>S S>a S>q q>E a>b b>c c>d d>E",

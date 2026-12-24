@@ -6,16 +6,15 @@ use std::hash::Hash;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::both_ends::{cheapest_path, PathCosts};
 use super::configuration::{ConfigBit, PipConfiguration};
 use super::ledger::{Demand, Demands, Driver, Ledger};
 use super::{Gap, GapFailure, Obstacle, MAX_PATHS};
-use crate::chipdb::{PipArc, PipId, WireId};
+use crate::chipdb::{NodeId, PipId, RoutingGraph, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 use crate::netlist::NetId;
-use crate::router::search::astar::{
-    uphill_search_to, PathCost, PathCostModel, UphillGoal, VisitBudget,
-};
+use crate::router::search::astar::PathCost;
 
 const NEW_PIP_COST: DelayT = 64;
 const MAX_CONFLICT_COST: DelayT = DelayT::MAX / 2;
@@ -309,7 +308,7 @@ pub(super) enum Space {
     BesideOthers,
 }
 
-/// One search for a gap, from its end up to a start.
+/// One search for a gap.
 struct Search<'a> {
     fixed: &'a Fixed<'a>,
     demands: &'a Demands,
@@ -323,16 +322,23 @@ impl Search<'_> {
         &self.fixed.tasks[self.gap]
     }
 
+    fn graph(&self) -> &RoutingGraph {
+        self.fixed.ctx.chipdb().routing_graph()
+    }
+
     fn run(&self) -> Option<(PathCost, Vec<PipId>)> {
         let task = self.task();
         if task.starts.contains(&task.end) {
             return Some((0, Vec::new()));
         }
-        let is_start =
-            |_: &Context, wire| task.starts.contains(&wire).then_some(UphillGoal::Claimed);
-        let (ctx, end) = (self.fixed.ctx, task.end);
-        let found = uphill_search_to(ctx, self, end, is_start, VisitBudget::Unbounded);
-        Some((found.trace.best_score, found.path?))
+        let graph = self.graph();
+        let starts = task.starts.iter().filter_map(|&wire| {
+            let start = graph.node(wire);
+            let driver = self.driver(None);
+            let cost = self.conflict_cost(&self.demands.drivers, wire, driver)?;
+            (!self.is_blocked(start)).then_some((start, PathCost::from(cost)))
+        });
+        cheapest_path(graph, starts, graph.node(task.end), self)
     }
 
     fn driver(&self, pip: Option<PipId>) -> Driver {
@@ -340,96 +346,67 @@ impl Search<'_> {
         Driver { net, pip }
     }
 
-    fn driven_wire(&self, pip: PipId) -> WireId {
-        self.fixed.ctx.chipdb().pip_dst_wire(pip)
-    }
-
-    fn has_rival<K, D>(&self, ledger: &Ledger<K, D>, resource: K, demand: D) -> bool
+    /// What the other gaps add to the cost of `demand`. `None` when they keep the gap off.
+    fn conflict_cost<K, D>(&self, ledger: &Ledger<K, D>, resource: K, demand: D) -> Option<DelayT>
     where
         K: Copy + Eq + Hash,
         D: Demand,
     {
         let mut rivals = ledger.rivals(self.gap, resource, demand);
-        rivals.next().is_some()
-    }
-
-    fn conflict_cost<K, D>(&self, ledger: &Ledger<K, D>, resource: K, demand: D) -> DelayT
-    where
-        K: Copy + Eq + Hash,
-        D: Demand,
-    {
-        let Space::Negotiable {
-            rival_cost,
-            history_cost,
-        } = self.space
-        else {
-            return 0;
-        };
-        let rivals = ledger.rivals(self.gap, resource, demand).count();
-        let pips = rivals as f64 * rival_cost + ledger.history(resource) * history_cost;
-        ((pips * f64::from(NEW_PIP_COST)) as DelayT).min(MAX_CONFLICT_COST)
-    }
-}
-
-impl PathCostModel for Search<'_> {
-    fn pip_cost(&self, _ctx: &Context, arc: &PipArc) -> DelayT {
-        if matches!(self.space, Space::EmptyDevice) {
-            return NEW_PIP_COST;
-        }
-        let (fixed, demands, pip) = (self.fixed, self.demands, arc.pip);
-        let net = self.task().net;
-        let cost = match fixed.is_used(self.gap, net, pip, demands) {
-            true => 0,
-            false => NEW_PIP_COST,
-        };
-        let (wire, driver) = (self.driven_wire(pip), self.driver(Some(pip)));
-        let of_node = self.conflict_cost(&demands.drivers, wire, driver);
-        let bits = fixed.configuration.bits(pip);
-        let of_bits = bits.map(|(bit, value)| self.conflict_cost(&demands.bits, bit, value));
-        of_bits.fold(cost.saturating_add(of_node), DelayT::saturating_add)
-    }
-
-    /// Only a start costs here. Another node costs with the pip into it.
-    fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        match self.task().starts.contains(&wire) {
-            true => self.conflict_cost(&self.demands.drivers, wire, self.driver(None)),
-            false => 0,
-        }
-    }
-
-    fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {
-        0
-    }
-
-    fn is_blocked(&self, _ctx: &Context, wire: WireId) -> bool {
-        let is_fixed = || self.fixed.wire_obstacle(self.task(), wire).is_some();
         match self.space {
-            Space::EmptyDevice => false,
-            Space::Negotiable { .. } => is_fixed(),
-            Space::BesideOthers => {
-                is_fixed() || self.has_rival(&self.demands.drivers, wire, self.driver(None))
+            Space::EmptyDevice => Some(0),
+            Space::BesideOthers => rivals.next().is_none().then_some(0),
+            Space::Negotiable {
+                rival_cost,
+                history_cost,
+            } => {
+                let history = ledger.history(resource) * history_cost;
+                let pips = rivals.count() as f64 * rival_cost + history;
+                Some(((pips * f64::from(NEW_PIP_COST)) as DelayT).min(MAX_CONFLICT_COST))
             }
         }
     }
+}
 
-    fn is_pip_blocked(&self, _ctx: &Context, pip: PipId) -> bool {
+impl PathCosts for Search<'_> {
+    fn is_blocked(&self, node: NodeId) -> bool {
+        let wire = self.graph().wire(node);
+        !matches!(self.space, Space::EmptyDevice)
+            && self.fixed.wire_obstacle(self.task(), wire).is_some()
+    }
+
+    fn pip_cost(&self, pip: PipId, driven: NodeId) -> Option<PathCost> {
+        let &Self {
+            fixed,
+            demands,
+            gap,
+            ..
+        } = self;
         if self.bans.contains(&pip) {
-            return true;
+            return None;
         }
-        let configuration = self.fixed.configuration;
         if matches!(self.space, Space::EmptyDevice) {
-            return !configuration.can_configure(pip);
+            let is_usable = fixed.configuration.can_configure(pip);
+            return is_usable.then_some(NEW_PIP_COST.into());
         }
-        let (task, wire) = (self.task(), self.driven_wire(pip));
-        if self.fixed.held_pip(task.net, wire) == Some(pip) {
-            return false;
+        let (task, wire) = (self.task(), self.graph().wire(driven));
+        if fixed.held_pip(task.net, wire) != Some(pip)
+            && (!fixed.configuration.can_configure(pip)
+                || fixed.pip_obstacle(task, wire, pip).is_some())
+        {
+            return None;
         }
-        if !configuration.can_configure(pip) || self.fixed.pip_obstacle(task, wire, pip).is_some() {
-            return true;
-        }
-        let Demands { drivers, bits } = self.demands;
-        matches!(self.space, Space::BesideOthers)
-            && (self.has_rival(drivers, wire, self.driver(Some(pip)))
-                || (configuration.bits(pip)).any(|(bit, value)| self.has_rival(bits, bit, value)))
+        let driver = self.driver(Some(pip));
+        let own_cost = match fixed.is_used(gap, task.net, pip, demands) {
+            true => 0,
+            false => NEW_PIP_COST,
+        };
+        let of_node = self.conflict_cost(&demands.drivers, wire, driver)?;
+        let mut bits = fixed.configuration.bits(pip);
+        let cost = bits.try_fold(own_cost.saturating_add(of_node), |cost, (bit, value)| {
+            let of_bit = self.conflict_cost(&demands.bits, bit, value)?;
+            Some(cost.saturating_add(of_bit))
+        });
+        cost.map(PathCost::from)
     }
 }

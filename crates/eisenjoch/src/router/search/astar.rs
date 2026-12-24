@@ -51,12 +51,6 @@ pub trait PathCostModel {
         false
     }
 
-    /// Excludes `pip`. By default a search takes the pips that the context makes available.
-    #[inline]
-    fn is_pip_blocked(&self, ctx: &Context, pip: PipId) -> bool {
-        !ctx.check_pip_avail(pip)
-    }
-
     /// Cost already paid on reaching the source `wire`. Only nRoute's
     /// forward search reads it.
     #[inline]
@@ -572,7 +566,7 @@ fn search<M: PathCostModel>(
             }
             for arc in arcs.iter() {
                 let PipArc { pip, node, .. } = arc;
-                if model.is_pip_blocked(ctx, pip) {
+                if !ctx.check_pip_avail(pip) {
                     continue;
                 }
                 let next_wire = graph.wire(node);
@@ -730,7 +724,7 @@ where
             .flat_map(|arcs| arcs.iter());
         for arc in arcs {
             let PipArc { pip, node, .. } = arc;
-            if model.is_pip_blocked(ctx, pip) {
+            if !ctx.check_pip_avail(pip) {
                 continue;
             }
             let next_wire = graph.wire(node);

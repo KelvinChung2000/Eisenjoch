@@ -3,6 +3,7 @@
 //! [`route_gaps`] negotiates over nodes and configuration bits as PathFinder does, and then
 //! shortens one path at a time until no gap can get a shorter one while the others stay.
 
+mod both_ends;
 mod configuration;
 mod ledger;
 mod search;
