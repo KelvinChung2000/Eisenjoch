@@ -646,6 +646,27 @@ impl PyContext {
         fasm::fasm_text(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 
+    /// `fasm_text` with the producer, part and design, the site of each cell and the net of each
+    /// routed feature as annotations. `fasmpp lift` reads them.
+    ///
+    /// `part` may be left out for a chip database of one part. Raises RuntimeError for the same
+    /// reasons as `fasm_features`, or when the part is not clear or a cell has no site.
+    #[pyo3(signature = (part = None))]
+    fn annotated_fasm_text(&self, part: Option<&str>) -> PyResult<String> {
+        fasm::annotated_fasm_text(&self.ctx, part)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// The part of the chip database that `part` names, or its only part.
+    ///
+    /// Raises RuntimeError when the chip database does not serve `part`, or serves several parts
+    /// and `part` is None.
+    #[pyo3(signature = (part = None))]
+    fn fasm_part(&self, part: Option<&str>) -> PyResult<&str> {
+        fasm::design_part(&self.ctx, part)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
     /// Route constant net `net` onto one of `wires` (named `tile/wire`) through free wires.
     ///
     /// Returns the first name in `wires` for the node it reached. Raises ValueError for an

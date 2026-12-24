@@ -102,6 +102,10 @@ still exits 0 and writes nothing. Check that the log prints the chipdb path.
 `--fasm` takes each FASM name from the chipdb. The plugin must be a version that
 writes a FASM section, or `eisenjoch` stops before placement.
 
+With `--annotate-fasm`, the file also names the part, the site of each cell and the
+net of each routed feature, as FASM annotations. The configured bits are the same.
+Give `--part` when the chipdb serves several parts.
+
 Synthesise with `synth_fabulous` and the project's `yosys/` library, as the
 project's `Test/Taskfile.yml` `run-yosys` task does. The `BEL` attributes in
 `top_wrapper.v` fix each IO cell to its BEL, and the FABulous packer keeps them.

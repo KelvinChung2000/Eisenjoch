@@ -77,6 +77,14 @@ def main(
     fasm: Path | None = typer.Option(
         None, help="Write the configured features as FASM, named by the FASM section of the chipdb"
     ),
+    annotate_fasm: bool = typer.Option(
+        False,
+        "--annotate-fasm",
+        help="Name the part, the site of each cell and the net of each route in the FASM",
+    ),
+    part: str | None = typer.Option(
+        None, help="Part that the annotated FASM names, for a chipdb of several parts"
+    ),
     break_config_loops: Path | None = typer.Option(
         None,
         "--break-config-loops",
@@ -157,6 +165,8 @@ def main(
         ctx = eisenjoch.Context(**ctx_kwargs)
         if fasm is not None:
             ctx.require_fasm_names()
+            if annotate_fasm:
+                ctx.fasm_part(part)
     except EISENJOCH_ERRORS as e:
         typer.echo(f"Error creating context: {e}", err=True)
         raise typer.Exit(1)
@@ -183,6 +193,12 @@ def main(
         raise typer.Exit(1)
     if native_router2 is not None and router != Router.NATIVE_ROUTER2:
         typer.echo("Error: --native-router2 requires --router native-router2", err=True)
+        raise typer.Exit(1)
+    if annotate_fasm and fasm is None:
+        typer.echo("Error: --annotate-fasm requires --fasm PATH", err=True)
+        raise typer.Exit(1)
+    if part is not None and not annotate_fasm:
+        typer.echo("Error: --part requires --annotate-fasm", err=True)
         raise typer.Exit(1)
     if timing_driven and router != Router.NROUTE:
         typer.echo(
@@ -410,7 +426,9 @@ def main(
 
     if fasm is not None:
         try:
-            fasm.write_text(ctx.fasm_text())
+            fasm.write_text(
+                ctx.annotated_fasm_text(part) if annotate_fasm else ctx.fasm_text()
+            )
         except EISENJOCH_ERRORS as e:
             typer.echo(f"Error writing FASM: {e}", err=True)
             raise typer.Exit(1)
