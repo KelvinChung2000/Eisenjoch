@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::iter;
 
+use crate::estimate::{bits, choices};
 use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
 use crate::target::{Picoseconds, TargetCosts};
-use crate::view::{HwModule, OpKind, Type};
+use crate::view::{HwModule, OpKind};
 
 /// The word-level static timing of a module. Its slowest path sets the required
 /// time of every path end. The words of a combinational cycle have no slack.
@@ -213,8 +214,8 @@ fn delay(costs: &dyn TargetCosts, operation: Operation<'_>) -> Option<Picosecond
         }
         OpKind::ICmp(_) => compare(),
         OpKind::ArrayGet => {
-            let choices = array_length(api, operands[0]);
-            costs.mux(result()).delay * u64::from(choices.next_power_of_two().ilog2().div_ceil(2))
+            let count = choices(api, operands[0]);
+            costs.mux(result()).delay * u64::from(count.next_power_of_two().ilog2().div_ceil(2))
         }
         OpKind::Mux if variables() < 2 => Picoseconds(0),
         OpKind::Mux => costs.choices(result(), 1).delay,
@@ -313,18 +314,4 @@ pub(crate) fn product(
 pub(crate) fn multiplier(costs: &dyn TargetCosts, product: &Product) -> Picoseconds {
     let in_dsps = product.in_dsps(costs);
     in_dsps.unwrap_or_else(|| product.in_luts(costs)).delay
-}
-
-fn bits(api: &'static Api, value: Value<'_>) -> u32 {
-    match Type::of(api, value) {
-        Some(Type::Integer { .. }) => extent(api, value).width,
-        ty => ty.map_or(0, |ty| ty.width() as u32),
-    }
-}
-
-fn array_length(api: &'static Api, array: Value<'_>) -> u64 {
-    match Type::of(api, array) {
-        Some(Type::Array { length, .. }) => length,
-        _ => unreachable!("a verified array_get reads an array"),
-    }
 }

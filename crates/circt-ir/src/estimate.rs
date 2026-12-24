@@ -89,7 +89,7 @@ fn logic(costs: &dyn TargetCosts, operation: Operation<'_>, kind: &OpKind<'_>) -
 }
 
 /// The bits of a value that carry information.
-fn bits(api: &'static Api, value: Value<'_>) -> u32 {
+pub(crate) fn bits(api: &'static Api, value: Value<'_>) -> u32 {
     match Type::of(api, value) {
         Some(Type::Integer { .. }) => extent(api, value).width,
         Some(Type::Memory { .. }) | None => 0,
@@ -97,7 +97,7 @@ fn bits(api: &'static Api, value: Value<'_>) -> u32 {
     }
 }
 
-fn choices(api: &'static Api, array: Value<'_>) -> u64 {
+pub(crate) fn choices(api: &'static Api, array: Value<'_>) -> u64 {
     match Type::of(api, array) {
         Some(Type::Array { length, .. }) => length,
         _ => unreachable!("a verified array_get reads an array"),
