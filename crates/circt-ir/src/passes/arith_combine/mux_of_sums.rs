@@ -2,11 +2,12 @@ use std::collections::HashSet;
 
 use num_bigint::BigUint;
 
-use super::sum::{adders, build_sum, terms, Term};
+use super::sum::{adders, build_sum, sum_arrival, terms, Term};
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
-use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
-use crate::target::{Sites, TargetCosts};
+use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
+use crate::target::{Picoseconds, Sites, TargetCosts};
+use crate::timing::Timing;
 use crate::view::OpKind;
 
 /// A mux of two sums becomes one sum of muxed terms. An arm that is a single
@@ -15,7 +16,7 @@ pub(super) struct MuxOfSums<'c> {
     pub(super) costs: &'c dyn TargetCosts,
 }
 
-impl RewritePattern for MuxOfSums<'_> {
+impl TimedPattern for MuxOfSums<'_> {
     fn roots(&self) -> &'static [Root] {
         &[Root::Mux]
     }
@@ -24,6 +25,7 @@ impl RewritePattern for MuxOfSums<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
+        timing: &Timing<'m>,
     ) -> Option<Vec<Replacement<'m>>> {
         let &[select, when_true, when_false] = root.operands().as_slice() else {
             unreachable!("a verified mux has three operands");
@@ -36,6 +38,10 @@ impl RewritePattern for MuxOfSums<'_> {
         let width = when_true.width(root.api);
         let merged = MergedSum::of(&arms);
         if merged.sites(self.costs, width) >= self.sites(&arms, width) {
+            return None;
+        }
+        let arrival = merged.arrival(self.costs, timing, select, width);
+        if !timing.allows(root, arrival) {
             return None;
         }
 
@@ -180,6 +186,48 @@ impl<'m> MergedSum<'m> {
         let adders = operands.saturating_sub(1).max(usize::from(negates));
         let muxes = self.choices.len().saturating_sub(adders);
         costs.adder(width).sites * adders as u64 + costs.mux(width).sites * muxes as u64
+    }
+
+    fn arrival(
+        &self,
+        costs: &dyn TargetCosts,
+        timing: &Timing<'m>,
+        select: Value<'m>,
+        width: u32,
+    ) -> Picoseconds {
+        let common = self.common.iter();
+        let common = common.map(|term| (timing.arrival(term.value), term.negative));
+        let choices = self.choices.iter().map(|choice| {
+            let negated = choice.is_a_conditional_negation();
+            let gate = costs.gates(width, 1).delay;
+            match choice {
+                Choice::OneOf {
+                    when_true,
+                    when_false,
+                } => {
+                    let [first, second] = [when_true, when_false].map(|term| term.value);
+                    let data = timing.arrival(first).max(timing.arrival(second));
+                    let chosen = match first == second {
+                        true => data,
+                        false => data.max(timing.arrival(select)) + costs.choices(width, 1).delay,
+                    };
+                    match negated {
+                        true => (chosen.max(timing.arrival(select)) + gate, false),
+                        false => (chosen, when_true.negative),
+                    }
+                }
+                Choice::OnlyWhen { term, .. } => {
+                    let latest = timing.arrival(term.value).max(timing.arrival(select));
+                    (latest + gate, term.negative)
+                }
+            }
+        });
+        let mut arrivals: Vec<_> = common.chain(choices).collect();
+        let negates = self.choices.iter().any(Choice::is_a_conditional_negation);
+        if negates && arrivals.len() == 1 {
+            arrivals.push((timing.arrival(select), false));
+        }
+        sum_arrival(costs, width, &arrivals)
     }
 
     fn build(self, rewriter: &Rewriter<'m>, select: Value<'m>, width: u32) -> Value<'m> {

@@ -59,10 +59,10 @@ fn logic(sites: u32, delay: u32) -> Cost {
     }
 }
 
-fn shared(width: u32, count: u64, for_each_lut: u64) -> Cost {
+fn shared(width: u32, count: u64, for_each_lut: u64, delay: u32) -> Cost {
     Cost {
         sites: Sites((u64::from(width) * count).div_ceil(for_each_lut)),
-        ..logic(0, 707)
+        ..logic(0, delay)
     }
 }
 
@@ -80,11 +80,11 @@ impl TargetCosts for Xc7 {
     }
 
     fn choices(&self, width: u32, count: u64) -> Cost {
-        shared(width, count, 4)
+        shared(width, count, 4, 236)
     }
 
     fn gates(&self, width: u32, count: u64) -> Cost {
-        shared(width, count, 10)
+        shared(width, count, 10, 177)
     }
 
     fn memory(&self, depth: u64, width: u32) -> Cost {

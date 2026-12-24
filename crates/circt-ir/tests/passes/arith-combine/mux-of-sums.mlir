@@ -38,17 +38,18 @@ hw.module @add_or_subtract(in %s : i1, in %a : i8, in %b : i8, out y : i8) {
 }
 
 // CHECK-LABEL: hw.module @absolute_difference(
-// CHECK-NEXT: [[LESS:%.+]] = comb.icmp ult %a, %b : i8
+// CHECK:      [[LESS:%.+]] = comb.icmp ult %a, %b : i8
 // CHECK-NEXT: [[MAX:%.+]] = comb.mux [[LESS]], %b, %a : i8
 // CHECK-NEXT: [[MIN:%.+]] = comb.mux [[LESS]], %a, %b : i8
 // CHECK-NEXT: [[DIFFERENCE:%.+]] = comb.sub [[MAX]], [[MIN]] : i8
-// CHECK-NEXT: hw.output [[DIFFERENCE]]
-hw.module @absolute_difference(in %a : i8, in %b : i8, out y : i8) {
+// CHECK-NEXT: hw.output [[DIFFERENCE]], %{{.+}}
+hw.module @absolute_difference(in %a : i8, in %b : i8, out y : i8, out slow : i8) {
+  %slow = comb.mul %a, %b : i8
   %0 = comb.icmp ult %a, %b : i8
   %1 = comb.sub %b, %a : i8
   %2 = comb.sub %a, %b : i8
   %3 = comb.mux %0, %1, %2 : i8
-  hw.output %3 : i8
+  hw.output %3, %slow : i8, i8
 }
 
 // CHECK-LABEL: hw.module @conditional_negation_takes_the_carry_from_a_constant(

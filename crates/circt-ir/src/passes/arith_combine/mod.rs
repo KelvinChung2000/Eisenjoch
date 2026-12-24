@@ -7,7 +7,7 @@ mod sum;
 use std::sync::Arc;
 
 use crate::pass::{Pass, PassFailure};
-use crate::rewrite::rewrite_greedily;
+use crate::rewrite::rewrite_within_slack;
 use crate::target::TargetCosts;
 use crate::view::HwModule;
 
@@ -29,8 +29,9 @@ impl Pass for ArithCombine {
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
         let costs = &*self.costs;
-        rewrite_greedily(
+        rewrite_within_slack(
             module,
+            costs,
             &[
                 &cancel::CancelTerms,
                 &distribute::FactorProducts { costs },
@@ -39,6 +40,6 @@ impl Pass for ArithCombine {
                 &differences::MirroredDifference { costs },
             ],
         )?;
-        rewrite_greedily(module, &[&differences::BorrowComparison { costs }])
+        rewrite_within_slack(module, costs, &[&differences::BorrowComparison { costs }])
     }
 }

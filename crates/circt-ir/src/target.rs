@@ -24,6 +24,12 @@ macro_rules! quantity {
             }
         }
 
+        impl $name {
+            pub fn saturating_sub(self, other: Self) -> Self {
+                Self(self.0.saturating_sub(other.0))
+            }
+        }
+
         impl Mul<u64> for $name {
             type Output = Self;
 
@@ -41,12 +47,6 @@ macro_rules! quantity {
 }
 
 quantity!(Sites Dsps Picoseconds);
-
-impl Sites {
-    pub fn saturating_sub(self, other: Self) -> Self {
-        Self(self.0.saturating_sub(other.0))
-    }
-}
 
 /// An amount of each resource.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -215,10 +215,12 @@ pub trait TargetCosts: Send + Sync {
     /// A choice between up to four values.
     fn mux(&self, width: u32) -> Cost;
 
-    /// `count` choices between two values, as part of logic that shares LUTs.
+    /// `count` choices between two values, as part of logic that shares LUTs. The
+    /// delay is that of one choice in a chain.
     fn choices(&self, width: u32, count: u64) -> Cost;
 
     /// `count` gates with two inputs for each bit, as part of logic that shares LUTs.
+    /// The delay is that of one gate in a chain.
     fn gates(&self, width: u32, count: u64) -> Cost;
 
     /// A memory without its address decoders.

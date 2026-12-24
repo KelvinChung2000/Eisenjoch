@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::ffi::{c_uint, c_void};
 use std::marker::PhantomData;
 use std::ptr;
@@ -11,6 +12,8 @@ use crate::ffi::{
 };
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
+use crate::target::TargetCosts;
+use crate::timing::Timing;
 use crate::view::{HwModule, Predicate};
 
 const TWO_STATE: &str = "twoState";
@@ -53,10 +56,79 @@ pub(crate) trait RewritePattern: Sync {
     ) -> Option<Vec<Replacement<'m>>>;
 }
 
+/// A pattern that can lengthen a path. It asks the timing whether the path has the
+/// slack for that.
+pub(crate) trait TimedPattern {
+    fn roots(&self) -> &'static [Root];
+
+    /// Returns `None` where the pattern does not match, before it makes any op.
+    fn rewrite<'m>(
+        &self,
+        root: Operation<'m>,
+        rewriter: &mut Rewriter<'m>,
+        timing: &Timing<'m>,
+    ) -> Option<Vec<Replacement<'m>>>;
+}
+
+impl<P: RewritePattern> TimedPattern for P {
+    fn roots(&self) -> &'static [Root] {
+        RewritePattern::roots(self)
+    }
+
+    fn rewrite<'m>(
+        &self,
+        root: Operation<'m>,
+        rewriter: &mut Rewriter<'m>,
+        _: &Timing<'m>,
+    ) -> Option<Vec<Replacement<'m>>> {
+        RewritePattern::rewrite(self, root, rewriter)
+    }
+}
+
 /// Applies the patterns and CIRCT's folds until none of them matches.
 pub(crate) fn rewrite_greedily(
     module: HwModule<'_>,
     patterns: &[&dyn RewritePattern],
+) -> Result<(), PassFailure> {
+    let bound = patterns.iter().map(|pattern| BoundPattern {
+        api: module.operation().api,
+        roots: pattern.roots(),
+        apply: Box::new(|root, rewriter| {
+            let replacements = pattern.rewrite(root, rewriter)?;
+            rewriter.replace_all(&replacements);
+            Some(())
+        }),
+    });
+    let bound: Vec<_> = bound.collect();
+    drive_greedily(module, &bound)
+}
+
+/// As [`rewrite_greedily`], with a timing that follows each rewrite.
+pub(crate) fn rewrite_within_slack(
+    module: HwModule<'_>,
+    costs: &dyn TargetCosts,
+    patterns: &[&dyn TimedPattern],
+) -> Result<(), PassFailure> {
+    let timing = RefCell::new(Timing::of(costs, module));
+    let bound = patterns.iter().map(|pattern| BoundPattern {
+        api: module.operation().api,
+        roots: pattern.roots(),
+        apply: Box::new(|root, rewriter| {
+            let mut timing = timing.borrow_mut();
+            let replacements = pattern.rewrite(root, rewriter, &timing)?;
+            rewriter.replace_all(&replacements);
+            let values: Vec<_> = replacements.iter().map(|new| new.value).collect();
+            timing.follow(costs, &rewriter.made.borrow(), &values);
+            Some(())
+        }),
+    });
+    let bound: Vec<_> = bound.collect();
+    drive_greedily(module, &bound)
+}
+
+fn drive_greedily<'m>(
+    module: HwModule<'m>,
+    patterns: &[BoundPattern<'_, 'm>],
 ) -> Result<(), PassFailure> {
     let Operation { api, raw, .. } = module.operation();
     let callbacks = || MlirRewritePatternCallbacks {
@@ -64,18 +136,11 @@ pub(crate) fn rewrite_greedily(
         destruct: None,
         match_and_rewrite,
     };
-    let bound: Vec<_> = patterns
-        .iter()
-        .map(|pattern| BoundPattern {
-            api,
-            pattern: *pattern,
-        })
-        .collect();
     let status = unsafe {
         let context = (api.mlirOperationGetContext)(raw);
         let set = (api.mlirRewritePatternSetCreate)(context);
-        for pattern in &bound {
-            for root in pattern.pattern.roots() {
+        for pattern in patterns {
+            for root in pattern.roots {
                 let pattern = (api.mlirOpRewritePatternCreate)(
                     MlirStringRef::new(root.name()),
                     1,
@@ -101,9 +166,12 @@ pub(crate) fn rewrite_greedily(
         .ok_or(PassFailure::NoFixedPoint)
 }
 
-struct BoundPattern<'p> {
+type Apply<'p, 'm> = dyn Fn(Operation<'m>, &mut Rewriter<'m>) -> Option<()> + 'p;
+
+struct BoundPattern<'p, 'm> {
     api: &'static Api,
-    pattern: &'p dyn RewritePattern,
+    roots: &'static [Root],
+    apply: Box<Apply<'p, 'm>>,
 }
 
 extern "C" fn match_and_rewrite(
@@ -112,17 +180,13 @@ extern "C" fn match_and_rewrite(
     rewriter: MlirPatternRewriter,
     pattern: *mut c_void,
 ) -> MlirLogicalResult {
-    let BoundPattern { api, pattern } = unsafe { &*pattern.cast::<BoundPattern<'_>>() };
+    let BoundPattern { api, apply, .. } = unsafe { &*pattern.cast::<BoundPattern<'_, '_>>() };
     let root = unsafe { Operation::from_raw(api, root) };
     let raw = unsafe { (api.mlirPatternRewriterAsBase)(rewriter) };
-    let mut rewriter = Rewriter::new(root, raw);
-    let Some(replacements) = pattern.rewrite(root, &mut rewriter) else {
-        return MlirLogicalResult::FAILURE;
-    };
-    for Replacement { operation, value } in replacements {
-        unsafe { rewriter.replace(operation, value) };
+    match apply(root, &mut Rewriter::new(root, raw)) {
+        Some(()) => MlirLogicalResult::SUCCESS,
+        None => MlirLogicalResult::FAILURE,
     }
-    MlirLogicalResult::SUCCESS
 }
 
 /// The one way to create, replace and erase ops. New ops go before the anchor.
@@ -134,7 +198,7 @@ pub(crate) struct Rewriter<'m> {
     context: MlirContext,
     location: MlirLocation,
     two_state: bool,
-    module: PhantomData<&'m ()>,
+    made: RefCell<Vec<Operation<'m>>>,
 }
 
 pub(crate) fn rewrite_module<'m>(module: HwModule<'m>, rewrite: impl FnOnce(&mut Rewriter<'m>)) {
@@ -154,7 +218,7 @@ impl<'m> Rewriter<'m> {
             context: unsafe { (api.mlirOperationGetContext)(origin.raw) },
             location: origin.raw_location(),
             two_state: origin.attribute(TWO_STATE).is_some(),
-            module: PhantomData,
+            made: RefCell::default(),
         }
     }
 
@@ -181,6 +245,12 @@ impl<'m> Rewriter<'m> {
         self.two_state = origins
             .iter()
             .all(|origin| origin.attribute(TWO_STATE).is_some());
+    }
+
+    fn replace_all(&mut self, replacements: &[Replacement<'m>]) {
+        for Replacement { operation, value } in replacements {
+            unsafe { self.replace(*operation, *value) };
+        }
     }
 
     /// Replaces the result of `operation`, which passes its name hint on.
@@ -396,11 +466,13 @@ impl<'m> Rewriter<'m> {
             assert!(!raw.is_null(), "MLIR creates `{name}`");
             (api.mlirRewriterBaseInsert)(self.raw, raw)
         };
-        Operation {
+        let operation = Operation {
             api,
             raw,
             module: PhantomData,
-        }
+        };
+        self.made.borrow_mut().push(operation);
+        operation
     }
 
     fn integer_type(&self, width: u32) -> MlirType {

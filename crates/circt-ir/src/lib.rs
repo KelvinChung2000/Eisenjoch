@@ -18,6 +18,7 @@ mod rewrite;
 mod shift_add;
 mod sv_elab;
 mod target;
+mod timing;
 mod view;
 mod xc7;
 
