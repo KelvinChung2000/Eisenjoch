@@ -1,6 +1,6 @@
 use fasm_device::{
     Constant, Device, DeviceError, FeatureBits, LoadError, Lut, LutOutput, NameKind, NodeId, PipId,
-    PipKind, Setting, SettingKind, SiteId, Target,
+    PipKind, Setting, SettingKind, SiteId, Target, is_name, is_site_name,
 };
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
@@ -22,6 +22,27 @@ fn node(device: &Device, (tile, wire): (&str, &str)) -> NodeId {
 
 fn bits(name: &str, low: u32, width: u64) -> FeatureBits<'_> {
     FeatureBits { name, low, width }
+}
+
+#[rstest]
+#[case::name("X1Y2", true, true)]
+#[case::underscore("CLK_IN", true, true)]
+#[case::dots("X1Y2.A.FF", false, true)]
+#[case::empty("", false, false)]
+#[case::digit_first("0A", false, false)]
+#[case::digit_after_a_dot("X1Y2.0", false, false)]
+#[case::dot_last("X1Y2.", false, false)]
+#[case::dollar("$UserCLK", false, false)]
+#[case::space("A B", false, false)]
+#[case::space_last("A ", false, false)]
+#[case::line_end("A\n", false, false)]
+#[case::not_ascii("\u{c4}", false, false)]
+fn names_that_a_chip_database_can_have(
+    #[case] text: &str,
+    #[case] name: bool,
+    #[case] site_name: bool,
+) {
+    assert_eq!((is_name(text), is_site_name(text)), (name, site_name));
 }
 
 #[rstest]
