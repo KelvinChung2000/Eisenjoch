@@ -74,20 +74,20 @@ pub fn legalize(
     let t = std::time::Instant::now();
     let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
     if leg_timers() {
-        eprintln!("  LEG_T type_aware: {:.3}s", t.elapsed().as_secs_f64());
+        log::info!("  LEG_T type_aware: {:.3}s", t.elapsed().as_secs_f64());
     }
     let legalizer = create_legalizer(strategy)?;
     let displacement = legalizer.legalize(ctx, idx_to_cell, cell_x, cell_y, &type_aware)?;
     if leg_timers() {
-        eprintln!("  LEG_T legalizer: {:.3}s", t.elapsed().as_secs_f64());
+        log::info!("  LEG_T legalizer: {:.3}s", t.elapsed().as_secs_f64());
     }
     common::verify_cluster_placement(ctx)?;
     if leg_timers() {
-        eprintln!("  LEG_T verify_cluster: {:.3}s", t.elapsed().as_secs_f64());
+        log::info!("  LEG_T verify_cluster: {:.3}s", t.elapsed().as_secs_f64());
     }
     common::verify_shared_mux_legality(ctx)?;
     if leg_timers() {
-        eprintln!("  LEG_T verify_mux: {:.3}s", t.elapsed().as_secs_f64());
+        log::info!("  LEG_T verify_mux: {:.3}s", t.elapsed().as_secs_f64());
     }
     Ok(displacement)
 }

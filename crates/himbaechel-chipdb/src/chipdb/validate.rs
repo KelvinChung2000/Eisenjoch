@@ -6,7 +6,12 @@ use std::mem::{align_of, offset_of, size_of};
 use zerocopy::error::ConvertError;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
-use super::pod::*;
+use super::pod::{
+    BelDataPod, BelPinPod, BelPinRefPod, CellPinTimingPod, CellTimingPod, ChipInfoPod,
+    ChipInfoTailPod, ConstIdDataPod, GroupDataPod, NodeRefChunkPod, NodeShapePod, PackageInfoPod,
+    PadInfoPod, PipDataPod, RelNodeRefPod, RelTileWireRefPod, SpeedGradePod, TileInstPod,
+    TileRoutingShapePod, TileTypePod, TileWireDataPod,
+};
 use super::relptr::{RelPtr, RelSlice};
 use super::{ChipDb, ChipDbError, FormatVersion, CHIPDB_MAGIC};
 
@@ -116,7 +121,7 @@ pub(crate) struct Site<'p> {
     pos: usize,
 }
 
-impl<'p> Site<'p> {
+impl Site<'_> {
     pub(crate) fn root(name: &'static str, pos: usize) -> Self {
         Site {
             trail: Trail::Root(name),
@@ -138,7 +143,7 @@ impl<'p> Site<'p> {
         }
     }
 
-    fn at(&self, pos: usize) -> Site<'p> {
+    fn at(&self, pos: usize) -> Self {
         Site {
             trail: self.trail,
             pos,
@@ -554,7 +559,7 @@ impl Grid {
             usize::try_from(height),
             usize::try_from(area),
         ) {
-            (Ok(w), Ok(h), Ok(area)) if w > 0 && h > 0 && area == tiles => Ok(Grid {
+            (Ok(w), Ok(h), Ok(area)) if w > 0 && h > 0 && area == tiles => Ok(Self {
                 width: w,
                 height: h,
             }),

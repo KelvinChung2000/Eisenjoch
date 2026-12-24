@@ -63,8 +63,8 @@ pub enum Congested {
 impl std::fmt::Display for Congested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Congested::OverusedNodes(n) => write!(f, "{n} routing nodes still overused"),
-            Congested::Tiles(n) => write!(f, "{n} tiles still congested"),
+            Self::OverusedNodes(n) => write!(f, "{n} routing nodes still overused"),
+            Self::Tiles(n) => write!(f, "{n} tiles still congested"),
         }
     }
 }
@@ -197,7 +197,7 @@ pub fn route<R: Router>(
         router.route_scope(ctx, cfg, scope)?;
         if ctx.chipdb().uarch() == XILINX_UARCH {
             let fixup = fixup_lut_permutations(ctx)?;
-            log::info!(
+            log::debug!(
                 "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",
                 fixup.luts,
                 fixup.replaced_pips

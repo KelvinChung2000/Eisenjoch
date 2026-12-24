@@ -259,5 +259,5 @@ fn cg_jacobi_preconditioned_fewer_iters() {
     );
     assert!((x_precond[0] - 1.0_f64).abs() < 1e-6);
     assert!((x_precond[1] - 1.0_f64).abs() < 1e-6);
-    assert!(iters <= 2, "expected <= 2 iters, got {}", iters);
+    assert!(iters <= 2, "expected <= 2 iters, got {iters}");
 }

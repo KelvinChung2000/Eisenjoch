@@ -635,7 +635,7 @@ fn bresenham_symmetry() {
     let (x0, y0, x1, y1) = (0, 0, 7, 3);
     let forward = bresenham_line(x0, y0, x1, y1);
     let backward = bresenham_line(x1, y1, x0, y0);
-    let mut reversed = backward.clone();
+    let mut reversed = backward;
     reversed.reverse();
     assert_eq!(
         forward, reversed,

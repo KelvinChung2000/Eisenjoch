@@ -37,8 +37,8 @@ impl PinSource {
     #[inline]
     pub(super) fn position(&self, cell_x: &[f64], cell_y: &[f64]) -> (f64, f64) {
         match *self {
-            PinSource::Movable { idx, off_x, off_y } => (cell_x[idx] + off_x, cell_y[idx] + off_y),
-            PinSource::Fixed { x, y } => (x, y),
+            Self::Movable { idx, off_x, off_y } => (cell_x[idx] + off_x, cell_y[idx] + off_y),
+            Self::Fixed { x, y } => (x, y),
         }
     }
 }
@@ -175,7 +175,7 @@ impl DistCache {
             return self.analytic_get(net_idx, node);
         }
         match self.rows[net_idx].get(&(node as u32)) {
-            Some(&v) => v as f64,
+            Some(&v) => f64::from(v),
             None => f64::INFINITY,
         }
     }
@@ -188,7 +188,7 @@ impl DistCache {
             return self.analytic_get_xy(net_idx, nx, ny);
         }
         match self.rows[net_idx].get(&(node as u32)) {
-            Some(&v) => v as f64,
+            Some(&v) => f64::from(v),
             None => f64::INFINITY,
         }
     }
@@ -212,7 +212,7 @@ impl DistCache {
         if manh > analytic_radius() {
             return f64::INFINITY;
         }
-        k as f64 * manh as f64
+        f64::from(k) * f64::from(manh)
     }
 
     /// Gives every net with a driver the same rate `k`, for use before any labels exist.
@@ -260,8 +260,8 @@ impl DistCache {
                     continue;
                 }
                 let (px, py) = ((pin.node % width) as i32, (pin.node / width) as i32);
-                sum_manh += ((px - dx).abs() + (py - dy).abs()) as f64;
-                sum_dist += d as f64;
+                sum_manh += f64::from((px - dx).abs() + (py - dy).abs());
+                sum_dist += f64::from(d);
             }
             self.analytic_driver[net_idx] = driver as u32;
             self.analytic_k[net_idx] = if sum_manh > 0.0 {
@@ -292,9 +292,7 @@ pub(super) fn cache_radius_tiles() -> i32 {
     use std::sync::OnceLock;
     static RADIUS: OnceLock<i32> = OnceLock::new();
     *RADIUS.get_or_init(|| {
-        crate::env::var::<i32>("EISENJOCH_OT_CACHE_RADIUS")
-            .map(|v| v.max(0))
-            .unwrap_or(12)
+        crate::env::var::<i32>("EISENJOCH_OT_CACHE_RADIUS").map_or(12, |v| v.max(0))
     })
 }
 

@@ -96,8 +96,8 @@ impl RipUp {
         weights: &SinkWeights,
     ) -> NetRipUp {
         match self {
-            RipUp::EveryConnection => NetRipUp::Reroute { kept: Vec::new() },
-            RipUp::OverusedConnections => {
+            Self::EveryConnection => NetRipUp::Reroute { kept: Vec::new() },
+            Self::OverusedConnections => {
                 kept_where(ctx, state, plan, |sink| !weights.is_critical(sink))
             }
         }
@@ -270,8 +270,8 @@ enum SinkWeights {
 impl SinkWeights {
     fn of(&self, sink_wire: WireId) -> DelayWeight {
         match self {
-            SinkWeights::Uniform => DelayWeight::UNIT,
-            SinkWeights::Timed(weights) => weights[&sink_wire],
+            Self::Uniform => DelayWeight::UNIT,
+            Self::Timed(weights) => weights[&sink_wire],
         }
     }
 
@@ -282,8 +282,8 @@ impl SinkWeights {
     /// How a net with these weights grows while it negotiates.
     fn sink_order(&self) -> SinkOrder {
         let critical = match self {
-            SinkWeights::Uniform => false,
-            SinkWeights::Timed(weights) => weights.keys().any(|&sink| self.is_critical(sink)),
+            Self::Uniform => false,
+            Self::Timed(weights) => weights.keys().any(|&sink| self.is_critical(sink)),
         };
         match critical {
             true => SinkOrder::Criticality,
@@ -397,13 +397,13 @@ impl TreeGrowth {
     /// The delay from the source that a connection leaving `wire` pays.
     fn delay(&self, wire: WireId) -> PathCost {
         match self {
-            TreeGrowth::Free => 0,
-            TreeGrowth::DelayFromSource(delays) => delays[&wire],
+            Self::Free => 0,
+            Self::DelayFromSource(delays) => delays[&wire],
         }
     }
 
     fn extend(&mut self, ctx: &Context, pips: &[PipId]) {
-        let TreeGrowth::DelayFromSource(delays) = self else {
+        let Self::DelayFromSource(delays) = self else {
             return;
         };
         let chipdb = ctx.chipdb();
@@ -424,7 +424,7 @@ enum SinkOrder {
     Criticality,
 }
 
-impl<'a> PathCostModel for NRouteCostModel<'a> {
+impl PathCostModel for NRouteCostModel<'_> {
     fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
         self.weight.scale_cost(arc_cost(ctx, arc))
     }
@@ -549,7 +549,7 @@ fn astar_from_tree(
         let tree = src_wires.iter().map(|&wire| (wire, growth.delay(wire)));
         field.fit_weight(ctx, cost_to_go.weight(), tree);
     }
-    let bbox = search_box.unwrap_or(*cost_to_go.bbox());
+    let bbox = search_box.unwrap_or_else(|| *cost_to_go.bbox());
     let costs = NRouteCostModel {
         rivals,
         net_idx,
@@ -1739,7 +1739,7 @@ impl NRoute {
                 timing_refresh,
             };
             if cfg.verbose {
-                eprintln!(
+                log::info!(
                     "nRoute iteration {iteration}: {record:?} present_cost={:.3}",
                     negotiation.state.present_cost
                 );
@@ -1792,7 +1792,7 @@ impl super::Router for NRoute {
     }
 }
 
-#[cfg(all(test, feature = "test-utils"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::chipdb::testutil::make_test_chipdb;

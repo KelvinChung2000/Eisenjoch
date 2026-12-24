@@ -79,7 +79,7 @@ pub(super) fn cell_types(
             let declared = *cell_type
                 .ports
                 .entry(port_name.to_owned())
-                .or_insert(TypePort {
+                .or_insert_with(|| TypePort {
                     id: port,
                     dir: data.port_type(),
                 });

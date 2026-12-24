@@ -159,8 +159,7 @@ impl Lookahead {
                     class_name_map.entry(bel_type_id).or_insert_with(|| {
                         chipdb
                             .constid_str(bel_type_id)
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| format!("?{}", bel_type_id))
+                            .map_or_else(|| format!("?{bel_type_id}"), |s| s.to_owned())
                     });
                 }
             }
@@ -183,12 +182,12 @@ impl Lookahead {
                     continue;
                 }
                 let pid = PipId::new(rep_tile, pip_idx as i32);
-                let cost = default_pip_cost(ctx, pid).max(1) as i64;
+                let cost = i64::from(default_pip_cost(ctx, pid).max(1));
                 let dst_wire = WireId::new(rep_tile, dst_wi);
                 let mut max_span: i64 = 0;
                 chipdb.node_wires_cb(dst_wire, |peer| {
                     let (px, py) = chipdb.tile_xy(peer.tile());
-                    let s = ((px - rep_x).abs() + (py - rep_y).abs()) as i64;
+                    let s = i64::from((px - rep_x).abs() + (py - rep_y).abs());
                     if s > max_span {
                         max_span = s;
                     }
@@ -218,9 +217,8 @@ impl Lookahead {
         if cheapest_span1_pip_cost == i64::MAX {
             cheapest_span1_pip_cost = 1;
         }
-        eprintln!(
-            "Lookahead pip-cost model: cost = {}*sqrt(span) + orig_delay/span",
-            cheapest_span1_pip_cost,
+        log::info!(
+            "Lookahead pip-cost model: cost = {cheapest_span1_pip_cost}*sqrt(span) + orig_delay/span",
         );
 
         let mut pip_costs: Vec<Vec<i64>> = Vec::with_capacity(num_tile_types);
@@ -255,7 +253,7 @@ impl Lookahead {
         }
 
         let mut bel_types: Vec<i32> = class_seeds.keys().copied().collect();
-        bel_types.sort();
+        bel_types.sort_unstable();
         let mut rates: Vec<(i64, i64)> = Vec::with_capacity(bel_types.len());
         let mut class_of_bel_type: FxHashMap<i32, LookaheadClass> = FxHashMap::default();
         let mut class_names: Vec<String> = Vec::with_capacity(bel_types.len());
@@ -323,7 +321,7 @@ impl Lookahead {
                 best_num = 1;
                 best_den = 1;
             }
-            eprintln!(
+            log::info!(
                 "Lookahead class {} ({}): {} reachable pips, rate = {}/{} ≈ {:.3}/tile",
                 cls,
                 name,
@@ -359,7 +357,7 @@ impl Lookahead {
             );
         }
 
-        eprintln!(
+        log::info!(
             "Lookahead: {} driver classes, default={} ({})",
             rates.len(),
             default_class,
@@ -381,7 +379,7 @@ impl Lookahead {
         let tt = chipdb.tile_type_index(pip.tile()) as usize;
         let pi = pip.index() as usize;
         match self.pip_costs.get(tt).and_then(|v| v.get(pi)) {
-            Some(&c) => c.clamp(1, DelayT::MAX as i64) as DelayT,
+            Some(&c) => c.clamp(1, i64::from(DelayT::MAX)) as DelayT,
             None => 1,
         }
     }
@@ -421,7 +419,7 @@ impl Lookahead {
     ) -> DelayT {
         let (sx, sy) = chipdb.tile_xy(src.tile());
         let (dxt, dyt) = chipdb.tile_xy(dst.tile());
-        let manhattan = ((dxt - sx).abs() + (dyt - sy).abs()) as i64;
+        let manhattan = i64::from((dxt - sx).abs() + (dyt - sy).abs());
         let idx = if (class as usize) < self.rates.len() {
             class as usize
         } else {
@@ -429,6 +427,6 @@ impl Lookahead {
         };
         let (num, den) = self.rates[idx];
         let h = manhattan.saturating_mul(num) / den.max(1);
-        h.clamp(0, DelayT::MAX as i64) as DelayT
+        h.clamp(0, i64::from(DelayT::MAX)) as DelayT
     }
 }

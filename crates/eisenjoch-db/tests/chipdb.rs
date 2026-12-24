@@ -108,7 +108,7 @@ fn chipdb_shares_the_database_of_a_device() {
     let device = Device::from_bytes(&source_first::file(FormatVersion::V6)).expect("a device");
     let db = ChipDb::try_from(Arc::clone(device.chipdb())).expect("Eisenjoch reads the device");
     assert!(std::ptr::eq::<himbaechel_chipdb::chipdb::ChipDb>(
-        &*db,
-        &**device.chipdb()
+        &raw const *db,
+        &raw const **device.chipdb()
     ));
 }

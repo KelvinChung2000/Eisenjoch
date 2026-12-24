@@ -52,7 +52,7 @@ impl Extractor for SharedWireExtractor {
                     let pin_name = ctx.id(pin_str);
 
                     if let Some(net_idx) = cell_info.port_net(pin_name) {
-                        let neg_key = ctx.id(&format!("NEG_{}", pin_str));
+                        let neg_key = ctx.id(&format!("NEG_{pin_str}"));
                         let inverted = cell_info
                             .params
                             .get(&neg_key)

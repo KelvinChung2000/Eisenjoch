@@ -10,10 +10,7 @@ use crate::netlist::CellId;
 pub fn report_post_legalization(ctx: &Context) -> (f64, f64) {
     let post_hpwl = total_hpwl(ctx);
     let post_line = total_line_estimate(ctx);
-    eprintln!(
-        "Post-legalization: HPWL={:.0}, line={:.0}",
-        post_hpwl, post_line
-    );
+    log::info!("Post-legalization: HPWL={post_hpwl:.0}, line={post_line:.0}");
     (post_hpwl, post_line)
 }
 
@@ -30,9 +27,9 @@ pub fn report_top_net_hpwl(ctx: &Context, top_n: usize) {
     }
     net_hpwls.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
     let total: f64 = net_hpwls.iter().map(|(h, _, _)| h).sum();
-    eprintln!("Per-net HPWL: {} nets, total={:.0}", net_hpwls.len(), total);
+    log::info!("Per-net HPWL: {} nets, total={:.0}", net_hpwls.len(), total);
     for (i, &(h, f, _)) in net_hpwls.iter().take(top_n).enumerate() {
-        eprintln!(
+        log::info!(
             "  #{}: hpwl={:.0} fanout={} ({:.1}%)",
             i,
             h,
@@ -44,7 +41,7 @@ pub fn report_top_net_hpwl(ctx: &Context, top_n: usize) {
     for (i, &(h, _, _)) in net_hpwls.iter().enumerate() {
         cumul += h;
         if cumul > total * 0.5 {
-            eprintln!(
+            log::info!(
                 "  50% of HPWL from top {} nets (of {})",
                 i + 1,
                 net_hpwls.len()
@@ -67,7 +64,7 @@ pub fn dump_position_csv(
         let cell = ctx.design.cell(cell_id);
         let (lx, ly) = if let Some(bel) = cell.bel {
             let loc = ctx.chipdb.bel_loc(bel);
-            (loc.x as f64, loc.y as f64)
+            (f64::from(loc.x), f64::from(loc.y))
         } else {
             (continuous_x[i], continuous_y[i])
         };
@@ -93,7 +90,7 @@ pub fn dump_position_csv_from_env(
 ) -> std::io::Result<()> {
     if let Some(path) = crate::env::var::<String>(env_var) {
         let count = dump_position_csv(ctx, &path, idx_to_cell, continuous_x, continuous_y)?;
-        eprintln!("Dumped {} cell positions to {}", count, path);
+        log::info!("Dumped {count} cell positions to {path}");
     }
     Ok(())
 }

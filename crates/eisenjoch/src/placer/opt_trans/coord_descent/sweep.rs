@@ -138,8 +138,8 @@ impl SoftminAccumulator {
             return;
         }
         self.s_w += w;
-        self.s_wx += w * gx as f64;
-        self.s_wy += w * gy as f64;
+        self.s_wx += w * f64::from(gx);
+        self.s_wy += w * f64::from(gy);
     }
 
     pub(super) fn argmin(&self) -> (i32, i32) {
@@ -151,7 +151,7 @@ impl SoftminAccumulator {
         if self.s_w > 0.0 && self.s_w.is_finite() {
             (self.s_wx / self.s_w, self.s_wy / self.s_w)
         } else {
-            (self.best_x as f64, self.best_y as f64)
+            (f64::from(self.best_x), f64::from(self.best_y))
         }
     }
 
@@ -380,9 +380,9 @@ pub(super) fn place_dcd_sweep(
             let (old_gx, old_gy) = (plan.old_gx, plan.old_gy);
             for &(cand_gx, cand_gy) in &plan.cands[..plan.n_cands] {
                 let new_gx =
-                    (alpha * cand_gx as f64 + (1.0 - alpha) * old_gx as f64).round() as i32;
+                    (alpha * f64::from(cand_gx) + (1.0 - alpha) * f64::from(old_gx)).round() as i32;
                 let new_gy =
-                    (alpha * cand_gy as f64 + (1.0 - alpha) * old_gy as f64).round() as i32;
+                    (alpha * f64::from(cand_gy) + (1.0 - alpha) * f64::from(old_gy)).round() as i32;
                 // Staying put satisfies this ranked choice. Only rejected moves
                 // should fall through to a lower-ranked candidate.
                 if new_gx == old_gx && new_gy == old_gy {
@@ -449,8 +449,8 @@ pub(super) fn place_dcd_sweep(
             }
             continue;
         }
-        cell_x[ci] = network.net_to_tile(new_gx as f64);
-        cell_y[ci] = network.net_to_tile(new_gy as f64);
+        cell_x[ci] = network.net_to_tile(f64::from(new_gx));
+        cell_y[ci] = network.net_to_tile(f64::from(new_gy));
         for &(net_idx, pin_idx) in &cell_net_map.map[ci] {
             let info = &mut net_infos[net_idx];
             let (px, py) = info.pin_src[pin_idx].position(cell_x, cell_y);
@@ -496,8 +496,8 @@ pub(super) fn bisect_2d(
     let k = cfg.bisect_seed_k.max(2) as i32;
     let max_x = w - 1;
     let max_y = h - 1;
-    let step_x = (max_x as f64 / (k - 1).max(1) as f64).max(1.0);
-    let step_y = (max_y as f64 / (k - 1).max(1) as f64).max(1.0);
+    let step_x = (f64::from(max_x) / f64::from((k - 1).max(1))).max(1.0);
+    let step_y = (f64::from(max_y) / f64::from((k - 1).max(1))).max(1.0);
 
     let eval = |gx: i32, gy: i32| -> f64 {
         evaluate_cell_at(cell_idx, gx, gy, cell_nets, model, validity)
@@ -512,8 +512,8 @@ pub(super) fn bisect_2d(
 
     for j in 0..k {
         for i in 0..k {
-            let gx = ((i as f64) * step_x).round() as i32;
-            let gy = ((j as f64) * step_y).round() as i32;
+            let gx = (f64::from(i) * step_x).round() as i32;
+            let gy = (f64::from(j) * step_y).round() as i32;
             let gx = gx.clamp(0, max_x);
             let gy = gy.clamp(0, max_y);
             let c = eval(gx, gy);

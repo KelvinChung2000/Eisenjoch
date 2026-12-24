@@ -60,7 +60,7 @@ jobs:
             args: --locked
           - name: eisenjoch
             directory: eisenjoch
-            args: --locked --release --features test-utils
+            args: --locked --release
     name: test (${{ matrix.name }})
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"

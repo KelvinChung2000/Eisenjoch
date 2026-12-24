@@ -1,0 +1,7 @@
+id: rust-no-comments
+valid:
+  - "/// Doc.\nfn a() {}"
+  - "// SAFETY: the pointer is valid.\nfn a() {}"
+invalid:
+  - "// why\nfn a() {}"
+  - "/* why */\nfn a() {}"

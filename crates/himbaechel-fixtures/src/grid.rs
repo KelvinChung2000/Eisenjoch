@@ -117,9 +117,10 @@ impl Grid<'_> {
                 chip_tile_type("INNER", &wires, &pips),
                 chip_tile_type("LAST", &last_wires, &last_pips),
             ],
-            grid: match self.is_row {
-                true => vec![chip_types.to_vec()],
-                false => chip_types.map(|chip_type| vec![chip_type]).to_vec(),
+            grid: if self.is_row {
+                vec![chip_types.to_vec()]
+            } else {
+                chip_types.map(|chip_type| vec![chip_type]).to_vec()
             },
             nodes,
         }

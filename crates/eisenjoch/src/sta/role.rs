@@ -20,8 +20,8 @@ pub(super) enum Level {
 }
 
 impl Level {
-    pub fn is_high(self) -> bool {
-        self == Level::High
+    pub(super) fn is_high(self) -> bool {
+        self == Self::High
     }
 }
 

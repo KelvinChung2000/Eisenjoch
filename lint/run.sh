@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Every check that CI's lint job runs. `lint/run.sh --fix` applies the automatic fixes first.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+sources=(benchmark chip_database crates demo docs examples python tools)
+python=(uv run --no-install-project --locked --extra cli --group lint)
+failed=()
+
+check() {
+    echo "== $1"
+    "${@:2}" || failed+=("$1")
+}
+
+crates_that_skip_the_lint_table() {
+    ! grep -L -zP '\[lints\]\nworkspace = true' crates/*/Cargo.toml | grep .
+}
+
+if [[ "${1:-}" == --fix ]]; then
+    cargo clippy --fix --allow-dirty --allow-staged --workspace --all-targets --locked
+    cargo fmt --all
+    "${python[@]}" ruff check --fix .
+    "${python[@]}" ruff format .
+fi
+
+check "lint table" crates_that_skip_the_lint_table
+check "rustfmt" cargo fmt --all --check
+check "ruff format" "${python[@]}" ruff format --check .
+check "ruff" "${python[@]}" ruff check .
+check "ast-grep rule tests" "${python[@]}" ast-grep test --skip-snapshot-tests
+check "ast-grep" "${python[@]}" ast-grep scan "${sources[@]}"
+check "ty" "${python[@]}" ty check
+check "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+
+if ((${#failed[@]})); then
+    printf 'Failed: %s\n' "${failed[*]}" >&2
+    exit 1
+fi

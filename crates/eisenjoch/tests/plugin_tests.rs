@@ -22,7 +22,7 @@ fn plugin_error_generic_display() {
 #[test]
 fn plugin_error_debug() {
     let err = PluginError::Generic("test".into());
-    let debug = format!("{:?}", err);
+    let debug = format!("{err:?}");
     assert!(debug.contains("Generic"));
     assert!(debug.contains("test"));
 }

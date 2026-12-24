@@ -185,7 +185,7 @@ fn reserve_pins(ctx: &mut Context, nets: &[NetId]) -> Vec<(WireId, NetId)> {
             }
         }
     }
-    eprintln!(
+    log::info!(
         "RasterRouter: pre-reserved {} BEL-pin wires ({} conflicts)",
         reserved.len(),
         conflicts
@@ -235,7 +235,7 @@ fn run_exclusive_passes(
         let chip_w = ctx.chipdb().width();
         let chip_h = ctx.chipdb().height();
 
-        eprintln!(
+        log::info!(
             "RasterRouter: {} nets on {}x{}",
             scope.nets().len(),
             chip_w,
@@ -300,22 +300,19 @@ fn run_exclusive_passes(
                     }
                 }
                 if cfg.skip_cleanup {
-                    eprintln!(
-                        "  pass {} gate: {} partials ripped up",
-                        iter, ripped_partials
-                    );
+                    log::info!("  pass {iter} gate: {ripped_partials} partials ripped up");
                 }
-                eprintln!(
+                log::info!(
                     "  pass {} gate: bumped={} sticky_skipped={} (threshold={})",
-                    iter, bumped_in_pass, preserved_trees, neg_state.cfg.sticky_ripup_threshold,
+                    iter,
+                    bumped_in_pass,
+                    preserved_trees,
+                    neg_state.cfg.sticky_ripup_threshold,
                 );
                 to_retry.sort_unstable();
                 to_retry.dedup();
                 if to_retry.is_empty() && preserved_trees == 0 {
-                    eprintln!(
-                        "RasterRouter: no wire congestion at pass {}, validating",
-                        iter
-                    );
+                    log::info!("RasterRouter: no wire congestion at pass {iter}, validating");
                     return Ok(());
                 }
                 cong.update_history();
@@ -338,7 +335,7 @@ fn run_exclusive_passes(
                     .take(5)
                     .map(|&net| ctx.net(net).num_users())
                     .collect();
-                eprintln!("  priority top-5 (fanout): {:?}", top5);
+                log::info!("  priority top-5 (fanout): {top5:?}");
             }
 
             let mut hf_nets: Vec<NetId> = Vec::new();
@@ -385,7 +382,7 @@ fn run_exclusive_passes(
             }
 
             if iter == 0 && !hf_nets.is_empty() {
-                eprintln!(
+                log::info!(
                     "  high-fanout: {}/{} routed sequentially",
                     hf_routed,
                     hf_nets.len()
@@ -436,7 +433,7 @@ fn run_exclusive_passes(
                 {
                     last_progress = std::time::Instant::now();
                     let secs = t_lf.elapsed().as_secs_f64();
-                    eprintln!(
+                    log::info!(
                         "  pass {} progress: {}/{} lf nets, routed={}, failed={}, {:.1}s, {:.2} nets/s  astar:{}",
                         iter,
                         i + 1,
@@ -458,19 +455,19 @@ fn run_exclusive_passes(
             let congested = cong.num_congested_tiles();
             let wire_congested = neg_state.count_congested_wires();
 
-            eprintln!(
+            log::info!(
                 "RasterRouter pass {}: routed={}, failed={}, tile_cong={}, wire_cong={}, max_usage={:.0}, wl={}, cong_w={:.2}",
                 iter, routed, failed, congested, wire_congested, cong.max_usage(), routed, cong_weight,
             );
-            eprintln!("  pass {} astar: {}", iter, astar_probe::summary());
-            eprintln!(
+            log::info!("  pass {} astar: {}", iter, astar_probe::summary());
+            log::info!(
                 "  pass {} failmode: apply_conflicts={} empty_plans={}  astar:{}",
                 iter,
                 apply_conflicts,
                 empty_plans,
                 astar_probe::summary(),
             );
-            eprintln!("  pass {} partials: {}", iter, partial_census::summary());
+            log::info!("  pass {} partials: {}", iter, partial_census::summary());
 
             best_routed = best_routed.max(routed);
 
@@ -478,7 +475,7 @@ fn run_exclusive_passes(
             // their missing sinks completed.
             let mut failed_nets = unfinished_nets(ctx, scope);
             if failed_nets.is_empty() {
-                eprintln!("RasterRouter: all nets routed at pass {}", iter);
+                log::info!("RasterRouter: all nets routed at pass {iter}");
                 return Ok(());
             }
             // Each in-loop attempt fully routes the net or rolls back exactly,
@@ -501,8 +498,9 @@ fn run_exclusive_passes(
                     lookahead: &lookahead,
                     reroute_limit: cfg
                         .sink_visit_limit
-                        .map(|v| v * INLOOP_REROUTE_LIMIT_MULT)
-                        .unwrap_or(INLOOP_REROUTE_LIMIT_DEFAULT),
+                        .map_or(INLOOP_REROUTE_LIMIT_DEFAULT, |v| {
+                            v * INLOOP_REROUTE_LIMIT_MULT
+                        }),
                 };
                 let mut victim_ledger: FxHashMap<NetId, u32> = FxHashMap::default();
                 let mut stats = InloopStats::default();
@@ -520,7 +518,7 @@ fn run_exclusive_passes(
                     sweep_visited = i + 1;
                     if cfg.verbose && last_sweep_report.elapsed() >= PROGRESS_INTERVAL {
                         last_sweep_report = std::time::Instant::now();
-                        eprintln!(
+                        log::info!(
                             "  inloop_ripup progress: {}/{} nets, nets_rec={}, sinks_rec={}, ripups={}, {:.1}s",
                             i,
                             sweep_targets.len(),
@@ -540,7 +538,7 @@ fn run_exclusive_passes(
                         &mut stats,
                     );
                 }
-                eprintln!(
+                log::info!(
                     "  inloop_ripup pass {}: visited={}/{} attempted={} nets_rec={} sinks_rec={} free_ext={} ripups={} {:.1}s skip[dead_cache={} fanout={} too_many={} ledger={}] explore[capped_tight={} wide_found={} capped_wide={} dead_short={} dead_mid={} dead_long={}] fail[extend={} victim={}]",
                     iter,
                     sweep_visited,
@@ -579,7 +577,7 @@ fn run_exclusive_passes(
                     .filter(|&&n| ctx.net(n).wires().is_empty())
                     .count();
                 failed = failed_nets.len();
-                eprintln!(
+                log::info!(
                     "  skip_cleanup: {} unrouted ({} empty, {} partial)",
                     failed,
                     empty_trees,
@@ -601,7 +599,7 @@ fn run_exclusive_passes(
                         })
                         .collect();
 
-                    eprintln!(
+                    log::info!(
                         "RasterRouter: A* cleanup for {} failed nets (iter {})",
                         failed_nets.len(),
                         iter,
@@ -616,7 +614,7 @@ fn run_exclusive_passes(
                         if cfg.verbose && last_cleanup_report.elapsed() >= PROGRESS_INTERVAL {
                             last_cleanup_report = std::time::Instant::now();
                             let secs = t_cleanup.elapsed().as_secs_f64();
-                            eprintln!(
+                            log::info!(
                                 "  cleanup progress: {}/{} nets, routed={}, ripups={}, {:.1}s, {:.2} nets/s",
                                 cleanup_i,
                                 failed_nets.len(),
@@ -626,9 +624,8 @@ fn run_exclusive_passes(
                                 cleanup_i as f64 / secs,
                             );
                         }
-                        let source_wire = match resolve_source_wire(ctx, net) {
-                            Ok(Some(w)) => w,
-                            _ => continue,
+                        let Ok(Some(source_wire)) = resolve_source_wire(ctx, net) else {
+                            continue;
                         };
 
                         let mut sink_wires = collect_sink_wires(ctx, net)?;
@@ -695,7 +692,7 @@ fn run_exclusive_passes(
                                     AStarExit::VisitLimit => "VisitLimit",
                                     AStarExit::HeapDrained => "HeapDrained",
                                 };
-                                eprintln!(
+                                log::info!(
                                         "  cleanup_fail: net='{}' sink=({},{}) manhattan={} exit={} visits={} budget={} visited_wires={}",
                                         net_name,
                                         sxt,
@@ -783,20 +780,19 @@ fn run_exclusive_passes(
                     // Recounted: `routed` includes partial nets, and sticky nets are not
                     // in `ordered_nets`.
                     failed = unfinished_nets(ctx, scope).len();
-                    eprintln!(
-                        "  A* cleanup: +{} fully-routed, {} still partial/failed",
-                        cleanup_routed, failed,
+                    log::info!(
+                        "  A* cleanup: +{cleanup_routed} fully-routed, {failed} still partial/failed",
                     );
                 }
             }
 
             if failed == 0 {
-                eprintln!("RasterRouter: all nets routed at pass {}", iter);
+                log::info!("RasterRouter: all nets routed at pass {iter}");
                 return Ok(());
             }
         }
 
-        eprintln!(
+        log::info!(
             "RasterRouter: {} passes, best_routed={}, congested={}",
             cfg.max_iterations,
             best_routed,

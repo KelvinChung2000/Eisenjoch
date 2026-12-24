@@ -17,13 +17,13 @@ fn find_bel(ctx: &Context, bel_type: &str) -> BelId {
     ctx.chipdb()
         .bels()
         .find(|&bel| ctx.chipdb().bel_type(bel) == bel_type)
-        .unwrap_or_else(|| panic!("should find a {} BEL", bel_type))
+        .unwrap_or_else(|| panic!("should find a {bel_type} BEL"))
 }
 
 fn find_tile(chipdb: &ChipDb, tile_type: &str) -> i32 {
     (0..chipdb.num_tiles())
         .find(|&t| chipdb.tile_type_name(t) == tile_type)
-        .unwrap_or_else(|| panic!("should find a {} tile", tile_type))
+        .unwrap_or_else(|| panic!("should find a {tile_type} tile"))
 }
 
 fn tile_wire_name<'a>(chipdb: &'a ChipDb, wire: &eisenjoch::chipdb::TileWireDataPod) -> &'a str {
@@ -48,7 +48,7 @@ fn uphill_source_names(chipdb: &ChipDb, tt: &TileTypePod, wire_idx: usize) -> Ve
         .map(|&pip_idx| {
             let pip = &tt.pips.get()[pip_idx as usize];
             let src_idx: i32 = unsafe { read_packed!(*pip, src_wire) };
-            tile_wire_name(chipdb, &tt.wires.get()[src_idx as usize]).to_string()
+            tile_wire_name(chipdb, &tt.wires.get()[src_idx as usize]).to_owned()
         })
         .collect()
 }
@@ -61,7 +61,7 @@ fn downhill_dest_names(chipdb: &ChipDb, tt: &TileTypePod, wire_idx: usize) -> Ve
         .map(|&pip_idx| {
             let pip = &tt.pips.get()[pip_idx as usize];
             let dst_idx: i32 = unsafe { read_packed!(*pip, dst_wire) };
-            tile_wire_name(chipdb, &tt.wires.get()[dst_idx as usize]).to_string()
+            tile_wire_name(chipdb, &tt.wires.get()[dst_idx as usize]).to_owned()
         })
         .collect()
 }
@@ -136,9 +136,9 @@ fn bel_names_are_meaningful() {
     let bel = ctx.bels().next().unwrap();
     let name = bel.name();
     let btype = bel.bel_type();
-    assert!(!name.is_empty());
+    assert_ne!(name, "");
     assert_ne!(name, "<unknown>");
-    assert!(!btype.is_empty());
+    assert_ne!(btype, "");
     assert_ne!(btype, "<unknown>");
 }
 
@@ -257,7 +257,7 @@ fn wire_names_are_valid() {
     for wire_idx in 0..tt.wires.get().len().min(5) {
         let wire_id = eisenjoch::chipdb::WireId::new(logic_tile, wire_idx as i32);
         let name = chipdb.wire_name(wire_id);
-        assert!(!name.is_empty());
+        assert_ne!(name, "");
         assert_ne!(name, "<unknown>");
     }
 }
@@ -477,15 +477,15 @@ fn dff_pin_directions() {
     let mut pins: Vec<(String, i32)> = Vec::new();
     for pin in bel_info.pins.get() {
         let (name_id, _wire, dir) = chipdb.bel_pin_fields(pin);
-        let name = chipdb.constid_str(name_id).unwrap().to_string();
+        let name = chipdb.constid_str(name_id).unwrap().to_owned();
         pins.push((name, dir));
     }
 
     pins.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(pins.len(), 3, "DFF should have 3 pins");
-    assert_eq!(pins[0], ("CLK".to_string(), 0), "CLK is input");
-    assert_eq!(pins[1], ("D".to_string(), 0), "D is input");
-    assert_eq!(pins[2], ("Q".to_string(), 1), "Q is output");
+    assert_eq!(pins[0], ("CLK".to_owned(), 0), "CLK is input");
+    assert_eq!(pins[1], ("D".to_owned(), 0), "D is input");
+    assert_eq!(pins[2], ("Q".to_owned(), 1), "Q is output");
 }
 
 #[test]
@@ -498,16 +498,16 @@ fn iob_pin_directions() {
     let mut pins: Vec<(String, i32)> = Vec::new();
     for pin in bel_info.pins.get() {
         let (name_id, _wire, dir) = chipdb.bel_pin_fields(pin);
-        let name = chipdb.constid_str(name_id).unwrap().to_string();
+        let name = chipdb.constid_str(name_id).unwrap().to_owned();
         pins.push((name, dir));
     }
     pins.sort_by(|a, b| a.0.cmp(&b.0));
 
     assert_eq!(pins.len(), 4, "IOB should have 4 pins");
-    assert_eq!(pins[0], ("I".to_string(), 0), "I is input");
-    assert_eq!(pins[1], ("O".to_string(), 1), "O is output");
-    assert_eq!(pins[2], ("PAD".to_string(), 2), "PAD is inout");
-    assert_eq!(pins[3], ("T".to_string(), 0), "T is input");
+    assert_eq!(pins[0], ("I".to_owned(), 0), "I is input");
+    assert_eq!(pins[1], ("O".to_owned(), 1), "O is output");
+    assert_eq!(pins[2], ("PAD".to_owned(), 2), "PAD is inout");
+    assert_eq!(pins[3], ("T".to_owned(), 0), "T is input");
 }
 
 #[test]
@@ -558,11 +558,11 @@ fn logic_tile_has_ff_data_pip_from_lut() {
     let sources = uphill_source_names(chipdb, tt, l0_d_idx);
 
     assert!(
-        sources.contains(&"L0_O".to_string()),
+        sources.contains(&"L0_O".to_owned()),
         "L0_D should have PIP from L0_O, got sources: {sources:?}"
     );
     assert!(
-        sources.contains(&"L0_I5".to_string()),
+        sources.contains(&"L0_I5".to_owned()),
         "L0_D should have PIP from L0_I5, got sources: {sources:?}"
     );
 }
@@ -596,11 +596,11 @@ fn logic_tile_has_constant_pips() {
     let sources = uphill_source_names(chipdb, tt, switch0_idx);
 
     assert!(
-        sources.contains(&"GND".to_string()),
+        sources.contains(&"GND".to_owned()),
         "SWITCH0 should have GND PIP"
     );
     assert!(
-        sources.contains(&"VCC".to_string()),
+        sources.contains(&"VCC".to_owned()),
         "SWITCH0 should have VCC PIP"
     );
 }
@@ -625,8 +625,7 @@ fn wire_pips_uphill_downhill_consistency() {
             .any(|&idx| idx as usize == pip_idx);
         assert!(
             uphill_contains,
-            "PIP {} ({}→{}) not found in dst wire pips_uphill",
-            pip_idx, src_wire_idx, dst_wire_idx
+            "PIP {pip_idx} ({src_wire_idx}→{dst_wire_idx}) not found in dst wire pips_uphill"
         );
 
         let src_wire = &tt.wires.get()[src_wire_idx as usize];
@@ -637,8 +636,7 @@ fn wire_pips_uphill_downhill_consistency() {
             .any(|&idx| idx as usize == pip_idx);
         assert!(
             downhill_contains,
-            "PIP {} ({}→{}) not found in src wire pips_downhill",
-            pip_idx, src_wire_idx, dst_wire_idx
+            "PIP {pip_idx} ({src_wire_idx}→{dst_wire_idx}) not found in src wire pips_downhill"
         );
     }
 }
@@ -665,8 +663,7 @@ fn bel_pin_wires_have_bel_pin_refs() {
             let bel_name = chipdb.constid_str(bel_name_id).unwrap_or("?");
             assert!(
                 has_back_ref,
-                "wire {} should have bel_pin_ref back to BEL {} pin {}",
-                wire_idx, bel_name, pin_name
+                "wire {wire_idx} should have bel_pin_ref back to BEL {bel_name} pin {pin_name}"
             );
         }
     }
@@ -725,7 +722,7 @@ fn dff_register_timing() {
         .expect("DFF D pin should have register arcs");
     assert!(!d_arcs.is_empty(), "DFF D should have setup/hold arcs");
 
-    let d_arc_info = eisenjoch::chipdb::ChipDb::reg_arc_info(&d_arcs[0]);
+    let d_arc_info = ChipDb::reg_arc_info(&d_arcs[0]);
     assert_eq!(
         d_arc_info.edge,
         ClockEdge::Rising,
@@ -739,7 +736,7 @@ fn dff_register_timing() {
         .expect("DFF Q pin should have register arcs");
     assert!(!q_arcs.is_empty(), "DFF Q should have clk-to-Q arcs");
 
-    let q_arc_info = eisenjoch::chipdb::ChipDb::reg_arc_info(&q_arcs[0]);
+    let q_arc_info = ChipDb::reg_arc_info(&q_arcs[0]);
     assert_eq!(q_arc_info.edge, ClockEdge::Rising);
     assert_eq!(
         q_arc_info.clock_to_q.max_delay(),
@@ -1139,8 +1136,8 @@ fn pin_access_legalization_uses_the_dedicated_lut_to_ff_pip() {
     eisenjoch::placer::legalize::legalize(
         &mut ctx,
         &[sink],
-        &[loc.x as f64],
-        &[loc.y as f64],
+        &[f64::from(loc.x)],
+        &[f64::from(loc.y)],
         "pin_access",
     )
     .unwrap();

@@ -22,7 +22,7 @@ macro_rules! field {
 /// The bytes of a chip database with FASM names.
 #[pyfunction]
 #[pyo3(signature = (chip_data, *, names))]
-pub fn add_fasm_names<'py>(
+pub(crate) fn add_fasm_names<'py>(
     chip_data: &Bound<'py, PyBytes>,
     names: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
@@ -39,7 +39,7 @@ pub fn add_fasm_names<'py>(
 /// The bytes of a chip database with the FASM names of a names file.
 #[pyfunction]
 #[pyo3(signature = (chip_data, *, file))]
-pub fn add_fasm_names_file<'py>(
+pub(crate) fn add_fasm_names_file<'py>(
     chip_data: &Bound<'py, PyBytes>,
     file: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
@@ -52,14 +52,14 @@ pub fn add_fasm_names_file<'py>(
 }
 
 #[derive(IntoPyObject)]
-pub enum SettingValue {
+pub(crate) enum SettingValue {
     Word(String),
     Options(Vec<(String, Vec<String>)>),
 }
 
 /// The name and value of each setting of a site.
 #[pyfunction]
-pub fn site_settings(
+pub(crate) fn site_settings(
     prefix: &str,
     features: &Bound<'_, PyAny>,
 ) -> PyResult<Vec<(String, SettingValue)>> {

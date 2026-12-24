@@ -1,0 +1,5 @@
+id: rust-no-module-wide-allow
+valid:
+  - "#![expect(clippy::print_stdout, reason = \"prints\")]"
+invalid:
+  - "#![allow(clippy::all)]"

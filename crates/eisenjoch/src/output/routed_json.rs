@@ -301,7 +301,7 @@ pub(crate) fn routing(
 ) -> String {
     let mut routing: Vec<String> = wires
         .map(|(wire, pip, strength)| {
-            let pip = pip.map(|pip| pip_name(ctx, pip)).unwrap_or_default();
+            let pip = pip.map_or_default(|pip| pip_name(ctx, pip));
             format!("{};{pip};{}", wire_name(ctx, wire), strength as i32)
         })
         .collect();

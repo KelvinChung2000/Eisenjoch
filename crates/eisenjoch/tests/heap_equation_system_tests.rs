@@ -17,14 +17,14 @@ fn load_golden() -> HashMap<String, Vec<String>> {
 
     for line in raw.lines() {
         if let Some(header) = line.strip_prefix("# ") {
-            current = Some(header.trim().to_string());
-            sections.insert(header.trim().to_string(), Vec::new());
+            current = Some(header.trim().to_owned());
+            sections.insert(header.trim().to_owned(), Vec::new());
         } else if !line.trim().is_empty() {
             let key = current.as_ref().expect("value before first header");
             sections
                 .get_mut(key)
                 .expect("section registered")
-                .push(line.trim().to_string());
+                .push(line.trim().to_owned());
         }
     }
     sections
@@ -94,7 +94,7 @@ fn parse_hex_f64(s: &str) -> f64 {
     let mut value = u64::from_str_radix(int_part, 16).expect("hex int part") as f64;
     let mut scale = 1.0f64 / 16.0;
     for c in frac_part.chars() {
-        value += c.to_digit(16).expect("hex frac digit") as f64 * scale;
+        value += f64::from(c.to_digit(16).expect("hex frac digit")) * scale;
         scale /= 16.0;
     }
     let out = value * 2f64.powi(exp);
@@ -157,7 +157,7 @@ fn relative_residual(es: &EquationSystem, x: &[f64]) -> f64 {
 /// each case must agree within its own solve tolerance and also meet that residual.
 /// [`solve_converges_to_the_same_answer_as_eigen`] checks equivalence at 1e-13.
 fn eps_for(tol: f32) -> f64 {
-    tol as f64
+    f64::from(tol)
 }
 
 /// For exactly-known answers rather than early-stopped Eigen iterates.
@@ -194,7 +194,7 @@ fn solve_matches_eigen() {
         // The solver must actually deliver the accuracy it was asked for.
         let resid = relative_residual(&es, &x);
         assert!(
-            resid <= tol as f64 * 1.01,
+            resid <= f64::from(tol) * 1.01,
             "{key}: converged to relative residual {resid:.3e}, worse than the requested {tol:e}"
         );
     }
@@ -235,7 +235,7 @@ fn solve_with_nonzero_guess_matches_eigen() {
         .collect();
 
     let es = build(20, 3);
-    let mut x: Vec<f64> = (0..20).map(|i| 0.25 * i as f64).collect();
+    let mut x: Vec<f64> = (0..20).map(|i| 0.25 * f64::from(i)).collect();
     es.solve(&mut x, 1e-6);
 
     assert_close_norm(&x, &want, eps_for(1e-6), "solve_guess 20 3");
@@ -281,7 +281,7 @@ fn reset_clears_matrix_and_rhs() {
 
     es.reset();
 
-    assert!(es.a.iter().all(|c| c.is_empty()));
+    assert!(es.a.iter().all(std::vec::Vec::is_empty));
     assert!(es.rhs.iter().all(|&v| v == 0.0));
     assert_eq!(es.a.len(), 3, "reset must keep the column count");
 }

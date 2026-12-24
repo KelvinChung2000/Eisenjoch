@@ -132,10 +132,10 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
                     _ => break false,
                 }
             };
-            c.sinks_connected += connected as usize;
+            c.sinks_connected += usize::from(connected);
             all &= connected;
         }
-        c.nets_complete += all as usize;
+        c.nets_complete += usize::from(all);
     }
     c
 }

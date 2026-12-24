@@ -1,4 +1,4 @@
-use log::info;
+use log::debug;
 
 use crate::context::Context;
 use crate::metrics::total_hpwl;
@@ -34,8 +34,8 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
 
     let w = ctx.chipdb().width();
     let h = ctx.chipdb().height();
-    let max_x = (w - 1) as f64;
-    let max_y = (h - 1) as f64;
+    let max_x = f64::from(w - 1);
+    let max_y = f64::from(h - 1);
     let grid_w = w as usize;
     let grid_h = h as usize;
 
@@ -49,7 +49,7 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
     nesterov_x.set_positions(&cell_x);
     nesterov_y.set_positions(&cell_y);
 
-    info!(
+    debug!(
         "ElectroPlace: {} movable cells, {}x{} grid, wl_coeff={}",
         n, grid_w, grid_h, cfg.wl_coeff
     );
@@ -150,16 +150,14 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
             let hpwl = total_hpwl(ctx);
             loop_state.record_metric(hpwl, &cell_x, &cell_y, iter);
 
-            eprintln!(
-                "ElectroPlace iter {}: HPWL={:.0}, disp={:.1}, step=({:.4},{:.4}), density_p={:.3}, overlap={:.4}",
-                iter, hpwl, displacement, step_x, step_y, density_penalty, overlap,
+            log::info!(
+                "ElectroPlace iter {iter}: HPWL={hpwl:.0}, disp={displacement:.1}, step=({step_x:.4},{step_y:.4}), density_p={density_penalty:.3}, overlap={overlap:.4}",
             );
 
             // Sparse designs start with low overlap; don't exit before they spread.
             if iter >= CONVERGENCE_MIN_ITERS && overlap < OVERLAP_CONVERGE {
-                eprintln!(
-                    "ElectroPlace converged at iteration {} (overlap {:.4} < {})",
-                    iter, overlap, OVERLAP_CONVERGE
+                log::info!(
+                    "ElectroPlace converged at iteration {iter} (overlap {overlap:.4} < {OVERLAP_CONVERGE})"
                 );
                 break;
             }
@@ -175,6 +173,6 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
     )?;
 
     PlacerPipeline::validate(ctx)?;
-    info!("ElectroPlace complete");
+    debug!("ElectroPlace complete");
     Ok(())
 }

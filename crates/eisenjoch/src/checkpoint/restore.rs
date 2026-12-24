@@ -1,4 +1,4 @@
-use log::{info, warn};
+use log::{debug, warn};
 use rustc_hash::FxHashSet;
 
 use super::{CellSig, Checkpoint, CheckpointError, DesignDiff, DesignFingerprint, NetSig};
@@ -53,12 +53,9 @@ pub fn restore(
         }
 
         let cell_name_id = ctx.id_pool.intern(&cp.cell_name);
-        let cell_idx = match ctx.design.cell_by_name(cell_name_id) {
-            Some(idx) => idx,
-            None => {
-                cells_skipped += 1;
-                continue;
-            }
+        let Some(cell_idx) = ctx.design.cell_by_name(cell_name_id) else {
+            cells_skipped += 1;
+            continue;
         };
 
         let bel = BelId::new(cp.bel_tile, cp.bel_index);
@@ -86,12 +83,9 @@ pub fn restore(
         }
 
         let net_name_id = ctx.id_pool.intern(&nr.net_name);
-        let net_idx = match ctx.design.net_by_name(net_name_id) {
-            Some(idx) => idx,
-            None => {
-                nets_skipped += 1;
-                continue;
-            }
+        let Some(net_idx) = ctx.design.net_by_name(net_name_id) else {
+            nets_skipped += 1;
+            continue;
         };
 
         let net = ctx.net(net_idx);
@@ -152,11 +146,10 @@ pub fn restore(
         })
         .collect();
 
-    info!(
-        "Checkpoint restore: {} cells restored, {} skipped, {} nets restored, {} skipped",
-        cells_restored, cells_skipped, nets_restored, nets_skipped
+    debug!(
+        "Checkpoint restore: {cells_restored} cells restored, {cells_skipped} skipped, {nets_restored} nets restored, {nets_skipped} skipped"
     );
-    info!(
+    debug!(
         "Checkpoint restore: {} cells to place, {} nets to route",
         cells_to_place.len(),
         nets_to_route.len()

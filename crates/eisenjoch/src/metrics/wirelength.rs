@@ -33,7 +33,7 @@ pub fn net_hpwl(ctx: &Context, net_idx: NetId) -> f64 {
         return 0.0;
     }
 
-    ((max_x - min_x) + (max_y - min_y)) as f64
+    f64::from((max_x - min_x) + (max_y - min_y))
 }
 
 pub fn total_hpwl(ctx: &Context) -> f64 {
@@ -78,7 +78,7 @@ pub fn net_hpwl_locked_only(ctx: &Context, net_idx: NetId) -> f64 {
     if min_x > max_x {
         return 0.0;
     }
-    ((max_x - min_x) + (max_y - min_y)) as f64
+    f64::from((max_x - min_x) + (max_y - min_y))
 }
 
 /// Sum of [`net_hpwl_locked_only`]: a floor for comparing real placements against.
@@ -114,7 +114,7 @@ pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
     let mut edges: FxHashSet<u64> =
         FxHashSet::with_capacity_and_hasher(estimated_edge_count, Default::default());
 
-    for user in net.users().iter() {
+    for user in net.users() {
         if !user.is_valid() {
             continue;
         }
@@ -130,7 +130,7 @@ pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
                 let a = (y1 * width + x1) as u32;
                 let b = (y2 * width + x2) as u32;
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                ((lo as u64) << 32) | (hi as u64)
+                (u64::from(lo) << 32) | u64::from(hi)
             };
             edges.insert(edge);
         }

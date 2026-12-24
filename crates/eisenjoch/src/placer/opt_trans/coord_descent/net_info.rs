@@ -374,13 +374,13 @@ fn pin_pos_src(
         if root_id != cell_id {
             if let Some(&root_idx) = cell_to_idx.get(&root_id) {
                 return (
-                    cell_x[root_idx] + cell.constr_x as f64,
-                    cell_y[root_idx] + cell.constr_y as f64,
+                    cell_x[root_idx] + f64::from(cell.constr_x),
+                    cell_y[root_idx] + f64::from(cell.constr_y),
                     Some(root_idx),
                     PinSource::Movable {
                         idx: root_idx,
-                        off_x: cell.constr_x as f64,
-                        off_y: cell.constr_y as f64,
+                        off_x: f64::from(cell.constr_x),
+                        off_y: f64::from(cell.constr_y),
                     },
                 );
             }
@@ -388,16 +388,16 @@ fn pin_pos_src(
             let root_cell = ctx.design.cell(root_id);
             if let Some(root_bel) = root_cell.bel {
                 let loc = ctx.bel(root_bel).loc();
-                let x = (loc.x + cell.constr_x - network.x0) as f64;
-                let y = (loc.y + cell.constr_y - network.y0) as f64;
+                let x = f64::from(loc.x + cell.constr_x - network.x0);
+                let y = f64::from(loc.y + cell.constr_y - network.y0);
                 return (x, y, None, PinSource::Fixed { x, y });
             }
         }
     }
 
     if let Some(loc) = ctx.cell_loc(cell_id) {
-        let x = (loc.x - network.x0) as f64;
-        let y = (loc.y - network.y0) as f64;
+        let x = f64::from(loc.x - network.x0);
+        let y = f64::from(loc.y - network.y0);
         return (x, y, None, PinSource::Fixed { x, y });
     }
 
@@ -539,11 +539,12 @@ fn collect_net_infos_simple(
 }
 
 pub(super) fn net_path_weight(info: &NetInfo, cfg: &OptTransPlacerCfg) -> f64 {
-    let crit = cfg
-        .timing_criticality
-        .get(&info.net_id)
-        .copied()
-        .unwrap_or(0.0) as f64;
+    let crit = f64::from(
+        cfg.timing_criticality
+            .get(&info.net_id)
+            .copied()
+            .unwrap_or(0.0),
+    );
     let timing = 1.0 + cfg.timing_weight.max(0.0) * crit.clamp(0.0, 1.0);
     let locked = if info.has_fixed_pin {
         cfg.locked_pin_weight.max(0.0)

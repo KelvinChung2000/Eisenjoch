@@ -63,7 +63,7 @@ fn pip_extra_data(extra_data: &RelPtr<u8>) -> XlnxPipExtraData {
         !extra_data.is_null(),
         "Himbächel xilinx site pip has no XlnxPipExtraDataPOD"
     );
-    unsafe { (extra_data.get() as *const XlnxPipExtraData).read_unaligned() }
+    unsafe { extra_data.get().cast::<XlnxPipExtraData>().read_unaligned() }
 }
 
 /// A Himbächel xilinx LUT permutation pip: tile input `from` drives LUT input `to` of `eighth`.
@@ -185,7 +185,7 @@ fn site_wires(pips: impl IntoIterator<Item = ClassifiedPip>) -> FxHashMap<Wire, 
     {
         match class {
             XilinxPipClass::SiteEntry | XilinxPipClass::LutPermutation => {
-                wires.entry(dst).or_default().entry = true
+                wires.entry(dst).or_default().entry = true;
             }
             XilinxPipClass::SiteExit => wires.entry(src).or_default().exit = true,
             XilinxPipClass::SiteInternal => {

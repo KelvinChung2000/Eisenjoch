@@ -1,0 +1,7 @@
+id: rust-no-glob-reexport
+valid:
+  - "use a::*;"
+  - "pub use a::B;"
+invalid:
+  - "pub use a::*;"
+  - "pub(crate) use a::{b::*, C};"

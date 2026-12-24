@@ -36,7 +36,7 @@ mod tests {
     #[case::uniform(vec![0.0, 1.0, 2.0, 3.0], vec![1.0, 0.0, 2.0, 0.5])]
     #[case::uneven(vec![0.5, 4.0, 4.5, 11.0, 30.0], vec![0.25, 1.0, 0.0, 3.0, 0.125])]
     #[case::repeated(vec![1.0, 1.0, 2.0, 7.5], vec![1.0, 2.0, 3.0, 4.0])]
-    #[case::grid_axis((0..33).map(|i| 8.0 * i as f64 + 3.5).collect(), (0..33).map(|i| ((i * 7) % 5) as f64).collect())]
+    #[case::grid_axis((0..33).map(|i| 8.0 * f64::from(i) + 3.5).collect(), (0..33).map(|i| f64::from((i * 7) % 5)).collect())]
     fn transform_matches_dense_reference(#[case] pos: Vec<f64>, #[case] mass: Vec<f64>) {
         let mut out = vec![0.0; pos.len()];
         l1_transform(&pos, &mass, &mut out);

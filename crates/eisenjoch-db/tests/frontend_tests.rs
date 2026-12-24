@@ -214,7 +214,7 @@ fn test_blinky_lut_parameters() {
     let cell = design.cell(cell_idx);
 
     let init_key = pool.intern("INIT");
-    let init = cell.params.get(&init_key).unwrap();
+    let init = &cell.params[&init_key];
     assert_eq!(init.as_int(), Some(15)); // 0000000000001111 in binary = 15
 }
 
@@ -228,7 +228,7 @@ fn test_blinky_lut_attributes() {
     let cell = design.cell(cell_idx);
 
     let src_key = pool.intern("src");
-    let src = cell.attrs.get(&src_key).unwrap();
+    let src = &cell.attrs[&src_key];
     assert_eq!(src.as_str(), "blinky.v:5.3-5.20");
 }
 
@@ -355,14 +355,14 @@ fn test_multibit_port_names() {
     let cell = design.cell(cell_idx);
 
     for i in 0..4 {
-        let pname = pool.intern(&format!("I[{}]", i));
-        assert!(cell.port(pname).is_some(), "Missing port I[{}]", i);
+        let pname = pool.intern(&format!("I[{i}]"));
+        assert!(cell.port(pname).is_some(), "Missing port I[{i}]");
         assert_eq!(cell.port_type(pname), Some(PortType::In));
     }
 
     for i in 0..4 {
-        let pname = pool.intern(&format!("O[{}]", i));
-        assert!(cell.port(pname).is_some(), "Missing port O[{}]", i);
+        let pname = pool.intern(&format!("O[{i}]"));
+        assert!(cell.port(pname).is_some(), "Missing port O[{i}]");
         assert_eq!(cell.port_type(pname), Some(PortType::Out));
     }
 }
@@ -373,11 +373,10 @@ fn test_multibit_io_cells() {
     let design = parse_json(MULTIBIT_JSON, &pool).unwrap();
 
     for i in 0..4 {
-        let cell_name = pool.intern(&format!("$io$data_in[{}]", i));
+        let cell_name = pool.intern(&format!("$io$data_in[{i}]"));
         assert!(
             design.cell_by_name(cell_name).is_some(),
-            "Missing IO cell for data_in[{}]",
-            i
+            "Missing IO cell for data_in[{i}]"
         );
         let cell_idx = design.cell_by_name(cell_name).unwrap();
         let cell = design.cell(cell_idx);
@@ -385,11 +384,10 @@ fn test_multibit_io_cells() {
     }
 
     for i in 0..4 {
-        let cell_name = pool.intern(&format!("$io$data_out[{}]", i));
+        let cell_name = pool.intern(&format!("$io$data_out[{i}]"));
         assert!(
             design.cell_by_name(cell_name).is_some(),
-            "Missing IO cell for data_out[{}]",
-            i
+            "Missing IO cell for data_out[{i}]"
         );
         let cell_idx = design.cell_by_name(cell_name).unwrap();
         let cell = design.cell(cell_idx);
@@ -406,20 +404,18 @@ fn test_multibit_net_connections() {
     let buf0_idx = design.cell_by_name(buf0_id).unwrap();
 
     for i in 0..4 {
-        let port_name = pool.intern(&format!("I[{}]", i));
+        let port_name = pool.intern(&format!("I[{i}]"));
         assert!(
             design.cell(buf0_idx).port_net(port_name).is_some(),
-            "buf0 I[{}] should be connected",
-            i
+            "buf0 I[{i}] should be connected"
         );
     }
 
     for i in 0..4 {
-        let port_name = pool.intern(&format!("O[{}]", i));
+        let port_name = pool.intern(&format!("O[{i}]"));
         assert!(
             design.cell(buf0_idx).port_net(port_name).is_some(),
-            "buf0 O[{}] should be connected",
-            i
+            "buf0 O[{i}] should be connected"
         );
     }
 }
@@ -640,14 +636,14 @@ fn test_multiple_parameters() {
 
     assert_eq!(cell.params.len(), 3);
 
-    let init = cell.params.get(&pool.intern("INIT")).unwrap();
+    let init = &cell.params[&pool.intern("INIT")];
     assert_eq!(init, &Property::bit_vector("0"));
 
-    let inv = cell.params.get(&pool.intern("IS_C_INVERTED")).unwrap();
+    let inv = &cell.params[&pool.intern("IS_C_INVERTED")];
     assert_eq!(inv, &Property::bit_vector("1"));
 
     // "SLICE_X0Y0" contains non-binary characters, so it's a string
-    let slice = cell.params.get(&pool.intern("SLICE")).unwrap();
+    let slice = &cell.params[&pool.intern("SLICE")];
     assert_eq!(slice, &Property::string("SLICE_X0Y0"));
 }
 
@@ -854,7 +850,7 @@ fn test_netnames_attributes() {
     let net = design.net(net_idx);
 
     let src_key = pool.intern("src");
-    let attr = net.attrs.get(&src_key).unwrap();
+    let attr = &net.attrs[&src_key];
     assert_eq!(attr.as_str(), "design.v:1");
 }
 

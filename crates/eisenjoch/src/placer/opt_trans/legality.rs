@@ -96,7 +96,7 @@ impl CellValidityMask {
         let min_set = (0..n_cells).map(counts).min().unwrap_or(0);
         let max_set = (0..n_cells).map(counts).max().unwrap_or(0);
         let avg_set: f64 = (0..n_cells).map(counts).sum::<usize>() as f64 / n_cells.max(1) as f64;
-        eprintln!(
+        log::info!(
             "CellValidityMask: {} cells, {}x{} grid, {} bucket masks, per-cell valid positions: min={} avg={:.1} max={}, unmapped cells={}",
             n_cells, width, height, bucket_masks.len(), min_set, avg_set, max_set, n_unmapped_cells,
         );
@@ -231,9 +231,9 @@ impl MuxSlotTracker {
         let total_cap: u32 = capacity.values().sum();
         let bucket_names: Vec<String> = active_buckets
             .iter()
-            .map(|b| ctx.name_of(*b).to_string())
+            .map(|b| ctx.name_of(*b).to_owned())
             .collect();
-        eprintln!(
+        log::info!(
             "MuxSlotTracker: {} cells ({} with external fanout), {} tiles, total_cap={}, active_buckets=[{}], built in {:.1}ms",
             cell_ids.len(),
             ext_count,
@@ -307,8 +307,7 @@ impl MuxSlotTracker {
         let used = self
             .used
             .get(&(to_gx, to_gy))
-            .map(|c| c.load(Ordering::Relaxed))
-            .unwrap_or(0);
+            .map_or(0, |c| c.load(Ordering::Relaxed));
         used < cap
     }
 
@@ -399,10 +398,10 @@ impl MuxSlotTracker {
             if n == 0 {
                 continue;
             }
-            total += n as u64;
+            total += u64::from(n);
             let node = tile_to_node(gx, gy);
             if node < pressure.len() {
-                pressure[node] += step * n as f64;
+                pressure[node] += step * f64::from(n);
             }
         }
         total
@@ -442,9 +441,9 @@ impl MuxSlotTracker {
         let cap_hist_str: Vec<String> = cap_hist
             .iter()
             .filter(|(&k, _)| k > 0)
-            .map(|(k, v)| format!("{}:{}", k, v))
+            .map(|(k, v)| format!("{k}:{v}"))
             .collect();
-        eprintln!(
+        log::info!(
             "MuxSlotTracker[{}]: populated_cells={}, overflow_tiles={}, at_cap_tiles={}, peak_excess={}, capacity_hist={{{}}}",
             label,
             populated_total,

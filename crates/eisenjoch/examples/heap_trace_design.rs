@@ -70,10 +70,10 @@ fn score(ctx: &Context) -> (WirelenT, usize) {
 
 /// Router-agnostic congestion: one Bresenham line per driver-sink pair against a quarter
 /// of the chipdb wire count. Overcounts high fanout; compare only placements of one design.
-fn report_congestion(ctx: &eisenjoch::context::Context, tag: &str) {
+fn report_congestion(ctx: &Context, tag: &str) {
     use eisenjoch::metrics::congestion::estimate_congestion;
     let report = estimate_congestion(ctx, 1.0);
-    let w = report.h_congestion.first().map_or(0, |r| r.len());
+    let w = report.h_congestion.first().map_or(0, std::vec::Vec::len);
     let h = report.h_congestion.len();
     let mut over = 0usize;
     let mut interior_over = 0usize;
@@ -100,6 +100,7 @@ cost={cost:.3e}",
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     spawn_rss_sampler();
     let chipdb = required("EISENJOCH_HEAP_TRACE_CHIPDB");
     let design = required("EISENJOCH_HEAP_TRACE_DESIGN");
@@ -130,19 +131,11 @@ fn main() {
     let place_secs = t_place.elapsed().as_secs_f64();
 
     // The same congestion gate opt_trans applies to its own result.
-    if std::env::var("EISENJOCH_OT_CHECK_CONGESTION")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if env::var("EISENJOCH_OT_CHECK_CONGESTION").ok().as_deref() == Some("1") {
         report_congestion(&ctx, "heap");
     }
 
-    if std::env::var("EISENJOCH_OT_CHECK_ROUTABILITY")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if env::var("EISENJOCH_OT_CHECK_ROUTABILITY").ok().as_deref() == Some("1") {
         let report = eisenjoch::placer::routability::check_routability_global(&ctx);
         eprintln!(
             "Routability (global): {} nets ({} skipped) in {:.1}ms, {} infeasible, {} inconclusive",
@@ -161,9 +154,9 @@ fn main() {
     let mut unplaced = 0usize;
     for (c, _) in ctx.design.iter_alive_cells() {
         if ctx.cell(c).bel().is_some() {
-            placed += 1
+            placed += 1;
         } else {
-            unplaced += 1
+            unplaced += 1;
         }
     }
     eprintln!("cells: placed={placed} unplaced={unplaced}");

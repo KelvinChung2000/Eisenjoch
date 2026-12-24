@@ -26,15 +26,15 @@ pub fn parse_bit_value(val: &Value) -> Result<BitValue> {
             "0" => Ok(BitValue::Zero),
             "1" => Ok(BitValue::One),
             "x" | "z" => Ok(BitValue::Undef),
-            other => bail!("Unknown constant bit value: {:?}", other),
+            other => bail!("Unknown constant bit value: {other:?}"),
         },
-        _ => bail!("Invalid bit value in connections array: {:?}", val),
+        _ => bail!("Invalid bit value in connections array: {val:?}"),
     }
 }
 
 /// Infer port direction from cell type and port name when `port_directions`
 /// is missing from the Yosys JSON (common with BLIF import).
-pub fn infer_port_direction(cell_type: &str, port_name: &str) -> PortType {
+pub(super) fn infer_port_direction(cell_type: &str, port_name: &str) -> PortType {
     match cell_type {
         "LUT4" | "LUT6" => {
             if port_name == "F" {
@@ -44,7 +44,7 @@ pub fn infer_port_direction(cell_type: &str, port_name: &str) -> PortType {
             }
         }
         "CARRY4" => {
-            if port_name.starts_with("CO") || port_name.starts_with("O") {
+            if port_name.starts_with("CO") || port_name.starts_with('O') {
                 PortType::Out
             } else {
                 PortType::In
@@ -71,7 +71,7 @@ pub fn parse_port_direction(dir: &str) -> Result<PortType> {
         "input" => Ok(PortType::In),
         "output" => Ok(PortType::Out),
         "inout" => Ok(PortType::InOut),
-        other => bail!("Unknown port direction: {:?}", other),
+        other => bail!("Unknown port direction: {other:?}"),
     }
 }
 
@@ -90,20 +90,20 @@ pub fn parse_property(val: &Value) -> Result<Property> {
                 Ok(Property::string(s.clone()))
             }
         }
-        _ => bail!("Unsupported property value type: {:?}", val),
+        _ => bail!("Unsupported property value type: {val:?}"),
     }
 }
 
 pub fn port_bit_name(base_name: &str, bit_index: usize, total_bits: usize) -> String {
     if total_bits == 1 {
-        base_name.to_string()
+        base_name.to_owned()
     } else {
-        format!("{}[{}]", base_name, bit_index)
+        format!("{base_name}[{bit_index}]")
     }
 }
 
 /// Creates one net per distinct signal bit in the module, keyed by bit index.
-pub fn collect_bit_indices(
+pub(super) fn collect_bit_indices(
     module: &Value,
     bit_to_net: &mut FxHashMap<i64, NetId>,
     design: &mut Design,
@@ -119,7 +119,7 @@ pub fn collect_bit_indices(
                     for bit in bits {
                         if let BitValue::Signal(idx) = parse_bit_value(bit)? {
                             bit_to_net.entry(idx).or_insert_with(|| {
-                                let net_name = format!("$signal${}", idx);
+                                let net_name = format!("$signal${idx}");
 
                                 design.add_net(pool.intern(&net_name))
                             });
@@ -136,7 +136,7 @@ pub fn collect_bit_indices(
                 for bit in bits {
                     if let BitValue::Signal(idx) = parse_bit_value(bit)? {
                         bit_to_net.entry(idx).or_insert_with(|| {
-                            let net_name = format!("$signal${}", idx);
+                            let net_name = format!("$signal${idx}");
 
                             design.add_net(pool.intern(&net_name))
                         });
@@ -149,7 +149,7 @@ pub fn collect_bit_indices(
     Ok(())
 }
 
-pub fn create_constant_net(
+pub(super) fn create_constant_net(
     design: &mut Design,
     pool: &crate::common::IdStringPool,
     name: &str,
@@ -157,7 +157,7 @@ pub fn create_constant_net(
     design.add_net(pool.intern(name))
 }
 
-pub fn create_constant_driver(
+pub(super) fn create_constant_driver(
     design: &mut Design,
     pool: &crate::common::IdStringPool,
     cell_name: &str,
@@ -181,7 +181,7 @@ pub fn create_constant_driver(
     Ok(())
 }
 
-pub fn connect_port_to_net(
+pub(super) fn connect_port_to_net(
     design: &mut Design,
     cell_idx: CellId,
     port_id: IdString,
@@ -233,7 +233,7 @@ fn prefer_netlabel(a: &str, b: &str, top_ports: &FxHashSet<String>) -> bool {
 
 /// Every label is a candidate, `hide_name` ones included, since nextpnr's frontend ignores
 /// that flag too. Aliased nets take their primary name from [`prefer_netlabel`].
-pub fn apply_net_names(
+pub(super) fn apply_net_names(
     netnames: &serde_json::Map<String, Value>,
     design: &mut Design,
     pool: &crate::common::IdStringPool,

@@ -30,7 +30,7 @@ fn packer_error_from_plugin_error() {
     let packer_err: PackerError = plugin_err.into();
     match packer_err {
         PackerError::Plugin(_) => {}
-        other => panic!("Expected Plugin variant, got {:?}", other),
+        other => panic!("Expected Plugin variant, got {other:?}"),
     }
 }
 
@@ -76,7 +76,7 @@ fn pack_plugin_error_is_propagated() {
     assert!(result.is_err());
     match result.unwrap_err() {
         PackerError::Plugin(_) => {}
-        other => panic!("Expected Plugin variant, got {:?}", other),
+        other => panic!("Expected Plugin variant, got {other:?}"),
     }
 }
 
@@ -90,13 +90,13 @@ fn pack_without_plugin_uses_default() {
 #[test]
 fn full_pack_default_on_empty_design() {
     let mut ctx = common::make_context();
-    assert!(eisenjoch::packer::pack_default(&mut ctx).is_ok());
+    assert!(pack_default(&mut ctx).is_ok());
 }
 
 #[test]
 fn full_pack_default_on_example_chipdb() {
     let mut ctx = common::make_example_context();
-    assert!(eisenjoch::packer::pack_default(&mut ctx).is_ok());
+    assert!(pack_default(&mut ctx).is_ok());
 }
 
 // remove_nextpnr_iobs deletes the IO pseudo-cells when synthesis already inserted real
@@ -113,12 +113,7 @@ fn wire_pseudo_iob(
     pseudo_type: &str,
     pseudo_port: &str,
     pseudo_drives: bool,
-) -> (
-    eisenjoch::netlist::CellId,
-    eisenjoch::netlist::CellId,
-    eisenjoch::netlist::NetId,
-    Option<u32>,
-) {
+) -> (CellId, CellId, NetId, Option<u32>) {
     let (pt, pp) = (ctx.id(pseudo_type), ctx.id(pseudo_port));
     let (rt, rp) = (ctx.id("INBUF"), ctx.id("PAD"));
     let net = ctx.design.add_net(ctx.id("pad_net"));

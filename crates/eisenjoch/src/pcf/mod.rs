@@ -88,14 +88,14 @@ impl PartialEq for NamePattern {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("PCF line {line}: {fault}")]
 pub struct ParseError {
     pub line: usize,
     pub fault: ParseFault,
 }
 
-#[derive(Debug, Clone, PartialEq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseFault {
     #[error("unsupported command '{0}'")]
     UnknownCommand(String),

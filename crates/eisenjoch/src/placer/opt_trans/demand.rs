@@ -33,8 +33,8 @@ fn pin_pos(
         if root_id != cell_id {
             if let Some(&root_idx) = cell_to_idx.get(&root_id) {
                 return (
-                    cell_x[root_idx] + cell.constr_x as f64 / coord_scale,
-                    cell_y[root_idx] + cell.constr_y as f64 / coord_scale,
+                    cell_x[root_idx] + f64::from(cell.constr_x) / coord_scale,
+                    cell_y[root_idx] + f64::from(cell.constr_y) / coord_scale,
                     Some(root_idx),
                 );
             }
@@ -42,8 +42,8 @@ fn pin_pos(
             if let Some(root_bel) = root_cell.bel {
                 let loc = ctx.bel(root_bel).loc();
                 return (
-                    (loc.x + cell.constr_x - network.x0) as f64 / coord_scale,
-                    (loc.y + cell.constr_y - network.y0) as f64 / coord_scale,
+                    f64::from(loc.x + cell.constr_x - network.x0) / coord_scale,
+                    f64::from(loc.y + cell.constr_y - network.y0) / coord_scale,
                     None,
                 );
             }
@@ -52,8 +52,8 @@ fn pin_pos(
 
     if let Some(loc) = ctx.cell_loc(cell_id) {
         return (
-            (loc.x - network.x0) as f64 / coord_scale,
-            (loc.y - network.y0) as f64 / coord_scale,
+            f64::from(loc.x - network.x0) / coord_scale,
+            f64::from(loc.y - network.y0) / coord_scale,
             None,
         );
     }
@@ -64,7 +64,7 @@ fn pin_pos(
     );
 }
 
-pub fn continuous_line_estimate(
+pub(super) fn continuous_line_estimate(
     ctx: &Context,
     cell_to_idx: &FxHashMap<CellId, usize>,
     cell_x: &[f64],
@@ -130,7 +130,7 @@ pub fn continuous_line_estimate(
                     let a = (y1 * width + x1) as u32;
                     let b = (y2 * width + x2) as u32;
                     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                    edges.push(((lo as u64) << 32) | (hi as u64));
+                    edges.push((u64::from(lo) << 32) | u64::from(hi));
                 }
             }
 

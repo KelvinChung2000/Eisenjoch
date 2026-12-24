@@ -148,7 +148,7 @@ struct OverusePrices<'a> {
     h_scale: f32,
 }
 
-impl<'a> PathCostModel for OveruseCostModel<'a> {
+impl PathCostModel for OveruseCostModel<'_> {
     fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         OVERUSE_COST_SCALE
     }
@@ -163,7 +163,7 @@ impl<'a> PathCostModel for OveruseCostModel<'a> {
         let Some(i) = prices.nt.get(wire) else {
             return 0;
         };
-        let price = prices.present * prices.occ[i] as f32 + prices.hist[i];
+        let price = prices.present * f32::from(prices.occ[i]) + prices.hist[i];
         (price * OVERUSE_COST_SCALE as f32).round() as DelayT
     }
 
@@ -420,7 +420,7 @@ pub(super) fn route_nets_overuse(
     let mut nt = NodeTable::new();
     let mut occ: Vec<u16> = Vec::new();
     let mut hist: Vec<f32> = Vec::new();
-    eprintln!(
+    log::info!(
         "RasterRouter[overuse]: {} nets, present={} growth={} hist_gain={}",
         nets.len(),
         present0,
@@ -464,7 +464,7 @@ pub(super) fn route_nets_overuse(
             }
         }
     }
-    eprintln!(
+    log::info!(
         "RasterRouter[overuse]: {} reserved pin wires ({} conflicts)",
         pin_owner.len(),
         reservation_conflicts,
@@ -563,9 +563,8 @@ pub(super) fn route_nets_overuse(
         }
 
         if t_all.elapsed() >= neg_wall {
-            eprintln!(
-                "RasterRouter[overuse]: negotiation wall budget spent at pass {}, committing",
-                iter
+            log::info!(
+                "RasterRouter[overuse]: negotiation wall budget spent at pass {iter}, committing"
             );
             break;
         }
@@ -576,9 +575,8 @@ pub(super) fn route_nets_overuse(
         let seq_commit_cooldown =
             !par_plan && last_pass_secs > 0.0 && remaining < COOLDOWN_PASS_MULT * last_pass_secs;
         if seq_commit_cooldown && prev_overused < esc_gate {
-            eprintln!(
-                "RasterRouter[overuse]: {:.0}s wall left, escalation cooling down for commit",
-                remaining
+            log::info!(
+                "RasterRouter[overuse]: {remaining:.0}s wall left, escalation cooling down for commit"
             );
         }
         let escalate = prev_overused < esc_gate && !seq_commit_cooldown;
@@ -658,9 +656,8 @@ pub(super) fn route_nets_overuse(
                         occ[wi as usize] = occ[wi as usize].saturating_sub(1);
                     }
                 }
-                let source_wire = match resolve_source_wire(ctx, net) {
-                    Ok(Some(w)) => w,
-                    _ => continue,
+                let Ok(Some(source_wire)) = resolve_source_wire(ctx, net) else {
+                    continue;
                 };
                 let PlanOutcome {
                     plan,
@@ -706,7 +703,7 @@ pub(super) fn route_nets_overuse(
                 {
                     last_progress = std::time::Instant::now();
                     let secs = t_pass.elapsed().as_secs_f64();
-                    eprintln!(
+                    log::info!(
                         "  neg pass {} progress: {}/{} nets, {:.1}s, {:.2} nets/s  astar:{}",
                         iter,
                         i + 1,
@@ -737,7 +734,7 @@ pub(super) fn route_nets_overuse(
             let o = occ[i];
             if o > 0 {
                 // Mean paid penalty scales the next pass's heuristic.
-                paid_penalty_sum += (present * o as f32 + hist[i]) as f64;
+                paid_penalty_sum += f64::from(present * f32::from(o) + hist[i]);
                 used_node_count += 1;
             }
             if o > 1 {
@@ -748,7 +745,7 @@ pub(super) fn route_nets_overuse(
                     _ => occ4p += 1,
                 }
                 *tile_over.entry(nt.tile_of(i)).or_insert(0) += 1;
-                hist[i] += (o - 1) as f32 * hist_gain;
+                hist[i] += f32::from(o - 1) * hist_gain;
                 if o > max_occ {
                     max_occ = o;
                 }
@@ -774,7 +771,7 @@ pub(super) fn route_nets_overuse(
             0.0
         };
         let missing_total: usize = plans.values().map(|e| e.missing).sum();
-        eprintln!(
+        log::info!(
             "RasterRouter[overuse] pass {}: replanned={} overused_wires={} max_occ={} missing_sinks={} escalated={} esc_on={} present={:.2} mean_pen={:.2} occ[2={} 3={} 4+={}] tiles={} top1%={:.1}% {:.1}s (total {:.1}s)",
             iter,
             to_route.len(),
@@ -846,7 +843,7 @@ pub(super) fn route_nets_overuse(
                 0.0
             }
         };
-        eprintln!(
+        log::info!(
             "RasterRouter[overuse] diag pass {}: movers[contested={} missing={} noplan={}] overlap_prev={:.1}% unchanged={:.1}% mover_wires[claimed={} shared={}] streak[1={} 2-4={} 5-14={} 15+={}] occ4_fanout[1={} 2-4={} 5-16={} 17-64={} 65+={}] deadline_miss={}",
             iter,
             mover_contested,
@@ -872,10 +869,7 @@ pub(super) fn route_nets_overuse(
         present = (present * growth).min(present_max);
 
         if overused == 0 && missing_total == 0 {
-            eprintln!(
-                "RasterRouter[overuse]: negotiation converged at pass {}",
-                iter
-            );
+            log::info!("RasterRouter[overuse]: negotiation converged at pass {iter}");
             break;
         }
     }
@@ -905,7 +899,7 @@ pub(super) fn route_nets_overuse(
             Err(_) => commit_conflicts += 1,
         }
     }
-    eprintln!(
+    log::info!(
         "RasterRouter[overuse]: committed={} ({} partial) conflicts={} {:.1}s total",
         committed,
         commit_partial,
@@ -913,7 +907,7 @@ pub(super) fn route_nets_overuse(
         t_all.elapsed().as_secs_f64(),
     );
 
-    eprintln!(
+    log::info!(
         "RasterRouter[overuse]: {} nets to the exclusive finisher",
         nets.iter().filter(|&&n| needs_routing(ctx, n)).count()
     );

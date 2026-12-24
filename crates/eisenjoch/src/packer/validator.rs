@@ -50,14 +50,12 @@ impl Validator for SharedWireValidator {
                 if nw_idx == bw_idx && nw_tt == bw_tt {
                     if nw_net != bw_net {
                         return Err(format!(
-                            "shared wire {} in tile type {}: conflicting nets",
-                            nw_idx, nw_tt
+                            "shared wire {nw_idx} in tile type {nw_tt}: conflicting nets"
                         ));
                     }
                     if nw_inv != bw_inv {
                         return Err(format!(
-                            "shared wire {} in tile type {}: conflicting inversion",
-                            nw_idx, nw_tt
+                            "shared wire {nw_idx} in tile type {nw_tt}: conflicting inversion"
                         ));
                     }
                 }
@@ -113,8 +111,7 @@ impl Validator for SiteCapacityValidator {
 
         if same_type_in_cluster >= max_bels_per_tile {
             return Err(format!(
-                "tile capacity exceeded for type {}: {} already placed, max {}",
-                new_type_str, same_type_in_cluster, max_bels_per_tile
+                "tile capacity exceeded for type {new_type_str}: {same_type_in_cluster} already placed, max {max_bels_per_tile}"
             ));
         }
 

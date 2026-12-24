@@ -23,7 +23,7 @@ pub fn compute_congestion_pressure(
 
     for i in 0..n {
         if degree[i] > 0 {
-            pressure[i] /= degree[i] as f64;
+            pressure[i] /= f64::from(degree[i]);
         }
     }
 

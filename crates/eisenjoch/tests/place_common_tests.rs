@@ -15,8 +15,8 @@ fn load_golden() -> HashMap<String, Vec<i32>> {
 
     for line in raw.lines() {
         if let Some(header) = line.strip_prefix("# ") {
-            current = Some(header.trim().to_string());
-            sections.insert(header.trim().to_string(), Vec::new());
+            current = Some(header.trim().to_owned());
+            sections.insert(header.trim().to_owned(), Vec::new());
         } else if !line.trim().is_empty() {
             let key = current.as_ref().expect("value before first header");
             sections

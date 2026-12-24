@@ -108,7 +108,7 @@ four files the Rust test needs are copied to
 Then:
 
 ```bash
-cargo test --features test-utils --test npnr_baseline_compare
+cargo test --test npnr_baseline_compare
 ```
 
 ## Fabric and design notes

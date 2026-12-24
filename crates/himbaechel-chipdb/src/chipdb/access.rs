@@ -1,5 +1,10 @@
 use super::chip::ConstIdStr;
-use super::*;
+use super::{
+    chip, BelDataPod, BelId, BelPinPod, BelPinRefPod, CellPinRegArcPod, CellPinTimingPod, ChipDb,
+    ChipInfoPod, ChipInfoTailPod, Loc, NodeShapePod, NodeTimingPod, PipDataPod, PipId,
+    PipTimingPod, RelNodeRefPod, RelPtr, SpeedGradePod, TileInstPod, TileRoutingShapePod,
+    TileTypePod, TileWireDataPod, TimingValue, WireId,
+};
 use crate::common::{ClockEdge, DelayPair, DelayQuad, DelayT, TimingPortClass};
 use crate::netlist::PortType;
 use std::ffi::CStr;
@@ -13,9 +18,11 @@ pub const NOTIONAL_PIP_DELAY: DelayT = 100;
 ///
 /// `start` must point to a string with a NUL at its end that lives for `'a`.
 unsafe fn text<'a>(start: *const u8) -> &'a str {
-    CStr::from_ptr(start.cast())
-        .to_str()
-        .unwrap_or("<invalid utf8>")
+    unsafe {
+        CStr::from_ptr(start.cast())
+            .to_str()
+            .unwrap_or("<invalid utf8>")
+    }
 }
 
 impl From<TimingValue> for DelayQuad {
@@ -74,7 +81,7 @@ impl ChipDb {
 
     /// The fields of the root structure whose position depends on the format version.
     pub fn chip_info_tail(&self) -> &ChipInfoTailPod {
-        unsafe { &*super::chip::tail(self.chip_info, self.version) }
+        unsafe { &*chip::tail(self.chip_info, self.version) }
     }
 
     #[inline]
@@ -109,7 +116,7 @@ impl ChipDb {
         self.constid_table().by_name.get(name).copied()
     }
 
-    fn constid_table(&self) -> &crate::chipdb::chip::ConstIdCanon {
+    fn constid_table(&self) -> &chip::ConstIdCanon {
         self.constid_canon.get_or_init(|| {
             let mut by_name: rustc_hash::FxHashMap<String, i32> = rustc_hash::FxHashMap::default();
             let mut canon = vec![0i32; self.constid_strs.len()];
@@ -123,7 +130,7 @@ impl ChipDb {
                     None => *slot = idx,
                 }
             }
-            crate::chipdb::chip::ConstIdCanon { canon, by_name }
+            chip::ConstIdCanon { canon, by_name }
         })
     }
 
@@ -248,9 +255,9 @@ impl ChipDb {
         let w = self.width();
         let x = base % w;
         let y = base / w;
-        if dx == RelNodeRefPod::MODE_ROW_CONST as i32 {
+        if dx == i32::from(RelNodeRefPod::MODE_ROW_CONST) {
             y * w
-        } else if dx == RelNodeRefPod::MODE_GLB_CONST as i32 {
+        } else if dx == i32::from(RelNodeRefPod::MODE_GLB_CONST) {
             0
         } else {
             (x + dx) + (y + dy) * w
@@ -361,7 +368,7 @@ impl ChipDb {
     pub fn bel_loc(&self, bel: BelId) -> Loc {
         let (x, y) = self.tile_xy(bel.tile());
         let info = self.bel_info(bel);
-        Loc::new(x, y, info.z() as i32)
+        Loc::new(x, y, i32::from(info.z()))
     }
 
     pub fn pip_flags(&self, pip: PipId) -> u32 {
@@ -553,14 +560,14 @@ impl ChipDb {
 
     /// Matches C++ `uint16_t(dy) | (uint32_t(wire) << 16)`.
     pub(super) fn node_shape_idx(node_ref: &RelNodeRefPod) -> u32 {
-        (node_ref.dy as u16 as u32) | ((node_ref.wire as u32) << 16)
+        u32::from(node_ref.dy as u16) | (u32::from(node_ref.wire) << 16)
     }
 
     /// The root of the node of `wire`, whose own reference `node_ref` leads there.
     #[inline]
     fn member_root(&self, wire: WireId, node_ref: &RelNodeRefPod) -> WireId {
-        let (dx, dy) = (node_ref.dx_mode as i32, node_ref.dy as i32);
-        WireId::new(self.rel_tile(wire.tile(), dx, dy), node_ref.wire as i32)
+        let (dx, dy) = (i32::from(node_ref.dx_mode), i32::from(node_ref.dy));
+        WireId::new(self.rel_tile(wire.tile(), dx, dy), i32::from(node_ref.wire))
     }
 
     /// The tile of the root of the node of `wire` and the index of its shape. `None` if tile-local.
@@ -605,7 +612,7 @@ impl ChipDb {
     #[inline]
     pub fn node_id(&self, wire: WireId) -> Option<u64> {
         let (root_tile, shape) = self.node_root(wire)?;
-        Some(((root_tile as u64) << 32) | (shape as u64))
+        Some(((root_tile as u64) << 32) | u64::from(shape))
     }
 
     /// Calls `f` for every other wire of `wire`'s multi-tile node; nothing if tile-local.
@@ -615,8 +622,8 @@ impl ChipDb {
             return;
         };
         for member in self.node_shape(shape).tile_wires.get() {
-            let tile = self.rel_tile(root_tile, member.dx as i32, member.dy as i32);
-            let member = WireId::new(tile, member.wire as i32);
+            let tile = self.rel_tile(root_tile, i32::from(member.dx), i32::from(member.dy));
+            let member = WireId::new(tile, i32::from(member.wire));
             if member != wire {
                 f(member);
             }
@@ -717,10 +724,10 @@ impl ChipDb {
                 }
             }
             _ => {
-                if !reg_arcs.is_empty() {
-                    TimingPortClass::RegisterOutput
-                } else {
+                if reg_arcs.is_empty() {
                     TimingPortClass::Combinational
+                } else {
+                    TimingPortClass::RegisterOutput
                 }
             }
         }
@@ -762,8 +769,7 @@ impl ChipDb {
 
     pub fn compute_wire_delay(&self, speed_grade: &SpeedGradePod, wire: WireId) -> DelayQuad {
         self.node_timing(speed_grade, wire)
-            .map(|timing| timing.delay.into())
-            .unwrap_or_default()
+            .map_or_default(|timing| timing.delay.into())
     }
 }
 
@@ -800,10 +806,10 @@ impl SpeedGradePod {
         let Some(pip) = self.pip_class(class.pip) else {
             return NOTIONAL_PIP_DELAY;
         };
-        let mut total_delay = pip.int_delay.slow_max as i64;
+        let mut total_delay = i64::from(pip.int_delay.slow_max);
         if let Some(node) = self.node_class(class.node) {
-            total_delay += ((pip.out_res.slow_max as i64 + node.res.slow_max as i64 / 2)
-                * node.cap.slow_max as i64)
+            total_delay += ((i64::from(pip.out_res.slow_max) + i64::from(node.res.slow_max) / 2)
+                * i64::from(node.cap.slow_max))
                 / 1_000_000;
         }
         total_delay as DelayT

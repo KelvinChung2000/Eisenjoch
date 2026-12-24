@@ -282,6 +282,7 @@ fn place_strength_from_i64(v: i64) -> PlaceStrength {
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 4 {
         eprintln!("usage: <chipdb.bin> <constids.inc> <bench.json> <placed.json>");

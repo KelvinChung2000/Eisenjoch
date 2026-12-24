@@ -51,7 +51,7 @@ impl BetterResponses<'_> {
     /// Route those of `nets` again that `reroute` names, pass the plan each
     /// moving net gave up to `moved`, and return how many connections were
     /// routed. The result is the same for any thread count.
-    pub fn run(
+    pub(super) fn run(
         &self,
         negotiation: &mut Negotiation,
         costs_to_go: &mut FxHashMap<NetId, NetTables>,

@@ -67,15 +67,29 @@ uv run python benchmark/drivers/<benchmark_script>.py
   export, config-loop breaking)
 - `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
+- `lint/` - the lint command, the ast-grep rules and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
+
+## Linting
+
+CI's lint job runs one command, and a change is ready when it passes:
+```
+lint/run.sh          # check
+lint/run.sh --fix    # apply the automatic fixes first
+```
+- `Cargo.toml` `[workspace.lints]` and `clippy.toml` hold the Rust rules.
+- `pyproject.toml` `[tool.ruff]` and `[tool.ty]` hold the Python rules.
+- `lint/rules/` holds the ast-grep rules for what those tools cannot express. `lint/tests/` tests each one.
+
+Silence a rule only on the one item that needs it, with `#[expect(..., reason = "...")]` or
+`# noqa: <code>`. When a review finds a new kind of mistake, add a rule for it.
 
 ## Testing
 
 The Rust suite is the real one:
 ```
-cargo test --workspace --release --no-fail-fast --features test-utils
+cargo test --workspace --release --no-fail-fast
 ```
-Without `test-utils` the STA session tests are not compiled.
 
 The Python tests open the files in `crates/himbaechel-fixtures/data/`, and
 `examples/add_fasm_names.py` gives the same names as `source-first.bin`. After a

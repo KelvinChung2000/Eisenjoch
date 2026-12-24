@@ -5,7 +5,7 @@ use crate::live::LiveProgress;
 use crate::netlist::CellId;
 use crate::placer::PlacerError;
 use crate::placer::PlacerPipeline;
-use log::{debug, info};
+use log::debug;
 
 use super::config::PlacerHeapCfg;
 use super::state::HeapState;
@@ -13,7 +13,7 @@ use super::state::HeapState;
 type Placement = Vec<(CellId, BelId, PlaceStrength)>;
 
 pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerError> {
-    info!("HeAP Placer: starting...");
+    debug!("HeAP Placer: starting...");
 
     PlacerPipeline::prepare_discrete(
         ctx,
@@ -25,17 +25,17 @@ pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerEr
 
     let num_cells = state.movable_cells.len();
     if num_cells == 0 {
-        info!("HeAP Placer: no moveable cells, nothing to do.");
+        debug!("HeAP Placer: no moveable cells, nothing to do.");
         return Ok(());
     }
-    info!("HeAP Placer: {} moveable cells.", num_cells);
+    debug!("HeAP Placer: {num_cells} moveable cells.");
 
     state.sync_positions_from_bels(ctx);
     state.alpha = 0.0;
     for _ in 0..cfg.initial_solve_rounds {
         state.solve_analytical(ctx)?;
     }
-    info!("HeAP Placer: initial placement done.");
+    debug!("HeAP Placer: initial placement done.");
 
     let mut solved_hpwl = 0.0f64;
     let mut legal_hpwl = f64::MAX;
@@ -60,7 +60,7 @@ pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerEr
         let spread = state.spread(ctx)?;
         if crate::env::flag("EISENJOCH_HEAP_REPORT_SPREAD") {
             for bucket in &spread {
-                eprintln!(
+                log::info!(
                     "HeAP iter {iter} spread {}: {} regions, tile overfill max {} -> {}, total {} -> {}",
                     ctx.name_of(bucket.bucket),
                     bucket.regions,
@@ -100,12 +100,12 @@ pub fn place_heap(ctx: &mut Context, cfg: &PlacerHeapCfg) -> Result<(), PlacerEr
         iter += 1;
     }
 
-    info!("HeAP Placer: stopped after {iter} iteration(s), best legal HPWL {best_hpwl:.0}.");
+    debug!("HeAP Placer: stopped after {iter} iteration(s), best legal HPWL {best_hpwl:.0}.");
     restore_solution(ctx, &best_solution);
 
     PlacerPipeline::validate(ctx)?;
 
-    info!("HeAP Placer: done.");
+    debug!("HeAP Placer: done.");
     Ok(())
 }
 

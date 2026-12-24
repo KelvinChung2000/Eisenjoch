@@ -218,10 +218,7 @@ fn route_arc_via_passes_through_each_waypoint_in_order(#[case] joint_as_tile_wir
     let joint = chipdb.pip_src_wire(joint_pip);
     let tile_wire = chipdb.pip_src_tile_wire(joint_pip);
     assert_ne!(tile_wire, joint, "joint node spans more than one tile");
-    let waypoint = match joint_as_tile_wire {
-        true => tile_wire,
-        false => joint,
-    };
+    let waypoint = if joint_as_tile_wire { tile_wire } else { joint };
     let pips = route_arc_via(
         &mut f.ctx,
         f.net,
@@ -319,19 +316,18 @@ fn unroute_arc_removes_the_whole_tree_with_the_last_arc() {
 #[case::onto_another_arc(true)]
 fn bind_arc_binds_the_given_chain_at_the_given_strength(#[case] s0_bound_first: bool) {
     let mut f = fixture();
-    let (sink, pips) = match s0_bound_first {
-        true => {
-            bind_arc(
-                &mut f.ctx,
-                f.net,
-                f.s0,
-                &f.arc0.clone(),
-                PlaceStrength::Strong,
-            )
-            .unwrap();
-            (f.s1, f.arc1.clone())
-        }
-        false => (f.s0, f.arc0.clone()),
+    let (sink, pips) = if s0_bound_first {
+        bind_arc(
+            &mut f.ctx,
+            f.net,
+            f.s0,
+            &f.arc0.clone(),
+            PlaceStrength::Strong,
+        )
+        .unwrap();
+        (f.s1, f.arc1.clone())
+    } else {
+        (f.s0, f.arc0.clone())
     };
     bind_arc(&mut f.ctx, f.net, sink, &pips, PlaceStrength::User).unwrap();
     let entries = tree(&f.ctx, f.net);

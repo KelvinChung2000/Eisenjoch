@@ -34,7 +34,7 @@ fn load_golden() -> (HashMap<String, WirelenT>, WirelenT) {
         if name == "# total" {
             total = Some(value);
         } else {
-            per_net.insert(name.to_string(), value);
+            per_net.insert(name.to_owned(), value);
         }
     }
     (per_net, total.expect("golden file records a total"))
@@ -220,19 +220,19 @@ fn place_fixture_opt_trans(
 
     let mut placed: Vec<(String, String)> = ctx
         .cells()
-        .filter(|c| c.is_alive())
+        .filter(eisenjoch::context::Cell::is_alive)
         .map(|c| {
             let bel = c.bel_id().expect("every cell is placed");
             let loc = ctx.chipdb().bel_loc(bel);
             let bel = format!("X{}Y{}/{}", loc.x, loc.y, ctx.chipdb().bel_name(bel));
-            (c.name().to_string(), bel)
+            (c.name().to_owned(), bel)
         })
         .collect();
     placed.sort();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for (cell, bel) in &placed {
         for b in cell.bytes().chain([0]).chain(bel.bytes()).chain([0]) {
-            hash = (hash ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
     let mut hpwl: WirelenT = 0;

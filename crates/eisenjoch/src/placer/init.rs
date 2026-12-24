@@ -40,7 +40,8 @@ fn io_cell_types(ctx: &Context) -> Result<FxHashSet<IdString>, PlacerError> {
 /// the random BEL `initial_placement` gave them.
 pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) -> Result<(), PlacerError> {
     centroid_place_boundary_cells_with_lookup(ctx, &|ctx, cid| {
-        ctx.cell_loc(cid).map(|loc| (loc.x as f64, loc.y as f64))
+        ctx.cell_loc(cid)
+            .map(|loc| (f64::from(loc.x), f64::from(loc.y)))
     })
 }
 
@@ -88,7 +89,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
                     accumulate(ctx, drv.cell);
                 }
             }
-            for user in net.users().iter() {
+            for user in net.users() {
                 if !user.is_valid() || user.cell == cid {
                     continue;
                 }
@@ -116,8 +117,8 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
     let mut moved = 0usize;
     for (bucket, mut group) in by_bucket {
         // Far-from-centre targets have the strongest preference; they pick first.
-        let chip_cx = (ctx.chipdb().width() / 2) as f64;
-        let chip_cy = (ctx.chipdb().height() / 2) as f64;
+        let chip_cx = f64::from(ctx.chipdb().width() / 2);
+        let chip_cy = f64::from(ctx.chipdb().height() / 2);
         group.sort_by(|a, b| {
             let da = (a.1 - chip_cx).abs() + (a.2 - chip_cy).abs();
             let db = (b.1 - chip_cx).abs() + (b.2 - chip_cy).abs();
@@ -153,7 +154,7 @@ pub(crate) fn centroid_place_boundary_cells_with_lookup(
     }
 
     if moved > 0 {
-        eprintln!("Centroid-relocated {} IO cells", moved);
+        log::info!("Centroid-relocated {moved} IO cells");
     }
     validate_arch_validity(ctx)
 }
@@ -350,8 +351,8 @@ fn snap_and_bind_cells_to_bels(
 ) -> Result<(), PlacerError> {
     use std::cmp::Ordering;
 
-    let chip_cx = (ctx.chipdb().width() / 2) as f64;
-    let chip_cy = (ctx.chipdb().height() / 2) as f64;
+    let chip_cx = f64::from(ctx.chipdb().width() / 2);
+    let chip_cy = f64::from(ctx.chipdb().height() / 2);
     let grid_w = ctx.chipdb().width();
     let grid_h = ctx.chipdb().height();
     // Wide enough to leave the grid on every side, so a miss means no free BEL keeps its tile valid.
@@ -488,17 +489,17 @@ pub(crate) fn init_positions_from_bels(
         let cell = ctx.design.cell(cell_id);
         if let Some(bel) = cell.bel {
             let loc = ctx.bel(bel).loc();
-            cell_x[i] = loc.x as f64;
-            cell_y[i] = loc.y as f64;
+            cell_x[i] = f64::from(loc.x);
+            cell_y[i] = f64::from(loc.y);
         } else {
-            cell_x[i] = w as f64 / 2.0;
-            cell_y[i] = h as f64 / 2.0;
+            cell_x[i] = f64::from(w) / 2.0;
+            cell_y[i] = f64::from(h) / 2.0;
         }
     }
 }
 
 fn unit_hash32(key: u32, multiplier: u32) -> f64 {
-    key.wrapping_mul(multiplier) as f64 / (1u64 << 32) as f64
+    f64::from(key.wrapping_mul(multiplier)) / (1u64 << 32) as f64
 }
 
 /// Drop every movable cell at the centroid of the fixed cells (else the grid
@@ -520,8 +521,8 @@ pub(crate) fn init_positions_center_drop(
             continue;
         }
         if let Some(loc) = ctx.cell_loc(cell_id) {
-            cx_sum += loc.x as f64;
-            cy_sum += loc.y as f64;
+            cx_sum += f64::from(loc.x);
+            cy_sum += f64::from(loc.y);
             n_fixed += 1;
         }
     }
@@ -529,7 +530,7 @@ pub(crate) fn init_positions_center_drop(
     let (center_x, center_y) = if n_fixed > 0 {
         (cx_sum / n_fixed as f64, cy_sum / n_fixed as f64)
     } else {
-        (w as f64 / 2.0, h as f64 / 2.0)
+        (f64::from(w) / 2.0, f64::from(h) / 2.0)
     };
 
     let n = idx_to_cell.len();
@@ -538,13 +539,12 @@ pub(crate) fn init_positions_center_drop(
         cell_y[i] = center_y + (unit_hash32(i as u32 + 1, 2246822519) - 0.5) * 2.0;
     }
 
-    let max_x = (w - 1) as f64;
-    let max_y = (h - 1) as f64;
+    let max_x = f64::from(w - 1);
+    let max_y = f64::from(h - 1);
     clamp_positions(cell_x, cell_y, max_x, max_y);
 
-    eprintln!(
-        "  center-drop init: centroid=({:.1},{:.1}), n_fixed={}, n_movable={}",
-        center_x, center_y, n_fixed, n,
+    log::info!(
+        "  center-drop init: centroid=({center_x:.1},{center_y:.1}), n_fixed={n_fixed}, n_movable={n}",
     );
 }
 
@@ -573,8 +573,8 @@ pub fn init_positions_topological(
         .map(|(i, &c)| (c, i))
         .collect();
 
-    let w = ctx.chipdb().width() as f64;
-    let h = ctx.chipdb().height() as f64;
+    let w = f64::from(ctx.chipdb().width());
+    let h = f64::from(ctx.chipdb().height());
 
     enum Endpoint {
         Movable(usize),
@@ -592,10 +592,10 @@ pub fn init_positions_topological(
             return Endpoint::Movable(idx);
         }
         if let Some(loc) = ctx.cell_loc(effective) {
-            return Endpoint::Fixed(loc.x as f64, loc.y as f64);
+            return Endpoint::Fixed(f64::from(loc.x), f64::from(loc.y));
         }
         if let Some(loc) = ctx.cell_loc(cid) {
-            return Endpoint::Fixed(loc.x as f64, loc.y as f64);
+            return Endpoint::Fixed(f64::from(loc.x), f64::from(loc.y));
         }
         Endpoint::None
     };
@@ -618,7 +618,7 @@ pub fn init_positions_topological(
         };
         let driver_ep = resolve(driver_pin.cell);
 
-        for u in users.iter() {
+        for u in users {
             if !u.is_valid() {
                 continue;
             }
@@ -820,9 +820,8 @@ pub fn init_positions_topological(
             pos_x[v] = cx + (orig_x[v] - cx) * scale;
             pos_y[v] = cy + (orig_y[v] - cy) * scale;
         }
-        eprintln!(
-            "  topological compress: density={:.2} target_tiles={:.0} final_tiles={} scale={:.3} center=({:.1},{:.1})",
-            target_density, target_tiles, final_tiles, scale, cx, cy
+        log::info!(
+            "  topological compress: density={target_density:.2} target_tiles={target_tiles:.0} final_tiles={final_tiles} scale={scale:.3} center=({cx:.1},{cy:.1})"
         );
     }
 
@@ -831,7 +830,7 @@ pub fn init_positions_topological(
         cell_y[v] = pos_y[v].clamp(0.0, max_y);
     }
 
-    eprintln!(
+    log::info!(
         "  topological init: n_movable={}, n_edges={}, max_layer={}, back_edges={}, n_anchored={}",
         n,
         edges.len(),

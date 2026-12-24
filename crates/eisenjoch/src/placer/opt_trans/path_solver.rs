@@ -86,8 +86,7 @@ fn corridor_params() -> CorridorParams {
     *PARAMS.get_or_init(|| {
         let tight = crate::env::flag("EISENJOCH_OT_CORRIDOR_TIGHT");
         let max_halo = crate::env::var::<i32>("EISENJOCH_OT_CORRIDOR_HALO_MAX")
-            .map(|v| v.max(1))
-            .unwrap_or(CORRIDOR_MAX_HALO_DEFAULT);
+            .map_or(CORRIDOR_MAX_HALO_DEFAULT, |v| v.max(1));
         if tight {
             CorridorParams {
                 stretch: CORRIDOR_STRETCH_TIGHT,
@@ -491,10 +490,10 @@ impl Corridor {
             return false;
         }
         let via_src = manhattan_xy(self.source_x, self.source_y, tx, ty);
-        let bound = self.halo as f64;
+        let bound = f64::from(self.halo);
         for sink in sinks {
             let via = via_src + manhattan_xy(tx, ty, sink.x, sink.y);
-            if (via as f64) <= self.stretch * (sink.direct as f64) + bound {
+            if f64::from(via) <= self.stretch * f64::from(sink.direct) + bound {
                 return true;
             }
         }
@@ -697,7 +696,7 @@ fn dijkstra_and_forward(
                     }
                     dist_int[neighbour] = candidate;
                     heap.push(HeapEntry {
-                        dist: candidate as f64,
+                        dist: f64::from(candidate),
                         node: neighbour,
                     });
                 }
@@ -713,14 +712,14 @@ fn dijkstra_and_forward(
     let mut heuristic_prunable = 0usize;
     for &node in settle_order.iter() {
         let d = dist_int[node];
-        ws.dist[node] = d as f64 * inv_scale;
+        ws.dist[node] = f64::from(d) * inv_scale;
         if d > max_sink_dist {
             above_sink += 1;
         }
         // Could an admissible Manhattan bound have excluded this node?
         let here = &network.nodes[node];
         let mut reachable = false;
-        for &sink in sink_nodes.iter() {
+        for &sink in sink_nodes {
             let sd = dist_int[sink];
             if sd == u32::MAX {
                 reachable = true;
@@ -761,7 +760,7 @@ pub(crate) fn link_likelihood_from_ints(
         .saturating_sub(dist_to_int);
     let idx = slack as usize;
     if idx < LIKELIHOOD_LUT_SIZE {
-        LIKELIHOOD_LUT[idx] as f64
+        f64::from(LIKELIHOOD_LUT[idx])
     } else {
         0.0
     }
@@ -780,7 +779,7 @@ pub(crate) fn dijkstra_single_source_for_test(network: &PipeNetwork, source: usi
     });
     while let Some(HeapEntry { dist: d_f, node }) = heap.pop() {
         let cur = dist[node];
-        let cur_f = cur as f64;
+        let cur_f = f64::from(cur);
         if d_f > cur_f + 0.5 {
             continue;
         }
@@ -792,7 +791,7 @@ pub(crate) fn dijkstra_single_source_for_test(network: &PipeNetwork, source: usi
             if cand < dist[other] {
                 dist[other] = cand;
                 heap.push(HeapEntry {
-                    dist: cand as f64,
+                    dist: f64::from(cand),
                     node: other,
                 });
             }
@@ -1118,7 +1117,7 @@ fn dial_logit_displacement(
                 continue;
             }
             ws.dist_int[node_idx] = d_int;
-            ws.dist[node_idx] = (d_int as f64) * inv_scale;
+            ws.dist[node_idx] = f64::from(d_int) * inv_scale;
             ws.path_weight[node_idx] = 1.0;
             ws.settle_order.push(node_idx);
         }
@@ -1327,9 +1326,7 @@ mod tests {
         for (pipe, u) in union.iter().enumerate() {
             assert!(
                 (u - 1.0).abs() < 1e-9,
-                "pipe {} booked {} under union, expected 1.0",
-                pipe,
-                u
+                "pipe {pipe} booked {u} under union, expected 1.0"
             );
         }
     }

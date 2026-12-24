@@ -400,7 +400,7 @@ fn clock_periods(ctx: &Context) -> String {
         .iter_alive_nets()
         .map(|(_, net)| (ctx.name_of(net.name), net.clock_constraint))
         .collect();
-    periods.sort();
+    periods.sort_unstable();
     format!("{periods:?}")
 }
 
@@ -562,8 +562,7 @@ fn reopen_rejects_a_conflicting_or_unknown_binding(
     two_luts(&mut ctx);
     let tile = ctx
         .chipdb()
-        .tile_name(ctx.chipdb().tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1))
-        .to_owned();
+        .tile_name(ctx.chipdb().tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1));
     let mut json = routed_json(&ctx).expect("routed JSON");
     corrupt(&mut json);
     assert_eq!(

@@ -19,7 +19,7 @@ pub(super) struct Tile {
 }
 
 impl Tile {
-    fn truncated(x: f64, y: f64, extent: Tile) -> Self {
+    fn truncated(x: f64, y: f64, extent: Self) -> Self {
         Self {
             x: (x as i32).clamp(0, extent.x),
             y: (y as i32).clamp(0, extent.y),

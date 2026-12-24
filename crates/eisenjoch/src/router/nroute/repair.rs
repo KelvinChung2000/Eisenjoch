@@ -109,7 +109,7 @@ pub(super) fn repair_timing(
         hold_detours,
     };
     if cfg.verbose {
-        eprintln!("nRoute timing repair: {outcome:?}");
+        log::info!("nRoute timing repair: {outcome:?}");
     }
     Ok(Some(outcome))
 }
@@ -460,7 +460,7 @@ impl Repair<'_> {
             match space.detour(ahead, behind, radius_ps, target) {
                 Some(Detour::Clears(pips)) => break Some(pips),
                 Some(Detour::Shortens(pips)) if budget == SetupBudget::Slack => {
-                    partial = Some(pips)
+                    partial = Some(pips);
                 }
                 Some(Detour::Shortens(_)) | None => {}
             }

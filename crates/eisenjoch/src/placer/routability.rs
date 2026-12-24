@@ -130,7 +130,7 @@ struct ReachabilityModel<'a> {
     use_heuristic: bool,
 }
 
-impl<'a> PathCostModel for ReachabilityModel<'a> {
+impl PathCostModel for ReachabilityModel<'_> {
     #[inline]
     fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         1
@@ -255,9 +255,8 @@ pub fn check_routability_global(ctx: &Context) -> RoutabilityReport {
 
 fn collect_sinks(ctx: &Context, net_id: NetId) -> (Option<WireId>, Vec<(WireId, usize)>) {
     let net = ctx.net(net_id);
-    let driver = match net.driver() {
-        Some(d) => d,
-        None => return (None, Vec::new()),
+    let Some(driver) = net.driver() else {
+        return (None, Vec::new());
     };
     let Ok(src_wire) = ctx.cell_pin_wire(driver) else {
         return (None, Vec::new());
@@ -421,7 +420,7 @@ fn check_net_global(
     let result = multi_target_search(ctx, src_wire, &sinks, &bbox, ownership, net_id, visit_limit);
 
     if crate::env::flag("EISENJOCH_OT_GLOBAL_BBOX_HIST") {
-        eprintln!(
+        log::info!(
             "global-result: net={:?} area={} reached={}/{} visited={} drained={}",
             net_id,
             bbox_area,

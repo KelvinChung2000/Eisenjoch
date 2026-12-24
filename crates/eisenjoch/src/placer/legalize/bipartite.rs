@@ -49,8 +49,8 @@ pub struct DistanceCost;
 
 impl LegalizeCost for DistanceCost {
     fn cost(&self, cell_x: f64, cell_y: f64, bel_x: i32, bel_y: i32) -> f64 {
-        let dx = bel_x as f64 - cell_x;
-        let dy = bel_y as f64 - cell_y;
+        let dx = f64::from(bel_x) - cell_x;
+        let dy = f64::from(bel_y) - cell_y;
         dx * dx + dy * dy
     }
 }
@@ -91,8 +91,7 @@ pub fn legalize_bipartite(
         let total_capacity: u32 = type_aware
             .tile_capacity
             .get(&bucket)
-            .map(|cap_map| cap_map.values().sum())
-            .unwrap_or(0);
+            .map_or(0, |cap_map| cap_map.values().sum());
         if (total_capacity as usize) < n_cells {
             // VCC_DRV/GND_DRV have no BEL bucket; the router ties them off via PIPs.
             if total_capacity == 0 {
@@ -139,7 +138,7 @@ pub fn legalize_bipartite(
         }
 
         let result = lapjv::lapjv(&cost_matrix)
-            .map_err(|e| PlacerError::PlacementFailed(format!("LAPJV solver failed: {:?}", e)))?;
+            .map_err(|e| PlacerError::PlacementFailed(format!("LAPJV solver failed: {e:?}")))?;
 
         for (row, &solver_idx) in cell_indices.iter().enumerate() {
             let col = result.0[row];
@@ -161,8 +160,8 @@ pub fn legalize_bipartite(
                 )));
             }
 
-            let dx = bx as f64 - cell_x[solver_idx];
-            let dy = by as f64 - cell_y[solver_idx];
+            let dx = f64::from(bx) - cell_x[solver_idx];
+            let dy = f64::from(by) - cell_y[solver_idx];
             total_displacement += dx * dx + dy * dy;
 
             place_cluster_children(ctx, cell_id, bel_id)?;

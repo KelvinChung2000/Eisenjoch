@@ -66,9 +66,8 @@ pub fn try_swap(
         return SwapResult::noop();
     }
 
-    let old_bel = match old_bel {
-        Some(bel) => bel,
-        None => return SwapResult::noop(),
+    let Some(old_bel) = old_bel else {
+        return SwapResult::noop();
     };
 
     let other_cell_idx = ctx.bel(target_bel).bound_cell().map(|c| c.id());

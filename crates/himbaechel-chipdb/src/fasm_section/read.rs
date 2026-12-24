@@ -8,7 +8,11 @@ use super::check::check;
 use super::model::{
     Bit, FasmSection, Feature, Lut, LutOutput, Pin, Pip, Setting, SettingKind, Site, Tile, TileType,
 };
-use super::records::*;
+use super::records::{
+    BitRecord, FeatureRecord, Header, LutOutputRecord, LutRecord, OptionRecord, PinRecord,
+    PipRecord, SettingRecord, SiteRecord, TileRecord, TileTypeRecord, ABSENT, CONSTANTS,
+    DIRECTIONS, FLAGS, PIP_KINDS,
+};
 use super::{FasmSectionError, SECTION_VERSION};
 use crate::chipdb::validate::{field, index, Items, Site as Place, Validator};
 use crate::chipdb::{ChipDb, ChipDbError, Fault, RelSlice};

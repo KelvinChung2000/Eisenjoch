@@ -624,7 +624,7 @@ fn shuffle_preserves_elements() {
     let mut rng = DeterministicRng::new(1);
     let mut data: Vec<i32> = (0..20).collect();
     rng.shuffle(&mut data);
-    data.sort();
+    data.sort_unstable();
     let expected: Vec<i32> = (0..20).collect();
     assert_eq!(data, expected);
 }
@@ -691,9 +691,9 @@ enum Edit {
 impl Edit {
     fn apply(&self, ctx: &mut Context) -> Result<(), BelBindError> {
         match *self {
-            Edit::Bind { cell, bel } => ctx.try_bind_bel(cell, bel, PlaceStrength::User),
-            Edit::Swap { first, second } => ctx.try_swap_cells(first, second),
-            Edit::Unbind { cell } => ctx.try_unbind_cell(cell),
+            Self::Bind { cell, bel } => ctx.try_bind_bel(cell, bel, PlaceStrength::User),
+            Self::Swap { first, second } => ctx.try_swap_cells(first, second),
+            Self::Unbind { cell } => ctx.try_unbind_cell(cell),
         }
     }
 }

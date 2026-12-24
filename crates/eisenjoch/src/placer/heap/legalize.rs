@@ -24,8 +24,8 @@ impl HeapState {
         for (i, &cell_idx) in self.movable_cells.iter().enumerate() {
             if let Some(bel) = ctx.cell(cell_idx).bel() {
                 let loc = bel.loc();
-                self.cell_x[i] = loc.x as f64;
-                self.cell_y[i] = loc.y as f64;
+                self.cell_x[i] = f64::from(loc.x);
+                self.cell_y[i] = f64::from(loc.y);
             }
         }
 
@@ -45,8 +45,8 @@ impl HeapState {
 
         let (h_demand, v_demand) = compute_net_demand(ctx);
 
-        let max_x = (grid_w - 1) as f64;
-        let max_y = (grid_h - 1) as f64;
+        let max_x = f64::from(grid_w - 1);
+        let max_y = f64::from(grid_h - 1);
 
         (0..n)
             .map(|i| {

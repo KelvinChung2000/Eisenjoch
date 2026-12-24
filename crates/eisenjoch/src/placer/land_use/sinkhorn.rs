@@ -24,7 +24,7 @@ pub(super) struct Support {
 
 impl Support {
     /// Fails when a row has no zone.
-    pub fn new(
+    pub(super) fn new(
         rows: Vec<Vec<u32>>,
         demand: Vec<Demand>,
         zones: usize,
@@ -78,15 +78,15 @@ impl Support {
         })
     }
 
-    pub fn rows(&self) -> usize {
+    pub(super) fn rows(&self) -> usize {
         self.demand.len()
     }
 
-    pub fn entries(&self) -> usize {
+    pub(super) fn entries(&self) -> usize {
         self.zone.len()
     }
 
-    pub fn row(&self, i: usize) -> Range<usize> {
+    pub(super) fn row(&self, i: usize) -> Range<usize> {
         self.row_ptr[i]..self.row_ptr[i + 1]
     }
 
@@ -117,7 +117,7 @@ pub(super) struct Duals {
 }
 
 impl Duals {
-    pub fn zero(rows: usize, zones: usize, k: usize) -> Self {
+    pub(super) fn zero(rows: usize, zones: usize, k: usize) -> Self {
         Self {
             u: vec![0.0; rows],
             v: vec![0.0; zones * k],

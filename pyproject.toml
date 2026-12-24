@@ -31,6 +31,7 @@ pythonpath = [".", "benchmark/drivers"]
 
 [dependency-groups]
 chipdb = ["sdf-toolkit"]
+lint = ["ast-grep-cli==0.51.4", "ruff==0.17.8", "ty==1.5.0"]
 dev = ["pytest", "pytest-mock", "loguru>=0.7", "typer>=0.24", {include-group = "chipdb"}]
 
 [tool.uv]
@@ -48,13 +49,42 @@ sdf-toolkit = { git = "https://github.com/FPGA-Research/SDF-toolkit.git", rev = 
 [tool.ruff]
 extend-exclude = ["third_party"]
 
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    # The formatter owns layout.
+    "COM812", "E501", "ISC001",
+    # Types and names carry the contract. Docstrings are for what they cannot say.
+    "D1", "D203", "D213", "D401", "DOC", "CPY",
+    # Exceptions state the condition and the way out at the point of the raise.
+    "EM", "TRY003",
+    # The scripts run yosys, bbasm and nextpnr from paths that the developer gives.
+    "S311", "S603", "S607",
+    # Fabric generators are full of architecture constants.
+    "PLR2004",
+]
+
 [tool.ruff.lint.flake8-bugbear]
 # typer declares CLI options as call defaults.
 extend-immutable-calls = ["typer.Option", "typer.Argument"]
 
+[tool.ruff.lint.flake8-type-checking]
+# typer and dataclasses read annotations at run time.
+strict = false
+
+[tool.ruff.lint.pylint]
+max-args = 8
+
 [tool.ruff.lint.per-file-ignores]
 # Runs inside nextpnr's embedded interpreter, which injects ctx, Loc and the
 # strength constants as globals.
-"crates/eisenjoch/src/router/native/router2.py" = ["F821"]
-# Fixture files read better written one line per list element.
-"**/test_*.py" = ["FLY002"]
+"crates/eisenjoch/src/router/native/router2.py" = ["F821", "INP001"]
+"**/test_*.py" = ["S101", "SLF001"]
+# Scripts report on stdout and are not packages.
+"{benchmark,chip_database,crates,demo,docs,examples,tools}/**" = ["INP001", "T201"]
+
+[tool.ty.src]
+include = ["benchmark", "chip_database", "demo", "docs", "examples", "python", "tools"]
+
+[tool.ty.environment]
+root = [".", "python", "benchmark/drivers", "chip_database", "third_party/nextpnr/himbaechel", "third_party/nextpnr/himbaechel/uarch/xilinx/gen"]

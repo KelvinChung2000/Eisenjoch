@@ -1,0 +1,11 @@
+id: python-no-dynamic-attributes
+language: Python
+severity: error
+message: Attributes named by a string hide from the type checker.
+note: Use a typed attribute, a dataclass, an Enum or a Mapping.
+rule:
+  any:
+    - pattern: getattr($$$)
+    - pattern: setattr($$$)
+    - pattern: hasattr($$$)
+    - pattern: delattr($$$)

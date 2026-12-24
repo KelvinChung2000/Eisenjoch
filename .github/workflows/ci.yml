@@ -35,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: rust-test
-      - run: cargo test --workspace --release --no-fail-fast --features test-utils --locked
+      - run: cargo test --workspace --release --no-fail-fast --locked
 
   python-extension:
     runs-on: ubuntu-24.04
@@ -69,7 +69,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --all --check
       - uses: astral-sh/setup-uv@v10.4.0
       - name: Point PyO3 at Python ${{ env.PYTHON_VERSION }}
         run: |
@@ -78,4 +77,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: lint
-      - run: cargo clippy --workspace --all-targets --features test-utils --locked -- -D warnings
+      - run: lint/run.sh

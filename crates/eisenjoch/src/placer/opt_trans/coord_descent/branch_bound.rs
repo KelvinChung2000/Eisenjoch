@@ -76,7 +76,7 @@ fn bb_bound(
             let node = (cy as usize) * (w as usize) + (cx as usize);
             dist_cache.get(ni, node)
         } else {
-            pyramids[ni].at(level, cx, cy) as f64
+            f64::from(pyramids[ni].at(level, cx, cy))
         };
         if !m.is_finite() {
             return f64::INFINITY;
@@ -122,7 +122,7 @@ pub(super) fn bb_2d(
     }
 
     let active_nets = bb_active_nets(cell_nets, net_infos, cfg);
-    let max_level = pyramids.first().map(|p| p.max_level()).unwrap_or(0);
+    let max_level = pyramids.first().map_or(0, |p| p.max_level());
 
     let mut best_x = start_x;
     let mut best_y = start_y;
@@ -216,7 +216,7 @@ fn bb_2d_multi(
     }
 
     let active_nets = bb_active_nets(cell_nets, net_infos, cfg);
-    let max_level = pyramids.first().map(|p| p.max_level()).unwrap_or(0);
+    let max_level = pyramids.first().map_or(0, |p| p.max_level());
     let mut best_cost = start_cost;
     let mut tied: Vec<(i32, i32)> = vec![(start_x, start_y)];
     let mut n_evals = 0usize;
@@ -372,13 +372,13 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
             if !mux_tracker.try_commit(ci, old_gx, old_gy, new_gx, new_gy) {
                 // Full destination: take the next tied candidate that fits,
                 // preferring ones other than the current position.
-                for &(cx, cy) in tied.iter() {
+                for &(cx, cy) in tied {
                     if cx == old_gx && cy == old_gy {
                         break;
                     }
                     if mux_tracker.try_commit(ci, old_gx, old_gy, cx, cy) {
-                        cell_x[ci] = network.net_to_tile(cx as f64);
-                        cell_y[ci] = network.net_to_tile(cy as f64);
+                        cell_x[ci] = network.net_to_tile(f64::from(cx));
+                        cell_y[ci] = network.net_to_tile(f64::from(cy));
                         let new_node = coord_to_node(network, cx, cy);
                         for &(net_idx, pin_idx) in cell_nets {
                             net_infos[net_idx].pins[pin_idx].node = new_node;
@@ -397,8 +397,8 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
                 }
                 continue;
             }
-            cell_x[ci] = network.net_to_tile(new_gx as f64);
-            cell_y[ci] = network.net_to_tile(new_gy as f64);
+            cell_x[ci] = network.net_to_tile(f64::from(new_gx));
+            cell_y[ci] = network.net_to_tile(f64::from(new_gy));
             let new_node = coord_to_node(network, new_gx, new_gy);
             for &(net_idx, pin_idx) in cell_nets {
                 net_infos[net_idx].pins[pin_idx].node = new_node;
@@ -510,10 +510,10 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
                 swaps_attempted += 1;
                 let delta = (want_i + want_j) - (cur_i + cur_j);
                 if delta < -1e-9 {
-                    cell_x[ci] = network.net_to_tile(tx as f64);
-                    cell_y[ci] = network.net_to_tile(ty as f64);
-                    cell_x[j] = network.net_to_tile(old_gx as f64);
-                    cell_y[j] = network.net_to_tile(old_gy as f64);
+                    cell_x[ci] = network.net_to_tile(f64::from(tx));
+                    cell_y[ci] = network.net_to_tile(f64::from(ty));
+                    cell_x[j] = network.net_to_tile(f64::from(old_gx));
+                    cell_y[j] = network.net_to_tile(f64::from(old_gy));
                     let node_i = coord_to_node(network, tx, ty);
                     let node_j = coord_to_node(network, old_gx, old_gy);
                     for &(net_idx, pin_idx) in nets_i {
@@ -541,17 +541,11 @@ pub(super) fn place_dcd_sweep_jacobi_bb(
         }
 
         moved += swaps_applied;
-        eprintln!(
-            "    swap_moves: applied={} attempted={}",
-            swaps_applied, swaps_attempted,
-        );
+        log::info!("    swap_moves: applied={swaps_applied} attempted={swaps_attempted}",);
     }
 
     if want_perf {
-        eprintln!(
-            "    bb: moved={} total_evals={} cells_with_ties={}",
-            moved, total_evals, total_ties,
-        );
+        log::info!("    bb: moved={moved} total_evals={total_evals} cells_with_ties={total_ties}",);
     }
 
     moved
@@ -622,8 +616,8 @@ pub(super) fn place_dcd_sweep_sequential_bisection(
             continue;
         }
 
-        cell_x[ci] = network.net_to_tile(new_gx as f64);
-        cell_y[ci] = network.net_to_tile(new_gy as f64);
+        cell_x[ci] = network.net_to_tile(f64::from(new_gx));
+        cell_y[ci] = network.net_to_tile(f64::from(new_gy));
         let new_node = coord_to_node(network, new_gx, new_gy);
         for &(net_idx, pin_idx) in cell_nets {
             net_infos[net_idx].pins[pin_idx].node = new_node;
@@ -670,7 +664,7 @@ pub(super) fn place_dcd_sweep_sequential_bisection(
     }
 
     if want_perf {
-        eprintln!(
+        log::info!(
             "    seq_perf: search={:.1}ms refresh={:.1}ms n_refresh={} driver_moves={} total_moves={}",
             t_search_ns as f64 / 1e6,
             t_refresh_ns as f64 / 1e6,

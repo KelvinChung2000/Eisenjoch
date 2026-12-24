@@ -23,10 +23,10 @@ enum PadCells {
 impl PadCells {
     fn cell_type(self, dir: PortDir) -> &'static str {
         match (self, dir) {
-            (PadCells::Packed, _) => "IOB",
-            (PadCells::Pseudo, PortDir::Input) => "$nextpnr_IBUF",
-            (PadCells::Pseudo, PortDir::Output) => "$nextpnr_OBUF",
-            (PadCells::Pseudo, PortDir::Inout) => "$nextpnr_IOBUF",
+            (Self::Packed, _) => "IOB",
+            (Self::Pseudo, PortDir::Input) => "$nextpnr_IBUF",
+            (Self::Pseudo, PortDir::Output) => "$nextpnr_OBUF",
+            (Self::Pseudo, PortDir::Inout) => "$nextpnr_IOBUF",
         }
     }
 }

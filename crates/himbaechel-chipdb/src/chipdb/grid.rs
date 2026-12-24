@@ -20,7 +20,7 @@ impl Loc {
 
     /// Manhattan distance, ignoring z.
     #[inline]
-    pub fn manhattan_distance(self, other: Loc) -> i32 {
+    pub fn manhattan_distance(self, other: Self) -> i32 {
         (self.x - other.x).abs() + (self.y - other.y).abs()
     }
 }

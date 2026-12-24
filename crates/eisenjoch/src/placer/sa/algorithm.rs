@@ -3,7 +3,7 @@ use crate::common::IdString;
 use crate::context::Context;
 use crate::metrics::total_hpwl;
 use crate::netlist::CellId;
-use log::{debug, info};
+use log::debug;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -51,7 +51,7 @@ fn candidate_lists(ctx: &Context, moveable: &[CellId]) -> CandidateLists {
 }
 
 pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError> {
-    info!("SA Placer: performing initial placement...");
+    debug!("SA Placer: performing initial placement...");
     PlacerPipeline::prepare_discrete(
         ctx,
         cfg.seed,
@@ -61,19 +61,19 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
     let moveable = moveable_cells(ctx);
     let num_cells = moveable.len();
     if num_cells == 0 {
-        info!("SA Placer: no moveable cells, nothing to do.");
+        debug!("SA Placer: no moveable cells, nothing to do.");
         return Ok(());
     }
-    info!("SA Placer: {} moveable cells.", num_cells);
+    debug!("SA Placer: {num_cells} moveable cells.");
 
     let (bel_cache, region_bel_cache) = candidate_lists(ctx, &moveable);
 
     let mut current_cost = total_hpwl(ctx);
-    info!("SA Placer: initial HPWL cost = {:.2}", current_cost);
+    debug!("SA Placer: initial HPWL cost = {current_cost:.2}");
 
     let mut congestion_cache = if cfg.congestion_weight > 0.0 {
         let cache = CongestionCache::new(ctx);
-        info!(
+        debug!(
             "SA Placer: congestion weight = {:.2}, initial congestion cost = {:.2}",
             cfg.congestion_weight,
             cache.total_congestion_cost()
@@ -90,7 +90,7 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
     if temperature < cfg.min_temp {
         temperature = cfg.min_temp * 10.0;
     }
-    info!("SA Placer: initial temperature = {:.6}", temperature);
+    debug!("SA Placer: initial temperature = {temperature:.6}");
 
     let inner_iters = (num_cells as i32 * cfg.inner_iters_per_cell).max(1) as u32;
     let mut n_accept = 0u64;
@@ -106,10 +106,7 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
             let bucket = ctx.resolve_bucket(cell.cell_type_id());
             let old_bel = cell.bel().map(|b| b.id());
 
-            let old_bel = match old_bel {
-                Some(bel) => bel,
-                None => continue,
-            };
+            let Some(old_bel) = old_bel else { continue };
 
             let cell_region = ctx.design.cell(cell_idx).region;
             let bucket_bels = if let Some(rid) = cell_region {
@@ -161,7 +158,7 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 true
             } else {
                 let prob = (-total_delta / temperature).exp();
-                let rand_val = (ctx.rng_mut().next_u32() as f64) / (u32::MAX as f64);
+                let rand_val = f64::from(ctx.rng_mut().next_u32()) / f64::from(u32::MAX);
                 rand_val < prob
             };
 
@@ -196,12 +193,12 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
                 temperature,
                 current_cost,
                 congestion_cost,
-                (iter_accept as f64 / inner_iters as f64) * 100.0
+                (f64::from(iter_accept) / f64::from(inner_iters)) * 100.0
             );
         }
     }
 
-    info!(
+    debug!(
         "SA Placer: finished after {} iterations, {} moves, {} accepted ({:.1}%).",
         iteration,
         n_moves,
@@ -212,9 +209,9 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
             0.0
         }
     );
-    info!("SA Placer: final HPWL cost = {:.2}", current_cost);
+    debug!("SA Placer: final HPWL cost = {current_cost:.2}");
     if cfg.congestion_weight > 0.0 {
-        info!("SA Placer: final congestion cost = {:.2}", congestion_cost);
+        debug!("SA Placer: final congestion cost = {congestion_cost:.2}");
     }
 
     PlacerPipeline::validate(ctx)?;

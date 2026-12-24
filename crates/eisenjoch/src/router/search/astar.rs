@@ -235,7 +235,7 @@ impl RegionMask {
     }
 }
 
-impl<'a> SearchRegion<'a> {
+impl SearchRegion<'_> {
     #[inline]
     fn contains(&self, (x, y): (i32, i32)) -> bool {
         match self {

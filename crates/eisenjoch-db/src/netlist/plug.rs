@@ -5,7 +5,7 @@ use crate::common::{DelayPair, IdString};
 
 /// Upstream nextpnr's `RegionPlug`: a cell with no BEL whose ports connect straight to routing
 /// nodes. `loc` is notional and feeds placement cost only.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionPlug {
     pub loc: Loc,
     pub port_wires: FxHashMap<IdString, WireId>,

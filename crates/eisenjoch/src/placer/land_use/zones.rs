@@ -20,15 +20,15 @@ pub(super) enum Resource {
 impl Resource {
     fn bels_and_share(self) -> (IdString, f64) {
         match self {
-            Resource::Bucket(bucket) => (bucket, 1.0),
-            Resource::XInput { ff } => (ff, X_INPUTS_PER_FF),
+            Self::Bucket(bucket) => (bucket, 1.0),
+            Self::XInput { ff } => (ff, X_INPUTS_PER_FF),
         }
     }
 
-    pub fn describe(self, ctx: &Context) -> String {
+    pub(super) fn describe(self, ctx: &Context) -> String {
         match self {
-            Resource::Bucket(bucket) => ctx.name_of(bucket).to_owned(),
-            Resource::XInput { ff } => format!("{} X input", ctx.name_of(ff)),
+            Self::Bucket(bucket) => ctx.name_of(bucket).to_owned(),
+            Self::XInput { ff } => format!("{} X input", ctx.name_of(ff)),
         }
     }
 }
@@ -39,7 +39,7 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    pub fn index_of(&mut self, resource: Resource) -> Result<usize, PlacerError> {
+    pub(super) fn index_of(&mut self, resource: Resource) -> Result<usize, PlacerError> {
         if let Some(r) = self.items.iter().position(|&item| item == resource) {
             return Ok(r);
         }
@@ -52,7 +52,7 @@ impl Resources {
         Ok(self.items.len() - 1)
     }
 
-    pub fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.items.len()
     }
 }
@@ -62,12 +62,12 @@ impl Resources {
 pub(super) struct Demand(u8);
 
 impl Demand {
-    pub fn contains(self, r: usize) -> bool {
+    pub(super) fn contains(self, r: usize) -> bool {
         self.0 & (1 << r) != 0
     }
 
     /// Fails when `r` is already present: the Sinkhorn projection is exact only for 0/1 demand.
-    pub fn add(&mut self, r: usize) -> Result<(), String> {
+    pub(super) fn add(&mut self, r: usize) -> Result<(), String> {
         if self.contains(r) {
             return Err(format!("resource {r} demanded twice by one row"));
         }
@@ -75,7 +75,7 @@ impl Demand {
         Ok(())
     }
 
-    pub fn iter(self) -> impl Iterator<Item = usize> {
+    pub(super) fn iter(self) -> impl Iterator<Item = usize> {
         (0..MAX_RESOURCES).filter(move |&r| self.contains(r))
     }
 }
@@ -89,7 +89,7 @@ pub(super) struct TileCapacity {
 }
 
 impl TileCapacity {
-    pub fn build(ctx: &Context, resources: &Resources, lut_sites: LutSites) -> Self {
+    pub(super) fn build(ctx: &Context, resources: &Resources, lut_sites: LutSites) -> Self {
         let width = ctx.chipdb().width() as usize;
         let height = ctx.chipdb().height() as usize;
         let k = resources.len();
@@ -128,7 +128,7 @@ pub(super) struct ZoneLevel {
 }
 
 impl ZoneLevel {
-    pub fn build(tiles: &TileCapacity, zw: usize, zh: usize) -> Self {
+    pub(super) fn build(tiles: &TileCapacity, zw: usize, zh: usize) -> Self {
         let k = tiles.k;
         let nx = tiles.width.div_ceil(zw);
         let ny = tiles.height.div_ceil(zh);
@@ -176,29 +176,29 @@ impl ZoneLevel {
         }
     }
 
-    pub fn zones(&self) -> usize {
+    pub(super) fn zones(&self) -> usize {
         self.nx * self.ny
     }
 
-    pub fn zone(&self, zx: usize, zy: usize) -> u32 {
+    pub(super) fn zone(&self, zx: usize, zy: usize) -> u32 {
         (zy * self.nx + zx) as u32
     }
 
-    pub fn coords(&self, z: u32) -> (usize, usize) {
+    pub(super) fn coords(&self, z: u32) -> (usize, usize) {
         (z as usize % self.nx, z as usize / self.nx)
     }
 
-    pub fn zone_of_tile(&self, x: i32, y: i32) -> (usize, usize) {
+    pub(super) fn zone_of_tile(&self, x: i32, y: i32) -> (usize, usize) {
         (x as usize / self.zw, y as usize / self.zh)
     }
 
-    pub fn hosts(&self, z: u32, demand: Demand) -> bool {
+    pub(super) fn hosts(&self, z: u32, demand: Demand) -> bool {
         demand
             .iter()
             .all(|r| self.cap[z as usize * self.k + r] > 0.0)
     }
 
-    pub fn demand_capacity(&self, z: u32, demand: Demand) -> f64 {
+    pub(super) fn demand_capacity(&self, z: u32, demand: Demand) -> f64 {
         demand
             .iter()
             .map(|r| self.cap[z as usize * self.k + r])

@@ -374,7 +374,7 @@ fn apply_packing_rule_creates_cluster() {
         is_absolute: false,
     };
 
-    let applied = eisenjoch::packer::pack_default(&mut ctx);
+    let applied = pack_default(&mut ctx);
     assert!(applied.is_ok());
 
     // apply_packing_rule is private; check the rule is well-formed instead.

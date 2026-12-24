@@ -70,8 +70,7 @@ impl Context {
             // rest of the table does not shift.
             let name = chipdb
                 .constid_str(i as i32)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("$unnamed_constid_{i}$"));
+                .map_or_else(|| format!("$unnamed_constid_{i}$"), str::to_owned);
             let id = id_pool.intern(&name);
             assert_eq!(
                 id.index(),

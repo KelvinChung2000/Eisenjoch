@@ -560,7 +560,7 @@ impl Names {
                 chip_type: 0,
                 pips: vec![
                     Some(fasm_section::Pip {
-                        kind: fasm_section::PipKind::Always,
+                        kind: PipKind::Always,
                         elsewhere: false,
                         through: None,
                         feature: None,

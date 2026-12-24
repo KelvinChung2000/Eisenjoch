@@ -44,7 +44,7 @@ pub(super) fn build_cell_coloring(
     }
     let mut n_high = 0usize;
     let mut n_low = 0usize;
-    for cells in net_cells.iter_mut() {
+    for cells in &mut net_cells {
         if cells.len() > fanout_threshold {
             cells.clear(); // exclude high-fanout net from the conflict graph
             n_high += 1;
@@ -55,7 +55,7 @@ pub(super) fn build_cell_coloring(
 
     // Approximate degree, used only to order cells largest-first (Welsh-Powell).
     let mut degree: Vec<u32> = vec![0; n];
-    for cells in net_cells.iter() {
+    for cells in &net_cells {
         let k = cells.len();
         if k >= 2 {
             for &ci in cells {
@@ -124,11 +124,11 @@ pub(super) fn measure_cell_coloring(net_infos: &[NetInfo], cell_net_map: &CellNe
     }
     sizes.sort_unstable_by(|a, b| b.cmp(a));
     let top: Vec<usize> = sizes.iter().take(8).copied().collect();
-    eprintln!(
+    log::info!(
         "  COLOR_DIAG: cells={} fanout_threshold={} nets_total={} low_fanout_nets={} high_fanout_excluded={} => C={} max_degree={} top_color_sizes={:?}",
         n, threshold, net_infos.len(), col.n_low_fanout_nets, col.n_high_fanout_excluded, col.num_colors, col.max_degree, top,
     );
-    eprintln!(
+    log::info!(
         "  COLOR_DIAG: colored-GS would need ~C={} incremental refreshes/sweep; viable if C is small (tens). Exiting.",
         col.num_colors,
     );
@@ -220,8 +220,8 @@ pub(super) fn place_dcd_sweep_median(inputs: &SweepInputs<'_>, state: SweepState
         if !mux_tracker.try_commit(ci, old_gx, old_gy, new_gx, new_gy) {
             continue;
         }
-        cell_x[ci] = network.net_to_tile(new_gx as f64);
-        cell_y[ci] = network.net_to_tile(new_gy as f64);
+        cell_x[ci] = network.net_to_tile(f64::from(new_gx));
+        cell_y[ci] = network.net_to_tile(f64::from(new_gy));
         let new_node = coord_to_node(network, new_gx, new_gy);
         for &(net_idx, pin_idx) in &cell_net_map.map[ci] {
             net_infos[net_idx].pins[pin_idx].node = new_node;
@@ -322,8 +322,8 @@ pub(super) fn place_dcd_sweep_colored_gs(
             if !mux_tracker.try_commit(ci, ogx, ogy, ngx, ngy) {
                 continue;
             }
-            cell_x[ci] = network.net_to_tile(ngx as f64);
-            cell_y[ci] = network.net_to_tile(ngy as f64);
+            cell_x[ci] = network.net_to_tile(f64::from(ngx));
+            cell_y[ci] = network.net_to_tile(f64::from(ngy));
             let new_node = coord_to_node(network, ngx, ngy);
             for &(net_idx, pin_idx) in &cell_net_map.map[ci] {
                 net_infos[net_idx].pins[pin_idx].node = new_node;
@@ -417,8 +417,8 @@ pub(super) fn place_dcd_sweep_jacobi_bisection(
         if !mux_tracker.try_commit(ci, old_gx, old_gy, new_gx, new_gy) {
             continue;
         }
-        cell_x[ci] = network.net_to_tile(new_gx as f64);
-        cell_y[ci] = network.net_to_tile(new_gy as f64);
+        cell_x[ci] = network.net_to_tile(f64::from(new_gx));
+        cell_y[ci] = network.net_to_tile(f64::from(new_gy));
         let new_node = coord_to_node(network, new_gx, new_gy);
         for &(net_idx, pin_idx) in &cell_net_map.map[ci] {
             net_infos[net_idx].pins[pin_idx].node = new_node;

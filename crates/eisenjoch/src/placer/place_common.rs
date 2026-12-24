@@ -93,7 +93,7 @@ pub fn get_net_metric(
     let (mut xmin, mut xmax) = (driver_loc.x, driver_loc.x);
     let (mut ymin, mut ymax) = (driver_loc.y, driver_loc.y);
 
-    for &load in net_info.users().iter() {
+    for &load in net_info.users() {
         if !load.is_valid() {
             continue;
         }
@@ -125,7 +125,7 @@ pub fn get_net_metric(
         ymax = ymax.max(load_loc.y);
     }
 
-    let hpwl = ((ymax - ymin) + (xmax - xmin)) as f64;
+    let hpwl = f64::from((ymax - ymin) + (xmax - xmin));
     let wirelength = if timing_driven {
         // Truncated, not rounded, exactly as upstream's cast.
         (hpwl * MAX_TIMING_WEIGHT.min(1.0 + (-ctx.delay_ns(worst_slack) / SLACK_FALLOFF_NS).exp()))
@@ -338,8 +338,7 @@ impl ConstraintLegaliseWorker {
                 if !ctx.bel(loc_bel).is_available() {
                     let confl = ctx.conflicting_bel_cell(loc_bel);
                     if confl
-                        .map(|c| ctx.design.cell(c).bel_strength >= PlaceStrength::Strong)
-                        .unwrap_or(false)
+                        .is_some_and(|c| ctx.design.cell(c).bel_strength >= PlaceStrength::Strong)
                     {
                         return false;
                     }
@@ -358,10 +357,9 @@ impl ConstraintLegaliseWorker {
                     let p_loc = ctx.chipdb().bel_loc(member_bel);
                     if !ctx.bel(member_bel).is_available() {
                         let confl = ctx.conflicting_bel_cell(member_bel);
-                        if confl
-                            .map(|c| ctx.design.cell(c).bel_strength >= PlaceStrength::Strong)
-                            .unwrap_or(false)
-                        {
+                        if confl.is_some_and(|c| {
+                            ctx.design.cell(c).bel_strength >= PlaceStrength::Strong
+                        }) {
                             return false;
                         }
                     }
@@ -381,8 +379,7 @@ impl ConstraintLegaliseWorker {
         ctx.bels_by_tile(x, y).into_iter().any(|tilebel| {
             ctx.bel(tilebel)
                 .bound_cell()
-                .map(|c| ctx.design.cell(c.id()).bel_strength >= PlaceStrength::Strong)
-                .unwrap_or(false)
+                .is_some_and(|c| ctx.design.cell(c.id()).bel_strength >= PlaceStrength::Strong)
         })
     }
 
@@ -665,13 +662,13 @@ impl ConstraintLegaliseWorker {
             }
         }
 
-        log::info!("    moved {moved_cells} cells, {unplaced_cells} unplaced (after {point})");
+        log::debug!("    moved {moved_cells} cells, {unplaced_cells} unplaced (after {point})");
         if moved_cells > 0 {
-            log::info!(
+            log::debug!(
                 "       average distance {}",
                 distance_sum / moved_cells as f32
             );
-            log::info!("       maximum distance {max_distance}");
+            log::debug!("       maximum distance {max_distance}");
         }
 
         moved_cells + unplaced_cells
@@ -679,15 +676,14 @@ impl ConstraintLegaliseWorker {
 
     /// Returns the displacement score.
     pub fn legalise_constraints(&mut self, ctx: &mut Context) -> Result<usize, PlacerError> {
-        log::info!("Legalising relative constraints...");
+        log::debug!("Legalising relative constraints...");
 
         for cell in cell_ids(ctx) {
             let loc = ctx
                 .design
                 .cell(cell)
                 .bel
-                .map(|b| ctx.chipdb().bel_loc(b))
-                .unwrap_or(Loc::new(0, 0, 0));
+                .map_or(Loc::new(0, 0, 0), |b| ctx.chipdb().bel_loc(b));
             self.old_locations.insert(cell, loc);
         }
 

@@ -21,8 +21,8 @@ fn load_golden() -> HashMap<String, Vec<String>> {
 
     for line in raw.lines() {
         if let Some(header) = line.strip_prefix("# ") {
-            current = Some(header.trim().to_string());
-            sections.insert(header.trim().to_string(), Vec::new());
+            current = Some(header.trim().to_owned());
+            sections.insert(header.trim().to_owned(), Vec::new());
         } else if !line.trim().is_empty() {
             let key = current
                 .as_ref()
@@ -30,7 +30,7 @@ fn load_golden() -> HashMap<String, Vec<String>> {
             sections
                 .get_mut(key)
                 .expect("section registered on header")
-                .push(line.trim().to_string());
+                .push(line.trim().to_owned());
         }
     }
 
@@ -134,7 +134,7 @@ fn rngf_matches_nextpnr_bit_for_bit() {
     // Hex floats, compared as exact bits: rngf is computed entirely in f32,
     // and doing any of it in f64 would drift here.
     for n in [1.0f32, 2.5, 100.0] {
-        let key = format!("rngf {}", format_hex_f64(n as f64));
+        let key = format!("rngf {}", format_hex_f64(f64::from(n)));
         let expected = section(&golden, &key);
         let mut rng = DeterministicRng::new(42);
         for (i, want) in expected.iter().enumerate() {
@@ -236,9 +236,9 @@ fn aliases_delegate_to_the_faithful_stream() {
 fn format_hex_f64(v: f64) -> String {
     // Only rebuilds the section keys C++ `%a` emitted for the fixture's few constants.
     match v {
-        1.0 => "0x1p+0".to_string(),
-        2.5 => "0x1.4p+1".to_string(),
-        100.0 => "0x1.9p+6".to_string(),
+        1.0 => "0x1p+0".to_owned(),
+        2.5 => "0x1.4p+1".to_owned(),
+        100.0 => "0x1.9p+6".to_owned(),
         other => panic!("no known %a spelling for {other}"),
     }
 }
@@ -268,7 +268,7 @@ fn parse_hex_f64(s: &str) -> f64 {
     let mut value = u64::from_str_radix(int_part, 16).expect("hex float integer part") as f64;
     let mut scale = 1.0f64 / 16.0;
     for c in frac_part.chars() {
-        let digit = c.to_digit(16).expect("hex float fraction digit") as f64;
+        let digit = f64::from(c.to_digit(16).expect("hex float fraction digit"));
         value += digit * scale;
         scale /= 16.0;
     }

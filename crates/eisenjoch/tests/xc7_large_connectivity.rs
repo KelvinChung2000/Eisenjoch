@@ -50,7 +50,7 @@ fn find_wires_by_name_prefix(db: &ChipDb, tile: i32, prefix: &str) -> Vec<(Strin
     let mut out = Vec::new();
     for wi in 0..n_wires {
         let wire = WireId::new(tile, wi as i32);
-        let name = db.wire_name(wire).to_string();
+        let name = db.wire_name(wire).to_owned();
         if name.starts_with(prefix) {
             out.push((name, wire));
         }
@@ -124,8 +124,7 @@ fn lh_nodes_span_multiple_columns() {
     // long-wire topology is lost.
     assert!(
         max_dx_span >= 3,
-        "best LH node only spans {} composite columns; expected >= 3",
-        max_dx_span
+        "best LH node only spans {max_dx_span} composite columns; expected >= 3"
     );
 }
 
@@ -156,9 +155,7 @@ fn left_io_reaches_right_io() {
     }
     assert!(
         max_iob_x > min_iob_x,
-        "expected two IOB columns, got min={} max={}",
-        min_iob_x,
-        max_iob_x
+        "expected two IOB columns, got min={min_iob_x} max={max_iob_x}"
     );
 
     let mid_y = h / 2;
@@ -176,7 +173,7 @@ fn left_io_reaches_right_io() {
             let tt = db.tile_type_by_index(db.tile_type_index(t));
             for wi in 0..tt.wires.len() {
                 let wire = WireId::new(t, wi as i32);
-                let name = db.wire_name(wire).to_string();
+                let name = db.wire_name(wire).to_owned();
                 if name.starts_with(prefix) {
                     out.push(wire);
                 }
@@ -276,7 +273,6 @@ fn lv_nodes_span_multiple_rows() {
     }
     assert!(
         max_dy_span >= 10,
-        "best LV node only spans {} rows; expected >= 10",
-        max_dy_span
+        "best LV node only spans {max_dy_span} rows; expected >= 10"
     );
 }

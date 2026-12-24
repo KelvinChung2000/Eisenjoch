@@ -193,8 +193,7 @@ fn arc_segment(ctx: &Context, from: &PathPinReport, to: &PathPinReport) -> Segme
     let sources = net
         .attrs
         .get(&ctx.id("src"))
-        .map(|src| src.as_str().split('|').map(str::to_owned).collect())
-        .unwrap_or_default();
+        .map_or_default(|src| src.as_str().split('|').map(str::to_owned).collect());
     Segment {
         net: Some(ctx.name_of(net.name).to_owned()),
         sources: Some(sources),

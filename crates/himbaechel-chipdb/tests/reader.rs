@@ -9,33 +9,33 @@ use rstest::rstest;
 
 #[test]
 fn pod_struct_sizes() {
-    assert_eq!(mem::size_of::<RelPtr<u8>>(), 4);
-    assert_eq!(mem::size_of::<RelSlice<u8>>(), 8);
-    assert_eq!(mem::size_of::<BelPinPod>(), 12);
-    assert_eq!(mem::size_of::<BelDataPod>(), 36);
-    assert_eq!(mem::size_of::<BelPinRefPod>(), 8);
-    assert_eq!(mem::size_of::<TileWireDataPod>(), 48);
-    assert_eq!(mem::size_of::<PipDataPod>(), 24);
-    assert_eq!(mem::size_of::<RelTileWireRefPod>(), 6);
-    assert_eq!(mem::size_of::<NodeShapePod>(), 12);
-    assert_eq!(mem::size_of::<GroupDataPod>(), 44);
-    assert_eq!(mem::size_of::<TileTypePod>(), 40);
-    assert_eq!(mem::size_of::<RelNodeRefPod>(), 6);
-    assert_eq!(mem::size_of::<TileRoutingShapePod>(), 12);
-    assert_eq!(mem::size_of::<TileInstPod>(), 16);
-    assert_eq!(mem::size_of::<PadInfoPod>(), 28);
-    assert_eq!(mem::size_of::<PackageInfoPod>(), 16);
-    assert_eq!(mem::size_of::<TimingValue>(), 16);
-    assert_eq!(mem::size_of::<PipTimingPod>(), 52);
-    assert_eq!(mem::size_of::<NodeTimingPod>(), 48);
-    assert_eq!(mem::size_of::<CellPinCombArcPod>(), 20);
-    assert_eq!(mem::size_of::<CellPinRegArcPod>(), 56);
-    assert_eq!(mem::size_of::<CellPinTimingPod>(), 24);
-    assert_eq!(mem::size_of::<CellTimingPod>(), 12);
-    assert_eq!(mem::size_of::<SpeedGradePod>(), 32);
-    assert_eq!(mem::size_of::<ConstIdDataPod>(), 12);
-    assert_eq!(mem::size_of::<ChipInfoPod>(), 76);
-    assert_eq!(mem::size_of::<ChipInfoTailPod>(), 8);
+    assert_eq!(size_of::<RelPtr<u8>>(), 4);
+    assert_eq!(size_of::<RelSlice<u8>>(), 8);
+    assert_eq!(size_of::<BelPinPod>(), 12);
+    assert_eq!(size_of::<BelDataPod>(), 36);
+    assert_eq!(size_of::<BelPinRefPod>(), 8);
+    assert_eq!(size_of::<TileWireDataPod>(), 48);
+    assert_eq!(size_of::<PipDataPod>(), 24);
+    assert_eq!(size_of::<RelTileWireRefPod>(), 6);
+    assert_eq!(size_of::<NodeShapePod>(), 12);
+    assert_eq!(size_of::<GroupDataPod>(), 44);
+    assert_eq!(size_of::<TileTypePod>(), 40);
+    assert_eq!(size_of::<RelNodeRefPod>(), 6);
+    assert_eq!(size_of::<TileRoutingShapePod>(), 12);
+    assert_eq!(size_of::<TileInstPod>(), 16);
+    assert_eq!(size_of::<PadInfoPod>(), 28);
+    assert_eq!(size_of::<PackageInfoPod>(), 16);
+    assert_eq!(size_of::<TimingValue>(), 16);
+    assert_eq!(size_of::<PipTimingPod>(), 52);
+    assert_eq!(size_of::<NodeTimingPod>(), 48);
+    assert_eq!(size_of::<CellPinCombArcPod>(), 20);
+    assert_eq!(size_of::<CellPinRegArcPod>(), 56);
+    assert_eq!(size_of::<CellPinTimingPod>(), 24);
+    assert_eq!(size_of::<CellTimingPod>(), 12);
+    assert_eq!(size_of::<SpeedGradePod>(), 32);
+    assert_eq!(size_of::<ConstIdDataPod>(), 12);
+    assert_eq!(size_of::<ChipInfoPod>(), 76);
+    assert_eq!(size_of::<ChipInfoTailPod>(), 8);
 }
 
 #[test]
@@ -204,9 +204,9 @@ fn too_small_error() {
     match result.unwrap_err() {
         ChipDbError::TooSmall { size, min } => {
             assert_eq!(size, 2);
-            assert_eq!(min, mem::size_of::<RelPtr<ChipInfoPod>>());
+            assert_eq!(min, size_of::<RelPtr<ChipInfoPod>>());
         }
-        e => panic!("unexpected error: {:?}", e),
+        e => panic!("unexpected error: {e:?}"),
     }
 }
 
@@ -354,14 +354,14 @@ fn relslice<T>(offset: i32, length: u32) -> RelSlice<T> {
 
 #[test]
 fn relptr_size() {
-    assert_eq!(mem::size_of::<RelPtr<u8>>(), 4);
-    assert_eq!(mem::size_of::<RelPtr<u32>>(), 4);
+    assert_eq!(size_of::<RelPtr<u8>>(), 4);
+    assert_eq!(size_of::<RelPtr<u32>>(), 4);
 }
 
 #[test]
 fn relslice_size() {
-    assert_eq!(mem::size_of::<RelSlice<u8>>(), 8);
-    assert_eq!(mem::size_of::<RelSlice<u32>>(), 8);
+    assert_eq!(size_of::<RelSlice<u8>>(), 8);
+    assert_eq!(size_of::<RelSlice<u32>>(), 8);
 }
 
 #[test]
@@ -442,21 +442,20 @@ fn relptr_is_null() {
 #[test]
 fn relptr_debug() {
     let ptr: RelPtr<u8> = relptr(123);
-    let debug = format!("{:?}", ptr);
+    let debug = format!("{ptr:?}");
     assert_eq!(debug, "RelPtr(offset=123)");
 }
 
 #[test]
 fn relslice_debug() {
     let slice: RelSlice<u8> = relslice(10, 5);
-    let debug = format!("{:?}", slice);
+    let debug = format!("{slice:?}");
     assert_eq!(debug, "RelSlice(offset=10, length=5)");
 }
 
 fn chipdb_with_known_id_count(count: i32) -> Vec<u8> {
     let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
-    let field =
-        4 + mem::size_of::<ChipInfoPod>() + mem::offset_of!(ChipInfoTailPod, extra_constids);
+    let field = 4 + size_of::<ChipInfoPod>() + mem::offset_of!(ChipInfoTailPod, extra_constids);
     let offset = i32::from_le_bytes(bytes[field..field + 4].try_into().unwrap());
     let known_id_count = (field as i32 + offset) as usize;
     bytes[known_id_count..known_id_count + 4].copy_from_slice(&count.to_le_bytes());

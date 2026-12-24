@@ -1,0 +1,6 @@
+id: python-no-comments
+valid:
+  - "import a  # noqa: F401"
+  - "#!/usr/bin/env python3"
+invalid:
+  - "# why\na = 1"

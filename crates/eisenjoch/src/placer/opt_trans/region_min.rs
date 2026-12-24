@@ -22,14 +22,14 @@ pub(crate) struct RegionMinPyramid {
 impl RegionMinPyramid {
     /// Highest level index; that level is one cell covering the whole grid.
     #[inline]
-    pub fn max_level(&self) -> i32 {
+    pub(crate) fn max_level(&self) -> i32 {
         self.levels.len() as i32
     }
 
     /// Minimum over the rectangle covered by pyramid cell `(level, cx, cy)`.
     /// Precondition: `level >= 1`.
     #[inline]
-    pub fn at(&self, level: i32, cx: i32, cy: i32) -> f32 {
+    pub(crate) fn at(&self, level: i32, cx: i32, cy: i32) -> f32 {
         debug_assert!(level >= 1);
         let lvl = &self.levels[(level - 1) as usize];
         debug_assert!(cx >= 0 && cx < lvl.w && cy >= 0 && cy < lvl.h);
@@ -40,7 +40,7 @@ impl RegionMinPyramid {
     }
 
     /// Build from a sparse `node -> label` row; absent nodes are `INFINITY`.
-    pub fn build(row: &FxHashMap<u32, f32>, width: i32, height: i32) -> Self {
+    pub(crate) fn build(row: &FxHashMap<u32, f32>, width: i32, height: i32) -> Self {
         let mut levels: Vec<PyrLevel> = Vec::new();
         let (mut cur_w, mut cur_h) = (width, height);
         // Level 1 always exists, even on a 1×1 grid, so `max_level() >= 1`
@@ -72,7 +72,7 @@ impl RegionMinPyramid {
         Self { levels }
     }
 
-    pub fn heap_bytes(&self) -> usize {
+    pub(crate) fn heap_bytes(&self) -> usize {
         // hashbrown: one (key, value) slot plus one control byte per bucket.
         let slot = std::mem::size_of::<(u32, f32)>() + 1;
         self.levels.capacity() * std::mem::size_of::<PyrLevel>()

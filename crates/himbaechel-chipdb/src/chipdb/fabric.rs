@@ -5,7 +5,11 @@ use std::mem::offset_of;
 use indexmap::{IndexMap, IndexSet};
 use zerocopy::{FromZeros, IntoBytes};
 
-use super::pod::*;
+use super::pod::{
+    BelDataPod, BelPinPod, BelPinRefPod, ChipInfoPod, ChipInfoTailPod, ConstIdDataPod,
+    NodeRefChunkPod, NodeShapePod, PipDataPod, RelNodeRefPod, RelTileWireRefPod, TileInstPod,
+    TileRoutingShapePod, TileTypePod, TileWireDataPod,
+};
 use super::relptr::{RelPtr, RelSlice};
 use super::relwriter::{positions, RelRangeError, RelWriter};
 use super::{FormatVersion, CHIPDB_MAGIC};

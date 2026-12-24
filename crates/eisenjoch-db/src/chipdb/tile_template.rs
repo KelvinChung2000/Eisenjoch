@@ -23,14 +23,14 @@ impl Side {
         }
         if dx.abs() >= dy.abs() {
             if dx > 0 {
-                Some(Side::East)
+                Some(Self::East)
             } else {
-                Some(Side::West)
+                Some(Self::West)
             }
         } else if dy > 0 {
-            Some(Side::South)
+            Some(Self::South)
         } else {
-            Some(Side::North)
+            Some(Self::North)
         }
     }
 }
@@ -50,7 +50,7 @@ pub fn span_bucket_of(span: i32) -> u8 {
 
 #[inline]
 pub fn port_key(side: Side, span_bucket: u8) -> u16 {
-    ((side as u16) << 8) | span_bucket as u16
+    ((side as u16) << 8) | u16::from(span_bucket)
 }
 
 /// Per-PIP hop cost in `DIST_SCALE` integer units: about 0.1 × one tile of wire.
@@ -136,8 +136,8 @@ impl TileTypeTemplate {
             for tw in shape.tile_wires.get() {
                 let dx: i16 = unsafe { read_packed!(*tw, dx) };
                 let dy: i16 = unsafe { read_packed!(*tw, dy) };
-                let dx = dx as i32;
-                let dy = dy as i32;
+                let dx = i32::from(dx);
+                let dy = i32::from(dy);
                 let span = dx.abs() + dy.abs();
                 if span == 0 {
                     continue;

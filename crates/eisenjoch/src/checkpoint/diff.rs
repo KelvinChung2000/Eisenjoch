@@ -16,9 +16,9 @@ pub fn diff_by_name<'a, T>(
     for (&name, new_item) in &new_map {
         match old_map.get(name) {
             Some(old_item) if !is_equal(old_item, new_item) => {
-                changed.push(name.to_string());
+                changed.push(name.to_owned());
             }
-            None => added.push(name.to_string()),
+            None => added.push(name.to_owned()),
             _ => {}
         }
     }

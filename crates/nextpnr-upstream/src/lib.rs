@@ -161,7 +161,8 @@ impl Nextpnr {
             stop_after: request.stop_after,
         };
         let mut error = [0u8; 4096];
-        let status = unsafe { (self.run)(&native, error.as_mut_ptr().cast(), error.len()) };
+        let status =
+            unsafe { (self.run)(&raw const native, error.as_mut_ptr().cast(), error.len()) };
         if status != 0 {
             return Err(diagnostic(&error));
         }
@@ -194,7 +195,7 @@ impl Nextpnr {
             summarise(
                 device.as_ptr(),
                 chipdb.as_ptr(),
-                &mut summary,
+                &raw mut summary,
                 error.as_mut_ptr().cast(),
                 error.len(),
             )

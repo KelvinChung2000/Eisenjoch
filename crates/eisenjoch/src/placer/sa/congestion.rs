@@ -123,10 +123,7 @@ impl CongestionCache {
             return;
         }
 
-        let driver = match net.driver() {
-            Some(pin) => pin,
-            None => return,
-        };
+        let Some(driver) = net.driver() else { return };
         let Some(driver_loc) = ctx.cell_loc(driver.cell) else {
             return;
         };

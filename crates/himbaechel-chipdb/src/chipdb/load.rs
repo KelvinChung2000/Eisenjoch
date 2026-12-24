@@ -1,5 +1,5 @@
 use super::chip::{Backing, KnownIds};
-use super::*;
+use super::{ChipDb, ChipDbError};
 use memmap2::Mmap;
 use std::path::Path;
 

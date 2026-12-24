@@ -80,7 +80,7 @@ pub fn utilization_report(ctx: &Context) -> UtilizationReport {
     let rows = all_types
         .into_iter()
         .map(|t| ResourceRow {
-            resource: t.to_string(),
+            resource: t.to_owned(),
             used: used.get(t).copied().unwrap_or(0),
             available: available.get(t).copied().unwrap_or(0),
         })

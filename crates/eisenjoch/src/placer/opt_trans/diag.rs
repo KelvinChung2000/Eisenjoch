@@ -13,7 +13,7 @@ const OSC_HISTORY: usize = 3;
 const TOP_K: usize = 20;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct BoundingBoxes {
+pub(crate) struct BoundingBoxes {
     pub movable_w: i32,
     pub movable_h: i32,
     /// Movable cells per bounding-box tile.
@@ -23,10 +23,10 @@ pub struct BoundingBoxes {
     pub all_h: i32,
 }
 
-pub type FixedCellRow = (String, String, i32, i32, u32);
+pub(crate) type FixedCellRow = (String, String, i32, i32, u32);
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PlateauStat {
+pub(crate) struct PlateauStat {
     pub best_cost: f64,
     pub cost_min: f64,
     pub cost_max: f64,
@@ -37,7 +37,7 @@ pub struct PlateauStat {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct SweepSummary {
+pub(crate) struct SweepSummary {
     pub n_cells: usize,
     pub line: f64,
     pub friction: f64,
@@ -51,14 +51,14 @@ pub struct SweepSummary {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct MoveRecord {
+pub(crate) struct MoveRecord {
     pub old_gx: i32,
     pub old_gy: i32,
     pub new_gx: i32,
     pub new_gy: i32,
 }
 
-pub struct DiagCtx {
+pub(crate) struct DiagCtx {
     pub enabled: bool,
     out_dir: PathBuf,
     plateau: Vec<PlateauStat>,
@@ -73,7 +73,7 @@ pub struct DiagCtx {
 }
 
 impl DiagCtx {
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         let enabled = crate::env::flag("EISENJOCH_OT_DIAG");
         let out_dir = crate::env::var::<PathBuf>("EISENJOCH_OT_DIAG_DIR")
             .unwrap_or_else(|| std::env::temp_dir().join("eisenjoch_ot_diag"));
@@ -115,7 +115,7 @@ impl DiagCtx {
         }
     }
 
-    pub fn dump_design_summary(&self, lines: &[String]) {
+    pub(crate) fn dump_design_summary(&self, lines: &[String]) {
         if !self.enabled {
             return;
         }
@@ -123,12 +123,12 @@ impl DiagCtx {
         let Ok(f) = File::create(&p) else { return };
         let mut w = BufWriter::new(f);
         for l in lines {
-            let _ = writeln!(w, "{}", l);
+            let _ = writeln!(w, "{l}");
         }
     }
 
     /// Fixed means IO or locked.
-    pub fn dump_fixed_cells(&self, rows: &[FixedCellRow]) {
+    pub(crate) fn dump_fixed_cells(&self, rows: &[FixedCellRow]) {
         if !self.enabled {
             return;
         }
@@ -137,13 +137,13 @@ impl DiagCtx {
         let mut w = BufWriter::new(f);
         let _ = writeln!(w, "name,bucket,tile_x,tile_y,fanout");
         for (name, bucket, x, y, fan) in rows {
-            let _ = writeln!(w, "{},{},{},{},{}", name, bucket, x, y, fan);
+            let _ = writeln!(w, "{name},{bucket},{x},{y},{fan}");
         }
     }
 
     /// `rows` is (cell_idx, cell_name, bucket, num_nets, max_fanout_of_any_touching_net,
     ///           total_fanout_sum, has_fixed_pin_on_any_net).
-    pub fn dump_cell_metadata(&self, rows: &[(usize, String, String, u32, u32, u32, bool)]) {
+    pub(crate) fn dump_cell_metadata(&self, rows: &[(usize, String, String, u32, u32, u32, bool)]) {
         if !self.enabled {
             return;
         }
@@ -158,13 +158,19 @@ impl DiagCtx {
             let _ = writeln!(
                 w,
                 "{},{},{},{},{},{},{}",
-                idx, name, bucket, n_nets, max_fan, tot_fan, *fixed as i32
+                idx,
+                name,
+                bucket,
+                n_nets,
+                max_fan,
+                tot_fan,
+                i32::from(*fixed)
             );
         }
     }
 
     /// Call at the top of each sweep, before Phase 1.
-    pub fn sweep_begin(&mut self, n_cells: usize, sweep: usize) {
+    pub(crate) fn sweep_begin(&mut self, n_cells: usize, sweep: usize) {
         if !self.enabled {
             return;
         }
@@ -180,7 +186,7 @@ impl DiagCtx {
     }
 
     #[inline]
-    pub fn record_plateau(&mut self, cell_idx: usize, stat: PlateauStat) {
+    pub(crate) fn record_plateau(&mut self, cell_idx: usize, stat: PlateauStat) {
         if !self.enabled {
             return;
         }
@@ -190,7 +196,7 @@ impl DiagCtx {
     }
 
     #[inline]
-    pub fn record_move(&mut self, rec: MoveRecord) {
+    pub(crate) fn record_move(&mut self, rec: MoveRecord) {
         if !self.enabled {
             return;
         }
@@ -198,7 +204,7 @@ impl DiagCtx {
     }
 
     /// Takes the post-Phase-2 grid positions.
-    pub fn finalize_positions(&mut self, positions: &[(i32, i32)]) {
+    pub(crate) fn finalize_positions(&mut self, positions: &[(i32, i32)]) {
         if !self.enabled {
             return;
         }
@@ -230,7 +236,7 @@ impl DiagCtx {
         n
     }
 
-    pub fn sweep_end(
+    pub(crate) fn sweep_end(
         &mut self,
         summary: &SweepSummary,
         net_names: &[String],
@@ -272,9 +278,9 @@ impl DiagCtx {
         let mut cells_mostly_plateau = 0usize;
         let mut n_scanned = 0u32;
         for s in &self.plateau {
-            sum1 += s.n_within_1pct as u64;
-            sum5 += s.n_within_5pct as u64;
-            sumt += s.n_tied_at_min as u64;
+            sum1 += u64::from(s.n_within_1pct);
+            sum5 += u64::from(s.n_within_5pct);
+            sumt += u64::from(s.n_tied_at_min);
             if s.n_tied_at_min > 1 {
                 cells_with_ties += 1;
             }
@@ -302,7 +308,10 @@ impl DiagCtx {
         let move_mag_mean = if chebyshev_move_dists.is_empty() {
             0.0
         } else {
-            chebyshev_move_dists.iter().map(|&x| x as f64).sum::<f64>()
+            chebyshev_move_dists
+                .iter()
+                .map(|&x| f64::from(x))
+                .sum::<f64>()
                 / chebyshev_move_dists.len() as f64
         };
         let pct = |p: f64| -> u32 {
@@ -334,7 +343,7 @@ impl DiagCtx {
                 n_overflow,
                 overflow_excess,
                 moves_committed,
-                accepted as i32,
+                i32::from(accepted),
                 reason_str,
                 d_friction,
                 mean1,
@@ -414,13 +423,13 @@ impl DiagCtx {
         let mut count = 0usize;
         for &m in chebyshev_move_dists {
             if m != prev {
-                let _ = writeln!(w, "{},{}", prev, count);
+                let _ = writeln!(w, "{prev},{count}");
                 prev = m;
                 count = 0;
             }
             count += 1;
         }
-        let _ = writeln!(w, "{},{}", prev, count);
+        let _ = writeln!(w, "{prev},{count}");
     }
 
     fn write_net_top_csv(&self, net_names: &[String], net_fanout: &[u32], net_hpwl: &[f64]) {
@@ -454,7 +463,7 @@ impl DiagCtx {
         let _ = writeln!(w, "rank_kind,rank,net_idx,name,fanout,hpwl,delta_hpwl");
         let k = TOP_K.min(n);
         for (r, &idx) in by_hpwl.iter().take(k).enumerate() {
-            let name = net_names.get(idx).map(|s| s.as_str()).unwrap_or("");
+            let name = net_names.get(idx).map_or("", |s| s.as_str());
             let fanout = net_fanout.get(idx).copied().unwrap_or(0);
             let d = if self.prev_net_hpwl.len() == n {
                 net_hpwl[idx] - self.prev_net_hpwl[idx]
@@ -468,7 +477,7 @@ impl DiagCtx {
             );
         }
         for (r, &(idx, delta)) in by_churn.iter().take(k).enumerate() {
-            let name = net_names.get(idx).map(|s| s.as_str()).unwrap_or("");
+            let name = net_names.get(idx).map_or("", |s| s.as_str());
             let fanout = net_fanout.get(idx).copied().unwrap_or(0);
             let _ = writeln!(
                 w,
@@ -478,7 +487,7 @@ impl DiagCtx {
         }
     }
 
-    pub fn finalize(&mut self, network: &PipeNetwork) {
+    pub(crate) fn finalize(&mut self, network: &PipeNetwork) {
         if !self.enabled {
             return;
         }
@@ -499,7 +508,7 @@ impl DiagCtx {
             let total = network.pipes.len();
             for (label, pred) in &buckets {
                 let count = network.pipes.iter().filter(|p| pred(p.net_count)).count();
-                let _ = writeln!(w, "{},{},{}", label, count, total);
+                let _ = writeln!(w, "{label},{count},{total}");
             }
         }
 
@@ -566,7 +575,7 @@ impl DiagCtx {
 }
 
 #[inline(always)]
-pub fn update_plateau(stat: &mut PlateauStat, cost: f64) {
+pub(crate) fn update_plateau(stat: &mut PlateauStat, cost: f64) {
     if !cost.is_finite() {
         return;
     }
@@ -580,7 +589,7 @@ pub fn update_plateau(stat: &mut PlateauStat, cost: f64) {
 }
 
 /// Run after the scan, once the best cost is known.
-pub fn classify_plateau(stat: &mut PlateauStat, costs: &[f64], best: f64) {
+pub(crate) fn classify_plateau(stat: &mut PlateauStat, costs: &[f64], best: f64) {
     stat.best_cost = best;
     let band1 = best.abs() * 0.01;
     let band5 = best.abs() * 0.05;

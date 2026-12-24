@@ -88,7 +88,7 @@ fn total_hpwl_sums_all_nets() {
     ctx.populate_bel_buckets();
     let cell_type = ctx.id("LUT6");
     let ids: Vec<_> = (0..4)
-        .map(|i| ctx.design.add_cell(ctx.id(&format!("c{}", i)), cell_type))
+        .map(|i| ctx.design.add_cell(ctx.id(&format!("c{i}")), cell_type))
         .collect();
     for (i, &ci) in ids.iter().enumerate() {
         ctx.bind_bel(BelId::new(i as i32, 0), ci, PlaceStrength::Placer);
@@ -147,8 +147,7 @@ fn initial_placement_too_many_cells_fails() {
     ctx.populate_bel_buckets();
     let cell_type = ctx.id("LUT6");
     for i in 0..5 {
-        ctx.design
-            .add_cell(ctx.id(&format!("cell_{}", i)), cell_type);
+        ctx.design.add_cell(ctx.id(&format!("cell_{i}")), cell_type);
     }
     assert!(initial_placement(&mut ctx).is_err());
 }
@@ -262,8 +261,6 @@ fn congestion_revert_restores_cost() {
     let cost_after = cache.total_congestion_cost();
     assert!(
         (cost_before - cost_after).abs() < 1e-9,
-        "congestion cost should be restored after revert: before={}, after={}",
-        cost_before,
-        cost_after
+        "congestion cost should be restored after revert: before={cost_before}, after={cost_after}"
     );
 }

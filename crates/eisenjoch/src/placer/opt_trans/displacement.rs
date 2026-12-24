@@ -7,9 +7,9 @@ use crate::placer::opt_trans::path_solver;
 use rustc_hash::FxHashMap;
 
 /// Half-width of the displacement table in tiles; covers most net bounding boxes.
-pub const DISP_RADIUS: i32 = 20;
+pub(crate) const DISP_RADIUS: i32 = 20;
 
-pub struct DisplacementTable {
+pub(crate) struct DisplacementTable {
     pub radius: i32,
     pub stride: i32,
     /// `dist[(dy + R) * stride + (dx + R)]`, in `pipe_costs_int` units;
@@ -20,7 +20,7 @@ pub struct DisplacementTable {
 }
 
 impl DisplacementTable {
-    pub fn build(network: &PipeNetwork) -> Option<Self> {
+    pub(crate) fn build(network: &PipeNetwork) -> Option<Self> {
         let uniform_tile_type = dominant_tile_type(network)?;
         let center_node = find_center_uniform_node(network, uniform_tile_type)?;
 
@@ -54,7 +54,7 @@ impl DisplacementTable {
             }
             let idx = ((dy + DISP_RADIUS) * stride + (dx + DISP_RADIUS)) as usize;
             let q = (d * DIST_SCALE).round();
-            let q32 = if q >= (u32::MAX as f64) {
+            let q32 = if q >= f64::from(u32::MAX) {
                 u32::MAX - 1
             } else {
                 (q as u32).max(1)
@@ -66,7 +66,7 @@ impl DisplacementTable {
         let self_idx = (DISP_RADIUS * stride + DISP_RADIUS) as usize;
         dist[self_idx] = 0;
 
-        Some(DisplacementTable {
+        Some(Self {
             radius: DISP_RADIUS,
             stride,
             dist,
@@ -75,7 +75,7 @@ impl DisplacementTable {
     }
 
     #[inline]
-    pub fn lookup(&self, dx: i32, dy: i32) -> Option<u32> {
+    pub(crate) fn lookup(&self, dx: i32, dy: i32) -> Option<u32> {
         if dx.abs() > self.radius || dy.abs() > self.radius {
             return None;
         }
@@ -91,7 +91,7 @@ impl DisplacementTable {
     /// Returns `true` iff the source + every non-zero-demand sink sits on a
     /// node of the dominant tile type AND every sink is within the table's
     /// radius of the source.
-    pub fn is_uniform_pair(
+    pub(crate) fn is_uniform_pair(
         &self,
         network: &PipeNetwork,
         src_node: usize,

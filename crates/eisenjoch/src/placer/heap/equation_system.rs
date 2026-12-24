@@ -91,7 +91,7 @@ impl EquationSystem {
 
         // Eigen's default for an unset maxIterations is twice the column count.
         let max_iters = 2 * self.a.len();
-        conjugate_gradient(&self.a, &self.rhs, x, tolerance as f64, max_iters);
+        conjugate_gradient(&self.a, &self.rhs, x, f64::from(tolerance), max_iters);
     }
 
     fn mat_vec(a: &[Vec<(i32, f64)>], v: &[f64], out: &mut [f64]) {

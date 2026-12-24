@@ -25,15 +25,12 @@ pub(super) fn route_net_corridor(
     cong_weight: f32,
     cfg: &RasterRouterCfg,
 ) -> Result<RoutePlan, RouterError> {
-    let source_wire = match resolve_source_wire(ctx, net)? {
-        Some(w) => w,
-        None => {
-            return Ok(RoutePlan {
-                net,
-                source_wire: WireId::INVALID,
-                sink_routes: Vec::new(),
-            });
-        }
+    let Some(source_wire) = resolve_source_wire(ctx, net)? else {
+        return Ok(RoutePlan {
+            net,
+            source_wire: WireId::INVALID,
+            sink_routes: Vec::new(),
+        });
     };
 
     let chipdb = ctx.chipdb();
@@ -132,7 +129,7 @@ pub(super) fn route_net_corridor(
                 let est_delay = ctx.estimate_delay_for_net(net);
                 let constraint = ctx.net(net).clock_constraint();
                 let n_users = ctx.net(net).num_users();
-                eprintln!(
+                log::info!(
                     "  FAIL net={} src=({},{}) sink=({},{}) dist={} delay={} clk={} users={} local={}",
                     ctx.name_of(net_name), sx, sy, sink_x, sink_y,
                     best_dist, est_delay, constraint, n_users, same_tile,
@@ -154,15 +151,15 @@ pub(super) fn route_net_corridor(
 pub(super) mod partial_census {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-    pub static NETS: AtomicU64 = AtomicU64::new(0);
-    pub static NETS_PART: AtomicU64 = AtomicU64::new(0);
-    pub static NETS_DEADLINE: AtomicU64 = AtomicU64::new(0);
-    pub static LOST_ONE: AtomicU64 = AtomicU64::new(0);
-    pub static LOST_FEW: AtomicU64 = AtomicU64::new(0);
-    pub static LOST_MANY: AtomicU64 = AtomicU64::new(0);
-    pub static LOST_ALL: AtomicU64 = AtomicU64::new(0);
-    pub static SINKS_ASTAR: AtomicU64 = AtomicU64::new(0);
-    pub static SINKS_DEADLINE: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static NETS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static NETS_PART: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static NETS_DEADLINE: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static LOST_ONE: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static LOST_FEW: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static LOST_MANY: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static LOST_ALL: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static SINKS_ASTAR: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static SINKS_DEADLINE: AtomicU64 = AtomicU64::new(0);
     static D_0_15: AtomicU64 = AtomicU64::new(0);
     static D_16_63: AtomicU64 = AtomicU64::new(0);
     static D_64_255: AtomicU64 = AtomicU64::new(0);
@@ -183,7 +180,7 @@ pub(super) mod partial_census {
     static AP_16_63: AtomicU64 = AtomicU64::new(0);
     static AP_64UP: AtomicU64 = AtomicU64::new(0);
 
-    pub fn note_astar_fail(
+    pub(crate) fn note_astar_fail(
         dist: i32,
         tree: usize,
         tree_dist: i32,
@@ -229,7 +226,7 @@ pub(super) mod partial_census {
 
     /// `lost` counts sinks with no route for any reason; `hit_deadline` marks
     /// that the sink loop broke early.
-    pub fn note_net(total: usize, lost: usize, hit_deadline: bool) {
+    pub(crate) fn note_net(total: usize, lost: usize, hit_deadline: bool) {
         NETS.fetch_add(1, Relaxed);
         if hit_deadline {
             NETS_DEADLINE.fetch_add(1, Relaxed);
@@ -249,7 +246,7 @@ pub(super) mod partial_census {
         }
     }
 
-    pub fn summary() -> String {
+    pub(crate) fn summary() -> String {
         format!(
             "nets={} part={} [lost 1={} 2-3={} 4+={} all={}] \
 sinks[astar={} deadline={}] nets_hit_deadline={} \
@@ -295,15 +292,12 @@ pub(super) fn route_net_raster(
     cong_weight: f32,
     cfg: &RasterRouterCfg,
 ) -> Result<RoutePlan, RouterError> {
-    let source_wire = match resolve_source_wire(ctx, net)? {
-        Some(w) => w,
-        None => {
-            return Ok(RoutePlan {
-                net,
-                source_wire: WireId::INVALID,
-                sink_routes: Vec::new(),
-            });
-        }
+    let Some(source_wire) = resolve_source_wire(ctx, net)? else {
+        return Ok(RoutePlan {
+            net,
+            source_wire: WireId::INVALID,
+            sink_routes: Vec::new(),
+        });
     };
 
     let chipdb = ctx.chipdb();
@@ -416,7 +410,7 @@ pub(super) fn route_net_raster(
                 );
                 if n < MAX_FAIL_PRINTS {
                     let net_name = ctx.net(net).name_id();
-                    eprintln!(
+                    log::info!(
                         "  raster_fail #{}: net='{}' src=({},{}) sink=({},{}) dist={} tree={}",
                         n,
                         ctx.name_of(net_name),

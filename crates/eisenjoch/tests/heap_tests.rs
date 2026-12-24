@@ -143,9 +143,10 @@ fn lut_design(
     assert!(bels.len() >= 4 * LUT_COUNT, "the fixture spreads the locks");
     let mut locked = Vec::new();
     for (i, &cell) in cells.iter().enumerate() {
-        let (bel, strength) = match i % lock_every == 0 {
-            true => (bels[bels.len() - 1 - 3 * i], Some(PlaceStrength::User)),
-            false => (bels[i], free_strength),
+        let (bel, strength) = if i % lock_every == 0 {
+            (bels[bels.len() - 1 - 3 * i], Some(PlaceStrength::User))
+        } else {
+            (bels[i], free_strength)
         };
         if let Some(strength) = strength {
             assert!(ctx.bind_bel(bel, cell, strength));

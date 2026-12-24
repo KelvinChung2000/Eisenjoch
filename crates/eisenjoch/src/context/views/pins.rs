@@ -130,7 +130,7 @@ impl<'a> CellPinView<'a> {
 
 impl BelPin {
     #[inline]
-    pub fn view<'a>(self, ctx: &'a Context) -> BelPinView<'a> {
+    pub fn view(self, ctx: &Context) -> BelPinView<'_> {
         BelPinView::new(ctx, self)
     }
 }

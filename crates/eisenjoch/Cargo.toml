@@ -5,7 +5,6 @@ edition = "2021"
 description = "Rust reimplementation of nextpnr FPGA place-and-route"
 
 [features]
-test-utils = ["eisenjoch-db/test-utils"]
 router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
@@ -16,6 +15,7 @@ radsort = "0.1"
 regex = "1.13"
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 log = { workspace = true }
+env_logger = { workspace = true }
 num-bigint = "0.4.6"
 thiserror = { workspace = true }
 serde = { workspace = true }
@@ -46,87 +46,9 @@ petgraph = "0.6"
 rstest = "0.28"
 rstest_reuse = "0.7.2"
 
-[[test]]
-name = "context"
-path = "tests/context.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "sa_tests"
-path = "tests/sa_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "heap_tests"
-path = "tests/heap_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "router_shared_tests"
-path = "tests/router_shared_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "live_tests"
-path = "tests/live_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "flow_tests"
-path = "tests/flow_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "nroute_tests"
-path = "tests/nroute_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "packer_tests"
-path = "tests/packer_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "pcf_tests"
-path = "tests/pcf_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "plugin_tests"
-path = "tests/plugin_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "region_tests"
-path = "tests/region_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "checkpoint_tests"
-path = "tests/checkpoint_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "incremental_tests"
-path = "tests/incremental_tests.rs"
-required-features = ["test-utils"]
-
-
-[[test]]
-name = "ruststa_adapter_tests"
-path = "tests/ruststa_adapter_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "sta_session_tests"
-path = "tests/sta_session_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "electro_place_tests"
-path = "tests/electro_place_tests.rs"
-required-features = ["test-utils"]
-
 [[example]]
 name = "profile_nroute"
 required-features = ["router-profile"]
+
+[lints]
+workspace = true

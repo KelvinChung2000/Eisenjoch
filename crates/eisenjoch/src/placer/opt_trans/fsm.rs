@@ -62,9 +62,9 @@ pub(crate) fn fsm_dist_and_forward(
     let adj_neighbors = adj.neighbors.as_slice();
     let adj_pipe_idx = adj.pipe_idx.as_slice();
     let adj_offsets = adj.offsets.as_slice();
-    for &node in ws.settle_order.iter() {
+    for &node in &ws.settle_order {
         let cur_int = ws.dist_int[node];
-        ws.dist[node] = (cur_int as f64) * inv_scale;
+        ws.dist[node] = f64::from(cur_int) * inv_scale;
         if node == source_node {
             continue;
         }
@@ -488,7 +488,7 @@ mod tests {
         fsm_dist_and_forward(&network, 0, &mut ws, false);
         let dij = dijkstra_single_source_for_test(&network, 0);
         for n in 0..network.num_nodes() {
-            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {}", n);
+            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
         }
     }
 
@@ -499,7 +499,7 @@ mod tests {
         fsm_dist_and_forward(&network, 0, &mut ws, false);
         let dij = dijkstra_single_source_for_test(&network, 0);
         for n in 0..network.num_nodes() {
-            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {}", n);
+            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
         }
     }
 
@@ -525,7 +525,7 @@ mod tests {
             );
             assert_eq!(ws.settle_order.len(), network.num_nodes());
             for n in 0..network.num_nodes() {
-                assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {}", n);
+                assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
             }
             bytes.push(ws.heap_bytes());
         }
@@ -545,7 +545,7 @@ mod tests {
         fsm_dist_and_forward(&network, 0, &mut ws, false);
         let dij = dijkstra_single_source_for_test(&network, 0);
         for n in 0..network.num_nodes() {
-            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {}", n);
+            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
         }
     }
 }

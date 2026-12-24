@@ -176,11 +176,11 @@ impl QRoute {
     fn pips(self, ctx: &Context) -> Vec<PipId> {
         let input = format!("L{CAPTURE_SLICE}_I1");
         match self {
-            QRoute::Direct => vec![
+            Self::Direct => vec![
                 pip_at(ctx, LOGIC_TILE, "L0_Q", "SWITCH1"),
                 pip_at(ctx, LOGIC_TILE, "SWITCH1", &input),
             ],
-            QRoute::Detour => vec![
+            Self::Detour => vec![
                 pip_at(ctx, LOGIC_TILE, "L0_Q", "SWITCH1"),
                 pip_at(ctx, DETOUR_TILE, "NE1", "SWITCH0"),
                 pip_at(ctx, LOGIC_TILE, "SW0", "SWITCH67"),
@@ -191,8 +191,8 @@ impl QRoute {
 
     fn delay_ps(self) -> DelayT {
         match self {
-            QRoute::Direct => 2 * SWINPUT_PIP_PS,
-            QRoute::Detour => 2 * SWINPUT_PIP_PS + 2 * SWNEIGH_PIP_PS,
+            Self::Direct => 2 * SWINPUT_PIP_PS,
+            Self::Detour => 2 * SWINPUT_PIP_PS + 2 * SWNEIGH_PIP_PS,
         }
     }
 }
@@ -758,21 +758,21 @@ enum Edit {
 impl Edit {
     fn stage(self) -> InterconnectStage {
         match self {
-            Edit::MoveLut | Edit::MoveCapture => InterconnectStage::Placed,
-            Edit::RerouteQ => InterconnectStage::Routed,
+            Self::MoveLut | Self::MoveCapture => InterconnectStage::Placed,
+            Self::RerouteQ => InterconnectStage::Routed,
         }
     }
 
     fn design(self, ctx: &mut Context) -> Chain {
         match self {
-            Edit::MoveLut | Edit::MoveCapture => placed_chain(ctx, 0, 1000),
-            Edit::RerouteQ => routed_chain(ctx, QRoute::Direct, 1000),
+            Self::MoveLut | Self::MoveCapture => placed_chain(ctx, 0, 1000),
+            Self::RerouteQ => routed_chain(ctx, QRoute::Direct, 1000),
         }
     }
 
     fn apply(self, ctx: &mut Context, chain: &Chain) {
         match self {
-            Edit::MoveLut => {
+            Self::MoveLut => {
                 let bel = ctx.design.cell(chain.lut).bel.expect("lut is placed");
                 ctx.unbind_bel(bel);
                 place(
@@ -782,7 +782,7 @@ impl Edit {
                     &format!("L{CAPTURE_SLICE}_LUT"),
                 );
             }
-            Edit::MoveCapture => {
+            Self::MoveCapture => {
                 let capture = capture_register(ctx);
                 let bel = ctx.design.cell(capture).bel.expect("capture is placed");
                 ctx.unbind_bel(bel);
@@ -793,7 +793,7 @@ impl Edit {
                     &format!("L{CAPTURE_SLICE}_FF"),
                 );
             }
-            Edit::RerouteQ => {
+            Self::RerouteQ => {
                 unroute_net(ctx, chain.q);
                 route_q(ctx, chain, QRoute::Detour);
             }
@@ -807,9 +807,9 @@ impl Edit {
         chain: &Chain,
     ) -> Result<(), StaSessionError> {
         match self {
-            Edit::MoveLut => session.update_cells(ctx, self.stage(), &[chain.lut]),
-            Edit::MoveCapture => session.update_cells(ctx, self.stage(), &[capture_register(ctx)]),
-            Edit::RerouteQ => session.update_nets(ctx, self.stage(), &[chain.q]),
+            Self::MoveLut => session.update_cells(ctx, self.stage(), &[chain.lut]),
+            Self::MoveCapture => session.update_cells(ctx, self.stage(), &[capture_register(ctx)]),
+            Self::RerouteQ => session.update_nets(ctx, self.stage(), &[chain.q]),
         }
         .map(|_| ())
     }
@@ -1407,8 +1407,8 @@ impl ClockDefinition {
     fn apply(self, ctx: &mut Context, clk: NetId) {
         let period_ps = ctx.design.net(clk).clock_constraint;
         match self {
-            ClockDefinition::NetConstraint => {}
-            ClockDefinition::UserSdcNamedApart => {
+            Self::NetConstraint => {}
+            Self::UserSdcNamedApart => {
                 ctx.design.net_edit(clk).set_clock_constraint(0);
                 ctx.design.sdc = format!(
                     "create_clock -name {} -period {} [get_ports {{clk}}]\n",
@@ -1416,7 +1416,7 @@ impl ClockDefinition {
                     f64::from(period_ps) / 1000.0
                 );
             }
-            ClockDefinition::Undefined => {
+            Self::Undefined => {
                 ctx.design.net_edit(clk).set_clock_constraint(0);
             }
         }
@@ -1429,10 +1429,10 @@ impl ClockDefinition {
     ) -> bool {
         match (self, result) {
             (
-                ClockDefinition::NetConstraint | ClockDefinition::UserSdcNamedApart,
+                Self::NetConstraint | Self::UserSdcNamedApart,
                 Err(StaSessionError::IdealClockSink(rejected)),
             )
-            | (ClockDefinition::Undefined, Err(StaSessionError::UnclockedClockSink(rejected))) => {
+            | (Self::Undefined, Err(StaSessionError::UnclockedClockSink(rejected))) => {
                 rejected == sink
             }
             _ => false,
@@ -1441,13 +1441,13 @@ impl ClockDefinition {
 
     fn clock_sink_timing(self) -> SinkTiming {
         match self {
-            ClockDefinition::NetConstraint | ClockDefinition::UserSdcNamedApart => {
+            Self::NetConstraint | Self::UserSdcNamedApart => {
                 SinkTiming::Arc(ArcTiming::Propagated {
                     setup: None,
                     hold_slack_ns: None,
                 })
             }
-            ClockDefinition::Undefined => SinkTiming::Arc(ArcTiming::NoArrival),
+            Self::Undefined => SinkTiming::Arc(ArcTiming::NoArrival),
         }
     }
 }
@@ -1503,7 +1503,7 @@ fn unclocked_register_is_unconstrained(
             SinkTiming::Arc(ArcTiming::NoArrival)
         );
     }
-    assert!(session.domains().is_empty());
+    assert_eq!(session.domains(), []);
 }
 
 fn clock_also_drives_lut(ctx: &mut Context) -> (Chain, NetSink) {
@@ -1639,7 +1639,7 @@ fn required_time_norm_is_the_ruststa_criticality(#[case] sdc: &str, #[case] pair
             .sink_timing(sink)
             .expect("a live user is a sink")
             .criticality()
-            .map(|crit| crit.value());
+            .map(eisenjoch::sta::Criticality::value);
         let normalised = session
             .normalised_criticality(sink, CritNorm::RequiredTime)
             .expect("a live user is a sink");
@@ -1735,7 +1735,7 @@ fn fabulous_lc_timing_feature_is_a_single_bit(#[case] value: &str) {
             value: got,
             ..
         }) => {
-            assert_eq!((feature.as_str(), got.as_str()), ("FF", value))
+            assert_eq!((feature.as_str(), got.as_str()), ("FF", value));
         }
         other => panic!("expected an invalid FF value, got {other:?}"),
     }

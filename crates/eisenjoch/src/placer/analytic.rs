@@ -103,7 +103,7 @@ pub(crate) fn add_wa_wirelength_gradient(
             );
         }
 
-        for user in net.users().iter() {
+        for user in net.users() {
             collect_pin_position_xy(
                 ctx,
                 positions,
@@ -156,12 +156,10 @@ fn collect_pin_position_xy(
         xs.push(cell_x[idx]);
         ys.push(cell_y[idx]);
         indices.push(idx);
-    } else {
-        if let Some(loc) = ctx.cell_loc(cell_id) {
-            xs.push(loc.x as f64);
-            ys.push(loc.y as f64);
-            indices.push(usize::MAX);
-        }
+    } else if let Some(loc) = ctx.cell_loc(cell_id) {
+        xs.push(f64::from(loc.x));
+        ys.push(f64::from(loc.y));
+        indices.push(usize::MAX);
     }
 }
 
@@ -176,7 +174,7 @@ pub(crate) fn compute_pin_weights(
     for (_, net) in ctx.design.iter_alive_nets() {
         let driver = net.driver();
         let users = net.users();
-        let degree = driver.is_some() as usize + users.len();
+        let degree = usize::from(driver.is_some()) + users.len();
         if degree < 2 {
             continue;
         }
@@ -223,7 +221,7 @@ pub(crate) struct NesterovLoopState {
 }
 
 impl NesterovLoopState {
-    pub fn new(initial_x: &[f64], initial_y: &[f64]) -> Self {
+    pub(crate) fn new(initial_x: &[f64], initial_y: &[f64]) -> Self {
         Self {
             prev_grad_x: vec![0.0; initial_x.len()],
             prev_grad_y: vec![0.0; initial_y.len()],
@@ -234,13 +232,13 @@ impl NesterovLoopState {
         }
     }
 
-    pub fn save_gradients(&mut self, grad_x: &[f64], grad_y: &[f64]) {
+    pub(crate) fn save_gradients(&mut self, grad_x: &[f64], grad_y: &[f64]) {
         self.prev_grad_x.copy_from_slice(grad_x);
         self.prev_grad_y.copy_from_slice(grad_y);
     }
 
     /// Returns true if `metric` is a new best.
-    pub fn record_metric(
+    pub(crate) fn record_metric(
         &mut self,
         metric: f64,
         cell_x: &[f64],

@@ -23,3 +23,6 @@ zerocopy = { version = "0.8.66", features = ["derive"] }
 himbaechel-chipdb = { path = ".", features = ["test-utils"] }
 rstest = "0.28"
 tempfile = "3"
+
+[lints]
+workspace = true

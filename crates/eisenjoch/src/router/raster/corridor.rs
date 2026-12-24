@@ -47,7 +47,7 @@ impl CongestionMap {
     }
 
     pub(super) fn max_usage(&self) -> f32 {
-        self.usage.iter().cloned().fold(0.0f32, f32::max)
+        self.usage.iter().copied().fold(0.0f32, f32::max)
     }
 
     pub(super) fn num_congested_tiles(&self) -> usize {

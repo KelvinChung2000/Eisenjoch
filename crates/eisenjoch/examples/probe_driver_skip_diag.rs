@@ -100,16 +100,16 @@ fn diag_net(ctx: &Context, net_idx: NetId) -> Option<NetDiag> {
     let hpwl = (max_x - min_x) + (max_y - min_y);
 
     let n = sink_xs.len() as f64;
-    let centroid_x = sink_xs.iter().map(|&x| x as f64).sum::<f64>() / n;
-    let centroid_y = sink_ys.iter().map(|&y| y as f64).sum::<f64>() / n;
+    let centroid_x = sink_xs.iter().map(|&x| f64::from(x)).sum::<f64>() / n;
+    let centroid_y = sink_ys.iter().map(|&y| f64::from(y)).sum::<f64>() / n;
 
     let drv_displace =
-        (drv_loc.x as f64 - centroid_x).abs() + (drv_loc.y as f64 - centroid_y).abs();
+        (f64::from(drv_loc.x) - centroid_x).abs() + (f64::from(drv_loc.y) - centroid_y).abs();
 
     let sum_sq_dist_from_centroid = sink_xs
         .iter()
         .zip(sink_ys.iter())
-        .map(|(&x, &y)| (x as f64 - centroid_x).powi(2) + (y as f64 - centroid_y).powi(2))
+        .map(|(&x, &y)| (f64::from(x) - centroid_x).powi(2) + (f64::from(y) - centroid_y).powi(2))
         .sum::<f64>();
     let sink_rms_spread = (sum_sq_dist_from_centroid / n).sqrt();
     let drv_is_pure = driver_is_pure(ctx, net_idx, drv.cell);
@@ -151,6 +151,7 @@ fn place_otb(ctx: &mut Context) {
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     let mut args = std::env::args().skip(1);
     let (Some(chipdb_path), Some(design_path)) = (args.next(), args.next()) else {
         eprintln!("usage: probe_driver_skip_diag <chipdb.bin> <design.json>");
@@ -204,21 +205,15 @@ fn main() {
             d_ot.sink_rms_spread,
             d_ot.drv_is_pure
         );
-        total_heap_hpwl += d_heap.hpwl as i64;
-        total_ot_hpwl += d_ot.hpwl as i64;
+        total_heap_hpwl += i64::from(d_heap.hpwl);
+        total_ot_hpwl += i64::from(d_ot.hpwl);
         total_heap_disp += d_heap.drv_displace;
         total_ot_disp += d_ot.drv_displace;
     }
 
     println!("\n========= TOTALS OVER TOP-20 FANOUT NETS =========");
-    println!(
-        "  HeAP   sum(hpwl) = {}    sum(drv_displace) = {:.1}",
-        total_heap_hpwl, total_heap_disp
-    );
-    println!(
-        "  opt_T  sum(hpwl) = {}    sum(drv_displace) = {:.1}",
-        total_ot_hpwl, total_ot_disp
-    );
+    println!("  HeAP   sum(hpwl) = {total_heap_hpwl}    sum(drv_displace) = {total_heap_disp:.1}");
+    println!("  opt_T  sum(hpwl) = {total_ot_hpwl}    sum(drv_displace) = {total_ot_disp:.1}");
     if total_heap_hpwl > 0 {
         println!(
             "  ratio  hpwl ot/heap = {:.3}   drv_displace ot/heap = {:.3}",

@@ -85,8 +85,8 @@ pub enum ClockModel {
 impl fmt::Display for ClockModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ClockModel::Ideal => write!(f, "clock skew is not modelled, every clock is ideal"),
-            ClockModel::Skewed { part } => write!(f, "clock skew from the table of {part}"),
+            Self::Ideal => write!(f, "clock skew is not modelled, every clock is ideal"),
+            Self::Skewed { part } => write!(f, "clock skew from the table of {part}"),
         }
     }
 }
@@ -372,13 +372,13 @@ struct PathSkew {
 impl PathPoint {
     pub fn name(self, ctx: &Context) -> String {
         match self {
-            PathPoint::Pin(pin) => format!(
+            Self::Pin(pin) => format!(
                 "{}/{}",
                 ctx.name_of(ctx.design.cell(pin.cell).name),
                 ctx.name_of(pin.port),
             ),
-            PathPoint::NextCycle(point) => {
-                format!("{}/{}", point.register_name(ctx), point.side.port_name(),)
+            Self::NextCycle(point) => {
+                format!("{}/{}", point.register_name(ctx), point.side.port_name())
             }
         }
     }
@@ -387,8 +387,8 @@ impl PathPoint {
 impl RegisterSide {
     pub fn port_name(self) -> &'static str {
         match self {
-            RegisterSide::Capture => "capture",
-            RegisterSide::Launch => "launch",
+            Self::Capture => "capture",
+            Self::Launch => "launch",
         }
     }
 }

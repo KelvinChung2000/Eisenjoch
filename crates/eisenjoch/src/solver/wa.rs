@@ -104,15 +104,13 @@ mod tests {
         let wl = wa_wirelength(&positions, 0.5);
         assert!(
             wl > 0.0 && wl < 8.0,
-            "WA = {}, expected positive and reasonable",
-            wl
+            "WA = {wl}, expected positive and reasonable"
         );
 
         let wl_sharp = wa_wirelength(&positions, 5.0);
         assert!(
             (wl_sharp - 7.0).abs() < 1.0,
-            "WA(coeff=5) = {}, expected ~7.0",
-            wl_sharp
+            "WA(coeff=5) = {wl_sharp}, expected ~7.0"
         );
     }
 

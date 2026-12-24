@@ -14,9 +14,7 @@ pub(crate) const BPR_BETA_DEFAULT: f64 = 4.0;
 pub(crate) fn bpr_alpha() -> f64 {
     static ALPHA: OnceLock<f64> = OnceLock::new();
     *ALPHA.get_or_init(|| {
-        crate::env::var::<f64>("EISENJOCH_OT_BPR_ALPHA")
-            .map(|v| v.max(0.0))
-            .unwrap_or(BPR_ALPHA_DEFAULT)
+        crate::env::var::<f64>("EISENJOCH_OT_BPR_ALPHA").map_or(BPR_ALPHA_DEFAULT, |v| v.max(0.0))
     })
 }
 
@@ -25,9 +23,7 @@ pub(crate) fn bpr_alpha() -> f64 {
 pub(crate) fn bpr_beta() -> f64 {
     static BETA: OnceLock<f64> = OnceLock::new();
     *BETA.get_or_init(|| {
-        crate::env::var::<f64>("EISENJOCH_OT_BPR_BETA")
-            .map(|v| v.max(1.0))
-            .unwrap_or(BPR_BETA_DEFAULT)
+        crate::env::var::<f64>("EISENJOCH_OT_BPR_BETA").map_or(BPR_BETA_DEFAULT, |v| v.max(1.0))
     })
 }
 
@@ -38,9 +34,7 @@ pub(crate) fn bpr_beta() -> f64 {
 pub(crate) fn bpr_cap() -> f64 {
     static CAP: OnceLock<f64> = OnceLock::new();
     *CAP.get_or_init(|| {
-        crate::env::var::<f64>("EISENJOCH_OT_BPR_CAP")
-            .map(|v| v.max(1.0))
-            .unwrap_or(f64::INFINITY)
+        crate::env::var::<f64>("EISENJOCH_OT_BPR_CAP").map_or(f64::INFINITY, |v| v.max(1.0))
     })
 }
 
@@ -69,7 +63,7 @@ pub(crate) fn borrow_slack(span: i32) -> f64 {
     if span >= SHORT_SPAN_BORROW_LIMIT {
         1.0
     } else {
-        1.0 + BORROW_SLACK_PER_STEP * (SHORT_SPAN_BORROW_LIMIT - span) as f64
+        1.0 + BORROW_SLACK_PER_STEP * f64::from(SHORT_SPAN_BORROW_LIMIT - span)
     }
 }
 
@@ -195,12 +189,7 @@ mod tests {
         let model = ResistanceModel;
         let r = model.effective_resistance(&pipe_with_span(1, 0, 10.0, 10.0));
         let expected = 1.0 + BPR_ALPHA * (1.0 / 1.25f64).powf(BPR_BETA);
-        assert!(
-            (r - expected).abs() < 1e-12,
-            "got {}, expected {}",
-            r,
-            expected
-        );
+        assert!((r - expected).abs() < 1e-12, "got {r}, expected {expected}");
         assert!(r < 1.0 + BPR_ALPHA);
     }
 

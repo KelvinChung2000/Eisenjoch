@@ -568,7 +568,7 @@ fn walk(ctx: &Context, rng: &mut DeterministicRng, from: WireId, steps: i32) -> 
     let mut at = graph.wire(graph.node(from));
     let mut seen = FxHashSet::from_iter([at]);
     let mut pips = Vec::new();
-    for _ in 0..rng.rng_n(steps) + 1 {
+    for _ in 0..=rng.rng_n(steps) {
         let arcs: Vec<_> = (graph.downhill_of(at))
             .filter(|arc| ctx.wire_binding(graph.wire(arc.node)).is_none())
             .filter(|arc| !seen.contains(&graph.wire(arc.node)))

@@ -56,7 +56,7 @@ pub(super) fn solve_bresenham_usage_only(
         solve_pool,
         &mut no_rows,
         true,
-        |_, _, _| {},
+        |(), _, _| {},
     )
 }
 
@@ -226,7 +226,7 @@ pub(super) fn fill_bresenham_surrogate_field(
                 if dist_out.contains_key(&(node_idx as u32)) {
                     continue;
                 }
-                let manhattan = ((x - src.tile_x).abs() + (y - src.tile_y).abs()) as f64;
+                let manhattan = f64::from((x - src.tile_x).abs() + (y - src.tile_y).abs());
                 // A cheap smooth surrogate: route length plus a local BPR-like
                 // pressure sample.
                 dist_out.insert(

@@ -72,11 +72,11 @@ impl Context {
         let bel = bel.into();
         let cell_idx = cell_idx.into();
         if self.bel_slot(bel).and_then(|slot| *slot).is_some() {
-            warn!("bind_bel: bel {} already occupied", bel);
+            warn!("bind_bel: bel {bel} already occupied");
             return false;
         }
         let Some(slot) = self.bel_slot_mut(bel) else {
-            warn!("bind_bel: bel {} out of range", bel);
+            warn!("bind_bel: bel {bel} out of range");
             return false;
         };
 

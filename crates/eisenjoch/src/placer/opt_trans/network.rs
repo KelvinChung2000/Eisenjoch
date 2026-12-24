@@ -54,17 +54,17 @@ pub struct Pipe {
 
 /// `int_cost = round(f64_cost * DIST_SCALE)`: keeps 0.01 steps of r_eff distinct
 /// while typical paths fit in u32.
-pub const DIST_SCALE: f64 = 100.0;
+pub(crate) const DIST_SCALE: f64 = 100.0;
 
 /// No `max(1)` floor, unlike `pipe_costs_int`: a pipe with no history must add
 /// exactly zero.
 #[inline]
-pub fn hist_to_int(h: f64) -> u32 {
+pub(crate) fn hist_to_int(h: f64) -> u32 {
     if h <= 0.0 {
         return 0;
     }
     let scaled = (h * DIST_SCALE).round();
-    if scaled >= u32::MAX as f64 {
+    if scaled >= f64::from(u32::MAX) {
         u32::MAX - 1
     } else {
         scaled as u32
@@ -249,7 +249,7 @@ pub struct PipeNetwork {
 /// `EISENJOCH_OT_SKIP_PIPES=1` skips pipe enumeration. Sound only when nothing
 /// reads the pipe graph, i.e. pure-analytic runs (`EISENJOCH_OT_ANALYTIC_UNTIL`
 /// >= `EISENJOCH_OT_MAX_ITERS`).
-pub fn skip_pipes() -> bool {
+pub(crate) fn skip_pipes() -> bool {
     use std::sync::OnceLock;
     static SKIP: OnceLock<bool> = OnceLock::new();
     *SKIP.get_or_init(|| crate::env::flag("EISENJOCH_OT_SKIP_PIPES"))
@@ -311,7 +311,7 @@ impl PipeNetwork {
             }
         }
 
-        eprintln!(
+        log::info!(
             "  BUILD_T tile_type_by_node: {:.1}s",
             t_build.elapsed().as_secs_f64()
         );
@@ -341,7 +341,7 @@ impl PipeNetwork {
             }
         }
 
-        eprintln!(
+        log::info!(
             "  BUILD_T coarse_aggregate: {:.1}s",
             t_build.elapsed().as_secs_f64()
         );
@@ -433,9 +433,8 @@ impl PipeNetwork {
                 }
             }
         }
-        eprintln!(
-            "  Skipped truly-null coarse cells: {} (of {} total); pruned pipes: src_null={} dst_null={}",
-            n_null_coarse, n_coarse, n_skipped_null_src, n_skipped_null_dst,
+        log::info!(
+            "  Skipped truly-null coarse cells: {n_null_coarse} (of {n_coarse} total); pruned pipes: src_null={n_skipped_null_src} dst_null={n_skipped_null_dst}",
         );
         log::debug!(
             "network: {}x{} (coarsen={}) = {} nodes ({} null), {} pipes ({} long-range)",
@@ -451,7 +450,7 @@ impl PipeNetwork {
         report_pipe_capacity_by_span(&pipes);
         report_thin_span1_pipes(ctx, &pipes, &nodes, coarsen, full_w, full_h);
 
-        eprintln!(
+        log::info!(
             "  Pipe cost: span^{:.2} model (r1=1), span-1={:.3}, span-12={:.3}, 2×span-6={:.3}, 12×span-1={:.3}",
             pipe_cost_exp,
             1.0_f64.powf(pipe_cost_exp),
@@ -460,7 +459,7 @@ impl PipeNetwork {
             12.0 * 1.0_f64.powf(pipe_cost_exp),
         );
 
-        eprintln!(
+        log::info!(
             "  BUILD_T pipe_loop: {:.1}s",
             t_build.elapsed().as_secs_f64()
         );
@@ -475,12 +474,12 @@ impl PipeNetwork {
         let span_cost_table = SpanCostTable::disabled();
         let tile_grid = TileGrid::build(&pipes, &nodes, w, h);
         let flat_adjacency = FlatAdjacency::build(nodes.len(), &pipes);
-        eprintln!(
+        log::info!(
             "  BUILD_T grids_and_adjacency: {:.1}s",
             t_build.elapsed().as_secs_f64()
         );
         let tile_templates = Arc::new(build_tile_templates(ctx.chipdb()));
-        eprintln!(
+        log::info!(
             "  BUILD_T tile_templates: {:.1}s",
             t_build.elapsed().as_secs_f64()
         );
@@ -670,9 +669,9 @@ impl PipeNetwork {
                 .push((p.net_count.max(0.0), p.capacity));
         }
         let mut spans: Vec<i32> = by_span.keys().copied().collect();
-        spans.sort();
-        eprintln!("Pipe span utilization ({label}):");
-        eprintln!(
+        spans.sort_unstable();
+        log::info!("Pipe span utilization ({label}):");
+        log::info!(
             "  span  pipes  cap_sum  use_sum  raw_avg   raw_p99  raw_max   eff_p99  eff_max  pct_over_eff_1"
         );
         for s in spans {
@@ -703,9 +702,8 @@ impl PipeNetwork {
             let eff_p99 = pct(&eff_ratios, 0.99);
             let eff_max = *eff_ratios.last().unwrap_or(&0.0);
             let n_over = eff_ratios.iter().filter(|&&r| r > 1.0).count() as f64 * 100.0 / n as f64;
-            eprintln!(
-                "  {:>3}   {:>5}  {:>7.0}  {:>7.0}  {:>6.3}   {:>6.3}   {:>6.3}   {:>6.3}   {:>6.3}   {:>5.1}%",
-                s, n, cap_sum, use_sum, raw_avg, raw_p99, raw_max, eff_p99, eff_max, n_over
+            log::info!(
+                "  {s:>3}   {n:>5}  {cap_sum:>7.0}  {use_sum:>7.0}  {raw_avg:>6.3}   {raw_p99:>6.3}   {raw_max:>6.3}   {eff_p99:>6.3}   {eff_max:>6.3}   {n_over:>5.1}%"
             );
         }
     }
@@ -760,14 +758,18 @@ fn report_pipe_capacity_by_span(pipes: &[Pipe]) {
         }
     }
     let mut spans: Vec<i32> = by_span.keys().copied().collect();
-    spans.sort();
-    eprintln!("  Pipe capacity by span:");
+    spans.sort_unstable();
+    log::info!("  Pipe capacity by span:");
     for s in spans {
         let stats = &by_span[&s];
         let avg = stats.sum_cap / stats.count as f64;
-        eprintln!(
+        log::info!(
             "    span={:3}: {} pipes, cap min={:.0} avg={:.1} max={:.0}",
-            s, stats.count, stats.min_cap, avg, stats.max_cap,
+            s,
+            stats.count,
+            stats.min_cap,
+            avg,
+            stats.max_cap,
         );
     }
 }
@@ -806,8 +808,8 @@ fn report_thin_span1_pipes(
         }
         let ft = ctx.chipdb().tile_by_xy(ffx, ffy);
         let tt = ctx.chipdb().tile_by_xy(tfx, tfy);
-        let fname = ctx.chipdb().tile_type_name(ft).to_string();
-        let tname = ctx.chipdb().tile_type_name(tt).to_string();
+        let fname = ctx.chipdb().tile_type_name(ft).to_owned();
+        let tname = ctx.chipdb().tile_type_name(tt).to_owned();
         let key = if fname <= tname {
             (fname, tname)
         } else {
@@ -817,12 +819,9 @@ fn report_thin_span1_pipes(
     }
     let mut items: Vec<_> = thin_by_tt.into_iter().collect();
     items.sort_by_key(|item| std::cmp::Reverse(item.1));
-    eprintln!(
-        "  Thin span-1 pipes (cap<=2): {} total, by tile-type pair (top 20):",
-        n_thin
-    );
+    log::info!("  Thin span-1 pipes (cap<=2): {n_thin} total, by tile-type pair (top 20):");
     for ((a, b), cnt) in items.iter().take(THIN_PIPE_REPORT_TOP) {
-        eprintln!("    {} <-> {}: {}", a, b, cnt);
+        log::info!("    {a} <-> {b}: {cnt}");
     }
 }
 
@@ -878,8 +877,8 @@ fn build_span_histograms(chipdb: &ChipDb) -> Vec<SpanHistogram> {
         for tw in node_shape.tile_wires.get() {
             let dx: i16 = unsafe { read_packed!(*tw, dx) };
             let dy: i16 = unsafe { read_packed!(*tw, dy) };
-            let dx = dx as i32;
-            let dy = dy as i32;
+            let dx = i32::from(dx);
+            let dy = i32::from(dy);
             let reach = dx.abs() + dy.abs();
             if farthest.as_ref().is_none_or(|f| reach > f.reach) {
                 farthest = Some(FarthestTap { reach, dx, dy });
@@ -996,7 +995,7 @@ mod flat_adjacency_tests {
                     (p.from ^ p.to ^ node as u32, pidx as u32)
                 })
                 .collect();
-            assert_eq!(flat, reference, "mismatch at node {}", node);
+            assert_eq!(flat, reference, "mismatch at node {node}");
         }
     }
 

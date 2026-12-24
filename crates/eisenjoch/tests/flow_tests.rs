@@ -183,12 +183,13 @@ fn a_design_that_fails_timing_fails_the_flow_and_gets_no_fasm(
     options.report = Some(dir.path().join("report.json"));
     options.routed = Some(dir.path().join("routed.json"));
     let (result, _) = flow(&options, None);
-    match accepted {
-        true => result.expect("flow"),
-        false => assert!(
+    if accepted {
+        result.expect("flow");
+    } else {
+        assert!(
             matches!(result, Err(FlowError::TimingFailed(_))),
             "{result:?}"
-        ),
+        );
     }
     assert_eq!(dir.path().join("design.fasm").exists(), accepted);
     assert!(dir.path().join("report.json").exists());

@@ -33,7 +33,7 @@ impl<T> RelPtr<T> {
 impl<T> fmt::Debug for RelPtr<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let offset = self.offset;
-        write!(f, "RelPtr(offset={})", offset)
+        write!(f, "RelPtr(offset={offset})")
     }
 }
 
@@ -79,6 +79,6 @@ impl<T> fmt::Debug for RelSlice<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let offset = self.offset;
         let length = self.length;
-        write!(f, "RelSlice(offset={}, length={})", offset, length)
+        write!(f, "RelSlice(offset={offset}, length={length})")
     }
 }

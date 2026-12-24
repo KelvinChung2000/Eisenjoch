@@ -292,7 +292,7 @@ pub fn is_global_net(ctx: &Context, net: NetId) -> bool {
 /// True iff every placed, connected sink of the net has a wire and that wire is in its routing tree.
 pub(crate) fn net_fully_routed(ctx: &Context, net_id: NetId) -> bool {
     let net = ctx.net(net_id);
-    for user in net.users().iter() {
+    for user in net.users() {
         if !user.is_valid() {
             continue;
         }

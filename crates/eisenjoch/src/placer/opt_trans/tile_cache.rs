@@ -12,7 +12,7 @@ use super::network::{Pipe, PipeNetwork, DIST_SCALE};
 use super::resistance::ResistanceModel;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
-pub struct TileSpanCostKey {
+pub(crate) struct TileSpanCostKey {
     pub tile_type: u16,
     pub dx: i16,
     pub dy: i16,
@@ -59,24 +59,26 @@ impl SpanCostTable {
 
 #[inline]
 fn quantize_usage(usage: f64) -> u16 {
-    usage.max(0.0).round().min(u16::MAX as f64) as u16
+    usage.max(0.0).round().min(f64::from(u16::MAX)) as u16
 }
 
 #[inline]
 fn quantize_capacity(capacity: f64) -> u16 {
-    capacity.max(0.0).round().min(u16::MAX as f64) as u16
+    capacity.max(0.0).round().min(f64::from(u16::MAX)) as u16
 }
 
 #[inline]
 fn quantize_base(base: f64) -> u16 {
-    (base.max(0.0) * DIST_SCALE).round().min(u16::MAX as f64) as u16
+    (base.max(0.0) * DIST_SCALE)
+        .round()
+        .min(f64::from(u16::MAX)) as u16
 }
 
 fn key_wire_cost(resistance_model: &ResistanceModel, pipe: &Pipe, key: &TileSpanCostKey) -> f64 {
     let representative = Pipe {
-        net_count: key.usage as f64,
-        capacity: key.capacity as f64,
-        base_resistance: key.base_q as f64 / DIST_SCALE,
+        net_count: f64::from(key.usage),
+        capacity: f64::from(key.capacity),
+        base_resistance: f64::from(key.base_q) / DIST_SCALE,
         ..pipe.clone()
     };
     resistance_model
@@ -87,7 +89,7 @@ fn key_wire_cost(resistance_model: &ResistanceModel, pipe: &Pipe, key: &TileSpan
 #[inline]
 fn quantize_cost_int(cost: f64) -> u32 {
     let scaled = (cost.max(1e-12) * DIST_SCALE).round();
-    if scaled >= u32::MAX as f64 {
+    if scaled >= f64::from(u32::MAX) {
         u32::MAX - 1
     } else {
         (scaled as u32).max(1)
@@ -95,7 +97,7 @@ fn quantize_cost_int(cost: f64) -> u32 {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct SwitchMatrixStats {
+pub(crate) struct SwitchMatrixStats {
     pub unique_tile_types: usize,
     pub switch_lookups: usize,
     pub switch_cache_hits: usize,
@@ -104,7 +106,7 @@ pub struct SwitchMatrixStats {
 }
 
 /// Span-cost table plus an additive switch-matrix cost from chipdb PIPs.
-pub fn rebuild_span_cost_table_pip(
+pub(crate) fn rebuild_span_cost_table_pip(
     network: &mut PipeNetwork,
     resistance_model: &ResistanceModel,
 ) -> SwitchMatrixStats {
@@ -125,8 +127,8 @@ pub fn rebuild_span_cost_table_pip(
         let tile_type = network.tile_type_by_node[pipe.from as usize];
         let key = TileSpanCostKey {
             tile_type,
-            dx: dx.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            dy: dy.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            dx: dx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            dy: dy.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
             usage: quantize_usage(pipe.net_count),
             capacity: quantize_capacity(pipe.capacity),
             base_q: quantize_base(pipe.base_resistance),
@@ -163,7 +165,7 @@ pub fn rebuild_span_cost_table_pip(
             } else {
                 0
             };
-            let sm_cost_f = sm_cost_int as f64 / DIST_SCALE;
+            let sm_cost_f = f64::from(sm_cost_int) / DIST_SCALE;
 
             let total_cost = wire_cost + sm_cost_f;
             let entry = costs.len() as u32;
@@ -197,7 +199,10 @@ pub fn rebuild_span_cost_table_pip(
     stats
 }
 
-pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &ResistanceModel) {
+pub(crate) fn rebuild_span_cost_table(
+    network: &mut PipeNetwork,
+    resistance_model: &ResistanceModel,
+) {
     let n_pipes = network.pipes.len();
     let mut map: FxHashMap<TileSpanCostKey, u32> = FxHashMap::default();
     let mut costs = Vec::new();
@@ -210,8 +215,8 @@ pub fn rebuild_span_cost_table(network: &mut PipeNetwork, resistance_model: &Res
         let (dx, dy) = network.pipe_delta(pipe_idx);
         let key = TileSpanCostKey {
             tile_type: network.tile_type_by_node[pipe.from as usize],
-            dx: dx.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            dy: dy.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            dx: dx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            dy: dy.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
             usage: quantize_usage(pipe.net_count),
             capacity: quantize_capacity(pipe.capacity),
             base_q: quantize_base(pipe.base_resistance),
@@ -268,7 +273,7 @@ fn side_of_port_key(port: u16) -> Option<Side> {
 /// already prices the load on a tile's wires, so this term carries no usage.
 /// One search per present `out_side`, seeded from boundary wires on the other
 /// sides, so the cost is to arrive from a neighbour and reach the out port.
-pub fn compute_switch_matrix_costs(
+pub(crate) fn compute_switch_matrix_costs(
     template: &TileTypeTemplate,
     ws: &mut TileLocalWs,
 ) -> FxHashMap<u16, u32> {
@@ -313,7 +318,7 @@ pub fn compute_switch_matrix_costs(
         let mut hop: u32 = 0;
         while !frontier.is_empty() {
             let next_hop = hop + 1;
-            for &node in frontier.iter() {
+            for &node in &frontier {
                 let node_u = node as usize;
                 let start = template.pip_offsets[node_u] as usize;
                 let end = template.pip_offsets[node_u + 1] as usize;

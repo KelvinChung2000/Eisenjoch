@@ -71,7 +71,7 @@ pub struct ChipDb {
 
 /// Constids that spell the same string collapsed to one representative, so a name comparison
 /// becomes an integer comparison.
-pub struct ConstIdCanon {
+pub(super) struct ConstIdCanon {
     /// `canon[i]` is the lowest constid spelling the same string as `i`.
     pub(super) canon: Vec<i32>,
     pub(super) by_name: rustc_hash::FxHashMap<String, i32>,
@@ -133,7 +133,10 @@ impl ChipDb {
             None => bytes,
         };
         let (chip_info, version) = validate(chip_data)?;
-        let chip_info = chip_data.as_ptr().wrapping_add(chip_info) as *const ChipInfoPod;
+        let chip_info = chip_data
+            .as_ptr()
+            .wrapping_add(chip_info)
+            .cast::<ChipInfoPod>();
         let named = match section {
             Some(section) => {
                 let known_ids = SectionReader::open(bytes, &section)?.known_ids()?;
@@ -199,42 +202,44 @@ pub(crate) unsafe fn build_constid_table(
     known: &[String],
     has_fasm_section: bool,
 ) -> Result<Vec<ConstIdStr>, ChipDbError> {
-    let extra_constids_ptr = (*chip_info_tail).extra_constids.get();
-    if extra_constids_ptr.is_null() || (*chip_info_tail).extra_constids.is_null() {
-        return Ok(Vec::new());
-    }
-
-    let known_id_count: i32 = read_packed!(*extra_constids_ptr, known_id_count);
-
-    let empty_string = i32::from(known_id_count > 0);
-    let (db_count, supplied) = (known_id_count - empty_string, known.len() as i32);
-    if db_count != supplied {
-        return Err(ChipDbError::KnownConstidMismatch {
-            db_count,
-            supplied,
-            has_fasm_section,
-        });
-    }
-
-    let bba_ids = (*extra_constids_ptr).bba_ids.get();
-    let mut table = Vec::with_capacity(known_id_count.max(0) as usize + bba_ids.len());
-
-    if known_id_count > 0 {
-        table.push(ConstIdStr::Known(String::new()));
-        for name in known {
-            table.push(ConstIdStr::Known(name.clone()));
+    unsafe {
+        let extra_constids_ptr = (*chip_info_tail).extra_constids.get();
+        if extra_constids_ptr.is_null() || (*chip_info_tail).extra_constids.is_null() {
+            return Ok(Vec::new());
         }
-    }
 
-    for relptr in bba_ids {
-        if relptr.is_null() {
-            table.push(ConstIdStr::Missing);
-        } else {
-            table.push(ConstIdStr::Embedded(relptr.get()));
+        let known_id_count: i32 = read_packed!(*extra_constids_ptr, known_id_count);
+
+        let empty_string = i32::from(known_id_count > 0);
+        let (db_count, supplied) = (known_id_count - empty_string, known.len() as i32);
+        if db_count != supplied {
+            return Err(ChipDbError::KnownConstidMismatch {
+                db_count,
+                supplied,
+                has_fasm_section,
+            });
         }
-    }
 
-    Ok(table)
+        let bba_ids = (*extra_constids_ptr).bba_ids.get();
+        let mut table = Vec::with_capacity(known_id_count.max(0) as usize + bba_ids.len());
+
+        if known_id_count > 0 {
+            table.push(ConstIdStr::Known(String::new()));
+            for name in known {
+                table.push(ConstIdStr::Known(name.clone()));
+            }
+        }
+
+        for relptr in bba_ids {
+            if relptr.is_null() {
+                table.push(ConstIdStr::Missing);
+            } else {
+                table.push(ConstIdStr::Embedded(relptr.get()));
+            }
+        }
+
+        Ok(table)
+    }
 }
 
 /// Parse a himbaechel `constids.inc`: one `X(NAME)` per line, blanks and
@@ -245,7 +250,7 @@ pub fn parse_constids_inc(src: &str) -> Vec<String> {
         .filter_map(|line| {
             let l = line.trim();
             let rest = l.strip_prefix("X(")?;
-            rest.strip_suffix(')').map(|name| name.trim().to_string())
+            rest.strip_suffix(')').map(|name| name.trim().to_owned())
         })
         .collect()
 }

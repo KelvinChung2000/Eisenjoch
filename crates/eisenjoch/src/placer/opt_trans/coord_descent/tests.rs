@@ -20,8 +20,8 @@ mod softmin_tests {
         acc.observe(10, 10, 1.0); // unique min
         acc.observe(0, 0, 5.0);
         let (fx, fy) = acc.softmin_continuous();
-        assert!((fx - 10.0).abs() < 1e-6, "fx={}", fx);
-        assert!((fy - 10.0).abs() < 1e-6, "fy={}", fy);
+        assert!((fx - 10.0).abs() < 1e-6, "fx={fx}");
+        assert!((fy - 10.0).abs() < 1e-6, "fy={fy}");
         assert_eq!(acc.argmin(), (10, 10));
     }
 
@@ -32,8 +32,8 @@ mod softmin_tests {
         acc.observe(0, 0, 3.0);
         acc.observe(10, 10, 3.0);
         let (fx, fy) = acc.softmin_continuous();
-        assert!((fx - 5.0).abs() < 1e-9, "fx={}", fx);
-        assert!((fy - 5.0).abs() < 1e-9, "fy={}", fy);
+        assert!((fx - 5.0).abs() < 1e-9, "fx={fx}");
+        assert!((fy - 5.0).abs() < 1e-9, "fy={fy}");
     }
 
     #[test]
@@ -79,8 +79,8 @@ mod softmin_tests {
         for &(gx, gy, c) in &probes {
             let w = (-theta * (c - c_min)).exp();
             ref_sw += w;
-            ref_sx += w * gx as f64;
-            ref_sy += w * gy as f64;
+            ref_sx += w * f64::from(gx);
+            ref_sy += w * f64::from(gy);
         }
         let ref_fx = ref_sx / ref_sw;
         let ref_fy = ref_sy / ref_sw;
@@ -90,8 +90,8 @@ mod softmin_tests {
             acc.observe(gx, gy, c);
         }
         let (fx, fy) = acc.softmin_continuous();
-        assert!((fx - ref_fx).abs() < 1e-9, "fx={} ref={}", fx, ref_fx);
-        assert!((fy - ref_fy).abs() < 1e-9, "fy={} ref={}", fy, ref_fy);
+        assert!((fx - ref_fx).abs() < 1e-9, "fx={fx} ref={ref_fx}");
+        assert!((fy - ref_fy).abs() < 1e-9, "fy={fy} ref={ref_fy}");
     }
 }
 
@@ -194,7 +194,7 @@ mod hardening_tests {
         for (i, &u) in schedule.iter().enumerate() {
             update_pipe_history(&mut net, &[u], 0.1);
             let h = net.pipe_history[0];
-            assert!(h >= prev, "iter {}: history fell {} -> {}", i, prev, h);
+            assert!(h >= prev, "iter {i}: history fell {prev} -> {h}");
             if i == 0 {
                 after_first_overflow = Some(h);
             }
@@ -203,12 +203,7 @@ mod hardening_tests {
         let first = after_first_overflow.unwrap();
         assert!(first > 0.0);
         // Six quiet-or-overflow iters later it must have grown, not decayed.
-        assert!(
-            prev > first,
-            "final {} did not exceed first {}",
-            prev,
-            first
-        );
+        assert!(prev > first, "final {prev} did not exceed first {first}");
     }
 
     #[test]
@@ -278,11 +273,11 @@ mod hardening_tests {
             };
             let e0 = edge_of(0);
             let e1 = edge_of(1);
-            let gap_int =
-                net.flat_adjacency.cost_int[e0] as i64 - net.flat_adjacency.cost_int[e1] as i64;
+            let gap_int = i64::from(net.flat_adjacency.cost_int[e0])
+                - i64::from(net.flat_adjacency.cost_int[e1]);
             assert_eq!(
                 gap_int,
-                hist_to_int(0.7) as i64,
+                i64::from(hist_to_int(0.7)),
                 "table={}: edge cost_int gap {} != {}",
                 enable_table,
                 gap_int,
@@ -548,10 +543,7 @@ mod driver_hole_tests {
         for (gx, &c) in profile.iter().enumerate() {
             assert!(
                 (c - first).abs() < 1e-12,
-                "driver cost at x={} is {}, expected flat {} -- hole is closed unexpectedly",
-                gx,
-                c,
-                first
+                "driver cost at x={gx} is {c}, expected flat {first} -- hole is closed unexpectedly"
             );
         }
     }
@@ -572,21 +564,18 @@ mod driver_hole_tests {
             .0;
         assert_eq!(
             argmin, 6,
-            "driver settled at x={}, profile {:?}",
-            argmin, profile
+            "driver settled at x={argmin}, profile {profile:?}"
         );
         for w in profile[..=argmin].windows(2) {
             assert!(
                 w[1] < w[0],
-                "not decreasing up to the neighbour: {:?}",
-                profile
+                "not decreasing up to the neighbour: {profile:?}"
             );
         }
         for w in profile[argmin..].windows(2) {
             assert!(
                 w[1] > w[0],
-                "not increasing past the neighbour: {:?}",
-                profile
+                "not increasing past the neighbour: {profile:?}"
             );
         }
     }
@@ -604,9 +593,7 @@ mod driver_hole_tests {
         assert!(s1 > 0.0, "no gradient at w=1");
         assert!(
             (s4 / s1 - 4.0).abs() < 1e-9,
-            "spread {} at w=4 vs {} at w=1 is not 4x",
-            s4,
-            s1
+            "spread {s4} at w=4 vs {s1} at w=1 is not 4x"
         );
     }
 }
@@ -675,11 +662,7 @@ mod proximal_tests {
                 let charged = on[gx] - off[gx];
                 assert!(
                     (charged - expected).abs() < 1e-9,
-                    "mu={} at x={}: charged {} expected {}",
-                    mu,
-                    gx,
-                    charged,
-                    expected
+                    "mu={mu} at x={gx}: charged {charged} expected {expected}"
                 );
             }
         }
@@ -698,8 +681,7 @@ mod proximal_tests {
             .0;
         assert_eq!(
             argmin, 0,
-            "cell moved despite a huge proximal weight: {:?}",
-            p
+            "cell moved despite a huge proximal weight: {p:?}"
         );
     }
 }
@@ -833,7 +815,7 @@ mod memory_bound_tests {
                 &pool,
                 &mut usage,
                 || (),
-                |_, net_idx, _, _, solved: &mut usize, flows| {
+                |(), net_idx, _, (), solved: &mut usize, flows| {
                     *solved += 1;
                     fake_solve(net_idx, flows)
                 },

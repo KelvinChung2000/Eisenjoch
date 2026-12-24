@@ -79,7 +79,7 @@ impl BoundingBox {
 
     #[inline]
     fn hpwl(&self, cfg: &RefineCfg) -> i64 {
-        (cfg.hpwl_scale_x * (self.x1 - self.x0) + cfg.hpwl_scale_y * (self.y1 - self.y0)) as i64
+        i64::from(cfg.hpwl_scale_x * (self.x1 - self.x0) + cfg.hpwl_scale_y * (self.y1 - self.y0))
     }
 }
 

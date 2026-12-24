@@ -109,8 +109,7 @@ pub fn legalize_ring(
         let total_capacity: u32 = type_aware
             .tile_capacity
             .get(&bucket)
-            .map(|cap_map| cap_map.values().sum())
-            .unwrap_or(0);
+            .map_or(0, |cap_map| cap_map.values().sum());
         if (total_capacity as usize) < n_cells {
             // VCC_DRV/GND_DRV have no BEL bucket; the router ties them off via PIPs.
             if total_capacity == 0 {
@@ -159,8 +158,8 @@ pub fn legalize_ring(
                                 }
                                 if let Some(bucket) = grid.get(&(cx + dx, cy + dy)) {
                                     for &(bx, by) in bucket {
-                                        let ddx = (bx - tx) as f64;
-                                        let ddy = (by - ty) as f64;
+                                        let ddx = f64::from(bx - tx);
+                                        let ddy = f64::from(by - ty);
                                         let d = ddx * ddx + ddy * ddy;
                                         if d < best {
                                             best = d;
@@ -224,13 +223,12 @@ pub fn legalize_ring(
                                     if legal {
                                         legal_pick = Some((bid, i));
                                         break;
-                                    } else {
-                                        rejected_for_shared_mux += 1;
                                     }
+                                    rejected_for_shared_mux += 1;
                                 }
                                 if let Some((bid, bi)) = legal_pick {
-                                    let dist = (px as f64 - phys_x[solver_idx]).powi(2)
-                                        + (py as f64 - phys_y[solver_idx]).powi(2);
+                                    let dist = (f64::from(px) - phys_x[solver_idx]).powi(2)
+                                        + (f64::from(py) - phys_y[solver_idx]).powi(2);
                                     if best.is_none() || dist < best.as_ref().unwrap().dist_sq {
                                         best = Some(RingPick {
                                             bel: bid,
@@ -284,8 +282,7 @@ pub fn legalize_ring(
                     .design
                     .clusters
                     .get(&cell_id)
-                    .map(|cluster| cluster.constr_children.clone())
-                    .unwrap_or_default();
+                    .map_or_default(|cluster| cluster.constr_children.clone());
                 let child_bels: Vec<BelId> = children
                     .iter()
                     .filter_map(|&child_id| ctx.design.cell(child_id).bel)
@@ -314,8 +311,8 @@ pub fn legalize_ring(
                 probe_record_calls += 1;
                 registry.record(ctx, cell_id, bel_id);
 
-                let dx = bx as f64 - phys_x[solver_idx];
-                let dy = by as f64 - phys_y[solver_idx];
+                let dx = f64::from(bx) - phys_x[solver_idx];
+                let dy = f64::from(by) - phys_y[solver_idx];
                 total_displacement += dx * dx + dy * dy;
 
                 // Register children's driver wires so later cells see their occupancy.
@@ -332,17 +329,16 @@ pub fn legalize_ring(
     let n = idx_to_cell.len() as f64;
     let rms_disp = (total_displacement / n.max(1.0)).sqrt();
     let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-    eprintln!(
-        "  Legalization: {:.0}ms, rms_disp={:.2}, total_sq_disp={:.1}, shared_mux_rejects={} arch_validity_rejects={}",
-        total_ms, rms_disp, total_displacement, rejected_for_shared_mux,
-        arch_validity_rejects,
+    log::info!(
+        "  Legalization: {total_ms:.0}ms, rms_disp={rms_disp:.2}, total_sq_disp={total_displacement:.1}, shared_mux_rejects={rejected_for_shared_mux} arch_validity_rejects={arch_validity_rejects}",
     );
     let est_islegal_ns = if probe_islegal_sample_count == 0 {
         0u128
     } else {
-        (sampled_islegal_ns / probe_islegal_sample_count as u128) * probe_islegal_calls as u128
+        (sampled_islegal_ns / u128::from(probe_islegal_sample_count))
+            * u128::from(probe_islegal_calls)
     };
-    eprintln!(
+    log::info!(
         "  ring_phase_ms: prespread={} unbind={} seed={} cache={} assign_loop={} (total={}); est_islegal_ms={} prespread_used={}",
         t_prespread_ms,
         t_unbind_ms,
@@ -353,14 +349,14 @@ pub fn legalize_ring(
         est_islegal_ns / 1_000_000,
         prespread_used,
     );
-    eprintln!(
+    log::info!(
         "  ring_probe: islegal_calls={} record_calls={} avg_sampled_islegal_ns={}",
         probe_islegal_calls,
         probe_record_calls,
         if probe_islegal_sample_count == 0 {
             0
         } else {
-            sampled_islegal_ns / probe_islegal_sample_count as u128
+            sampled_islegal_ns / u128::from(probe_islegal_sample_count)
         },
     );
 

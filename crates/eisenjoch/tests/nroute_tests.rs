@@ -325,7 +325,7 @@ fn zero_criticality_cap_routes_like_timing_off(#[case] period_ps: DelayT) {
         ..TimingDrivenCfg::default()
     };
     route_baseline(&mut capped, &timing_cfg(cap));
-    assert!(routed_trees(&off) == routed_trees(&capped));
+    assert_eq!(routed_trees(&off), routed_trees(&capped));
 }
 
 #[rstest]
@@ -402,8 +402,8 @@ fn a_criticality_cap_that_weights_a_pip_past_the_edge_cost_limit_is_rejected_bef
     #[case] max_criticality: f64,
     #[case] converges: bool,
 ) {
-    match converges {
-        true => assert_eq!(
+    if converges {
+        assert_eq!(
             route_capped(max_criticality)
                 .expect("negotiation converges")
                 .iterations
@@ -411,10 +411,9 @@ fn a_criticality_cap_that_weights_a_pip_past_the_edge_cost_limit_is_rejected_bef
                 .unwrap()
                 .overused_wires,
             0
-        ),
-        false => {
-            assert!((0.999999..max_criticality).contains(&criticality_range_cap(max_criticality)))
-        }
+        );
+    } else {
+        assert!((0.999999..max_criticality).contains(&criticality_range_cap(max_criticality)));
     }
 }
 
@@ -477,9 +476,10 @@ fn subset_route_keeps_placed_estimates_on_the_other_nets() {
         .update_nets(&ctx, InterconnectStage::Routed, &routed)
         .expect("routed nets have routed delays");
     for &net in &nets {
-        let source = match routed.contains(&net) {
-            true => DelaySource::Routed,
-            false => DelaySource::Estimated,
+        let source = if routed.contains(&net) {
+            DelaySource::Routed
+        } else {
+            DelaySource::Estimated
         };
         assert_eq!(timing.delay_source(net).unwrap(), source);
     }
@@ -857,18 +857,17 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
                 .filter(|&pip| pip != arc_pip)
                 .find_map(|pip| {
                     let feeder = chipdb.pip_src_wire(pip);
-                    let feed = match is_constant(ctx, feeder) {
-                        true => Vec::new(),
-                        false => {
-                            eisenjoch::router::search::astar::uphill_search_to(
-                                ctx,
-                                &DetourModel { avoid: wire },
-                                feeder,
-                                constant_goal,
-                                eisenjoch::router::search::astar::VisitBudget::Unbounded,
-                            )
-                            .path?
-                        }
+                    let feed = if is_constant(ctx, feeder) {
+                        Vec::new()
+                    } else {
+                        eisenjoch::router::search::astar::uphill_search_to(
+                            ctx,
+                            &DetourModel { avoid: wire },
+                            feeder,
+                            constant_goal,
+                            eisenjoch::router::search::astar::VisitBudget::Unbounded,
+                        )
+                        .path?
                     };
                     let root = feed
                         .first()
@@ -1023,9 +1022,10 @@ impl eisenjoch::router::search::astar::PathCostModel for CongestedFeeder {
         1
     }
     fn wire_penalty(&self, _ctx: &Context, wire: WireId) -> DelayT {
-        match wire == self.congested {
-            true => 1_000,
-            false => 10,
+        if wire == self.congested {
+            1_000
+        } else {
+            10
         }
     }
     fn heuristic(&self, _ctx: &Context, _wire: WireId, _dst: WireId) -> PathCost {

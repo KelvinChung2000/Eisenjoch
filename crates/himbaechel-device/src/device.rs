@@ -569,7 +569,7 @@ impl Device {
     /// Fails for a [`PipKind::Undocumented`] PIP.
     pub fn configuration(&self, pip: PipId) -> Result<Vec<String>, Unsupported> {
         let data = self.pip_data(pip);
-        if data.kind == fasm_section::PipKind::Undocumented {
+        if data.kind == PipKind::Undocumented {
             return Err(self.undocumented(pip));
         }
         Ok(self

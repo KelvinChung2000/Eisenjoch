@@ -156,7 +156,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         if cost.wirelen < (95 * avg_wirelen) / 100 && cost.wirelen > 0 {
             avg_wirelen = (8 * avg_wirelen + 2 * cost.wirelen) / 10;
         } else {
-            let diam_next = diameter as f64 * (1.0 - 0.44 + r_accept);
+            let diam_next = f64::from(diameter) * (1.0 - 0.44 + r_accept);
             diameter = ((diam_next + 0.5) as i32).clamp(1, m);
             if r_accept > 0.96 {
                 temp *= 0.5;
@@ -406,8 +406,7 @@ fn try_swap_chain(
                             .design
                             .clusters
                             .get(&other_root)
-                            .map(|c| c.members.clone())
-                            .unwrap_or_default();
+                            .map_or_default(|c| c.members.clone());
                         for m in members {
                             if let Some(mb) = ctx.design.cell(m).bel {
                                 moved.entry(m).or_insert(mb);
@@ -417,7 +416,7 @@ fn try_swap_chain(
                         queue.push((other_root, new_root_bel));
                     }
                     None => {
-                        moved.entry(b).or_insert(b_bel_of(ctx, b));
+                        moved.entry(b).or_insert_with(|| b_bel_of(ctx, b));
                         if let Some(bb) = ctx.design.cell(b).bel {
                             ctx.unbind_bel(bb);
                         }
@@ -445,7 +444,7 @@ fn try_swap_chain(
                 ctx.unbind_bel(bel);
             }
         }
-        for (&cid, &bel) in moved.iter() {
+        for (&cid, &bel) in moved {
             let strength = match ctx.design.cell(cid).cluster {
                 Some(_) => PlaceStrength::Strong,
                 None => PlaceStrength::Weak,
@@ -508,7 +507,7 @@ fn accept(ctx: &mut Context, delta: f64, temp: f64) -> bool {
     if temp <= GREEDY_TEMPERATURE {
         return false;
     }
-    let r = ctx.rng_mut().rng() as f64 / 0x3fff_ffff as f64;
+    let r = f64::from(ctx.rng_mut().rng()) / f64::from(0x3fff_ffff);
     r <= (-delta / temp).exp()
 }
 

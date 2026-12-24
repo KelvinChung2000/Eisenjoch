@@ -204,9 +204,7 @@ mod tests {
 
         assert!(
             nesterov_dist < gd_dist,
-            "Nesterov ({}) should converge faster than GD ({})",
-            nesterov_dist,
-            gd_dist
+            "Nesterov ({nesterov_dist}) should converge faster than GD ({gd_dist})"
         );
     }
 

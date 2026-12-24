@@ -14,6 +14,7 @@ use eisenjoch::{
 use std::path::Path;
 
 fn main() -> Result<()> {
+    eisenjoch::logging::to_stderr();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     ensure!(
         matches!(args.len(), 3 | 5),

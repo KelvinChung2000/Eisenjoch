@@ -476,6 +476,7 @@ fn write_folded(report: &pprof::Report, out: &Path) {
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     let mode = match required("EISENJOCH_PROFILE_MODE").as_str() {
         "timing" => Mode::Timing,
         "stats" => Mode::Stats,

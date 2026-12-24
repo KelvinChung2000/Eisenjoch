@@ -390,7 +390,8 @@ fn gate_design(
         sink_nets.insert(info.users()[sink.user as usize], feed);
         registers.insert(sink, ports);
     }
-    let sink_net = |pin: CellPin, net: NetId| sink_nets.get(&pin).copied().unwrap_or(nets[&net]);
+    let sink_net =
+        |pin: CellPin, net: NetId| sink_nets.get(&pin).copied().unwrap_or_else(|| nets[&net]);
     let mut pins = FxHashMap::default();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
@@ -416,7 +417,7 @@ fn gate_design(
                 let port_net = netlist.ports()[port].bits[0];
                 match pad.dir {
                     PortDir::Input | PortDir::Inout => {
-                        netlist.add_assign(design_net, Conn::Net(port_net))?
+                        netlist.add_assign(design_net, Conn::Net(port_net))?;
                     }
                     PortDir::Output => netlist.add_assign(port_net, Conn::Net(design_net))?,
                 }

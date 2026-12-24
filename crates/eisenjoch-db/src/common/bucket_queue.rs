@@ -133,9 +133,10 @@ impl<T: Copy + Ord> BucketQueue<T> {
 }
 
 fn empty<T>(bucket: &mut Vec<T>) {
-    match bucket.capacity() > KEPT_CAPACITY {
-        true => *bucket = Vec::new(),
-        false => bucket.clear(),
+    if bucket.capacity() > KEPT_CAPACITY {
+        *bucket = Vec::new();
+    } else {
+        bucket.clear();
     }
 }
 

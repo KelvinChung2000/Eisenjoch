@@ -261,7 +261,7 @@ impl Default for OptTransPlacerCfg {
             lap_max_cells: 10000,
             init_strategy: InitStrategy::Topological,
             num_threads: solve_threads_default(),
-            legalization: "pin_access".to_string(),
+            legalization: "pin_access".to_owned(),
             max_outer_iters: 50,
             dcd_iters_per_cell: 8,
             jacobi_alpha: 1.0,

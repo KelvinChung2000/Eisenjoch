@@ -18,11 +18,10 @@ lasso = { workspace = true }
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 
 [dev-dependencies]
+eisenjoch-db = { path = ".", features = ["test-utils"] }
 himbaechel-device = { workspace = true }
 himbaechel-fixtures = { workspace = true }
 rstest = "0.28"
 
-[[test]]
-name = "routed_json"
-path = "tests/routed_json.rs"
-required-features = ["test-utils"]
+[lints]
+workspace = true

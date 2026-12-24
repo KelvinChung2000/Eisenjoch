@@ -3,7 +3,11 @@ use std::mem::offset_of;
 use indexmap::IndexSet;
 
 use super::model::{FasmSection, Feature, Lut, Pip, Setting, SettingKind, Site, Tile, TileType};
-use super::records::*;
+use super::records::{
+    BitRecord, FeatureRecord, Header, LutOutputRecord, LutRecord, OptionRecord, PinRecord,
+    PipRecord, SettingRecord, SiteRecord, TileRecord, TileTypeRecord, ABSENT, CONSTANTS,
+    DIRECTIONS, FLAGS, PIP_KINDS,
+};
 use super::{FasmSectionError, SECTION_ALIGN, SECTION_VERSION, TRAILER_MAGIC};
 use crate::chipdb::relwriter::{positions, RelWriter};
 use crate::chipdb::RelSlice;

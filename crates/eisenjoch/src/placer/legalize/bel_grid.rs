@@ -61,8 +61,8 @@ impl<'a> RingCandidates<'a> {
     /// bitwise equal and both orderings agree.
     #[inline]
     fn dist_sq(&self, x: i32, y: i32) -> f64 {
-        let dx = x as f64 - self.target_x;
-        let dy = y as f64 - self.target_y;
+        let dx = f64::from(x) - self.target_x;
+        let dy = f64::from(y) - self.target_y;
         dx * dx + dy * dy
     }
 
@@ -108,7 +108,7 @@ impl<'a> RingCandidates<'a> {
                 self.push_tile(x, cy - r);
                 self.push_tile(x, cy + r);
             }
-            for y in (cy - r + 1)..=(cy + r - 1) {
+            for y in ((cy - r + 1)..(cy + r)) {
                 self.push_tile(cx - r, y);
                 self.push_tile(cx + r, y);
             }
@@ -212,8 +212,8 @@ mod tests {
             .enumerate()
             .map(|(i, &id)| {
                 let (bx, by) = xy(id, dim);
-                let dx = bx as f64 - tx;
-                let dy = by as f64 - ty;
+                let dx = f64::from(bx) - tx;
+                let dy = f64::from(by) - ty;
                 (dx * dx + dy * dy, i, id)
             })
             .collect();

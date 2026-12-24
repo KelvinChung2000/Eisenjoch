@@ -9,8 +9,7 @@ use crate::context::Context;
 fn intern_constid(chipdb: &ChipDb, ctx: &Context, constid: i32) -> IdString {
     chipdb
         .constid_str(constid)
-        .map(|s| ctx.id(s))
-        .unwrap_or(IdString::EMPTY)
+        .map_or(IdString::EMPTY, |s| ctx.id(s))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,8 +159,8 @@ pub fn derive_rules_from_topology(ctx: &Context) -> Vec<PackingRule> {
                         },
                         rel_x: 0,
                         rel_y: 0,
-                        rel_z: usr_z as i32 - drv_z as i32,
-                        base_z: drv_z as i32,
+                        rel_z: i32::from(usr_z) - i32::from(drv_z),
+                        base_z: i32::from(drv_z),
                         is_base_rule: true,
                         is_absolute: false,
                     });
@@ -248,8 +247,8 @@ pub fn derive_rules_from_pips(ctx: &Context) -> Vec<PackingRule> {
                     },
                     rel_x: 0,
                     rel_y: 0,
-                    rel_z: usr.z() as i32 - drv.z() as i32,
-                    base_z: drv.z() as i32,
+                    rel_z: i32::from(usr.z()) - i32::from(drv.z()),
+                    base_z: i32::from(drv.z()),
                     is_base_rule: true,
                     is_absolute: false,
                 });

@@ -32,7 +32,7 @@ pub(super) struct RasterCostModel<'a> {
     pub(super) cong_weight: f32,
 }
 
-impl<'a> PathCostModel for RasterCostModel<'a> {
+impl PathCostModel for RasterCostModel<'_> {
     fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         1
     }
@@ -66,7 +66,7 @@ pub(super) mod astar_probe {
     use super::AStarExit;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-    pub struct Bucket {
+    pub(crate) struct Bucket {
         pub calls: AtomicUsize,
         pub pops: AtomicUsize,
         pub at_limit: AtomicUsize,
@@ -80,7 +80,7 @@ pub(super) mod astar_probe {
                 at_limit: AtomicUsize::new(0),
             }
         }
-        pub fn take(&self) -> (usize, usize, usize) {
+        pub(crate) fn take(&self) -> (usize, usize, usize) {
             (
                 self.calls.load(Relaxed),
                 self.pops.load(Relaxed),
@@ -89,16 +89,16 @@ pub(super) mod astar_probe {
         }
     }
 
-    pub static REACHED: Bucket = Bucket::new();
-    pub static DRAINED: Bucket = Bucket::new();
-    pub static LIMITED: Bucket = Bucket::new();
+    pub(crate) static REACHED: Bucket = Bucket::new();
+    pub(crate) static DRAINED: Bucket = Bucket::new();
+    pub(crate) static LIMITED: Bucket = Bucket::new();
 
     const AT_LIMIT_NUMERATOR: usize = 9;
     const AT_LIMIT_DENOMINATOR: usize = 10;
 
     /// `at_limit` counts searches that used at least 90% of the budget in
     /// effect, which catches a `Reached` that only just beat the cap.
-    pub fn record(exit: AStarExit, visit_count: usize, max_visits: usize) {
+    pub(crate) fn record(exit: AStarExit, visit_count: usize, max_visits: usize) {
         let b = match exit {
             AStarExit::Reached => &REACHED,
             AStarExit::HeapDrained => &DRAINED,
@@ -111,7 +111,7 @@ pub(super) mod astar_probe {
         }
     }
 
-    pub fn summary() -> String {
+    pub(crate) fn summary() -> String {
         let mut out = String::new();
         for (name, b) in [
             ("reached", &REACHED),
@@ -185,7 +185,7 @@ struct SegmentCostModel<'a> {
     target_y: i32,
 }
 
-impl<'a> PathCostModel for SegmentCostModel<'a> {
+impl PathCostModel for SegmentCostModel<'_> {
     fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
         arc_cost(ctx, arc)
     }
@@ -310,7 +310,7 @@ fn segment_astar(
         Some(dst) => result.path.map(|pips| (pips, dst)),
         None => {
             let mut best: Option<(WireId, PathCost)> = None;
-            for (&w, &(cost, pen, _, _)) in result.trace.visited.iter() {
+            for (&w, &(cost, pen, _, _)) in &result.trace.visited {
                 if !node_touches_tile(chipdb, w, target_tile) {
                     continue;
                 }
@@ -418,7 +418,7 @@ pub(super) fn segment_route(
             None => {
                 let (sx, sy) = path[start];
                 let (ex, ey) = path[end];
-                eprintln!(
+                log::info!(
                     "  seg_fail: seg {}/{} ({},{})→({},{}) len={} tiles={} is_last={}",
                     seg_idx,
                     segments.len(),

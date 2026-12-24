@@ -70,9 +70,9 @@ impl Default for Property {
 impl fmt::Display for Property {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::String(s) => write!(f, "{}", s),
-            Self::Int(v) => write!(f, "{}", v),
-            Self::BitVector(bits) => write!(f, "{}", bits),
+            Self::String(s) => write!(f, "{s}"),
+            Self::Int(v) => write!(f, "{v}"),
+            Self::BitVector(bits) => write!(f, "{bits}"),
         }
     }
 }
@@ -97,12 +97,12 @@ impl From<i64> for Property {
 
 impl From<i32> for Property {
     fn from(v: i32) -> Self {
-        Self::Int(v as i64)
+        Self::Int(i64::from(v))
     }
 }
 
 impl From<bool> for Property {
     fn from(v: bool) -> Self {
-        Self::Int(if v { 1 } else { 0 })
+        Self::Int(i64::from(v))
     }
 }

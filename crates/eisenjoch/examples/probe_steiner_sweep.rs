@@ -114,8 +114,8 @@ fn collect(ctx: &Context) -> (usize, usize, usize, usize, u64, u64, u64, u64) {
 }
 
 fn run_one(steiner: f64, chipdb_path: &str, design_path: &str) -> Report {
-    let label = format!("lambda={:.2}", steiner);
-    println!("\n========== {} ==========", label);
+    let label = format!("lambda={steiner:.2}");
+    println!("\n========== {label} ==========");
     let mut ctx = load_fresh(chipdb_path, design_path);
     let cfg = OptTransPlacerCfg {
         max_outer_iters: 50,
@@ -128,7 +128,7 @@ fn run_one(steiner: f64, chipdb_path: &str, design_path: &str) -> Report {
     let place_res = place_opt_trans(&mut ctx, &cfg);
     let place_secs = t.elapsed().as_secs_f64();
     if let Err(e) = place_res {
-        println!("{} place FAILED: {}", label, e);
+        println!("{label} place FAILED: {e}");
         return Report {
             label,
             place_secs,
@@ -146,7 +146,7 @@ fn run_one(steiner: f64, chipdb_path: &str, design_path: &str) -> Report {
         };
     }
     let hpwl = eisenjoch::metrics::total_hpwl(&ctx);
-    println!("{} placed in {:.1}s, hpwl={:.0}", label, place_secs, hpwl);
+    println!("{label} placed in {place_secs:.1}s, hpwl={hpwl:.0}");
 
     let rcfg = RasterRouterCfg {
         max_iterations: 5,
@@ -158,8 +158,8 @@ fn run_one(steiner: f64, chipdb_path: &str, design_path: &str) -> Report {
     let route_secs = t.elapsed().as_secs_f64();
     let route_ok = res.is_ok();
     match &res {
-        Ok(()) => println!("{} route OK in {:.1}s", label, route_secs),
-        Err(e) => println!("{} route ERR in {:.1}s: {}", label, route_secs, e),
+        Ok(()) => println!("{label} route OK in {route_secs:.1}s"),
+        Err(e) => println!("{label} route ERR in {route_secs:.1}s: {e}"),
     }
     let (alive, fully, partial, empty, total_wl, p50, p99, mx) = collect(&ctx);
 
@@ -181,6 +181,7 @@ fn run_one(steiner: f64, chipdb_path: &str, design_path: &str) -> Report {
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     let mut args = std::env::args().skip(1);
     let (Some(chipdb_path), Some(design_path)) = (args.next(), args.next()) else {
         eprintln!("usage: probe_steiner_sweep <chipdb.bin> <design.json>");

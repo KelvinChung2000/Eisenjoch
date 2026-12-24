@@ -52,8 +52,7 @@ fn row_demands(
                 .design
                 .clusters
                 .get(&c)
-                .map(|cl| cl.constr_children.clone())
-                .unwrap_or_default();
+                .map_or_default(|cl| cl.constr_children.clone());
             let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
             if children.is_empty() && Some(bucket) == x_input_ff {
                 let r = resources.index_of(Resource::XInput { ff: bucket })?;
@@ -270,7 +269,7 @@ fn hardness(asg: &Assignment) -> (f64, f64) {
             let row = &asg.p[asg.support.row(i)];
             let peak = row.iter().copied().fold(0.0, f64::max);
             let h: f64 = row.iter().filter(|&&q| q > 0.0).map(|&q| -q * q.ln()).sum();
-            ((peak > HARD_ROW) as usize, h)
+            (usize::from(peak > HARD_ROW), h)
         })
         .reduce(|| (0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     (hard as f64 / rows as f64, entropy / rows as f64)
@@ -388,7 +387,7 @@ fn anneal(
                     total_sweeps += s;
                 }
                 SinkhornOutcome::Exhausted { overload: o } if updates > 0 => {
-                    eprintln!(
+                    log::info!(
                         "[land_use] L{depth} stops at gamma={gamma:.3}: Sinkhorn overload {o:.4} after {} sweeps",
                         cfg.sinkhorn.max_sweeps
                     );
@@ -409,7 +408,7 @@ fn anneal(
                 / asg.support.rows() as f64;
             asg.p = next;
             let (mean_x, mean_y) = mean_position(asg);
-            eprintln!(
+            log::info!(
                 "[land_use]   L{depth} update={updates} gamma={gamma:.3} sweeps={sweeps} E={energy:.1} dP={change:.4} mean=({mean_x:.1},{mean_y:.1})"
             );
             updates += 1;
@@ -417,7 +416,7 @@ fn anneal(
         }
         let tr = Instant::now();
         let (hard, entropy) = hardness(asg);
-        eprintln!(
+        log::info!(
             "[land_use] L{depth} {}x{} step={steps} gamma={gamma:.3} inner={inner} dP={change:.4} E={energy:.1} sweeps={sweeps} overload={overload:.4} hard={hard:.3} H={entropy:.3} entries={}",
             asg.level.zw, asg.level.zh, asg.support.entries()
         );
@@ -432,7 +431,7 @@ fn anneal(
             .iter_mut()
             .for_each(|v| *v *= cfg.anneal.gamma_growth);
     }
-    eprintln!(
+    log::info!(
         "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {total_sweeps} sweeps, {} zones, {} entries at start, grad {t_grad:.2}s sinkhorn {t_sink:.2}s prune {t_rest:.2}s, {:.2}s",
         asg.level.zones(),
         entries,
@@ -458,7 +457,9 @@ fn cell_xy(
 ) -> Option<(f64, f64)> {
     match row_of(ctx, cell_row, c) {
         Some(i) => Some((x[i as usize], y[i as usize])),
-        None => ctx.cell_loc(c).map(|loc| (loc.x as f64, loc.y as f64)),
+        None => ctx
+            .cell_loc(c)
+            .map(|loc| (f64::from(loc.x), f64::from(loc.y))),
     }
 }
 
@@ -508,7 +509,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
     let mut cfg = cfg.clone();
     cfg.apply_env_overrides();
     let cfg = &cfg;
-    eprintln!("[land_use] {cfg:?}");
+    log::info!("[land_use] {cfg:?}");
     let started = Instant::now();
     ctx.reseed_rng(cfg.seed);
     let (_, rows) = init::collect_movable_cells(ctx);
@@ -541,7 +542,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         cfg.clique_max_pins,
         scale.as_ref(),
     )?;
-    eprintln!(
+    log::info!(
         "[land_use] {} rows, resources {:?}, nnz(A)={}, {:?}, setup {:.2}s",
         rows.len(),
         resources
@@ -592,7 +593,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
                     cfg.clique_max_pins,
                     Some(&scale),
                 )?;
-                eprintln!(
+                log::info!(
                     "[land_use] L{depth} timing refresh {:.2}s",
                     tt.elapsed().as_secs_f64()
                 );
@@ -603,13 +604,13 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         Ok(asg)
     })?;
     let (target_x, target_y) = argmax_targets(&asg);
-    eprintln!(
+    log::info!(
         "[land_use] global {:.2}s, target HPWL {:.0}",
         started.elapsed().as_secs_f64(),
         target_hpwl(ctx, &cell_row, &target_x, &target_y)
     );
     crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, &cfg.legalization)?;
-    eprintln!(
+    log::info!(
         "[land_use] legalised {:.2}s",
         started.elapsed().as_secs_f64()
     );

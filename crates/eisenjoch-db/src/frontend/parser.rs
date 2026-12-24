@@ -83,7 +83,7 @@ pub(crate) fn parse_netlist_value(
     design.top_module = pool.intern(top_name);
 
     parse_module(top_module, &mut design, pool, constants)
-        .with_context(|| format!("Failed to parse module '{}'", top_name))?;
+        .with_context(|| format!("Failed to parse module '{top_name}'"))?;
 
     Ok(design)
 }
@@ -111,14 +111,14 @@ fn parse_module(
     if let Some(cells) = module.get("cells").and_then(|c| c.as_object()) {
         for (cell_name, cell_json) in cells {
             parse_cell(cell_name, cell_json, design, pool, &bit_to_net, constants)
-                .with_context(|| format!("Failed to parse cell '{}'", cell_name))?;
+                .with_context(|| format!("Failed to parse cell '{cell_name}'"))?;
         }
     }
 
     if let Some(ports) = module.get("ports").and_then(|p| p.as_object()) {
         for (port_name, port_json) in ports {
             parse_top_port(port_name, port_json, design, pool, &bit_to_net, constants)
-                .with_context(|| format!("Failed to parse top-level port '{}'", port_name))?;
+                .with_context(|| format!("Failed to parse top-level port '{port_name}'"))?;
         }
     }
 
@@ -127,8 +127,7 @@ fn parse_module(
         let top_ports: rustc_hash::FxHashSet<String> = module
             .get("ports")
             .and_then(|p| p.as_object())
-            .map(|ports| ports.keys().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|ports| ports.keys().cloned().collect());
         apply_net_names(netnames, design, pool, &bit_to_net, &top_ports)?;
     }
 

@@ -21,7 +21,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     cfg.apply_env_overrides();
     let t_alg = std::time::Instant::now();
     PlacerPipeline::prepare_discrete(ctx, cfg.seed, cfg.init_strategy)?;
-    eprintln!(
+    log::info!(
         "  ALG_T prepare_discrete: {:.1}s",
         t_alg.elapsed().as_secs_f64()
     );
@@ -29,7 +29,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
 
     let target_scale = 1.0;
     let (cell_to_idx, idx_to_cell) = init::collect_movable_cells(ctx);
-    eprintln!(
+    log::info!(
         "  ALG_T collect_movable: {:.1}s",
         t_alg.elapsed().as_secs_f64()
     );
@@ -46,17 +46,17 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
 
     let mut cell_x = vec![0.0; n];
     let mut cell_y = vec![0.0; n];
-    let phys_max_x = (ctx.chipdb().width() - 1) as f64;
-    let phys_max_y = (ctx.chipdb().height() - 1) as f64;
+    let phys_max_x = f64::from(ctx.chipdb().width() - 1);
+    let phys_max_y = f64::from(ctx.chipdb().height() - 1);
     let phys_grid_w = ctx.chipdb().width() as usize;
     let phys_grid_h = ctx.chipdb().height() as usize;
     let solve_pool = ThreadPoolBuilder::new()
         .num_threads(cfg.num_threads.max(1))
         .build()
         .map_err(|e| PlacerError::PlacementFailed(format!("thread pool: {e}")))?;
-    eprintln!("  ALG_T pre_network: {:.1}s", t_alg.elapsed().as_secs_f64());
+    log::info!("  ALG_T pre_network: {:.1}s", t_alg.elapsed().as_secs_f64());
     let mut network = PipeNetwork::from_context(ctx, target_scale);
-    eprintln!("  ALG_T network: {:.2}s", t_alg.elapsed().as_secs_f64());
+    log::info!("  ALG_T network: {:.2}s", t_alg.elapsed().as_secs_f64());
 
     match cfg.init_strategy {
         super::config::InitStrategy::Centroid => {
@@ -75,8 +75,12 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     }
 
     solve_pool.install(|| {
-        cell_x.par_iter_mut().for_each(|v| *v -= network.x0 as f64);
-        cell_y.par_iter_mut().for_each(|v| *v -= network.y0 as f64);
+        cell_x
+            .par_iter_mut()
+            .for_each(|v| *v -= f64::from(network.x0));
+        cell_y
+            .par_iter_mut()
+            .for_each(|v| *v -= f64::from(network.y0));
     });
 
     let type_aware = TypeAwarePlacement::build(ctx, network.x0, network.y0);
@@ -110,10 +114,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         phys_grid_h,
     };
 
-    eprintln!(
-        "Coordinate descent mode: {} cells, scale {:.2}",
-        n, target_scale
-    );
+    log::info!("Coordinate descent mode: {n} cells, scale {target_scale:.2}");
 
     // `EISENJOCH_OT_WARMUP_STARTS`: run N short random-start DCDs and keep the
     // lowest-energy one; the energy landscape has several basins.
@@ -121,10 +122,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     let warmup_iters = crate::env::var::<usize>("EISENJOCH_OT_WARMUP_ITERS").unwrap_or(5);
 
     if warmup_starts >= 2 {
-        eprintln!(
-            "Warmup multi-start: {} candidates × {} iters",
-            warmup_starts, warmup_iters
-        );
+        log::info!("Warmup multi-start: {warmup_starts} candidates × {warmup_iters} iters");
         let mut best_energy = f64::INFINITY;
         let mut best_x = cell_x.clone();
         let mut best_y = cell_y.clone();
@@ -148,8 +146,8 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
             init::initial_placement(ctx)?;
             init::init_positions_from_bels(ctx, &idx_to_cell, &mut wx, &mut wy);
             solve_pool.install(|| {
-                wx.par_iter_mut().for_each(|v| *v -= network.x0 as f64);
-                wy.par_iter_mut().for_each(|v| *v -= network.y0 as f64);
+                wx.par_iter_mut().for_each(|v| *v -= f64::from(network.x0));
+                wy.par_iter_mut().for_each(|v| *v -= f64::from(network.y0));
             });
 
             network.reset();
@@ -164,7 +162,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
                 &warmup_cfg,
                 &dcd_inputs,
             );
-            eprintln!(
+            log::info!(
                 "  Warmup {}/{}: seed=0x{:x} energy={:.1}",
                 k + 1,
                 warmup_starts,
@@ -178,10 +176,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
             }
         }
 
-        eprintln!(
-            "Warmup selected: energy={:.1} (continuing with full DCD)",
-            best_energy
-        );
+        log::info!("Warmup selected: energy={best_energy:.1} (continuing with full DCD)");
         cell_x = best_x;
         cell_y = best_y;
         network.reset();
@@ -195,22 +190,22 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         &cfg,
         &dcd_inputs,
     );
-    eprintln!("  ALG_T dcd_done: {:.2}s", t_alg.elapsed().as_secs_f64());
+    log::info!("  ALG_T dcd_done: {:.2}s", t_alg.elapsed().as_secs_f64());
     super::coord_descent::report_collect_time();
 
     if crate::env::flag("EISENJOCH_OT_DUMP_SPAN_USAGE") {
         network.report_span_utilization("post-DCD");
     }
 
-    let phys_x: Vec<f64> = cell_x.iter().map(|x| x + network.x0 as f64).collect();
-    let phys_y: Vec<f64> = cell_y.iter().map(|y| y + network.y0 as f64).collect();
+    let phys_x: Vec<f64> = cell_x.iter().map(|x| x + f64::from(network.x0)).collect();
+    let phys_y: Vec<f64> = cell_y.iter().map(|y| y + f64::from(network.y0)).collect();
 
     // `EISENJOCH_OT_REPORT_HPWL=1`: report two wirelength passes no placement
     // decision reads; off by default so place time excludes measurement.
     let report_hpwl = crate::env::flag("EISENJOCH_OT_REPORT_HPWL");
     if report_hpwl {
         let pre_legal_hpwl = continuous_hpwl(ctx, &cell_to_idx, &phys_x, &phys_y);
-        eprintln!("Pre-legalization: HPWL={:.0}", pre_legal_hpwl);
+        log::info!("Pre-legalization: HPWL={pre_legal_hpwl:.0}");
     }
 
     if crate::env::flag("EISENJOCH_OT_DUMP_DIST") {
@@ -218,14 +213,14 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     }
 
     crate::placer::legalize::legalize(ctx, &idx_to_cell, &phys_x, &phys_y, &cfg.legalization)?;
-    eprintln!(
+    log::info!(
         "  ALG_T legalize_done: {:.2}s",
         t_alg.elapsed().as_secs_f64()
     );
 
     if crate::env::flag("EISENJOCH_OT_CHECK_ROUTABILITY") {
         let report_g = crate::placer::routability::check_routability_global(ctx);
-        eprintln!(
+        log::info!(
             "Routability (global): {} nets ({} skipped) in {:.1}ms, {} infeasible, {} inconclusive",
             report_g.n_checked,
             report_g.n_skipped,
@@ -236,7 +231,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         for inf in report_g.infeasible.iter().take(15) {
             let net = ctx.net(inf.net_id);
             let name = ctx.name_of(net.name_id());
-            eprintln!(
+            log::info!(
                 "  global-infeasible: net='{}' driver={:?} unreached={}",
                 name,
                 inf.driver_wire,
@@ -245,7 +240,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         }
 
         let report_p = crate::placer::routability::check_routability(ctx);
-        eprintln!(
+        log::info!(
             "Routability (per-pair): {} nets ({} skipped), {} pairs in {:.1}ms, {} infeasible, {} inconclusive",
             report_p.n_checked,
             report_p.n_skipped,
@@ -257,7 +252,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         for inf in report_p.infeasible.iter().take(15) {
             let net = ctx.net(inf.net_id);
             let name = ctx.name_of(net.name_id());
-            eprintln!(
+            log::info!(
                 "  perpair-infeasible: net='{}' driver={:?} unreached={}",
                 name,
                 inf.driver_wire,
@@ -291,7 +286,7 @@ const OCCUPANCY_BINS: usize = 8;
 fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64) {
     let n = x.len();
     if n == 0 {
-        eprintln!("[dist {}] empty", stage);
+        log::info!("[dist {stage}] empty");
         return;
     }
     let nf = n as f64;
@@ -333,16 +328,16 @@ fn report_distribution(stage: &str, x: &[f64], y: &[f64], max_x: f64, max_y: f64
             near_centroid += 1;
         }
     }
-    eprintln!(
+    log::info!(
         "[dist {}] n={} centroid=({:.1},{:.1}) std=({:.2},{:.2}) bbox=({:.0},{:.0})-({:.0},{:.0}) piled<=1tile={:.1}%",
         stage, n, mean_x, mean_y, var_x.sqrt(), var_y.sqrt(),
         observed_min_x, observed_min_y, observed_max_x, observed_max_y,
-        100.0 * near_centroid as f64 / nf,
+        100.0 * f64::from(near_centroid) / nf,
     );
-    eprintln!("[dist {}] 8x8 occupancy (row top->bottom):", stage);
+    log::info!("[dist {stage}] 8x8 occupancy (row top->bottom):");
     for row in (0..OCCUPANCY_BINS).rev() {
-        let line: Vec<String> = bins[row].iter().map(|c| format!("{:>6}", c)).collect();
-        eprintln!("  {}", line.join(" "));
+        let line: Vec<String> = bins[row].iter().map(|c| format!("{c:>6}")).collect();
+        log::info!("  {}", line.join(" "));
     }
 }
 
@@ -386,8 +381,8 @@ fn continuous_hpwl(
                 if let Some(root_id) = cell.cluster {
                     if root_id != cid {
                         if let Some(&ridx) = cell_to_idx.get(&root_id) {
-                            let x = phys_x[ridx] + cell.constr_x as f64;
-                            let y = phys_y[ridx] + cell.constr_y as f64;
+                            let x = phys_x[ridx] + f64::from(cell.constr_x);
+                            let y = phys_y[ridx] + f64::from(cell.constr_y);
                             min_x = min_x.min(x);
                             max_x = max_x.max(x);
                             min_y = min_y.min(y);
@@ -397,10 +392,10 @@ fn continuous_hpwl(
                     }
                 }
                 if let Some(loc) = ctx.cell_loc(cid) {
-                    min_x = min_x.min(loc.x as f64);
-                    max_x = max_x.max(loc.x as f64);
-                    min_y = min_y.min(loc.y as f64);
-                    max_y = max_y.max(loc.y as f64);
+                    min_x = min_x.min(f64::from(loc.x));
+                    max_x = max_x.max(f64::from(loc.x));
+                    min_y = min_y.min(f64::from(loc.y));
+                    max_y = max_y.max(f64::from(loc.y));
                 }
             };
 

@@ -4,14 +4,14 @@ use eisenjoch_db::chipdb::{BelId, PipId, WireId};
 use eisenjoch_db::common::{IdStringPool, PlaceStrength};
 use eisenjoch_db::netlist::*;
 
-#[allow(non_snake_case)]
-fn CellIdx(raw: u32) -> eisenjoch_db::netlist::CellId {
-    eisenjoch_db::netlist::CellId::from_raw(raw)
+#[expect(non_snake_case)]
+fn CellIdx(raw: u32) -> CellId {
+    CellId::from_raw(raw)
 }
 
-#[allow(non_snake_case)]
-fn NetIdx(raw: u32) -> eisenjoch_db::netlist::NetId {
-    eisenjoch_db::netlist::NetId::from_raw(raw)
+#[expect(non_snake_case)]
+fn NetIdx(raw: u32) -> NetId {
+    NetId::from_raw(raw)
 }
 
 fn make_pool() -> IdStringPool {
@@ -95,7 +95,7 @@ fn net_idx_copy_semantics() {
 #[test]
 fn cell_idx_debug() {
     let idx = CellId::from_raw(42);
-    let s = format!("{:?}", idx);
+    let s = format!("{idx:?}");
     assert!(s.contains("CellId"));
     assert!(s.contains("42"));
 }
@@ -103,7 +103,7 @@ fn cell_idx_debug() {
 #[test]
 fn net_idx_debug() {
     let idx = NetId::from_raw(99);
-    let s = format!("{:?}", idx);
+    let s = format!("{idx:?}");
     assert!(s.contains("NetId"));
     assert!(s.contains("99"));
 }
@@ -209,11 +209,11 @@ fn cell_info_attrs_and_params() {
 
     let key = pool.intern("INIT");
     ci.params.insert(key, Property::bit_vector("1010"));
-    assert_eq!(ci.params.get(&key).unwrap().as_int(), Some(0b1010));
+    assert_eq!(ci.params[&key].as_int(), Some(0b1010));
 
     let attr_key = pool.intern("LOC");
     ci.attrs.insert(attr_key, Property::string("SLICE_X0Y0"));
-    assert_eq!(ci.attrs.get(&attr_key).unwrap().as_str(), "SLICE_X0Y0");
+    assert_eq!(ci.attrs[&attr_key].as_str(), "SLICE_X0Y0");
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn net_info_routing_tree() {
     );
 
     assert_eq!(ni.wires.len(), 1);
-    let pm = ni.wires.get(&wire).unwrap();
+    let pm = &ni.wires[&wire];
     assert_eq!(pm.pip, Some(pip));
     assert_eq!(pm.strength, PlaceStrength::Placer);
 }
@@ -296,7 +296,7 @@ fn pip_map_clone() {
         pip: Some(PipId::new(1, 2)),
         strength: PlaceStrength::Fixed,
     };
-    let pm2 = pm.clone();
+    let pm2 = pm;
     assert_eq!(pm2.pip, Some(PipId::new(1, 2)));
     assert_eq!(pm2.strength, PlaceStrength::Fixed);
 }
@@ -659,7 +659,7 @@ fn design_routing_tree_multiple_wires() {
     assert_eq!(d.net(net_idx).wires.len(), 5);
 
     let wire3 = WireId::new(0, 3);
-    let pm = d.net(net_idx).wires.get(&wire3).unwrap();
+    let pm = &d.net(net_idx).wires[&wire3];
     assert_eq!(pm.pip, Some(PipId::new(0, 103)));
 }
 
@@ -675,7 +675,7 @@ fn design_hierarchy() {
     d.hierarchy.insert(top_name, hc);
 
     assert_eq!(d.hierarchy.len(), 1);
-    assert_eq!(d.hierarchy.get(&top_name).unwrap().name, top_name);
+    assert_eq!(d.hierarchy[&top_name].name, top_name);
 }
 
 #[test]
@@ -693,7 +693,7 @@ fn design_cluster_aggregate() {
     let cluster = d
         .clusters
         .entry(root_idx)
-        .or_insert_with(|| eisenjoch_db::netlist::Cluster::new(root_idx));
+        .or_insert_with(|| Cluster::new(root_idx));
     cluster.add_member(child1_idx);
     cluster.add_member(child2_idx);
 
@@ -705,7 +705,7 @@ fn design_cluster_aggregate() {
     assert_eq!(d.cell(child1_idx).cluster, Some(root_idx));
     assert_eq!(d.cell(child2_idx).cluster, Some(root_idx));
 
-    let cluster = d.clusters.get(&root_idx).unwrap();
+    let cluster = &d.clusters[&root_idx];
     assert_eq!(cluster.members.len(), 3);
     assert_eq!(cluster.ports.len(), 1);
     assert_eq!(cluster.ports[0].2, 1);
@@ -793,8 +793,8 @@ fn design_large_scale_add() {
 
     let n = 1000;
     for i in 0..n {
-        let cname = pool.intern(&format!("cell_{}", i));
-        let nname = pool.intern(&format!("net_{}", i));
+        let cname = pool.intern(&format!("cell_{i}"));
+        let nname = pool.intern(&format!("net_{i}"));
         let cidx = d.add_cell(cname, pool.intern("LUT6"));
         let nidx = d.add_net(nname);
         assert_eq!(cidx, CellIdx(i as u32));
@@ -823,7 +823,7 @@ fn net_attrs() {
     d.net_edit(idx)
         .set_attr(key, Property::string("module.v:42"));
 
-    assert_eq!(d.net(idx).attrs.get(&key).unwrap().as_str(), "module.v:42");
+    assert_eq!(d.net(idx).attrs[&key].as_str(), "module.v:42");
 }
 
 #[test]
@@ -864,7 +864,7 @@ fn net_multiple_wire_routing() {
     assert_eq!(d.net(idx).wires.len(), 5);
 
     for (wire, pip) in &entries {
-        let pm = d.net(idx).wires.get(wire).unwrap();
+        let pm = &d.net(idx).wires[wire];
         assert_eq!(pm.pip, Some(*pip));
     }
 }

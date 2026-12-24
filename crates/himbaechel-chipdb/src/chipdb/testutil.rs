@@ -6,7 +6,11 @@ use indexmap::IndexSet;
 use zerocopy::{transmute, FromZeros};
 
 use super::fabric::{int, intern, write_ids, write_root};
-use super::pod::*;
+use super::pod::{
+    BelDataPod, BelPinPod, BelPinRefPod, CellPinCombArcPod, CellPinTimingPod, CellTimingPod,
+    ChipInfoPod, NodeTimingPod, PackageInfoPod, PadInfoPod, PipDataPod, PipTimingPod,
+    SpeedGradePod, TileInstPod, TileRoutingShapePod, TileTypePod, TileWireDataPod, TimingValue,
+};
 use super::relwriter::{RelRangeError, RelWriter};
 use super::FormatVersion;
 use crate::netlist::PortType;

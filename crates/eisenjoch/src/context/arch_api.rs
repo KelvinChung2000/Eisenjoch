@@ -159,7 +159,7 @@ impl Context {
     /// `getDelayNS`. Stays `f64` like nextpnr's `double`, since the placers feed it into `exp`.
     #[inline]
     pub fn delay_ns(&self, delay: DelayT) -> f64 {
-        delay as f64 / 1000.0
+        f64::from(delay) / 1000.0
     }
 
     /// `predictArcDelay`; 0 when either end is unplaced, as in nextpnr.

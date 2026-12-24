@@ -1,0 +1,15 @@
+id: rust-no-comments
+language: Rust
+severity: error
+message: Plain comments are not allowed.
+note: Say it with a name, a type or an assertion. Put the rationale in the commit message. Only `///` and `//!` docs, lint directives and SPDX lines are exempt.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  not:
+    any:
+      - regex: '^//[/!]'
+      - regex: '^/\*[*!]'
+      - regex: '^// (SPDX|CHECK|RUN:)'
+      - regex: '^// SAFETY: '

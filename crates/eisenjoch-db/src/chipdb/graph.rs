@@ -442,9 +442,10 @@ impl RoutingGraph {
                     let root = chipdb.canonical_wire(wire);
                     roots.root_of_wire.push(number(root));
                     if root == wire {
-                        match has_arcs(wire) {
-                            true => roots.connected.push(wire),
-                            false => roots.isolated.push(wire),
+                        if has_arcs(wire) {
+                            roots.connected.push(wire);
+                        } else {
+                            roots.isolated.push(wire);
                         }
                     }
                 }

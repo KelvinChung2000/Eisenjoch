@@ -699,7 +699,7 @@ impl Frontier {
         let scratch = self.scratch_mut();
         field.earn();
         let cap = field.advance(ctx, 1, least_key, |node, distance| {
-            scratch.promote(node, distance)
+            scratch.promote(node, distance);
         });
         if cap <= potential.cap {
             return false;

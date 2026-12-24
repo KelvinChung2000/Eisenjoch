@@ -25,8 +25,8 @@ fn scatter_bilinear_tile(
     let y0 = y.floor() as i32;
     let x1 = (x0 + 1).min(grid_w as i32 - 1);
     let y1 = (y0 + 1).min(grid_h as i32 - 1);
-    let fx = x - x0 as f64;
-    let fy = y - y0 as f64;
+    let fx = x - f64::from(x0);
+    let fy = y - f64::from(y0);
 
     let w00 = (1.0 - fx) * (1.0 - fy);
     let w10 = fx * (1.0 - fy);
@@ -90,13 +90,13 @@ impl TypeAwarePlacement {
                 *total_tile_pin_capacity.entry((vx, vy)).or_insert(0) += bel_pin_count;
             }
 
-            let mut xs: Vec<f64> = xs_set.into_iter().map(|x| x as f64).collect();
+            let mut xs: Vec<f64> = xs_set.into_iter().map(|x| f64::from(x)).collect();
             xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
             valid_xs.insert(ct, xs);
 
             let mut ys_map: FxHashMap<i32, Vec<f64>> = FxHashMap::default();
             for (x, ys_set) in ys_per_x {
-                let mut ys: Vec<f64> = ys_set.into_iter().map(|y| y as f64).collect();
+                let mut ys: Vec<f64> = ys_set.into_iter().map(|y| f64::from(y)).collect();
                 ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 ys_map.insert(x, ys);
             }
@@ -105,16 +105,16 @@ impl TypeAwarePlacement {
 
         let n_types = cell_types_present.len();
         for ct in &cell_types_present {
-            let n_pos = valid_xs.get(ct).map(|v| v.len()).unwrap_or(0);
-            let n_bels: u32 = tile_capacity.get(ct).map(|m| m.values().sum()).unwrap_or(0);
-            eprintln!(
+            let n_pos = valid_xs.get(ct).map_or(0, |v| v.len());
+            let n_bels: u32 = tile_capacity.get(ct).map_or(0, |m| m.values().sum());
+            log::info!(
                 "  type {}: {} valid columns, {} total BELs",
                 ctx.name_of(*ct),
                 n_pos,
                 n_bels,
             );
         }
-        eprintln!("TypeAwarePlacement: {} cell types", n_types);
+        log::info!("TypeAwarePlacement: {n_types} cell types");
 
         Self {
             valid_xs,
@@ -201,9 +201,8 @@ impl TypeAwarePlacement {
         }
 
         for (bucket, tile_counts) in &type_tile_count {
-            let cap_map = match self.tile_pin_capacity.get(bucket) {
-                Some(m) => m,
-                None => continue,
+            let Some(cap_map) = self.tile_pin_capacity.get(bucket) else {
+                continue;
             };
             for (&(tx, ty), &count) in tile_counts {
                 let cap = cap_map.get(&(tx, ty)).copied().unwrap_or(0);
@@ -211,9 +210,9 @@ impl TypeAwarePlacement {
                     // Legalization snaps these cells to valid tiles; not overflow.
                     continue;
                 }
-                let ratio = count / cap as f64;
+                let ratio = count / f64::from(cap);
                 max_overflow = max_overflow.max(ratio);
-                if count > cap as f64 {
+                if count > f64::from(cap) {
                     n_over += 1;
                     overflow_excess += ratio - 1.0;
                 }

@@ -84,7 +84,7 @@ impl SparseSystemBuilder {
                 error @ (CgError::NonPositiveDefiniteOperator
                 | CgError::NonPositiveDefinitePreconditioner),
             ) => {
-                eprintln!("CG ERROR: {error:?} detected!");
+                log::info!("CG ERROR: {error:?} detected!");
                 0
             }
         }

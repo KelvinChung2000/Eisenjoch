@@ -219,7 +219,7 @@ fn delay_pair_copy() {
 #[test]
 fn delay_pair_debug() {
     let dp = DelayPair::new(100, 200);
-    let s = format!("{:?}", dp);
+    let s = format!("{dp:?}");
     assert!(s.contains("min=100"));
     assert!(s.contains("max=200"));
 }
@@ -227,13 +227,13 @@ fn delay_pair_debug() {
 #[test]
 fn delay_pair_display_uniform() {
     let dp = DelayPair::uniform(100);
-    assert_eq!(format!("{}", dp), "100ps");
+    assert_eq!(format!("{dp}"), "100ps");
 }
 
 #[test]
 fn delay_pair_display_range() {
     let dp = DelayPair::new(100, 200);
-    assert_eq!(format!("{}", dp), "100-200ps");
+    assert_eq!(format!("{dp}"), "100-200ps");
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn delay_quad_copy() {
 #[test]
 fn delay_quad_debug() {
     let dq = DelayQuad::uniform(100);
-    let s = format!("{:?}", dq);
+    let s = format!("{dq:?}");
     assert!(s.contains("DelayQuad"));
     assert!(s.contains("rise"));
     assert!(s.contains("fall"));
@@ -410,13 +410,13 @@ fn manhattan_distance_negative_coords() {
 #[test]
 fn loc_debug_format() {
     let loc = Loc::new(1, 2, 3);
-    assert_eq!(format!("{:?}", loc), "Loc(1, 2, 3)");
+    assert_eq!(format!("{loc:?}"), "Loc(1, 2, 3)");
 }
 
 #[test]
 fn loc_display_format() {
     let loc = Loc::new(1, 2, 3);
-    assert_eq!(format!("{}", loc), "(1, 2, 3)");
+    assert_eq!(format!("{loc}"), "(1, 2, 3)");
 }
 
 #[test]
@@ -720,13 +720,13 @@ fn id_string_hashing() {
 #[test]
 fn id_string_debug() {
     let id = IdString(42);
-    assert_eq!(format!("{:?}", id), "IdString(42)");
+    assert_eq!(format!("{id:?}"), "IdString(42)");
 }
 
 #[test]
 fn pool_debug() {
     let pool = IdStringPool::new();
-    let debug = format!("{:?}", pool);
+    let debug = format!("{pool:?}");
     assert!(debug.contains("IdStringPool"));
     assert!(debug.contains("count"));
 }
@@ -742,7 +742,7 @@ fn thread_safety() {
     for i in 0..10 {
         let pool = Arc::clone(&pool);
         handles.push(thread::spawn(move || {
-            let s = format!("string_{}", i);
+            let s = format!("string_{i}");
             let id = pool.intern(&s);
             assert!(!id.is_empty());
             assert_eq!(pool.lookup(id), Some(s.as_str()));
@@ -856,19 +856,19 @@ fn property_default_is_empty_string() {
 #[test]
 fn display_string() {
     let p = Property::string("test");
-    assert_eq!(format!("{}", p), "test");
+    assert_eq!(format!("{p}"), "test");
 }
 
 #[test]
 fn display_int() {
     let p = Property::int(-5);
-    assert_eq!(format!("{}", p), "-5");
+    assert_eq!(format!("{p}"), "-5");
 }
 
 #[test]
 fn display_bit_vector() {
     let p = Property::bit_vector("1100");
-    assert_eq!(format!("{}", p), "1100");
+    assert_eq!(format!("{p}"), "1100");
 }
 
 #[test]

@@ -21,11 +21,11 @@ static COLLECT_NS: AtomicU64 = AtomicU64::new(0);
 static LINE_NS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn report_collect_time() {
-    eprintln!(
+    log::info!(
         "  ALG_T collect_net_infos_total: {:.2}s",
         COLLECT_NS.load(AtomicOrdering::Relaxed) as f64 / 1e9
     );
-    eprintln!(
+    log::info!(
         "  ALG_T line_estimate_total: {:.2}s",
         LINE_NS.load(AtomicOrdering::Relaxed) as f64 / 1e9
     );
@@ -120,14 +120,14 @@ fn snap_invalid_starts_to_bels(
             panic!("cell {cell_id:?} starts DCD on an invalid tile with no bound BEL")
         });
         let loc = ctx.bel(bel).loc();
-        cell_x[i] = (loc.x - network.x0) as f64;
-        cell_y[i] = (loc.y - network.y0) as f64;
+        cell_x[i] = f64::from(loc.x - network.x0);
+        cell_y[i] = f64::from(loc.y - network.y0);
         n_snapped += 1;
     }
     n_snapped
 }
 
-pub fn run_inner_outer(
+pub(super) fn run_inner_outer(
     ctx: &mut Context,
     cell_x: &mut [f64],
     cell_y: &mut [f64],
@@ -163,7 +163,7 @@ pub fn run_inner_outer(
     let validity = &validity;
     let n_snapped =
         snap_invalid_starts_to_bels(ctx, idx_to_cell, validity, network, cell_x, cell_y);
-    eprintln!("DCD start: {n_snapped} cells moved from an invalid tile to their bound BEL");
+    log::info!("DCD start: {n_snapped} cells moved from an invalid tile to their bound BEL");
 
     let mut mux_tracker = MuxSlotTracker::build(ctx, idx_to_cell, network.x0, network.y0);
     {
@@ -179,31 +179,35 @@ pub fn run_inner_outer(
     }
     mux_tracker.report("post-seed");
     if diag_ctx.enabled {
-        eprintln!(
+        log::info!(
             "DCD diag: instrumentation ON, output dir $TMPDIR/eisenjoch_ot_diag (or $EISENJOCH_OT_DIAG_DIR)"
         );
     }
 
-    eprintln!(
+    log::info!(
         "DCD placer: {} cells, {} nodes, outer_iters={}, dcd_iters_per_cell={}, graph_model={:?}",
-        n, n_nodes, max_iter, cfg.dcd_iters_per_cell, cfg.graph_model,
+        n,
+        n_nodes,
+        max_iter,
+        cfg.dcd_iters_per_cell,
+        cfg.graph_model,
     );
     report_static_memory(network, validity);
     if cfg.softmin_enabled {
-        eprintln!(
+        log::info!(
             "Softmin position update: enabled, theta {:.3} -> {:.3} (anneal over {} iters)",
-            cfg.softmin_theta_start, cfg.softmin_theta_end, max_iter,
+            cfg.softmin_theta_start,
+            cfg.softmin_theta_end,
+            max_iter,
         );
     } else {
-        eprintln!("Softmin position update: disabled (hard argmin commit)");
+        log::info!("Softmin position update: disabled (hard argmin commit)");
     }
 
     // Continuation method: take the converged state instead of rolling back to
     // a best iterate. Stop once average per-cell displacement stays below
     // `EISENJOCH_OT_DISP_TOL` tiles for `EISENJOCH_OT_DISP_STALL` iterations.
-    let disp_tol = crate::env::var::<f64>("EISENJOCH_OT_DISP_TOL")
-        .map(|v| v.max(0.0))
-        .unwrap_or(0.5);
+    let disp_tol = crate::env::var::<f64>("EISENJOCH_OT_DISP_TOL").map_or(0.5, |v| v.max(0.0));
     let max_disp_stalls = crate::env::var::<usize>("EISENJOCH_OT_DISP_STALL").unwrap_or(3);
     let mut disp_stalls = 0usize;
     let mut finish_annealing = false;
@@ -218,7 +222,7 @@ pub fn run_inner_outer(
     let named_nets = NameFilteredNets::new(ctx, alive_net_ids, cfg);
     let mut netinfo_buf: Vec<NetInfo> = Vec::new();
     let mut post_netinfo_buf: Vec<NetInfo> = Vec::new();
-    eprintln!(
+    log::info!(
         "  ALG_T dcd_setup_done: {:.2}s (pre-loop)",
         t_dcd_entry.elapsed().as_secs_f64()
     );
@@ -275,12 +279,11 @@ pub fn run_inner_outer(
             };
         let n_skipped = skip_mask
             .as_ref()
-            .map(|m| m.iter().filter(|b| **b).count())
-            .unwrap_or(0);
+            .map_or(0, |m| m.iter().filter(|b| **b).count());
 
         let t_refresh = std::time::Instant::now();
         if set_analytic_phase(outer) {
-            eprintln!(
+            log::info!(
                 "    analytic_phase[outer={}]: solve skipped, k={}",
                 outer,
                 analytic_k_seed()
@@ -298,7 +301,7 @@ pub fn run_inner_outer(
         } else {
             None
         };
-        eprintln!(
+        log::info!(
             "PHASE_MARK outer={} enter=pre_solve rss={:.0}MB",
             outer,
             process_rss_kb() as f64 / 1024.0
@@ -317,7 +320,7 @@ pub fn run_inner_outer(
             displacement_table.as_ref(),
         );
         if crate::env::flag("EISENJOCH_OT_DETERMINISM") {
-            eprintln!(
+            log::info!(
                 "    determinism_pre[outer={}]: pos_in={:016x} dist={:016x} energy={:.17e}",
                 outer,
                 positions_hash(cell_x, cell_y),
@@ -327,7 +330,7 @@ pub fn run_inner_outer(
         }
         let pre_refresh_ms = t_refresh.elapsed().as_millis();
         let (entries_pre, capacity_pre, est_pre) = dist_cache.memory_stats();
-        eprintln!(
+        log::info!(
             "    rss_probe[outer={}]: pre_refresh_rss={:.0}MB post_pre_solve_rss={:.0}MB cache_entries={} cache_cap={} cache_est_mb={:.0}",
             outer,
             rss_before_pre_solve as f64 / 1024.0,
@@ -373,14 +376,14 @@ pub fn run_inner_outer(
         }
 
         if crate::env::flag("EISENJOCH_OT_DETERMINISM") {
-            eprintln!(
+            log::info!(
                 "    det_presweep[outer={}]: pos={:016x}",
                 outer,
                 positions_hash(cell_x, cell_y)
             );
         }
         diag_ctx.sweep_begin(n, outer);
-        eprintln!(
+        log::info!(
             "PHASE_MARK outer={} enter=dcd_sweep rss={:.0}MB",
             outer,
             process_rss_kb() as f64 / 1024.0
@@ -439,7 +442,7 @@ pub fn run_inner_outer(
                 let pyr_ms = t_pyr.elapsed().as_millis();
                 if want_perf {
                     let bytes: usize = pyramids.iter().map(|p| p.heap_bytes()).sum();
-                    eprintln!(
+                    log::info!(
                         "    bb_pyramid_build: {}ms, {} nets, {:.1} MB",
                         pyr_ms,
                         pyramids.len(),
@@ -493,7 +496,7 @@ pub fn run_inner_outer(
                 let threshold = crate::env::var::<usize>("EISENJOCH_OT_COLOR_FANOUT").unwrap_or(16);
                 let coloring = build_cell_coloring(&net_infos, &cell_net_map, n, threshold);
                 if outer == 0 {
-                    eprintln!(
+                    log::info!(
                         "    ColoredGS: C={} colors (fanout_threshold={}, {} high-fanout nets excluded)",
                         coloring.num_colors, threshold, coloring.n_high_fanout_excluded,
                     );
@@ -515,14 +518,14 @@ pub fn run_inner_outer(
             }
         };
         if crate::env::flag("EISENJOCH_OT_DETERMINISM") {
-            eprintln!(
+            log::info!(
                 "    det_postsweep[outer={}]: pos={:016x} moved={}",
                 outer,
                 positions_hash(cell_x, cell_y),
                 moved
             );
         }
-        eprintln!(
+        log::info!(
             "PHASE_MARK outer={} leave=dcd_sweep rss={:.0}MB",
             outer,
             process_rss_kb() as f64 / 1024.0
@@ -531,7 +534,7 @@ pub fn run_inner_outer(
 
         analytic::clamp_positions(cell_x, cell_y, phys_max_x, phys_max_y);
 
-        eprintln!(
+        log::info!(
             "PHASE_MARK outer={} enter=post_refresh rss={:.0}MB",
             outer,
             process_rss_kb() as f64 / 1024.0
@@ -584,7 +587,7 @@ pub fn run_inner_outer(
             report_post_solve_diag(outer, &post_solve);
             apply_usage_for_next_iter(network, &post_solve.edge_usage, cfg, solve_pool);
             let refresh_ms = pre_refresh_ms + t_post_refresh.elapsed().as_millis();
-            eprintln!(
+            log::info!(
                 "    rss_probe[outer={}]: pre_post_solve={:.0}MB post_post_solve={:.0}MB after_apply={:.0}MB",
                 outer,
                 rss_before_post as f64 / 1024.0,
@@ -593,7 +596,7 @@ pub fn run_inner_outer(
             );
 
             if crate::env::flag("EISENJOCH_OT_DETERMINISM") {
-                eprintln!(
+                log::info!(
                     "    determinism[outer={}]: pos={:016x} usage={:016x} cost={:016x} energy={:.17e}",
                     outer,
                     positions_hash(cell_x, cell_y),
@@ -653,7 +656,7 @@ pub fn run_inner_outer(
         let d_energy = prev_state.map_or(0.0, |prev| state.energy - prev.energy);
         let d_friction = prev_state.map_or(0.0, |prev| state.friction - prev.friction);
         if !mux_tracker.is_legal() {
-            mux_tracker.report(&format!("sweep {} LEAK", outer));
+            mux_tracker.report(&format!("sweep {outer} LEAK"));
         }
 
         // Next iteration's `evaluate_cell_at` reads the drained pressure. The
@@ -734,7 +737,7 @@ pub fn run_inner_outer(
             }
         }
 
-        eprintln!(
+        log::info!(
             "  DCD {:3}: nets={} line={:.0} energy={:.3} dE={:+.3} friction={:.1} bins={:.1}x({}) excess={:.1} moved={} disp={:.3} solves={} skip={} pops={} theta={:.3} refresh={}ms dcd={}ms total={}ms",
             outer,
             post_net_infos.len(),
@@ -757,7 +760,7 @@ pub fn run_inner_outer(
         );
 
         let (entries, capacity, est_bytes) = dist_cache.memory_stats();
-        eprintln!(
+        log::info!(
             "    cache_stats: entries={} capacity={} est_mb={:.0} rss_mb={:.0}",
             entries,
             capacity,
@@ -783,13 +786,12 @@ pub fn run_inner_outer(
             continue;
         }
         if moved == 0 {
-            eprintln!("  DCD converged: no cells moved in iteration {}", outer);
+            log::info!("  DCD converged: no cells moved in iteration {outer}");
             break;
         }
         if disp_stalls >= max_disp_stalls {
-            eprintln!(
-                "  DCD converged: avg per-cell displacement < {:.3} tile for {} iters",
-                disp_tol, disp_stalls,
+            log::info!(
+                "  DCD converged: avg per-cell displacement < {disp_tol:.3} tile for {disp_stalls} iters",
             );
             break;
         }
@@ -805,7 +807,7 @@ pub fn run_inner_outer(
         n_overflow: 0,
         overflow_excess: 0.0,
     });
-    eprintln!(
+    log::info!(
         "DCD done: energy={:.3} line={:.0} friction={:.1} bins={:.1}x({}) excess={:.1}",
         final_state.energy,
         final_state.line,
@@ -814,7 +816,7 @@ pub fn run_inner_outer(
         final_state.n_overflow,
         final_state.overflow_excess,
     );
-    eprintln!(
+    log::info!(
         "MuxSlotTracker: {} commit rejections over entire DCD",
         mux_tracker.rejected(),
     );
@@ -878,13 +880,13 @@ fn positions_hash(cell_x: &[f64], cell_y: &[f64]) -> u64 {
 
 fn dist_cache_hash(dist_cache: &DistCache) -> u64 {
     let mut h_dist: u64 = 0;
-    for row in dist_cache.rows.iter() {
+    for row in &dist_cache.rows {
         // Order-independent per row so hashmap traversal order cannot
         // colour the result.
         let mut r: u64 = 0;
-        for (k, v) in row.iter() {
+        for (k, v) in row {
             r = r.wrapping_add(
-                (*k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (v.to_bits() as u64),
+                u64::from(*k).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(v.to_bits()),
             );
         }
         h_dist = h_dist.rotate_left(5).wrapping_add(r);
@@ -934,7 +936,7 @@ fn report_static_memory(network: &PipeNetwork, validity: &CellValidityMask) {
         + network.span_cost_table.pipe_entry.capacity() * 4
         + network.span_cost_table.costs.capacity() * 8
         + network.span_cost_table.costs_int.capacity() * 4;
-    eprintln!(
+    log::info!(
         "MEM_STATIC: pipes={:.0}MB nodes={:.0}MB adjacency={:.0}MB pipe_cost_vecs={:.0}MB validity_mask={:.0}MB n_pipes={} n_edges={} rss={:.0}MB",
         mb(pipes_b), mb(nodes_b), mb(adj_b), mb(costvecs_b),
         mb(validity.heap_bytes()),
@@ -955,14 +957,14 @@ fn report_cell_tile_types(ctx: &Context, network: &PipeNetwork, cell_x: &[f64], 
         let fx = fx.clamp(0, ctx.chipdb().width() - 1);
         let fy = fy.clamp(0, ctx.chipdb().height() - 1);
         let tile = ctx.chipdb().tile_by_xy(fx, fy);
-        let name = ctx.chipdb().tile_type_name(tile).to_string();
+        let name = ctx.chipdb().tile_type_name(tile).to_owned();
         *by_tt.entry(name).or_insert(0) += 1;
     }
     let mut items: Vec<_> = by_tt.into_iter().collect();
     items.sort_by_key(|item| std::cmp::Reverse(item.1));
-    eprintln!("  Cell placement by tile type (iter 0, {} cells):", n);
+    log::info!("  Cell placement by tile type (iter 0, {n} cells):");
     for (name, cnt) in items.iter().take(15) {
-        eprintln!("    {}: {}", name, cnt);
+        log::info!("    {name}: {cnt}");
     }
 }
 
@@ -1006,8 +1008,8 @@ fn straight_cost(network: &PipeNetwork, src: usize, dst: usize) -> Option<f64> {
             if prog <= 0 {
                 continue;
             }
-            let cost = adj.cost_f[k] as f64;
-            let rate = cost / prog as f64;
+            let cost = f64::from(adj.cost_f[k]);
+            let rate = cost / f64::from(prog);
             if best.is_none_or(|(br, _, _)| rate < br) {
                 best = Some((rate, cost, nb));
             }
@@ -1060,7 +1062,7 @@ fn report_hpwl_check(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &
                 mxy = node.tile_y;
             }
         }
-        let hpwl = (mxx - mnx) as f64 + (mxy - mny) as f64;
+        let hpwl = f64::from(mxx - mnx) + f64::from(mxy - mny);
         // Closed-form control: the star sum priced as pure Manhattan plus
         // greedy span hops. At exp=1.0, `star` exceeds `manh` only through
         // switch-matrix cost or a detour around congestion.
@@ -1089,7 +1091,7 @@ fn report_hpwl_check(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &
             if let Some((sx, sy)) = driver_xy {
                 let n = &network.nodes[pin.node];
                 let (dx, dy) = ((n.tile_x - sx).abs(), (n.tile_y - sy).abs());
-                manh += (dx + dy) as f64;
+                manh += f64::from(dx + dy);
                 hops += greedy_span_hops(dx) + greedy_span_hops(dy);
             }
             if let Some(dn) = driver_node {
@@ -1106,7 +1108,7 @@ fn report_hpwl_check(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &
         sum_hpwl += hpwl;
         sum_star += star;
         sum_manh += manh;
-        sum_hops += hops as f64;
+        sum_hops += f64::from(hops);
         sum_straight += straight;
         if straight > star * 1.05 {
             n_search_wins += 1;
@@ -1152,13 +1154,11 @@ fn report_hpwl_check(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &
     } else {
         0.0
     };
-    eprintln!(
-        "    HPWL_check (pre-sweep): n_valid={} sum_hpwl={:.0} sum_star={:.0} global_ratio={:.3} mean_hpwl={:.1} mean_star={:.1}  hpwl/star buckets: >5x={} >2x={} <0.5x={} <0.2x={}",
-        n_valid, sum_hpwl, sum_star, global_ratio, mean_hpwl, mean_star,
-        n_ratio_gt5, n_ratio_gt2, n_ratio_lt05, n_ratio_lt02,
+    log::info!(
+        "    HPWL_check (pre-sweep): n_valid={n_valid} sum_hpwl={sum_hpwl:.0} sum_star={sum_star:.0} global_ratio={global_ratio:.3} mean_hpwl={mean_hpwl:.1} mean_star={mean_star:.1}  hpwl/star buckets: >5x={n_ratio_gt5} >2x={n_ratio_gt2} <0.5x={n_ratio_lt05} <0.2x={n_ratio_lt02}",
     );
     // `star/manh` of 1.000 means the search adds nothing over a Manhattan lookup.
-    eprintln!(
+    log::info!(
         "    ClosedForm_check: sum_manh={:.0} star/manh={:.4} sum_hops={:.0} hops/sink={:.2} detour>5%={} detour>25%={} (of {} nets)",
         sum_manh,
         if sum_manh > 0.0 { sum_star / sum_manh } else { 0.0 },
@@ -1170,7 +1170,7 @@ fn report_hpwl_check(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &
     );
     // `straight` uses the same R_eff as `star`, so 1.000 means the search
     // found nothing a monotone walk missed.
-    eprintln!(
+    log::info!(
         "    SearchValue_check: sum_straight={:.0} sum_star={:.0} straight/star={:.4} search_wins>5%={} of {} nets (walk_fail={})",
         sum_straight,
         sum_star,
@@ -1182,28 +1182,32 @@ fn report_hpwl_check(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &
     ratios.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let n_show = ratios.len().min(10);
     if n_show > 0 {
-        eprintln!(
-            "    Top {} nets by hpwl/star (HPWL overstates routing):",
-            n_show
-        );
+        log::info!("    Top {n_show} nets by hpwl/star (HPWL overstates routing):");
         for (r, ni, h, s, f) in ratios.iter().take(n_show) {
-            eprintln!(
+            log::info!(
                 "      net={} fanout={} hpwl={:.0} star={:.1} ratio={:.2}  name={}",
-                ni, f, h, s, r, net_infos[*ni].debug_name,
+                ni,
+                f,
+                h,
+                s,
+                r,
+                net_infos[*ni].debug_name,
             );
         }
     }
     ratios.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     if !ratios.is_empty() {
         let n_show_lo = ratios.len().min(10);
-        eprintln!(
-            "    Top {} nets by star/hpwl (HPWL understates routing):",
-            n_show_lo
-        );
+        log::info!("    Top {n_show_lo} nets by star/hpwl (HPWL understates routing):");
         for (r, ni, h, s, f) in ratios.iter().take(n_show_lo) {
-            eprintln!(
+            log::info!(
                 "      net={} fanout={} hpwl={:.0} star={:.1} ratio={:.2}  name={}",
-                ni, f, h, s, r, net_infos[*ni].debug_name,
+                ni,
+                f,
+                h,
+                s,
+                r,
+                net_infos[*ni].debug_name,
             );
         }
     }
@@ -1224,7 +1228,7 @@ fn report_bisection_vs_fullscan(
     } = *model;
     let n = cell_x.len();
     let mut rows: Vec<String> = Vec::new();
-    rows.push("ci,cur_x,cur_y,cur_cost,fs_x,fs_y,fs_cost,bis_x,bis_y,bis_cost,d_bis_fs,d_cur_fs,d_cur_bis,cost_gap_bis_fs,cost_gap_cur_fs,n_nets,n_finite_positions,pct_finite_positions,n_finite_per_net_min,n_finite_per_net_max,cur_finite,bis_finite,fs_finite,n_probes,n_probes_inf,n_improve_steps".to_string());
+    rows.push("ci,cur_x,cur_y,cur_cost,fs_x,fs_y,fs_cost,bis_x,bis_y,bis_cost,d_bis_fs,d_cur_fs,d_cur_bis,cost_gap_bis_fs,cost_gap_cur_fs,n_nets,n_finite_positions,pct_finite_positions,n_finite_per_net_min,n_finite_per_net_max,cur_finite,bis_finite,fs_finite,n_probes,n_probes_inf,n_improve_steps".to_owned());
 
     // Per cell, the positions where every net has a finite label: the
     // searchable region.
@@ -1268,7 +1272,7 @@ fn report_bisection_vs_fullscan(
         if bis_x != fs_x || bis_y != fs_y {
             mismatch += 1;
         }
-        sum_d += d_bis_fs as i64;
+        sum_d += i64::from(d_bis_fs);
         if d_bis_fs > max_d {
             max_d = d_bis_fs;
         }
@@ -1281,7 +1285,7 @@ fn report_bisection_vs_fullscan(
         n_examined += 1;
         let mut n_finite_positions = 0usize;
         let mut per_net_counts: Vec<usize> = Vec::with_capacity(cell_nets.len());
-        for &(net_idx, pin_idx) in cell_nets.iter() {
+        for &(net_idx, pin_idx) in cell_nets {
             let pin = &net_infos[net_idx].pins[pin_idx];
             if pin.is_driver {
                 per_net_counts.push(grid_area);
@@ -1296,7 +1300,7 @@ fn report_bisection_vs_fullscan(
             for gx in 0..network.width {
                 let node = coord_to_node(network, gx, gy);
                 let mut all_finite = true;
-                for &(net_idx, pin_idx) in cell_nets.iter() {
+                for &(net_idx, pin_idx) in cell_nets {
                     let pin = &net_infos[net_idx].pins[pin_idx];
                     if pin.is_driver {
                         continue;
@@ -1314,9 +1318,9 @@ fn report_bisection_vs_fullscan(
         let pct_finite = 100.0 * n_finite_positions as f64 / grid_area as f64;
         let min_per_net = per_net_counts.iter().copied().min().unwrap_or(0);
         let max_per_net = per_net_counts.iter().copied().max().unwrap_or(0);
-        let cur_finite = cur_cost.is_finite() as u8;
-        let bis_finite = bis_cost.is_finite() as u8;
-        let fs_finite = fs_cost.is_finite() as u8;
+        let cur_finite = u8::from(cur_cost.is_finite());
+        let bis_finite = u8::from(bis_cost.is_finite());
+        let fs_finite = u8::from(fs_cost.is_finite());
         rows.push(format!(
                 "{},{},{},{:.3},{},{},{:.3},{},{},{:.3},{},{},{},{:.3},{:.3},{},{},{:.2},{},{},{},{},{},{},{},{}",
                 ci, cur_gx, cur_gy, cur_cost,
@@ -1341,16 +1345,15 @@ fn report_bisection_vs_fullscan(
     } else {
         0.0
     };
-    eprintln!(
-        "    Bisection vs fullscan (iter 0, {} cells): mismatch={}/{}  avg_manhattan={:.2}  max_manhattan={}  avg_cost_gap={:.3}  max_cost_gap={:.3}",
-        n_examined, mismatch, n_examined, avg_d, max_d, avg_gap, max_gap,
+    log::info!(
+        "    Bisection vs fullscan (iter 0, {n_examined} cells): mismatch={mismatch}/{n_examined}  avg_manhattan={avg_d:.2}  max_manhattan={max_d}  avg_cost_gap={avg_gap:.3}  max_cost_gap={max_gap:.3}",
     );
     let path = crate::env::var::<std::path::PathBuf>("EISENJOCH_OT_BIS_FS_DIAG_PATH")
         .unwrap_or_else(|| std::env::temp_dir().join("eisenjoch_bis_fs_diag.csv"));
     if let Err(e) = std::fs::write(&path, rows.join("\n")) {
-        eprintln!("    could not write {}: {}", path.display(), e);
+        log::info!("    could not write {}: {}", path.display(), e);
     } else {
-        eprintln!("    wrote per-cell diag to {}", path.display());
+        log::info!("    wrote per-cell diag to {}", path.display());
     }
 }
 
@@ -1456,7 +1459,7 @@ fn report_pipe_congestion(ctx: &Context, network: &PipeNetwork) {
     } else {
         0.0
     };
-    eprintln!(
+    log::info!(
         "    Overflow: over={} ({:.1}% of used) avg_excess={:.2} max_excess={:.2} (nc={:.2} cap={:.0} span={})  excess_buckets: <=1={} 1-5={} 5-20={} >20={}  by_cap: cap1={} cap2={} cap3-5={} cap>5={}  by_span: s1={} s2-3={} s4-6={} s7-12={} s>12={}  le1_cross: cap1={} cap2-5={} cap>5={}",
         n_over,
         100.0 * n_over as f64 / n_used.max(1) as f64,
@@ -1466,9 +1469,8 @@ fn report_pipe_congestion(ctx: &Context, network: &PipeNetwork) {
         over_span1, over_span2_3, over_span4_6, over_span7_12, over_span_gt12,
         exc1_cap1, exc1_cap2_5, exc1_cap_gt5,
     );
-    eprintln!(
-        "    Congestion: pipes={} used={} congested(>50%)={} saturated(>90%)={} max_util={:.2} avg_util={:.4}",
-        total_pipes, n_used, n_congested, n_saturated, max_util, avg_util,
+    log::info!(
+        "    Congestion: pipes={total_pipes} used={n_used} congested(>50%)={n_congested} saturated(>90%)={n_saturated} max_util={max_util:.2} avg_util={avg_util:.4}",
     );
 
     if crate::env::flag("EISENJOCH_OT_HOT_NETS") {
@@ -1493,12 +1495,12 @@ fn report_pipe_congestion(ctx: &Context, network: &PipeNetwork) {
             let tt_from = ctx
                 .chipdb()
                 .tile_type_name(ctx.chipdb().tile_by_xy(node_from.tile_x, node_from.tile_y))
-                .to_string();
+                .to_owned();
             let tt_to = ctx
                 .chipdb()
                 .tile_type_name(ctx.chipdb().tile_by_xy(node_to.tile_x, node_to.tile_y))
-                .to_string();
-            eprintln!(
+                .to_owned();
+            log::info!(
                 "    HotPipe[{}]: excess={:.2} usage={:.2} cap={:.0} span={} endpoints=({},{}:{})<->({},{}:{})",
                 pi, excess, nc, cap, span,
                 node_from.tile_x, node_from.tile_y, tt_from,
@@ -1555,9 +1557,8 @@ fn report_bb_vs_fullscan(
         }
     }
     let avg = sum_cost_gap / n.max(1) as f64;
-    eprintln!(
-        "    BB vs fullscan (iter 0, {} cells): cost_mismatch={}  pos_mismatch={}  avg_cost_gap={:.6}  max_cost_gap={:.6}",
-        n, cost_mismatch, pos_mismatch, avg, max_cost_gap,
+    log::info!(
+        "    BB vs fullscan (iter 0, {n} cells): cost_mismatch={cost_mismatch}  pos_mismatch={pos_mismatch}  avg_cost_gap={avg:.6}  max_cost_gap={max_cost_gap:.6}",
     );
 }
 
@@ -1565,7 +1566,7 @@ fn report_post_solve_diag(outer: usize, post_solve: &SolveAccum) {
     let solves = post_solve.diag_solves.max(1);
     let settle_avg = post_solve.diag_settle_sum as f64 / solves as f64;
     let above_avg = post_solve.diag_above_sum as f64 / solves as f64;
-    eprintln!(
+    log::info!(
         "    post_solve_diag[outer={}]: solves={} cap_armed={} ({:.1}%) settle_avg={:.0} above_sink_avg={:.0} ({:.1}%) settle_max={}",
         outer,
         post_solve.diag_solves,
@@ -1578,7 +1579,7 @@ fn report_post_solve_diag(outer: usize, post_solve: &SolveAccum) {
     );
     let nz_avg = post_solve.diag_load_nz_sum as f64 / solves as f64;
     let mat_avg = post_solve.diag_load_mat_sum as f64 / solves as f64;
-    eprintln!(
+    log::info!(
         "    load_support[outer={}]: settle_avg={:.0} load_nz_avg={:.0} ({:.1}%) load_material_avg={:.0} ({:.1}%)",
         outer,
         settle_avg,
@@ -1588,7 +1589,7 @@ fn report_post_solve_diag(outer: usize, post_solve: &SolveAccum) {
         if settle_avg > 0.0 { 100.0 * mat_avg / settle_avg } else { 0.0 },
     );
     let heur_avg = post_solve.diag_heur_prune_sum as f64 / solves as f64;
-    eprintln!(
+    log::info!(
         "    prune_ceiling[outer={}]: settle_avg={:.0} heuristic_prunable_avg={:.0} ({:.1}%) vs oracle_zero_load={:.1}%",
         outer,
         settle_avg,
@@ -1611,7 +1612,7 @@ fn report_post_solve_diag(outer: usize, post_solve: &SolveAccum) {
             )
         })
         .collect();
-    eprintln!("    settle_hist[outer={}]: {}", outer, hist.join("  "));
+    log::info!("    settle_hist[outer={}]: {}", outer, hist.join("  "));
     let fan: Vec<String> = (0..HIST_BUCKETS)
         .map(|b| {
             format!(
@@ -1626,12 +1627,12 @@ fn report_post_solve_diag(outer: usize, post_solve: &SolveAccum) {
             )
         })
         .collect();
-    eprintln!("    fanout_hist[outer={}]: {}", outer, fan.join("  "));
+    log::info!("    fanout_hist[outer={}]: {}", outer, fan.join("  "));
 }
 
 fn report_pre_solve_diag(outer: usize, pre_solve: &SolveAccum) {
     let solves = pre_solve.diag_solves.max(1);
-    eprintln!(
+    log::info!(
             "    pre_solve_diag[outer={}]: solves={} cap_armed={} ({:.1}%) settle_avg={:.0} settle_max={} init_count={}",
             outer,
             pre_solve.diag_solves,
@@ -1659,7 +1660,7 @@ fn report_tile_pressure(
             }
         }
     }
-    eprintln!(
+    log::info!(
         "    tile_pressure[outer={}]: drained_rejects={} nonzero_tiles={} max={:.3} mean_nz={:.3} weight={:.3} decay={:.3} step={:.3}",
         outer, drained, nonzero, maxp,
         if nonzero > 0 { sum / nonzero as f64 } else { 0.0 },
@@ -1751,16 +1752,13 @@ fn report_energy_decomposition(network: &PipeNetwork, resistance_model: &Resista
     // so they stay comparable across congestion arms, unlike `cong_share`.
     let beckmann = super::congestion::compute_beckmann_potential(network);
     let hist_total: f64 = network.pipe_history.iter().sum();
-    eprintln!(
+    log::info!(
         "    E_decomp: base={:.1} static={:.1} cong={:.1} eff={:.1} cong_share={:.1}% sat_pipes={} max_util={:.2}  R_buckets: 1-2x={} 2-10x={} 10-100x={} >=100x={}",
         d.base, d.static_cost, d.congestion, d.effective, d.congestion_share() * 100.0,
         d.saturated_pipes, d.max_util,
         reff_below_2x, reff_2x_10x, reff_10x_100x, reff_ge_100x,
     );
-    eprintln!(
-        "    E_potential: beckmann={:.1} history_total={:.1}",
-        beckmann, hist_total,
-    );
+    log::info!("    E_potential: beckmann={beckmann:.1} history_total={hist_total:.1}",);
     if network.span_cost_table.enabled {
         let s = &network.span_cost_table.stats;
         let hit_rate = if s.lookups > 0 {
@@ -1768,9 +1766,14 @@ fn report_energy_decomposition(network: &PipeNetwork, resistance_model: &Resista
         } else {
             0.0
         };
-        eprintln!(
+        log::info!(
             "    SpanCache: epoch={} entries={} lookups={} hits={} misses={} hit_rate={:.1}%",
-            s.epoch, s.entries, s.lookups, s.hits, s.misses, hit_rate,
+            s.epoch,
+            s.entries,
+            s.lookups,
+            s.hits,
+            s.misses,
+            hit_rate,
         );
     }
 }
@@ -1859,11 +1862,11 @@ fn report_swap_probe(
     } else {
         0.0
     };
-    let bp = best_pair
-        .map(|(i, j, d)| format!("best=(ci={},cj={},d=-{:.2})", i, j, d))
-        .unwrap_or_else(|| "best=none".to_string());
-    eprintln!(
-        "    SwapProbe: tested={} improving={} ({:.1}%) avg_delta={:+.3} avg_improve={:.2} max_improve={:.2} {}",
-        n_tested, n_improve, pct, avg_delta, avg_imp, max_improve, bp,
+    let bp = best_pair.map_or_else(
+        || "best=none".to_owned(),
+        |(i, j, d)| format!("best=(ci={i},cj={j},d=-{d:.2})"),
+    );
+    log::info!(
+        "    SwapProbe: tested={n_tested} improving={n_improve} ({pct:.1}%) avg_delta={avg_delta:+.3} avg_improve={avg_imp:.2} max_improve={max_improve:.2} {bp}",
     );
 }

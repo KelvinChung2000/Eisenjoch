@@ -35,7 +35,7 @@ pub enum SinkTiming {
 impl SinkTiming {
     pub fn setup_slack_ns(self) -> Option<f64> {
         match self {
-            SinkTiming::Arc(ArcTiming::Propagated {
+            Self::Arc(ArcTiming::Propagated {
                 setup: Some(setup), ..
             }) => Some(setup.slack_ns),
             _ => None,
@@ -44,14 +44,14 @@ impl SinkTiming {
 
     pub fn hold_slack_ns(self) -> Option<f64> {
         match self {
-            SinkTiming::Arc(ArcTiming::Propagated { hold_slack_ns, .. }) => hold_slack_ns,
+            Self::Arc(ArcTiming::Propagated { hold_slack_ns, .. }) => hold_slack_ns,
             _ => None,
         }
     }
 
     pub fn criticality(self) -> Option<Criticality> {
         match self {
-            SinkTiming::Arc(ArcTiming::Propagated {
+            Self::Arc(ArcTiming::Propagated {
                 setup: Some(setup), ..
             }) => Some(setup.criticality),
             _ => None,
@@ -163,8 +163,8 @@ enum ClockPin {
 impl ClockPin {
     fn sink_error(self, sink: NetSink) -> StaSessionError {
         match self {
-            ClockPin::Ideal => StaSessionError::IdealClockSink(sink),
-            ClockPin::Unclocked => StaSessionError::UnclockedClockSink(sink),
+            Self::Ideal => StaSessionError::IdealClockSink(sink),
+            Self::Unclocked => StaSessionError::UnclockedClockSink(sink),
         }
     }
 }

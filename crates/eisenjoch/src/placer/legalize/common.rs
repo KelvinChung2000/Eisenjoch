@@ -40,7 +40,7 @@ pub(crate) struct ChildConstraint {
 }
 
 impl ChildConstraint {
-    pub fn of(ctx: &Context, child_id: CellId) -> Self {
+    pub(crate) fn of(ctx: &Context, child_id: CellId) -> Self {
         let child = ctx.design.cell(child_id);
         Self {
             cell: child_id,
@@ -52,7 +52,7 @@ impl ChildConstraint {
         }
     }
 
-    pub fn target_loc(&self, root_loc: Loc) -> Loc {
+    pub(crate) fn target_loc(&self, root_loc: Loc) -> Loc {
         let z = if self.abs_z {
             self.offset_z
         } else {
@@ -70,9 +70,8 @@ pub(crate) fn place_cluster_children(
     cell_id: CellId,
     root_bel: BelId,
 ) -> Result<(), PlacerError> {
-    let cluster = match ctx.design.clusters.get(&cell_id) {
-        Some(c) => c,
-        None => return Ok(()),
+    let Some(cluster) = ctx.design.clusters.get(&cell_id) else {
+        return Ok(());
     };
     let children: Vec<_> = cluster.constr_children.clone();
     let root_loc = ctx.bel(root_bel).loc();
@@ -225,7 +224,7 @@ impl DriverNodeRegistry {
     }
 
     /// Claims of every cell already bound, such as packer-fixed BUFGs and IOs.
-    pub fn seed_from_bound(ctx: &Context) -> Self {
+    pub(crate) fn seed_from_bound(ctx: &Context) -> Self {
         let bound: Vec<(CellId, BelId)> = ctx
             .design
             .iter_alive_cells()
@@ -252,7 +251,7 @@ impl DriverNodeRegistry {
     }
 
     /// True iff `cell_id` at `bel` claims no node already owned by another net.
-    pub fn is_legal(&self, ctx: &Context, cell_id: CellId, bel: BelId) -> bool {
+    pub(crate) fn is_legal(&self, ctx: &Context, cell_id: CellId, bel: BelId) -> bool {
         for (w, net) in cell_pin_wires(ctx, self.lut.as_ref(), cell_id, bel) {
             if let Some(existing) = self.lookup(ctx, w) {
                 if existing != net {
@@ -264,14 +263,19 @@ impl DriverNodeRegistry {
     }
 
     /// Call after a successful `bind_bel`.
-    pub fn record(&mut self, ctx: &Context, cell_id: CellId, bel: BelId) {
+    pub(crate) fn record(&mut self, ctx: &Context, cell_id: CellId, bel: BelId) {
         for (w, net) in cell_pin_wires(ctx, self.lut.as_ref(), cell_id, bel) {
             self.insert(ctx, w, net);
         }
     }
 
     /// `is_legal` against a precomputed [`CellPinTemplate`].
-    pub fn is_legal_template(&self, ctx: &Context, template: &CellPinTemplate, bel: BelId) -> bool {
+    pub(crate) fn is_legal_template(
+        &self,
+        ctx: &Context,
+        template: &CellPinTemplate,
+        bel: BelId,
+    ) -> bool {
         for &(port_canon, net) in &template.pin_ports {
             let Some(w) = ctx.bel_pin_wire_canon(bel, port_canon) else {
                 continue;
@@ -299,7 +303,7 @@ pub(crate) fn build_cell_pin_template(ctx: &Context, cell_id: CellId) -> CellPin
     let mut pin_ports: Vec<(i32, NetId)> = Vec::with_capacity(8);
     // A port name unknown to the chipdb can match no BEL pin; drop it once here.
     let canon = |name: IdString| ctx.chipdb().constid_for_name(ctx.name_of(name));
-    for (name, data) in cell.ports().iter() {
+    for (name, data) in cell.ports() {
         let port_type = data.port_type();
         let Some(net_id) = data.net() else { continue };
         let net = ctx.net(net_id);
@@ -463,10 +467,10 @@ fn describe_cell(ctx: &Context, cid: CellId) -> String {
     let cell = ctx.design.cell(cid);
     let name = ctx.name_of(cell.name).to_owned();
     let Some(root_id) = cell.cluster else {
-        return format!("cell {}", name);
+        return format!("cell {name}");
     };
     if root_id == cid {
-        return format!("cell {} (cluster root)", name);
+        return format!("cell {name} (cluster root)");
     }
     let root_name = ctx.name_of(ctx.design.cell(root_id).name);
     format!(
@@ -493,8 +497,7 @@ pub(crate) fn verify_cluster_placement(ctx: &Context) -> Result<(), PlacerError>
 
         let Some(root_bel) = root_cell.bel else {
             return Err(PlacerError::PlacementFailed(format!(
-                "Cluster root {} is not bound to any BEL",
-                root_name,
+                "Cluster root {root_name} is not bound to any BEL",
             )));
         };
         let root_loc = ctx.bel(root_bel).loc();
@@ -506,8 +509,7 @@ pub(crate) fn verify_cluster_placement(ctx: &Context) -> Result<(), PlacerError>
 
             let Some(child_bel) = child.bel else {
                 return Err(PlacerError::PlacementFailed(format!(
-                    "Cluster child {} (root {}) is not bound to any BEL",
-                    child_name, root_name,
+                    "Cluster child {child_name} (root {root_name}) is not bound to any BEL",
                 )));
             };
             let child_loc = ctx.bel(child_bel).loc();

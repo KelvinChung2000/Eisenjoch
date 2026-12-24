@@ -97,8 +97,8 @@ fn candidate_list(
         .map(|order| {
             let bel_id = grid.bels()[order];
             let (bx, by) = grid.xy(bel_id);
-            let dx = bx as f64 - info.target_x;
-            let dy = by as f64 - info.target_y;
+            let dx = f64::from(bx) - info.target_x;
+            let dy = f64::from(by) - info.target_y;
             (bel_id, dx * dx + dy * dy, order)
         })
         .collect();
@@ -236,8 +236,8 @@ fn try_bind_cell(
         }
 
         let loc = ctx.bel(bel).loc();
-        let dx = loc.x as f64 - info.target_x;
-        let dy = loc.y as f64 - info.target_y;
+        let dx = f64::from(loc.x) - info.target_x;
+        let dy = f64::from(loc.y) - info.target_y;
         return Ok(Some((dx * dx + dy * dy, enum_index)));
     }
 
@@ -272,8 +272,8 @@ fn place_sorted(
     // Outer cells first.
     let grid_w = ctx.chipdb().width();
     let grid_h = ctx.chipdb().height();
-    let cx = (grid_w as f64 - 1.0) / 2.0;
-    let cy = (grid_h as f64 - 1.0) / 2.0;
+    let cx = (f64::from(grid_w) - 1.0) / 2.0;
+    let cy = (f64::from(grid_h) - 1.0) / 2.0;
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
         let da = (cell_x[a] - cx).powi(2) + (cell_y[a] - cy).powi(2);
@@ -295,14 +295,13 @@ fn place_sorted(
                 .design
                 .clusters
                 .get(&cell_idx)
-                .map(|cluster| {
+                .map_or_default(|cluster| {
                     cluster
                         .constr_children
                         .iter()
                         .map(|&child_id| ChildConstraint::of(ctx, child_id))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             CellLegalizeInfo {
                 cell_idx,
                 bucket: ctx.resolve_bucket(cell.cell_type_id()),
@@ -319,17 +318,17 @@ fn place_sorted(
         .collect();
 
     if leg_timers() {
-        eprintln!("  LEG_T cell_infos: {:.3}s", t_leg.elapsed().as_secs_f64());
+        log::info!("  LEG_T cell_infos: {:.3}s", t_leg.elapsed().as_secs_f64());
     }
     let mut pools = build_pools(ctx, &cell_infos);
 
     if leg_timers() {
-        eprintln!("  LEG_T pools: {:.3}s", t_leg.elapsed().as_secs_f64());
+        log::info!("  LEG_T pools: {:.3}s", t_leg.elapsed().as_secs_f64());
     }
     let mut registry = DriverNodeRegistry::seed_from_bound(ctx);
     let mut demand = prefer_pin_access.then(|| AccessDemand::seed_from_bound(ctx));
     if leg_timers() {
-        eprintln!(
+        log::info!(
             "  LEG_T registry_seed: {:.3}s",
             t_leg.elapsed().as_secs_f64()
         );
@@ -405,14 +404,13 @@ fn place_sorted(
     }
 
     if leg_timers() {
-        eprintln!(
+        log::info!(
             "  LEG_T phase_b_done: {:.3}s",
             t_leg.elapsed().as_secs_f64()
         );
     }
-    eprintln!(
-        "  SortedLegalizer: cluster_rejects={} shared_mux_rejects={} arch_validity_rejects={}",
-        cluster_footprint_rejects, shared_mux_rejects, arch_validity_rejects,
+    log::info!(
+        "  SortedLegalizer: cluster_rejects={cluster_footprint_rejects} shared_mux_rejects={shared_mux_rejects} arch_validity_rejects={arch_validity_rejects}",
     );
 
     Ok(total_displacement)
@@ -433,8 +431,8 @@ mod candidate_list_tests {
         CellLegalizeInfo {
             cell_idx: CellId::NONE,
             bucket: IdString(1),
-            cell_type_name: "SLICE".to_string(),
-            cell_name: "c0".to_string(),
+            cell_type_name: "SLICE".to_owned(),
+            cell_name: "c0".to_owned(),
             cell_region: None,
             target_x,
             target_y,
@@ -515,9 +513,9 @@ mod candidate_list_tests {
                 (4.5, 4.5),
                 (3.0, 7.0),
                 (2.25, 6.75),
-                (*dim as f64 - 1.0, *dim as f64 - 1.0),
+                (f64::from(*dim) - 1.0, f64::from(*dim) - 1.0),
                 (-1.5, 2.0),
-                (*dim as f64 + 1.5, *dim as f64 + 0.5),
+                (f64::from(*dim) + 1.5, f64::from(*dim) + 0.5),
             ] {
                 let want = candidate_list(&info_at(tx, ty), grid, 0..bels.len());
                 let free = vec![false; bels.len()];

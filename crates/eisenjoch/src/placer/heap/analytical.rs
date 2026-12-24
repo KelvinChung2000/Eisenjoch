@@ -221,8 +221,8 @@ impl HeapState {
         match self.cell_to_idx.get(&cell_idx) {
             Some(&i) => Some(Pin::Movable(i)),
             None => ctx.cell_loc(cell_idx).map(|loc| Pin::Fixed {
-                x: loc.x as f64,
-                y: loc.y as f64,
+                x: f64::from(loc.x),
+                y: f64::from(loc.y),
             }),
         }
     }
@@ -270,14 +270,14 @@ impl HeapState {
         let mut xs = vec![
             Span {
                 lo: 0.0,
-                hi: (self.grid_w - 1) as f64
+                hi: f64::from(self.grid_w - 1)
             };
             n
         ];
         let mut ys = vec![
             Span {
                 lo: 0.0,
-                hi: (self.grid_h - 1) as f64
+                hi: f64::from(self.grid_h - 1)
             };
             n
         ];
@@ -287,12 +287,12 @@ impl HeapState {
                 continue;
             };
             xs[i] = Span {
-                lo: bbox.x0 as f64,
-                hi: bbox.x1 as f64,
+                lo: f64::from(bbox.x0),
+                hi: f64::from(bbox.x1),
             };
             ys[i] = Span {
-                lo: bbox.y0 as f64,
-                hi: bbox.y1 as f64,
+                lo: f64::from(bbox.y0),
+                hi: f64::from(bbox.y1),
             };
         }
         (xs, ys)

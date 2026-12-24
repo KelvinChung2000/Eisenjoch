@@ -27,7 +27,7 @@ pub(super) struct Splice {
 
 impl LutBuffer {
     /// `None` for a fabric without a known LUT buffer or without LUT timing.
-    pub fn of(ctx: &Context) -> Option<Self> {
+    pub(super) fn of(ctx: &Context) -> Option<Self> {
         let (cell_type, input, output, init) = match ctx.chipdb().uarch() {
             XILINX_UARCH => (LUT_CELL_TYPE, "A1", "O6", "10"),
             EXAMPLE_UARCH => ("LUT4", "I[0]", "F", "1010101010101010"),
@@ -49,7 +49,7 @@ impl LutBuffer {
     }
 
     /// Put an unplaced buffer between the driver of `sink`'s net and `sink` alone.
-    pub fn splice(&self, ctx: &mut Context, sink: CellPin) -> Splice {
+    pub(super) fn splice(&self, ctx: &mut Context, sink: CellPin) -> Splice {
         let source_net = ctx
             .design
             .cell(sink.cell)
@@ -78,20 +78,20 @@ impl LutBuffer {
         }
     }
 
-    pub fn input_pin(&self, splice: &Splice) -> CellPin {
+    pub(super) fn input_pin(&self, splice: &Splice) -> CellPin {
         CellPin::new(splice.cell, self.input)
     }
 }
 
 impl Splice {
-    pub fn bind(&self, ctx: &mut Context, bel: crate::chipdb::BelId) {
+    pub(super) fn bind(&self, ctx: &mut Context, bel: crate::chipdb::BelId) {
         assert!(
             ctx.bind_bel(bel, self.cell, PlaceStrength::Weak),
             "a free BEL takes the buffer"
         );
     }
 
-    pub fn undo(self, ctx: &mut Context) {
+    pub(super) fn undo(self, ctx: &mut Context) {
         disconnect_port(ctx, self.sink.cell, self.sink.port);
         connect_port(ctx, self.sink.cell, self.sink.port, self.source_net);
         remove_added(ctx, self.cell);

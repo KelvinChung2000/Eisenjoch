@@ -83,22 +83,22 @@ impl CellInfo {
 
     #[inline]
     pub fn port_net(&self, name: IdString) -> Option<super::NetId> {
-        self.port_data(name).and_then(|port| port.net())
+        self.port_data(name).and_then(PortData::net)
     }
 
     #[inline]
     pub fn port_type(&self, name: IdString) -> Option<PortType> {
-        self.port_data(name).map(|port| port.port_type())
+        self.port_data(name).map(PortData::port_type)
     }
 
     #[inline]
     pub fn port_user_idx(&self, name: IdString) -> Option<u32> {
-        self.port_data(name).and_then(|port| port.user_idx())
+        self.port_data(name).and_then(PortData::user_idx)
     }
 
     #[inline]
     pub fn port_budget(&self, name: IdString) -> Option<crate::common::DelayT> {
-        self.port_data(name).map(|port| port.budget())
+        self.port_data(name).map(PortData::budget)
     }
 
     #[inline]

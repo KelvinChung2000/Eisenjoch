@@ -48,8 +48,8 @@ pub fn legalize_electro(
                 continue;
             }
             let loc = bel_view.loc();
-            let dx = loc.x as f64 - target_x;
-            let dy = loc.y as f64 - target_y;
+            let dx = f64::from(loc.x) - target_x;
+            let dy = f64::from(loc.y) - target_y;
             let cost = dx * dx + dy * dy;
 
             if cost < best_cost {

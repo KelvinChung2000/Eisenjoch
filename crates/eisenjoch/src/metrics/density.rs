@@ -77,7 +77,7 @@ pub fn compute_sliding_window_density(
                 }
             }
             if capacity > 0 {
-                let density = placed as f64 / capacity as f64;
+                let density = f64::from(placed) / f64::from(capacity);
                 density_sum += density;
                 region_count += 1;
                 if density > max_density {

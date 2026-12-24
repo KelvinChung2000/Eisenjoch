@@ -96,7 +96,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
             if ctx.is_wire_prohibited(wire) {
                 let wn = chipdb.wire_name(wire).to_owned();
                 prohibited_wire
-                    .add(|| format!("net '{}' binds prohibited wire {} ({})", net_name, wn, wire));
+                    .add(|| format!("net '{net_name}' binds prohibited wire {wn} ({wire})"));
             }
             match ctx.wire_binding(wire) {
                 Some((owner, _)) if owner == net_idx => {}
@@ -105,18 +105,14 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                     let wn = chipdb.wire_name(wire).to_owned();
                     wire_binding_mismatch.add(|| {
                         format!(
-                            "net '{}' lists wire {} ({}) but wire is bound to net '{}'",
-                            net_name, wn, wire, other,
+                            "net '{net_name}' lists wire {wn} ({wire}) but wire is bound to net '{other}'",
                         )
                     });
                 }
                 None => {
                     let wn = chipdb.wire_name(wire).to_owned();
                     wire_binding_mismatch.add(|| {
-                        format!(
-                            "net '{}' lists wire {} ({}) but wire is unbound",
-                            net_name, wn, wire,
-                        )
+                        format!("net '{net_name}' lists wire {wn} ({wire}) but wire is unbound",)
                     });
                 }
             }
@@ -127,14 +123,12 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                     let (wn, dn) = (chipdb.wire_name(wire), chipdb.wire_name(driven));
                     pip_drives_another_wire.add(|| {
                         format!(
-                            "net '{}' lists wire {} ({}) through pip {}, which drives wire {} ({})",
-                            net_name, wn, wire, pip, dn, driven,
+                            "net '{net_name}' lists wire {wn} ({wire}) through pip {pip}, which drives wire {dn} ({driven})",
                         )
                     });
                 }
                 if !ctx.check_pip_avail(pip) {
-                    unavailable_pip
-                        .add(|| format!("net '{}' uses unavailable pip {}", net_name, pip));
+                    unavailable_pip.add(|| format!("net '{net_name}' uses unavailable pip {pip}"));
                 }
                 match ctx.pip_binding(pip) {
                     Some((owner, _)) if owner == net_idx => {}
@@ -142,15 +136,13 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                         let other = ctx.name_of(ctx.net(owner).name_id()).to_owned();
                         pip_binding_mismatch.add(|| {
                             format!(
-                                "net '{}' lists pip {} but pip is bound to net '{}'",
-                                net_name, pip, other,
+                                "net '{net_name}' lists pip {pip} but pip is bound to net '{other}'",
                             )
                         });
                     }
                     None => {
-                        pip_binding_mismatch.add(|| {
-                            format!("net '{}' lists pip {} but pip is unbound", net_name, pip,)
-                        });
+                        pip_binding_mismatch
+                            .add(|| format!("net '{net_name}' lists pip {pip} but pip is unbound"));
                     }
                 }
             }
@@ -167,8 +159,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                 let port_name = ctx.name_of(driver.port).to_owned();
                 unplaced_driver.add(|| {
                     format!(
-                        "net '{}': driver cell '{}' pin '{}' is not placed",
-                        net_name, cell_name, port_name,
+                        "net '{net_name}': driver cell '{cell_name}' pin '{port_name}' is not placed",
                     )
                 });
                 continue;
@@ -178,8 +169,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                 let port_name = ctx.name_of(driver.port).to_owned();
                 missing_source_wire.add(|| {
                     format!(
-                        "net '{}': driver BEL '{}' has no wire for pin '{}'",
-                        net_name, bel_name, port_name,
+                        "net '{net_name}': driver BEL '{bel_name}' has no wire for pin '{port_name}'",
                     )
                 });
                 continue;
@@ -192,8 +182,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
             let wires_len = net.wires().len();
             source_not_in_tree.add(|| {
                 format!(
-                    "net '{}': source wire {} ({}) not present in routing tree (tree has {} wires)",
-                    net_name, sn, source_wire, wires_len,
+                    "net '{net_name}': source wire {sn} ({source_wire}) not present in routing tree (tree has {wires_len} wires)",
                 )
             });
         }
@@ -210,8 +199,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                     let port_name = ctx.name_of(user.port).to_owned();
                     unplaced_user.add(|| {
                         format!(
-                            "net '{}': user cell '{}' pin '{}' is not placed",
-                            net_name, cell_name, port_name,
+                            "net '{net_name}': user cell '{cell_name}' pin '{port_name}' is not placed",
                         )
                     });
                     continue;
@@ -221,8 +209,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                     let port_name = ctx.name_of(user.port).to_owned();
                     missing_sink_wire.add(|| {
                         format!(
-                            "net '{}': user BEL '{}' has no wire for pin '{}'",
-                            net_name, bel_name, port_name,
+                            "net '{net_name}': user BEL '{bel_name}' has no wire for pin '{port_name}'",
                         )
                     });
                     continue;
@@ -235,8 +222,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                 let port_name = ctx.name_of(user.port).to_owned();
                 sink_not_in_tree.add(|| {
                     format!(
-                        "net '{}': sink wire {} ({}) for cell '{}' pin '{}' not in routing tree",
-                        net_name, sn, sink_wire, cell_name, port_name,
+                        "net '{net_name}': sink wire {sn} ({sink_wire}) for cell '{cell_name}' pin '{port_name}' not in routing tree",
                     )
                 });
                 continue;
@@ -276,8 +262,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
                 let port_name = ctx.name_of(user.port).to_owned();
                 let cause = cause.to_owned();
                 disconnected_sink.add(|| format!(
-                    "net '{}': sink wire {} ({}) for cell '{}' pin '{}' not connected to source ({})",
-                    net_name, sn, sink_wire, cell_name, port_name, cause,
+                    "net '{net_name}': sink wire {sn} ({sink_wire}) for cell '{cell_name}' pin '{port_name}' not connected to source ({cause})",
                 ));
             }
         }
@@ -297,8 +282,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
             let wn = chipdb.wire_name(wire).to_owned();
             unlisted_bound_pip.add(|| {
                 format!(
-                    "net '{}' binds pip {} into wire {} ({}), but its tree lists {:?} there",
-                    net_name, pip, wn, wire, listed,
+                    "net '{net_name}' binds pip {pip} into wire {wn} ({wire}), but its tree lists {listed:?} there",
                 )
             });
         }
@@ -392,7 +376,7 @@ pub fn validate_nets(ctx: &Context, nets: &[NetId]) -> Result<(), super::RouterE
         return Ok(());
     }
 
-    let mut out = format!("Routing validation failed ({} issues):\n", total);
+    let mut out = format!("Routing validation failed ({total} issues):\n");
     unplaced_driver.append(&mut out, "nets with unplaced driver cell");
     unplaced_user.append(&mut out, "nets with unplaced user cell");
     missing_source_wire.append(&mut out, "driver BEL pins with no wire");
@@ -460,21 +444,21 @@ pub fn diagnose_unroutable_net(
 ) -> usize {
     let net = ctx.net(net_idx);
     let net_name = ctx.name_of(net.name_id()).to_owned();
-    eprintln!("=== diagnose_unroutable_net('{}') ===", net_name);
+    log::info!("=== diagnose_unroutable_net('{net_name}') ===");
 
     let Some(driver_pin) = net.driver_cell_port() else {
-        eprintln!("  no driver; aborting");
+        log::info!("  no driver; aborting");
         return 0;
     };
     let driver_cell = ctx.cell(driver_pin.cell);
     let src_wire = match ctx.cell_pin_wire(driver_pin) {
         Ok(wire) => wire,
         Err(PinWireFault::Unplaced) => {
-            eprintln!("  driver cell '{}' unplaced; aborting", driver_cell.name());
+            log::info!("  driver cell '{}' unplaced; aborting", driver_cell.name());
             return 0;
         }
         Err(PinWireFault::NoWire) => {
-            eprintln!(
+            log::info!(
                 "  driver BEL '{}' has no wire for pin '{}'; aborting",
                 placement_name(ctx, driver_pin.cell),
                 ctx.name_of(driver_pin.port)
@@ -486,7 +470,7 @@ pub fn diagnose_unroutable_net(
     let (sx, sy) = chipdb.tile_xy(src_wire.tile());
     let graph = chipdb.routing_graph();
     let src_downhill = graph.downhill_of(src_wire).count();
-    eprintln!(
+    log::info!(
         "  driver: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); pips_downhill={}",
         driver_cell.name(),
         ctx.name_of(driver_pin.port),
@@ -511,7 +495,7 @@ pub fn diagnose_unroutable_net(
         let dst_wire = match ctx.cell_pin_wire(*user) {
             Ok(wire) => wire,
             Err(PinWireFault::Unplaced) => {
-                eprintln!(
+                log::info!(
                     "  user[{}]: cell '{}' unplaced; skipping",
                     ui,
                     user_cell.name()
@@ -520,7 +504,7 @@ pub fn diagnose_unroutable_net(
                 continue;
             }
             Err(PinWireFault::NoWire) => {
-                eprintln!(
+                log::info!(
                     "  user[{}]: BEL '{}' pin '{}' has no wire; skipping",
                     ui,
                     placement_name(ctx, user.cell),
@@ -533,7 +517,7 @@ pub fn diagnose_unroutable_net(
         let (dx, dy) = chipdb.tile_xy(dst_wire.tile());
         let manhattan = (dx - sx).abs() + (dy - sy).abs();
         let dst_uphill = graph.uphill_of(dst_wire).count();
-        eprintln!(
+        log::info!(
             "  user[{}]: cell='{}' port='{}' bel='{}' wire='{}' ({}) at ({},{}); manhattan={}; pips_uphill={}",
             ui,
             user_cell.name(),
@@ -577,9 +561,9 @@ pub fn diagnose_unroutable_net(
                 trace.max_visits,
                 trace.visited.len()
             ),
-            (_, e) => format!("UNEXPECTED exit={:?}", e),
+            (_, e) => format!("UNEXPECTED exit={e:?}"),
         };
-        eprintln!("    A*: {}", outcome);
+        log::info!("    A*: {outcome}");
 
         if path.is_none() {
             failed += 1;
@@ -602,9 +586,9 @@ pub fn diagnose_unroutable_net(
                 }
             }
             if trace.visited.is_empty() {
-                eprintln!("    explored: 0 wires (seed already visited set only)");
+                log::info!("    explored: 0 wires (seed already visited set only)");
             } else {
-                eprintln!(
+                log::info!(
                     "    explored bbox: x=[{}..{}] y=[{}..{}] ({} wires)",
                     min_x,
                     max_x,
@@ -614,7 +598,7 @@ pub fn diagnose_unroutable_net(
                 );
                 if let Some(cw) = closest_wire {
                     let (cx, cy) = chipdb.tile_xy(cw.tile());
-                    eprintln!(
+                    log::info!(
                         "    closest reached: '{}' ({}) at ({},{}), manhattan={} from dst",
                         chipdb.wire_name(cw),
                         cw,

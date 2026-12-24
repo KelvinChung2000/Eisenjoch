@@ -50,6 +50,7 @@ fn nets_with_routing(ctx: &Context) -> (usize, usize) {
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     let chipdb = required("EISENJOCH_ROUTE_CHIPDB");
     let design = required("EISENJOCH_ROUTE_DESIGN");
     let arm = required("EISENJOCH_ROUTE_PLACER");
@@ -179,13 +180,13 @@ fn main() {
     eprintln!("overuse: {overuse}");
 
     // Per-net bbox margin; small margins fence searches away from spare capacity.
-    let bbox_margin: i32 = env::var("EISENJOCH_ROUTE_BBOX_MARGIN")
-        .ok()
-        .map(|v| {
-            v.parse()
-                .expect("EISENJOCH_ROUTE_BBOX_MARGIN must be an integer")
-        })
-        .unwrap_or(DEFAULT_BBOX_MARGIN);
+    let bbox_margin: i32 =
+        env::var("EISENJOCH_ROUTE_BBOX_MARGIN")
+            .ok()
+            .map_or(DEFAULT_BBOX_MARGIN, |v| {
+                v.parse()
+                    .expect("EISENJOCH_ROUTE_BBOX_MARGIN must be an integer")
+            });
     eprintln!("bbox_margin: {bbox_margin}");
 
     let cfg = RasterRouterCfg {
@@ -208,8 +209,8 @@ fn main() {
 
     // An unrouted design is a measurement, not a crash.
     let (status, detail) = match &outcome {
-        Ok(()) => ("complete".to_string(), String::new()),
-        Err(e) => ("incomplete".to_string(), e.to_string()),
+        Ok(()) => ("complete".to_owned(), String::new()),
+        Err(e) => ("incomplete".to_owned(), e.to_string()),
     };
     let (routed, alive) = nets_with_routing(&ctx);
     println!(

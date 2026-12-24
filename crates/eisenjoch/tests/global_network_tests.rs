@@ -30,8 +30,8 @@ fn chipdb_with_global_pad() -> ChipDb {
     // The root pointer at offset 0 is the chip info's file offset, and mapped
     // addresses share its base.
     let root = i32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
-    let base = plain.chip_info() as *const _ as usize - root;
-    let bel = plain.bel_info(clock_pad(&plain)) as *const BelDataPod as usize;
+    let base = std::ptr::from_ref(plain.chip_info()) as usize - root;
+    let bel = std::ptr::from_ref::<BelDataPod>(plain.bel_info(clock_pad(&plain))) as usize;
     let flags_at = bel - base + std::mem::offset_of!(BelDataPod, flags);
     let flags = u32::from_le_bytes(bytes[flags_at..flags_at + 4].try_into().unwrap());
     bytes[flags_at..flags_at + 4].copy_from_slice(&(flags | BelDataPod::FLAG_GLOBAL).to_le_bytes());

@@ -121,7 +121,7 @@ fn solve_all_nets_with_displacement(
         |ws, net_idx, info, dist_out, out: &mut ChunkUsage, flows| {
             // Reuse last iteration's row when the pin signature is unchanged;
             // BPR drift is small enough for the argmin.
-            if skip_mask.map(|m| m[net_idx]).unwrap_or(false) {
+            if skip_mask.is_some_and(|m| m[net_idx]) {
                 return 0.0;
             }
             let Some(source) = source_node(info) else {
@@ -219,7 +219,7 @@ fn solve_all_nets_with_displacement(
     accum.energy = energy;
     if collect_usage {
         let (n_ws, bytes) = ws_pool.pool_stats();
-        eprintln!(
+        log::info!(
             "MEM_POOL: workspaces={} workspace_mb={:.0} n_pipes={}",
             n_ws,
             bytes as f64 / (1024.0 * 1024.0),
@@ -461,7 +461,7 @@ pub(super) fn report_reff_distribution(
     let hot101 = ratios.iter().filter(|r| **r > 1.01).count();
     let hot12 = ratios.iter().filter(|r| **r > 1.2).count();
     let hot2 = ratios.iter().filter(|r| **r > 2.0).count();
-    eprintln!(
+    log::info!(
         "[diag] iter={iter} pipes={n} p50={:.4} p90={:.4} p99={:.4} max={:.4} hot1.01={hot101} hot1.2={hot12} hot2={hot2}",
         p(0.50),
         p(0.90),
@@ -491,7 +491,7 @@ pub(super) fn update_effective_conductance(
             } else {
                 0.0
             };
-            eprintln!(
+            log::info!(
                 "    SwitchMatrix: tile_types={} lookups={} hits={} dijkstra_calls={} avg_us={:.1} total_ms={:.1}",
                 stats.unique_tile_types,
                 stats.switch_lookups,
@@ -524,7 +524,7 @@ pub(super) fn update_effective_conductance(
                 pipe.eff_conductance = 1.0 / r;
                 *cost = r;
                 let scaled = (r * DIST_SCALE).round();
-                *cost_int = if scaled >= u32::MAX as f64 {
+                *cost_int = if scaled >= f64::from(u32::MAX) {
                     u32::MAX - 1
                 } else {
                     (scaled as u32).max(1)

@@ -144,11 +144,9 @@ impl Legalizer for SnapLegalizer {
                                         rejected_for_shared_mux += 1;
                                         continue;
                                     }
-                                } else {
-                                    if !registry.is_legal(ctx, cell_id, bid) {
-                                        rejected_for_shared_mux += 1;
-                                        continue;
-                                    }
+                                } else if !registry.is_legal(ctx, cell_id, bid) {
+                                    rejected_for_shared_mux += 1;
+                                    continue;
                                 }
                                 pick_idx = Some(idx);
                                 break;
@@ -168,8 +166,8 @@ impl Legalizer for SnapLegalizer {
 
             match found {
                 Some((bel_id, bx, by)) => {
-                    let dx = bx as f64 - cell_x[i];
-                    let dy = by as f64 - cell_y[i];
+                    let dx = f64::from(bx) - cell_x[i];
+                    let dy = f64::from(by) - cell_y[i];
                     total_displacement += dx * dx + dy * dy;
 
                     if !ctx.bind_bel(bel_id, cell_id, PlaceStrength::Placer) {
@@ -206,9 +204,8 @@ impl Legalizer for SnapLegalizer {
 
         let elapsed = t_start.elapsed().as_millis();
         let rms_disp = (total_displacement / n.max(1) as f64).sqrt();
-        eprintln!(
-            "Snap legalize: {} cells, snap avg={:.1} max={:.1}, spread={}, assign={}, rms_disp={:.1}, shared_mux_rejects={}, {}ms",
-            n, snap_avg, snap_max_disp, spread_count, assigned, rms_disp, rejected_for_shared_mux, elapsed,
+        log::info!(
+            "Snap legalize: {n} cells, snap avg={snap_avg:.1} max={snap_max_disp:.1}, spread={spread_count}, assign={assigned}, rms_disp={rms_disp:.1}, shared_mux_rejects={rejected_for_shared_mux}, {elapsed}ms",
         );
 
         Ok(total_displacement)
@@ -240,13 +237,14 @@ fn compute_pin_centroids(
             if root_id != cid {
                 if let Some(&ridx) = cell_to_idx.get(&root_id) {
                     return Some((
-                        cell_x[ridx] + cell.constr_x as f64,
-                        cell_y[ridx] + cell.constr_y as f64,
+                        cell_x[ridx] + f64::from(cell.constr_x),
+                        cell_y[ridx] + f64::from(cell.constr_y),
                     ));
                 }
             }
         }
-        ctx.cell_loc(cid).map(|loc| (loc.x as f64, loc.y as f64))
+        ctx.cell_loc(cid)
+            .map(|loc| (f64::from(loc.x), f64::from(loc.y)))
     };
 
     let mut sum_x = vec![0.0f64; n];
@@ -294,7 +292,7 @@ fn compute_pin_centroids(
     let mut has = vec![false; n];
     for i in 0..n {
         if count[i] > 0 {
-            let c = count[i] as f64;
+            let c = f64::from(count[i]);
             cx[i] = sum_x[i] / c;
             cy[i] = sum_y[i] / c;
             has[i] = true;
@@ -348,7 +346,7 @@ fn spread_overcrowded(
         let big_groups = groups.iter().take(5);
         let top: Vec<(i32, i32, usize)> =
             big_groups.map(|((_, x, y), c)| (*x, *y, c.len())).collect();
-        eprintln!(
+        log::info!(
             "  pile distribution: groups={} total_cells={} biggest=({},{}, size={}) top5={:?}",
             n_groups,
             total_overflow,
@@ -372,8 +370,8 @@ fn spread_overcrowded(
             continue;
         }
 
-        let tx_f = *tx as f64;
-        let ty_f = *ty as f64;
+        let tx_f = f64::from(*tx);
+        let ty_f = f64::from(*ty);
         let mut cell_dists: Vec<(usize, f64)> = cells
             .iter()
             .map(|&ci| {
@@ -428,21 +426,21 @@ fn spread_overcrowded(
                 let (best_bx, best_by) = *ring_candidates
                     .iter()
                     .min_by(|a, b| {
-                        let da =
-                            (a.0 as f64 - anchor_cx).powi(2) + (a.1 as f64 - anchor_cy).powi(2);
-                        let db =
-                            (b.0 as f64 - anchor_cx).powi(2) + (b.1 as f64 - anchor_cy).powi(2);
+                        let da = (f64::from(a.0) - anchor_cx).powi(2)
+                            + (f64::from(a.1) - anchor_cy).powi(2);
+                        let db = (f64::from(b.0) - anchor_cx).powi(2)
+                            + (f64::from(b.1) - anchor_cy).powi(2);
                         da.partial_cmp(&db).unwrap()
                     })
                     .unwrap();
                 if let Some(c) = remaining_cap.get_mut(&(*bucket, best_bx, best_by)) {
                     *c -= 1;
                 }
-                cell_x[ci] = best_bx as f64;
-                cell_y[ci] = best_by as f64;
+                cell_x[ci] = f64::from(best_bx);
+                cell_y[ci] = f64::from(best_by);
                 spread_count += 1;
                 let d = (best_bx - src_tx).abs() + (best_by - src_ty).abs();
-                spread_dist_sum += d as i64;
+                spread_dist_sum += i64::from(d);
                 if d > spread_dist_max {
                     spread_dist_max = d;
                 }
@@ -454,7 +452,7 @@ fn spread_overcrowded(
     }
 
     if spread_count > 0 {
-        eprintln!(
+        log::info!(
             "  spread stats: moved={} avg_manhattan={:.1} max_manhattan={}",
             spread_count,
             spread_dist_sum as f64 / spread_count as f64,

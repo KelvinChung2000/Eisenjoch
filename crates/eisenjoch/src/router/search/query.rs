@@ -86,7 +86,7 @@ impl<'a> MazeCostModel<'a> {
     }
 }
 
-impl<'a> PathCostModel for MazeCostModel<'a> {
+impl PathCostModel for MazeCostModel<'_> {
     fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
         // Explore mode uses uniform cost: non-uniform costs inflate visits through
         // stale re-pops, and the caller recomputes delay on the found path anyway.

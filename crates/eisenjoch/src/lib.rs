@@ -5,6 +5,7 @@ pub mod context;
 pub mod env;
 pub mod flow;
 pub mod live;
+pub mod logging;
 pub mod metrics;
 pub mod output;
 pub mod packer;

@@ -43,7 +43,7 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             fabulous::pack_fabulous(ctx)?;
             cgra::index_single_bit_ports(ctx);
             let joined = cgra::constrain_macros(ctx);
-            log::info!("Joined {joined} drivers to CGRA macros");
+            log::debug!("Joined {joined} drivers to CGRA macros");
             return install_fabulous_validity(ctx, options);
         }
         XILINX_UARCH => {
@@ -98,11 +98,7 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
         }
     }
 
-    log::info!(
-        "Packed {} pairs, {} failed validation",
-        constrain_count,
-        fail_count
-    );
+    log::debug!("Packed {constrain_count} pairs, {fail_count} failed validation");
 
     Ok(())
 }
@@ -128,7 +124,7 @@ fn install_fabulous_validity(ctx: &mut Context, options: &PackOptions) -> Result
                     NonZeroU32::new(cells.div_ceil(real_bels.get())).unwrap_or(NonZeroU32::MIN)
                 }
             };
-            log::info!("Sharing BELs across {contexts} contexts at minII {min_ii}");
+            log::debug!("Sharing BELs across {contexts} contexts at minII {min_ii}");
             Some(ModuloSharing::new(ctx, contexts, min_ii)?)
         }
         false => None,
@@ -176,7 +172,7 @@ pub fn apply_packing_rule(
         ctx.design
             .clusters
             .entry(base_cell)
-            .or_insert(Cluster::new(base_cell));
+            .or_insert_with(|| Cluster::new(base_cell));
     }
 
     let root_id = ctx.design.cell(base_cell).cluster.unwrap();

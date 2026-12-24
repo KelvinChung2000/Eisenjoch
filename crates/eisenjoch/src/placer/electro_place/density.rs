@@ -258,7 +258,7 @@ mod tests {
 
         let peak_idx = 4 * 8 + 4;
         let peak = map[peak_idx];
-        assert!(peak > 0.0, "Peak density should be positive: {}", peak);
+        assert!(peak > 0.0, "Peak density should be positive: {peak}");
     }
 
     #[test]
@@ -269,8 +269,7 @@ mod tests {
         let overlap = compute_overlap(&density);
         assert!(
             overlap < 0.01,
-            "Spread cells should have near-zero overlap: {}",
-            overlap
+            "Spread cells should have near-zero overlap: {overlap}"
         );
     }
 
@@ -283,8 +282,7 @@ mod tests {
         let overlap = compute_overlap(&density);
         assert!(
             overlap > 0.0,
-            "Clustered cells should have positive overlap: {}",
-            overlap
+            "Clustered cells should have positive overlap: {overlap}"
         );
     }
 
@@ -296,7 +294,7 @@ mod tests {
         let (fx, fy) = compute_density_field(&density, 8, 8, 1.0);
 
         for val in fx.iter().chain(fy.iter()) {
-            assert!(val.is_finite(), "Field value should be finite: {}", val);
+            assert!(val.is_finite(), "Field value should be finite: {val}");
         }
     }
 
@@ -323,7 +321,7 @@ mod tests {
         );
 
         for g in gx.iter().chain(gy.iter()) {
-            assert!(g.is_finite(), "Gradient should be finite: {}", g);
+            assert!(g.is_finite(), "Gradient should be finite: {g}");
         }
     }
 }

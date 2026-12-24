@@ -68,7 +68,7 @@ pub fn phys_opt(ctx: &mut Context) -> Result<PhysOptStats, PlacerError> {
 }
 
 /// The BELs of `grid` by growing Chebyshev distance from `centre`, every tile once.
-fn nearest_bels<'a>(grid: BucketGrid<'a>, centre: Loc) -> impl Iterator<Item = BelId> + 'a {
+fn nearest_bels(grid: BucketGrid<'_>, centre: Loc) -> impl Iterator<Item = BelId> + '_ {
     (0..grid.width().max(grid.height()))
         .flat_map(move |radius| {
             (-radius..=radius).flat_map(move |dy| {

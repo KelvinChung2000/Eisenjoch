@@ -46,8 +46,8 @@ pub(super) fn evaluate_cell_at(
     let steiner_w = cfg.steiner_weight;
     let mst_w = cfg.mst_edge_weight;
     let width = network.width as usize;
-    let cand_nx = gx as f64;
-    let cand_ny = gy as f64;
+    let cand_nx = f64::from(gx);
+    let cand_ny = f64::from(gy);
     let mut cost = 0.0;
     for &(net_idx, pin_idx) in cell_nets {
         let info = &net_infos[net_idx];
@@ -246,7 +246,7 @@ pub(super) fn compute_bounding_boxes(
     }
     let movable_w = (movable_max_x - movable_min_x).max(0.0).round() as i32;
     let movable_h = (movable_max_y - movable_min_y).max(0.0).round() as i32;
-    let area = (movable_w as f64) * (movable_h as f64);
+    let area = f64::from(movable_w) * f64::from(movable_h);
     let fill = if area > 0.0 { n as f64 / area } else { 0.0 };
 
     // Fixed pins included.
@@ -303,7 +303,7 @@ pub(super) fn collect_design_summary(
     use std::collections::BTreeMap;
 
     let mut summary = Vec::new();
-    summary.push("=== Design summary ===".to_string());
+    summary.push("=== Design summary ===".to_owned());
     summary.push(format!(
         "chipdb: w={} h={} (tile grid)",
         ctx.chipdb().width(),
@@ -325,7 +325,7 @@ pub(super) fn collect_design_summary(
     let mut locked_cells = 0usize;
     for (_, cell) in ctx.design.iter_alive_cells() {
         total_cells += 1;
-        let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_string();
+        let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_owned();
         let has_bel = cell.bel.is_some();
         let locked = cell.bel_strength.is_locked();
         if has_bel {
@@ -345,10 +345,10 @@ pub(super) fn collect_design_summary(
     }
 
     summary.push(String::new());
-    summary.push("=== Design cell counts ===".to_string());
-    summary.push(format!("total alive cells: {}", total_cells));
-    summary.push(format!("cells with BEL assigned: {}", cells_with_bel));
-    summary.push(format!("cells with LOCKED bel: {}", locked_cells));
+    summary.push("=== Design cell counts ===".to_owned());
+    summary.push(format!("total alive cells: {total_cells}"));
+    summary.push(format!("cells with BEL assigned: {cells_with_bel}"));
+    summary.push(format!("cells with LOCKED bel: {locked_cells}"));
     summary.push(format!(
         "{:<12} {:>6} {:>6} {:>6}",
         "bucket", "total", "w_bel", "locked"
@@ -363,20 +363,20 @@ pub(super) fn collect_design_summary(
     let mut movable_by_bucket: BTreeMap<String, usize> = BTreeMap::new();
     for &b in cell_buckets {
         *movable_by_bucket
-            .entry(ctx.name_of(b).to_string())
+            .entry(ctx.name_of(b).to_owned())
             .or_insert(0) += 1;
     }
     summary.push(String::new());
-    summary.push("=== Movable cells (placer sees these) ===".to_string());
+    summary.push("=== Movable cells (placer sees these) ===".to_owned());
     summary.push(format!("n_movable: {}", idx_to_cell.len()));
     for (b, c) in &movable_by_bucket {
-        summary.push(format!("{:<12} {:>6}", b, c));
+        summary.push(format!("{b:<12} {c:>6}"));
     }
 
     summary.push(String::new());
-    summary.push("=== Chipdb BEL capacity (from TypeAwarePlacement) ===".to_string());
+    summary.push("=== Chipdb BEL capacity (from TypeAwarePlacement) ===".to_owned());
     for (bucket, cap_map) in &type_aware.tile_capacity {
-        let bucket_name = ctx.name_of(*bucket).to_string();
+        let bucket_name = ctx.name_of(*bucket).to_owned();
         let n_tiles = cap_map.len();
         let total_bels: u32 = cap_map.values().sum();
         let need = movable_by_bucket.get(&bucket_name).copied().unwrap_or(0);
@@ -386,7 +386,7 @@ pub(super) fn collect_design_summary(
             n_tiles,
             total_bels,
             need,
-            need as f64 / total_bels.max(1) as f64,
+            need as f64 / f64::from(total_bels.max(1)),
         ));
     }
 
@@ -402,8 +402,8 @@ pub(super) fn collect_design_summary(
         let loc = ctx.bel(bel).loc();
         let bucket = ctx
             .name_of(ctx.resolve_bucket(cell_raw.cell_type))
-            .to_string();
-        let name = ctx.name_of(cell_raw.name).to_string();
+            .to_owned();
+        let name = ctx.name_of(cell_raw.name).to_owned();
         // Fanout: max of ports that resolve to a net with users.
         let mut fanout = 0u32;
         let cell_view = ctx.cell(cell_id);
@@ -427,7 +427,7 @@ pub(super) fn collect_design_summary(
         let mny = *io_ys.iter().min().unwrap();
         let mxy = *io_ys.iter().max().unwrap();
         summary.push(String::new());
-        summary.push("=== Fixed/locked cell positions (IOs and locked cells) ===".to_string());
+        summary.push("=== Fixed/locked cell positions (IOs and locked cells) ===".to_owned());
         summary.push(format!("n_fixed: {}", io_xs.len()));
         summary.push(format!(
             "BB: x=[{},{}] w={}  y=[{},{}] h={}",
@@ -440,8 +440,8 @@ pub(super) fn collect_design_summary(
         ));
         summary.push(format!(
             "chip frac: w={:.2}%  h={:.2}%",
-            100.0 * (mxx - mnx) as f64 / ctx.chipdb().width().max(1) as f64,
-            100.0 * (mxy - mny) as f64 / ctx.chipdb().height().max(1) as f64,
+            100.0 * f64::from(mxx - mnx) / f64::from(ctx.chipdb().width().max(1)),
+            100.0 * f64::from(mxy - mny) / f64::from(ctx.chipdb().height().max(1)),
         ));
 
         let cx = ctx.chipdb().width() / 2;
@@ -456,12 +456,11 @@ pub(super) fn collect_design_summary(
             }
         }
         summary.push(format!(
-            "quadrant counts (chip-center split): SW={} SE={} NW={} NE={}",
-            q00, q10, q01, q11
+            "quadrant counts (chip-center split): SW={q00} SE={q10} NW={q01} NE={q11}"
         ));
 
-        let ew = (ctx.chipdb().width() as f64 * EDGE_BAND_FRAC).round() as i32;
-        let eh = (ctx.chipdb().height() as f64 * EDGE_BAND_FRAC).round() as i32;
+        let ew = (f64::from(ctx.chipdb().width()) * EDGE_BAND_FRAC).round() as i32;
+        let eh = (f64::from(ctx.chipdb().height()) * EDGE_BAND_FRAC).round() as i32;
         let edge = io_xs
             .iter()
             .zip(&io_ys)
@@ -512,16 +511,16 @@ pub(super) fn collect_design_summary(
         }
     }
     summary.push(String::new());
-    summary.push("=== Net summary ===".to_string());
-    summary.push(format!("total alive nets: {}", n_nets_total));
+    summary.push("=== Net summary ===".to_owned());
+    summary.push(format!("total alive nets: {n_nets_total}"));
     summary.push(format!(
         "nets with fixed pin: {} ({:.1}%)",
         n_nets_with_fixed,
         100.0 * n_nets_with_fixed as f64 / n_nets_total.max(1) as f64
     ));
-    summary.push("fanout histogram (upper bucket bound):".to_string());
+    summary.push("fanout histogram (upper bucket bound):".to_owned());
     for (b, c) in &fanout_hist {
-        summary.push(format!("  <={:<5}  {:>5}", b, c));
+        summary.push(format!("  <={b:<5}  {c:>5}"));
     }
 
     (summary, fixed_rows)
@@ -536,8 +535,8 @@ pub(super) fn collect_cell_metadata(
     let mut out = Vec::with_capacity(idx_to_cell.len());
     for (ci, &cell_id) in idx_to_cell.iter().enumerate() {
         let cell = ctx.design.cell(cell_id);
-        let cell_name = ctx.name_of(cell.name).to_string();
-        let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_string();
+        let cell_name = ctx.name_of(cell.name).to_owned();
+        let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_owned();
         let cell_nets = &cell_net_map.map[ci];
         let n_nets = cell_nets.len() as u32;
         let mut max_fan = 0u32;
@@ -592,7 +591,7 @@ pub(super) fn per_net_hpwl(
                 mxy = node.tile_y;
             }
         }
-        hpwl.push((mxx - mnx) as f64 + (mxy - mny) as f64);
+        hpwl.push(f64::from(mxx - mnx) + f64::from(mxy - mny));
     }
     (names, fanout, hpwl)
 }

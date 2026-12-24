@@ -47,16 +47,16 @@ impl HeapState {
         let grid_w = ctx.chipdb().width();
         let grid_h = ctx.chipdb().height();
 
-        let cx = (grid_w as f64 - 1.0) / 2.0;
-        let cy = (grid_h as f64 - 1.0) / 2.0;
+        let cx = (f64::from(grid_w) - 1.0) / 2.0;
+        let cy = (f64::from(grid_h) - 1.0) / 2.0;
         let mut cell_x = vec![cx; n];
         let mut cell_y = vec![cy; n];
 
         for i in 0..n {
             if let Some(region_idx) = cell_region[i] {
                 if let Some(bbox) = ctx.design.region(region_idx).bounding_box() {
-                    cell_x[i] = (bbox.x0 as f64 + bbox.x1 as f64) / 2.0;
-                    cell_y[i] = (bbox.y0 as f64 + bbox.y1 as f64) / 2.0;
+                    cell_x[i] = (f64::from(bbox.x0) + f64::from(bbox.x1)) / 2.0;
+                    cell_y[i] = (f64::from(bbox.y0) + f64::from(bbox.y1)) / 2.0;
                 }
             }
         }
@@ -100,7 +100,7 @@ impl HeapState {
                 let (x, y) = match self.cell_to_idx.get(&cell_idx) {
                     Some(&i) => (self.cell_x[i], self.cell_y[i]),
                     None => match ctx.cell_loc(cell_idx) {
-                        Some(loc) => (loc.x as f64, loc.y as f64),
+                        Some(loc) => (f64::from(loc.x), f64::from(loc.y)),
                         None => continue,
                     },
                 };
@@ -122,10 +122,10 @@ impl HeapState {
             let cell = ctx.cell(cell_idx);
             if let Some(bel) = cell.bel() {
                 let loc = bel.loc();
-                self.cell_x[idx] = loc.x as f64;
-                self.cell_y[idx] = loc.y as f64;
-                self.legal_x[idx] = loc.x as f64;
-                self.legal_y[idx] = loc.y as f64;
+                self.cell_x[idx] = f64::from(loc.x);
+                self.cell_y[idx] = f64::from(loc.y);
+                self.legal_x[idx] = f64::from(loc.x);
+                self.legal_y[idx] = f64::from(loc.y);
             }
         }
     }

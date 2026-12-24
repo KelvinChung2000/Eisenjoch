@@ -107,9 +107,8 @@ fn complete_net(
     visit_limit: usize,
     bbox: Option<&crate::metrics::BoundingBox>,
 ) -> bool {
-    let source_wire = match resolve_source_wire(ctx, net) {
-        Ok(Some(w)) => w,
-        _ => return false,
+    let Ok(Some(source_wire)) = resolve_source_wire(ctx, net) else {
+        return false;
     };
     let sink_wires =
         collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
@@ -146,12 +145,12 @@ fn complete_net(
                 let net_name = ctx.name_of(ctx.net(net).name_id()).to_owned();
                 let (sxt, syt) = ctx.chipdb().tile_xy(sink_wire.tile());
                 let (srx, sry) = ctx.chipdb().tile_xy(source_wire.tile());
-                let bbox_str = bbox
-                    .map(|b| format!("[{},{}]x[{},{}]", b.x0, b.x1, b.y0, b.y1))
-                    .unwrap_or_else(|| "none".to_string());
-                eprintln!(
-                    "    complete_net FAIL: net='{}' src=({},{}) sink=({},{}) bbox={}",
-                    net_name, srx, sry, sxt, syt, bbox_str,
+                let bbox_str = bbox.map_or_else(
+                    || "none".to_owned(),
+                    |b| format!("[{},{}]x[{},{}]", b.x0, b.x1, b.y0, b.y1),
+                );
+                log::info!(
+                    "    complete_net FAIL: net='{net_name}' src=({srx},{sry}) sink=({sxt},{syt}) bbox={bbox_str}",
                 );
                 return false;
             }
@@ -182,9 +181,8 @@ pub(super) fn scoped_ripup_route(
         return false;
     }
 
-    let source_wire = match resolve_source_wire(ctx, net) {
-        Ok(Some(w)) => w,
-        _ => return false,
+    let Ok(Some(source_wire)) = resolve_source_wire(ctx, net) else {
+        return false;
     };
     let sink_wires =
         collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
@@ -209,7 +207,7 @@ pub(super) fn scoped_ripup_route(
     };
     let unbound_path_cost: i64 = explore_path
         .iter()
-        .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
+        .map(|&p| i64::from(lookahead.pip_cost(ctx.chipdb(), p)))
         .sum();
 
     let blockers = blockers_on(ctx, net, &explore_path);
@@ -231,7 +229,7 @@ pub(super) fn scoped_ripup_route(
     if let Some(detour) = &detour_path {
         let detour_cost: i64 = detour
             .iter()
-            .map(|&p| lookahead.pip_cost(ctx.chipdb(), p) as i64)
+            .map(|&p| i64::from(lookahead.pip_cost(ctx.chipdb(), p)))
             .sum();
         let detour_applied = complete_net(
             ctx,
@@ -241,16 +239,15 @@ pub(super) fn scoped_ripup_route(
             SCOPED_RIPUP_RETRY_LIMIT,
             Some(&net_explore_bbox),
         );
-        eprintln!(
-            "  scoped_ripup: detour cost {} (min {}) accepted (applied={})",
-            detour_cost, unbound_path_cost, detour_applied,
+        log::info!(
+            "  scoped_ripup: detour cost {detour_cost} (min {unbound_path_cost}) accepted (applied={detour_applied})",
         );
         if detour_applied {
             return true;
         }
         // Routing all sinks failed even though first_sink had a detour.
     } else {
-        eprintln!(
+        log::info!(
             "  scoped_ripup: no detour at all (min_cost={} blockers={}), ripping up",
             unbound_path_cost,
             blockers.len(),
@@ -296,7 +293,7 @@ pub(super) fn scoped_ripup_route(
         }
     }
 
-    eprintln!(
+    log::info!(
         "  scoped_ripup: routed net via {} blocker rip-ups (budget={} left)",
         blockers.len(),
         *budget
@@ -362,9 +359,8 @@ pub(super) fn inloop_ripup_net(
         stats.skip_fanout += 1;
         return false;
     }
-    let source_wire = match resolve_source_wire(ctx, net) {
-        Ok(Some(w)) => w,
-        _ => return false,
+    let Ok(Some(source_wire)) = resolve_source_wire(ctx, net) else {
+        return false;
     };
     let sink_wires =
         collect_sink_wires(ctx, net).expect("RasterRouter::route_scope checked every sink wire");
@@ -493,13 +489,10 @@ pub(super) fn inloop_ripup_net(
             };
             apply_route_plan(ctx, &plan).ok().map(|()| plan)
         });
-        let plan = match extension {
-            Some(p) => p,
-            None => {
-                roll_back(ctx, &snapshots);
-                stats.extend_fail += 1;
-                continue;
-            }
+        let Some(plan) = extension else {
+            roll_back(ctx, &snapshots);
+            stats.extend_fail += 1;
+            continue;
         };
 
         let mut victims_ok = true;

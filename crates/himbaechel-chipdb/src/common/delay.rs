@@ -32,7 +32,7 @@ impl DelayPair {
 
     #[inline]
     pub const fn average(self) -> DelayT {
-        (self.min_delay + self.max_delay) / 2
+        i32::midpoint(self.min_delay, self.max_delay)
     }
 }
 

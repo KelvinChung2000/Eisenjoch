@@ -54,10 +54,10 @@ fn spawn_rss_sampler() {
 
 /// Router-agnostic congestion: one Bresenham line per driver-sink pair against a quarter
 /// of the chipdb wire count. Overcounts high fanout; compare only placements of one design.
-fn report_congestion(ctx: &eisenjoch::context::Context, tag: &str) {
+fn report_congestion(ctx: &Context, tag: &str) {
     use eisenjoch::metrics::congestion::estimate_congestion;
     let report = estimate_congestion(ctx, 1.0);
-    let w = report.h_congestion.first().map_or(0, |r| r.len());
+    let w = report.h_congestion.first().map_or(0, std::vec::Vec::len);
     let h = report.h_congestion.len();
     let mut over = 0usize;
     let mut interior_over = 0usize;
@@ -84,6 +84,7 @@ cost={cost:.3e}",
 }
 
 fn main() {
+    eisenjoch::logging::to_stderr();
     spawn_rss_sampler();
     let chipdb = required("EISENJOCH_OT_TRACE_CHIPDB");
     let design = required("EISENJOCH_OT_TRACE_DESIGN");
@@ -118,11 +119,7 @@ fn main() {
         place_secs,
         eisenjoch::metrics::wirelength::total_hpwl(&ctx),
     );
-    if std::env::var("EISENJOCH_OT_CHECK_CONGESTION")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
+    if env::var("EISENJOCH_OT_CHECK_CONGESTION").ok().as_deref() == Some("1") {
         report_congestion(&ctx, "opt_trans");
     }
 }

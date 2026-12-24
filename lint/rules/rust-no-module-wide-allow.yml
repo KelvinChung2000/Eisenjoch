@@ -1,0 +1,8 @@
+id: rust-no-module-wide-allow
+language: Rust
+severity: error
+message: Silence a lint on the one item that needs it, not on a whole file.
+rule:
+  kind: inner_attribute_item
+  regex: '^#!\[(allow|expect)\('
+  not: { regex: 'print_std|dead_code' }

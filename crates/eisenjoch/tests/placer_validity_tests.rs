@@ -50,7 +50,7 @@ fn heap_placement_satisfies_the_arch(#[case] cells: usize) {
     let mut ctx = common::make_context_with_cells(cells);
     ctx.set_validity_check(Arc::new(|_: &Context, _: BelId| true));
     place_heap(&mut ctx, &PlacerHeapCfg::default()).expect("heap placement");
-    for cell in ctx.cells().filter(|c| c.is_alive()) {
+    for cell in ctx.cells().filter(eisenjoch::context::Cell::is_alive) {
         let bel = cell.bel_id().expect("every cell placed");
         assert!(ctx.is_bel_location_valid(bel));
     }
@@ -70,7 +70,7 @@ fn lut_tiles(ctx: &Context) -> Vec<i32> {
 
 fn bound_bels(ctx: &Context) -> Vec<BelId> {
     ctx.cells()
-        .filter(|c| c.is_alive())
+        .filter(eisenjoch::context::Cell::is_alive)
         .map(|c| c.bel_id().expect("init binds every cell"))
         .collect()
 }
