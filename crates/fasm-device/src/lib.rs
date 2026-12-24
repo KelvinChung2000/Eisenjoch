@@ -5,16 +5,17 @@
 
 mod device;
 mod error;
+mod name;
 mod name_index;
 mod repr;
 
-pub use device::{Device, FeatureId, NodeId, PinId, SiteId, Through, TileId};
+pub use device::{Device, FeatureBits, FeatureId, NodeId, PinId, SiteId, Through, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
-pub use fasm::{Constant, PipName, SetFeature};
 pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{
-    Lut, LutOutput, PinDirection, PipKind, Setting, SettingKind,
+    Constant, Lut, LutOutput, PinDirection, PipKind, Setting, SettingKind,
 };
+pub use name::{PipName, WireName, is_name, is_site_name};
 pub use repr::Repr;
 
 /// What a feature configures.

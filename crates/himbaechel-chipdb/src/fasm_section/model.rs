@@ -1,3 +1,5 @@
+use derive_more::Display;
+
 /// `known_ids` holds the constids from index 1 on, as
 /// [`ChipDb::load_with_known_constids`](crate::chipdb::ChipDb::load_with_known_constids) takes them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -116,10 +118,23 @@ pub enum PinDirection {
     Output,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The value of a tie-off. It prints as `1'b0` or `1'b1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Display)]
 pub enum Constant {
+    #[display("1'b0")]
     Gnd,
+    #[display("1'b1")]
     Vcc,
+}
+
+impl Constant {
+    /// `gnd` or `vcc`, for the name of a net.
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Gnd => "gnd",
+            Self::Vcc => "vcc",
+        }
+    }
 }
 
 /// `name` is relative to the tile. An empty bit list is a feature that sets nothing.

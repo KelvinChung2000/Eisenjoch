@@ -1,6 +1,6 @@
 use fasm_device::{
-    Constant, Device, DeviceError, LoadError, Lut, LutOutput, NameKind, NodeId, PipId, PipKind,
-    SetFeature, Setting, SettingKind, SiteId, Target,
+    Constant, Device, DeviceError, FeatureBits, LoadError, Lut, LutOutput, NameKind, NodeId, PipId,
+    PipKind, Setting, SettingKind, SiteId, Target,
 };
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
@@ -20,8 +20,8 @@ fn node(device: &Device, (tile, wire): (&str, &str)) -> NodeId {
     device.node(device.wire(device.tile(tile).unwrap(), wire).unwrap())
 }
 
-fn feature(text: &str) -> SetFeature {
-    fasm::parse(text).unwrap().remove(0).set_feature.unwrap()
+fn bits(name: &str, low: u32, width: u64) -> FeatureBits<'_> {
+    FeatureBits { name, low, width }
 }
 
 #[rstest]
@@ -43,7 +43,10 @@ fn pip_feature_resolves_to_the_same_pip(
     let pip = pip(&device, source, destination);
     assert_eq!(device.kind(pip), kind);
     let configuration = device.configuration(pip).unwrap();
-    assert_eq!(device.resolve(&configuration[0]).unwrap(), Target::Pip(pip));
+    assert_eq!(
+        device.resolve(bits(&configuration[0], 0, 1)).unwrap(),
+        Target::Pip(pip)
+    );
 }
 
 #[rstest]
@@ -60,15 +63,20 @@ fn undocumented_pip_has_no_configuration(
 }
 
 #[rstest]
-#[case::site_setting(device(FormatVersion::V6), "INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE")]
-#[case::other_tile_type(device(FormatVersion::V6), "HALF_X0Y1.FF.ZINI")]
-#[case::needed_by_a_named_pip(source_first_device(FormatVersion::V6), "X0Y0.OUT.DRIVE")]
-#[case::highest_bit(source_first_device(FormatVersion::V6), "X0Y0.A.INIT[15:0] = 16'h8000")]
-fn feature_that_names_no_pip_resolves_to_its_tile(#[case] device: Device, #[case] text: &str) {
-    let feature = feature(text);
-    let (tile, name) = feature.feature().split_once('.').unwrap();
+#[case::site_setting(
+    device(FormatVersion::V6),
+    bits("INT_X0Y0.BUFHCE.BUFHCE_X1Y1.IN_USE", 0, 1)
+)]
+#[case::other_tile_type(device(FormatVersion::V6), bits("HALF_X0Y1.FF.ZINI", 0, 1))]
+#[case::needed_by_a_named_pip(source_first_device(FormatVersion::V6), bits("X0Y0.OUT.DRIVE", 0, 1))]
+#[case::highest_bit(source_first_device(FormatVersion::V6), bits("X0Y0.A.INIT", 0, 16))]
+fn feature_that_names_no_pip_resolves_to_its_tile(
+    #[case] device: Device,
+    #[case] feature: FeatureBits<'_>,
+) {
+    let (tile, name) = feature.name.split_once('.').unwrap();
     assert_eq!(
-        device.resolve(&feature).unwrap(),
+        device.resolve(feature).unwrap(),
         Target::TileFeature {
             tile: device.tile(tile).unwrap(),
             name: name.to_owned(),
@@ -77,29 +85,33 @@ fn feature_that_names_no_pip_resolves_to_its_tile(#[case] device: Device, #[case
 }
 
 #[rstest]
-#[case::tile("INT_X9Y9.FF.ZINI", "the device has no tile 'INT_X9Y9'")]
+#[case::tile(bits("INT_X9Y9.FF.ZINI", 0, 1), "the device has no tile 'INT_X9Y9'")]
 #[case::name(
-    "INT_X0Y0.FF.TYPO",
+    bits("INT_X0Y0.FF.TYPO", 0, 1),
     "tile type INT has no feature 'FF.TYPO' (from INT_X0Y0.FF.TYPO)"
 )]
 #[case::undocumented_pip(
-    "INT_X0Y0.C.VCC",
+    bits("INT_X0Y0.C.VCC", 0, 1),
     "tile type INT has no feature 'C.VCC' (from INT_X0Y0.C.VCC)"
 )]
 #[case::bit(
-    "INT_X0Y0.LUT.INIT[2:0] = 3'b1",
+    bits("INT_X0Y0.LUT.INIT", 0, 3),
     "feature INT_X0Y0.LUT.INIT has no bit 2"
 )]
-#[case::address_above_the_width("INT_X0Y0.LUT.INIT[7]", "feature INT_X0Y0.LUT.INIT has no bit 7")]
+#[case::address_above_the_width(
+    bits("INT_X0Y0.LUT.INIT", 7, 1),
+    "feature INT_X0Y0.LUT.INIT has no bit 7"
+)]
 #[case::other_fasm_tile_type(
-    "HALF_X0Y1.LUT.INIT[0]",
+    bits("HALF_X0Y1.LUT.INIT", 0, 1),
     "tile type INT has no feature 'LUT.INIT' (from HALF_X0Y1.LUT.INIT)"
 )]
-fn unknown_feature_is_rejected(device: Device, #[case] text: &str, #[case] message: &str) {
-    assert_eq!(
-        device.resolve(&feature(text)).unwrap_err().to_string(),
-        message
-    );
+fn unknown_feature_is_rejected(
+    device: Device,
+    #[case] feature: FeatureBits<'_>,
+    #[case] message: &str,
+) {
+    assert_eq!(device.resolve(feature).unwrap_err().to_string(), message);
 }
 
 #[rstest]
@@ -209,14 +221,8 @@ fn pip_configuration(
     let device = device(version);
     let pip = pip(&device, source, destination);
     let configuration = device.configuration(pip).map_err(|error| error.to_string());
-    let names = configuration.map(|features| {
-        features
-            .iter()
-            .map(|feature| feature.feature().to_owned())
-            .collect::<Vec<_>>()
-    });
     assert_eq!(
-        names,
+        configuration,
         expected
             .map(|names| names.into_iter().map(str::to_owned).collect())
             .map_err(str::to_owned)

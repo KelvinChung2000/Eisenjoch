@@ -1,6 +1,6 @@
+use crate::name::{PipName, is_name, is_site_name};
 use crate::repr::Repr;
 use derive_more::Display;
-use fasm::PipName;
 use himbaechel_chipdb::chipdb::ChipDbError;
 use std::path::PathBuf;
 use strum::IntoStaticStr;
@@ -36,9 +36,9 @@ pub enum NameKind {
 impl NameKind {
     pub(crate) fn accepts(self, name: &str) -> bool {
         match self {
-            Self::Site | Self::Setting => fasm::is_site_name(name),
+            Self::Site | Self::Setting => is_site_name(name),
             Self::Tile | Self::SiteType | Self::Pin | Self::Wire | Self::Lut | Self::LutOutput => {
-                fasm::is_name(name)
+                is_name(name)
             }
             Self::Option => !name.contains('\n'),
         }

@@ -1,10 +1,9 @@
 use crate::name_index::NameIndex;
 use crate::{
     Constant, DeviceError, LoadError, LutOutput, NameKind, Origin, PinDirection, PipKind, PipName,
-    SetFeature, SiteFeature, SitePin, Target, Unsupported,
+    SiteFeature, SitePin, Target, Unsupported, WireName,
 };
 use derive_more::Display;
-use fasm::WireName;
 use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
@@ -27,6 +26,14 @@ pub struct NodeId(pub WireId);
 pub struct FeatureId {
     pub tile: TileId,
     pub index: u32,
+}
+
+/// Bits of a feature by its full name, such as `X1Y2.A.INIT`: `width` bits from bit `low`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FeatureBits<'a> {
+    pub name: &'a str,
+    pub low: u32,
+    pub width: u64,
 }
 
 /// A pin, by its place in the type of its site.
@@ -360,13 +367,6 @@ impl Device {
     }
 }
 
-fn constant(constant: fasm_section::Constant) -> Constant {
-    match constant {
-        fasm_section::Constant::Gnd => Constant::Gnd,
-        fasm_section::Constant::Vcc => Constant::Vcc,
-    }
-}
-
 impl Device {
     pub fn tile(&self, name: &str) -> Result<TileId, DeviceError> {
         let tiles = &self.section().tiles;
@@ -416,7 +416,7 @@ impl Device {
     }
 
     /// What `feature` configures. Fails unless every addressed bit exists.
-    pub fn resolve(&self, feature: &SetFeature) -> Result<Target, DeviceError> {
+    pub fn resolve(&self, feature: FeatureBits<'_>) -> Result<Target, DeviceError> {
         let found = self.find_feature(feature)?;
         Ok(match self.pip_of(found) {
             Some(pip) => Target::Pip(pip),
@@ -440,22 +440,21 @@ impl Device {
     }
 
     /// The feature that `feature` names. Fails unless every addressed bit exists.
-    pub fn find_feature(&self, feature: &SetFeature) -> Result<FeatureId, DeviceError> {
-        let full = feature.feature();
-        let (tile_name, name) = full.split_once('.').unwrap_or((full, ""));
+    pub fn find_feature(&self, feature: FeatureBits<'_>) -> Result<FeatureId, DeviceError> {
+        let (tile_name, name) = feature.name.split_once('.').unwrap_or((feature.name, ""));
         let tile = self.tile(tile_name)?;
         let index = self
             .feature_index(tile, name)
             .ok_or_else(|| DeviceError::UnknownFeature {
                 tile_type: self.chipdb.tile_type_name(tile.0 as i32).to_owned(),
                 name: name.to_owned(),
-                feature: full.to_owned(),
+                feature: feature.name.to_owned(),
             })?;
-        let first = u64::from(feature.address().map_or(0, |address| address.low()));
+        let first = u64::from(feature.low);
         let width = u64::from(self.tile_type(tile).features[index as usize].width);
-        if first + feature.width() > width {
+        if first + feature.width > width {
             return Err(DeviceError::UnknownBit {
-                feature: full.to_owned(),
+                feature: feature.name.to_owned(),
                 bit: first.max(width),
             });
         }
@@ -560,16 +559,16 @@ impl Device {
         self.pip_data(pip).elsewhere
     }
 
-    /// The features that switch `pip` on. A feature that names `pip` comes first.
+    /// The full names of the features that switch `pip` on. A feature that names `pip` comes first.
     /// Fails for a [`PipKind::Undocumented`] PIP.
-    pub fn configuration(&self, pip: PipId) -> Result<Vec<SetFeature>, Unsupported> {
+    pub fn configuration(&self, pip: PipId) -> Result<Vec<String>, Unsupported> {
         let data = self.pip_data(pip);
         if data.kind == fasm_section::PipKind::Undocumented {
             return Err(self.undocumented(pip));
         }
         Ok(self
             .pip_features(pip)
-            .map(|feature| self.enabled(feature))
+            .map(|feature| self.feature_full_name(feature))
             .collect())
     }
 
@@ -578,11 +577,6 @@ impl Device {
         let data = self.pip_data(pip);
         let tile = pip_tile(pip);
         (data.feature.iter().chain(&data.needs)).map(move |&index| FeatureId { tile, index })
-    }
-
-    /// `feature` without an address or a value.
-    pub fn enabled(&self, feature: FeatureId) -> SetFeature {
-        SetFeature::enabled(self.feature_full_name(feature), None)
     }
 
     pub fn feature_data(&self, feature: FeatureId) -> &fasm_section::Feature {
@@ -820,9 +814,7 @@ impl Device {
 
     /// The constant that a tie-off site drives onto `wire`, if any.
     pub fn tie_off(&self, wire: WireId) -> Option<Constant> {
-        self.pins_on(wire)
-            .find_map(|(_, pin)| pin.constant)
-            .map(constant)
+        self.pins_on(wire).find_map(|(_, pin)| pin.constant)
     }
 
     /// The full name of the feature that `site` calls `name`. Fails for a site type
