@@ -1,29 +1,30 @@
 """CLI for Eisenjoch's Rust Himbächel flow."""
 
+import json
+import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from pathlib import Path  # noqa: TC003
+from typing import TYPE_CHECKING, Annotated, NoReturn
+
 try:
     import typer
 except ImportError:
-    import sys
+    sys.exit("Error: typer is required for the CLI. Run with `uv run --extra cli`.")
 
-    print(
-        "Error: typer is required for the CLI. Run with `uv run --extra cli`.",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
-from pathlib import Path
-from typing import TYPE_CHECKING
-
+import eisenjoch
 from eisenjoch.config_loops import break_loops, load_fabric
-from eisenjoch.place_options import Placer, Router
+from eisenjoch.place_options import PlaceOptions, Placer, Router
 
 if TYPE_CHECKING:
     from eisenjoch import Context, TimingReport
 
 NEXTPNR_DEFAULT_TARGET_MHZ = 12.0
 
-# What the bindings raise on bad input, a failed stage, or an unreadable file.
 EISENJOCH_ERRORS = (RuntimeError, ValueError, OSError)
+"""What the bindings raise on bad input, a failed stage or an unreadable file."""
+
+type Say = Callable[[str], None]
 
 app = typer.Typer(
     name="eisenjoch",
@@ -32,317 +33,251 @@ app = typer.Typer(
 )
 
 
+def fail(message: str) -> NoReturn:
+    typer.echo(message, err=True)
+    raise typer.Exit(1)
+
+
+def reject(message: str, *, when: bool) -> None:
+    if when:
+        fail(f"Error: {message}")
+
+
+@contextmanager
+def reporting(
+    failure: str, *also: type[Exception], fatal: bool = True
+) -> Generator[None]:
+    """Print an Eisenjoch error of the block after *failure*, and exit 1 if *fatal*."""
+    try:
+        yield
+    except (*EISENJOCH_ERRORS, *also) as error:
+        typer.echo(f"{failure}: {error}", err=True)
+        if fatal:
+            raise typer.Exit(1) from error
+
+
 @app.command()
-def main(
-    device: str | None = typer.Option(None, help="Target device name"),
-    chipdb: Path | None = typer.Option(None, help="ChipDB binary path"),
-    json: Path | None = typer.Option(None, "--json", help="Input Yosys JSON netlist"),
-    placer: Placer = typer.Option(Placer.HEAP, help="Placer algorithm"),
-    router: Router = typer.Option(Router.NROUTE, help="Router algorithm"),
-    native_router2: Path | None = typer.Option(
-        None, help="Path to a Python-enabled nextpnr-generic executable"
-    ),
-    route_refine_passes: int = typer.Option(
-        0,
-        min=0,
-        help="Post-route delay refinement passes for combinational LUT6/IOB designs",
-    ),
-    seed: int = typer.Option(1, help="Random seed"),
-    freq: float | None = typer.Option(
-        None,
-        help="Clock frequency (MHz) for every register clock net; without it and "
-        "without --sdc, nextpnr's default target of 12 MHz",
-    ),
-    package: str | None = typer.Option(None, help="Package name"),
-    speed: str | None = typer.Option(None, help="Speed grade"),
-    sdc: Path | None = typer.Option(None, help="SDC constraints file"),
-    pcf: Path | None = typer.Option(
-        None, help="FABulous physical constraints file, applied before packing"
-    ),
-    clock_skew: Path | None = typer.Option(
-        None,
-        "--clock-skew",
-        help="Clock skew table of the part (JSON); without it every clock is ideal",
-    ),
-    report: Path | None = typer.Option(None, help="Timing/utilization report (JSON)"),
-    write: Path | None = typer.Option(
-        None, help="Write the routed design as nextpnr JSON"
-    ),
-    snapshot_dir: Path | None = typer.Option(
-        None,
-        "--snapshot-dir",
-        help="Write the design as nextpnr JSON after placement, refinement and routing",
-    ),
-    sdf: Path | None = typer.Option(None, help="Write routed delays as SDF 3.0"),
-    fasm: Path | None = typer.Option(
-        None, help="Write the configured features as FASM, named by the FASM section of the chipdb"
-    ),
-    annotate_fasm: bool = typer.Option(
-        False,
-        "--annotate-fasm",
-        help="Name the part, the site of each cell and the net of each route in the FASM",
-    ),
-    part: str | None = typer.Option(
-        None, help="Part that the annotated FASM names, for a chipdb of several parts"
-    ),
-    break_config_loops: Path | None = typer.Option(
-        None,
-        "--break-config-loops",
-        exists=True,
-        file_okay=False,
-        help="FABulous .FABulous directory with pips.txt, bel.v2.txt and bitStreamSpec.csv; "
-        "after routing, route GND onto each loop that unset config latches close",
-    ),
-    verbose: bool = typer.Option(False, "-v", "--verbose", help="Verbose output"),
-    debug: bool = typer.Option(False, "--debug", help="Debug output"),
-    force: bool = typer.Option(False, "--force", help="Force continue on errors"),
-    timing_driven: bool = typer.Option(
-        True,
-        "--timing-driven/--no-timing-driven",
-        help="Timing-driven refinement and routing (nroute only)",
-    ),
-    timing_allow_fail: bool = typer.Option(
-        False,
-        "--timing-allow-fail",
-        help="Exit 0 and write the FASM despite negative setup or hold slack",
-    ),
-    vopt: list[str] | None = typer.Option(
-        None, "-o", "--vopt", help="Arch-specific options (key=value)"
-    ),
-    min_ii: int | None = typer.Option(
-        None,
-        "--min-ii",
-        min=1,
-        help="Initiation interval of the modulo schedule on a multi-context FABulous "
-        "fabric; default max(ceil(cells / real BELs), 1)",
-    ),
-    packer_plugin: Path | None = typer.Option(
-        None, "--packer-plugin", help="Packer plugin (.so/.dll or .py)"
-    ),
-    placer_plugin: Path | None = typer.Option(
-        None, "--placer-plugin", help="Placer plugin"
-    ),
-    router_plugin: Path | None = typer.Option(
-        None, "--router-plugin", help="Router plugin"
-    ),
-    constraints: Path | None = typer.Option(
-        None, "--constraints", help="Region constraints JSON file"
-    ),
-    checkpoint: Path | None = typer.Option(
-        None, "--checkpoint", help="Load reference checkpoint for incremental P&R"
-    ),
-    save_checkpoint: Path | None = typer.Option(
-        None, "--save-checkpoint", help="Save checkpoint after P&R"
-    ),
-    script: Path | None = typer.Option(
-        None, "--script", help="Run Python script with pre-loaded ctx"
-    ),
+def main(  # noqa: PLR0913
+    *,
+    device: Annotated[str | None, typer.Option(help="Target device name")] = None,
+    chipdb: Annotated[Path | None, typer.Option(help="ChipDB binary path")] = None,
+    netlist: Annotated[
+        Path | None, typer.Option("--json", help="Input Yosys JSON netlist")
+    ] = None,
+    placer: Annotated[Placer, typer.Option(help="Placer algorithm")] = Placer.HEAP,
+    router: Annotated[Router, typer.Option(help="Router algorithm")] = Router.NROUTE,
+    native_router2: Annotated[
+        Path | None,
+        typer.Option(help="Path to a Python-enabled nextpnr-generic executable"),
+    ] = None,
+    route_refine_passes: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="Post-route delay refinement passes for combinational LUT6/IOB designs",
+        ),
+    ] = 0,
+    seed: Annotated[int, typer.Option(help="Random seed")] = 1,
+    freq: Annotated[
+        float | None,
+        typer.Option(
+            help="Clock frequency (MHz) for every register clock net; without it and "
+            "without --sdc, nextpnr's default target of 12 MHz"
+        ),
+    ] = None,
+    package: Annotated[str | None, typer.Option(help="Package name")] = None,  # noqa: ARG001
+    speed: Annotated[str | None, typer.Option(help="Speed grade")] = None,  # noqa: ARG001
+    sdc: Annotated[Path | None, typer.Option(help="SDC constraints file")] = None,
+    pcf: Annotated[
+        Path | None,
+        typer.Option(help="FABulous physical constraints file, applied before packing"),
+    ] = None,
+    clock_skew: Annotated[
+        Path | None,
+        typer.Option(
+            help="Clock skew table of the part (JSON); without it every clock is ideal"
+        ),
+    ] = None,
+    report: Annotated[
+        Path | None, typer.Option(help="Timing/utilization report (JSON)")
+    ] = None,
+    write: Annotated[
+        Path | None, typer.Option(help="Write the routed design as nextpnr JSON")
+    ] = None,
+    snapshot_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help="Write the design as nextpnr JSON after placement, refinement and routing"
+        ),
+    ] = None,
+    sdf: Annotated[
+        Path | None, typer.Option(help="Write routed delays as SDF 3.0")
+    ] = None,
+    fasm: Annotated[
+        Path | None,
+        typer.Option(
+            help="Write the configured features as FASM, named by the FASM section of the chipdb"
+        ),
+    ] = None,
+    annotate_fasm: Annotated[
+        bool,
+        typer.Option(
+            "--annotate-fasm",
+            help="Name the part, the site of each cell and the net of each route in the FASM",
+        ),
+    ] = False,
+    part: Annotated[
+        str | None,
+        typer.Option(
+            help="Part that the annotated FASM names, for a chipdb of several parts"
+        ),
+    ] = None,
+    break_config_loops: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            file_okay=False,
+            help="FABulous .FABulous directory with pips.txt, bel.v2.txt and bitStreamSpec.csv; "
+            "after routing, route GND onto each loop that unset config latches close",
+        ),
+    ] = None,
+    verbose: Annotated[
+        bool, typer.Option("-v", "--verbose", help="Verbose output")
+    ] = False,
+    debug: Annotated[bool, typer.Option("--debug", help="Debug output")] = False,  # noqa: ARG001
+    force: Annotated[
+        bool, typer.Option("--force", help="Force continue on errors")
+    ] = False,
+    timing_driven: Annotated[
+        bool, typer.Option(help="Timing-driven refinement and routing (nroute only)")
+    ] = True,
+    timing_allow_fail: Annotated[
+        bool,
+        typer.Option(
+            "--timing-allow-fail",
+            help="Exit 0 and write the FASM despite negative setup or hold slack",
+        ),
+    ] = False,
+    vopt: Annotated[  # noqa: ARG001
+        list[str] | None,
+        typer.Option("-o", "--vopt", help="Arch-specific options (key=value)"),
+    ] = None,
+    min_ii: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help="Initiation interval of the modulo schedule on a multi-context FABulous "
+            "fabric; default max(ceil(cells / real BELs), 1)",
+        ),
+    ] = None,
+    packer_plugin: Annotated[  # noqa: ARG001
+        Path | None, typer.Option(help="Packer plugin (.so/.dll or .py)")
+    ] = None,
+    placer_plugin: Annotated[Path | None, typer.Option(help="Placer plugin")] = None,  # noqa: ARG001
+    router_plugin: Annotated[Path | None, typer.Option(help="Router plugin")] = None,  # noqa: ARG001
+    constraints: Annotated[
+        Path | None, typer.Option(help="Region constraints JSON file")
+    ] = None,
+    checkpoint: Annotated[
+        Path | None, typer.Option(help="Load reference checkpoint for incremental P&R")
+    ] = None,
+    save_checkpoint: Annotated[
+        Path | None, typer.Option(help="Save checkpoint after P&R")
+    ] = None,
+    script: Annotated[
+        Path | None, typer.Option(help="Run Python script with pre-loaded ctx")
+    ] = None,
 ) -> None:
     """Run the Rust FPGA place-and-route flow."""
-    try:
-        import eisenjoch
-    except ImportError:
-        typer.echo(
-            "Error: eisenjoch module not found. Install with: pip install eisenjoch",
-            err=True,
-        )
-        raise typer.Exit(1)
+    say: Say = typer.echo if verbose else lambda _: None
 
-    if chipdb is None and device is None:
-        typer.echo("Error: Either --chipdb or --device must be specified", err=True)
-        raise typer.Exit(1)
-
-    if json is None and script is None:
-        typer.echo("Error: Either --json or --script must be specified", err=True)
-        raise typer.Exit(1)
-
-    try:
-        ctx_kwargs = {}
-        if chipdb is not None:
-            ctx_kwargs["chipdb"] = str(chipdb)
-        if device is not None:
-            ctx_kwargs["device"] = device
-        ctx = eisenjoch.Context(**ctx_kwargs)
-        if fasm is not None:
-            ctx.require_fasm_names()
-            if annotate_fasm:
-                ctx.fasm_part(part)
-    except EISENJOCH_ERRORS as e:
-        typer.echo(f"Error creating context: {e}", err=True)
-        raise typer.Exit(1)
-
+    reject(
+        "Either --chipdb or --device must be specified",
+        when=chipdb is None and device is None,
+    )
+    reject(
+        "Either --json or --script must be specified",
+        when=netlist is None and script is None,
+    )
+    ctx = open_context(
+        chipdb=chipdb,
+        device=device,
+        names_fasm=fasm is not None,
+        annotate_fasm=annotate_fasm,
+        part=part,
+    )
     if script is not None:
-        script_globals = {"ctx": ctx, "eisenjoch": eisenjoch}
-        try:
-            exec(script.read_text(), script_globals)  # noqa: S102 - the --script mode
-        except Exception as e:  # noqa: BLE001 - any failure of the user script
-            typer.echo(f"Script error: {e}", err=True)
-            raise typer.Exit(1)
+        run_script(ctx, script)
         return
 
-    if freq is not None and sdc is not None:
-        typer.echo(
-            "Error: --freq and --sdc both define clocks; put create_clock in the SDC",
-            err=True,
-        )
-        raise typer.Exit(1)
-    if router == Router.NATIVE_ROUTER2 and native_router2 is None:
-        typer.echo(
-            "Error: --router native-router2 requires --native-router2 PATH", err=True
-        )
-        raise typer.Exit(1)
-    if native_router2 is not None and router != Router.NATIVE_ROUTER2:
-        typer.echo("Error: --native-router2 requires --router native-router2", err=True)
-        raise typer.Exit(1)
-    if annotate_fasm and fasm is None:
-        typer.echo("Error: --annotate-fasm requires --fasm PATH", err=True)
-        raise typer.Exit(1)
-    if part is not None and not annotate_fasm:
-        typer.echo("Error: --part requires --annotate-fasm", err=True)
-        raise typer.Exit(1)
-    if timing_driven and router != Router.NROUTE:
-        typer.echo(
-            f"Error: router {router} is not timing-driven; pass --router nroute "
-            "or --no-timing-driven",
-            err=True,
-        )
-        raise typer.Exit(1)
-    timed = timing_driven or report is not None or freq is not None or sdc is not None
+    reject(
+        "--freq and --sdc both define clocks; put create_clock in the SDC",
+        when=freq is not None and sdc is not None,
+    )
+    reject(
+        "--router native-router2 requires --native-router2 PATH",
+        when=router == Router.NATIVE_ROUTER2 and native_router2 is None,
+    )
+    reject(
+        "--native-router2 requires --router native-router2",
+        when=native_router2 is not None and router != Router.NATIVE_ROUTER2,
+    )
+    reject("--annotate-fasm requires --fasm PATH", when=annotate_fasm and fasm is None)
+    reject(
+        "--part requires --annotate-fasm", when=part is not None and not annotate_fasm
+    )
+    reject(
+        f"router {router} is not timing-driven; pass --router nroute "
+        "or --no-timing-driven",
+        when=timing_driven and router != Router.NROUTE,
+    )
 
-    if json is not None:
-        try:
-            ctx.load_design(str(json))
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error loading design: {e}", err=True)
-            raise typer.Exit(1)
-
-    if verbose:
-        typer.echo(
-            f"Loaded design: {ctx.width}x{ctx.height} grid, {len(ctx.cells)} cells, {len(ctx.nets)} nets"
-        )
-
-    if pcf is not None:
-        try:
-            applied = ctx.apply_pcf(pcf=pcf.read_text())
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error loading PCF constraints: {e}", err=True)
-            raise typer.Exit(1)
-        if verbose:
-            for line in applied:
-                typer.echo(line)
-
-    if clock_skew is not None:
-        try:
-            ctx.set_clock_skew(table=clock_skew.read_text())
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error loading the clock skew table: {e}", err=True)
-            raise typer.Exit(1)
-
-    if constraints is not None:
-        import json as json_mod
-
-        try:
-            constraint_data = json_mod.loads(constraints.read_text())
-            for region_def in constraint_data.get("regions", []):
-                rects = [
-                    [r["x0"], r["y0"], r["x1"], r["y1"]] for r in region_def["rects"]
-                ]
-                region_idx = ctx.add_region(region_def["name"], rects)
-                for cell_name in region_def.get("cells", []):
-                    ctx.constrain_cell_to_region(cell_name, region_idx)
-            if verbose:
-                typer.echo(
-                    f"Loaded {len(constraint_data.get('regions', []))} region constraints"
-                )
-        except (*EISENJOCH_ERRORS, KeyError, TypeError) as e:
-            typer.echo(f"Error loading constraints: {e}", err=True)
-            if not force:
-                raise typer.Exit(1)
-
-    if checkpoint is not None:
-        try:
-            ctx.load_checkpoint(str(checkpoint))
-            if verbose:
-                typer.echo("Loaded checkpoint for incremental P&R")
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error loading checkpoint: {e}", err=True)
-            if not force:
-                raise typer.Exit(1)
-
-    try:
-        if verbose:
-            typer.echo("Running packer...")
+    with reporting("Error loading design"):
+        ctx.load_design(str(netlist))
+    say(
+        f"Loaded design: {ctx.width}x{ctx.height} grid, {len(ctx.cells)} cells, {len(ctx.nets)} nets"
+    )
+    apply_constraints(
+        ctx,
+        pcf=pcf,
+        clock_skew=clock_skew,
+        regions=constraints,
+        checkpoint=checkpoint,
+        force=force,
+        say=say,
+    )
+    with reporting("Packer error"):
+        say("Running packer...")
         ctx.pack(min_ii=min_ii)
-    except EISENJOCH_ERRORS as e:
-        typer.echo(f"Packer error: {e}", err=True)
-        raise typer.Exit(1)
 
-    if timed and sdc is None:
-        target_mhz = freq if freq is not None else NEXTPNR_DEFAULT_TARGET_MHZ
-        try:
-            clocks = ctx.constrain_clocks(freq_mhz=target_mhz)
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error constraining clocks: {e}", err=True)
-            raise typer.Exit(1)
-        if timing_driven and not clocks:
-            typer.echo(
-                "Error: no net drives a register clock pin, so timing-driven P&R "
-                "has no clock; check that the chipdb has cell timing, or pass "
-                "--no-timing-driven",
-                err=True,
-            )
-            raise typer.Exit(1)
-        if verbose:
-            typer.echo(
-                f"Clocks {', '.join(clocks) or 'none'}, each without a constraint "
-                f"now at {target_mhz} MHz"
-            )
-
+    timed = timing_driven or report is not None or freq is not None or sdc is not None
     if sdc is not None:
-        try:
+        with reporting("Error loading SDC constraints"):
             ctx.apply_sdc(sdc=sdc.read_text())
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error loading SDC constraints: {e}", err=True)
-            raise typer.Exit(1)
-        if verbose:
-            typer.echo(f"Loaded SDC constraints from {sdc}")
-
-    if snapshot_dir is not None:
-        snapshot_dir.mkdir(parents=True, exist_ok=True)
-
-    def snapshot(stage: str) -> None:
-        if snapshot_dir is None:
-            return
-        target = write_snapshot(ctx, directory=snapshot_dir, stage=stage)
-        if verbose:
-            typer.echo(f"Wrote snapshot {target}")
-
-    try:
-        if verbose:
-            typer.echo(f"Running placer ({placer})...")
-        ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=seed))
-        snapshot("1-placed")
-
-        if verbose:
-            typer.echo(f"Running refinement (timing-driven: {timing_driven})...")
-        ctx.refine(
+        say(f"Loaded SDC constraints from {sdc}")
+    elif timed:
+        constrain_clocks(
+            ctx,
+            target_mhz=NEXTPNR_DEFAULT_TARGET_MHZ if freq is None else freq,
             timing_driven=timing_driven,
-            crit_norm="wns_relaxed",
-            delay_model="exact_search",
+            say=say,
         )
-        snapshot("2-refined")
 
-        if timing_driven:
-            if verbose:
-                typer.echo("Optimising the placed design...")
-            typer.echo(f"Physical optimisation: {ctx.phys_opt()}")
+    snapshot = snapshots(ctx, directory=snapshot_dir, say=say)
+    with reporting("P&R error", fatal=not force):
+        place(
+            ctx,
+            PlaceOptions(placer=placer, seed=seed),
+            timing_driven=timing_driven,
+            snapshot=snapshot,
+            say=say,
+        )
 
-        if verbose:
-            typer.echo(f"Running router ({router})...")
+        say(f"Running router ({router})...")
         ctx.route(
             router=router,
             timing_driven=timing_driven,
-            native_binary=str(native_router2) if native_router2 is not None else None,
+            native_binary=None if native_router2 is None else str(native_router2),
             seed=seed,
         )
         if route_refine_passes:
@@ -351,101 +286,193 @@ def main(
                 f"Modeled route timing: {delays[0] / 1000:.3f} ns → {delays[-1] / 1000:.3f} ns"
             )
         if break_config_loops is not None:
-            breaks = break_loops(
-                ctx,
-                load_fabric(
-                    break_config_loops / "pips.txt",
-                    break_config_loops / "bel.v2.txt",
-                    break_config_loops / "bitStreamSpec.csv",
-                ),
-            )
-            typer.echo(
-                f"Registered {len(breaks.registered)} unused BEL(s) on config-0 loops: "
-                f"{', '.join(breaks.registered)}"
-            )
-            typer.echo(
-                f"Routed GND onto {len(breaks.tied)} wire(s) of config-0 loops: "
-                f"{', '.join(breaks.tied)}"
-            )
+            tie_config_loops(ctx, project=break_config_loops)
         snapshot("3-routed")
-    except EISENJOCH_ERRORS as e:
-        typer.echo(f"P&R error: {e}", err=True)
-        if not force:
-            raise typer.Exit(1)
 
     if save_checkpoint is not None:
-        try:
+        with reporting("Error saving checkpoint", fatal=False):
             ctx.save_checkpoint(str(save_checkpoint))
-            if verbose:
-                typer.echo(f"Saved checkpoint to {save_checkpoint}")
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error saving checkpoint: {e}", err=True)
+            say(f"Saved checkpoint to {save_checkpoint}")
 
-    timing = None
-    if timed:
-        try:
-            timing = ctx.timing_report(stage="routed")
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Timing analysis error: {e}", err=True)
-            raise typer.Exit(1)
-        typer.echo(str(timing))
+    timing = report_timing(ctx, report=report) if timed else None
+    export(write, ctx.routed_json, what="routed JSON", say=say)
+    export(sdf, lambda: routed_sdf(ctx), what="SDF", say=say)
+    if timing is not None:
+        require_met_timing(timing, allow_fail=timing_allow_fail)
+    export(
+        fasm,
+        lambda: ctx.annotated_fasm_text(part) if annotate_fasm else ctx.fasm_text(),
+        what="FASM",
+        say=say,
+    )
+    say("Done.")
 
-    if report is not None and timing is not None:
+
+def open_context(
+    *,
+    chipdb: Path | None,
+    device: str | None,
+    names_fasm: bool,
+    annotate_fasm: bool,
+    part: str | None,
+) -> Context:
+    with reporting("Error creating context"):
+        ctx = eisenjoch.Context(
+            chipdb=None if chipdb is None else str(chipdb), device=device
+        )
+        if names_fasm:
+            ctx.require_fasm_names()
+            if annotate_fasm:
+                ctx.fasm_part(part)
+    return ctx
+
+
+def run_script(ctx: Context, script: Path) -> None:
+    try:
+        exec(script.read_text(), {"ctx": ctx, "eisenjoch": eisenjoch})  # noqa: S102
+    except Exception as error:
+        typer.echo(f"Script error: {error}", err=True)
+        raise typer.Exit(1) from error
+
+
+def apply_constraints(
+    ctx: Context,
+    *,
+    pcf: Path | None,
+    clock_skew: Path | None,
+    regions: Path | None,
+    checkpoint: Path | None,
+    force: bool,
+    say: Say,
+) -> None:
+    if pcf is not None:
+        with reporting("Error loading PCF constraints"):
+            applied = ctx.apply_pcf(pcf=pcf.read_text())
+        for line in applied:
+            say(line)
+    if clock_skew is not None:
+        with reporting("Error loading the clock skew table"):
+            ctx.set_clock_skew(table=clock_skew.read_text())
+    if regions is not None:
+        with reporting(
+            "Error loading constraints", KeyError, TypeError, fatal=not force
+        ):
+            constraints = json.loads(regions.read_text()).get("regions", [])
+            for region in constraints:
+                rects = [[r["x0"], r["y0"], r["x1"], r["y1"]] for r in region["rects"]]
+                index = ctx.add_region(region["name"], rects)
+                for cell in region.get("cells", []):
+                    ctx.constrain_cell_to_region(cell, index)
+            say(f"Loaded {len(constraints)} region constraints")
+    if checkpoint is not None:
+        with reporting("Error loading checkpoint", fatal=not force):
+            ctx.load_checkpoint(str(checkpoint))
+            say("Loaded checkpoint for incremental P&R")
+
+
+def constrain_clocks(
+    ctx: Context, *, target_mhz: float, timing_driven: bool, say: Say
+) -> None:
+    with reporting("Error constraining clocks"):
+        clocks = ctx.constrain_clocks(freq_mhz=target_mhz)
+    reject(
+        "no net drives a register clock pin, so timing-driven P&R "
+        "has no clock; check that the chipdb has cell timing, or pass "
+        "--no-timing-driven",
+        when=timing_driven and not clocks,
+    )
+    say(
+        f"Clocks {', '.join(clocks) or 'none'}, each without a constraint "
+        f"now at {target_mhz} MHz"
+    )
+
+
+def snapshots(ctx: Context, *, directory: Path | None, say: Say) -> Say:
+    """Return a writer of `<stage>.json`, which does nothing without a *directory*.
+
+    It writes by rename, so a reader never sees a partial file.
+    """
+    if directory is None:
+        return lambda _: None
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def write(stage: str) -> None:
+        target = directory / f"{stage}.json"
+        partial = directory / f".{stage}.json.partial"
+        partial.write_text(ctx.routed_json())
+        partial.replace(target)
+        say(f"Wrote snapshot {target}")
+
+    return write
+
+
+def place(
+    ctx: Context, options: PlaceOptions, *, timing_driven: bool, snapshot: Say, say: Say
+) -> None:
+    say(f"Running placer ({options.placer})...")
+    ctx.place(options)
+    snapshot("1-placed")
+    say(f"Running refinement (timing-driven: {timing_driven})...")
+    ctx.refine(
+        timing_driven=timing_driven, crit_norm="wns_relaxed", delay_model="exact_search"
+    )
+    snapshot("2-refined")
+    if timing_driven:
+        say("Optimising the placed design...")
+        typer.echo(f"Physical optimisation: {ctx.phys_opt()}")
+
+
+def tie_config_loops(ctx: Context, *, project: Path) -> None:
+    breaks = break_loops(
+        ctx,
+        load_fabric(
+            project / "pips.txt", project / "bel.v2.txt", project / "bitStreamSpec.csv"
+        ),
+    )
+    typer.echo(
+        f"Registered {len(breaks.registered)} unused BEL(s) on config-0 loops: "
+        f"{', '.join(breaks.registered)}"
+    )
+    typer.echo(
+        f"Routed GND onto {len(breaks.tied)} wire(s) of config-0 loops: "
+        f"{', '.join(breaks.tied)}"
+    )
+
+
+def report_timing(ctx: Context, *, report: Path | None) -> TimingReport:
+    with reporting("Timing analysis error"):
+        timing = ctx.timing_report(stage="routed")
+    typer.echo(str(timing))
+    if report is not None:
         report.write_text(timing.nextpnr_json)
+    return timing
 
-    if write is not None:
-        try:
-            write.write_text(ctx.routed_json())
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error writing routed JSON: {e}", err=True)
-            raise typer.Exit(1)
-        if verbose:
-            typer.echo(f"Wrote routed JSON to {write}")
 
-    if sdf is not None:
-        from eisenjoch.sdf_export import write_sdf
+def routed_sdf(ctx: Context) -> str:
+    from eisenjoch.sdf_export import sdf_text  # noqa: PLC0415
 
-        try:
-            write_sdf(ctx.routed_back_annotation(), sdf)
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error writing SDF: {e}", err=True)
-            raise typer.Exit(1)
-        if verbose:
-            typer.echo(f"Wrote SDF to {sdf}")
+    return sdf_text(ctx.routed_back_annotation())
 
-    failures = [] if timing is None else timing_failures(timing)
+
+def export(
+    target: Path | None, render: Callable[[], str], *, what: str, say: Say
+) -> None:
+    if target is None:
+        return
+    with reporting(f"Error writing {what}"):
+        target.write_text(render())
+    say(f"Wrote {what} to {target}")
+
+
+def require_met_timing(timing: TimingReport, *, allow_fail: bool) -> None:
+    failures = timing_failures(timing)
     for failure in failures:
         typer.echo(f"Timing check failed: {failure}", err=True)
-    if failures and not timing_allow_fail:
-        typer.echo(
-            "Error: timing constraints not met, so no FASM is written; "
-            "pass --timing-allow-fail to accept",
-            err=True,
-        )
-        raise typer.Exit(1)
-
-    if fasm is not None:
-        try:
-            fasm.write_text(
-                ctx.annotated_fasm_text(part) if annotate_fasm else ctx.fasm_text()
-            )
-        except EISENJOCH_ERRORS as e:
-            typer.echo(f"Error writing FASM: {e}", err=True)
-            raise typer.Exit(1)
-        if verbose:
-            typer.echo(f"Wrote FASM to {fasm}")
-
-    if verbose:
-        typer.echo("Done.")
-
-
-def write_snapshot(ctx: Context, *, directory: Path, stage: str) -> Path:
-    """Write `<stage>.json` by rename, so a reader never sees a partial file."""
-    target = directory / f"{stage}.json"
-    partial = directory / f".{stage}.json.partial"
-    partial.write_text(ctx.routed_json())
-    partial.replace(target)
-    return target
+    reject(
+        "timing constraints not met, so no FASM is written; "
+        "pass --timing-allow-fail to accept",
+        when=bool(failures) and not allow_fail,
+    )
 
 
 def timing_failures(timing: TimingReport) -> list[str]:
