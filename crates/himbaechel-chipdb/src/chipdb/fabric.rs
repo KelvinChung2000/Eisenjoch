@@ -1,8 +1,8 @@
 //! Chip data of any shape for tests (`feature = "test-utils"`).
 
-use std::mem::offset_of;
+use std::mem::{offset_of, take};
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexMap;
 use zerocopy::{FromZeros, IntoBytes};
 
 use super::pod::{
@@ -75,8 +75,9 @@ impl Fabric {
 
     fn write(&self, version: FormatVersion) -> Result<Vec<u8>, RelRangeError> {
         let mut out = RelWriter::new(Vec::new());
-        let mut ids: IndexSet<&str> = IndexSet::from([""]);
-        ids.extend(self.known_ids.iter().map(String::as_str));
+        out.strings.insert("");
+        out.strings
+            .extend(self.known_ids.iter().map(String::as_str));
 
         let (chip, tail) = write_root(
             &mut out,
@@ -84,56 +85,48 @@ impl Fabric {
             [int(self.width()), int(self.grid.len())],
             ["test", "test-fabric", "fasm-toolkit"],
         )?;
-        self.write_tile_types(&mut out, &mut ids, chip)?;
-        self.write_tiles(&mut out, &mut ids, chip)?;
+        self.write_tile_types(&mut out, chip)?;
+        self.write_tiles(&mut out, chip)?;
         self.write_nodes(&mut out, version, chip)?;
         let known = match self.known_ids.len() {
             0 => 0,
             named => named + 1,
         };
-        write_ids(&mut out, &ids, known, tail)?;
+        write_ids(&mut out, known, tail)?;
         Ok(out.into_bytes())
     }
 
     fn write_tile_types<'a>(
         &'a self,
-        out: &mut RelWriter,
-        ids: &mut IndexSet<&'a str>,
+        out: &mut RelWriter<'a>,
         chip: usize,
     ) -> Result<(), RelRangeError> {
-        let records: Vec<_> = self
-            .tile_types
-            .iter()
-            .map(|tile_type| TileTypePod {
-                type_name: intern(ids, &tile_type.name),
-                ..TileTypePod::new_zeroed()
-            })
-            .collect();
-        let start = out.link(chip + offset_of!(ChipInfoPod, tile_types), &records)?;
-        for (at, tile_type) in positions::<TileTypePod>(start).zip(&self.tile_types) {
-            tile_type.write(out, ids, at)?;
-        }
-        Ok(())
+        out.link_records(
+            chip + offset_of!(ChipInfoPod, tile_types),
+            self.tile_types.iter(),
+            |out, tile_type| {
+                Ok(TileTypePod {
+                    type_name: out.intern(&tile_type.name),
+                    ..TileTypePod::new_zeroed()
+                })
+            },
+            |out, at, tile_type| tile_type.write(out, at),
+        )
     }
 
     fn write_tiles<'a>(
         &'a self,
-        out: &mut RelWriter,
-        ids: &mut IndexSet<&'a str>,
+        out: &mut RelWriter<'a>,
         chip: usize,
     ) -> Result<(), RelRangeError> {
-        let records: Vec<_> = self
-            .grid
-            .iter()
-            .flatten()
-            .enumerate()
-            .map(|(tile, &tile_type)| TileInstPod {
-                name_prefix: intern(ids, &self.tile_types[tile_type].name),
-                tile_type: int(tile_type),
-                shape: int(tile),
-                extra_data: RelPtr::NULL,
-            })
-            .collect();
+        let tiles = self.grid.iter().flatten().enumerate();
+        let records = tiles.map(|(tile, &tile_type)| TileInstPod {
+            name_prefix: out.intern(&self.tile_types[tile_type].name),
+            tile_type: int(tile_type),
+            shape: int(tile),
+            extra_data: RelPtr::NULL,
+        });
+        let records: Vec<_> = records.collect();
         out.link(chip + offset_of!(ChipInfoPod, tile_insts), &records)?;
         Ok(())
     }
@@ -180,29 +173,29 @@ impl Fabric {
             FormatVersion::V9 => write_chunks(out, fields.zip(&tiles))?,
         }
 
-        let shapes = vec![
-            NodeShapePod {
-                tile_wires: RelSlice::EMPTY,
-                timing_idx: -1,
-            };
-            self.nodes.len()
-        ];
-        let start = out.link(chip + offset_of!(ChipInfoPod, node_shapes), &shapes)?;
-        for (at, node) in positions::<NodeShapePod>(start).zip(&self.nodes) {
-            let members: Vec<_> = node
-                .iter()
-                .map(|&member| {
+        out.link_records(
+            chip + offset_of!(ChipInfoPod, node_shapes),
+            self.nodes.iter(),
+            |_, _| {
+                Ok(NodeShapePod {
+                    tile_wires: RelSlice::EMPTY,
+                    timing_idx: -1,
+                })
+            },
+            |out, at, node| {
+                let members = node.iter().map(|&member| {
                     let (dx, dy) = self.distance(node[0], member);
                     RelTileWireRefPod {
                         dx,
                         dy,
                         wire: member.wire.try_into().expect("a wire index fits 15 bits"),
                     }
-                })
-                .collect();
-            out.link(at + offset_of!(NodeShapePod, tile_wires), &members)?;
-        }
-        Ok(())
+                });
+                let members: Vec<_> = members.collect();
+                out.link(at + offset_of!(NodeShapePod, tile_wires), &members)?;
+                Ok(())
+            },
+        )
     }
 
     fn width(&self) -> usize {
@@ -222,83 +215,68 @@ impl Fabric {
 }
 
 impl FabricTileType {
-    fn write<'a>(
-        &'a self,
-        out: &mut RelWriter,
-        ids: &mut IndexSet<&'a str>,
-        at: usize,
-    ) -> Result<(), RelRangeError> {
-        let bels: Vec<_> = self
-            .bels
-            .iter()
-            .enumerate()
-            .map(|(z, bel)| BelDataPod {
-                name: intern(ids, &bel.name),
-                bel_type: intern(ids, &bel.bel_type),
-                z: z.try_into().expect("a BEL index fits 15 bits"),
-                ..BelDataPod::new_zeroed()
-            })
-            .collect();
-        let start = out.link(at + offset_of!(TileTypePod, bels), &bels)?;
-        for (at, bel) in positions::<BelDataPod>(start).zip(&self.bels) {
-            let pins: Vec<_> = bel
-                .pins
-                .iter()
-                .map(|pin| BelPinPod {
-                    name: intern(ids, &pin.name),
+    fn write<'a>(&'a self, out: &mut RelWriter<'a>, at: usize) -> Result<(), RelRangeError> {
+        out.link_records(
+            at + offset_of!(TileTypePod, bels),
+            self.bels.iter().enumerate(),
+            |out, (z, bel)| {
+                Ok(BelDataPod {
+                    name: out.intern(&bel.name),
+                    bel_type: out.intern(&bel.bel_type),
+                    z: z.try_into().expect("a BEL index fits 15 bits"),
+                    ..BelDataPod::new_zeroed()
+                })
+            },
+            |out, at, (_, bel)| {
+                let pins = bel.pins.iter().map(|pin| BelPinPod {
+                    name: out.intern(&pin.name),
                     wire: int(pin.wire),
                     dir: pin.direction as i32,
-                })
-                .collect();
-            out.link(at + offset_of!(BelDataPod, pins), &pins)?;
-        }
+                });
+                let pins: Vec<_> = pins.collect();
+                out.link(at + offset_of!(BelDataPod, pins), &pins)?;
+                Ok(())
+            },
+        )?;
 
-        let pips: Vec<_> = self
-            .pips
-            .iter()
-            .map(|pip| PipDataPod {
-                src_wire: int(pip.source),
-                dst_wire: int(pip.destination),
-                timing_idx: -1,
-                ..PipDataPod::new_zeroed()
-            })
-            .collect();
+        let pips = self.pips.iter().map(|pip| PipDataPod {
+            src_wire: int(pip.source),
+            dst_wire: int(pip.destination),
+            timing_idx: -1,
+            ..PipDataPod::new_zeroed()
+        });
+        let pips: Vec<_> = pips.collect();
         out.link(at + offset_of!(TileTypePod, pips), &pips)?;
 
-        let wires: Vec<_> = self
-            .wires
-            .iter()
-            .enumerate()
-            .map(|(index, name)| TileWireDataPod {
-                name: intern(ids, name),
-                tile_wire: int(index),
-                timing_idx: -1,
-                ..TileWireDataPod::new_zeroed()
-            })
-            .collect();
-        let start = out.link(at + offset_of!(TileTypePod, wires), &wires)?;
-        for (wire, at) in positions::<TileWireDataPod>(start)
-            .take(wires.len())
-            .enumerate()
-        {
-            let uphill = self.pips_where(|pip| pip.destination == wire);
-            out.link(at + offset_of!(TileWireDataPod, pips_uphill), &uphill)?;
-            let downhill = self.pips_where(|pip| pip.source == wire);
-            out.link(at + offset_of!(TileWireDataPod, pips_downhill), &downhill)?;
-            let bel_pins: Vec<_> = self
-                .bels
-                .iter()
-                .enumerate()
-                .flat_map(|(bel, spec)| spec.pins.iter().map(move |pin| (bel, pin)))
-                .filter(|(_, pin)| pin.wire == wire)
-                .map(|(bel, pin)| BelPinRefPod {
-                    bel: int(bel),
-                    pin: intern(ids, &pin.name),
+        out.link_records(
+            at + offset_of!(TileTypePod, wires),
+            self.wires.iter().enumerate(),
+            |out, (index, name)| {
+                Ok(TileWireDataPod {
+                    name: out.intern(name),
+                    tile_wire: int(index),
+                    timing_idx: -1,
+                    ..TileWireDataPod::new_zeroed()
                 })
-                .collect();
-            out.link(at + offset_of!(TileWireDataPod, bel_pins), &bel_pins)?;
-        }
-        Ok(())
+            },
+            |out, at, (wire, _)| {
+                let uphill = self.pips_where(|pip| pip.destination == wire);
+                out.link(at + offset_of!(TileWireDataPod, pips_uphill), &uphill)?;
+                let downhill = self.pips_where(|pip| pip.source == wire);
+                out.link(at + offset_of!(TileWireDataPod, pips_downhill), &downhill)?;
+                let mut bel_pins = Vec::new();
+                for (bel, spec) in self.bels.iter().enumerate() {
+                    for pin in spec.pins.iter().filter(|pin| pin.wire == wire) {
+                        bel_pins.push(BelPinRefPod {
+                            bel: int(bel),
+                            pin: out.intern(&pin.name),
+                        });
+                    }
+                }
+                out.link(at + offset_of!(TileWireDataPod, bel_pins), &bel_pins)?;
+                Ok(())
+            },
+        )
     }
 
     fn pips_where(&self, wanted: impl Fn(&FabricPip) -> bool) -> Vec<i32> {
@@ -339,10 +317,15 @@ pub(super) fn write_root(
     Ok((chip, tail))
 }
 
+impl<'a> RelWriter<'a> {
+    pub(super) fn intern(&mut self, name: &'a str) -> i32 {
+        int(self.strings.insert_full(name).0)
+    }
+}
+
 /// Writes the constids after the first `known`, which the database only counts.
 pub(super) fn write_ids(
     out: &mut RelWriter,
-    ids: &IndexSet<&str>,
     known: usize,
     tail: usize,
 ) -> Result<(), RelRangeError> {
@@ -351,9 +334,10 @@ pub(super) fn write_ids(
         bba_ids: RelSlice::EMPTY,
     }]);
     out.point(tail + offset_of!(ChipInfoTailPod, extra_constids), data)?;
-    let pointers = vec![RelPtr::<u8>::NULL; ids.len() - known];
+    let strings = take(&mut out.strings);
+    let pointers = vec![RelPtr::<u8>::NULL; strings.len() - known];
     let start = out.link(data + offset_of!(ConstIdDataPod, bba_ids), &pointers)?;
-    for (at, text) in positions::<RelPtr<u8>>(start).zip(ids.iter().skip(known)) {
+    for (at, text) in positions::<RelPtr<u8>>(start).zip(strings.iter().skip(known)) {
         write_text(out, at, text)?;
     }
     Ok(())
@@ -390,10 +374,6 @@ pub(super) fn int(value: usize) -> i32 {
     value
         .try_into()
         .expect("a count or index of a test fabric fits 31 bits")
-}
-
-pub(super) fn intern<'a>(ids: &mut IndexSet<&'a str>, name: &'a str) -> i32 {
-    int(ids.insert_full(name).0)
 }
 
 fn write_text(out: &mut RelWriter, field: usize, text: &str) -> Result<(), RelRangeError> {

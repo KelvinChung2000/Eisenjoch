@@ -2,10 +2,9 @@
 
 use std::mem::offset_of;
 
-use indexmap::IndexSet;
 use zerocopy::{transmute, FromZeros};
 
-use super::fabric::{int, intern, write_ids, write_root};
+use super::fabric::{int, write_ids, write_root};
 use super::pod::{
     BelDataPod, BelPinPod, BelPinRefPod, CellPinCombArcPod, CellPinTimingPod, CellTimingPod,
     ChipInfoPod, NodeTimingPod, PackageInfoPod, PadInfoPod, PipDataPod, PipTimingPod,
@@ -88,46 +87,45 @@ impl SyntheticChipDbBuilder {
 
 fn write(pads: &[(&str, &str)], rc: SyntheticWireRc) -> Result<Vec<u8>, RelRangeError> {
     let mut out = RelWriter::new(Vec::new());
-    let mut ids = IndexSet::from(NAMES);
+    out.strings.extend(NAMES);
     let (chip, tail) = write_root(
         &mut out,
         FormatVersion::V6,
         [2, 2],
         ["test_uarch", "test_chip", "test_gen"],
     )?;
-    write_tile_type(&mut out, &mut ids, chip, rc.driven_node_class)?;
+    write_tile_type(&mut out, chip, rc.driven_node_class)?;
 
     let tiles = ["TILE_0_0", "TILE_1_0", "TILE_0_1", "TILE_1_1"].map(|name| TileInstPod {
-        name_prefix: intern(&mut ids, name),
+        name_prefix: out.intern(name),
         ..TileInstPod::new_zeroed()
     });
     out.link(chip + offset_of!(ChipInfoPod, tile_insts), &tiles)?;
     let shape = TileRoutingShapePod::new_zeroed();
     out.link(chip + offset_of!(ChipInfoPod, tile_shapes), &[shape])?;
 
-    write_speed_grade(&mut out, &mut ids, chip, rc)?;
+    write_speed_grade(&mut out, chip, rc)?;
     let pad_names: Vec<_> = (0..pads.len()).map(|pad| format!("P{pad}")).collect();
     if !pads.is_empty() {
-        write_package(&mut out, &mut ids, chip, pad_names.iter().zip(pads))?;
+        write_package(&mut out, chip, pad_names.iter().zip(pads))?;
     }
-    write_ids(&mut out, &ids, 0, tail)?;
+    write_ids(&mut out, 0, tail)?;
     Ok(out.into_bytes())
 }
 
 fn write_tile_type(
     out: &mut RelWriter,
-    ids: &mut IndexSet<&str>,
     chip: usize,
     driven_node_class: i32,
 ) -> Result<(), RelRangeError> {
     let tile_type = TileTypePod {
-        type_name: intern(ids, "LOGIC"),
+        type_name: out.intern("LOGIC"),
         ..TileTypePod::new_zeroed()
     };
     let tile_type = out.link(chip + offset_of!(ChipInfoPod, tile_types), &[tile_type])?;
     let bel = BelDataPod {
-        name: intern(ids, "LUT0"),
-        bel_type: intern(ids, "LUT6"),
+        name: out.intern("LUT0"),
+        bel_type: out.intern("LUT6"),
         ..BelDataPod::new_zeroed()
     };
     let bel = out.link(tile_type + offset_of!(TileTypePod, bels), &[bel])?;
@@ -142,14 +140,14 @@ fn write_tile_type(
         ("W1", "O", PortType::Out, driven_node_class),
     ];
     let pins = [0, 1].map(|wire| BelPinPod {
-        name: intern(ids, ends[wire].1),
+        name: out.intern(ends[wire].1),
         wire: int(wire),
         dir: ends[wire].2 as i32,
     });
     out.link(bel + offset_of!(BelDataPod, pins), &pins)?;
     let wires = [0, 1].map(|wire| TileWireDataPod {
-        name: intern(ids, ends[wire].0),
-        wire_type: intern(ids, "LOCAL"),
+        name: out.intern(ends[wire].0),
+        wire_type: out.intern("LOCAL"),
         tile_wire: int(wire),
         timing_idx: ends[wire].3,
         ..TileWireDataPod::new_zeroed()
@@ -170,12 +168,11 @@ fn write_tile_type(
 
 fn write_speed_grade(
     out: &mut RelWriter,
-    ids: &mut IndexSet<&str>,
     chip: usize,
     rc: SyntheticWireRc,
 ) -> Result<(), RelRangeError> {
     let speed_grade = SpeedGradePod {
-        name: intern(ids, "DEFAULT"),
+        name: out.intern("DEFAULT"),
         ..SpeedGradePod::new_zeroed()
     };
     let speed_grade = out.link(chip + offset_of!(ChipInfoPod, speed_grades), &[speed_grade])?;
@@ -195,17 +192,17 @@ fn write_speed_grade(
         &[node],
     )?;
     let cell = CellTimingPod {
-        type_variant: intern(ids, "LUT6"),
+        type_variant: out.intern("LUT6"),
         ..CellTimingPod::new_zeroed()
     };
     let cell = out.link(speed_grade + offset_of!(SpeedGradePod, cell_types), &[cell])?;
     let pin = CellPinTimingPod {
-        pin: intern(ids, "O"),
+        pin: out.intern("O"),
         ..CellPinTimingPod::new_zeroed()
     };
     let pin = out.link(cell + offset_of!(CellTimingPod, pins), &[pin])?;
     let arc = CellPinCombArcPod {
-        input: intern(ids, "I0"),
+        input: out.intern("I0"),
         delay: timing(200, 300),
     };
     out.link(pin + offset_of!(CellPinTimingPod, comb_arcs), &[arc])?;
@@ -213,12 +210,11 @@ fn write_speed_grade(
 }
 
 fn write_package<'a>(
-    out: &mut RelWriter,
-    ids: &mut IndexSet<&'a str>,
+    out: &mut RelWriter<'a>,
     chip: usize,
     pads: impl Iterator<Item = (&'a String, &'a (&'a str, &'a str))>,
 ) -> Result<(), RelRangeError> {
-    let name = intern(ids, "PKG");
+    let name = out.intern("PKG");
     let package = PackageInfoPod {
         name,
         ..PackageInfoPod::new_zeroed()
@@ -226,9 +222,9 @@ fn write_package<'a>(
     let package = out.link(chip + offset_of!(ChipInfoPod, packages), &[package])?;
     let pads: Vec<_> = pads
         .map(|(package_pin, (tile, bel))| PadInfoPod {
-            package_pin: intern(ids, package_pin),
-            tile: intern(ids, tile),
-            bel: intern(ids, bel),
+            package_pin: out.intern(package_pin),
+            tile: out.intern(tile),
+            bel: out.intern(bel),
             pad_function: name,
             ..PadInfoPod::new_zeroed()
         })
@@ -269,8 +265,5 @@ pub fn make_test_chipdb_with_wire_rc(rc: SyntheticWireRc) -> super::ChipDb {
 }
 
 fn load(bytes: &[u8]) -> super::ChipDb {
-    match super::ChipDb::from_bytes(bytes) {
-        Ok(chipdb) => chipdb,
-        Err(err) => panic!("failed to load synthetic chipdb: {err}"),
-    }
+    super::ChipDb::from_bytes(bytes).expect("a synthetic chip database loads")
 }
