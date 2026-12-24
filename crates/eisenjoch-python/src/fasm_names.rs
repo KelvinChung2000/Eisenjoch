@@ -1,5 +1,5 @@
-use crate::convert::{Members, field, read_all};
-use crate::device::{DeviceDatabaseError, pin_directions, pip_kinds};
+use super::{DeviceDatabaseError, constants, pin_directions, pip_kinds};
+use crate::python::{Members, field, read_all};
 use himbaechel_chipdb::fasm_names::{
     Bit, Constant, FasmNames, Feature, Lut, LutOutput, Pin, PinDirection, Pip, PipKind, Setting,
     SettingKind, Site, Tile, TileType, with_fasm_names,
@@ -41,13 +41,7 @@ impl<'py> NameTypes<'py> {
         Ok(Self {
             kinds: pip_kinds(&device)?,
             directions: pin_directions(&device)?,
-            constants: Members::load(
-                &device.getattr(intern!(py, "Constant"))?,
-                [
-                    (Constant::Gnd, intern!(py, "GND")),
-                    (Constant::Vcc, intern!(py, "VCC")),
-                ],
-            )?,
+            constants: constants(&device)?,
             word: py
                 .import(intern!(py, "fasm_toolkit.chipdb"))?
                 .getattr(intern!(py, "Word"))?,
