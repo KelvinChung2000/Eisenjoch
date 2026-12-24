@@ -18,7 +18,7 @@ fn optimise(
     let circt = unsafe { Circt::load(prefix) }?;
     let context = Context::new(&circt, costs);
     let mut module = context.parse(text)?;
-    module.run_passes(pipeline)?;
+    eprint!("{}", module.run_passes(pipeline)?);
     Ok(module.to_text())
 }
 

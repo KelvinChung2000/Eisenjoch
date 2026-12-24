@@ -180,14 +180,16 @@ pub struct Module<'ctx> {
 
 impl Module<'_> {
     /// Runs a pipeline such as `canonicalize,arith-combine`. A name comes from
-    /// [`PASSES`](crate::PASSES), or from MLIR and CIRCT. The module stays unchanged
-    /// if a pass fails or leaves an op without an [`OpKind`](crate::OpKind).
-    pub fn run_passes(&mut self, pipeline: &str) -> Result<(), Error> {
+    /// [`PASSES`](crate::PASSES), or from MLIR and CIRCT. Returns the warnings of the
+    /// passes. The module stays unchanged if a pass fails or leaves an op without an
+    /// [`OpKind`](crate::OpKind).
+    pub fn run_passes(&mut self, pipeline: &str) -> Result<String, Error> {
         let result = self.raw.duplicate();
         self.run_pipeline(&result, pipeline)?;
+        let warnings = self.context.diagnostics.take();
         result.check()?;
         self.raw = result;
-        Ok(())
+        Ok(warnings)
     }
 
     /// Lowers the module to SystemVerilog, which consumes it.

@@ -17,7 +17,7 @@ fn verilog_through_circt(
     let circt = unsafe { Circt::load(prefix) }?;
     let context = Context::new(&circt, costs);
     let mut module = context.import_verilog(sources)?;
-    module.run_passes(DEFAULT_PIPELINE)?;
+    eprint!("{}", module.run_passes(DEFAULT_PIPELINE)?);
     module.export_verilog()
 }
 
