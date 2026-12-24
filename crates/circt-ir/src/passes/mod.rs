@@ -2,14 +2,16 @@ mod allocate_dsps;
 mod arith_combine;
 mod constant_registers;
 mod merge_registers;
+mod select_once;
 
 use crate::pass::PassInfo;
 
-pub static PASSES: [PassInfo; 4] = [
+pub static PASSES: [PassInfo; 5] = [
     PassInfo::of::<allocate_dsps::AllocateDsps>(),
     PassInfo::of::<arith_combine::ArithCombine>(),
     PassInfo::of::<constant_registers::ConstantRegisters>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
+    PassInfo::of::<select_once::SelectOnce>(),
 ];
 
 /// The word-level passes that an imported design needs before it is mapped.

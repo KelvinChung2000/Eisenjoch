@@ -28,6 +28,7 @@ pub(crate) enum Root {
     Sub,
     Mux,
     Register,
+    ArrayGet,
 }
 
 impl Root {
@@ -38,6 +39,7 @@ impl Root {
             Self::Sub => "comb.sub",
             Self::Mux => "comb.mux",
             Self::Register => "seq.firreg",
+            Self::ArrayGet => "hw.array_get",
         }
     }
 }
