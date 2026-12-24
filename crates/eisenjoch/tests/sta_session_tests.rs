@@ -1526,6 +1526,48 @@ fn fabulous_lc_timing_feature_is_a_single_bit(#[case] value: &str) {
     }
 }
 
+#[rstest]
+#[case::register_first(["1", "0"])]
+#[case::logic_first(["0", "1"])]
+fn each_fabulous_lc_is_timed_by_its_own_variant(#[case] ff: [&str; 2]) {
+    let mut ctx = fabulous_lc_context(&[]);
+    ctx.populate_bel_buckets();
+    let clk = add_net(&mut ctx, "clk");
+    for (name, value) in ["first", "second"].into_iter().zip(ff) {
+        let lc = add_cell(&mut ctx, name, "FABULOUS_LC");
+        let key = ctx.id("FF");
+        ctx.design
+            .cell_edit(lc)
+            .set_param(key, Property::bit_vector(value));
+        let [input, output] = ["i", "o"].map(|end| add_net(&mut ctx, &format!("{name}_{end}")));
+        sink(&mut ctx, clk, lc, "CLK");
+        sink(&mut ctx, input, lc, "I0");
+        drive(&mut ctx, output, lc, "O");
+        let bel = ctx
+            .bels_valid_for_cell_type(ctx.id("FABULOUS_LC"))
+            .iter()
+            .copied()
+            .find(|&bel| ctx.bel(bel).is_available())
+            .expect("the fabric has a free LC BEL");
+        assert!(ctx.bind_bel(bel, lc, PlaceStrength::Placer));
+    }
+
+    let annotation =
+        routed_back_annotation(&ctx, &model(&ctx, NOTIONAL, PlacedEstimate::DelayTable))
+            .expect("the design annotates");
+
+    for (name, value) in ["first", "second"].into_iter().zip(ff) {
+        let cell = annotation
+            .cells
+            .iter()
+            .find(|cell| cell.instance == name)
+            .expect("the LC is annotated");
+        let launches = cell.iopaths.iter().any(|path| path.launch_edge.is_some());
+        let through = cell.iopaths.iter().any(|path| path.from == "I0");
+        assert_eq!((launches, through), (value == "1", value == "0"), "{name}");
+    }
+}
+
 fn corners(fast: i32, slow: i32) -> TimingValue {
     TimingValue {
         fast_min: fast,

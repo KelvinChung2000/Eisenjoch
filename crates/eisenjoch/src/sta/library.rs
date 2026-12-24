@@ -51,9 +51,10 @@ pub(super) fn liberty_name(ctx: &Context, timing: CellTiming, cell: &CellInfo) -
             ctx.name_of(cell.cell_type),
             ctx.name_of(cell.name)
         ),
-        CellTiming::SpeedGrade { .. } | CellTiming::BlackBox => {
-            ctx.name_of(cell.cell_type).to_owned()
+        CellTiming::SpeedGrade { type_idx } => {
+            format!("{}$timing${type_idx}", ctx.name_of(cell.cell_type))
         }
+        CellTiming::BlackBox => ctx.name_of(cell.cell_type).to_owned(),
     }
 }
 
