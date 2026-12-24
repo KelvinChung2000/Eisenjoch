@@ -45,6 +45,8 @@ pub(super) struct Fixed<'a> {
     ends: FxHashMap<WireId, NetId>,
     /// The bound pip into each node of a net with a gap.
     held: FxHashMap<NetId, FxHashMap<WireId, PipId>>,
+    /// The gaps of each net.
+    pub(super) of_net: FxHashMap<NetId, Vec<usize>>,
 }
 
 impl<'a> Fixed<'a> {
@@ -84,6 +86,10 @@ impl<'a> Fixed<'a> {
                 Task { net, origin, end }
             })
             .collect();
+        let mut of_net: FxHashMap<NetId, Vec<usize>> = FxHashMap::default();
+        for (index, task) in tasks.iter().enumerate() {
+            of_net.entry(task.net).or_default().push(index);
+        }
         let mut ends = FxHashMap::default();
         for task in &tasks {
             let starts = &origins[task.origin].starts;
@@ -103,6 +109,7 @@ impl<'a> Fixed<'a> {
             origins,
             ends,
             held,
+            of_net,
         }
     }
 
@@ -322,10 +329,13 @@ fn upstream_wires(
 pub(super) enum Space {
     /// Nothing is bound and every pip is available.
     EmptyDevice,
-    /// A node or bit costs more for each other gap that needs it otherwise, in new pips.
+    /// A step costs more for each other gap that it conflicts with, in new pips, and more still
+    /// where gaps conflicted before.
     Negotiable { rival_cost: f64, history_cost: f64 },
     /// The paths of the other gaps are fixed.
     BesideOthers,
+    /// Nothing is in conflict, but the pips of the own net still cost nothing.
+    OwnNet,
 }
 
 /// One search for a gap.
@@ -366,23 +376,41 @@ impl Search<'_> {
         Driver { net, pip }
     }
 
-    /// What the other gaps add to the cost of `demand`. `None` when they keep the gap off.
-    fn conflict_cost<K, D>(&self, ledger: &Ledger<K, D>, resource: K, demand: D) -> Option<DelayT>
-    where
-        K: Copy + Eq + Hash,
-        D: Demand,
-    {
-        let mut rivals = ledger.rivals(self.gap, resource, demand);
+    /// What the other gaps add to the cost of a step. `None` when they keep the gap off.
+    fn conflict_cost(&self, conflict: &Conflict) -> Option<DelayT> {
         match self.space {
-            Space::EmptyDevice => Some(0),
-            Space::BesideOthers => rivals.next().is_none().then_some(0),
+            Space::EmptyDevice | Space::OwnNet => Some(0),
+            Space::BesideOthers => conflict.rivals.is_empty().then_some(0),
             Space::Negotiable {
                 rival_cost,
                 history_cost,
             } => {
-                let history = ledger.history(resource) * history_cost;
-                let pips = rivals.count() as f64 * rival_cost + history;
+                let history = conflict.history * history_cost;
+                let pips = conflict.rivals.len() as f64 * rival_cost * (1.0 + history) + history;
                 Some(((pips * f64::from(NEW_PIP_COST)) as DelayT).min(MAX_CONFLICT_COST))
+            }
+        }
+    }
+}
+
+/// What the other gaps hold against one step of a path.
+#[derive(Default)]
+struct Conflict {
+    /// Each rival once. Two pips into one node differ in the node and in several bits.
+    rivals: Vec<usize>,
+    history: f64,
+}
+
+impl Conflict {
+    fn add<K, D>(&mut self, ledger: &Ledger<K, D>, gap: usize, resource: K, demand: D)
+    where
+        K: Copy + Eq + Hash,
+        D: Demand,
+    {
+        self.history += ledger.history(resource);
+        for rival in ledger.rivals(gap, resource, demand) {
+            if !self.rivals.contains(&rival) {
+                self.rivals.push(rival);
             }
         }
     }
@@ -394,8 +422,9 @@ impl PathCosts for Search<'_> {
         if !self.starts().contains(&wire) || self.is_blocked(node) {
             return None;
         }
-        let cost = self.conflict_cost(&self.demands.drivers, wire, self.driver(None))?;
-        Some(cost.into())
+        let mut conflict = Conflict::default();
+        conflict.add(&self.demands.drivers, self.gap, wire, self.driver(None));
+        self.conflict_cost(&conflict).map(PathCost::from)
     }
 
     fn is_blocked(&self, node: NodeId) -> bool {
@@ -430,12 +459,12 @@ impl PathCosts for Search<'_> {
             true => 0,
             false => NEW_PIP_COST,
         };
-        let of_node = self.conflict_cost(&demands.drivers, wire, driver)?;
-        let mut bits = fixed.configuration.bits(pip);
-        let cost = bits.try_fold(own_cost.saturating_add(of_node), |cost, (bit, value)| {
-            let of_bit = self.conflict_cost(&demands.bits, bit, value)?;
-            Some(cost.saturating_add(of_bit))
-        });
-        cost.map(PathCost::from)
+        let mut conflict = Conflict::default();
+        conflict.add(&demands.drivers, gap, wire, driver);
+        for (bit, value) in fixed.configuration.bits(pip) {
+            conflict.add(&demands.bits, gap, bit, value);
+        }
+        let cost = own_cost.saturating_add(self.conflict_cost(&conflict)?);
+        Some(PathCost::from(cost))
     }
 }

@@ -133,6 +133,15 @@ pub fn route_gaps(
     paths.map(|path| path.map(|path| path.pips)).collect()
 }
 
+/// Whether a gap can have a path with fewer new pips.
+enum Shorter {
+    Path(Path),
+    /// `always` holds until the net of the gap changes, whatever the other nets do.
+    No {
+        always: bool,
+    },
+}
+
 struct GapRouter<'a> {
     fixed: Fixed<'a>,
     cfg: NegotiationCfg,
@@ -215,30 +224,48 @@ impl GapRouter<'_> {
     /// Gives a gap a path with fewer new pips, or a gap without one any path, while the others
     /// stay. This ends, because each step routes one gap more or lowers the number of new pips.
     fn shorten(&mut self) {
-        let mut is_settled = false;
-        while !is_settled {
-            is_settled = true;
+        let mut settled = vec![false; self.paths.len()];
+        let mut is_changed = true;
+        while is_changed {
+            is_changed = false;
             for gap in 0..self.paths.len() {
-                if let Some(path) = self.shorter_path(gap) {
-                    self.replace(gap, Ok(path));
-                    is_settled = false;
+                if settled[gap] {
+                    continue;
+                }
+                match self.shorter_path(gap) {
+                    Shorter::No { always } => settled[gap] = always,
+                    Shorter::Path(path) => {
+                        self.replace(gap, Ok(path));
+                        is_changed = true;
+                        for &other in &self.fixed.of_net[&self.fixed.tasks[gap].net] {
+                            settled[other] = false;
+                        }
+                    }
                 }
             }
         }
     }
 
-    fn shorter_path(&self, gap: usize) -> Option<Path> {
+    fn shorter_path(&self, gap: usize) -> Shorter {
         let new_pips = match &self.paths[gap] {
             Ok(path) => self.fixed.new_pips(gap, path, &self.demands),
             Err(GapFailure::Outbid { .. } | GapFailure::SelfConflict { .. }) => usize::MAX,
-            Err(GapFailure::NoPath | GapFailure::Blocked { .. }) => return None,
+            Err(GapFailure::NoPath | GapFailure::Blocked { .. }) => {
+                return Shorter::No { always: true }
+            }
         };
+        let is_shorter = |path: &Path| self.fixed.new_pips(gap, path, &self.demands) < new_pips;
+        if let Ok(path) = self.fixed.find(gap, Space::OwnNet, &self.demands) {
+            if !is_shorter(&path) {
+                return Shorter::No { always: true };
+            }
+        }
         match self.fixed.find(gap, Space::BesideOthers, &self.demands) {
-            Ok(path) => (self.fixed.new_pips(gap, &path, &self.demands) < new_pips).then_some(path),
-            Err(Unfound::NoPath) => None,
+            Ok(path) if is_shorter(&path) => Shorter::Path(path),
+            Ok(_) | Err(Unfound::NoPath) => Shorter::No { always: false },
             Err(Unfound::GaveUp { bit }) => {
                 log::warn!("Gap {gap} may have a shorter path. The {MAX_PATHS} paths tried need both values of a bit, such as {bit:?}.");
-                None
+                Shorter::No { always: false }
             }
         }
     }

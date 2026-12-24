@@ -225,6 +225,18 @@ fn gap_gets_a_shortest_path(
 #[case::two_pips_into_a_node_of_one_net("S>m R>m m>E m>F R>x x>y y>F", &[], &[(0, "S", "E"), (0, "R", "F")], &["S>m>E", "R>x>y>F"])]
 #[case::start_that_the_other_has("R>p p>E q>r r>E p>F", &[], &[(0, "p q", "E"), (1, "R", "F")], &["q>r>E", "R>p>F"])]
 #[case::bit("S>E R>F R>x x>F", &[("S>E", 0, true), ("R>F", 0, false)], &[(0, "S", "E"), (1, "R", "F")], &["S>E", "R>x>F"])]
+#[case::node_that_costs_the_other_a_detour(
+    "S>f T>f f>x x>E f>H S>g R>g g>E g>F R>a a>b b>c c>F",
+    &[("S>g", 0, true), ("R>g", 0, false), ("S>g", 1, false), ("R>g", 1, true)],
+    &[(1, "R", "F"), (2, "T", "H"), (0, "S", "E")],
+    &["R>a>b>c>F", "T>f>H", "S>g>E"]
+)]
+#[case::node_that_a_later_gap_gives_back(
+    "S>m m>E S>a a>b b>E R>k k>F R>m m>r r>F T>k k>n n>H T>p p>q q>u u>v v>w w>H U>n n>G",
+    &[],
+    &[(0, "S", "E"), (1, "R", "F"), (2, "T", "H"), (3, "U", "G")],
+    &["S>m>E", "R>k>F", "T>p>q>u>v>w>H", "U>n>G"]
+)]
 #[case::bit_with_one_value("S>E R>F R>x x>F", &[("S>E", 0, true), ("R>F", 0, true)], &[(0, "S", "E"), (1, "R", "F")], &["S>E", "R>F"])]
 fn gaps_make_room_for_each_other(
     #[case] pips: &str,
