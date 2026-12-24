@@ -278,19 +278,42 @@ impl<'m> Rewriter<'m> {
         };
     }
 
-    /// The constant `value` modulo 2 to the power of `width`.
     pub(crate) fn wire(&self, value: Value<'m>) -> Value<'m> {
         self.value("hw.wire", &[value], value.raw_type(self.api), &[])
     }
 
+    /// The constant `value` modulo 2 to the power of `width`.
     pub(crate) fn constant(&self, width: u32, value: &BigUint) -> Value<'m> {
-        let mut words = (value % (BigUint::from(1_u8) << width)).to_u64_digits();
-        words.resize(width.div_ceil(64).max(1) as usize, 0);
-        let ty = self.integer_type(width);
-        let value = unsafe {
-            (self.api.mlirIntegerAttrGetFromWords)(ty, words.len() as c_uint, words.as_ptr())
-        };
-        self.value("hw.constant", &[], ty, &[("value", value)])
+        let value = self.wide_integer(width, value);
+        self.value(
+            "hw.constant",
+            &[],
+            self.integer_type(width),
+            &[("value", value)],
+        )
+    }
+
+    /// A register with the name, the clock and the reset signal of `origin`.
+    pub(crate) fn register_like(
+        &self,
+        origin: Operation<'m>,
+        next: Value<'m>,
+        reset_value: Option<Value<'m>>,
+        preset: Option<&BigUint>,
+    ) -> Operation<'m> {
+        let mut operands = origin.operands();
+        operands[0] = next;
+        if let Some(value) = reset_value {
+            operands[3] = value;
+        }
+        let ty = next.raw_type(self.api);
+        let preset = preset.map(|value| self.wide_integer(next.width(self.api), value));
+        let attributes: Vec<_> = ["name", "isAsync"]
+            .into_iter()
+            .filter_map(|name| Some((name, origin.attribute(name)?)))
+            .chain(preset.map(|preset| ("preset", preset)))
+            .collect();
+        self.create("seq.firreg", &operands, &[ty], &attributes)
     }
 
     pub(crate) fn add(&self, values: &[Value<'m>]) -> Value<'m> {
@@ -489,6 +512,14 @@ impl<'m> Rewriter<'m> {
 
     fn integer_type(&self, width: u32) -> MlirType {
         unsafe { (self.api.mlirIntegerTypeGet)(self.context, width) }
+    }
+
+    /// The attribute for `value` modulo 2 to the power of `width`.
+    fn wide_integer(&self, width: u32, value: &BigUint) -> MlirAttribute {
+        let mut words = (value % (BigUint::from(1_u8) << width)).to_u64_digits();
+        words.resize(width.div_ceil(64).max(1) as usize, 0);
+        let ty = self.integer_type(width);
+        unsafe { (self.api.mlirIntegerAttrGetFromWords)(ty, words.len() as c_uint, words.as_ptr()) }
     }
 
     fn integer(&self, width: u32, value: i64) -> MlirAttribute {
