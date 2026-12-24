@@ -8,6 +8,7 @@ mod error;
 mod name;
 mod name_index;
 mod repr;
+mod search;
 
 pub use device::{Device, FeatureBits, FeatureId, NodeId, PinId, SiteId, Through, TileId};
 pub use error::{DeviceError, LoadError, NameKind, Origin, Unsupported};
@@ -17,6 +18,7 @@ pub use himbaechel_chipdb::fasm_section::{
 };
 pub use name::{PipName, WireName, is_name, is_site_name};
 pub use repr::Repr;
+pub use search::{RouteSearch, SearchError, SearchSpace, WholeDevice};
 
 /// What a feature configures.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

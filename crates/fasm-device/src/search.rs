@@ -1,20 +1,15 @@
-use crate::Occupancy;
-use fasm_device::{Device, NodeId, PipId};
-use fasm_elaborate::WireDriver;
+use crate::{Device, NodeId, PipId, PipKind};
 use rustc_hash::FxHashMap;
 use std::collections::hash_map::Entry;
+use std::ops::Deref;
 use std::sync::Arc;
 use thiserror::Error;
 
-/// Why no route joins a net to a sink.
+/// Why no route joins two nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum Unroutable {
+pub enum SearchError {
     #[error("the net already reaches the sink")]
     AlreadyReached,
-    #[error("{driver} already drives the sink")]
-    AlreadyDriven { driver: WireDriver },
-    #[error("the sink is prohibited. Choose another sink, or change the `prohibit`")]
-    Prohibited,
     #[error(
         "no route has {max_pips} PIPs or fewer. PIPs that need features in other tiles are not \
          searched"
@@ -38,26 +33,41 @@ impl Direction {
 }
 
 /// The parts of a device that a search may use.
-pub(crate) trait Space: Clone {
+pub trait SearchSpace: Clone {
     fn device(&self) -> &Device;
 
+    /// Whether a route can use `pip`, of the PIPs that [`Device::is_searched`] accepts.
     fn is_free(&self, pip: PipId) -> bool;
 
     /// Whether `pip` leaves a tie-off that can start the route.
-    fn is_tied(&self, pip: PipId) -> bool;
+    fn is_tied(&self, _pip: PipId) -> bool {
+        false
+    }
 }
 
-impl Space for &Occupancy<'_> {
+/// All of a device, such as `&Device` or `Arc<Device>`.
+#[derive(Debug, Clone, Copy)]
+pub struct WholeDevice<D>(pub D);
+
+impl<D: Deref<Target = Device> + Clone> SearchSpace for WholeDevice<D> {
     fn device(&self) -> &Device {
-        self.device
+        &self.0
     }
 
-    fn is_free(&self, pip: PipId) -> bool {
-        !self.device.needs_other_tiles(pip) && Occupancy::is_free(self, pip)
+    fn is_free(&self, _: PipId) -> bool {
+        true
     }
+}
 
-    fn is_tied(&self, _: PipId) -> bool {
-        false
+fn is_usable(space: &impl SearchSpace, pip: PipId) -> bool {
+    space.device().is_searched(pip) && space.is_free(pip)
+}
+
+impl Device {
+    /// Whether a route search can use `pip`. It leaves out a PIP that needs features in other
+    /// tiles, such as one of a clock network, and one whose features are not known.
+    pub fn is_searched(&self, pip: PipId) -> bool {
+        !self.needs_other_tiles(pip) && self.kind(pip) != PipKind::Undocumented
     }
 }
 
@@ -84,13 +94,13 @@ impl Wave {
     }
 
     /// Goes one PIP further. Returns each node with a PIP from a tie-off.
-    fn advance(&mut self, space: &impl Space) -> Vec<Meeting> {
+    fn advance(&mut self, space: &impl SearchSpace) -> Vec<Meeting> {
         self.depth += 1;
         let device = space.device();
         let mut tied = Vec::new();
         for up in std::mem::take(&mut self.front) {
             for pip in pips(device, self.direction, up) {
-                if !space.is_free(pip) {
+                if !is_usable(space, pip) {
                     continue;
                 }
                 if self.direction == Direction::Uphill && space.is_tied(pip) {
@@ -129,18 +139,32 @@ enum Meeting {
     TieOff { pip: PipId, up: NodeId },
 }
 
-/// The search for every path with the fewest PIPs from one of several nodes to another.
-pub(crate) struct Search<S> {
+/// The search for every route with the fewest PIPs from one of several nodes to another.
+pub struct RouteSearch<S> {
     space: S,
     down: Arc<Wave>,
     up: Arc<Wave>,
     meetings: Vec<Meeting>,
 }
 
-impl<S: Space> Search<S> {
+impl<S: SearchSpace> RouteSearch<S> {
+    /// Searches from the nodes of `start`. Fails if no route has `max_pips` or fewer.
+    pub fn new(
+        space: S,
+        start: &[NodeId],
+        sink: NodeId,
+        max_pips: usize,
+    ) -> Result<Self, SearchError> {
+        if start.contains(&sink) {
+            return Err(SearchError::AlreadyReached);
+        }
+        Self::with_tie_offs(space, start, false, sink, max_pips)
+            .ok_or(SearchError::TooLong { max_pips })
+    }
+
     /// Searches from the nodes of `start` or, with `from_tie_off`, from a tie-off too.
     /// Returns `None` if no path has `max_pips` or fewer.
-    pub(crate) fn new(
+    pub fn with_tie_offs(
         space: S,
         start: &[NodeId],
         from_tie_off: bool,
@@ -176,8 +200,8 @@ impl<S: Space> Search<S> {
         })
     }
 
-    /// Every path with the fewest PIPs, each in order from the start to the sink.
-    pub(crate) fn paths(&self) -> impl Iterator<Item = Vec<PipId>> + use<S> {
+    /// Every route with the fewest PIPs, each in order from the start to the sink.
+    pub fn routes(&self) -> impl Iterator<Item = Vec<PipId>> + use<S> {
         let (space, down, up) = (self.space.clone(), self.down.clone(), self.up.clone());
         self.meetings.clone().into_iter().flat_map(move |meeting| {
             let (heads, tail) = match meeting {
@@ -202,48 +226,6 @@ impl<S: Space> Search<S> {
     }
 }
 
-/// The search for every route with the fewest PIPs from a net to a sink. A route may
-/// start anywhere that the net already reaches. PIPs that need features in other tiles,
-/// such as those of a clock network, are left out.
-pub struct RouteSearch<'o, 'd>(Search<&'o Occupancy<'d>>);
-
-impl<'o, 'd> RouteSearch<'o, 'd> {
-    /// Searches from the net that `source` drives in `occupancy`. Fails if no route
-    /// has `max_pips` or fewer.
-    pub fn new(
-        source: NodeId,
-        sink: NodeId,
-        occupancy: &'o Occupancy<'d>,
-        max_pips: usize,
-    ) -> Result<Self, Unroutable> {
-        let mut start = occupancy
-            .reached
-            .get(&source)
-            .map_or_else(|| vec![source], |nodes| nodes.iter().copied().collect());
-        if start.contains(&sink) {
-            return Err(Unroutable::AlreadyReached);
-        }
-        if let Some(driver) = occupancy.drivers.get(&sink) {
-            return Err(Unroutable::AlreadyDriven {
-                driver: driver.clone(),
-            });
-        }
-        if occupancy.is_prohibited(sink) {
-            return Err(Unroutable::Prohibited);
-        }
-        start.sort_unstable();
-        Search::new(occupancy, &start, false, sink, max_pips)
-            .map(Self)
-            .ok_or(Unroutable::TooLong { max_pips })
-    }
-
-    /// Every route with the fewest PIPs, each in order from the net to the sink.
-    /// The iterator borrows the occupancy but not the search.
-    pub fn routes(&self) -> impl Iterator<Item = Vec<PipId>> + use<'o, 'd> {
-        self.0.paths()
-    }
-}
-
 /// The PIPs from a node back to the start of a wave, depth first.
 struct Retrace<S> {
     space: S,
@@ -253,7 +235,7 @@ struct Retrace<S> {
     at_start: bool,
 }
 
-impl<S: Space> Retrace<S> {
+impl<S: SearchSpace> Retrace<S> {
     fn new(space: S, wave: Arc<Wave>, node: NodeId) -> Self {
         let at_start = wave.distances[&node] == 0;
         let mut retrace = Self {
@@ -275,13 +257,13 @@ impl<S: Space> Retrace<S> {
         let closer = pips(device, back, node).into_iter().filter_map(|pip| {
             let other = far_node(device, back, pip);
             let is_closer = distances.get(&other)? + 1 == distances[&node];
-            (is_closer && self.space.is_free(pip)).then_some((pip, other))
+            (is_closer && is_usable(&self.space, pip)).then_some((pip, other))
         });
         closer.collect::<Vec<_>>().into_iter()
     }
 }
 
-impl<S: Space> Iterator for Retrace<S> {
+impl<S: SearchSpace> Iterator for Retrace<S> {
     type Item = Vec<PipId>;
 
     fn next(&mut self) -> Option<Vec<PipId>> {
