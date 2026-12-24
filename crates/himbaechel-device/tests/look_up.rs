@@ -1,10 +1,10 @@
-use fasm_device::{
-    Constant, Device, DeviceError, FeatureBits, LoadError, Lut, LutOutput, NameKind, NodeId, PipId,
-    PipKind, Setting, SettingKind, SiteId, Target, is_name, is_site_name,
-};
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
 use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, with_fasm_section};
+use himbaechel_device::{
+    Constant, Device, DeviceError, FeatureBits, LoadError, Lut, LutOutput, NameKind, NodeId, PipId,
+    PipKind, Setting, SettingKind, SiteId, Target, is_name, is_site_name,
+};
 use rstest::rstest;
 use std::path::Path;
 

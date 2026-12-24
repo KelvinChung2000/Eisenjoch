@@ -1,6 +1,6 @@
 use super::{source_first, two_tile};
-use fasm_device::Device;
 use himbaechel_chipdb::chipdb::FormatVersion;
+use himbaechel_device::Device;
 use rstest::fixture;
 
 #[fixture]

@@ -1,5 +1,5 @@
 [package]
-name = "fasm-device"
+name = "himbaechel-device"
 version.workspace = true
 description = "FPGA devices from nextpnr-himbaechel chip databases with FASM names"
 edition.workspace = true
