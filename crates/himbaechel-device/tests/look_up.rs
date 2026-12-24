@@ -596,7 +596,7 @@ fn wire_that_no_nameable_pip_touches_can_have_any_name() {
 #[case::lut_output(Names { lut_output: "6", ..NAMES }, NameKind::LutOutput, "6")]
 #[case::setting(Names { setting: "AFF.0", ..NAMES }, NameKind::Setting, "AFF.0")]
 #[case::option(Names { option: "A\nB", ..NAMES }, NameKind::Option, "A\\nB")]
-fn name_that_fasmpp_cannot_write_is_rejected(
+fn name_that_is_not_valid_is_rejected(
     #[case] names: Names,
     #[case] expected: NameKind,
     #[case] text: &str,
@@ -607,7 +607,7 @@ fn name_that_fasmpp_cannot_write_is_rejected(
     assert_eq!(
         error.to_string(),
         format!(
-            "the chip database: FASM++ cannot write the {expected} name '{text}'. A name starts \
+            "the chip database: the {expected} name '{text}' is not valid. A name starts \
              with a letter and has only letters, digits and '_'. The name of a site or a setting \
              can join such names with dots. The name of an option can be any text on one line. \
              Correct the chip database generator."

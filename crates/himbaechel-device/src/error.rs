@@ -53,8 +53,8 @@ pub enum LoadError {
     #[error("{origin} has no FASM section. Regenerate it with FASM names.")]
     NoFasmSection { origin: Origin },
     #[error(
-        "{origin}: FASM++ cannot write the {kind} name {}. A name starts with a letter and has \
-         only letters, digits and '_'. The name of a site or a setting can join such names with \
+        "{origin}: the {kind} name {} is not valid. A name starts with a letter and has only \
+         letters, digits and '_'. The name of a site or a setting can join such names with \
          dots. The name of an option can be any text on one line. Correct the chip database \
          generator.",
         Repr(.name)
