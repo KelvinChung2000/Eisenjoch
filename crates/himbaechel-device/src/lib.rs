@@ -16,7 +16,7 @@ pub use himbaechel_chipdb::chipdb::{ChipDbError, PipId, WireId};
 pub use himbaechel_chipdb::fasm_section::{
     Constant, Lut, LutOutput, PinDirection, PipKind, Setting, SettingKind,
 };
-pub use name::{PipName, WireName, is_name, is_site_name};
+pub use name::{PipName, WireName, is_name, is_pin_name, is_site_name, is_wire_name};
 pub use repr::Repr;
 pub use search::{RouteSearch, SearchError, SearchSpace, WholeDevice};
 

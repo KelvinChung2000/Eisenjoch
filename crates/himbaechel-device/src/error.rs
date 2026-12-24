@@ -1,4 +1,4 @@
-use crate::name::{PipName, is_name, is_site_name};
+use crate::name::{PipName, is_name, is_pin_name, is_site_name, is_wire_name};
 use crate::repr::Repr;
 use derive_more::Display;
 use himbaechel_chipdb::chipdb::ChipDbError;
@@ -37,9 +37,9 @@ impl NameKind {
     pub(crate) fn accepts(self, name: &str) -> bool {
         match self {
             Self::Site | Self::Setting => is_site_name(name),
-            Self::Tile | Self::SiteType | Self::Pin | Self::Wire | Self::Lut | Self::LutOutput => {
-                is_name(name)
-            }
+            Self::Pin => is_pin_name(name),
+            Self::Wire => is_wire_name(name),
+            Self::Tile | Self::SiteType | Self::Lut | Self::LutOutput => is_name(name),
             Self::Option => !name.contains('\n'),
         }
     }
@@ -54,8 +54,8 @@ pub enum LoadError {
     NoFasmSection { origin: Origin },
     #[error(
         "{origin}: the {kind} name {} is not valid. A name starts with a letter and has only \
-         letters, digits and '_'. The name of a site or a setting can join such names with \
-         dots. The name of an option can be any text on one line. Correct the chip database \
+         letters, digits and '_'. The name of a pin or a wire can have indices, such as [0]. The \
+         name of a site, a setting or a wire can join such names with dots. The name of an option can be any text on one line. Correct the chip database \
          generator.",
         Repr(.name)
     )]

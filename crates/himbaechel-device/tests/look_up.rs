@@ -3,7 +3,8 @@ use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, with_fasm_section};
 use himbaechel_device::{
     Constant, Device, DeviceError, FeatureBits, LoadError, Lut, LutOutput, NameKind, NodeId, PipId,
-    PipKind, Setting, SettingKind, SiteId, Target, is_name, is_site_name,
+    PipKind, Setting, SettingKind, SiteId, Target, is_name, is_pin_name, is_site_name,
+    is_wire_name,
 };
 use rstest::rstest;
 use std::path::Path;
@@ -43,6 +44,29 @@ fn names_that_a_chip_database_can_have(
     #[case] site_name: bool,
 ) {
     assert_eq!((is_name(text), is_site_name(text)), (name, site_name));
+}
+
+#[rstest]
+#[case::no_index("I0", true, true)]
+#[case::index("reg_in[0]", true, true)]
+#[case::two_indices("ram[3][12]", true, true)]
+#[case::dots("c0.data_in1[31]", false, true)]
+#[case::index_before_a_dot("c[0].out", false, true)]
+#[case::empty("", false, false)]
+#[case::empty_index("I[]", false, false)]
+#[case::range("I[1:0]", false, false)]
+#[case::open_index("I[0", false, false)]
+#[case::text_after_an_index("I[0]a", false, false)]
+#[case::index_alone("[0]", false, false)]
+fn names_that_pins_and_wires_can_have(
+    #[case] text: &str,
+    #[case] pin_name: bool,
+    #[case] wire_name: bool,
+) {
+    assert_eq!(
+        (is_pin_name(text), is_wire_name(text)),
+        (pin_name, wire_name)
+    );
 }
 
 #[rstest]
@@ -578,6 +602,13 @@ impl Names {
     }
 }
 
+#[rstest]
+#[case::pin(Names { pin: "I[0]", ..NAMES })]
+#[case::wires(Names { source: "c0.in[0]", destination: "c0.out[1]", ..NAMES })]
+fn part_of_a_bus_can_have_an_index(#[case] names: Names) {
+    assert!(names.load().is_ok());
+}
+
 #[test]
 fn wire_that_no_nameable_pip_touches_can_have_any_name() {
     let device = NAMES.load().unwrap();
@@ -589,9 +620,9 @@ fn wire_that_no_nameable_pip_touches_can_have_any_name() {
 #[case::tile(Names { tile: "X1.Y2", ..NAMES }, NameKind::Tile, "X1.Y2")]
 #[case::site(Names { site: "X1Y2.0", ..NAMES }, NameKind::Site, "X1Y2.0")]
 #[case::site_type(Names { site_type: "LUT-4", ..NAMES }, NameKind::SiteType, "LUT-4")]
-#[case::pin(Names { pin: "I[0]", ..NAMES }, NameKind::Pin, "I[0]")]
+#[case::pin(Names { pin: "I.0", ..NAMES }, NameKind::Pin, "I.0")]
 #[case::source(Names { source: "0IN", ..NAMES }, NameKind::Wire, "0IN")]
-#[case::destination(Names { destination: "A.OUT", ..NAMES }, NameKind::Wire, "A.OUT")]
+#[case::destination(Names { destination: "A-OUT", ..NAMES }, NameKind::Wire, "A-OUT")]
 #[case::lut(Names { lut: "A.LUT", ..NAMES }, NameKind::Lut, "A.LUT")]
 #[case::lut_output(Names { lut_output: "6", ..NAMES }, NameKind::LutOutput, "6")]
 #[case::setting(Names { setting: "AFF.0", ..NAMES }, NameKind::Setting, "AFF.0")]
@@ -608,9 +639,10 @@ fn name_that_is_not_valid_is_rejected(
         error.to_string(),
         format!(
             "the chip database: the {expected} name '{text}' is not valid. A name starts \
-             with a letter and has only letters, digits and '_'. The name of a site or a setting \
-             can join such names with dots. The name of an option can be any text on one line. \
-             Correct the chip database generator."
+             with a letter and has only letters, digits and '_'. The name of a pin or a wire can \
+             have indices, such as [0]. The name of a site, a setting or a wire can join such \
+             names with dots. The name of an option can be any text on one line. Correct the chip \
+             database generator."
         )
     );
 }
