@@ -55,11 +55,16 @@ uv run python benchmark/drivers/<benchmark_script>.py
 
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
 - `crates/eisenjoch-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
-  `himbaechel-chipdb` reader from fasm-toolkit (a git dependency pinned in `Cargo.toml`)
+  `himbaechel-chipdb` reader
+- `crates/himbaechel-chipdb/` - reader for nextpnr-himbaechel chip databases and their FASM section
+- `crates/himbaechel-device/` - device layer on that reader: names, sites, nodes and route search.
+  fasmpp uses both crates. They depend on no `fasm` or `eisenjoch` crate, and a test checks it
+- `crates/himbaechel-fixtures/` - small invented fabrics for tests, as code and as files in `data/`
 - `crates/chipdb-layout/` - checks the `himbaechel-chipdb` structs against upstream's `chipdb.h`
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
 - `crates/eisenjoch-python/` - PyO3 Python bindings for `crates/eisenjoch`
-- `python/eisenjoch/` - Python package (scripting API, CLIs, SDF export, config-loop breaking)
+- `python/eisenjoch/` - Python package (scripting API, CLIs, FASM names for chipdb generators, SDF
+  export, config-loop breaking)
 - `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
@@ -72,6 +77,13 @@ cargo test --workspace --release --no-fail-fast --features test-utils
 ```
 Without `test-utils` the STA session tests are not compiled.
 
+The Python tests open the files in `crates/himbaechel-fixtures/data/`, and
+`examples/add_fasm_names.py` gives the same names as `source-first.bin`. After a
+change to those fabrics, write the files again:
+```
+cargo run -p himbaechel-fixtures
+```
+
 The `nextpnr-upstream` parity test is `#[ignore]`d and needs a cmake build of
 upstream. README.md gives the command.
 
@@ -79,8 +91,9 @@ Use `pytest` for Python tests and `pytest-mock` for mocking. Run via:
 ```
 uv run pytest
 ```
-The Python unit tests cover the chipdb generators (`chip_database/test/`) and
-the ISPD benchmark import (`benchmark/drivers/test_*.py`). The
+The Python unit tests cover the chipdb generators (`chip_database/test/`),
+the ISPD benchmark import (`benchmark/drivers/test_*.py`) and the Python package
+(`python/eisenjoch/tests/`). The
 generators import `himbaechel_dbgen` from `$EISENJOCH_UPSTREAM`, falling back to the
 `third_party/nextpnr` submodule. The other scripts under
 `benchmark/drivers/` are benchmark drivers that need a chipdb; keep
