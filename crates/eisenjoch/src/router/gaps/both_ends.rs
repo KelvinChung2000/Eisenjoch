@@ -10,6 +10,9 @@ use crate::router::search::visits::Visits;
 
 /// What a path pays. Every cost is at least 0.
 pub(super) trait PathCosts {
+    /// The cost to leave from `node`. `None` when no path can start there.
+    fn start_cost(&self, node: NodeId) -> Option<PathCost>;
+
     /// Whether no path can enter or leave `node`.
     fn is_blocked(&self, node: NodeId) -> bool;
 
@@ -64,11 +67,11 @@ impl<'a> Side<'a> {
         self.queue.peek().map(|&Reverse((cost, _))| cost)
     }
 
-    /// Takes the cheapest node and each step from it. Returns the cheapest new meeting with
-    /// `other`, if one costs less than `best`.
+    /// Takes the cheapest node and each step from it. `rest` is the cost from a node to the
+    /// other end, where it is known. Returns the cheapest meeting, which is `best` or a new one.
     fn advance<S: Iterator<Item = Step>>(
         &mut self,
-        other: &Self,
+        rest: impl Fn(NodeId) -> Option<PathCost>,
         mut best: Option<Meeting>,
         costs: &impl PathCosts,
         steps: impl FnOnce(NodeId) -> S,
@@ -96,7 +99,7 @@ impl<'a> Side<'a> {
             if !self.reach(reached, cost, Some((pip, from))) {
                 continue;
             }
-            if let Some(rest) = other.cost(reached) {
+            if let Some(rest) = rest(reached) {
                 let node = reached;
                 let cost = cost + rest;
                 if best.is_none_or(|best| cost < best.cost) {
@@ -109,45 +112,70 @@ impl<'a> Side<'a> {
 }
 
 /// The cost and the pips of the cheapest path from one of `starts` to `end`, which is not a
-/// start. A start comes with what it costs to leave from there.
+/// start. The starts stay out of the queue until the other side has as many nodes waiting, so
+/// a path close to the end costs no look at each of them.
 pub(super) fn cheapest_path(
     graph: &RoutingGraph,
-    starts: impl Iterator<Item = (NodeId, PathCost)>,
+    starts: impl ExactSizeIterator<Item = NodeId>,
     end: NodeId,
     costs: &impl PathCosts,
 ) -> Option<(PathCost, Vec<PipId>)> {
     VISITS.with_borrow_mut(|[down, up]| {
         let (mut down, mut up) = (Side::new(down, graph), Side::new(up, graph));
-        for (start, cost) in starts {
-            down.reach(start, cost, None);
-        }
         up.reach(end, 0, None);
+        let mut waiting = Some(starts);
         let mut best: Option<Meeting> = None;
-        while let (Some(above), Some(below)) = (down.lowest_cost(), up.lowest_cost()) {
+        loop {
+            let ready = waiting.take_if(|starts| starts.len() <= up.queue.len());
+            for start in ready.into_iter().flatten() {
+                if let Some(cost) = costs.start_cost(start) {
+                    down.reach(start, cost, None);
+                }
+            }
+            let above = match waiting {
+                Some(_) => Some(0),
+                None => down.lowest_cost(),
+            };
+            let (Some(above), Some(below)) = (above, up.lowest_cost()) else {
+                break;
+            };
             if best.is_some_and(|best| above + below >= best.cost) {
                 break;
             }
-            best = match down.queue.len() <= up.queue.len() {
-                true => down.advance(&up, best, costs, |from| {
-                    let arcs = graph.downhill(from).flat_map(|arcs| arcs.iter());
-                    arcs.map(|arc| Step {
-                        pip: arc.pip,
-                        reached: arc.node,
-                        driven: arc.node,
-                    })
-                }),
-                false => up.advance(&down, best, costs, |from| {
-                    let arcs = graph.uphill(from).flat_map(|arcs| arcs.iter());
-                    arcs.map(move |arc| Step {
-                        pip: arc.pip,
-                        reached: arc.node,
-                        driven: from,
-                    })
-                }),
+            best = match waiting.is_none() && down.queue.len() <= up.queue.len() {
+                true => down.advance(
+                    |node| up.cost(node),
+                    best,
+                    costs,
+                    |from| {
+                        let arcs = graph.downhill(from).flat_map(|arcs| arcs.iter());
+                        arcs.map(|arc| Step {
+                            pip: arc.pip,
+                            reached: arc.node,
+                            driven: arc.node,
+                        })
+                    },
+                ),
+                false => up.advance(
+                    |node| down.cost(node).or_else(|| costs.start_cost(node)),
+                    best,
+                    costs,
+                    |from| {
+                        let arcs = graph.uphill(from).flat_map(|arcs| arcs.iter());
+                        arcs.map(move |arc| Step {
+                            pip: arc.pip,
+                            reached: arc.node,
+                            driven: from,
+                        })
+                    },
+                ),
             };
         }
         let Meeting { cost, node } = best?;
-        let mut pips = down.visits.path_to(node);
+        let mut pips = match waiting {
+            Some(_) => Vec::new(),
+            None => down.visits.path_to(node),
+        };
         pips.extend(up.visits.path_to(node).into_iter().rev());
         Some((cost, pips))
     })
@@ -166,11 +194,16 @@ mod tests {
     use crate::context::DeterministicRng;
 
     struct Priced {
+        starts: FxHashMap<NodeId, PathCost>,
         blocked: FxHashSet<NodeId>,
         pips: FxHashMap<PipId, PathCost>,
     }
 
     impl PathCosts for Priced {
+        fn start_cost(&self, node: NodeId) -> Option<PathCost> {
+            self.starts.get(&node).copied()
+        }
+
         fn is_blocked(&self, node: NodeId) -> bool {
             self.blocked.contains(&node)
         }
@@ -202,10 +235,15 @@ mod tests {
 
     /// The end is wire 0. The reference graph has one more node, with an edge to each start.
     #[rstest]
-    #[case::sparse(12, 24)]
-    #[case::dense(12, 60)]
-    #[case::long(60, 150)]
-    fn path_costs_what_dijkstra_finds(#[case] wires: i32, #[case] pips: i32) {
+    #[case::sparse(12, 24, 4)]
+    #[case::dense(12, 60, 4)]
+    #[case::long(60, 150, 4)]
+    #[case::many_starts(60, 90, 30)]
+    fn path_costs_what_dijkstra_finds(
+        #[case] wires: i32,
+        #[case] pips: i32,
+        #[case] most_starts: i32,
+    ) {
         const PIP_COSTS: [Option<PathCost>; 6] =
             [None, Some(0), Some(0), Some(1), Some(2), Some(9)];
         let mut found = 0;
@@ -215,7 +253,7 @@ mod tests {
             let graph = chipdb.routing_graph();
             let node = |wire: i32| graph.node(WireId::new(0, wire));
             let mut starts: FxHashMap<i32, PathCost> = FxHashMap::default();
-            for _ in 0..=rng.rng_n(3) {
+            for _ in 0..=rng.rng_n(most_starts) {
                 starts.insert(1 + rng.rng_n(wires - 1), rng.rng_n(8).into());
             }
             let is_blocked: Vec<bool> = (0..wires)
@@ -223,6 +261,10 @@ mod tests {
                 .collect();
             let priced = (0..pips).map(|pip| PipId::new(0, pip));
             let costs = Priced {
+                starts: starts
+                    .iter()
+                    .map(|(&start, &cost)| (node(start), cost))
+                    .collect(),
                 blocked: (0..wires)
                     .filter(|&wire| is_blocked[wire as usize])
                     .map(node)
@@ -247,8 +289,7 @@ mod tests {
             let (source, end) = ((wires as u32).into(), 0.into());
             let expected = dijkstra(&reference, source, Some(end), |edge| *edge.weight());
 
-            let from = starts.iter().map(|(&start, &cost)| (node(start), cost));
-            let path = cheapest_path(graph, from, node(0), &costs);
+            let path = cheapest_path(graph, costs.starts.keys().copied(), node(0), &costs);
             let cost = path.as_ref().map(|&(cost, _)| cost);
             assert_eq!(cost, expected.get(&end).copied(), "seed {seed}");
             let Some((cost, path)) = path else {

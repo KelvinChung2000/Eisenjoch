@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::both_ends::{cheapest_path, PathCosts};
 use super::configuration::{ConfigBit, PipConfiguration};
 use super::ledger::{Demand, Demands, Driver, Ledger};
-use super::{Gap, GapFailure, Obstacle, MAX_PATHS};
+use super::{Gap, GapFailure, GapStarts, Obstacle, MAX_PATHS};
 use crate::chipdb::{NodeId, PipId, RoutingGraph, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
@@ -22,8 +22,15 @@ const MAX_CONFLICT_COST: DelayT = DelayT::MAX / 2;
 /// A gap on canonical wires.
 pub(super) struct Task {
     pub(super) net: NetId,
-    starts: FxHashSet<WireId>,
+    /// The index of its [`Origin`].
+    origin: usize,
     end: WireId,
+}
+
+/// Where the gaps of one net that name the same starts leave from.
+struct Origin {
+    net: NetId,
+    starts: FxHashSet<WireId>,
     /// The starts and the wires that they hang from. A path into one of them closes a loop.
     upstream: FxHashSet<WireId>,
 }
@@ -33,6 +40,7 @@ pub(super) struct Fixed<'a> {
     ctx: &'a Context,
     configuration: &'a PipConfiguration<'a>,
     pub(super) tasks: Vec<Task>,
+    origins: Vec<Origin>,
     /// The net of each gap end, and of each start of a gap that has no other.
     ends: FxHashMap<WireId, NetId>,
     /// The bound pip into each node of a net with a gap.
@@ -56,32 +64,43 @@ impl<'a> Fixed<'a> {
                     .collect()
             });
         }
-        let mut tasks: Vec<Task> = gaps
+        let mut origins: Vec<Origin> = Vec::new();
+        let mut known: FxHashMap<(NetId, WireId, &[WireId]), usize> = FxHashMap::default();
+        let tasks: Vec<Task> = gaps
             .iter()
             .map(|gap| {
-                let starts = gap.starts.iter().map(|wire| chipdb.canonical_wire(wire));
-                Task {
-                    net: gap.net,
-                    starts: starts.collect(),
-                    end: chipdb.canonical_wire(gap.end),
-                    upstream: FxHashSet::default(),
-                }
+                let net = gap.net;
+                let GapStarts { first, rest } = &gap.starts;
+                let origin = *known.entry((net, *first, rest)).or_insert_with(|| {
+                    let starts = gap.starts.iter().map(|wire| chipdb.canonical_wire(wire));
+                    origins.push(Origin {
+                        net,
+                        starts: starts.collect(),
+                        upstream: FxHashSet::default(),
+                    });
+                    origins.len() - 1
+                });
+                let end = chipdb.canonical_wire(gap.end);
+                Task { net, origin, end }
             })
             .collect();
         let mut ends = FxHashMap::default();
         for task in &tasks {
-            let only_start = task.starts.iter().filter(|_| task.starts.len() == 1);
+            let starts = &origins[task.origin].starts;
+            let only_start = starts.iter().filter(|_| starts.len() == 1);
             for &wire in std::iter::once(&task.end).chain(only_start) {
                 ends.entry(wire).or_insert(task.net);
             }
         }
-        for (index, upstream) in upstream_wires(ctx, &tasks, &held).into_iter().enumerate() {
-            tasks[index].upstream = upstream;
+        let upstream = upstream_wires(ctx, &tasks, &origins, &held);
+        for (origin, upstream) in origins.iter_mut().zip(upstream) {
+            origin.upstream = upstream;
         }
         Self {
             ctx,
             configuration,
             tasks,
+            origins,
             ends,
             held,
         }
@@ -95,9 +114,10 @@ impl<'a> Fixed<'a> {
     fn wire_obstacle(&self, task: &Task, wire: WireId) -> Option<Obstacle> {
         let bound = self.ctx.wire_binding(wire).map(|(net, _)| net);
         let owner = bound.or_else(|| self.ends.get(&wire).copied());
+        let origin = &self.origins[task.origin];
         let net = match owner {
             Some(net) if net != task.net => net,
-            _ if task.upstream.contains(&wire) && !task.starts.contains(&wire) => task.net,
+            _ if origin.upstream.contains(&wire) && !origin.starts.contains(&wire) => task.net,
             _ => return None,
         };
         Some(Obstacle::Node { wire, net })
@@ -256,11 +276,12 @@ struct Clash {
     pips: [Option<PipId>; 2],
 }
 
-/// For each task, its starts and the wires that they hang from, through bound pips and through
-/// the other gaps of the net.
+/// For each origin, its starts and the wires that they hang from, through bound pips and
+/// through the gaps of the net.
 fn upstream_wires(
     ctx: &Context,
     tasks: &[Task],
+    origins: &[Origin],
     held: &FxHashMap<NetId, FxHashMap<WireId, PipId>>,
 ) -> Vec<FxHashSet<WireId>> {
     let source = |net: NetId, wire: WireId| {
@@ -268,31 +289,32 @@ fn upstream_wires(
         Some(ctx.chipdb().pip_src_wire(*pip))
     };
     let mut entered_by: FxHashMap<(NetId, WireId), Vec<usize>> = FxHashMap::default();
-    for (index, task) in tasks.iter().enumerate() {
+    for task in tasks {
         let mut wire = task.end;
         let mut seen = FxHashSet::default();
-        while !task.starts.contains(&wire) && seen.insert(wire) {
+        while !origins[task.origin].starts.contains(&wire) && seen.insert(wire) {
             let Some(above) = source(task.net, wire) else {
-                entered_by.entry((task.net, wire)).or_default().push(index);
+                let entered = entered_by.entry((task.net, wire)).or_default();
+                entered.push(task.origin);
                 break;
             };
             wire = above;
         }
     }
-    let upstream_of = |task: &Task| {
-        let mut upstream = task.starts.clone();
-        let mut waiting: Vec<WireId> = task.starts.iter().copied().collect();
+    let upstream_of = |origin: &Origin| {
+        let mut upstream = origin.starts.clone();
+        let mut waiting: Vec<WireId> = origin.starts.iter().copied().collect();
         while let Some(wire) = waiting.pop() {
-            let gaps = entered_by.get(&(task.net, wire)).into_iter().flatten();
-            let above = gaps
-                .flat_map(|&index| &tasks[index].starts)
+            let entered = entered_by.get(&(origin.net, wire)).into_iter().flatten();
+            let above = entered
+                .flat_map(|&index| &origins[index].starts)
                 .copied()
-                .chain(source(task.net, wire));
+                .chain(source(origin.net, wire));
             waiting.extend(above.filter(|&above| upstream.insert(above)));
         }
         upstream
     };
-    tasks.iter().map(upstream_of).collect()
+    origins.iter().map(upstream_of).collect()
 }
 
 /// What a search makes of the design.
@@ -320,22 +342,22 @@ impl Search<'_> {
         &self.fixed.tasks[self.gap]
     }
 
+    fn starts(&self) -> &FxHashSet<WireId> {
+        &self.fixed.origins[self.task().origin].starts
+    }
+
     fn graph(&self) -> &RoutingGraph {
         self.fixed.ctx.chipdb().routing_graph()
     }
 
     fn run(&self) -> Option<(PathCost, Vec<PipId>)> {
         let task = self.task();
-        if task.starts.contains(&task.end) {
+        let starts = self.starts();
+        if starts.contains(&task.end) {
             return Some((0, Vec::new()));
         }
         let graph = self.graph();
-        let starts = task.starts.iter().filter_map(|&wire| {
-            let start = graph.node(wire);
-            let driver = self.driver(None);
-            let cost = self.conflict_cost(&self.demands.drivers, wire, driver)?;
-            (!self.is_blocked(start)).then_some((start, PathCost::from(cost)))
-        });
+        let starts = starts.iter().map(|&wire| graph.node(wire));
         cheapest_path(graph, starts, graph.node(task.end), self)
     }
 
@@ -367,6 +389,15 @@ impl Search<'_> {
 }
 
 impl PathCosts for Search<'_> {
+    fn start_cost(&self, node: NodeId) -> Option<PathCost> {
+        let wire = self.graph().wire(node);
+        if !self.starts().contains(&wire) || self.is_blocked(node) {
+            return None;
+        }
+        let cost = self.conflict_cost(&self.demands.drivers, wire, self.driver(None))?;
+        Some(cost.into())
+    }
+
     fn is_blocked(&self, node: NodeId) -> bool {
         let wire = self.graph().wire(node);
         !matches!(self.space, Space::EmptyDevice)
