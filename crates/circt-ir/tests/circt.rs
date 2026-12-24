@@ -165,7 +165,7 @@ fn rejected_source_returns_the_diagnostic(
 #[case::repeated_case_words("always @(*) case (d[1:0]) 0: q = b; 1: q = 3; default: q = b; endcase",
     &["%3 = comb.and %2, %1 : i1", "%4 = comb.mux %3, %c3_i4, %b : i4"])]
 #[case::distinct_case_words("always @(*) case (d[1:0]) 0: q = b; 1: q = 3; 2: q = d; default: q = ~b; endcase",
-    &["%4 = comb.mux %1, %2, %3 : i8", "%8 = comb.mux %5, %6, %7 : i4"])]
+    &["%2 = comb.mux %1, %0, %d : i4", "%3 = comb.mux %1, %c3_i4, %b : i4", "%5 = comb.mux %4, %2, %3 : i4"])]
 #[case::latch("always @(*) if (e) q = d;",
     &["%q.q = hw.instance \"q\" @eisenjoch_latch4(en: %e: i1, d: %d: i4) -> (q: i4)"])]
 #[case::latch_chain("reg [3:0] h; always @(*) begin if (e) h = d; else if (c) h = b; end always @(*) if (!e) q = h;",

@@ -174,16 +174,11 @@ ir::Value BackendGraphBuilder::Bwmux(ir::Value a, ir::Value b, ir::Value s)
 
 ir::Value BackendGraphBuilder::select_tree(ir::Value a, const ir::Value &s)
 {
-    const uint64_t width = a.size() >> s.size();
-    for (ir::Net select : s.nets) {
-        ir::Value low, high;
-        for (uint64_t base = 0; base < a.size(); base += 2 * width) {
-            low.append(a.extract(base, width));
-            high.append(a.extract(base + width, width));
-        }
-        a = Mux(low, high, select);
-    }
-    return a;
+    if (s.size() == 0)
+        return a;
+    const uint64_t half = a.size() / 2, top = s.size() - 1;
+    const auto below = s.extract(0, top);
+    return Mux(select_tree(a.extract(0, half), below), select_tree(a.extract(half, half), below), s[top]);
 }
 
 ir::Value BackendGraphBuilder::Bmux(ir::Value a, ir::Value s)
