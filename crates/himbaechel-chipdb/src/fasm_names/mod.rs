@@ -4,11 +4,15 @@
 //! [`FasmNames`], and [`with_fasm_names`] finds the indices that the FASM section holds.
 
 mod error;
+mod file;
 mod model;
 mod resolve;
+mod settings;
 
-pub use error::FasmNamesError;
+pub use error::{FasmNamesError, FasmNamesFileError};
+pub use file::with_fasm_names_file;
 pub use model::{FasmNames, Lut, Pin, Pip, Setting, SettingKind, Site, Tile, TileType};
+pub use settings::site_settings;
 
 pub use crate::fasm_section::{Bit, Constant, Feature, LutOutput, PinDirection, PipKind};
 

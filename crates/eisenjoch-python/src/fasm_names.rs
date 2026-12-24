@@ -1,8 +1,8 @@
-//! The Python conversions of `eisenjoch.chipdb.add_fasm_names`.
+//! The Python conversions of `eisenjoch.chipdb`.
 
 use himbaechel_chipdb::fasm_names::{
-    with_fasm_names, Bit, Constant, FasmNames, Feature, Lut, LutOutput, Pin, PinDirection, Pip,
-    PipKind, Setting, SettingKind, Site, Tile, TileType,
+    self, with_fasm_names, with_fasm_names_file, Bit, Constant, FasmNames, Feature, Lut, LutOutput,
+    Pin, PinDirection, Pip, PipKind, Setting, SettingKind, Site, Tile, TileType,
 };
 use indexmap::IndexMap;
 use pyo3::exceptions::PyTypeError;
@@ -34,6 +34,46 @@ pub fn add_fasm_names<'py>(
         Ok(bytes) => Ok(PyBytes::new(py, &bytes)),
         Err(error) => Err(DeviceDatabaseError::new_err(error.to_string())),
     }
+}
+
+/// The bytes of a chip database with the FASM names of a names file.
+#[pyfunction]
+#[pyo3(signature = (chip_data, *, file))]
+pub fn add_fasm_names_file<'py>(
+    chip_data: &Bound<'py, PyBytes>,
+    file: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = chip_data.py();
+    let chip_data = chip_data.as_bytes();
+    match py.detach(|| with_fasm_names_file(chip_data, file)) {
+        Ok(bytes) => Ok(PyBytes::new(py, &bytes)),
+        Err(error) => Err(DeviceDatabaseError::new_err(error.to_string())),
+    }
+}
+
+#[derive(IntoPyObject)]
+pub enum SettingValue {
+    Word(String),
+    Options(Vec<(String, Vec<String>)>),
+}
+
+/// The name and value of each setting of a site.
+#[pyfunction]
+pub fn site_settings(
+    prefix: &str,
+    features: &Bound<'_, PyAny>,
+) -> PyResult<Vec<(String, SettingValue)>> {
+    let settings = fasm_names::site_settings(prefix, &read_all(features, read_feature)?);
+    Ok(settings
+        .into_iter()
+        .map(|setting| {
+            let value = match setting.value {
+                SettingKind::Word(feature) => SettingValue::Word(feature),
+                SettingKind::Options(options) => SettingValue::Options(options),
+            };
+            (setting.name, value)
+        })
+        .collect())
 }
 
 struct NameTypes<'py> {

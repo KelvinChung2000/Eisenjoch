@@ -10,9 +10,12 @@ test-utils = []
 
 [dependencies]
 derive_more = { workspace = true }
-indexmap = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
 memmap2 = "0.9.11"
 rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10.9"
 thiserror = { workspace = true }
 zerocopy = { version = "0.8.66", features = ["derive"] }
 

@@ -23,6 +23,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyContext>()?;
     m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names, m)?)?;
+    m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names_file, m)?)?;
+    m.add_function(wrap_pyfunction!(fasm_names::site_settings, m)?)?;
     m.add_class::<PyTimingReport>()?;
     m.add_class::<PyUtilizationReport>()?;
     m.add_class::<PyBackAnnotation>()?;

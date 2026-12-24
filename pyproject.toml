@@ -18,6 +18,7 @@ module-name = "eisenjoch.eisenjoch"
 [project.scripts]
 eisenjoch = "eisenjoch.cli:cli"
 eisenjoch-config-loops = "eisenjoch.config_loops_cli:app"
+eisenjoch-fasm-names = "eisenjoch.fasm_names_cli:app"
 
 [project.optional-dependencies]
 cli = ["loguru>=0.7", "typer>=0.24", "sdf-toolkit"]

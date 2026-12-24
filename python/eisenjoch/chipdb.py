@@ -7,7 +7,6 @@ A chip database generator lists the names of its tiles, PIPs and sites in a
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
-from itertools import combinations
 
 from eisenjoch import eisenjoch as _native
 
@@ -197,17 +196,6 @@ class FasmNames:
     """Every tile of the grid, by X and Y."""
 
 
-def _bit_values(feature: Feature) -> dict[int, bool]:
-    return {bit.number: bit.value for bit in feature.bits}
-
-
-def _exclude_each_other(features: Iterable[Feature]) -> bool:
-    return all(
-        any(other.get(number, value) != value for number, value in one.items())
-        for one, other in combinations(map(_bit_values, features), 2)
-    )
-
-
 def site_settings(prefix: str, features: Iterable[Feature]) -> list[Setting]:
     """Return settings for the features that start with ``prefix`` and a dot.
 
@@ -215,36 +203,15 @@ def site_settings(prefix: str, features: Iterable[Feature]) -> list[Setting]:
     which every two disagree on a bit become the options of ``GROUP``. Any other feature
     becomes a setting with the options ``ON`` and ``OFF``.
     """
-    start = f"{prefix}."
-    own = {
-        feature.name.removeprefix(start): feature
-        for feature in features
-        if feature.name.startswith(start)
-    }
-    groups: dict[str, dict[str, Feature]] = {}
-    for name, feature in own.items():
-        group, dot, option = name.rpartition(".")
-        if dot and group not in own and feature.width == 1:
-            groups.setdefault(group, {})[option] = feature
-
-    choices = {
-        group: options
-        for group, options in groups.items()
-        if len(options) > 1 and _exclude_each_other(options.values())
-    }
-
-    values: dict[str, Word | Mapping[str, Sequence[str]]] = {}
-    for name, feature in own.items():
-        group = name.rpartition(".")[0]
-        if feature.width > 1:
-            values[name] = Word(feature.name)
-        elif group in choices:
-            values[group] = {
-                option: (choice.name,) for option, choice in choices[group].items()
-            }
-        else:
-            values[name] = {"ON": (feature.name,), "OFF": ()}
-    return [Setting(name=name, value=value) for name, value in values.items()]
+    return [
+        Setting(
+            name=name,
+            value=Word(value)
+            if isinstance(value, str)
+            else {option: tuple(sets) for option, sets in value},
+        )
+        for name, value in _native.site_settings(prefix, features)
+    ]
 
 
 def add_fasm_names(chip_data: bytes, *, names: FasmNames) -> bytes:
@@ -254,3 +221,12 @@ def add_fasm_names(chip_data: bytes, *, names: FasmNames) -> bytes:
     ``chip_data`` is not a chip database or ``names`` does not fit it.
     """
     return _native.add_fasm_names(chip_data, names=names)
+
+
+def add_fasm_names_file(chip_data: bytes, *, file: str) -> bytes:
+    """Return ``chip_data`` with the names of ``file``, the JSON text of a names file.
+
+    Raises :class:`DeviceDatabaseError` if ``file`` is malformed or belongs to another chip
+    database.
+    """
+    return _native.add_fasm_names_file(chip_data, file=file)

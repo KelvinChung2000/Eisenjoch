@@ -99,8 +99,16 @@ The command writes `my-project/.FABulous/chipdb-fabulous.bin`. When FABulous
 fails to load the fabric, for example with no Yosys on `PATH`, `FABulous run`
 still exits 0 and writes nothing. Check that the log prints the chipdb path.
 
-`--fasm` takes each FASM name from the chipdb. The plugin must be a version that
-writes a FASM section, or `eisenjoch` stops before placement.
+`--fasm` takes each FASM name from the chipdb. With `FAB_HIMBAECHEL__FASM_NAMES=true`, after
+`gen_all_tile`, the plugin also writes these names to `fasm-names.json`. Add them to the chipdb:
+
+```sh
+uv run --project "$EISENJOCH" --extra cli eisenjoch-fasm-names \
+  --chipdb my-project/.FABulous/chipdb-fabulous.bin \
+  --names my-project/.FABulous/fasm-names.json --output chipdb-named.bin
+```
+
+Without the names, `eisenjoch --fasm` stops before placement.
 
 With `--annotate-fasm`, the file also names the part, the site of each cell and the
 net of each routed feature, as FASM annotations. The configured bits are the same.
@@ -128,7 +136,7 @@ that holds `my-project`.
 
 ```sh
 uv run --project "$EISENJOCH" --extra cli eisenjoch \
-  --chipdb my-project/.FABulous/chipdb-fabulous.bin --json design.json --fasm design.fasm
+  --chipdb chipdb-named.bin --json design.json --fasm design.fasm
 bit_gen -genBitstream design.fasm my-project/.FABulous/bitStreamSpec.bin design.bin
 ```
 
@@ -189,7 +197,46 @@ run this flow on the stock `sequential_16bit_en` demo.
 
 `--fasm` needs a chip database with a FASM section, which holds the names of its
 tiles, sites, pins and features. A generator creates every tile and pip, so it knows
-these names. It passes them to `add_fasm_names` together with the finished chip data:
+these names. It gives them in one of two ways.
+
+### Names file
+
+A generator writes a JSON file beside its chip database, and `eisenjoch-fasm-names` adds it.
+This suits a fabric with one site for each BEL and feature names that follow a rule. The
+generator needs no eisenjoch package.
+
+```json
+{
+  "version": 1,
+  "chipdb_sha256": "the SHA-256 of the chip database",
+  "known_ids": [],
+  "parts": ["my-part"],
+  "tile_name": "X{x}Y{y}",
+  "site_name": "{tile}.{site}",
+  "pip_feature": "{source}.{destination}",
+  "tile_types": {
+    "LOGIC": {
+      "features": {"B.A": "7 !8", "C.A": "!7 8", "A.F": "", "A.INIT[0]": "3", "A.INIT[1]": "2"},
+      "luts": {
+        "A": [{
+          "name": "LUT",
+          "init": "A.INIT",
+          "outputs": [{"name": "O", "inputs": ["I0"], "first_bit": 0}]
+        }]
+      }
+    }
+  }
+}
+```
+
+A tile type lists each feature with its bits. `7` is a bit that the feature sets, and `!7` is
+a bit that it clears. A PIP whose feature has no bits is permanent. Site pins, constants and
+settings come from the chip database and the features.
+
+### Python API
+
+For any other device, the generator passes the names to `add_fasm_names` together with the
+finished chip data:
 
 ```python
 from pathlib import Path
