@@ -6,6 +6,7 @@ mod pass;
 mod passes;
 mod residue;
 mod rewrite;
+mod shift_add;
 mod target;
 mod view;
 
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub use context::{Context, Module, VerilogSources};
 pub use operation::{Location, Value};
 pub use pass::PassInfo;
-pub use passes::PASSES;
+pub use passes::{DEFAULT_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
 pub use target::{Cost, TargetCosts, Xc7};
 pub use view::{

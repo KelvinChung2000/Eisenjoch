@@ -4,8 +4,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
-use circt_ir::Context;
+use circt_ir::{Context, OpKind, Xc7};
 use common::{circt, circt_root};
 use rstest::rstest;
 
@@ -69,4 +70,25 @@ fn combinational_pass_output_is_equivalent(
         let complaint = String::from_utf8_lossy(&proof.stderr);
         assert_eq!(verdict.trim(), "c1 == c2", "@{name}\n{complaint}");
     }
+}
+
+#[rstest]
+#[case::default_price(Xc7::default(), 0)]
+#[case::free_dsps(Xc7 { sites_per_dsp: 0 }, 1)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn cheap_multiplier_stays(#[case] costs: Xc7, #[case] multipliers: usize) {
+    let context = Context::with_costs(circt(), Arc::new(costs));
+    let mut module = context
+        .parse(
+            "hw.module @top(in %a : i8, out y : i8) {
+               %c = hw.constant 7 : i8
+               %0 = comb.mul %a, %c : i8
+               hw.output %0 : i8
+             }",
+        )
+        .unwrap();
+    module.run_passes("strength-reduce").unwrap();
+    let top = module.hw_modules().next().unwrap();
+    let kept = top.ops().filter(|op| op.kind == OpKind::Mul).count();
+    assert_eq!(kept, multipliers);
 }

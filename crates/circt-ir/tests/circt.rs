@@ -7,6 +7,7 @@ use circt_ir::{
     Aggregate, Circt, ClockLevel, Constant, Context, Direction, Error, HwModule, Memory,
     MemoryRead, MemoryReadWrite, MemoryWrite, Module, OpKind, Port, Predicate, ReadUnderWrite,
     Register, Reset, ResetKind, ResidueCause, Type, Value, VerilogSources, WriteUnderWrite,
+    DEFAULT_PIPELINE,
 };
 use common::circt;
 use rstest::rstest;
@@ -66,7 +67,7 @@ fn missing_prefix_is_an_error() {
 fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
     let context = Context::new(circt());
     let mut module = context.import_verilog(&design(name, top)).unwrap();
-    module.run_passes("recover-memories").unwrap();
+    module.run_passes(DEFAULT_PIPELINE).unwrap();
     assert!(module.hw_modules().all(|hw| array_registers(&hw) == 0));
 
     let text = module.to_text();

@@ -21,6 +21,7 @@ const NAME_HINT: &str = "sv.namehint";
 #[derive(Clone, Copy)]
 pub(crate) enum Root {
     Add,
+    Mul,
     Sub,
     Mux,
 }
@@ -29,6 +30,7 @@ impl Root {
     fn name(self) -> &'static str {
         match self {
             Self::Add => "comb.add",
+            Self::Mul => "comb.mul",
             Self::Sub => "comb.sub",
             Self::Mux => "comb.mux",
         }
@@ -280,19 +282,37 @@ impl<'m> Rewriter<'m> {
         self.value("comb.replicate", &[bit], self.integer_type(width), &[])
     }
 
+    /// The values side by side, the most significant one first.
+    pub(crate) fn concat(&self, values: &[Value<'m>]) -> Value<'m> {
+        let width = values.iter().map(|value| value.width(self.api)).sum();
+        self.value("comb.concat", values, self.integer_type(width), &[])
+    }
+
     /// Pads `value` with leading zeros up to `width`.
     pub(crate) fn zero_extend(&self, value: Value<'m>, width: u32) -> Value<'m> {
-        let padding = width - value.width(self.api);
-        if padding == 0 {
-            return value;
+        match width - value.width(self.api) {
+            0 => value,
+            padding => self.concat(&[self.constant(padding, &BigUint::ZERO), value]),
         }
-        let zeros = self.constant(padding, &BigUint::ZERO);
-        self.value(
-            "comb.concat",
-            &[zeros, value],
-            self.integer_type(width),
-            &[],
-        )
+    }
+
+    /// The low `width` bits of `value`, with leading zeros where it has fewer.
+    pub(crate) fn resize(&self, value: Value<'m>, width: u32) -> Value<'m> {
+        if value.width(self.api) > width {
+            self.extract(value, 0, width)
+        } else {
+            self.zero_extend(value, width)
+        }
+    }
+
+    /// The low `width` bits of `value` times 2 to the power of `amount`.
+    pub(crate) fn shift_left(&self, value: Value<'m>, amount: u32, width: u32) -> Value<'m> {
+        let zeros = |width| self.constant(width, &BigUint::ZERO);
+        match (amount, width.saturating_sub(amount)) {
+            (0, _) => self.resize(value, width),
+            (_, 0) => zeros(width),
+            (_, kept) => self.concat(&[self.resize(value, kept), zeros(amount)]),
+        }
     }
 
     fn variadic(&self, name: &str, values: &[Value<'m>]) -> Value<'m> {
