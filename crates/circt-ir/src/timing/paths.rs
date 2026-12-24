@@ -139,6 +139,23 @@ impl<'c, 'm> Paths<'c, 'm> {
             .collect()
     }
 
+    /// The products that a pass which looks for the fastest design puts in DSPs.
+    pub(super) fn fastest_choice(&self) -> Vec<bool> {
+        let products = self.graph.products.iter();
+        let alone = products.map(|product| self.graph.delays.is_faster_in_dsps(*product));
+        let choices = [self.faster_in_dsps(), alone.collect()];
+        let fastest = choices
+            .into_iter()
+            .min_by_key(|in_dsps| self.slowest(in_dsps).overall());
+        fastest.expect("there are two choices")
+    }
+
+    pub(super) fn signals(&self, in_dsps: &[bool]) -> Vec<Signal> {
+        let dependent = self.dependent_signals(in_dsps);
+        let ids = (0..self.fixed.len()).map(NodeId);
+        ids.map(|id| self.signal(&dependent, id)).collect()
+    }
+
     fn dependent_signals(&self, in_dsps: &[bool]) -> Vec<Signal> {
         let mut signals = Vec::with_capacity(self.dependent.len());
         for id in &self.dependent {

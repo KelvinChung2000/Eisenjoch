@@ -1,6 +1,7 @@
 use std::ops::Range;
 
-use crate::target::{Delay, Delays, Picoseconds};
+use crate::product::Product;
+use crate::target::{Delay, Delays, Picoseconds, TargetCosts};
 
 const LUT_INPUTS: f64 = 6.0;
 /// The LUT of an adder reads one bit of an operand and four signals for the other.
@@ -85,6 +86,12 @@ impl Arrival {
             carry: self.highest.settled(lut, leaves).saturating_sub(lowest_bit),
         }
     }
+
+    pub(super) fn is_later_than(self, other: Self) -> bool {
+        let is_later =
+            |bit: Bit, other: Bit| bit.inputs > other.inputs || bit.output > other.output;
+        is_later(self.lowest, other.lowest) || is_later(self.highest, other.highest)
+    }
 }
 
 /// Where technology mapping adds a term of a sum.
@@ -148,6 +155,27 @@ pub(crate) struct ProductDelays {
     pub(crate) in_luts: Delay,
     /// The number of blocks in series, or 0 without a form in DSPs.
     pub(crate) dsps: u64,
+}
+
+impl ProductDelays {
+    pub(super) fn of(costs: &dyn TargetCosts, product: &Product) -> Self {
+        Self {
+            in_luts: product.in_luts(costs).delay,
+            dsps: product.in_dsps(costs).map_or(0, |cost| cost.dsps.0),
+        }
+    }
+
+    /// The product of this one and a further factor. It has a form in DSPs if both
+    /// have one.
+    pub(super) fn before(self, next: Self) -> Self {
+        Self {
+            in_luts: self.in_luts.before(next.in_luts),
+            dsps: match self.dsps.min(next.dsps) {
+                0 => 0,
+                _ => self.dsps + next.dsps,
+            },
+        }
+    }
 }
 
 /// The levels of a tree of LUTs that joins `inputs` signals.
@@ -217,6 +245,15 @@ impl Delays {
             Some(following) => self.block(inputs, self.multiply + self.cascade * following),
             None => Arrival::at(self.settled(inputs).before(product.in_luts)),
         }
+    }
+
+    /// Whether the DSPs give the product earlier than LUTs.
+    pub(super) fn is_faster_in_dsps(&self, product: ProductDelays) -> bool {
+        let in_dsps = product
+            .dsps
+            .checked_sub(1)
+            .map(|following| self.multiply + self.cascade * following);
+        in_dsps.is_some_and(|in_dsps| in_dsps < product.in_luts.total())
     }
 
     pub(super) fn term(&self, arrival: Arrival, place: Place) -> Terms {

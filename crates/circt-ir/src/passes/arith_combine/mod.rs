@@ -37,7 +37,7 @@ impl Pass for ArithCombine {
             &[
                 &cancel::CancelTerms,
                 &distribute::FactorProducts { costs },
-                &distribute::FactorShifts { costs },
+                &distribute::FactorShifts,
                 &mux_of_sums::MuxOfSums { costs },
                 &differences::MirroredDifference { costs },
             ],

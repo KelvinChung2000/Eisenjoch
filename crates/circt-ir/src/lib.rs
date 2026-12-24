@@ -16,7 +16,6 @@ mod product;
 mod residue;
 mod rewrite;
 mod shift_add;
-mod slack;
 mod sv_elab;
 mod target;
 mod timing;

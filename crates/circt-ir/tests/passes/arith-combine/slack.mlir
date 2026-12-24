@@ -33,11 +33,10 @@ hw.module @late_select_with_slack(in %a : i8, in %b : i8, in %c : i8, out y : i8
 // CHECK-NOT:  comb.mux
 // CHECK-NOT:  comb.and
 // CHECK:      hw.output
-hw.module @two_rewrites_do_not_share_slack(in %a : i8, in %b : i8, in %c : i8, in %d : i8, out y : i8, out slow : i8) {
-  %x = comb.add %a, %b, %c : i8
-  %z = comb.add %x, %d : i8
-  %p = comb.add %z, %x : i8
-  %slow = comb.xor %p, %z : i8
+hw.module @two_rewrites_do_not_share_slack(in %a : i8, in %b : i8, in %c : i8, in %d : i8, in %e : i8, in %f : i8, out y : i8, out slow : i8) {
+  %p = comb.mul %e, %f : i8
+  %q = comb.xor %p, %e : i8
+  %slow = comb.add %q, %f : i8
   %0 = comb.icmp ult %a, %c : i8
   %1 = comb.sub %a, %b : i8
   %2 = comb.mux %0, %a, %1 : i8
@@ -45,4 +44,77 @@ hw.module @two_rewrites_do_not_share_slack(in %a : i8, in %b : i8, in %c : i8, i
   %4 = comb.sub %2, %d : i8
   %5 = comb.mux %3, %2, %4 : i8
   hw.output %5, %slow : i8, i8
+}
+
+// CHECK-LABEL: hw.module @chain_of_gates_gives_no_slack(
+// CHECK:      [[DIFFERENCE:%.+]] = comb.sub %a, %b : i8
+// CHECK-NEXT: comb.mux {{.+}}, %a, [[DIFFERENCE]] : i8
+hw.module @chain_of_gates_gives_no_slack(in %a : i8, in %b : i8, in %c : i8, in %v : i32, out y : i8, out gate : i1) {
+  %v0 = comb.extract %v from 0 : (i32) -> i1
+  %v1 = comb.extract %v from 1 : (i32) -> i1
+  %v2 = comb.extract %v from 2 : (i32) -> i1
+  %v3 = comb.extract %v from 3 : (i32) -> i1
+  %v4 = comb.extract %v from 4 : (i32) -> i1
+  %v5 = comb.extract %v from 5 : (i32) -> i1
+  %v6 = comb.extract %v from 6 : (i32) -> i1
+  %v7 = comb.extract %v from 7 : (i32) -> i1
+  %v8 = comb.extract %v from 8 : (i32) -> i1
+  %v9 = comb.extract %v from 9 : (i32) -> i1
+  %v10 = comb.extract %v from 10 : (i32) -> i1
+  %v11 = comb.extract %v from 11 : (i32) -> i1
+  %v12 = comb.extract %v from 12 : (i32) -> i1
+  %v13 = comb.extract %v from 13 : (i32) -> i1
+  %v14 = comb.extract %v from 14 : (i32) -> i1
+  %v15 = comb.extract %v from 15 : (i32) -> i1
+  %v16 = comb.extract %v from 16 : (i32) -> i1
+  %v17 = comb.extract %v from 17 : (i32) -> i1
+  %v18 = comb.extract %v from 18 : (i32) -> i1
+  %v19 = comb.extract %v from 19 : (i32) -> i1
+  %v20 = comb.extract %v from 20 : (i32) -> i1
+  %v21 = comb.extract %v from 21 : (i32) -> i1
+  %v22 = comb.extract %v from 22 : (i32) -> i1
+  %v23 = comb.extract %v from 23 : (i32) -> i1
+  %v24 = comb.extract %v from 24 : (i32) -> i1
+  %g0 = comb.or %v0, %v1 : i1
+  %g1 = comb.and %g0, %v2 : i1
+  %g2 = comb.or %g1, %v3 : i1
+  %g3 = comb.and %g2, %v4 : i1
+  %g4 = comb.or %g3, %v5 : i1
+  %g5 = comb.and %g4, %v6 : i1
+  %g6 = comb.or %g5, %v7 : i1
+  %g7 = comb.and %g6, %v8 : i1
+  %g8 = comb.or %g7, %v9 : i1
+  %g9 = comb.and %g8, %v10 : i1
+  %g10 = comb.or %g9, %v11 : i1
+  %g11 = comb.and %g10, %v12 : i1
+  %g12 = comb.or %g11, %v13 : i1
+  %g13 = comb.and %g12, %v14 : i1
+  %g14 = comb.or %g13, %v15 : i1
+  %g15 = comb.and %g14, %v16 : i1
+  %g16 = comb.or %g15, %v17 : i1
+  %g17 = comb.and %g16, %v18 : i1
+  %g18 = comb.or %g17, %v19 : i1
+  %g19 = comb.and %g18, %v20 : i1
+  %g20 = comb.or %g19, %v21 : i1
+  %g21 = comb.and %g20, %v22 : i1
+  %g22 = comb.or %g21, %v23 : i1
+  %g23 = comb.and %g22, %v24 : i1
+  %0 = comb.icmp ult %a, %c : i8
+  %1 = comb.sub %a, %b : i8
+  %2 = comb.mux %0, %a, %1 : i8
+  hw.output %2, %g23 : i8, i1
+}
+
+// CHECK-LABEL: hw.module @sum_of_products_gives_slack(
+// CHECK:      [[B:%.+]] = comb.and %b, {{.+}} : i8
+// CHECK-NEXT: comb.sub %a, [[B]] : i8
+hw.module @sum_of_products_gives_slack(in %a : i8, in %b : i8, in %c : i8, in %p : i16, in %q : i16, in %r : i16, out y : i8, out sum : i16) {
+  %pq = comb.mul %p, %q : i16
+  %qr = comb.mul %q, %r : i16
+  %pr = comb.mul %p, %r : i16
+  %sum = comb.add %pq, %qr, %pr : i16
+  %0 = comb.icmp ult %a, %c : i8
+  %1 = comb.sub %a, %b : i8
+  %2 = comb.mux %0, %a, %1 : i8
+  hw.output %2, %sum : i8, i16
 }

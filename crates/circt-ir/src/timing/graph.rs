@@ -83,6 +83,7 @@ pub(super) struct Graph<'c, 'm> {
     pub(super) api: &'static Api,
     pub(super) costs: &'c dyn TargetCosts,
     pub(super) delays: Delays,
+    pub(super) module: HwModule<'m>,
     pub(super) nodes: Vec<Node>,
     pub(super) products: Vec<ProductDelays>,
     /// Whether a path closes on itself. The graph leaves out the word that closes it.
@@ -111,6 +112,7 @@ impl<'c, 'm> Graph<'c, 'm> {
             api: module.operation().api,
             costs,
             delays: costs.delays(),
+            module,
             nodes: Vec::new(),
             products: Vec::new(),
             has_cycle: false,
@@ -136,6 +138,11 @@ impl<'c, 'm> Graph<'c, 'm> {
 
     pub(super) fn known(&self, value: Value<'m>) -> Option<NodeId> {
         self.ids.get(&value).copied()
+    }
+
+    /// Forgets the node of a value whose address now belongs to another one.
+    pub(super) fn forget(&mut self, value: Value<'m>) {
+        self.ids.remove(&value);
     }
 
     /// The node of `value`, after the nodes of all values that it depends on.
@@ -358,6 +365,13 @@ impl<'c, 'm> Graph<'c, 'm> {
     /// Whether the DSP of a product takes in the adder behind it.
     fn absorbs_adder(&self, product: ProductId, in_dsps: &[bool]) -> bool {
         in_dsps[product.0] && self.products[product.0].dsps == 1
+    }
+
+    /// Where the only adder that reads `term` adds it.
+    pub(super) fn place(&self, term: Value<'m>, in_dsps: &[bool]) -> Place {
+        let source = Accumulation::behind(self.api, term);
+        let product = source.and_then(|(source, _)| self.product_role(source));
+        self.place_of(product.unwrap_or_else(|| self.word_role(term)), in_dsps)
     }
 
     fn place_of(&self, role: Role, in_dsps: &[bool]) -> Place {

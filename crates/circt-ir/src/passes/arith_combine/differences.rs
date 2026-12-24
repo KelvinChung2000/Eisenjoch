@@ -4,8 +4,8 @@ use crate::ffi::Api;
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
-use crate::slack::Timing;
 use crate::target::{Sites, TargetCosts};
+use crate::timing::Slack;
 use crate::view::{OpKind, Predicate};
 
 /// Comparisons of `b - a` with constants become comparisons of an existing
@@ -106,7 +106,7 @@ impl TimedPattern for MirroredDifference<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        timing: &Timing<'m>,
+        slack: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>> {
         let api = root.api;
         let &[left, right] = root.operands().as_slice() else {
@@ -124,15 +124,19 @@ impl TimedPattern for MirroredDifference<'_> {
         }
 
         let difference = mirror.results()[0];
-        let tested = timing.arrival(difference) + zero_test.delay.total();
-        let is_allowed = |comparison: &ConstantComparison<'m>| {
-            let arrival = match comparison.splits(width) {
-                true => tested + self.costs.gates(1, 1).delay.total(),
-                false => tested,
+        let arrivals = comparisons.iter().map(|comparison| {
+            let test = |predicate| {
+                slack.comparison_with_constant(slack.arrival(difference), predicate, width)
             };
-            timing.allows(comparison.operation, arrival)
-        };
-        if !comparisons.iter().all(is_allowed) {
+            let arrival = match comparison.limit() {
+                Some(_) if comparison.splits(width) => {
+                    slack.gates(&[test(Predicate::Eq), test(comparison.predicate)])
+                }
+                _ => test(Predicate::Eq),
+            };
+            (comparison.operation, arrival)
+        });
+        if !slack.allows(&arrivals.collect::<Vec<_>>()) {
             return None;
         }
         let replacements = comparisons.into_iter().map(|comparison| {
@@ -251,7 +255,7 @@ impl TimedPattern for BorrowComparison<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        timing: &Timing<'m>,
+        slack: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>> {
         let api = root.api;
         let &[left, right] = root.operands().as_slice() else {
@@ -279,21 +283,21 @@ impl TimedPattern for BorrowComparison<'_> {
             return None;
         }
 
-        let wide = self.costs.adder(width + 1).delay.total();
-        let difference = timing.arrival(left).max(timing.arrival(right)) + wide;
-        let zero_test = self.costs.comparison_with_constant(width).delay.total();
-        let above = difference + zero_test + self.costs.gates(1, 1).delay.total();
-        let mut arrivals = comparisons.iter().map(|(operation, order)| {
-            let arrival = if order.is_the_borrow() {
-                difference
-            } else {
-                above
+        let difference = slack.sum(
+            width + 1,
+            &[left, right].map(|operand| slack.addend(operand)),
+        );
+        let borrow = slack.all_bits(difference);
+        let is_zero = slack.comparison_with_constant(difference, Predicate::Eq, width);
+        let arrivals = comparisons.iter().map(|(operation, order)| {
+            let arrival = match order.is_the_borrow() {
+                true => borrow,
+                false => slack.gates(&[borrow, is_zero]),
             };
             (*operation, arrival)
         });
-        if !timing.allows(root, difference)
-            || !arrivals.all(|(operation, arrival)| timing.allows(operation, arrival))
-        {
+        let arrivals: Vec<_> = arrivals.chain([(root, difference)]).collect();
+        if !slack.allows(&arrivals) {
             return None;
         }
 

@@ -3,8 +3,6 @@ use num_bigint::BigUint;
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::rewrite::Rewriter;
-use crate::slack;
-use crate::target::{Picoseconds, TargetCosts};
 use crate::view::OpKind;
 use crate::word::Word;
 
@@ -94,22 +92,4 @@ pub(super) fn build_sum<'m>(rewriter: &Rewriter<'m>, width: u32, terms: &[Term<'
         None => positive,
         Some(negative) => rewriter.sub(positive, negative),
     }
-}
-
-/// The arrival of what [`build_sum`] makes for terms that arrive at `arrivals`.
-/// Each arrival comes with the sign of its term.
-pub(super) fn sum_arrival(
-    costs: &dyn TargetCosts,
-    width: u32,
-    arrivals: &[(Picoseconds, bool)],
-) -> Picoseconds {
-    let total = |negative| {
-        let of_sign = arrivals.iter().filter(|(_, sign)| *sign == negative);
-        let latest = of_sign.clone().map(|(arrival, _)| *arrival).max()?;
-        Some(latest + slack::sum(costs, width, of_sign.count()))
-    };
-    let positive = total(false).unwrap_or_default();
-    total(true).map_or(positive, |negative| {
-        positive.max(negative) + slack::sum(costs, width, 2)
-    })
 }

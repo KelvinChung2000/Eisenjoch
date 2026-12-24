@@ -1,9 +1,9 @@
-use super::sum::{build_sum, sum_arrival, terms_of, Term};
+use super::sum::{build_sum, terms_of, Term};
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root, TimedPattern};
-use crate::slack::{self, Timing};
-use crate::target::{Cost, Extent, Picoseconds, Sites, TargetCosts};
+use crate::target::{Cost, Extent, Sites, TargetCosts};
+use crate::timing::{Addend, Arrival, Slack};
 use crate::view::OpKind;
 use crate::word::Word;
 
@@ -19,9 +19,7 @@ pub(in crate::passes) struct FactorEveryProduct<'c> {
 }
 
 /// `(a << n) + (b << n)` becomes `(a + b) << n`, and the same for a difference.
-pub(super) struct FactorShifts<'c> {
-    pub(super) costs: &'c dyn TargetCosts,
-}
+pub(super) struct FactorShifts;
 
 struct Pair<'m> {
     first: usize,
@@ -39,10 +37,10 @@ impl TimedPattern for FactorProducts<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        timing: &Timing<'m>,
+        slack: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>> {
         self.factor(root, rewriter, |terms, pair| {
-            timing.allows(root, self.arrival(root, terms, pair, timing))
+            slack.allows(&[(root, arrival(root, terms, pair, slack))])
         })
     }
 }
@@ -115,28 +113,6 @@ impl FactorProducts<'_> {
         sum(cofactors).sites + area(self.cost(&factored)) < before
     }
 
-    fn arrival<'m>(
-        &self,
-        root: Operation<'m>,
-        terms: &[Term<'m>],
-        pair: &Pair<'m>,
-        timing: &Timing<'m>,
-    ) -> Picoseconds {
-        let api = root.api;
-        let width = pair.factor.width();
-        let inner = sum_extent(terms, pair, cofactor_extents(root, pair), width);
-        let multiplier = Factor::of(api, pair.factor).map_or(Picoseconds(0), |factor| {
-            slack::multiplier(self.costs, &Product::new(inner, factor, width))
-        });
-        let cofactors = pair.cofactors.each_ref().map(|words| {
-            let arrivals = words.iter().map(|word| timing.arrival(word.value));
-            arrivals.max().unwrap_or_default() + slack::product(self.costs, api, words)
-        });
-        let sum = cofactors[0].max(cofactors[1]) + slack::sum(self.costs, inner.width, 2);
-        let factored = sum.max(timing.arrival(pair.factor.value)) + multiplier;
-        factored_arrival(self.costs, timing, root, terms, pair, factored)
-    }
-
     fn cost(&self, product: &Product) -> Cost {
         let forms = [
             Some(product.in_luts(self.costs)),
@@ -149,26 +125,39 @@ impl FactorProducts<'_> {
     }
 }
 
-/// The arrival of the sum where the pair of terms arrives at `factored`.
-fn factored_arrival<'m>(
-    costs: &dyn TargetCosts,
-    timing: &Timing<'m>,
+/// The arrival of `root` after the rewrite.
+fn arrival<'m>(
     root: Operation<'m>,
     terms: &[Term<'m>],
     pair: &Pair<'m>,
-    factored: Picoseconds,
-) -> Picoseconds {
-    let paired = [pair.first, pair.second];
-    let negative = paired.iter().all(|index| terms[*index].negative);
-    let rest = (0..terms.len()).filter(|index| !paired.contains(index));
-    let rest = rest.map(|index| {
-        (
-            timing.arrival(terms[index].word.value),
-            terms[index].negative,
-        )
-    });
-    let arrivals: Vec<_> = rest.chain([(factored, negative)]).collect();
-    sum_arrival(costs, root.results()[0].width(root.api), &arrivals)
+    slack: &Slack<'_, 'm>,
+) -> Arrival {
+    let width = pair.factor.width();
+    let inner = sum_extent(terms, pair, cofactor_extents(root, pair), width);
+    let cofactors = pair.cofactors.each_ref();
+    let sum = slack.sum(inner.width, &cofactors.map(|words| slack.product_of(words)));
+    let factored = match Factor::of(root.api, pair.factor) {
+        Some(factor) => slack.product(
+            &Product::new(inner, factor, width),
+            &[sum, slack.arrival(pair.factor.value)],
+        ),
+        None => Addend::word(Arrival::default()),
+    };
+    factored_arrival(slack, root, terms, pair, factored)
+}
+
+/// The arrival of the sum where `factored` replaces the pair of terms.
+fn factored_arrival<'m>(
+    slack: &Slack<'_, 'm>,
+    root: Operation<'m>,
+    terms: &[Term<'m>],
+    pair: &Pair<'m>,
+    factored: Addend,
+) -> Arrival {
+    let rest = (0..terms.len()).filter(|index| ![pair.first, pair.second].contains(index));
+    let rest = rest.map(|index| slack.addend(terms[index].word.value));
+    let addends: Vec<_> = rest.chain([factored]).collect();
+    slack.sum(root.results()[0].width(root.api), &addends)
 }
 
 fn cofactor_extents(root: Operation<'_>, pair: &Pair<'_>) -> [Extent; 2] {
@@ -192,7 +181,7 @@ fn sum_extent(terms: &[Term<'_>], pair: &Pair<'_>, extents: [Extent; 2], width: 
     .within(width)
 }
 
-impl TimedPattern for FactorShifts<'_> {
+impl TimedPattern for FactorShifts {
     fn roots(&self) -> &'static [Root] {
         &[Root::Add, Root::Sub]
     }
@@ -201,7 +190,7 @@ impl TimedPattern for FactorShifts<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        timing: &Timing<'m>,
+        slack: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>> {
         let terms = terms_of(root)?;
         let shifts = private_operands(root, &terms, |kind| *kind == OpKind::Shl);
@@ -211,13 +200,12 @@ impl TimedPattern for FactorShifts<'_> {
             is_shared.then(|| (left[1], vec![left[0]], vec![right[0]]))
         };
         let pair = find_pair(&shifts, same_amount, |pair| {
-            let cofactors = pair.cofactors.iter().flatten();
-            let latest = cofactors.map(|word| timing.arrival(word.value)).max();
-            let sum = latest.unwrap_or_default() + slack::sum(self.costs, width, 2);
-            let shifted =
-                sum.max(timing.arrival(pair.factor.value)) + slack::shift(self.costs, width);
-            let arrival = factored_arrival(self.costs, timing, root, &terms, pair, shifted);
-            timing.allows(root, arrival)
+            let cofactors = pair.cofactors.each_ref();
+            let sum = slack.sum(width, &cofactors.map(|words| slack.product_of(words)));
+            let shifted = slack.shift(&[sum, slack.arrival(pair.factor.value)], width);
+            let shifted = Addend::word(shifted);
+            let arrival = factored_arrival(slack, root, &terms, pair, shifted);
+            slack.allows(&[(root, arrival)])
         })?;
         Some(factor_out(
             root,

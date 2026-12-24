@@ -12,8 +12,8 @@ use crate::ffi::{
 };
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
-use crate::slack::Timing;
 use crate::target::TargetCosts;
+use crate::timing::Slack;
 use crate::view::{HwModule, Predicate};
 
 /// A chain of registers takes several iterations, one after the other.
@@ -62,8 +62,8 @@ pub(crate) trait RewritePattern: Sync {
     ) -> Option<Vec<Replacement<'m>>>;
 }
 
-/// A pattern that can lengthen a path. It asks the timing whether the path has the
-/// slack for that.
+/// A pattern that can lengthen a path. It asks whether the path has the slack for
+/// that.
 pub(crate) trait TimedPattern {
     fn roots(&self) -> &'static [Root];
 
@@ -72,7 +72,7 @@ pub(crate) trait TimedPattern {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        timing: &Timing<'m>,
+        slack: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>>;
 }
 
@@ -85,7 +85,7 @@ impl<P: RewritePattern> TimedPattern for P {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        _: &Timing<'m>,
+        _: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>> {
         RewritePattern::rewrite(self, root, rewriter)
     }
@@ -109,22 +109,22 @@ pub(crate) fn rewrite_greedily(
     drive_greedily(module, &bound)
 }
 
-/// As [`rewrite_greedily`], with a timing that follows each rewrite.
+/// As [`rewrite_greedily`], with a slack that follows each rewrite.
 pub(crate) fn rewrite_within_slack(
     module: HwModule<'_>,
     costs: &dyn TargetCosts,
     patterns: &[&dyn TimedPattern],
 ) -> Result<(), PassFailure> {
-    let timing = RefCell::new(Timing::of(costs, module));
+    let slack = RefCell::new(Slack::of(costs, module));
     let bound = patterns.iter().map(|pattern| BoundPattern {
         api: module.operation().api,
         roots: pattern.roots(),
         apply: Box::new(|root, rewriter| {
-            let mut timing = timing.borrow_mut();
-            let replacements = pattern.rewrite(root, rewriter, &timing)?;
+            let mut slack = slack.borrow_mut();
+            let replacements = pattern.rewrite(root, rewriter, &slack)?;
             rewriter.replace_all(&replacements);
             let values: Vec<_> = replacements.iter().map(|new| new.value).collect();
-            timing.follow(costs, &rewriter.made.borrow(), &values);
+            slack.follow(&rewriter.made.borrow(), &values);
             Some(())
         }),
     });

@@ -2,11 +2,11 @@ use std::collections::HashSet;
 
 use num_bigint::BigUint;
 
-use super::sum::{adders, build_sum, sum_arrival, terms, Term};
+use super::sum::{adders, build_sum, terms, Term};
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
-use crate::slack::Timing;
-use crate::target::{Picoseconds, Sites, TargetCosts};
+use crate::target::{Sites, TargetCosts};
+use crate::timing::{Addend, Arrival, Slack};
 use crate::view::OpKind;
 use crate::word::Word;
 
@@ -25,7 +25,7 @@ impl TimedPattern for MuxOfSums<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
-        timing: &Timing<'m>,
+        slack: &Slack<'_, 'm>,
     ) -> Option<Vec<Replacement<'m>>> {
         let &[select, when_true, when_false] = root.operands().as_slice() else {
             unreachable!("a verified mux has three operands");
@@ -41,8 +41,7 @@ impl TimedPattern for MuxOfSums<'_> {
         if merged.sites(self.costs, width) >= self.costs.mux(width).sites + dying {
             return None;
         }
-        let arrival = merged.arrival(self.costs, timing, select, width);
-        if !timing.allows(root, arrival) {
+        if !slack.allows(&[(root, merged.arrival(slack, select, width))]) {
             return None;
         }
 
@@ -182,48 +181,22 @@ impl<'m> MergedSum<'m> {
         costs.adder(width).sites * adders as u64 + costs.mux(width).sites * muxes as u64
     }
 
-    fn arrival(
-        &self,
-        costs: &dyn TargetCosts,
-        timing: &Timing<'m>,
-        select: Value<'m>,
-        width: u32,
-    ) -> Picoseconds {
+    fn arrival(&self, slack: &Slack<'_, 'm>, select: Value<'m>, width: u32) -> Arrival {
+        let select = slack.arrival(select);
         let common = self.common.iter();
-        let common = common.map(|term| (timing.arrival(term.word.value), term.negative));
+        let common = common.map(|term| slack.addend(term.word.value));
         let choices = self.choices.iter().map(|choice| {
-            let negated = choice.is_a_conditional_negation();
-            let gate = costs.gates(width, 1).delay.total();
-            match choice {
-                Choice::OneOf {
-                    when_true,
-                    when_false,
-                } => {
-                    let [first, second] = [when_true, when_false].map(|term| term.word.value);
-                    let data = timing.arrival(first).max(timing.arrival(second));
-                    let chosen = match first == second {
-                        true => data,
-                        false => {
-                            data.max(timing.arrival(select)) + costs.choices(width, 1).delay.total()
-                        }
-                    };
-                    match negated {
-                        true => (chosen.max(timing.arrival(select)) + gate, false),
-                        false => (chosen, when_true.negative),
-                    }
-                }
-                Choice::OnlyWhen { term, .. } => {
-                    let latest = timing.arrival(term.word.value).max(timing.arrival(select));
-                    (latest + gate, term.negative)
-                }
-            }
+            let inputs = choice.inputs();
+            let inputs = inputs.map(|term| slack.arrival(term.word.value));
+            let inputs: Vec<_> = inputs.chain([select]).collect();
+            Addend::word(slack.gates(&inputs))
         });
-        let mut arrivals: Vec<_> = common.chain(choices).collect();
-        let negates = self.choices.iter().any(Choice::is_a_conditional_negation);
-        if negates && arrivals.len() == 1 {
-            arrivals.push((timing.arrival(select), false));
-        }
-        sum_arrival(costs, width, &arrivals)
+        let negations = self.choices.iter();
+        let negations = negations.filter(|choice| choice.is_a_conditional_negation());
+        let addends = common
+            .chain(choices)
+            .chain(negations.map(|_| Addend::carry(select)));
+        slack.sum(width, &addends.collect::<Vec<_>>())
     }
 
     fn build(self, rewriter: &Rewriter<'m>, select: Value<'m>, width: u32) -> Value<'m> {
@@ -262,6 +235,21 @@ fn add_carry<'m>(rewriter: &Rewriter<'m>, terms: &mut Vec<Term<'m>>, carry: Valu
 }
 
 impl<'m> Choice<'m> {
+    fn inputs(&self) -> impl Iterator<Item = &Term<'m>> {
+        let (first, second) = match self {
+            Self::OneOf {
+                when_true,
+                when_false,
+            } if when_true.word == when_false.word => (when_true, None),
+            Self::OneOf {
+                when_true,
+                when_false,
+            } => (when_true, Some(when_false)),
+            Self::OnlyWhen { term, .. } => (term, None),
+        };
+        [first].into_iter().chain(second)
+    }
+
     fn is_a_conditional_negation(&self) -> bool {
         match self {
             Self::OneOf {

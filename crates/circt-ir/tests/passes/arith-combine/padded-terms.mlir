@@ -5,8 +5,9 @@
 // CHECK-DAG:  [[B:%.+]] = comb.concat %c0_i12, %b : i12, i16
 // CHECK-NEXT: [[SUM:%.+]] = comb.add [[A]], [[B]] : i28
 // CHECK-NEXT: [[PRODUCT:%.+]] = comb.mul [[SUM]], %c101_i28 : i28
-// CHECK-NEXT: hw.output [[PRODUCT]]
-hw.module @padded_products(in %a : i16, in %b : i16, out y : i28) {
+// CHECK-NEXT: hw.output [[PRODUCT]], %{{.+}}
+hw.module @padded_products(in %a : i16, in %b : i16, in %p : i48, in %q : i48, out y : i28, out slow : i48) {
+  %slow = comb.mul %p, %q : i48
   %c0_i5 = hw.constant 0 : i5
   %c0_i7 = hw.constant 0 : i7
   %c101_i23 = hw.constant 101 : i23
@@ -17,7 +18,7 @@ hw.module @padded_products(in %a : i16, in %b : i16, out y : i28) {
   %4 = comb.concat %c0_i5, %2 : i5, i23
   %5 = comb.concat %c0_i5, %3 : i5, i23
   %6 = comb.add %4, %5 : i28
-  hw.output %6 : i28
+  hw.output %6, %slow : i28, i48
 }
 
 // CHECK-LABEL: hw.module @products_of_different_widths(

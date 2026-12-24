@@ -12,16 +12,17 @@ hw.module @products(in %a : i4, in %b : i4, in %c : i4, out y : i4) {
 }
 
 // CHECK-LABEL: hw.module @products_in_a_longer_sum(
-// CHECK-NEXT: [[AE:%.+]] = comb.mul %a, %e : i4
+// CHECK:      [[AE:%.+]] = comb.mul %a, %e : i4
 // CHECK-NEXT: [[SUM:%.+]] = comb.add [[AE]], %b : i4
 // CHECK-NEXT: [[PRODUCT:%.+]] = comb.mul [[SUM]], %c : i4
 // CHECK-NEXT: comb.sub %d, [[PRODUCT]] : i4
-hw.module @products_in_a_longer_sum(in %a : i4, in %b : i4, in %c : i4, in %d : i4, in %e : i4, out y : i4) {
+hw.module @products_in_a_longer_sum(in %a : i4, in %b : i4, in %c : i4, in %d : i4, in %e : i4, in %f : i64, in %g : i64, out y : i4, out slow : i64) {
+  %slow = comb.mul %f, %g : i64
   %0 = comb.mul %a, %c, %e : i4
   %1 = comb.mul %b, %c : i4
   %2 = comb.sub %d, %0 : i4
   %3 = comb.sub %2, %1 : i4
-  hw.output %3 : i4
+  hw.output %3, %slow : i4, i64
 }
 
 // CHECK-LABEL: hw.module @product_with_another_use_stays(
