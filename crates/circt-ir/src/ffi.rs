@@ -227,6 +227,7 @@ c_api! {
         fn mlirDiagnosticPrint(MlirDiagnostic, StringCallback, *mut c_void);
         fn mlirDialectHandleLoadDialect(MlirDialectHandle, MlirContext) -> MlirDialect;
         fn mlirEmitError(MlirLocation, *const c_char);
+        fn mlirEmitWarning(MlirLocation, *const c_char);
         fn mlirExternalPassSignalFailure(MlirExternalPass);
         fn mlirIdentifierGet(MlirContext, MlirStringRef) -> MlirIdentifier;
         fn mlirIdentifierStr(MlirIdentifier) -> MlirStringRef;

@@ -12,6 +12,7 @@ mod operation;
 mod partial_products;
 mod pass;
 mod passes;
+mod paths;
 mod product;
 mod residue;
 mod rewrite;
@@ -30,7 +31,9 @@ pub use pass::PassInfo;
 pub use passes::{DEFAULT_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
 pub use sv_elab::BRIDGE_VARIABLE;
-pub use target::{Capacity, Cost, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts};
+pub use target::{
+    Capacity, Cost, Delay, Delays, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts,
+};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
     MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,

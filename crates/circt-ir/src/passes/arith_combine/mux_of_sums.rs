@@ -199,7 +199,7 @@ impl<'m> MergedSum<'m> {
         let common = common.map(|term| (timing.arrival(term.value), term.negative));
         let choices = self.choices.iter().map(|choice| {
             let negated = choice.is_a_conditional_negation();
-            let gate = costs.gates(width, 1).delay;
+            let gate = costs.gates(width, 1).delay.total();
             match choice {
                 Choice::OneOf {
                     when_true,
@@ -209,7 +209,9 @@ impl<'m> MergedSum<'m> {
                     let data = timing.arrival(first).max(timing.arrival(second));
                     let chosen = match first == second {
                         true => data,
-                        false => data.max(timing.arrival(select)) + costs.choices(width, 1).delay,
+                        false => {
+                            data.max(timing.arrival(select)) + costs.choices(width, 1).delay.total()
+                        }
                     };
                     match negated {
                         true => (chosen.max(timing.arrival(select)) + gate, false),

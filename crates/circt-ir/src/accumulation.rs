@@ -1,49 +1,141 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::estimate::{register_absorbs, Loaded};
+use crate::ffi::Api;
 use crate::known_bits::extent;
 use crate::operation::{Operation, Value};
 use crate::target::{Dsps, Sites, TargetCosts};
 use crate::view::OpKind;
 
-/// The sum that a product feeds and nothing else. A DSP takes in the adder.
+/// The adder that a value feeds and nothing else. A DSP takes in the adder of its
+/// product.
+#[derive(Clone, Copy)]
 pub(crate) struct Accumulation<'m> {
-    /// The result of the last adder of the sum.
-    pub(crate) sum: Value<'m>,
-    /// The width of the adder that the DSP takes in.
-    pub(crate) adder_width: u32,
-    /// The product goes through a register first.
-    pub(crate) registered: bool,
+    pub(crate) adder: Operation<'m>,
+    /// The operand of the adder that carries the value.
+    pub(crate) operand: Value<'m>,
+}
+
+/// The register that the result of `operation` goes to and nowhere else.
+pub(crate) fn only_register<'m>(operation: Operation<'m>) -> Option<Value<'m>> {
+    let value = operation.results()[0];
+    let (user, _) = only_user(operation, value)?;
+    match OpKind::read(user) {
+        Some(OpKind::Register(register)) => {
+            let held = user.results()[0];
+            let data = Loaded::of(operation.api, register.next, held).data;
+            starts_with(operation.api, data, value).then_some(held)
+        }
+        _ => None,
+    }
 }
 
 impl<'m> Accumulation<'m> {
-    pub(crate) fn of(multiplication: Operation<'m>) -> Option<Self> {
-        let api = multiplication.api;
-        let mut value = multiplication.results()[0];
-        let mut registered = false;
-        let mut adder_width = None;
-        while value.has_one_use(api) {
-            let user = value.users(api).next().expect("the value has one use");
-            match OpKind::read(user) {
-                Some(OpKind::Concat | OpKind::Extract { .. }) => {}
-                Some(OpKind::Register(_)) if adder_width.is_none() => registered = true,
-                Some(OpKind::Add | OpKind::Sub) => {
-                    adder_width.get_or_insert(extent(api, user.results()[0]).width);
-                }
-                _ => break,
-            }
-            value = user.results()[0];
+    /// The value may go through one register if it is a product.
+    pub(crate) fn of(operation: Operation<'m>) -> Option<Self> {
+        let register = match OpKind::read(operation) {
+            Some(OpKind::Mul) => only_register(operation),
+            _ => None,
+        };
+        let value = register.unwrap_or(operation.results()[0]);
+        let (adder, operand) = only_user(operation, value)?;
+        let operands = adder.operands();
+        let is_addend = operands.iter().filter(|other| **other == operand).count() == 1
+            && starts_with(operation.api, operand, value);
+        match OpKind::read(adder) {
+            Some(OpKind::Add | OpKind::Sub) if is_addend => Some(Self { adder, operand }),
+            _ => None,
         }
-        adder_width.map(|adder_width| Self {
-            sum: value,
-            adder_width,
-            registered,
-        })
     }
 
-    /// The LUT sites of the adder. A cascade of several DSPs already uses its adders.
-    pub(crate) fn absorbed(&self, costs: &dyn TargetCosts, dsps: Dsps) -> Sites {
-        if dsps == Dsps(1) {
-            costs.adder(self.adder_width).sites
-        } else {
-            Sites(0)
+    fn sum(&self) -> Value<'m> {
+        self.adder.results()[0]
+    }
+}
+
+/// The LUT sites that each product saves because its DSP takes in one addition of
+/// its sum. A cascade of several DSPs already uses its adders.
+pub(crate) fn absorbed_adders(
+    costs: &dyn TargetCosts,
+    products: &[(Operation<'_>, Dsps)],
+) -> Vec<Sites> {
+    let accumulations: Vec<_> = products
+        .iter()
+        .map(|(product, dsps)| Accumulation::of(*product).filter(|_| *dsps == Dsps(1)))
+        .collect();
+    let mut products_in: HashMap<Value<'_>, u64> = HashMap::new();
+    for accumulation in accumulations.iter().flatten() {
+        *products_in.entry(accumulation.sum()).or_default() += 1;
+    }
+    let share = |accumulation: &Accumulation<'_>| {
+        let products = products_in[&accumulation.sum()];
+        let additions = accumulation.adder.operands().len() as u64 - 1;
+        let width = extent(accumulation.adder.api, accumulation.sum()).width;
+        Sites(costs.adder(width).sites.0 * additions.min(products) / products)
+    };
+    let shares = accumulations
+        .iter()
+        .map(|sum| sum.as_ref().map_or(Sites(0), share));
+    shares.collect()
+}
+
+/// The op with logic that all bits of `value` go to, and the operand that takes
+/// them. A register that holds `value` does not count as its own user.
+fn only_user<'m>(origin: Operation<'m>, value: Value<'m>) -> Option<(Operation<'m>, Value<'m>)> {
+    let mut wires = vec![value];
+    let mut seen = HashSet::new();
+    let mut found: Option<(Operation<'m>, Value<'m>)> = None;
+    while let Some(wire) = wires.pop() {
+        for user in wire.users(origin.api) {
+            if passes_on(user, wire) {
+                let result = user.results()[0];
+                wires.extend(seen.insert(result).then_some(result));
+            } else if user.results() == [value] {
+                continue;
+            } else if found.is_some_and(|other| other != (user, wire)) {
+                return None;
+            } else {
+                found = Some((user, wire));
+            }
         }
     }
+    found
+}
+
+/// The op has no logic of its own after technology mapping.
+fn passes_on<'m>(operation: Operation<'m>, wire: Value<'m>) -> bool {
+    match OpKind::read(operation) {
+        Some(OpKind::Concat | OpKind::Extract { .. } | OpKind::Replicate) => true,
+        Some(OpKind::Mux) => operation.operands()[0] != wire && register_absorbs(operation),
+        _ => false,
+    }
+}
+
+/// Whether the lowest bit of `word` is the lowest bit of `value`. A DSP takes in
+/// only an adder or a register at that position.
+fn starts_with<'m>(api: &'static Api, mut word: Value<'m>, value: Value<'m>) -> bool {
+    let mut bit = 0;
+    while word != value {
+        let Some(operation) = word.defining_operation(api) else {
+            return false;
+        };
+        let operands = operation.operands();
+        match OpKind::read(operation) {
+            Some(OpKind::Extract { low_bit }) => {
+                bit += low_bit;
+                word = operands[0];
+            }
+            Some(OpKind::Concat) => {
+                for operand in operands.into_iter().rev() {
+                    word = operand;
+                    if bit < operand.width(api) {
+                        break;
+                    }
+                    bit -= operand.width(api);
+                }
+            }
+            _ => return false,
+        }
+    }
+    bit == 0
 }

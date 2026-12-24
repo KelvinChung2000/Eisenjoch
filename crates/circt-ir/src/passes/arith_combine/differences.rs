@@ -124,10 +124,10 @@ impl TimedPattern for MirroredDifference<'_> {
         }
 
         let difference = mirror.results()[0];
-        let tested = timing.arrival(difference) + zero_test.delay;
+        let tested = timing.arrival(difference) + zero_test.delay.total();
         let is_allowed = |comparison: &ConstantComparison<'m>| {
             let arrival = match comparison.splits(width) {
-                true => tested + self.costs.gates(1, 1).delay,
+                true => tested + self.costs.gates(1, 1).delay.total(),
                 false => tested,
             };
             timing.allows(comparison.operation, arrival)
@@ -279,10 +279,10 @@ impl TimedPattern for BorrowComparison<'_> {
             return None;
         }
 
-        let wide = self.costs.adder(width + 1).delay;
+        let wide = self.costs.adder(width + 1).delay.total();
         let difference = timing.arrival(left).max(timing.arrival(right)) + wide;
-        let zero_test = self.costs.comparison_with_constant(width).delay;
-        let above = difference + zero_test + self.costs.gates(1, 1).delay;
+        let zero_test = self.costs.comparison_with_constant(width).delay.total();
+        let above = difference + zero_test + self.costs.gates(1, 1).delay.total();
         let mut arrivals = comparisons.iter().map(|(operation, order)| {
             let arrival = if order.is_the_borrow() {
                 difference

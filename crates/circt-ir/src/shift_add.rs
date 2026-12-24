@@ -222,7 +222,7 @@ impl Planner<'_> {
 
 impl Product {
     fn rank(&self) -> (Picoseconds, Sites) {
-        (self.cost.delay, self.cost.sites)
+        (self.cost.delay.total(), self.cost.sites)
     }
 
     fn is_input(&self) -> bool {

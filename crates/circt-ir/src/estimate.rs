@@ -1,4 +1,4 @@
-use crate::accumulation::Accumulation;
+use crate::accumulation::absorbed_adders;
 use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
 use crate::operation::{Operation, Value};
@@ -9,23 +9,21 @@ use crate::view::{HwModule, OpKind, Type};
 /// The resources of a module without the bodies of its instances, where each
 /// multiplication that can use DSPs does so.
 pub(crate) fn resources(costs: &dyn TargetCosts, module: HwModule<'_>) -> Resources {
-    let multipliers = module
+    let (products, multipliers): (Vec<_>, Vec<_>) = module
         .operation()
         .body()
-        .filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul));
-    let mut total = Resources {
-        sites: logic_sites(costs, module),
+        .filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul))
+        .map(|operation| {
+            let multiplier = multiplier(costs, operation);
+            ((operation, multiplier.dsps), multiplier)
+        })
+        .unzip();
+    let absorbed = absorbed_adders(costs, &products).into_iter().sum();
+    let logic = Resources {
+        sites: logic_sites(costs, module).saturating_sub(absorbed),
         ..Resources::default()
     };
-    for operation in multipliers {
-        let multiplier = multiplier(costs, operation);
-        total = total + multiplier;
-        if let Some(accumulation) = Accumulation::of(operation) {
-            let absorbed = accumulation.absorbed(costs, multiplier.dsps);
-            total.sites = total.sites.saturating_sub(absorbed);
-        }
-    }
-    total
+    logic + multipliers.into_iter().sum()
 }
 
 /// The LUT sites of everything but the multiplications.
@@ -105,7 +103,7 @@ pub(crate) fn choices(api: &'static Api, array: Value<'_>) -> u64 {
 }
 
 /// A register takes the hold path of a mux as its enable, and a constant as its reset.
-fn register_absorbs(mux: Operation<'_>) -> bool {
+pub(crate) fn register_absorbs(mux: Operation<'_>) -> bool {
     let api = mux.api;
     let mut value = mux.results()[0];
     let arms = &mux.operands()[1..];
@@ -123,4 +121,33 @@ fn register_absorbs(mux: Operation<'_>) -> bool {
         }
     }
     false
+}
+
+/// What a register loads through its pins.
+pub(crate) struct Loaded<'m> {
+    /// The enables and resets.
+    pub(crate) controls: Vec<Value<'m>>,
+    pub(crate) data: Value<'m>,
+}
+
+impl<'m> Loaded<'m> {
+    pub(crate) fn of(api: &'static Api, next: Value<'m>, held: Value<'m>) -> Self {
+        let mut controls = Vec::new();
+        let mut data = next;
+        while let Some(mux) = data.defining_operation(api) {
+            let operands = mux.operands();
+            let spare = |arm: Value<'m>| arm == held || constant(api, arm).is_some();
+            data = match (OpKind::read(mux), operands.as_slice()) {
+                (Some(OpKind::Mux), &[select, arm, other]) if spare(arm) || spare(other) => {
+                    controls.push(select);
+                    match spare(arm) {
+                        true => other,
+                        false => arm,
+                    }
+                }
+                _ => break,
+            };
+        }
+        Self { controls, data }
+    }
 }

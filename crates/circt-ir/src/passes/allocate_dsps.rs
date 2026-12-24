@@ -1,25 +1,25 @@
-use std::cmp::Ordering;
-use std::collections::HashMap;
-use std::iter::{repeat, repeat_n};
+use std::cmp::{Ordering, Reverse};
 use std::sync::Arc;
 
 use num_bigint::BigUint;
 
-use crate::accumulation::Accumulation;
+use crate::accumulation::absorbed_adders;
 use crate::estimate::logic_sites;
 use crate::ffi::Api;
 use crate::known_bits::{active_width, constant};
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure};
+use crate::paths::{Paths, ProductDelays, Slowest};
 use crate::product::Multiplication;
 use crate::rewrite::{
     rewrite_greedily, rewrite_module, Replacement, RewritePattern, Rewriter, Root,
 };
-use crate::target::{Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts};
+use crate::target::{Delay, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts};
 use crate::view::{Design, HwModule, OpKind};
 
-/// Gives DSPs to the multiplications that save the most LUT sites with each of
-/// them. The number of DSPs keeps the larger utilisation as low as possible.
+/// Chooses between DSPs and LUTs for every multiplication. The design has to fit
+/// the device first. Its slowest path comes next, and then the balance between the
+/// utilisation of the DSPs and that of the LUT sites.
 #[derive(Clone)]
 pub(super) struct AllocateDsps {
     costs: Arc<dyn TargetCosts>,
@@ -39,34 +39,72 @@ impl Pass for AllocateDsps {
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let costs = &*self.costs;
         let mut logic = Sites(0);
-        let mut multipliers = Vec::new();
+        let mut parts = Vec::new();
         for (module, instances) in design.instance_counts()? {
             rewrite_greedily(module, &[&SplitProduct { costs }])?;
             logic = logic + logic_sites(costs, module) * instances;
-            multipliers.extend(Multiplier::all_in(costs, module, instances));
+            parts.push(Part::of(costs, module, instances));
         }
-        for (multiplier, form) in allocate(costs, logic, multipliers) {
-            multiplier.build(costs, form);
+        let allocation = Allocation {
+            costs,
+            logic,
+            parts,
+        };
+        let (used, forms) = allocation.choose();
+        let capacity = costs.capacity();
+        if capacity.shortage(used) > (Dsps(0), Sites(0)) {
+            design.warn(&format!(
+                "The design does not fit the device. It needs an estimated {} of {} LUT sites and {} of {} DSPs. \
+                 Choose a larger device or make the design smaller.",
+                used.sites.0,
+                capacity.sites().0,
+                used.dsps.0,
+                capacity.dsps().0,
+            ));
+        }
+        for (part, forms) in allocation.parts.iter().zip(forms) {
+            for (multiplier, uses_dsps) in part.multipliers.iter().zip(forms) {
+                multiplier.build(costs, uses_dsps);
+            }
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
-enum Form {
-    Dsps,
-    Luts,
+/// The multipliers of one hw module and the paths that they lie on.
+struct Part<'m> {
+    multipliers: Vec<Multiplier<'m>>,
+    paths: Paths,
+}
+
+impl<'m> Part<'m> {
+    fn of(costs: &dyn TargetCosts, module: HwModule<'m>, instances: u64) -> Self {
+        let multipliers = Multiplier::all_in(costs, module, instances);
+        let products: Vec<_> = multipliers
+            .iter()
+            .map(|multiplier| {
+                let delays = ProductDelays {
+                    in_luts: multiplier.lut_delay,
+                    dsps: multiplier.in_dsps.map_or(0, |form| form.each.0),
+                };
+                (multiplier.operation, delays)
+            })
+            .collect();
+        Self {
+            paths: Paths::of(costs, module, &products),
+            multipliers,
+        }
+    }
 }
 
 struct Multiplier<'m> {
     module: HwModule<'m>,
     operation: Operation<'m>,
-    accumulation: Option<Accumulation<'m>>,
     /// `None` if DSPs save no LUT sites.
     in_dsps: Option<InDsps>,
     /// The LUT sites of all instances.
     lut_sites: Sites,
-    lut_delay: Picoseconds,
+    lut_delay: Delay,
 }
 
 #[derive(Clone, Copy)]
@@ -93,18 +131,25 @@ impl InDsps {
 
 impl<'m> Multiplier<'m> {
     fn all_in(costs: &dyn TargetCosts, module: HwModule<'m>, instances: u64) -> Vec<Self> {
-        module
+        let multiplications = module
             .operation()
             .body()
-            .filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul))
-            .map(|operation| {
-                let product = multiplication(operation).product;
-                let in_luts = product.in_luts(costs);
-                let accumulation = Accumulation::of(operation);
-                let in_dsps = product.in_dsps(costs).and_then(|cost| {
-                    let absorbed = accumulation
-                        .as_ref()
-                        .map_or(Sites(0), |sum| sum.absorbed(costs, cost.dsps));
+            .filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul));
+        let (operations, in_dsps): (Vec<_>, Vec<_>) = multiplications
+            .map(|operation| (operation, multiplication(operation).product.in_dsps(costs)))
+            .unzip();
+        let dsps = in_dsps
+            .iter()
+            .map(|cost| cost.map_or(Dsps(0), |cost| cost.dsps));
+        let products: Vec<_> = operations.into_iter().zip(dsps).collect();
+        let absorbed = absorbed_adders(costs, &products);
+        products
+            .iter()
+            .zip(in_dsps)
+            .zip(absorbed)
+            .map(|((&(operation, _), in_dsps), absorbed)| {
+                let in_luts = multiplication(operation).product.in_luts(costs);
+                let in_dsps = in_dsps.and_then(|cost| {
                     let saved = (in_luts.sites + absorbed).saturating_sub(cost.sites);
                     (saved > Sites(0)).then_some(InDsps {
                         each: cost.dsps,
@@ -115,7 +160,6 @@ impl<'m> Multiplier<'m> {
                 Self {
                     module,
                     operation,
-                    accumulation,
                     in_dsps,
                     lut_sites: in_luts.sites * instances,
                     lut_delay: in_luts.delay,
@@ -124,35 +168,13 @@ impl<'m> Multiplier<'m> {
             .collect()
     }
 
-    fn by_sites_saved_per_dsp(&self, other: &Self) -> Ordering {
-        let ratio = |multiplier: &Self| multiplier.in_dsps.map_or(0.0, InDsps::sites_per_dsp);
-        ratio(other).total_cmp(&ratio(self))
-    }
-
-    fn dsps(&self) -> Option<Dsps> {
-        self.in_dsps.map(|form| form.dsps)
-    }
-
-    /// The DSPs that join the cascade of the sum.
-    fn cascaded(&self) -> Dsps {
-        match self.in_dsps {
-            Some(InDsps { each: Dsps(1), .. }) => Dsps(1),
-            _ => Dsps(0),
-        }
-    }
-
-    /// The sum that the product reaches in the same clock cycle.
-    fn sum(&self) -> Option<&Accumulation<'m>> {
-        self.accumulation.as_ref().filter(|sum| !sum.registered)
-    }
-
-    fn build(&self, costs: &dyn TargetCosts, form: Form) {
+    fn build(&self, costs: &dyn TargetCosts, uses_dsps: bool) {
         let Multiplication { operands, product } = multiplication(self.operation);
         rewrite_module(self.module, |rewriter| {
             rewriter.insert_before(self.operation, self.operation);
-            let value = match form {
-                Form::Dsps => product.build_in_dsps(rewriter, operands),
-                Form::Luts => Some(product.build_in_luts(rewriter, costs, operands)),
+            let value = match uses_dsps {
+                true => product.build_in_dsps(rewriter, operands),
+                false => Some(product.build_in_luts(rewriter, costs, operands)),
             };
             if let Some(value) = value {
                 unsafe { rewriter.replace(self.operation, value) };
@@ -165,120 +187,188 @@ fn multiplication(operation: Operation<'_>) -> Multiplication<'_> {
     Multiplication::read(operation).expect("a split product has two operands that are not zero")
 }
 
-/// Chooses a form for each multiplier, where `logic` is what the rest of the design takes.
-///
-/// A multiplier that would become the slowest one in LUTs keeps its DSPs, as long
-/// as the device has enough for all of those.
-fn allocate<'m>(
-    costs: &dyn TargetCosts,
-    logic: Sites,
-    multipliers: Vec<Multiplier<'m>>,
-) -> Vec<(Multiplier<'m>, Form)> {
-    let capacity = costs.capacity();
-    let sums = Sums::of(&multipliers);
-    let slowest = multipliers
-        .iter()
-        .filter_map(|multiplier| sums.delay_in_dsps(costs, multiplier))
-        .max()
-        .unwrap_or_default();
-    let mut used = Resources {
-        sites: logic
-            + multipliers
-                .iter()
-                .map(|multiplier| multiplier.lut_sites)
-                .sum(),
-        dsps: Dsps(0),
-    };
-    let (in_luts, mut candidates): (Vec<_>, Vec<_>) = multipliers
-        .into_iter()
-        .partition(|multiplier| multiplier.in_dsps.is_none());
-    candidates.sort_by(Multiplier::by_sites_saved_per_dsp);
+/// A multiplier that can use DSPs, by its part and its place there.
+#[derive(Clone, Copy)]
+struct Candidate {
+    part: usize,
+    index: usize,
+    saving: InDsps,
+    /// The slowest path through the product in either form, where every other
+    /// product has its faster form.
+    in_luts: Picoseconds,
+    in_dsps: Picoseconds,
+}
 
-    let (critical, others): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .partition(|multiplier| sums.delay_in_luts(costs, multiplier) > slowest);
-    let needed: Dsps = critical.iter().filter_map(Multiplier::dsps).sum();
-    let (in_dsps, candidates) = if needed <= capacity.dsps() {
-        (critical, others)
-    } else {
-        let mut all: Vec<_> = critical.into_iter().chain(others).collect();
-        all.sort_by(Multiplier::by_sites_saved_per_dsp);
-        (Vec::new(), all)
-    };
-    for saving in in_dsps.iter().filter_map(|multiplier| multiplier.in_dsps) {
-        used = saving.applied_to(used);
-    }
+/// What DSPs do to the slowest path.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Effect {
+    /// Only DSPs meet the limit. The slowest group of paths comes first.
+    Faster(Reverse<u32>),
+    Neutral,
+    /// The sum of the product becomes a cascade that misses the limit.
+    Slower,
+}
 
-    let mut lowest = capacity.utilisation(used);
-    let mut chosen = 0;
-    let savings = candidates
-        .iter()
-        .filter_map(|multiplier| multiplier.in_dsps);
-    for (count, saving) in (1..).zip(savings) {
-        used = saving.applied_to(used);
-        let utilisation = capacity.utilisation(used);
-        if utilisation < lowest {
-            lowest = utilisation;
-            chosen = count;
+impl Candidate {
+    fn effect(&self, limit: Picoseconds, uncertainty: f64) -> Effect {
+        if self.in_luts > limit && self.in_luts >= self.in_dsps {
+            let above_limit = self.in_luts.0 as f64 / limit.0.max(1) as f64;
+            Effect::Faster(Reverse(above_limit.log(1.0 + uncertainty) as u32))
+        } else if self.in_dsps > limit {
+            Effect::Slower
+        } else {
+            Effect::Neutral
         }
     }
-    let forms = repeat_n(Form::Dsps, in_dsps.len() + chosen).chain(repeat(Form::Luts));
-    in_dsps
-        .into_iter()
-        .chain(candidates)
-        .chain(in_luts)
-        .zip(forms)
-        .collect()
+
+    fn by_sites_saved_per_dsp(&self, other: &Self) -> Ordering {
+        let ratio = |candidate: &Self| candidate.saving.sites_per_dsp();
+        ratio(other).total_cmp(&ratio(self))
+    }
 }
 
-/// The products of each sum, by the result of its last adder.
-struct Sums<'m>(HashMap<Value<'m>, SumOfProducts>);
-
-#[derive(Clone, Copy, Default)]
-struct SumOfProducts {
-    products: u32,
-    /// The DSPs that make one cascade if they hold all products.
-    cascade: Dsps,
+/// The multipliers of `order` up to `count` use DSPs.
+struct Choice {
+    order: usize,
+    count: usize,
+    used: Resources,
+    delay: Picoseconds,
 }
 
-impl<'m> Sums<'m> {
-    fn of(multipliers: &[Multiplier<'m>]) -> Self {
-        let mut sums = HashMap::<_, SumOfProducts>::new();
-        for multiplier in multipliers {
-            if let Some(accumulation) = multiplier.sum() {
-                let sum = sums.entry(accumulation.sum).or_default();
-                sum.products += 1;
-                sum.cascade = sum.cascade + multiplier.cascaded();
+struct Allocation<'c, 'm> {
+    costs: &'c dyn TargetCosts,
+    /// The rest of the design.
+    logic: Sites,
+    parts: Vec<Part<'m>>,
+}
+
+impl Allocation<'_, '_> {
+    /// Finds the choice that fits the device, then the one without a slower path,
+    /// and then the one with the lowest utilisation.
+    fn choose(&self) -> (Resources, Vec<Vec<bool>>) {
+        let uncertainty = self.costs.delays().uncertainty;
+        let limit = |slowest: Slowest| {
+            let through_products = slowest.through_products.scaled(1.0 + uncertainty);
+            through_products.max(slowest.elsewhere.scaled(1.0 / (1.0 + uncertainty)))
+        };
+
+        let faster = self.faster_forms();
+        let fastest = limit(self.slowest(&faster));
+        let mut by_area = self.candidates(&faster);
+        by_area.sort_by(Candidate::by_sites_saved_per_dsp);
+        let mut by_delay = by_area.clone();
+        by_delay.sort_by_key(|candidate| candidate.effect(fastest, uncertainty));
+
+        let orders = [by_delay, by_area];
+        let choices: Vec<_> = (0..)
+            .zip(&orders)
+            .flat_map(|(order, candidates)| self.prefixes(order, candidates))
+            .collect();
+        let capacity = self.costs.capacity();
+        let shortage = |choice: &Choice| capacity.shortage(choice.used);
+        let smallest = choices.iter().map(shortage).min();
+        let fitting = || {
+            let choices = choices.iter();
+            choices.filter(|choice| Some(shortage(choice)) == smallest)
+        };
+        let elsewhere = self.slowest(&self.all_in_luts()).elsewhere;
+        let through_products = fitting().map(|choice| choice.delay).min();
+        let limit = limit(Slowest {
+            through_products: through_products.expect("no DSPs at all is one choice"),
+            elsewhere,
+        });
+        let best = fitting()
+            .filter(|choice| choice.delay <= limit)
+            .min_by(|left, right| {
+                let utilisation = |choice: &Choice| capacity.utilisation(choice.used);
+                utilisation(left).total_cmp(&utilisation(right))
+            })
+            .expect("the fastest choice meets the limit");
+        let mut forms = self.all_in_luts();
+        for candidate in &orders[best.order][..best.count] {
+            forms[candidate.part][candidate.index] = true;
+        }
+        (best.used, forms)
+    }
+
+    fn all_in_luts(&self) -> Vec<Vec<bool>> {
+        let parts = self.parts.iter();
+        parts
+            .map(|part| vec![false; part.multipliers.len()])
+            .collect()
+    }
+
+    fn slowest(&self, forms: &[Vec<bool>]) -> Slowest {
+        let parts = self.parts.iter().zip(forms);
+        parts
+            .map(|(part, forms)| part.paths.slowest(forms))
+            .fold(Slowest::default(), Slowest::beside)
+    }
+
+    /// For each product the form with the faster path, if all products had that form.
+    fn faster_forms(&self) -> Vec<Vec<bool>> {
+        let forms = self.parts.iter().map(|Part { multipliers, paths }| {
+            let through = |in_dsps| paths.through_each_product(&vec![in_dsps; multipliers.len()]);
+            let delays = through(false).into_iter().zip(through(true));
+            let delays = delays.zip(multipliers);
+            delays
+                .map(|((in_luts, in_dsps), multiplier)| {
+                    multiplier.in_dsps.is_some() && in_dsps < in_luts
+                })
+                .collect()
+        });
+        forms.collect()
+    }
+
+    fn candidates(&self, faster: &[Vec<bool>]) -> Vec<Candidate> {
+        let mut candidates = Vec::new();
+        for (part, Part { multipliers, paths }) in self.parts.iter().enumerate() {
+            for (index, multiplier) in multipliers.iter().enumerate() {
+                let through = |in_dsps| {
+                    let mut forms = faster[part].clone();
+                    forms[index] = in_dsps;
+                    paths.through_each_product(&forms)[index]
+                };
+                candidates.extend(multiplier.in_dsps.map(|saving| Candidate {
+                    part,
+                    index,
+                    saving,
+                    in_luts: through(false),
+                    in_dsps: through(true),
+                }));
             }
         }
-        Self(sums)
+        candidates
     }
 
-    /// The delay of the product and its sum, with all products of the sum in DSPs.
-    fn delay_in_dsps(
-        &self,
-        costs: &dyn TargetCosts,
-        multiplier: &Multiplier<'m>,
-    ) -> Option<Picoseconds> {
-        let each = multiplier.in_dsps?.each;
-        Some(match multiplier.sum() {
-            Some(sum) if each == Dsps(1) => costs.cascade(self.0[&sum.sum].cascade),
-            _ => costs.cascade(each) + self.adder_tree(costs, multiplier),
-        })
-    }
-
-    fn delay_in_luts(&self, costs: &dyn TargetCosts, multiplier: &Multiplier<'m>) -> Picoseconds {
-        multiplier.lut_delay + self.adder_tree(costs, multiplier)
-    }
-
-    fn adder_tree(&self, costs: &dyn TargetCosts, multiplier: &Multiplier<'m>) -> Picoseconds {
-        multiplier.sum().map_or(Picoseconds(0), |sum| {
-            let levels = self.0[&sum.sum]
-                .products
-                .next_power_of_two()
-                .trailing_zeros();
-            costs.adder(sum.adder_width).delay * levels.into()
-        })
+    fn prefixes(&self, order: usize, candidates: &[Candidate]) -> Vec<Choice> {
+        let multipliers = self.parts.iter().flat_map(|part| &part.multipliers);
+        let mut used = Resources {
+            sites: self.logic + multipliers.map(|multiplier| multiplier.lut_sites).sum(),
+            dsps: Dsps(0),
+        };
+        let mut forms = self.all_in_luts();
+        let slowest = |part: usize, forms: &[Vec<bool>]| {
+            self.parts[part]
+                .paths
+                .slowest(&forms[part])
+                .through_products
+        };
+        let mut delays: Vec<_> = (0..forms.len()).map(|part| slowest(part, &forms)).collect();
+        let choice = |count, used, delays: &[Picoseconds]| Choice {
+            order,
+            count,
+            used,
+            delay: delays.iter().copied().max().unwrap_or_default(),
+        };
+        let mut choices = vec![choice(0, used, &delays)];
+        for (count, candidate) in (1..).zip(candidates) {
+            used = candidate.saving.applied_to(used);
+            forms[candidate.part][candidate.index] = true;
+            delays[candidate.part] = slowest(candidate.part, &forms);
+            choices.push(choice(count, used, &delays));
+        }
+        choices
     }
 }
 

@@ -200,11 +200,14 @@ fn delay(costs: &dyn TargetCosts, operation: Operation<'_>) -> Option<Picosecond
     let variables = || operands.iter().filter(|value| !is_constant(value)).count();
     let gates = |inputs: usize| {
         let levels = inputs.next_power_of_two().ilog2();
-        costs.gates(result(), 1).delay * levels.into()
+        costs.gates(result(), 1).delay.total() * levels.into()
     };
     let compare = || match variables() {
-        0 | 1 => costs.comparison_with_constant(widest().unwrap_or(0)).delay,
-        _ => costs.comparison(widest().unwrap_or(0)).delay,
+        0 | 1 => costs
+            .comparison_with_constant(widest().unwrap_or(0))
+            .delay
+            .total(),
+        _ => costs.comparison(widest().unwrap_or(0)).delay.total(),
     };
     Some(match OpKind::read(operation)? {
         OpKind::Add | OpKind::Sub => {
@@ -215,10 +218,11 @@ fn delay(costs: &dyn TargetCosts, operation: Operation<'_>) -> Option<Picosecond
         OpKind::ICmp(_) => compare(),
         OpKind::ArrayGet => {
             let count = choices(api, operands[0]);
-            costs.mux(result()).delay * u64::from(count.next_power_of_two().ilog2().div_ceil(2))
+            costs.mux(result()).delay.total()
+                * u64::from(count.next_power_of_two().ilog2().div_ceil(2))
         }
         OpKind::Mux if variables() < 2 => Picoseconds(0),
-        OpKind::Mux => costs.choices(result(), 1).delay,
+        OpKind::Mux => costs.choices(result(), 1).delay.total(),
         OpKind::And | OpKind::Or | OpKind::Xor | OpKind::TruthTable(_) => gates(variables()),
         OpKind::Parity => gates(bits(api, operands[0]) as usize),
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS if !is_constant(&operands[1]) => {
@@ -227,13 +231,13 @@ fn delay(costs: &dyn TargetCosts, operation: Operation<'_>) -> Option<Picosecond
         OpKind::Mul => product(costs, api, &operands),
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
             let stage = costs.adder(result()).before(costs.mux(result()));
-            stage.delay * result().into()
+            stage.delay.total() * result().into()
         }
         OpKind::MemoryRead(port) => {
             let memory = port.memory.defining_operation(api)?;
             match OpKind::read(memory)? {
                 OpKind::Memory(memory) if memory.read_latency == 0 => {
-                    costs.memory(memory.depth, memory.width).delay
+                    costs.memory(memory.depth, memory.width).delay.total()
                 }
                 _ => return None,
             }
@@ -282,13 +286,13 @@ pub(crate) fn sum(costs: &dyn TargetCosts, width: u32, count: usize) -> Picoseco
         return Picoseconds(0);
     }
     let levels = iter::successors(Some(count), |count| (*count > 2).then(|| count - count / 3));
-    costs.mux(width).delay * (levels.count() as u64 - 1) + costs.adder(width).delay
+    costs.mux(width).delay.total() * (levels.count() as u64 - 1) + costs.adder(width).delay.total()
 }
 
 /// The delay of a shift by a variable amount, with four choices for each LUT level.
 pub(crate) fn shift(costs: &dyn TargetCosts, width: u32) -> Picoseconds {
     let stages = width.next_power_of_two().ilog2();
-    costs.mux(width).delay * stages.div_ceil(2).into()
+    costs.mux(width).delay.total() * stages.div_ceil(2).into()
 }
 
 /// The delay of a product of `values`, which are not empty.
@@ -313,5 +317,8 @@ pub(crate) fn product(
 
 pub(crate) fn multiplier(costs: &dyn TargetCosts, product: &Product) -> Picoseconds {
     let in_dsps = product.in_dsps(costs);
-    in_dsps.unwrap_or_else(|| product.in_luts(costs)).delay
+    in_dsps
+        .unwrap_or_else(|| product.in_luts(costs))
+        .delay
+        .total()
 }

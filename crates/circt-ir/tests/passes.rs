@@ -72,9 +72,13 @@ fn combinational_pass_output_is_equivalent(
     }
 }
 
-fn multiplications(sites: u64, dsps: u64, design: &str) -> Vec<(String, usize)> {
+fn device(sites: u64, dsps: u64) -> Arc<Xc7> {
     let capacity = Capacity::new(Sites(sites), Dsps(dsps)).unwrap();
-    let context = Context::new(circt(), Arc::new(Xc7 { capacity }));
+    Arc::new(Xc7 { capacity })
+}
+
+fn multiplications(sites: u64, dsps: u64, design: &str) -> Vec<(String, usize)> {
+    let context = Context::new(circt(), device(sites, dsps));
     let mut module = context.parse(design).unwrap();
     module.run_passes("allocate-dsps").unwrap();
     let count = |hw: HwModule| hw.ops().filter(|op| op.kind == OpKind::Mul).count();
@@ -84,17 +88,7 @@ fn multiplications(sites: u64, dsps: u64, design: &str) -> Vec<(String, usize)> 
         .collect()
 }
 
-#[rstest]
-#[case::all_fit(1000, 4, 4)]
-#[case::shortage_is_shared(800, 2, 1)]
-#[case::shortage_with_many_sites(100_000, 2, 0)]
-#[case::shortage_of_both(300, 2, 2)]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn dsps_go_to_as_many_products_as_the_device_favours(
-    #[case] sites: u64,
-    #[case] dsps: u64,
-    #[case] kept: usize,
-) {
+fn four_products() -> String {
     let product = |index| {
         format!(
             "hw.module @m{index}(in %a : i16, in %b : i16, out y : i16) {{
@@ -103,10 +97,75 @@ fn dsps_go_to_as_many_products_as_the_device_favours(
              }}"
         )
     };
-    let design: String = (0..4).map(product).collect();
-    let multiplications = multiplications(sites, dsps, &design);
+    (0..4).map(product).collect()
+}
+
+#[rstest]
+#[case::all_fit(1000, 4, 4)]
+#[case::shortage_is_shared(800, 2, 1)]
+#[case::speed_before_balance(100_000, 4, 4)]
+#[case::shortage_with_many_sites(100_000, 2, 0)]
+#[case::shortage_of_both(300, 2, 2)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn dsps_go_to_as_many_products_as_the_device_favours(
+    #[case] sites: u64,
+    #[case] dsps: u64,
+    #[case] kept: usize,
+) {
+    let multiplications = multiplications(sites, dsps, &four_products());
     let total: usize = multiplications.iter().map(|(_, count)| count).sum();
     assert_eq!(total, kept);
+}
+
+#[rstest]
+#[case::fits(1000, 4, "")]
+#[case::fits_without_dsps(100_000, 2, "")]
+#[case::too_large(200, 2, "The design does not fit the device.")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_design_that_does_not_fit_gives_a_warning(
+    #[case] sites: u64,
+    #[case] dsps: u64,
+    #[case] expected: &str,
+) {
+    let context = Context::new(circt(), device(sites, dsps));
+    let mut module = context.parse(&four_products()).unwrap();
+    let warnings = module.run_passes("allocate-dsps").unwrap();
+    assert_eq!(warnings.is_empty(), expected.is_empty(), "{warnings}");
+    assert!(warnings.contains(expected), "{warnings}");
+}
+
+#[rstest]
+#[case::one_product(1, 1)]
+#[case::long_sum(64, 0)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_sum_becomes_a_dsp_cascade_only_without_a_slower_path(
+    #[case] products: usize,
+    #[case] kept: usize,
+) {
+    let each = |part: &dyn Fn(usize) -> String, separator| {
+        (0..products).map(part).collect::<Vec<_>>().join(separator)
+    };
+    let design = format!(
+        "hw.module @sum(in %clk : !seq.clock, in %start : i16, {inputs}, out y : i16) {{
+           {products}
+           %sum = comb.add %start, {terms} : i16
+           %total = seq.firreg %sum clock %clk : i16
+           hw.output %total : i16
+         }}",
+        inputs = each(&|i| format!("in %a{i} : i16, in %b{i} : i16"), ", "),
+        products = each(
+            &|i| {
+                format!(
+                    "%p{i} = comb.mul %a{i}, %b{i} : i16
+                     %r{i} = seq.firreg %p{i} clock %clk : i16"
+                )
+            },
+            "\n"
+        ),
+        terms = each(&|i| format!("%r{i}"), ", "),
+    );
+    let expected = [("sum".to_owned(), kept)];
+    assert_eq!(multiplications(1_000_000, 1000, &design), expected);
 }
 
 #[rstest]

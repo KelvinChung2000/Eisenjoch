@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::ffi::c_uint;
+use std::ffi::{c_uint, CString};
 
 use num_bigint::BigUint;
 
@@ -663,6 +663,12 @@ impl<'m> Unit<'m> for Design<'m> {
 }
 
 impl<'m> Design<'m> {
+    pub(crate) fn warn(&self, message: &str) {
+        let message = CString::new(message).expect("a message has no NUL byte");
+        let Self(operation) = self;
+        unsafe { (operation.api.mlirEmitWarning)(operation.raw_location(), message.as_ptr()) };
+    }
+
     pub(crate) fn modules(&self) -> impl Iterator<Item = HwModule<'m>> {
         HwModule::defined_in(self.0)
     }

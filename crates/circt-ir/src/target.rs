@@ -83,12 +83,49 @@ impl Sum for Resources {
     }
 }
 
+/// The delay to the lowest bit of a word, and the time that a carry needs from
+/// there to the highest bit. Carries in adders that follow each other overlap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Delay {
+    pub lowest_bit: Picoseconds,
+    pub carry: Picoseconds,
+}
+
+impl Delay {
+    /// The same delay for every bit.
+    pub fn of_all_bits(delay: Picoseconds) -> Self {
+        Self {
+            lowest_bit: delay,
+            carry: Picoseconds(0),
+        }
+    }
+
+    pub fn total(self) -> Picoseconds {
+        self.lowest_bit + self.carry
+    }
+
+    pub fn beside(self, other: Self) -> Self {
+        let lowest_bit = self.lowest_bit.max(other.lowest_bit);
+        Self {
+            lowest_bit,
+            carry: self.total().max(other.total()).saturating_sub(lowest_bit),
+        }
+    }
+
+    pub fn before(self, next: Self) -> Self {
+        Self {
+            lowest_bit: self.lowest_bit + next.lowest_bit,
+            carry: self.carry.max(next.carry),
+        }
+    }
+}
+
 /// The area in each resource, and the delay of the slowest path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
     pub sites: Sites,
     pub dsps: Dsps,
-    pub delay: Picoseconds,
+    pub delay: Delay,
 }
 
 impl Cost {
@@ -103,13 +140,13 @@ impl Cost {
         Self {
             sites: self.sites + other.sites,
             dsps: self.dsps + other.dsps,
-            delay: self.delay.max(other.delay),
+            delay: self.delay.beside(other.delay),
         }
     }
 
     pub fn before(self, next: Self) -> Self {
         Self {
-            delay: self.delay + next.delay,
+            delay: self.delay.before(next.delay),
             ..self.beside(next)
         }
     }
@@ -120,6 +157,12 @@ impl Cost {
 pub struct Capacity {
     sites: NonZeroU64,
     dsps: NonZeroU64,
+}
+
+impl Picoseconds {
+    pub(crate) fn scaled(self, factor: f64) -> Self {
+        Self((self.0 as f64 * factor) as u64)
+    }
 }
 
 impl Capacity {
@@ -146,10 +189,38 @@ impl Capacity {
         sites.max(dsps)
     }
 
+    /// What `used` needs beyond the device. The DSPs come first, because the
+    /// estimate of the LUT sites is less exact.
+    pub(crate) fn shortage(self, used: Resources) -> (Dsps, Sites) {
+        (
+            used.dsps.saturating_sub(self.dsps()),
+            used.sites.saturating_sub(self.sites()),
+        )
+    }
+
     /// The area as one number, where a DSP is worth its share of the LUT sites.
     pub fn area(self, cost: Cost) -> Sites {
         cost.sites + Sites(cost.dsps.0 * self.sites.get() / self.dsps)
     }
+}
+
+/// The delays of single elements, each with the net in front of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Delays {
+    pub register: Picoseconds,
+    pub lut: Picoseconds,
+    /// A multiplication in one DSP, to its output or to the register behind it.
+    pub multiply: Picoseconds,
+    pub multiply_to_register: Picoseconds,
+    /// From the register behind the multiplier to the output of the DSP.
+    pub registered_product: Picoseconds,
+    /// One more DSP that adds its product to a sum.
+    pub accumulate: Picoseconds,
+    /// One more DSP that computes a part of the same product.
+    pub cascade: Picoseconds,
+    /// How much two delays of one design have to differ, as a share, before the
+    /// slower one is slower after technology mapping too.
+    pub uncertainty: f64,
 }
 
 /// How many low bits of a word hold its value. The bits above them are zero, or
@@ -235,6 +306,5 @@ pub trait TargetCosts: Send + Sync {
     /// `None` where technology mapping uses no DSP for it.
     fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Cost>;
 
-    /// The delay of DSPs that multiply and add up their products in a cascade.
-    fn cascade(&self, dsps: Dsps) -> Picoseconds;
+    fn delays(&self) -> Delays;
 }

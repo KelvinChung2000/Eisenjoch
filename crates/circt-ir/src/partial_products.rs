@@ -64,7 +64,7 @@ impl PartialProducts {
     }
 
     fn rank(&self) -> (Sites, Picoseconds) {
-        (self.cost.sites, self.cost.delay)
+        (self.cost.sites, self.cost.delay.total())
     }
 
     fn total_cost(&self, costs: &dyn TargetCosts) -> Cost {

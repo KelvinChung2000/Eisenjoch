@@ -1,6 +1,6 @@
 use himbaechel_db::chipdb::ChipDb;
 
-use crate::target::{Capacity, Cost, Dsps, Extent, Picoseconds, Sites, TargetCosts};
+use crate::target::{Capacity, Cost, Delay, Delays, Dsps, Extent, Picoseconds, Sites, TargetCosts};
 
 const HALF_LUT: &str = "SLICE_LUTX";
 const DSP: &str = "DSP48E1_DSP48E1";
@@ -9,6 +9,17 @@ const DSP_A_WIDTH: u32 = 25;
 const DSP_B_WIDTH: u32 = 18;
 const MIN_OPERAND: u32 = 2;
 const MIN_PRODUCT: u32 = 9;
+
+const DELAYS: Delays = Delays {
+    register: Picoseconds(303),
+    lut: Picoseconds(480),
+    multiply: Picoseconds(2649),
+    multiply_to_register: Picoseconds(1416),
+    registered_product: Picoseconds(1671),
+    accumulate: Picoseconds(1625),
+    cascade: Picoseconds(1255),
+    uncertainty: 0.11,
+};
 
 /// The chip database lacks a BEL type of the 7-series.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -55,7 +66,7 @@ fn logic(sites: u32, delay: u32) -> Cost {
     Cost {
         sites: Sites(sites.into()),
         dsps: Dsps(0),
-        delay: Picoseconds(delay.into()),
+        delay: Delay::of_all_bits(Picoseconds(delay.into())),
     }
 }
 
@@ -72,7 +83,9 @@ impl TargetCosts for Xc7 {
     }
 
     fn adder(&self, width: u32) -> Cost {
-        logic(width, 1472 + 114 * width.div_ceil(4))
+        let mut adder = logic(width, 1250);
+        adder.delay.carry = Picoseconds(222) + Picoseconds(114) * width.div_ceil(4).into();
+        adder
     }
 
     fn mux(&self, width: u32) -> Cost {
@@ -90,7 +103,7 @@ impl TargetCosts for Xc7 {
     fn memory(&self, depth: u64, width: u32) -> Cost {
         match depth {
             0..=64 => logic((4 * width).div_ceil(3), 1000),
-            _ => Cost::default(),
+            _ => logic(0, 2454),
         }
     }
 
@@ -107,12 +120,12 @@ impl TargetCosts for Xc7 {
         (dsps > Dsps(0)).then(|| Cost {
             sites: Sites(0),
             dsps,
-            delay: self.cascade(dsps),
+            delay: Delay::of_all_bits(DELAYS.multiply + DELAYS.cascade * (dsps.0 - 1)),
         })
     }
 
-    fn cascade(&self, dsps: Dsps) -> Picoseconds {
-        Picoseconds(2015 + 1255 * dsps.0)
+    fn delays(&self) -> Delays {
+        DELAYS
     }
 }
 
