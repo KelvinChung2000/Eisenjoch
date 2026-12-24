@@ -15,4 +15,4 @@ pub static PASSES: [PassInfo; 5] = [
 ];
 
 /// The word-level passes that an imported design needs before it is mapped.
-pub const DEFAULT_PIPELINE: &str = "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,arith-combine,allocate-dsps,canonicalize,cse";
+pub const DEFAULT_PIPELINE: &str = "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine,allocate-dsps,canonicalize,cse";
