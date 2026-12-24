@@ -201,19 +201,17 @@ impl<'a> Fixed<'a> {
 
     /// The number of pips of `path` that the net does not use without `gap`.
     pub(super) fn new_pips(&self, gap: usize, path: &Path, demands: &Demands) -> usize {
-        let net = self.tasks[gap].net;
-        (path.pips.iter())
-            .filter(|&&pip| !self.is_used(gap, net, pip, demands))
+        let drivers = path.drivers.iter().copied();
+        drivers
+            .filter(|&(_, driver)| driver.pip.is_some())
+            .filter(|&(wire, driver)| !self.is_used(gap, wire, driver, demands))
             .count()
     }
 
-    fn is_used(&self, gap: usize, net: NetId, pip: PipId, demands: &Demands) -> bool {
-        let wire = self.ctx.chipdb().pip_dst_wire(pip);
-        let driver = Driver {
-            net,
-            pip: Some(pip),
-        };
-        self.held_pip(net, wire) == Some(pip) || demands.drivers.is_shared(gap, wire, driver)
+    /// Whether the net has the pip of `driver` into `wire` without `gap`.
+    fn is_used(&self, gap: usize, wire: WireId, driver: Driver, demands: &Demands) -> bool {
+        self.held_pip(driver.net, wire) == driver.pip
+            || demands.drivers.is_shared(gap, wire, driver)
     }
 
     /// Why no path for `gap` keeps what is fixed.
@@ -397,7 +395,7 @@ impl PathCosts for Search<'_> {
             return None;
         }
         let driver = self.driver(Some(pip));
-        let own_cost = match fixed.is_used(gap, task.net, pip, demands) {
+        let own_cost = match fixed.is_used(gap, wire, driver, demands) {
             true => 0,
             false => NEW_PIP_COST,
         };
