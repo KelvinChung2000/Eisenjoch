@@ -8,6 +8,7 @@ use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
 use std::path::Path;
+use std::sync::Arc;
 
 /// A tile, by its place in the chip database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -111,7 +112,7 @@ impl TileTypeIndex {
 /// Wires, PIPs and nodes come from the chip data. The names of tiles, sites, pins and
 /// features come only from the section.
 pub struct Device {
-    chipdb: ChipDb,
+    chipdb: Arc<ChipDb>,
     tiles: NameIndex,
     wires: Vec<NameIndex>,
     tile_types: Vec<TileTypeIndex>,
@@ -202,6 +203,11 @@ impl Device {
         Self::new(ChipDb::from_bytes(bytes), Origin::Bytes)
     }
 
+    /// The chip database of the device, to share with a tool that reads it too.
+    pub fn chipdb(&self) -> &Arc<ChipDb> {
+        &self.chipdb
+    }
+
     /// The parts that the device serves, such as `xc7a35tcsg324-1`. There is at least one.
     pub fn parts(&self) -> &[String] {
         &self.section().parts
@@ -254,7 +260,7 @@ impl Device {
             first_sites,
             site_places,
             sites,
-            chipdb,
+            chipdb: Arc::new(chipdb),
         })
     }
 

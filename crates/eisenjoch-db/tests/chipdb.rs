@@ -1,7 +1,10 @@
 use std::mem::offset_of;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eisenjoch_db::chipdb::*;
+use himbaechel_device::Device;
+use himbaechel_fixtures::source_first;
 use rstest::rstest;
 
 fn fixture(name: &str) -> PathBuf {
@@ -83,4 +86,14 @@ fn fabulous_records_outside_the_file_are_rejected(
         matches!(&error, ChipDbError::Malformed { field, .. } if field.to_string() == name),
         "{error}"
     );
+}
+
+#[test]
+fn chipdb_shares_the_database_of_a_device() {
+    let device = Device::from_bytes(&source_first::file(FormatVersion::V6)).expect("a device");
+    let db = ChipDb::try_from(Arc::clone(device.chipdb())).expect("Eisenjoch reads the device");
+    assert!(std::ptr::eq::<himbaechel_chipdb::chipdb::ChipDb>(
+        &*db,
+        &**device.chipdb()
+    ));
 }

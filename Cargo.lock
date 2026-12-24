@@ -395,6 +395,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "himbaechel-chipdb",
+ "himbaechel-device",
+ "himbaechel-fixtures",
  "lasso",
  "rstest",
  "rustc-hash",
