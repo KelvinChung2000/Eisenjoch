@@ -43,7 +43,7 @@ git submodule update --init --checkout --recursive -- third_party/nextpnr
 ```
 
 `.gitmodules` sets `update = none` for this submodule, so a plain
-`git submodule update` and a Cargo git dependency on `himbaechel-db` skip it.
+`git submodule update` and a Cargo git dependency on `eisenjoch-db` skip it.
 `--checkout` overrides that setting.
 
 ```sh

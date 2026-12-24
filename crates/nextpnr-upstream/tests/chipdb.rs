@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use himbaechel_db::chipdb::{parse_constids_inc, ChipDb, FormatVersion};
+use eisenjoch_db::chipdb::{parse_constids_inc, ChipDb, FormatVersion};
 use nextpnr_upstream::{ChipdbSummary, Nextpnr};
 use rstest::rstest;
 

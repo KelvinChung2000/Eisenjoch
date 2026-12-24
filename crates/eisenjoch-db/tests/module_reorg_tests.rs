@@ -1,7 +1,7 @@
-use himbaechel_db::chipdb::{BelId, Loc, PipId, WireId};
-use himbaechel_db::common::{ClockEdge, DelayPair, DelayQuad, DelayT, TimingPortClass};
-use himbaechel_db::common::{IdString, IdStringPool, IntoIdString, PlaceStrength};
-use himbaechel_db::netlist::{PortType, Property};
+use eisenjoch_db::chipdb::{BelId, Loc, PipId, WireId};
+use eisenjoch_db::common::{ClockEdge, DelayPair, DelayQuad, DelayT, TimingPortClass};
+use eisenjoch_db::common::{IdString, IdStringPool, IntoIdString, PlaceStrength};
+use eisenjoch_db::netlist::{PortType, Property};
 
 #[test]
 fn reorg_public_modules_expose_shared_types() {

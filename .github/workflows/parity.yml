@@ -9,7 +9,7 @@ on:
       - Cargo.toml
       - third_party/nextpnr
       - crates/nextpnr-upstream/**
-      - crates/himbaechel-db/**
+      - crates/eisenjoch-db/**
       - crates/eisenjoch/tests/fixtures/npnr_baseline/**
       - .github/workflows/parity.yml
 

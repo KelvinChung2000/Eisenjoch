@@ -5,13 +5,13 @@ edition = "2021"
 description = "Rust reimplementation of nextpnr FPGA place-and-route"
 
 [features]
-test-utils = ["himbaechel-db/test-utils"]
+test-utils = ["eisenjoch-db/test-utils"]
 router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
 fasm = { workspace = true }
 fasm-device = { workspace = true }
-himbaechel-db = { workspace = true }
+eisenjoch-db = { workspace = true }
 rustc-hash = { workspace = true }
 radsort = "0.1"
 regex = "1.13"
@@ -41,7 +41,7 @@ rusteda-core = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "e
 faer = { version = "0.24", default-features = false, features = ["rayon"] }
 
 [dev-dependencies]
-himbaechel-db = { workspace = true, features = ["test-utils"] }
+eisenjoch-db = { workspace = true, features = ["test-utils"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"

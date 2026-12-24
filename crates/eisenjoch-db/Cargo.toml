@@ -1,5 +1,5 @@
 [package]
-name = "himbaechel-db"
+name = "eisenjoch-db"
 version = "0.1.0"
 edition = "2021"
 description = "Netlist model and Yosys JSON frontend on a Himbaechel chip database"

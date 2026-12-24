@@ -1,10 +1,8 @@
-use himbaechel_db::chipdb::testutil::make_test_chipdb;
-use himbaechel_db::chipdb::{BelId, NameError, NameKind, PipId, WireId};
-use himbaechel_db::common::{IdStringPool, PlaceStrength};
-use himbaechel_db::frontend::{
-    parse_routed_json, AttributeFault, RoutedAttribute, RoutedJsonError,
-};
-use himbaechel_db::netlist::Design;
+use eisenjoch_db::chipdb::testutil::make_test_chipdb;
+use eisenjoch_db::chipdb::{BelId, NameError, NameKind, PipId, WireId};
+use eisenjoch_db::common::{IdStringPool, PlaceStrength};
+use eisenjoch_db::frontend::{parse_routed_json, AttributeFault, RoutedAttribute, RoutedJsonError};
+use eisenjoch_db::netlist::Design;
 use rstest::rstest;
 use serde_json::json;
 

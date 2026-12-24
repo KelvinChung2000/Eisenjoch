@@ -1,17 +1,17 @@
 //! Integration tests for the netlist module.
 
-use himbaechel_db::chipdb::{BelId, PipId, WireId};
-use himbaechel_db::common::{IdStringPool, PlaceStrength};
-use himbaechel_db::netlist::*;
+use eisenjoch_db::chipdb::{BelId, PipId, WireId};
+use eisenjoch_db::common::{IdStringPool, PlaceStrength};
+use eisenjoch_db::netlist::*;
 
 #[allow(non_snake_case)]
-fn CellIdx(raw: u32) -> himbaechel_db::netlist::CellId {
-    himbaechel_db::netlist::CellId::from_raw(raw)
+fn CellIdx(raw: u32) -> eisenjoch_db::netlist::CellId {
+    eisenjoch_db::netlist::CellId::from_raw(raw)
 }
 
 #[allow(non_snake_case)]
-fn NetIdx(raw: u32) -> himbaechel_db::netlist::NetId {
-    himbaechel_db::netlist::NetId::from_raw(raw)
+fn NetIdx(raw: u32) -> eisenjoch_db::netlist::NetId {
+    eisenjoch_db::netlist::NetId::from_raw(raw)
 }
 
 fn make_pool() -> IdStringPool {
@@ -693,7 +693,7 @@ fn design_cluster_aggregate() {
     let cluster = d
         .clusters
         .entry(root_idx)
-        .or_insert_with(|| himbaechel_db::netlist::Cluster::new(root_idx));
+        .or_insert_with(|| eisenjoch_db::netlist::Cluster::new(root_idx));
     cluster.add_member(child1_idx);
     cluster.add_member(child2_idx);
 

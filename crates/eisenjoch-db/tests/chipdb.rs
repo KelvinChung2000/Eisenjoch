@@ -1,7 +1,7 @@
 use std::mem::offset_of;
 use std::path::{Path, PathBuf};
 
-use himbaechel_db::chipdb::*;
+use eisenjoch_db::chipdb::*;
 use rstest::rstest;
 
 fn fixture(name: &str) -> PathBuf {

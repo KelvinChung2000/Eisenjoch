@@ -10,5 +10,5 @@ tempfile = "3"
 thiserror = { workspace = true }
 
 [dev-dependencies]
-himbaechel-db = { workspace = true }
+eisenjoch-db = { workspace = true }
 rstest = "0.28"

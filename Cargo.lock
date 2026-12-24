@@ -327,10 +327,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dyn-stack",
+ "eisenjoch-db",
  "faer",
  "fasm-device",
  "fasm-toolkit",
- "himbaechel-db",
  "lapjv",
  "lasso",
  "libc",
@@ -354,6 +354,20 @@ dependencies = [
  "serde_json",
  "strum",
  "tempfile",
+ "thiserror 2.0.18",
+ "zerocopy",
+]
+
+[[package]]
+name = "eisenjoch-db"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "himbaechel-chipdb",
+ "lasso",
+ "rstest",
+ "rustc-hash",
+ "serde_json",
  "thiserror 2.0.18",
  "zerocopy",
 ]
@@ -836,20 +850,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "himbaechel-db"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "himbaechel-chipdb",
- "lasso",
- "rstest",
- "rustc-hash",
- "serde_json",
- "thiserror 2.0.18",
- "zerocopy",
-]
-
-[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1121,7 +1121,7 @@ dependencies = [
 name = "nextpnr-upstream"
 version = "0.1.0"
 dependencies = [
- "himbaechel-db",
+ "eisenjoch-db",
  "libloading",
  "rstest",
  "tempfile",
