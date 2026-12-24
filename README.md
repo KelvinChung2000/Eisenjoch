@@ -285,7 +285,8 @@ the example chip database, which nextpnr's own generator writes.
 
 ## Update the nextpnr revision
 
-Dependabot opens a pull request each day that nextpnr `main` moves, and CI runs
-the tests above on it. `cargo test -p chipdb-layout` fails when upstream changes
-the chip database format. When upstream changes its xilinx constids, copy them
-over `crates/eisenjoch-db/src/chipdb/xilinx_constids.inc`.
+Dependabot looks at nextpnr `main` each day and opens a pull request for commits
+that are at least 3 days old. CI runs the tests above on it. `cargo test -p
+chipdb-layout` fails when upstream changes the chip database format. When upstream
+changes its xilinx constids, copy them over
+`crates/eisenjoch-db/src/chipdb/xilinx_constids.inc`.
