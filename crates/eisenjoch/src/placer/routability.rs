@@ -327,8 +327,6 @@ fn check_net_perpair(
 
         let opts = AStarOptions {
             visit_limit: VisitBudget::Limit(visit_limit),
-            exhaustive: false,
-            retain_trace: false,
             stop_on_first_touch: true,
         };
 

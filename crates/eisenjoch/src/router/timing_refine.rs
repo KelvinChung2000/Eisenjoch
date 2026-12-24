@@ -259,7 +259,6 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
     let sources = [source_wire].into_iter().collect();
     let options = AStarOptions {
         visit_limit: VisitBudget::Limit(REFINE_VISIT_LIMIT),
-        retain_trace: false,
         ..AStarOptions::default()
     };
     let mut improved = false;

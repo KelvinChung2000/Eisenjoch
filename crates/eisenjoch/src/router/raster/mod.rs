@@ -20,7 +20,7 @@ use super::net::{
 };
 use super::scope::RouteScope;
 use super::search::astar::AStarExit;
-use super::search::query::{astar_grow_net, astar_route_with_trace, MazeQuery};
+use super::search::query::{astar_grow_net, astar_route, MazeQuery};
 use super::validate::validate_nets;
 use super::{Congested, RouterError};
 use corridor::{raster_corridor, CongestionMap};
@@ -684,7 +684,7 @@ fn run_exclusive_passes(
                             if pips_opt.is_none()
                                 && crate::env::flag("EISENJOCH_RASTER_CLEANUP_TRACE")
                             {
-                                let (_, trace) = astar_route_with_trace(ctx, &query);
+                                let trace = astar_route(ctx, &query).trace;
                                 let net_name = ctx.name_of(ctx.net(net).name_id()).to_owned();
                                 let (sxt, syt) = ctx.chipdb().tile_xy(sink_wire.tile());
                                 let exit_label = match trace.exit {
@@ -701,7 +701,7 @@ fn run_exclusive_passes(
                                         exit_label,
                                         trace.visit_count,
                                         trace.max_visits,
-                                        trace.visited.len(),
+                                        trace.visited,
                                     );
                             }
 

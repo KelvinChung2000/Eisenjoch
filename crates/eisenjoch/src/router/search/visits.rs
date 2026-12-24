@@ -93,22 +93,26 @@ impl<S: Default> Visits<S> {
         true
     }
 
-    /// The pips from a source to `end`, following each visit's parent.
+    /// The pips from `end` back to where the search started, following each visit's parent.
     /// Panics if the search never reached `end`.
-    pub fn path_to(&self, end: NodeId) -> Vec<PipId> {
+    pub fn pips_back_from(&self, end: NodeId) -> impl Iterator<Item = PipId> + '_ {
         let parent = |node| {
             self.get(node)
                 .expect("every node on a reached path has a visit")
                 .parent
         };
-        let mut pips: Vec<PipId> = std::iter::successors(parent(end), |&(_, from)| parent(from))
-            .map(|(pip, _)| pip)
-            .collect();
+        std::iter::successors(parent(end), move |&(_, from)| parent(from)).map(|(pip, _)| pip)
+    }
+
+    /// The pips from a source to `end`, as [`Self::pips_back_from`] reversed.
+    pub fn path_to(&self, end: NodeId) -> Vec<PipId> {
+        let mut pips: Vec<PipId> = self.pips_back_from(end).collect();
         pips.reverse();
         pips
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Visit<S>> {
+    /// Every visit, in the order the search first reached its node.
+    pub fn iter(&self) -> std::slice::Iter<'_, Visit<S>> {
         self.visits.iter()
     }
 }

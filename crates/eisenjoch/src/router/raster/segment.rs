@@ -6,12 +6,12 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::netlist::NetId;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::corridor::CongestionMap;
 use crate::router::net::is_taken;
 use crate::router::search::astar::{
-    arc_cost, astar_search, reconstruct_path_to, AStarExit, AStarOptions, PathCost, PathCostModel,
+    arc_cost, astar_flood, astar_search, AStarExit, AStarOptions, PathCost, PathCostModel,
     VisitBudget,
 };
 
@@ -54,10 +54,7 @@ impl PathCostModel for RasterCostModel<'_> {
     }
 
     fn bboxes(&self) -> &[BoundingBox] {
-        match self.bbox {
-            Some(bb) => std::slice::from_ref(bb),
-            None => &[],
-        }
+        self.bbox.map_or(&[], std::slice::from_ref)
     }
 }
 
@@ -141,8 +138,6 @@ pub(super) fn route_sink_astar(
 ) -> (Option<Vec<PipId>>, AStarExit, usize) {
     let opts = AStarOptions {
         visit_limit: VisitBudget::limit_or_scaled(sink_visit_limit),
-        exhaustive: false,
-        retain_trace: false,
         stop_on_first_touch: true,
     };
     let res = astar_search(ctx, model, src_wires, dst_wire, &opts);
@@ -297,34 +292,34 @@ fn segment_astar(
         target_x,
         target_y,
     };
-    let harvest_target_tile = final_dst.is_none();
-    let opts = AStarOptions {
-        visit_limit: VisitBudget::Limit(max_expansions),
-        exhaustive: harvest_target_tile,
-        retain_trace: harvest_target_tile,
-        stop_on_first_touch: false,
-    };
-    let result = astar_search(ctx, &model, src_wires, anchor, &opts);
-
-    match final_dst {
-        Some(dst) => result.path.map(|pips| (pips, dst)),
-        None => {
-            let mut best: Option<(WireId, PathCost)> = None;
-            for (&w, &(cost, pen, _, _)) in &result.trace.visited {
-                if !node_touches_tile(chipdb, w, target_tile) {
-                    continue;
-                }
-                let score = cost + pen;
-                if best.is_none_or(|(_, b)| score < b) {
-                    best = Some((w, score));
-                }
-            }
-            let (end_wire, _) = best?;
-            let pips = reconstruct_path_to(chipdb, &result.trace.visited, end_wire)?;
-            Some((pips, end_wire))
-        }
+    let visit_limit = VisitBudget::Limit(max_expansions);
+    if let Some(dst) = final_dst {
+        let opts = AStarOptions {
+            visit_limit,
+            ..AStarOptions::default()
+        };
+        let result = astar_search(ctx, &model, src_wires, dst, &opts);
+        return result.path.map(|pips| (pips, dst));
     }
+    let graph = chipdb.routing_graph();
+    let harvest_capacity = src_wires.len().saturating_mul(8).max(16);
+    astar_flood(ctx, &model, src_wires, anchor, visit_limit, |visits| {
+        let mut scores: HarvestScores =
+            FxHashMap::with_capacity_and_hasher(harvest_capacity, FxBuildHasher);
+        for visit in visits.iter() {
+            scores.insert(graph.wire(visit.node), visit.score());
+        }
+        let (&end_wire, _) = scores
+            .iter()
+            .filter(|&(&wire, _)| node_touches_tile(chipdb, wire, target_tile))
+            .min_by_key(|&(_, &score)| score)?;
+        Some((visits.path_to(graph.node(end_wire)), end_wire))
+    })
 }
+
+/// The score of every wire a flood reached. Equal scores go to the wire this map yields first,
+/// so its capacity, growth and insertion order decide the corridor router's results.
+type HarvestScores = FxHashMap<WireId, PathCost>;
 
 /// Unpruned A* with a manhattan heuristic and a `LOCAL_ROUTE_VISIT_LIMIT`
 /// budget, for same-tile or short routes.
@@ -353,8 +348,6 @@ pub(super) fn local_route(
     }
     let opts = AStarOptions {
         visit_limit: VisitBudget::Limit(LOCAL_ROUTE_VISIT_LIMIT),
-        exhaustive: false,
-        retain_trace: false,
         stop_on_first_touch: false,
     };
     astar_search(ctx, &LocalModel { net }, src_wires, dst_wire, &opts).path

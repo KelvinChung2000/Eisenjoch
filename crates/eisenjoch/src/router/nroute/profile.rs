@@ -23,7 +23,7 @@ use super::two_heap::ForwardResult;
 use crate::router::negotiation::NegotiationState;
 use crate::router::net::RoutePlan;
 use crate::router::search::astar::{
-    astar_search, AStarExit, AStarOptions, AStarResult, PathCost, PathCostModel,
+    astar_search, AStarExit, AStarOptions, AStarResult, PathCost, PathCostModel, VisitBudget,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -491,10 +491,8 @@ pub fn record_forward_search<M: PathCostModel>(
 ) {
     let stats = STATS.load(Ordering::Relaxed);
     let opts = AStarOptions {
-        visit_limit: crate::router::search::astar::VisitBudget::Unbounded,
-        exhaustive: false,
-        retain_trace: stats,
-        stop_on_first_touch: false,
+        visit_limit: VisitBudget::Unbounded,
+        ..AStarOptions::default()
     };
     let counters = result.counters;
     let reverse = ReverseWork {
@@ -832,10 +830,8 @@ fn ceiling_sample<M: PathCostModel>(
     }
     let consistency_checks = consistency_checks(ctx, model, sink, exact.keys().copied());
     let opts = AStarOptions {
-        visit_limit: crate::router::search::astar::VisitBudget::Unbounded,
-        exhaustive: false,
-        retain_trace: false,
-        stop_on_first_touch: false,
+        visit_limit: VisitBudget::Unbounded,
+        ..AStarOptions::default()
     };
     let rerun = |heuristic: CeilingHeuristic| {
         let result = match heuristic {

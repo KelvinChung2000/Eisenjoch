@@ -419,10 +419,7 @@ fn search_arc(
         .collect();
     let mut starts = blocked.clone();
     let mut pips = Vec::new();
-    let opts = AStarOptions {
-        retain_trace: false,
-        ..AStarOptions::default()
-    };
+    let opts = AStarOptions::default();
     let targets = waypoints
         .iter()
         .map(|&wire| ctx.chipdb().canonical_wire(wire))

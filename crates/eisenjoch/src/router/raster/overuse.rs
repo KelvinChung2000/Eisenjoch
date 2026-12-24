@@ -198,8 +198,6 @@ fn route_sink_overuse(
 ) -> Option<Vec<PipId>> {
     let opts = AStarOptions {
         visit_limit: VisitBudget::limit_or_scaled(sink_visit_limit),
-        exhaustive: false,
-        retain_trace: false,
         stop_on_first_touch: true,
     };
     let res = astar_search(ctx, model, src_wires, dst_wire, &opts);
