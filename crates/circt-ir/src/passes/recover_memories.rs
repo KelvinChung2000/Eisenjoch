@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
-use crate::pass::{NoFixedPoint, Pass};
+use crate::pass::{Pass, PassFailure};
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::target::TargetCosts;
 use crate::view::{
@@ -17,6 +17,8 @@ const MAX_EXPANSIONS_PER_NODE: usize = 4;
 pub(crate) struct RecoverMemories;
 
 impl Pass for RecoverMemories {
+    type Unit<'m> = HwModule<'m>;
+
     const NAME: &'static str = "recover-memories";
     const SUMMARY: &'static str = "Turn array registers that behave as RAMs into memories";
 
@@ -24,7 +26,7 @@ impl Pass for RecoverMemories {
         Self
     }
 
-    fn run(&self, module: HwModule<'_>) -> Result<(), NoFixedPoint> {
+    fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
         let registers: Vec<_> = module
             .operation()
             .body()

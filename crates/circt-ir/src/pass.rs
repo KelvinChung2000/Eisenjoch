@@ -9,25 +9,49 @@ use crate::ffi::{
 use crate::operation::Operation;
 use crate::passes::PASSES;
 use crate::target::TargetCosts;
-use crate::view::HwModule;
+use crate::view::Design;
 
-/// A transformation of one hw module. MLIR clones the pass and runs the clones
-/// on several modules in parallel.
+/// The part of the IR that a pass sees in one run.
+pub(crate) trait Unit<'m> {
+    /// The op that holds the unit.
+    const OP: &'static str;
+
+    fn new(operation: Operation<'m>) -> Self;
+}
+
+/// A transformation of one unit. MLIR clones the pass and runs the clones on
+/// several units in parallel.
 pub(crate) trait Pass: Clone + Send + Sync {
+    /// An [`HwModule`](crate::HwModule), or a [`Design`](crate::view::Design) for
+    /// a decision about all modules together.
+    type Unit<'m>: Unit<'m>;
+
     const NAME: &'static str;
     const SUMMARY: &'static str;
 
     fn new(costs: Arc<dyn TargetCosts>) -> Self;
 
-    fn run(&self, module: HwModule<'_>) -> Result<(), NoFixedPoint>;
+    fn run(&self, unit: Self::Unit<'_>) -> Result<(), PassFailure>;
 }
 
-/// The patterns of a pass still change the module after the last iteration.
-pub(crate) struct NoFixedPoint;
+pub(crate) enum PassFailure {
+    /// The patterns of a pass still change the module after the last iteration.
+    NoFixedPoint,
+    /// A hw module contains an instance of itself.
+    RecursiveInstance,
+}
 
-impl NoFixedPoint {
-    const MESSAGE: &'static CStr =
-        c"The rewrite patterns do not reach a fixed point. Report the design as a bug in circt-ir.";
+impl PassFailure {
+    fn message(&self) -> &'static CStr {
+        match self {
+            Self::NoFixedPoint => {
+                c"The rewrite patterns do not reach a fixed point. Report the design as a bug in circt-ir."
+            }
+            Self::RecursiveInstance => {
+                c"A module instantiates itself. Remove the recursive instance."
+            }
+        }
+    }
 }
 
 /// A pass that [`Module::run_passes`](crate::Module::run_passes) accepts by its
@@ -67,7 +91,7 @@ fn append<P: Pass>(
         api,
         pass: P::new(costs),
     });
-    let anchor = MlirStringRef::new(HwModule::OP);
+    let anchor = MlirStringRef::new(<P::Unit<'_> as Unit<'_>>::OP);
     unsafe {
         let pass = (api.mlirCreateExternalPass)(
             (api.mlirTypeIDCreate)(ptr::from_ref(info).cast()),
@@ -80,8 +104,12 @@ fn append<P: Pass>(
             Instance::<P>::CALLBACKS,
             Box::into_raw(instance).cast(),
         );
-        let modules = (api.mlirOpPassManagerGetNestedUnder)(manager, anchor);
-        (api.mlirOpPassManagerAddOwnedPass)(modules, pass);
+        let units = if anchor.str() == <Design<'_> as Unit<'_>>::OP {
+            manager
+        } else {
+            (api.mlirOpPassManagerGetNestedUnder)(manager, anchor)
+        };
+        (api.mlirOpPassManagerAddOwnedPass)(units, pass);
     }
 }
 
@@ -113,10 +141,10 @@ impl<P: Pass> Instance<P> {
 
     extern "C" fn run(operation: MlirOperation, pass: MlirExternalPass, instance: *mut c_void) {
         let Self { api, pass: rust } = unsafe { &*instance.cast::<Self>() };
-        let module = unsafe { Operation::from_raw(api, operation) };
-        if let Err(NoFixedPoint) = rust.run(HwModule::new(module)) {
+        let unit = unsafe { Operation::from_raw(api, operation) };
+        if let Err(failure) = rust.run(P::Unit::new(unit)) {
             unsafe {
-                (api.mlirEmitError)(module.raw_location(), NoFixedPoint::MESSAGE.as_ptr());
+                (api.mlirEmitError)(unit.raw_location(), failure.message().as_ptr());
                 (api.mlirExternalPassSignalFailure)(pass);
             }
         }

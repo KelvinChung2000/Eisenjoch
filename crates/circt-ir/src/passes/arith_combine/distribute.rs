@@ -1,11 +1,9 @@
-use num_bigint::BigUint;
-
 use super::sum::{build_sum, terms, Term};
-use crate::known_bits::{active_width, constant};
+use crate::known_bits::active_width;
 use crate::operation::{Operation, Value};
+use crate::product::{Factor, Product};
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
-use crate::shift_add::ShiftAdd;
-use crate::target::{Cost, Sites, TargetCosts};
+use crate::target::{Cost, Extent, Sites, TargetCosts};
 use crate::view::OpKind;
 
 /// `a * c + b * c` becomes `(a + b) * c`, and the same for a difference.
@@ -79,19 +77,18 @@ impl FactorProducts<'_> {
     fn product(&self, root: Operation<'_>, factor: Value<'_>, cofactor_width: u32) -> Cost {
         let width = root.results()[0].width(root.api);
         let area = |cost: &Cost| self.costs.capacity().area(*cost);
-        let multiplier = self
-            .costs
-            .multiplier(cofactor_width, active_width(root.api, factor));
-        match constant(root.api, factor) {
-            Some(factor) if factor != BigUint::ZERO => {
-                let adders = ShiftAdd::plan(self.costs, &factor, cofactor_width, width).cost();
-                [multiplier, adders]
-                    .into_iter()
-                    .min_by_key(area)
-                    .expect("there are two implementations")
-            }
-            _ => multiplier,
-        }
+        let Some(factor) = Factor::of(root.api, factor) else {
+            return Cost::default();
+        };
+        let product = Product::new(Extent::unsigned(cofactor_width), factor, width);
+        [
+            Some(product.in_luts(self.costs)),
+            product.in_dsps(self.costs),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(area)
+        .expect("each product has a form in LUTs")
     }
 }
 

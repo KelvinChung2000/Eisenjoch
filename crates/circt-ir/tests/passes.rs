@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Capacity, Context, Dsps, OpKind, Sites, Xc7};
+use circt_ir::{Capacity, Context, Dsps, HwModule, OpKind, Sites, Xc7};
 use common::{circt, circt_root, xc7a100t};
 use rstest::rstest;
 
@@ -72,24 +72,69 @@ fn combinational_pass_output_is_equivalent(
     }
 }
 
-#[rstest]
-#[case::few_dsps(Dsps(1), 0)]
-#[case::more_dsps_than_sites(Dsps(1000), 1)]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn cheap_multiplier_stays(#[case] dsps: Dsps, #[case] multipliers: usize) {
-    let capacity = Capacity::new(Sites(100), dsps).unwrap();
+fn multiplications(sites: u64, dsps: u64, design: &str) -> Vec<(String, usize)> {
+    let capacity = Capacity::new(Sites(sites), Dsps(dsps)).unwrap();
     let context = Context::new(circt(), Arc::new(Xc7 { capacity }));
-    let mut module = context
-        .parse(
-            "hw.module @top(in %a : i8, out y : i8) {
-               %c = hw.constant 7 : i8
-               %0 = comb.mul %a, %c : i8
-               hw.output %0 : i8
-             }",
+    let mut module = context.parse(design).unwrap();
+    module.run_passes("allocate-dsps").unwrap();
+    let count = |hw: HwModule| hw.ops().filter(|op| op.kind == OpKind::Mul).count();
+    module
+        .hw_modules()
+        .map(|hw| (hw.name().to_owned(), count(hw)))
+        .collect()
+}
+
+#[rstest]
+#[case::all_fit(1000, 4, 4)]
+#[case::shortage_is_shared(800, 2, 1)]
+#[case::shortage_with_many_sites(100_000, 2, 0)]
+#[case::shortage_of_both(300, 2, 2)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn dsps_go_to_as_many_products_as_the_device_favours(
+    #[case] sites: u64,
+    #[case] dsps: u64,
+    #[case] kept: usize,
+) {
+    let product = |index| {
+        format!(
+            "hw.module @m{index}(in %a : i16, in %b : i16, out y : i16) {{
+               %0 = comb.mul %a, %b : i16
+               hw.output %0 : i16
+             }}"
         )
+    };
+    let design: String = (0..4).map(product).collect();
+    let multiplications = multiplications(sites, dsps, &design);
+    let total: usize = multiplications.iter().map(|(_, count)| count).sum();
+    assert_eq!(total, kept);
+}
+
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn each_instance_takes_its_own_dsps() {
+    let design = "
+        hw.module @top(in %a : i16, in %b : i16, out x : i16, out y : i16) {
+          %0 = comb.mul %a, %b : i16
+          %1 = hw.instance \"u0\" @child(a: %0: i16, b: %b: i16) -> (y: i16)
+          %2 = hw.instance \"u1\" @child(a: %1: i16, b: %b: i16) -> (y: i16)
+          %3 = hw.instance \"u2\" @child(a: %2: i16, b: %b: i16) -> (y: i16)
+          hw.output %0, %3 : i16, i16
+        }
+        hw.module private @child(in %a : i16, in %b : i16, out y : i16) {
+          %0 = comb.mul %a, %b : i16
+          hw.output %0 : i16
+        }";
+    let kept = [("top".to_owned(), 1), ("child".to_owned(), 0)];
+    assert_eq!(multiplications(1000, 3, design), kept);
+}
+
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn recursive_instances_are_an_error() {
+    let context = Context::new(circt(), xc7a100t());
+    let mut module = context
+        .parse("hw.module @top() { hw.instance \"u\" @top() -> () }")
         .unwrap();
-    module.run_passes("strength-reduce").unwrap();
-    let top = module.hw_modules().next().unwrap();
-    let kept = top.ops().filter(|op| op.kind == OpKind::Mul).count();
-    assert_eq!(kept, multipliers);
+    let error = module.run_passes("allocate-dsps").unwrap_err().to_string();
+    assert!(error.contains("instantiates itself"), "{error}");
 }

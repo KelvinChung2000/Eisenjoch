@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::operation::{Location, Operation, Value};
+use crate::pass::Unit;
 use crate::view::{HwModule, Op};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

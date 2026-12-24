@@ -1,9 +1,14 @@
 use himbaechel_db::chipdb::ChipDb;
 
-use crate::target::{Capacity, Cost, Dsps, Picoseconds, Sites, TargetCosts};
+use crate::target::{Capacity, Cost, Dsps, Extent, Picoseconds, Sites, TargetCosts};
 
 const HALF_LUT: &str = "SLICE_LUTX";
 const DSP: &str = "DSP48E1_DSP48E1";
+
+const DSP_A_WIDTH: u32 = 25;
+const DSP_B_WIDTH: u32 = 18;
+const MIN_OPERAND: u32 = 2;
+const MIN_PRODUCT: u32 = 9;
 
 /// The chip database lacks a BEL type of the 7-series.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -54,6 +59,13 @@ fn logic(sites: u32, delay: u32) -> Cost {
     }
 }
 
+fn shared(width: u32, count: u64, for_each_lut: u64) -> Cost {
+    Cost {
+        sites: Sites((u64::from(width) * count).div_ceil(for_each_lut)),
+        ..logic(0, 707)
+    }
+}
+
 impl TargetCosts for Xc7 {
     fn capacity(&self) -> Capacity {
         self.capacity
@@ -67,6 +79,21 @@ impl TargetCosts for Xc7 {
         logic(width, 707)
     }
 
+    fn choices(&self, width: u32, count: u64) -> Cost {
+        shared(width, count, 4)
+    }
+
+    fn gates(&self, width: u32, count: u64) -> Cost {
+        shared(width, count, 10)
+    }
+
+    fn memory(&self, depth: u64, width: u32) -> Cost {
+        match depth {
+            0..=64 => logic((4 * width).div_ceil(3), 1000),
+            _ => Cost::default(),
+        }
+    }
+
     fn comparison(&self, width: u32) -> Cost {
         logic((2 * width).div_ceil(3), 1746 + 114 * width.div_ceil(8))
     }
@@ -75,13 +102,60 @@ impl TargetCosts for Xc7 {
         logic((2 * width).div_ceil(5), 772 + 42 * width)
     }
 
-    fn multiplier(&self, left: u32, right: u32) -> Cost {
-        let tiles = |wide: u32, narrow: u32| wide.div_ceil(24) * narrow.div_ceil(17);
-        let dsps = tiles(left, right).min(tiles(right, left));
-        Cost {
+    fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Cost> {
+        let dsps = Dsps(dsps(left, right, width));
+        (dsps > Dsps(0)).then(|| Cost {
             sites: Sites(0),
-            dsps: Dsps(dsps.into()),
-            delay: Picoseconds((2015 + 1255 * dsps).into()),
-        }
+            dsps,
+            delay: self.cascade(dsps),
+        })
     }
+
+    fn cascade(&self, dsps: Dsps) -> Picoseconds {
+        Picoseconds(2015 + 1255 * dsps.0)
+    }
+}
+
+/// The DSP48E1 blocks that the `mul2dsp` rules of Yosys make for a multiplier.
+fn dsps(left: Extent, right: Extent, width: u32) -> u64 {
+    let is_signed = |extent: Extent| extent.signed || extent.width >= width;
+    let signed = (left.signed && left.width < width) || (right.signed && right.width < width);
+    let operand =
+        |extent: Extent| extent.width.min(width) + u32::from(signed && !is_signed(extent));
+    let wide = operand(left).max(operand(right));
+    let narrow = operand(left).min(operand(right));
+    if narrow < MIN_OPERAND || width < MIN_PRODUCT {
+        return 0;
+    }
+    let sign_bit = u32::from(!signed);
+    tiles(wide + sign_bit, narrow + sign_bit, width, width)
+}
+
+/// Counts the blocks of a signed multiplier whose product has `width` bits, of
+/// which the low `used` ones have a use.
+fn tiles(wide: u32, narrow: u32, width: u32, used: u32) -> u64 {
+    if used == 0 || wide < MIN_OPERAND || narrow < MIN_OPERAND || width < MIN_PRODUCT {
+        return 0;
+    }
+    let (split, other, limit) = if wide > DSP_A_WIDTH {
+        (wide, narrow, DSP_A_WIDTH)
+    } else if narrow > DSP_B_WIDTH {
+        (narrow, wide, DSP_B_WIDTH)
+    } else {
+        return 1;
+    };
+    let tile = |part: u32, width: u32, index: u32| {
+        let used = used.saturating_sub(index * (DSP_B_WIDTH - 1));
+        if limit == DSP_A_WIDTH {
+            tiles(part, other, width, used)
+        } else {
+            tiles(other, part, width, used)
+        }
+    };
+    let count = (split - limit).div_ceil(DSP_B_WIDTH - 1);
+    let last = split - count * (DSP_B_WIDTH - 1);
+    let full: u64 = (0..count)
+        .map(|index| tile(DSP_B_WIDTH, width.min(other + DSP_B_WIDTH), index))
+        .sum();
+    full + tile(last, other + last, count)
 }

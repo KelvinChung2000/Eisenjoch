@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use crate::operation::Value;
 use crate::rewrite::Rewriter;
-use crate::target::{Cost, Picoseconds, Sites, TargetCosts};
+use crate::target::{Cost, Extent, Picoseconds, Sites, TargetCosts};
 
 /// The adders that multiply a value by a constant.
 ///
@@ -12,7 +12,7 @@ use crate::target::{Cost, Picoseconds, Sites, TargetCosts};
 /// digits is only as wide as its largest value.
 pub(crate) struct ShiftAdd {
     width: u32,
-    input_width: u32,
+    input: Extent,
     shift: u32,
     product: Rc<Product>,
 }
@@ -51,11 +51,11 @@ struct Digit {
 
 impl ShiftAdd {
     /// The fastest adders for `value * constant` modulo 2 to the power of `width`,
-    /// where only the low `active_width` bits of `value` can be one.
+    /// where `input` is the extent of `value`.
     pub(crate) fn plan(
         costs: &dyn TargetCosts,
         constant: &BigUint,
-        active_width: u32,
+        input: Extent,
         width: u32,
     ) -> Self {
         let digits = signed_digits(constant, width);
@@ -63,12 +63,16 @@ impl ShiftAdd {
         let planner = Planner {
             costs,
             digits: &digits,
-            input_width: active_width.clamp(1, width - shift),
+            input: Extent {
+                width: input.width.max(1),
+                ..input
+            }
+            .within(width - shift),
             width: width - shift,
         };
         Self {
             width,
-            input_width: planner.input_width,
+            input: planner.input,
             shift,
             product: planner.plan(),
         }
@@ -79,16 +83,17 @@ impl ShiftAdd {
     }
 
     pub(crate) fn build<'m>(&self, rewriter: &Rewriter<'m>, value: Value<'m>) -> Value<'m> {
-        let input = rewriter.resize(value, self.input_width);
-        let product = self.product.build(rewriter, input);
-        rewriter.shift_left(product, self.shift, self.width)
+        let Extent { width, signed } = self.input;
+        let input = rewriter.resize(value, width, signed);
+        let product = self.product.build(rewriter, input, signed);
+        rewriter.shift_left(product, self.shift, self.width, signed)
     }
 }
 
 struct Planner<'p> {
     costs: &'p dyn TargetCosts,
     digits: &'p [Digit],
-    input_width: u32,
+    input: Extent,
     width: u32,
 }
 
@@ -145,8 +150,13 @@ impl Planner<'_> {
         };
         let sign = self.digits[high].negative;
         let magnitude = sum_of(sign) - sum_of(!sign);
-        let largest = magnitude * ((BigUint::from(1_u8) << self.input_width) - 1_u8);
-        self.width.min(largest.bits() as u32)
+        let width = if self.input.signed {
+            (magnitude - 1_u8).bits() as u32 + self.input.width
+        } else {
+            let largest = magnitude * ((BigUint::from(1_u8) << self.input.width) - 1_u8);
+            largest.bits() as u32
+        };
+        self.width.min(width)
     }
 
     fn combination(
@@ -173,7 +183,7 @@ impl Planner<'_> {
 
     fn input(&self) -> Product {
         Product {
-            width: self.input_width,
+            width: self.input.width,
             cost: Cost::default(),
             step: Step::Input,
         }
@@ -181,7 +191,7 @@ impl Planner<'_> {
 
     fn combine(&self, combination: Combination, width: u32) -> Product {
         let adder = match combination.form {
-            _ if combination.is_concatenation() => 0,
+            _ if combination.is_concatenation(self.input.signed) => 0,
             Form::HighPlusLow | Form::LowMinusHigh => width - combination.shift,
             Form::HighMinusLow => width,
         };
@@ -219,32 +229,39 @@ impl Product {
         matches!(self.step, Step::Input)
     }
 
-    fn build<'m>(&self, rewriter: &Rewriter<'m>, input: Value<'m>) -> Value<'m> {
+    fn build<'m>(&self, rewriter: &Rewriter<'m>, input: Value<'m>, signed: bool) -> Value<'m> {
         match &self.step {
             Step::Input => input,
             Step::Negate(product) => {
-                let product = rewriter.resize(product.build(rewriter, input), self.width);
+                let product = product.build(rewriter, input, signed);
+                let product = rewriter.resize(product, self.width, signed);
                 rewriter.sub(rewriter.constant(self.width, &BigUint::ZERO), product)
             }
-            Step::Combine(combination) => combination.build(rewriter, input, self.width),
+            Step::Combine(combination) => combination.build(rewriter, input, signed, self.width),
         }
     }
 }
 
 impl Combination {
-    fn is_concatenation(&self) -> bool {
-        matches!(self.form, Form::HighPlusLow) && self.low.width <= self.shift
+    fn is_concatenation(&self, signed: bool) -> bool {
+        !signed && matches!(self.form, Form::HighPlusLow) && self.low.width <= self.shift
     }
 
-    fn build<'m>(&self, rewriter: &Rewriter<'m>, input: Value<'m>, width: u32) -> Value<'m> {
-        let high = self.high.build(rewriter, input);
-        let low = self.low.build(rewriter, input);
-        if self.is_concatenation() {
-            let high = rewriter.resize(high, width - self.shift);
-            return rewriter.concat(&[high, rewriter.resize(low, self.shift)]);
+    fn build<'m>(
+        &self,
+        rewriter: &Rewriter<'m>,
+        input: Value<'m>,
+        signed: bool,
+        width: u32,
+    ) -> Value<'m> {
+        let high = self.high.build(rewriter, input, signed);
+        let low = self.low.build(rewriter, input, signed);
+        if self.is_concatenation(signed) {
+            let high = rewriter.resize(high, width - self.shift, false);
+            return rewriter.concat(&[high, rewriter.resize(low, self.shift, false)]);
         }
-        let high = rewriter.shift_left(high, self.shift, width);
-        let low = rewriter.resize(low, width);
+        let high = rewriter.shift_left(high, self.shift, width, signed);
+        let low = rewriter.resize(low, width, signed);
         match self.form {
             Form::HighPlusLow => rewriter.add(&[high, low]),
             Form::HighMinusLow => rewriter.sub(high, low),

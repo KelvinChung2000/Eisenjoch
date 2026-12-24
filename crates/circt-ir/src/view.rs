@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::ffi::c_uint;
 
 use num_bigint::BigUint;
 
 use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
 use crate::operation::{Location, Operation, Value};
+use crate::pass::{PassFailure, Unit};
 
 /// A type whose values a design carries. Aggregate members are in CIRCT order,
 /// so the first struct field holds the most significant bits.
@@ -625,11 +627,73 @@ pub struct Port<'m> {
 #[derive(Clone, Copy)]
 pub struct HwModule<'m>(Operation<'m>);
 
-impl<'m> HwModule<'m> {
-    pub(crate) const OP: &'static str = "hw.module";
+impl<'m> Unit<'m> for HwModule<'m> {
+    const OP: &'static str = "hw.module";
 
-    pub(crate) fn new(operation: Operation<'m>) -> Self {
+    fn new(operation: Operation<'m>) -> Self {
         Self(operation)
+    }
+}
+
+/// All hw modules, which refer to each other by name.
+pub(crate) struct Design<'m>(Operation<'m>);
+
+impl<'m> Unit<'m> for Design<'m> {
+    const OP: &'static str = "builtin.module";
+
+    fn new(operation: Operation<'m>) -> Self {
+        Self(operation)
+    }
+}
+
+impl<'m> Design<'m> {
+    pub(crate) fn modules(&self) -> impl Iterator<Item = HwModule<'m>> {
+        self.0.body().map(HwModule::new)
+    }
+
+    /// The modules, parents first, with the number of times that the device holds
+    /// each of them. The device holds a module without parents once.
+    pub(crate) fn instance_counts(&self) -> Result<Vec<(HwModule<'m>, u64)>, PassFailure> {
+        let modules: Vec<_> = self.modules().collect();
+        let index: HashMap<_, _> = (0..).zip(&modules).map(|(at, m)| (m.name(), at)).collect();
+        let children: Vec<Vec<usize>> = modules
+            .iter()
+            .map(|module| module.instances().map(|child| index[child]).collect())
+            .collect();
+        let mut waiting = vec![0_usize; modules.len()];
+        for child in children.iter().flatten() {
+            waiting[*child] += 1;
+        }
+        let mut counts: Vec<u64> = waiting
+            .iter()
+            .map(|parents| (*parents == 0).into())
+            .collect();
+        let mut ready: Vec<_> = (0..modules.len()).filter(|at| waiting[*at] == 0).collect();
+        let mut ordered = Vec::new();
+        while let Some(at) = ready.pop() {
+            ordered.push((modules[at], counts[at]));
+            for child in &children[at] {
+                counts[*child] += counts[at];
+                waiting[*child] -= 1;
+                if waiting[*child] == 0 {
+                    ready.push(*child);
+                }
+            }
+        }
+        if ordered.len() < modules.len() {
+            return Err(PassFailure::RecursiveInstance);
+        }
+        Ok(ordered)
+    }
+}
+
+impl<'m> HwModule<'m> {
+    fn instances(self) -> impl Iterator<Item = &'m str> {
+        let operations = self.0.body();
+        operations.filter_map(|operation| match OpKind::read(operation) {
+            Some(OpKind::Instance { module, .. }) => Some(module),
+            _ => None,
+        })
     }
 
     pub(crate) fn operation(self) -> Operation<'m> {

@@ -42,6 +42,47 @@ macro_rules! quantity {
 
 quantity!(Sites Dsps Picoseconds);
 
+impl Sites {
+    pub fn saturating_sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
+    }
+}
+
+/// An amount of each resource.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Resources {
+    pub sites: Sites,
+    pub dsps: Dsps,
+}
+
+impl Add for Resources {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            sites: self.sites + other.sites,
+            dsps: self.dsps + other.dsps,
+        }
+    }
+}
+
+impl Mul<u64> for Resources {
+    type Output = Self;
+
+    fn mul(self, count: u64) -> Self {
+        Self {
+            sites: self.sites * count,
+            dsps: self.dsps * count,
+        }
+    }
+}
+
+impl Sum for Resources {
+    fn sum<I: Iterator<Item = Self>>(values: I) -> Self {
+        values.fold(Self::default(), Self::add)
+    }
+}
+
 /// The area in each resource, and the delay of the slowest path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
@@ -51,6 +92,13 @@ pub struct Cost {
 }
 
 impl Cost {
+    pub fn resources(self) -> Resources {
+        Resources {
+            sites: self.sites,
+            dsps: self.dsps,
+        }
+    }
+
     pub fn beside(self, other: Self) -> Self {
         Self {
             sites: self.sites + other.sites,
@@ -91,9 +139,67 @@ impl Capacity {
         Dsps(self.dsps.get())
     }
 
+    /// The share of the scarcer resource that `used` takes. More than 1 does not fit.
+    pub fn utilisation(self, used: Resources) -> f64 {
+        let sites = used.sites.0 as f64 / self.sites.get() as f64;
+        let dsps = used.dsps.0 as f64 / self.dsps.get() as f64;
+        sites.max(dsps)
+    }
+
     /// The area as one number, where a DSP is worth its share of the LUT sites.
     pub fn area(self, cost: Cost) -> Sites {
         cost.sites + Sites(cost.dsps.0 * self.sites.get() / self.dsps)
+    }
+}
+
+/// How many low bits of a word hold its value. The bits above them are zero, or
+/// copies of the sign bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent {
+    pub width: u32,
+    pub signed: bool,
+}
+
+impl Extent {
+    pub fn unsigned(width: u32) -> Self {
+        Self {
+            width,
+            signed: false,
+        }
+    }
+
+    pub fn signed(width: u32) -> Self {
+        Self {
+            width,
+            signed: true,
+        }
+    }
+
+    /// The smallest extent that holds the values of both.
+    pub fn including(self, other: Self) -> Self {
+        let signed = self.signed || other.signed;
+        let width = |extent: Self| extent.width + u32::from(signed && !extent.signed);
+        Self {
+            width: width(self).max(width(other)),
+            signed,
+        }
+    }
+
+    /// The extent of the product.
+    pub fn times(self, other: Self) -> Self {
+        Self {
+            width: self.width + other.width,
+            signed: self.signed || other.signed,
+        }
+    }
+
+    /// The extent of the low `width` bits.
+    pub fn within(self, width: u32) -> Self {
+        if self.width < width {
+            self
+        } else {
+            Self::unsigned(width)
+        }
     }
 }
 
@@ -106,13 +212,27 @@ pub trait TargetCosts: Send + Sync {
     /// function of up to four signals at no extra cost.
     fn adder(&self, width: u32) -> Cost;
 
+    /// A choice between up to four values.
     fn mux(&self, width: u32) -> Cost;
+
+    /// `count` choices between two values, as part of logic that shares LUTs.
+    fn choices(&self, width: u32, count: u64) -> Cost;
+
+    /// `count` gates with two inputs for each bit, as part of logic that shares LUTs.
+    fn gates(&self, width: u32, count: u64) -> Cost;
+
+    /// A memory without its address decoders.
+    fn memory(&self, depth: u64, width: u32) -> Cost;
 
     /// An unsigned order comparison of two variables.
     fn comparison(&self, width: u32) -> Cost;
 
     fn comparison_with_constant(&self, width: u32) -> Cost;
 
-    /// A multiplier of two unsigned operands with these active widths.
-    fn multiplier(&self, left: u32, right: u32) -> Cost;
+    /// A multiplier in DSPs that gives the low `width` bits of the product. Returns
+    /// `None` where technology mapping uses no DSP for it.
+    fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Cost>;
+
+    /// The delay of DSPs that multiply and add up their products in a cascade.
+    fn cascade(&self, dsps: Dsps) -> Picoseconds;
 }

@@ -1,4 +1,4 @@
-// RUN: opt --passes=strength-reduce,canonicalize,cse %s | FileCheck %s
+// RUN: opt --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @three(
 // CHECK: [[V0:%.+]] = comb.concat %false, %a, %false : i1, i4, i1
@@ -89,40 +89,6 @@ hw.module @minus_three(in %a : i4, out y : i4) {
   hw.output %0 : i4
 }
 
-// CHECK-LABEL: hw.module @factor_goes_to_the_input_of_a_chain(
-// CHECK: [[V0:%.+]] = comb.mul %a, %b : i4
-// CHECK-NEXT: [[V1:%.+]] = comb.extract %c from 0 : (i4) -> i2
-// CHECK-NEXT: [[V2:%.+]] = comb.concat [[V1]], %c0_i2 : i2, i2
-// CHECK-NEXT: [[V3:%.+]] = comb.add [[V2]], %c : i4
-// CHECK-NEXT: [[V4:%.+]] = comb.mul [[V0]], [[V3]] : i4
-// CHECK-NEXT: hw.output [[V0]], [[V4]] : i4, i4
-hw.module @factor_goes_to_the_input_of_a_chain(in %a : i4, in %b : i4, in %c : i4, out y : i4, out z : i4) {
-  %c5_i4 = hw.constant 5 : i4
-  %0 = comb.mul %a, %b : i4
-  %1 = comb.mul %0, %c, %c5_i4 : i4
-  hw.output %0, %1 : i4, i4
-}
-
-// CHECK-LABEL: hw.module @variables_only(
-// CHECK: [[V0:%.+]] = comb.mul %a, %b : i4
-// CHECK-NEXT: hw.output [[V0]] : i4
-hw.module @variables_only(in %a : i4, in %b : i4, out y : i4) {
-  %0 = comb.mul %a, %b : i4
-  hw.output %0 : i4
-}
-
-// CHECK-LABEL: hw.module @several_constants(
-// CHECK: [[V0:%.+]] = comb.extract %a from 0 : (i4) -> i3
-// CHECK-NEXT: [[V1:%.+]] = comb.concat [[V0]], %false : i3, i1
-// CHECK-NEXT: [[V2:%.+]] = comb.mul %b, [[V1]] : i4
-// CHECK-NEXT: hw.output [[V2]] : i4
-hw.module @several_constants(in %a : i4, in %b : i4, out y : i4) {
-  %c3_i4 = hw.constant 3 : i4
-  %c6_i4 = hw.constant 6 : i4
-  %0 = comb.mul %c3_i4, %a, %c6_i4, %b : i4
-  hw.output %0 : i4
-}
-
 // CHECK-LABEL: hw.module @zero(
 // CHECK: hw.output %c0_i4 : i4
 hw.module @zero(in %a : i4, out y : i4) {
@@ -149,4 +115,34 @@ hw.module @narrow_adders_in_a_wide_word(in %a : i8, out y : i28) {
   %0 = comb.concat %c0_i20, %a : i20, i8
   %1 = comb.mul %0, %c163_i28 : i28
   hw.output %1 : i28
+}
+
+// CHECK-LABEL: hw.module @signed(
+// CHECK: [[V0:%.+]] = comb.extract %a from 5 : (i6) -> i1
+// CHECK-NEXT: [[V1:%.+]] = comb.concat [[V0]], %a, %c0_i2 : i1, i6, i2
+// CHECK-NEXT: [[V2:%.+]] = comb.replicate [[V0]] : (i1) -> i3
+// CHECK-NEXT: [[V3:%.+]] = comb.concat [[V2]], %a : i3, i6
+// CHECK-NEXT: [[V4:%.+]] = comb.add [[V1]], [[V3]] : i9
+// CHECK-NEXT: [[V5:%.+]] = comb.extract [[V4]] from 8 : (i9) -> i1
+// CHECK-NEXT: [[V6:%.+]] = comb.concat [[V5]], [[V4]] : i1, i9
+// CHECK-NEXT: [[V7:%.+]] = comb.sub %c0_i10, [[V6]] : i10
+// CHECK-NEXT: [[V8:%.+]] = comb.extract [[V7]] from 9 : (i10) -> i1
+// CHECK-NEXT: [[V9:%.+]] = comb.replicate [[V8]] : (i1) -> i6
+// CHECK-NEXT: [[V10:%.+]] = comb.concat [[V9]], [[V7]] : i6, i10
+// CHECK-NEXT: hw.output [[V10]] : i16
+hw.module @signed(in %a : i6, out y : i16) {
+  %sign = comb.extract %a from 5 : (i6) -> i1
+  %signs = comb.replicate %sign : (i1) -> i10
+  %c-5_i16 = hw.constant -5 : i16
+  %0 = comb.concat %signs, %a : i10, i6
+  %1 = comb.mul %0, %c-5_i16 : i16
+  hw.output %1 : i16
+}
+
+// CHECK-LABEL: hw.module @slowest(
+// CHECK: [[V0:%.+]] = comb.mul %a, %b : i32
+// CHECK-NEXT: hw.output [[V0]] : i32
+hw.module @slowest(in %a : i32, in %b : i32, out y : i32) {
+  %0 = comb.mul %a, %b : i32
+  hw.output %0 : i32
 }

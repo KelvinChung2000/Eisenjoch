@@ -6,7 +6,7 @@ mod sum;
 
 use std::sync::Arc;
 
-use crate::pass::{NoFixedPoint, Pass};
+use crate::pass::{Pass, PassFailure};
 use crate::rewrite::rewrite_greedily;
 use crate::target::TargetCosts;
 use crate::view::HwModule;
@@ -17,6 +17,8 @@ pub(super) struct ArithCombine {
 }
 
 impl Pass for ArithCombine {
+    type Unit<'m> = HwModule<'m>;
+
     const NAME: &'static str = "arith-combine";
     const SUMMARY: &'static str =
         "Combine adders, multipliers and comparisons that can share logic";
@@ -25,7 +27,7 @@ impl Pass for ArithCombine {
         Self { costs }
     }
 
-    fn run(&self, module: HwModule<'_>) -> Result<(), NoFixedPoint> {
+    fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
         let costs = &*self.costs;
         rewrite_greedily(
             module,

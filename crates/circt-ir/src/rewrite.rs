@@ -10,7 +10,7 @@ use crate::ffi::{
     MlirRewriterBase, MlirStringRef, MlirType,
 };
 use crate::operation::{Operation, Value};
-use crate::pass::NoFixedPoint;
+use crate::pass::PassFailure;
 use crate::view::{
     code, HwModule, Memory, MemoryRead, MemoryWrite, Predicate, ReadUnderWrite, WriteUnderWrite,
 };
@@ -59,7 +59,7 @@ pub(crate) trait RewritePattern: Sync {
 pub(crate) fn rewrite_greedily(
     module: HwModule<'_>,
     patterns: &[&dyn RewritePattern],
-) -> Result<(), NoFixedPoint> {
+) -> Result<(), PassFailure> {
     let Operation { api, raw, .. } = module.operation();
     let callbacks = || MlirRewritePatternCallbacks {
         construct: None,
@@ -97,7 +97,10 @@ pub(crate) fn rewrite_greedily(
         (api.mlirFrozenRewritePatternSetDestroy)(set);
         status
     };
-    status.is_success().then_some(()).ok_or(NoFixedPoint)
+    status
+        .is_success()
+        .then_some(())
+        .ok_or(PassFailure::NoFixedPoint)
 }
 
 struct BoundPattern<'p> {
@@ -296,22 +299,40 @@ impl<'m> Rewriter<'m> {
         }
     }
 
-    /// The low `width` bits of `value`, with leading zeros where it has fewer.
-    pub(crate) fn resize(&self, value: Value<'m>, width: u32) -> Value<'m> {
+    /// Pads `value` with copies of its top bit up to `width`.
+    fn sign_extend(&self, value: Value<'m>, width: u32) -> Value<'m> {
+        let sign = self.extract(value, value.width(self.api) - 1, 1);
+        match width - value.width(self.api) {
+            0 => value,
+            1 => self.concat(&[sign, value]),
+            padding => self.concat(&[self.replicate(sign, padding), value]),
+        }
+    }
+
+    /// The low `width` bits of `value`, extended where it has fewer.
+    pub(crate) fn resize(&self, value: Value<'m>, width: u32, signed: bool) -> Value<'m> {
         if value.width(self.api) > width {
             self.extract(value, 0, width)
+        } else if signed {
+            self.sign_extend(value, width)
         } else {
             self.zero_extend(value, width)
         }
     }
 
     /// The low `width` bits of `value` times 2 to the power of `amount`.
-    pub(crate) fn shift_left(&self, value: Value<'m>, amount: u32, width: u32) -> Value<'m> {
+    pub(crate) fn shift_left(
+        &self,
+        value: Value<'m>,
+        amount: u32,
+        width: u32,
+        signed: bool,
+    ) -> Value<'m> {
         let zeros = |width| self.constant(width, &BigUint::ZERO);
         match (amount, width.saturating_sub(amount)) {
-            (0, _) => self.resize(value, width),
+            (0, _) => self.resize(value, width, signed),
             (_, 0) => zeros(width),
-            (_, kept) => self.concat(&[self.resize(value, kept), zeros(amount)]),
+            (_, kept) => self.concat(&[self.resize(value, kept, signed), zeros(amount)]),
         }
     }
 

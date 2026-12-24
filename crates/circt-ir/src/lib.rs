@@ -1,9 +1,13 @@
+mod accumulation;
 mod context;
+mod estimate;
 mod ffi;
 mod known_bits;
 mod operation;
+mod partial_products;
 mod pass;
 mod passes;
+mod product;
 mod residue;
 mod rewrite;
 mod shift_add;
@@ -18,7 +22,7 @@ pub use operation::{Location, Value};
 pub use pass::PassInfo;
 pub use passes::{DEFAULT_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
-pub use target::{Capacity, Cost, Dsps, Picoseconds, Sites, TargetCosts};
+pub use target::{Capacity, Cost, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
     MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,
@@ -61,6 +65,8 @@ pub enum Error {
         pipeline: String,
         diagnostics: String,
     },
+    #[error("A module instantiates itself. Remove the recursive instance.")]
+    RecursiveInstance,
     #[error("CIRCT cannot export the module to Verilog.\n{0}")]
     Export(String),
     #[error("{0}")]

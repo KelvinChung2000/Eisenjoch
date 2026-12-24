@@ -4,15 +4,16 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use crate::estimate;
 use crate::ffi::{
     collect_text, Api, Handle, MlirContext, MlirDiagnostic, MlirLogicalResult, MlirModule,
     MlirPassManager, MlirStringRef,
 };
 use crate::operation::{Location, Operation};
-use crate::pass::{split_pipeline, PipelineElement};
+use crate::pass::{split_pipeline, PipelineElement, Unit};
 use crate::residue::Residues;
-use crate::target::TargetCosts;
-use crate::view::{HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
+use crate::target::{Resources, TargetCosts};
+use crate::view::{Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
 use crate::{Circt, Error};
 
 const EXPORT_PIPELINE: &str = "lower-comb,lower-seq-firmem,\
@@ -216,6 +217,21 @@ impl Module<'_> {
 
     pub fn hw_modules(&self) -> impl Iterator<Item = HwModule<'_>> {
         self.raw.operation().body().map(HwModule::new)
+    }
+
+    /// Estimates what the design takes on the device of the context, where each
+    /// multiplication that can use DSPs does so.
+    pub fn resources(&self) -> Result<Resources, Error> {
+        let design = Design::new(self.raw.operation());
+        let counts = design
+            .instance_counts()
+            .map_err(|_| Error::RecursiveInstance)?;
+        Ok(counts
+            .into_iter()
+            .map(|(module, instances)| {
+                estimate::resources(&*self.context.costs, module) * instances
+            })
+            .sum())
     }
 
     pub fn to_text(&self) -> String {
