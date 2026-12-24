@@ -337,6 +337,7 @@ dependencies = [
  "log",
  "mimalloc",
  "ndarray",
+ "num-bigint",
  "petgraph",
  "pprof",
  "radsort",
@@ -362,6 +363,7 @@ name = "eisenjoch-python"
 version = "0.1.0"
 dependencies = [
  "eisenjoch",
+ "fasm-toolkit",
  "mimalloc",
  "pyo3",
  "rustc-hash",

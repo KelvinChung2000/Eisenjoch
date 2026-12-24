@@ -7,7 +7,7 @@ use eisenjoch::chipdb::{BelId, ChipDb, PipId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, Property};
-use eisenjoch::output::fasm::{fasm_features, FasmError, FasmFeature, FeatureSetting};
+use eisenjoch::output::fasm::{fasm_features, fasm_text, FasmError};
 use eisenjoch::router::net::bind_net_tree;
 use rstest::rstest;
 
@@ -77,36 +77,27 @@ fn routed_lut(ctx: &mut Context, param: Option<(&str, Property)>) -> CellId {
     lut
 }
 
-fn logic_feature(feature: &str, setting: FeatureSetting) -> FasmFeature {
-    FasmFeature {
-        tile: "T3_3".to_owned(),
-        feature: feature.to_owned(),
-        setting,
-    }
-}
-
 #[rstest]
-#[case::no_param(None, None)]
-#[case::vector(
-    Some(("INIT", Property::bit_vector("0110"))),
-    Some(("L0_LUT.INIT", FeatureSetting::Bits { lsb_first: vec![false, true, true, false] }))
-)]
-#[case::set_bit(Some(("FLAG", Property::bit_vector("1"))), Some(("L0_LUT.FLAG", FeatureSetting::Enabled)))]
-#[case::clear_bit(Some(("FLAG", Property::bit_vector("0"))), None)]
-#[case::enum_value(Some(("MODE", Property::string("FAST"))), Some(("L0_LUT.MODE.FAST", FeatureSetting::Enabled)))]
+#[case::no_param(None, "")]
+#[case::vector(Some(("INIT", Property::bit_vector("0110"))), "T3_3.L0_LUT.INIT[3:0] = 4'b110\n")]
+#[case::high_bit(Some(("INIT", Property::bit_vector("1000"))), "T3_3.L0_LUT.INIT[3:0] = 4'b1000\n")]
+#[case::zero(Some(("INIT", Property::bit_vector("0000"))), "T3_3.L0_LUT.INIT[3:0] = 4'b0\n")]
+#[case::set_bit(Some(("FLAG", Property::bit_vector("1"))), "T3_3.L0_LUT.FLAG\n")]
+#[case::clear_bit(Some(("FLAG", Property::bit_vector("0"))), "")]
+#[case::enum_value(Some(("MODE", Property::string("FAST"))), "T3_3.L0_LUT.MODE.FAST\n")]
 fn features_name_the_tile_pip_and_bel_from_the_fasm_section(
     #[case] param: Option<(&str, Property)>,
-    #[case] cell_feature: Option<(&str, FeatureSetting)>,
+    #[case] cell_feature: &str,
 ) {
     let mut ctx = example(|_| {});
     routed_lut(&mut ctx, param);
-    let mut expected: Vec<FasmFeature> = cell_feature
-        .into_iter()
-        .map(|(feature, setting)| logic_feature(feature, setting))
-        .collect();
-    expected.push(logic_feature("L0_O.L0_D", FeatureSetting::Enabled));
-    expected.sort_by(|a, b| a.feature.cmp(&b.feature));
-    assert_eq!(fasm_features(&ctx), Ok(expected));
+    let expected = format!("{cell_feature}T3_3.L0_O.L0_D\n");
+    assert_eq!(fasm_text(&ctx), Ok(expected));
+}
+
+#[test]
+fn design_without_features_is_one_newline() {
+    assert_eq!(fasm_text(&example(|_| {})), Ok("\n".to_owned()));
 }
 
 #[rstest]
@@ -144,8 +135,8 @@ fn a_pip_writes_each_feature_that_switches_it_on(
         change(routed_pip(section).as_mut().expect("the pip has names"));
     });
     routed_lut(&mut ctx, None);
-    let expected = (expected.iter()).map(|name| logic_feature(name, FeatureSetting::Enabled));
-    assert_eq!(fasm_features(&ctx), Ok(expected.collect()));
+    let expected = expected.iter().map(|name| format!("T3_3.{name}\n"));
+    assert_eq!(fasm_text(&ctx), Ok(expected.collect()));
 }
 
 #[rstest]
@@ -243,10 +234,9 @@ fn fabulous_features_follow_the_bitstream_spec_names(#[case] feature: &str) {
     let source = ctx.chipdb().pip_src_wire(pip);
     bind_net_tree(&mut ctx, net, source, [pip]).expect("wires are free");
     let features = fasm_features(&ctx).expect("features");
+    let feature = format!("X1Y1.{feature}");
     assert!(
-        features
-            .iter()
-            .any(|f| f.tile == "X1Y1" && f.feature == feature),
+        features.iter().any(|set| set.feature() == feature),
         "{feature} in {features:?}"
     );
 }
@@ -293,14 +283,7 @@ fn pseudo_pip_chain_is_one_feature_from_end_dst_to_start_src(
     #[case] feature: &str,
 ) {
     let ctx = cgra_chain(chain);
-    assert_eq!(
-        fasm_features(&ctx),
-        Ok(vec![FasmFeature {
-            tile: "T1_0".into(),
-            feature: feature.into(),
-            setting: FeatureSetting::Enabled,
-        }])
-    );
+    assert_eq!(fasm_text(&ctx), Ok(format!("T1_0.{feature}\n")));
 }
 
 #[test]
@@ -311,53 +294,6 @@ fn pseudo_pip_chain_end_without_start_is_rejected() {
         Err(FasmError::PseudoPipWithoutStart {
             pip: "X1Y0/out0_0_to_1_NextCycle[0]->c1.out0[0]".into(),
             net: "o".into(),
-        })
-    );
-}
-
-fn feature(tile: &str, name: &str, bits: Option<&[bool]>) -> eisenjoch::output::fasm::FasmFeature {
-    eisenjoch::output::fasm::FasmFeature {
-        tile: tile.into(),
-        feature: name.into(),
-        setting: match bits {
-            None => eisenjoch::output::fasm::FeatureSetting::Enabled,
-            Some(bits) => eisenjoch::output::fasm::FeatureSetting::Bits {
-                lsb_first: bits.to_vec(),
-            },
-        },
-    }
-}
-
-// The expected text is what fasm_toolkit's FasmBuilder writes for the same features, so
-// files from the Rust writer read back with fasm_toolkit.
-#[rstest]
-#[case::enabled(feature("X1Y1", "LC_O.N1BEG0", None), "X1Y1.LC_O.N1BEG0\n")]
-#[case::value(feature("X1Y1", "C.INIT", Some(&[true, false, true, false])), "X1Y1.C.INIT[3:0] = 4'b101\n")]
-#[case::one_bit(feature("X2Y1", "C.FF", Some(&[true])), "X2Y1.C.FF[0:0] = 1'b1\n")]
-#[case::zero(feature("X2Y1", "C.ZERO", Some(&[false, false, false])), "X2Y1.C.ZERO[2:0] = 3'b0\n")]
-#[case::high_bit(feature("X3Y1", "C.HIGH", Some(&[false, false, false, true])), "X3Y1.C.HIGH[3:0] = 4'b1000\n")]
-fn fasm_text_matches_fasm_toolkit(
-    #[case] feature: eisenjoch::output::fasm::FasmFeature,
-    #[case] text: &str,
-) {
-    assert_eq!(
-        eisenjoch::output::fasm::fasm_text(&[feature]).unwrap(),
-        text
-    );
-}
-
-#[test]
-fn fasm_text_of_no_features_is_one_newline() {
-    assert_eq!(eisenjoch::output::fasm::fasm_text(&[]).unwrap(), "\n");
-}
-
-#[test]
-fn fasm_text_rejects_a_value_of_no_bits() {
-    assert_eq!(
-        eisenjoch::output::fasm::fasm_text(&[feature("X1Y1", "C.INIT", Some(&[]))]),
-        Err(FasmError::EmptyValue {
-            tile: "X1Y1".into(),
-            feature: "C.INIT".into()
         })
     );
 }

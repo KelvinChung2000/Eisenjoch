@@ -3,8 +3,8 @@
 use pyo3::prelude::*;
 
 use ::eisenjoch::common::{ClockEdge, DelayT};
-use ::eisenjoch::output::fasm;
 use ::eisenjoch::sta::{BackAnnotation, DelayBounds};
+use fasm::SetFeature;
 
 /// Setup and hold summary over all clock domain pairs; `str()` gives the per-pair report.
 #[pyclass(name = "TimingReport")]
@@ -129,15 +129,15 @@ pub struct PyFasmFeature {
     pub bits: Option<Vec<bool>>,
 }
 
-impl From<fasm::FasmFeature> for PyFasmFeature {
-    fn from(feature: fasm::FasmFeature) -> Self {
+impl From<SetFeature> for PyFasmFeature {
+    fn from(set: SetFeature) -> Self {
+        let (tile, feature) = (set.feature())
+            .split_once('.')
+            .expect("the name of a feature starts with its tile");
         PyFasmFeature {
-            tile: feature.tile,
-            feature: feature.feature,
-            bits: match feature.setting {
-                fasm::FeatureSetting::Enabled => None,
-                fasm::FeatureSetting::Bits { lsb_first } => Some(lsb_first),
-            },
+            tile: tile.to_owned(),
+            feature: feature.to_owned(),
+            bits: (set.value()).map(|value| (0..set.width()).map(|n| value.bits.bit(n)).collect()),
         }
     }
 }

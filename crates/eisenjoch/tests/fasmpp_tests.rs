@@ -7,7 +7,7 @@ use eisenjoch::chipdb::{ChipDb, PseudoPip};
 use eisenjoch::context::Context;
 use eisenjoch::flow::{constrain_clocks, place, route, FlowOptions};
 use eisenjoch::frontend::parse_json;
-use eisenjoch::output::fasm::{fasm_features, fasm_text};
+use eisenjoch::output::fasm::fasm_text;
 use eisenjoch::output::fasmpp::{fasmpp_text, FasmppError};
 use eisenjoch::packer::{pack_default_with, PackOptions};
 use eisenjoch::router::net::{bind_net_tree, collect_routable_nets};
@@ -61,7 +61,7 @@ fn compiled_fasmpp_gives_the_features_of_the_fasm(
     let program = parse_program(&fasmpp, FileId::MAIN).expect("the text parses");
     let tree = fasm_device::evaluate(&program.into(), &device).expect("the program evaluates");
     let compiled = fasm_device::compile(&tree, &device).expect("the design compiles");
-    let features = fasm_text(&fasm_features(&ctx).expect("features")).expect("FASM");
+    let features = fasm_text(&ctx).expect("FASM");
     let written = fasm::parse(&features).expect("the FASM parses");
     assert_eq!(
         to_canonical_text(&compiled),

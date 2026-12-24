@@ -17,6 +17,7 @@ radsort = "0.1"
 regex = "1.13"
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 log = { workspace = true }
+num-bigint = "0.4.6"
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -12,7 +12,7 @@ use crate::common::DelayT;
 use crate::context::{fixup_lut_pairs, Context};
 use crate::live::{Cancelled, Live, LiveProgress};
 use crate::netlist::NetId;
-use crate::output::fasm::{fasm_features, fasm_section, fasm_text, FasmError};
+use crate::output::fasm::{fasm_section, fasm_text, FasmError};
 use crate::output::report_json::report_json;
 use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
@@ -335,7 +335,7 @@ pub fn write_outputs(
     }
     let accepted = options.allow_timing_failure || timing_failures(report).is_empty();
     if let Some(path) = options.fasm.as_ref().filter(|_| accepted) {
-        write(path, fasm_text(&fasm_features(ctx)?)?)?;
+        write(path, fasm_text(ctx)?)?;
     }
     Ok(())
 }

@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
+use fasm::{Address, Line, SetFeature, Value, ValueFormat};
+use num_bigint::BigUint;
 use regex::Regex;
 use rustc_hash::FxHashSet;
 use thiserror::Error;
@@ -11,19 +13,6 @@ use crate::chipdb::fasm_section::{FasmSection, Pip, PipKind, Tile, TileType};
 use crate::chipdb::{BelId, PipId, PseudoPip, UnknownPipFlags};
 use crate::context::Context;
 use crate::netlist::{CellInfo, NetInfo, Property};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FeatureSetting {
-    Enabled,
-    Bits { lsb_first: Vec<bool> },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FasmFeature {
-    pub tile: String,
-    pub feature: String,
-    pub setting: FeatureSetting,
-}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FasmError {
@@ -61,43 +50,6 @@ pub enum FasmError {
         param: String,
         bits: String,
     },
-    #[error("Feature {tile}.{feature} sets no bits, and FASM has no zero-width value.")]
-    EmptyValue { tile: String, feature: String },
-}
-
-/// `features` as FASM text, one feature per line, in the form `fasm_toolkit` writes.
-///
-/// An enabled feature is `tile.feature`; a value is `tile.feature[w-1:0] = w'b<bits>`, most
-/// significant set bit first. Fails on a value of no bits, which FASM cannot write.
-pub fn fasm_text(features: &[FasmFeature]) -> Result<String, FasmError> {
-    let mut text = String::new();
-    for feature in features {
-        text.push_str(&feature.tile);
-        text.push('.');
-        text.push_str(&feature.feature);
-        if let FeatureSetting::Bits { lsb_first } = &feature.setting {
-            let width = lsb_first.len();
-            if width == 0 {
-                return Err(FasmError::EmptyValue {
-                    tile: feature.tile.clone(),
-                    feature: feature.feature.clone(),
-                });
-            }
-            let value: String = lsb_first
-                .iter()
-                .rev()
-                .skip_while(|bit| !**bit)
-                .map(|&bit| if bit { '1' } else { '0' })
-                .collect();
-            let value = if value.is_empty() { "0" } else { &value };
-            text.push_str(&format!("[{}:0] = {width}'b{value}", width - 1));
-        }
-        text.push('\n');
-    }
-    if text.is_empty() {
-        text.push('\n');
-    }
-    Ok(text)
 }
 
 /// The FASM names of a chip database, by the tiles, pips and BELs of the database.
@@ -185,12 +137,19 @@ pub fn fasm_section(ctx: &Context) -> Result<&FasmSection, FasmError> {
     })
 }
 
-/// Features of every bound pip and every BEL-placed cell parameter, sorted by tile then feature.
+/// The routed design as FASM text, one feature per line. Fails as [`fasm_features`] does.
+pub fn fasm_text(ctx: &Context) -> Result<String, FasmError> {
+    let features = fasm_features(ctx)?;
+    Ok(fasm::to_text(features.into_iter().map(Line::from)))
+}
+
+/// Features of every bound pip and every BEL-placed cell parameter, sorted by name. A name starts
+/// with the tile.
 /// A FABulous pseudo-pip chain gives one feature, at its end pip. A region plug configures nothing.
 ///
 /// Fails when the FASM section does not name what the design uses, a chain is incomplete, a cell
 /// is unplaced or a parameter has no exact bits.
-pub fn fasm_features(ctx: &Context) -> Result<Vec<FasmFeature>, FasmError> {
+pub fn fasm_features(ctx: &Context) -> Result<Vec<SetFeature>, FasmError> {
     let names = FasmNames::of(ctx)?;
     let mut features = pip_features(ctx, &names)?;
     for (_, cell) in ctx
@@ -200,11 +159,11 @@ pub fn fasm_features(ctx: &Context) -> Result<Vec<FasmFeature>, FasmError> {
     {
         features.extend(cell_features(ctx, &names, cell)?);
     }
-    features.sort_by(|a, b| (&a.tile, &a.feature).cmp(&(&b.tile, &b.feature)));
+    features.sort_by(|a, b| a.feature().cmp(b.feature()));
     Ok(features)
 }
 
-fn pip_features(ctx: &Context, names: &FasmNames) -> Result<Vec<FasmFeature>, FasmError> {
+fn pip_features(ctx: &Context, names: &FasmNames) -> Result<Vec<SetFeature>, FasmError> {
     let mut features = Vec::new();
     for (_, net) in ctx.design.iter_alive_nets() {
         for pip in net.wires.values().filter_map(|binding| binding.pip) {
@@ -213,11 +172,9 @@ fn pip_features(ctx: &Context, names: &FasmNames) -> Result<Vec<FasmFeature>, Fa
                 PseudoPip::Start | PseudoPip::Mid => continue,
                 PseudoPip::End => vec![pseudo_pip_chain_feature(ctx, net, pip)?],
             };
-            features.extend(of_pip.into_iter().map(|feature| FasmFeature {
-                tile: names.tile(pip.tile()).name.clone(),
-                feature,
-                setting: FeatureSetting::Enabled,
-            }));
+            let tile = &names.tile(pip.tile()).name;
+            let of_pip = of_pip.into_iter();
+            features.extend(of_pip.map(|name| SetFeature::enabled(format!("{tile}.{name}"), None)));
         }
     }
     Ok(features)
@@ -274,7 +231,7 @@ pub(super) fn cell_features(
     ctx: &Context,
     names: &FasmNames,
     cell: &CellInfo,
-) -> Result<Vec<FasmFeature>, FasmError> {
+) -> Result<Vec<SetFeature>, FasmError> {
     let cell_name = ctx.name_of(cell.name);
     let bel = cell.bel.ok_or_else(|| FasmError::UnplacedCell {
         cell: cell_name.to_owned(),
@@ -283,26 +240,23 @@ pub(super) fn cell_features(
     let mut features = Vec::new();
     for (&param, value) in &cell.params {
         let param = ctx.name_of(param);
-        let Some((name, setting)) = parameter_feature(cell_name, param, value)? else {
+        let Some(setting) = parameter_feature(cell_name, param, value)? else {
             continue;
         };
         let prefix = (names.bel_prefix(bel)).ok_or_else(|| FasmError::BelWithoutPrefix {
             bel: bel_name(ctx, bel),
             cell: cell_name.to_owned(),
         })?;
-        let feature = format!("{prefix}.{name}");
-        if !names.has_feature(bel.tile(), &feature) {
+        let in_tile = format!("{prefix}.{}", setting.feature());
+        let feature = format!("{tile}.{in_tile}");
+        if !names.has_feature(bel.tile(), &in_tile) {
             return Err(FasmError::UnknownFeature {
                 cell: cell_name.to_owned(),
                 param: param.to_owned(),
-                feature: format!("{tile}.{feature}"),
+                feature,
             });
         }
-        features.push(FasmFeature {
-            tile: tile.clone(),
-            feature,
-            setting,
-        });
+        features.push(setting.renamed(feature));
     }
     Ok(features)
 }
@@ -312,7 +266,7 @@ fn parameter_feature(
     cell: &str,
     param: &str,
     value: &Property,
-) -> Result<Option<(String, FeatureSetting)>, FasmError> {
+) -> Result<Option<SetFeature>, FasmError> {
     let unsized_parameter = || FasmError::UnsizedParameter {
         cell: cell.to_owned(),
         param: param.to_owned(),
@@ -327,18 +281,22 @@ fn parameter_feature(
         Property::String(text) if is_undefined_bit_vector(text) => {
             return Err(undefined_bits(text));
         }
-        Property::String(text) => Some((format!("{param}.{text}"), FeatureSetting::Enabled)),
+        Property::String(text) => Some(SetFeature::enabled(format!("{param}.{text}"), None)),
         Property::BitVector(bits) if bits.is_empty() => return Err(unsized_parameter()),
         Property::BitVector(bits) if !bits.chars().all(|c| matches!(c, '0' | '1')) => {
             return Err(undefined_bits(bits));
         }
-        Property::BitVector(bits) if bits == "1" => {
-            Some((param.to_owned(), FeatureSetting::Enabled))
-        }
+        Property::BitVector(bits) if bits == "1" => Some(SetFeature::enabled(param, None)),
         Property::BitVector(bits) if bits == "0" => None,
         Property::BitVector(bits) => {
-            let lsb_first = bits.chars().rev().map(|bit| bit == '1').collect();
-            Some((param.to_owned(), FeatureSetting::Bits { lsb_first }))
+            let high = u32::try_from(bits.len() - 1).expect("a parameter has fewer than 2^32 bits");
+            let address = Address::range(high, 0).expect("no index is below 0");
+            let value = Value {
+                bits: BigUint::parse_bytes(bits.as_bytes(), 2).expect("each bit is 0 or 1"),
+                format: ValueFormat::Binary,
+            };
+            let feature = SetFeature::assigned(param, Some(address), value);
+            Some(feature.expect("the address has one index for each bit"))
         }
     })
 }

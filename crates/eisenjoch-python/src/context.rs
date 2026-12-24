@@ -642,11 +642,9 @@ impl PyContext {
 
     /// The routed design as FASM text, one feature per line.
     ///
-    /// Raises RuntimeError for the same reasons as `fasm_features`, or when a value has no bits.
+    /// Raises RuntimeError for the same reasons as `fasm_features`.
     fn fasm_text(&self) -> PyResult<String> {
-        fasm::fasm_features(&self.ctx)
-            .and_then(|features| fasm::fasm_text(&features))
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        fasm::fasm_text(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 
     /// The routed design as FASM++, which `fasm-toolkit compile` turns into the same features.

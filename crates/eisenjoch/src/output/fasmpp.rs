@@ -8,9 +8,7 @@ use fasm_device::{
 use log::warn;
 use thiserror::Error;
 
-use super::fasm::{
-    bel_name, cell_features, fasm_features, fasm_text, pip_name, FasmError, FasmNames,
-};
+use super::fasm::{bel_name, cell_features, fasm_features, pip_name, FasmError, FasmNames};
 use crate::chipdb::{PipId, PseudoPip, UnknownPipFlags};
 use crate::context::Context;
 use crate::netlist::{CellInfo, CellPin, NetInfo};
@@ -135,14 +133,12 @@ impl Writer<'_> {
     fn cell(&self, cell: &CellInfo) -> Result<PhysicalCell, FasmppError> {
         let site = self.site(cell)?;
         let mut features = cell_features(self.ctx, self.names, cell)?;
-        features.sort_by(|a, b| a.feature.cmp(&b.feature));
-        let lines = fasm::parse(&fasm_text(&features)?).expect("`fasm_text` writes FASM");
+        features.sort_by(|a, b| a.feature().cmp(b.feature()));
         Ok(PhysicalCell {
             name: self.ctx.name_of(cell.name).to_owned(),
             site,
-            lines: (lines.into_iter())
-                .filter_map(|line| line.set_feature)
-                .map(|feature| self.in_site(&feature, site, cell))
+            lines: (features.iter())
+                .map(|feature| self.in_site(feature, site, cell))
                 .collect::<Result<_, _>>()?,
         })
     }

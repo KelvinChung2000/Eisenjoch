@@ -6,7 +6,7 @@ use eisenjoch::chipdb::{ChipDb, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::NetId;
-use eisenjoch::output::fasm::{fasm_features, fasm_text};
+use eisenjoch::output::fasm::fasm_text;
 use eisenjoch::packer::passes::pack_constants;
 use eisenjoch::router::net::bind_net_tree;
 use eisenjoch::router::tie_off::{configure_unused_bel, tie_off, TieOffError};
@@ -133,7 +133,7 @@ fn configure_unused_bel_writes_its_features_into_the_fasm() {
 
     configure_unused_bel(&mut ctx, bel, &["AD_reg", "BD_reg"]).expect("the BEL is free");
 
-    let fasm = fasm_text(&fasm_features(&ctx).expect("FASM features")).expect("FASM text");
+    let fasm = fasm_text(&ctx).expect("FASM text");
     let lines: Vec<&str> = fasm
         .lines()
         .filter(|line| line.starts_with("X3Y14.A."))
