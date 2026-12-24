@@ -4,12 +4,12 @@
 //! only at specific locations, such as a CGRA macro or a carry chain, rejects
 //! a placement here that the router could never complete.
 
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Context, PinWireFault};
-use crate::chipdb::{BelId, WireId};
+use crate::chipdb::{BelId, NodeId, RoutingGraph, WireId};
 use crate::netlist::{CellPin, PortType};
 
 /// The routability rule of `isBelLocationValid` in the nextpnr FABulous uarch,
@@ -17,8 +17,55 @@ use crate::netlist::{CellPin, PortType};
 /// wire tied to its constant, as the routers start it.
 #[derive(Default)]
 pub struct Reachability {
+    hub: OnceLock<Hub>,
     paths: RwLock<FxHashMap<(WireId, WireId), bool>>,
     constants: RwLock<FxHashMap<i32, FxHashSet<WireId>>>,
+}
+
+/// One well-connected node. A source that reaches it and a sink that it reaches have a path,
+/// which settles most pairs of an island-style fabric without a search of their own.
+struct Hub {
+    reaches_it: Vec<bool>,
+    reached_from_it: Vec<bool>,
+}
+
+impl Hub {
+    fn new(graph: &RoutingGraph) -> Self {
+        let downhill = |node| graph.downhill(node).flat_map(|arcs| arcs.iter());
+        let uphill = |node| graph.uphill(node).flat_map(|arcs| arcs.iter());
+        let hub = (0..graph.nodes() as u32)
+            .map(NodeId::from_raw)
+            .max_by_key(|&node| downhill(node).count() * uphill(node).count());
+        Self {
+            reaches_it: marked(graph, hub, |node| uphill(node).map(|arc| arc.node)),
+            reached_from_it: marked(graph, hub, |node| downhill(node).map(|arc| arc.node)),
+        }
+    }
+
+    fn joins(&self, source: NodeId, sink: NodeId) -> bool {
+        self.reaches_it[source.index()] && self.reached_from_it[sink.index()]
+    }
+}
+
+/// For each node, whether `next` leads to it from `start`.
+fn marked<I: Iterator<Item = NodeId>>(
+    graph: &RoutingGraph,
+    start: Option<NodeId>,
+    next: impl Fn(NodeId) -> I,
+) -> Vec<bool> {
+    let mut marks = vec![false; graph.nodes()];
+    let mut stack = Vec::from_iter(start);
+    for node in &stack {
+        marks[node.index()] = true;
+    }
+    while let Some(node) = stack.pop() {
+        for node in next(node) {
+            if !std::mem::replace(&mut marks[node.index()], true) {
+                stack.push(node);
+            }
+        }
+    }
+    marks
 }
 
 impl Reachability {
@@ -91,6 +138,11 @@ impl Reachability {
     }
 
     fn has_signal_path(&self, ctx: &Context, source: WireId, sink: WireId) -> bool {
+        let graph = ctx.chipdb().routing_graph();
+        let hub = self.hub.get_or_init(|| Hub::new(graph));
+        if hub.joins(graph.node(source), graph.node(sink)) {
+            return true;
+        }
         let cached = self
             .paths
             .read()
@@ -152,4 +204,47 @@ fn search(ctx: &Context, source: WireId, sink: WireId) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use rstest::rstest;
+
+    use super::*;
+    use crate::chipdb::ChipDb;
+
+    #[rstest]
+    #[case::island_style("fabulous.bin")]
+    #[case::macro_fabric("fabulous_cgra.bin")]
+    fn each_pin_pair_has_a_path_when_a_search_finds_one(#[case] chipdb: &str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(chipdb);
+        let ctx = Context::new(ChipDb::load(&path).expect("the chipdb loads"));
+        let chipdb = ctx.chipdb();
+        let pins: BTreeSet<WireId> = chipdb
+            .bels()
+            .flat_map(|bel| {
+                let pins = chipdb.bel_info(bel).pins.get();
+                pins.iter()
+                    .map(move |pin| WireId::new(bel.tile(), pin.wire()))
+            })
+            .map(|wire| chipdb.canonical_wire(wire))
+            .collect();
+        let sample = |count| pins.iter().copied().step_by(pins.len().div_ceil(count));
+        let rule = Reachability::new();
+        let mut verdicts = [0, 0];
+        for source in sample(16) {
+            let reached = closure(&ctx, std::iter::once(source));
+            for sink in sample(200) {
+                let expected = reached.contains(&sink);
+                assert_eq!(rule.has_signal_path(&ctx, source, sink), expected);
+                verdicts[usize::from(expected)] += 1;
+            }
+        }
+        assert!(verdicts.iter().all(|&count| count > 0), "{verdicts:?}");
+    }
 }
