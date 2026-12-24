@@ -172,6 +172,7 @@ name = "circt-ir"
 version = "0.1.0"
 dependencies = [
  "libloading",
+ "num-bigint",
  "rstest",
  "tempfile",
  "thiserror 2.0.18",

@@ -6,6 +6,7 @@ description = "Word-level synthesis IR on CIRCT's hw, comb and seq dialects"
 
 [dependencies]
 libloading = "0.8"
+num-bigint = "0.4"
 thiserror = { workspace = true }
 
 [dev-dependencies]

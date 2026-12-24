@@ -11,6 +11,7 @@ use crate::ffi::{
 use crate::operation::{Location, Operation};
 use crate::pass::{split_pipeline, PipelineElement};
 use crate::residue::Residues;
+use crate::target::{TargetCosts, Xc7};
 use crate::view::{HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
 use crate::{Circt, Error};
 
@@ -70,10 +71,16 @@ pub struct Context<'c> {
     circt: &'c Circt,
     raw: MlirContext,
     diagnostics: Arc<Diagnostics>,
+    costs: Arc<dyn TargetCosts>,
 }
 
 impl<'c> Context<'c> {
+    /// A context whose passes optimise for an xc7a100t.
     pub fn new(circt: &'c Circt) -> Self {
+        Self::with_costs(circt, Arc::new(Xc7::default()))
+    }
+
+    pub fn with_costs(circt: &'c Circt, costs: Arc<dyn TargetCosts>) -> Self {
         let api = circt.api;
         let diagnostics = Arc::new(Diagnostics {
             api,
@@ -95,6 +102,7 @@ impl<'c> Context<'c> {
             circt,
             raw,
             diagnostics,
+            costs,
         }
     }
 
@@ -236,7 +244,7 @@ impl Module<'_> {
         for element in split_pipeline(pipeline) {
             let text = match element {
                 PipelineElement::Registered(info) => {
-                    info.append_to(api, passes);
+                    info.append_to(api, passes, Arc::clone(&self.context.costs));
                     continue;
                 }
                 PipelineElement::Mlir(text) => MlirStringRef::new(text),

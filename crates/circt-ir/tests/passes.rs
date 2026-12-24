@@ -41,3 +41,32 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
     module.run_passes(pipeline(&text)).unwrap();
     file_check(&case, &module.to_text());
 }
+
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
+fn combinational_pass_output_is_equivalent(
+    #[files("tests/passes/*/*.mlir")]
+    #[exclude("recover-memories|-sequential")]
+    case: PathBuf,
+) {
+    let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
+    let text = fs::read_to_string(&case).unwrap();
+    let context = Context::new(circt());
+    let mut module = context.parse(&text).unwrap();
+    module.run_passes(pipeline(&text)).unwrap();
+    let mut result = tempfile::NamedTempFile::new().unwrap();
+    result.write_all(module.to_text().as_bytes()).unwrap();
+
+    for hw in module.hw_modules() {
+        let name = hw.name();
+        let proof = Command::new(circt_root().join("bin/circt-lec"))
+            .args([case.as_path(), result.path()])
+            .args([format!("--c1={name}"), format!("--c2={name}")])
+            .arg(format!("--shared-libs={solver}"))
+            .output()
+            .unwrap();
+        let verdict = String::from_utf8_lossy(&proof.stdout);
+        let complaint = String::from_utf8_lossy(&proof.stderr);
+        assert_eq!(verdict.trim(), "c1 == c2", "@{name}\n{complaint}");
+    }
+}

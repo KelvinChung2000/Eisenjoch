@@ -40,6 +40,15 @@ impl<'m> Value<'m> {
         })
     }
 
+    pub(crate) fn has_one_use(self, api: &'static Api) -> bool {
+        self.users(api).count() == 1
+    }
+
+    /// The width of an integer value.
+    pub(crate) fn width(self, api: &Api) -> u32 {
+        unsafe { (api.mlirIntegerTypeGetWidth)(self.raw_type(api)) }
+    }
+
     pub(crate) fn raw_type(self, api: &Api) -> MlirType {
         unsafe { (api.mlirValueGetType)(self.0) }
     }
@@ -102,6 +111,12 @@ pub(crate) struct Operation<'m> {
     pub(crate) module: PhantomData<&'m ()>,
 }
 
+impl PartialEq for Operation<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
 impl<'m> Operation<'m> {
     /// # Safety
     /// The op must stay alive for `'m`.
@@ -159,6 +174,12 @@ impl<'m> Operation<'m> {
     pub(crate) fn attribute(self, name: &str) -> Option<MlirAttribute> {
         unsafe { (self.api.mlirOperationGetAttributeByName)(self.raw, MlirStringRef::new(name)) }
             .non_null()
+    }
+
+    pub(crate) fn set_attribute(self, name: &str, value: MlirAttribute) {
+        unsafe {
+            (self.api.mlirOperationSetAttributeByName)(self.raw, MlirStringRef::new(name), value)
+        };
     }
 
     pub(crate) fn required(self, name: &str) -> MlirAttribute {

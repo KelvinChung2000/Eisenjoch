@@ -1,10 +1,12 @@
 mod context;
 mod ffi;
+mod known_bits;
 mod operation;
 mod pass;
 mod passes;
 mod residue;
 mod rewrite;
+mod target;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -14,6 +16,7 @@ pub use operation::{Location, Value};
 pub use pass::PassInfo;
 pub use passes::PASSES;
 pub use residue::{Residue, ResidueCause, Residues};
+pub use target::{Cost, TargetCosts, Xc7};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
     MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,

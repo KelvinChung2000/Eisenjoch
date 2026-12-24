@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
-use crate::pass::Pass;
+use crate::pass::{NoFixedPoint, Pass};
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::target::TargetCosts;
 use crate::view::{
     HwModule, Memory, MemoryRead, MemoryWrite, OpKind, ReadUnderWrite, Register, Type,
     WriteUnderWrite,
@@ -11,14 +13,18 @@ use crate::view::{
 
 const MAX_EXPANSIONS_PER_NODE: usize = 4;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct RecoverMemories;
 
 impl Pass for RecoverMemories {
     const NAME: &'static str = "recover-memories";
     const SUMMARY: &'static str = "Turn array registers that behave as RAMs into memories";
 
-    fn run(&self, module: HwModule<'_>) {
+    fn new(_: Arc<dyn TargetCosts>) -> Self {
+        Self
+    }
+
+    fn run(&self, module: HwModule<'_>) -> Result<(), NoFixedPoint> {
         let registers: Vec<_> = module
             .operation()
             .body()
@@ -29,6 +35,7 @@ impl Pass for RecoverMemories {
                 ram.rewrite(rewriter);
             }
         });
+        Ok(())
     }
 }
 

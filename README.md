@@ -74,12 +74,13 @@ export CIRCT_ROOT="$PWD/build/circt"
 ```
 
 The example imports a design and prints the Verilog that CIRCT exports. The
-ignored tests do the same for the VTR designs in `benchmark/verilog`.
+ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
+prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
 
 ```sh
 cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
   diffeq_paj_convert benchmark/verilog/diffeq1.v
-cargo test -p circt-ir -- --include-ignored
+Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
 ```
 
 `opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline

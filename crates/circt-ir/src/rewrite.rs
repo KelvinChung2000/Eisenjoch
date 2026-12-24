@@ -1,20 +1,136 @@
+use std::ffi::{c_uint, c_void};
 use std::marker::PhantomData;
 use std::ptr;
 
+use num_bigint::BigUint;
+
 use crate::ffi::{
-    Api, Handle, MlirAttribute, MlirContext, MlirLocation, MlirNamedAttribute, MlirRewriterBase,
-    MlirStringRef, MlirType,
+    Api, Handle, MlirAttribute, MlirContext, MlirLocation, MlirLogicalResult, MlirNamedAttribute,
+    MlirOperation, MlirPatternRewriter, MlirRewritePattern, MlirRewritePatternCallbacks,
+    MlirRewriterBase, MlirStringRef, MlirType,
 };
 use crate::operation::{Operation, Value};
-use crate::view::{HwModule, Memory, MemoryRead, MemoryWrite, ReadUnderWrite, WriteUnderWrite};
+use crate::pass::NoFixedPoint;
+use crate::view::{
+    code, HwModule, Memory, MemoryRead, MemoryWrite, Predicate, ReadUnderWrite, WriteUnderWrite,
+};
 
-/// The one way to create, replace and erase ops. New ops go before the anchor
-/// and carry the location of the op that they come from.
+const TWO_STATE: &str = "twoState";
+const NAME_HINT: &str = "sv.namehint";
+
+#[derive(Clone, Copy)]
+pub(crate) enum Root {
+    Add,
+    Sub,
+    Mux,
+}
+
+impl Root {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Add => "comb.add",
+            Self::Sub => "comb.sub",
+            Self::Mux => "comb.mux",
+        }
+    }
+}
+
+/// An op with one result, and the value that takes over all uses of that result.
+pub(crate) struct Replacement<'m> {
+    pub(crate) operation: Operation<'m>,
+    pub(crate) value: Value<'m>,
+}
+
+/// A rewrite that MLIR's greedy driver tries on each op of the kinds in `roots`.
+pub(crate) trait RewritePattern: Sync {
+    fn roots(&self) -> &'static [Root];
+
+    /// Returns `None` where the pattern does not match, before it makes any op.
+    fn rewrite<'m>(
+        &self,
+        root: Operation<'m>,
+        rewriter: &mut Rewriter<'m>,
+    ) -> Option<Vec<Replacement<'m>>>;
+}
+
+/// Applies the patterns and CIRCT's folds until none of them matches.
+pub(crate) fn rewrite_greedily(
+    module: HwModule<'_>,
+    patterns: &[&dyn RewritePattern],
+) -> Result<(), NoFixedPoint> {
+    let Operation { api, raw, .. } = module.operation();
+    let callbacks = || MlirRewritePatternCallbacks {
+        construct: None,
+        destruct: None,
+        match_and_rewrite,
+    };
+    let bound: Vec<_> = patterns
+        .iter()
+        .map(|pattern| BoundPattern {
+            api,
+            pattern: *pattern,
+        })
+        .collect();
+    let status = unsafe {
+        let context = (api.mlirOperationGetContext)(raw);
+        let set = (api.mlirRewritePatternSetCreate)(context);
+        for pattern in &bound {
+            for root in pattern.pattern.roots() {
+                let pattern = (api.mlirOpRewritePatternCreate)(
+                    MlirStringRef::new(root.name()),
+                    1,
+                    context,
+                    callbacks(),
+                    ptr::from_ref(pattern).cast_mut().cast(),
+                    0,
+                    ptr::null(),
+                );
+                (api.mlirRewritePatternSetAdd)(set, pattern);
+            }
+        }
+        let set = (api.mlirFreezeRewritePattern)(set);
+        let config = (api.mlirGreedyRewriteDriverConfigCreate)();
+        let status = (api.mlirApplyPatternsAndFoldGreedilyWithOp)(raw, set, config);
+        (api.mlirGreedyRewriteDriverConfigDestroy)(config);
+        (api.mlirFrozenRewritePatternSetDestroy)(set);
+        status
+    };
+    status.is_success().then_some(()).ok_or(NoFixedPoint)
+}
+
+struct BoundPattern<'p> {
+    api: &'static Api,
+    pattern: &'p dyn RewritePattern,
+}
+
+extern "C" fn match_and_rewrite(
+    _: MlirRewritePattern,
+    root: MlirOperation,
+    rewriter: MlirPatternRewriter,
+    pattern: *mut c_void,
+) -> MlirLogicalResult {
+    let BoundPattern { api, pattern } = unsafe { &*pattern.cast::<BoundPattern<'_>>() };
+    let root = unsafe { Operation::from_raw(api, root) };
+    let raw = unsafe { (api.mlirPatternRewriterAsBase)(rewriter) };
+    let mut rewriter = Rewriter::new(root, raw);
+    let Some(replacements) = pattern.rewrite(root, &mut rewriter) else {
+        return MlirLogicalResult::FAILURE;
+    };
+    for Replacement { operation, value } in replacements {
+        unsafe { rewriter.replace(operation, value) };
+    }
+    MlirLogicalResult::SUCCESS
+}
+
+/// The one way to create, replace and erase ops. New ops go before the anchor.
+/// They carry the locations of the ops that they come from, and `bin` if all of
+/// those carry it.
 pub(crate) struct Rewriter<'m> {
     api: &'static Api,
     raw: MlirRewriterBase,
     context: MlirContext,
     location: MlirLocation,
+    two_state: bool,
     module: PhantomData<&'m ()>,
 }
 
@@ -22,25 +138,61 @@ pub(crate) fn rewrite_module<'m>(module: HwModule<'m>, rewrite: impl FnOnce(&mut
     let operation = module.operation();
     let api = operation.api;
     let raw = unsafe { (api.mlirIRRewriterCreateFromOp)(operation.raw) };
-    rewrite(&mut Rewriter {
-        api,
-        raw,
-        context: unsafe { (api.mlirOperationGetContext)(operation.raw) },
-        location: operation.raw_location(),
-        module: PhantomData,
-    });
+    rewrite(&mut Rewriter::new(operation, raw));
     unsafe { (api.mlirIRRewriterDestroy)(raw) };
 }
 
 impl<'m> Rewriter<'m> {
-    pub(crate) fn insert_before(&mut self, anchor: Operation<'m>, origin: Operation<'m>) {
-        unsafe { (self.api.mlirRewriterBaseSetInsertionPointBefore)(self.raw, anchor.raw) };
-        self.location = origin.raw_location();
+    fn new(origin: Operation<'m>, raw: MlirRewriterBase) -> Self {
+        let api = origin.api;
+        Self {
+            api,
+            raw,
+            context: unsafe { (api.mlirOperationGetContext)(origin.raw) },
+            location: origin.raw_location(),
+            two_state: origin.attribute(TWO_STATE).is_some(),
+            module: PhantomData,
+        }
     }
 
+    pub(crate) fn api(&self) -> &'static Api {
+        self.api
+    }
+
+    pub(crate) fn insert_before(&mut self, anchor: Operation<'m>, origin: Operation<'m>) {
+        unsafe { (self.api.mlirRewriterBaseSetInsertionPointBefore)(self.raw, anchor.raw) };
+        self.derive_from(&[origin]);
+    }
+
+    /// Gives the ops that follow the locations and the `bin` flag of `origins`.
+    pub(crate) fn derive_from(&mut self, origins: &[Operation<'m>]) {
+        let locations: Vec<_> = origins.iter().map(|origin| origin.raw_location()).collect();
+        self.location = unsafe {
+            (self.api.mlirLocationFusedGet)(
+                self.context,
+                locations.len() as isize,
+                locations.as_ptr(),
+                MlirAttribute::NULL,
+            )
+        };
+        self.two_state = origins
+            .iter()
+            .all(|origin| origin.attribute(TWO_STATE).is_some());
+    }
+
+    /// Replaces the result of `operation`, which passes its name hint on.
+    ///
     /// # Safety
     /// No copy of `operation` or of its result may be used again.
     pub(crate) unsafe fn replace(&mut self, operation: Operation<'m>, value: Value<'m>) {
+        if let (Some(hint), Some(source)) = (
+            operation.attribute(NAME_HINT),
+            value.defining_operation(self.api),
+        ) {
+            if source.attribute(NAME_HINT).is_none() {
+                source.set_attribute(NAME_HINT, hint);
+            }
+        }
         unsafe {
             (self.api.mlirRewriterBaseReplaceOpWithValues)(self.raw, operation.raw, 1, &value.0)
         };
@@ -52,14 +204,112 @@ impl<'m> Rewriter<'m> {
         unsafe { (self.api.mlirRewriterBaseEraseOp)(self.raw, operation.raw) };
     }
 
-    pub(crate) fn not(&self, value: Value<'m>) -> Value<'m> {
-        let ones = self.integer(1, 1);
-        let ones = self.value("hw.constant", &[], self.integer_type(1), &[("value", ones)]);
-        self.value("comb.xor", &[value, ones], self.integer_type(1), &[])
+    /// The constant `value` modulo 2 to the power of `width`.
+    pub(crate) fn constant(&self, width: u32, value: &BigUint) -> Value<'m> {
+        let mut words = (value % (BigUint::from(1_u8) << width)).to_u64_digits();
+        words.resize(width.div_ceil(64).max(1) as usize, 0);
+        let ty = self.integer_type(width);
+        let value = unsafe {
+            (self.api.mlirIntegerAttrGetFromWords)(ty, words.len() as c_uint, words.as_ptr())
+        };
+        self.value("hw.constant", &[], ty, &[("value", value)])
+    }
+
+    pub(crate) fn add(&self, values: &[Value<'m>]) -> Value<'m> {
+        self.variadic("comb.add", values)
+    }
+
+    pub(crate) fn mul(&self, values: &[Value<'m>]) -> Value<'m> {
+        self.variadic("comb.mul", values)
     }
 
     pub(crate) fn and(&self, values: &[Value<'m>]) -> Value<'m> {
-        self.value("comb.and", values, values[0].raw_type(self.api), &[])
+        self.variadic("comb.and", values)
+    }
+
+    pub(crate) fn or(&self, values: &[Value<'m>]) -> Value<'m> {
+        self.variadic("comb.or", values)
+    }
+
+    pub(crate) fn xor(&self, values: &[Value<'m>]) -> Value<'m> {
+        self.variadic("comb.xor", values)
+    }
+
+    pub(crate) fn sub(&self, left: Value<'m>, right: Value<'m>) -> Value<'m> {
+        self.comb("comb.sub", &[left, right], left.raw_type(self.api))
+    }
+
+    pub(crate) fn shl(&self, value: Value<'m>, amount: Value<'m>) -> Value<'m> {
+        self.comb("comb.shl", &[value, amount], value.raw_type(self.api))
+    }
+
+    pub(crate) fn mux(
+        &self,
+        select: Value<'m>,
+        when_true: Value<'m>,
+        when_false: Value<'m>,
+    ) -> Value<'m> {
+        let ty = when_true.raw_type(self.api);
+        self.comb("comb.mux", &[select, when_true, when_false], ty)
+    }
+
+    pub(crate) fn compare(
+        &self,
+        predicate: Predicate,
+        left: Value<'m>,
+        right: Value<'m>,
+    ) -> Value<'m> {
+        let mut attributes = vec![("predicate", self.integer(64, predicate.code()))];
+        attributes.extend(self.two_state());
+        let ty = self.integer_type(1);
+        self.value("comb.icmp", &[left, right], ty, &attributes)
+    }
+
+    /// The complement of a single bit.
+    pub(crate) fn not(&self, bit: Value<'m>) -> Value<'m> {
+        self.xor(&[bit, self.constant(1, &BigUint::from(1_u8))])
+    }
+
+    pub(crate) fn extract(&self, value: Value<'m>, low_bit: u32, width: u32) -> Value<'m> {
+        let low_bit = self.integer(32, low_bit.into());
+        let ty = self.integer_type(width);
+        self.value("comb.extract", &[value], ty, &[("lowBit", low_bit)])
+    }
+
+    pub(crate) fn replicate(&self, bit: Value<'m>, width: u32) -> Value<'m> {
+        self.value("comb.replicate", &[bit], self.integer_type(width), &[])
+    }
+
+    /// Pads `value` with leading zeros up to `width`.
+    pub(crate) fn zero_extend(&self, value: Value<'m>, width: u32) -> Value<'m> {
+        let padding = width - value.width(self.api);
+        if padding == 0 {
+            return value;
+        }
+        let zeros = self.constant(padding, &BigUint::ZERO);
+        self.value(
+            "comb.concat",
+            &[zeros, value],
+            self.integer_type(width),
+            &[],
+        )
+    }
+
+    fn variadic(&self, name: &str, values: &[Value<'m>]) -> Value<'m> {
+        self.comb(name, values, values[0].raw_type(self.api))
+    }
+
+    fn comb(&self, name: &str, operands: &[Value<'m>], ty: MlirType) -> Value<'m> {
+        let attributes: Vec<_> = self.two_state().into_iter().collect();
+        self.value(name, operands, ty, &attributes)
+    }
+
+    fn two_state(&self) -> Option<(&'static str, MlirAttribute)> {
+        self.two_state.then(|| {
+            (TWO_STATE, unsafe {
+                (self.api.mlirUnitAttrGet)(self.context)
+            })
+        })
     }
 
     pub(crate) fn memory(&self, memory: &Memory<'_>) -> Value<'m> {
@@ -175,11 +425,4 @@ impl<'m> Rewriter<'m> {
     fn segment_sizes<const N: usize>(&self, sizes: [i32; N]) -> MlirAttribute {
         unsafe { (self.api.mlirDenseI32ArrayGet)(self.context, N as isize, sizes.as_ptr()) }
     }
-}
-
-fn code<T: PartialEq>(by_code: &[T], value: T) -> i64 {
-    by_code
-        .iter()
-        .position(|candidate| *candidate == value)
-        .expect("every variant has a CIRCT code") as i64
 }

@@ -8,6 +8,8 @@ use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
 use crate::Error;
 
 pub(crate) trait Handle: Copy {
+    const NULL: Self;
+
     fn is_null(self) -> bool;
 
     fn non_null(self) -> Option<Self> {
@@ -23,6 +25,8 @@ macro_rules! handles {
             pub(crate) struct $name(*const c_void);
 
             impl Handle for $name {
+                const NULL: Self = Self(ptr::null());
+
                 fn is_null(self) -> bool {
                     self.0.is_null()
                 }
@@ -33,9 +37,10 @@ macro_rules! handles {
 
 handles! {
     MlirAttribute MlirBlock MlirContext MlirDiagnostic MlirDialect MlirDialectHandle
-    MlirExternalPass MlirIdentifier MlirLocation MlirModule MlirOpOperand MlirOpPassManager
-    MlirOperation MlirPass MlirPassManager MlirRegion MlirRewriterBase MlirType MlirTypeID
-    MlirValue
+    MlirExternalPass MlirFrozenRewritePatternSet MlirGreedyRewriteDriverConfig MlirIdentifier
+    MlirLocation MlirModule MlirOpOperand MlirOpPassManager MlirOperation MlirPass
+    MlirPassManager MlirPatternRewriter MlirRegion MlirRewritePattern MlirRewritePatternSet
+    MlirRewriterBase MlirType MlirTypeID MlirValue
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +80,7 @@ pub(crate) struct MlirLogicalResult(i8);
 
 impl MlirLogicalResult {
     pub(crate) const SUCCESS: Self = Self(1);
+    pub(crate) const FAILURE: Self = Self(0);
 
     pub(crate) fn is_success(self) -> bool {
         self.0 != 0
@@ -114,6 +120,18 @@ pub(crate) struct MlirExternalPassCallbacks {
 }
 
 #[repr(C)]
+pub(crate) struct MlirRewritePatternCallbacks {
+    pub(crate) construct: Option<extern "C" fn(*mut c_void)>,
+    pub(crate) destruct: Option<extern "C" fn(*mut c_void)>,
+    pub(crate) match_and_rewrite: extern "C" fn(
+        MlirRewritePattern,
+        MlirOperation,
+        MlirPatternRewriter,
+        *mut c_void,
+    ) -> MlirLogicalResult,
+}
+
+#[repr(C)]
 pub(crate) struct HWModulePort {
     pub(crate) name: MlirAttribute,
     pub(crate) ty: MlirType,
@@ -125,8 +143,8 @@ impl HWModulePort {
     pub(crate) const OUTPUT: c_uint = 1;
 
     pub(crate) const EMPTY: Self = Self {
-        name: MlirAttribute(ptr::null()),
-        ty: MlirType(ptr::null()),
+        name: MlirAttribute::NULL,
+        ty: MlirType::NULL,
         direction: Self::INPUT,
     };
 }
@@ -209,9 +227,12 @@ c_api! {
         fn mlirDiagnosticGetNumNotes(MlirDiagnostic) -> isize;
         fn mlirDiagnosticPrint(MlirDiagnostic, StringCallback, *mut c_void);
         fn mlirDialectHandleLoadDialect(MlirDialectHandle, MlirContext) -> MlirDialect;
+        fn mlirEmitError(MlirLocation, *const c_char);
+        fn mlirExternalPassSignalFailure(MlirExternalPass);
         fn mlirIdentifierGet(MlirContext, MlirStringRef) -> MlirIdentifier;
         fn mlirIdentifierStr(MlirIdentifier) -> MlirStringRef;
         fn mlirIntegerAttrGet(MlirType, i64) -> MlirAttribute;
+        fn mlirIntegerAttrGetFromWords(MlirType, c_uint, *const u64) -> MlirAttribute;
         fn mlirIntegerAttrGetValueBitWidth(MlirAttribute) -> c_uint;
         fn mlirIntegerAttrGetValueNumWords(MlirAttribute) -> c_uint;
         fn mlirIntegerAttrGetValueWords(MlirAttribute, *mut u64);
@@ -221,6 +242,12 @@ c_api! {
         fn mlirLocationFileLineColRangeGetFilename(MlirLocation) -> MlirIdentifier;
         fn mlirLocationFileLineColRangeGetStartColumn(MlirLocation) -> c_int;
         fn mlirLocationFileLineColRangeGetStartLine(MlirLocation) -> c_int;
+        fn mlirLocationFusedGet(
+            MlirContext,
+            isize,
+            *const MlirLocation,
+            MlirAttribute
+        ) -> MlirLocation;
         fn mlirLocationFusedGetLocations(MlirLocation, *mut MlirLocation);
         fn mlirLocationFusedGetNumLocations(MlirLocation) -> c_uint;
         fn mlirLocationIsACallSite(MlirLocation) -> bool;
@@ -258,6 +285,7 @@ c_api! {
         fn mlirOperationGetResult(MlirOperation, isize) -> MlirValue;
         fn mlirOperationGetSuccessor(MlirOperation, isize) -> MlirBlock;
         fn mlirOperationPrint(MlirOperation, StringCallback, *mut c_void);
+        fn mlirOperationSetAttributeByName(MlirOperation, MlirStringRef, MlirAttribute);
         fn mlirOperationSetOperand(MlirOperation, isize, MlirValue);
         fn mlirOperationSetOperands(MlirOperation, isize, *const MlirValue);
         fn mlirOperationStateAddAttributes(*mut MlirOperationState, isize, *const MlirNamedAttribute);
@@ -275,15 +303,37 @@ c_api! {
         fn mlirTypeAttrGetValue(MlirAttribute) -> MlirType;
         fn mlirTypeIDCreate(*const c_void) -> MlirTypeID;
         fn mlirTypeIsAInteger(MlirType) -> bool;
+        fn mlirUnitAttrGet(MlirContext) -> MlirAttribute;
         fn mlirValueGetFirstUse(MlirValue) -> MlirOpOperand;
         fn mlirValueGetLocation(MlirValue) -> MlirLocation;
         fn mlirValueGetType(MlirValue) -> MlirType;
         fn mlirValueIsAOpResult(MlirValue) -> bool;
     }
     MLIRCAPITransforms {
+        fn mlirApplyPatternsAndFoldGreedilyWithOp(
+            MlirOperation,
+            MlirFrozenRewritePatternSet,
+            MlirGreedyRewriteDriverConfig
+        ) -> MlirLogicalResult;
+        fn mlirFreezeRewritePattern(MlirRewritePatternSet) -> MlirFrozenRewritePatternSet;
+        fn mlirFrozenRewritePatternSetDestroy(MlirFrozenRewritePatternSet);
+        fn mlirGreedyRewriteDriverConfigCreate() -> MlirGreedyRewriteDriverConfig;
+        fn mlirGreedyRewriteDriverConfigDestroy(MlirGreedyRewriteDriverConfig);
         fn mlirIRRewriterCreateFromOp(MlirOperation) -> MlirRewriterBase;
         fn mlirIRRewriterDestroy(MlirRewriterBase);
+        fn mlirOpRewritePatternCreate(
+            MlirStringRef,
+            c_uint,
+            MlirContext,
+            MlirRewritePatternCallbacks,
+            *mut c_void,
+            usize,
+            *const MlirStringRef
+        ) -> MlirRewritePattern;
+        fn mlirPatternRewriterAsBase(MlirPatternRewriter) -> MlirRewriterBase;
         fn mlirRegisterTransformsPasses();
+        fn mlirRewritePatternSetAdd(MlirRewritePatternSet, MlirRewritePattern);
+        fn mlirRewritePatternSetCreate(MlirContext) -> MlirRewritePatternSet;
         fn mlirRewriterBaseEraseOp(MlirRewriterBase, MlirOperation);
         fn mlirRewriterBaseInsert(MlirRewriterBase, MlirOperation) -> MlirOperation;
         fn mlirRewriterBaseReplaceOpWithValues(MlirRewriterBase, MlirOperation, isize, *const MlirValue);

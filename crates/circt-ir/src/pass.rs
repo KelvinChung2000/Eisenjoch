@@ -1,5 +1,6 @@
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::ptr;
+use std::sync::Arc;
 
 use crate::ffi::{
     Api, MlirContext, MlirExternalPass, MlirExternalPassCallbacks, MlirLogicalResult,
@@ -7,15 +8,26 @@ use crate::ffi::{
 };
 use crate::operation::Operation;
 use crate::passes::PASSES;
+use crate::target::TargetCosts;
 use crate::view::HwModule;
 
 /// A transformation of one hw module. MLIR clones the pass and runs the clones
 /// on several modules in parallel.
-pub(crate) trait Pass: Clone + Default + Send + Sync {
+pub(crate) trait Pass: Clone + Send + Sync {
     const NAME: &'static str;
     const SUMMARY: &'static str;
 
-    fn run(&self, module: HwModule<'_>);
+    fn new(costs: Arc<dyn TargetCosts>) -> Self;
+
+    fn run(&self, module: HwModule<'_>) -> Result<(), NoFixedPoint>;
+}
+
+/// The patterns of a pass still change the module after the last iteration.
+pub(crate) struct NoFixedPoint;
+
+impl NoFixedPoint {
+    const MESSAGE: &'static CStr =
+        c"The rewrite patterns do not reach a fixed point. Report the design as a bug in circt-ir.";
 }
 
 /// A pass that [`Module::run_passes`](crate::Module::run_passes) accepts by its
@@ -23,7 +35,7 @@ pub(crate) trait Pass: Clone + Default + Send + Sync {
 pub struct PassInfo {
     pub name: &'static str,
     pub summary: &'static str,
-    append: fn(&'static PassInfo, &'static Api, MlirOpPassManager),
+    append: fn(&'static PassInfo, &'static Api, MlirOpPassManager, Arc<dyn TargetCosts>),
 }
 
 impl PassInfo {
@@ -35,15 +47,25 @@ impl PassInfo {
         }
     }
 
-    pub(crate) fn append_to(&'static self, api: &'static Api, manager: MlirOpPassManager) {
-        (self.append)(self, api, manager);
+    pub(crate) fn append_to(
+        &'static self,
+        api: &'static Api,
+        manager: MlirOpPassManager,
+        costs: Arc<dyn TargetCosts>,
+    ) {
+        (self.append)(self, api, manager, costs);
     }
 }
 
-fn append<P: Pass>(info: &'static PassInfo, api: &'static Api, manager: MlirOpPassManager) {
+fn append<P: Pass>(
+    info: &'static PassInfo,
+    api: &'static Api,
+    manager: MlirOpPassManager,
+    costs: Arc<dyn TargetCosts>,
+) {
     let instance = Box::new(Instance {
         api,
-        pass: P::default(),
+        pass: P::new(costs),
     });
     let anchor = MlirStringRef::new(HwModule::OP);
     unsafe {
@@ -89,10 +111,15 @@ impl<P: Pass> Instance<P> {
         Box::into_raw(Box::new(instance.clone())).cast()
     }
 
-    extern "C" fn run(operation: MlirOperation, _: MlirExternalPass, instance: *mut c_void) {
-        let instance = unsafe { &*instance.cast::<Self>() };
-        let module = unsafe { Operation::from_raw(instance.api, operation) };
-        instance.pass.run(HwModule::new(module));
+    extern "C" fn run(operation: MlirOperation, pass: MlirExternalPass, instance: *mut c_void) {
+        let Self { api, pass: rust } = unsafe { &*instance.cast::<Self>() };
+        let module = unsafe { Operation::from_raw(api, operation) };
+        if let Err(NoFixedPoint) = rust.run(HwModule::new(module)) {
+            unsafe {
+                (api.mlirEmitError)(module.raw_location(), NoFixedPoint::MESSAGE.as_ptr());
+                (api.mlirExternalPassSignalFailure)(pass);
+            }
+        }
     }
 }
 

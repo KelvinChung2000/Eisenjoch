@@ -1,5 +1,7 @@
 use std::ffi::c_uint;
 
+use num_bigint::BigUint;
+
 use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
 use crate::operation::{Location, Operation, Value};
 
@@ -95,6 +97,15 @@ pub struct Constant {
 }
 
 impl Constant {
+    pub(crate) fn value(&self) -> BigUint {
+        let bytes: Vec<_> = self
+            .words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        BigUint::from_bytes_le(&bytes)
+    }
+
     fn read(api: &Api, attribute: MlirAttribute) -> Self {
         unsafe {
             assert!((api.mlirAttributeIsAInteger)(attribute));
@@ -167,6 +178,17 @@ impl Predicate {
         Self::WildcardEq,
         Self::WildcardNe,
     ];
+
+    pub(crate) fn code(self) -> i64 {
+        code(&Self::BY_CODE, self)
+    }
+}
+
+pub(crate) fn code<T: PartialEq>(by_code: &[T], value: T) -> i64 {
+    by_code
+        .iter()
+        .position(|candidate| *candidate == value)
+        .expect("every variant has a CIRCT code") as i64
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
