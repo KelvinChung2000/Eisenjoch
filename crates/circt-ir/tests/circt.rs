@@ -482,6 +482,23 @@ fn export_numbers_memory_ports_in_block_order() {
     );
 }
 
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn export_writes_a_constant_array_as_one_number() {
+    let context = Context::new(circt(), xc7a100t());
+    let module = context
+        .parse(
+            "hw.module @top(in %a : i2, out q : i4) {
+               %0 = hw.aggregate_constant [1 : i4, 2 : i4, -1 : i4, 4 : i4] : !hw.array<4xi4>
+               %1 = hw.array_get %0[%a] : !hw.array<4xi4>, i2
+               hw.output %1 : i4
+             }",
+        )
+        .unwrap();
+    let verilog = module.export_verilog().unwrap();
+    assert!(verilog.contains("16'h12F4"), "{verilog}");
+}
+
 const ADDER: &str = "hw.module @top(in %d : i4, in %clk : !seq.clock, out q : i4) {
     %zero = hw.constant 0 : i4
     %sum = comb.add %d, %zero : i4

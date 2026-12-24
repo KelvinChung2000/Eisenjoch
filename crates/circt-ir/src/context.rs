@@ -194,6 +194,7 @@ impl Module<'_> {
     pub fn export_verilog(self) -> Result<String, Error> {
         link_memory_ports_in_block_order(self.raw.operation());
         separate_registers_from_their_resets(self.raw.operation());
+        flatten_constant_aggregates(self.raw.operation());
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
         let definitions = self.raw.operation().body();
@@ -308,6 +309,25 @@ fn separate_registers_from_their_resets(design: Operation<'_>) {
                         rewriter.insert_before(operation, operation);
                         operation.set_operand(index, rewriter.wire(value));
                     }
+                }
+            }
+        });
+    }
+}
+
+/// CIRCT prints a constant array as an assignment pattern, which Yosys rejects
+/// for a packed array.
+fn flatten_constant_aggregates(design: Operation<'_>) {
+    for module in HwModule::defined_in(design) {
+        let operations: Vec<_> = module.operation().body().collect();
+        rewrite_module(module, |rewriter| {
+            for operation in operations {
+                if let Some(OpKind::AggregateConstant(aggregate)) = OpKind::read(operation) {
+                    rewriter.insert_before(operation, operation);
+                    let (width, bits) = aggregate.flatten();
+                    let bits = rewriter.constant(width, &bits);
+                    let value = rewriter.bitcast(bits, operation.results()[0]);
+                    unsafe { rewriter.replace(operation, value) };
                 }
             }
         });

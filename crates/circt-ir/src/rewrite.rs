@@ -351,6 +351,11 @@ impl<'m> Rewriter<'m> {
         self.value("comb.replicate", &[bit], self.integer_type(width), &[])
     }
 
+    /// The bits of `value` as the type of `like`.
+    pub(crate) fn bitcast(&self, value: Value<'m>, like: Value<'m>) -> Value<'m> {
+        self.value("hw.bitcast", &[value], like.raw_type(self.api), &[])
+    }
+
     /// The values side by side, the most significant one first.
     pub(crate) fn concat(&self, values: &[Value<'m>]) -> Value<'m> {
         let width = values.iter().map(|value| value.width(self.api)).sum();

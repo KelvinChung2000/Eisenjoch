@@ -129,6 +129,22 @@ pub enum Aggregate {
 }
 
 impl Aggregate {
+    /// The width and the bits of the value.
+    pub(crate) fn flatten(&self) -> (u32, BigUint) {
+        match self {
+            Self::Integer(constant) => (constant.width, constant.value()),
+            Self::Elements(elements) => {
+                let elements = elements.iter().map(Self::flatten);
+                elements.fold(
+                    (0, BigUint::ZERO),
+                    |(width, bits), (low_width, low_bits)| {
+                        (width + low_width, (bits << low_width) | low_bits)
+                    },
+                )
+            }
+        }
+    }
+
     fn read(api: &Api, attribute: MlirAttribute) -> Option<Self> {
         unsafe {
             if (api.mlirAttributeIsAInteger)(attribute) {
