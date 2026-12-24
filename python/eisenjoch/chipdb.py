@@ -4,11 +4,14 @@ A chip database generator lists the names of its tiles, PIPs and sites in a
 :class:`FasmNames` and calls :func:`add_fasm_names` with the finished chip data.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import TYPE_CHECKING
 
 from eisenjoch import eisenjoch as _native
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
 
 
 class DeviceDatabaseError(Exception):

@@ -8,6 +8,7 @@ from types import MappingProxyType, ModuleType
 from typing import cast
 
 import pytest
+
 from eisenjoch.chipdb import (
     Bit,
     DeviceDatabaseError,
@@ -184,10 +185,7 @@ def _switch(feature: str) -> dict[str, tuple[str, ...]]:
                 _feature("A.X.DELAY", "!1", width=5),
                 _feature("A.X.Z", "!1"),
             ],
-            {
-                "X": {"Y": ("A.X.Y",), "Z": ("A.X.Z",)},
-                "X.DELAY": Word("A.X.DELAY"),
-            },
+            {"X": {"Y": ("A.X.Y",), "Z": ("A.X.Z",)}, "X.DELAY": Word("A.X.DELAY")},
             id="word beside options",
         ),
         pytest.param(
