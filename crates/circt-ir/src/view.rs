@@ -247,7 +247,7 @@ pub struct Reset<'m> {
 }
 
 /// A rising-edge register. `preset` is its power-on value.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Register<'m> {
     pub name: Option<&'m str>,
     pub next: Value<'m>,
@@ -258,7 +258,7 @@ pub struct Register<'m> {
 }
 
 /// A memory array. Its ports are the ops that take its result as `memory`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Memory<'m> {
     pub name: Option<&'m str>,
     pub depth: u64,
@@ -270,7 +270,7 @@ pub struct Memory<'m> {
     pub write_under_write: WriteUnderWrite,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemoryRead<'m> {
     pub memory: Value<'m>,
     pub address: Value<'m>,
@@ -278,7 +278,7 @@ pub struct MemoryRead<'m> {
     pub enable: Option<Value<'m>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemoryWrite<'m> {
     pub memory: Value<'m>,
     pub address: Value<'m>,
@@ -289,7 +289,7 @@ pub struct MemoryWrite<'m> {
 }
 
 /// A port that writes `data` when `write` is high and reads otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemoryReadWrite<'m> {
     pub memory: Value<'m>,
     pub address: Value<'m>,
@@ -302,7 +302,7 @@ pub struct MemoryReadWrite<'m> {
 
 /// The synthesisable hw, comb and seq ops. A variant names its operands only
 /// where some of them are optional. Others take [`Op::operands`] in CIRCT order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OpKind<'m> {
     Constant(Constant),
     AggregateConstant(Aggregate),
