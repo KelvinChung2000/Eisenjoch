@@ -79,7 +79,7 @@ impl ConstantProduct<'_> {
         let factor_width = factor.bits() as u32;
         let mut others = variables.clone();
         let mut scaled = vec![others.remove(earliest)];
-        let multiplier = |width| self.costs.multiplier(width, product_width(&others)).sites;
+        let multiplier = |width| self.costs.multiplier(width, product_width(&others)).dsps;
         let input_width = product_width(&scaled);
         if multiplier(width.min(input_width + factor_width)) > multiplier(input_width) {
             scaled = variables;
@@ -87,7 +87,8 @@ impl ConstantProduct<'_> {
         }
 
         let adders = ShiftAdd::plan(self.costs, &factor, product_width(&scaled), width);
-        if adders.cost().sites > self.costs.multiplier(active, factor_width).sites {
+        let area = |cost| self.costs.capacity().area(cost);
+        if area(adders.cost()) > area(self.costs.multiplier(active, factor_width)) {
             return None;
         }
         rewriter.derive_from(&[root]);

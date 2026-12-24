@@ -171,6 +171,7 @@ dependencies = [
 name = "circt-ir"
 version = "0.1.0"
 dependencies = [
+ "himbaechel-db",
  "libloading",
  "num-bigint",
  "rstest",

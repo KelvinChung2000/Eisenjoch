@@ -11,7 +11,7 @@ use crate::ffi::{
 use crate::operation::{Location, Operation};
 use crate::pass::{split_pipeline, PipelineElement};
 use crate::residue::Residues;
-use crate::target::{TargetCosts, Xc7};
+use crate::target::TargetCosts;
 use crate::view::{HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
 use crate::{Circt, Error};
 
@@ -75,12 +75,8 @@ pub struct Context<'c> {
 }
 
 impl<'c> Context<'c> {
-    /// A context whose passes optimise for an xc7a100t.
-    pub fn new(circt: &'c Circt) -> Self {
-        Self::with_costs(circt, Arc::new(Xc7::default()))
-    }
-
-    pub fn with_costs(circt: &'c Circt, costs: Arc<dyn TargetCosts>) -> Self {
+    /// A context whose passes optimise for the device that `costs` describes.
+    pub fn new(circt: &'c Circt, costs: Arc<dyn TargetCosts>) -> Self {
         let api = circt.api;
         let diagnostics = Arc::new(Diagnostics {
             api,

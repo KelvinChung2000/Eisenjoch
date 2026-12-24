@@ -9,6 +9,7 @@ mod rewrite;
 mod shift_add;
 mod target;
 mod view;
+mod xc7;
 
 use std::path::{Path, PathBuf};
 
@@ -17,12 +18,13 @@ pub use operation::{Location, Value};
 pub use pass::PassInfo;
 pub use passes::{DEFAULT_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
-pub use target::{Cost, TargetCosts, Xc7};
+pub use target::{Capacity, Cost, Dsps, Picoseconds, Sites, TargetCosts};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
     MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,
     UnionField, WriteUnderWrite,
 };
+pub use xc7::{NotXc7, Xc7};
 
 use ffi::Api;
 

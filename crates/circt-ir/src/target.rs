@@ -1,16 +1,107 @@
-/// Area in LUT sites and the delay of the slowest path in picoseconds.
-///
-/// A LUT site is one LUT position of a slice. A carry chain needs one site per
-/// bit even where the LUT function already exists elsewhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use std::iter::Sum;
+use std::num::NonZeroU64;
+use std::ops::{Add, Mul};
+
+/// LUT positions of slices. A carry chain needs one site per bit, even where the
+/// LUT function already exists elsewhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Sites(pub u64);
+
+/// DSP blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Dsps(pub u64);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Picoseconds(pub u64);
+
+macro_rules! quantity {
+    ($($name:ident)*) => {$(
+        impl Add for $name {
+            type Output = Self;
+
+            fn add(self, other: Self) -> Self {
+                Self(self.0 + other.0)
+            }
+        }
+
+        impl Mul<u64> for $name {
+            type Output = Self;
+
+            fn mul(self, count: u64) -> Self {
+                Self(self.0 * count)
+            }
+        }
+
+        impl Sum for $name {
+            fn sum<I: Iterator<Item = Self>>(values: I) -> Self {
+                values.fold(Self::default(), Self::add)
+            }
+        }
+    )*};
+}
+
+quantity!(Sites Dsps Picoseconds);
+
+/// The area in each resource, and the delay of the slowest path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
-    pub sites: u32,
-    pub delay: u32,
+    pub sites: Sites,
+    pub dsps: Dsps,
+    pub delay: Picoseconds,
+}
+
+impl Cost {
+    pub fn beside(self, other: Self) -> Self {
+        Self {
+            sites: self.sites + other.sites,
+            dsps: self.dsps + other.dsps,
+            delay: self.delay.max(other.delay),
+        }
+    }
+
+    pub fn before(self, next: Self) -> Self {
+        Self {
+            delay: self.delay + next.delay,
+            ..self.beside(next)
+        }
+    }
+}
+
+/// What a device has of each resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capacity {
+    sites: NonZeroU64,
+    dsps: NonZeroU64,
+}
+
+impl Capacity {
+    /// Returns `None` if the device lacks one of the resources.
+    pub const fn new(sites: Sites, dsps: Dsps) -> Option<Self> {
+        match (NonZeroU64::new(sites.0), NonZeroU64::new(dsps.0)) {
+            (Some(sites), Some(dsps)) => Some(Self { sites, dsps }),
+            _ => None,
+        }
+    }
+
+    pub fn sites(self) -> Sites {
+        Sites(self.sites.get())
+    }
+
+    pub fn dsps(self) -> Dsps {
+        Dsps(self.dsps.get())
+    }
+
+    /// The area as one number, where a DSP is worth its share of the LUT sites.
+    pub fn area(self, cost: Cost) -> Sites {
+        cost.sites + Sites(cost.dsps.0 * self.sites.get() / self.dsps)
+    }
 }
 
 /// What word-level operators cost on a device. A pass asks it before it makes
 /// a rewrite whose gain depends on the device.
 pub trait TargetCosts: Send + Sync {
+    fn capacity(&self) -> Capacity;
+
     /// An adder or a subtractor of two operands. Each bit of one operand may be a
     /// function of up to four signals at no extra cost.
     fn adder(&self, width: u32) -> Cost;
@@ -24,57 +115,4 @@ pub trait TargetCosts: Send + Sync {
 
     /// A multiplier of two unsigned operands with these active widths.
     fn multiplier(&self, left: u32, right: u32) -> Cost;
-}
-
-/// The costs of a 7-series device, fitted to Yosys `synth_xilinx` for 4 to 32 bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Xc7 {
-    /// The price of one DSP48E1 in LUT sites.
-    pub sites_per_dsp: u32,
-}
-
-impl Default for Xc7 {
-    /// The ratio of the xc7a100t, 63400 LUTs to 240 DSP48E1.
-    fn default() -> Self {
-        Self { sites_per_dsp: 264 }
-    }
-}
-
-impl TargetCosts for Xc7 {
-    fn adder(&self, width: u32) -> Cost {
-        Cost {
-            sites: width,
-            delay: 1472 + 114 * width.div_ceil(4),
-        }
-    }
-
-    fn mux(&self, width: u32) -> Cost {
-        Cost {
-            sites: width,
-            delay: 707,
-        }
-    }
-
-    fn comparison(&self, width: u32) -> Cost {
-        Cost {
-            sites: (2 * width).div_ceil(3),
-            delay: 1746 + 114 * width.div_ceil(8),
-        }
-    }
-
-    fn comparison_with_constant(&self, width: u32) -> Cost {
-        Cost {
-            sites: (2 * width).div_ceil(5),
-            delay: 772 + 42 * width,
-        }
-    }
-
-    fn multiplier(&self, left: u32, right: u32) -> Cost {
-        let tiles = |wide: u32, narrow: u32| wide.div_ceil(24) * narrow.div_ceil(17);
-        let dsps = tiles(left, right).min(tiles(right, left));
-        Cost {
-            sites: dsps * self.sites_per_dsp,
-            delay: 2015 + 1255 * dsps,
-        }
-    }
 }

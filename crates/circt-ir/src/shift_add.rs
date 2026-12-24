@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use crate::operation::Value;
 use crate::rewrite::Rewriter;
-use crate::target::{Cost, TargetCosts};
+use crate::target::{Cost, Picoseconds, Sites, TargetCosts};
 
 /// The adders that multiply a value by a constant.
 ///
@@ -174,7 +174,7 @@ impl Planner<'_> {
     fn input(&self) -> Product {
         Product {
             width: self.input_width,
-            cost: Cost { sites: 0, delay: 0 },
+            cost: Cost::default(),
             step: Step::Input,
         }
     }
@@ -194,30 +194,24 @@ impl Planner<'_> {
 
     fn product(&self, width: u32, adder: u32, step: Step) -> Product {
         let inputs = match &step {
-            Step::Input => Cost { sites: 0, delay: 0 },
+            Step::Input => Cost::default(),
             Step::Negate(product) => product.cost,
-            Step::Combine(Combination { high, low, .. }) => Cost {
-                sites: high.cost.sites + low.cost.sites,
-                delay: high.cost.delay.max(low.cost.delay),
-            },
+            Step::Combine(Combination { high, low, .. }) => high.cost.beside(low.cost),
         };
         let adder = match adder {
-            0 => Cost { sites: 0, delay: 0 },
+            0 => Cost::default(),
             adder => self.costs.adder(adder),
         };
         Product {
             width,
-            cost: Cost {
-                sites: inputs.sites + adder.sites,
-                delay: inputs.delay + adder.delay,
-            },
+            cost: inputs.before(adder),
             step,
         }
     }
 }
 
 impl Product {
-    fn rank(&self) -> (u32, u32) {
+    fn rank(&self) -> (Picoseconds, Sites) {
         (self.cost.delay, self.cost.sites)
     }
 

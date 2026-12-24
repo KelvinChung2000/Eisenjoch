@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Context, OpKind, Xc7};
-use common::{circt, circt_root};
+use circt_ir::{Capacity, Context, Dsps, OpKind, Sites, Xc7};
+use common::{circt, circt_root, xc7a100t};
 use rstest::rstest;
 
 fn pipeline(case: &str) -> &str {
@@ -37,7 +37,7 @@ fn file_check(case: &Path, output: &str) {
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBuf) {
     let text = fs::read_to_string(&case).unwrap();
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(&text).unwrap();
     module.run_passes(pipeline(&text)).unwrap();
     file_check(&case, &module.to_text());
@@ -52,7 +52,7 @@ fn combinational_pass_output_is_equivalent(
 ) {
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
     let text = fs::read_to_string(&case).unwrap();
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(&text).unwrap();
     module.run_passes(pipeline(&text)).unwrap();
     let mut result = tempfile::NamedTempFile::new().unwrap();
@@ -73,11 +73,12 @@ fn combinational_pass_output_is_equivalent(
 }
 
 #[rstest]
-#[case::default_price(Xc7::default(), 0)]
-#[case::free_dsps(Xc7 { sites_per_dsp: 0 }, 1)]
+#[case::few_dsps(Dsps(1), 0)]
+#[case::more_dsps_than_sites(Dsps(1000), 1)]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn cheap_multiplier_stays(#[case] costs: Xc7, #[case] multipliers: usize) {
-    let context = Context::with_costs(circt(), Arc::new(costs));
+fn cheap_multiplier_stays(#[case] dsps: Dsps, #[case] multipliers: usize) {
+    let capacity = Capacity::new(Sites(100), dsps).unwrap();
+    let context = Context::new(circt(), Arc::new(Xc7 { capacity }));
     let mut module = context
         .parse(
             "hw.module @top(in %a : i8, out y : i8) {

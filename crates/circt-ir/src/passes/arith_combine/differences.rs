@@ -4,7 +4,7 @@ use crate::ffi::Api;
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
-use crate::target::TargetCosts;
+use crate::target::{Sites, TargetCosts};
 use crate::view::{OpKind, Predicate};
 
 /// Comparisons of `b - a` with constants become comparisons of an existing
@@ -242,9 +242,9 @@ impl RewritePattern for BorrowComparison<'_> {
         let needs_zero_test = comparisons.iter().any(|(_, order)| !order.is_the_borrow());
         let zero_test = match needs_zero_test {
             true => self.costs.comparison_with_constant(width).sites,
-            false => 0,
+            false => Sites(0),
         };
-        let before = self.costs.adder(width).sites + comparisons.len() as u32 * comparator.sites;
+        let before = self.costs.adder(width).sites + comparator.sites * comparisons.len() as u64;
         if self.costs.adder(width + 1).sites + zero_test >= before {
             return None;
         }

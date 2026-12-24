@@ -1,14 +1,22 @@
+mod device;
+
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use circt_ir::{Circt, Context, Error, PASSES};
+use circt_ir::{Circt, Context, Error, TargetCosts, PASSES};
 
-const USAGE: &str =
-    "Run `opt <circt prefix> --passes=<pipeline> <file.mlir>` or `opt --list-passes`.";
+const USAGE: &str = "Run `opt <circt prefix> <device> --passes=<pipeline> <file.mlir>`, where the \
+    device is `--chipdb=<file>` or `--device=xc7a100t`, or run `opt --list-passes`.";
 
-fn optimise(prefix: &Path, pipeline: &str, text: &str) -> Result<String, Error> {
+fn optimise(
+    prefix: &Path,
+    costs: Arc<dyn TargetCosts>,
+    pipeline: &str,
+    text: &str,
+) -> Result<String, Error> {
     let circt = unsafe { Circt::load(prefix) }?;
-    let context = Context::new(&circt);
+    let context = Context::new(&circt, costs);
     let mut module = context.parse(text)?;
     module.run_passes(pipeline)?;
     Ok(module.to_text())
@@ -20,13 +28,14 @@ fn run(arguments: &[&str]) -> Result<String, String> {
             .iter()
             .map(|pass| format!("{:20} {}\n", pass.name, pass.summary))
             .collect()),
-        [prefix, passes, file] => {
+        [prefix, device, passes, file] => {
             let pipeline = passes
                 .strip_prefix("--passes=")
                 .ok_or_else(|| format!("`{passes}` is not a pipeline. {USAGE}"))?;
             let text = std::fs::read_to_string(file)
                 .map_err(|error| format!("cannot read `{file}`: {error}. {USAGE}"))?;
-            optimise(Path::new(prefix), pipeline, &text).map_err(|error| error.to_string())
+            optimise(Path::new(prefix), device::costs(device)?, pipeline, &text)
+                .map_err(|error| error.to_string())
         }
         _ => Err(format!("The arguments do not match. {USAGE}")),
     }

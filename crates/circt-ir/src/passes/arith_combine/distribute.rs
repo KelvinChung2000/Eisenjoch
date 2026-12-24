@@ -5,7 +5,7 @@ use crate::known_bits::{active_width, constant};
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
 use crate::shift_add::ShiftAdd;
-use crate::target::{Cost, TargetCosts};
+use crate::target::{Cost, Sites, TargetCosts};
 use crate::view::OpKind;
 
 /// `a * c + b * c` becomes `(a + b) * c`, and the same for a difference.
@@ -54,7 +54,8 @@ impl FactorProducts<'_> {
     fn is_cheaper(&self, root: Operation<'_>, terms: &[Term<'_>], pair: &Pair<'_>) -> bool {
         let api = root.api;
         let width = root.results()[0].width(api);
-        let product_by_factor = |cofactor| self.product(root, pair.factor, cofactor).sites;
+        let area = |cost| self.costs.capacity().area(cost);
+        let product_by_factor = |cofactor| area(self.product(root, pair.factor, cofactor));
         let factor = active_width(api, pair.factor);
         let cofactors = pair.cofactors.each_ref().map(|cofactor| {
             let active: u32 = cofactor.iter().map(|value| active_width(api, *value)).sum();
@@ -69,7 +70,7 @@ impl FactorProducts<'_> {
         };
         let products = cofactors.map(|cofactor| width.min(cofactor + factor));
         let before = self.costs.adder(sum_width(products)).sites
-            + cofactors.map(product_by_factor).iter().sum::<u32>();
+            + cofactors.map(product_by_factor).into_iter().sum::<Sites>();
         let after =
             self.costs.adder(sum_width(cofactors)).sites + product_by_factor(sum_width(cofactors));
         after < before
@@ -77,17 +78,17 @@ impl FactorProducts<'_> {
 
     fn product(&self, root: Operation<'_>, factor: Value<'_>, cofactor_width: u32) -> Cost {
         let width = root.results()[0].width(root.api);
+        let area = |cost: &Cost| self.costs.capacity().area(*cost);
         let multiplier = self
             .costs
             .multiplier(cofactor_width, active_width(root.api, factor));
         match constant(root.api, factor) {
             Some(factor) if factor != BigUint::ZERO => {
                 let adders = ShiftAdd::plan(self.costs, &factor, cofactor_width, width).cost();
-                if adders.sites < multiplier.sites {
-                    adders
-                } else {
-                    multiplier
-                }
+                [multiplier, adders]
+                    .into_iter()
+                    .min_by_key(area)
+                    .expect("there are two implementations")
             }
             _ => multiplier,
         }

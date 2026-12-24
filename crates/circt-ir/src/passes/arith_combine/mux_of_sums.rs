@@ -6,7 +6,7 @@ use super::sum::{adders, build_sum, terms, Term};
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
-use crate::target::TargetCosts;
+use crate::target::{Sites, TargetCosts};
 use crate::view::OpKind;
 
 /// A mux of two sums becomes one sum of muxed terms. An arm that is a single
@@ -48,9 +48,9 @@ impl RewritePattern for MuxOfSums<'_> {
 }
 
 impl MuxOfSums<'_> {
-    fn sites(&self, arms: &[Arm<'_>; 2], width: u32) -> u32 {
-        let dying: usize = arms.iter().map(|arm| arm.dying_adders).sum();
-        dying as u32 * self.costs.adder(width).sites + self.costs.mux(width).sites
+    fn sites(&self, arms: &[Arm<'_>; 2], width: u32) -> Sites {
+        let dying = arms.iter().map(|arm| arm.dying_adders).sum::<usize>() as u64;
+        self.costs.adder(width).sites * dying + self.costs.mux(width).sites
     }
 }
 
@@ -174,12 +174,12 @@ impl<'m> MergedSum<'m> {
         Self { common, choices }
     }
 
-    fn sites(&self, costs: &dyn TargetCosts, width: u32) -> u32 {
+    fn sites(&self, costs: &dyn TargetCosts, width: u32) -> Sites {
         let negates = self.choices.iter().any(Choice::is_a_conditional_negation);
         let operands = self.common.len() + self.choices.len();
         let adders = operands.saturating_sub(1).max(usize::from(negates));
         let muxes = self.choices.len().saturating_sub(adders);
-        adders as u32 * costs.adder(width).sites + muxes as u32 * costs.mux(width).sites
+        costs.adder(width).sites * adders as u64 + costs.mux(width).sites * muxes as u64
     }
 
     fn build(self, rewriter: &Rewriter<'m>, select: Value<'m>, width: u32) -> Value<'m> {

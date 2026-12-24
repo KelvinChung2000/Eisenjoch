@@ -79,16 +79,18 @@ prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
 
 ```sh
 cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
-  diffeq_paj_convert benchmark/verilog/diffeq1.v
+  --device=xc7a100t diffeq_paj_convert benchmark/verilog/diffeq1.v
 Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
 ```
 
 `opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline
-takes the passes that `opt --list-passes` prints and those of CIRCT.
+takes the passes that `opt --list-passes` prints and those of CIRCT. Some passes
+choose by the resources of the device. `--chipdb=<file>` reads them from a
+7-series chip database.
 
 ```sh
 cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
-  --passes=canonicalize,recover-memories design.mlir
+  --device=xc7a100t --passes=canonicalize,recover-memories design.mlir
 ```
 
 ## Place and route a FABulous project

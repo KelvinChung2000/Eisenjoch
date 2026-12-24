@@ -5,6 +5,7 @@ edition = "2021"
 description = "Word-level synthesis IR on CIRCT's hw, comb and seq dialects"
 
 [dependencies]
+himbaechel-db = { workspace = true }
 libloading = "0.8"
 num-bigint = "0.4"
 thiserror = { workspace = true }

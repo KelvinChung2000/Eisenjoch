@@ -9,7 +9,7 @@ use circt_ir::{
     Register, Reset, ResetKind, ResidueCause, Type, Value, VerilogSources, WriteUnderWrite,
     DEFAULT_PIPELINE,
 };
-use common::circt;
+use common::{circt, xc7a100t};
 use rstest::rstest;
 
 fn design(name: &str, top: &str) -> VerilogSources {
@@ -65,7 +65,7 @@ fn missing_prefix_is_an_error() {
 #[case("spree", "system")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.import_verilog(&design(name, top)).unwrap();
     module.run_passes(DEFAULT_PIPELINE).unwrap();
     assert!(module.hw_modules().all(|hw| array_registers(&hw) == 0));
@@ -99,7 +99,7 @@ fn design_with_residue_is_rejected(
     #[case] cause: ResidueCause,
     #[case] lines: &[u32],
 ) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut found = residues(context.import_verilog(&design(name, top)));
     found.sort_by_key(|(_, _, line)| *line);
     let expected: Vec<_> = lines
@@ -137,7 +137,7 @@ fn import_top<'c>(context: &'c Context<'_>, ports: &str, body: &str) -> Result<M
 #[case::inout_port("input a, inout b, output q", "assign q = a;", ResidueCause::PortType { port: "b".into() })]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn residue_names_its_cause(#[case] ports: &str, #[case] body: &str, #[case] cause: ResidueCause) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let found = residues(import_top(&context, ports, body));
     assert_eq!(
         found.iter().map(|(cause, _, _)| cause).collect::<Vec<_>>(),
@@ -171,7 +171,7 @@ fn nibble(value: u64) -> Constant {
 }))]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn op_attributes_are_typed(#[case] op: &str, #[case] expected: OpKind<'static>) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let text = format!(
         "hw.module @leaf(in %i : i4, out o : i4) {{ hw.output %i : i4 }}\n\
          hw.module @top(in %clk : !seq.clock, in %en : i1, in %d : i4, \
@@ -186,7 +186,7 @@ fn op_attributes_are_typed(#[case] op: &str, #[case] expected: OpKind<'static>) 
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn register_and_memory_operands_are_named() {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let module = context
         .parse(
             "hw.module @top(in %clk : !seq.clock, in %rst : i1, in %en : i1, in %d : i4, in %a : i2) {
@@ -292,7 +292,7 @@ fn register_and_memory_operands_are_named() {
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn ports_carry_direction_type_and_value() {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let module = context
         .parse(
             "hw.module @top(in %a : i4, out o : i5, in %u : !hw.union<raw: i5, lo: i3 offset 4>, \
@@ -415,7 +415,7 @@ fn write_chain_becomes_one_port_per_write() {
          }}",
         writes - 1
     );
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(&text).unwrap();
     module.run_passes("recover-memories").unwrap();
     let expected: Vec<_> = (0..writes)
@@ -446,7 +446,7 @@ fn write_tree_with_exponential_paths_stays() {
          %m = seq.firreg %s{} clock %clk : !hw.array<4xi8>",
         depth - 1
     );
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(&array_register(&body)).unwrap();
     let before = module.to_text();
     module.run_passes("recover-memories").unwrap();
@@ -472,7 +472,7 @@ fn imported_array_is_recovered_only_without_a_reset(
     #[case] body: &str,
     #[case] expected: Option<(usize, usize)>,
 ) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let ports = "input clk, input rst, input a, input b, input [1:0] x, input [1:0] y, \
                  input [7:0] d, input [7:0] e, output [7:0] q";
     let body = format!("reg [7:0] m [0:3];\n{body}\nassign q = m[y];");
@@ -504,7 +504,7 @@ fn imported_array_is_recovered_only_without_a_reset(
 )]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn export_numbers_memory_ports_in_block_order(#[case] body: &str) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(&array_register(body)).unwrap();
     module.run_passes("recover-memories").unwrap();
     let verilog = module.export_verilog().unwrap();
@@ -541,7 +541,7 @@ const ADDER: &str = "hw.module @top(in %d : i4, in %clk : !seq.clock, out q : i4
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn passes_change_the_module() {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(ADDER).unwrap();
     module.run_passes("canonicalize,cse").unwrap();
     let kinds: Vec<_> = module
@@ -565,7 +565,7 @@ fn failed_passes_leave_the_module_unchanged(
     #[case] pipeline: &str,
     #[case] expected: fn(&Error) -> bool,
 ) {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(ADDER).unwrap();
     let before = module.to_text();
     let error = module.run_passes(pipeline).unwrap_err();
@@ -576,7 +576,7 @@ fn failed_passes_leave_the_module_unchanged(
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn rejected_text_returns_the_diagnostic() {
-    let context = Context::new(circt());
+    let context = Context::new(circt(), xc7a100t());
     let error = context
         .parse("hw.module @top() { hw.output %q : i4 }")
         .err()
