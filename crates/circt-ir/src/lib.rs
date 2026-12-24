@@ -1,8 +1,12 @@
 mod accumulation;
 mod context;
+mod cycle;
 mod estimate;
 mod ffi;
+mod fold;
 mod known_bits;
+mod lower;
+mod netlist;
 mod operation;
 mod partial_products;
 mod pass;
@@ -11,6 +15,7 @@ mod product;
 mod residue;
 mod rewrite;
 mod shift_add;
+mod sv_elab;
 mod target;
 mod view;
 mod xc7;
@@ -22,6 +27,7 @@ pub use operation::{Location, Value};
 pub use pass::PassInfo;
 pub use passes::{DEFAULT_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
+pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{Capacity, Cost, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
@@ -51,12 +57,14 @@ pub enum Error {
         symbol: &'static str,
         source: libloading::Error,
     },
-    #[error("cannot run {path:?}: {source}. Pass the directory of an unpacked circt-full-shared release.")]
-    Importer {
+    #[error("EISENJOCH_SV_ELAB is not set. Set it to the path of libeisenjoch-sv-elab.so, which the circt-ir section of README.md shows how to build.")]
+    BridgeUnset,
+    #[error("cannot load the sv-elab library {path:?}: {source}. Build it again as the circt-ir section of README.md shows.")]
+    Bridge {
         path: PathBuf,
-        source: std::io::Error,
+        source: libloading::Error,
     },
-    #[error("circt-verilog rejected the sources. Correct them and import again.\n{0}")]
+    #[error("sv-elab rejected the sources. Correct them and import again.\n{0}")]
     Import(String),
     #[error("MLIR rejected the IR. Correct it and parse again.\n{0}")]
     Parse(String),
@@ -74,7 +82,6 @@ pub enum Error {
 }
 
 pub struct Circt {
-    prefix: PathBuf,
     api: &'static Api,
 }
 
@@ -90,6 +97,6 @@ impl Circt {
             source,
         })?;
         let api = unsafe { Api::load(&prefix) }?;
-        Ok(Self { prefix, api })
+        Ok(Self { api })
     }
 }

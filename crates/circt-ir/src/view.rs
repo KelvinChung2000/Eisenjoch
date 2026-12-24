@@ -648,7 +648,7 @@ impl<'m> Unit<'m> for Design<'m> {
 
 impl<'m> Design<'m> {
     pub(crate) fn modules(&self) -> impl Iterator<Item = HwModule<'m>> {
-        self.0.body().map(HwModule::new)
+        HwModule::defined_in(self.0)
     }
 
     /// The modules, parents first, with the number of times that the device holds
@@ -658,7 +658,10 @@ impl<'m> Design<'m> {
         let index: HashMap<_, _> = (0..).zip(&modules).map(|(at, m)| (m.name(), at)).collect();
         let children: Vec<Vec<usize>> = modules
             .iter()
-            .map(|module| module.instances().map(|child| index[child]).collect())
+            .map(|module| {
+                let defined = module.instances().filter_map(|child| index.get(child));
+                defined.copied().collect()
+            })
             .collect();
         let mut waiting = vec![0_usize; modules.len()];
         for child in children.iter().flatten() {
@@ -688,12 +691,21 @@ impl<'m> Design<'m> {
 }
 
 impl<'m> HwModule<'m> {
+    pub(crate) const DECLARATION: &'static str = "hw.module.extern";
+
     fn instances(self) -> impl Iterator<Item = &'m str> {
         let operations = self.0.body();
         operations.filter_map(|operation| match OpKind::read(operation) {
             Some(OpKind::Instance { module, .. }) => Some(module),
             _ => None,
         })
+    }
+
+    pub(crate) fn defined_in(design: Operation<'m>) -> impl Iterator<Item = Self> {
+        design
+            .body()
+            .filter(|operation| operation.name() == Self::OP)
+            .map(Self)
     }
 
     pub(crate) fn operation(self) -> Operation<'m> {

@@ -1,14 +1,18 @@
 use std::fmt;
 
-use crate::operation::{Location, Operation, Value};
+use crate::operation::{Location, Operation};
 use crate::pass::Unit;
 use crate::view::{HwModule, Op};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResidueCause {
-    SensitivityList,
-    Latch { signal: String },
+    CombinationalCycle { signal: Option<String> },
+    MultipleDrivers { signal: String },
     PortType { port: String },
+    SetAndReset { register: String },
+    UnclockedMemory { memory: String },
+    PresetMemoryClocks { memory: String },
+    Power,
     Unsupported { op: String },
 }
 
@@ -29,21 +33,46 @@ impl fmt::Display for Residue {
             None => "an unknown location".to_owned(),
         };
         match &self.cause {
-            ResidueCause::SensitivityList => write!(
+            ResidueCause::CombinationalCycle { signal } => {
+                let signal = match signal {
+                    Some(signal) => format!("`{signal}`"),
+                    None => "an unnamed signal".to_owned(),
+                };
+                write!(
+                    formatter,
+                    "{module} computes {signal} from {location} from its own value. \
+                     Assign it on every path through its block, or register it on a clock edge."
+                )
+            }
+            ResidueCause::MultipleDrivers { signal } => write!(
                 formatter,
-                "{module} keeps an `llhd.process` from {location}. \
-                 CIRCT does not lower an explicit level-sensitive list, even a complete one. \
-                 Use `always @(*)`."
+                "{module} drives `{signal}` from {location} more than once. \
+                 Select between the drivers with one multiplexer."
             ),
-            ResidueCause::Latch { signal } => write!(
+            ResidueCause::SetAndReset { register } => write!(
                 formatter,
-                "{module} infers a latch for `{signal}` from {location}. \
-                 Assign `{signal}` on every path through its block, or register it on a clock edge."
+                "{module} gives `{register}` from {location} both an asynchronous set and an asynchronous reset. \
+                 Keep one of them."
+            ),
+            ResidueCause::UnclockedMemory { memory } => write!(
+                formatter,
+                "{module} writes memory `{memory}` at {location} without a clock edge. \
+                 Write it in an `always` block with a clock edge."
+            ),
+            ResidueCause::PresetMemoryClocks { memory } => write!(
+                formatter,
+                "{module} writes memory `{memory}` from {location} on several clocks, and also clears or initialises it. \
+                 Write it on one clock, or remove the clear and the initial contents."
+            ),
+            ResidueCause::Power => write!(
+                formatter,
+                "{module} raises a value to a power that is not constant at {location}. \
+                 Multiply, or shift when the base is a power of two."
             ),
             ResidueCause::PortType { port } => write!(
                 formatter,
                 "{module} has port `{port}` from {location} with a type outside the synthesisable set. \
-                 Declare it as an `input` or `output` of a packed type."
+                 Declare it as an `input` or an `output` of a packed type."
             ),
             ResidueCause::Unsupported { op } => write!(
                 formatter,
@@ -59,13 +88,16 @@ impl fmt::Display for Residue {
 pub struct Residues(Vec<Residue>);
 
 impl Residues {
+    pub(crate) fn new(residues: Vec<Residue>) -> Option<Self> {
+        (!residues.is_empty()).then_some(Self(residues))
+    }
+
     pub fn as_slice(&self) -> &[Residue] {
         &self.0
     }
 
     pub(crate) fn find(design: Operation<'_>) -> Option<Self> {
-        let residues: Vec<_> = design.body().flat_map(find_in_top_level).collect();
-        (!residues.is_empty()).then_some(Self(residues))
+        Self::new(design.body().flat_map(find_in_top_level).collect())
     }
 }
 
@@ -82,6 +114,9 @@ impl fmt::Display for Residues {
 }
 
 fn find_in_top_level(operation: Operation<'_>) -> Vec<Residue> {
+    if operation.name() == HwModule::DECLARATION {
+        return Vec::new();
+    }
     if operation.name() != HwModule::OP {
         return vec![Residue {
             module: None,
@@ -95,18 +130,11 @@ fn find_in_top_level(operation: Operation<'_>) -> Vec<Residue> {
         cause,
         location,
     };
-    let unlowered: Vec<_> = operation
+    let first_unsupported = operation
         .body()
-        .filter(|operation| Op::read(*operation).is_none())
-        .collect();
-    let mut residues: Vec<_> = unlowered
-        .iter()
-        .filter_map(|operation| Some(residue(root_cause(*operation)?, operation.location())))
-        .collect();
-    if residues.is_empty() {
-        let first = unlowered.first();
-        residues.extend(first.map(|first| residue(unsupported(*first), first.location())));
-    }
+        .find(|operation| Op::read(*operation).is_none())
+        .map(|operation| residue(unsupported(operation), operation.location()));
+    let mut residues = Vec::from_iter(first_unsupported);
     residues.extend(module.untyped_ports().map(|(port, location)| {
         let port = port.to_owned();
         residue(ResidueCause::PortType { port }, location)
@@ -117,68 +145,5 @@ fn find_in_top_level(operation: Operation<'_>) -> Vec<Residue> {
 fn unsupported(operation: Operation<'_>) -> ResidueCause {
     ResidueCause::Unsupported {
         op: operation.name().to_owned(),
-    }
-}
-
-fn root_cause(operation: Operation<'_>) -> Option<ResidueCause> {
-    match operation.name() {
-        "llhd.process" if waits_on_levels_first(operation) => Some(ResidueCause::SensitivityList),
-        "llhd.process" => Some(unsupported(operation)),
-        "llhd.sig" => latch(operation),
-        _ => None,
-    }
-}
-
-fn waits_on_levels_first(process: Operation<'_>) -> bool {
-    let first_after_entry = process
-        .block_terminator()
-        .successor()
-        .and_then(|block| process.in_block(block).next());
-    first_after_entry.is_some_and(|operation| {
-        if operation.name() != "llhd.wait" {
-            return false;
-        }
-        let [_, delay, observed, past_values] = operation.operand_segments();
-        delay.is_empty() && !observed.is_empty() && past_values.is_empty()
-    })
-}
-
-fn latch(signal: Operation<'_>) -> Option<ResidueCause> {
-    let name = signal.string("name")?;
-    let mut enables = Vec::new();
-    for result in signal.results() {
-        collect_drive_enables(signal, result, &mut enables);
-    }
-    let holds_its_value = |enable: &Option<Value<'_>>| {
-        enable.is_some_and(|enable| {
-            enable
-                .defining_operation(signal.api)
-                .is_none_or(|driver| driver.name() != "llhd.process")
-        })
-    };
-    (!enables.is_empty() && enables.iter().all(holds_its_value)).then(|| ResidueCause::Latch {
-        signal: name.to_owned(),
-    })
-}
-
-fn collect_drive_enables<'m>(
-    signal: Operation<'m>,
-    reference: Value<'m>,
-    enables: &mut Vec<Option<Value<'m>>>,
-) {
-    for user in reference.users(signal.api) {
-        match user.name() {
-            "llhd.assign" => enables.push(user.operands().get(2).copied()),
-            "llhd.drv" => enables.push(user.operands().get(3).copied()),
-            "llhd.sig.extract"
-            | "llhd.sig.array_get"
-            | "llhd.sig.array_slice"
-            | "llhd.sig.struct_extract" => {
-                for part in user.results() {
-                    collect_drive_enables(signal, part, enables);
-                }
-            }
-            _ => {}
-        }
     }
 }

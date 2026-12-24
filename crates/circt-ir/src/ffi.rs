@@ -279,11 +279,9 @@ c_api! {
         fn mlirOperationGetNextInBlock(MlirOperation) -> MlirOperation;
         fn mlirOperationGetNumOperands(MlirOperation) -> isize;
         fn mlirOperationGetNumResults(MlirOperation) -> isize;
-        fn mlirOperationGetNumSuccessors(MlirOperation) -> isize;
         fn mlirOperationGetOperand(MlirOperation, isize) -> MlirValue;
         fn mlirOperationGetRegion(MlirOperation, isize) -> MlirRegion;
         fn mlirOperationGetResult(MlirOperation, isize) -> MlirValue;
-        fn mlirOperationGetSuccessor(MlirOperation, isize) -> MlirBlock;
         fn mlirOperationPrint(MlirOperation, StringCallback, *mut c_void);
         fn mlirOperationSetAttributeByName(MlirOperation, MlirStringRef, MlirAttribute);
         fn mlirOperationSetOperand(MlirOperation, isize, MlirValue);
@@ -339,18 +337,6 @@ c_api! {
         fn mlirRewriterBaseReplaceOpWithValues(MlirRewriterBase, MlirOperation, isize, *const MlirValue);
         fn mlirRewriterBaseSetInsertionPointBefore(MlirRewriterBase, MlirOperation);
     }
-    MLIRCAPIArith {
-        fn mlirGetDialectHandle__arith__() -> MlirDialectHandle;
-    }
-    MLIRCAPIControlFlow {
-        fn mlirGetDialectHandle__cf__() -> MlirDialectHandle;
-    }
-    MLIRCAPIFunc {
-        fn mlirGetDialectHandle__func__() -> MlirDialectHandle;
-    }
-    MLIRCAPISCF {
-        fn mlirGetDialectHandle__scf__() -> MlirDialectHandle;
-    }
     CIRCTCAPIHW {
         fn hwArrayTypeGetElementType(MlirType) -> MlirType;
         fn hwArrayTypeGetSize(MlirType) -> isize;
@@ -384,18 +370,6 @@ c_api! {
     }
     CIRCTCAPISV {
         fn mlirGetDialectHandle__sv__() -> MlirDialectHandle;
-    }
-    CIRCTCAPILLHD {
-        fn mlirGetDialectHandle__llhd__() -> MlirDialectHandle;
-    }
-    CIRCTCAPISim {
-        fn mlirGetDialectHandle__sim__() -> MlirDialectHandle;
-    }
-    CIRCTCAPIVerif {
-        fn mlirGetDialectHandle__verif__() -> MlirDialectHandle;
-    }
-    CIRCTCAPILTL {
-        fn mlirGetDialectHandle__ltl__() -> MlirDialectHandle;
     }
     CIRCTCAPIConversion {
         fn mlirRegisterCIRCTConversionLowerFirMem();
@@ -446,21 +420,13 @@ impl Api {
         Ok(api)
     }
 
-    pub(crate) fn dialects(&self) -> [MlirDialectHandle; 12] {
+    pub(crate) fn dialects(&self) -> [MlirDialectHandle; 4] {
         unsafe {
             [
                 (self.mlirGetDialectHandle__hw__)(),
                 (self.mlirGetDialectHandle__comb__)(),
                 (self.mlirGetDialectHandle__seq__)(),
                 (self.mlirGetDialectHandle__sv__)(),
-                (self.mlirGetDialectHandle__llhd__)(),
-                (self.mlirGetDialectHandle__sim__)(),
-                (self.mlirGetDialectHandle__verif__)(),
-                (self.mlirGetDialectHandle__ltl__)(),
-                (self.mlirGetDialectHandle__arith__)(),
-                (self.mlirGetDialectHandle__cf__)(),
-                (self.mlirGetDialectHandle__func__)(),
-                (self.mlirGetDialectHandle__scf__)(),
             ]
         }
     }

@@ -1,7 +1,6 @@
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use crate::estimate;
@@ -9,12 +8,13 @@ use crate::ffi::{
     collect_text, Api, Handle, MlirContext, MlirDiagnostic, MlirLogicalResult, MlirModule,
     MlirPassManager, MlirStringRef,
 };
+use crate::lower::lower;
 use crate::operation::{Location, Operation};
 use crate::pass::{split_pipeline, PipelineElement, Unit};
 use crate::residue::Residues;
 use crate::target::{Resources, TargetCosts};
 use crate::view::{Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind};
-use crate::{Circt, Error};
+use crate::{sv_elab, Circt, Error};
 
 const EXPORT_PIPELINE: &str = "lower-comb,lower-seq-firmem,\
     lower-seq-to-sv{disable-reg-randomization},\
@@ -103,24 +103,11 @@ impl<'c> Context<'c> {
         }
     }
 
+    /// Elaborates `sources` with sv-elab and lowers the netlist to hw, comb and
+    /// seq ops. It flattens every module that has no `keep_hierarchy` attribute.
     pub fn import_verilog(&self, sources: &VerilogSources) -> Result<Module<'_>, Error> {
-        let importer = self.circt.prefix.join("bin/circt-verilog");
-        let output = Command::new(&importer)
-            .args(["--ir-hw", "--timescale=1ns/1ps", "--mlir-print-debuginfo"])
-            .arg("--detect-memories=false")
-            .arg(format!("--top={}", sources.top))
-            .args(&sources.files)
-            .output()
-            .map_err(|source| Error::Importer {
-                path: importer,
-                source,
-            })?;
-        if !output.status.success() {
-            return Err(Error::Import(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            ));
-        }
-        self.parse(std::str::from_utf8(&output.stdout).expect("CIRCT prints UTF-8"))
+        let netlist = sv_elab::elaborate(sources)?;
+        self.parse(&lower(&netlist).map_err(Error::Residue)?)
     }
 
     /// Parses textual MLIR. Every op must have an [`OpKind`](crate::OpKind).
@@ -215,8 +202,9 @@ impl Module<'_> {
         Ok(verilog)
     }
 
+    /// The modules that the design defines, without the black boxes that it declares.
     pub fn hw_modules(&self) -> impl Iterator<Item = HwModule<'_>> {
-        self.raw.operation().body().map(HwModule::new)
+        HwModule::defined_in(self.raw.operation())
     }
 
     /// Estimates what the design takes on the device of the context, where each
@@ -290,8 +278,8 @@ impl Drop for PassManager {
 }
 
 fn link_memory_ports_in_block_order(design: Operation<'_>) {
-    for module in design.body() {
-        let operations: Vec<_> = module.body().collect();
+    for module in HwModule::defined_in(design) {
+        let operations: Vec<_> = module.operation().body().collect();
         for operation in operations.into_iter().rev() {
             if let Some(
                 OpKind::MemoryRead(MemoryRead { memory, .. })

@@ -73,6 +73,22 @@ curl -L https://github.com/llvm/circt/releases/download/firtool-1.166.1/circt-fu
 export CIRCT_ROOT="$PWD/build/circt"
 ```
 
+[sv-elab](https://github.com/povik/sv-elab) reads the Verilog and the crate
+lowers its netlist to those dialects. Check out the `third_party/sv-elab`
+submodule and build the bridge library. cmake fetches two dependencies of slang
+from GitHub. Set `EISENJOCH_SV_ELAB` to the library:
+
+```sh
+git submodule update --init --checkout --recursive -- third_party/sv-elab
+cmake -S crates/circt-ir/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release
+cmake --build build/sv-elab --target eisenjoch-sv-elab
+export EISENJOCH_SV_ELAB="$PWD/build/sv-elab/libeisenjoch-sv-elab.so"
+```
+
+The importer flattens the design, except for modules with a `keep_hierarchy`
+attribute. A memory with initial contents, or one that a reset clears in whole,
+becomes one register per word.
+
 The example imports a design and prints the Verilog that CIRCT exports. The
 ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
 prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.

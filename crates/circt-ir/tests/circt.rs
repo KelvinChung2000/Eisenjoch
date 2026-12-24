@@ -63,7 +63,7 @@ fn missing_prefix_is_an_error() {
 #[case("mkPktMerge", "mkPktMerge")]
 #[case("or1200", "or1200_flat")]
 #[case("spree", "system")]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
 fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
     let context = Context::new(circt(), xc7a100t());
     let mut module = context.import_verilog(&design(name, top)).unwrap();
@@ -86,29 +86,6 @@ fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
     assert!(verilog.contains(&format!("\nmodule {top}(")), "{verilog}");
 }
 
-#[rstest]
-#[case("ch_intrinsics", "memset", ResidueCause::SensitivityList, &[50, 279])]
-#[case("raygentop", "paj_raygentop_hierarchy_no_mem", ResidueCause::SensitivityList,
-    &[250, 458, 713, 1101, 1381, 1784, 2122, 2667, 2818])]
-#[case("stereovision3", "sv_chip3_hierarchy_no_mem",
-    ResidueCause::Latch { signal: "rst_done".into() }, &[66])]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn design_with_residue_is_rejected(
-    #[case] name: &str,
-    #[case] top: &str,
-    #[case] cause: ResidueCause,
-    #[case] lines: &[u32],
-) {
-    let context = Context::new(circt(), xc7a100t());
-    let mut found = residues(context.import_verilog(&design(name, top)));
-    found.sort_by_key(|(_, _, line)| *line);
-    let expected: Vec<_> = lines
-        .iter()
-        .map(|line| (cause.clone(), format!("{name}.v"), *line))
-        .collect();
-    assert_eq!(found, expected);
-}
-
 fn import_top<'c>(context: &'c Context<'_>, ports: &str, body: &str) -> Result<Module<'c>, Error> {
     let scratch = tempfile::tempdir().unwrap();
     let file = scratch.path().join("top.v");
@@ -120,22 +97,24 @@ fn import_top<'c>(context: &'c Context<'_>, ports: &str, body: &str) -> Result<M
 }
 
 #[rstest]
-#[case::complete_list(
-    "input a, input b, output reg q",
-    "always @(a or b) q = a & b;",
-    ResidueCause::SensitivityList
-)]
-#[case::partial_latch("input a, input b, output reg [1:0] q",
-    "always @(*) if (a) q[0] = b;\nalways @(*) if (b) q[1] = a;", ResidueCause::Latch { signal: "q".into() })]
-#[case::both_edges("input a, input b, output reg q", "always @(posedge a or negedge a) q <= b;",
-    ResidueCause::Unsupported { op: "llhd.process".into() })]
-#[case::unbounded_loop("input [3:0] a, output reg [3:0] q",
-    "integer i;\nalways @(*) begin q = 0; i = a; while (i != 0) begin q = q + 1; i = i >> 1; end end",
-    ResidueCause::Unsupported { op: "llhd.process".into() })]
+#[case::cycle("input a, output [1:0] q", "assign q = {~q[0], q[1] & a};",
+    ResidueCause::CombinationalCycle { signal: Some("q".into()) })]
 #[case::two_drivers("input a, input b, output q", "assign q = a;\nassign q = b;",
-    ResidueCause::Unsupported { op: "llhd.net".into() })]
+    ResidueCause::MultipleDrivers { signal: "q".into() })]
 #[case::inout_port("input a, inout b, output q", "assign q = a;", ResidueCause::PortType { port: "b".into() })]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+#[case::set_and_reset("input c, input s, input r, input d, output reg q",
+    "always @(posedge c or posedge s or posedge r) if (r) q <= 0; else if (s) q <= 1; else q <= d;",
+    ResidueCause::SetAndReset { register: "q".into() })]
+#[case::two_clocks("input c, input e, input [1:0] a, input [3:0] d, output [3:0] q",
+    "reg [3:0] m [0:3]; initial m[0] = 1;
+    always @(posedge c) m[a] <= d; always @(posedge e) m[0] <= d; assign q = m[a];",
+    ResidueCause::PresetMemoryClocks { memory: "m".into() })]
+#[case::power(
+    "input [3:0] a, input [3:0] b, output [3:0] q",
+    "assign q = a ** b;",
+    ResidueCause::Power
+)]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
 fn residue_names_its_cause(#[case] ports: &str, #[case] body: &str, #[case] cause: ResidueCause) {
     let context = Context::new(circt(), xc7a100t());
     let found = residues(import_top(&context, ports, body));
@@ -143,6 +122,70 @@ fn residue_names_its_cause(#[case] ports: &str, #[case] body: &str, #[case] caus
         found.iter().map(|(cause, _, _)| cause).collect::<Vec<_>>(),
         [&cause]
     );
+}
+
+#[rstest]
+#[case::high_impedance(
+    "input a, input b, output q",
+    "assign q = a ? b : 1'bz;",
+    "top.v:2:20: error: high-impedance"
+)]
+#[case::both_edges(
+    "input a, input b, output reg q",
+    "always @(edge a) q <= b;",
+    "top.v:2:10: error: @(edge)"
+)]
+#[case::unbounded_loop("input [3:0] a, output reg [3:0] q",
+    "integer i;\nalways @(*) begin q = 0; i = a; while (i != 0) begin q = q + 1; i = i >> 1; end end",
+    "top.v:3:33: error: unroll limit")]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
+fn rejected_source_returns_the_diagnostic(
+    #[case] ports: &str,
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
+    let context = Context::new(circt(), xc7a100t());
+    let result = import_top(&context, ports, body).map(|module| module.to_text());
+    assert!(
+        matches!(&result, Err(Error::Import(text)) if text.contains(expected)),
+        "{result:?}"
+    );
+}
+
+#[rstest]
+#[case::enable("always @(posedge c) if (e) q <= d;", &["%0 = comb.mux %e, %d, %q : i4", "%q = seq.firreg %0 clock %1 : i4"])]
+#[case::synchronous_reset("always @(posedge c) if (e) q <= 5; else q <= d;",
+    &["%q = seq.firreg %d clock %0 reset sync %e, %c5_i4 : i4"])]
+#[case::asynchronous_reset("always @(posedge c or posedge e) if (e) q <= 5; else q <= d;",
+    &["%q = seq.firreg %d clock %0 reset async %e, %c5_i4 : i4"])]
+#[case::falling_edge("always @(negedge c) q <= d;",
+    &["%0 = seq.to_clock %c", "%1 = seq.clock_inv %0", "%q = seq.firreg %d clock %1 : i4"])]
+#[case::initial_value("initial q = 5; always @(posedge c) q <= d;", &["%q = seq.firreg %d clock %0 preset 5 : i4"])]
+#[case::undefined_arm("always @(*) if (e) q = d; else q = 4'bx;", &["hw.output %d : i4"])]
+#[case::undefined_bits("assign q = {2'bx, d[1:0]};", &["%0 = comb.extract %d from 0 : (i4) -> i2",
+    "%1 = comb.concat %c0_i2, %0 : i2, i2"])]
+#[case::nested_conditions("always @(*) if (e) q = d; else if (c) q = b; else q = 3;",
+    &["%0 = comb.mux %c, %b, %c3_i4 : i4", "%1 = comb.mux %e, %d, %0 : i4"])]
+#[case::black_box("ext #(.W(4), .MODE(\"fast\")) u(.a(d), .y(q));",
+    &["%u.y = hw.instance \"u\" @ext.extern0<W: i32 = 4, MODE: none = \"fast\">(a: %d: i4) -> (y: i4)",
+      "hw.module.extern @ext.extern0<W: i32, MODE: none>(in %a : i4, out y : i4) attributes {verilogName = \"ext\"}"])]
+#[case::kept_module("kept u(.a(d), .y(q));", &["%kept$top.u_0.y = hw.instance \"kept$top.u_0\" @kept$top.u(a: %d: i4) -> (y: i4)",
+    "hw.module @kept$top.u(in %a : i4, out y : i4) {"])]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
+fn construct_becomes_its_op(#[case] body: &str, #[case] expected: &[&str]) {
+    let context = Context::new(circt(), xc7a100t());
+    let ports = "input c, input e, input [3:0] d, input [3:0] b, output reg [3:0] q";
+    let body = format!(
+        "{}\nendmodule\n\
+         (* blackbox *) module ext #(parameter W = 1, MODE = \"\") (input [W-1:0] a, output [W-1:0] y);\nendmodule\n\
+         (* keep_hierarchy *) module kept(input [3:0] a, output [3:0] y);\nassign y = ~a;",
+        body.replacen("assign q", "always @(*) q", usize::from(body.starts_with("assign")))
+    );
+    let mut module = import_top(&context, ports, &body).unwrap();
+    module.run_passes("canonicalize").unwrap();
+    let text = module.to_text();
+    let missing: Vec<_> = expected.iter().filter(|op| !text.contains(**op)).collect();
+    assert!(missing.is_empty(), "{missing:?} in\n{text}");
 }
 
 fn nibble(value: u64) -> Constant {
@@ -453,35 +496,75 @@ fn write_tree_with_exponential_paths_stays() {
     assert_eq!(module.to_text(), before);
 }
 
+#[derive(Debug, Default, PartialEq)]
+struct Storage {
+    memories: usize,
+    write_ports: usize,
+    registers: usize,
+}
+
+const REGISTERS: Storage = Storage {
+    memories: 0,
+    write_ports: 0,
+    registers: 4,
+};
+
+const fn memory_with(write_ports: usize) -> Storage {
+    Storage {
+        memories: 1,
+        write_ports,
+        registers: 0,
+    }
+}
+
 #[rstest]
-#[case::asynchronous_reset(
+#[case::asynchronous_clear(
     "always @(posedge clk or posedge rst)
     if (rst) begin m[0] <= 0; m[1] <= 0; m[2] <= 0; m[3] <= 0; end else if (a) m[x] <= d;",
-    None
+    REGISTERS
 )]
-#[case::synchronous_reset(
+#[case::synchronous_clear(
     "always @(posedge clk)
     if (rst) begin m[0] <= 0; m[1] <= 0; m[2] <= 0; m[3] <= 0; end else if (a) m[x] <= d;",
-    None
+    REGISTERS
 )]
-#[case::two_ports("always @(posedge clk) begin if (a) m[x] <= d; if (b) m[y] <= e; end", Some((1, 2)))]
-#[case::exclusive_writes("always @(posedge clk) if (a) m[x] <= d; else m[y] <= e;", Some((1, 2)))]
-#[case::part_of_a_word("always @(posedge clk) if (a) m[x][3:0] <= d[3:0];", Some((2, 1)))]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn imported_array_is_recovered_only_without_a_reset(
+#[case::initial_contents("initial m[0] = 1; always @(posedge clk) if (a) m[x] <= d;", REGISTERS)]
+#[case::constant_contents(
+    "initial begin m[0] = 1; m[1] = 2; m[2] = 3; m[3] = 4; end",
+    Storage::default()
+)]
+#[case::partial_clear(
+    "always @(posedge clk) if (rst) m[0] <= 0; else if (a) m[x] <= d;",
+    memory_with(2)
+)]
+#[case::two_ports(
+    "always @(posedge clk) begin if (a) m[x] <= d; if (b) m[y] <= e; end",
+    memory_with(2)
+)]
+#[case::exclusive_writes(
+    "always @(posedge clk) if (a) m[x] <= d; else m[y] <= e;",
+    memory_with(2)
+)]
+#[case::part_of_a_word("always @(posedge clk) if (a) m[x][3:0] <= d[3:0];", memory_with(1))]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
+fn array_becomes_a_memory_unless_it_starts_with_contents(
     #[case] body: &str,
-    #[case] expected: Option<(usize, usize)>,
+    #[case] expected: Storage,
 ) {
     let context = Context::new(circt(), xc7a100t());
     let ports = "input clk, input rst, input a, input b, input [1:0] x, input [1:0] y, \
                  input [7:0] d, input [7:0] e, output [7:0] q";
     let body = format!("reg [7:0] m [0:3];\n{body}\nassign q = m[y];");
-    let mut module = import_top(&context, ports, &body).unwrap();
-    module.run_passes("recover-memories").unwrap();
-    let found = (array_registers(&module.hw_modules().next().unwrap()) == 0).then(|| {
-        let (reads, writes) = ports_of_the_only_memory(&module);
-        (reads.len(), writes.len())
-    });
+    let module = import_top(&context, ports, &body).unwrap();
+    let mut found = Storage::default();
+    for op in module.hw_modules().next().unwrap().ops() {
+        match op.kind {
+            OpKind::Memory(_) => found.memories += 1,
+            OpKind::MemoryWrite(_) => found.write_ports += 1,
+            OpKind::Register(_) => found.registers += 1,
+            _ => {}
+        }
+    }
     assert_eq!(found, expected);
 }
 

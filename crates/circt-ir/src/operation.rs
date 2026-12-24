@@ -217,9 +217,4 @@ impl<'m> Operation<'m> {
             ..self
         }
     }
-
-    pub(crate) fn successor(self) -> Option<MlirBlock> {
-        (unsafe { (self.api.mlirOperationGetNumSuccessors)(self.raw) } > 0)
-            .then(|| unsafe { (self.api.mlirOperationGetSuccessor)(self.raw, 0) })
-    }
 }
