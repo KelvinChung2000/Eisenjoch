@@ -128,10 +128,6 @@ uv run --project "$EISENJOCH" --extra cli eisenjoch \
 bit_gen -genBitstream design.fasm my-project/.FABulous/bitStreamSpec.bin design.bin
 ```
 
-In Python, `Context.fasmpp_text()` gives the same routed design as FASM++, with
-each cell on its site and the path of each net. `fasm-toolkit compile` turns it
-into the features of the FASM.
-
 Timing-driven placement and routing is on by default and needs a net that
 drives a register clock pin. Pass `--no-timing-driven` for a purely
 combinational design. `--freq 50` sets a 50 MHz target on every register clock

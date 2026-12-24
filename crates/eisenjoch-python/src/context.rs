@@ -12,7 +12,6 @@ use ::eisenjoch::flow::{self, FlowError};
 use ::eisenjoch::frontend::parse_json;
 use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
-use ::eisenjoch::output::fasmpp;
 use ::eisenjoch::output::report_json::report_json;
 use ::eisenjoch::output::routed_json::routed_json;
 use ::eisenjoch::pcf;
@@ -645,16 +644,6 @@ impl PyContext {
     /// Raises RuntimeError for the same reasons as `fasm_features`.
     fn fasm_text(&self) -> PyResult<String> {
         fasm::fasm_text(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))
-    }
-
-    /// The routed design as FASM++, which `fasm-toolkit compile` turns into the same features.
-    ///
-    /// `part` may be left out for a chip database of one part. Raises RuntimeError for the same
-    /// reasons as `fasm_features`, or when FASM++ cannot hold the design.
-    #[pyo3(signature = (part = None))]
-    fn fasmpp_text(&self, part: Option<&str>) -> PyResult<String> {
-        fasmpp::fasmpp_text(&self.ctx, part)
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 
     /// Route constant net `net` onto one of `wires` (named `tile/wire`) through free wires.

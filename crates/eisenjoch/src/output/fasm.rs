@@ -53,7 +53,7 @@ pub enum FasmError {
 }
 
 /// The FASM names of a chip database, by the tiles, pips and BELs of the database.
-pub(super) struct FasmNames<'a> {
+struct FasmNames<'a> {
     ctx: &'a Context,
     section: &'a FasmSection,
     /// The name of each feature with the FASM tile type that has it.
@@ -61,7 +61,7 @@ pub(super) struct FasmNames<'a> {
 }
 
 impl<'a> FasmNames<'a> {
-    pub(super) fn of(ctx: &'a Context) -> Result<Self, FasmError> {
+    fn of(ctx: &'a Context) -> Result<Self, FasmError> {
         let section = fasm_section(ctx)?;
         let features = (0..)
             .zip(&section.tile_types)
@@ -113,12 +113,6 @@ impl<'a> FasmNames<'a> {
                     .collect())
             }
         }
-    }
-
-    /// The name of the site that holds `bel`.
-    pub(super) fn site_name(&self, bel: BelId) -> Option<&'a str> {
-        let site = self.ctx.chipdb().bel_fasm_site(bel)?;
-        Some(&self.tile(bel.tile()).sites[site as usize])
     }
 
     fn bel_prefix(&self, bel: BelId) -> Option<&'a str> {
@@ -212,7 +206,7 @@ fn bus_index_names(wire: &str) -> Cow<'_, str> {
     BUS_INDEX.replace_all(wire, "__$1")
 }
 
-pub(super) fn pip_name(ctx: &Context, pip: PipId) -> String {
+fn pip_name(ctx: &Context, pip: PipId) -> String {
     let chipdb = ctx.chipdb();
     format!(
         "{}/{}->{}",
@@ -222,12 +216,12 @@ pub(super) fn pip_name(ctx: &Context, pip: PipId) -> String {
     )
 }
 
-pub(super) fn bel_name(ctx: &Context, bel: BelId) -> String {
+fn bel_name(ctx: &Context, bel: BelId) -> String {
     let chipdb = ctx.chipdb();
     format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
 }
 
-pub(super) fn cell_features(
+fn cell_features(
     ctx: &Context,
     names: &FasmNames,
     cell: &CellInfo,

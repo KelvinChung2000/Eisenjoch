@@ -10,7 +10,6 @@ router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
 fasm = { workspace = true }
-fasm-device = { workspace = true }
 eisenjoch-db = { workspace = true }
 rustc-hash = { workspace = true }
 radsort = "0.1"
