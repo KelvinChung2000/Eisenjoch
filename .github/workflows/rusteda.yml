@@ -47,7 +47,7 @@ jobs:
   test:
     needs: update
     if: needs.update.outputs.outdated == 'true' || github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -86,6 +86,9 @@ jobs:
           for name in RustEDA-Common RustSTA; do
             git config --global url."file://$PWD/forks/$name".insteadOf "https://github.com/KelvinChung2000/$name.git"
           done
+      - name: Fetch every locked dependency, which the RustSTA tests read offline
+        run: cargo fetch --locked
+        working-directory: ${{ matrix.directory }}
       - run: cargo test --workspace --no-fail-fast ${{ matrix.args }}
         working-directory: ${{ matrix.directory }}
 
