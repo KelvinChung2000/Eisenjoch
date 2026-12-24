@@ -7,11 +7,13 @@
 //! - [`Router`] is what a router implements and [`scope`] is what one request may change.
 //! - [`tie_off`] binds a constant net onto a wire no sink needs and configures unused BELs.
 //! - [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
-//!   design-level caller routes through; [`edit`] makes
+//!   design-level caller routes through; [`gaps`] fills the open parts of written
+//!   paths and binds nothing; [`edit`] makes
 //!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
 //!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
 
 pub mod edit;
+pub mod gaps;
 pub mod lut_permutation;
 pub mod native;
 pub mod negotiation;
