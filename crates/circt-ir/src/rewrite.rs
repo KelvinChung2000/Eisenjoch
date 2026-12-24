@@ -11,9 +11,7 @@ use crate::ffi::{
 };
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
-use crate::view::{
-    code, HwModule, Memory, MemoryRead, MemoryWrite, Predicate, ReadUnderWrite, WriteUnderWrite,
-};
+use crate::view::{HwModule, Predicate};
 
 const TWO_STATE: &str = "twoState";
 const NAME_HINT: &str = "sv.namehint";
@@ -203,12 +201,6 @@ impl<'m> Rewriter<'m> {
         };
     }
 
-    /// # Safety
-    /// The results must have no uses, and no copy of the op or of a result may be used again.
-    pub(crate) unsafe fn erase(&mut self, operation: Operation<'m>) {
-        unsafe { (self.api.mlirRewriterBaseEraseOp)(self.raw, operation.raw) };
-    }
-
     /// The constant `value` modulo 2 to the power of `width`.
     pub(crate) fn constant(&self, width: u32, value: &BigUint) -> Value<'m> {
         let mut words = (value % (BigUint::from(1_u8) << width)).to_u64_digits();
@@ -353,50 +345,6 @@ impl<'m> Rewriter<'m> {
         })
     }
 
-    pub(crate) fn memory(&self, memory: &Memory<'_>) -> Value<'m> {
-        let mask_width = memory
-            .mask_width
-            .as_ref()
-            .map_or(ptr::null(), ptr::from_ref);
-        let ty = unsafe {
-            (self.api.seqFirMemTypeGet)(self.context, memory.depth, memory.width, mask_width)
-        };
-        let read_under_write = code(&ReadUnderWrite::BY_CODE, memory.read_under_write);
-        let write_under_write = code(&WriteUnderWrite::BY_CODE, memory.write_under_write);
-        let mut attributes = vec![
-            ("readLatency", self.integer(32, memory.read_latency.into())),
-            (
-                "writeLatency",
-                self.integer(32, memory.write_latency.into()),
-            ),
-            ("ruw", self.integer(32, read_under_write)),
-            ("wuw", self.integer(32, write_under_write)),
-        ];
-        attributes.extend(memory.name.map(|name| ("name", self.text(name))));
-        self.value("seq.firmem", &[], ty, &attributes)
-    }
-
-    pub(crate) fn memory_read(&self, read: MemoryRead<'m>, ty: MlirType) -> Value<'m> {
-        let mut operands = vec![read.memory, read.address, read.clock];
-        operands.extend(read.enable);
-        self.value("seq.firmem.read_port", &operands, ty, &[])
-    }
-
-    pub(crate) fn memory_write(&self, write: MemoryWrite<'m>) {
-        let segments = [
-            Some(write.memory),
-            Some(write.address),
-            Some(write.clock),
-            write.enable,
-            Some(write.data),
-            write.mask,
-        ];
-        let operands: Vec<_> = segments.into_iter().flatten().collect();
-        let sizes = self.segment_sizes(segments.map(|segment| segment.is_some().into()));
-        let attributes = [("operandSegmentSizes", sizes)];
-        self.create("seq.firmem.write_port", &operands, &[], &attributes);
-    }
-
     fn value(
         &self,
         name: &str,
@@ -457,13 +405,5 @@ impl<'m> Rewriter<'m> {
 
     fn integer(&self, width: u32, value: i64) -> MlirAttribute {
         unsafe { (self.api.mlirIntegerAttrGet)(self.integer_type(width), value) }
-    }
-
-    fn text(&self, text: &str) -> MlirAttribute {
-        unsafe { (self.api.mlirStringAttrGet)(self.context, MlirStringRef::new(text)) }
-    }
-
-    fn segment_sizes<const N: usize>(&self, sizes: [i32; N]) -> MlirAttribute {
-        unsafe { (self.api.mlirDenseI32ArrayGet)(self.context, N as isize, sizes.as_ptr()) }
     }
 }

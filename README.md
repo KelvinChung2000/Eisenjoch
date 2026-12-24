@@ -106,7 +106,7 @@ choose by the resources of the device. `--chipdb=<file>` reads them from a
 
 ```sh
 cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
-  --device=xc7a100t --passes=canonicalize,recover-memories design.mlir
+  --device=xc7a100t --passes=canonicalize,arith-combine design.mlir
 ```
 
 ## Place and route a FABulous project

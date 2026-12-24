@@ -176,7 +176,7 @@ pub struct Module<'ctx> {
 }
 
 impl Module<'_> {
-    /// Runs a pipeline such as `canonicalize,recover-memories`. A name comes from
+    /// Runs a pipeline such as `canonicalize,arith-combine`. A name comes from
     /// [`PASSES`](crate::PASSES), or from MLIR and CIRCT. The module stays unchanged
     /// if a pass fails or leaves an op without an [`OpKind`](crate::OpKind).
     pub fn run_passes(&mut self, pipeline: &str) -> Result<(), Error> {

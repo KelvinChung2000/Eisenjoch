@@ -4,7 +4,6 @@ use std::iter;
 use std::marker::PhantomData;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::ptr;
 
 use crate::ffi::{
     Api, Handle, MlirAttribute, MlirBlock, MlirLocation, MlirOperation, MlirStringRef, MlirType,
@@ -157,10 +156,6 @@ impl<'m> Operation<'m> {
 
     pub(crate) fn set_operand(self, index: usize, value: Value<'m>) {
         unsafe { (self.api.mlirOperationSetOperand)(self.raw, index as isize, value.0) };
-    }
-
-    pub(crate) fn drop_operands(self) {
-        unsafe { (self.api.mlirOperationSetOperands)(self.raw, 0, ptr::null()) };
     }
 
     pub(crate) fn operand_segments<const N: usize>(self) -> [Vec<Value<'m>>; N] {

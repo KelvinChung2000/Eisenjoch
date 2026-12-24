@@ -220,7 +220,6 @@ c_api! {
         ) -> MlirPass;
         fn mlirDenseArrayGetNumElements(MlirAttribute) -> isize;
         fn mlirDenseBoolArrayGetElement(MlirAttribute, isize) -> bool;
-        fn mlirDenseI32ArrayGet(MlirContext, isize, *const i32) -> MlirAttribute;
         fn mlirDenseI32ArrayGetElement(MlirAttribute, isize) -> i32;
         fn mlirDiagnosticGetLocation(MlirDiagnostic) -> MlirLocation;
         fn mlirDiagnosticGetNote(MlirDiagnostic, isize) -> MlirDiagnostic;
@@ -285,7 +284,6 @@ c_api! {
         fn mlirOperationPrint(MlirOperation, StringCallback, *mut c_void);
         fn mlirOperationSetAttributeByName(MlirOperation, MlirStringRef, MlirAttribute);
         fn mlirOperationSetOperand(MlirOperation, isize, MlirValue);
-        fn mlirOperationSetOperands(MlirOperation, isize, *const MlirValue);
         fn mlirOperationStateAddAttributes(*mut MlirOperationState, isize, *const MlirNamedAttribute);
         fn mlirOperationStateAddOperands(*mut MlirOperationState, isize, *const MlirValue);
         fn mlirOperationStateAddResults(*mut MlirOperationState, isize, *const MlirType);
@@ -295,7 +293,6 @@ c_api! {
         fn mlirPassManagerGetAsOpPassManager(MlirPassManager) -> MlirOpPassManager;
         fn mlirPassManagerRunOnOp(MlirPassManager, MlirOperation) -> MlirLogicalResult;
         fn mlirRegionGetFirstBlock(MlirRegion) -> MlirBlock;
-        fn mlirStringAttrGet(MlirContext, MlirStringRef) -> MlirAttribute;
         fn mlirStringAttrGetValue(MlirAttribute) -> MlirStringRef;
         fn mlirSymbolRefAttrGetRootReference(MlirAttribute) -> MlirStringRef;
         fn mlirTypeAttrGetValue(MlirAttribute) -> MlirType;
@@ -332,7 +329,6 @@ c_api! {
         fn mlirRegisterTransformsPasses();
         fn mlirRewritePatternSetAdd(MlirRewritePatternSet, MlirRewritePattern);
         fn mlirRewritePatternSetCreate(MlirContext) -> MlirRewritePatternSet;
-        fn mlirRewriterBaseEraseOp(MlirRewriterBase, MlirOperation);
         fn mlirRewriterBaseInsert(MlirRewriterBase, MlirOperation) -> MlirOperation;
         fn mlirRewriterBaseReplaceOpWithValues(MlirRewriterBase, MlirOperation, isize, *const MlirValue);
         fn mlirRewriterBaseSetInsertionPointBefore(MlirRewriterBase, MlirOperation);
@@ -360,7 +356,6 @@ c_api! {
     CIRCTCAPISeq {
         fn mlirGetDialectHandle__seq__() -> MlirDialectHandle;
         fn registerSeqPasses();
-        fn seqFirMemTypeGet(MlirContext, u64, u32, *const u32) -> MlirType;
         fn seqFirMemTypeGetDepth(MlirType) -> u64;
         fn seqFirMemTypeGetMaskWidth(MlirType) -> u32;
         fn seqFirMemTypeGetWidth(MlirType) -> u32;

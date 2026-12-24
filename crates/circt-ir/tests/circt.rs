@@ -4,10 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use circt_ir::{
-    Aggregate, Circt, ClockLevel, Constant, Context, Direction, Error, HwModule, Memory,
-    MemoryRead, MemoryReadWrite, MemoryWrite, Module, OpKind, Port, Predicate, ReadUnderWrite,
-    Register, Reset, ResetKind, ResidueCause, Type, Value, VerilogSources, WriteUnderWrite,
-    DEFAULT_PIPELINE,
+    Aggregate, Circt, ClockLevel, Constant, Context, Direction, Error, Memory, MemoryRead,
+    MemoryReadWrite, MemoryWrite, Module, OpKind, Predicate, ReadUnderWrite, Register, Reset,
+    ResetKind, ResidueCause, Type, VerilogSources, WriteUnderWrite, DEFAULT_PIPELINE,
 };
 use common::{circt, xc7a100t};
 use rstest::rstest;
@@ -21,13 +20,6 @@ fn design(name: &str, top: &str) -> VerilogSources {
         ],
         top: top.to_owned(),
     }
-}
-
-fn array_registers(hw: &HwModule<'_>) -> usize {
-    hw.ops()
-        .filter(|op| matches!(op.kind, OpKind::Register(_)))
-        .filter(|op| matches!(hw.type_of(op.results[0]), Type::Array { .. }))
-        .count()
 }
 
 fn residues(result: Result<Module<'_>, Error>) -> Vec<(ResidueCause, String, u32)> {
@@ -68,7 +60,6 @@ fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
     let context = Context::new(circt(), xc7a100t());
     let mut module = context.import_verilog(&design(name, top)).unwrap();
     module.run_passes(DEFAULT_PIPELINE).unwrap();
-    assert!(module.hw_modules().all(|hw| array_registers(&hw) == 0));
 
     let text = module.to_text();
     let printed_ops = text.lines().filter(|line| line.starts_with("    ")).count();
@@ -364,138 +355,6 @@ fn ports_carry_direction_type_and_value() {
     assert_eq!(top.type_of(ports[0].value), Type::Integer { width: 4 });
 }
 
-fn array_register(body: &str) -> String {
-    format!(
-        "hw.module @top(in %clk : !seq.clock, in %rst : i1, in %a : i1, in %b : i1, \
-         in %x : i2, in %y : i2, in %d : i8, in %e : i8, out q : i8) {{
-           {body}
-           hw.output %q : i8
-         }}"
-    )
-}
-
-fn describe(hw: &HwModule<'_>, value: Value<'_>) -> String {
-    let is_input = |port: &&Port<'_>| port.direction == Direction::Input && port.value == value;
-    if let Some(port) = hw.ports().iter().find(is_input) {
-        return port.name.to_owned();
-    }
-    let op = hw.ops().find(|op| op.results.contains(&value)).unwrap();
-    let parts: Vec<_> = op.operands.iter().map(|part| describe(hw, *part)).collect();
-    format!("{:?}({})", op.kind, parts.join(", "))
-}
-
-fn ports_of_the_only_memory(module: &Module<'_>) -> (Vec<String>, Vec<String>) {
-    let hw = module.hw_modules().next().unwrap();
-    assert_eq!(array_registers(&hw), 0);
-    let memories: Vec<_> = hw
-        .ops()
-        .filter_map(|op| match op.kind {
-            OpKind::Memory(memory) => Some((memory, op.results[0])),
-            _ => None,
-        })
-        .collect();
-    let [(memory, storage)] = memories.as_slice() else {
-        panic!("{memories:?}");
-    };
-    let expected = Memory {
-        name: Some("m"),
-        depth: 4,
-        width: 8,
-        mask_width: None,
-        read_latency: 0,
-        write_latency: 1,
-        read_under_write: ReadUnderWrite::Old,
-        write_under_write: WriteUnderWrite::PortOrder,
-    };
-    assert_eq!(*memory, expected);
-    let (mut reads, mut writes) = (Vec::new(), Vec::new());
-    for op in hw.ops() {
-        match op.kind {
-            OpKind::MemoryRead(read) => {
-                assert_eq!((read.memory, read.enable), (*storage, None));
-                reads.push(describe(&hw, read.address));
-            }
-            OpKind::MemoryWrite(write) => {
-                assert_eq!((write.memory, write.mask), (*storage, None));
-                let guard = write
-                    .enable
-                    .map_or("always".to_owned(), |enable| describe(&hw, enable));
-                let (address, data) = (describe(&hw, write.address), describe(&hw, write.data));
-                writes.push(format!("{guard}: m[{address}] = {data}"));
-            }
-            _ => {}
-        }
-    }
-    (reads, writes)
-}
-
-const READ: &str = "%q = hw.array_get %m[%y] : !hw.array<4xi8>, i2";
-
-#[test]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn write_chain_becomes_one_port_per_write() {
-    let writes = 64;
-    let steps: String = (0..writes)
-        .map(|step| {
-            let base = if step == 0 {
-                "m".to_owned()
-            } else {
-                format!("s{}", step - 1)
-            };
-            format!(
-                "%c{step} = comb.extract %cs from {step} : (i{writes}) -> i1
-                 %w{step} = hw.array_inject %{base}[%x], %d : !hw.array<4xi8>, i2
-                 %s{step} = comb.mux %c{step}, %w{step}, %{base} : !hw.array<4xi8>\n"
-            )
-        })
-        .collect();
-    let text = format!(
-        "hw.module @top(in %clk : !seq.clock, in %cs : i{writes}, in %x : i2, in %d : i8, out q : i8) {{
-           {steps}
-           %m = seq.firreg %s{} clock %clk : !hw.array<4xi8>
-           %q = hw.array_get %m[%x] : !hw.array<4xi8>, i2
-           hw.output %q : i8
-         }}",
-        writes - 1
-    );
-    let context = Context::new(circt(), xc7a100t());
-    let mut module = context.parse(&text).unwrap();
-    module.run_passes("recover-memories").unwrap();
-    let expected: Vec<_> = (0..writes)
-        .map(|low_bit| format!("Extract {{ low_bit: {low_bit} }}(cs): m[x] = d"))
-        .collect();
-    assert_eq!(ports_of_the_only_memory(&module).1, expected);
-}
-
-#[test]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn write_tree_with_exponential_paths_stays() {
-    let depth = 64;
-    let steps: String = (2..depth)
-        .map(|step| {
-            format!(
-                "%w{step} = hw.array_inject %s{}[%x], %d : !hw.array<4xi8>, i2
-                 %s{step} = comb.mux %a, %s{}, %w{step} : !hw.array<4xi8>\n",
-                step - 2,
-                step - 1
-            )
-        })
-        .collect();
-    let body = format!(
-        "%s0 = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-         %s1 = hw.array_inject %m[%y], %e : !hw.array<4xi8>, i2
-         {steps}
-         {READ}
-         %m = seq.firreg %s{} clock %clk : !hw.array<4xi8>",
-        depth - 1
-    );
-    let context = Context::new(circt(), xc7a100t());
-    let mut module = context.parse(&array_register(&body)).unwrap();
-    let before = module.to_text();
-    module.run_passes("recover-memories").unwrap();
-    assert_eq!(module.to_text(), before);
-}
-
 #[derive(Debug, Default, PartialEq)]
 struct Storage {
     memories: usize,
@@ -568,28 +427,21 @@ fn array_becomes_a_memory_unless_it_starts_with_contents(
     assert_eq!(found, expected);
 }
 
-#[rstest]
-#[case::parsed(
-    "%m = seq.firmem 0, 1, old, port_order : <4 x 8>
+const TWO_PORT_MEMORY: &str = "hw.module @top(in %clk : !seq.clock, in %a : i1, in %b : i1,
+    in %x : i2, in %y : i2, in %d : i8, in %e : i8, out q : i8) {
+    %m = seq.firmem 0, 1, old, port_order : <4 x 8>
     %q = seq.firmem.read_port %m[%x], clock %clk : <4 x 8>
     %r = seq.firmem.read_port %m[%y], clock %clk : <4 x 8>
     seq.firmem.write_port %m[%x] = %d, clock %clk enable %a : <4 x 8>
-    seq.firmem.write_port %m[%y] = %e, clock %clk enable %b : <4 x 8>"
-)]
-#[case::recovered(
-    "%w1 = hw.array_inject %m[%x], %d : !hw.array<4xi8>, i2
-    %s1 = comb.mux %a, %w1, %m : !hw.array<4xi8>
-    %w2 = hw.array_inject %s1[%y], %e : !hw.array<4xi8>, i2
-    %n = comb.mux %b, %w2, %s1 : !hw.array<4xi8>
-    %m = seq.firreg %n clock %clk : !hw.array<4xi8>
-    %q = hw.array_get %m[%x] : !hw.array<4xi8>, i2
-    %r = hw.array_get %m[%y] : !hw.array<4xi8>, i2"
-)]
+    seq.firmem.write_port %m[%y] = %e, clock %clk enable %b : <4 x 8>
+    hw.output %q : i8
+}";
+
+#[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn export_numbers_memory_ports_in_block_order(#[case] body: &str) {
+fn export_numbers_memory_ports_in_block_order() {
     let context = Context::new(circt(), xc7a100t());
-    let mut module = context.parse(&array_register(body)).unwrap();
-    module.run_passes("recover-memories").unwrap();
+    let module = context.parse(TWO_PORT_MEMORY).unwrap();
     let verilog = module.export_verilog().unwrap();
     let connections: Vec<_> = verilog
         .split_once("m_ext (")
