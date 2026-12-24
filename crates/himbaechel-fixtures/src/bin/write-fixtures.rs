@@ -1,6 +1,6 @@
-//! Writes the chip databases in `tests/data` that the Python tests open.
+//! Writes the chip databases in `data` that the Python tests open.
 
-use fasm_tests::support::fixtures::fixtures;
+use himbaechel_fixtures::fixtures::fixtures;
 
 fn main() -> std::io::Result<()> {
     for fixture in fixtures() {

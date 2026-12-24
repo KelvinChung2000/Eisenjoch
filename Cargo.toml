@@ -1,6 +1,15 @@
 [workspace]
 resolver = "2"
-members = ["crates/chipdb-layout", "crates/eisenjoch", "crates/eisenjoch-db", "crates/nextpnr-upstream", "crates/eisenjoch-python"]
+members = [
+    "crates/chipdb-layout",
+    "crates/eisenjoch",
+    "crates/eisenjoch-db",
+    "crates/eisenjoch-python",
+    "crates/himbaechel-chipdb",
+    "crates/himbaechel-device",
+    "crates/himbaechel-fixtures",
+    "crates/nextpnr-upstream",
+]
 
 [profile.release]
 debug = "line-tables-only"
@@ -18,10 +27,14 @@ rayon = "1"
 ndarray = "0.16"
 lapjv = "0.3"
 strum = { version = "0.27", features = ["derive"] }
+derive_more = { version = "2.1.1", features = ["add", "debug", "display", "eq"] }
+indexmap = "2.15.0"
 eisenjoch = { path = "crates/eisenjoch" }
 eisenjoch-db = { path = "crates/eisenjoch-db" }
 fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
-himbaechel-chipdb = { git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
+himbaechel-chipdb = { path = "crates/himbaechel-chipdb" }
+himbaechel-device = { path = "crates/himbaechel-device" }
+himbaechel-fixtures = { path = "crates/himbaechel-fixtures" }
 
 [patch."https://github.com/lab-emi/RustEDA-Common.git"]
 rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }

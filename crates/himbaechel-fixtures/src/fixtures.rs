@@ -7,9 +7,9 @@ pub struct Fixture {
     pub bytes: Vec<u8>,
 }
 
-/// The chip databases that the Python tests open.
+/// The chip databases in `data`, which the Python tests open.
 pub fn fixtures() -> [Fixture; 2] {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
     [
         Fixture {
             path: data.join("two-tile.bin"),

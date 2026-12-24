@@ -8,7 +8,7 @@ use himbaechel_device::{
 use rstest::rstest;
 use std::path::Path;
 
-use crate::support::devices::{device, source_first_device};
+use himbaechel_fixtures::devices::{device, source_first_device};
 
 fn pip(device: &Device, (tile, source): (&str, &str), destination: &str) -> PipId {
     let tile = device.tile(tile).unwrap();

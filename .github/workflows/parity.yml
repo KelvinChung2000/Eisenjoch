@@ -10,6 +10,7 @@ on:
       - third_party/nextpnr
       - crates/nextpnr-upstream/**
       - crates/eisenjoch-db/**
+      - crates/himbaechel-chipdb/**
       - crates/eisenjoch/tests/fixtures/npnr_baseline/**
       - .github/workflows/parity.yml
 

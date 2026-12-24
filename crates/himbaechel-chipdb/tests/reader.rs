@@ -1,8 +1,8 @@
 use std::mem;
 
 use himbaechel_chipdb::chipdb::testutil::{
-    PipRc, SyntheticChipDbBuilder, SyntheticWireRc, make_test_chipdb, make_test_chipdb_with_rc,
-    make_test_chipdb_with_wire_rc,
+    make_test_chipdb, make_test_chipdb_with_rc, make_test_chipdb_with_wire_rc, PipRc,
+    SyntheticChipDbBuilder, SyntheticWireRc,
 };
 use himbaechel_chipdb::chipdb::*;
 use rstest::rstest;
