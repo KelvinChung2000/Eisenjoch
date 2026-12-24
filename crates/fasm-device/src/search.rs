@@ -38,11 +38,6 @@ pub trait SearchSpace: Clone {
 
     /// Whether a route can use `pip`, of the PIPs that [`Device::is_searched`] accepts.
     fn is_free(&self, pip: PipId) -> bool;
-
-    /// Whether `pip` leaves a tie-off that can start the route.
-    fn is_tied(&self, _pip: PipId) -> bool {
-        false
-    }
 }
 
 /// All of a device, such as `&Device` or `Arc<Device>`.
@@ -93,18 +88,14 @@ impl Wave {
         }
     }
 
-    /// Goes one PIP further. Returns each node with a PIP from a tie-off.
-    fn advance(&mut self, space: &impl SearchSpace) -> Vec<Meeting> {
+    /// Goes one PIP further.
+    fn advance(&mut self, space: &impl SearchSpace) {
         self.depth += 1;
         let device = space.device();
-        let mut tied = Vec::new();
-        for up in std::mem::take(&mut self.front) {
-            for pip in pips(device, self.direction, up) {
+        for node in std::mem::take(&mut self.front) {
+            for pip in pips(device, self.direction, node) {
                 if !is_usable(space, pip) {
                     continue;
-                }
-                if self.direction == Direction::Uphill && space.is_tied(pip) {
-                    tied.push(Meeting::TieOff { pip, up });
                 }
                 let next = far_node(device, self.direction, pip);
                 if let Entry::Vacant(entry) = self.distances.entry(next) {
@@ -113,7 +104,6 @@ impl Wave {
                 }
             }
         }
-        tied
     }
 }
 
@@ -132,19 +122,13 @@ fn pips(device: &Device, direction: Direction, node: NodeId) -> Vec<PipId> {
     }
 }
 
-/// Where the two halves of a route join.
-#[derive(Clone, Copy)]
-enum Meeting {
-    Node(NodeId),
-    TieOff { pip: PipId, up: NodeId },
-}
-
 /// The search for every route with the fewest PIPs from one of several nodes to another.
 pub struct RouteSearch<S> {
     space: S,
     down: Arc<Wave>,
     up: Arc<Wave>,
-    meetings: Vec<Meeting>,
+    /// The nodes where the two halves of a route join.
+    meetings: Vec<NodeId>,
 }
 
 impl<S: SearchSpace> RouteSearch<S> {
@@ -158,41 +142,24 @@ impl<S: SearchSpace> RouteSearch<S> {
         if start.contains(&sink) {
             return Err(SearchError::AlreadyReached);
         }
-        Self::with_tie_offs(space, start, false, sink, max_pips)
-            .ok_or(SearchError::TooLong { max_pips })
-    }
-
-    /// Searches from the nodes of `start` or, with `from_tie_off`, from a tie-off too.
-    /// Returns `None` if no path has `max_pips` or fewer.
-    pub fn with_tie_offs(
-        space: S,
-        start: &[NodeId],
-        from_tie_off: bool,
-        sink: NodeId,
-        max_pips: usize,
-    ) -> Option<Self> {
         let mut down = Wave::new(start, Direction::Downhill);
         let mut up = Wave::new(&[sink], Direction::Uphill);
         let mut meetings = Vec::new();
         while meetings.is_empty() {
-            let is_stuck = up.front.is_empty() || (down.front.is_empty() && !from_tie_off);
+            let is_stuck = up.front.is_empty() || down.front.is_empty();
             if down.depth + up.depth == max_pips || is_stuck {
-                return None;
+                return Err(SearchError::TooLong { max_pips });
             }
-            let goes_down = !from_tie_off && down.front.len() <= up.front.len();
-            meetings = if goes_down { &mut down } else { &mut up }.advance(&space);
-            let (near, far) = if goes_down {
-                (&down, &up)
+            let (near, far) = if down.front.len() <= up.front.len() {
+                (&mut down, &up)
             } else {
-                (&up, &down)
+                (&mut up, &down)
             };
+            near.advance(&space);
             let met = near.front.iter().copied();
-            meetings.extend(
-                met.filter(|node| far.distances.contains_key(node))
-                    .map(Meeting::Node),
-            );
+            meetings.extend(met.filter(|node| far.distances.contains_key(node)));
         }
-        Some(Self {
+        Ok(Self {
             space,
             down: Arc::new(down),
             up: Arc::new(up),
@@ -203,25 +170,12 @@ impl<S: SearchSpace> RouteSearch<S> {
     /// Every route with the fewest PIPs, each in order from the start to the sink.
     pub fn routes(&self) -> impl Iterator<Item = Vec<PipId>> + use<S> {
         let (space, down, up) = (self.space.clone(), self.down.clone(), self.up.clone());
-        self.meetings.clone().into_iter().flat_map(move |meeting| {
-            let (heads, tail) = match meeting {
-                Meeting::Node(node) => {
-                    let head = Retrace::new(space.clone(), down.clone(), node);
-                    (Some(head), node)
-                }
-                Meeting::TieOff { up, .. } => (None, up),
-            };
-            let tied = match meeting {
-                Meeting::Node(_) => None,
-                Meeting::TieOff { pip, .. } => Some(vec![pip]),
-            };
+        self.meetings.clone().into_iter().flat_map(move |node| {
             let (space, up) = (space.clone(), up.clone());
-            (heads.into_iter().flatten())
-                .chain(tied)
-                .flat_map(move |head| {
-                    Retrace::new(space.clone(), up.clone(), tail)
-                        .map(move |tail| head.iter().rev().chain(&tail).copied().collect())
-                })
+            Retrace::new(space.clone(), down.clone(), node).flat_map(move |head| {
+                Retrace::new(space.clone(), up.clone(), node)
+                    .map(move |tail| head.iter().rev().chain(&tail).copied().collect())
+            })
         })
     }
 }
