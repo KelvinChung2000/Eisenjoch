@@ -1,0 +1,13 @@
+[package]
+name = "circt-ir"
+version = "0.1.0"
+edition = "2021"
+description = "Word-level synthesis IR on CIRCT's hw, comb and seq dialects"
+
+[dependencies]
+libloading = "0.8"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rstest = "0.28"
+tempfile = "3"

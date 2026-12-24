@@ -1,0 +1,415 @@
+use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::Mutex;
+
+use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
+
+use crate::Error;
+
+pub(crate) trait Handle: Copy {
+    fn is_null(self) -> bool;
+
+    fn non_null(self) -> Option<Self> {
+        (!self.is_null()).then_some(self)
+    }
+}
+
+macro_rules! handles {
+    ($($name:ident)*) => {
+        $(
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+            #[repr(C)]
+            pub(crate) struct $name(*const c_void);
+
+            impl Handle for $name {
+                fn is_null(self) -> bool {
+                    self.0.is_null()
+                }
+            }
+        )*
+    };
+}
+
+handles! {
+    MlirAttribute MlirBlock MlirContext MlirDiagnostic MlirDialect MlirDialectHandle
+    MlirIdentifier MlirLocation MlirModule MlirOpOperand MlirOpPassManager MlirOperation
+    MlirPassManager MlirRegion MlirType MlirValue
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct MlirStringRef {
+    data: *const c_char,
+    length: usize,
+}
+
+impl MlirStringRef {
+    pub(crate) fn new(text: &str) -> Self {
+        Self {
+            data: text.as_ptr().cast(),
+            length: text.len(),
+        }
+    }
+
+    /// # Safety
+    /// The bytes behind the reference must stay alive and unchanged for `'a`.
+    pub(crate) unsafe fn bytes<'a>(self) -> &'a [u8] {
+        if self.length == 0 {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(self.data.cast(), self.length) }
+    }
+
+    /// # Safety
+    /// The bytes behind the reference must stay alive and unchanged for `'a`.
+    pub(crate) unsafe fn str<'a>(self) -> &'a str {
+        std::str::from_utf8(unsafe { self.bytes() }).expect("CIRCT names are UTF-8")
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct MlirLogicalResult(i8);
+
+impl MlirLogicalResult {
+    pub(crate) const SUCCESS: Self = Self(1);
+
+    pub(crate) fn is_success(self) -> bool {
+        self.0 != 0
+    }
+}
+
+#[repr(C)]
+pub(crate) struct MlirNamedAttribute {
+    pub(crate) name: MlirIdentifier,
+    pub(crate) attribute: MlirAttribute,
+}
+
+#[repr(C)]
+pub(crate) struct MlirOperationState {
+    name: MlirStringRef,
+    location: MlirLocation,
+    result_count: isize,
+    results: *mut MlirType,
+    operand_count: isize,
+    operands: *mut MlirValue,
+    region_count: isize,
+    regions: *mut MlirRegion,
+    successor_count: isize,
+    successors: *mut MlirBlock,
+    attribute_count: isize,
+    attributes: *mut MlirNamedAttribute,
+    enable_result_type_inference: bool,
+}
+
+#[repr(C)]
+pub(crate) struct HWModulePort {
+    pub(crate) name: MlirAttribute,
+    pub(crate) ty: MlirType,
+    pub(crate) direction: c_uint,
+}
+
+impl HWModulePort {
+    pub(crate) const INPUT: c_uint = 0;
+    pub(crate) const OUTPUT: c_uint = 1;
+
+    pub(crate) const EMPTY: Self = Self {
+        name: MlirAttribute(ptr::null()),
+        ty: MlirType(ptr::null()),
+        direction: Self::INPUT,
+    };
+}
+
+#[repr(C)]
+pub(crate) struct HWStructFieldInfo {
+    pub(crate) name: MlirIdentifier,
+    pub(crate) ty: MlirType,
+}
+
+#[repr(C)]
+pub(crate) struct HWUnionFieldInfo {
+    pub(crate) name: MlirIdentifier,
+    pub(crate) ty: MlirType,
+    pub(crate) offset: usize,
+}
+
+pub(crate) type StringCallback = extern "C" fn(MlirStringRef, *mut c_void);
+pub(crate) type DiagnosticHandler = extern "C" fn(MlirDiagnostic, *mut c_void) -> MlirLogicalResult;
+type DeleteUserData = extern "C" fn(*mut c_void);
+
+macro_rules! c_api {
+    ($($library:ident { $(fn $name:ident($($argument:ty),*) $(-> $result:ty)?;)* })*) => {
+        #[allow(non_snake_case)]
+        pub(crate) struct Api {
+            $($(pub(crate) $name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*)*
+            _libraries: Vec<Library>,
+        }
+
+        impl Api {
+            #[allow(non_snake_case)]
+            unsafe fn open(directory: &Path) -> Result<Self, Error> {
+                let mut libraries = Vec::new();
+                $(
+                    let library = unsafe { open_library(directory, stringify!($library)) }?;
+                    $(let $name = unsafe { entry_point(&library, stringify!($name)) }?;)*
+                    libraries.push(library);
+                )*
+                Ok(Self { $($($name,)*)* _libraries: libraries })
+            }
+        }
+    };
+}
+
+c_api! {
+    MLIRCAPIIR {
+        fn mlirArrayAttrGetElement(MlirAttribute, isize) -> MlirAttribute;
+        fn mlirArrayAttrGetNumElements(MlirAttribute) -> isize;
+        fn mlirAttributeIsAArray(MlirAttribute) -> bool;
+        fn mlirAttributeIsAInteger(MlirAttribute) -> bool;
+        fn mlirAttributePrint(MlirAttribute, StringCallback, *mut c_void);
+        fn mlirBlockGetArgument(MlirBlock, isize) -> MlirValue;
+        fn mlirBlockGetFirstOperation(MlirBlock) -> MlirOperation;
+        fn mlirBlockGetTerminator(MlirBlock) -> MlirOperation;
+        fn mlirBlockInsertOwnedOperationBefore(MlirBlock, MlirOperation, MlirOperation);
+        fn mlirContextAttachDiagnosticHandler(
+            MlirContext,
+            DiagnosticHandler,
+            *mut c_void,
+            Option<DeleteUserData>
+        ) -> u64;
+        fn mlirContextCreate() -> MlirContext;
+        fn mlirContextDestroy(MlirContext);
+        fn mlirDenseArrayGetNumElements(MlirAttribute) -> isize;
+        fn mlirDenseBoolArrayGetElement(MlirAttribute, isize) -> bool;
+        fn mlirDenseI32ArrayGet(MlirContext, isize, *const i32) -> MlirAttribute;
+        fn mlirDenseI32ArrayGetElement(MlirAttribute, isize) -> i32;
+        fn mlirDiagnosticGetLocation(MlirDiagnostic) -> MlirLocation;
+        fn mlirDiagnosticGetNote(MlirDiagnostic, isize) -> MlirDiagnostic;
+        fn mlirDiagnosticGetNumNotes(MlirDiagnostic) -> isize;
+        fn mlirDiagnosticPrint(MlirDiagnostic, StringCallback, *mut c_void);
+        fn mlirDialectHandleLoadDialect(MlirDialectHandle, MlirContext) -> MlirDialect;
+        fn mlirIdentifierGet(MlirContext, MlirStringRef) -> MlirIdentifier;
+        fn mlirIdentifierStr(MlirIdentifier) -> MlirStringRef;
+        fn mlirIntegerAttrGet(MlirType, i64) -> MlirAttribute;
+        fn mlirIntegerAttrGetValueBitWidth(MlirAttribute) -> c_uint;
+        fn mlirIntegerAttrGetValueNumWords(MlirAttribute) -> c_uint;
+        fn mlirIntegerAttrGetValueWords(MlirAttribute, *mut u64);
+        fn mlirIntegerTypeGet(MlirContext, c_uint) -> MlirType;
+        fn mlirIntegerTypeGetWidth(MlirType) -> c_uint;
+        fn mlirLocationCallSiteGetCallee(MlirLocation) -> MlirLocation;
+        fn mlirLocationFileLineColRangeGetFilename(MlirLocation) -> MlirIdentifier;
+        fn mlirLocationFileLineColRangeGetStartColumn(MlirLocation) -> c_int;
+        fn mlirLocationFileLineColRangeGetStartLine(MlirLocation) -> c_int;
+        fn mlirLocationFusedGetLocations(MlirLocation, *mut MlirLocation);
+        fn mlirLocationFusedGetNumLocations(MlirLocation) -> c_uint;
+        fn mlirLocationIsACallSite(MlirLocation) -> bool;
+        fn mlirLocationIsAFileLineColRange(MlirLocation) -> bool;
+        fn mlirLocationIsAFused(MlirLocation) -> bool;
+        fn mlirLocationIsAName(MlirLocation) -> bool;
+        fn mlirLocationNameGetChildLoc(MlirLocation) -> MlirLocation;
+        fn mlirModuleCreateParse(MlirContext, MlirStringRef) -> MlirModule;
+        fn mlirModuleDestroy(MlirModule);
+        fn mlirModuleFromOperation(MlirOperation) -> MlirModule;
+        fn mlirModuleGetOperation(MlirModule) -> MlirOperation;
+        fn mlirOpOperandGetNextUse(MlirOpOperand) -> MlirOpOperand;
+        fn mlirOpOperandGetOwner(MlirOpOperand) -> MlirOperation;
+        fn mlirOpPassManagerAddPipeline(
+            MlirOpPassManager,
+            MlirStringRef,
+            StringCallback,
+            *mut c_void
+        ) -> MlirLogicalResult;
+        fn mlirOpResultGetOwner(MlirValue) -> MlirOperation;
+        fn mlirOperationClone(MlirOperation) -> MlirOperation;
+        fn mlirOperationCreate(*mut MlirOperationState) -> MlirOperation;
+        fn mlirOperationDestroy(MlirOperation);
+        fn mlirOperationGetAttributeByName(MlirOperation, MlirStringRef) -> MlirAttribute;
+        fn mlirOperationGetBlock(MlirOperation) -> MlirBlock;
+        fn mlirOperationGetContext(MlirOperation) -> MlirContext;
+        fn mlirOperationGetLocation(MlirOperation) -> MlirLocation;
+        fn mlirOperationGetName(MlirOperation) -> MlirIdentifier;
+        fn mlirOperationGetNextInBlock(MlirOperation) -> MlirOperation;
+        fn mlirOperationGetNumOperands(MlirOperation) -> isize;
+        fn mlirOperationGetNumResults(MlirOperation) -> isize;
+        fn mlirOperationGetNumSuccessors(MlirOperation) -> isize;
+        fn mlirOperationGetOperand(MlirOperation, isize) -> MlirValue;
+        fn mlirOperationGetRegion(MlirOperation, isize) -> MlirRegion;
+        fn mlirOperationGetResult(MlirOperation, isize) -> MlirValue;
+        fn mlirOperationGetSuccessor(MlirOperation, isize) -> MlirBlock;
+        fn mlirOperationPrint(MlirOperation, StringCallback, *mut c_void);
+        fn mlirOperationSetOperand(MlirOperation, isize, MlirValue);
+        fn mlirOperationSetOperands(MlirOperation, isize, *const MlirValue);
+        fn mlirOperationStateAddAttributes(*mut MlirOperationState, isize, *const MlirNamedAttribute);
+        fn mlirOperationStateAddOperands(*mut MlirOperationState, isize, *const MlirValue);
+        fn mlirOperationStateAddResults(*mut MlirOperationState, isize, *const MlirType);
+        fn mlirOperationStateGet(MlirStringRef, MlirLocation) -> MlirOperationState;
+        fn mlirOperationVerify(MlirOperation) -> bool;
+        fn mlirPassManagerCreate(MlirContext) -> MlirPassManager;
+        fn mlirPassManagerDestroy(MlirPassManager);
+        fn mlirPassManagerGetAsOpPassManager(MlirPassManager) -> MlirOpPassManager;
+        fn mlirPassManagerRunOnOp(MlirPassManager, MlirOperation) -> MlirLogicalResult;
+        fn mlirRegionGetFirstBlock(MlirRegion) -> MlirBlock;
+        fn mlirStringAttrGet(MlirContext, MlirStringRef) -> MlirAttribute;
+        fn mlirStringAttrGetValue(MlirAttribute) -> MlirStringRef;
+        fn mlirSymbolRefAttrGetRootReference(MlirAttribute) -> MlirStringRef;
+        fn mlirTypeAttrGetValue(MlirAttribute) -> MlirType;
+        fn mlirTypeIsAInteger(MlirType) -> bool;
+        fn mlirValueGetFirstUse(MlirValue) -> MlirOpOperand;
+        fn mlirValueGetLocation(MlirValue) -> MlirLocation;
+        fn mlirValueGetType(MlirValue) -> MlirType;
+        fn mlirValueIsAOpResult(MlirValue) -> bool;
+        fn mlirValueReplaceAllUsesOfWith(MlirValue, MlirValue);
+    }
+    MLIRCAPITransforms {
+        fn mlirRegisterTransformsPasses();
+    }
+    MLIRCAPIArith {
+        fn mlirGetDialectHandle__arith__() -> MlirDialectHandle;
+    }
+    MLIRCAPIControlFlow {
+        fn mlirGetDialectHandle__cf__() -> MlirDialectHandle;
+    }
+    MLIRCAPIFunc {
+        fn mlirGetDialectHandle__func__() -> MlirDialectHandle;
+    }
+    MLIRCAPISCF {
+        fn mlirGetDialectHandle__scf__() -> MlirDialectHandle;
+    }
+    CIRCTCAPIHW {
+        fn hwArrayTypeGetElementType(MlirType) -> MlirType;
+        fn hwArrayTypeGetSize(MlirType) -> isize;
+        fn hwModuleTypeGetNumInputs(MlirType) -> isize;
+        fn hwModuleTypeGetNumOutputs(MlirType) -> isize;
+        fn hwModuleTypeGetPort(MlirType, isize, *mut HWModulePort);
+        fn hwStructTypeGetFieldNum(MlirType, c_uint) -> HWStructFieldInfo;
+        fn hwStructTypeGetNumFields(MlirType) -> isize;
+        fn hwTypeIsAArrayType(MlirType) -> bool;
+        fn hwTypeIsAStructType(MlirType) -> bool;
+        fn hwTypeIsAUnionType(MlirType) -> bool;
+        fn hwUnionTypeGetFieldNum(MlirType, c_uint) -> HWUnionFieldInfo;
+        fn hwUnionTypeGetNumFields(MlirType) -> isize;
+        fn mlirGetDialectHandle__hw__() -> MlirDialectHandle;
+        fn registerHWPasses();
+    }
+    CIRCTCAPIComb {
+        fn mlirGetDialectHandle__comb__() -> MlirDialectHandle;
+        fn registerCombPasses();
+    }
+    CIRCTCAPISeq {
+        fn mlirGetDialectHandle__seq__() -> MlirDialectHandle;
+        fn registerSeqPasses();
+        fn seqFirMemTypeGet(MlirContext, u64, u32, *const u32) -> MlirType;
+        fn seqFirMemTypeGetDepth(MlirType) -> u64;
+        fn seqFirMemTypeGetMaskWidth(MlirType) -> u32;
+        fn seqFirMemTypeGetWidth(MlirType) -> u32;
+        fn seqFirMemTypeHasMask(MlirType) -> bool;
+        fn seqTypeIsAClock(MlirType) -> bool;
+        fn seqTypeIsAFirMem(MlirType) -> bool;
+    }
+    CIRCTCAPISV {
+        fn mlirGetDialectHandle__sv__() -> MlirDialectHandle;
+    }
+    CIRCTCAPILLHD {
+        fn mlirGetDialectHandle__llhd__() -> MlirDialectHandle;
+    }
+    CIRCTCAPISim {
+        fn mlirGetDialectHandle__sim__() -> MlirDialectHandle;
+    }
+    CIRCTCAPIVerif {
+        fn mlirGetDialectHandle__verif__() -> MlirDialectHandle;
+    }
+    CIRCTCAPILTL {
+        fn mlirGetDialectHandle__ltl__() -> MlirDialectHandle;
+    }
+    CIRCTCAPIConversion {
+        fn mlirRegisterCIRCTConversionLowerFirMem();
+        fn mlirRegisterCIRCTConversionLowerSeqToSV();
+    }
+    CIRCTCAPIExportVerilog {
+        fn mlirExportVerilog(MlirModule, StringCallback, *mut c_void) -> MlirLogicalResult;
+    }
+}
+
+struct Loaded {
+    prefix: PathBuf,
+    api: &'static Api,
+}
+
+static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+
+impl Api {
+    /// Loads the libraries once per process and never unloads them, because
+    /// CIRCT keeps its pass registry in process-wide state.
+    ///
+    /// # Safety
+    /// `prefix` must hold a trusted CIRCT release with the C API of firtool-1.166.1.
+    pub(crate) unsafe fn load(prefix: &Path) -> Result<&'static Self, Error> {
+        let mut loaded = LOADED.lock().expect("no load panicked");
+        if let Some(loaded) = &*loaded {
+            if loaded.prefix != prefix {
+                return Err(Error::SecondPrefix {
+                    loaded: loaded.prefix.clone(),
+                    requested: prefix.to_owned(),
+                });
+            }
+            return Ok(loaded.api);
+        }
+        let api: &'static Self = Box::leak(Box::new(unsafe { Self::open(&prefix.join("lib")) }?));
+        unsafe {
+            (api.mlirRegisterTransformsPasses)();
+            (api.registerHWPasses)();
+            (api.registerCombPasses)();
+            (api.registerSeqPasses)();
+            (api.mlirRegisterCIRCTConversionLowerFirMem)();
+            (api.mlirRegisterCIRCTConversionLowerSeqToSV)();
+        }
+        *loaded = Some(Loaded {
+            prefix: prefix.to_owned(),
+            api,
+        });
+        Ok(api)
+    }
+
+    pub(crate) fn dialects(&self) -> [MlirDialectHandle; 12] {
+        unsafe {
+            [
+                (self.mlirGetDialectHandle__hw__)(),
+                (self.mlirGetDialectHandle__comb__)(),
+                (self.mlirGetDialectHandle__seq__)(),
+                (self.mlirGetDialectHandle__sv__)(),
+                (self.mlirGetDialectHandle__llhd__)(),
+                (self.mlirGetDialectHandle__sim__)(),
+                (self.mlirGetDialectHandle__verif__)(),
+                (self.mlirGetDialectHandle__ltl__)(),
+                (self.mlirGetDialectHandle__arith__)(),
+                (self.mlirGetDialectHandle__cf__)(),
+                (self.mlirGetDialectHandle__func__)(),
+                (self.mlirGetDialectHandle__scf__)(),
+            ]
+        }
+    }
+}
+
+unsafe fn open_library(directory: &Path, name: &str) -> Result<Library, Error> {
+    let path = directory.join(format!("lib{name}.so"));
+    unsafe { Library::open(Some(&path), RTLD_NOW | RTLD_GLOBAL) }
+        .map_err(|source| Error::Library { path, source })
+}
+
+unsafe fn entry_point<F: Copy>(library: &Library, symbol: &'static str) -> Result<F, Error> {
+    let name = CString::new(symbol).expect("identifiers hold no NUL");
+    unsafe { library.get::<F>(name.as_bytes_with_nul()) }
+        .map(|entry| *entry)
+        .map_err(|source| Error::EntryPoint { symbol, source })
+}
+
+pub(crate) fn collect_text(print: impl FnOnce(StringCallback, *mut c_void)) -> String {
+    extern "C" fn append(chunk: MlirStringRef, sink: *mut c_void) {
+        let sink = unsafe { &mut *sink.cast::<Vec<u8>>() };
+        sink.extend_from_slice(unsafe { chunk.bytes() });
+    }
+    let mut sink = Vec::<u8>::new();
+    print(append, (&raw mut sink).cast());
+    String::from_utf8(sink).expect("CIRCT prints UTF-8")
+}

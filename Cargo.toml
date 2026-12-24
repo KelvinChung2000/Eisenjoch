@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/chipdb-layout", "crates/eisenjoch", "crates/himbaechel-db", "crates/nextpnr-upstream", "crates/eisenjoch-python"]
+members = ["crates/chipdb-layout", "crates/circt-ir", "crates/eisenjoch", "crates/himbaechel-db", "crates/nextpnr-upstream", "crates/eisenjoch-python"]
 
 [profile.release]
 debug = "line-tables-only"

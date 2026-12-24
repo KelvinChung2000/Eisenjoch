@@ -60,6 +60,28 @@ Load the bridge with `nextpnr_upstream::Nextpnr::load` and pass a `Request` to
 Yosys JSON input, the output path, the placer, the router, the seed and the last
 stage to run. The first supported device is the Himbächel `EXAMPLE` device.
 
+## Import Verilog into CIRCT IR
+
+The `circt-ir` crate holds a design in CIRCT's hw, comb and seq dialects. It
+loads CIRCT at run time, so the workspace builds without it. Unpack the Linux
+release and set `CIRCT_ROOT` to its directory:
+
+```sh
+mkdir -p build/circt
+curl -L https://github.com/llvm/circt/releases/download/firtool-1.166.1/circt-full-shared-linux-x64.tar.gz |
+  tar -xz -C build/circt --strip-components=1
+export CIRCT_ROOT="$PWD/build/circt"
+```
+
+The example imports a design and prints the Verilog that CIRCT exports. The
+ignored tests do the same for the VTR designs in `benchmark/verilog`.
+
+```sh
+cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
+  diffeq_paj_convert benchmark/verilog/diffeq1.v
+cargo test -p circt-ir -- --include-ignored
+```
+
 ## Place and route a FABulous project
 
 `eisenjoch` reads a Himbächel chipdb that the FABulous `himbaechel_db` plugin

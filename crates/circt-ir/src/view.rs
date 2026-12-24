@@ -1,0 +1,680 @@
+use std::ffi::c_uint;
+
+use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
+use crate::operation::{Location, Operation, Value};
+
+/// A type whose values a design carries. Aggregate members are in CIRCT order,
+/// so the first struct field holds the most significant bits.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    Integer { width: u32 },
+    Clock,
+    Array { length: u64, element: Box<Type> },
+    Struct(Vec<Type>),
+    Union(Vec<UnionField>),
+    Memory { depth: u64, width: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UnionField {
+    pub ty: Type,
+    pub offset: u64,
+}
+
+impl Type {
+    /// The number of bits that a value of the type holds. A memory holds all its words.
+    pub fn width(&self) -> u64 {
+        match self {
+            Self::Integer { width } => (*width).into(),
+            Self::Clock => 1,
+            Self::Array { length, element } => length * element.width(),
+            Self::Struct(fields) => fields.iter().map(Self::width).sum(),
+            Self::Union(fields) => fields
+                .iter()
+                .map(|field| field.offset + field.ty.width())
+                .max()
+                .unwrap_or(0),
+            Self::Memory { depth, width } => depth * u64::from(*width),
+        }
+    }
+
+    fn read(api: &Api, raw: MlirType) -> Option<Self> {
+        unsafe {
+            if (api.mlirTypeIsAInteger)(raw) {
+                let width = (api.mlirIntegerTypeGetWidth)(raw);
+                return Some(Self::Integer { width });
+            }
+            if (api.seqTypeIsAClock)(raw) {
+                return Some(Self::Clock);
+            }
+            if (api.hwTypeIsAArrayType)(raw) {
+                let element = Self::read(api, (api.hwArrayTypeGetElementType)(raw))?;
+                return Some(Self::Array {
+                    length: (api.hwArrayTypeGetSize)(raw) as u64,
+                    element: Box::new(element),
+                });
+            }
+            if (api.hwTypeIsAStructType)(raw) {
+                return (0..(api.hwStructTypeGetNumFields)(raw) as c_uint)
+                    .map(|index| Self::read(api, (api.hwStructTypeGetFieldNum)(raw, index).ty))
+                    .collect::<Option<_>>()
+                    .map(Self::Struct);
+            }
+            if (api.hwTypeIsAUnionType)(raw) {
+                return (0..(api.hwUnionTypeGetNumFields)(raw) as c_uint)
+                    .map(|index| {
+                        let field = (api.hwUnionTypeGetFieldNum)(raw, index);
+                        Some(UnionField {
+                            ty: Self::read(api, field.ty)?,
+                            offset: field.offset as u64,
+                        })
+                    })
+                    .collect::<Option<_>>()
+                    .map(Self::Union);
+            }
+            if (api.seqTypeIsAFirMem)(raw) {
+                return Some(Self::Memory {
+                    depth: (api.seqFirMemTypeGetDepth)(raw),
+                    width: (api.seqFirMemTypeGetWidth)(raw),
+                });
+            }
+        }
+        None
+    }
+
+    pub(crate) fn of(api: &Api, value: Value<'_>) -> Option<Self> {
+        Self::read(api, unsafe { (api.mlirValueGetType)(value.0) })
+    }
+}
+
+/// An integer of `width` bits, in 64-bit words with the least significant first.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Constant {
+    pub width: u32,
+    pub words: Vec<u64>,
+}
+
+impl Constant {
+    fn read(api: &Api, attribute: MlirAttribute) -> Self {
+        unsafe {
+            assert!((api.mlirAttributeIsAInteger)(attribute));
+            let mut words = vec![0; (api.mlirIntegerAttrGetValueNumWords)(attribute) as usize];
+            (api.mlirIntegerAttrGetValueWords)(attribute, words.as_mut_ptr());
+            Self {
+                width: (api.mlirIntegerAttrGetValueBitWidth)(attribute),
+                words,
+            }
+        }
+    }
+}
+
+/// The value of an array or a struct. The first element of an array has the highest index.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Aggregate {
+    Integer(Constant),
+    Elements(Vec<Aggregate>),
+}
+
+impl Aggregate {
+    fn read(api: &Api, attribute: MlirAttribute) -> Option<Self> {
+        unsafe {
+            if (api.mlirAttributeIsAInteger)(attribute) {
+                return Some(Self::Integer(Constant::read(api, attribute)));
+            }
+            if (api.mlirAttributeIsAArray)(attribute) {
+                return (0..(api.mlirArrayAttrGetNumElements)(attribute))
+                    .map(|index| Self::read(api, (api.mlirArrayAttrGetElement)(attribute, index)))
+                    .collect::<Option<_>>()
+                    .map(Self::Elements);
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Predicate {
+    Eq,
+    Ne,
+    Slt,
+    Sle,
+    Sgt,
+    Sge,
+    Ult,
+    Ule,
+    Ugt,
+    Uge,
+    CaseEq,
+    CaseNe,
+    WildcardEq,
+    WildcardNe,
+}
+
+impl Predicate {
+    const BY_CODE: [Self; 14] = [
+        Self::Eq,
+        Self::Ne,
+        Self::Slt,
+        Self::Sle,
+        Self::Sgt,
+        Self::Sge,
+        Self::Ult,
+        Self::Ule,
+        Self::Ugt,
+        Self::Uge,
+        Self::CaseEq,
+        Self::CaseNe,
+        Self::WildcardEq,
+        Self::WildcardNe,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClockLevel {
+    Low,
+    High,
+}
+
+impl ClockLevel {
+    fn read(api: &Api, attribute: MlirAttribute) -> Option<Self> {
+        let text = collect_text(|append, sink| unsafe {
+            (api.mlirAttributePrint)(attribute, append, sink)
+        });
+        match text.as_str() {
+            "#seq<clock_constant low> : !seq.clock" => Some(Self::Low),
+            "#seq<clock_constant high> : !seq.clock" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReadUnderWrite {
+    Undefined,
+    Old,
+    New,
+}
+
+impl ReadUnderWrite {
+    pub(crate) const BY_CODE: [Self; 3] = [Self::Undefined, Self::Old, Self::New];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WriteUnderWrite {
+    Undefined,
+    PortOrder,
+}
+
+impl WriteUnderWrite {
+    pub(crate) const BY_CODE: [Self; 2] = [Self::Undefined, Self::PortOrder];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResetKind {
+    Synchronous,
+    Asynchronous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Reset<'m> {
+    pub kind: ResetKind,
+    pub signal: Value<'m>,
+    pub value: Value<'m>,
+}
+
+/// A rising-edge register. `preset` is its power-on value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Register<'m> {
+    pub name: Option<&'m str>,
+    pub next: Value<'m>,
+    pub clock: Value<'m>,
+    pub enable: Option<Value<'m>>,
+    pub reset: Option<Reset<'m>>,
+    pub preset: Option<Constant>,
+}
+
+/// A memory array. Its ports are the ops that take its result as `memory`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Memory<'m> {
+    pub name: Option<&'m str>,
+    pub depth: u64,
+    pub width: u32,
+    pub mask_width: Option<u32>,
+    pub read_latency: u32,
+    pub write_latency: u32,
+    pub read_under_write: ReadUnderWrite,
+    pub write_under_write: WriteUnderWrite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryRead<'m> {
+    pub memory: Value<'m>,
+    pub address: Value<'m>,
+    pub clock: Value<'m>,
+    pub enable: Option<Value<'m>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryWrite<'m> {
+    pub memory: Value<'m>,
+    pub address: Value<'m>,
+    pub clock: Value<'m>,
+    pub enable: Option<Value<'m>>,
+    pub data: Value<'m>,
+    pub mask: Option<Value<'m>>,
+}
+
+/// A port that writes `data` when `write` is high and reads otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryReadWrite<'m> {
+    pub memory: Value<'m>,
+    pub address: Value<'m>,
+    pub clock: Value<'m>,
+    pub enable: Option<Value<'m>>,
+    pub data: Value<'m>,
+    pub write: Value<'m>,
+    pub mask: Option<Value<'m>>,
+}
+
+/// The synthesisable hw, comb and seq ops. A variant names its operands only
+/// where some of them are optional. Others take [`Op::operands`] in CIRCT order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpKind<'m> {
+    Constant(Constant),
+    AggregateConstant(Aggregate),
+    Wire {
+        name: Option<&'m str>,
+    },
+    Bitcast,
+    Instance {
+        name: &'m str,
+        module: &'m str,
+    },
+    Output,
+    ArrayCreate,
+    ArrayConcat,
+    ArraySlice,
+    ArrayGet,
+    ArrayInject,
+    StructCreate,
+    StructExtract {
+        field: u32,
+    },
+    StructInject {
+        field: u32,
+    },
+    StructExplode,
+    UnionCreate {
+        field: u32,
+    },
+    UnionExtract {
+        field: u32,
+    },
+    Add,
+    Sub,
+    Mul,
+    DivU,
+    DivS,
+    ModU,
+    ModS,
+    Shl,
+    ShrU,
+    ShrS,
+    And,
+    Or,
+    Xor,
+    ICmp(Predicate),
+    Parity,
+    Extract {
+        low_bit: u32,
+    },
+    Concat,
+    Replicate,
+    Reverse,
+    Mux,
+    TruthTable(Vec<bool>),
+    Register(Register<'m>),
+    Memory(Memory<'m>),
+    MemoryRead(MemoryRead<'m>),
+    MemoryWrite(MemoryWrite<'m>),
+    MemoryReadWrite(MemoryReadWrite<'m>),
+    ClockGate {
+        enable: Value<'m>,
+        test_enable: Option<Value<'m>>,
+    },
+    ClockMux,
+    ClockInverter,
+    ClockDivider {
+        log2_ratio: u64,
+    },
+    ConstantClock(ClockLevel),
+    ToClock,
+    FromClock,
+}
+
+impl<'m> OpKind<'m> {
+    pub(crate) fn read(op: Operation<'m>) -> Option<Self> {
+        Some(match op.name() {
+            "hw.constant" => Self::Constant(Constant::read(op.api, op.required("value"))),
+            "hw.aggregate_constant" => {
+                Self::AggregateConstant(Aggregate::read(op.api, op.required("fields"))?)
+            }
+            "hw.wire" => Self::Wire {
+                name: op.string("name"),
+            },
+            "hw.bitcast" => Self::Bitcast,
+            "hw.instance" => Self::Instance {
+                name: op.string("instanceName")?,
+                module: unsafe {
+                    (op.api.mlirSymbolRefAttrGetRootReference)(op.required("moduleName")).str()
+                },
+            },
+            "hw.output" => Self::Output,
+            "hw.array_create" => Self::ArrayCreate,
+            "hw.array_concat" => Self::ArrayConcat,
+            "hw.array_slice" => Self::ArraySlice,
+            "hw.array_get" => Self::ArrayGet,
+            "hw.array_inject" => Self::ArrayInject,
+            "hw.struct_create" => Self::StructCreate,
+            "hw.struct_extract" => Self::StructExtract {
+                field: integer(op, "fieldIndex"),
+            },
+            "hw.struct_inject" => Self::StructInject {
+                field: integer(op, "fieldIndex"),
+            },
+            "hw.struct_explode" => Self::StructExplode,
+            "hw.union_create" => Self::UnionCreate {
+                field: integer(op, "fieldIndex"),
+            },
+            "hw.union_extract" => Self::UnionExtract {
+                field: integer(op, "fieldIndex"),
+            },
+            "comb.add" => Self::Add,
+            "comb.sub" => Self::Sub,
+            "comb.mul" => Self::Mul,
+            "comb.divu" => Self::DivU,
+            "comb.divs" => Self::DivS,
+            "comb.modu" => Self::ModU,
+            "comb.mods" => Self::ModS,
+            "comb.shl" => Self::Shl,
+            "comb.shru" => Self::ShrU,
+            "comb.shrs" => Self::ShrS,
+            "comb.and" => Self::And,
+            "comb.or" => Self::Or,
+            "comb.xor" => Self::Xor,
+            "comb.icmp" => Self::ICmp(coded(op, "predicate", &Predicate::BY_CODE)),
+            "comb.parity" => Self::Parity,
+            "comb.extract" => Self::Extract {
+                low_bit: integer(op, "lowBit"),
+            },
+            "comb.concat" => Self::Concat,
+            "comb.replicate" => Self::Replicate,
+            "comb.reverse" => Self::Reverse,
+            "comb.mux" => Self::Mux,
+            "comb.truth_table" => Self::TruthTable(booleans(op, "lookupTable")),
+            "seq.firreg" => Self::Register(fir_register(op)),
+            "seq.compreg" => {
+                let [next, clock, reset, reset_value, initial] = op.operand_segments();
+                let enable = Vec::new();
+                Self::Register(comp_register(
+                    op,
+                    [next, clock, enable, reset, reset_value, initial],
+                )?)
+            }
+            "seq.compreg.ce" => Self::Register(comp_register(op, op.operand_segments())?),
+            "seq.firmem" => Self::Memory(memory(op)?),
+            "seq.firmem.read_port" => {
+                let operands = op.operands();
+                Self::MemoryRead(MemoryRead {
+                    memory: operands[0],
+                    address: operands[1],
+                    clock: operands[2],
+                    enable: operands.get(3).copied(),
+                })
+            }
+            "seq.firmem.write_port" => {
+                let [memory, address, clock, enable, data, mask] = op.operand_segments();
+                Self::MemoryWrite(MemoryWrite {
+                    memory: memory[0],
+                    address: address[0],
+                    clock: clock[0],
+                    enable: enable.first().copied(),
+                    data: data[0],
+                    mask: mask.first().copied(),
+                })
+            }
+            "seq.firmem.read_write_port" => {
+                let [memory, address, clock, enable, data, write, mask] = op.operand_segments();
+                Self::MemoryReadWrite(MemoryReadWrite {
+                    memory: memory[0],
+                    address: address[0],
+                    clock: clock[0],
+                    enable: enable.first().copied(),
+                    data: data[0],
+                    write: write[0],
+                    mask: mask.first().copied(),
+                })
+            }
+            "seq.clock_gate" => {
+                let operands = op.operands();
+                Self::ClockGate {
+                    enable: operands[1],
+                    test_enable: operands.get(2).copied(),
+                }
+            }
+            "seq.clock_mux" => Self::ClockMux,
+            "seq.clock_inv" => Self::ClockInverter,
+            "seq.clock_div" => Self::ClockDivider {
+                log2_ratio: unsigned(op, "pow2"),
+            },
+            "seq.const_clock" => {
+                Self::ConstantClock(ClockLevel::read(op.api, op.required("value"))?)
+            }
+            "seq.to_clock" => Self::ToClock,
+            "seq.from_clock" => Self::FromClock,
+            _ => return None,
+        })
+    }
+}
+
+fn unsigned(op: Operation<'_>, name: &str) -> u64 {
+    Constant::read(op.api, op.required(name)).words[0]
+}
+
+fn integer(op: Operation<'_>, name: &str) -> u32 {
+    unsigned(op, name)
+        .try_into()
+        .expect("verified i32 attributes fit in 32 bits")
+}
+
+fn coded<T: Copy>(op: Operation<'_>, name: &str, by_code: &[T]) -> T {
+    by_code[unsigned(op, name) as usize]
+}
+
+fn booleans(op: Operation<'_>, name: &str) -> Vec<bool> {
+    let array = op.required(name);
+    (0..unsafe { (op.api.mlirDenseArrayGetNumElements)(array) })
+        .map(|index| unsafe { (op.api.mlirDenseBoolArrayGetElement)(array, index) })
+        .collect()
+}
+
+fn fir_register(op: Operation<'_>) -> Register<'_> {
+    let operands = op.operands();
+    let kind = match op.attribute("isAsync") {
+        Some(_) => ResetKind::Asynchronous,
+        None => ResetKind::Synchronous,
+    };
+    Register {
+        name: op.string("name"),
+        next: operands[0],
+        clock: operands[1],
+        enable: None,
+        reset: operands.get(2).map(|signal| Reset {
+            kind,
+            signal: *signal,
+            value: operands[3],
+        }),
+        preset: op
+            .attribute("preset")
+            .map(|preset| Constant::read(op.api, preset)),
+    }
+}
+
+fn comp_register<'m>(
+    op: Operation<'m>,
+    [next, clock, enable, reset, reset_value, initial]: [Vec<Value<'m>>; 6],
+) -> Option<Register<'m>> {
+    initial.is_empty().then(|| Register {
+        name: op.string("name"),
+        next: next[0],
+        clock: clock[0],
+        enable: enable.first().copied(),
+        reset: reset.first().map(|signal| Reset {
+            kind: ResetKind::Synchronous,
+            signal: *signal,
+            value: reset_value[0],
+        }),
+        preset: None,
+    })
+}
+
+fn memory(op: Operation<'_>) -> Option<Memory<'_>> {
+    if op.attribute("init").is_some() {
+        return None;
+    }
+    let api = op.api;
+    let ty = unsafe { (api.mlirValueGetType)(op.results()[0].0) };
+    Some(Memory {
+        name: op.string("name"),
+        depth: unsafe { (api.seqFirMemTypeGetDepth)(ty) },
+        width: unsafe { (api.seqFirMemTypeGetWidth)(ty) },
+        mask_width: unsafe { (api.seqFirMemTypeHasMask)(ty) }
+            .then(|| unsafe { (api.seqFirMemTypeGetMaskWidth)(ty) }),
+        read_latency: integer(op, "readLatency"),
+        write_latency: integer(op, "writeLatency"),
+        read_under_write: coded(op, "ruw", &ReadUnderWrite::BY_CODE),
+        write_under_write: coded(op, "wuw", &WriteUnderWrite::BY_CODE),
+    })
+}
+
+/// One op of an [`HwModule`]. A location is `None` for an op that a pass made
+/// without a source position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Op<'m> {
+    pub kind: OpKind<'m>,
+    pub operands: Vec<Value<'m>>,
+    pub results: Vec<Value<'m>>,
+    pub location: Option<Location>,
+}
+
+impl<'m> Op<'m> {
+    pub(crate) fn read(operation: Operation<'m>) -> Option<Self> {
+        let results = operation.results();
+        if results
+            .iter()
+            .any(|result| Type::of(operation.api, *result).is_none())
+        {
+            return None;
+        }
+        Some(Self {
+            kind: OpKind::read(operation)?,
+            operands: operation.operands(),
+            results,
+            location: operation.location(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Input,
+    Output,
+}
+
+/// A module port. `value` is what an input supplies or what drives an output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Port<'m> {
+    pub name: &'m str,
+    pub direction: Direction,
+    pub ty: Type,
+    pub value: Value<'m>,
+}
+
+#[derive(Clone, Copy)]
+pub struct HwModule<'m>(Operation<'m>);
+
+impl<'m> HwModule<'m> {
+    pub(crate) const OP: &'static str = "hw.module";
+
+    pub(crate) fn new(operation: Operation<'m>) -> Self {
+        Self(operation)
+    }
+
+    pub fn name(&self) -> &'m str {
+        self.0
+            .string("sym_name")
+            .expect("verified modules have a name")
+    }
+
+    /// The ports in declaration order.
+    pub fn ports(&self) -> Vec<Port<'m>> {
+        self.raw_ports()
+            .into_iter()
+            .map(|(name, direction, value)| Port {
+                name,
+                direction,
+                ty: self.type_of(value),
+                value,
+            })
+            .collect()
+    }
+
+    pub fn ops(&self) -> impl Iterator<Item = Op<'m>> {
+        self.0
+            .body()
+            .map(|operation| Op::read(operation).expect("a checked module has typed ops only"))
+    }
+
+    pub fn type_of(&self, value: Value<'m>) -> Type {
+        Type::of(self.0.api, value).expect("a checked module has typed values only")
+    }
+
+    pub(crate) fn untyped_ports(&self) -> impl Iterator<Item = (&'m str, Option<Location>)> {
+        let api = self.0.api;
+        self.raw_ports()
+            .into_iter()
+            .filter(|(_, _, value)| Type::of(api, *value).is_none())
+            .map(|(name, _, value)| {
+                let location = unsafe { (api.mlirValueGetLocation)(value.0) };
+                (name, Location::resolve(api, location))
+            })
+    }
+
+    fn raw_ports(&self) -> Vec<(&'m str, Direction, Value<'m>)> {
+        let api = self.0.api;
+        let body = self.0.body_block();
+        let mut inputs =
+            (0..).map(|index| Value::new(unsafe { (api.mlirBlockGetArgument)(body, index) }));
+        let mut outputs = self.0.block_terminator().operands().into_iter();
+        let ty = unsafe { (api.mlirTypeAttrGetValue)(self.0.required("module_type")) };
+        let count =
+            unsafe { (api.hwModuleTypeGetNumInputs)(ty) + (api.hwModuleTypeGetNumOutputs)(ty) };
+        (0..count)
+            .map(|index| {
+                let mut port = HWModulePort::EMPTY;
+                unsafe { (api.hwModuleTypeGetPort)(ty, index, &mut port) };
+                let name = unsafe { (api.mlirStringAttrGetValue)(port.name).str() };
+                let (direction, value) = match port.direction {
+                    HWModulePort::INPUT => (Direction::Input, inputs.next()),
+                    HWModulePort::OUTPUT => (Direction::Output, outputs.next()),
+                    other => unreachable!("port `{name}` has CIRCT direction {other}"),
+                };
+                (
+                    name,
+                    direction,
+                    value.expect("verified modules drive every port"),
+                )
+            })
+            .collect()
+    }
+}

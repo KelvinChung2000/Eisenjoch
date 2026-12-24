@@ -1,0 +1,84 @@
+mod build;
+mod context;
+mod ffi;
+mod memory;
+mod operation;
+mod residue;
+mod view;
+
+use std::path::{Path, PathBuf};
+
+pub use context::{Context, Module, VerilogSources};
+pub use operation::{Location, Value};
+pub use residue::{Residue, ResidueCause, Residues};
+pub use view::{
+    Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
+    MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,
+    UnionField, WriteUnderWrite,
+};
+
+use ffi::Api;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("cannot resolve CIRCT prefix {path:?}: {source}. Pass the directory of an unpacked circt-full-shared release.")]
+    Prefix {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("CIRCT is already loaded from {loaded:?}. Load {requested:?} in another process.")]
+    SecondPrefix { loaded: PathBuf, requested: PathBuf },
+    #[error("cannot load CIRCT library {path:?}: {source}. Pass the directory of an unpacked circt-full-shared release.")]
+    Library {
+        path: PathBuf,
+        source: libloading::Error,
+    },
+    #[error("CIRCT has no entry point {symbol}: {source}. Use release firtool-1.166.1.")]
+    EntryPoint {
+        symbol: &'static str,
+        source: libloading::Error,
+    },
+    #[error("cannot run {path:?}: {source}. Pass the directory of an unpacked circt-full-shared release.")]
+    Importer {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("circt-verilog rejected the sources. Correct them and import again.\n{0}")]
+    Import(String),
+    #[error("MLIR rejected the IR. Correct it and parse again.\n{0}")]
+    Parse(String),
+    #[error("pass pipeline `{pipeline}` failed. Correct the pipeline or the op that it names.\n{diagnostics}")]
+    Passes {
+        pipeline: String,
+        diagnostics: String,
+    },
+    #[error(
+        "An IR rewrite made ops that MLIR rejects. Report the design as a bug in circt-ir.\n{0}"
+    )]
+    Rewrite(String),
+    #[error("CIRCT cannot export the module to Verilog.\n{0}")]
+    Export(String),
+    #[error("{0}")]
+    Residue(Residues),
+}
+
+pub struct Circt {
+    prefix: PathBuf,
+    api: &'static Api,
+}
+
+impl Circt {
+    /// Loads the CIRCT release unpacked at `prefix`. It stays loaded until the
+    /// process exits, and one process can load one release only.
+    ///
+    /// # Safety
+    /// The release must be trusted and implement the C API of firtool-1.166.1.
+    pub unsafe fn load(prefix: &Path) -> Result<Self, Error> {
+        let prefix = prefix.canonicalize().map_err(|source| Error::Prefix {
+            path: prefix.to_owned(),
+            source,
+        })?;
+        let api = unsafe { Api::load(&prefix) }?;
+        Ok(Self { prefix, api })
+    }
+}
