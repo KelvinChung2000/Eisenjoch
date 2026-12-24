@@ -2,8 +2,8 @@ use super::sum::{build_sum, sum_arrival, terms_of, Term};
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root, TimedPattern};
+use crate::slack::{self, Timing};
 use crate::target::{Cost, Extent, Picoseconds, Sites, TargetCosts};
-use crate::timing::{self, Timing};
 use crate::view::OpKind;
 use crate::word::Word;
 
@@ -126,13 +126,13 @@ impl FactorProducts<'_> {
         let width = pair.factor.width();
         let inner = sum_extent(terms, pair, cofactor_extents(root, pair), width);
         let multiplier = Factor::of(api, pair.factor).map_or(Picoseconds(0), |factor| {
-            timing::multiplier(self.costs, &Product::new(inner, factor, width))
+            slack::multiplier(self.costs, &Product::new(inner, factor, width))
         });
         let cofactors = pair.cofactors.each_ref().map(|words| {
             let arrivals = words.iter().map(|word| timing.arrival(word.value));
-            arrivals.max().unwrap_or_default() + timing::product(self.costs, api, words)
+            arrivals.max().unwrap_or_default() + slack::product(self.costs, api, words)
         });
-        let sum = cofactors[0].max(cofactors[1]) + timing::sum(self.costs, inner.width, 2);
+        let sum = cofactors[0].max(cofactors[1]) + slack::sum(self.costs, inner.width, 2);
         let factored = sum.max(timing.arrival(pair.factor.value)) + multiplier;
         factored_arrival(self.costs, timing, root, terms, pair, factored)
     }
@@ -213,9 +213,9 @@ impl TimedPattern for FactorShifts<'_> {
         let pair = find_pair(&shifts, same_amount, |pair| {
             let cofactors = pair.cofactors.iter().flatten();
             let latest = cofactors.map(|word| timing.arrival(word.value)).max();
-            let sum = latest.unwrap_or_default() + timing::sum(self.costs, width, 2);
+            let sum = latest.unwrap_or_default() + slack::sum(self.costs, width, 2);
             let shifted =
-                sum.max(timing.arrival(pair.factor.value)) + timing::shift(self.costs, width);
+                sum.max(timing.arrival(pair.factor.value)) + slack::shift(self.costs, width);
             let arrival = factored_arrival(self.costs, timing, root, &terms, pair, shifted);
             timing.allows(root, arrival)
         })?;

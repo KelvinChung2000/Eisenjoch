@@ -30,7 +30,30 @@ pub(crate) fn only_register<'m>(operation: Operation<'m>) -> Option<Value<'m>> {
     }
 }
 
+/// The multiplication whose result is all that a register holds.
+pub(crate) fn held_product(register: Operation<'_>) -> Option<Operation<'_>> {
+    let OpKind::Register(kind) = OpKind::read(register)? else {
+        return None;
+    };
+    let held = register.results()[0];
+    let data = Loaded::of(register.api, kind.next, held).data;
+    let source = lowest_source(register.api, data)?.defining_operation(register.api)?;
+    let is_product = OpKind::read(source)? == OpKind::Mul && only_register(source) == Some(held);
+    is_product.then_some(source)
+}
+
 impl<'m> Accumulation<'m> {
+    /// The product or the sum behind `value` that only one adder reads.
+    pub(crate) fn behind(api: &'static Api, value: Value<'m>) -> Option<(Operation<'m>, Self)> {
+        let source = lowest_source(api, value)?.defining_operation(api)?;
+        let source = match OpKind::read(source)? {
+            OpKind::Add | OpKind::Sub | OpKind::Mul => source,
+            OpKind::Register(_) => held_product(source)?,
+            _ => return None,
+        };
+        Some((source, Self::of(source)?))
+    }
+
     /// The value may go through one register if it is a product.
     pub(crate) fn of(operation: Operation<'m>) -> Option<Self> {
         let register = match OpKind::read(operation) {
@@ -113,12 +136,14 @@ fn passes_on<'m>(operation: Operation<'m>, wire: Value<'m>) -> bool {
 
 /// Whether the lowest bit of `word` is the lowest bit of `value`. A DSP takes in
 /// only an adder or a register at that position.
-fn starts_with<'m>(api: &'static Api, mut word: Value<'m>, value: Value<'m>) -> bool {
+fn starts_with<'m>(api: &'static Api, word: Value<'m>, value: Value<'m>) -> bool {
+    lowest_source(api, word) == Some(value)
+}
+
+/// The value behind the wires of `word` that has the same lowest bit.
+fn lowest_source<'m>(api: &'static Api, mut word: Value<'m>) -> Option<Value<'m>> {
     let mut bit = 0;
-    while word != value {
-        let Some(operation) = word.defining_operation(api) else {
-            return false;
-        };
+    while let Some(operation) = word.defining_operation(api) {
         let operands = operation.operands();
         match OpKind::read(operation) {
             Some(OpKind::Extract { low_bit }) => {
@@ -134,8 +159,8 @@ fn starts_with<'m>(api: &'static Api, mut word: Value<'m>, value: Value<'m>) -> 
                     bit -= operand.width(api);
                 }
             }
-            _ => return false,
+            _ => break,
         }
     }
-    bit == 0
+    (bit == 0).then_some(word)
 }

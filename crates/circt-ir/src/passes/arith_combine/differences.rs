@@ -4,8 +4,8 @@ use crate::ffi::Api;
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
+use crate::slack::Timing;
 use crate::target::{Sites, TargetCosts};
-use crate::timing::Timing;
 use crate::view::{OpKind, Predicate};
 
 /// Comparisons of `b - a` with constants become comparisons of an existing

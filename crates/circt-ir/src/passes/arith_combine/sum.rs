@@ -3,8 +3,8 @@ use num_bigint::BigUint;
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::rewrite::Rewriter;
+use crate::slack;
 use crate::target::{Picoseconds, TargetCosts};
-use crate::timing;
 use crate::view::OpKind;
 use crate::word::Word;
 
@@ -106,10 +106,10 @@ pub(super) fn sum_arrival(
     let total = |negative| {
         let of_sign = arrivals.iter().filter(|(_, sign)| *sign == negative);
         let latest = of_sign.clone().map(|(arrival, _)| *arrival).max()?;
-        Some(latest + timing::sum(costs, width, of_sign.count()))
+        Some(latest + slack::sum(costs, width, of_sign.count()))
     };
     let positive = total(false).unwrap_or_default();
     total(true).map_or(positive, |negative| {
-        positive.max(negative) + timing::sum(costs, width, 2)
+        positive.max(negative) + slack::sum(costs, width, 2)
     })
 }

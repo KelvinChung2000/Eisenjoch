@@ -5,8 +5,8 @@ use num_bigint::BigUint;
 use super::sum::{adders, build_sum, sum_arrival, terms, Term};
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
+use crate::slack::Timing;
 use crate::target::{Picoseconds, Sites, TargetCosts};
-use crate::timing::Timing;
 use crate::view::OpKind;
 use crate::word::Word;
 

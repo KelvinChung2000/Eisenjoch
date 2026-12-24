@@ -129,18 +129,22 @@ pub(crate) struct Loaded<'m> {
     /// The enables and resets.
     pub(crate) controls: Vec<Value<'m>>,
     pub(crate) data: Value<'m>,
+    /// The muxes between `data` and the register, whose logic the pins replace.
+    pub(crate) muxes: Vec<Value<'m>>,
 }
 
 impl<'m> Loaded<'m> {
     pub(crate) fn of(api: &'static Api, next: Value<'m>, held: Value<'m>) -> Self {
         let mut controls = Vec::new();
         let mut data = next;
+        let mut muxes = Vec::new();
         while let Some(mux) = data.defining_operation(api) {
             let operands = mux.operands();
             let spare = |arm: Value<'m>| arm == held || constant(api, arm).is_some();
             data = match (OpKind::read(mux), operands.as_slice()) {
                 (Some(OpKind::Mux), &[select, arm, other]) if spare(arm) || spare(other) => {
                     controls.push(select);
+                    muxes.push(data);
                     match spare(arm) {
                         true => other,
                         false => arm,
@@ -149,6 +153,10 @@ impl<'m> Loaded<'m> {
                 _ => break,
             };
         }
-        Self { controls, data }
+        Self {
+            controls,
+            data,
+            muxes,
+        }
     }
 }

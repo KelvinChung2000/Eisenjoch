@@ -12,8 +12,8 @@ use crate::ffi::{
 };
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
+use crate::slack::Timing;
 use crate::target::TargetCosts;
-use crate::timing::Timing;
 use crate::view::{HwModule, Predicate};
 
 /// A chain of registers takes several iterations, one after the other.

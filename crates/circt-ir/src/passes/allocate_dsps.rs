@@ -10,12 +10,12 @@ use crate::known_bits::{active_width, constant};
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, Unit};
 use crate::passes::arith_combine::FactorEveryProduct;
-use crate::paths::{Paths, ProductDelays, Slowest};
 use crate::product::Multiplication;
 use crate::rewrite::{
     rewrite_greedily, rewrite_module, Replacement, RewritePattern, Rewriter, Root,
 };
 use crate::target::{Delay, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts};
+use crate::timing::{Paths, ProductDelays, Slowest};
 use crate::view::{Design, HwModule, OpKind};
 
 /// Chooses between DSPs and LUTs for every multiplication. The design has to fit
@@ -113,26 +113,20 @@ impl Outcome {
 }
 
 /// The multipliers of one hw module and the paths that they lie on.
-struct Part<'m> {
+struct Part<'c, 'm> {
     multipliers: Vec<Multiplier<'m>>,
-    paths: Paths,
+    paths: Paths<'c, 'm>,
 }
 
-impl<'m> Part<'m> {
-    fn of(costs: &dyn TargetCosts, module: HwModule<'m>, instances: u64) -> Self {
+impl<'c, 'm> Part<'c, 'm> {
+    fn of(costs: &'c dyn TargetCosts, module: HwModule<'m>, instances: u64) -> Self {
         let multipliers = Multiplier::all_in(costs, module, instances);
-        let products: Vec<_> = multipliers
-            .iter()
-            .map(|multiplier| {
-                let delays = ProductDelays {
-                    in_luts: multiplier.lut_delay,
-                    dsps: multiplier.in_dsps.map_or(0, |form| form.each.0),
-                };
-                (multiplier.operation, delays)
-            })
-            .collect();
+        let products = multipliers.iter().map(|multiplier| ProductDelays {
+            in_luts: multiplier.lut_delay,
+            dsps: multiplier.in_dsps.map_or(0, |form| form.each.0),
+        });
         Self {
-            paths: Paths::of(costs, module, &products),
+            paths: Paths::of(costs, module, products),
             multipliers,
         }
     }
@@ -280,7 +274,7 @@ struct Allocation<'c, 'm> {
     costs: &'c dyn TargetCosts,
     /// The rest of the design.
     logic: Sites,
-    parts: Vec<Part<'m>>,
+    parts: Vec<Part<'c, 'm>>,
 }
 
 impl<'c, 'm> Allocation<'c, 'm> {
@@ -301,12 +295,11 @@ impl<'c, 'm> Allocation<'c, 'm> {
 
     fn outcome(&self) -> Outcome {
         let (used, forms) = self.choose();
-        let slowest = self.slowest(&forms);
         let capacity = self.costs.capacity();
         Outcome {
             shortage: capacity.shortage(used),
             utilisation: capacity.utilisation(used),
-            delay: slowest.through_products.max(slowest.elsewhere),
+            delay: self.slowest(&forms).overall(),
         }
     }
 
@@ -319,7 +312,11 @@ impl<'c, 'm> Allocation<'c, 'm> {
             through_products.max(slowest.elsewhere.scaled(1.0 / (1.0 + uncertainty)))
         };
 
-        let faster = self.faster_forms();
+        let faster: Vec<_> = self
+            .parts
+            .iter()
+            .map(|part| part.paths.faster_in_dsps())
+            .collect();
         let fastest = limit(self.slowest(&faster));
         let mut by_area = self.candidates(&faster);
         by_area.sort_by(Candidate::by_sites_saved_per_dsp);
@@ -370,21 +367,6 @@ impl<'c, 'm> Allocation<'c, 'm> {
         parts
             .map(|(part, forms)| part.paths.slowest(forms))
             .fold(Slowest::default(), Slowest::beside)
-    }
-
-    /// For each product the form with the faster path, if all products had that form.
-    fn faster_forms(&self) -> Vec<Vec<bool>> {
-        let forms = self.parts.iter().map(|Part { multipliers, paths }| {
-            let through = |in_dsps| paths.through_each_product(&vec![in_dsps; multipliers.len()]);
-            let delays = through(false).into_iter().zip(through(true));
-            let delays = delays.zip(multipliers);
-            delays
-                .map(|((in_luts, in_dsps), multiplier)| {
-                    multiplier.in_dsps.is_some() && in_dsps < in_luts
-                })
-                .collect()
-        });
-        forms.collect()
     }
 
     fn candidates(&self, faster: &[Vec<bool>]) -> Vec<Candidate> {
