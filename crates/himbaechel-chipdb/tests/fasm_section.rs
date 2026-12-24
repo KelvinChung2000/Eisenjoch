@@ -5,6 +5,7 @@ use himbaechel_chipdb::chipdb::*;
 use himbaechel_chipdb::fasm_section::*;
 use himbaechel_chipdb::netlist::PortType;
 use rstest::rstest;
+use zerocopy::FromBytes;
 
 fn texts(names: &[&str]) -> Vec<String> {
     names.iter().map(|&name| name.to_owned()).collect()
@@ -581,16 +582,16 @@ const TILE_TYPE_SIZE: usize = 28;
 
 fn section_start(file: &[u8]) -> usize {
     let end = file.len() - TRAILER;
-    let length = u64::from_le_bytes(file[end..end + 8].try_into().unwrap());
-    end - length as usize
+    end - read::<u64>(file, end) as usize
 }
 
-fn read_i32(file: &[u8], at: usize) -> i32 {
-    i32::from_le_bytes(file[at..at + 4].try_into().unwrap())
+fn read<T: FromBytes>(file: &[u8], at: usize) -> T {
+    let value = T::read_from_prefix(&file[at..]);
+    value.expect("the position is in the file").0
 }
 
 fn follow(file: &[u8], field: usize) -> usize {
-    (field as i64 + i64::from(read_i32(file, field))) as usize
+    (field as i64 + i64::from(read::<i32>(file, field))) as usize
 }
 
 fn tile_type_list(file: &[u8], tile_type: usize, list: usize) -> usize {

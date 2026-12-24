@@ -8,339 +8,131 @@ use himbaechel_chipdb::chipdb::*;
 use rstest::rstest;
 
 #[test]
-fn pod_struct_sizes() {
-    assert_eq!(size_of::<RelPtr<u8>>(), 4);
-    assert_eq!(size_of::<RelSlice<u8>>(), 8);
-    assert_eq!(size_of::<BelPinPod>(), 12);
-    assert_eq!(size_of::<BelDataPod>(), 36);
-    assert_eq!(size_of::<BelPinRefPod>(), 8);
-    assert_eq!(size_of::<TileWireDataPod>(), 48);
-    assert_eq!(size_of::<PipDataPod>(), 24);
-    assert_eq!(size_of::<RelTileWireRefPod>(), 6);
-    assert_eq!(size_of::<NodeShapePod>(), 12);
-    assert_eq!(size_of::<GroupDataPod>(), 44);
-    assert_eq!(size_of::<TileTypePod>(), 40);
-    assert_eq!(size_of::<RelNodeRefPod>(), 6);
-    assert_eq!(size_of::<TileRoutingShapePod>(), 12);
-    assert_eq!(size_of::<TileInstPod>(), 16);
-    assert_eq!(size_of::<PadInfoPod>(), 28);
-    assert_eq!(size_of::<PackageInfoPod>(), 16);
-    assert_eq!(size_of::<TimingValue>(), 16);
-    assert_eq!(size_of::<PipTimingPod>(), 52);
-    assert_eq!(size_of::<NodeTimingPod>(), 48);
-    assert_eq!(size_of::<CellPinCombArcPod>(), 20);
-    assert_eq!(size_of::<CellPinRegArcPod>(), 56);
-    assert_eq!(size_of::<CellPinTimingPod>(), 24);
-    assert_eq!(size_of::<CellTimingPod>(), 12);
-    assert_eq!(size_of::<SpeedGradePod>(), 32);
-    assert_eq!(size_of::<ConstIdDataPod>(), 12);
-    assert_eq!(size_of::<ChipInfoPod>(), 76);
-    assert_eq!(size_of::<ChipInfoTailPod>(), 8);
-}
-
-#[test]
-fn load_synthetic_chipdb() {
+fn a_database_has_a_header() {
     let db = make_test_chipdb();
-    assert_eq!(db.chip_magic(), CHIPDB_MAGIC);
-    assert_eq!(db.chip_db_version(), 6);
-}
-
-#[test]
-fn chip_dimensions() {
-    let db = make_test_chipdb();
-    assert_eq!(db.width(), 2);
-    assert_eq!(db.height(), 2);
-    assert_eq!(db.num_tiles(), 4);
-}
-
-#[test]
-fn chip_name() {
-    let db = make_test_chipdb();
-    assert_eq!(db.name(), "test_chip");
-}
-
-#[test]
-fn chip_uarch() {
-    let db = make_test_chipdb();
-    assert_eq!(db.uarch(), "test_uarch");
-}
-
-#[test]
-fn tile_xy_mapping() {
-    let db = make_test_chipdb();
-    assert_eq!(db.tile_xy(0), (0, 0));
-    assert_eq!(db.tile_xy(1), (1, 0));
-    assert_eq!(db.tile_xy(2), (0, 1));
-    assert_eq!(db.tile_xy(3), (1, 1));
-}
-
-#[test]
-fn tile_by_xy_mapping() {
-    let db = make_test_chipdb();
-    assert_eq!(db.tile_by_xy(0, 0), 0);
-    assert_eq!(db.tile_by_xy(1, 0), 1);
-    assert_eq!(db.tile_by_xy(0, 1), 2);
-    assert_eq!(db.tile_by_xy(1, 1), 3);
-}
-
-#[test]
-fn rel_tile_same_position() {
-    let db = make_test_chipdb();
-    assert_eq!(db.rel_tile(0, 0, 0), 0);
-    assert_eq!(db.rel_tile(3, 0, 0), 3);
-}
-
-#[test]
-fn rel_tile_with_delta() {
-    let db = make_test_chipdb();
-    assert_eq!(db.rel_tile(0, 1, 0), 1);
-    assert_eq!(db.rel_tile(0, 0, 1), 2);
-    assert_eq!(db.rel_tile(0, 1, 1), 3);
-}
-
-#[test]
-fn bel_iteration() {
-    let db = make_test_chipdb();
-    let bels: Vec<_> = db.bels().collect();
-    assert_eq!(bels.len(), 4);
-    for (i, bel) in bels.iter().enumerate() {
-        assert_eq!(bel.tile(), i as i32);
-        assert_eq!(bel.index(), 0);
-    }
+    assert_eq!((db.chip_magic(), db.chip_db_version()), (CHIPDB_MAGIC, 6));
+    assert_eq!((db.width(), db.height(), db.num_tiles()), (2, 2, 4));
+    assert_eq!((db.name(), db.uarch()), ("test_chip", "test_uarch"));
 }
 
 #[rstest]
-#[case::wires(make_test_chipdb().wires().count(), 8)]
-#[case::pips(make_test_chipdb().pips().count(), 4)]
-fn iteration_visits_every_item(#[case] count: usize, #[case] expected: usize) {
-    assert_eq!(count, expected);
-}
-
-#[test]
-fn bel_info_access() {
+#[case(0, (0, 0))]
+#[case(1, (1, 0))]
+#[case(2, (0, 1))]
+#[case(3, (1, 1))]
+fn tiles_are_numbered_row_by_row(#[case] tile: i32, #[case] (x, y): (i32, i32)) {
     let db = make_test_chipdb();
-    let bel = BelId::new(0, 0);
-    let loc = db.bel_loc(bel);
-    assert_eq!(loc.z, 0);
+    assert_eq!(db.tile_xy(tile), (x, y));
+    assert_eq!(db.tile_by_xy(x, y), tile);
+    assert_eq!(db.rel_tile(0, x, y), tile);
+    assert_eq!(db.rel_tile(tile, 0, 0), tile);
+    assert_eq!(
+        (db.tile_type_index(tile), db.tile_shape_index(tile)),
+        (0, 0)
+    );
 }
 
 #[test]
-fn bel_name_access() {
+fn iteration_visits_every_item() {
     let db = make_test_chipdb();
-    let bel = BelId::new(0, 0);
-    assert_eq!(db.bel_name(bel), "LUT0");
+    let bels: Vec<_> = db.bels().collect();
+    assert_eq!(bels, [0, 1, 2, 3].map(|tile| BelId::new(tile, 0)));
+    assert_eq!((db.wires().count(), db.pips().count()), (8, 4));
 }
 
-#[test]
-fn bel_type_access() {
+#[rstest]
+#[case(BelId::new(0, 0), Loc::new(0, 0, 0))]
+#[case(BelId::new(1, 0), Loc::new(1, 0, 0))]
+#[case(BelId::new(2, 0), Loc::new(0, 1, 0))]
+#[case(BelId::new(3, 0), Loc::new(1, 1, 0))]
+fn a_bel_has_a_name_a_type_and_a_place(#[case] bel: BelId, #[case] loc: Loc) {
     let db = make_test_chipdb();
-    let bel = BelId::new(0, 0);
-    assert_eq!(db.bel_type(bel), "LUT6");
+    assert_eq!((db.bel_name(bel), db.bel_type(bel)), ("LUT0", "LUT6"));
+    assert_eq!(db.bel_loc(bel), loc);
 }
 
 #[test]
-fn bel_loc_access() {
-    let db = make_test_chipdb();
-    let bel0 = BelId::new(0, 0);
-    assert_eq!(db.bel_loc(bel0), Loc::new(0, 0, 0));
-
-    let bel3 = BelId::new(3, 0);
-    assert_eq!(db.bel_loc(bel3), Loc::new(1, 1, 0));
-}
-
-#[test]
-fn pip_info_access() {
+fn a_pip_joins_two_wires_of_its_tile() {
     let db = make_test_chipdb();
     let pip = PipId::new(0, 0);
-    let src = db.pip_src_wire(pip);
-    let dst = db.pip_dst_wire(pip);
-    assert_eq!(src.index(), 0);
-    assert_eq!(dst.index(), 1);
+    assert_eq!(db.pip_src_wire(pip), WireId::new(0, 0));
+    assert_eq!(db.pip_dst_wire(pip), WireId::new(0, 1));
     assert_eq!(db.pip_timing_index(pip), 0);
 }
 
 #[test]
-fn pip_src_dst_wire() {
+fn a_wire_lists_its_pips_and_bel_pins() {
     let db = make_test_chipdb();
-    let pip = PipId::new(0, 0);
-    let src = db.pip_src_wire(pip);
-    let dst = db.pip_dst_wire(pip);
-    assert_eq!(src.tile(), 0);
-    assert_eq!(src.index(), 0);
-    assert_eq!(dst.tile(), 0);
-    assert_eq!(dst.index(), 1);
+    let source = db.wire_info(WireId::new(0, 0));
+    assert_eq!({ source.flags }, 0);
+    assert_eq!(source.pips_downhill.get(), [0]);
+    assert!(source.pips_uphill.is_empty());
+    let bels: Vec<_> = source.bel_pins.get().iter().map(|pin| pin.bel).collect();
+    assert_eq!(bels, [0]);
+    assert_eq!(db.wire_info(WireId::new(0, 1)).pips_uphill.get(), [0]);
+    assert!(db.node_ref(WireId::new(0, 0)).is_none());
 }
 
 #[test]
-fn wire_info_access() {
+fn a_bel_lists_its_pins() {
     let db = make_test_chipdb();
-    let wire = WireId::new(0, 0);
-    assert_eq!(db.wire_flags(wire), 0);
-    let info = db.wire_info(wire);
-    assert_eq!(info.pips_downhill.len(), 1);
-    assert_eq!(info.pips_uphill.len(), 0);
-}
-
-#[test]
-fn tile_type_index() {
-    let db = make_test_chipdb();
-    for tile in 0..4 {
-        assert_eq!(db.tile_type_index(tile), 0);
-    }
-}
-
-#[test]
-fn tile_inst_access() {
-    let db = make_test_chipdb();
-    assert_eq!(db.tile_type_index(0), 0);
-    assert_eq!(db.tile_shape_index(0), 0);
+    let pins = db.bel_info(BelId::new(0, 0)).pins.get().iter();
+    let ends: Vec<_> = pins.map(|pin| (pin.wire, pin.dir)).collect();
+    assert_eq!(ends, [(0, 0), (1, 1)]);
 }
 
 #[test]
 fn too_small_error() {
-    let bytes = [0u8; 2];
-    let result = ChipDb::from_bytes(&bytes);
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        ChipDbError::TooSmall { size, min } => {
-            assert_eq!(size, 2);
-            assert_eq!(min, size_of::<RelPtr<ChipInfoPod>>());
-        }
-        e => panic!("unexpected error: {e:?}"),
-    }
+    assert!(matches!(
+        ChipDb::from_bytes(&[0; 2]),
+        Err(ChipDbError::TooSmall { size: 2, min }) if min == size_of::<RelPtr<ChipInfoPod>>()
+    ));
+}
+
+#[rstest]
+#[case(0, Some("LOGIC"))]
+#[case(1, Some("LUT0"))]
+#[case(2, Some("LUT6"))]
+#[case(3, Some("I0"))]
+#[case(4, Some("W0"))]
+#[case(5, Some("LOCAL"))]
+#[case(6, Some("W1"))]
+#[case(-1, None)]
+#[case(100, None)]
+fn constid_lookup(#[case] id: i32, #[case] name: Option<&str>) {
+    assert_eq!(make_test_chipdb().constid_str(id), name);
 }
 
 #[test]
-fn bel_pins_accessible() {
-    let db = make_test_chipdb();
-    let bel = BelId::new(0, 0);
-    let info = db.bel_info(bel);
-    let pins = info.pins.get();
-    assert_eq!(pins.len(), 2);
-    let (_name, wire, dir) = db.bel_pin_fields(&pins[0]);
-    assert_eq!(wire, 0);
-    assert_eq!(dir, 0);
-    let (_name, wire, dir) = db.bel_pin_fields(&pins[1]);
-    assert_eq!(wire, 1);
-    assert_eq!(dir, 1);
-}
-
-#[test]
-fn wire_bel_pins_accessible() {
-    let db = make_test_chipdb();
-    let wire = WireId::new(0, 0);
-    let info = db.wire_info(wire);
-    let bel_pins = info.bel_pins.get();
-    assert_eq!(bel_pins.len(), 1);
-    assert_eq!(db.bel_pin_ref_bel(&bel_pins[0]), 0);
-}
-
-#[test]
-fn wire_pip_indices_accessible() {
-    let db = make_test_chipdb();
-    let wire0 = WireId::new(0, 0);
-    let info0 = db.wire_info(wire0);
-    let downhill = info0.pips_downhill.get();
-    assert_eq!(downhill.len(), 1);
-    assert_eq!(downhill[0], 0);
-
-    let wire1 = WireId::new(0, 1);
-    let info1 = db.wire_info(wire1);
-    let uphill = info1.pips_uphill.get();
-    assert_eq!(uphill.len(), 1);
-    assert_eq!(uphill[0], 0);
-}
-
-#[test]
-fn all_tile_bels_have_same_info() {
-    let db = make_test_chipdb();
-    for tile in 0..4 {
-        let bel = BelId::new(tile, 0);
-        assert_eq!(db.bel_name(bel), "LUT0");
-        assert_eq!(db.bel_type(bel), "LUT6");
-    }
-}
-
-#[test]
-fn constid_lookup() {
-    let db = make_test_chipdb();
-    assert_eq!(db.constid_str(0), Some("LOGIC"));
-    assert_eq!(db.constid_str(1), Some("LUT0"));
-    assert_eq!(db.constid_str(2), Some("LUT6"));
-    assert_eq!(db.constid_str(3), Some("I0"));
-    assert_eq!(db.constid_str(4), Some("W0"));
-    assert_eq!(db.constid_str(5), Some("LOCAL"));
-    assert_eq!(db.constid_str(6), Some("W1"));
-    assert_eq!(db.constid_str(-1), None);
-    assert_eq!(db.constid_str(100), None);
-}
-
-#[test]
-fn tile_shape_access() {
-    let db = make_test_chipdb();
-    assert!(db.node_ref(WireId::new(0, 0)).is_none());
-    assert_eq!(db.tile_shape_timing_index(0), 0);
-}
-
-#[test]
-fn speed_grade_accessible() {
+fn a_speed_grade_times_pips_nodes_and_cells() {
     let db = make_test_chipdb();
     assert_eq!(db.num_speed_grades(), 1);
-    let sg = db.speed_grade(0).unwrap();
-    assert_eq!(sg.pip_classes.len(), 1);
-    assert_eq!(sg.node_classes.len(), 1);
-    assert_eq!(sg.cell_types.len(), 1);
-}
+    let speed_grade = db.speed_grade(0).unwrap();
+    assert_eq!(speed_grade.pip_classes.len(), 1);
+    assert_eq!(speed_grade.node_classes.len(), 1);
+    assert_eq!(speed_grade.cell_types.len(), 1);
 
-#[test]
-fn pip_timing_class_accessible() {
-    use himbaechel_chipdb::read_packed;
-    let db = make_test_chipdb();
-    let sg = db.speed_grade(0).unwrap();
-    let pip = PipId::new(0, 0);
-    let tmg = db.pip_timing(sg, pip).unwrap();
-    let fast_min: i32 = unsafe { read_packed!(tmg.int_delay, fast_min) };
-    let slow_min: i32 = unsafe { read_packed!(tmg.int_delay, slow_min) };
-    assert_eq!(fast_min, 100);
-    assert_eq!(slow_min, 150);
-}
+    let minima = |delay: TimingValue| (delay.fast_min, delay.slow_min);
+    let pip = db.pip_timing(speed_grade, PipId::new(0, 0)).unwrap();
+    assert_eq!(minima(pip.int_delay), (100, 150));
+    let node = db.node_timing(speed_grade, WireId::new(0, 0)).unwrap();
+    assert_eq!(minima(node.delay), (50, 75));
 
-#[test]
-fn node_timing_class_accessible() {
-    use himbaechel_chipdb::read_packed;
-    let db = make_test_chipdb();
-    let sg = db.speed_grade(0).unwrap();
-    let wire = WireId::new(0, 0);
-    let tmg = db.node_timing(sg, wire).unwrap();
-    let fast_min: i32 = unsafe { read_packed!(tmg.delay, fast_min) };
-    let slow_min: i32 = unsafe { read_packed!(tmg.delay, slow_min) };
-    assert_eq!(fast_min, 50);
-    assert_eq!(slow_min, 75);
+    let lut6 = db.constid_for_name("LUT6").unwrap();
+    let lut6 = db.cell_timing_index(speed_grade, lut6).unwrap();
+    let [pin] = speed_grade.cell_types.get()[lut6].pins.get() else {
+        panic!("the LUT has one timed pin");
+    };
+    let [arc] = pin.comb_arcs.get() else {
+        panic!("the pin has one combinational arc");
+    };
+    assert_eq!(minima(arc.delay), (200, 300));
 }
-
-#[test]
-fn cell_timing_has_lut6_comb_arc() {
-    use himbaechel_chipdb::read_packed;
-    let db = make_test_chipdb();
-    let sg = db.speed_grade(0).unwrap();
-    let ct_idx = db.cell_timing_index(sg, 2).unwrap(); // ID_LUT6 = 2
-    let ct = &sg.cell_types.get()[ct_idx];
-    assert_eq!(ct.pins.len(), 1);
-    let pin_tmg = &ct.pins.get()[0];
-    assert_eq!(pin_tmg.comb_arcs.len(), 1);
-    let arc = &pin_tmg.comb_arcs.get()[0];
-    let fast_min: i32 = unsafe { read_packed!(arc.delay, fast_min) };
-    let slow_min: i32 = unsafe { read_packed!(arc.delay, slow_min) };
-    assert_eq!(fast_min, 200);
-    assert_eq!(slow_min, 300);
-}
-
-use std::marker::PhantomData;
 
 fn relptr<T>(offset: i32) -> RelPtr<T> {
     RelPtr {
         offset,
-        _phantom: PhantomData,
+        ..RelPtr::NULL
     }
 }
 
@@ -348,123 +140,74 @@ fn relslice<T>(offset: i32, length: u32) -> RelSlice<T> {
     RelSlice {
         offset,
         length,
-        _phantom: PhantomData,
+        ..RelSlice::EMPTY
     }
 }
 
 #[test]
-fn relptr_size() {
-    assert_eq!(size_of::<RelPtr<u8>>(), 4);
-    assert_eq!(size_of::<RelPtr<u32>>(), 4);
-}
-
-#[test]
-fn relslice_size() {
-    assert_eq!(size_of::<RelSlice<u8>>(), 8);
-    assert_eq!(size_of::<RelSlice<u32>>(), 8);
-}
-
-#[test]
-fn relptr_resolve() {
+fn relptr_counts_from_its_own_address() {
     #[repr(C, packed)]
-    struct TestData {
-        ptr: RelPtr<u32>,
-        value: u32,
+    struct Neighbours {
+        before: u32,
+        back: RelPtr<u32>,
+        ahead: RelPtr<u32>,
+        after: u32,
     }
-    let data = TestData {
-        ptr: relptr(4), // points to the next field
-        value: 0xDEADBEEF,
+    let data = Neighbours {
+        before: 42,
+        back: relptr(-4),
+        ahead: relptr(4),
+        after: 0xDEAD_BEEF,
     };
-    let resolved = data.ptr.get();
-    let val = unsafe { std::ptr::read_unaligned(resolved) };
-    assert_eq!(val, 0xDEADBEEF);
+    assert_eq!(unsafe { data.back.get().read_unaligned() }, { data.before });
+    assert_eq!(unsafe { data.ahead.get().read_unaligned() }, { data.after });
+    let itself = relptr::<i32>(0);
+    assert_eq!(itself.get().addr(), (&raw const itself).addr());
 }
 
 #[test]
-fn relptr_self_reference() {
-    let ptr: RelPtr<i32> = relptr(0);
-    let resolved = ptr.get();
-    assert_eq!(resolved as usize, std::ptr::addr_of!(ptr.offset) as usize);
-}
-
-#[test]
-fn relptr_negative_offset() {
+fn relslice_counts_from_its_own_address() {
     #[repr(C, packed)]
-    struct TestData {
-        value: u32,
-        ptr: RelPtr<u32>,
-    }
-    let data = TestData {
-        value: 42,
-        ptr: relptr(-4), // points back to the previous field
-    };
-    let resolved = data.ptr.get();
-    let val = unsafe { std::ptr::read_unaligned(resolved) };
-    assert_eq!(val, 42);
-}
-
-#[test]
-fn relslice_resolve() {
-    // Layout: [offset: i32, length: u32, data: [u32; 3]]
-    #[repr(C, packed)]
-    struct TestData {
+    struct ListAndItems {
         slice: RelSlice<u32>,
         values: [u32; 3],
     }
-    let data = TestData {
-        slice: relslice(8, 3), // skip past offset(4) + length(4)
+    let data = ListAndItems {
+        slice: relslice(size_of::<RelSlice<u32>>() as i32, 3),
         values: [10, 20, 30],
     };
-    let resolved = data.slice.get();
-    assert_eq!(resolved.len(), 3);
-    assert_eq!(resolved[0], 10);
-    assert_eq!(resolved[1], 20);
-    assert_eq!(resolved[2], 30);
+    assert_eq!(data.slice.get(), [10, 20, 30]);
+    let empty: RelSlice<u32> = relslice(0, 0);
+    assert!(empty.is_empty());
+    assert_eq!((empty.len(), empty.get().len()), (0, 0));
 }
 
 #[test]
-fn relslice_empty() {
-    let slice: RelSlice<u32> = relslice(0, 0);
-    assert!(slice.is_empty());
-    assert_eq!(slice.len(), 0);
-    assert_eq!(slice.get().len(), 0);
+fn only_a_zero_offset_is_null() {
+    assert!(relptr::<u8>(0).is_null());
+    assert!(!relptr::<u8>(42).is_null());
 }
 
 #[test]
-fn relptr_is_null() {
-    let null_ptr: RelPtr<u8> = relptr(0);
-    assert!(null_ptr.is_null());
-
-    let non_null_ptr: RelPtr<u8> = relptr(42);
-    assert!(!non_null_ptr.is_null());
-}
-
-#[test]
-fn relptr_debug() {
-    let ptr: RelPtr<u8> = relptr(123);
-    let debug = format!("{ptr:?}");
-    assert_eq!(debug, "RelPtr(offset=123)");
-}
-
-#[test]
-fn relslice_debug() {
+fn relative_references_show_their_offsets() {
+    let pointer: RelPtr<u8> = relptr(123);
+    assert_eq!(format!("{pointer:?}"), "RelPtr(offset=123)");
     let slice: RelSlice<u8> = relslice(10, 5);
-    let debug = format!("{slice:?}");
-    assert_eq!(debug, "RelSlice(offset=10, length=5)");
+    assert_eq!(format!("{slice:?}"), "RelSlice(offset=10, length=5)");
 }
 
 fn chipdb_with_known_id_count(count: i32) -> Vec<u8> {
     let mut bytes = SyntheticChipDbBuilder::build_minimal(PipRc::default());
     let field = 4 + size_of::<ChipInfoPod>() + mem::offset_of!(ChipInfoTailPod, extra_constids);
-    let offset = i32::from_le_bytes(bytes[field..field + 4].try_into().unwrap());
+    let offset = i32::from_le_bytes(bytes[field..field + 4].try_into().expect("4 bytes"));
     let known_id_count = (field as i32 + offset) as usize;
     bytes[known_id_count..known_id_count + 4].copy_from_slice(&count.to_le_bytes());
     bytes
 }
 
 fn write_chipdb(bytes: &[u8]) -> tempfile::NamedTempFile {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), bytes).unwrap();
+    let file = tempfile::NamedTempFile::new().expect("a temporary file");
+    std::fs::write(file.path(), bytes).expect("the file is writable");
     file
 }
 

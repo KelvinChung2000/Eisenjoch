@@ -6,6 +6,7 @@ use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricTileType, FabricWire};
 use himbaechel_chipdb::chipdb::testutil::{PipRc, SyntheticChipDbBuilder};
 use himbaechel_chipdb::chipdb::*;
 use rstest::rstest;
+use zerocopy::{FromBytes, IntoBytes};
 
 #[derive(Debug, PartialEq)]
 enum Rejection {
@@ -40,7 +41,8 @@ fn rejection(err: ChipDbError) -> Rejection {
 }
 
 fn read_i32(bytes: &[u8], pos: usize) -> i32 {
-    i32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap())
+    let value = i32::read_from_prefix(&bytes[pos..]);
+    value.expect("the position is in the file").0
 }
 
 fn write_i32(bytes: &mut [u8], pos: usize, value: i32) {
@@ -67,14 +69,7 @@ fn point_at_end(bytes: &mut Vec<u8>, field: usize, tail: &[u8]) -> usize {
 fn with_wire_to_node(bytes: &mut Vec<u8>, refs: &[RelNodeRefPod]) -> usize {
     let shape = locate(bytes, &[offset_of!(ChipInfoPod, tile_shapes)]);
     let field = shape + offset_of!(TileRoutingShapePod, wire_to_node);
-    let encoded: Vec<u8> = refs
-        .iter()
-        .flat_map(|r| {
-            let (dx_mode, dy, wire) = (r.dx_mode, r.dy, r.wire);
-            [dx_mode.to_le_bytes(), dy.to_le_bytes(), wire.to_le_bytes()].concat()
-        })
-        .collect();
-    let first = point_at_end(bytes, field, &encoded);
+    let first = point_at_end(bytes, field, refs.as_bytes());
     write_i32(bytes, field + 4, refs.len() as i32);
     first
 }

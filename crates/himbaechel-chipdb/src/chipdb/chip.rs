@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ffi::CStr;
+use std::sync::OnceLock;
 
 use memmap2::Mmap;
 use zerocopy::IntoBytes;
@@ -12,7 +13,6 @@ use super::ChipDbError;
 use super::FormatVersion;
 use super::WireId;
 use crate::fasm_section::{self, FasmSection, SectionReader};
-use crate::read_packed;
 
 /// One constid table entry. The file stores only ids past `known_id_count`; the generator's
 /// `constids.inc` supplies the rest, so entries are borrowed or owned.
@@ -57,15 +57,15 @@ impl Backing {
 }
 
 pub struct ChipDb {
-    pub(super) _backing: Backing,
+    pub(super) backing: Backing,
     pub(super) chip_info: *const ChipInfoPod,
     pub(super) version: FormatVersion,
     pub(super) constid_strs: Vec<ConstIdStr>,
     /// Built on first use. See [`ChipDb::constid_canon`].
-    pub(super) constid_canon: std::sync::OnceLock<ConstIdCanon>,
+    pub(super) constid_canon: OnceLock<ConstIdCanon>,
     /// Built on first use. See [`ChipDb::global_network`].
-    pub(super) global_network: std::sync::OnceLock<rustc_hash::FxHashSet<WireId>>,
-    pub(super) names: std::sync::OnceLock<super::names::NameIndex>,
+    pub(super) global_network: OnceLock<rustc_hash::FxHashSet<WireId>>,
+    pub(super) names: OnceLock<super::names::NameIndex>,
     fasm: Option<FasmSection>,
 }
 
@@ -117,7 +117,7 @@ impl ChipDb {
 
     /// The bytes of the file, FASM section included.
     pub fn bytes(&self) -> &[u8] {
-        self._backing.bytes()
+        self.backing.bytes()
     }
 
     /// The FASM names, for a database whose file has a FASM section.
@@ -147,20 +147,20 @@ impl ChipDb {
         let section_ids = named.as_ref().map(|(_, known_ids)| known_ids.as_slice());
         let uarch = unsafe { CStr::from_ptr((*chip_info).uarch.get().cast()) };
         let known_ids = agreed_known_ids(section_ids, known, &uarch.to_string_lossy())?;
-        let constid_strs =
-            unsafe { build_constid_table(tail(chip_info, version), &known_ids, named.is_some())? };
+        let tail = unsafe { &*tail(chip_info, version) };
+        let constid_strs = constid_strs(tail, &known_ids, named.is_some())?;
         let mut chipdb = Self {
-            _backing: backing,
+            backing,
             chip_info,
             version,
             constid_strs,
-            constid_canon: std::sync::OnceLock::new(),
-            global_network: std::sync::OnceLock::new(),
-            names: std::sync::OnceLock::new(),
+            constid_canon: OnceLock::new(),
+            global_network: OnceLock::new(),
+            names: OnceLock::new(),
             fasm: None,
         };
         if let Some((section, known_ids)) = named {
-            let reader = SectionReader::open(chipdb._backing.bytes(), &section)?;
+            let reader = SectionReader::open(chipdb.backing.bytes(), &section)?;
             chipdb.fasm = Some(reader.read(known_ids, &chipdb)?);
         }
         Ok(chipdb)
@@ -197,49 +197,33 @@ fn agreed_known_ids<'a>(
 /// `known` holds the generator's `constids.inc` entries, ids `1..=known.len()`; id 0 is the empty
 /// string, which `known_id_count` counts too. A `known_id_count` of 0 or 1 needs `known` empty.
 /// Any other mismatch is rejected, since an off-by-one would shift every name by a constant.
-pub(crate) unsafe fn build_constid_table(
-    chip_info_tail: *const ChipInfoTailPod,
+fn constid_strs(
+    tail: &ChipInfoTailPod,
     known: &[String],
     has_fasm_section: bool,
 ) -> Result<Vec<ConstIdStr>, ChipDbError> {
-    unsafe {
-        let extra_constids_ptr = (*chip_info_tail).extra_constids.get();
-        if extra_constids_ptr.is_null() || (*chip_info_tail).extra_constids.is_null() {
-            return Ok(Vec::new());
-        }
-
-        let known_id_count: i32 = read_packed!(*extra_constids_ptr, known_id_count);
-
-        let empty_string = i32::from(known_id_count > 0);
-        let (db_count, supplied) = (known_id_count - empty_string, known.len() as i32);
-        if db_count != supplied {
-            return Err(ChipDbError::KnownConstidMismatch {
-                db_count,
-                supplied,
-                has_fasm_section,
-            });
-        }
-
-        let bba_ids = (*extra_constids_ptr).bba_ids.get();
-        let mut table = Vec::with_capacity(known_id_count.max(0) as usize + bba_ids.len());
-
-        if known_id_count > 0 {
-            table.push(ConstIdStr::Known(String::new()));
-            for name in known {
-                table.push(ConstIdStr::Known(name.clone()));
-            }
-        }
-
-        for relptr in bba_ids {
-            if relptr.is_null() {
-                table.push(ConstIdStr::Missing);
-            } else {
-                table.push(ConstIdStr::Embedded(relptr.get()));
-            }
-        }
-
-        Ok(table)
+    let Some(ids) = tail.constids() else {
+        return Ok(Vec::new());
+    };
+    let empty_string = (ids.known_id_count > 0).then(String::new);
+    let db_count = ids.known_id_count - i32::from(empty_string.is_some());
+    let supplied = known.len() as i32;
+    if db_count != supplied {
+        return Err(ChipDbError::KnownConstidMismatch {
+            db_count,
+            supplied,
+            has_fasm_section,
+        });
     }
+    let known = empty_string.into_iter().chain(known.iter().cloned());
+    let embedded = ids.bba_ids.get().iter().map(|text| {
+        if text.is_null() {
+            ConstIdStr::Missing
+        } else {
+            ConstIdStr::Embedded(text.get())
+        }
+    });
+    Ok(known.map(ConstIdStr::Known).chain(embedded).collect())
 }
 
 /// Parse a himbaechel `constids.inc`: one `X(NAME)` per line, blanks and

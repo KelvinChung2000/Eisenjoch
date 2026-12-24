@@ -1,9 +1,6 @@
 //! Shared timing enums and classifications.
 
-use derive_more::Display;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Display)]
-#[display(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum TimingPortClass {
     #[default]
@@ -16,33 +13,10 @@ pub enum TimingPortClass {
     Ignore = 5,
 }
 
-impl TimingPortClass {
-    #[inline]
-    pub fn is_register(self) -> bool {
-        matches!(self, Self::RegisterInput | Self::RegisterOutput)
-    }
-
-    #[inline]
-    pub fn is_clock(self) -> bool {
-        matches!(self, Self::ClockInput | Self::GenClock)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Display)]
-#[display(rename_all = "UPPERCASE")]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum ClockEdge {
     #[default]
     Rising = 0,
     Falling = 1,
-}
-
-impl ClockEdge {
-    #[inline]
-    pub fn opposite(self) -> Self {
-        match self {
-            Self::Rising => Self::Falling,
-            Self::Falling => Self::Rising,
-        }
-    }
 }

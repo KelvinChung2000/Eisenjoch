@@ -82,10 +82,11 @@ enum Slot {
 struct NameMap<K>(FxHashMap<K, Slot>);
 
 impl<K: Hash + Eq> NameMap<K> {
-    fn from_entries(entries: impl IntoIterator<Item = (K, i32)>) -> Self {
+    /// The index of a name is its position in `items`.
+    fn of<T>(items: impl IntoIterator<Item = T>, name: impl Fn(T) -> K) -> Self {
         let mut map = FxHashMap::default();
-        for (key, index) in entries {
-            map.entry(key)
+        for (item, index) in items.into_iter().zip(0..) {
+            map.entry(name(item))
                 .and_modify(|slot| *slot = Slot::Ambiguous)
                 .or_insert(Slot::Unique(index));
         }
@@ -103,30 +104,9 @@ impl TileTypeNames {
     fn of(chipdb: &ChipDb, tile_type: &TileTypePod) -> Self {
         let canon = |name: i32| chipdb.constid_canon(name);
         Self {
-            bels: NameMap::from_entries(
-                tile_type
-                    .bels
-                    .get()
-                    .iter()
-                    .zip(0..)
-                    .map(|(bel, index)| (canon(bel.name()), index)),
-            ),
-            wires: NameMap::from_entries(
-                tile_type
-                    .wires
-                    .get()
-                    .iter()
-                    .zip(0..)
-                    .map(|(wire, index)| (canon(wire.name), index)),
-            ),
-            pips: NameMap::from_entries(
-                tile_type
-                    .pips
-                    .get()
-                    .iter()
-                    .zip(0..)
-                    .map(|(pip, index)| ((pip.dst_wire, pip.src_wire), index)),
-            ),
+            bels: NameMap::of(tile_type.bels.get(), |bel| canon(bel.name)),
+            wires: NameMap::of(tile_type.wires.get(), |wire| canon(wire.name)),
+            pips: NameMap::of(tile_type.pips.get(), |pip| (pip.dst_wire, pip.src_wire)),
         }
     }
 }
@@ -139,13 +119,9 @@ pub(super) struct NameIndex {
 impl NameIndex {
     pub(super) fn of(chipdb: &ChipDb) -> Self {
         Self {
-            tiles: NameMap::from_entries(
-                (0..chipdb.num_tiles()).map(|tile| (chipdb.tile_name(tile), tile)),
-            ),
-            tile_types: (0..chipdb.num_tile_types())
-                .map(|tile_type| {
-                    TileTypeNames::of(chipdb, chipdb.tile_type_by_index(tile_type as i32))
-                })
+            tiles: NameMap::of(0..chipdb.num_tiles(), |tile| chipdb.tile_name(tile)),
+            tile_types: (chipdb.chip_info().tile_types.get().iter())
+                .map(|tile_type| TileTypeNames::of(chipdb, tile_type))
                 .collect(),
         }
     }
@@ -160,12 +136,15 @@ impl<'a> Query<'a> {
     fn segments<const N: usize>(&self) -> Result<[&'a str; N], NameError> {
         let segments: Vec<&'a str> = self.name.split('/').collect();
         let found = segments.len();
-        segments.try_into().map_err(|_| NameError::SegmentCount {
-            kind: self.kind,
-            name: self.name.to_owned(),
-            found,
-            expected: N,
-        })
+        let Ok(segments) = segments.try_into() else {
+            return Err(NameError::SegmentCount {
+                kind: self.kind,
+                name: self.name.to_owned(),
+                found,
+                expected: N,
+            });
+        };
+        Ok(segments)
     }
 
     fn find<K: Hash + Eq + Borrow<Q>, Q: Hash + Eq + ?Sized>(
@@ -175,21 +154,25 @@ impl<'a> Query<'a> {
         segment_kind: NameKind,
         segment: &str,
     ) -> Result<i32, NameError> {
-        match key.and_then(|key| map.0.get(key)) {
-            Some(Slot::Unique(index)) => Ok(*index),
-            Some(Slot::Ambiguous) => Err(NameError::Ambiguous {
-                kind: self.kind,
-                name: self.name.to_owned(),
-                segment_kind,
-                segment: segment.to_owned(),
-            }),
-            None => Err(NameError::Unknown {
-                kind: self.kind,
-                name: self.name.to_owned(),
-                segment_kind,
-                segment: segment.to_owned(),
-            }),
+        let slot = key.and_then(|key| map.0.get(key));
+        if let Some(Slot::Unique(index)) = slot {
+            return Ok(*index);
         }
+        let (kind, name, segment) = (self.kind, self.name.to_owned(), segment.to_owned());
+        Err(match slot {
+            Some(_) => NameError::Ambiguous {
+                kind,
+                name,
+                segment_kind,
+                segment,
+            },
+            None => NameError::Unknown {
+                kind,
+                name,
+                segment_kind,
+                segment,
+            },
+        })
     }
 }
 
@@ -287,9 +270,9 @@ impl ChipDb {
         let bel_pins = self.bel_info(bel).pins.get();
         let holds_bel = |site: &Site| {
             bel_pins.iter().all(|bel_pin| {
-                let name = self.constid_str(bel_pin.name());
+                let name = self.constid_str(bel_pin.name);
                 (site.pins.iter())
-                    .any(|pin| pin.wire == bel_pin.wire() as u32 && Some(&*pin.name) == name)
+                    .any(|pin| pin.wire == bel_pin.wire as u32 && Some(&*pin.name) == name)
             })
         };
         let mut holders = (0..).zip(sites).filter(|(_, site)| holds_bel(site));
