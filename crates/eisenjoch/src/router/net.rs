@@ -5,8 +5,8 @@ use crate::chipdb::{ChipDb, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::{Context, PinWireFault};
 use crate::netlist::{NetId, PipMap};
+use crate::router::RouterError;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::hash_map::Entry;
 
 /// A net's computed route, before binding.
 pub struct RoutePlan {
@@ -22,26 +22,18 @@ pub struct SinkRoute {
 }
 
 /// The net's driver wire, or `Ok(None)` if it has no connected driver; binds nothing.
-pub fn resolve_source_wire(
-    ctx: &Context,
-    net_idx: NetId,
-) -> Result<Option<WireId>, super::RouterError> {
-    let net = ctx.net(net_idx);
-    let net_name = net.name_id();
-
+pub fn resolve_source_wire(ctx: &Context, net: NetId) -> Result<Option<WireId>, RouterError> {
+    let net = ctx.net(net);
     let Some(driver_pin) = net.driver_cell_port() else {
         return Ok(None);
     };
-
-    let src_wire = ctx.cell_pin_wire(driver_pin).map_err(|fault| {
-        let net_name = ctx.name_of(net_name);
-        super::RouterError::Generic(match fault {
+    ctx.cell_pin_wire(driver_pin).map(Some).map_err(|fault| {
+        let net_name = net.name();
+        RouterError::Generic(match fault {
             PinWireFault::Unplaced => format!("Driver cell for net {net_name} is not placed"),
             PinWireFault::NoWire => format!("Cannot find driver wire for net {net_name}"),
         })
-    })?;
-
-    Ok(Some(src_wire))
+    })
 }
 
 /// Why [`bind_net_tree`] refused a tree; it binds nothing then.
@@ -58,15 +50,15 @@ pub enum BindError {
 }
 
 /// The router error for a plan of `net` that [`bind_net_tree`] refused at commit.
-pub fn commit_error(ctx: &Context, net: NetId, error: BindError) -> super::RouterError {
-    let net = ctx.name_of(ctx.net(net).name_id()).to_owned();
+pub fn commit_error(ctx: &Context, net: NetId, error: BindError) -> RouterError {
+    let net = ctx.net(net).name().to_owned();
     let wire_name = |wire: WireId| ctx.chipdb().wire_name(wire).to_owned();
     match error {
-        BindError::Foreign(wire) => super::RouterError::CommitRejected {
+        BindError::Foreign(wire) => RouterError::CommitRejected {
             net,
             wire: wire_name(wire),
         },
-        BindError::SecondDriver { wire, held, pip } => super::RouterError::SecondDriver {
+        BindError::SecondDriver { wire, held, pip } => RouterError::SecondDriver {
             net,
             wire: wire_name(wire),
             held,
@@ -87,10 +79,7 @@ pub fn apply_route_plan(ctx: &mut Context, plan: &RoutePlan) -> Result<(), BindE
         .flat_map(|sink| sink.pips.iter().copied());
     bind_net_tree(ctx, plan.net, plan.source_wire, pips)?;
     for root in roots {
-        ctx.bind_wire(root, plan.net, PlaceStrength::Strong);
-        ctx.design
-            .net_edit(plan.net)
-            .add_wire(root, None, PlaceStrength::Strong);
+        add_to_tree(ctx, plan.net, root, None, PlaceStrength::Strong);
     }
     Ok(())
 }
@@ -120,15 +109,18 @@ pub(crate) fn constant_roots(ctx: &Context, plan: &RoutePlan) -> Vec<WireId> {
         .filter_map(|route| route.pips.first())
         .map(|&pip| chipdb.pip_src_wire(pip))
         .filter(|&wire| wire != plan.source_wire && source_wire_const_value(ctx, wire) == const_val)
-        .filter(|&wire| ctx.wire_binding(wire).map(|(owner, _)| owner) != Some(plan.net))
+        .filter(|&wire| {
+            ctx.wire_binding(wire)
+                .is_none_or(|(owner, _)| owner != plan.net)
+        })
         .collect();
     roots.into_iter().collect()
 }
 
 /// Binds `source_wire` and every pip of a routing tree to `net` atomically. It
-/// changes nothing and fails when a wire (or node-equivalent) belongs to another
-/// net, or when a pip drives a wire that the net or the tree already drives
-/// through a different pip.
+/// checks every wire before it binds one, so it changes nothing when a wire (or
+/// node-equivalent) belongs to another net or a pip drives a wire that the net or
+/// the tree already drives through a different pip.
 pub fn bind_net_tree<I>(
     ctx: &mut Context,
     net: NetId,
@@ -140,17 +132,11 @@ where
     I::IntoIter: Clone,
 {
     let pips = pips.into_iter();
-    // Check everything first: a rollback would unbind reused wires and destroy
-    // older reservations or tree branches.
     let db = ctx.chipdb();
-    let wires = std::iter::once(source_wire).chain(pips.clone().map(|pip| db.pip_dst_wire(pip)));
-    for wire in wires {
-        if ctx
-            .wire_binding(wire)
-            .is_some_and(|(owner, _)| owner != net)
-        {
-            return Err(BindError::Foreign(wire));
-        }
+    let mut wires =
+        std::iter::once(source_wire).chain(pips.clone().map(|pip| db.pip_dst_wire(pip)));
+    if let Some(foreign) = wires.find(|&wire| is_taken(ctx, wire, net)) {
+        return Err(BindError::Foreign(foreign));
     }
     let mut drivers: FxHashMap<WireId, PipId> = ctx
         .net(net)
@@ -160,18 +146,9 @@ where
         .collect();
     for pip in pips.clone() {
         let wire = db.pip_dst_wire(pip);
-        match drivers.entry(wire) {
-            Entry::Occupied(held) if *held.get() != pip => {
-                return Err(BindError::SecondDriver {
-                    wire,
-                    held: *held.get(),
-                    pip,
-                });
-            }
-            Entry::Occupied(_) => {}
-            Entry::Vacant(slot) => {
-                slot.insert(pip);
-            }
+        let held = *drivers.entry(wire).or_insert(pip);
+        if held != pip {
+            return Err(BindError::SecondDriver { wire, held, pip });
         }
     }
 
@@ -185,13 +162,24 @@ where
     }
     for pip in pips {
         let dst = ctx.chipdb().pip_dst_wire(pip);
-        ctx.bind_wire(dst, net, PlaceStrength::Strong);
-        ctx.bind_pip(pip, net, PlaceStrength::Strong);
-        ctx.design
-            .net_edit(net)
-            .add_wire(dst, Some(pip), PlaceStrength::Strong);
+        add_to_tree(ctx, net, dst, Some(pip), PlaceStrength::Strong);
     }
     Ok(())
+}
+
+/// Binds `wire` and the pip that drives it to `net` and lists them in the net's tree.
+pub(crate) fn add_to_tree(
+    ctx: &mut Context,
+    net: NetId,
+    wire: WireId,
+    pip: Option<PipId>,
+    strength: PlaceStrength,
+) {
+    ctx.bind_wire(wire, net, strength);
+    if let Some(pip) = pip {
+        ctx.bind_pip(pip, net, strength);
+    }
+    ctx.design.net_edit(net).add_wire(wire, pip, strength);
 }
 
 pub fn collect_routable_nets(ctx: &Context) -> Vec<NetId> {
@@ -223,29 +211,22 @@ pub fn unroute_net(ctx: &mut Context, net_idx: NetId) {
 }
 
 /// Sink wires of the net's users, skipping unconnected or unplaced ones. Fails with
-/// [`super::RouterError::SinkWireMissing`] for a placed user with no wire for its port.
-pub fn collect_sink_wires(
-    ctx: &Context,
-    net_idx: NetId,
-) -> Result<Vec<WireId>, super::RouterError> {
+/// [`RouterError::SinkWireMissing`] for a placed user with no wire for its port.
+pub fn collect_sink_wires(ctx: &Context, net_idx: NetId) -> Result<Vec<WireId>, RouterError> {
     let net = ctx.net(net_idx);
     let mut sink_wires = Vec::with_capacity(net.num_users());
-    for user in net.users() {
-        if !user.is_valid() {
-            continue;
-        }
-        let sink_wire = match ctx.cell_pin_wire(*user) {
-            Ok(wire) => wire,
-            Err(PinWireFault::Unplaced) => continue,
+    for &user in net.users().iter().filter(|user| user.is_valid()) {
+        match ctx.cell_pin_wire(user) {
+            Ok(wire) => sink_wires.push(wire),
+            Err(PinWireFault::Unplaced) => {}
             Err(PinWireFault::NoWire) => {
-                return Err(super::RouterError::SinkWireMissing {
-                    net: ctx.name_of(net.name_id()).to_owned(),
+                return Err(RouterError::SinkWireMissing {
+                    net: net.name().to_owned(),
                     cell: ctx.cell(user.cell).name().to_owned(),
                     port: ctx.name_of(user.port).to_owned(),
                 })
             }
-        };
-        sink_wires.push(sink_wire);
+        }
     }
     Ok(sink_wires)
 }
@@ -256,10 +237,7 @@ pub fn source_wire_const_value(ctx: &Context, source_wire: WireId) -> i32 {
 }
 
 /// The value of the constant net `net`, or `None` for a net whose driver wire is not tied.
-pub(crate) fn net_const_value(
-    ctx: &Context,
-    net: NetId,
-) -> Result<Option<i32>, super::RouterError> {
+pub(crate) fn net_const_value(ctx: &Context, net: NetId) -> Result<Option<i32>, RouterError> {
     let source = resolve_source_wire(ctx, net)?;
     Ok(source
         .map(|wire| source_wire_const_value(ctx, wire))
@@ -290,22 +268,9 @@ pub fn is_global_net(ctx: &Context, net: NetId) -> bool {
 }
 
 /// True iff every placed, connected sink of the net has a wire and that wire is in its routing tree.
-pub(crate) fn net_fully_routed(ctx: &Context, net_id: NetId) -> bool {
-    let net = ctx.net(net_id);
-    for user in net.users() {
-        if !user.is_valid() {
-            continue;
-        }
-        let sink_wire = match ctx.cell_pin_wire(*user) {
-            Ok(wire) => wire,
-            Err(PinWireFault::Unplaced) => continue,
-            Err(PinWireFault::NoWire) => return false,
-        };
-        if !net.wires().contains_key(&sink_wire) {
-            return false;
-        }
-    }
-    true
+pub(crate) fn net_fully_routed(ctx: &Context, net: NetId) -> bool {
+    let tree = ctx.net(net).wires();
+    collect_sink_wires(ctx, net).is_ok_and(|sinks| sinks.iter().all(|wire| tree.contains_key(wire)))
 }
 
 /// A net's routing tree, enough to restore it after a failed rip-up and retry.
@@ -329,11 +294,10 @@ pub(crate) fn snapshot_net(ctx: &Context, net: NetId) -> NetSnapshot {
 pub(crate) fn restore_net(ctx: &mut Context, snapshot: &NetSnapshot) {
     let net = snapshot.net;
     for (&wire, &PipMap { pip, strength }) in &snapshot.wires {
-        ctx.try_bind_wire_node(wire, net, strength)
-            .unwrap_or_else(|wire| panic!("another net took {wire:?} from {net:?}"));
-        if let Some(pip) = pip {
-            ctx.bind_pip(pip, net, strength);
-        }
-        ctx.design.net_edit(net).add_wire(wire, pip, strength);
+        assert!(
+            !is_taken(ctx, wire, net),
+            "another net took {wire:?} from {net:?}"
+        );
+        add_to_tree(ctx, net, wire, pip, strength);
     }
 }
