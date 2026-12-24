@@ -2,3 +2,7 @@
 	path = third_party/nextpnr
 	url = https://github.com/YosysHQ/nextpnr.git
 	update = none
+[submodule "sv-elab"]
+	path = third_party/sv-elab
+	url = https://github.com/povik/sv-elab.git
+	update = none
