@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use fasm::{Address, Line, SetFeature, Value, ValueFormat};
+use fasm::{Address, Annotation, Line, SetFeature, Value, ValueFormat};
 use num_bigint::BigUint;
 use regex::Regex;
 use rustc_hash::FxHashSet;
@@ -13,6 +13,23 @@ use crate::chipdb::fasm_section::{FasmSection, Pip, PipKind, Tile, TileType};
 use crate::chipdb::{BelId, PipId, PseudoPip, UnknownPipFlags};
 use crate::context::Context;
 use crate::netlist::{CellInfo, NetInfo, Property};
+
+/// The names in annotated FASM, which [`annotated_fasm_text`] writes.
+pub mod annotation {
+    /// The program that wrote the file. The first line has it, with the next three.
+    pub const PRODUCER: &str = "producer";
+    pub const VERSION: &str = "version";
+    pub const PART: &str = "part";
+    pub const DESIGN: &str = "design";
+    /// A placed cell, on a line with its [`SITE`].
+    pub const CELL: &str = "cell";
+    pub const SITE: &str = "site";
+    /// The net of a routed feature.
+    pub const NET: &str = "net";
+
+    /// The value of [`PRODUCER`].
+    pub const EISENJOCH: &str = "eisenjoch";
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum FasmError {
@@ -38,6 +55,12 @@ pub enum FasmError {
         param: String,
         feature: String,
     },
+    #[error("BEL {bel} of cell {cell} is not one site of the FASM section. Write FASM without annotations.")]
+    BelWithoutSite { bel: String, cell: String },
+    #[error("The chip database serves the parts {}. Name one of them as the part of the design.", parts.join(", "))]
+    UnnamedPart { parts: Vec<String> },
+    #[error("The chip database does not serve the part {part}. Name one of its parts: {}.", parts.join(", "))]
+    UnknownPart { part: String, parts: Vec<String> },
     #[error("Cell {cell} is not placed on a BEL. Place the design before writing FASM.")]
     UnplacedCell { cell: String },
     #[error("Parameter {param} of cell {cell} is an integer with no bit width. Give it as a bit vector in the netlist.")]
@@ -53,7 +76,7 @@ pub enum FasmError {
 }
 
 /// The FASM names of a chip database, by the tiles, pips and BELs of the database.
-pub(super) struct FasmNames<'a> {
+struct FasmNames<'a> {
     ctx: &'a Context,
     section: &'a FasmSection,
     /// The name of each feature with the FASM tile type that has it.
@@ -61,7 +84,7 @@ pub(super) struct FasmNames<'a> {
 }
 
 impl<'a> FasmNames<'a> {
-    pub(super) fn of(ctx: &'a Context) -> Result<Self, FasmError> {
+    fn of(ctx: &'a Context) -> Result<Self, FasmError> {
         let section = fasm_section(ctx)?;
         let features = (0..)
             .zip(&section.tile_types)
@@ -115,8 +138,7 @@ impl<'a> FasmNames<'a> {
         }
     }
 
-    /// The name of the site that holds `bel`.
-    pub(super) fn site_name(&self, bel: BelId) -> Option<&'a str> {
+    fn site_name(&self, bel: BelId) -> Option<&'a str> {
         let site = self.ctx.chipdb().bel_fasm_site(bel)?;
         Some(&self.tile(bel.tile()).sites[site as usize])
     }
@@ -143,6 +165,99 @@ pub fn fasm_text(ctx: &Context) -> Result<String, FasmError> {
     Ok(fasm::to_text(features.into_iter().map(Line::from)))
 }
 
+/// [`fasm_text`] with annotations that name the parts of the design, for a tool that needs more
+/// than the bits. A first line describes the file. Then each placed cell has a line with its site,
+/// and each feature of a routed pip has its net. The canonical form is that of [`fasm_text`].
+///
+/// Fails as [`fasm_features`] and [`design_part`] do, and for a cell on a BEL without a site.
+pub fn annotated_fasm_text(ctx: &Context, part: Option<&str>) -> Result<String, FasmError> {
+    let names = FasmNames::of(ctx)?;
+    let head = annotated([
+        (annotation::PRODUCER, annotation::EISENJOCH),
+        (annotation::VERSION, env!("CARGO_PKG_VERSION")),
+        (annotation::PART, design_part(ctx, part)?),
+        (annotation::DESIGN, ctx.name_of(ctx.design.top_module)),
+    ]);
+    let mut sites = placed_cells(ctx)
+        .map(|cell| cell_site(ctx, &names, cell))
+        .collect::<Result<Vec<_>, _>>()?;
+    sites.sort_unstable();
+    let sites = sites
+        .into_iter()
+        .map(|(cell, site)| annotated([(annotation::CELL, cell), (annotation::SITE, site)]));
+    let features = (design_features(ctx, &names)?.into_iter()).map(|feature| Line {
+        set_feature: Some(feature.set),
+        ..annotated(feature.net.map(|net| (annotation::NET, net)))
+    });
+    Ok(fasm::to_text(
+        std::iter::once(head).chain(sites).chain(features),
+    ))
+}
+
+/// The part of the chip database that `part` names. `None` stands for the only one.
+pub fn design_part<'a>(ctx: &'a Context, part: Option<&str>) -> Result<&'a str, FasmError> {
+    let parts = &fasm_section(ctx)?.parts;
+    match (part, parts.as_slice()) {
+        (None, [only]) => Ok(only),
+        (None, _) => Err(FasmError::UnnamedPart {
+            parts: parts.clone(),
+        }),
+        (Some(part), _) => {
+            let found = parts.iter().find(|name| *name == part);
+            found
+                .map(String::as_str)
+                .ok_or_else(|| FasmError::UnknownPart {
+                    part: part.to_owned(),
+                    parts: parts.clone(),
+                })
+        }
+    }
+}
+
+fn annotated<'a>(annotations: impl IntoIterator<Item = (&'a str, &'a str)>) -> Line {
+    let annotations = annotations.into_iter();
+    Line {
+        annotations: annotations
+            .map(|(name, text)| Annotation::from_text(name, text))
+            .collect(),
+        ..Line::default()
+    }
+}
+
+/// Every cell but the plugs of regions, which configure nothing.
+fn placed_cells(ctx: &Context) -> impl Iterator<Item = &CellInfo> {
+    let cells = ctx.design.iter_alive_cells().map(|(_, cell)| cell);
+    cells.filter(|cell| cell.plug().is_none())
+}
+
+fn cell_site<'a>(
+    ctx: &'a Context,
+    names: &FasmNames<'a>,
+    cell: &CellInfo,
+) -> Result<(&'a str, &'a str), FasmError> {
+    let bel = cell_bel(ctx, cell)?;
+    let cell = ctx.name_of(cell.name);
+    let site = names
+        .site_name(bel)
+        .ok_or_else(|| FasmError::BelWithoutSite {
+            bel: bel_name(ctx, bel),
+            cell: cell.to_owned(),
+        })?;
+    Ok((cell, site))
+}
+
+fn cell_bel(ctx: &Context, cell: &CellInfo) -> Result<BelId, FasmError> {
+    cell.bel.ok_or_else(|| FasmError::UnplacedCell {
+        cell: ctx.name_of(cell.name).to_owned(),
+    })
+}
+
+/// A feature that the design sets, with the net that a routed one belongs to.
+struct DesignFeature<'a> {
+    set: SetFeature,
+    net: Option<&'a str>,
+}
+
 /// Features of every bound pip and every BEL-placed cell parameter, sorted by name. A name starts
 /// with the tile.
 /// A FABulous pseudo-pip chain gives one feature, at its end pip. A region plug configures nothing.
@@ -150,20 +265,27 @@ pub fn fasm_text(ctx: &Context) -> Result<String, FasmError> {
 /// Fails when the FASM section does not name what the design uses, a chain is incomplete, a cell
 /// is unplaced or a parameter has no exact bits.
 pub fn fasm_features(ctx: &Context) -> Result<Vec<SetFeature>, FasmError> {
-    let names = FasmNames::of(ctx)?;
-    let mut features = pip_features(ctx, &names)?;
-    for (_, cell) in ctx
-        .design
-        .iter_alive_cells()
-        .filter(|(_, cell)| cell.plug().is_none())
-    {
-        features.extend(cell_features(ctx, &names, cell)?);
+    let features = design_features(ctx, &FasmNames::of(ctx)?)?;
+    Ok(features.into_iter().map(|feature| feature.set).collect())
+}
+
+fn design_features<'a>(
+    ctx: &'a Context,
+    names: &FasmNames<'a>,
+) -> Result<Vec<DesignFeature<'a>>, FasmError> {
+    let mut features = pip_features(ctx, names)?;
+    for cell in placed_cells(ctx) {
+        let of_cell = cell_features(ctx, names, cell)?.into_iter();
+        features.extend(of_cell.map(|set| DesignFeature { set, net: None }));
     }
-    features.sort_by(|a, b| a.feature().cmp(b.feature()));
+    features.sort_by(|a, b| (a.set.feature(), a.net).cmp(&(b.set.feature(), b.net)));
     Ok(features)
 }
 
-fn pip_features(ctx: &Context, names: &FasmNames) -> Result<Vec<SetFeature>, FasmError> {
+fn pip_features<'a>(
+    ctx: &'a Context,
+    names: &FasmNames<'a>,
+) -> Result<Vec<DesignFeature<'a>>, FasmError> {
     let mut features = Vec::new();
     for (_, net) in ctx.design.iter_alive_nets() {
         for pip in net.wires.values().filter_map(|binding| binding.pip) {
@@ -174,7 +296,10 @@ fn pip_features(ctx: &Context, names: &FasmNames) -> Result<Vec<SetFeature>, Fas
             };
             let tile = &names.tile(pip.tile()).name;
             let of_pip = of_pip.into_iter();
-            features.extend(of_pip.map(|name| SetFeature::enabled(format!("{tile}.{name}"), None)));
+            features.extend(of_pip.map(|name| DesignFeature {
+                set: SetFeature::enabled(format!("{tile}.{name}"), None),
+                net: Some(ctx.name_of(net.name)),
+            }));
         }
     }
     Ok(features)
@@ -212,7 +337,7 @@ fn bus_index_names(wire: &str) -> Cow<'_, str> {
     BUS_INDEX.replace_all(wire, "__$1")
 }
 
-pub(super) fn pip_name(ctx: &Context, pip: PipId) -> String {
+fn pip_name(ctx: &Context, pip: PipId) -> String {
     let chipdb = ctx.chipdb();
     format!(
         "{}/{}->{}",
@@ -222,20 +347,18 @@ pub(super) fn pip_name(ctx: &Context, pip: PipId) -> String {
     )
 }
 
-pub(super) fn bel_name(ctx: &Context, bel: BelId) -> String {
+fn bel_name(ctx: &Context, bel: BelId) -> String {
     let chipdb = ctx.chipdb();
     format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
 }
 
-pub(super) fn cell_features(
+fn cell_features(
     ctx: &Context,
     names: &FasmNames,
     cell: &CellInfo,
 ) -> Result<Vec<SetFeature>, FasmError> {
     let cell_name = ctx.name_of(cell.name);
-    let bel = cell.bel.ok_or_else(|| FasmError::UnplacedCell {
-        cell: cell_name.to_owned(),
-    })?;
+    let bel = cell_bel(ctx, cell)?;
     let tile = &names.tile(bel.tile()).name;
     let mut features = Vec::new();
     for (&param, value) in &cell.params {

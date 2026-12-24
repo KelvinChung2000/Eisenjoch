@@ -1,6 +1,5 @@
-//! The chip database of nextpnr-himbaechel, as the reader that Eisenjoch shares with fasm-toolkit
-//! gives it, with the FABulous records, the routing graph and the routing templates that
-//! Eisenjoch needs.
+//! The chip database of nextpnr-himbaechel, as the reader `himbaechel-chipdb` gives it, with the
+//! FABulous records, the routing graph and the routing templates that Eisenjoch needs.
 
 mod database;
 mod fabulous;

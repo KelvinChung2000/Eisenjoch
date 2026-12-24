@@ -1,7 +1,7 @@
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use super::{
     parse_constids_inc, reader, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph,
@@ -11,7 +11,7 @@ use super::{
 /// A chip database that Eisenjoch can place and route on. The reader of the shared file format
 /// checks the records of every uarch, and this type checks those that Eisenjoch reads itself.
 pub struct ChipDb {
-    reader: reader::ChipDb,
+    reader: Arc<reader::ChipDb>,
     /// Built on first use. See [`ChipDb::routing_graph`].
     routing_graph: OnceLock<RoutingGraph>,
 }
@@ -35,6 +35,15 @@ impl TryFrom<reader::ChipDb> for ChipDb {
     type Error = ChipDbError;
 
     fn try_from(reader: reader::ChipDb) -> Result<Self, ChipDbError> {
+        Arc::new(reader).try_into()
+    }
+}
+
+/// Shares a database that another reader has loaded, such as the one of a `himbaechel_device::Device`.
+impl TryFrom<Arc<reader::ChipDb>> for ChipDb {
+    type Error = ChipDbError;
+
+    fn try_from(reader: Arc<reader::ChipDb>) -> Result<Self, ChipDbError> {
         let chipdb = Self {
             reader,
             routing_graph: OnceLock::new(),

@@ -12,7 +12,6 @@ use ::eisenjoch::flow::{self, FlowError};
 use ::eisenjoch::frontend::parse_json;
 use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
-use ::eisenjoch::output::fasmpp;
 use ::eisenjoch::output::report_json::report_json;
 use ::eisenjoch::output::routed_json::routed_json;
 use ::eisenjoch::pcf;
@@ -647,13 +646,24 @@ impl PyContext {
         fasm::fasm_text(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 
-    /// The routed design as FASM++, which `fasm-toolkit compile` turns into the same features.
+    /// `fasm_text` with the producer, part and design, the site of each cell and the net of each
+    /// routed feature as annotations. `fasmpp lift` reads them.
     ///
     /// `part` may be left out for a chip database of one part. Raises RuntimeError for the same
-    /// reasons as `fasm_features`, or when FASM++ cannot hold the design.
+    /// reasons as `fasm_features`, or when the part is not clear or a cell has no site.
     #[pyo3(signature = (part = None))]
-    fn fasmpp_text(&self, part: Option<&str>) -> PyResult<String> {
-        fasmpp::fasmpp_text(&self.ctx, part)
+    fn annotated_fasm_text(&self, part: Option<&str>) -> PyResult<String> {
+        fasm::annotated_fasm_text(&self.ctx, part)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
+
+    /// The part of the chip database that `part` names, or its only part.
+    ///
+    /// Raises RuntimeError when the chip database does not serve `part`, or serves several parts
+    /// and `part` is None.
+    #[pyo3(signature = (part = None))]
+    fn fasm_part(&self, part: Option<&str>) -> PyResult<&str> {
+        fasm::design_part(&self.ctx, part)
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 

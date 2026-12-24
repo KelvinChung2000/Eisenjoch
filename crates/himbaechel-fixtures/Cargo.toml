@@ -1,0 +1,12 @@
+[package]
+name = "himbaechel-fixtures"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Small invented fabrics with FASM names for tests, and their chip database files"
+
+[dependencies]
+himbaechel-chipdb = { workspace = true, features = ["test-utils"] }
+himbaechel-device = { workspace = true }
+rstest = "0.28"

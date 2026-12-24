@@ -1,0 +1,20 @@
+[package]
+name = "himbaechel-device"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "FPGA devices from nextpnr-himbaechel chip databases with FASM names"
+
+[dependencies]
+derive_more = { workspace = true }
+hashbrown = { version = "0.17.2", default-features = false }
+himbaechel-chipdb = { workspace = true }
+rustc-hash = { workspace = true }
+strum = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+himbaechel-chipdb = { workspace = true, features = ["test-utils"] }
+himbaechel-fixtures = { workspace = true }
+rstest = "0.28"
+tempfile = "3"

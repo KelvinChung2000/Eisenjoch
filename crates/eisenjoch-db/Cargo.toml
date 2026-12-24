@@ -18,6 +18,8 @@ lasso = { workspace = true }
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 
 [dev-dependencies]
+himbaechel-device = { workspace = true }
+himbaechel-fixtures = { workspace = true }
 rstest = "0.28"
 
 [[test]]
