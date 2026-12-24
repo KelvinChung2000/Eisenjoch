@@ -8,7 +8,8 @@ use crate::estimate::logic_sites;
 use crate::ffi::Api;
 use crate::known_bits::{active_width, constant};
 use crate::operation::{Operation, Value};
-use crate::pass::{Pass, PassFailure};
+use crate::pass::{Pass, PassFailure, Unit};
+use crate::passes::arith_combine::FactorEveryProduct;
 use crate::paths::{Paths, ProductDelays, Slowest};
 use crate::product::Multiplication;
 use crate::rewrite::{
@@ -19,7 +20,8 @@ use crate::view::{Design, HwModule, OpKind};
 
 /// Chooses between DSPs and LUTs for every multiplication. The design has to fit
 /// the device first. Its slowest path comes next, and then the balance between the
-/// utilisation of the DSPs and that of the LUT sites.
+/// utilisation of the DSPs and that of the LUT sites. Products with a common factor
+/// become one if that saves a larger share of the area than it adds to the delay.
 #[derive(Clone)]
 pub(super) struct AllocateDsps {
     costs: Arc<dyn TargetCosts>,
@@ -38,18 +40,10 @@ impl Pass for AllocateDsps {
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let costs = &*self.costs;
-        let mut logic = Sites(0);
-        let mut parts = Vec::new();
-        for (module, instances) in design.instance_counts()? {
-            rewrite_greedily(module, &[&SplitProduct { costs }])?;
-            logic = logic + logic_sites(costs, module) * instances;
-            parts.push(Part::of(costs, module, instances));
+        if self.factoring_pays(&design)? {
+            self.factor_products(&design)?;
         }
-        let allocation = Allocation {
-            costs,
-            logic,
-            parts,
-        };
+        let allocation = Allocation::of(costs, &design)?;
         let (used, forms) = allocation.choose();
         let capacity = costs.capacity();
         if capacity.shortage(used) > (Dsps(0), Sites(0)) {
@@ -68,6 +62,53 @@ impl Pass for AllocateDsps {
             }
         }
         Ok(())
+    }
+}
+
+impl AllocateDsps {
+    fn factor_products(&self, design: &Design<'_>) -> Result<(), PassFailure> {
+        let costs = &*self.costs;
+        design
+            .modules()
+            .try_for_each(|module| rewrite_greedily(module, &[&FactorEveryProduct { costs }]))
+    }
+
+    fn factoring_pays(&self, design: &Design<'_>) -> Result<bool, PassFailure> {
+        let copies = [design.copy(), design.copy()];
+        let [plain, factored] = copies.each_ref().map(|copy| Design::new(copy.operation()));
+        self.factor_products(&factored)?;
+        let multiplications = |design: &Design<'_>| {
+            let bodies = design
+                .modules()
+                .flat_map(|module| module.operation().body());
+            bodies
+                .filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul))
+                .count()
+        };
+        if multiplications(&factored) >= multiplications(&plain) {
+            return Ok(false);
+        }
+        let plain = Allocation::of(&*self.costs, &plain)?.outcome();
+        let factored = Allocation::of(&*self.costs, &factored)?.outcome();
+        Ok(factored.is_better_than(plain))
+    }
+}
+
+/// What the best choice for a design needs.
+struct Outcome {
+    shortage: (Dsps, Sites),
+    utilisation: f64,
+    delay: Picoseconds,
+}
+
+impl Outcome {
+    fn is_better_than(&self, other: Self) -> bool {
+        let area_delay = |outcome: &Self| outcome.utilisation * outcome.delay.0 as f64;
+        match self.shortage.cmp(&other.shortage) {
+            Ordering::Less => true,
+            Ordering::Equal => area_delay(self) < area_delay(&other),
+            Ordering::Greater => false,
+        }
     }
 }
 
@@ -242,7 +283,33 @@ struct Allocation<'c, 'm> {
     parts: Vec<Part<'m>>,
 }
 
-impl Allocation<'_, '_> {
+impl<'c, 'm> Allocation<'c, 'm> {
+    fn of(costs: &'c dyn TargetCosts, design: &Design<'m>) -> Result<Self, PassFailure> {
+        let mut logic = Sites(0);
+        let mut parts = Vec::new();
+        for (module, instances) in design.instance_counts()? {
+            rewrite_greedily(module, &[&SplitProduct { costs }])?;
+            logic = logic + logic_sites(costs, module) * instances;
+            parts.push(Part::of(costs, module, instances));
+        }
+        Ok(Self {
+            costs,
+            logic,
+            parts,
+        })
+    }
+
+    fn outcome(&self) -> Outcome {
+        let (used, forms) = self.choose();
+        let slowest = self.slowest(&forms);
+        let capacity = self.costs.capacity();
+        Outcome {
+            shortage: capacity.shortage(used),
+            utilisation: capacity.utilisation(used),
+            delay: slowest.through_products.max(slowest.elsewhere),
+        }
+    }
+
     /// Finds the choice that fits the device, then the one without a slower path,
     /// and then the one with the lowest utilisation.
     fn choose(&self) -> (Resources, Vec<Vec<bool>>) {

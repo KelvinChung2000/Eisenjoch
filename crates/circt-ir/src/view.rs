@@ -3,6 +3,7 @@ use std::ffi::{c_uint, CString};
 
 use num_bigint::BigUint;
 
+use crate::context::OwnedModule;
 use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
 use crate::operation::{Location, Operation, Value};
 use crate::pass::{PassFailure, Unit};
@@ -663,6 +664,10 @@ impl<'m> Unit<'m> for Design<'m> {
 }
 
 impl<'m> Design<'m> {
+    pub(crate) fn copy(&self) -> OwnedModule {
+        OwnedModule::copy_of(self.0)
+    }
+
     pub(crate) fn warn(&self, message: &str) {
         let message = CString::new(message).expect("a message has no NUL byte");
         let Self(operation) = self;

@@ -137,26 +137,26 @@ impl Drop for Context<'_> {
     }
 }
 
-struct OwnedModule {
+pub(crate) struct OwnedModule {
     api: &'static Api,
     raw: MlirModule,
 }
 
 impl OwnedModule {
-    fn operation(&self) -> Operation<'_> {
+    pub(crate) fn copy_of(module: Operation<'_>) -> Self {
+        let api = module.api;
+        let copy = unsafe { (api.mlirOperationClone)(module.raw) };
+        Self {
+            api,
+            raw: unsafe { (api.mlirModuleFromOperation)(copy) },
+        }
+    }
+
+    pub(crate) fn operation(&self) -> Operation<'_> {
         Operation {
             api: self.api,
             raw: unsafe { (self.api.mlirModuleGetOperation)(self.raw) },
             module: PhantomData,
-        }
-    }
-
-    fn duplicate(&self) -> Self {
-        let api = self.api;
-        let copy = unsafe { (api.mlirOperationClone)(self.operation().raw) };
-        Self {
-            api,
-            raw: unsafe { (api.mlirModuleFromOperation)(copy) },
         }
     }
 
@@ -184,7 +184,7 @@ impl Module<'_> {
     /// passes. The module stays unchanged if a pass fails or leaves an op without an
     /// [`OpKind`](crate::OpKind).
     pub fn run_passes(&mut self, pipeline: &str) -> Result<String, Error> {
-        let result = self.raw.duplicate();
+        let result = OwnedModule::copy_of(self.raw.operation());
         self.run_pipeline(&result, pipeline)?;
         let warnings = self.context.diagnostics.take();
         result.check()?;

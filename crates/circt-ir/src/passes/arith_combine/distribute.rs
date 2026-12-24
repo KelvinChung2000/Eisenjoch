@@ -1,7 +1,7 @@
 use super::sum::{build_sum, sum_arrival, terms_of, Term};
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
-use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
+use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root, TimedPattern};
 use crate::target::{Cost, Extent, Picoseconds, Sites, TargetCosts};
 use crate::timing::{self, Timing};
 use crate::view::OpKind;
@@ -10,6 +10,12 @@ use crate::word::Word;
 /// `a * c + b * c` becomes `(a + b) * c`, and the same for a difference.
 pub(super) struct FactorProducts<'c> {
     pub(super) costs: &'c dyn TargetCosts,
+}
+
+/// As [`FactorProducts`], but the adder in front of the multiplication may lengthen
+/// any path.
+pub(in crate::passes) struct FactorEveryProduct<'c> {
+    pub(in crate::passes) costs: &'c dyn TargetCosts,
 }
 
 /// `(a << n) + (b << n)` becomes `(a + b) << n`, and the same for a difference.
@@ -38,6 +44,20 @@ impl TimedPattern for FactorProducts<'_> {
         self.factor(root, rewriter, |terms, pair| {
             timing.allows(root, self.arrival(root, terms, pair, timing))
         })
+    }
+}
+
+impl RewritePattern for FactorEveryProduct<'_> {
+    fn roots(&self) -> &'static [Root] {
+        &[Root::Add, Root::Sub]
+    }
+
+    fn rewrite<'m>(
+        &self,
+        root: Operation<'m>,
+        rewriter: &mut Rewriter<'m>,
+    ) -> Option<Vec<Replacement<'m>>> {
+        FactorProducts { costs: self.costs }.factor(root, rewriter, |_, _| true)
     }
 }
 

@@ -4,6 +4,8 @@ mod distribute;
 mod mux_of_sums;
 mod sum;
 
+pub(super) use distribute::FactorEveryProduct;
+
 use std::sync::Arc;
 
 use crate::pass::{Pass, PassFailure};
