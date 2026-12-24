@@ -157,6 +157,10 @@ fn rejected_source_returns_the_diagnostic(
     "%1 = comb.concat %c0_i2, %0 : i2, i2"])]
 #[case::nested_conditions("always @(*) if (e) q = d; else if (c) q = b; else q = 3;",
     &["%0 = comb.mux %c, %b, %c3_i4 : i4", "%1 = comb.mux %e, %d, %0 : i4"])]
+#[case::repeated_case_words("always @(*) case (d[1:0]) 0: q = b; 1: q = 3; default: q = b; endcase",
+    &["%3 = comb.and %2, %1 : i1", "%4 = comb.mux %3, %c3_i4, %b : i4"])]
+#[case::distinct_case_words("always @(*) case (d[1:0]) 0: q = b; 1: q = 3; 2: q = d; default: q = ~b; endcase",
+    &["%4 = comb.mux %1, %2, %3 : i8", "%8 = comb.mux %5, %6, %7 : i4"])]
 #[case::black_box("ext #(.W(4), .MODE(\"fast\")) u(.a(d), .y(q));",
     &["%u.y = hw.instance \"u\" @ext.extern0<W: i32 = 4, MODE: none = \"fast\">(a: %d: i4) -> (y: i4)",
       "hw.module.extern @ext.extern0<W: i32, MODE: none>(in %a : i4, out y : i4) attributes {verilogName = \"ext\"}"])]

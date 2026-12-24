@@ -1,6 +1,7 @@
 #include "backend_builder.h"
 
 #include <algorithm>
+#include <map>
 
 #include "slang/ast/Compilation.h"
 #include "slang/ast/Expression.h"
@@ -171,7 +172,7 @@ ir::Value BackendGraphBuilder::Bwmux(ir::Value a, ir::Value b, ir::Value s)
     return y;
 }
 
-ir::Value BackendGraphBuilder::Bmux(ir::Value a, ir::Value s)
+ir::Value BackendGraphBuilder::select_tree(ir::Value a, const ir::Value &s)
 {
     const uint64_t width = a.size() >> s.size();
     for (ir::Net select : s.nets) {
@@ -183,6 +184,34 @@ ir::Value BackendGraphBuilder::Bmux(ir::Value a, ir::Value s)
         a = Mux(low, high, select);
     }
     return a;
+}
+
+ir::Value BackendGraphBuilder::Bmux(ir::Value a, ir::Value s)
+{
+    constexpr uint64_t least_mean_repeats = 2;
+    const uint64_t slots = uint64_t{1} << s.size(), width = a.size() / slots;
+    const auto by_nets = [](const ir::Value &left, const ir::Value &right) {
+        return std::ranges::lexicographical_compare(left, right, {}, &ir::Net::id, &ir::Net::id);
+    };
+    std::map<ir::Value, std::vector<uint64_t>, decltype(by_nets)> slots_by_word(by_nets);
+    for (uint64_t slot = 0; slot < slots; slot++)
+        slots_by_word[a.extract(slot * width, width)].push_back(slot);
+    if (slots_by_word.size() * least_mean_repeats > slots)
+        return select_tree(a, s);
+
+    const auto repeats = [](const auto &entry) { return entry.second.size(); };
+    const auto most_common = std::ranges::max_element(slots_by_word, {}, repeats);
+    ir::Value result = most_common->first;
+    for (const auto &entry : slots_by_word) {
+        const auto &[word, word_slots] = entry;
+        if (&entry == &*most_common)
+            continue;
+        auto is_selected = ir::Value(ir::Net(Trit::S0)).repeat(slots);
+        for (uint64_t slot : word_slots)
+            is_selected[slot] = Trit::S1;
+        result = Mux(result, word, select_tree(is_selected, s).as_net());
+    }
+    return result;
 }
 
 ir::Value BackendGraphBuilder::Shift(ir::Value a, ir::Value s, bool s_signed, uint64_t result_width)

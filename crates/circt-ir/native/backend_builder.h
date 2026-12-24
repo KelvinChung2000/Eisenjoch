@@ -82,6 +82,7 @@ private:
     std::vector<std::unique_ptr<BackendMemory>> memories;
 
     ir::Value fresh(uint64_t width);
+    ir::Value select_tree(ir::Value words, const ir::Value &select);
     void locate();
     void emit_flip_flop(const eisenjoch::FlipFlop &flip_flop);
     void emit_instance(std::string_view module, std::string_view name, bool black_box,
