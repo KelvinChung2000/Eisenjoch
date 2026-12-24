@@ -692,6 +692,8 @@ impl<'m> Design<'m> {
 
 impl<'m> HwModule<'m> {
     pub(crate) const DECLARATION: &'static str = "hw.module.extern";
+    /// Names the attribute that holds the Verilog text of a declared module.
+    pub(crate) const DEFINITION: &'static str = "eisenjoch.definition";
 
     fn instances(self) -> impl Iterator<Item = &'m str> {
         let operations = self.0.body();

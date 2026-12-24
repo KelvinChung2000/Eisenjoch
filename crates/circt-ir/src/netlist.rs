@@ -226,6 +226,12 @@ pub(crate) enum Cell {
         select: Bits,
     },
     FlipFlop(FlipFlop),
+    /// Output bit `i` follows bit `i` of `data` while bit `i` of `enable` is set.
+    Latch {
+        name: String,
+        enable: Bits,
+        data: Bits,
+    },
     MemoryRead {
         memory: MemoryId,
         address: Bits,
@@ -244,6 +250,9 @@ impl Cell {
             | Self::Connect { a, b, .. }
             | Self::Shift { a, amount: b, .. }
             | Self::ShiftDown { a, amount: b, .. }
+            | Self::Latch {
+                enable: a, data: b, ..
+            }
             | Self::Demux { word: a, select: b } => [a.as_slice(), b].concat(),
             Self::Mux { select, low, high } => [select.as_slice(), low, high].concat(),
             Self::FlipFlop(flip_flop) => {
@@ -333,6 +342,49 @@ impl NetlistModule {
             .get(signal.0 as usize)
             .copied()
             .unwrap_or(Driver::Undriven)
+    }
+
+    /// The node and the output bit of the multiplexer that drives `signal`.
+    pub(crate) fn multiplexer(&self, signal: Signal) -> Option<(usize, usize)> {
+        match self.driver(signal) {
+            Driver::Node { node, bit } => {
+                matches!(self.nodes[node].cell, Cell::Mux { .. }).then_some((node, bit))
+            }
+            _ => None,
+        }
+    }
+
+    /// The low and the high arm of the multiplexer bit that drives `signal`.
+    pub(crate) fn arms(&self, signal: Signal) -> Option<(Net, Net)> {
+        let (node, bit) = self.multiplexer(signal)?;
+        match &self.nodes[node].cell {
+            Cell::Mux { low, high, .. } => Some((low[bit], high[bit])),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn add_signal(&mut self, driver: Driver) -> Signal {
+        self.drivers.push(driver);
+        Signal(self.drivers.len() as u32 - 1)
+    }
+
+    pub(crate) fn add_node(
+        &mut self,
+        cell: Cell,
+        width: usize,
+        position: Option<Position>,
+    ) -> Bits {
+        let node = self.nodes.len();
+        let outputs: Vec<Signal> = (0..width)
+            .map(|bit| self.add_signal(Driver::Node { node, bit }))
+            .collect();
+        let nets = outputs.iter().map(|output| Net::Signal(*output)).collect();
+        self.nodes.push(Node {
+            cell,
+            outputs,
+            position,
+        });
+        nets
     }
 
     /// The signals that an output, an instance or a memory write depends on.

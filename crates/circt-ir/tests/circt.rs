@@ -55,6 +55,9 @@ fn missing_prefix_is_an_error() {
 #[case("mkPktMerge", "mkPktMerge")]
 #[case("or1200", "or1200_flat")]
 #[case("spree", "system")]
+#[case("stereovision3", "sv_chip3_hierarchy_no_mem")]
+#[case("raygentop", "paj_raygentop_hierarchy_no_mem")]
+#[case("ch_intrinsics", "memset")]
 #[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
 fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
     let context = Context::new(circt(), xc7a100t());
@@ -89,6 +92,8 @@ fn import_top<'c>(context: &'c Context<'_>, ports: &str, body: &str) -> Result<M
 
 #[rstest]
 #[case::cycle("input a, output [1:0] q", "assign q = {~q[0], q[1] & a};",
+    ResidueCause::CombinationalCycle { signal: Some("q".into()) })]
+#[case::open_latch("input a, input d, output reg q", "always @(*) if (a) q = ~q ^ d;",
     ResidueCause::CombinationalCycle { signal: Some("q".into()) })]
 #[case::two_drivers("input a, input b, output q", "assign q = a;\nassign q = b;",
     ResidueCause::MultipleDrivers { signal: "q".into() })]
@@ -161,6 +166,13 @@ fn rejected_source_returns_the_diagnostic(
     &["%3 = comb.and %2, %1 : i1", "%4 = comb.mux %3, %c3_i4, %b : i4"])]
 #[case::distinct_case_words("always @(*) case (d[1:0]) 0: q = b; 1: q = 3; 2: q = d; default: q = ~b; endcase",
     &["%4 = comb.mux %1, %2, %3 : i8", "%8 = comb.mux %5, %6, %7 : i4"])]
+#[case::latch("always @(*) if (e) q = d;",
+    &["%q.q = hw.instance \"q\" @eisenjoch_latch4(en: %e: i1, d: %d: i4) -> (q: i4)"])]
+#[case::latch_chain("reg [3:0] h; always @(*) begin if (e) h = d; else if (c) h = b; end always @(*) if (!e) q = h;",
+    &["%0 = comb.xor %e, %true : i1",
+      "%q.q = hw.instance \"q\" @eisenjoch_latch4(en: %0: i1, d: %h.q: i4) -> (q: i4)",
+      "%1 = comb.or %e, %c : i1", "%2 = comb.mux %e, %d, %b : i4",
+      "%h.q = hw.instance \"h\" @eisenjoch_latch4(en: %1: i1, d: %2: i4) -> (q: i4)"])]
 #[case::black_box("ext #(.W(4), .MODE(\"fast\")) u(.a(d), .y(q));",
     &["%u.y = hw.instance \"u\" @ext.extern0<W: i32 = 4, MODE: none = \"fast\">(a: %d: i4) -> (y: i4)",
       "hw.module.extern @ext.extern0<W: i32, MODE: none>(in %a : i4, out y : i4) attributes {verilogName = \"ext\"}"])]
@@ -495,6 +507,19 @@ fn export_reads_a_reset_from_another_register(#[case] body: &str) {
         body.matches("or posedge").count(),
         "{verilog}"
     );
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
+fn export_defines_each_latch_width_once() {
+    let context = Context::new(circt(), xc7a100t());
+    let ports = "input e, input [3:0] d, output reg [3:0] q, output reg [3:0] r";
+    let body = "always @(*) if (e) q = d;\nalways @(*) if (d[0]) r = q;";
+    let module = import_top(&context, ports, body).unwrap();
+    let verilog = module.export_verilog().unwrap();
+    let definition = "module eisenjoch_latch4(input en, input [3:0] d, output reg [3:0] q);\n  \
+                      always_latch if (en) q = d;\nendmodule";
+    assert_eq!(verilog.matches(definition).count(), 1, "{verilog}");
 }
 
 #[test]

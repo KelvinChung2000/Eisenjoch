@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::fold::Roots;
 use crate::netlist::{Cell, Driver, Net, NetlistModule, Signal};
 
@@ -8,13 +10,37 @@ enum Visit {
     Done,
 }
 
-/// The signals at which a combinational path closes on itself. Registers,
-/// memory writes and instances end a path.
+/// The signals on each combinational path that closes on itself. Registers, memory
+/// writes and instances end a path. A path runs through the latches that one
+/// enable opens together.
 pub(crate) fn combinational_cycles(module: &NetlistModule, roots: &Roots) -> Vec<Signal> {
+    let mut latches: HashMap<Net, Vec<Signal>> = HashMap::new();
+    for node in &module.nodes {
+        if let Cell::Latch { enable, .. } = &node.cell {
+            for (enable, output) in enable.iter().zip(&node.outputs) {
+                let together = latches.entry(roots.root(*enable)).or_default();
+                together.push(*output);
+            }
+        }
+    }
+    let every = (0..module.drivers.len() as u32).map(Signal);
+    let mut cycles = cycles_through(module, roots, None, every);
+    for (enable, outputs) in latches {
+        cycles.extend(cycles_through(module, roots, Some(enable), outputs));
+    }
+    cycles
+}
+
+fn cycles_through(
+    module: &NetlistModule,
+    roots: &Roots,
+    open: Option<Net>,
+    starts: impl IntoIterator<Item = Signal>,
+) -> Vec<Signal> {
     let mut visits = vec![Visit::New; module.drivers.len()];
     let mut closing = Vec::new();
-    for index in 0..module.drivers.len() {
-        let mut stack = vec![(Signal(index as u32), None::<Vec<Signal>>)];
+    for start in starts {
+        let mut stack = vec![(start, None::<Vec<Signal>>)];
         while let Some((signal, pending)) = stack.last_mut() {
             let signal = *signal;
             let visit = &mut visits[signal.0 as usize];
@@ -22,13 +48,16 @@ pub(crate) fn combinational_cycles(module: &NetlistModule, roots: &Roots) -> Vec
                 Some(pending) => pending,
                 None if *visit == Visit::New => {
                     *visit = Visit::Open;
-                    pending.insert(dependencies(module, roots, signal))
+                    pending.insert(dependencies(module, roots, open, signal))
                 }
                 None => {
-                    if *visit == Visit::Open {
-                        closing.push(signal);
-                    }
+                    let closes = *visit == Visit::Open;
                     stack.pop();
+                    if closes {
+                        let path = stack.iter().rev().map(|(signal, _)| *signal);
+                        let after = path.take_while(|on_path| *on_path != signal);
+                        closing.extend(after.chain([signal]));
+                    }
                     continue;
                 }
             };
@@ -44,13 +73,21 @@ pub(crate) fn combinational_cycles(module: &NetlistModule, roots: &Roots) -> Vec
     closing
 }
 
-fn dependencies(module: &NetlistModule, roots: &Roots, signal: Signal) -> Vec<Signal> {
+fn dependencies(
+    module: &NetlistModule,
+    roots: &Roots,
+    open: Option<Net>,
+    signal: Signal,
+) -> Vec<Signal> {
     let Driver::Node { node, bit } = module.driver(signal) else {
         return Vec::new();
     };
     let outputs = &module.nodes[node].outputs;
     let nets: Vec<Net> = match &module.nodes[node].cell {
-        Cell::FlipFlop(_) => Vec::new(),
+        Cell::Latch { enable, data, .. } if open == Some(roots.root(enable[bit])) => {
+            vec![data[bit]]
+        }
+        Cell::FlipFlop(_) | Cell::Latch { .. } => Vec::new(),
         Cell::Not { a } => vec![a[bit]],
         Cell::Mux { select, low, high } => vec![select[bit], low[bit], high[bit]],
         Cell::Word { operator, a, b } if operator.is_bitwise() => vec![a[bit], b[bit]],

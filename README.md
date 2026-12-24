@@ -87,7 +87,8 @@ export EISENJOCH_SV_ELAB="$PWD/build/sv-elab/libeisenjoch-sv-elab.so"
 
 The importer flattens the design, except for modules with a `keep_hierarchy`
 attribute. A memory with initial contents, or one that a reset clears in whole,
-becomes one register per word.
+becomes one register per word. A latch becomes an instance of
+`eisenjoch_latch<width>`, and the exported Verilog defines that module.
 
 The example imports a design and prints the Verilog that CIRCT exports. The
 ignored tests do the same for the VTR designs in `benchmark/verilog`. They also

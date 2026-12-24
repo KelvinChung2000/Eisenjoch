@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
 
 use crate::cycle::combinational_cycles;
 use crate::fold::{is_zero, Roots};
+use crate::latch::recover_latches;
 use crate::netlist::{
     extended, AsyncLoad, Bits, Cell, Clock, Comparison, Connective, Control, Definition,
     DivisionOperator, Driver, FlipFlop, Instance, MemoryId, NamedSignal, Net, Netlist,
@@ -10,16 +11,19 @@ use crate::netlist::{
     Signal, WordOperator,
 };
 use crate::residue::{Residue, ResidueCause, Residues};
+use crate::view::HwModule;
 
 mod memory;
 
 /// Prints `netlist` as MLIR assembly in the hw, comb and seq dialects.
-pub(crate) fn lower(netlist: &Netlist) -> Result<String, Residues> {
+pub(crate) fn lower(mut netlist: Netlist) -> Result<String, Residues> {
+    let modules = netlist.modules.iter_mut();
+    let roots: Vec<Result<Roots, Signal>> = modules.map(recover_latches).collect();
     let mut text = String::new();
     let mut externs = Externs::default();
     let mut residues = Vec::new();
-    for module in &netlist.modules {
-        match ModuleLowering::new(netlist, module) {
+    for (module, roots) in netlist.modules.iter().zip(roots) {
+        match ModuleLowering::new(&netlist, module, roots) {
             Ok(lowering) => match lowering.lower(&mut externs) {
                 Ok(body) => text.push_str(&body),
                 Err(found) => residues.extend(found),
@@ -122,6 +126,7 @@ struct Signature {
 struct Externs {
     text: String,
     symbols: Vec<(Signature, String)>,
+    latches: BTreeSet<usize>,
 }
 
 impl Externs {
@@ -161,6 +166,27 @@ impl Externs {
         self.symbols.push((signature, symbol.clone()));
         symbol
     }
+
+    fn latch(&mut self, width: usize) -> String {
+        let symbol = format!("eisenjoch_latch{width}");
+        if self.latches.insert(width) {
+            let last = width - 1;
+            let definition = format!(
+                "module {symbol}(input en, input [{last}:0] d, output reg [{last}:0] q);\n  \
+                 always_latch if (en) q = d;\n\
+                 endmodule\n"
+            );
+            writeln!(
+                self.text,
+                "hw.module.extern @{symbol}(in %en \"en\" : i1, in %d \"d\" : i{width}, \
+                 out \"q\" : i{width}) attributes {{{} = {}}}",
+                HwModule::DEFINITION,
+                Quoted(&definition),
+            )
+            .expect("a String takes any text");
+        }
+        symbol
+    }
 }
 
 fn parameter_list(parameters: impl Iterator<Item = String>) -> String {
@@ -198,7 +224,11 @@ struct ModuleLowering<'n> {
 }
 
 impl<'n> ModuleLowering<'n> {
-    fn new(netlist: &'n Netlist, module: &'n NetlistModule) -> Result<Self, Vec<Residue>> {
+    fn new(
+        netlist: &'n Netlist,
+        module: &'n NetlistModule,
+        roots: Result<Roots, Signal>,
+    ) -> Result<Self, Vec<Residue>> {
         let residue = |declared: Option<&NamedSignal>| Residue {
             module: Some(module.name.clone()),
             cause: ResidueCause::CombinationalCycle {
@@ -208,7 +238,7 @@ impl<'n> ModuleLowering<'n> {
                 .and_then(|declared| declared.position)
                 .map(|position| netlist.location(position)),
         };
-        let roots = Roots::of(module).map_err(|signal| {
+        let roots = roots.map_err(|signal| {
             let holds = |declared: &&NamedSignal| declared.bits.contains(&signal);
             vec![residue(module.signals.iter().find(holds))]
         })?;
@@ -285,7 +315,7 @@ impl<'n> ModuleLowering<'n> {
         let module = self.module;
         for (index, node) in module.nodes.iter().enumerate() {
             self.locate(node.position);
-            self.lower_node(index, node);
+            self.lower_node(index, node, externs);
         }
         for index in 0..module.memories.len() {
             self.lower_memory(MemoryId(index));
@@ -510,7 +540,7 @@ impl<'n> ModuleLowering<'n> {
         value
     }
 
-    fn lower_node(&mut self, index: usize, node: &Node) {
+    fn lower_node(&mut self, index: usize, node: &Node, externs: &mut Externs) {
         let result = Value::Node(index);
         let width = node.outputs.len();
         match &node.cell {
@@ -596,6 +626,9 @@ impl<'n> ModuleLowering<'n> {
             Cell::Mux { select, low, high } => self.lower_mux(result, node, [select, low, high]),
             Cell::Demux { word, select } => self.lower_demux(result, node, word, select),
             Cell::FlipFlop(flip_flop) => self.lower_flip_flop(result, node, flip_flop),
+            Cell::Latch { name, enable, data } => {
+                self.lower_latch(result, name, [enable, data], externs)
+            }
             Cell::MemoryRead { .. } => {}
         }
     }
@@ -882,6 +915,43 @@ impl<'n> ModuleLowering<'n> {
                 preset.unwrap_or_default(),
             ),
         );
+    }
+
+    fn lower_latch(
+        &mut self,
+        result: Value,
+        name: &str,
+        [enable, data]: [&[Net]; 2],
+        externs: &mut Externs,
+    ) {
+        let mut groups: Vec<(Net, Bits)> = Vec::new();
+        for (enable, data) in enable.iter().zip(data) {
+            let enable = self.roots.root(*enable);
+            match groups.last_mut() {
+                Some((last, word)) if *last == enable => word.push(*data),
+                _ => groups.push((enable, vec![*data])),
+            }
+        }
+        let whole = groups.len() == 1;
+        let mut parts = Vec::new();
+        for (enable, data) in groups {
+            let width = data.len();
+            let [enable, data] = [self.word(&[enable]), self.word(&data)];
+            let latch = externs.latch(width);
+            let op = format!(
+                "hw.instance {} @{latch}(en: {enable}: i1, d: {data}: i{width}) -> (q: i{width})",
+                Quoted(name)
+            );
+            match whole {
+                true => self.define(result, format_args!("{op}")),
+                false => parts.push((self.emit(format_args!("{op}")), format!("i{width}"))),
+            }
+        }
+        if !whole {
+            let values = joined(parts.iter().rev().map(|(value, _)| value));
+            let types = joined(parts.iter().rev().map(|(_, ty)| ty));
+            self.define(result, format_args!("comb.concat {values} : {types}"));
+        }
     }
 
     /// The outermost choice of `next`, if one arm of it is constant in every bit.

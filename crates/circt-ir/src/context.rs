@@ -110,7 +110,7 @@ impl<'c> Context<'c> {
     /// seq ops. It flattens every module that has no `keep_hierarchy` attribute.
     pub fn import_verilog(&self, sources: &VerilogSources) -> Result<Module<'_>, Error> {
         let netlist = sv_elab::elaborate(sources)?;
-        self.parse(&lower(&netlist).map_err(Error::Residue)?)
+        self.parse(&lower(netlist).map_err(Error::Residue)?)
     }
 
     /// Parses textual MLIR. Every op must have an [`OpKind`](crate::OpKind).
@@ -196,6 +196,11 @@ impl Module<'_> {
         separate_registers_from_their_resets(self.raw.operation());
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
+        let definitions = self.raw.operation().body();
+        let definitions = definitions.filter_map(|module| module.string(HwModule::DEFINITION));
+        let definitions = definitions
+            .map(|text| format!("\n{text}"))
+            .collect::<String>();
         let mut exported = false;
         let verilog = collect_text(|append, sink| {
             exported = unsafe { (api.mlirExportVerilog)(self.raw.raw, append, sink) }.is_success();
@@ -203,7 +208,7 @@ impl Module<'_> {
         if !exported {
             return Err(Error::Export(self.context.diagnostics.take()));
         }
-        Ok(verilog)
+        Ok(verilog + &definitions)
     }
 
     /// The modules that the design defines, without the black boxes that it declares.

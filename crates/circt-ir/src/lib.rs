@@ -5,6 +5,7 @@ mod estimate;
 mod ffi;
 mod fold;
 mod known_bits;
+mod latch;
 mod lower;
 mod netlist;
 mod operation;
