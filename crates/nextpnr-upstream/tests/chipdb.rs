@@ -1,9 +1,8 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use eisenjoch_db::chipdb::{parse_constids_inc, ChipDb, FormatVersion};
+use eisenjoch_db::chipdb::{parse_constids_inc, ChipDb};
 use nextpnr_upstream::{ChipdbSummary, Nextpnr};
-use rstest::rstest;
 
 fn rust_summary(db: &ChipDb) -> ChipdbSummary {
     let count = |n: usize| u64::try_from(n).unwrap();
@@ -21,19 +20,18 @@ fn rust_summary(db: &ChipDb) -> ChipdbSummary {
     }
 }
 
-#[rstest]
-#[case::npnr_baseline("npnr_baseline/shared_chipdb.bin", "npnr_baseline/constids.inc")]
-#[ignore = "requires NEXTPNR_BUILD with the bridge built from third_party/nextpnr"]
-fn rust_loader_reads_what_upstream_reads(#[case] fixture: &str, #[case] constids: &str) {
+#[test]
+#[ignore = "requires NEXTPNR_BUILD with the bridge and the example chip database"]
+fn rust_loader_reads_what_upstream_reads() {
     let build = PathBuf::from(std::env::var_os("NEXTPNR_BUILD").expect("set NEXTPNR_BUILD"));
     let bridge = unsafe { Nextpnr::load(&build.join("libeisenjoch-nextpnr.so")) }.unwrap();
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../eisenjoch/tests/fixtures");
-    let chipdb = fixtures.join(fixture);
-    let known = parse_constids_inc(&fs::read_to_string(fixtures.join(constids)).unwrap());
+    let chipdb = build.join("share/himbaechel/example/chipdb-example.bin");
+    let constids = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../third_party/nextpnr/himbaechel/uarch/example/constids.inc");
+    let known = parse_constids_inc(&fs::read_to_string(constids).unwrap());
 
-    let upstream = unsafe { bridge.chipdb_summary("EXAMPLE", &chipdb) }.unwrap();
+    let upstream = unsafe { bridge.chipdb_summary("EX1", &chipdb) }.unwrap();
     let rust = rust_summary(&ChipDb::load_with_known_constids(&chipdb, &known).unwrap());
 
-    assert_eq!(upstream.version, FormatVersion::V6 as i32);
     assert_eq!(rust, upstream);
 }

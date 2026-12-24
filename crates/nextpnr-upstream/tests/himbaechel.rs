@@ -17,19 +17,18 @@ const NETLIST: &str = r#"{
 }"#;
 
 #[test]
-#[ignore = "requires NEXTPNR_BUILD with the bridge and upstream Himbächel executable"]
+#[ignore = "requires NEXTPNR_BUILD with the bridge, the executable and the example chip database"]
 fn matches_upstream_cli() {
     let build = PathBuf::from(std::env::var_os("NEXTPNR_BUILD").expect("set NEXTPNR_BUILD"));
     let library = build.join("libeisenjoch-nextpnr.so");
     let bridge = unsafe { Nextpnr::load(&library) }.unwrap();
-    let chipdb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../eisenjoch/tests/fixtures/npnr_baseline/shared_chipdb.bin");
+    let chipdb = build.join("share/himbaechel/example/chipdb-example.bin");
     let scratch = tempfile::tempdir().unwrap();
     let input = scratch.path().join("input.json");
     let reference = scratch.path().join("reference.json");
     let output = scratch.path().join("bridge.json");
     let mut request = Request {
-        device: "EXAMPLE",
+        device: "EX1",
         chipdb: &chipdb,
         input: &input,
         output: &output,

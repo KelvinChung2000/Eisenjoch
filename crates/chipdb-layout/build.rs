@@ -49,6 +49,7 @@ fn probe_source() -> String {
          extern const size_t chipdb_layout_pod_count = sizeof(chipdb_layout_pod_sizes) / sizeof(PodSize);\n\
          extern const FieldLayout chipdb_layout_fields[] = {{\n{fields}}};\n\
          extern const size_t chipdb_layout_field_count = sizeof(chipdb_layout_fields) / sizeof(FieldLayout);\n\
+         extern const int32_t chipdb_layout_version = database_version;\n\
          }}\n"
     )
 }

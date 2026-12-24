@@ -1171,7 +1171,6 @@ version = "0.1.0"
 dependencies = [
  "eisenjoch-db",
  "libloading",
- "rstest",
  "tempfile",
  "thiserror 2.0.18",
 ]

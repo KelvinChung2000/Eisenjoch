@@ -11,7 +11,6 @@ on:
       - crates/nextpnr-upstream/**
       - crates/eisenjoch-db/**
       - crates/himbaechel-chipdb/**
-      - crates/eisenjoch/tests/fixtures/npnr_baseline/**
       - .github/workflows/parity.yml
 
 concurrency:
@@ -44,13 +43,14 @@ jobs:
         with:
           key: nextpnr-${{ steps.nextpnr.outputs.rev }}-${{ hashFiles('crates/nextpnr-upstream/native/**') }}
           restore-keys: nextpnr-${{ steps.nextpnr.outputs.rev }}-
-      - name: Build the bridge and the upstream executable
+      - name: Build the bridge, the upstream executable and its example chip database
         run: |
           cmake -S third_party/nextpnr -B build/nextpnr -DARCH=himbaechel \
             -DHIMBAECHEL_UARCH=example -DBUILD_PYTHON=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DCMAKE_PROJECT_INCLUDE="$PWD/crates/nextpnr-upstream/native/nextpnr.cmake" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build/nextpnr --parallel --target eisenjoch-nextpnr nextpnr-himbaechel
+          cmake --build build/nextpnr --parallel --target eisenjoch-nextpnr nextpnr-himbaechel \
+            nextpnr-himbaechel-example-chipdb
       - uses: dtolnay/rust-toolchain@1.100.0
       - run: cargo test -p nextpnr-upstream --test himbaechel --test chipdb --locked -- --ignored
         env:

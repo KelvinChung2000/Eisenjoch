@@ -13,7 +13,8 @@ pods! {
     },
     TileTypePod => TileTypePOD { type_name, bels, wires, pips, groups, extra_data },
     RelNodeRefPod => RelNodeRefPOD { dx_mode, dy, wire },
-    TileRoutingShapePod => TileRoutingShapePOD { wire_to_node, timing_index },
+    NodeRefChunkPod => NodeRefChunkPOD { refs },
+    TileRoutingShapePod => TileRoutingShapePOD { wire_to_node => wire_to_node_chunks, timing_index },
     PadInfoPod => PadInfoPOD { package_pin, tile, bel, pad_function, pad_bank, flags, extra_data },
     PackageInfoPod => PackageInfoPOD { name, pads, extra_data },
     TileInstPod => TileInstPOD { name_prefix, tile_type => type, shape, extra_data },
@@ -30,5 +31,7 @@ pods! {
         magic, version, width, height, uarch, name, generator, tile_types, tile_insts, node_shapes,
         tile_shapes, packages, speed_grades
     },
+    PartNumberPod => PartnumberPOD { name, package, speed_grade, device },
+    ChipInfoPartNumbersPod => ChipInfoPOD { part_numbers => partnumbers },
     ChipInfoTailPod => ChipInfoPOD { extra_constids, extra_data },
 }

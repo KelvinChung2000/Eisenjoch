@@ -422,7 +422,24 @@ pub struct ChipInfoPod {
     pub speed_grades: RelSlice<SpeedGradePod>,
 }
 
-/// The end of the root structure. Version 9 has a list of part numbers in front of it.
+/// A part number, with the package and the speed grade that it stands for.
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct PartNumberPod {
+    pub name: RelPtr<u8>,
+    pub package: RelPtr<u8>,
+    pub speed_grade: RelPtr<u8>,
+    pub device: RelPtr<u8>,
+}
+
+/// The part of the root structure that only version 9 has, after [`ChipInfoPod`].
+#[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub struct ChipInfoPartNumbersPod {
+    pub part_numbers: RelSlice<PartNumberPod>,
+}
+
+/// The end of the root structure. Version 9 has [`ChipInfoPartNumbersPod`] in front of it.
 #[derive(Copy, Clone, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C, packed)]
 pub struct ChipInfoTailPod {
@@ -459,5 +476,7 @@ const _: () = {
     assert!(std::mem::size_of::<SpeedGradePod>() == 32);
     assert!(std::mem::size_of::<ConstIdDataPod>() == 12);
     assert!(std::mem::size_of::<ChipInfoPod>() == 76);
+    assert!(std::mem::size_of::<PartNumberPod>() == 16);
+    assert!(std::mem::size_of::<ChipInfoPartNumbersPod>() == 8);
     assert!(std::mem::size_of::<ChipInfoTailPod>() == 8);
 };

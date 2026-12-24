@@ -44,6 +44,8 @@ mod tests {
         static FIELDS: [FieldLayout; 0];
         #[link_name = "chipdb_layout_field_count"]
         static FIELD_COUNT: usize;
+        #[link_name = "chipdb_layout_version"]
+        static VERSION: i32;
     }
 
     fn owned(name: *const c_char) -> String {
@@ -124,6 +126,11 @@ mod tests {
             })
             .filter(|(_, rust, upstream)| rust != upstream)
             .collect()
+    }
+
+    #[test]
+    fn format_version_matches_upstream() {
+        assert_eq!(FormatVersion::V9 as i32, unsafe { VERSION });
     }
 
     #[test]

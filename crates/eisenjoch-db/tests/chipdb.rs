@@ -13,6 +13,21 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+#[test]
+fn xilinx_constids_match_upstream() {
+    let read = |path: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let upstream = "../../third_party/nextpnr/himbaechel/uarch/xilinx/constids.inc";
+    let copy = "src/chipdb/xilinx_constids.inc";
+    assert!(
+        read(upstream) == read(copy),
+        "nextpnr changed its xilinx constids. Copy third_party/nextpnr/himbaechel/uarch/xilinx/constids.inc \
+         to crates/eisenjoch-db/src/chipdb/xilinx_constids.inc."
+    );
+}
+
 fn read_i32(bytes: &[u8], at: usize) -> i32 {
     i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }

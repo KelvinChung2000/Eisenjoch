@@ -1,5 +1,4 @@
-use super::pod::ChipInfoPod;
-use super::relptr::RelSlice;
+use super::pod::{ChipInfoPartNumbersPod, ChipInfoPod};
 
 /// A version of the chip database format that the reader accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +33,7 @@ impl FormatVersion {
     pub(super) const fn part_numbers_size(self) -> usize {
         match self {
             Self::V6 | Self::V7 => 0,
-            Self::V9 => size_of::<RelSlice<u8>>(),
+            Self::V9 => size_of::<ChipInfoPartNumbersPod>(),
         }
     }
 }

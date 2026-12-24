@@ -11,4 +11,3 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 eisenjoch-db = { workspace = true }
-rstest = "0.28"

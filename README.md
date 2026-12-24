@@ -58,7 +58,7 @@ cmake --build build/nextpnr --target eisenjoch-nextpnr
 Load the bridge with `nextpnr_upstream::Nextpnr::load` and pass a `Request` to
 `Nextpnr::run`. The request names the Himbächel device, the chip database, the
 Yosys JSON input, the output path, the placer, the router, the seed and the last
-stage to run. The first supported device is the Himbächel `EXAMPLE` device.
+stage to run. The first supported device is the Himbächel `EX1` device.
 
 ## Place and route a FABulous project
 
@@ -275,18 +275,17 @@ uv run --extra cli eisenjoch --chipdb my-project/.FABulous/chipdb-fabulous.bin \
 ## Compare against the upstream executable
 
 ```sh
-cmake --build build/nextpnr --target nextpnr-himbaechel
+cmake --build build/nextpnr --target nextpnr-himbaechel nextpnr-himbaechel-example-chipdb
 NEXTPNR_BUILD="$PWD/build/nextpnr" cargo test -p nextpnr-upstream -- --ignored
 ```
 
 These tests check two things. The bridge must route like `nextpnr-himbaechel`.
 Upstream and `himbaechel-chipdb` must read the same BEL, wire and pip counts from
-`npnr_baseline/shared_chipdb.bin`.
+the example chip database, which nextpnr's own generator writes.
 
 ## Update the nextpnr revision
 
-Fetch upstream and check out the new revision in the submodule. Run
-`cargo test -p chipdb-layout`, which compares the `himbaechel-chipdb` structs
-with upstream's `himbaechel/chipdb.h`. Rebuild the bridge and the upstream
-executable, then run the tests above. Stage `third_party/nextpnr` to record the
-new revision in Eisenjoch.
+Dependabot opens a pull request each day that nextpnr `main` moves, and CI runs
+the tests above on it. `cargo test -p chipdb-layout` fails when upstream changes
+the chip database format. When upstream changes its xilinx constids, copy them
+over `crates/eisenjoch-db/src/chipdb/xilinx_constids.inc`.
