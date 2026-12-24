@@ -256,6 +256,14 @@ impl Extent {
         }
     }
 
+    /// The extent of the sum of `count` values with this extent.
+    pub(crate) fn with_carries(self, count: usize) -> Self {
+        Self {
+            width: self.width + count.next_power_of_two().trailing_zeros(),
+            ..self
+        }
+    }
+
     /// The extent of the product.
     pub fn times(self, other: Self) -> Self {
         Self {

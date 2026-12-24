@@ -7,7 +7,9 @@ use crate::partial_products::PartialProducts;
 use crate::rewrite::Rewriter;
 use crate::shift_add::ShiftAdd;
 use crate::target::{Cost, Extent, TargetCosts};
+use crate::word::Word;
 
+#[derive(Clone)]
 pub(crate) enum Factor {
     Variable(Extent),
     /// A constant that is not zero.
@@ -16,10 +18,10 @@ pub(crate) enum Factor {
 
 impl Factor {
     /// Returns `None` for the constant zero.
-    pub(crate) fn of(api: &'static Api, value: Value<'_>) -> Option<Self> {
-        match constant(api, value) {
+    pub(crate) fn of(api: &'static Api, word: Word<'_>) -> Option<Self> {
+        match word.constant(api) {
             Some(value) => (value != BigUint::ZERO).then_some(Self::Constant(value)),
-            None => Some(Self::Variable(extent(api, value))),
+            None => Some(Self::Variable(word.extent(api))),
         }
     }
 
@@ -155,7 +157,7 @@ impl<'m> Multiplication<'m> {
             Some(_) => [right, left],
             None => [left, right],
         };
-        let factor = Factor::of(api, operands[1])?;
+        let factor = Factor::of(api, Word::whole(api, operands[1]))?;
         Some(Self {
             operands,
             product: Product::new(extent(api, operands[0]), factor, left.width(api)),

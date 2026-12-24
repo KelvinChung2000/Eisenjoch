@@ -3,12 +3,12 @@ use std::collections::HashSet;
 use num_bigint::BigUint;
 
 use super::sum::{adders, build_sum, sum_arrival, terms, Term};
-use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
 use crate::target::{Picoseconds, Sites, TargetCosts};
 use crate::timing::Timing;
 use crate::view::OpKind;
+use crate::word::Word;
 
 /// A mux of two sums becomes one sum of muxed terms. An arm that is a single
 /// value counts as a sum of one term.
@@ -37,7 +37,8 @@ impl TimedPattern for MuxOfSums<'_> {
         }
         let width = when_true.width(root.api);
         let merged = MergedSum::of(&arms);
-        if merged.sites(self.costs, width) >= self.sites(&arms, width) {
+        let dying = arms.iter().map(|arm| arm.dying_sites(self.costs)).sum();
+        if merged.sites(self.costs, width) >= self.costs.mux(width).sites + dying {
             return None;
         }
         let arrival = merged.arrival(self.costs, timing, select, width);
@@ -53,42 +54,35 @@ impl TimedPattern for MuxOfSums<'_> {
     }
 }
 
-impl MuxOfSums<'_> {
-    fn sites(&self, arms: &[Arm<'_>; 2], width: u32) -> Sites {
-        let dying = arms.iter().map(|arm| arm.dying_adders).sum::<usize>() as u64;
-        self.costs.adder(width).sites * dying + self.costs.mux(width).sites
-    }
-}
-
 struct Arm<'m> {
     value: Value<'m>,
     terms: Vec<Term<'m>>,
     origin: Option<Operation<'m>>,
-    dying_adders: usize,
+    dies: bool,
 }
 
 impl<'m> Arm<'m> {
     fn read(root: Operation<'m>, value: Value<'m>) -> Self {
-        let source = value.defining_operation(root.api);
-        let sum = source.and_then(|source| Some((source, terms(source)?)));
-        let dies = value.has_one_use(root.api);
+        let word = Word::of(root.api, value);
+        let alone = || Term {
+            word,
+            negative: false,
+        };
+        let (origin, terms) = terms(root.api, word).unzip();
         Self {
             value,
-            origin: sum.as_ref().map(|(source, _)| *source),
-            dying_adders: match &sum {
-                Some((_, terms)) if dies => adders(terms),
-                _ => 0,
-            },
-            terms: sum.map_or_else(
-                || {
-                    vec![Term {
-                        value,
-                        negative: false,
-                    }]
-                },
-                |(_, terms)| terms,
-            ),
+            dies: word.has_one_reader(root.api),
+            origin,
+            terms: terms.unwrap_or_else(|| vec![alone()]),
         }
+    }
+
+    fn dying_sites(&self, costs: &dyn TargetCosts) -> Sites {
+        let sum = self.origin.filter(|_| self.dies);
+        sum.map_or(Sites(0), |sum| {
+            let width = sum.results()[0].width(sum.api);
+            costs.adder(width).sites * adders(&self.terms) as u64
+        })
     }
 
     fn is_held_register(&self, root: Operation<'m>) -> bool {
@@ -196,7 +190,7 @@ impl<'m> MergedSum<'m> {
         width: u32,
     ) -> Picoseconds {
         let common = self.common.iter();
-        let common = common.map(|term| (timing.arrival(term.value), term.negative));
+        let common = common.map(|term| (timing.arrival(term.word.value), term.negative));
         let choices = self.choices.iter().map(|choice| {
             let negated = choice.is_a_conditional_negation();
             let gate = costs.gates(width, 1).delay.total();
@@ -205,7 +199,7 @@ impl<'m> MergedSum<'m> {
                     when_true,
                     when_false,
                 } => {
-                    let [first, second] = [when_true, when_false].map(|term| term.value);
+                    let [first, second] = [when_true, when_false].map(|term| term.word.value);
                     let data = timing.arrival(first).max(timing.arrival(second));
                     let chosen = match first == second {
                         true => data,
@@ -219,7 +213,7 @@ impl<'m> MergedSum<'m> {
                     }
                 }
                 Choice::OnlyWhen { term, .. } => {
-                    let latest = timing.arrival(term.value).max(timing.arrival(select));
+                    let latest = timing.arrival(term.word.value).max(timing.arrival(select));
                     (latest + gate, term.negative)
                 }
             }
@@ -247,7 +241,7 @@ impl<'m> MergedSum<'m> {
 
 fn add_carry<'m>(rewriter: &Rewriter<'m>, terms: &mut Vec<Term<'m>>, carry: Value<'m>, width: u32) {
     let fixed = terms.iter_mut().find_map(|term| {
-        let value = constant(rewriter.api(), term.value)?;
+        let value = term.word.constant(rewriter.api())?;
         Some((term, value))
     });
     match fixed {
@@ -257,10 +251,11 @@ fn add_carry<'m>(rewriter: &Rewriter<'m>, terms: &mut Vec<Term<'m>>, carry: Valu
                 false => BigUint::from(1_u8),
             };
             let with_carry = rewriter.constant(width, &(value + step));
-            term.value = rewriter.mux(carry, with_carry, term.value);
+            let chosen = rewriter.mux(carry, with_carry, term.word.build(rewriter));
+            term.word = Word::whole(rewriter.api(), chosen);
         }
         None => terms.push(Term {
-            value: rewriter.zero_extend(carry, width),
+            word: Word::whole(rewriter.api(), rewriter.zero_extend(carry, width)),
             negative: false,
         }),
     }
@@ -287,39 +282,34 @@ impl<'m> Choice<'m> {
             true => select,
             false => rewriter.not(select),
         };
+        let whole = |value, negative| Term {
+            word: Word::whole(rewriter.api(), value),
+            negative,
+        };
         match self {
             Self::OnlyWhen {
                 select: polarity,
                 term,
             } => {
                 let mask = rewriter.replicate(literal(*polarity), width);
-                let value = rewriter.and(&[term.value, mask]);
-                (Term { value, ..*term }, None)
+                let value = rewriter.and(&[term.word.build(rewriter), mask]);
+                (whole(value, term.negative), None)
             }
             Self::OneOf {
                 when_true,
                 when_false,
             } => {
-                let chosen = match when_true.value == when_false.value {
-                    true => when_true.value,
-                    false => rewriter.mux(select, when_true.value, when_false.value),
+                let [first, second] = [when_true, when_false].map(|term| term.word);
+                let chosen = match first == second {
+                    true => first.build(rewriter),
+                    false => rewriter.mux(select, first.build(rewriter), second.build(rewriter)),
                 };
                 if !self.is_a_conditional_negation() {
-                    let value = chosen;
-                    return (
-                        Term {
-                            value,
-                            ..*when_true
-                        },
-                        None,
-                    );
+                    return (whole(chosen, when_true.negative), None);
                 }
                 let negate = literal(when_true.negative);
-                let term = Term {
-                    value: rewriter.xor(&[chosen, rewriter.replicate(negate, width)]),
-                    negative: false,
-                };
-                (term, Some(negate))
+                let value = rewriter.xor(&[chosen, rewriter.replicate(negate, width)]);
+                (whole(value, false), Some(negate))
             }
         }
     }

@@ -377,11 +377,11 @@ impl<'m> Rewriter<'m> {
 
     /// Pads `value` with copies of its top bit up to `width`.
     fn sign_extend(&self, value: Value<'m>, width: u32) -> Value<'m> {
-        let sign = self.extract(value, value.width(self.api) - 1, 1);
+        let sign = || self.extract(value, value.width(self.api) - 1, 1);
         match width - value.width(self.api) {
             0 => value,
-            1 => self.concat(&[sign, value]),
-            padding => self.concat(&[self.replicate(sign, padding), value]),
+            1 => self.concat(&[sign(), value]),
+            padding => self.concat(&[self.replicate(sign(), padding), value]),
         }
     }
 

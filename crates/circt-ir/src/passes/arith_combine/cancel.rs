@@ -1,4 +1,4 @@
-use super::sum::{adders, build_sum, terms, Term};
+use super::sum::{adders, build_sum, terms, terms_of, Term};
 use crate::operation::Operation;
 use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
 
@@ -15,7 +15,7 @@ impl RewritePattern for CancelTerms {
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
     ) -> Option<Vec<Replacement<'m>>> {
-        let outer = terms(root)?;
+        let outer = terms_of(root)?;
         let inner: Vec<_> = outer
             .iter()
             .map(|term| Expansion::of(root, *term))
@@ -52,8 +52,7 @@ struct Expansion<'m> {
 
 impl<'m> Expansion<'m> {
     fn of(root: Operation<'m>, term: Term<'m>) -> Self {
-        let source = term.value.defining_operation(root.api);
-        match source.and_then(|source| Some((source, terms(source)?))) {
+        match terms(root.api, term.word) {
             None => Self {
                 terms: vec![term],
                 origin: None,

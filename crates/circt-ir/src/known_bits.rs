@@ -66,12 +66,8 @@ fn extent_within(api: &'static Api, value: Value<'_>, depth: u32) -> Extent {
             Extent::unsigned(0)
         }),
         Some(OpKind::Add) => {
-            let carries = operands().len().next_power_of_two().trailing_zeros();
             let widest = extents().reduce(Extent::including).unwrap_or(full);
-            Extent {
-                width: widest.width + carries,
-                ..widest
-            }
+            widest.with_carries(operands().len())
         }
         Some(OpKind::Sub) => {
             let widest = extents().reduce(Extent::including).unwrap_or(full);
@@ -90,15 +86,17 @@ fn extent_within(api: &'static Api, value: Value<'_>, depth: u32) -> Extent {
 fn sign_extended(api: &'static Api, concat: Operation<'_>) -> Option<Extent> {
     let operands = concat.operands();
     let (padding, rest) = operands.split_first()?;
-    let next = rest.first()?;
-    let source = padding.defining_operation(api)?;
-    let bit = match OpKind::read(source)? {
-        OpKind::Replicate => source.operands()[0],
-        _ => *padding,
+    repeats_top_bit(api, *padding, *rest.first()?)
+        .then(|| Extent::signed(rest.iter().map(|value| value.width(api)).sum()))
+}
+
+pub(crate) fn repeats_top_bit(api: &'static Api, padding: Value<'_>, value: Value<'_>) -> bool {
+    let source = padding.defining_operation(api);
+    let bit = match source.and_then(|source| Some((source, OpKind::read(source)?))) {
+        Some((source, OpKind::Replicate)) => source.operands()[0],
+        _ => padding,
     };
-    let repeats = bit.width(api) == 1
-        && bit_source(api, bit, 0) == bit_source(api, *next, next.width(api) - 1);
-    repeats.then(|| Extent::signed(rest.iter().map(|value| value.width(api)).sum()))
+    bit.width(api) == 1 && bit_source(api, bit, 0) == bit_source(api, value, value.width(api) - 1)
 }
 
 fn bit_source<'m>(api: &'static Api, value: Value<'m>, index: u32) -> (Value<'m>, u32) {

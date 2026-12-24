@@ -5,6 +5,7 @@ use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
 use crate::target::{Resources, Sites, TargetCosts};
 use crate::view::{HwModule, OpKind, Type};
+use crate::word::Word;
 
 /// The resources of a module without the bodies of its instances, where each
 /// multiplication that can use DSPs does so.
@@ -42,7 +43,7 @@ fn multiplier(costs: &dyn TargetCosts, operation: Operation<'_>) -> Resources {
     let mut partial = extent(api, operands[0]);
     let mut total = Resources::default();
     for operand in &operands[1..] {
-        let Some(factor) = Factor::of(api, *operand) else {
+        let Some(factor) = Factor::of(api, Word::whole(api, *operand)) else {
             return Resources::default();
         };
         let product = Product::new(partial, factor, width);

@@ -1,15 +1,16 @@
 use num_bigint::BigUint;
 
-use crate::known_bits::constant;
+use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::rewrite::Rewriter;
 use crate::target::{Picoseconds, TargetCosts};
 use crate::timing;
 use crate::view::OpKind;
+use crate::word::Word;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Term<'m> {
-    pub(super) value: Value<'m>,
+    pub(super) word: Word<'m>,
     pub(super) negative: bool,
 }
 
@@ -22,20 +23,20 @@ impl Term<'_> {
     }
 }
 
-/// The nonzero terms of a sum or a difference. A nested one that has no other
-/// use counts as part of it.
-pub(super) fn terms(operation: Operation<'_>) -> Option<Vec<Term<'_>>> {
-    let mut pending = direct_terms(operation)?;
+/// The nonzero terms of a sum or a difference, and the op that makes it. A nested
+/// one that has no other reader counts as part of it.
+pub(super) fn terms<'m>(
+    api: &'static Api,
+    sum: Word<'m>,
+) -> Option<(Operation<'m>, Vec<Term<'m>>)> {
+    let (operation, mut pending) = direct_terms(api, sum)?;
     pending.reverse();
     let mut terms = Vec::new();
     while let Some(term) = pending.pop() {
-        let nested = term
-            .value
-            .defining_operation(operation.api)
-            .filter(|nested| *nested != operation && term.value.has_one_use(operation.api))
-            .and_then(direct_terms);
+        let nested = direct_terms(api, term.word)
+            .filter(|(nested, _)| *nested != operation && term.word.has_one_reader(api));
         match nested {
-            Some(nested) => pending.extend(
+            Some((_, nested)) => pending.extend(
                 nested
                     .into_iter()
                     .rev()
@@ -44,31 +45,28 @@ pub(super) fn terms(operation: Operation<'_>) -> Option<Vec<Term<'_>>> {
             None => terms.push(term),
         }
     }
+    Some((operation, terms))
+}
+
+/// The terms of the result of `root`.
+pub(super) fn terms_of(root: Operation<'_>) -> Option<Vec<Term<'_>>> {
+    let (_, terms) = terms(root.api, Word::whole(root.api, root.results()[0]))?;
     Some(terms)
 }
 
-fn direct_terms(operation: Operation<'_>) -> Option<Vec<Term<'_>>> {
+fn direct_terms<'m>(api: &'static Api, sum: Word<'m>) -> Option<(Operation<'m>, Vec<Term<'m>>)> {
+    let (operation, words) = sum.operands(api)?;
     let subtracts = match OpKind::read(operation)? {
         OpKind::Add => false,
         OpKind::Sub => true,
         _ => return None,
     };
-    let term = |(index, value)| Term {
-        value,
+    let terms = words.into_iter().enumerate().map(|(index, word)| Term {
+        word,
         negative: subtracts && index == 1,
-    };
-    let is_zero = |term: &Term<'_>| {
-        constant(operation.api, term.value).is_some_and(|value| value == BigUint::ZERO)
-    };
-    Some(
-        operation
-            .operands()
-            .into_iter()
-            .enumerate()
-            .map(term)
-            .filter(|term| !is_zero(term))
-            .collect(),
-    )
+    });
+    let is_zero = |term: &Term<'_>| term.word.constant(api) == Some(BigUint::ZERO);
+    Some((operation, terms.filter(|term| !is_zero(term)).collect()))
 }
 
 /// The adders that [`build_sum`] makes for `terms`.
@@ -82,7 +80,7 @@ pub(super) fn build_sum<'m>(rewriter: &Rewriter<'m>, width: u32, terms: &[Term<'
         terms
             .iter()
             .filter(|term| term.negative == negative)
-            .map(|term| term.value)
+            .map(|term| term.word.build(rewriter))
             .collect()
     };
     let total = |values: &[Value<'m>]| match values {

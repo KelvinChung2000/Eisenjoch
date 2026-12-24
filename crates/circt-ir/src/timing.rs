@@ -3,11 +3,12 @@ use std::iter;
 
 use crate::estimate::{bits, choices};
 use crate::ffi::Api;
-use crate::known_bits::{constant, extent};
+use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
 use crate::target::{Picoseconds, TargetCosts};
 use crate::view::{HwModule, OpKind};
+use crate::word::Word;
 
 /// The word-level static timing of a module. Its slowest path sets the required
 /// time of every path end. The words of a combinational cycle have no slack.
@@ -228,7 +229,10 @@ fn delay(costs: &dyn TargetCosts, operation: Operation<'_>) -> Option<Picosecond
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS if !is_constant(&operands[1]) => {
             shift(costs, result())
         }
-        OpKind::Mul => product(costs, api, &operands),
+        OpKind::Mul => {
+            let words = operands.iter().map(|operand| Word::whole(api, *operand));
+            product(costs, api, &words.collect::<Vec<_>>())
+        }
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
             let stage = costs.adder(result()).before(costs.mux(result()));
             stage.delay.total() * result().into()
@@ -295,20 +299,19 @@ pub(crate) fn shift(costs: &dyn TargetCosts, width: u32) -> Picoseconds {
     costs.mux(width).delay.total() * stages.div_ceil(2).into()
 }
 
-/// The delay of a product of `values`, which are not empty.
+/// The delay of a product of `words`, which are not empty.
 pub(crate) fn product(
     costs: &dyn TargetCosts,
     api: &'static Api,
-    values: &[Value<'_>],
+    words: &[Word<'_>],
 ) -> Picoseconds {
-    let width = values[0].width(api);
-    let mut partial = extent(api, values[0]);
+    let mut partial = words[0].extent(api);
     let mut total = Picoseconds(0);
-    for value in &values[1..] {
-        let Some(factor) = Factor::of(api, *value) else {
+    for word in &words[1..] {
+        let Some(factor) = Factor::of(api, *word) else {
             return Picoseconds(0);
         };
-        let product = Product::new(partial, factor, width);
+        let product = Product::new(partial, factor, word.width());
         total = total + multiplier(costs, &product);
         partial = product.extent();
     }

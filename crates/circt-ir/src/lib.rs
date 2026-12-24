@@ -21,6 +21,7 @@ mod sv_elab;
 mod target;
 mod timing;
 mod view;
+mod word;
 mod xc7;
 
 use std::path::{Path, PathBuf};
