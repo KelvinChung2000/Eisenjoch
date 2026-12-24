@@ -1,9 +1,10 @@
-use super::sum::{build_sum, terms, Term};
+use super::sum::{build_sum, sum_arrival, terms, Term};
 use crate::known_bits::active_width;
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
-use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
-use crate::target::{Cost, Extent, Sites, TargetCosts};
+use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
+use crate::target::{Cost, Extent, Picoseconds, Sites, TargetCosts};
+use crate::timing::{self, Timing};
 use crate::view::OpKind;
 
 /// `a * c + b * c` becomes `(a + b) * c`, and the same for a difference.
@@ -12,7 +13,9 @@ pub(super) struct FactorProducts<'c> {
 }
 
 /// `(a << n) + (b << n)` becomes `(a + b) << n`, and the same for a difference.
-pub(super) struct FactorShifts;
+pub(super) struct FactorShifts<'c> {
+    pub(super) costs: &'c dyn TargetCosts,
+}
 
 struct Pair<'m> {
     first: usize,
@@ -21,7 +24,7 @@ struct Pair<'m> {
     cofactors: [Vec<Value<'m>>; 2],
 }
 
-impl RewritePattern for FactorProducts<'_> {
+impl TimedPattern for FactorProducts<'_> {
     fn roots(&self) -> &'static [Root] {
         &[Root::Add, Root::Sub]
     }
@@ -30,6 +33,7 @@ impl RewritePattern for FactorProducts<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
+        timing: &Timing<'m>,
     ) -> Option<Vec<Replacement<'m>>> {
         let terms = terms(root)?;
         let products = private_operands(root, &terms, |kind| *kind == OpKind::Mul);
@@ -37,7 +41,8 @@ impl RewritePattern for FactorProducts<'_> {
             let factor = left.iter().find(|factor| right.contains(factor))?;
             Some((*factor, without(left, *factor), without(right, *factor)))
         })
-        .filter(|pair| self.is_cheaper(root, &terms, pair))?;
+        .filter(|pair| self.is_cheaper(root, &terms, pair))
+        .filter(|pair| timing.allows(root, self.arrival(root, &terms, pair, timing)))?;
         Some(factor_out(
             root,
             rewriter,
@@ -55,23 +60,37 @@ impl FactorProducts<'_> {
         let area = |cost| self.costs.capacity().area(cost);
         let product_by_factor = |cofactor| area(self.product(root, pair.factor, cofactor));
         let factor = active_width(api, pair.factor);
-        let cofactors = pair.cofactors.each_ref().map(|cofactor| {
-            let active: u32 = cofactor.iter().map(|value| active_width(api, *value)).sum();
-            active.min(width)
-        });
-        let sum_width = |[left, right]: [u32; 2]| {
-            if terms[pair.first].negative == terms[pair.second].negative {
-                width.min(left.max(right) + 1)
-            } else {
-                width
-            }
-        };
+        let cofactors = cofactor_widths(root, pair);
+        let sum_width = |widths| sum_width(root, terms, pair, widths);
         let products = cofactors.map(|cofactor| width.min(cofactor + factor));
         let before = self.costs.adder(sum_width(products)).sites
             + cofactors.map(product_by_factor).into_iter().sum::<Sites>();
         let after =
             self.costs.adder(sum_width(cofactors)).sites + product_by_factor(sum_width(cofactors));
         after < before
+    }
+
+    fn arrival<'m>(
+        &self,
+        root: Operation<'m>,
+        terms: &[Term<'m>],
+        pair: &Pair<'m>,
+        timing: &Timing<'m>,
+    ) -> Picoseconds {
+        let api = root.api;
+        let width = root.results()[0].width(api);
+        let inner_width = sum_width(root, terms, pair, cofactor_widths(root, pair));
+        let multiplier = Factor::of(api, pair.factor).map_or(Picoseconds(0), |factor| {
+            let product = Product::new(Extent::unsigned(inner_width), factor, width);
+            timing::multiplier(self.costs, &product)
+        });
+        let cofactors = pair.cofactors.each_ref().map(|values| {
+            let arrivals = values.iter().map(|value| timing.arrival(*value));
+            arrivals.max().unwrap_or_default() + timing::product(self.costs, api, values)
+        });
+        let inner = cofactors[0].max(cofactors[1]) + timing::sum(self.costs, inner_width, 2);
+        let factored = inner.max(timing.arrival(pair.factor)) + multiplier;
+        factored_arrival(self.costs, timing, root, terms, pair, factored)
     }
 
     fn product(&self, root: Operation<'_>, factor: Value<'_>, cofactor_width: u32) -> Cost {
@@ -92,7 +111,43 @@ impl FactorProducts<'_> {
     }
 }
 
-impl RewritePattern for FactorShifts {
+/// The arrival of the sum where the pair of terms arrives at `factored`.
+fn factored_arrival<'m>(
+    costs: &dyn TargetCosts,
+    timing: &Timing<'m>,
+    root: Operation<'m>,
+    terms: &[Term<'m>],
+    pair: &Pair<'m>,
+    factored: Picoseconds,
+) -> Picoseconds {
+    let paired = [pair.first, pair.second];
+    let negative = paired.iter().all(|index| terms[*index].negative);
+    let rest = (0..terms.len()).filter(|index| !paired.contains(index));
+    let rest = rest.map(|index| (timing.arrival(terms[index].value), terms[index].negative));
+    let arrivals: Vec<_> = rest.chain([(factored, negative)]).collect();
+    sum_arrival(costs, root.results()[0].width(root.api), &arrivals)
+}
+
+fn cofactor_widths(root: Operation<'_>, pair: &Pair<'_>) -> [u32; 2] {
+    let api = root.api;
+    let width = root.results()[0].width(api);
+    pair.cofactors.each_ref().map(|cofactor| {
+        let active: u32 = cofactor.iter().map(|value| active_width(api, *value)).sum();
+        active.min(width)
+    })
+}
+
+/// The width of the sum of the terms of `pair`, when these have `widths` bits.
+fn sum_width(root: Operation<'_>, terms: &[Term<'_>], pair: &Pair<'_>, widths: [u32; 2]) -> u32 {
+    let width = root.results()[0].width(root.api);
+    if terms[pair.first].negative == terms[pair.second].negative {
+        width.min(widths[0].max(widths[1]) + 1)
+    } else {
+        width
+    }
+}
+
+impl TimedPattern for FactorShifts<'_> {
     fn roots(&self) -> &'static [Root] {
         &[Root::Add, Root::Sub]
     }
@@ -101,12 +156,22 @@ impl RewritePattern for FactorShifts {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
+        timing: &Timing<'m>,
     ) -> Option<Vec<Replacement<'m>>> {
         let terms = terms(root)?;
         let shifts = private_operands(root, &terms, |kind| *kind == OpKind::Shl);
         let pair = find_pair(&shifts, |left, right| {
             (left[1] == right[1]).then(|| (left[1], vec![left[0]], vec![right[0]]))
         })?;
+        let width = root.results()[0].width(root.api);
+        let sum = pair.cofactors.iter().flatten();
+        let sum = sum.map(|value| timing.arrival(*value)).max();
+        let sum = sum.unwrap_or_default() + timing::sum(self.costs, width, 2);
+        let shifted = sum.max(timing.arrival(pair.factor)) + timing::shift(self.costs, width);
+        let arrival = factored_arrival(self.costs, timing, root, &terms, &pair, shifted);
+        if !timing.allows(root, arrival) {
+            return None;
+        }
         Some(factor_out(
             root,
             rewriter,

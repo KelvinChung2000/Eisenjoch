@@ -49,11 +49,12 @@ hw.module @not_below(in %a : i8, in %b : i8, out y : i8, out z : i1) {
 // CHECK:      [[NO_BORROW:%.+]] = comb.xor [[BORROW]], %true : i1
 // CHECK-NEXT: [[NONZERO:%.+]] = comb.icmp ne [[D]], %c0_i8 : i8
 // CHECK-NEXT: [[ABOVE:%.+]] = comb.and [[NO_BORROW]], [[NONZERO]] : i1
-// CHECK-NEXT: hw.output [[D]], [[ABOVE]]
-hw.module @above(in %a : i8, in %b : i8, out y : i8, out z : i1) {
+// CHECK-NEXT: hw.output [[D]], [[ABOVE]], %{{.+}}
+hw.module @above(in %a : i8, in %b : i8, out y : i8, out z : i1, out slow : i8) {
+  %slow = comb.mul %a, %b : i8
   %0 = comb.sub %a, %b : i8
   %1 = comb.icmp ugt %a, %b : i8
-  hw.output %0, %1 : i8, i1
+  hw.output %0, %1, %slow : i8, i1, i8
 }
 
 // CHECK-LABEL: hw.module @not_above(
@@ -64,11 +65,12 @@ hw.module @above(in %a : i8, in %b : i8, out y : i8, out z : i1) {
 // CHECK-NEXT: [[BORROW:%.+]] = comb.extract [[WIDE]] from 8 : (i9) -> i1
 // CHECK:      [[ZERO:%.+]] = comb.icmp eq [[D]], %c0_i8 : i8
 // CHECK-NEXT: [[NOT_ABOVE:%.+]] = comb.or [[BORROW]], [[ZERO]] : i1
-// CHECK-NEXT: hw.output [[D]], [[NOT_ABOVE]]
-hw.module @not_above(in %a : i8, in %b : i8, out y : i8, out z : i1) {
+// CHECK-NEXT: hw.output [[D]], [[NOT_ABOVE]], %{{.+}}
+hw.module @not_above(in %a : i8, in %b : i8, out y : i8, out z : i1, out slow : i8) {
+  %slow = comb.mul %a, %b : i8
   %0 = comb.sub %a, %b : i8
   %1 = comb.icmp ule %a, %b : i8
-  hw.output %0, %1 : i8, i1
+  hw.output %0, %1, %slow : i8, i1, i8
 }
 
 // CHECK-LABEL: hw.module @signed_comparison_stays(

@@ -3,8 +3,9 @@ use num_bigint::BigUint;
 use crate::ffi::Api;
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
-use crate::rewrite::{Replacement, RewritePattern, Rewriter, Root};
+use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
 use crate::target::{Sites, TargetCosts};
+use crate::timing::Timing;
 use crate::view::{OpKind, Predicate};
 
 /// Comparisons of `b - a` with constants become comparisons of an existing
@@ -51,6 +52,25 @@ struct ConstantComparison<'m> {
     constant: BigUint,
 }
 
+impl ConstantComparison<'_> {
+    /// The least value that is not below, for an order comparison.
+    fn limit(&self) -> Option<BigUint> {
+        match self.predicate {
+            Predicate::Eq | Predicate::Ne => None,
+            Predicate::Ult | Predicate::Uge => Some(self.constant.clone()),
+            Predicate::Ule | Predicate::Ugt => Some(&self.constant + 1_u8),
+            other => unreachable!("{other:?} is not a supported predicate"),
+        }
+    }
+
+    /// Whether the comparison of the negated value takes two comparisons and a gate.
+    fn splits(&self, width: u32) -> bool {
+        let modulus = BigUint::from(1_u8) << width;
+        self.limit()
+            .is_some_and(|limit| limit > BigUint::from(1_u8) && limit < modulus)
+    }
+}
+
 fn constant_comparisons(difference: Operation<'_>) -> Option<Vec<ConstantComparison<'_>>> {
     let value = difference.results()[0];
     let comparisons: Vec<_> = value
@@ -77,7 +97,7 @@ fn constant_comparisons(difference: Operation<'_>) -> Option<Vec<ConstantCompari
     (!comparisons.is_empty()).then_some(comparisons)
 }
 
-impl RewritePattern for MirroredDifference<'_> {
+impl TimedPattern for MirroredDifference<'_> {
     fn roots(&self) -> &'static [Root] {
         &[Root::Sub]
     }
@@ -86,6 +106,7 @@ impl RewritePattern for MirroredDifference<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
+        timing: &Timing<'m>,
     ) -> Option<Vec<Replacement<'m>>> {
         let api = root.api;
         let &[left, right] = root.operands().as_slice() else {
@@ -103,6 +124,17 @@ impl RewritePattern for MirroredDifference<'_> {
         }
 
         let difference = mirror.results()[0];
+        let tested = timing.arrival(difference) + zero_test.delay;
+        let is_allowed = |comparison: &ConstantComparison<'m>| {
+            let arrival = match comparison.splits(width) {
+                true => tested + self.costs.gates(1, 1).delay,
+                false => tested,
+            };
+            timing.allows(comparison.operation, arrival)
+        };
+        if !comparisons.iter().all(is_allowed) {
+            return None;
+        }
         let replacements = comparisons.into_iter().map(|comparison| {
             rewriter.derive_from(&[comparison.operation, root]);
             Replacement {
@@ -145,13 +177,10 @@ fn compare_negated<'m>(
             ]),
         }
     };
-    match comparison.predicate {
-        equality @ (Predicate::Eq | Predicate::Ne) => compare(equality, &(&modulus - constant)),
-        Predicate::Ult => above(constant, false),
-        Predicate::Ule => above(&(constant + 1_u8), false),
-        Predicate::Uge => above(constant, true),
-        Predicate::Ugt => above(&(constant + 1_u8), true),
-        other => unreachable!("{other:?} is not a supported predicate"),
+    let negate = matches!(comparison.predicate, Predicate::Uge | Predicate::Ugt);
+    match comparison.limit() {
+        None => compare(comparison.predicate, &(&modulus - constant)),
+        Some(limit) => above(&limit, negate),
     }
 }
 
@@ -213,7 +242,7 @@ fn borrow_comparisons(difference: Operation<'_>) -> Vec<(Operation<'_>, Order)> 
     comparisons
 }
 
-impl RewritePattern for BorrowComparison<'_> {
+impl TimedPattern for BorrowComparison<'_> {
     fn roots(&self) -> &'static [Root] {
         &[Root::Sub]
     }
@@ -222,6 +251,7 @@ impl RewritePattern for BorrowComparison<'_> {
         &self,
         root: Operation<'m>,
         rewriter: &mut Rewriter<'m>,
+        timing: &Timing<'m>,
     ) -> Option<Vec<Replacement<'m>>> {
         let api = root.api;
         let &[left, right] = root.operands().as_slice() else {
@@ -246,6 +276,24 @@ impl RewritePattern for BorrowComparison<'_> {
         };
         let before = self.costs.adder(width).sites + comparator.sites * comparisons.len() as u64;
         if self.costs.adder(width + 1).sites + zero_test >= before {
+            return None;
+        }
+
+        let wide = self.costs.adder(width + 1).delay;
+        let difference = timing.arrival(left).max(timing.arrival(right)) + wide;
+        let zero_test = self.costs.comparison_with_constant(width).delay;
+        let above = difference + zero_test + self.costs.gates(1, 1).delay;
+        let mut arrivals = comparisons.iter().map(|(operation, order)| {
+            let arrival = if order.is_the_borrow() {
+                difference
+            } else {
+                above
+            };
+            (*operation, arrival)
+        });
+        if !timing.allows(root, difference)
+            || !arrivals.all(|(operation, arrival)| timing.allows(operation, arrival))
+        {
             return None;
         }
 
