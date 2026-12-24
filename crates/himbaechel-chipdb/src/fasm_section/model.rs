@@ -145,11 +145,13 @@ pub struct Feature {
     pub bits: Vec<Bit>,
 }
 
+/// A configuration bit of a feature. Two features of a tile that need different values for one bit
+/// exclude each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bit {
     /// The place in the value of the feature.
     pub address: u32,
-    /// Unique within the tile type.
+    /// Any number that is unique within the tile type. It is not a place in the bitstream.
     pub number: u32,
     pub value: bool,
 }

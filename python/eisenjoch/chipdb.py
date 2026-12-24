@@ -14,10 +14,16 @@ from fasm_toolkit.device import Constant, PinDirection, PipKind
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Bit:
-    """A configuration bit of a feature."""
+    """A configuration bit of a feature.
+
+    Two features of a tile that need different values for one bit exclude each other.
+    """
 
     number: int
-    """Any number that is unique within the tile type."""
+    """Any number that is unique within the tile type.
+
+    It is not a place in the bitstream.
+    """
     address: int = 0
     """The place in the value of the feature."""
     value: bool = True
