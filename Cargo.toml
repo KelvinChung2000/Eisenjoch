@@ -35,9 +35,3 @@ fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fas
 himbaechel-chipdb = { path = "crates/himbaechel-chipdb" }
 himbaechel-device = { path = "crates/himbaechel-device" }
 himbaechel-fixtures = { path = "crates/himbaechel-fixtures" }
-
-[patch."https://github.com/lab-emi/RustEDA-Common.git"]
-rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-workspace = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-compute = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-formats = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
