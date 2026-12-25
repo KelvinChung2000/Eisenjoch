@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/fabulous --passes=map-multipliers,techmap{map=multipliers},remove-unused-state,canonicalize,cse %s | FileCheck %s
+// RUN: opt --technology=technologies/fabulous --passes=map-cells,techmap{map=cells},remove-unused-state,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @accumulate(
 // CHECK-NOT: seq.firreg

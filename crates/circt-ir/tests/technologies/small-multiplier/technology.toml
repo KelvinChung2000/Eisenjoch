@@ -13,13 +13,5 @@ comparison = { variables = 8, with_constant = 64 }
 [carry_chain]
 luts_per_bit = 1
 
-[multiplier]
-cell = "$__MUL12X9"
-a = { width = 12, part = 10 }
-b = { width = 9, part = 9 }
-signs = "separate"
-minimum = { operand = 3, product = 6 }
-
-[multiplier.registers]
-start = "0"
-stages.output = [{ enable = "OUT" }]
+[descriptions.mul_12x9]
+minimum = { operand = 3, result = 6 }

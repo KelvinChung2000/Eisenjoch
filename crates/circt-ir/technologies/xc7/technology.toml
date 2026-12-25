@@ -26,9 +26,6 @@ macros = { LUT_WIDTH = "6" }
 [maps.memories]
 files = ["lutram_map.v", "bram_map.v"]
 
-[maps.multipliers]
-files = ["dsp_map.v"]
-
 [maps.registers]
 files = ["ff_map.v"]
 
@@ -50,28 +47,9 @@ mux_bit = 0.5
 write_select = 0.5
 emulation = 2.0
 
-[multiplier]
-cell = "$__MUL25X18"
-a = { width = 25, part = 18 }
-b = { width = 18, part = 18 }
-signs = "signed"
-minimum = { operand = 2, product = 9 }
-pre_adder = { subtracts = true }
-post_adder = { width = 48, subtracts = ["product", "addend"], accumulates = true }
-cascade = { shifts = [0, 17], length = 20 }
-
-[multiplier.registers]
-start = "0"
-reset = "0"
-
-[multiplier.registers.stages]
-a = [{ enable = "A2", reset = "A" }, { enable = "A1", reset = "A" }]
-b = [{ enable = "B2", reset = "B" }, { enable = "B1", reset = "B" }]
-c = [{ enable = "C", reset = "C" }]
-d = [{ enable = "D", reset = "D" }]
-pre_sum = [{ enable = "AD", reset = "D" }]
-product = [{ enable = "M", reset = "M" }]
-output = [{ enable = "P", reset = "P" }]
+[descriptions.mul_add]
+minimum = { operand = 2, result = 9 }
+chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
 
 [shift_register]
 cell = "$__SHIFT_REGISTER"

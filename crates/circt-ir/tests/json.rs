@@ -132,7 +132,7 @@ fn the_mapping_pipeline_ends_in_cells(#[case] technology: &str, #[case] expected
     %y = comb.concat %b, %a : i8, i8
     %product = comb.mul %x, %y : i16
     %r = comb.extract %product from 8 : (i16) -> i8",
-    Some("Module `top` has a product, and the technology has no multiplier block. Add `[multiplier]`")
+    Some("Module `top` has a product, and the technology describes no cell that multiplies. Add one to `[descriptions]`")
 )]
 #[case::memory(
     "%m = seq.firmem 0, 1, undefined, undefined : <256 x 8>
@@ -246,7 +246,7 @@ fn cell_with_the_name_of_a_port_bit_gets_a_free_name(
     "canonicalize",
     "%r = comb.mul %d, %e : i1",
     "comb.mul",
-    "`map-multipliers,techmap{map=multipliers}`"
+    "`map-cells,techmap{map=cells}`"
 )]
 #[case::unknown_generic_cell(
     "canonicalize",

@@ -110,7 +110,7 @@ fn remedy_of_op(kind: &OpKind<'_>) -> Remedy {
         OpKind::Add | OpKind::Sub | OpKind::ICmp(_) => {
             Remedy::Pass("map-arithmetic,techmap{map=arithmetic}")
         }
-        OpKind::Mul => Remedy::Pass("map-multipliers,techmap{map=multipliers}"),
+        OpKind::Mul => Remedy::Pass("map-cells,techmap{map=cells}"),
         OpKind::Memory(_)
         | OpKind::MemoryRead(_)
         | OpKind::MemoryWrite(_)

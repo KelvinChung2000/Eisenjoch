@@ -1,29 +1,27 @@
 // The multiplier with an accumulator of the DSP tile in the FABulous project template.
 
-module \$__MUL8X8 #(
-	parameter A_SIGNED = 0,
-	parameter B_SIGNED = 0,
-	parameter A_REGS = 0,
-	parameter B_REGS = 0,
-	parameter C_REGS = 0,
-	parameter OUTPUT_REGS = 0,
-	parameter ADDEND = "NONE",
-	parameter NEGATE = "NONE"
+module \$mul_add #(
+	parameter [0:0] A_REGS = 0,
+	parameter [0:0] B_REGS = 0,
+	parameter [0:0] C_REGS = 0,
+	parameter [0:0] OUTPUT_REGS = 0,
+	parameter [0:0] SIGNED = 0,
+	parameter [0:0] ACCUMULATES = 0
 ) (
 	input CLK,
 	input [7:0] A,
 	input [7:0] B,
 	input [19:0] C,
-	input RST_ACC,
+	input RST,
 	output [19:0] Y
 );
 	MULADD #(
-		.A_reg(A_REGS != 0),
-		.B_reg(B_REGS != 0),
-		.C_reg(C_REGS != 0),
-		.ACC(ADDEND == "OUTPUT"),
-		.signExtension(A_SIGNED != 0),
-		.ACCout(OUTPUT_REGS != 0)
+		.A_reg(A_REGS),
+		.B_reg(B_REGS),
+		.C_reg(C_REGS),
+		.ACC(ACCUMULATES),
+		.signExtension(SIGNED),
+		.ACCout(OUTPUT_REGS)
 	) _TECHMAP_REPLACE_ (
 		.A7(A[7]), .A6(A[6]), .A5(A[5]), .A4(A[4]),
 		.A3(A[3]), .A2(A[2]), .A1(A[1]), .A0(A[0]),
@@ -39,7 +37,7 @@ module \$__MUL8X8 #(
 		.Q11(Y[11]), .Q10(Y[10]), .Q9(Y[9]), .Q8(Y[8]),
 		.Q7(Y[7]), .Q6(Y[6]), .Q5(Y[5]), .Q4(Y[4]),
 		.Q3(Y[3]), .Q2(Y[2]), .Q1(Y[1]), .Q0(Y[0]),
-		.clr(RST_ACC),
+		.clr(RST),
 		.CLK(CLK)
 	);
 endmodule

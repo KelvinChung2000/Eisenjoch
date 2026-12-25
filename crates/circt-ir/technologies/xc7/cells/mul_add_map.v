@@ -18,6 +18,7 @@
  */
 
 // The multiplier of 7 series, from the definition of `$__MUL25X18` in Yosys. The registers, the adders and the cascade are new.
+// The values of the options are those of the enums in mul_add.v.
 
 `define DSP(PRE_ADDER_USED) \
 	DSP48E1 #( \
@@ -36,7 +37,7 @@
 		.INMODEREG(0), \
 		.MREG(PRODUCT_REGS), \
 		.OPMODEREG(0), \
-		.PREG(OUTPUT_REGS), \
+		.PREG(OUTPUT_REGS || ADDEND == ADD_OUTPUT), \
 		.USE_DPORT(PRE_ADDER_USED), \
 		.USE_MULT("MULTIPLY"), \
 		.USE_SIMD("ONE48") \
@@ -51,10 +52,10 @@
 		.PCIN(CASCADE_IN), \
 		.PCOUT(CASCADE_OUT), \
 		.P(Y), \
-		.INMODE({1'b0, PRE_ADDER == "SUBTRACT", PRE_ADDER != "NONE", 2'b00}), \
-		.ALUMODE(NEGATE == "PRODUCT" ? 4'b0011 : NEGATE == "ADDEND" ? 4'b0001 : 4'b0000), \
+		.INMODE({1'b0, PRE_ADDER == PRE_SUBTRACT, PRE_ADDER != PRE_NONE, 2'b00}), \
+		.ALUMODE(NEGATE == NEGATE_PRODUCT ? 4'b0011 : NEGATE == NEGATE_ADDEND ? 4'b0001 : 4'b0000), \
 		.OPMODE({Z, 4'b0101}), \
-		.CARRYIN(NEGATE == "ADDEND"), \
+		.CARRYIN(NEGATE == NEGATE_ADDEND), \
 		.CARRYINSEL(3'b000), \
 		.CEA1(EN_A1), \
 		.CEA2(EN_A2), \
@@ -73,18 +74,18 @@
 		.RSTP(RST_P) \
 	);
 
-module \$__MUL25X18 #(
-	parameter A_REGS = 0,
-	parameter B_REGS = 0,
-	parameter C_REGS = 0,
-	parameter D_REGS = 0,
-	parameter PRE_SUM_REGS = 0,
-	parameter PRODUCT_REGS = 0,
-	parameter OUTPUT_REGS = 0,
-	parameter PRE_ADDER = "NONE",
-	parameter ADDEND = "NONE",
-	parameter CASCADE_SHIFT = 0,
-	parameter NEGATE = "NONE"
+module \$mul_add #(
+	parameter [1:0] A_REGS = 0,
+	parameter [1:0] B_REGS = 0,
+	parameter [0:0] C_REGS = 0,
+	parameter [0:0] D_REGS = 0,
+	parameter [0:0] PRE_SUM_REGS = 0,
+	parameter [0:0] PRODUCT_REGS = 0,
+	parameter [0:0] OUTPUT_REGS = 0,
+	parameter [1:0] PRE_ADDER = 0,
+	parameter [1:0] ADDEND = 0,
+	parameter [0:0] CASCADE_SHIFT = 0,
+	parameter [1:0] NEGATE = 0
 ) (
 	input CLK,
 	input [24:0] A,
@@ -110,14 +111,18 @@ module \$__MUL25X18 #(
 	output [47:0] Y,
 	output [47:0] CASCADE_OUT
 );
+	localparam PRE_NONE = 0, PRE_SUBTRACT = 2;
+	localparam ADD_NONE = 0, ADD_C = 1, ADD_OUTPUT = 2;
+	localparam NEGATE_PRODUCT = 1, NEGATE_ADDEND = 2;
+
 	localparam [2:0] Z =
-		ADDEND == "C" ? 3'b011 :
-		ADDEND == "OUTPUT" ? 3'b010 :
-		ADDEND == "NONE" ? 3'b000 :
-		CASCADE_SHIFT == 17 ? 3'b101 : 3'b001;
+		ADDEND == ADD_C ? 3'b011 :
+		ADDEND == ADD_OUTPUT ? 3'b010 :
+		ADDEND == ADD_NONE ? 3'b000 :
+		CASCADE_SHIFT ? 3'b101 : 3'b001;
 
 	generate
-		if (PRE_ADDER == "NONE") begin
+		if (PRE_ADDER == PRE_NONE) begin
 			`DSP("FALSE")
 		end else begin
 			`DSP("TRUE")

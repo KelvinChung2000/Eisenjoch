@@ -6,11 +6,12 @@ mod insert_clock_buffers;
 mod insert_pads;
 mod legalize_registers;
 mod map_arithmetic;
+mod map_cells;
 mod map_memories;
 mod map_memories_to_registers;
-mod map_multipliers;
 mod map_shift_registers;
 mod map_truth_tables;
+mod match_cells;
 mod merge_registers;
 mod nets;
 mod pins;
@@ -29,9 +30,9 @@ pub static PASSES: [PassInfo; 17] = [
     PassInfo::of::<insert_pads::InsertPads>(),
     PassInfo::of::<legalize_registers::LegalizeRegisters>(),
     PassInfo::of::<map_arithmetic::MapArithmetic>(),
+    PassInfo::of::<map_cells::MapCells>(),
     PassInfo::of::<map_memories::MapMemories>(),
     PassInfo::of::<map_memories_to_registers::MapMemoriesToRegisters>(),
-    PassInfo::of::<map_multipliers::MapMultipliers>(),
     PassInfo::of::<map_shift_registers::MapShiftRegisters>(),
     PassInfo::of::<map_truth_tables::MapTruthTables>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
@@ -55,8 +56,8 @@ pub const MAPPING_PIPELINE: &str = concat!(
     ",remove-unused-state,map-memories,map-memories-to-registers",
     ",constant-registers,canonicalize,cse,remove-unused-state,canonicalize,cse",
     ",techmap{map=memories},canonicalize,cse",
-    ",map-multipliers,remove-unused-state,canonicalize,cse",
-    ",techmap{map=multipliers},canonicalize,cse",
+    ",map-cells,remove-unused-state,canonicalize,cse",
+    ",techmap{map=cells},canonicalize,cse",
     ",map-shift-registers,remove-unused-state,canonicalize,cse",
     ",techmap{map=shift_registers},canonicalize,cse",
     ",map-arithmetic,canonicalize,cse,techmap{map=arithmetic}",

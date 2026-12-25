@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::ffi::Api;
 use crate::operation::Operation;
@@ -66,13 +66,13 @@ struct Readers<'m> {
 /// The muxes of a module.
 pub(super) struct Muxes<'m> {
     api: &'static Api,
-    readers: HashMap<Bit<'m>, Readers<'m>>,
+    readers: FxHashMap<Bit<'m>, Readers<'m>>,
 }
 
 impl<'m> Muxes<'m> {
     pub(super) fn of(module: HwModule<'m>) -> Self {
         let api = module.operation().api;
-        let mut readers: HashMap<Bit<'m>, Readers<'m>> = HashMap::new();
+        let mut readers: FxHashMap<Bit<'m>, Readers<'m>> = FxHashMap::default();
         for operation in module.operation().body() {
             if Bit::is_wiring(operation) {
                 continue;

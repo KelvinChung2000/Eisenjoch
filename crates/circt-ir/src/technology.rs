@@ -1,6 +1,5 @@
 mod map_file;
 pub(crate) mod memory_library;
-pub(crate) mod multiplier;
 pub(crate) mod shift_register;
 pub(crate) mod template;
 mod timing;
@@ -17,7 +16,6 @@ use crate::description::{DescriptionError, Descriptions, Entry};
 use crate::register_type::RegisterType;
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
-use multiplier::MultiplierBlock;
 use shift_register::ShiftRegister;
 use template::Template;
 use timing::Timing;
@@ -88,7 +86,6 @@ struct Manifest {
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
     memories: Option<MemoryEntry>,
-    multiplier: Option<MultiplierBlock>,
     shift_register: Option<ShiftRegister>,
 }
 
@@ -175,7 +172,6 @@ pub struct Technology {
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
-    pub(crate) multiplier: Option<MultiplierBlock>,
     pub(crate) shift_register: Option<ShiftRegister>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     pub(crate) carry_chain: CarryChain,
@@ -221,9 +217,6 @@ impl Technology {
         if memories.is_none() {
             maps.entry("memories".into()).or_default();
         }
-        if manifest.multiplier.is_none() {
-            maps.entry("multipliers".into()).or_default();
-        }
         let read = |path| MapFile::read(path, BTreeMap::new());
         let (descriptions, files) = Descriptions::find(directory, manifest.descriptions, read)?;
         let templates = Template::all(&files)?;
@@ -234,7 +227,6 @@ impl Technology {
         Ok(Self {
             descriptions,
             memories: memories.transpose()?,
-            multiplier: manifest.multiplier,
             shift_register: manifest.shift_register,
             maps,
             registers: legal_registers(&manifest.registers)?,

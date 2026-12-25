@@ -193,6 +193,7 @@ dependencies = [
  "num-bigint",
  "rayon",
  "rstest",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tempfile",

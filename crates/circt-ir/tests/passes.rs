@@ -65,7 +65,7 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
     #[exclude(
-        "-sequential|/techmap/|/legalize-registers/|/map-arithmetic/|/map-truth-tables/|/map-multipliers/|/insert-"
+        "-sequential|/techmap/|/legalize-registers/|/map-arithmetic/|/map-truth-tables/|/map-cells/|/insert-"
     )]
     case: PathBuf,
 ) {

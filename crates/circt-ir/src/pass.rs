@@ -110,8 +110,10 @@ pub(crate) enum PassFailure {
     NoRegisterType { register: String, demand: String },
     #[error("Module `{module}` has the memory `{memory}`, and the technology has no memory cells. Add `[memories]` to its manifest, or run `map-memories-to-registers` alone.")]
     NoMemories { module: String, memory: String },
-    #[error("Module `{module}` has a product, and the technology has no multiplier block. Add `[multiplier]` to its manifest, or build the product from sums in the source.")]
+    #[error("Module `{module}` has a product, and the technology describes no cell that multiplies. Add one to `[descriptions]` in its manifest, or build the product from sums in the source.")]
     NoMultiplier { module: String },
+    #[error("The cells `{}` and `{}` of the technology both multiply, and a product can go to one kind of cell only. Keep one of them in `[descriptions]`, with one shape.", cells[0], cells[1])]
+    SeveralMultipliers { cells: [String; 2] },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
     MemoryLatency { memory: String },
     #[error("No memory cell of the technology fits `{memory}`, and registers cannot take writes from several clocks. Write it from one clock.")]

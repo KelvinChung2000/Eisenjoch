@@ -1,9 +1,9 @@
-// RUN: opt --technology=technologies/xc7 --passes=map-multipliers,canonicalize,cse %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=map-cells,canonicalize,cse %s | FileCheck %s
 
-// CHECK-LABEL: hw.module @one_block(
-// CHECK: hw.instance "product_0" @"$__MUL25X18"<A_REGS: i32 = 0, B_REGS: i32 = 0, C_REGS: i32 = 0, D_REGS: i32 = 0, PRE_SUM_REGS: i32 = 0, PRODUCT_REGS: i32 = 0, OUTPUT_REGS: i32 = 0, PRE_ADDER: none = "NONE", ADDEND: none = "NONE", CASCADE_SHIFT: i32 = 0, NEGATE: none = "NONE">
+// CHECK-LABEL: hw.module @one_cell(
+// CHECK: hw.instance "product_0" @"$mul_add"<A_REGS: i2 = 0, B_REGS: i2 = 0, C_REGS: i1 = false, D_REGS: i1 = false, PRE_SUM_REGS: i1 = false, PRODUCT_REGS: i1 = false, OUTPUT_REGS: i1 = false, PRE_ADDER: i2 = 0, ADDEND: i2 = 0, CASCADE_SHIFT: i1 = false, NEGATE: i2 = 0>
 // CHECK-NOT: hw.instance
-hw.module @one_block(in %a : i16, in %b : i12, out y : i28) {
+hw.module @one_cell(in %a : i16, in %b : i12, out y : i28) {
   %c0_i12 = hw.constant 0 : i12
   %c0_i16 = hw.constant 0 : i16
   %0 = comb.concat %c0_i12, %a : i12, i16
@@ -13,11 +13,11 @@ hw.module @one_block(in %a : i16, in %b : i12, out y : i28) {
 }
 
 // CHECK-LABEL: hw.module @cascade(
-// CHECK: hw.instance "product_0.0" @"$__MUL25X18"<A_REGS: i32 = 0, B_REGS: i32 = 0, C_REGS: i32 = 0, D_REGS: i32 = 0, PRE_SUM_REGS: i32 = 0, PRODUCT_REGS: i32 = 0, OUTPUT_REGS: i32 = 0, PRE_ADDER: none = "NONE", ADDEND: none = "NONE", CASCADE_SHIFT: i32 = 0, NEGATE: none = "NONE">
-// CHECK: hw.instance "product_0.1" @"$__MUL25X18"<A_REGS: i32 = 0, B_REGS: i32 = 0, C_REGS: i32 = 0, D_REGS: i32 = 0, PRE_SUM_REGS: i32 = 0, PRODUCT_REGS: i32 = 0, OUTPUT_REGS: i32 = 0, PRE_ADDER: none = "NONE", ADDEND: none = "CASCADE", CASCADE_SHIFT: i32 = 17, NEGATE: none = "NONE">({{.+}}CASCADE_IN: %product_0.0.CASCADE_OUT: i48
-// CHECK: hw.instance "product_0.2" @"$__MUL25X18"<A_REGS: i32 = 0, B_REGS: i32 = 0, C_REGS: i32 = 0, D_REGS: i32 = 0, PRE_SUM_REGS: i32 = 0, PRODUCT_REGS: i32 = 0, OUTPUT_REGS: i32 = 0, PRE_ADDER: none = "NONE", ADDEND: none = "CASCADE", CASCADE_SHIFT: i32 = 0, NEGATE: none = "NONE">({{.+}}CASCADE_IN: %product_0.1.CASCADE_OUT: i48
-// CHECK: [[LOW:%.+]] = comb.extract %product_0.0.Y from 0 : (i48) -> i17
-// CHECK: [[HIGH:%.+]] = comb.extract %product_0.2.Y from 0 : (i48) -> i15
+// CHECK: hw.instance "product_0.0" @"$mul_add"<A_REGS: i2 = 0, B_REGS: i2 = 0, C_REGS: i1 = false, D_REGS: i1 = false, PRE_SUM_REGS: i1 = false, PRODUCT_REGS: i1 = false, OUTPUT_REGS: i1 = false, PRE_ADDER: i2 = 0, ADDEND: i2 = 0, CASCADE_SHIFT: i1 = false, NEGATE: i2 = 0>
+// CHECK: hw.instance "product_0.1" @"$mul_add"<A_REGS: i2 = 0, B_REGS: i2 = 0, C_REGS: i1 = false, D_REGS: i1 = false, PRE_SUM_REGS: i1 = false, PRODUCT_REGS: i1 = false, OUTPUT_REGS: i1 = false, PRE_ADDER: i2 = 0, ADDEND: i2 = -1, CASCADE_SHIFT: i1 = true, NEGATE: i2 = 0>({{.+}}CASCADE_IN: %product_0.0.CASCADE_OUT: i48
+// CHECK: hw.instance "product_0.2" @"$mul_add"<A_REGS: i2 = 0, B_REGS: i2 = 0, C_REGS: i1 = false, D_REGS: i1 = false, PRE_SUM_REGS: i1 = false, PRODUCT_REGS: i1 = false, OUTPUT_REGS: i1 = false, PRE_ADDER: i2 = 0, ADDEND: i2 = -1, CASCADE_SHIFT: i1 = false, NEGATE: i2 = 0>({{.+}}CASCADE_IN: %product_0.1.CASCADE_OUT: i48
+// CHECK-DAG: [[LOW:%.+]] = comb.extract %product_0.0.Y from 0 : (i48) -> i17
+// CHECK-DAG: [[HIGH:%.+]] = comb.extract %product_0.2.Y from 0 : (i48) -> i15
 // CHECK: comb.concat [[HIGH]], [[LOW]] : i15, i17
 hw.module @cascade(in %a : i24, in %b : i32, out y : i32) {
   %c0_i8 = hw.constant 0 : i8
