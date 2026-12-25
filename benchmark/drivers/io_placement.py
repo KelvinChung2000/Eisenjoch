@@ -4,7 +4,7 @@ from itertools import product
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Sequence
 
     from eisenjoch import Context
 
@@ -55,9 +55,12 @@ def lock_to_clock_pads(ctx: Context, clocks: list[str]) -> list[str]:
     return [cell for cell in clocks if cell not in locked]
 
 
-def lock_to_perimeter(ctx: Context, cells: Iterable[str]) -> list[str]:
+def lock_to_perimeter(
+    ctx: Context, cells: Iterable[str], *, reserved: Sequence[IoBel] = ()
+) -> list[str]:
     """Take the free perimeter BELs in ring order and return the cells left over."""
-    bels = perimeter_bels(ctx.width, ctx.height)
+    ring = perimeter_bels(ctx.width, ctx.height)
+    bels = (bel for bel in ring if bel not in reserved)
     return [cell for cell in cells if not any(try_lock(ctx, cell, bel) for bel in bels)]
 
 
@@ -66,4 +69,8 @@ def lock_all_ios(ctx: Context) -> list[str]:
     cells = io_cells(ctx)
     clocks = [cell for cell in cells if is_clock(cell)]
     others = [cell for cell in cells if not is_clock(cell)]
-    return lock_to_perimeter(ctx, others + lock_to_clock_pads(ctx, clocks))
+    return lock_to_perimeter(
+        ctx,
+        others + lock_to_clock_pads(ctx, clocks),
+        reserved=CLOCK_PADS[: len(clocks)],
+    )
