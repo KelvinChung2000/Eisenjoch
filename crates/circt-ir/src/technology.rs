@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub(crate) use map_file::{MapFile, ModuleHeader};
-pub(crate) use timing::CellTiming;
+pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
 use crate::register_type::RegisterType;
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
@@ -55,6 +55,8 @@ pub enum TechnologyError {
     UnknownCell { cell: String },
     #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
     UnknownPort { cell: String, port: String },
+    #[error("Cell `{cell}` has no parameter `{parameter}`. Name one of the parameters in the cell file.")]
+    UnknownParameter { cell: String, parameter: String },
     #[error("Module `{module}` in {path:?} uses `{name}`, which the techmap engine does not support. Write the template without it.")]
     UnsupportedSpecial {
         path: PathBuf,

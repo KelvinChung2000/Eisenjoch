@@ -63,7 +63,7 @@ impl<'m> Logic<'m> {
                 continue;
             }
             let operands = operation.operands().into_iter().enumerate();
-            for ((operand, value), end) in operands.zip(boundaries.ends(operation)) {
+            for ((operand, value), end) in operands.zip(boundaries.ends(operation)?) {
                 let Some(Type::Integer { width }) = Type::of(api, value) else {
                     continue;
                 };

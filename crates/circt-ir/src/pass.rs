@@ -124,6 +124,8 @@ pub(crate) enum PassFailure {
         port: String,
         reference: String,
     },
+    #[error("The timing of cell `{cell}` depends on its parameter `{parameter}`, which an instance does not set. Set it.")]
+    TimingWithoutParameter { cell: String, parameter: String },
     #[error("Wire `{wire}` of template `{template}` depends on an input of the cell. Compute it from the parameters.")]
     VariableVerdict { template: String, wire: String },
     #[error("The templates for `{cell}` lead to new cells without end. Give the recursion in the map file an end.")]

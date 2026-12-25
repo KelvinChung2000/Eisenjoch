@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::{MapFile, TechnologyError};
+use super::{MapFile, ModuleHeader, TechnologyError};
+use crate::cell::Setting;
 use crate::target::Picoseconds;
 
 /// The delays of the cells that LUTs do not cover.
@@ -11,27 +12,72 @@ use crate::target::Picoseconds;
 pub(super) struct Timing {
     /// The delay of the net in front of a pin.
     net: Picoseconds,
-    cells: BTreeMap<String, CellTiming>,
+    cells: BTreeMap<String, CellEntry>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CellTiming {
+struct CellEntry {
     /// Where the numbers come from.
-    pub(crate) source: String,
+    source: String,
     /// The inputs whose net has no delay.
     #[serde(default)]
     dedicated: Vec<String>,
+    #[serde(default)]
+    clock_to: BTreeMap<String, Picoseconds>,
+    #[serde(default)]
+    setup: BTreeMap<String, Picoseconds>,
+    #[serde(default)]
+    paths: BTreeMap<Pin, BTreeMap<String, Delays>>,
+    /// Delays that only some parameters have.
+    #[serde(default)]
+    cases: Vec<Case>,
+}
+
+/// The delays of a cell with one of the given values for each parameter. All cells
+/// have a case without parameters.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    when: BTreeMap<String, Vec<Value>>,
     /// The time from the clock edge to each output.
     #[serde(default)]
     clock_to: BTreeMap<String, Picoseconds>,
     /// The time that an input needs before the clock edge.
     #[serde(default)]
     setup: BTreeMap<String, Picoseconds>,
-    /// The delays from an input to an output, one for each bit of the output. Fewer
-    /// delays belong to the highest bits. They include the net in front of the input.
+    /// The delays from an input to an output. They include the net in front of the input.
     #[serde(default)]
-    paths: BTreeMap<Pin, BTreeMap<String, Vec<Picoseconds>>>,
+    paths: BTreeMap<Pin, BTreeMap<String, Delays>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Value {
+    Integer(u64),
+    Text(String),
+}
+
+/// The delays of a path to the bits of an output.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Delays {
+    Same(Picoseconds),
+    /// Fewer delays than bits belong to the highest bits.
+    ByBit(Vec<Picoseconds>),
+}
+
+#[derive(Debug)]
+pub(crate) struct CellTiming {
+    pub(crate) source: String,
+    cases: Vec<Case>,
+}
+
+/// The delays of a cell with known parameters. The longest one counts where several
+/// cases have a delay for a pin.
+pub(crate) struct CellDelays<'t> {
+    pub(crate) source: &'t str,
+    cases: Vec<&'t Case>,
 }
 
 /// A port, or one bit of it.
@@ -68,56 +114,143 @@ impl TryFrom<String> for Pin {
 }
 
 impl Timing {
-    /// Adds the nets to the paths, after a check that the cells have the pins.
+    /// Adds the nets to the paths, after a check that the cells have the pins and the
+    /// parameters.
     pub(super) fn of_cells(
-        mut self,
+        self,
         cells: &MapFile,
     ) -> Result<BTreeMap<String, CellTiming>, TechnologyError> {
-        for (name, timing) in &mut self.cells {
-            let cell = cells.modules.iter().find(|cell| cell.name == *name);
+        let net = self.net;
+        let entries = self.cells.into_iter();
+        let timings = entries.map(|(name, entry)| {
+            let cell = cells.modules.iter().find(|cell| cell.name == name);
             let cell = cell.ok_or_else(|| TechnologyError::UnknownCell { cell: name.clone() })?;
-            if let Some(port) = timing.ports().find(|port| cell.port(port).is_none()) {
-                return Err(TechnologyError::UnknownPort {
-                    cell: name.clone(),
-                    port: port.to_owned(),
-                });
-            }
-            for (input, outputs) in &mut timing.paths {
-                if !timing.dedicated.contains(&input.port) {
-                    let delays = outputs.values_mut().flatten();
-                    delays.for_each(|delay| *delay = *delay + self.net);
-                }
+            Ok((name, entry.of_cell(cell, net)?))
+        });
+        timings.collect()
+    }
+}
+
+impl CellEntry {
+    fn of_cell(self, cell: &ModuleHeader, net: Picoseconds) -> Result<CellTiming, TechnologyError> {
+        let mut cases = self.cases;
+        cases.push(Case {
+            when: BTreeMap::new(),
+            clock_to: self.clock_to,
+            setup: self.setup,
+            paths: self.paths,
+        });
+        check_names(&cases, &self.dedicated, cell)?;
+        for (input, outputs) in cases.iter_mut().flat_map(|case| &mut case.paths) {
+            if !self.dedicated.contains(&input.port) {
+                outputs.values_mut().for_each(|delays| delays.add(net));
             }
         }
-        Ok(self.cells)
+        Ok(CellTiming {
+            source: self.source,
+            cases,
+        })
+    }
+}
+
+fn check_names(
+    cases: &[Case],
+    dedicated: &[String],
+    cell: &ModuleHeader,
+) -> Result<(), TechnologyError> {
+    let ports = cases.iter().flat_map(Case::ports);
+    let mut ports = ports.chain(dedicated.iter().map(String::as_str));
+    if let Some(port) = ports.find(|port| cell.port(port).is_none()) {
+        return Err(TechnologyError::UnknownPort {
+            cell: cell.name.clone(),
+            port: port.to_owned(),
+        });
+    }
+    let mut parameters = cases.iter().flat_map(|case| case.when.keys());
+    if let Some(parameter) = parameters.find(|name| !cell.parameters.contains(name)) {
+        return Err(TechnologyError::UnknownParameter {
+            cell: cell.name.clone(),
+            parameter: parameter.clone(),
+        });
+    }
+    Ok(())
+}
+
+impl Case {
+    fn ports(&self) -> impl Iterator<Item = &str> {
+        let outputs = self.paths.values().flat_map(BTreeMap::keys);
+        let ports = self.clock_to.keys().chain(self.setup.keys()).chain(outputs);
+        let inputs = self.paths.keys().map(|input| &input.port);
+        ports.chain(inputs).map(String::as_str)
+    }
+}
+
+impl Value {
+    fn is(&self, setting: &Setting) -> bool {
+        match (self, setting) {
+            (Self::Integer(value), Setting::Integer(constant)) => {
+                constant.value() == (*value).into()
+            }
+            (Self::Text(value), Setting::Text(text)) => value == text,
+            _ => false,
+        }
+    }
+}
+
+impl Delays {
+    fn add(&mut self, net: Picoseconds) {
+        let delays = match self {
+            Self::Same(delay) => std::slice::from_mut(delay),
+            Self::ByBit(delays) => delays,
+        };
+        for delay in delays {
+            *delay = *delay + net;
+        }
     }
 }
 
 impl CellTiming {
-    fn ports(&self) -> impl Iterator<Item = &str> {
-        let outputs = self.paths.values().flat_map(BTreeMap::keys);
-        let ports = self.dedicated.iter().chain(self.clock_to.keys());
-        let ports = ports.chain(self.setup.keys()).chain(outputs);
-        let inputs = self.paths.keys().map(|input| &input.port);
-        ports.chain(inputs).map(String::as_str)
+    /// The delays with these parameters, or the name of a parameter that is not set.
+    pub(crate) fn with(&self, parameters: &[(String, Setting)]) -> Result<CellDelays<'_>, &str> {
+        let mut cases = Vec::new();
+        for case in &self.cases {
+            let mut holds = true;
+            for (name, values) in &case.when {
+                let setting = parameters.iter().find(|(parameter, _)| parameter == name);
+                let (_, setting) = setting.ok_or(name.as_str())?;
+                holds &= values.iter().any(|value| value.is(setting));
+            }
+            if holds {
+                cases.push(case);
+            }
+        }
+        Ok(CellDelays {
+            source: &self.source,
+            cases,
+        })
     }
+}
 
+impl<'t> CellDelays<'t> {
     pub(crate) fn clock_to(&self, output: &str) -> Picoseconds {
-        self.clock_to.get(output).copied().unwrap_or_default()
+        let delays = self
+            .cases
+            .iter()
+            .filter_map(|case| case.clock_to.get(output));
+        delays.copied().max().unwrap_or_default()
     }
 
     pub(crate) fn setup(&self, input: &str) -> Picoseconds {
-        self.setup.get(input).copied().unwrap_or_default()
+        let delays = self.cases.iter().filter_map(|case| case.setup.get(input));
+        delays.copied().max().unwrap_or_default()
     }
 
-    /// The inputs that have a path to `output`, with the delays to its highest bits.
+    /// The inputs that have a path to `output`.
     pub(crate) fn paths_to<'a>(
         &'a self,
         output: &'a str,
-    ) -> impl Iterator<Item = (&'a Pin, &'a [Picoseconds])> {
-        self.paths.iter().filter_map(move |(input, outputs)| {
-            let delays = outputs.get(output)?;
-            Some((input, delays.as_slice()))
-        })
+    ) -> impl Iterator<Item = (&'t Pin, &'t Delays)> + 'a {
+        let paths = self.cases.iter().flat_map(|case| &case.paths);
+        paths.filter_map(move |(input, outputs)| Some((input, outputs.get(output)?)))
     }
 }

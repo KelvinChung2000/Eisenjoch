@@ -8,7 +8,7 @@ use crate::logic::End;
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::{Delay, Picoseconds, TargetCosts};
-use crate::technology::{CellTiming, Technology};
+use crate::technology::{CellDelays, Delays, Technology};
 use crate::view::HwModule;
 
 /// The timing of the ops that LUTs do not cover. A multiplication uses DSPs if it
@@ -58,16 +58,29 @@ impl<'c, 'm> Boundaries<'c, 'm> {
         }
     }
 
-    fn cell(&self, instance: Operation<'m>) -> Option<(Cell<'m>, &'c CellTiming)> {
-        let cell = self.declarations.cell(instance)?;
-        let timing = self.technology.timing(&cell.module)?;
-        Some((cell, timing))
+    fn cell(
+        &self,
+        instance: Operation<'m>,
+    ) -> Result<Option<(Cell<'m>, CellDelays<'c>)>, PassFailure> {
+        let Some(cell) = self.declarations.cell(instance) else {
+            return Ok(None);
+        };
+        let Some(timing) = self.technology.timing(&cell.module) else {
+            return Ok(None);
+        };
+        let delays = timing.with(&cell.parameters).map_err(|parameter| {
+            PassFailure::TimingWithoutParameter {
+                cell: cell.module.clone(),
+                parameter: parameter.to_owned(),
+            }
+        })?;
+        Ok(Some((cell, delays)))
     }
 
     /// The end of the paths into each operand of `reader`.
-    pub(crate) fn ends(&self, reader: Operation<'m>) -> Vec<End> {
+    pub(crate) fn ends(&self, reader: Operation<'m>) -> Result<Vec<End>, PassFailure> {
         let mut ends = vec![End::default(); reader.operands().len()];
-        if let Some((cell, timing)) = self.cell(reader) {
+        if let Some((cell, timing)) = self.cell(reader)? {
             for (end, (port, _)) in ends.iter_mut().zip(&cell.inputs) {
                 end.setup = timing.setup(port);
             }
@@ -75,7 +88,7 @@ impl<'c, 'm> Boundaries<'c, 'm> {
         if let Some(data) = ends.first_mut() {
             data.absorbed = self.absorbed(reader);
         }
-        ends
+        Ok(ends)
     }
 
     /// What a DSP saves on the path to the data of a register that it takes in.
@@ -94,13 +107,16 @@ impl<'c, 'm> Boundaries<'c, 'm> {
 
     pub(crate) fn settling(&self, value: Value<'m>) -> Result<Settling<'m>, PassFailure> {
         let source = value.defining_operation(self.graph.api);
-        let cell = source.and_then(|source| Some((source, self.cell(source)?)));
-        Ok(match cell {
+        let cell = source
+            .map(|source| self.cell(source))
+            .transpose()?
+            .flatten();
+        Ok(match source.zip(cell) {
             Some((source, (cell, timing))) => {
                 let mut outputs = source.results().into_iter().zip(&cell.outputs);
                 let output = outputs.find(|(result, _)| *result == value);
                 let (_, (port, width)) = output.expect("the op has the result");
-                Settling::ByBit(cell_bits(self.graph.api, &cell, timing, port, *width)?)
+                Settling::ByBit(cell_bits(self.graph.api, &cell, &timing, port, *width)?)
             }
             None => self.settling_as_a_word(value),
         })
@@ -138,7 +154,7 @@ impl<'c, 'm> Boundaries<'c, 'm> {
 fn cell_bits<'m>(
     api: &'static Api,
     cell: &Cell<'m>,
-    timing: &CellTiming,
+    timing: &CellDelays<'_>,
     output: &str,
     width: u32,
 ) -> Result<Vec<CellBit<'m>>, PassFailure> {
@@ -148,7 +164,7 @@ fn cell_bits<'m>(
     let misfit = |port: &str| PassFailure::TimingWithoutBit {
         cell: cell.module.clone(),
         port: port.to_owned(),
-        reference: timing.source.clone(),
+        reference: timing.source.to_owned(),
     };
     for (pin, delays) in timing.paths_to(output) {
         let mut inputs = cell.inputs.iter();
@@ -163,6 +179,10 @@ fn cell_bits<'m>(
         if indices.end > input_width {
             return Err(misfit(&pin.port));
         }
+        let delays = match delays {
+            Delays::Same(delay) => &vec![*delay; bits.len()],
+            Delays::ByBit(delays) => delays,
+        };
         let first = bits.len().checked_sub(delays.len());
         let first = first.ok_or_else(|| misfit(output))?;
         for (bit, delay) in bits[first..].iter_mut().zip(delays) {

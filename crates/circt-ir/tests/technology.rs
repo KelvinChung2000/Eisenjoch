@@ -85,6 +85,11 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "",
     "`BUF` has no port `Q`"
 )]
+#[case::timed_parameter(
+    "timing = { net = 1, cells.BUF = { source = \"\", cases = [{ when = { DEPTH = [1] } }] } }",
+    "",
+    "`BUF` has no parameter `DEPTH`"
+)]
 #[case::delays_without_source(
     "timing = { net = 1, cells.BUF = { paths.I.O = [1] } }",
     "",

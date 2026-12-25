@@ -123,7 +123,7 @@ no change in Rust. The manifest has these entries:
 | `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `carry_chain` | `luts_per_bit`, the LUTs that a bit of a chain takes besides those of its operands. |
-| `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has a delay for each bit of the output, and fewer delays belong to the highest bits. The net is added to each path, but not for an input in `dedicated`. |
+| `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
 | `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
