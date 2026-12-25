@@ -55,7 +55,7 @@ pub const MAPPING_PIPELINE: &str = concat!(
     word_level!(),
     ",remove-unused-state,map-memories,map-memories-to-registers",
     ",constant-registers,canonicalize,cse,remove-unused-state,canonicalize,cse",
-    ",techmap{map=memories},canonicalize,cse",
+    ",techmap{map=cells},canonicalize,cse",
     ",map-cells,constant-registers,remove-unused-state,canonicalize,cse",
     ",techmap{map=cells},canonicalize,cse",
     ",map-shift-registers,remove-unused-state,canonicalize,cse",

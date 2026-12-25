@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use circt_ir::{Technology, TechnologyError};
 use rstest::rstest;
@@ -122,63 +122,5 @@ fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected:
 fn assert_faulty_luts(luts: &str, expected: &str) {
     let manifest = format!("cells = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
     let error = load(&manifest, "").unwrap_err().to_string();
-    assert!(error.contains(expected), "{error}");
-}
-
-const MEMORY_COSTS: &str = "[memories.costs]
-register_bit = 1.0
-mux_bit = 0.5
-write_select = 0.5
-emulation = 2.0";
-
-fn load_memories(library: &Path) -> Result<Technology, TechnologyError> {
-    let manifest = format!(
-        "cells = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n[memories]\nlibraries = [{library:?}]\n{MEMORY_COSTS}"
-    );
-    load(&manifest, "")
-}
-
-#[rstest]
-fn a_memory_library_of_yosys_is_accepted(
-    #[files("tests/memory_libraries/*.txt")]
-    #[files("tests/technologies/ice40/*.txt")]
-    library: PathBuf,
-) {
-    load_memories(&library).unwrap();
-}
-
-#[rstest]
-#[case::property("color red;", "ram.txt:3: `color` is not a supported ram property")]
-#[case::port_property(
-    "port ar \"A\" { color; }",
-    "ram.txt:3: `color` is not a supported port property"
-)]
-#[case::value("init random;", "ram.txt:3: `init` does not support `random`")]
-#[case::end("cost 3", "ram.txt:4: `cost` does not take `abits` here")]
-#[case::number("cost low;", "ram.txt:3: `cost` needs a number")]
-#[case::read_port("port ar \"A\" { clock posedge; }", "`clock` needs a clocked port")]
-#[case::clock("port sr \"A\" { }", "ram.txt:3: `clock` is missing")]
-#[case::size(
-    "option \"A\" 1 forbid;",
-    "ram.txt:2: No option of `$__RAM_` has a size"
-)]
-#[case::twice("abits 5;", "ram.txt:4: `abits` is set twice")]
-#[case::byte("byte 3;", "ram.txt:3: `byte` 3 does not divide the widths")]
-#[case::group(
-    "port sw \"A\" { clock posedge; wrtrans \"X\" new; }",
-    "names the port \"X\""
-)]
-#[case::reset_gate(
-    "port sr \"A\" { clock posedge; rdsrst zero gated_rden; }",
-    "Add `rden`"
-)]
-fn a_faulty_memory_library_is_an_error(#[case] property: &str, #[case] expected: &str) {
-    let directory = tempfile::tempdir().unwrap();
-    let library = directory.path().join("ram.txt");
-    let text = format!(
-        "# A memory\nram block $__RAM_ {{\n{property}\nabits 4;\nwidths 4 8 global;\nport ar \"R\" {{ }}\n}}\n"
-    );
-    fs::write(&library, text).unwrap();
-    let error = load_memories(&library).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }

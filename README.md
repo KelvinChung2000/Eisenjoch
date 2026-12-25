@@ -124,8 +124,8 @@ no change in Rust. The manifest has these entries:
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
-| `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
-| `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
+| `memories.cells.<name>` | Optional. A memory cell that `cells/<name>.v` describes. The `shapes` list the `cost` of a cell for each set of `parameters`, and the `scaled` part of it that falls with the unused data bits. `option_costs` adds to the cost while an option is not zero. |
+| `memories.costs` | The cost of logic in the unit of the `shapes`: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
 | `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. The area leaves out the logic in front of the cell, so it is 0 for a carry chain that lies beside the LUTs. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
@@ -139,7 +139,7 @@ cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
 
 The steps are `MAPPING_PIPELINE` in Rust, and `--passes` replaces them.
 
-`map-memories` takes the cheapest cell of the libraries, absorbs the registers at
+`map-memories` takes the cheapest cell under `memories.cells`, absorbs the registers at
 its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
@@ -208,7 +208,45 @@ endmodule
 ```
 
 A description consists of registers, latches, `+`, `-`, `*` and `?:`. The clock, the enable and
-the reset of a register are bits of ports. Memories stay under `memories`.
+the reset of a register are bits of ports.
+Memories have a form of their own, see below.
+
+### Describe a memory cell
+
+A cell under `memories.cells` has the same two files. Its module holds one array of
+words, and the pass finds the ports, the enables, the resets and the options in it:
+
+```verilog
+module \$ram_256x16 (
+	input [15:0] UNKNOWN,
+	input WRITE_FIRST,
+	input CLK, EN, RST,
+	input [1:0] WE,
+	input [7:0] ADDR,
+	input [15:0] WD, RESET,
+	output reg [15:0] RD
+);
+	reg [15:0] words [0:255];
+	always @(posedge CLK) if (EN) begin
+		for (int i = 0; i < 2; i = i + 1)
+			if (WE[i]) words[ADDR][i * 8 +: 8] <= WD[i * 8 +: 8];
+		if (RST) RD <= RESET;
+		else if (!WE) RD <= words[ADDR];
+		else RD <= WRITE_FIRST && &WE ? WD : UNKNOWN;
+	end
+endmodule
+```
+
+The headers have two more meanings than those of other cells:
+
+| Description | Map file | Meaning |
+| --- | --- | --- |
+| Input as wide as a word | Parameter | The value that a reset loads, here `RESET`. |
+| Input | None | A value that nobody knows, here `UNKNOWN`. It may only reach an output, and shows where the cell promises nothing. |
+
+A parameter that is no shape gives the start value of an output register. Each port has
+an address, enables and options of its own, and all ports of a shape have one width.
+The words have no `initial` contents. An output has at most one register.
 
 ## Place and route a FABulous project
 

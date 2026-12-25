@@ -2,7 +2,7 @@
 
 // CHECK-LABEL: hw.module @read_first(
 // CHECK-NOT: seq.firreg
-// CHECK: hw.instance "m.0.0" @"$__XILINX_BLOCKRAM_SDP_"<OPTION_MODE: none = "HALF", OPTION_WRITE_MODE: none = "READ_FIRST",{{.+}}PORT_R_CLK_EN: %re: i1
+// CHECK: hw.instance "m.0.0" @"$block_ram_simple_dual"<SIZE: i32 = 14, WIDTH: i32 = 36, READ_FIRST: i32 = 1,{{.+}}EN_R: %re: i1
 hw.module @read_first(in %clk : !seq.clock, in %w : i9, in %r : i9, in %d : i36, in %we : i1, in %re : i1, out q : i36) {
   %m = seq.firmem 0, 1, old, port_order : <512 x 36>
   %0 = seq.firmem.read_port %m[%r], clock %clk : <512 x 36>
@@ -14,7 +14,7 @@ hw.module @read_first(in %clk : !seq.clock, in %w : i9, in %r : i9, in %d : i36,
 
 // CHECK-LABEL: hw.module @write_first(
 // CHECK-NOT: seq.firreg
-// CHECK: hw.instance "m.0.0" @"$__XILINX_BLOCKRAM_TDP_"<{{.+}}PORT_A_OPTION_WRITE_MODE: none = "WRITE_FIRST",{{.+}}PORT_A_WR_DATA: %d: i18
+// CHECK: hw.instance "m.0.0" @"$block_ram"<SIZE: i32 = 14, WIDTH: i32 = 18, WRITE_MODE_A: i32 = 1,{{.+}}WD_A: %d: i18
 hw.module @write_first(in %clk : !seq.clock, in %a : i10, in %d : i18, in %we : i1, out q : i18) {
   %m = seq.firmem 0, 1, old, port_order : <1024 x 18>
   %0 = seq.firmem.read_port %m[%a], clock %clk : <1024 x 18>
@@ -26,7 +26,7 @@ hw.module @write_first(in %clk : !seq.clock, in %a : i10, in %d : i18, in %we : 
 
 // CHECK-LABEL: hw.module @no_change(
 // CHECK-NOT: seq.firreg
-// CHECK: hw.instance "m.0.0" @"$__XILINX_BLOCKRAM_TDP_"<{{.+}}PORT_A_OPTION_WRITE_MODE: none = "NO_CHANGE",{{.+}}PORT_A_CLK_EN: %true: i1
+// CHECK: hw.instance "m.0.0" @"$block_ram"<{{.+}}WRITE_MODE_A: i32 = 0,{{.+}}EN_A: %true: i1
 hw.module @no_change(in %clk : !seq.clock, in %a : i10, in %d : i18, in %we : i1, out q : i18) {
   %m = seq.firmem 0, 1, old, port_order : <1024 x 18>
   %0 = seq.firmem.read_port %m[%a], clock %clk : <1024 x 18>
@@ -55,7 +55,7 @@ hw.module @address_register(in %clk : !seq.clock, in %w : i10, in %r : i10, in %
 // CHECK: [[WRITE:%.+]] = seq.from_clock %c
 // CHECK: [[READ:%.+]] = seq.from_clock %e
 // CHECK-NOT: seq.firreg
-// CHECK: hw.instance "m.0.0" @"$__XILINX_BLOCKRAM_TDP_"<{{.+}}PORT_A_CLK: [[WRITE]]: i1,{{.+}}PORT_B_CLK: [[READ]]: i1,
+// CHECK: hw.instance "m.0.0" @"$block_ram"<{{.+}}CLK_A: [[WRITE]]: i1,{{.+}}CLK_B: [[READ]]: i1,
 hw.module @two_clocks(in %c : !seq.clock, in %e : !seq.clock, in %w : i10, in %r : i10, in %d : i18, in %we : i1, out q : i18) {
   %m = seq.firmem 0, 1, old, port_order : <1024 x 18>
   %0 = seq.firmem.read_port %m[%r], clock %e : <1024 x 18>
@@ -66,7 +66,7 @@ hw.module @two_clocks(in %c : !seq.clock, in %e : !seq.clock, in %w : i10, in %r
 
 // CHECK-LABEL: hw.module @reset_and_start(
 // CHECK-NOT: seq.firreg
-// CHECK: hw.instance "m.0.0" @"$__XILINX_BLOCKRAM_TDP_"<{{.+}}PORT_B_RD_SRST_VALUE: i18 = 5, PORT_B_RD_INIT_VALUE: i18 = 3>({{.+}}PORT_B_RD_SRST: %s: i1
+// CHECK: hw.instance "m.0.0" @"$block_ram"<{{.+}}RESET_B: i18 = 5, START_B: i18 = 3>({{.+}}RST_B: %s: i1
 hw.module @reset_and_start(in %clk : !seq.clock, in %w : i10, in %r : i10, in %d : i18, in %we : i1, in %s : i1, out q : i18) {
   %c5 = hw.constant 5 : i18
   %m = seq.firmem 0, 1, old, port_order : <1024 x 18>
@@ -77,8 +77,8 @@ hw.module @reset_and_start(in %clk : !seq.clock, in %w : i10, in %r : i10, in %d
 }
 
 // CHECK-LABEL: hw.module @register_with_another_use(
-// CHECK-NOT: BLOCKRAM
-// CHECK: hw.instance "m.0.0" @"$__XILINX_LUTRAM_
+// CHECK-NOT: $block_ram
+// CHECK: hw.instance "m.0.0" @"$lut_ram_
 // CHECK: %q = seq.firreg
 hw.module @register_with_another_use(in %clk : !seq.clock, in %w : i10, in %r : i10, in %d : i18, in %we : i1, out q : i18, out p : i18) {
   %m = seq.firmem 0, 1, old, port_order : <1024 x 18>

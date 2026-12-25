@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/fabulous --passes=map-memories,techmap{map=memories},canonicalize %s | FileCheck %s
+// RUN: opt --technology=technologies/fabulous --passes=map-memories,techmap{map=cells},canonicalize %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @asynchronous(
 // CHECK: hw.instance "m.0.0" @RegFile_32x4<AD_reg: i1 = false, BD_reg: i1 = false>(D0: {{%.+}}: i1,{{.+}}W_en: %we: i1,

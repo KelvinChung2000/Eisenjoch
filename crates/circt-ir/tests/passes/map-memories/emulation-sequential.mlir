@@ -8,7 +8,8 @@
 // CHECK: [[HIT:%.+]] = comb.and {{(bin )?}}[[ENABLE]], [[MEETS]] : i1
 // CHECK: [[SHOWS:%.+]] = seq.firreg [[HIT]] clock %clk : i1
 // CHECK: [[NEW:%.+]] = seq.firreg [[DATA]] clock %clk : i16
-// CHECK: hw.instance "m.0.0" @"$__ICE40_RAM4K_"<{{.+}}PORT_W_WR_DATA: [[DATA]]: i16, PORT_W_WR_EN: [[ENABLE]]: i1
+// CHECK: [[LANES:%.+]] = comb.replicate [[ENABLE]] : (i1) -> i16
+// CHECK: hw.instance "m.0.0" @"$block_ram"<{{.+}}WD: [[DATA]]: i16, WE: [[LANES]]: i16
 // CHECK: comb.mux {{(bin )?}}[[SHOWS]], [[NEW]], {{%.+}} : i16
 hw.module @old_data(in %clk : !seq.clock, in %w : i8, in %r : i8, in %d : i16, in %we : i1, out q : i16) {
   %m = seq.firmem 0, 1, old, port_order : <256 x 16>

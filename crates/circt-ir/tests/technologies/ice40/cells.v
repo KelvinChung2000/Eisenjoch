@@ -39,3 +39,5 @@
 (* blackbox *) module SB_DFFNSS (output Q, input C, S, D); endmodule
 (* blackbox *) module SB_DFFNESR (output Q, input C, E, R, D); endmodule
 (* blackbox *) module SB_DFFNESS (output Q, input C, E, S, D); endmodule
+(* blackbox *) module SB_RAM40_4K #(parameter WRITE_MODE = 0, READ_MODE = 0) (output [15:0] RDATA, input RCLK, RCLKE, RE, input [10:0] RADDR, input WCLK, WCLKE, WE, input [10:0] WADDR, input [15:0] MASK, WDATA); endmodule
+(* blackbox *) module SB_SPRAM256KA (input [13:0] ADDRESS, input [15:0] DATAIN, input [3:0] MASKWREN, input WREN, CHIPSELECT, CLOCK, STANDBY, SLEEP, POWEROFF, output [15:0] DATAOUT); endmodule

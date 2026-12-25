@@ -4,15 +4,12 @@ use num_bigint::BigUint;
 
 use super::model::{address_bit, bits_of, MemoryModel, Targets, Word, Write, ALWAYS, NEVER};
 use super::registers::{OutputLogic, Surroundings};
-use super::search::{pin_level, Plan, PortChoice};
+use super::search::{pin_level, Emulation, Plan, PortChoice};
 use crate::cell::{Cell, Declarations, Setting};
+use crate::description::memory::{PortPins, PortVariant, ReadDuringWrite};
 use crate::operation::Value;
 use crate::passes::nets::Nets;
-use crate::passes::pins::Literal;
 use crate::rewrite::Rewriter;
-use crate::technology::memory_library::{
-    ClockEdge, OptionValue, Options, PortVariant, ReadDuringWrite, ResetValue, WidthMode,
-};
 use crate::view::{Constant, ResetKind};
 use crate::wiring::Bit;
 
@@ -53,17 +50,6 @@ fn bits(width: usize, is_set: impl Fn(usize) -> bool) -> Setting {
         value
     });
     Setting::Integer(Constant::new(width as u32, &value))
-}
-
-fn options(prefix: &str, options: &Options) -> impl Iterator<Item = (String, Setting)> {
-    let names = options.iter().map(move |(name, value)| {
-        let value = match value {
-            OptionValue::Integer(value) => integer(*value),
-            OptionValue::Text(text) => Setting::Text(text.clone()),
-        };
-        (format!("{prefix}OPTION_{name}"), value)
-    });
-    names.collect::<Vec<_>>().into_iter()
 }
 
 impl<'m> Builder<'_, '_, 'm> {
@@ -168,7 +154,7 @@ impl<'m> Builder<'_, '_, 'm> {
     /// The address bits that select a row of cells.
     fn row_address(&self, address: &[Bit<'m>]) -> Word<'m> {
         let geometry = &self.plan.geometry;
-        let low = self.plan.cell.address_bits as usize - geometry.step;
+        let low = self.plan.shape.address_bits as usize;
         let count = geometry.rows.next_power_of_two().trailing_zeros() as usize;
         (low..low + count)
             .map(|at| address_bit(address, at))
@@ -222,7 +208,7 @@ impl<'m> Builder<'_, '_, 'm> {
 
     /// What uses each port of each group, for each copy. Every copy takes the writes.
     fn uses(&self) -> Vec<Vec<Vec<Use>>> {
-        let groups = &self.plan.cell.port_groups;
+        let groups = &self.plan.cell.groups;
         let mut copies = vec![vec![Vec::new(); groups.len()]; self.plan.copies];
         for (write, plan) in self.plan.writes.iter().enumerate() {
             for (copy, uses) in copies.iter_mut().enumerate() {
@@ -236,7 +222,7 @@ impl<'m> Builder<'_, '_, 'm> {
             if plan.shares.is_some() {
                 continue;
             }
-            let size = groups[plan.port.group].names.len();
+            let size = groups[plan.port.group].ports.len();
             let mut free = copies.iter_mut().map(|uses| &mut uses[plan.port.group]);
             let free = free.find(|uses| uses.len() < size);
             free.expect("a plan has enough copies").push(Use {
@@ -255,31 +241,31 @@ impl<'m> Builder<'_, '_, 'm> {
         enables: &[Vec<Word<'m>>],
         logic: &[Option<OutputLogic<'m>>],
     ) -> Column<'m> {
-        let library = self.plan.cell;
+        let plan = self.plan;
+        let shape = plan.shape.parameters.iter();
         let mut made = Column {
             cell: Cell {
-                module: library.name.clone(),
+                module: plan.cell.name.clone(),
                 inputs: Vec::new(),
                 outputs: Vec::new(),
-                parameters: options("", &library.options).collect(),
+                parameters: shape
+                    .map(|(name, value)| (name.clone(), integer(*value)))
+                    .collect(),
             },
             reads: Vec::new(),
         };
-        self.size_parameters(column, &mut made.cell);
-        for (clock, level) in library.shared_clocks.iter().zip(&self.plan.shared_clocks) {
-            let pin = format!("CLK_{}", clock.name);
-            let level = level.map(|level| (level, clock.any_edge));
-            let polarity = self.clock_pin(&mut made.cell, pin.clone(), level);
-            if clock.any_edge {
-                made.cell.parameters.push((format!("{pin}_POL"), polarity));
-            }
-        }
-        for (at, group) in library.port_groups.iter().enumerate() {
-            for (index, name) in group.names.iter().enumerate() {
-                let used = uses[at].get(index).copied();
-                let own = used.unwrap_or_default();
+        for (at, group) in plan.cell.groups.iter().enumerate() {
+            for (index, pins) in group.ports.iter().enumerate() {
+                let own = uses[at].get(index).copied().unwrap_or_default();
+                let choice = match (own.write, own.read) {
+                    (Some(write), _) => plan.writes[write].port,
+                    (None, Some(read)) => plan.reads[read].port,
+                    (None, None) => PortChoice::unused(plan.cell, at),
+                };
+                let (_, variant) = choice.of(plan.cell);
                 let mut port = PortBuilder {
-                    prefix: format!("PORT_{name}_"),
+                    pins,
+                    variant,
                     column,
                     writes,
                     enables,
@@ -287,80 +273,17 @@ impl<'m> Builder<'_, '_, 'm> {
                     own,
                     made: &mut made,
                 };
-                if group.optional {
-                    port.parameter("USED", integer(used.is_some().into()));
-                }
-                if group.optional_write {
-                    port.parameter("RD_USED", integer(own.read.is_some().into()));
-                    port.parameter("WR_USED", integer(own.write.is_some().into()));
-                }
-                port.connect(self, at);
+                port.connect(self);
             }
         }
         made
     }
-
-    fn size_parameters(&self, column: usize, cell: &mut Cell<'m>) {
-        let library = self.plan.cell;
-        let geometry = &self.plan.geometry;
-        let steps = &library.widths.steps;
-        let mut add = |name: &str, setting| cell.parameters.push((name.to_owned(), setting));
-        if library.widths.mode == WidthMode::Global {
-            add("WIDTH", integer(steps[geometry.step]));
-        }
-        let widest = steps[steps.len() - 1] as usize;
-        if library.scaled_cost != 0.0 {
-            let used = self.used_bits(column);
-            add("BITS_USED", bits(widest, |bit| used.contains(&bit)));
-        }
-        if library.has_contents {
-            let words = 1 << (library.address_bits as usize + 1 - steps.len());
-            add("INIT", bits(words * widest, |_| false));
-        }
-    }
-
-    /// The bits of the widest word of a cell that hold a lane. A wide word consists of
-    /// the narrow ones at neighbouring addresses.
-    fn used_bits(&self, column: usize) -> Vec<usize> {
-        let geometry = &self.plan.geometry;
-        let steps = &self.plan.cell.widths.steps;
-        let address_bits = self.memory.depth.next_power_of_two().trailing_zeros() as usize;
-        let wider = &steps[geometry.step..steps.len() - 1];
-        let wider = &wider[..wider.len().min(address_bits)];
-        let mut starts = vec![0];
-        for offset in wider {
-            let upper: Vec<_> = starts
-                .iter()
-                .map(|start| start + *offset as usize)
-                .collect();
-            starts.extend(upper);
-        }
-        let unit = 0..steps[geometry.step] as usize;
-        let used = unit.filter(|bit| geometry.source(column, *bit).is_some());
-        used.flat_map(|bit| starts.iter().map(move |start| start + bit))
-            .collect()
-    }
-
-    /// Connects a clock pin. An unused pin is low.
-    fn clock_pin(
-        &mut self,
-        cell: &mut Cell<'m>,
-        name: String,
-        level: Option<(Literal<'m>, bool)>,
-    ) -> Setting {
-        let (net, rises) = match level {
-            None => (self.nets.bit(self.rewriter, NEVER), true),
-            Some((level, true)) => (self.nets.bit(self.rewriter, level.bit), level.active),
-            Some((level, false)) => (self.nets.literal(self.rewriter, level), true),
-        };
-        cell.inputs.push((name, net));
-        integer(rises.into())
-    }
 }
 
 /// Puts a read or a write on one port of a cell.
-struct PortBuilder<'b, 'm> {
-    prefix: String,
+struct PortBuilder<'b, 't, 'm> {
+    pins: &'t PortPins,
+    variant: &'t PortVariant,
     column: usize,
     writes: &'b [Write<'m>],
     enables: &'b [Vec<Word<'m>>],
@@ -369,88 +292,63 @@ struct PortBuilder<'b, 'm> {
     made: &'b mut Column<'m>,
 }
 
-impl<'m> PortBuilder<'_, 'm> {
+impl<'m> PortBuilder<'_, '_, 'm> {
     fn parameter(&mut self, name: &str, setting: Setting) {
-        let name = format!("{}{name}", self.prefix);
-        self.made.cell.parameters.push((name, setting));
+        let parameters = &mut self.made.cell.parameters;
+        parameters.push((name.to_owned(), setting));
     }
 
     fn input(&mut self, name: &str, net: Value<'m>) {
-        self.made
-            .cell
-            .inputs
-            .push((format!("{}{name}", self.prefix), net));
+        self.made.cell.inputs.push((name.to_owned(), net));
     }
 
-    fn connect(&mut self, builder: &mut Builder<'_, '_, 'm>, group: usize) {
-        let plan = builder.plan;
-        let choice = match (self.own.write, self.own.read) {
-            (Some(write), _) => plan.writes[write].port,
-            (None, Some(read)) => plan.reads[read].port,
-            (None, None) => PortChoice::first(group),
-        };
-        let (group, variant) = choice.of(plan.cell);
-        let parameters = options(&self.prefix, &variant.options);
-        self.made.cell.parameters.extend(parameters);
-        self.clock(builder, variant);
+    fn input_bit(&mut self, builder: &mut Builder<'_, '_, 'm>, name: &str, bit: Bit<'m>) {
+        let net = builder.nets.bit(builder.rewriter, bit);
+        self.input(name, net);
+    }
+
+    fn connect(&mut self, builder: &mut Builder<'_, '_, 'm>) {
+        let pins = self.pins;
+        for (name, value) in pins.options.iter().zip(&self.variant.options) {
+            self.parameter(name, integer(*value));
+        }
+        self.clock(builder);
         self.address(builder);
-        let steps = &plan.cell.widths.steps;
-        let step = |is_used: bool, unused: &usize| match is_used {
-            true => plan.geometry.step,
-            false => *unused,
-        };
-        let is_written = self.own.write.is_some();
-        let is_read = self.own.read.is_some();
-        let (writes, reads) = match variant.width.tied {
-            true => (is_written || is_read, is_written || is_read),
-            false => (is_written, is_read),
-        };
-        let write_width = steps[step(writes, variant.width.write.end())];
-        let read_width = steps[step(reads, variant.width.read.end())];
-        if plan.cell.widths.mode == WidthMode::PerPort {
-            if variant.width.tied {
-                self.parameter("WIDTH", integer(write_width));
-            } else {
-                if group.kind.writes() {
-                    self.parameter("WR_WIDTH", integer(write_width));
-                }
-                if group.kind.reads() {
-                    self.parameter("RD_WIDTH", integer(read_width));
-                }
-            }
-        }
-        if group.kind.writes() {
-            self.write(builder, variant, write_width as usize);
-        }
-        if group.kind.reads_synchronously() {
-            self.control(builder, variant, read_width as usize);
-        }
-        if group.kind.reads() {
+        self.write(builder);
+        self.control(builder);
+        if let Some(pins) = &pins.read {
             let outputs = &mut self.made.cell.outputs;
             if let Some(read) = self.own.read {
                 self.made.reads.push((read, outputs.len()));
             }
-            outputs.push((format!("{}RD_DATA", self.prefix), read_width));
+            outputs.push((pins.data.clone(), builder.plan.shape.width));
         }
     }
 
-    fn clock(&mut self, builder: &mut Builder<'_, '_, 'm>, variant: &PortVariant) {
-        let Some(pin) = variant.clock else {
+    /// Connects the clock and the enable of the port. An unused clock pin is low, but a
+    /// pin that several ports use has the clock of the others.
+    fn clock(&mut self, builder: &mut Builder<'_, '_, 'm>) {
+        let pins = self.pins;
+        if let Some(name) = &pins.clock {
+            let write = self.own.write.map(|write| self.writes[write].clock);
+            let read = self.own.read.and_then(|read| self.logic[read].as_ref());
+            let clock = write.or(read.map(|logic| logic.pins.clock));
+            let level = self.variant.clock.and_then(|pin| match pin.shared {
+                Some(shared) => builder.plan.shared_clocks[shared],
+                None => clock.map(|clock| pin_level(&clock, pin.edge)),
+            });
+            let mut inputs = self.made.cell.inputs.iter();
+            if !inputs.any(|(known, _)| known == name) {
+                let net = match level {
+                    Some(level) => builder.nets.literal(builder.rewriter, level),
+                    None => builder.nets.bit(builder.rewriter, NEVER),
+                };
+                self.input(name, net);
+            }
+        }
+        let Some(name) = &pins.enable else {
             return;
         };
-        let write = self.own.write.map(|write| self.writes[write].clock);
-        let read = self.own.read.and_then(|read| self.logic[read].as_ref());
-        let clock = write.or(read.map(|logic| logic.pins.clock));
-        let is_free = pin.edge == ClockEdge::Any;
-        let level = clock.map(|clock| (pin_level(&clock, pin.edge), is_free));
-        let name = format!("{}CLK", self.prefix);
-        let polarity = builder.clock_pin(&mut self.made.cell, name, level);
-        if is_free {
-            self.parameter("CLK_POL", polarity);
-        }
-        if !pin.has_enable {
-            return;
-        }
         let emulation = self.own.read.and_then(|read| {
             let emulation = builder.plan.reads[read].synchronous.as_ref()?;
             Some((emulation, self.logic[read].as_ref()?))
@@ -458,7 +356,8 @@ impl<'m> PortBuilder<'_, 'm> {
         let enable = match emulation {
             Some((emulation, logic)) if emulation.enables_clock => {
                 let mut enables = vec![logic.pins.enable];
-                if variant.read_during_write == ReadDuringWrite::NoChange {
+                let output = self.variant.read.and_then(|read| read.output());
+                if output.is_some_and(|output| output.during_write == ReadDuringWrite::NoChange) {
                     let writes = self.own.write.map(|write| &self.writes[write].enable);
                     enables.extend(writes.into_iter().flatten());
                 }
@@ -467,12 +366,10 @@ impl<'m> PortBuilder<'_, 'm> {
             _ if self.own.write.is_some() || self.own.read.is_some() => ALWAYS,
             _ => NEVER,
         };
-        let enable = builder.nets.bit(builder.rewriter, enable);
-        self.input("CLK_EN", enable);
+        self.input_bit(builder, name, enable);
     }
 
     fn address(&mut self, builder: &mut Builder<'_, '_, 'm>) {
-        let step = builder.plan.geometry.step;
         let address = match (self.own.write, self.own.read) {
             (Some(write), _) => Some(&self.writes[write].address),
             (None, Some(read)) => match (&self.logic[read], &builder.memory.reads[read]) {
@@ -484,125 +381,88 @@ impl<'m> PortBuilder<'_, 'm> {
             },
             (None, None) => None,
         };
-        let bits = (0..builder.plan.cell.address_bits as usize).map(|at| {
-            let source = address.zip(at.checked_sub(step));
-            source.map_or(NEVER, |(address, at)| address_bit(address, at))
-        });
+        let bits = 0..builder.plan.shape.address_bits as usize;
+        let bits = bits.map(|at| address.map_or(NEVER, |address| address_bit(address, at)));
         let net = builder
             .nets
             .word(builder.rewriter, &bits.collect::<Vec<_>>());
-        self.input("ADDR", net);
+        self.input(&self.pins.address, net);
     }
 
-    fn write(&mut self, builder: &mut Builder<'_, '_, 'm>, variant: &PortVariant, width: usize) {
+    fn write(&mut self, builder: &mut Builder<'_, '_, 'm>) {
+        let Some(pins) = &self.pins.write else {
+            return;
+        };
         let geometry = &builder.plan.geometry;
-        let library = builder.plan.cell;
-        let byte = library.byte.map_or(width, |byte| width.min(byte as usize));
+        let [width, lane] =
+            [builder.plan.shape.width, builder.plan.shape.lane].map(|bits| bits as usize);
         let source = |bit: usize| geometry.source(self.column, bit);
         let (data, enables): (Word<'m>, Word<'m>) = match self.own.write {
             Some(write) => {
                 let data = (0..width).map(|bit| {
                     source(bit).map_or(NEVER, |(_, lane)| self.writes[write].data[lane])
                 });
-                let enables = (0..width).step_by(byte).map(|bit| {
+                let enables = (0..width).step_by(lane).map(|bit| {
                     source(bit).map_or(NEVER, |(row, lane)| self.enables[write][row][lane])
                 });
                 (data.collect(), enables.collect())
             }
-            None => (vec![NEVER; width], vec![NEVER; width / byte]),
+            None => (vec![NEVER; width], vec![NEVER; width / lane]),
         };
-        let data = builder.nets.word(builder.rewriter, &data);
-        self.input("WR_DATA", data);
-        let enable = builder.nets.word(builder.rewriter, &enables);
-        let has_widths = library.widths.mode != WidthMode::Fixed;
-        let count = integer(enables.len() as u32);
-        if variant.separate_byte_enables {
-            let any = builder.nets.either(builder.rewriter, &enables);
-            let any = builder.nets.bit(builder.rewriter, any);
-            self.input("WR_EN", any);
-            self.input("WR_BE", enable);
-            if has_widths {
-                self.parameter("WR_BE_WIDTH", count);
-            }
-        } else {
-            self.input("WR_EN", enable);
-            if has_widths && library.byte.is_some() {
-                self.parameter("WR_EN_WIDTH", count);
-            }
+        for (name, word) in [(&pins.data, data), (&pins.enables, enables)] {
+            let net = builder.nets.word(builder.rewriter, &word);
+            self.input(name, net);
         }
     }
 
-    /// Connects the enable and the resets of a synchronous read.
-    fn control(&mut self, builder: &mut Builder<'_, '_, 'm>, variant: &PortVariant, width: usize) {
-        let pins = self
-            .own
-            .read
-            .and_then(|read| self.logic[read].as_ref())
-            .map(|logic| &logic.pins);
-        let reset = |kind: ResetKind| {
-            let reset = pins.and_then(|pins| pins.reset.as_ref());
-            reset.filter(|reset| reset.kind == kind)
+    /// Connects the enable and the reset of the output register.
+    fn control(&mut self, builder: &mut Builder<'_, '_, 'm>) {
+        let Some(own) = &self.pins.read else {
+            return;
         };
-        let [sync_reset, async_reset] =
-            [ResetKind::Synchronous, ResetKind::Asynchronous].map(reset);
-        if variant.read_enable {
-            let emulation = self
-                .own
-                .read
-                .map(|read| &builder.plan.reads[read].synchronous);
-            let clock_enables = emulation.is_some_and(|emulation| {
-                (emulation.as_ref()).is_some_and(|emulation| emulation.enables_clock)
+        let pins = self.own.read.and_then(|read| self.logic[read].as_ref());
+        let pins = pins.map(|logic| &logic.pins);
+        let reset = pins.and_then(|pins| pins.reset.as_ref());
+        let reset = reset.filter(|reset| reset.kind == ResetKind::Synchronous);
+        if let Some(name) = &own.enable {
+            let emulation = self.own.read.and_then(|read| {
+                let emulation = &builder.plan.reads[read].synchronous;
+                emulation.as_ref()
             });
-            let enable = match (pins, clock_enables) {
-                (Some(_), true) => ALWAYS,
-                (Some(pins), false) => pins.enable,
+            let enable = match (pins, emulation) {
+                (
+                    Some(_),
+                    Some(Emulation {
+                        enables_clock: true,
+                        ..
+                    }),
+                ) => ALWAYS,
+                (Some(pins), _) => pins.enable,
                 (None, _) => NEVER,
             };
-            let enable = builder.nets.bit(builder.rewriter, enable);
-            self.input("RD_EN", enable);
+            self.input_bit(builder, name, enable);
         }
-        let own = variant
-            .sync_reset
-            .map_or(ResetValue::None, |reset| reset.value);
-        let mut start: Option<Vec<bool>> = pins.map(|pins| {
-            pins.start
-                .iter()
-                .map(|value| *value == Some(true))
-                .collect()
-        });
-        for (name, value, reset) in [
-            ("ARST", variant.async_reset, async_reset),
-            ("SRST", own, sync_reset),
-        ] {
-            if value == ResetValue::None {
-                continue;
-            }
+        if let Some(name) = &own.reset {
             let signal = reset.map_or(NEVER, |reset| reset.signal);
-            let signal = builder.nets.bit(builder.rewriter, signal);
-            self.input(&format!("RD_{name}"), signal);
-            if value == ResetValue::Any {
-                let values = reset.map(|reset| reset.values.clone());
-                let values = self.lane_values(builder, values.as_deref(), width);
-                self.parameter(&format!("RD_{name}_VALUE"), values);
-            }
-            if let (ResetValue::Initial, Some(reset)) = (value, reset) {
-                start = Some(reset.values.clone());
-            }
+            self.input_bit(builder, name, signal);
         }
-        if variant.initial_read == ResetValue::Any {
-            let values = self.lane_values(builder, start.as_deref(), width);
-            self.parameter("RD_INIT_VALUE", values);
+        if let Some(name) = &own.reset_value {
+            let values = self.lane_values(builder, reset.map(|reset| reset.values.as_slice()));
+            self.parameter(name, values);
+        }
+        if let Some(name) = &own.start {
+            let start = pins.map(|pins| {
+                let start = pins.start.iter().map(|value| *value == Some(true));
+                start.collect::<Vec<_>>()
+            });
+            let values = self.lane_values(builder, start.as_deref());
+            self.parameter(name, values);
         }
     }
 
-    fn lane_values(
-        &self,
-        builder: &Builder<'_, '_, 'm>,
-        values: Option<&[bool]>,
-        width: usize,
-    ) -> Setting {
+    fn lane_values(&self, builder: &Builder<'_, '_, 'm>, values: Option<&[bool]>) -> Setting {
         let geometry = &builder.plan.geometry;
-        bits(width, |bit| {
+        bits(builder.plan.shape.width as usize, |bit| {
             let source = values.zip(geometry.source(self.column, bit));
             source.is_some_and(|(values, (_, lane))| values[lane])
         })

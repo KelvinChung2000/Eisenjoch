@@ -1,10 +1,6 @@
 mod common;
 
-use std::fs;
-use std::sync::Arc;
-
-use circt_ir::{Context, Technology};
-use common::{circt, xc7a100t};
+use common::error_of_cell;
 use rstest::rstest;
 
 const MANIFEST: &str = "
@@ -42,31 +38,7 @@ fn usable_manifest() -> String {
 
 /// Maps a product to a cell with these files, and returns the error.
 fn error_of(manifest: &str, cell: &str, map: &str) -> String {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path();
-    fs::create_dir(path.join("cells")).unwrap();
-    let files = [
-        ("technology.toml", manifest),
-        (
-            "cells.v",
-            "(* blackbox *) module BUF (output O, input I); endmodule",
-        ),
-        ("cells/cell.v", cell),
-        ("cells/cell_map.v", map),
-    ];
-    for (name, text) in files {
-        fs::write(path.join(name), text).unwrap();
-    }
-    let technology = match Technology::load(path) {
-        Ok(technology) => Arc::new(technology),
-        Err(error) => return error.to_string(),
-    };
-    let context = Context::new(circt(), xc7a100t()).with_technology(technology);
-    let mut module = context.parse(PRODUCT).unwrap();
-    match module.run_passes("map-cells") {
-        Ok(_) => String::from("The cell is usable."),
-        Err(error) => error.to_string(),
-    }
+    error_of_cell(manifest, cell, map, PRODUCT, "map-cells")
 }
 
 #[rstest]

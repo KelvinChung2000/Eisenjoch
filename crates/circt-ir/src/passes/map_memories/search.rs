@@ -1,16 +1,16 @@
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use super::logic::Logic;
-use super::model::{
-    same_address, Clock, Collision, MemoryModel, OutputReset, SyncRead, Write, ALWAYS,
+use super::model::{same_address, Clock, Collision, MemoryModel, SyncRead, Write, ALWAYS};
+use crate::description::memory::{
+    ClockEdge, MemoryCell, MemoryShape, PortGroup, PortVariant, ReadDuringWrite, ReadKind,
+    RegisterValue, ResetGate, Shown, SyncOutput,
 };
+use crate::description::DescriptionError;
+use crate::ffi::Api;
 use crate::passes::pins::Literal;
-use crate::technology::memory_library::{
-    ClockEdge, MemoryCell, PortGroup, PortKind, PortVariant, ReadDuringWrite, ResetGate,
-    ResetValue, TransparencyTarget,
-};
+use crate::target::TargetCosts;
 use crate::technology::{Memories, MemoryCosts};
 use crate::view::ResetKind;
 use crate::wiring::Bit;
@@ -19,6 +19,7 @@ use crate::wiring::Bit;
 #[derive(Clone, Debug)]
 pub(super) struct Plan<'t, 'm> {
     pub(super) cell: &'t MemoryCell,
+    pub(super) shape: &'t MemoryShape,
     /// Whether the writes wait one cycle, so that a read finds the old value.
     pub(super) delays_writes: bool,
     pub(super) writes: Vec<WritePlan<'t>>,
@@ -39,12 +40,15 @@ pub(super) struct PortChoice {
 
 impl PortChoice {
     /// A port of a group that nothing uses.
-    pub(super) fn first(group: usize) -> Self {
-        Self { group, variant: 0 }
+    pub(super) fn unused(cell: &MemoryCell, group: usize) -> Self {
+        let variants = cell.groups[group].variants.iter().enumerate();
+        let cheapest = variants.min_by(|(_, left), (_, right)| left.cost.total_cmp(&right.cost));
+        let (variant, _) = cheapest.expect("a port has a variant");
+        Self { group, variant }
     }
 
     pub(super) fn of(self, cell: &MemoryCell) -> (&PortGroup, &PortVariant) {
-        let group = &cell.port_groups[self.group];
+        let group = &cell.groups[self.group];
         (group, &group.variants[self.variant])
     }
 }
@@ -99,8 +103,6 @@ impl Emulation {
 /// How the lanes and the rows of a memory lie in the columns of a cell array.
 #[derive(Clone, Debug)]
 pub(super) struct Geometry {
-    /// The index of the width in [`Widths::steps`](crate::technology::memory_library::Widths).
-    pub(super) step: usize,
     /// The lanes in the order of the bits of a cell. An unused bit has none.
     lanes: Vec<Option<usize>>,
     pub(super) rows: usize,
@@ -121,6 +123,8 @@ impl Geometry {
 /// The ports that are assigned so far, with the points for emulation.
 #[derive(Clone)]
 struct Partial<'t, 'm> {
+    cell: &'t MemoryCell,
+    delays_writes: bool,
     writes: Vec<WritePlan<'t>>,
     reads: Vec<ReadPlan<'t>>,
     shared_clocks: Vec<Option<Literal<'m>>>,
@@ -128,43 +132,55 @@ struct Partial<'t, 'm> {
     written: Vec<usize>,
     read: Vec<usize>,
     score: usize,
+    /// What the options of the used ports add to the cost of a cell.
+    options: f64,
 }
 
 type Key<'m> = (
     Vec<(PortChoice, bool, bool)>,
     Vec<Option<Literal<'m>>>,
     Vec<usize>,
-    RangeInclusive<usize>,
 );
 
 pub(super) struct Search<'a, 't, 'm> {
     pub(super) memories: &'t Memories,
+    pub(super) costs: &'a Arc<dyn TargetCosts>,
     pub(super) memory: &'a MemoryModel<'m>,
     pub(super) logic: &'a mut Logic<'m>,
 }
 
 impl<'t, 'm> Search<'_, 't, 'm> {
-    /// The cheapest way to hold the memory in cells.
-    pub(super) fn cheapest(&mut self) -> Option<Plan<'t, 'm>> {
+    /// The cheapest way to hold the memory in cells for less than `limit`. A cell that
+    /// costs more than another way is not read.
+    pub(super) fn cheapest(
+        &mut self,
+        api: &'static Api,
+        limit: f64,
+    ) -> Result<Option<Plan<'t, 'm>>, DescriptionError> {
         let outranked = self.outranked();
-        let mut cheapest: Option<Plan<'t, 'm>> = None;
-        for cell in &self.memories.library.cells {
-            for delays_writes in [false, true] {
-                if delays_writes && !self.can_delay_writes() {
-                    continue;
-                }
-                for partial in self.assign(cell, delays_writes, &outranked) {
-                    let plan = self.complete(cell, delays_writes, partial);
-                    let is_cheaper = |plan: &Plan<'_, '_>| {
-                        (cheapest.as_ref()).is_none_or(|cheapest| plan.cost < cheapest.cost)
-                    };
-                    if let Some(plan) = plan.filter(is_cheaper) {
-                        cheapest = Some(plan);
+        let memories = self.memories;
+        let mut limit = limit;
+        let mut cheapest = None;
+        for batch in memories.cells.batches() {
+            if batch.least_cost >= limit {
+                break;
+            }
+            for cell in memories.cells.read(batch, api, self.costs)? {
+                for delays_writes in [false, true] {
+                    if delays_writes && !self.can_delay_writes() {
+                        continue;
+                    }
+                    for partial in self.assign(cell, delays_writes, &outranked) {
+                        let plan = self.complete(partial);
+                        if plan.cost < limit {
+                            limit = plan.cost;
+                            cheapest = Some(plan);
+                        }
                     }
                 }
             }
         }
-        cheapest
+        Ok(cheapest)
     }
 
     /// What the memory costs in registers.
@@ -213,64 +229,62 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         delays_writes: bool,
         outranked: &[Vec<usize>],
     ) -> Vec<Partial<'t, 'm>> {
-        let groups = cell.port_groups.len();
+        let groups = cell.groups.len();
         let mut partials = vec![Partial {
+            cell,
+            delays_writes,
             writes: Vec::new(),
             reads: Vec::new(),
-            shared_clocks: vec![None; cell.shared_clocks.len()],
+            shared_clocks: vec![None; cell.shared_clocks],
             written: vec![0; groups],
             read: vec![0; groups],
             score: match delays_writes {
                 true => 3 * self.memory.writes.len(),
                 false => 0,
             },
+            options: 0.0,
         }];
         for (write, outranks) in self.memory.writes.iter().zip(outranked) {
             let extended = partials
                 .iter()
-                .flat_map(|partial| self.write_ports(cell, partial, write, outranks));
-            partials = reduced(cell, extended.collect());
+                .flat_map(|partial| self.write_ports(partial, write, outranks));
+            partials = reduced(extended.collect());
         }
         for read in 0..self.memory.reads.len() {
             let mut extended = Vec::new();
             for partial in &partials {
-                self.read_ports(cell, delays_writes, partial, read, &mut extended);
+                self.read_ports(partial, read, &mut extended);
             }
-            partials = reduced(cell, extended);
+            partials = reduced(extended);
         }
         partials
     }
 
     fn write_ports(
         &self,
-        cell: &'t MemoryCell,
         partial: &Partial<'t, 'm>,
         write: &Write<'m>,
         outranks: &[usize],
     ) -> Vec<Partial<'t, 'm>> {
         let mut extended = Vec::new();
-        for (port, group, variant) in ports(cell) {
-            let is_free = partial.written[port.group] < group.names.len();
-            if !group.kind.writes() || !is_free {
+        for (port, group, variant) in ports(partial.cell) {
+            let is_free = partial.written[port.group] < group.ports.len();
+            if !group.writes() || !is_free {
                 continue;
             }
             let mut partial = partial.clone();
             if !partial.takes_clock(variant, &write.clock) {
                 continue;
             }
-            let outranks = outranks.iter().copied().filter(|earlier| {
-                let loser = partial.writes[*earlier].port.group;
-                !variant.priority.contains(&loser)
-            });
-            let outranks: Vec<_> = outranks.collect();
             partial.score += outranks.len();
             partial.written[port.group] += 1;
+            partial.options += variant.cost;
             partial.writes.push(WritePlan {
                 port,
                 variant,
                 shared_with: None,
                 is_uniform: false,
-                outranks,
+                outranks: outranks.to_vec(),
             });
             extended.push(partial);
         }
@@ -279,31 +293,29 @@ impl<'t, 'm> Search<'_, 't, 'm> {
 
     fn read_ports(
         &mut self,
-        cell: &'t MemoryCell,
-        delays_writes: bool,
         partial: &Partial<'t, 'm>,
         at: usize,
         extended: &mut Vec<Partial<'t, 'm>>,
     ) {
         let read = &self.memory.reads[at];
-        for (port, group, variant) in ports(cell) {
-            let is_free = partial.written[port.group] < group.names.len();
-            if !group.kind.reads() || !is_free {
+        for (port, group, variant) in ports(partial.cell) {
+            let is_free = partial.written[port.group] < group.ports.len();
+            let Some(kind) = variant.read.filter(|_| is_free) else {
                 continue;
-            }
+            };
+            let output = kind.output();
             let mut partial = partial.clone();
-            let synchronous = match group.kind.reads_synchronously() {
-                false if delays_writes => continue,
-                false => None,
-                true => {
+            let synchronous = match output {
+                None if partial.delays_writes => continue,
+                None => None,
+                Some(output) => {
                     let Some(read) = &read.synchronous else {
                         continue;
                     };
                     if !partial.takes_clock(variant, &read.pins.clock) {
                         continue;
                     }
-                    let emulation =
-                        self.emulation(&partial, port, variant, read, None, delays_writes);
+                    let emulation = self.emulation(&partial, port, output, read, None);
                     let Some(emulation) = emulation else {
                         continue;
                     };
@@ -312,6 +324,7 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             };
             partial.score += 1 + self.read_score(at, synchronous.as_ref());
             partial.read[port.group] += 1;
+            partial.options += variant.cost;
             partial.reads.push(ReadPlan {
                 port,
                 variant,
@@ -320,18 +333,18 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             });
             extended.push(partial);
         }
-        if delays_writes {
+        if partial.delays_writes {
             return;
         }
         for (shared, write) in self.memory.writes.iter().enumerate() {
             let WritePlan { port, variant, .. } = partial.writes[shared];
-            let (group, _) = port.of(cell);
-            if partial.writes[shared].shared_with.is_some() || !group.kind.reads() {
+            let is_free = partial.writes[shared].shared_with.is_none();
+            let Some(kind) = variant.read.filter(|_| is_free) else {
                 continue;
-            }
+            };
             let mut partial = partial.clone();
-            let synchronous = match group.kind {
-                PortKind::SyncReadSyncWrite => {
+            let synchronous = match kind {
+                ReadKind::Synchronous(output) => {
                     let Some(read) = &read.synchronous else {
                         continue;
                     };
@@ -340,16 +353,15 @@ impl<'t, 'm> Search<'_, 't, 'm> {
                     {
                         continue;
                     }
-                    let emulation =
-                        self.emulation(&partial, port, variant, read, Some(shared), false);
+                    let emulation = self.emulation(&partial, port, output, read, Some(shared));
                     let Some(emulation) = emulation else {
                         continue;
                     };
                     partial.writes[shared].is_uniform =
-                        self.needs_uniform_enable(variant, read, write);
+                        self.needs_uniform_enable(output, read, write);
                     Some(emulation)
                 }
-                _ => {
+                ReadKind::Asynchronous => {
                     let asynchronous = read.asynchronous.as_ref().map(|read| &read.address);
                     let synchronous = read.synchronous.as_ref().map(|read| &read.address);
                     let address = asynchronous.or(synchronous);
@@ -420,12 +432,12 @@ impl<'t, 'm> Search<'_, 't, 'm> {
     /// must not write a part of a word while its output has a use.
     fn needs_uniform_enable(
         &mut self,
-        variant: &PortVariant,
+        output: SyncOutput,
         read: &SyncRead<'m>,
         write: &Write<'m>,
     ) -> bool {
         matches!(
-            variant.read_during_write,
+            output.during_write,
             ReadDuringWrite::NoChange | ReadDuringWrite::NewOnly
         ) && !self.write_excludes_read(write, read)
     }
@@ -435,20 +447,20 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         &mut self,
         partial: &Partial<'t, 'm>,
         port: PortChoice,
-        variant: &PortVariant,
+        output: SyncOutput,
         read: &SyncRead<'m>,
         shared: Option<usize>,
-        delays_writes: bool,
     ) -> Option<Emulation> {
         let mut emulation = Emulation::default();
         let is_enabled = read.pins.enable == ALWAYS;
-        let has_clock_enable = variant.clock.is_some_and(|clock| clock.has_enable);
-        let mut can_stop_clock = has_clock_enable;
+        let pins = &partial.cell.groups[port.group].ports[0];
+        let has_read_enable = pins.read.as_ref().is_some_and(|read| read.enable.is_some());
+        let mut can_stop_clock = pins.enable.is_some();
         for (at, write) in self.memory.writes.iter().enumerate() {
             let source = read.collisions[at];
-            let is_shown = delays_writes || !self.is_hidden(read, at);
+            let is_shown = partial.delays_writes || !self.is_hidden(read, at);
             if shared == Some(at) {
-                match variant.read_during_write {
+                match output.during_write {
                     ReadDuringWrite::NoChange => match source {
                         _ if self.write_excludes_read(write, read) => {}
                         Collision::Old => return None,
@@ -468,29 +480,23 @@ impl<'t, 'm> Search<'_, 't, 'm> {
                 }
                 continue;
             }
-            let wanted = match delays_writes {
+            let wanted = match partial.delays_writes {
                 true => Collision::New,
                 false => source,
             };
-            let transparency = partial.writes[at].variant.transparency.iter();
-            let mut fitting = transparency.filter(|known| match known.target {
-                TransparencyTarget::All => true,
-                TransparencyTarget::Group(group) => group == port.group,
-            });
-            match wanted {
-                Collision::Undefined => {}
-                Collision::Old if fitting.any(|known| !known.reads_new) => {}
-                Collision::Old => return None,
-                Collision::New if is_shown && fitting.any(|known| known.reads_new) => {}
-                Collision::New => emulation.bypasses.push(at),
+            match (wanted, partial.writes[at].variant.shown[port.group]) {
+                (Collision::Undefined, _) | (Collision::Old, Shown::Old) => {}
+                (Collision::Old, _) => return None,
+                (Collision::New, Shown::New) if is_shown => {}
+                (Collision::New, _) => emulation.bypasses.push(at),
             }
         }
         if !is_enabled {
             emulation.enables_clock = can_stop_clock;
-            emulation.enable = !can_stop_clock && !variant.read_enable;
+            emulation.enable = !can_stop_clock && !has_read_enable;
         }
         if !emulation.enable {
-            self.emulate_resets(&mut emulation, variant, read, shared);
+            self.emulate_resets(&mut emulation, output, has_read_enable, read, shared);
         }
         Some(emulation)
     }
@@ -499,38 +505,34 @@ impl<'t, 'm> Search<'_, 't, 'm> {
     fn emulate_resets(
         &mut self,
         emulation: &mut Emulation,
-        variant: &PortVariant,
+        output: SyncOutput,
+        has_read_enable: bool,
         read: &SyncRead<'m>,
         shared: Option<usize>,
     ) {
         let pins = &read.pins;
-        emulation.start = match variant.initial_read {
-            ResetValue::None => pins.start.iter().any(Option::is_some),
-            ResetValue::Zero => pins.start.contains(&Some(true)),
-            ResetValue::Any | ResetValue::Initial => false,
+        emulation.start = match output.start {
+            RegisterValue::Undefined => pins.start.iter().any(Option::is_some),
+            RegisterValue::Zero => pins.start.contains(&Some(true)),
+            RegisterValue::Any => false,
         };
-        let lacks = |value: ResetValue, reset: &OutputReset<'_>| match value {
-            ResetValue::None => true,
-            ResetValue::Zero => reset.values.contains(&true),
-            ResetValue::Any => false,
-            ResetValue::Initial => (pins.start.iter().zip(&reset.values))
-                .any(|(start, value)| start.is_some_and(|start| start != *value)),
-        };
-        let holds_output = variant.read_enable
-            && variant.read_during_write == ReadDuringWrite::NoChange
-            && shared.is_some();
+        let holds_output =
+            has_read_enable && output.during_write == ReadDuringWrite::NoChange && shared.is_some();
         let reset = match &pins.reset {
             Some(reset) if reset.kind == ResetKind::Synchronous => reset,
             other => {
                 emulation.enables_clock &= !holds_output;
-                emulation.reset =
-                    (other.as_ref()).is_some_and(|reset| lacks(variant.async_reset, reset));
+                emulation.reset = other.is_some();
                 return;
             }
         };
-        let value = variant.sync_reset.map_or(ResetValue::None, |own| own.value);
-        emulation.reset = lacks(value, reset);
-        let Some(own) = variant.sync_reset.filter(|_| !emulation.reset) else {
+        let fitting = output.reset.filter(|own| match own.value {
+            RegisterValue::Undefined => false,
+            RegisterValue::Zero => !reset.values.contains(&true),
+            RegisterValue::Any => true,
+        });
+        let Some(own) = fitting else {
+            emulation.reset = true;
             return;
         };
         let resets = self.logic.literal(reset.signal, true);
@@ -551,61 +553,54 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         }
         match own.gate {
             ResetGate::None => {}
-            ResetGate::ClockEnable if !emulation.enables_clock => {}
-            ResetGate::ClockEnable if variant.read_enable => emulation.enables_clock = false,
-            ResetGate::ClockEnable | ResetGate::ReadEnable => emulation.reset_rank = true,
+            ResetGate::PortEnable if !emulation.enables_clock => {}
+            ResetGate::PortEnable if has_read_enable => emulation.enables_clock = false,
+            ResetGate::PortEnable | ResetGate::ReadEnable => emulation.reset_rank = true,
         }
     }
 
-    fn complete(
-        &self,
-        cell: &'t MemoryCell,
-        delays_writes: bool,
-        partial: Partial<'t, 'm>,
-    ) -> Option<Plan<'t, 'm>> {
-        let copies = (cell.port_groups.iter().zip(&partial.written))
-            .zip(&partial.read)
-            .map(|((group, written), read)| match read {
-                0 => 1,
-                read => read.div_ceil(group.names.len() - written),
-            });
-        let copies = copies.max().unwrap_or(1);
-        let steps = partial.steps(cell);
-        let geometries = steps.filter_map(|step| {
-            let geometry = self.geometry(cell, &partial.writes, step)?;
-            let cost = self.cost(cell, &geometry, copies, partial.score);
-            Some((geometry, cost))
+    fn complete(&self, partial: Partial<'t, 'm>) -> Plan<'t, 'm> {
+        let cell = partial.cell;
+        let groups = (cell.groups.iter()).zip(partial.written.iter().zip(&partial.read));
+        let copies = groups.clone().map(|(group, (written, read))| match read {
+            0 => 1,
+            read => read.div_ceil(group.ports.len() - written),
         });
-        let (geometry, cost) = geometries.min_by(|(_, left), (_, right)| left.total_cmp(right))?;
-        Some(Plan {
+        let copies = copies.max().unwrap_or(1);
+        let writes = partial.writes.iter();
+        let written: f64 = writes.map(|write| write.variant.cost).sum();
+        let reads = partial.reads.iter().filter(|read| read.shares.is_none());
+        let read: f64 = reads.map(|read| read.variant.cost).sum();
+        let unused = groups.enumerate().map(|(at, (group, (written, read)))| {
+            let (_, unused) = PortChoice::unused(cell, at).of(cell);
+            (copies * (group.ports.len() - written) - read) as f64 * unused.cost
+        });
+        let options = copies as f64 * written + read + unused.sum::<f64>();
+        let shapes = cell.shapes.iter().map(|shape| {
+            let geometry = self.geometry(shape, &partial.writes);
+            let cost = self.cost(shape, &geometry, copies, options, partial.score);
+            (shape, geometry, cost)
+        });
+        let cheapest = shapes.min_by(|(.., left), (.., right)| left.total_cmp(right));
+        let (shape, geometry, cost) = cheapest.expect("a cell has a shape");
+        Plan {
             cell,
-            delays_writes,
+            shape,
+            delays_writes: partial.delays_writes,
             writes: partial.writes,
             reads: partial.reads,
             shared_clocks: partial.shared_clocks,
             geometry,
             copies,
             cost,
-        })
+        }
     }
 
     /// Lanes with one enable share a byte, and all lanes of a cell that needs a uniform
     /// enable share it.
-    fn geometry(
-        &self,
-        cell: &MemoryCell,
-        plans: &[WritePlan<'_>],
-        step: usize,
-    ) -> Option<Geometry> {
-        let unit = cell.widths.steps[step] as usize;
-        let byte = cell
-            .byte
-            .map(|byte| byte as usize)
-            .filter(|byte| *byte <= unit);
-        let byte = match self.memory.writes.is_empty() {
-            true => 1,
-            false => byte.unwrap_or(unit),
-        };
+    fn geometry(&self, shape: &MemoryShape, plans: &[WritePlan<'_>]) -> Geometry {
+        let unit = shape.width as usize;
+        let byte = shape.lane as usize;
         let differs = |write: &Write<'_>, lane: usize| write.enable[lane] != write.enable[lane - 1];
         let mut lanes: Vec<Option<usize>> = Vec::new();
         for lane in 0..self.memory.width {
@@ -622,19 +617,26 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             false => byte,
         };
         lanes.resize(lanes.len().next_multiple_of(block), None);
-        let words = 1_usize.checked_shl(cell.address_bits - step as u32)?;
-        let rows = self.memory.depth.div_ceil(words);
+        let rows = self.memory.depth.div_ceil(1 << shape.address_bits);
         let columns = (rows * lanes.len()).div_ceil(unit);
-        Some(Geometry {
-            step,
+        Geometry {
             lanes,
             rows,
             columns,
             unit,
-        })
+        }
     }
 
-    fn cost(&self, cell: &MemoryCell, geometry: &Geometry, copies: usize, score: usize) -> f64 {
+    /// The cost of all cells and of the logic around them. `options` is what the
+    /// options add for one column.
+    fn cost(
+        &self,
+        shape: &MemoryShape,
+        geometry: &Geometry,
+        copies: usize,
+        options: f64,
+        score: usize,
+    ) -> f64 {
         let MemoryCosts {
             mux_bit,
             write_select,
@@ -656,10 +658,11 @@ impl<'t, 'm> Search<'_, 't, 'm> {
                 rows * enables.sum::<usize>()
             }
         };
-        let fixed = (cell.cost - cell.scaled_cost) * (columns * copies) as f64;
-        let scaled = cell.scaled_cost * used * copies as f64;
+        let fixed = (shape.cost - shape.scaled_cost) * (columns * copies) as f64;
+        let scaled = shape.scaled_cost * used * copies as f64;
         fixed
             + scaled
+            + columns as f64 * options
             + mux_bit * muxes as f64
             + write_select * selects as f64
             + emulation * score as f64
@@ -671,17 +674,17 @@ fn distinct<'m>(write: &Write<'m>) -> HashSet<Bit<'m>> {
 }
 
 fn ports(cell: &MemoryCell) -> impl Iterator<Item = (PortChoice, &PortGroup, &PortVariant)> {
-    let groups = cell.port_groups.iter().enumerate();
+    let groups = cell.groups.iter().enumerate();
     groups.flat_map(|(at, group)| {
         let variants = group.variants.iter().enumerate();
         variants.map(move |(variant, port)| (PortChoice { group: at, variant }, group, port))
     })
 }
 
-/// The level that a clock pin needs. A pin with a free edge takes the clock as it is.
+/// The level that a clock pin needs.
 pub(super) fn pin_level<'m>(clock: &Clock<'m>, edge: ClockEdge) -> Literal<'m> {
     match edge {
-        ClockEdge::Any | ClockEdge::Rising => clock.literal,
+        ClockEdge::Rising => clock.literal,
         ClockEdge::Falling => clock.literal.negated(),
     }
 }
@@ -699,43 +702,40 @@ impl<'t, 'm> Partial<'t, 'm> {
         *self.shared_clocks[shared].get_or_insert(level) == level
     }
 
-    /// The widths that all used ports have.
-    fn steps(&self, cell: &MemoryCell) -> RangeInclusive<usize> {
-        let mut steps = 0..=cell.widths.steps.len() - 1;
-        let writes = self.writes.iter().map(|write| &write.variant.width.write);
-        let reads = self.reads.iter().map(|read| &read.variant.width.read);
-        for range in writes.chain(reads) {
-            steps = *steps.start().max(range.start())..=*steps.end().min(range.end());
-        }
-        steps
+    fn costs_at_most(&self, other: &Self) -> bool {
+        self.score <= other.score && self.options <= other.options
     }
 
-    fn key(&self, cell: &MemoryCell) -> Key<'m> {
+    fn key(&self) -> Key<'m> {
         let writes = self.writes.iter();
         let writes = writes.map(|plan| (plan.port, plan.shared_with.is_some(), plan.is_uniform));
         (
             writes.collect(),
             self.shared_clocks.clone(),
             self.read.clone(),
-            self.steps(cell),
         )
     }
 }
 
-fn reduced<'t, 'm>(cell: &MemoryCell, partials: Vec<Partial<'t, 'm>>) -> Vec<Partial<'t, 'm>> {
-    let mut known: HashMap<Key<'m>, usize> = HashMap::new();
+fn reduced<'t, 'm>(partials: Vec<Partial<'t, 'm>>) -> Vec<Partial<'t, 'm>> {
+    let mut known: HashMap<Key<'m>, Vec<usize>> = HashMap::new();
     let mut kept: Vec<Partial<'t, 'm>> = Vec::new();
     for partial in partials {
-        match known.entry(partial.key(cell)) {
-            Entry::Vacant(entry) => {
-                entry.insert(kept.len());
+        let others = known.entry(partial.key()).or_default();
+        if others
+            .iter()
+            .any(|other| kept[*other].costs_at_most(&partial))
+        {
+            continue;
+        }
+        match others
+            .iter()
+            .find(|other| partial.costs_at_most(&kept[**other]))
+        {
+            Some(other) => kept[*other] = partial,
+            None => {
+                others.push(kept.len());
                 kept.push(partial);
-            }
-            Entry::Occupied(entry) => {
-                let other = &mut kept[*entry.get()];
-                if partial.score < other.score {
-                    *other = partial;
-                }
             }
         }
     }

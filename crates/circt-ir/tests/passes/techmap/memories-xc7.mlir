@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/xc7 --passes=map-memories,techmap{map=memories},canonicalize %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=map-memories,techmap{map=cells},canonicalize %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @lut_ram(
 // CHECK: hw.instance "m.0.0" @RAM32M<{{.+}}>(ADDRA: %r: i5, ADDRB: %r: i5, ADDRC: %r: i5, ADDRD: %w: i5, {{.+}}WE: %we: i1)

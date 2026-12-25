@@ -13,17 +13,15 @@ comparison = { variables = 8, with_constant = 64 }
 [maps.luts]
 files = ["cells_map.v"]
 
-[maps.memories]
-files = ["regfile_map.v"]
-
-[memories]
-libraries = ["ram_regfile.txt"]
-
 [memories.costs]
 register_bit = 1.0
 mux_bit = 0.5
 write_select = 0.5
 emulation = 2.0
+
+[memories.cells.register_file]
+shapes = [{ cost = 6 }]
+option_costs = { A_REG = -1, B_REG = -1 }
 
 [descriptions.adder]
 shapes = [{ area = 1 }]

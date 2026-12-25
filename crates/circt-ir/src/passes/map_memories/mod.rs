@@ -17,6 +17,7 @@ use crate::cell::Declarations;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::target::TargetCosts;
 use crate::technology::{Memories, Technology};
 use crate::view::{Constant, Design, HwModule, OpKind, Register, Reset};
 use crate::wiring::Bit;
@@ -33,6 +34,7 @@ use share::Sharer;
 /// registers stays as it is.
 #[derive(Clone)]
 pub(super) struct MapMemories {
+    costs: Arc<dyn TargetCosts>,
     technology: Arc<Technology>,
 }
 
@@ -44,6 +46,7 @@ impl Pass for MapMemories {
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
+            costs: setup.costs(),
             technology: setup.technology()?,
         })
     }
@@ -55,7 +58,7 @@ impl Pass for MapMemories {
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
-                map_module(module, memories, &mut declarations, rewriter)
+                map_module(module, memories, &self.costs, &mut declarations, rewriter)
             })?;
         }
         Ok(())
@@ -79,6 +82,7 @@ fn refuse_memories(design: &Design<'_>) -> Result<(), PassFailure> {
 fn map_module<'m>(
     module: HwModule<'m>,
     memories: &Memories,
+    costs: &Arc<dyn TargetCosts>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) -> Result<(), PassFailure> {
@@ -111,19 +115,21 @@ fn map_module<'m>(
         }
         let mut search = Search {
             memories,
+            costs,
             memory: &memory,
             logic: &mut logic,
         };
-        let register_cost = search.register_cost();
-        let plan = search.cheapest();
-        if memory.has_one_write_clock()
-            && (plan.as_ref()).is_none_or(|plan| register_cost <= plan.cost)
-        {
-            continue;
-        }
-        let plan = plan.ok_or_else(|| PassFailure::NoMemoryCell {
-            memory: memory.name.clone(),
-        })?;
+        let register_cost = (memory.has_one_write_clock()).then(|| search.register_cost());
+        let plan = search.cheapest(rewriter.api(), register_cost.unwrap_or(f64::INFINITY));
+        let plan = match (plan.map_err(crate::Error::from)?, register_cost) {
+            (Some(plan), _) => plan,
+            (None, Some(_)) => continue,
+            (None, None) => {
+                return Err(PassFailure::NoMemoryCell {
+                    memory: memory.name.clone(),
+                })
+            }
+        };
         Builder {
             nets: &mut nets,
             rewriter,

@@ -17,11 +17,19 @@ chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
 [descriptions.flip_flop]
 shapes = [{ area = 1 }]
 
-[memories]
-libraries = ["brams.txt", "spram.txt"]
-
 [memories.costs]
 register_bit = 1.0
 mux_bit = 0.5
 write_select = 0.5
 emulation = 2.0
+
+[memories.cells.block_ram]
+shapes = [
+    { cost = 64, parameters = { WIDTH = 2, LANE = 2 } },
+    { cost = 64, parameters = { WIDTH = 4, LANE = 4 } },
+    { cost = 64, parameters = { WIDTH = 8, LANE = 8 } },
+    { cost = 64, parameters = { WIDTH = 16, LANE = 1 } },
+]
+
+[memories.cells.large_ram]
+shapes = [{ cost = 2048 }]

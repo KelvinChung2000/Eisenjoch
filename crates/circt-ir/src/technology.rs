@@ -1,9 +1,8 @@
 mod map_file;
-pub(crate) mod memory_library;
 pub(crate) mod template;
 mod timing;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -11,9 +10,9 @@ use serde::Deserialize;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
+use crate::description::memory::{MemoryCells, MemoryEntry};
 use crate::description::{DescriptionError, Descriptions, Entry};
 use crate::target::{LutLibrary, NarrowArithmetic};
-use memory_library::MemoryLibrary;
 use template::Template;
 use timing::Timing;
 
@@ -37,14 +36,6 @@ pub enum TechnologyError {
         line: usize,
         complaint: &'static str,
     },
-    #[error("{}:{line}: {complaint}", path.display())]
-    MemoryLibrary {
-        path: PathBuf,
-        line: usize,
-        complaint: String,
-    },
-    #[error("No memory library tests the condition `{condition}`. Remove it from the manifest.")]
-    UnusedCondition { condition: String },
     #[error("The cell file does not declare `{cell}`. Add a black box with its ports.")]
     UnknownCell { cell: String },
     #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
@@ -76,20 +67,18 @@ struct Manifest {
     #[serde(default)]
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
-    memories: Option<MemoryEntry>,
+    memories: Option<MemoryManifest>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MemoryEntry {
-    libraries: Vec<PathBuf>,
-    #[serde(default)]
-    conditions: BTreeSet<String>,
+struct MemoryManifest {
+    cells: BTreeMap<String, MemoryEntry>,
     costs: MemoryCosts,
 }
 
-/// What it costs to hold or to reach a memory in logic, in the unit of the costs in
-/// the memory libraries.
+/// What it costs to hold or to reach a memory in logic, in the unit of the costs of
+/// the cells.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MemoryCosts {
@@ -129,7 +118,7 @@ pub(crate) struct Buffer {
 }
 
 /// The map files of one step, with their templates in the order of the module names.
-/// A technology without memory cells or described cells has empty maps for them.
+/// A technology without described cells has an empty map for them.
 #[derive(Debug, Default)]
 pub(crate) struct TechnologyMap {
     pub(crate) files: Vec<MapFile>,
@@ -139,7 +128,8 @@ pub(crate) struct TechnologyMap {
 /// The memory cells of the technology, and the cost of memories without them.
 #[derive(Debug)]
 pub(crate) struct Memories {
-    pub(crate) library: MemoryLibrary,
+    /// The cheapest cell comes first.
+    pub(crate) cells: MemoryCells,
     pub(crate) costs: MemoryCosts,
 }
 
@@ -184,25 +174,23 @@ impl Technology {
             let templates = Template::all(&files)?;
             Ok((name, TechnologyMap { files, templates }))
         });
-        let memories = manifest.memories.map(|entry| {
-            let files = entry.libraries.iter().map(|file| directory.join(file));
-            let library = MemoryLibrary::read(&files.collect::<Vec<_>>(), &entry.conditions)?;
-            Ok(Memories {
-                library,
-                costs: entry.costs,
+        let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
+        let read = |path| MapFile::read(path, BTreeMap::new());
+        let (descriptions, mut files) = Descriptions::find(directory, manifest.descriptions, read)?;
+        let memories = manifest.memories.map(|memories| {
+            let (cells, maps) = MemoryCells::find(directory, memories.cells, read)?;
+            files.extend(maps);
+            Ok::<_, TechnologyError>(Memories {
+                cells,
+                costs: memories.costs,
             })
         });
-        let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
-        if memories.is_none() {
-            maps.entry("memories".into()).or_default();
-        }
-        let read = |path| MapFile::read(path, BTreeMap::new());
-        let (descriptions, files) = Descriptions::find(directory, manifest.descriptions, read)?;
+        let memories = memories.transpose()?;
         let templates = Template::all(&files)?;
         maps.insert("cells".into(), TechnologyMap { files, templates });
         Ok(Self {
             descriptions,
-            memories: memories.transpose()?,
+            memories,
             maps,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,

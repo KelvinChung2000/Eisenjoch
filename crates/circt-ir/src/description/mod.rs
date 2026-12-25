@@ -2,6 +2,7 @@ mod datapath;
 mod elaboration;
 mod error;
 mod evaluation;
+pub(crate) mod memory;
 pub(crate) mod operator;
 mod options;
 mod reader;

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use super::memory::MemoryComplaint;
 use super::options::CellOption;
 use crate::Error;
 
@@ -51,7 +52,7 @@ pub(crate) enum Complaint {
     LargeSelect { port: String },
     #[error("Output `{port}` depends on a `{operation}`, which a match cannot use. Write the cell with registers, `+`, `-`, `*` and `?:`.")]
     Operation { port: String, operation: String },
-    #[error("Output `{port}` depends on the memory `{memory}`, which a match cannot use yet. List the cell under `[memories]`.")]
+    #[error("Output `{port}` depends on the memory `{memory}`. List a cell with a memory under `[memories.cells]`.")]
     Memory { port: String, memory: String },
     #[error("The {role} of register `{register}` is not a bit of one port. Connect it to a port without logic in between.")]
     Control {
@@ -66,6 +67,8 @@ pub(crate) enum Complaint {
     HiddenShape { parameter: String },
     #[error("Parameter `{parameter}` sets the start of more than {width} bits. Split it into narrower parameters.")]
     WideStart { parameter: String, width: u32 },
+    #[error(transparent)]
+    MemoryCell(#[from] MemoryComplaint),
 }
 
 /// Parameters that the manifest does not list are read with all bits clear and set.
