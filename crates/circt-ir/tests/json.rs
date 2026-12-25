@@ -179,6 +179,33 @@ fn initial_value_that_no_cell_takes_stays_on_the_net() {
 }
 
 #[rstest]
+#[case::port_bit_first(["q[0]", "q[0]_1"], "q[0]_2", "q[0]_1")]
+#[case::port_bit_last(["q[0]_1", "q[0]"], "q[0]_1", "q[0]_2")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn cell_with_the_name_of_a_port_bit_gets_a_free_name(
+    #[case] names: [&str; 2],
+    #[case] buffer: &str,
+    #[case] inverter: &str,
+) {
+    let [first, second] = names;
+    let text = format!(
+        "hw.module.extern @IBUF(in %i \"I\" : i1, out \"O\" : i1)
+        hw.module.extern @INV(in %i \"I\" : i1, out \"O\" : i1)
+        hw.module @top(in %a : i1, out q : i2) {{
+            %0 = hw.instance \"{first}\" @IBUF(I: %a: i1) -> (O: i1)
+            %1 = hw.instance \"{second}\" @INV(I: %0: i1) -> (O: i1)
+            %2 = comb.concat %1, %0 : i1, i1
+            hw.output %2 : i2
+        }}"
+    );
+    let json = netlist("technologies/xc7", "canonicalize", &text).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let cells = &json["modules"]["top"]["cells"];
+    assert_eq!(cells[buffer]["type"], "IBUF");
+    assert_eq!(cells[inverter]["type"], "INV");
+}
+
+#[rstest]
 #[case::register(
     "canonicalize",
     "%r = seq.firreg %d clock %c : i1",

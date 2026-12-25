@@ -277,6 +277,9 @@ impl<'d, 'm> Writer<'d, 'm> {
             let name = self.names.reserve(port.name);
             self.entry.ports.0.push((name, entry));
         }
+        self.reserve_port_bits();
+        let cells = self.module.operation().body();
+        self.names.wanted = cells.filter_map(cell_name).map(str::to_owned).collect();
         let mut unmapped: Vec<UnmappedOp> = Vec::new();
         for operation in self.module.operation().body() {
             if let Err((op, remedy)) = self.operation(operation) {
@@ -292,6 +295,15 @@ impl<'d, 'm> Writer<'d, 'm> {
         }
         self.net_names();
         unmapped
+    }
+
+    /// Place and route makes a cell for each bit of a port, with the name `port[bit]`.
+    fn reserve_port_bits(&mut self) {
+        for (name, port) in &self.entry.ports.0 {
+            for bit in 0..port.bits.len() {
+                self.names.take(&format!("{name}[{bit}]"));
+            }
+        }
     }
 
     fn operation(&mut self, operation: Operation<'m>) -> Result<(), (String, Remedy)> {
@@ -417,6 +429,13 @@ impl<'d, 'm> Writer<'d, 'm> {
     }
 }
 
+fn cell_name(operation: Operation<'_>) -> Option<&str> {
+    match OpKind::read(operation) {
+        Some(OpKind::Instance { name, .. }) => Some(name),
+        _ => None,
+    }
+}
+
 /// The name that the source or a pass gives to the result of an op.
 fn net_name(operation: Operation<'_>) -> Option<&str> {
     let named = match OpKind::read(operation) {
@@ -451,19 +470,26 @@ fn property(setting: &Setting) -> String {
 }
 
 #[derive(Default)]
-struct UniqueNames(HashSet<String>);
+struct UniqueNames {
+    taken: HashSet<String>,
+    /// The names that cells have in the design. No other cell gets one of them.
+    wanted: HashSet<String>,
+}
 
 impl UniqueNames {
     /// Whether the name was free.
     fn take(&mut self, name: &str) -> bool {
-        self.0.insert(name.to_owned())
+        self.taken.insert(name.to_owned())
     }
 
     /// The name, with a number if something else has it.
     fn reserve(&mut self, name: &str) -> String {
+        if self.take(name) {
+            return name.to_owned();
+        }
         let numbered = (1..).map(|number| format!("{name}_{number}"));
-        let mut candidates = std::iter::once(name.to_owned()).chain(numbered);
-        let free = candidates.find(|candidate| self.take(candidate));
+        let mut candidates = numbered.filter(|candidate| !self.wanted.contains(candidate));
+        let free = candidates.find(|candidate| self.taken.insert(candidate.clone()));
         free.expect("there is a number for every name")
     }
 }
