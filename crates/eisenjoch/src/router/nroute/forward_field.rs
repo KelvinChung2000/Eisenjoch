@@ -1,9 +1,8 @@
-//! The forward field of one net: the congestion-free distance F from the
-//! net's tree to each node, over the downhill arcs of the
-//! routing graph inside the net's box, which are its uphill arcs reversed.
-//! pi = min(F, cap) is then a consistent potential for a reverse search in that
-//! box and a lower bound on the cost of any forward arrival there, so ordering
-//! the reverse queue by d + pi keeps every label exact.
+//! The forward field of one net: the congestion-free distance F from the net's tree to each
+//! node, over the downhill arcs inside the net's box, which are its uphill arcs reversed.
+//! pi = min(F, cap) is then a consistent potential for a reverse search in that box and a lower
+//! bound on the cost of any forward arrival there, so ordering the reverse queue by d + pi
+//! keeps every label exact.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
@@ -19,25 +18,8 @@ use crate::router::search::astar::{arc_cost, PathCost};
 
 use super::cost_to_go::{FloorPenalty, UNREACHABLE};
 use super::costs::DelayWeight;
-
-/// `(distance, node)` packed so that integer order is the Dijkstra pop order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct FieldEntry(u64);
-
-impl FieldEntry {
-    fn new(distance: DelayT, node: NodeId) -> Self {
-        let distance = u32::try_from(distance).expect("a field distance is non-negative");
-        Self((u64::from(distance) << 32) | u64::from(node.raw()))
-    }
-
-    fn distance(self) -> DelayT {
-        (self.0 >> 32) as DelayT
-    }
-
-    fn node(self) -> NodeId {
-        NodeId::from_raw(self.0 as u32)
-    }
-}
+use super::lent::{Lent, Slot};
+use super::node_distances::NodeEntry;
 
 /// The distance of one node, and whether the net's tree holds it.
 #[derive(Clone, Copy, FromZeros)]
@@ -67,42 +49,18 @@ impl FieldLabel {
 #[derive(Default)]
 struct FieldScratch {
     labels: NodeMap<FieldLabel>,
-    queue: BinaryHeap<Reverse<FieldEntry>>,
-}
-
-enum FieldSlot {
-    Unallocated,
-    Idle(Box<FieldScratch>),
-    Lent,
+    queue: BinaryHeap<Reverse<NodeEntry>>,
 }
 
 thread_local! {
-    static FIELD: RefCell<FieldSlot> = const { RefCell::new(FieldSlot::Unallocated) };
+    static FIELD: RefCell<Slot<FieldScratch>> = const { RefCell::new(Slot::Unallocated) };
 }
 
 impl FieldScratch {
-    /// This thread's scratch for `nodes` nodes, every label forgotten.
-    /// Panics while another field on this thread holds it.
-    fn lend(nodes: usize) -> Box<Self> {
-        let mut scratch =
-            FIELD.with_borrow_mut(|slot| match std::mem::replace(slot, FieldSlot::Lent) {
-                FieldSlot::Lent => panic!("one forward field per thread holds the scratch"),
-                FieldSlot::Idle(scratch) => scratch,
-                FieldSlot::Unallocated => Box::default(),
-            });
-        scratch.queue.clear();
-        scratch.labels.reset(nodes);
-        scratch
-    }
-
-    fn give_back(self: Box<Self>) {
-        FIELD.with_borrow_mut(|slot| {
-            assert!(
-                matches!(slot, FieldSlot::Lent),
-                "the field scratch comes back to the thread that lent it"
-            );
-            *slot = FieldSlot::Idle(self);
-        });
+    /// Forget every label and make room for `nodes` nodes.
+    fn begin(&mut self, nodes: usize) {
+        self.queue.clear();
+        self.labels.reset(nodes);
     }
 
     #[inline]
@@ -136,7 +94,7 @@ impl FieldScratch {
         }
         let label = FieldLabel::new(distance, self.is_seed(node));
         self.labels.insert(node, label);
-        self.queue.push(Reverse(FieldEntry::new(distance, node)));
+        self.queue.push(Reverse(NodeEntry::new(distance, node)));
         true
     }
 }
@@ -168,16 +126,8 @@ pub struct ForwardField {
     exact_below: DelayT,
     /// Nodes this field may still settle to raise its level.
     credit: usize,
-    scratch: Option<Box<FieldScratch>>,
+    scratch: Lent<FieldScratch>,
     settles: usize,
-}
-
-impl Drop for ForwardField {
-    fn drop(&mut self) {
-        if let Some(scratch) = self.scratch.take() {
-            scratch.give_back();
-        }
-    }
 }
 
 impl ForwardField {
@@ -189,6 +139,8 @@ impl ForwardField {
         floor_penalty: FloorPenalty,
         credit: usize,
     ) -> Self {
+        let mut scratch = Lent::take(&FIELD);
+        scratch.begin(ctx.chipdb().routing_graph().nodes());
         Self {
             bbox,
             weight: DelayWeight::UNIT,
@@ -197,7 +149,7 @@ impl ForwardField {
             tree: TreeStamp::default(),
             exact_below: 0,
             credit,
-            scratch: Some(FieldScratch::lend(ctx.chipdb().routing_graph().nodes())),
+            scratch,
             settles: 0,
         }
     }
@@ -216,11 +168,7 @@ impl ForwardField {
         self.weight = weight;
         self.seeds = 0;
         self.tree = TreeStamp::default();
-        self.scratch
-            .take()
-            .expect("a live field holds its scratch")
-            .give_back();
-        self.scratch = Some(FieldScratch::lend(ctx.chipdb().routing_graph().nodes()));
+        self.scratch.begin(ctx.chipdb().routing_graph().nodes());
         self.grow(ctx, tree);
     }
 
@@ -245,19 +193,13 @@ impl ForwardField {
     /// lies below the level the field is settled to.
     #[inline]
     pub fn label(&self, node: NodeId) -> Option<DelayT> {
-        self.scratch
-            .as_deref()
-            .expect("a live field holds its scratch")
-            .get(node)
+        self.scratch.get(node)
     }
 
     /// Whether `node` is a tree wire.
     #[inline]
     pub fn is_seed(&self, node: NodeId) -> bool {
-        self.scratch
-            .as_deref()
-            .expect("a live field holds its scratch")
-            .is_seed(node)
+        self.scratch.is_seed(node)
     }
 
     /// Add canonical tree wires, each with the delay cost from the net's source
@@ -265,10 +207,7 @@ impl ForwardField {
     pub fn grow(&mut self, ctx: &Context, tree: impl IntoIterator<Item = (WireId, PathCost)>) {
         let shared = self.weight.of_shared_delay();
         let graph = ctx.chipdb().routing_graph();
-        let scratch = self
-            .scratch
-            .as_deref_mut()
-            .expect("a live field holds its scratch");
+        let scratch = &mut *self.scratch;
         for (wire, delay) in tree {
             let node = graph.node(wire);
             let distance = (delay as f64 * shared).min(f64::from(UNREACHABLE)) as DelayT;
@@ -327,11 +266,8 @@ impl ForwardField {
     }
 
     /// The least live entry of the queue, dropping stale ones on the way.
-    fn least_queued(&mut self) -> Option<FieldEntry> {
-        let scratch = self
-            .scratch
-            .as_deref_mut()
-            .expect("a live field holds its scratch");
+    fn least_queued(&mut self) -> Option<NodeEntry> {
+        let scratch = &mut *self.scratch;
         while let Some(&Reverse(entry)) = scratch.queue.peek() {
             if scratch.get(entry.node()) == Some(entry.distance()) {
                 return Some(entry);
@@ -342,12 +278,9 @@ impl ForwardField {
     }
 
     /// Settle the least live entry, which [`Self::least_queued`] has found.
-    fn settle_least(&mut self, ctx: &Context) -> FieldEntry {
+    fn settle_least(&mut self, ctx: &Context) -> NodeEntry {
         let graph = ctx.chipdb().routing_graph();
-        let scratch = self
-            .scratch
-            .as_deref_mut()
-            .expect("a live field holds its scratch");
+        let scratch = &mut *self.scratch;
         let Reverse(entry) = scratch.queue.pop().expect("the queue holds a live entry");
         self.settles += 1;
         let arrival = entry.distance() + self.floor_penalty.get();

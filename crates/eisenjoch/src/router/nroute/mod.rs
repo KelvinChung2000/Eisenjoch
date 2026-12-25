@@ -6,7 +6,10 @@ mod config;
 pub mod cost_to_go;
 mod costs;
 pub mod forward_field;
+mod frontier;
+mod lent;
 mod net_route;
+mod node_distances;
 mod plans;
 #[cfg(feature = "router-profile")]
 pub mod profile;
