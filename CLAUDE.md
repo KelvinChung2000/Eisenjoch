@@ -65,8 +65,10 @@ uv run python benchmark/drivers/<benchmark_script>.py
 - `crates/eisenjoch-python/` - PyO3 Python bindings for `crates/eisenjoch`
 - `python/eisenjoch/` - Python package (scripting API, CLIs, FASM names for chipdb generators, SDF
   export, config-loop breaking)
-- `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them
-- `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
+- `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them.
+  `compare.py <preset>` compares placer and router arms. Add a preset, not another script
+- `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests. Run one with
+  `uv run python -m chip_database.<module>`
 - `lint/` - the lint command, the ast-grep rules and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
 

@@ -1,0 +1,7 @@
+id: rust-no-hidden-knob-cache
+valid:
+  - 'fn f() { let on = env::flag("EISENJOCH_X"); }'
+  - "static TABLE: LazyLock<Vec<u8>> = LazyLock::new(|| build());"
+invalid:
+  - 'static ON: LazyLock<bool> = LazyLock::new(|| env::flag("EISENJOCH_X"));'
+  - 'fn on() -> bool { *ON.get_or_init(|| crate::env::var("EISENJOCH_X").unwrap_or(false)) }'

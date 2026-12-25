@@ -880,7 +880,9 @@ struct NamingPacker(Option<&'static str>);
 
 impl PackerPlugin for NamingPacker {
     fn pack(&mut self, ctx: &mut PluginContext) -> Result<(), PluginError> {
-        let name = self.0.ok_or(PluginError::Generic("no name".to_owned()))?;
+        let name = self
+            .0
+            .ok_or_else(|| PluginError::Generic("no name".to_owned()))?;
         let name = ctx.id(name);
         ctx.design_mut().top_module = name;
         Ok(())

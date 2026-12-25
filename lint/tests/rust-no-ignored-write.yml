@@ -1,0 +1,7 @@
+id: rust-no-ignored-write
+valid:
+  - 'fn f() { writeln!(out, "a").expect("write the report"); }'
+  - 'fn f() -> io::Result<()> { writeln!(out, "a")?; Ok(()) }'
+invalid:
+  - 'fn f() { let _ = writeln!(out, "a"); }'
+  - 'fn f() { let _ = write!(out, "{}", b); }'

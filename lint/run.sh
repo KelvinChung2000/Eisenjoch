@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 sources=(benchmark chip_database crates demo docs examples python tools)
-python=(uv run --no-install-project --locked --extra cli --group lint)
+python=(uv run --no-sync)
 failed=()
 
 check() {
@@ -15,6 +15,8 @@ check() {
 crates_that_skip_the_lint_table() {
     ! grep -L -zP '\[lints\]\nworkspace = true' crates/*/Cargo.toml | grep .
 }
+
+uv sync --quiet --inexact --no-install-project --locked --extra cli --group lint || exit 1
 
 if [[ "${1:-}" == --fix ]]; then
     cargo clippy --fix --allow-dirty --allow-staged --workspace --all-targets --locked

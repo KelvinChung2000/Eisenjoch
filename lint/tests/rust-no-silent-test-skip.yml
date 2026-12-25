@@ -1,0 +1,8 @@
+id: rust-no-silent-test-skip
+valid:
+  - "fn helper() { let Some(db) = load() else { return; }; }"
+  - "#[test]\nfn t() { let Some(db) = load() else { panic!() }; }"
+  - "#[test]\nfn t() { if met { assert!(a); return; } }"
+invalid:
+  - "#[test]\nfn t() { let Some(db) = load() else { return; }; }"
+  - "#[rstest]\n#[case(1)]\nfn t() { let Some(db) = load() else { eprintln!(\"skip\"); return; }; }"

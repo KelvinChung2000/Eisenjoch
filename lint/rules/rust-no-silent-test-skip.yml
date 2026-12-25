@@ -1,0 +1,17 @@
+id: rust-no-silent-test-skip
+language: Rust
+severity: error
+message: This test returns when its input is missing, so it counts as passed when it checked nothing.
+note: 'Let a missing input fail the test, or mark the test `#[ignore = "needs <file>"]`.'
+rule:
+  kind: let_declaration
+  has:
+    field: alternative
+    has: {kind: return_expression, stopBy: end}
+  inside:
+    kind: function_item
+    stopBy: end
+    follows:
+      kind: attribute_item
+      regex: '^#\[(test|rstest)\b'
+      stopBy: {not: {kind: attribute_item}}
