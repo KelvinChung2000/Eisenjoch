@@ -144,8 +144,9 @@ Timing-driven placement and routing is on by default and needs a net that
 drives a register clock pin. Pass `--no-timing-driven` for a purely
 combinational design. `--freq 50` sets a 50 MHz target on every register clock
 net, and the target is 12 MHz without it. A design that fails timing after routing
-exits 1 and gets no FASM unless `--timing-allow-fail` is passed. `eisenjoch` reads no PCF, so the IO
-placement comes only from the `BEL` attributes in `top_wrapper.v`.
+exits 1 and gets no FASM unless `--timing-allow-fail` is passed. Here the IO
+placement comes from the `BEL` attributes in `top_wrapper.v`. `--pcf design.pcf`
+applies a FABulous physical constraints file before packing.
 
 Timing is repaired before and after routing. Before routing, cells on failing
 setup paths move, or their drivers are replicated. On 7-series parts, LUT1
