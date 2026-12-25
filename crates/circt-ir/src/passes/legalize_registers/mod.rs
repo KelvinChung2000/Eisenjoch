@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use plan::{Demand, Plan, ResetDemand, CLOCK, DATA, ENABLE, RESET};
+pub(super) use plan::{Demand, Plan};
+use plan::{ResetDemand, CLOCK, DATA, ENABLE, RESET};
 use shared::Shared;
 
 use super::match_cells::{Pattern, PrototypeBit};

@@ -184,7 +184,7 @@ impl<'a, 'd, 'm> Matcher<'a, 'd, 'm> {
                 reset: load.reset.as_ref().map(|_| false),
             };
             let levels = (0..register.data.len()).map(|index| (index, zero));
-            draft.load(pattern, register, load, levels)
+            draft.load(register, load, levels)
         })
     }
 }

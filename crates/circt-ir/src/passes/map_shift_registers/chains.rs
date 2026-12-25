@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use super::super::pins::{Clause, Data, Literal, Muxes, Pins, Reader};
 use crate::ffi::Api;
-use crate::technology::shift_register::ShiftRegister;
 use crate::view::{HwModule, OpKind, Register, Type};
 use crate::wiring::Bit;
 
@@ -24,12 +23,10 @@ pub(super) struct Stage<'m> {
 }
 
 impl<'m> Stage<'m> {
-    /// `None` for a bit with a reset, for one that only ever loads one constant and for
-    /// one that the shift registers of the technology cannot copy.
+    /// `None` for a bit with a reset and for one that only ever loads one constant.
     fn of(
         api: &'static Api,
         muxes: &Muxes<'m>,
-        library: &ShiftRegister,
         register: &Register<'m>,
         held: Bit<'m>,
         index: u32,
@@ -37,7 +34,7 @@ impl<'m> Stage<'m> {
         let literal = |signal| Literal::of(api, Bit::of(api, signal, 0), true);
         let start = register.preset.as_ref();
         let start = start.map(|preset| preset.value().bit(index.into()));
-        if register.reset.is_some() || !library.can_start_with(start) {
+        if register.reset.is_some() {
             return None;
         }
         let mut pins = Pins {
@@ -47,8 +44,7 @@ impl<'m> Stage<'m> {
         };
         muxes.absorb(&mut pins, held, true);
         let is_constant = matches!(pins.data, Data::Bit(Bit::Constant(_)));
-        let fits = pins.reset.is_none() && (pins.enable.is_empty() || library.has_enable);
-        (fits && !is_constant).then(|| Self {
+        (pins.reset.is_none() && !is_constant).then(|| Self {
             load: Load {
                 clock: literal(register.clock),
                 enable: pins.enable,
@@ -147,7 +143,7 @@ pub(super) struct Stages<'m> {
 }
 
 impl<'m> Stages<'m> {
-    pub(super) fn of(module: HwModule<'m>, muxes: &Muxes<'m>, library: &ShiftRegister) -> Self {
+    pub(super) fn of(module: HwModule<'m>, muxes: &Muxes<'m>) -> Self {
         let api = module.operation().api;
         let mut order = Vec::new();
         let mut stages = HashMap::new();
@@ -158,7 +154,7 @@ impl<'m> Stages<'m> {
             let value = operation.results()[0];
             for index in 0..value.width(api) {
                 let held = Bit::Signal { value, index };
-                if let Some(stage) = Stage::of(api, muxes, library, &register, held, index) {
+                if let Some(stage) = Stage::of(api, muxes, &register, held, index) {
                     order.push(held);
                     stages.insert(held, stage);
                 }

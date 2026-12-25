@@ -1,7 +1,5 @@
-module \$flip_flop #(
-	parameter FALLING = 0
-) (
-	input RESET, ASYNC,
+module \$flip_flop (
+	input FALLING, ASYNC, RESET,
 	input CLK, EN, RST, D,
 	output Q
 );

@@ -1,6 +1,5 @@
 mod map_file;
 pub(crate) mod memory_library;
-pub(crate) mod shift_register;
 pub(crate) mod template;
 mod timing;
 
@@ -15,7 +14,6 @@ pub(crate) use timing::{CellDelays, CellTiming, Delays};
 use crate::description::{DescriptionError, Descriptions, Entry};
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
-use shift_register::ShiftRegister;
 use template::Template;
 use timing::Timing;
 
@@ -80,7 +78,6 @@ struct Manifest {
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
     memories: Option<MemoryEntry>,
-    shift_register: Option<ShiftRegister>,
 }
 
 #[derive(Deserialize)]
@@ -157,7 +154,6 @@ pub struct Technology {
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
-    pub(crate) shift_register: Option<ShiftRegister>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     pub(crate) carry_chain: CarryChain,
     timing: BTreeMap<String, CellTiming>,
@@ -206,13 +202,9 @@ impl Technology {
         let (descriptions, files) = Descriptions::find(directory, manifest.descriptions, read)?;
         let templates = Template::all(&files)?;
         maps.insert("cells".into(), TechnologyMap { files, templates });
-        if manifest.shift_register.is_none() {
-            maps.entry("shift_registers".into()).or_default();
-        }
         Ok(Self {
             descriptions,
             memories: memories.transpose()?,
-            shift_register: manifest.shift_register,
             maps,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,

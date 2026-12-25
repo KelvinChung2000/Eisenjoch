@@ -231,7 +231,7 @@ fn sources<'p>(
                     Some(Data::Mux { .. }) => None,
                 }
             }
-            Role::Clock { .. } => match draft.clocks.get(&pin) {
+            Role::Clock => match draft.clocks.get(&pin) {
                 None => Some(Source::Constant(false)),
                 Some(clock) => positive(&clock.literal.bit),
             },

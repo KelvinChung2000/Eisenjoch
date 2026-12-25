@@ -161,10 +161,7 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
         let mut next = trunk.clone();
         let levels = behind.levels.iter().enumerate();
         let levels = levels.flat_map(|(index, levels)| levels.iter().map(move |one| (index, *one)));
-        if !next
-            .draft
-            .load(self.pattern, register, &behind.load, levels)
-        {
+        if !next.draft.load(register, &behind.load, levels) {
             return None;
         }
         let held = behind.held.iter().filter(|held| !held.is_empty());
@@ -178,7 +175,7 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
             if bits.contains(&ZERO) {
                 let mut draft = next.draft.clone();
                 let levels = [(index, stays_zero)];
-                if draft.load(self.pattern, register, &behind.load, levels) {
+                if draft.load(register, &behind.load, levels) {
                     behind.held[index].push(ZERO);
                 }
             }
@@ -195,7 +192,7 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
         };
         let kind = OpKind::read(*follower);
         let is_same = kind.as_ref().and_then(Operator::of) == Some(place.operator);
-        if !is_same || !place.operator.is_modular() {
+        if !is_same {
             return Vec::new();
         }
         let api = self.design.api;

@@ -1,7 +1,7 @@
 // RUN: opt --technology=technologies/xc7 --passes=map-shift-registers,remove-unused-state,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @row(
-// CHECK: hw.instance "r3" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 3, CLKPOL: i32 = 1, INIT: i3 = 0>(C: {{%.+}}: i1, D: %d: i1, E: %true: i1, L: %c-2_i2: i2) -> (Q: i1)
+// CHECK: hw.instance "r3" @"$shift_register_16"<FALLING: i1 = false, START: i16 = 0>(CLK: {{%.+}}: i1, EN: %true: i1, D: %d: i1, TAP: %c2_i4: i4) -> (Q: i1)
 // CHECK-NOT: seq.firreg
 // CHECK: hw.output %r3.Q : i1
 hw.module @row(in %clk : !seq.clock, in %d : i1, out q : i1) {
@@ -21,7 +21,7 @@ hw.module @short_row(in %clk : !seq.clock, in %d : i1, out q : i1) {
 }
 
 // CHECK-LABEL: hw.module @word(
-// CHECK: hw.instance "r[3]" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 4, CLKPOL: i32 = 1, INIT: i4 = 0>(C: {{%.+}}: i1, D: %d: i1, E: %true: i1, L: %c-1_i2: i2) -> (Q: i1)
+// CHECK: hw.instance "r[3]" @"$shift_register_16"<FALLING: i1 = false, START: i16 = 0>(CLK: {{%.+}}: i1, EN: %true: i1, D: %d: i1, TAP: %c3_i4: i4) -> (Q: i1)
 // CHECK-NOT: seq.firreg
 hw.module @word(in %clk : !seq.clock, in %d : i1, out q : i1) {
   %r = seq.firreg %0 clock %clk : i4
@@ -32,7 +32,7 @@ hw.module @word(in %clk : !seq.clock, in %d : i1, out q : i1) {
 }
 
 // CHECK-LABEL: hw.module @falling_edge_and_enable(
-// CHECK: hw.instance "r3" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 3, CLKPOL: i32 = 0, INIT: i3 = 0>(C: {{%.+}}: i1, D: %d: i1, E: %e: i1, L: {{%.+}}: i2) -> (Q: i1)
+// CHECK: hw.instance "r3" @"$shift_register_16"<FALLING: i1 = true, START: i16 = 0>(CLK: {{%.+}}: i1, EN: %e: i1, D: %d: i1, TAP: %c2_i4: i4) -> (Q: i1)
 // CHECK-NOT: seq.firreg
 hw.module @falling_edge_and_enable(in %clk : !seq.clock, in %d : i1, in %e : i1, out q : i1) {
   %falling = seq.clock_inv %clk
@@ -46,7 +46,7 @@ hw.module @falling_edge_and_enable(in %clk : !seq.clock, in %d : i1, in %e : i1,
 }
 
 // CHECK-LABEL: hw.module @starts(
-// CHECK: hw.instance "r3" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 3, CLKPOL: i32 = 1, INIT: i3 = -3>(C: {{%.+}}: i1, D: %d: i1, E: %true: i1, L: {{%.+}}: i2) -> (Q: i1)
+// CHECK: hw.instance "r3" @"$shift_register_16"<FALLING: i1 = false, START: i16 = -3>(CLK: {{%.+}}: i1, EN: %true: i1, D: %d: i1, TAP: %c2_i4: i4) -> (Q: i1)
 hw.module @starts(in %clk : !seq.clock, in %d : i1, out q : i1) {
   %r1 = seq.firreg %d clock %clk preset 1 : i1
   %r2 = seq.firreg %r1 clock %clk preset 0 : i1
@@ -55,7 +55,7 @@ hw.module @starts(in %clk : !seq.clock, in %d : i1, out q : i1) {
 }
 
 // CHECK-LABEL: hw.module @other_reader(
-// CHECK: hw.instance "r3" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 3, CLKPOL: i32 = 1, INIT: i3 = 0>(C: {{%.+}}: i1, D: %d: i1, E: %true: i1, L: {{%.+}}: i2) -> (Q: i1)
+// CHECK: hw.instance "r3" @"$shift_register_16"<FALLING: i1 = false, START: i16 = 0>(CLK: {{%.+}}: i1, EN: %true: i1, D: %d: i1, TAP: %c2_i4: i4) -> (Q: i1)
 // CHECK: %r4 = seq.firreg %r3.Q clock %clk : i1
 // CHECK: %r5 = seq.firreg %r4 clock %clk : i1
 // CHECK: comb.and %r3.Q, %s : i1
@@ -70,7 +70,7 @@ hw.module @other_reader(in %clk : !seq.clock, in %d : i1, in %s : i1, out q : i1
 }
 
 // CHECK-LABEL: hw.module @other_enable(
-// CHECK: hw.instance "r3" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 3, CLKPOL: i32 = 1, INIT: i3 = 0>(C: {{%.+}}: i1, D: %d: i1, E: %true: i1, L: {{%.+}}: i2) -> (Q: i1)
+// CHECK: hw.instance "r3" @"$shift_register_16"<FALLING: i1 = false, START: i16 = 0>(CLK: {{%.+}}: i1, EN: %true: i1, D: %d: i1, TAP: %c2_i4: i4) -> (Q: i1)
 // CHECK: %r4 = seq.firreg
 // CHECK: comb.mux %e, %r3.Q, %r4 : i1
 hw.module @other_enable(in %clk : !seq.clock, in %d : i1, in %e : i1, out q : i1) {
@@ -97,7 +97,7 @@ hw.module @reset(in %clk : !seq.clock, in %d : i1, in %r : i1, out q : i1, out p
 }
 
 // CHECK-LABEL: hw.module @equal_rows(
-// CHECK: hw.instance "r3" @"$__SHIFT_REGISTER{{(.1)?}}"<DEPTH: i32 = 3, CLKPOL: i32 = 1, INIT: i3 = 0>(C: {{%.+}}: i1, D: %d: i1, E: %true: i1, L: {{%.+}}: i2) -> (Q: i1)
+// CHECK: hw.instance "r3" @"$shift_register_16"<FALLING: i1 = false, START: i16 = 0>(CLK: {{%.+}}: i1, EN: %true: i1, D: %d: i1, TAP: %c2_i4: i4) -> (Q: i1)
 // CHECK-NOT: hw.instance
 // CHECK: comb.replicate %r3.Q : (i1) -> i2
 hw.module @equal_rows(in %clk : !seq.clock, in %d : i1, out q : i2) {
@@ -117,4 +117,16 @@ hw.module @constant_row(in %clk : !seq.clock, out q : i1) {
   %r2 = seq.firreg %r1 clock %clk : i1
   %r3 = seq.firreg %r2 clock %clk : i1
   hw.output %r3 : i1
+}
+
+// CHECK-LABEL: hw.module @long_row(
+// CHECK: {{%.+}}, [[LAST:%.+]] = hw.instance "r[31]" @"$shift_register"<{{.*}}DEPTH: i32 = 32{{.*}}>({{.*}}D: %d: i1, {{.*}}) -> (Q: i1, LAST: i1)
+// CHECK: hw.instance "r[39]" @"$shift_register_16"<{{.*}}>({{.*}}D: [[LAST]]: i1, TAP: %c7_i4: i4) -> (Q: i1)
+// CHECK-NOT: seq.firreg
+hw.module @long_row(in %clk : !seq.clock, in %d : i1, out q : i1) {
+  %r = seq.firreg %0 clock %clk : i40
+  %0 = comb.concat %1, %d : i39, i1
+  %1 = comb.extract %r from 0 : (i40) -> i39
+  %2 = comb.extract %r from 39 : (i40) -> i1
+  hw.output %2 : i1
 }

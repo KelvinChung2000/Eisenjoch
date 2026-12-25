@@ -59,7 +59,7 @@ pub const MAPPING_PIPELINE: &str = concat!(
     ",map-cells,constant-registers,remove-unused-state,canonicalize,cse",
     ",techmap{map=cells},canonicalize,cse",
     ",map-shift-registers,remove-unused-state,canonicalize,cse",
-    ",techmap{map=shift_registers},canonicalize,cse",
+    ",techmap{map=cells},canonicalize,cse",
     ",map-arithmetic,canonicalize,cse,techmap{map=arithmetic}",
     ",legalize-registers,techmap{map=cells},canonicalize,cse",
     ",hw.module(hw-aggregate-to-comb,convert-comb-to-synth{additional-legal-ops=comb.add,comb.sub,comb.mul,comb.icmp})",

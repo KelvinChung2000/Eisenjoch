@@ -1,8 +1,8 @@
 // RUN: opt --technology=technologies/xc7 --passes=legalize-registers,canonicalize %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @word(
-// CHECK-DAG: hw.instance "r[0]" @"$flip_flop"<ASYNC: i1 = false, RESET: i1 = false, FALLING: i32 = 0, START: i1 = false>(CLK: [[CLOCK:%.+]]: i1, EN: %true: i1, RST: %false: i1, D: {{%.+}}: i1) -> (Q: i1)
-// CHECK-DAG: hw.instance "r[1]" @"$flip_flop"<ASYNC: i1 = false, RESET: i1 = false, FALLING: i32 = 0, START: i1 = false>(CLK: [[CLOCK]]: i1, EN: %true: i1, RST: %false: i1, D: {{%.+}}: i1) -> (Q: i1)
+// CHECK-DAG: hw.instance "r[0]" @"$flip_flop"<FALLING: i1 = false, ASYNC: i1 = false, RESET: i1 = false, START: i1 = false>(CLK: [[CLOCK:%.+]]: i1, EN: %true: i1, RST: %false: i1, D: {{%.+}}: i1) -> (Q: i1)
+// CHECK-DAG: hw.instance "r[1]" @"$flip_flop"<FALLING: i1 = false, ASYNC: i1 = false, RESET: i1 = false, START: i1 = false>(CLK: [[CLOCK]]: i1, EN: %true: i1, RST: %false: i1, D: {{%.+}}: i1) -> (Q: i1)
 // CHECK: comb.concat {{%.+}}, {{%.+}} {sv.namehint = "r"} : i1, i1
 hw.module @word(in %clk : !seq.clock, in %d : i2, out q : i2) {
   %r = seq.firreg %d clock %clk : i2
@@ -10,7 +10,7 @@ hw.module @word(in %clk : !seq.clock, in %d : i2, out q : i2) {
 }
 
 // CHECK-LABEL: hw.module @asynchronous_reset(
-// CHECK: hw.instance "r" @"$flip_flop"<ASYNC: i1 = true, RESET: i1 = true, FALLING: i32 = 1, START: i1 = false>(CLK: {{%.+}}: i1, EN: %e: i1, RST: %s: i1, D: %d: i1) -> (Q: i1)
+// CHECK: hw.instance "r" @"$flip_flop"<FALLING: i1 = true, ASYNC: i1 = true, RESET: i1 = true, START: i1 = false>(CLK: {{%.+}}: i1, EN: %e: i1, RST: %s: i1, D: %d: i1) -> (Q: i1)
 hw.module @asynchronous_reset(in %clk : !seq.clock, in %d : i1, in %e : i1, in %s : i1, out q : i1) {
   %true = hw.constant true
   %inverted = seq.clock_inv %clk
@@ -20,7 +20,7 @@ hw.module @asynchronous_reset(in %clk : !seq.clock, in %d : i1, in %e : i1, in %
 }
 
 // CHECK-LABEL: hw.module @latch(
-// CHECK: hw.instance "q" @"$latch"<INVERTED: i32 = 1>(E: %e: i1, D: %d: i1) -> (Q: i1)
+// CHECK: hw.instance "q" @"$latch"<INVERTED: i1 = true>(E: %e: i1, D: %d: i1) -> (Q: i1)
 // CHECK-NOT: @eisenjoch_latch
 hw.module.extern @eisenjoch_latch1(in %en "en" : i1, in %d "d" : i1, out "q" : i1) attributes {eisenjoch.definition = "module eisenjoch_latch1(input en, d, output reg q); always_latch if (en) q = d; endmodule"}
 hw.module @latch(in %e : i1, in %d : i1, out q : i1) {

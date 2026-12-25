@@ -34,11 +34,6 @@ impl Operator {
         matches!(self, Self::Add | Self::Mul)
     }
 
-    /// Whether the low bits of the result depend on the low bits of the operands only.
-    pub(crate) fn is_modular(self) -> bool {
-        self != Self::Mux
-    }
-
     /// Whether the result is the operand at `position` if the others are zero.
     pub(crate) fn passes(self, position: usize) -> bool {
         match self {

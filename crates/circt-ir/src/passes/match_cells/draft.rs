@@ -9,7 +9,7 @@ use super::library::{Pattern, Preference};
 use crate::description::operator::Operator;
 use crate::description::{
     Arm, Control, Domains, Effect, Level, Node, NodeId, PathBit, PathWord, PortBit, PortId,
-    RegisterNode, Relation, Role,
+    RegisterNode, Relation,
 };
 use crate::operation::{Operation, Value};
 use crate::view::OpKind;
@@ -33,6 +33,8 @@ pub(super) struct Draft<'d, 'm> {
     pub(super) inputs: BTreeMap<PortId, Rc<[Want<'m>]>>,
     pub(super) pins: BTreeMap<PortBit, Condition<'m>>,
     pub(super) clocks: BTreeMap<PortBit, Clock<'m>>,
+    /// The bits that each register holds, for the registers that have a match.
+    held: BTreeMap<NodeId, Vec<Want<'m>>>,
     /// The bits of the start parameters, by parameter and position.
     pub(super) starts: BTreeMap<(usize, u32), bool>,
     /// The operators in front of the anchor that the cell computes.
@@ -81,6 +83,7 @@ impl<'d, 'm> Draft<'d, 'm> {
             inputs: BTreeMap::new(),
             pins: BTreeMap::new(),
             clocks: BTreeMap::new(),
+            held: BTreeMap::new(),
             starts: BTreeMap::new(),
             covered: Vec::new(),
             register_bits: 0,
@@ -146,18 +149,13 @@ impl<'d, 'm> Draft<'d, 'm> {
     #[must_use]
     pub(super) fn load(
         &mut self,
-        pattern: &Pattern<'d>,
         node: &'d RegisterNode,
         load: &Load<'m>,
         levels: impl IntoIterator<Item = (usize, Levels)>,
     ) -> bool {
-        let clock = &pattern.datapath.inputs[node.clock.port.0];
-        let is_same_edge = match clock.role {
-            Role::Clock { active } => load.clock.literal.active == active,
-            _ => unreachable!("the reader notes the role of a clock"),
-        };
         let known = self.clocks.entry(node.clock).or_insert(load.clock);
-        if node.trigger != load.trigger || !is_same_edge || *known != load.clock {
+        let is_same_edge = node.trigger == load.trigger && *known == load.clock;
+        if !is_same_edge || !self.level(&node.active, load.clock.literal.active) {
             return false;
         }
         let always: Condition<'m> = vec![Vec::new()];
@@ -298,9 +296,16 @@ impl<'d, 'm> Draft<'d, 'm> {
                     return best(plain.into_iter().chain(computed.iter().filter_map(take)));
                 }
                 Node::Register(register) => {
+                    let wanted = Wanted {
+                        word: self.not_held(id, &wanted.word)?,
+                        ..wanted
+                    };
+                    if wanted.word.iter().all(Option::is_none) {
+                        continue;
+                    }
                     let take = |front: InFront<'m>| {
                         let mut next = self.clone();
-                        let fits = next.take_register(pattern, register, front, wanted.is_copy);
+                        let fits = next.take_register(register, front, wanted.is_copy);
                         fits.then(|| next.complete(scene))?
                     };
                     let front = design.in_front(&wanted.word, scene.own, true)?;
@@ -332,9 +337,26 @@ impl<'d, 'm> Draft<'d, 'm> {
         }
     }
 
+    /// The bits that the register does not hold yet, or `None` if it holds other ones.
+    /// A register that loads its own bits, as a row of stages does, is asked again.
+    fn not_held(&mut self, id: NodeId, word: &[Want<'m>]) -> Option<Rc<[Want<'m>]>> {
+        let held = self.held.entry(id).or_default();
+        if held.len() < word.len() {
+            held.resize(word.len(), None);
+        }
+        let open = held.iter_mut().zip(word).map(|(held, want)| match held {
+            Some(_) if want.is_none() || held == want => Some(None),
+            Some(_) => None,
+            None => {
+                held.clone_from(want);
+                Some(want.clone())
+            }
+        });
+        open.collect()
+    }
+
     fn take_register(
         &mut self,
-        pattern: &Pattern<'d>,
         register: &'d RegisterNode,
         front: InFront<'m>,
         is_copy: bool,
@@ -344,7 +366,7 @@ impl<'d, 'm> Draft<'d, 'm> {
         if !is_copy && !front.is_shared {
             self.register_bits += levels.clone().count();
         }
-        self.load(pattern, register, &front.load, levels)
+        self.load(register, &front.load, levels)
             && self.want(&register.data, &front.data, is_copy || front.is_shared)
     }
 
@@ -362,7 +384,7 @@ impl<'d, 'm> Draft<'d, 'm> {
         };
         let operation: Operation<'m> = value.defining_operation(api)?;
         let is_same = Operator::of(&OpKind::read(operation)?) == Some(operator);
-        if !is_same || !operator.is_modular() || (scene.is_claimed)(*value) {
+        if !is_same || (scene.is_claimed)(*value) {
             return None;
         }
         let needed = word.iter().rposition(Option::is_some)? + 1;

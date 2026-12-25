@@ -17,10 +17,7 @@ luts_per_bit = 1
 files = ["arith_map.v"]
 
 [descriptions.flip_flop]
-shapes = [
-  { area = 1, parameters = { FALLING = 0 } },
-  { area = 1, parameters = { FALLING = 1 } },
-]
+shapes = [{ area = 1 }]
 
 [memories]
 libraries = ["brams.txt", "spram.txt"]

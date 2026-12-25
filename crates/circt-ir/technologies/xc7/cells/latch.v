@@ -1,6 +1,5 @@
-module \$latch #(
-	parameter INVERTED = 0
-) (
+module \$latch (
+	input INVERTED,
 	input E, D,
 	output reg Q
 );

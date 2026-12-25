@@ -43,7 +43,7 @@ pub(crate) struct OutputPort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
     Data,
-    Clock { active: bool },
+    Clock,
     Enable { active: bool },
     Reset { active: bool },
 }
@@ -71,6 +71,8 @@ pub(crate) struct Arm {
 pub(crate) struct RegisterNode {
     pub(crate) trigger: Trigger,
     pub(crate) clock: PortBit,
+    /// The level of the clock that makes the register load, or whose start does.
+    pub(crate) active: Level,
     /// The controls, the one that outranks the others first.
     pub(crate) controls: Vec<Control>,
     pub(crate) data: PathWord,
@@ -108,7 +110,7 @@ pub(crate) struct PortBit {
     pub(crate) index: u32,
 }
 
-/// A bit that a register starts with or resets to.
+/// A level that is fixed in the cell, or that a parameter or an option sets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
     Unknown,

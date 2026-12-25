@@ -6,19 +6,19 @@ use crate::passes::match_cells::{Pattern, PrototypeBit, Template};
 
 /// What one bit needs from its cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Demand {
-    pub(super) trigger: Trigger,
-    pub(super) is_clock_inverted: bool,
-    pub(super) has_enable: bool,
+pub(in crate::passes) struct Demand {
+    pub(in crate::passes) trigger: Trigger,
+    pub(in crate::passes) is_clock_inverted: bool,
+    pub(in crate::passes) has_enable: bool,
     /// The reset outranks the enable.
-    pub(super) reset: Option<ResetDemand>,
-    pub(super) start: Option<bool>,
+    pub(in crate::passes) reset: Option<ResetDemand>,
+    pub(in crate::passes) start: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct ResetDemand {
-    pub(super) is_asynchronous: bool,
-    pub(super) value: bool,
+pub(in crate::passes) struct ResetDemand {
+    pub(in crate::passes) is_asynchronous: bool,
+    pub(in crate::passes) value: bool,
 }
 
 const fn input(input: usize) -> PrototypeBit {
@@ -33,26 +33,26 @@ pub(super) const RESET: PrototypeBit = input(3);
 
 /// What logic does for a cell that lacks it. The most expensive kind comes first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Logic {
+pub(in crate::passes) struct Logic {
     /// The cell holds the complement of the bit.
-    pub(super) inverts: bool,
+    pub(in crate::passes) inverts: bool,
     /// A gate in front of the data loads the value of the synchronous reset.
-    pub(super) resets: bool,
+    pub(in crate::passes) resets: bool,
     /// A mux in front of the data reloads the bit while the enable is inactive.
-    pub(super) holds: bool,
-    pub(super) inverts_clock: bool,
+    pub(in crate::passes) holds: bool,
+    pub(in crate::passes) inverts_clock: bool,
 }
 
 /// A cell of the technology, and what the logic around it adds.
 #[derive(Clone, Debug)]
-pub(super) struct Plan {
-    pub(super) cell: Template,
-    pub(super) logic: Logic,
+pub(in crate::passes) struct Plan {
+    pub(in crate::passes) cell: Template,
+    pub(in crate::passes) logic: Logic,
 }
 
 impl Plan {
     /// The plan with the least logic, or `None` if no cell can meet the demand.
-    pub(super) fn of(
+    pub(in crate::passes) fn of(
         context: &Context<'_>,
         patterns: &[Pattern<'_>],
         demand: Demand,

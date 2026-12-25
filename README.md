@@ -128,7 +128,6 @@ no change in Rust. The manifest has these entries:
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
 | `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
 | `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. |
-| `shift_register` | Optional. The generic `cell` of a shift register, the `minimum` number of stages that is worth one, whether it has an `enable`, the initial values `starts` of its stages (`0`, `1` or `01`) and whether the `tap` is `fixed` at the last stage or `variable`. Without `starts`, no stage has a defined initial value. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
@@ -154,7 +153,9 @@ time. A product below the `minimum` becomes logic.
 
 `map-shift-registers` takes rows of register bits that load at the same time and
 have no reset. It cuts a row behind a stage that something else reads, unless the
-only other reader is a selection of one stage and the cell has a variable tap.
+only other reader is a selection of one stage and a cell has a variable tap. It
+cuts a long row into several described cells. A row stays in flip-flops where they
+take no more area than the cells.
 
 `map-arithmetic` turns sums, differences and comparisons that are too wide for LUTs
 into the generic cells `$alu` and `$lcu`. `techmap{map=arithmetic}` maps these.
@@ -180,7 +181,7 @@ it. The two headers decide what each port and parameter is:
 | Description | Map file | Meaning |
 | --- | --- | --- |
 | Input | Input | A pin of the cell. |
-| Input | Parameter | An option. It may only select, and the pass picks its value. |
+| Input | Parameter | An option. It may only select or invert a clock, and the pass picks its value. |
 | Parameter | Parameter | The start value of registers, or a shape that the manifest lists. |
 
 A register without a start value in the description fits only bits whose start value the

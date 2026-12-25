@@ -1,4 +1,4 @@
-cells = "../ice40/cells.v"
+cells = "cells.v"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -13,9 +13,11 @@ comparison = { variables = 8, with_constant = 64 }
 [carry_chain]
 luts_per_bit = 1
 
-[shift_register]
-cell = "$__DELAY"
-minimum = 4
-enable = false
-starts = "0"
-tap = "fixed"
+[descriptions.delay]
+shapes = [
+  { area = 1, parameters = { DEPTH = 4 } },
+  { area = 1.5, parameters = { DEPTH = 8 } },
+]
+
+[descriptions.flip_flop]
+shapes = [{ area = 1 }]

@@ -267,8 +267,7 @@ impl<'m> Reader<'_, 'm> {
         let width = held.width(self.api);
         let name = register.name.unwrap_or_default();
         let clock = Literal::of(self.api, Bit::of(self.api, register.clock, 0), true);
-        let clock_pin = self.pin(clock, "clock", name)?;
-        self.note_clock(clock_pin.port, clock);
+        let (clock_pin, active) = self.clock(clock, "clock", name)?;
         let id = self.add(held, Node::Input(clock_pin.port));
         let start = match &register.preset {
             Some(preset) => {
@@ -322,6 +321,7 @@ impl<'m> Reader<'_, 'm> {
         self.nodes[id.0] = Node::Register(RegisterNode {
             trigger: Trigger::Edge,
             clock: clock_pin,
+            active,
             controls,
             data,
             start,
@@ -334,21 +334,63 @@ impl<'m> Reader<'_, 'm> {
             unreachable!("a latch has an enable and data")
         };
         let clock = Literal::of(self.api, Bit::of(self.api, enable, 0), true);
-        let pin = self.pin(clock, "enable", name)?;
-        self.note_clock(pin.port, clock);
+        let (pin, active) = self.clock(clock, "enable", name)?;
         let data = self.word(data, "latch")?;
         Ok(Node::Register(RegisterNode {
             trigger: Trigger::Level,
             clock: pin,
+            active,
             controls: Vec::new(),
             start: vec![Level::Unknown; data.len()],
             data,
         }))
     }
 
-    fn note_clock(&mut self, port: PortId, clock: Literal<'m>) {
-        let active = clock.active;
-        self.note(port, Role::Clock { active });
+    /// The pin of a clock and the level that makes it act. An option can invert the pin.
+    fn clock(
+        &mut self,
+        clock: Literal<'m>,
+        role: &'static str,
+        register: &str,
+    ) -> Result<(PortBit, Level), Complaint> {
+        let (clock, inverted) = match self.inverter(clock.bit) {
+            Some((bit, option)) => {
+                let levels = self.levels(option)?.into_iter().flatten().next();
+                let inner = Literal::of(self.api, bit, clock.active);
+                (inner, levels.unwrap_or(Level::Unknown))
+            }
+            None => (clock, Level::Fixed(false)),
+        };
+        let pin = self.pin(clock, role, register)?;
+        self.note(pin.port, Role::Clock);
+        let active = match (inverted, clock.active) {
+            (Level::Fixed(inverted), active) => Level::Fixed(inverted != active),
+            (Level::Chosen { high, low }, true) => Level::Chosen {
+                high: low,
+                low: high,
+            },
+            (inverted, _) => inverted,
+        };
+        Ok((pin, active))
+    }
+
+    /// The bit and the option of a gate that inverts the bit while the option is set.
+    fn inverter(&mut self, output: Bit<'m>) -> Option<(Bit<'m>, Value<'m>)> {
+        let Bit::Signal { value, index: 0 } = output else {
+            return None;
+        };
+        let operation = value.defining_operation(self.api)?;
+        if OpKind::read(operation)? != OpKind::Xor {
+            return None;
+        }
+        let &[left, right] = operation.operands().as_slice() else {
+            return None;
+        };
+        match [left, right].map(|operand| self.selects.options_of(operand).is_some()) {
+            [true, false] => Some((Bit::of(self.api, right, 0), left)),
+            [false, true] => Some((Bit::of(self.api, left, 0), right)),
+            _ => None,
+        }
     }
 
     /// The select and the arms of a mux that no option controls.

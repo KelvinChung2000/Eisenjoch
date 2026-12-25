@@ -183,34 +183,3 @@ fn a_faulty_memory_library_is_an_error(#[case] property: &str, #[case] expected:
     let error = load_memories(&library).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
-
-#[rstest]
-#[case::minimum(
-    "minimum = 3",
-    "minimum = 1",
-    "The smallest shift register has 1 stages"
-)]
-#[case::tap("\"fixed\"", "\"middle\"", "unknown variant `middle`")]
-#[case::starts("\"01\"", "\"x\"", "unknown variant `x`")]
-#[case::unknown_entry(
-    "enable = true",
-    "enable = true\nreset = true",
-    "unknown field `reset`"
-)]
-fn a_faulty_shift_register_is_an_error(
-    #[case] old: &str,
-    #[case] new: &str,
-    #[case] expected: &str,
-) {
-    let entry = "
-        [shift_register]
-        cell = \"$__DELAY\"
-        minimum = 3
-        enable = true
-        starts = \"01\"
-        tap = \"fixed\""
-        .replacen(old, new, 1);
-    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
-    let error = load(&manifest, "").unwrap_err().to_string();
-    assert!(error.contains(expected), "{error}");
-}

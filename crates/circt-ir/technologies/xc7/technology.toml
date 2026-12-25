@@ -26,9 +26,6 @@ macros = { LUT_WIDTH = "6" }
 [maps.memories]
 files = ["lutram_map.v", "bram_map.v"]
 
-[maps.shift_registers]
-files = ["srl_map.v"]
-
 [memories]
 libraries = ["lutrams.txt", "brams.txt"]
 conditions = ["HAS_SIZE_36", "HAS_CASCADE", "HAS_MIXWIDTH_SDP"]
@@ -40,28 +37,24 @@ write_select = 0.5
 emulation = 2.0
 
 [descriptions.flip_flop]
-shapes = [
-  { area = 0.5, parameters = { FALLING = 0 } },
-  { area = 0.5, parameters = { FALLING = 1 } },
-]
+shapes = [{ area = 0.5 }]
 
 [descriptions.latch]
-shapes = [
-  { area = 0.5, parameters = { INVERTED = 0 } },
-  { area = 0.5, parameters = { INVERTED = 1 } },
-]
+shapes = [{ area = 0.5 }]
 
 [descriptions.mul_add]
 shapes = [{ area = 264 }]
 minimum = { operand = 2, result = 9 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
 
-[shift_register]
-cell = "$__SHIFT_REGISTER"
-minimum = 3
-enable = true
-starts = "01"
-tap = "variable"
+[descriptions.shift_register]
+shapes = [
+  { area = 1, parameters = { DEPTH = 32 } },
+  { area = 2, parameters = { DEPTH = 64 } },
+]
+
+[descriptions.shift_register_16]
+shapes = [{ area = 1 }]
 
 [pads.input]
 cell = "IBUF"

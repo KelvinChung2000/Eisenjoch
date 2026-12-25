@@ -1,7 +1,7 @@
 module \$flip_flop #(
-	parameter START = 0, FALLING = 0
+	parameter START = 0
 ) (
-	input ASYNC, RESET,
+	input FALLING, ASYNC, RESET,
 	input CLK, EN, RST, D,
 	output Q
 );

@@ -192,7 +192,7 @@ fn input_value<'m>(
             bits.resize(input.width as usize, ZERO);
             bits
         }
-        Role::Clock { .. } => pins
+        Role::Clock => pins
             .map(|pin| {
                 let clock = draft.clocks.get(&pin);
                 clock.map_or(ZERO, |clock| clock.literal.bit)
