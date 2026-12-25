@@ -2,6 +2,7 @@
 
 mod algorithm;
 pub mod config;
+mod control_sets;
 mod interaction;
 mod sinkhorn;
 mod timing;
@@ -9,7 +10,9 @@ mod transform;
 mod zones;
 
 pub use algorithm::place_land_use;
-pub use config::{AnnealCfg, CriticalityEstimate, LandUseCfg, LutSites, SinkhornCfg, TimingTerm};
+pub use config::{
+    AnnealCfg, CriticalityEstimate, LandUseCfg, LutSites, SinkhornCfg, SliceGrouping, TimingTerm,
+};
 
 use crate::context::Context;
 use crate::placer::PlacerError;

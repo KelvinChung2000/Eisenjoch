@@ -20,16 +20,31 @@ pub(super) struct Support {
     col_row: Vec<u32>,
     col_demand: Vec<Demand>,
     pub demand: Vec<Demand>,
+    /// Cells per row: a merged row stands for several cells with one assignment.
+    pub mass: Vec<f64>,
+    col_mass: Vec<f64>,
 }
 
 impl Support {
-    /// Fails when a row has no zone.
+    /// One cell per row. Fails when a row has no zone.
     pub fn new(
         rows: Vec<Vec<u32>>,
         demand: Vec<Demand>,
         zones: usize,
     ) -> Result<Self, PlacerError> {
+        let mass = vec![1.0; rows.len()];
+        Self::weighted(rows, demand, mass, zones)
+    }
+
+    /// `mass` cells per row. Fails when a row has no zone.
+    pub fn weighted(
+        rows: Vec<Vec<u32>>,
+        demand: Vec<Demand>,
+        mass: Vec<f64>,
+        zones: usize,
+    ) -> Result<Self, PlacerError> {
         assert_eq!(rows.len(), demand.len());
+        assert_eq!(rows.len(), mass.len());
         let mut row_ptr = Vec::with_capacity(rows.len() + 1);
         row_ptr.push(0);
         let mut zone = Vec::new();
@@ -65,6 +80,7 @@ impl Support {
         }
         let col_row: Vec<u32> = col_entry.iter().map(|&e| entry_row[e]).collect();
         let col_demand = col_row.iter().map(|&i| demand[i as usize]).collect();
+        let col_mass = col_row.iter().map(|&i| mass[i as usize]).collect();
         Ok(Self {
             row_ptr,
             zone,
@@ -75,6 +91,8 @@ impl Support {
             col_row,
             col_demand,
             demand,
+            mass,
+            col_mass,
         })
     }
 
@@ -90,30 +108,26 @@ impl Support {
         self.row_ptr[i]..self.row_ptr[i + 1]
     }
 
+    /// Cells of the row that entry `e` belongs to.
+    pub fn entry_mass(&self, e: usize) -> f64 {
+        self.mass[self.entry_row[e] as usize]
+    }
+
     #[cfg(test)]
     fn col(&self, c: usize) -> &[usize] {
         &self.col_entry[self.col_ptr[c]..self.col_ptr[c + 1]]
     }
 
-    /// Column `c`'s slices of `col_values` (indexed like `col_entry`), rows and demands.
-    fn col_slices<'a>(
-        &'a self,
-        c: usize,
-        col_values: &'a [f64],
-    ) -> (&'a [f64], &'a [u32], &'a [Demand]) {
-        let range = self.col_ptr[c]..self.col_ptr[c + 1];
-        (
-            &col_values[range.clone()],
-            &self.col_row[range.clone()],
-            &self.col_demand[range],
-        )
+    fn col_range(&self, c: usize) -> Range<usize> {
+        self.col_ptr[c]..self.col_ptr[c + 1]
     }
 }
 
-/// Log-domain dual potentials: `u` per row, `v <= 0` per `(zone, resource)`.
+/// Log-domain dual potentials: `u` per row, `v <= 0` per `(zone, resource)` and optional slice prices.
 pub(super) struct Duals {
-    pub u: Vec<f64>,
-    pub v: Vec<f64>,
+    u: Vec<f64>,
+    v: Vec<f64>,
+    pub slices: Option<SlicePrice>,
 }
 
 impl Duals {
@@ -121,8 +135,74 @@ impl Duals {
         Self {
             u: vec![0.0; rows],
             v: vec![0.0; zones * k],
+            slices: None,
         }
     }
+
+    /// Scales the capacity duals, as they grow in proportion to `beta`.
+    pub fn scale(&mut self, factor: f64) {
+        let prices = self.slices.iter_mut().flat_map(|s| &mut s.price);
+        self.v.iter_mut().chain(prices).for_each(|v| *v *= factor);
+    }
+}
+
+/// Slices as a weighted resource with a capped price: entry `e` takes `weight[e]` slices of its zone.
+/// `price` holds one log-domain dual per zone in `[floor, 0]`; a zone at the floor may stay overloaded.
+pub(super) struct SlicePrice {
+    pub weight: Vec<f64>,
+    pub cap: Vec<f64>,
+    pub floor: f64,
+    pub price: Vec<f64>,
+}
+
+impl SlicePrice {
+    /// The price in `[floor, 0]` at which the load of a zone meets `cap`. `taken` holds each entry's
+    /// log mass at price `now` and its slices.
+    fn balance(&self, taken: &[(f64, f64)], cap: f64, now: f64) -> f64 {
+        const MAX_STEPS: usize = 50;
+        const TOLERANCE: f64 = 1e-6;
+        let excess_and_slope = |s: f64| {
+            taken
+                .iter()
+                .fold((-cap, 0.0), |(load, slope), &(log_mass, w)| {
+                    let x = w * (log_mass + (s - now) * w).exp();
+                    (load + x, slope + x * w)
+                })
+        };
+        if excess_and_slope(0.0).0 <= 0.0 {
+            return 0.0;
+        }
+        if excess_and_slope(self.floor).0 >= 0.0 {
+            return self.floor;
+        }
+        let (mut low, mut high) = (self.floor, 0.0);
+        let mut s = now;
+        for _ in 0..MAX_STEPS {
+            let (excess, slope) = excess_and_slope(s);
+            if excess.abs() <= TOLERANCE * cap {
+                break;
+            }
+            if excess > 0.0 {
+                high = s;
+            } else {
+                low = s;
+            }
+            let newton = s - excess / slope;
+            s = if newton > low && newton < high {
+                newton
+            } else {
+                0.5 * (low + high)
+            };
+        }
+        s
+    }
+}
+
+/// One dual step of a zone, with the overload it started from.
+struct ColumnStep {
+    overload: f64,
+    v: [f64; MAX_RESOURCES],
+    slice_price: f64,
 }
 
 pub(super) enum SinkhornOutcome {
@@ -152,9 +232,16 @@ pub(super) fn sinkhorn(
     assert_eq!(p.len(), support.entries());
     assert_eq!(cap.len(), duals.v.len());
     let col_logits: Vec<f64> = support.col_entry.par_iter().map(|&e| logits[e]).collect();
+    let col_weight: Option<Vec<f64>> = duals.slices.as_ref().map(|s| {
+        let weight = &s.weight;
+        support.col_entry.par_iter().map(|&e| weight[e]).collect()
+    });
     let mut last_overload = f64::INFINITY;
     for sweep in 1..=cfg.max_sweeps {
         let v = &duals.v;
+        let slices = duals.slices.as_ref();
+        let slice_shift =
+            |e: usize| slices.map_or(0.0, |s| s.weight[e] * s.price[support.zone[e] as usize]);
         duals
             .u
             .par_iter_mut()
@@ -163,24 +250,47 @@ pub(super) fn sinkhorn(
                 let d = support.demand[i];
                 let range = support.row(i);
                 shifted.clear();
-                shifted.extend(range.map(|e| logits[e] + shift(v, k, support.zone[e], d)));
+                shifted.extend(
+                    range.map(|e| logits[e] + shift(v, k, support.zone[e], d) + slice_shift(e)),
+                );
                 let peak = shifted.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let sum: f64 = shifted.iter().map(|&x| (x - peak).exp()).sum();
                 *u = -(peak + sum.ln());
             });
         let u = &duals.u;
-        let v = &duals.v;
-        let columns: Vec<(f64, [f64; MAX_RESOURCES])> =
-            support
-                .col_zone
-                .par_iter()
-                .enumerate()
-                .map_init(Vec::new, |mass, (c, &z)| {
-                    let (col_logits, rows, demands) = support.col_slices(c, &col_logits);
+        let columns: Vec<ColumnStep> = support
+            .col_zone
+            .par_iter()
+            .enumerate()
+            .map_init(
+                <(Vec<f64>, Vec<f64>)>::default,
+                |(log_mass, mass), (c, &z)| {
+                    let col = support.col_range(c);
+                    let rows = &support.col_row[col.clone()];
+                    let demands = &support.col_demand[col.clone()];
+                    let cells = &support.col_mass[col.clone()];
+                    let slices = slices.zip(col_weight.as_ref().map(|w| &w[col.clone()]));
+                    log_mass.clear();
+                    log_mass.extend(
+                        col_logits[col]
+                            .iter()
+                            .zip(rows)
+                            .zip(demands)
+                            .map(|((&logit, &i), &d)| logit + u[i as usize] + shift(v, k, z, d)),
+                    );
+                    if let Some((s, weights)) = slices {
+                        let price = s.price[z as usize];
+                        for (m, &w) in log_mass.iter_mut().zip(weights) {
+                            *m += w * price;
+                        }
+                    }
                     mass.clear();
-                    mass.extend(col_logits.iter().zip(rows).zip(demands).map(
-                        |((&logit, &i), &d)| (logit + u[i as usize] + shift(v, k, z, d)).exp(),
-                    ));
+                    mass.extend(
+                        log_mass
+                            .iter()
+                            .zip(cells)
+                            .map(|(&m, cells)| cells * m.exp()),
+                    );
                     let load = |mass: &[f64], r: usize| -> f64 {
                         demands
                             .iter()
@@ -191,10 +301,16 @@ pub(super) fn sinkhorn(
                     };
                     let z = z as usize;
                     let cap = &cap[z * k..(z + 1) * k];
-                    let overload = (0..k)
+                    let mut overload = (0..k)
                         .filter(|&r| cap[r] > 0.0)
                         .map(|r| load(mass, r) / cap[r] - 1.0)
                         .fold(0.0, f64::max);
+                    if let Some((s, weights)) = slices {
+                        let taken: f64 = mass.iter().zip(weights).map(|(m, w)| m * w).sum();
+                        if s.price[z] > s.floor && s.cap[z] > 0.0 {
+                            overload = overload.max(taken / s.cap[z] - 1.0);
+                        }
+                    }
                     let mut vz = [0.0; MAX_RESOURCES];
                     vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
                     for r in 0..k {
@@ -210,24 +326,50 @@ pub(super) fn sinkhorn(
                             vz[r] = next;
                         }
                     }
-                    (overload, vz)
-                })
-                .collect();
-        let overload = columns.iter().map(|c| c.0).fold(0.0, f64::max);
+                    let slice_price = match slices {
+                        Some((s, weights)) if s.cap[z] > 0.0 => {
+                            let taken: Vec<(f64, f64)> = log_mass
+                                .iter()
+                                .zip(cells)
+                                .zip(demands)
+                                .zip(weights)
+                                .filter(|&(_, &w)| w > 0.0)
+                                .map(|(((&m, &cells), &d), &w)| {
+                                    let moved: f64 = d.iter().map(|r| vz[r] - v[z * k + r]).sum();
+                                    (m + cells.ln() + moved, w)
+                                })
+                                .collect();
+                            s.balance(&taken, s.cap[z], s.price[z])
+                        }
+                        _ => 0.0,
+                    };
+                    ColumnStep {
+                        overload,
+                        v: vz,
+                        slice_price,
+                    }
+                },
+            )
+            .collect();
+        let overload = columns.iter().map(|c| c.overload).fold(0.0, f64::max);
         last_overload = overload;
         if overload <= cfg.tolerance {
             p.par_iter_mut().enumerate().for_each(|(e, pe)| {
                 let i = support.entry_row[e] as usize;
-                *pe = (logits[e] + u[i] + shift(v, k, support.zone[e], support.demand[i])).exp();
+                let zone_shift = shift(v, k, support.zone[e], support.demand[i]);
+                *pe = (logits[e] + u[i] + zone_shift + slice_shift(e)).exp();
             });
             return SinkhornOutcome::Converged {
                 sweeps: sweep,
                 overload,
             };
         }
-        for (&z, (_, vz)) in support.col_zone.iter().zip(&columns) {
+        for (&z, step) in support.col_zone.iter().zip(&columns) {
             let z = z as usize;
-            duals.v[z * k..(z + 1) * k].copy_from_slice(&vz[..k]);
+            duals.v[z * k..(z + 1) * k].copy_from_slice(&step.v[..k]);
+            if let Some(s) = duals.slices.as_mut() {
+                s.price[z] = step.slice_price;
+            }
         }
     }
     SinkhornOutcome::Exhausted {
@@ -245,6 +387,58 @@ mod tests {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         (*state >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[rstest]
+    #[case::binding(100.0, 0.0, false)]
+    #[case::at_the_floor(0.5, 0.0, true)]
+    #[case::from_a_price_beyond_the_exponent_range(1e5, -2000.0, false)]
+    fn slice_load_meets_capacity_unless_the_price_is_capped(
+        #[case] cap_price: f64,
+        #[case] start_price: f64,
+        #[case] overloaded: bool,
+    ) {
+        let (rows, zones, slices) = (40, 5, 5.0);
+        let mut seed = 7_u64;
+        let mut one = Demand::default();
+        one.add(0).unwrap();
+        let every_zone: Vec<u32> = (0..zones as u32).collect();
+        let support = Support::new(vec![every_zone; rows], vec![one; rows], zones).unwrap();
+        let logits: Vec<f64> = support
+            .zone
+            .iter()
+            .map(|&z| -3.0 * f64::from(z) + lcg(&mut seed))
+            .collect();
+        let weight: Vec<f64> = support
+            .entry_row
+            .iter()
+            .map(|&i| if i % 2 == 0 { 1.0 } else { 0.125 })
+            .collect();
+        let mut duals = Duals::zero(rows, zones, 1);
+        duals.slices = Some(SlicePrice {
+            weight: weight.clone(),
+            cap: vec![slices; zones],
+            floor: -cap_price,
+            price: vec![start_price; zones],
+        });
+        let cfg = SinkhornCfg {
+            max_sweeps: 20_000,
+            tolerance: 1e-3,
+        };
+        let mut p = vec![0.0; support.entries()];
+        let cap = vec![rows as f64; zones];
+        let outcome = sinkhorn(&support, &logits, &cap, 1, &mut duals, &cfg, &mut p);
+        assert!(matches!(outcome, SinkhornOutcome::Converged { .. }));
+        for i in 0..rows {
+            let sum: f64 = support.row(i).map(|e| p[e]).sum();
+            assert!((sum - 1.0).abs() < 1e-9, "row {i} sums to {sum}");
+        }
+        let mut load = vec![0.0; zones];
+        for (e, &z) in support.zone.iter().enumerate() {
+            load[z as usize] += p[e] * weight[e];
+        }
+        let limit = slices * (1.0 + cfg.tolerance);
+        assert_eq!(load.iter().any(|&l| l > limit), overloaded, "{load:?}");
     }
 
     #[rstest]

@@ -10,6 +10,7 @@ use crate::placer::pipeline::PlacerPipeline;
 use crate::placer::PlacerError;
 
 use super::config::{CriticalityEstimate, LandUseCfg};
+use super::control_sets::{ControlSets, SliceGroups};
 use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
 use super::timing::Timing;
@@ -20,13 +21,34 @@ const HARD_ROW: f64 = 0.9;
 const PROLONG_FLOOR: f64 = 1e-3;
 const PRUNE_BELOW: f64 = 1e-6;
 
-struct Assignment {
-    level: ZoneLevel,
-    support: Support,
-    p: Vec<f64>,
+pub(super) struct Assignment {
+    pub level: ZoneLevel,
+    pub support: Support,
+    pub p: Vec<f64>,
 }
 
-fn failed(msg: impl Into<String>) -> PlacerError {
+impl Assignment {
+    /// The entry of `row`'s most likely zone.
+    pub fn peak(&self, row: usize) -> usize {
+        self.support
+            .row(row)
+            .max_by(|&a, &b| self.p[a].total_cmp(&self.p[b]))
+            .expect("Support rejects a row without a zone")
+    }
+
+    pub fn mean_positions(&self) -> Vec<[f64; 2]> {
+        (0..self.support.rows())
+            .map(|i| {
+                self.support.row(i).fold([0.0; 2], |[x, y], e| {
+                    let (zone_x, zone_y) = self.level.centre(self.support.zone[e]);
+                    [x + self.p[e] * zone_x, y + self.p[e] * zone_y]
+                })
+            })
+            .collect()
+    }
+}
+
+pub(super) fn failed(msg: impl Into<String>) -> PlacerError {
     PlacerError::PlacementFailed(msg.into())
 }
 
@@ -37,7 +59,15 @@ fn splitmix(mut x: u64) -> f64 {
     ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-const XC7_FF_BUCKET: &str = "SLICE_FFX";
+pub(super) const XC7_FF_BUCKET: &str = "SLICE_FFX";
+
+pub(super) fn cluster_children(ctx: &Context, root: CellId) -> Vec<CellId> {
+    ctx.design
+        .clusters
+        .get(&root)
+        .map(|cluster| cluster.constr_children.clone())
+        .unwrap_or_default()
+}
 
 fn row_demands(
     ctx: &Context,
@@ -48,12 +78,7 @@ fn row_demands(
     rows.iter()
         .map(|&c| {
             let mut demand = Demand::default();
-            let children = ctx
-                .design
-                .clusters
-                .get(&c)
-                .map(|cl| cl.constr_children.clone())
-                .unwrap_or_default();
+            let children = cluster_children(ctx, c);
             let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
             if children.is_empty() && Some(bucket) == x_input_ff {
                 let r = resources.index_of(Resource::XInput { ff: bucket })?;
@@ -135,11 +160,7 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
         .map(|i| {
             let range = coarse.support.row(i);
             let d = coarse.support.demand[i];
-            let best = range
-                .clone()
-                .max_by(|&a, &b| coarse.p[a].total_cmp(&coarse.p[b]))
-                .unwrap();
-            let (bx, by) = coarse.level.coords(coarse.support.zone[best]);
+            let (bx, by) = coarse.level.coords(coarse.support.zone[coarse.peak(i)]);
             let mut parents: Vec<u32> = range
                 .clone()
                 .filter(|&e| coarse.p[e] >= PROLONG_FLOOR)
@@ -179,12 +200,17 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
         })
         .collect();
     let (zones, masses): (Vec<Vec<u32>>, Vec<Vec<f64>>) = rows.into_iter().unzip();
-    let support = Support::new(zones, coarse.support.demand.clone(), level.zones())?;
+    let support = Support::weighted(
+        zones,
+        coarse.support.demand.clone(),
+        coarse.support.mass.clone(),
+        level.zones(),
+    )?;
     let p = masses.into_iter().flatten().collect();
     Ok(Assignment { level, support, p })
 }
 
-/// Writes `G = A P D + fixed` into `g` and returns `0.5 <P, A P D> + <P, fixed>`.
+/// Writes `G = A P D + fixed`, per cell of each row, into `g` and returns `0.5 <P, A P D> + <P, fixed>`.
 fn gradient(asg: &Assignment, inter: &Interaction, cost_x: f64, cost_y: f64, g: &mut [f64]) -> f64 {
     let (nx, ny) = (asg.level.nx, asg.level.ny);
     let rows = asg.support.rows();
@@ -236,7 +262,7 @@ fn gradient(asg: &Assignment, inter: &Interaction, cost_x: f64, cost_y: f64, g: 
                     let pair = cost_x * t[0][zx] + cost_y * t[1][zy];
                     let fixed = cost_x * t[2][zx] + cost_y * t[3][zy];
                     energy += asg.p[e] * (0.5 * pair + fixed);
-                    pair + fixed
+                    (pair + fixed) / asg.support.mass[i]
                 })
                 .collect();
             (gi, energy)
@@ -250,20 +276,30 @@ fn gradient(asg: &Assignment, inter: &Interaction, cost_x: f64, cost_y: f64, g: 
     energy
 }
 
+/// Median over the cells of the gradient range that each cell's row sees.
 fn median_spread(asg: &Assignment, g: &[f64]) -> Result<f64, PlacerError> {
-    let mut spreads: Vec<f64> = (0..asg.support.rows())
+    let mut spreads: Vec<(f64, f64)> = (0..asg.support.rows())
         .filter(|&i| asg.support.row(i).len() > 1)
         .map(|i| {
             let row = &g[asg.support.row(i)];
-            row.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-                - row.iter().copied().fold(f64::INFINITY, f64::min)
+            let spread = row.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - row.iter().copied().fold(f64::INFINITY, f64::min);
+            (spread, asg.support.mass[i])
         })
         .collect();
     if spreads.is_empty() {
         return Ok(1.0);
     }
-    spreads.sort_unstable_by(f64::total_cmp);
-    let median = spreads[spreads.len() / 2];
+    spreads.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let half = (spreads.iter().map(|&(_, cells)| cells).sum::<f64>() / 2.0).floor();
+    let mut below = 0.0;
+    let &(median, _) = spreads
+        .iter()
+        .find(|(_, cells)| {
+            below += cells;
+            below > half
+        })
+        .expect("every row holds at least one cell");
     if median <= 0.0 {
         return Err(failed(
             "land_use gradient has zero spread on the median row",
@@ -280,10 +316,12 @@ fn hardness(asg: &Assignment) -> (f64, f64) {
             let row = &asg.p[asg.support.row(i)];
             let peak = row.iter().copied().fold(0.0, f64::max);
             let h: f64 = row.iter().filter(|&&q| q > 0.0).map(|&q| -q * q.ln()).sum();
-            ((peak > HARD_ROW) as usize, h)
+            let cells = asg.support.mass[i];
+            (if peak > HARD_ROW { cells } else { 0.0 }, cells * h)
         })
-        .reduce(|| (0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    (hard as f64 / rows as f64, entropy / rows as f64)
+        .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+    let cells: f64 = asg.support.mass.iter().sum();
+    (hard / cells, entropy / cells)
 }
 
 /// Drop entries below `PRUNE_BELOW`, keeping each row's largest, so the support shrinks as `P` hardens.
@@ -291,21 +329,19 @@ fn prune(asg: &mut Assignment) -> Result<(), PlacerError> {
     let kept: Vec<(Vec<u32>, Vec<f64>)> = (0..asg.support.rows())
         .into_par_iter()
         .map(|i| {
-            let range = asg.support.row(i);
-            let best = range
-                .clone()
-                .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
-                .unwrap();
-            range
+            let best = asg.peak(i);
+            asg.support
+                .row(i)
                 .filter(|&e| e == best || asg.p[e] >= PRUNE_BELOW)
                 .map(|e| (asg.support.zone[e], asg.p[e]))
                 .unzip()
         })
         .collect();
     let (zones, masses): (Vec<Vec<u32>>, Vec<Vec<f64>>) = kept.into_iter().unzip();
-    asg.support = Support::new(
+    asg.support = Support::weighted(
         zones,
         std::mem::take(&mut asg.support.demand),
+        std::mem::take(&mut asg.support.mass),
         asg.level.zones(),
     )?;
     asg.p = masses.into_iter().flatten().collect();
@@ -340,6 +376,7 @@ fn ordered_sum(entries: usize, term: impl Fn(usize) -> f64 + Sync) -> f64 {
 /// The free energy `<P, A P D>/2 + <P, F> + <P, ln P>/beta` along `from + share * (to - from)`.
 /// `slope` and `curvature` describe its quadratic part.
 struct Chord<'a> {
+    support: &'a Support,
     from: &'a [f64],
     to: &'a [f64],
     slope: f64,
@@ -354,7 +391,8 @@ impl Chord<'_> {
             if d == 0.0 {
                 0.0
             } else {
-                d * (self.from[e] + share * d).max(f64::MIN_POSITIVE).ln()
+                let log_p = (self.from[e] + share * d).max(f64::MIN_POSITIVE).ln();
+                self.support.entry_mass(e) * d * log_p
             }
         });
         self.slope + share * self.curvature + mixing / self.beta
@@ -403,8 +441,9 @@ fn line_search(
     beta: f64,
 ) -> (f64, Linearisation) {
     let there = Linearisation::at(asg, inter, cfg);
-    let step = |e: usize| asg.p[e] - from[e];
+    let step = |e: usize| asg.support.entry_mass(e) * (asg.p[e] - from[e]);
     let chord = Chord {
+        support: &asg.support,
         from,
         to: &asg.p,
         slope: ordered_sum(from.len(), |e| here.g[e] * step(e)),
@@ -424,20 +463,24 @@ fn line_search(
     (share, Linearisation { g, energy })
 }
 
-/// Mean L1 distance per row from assignment `from` to assignment `to`.
-fn mean_change(rows: usize, from: &[f64], to: &[f64]) -> f64 {
-    ordered_sum(to.len(), |e| (to[e] - from[e]).abs()) / rows as f64
+/// Mean L1 distance per cell from assignment `from` to assignment `to`.
+fn mean_change(support: &Support, from: &[f64], to: &[f64]) -> f64 {
+    ordered_sum(to.len(), |e| {
+        support.entry_mass(e) * (to[e] - from[e]).abs()
+    }) / support.mass.iter().sum::<f64>()
 }
 
 fn anneal(
     asg: &mut Assignment,
     inter: &Interaction,
     cfg: &LandUseCfg,
+    groups: Option<&SliceGroups>,
     depth: usize,
 ) -> Result<(), PlacerError> {
     let k = asg.level.k;
     let entries = asg.support.entries();
     let mut duals = Duals::zero(asg.support.rows(), asg.level.zones(), k);
+    duals.slices = groups.map(|g| g.free_slices(&asg.level));
     let mut scale = None;
     let mut gamma = cfg.anneal.gamma_start;
     let mut updates = 0;
@@ -494,6 +537,10 @@ fn anneal(
                 .collect();
             let mut next = vec![0.0; asg.support.entries()];
             let ts = Instant::now();
+            if let (Some(slices), Some(groups)) = (duals.slices.as_mut(), groups) {
+                slices.weight = groups.weights(asg);
+                slices.floor = groups.price_floor(gamma);
+            }
             let outcome = sinkhorn(
                 &asg.support,
                 &logits,
@@ -526,7 +573,12 @@ fn anneal(
                 )))
                 }
             }
-            change = mean_change(asg.support.rows(), &asg.p, &next);
+            change = mean_change(&asg.support, &asg.p, &next);
+            if !change.is_finite() {
+                return Err(failed(format!(
+                    "land_use L{depth}: the assignment is not finite at gamma={gamma:.3}. Lower `gamma_max` or the slice price cap."
+                )));
+            }
             let from = std::mem::replace(&mut asg.p, next);
             if searches {
                 let tg = Instant::now();
@@ -555,10 +607,7 @@ fn anneal(
             break;
         }
         gamma *= cfg.anneal.gamma_growth;
-        duals
-            .v
-            .iter_mut()
-            .for_each(|v| *v *= cfg.anneal.gamma_growth);
+        duals.scale(cfg.anneal.gamma_growth);
     }
     eprintln!(
         "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {total_sweeps} sweeps, {} zones, {} entries at start, grad {t_grad:.2}s sinkhorn {t_sink:.2}s prune {t_rest:.2}s, {:.2}s",
@@ -601,15 +650,7 @@ fn cell_xy(
 /// Centroid of each row's most likely zone.
 fn argmax_targets(asg: &Assignment) -> (Vec<f64>, Vec<f64>) {
     (0..asg.support.rows())
-        .map(|i| {
-            let best = asg
-                .support
-                .row(i)
-                .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
-                .unwrap();
-            let (zx, zy) = asg.level.coords(asg.support.zone[best]);
-            (asg.level.col_x[zx], asg.level.row_y[zy])
-        })
+        .map(|i| asg.level.centre(asg.support.zone[asg.peak(i)]))
         .unzip()
 }
 
@@ -664,6 +705,10 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         .collect();
     let mut resources = Resources { items: Vec::new() };
     let demand = row_demands(ctx, &rows, &mut resources)?;
+    let sets = cfg
+        .slice_grouping
+        .map(|grouping| ControlSets::build(ctx, &rows, &mut resources, grouping))
+        .transpose()?;
     let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
     let mut timing = cfg
         .timing
@@ -694,14 +739,29 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         .num_threads(cfg.num_threads.max(1))
         .build()
         .map_err(|e| failed(format!("land_use thread pool: {e}")))?;
-    let asg = pool.install(|| -> Result<Assignment, PlacerError> {
+    let (asg, groups) = pool.install(|| -> Result<_, PlacerError> {
         let mut asg = initial_assignment(
             ZoneLevel::build(&tiles, sizes[0].0, sizes[0].1),
             &demand,
             cfg.seed,
             cfg.init_noise,
         )?;
-        anneal(&mut asg, &inter, cfg, 0)?;
+        anneal(&mut asg, &inter, cfg, None, 0)?;
+        let mut groups = None;
+        if let Some(sets) = sets.filter(|s| s.short_of_slices(&asg, cfg.sinkhorn.tolerance)) {
+            if timing
+                .as_ref()
+                .is_some_and(|t| t.term.estimate == CriticalityEstimate::ZonePlaced)
+            {
+                return Err(failed(
+                    "land_use cannot re-time grouped flip-flops. Use the ideal timing criticality, or unset `slice_grouping`.",
+                ));
+            }
+            let (grouped, grouped_inter, slices) = sets.contract(asg, &inter)?;
+            (asg, inter) = (grouped, grouped_inter);
+            groups = Some(slices);
+            anneal(&mut asg, &inter, cfg, groups.as_ref(), 0)?;
+        }
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
             if let Some(t) = timing
                 .as_mut()
@@ -734,11 +794,18 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
                 );
             }
             asg = refine(&asg, ZoneLevel::build(&tiles, zw, zh), cfg.support_radius)?;
-            anneal(&mut asg, &inter, cfg, depth)?;
+            anneal(&mut asg, &inter, cfg, groups.as_ref(), depth)?;
         }
-        Ok(asg)
+        Ok((asg, groups))
     })?;
-    let (target_x, target_y) = argmax_targets(&asg);
+    let (target_x, target_y): (Vec<f64>, Vec<f64>) = match &groups {
+        Some(groups) => groups
+            .round(&asg, (cfg.cost_x, cfg.cost_y))?
+            .into_iter()
+            .map(|z| asg.level.centre(z))
+            .unzip(),
+        None => argmax_targets(&asg),
+    };
     eprintln!(
         "[land_use] global {:.2}s, target HPWL {:.0}",
         started.elapsed().as_secs_f64(),
@@ -789,7 +856,12 @@ mod tests {
     #[case::three_threads(3)]
     #[case::five_threads(5)]
     fn mean_change_does_not_depend_on_the_thread_count(#[case] threads: usize) {
-        let entries = 100_003;
+        let (rows, zones) = (12_501, 8);
+        let entries = rows * zones;
+        let mass = (0..rows).map(|i| (i % 4 + 1) as f64).collect();
+        let every_zone: Vec<u32> = (0..zones as u32).collect();
+        let demand = vec![Demand::default(); rows];
+        let support = Support::weighted(vec![every_zone; rows], demand, mass, zones).unwrap();
         let from: Vec<f64> = (0..entries).map(|e| splitmix(e as u64)).collect();
         let to: Vec<f64> = (0..entries)
             .map(|e| splitmix((e + entries) as u64))
@@ -799,7 +871,7 @@ mod tests {
                 .num_threads(threads)
                 .build()
                 .unwrap()
-                .install(|| mean_change(entries / 7, &from, &to))
+                .install(|| mean_change(&support, &from, &to))
         };
         assert_eq!(on(threads).to_bits(), on(8).to_bits());
     }
@@ -812,7 +884,9 @@ mod tests {
         #[case] curvature: f64,
         #[case] share: f64,
     ) {
+        let support = Support::new(vec![vec![0, 1]], vec![Demand::default()], 2).unwrap();
         let chord = Chord {
+            support: &support,
             from: &[0.7, 0.3],
             to: &[0.3, 0.7],
             slope,

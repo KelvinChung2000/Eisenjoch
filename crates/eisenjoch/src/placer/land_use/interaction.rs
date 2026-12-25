@@ -21,7 +21,7 @@ pub(super) struct FixedPull {
     pub weight: f64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct NetStats {
     pub cliques: usize,
     pub stars: usize,
@@ -36,6 +36,38 @@ pub(super) struct Interaction {
     pub a: SparseColMat<usize, f64>,
     pub fixed: Vec<Vec<FixedPull>>,
     pub stats: NetStats,
+}
+
+impl Interaction {
+    /// The same trips between merged rows; `merged_row[i]` is the new row of old row `i`.
+    pub fn merged(&self, merged_row: &[u32], rows: usize) -> Result<Self, PlacerError> {
+        let a = self.a.as_ref();
+        let mut pair: FxHashMap<(u32, u32), f64> = FxHashMap::default();
+        let mut fixed = vec![Vec::new(); rows];
+        for (j, &to) in merged_row.iter().enumerate() {
+            for (&i, &w) in a.row_idx_of_col_raw(j).iter().zip(a.val_of_col(j)) {
+                *pair.entry((merged_row[i], to)).or_default() += w;
+            }
+            fixed[to as usize].extend_from_slice(&self.fixed[j]);
+        }
+        Ok(Self {
+            a: trip_matrix(pair, rows)?,
+            fixed,
+            stats: self.stats,
+        })
+    }
+}
+
+fn trip_matrix(
+    pair: FxHashMap<(u32, u32), f64>,
+    rows: usize,
+) -> Result<SparseColMat<usize, f64>, PlacerError> {
+    let triplets: Vec<Triplet<usize, usize, f64>> = pair
+        .into_iter()
+        .map(|((i, j), w)| Triplet::new(i as usize, j as usize, w))
+        .collect();
+    SparseColMat::try_new_from_triplets(rows, rows, &triplets)
+        .map_err(|e| PlacerError::PlacementFailed(format!("land_use interaction matrix: {e:?}")))
 }
 
 fn drives_global(ctx: &Context, cell: CellId) -> bool {
@@ -140,11 +172,9 @@ pub(super) fn build(
             stats.star_weight += net_scale * star_total;
         }
     }
-    let triplets: Vec<Triplet<usize, usize, f64>> = pair
-        .into_iter()
-        .map(|((i, j), w)| Triplet::new(i as usize, j as usize, w))
-        .collect();
-    let a = SparseColMat::try_new_from_triplets(rows, rows, &triplets)
-        .map_err(|e| PlacerError::PlacementFailed(format!("land_use interaction matrix: {e:?}")))?;
-    Ok(Interaction { a, fixed, stats })
+    Ok(Interaction {
+        a: trip_matrix(pair, rows)?,
+        fixed,
+        stats,
+    })
 }

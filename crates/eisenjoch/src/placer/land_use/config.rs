@@ -50,6 +50,24 @@ impl TimingTerm {
     }
 }
 
+/// Groups lone flip-flops of one control set into slices when the first zone level is short of slices.
+/// Slices then carry a price of at most `price_cap` times the level's median gradient spread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliceGrouping {
+    pub price_cap: f64,
+}
+
+impl SliceGrouping {
+    /// Panics unless `price_cap` is finite and not negative.
+    pub fn new(price_cap: f64) -> Self {
+        assert!(
+            price_cap.is_finite() && price_cap >= 0.0,
+            "the slice price cap must be finite and not negative, got {price_cap}"
+        );
+        Self { price_cap }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SinkhornCfg {
     pub max_sweeps: usize,
@@ -94,6 +112,7 @@ pub struct LandUseCfg {
     pub init_noise: f64,
     pub anneal: AnnealCfg,
     pub sinkhorn: SinkhornCfg,
+    pub slice_grouping: Option<SliceGrouping>,
     pub timing: Option<TimingTerm>,
 }
 
@@ -127,6 +146,7 @@ impl Default for LandUseCfg {
                 max_sweeps: 5000,
                 tolerance: 1e-2,
             },
+            slice_grouping: None,
             timing: None,
         }
     }
@@ -163,6 +183,9 @@ impl LandUseCfg {
         }
         if let Some(v) = crate::env::var("EISENJOCH_LU_FINEST") {
             self.finest_zone = v;
+        }
+        if let Some(v) = crate::env::var("EISENJOCH_LU_GROUP") {
+            self.slice_grouping = Some(SliceGrouping::new(v));
         }
         if let Some(v) = crate::env::var("EISENJOCH_LU_CRIT_EXP") {
             self.timing
