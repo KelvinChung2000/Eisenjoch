@@ -11,12 +11,13 @@ mod map_truth_tables;
 mod merge_registers;
 mod nets;
 mod pins;
+mod remove_unused_state;
 mod select_once;
 mod techmap;
 
 use crate::pass::PassInfo;
 
-pub static PASSES: [PassInfo; 13] = [
+pub static PASSES: [PassInfo; 14] = [
     PassInfo::of::<allocate_dsps::AllocateDsps>(),
     PassInfo::of::<arith_combine::ArithCombine>(),
     PassInfo::of::<constant_registers::ConstantRegisters>(),
@@ -28,6 +29,7 @@ pub static PASSES: [PassInfo; 13] = [
     PassInfo::of::<map_memories_to_registers::MapMemoriesToRegisters>(),
     PassInfo::of::<map_truth_tables::MapTruthTables>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
+    PassInfo::of::<remove_unused_state::RemoveUnusedState>(),
     PassInfo::of::<select_once::SelectOnce>(),
     PassInfo::of::<techmap::Techmap>(),
 ];
