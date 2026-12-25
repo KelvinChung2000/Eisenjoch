@@ -6,8 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::census::{partial_summary, search_summary, Progress};
 use super::corridor::{raster_corridor, CongestionMap};
-use super::inloop::InloopSweep;
-use super::ripup::{wide_bbox, Sweep, SCOPED_REROUTE_LIMIT};
+use super::ripup::{wide_bbox, Sweep};
 use super::route_net::plan_net;
 use super::{
     needs_routing, pin_wires, sink_wires, sort_by_distance, wire_distance, RasterRouterCfg,
@@ -32,10 +31,6 @@ use crate::router::{Congested, RouterError};
 const MAX_RIPUP_ATTEMPTS_PER_RUN: u32 = 8;
 const HIGH_FANOUT_MIN_USERS: usize = 20;
 const PRESENT_COST_CAP: f64 = 8.0;
-/// The in-loop reroute gets this multiple of the per-sink cap: with the
-/// corridor just emptied, a success lands well under it.
-const INLOOP_REROUTE_LIMIT_MULT: usize = 2;
-const INLOOP_REROUTE_LIMIT_DEFAULT: usize = 100_000;
 /// History added to every node of a failed cleanup sink's corridor, so later
 /// iterations steer away from it.
 const CORRIDOR_HISTORY_BUMP: f64 = 0.5;
@@ -94,8 +89,7 @@ fn release_pins(ctx: &mut Context, reserved: &[(WireId, NetId)]) {
     }
 }
 
-/// Routes the unfinished nets of `scope`. Also finishes the const, clock and leftover nets of the
-/// over-use mode. `EISENJOCH_SKIP_PIN_RESERVE` leaves the pins unreserved, as a reservation binds
+/// Routes the unfinished nets of `scope`. `EISENJOCH_SKIP_PIN_RESERVE` leaves the pins unreserved, as a reservation binds
 /// whole nodes and can block local routes in dense tiles.
 pub(super) fn route_nets_exclusive(
     ctx: &mut Context,
@@ -139,7 +133,6 @@ struct ExclusiveRun<'a> {
     negotiation: NegotiationState,
     lookahead: Lookahead,
     ripup_budget: u32,
-    dead_ends: FxHashSet<(NetId, WireId)>,
 }
 
 impl<'a> ExclusiveRun<'a> {
@@ -156,7 +149,6 @@ impl<'a> ExclusiveRun<'a> {
             negotiation: NegotiationState::new(NegotiationCfg::default()),
             lookahead: Lookahead::build(ctx),
             ripup_budget: MAX_RIPUP_ATTEMPTS_PER_RUN,
-            dead_ends: FxHashSet::default(),
         }
     }
 
@@ -174,8 +166,9 @@ impl<'a> ExclusiveRun<'a> {
                 nets
             };
             best_routed = best_routed.max(self.route_pass(ctx, pass, nets));
-            if !unfinished_nets(ctx, self.scope).is_empty() {
-                self.recover(ctx, pass);
+            let unfinished = unfinished_nets(ctx, self.scope);
+            if !unfinished.is_empty() {
+                self.clean_up(ctx, pass, unfinished);
             }
             if unfinished_nets(ctx, self.scope).is_empty() {
                 log::info!("RasterRouter: all nets routed at pass {pass}");
@@ -208,20 +201,12 @@ impl<'a> ExclusiveRun<'a> {
         }
         let bumped = to_retry.len();
         let mut preserved_trees = congested - bumped;
-        let mut ripped_partials = 0usize;
         for net in unfinished_nets(ctx, self.scope) {
             if self.scope.has_not_grown(ctx, net) {
-                to_retry.push(net);
-            } else if self.cfg.skip_cleanup {
-                self.rip_up(ctx, net);
-                ripped_partials += 1;
                 to_retry.push(net);
             } else {
                 preserved_trees += 1;
             }
-        }
-        if self.cfg.skip_cleanup {
-            log::info!("  pass {pass} gate: {ripped_partials} partials ripped up");
         }
         log::info!(
             "  pass {pass} gate: bumped={bumped} sticky_skipped={preserved_trees} (threshold={})",
@@ -331,56 +316,6 @@ impl<'a> ExclusiveRun<'a> {
         tally.routed += 1;
     }
 
-    /// Runs the in-loop rip-up and the cleanup that `cfg` selects over every unfinished net, so
-    /// the sticky nets that the gate skipped get their missing sinks too. After an in-loop rip-up
-    /// the cleanup takes the const and global nets only.
-    fn recover(&mut self, ctx: &mut Context, pass: usize) {
-        if self.cfg.inloop_ripup {
-            let wire_penalty = self.history_penalty();
-            let sweep = Sweep {
-                scope: self.scope,
-                wire_penalty: &wire_penalty,
-                lookahead: &self.lookahead,
-                reroute_limit: self
-                    .cfg
-                    .sink_visit_limit
-                    .map_or(INLOOP_REROUTE_LIMIT_DEFAULT, |limit| {
-                        limit * INLOOP_REROUTE_LIMIT_MULT
-                    }),
-            };
-            InloopSweep::new(
-                sweep,
-                self.cfg.bbox_margin,
-                &mut self.negotiation,
-                &mut self.dead_ends,
-            )
-            .run(
-                ctx,
-                pass,
-                &unfinished_nets(ctx, self.scope),
-                self.cfg.verbose,
-            );
-        }
-
-        let mut unfinished = unfinished_nets(ctx, self.scope);
-        if self.cfg.skip_cleanup {
-            let has_no_tree = |net: &&NetId| ctx.net(**net).wires().is_empty();
-            let empty = unfinished.iter().filter(has_no_tree).count();
-            log::info!(
-                "  skip_cleanup: {} unrouted ({empty} empty, {} partial)",
-                unfinished.len(),
-                unfinished.len() - empty,
-            );
-            return;
-        }
-        if self.cfg.inloop_ripup {
-            unfinished.retain(|&net| is_const_net(ctx, net) || is_global_net(ctx, net));
-        }
-        if !unfinished.is_empty() {
-            self.clean_up(ctx, pass, unfinished);
-        }
-    }
-
     fn history_penalty(&self) -> FxHashMap<WireId, DelayT> {
         let multiplier = self.negotiation.cfg.history_cost_multiplier;
         self.negotiation
@@ -390,6 +325,8 @@ impl<'a> ExclusiveRun<'a> {
             .collect()
     }
 
+    /// Visits every unfinished net, so the sticky nets that the gate skipped get their missing
+    /// sinks too.
     fn clean_up(&mut self, ctx: &mut Context, pass: usize, mut nets: Vec<NetId>) {
         nets.sort_by_key(|&net| cleanup_priority(ctx, net));
         let wire_penalty = self.history_penalty();
@@ -472,7 +409,6 @@ impl<'a> ExclusiveRun<'a> {
                 scope: self.scope,
                 wire_penalty,
                 lookahead: &self.lookahead,
-                reroute_limit: SCOPED_REROUTE_LIMIT,
             };
             if sweep.scoped_ripup_route(ctx, net, &mut self.ripup_budget, &mut self.negotiation) {
                 tally.routed += 1;

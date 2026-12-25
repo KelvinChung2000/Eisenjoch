@@ -23,8 +23,6 @@ use rstest_reuse::{apply, template};
 enum Method {
     NRoute,
     Raster,
-    RasterInloopRipup,
-    RasterOveruse,
     Corridor,
     NativeRouter2,
 }
@@ -35,22 +33,6 @@ impl Method {
         match self {
             Self::NRoute => NRoute.route_nets(ctx, &NRouteCfg::default(), nets),
             Self::Raster => RasterRouter.route_nets(ctx, &raster, nets),
-            Self::RasterInloopRipup => RasterRouter.route_nets(
-                ctx,
-                &RasterRouterCfg {
-                    inloop_ripup: true,
-                    ..raster
-                },
-                nets,
-            ),
-            Self::RasterOveruse => RasterRouter.route_nets(
-                ctx,
-                &RasterRouterCfg {
-                    overuse: true,
-                    ..raster
-                },
-                nets,
-            ),
             Self::Corridor => RasterRouter.route_nets(
                 ctx,
                 &RasterRouterCfg {
@@ -75,8 +57,6 @@ impl Method {
 #[rstest]
 #[case::nroute(Method::NRoute)]
 #[case::raster(Method::Raster)]
-#[case::raster_inloop_ripup(Method::RasterInloopRipup)]
-#[case::raster_overuse(Method::RasterOveruse)]
 #[case::corridor(Method::Corridor)]
 #[ignore = "needs EISENJOCH_NATIVE_ROUTER2, a nextpnr-generic with Python"]
 #[case::native_router2(Method::NativeRouter2)]

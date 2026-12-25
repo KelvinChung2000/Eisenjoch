@@ -23,7 +23,7 @@ use super::{tile_distance, wire_distance};
 /// Pips per tile of manhattan distance in the per-sink heuristic. About 2.8
 /// pips per tile is the measured average, so up to 2 stays admissible; 5 is
 /// deliberately inadmissible, trading optimality for far fewer pops.
-pub(super) const H_WEIGHT: DelayT = 5;
+const H_WEIGHT: DelayT = 5;
 
 const LOCAL_ROUTE_VISIT_LIMIT: usize = 20_000;
 const SEGMENT_CORRIDOR_MARGIN: i32 = 1;

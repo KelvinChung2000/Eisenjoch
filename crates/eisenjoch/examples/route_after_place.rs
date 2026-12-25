@@ -13,7 +13,7 @@ mod common;
 
 use common::{heap_cfg, load_chipdb, packed_context, required};
 use eisenjoch::context::Context;
-use eisenjoch::env::{flag, var};
+use eisenjoch::env::var;
 use eisenjoch::metrics::total_hpwl;
 use eisenjoch::netlist::NetId;
 use eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const DEFAULT_BBOX_MARGIN: i32 = 8;
-const DEFAULT_FINISH_DEADLINE_MS: u64 = 2000;
+const DEFAULT_NET_DEADLINE_MS: u64 = 2000;
 
 fn place(ctx: &mut Context, arm: &str) {
     match arm {
@@ -56,36 +56,22 @@ fn place(ctx: &mut Context, arm: &str) {
     .expect("place");
 }
 
-/// Search budgets are in visited wires. Zero stands for the kernel's own budget, which
-/// grows with the distance of the sink, and for no deadline.
+/// Search budgets are in visited wires. Unset stands for the kernel's own budget, which
+/// grows with the distance of the sink. A deadline of zero stands for none.
 fn raster_cfg(max_iterations: usize) -> RasterRouterCfg {
-    let sink_visit_limit = var("EISENJOCH_ROUTE_SINK_VISITS");
-    let finish_visit_limit = match var("EISENJOCH_ROUTE_FINISH_VISITS") {
-        None => sink_visit_limit,
-        Some(visits) => Some(visits).filter(|&visits| visits != 0),
-    };
-    let deadline_ms =
-        var("EISENJOCH_ROUTE_FINISH_DEADLINE_MS").unwrap_or(DEFAULT_FINISH_DEADLINE_MS);
+    let deadline_ms = var("EISENJOCH_ROUTE_NET_DEADLINE_MS").unwrap_or(DEFAULT_NET_DEADLINE_MS);
     let cfg = RasterRouterCfg {
         max_iterations,
         verbose: true,
-        sink_visit_limit,
+        sink_visit_limit: var("EISENJOCH_ROUTE_SINK_VISITS"),
         cleanup_visit_limit: var("EISENJOCH_ROUTE_CLEANUP_VISITS"),
-        finish_visit_limit,
-        finish_net_deadline: (deadline_ms != 0).then(|| Duration::from_millis(deadline_ms)),
-        skip_cleanup: flag("EISENJOCH_ROUTE_SKIP_CLEANUP"),
-        inloop_ripup: flag("EISENJOCH_ROUTE_INLOOP_RIPUP"),
-        overuse: flag("EISENJOCH_ROUTE_OVERUSE"),
+        net_deadline: (deadline_ms != 0).then(|| Duration::from_millis(deadline_ms)),
         bbox_margin: var("EISENJOCH_ROUTE_BBOX_MARGIN").unwrap_or(DEFAULT_BBOX_MARGIN),
         ..RasterRouterCfg::default()
     };
     eprintln!("sink_visit_limit: {:?}", cfg.sink_visit_limit);
     eprintln!("cleanup_visit_limit: {:?}", cfg.cleanup_visit_limit);
-    eprintln!("finish_visit_limit: {:?}", cfg.finish_visit_limit);
-    eprintln!("finish_net_deadline: {:?}", cfg.finish_net_deadline);
-    eprintln!("skip_cleanup: {}", cfg.skip_cleanup);
-    eprintln!("inloop_ripup: {}", cfg.inloop_ripup);
-    eprintln!("overuse: {}", cfg.overuse);
+    eprintln!("net_deadline: {:?}", cfg.net_deadline);
     eprintln!("bbox_margin: {}", cfg.bbox_margin);
     cfg
 }

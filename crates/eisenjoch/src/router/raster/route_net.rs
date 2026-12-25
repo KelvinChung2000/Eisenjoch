@@ -131,9 +131,7 @@ fn route_nearest_first(
     };
     let mut tree = net_tree(ctx, net, source_wire);
     sort_by_distance(ctx.chipdb(), source_wire, &mut sinks);
-    let deadline = cfg
-        .finish_net_deadline
-        .map(|base| net_deadline(base, sinks.len()));
+    let deadline = cfg.net_deadline.map(|base| net_deadline(base, sinks.len()));
 
     let mut sink_routes = Vec::new();
     let mut skipped = 0;
@@ -146,7 +144,7 @@ fn route_nearest_first(
             sink_routes.push(SinkRoute::held(sink_wire));
             continue;
         }
-        let result = route_sink(ctx, &model, &tree, sink_wire, cfg.finish_visit_limit);
+        let result = route_sink(ctx, &model, &tree, sink_wire, cfg.sink_visit_limit);
         if let Some(pips) = result.path {
             add_path(ctx.chipdb(), &mut tree, &pips, sink_wire);
             sink_routes.push(SinkRoute { sink_wire, pips });

@@ -42,7 +42,7 @@ impl Progress {
 
 /// Counts by value range, printed as `1=4 2-4=0 5+=2`. A smaller value than the first range
 /// holds counts there.
-pub(super) struct Bins<const N: usize> {
+struct Bins<const N: usize> {
     first: usize,
     uppers: [usize; N],
     counts: [AtomicUsize; N],
@@ -50,7 +50,7 @@ pub(super) struct Bins<const N: usize> {
 
 impl<const N: usize> Bins<N> {
     /// Ranges from `first` up to each of `uppers`, the last of which is `usize::MAX`.
-    pub(super) const fn new(first: usize, uppers: [usize; N]) -> Self {
+    const fn new(first: usize, uppers: [usize; N]) -> Self {
         Self {
             first,
             uppers,
@@ -58,7 +58,7 @@ impl<const N: usize> Bins<N> {
         }
     }
 
-    pub(super) fn add(&self, value: usize, count: usize) {
+    fn add(&self, value: usize, count: usize) {
         let range = self.uppers.partition_point(|&upper| upper < value);
         self.counts[range].fetch_add(count, Relaxed);
     }

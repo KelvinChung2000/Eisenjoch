@@ -4,8 +4,6 @@
 mod census;
 mod corridor;
 mod exclusive;
-mod inloop;
-mod overuse;
 mod ripup;
 mod route_net;
 mod segment;
@@ -21,7 +19,6 @@ use crate::chipdb::{ChipDb, PipId, WireId};
 use crate::context::Context;
 use crate::netlist::NetId;
 use exclusive::route_nets_exclusive;
-use overuse::route_nets_overuse;
 
 const PROGRESS_EVERY_NETS: usize = 5000;
 
@@ -82,10 +79,6 @@ fn net_deadline(base: Duration, sinks: usize) -> Instant {
 }
 
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag switches one stage on its own, and callers set them by name"
-)]
 pub struct RasterRouterCfg {
     pub max_iterations: usize,
     pub initial_cong_weight: f32,
@@ -96,29 +89,14 @@ pub struct RasterRouterCfg {
     /// Grow each net nearest-sink first, searching inside a rasterized
     /// corridor per sink instead of bbox-pruned A*.
     pub use_corridor: bool,
-    /// Per-sink A* pop budget; `None` uses the kernel default. A flat cap stops
-    /// doomed sinks from dominating total pops at the cost of late finds.
+    /// Pop budget for the per-sink A*; `None` uses the derived default, which scales with the
+    /// square of the distance to the tree. A flat cap starves the long sinks.
     pub sink_visit_limit: Option<usize>,
     /// Pop budget for the per-iteration cleanup A*; `None` keeps the derived default.
     pub cleanup_visit_limit: Option<usize>,
-    /// Pop budget for the exclusive finisher's per-sink A*. `None` uses the
-    /// derived default, which scales with the square of the distance to the tree;
-    /// the flat negotiation cap starves the finisher's long sinks.
-    pub finish_visit_limit: Option<usize>,
-    /// Base of the finisher's per-net wall-clock budget (plus 10ms per sink).
-    /// `None` removes it, leaving `finish_visit_limit` as the only bound.
-    pub finish_net_deadline: Option<Duration>,
-    /// Drop the per-iteration cleanup stage. Also rips up partial trees at the
-    /// gate, since they are preserved only for cleanup A* to extend.
-    pub skip_cleanup: bool,
-    /// Run the scoped rip-up sweep on every failed net at the end of each
-    /// pass, and restrict the cleanup stage to const and global nets.
-    pub inloop_ripup: bool,
-    /// PathFinder-style negotiation: wires may be over-subscribed within a
-    /// pass, priced by present and historical over-use, and plans commit only
-    /// once no wire is shared. Lets displacement chain, which exclusive binding
-    /// cannot.
-    pub overuse: bool,
+    /// Base of the per-net wall-clock budget (plus 10ms per sink). `None` removes it,
+    /// leaving `sink_visit_limit` as the only bound.
+    pub net_deadline: Option<Duration>,
     pub verbose: bool,
 }
 
@@ -133,11 +111,7 @@ impl Default for RasterRouterCfg {
             use_corridor: false,
             sink_visit_limit: None,
             cleanup_visit_limit: None,
-            finish_visit_limit: None,
-            finish_net_deadline: Some(NET_DEADLINE_BASE),
-            skip_cleanup: false,
-            inloop_ripup: false,
-            overuse: false,
+            net_deadline: Some(NET_DEADLINE_BASE),
             verbose: false,
         }
     }
@@ -157,10 +131,6 @@ impl super::Router for RasterRouter {
         for &net in scope.nets() {
             collect_sink_wires(ctx, net)?;
         }
-        if cfg.overuse {
-            route_nets_overuse(ctx, cfg, scope)
-        } else {
-            route_nets_exclusive(ctx, cfg, scope)
-        }
+        route_nets_exclusive(ctx, cfg, scope)
     }
 }
