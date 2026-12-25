@@ -118,6 +118,31 @@ fn the_mapping_pipeline_ends_in_cells(#[case] technology: &str, #[case] expected
     }
 }
 
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {
+    let text = "hw.module @top(in %clk : i1, in %load : i1, in %a : i8, in %b : i8, in %x : i8, in %y : i8, out q : i18) {
+        %clock = seq.to_clock %clk
+        %zero = hw.constant 0 : i10
+        %wide_a = comb.concat %zero, %a : i10, i8
+        %wide_b = comb.concat %zero, %b : i10, i8
+        %wide_x = comb.concat %zero, %x : i10, i8
+        %wide_y = comb.concat %zero, %y : i10, i8
+        %left = comb.mul %wide_a, %wide_b : i18
+        %right = comb.mul %wide_x, %wide_y : i18
+        %sum = comb.add %left, %right : i18
+        %next = comb.mux %load, %sum, %held : i18
+        %held = seq.firreg %next clock %clock : i18
+        %q = seq.firreg %held clock %clock : i18
+        hw.output %q : i18
+    }";
+    let json = netlist("technologies/xc7", MAPPING_PIPELINE, text).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let cells = json["modules"]["top"]["cells"].as_object().unwrap();
+    let flip_flops = cells.values().filter(|cell| cell["type"] == "FDRE");
+    assert_eq!(flip_flops.count(), 17);
+}
+
 #[rstest]
 #[case::sum("%r = comb.add %a, %b : i8", None)]
 #[case::row_of_registers(
