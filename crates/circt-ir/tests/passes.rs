@@ -258,6 +258,10 @@ fn a_techmap_that_cannot_finish_is_an_error(
 #[rstest]
 #[case::no_asynchronous_reset(
     "reset async %s, %one",
+    "`state` needs a flip-flop with an asynchronous reset to 1, and the technology"
+)]
+#[case::no_asynchronous_reset_with_preset(
+    "reset async %s, %one preset 0",
     "`state` needs a flip-flop with an asynchronous reset to 1 and the initial value 0"
 )]
 #[case::asynchronous_load("reset async %s, %d", "`state` loads a value that is not constant")]
