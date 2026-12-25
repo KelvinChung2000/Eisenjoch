@@ -2,143 +2,63 @@ mod common;
 
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
+use eisenjoch::context::Context;
 use eisenjoch::metrics::{net_hpwl, total_hpwl};
-use eisenjoch::netlist::PortType;
+use eisenjoch::netlist::CellId;
 use eisenjoch::placer::init::initial_placement;
-use eisenjoch::placer::sa::{revert_swap, try_swap, CongestionCache};
+use eisenjoch::placer::sa::{try_swap, CongestionCache};
+use rstest::rstest;
 
-#[test]
-fn hpwl_no_driver_is_zero() {
+#[rstest]
+#[case::floating(false)]
+#[case::no_users(true)]
+fn hpwl_of_an_unconnected_net_is_zero(#[case] driven: bool) {
     let mut ctx = common::make_context();
-    let net_idx = ctx.design.add_net(ctx.id("floating"));
-    assert_eq!(net_hpwl(&ctx, net_idx), 0.0);
+    let net = common::add_net(&mut ctx, "n");
+    if driven {
+        let driver = common::add_cell(&mut ctx, "drv", "LUT6");
+        common::drive(&mut ctx, net, driver, "Q");
+    }
+    assert_eq!(net_hpwl(&ctx, net), 0.0);
 }
 
-#[test]
-fn hpwl_no_users_is_zero() {
+/// Four LUTs, one on each tile of the 2x2 grid, and one net from `LUT i` to `LUT j` per pair.
+fn placed_pairs(pairs: &[(usize, usize)]) -> Context {
     let mut ctx = common::make_context();
-    let cell_type = ctx.id("LUT6");
-    let cell_idx = ctx.design.add_cell(ctx.id("drv"), cell_type);
-    let net_idx = ctx.design.add_net(ctx.id("n0"));
-    let q_port = ctx.id("Q");
-    ctx.design
-        .cell_edit(cell_idx)
-        .add_port(q_port, PortType::Out);
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, q_port);
-    assert_eq!(net_hpwl(&ctx, net_idx), 0.0);
-}
-
-#[test]
-fn hpwl_adjacent_tiles() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-    let cell_type = ctx.id("LUT6");
-    let drv_idx = ctx.design.add_cell(ctx.id("drv"), cell_type);
-    let usr_idx = ctx.design.add_cell(ctx.id("usr"), cell_type);
-    ctx.bind_bel(BelId::new(0, 0), drv_idx, PlaceStrength::Placer);
-    ctx.bind_bel(BelId::new(1, 0), usr_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("n"));
-    let q_port = ctx.id("Q");
-    let a_port = ctx.id("A");
-    ctx.design
-        .cell_edit(drv_idx)
-        .add_port(q_port, PortType::Out);
-    ctx.design
-        .cell_edit(drv_idx)
-        .set_port_net(q_port, Some(net_idx), None);
-    ctx.design.net_edit(net_idx).set_driver(drv_idx, q_port);
-    ctx.design.cell_edit(usr_idx).add_port(a_port, PortType::In);
-    let user_idx = ctx.design.net_edit(net_idx).add_user(usr_idx, a_port);
-    ctx.design
-        .cell_edit(usr_idx)
-        .set_port_net(a_port, Some(net_idx), Some(user_idx));
-    assert_eq!(net_hpwl(&ctx, net_idx), 1.0);
-}
-
-#[test]
-fn hpwl_diagonal_placement() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-    let cell_type = ctx.id("LUT6");
-    let drv_idx = ctx.design.add_cell(ctx.id("drv"), cell_type);
-    let usr_idx = ctx.design.add_cell(ctx.id("usr"), cell_type);
-    ctx.bind_bel(BelId::new(0, 0), drv_idx, PlaceStrength::Placer);
-    ctx.bind_bel(BelId::new(3, 0), usr_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("n"));
-    let q_port = ctx.id("Q");
-    let a_port = ctx.id("A");
-    ctx.design
-        .cell_edit(drv_idx)
-        .add_port(q_port, PortType::Out);
-    ctx.design
-        .cell_edit(drv_idx)
-        .set_port_net(q_port, Some(net_idx), None);
-    ctx.design.net_edit(net_idx).set_driver(drv_idx, q_port);
-    ctx.design.cell_edit(usr_idx).add_port(a_port, PortType::In);
-    let user_idx = ctx.design.net_edit(net_idx).add_user(usr_idx, a_port);
-    ctx.design
-        .cell_edit(usr_idx)
-        .set_port_net(a_port, Some(net_idx), Some(user_idx));
-    assert_eq!(net_hpwl(&ctx, net_idx), 2.0);
-}
-
-#[test]
-fn total_hpwl_sums_all_nets() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-    let cell_type = ctx.id("LUT6");
-    let ids: Vec<_> = (0..4)
-        .map(|i| ctx.design.add_cell(ctx.id(&format!("c{i}")), cell_type))
+    let luts: Vec<CellId> = (0..4)
+        .map(|i| {
+            let lut = common::add_cell(&mut ctx, &format!("c{i}"), "LUT6");
+            assert!(ctx.bind_bel(BelId::new(i, 0), lut, PlaceStrength::Placer));
+            lut
+        })
         .collect();
-    for (i, &ci) in ids.iter().enumerate() {
-        ctx.bind_bel(BelId::new(i as i32, 0), ci, PlaceStrength::Placer);
+    for &(driver, sink) in pairs {
+        let net = common::add_net(&mut ctx, &format!("n{driver}"));
+        common::drive(&mut ctx, net, luts[driver], "Q");
+        common::sink(&mut ctx, net, luts[sink], "A");
     }
-    let q_port = ctx.id("Q");
-    let a_port = ctx.id("A");
-    let net_a = ctx.design.add_net(ctx.id("net_a"));
-    ctx.design.cell_edit(ids[0]).add_port(q_port, PortType::Out);
-    ctx.design
-        .cell_edit(ids[0])
-        .set_port_net(q_port, Some(net_a), None);
-    ctx.design.net_edit(net_a).set_driver(ids[0], q_port);
-    ctx.design.cell_edit(ids[3]).add_port(a_port, PortType::In);
-    let user_a = ctx.design.net_edit(net_a).add_user(ids[3], a_port);
-    ctx.design
-        .cell_edit(ids[3])
-        .set_port_net(a_port, Some(net_a), Some(user_a));
-    let net_b = ctx.design.add_net(ctx.id("net_b"));
-    let b_port = ctx.id("B");
-    let c_port = ctx.id("C");
-    ctx.design.cell_edit(ids[1]).add_port(b_port, PortType::Out);
-    ctx.design
-        .cell_edit(ids[1])
-        .set_port_net(b_port, Some(net_b), None);
-    ctx.design.net_edit(net_b).set_driver(ids[1], b_port);
-    ctx.design.cell_edit(ids[2]).add_port(c_port, PortType::In);
-    let user_b = ctx.design.net_edit(net_b).add_user(ids[2], c_port);
-    ctx.design
-        .cell_edit(ids[2])
-        .set_port_net(c_port, Some(net_b), Some(user_b));
-    assert_eq!(total_hpwl(&ctx), 4.0);
+    ctx
 }
 
-#[test]
-fn initial_placement_places_all_cells() {
-    let mut ctx = common::make_context_with_cells(3);
-    initial_placement(&mut ctx).unwrap();
-    for (_id, cell) in ctx.design.iter_alive_cells() {
-        assert!(cell.bel.is_some());
-    }
+#[rstest]
+#[case::adjacent(&[(0, 1)], 1.0)]
+#[case::diagonal(&[(0, 3)], 2.0)]
+#[case::sums_all_nets(&[(0, 3), (1, 2)], 4.0)]
+fn total_hpwl_is_the_box_half_perimeter(#[case] pairs: &[(usize, usize)], #[case] hpwl: f64) {
+    assert_eq!(total_hpwl(&placed_pairs(pairs)), hpwl);
 }
 
-#[test]
-fn initial_placement_no_duplicate_bels() {
-    let mut ctx = common::make_context_with_cells(4);
-    initial_placement(&mut ctx).unwrap();
-    let mut used = std::collections::HashSet::new();
-    for (_id, cell) in ctx.design.iter_alive_cells() {
-        assert!(used.insert(cell.bel.unwrap()));
-    }
+#[rstest]
+#[case(3)]
+#[case(4)]
+fn initial_placement_gives_each_cell_its_own_bel(#[case] cells: usize) {
+    let ctx = initially_placed(cells);
+    let used: std::collections::HashSet<BelId> = ctx
+        .design
+        .iter_alive_cells()
+        .map(|(_, cell)| cell.bel.expect("the cell is placed"))
+        .collect();
+    assert_eq!(used.len(), cells);
 }
 
 #[test]
@@ -162,105 +82,56 @@ fn initial_placement_skips_already_placed() {
     assert_eq!(ctx.design.cell(cell_idx).bel, Some(bel));
 }
 
-#[test]
-fn swap_to_empty_bel() {
-    let mut ctx = common::make_context_with_cells(1);
-    initial_placement(&mut ctx).unwrap();
-    let cell_idx = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let old_bel = ctx.design.cell(cell_idx).bel.unwrap();
-    let empty_bel = ctx.bels().map(|b| b.id()).find(|&b| b != old_bel).unwrap();
-    let result = try_swap(&mut ctx, cell_idx, empty_bel, None);
-    assert!(result.performed);
-    assert_eq!(ctx.design.cell(cell_idx).bel, Some(empty_bel));
+fn initially_placed(cells: usize) -> Context {
+    let mut ctx = common::make_context_with_cells(cells);
+    initial_placement(&mut ctx).expect("initial placement");
+    ctx
+}
+
+fn placed_cell(ctx: &Context, name: &str) -> (CellId, BelId) {
+    let cell = ctx
+        .design
+        .cell_by_name(ctx.id(name))
+        .expect("the cell exists");
+    (cell, ctx.design.cell(cell).bel.expect("the cell is placed"))
 }
 
 #[test]
-fn swap_two_cells() {
-    let mut ctx = common::make_context_with_cells(2);
-    initial_placement(&mut ctx).unwrap();
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
-    let bel0 = ctx.design.cell(cell0).bel.unwrap();
-    let bel1 = ctx.design.cell(cell1).bel.unwrap();
-    let result = try_swap(&mut ctx, cell0, bel1, None);
-    assert!(result.performed);
-    assert_eq!(ctx.design.cell(cell0).bel, Some(bel1));
-    assert_eq!(ctx.design.cell(cell1).bel, Some(bel0));
+fn swap_to_empty_bel() {
+    let mut ctx = initially_placed(1);
+    let (cell, old_bel) = placed_cell(&ctx, "cell_0");
+    let empty_bel = ctx.bels().map(|b| b.id()).find(|&b| b != old_bel).unwrap();
+    assert!(try_swap(&mut ctx, cell, empty_bel, None).is_some());
+    assert_eq!(ctx.design.cell(cell).bel, Some(empty_bel));
 }
 
 #[test]
 fn swap_same_bel_is_noop() {
-    let mut ctx = common::make_context_with_cells(1);
-    initial_placement(&mut ctx).unwrap();
-    let cell_idx = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let bel = ctx.design.cell(cell_idx).bel.unwrap();
-    let result = try_swap(&mut ctx, cell_idx, bel, None);
-    assert!(!result.performed);
-    assert_eq!(result.delta_cost, 0.0);
+    let mut ctx = initially_placed(1);
+    let (cell, bel) = placed_cell(&ctx, "cell_0");
+    assert!(try_swap(&mut ctx, cell, bel, None).is_none());
 }
 
-#[test]
-fn revert_swap_restores_state() {
-    let mut ctx = common::make_context_with_cells(2);
-    initial_placement(&mut ctx).unwrap();
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
-    let bel0 = ctx.design.cell(cell0).bel.unwrap();
-    let bel1 = ctx.design.cell(cell1).bel.unwrap();
-    let _ = try_swap(&mut ctx, cell0, bel1, None);
-    revert_swap(&mut ctx, cell0, bel0, Some(cell1), bel1);
-    assert_eq!(ctx.design.cell(cell0).bel, Some(bel0));
-    assert_eq!(ctx.design.cell(cell1).bel, Some(bel1));
-}
+#[rstest]
+fn a_swap_exchanges_two_cells_until_it_is_reverted(#[values(false, true)] congestion: bool) {
+    let mut ctx = initially_placed(2);
+    let mut cache = congestion.then(|| CongestionCache::new(&ctx));
+    let cost = |cache: &Option<CongestionCache>| {
+        cache
+            .as_ref()
+            .map_or(0.0, CongestionCache::total_congestion_cost)
+    };
+    let cost_before = cost(&cache);
+    assert!(cost_before >= 0.0);
+    let (cell0, bel0) = placed_cell(&ctx, "cell_0");
+    let (cell1, bel1) = placed_cell(&ctx, "cell_1");
+    let bels = |ctx: &Context| [cell0, cell1].map(|cell| ctx.design.cell(cell).bel);
 
-#[test]
-fn congestion_cache_initial_cost_is_non_negative() {
-    let mut ctx = common::make_context_with_cells(2);
-    initial_placement(&mut ctx).unwrap();
-    let cache = CongestionCache::new(&ctx);
-    assert!(cache.total_congestion_cost() >= 0.0);
-}
+    let swap = try_swap(&mut ctx, cell0, bel1, cache.as_mut()).expect("the swap is legal");
+    assert!(swap.delta_congestion.is_finite());
+    assert_eq!(bels(&ctx), [Some(bel1), Some(bel0)]);
 
-#[test]
-fn swap_with_congestion_returns_delta() {
-    let mut ctx = common::make_context_with_cells(2);
-    initial_placement(&mut ctx).unwrap();
-    let mut cache = CongestionCache::new(&ctx);
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
-    let bel1 = ctx.design.cell(cell1).bel.unwrap();
-    let result = try_swap(&mut ctx, cell0, bel1, Some(&mut cache));
-    assert!(result.performed);
-    assert!(result.delta_congestion.is_finite());
-}
-
-#[test]
-fn congestion_revert_restores_cost() {
-    let mut ctx = common::make_context_with_cells(2);
-    initial_placement(&mut ctx).unwrap();
-    let mut cache = CongestionCache::new(&ctx);
-    let cost_before = cache.total_congestion_cost();
-
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
-    let bel0 = ctx.design.cell(cell0).bel.unwrap();
-    let bel1 = ctx.design.cell(cell1).bel.unwrap();
-
-    let result = try_swap(&mut ctx, cell0, bel1, Some(&mut cache));
-    assert!(result.performed);
-
-    // Revert: remove new demand, revert swap, add old demand.
-    for &net in &result.affected_nets {
-        cache.add_net_demand(&ctx, net, -1.0);
-    }
-    revert_swap(&mut ctx, cell0, bel0, Some(cell1), bel1);
-    for &net in &result.affected_nets {
-        cache.add_net_demand(&ctx, net, 1.0);
-    }
-
-    let cost_after = cache.total_congestion_cost();
-    assert!(
-        (cost_before - cost_after).abs() < 1e-9,
-        "congestion cost should be restored after revert: before={cost_before}, after={cost_after}"
-    );
+    swap.revert(&mut ctx, cache.as_mut());
+    assert_eq!(bels(&ctx), [Some(bel0), Some(bel1)]);
+    assert!((cost_before - cost(&cache)).abs() < 1e-9);
 }

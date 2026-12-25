@@ -7,15 +7,13 @@ use crate::netlist::NetId;
 use rustc_hash::FxHashSet;
 
 /// Per-edge routing demand, updated incrementally as nets move; only
-/// over-capacity edges add cost. Removing a net re-traces it from its cells'
-/// current positions, so callers must remove it before moving any of its cells.
+/// over-capacity edges add cost. Both updates trace a net from its cells' current
+/// positions, so remove a net before any of its cells moves.
 pub struct CongestionCache {
     east_demand: Vec<Vec<f64>>,
     south_demand: Vec<Vec<f64>>,
     east_capacity: Vec<Vec<f64>>,
     south_capacity: Vec<Vec<f64>>,
-    grid_w: i32,
-    grid_h: i32,
     applied: FxHashSet<NetId>,
     points: Vec<(i32, i32)>,
     /// Sum over edges of `max(0, demand / capacity - 1)`.
@@ -24,29 +22,20 @@ pub struct CongestionCache {
 
 impl CongestionCache {
     pub fn new(ctx: &Context) -> Self {
-        let grid_w = ctx.chipdb().width();
-        let grid_h = ctx.chipdb().height();
-        let wu = grid_w as usize;
-        let hu = grid_h as usize;
-
+        let width = ctx.chipdb().width() as usize;
+        let height = ctx.chipdb().height() as usize;
         let (east_capacity, south_capacity) = compute_tile_capacities(ctx);
-
         let mut cache = Self {
-            east_demand: vec![vec![0.0; wu]; hu],
-            south_demand: vec![vec![0.0; wu]; hu],
+            east_demand: vec![vec![0.0; width]; height],
+            south_demand: vec![vec![0.0; width]; height],
             east_capacity,
             south_capacity,
-            grid_w,
-            grid_h,
             applied: FxHashSet::default(),
             points: Vec::new(),
             cached_cost: 0.0,
         };
-
-        for (net_idx, _) in ctx.design.iter_alive_nets() {
-            cache.add_net_demand(ctx, net_idx, 1.0);
-        }
-
+        let nets: Vec<NetId> = ctx.design.iter_alive_nets().map(|(net, _)| net).collect();
+        cache.add_nets(ctx, &nets);
         cache
     }
 
@@ -54,102 +43,66 @@ impl CongestionCache {
         self.cached_cost
     }
 
-    #[inline]
-    fn update_edge(demand: &mut f64, capacity: f64, sign: f64, cached_cost: &mut f64) {
-        let old_ratio = *demand / capacity;
-        let old_penalty = if old_ratio > 1.0 {
-            old_ratio - 1.0
-        } else {
-            0.0
-        };
-
-        *demand = (*demand + sign).max(0.0);
-
-        let new_ratio = *demand / capacity;
-        let new_penalty = if new_ratio > 1.0 {
-            new_ratio - 1.0
-        } else {
-            0.0
-        };
-
-        *cached_cost += new_penalty - old_penalty;
+    pub(super) fn add_nets(&mut self, ctx: &Context, nets: &[NetId]) {
+        for &net in nets {
+            if self.trace_net(ctx, net, 1.0) {
+                self.applied.insert(net);
+            }
+        }
     }
 
-    fn apply_crossings(&mut self, sign: f64) {
-        let gw = self.grid_w;
-        let gh = self.grid_h;
+    /// Skips a net that is not applied.
+    pub(super) fn remove_nets(&mut self, ctx: &Context, nets: &[NetId]) {
+        for net in nets {
+            if self.applied.remove(net) {
+                self.trace_net(ctx, *net, -1.0);
+            }
+        }
+    }
+
+    /// Adds `demand` along the net's driver-to-sink lines. False when it has no placed driver.
+    fn trace_net(&mut self, ctx: &Context, net: NetId, demand: f64) -> bool {
+        let net = ctx.design.net(net);
+        let Some(driver) = net.driver().and_then(|pin| ctx.cell_loc(pin.cell)) else {
+            return false;
+        };
+        for user in net.users().iter().filter(|user| user.is_valid()) {
+            if let Some(sink) = ctx.cell_loc(user.cell) {
+                bresenham_line_into(&mut self.points, driver.x, driver.y, sink.x, sink.y);
+                self.apply_crossings(demand);
+            }
+        }
+        true
+    }
+
+    fn apply_crossings(&mut self, demand: f64) {
         for i in 1..self.points.len() {
-            let window = [self.points[i - 1], self.points[i]];
-            let (x1, y1) = window[0];
-            let (x2, y2) = window[1];
-            let dx = x2 - x1;
-            let dy = y2 - y1;
-
-            if dx != 0 {
-                let ex = if dx > 0 { x1 } else { x2 };
-                let ey = y1;
-                if ex >= 0 && ex < gw - 1 && ey >= 0 && ey < gh {
-                    Self::update_edge(
-                        &mut self.east_demand[ey as usize][ex as usize],
-                        self.east_capacity[ey as usize][ex as usize],
-                        sign,
-                        &mut self.cached_cost,
-                    );
-                }
+            let ((x1, y1), (x2, y2)) = (self.points[i - 1], self.points[i]);
+            if x1 != x2 {
+                self.cached_cost += penalty_change(
+                    &mut self.east_demand[y1 as usize][x1.min(x2) as usize],
+                    self.east_capacity[y1 as usize][x1.min(x2) as usize],
+                    demand,
+                );
             }
-            if dy != 0 {
-                let ex = x1;
-                let ey = if dy > 0 { y1 } else { y2 };
-                if ex >= 0 && ex < gw && ey >= 0 && ey < gh - 1 {
-                    Self::update_edge(
-                        &mut self.south_demand[ey as usize][ex as usize],
-                        self.south_capacity[ey as usize][ex as usize],
-                        sign,
-                        &mut self.cached_cost,
-                    );
-                }
+            if y1 != y2 {
+                self.cached_cost += penalty_change(
+                    &mut self.south_demand[y1.min(y2) as usize][x1 as usize],
+                    self.south_capacity[y1.min(y2) as usize][x1 as usize],
+                    demand,
+                );
             }
         }
     }
+}
 
-    /// `sign` is +1.0 to add demand, -1.0 to remove it. Removing a net that is
-    /// not applied does nothing; removal must happen before its cells move.
-    pub fn add_net_demand(&mut self, ctx: &Context, net_idx: NetId, sign: f64) {
-        let net = ctx.design.net(net_idx);
-        if !net.alive {
-            return;
-        }
-        if sign < 0.0 && !self.applied.remove(&net_idx) {
-            return;
-        }
-
-        let Some(driver) = net.driver() else { return };
-        let Some(driver_loc) = ctx.cell_loc(driver.cell) else {
-            return;
-        };
-
-        for user in net.users() {
-            if !user.is_valid() {
-                continue;
-            }
-            let Some(sink_loc) = ctx.cell_loc(user.cell) else {
-                continue;
-            };
-
-            bresenham_line_into(
-                &mut self.points,
-                driver_loc.x,
-                driver_loc.y,
-                sink_loc.x,
-                sink_loc.y,
-            );
-            self.apply_crossings(sign);
-        }
-
-        if sign >= 0.0 {
-            self.applied.insert(net_idx);
-        }
-    }
+/// Applies `change` to one edge and returns how much its over-capacity penalty rises.
+#[inline]
+fn penalty_change(demand: &mut f64, capacity: f64, change: f64) -> f64 {
+    let penalty = |demand: f64| (demand / capacity - 1.0).max(0.0);
+    let before = penalty(*demand);
+    *demand = (*demand + change).max(0.0);
+    penalty(*demand) - before
 }
 
 #[cfg(test)]
@@ -172,13 +125,15 @@ mod tests {
         );
         let (out, inp) = (ctx.id("F"), ctx.id("I[0]"));
         let net = ctx.design.add_net(ctx.id("n"));
-        ctx.design.cell_edit(drv).add_port(out, PortType::Out);
-        ctx.design.cell_edit(drv).set_port_net(out, Some(net), None);
+        ctx.design
+            .cell_edit(drv)
+            .add_port(out, PortType::Out)
+            .set_port_net(out, Some(net), None);
         ctx.design.net_edit(net).set_driver(drv, out);
-        ctx.design.cell_edit(sink).add_port(inp, PortType::In);
         let user = ctx.design.net_edit(net).add_user(sink, inp);
         ctx.design
             .cell_edit(sink)
+            .add_port(inp, PortType::In)
             .set_port_net(inp, Some(net), Some(user));
         let far = ctx.chipdb().width() - 2;
         for (cell, xy) in [(drv, 1), (sink, far)] {
@@ -195,11 +150,10 @@ mod tests {
         };
         assert!(total(&cache) > 0.0);
 
-        cache.add_net_demand(&ctx, net, -1.0);
+        cache.remove_nets(&ctx, &[net]);
         assert!(cache.applied.is_empty());
         assert_eq!(total(&cache), 0.0);
-        // A second removal finds nothing applied and changes nothing.
-        cache.add_net_demand(&ctx, net, -1.0);
+        cache.remove_nets(&ctx, &[net]);
         assert_eq!(total(&cache), 0.0);
     }
 }

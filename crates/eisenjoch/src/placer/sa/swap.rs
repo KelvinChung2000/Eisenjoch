@@ -3,144 +3,98 @@ use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::metrics::net_hpwl;
 use crate::netlist::{CellId, NetId};
+use rayon::prelude::*;
 
 use super::congestion::CongestionCache;
-
-fn nets_for_cell(ctx: &Context, cell_idx: CellId) -> Vec<NetId> {
-    let cell = ctx.cell(cell_idx);
-    let mut nets = Vec::new();
-    for pin in cell.ports() {
-        if let Some(net_idx) = ctx.cell_pin(pin).net_id() {
-            nets.push(net_idx);
-        }
-    }
-    nets.sort_unstable();
-    nets.dedup();
-    nets
-}
 
 /// Rayon overhead outweighs the work for net lists this short.
 const MAX_SERIAL_HPWL_NETS: usize = 16;
 
-pub(super) fn hpwl_for_nets(ctx: &Context, net_indices: &[NetId]) -> f64 {
-    if net_indices.len() > MAX_SERIAL_HPWL_NETS {
-        use rayon::prelude::*;
-        net_indices.par_iter().map(|&idx| net_hpwl(ctx, idx)).sum()
+fn hpwl_of(ctx: &Context, nets: &[NetId]) -> f64 {
+    if nets.len() > MAX_SERIAL_HPWL_NETS {
+        nets.par_iter().map(|&net| net_hpwl(ctx, net)).sum()
     } else {
-        net_indices.iter().map(|&idx| net_hpwl(ctx, idx)).sum()
+        nets.iter().map(|&net| net_hpwl(ctx, net)).sum()
     }
 }
 
-pub struct SwapResult {
-    /// Negative is an improvement.
+/// A move that is applied. Negative deltas are improvements.
+pub struct Swap {
     pub delta_cost: f64,
-    /// Negative is an improvement.
     pub delta_congestion: f64,
-    pub performed: bool,
-    pub affected_nets: Vec<NetId>,
+    cell: CellId,
+    from: BelId,
+    to: BelId,
+    displaced: Option<CellId>,
+    affected_nets: Vec<NetId>,
 }
 
-impl SwapResult {
-    pub(super) fn noop() -> Self {
-        Self {
-            delta_cost: 0.0,
-            delta_congestion: 0.0,
-            performed: false,
-            affected_nets: Vec::new(),
-        }
-    }
-}
-
-/// Move `cell_idx` to `target_bel`, swapping with any occupant, and report the
-/// cost deltas. A performed move stays applied; to reject it call [`revert_swap`].
+/// Move `cell` to `target`, swapping with any occupant. `None` leaves the placement
+/// alone: the cell has no BEL, is there already, or the occupant is locked.
 pub fn try_swap(
     ctx: &mut Context,
-    cell_idx: CellId,
-    target_bel: BelId,
+    cell: CellId,
+    target: BelId,
     mut congestion: Option<&mut CongestionCache>,
-) -> SwapResult {
-    let cell = ctx.cell(cell_idx);
-    let old_bel = cell.bel().map(|b| b.id());
-
-    if old_bel == Some(target_bel) {
-        return SwapResult::noop();
+) -> Option<Swap> {
+    let from = ctx.design.cell(cell).bel.filter(|&bel| bel != target)?;
+    let displaced = ctx.bel(target).bound_cell().map(|c| c.id());
+    if displaced.is_some_and(|other| ctx.design.cell(other).bel_strength.is_locked()) {
+        return None;
     }
 
-    let Some(old_bel) = old_bel else {
-        return SwapResult::noop();
-    };
-
-    let other_cell_idx = ctx.bel(target_bel).bound_cell().map(|c| c.id());
-
-    if let Some(oci) = other_cell_idx {
-        let other_cell = ctx.cell(oci);
-        if other_cell.bel_strength().is_locked() {
-            return SwapResult::noop();
-        }
-    }
-
-    let mut affected_nets = nets_for_cell(ctx, cell_idx);
-    if let Some(oci) = other_cell_idx {
-        let mut other_nets = nets_for_cell(ctx, oci);
-        affected_nets.append(&mut other_nets);
-        affected_nets.sort_unstable();
-        affected_nets.dedup();
-    }
-
-    let cost_before = hpwl_for_nets(ctx, &affected_nets);
-
-    let congestion_before = if let Some(ref mut cache) = congestion {
-        for &net in &affected_nets {
-            cache.add_net_demand(ctx, net, -1.0);
-        }
-        cache.total_congestion_cost()
-    } else {
-        0.0
-    };
-
-    ctx.unbind_bel(old_bel);
-    if other_cell_idx.is_some() {
-        ctx.unbind_bel(target_bel);
-    }
-
-    ctx.bind_bel(target_bel, cell_idx, PlaceStrength::Placer);
-
-    if let Some(oci) = other_cell_idx {
-        ctx.bind_bel(old_bel, oci, PlaceStrength::Placer);
-    }
-
-    let cost_after = hpwl_for_nets(ctx, &affected_nets);
-
-    let delta_congestion = if let Some(cache) = congestion {
-        for &net in &affected_nets {
-            cache.add_net_demand(ctx, net, 1.0);
-        }
-        let congestion_after = cache.total_congestion_cost();
-        congestion_after - congestion_before
-    } else {
-        0.0
-    };
-
-    SwapResult {
-        delta_cost: cost_after - cost_before,
-        delta_congestion,
-        performed: true,
+    let mut affected_nets: Vec<NetId> = std::iter::once(cell)
+        .chain(displaced)
+        .flat_map(|cell| ctx.design.cell(cell).ports().values())
+        .filter_map(|port| port.net())
+        .collect();
+    affected_nets.sort_unstable();
+    affected_nets.dedup();
+    let mut swap = Swap {
+        delta_cost: 0.0,
+        delta_congestion: 0.0,
+        cell,
+        from,
+        to: target,
+        displaced,
         affected_nets,
+    };
+
+    let cost_before = hpwl_of(ctx, &swap.affected_nets);
+    if let Some(cache) = &mut congestion {
+        cache.remove_nets(ctx, &swap.affected_nets);
+        swap.delta_congestion -= cache.total_congestion_cost();
     }
+    swap.exchange(ctx, from, target);
+    swap.delta_cost = hpwl_of(ctx, &swap.affected_nets) - cost_before;
+    if let Some(cache) = congestion {
+        cache.add_nets(ctx, &swap.affected_nets);
+        swap.delta_congestion += cache.total_congestion_cost();
+    }
+    Some(swap)
 }
 
-/// Undo the last performed [`try_swap`].
-pub fn revert_swap(
-    ctx: &mut Context,
-    cell_idx: CellId,
-    old_bel: BelId,
-    other_cell_idx: Option<CellId>,
-    current_bel: BelId,
-) {
-    ctx.unbind_bel(current_bel);
-    if let Some(oci) = other_cell_idx {
-        ctx.unbind_bel(old_bel);
-        ctx.bind_bel(current_bel, oci, PlaceStrength::Placer);
+impl Swap {
+    /// Demand is traced from the current positions, so `congestion` drops the nets
+    /// before the cells move back.
+    pub fn revert(&self, ctx: &mut Context, mut congestion: Option<&mut CongestionCache>) {
+        if let Some(cache) = &mut congestion {
+            cache.remove_nets(ctx, &self.affected_nets);
+        }
+        self.exchange(ctx, self.to, self.from);
+        if let Some(cache) = congestion {
+            cache.add_nets(ctx, &self.affected_nets);
+        }
     }
-    ctx.bind_bel(old_bel, cell_idx, PlaceStrength::Placer);
+
+    fn exchange(&self, ctx: &mut Context, cell_bel: BelId, other_bel: BelId) {
+        ctx.unbind_bel(cell_bel);
+        if self.displaced.is_some() {
+            ctx.unbind_bel(other_bel);
+        }
+        ctx.bind_bel(other_bel, self.cell, PlaceStrength::Placer);
+        if let Some(displaced) = self.displaced {
+            ctx.bind_bel(cell_bel, displaced, PlaceStrength::Placer);
+        }
+    }
 }
