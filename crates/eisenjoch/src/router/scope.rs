@@ -7,7 +7,6 @@ use crate::chipdb::WireId;
 use crate::context::Context;
 use crate::netlist::NetId;
 use rustc_hash::FxHashMap;
-use std::collections::hash_map::Entry;
 
 pub struct RouteScope {
     nets: Vec<NetId>,
@@ -20,15 +19,8 @@ impl RouteScope {
     pub fn new(ctx: &Context, nets: &[NetId]) -> Result<Self, RouterError> {
         let mut held = FxHashMap::default();
         for &net in nets {
-            match held.entry(net) {
-                Entry::Occupied(_) => {
-                    return Err(RouterError::RepeatedNet(
-                        ctx.name_of(ctx.net(net).name_id()).to_owned(),
-                    ))
-                }
-                Entry::Vacant(slot) => {
-                    slot.insert(snapshot_net(ctx, net));
-                }
+            if held.insert(net, snapshot_net(ctx, net)).is_some() {
+                return Err(RouterError::RepeatedNet(ctx.net(net).name().to_owned()));
             }
         }
         Ok(Self {

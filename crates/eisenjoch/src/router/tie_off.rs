@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::net::{bind_net_tree, resolve_source_wire, BindError};
+use super::net::{bind_net_tree, resolve_source_wire, source_wire_const_value, BindError};
 use crate::chipdb::{BelId, PipArc, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::Context;
@@ -61,12 +61,13 @@ pub fn tie_off(
 
 fn constant_source(ctx: &Context, net: NetId) -> Result<(WireId, i32), TieOffError> {
     let not_constant = || TieOffError::NotConstant {
-        net: ctx.name_of(ctx.net(net).name_id()).to_owned(),
+        net: ctx.net(net).name().to_owned(),
     };
     let source = resolve_source_wire(ctx, net)
-        .map_err(|_| not_constant())?
+        .ok()
+        .flatten()
         .ok_or_else(not_constant)?;
-    match ctx.chipdb().wire_info(source).const_value {
+    match source_wire_const_value(ctx, source) {
         0 => Err(not_constant()),
         value => Ok((source, value)),
     }
@@ -92,7 +93,7 @@ fn shortest_free_chain(
             }
             let source = graph.wire(node);
             let owner = ctx.wire_binding(source).map(|(owner, _)| owner);
-            if chipdb.wire_info(source).const_value == const_value
+            if source_wire_const_value(ctx, source) == const_value
                 && owner.is_none_or(|owner| owner == net)
             {
                 let mut pips = vec![pip];

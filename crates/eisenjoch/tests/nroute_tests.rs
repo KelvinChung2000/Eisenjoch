@@ -1,21 +1,22 @@
 mod common;
 
-use eisenjoch::chipdb::BelId;
-use eisenjoch::chipdb::{PipArc, PipId, WireId};
-use eisenjoch::common::DelayT;
-use eisenjoch::common::PlaceStrength;
+use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
+use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
-use eisenjoch::netlist::{NetId, PortType};
+use eisenjoch::netlist::{CellId, NetId};
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::net::{
-    collect_routable_nets, collect_sink_wires, resolve_source_wire, unroute_net,
+    collect_routable_nets, collect_sink_wires, resolve_source_wire, source_wire_const_value,
+    unroute_net,
 };
 use eisenjoch::router::nroute::{
     DelaySource, NRouteCfg, NRouteReport, RipUp, TimingDrivenCfg, PRIORITY_CRITICALITY,
 };
 use eisenjoch::router::raster::RasterRouterCfg;
-use eisenjoch::router::search::astar::{arc_cost, default_pip_cost, PathCost};
+use eisenjoch::router::search::astar::{
+    arc_cost, default_pip_cost, uphill_search_to, PathCost, PathCostModel, UphillGoal, VisitBudget,
+};
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, RouterError};
 use eisenjoch::sta::{
@@ -43,76 +44,33 @@ fn default_config() {
     assert!(cfg.timing.is_none());
 }
 
-#[test]
-fn route_nroute_empty_design() {
-    let mut ctx = common::make_context();
-    let cfg = NRouteCfg::default();
-    let result = NRoute.route(&mut ctx, &cfg);
-    assert!(result.is_ok());
+fn placed_cell_net(ctx: &mut Context) -> (NetId, CellId) {
+    let cell = common::add_cell(ctx, "cell", "LUT6");
+    assert!(ctx.bind_bel(BelId::new(0, 0), cell, PlaceStrength::Placer));
+    let net = common::add_net(ctx, "net");
+    common::drive(ctx, net, cell, "I0");
+    (net, cell)
 }
 
-#[test]
-fn route_nroute_design_with_no_routable_nets() {
-    let mut ctx = common::make_context();
-    let net_name = ctx.id("no_driver");
-    ctx.design.add_net(net_name);
-
-    let cfg = NRouteCfg::default();
-    let result = NRoute.route(&mut ctx, &cfg);
-    assert!(result.is_ok());
-}
-
-#[test]
-fn route_nroute_design_with_no_users() {
-    let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
+#[rstest]
+#[case::empty(|_: &mut Context| {})]
+#[case::net_without_a_driver(|ctx: &mut Context| {
+    common::add_net(ctx, "no_driver");
+})]
+#[case::net_without_users(|ctx: &mut Context| {
+    placed_cell_net(ctx);
+})]
+#[case::net_from_a_pin_to_itself(|ctx: &mut Context| {
+    let (net, cell) = placed_cell_net(ctx);
     let port = ctx.id("I0");
-
-    let cell_name = ctx.id("driver");
-    let cell_idx = ctx.design.add_cell(cell_name, lut_type);
-    ctx.design.cell_edit(cell_idx).add_port(port, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-
-    let net_name = ctx.id("driveronly");
-    let net_idx = ctx.design.add_net(net_name);
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
-
-    let cfg = NRouteCfg::default();
-    let result = NRoute.route(&mut ctx, &cfg);
-    assert!(result.is_ok());
-}
-
-#[test]
-fn route_nroute_same_pin_driver_and_sink() {
+    ctx.design.net_edit(net).add_user(cell, port);
+})]
+fn a_design_with_nothing_to_route_routes(#[case] build: fn(&mut Context)) {
     let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
-    let port_name = ctx.id("I0");
-
-    let cell_name = ctx.id("cell_a");
-    let cell_idx = ctx.design.add_cell(cell_name, lut_type);
-    ctx.design
-        .cell_edit(cell_idx)
-        .add_port(port_name, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-
-    let net_name = ctx.id("net_self");
-    let net_idx = ctx.design.add_net(net_name);
-
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, port_name);
-    ctx.design.net_edit(net_idx).add_user(cell_idx, port_name);
-
-    let cfg = NRouteCfg::default();
-    let result = NRoute.route(&mut ctx, &cfg);
-    assert!(result.is_ok());
-}
-
-#[test]
-fn route_nroute_via_trait() {
-    let mut ctx = common::make_context();
-    let cfg = NRouteCfg::default();
+    build(&mut ctx);
     NRoute
-        .route(&mut ctx, &cfg)
-        .expect("trait dispatch should work");
+        .route(&mut ctx, &NRouteCfg::default())
+        .expect("no net needs a route");
 }
 
 fn clocked_baseline(period_ps: Option<DelayT>) -> Context {
@@ -814,7 +772,7 @@ struct DetourModel {
     avoid: WireId,
 }
 
-impl eisenjoch::router::search::astar::PathCostModel for DetourModel {
+impl PathCostModel for DetourModel {
     fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
         arc_cost(ctx, arc)
     }
@@ -828,7 +786,7 @@ impl eisenjoch::router::search::astar::PathCostModel for DetourModel {
 
 fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId) -> Tree {
     let chipdb = ctx.chipdb();
-    let const_value = eisenjoch::router::net::source_wire_const_value(
+    let const_value = source_wire_const_value(
         ctx,
         arc.iter()
             .find_map(|(&wire, pip)| pip.is_none().then_some(wire))
@@ -840,12 +798,10 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
         steps.push((wire, pip));
         wire = chipdb.pip_src_wire(pip);
     }
-    let is_constant = |ctx: &Context, wire: WireId| {
-        eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value
-    };
-    let constant_goal = |ctx: &Context, wire: WireId| {
-        is_constant(ctx, wire).then_some(eisenjoch::router::search::astar::UphillGoal::Claimed)
-    };
+    let is_constant =
+        |ctx: &Context, wire: WireId| source_wire_const_value(ctx, wire) == const_value;
+    let constant_goal =
+        |ctx: &Context, wire: WireId| is_constant(ctx, wire).then_some(UphillGoal::Claimed);
     steps
         .into_iter()
         .filter(|&(wire, _)| wire != sink_wire)
@@ -860,12 +816,12 @@ fn constant_detour_nearest_the_sink(ctx: &Context, arc: &Tree, sink_wire: WireId
                     let feed = if is_constant(ctx, feeder) {
                         Vec::new()
                     } else {
-                        eisenjoch::router::search::astar::uphill_search_to(
+                        uphill_search_to(
                             ctx,
                             &DetourModel { avoid: wire },
                             feeder,
                             constant_goal,
-                            eisenjoch::router::search::astar::VisitBudget::Unbounded,
+                            VisitBudget::Unbounded,
                         )
                         .path?
                     };
@@ -951,7 +907,7 @@ fn a_constant_sink_joins_the_tree_its_net_already_holds(
 
 struct ConstModel;
 
-impl eisenjoch::router::search::astar::PathCostModel for ConstModel {
+impl PathCostModel for ConstModel {
     fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
         arc_cost(ctx, arc)
     }
@@ -980,16 +936,9 @@ fn a_constant_sink_routes_from_the_constant_wire_in_its_own_tile(#[case] const_w
         .expect("a LUT input in another tile");
 
     let is_goal = |ctx: &Context, wire: WireId| {
-        (eisenjoch::router::net::source_wire_const_value(ctx, wire) == const_value)
-            .then_some(eisenjoch::router::search::astar::UphillGoal::Claimed)
+        (source_wire_const_value(ctx, wire) == const_value).then_some(UphillGoal::Claimed)
     };
-    let res = eisenjoch::router::search::astar::uphill_search_to(
-        &ctx,
-        &ConstModel,
-        sink,
-        is_goal,
-        eisenjoch::router::search::astar::VisitBudget::Scaled,
-    );
+    let res = uphill_search_to(&ctx, &ConstModel, sink, is_goal, VisitBudget::Scaled);
 
     let pips = res
         .path
@@ -1017,7 +966,7 @@ struct CongestedFeeder {
     congested: WireId,
 }
 
-impl eisenjoch::router::search::astar::PathCostModel for CongestedFeeder {
+impl PathCostModel for CongestedFeeder {
     fn pip_cost(&self, _ctx: &Context, _arc: &PipArc) -> DelayT {
         1
     }
@@ -1054,16 +1003,16 @@ fn an_uphill_search_reuses_a_held_goal_before_claiming_a_root(#[values(0, 1)] he
     let claimed = feeders[1 - held_feeder];
 
     let is_goal = |_ctx: &Context, wire: WireId| match wire {
-        w if w == held => Some(eisenjoch::router::search::astar::UphillGoal::Held),
-        w if w == claimed => Some(eisenjoch::router::search::astar::UphillGoal::Claimed),
+        w if w == held => Some(UphillGoal::Held),
+        w if w == claimed => Some(UphillGoal::Claimed),
         _ => None,
     };
-    let res = eisenjoch::router::search::astar::uphill_search_to(
+    let res = uphill_search_to(
         &ctx,
         &CongestedFeeder { congested: held },
         sink,
         is_goal,
-        eisenjoch::router::search::astar::VisitBudget::Unbounded,
+        VisitBudget::Unbounded,
     );
 
     let pips = res.path.expect("both feeders reach the sink in one pip");
@@ -1267,7 +1216,7 @@ fn the_initial_pass_names_the_lowest_net_with_no_path(#[case] reversed: bool) {
     let error = NRoute
         .route_nets_report(&mut ctx, &NRouteCfg::default(), &nets)
         .expect_err("every feeder of both sinks is bound to another net");
-    let lowest = ctx.name_of(ctx.net(first.min(second)).name_id()).to_owned();
+    let lowest = ctx.net(first.min(second)).name().to_owned();
     assert!(
         matches!(&error, RouterError::NoPath(net) if *net == lowest),
         "{error:?} against the lowest net {lowest}"

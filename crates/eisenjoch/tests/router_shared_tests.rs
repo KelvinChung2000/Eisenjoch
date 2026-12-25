@@ -1,7 +1,7 @@
 mod common;
 
 use eisenjoch::chipdb::{BelId, PipId, WireId};
-use eisenjoch::common::PlaceStrength;
+use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::netlist::{NetId, PortType};
 use eisenjoch::packer::passes::pack_constants;
 use eisenjoch::router::net::{
@@ -18,170 +18,43 @@ fn wire_set(wires: &[WireId]) -> FxHashSet<WireId> {
     wires.iter().copied().collect()
 }
 
-#[test]
-fn astar_same_wire_returns_empty_path() {
+const SOURCE: WireId = WireId::new(0, 0);
+const SINK: WireId = WireId::new(0, 1);
+const OTHER_TILE: WireId = WireId::new(1, 0);
+const PIP: PipId = PipId::new(0, 0);
+
+#[rstest]
+#[case::source_is_the_sink(&[SOURCE], SOURCE, 0, Some(vec![]))]
+#[case::one_pip(&[SOURCE], SINK, 0, Some(vec![PIP]))]
+#[case::one_pip_onto_a_penalised_wire(&[SOURCE], SINK, 1000, Some(vec![PIP]))]
+#[case::closest_of_two_sources(&[SOURCE, OTHER_TILE], SINK, 0, Some(vec![PIP]))]
+#[case::against_the_pip(&[SINK], SOURCE, 0, None)]
+#[case::into_another_tile(&[SOURCE], OTHER_TILE, 0, None)]
+#[case::no_source(&[], SINK, 0, None)]
+fn astar_route_follows_the_pips(
+    #[case] sources: &[WireId],
+    #[case] dst_wire: WireId,
+    #[case] sink_penalty: DelayT,
+    #[case] expected: Option<Vec<PipId>>,
+) {
     let ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    let penalty = FxHashMap::default();
-    let path = astar_route(
+    let result = astar_route(
         &ctx,
         &MazeQuery {
             net: NetId::NONE,
-            src_wires: &wire_set(&[wire]),
-            dst_wire: wire,
-            wire_penalty: &penalty,
+            src_wires: &wire_set(sources),
+            dst_wire,
+            wire_penalty: &FxHashMap::from_iter([(SINK, sink_penalty)]),
             bbox: None,
             lookahead: None,
             visit_limit: None,
         },
     );
-    assert!(path.is_some());
-    assert!(path.unwrap().is_empty());
-}
-
-#[test]
-fn astar_single_pip_path() {
-    let ctx = common::make_context();
-    let src = WireId::new(0, 0);
-    let dst = WireId::new(0, 1);
-    let penalty = FxHashMap::default();
-    let path = astar_route(
-        &ctx,
-        &MazeQuery {
-            net: NetId::NONE,
-            src_wires: &wire_set(&[src]),
-            dst_wire: dst,
-            wire_penalty: &penalty,
-            bbox: None,
-            lookahead: None,
-            visit_limit: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(path, vec![PipId::new(0, 0)]);
-}
-
-#[test]
-fn astar_verifies_pip_connectivity() {
-    let ctx = common::make_context();
-    let src = WireId::new(0, 0);
-    let dst = WireId::new(0, 1);
-    let penalty = FxHashMap::default();
-    let path = astar_route(
-        &ctx,
-        &MazeQuery {
-            net: NetId::NONE,
-            src_wires: &wire_set(&[src]),
-            dst_wire: dst,
-            wire_penalty: &penalty,
-            bbox: None,
-            lookahead: None,
-            visit_limit: None,
-        },
-    )
-    .unwrap();
-    let pip = path[0];
-    assert_eq!(ctx.pip(pip).src_wire().id(), src);
-    assert_eq!(ctx.pip(pip).dst_wire().id(), dst);
-}
-
-#[test]
-fn astar_no_path_returns_none() {
-    let ctx = common::make_context();
-    assert!(astar_route(
-        &ctx,
-        &MazeQuery {
-            net: NetId::NONE,
-            src_wires: &wire_set(&[WireId::new(0, 1)]),
-            dst_wire: WireId::new(0, 0),
-            wire_penalty: &FxHashMap::default(),
-            bbox: None,
-            lookahead: None,
-            visit_limit: None,
-        },
-    )
-    .is_none());
-}
-
-#[test]
-fn astar_cross_tile_no_path() {
-    let ctx = common::make_context();
-    assert!(astar_route(
-        &ctx,
-        &MazeQuery {
-            net: NetId::NONE,
-            src_wires: &wire_set(&[WireId::new(0, 0)]),
-            dst_wire: WireId::new(1, 0),
-            wire_penalty: &FxHashMap::default(),
-            bbox: None,
-            lookahead: None,
-            visit_limit: None,
-        },
-    )
-    .is_none());
-}
-
-#[test]
-fn astar_with_penalty_still_finds_path() {
-    let ctx = common::make_context();
-    let src = WireId::new(0, 0);
-    let dst = WireId::new(0, 1);
-    let mut penalty = FxHashMap::default();
-    penalty.insert(dst, 1000);
-    assert_eq!(
-        astar_route(
-            &ctx,
-            &MazeQuery {
-                net: NetId::NONE,
-                src_wires: &wire_set(&[src]),
-                dst_wire: dst,
-                wire_penalty: &penalty,
-                bbox: None,
-                lookahead: None,
-                visit_limit: None,
-            },
-        )
-        .unwrap()
-        .len(),
-        1
-    );
-}
-
-#[test]
-fn astar_multi_source_picks_closest() {
-    let ctx = common::make_context();
-    let path = astar_route(
-        &ctx,
-        &MazeQuery {
-            net: NetId::NONE,
-            src_wires: &wire_set(&[WireId::new(0, 0), WireId::new(1, 0)]),
-            dst_wire: WireId::new(0, 1),
-            wire_penalty: &FxHashMap::default(),
-            bbox: None,
-            lookahead: None,
-            visit_limit: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(path, vec![PipId::new(0, 0)]);
-}
-
-#[test]
-fn astar_empty_sources_returns_none() {
-    let ctx = common::make_context();
-    assert!(astar_route(
-        &ctx,
-        &MazeQuery {
-            net: NetId::NONE,
-            src_wires: &wire_set(&[]),
-            dst_wire: WireId::new(0, 1),
-            wire_penalty: &FxHashMap::default(),
-            bbox: None,
-            lookahead: None,
-            visit_limit: None,
-        },
-    )
-    .is_none());
+    for &pip in result.path.iter().flatten() {
+        assert_eq!(ctx.pip(pip).src_wire().id(), SOURCE);
+        assert_eq!(ctx.pip(pip).dst_wire().id(), SINK);
+    }
+    assert_eq!(result.path, expected);
 }
 
 #[test]
@@ -464,6 +337,7 @@ fn a_constant_net_searches_from_a_tied_wire_outside_its_driver_tile(
             visit_limit: None,
         },
     )
+    .path
     .expect("the tied wire reaches the LUT input");
 
     assert_eq!(ctx.chipdb().pip_src_wire(path[0]), wire(tied));

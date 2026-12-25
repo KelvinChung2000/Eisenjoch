@@ -15,6 +15,7 @@ use crate::context::{lut_permutation_pip, Context, XILINX_UARCH};
 use crate::netlist::{CellId, NetId, PortType, Property};
 use crate::output::routed_json::{pip_name, wire_name};
 use crate::packer::helpers::{connect_port, disconnect_port};
+use crate::router::net::add_to_tree;
 
 pub const LUT_INPUTS: usize = 6;
 
@@ -239,7 +240,7 @@ pub fn fixup_lut_permutations(
             .map(|cell| {
                 let current = lut_inputs(ctx, cell)?;
                 let permuted = permute(&current, &permutations)
-                    .map_err(|error| permute_error(ctx, cell, error))?;
+                    .map_err(|error| permute_error(ctx, cell, &error))?;
                 Ok((cell, current, permuted))
             })
             .collect::<Result<Vec<_>, LutPermutationError>>()?;
@@ -250,10 +251,10 @@ pub fn fixup_lut_permutations(
     Ok(fixup)
 }
 
-fn permute_error(ctx: &Context, cell: CellId, error: PermuteError) -> LutPermutationError {
-    let cell = ctx.name_of(ctx.design.cell(cell).name).to_owned();
-    let net = |net: NetId| ctx.name_of(ctx.design.net(net).name).to_owned();
-    match error {
+fn permute_error(ctx: &Context, cell: CellId, error: &PermuteError) -> LutPermutationError {
+    let cell = ctx.cell(cell).name().to_owned();
+    let net = |net: NetId| ctx.net(net).name().to_owned();
+    match *error {
         PermuteError::SplitTileInput {
             from,
             first,
@@ -345,7 +346,7 @@ fn eighth_luts(
             let expected = r.permutation.to;
             if ctx.name_of(port) != expected.port() {
                 return Err(LutPermutationError::NotLutInput {
-                    cell: ctx.name_of(ctx.design.cell(cell).name).to_owned(),
+                    cell: ctx.cell(cell).name().to_owned(),
                     pip: pip_name(ctx, r.pip),
                     port: ctx.name_of(port).to_owned(),
                     expected,
@@ -361,18 +362,17 @@ fn lut_inputs(ctx: &Context, cell: CellId) -> Result<LutInputs, LutPermutationEr
     let info = ctx.design.cell(cell);
     let mut inputs = LutInputs::default();
     for pin in LutPin::ALL {
-        inputs.nets[pin.index()] = info.port_net(ctx.id(pin.port().as_str()));
-        inputs.orig_ports[pin.index()] =
-            match info.attrs.get(&ctx.id(pin.orig_port_attr().as_str())) {
-                None => None,
-                Some(Property::String(orig_port)) => Some(orig_port.clone()),
-                Some(_) => {
-                    return Err(LutPermutationError::OrigPortNotString {
-                        cell: ctx.name_of(info.name).to_owned(),
-                        attr: pin.orig_port_attr(),
-                    })
-                }
-            };
+        inputs.nets[pin.index()] = info.port_net(ctx.id(&pin.port()));
+        inputs.orig_ports[pin.index()] = match info.attrs.get(&ctx.id(&pin.orig_port_attr())) {
+            None => None,
+            Some(Property::String(orig_port)) => Some(orig_port.clone()),
+            Some(_) => {
+                return Err(LutPermutationError::OrigPortNotString {
+                    cell: ctx.name_of(info.name).to_owned(),
+                    attr: pin.orig_port_attr(),
+                })
+            }
+        };
     }
     Ok(inputs)
 }
@@ -396,9 +396,7 @@ fn replace_with_identity_pips(
             .any(|pip| chipdb.pip_src_wire(pip) == input);
         if onward {
             return Err(LutPermutationError::RoutesThroughLutInput {
-                net: ctx
-                    .name_of(ctx.design.net(r.permutation.net).name)
-                    .to_owned(),
+                net: ctx.net(r.permutation.net).name().to_owned(),
                 wire: wire_name(ctx, input),
             });
         }
@@ -414,18 +412,12 @@ fn replace_with_identity_pips(
         }
         if let Some((owner, _)) = ctx.wire_binding(input) {
             return Err(LutPermutationError::WireTaken {
-                net: ctx
-                    .name_of(ctx.design.net(r.permutation.net).name)
-                    .to_owned(),
+                net: ctx.net(r.permutation.net).name().to_owned(),
                 wire: wire_name(ctx, input),
-                owner: ctx.name_of(ctx.design.net(owner).name).to_owned(),
+                owner: ctx.net(owner).name().to_owned(),
             });
         }
-        ctx.bind_pip(identity, r.permutation.net, r.strength);
-        ctx.bind_wire(input, r.permutation.net, r.strength);
-        ctx.design
-            .net_edit(r.permutation.net)
-            .add_wire(input, Some(identity), r.strength);
+        add_to_tree(ctx, r.permutation.net, input, Some(identity), r.strength);
     }
     Ok(moved.len())
 }
@@ -457,7 +449,7 @@ fn rewire(ctx: &mut Context, plans: &[(CellId, LutInputs, LutInputs)]) {
         for pin in LutPin::ALL {
             let i = pin.index();
             if current.nets[i] != permuted.nets[i] && current.nets[i].is_some() {
-                let port = ctx.id(pin.port().as_str());
+                let port = ctx.id(&pin.port());
                 disconnect_port(ctx, *cell, port);
             }
         }
@@ -465,7 +457,7 @@ fn rewire(ctx: &mut Context, plans: &[(CellId, LutInputs, LutInputs)]) {
     for (cell, current, permuted) in plans {
         for pin in LutPin::ALL {
             let i = pin.index();
-            let port = ctx.id(pin.port().as_str());
+            let port = ctx.id(&pin.port());
             if let (true, Some(net)) = (current.nets[i] != permuted.nets[i], permuted.nets[i]) {
                 if ctx.design.cell(*cell).port_type(port).is_none() {
                     ctx.design.cell_edit(*cell).add_port(port, PortType::In);
@@ -473,7 +465,7 @@ fn rewire(ctx: &mut Context, plans: &[(CellId, LutInputs, LutInputs)]) {
                 connect_port(ctx, *cell, port, net);
             }
             if current.orig_ports[i] != permuted.orig_ports[i] {
-                let attr = ctx.id(pin.orig_port_attr().as_str());
+                let attr = ctx.id(&pin.orig_port_attr());
                 let attrs = &mut ctx.design.cell_mut(*cell).attrs;
                 match &permuted.orig_ports[i] {
                     Some(orig_port) => attrs.insert(attr, Property::String(orig_port.clone())),

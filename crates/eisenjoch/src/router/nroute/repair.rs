@@ -6,11 +6,25 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
-use super::*;
-use crate::chipdb::{NodeId, NodeMap};
-use crate::common::BucketQueue;
-use crate::netlist::CellPin;
-use crate::sta::{SlackSummary, SLACK_RESOLUTION_NS};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::better_responses::{BetterResponses, Reroute};
+use super::config::NRouteCfg;
+use super::costs::SinkOrder;
+use super::net_route::NetTables;
+use super::plans::{Negotiated, Negotiation, NetMargins, NetPlan};
+use super::route_tree::{kept_routes, legal_routes, plan_delay, plan_parents, tree_parents};
+use super::timing::TimingDriven;
+use super::NRouteState;
+use crate::chipdb::{NodeId, NodeMap, PipArc, PipId, WireId};
+use crate::common::{BucketQueue, DelayT};
+use crate::context::Context;
+use crate::netlist::{CellPin, NetId};
+use crate::router::net::{RoutePlan, SinkRoute};
+use crate::router::RouterError;
+use crate::sta::{
+    CritNorm, DelayBounds, NetSink, SlackSummary, StaSessionError, SLACK_RESOLUTION_NS,
+};
 
 const PS_PER_NS: f64 = 1_000.0;
 /// Slack a hold detour aims for, as a sum of ns delays meant to be zero can
@@ -19,9 +33,6 @@ const HOLD_MARGIN_PS: DelayT = 1;
 
 /// A setup repair stage gives up after this many passes in a row that did not help.
 const MAX_UNDONE_IN_A_ROW: usize = 3;
-
-/// Iterations in which the nets a [`SetupStage::WorstPath`] pass replanned keep their wires.
-const PROTECTED_ITERATIONS: usize = 8;
 
 /// A detour search that fails widens its radius by a quarter. The wires it
 /// reaches grow far faster than the radius, so larger steps cost more.
@@ -37,12 +48,6 @@ pub struct TimingRepair {
     pub hold_after: SlackSummary,
     pub setup_passes: usize,
     pub hold_detours: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Legality {
-    Legal,
-    Overused,
 }
 
 /// What a setup repair pass replans first, and who then gives up overused wires.
@@ -153,13 +158,8 @@ impl Repair<'_> {
             {
                 break;
             }
-            let legality = match self.reroute_for_setup(stage) {
-                Err(RouterError::UsageRange { .. } | RouterError::CostRange { .. }) => {
-                    Legality::Overused
-                }
-                outcome => outcome?,
-            };
-            if legality == Legality::Legal && self.setup().improves_on(before) {
+            let outcome = Negotiated::rejecting_range_errors(self.reroute_for_setup(stage))?;
+            if outcome == Negotiated::Legal && self.setup().improves_on(before) {
                 self.displaced.clear();
                 kept += 1;
                 undone_in_a_row = 0;
@@ -224,14 +224,7 @@ impl Repair<'_> {
     }
 
     fn restore(&mut self) -> Result<(), RouterError> {
-        let mut nets = Vec::with_capacity(self.displaced.len());
-        for (net, planned) in std::mem::take(&mut self.displaced) {
-            if self.negotiation.plans.contains_key(&net) {
-                self.negotiation.withdraw(net);
-            }
-            self.negotiation.reinstate(planned);
-            nets.push(net);
-        }
+        let mut nets = self.negotiation.restore(&mut self.displaced);
         nets.sort_unstable();
         self.refresh(&nets)
     }
@@ -252,25 +245,20 @@ impl Repair<'_> {
         for net in self.negotiation.planned_nets() {
             let mut worst = f64::INFINITY;
             for pin in self.timing.pins[&net].iter().filter(|pin| pin.timed) {
-                let sink = NetSink {
-                    net,
-                    user: pin.user,
-                };
-                let slack = self.timing.session.sink_timing(sink)?.setup_slack_ns();
+                let slack = self.timing.session.sink_timing(pin.sink)?.setup_slack_ns();
                 worst = slack.into_iter().fold(worst, f64::min);
             }
             if worst < below_ns {
                 failing.push((worst, net));
             }
         }
-        failing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        Ok(failing.into_iter().map(|(_, net)| net).collect())
+        Ok(worst_first(failing))
     }
 
     /// Replan the nets of `stage` from their sources, then reroute only the connections on
     /// overused wires until none is left. Present cost restarts, so delay outweighs
     /// congestion again on the critical connections.
-    fn reroute_for_setup(&mut self, stage: SetupStage) -> Result<Legality, RouterError> {
+    fn reroute_for_setup(&mut self, stage: SetupStage) -> Result<Negotiated, RouterError> {
         let first = self.nets_to_replan(stage)?;
         self.negotiation.restart_costs();
         self.negotiation.advance_costs(1)?;
@@ -283,26 +271,19 @@ impl Repair<'_> {
         for iteration in 2..=self.cfg.max_iterations {
             let overused = self.negotiation.overused_nets();
             if overused.is_empty() {
-                return Ok(Legality::Legal);
+                return Ok(Negotiated::Legal);
             }
-            let yielding = match iteration <= PROTECTED_ITERATIONS {
-                true => self.negotiation.yielding(overused, &protected),
-                false => overused,
-            };
+            let yielding = self.negotiation.yielding(overused, iteration, &protected);
             self.negotiation.advance_costs(iteration)?;
             let ctx = self.ctx;
             let moved = self.respond(iteration, yielding, |negotiation, net| {
-                let plan = &negotiation.plans[&net].plan;
-                match legal_routes(ctx, &negotiation.state, plan) {
-                    NetRipUp::Keep => None,
-                    NetRipUp::Reroute { kept } => Some(kept),
-                }
+                legal_routes(ctx, &negotiation.state, &negotiation.plans[&net].plan)
             })?;
             self.refresh(&moved)?;
         }
         Ok(match self.negotiation.overused_wires() {
-            0 => Legality::Legal,
-            _ => Legality::Overused,
+            0 => Negotiated::Legal,
+            _ => Negotiated::Rejected,
         })
     }
 
@@ -381,11 +362,8 @@ impl Repair<'_> {
                     .pins
                     .get(&net)?
                     .iter()
-                    .find(|pin| pin.timed && users[pin.user as usize] == cell_pin)
-                    .map(|pin| NetSink {
-                        net,
-                        user: pin.user,
-                    })
+                    .find(|pin| pin.timed && users[pin.sink.user as usize] == cell_pin)
+                    .map(|pin| pin.sink)
             })
             .collect();
         ahead.sort_unstable();
@@ -400,17 +378,13 @@ impl Repair<'_> {
             let users = self.ctx.design.net(net).users();
             for pin in self.timing.pins[&net].iter().filter(|pin| pin.timed) {
                 let slack = sta
-                    .endpoint_slack(users[pin.user as usize])
+                    .endpoint_slack(users[pin.sink.user as usize])
                     .and_then(|endpoint| endpoint.hold_ns)
                     .filter(|&slack| slack < 0.0);
-                failing.extend(slack.map(|slack| {
-                    let user = pin.user;
-                    (slack, NetSink { net, user })
-                }));
+                failing.extend(slack.map(|slack| (slack, pin.sink)));
             }
         }
-        failing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        failing.into_iter().map(|(_, sink)| sink).collect()
+        worst_first(failing)
     }
 
     /// Replace the route to `sink` by a longer one through wires no net uses,
@@ -425,7 +399,7 @@ impl Repair<'_> {
         let net = sink.net;
         let sink_wire = self.timing.pins[&net]
             .iter()
-            .find(|pin| pin.user == sink.user)
+            .find(|pin| pin.sink == sink)
             .expect("a timed connection of this run has a sink pin")
             .wire;
         let plan = &self.negotiation.plans[&net].plan;
@@ -509,6 +483,11 @@ impl Repair<'_> {
     }
 }
 
+fn worst_first<T: Ord>(mut failing: Vec<(f64, T)>) -> Vec<T> {
+    failing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    failing.into_iter().map(|(_, item)| item).collect()
+}
+
 /// How much late delay the hold fix may add to a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupBudget {
@@ -578,13 +557,12 @@ impl FastestRoutes {
 
     fn reach(&mut self, reached: Reached) {
         let Reached { node, delay, .. } = reached;
-        match self.index.get(node) {
-            Some(&index) => self.reached[index as usize] = reached,
-            None => {
-                let index = u32::try_from(self.reached.len()).expect("a node id fits u32");
-                self.index.insert(node, index);
-                self.reached.push(reached);
-            }
+        if let Some(&index) = self.index.get(node) {
+            self.reached[index as usize] = reached;
+        } else {
+            let index = u32::try_from(self.reached.len()).expect("a node id fits u32");
+            self.index.insert(node, index);
+            self.reached.push(reached);
         }
         self.frontier.push(delay.late_ps, (delay.early_ps, node));
     }

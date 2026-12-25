@@ -242,8 +242,6 @@ fn check_net_perpair(ctx: &Context, ownership: &PinOwnership, pins: &NetPins) ->
         };
         let options = AStarOptions {
             visit_limit: VisitBudget::Limit(visit_limit.max(PERPAIR_VISIT_FLOOR)),
-            exhaustive: false,
-            retain_trace: false,
             stop_on_first_touch: true,
         };
         match astar_search(ctx, &model, &sources, sink, &options)

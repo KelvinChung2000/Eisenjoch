@@ -11,12 +11,13 @@ use crate::context::Context;
 use crate::netlist::NetId;
 use crate::speculation::{interleaved_rounds, speculate_round};
 
-use super::{
-    compute_route_nroute, default_pip_cost, plan_parents, tree_parent, Negotiation, NetMargins,
-    NetPlan, NetTables, RivalCosts, RouterError, SinkCostToGo, SinkOrder, SinkWeights,
-    NROUTE_COST_SCALE,
-};
+use super::costs::{RivalCosts, SinkOrder, SinkWeights, NROUTE_COST_SCALE};
+use super::net_route::{compute_route_nroute, NetTables};
+use super::plans::{Negotiation, NetMargins, NetPlan};
+use super::route_tree::{climb, plan_parents};
 use crate::router::net::{net_tree, source_wire_const_value, RoutePlan, SinkRoute};
+use crate::router::search::astar::default_pip_cost;
+use crate::router::RouterError;
 
 /// Rounds a pass is cut into. Each takes every `ROUNDS`-th net, as nets next to
 /// each other in the netlist tend to want the same wires.
@@ -124,31 +125,26 @@ impl BetterResponses<'_> {
         reroute: Reroute,
         tables: &mut NetTables,
     ) -> Result<Response, RouterError> {
-        let Reroute {
-            kept,
-            weights,
-            order,
-        } = reroute;
         let held = &negotiation.plans[&net];
         let own: FxHashSet<WireId> = held.wires.iter().copied().collect();
-        let kept_connections = kept.len();
+        let kept_connections = reroute.kept.len();
         let plan = compute_route_nroute(
             self.ctx,
             RoutePlan {
                 net,
                 source_wire: held.plan.source_wire,
-                sink_routes: kept,
+                sink_routes: reroute.kept,
             },
             RivalCosts::without(&negotiation.state, &own),
             self.margins.of(net),
-            &weights,
-            order,
+            &reroute.weights,
+            reroute.order,
             tables,
         )?;
         Ok(Response {
             connections: plan.sink_routes.len() - kept_connections,
             plan,
-            weights,
+            weights: reroute.weights,
         })
     }
 
@@ -247,15 +243,10 @@ impl Prices<'_> {
         parents: &FxHashMap<WireId, PipId>,
         sink_wire: WireId,
     ) -> SinkRoute {
-        let mut pips = Vec::new();
-        let mut cursor = sink_wire;
-        while !tree.contains_key(&cursor) {
-            let Some(pip) = tree_parent(self.ctx, parents, cursor) else {
-                break;
-            };
-            pips.push(pip);
-            cursor = self.ctx.chipdb().pip_src_wire(pip);
-        }
+        let mut pips: Vec<PipId> = climb(self.ctx, parents, sink_wire)
+            .take_while(|(wire, _)| !tree.contains_key(wire))
+            .map(|(_, pip)| pip)
+            .collect();
         pips.reverse();
         SinkRoute { sink_wire, pips }
     }
@@ -292,9 +283,8 @@ impl Prices<'_> {
 fn free_idle(mut tables: NetTables, kept: Option<&[SinkRoute]>) -> NetTables {
     let kept: Option<FxHashSet<WireId>> =
         kept.map(|kept| kept.iter().map(|route| route.sink_wire).collect());
-    tables.sinks.retain(|sink, table| match table {
-        SinkCostToGo::NetBox(_) => kept.as_ref().is_some_and(|kept| !kept.contains(sink)),
-        SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,
+    tables.sinks.retain(|sink, table| {
+        table.spans_device || kept.as_ref().is_some_and(|kept| !kept.contains(sink))
     });
     tables.sinks.shrink_to_fit();
     tables
@@ -302,9 +292,11 @@ fn free_idle(mut tables: NetTables, kept: Option<&[SinkRoute]>) -> NetTables {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{scaled_wire_cost, NegotiationCfg, NegotiationState, Pass, EDGE_COST_LIMIT};
+    use super::super::costs::{scaled_wire_cost, EDGE_COST_LIMIT};
+    use super::super::plans::Pass;
     use super::*;
     use crate::chipdb::{testutil::make_test_chipdb, ChipDb};
+    use crate::router::negotiation::{NegotiationCfg, NegotiationState};
     use rstest::rstest;
     use std::num::NonZeroU32;
 
@@ -416,15 +408,13 @@ mod tests {
             source_wire,
             sink_routes,
         };
-        let mut negotiation = Negotiation {
-            state: NegotiationState::new(NegotiationCfg::default()),
-            plans: FxHashMap::default(),
-            max_pip_cost: EDGE_COST_LIMIT - scaled_wire_cost(uncongested_wire_cost),
-            pass: Pass::Negotiating {
-                iteration: 1,
-                uncongested_wire_cost,
-            },
-            last_overused: None,
+        let mut negotiation = Negotiation::new(
+            NegotiationCfg::default(),
+            EDGE_COST_LIMIT - scaled_wire_cost(uncongested_wire_cost),
+        );
+        negotiation.pass = Pass::Negotiating {
+            iteration: 1,
+            uncongested_wire_cost,
         };
         let wires = vec![source_wire, sink_wire];
         negotiation.reinstate(NetPlan {

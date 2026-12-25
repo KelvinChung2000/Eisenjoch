@@ -2,7 +2,7 @@
 //! and history congestion costs per wire, and the usage that drives them.
 
 use crate::chipdb::WireId;
-use crate::netlist::NetId;
+use crate::netlist::{Design, NetId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone)]
@@ -44,9 +44,6 @@ pub struct NegotiationState {
     pub wire_usage: FxHashMap<WireId, u32>,
     external_hints: FxHashMap<WireId, f64>,
     pub rip_up_count: FxHashMap<NetId, u32>,
-    /// Nets that once reached the rip-up gate with a partial tree; the gate never rips
-    /// them again, since rebuilding from scratch repeats the failure that left the partial.
-    pub ever_seen_partial: FxHashSet<NetId>,
 }
 
 impl NegotiationState {
@@ -59,7 +56,6 @@ impl NegotiationState {
             wire_usage: FxHashMap::default(),
             external_hints: FxHashMap::default(),
             rip_up_count: FxHashMap::default(),
-            ever_seen_partial: FxHashSet::default(),
         }
     }
 
@@ -121,30 +117,21 @@ impl NegotiationState {
         }
     }
 
-    pub fn update_usage(&mut self, design: &crate::netlist::Design) {
+    pub fn update_usage(&mut self, design: &Design) {
         self.wire_usage.clear();
-        for net_idx in design.iter_net_indices() {
-            let net = design.net(net_idx);
-            if !net.alive {
-                continue;
-            }
+        for (_, net) in design.iter_alive_nets() {
             for &wire in net.wires.keys() {
                 *self.wire_usage.entry(wire).or_default() += 1;
             }
         }
     }
 
-    pub fn remove_net_usage(&mut self, design: &crate::netlist::Design, net_idx: NetId) {
-        let net = design.net(net_idx);
-        if !net.alive {
-            return;
-        }
-
-        for &wire in net.wires.keys() {
-            if let Some(count) = self.wire_usage.get_mut(&wire) {
-                *count = count.saturating_sub(1);
+    pub fn remove_net_usage(&mut self, design: &Design, net: NetId) {
+        for wire in design.net(net).wires.keys() {
+            if let Some(count) = self.wire_usage.get_mut(wire) {
+                *count -= 1;
                 if *count == 0 {
-                    self.wire_usage.remove(&wire);
+                    self.wire_usage.remove(wire);
                 }
             }
         }
@@ -170,29 +157,16 @@ impl NegotiationState {
         }
     }
 
-    pub fn find_congested_nets(&self, design: &crate::netlist::Design) -> Vec<NetId> {
-        let congested_wires: rustc_hash::FxHashSet<WireId> = self
-            .wire_usage
-            .iter()
-            .filter(|(_, &u)| u > 1)
-            .map(|(&w, _)| w)
-            .collect();
-
-        if congested_wires.is_empty() {
+    pub fn find_congested_nets(&self, design: &Design) -> Vec<NetId> {
+        if self.count_congested_wires() == 0 {
             return Vec::new();
         }
-
-        let mut nets = rustc_hash::FxHashSet::default();
-        for net_idx in design.iter_net_indices() {
-            let net = design.net(net_idx);
-            if !net.alive {
-                continue;
-            }
-            if net.wires.keys().any(|w| congested_wires.contains(w)) {
-                nets.insert(net_idx);
-            }
-        }
-        nets.into_iter().collect()
+        let congested: FxHashSet<NetId> = design
+            .iter_alive_nets()
+            .filter(|(_, net)| net.wires.keys().any(|&wire| self.usage(wire) > 1))
+            .map(|(net, _)| net)
+            .collect();
+        congested.into_iter().collect()
     }
 
     pub fn count_congested_wires(&self) -> usize {

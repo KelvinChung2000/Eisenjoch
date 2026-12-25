@@ -1,14 +1,29 @@
-use super::*;
-use crate::chipdb::{BelId, Loc};
-use crate::context::LUT_CELL_TYPE;
-use crate::netlist::{CellId, CellPin};
-use crate::placer::phys_opt::setup::{is_movable, timed, Move, Replicable, SetupOpt, SetupOptCfg};
-use crate::placer::PlacerError;
-use crate::router::net::collect_routable_nets;
-use crate::sta::{SlackSummary, SLACK_RESOLUTION_NS};
+//! Placement moves judged by trial routes of the critical nets.
+
+use std::cmp::Reverse;
 use std::fmt;
 
-const PROTECTED_ITERATIONS: usize = 8;
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::config::{NRouteCfg, TimingDrivenCfg};
+use super::costs::{RivalCosts, SinkOrder};
+use super::net_route::{compute_route_nroute, NetTables};
+use super::plans::{Negotiated, Negotiation, NetPlan};
+use super::route_tree::legal_routes;
+use super::timing::{sink_pins, SinkPin, TimingDriven};
+use super::{net_sources, InitialPlan};
+use crate::chipdb::{BelId, Loc, WireId};
+use crate::context::{Context, LUT_CELL_TYPE};
+use crate::live::LiveProgress;
+use crate::netlist::{CellId, CellPin, NetId};
+use crate::placer::phys_opt::setup::{is_movable, timed, Move, Replicable, SetupOpt, SetupOptCfg};
+use crate::placer::PlacerError;
+use crate::router::net::{
+    collect_routable_nets, collect_sink_wires, resolve_source_wire, RoutePlan, SinkRoute,
+};
+use crate::router::RouterError;
+use crate::sta::{CritNorm, NetSink, SlackSummary, SLACK_RESOLUTION_NS};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrialRouteCfg {
@@ -78,13 +93,6 @@ impl fmt::Display for TrialRouteOutcome {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Negotiated {
-    Legal,
-    /// Still overused, or already no better than the slack to beat.
-    Rejected,
-}
-
 /// What routing a net depends on that changes when a cell on it moves.
 struct PinnedNet {
     net: NetId,
@@ -123,13 +131,12 @@ pub fn optimise_with_trial_routes(
     };
     let timing = match TimingDriven::build(ctx, timing_cfg, &routed) {
         Err(RouterError::NoClock) => return Ok(TrialRouteOutcome::NotApplicable),
-        built => Some(built?),
+        built => built?,
     };
     ctx.chipdb().routing_graph();
     let nroute = NRouteCfg::default();
-    let state = NegotiationState::new(nroute.negotiation.clone());
-    let max_pip_cost = checked_max_pip_cost(&state, unweighted_max_pip_cost(ctx), &timing)?;
-    let timing = timing.expect("built above");
+    let negotiation =
+        Negotiation::start(ctx, &nroute.negotiation, Some(timing_cfg.max_criticality))?;
     let model = timing.model.clone();
     let session = timed(ctx, &model)?;
     let critical_below_ns = session.setup_summary().wns_ns.min(0.0) + cfg.critical_slack_ns;
@@ -145,13 +152,7 @@ pub fn optimise_with_trial_routes(
         cfg: *cfg,
         critical_below_ns,
         nroute,
-        negotiation: Negotiation {
-            state,
-            plans: FxHashMap::default(),
-            max_pip_cost,
-            pass: Pass::Initial,
-            last_overused: None,
-        },
+        negotiation,
         costs_to_go: FxHashMap::default(),
         displaced: FxHashMap::default(),
         trials: 0,
@@ -171,7 +172,8 @@ impl TrialRoutes<'_> {
         }
         let critical_nets = critical.len();
         self.route_afresh(&critical)?;
-        if self.negotiate(&FxHashSet::default(), None)? == Negotiated::Rejected {
+        let settled = self.reroute_shared(&FxHashSet::default(), None);
+        if Negotiated::rejecting_range_errors(settled)? == Negotiated::Rejected {
             return Ok(TrialRouteOutcome::Congested { critical_nets });
         }
         self.displaced.clear();
@@ -214,15 +216,11 @@ impl TrialRoutes<'_> {
     fn critical_pins(&self, net: NetId) -> Result<Vec<SinkPin>, PlacerError> {
         let mut critical = Vec::new();
         for pin in sink_pins(self.opt.ctx, &self.opt.session, net)? {
-            let sink = NetSink {
-                net,
-                user: pin.user,
-            };
             if pin.timed
                 && self
                     .opt
                     .session
-                    .sink_timing(sink)?
+                    .sink_timing(pin.sink)?
                     .setup_slack_ns()
                     .is_some_and(|slack| slack <= self.critical_below_ns)
             {
@@ -237,11 +235,7 @@ impl TrialRoutes<'_> {
         let critical = &self.timing.pins[&net];
         let mut sinks = collect_sink_wires(self.opt.ctx, net)?;
         sinks.retain(|&wire| critical.iter().all(|pin| pin.wire != wire));
-        let untried = |sink_wire| SinkRoute {
-            sink_wire,
-            pips: Vec::new(),
-        };
-        Ok(sinks.into_iter().map(untried).collect())
+        Ok(sinks.into_iter().map(SinkRoute::held).collect())
     }
 
     fn worst_slack_ns(&self, net: NetId) -> Result<f64, PlacerError> {
@@ -338,19 +332,6 @@ impl TrialRoutes<'_> {
 
     /// Reroute shared wires until none is left or setup no longer beats `floor`. At first the
     /// `protected` nets yield only to one another.
-    fn negotiate(
-        &mut self,
-        protected: &FxHashSet<NetId>,
-        floor: Option<SlackSummary>,
-    ) -> Result<Negotiated, RouterError> {
-        match self.reroute_shared(protected, floor) {
-            Err(RouterError::UsageRange { .. } | RouterError::CostRange { .. }) => {
-                Ok(Negotiated::Rejected)
-            }
-            outcome => outcome,
-        }
-    }
-
     fn reroute_shared(
         &mut self,
         protected: &FxHashSet<NetId>,
@@ -367,16 +348,11 @@ impl TrialRoutes<'_> {
             }
             self.opt.ctx.live_cancelled()?;
             self.negotiation.advance_costs(iteration)?;
-            let yielding = match iteration <= PROTECTED_ITERATIONS {
-                true => self.negotiation.yielding(overused, protected),
-                false => overused,
-            };
+            let yielding = self.negotiation.yielding(overused, iteration, protected);
             for net in yielding {
                 let plan = &self.negotiation.plans[&net].plan;
                 let source_wire = plan.source_wire;
-                let NetRipUp::Reroute { kept } =
-                    legal_routes(self.opt.ctx, &self.negotiation.state, plan)
-                else {
+                let Some(kept) = legal_routes(self.opt.ctx, &self.negotiation.state, plan) else {
                     continue;
                 };
                 self.withdraw(net);
@@ -388,14 +364,7 @@ impl TrialRoutes<'_> {
 
     /// Returns to the routes `displaced` holds and to the congestion history before the trial.
     fn restore(&mut self, history: FxHashMap<WireId, f64>) -> Result<(), RouterError> {
-        let displaced = std::mem::take(&mut self.displaced);
-        let nets: Vec<NetId> = displaced.keys().copied().collect();
-        for (net, planned) in displaced {
-            if self.negotiation.plans.contains_key(&net) {
-                self.negotiation.withdraw(net);
-            }
-            self.negotiation.reinstate(planned);
-        }
+        let nets = self.negotiation.restore(&mut self.displaced);
         self.negotiation.state.wire_history = history;
         self.refresh(&nets)
     }
@@ -409,17 +378,12 @@ impl TrialRoutes<'_> {
             sources.push((net, source.expect("a planned net has a driver")));
             self.withdraw(net);
         }
-        let rerouted = self
+        let settled = self
             .negotiation
             .advance_costs(1)
-            .and_then(|()| self.route_afresh(&sources));
-        match rerouted {
-            Err(RouterError::UsageRange { .. } | RouterError::CostRange { .. }) => {
-                return Ok(Negotiated::Rejected)
-            }
-            routed => routed?,
-        }
-        self.negotiate(&nets.iter().copied().collect(), Some(floor))
+            .and_then(|()| self.route_afresh(&sources))
+            .and_then(|()| self.reroute_shared(&nets.iter().copied().collect(), Some(floor)));
+        Negotiated::rejecting_range_errors(settled)
     }
 
     fn reroute_worst(&mut self) -> Result<bool, PlacerError> {
@@ -485,7 +449,7 @@ impl TrialRoutes<'_> {
                     .map(|slack| (slack, change)),
             );
         }
-        ranked.sort_by_key(|&(slack, _)| std::cmp::Reverse(slack));
+        ranked.sort_by_key(|&(slack, _)| Reverse(slack));
         for (_, change) in ranked.into_iter().take(self.cfg.trials_per_cell) {
             if self.try_move(change)? {
                 return Ok(true);
@@ -506,7 +470,7 @@ impl TrialRoutes<'_> {
         [from, to].into_iter().all(|bel| {
             let loc = ctx.bel(bel).loc();
             let other_half = ctx.bucket_bel_at(lut, Loc::new(loc.x, loc.y, loc.z + 1));
-            loc.z & 0xF == 0 && other_half.is_none_or(|bel| ctx.bel(bel).is_available())
+            loc.z.trailing_zeros() >= 4 && other_half.is_none_or(|bel| ctx.bel(bel).is_available())
         })
     }
 

@@ -7,6 +7,7 @@ use crate::common::DelayT;
 use crate::context::Context;
 use crate::read_packed;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 
 use super::astar::default_pip_cost;
 
@@ -16,360 +17,319 @@ pub type LookaheadClass = u32;
 pub const UNKNOWN_CLASS: LookaheadClass = LookaheadClass::MAX;
 
 const LONGLINE_REACH_TILES: i32 = 13;
+const OUTPUT_PIN: i32 = 1;
 
-/// A representative-tile pip before span costing. `None` in its slot marks a pip
-/// with no valid source or destination wire.
-struct RawPip {
-    orig_cost: i64,
-    span: i64,
-    src_wire: i32,
-}
+/// A wire of a tile type: the type's index and the wire's index in it.
+type TypeWire = (usize, i32);
 
-/// A pip under the lookahead's span-aware cost.
-struct RatedPip {
+/// For each tile type, whether each of its wires is in a class's reachability closure.
+type Reach = Vec<Vec<bool>>;
+
+/// A cost per tile as a `(num, den)` rational, so floor division stays admissible.
+type Rate = (i64, i64);
+
+/// A pip of a tile type's representative tile. `span` is the diameter of the node it drives.
+struct TypePip {
     cost: i64,
     span: i64,
     src_wire: i32,
 }
 
-fn wires_by_const_value(
-    chipdb: &ChipDb,
-    rep_of_type: &[Option<i32>],
-) -> FxHashMap<i32, Vec<(usize, i32)>> {
-    let mut tied: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
-    for tt in (0..rep_of_type.len()).filter(|&tt| rep_of_type[tt].is_some()) {
-        let wires = chipdb.tile_type_by_index(tt as i32).wires.get();
-        for (wi, wire) in wires.iter().enumerate() {
-            let const_value = wire.const_value;
-            if const_value != 0 {
-                tied.entry(const_value).or_default().push((tt, wi as i32));
+/// The routing of one representative tile per tile type.
+struct TypeFabric<'a> {
+    chipdb: &'a ChipDb,
+    /// The first tile of each type a long line's reach inside the device edge, else the first.
+    rep_of_type: Vec<Option<i32>>,
+    /// `[tile_type][src_wire]`: the wires its pips drive.
+    downhill: Vec<Vec<Vec<i32>>>,
+    /// The other wires on the node of a representative's wire.
+    node_peers: FxHashMap<TypeWire, Vec<TypeWire>>,
+}
+
+impl<'a> TypeFabric<'a> {
+    fn new(chipdb: &'a ChipDb) -> Self {
+        let mut fabric = Self {
+            chipdb,
+            rep_of_type: representative_tiles(chipdb),
+            downhill: Vec::with_capacity(chipdb.num_tile_types()),
+            node_peers: FxHashMap::default(),
+        };
+        for tile_type in 0..chipdb.num_tile_types() {
+            let data = chipdb.tile_type_by_index(tile_type as i32);
+            let mut downhill = vec![Vec::new(); data.wires.len()];
+            for pip in data.pips.get() {
+                let src: i32 = unsafe { read_packed!(*pip, src_wire) };
+                let dst: i32 = unsafe { read_packed!(*pip, dst_wire) };
+                if src >= 0 && (src as usize) < downhill.len() && dst >= 0 {
+                    downhill[src as usize].push(dst);
+                }
+            }
+            fabric.downhill.push(downhill);
+            fabric.add_node_peers(tile_type);
+        }
+        fabric
+    }
+
+    fn add_node_peers(&mut self, tile_type: usize) {
+        let Some(rep) = self.rep_of_type[tile_type] else {
+            return;
+        };
+        for wire in 0..self.downhill[tile_type].len() as i32 {
+            let mut peers: Vec<TypeWire> = Vec::new();
+            self.chipdb.node_wires_cb(WireId::new(rep, wire), |peer| {
+                let peer_type = self.chipdb.tile_type_index(peer.tile()) as usize;
+                if (peer_type, peer.index()) != (tile_type, wire) {
+                    peers.push((peer_type, peer.index()));
+                }
+            });
+            if !peers.is_empty() {
+                self.node_peers.insert((tile_type, wire), peers);
             }
         }
     }
-    tied
+
+    fn represented_types(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.rep_of_type.len()).filter(|&tile_type| self.rep_of_type[tile_type].is_some())
+    }
+
+    fn wires_by_const_value(&self) -> FxHashMap<i32, Vec<TypeWire>> {
+        let mut tied: FxHashMap<i32, Vec<TypeWire>> = FxHashMap::default();
+        for tile_type in self.represented_types() {
+            let wires = self.chipdb.tile_type_by_index(tile_type as i32).wires.get();
+            for (index, wire) in wires.iter().enumerate() {
+                let const_value = wire.const_value;
+                if const_value != 0 {
+                    let wires = tied.entry(const_value).or_default();
+                    wires.push((tile_type, index as i32));
+                }
+            }
+        }
+        tied
+    }
+
+    /// The wires each BEL type drives. A BEL that drives a constant wire drives every wire tied
+    /// to the same value.
+    fn class_seeds(&self) -> BTreeMap<i32, Vec<TypeWire>> {
+        let tied_wires = self.wires_by_const_value();
+        let mut class_seeds: BTreeMap<i32, Vec<TypeWire>> = BTreeMap::new();
+        for tile_type in self.represented_types() {
+            let data = self.chipdb.tile_type_by_index(tile_type as i32);
+            let wires = data.wires.get();
+            for bel in data.bels.get() {
+                for pin in bel.pins.get() {
+                    let wire = pin.wire();
+                    if pin.dir() != OUTPUT_PIN || wire < 0 || (wire as usize) >= wires.len() {
+                        continue;
+                    }
+                    let const_value = wires[wire as usize].const_value;
+                    let seeds = class_seeds.entry(bel.bel_type()).or_default();
+                    match tied_wires.get(&const_value) {
+                        Some(tied) => seeds.extend(tied),
+                        None => seeds.push((tile_type, wire)),
+                    }
+                }
+            }
+        }
+        class_seeds
+    }
+
+    fn uniform_reach(&self, reached: bool) -> Reach {
+        self.downhill
+            .iter()
+            .map(|wires| vec![reached; wires.len()])
+            .collect()
+    }
+
+    fn reach_from(&self, seeds: &[TypeWire]) -> Reach {
+        let mut reach = self.uniform_reach(false);
+        let mut queue: Vec<TypeWire> = Vec::new();
+        let mut visit = |queue: &mut Vec<TypeWire>, (tile_type, wire): TypeWire| match reach
+            [tile_type]
+            .get_mut(wire as usize)
+        {
+            Some(reached) if !*reached => {
+                *reached = true;
+                queue.push((tile_type, wire));
+            }
+            _ => {}
+        };
+        for &seed in seeds {
+            visit(&mut queue, seed);
+        }
+        while let Some((tile_type, wire)) = queue.pop() {
+            for &dst in &self.downhill[tile_type][wire as usize] {
+                visit(&mut queue, (tile_type, dst));
+            }
+            for &peer in self
+                .node_peers
+                .get(&(tile_type, wire))
+                .into_iter()
+                .flatten()
+            {
+                visit(&mut queue, peer);
+            }
+        }
+        reach
+    }
+
+    /// The pips of each tile type under the [`Lookahead::pip_costs`] formula, `None` for a pip
+    /// with no valid source or destination wire.
+    fn rated_pips(&self, ctx: &Context) -> Vec<Vec<Option<TypePip>>> {
+        let mut pips: Vec<Vec<Option<TypePip>>> = (0..self.rep_of_type.len())
+            .map(|tile_type| self.delay_costed_pips(ctx, tile_type))
+            .collect();
+        let base = pips
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|pip| pip.span == 1)
+            .map(|pip| pip.cost)
+            .min()
+            .unwrap_or(1);
+        log::info!("Lookahead pip-cost model: cost = {base}*sqrt(span) + orig_delay/span");
+        for pip in pips.iter_mut().flatten().flatten() {
+            let wire_rc = (base as f64 * (pip.span as f64).sqrt()).floor() as i64;
+            pip.cost = (wire_rc + pip.cost / pip.span).max(1);
+        }
+        pips
+    }
+
+    fn delay_costed_pips(&self, ctx: &Context, tile_type: usize) -> Vec<Option<TypePip>> {
+        let chipdb = self.chipdb;
+        let Some(rep) = self.rep_of_type[tile_type] else {
+            return Vec::new();
+        };
+        let (rep_x, rep_y) = chipdb.tile_xy(rep);
+        let pips = chipdb.tile_type_by_index(tile_type as i32).pips.get();
+        let costed = pips.iter().enumerate().map(|(index, pip)| {
+            let src_wire: i32 = unsafe { read_packed!(*pip, src_wire) };
+            let dst_wire: i32 = unsafe { read_packed!(*pip, dst_wire) };
+            if src_wire < 0 || dst_wire < 0 {
+                return None;
+            }
+            let mut span: i64 = 1;
+            chipdb.node_wires_cb(WireId::new(rep, dst_wire), |peer| {
+                let (x, y) = chipdb.tile_xy(peer.tile());
+                span = span.max(i64::from((x - rep_x).abs() + (y - rep_y).abs()));
+            });
+            let cost = default_pip_cost(ctx, PipId::new(rep, index as i32));
+            Some(TypePip {
+                cost: i64::from(cost.max(1)),
+                span,
+                src_wire,
+            })
+        });
+        costed.collect()
+    }
+}
+
+fn representative_tiles(chipdb: &ChipDb) -> Vec<Option<i32>> {
+    let (w, h) = (chipdb.width(), chipdb.height());
+    let is_interior = |tile: i32| {
+        let (x, y) = chipdb.tile_xy(tile);
+        (LONGLINE_REACH_TILES..w - LONGLINE_REACH_TILES).contains(&x)
+            && (LONGLINE_REACH_TILES..h - LONGLINE_REACH_TILES).contains(&y)
+    };
+    let mut rep_of_type: Vec<Option<i32>> = vec![None; chipdb.num_tile_types()];
+    for tile in 0..(w * h) {
+        let rep = &mut rep_of_type[chipdb.tile_type_index(tile) as usize];
+        if rep.is_none_or(|rep| !is_interior(rep) && is_interior(tile)) {
+            *rep = Some(tile);
+        }
+    }
+    rep_of_type
+}
+
+fn is_cheaper((num, den): Rate, (best_num, best_den): Rate) -> bool {
+    num.saturating_mul(best_den) < best_num.saturating_mul(den)
 }
 
 pub struct Lookahead {
-    /// Per-class min cost per tile, as a (num, den) rational so floor division stays admissible.
-    rates: Vec<(i64, i64)>,
+    /// The cheapest cost per tile of each class.
+    rates: Vec<Rate>,
     class_of_bel_type: FxHashMap<i32, LookaheadClass>,
     /// The smallest-rate class, so unknown drivers stay admissible.
     default_class: LookaheadClass,
-    /// `[class][tile_type][wire_idx]`: whether the wire is in the class's reachability closure.
-    reachable: Vec<Vec<Vec<bool>>>,
+    reachable: Vec<Reach>,
     /// `[tile_type][pip_idx]` cost `floor(base * sqrt(span)) + floor(orig_delay / span)`,
-    /// where `base` is the cheapest span-1 pip's delay and `span` the dst node's diameter.
+    /// where `base` is the cheapest span-1 pip's delay and `span` the dst node's diameter. The
+    /// `sqrt(span)` term is the wire's RC, without which long pips look almost free to A*.
     pip_costs: Vec<Vec<i64>>,
 }
 
 impl Lookahead {
     pub fn build(ctx: &Context) -> Self {
         let chipdb = ctx.chipdb();
-        let w = chipdb.width();
-        let h = chipdb.height();
-        let num_tile_types = chipdb.num_tile_types();
-
-        let is_interior = |tile: i32| -> bool {
-            let (x, y) = chipdb.tile_xy(tile);
-            x >= LONGLINE_REACH_TILES
-                && x < w - LONGLINE_REACH_TILES
-                && y >= LONGLINE_REACH_TILES
-                && y < h - LONGLINE_REACH_TILES
-        };
-        let mut interior_rep_of_type: Vec<Option<i32>> = vec![None; num_tile_types];
-        for tile in 0..(w * h) {
-            let tt = chipdb.tile_type_index(tile) as usize;
-            match interior_rep_of_type[tt] {
-                None => interior_rep_of_type[tt] = Some(tile),
-                Some(curr) if !is_interior(curr) && is_interior(tile) => {
-                    interior_rep_of_type[tt] = Some(tile);
-                }
-                _ => {}
-            }
-        }
-
-        let mut adj_per_tt: Vec<Vec<Vec<i32>>> = Vec::with_capacity(num_tile_types);
-        let mut wires_per_tt: Vec<usize> = Vec::with_capacity(num_tile_types);
-        for tt in 0..num_tile_types {
-            let tt_data = chipdb.tile_type_by_index(tt as i32);
-            let n_wires = tt_data.wires.len();
-            wires_per_tt.push(n_wires);
-            let mut adj = vec![Vec::new(); n_wires];
-            for pip in tt_data.pips.get() {
-                let src: i32 = unsafe { read_packed!(*pip, src_wire) };
-                let dst: i32 = unsafe { read_packed!(*pip, dst_wire) };
-                if src >= 0 && (src as usize) < n_wires && dst >= 0 {
-                    adj[src as usize].push(dst);
-                }
-            }
-            adj_per_tt.push(adj);
-        }
-
-        let mut node_share: FxHashMap<(usize, i32), Vec<(usize, i32)>> = FxHashMap::default();
-        for tt in 0..num_tile_types {
-            let Some(rep) = interior_rep_of_type[tt] else {
-                continue;
-            };
-            for wi in 0..wires_per_tt[tt] {
-                let wire = WireId::new(rep, wi as i32);
-                let mut peers: Vec<(usize, i32)> = Vec::new();
-                chipdb.node_wires_cb(wire, |peer| {
-                    let ptt = chipdb.tile_type_index(peer.tile()) as usize;
-                    let pwi = peer.index();
-                    if ptt == tt && pwi == wi as i32 {
-                        return;
-                    }
-                    peers.push((ptt, pwi));
-                });
-                if !peers.is_empty() {
-                    node_share.insert((tt, wi as i32), peers);
-                }
-            }
-        }
-
-        let tied_wires = wires_by_const_value(chipdb, &interior_rep_of_type);
-        let mut class_seeds: FxHashMap<i32, Vec<(usize, i32)>> = FxHashMap::default();
-        let mut class_name_map: FxHashMap<i32, String> = FxHashMap::default();
-        for tt in 0..num_tile_types {
-            if interior_rep_of_type[tt].is_none() {
-                continue;
-            }
-            let bels = chipdb.tile_type_by_index(tt as i32).bels.get();
-            for bel in bels {
-                let bel_type_id: i32 = bel.bel_type();
-                let mut had_output = false;
-                for pin in bel.pins.get() {
-                    if pin.dir() != 1 {
-                        continue;
-                    }
-                    let wi = pin.wire();
-                    if wi < 0 || (wi as usize) >= wires_per_tt[tt] {
-                        continue;
-                    }
-                    let const_value =
-                        chipdb.tile_type_by_index(tt as i32).wires.get()[wi as usize].const_value;
-                    let seeds = class_seeds.entry(bel_type_id).or_default();
-                    match tied_wires.get(&const_value) {
-                        Some(tied) => seeds.extend(tied),
-                        None => seeds.push((tt, wi)),
-                    }
-                    had_output = true;
-                }
-                if had_output {
-                    class_name_map.entry(bel_type_id).or_insert_with(|| {
-                        chipdb
-                            .constid_str(bel_type_id)
-                            .map_or_else(|| format!("?{bel_type_id}"), |s| s.to_owned())
-                    });
-                }
-            }
-        }
-
-        let mut pip_raw: Vec<Vec<Option<RawPip>>> = Vec::with_capacity(num_tile_types);
-        for (tt, &rep) in interior_rep_of_type.iter().enumerate() {
-            let Some(rep_tile) = rep else {
-                pip_raw.push(Vec::new());
-                continue;
-            };
-            let (rep_x, rep_y) = chipdb.tile_xy(rep_tile);
-            let pips = chipdb.tile_type_by_index(tt as i32).pips.get();
-            let mut data = Vec::with_capacity(pips.len());
-            for (pip_idx, pip) in pips.iter().enumerate() {
-                let src: i32 = unsafe { read_packed!(*pip, src_wire) };
-                let dst_wi: i32 = unsafe { read_packed!(*pip, dst_wire) };
-                if dst_wi < 0 {
-                    data.push(None);
-                    continue;
-                }
-                let pid = PipId::new(rep_tile, pip_idx as i32);
-                let cost = i64::from(default_pip_cost(ctx, pid).max(1));
-                let dst_wire = WireId::new(rep_tile, dst_wi);
-                let mut max_span: i64 = 0;
-                chipdb.node_wires_cb(dst_wire, |peer| {
-                    let (px, py) = chipdb.tile_xy(peer.tile());
-                    let s = i64::from((px - rep_x).abs() + (py - rep_y).abs());
-                    if s > max_span {
-                        max_span = s;
-                    }
-                });
-                data.push((src >= 0).then_some(RawPip {
-                    orig_cost: cost,
-                    span: max_span.max(1),
-                    src_wire: src,
-                }));
-            }
-            pip_raw.push(data);
-        }
-
-        // The sqrt(span) wire-RC term keeps long-span pips from looking almost free to A*;
-        // router and lookahead share these costs, so g and h stay in the same units.
-        let mut cheapest_span1_pip_cost: i64 = i64::MAX;
-        for raw in &pip_raw {
-            for pip in raw.iter().flatten() {
-                if pip.span != 1 {
-                    continue;
-                }
-                if pip.orig_cost < cheapest_span1_pip_cost {
-                    cheapest_span1_pip_cost = pip.orig_cost;
-                }
-            }
-        }
-        if cheapest_span1_pip_cost == i64::MAX {
-            cheapest_span1_pip_cost = 1;
-        }
-        log::info!(
-            "Lookahead pip-cost model: cost = {cheapest_span1_pip_cost}*sqrt(span) + orig_delay/span",
-        );
-
-        let mut pip_costs: Vec<Vec<i64>> = Vec::with_capacity(num_tile_types);
-        let mut pip_rate_data: Vec<Vec<Option<RatedPip>>> = Vec::with_capacity(num_tile_types);
-        for raw in &pip_raw {
-            let mut costs: Vec<i64> = Vec::with_capacity(raw.len());
-            let mut rated: Vec<Option<RatedPip>> = Vec::with_capacity(raw.len());
-            for pip in raw {
-                let Some(&RawPip {
-                    orig_cost,
-                    span,
-                    src_wire,
-                }) = pip.as_ref()
-                else {
-                    costs.push(1);
-                    rated.push(None);
-                    continue;
-                };
-                let wire_rc =
-                    (cheapest_span1_pip_cost as f64 * (span as f64).sqrt()).floor() as i64;
-                let amort_mux = orig_cost / span;
-                let new_cost = (wire_rc + amort_mux).max(1);
-                costs.push(new_cost);
-                rated.push(Some(RatedPip {
-                    cost: new_cost,
-                    span,
-                    src_wire,
-                }));
-            }
-            pip_costs.push(costs);
-            pip_rate_data.push(rated);
-        }
-
-        let mut bel_types: Vec<i32> = class_seeds.keys().copied().collect();
-        bel_types.sort_unstable();
-        let mut rates: Vec<(i64, i64)> = Vec::with_capacity(bel_types.len());
+        let fabric = TypeFabric::new(chipdb);
+        let pips = fabric.rated_pips(ctx);
+        let mut rates: Vec<Rate> = Vec::new();
+        let mut class_names: Vec<String> = Vec::new();
         let mut class_of_bel_type: FxHashMap<i32, LookaheadClass> = FxHashMap::default();
-        let mut class_names: Vec<String> = Vec::with_capacity(bel_types.len());
-        let mut reachable_per_class: Vec<Vec<Vec<bool>>> = Vec::with_capacity(bel_types.len());
+        let mut reachable: Vec<Reach> = Vec::new();
 
-        for (cls_idx, &bel_type) in bel_types.iter().enumerate() {
-            let cls = cls_idx as LookaheadClass;
-            class_of_bel_type.insert(bel_type, cls);
-            let name = class_name_map[&bel_type].clone();
-
-            let mut reach_bits: Vec<Vec<bool>> = (0..num_tile_types)
-                .map(|tt| vec![false; wires_per_tt[tt]])
-                .collect();
-            let mut queue: Vec<(usize, i32)> = Vec::new();
-            for &(tt, wi) in &class_seeds[&bel_type] {
-                if (wi as usize) < reach_bits[tt].len() && !reach_bits[tt][wi as usize] {
-                    reach_bits[tt][wi as usize] = true;
-                    queue.push((tt, wi));
-                }
-            }
-            while let Some((tt, wi)) = queue.pop() {
-                let adj = &adj_per_tt[tt];
-                if (wi as usize) < adj.len() {
-                    for &dst in &adj[wi as usize] {
-                        let du = dst as usize;
-                        if du < reach_bits[tt].len() && !reach_bits[tt][du] {
-                            reach_bits[tt][du] = true;
-                            queue.push((tt, dst));
-                        }
-                    }
-                }
-                if let Some(peers) = node_share.get(&(tt, wi)) {
-                    for &(ptt, pwi) in peers {
-                        let pu = pwi as usize;
-                        if pu < reach_bits[ptt].len() && !reach_bits[ptt][pu] {
-                            reach_bits[ptt][pu] = true;
-                            queue.push((ptt, pwi));
-                        }
-                    }
-                }
-            }
-
-            let mut best_num: i64 = i64::MAX;
-            let mut best_den: i64 = 1;
+        for (class, (bel_type, seeds)) in fabric.class_seeds().into_iter().enumerate() {
+            let name = chipdb
+                .constid_str(bel_type)
+                .map_or_else(|| format!("?{bel_type}"), str::to_owned);
+            let reach = fabric.reach_from(&seeds);
+            let mut rate: Rate = (i64::MAX, 1);
             let mut pips_in_class = 0usize;
-            for tt in 0..num_tile_types {
-                for &RatedPip {
-                    cost,
-                    span,
-                    src_wire,
-                } in pip_rate_data[tt].iter().flatten()
-                {
-                    let su = src_wire as usize;
-                    if su >= reach_bits[tt].len() || !reach_bits[tt][su] {
+            for (pips, reached) in pips.iter().zip(&reach) {
+                for pip in pips.iter().flatten() {
+                    if reached.get(pip.src_wire as usize) != Some(&true) {
                         continue;
                     }
                     pips_in_class += 1;
-                    if cost.saturating_mul(best_den) < best_num.saturating_mul(span) {
-                        best_num = cost;
-                        best_den = span;
+                    if is_cheaper((pip.cost, pip.span), rate) {
+                        rate = (pip.cost, pip.span);
                     }
                 }
             }
-            if best_num == i64::MAX {
-                best_num = 1;
-                best_den = 1;
+            if pips_in_class == 0 {
+                rate = (1, 1);
             }
+            let (num, den) = rate;
             log::info!(
-                "Lookahead class {} ({}): {} reachable pips, rate = {}/{} ≈ {:.3}/tile",
-                cls,
-                name,
-                pips_in_class,
-                best_num,
-                best_den,
-                best_num as f64 / best_den as f64,
+                "Lookahead class {class} ({name}): {pips_in_class} reachable pips, rate = {num}/{den} ≈ {:.3}/tile",
+                num as f64 / den as f64,
             );
-            rates.push((best_num, best_den));
+            class_of_bel_type.insert(bel_type, class as LookaheadClass);
+            rates.push(rate);
             class_names.push(name);
-            reachable_per_class.push(reach_bits);
+            reachable.push(reach);
         }
 
-        let mut default_class: LookaheadClass = 0;
-        if !rates.is_empty() {
-            let mut best = rates[0];
-            for (i, &r) in rates.iter().enumerate() {
-                if r.0.saturating_mul(best.1) < best.0.saturating_mul(r.1) {
-                    best = r;
-                    default_class = i as LookaheadClass;
-                }
-            }
-        }
-
-        if rates.is_empty() {
-            // A chipdb with no BELs gets one rate-1 class that reaches every wire.
+        let chipdb_has_no_bels = rates.is_empty();
+        if chipdb_has_no_bels {
             rates.push((1, 1));
             class_names.push("DEFAULT".into());
-            reachable_per_class.push(
-                (0..num_tile_types)
-                    .map(|tt| vec![true; wires_per_tt[tt]])
-                    .collect(),
-            );
+            reachable.push(fabric.uniform_reach(true));
         }
-
+        let mut default_class = 0;
+        for (class, &rate) in rates.iter().enumerate() {
+            if is_cheaper(rate, rates[default_class]) {
+                default_class = class;
+            }
+        }
         log::info!(
-            "Lookahead: {} driver classes, default={} ({})",
+            "Lookahead: {} driver classes, default={default_class} ({})",
             rates.len(),
-            default_class,
-            class_names[default_class as usize],
+            class_names[default_class],
         );
 
         Self {
             rates,
             class_of_bel_type,
-            default_class,
-            reachable: reachable_per_class,
-            pip_costs,
+            default_class: default_class as LookaheadClass,
+            reachable,
+            pip_costs: pips
+                .iter()
+                .map(|pips| {
+                    pips.iter()
+                        .map(|pip| pip.as_ref().map_or(1, |pip| pip.cost))
+                        .collect()
+                })
+                .collect(),
         }
     }
 
@@ -390,22 +350,15 @@ impl Lookahead {
         self.class_of_bel_type.get(&bel_type).copied()
     }
 
-    pub fn default_class(&self) -> LookaheadClass {
-        self.default_class
-    }
-
     #[inline]
     pub fn is_reachable(&self, chipdb: &ChipDb, wire: WireId, class: LookaheadClass) -> bool {
-        let cls = class as usize;
-        let Some(per_tt) = self.reachable.get(cls) else {
+        let Some(reach) = self.reachable.get(class as usize) else {
             return true;
         };
-        let tt = chipdb.tile_type_index(wire.tile()) as usize;
-        let Some(bits) = per_tt.get(tt) else {
-            return true;
-        };
-        let wi = wire.index() as usize;
-        bits.get(wi).copied().unwrap_or(false)
+        let tile_type = chipdb.tile_type_index(wire.tile()) as usize;
+        reach
+            .get(tile_type)
+            .is_none_or(|wires| wires.get(wire.index() as usize) == Some(&true))
     }
 
     /// Admissible lower bound from `src` to `dst` for a `class` driver; an unknown
@@ -420,12 +373,11 @@ impl Lookahead {
         let (sx, sy) = chipdb.tile_xy(src.tile());
         let (dxt, dyt) = chipdb.tile_xy(dst.tile());
         let manhattan = i64::from((dxt - sx).abs() + (dyt - sy).abs());
-        let idx = if (class as usize) < self.rates.len() {
-            class as usize
-        } else {
-            self.default_class as usize
-        };
-        let (num, den) = self.rates[idx];
+        let (num, den) = self
+            .rates
+            .get(class as usize)
+            .copied()
+            .unwrap_or(self.rates[self.default_class as usize]);
         let h = manhattan.saturating_mul(num) / den.max(1);
         h.clamp(0, i64::from(DelayT::MAX)) as DelayT
     }
