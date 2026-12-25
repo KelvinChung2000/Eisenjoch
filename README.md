@@ -128,7 +128,7 @@ no change in Rust. The manifest has these entries:
 | `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
 | `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
-| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. The `minimum` widths of an `operand` and a `result` are worth a cell. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the values of each parameter that changes a width. |
+| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. The `minimum` widths of an `operand` and a `result` are worth a cell. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. |
 | `shift_register` | Optional. The generic `cell` of a shift register, the `minimum` number of stages that is worth one, whether it has an `enable`, the initial values `starts` of its stages (`0`, `1` or `01`) and whether the `tap` is `fixed` at the last stage or `variable`. Without `starts`, no stage has a defined initial value. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
@@ -147,8 +147,9 @@ its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
 
-`map-cells` fits products into the described cell that multiplies. It splits a
-product that is too wide for one cell. It takes in the registers, the adder in front
+`map-cells` fits products into the described cells that multiply. It splits a
+product that is too wide for one cell, and takes the cells and shapes that need the
+least area together with the LUTs that add up the parts. It takes in the registers, the adder in front
 and the sum behind a product where the function stays the same and the sum is on
 time. A product below the `minimum` becomes logic.
 
@@ -197,8 +198,7 @@ endmodule
 ```
 
 A description consists of registers, `+`, `-`, `*` and `?:`. The clock, the enable and
-the reset of a register are bits of ports. A technology can describe one cell that
-multiplies, and memories stay under `memories`.
+the reset of a register are bits of ports. Memories stay under `memories`.
 
 ## Place and route a FABulous project
 

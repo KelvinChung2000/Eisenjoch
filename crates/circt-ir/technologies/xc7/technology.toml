@@ -48,6 +48,7 @@ write_select = 0.5
 emulation = 2.0
 
 [descriptions.mul_add]
+shapes = [{ area = 264 }]
 minimum = { operand = 2, result = 9 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
 

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use super::super::match_cells::term::{holds, Term};
-use super::super::match_cells::{Behind, Design, Pattern, Shown, ZERO};
+use super::super::match_cells::{Behind, Design, Pattern, PatternId, Shown, ZERO};
 use super::multiplier::{Adder, Multiplier};
-use super::split::{above, chains, split, Chains, Tile};
+use super::split::{above, chains, cover, Chains, Tile};
 use crate::known_bits::extent;
 use crate::operation::{Operation, Value};
 use crate::product::Multiplication;
@@ -14,8 +14,8 @@ use crate::wiring::Bit;
 
 /// How the products and the sums of a module are divided among cells.
 pub(super) struct Plan<'a, 'm> {
-    cell: &'a Multiplier<'a>,
-    pattern: &'a Pattern<'a>,
+    cells: &'a [Multiplier<'a>],
+    patterns: &'a [Pattern<'a>],
     costs: &'a dyn TargetCosts,
     slack: Slack<'a, 'm>,
     pub(super) design: Design<'m>,
@@ -94,15 +94,15 @@ struct Summand {
 
 impl<'a, 'm> Plan<'a, 'm> {
     pub(super) fn new(
-        cell: &'a Multiplier<'a>,
-        pattern: &'a Pattern<'a>,
+        cells: &'a [Multiplier<'a>],
+        patterns: &'a [Pattern<'a>],
         costs: &'a dyn TargetCosts,
         slack: Slack<'a, 'm>,
         design: Design<'m>,
     ) -> Self {
         Self {
-            cell,
-            pattern,
+            cells,
+            patterns,
             costs,
             slack,
             design,
@@ -141,13 +141,13 @@ impl<'a, 'm> Plan<'a, 'm> {
         shift += zeros_below;
         width -= zeros_below;
         let terms = [0, 1].map(|at| terms[at].above(zeros[at]).within(width));
-        let Some(tiles) = split(self.cell, terms, width) else {
+        let Some(tiles) = cover(self.cells, self.costs, &terms, width) else {
             self.in_luts.push(operation);
             return;
         };
-        let chains = chains(self.cell, self.costs, &tiles, width);
+        let chains = chains(self.cells, self.costs, &tiles, width);
         let product = self.products.len();
-        let is_whole = tiles.iter().all(|tile| tile.uses_cell);
+        let is_whole = tiles.iter().all(|tile| tile.cell.is_some());
         let steps = |chain: &Vec<usize>| {
             let steps = chain.iter().map(|tile| Step {
                 weight: shift + tiles[*tile].weight,
@@ -163,7 +163,8 @@ impl<'a, 'm> Plan<'a, 'm> {
             [chain] if is_whole => {
                 let shown = Bit::all(api, result).map(|bit| vec![bit]).collect();
                 let steps = steps(chain);
-                let (stages, shown) = self.pipeline(&steps, shown);
+                let cell = tiles[0].cell.expect("cells compute the whole product");
+                let (stages, shown) = self.pipeline(cell, &steps, shown);
                 self.products.push(Product {
                     operation,
                     tiles,
@@ -201,9 +202,14 @@ impl<'a, 'm> Plan<'a, 'm> {
     /// Finds the registers behind a product that cells can hold between their
     /// multipliers and their adders. The register behind several cells moves in front
     /// of their sum only if another one follows, which stays at the output.
-    fn pipeline(&mut self, steps: &[Step], mut shown: Shown<'m>) -> (Vec<Behind<'m>>, Shown<'m>) {
+    fn pipeline(
+        &mut self,
+        cell: PatternId,
+        steps: &[Step],
+        mut shown: Shown<'m>,
+    ) -> (Vec<Behind<'m>>, Shown<'m>) {
         let mut stages: Vec<Behind<'m>> = Vec::new();
-        let Some(adder) = &self.cell.adder else {
+        let Some(adder) = &self.cells[cell.0].adder else {
             return (stages, shown);
         };
         while let Some(behind) = self.design.behind(&shown, &self.design.taken) {
@@ -219,7 +225,7 @@ impl<'a, 'm> Plan<'a, 'm> {
                 Some(None) => break,
                 Some(Some(next)) => Some(&next.load),
             };
-            if !starts_at_zero(&behind) || !adder.holds(self.pattern, &loads, next) {
+            if !starts_at_zero(&behind) || !adder.holds(&self.patterns[cell.0], &loads, next) {
                 break;
             }
             shown.clone_from(&behind.held);
@@ -234,16 +240,15 @@ impl<'a, 'm> Plan<'a, 'm> {
     /// Lets cells take over a sum or a difference with a product in it. A sum that
     /// passes several cells may not make the slowest path slower.
     pub(super) fn add(&mut self, operation: Operation<'m>) {
-        let cell = self.cell;
-        let Some(adder) = &cell.adder else {
+        let Some((order, form)) = self.order(operation) else {
             return;
         };
-        let Some((order, form)) = self.order(adder, operation) else {
+        let Some(first) = order.first() else {
             return;
         };
-        if order.is_empty() {
-            return;
-        }
+        let cells = self.cells;
+        let adder = &cells[self.cell(first).0].adder;
+        let adder = adder.as_ref().expect("the cells of the order can add");
         let latest = &order[order.len() - 1..];
         let mut orders = [order.as_slice(), latest].into_iter();
         let is_on_time = |order: &&[Summand]| {
@@ -257,42 +262,70 @@ impl<'a, 'm> Plan<'a, 'm> {
 
     /// The products that cells add up, in the order of their chain, and what the first
     /// or the last of them does with the rest. Only the last one can have several cells.
-    fn order(&self, adder: &Adder<'_>, operation: Operation<'m>) -> Option<(Vec<Summand>, Form)> {
+    fn order(&self, operation: Operation<'m>) -> Option<(Vec<Summand>, Form)> {
+        let adder_of = |summand: &Summand| self.cells[self.cell(summand).0].adder.as_ref();
+        let subtracts =
+            |summand: &Summand, does: fn(&Adder<'_>) -> bool| adder_of(summand).is_some_and(does);
         let operands = operation.operands().into_iter().enumerate();
-        let summands = operands.map(|(operand, value)| self.product_in(operation, operand, value));
+        let summands = operands.map(|(operand, value)| {
+            let summand = self.product_in(operation, operand, value);
+            summand.filter(|summand| adder_of(summand).is_some())
+        });
         let summands: Vec<_> = summands.collect();
         let length = |summand: &Summand| self.words[summand.word].steps.len();
         if OpKind::read(operation) == Some(OpKind::Sub) {
             return match summands[..] {
-                [minuend, Some(subtrahend)] if adder.subtracts_product => {
-                    let low = self.base(&subtrahend);
+                [minuend, Some(subtrahend)]
+                    if subtracts(&subtrahend, |adder| adder.subtracts_product) =>
+                {
+                    let place = self.place(&subtrahend);
                     let links =
-                        |minuend: &Summand| self.base(minuend) == low && length(minuend) == 1;
+                        |minuend: &Summand| self.place(minuend) == place && length(minuend) == 1;
                     let order = minuend.filter(links).into_iter().chain([subtrahend]);
                     Some((order.collect(), Form::RestMinusProduct))
                 }
-                [Some(minuend), _] if adder.subtracts_addend => {
+                [Some(minuend), _] if subtracts(&minuend, |adder| adder.subtracts_addend) => {
                     Some((vec![minuend], Form::ProductMinusRest))
                 }
                 _ => None,
             };
         }
         let mut summands: Vec<_> = summands.into_iter().flatten().collect();
-        let low = summands.iter().map(|summand| self.base(summand));
-        let low = low.max_by_key(|low| {
-            let alike = summands.iter().filter(|summand| self.base(summand) == *low);
-            alike.count()
+        let places = summands.iter().map(|summand| self.place(summand));
+        let place = places.max_by_key(|place| {
+            let alike = summands.iter();
+            alike
+                .filter(|summand| self.place(summand) == *place)
+                .count()
         })?;
-        summands.retain(|summand| self.base(summand) == low);
+        summands.retain(|summand| self.place(summand) == place);
+        let (PatternId(cell), _) = place;
+        let cell = &self.cells[cell];
+        let products = cell.adder.as_ref().map_or(1, |adder| adder.products);
         let (single, long): (Vec<_>, Vec<_>) = summands
             .into_iter()
             .partition(|summand| length(summand) == 1);
         let long = long.first().copied();
-        let limit = self.cell.chain_length.unwrap_or(1);
+        let limit = cell.chain_length.unwrap_or(1);
         let free = limit.saturating_sub(long.as_ref().map_or(0, length));
-        let mut order: Vec<_> = single.into_iter().take(free * adder.products).collect();
+        let mut order: Vec<_> = single.into_iter().take(free * products).collect();
         order.extend(long);
         Some((order, Form::Sum))
+    }
+
+    /// The kind of the cells of a word, and its position in a sum. Only products that
+    /// agree in both share a chain.
+    fn place(&self, summand: &Summand) -> (PatternId, u32) {
+        (self.cell(summand), self.base(summand))
+    }
+
+    fn cell(&self, summand: &Summand) -> PatternId {
+        self.cell_of(&self.words[summand.word].steps)
+    }
+
+    fn cell_of(&self, steps: &[Step]) -> PatternId {
+        let cell = self.tile(steps[0].tiles[0]).cell;
+        cell.expect("a chain has only tiles in cells")
     }
 
     /// The position of the first tile of a product in a sum.
@@ -413,6 +446,8 @@ impl<'a, 'm> Plan<'a, 'm> {
         rest: Option<Extent>,
         width: u32,
     ) -> Option<Vec<Extent>> {
+        let adder = self.cells[self.cell_of(steps).0].adder.as_ref();
+        let adder_width = adder.map(|adder| adder.width);
         let mut rest = rest.map(|extent| (steps[0].weight, extent));
         let mut extents = Vec::with_capacity(steps.len());
         for step in steps {
@@ -429,7 +464,6 @@ impl<'a, 'm> Plan<'a, 'm> {
                 (_, Form::Sum) => widest.with_carries(count),
                 _ => Extent::signed(widest.width + 1),
             };
-            let adder_width = self.cell.adder.as_ref().map(|adder| adder.width);
             let sum = match adder_width {
                 Some(adder) if count > 1 && !holds(sum, adder, true) => {
                     (width - step.weight <= adder).then(|| Extent::signed(adder))?

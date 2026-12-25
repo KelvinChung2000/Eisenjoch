@@ -14,4 +14,5 @@ comparison = { variables = 8, with_constant = 64 }
 luts_per_bit = 1
 
 [descriptions.sum_of_products]
+shapes = [{ area = 100 }]
 minimum = { operand = 3, result = 6 }

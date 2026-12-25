@@ -23,6 +23,10 @@ pub(crate) enum Complaint {
     MapWithoutPort { name: String, map: PathBuf },
     #[error("The manifest lists shapes of `{parameter}`, which is no parameter. Name one of the parameters of the module.")]
     UnknownShape { parameter: String },
+    #[error("The manifest lists no shape. Give the cell at least one with its `area`.")]
+    NoShape,
+    #[error("The shapes in the manifest set different parameters. Give each shape a value for all of them.")]
+    UnevenShapes,
     #[error("The chain names `{port}`, which is no data port of the module. Name an {direction} of the module.")]
     UnknownChain {
         port: String,

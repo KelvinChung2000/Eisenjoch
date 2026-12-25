@@ -32,9 +32,18 @@ const DIRECTORY: &str = "cells";
 pub(crate) struct Entry {
     pub(crate) minimum: Minimum,
     pub(crate) chain: Option<Chain>,
+    shapes: Vec<ShapeEntry>,
+}
+
+/// A form in which the device has a cell.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShapeEntry {
+    /// What the cell uses of the device, in the unit of the LUT areas.
+    area: u32,
     /// The values of the parameters that change widths or depths.
     #[serde(default)]
-    shapes: BTreeMap<String, Vec<u32>>,
+    parameters: BTreeMap<String, u32>,
 }
 
 /// The smallest widths of the rarest operator that are worth a cell.
@@ -93,6 +102,7 @@ pub(crate) struct StartParameter {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
+    pub(crate) area: u32,
     pub(crate) parameters: Vec<(String, u32)>,
     pub(crate) datapath: Datapath,
 }
@@ -176,6 +186,11 @@ impl Source {
         module.expect("the file defines the module")
     }
 
+    fn is_shaped(&self, parameter: &str) -> bool {
+        let mut shapes = self.entry.shapes.iter();
+        shapes.any(|shape| shape.parameters.contains_key(parameter))
+    }
+
     fn is_option(&self, port: &str) -> bool {
         self.template.port(port).is_none()
     }
@@ -214,11 +229,19 @@ fn check(
             map: map(),
         });
     }
-    let mut shapes = entry.shapes.keys();
-    if let Some(parameter) = shapes.find(|name| !header.parameters.contains(name)) {
-        return Err(Complaint::UnknownShape {
-            parameter: parameter.clone(),
-        });
+    let Some(first) = entry.shapes.first() else {
+        return Err(Complaint::NoShape);
+    };
+    for ShapeEntry { parameters, .. } in &entry.shapes {
+        let mut names = parameters.keys();
+        if let Some(parameter) = names.find(|name| !header.parameters.contains(name)) {
+            return Err(Complaint::UnknownShape {
+                parameter: parameter.clone(),
+            });
+        }
+        if !parameters.keys().eq(first.parameters.keys()) {
+            return Err(Complaint::UnevenShapes);
+        }
     }
     let ends = entry.chain.iter();
     let mut ends = ends.flat_map(|chain| [(&chain.output, "output"), (&chain.input, "input")]);

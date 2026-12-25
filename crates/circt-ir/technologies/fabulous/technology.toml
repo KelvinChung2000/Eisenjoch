@@ -42,6 +42,7 @@ write_select = 0.5
 emulation = 2.0
 
 [descriptions.mul_add]
+shapes = [{ area = 16 }]
 minimum = { operand = 2, result = 9 }
 
 [timing]

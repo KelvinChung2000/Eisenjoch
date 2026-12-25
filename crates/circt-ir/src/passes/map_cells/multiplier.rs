@@ -6,6 +6,7 @@ use crate::wiring::Bit;
 
 /// What the laws of products and sums need to know about a cell that multiplies.
 pub(super) struct Multiplier<'d> {
+    pub(super) area: u32,
     pub(super) minimum: Minimum,
     pub(super) widths: Widths,
     /// The shifts to the right on the way from one cell to the next.
@@ -74,6 +75,7 @@ impl<'d> Multiplier<'d> {
         let chain = pattern.description.chain.as_ref();
         let shifts = pattern.chain_input.into_iter();
         Self {
+            area: pattern.area(),
             minimum: pattern.description.minimum,
             widths: Widths::of(pattern, design),
             shifts: shifts

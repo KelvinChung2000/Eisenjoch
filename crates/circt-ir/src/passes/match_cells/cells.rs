@@ -4,10 +4,10 @@ use num_bigint::BigUint;
 
 use super::super::map_memories::{register_words, Outputs};
 use super::super::nets::Nets;
-use super::chains::Chains;
+use super::chains::{Chains, Sent};
 use super::design::{nets_of, Shown, ZERO};
 use super::draft::Draft;
-use super::{Matcher, Site};
+use super::{Matcher, Pattern, Site};
 use crate::cell::{Cell, Declarations, Setting};
 use crate::description::{InputPort, PortBit, PortId, Role};
 use crate::operation::Value;
@@ -74,18 +74,25 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
     }
 
     fn complete_all(&self) -> Vec<Draft<'d, 'm>> {
-        let chain = self.pattern.description.chain.as_ref();
-        let sent = self.sites.iter().map(|site| match self.chain_output() {
-            Some(output) => self.output(site, output),
-            None => Shown::new(),
+        let sent = self.sites.iter().map(|site| {
+            let pattern = &self.patterns[site.pattern.0];
+            let chain = pattern.description.chain.as_ref();
+            Sent {
+                pattern: site.pattern,
+                length: chain.map_or(1, |chain| chain.length),
+                shown: match pattern.chain_output() {
+                    Some(output) => self.output(site, output),
+                    None => Shown::new(),
+                },
+            }
         });
-        let length = chain.map_or(1, |chain| chain.length);
-        let mut chains = Chains::new(length, sent.collect());
+        let mut chains = Chains::new(sent.collect());
         let mut drafts = Vec::new();
         for (index, site) in self.sites.iter().enumerate() {
             let is_claimed =
                 |value: Value<'m>| self.claimed.contains(&value) && !site.covered.contains(&value);
             let draft = self.complete(
+                &self.patterns[site.pattern.0],
                 &site.trunk,
                 &site.wants,
                 &is_claimed,
@@ -100,20 +107,15 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
         drafts
     }
 
-    fn chain_output(&self) -> Option<usize> {
-        let chain = self.pattern.description.chain.as_ref()?;
-        let mut outputs = self.pattern.datapath.outputs.iter();
-        outputs.position(|output| output.name == chain.output)
-    }
-
     fn output(&self, site: &Site<'d, 'm>, output: usize) -> Shown<'m> {
-        site.trunk
-            .shown(&self.pattern.datapath.outputs[output].word)
+        let datapath = self.patterns[site.pattern.0].datapath;
+        site.trunk.shown(&datapath.outputs[output].word)
     }
 
     fn sent_by(&self, made: &[Option<Vec<Value<'m>>>], cell: usize) -> Value<'m> {
         let results = made[cell].as_ref();
-        let output = self.chain_output().expect("a chain has an output");
+        let pattern = &self.patterns[self.sites[cell].pattern.0];
+        let output = pattern.chain_output().expect("a chain has an output");
         results.expect("the cell in front is made")[output]
     }
 
@@ -126,51 +128,52 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
         chain: Option<Value<'m>>,
     ) -> Cell<'m> {
         rewriter.insert_before(site.anchor, site.anchor);
-        let datapath = self.pattern.datapath;
+        let pattern = &self.patterns[site.pattern.0];
+        let datapath = pattern.datapath;
         let inputs = datapath.inputs.iter().enumerate().map(|(at, input)| {
             let port = PortId(at);
             let value = match chain {
-                Some(chain) if Some(port) == self.pattern.chain_input => chain,
+                Some(chain) if Some(port) == pattern.chain_input => chain,
                 _ => input_value(rewriter, nets, draft, port, input),
             };
             (input.name.clone(), value)
         });
         let outputs = datapath.outputs.iter();
         Cell {
-            module: self.pattern.description.name.clone(),
+            module: pattern.description.name.clone(),
             inputs: inputs.collect(),
             outputs: outputs
                 .map(|output| (output.name.clone(), output.word.len() as u32))
                 .collect(),
-            parameters: self.parameters(draft),
+            parameters: parameters(pattern, draft),
         }
     }
+}
 
-    fn parameters(&self, draft: &Draft<'d, 'm>) -> Vec<(String, Setting)> {
-        let description = self.pattern.description;
-        let values = draft.options();
-        let values = values.expect("a complete match has a value for each option");
-        let options = description.options.iter().zip(values);
-        let options = options.map(|(option, value)| {
-            let value = Constant::new(option.width, &BigUint::from(value));
-            (option.name.clone(), Setting::Integer(value))
-        });
-        let shape = description.shapes[self.pattern.shape].parameters.iter();
-        let shape = shape.map(|(name, value)| {
-            let value = Constant::new(u32::BITS, &BigUint::from(*value));
-            (name.clone(), Setting::Integer(value))
-        });
-        let starts = description.starts.iter().enumerate();
-        let starts = starts.map(|(at, start)| {
-            let mut value = BigUint::ZERO;
-            for ((_, bit), level) in draft.starts.range((at, 0)..(at + 1, 0)) {
-                value.set_bit((*bit).into(), *level);
-            }
-            let value = Constant::new(start.width, &value);
-            (start.name.clone(), Setting::Integer(value))
-        });
-        options.chain(shape).chain(starts).collect()
-    }
+fn parameters(pattern: &Pattern<'_>, draft: &Draft<'_, '_>) -> Vec<(String, Setting)> {
+    let description = pattern.description;
+    let values = draft.options();
+    let values = values.expect("a complete match has a value for each option");
+    let options = description.options.iter().zip(values);
+    let options = options.map(|(option, value)| {
+        let value = Constant::new(option.width, &BigUint::from(value));
+        (option.name.clone(), Setting::Integer(value))
+    });
+    let shape = description.shapes[pattern.shape].parameters.iter();
+    let shape = shape.map(|(name, value)| {
+        let value = Constant::new(u32::BITS, &BigUint::from(*value));
+        (name.clone(), Setting::Integer(value))
+    });
+    let starts = description.starts.iter().enumerate();
+    let starts = starts.map(|(at, start)| {
+        let mut value = BigUint::ZERO;
+        for ((_, bit), level) in draft.starts.range((at, 0)..(at + 1, 0)) {
+            value.set_bit((*bit).into(), *level);
+        }
+        let value = Constant::new(start.width, &value);
+        (start.name.clone(), Setting::Integer(value))
+    });
+    options.chain(shape).chain(starts).collect()
 }
 
 /// What drives an input of a cell. An input without a use keeps the registers loading.

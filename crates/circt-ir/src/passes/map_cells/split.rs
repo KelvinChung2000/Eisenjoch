@@ -1,5 +1,7 @@
 use super::super::match_cells::term::{holds, Term};
+use super::super::match_cells::PatternId;
 use super::multiplier::Multiplier;
+use crate::product::{Factor, Product};
 use crate::target::{Extent, Picoseconds, TargetCosts};
 
 /// A part of a product, times 2 to the power of `weight`.
@@ -9,21 +11,111 @@ pub(super) struct Tile<'m> {
     pub(super) weight: u32,
     /// The part of the wider operand that it multiplies.
     row: usize,
-    /// Whether a cell computes it. LUTs take a tile below the smallest widths.
-    pub(super) uses_cell: bool,
+    /// The cell that computes it. LUTs take a tile below the smallest widths.
+    pub(super) cell: Option<PatternId>,
 }
 
 impl Tile<'_> {
     pub(super) fn extent(&self) -> Extent {
-        let [a, b] = (self.operands.each_ref()).map(|term| term.clone().trimmed().extent());
+        let [a, b] = self.extents();
         a.times(b)
+    }
+
+    fn extents(&self) -> [Extent; 2] {
+        (self.operands.each_ref()).map(|term| term.clone().trimmed().extent())
     }
 }
 
-/// Splits a product of `width` bits into partial products that cells compute. Returns
+/// Finds the cells with the least area for a product of `width` bits. Returns `None` for
+/// one that is not worth a cell.
+pub(super) fn cover<'m>(
+    cells: &[Multiplier<'_>],
+    costs: &dyn TargetCosts,
+    operands: &[Term<'m>; 2],
+    width: u32,
+) -> Option<Vec<Tile<'m>>> {
+    let all: Vec<_> = (0..cells.len()).map(PatternId).collect();
+    least(cells, &all, costs, operands, width).map(|(tiles, _)| tiles)
+}
+
+/// The best cover with the cells in `usable`, and its area. Each of them can set the grid
+/// of the tiles, and a tile that it computes can go to smaller cells.
+fn least<'m>(
+    cells: &[Multiplier<'_>],
+    usable: &[PatternId],
+    costs: &dyn TargetCosts,
+    operands: &[Term<'m>; 2],
+    width: u32,
+) -> Option<(Vec<Tile<'m>>, u64)> {
+    let covers = usable.iter().flat_map(|id| {
+        let grid = split(&cells[id.0], *id, operands.clone(), width).unwrap_or_default();
+        let others = usable.iter().copied().filter(|other| other != id);
+        let others: Vec<_> = others.collect();
+        let smaller = (!others.is_empty()).then(|| refined(cells, &others, costs, &grid, width));
+        [Some(grid), smaller].into_iter().flatten()
+    });
+    let covers = covers.filter(|tiles| tiles.iter().any(|tile| tile.cell.is_some()));
+    let ranked = covers.map(|tiles| {
+        let count = tiles.iter().filter(|tile| tile.cell.is_some()).count();
+        let area = area(cells, costs, &tiles, width);
+        ((area, count), tiles)
+    });
+    let ((area, _), tiles) = ranked.min_by_key(|(rank, _)| *rank)?;
+    Some((tiles, area))
+}
+
+/// The tiles of a grid, where cells among `others` take those that they compute in less
+/// area.
+fn refined<'m>(
+    cells: &[Multiplier<'_>],
+    others: &[PatternId],
+    costs: &dyn TargetCosts,
+    grid: &[Tile<'m>],
+    width: u32,
+) -> Vec<Tile<'m>> {
+    let mut rows = grid.iter().map(|tile| tile.row + 1).max().unwrap_or(0);
+    let tiles = grid.iter().flat_map(|tile| {
+        let limit = tile.cell.map(|cell| u64::from(cells[cell.0].area));
+        let kept = tile.extent().width.min(width - tile.weight);
+        let better = least(cells, others, costs, &tile.operands, kept);
+        let better = better.filter(|(_, area)| limit.is_none_or(|limit| *area < limit));
+        let Some((parts, _)) = better else {
+            return vec![tile.clone()];
+        };
+        let first = rows;
+        rows += parts.iter().map(|part| part.row + 1).max().unwrap_or(0);
+        let parts = parts.into_iter().map(|part| Tile {
+            weight: tile.weight + part.weight,
+            row: first + part.row,
+            ..part
+        });
+        parts.collect()
+    });
+    tiles.collect()
+}
+
+/// The area of the cells, and of the LUTs for the narrow tiles and for the last sum.
+fn area(cells: &[Multiplier<'_>], costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32) -> u64 {
+    let areas = tiles.iter().map(|tile| match tile.cell {
+        Some(cell) => u64::from(cells[cell.0].area),
+        None => {
+            let [left, right] = tile.extents();
+            let right = Factor::Variable(right);
+            let product = Product::new(left, right, width - tile.weight);
+            product.in_luts(costs).sites.0
+        }
+    });
+    let in_luts = tiles.iter().filter(|tile| tile.cell.is_none()).count();
+    let summands = chains(cells, costs, tiles, width).len() + in_luts;
+    let adders = summands.saturating_sub(1) as u64;
+    areas.sum::<u64>() + costs.adder(width).sites.0 * adders
+}
+
+/// Splits a product of `width` bits into partial products for one kind of cell. Returns
 /// `None` for one that is not worth a cell.
-pub(super) fn split<'m>(
+fn split<'m>(
     cell: &Multiplier<'_>,
+    id: PatternId,
     operands: [Term<'m>; 2],
     width: u32,
 ) -> Option<Vec<Tile<'m>>> {
@@ -71,7 +163,7 @@ pub(super) fn split<'m>(
                 .padding(operands.each_ref().map(|term| term.signed));
             let [a, b] = [0, 1].map(|at| operands[at].width() + padding[at]);
             tiles.push(Tile {
-                uses_cell: is_worth(a.min(b), width.min(a + b)),
+                cell: is_worth(a.min(b), width.min(a + b)).then_some(id),
                 operands,
                 weight,
                 row,
@@ -121,14 +213,27 @@ fn parts<'m>(
 /// The tiles that cells sum up one after the other. LUTs add the chains.
 pub(super) type Chains = Vec<Vec<usize>>;
 
-/// The faster one of a single chain and a chain for each part of the wider operand.
 pub(super) fn chains(
+    cells: &[Multiplier<'_>],
+    costs: &dyn TargetCosts,
+    tiles: &[Tile<'_>],
+    width: u32,
+) -> Chains {
+    let ids = (0..cells.len()).map(PatternId);
+    ids.flat_map(|id| chains_of(id, &cells[id.0], costs, tiles, width))
+        .collect()
+}
+
+/// The faster one of a single chain and a chain for each part of the wider operand, for
+/// the tiles of one kind of cell.
+fn chains_of(
+    id: PatternId,
     cell: &Multiplier<'_>,
     costs: &dyn TargetCosts,
     tiles: &[Tile<'_>],
     width: u32,
 ) -> Chains {
-    let in_cells = (0..tiles.len()).filter(|tile| tiles[*tile].uses_cell);
+    let in_cells = (0..tiles.len()).filter(|tile| tiles[*tile].cell == Some(id));
     let mut in_cells: Vec<_> = in_cells.collect();
     let Some(adder) = &cell.adder else {
         return in_cells.into_iter().map(|tile| vec![tile]).collect();
@@ -139,13 +244,11 @@ pub(super) fn chains(
     let rows = rows.flat_map(unbroken).collect();
     in_cells.sort_by_key(|tile| tiles[*tile].weight);
     let single = unbroken(&in_cells);
-    let in_luts = tiles.iter().filter(|tile| !tile.uses_cell).count();
+    let others = tiles.len() - in_cells.len();
     let delay = |chains: &Chains| -> Picoseconds {
         let delays = costs.delays();
         let longest = chains.iter().map(Vec::len).max().unwrap_or(1) as u64;
-        let levels = (chains.len() + in_luts)
-            .next_power_of_two()
-            .trailing_zeros();
+        let levels = (chains.len() + others).next_power_of_two().trailing_zeros();
         delays.multiply
             + delays.cascade * (longest - 1)
             + costs.adder(width).delay.total() * levels.into()
@@ -213,6 +316,7 @@ mod tests {
         let widest = |signs: [bool; 2]| [24 + u32::from(signs[0]), 17 + u32::from(signs[1])];
         let signs = [false, true];
         Multiplier {
+            area: 264,
             minimum: Minimum {
                 operand: 2,
                 result: 9,
@@ -236,8 +340,9 @@ mod tests {
                     let extents = extents
                         .map(|(width, signed)| Extent { width, signed })
                         .map(|extent| extent.within(width));
-                    let tiles = split(&cell, extents.map(variable), width).unwrap_or_default();
-                    let cells = tiles.iter().filter(|tile| tile.uses_cell).count() as u64;
+                    let tiles = split(&cell, PatternId(0), extents.map(variable), width);
+                    let tiles = tiles.unwrap_or_default();
+                    let cells = tiles.iter().filter(|tile| tile.cell.is_some()).count() as u64;
                     let costs = Xc7::XC7A100T.multiplier(extents[0], extents[1], width);
                     let counted = costs.map_or(Dsps(0), |cost| cost.dsps);
                     assert_eq!(Dsps(cells), counted, "{extents:?} to {width} bits");

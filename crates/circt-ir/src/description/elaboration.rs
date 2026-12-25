@@ -60,9 +60,9 @@ impl Source {
         api: &'static Api,
         costs: &Arc<dyn TargetCosts>,
     ) -> Result<Description, Complaint> {
-        let shapes = self.shapes();
+        let shapes = &self.entry.shapes;
         let parameters = self.header().parameters.iter();
-        let starts = parameters.filter(|name| !self.entry.shapes.contains_key(*name));
+        let starts = parameters.filter(|name| !self.is_shaped(name));
         let starts: Vec<_> = starts.collect();
         let patterns = patterns();
         let copies = (0..shapes.len()).flat_map(|shape| {
@@ -78,7 +78,7 @@ impl Source {
         let ports = ports.join(", ");
         let mut top = format!("module {TOP}();\n");
         for (index, copy) in copies.iter().enumerate() {
-            let shape = shapes[copy.shape].iter();
+            let shape = shapes[copy.shape].parameters.iter();
             let shape = shape.map(|(name, value)| format!(".\\{name} ({value})"));
             let start = starts.iter().enumerate().map(|(at, name)| {
                 let value = match copy.start {
@@ -133,7 +133,7 @@ impl Source {
         let options = options_of(*first, |port| self.is_option(port))?;
         let mut widths = vec![0; starts.len()];
         let mut read_shapes = Vec::new();
-        for (shape, parameters) in shapes.iter().enumerate() {
+        for (shape, entry) in shapes.iter().enumerate() {
             let mut datapath: Option<Datapath> = None;
             let mut varied: Vec<Vec<Datapath>> = vec![Vec::new(); starts.len()];
             for (index, copy) in copies.iter().enumerate() {
@@ -153,7 +153,8 @@ impl Source {
                 widths[start] = width.max(widths[start]);
             }
             read_shapes.push(Shape {
-                parameters: parameters.clone(),
+                area: entry.area,
+                parameters: entry.parameters.clone().into_iter().collect(),
                 datapath,
             });
         }
@@ -170,21 +171,6 @@ impl Source {
                 })
                 .collect(),
             shapes: read_shapes,
-        })
-    }
-
-    /// The combinations of the values that the manifest lists.
-    fn shapes(&self) -> Vec<Vec<(String, u32)>> {
-        let listed = self.entry.shapes.iter();
-        listed.fold(vec![Vec::new()], |shapes, (name, values)| {
-            let longer = shapes.iter().flat_map(|shape| {
-                values.iter().map(move |value| {
-                    let mut shape = shape.clone();
-                    shape.push((name.clone(), *value));
-                    shape
-                })
-            });
-            longer.collect()
         })
     }
 }

@@ -16,7 +16,7 @@ use crate::target::TargetCosts;
 use crate::technology::Technology;
 use crate::timing::Slack;
 use crate::view::{Design, HwModule, OpKind};
-use build::{Anchor, Builder};
+use build::Builder;
 use multiplier::Multiplier;
 use plan::Plan;
 
@@ -61,24 +61,16 @@ impl Pass for MapCells {
         });
         let patterns = patterns.filter(|pattern| pattern.operator == Operator::Mul);
         let patterns: Vec<_> = patterns.collect();
-        let pattern = match patterns.as_slice() {
-            [pattern] => pattern,
-            [] => {
-                return Err(PassFailure::NoMultiplier {
-                    module: first.name().to_owned(),
-                })
-            }
-            [first, second, ..] => {
-                return Err(PassFailure::SeveralMultipliers {
-                    cells: [first, second].map(|pattern| pattern.description.name.clone()),
-                })
-            }
-        };
+        if patterns.is_empty() {
+            return Err(PassFailure::NoMultiplier {
+                module: first.name().to_owned(),
+            });
+        }
         let mut declarations = Declarations::of(&design);
         for module in modules {
             rewrite_greedily(module, &[&SplitProduct { costs }])?;
             rewrite_module(module, |rewriter| {
-                map_module(module, pattern, costs, &mut declarations, rewriter);
+                map_module(module, &patterns, costs, &mut declarations, rewriter);
             });
         }
         Ok(())
@@ -87,15 +79,17 @@ impl Pass for MapCells {
 
 fn map_module<'m>(
     module: HwModule<'m>,
-    pattern: &Pattern<'_>,
+    patterns: &[Pattern<'_>],
     costs: &dyn TargetCosts,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) {
     let api = rewriter.api();
     let design = match_cells::Design::new(api, Muxes::of(module));
-    let cell = Multiplier::of(pattern, &design);
-    let mut plan = Plan::new(&cell, pattern, costs, Slack::of(costs, module), design);
+    let cells = patterns.iter();
+    let cells = cells.map(|pattern| Multiplier::of(pattern, &design));
+    let cells: Vec<_> = cells.collect();
+    let mut plan = Plan::new(&cells, patterns, costs, Slack::of(costs, module), design);
     let body: Vec<_> = module.operation().body().collect();
     for operation in &body {
         if OpKind::read(*operation) == Some(OpKind::Mul) {
@@ -111,9 +105,10 @@ fn map_module<'m>(
 
     let design = match_cells::Design::new(api, Muxes::of(module));
     let sums = anchors.iter().filter_map(|anchor| anchor.sum);
-    let mut matcher = Matcher::new(pattern, design, sums);
-    for Anchor { product, sum, name } in &anchors {
-        let is_placed = matcher.place(name, *product, sum.as_slice());
+    let mut matcher = Matcher::new(patterns, design, sums);
+    for anchor in &anchors {
+        let (product, sum) = (anchor.product, anchor.sum.as_slice());
+        let is_placed = matcher.place(anchor.cell, &anchor.name, product, sum);
         assert!(
             is_placed,
             "a cell computes every product that fits its ports"

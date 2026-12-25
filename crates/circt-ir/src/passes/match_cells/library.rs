@@ -18,6 +18,10 @@ pub(super) enum Preference {
     Computed,
 }
 
+/// The position of a pattern in the list of a matcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::passes) struct PatternId(pub(in crate::passes) usize);
+
 /// A shape of a cell, prepared for matching.
 #[derive(Debug)]
 pub(in crate::passes) struct Pattern<'d> {
@@ -67,6 +71,17 @@ impl<'d> Pattern<'d> {
             order: datapath.order(),
             preferences,
         })
+    }
+
+    pub(in crate::passes) fn area(&self) -> u32 {
+        self.description.shapes[self.shape].area
+    }
+
+    /// The output that wires connect to the next cell.
+    pub(super) fn chain_output(&self) -> Option<usize> {
+        let chain = self.description.chain.as_ref()?;
+        let mut outputs = self.datapath.outputs.iter();
+        outputs.position(|output| output.name == chain.output)
     }
 
     /// How the anchor feeds the operator `to`, if no other operator comes first.
@@ -170,8 +185,11 @@ fn preference_of(datapath: &Datapath, chain_input: Option<PortId>, id: NodeId) -
         _ if computes(id) => Preference::Computed,
         Node::Register(_) => Preference::Register,
         Node::Choice(arms) => {
-            let nodes = arms.iter().flat_map(|arm| nodes_of(&arm.word));
-            let preferences = nodes.map(|id| preference_of(datapath, chain_input, id));
+            let preferences = arms.iter().map(|arm| {
+                let nodes = nodes_of(&arm.word);
+                let preferences = nodes.map(|id| preference_of(datapath, chain_input, id));
+                preferences.max().unwrap_or(Preference::Constant)
+            });
             match preferences.min().unwrap_or(Preference::Constant) {
                 Preference::Register => Preference::OptionalRegister,
                 preference => preference,

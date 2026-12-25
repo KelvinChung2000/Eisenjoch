@@ -2,7 +2,7 @@ use super::super::map_memories::model::{OutputReset, ALWAYS};
 use super::super::map_memories::registers::Surroundings;
 use super::super::map_memories::{register_words, Outputs};
 use super::super::match_cells::term::Term;
-use super::super::match_cells::{Behind, ZERO};
+use super::super::match_cells::{Behind, PatternId, ZERO};
 use super::super::nets::Nets;
 use super::plan::{Form, Plan, Product, Step, TileId, Word};
 use crate::operation::{Operation, Value};
@@ -15,6 +15,7 @@ use crate::wiring::Bit;
 
 /// A product of a cell, with the sum that the cell adds it to.
 pub(super) struct Anchor<'m> {
+    pub(super) cell: PatternId,
     pub(super) product: Operation<'m>,
     pub(super) sum: Option<Operation<'m>>,
     pub(super) name: String,
@@ -23,6 +24,7 @@ pub(super) struct Anchor<'m> {
 /// A product that a cell computes, with the registers behind it.
 #[derive(Clone)]
 struct Made<'m> {
+    cell: PatternId,
     product: Operation<'m>,
     held: Term<'m>,
     name: String,
@@ -42,6 +44,7 @@ pub(super) struct Builder<'a, 'm> {
 impl<'m> Made<'m> {
     fn anchor(&self, sum: Option<Operation<'m>>) -> Anchor<'m> {
         Anchor {
+            cell: self.cell,
             product: self.product,
             sum,
             name: self.name.clone(),
@@ -61,7 +64,11 @@ impl<'a, 'm> Builder<'a, 'm> {
                 Some(name) => name.to_owned(),
                 None => format!("product_{count}"),
             };
-            count += product.tiles.iter().filter(|tile| tile.uses_cell).count();
+            count += product
+                .tiles
+                .iter()
+                .filter(|tile| tile.cell.is_some())
+                .count();
             name
         });
         Self {
@@ -164,9 +171,7 @@ impl<'a, 'm> Builder<'a, 'm> {
         self.rewriter.insert_before(operation, operation);
         let total = operation.results()[0].width(api);
         let tiles = product.tiles.iter().enumerate().map(|(number, tile)| {
-            if !tile.uses_cell {
-                return None;
-            }
+            let cell = tile.cell?;
             let extent = tile.extent();
             let width = extent.width.min(total - product.shift - tile.weight);
             let operands = (tile.operands.each_ref()).map(|term| self.resize(term, width));
@@ -184,6 +189,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             }
             let signed = extent.signed && width == extent.width;
             Some(Made {
+                cell,
                 product: source,
                 held: Term { bits, signed },
                 name,
@@ -350,7 +356,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             let bits = self.steps(&steps, None, width, anchors);
             parts.push(self.nets.word(self.rewriter, &bits));
         }
-        for tile in product.tiles.iter().filter(|tile| !tile.uses_cell) {
+        for tile in product.tiles.iter().filter(|tile| tile.cell.is_none()) {
             let kept = width - product.shift - tile.weight;
             let operands = (tile.operands.each_ref()).map(|term| self.resize(term, kept));
             let whole = self.rewriter.mul(&operands);

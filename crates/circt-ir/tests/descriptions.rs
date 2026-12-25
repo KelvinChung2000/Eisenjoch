@@ -17,6 +17,8 @@ const MANIFEST: &str = "
     minimum = { operand = 2, result = 4 }
 ";
 
+const ONE_SHAPE: &str = "shapes = [{ area = 1 }]\n";
+
 const PRODUCT: &str = "hw.module @product(in %a : i8, in %b : i8, out y : i8) {
     %0 = comb.mul %a, %b : i8
     hw.output %0 : i8
@@ -34,6 +36,10 @@ const MAP: &str = "module \\$cell #(parameter START = 0, HOLD = 0) (
     input CLK, EN, RST, input [7:0] A, B, output [15:0] Y
 );
 endmodule";
+
+fn usable_manifest() -> String {
+    format!("{MANIFEST}{ONE_SHAPE}")
+}
 
 /// Maps a product to a cell with these files, and returns the error.
 fn error_of(manifest: &str, cell: &str, map: &str) -> String {
@@ -111,7 +117,7 @@ fn error_of(manifest: &str, cell: &str, map: &str) -> String {
 #[case::syntax("held <= A * B", "held <= C", "sv-elab cannot read the description")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_faulty_description_is_an_error(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
-    let error = error_of(MANIFEST, &CELL.replacen(old, new, 1), MAP);
+    let error = error_of(&usable_manifest(), &CELL.replacen(old, new, 1), MAP);
     assert!(error.contains(expected), "{error}");
 }
 
@@ -131,18 +137,29 @@ fn a_faulty_map_of_a_cell_is_an_error(
     #[case] new: &str,
     #[case] expected: &str,
 ) {
-    let error = error_of(MANIFEST, CELL, &MAP.replacen(old, new, 1));
+    let error = error_of(&usable_manifest(), CELL, &MAP.replacen(old, new, 1));
     assert!(error.contains(expected), "{error}");
 }
 
 #[rstest]
-#[case::shape("shapes = { DEPTH = [1, 2] }", "The manifest lists shapes of `DEPTH`")]
+#[case::parameter(
+    "shapes = [{ area = 1, parameters = { DEPTH = 1 } }]",
+    "The manifest lists shapes of `DEPTH`"
+)]
+#[case::no_shape("shapes = []", "The manifest lists no shape")]
+#[case::uneven_shapes(
+    "shapes = [{ area = 1 }, { area = 1, parameters = { START = 1 } }]",
+    "The shapes in the manifest set different parameters"
+)]
+#[case::no_area("shapes = [{}]", "missing field `area`")]
 #[case::output(
-    "chain = { output = \"Z\", input = \"A\", length = 2 }",
+    "shapes = [{ area = 1 }]
+     chain = { output = \"Z\", input = \"A\", length = 2 }",
     "The chain names `Z`"
 )]
 #[case::input(
-    "chain = { output = \"Y\", input = \"HOLD\", length = 2 }",
+    "shapes = [{ area = 1 }]
+     chain = { output = \"Y\", input = \"HOLD\", length = 2 }",
     "The chain names `HOLD`"
 )]
 #[case::unknown("speed = 1", "unknown field `speed`")]
@@ -153,13 +170,19 @@ fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &
 
 #[rstest]
 #[case::unlisted(
-    "",
+    ONE_SHAPE,
     "`START`, `WIDTH` changes more than the start of registers, list its values"
 )]
-#[case::one("shapes = { WIDTH = [8] }", "The cell is usable.")]
+#[case::one(
+    "shapes = [{ area = 1, parameters = { WIDTH = 8 } }]",
+    "The cell is usable."
+)]
 #[case::two(
-    "shapes = { WIDTH = [8, 9] }",
-    "The cells `$cell` and `$cell` of the technology both multiply"
+    "shapes = [
+        { area = 1, parameters = { WIDTH = 8 } },
+        { area = 2, parameters = { WIDTH = 9 } },
+    ]",
+    "The cell is usable."
 )]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn the_manifest_lists_the_shapes_of_a_cell(#[case] entry: &str, #[case] expected: &str) {
@@ -205,6 +228,6 @@ fn a_cell_without_a_product_is_an_error(
     #[case] expected: &str,
 ) {
     let module = |text: &str| format!("module \\$cell {text} endmodule");
-    let error = error_of(MANIFEST, &module(cell), &module(map));
+    let error = error_of(&usable_manifest(), &module(cell), &module(map));
     assert!(error.contains(expected), "{error}");
 }
