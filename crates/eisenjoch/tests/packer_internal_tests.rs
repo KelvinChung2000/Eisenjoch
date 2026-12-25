@@ -107,7 +107,7 @@ fn rename_port_basic() {
     ctx.design
         .cell_edit(cell_idx)
         .rename_port(old_name, new_name);
-    assert!(ctx.design.cell(cell_idx).port(old_name).is_none());
+    assert!(ctx.design.cell(cell_idx).port_data(old_name).is_none());
     assert_eq!(get_net_for_port(&ctx, cell_idx, new_name), net_before);
 }
 

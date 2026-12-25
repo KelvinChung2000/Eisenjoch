@@ -1,6 +1,5 @@
 use crate::chipdb::{PipId, WireId};
-use crate::common::DelayT;
-use crate::common::{IdString, PlaceStrength};
+use crate::common::{DelayT, IdString, PlaceStrength};
 use rustc_hash::FxHashMap;
 
 use super::{CellPin, Property};
@@ -38,7 +37,7 @@ impl NetInfo {
 
     #[inline]
     pub fn has_driver(&self) -> bool {
-        self.driver.is_valid()
+        self.driver.is_connected()
     }
 
     #[inline]
@@ -48,21 +47,11 @@ impl NetInfo {
 
     #[inline]
     pub fn driver(&self) -> Option<CellPin> {
-        self.driver.is_valid().then_some(self.driver)
+        self.driver.is_connected().then_some(self.driver)
     }
 
     #[inline]
     pub fn users(&self) -> &[CellPin] {
         &self.users
-    }
-
-    #[inline]
-    pub fn set_driver_raw(&mut self, driver: CellPin) {
-        self.driver = driver;
-    }
-
-    #[inline]
-    pub fn add_user_raw(&mut self, user: CellPin) {
-        self.users.push(user);
     }
 }

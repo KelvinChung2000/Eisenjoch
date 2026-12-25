@@ -1,4 +1,3 @@
-use crate::common::DelayT;
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::PortData;
@@ -115,11 +114,6 @@ impl<'a> CellPinView<'a> {
     #[inline]
     pub fn user_idx(&self) -> Option<u32> {
         self.data().user_idx()
-    }
-
-    #[inline]
-    pub fn budget(&self) -> DelayT {
-        self.data().budget()
     }
 
     #[inline]

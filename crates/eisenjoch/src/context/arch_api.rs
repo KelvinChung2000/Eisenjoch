@@ -187,11 +187,10 @@ impl Context {
         let Some(port_info) = info.ports().get(&port) else {
             return TimingPortClass::Ignore;
         };
-        let type_idx = info.timing_index.map(|ti| ti.0 as usize).or_else(|| {
-            self.chipdb()
-                .cell_timing_index(speed_grade, info.cell_type.index())
-        });
-        let Some(type_idx) = type_idx else {
+        let Some(type_idx) = self
+            .chipdb()
+            .cell_timing_index(speed_grade, info.cell_type.index())
+        else {
             return TimingPortClass::Ignore;
         };
         self.chipdb()

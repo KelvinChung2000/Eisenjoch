@@ -194,12 +194,12 @@ fn test_blinky_lut_ports() {
     let cell = design.cell(cell_idx);
 
     let port_a = pool.intern("A");
-    assert!(cell.port(port_a).is_some());
+    assert!(cell.port_data(port_a).is_some());
     assert_eq!(cell.port_type(port_a), Some(PortType::In));
     assert!(cell.port_net(port_a).is_some());
 
     let port_z = pool.intern("Z");
-    assert!(cell.port(port_z).is_some());
+    assert!(cell.port_data(port_z).is_some());
     assert_eq!(cell.port_type(port_z), Some(PortType::Out));
     assert!(cell.port_net(port_z).is_some());
 }
@@ -356,13 +356,13 @@ fn test_multibit_port_names() {
 
     for i in 0..4 {
         let pname = pool.intern(&format!("I[{i}]"));
-        assert!(cell.port(pname).is_some(), "Missing port I[{i}]");
+        assert!(cell.port_data(pname).is_some(), "Missing port I[{i}]");
         assert_eq!(cell.port_type(pname), Some(PortType::In));
     }
 
     for i in 0..4 {
         let pname = pool.intern(&format!("O[{i}]"));
-        assert!(cell.port(pname).is_some(), "Missing port O[{i}]");
+        assert!(cell.port_data(pname).is_some(), "Missing port O[{i}]");
         assert_eq!(cell.port_type(pname), Some(PortType::Out));
     }
 }

@@ -46,19 +46,11 @@ impl RegionConstraint {
     }
 
     pub fn bounding_box(&self) -> Option<Rect> {
-        if self.rects.is_empty() {
-            return None;
-        }
-        let mut x0 = i32::MAX;
-        let mut y0 = i32::MAX;
-        let mut x1 = i32::MIN;
-        let mut y1 = i32::MIN;
-        for r in &self.rects {
-            x0 = x0.min(r.x0);
-            y0 = y0.min(r.y0);
-            x1 = x1.max(r.x1);
-            y1 = y1.max(r.y1);
-        }
-        Some(Rect { x0, y0, x1, y1 })
+        self.rects.iter().copied().reduce(|a, b| Rect {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        })
     }
 }
