@@ -6,17 +6,17 @@ use crate::target::Picoseconds;
 
 /// The words of outputs for each node. The first one stays, and lessons replace the
 /// others in turn.
-const WORDS: usize = 16;
+const WORDS: usize = 32;
 /// The gates for each counterexample that a lesson waits for. A lesson takes time for
 /// all gates.
-const GATES_FOR_EACH_COUNTEREXAMPLE: usize = 1024;
+const GATES_FOR_EACH_COUNTEREXAMPLE: usize = 2048;
 /// The conflicts after which a proof gives up.
 const CONFLICTS: u32 = 100;
 /// The nodes that a node is compared with.
 const COMPARISONS: usize = 4;
 /// The variables after which the solver starts afresh. It assigns all of them in
 /// each proof that fails.
-const VARIABLES: u32 = 2000;
+const VARIABLES: u32 = 500;
 
 /// Joins the nodes that have the same function. Simulation finds the candidates, and
 /// a SAT solver proves them.
