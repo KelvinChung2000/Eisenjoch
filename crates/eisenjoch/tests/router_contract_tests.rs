@@ -265,7 +265,7 @@ fn a_failed_route_leaves_every_route_as_it_was(#[case] method: Method) {
         .iter()
         .find(|(&net, _)| {
             collect_sink_wires(&ctx, net).is_ok_and(|sinks| sinks.len() >= 2)
-                && !ctx.name_of(ctx.net(net).name_id()).starts_with("$PACKER")
+                && !ctx.net(net).name().starts_with("$PACKER")
         })
         .expect("the demo has a multi-sink signal net");
     let sinks = collect_sink_wires(&ctx, stuck).expect("every sink has a wire");

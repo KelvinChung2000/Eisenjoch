@@ -264,11 +264,11 @@ fn routed_permutations_move_onto_their_tile_inputs() {
         panic!("one module, got {}", modules.len());
     };
     let attributes = &module["cells"]["sink"]["attributes"];
-    let orig_ports: Vec<_> = LutPin::ALL
+    let orig_ports = LutPin::ALL
         .iter()
-        .filter_map(|pin| attributes[pin.orig_port_attr()].as_str())
-        .collect();
-    assert_eq!(orig_ports.len(), 2, "attributes {attributes}");
+        .filter(|pin| attributes[pin.orig_port_attr()].is_string())
+        .count();
+    assert_eq!(orig_ports, 2, "attributes {attributes}");
 
     let again = fixup_lut_permutations(&mut ctx).expect("second fixup");
     assert_eq!(
@@ -281,16 +281,9 @@ fn routed_permutations_move_onto_their_tile_inputs() {
     assert_eq!(routed_json(&ctx).expect("routed JSON"), json);
 }
 
-#[derive(Clone, Copy, Debug)]
-enum RouterKind {
-    NRoute,
-}
-
-#[rstest]
+#[test]
 #[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
-fn the_route_entry_moves_lut_inputs_onto_their_routed_pins(
-    #[values(RouterKind::NRoute)] router: RouterKind,
-) {
+fn the_route_entry_moves_lut_inputs_onto_their_routed_pins() {
     let mut ctx = common::xc7a50t();
     let sink = place(&mut ctx, "sink", SINK_LUT6);
     let single = common::add_net(&mut ctx, "single");
@@ -301,10 +294,8 @@ fn the_route_entry_moves_lut_inputs_onto_their_routed_pins(
     let blocked = tile_input(&ctx, 1);
     ctx.bind_wire(blocked, blocker, PlaceStrength::Fixed);
     let nets = collect_routable_nets(&ctx);
-    match router {
-        RouterKind::NRoute => route(&mut ctx, &NRoute, &NRouteCfg::default(), &nets),
-    }
-    .expect("route around the blocked tile input");
+    route(&mut ctx, &NRoute, &NRouteCfg::default(), &nets)
+        .expect("route around the blocked tile input");
 
     let after = read_inputs(&ctx, sink);
     assert_eq!(after.nets[pin(1).index()], None, "{after:?}");

@@ -474,7 +474,10 @@ impl<'a> Others<'a> {
         };
         for gap in gaps {
             others.own(gap.end, gap.net);
-            others.own(gap.starts.iter().next().unwrap(), gap.net);
+            others.own(
+                gap.starts.iter().next().expect("a gap has a start"),
+                gap.net,
+            );
         }
         let bound: Vec<_> = ctx.bound_pips().map(|(pip, net, _)| (pip, net)).collect();
         for (pip, net) in bound {
@@ -647,7 +650,7 @@ fn check_gaps(ctx: &mut Context, gaps: &[Gap]) -> Option<usize> {
     Others::new(ctx, gaps, &outcomes, None);
     for (gap, path) in gaps.iter().zip(&outcomes) {
         if let Ok(path) = path {
-            let start = gap.starts.iter().next().unwrap();
+            let start = gap.starts.iter().next().expect("a gap has a start");
             assert_chain(ctx, path, start, gap.end);
             bind_net_tree(ctx, gap.net, start, path.iter().copied()).expect("the path binds");
         }

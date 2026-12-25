@@ -1,7 +1,7 @@
 //! End-to-end routing of upstream nextpnr's placement on `shared_chipdb.bin`, whose
 //! inter-tile wires are real multi-tile nodes, through each of our routers.
 
-use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
+use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId, WireId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
@@ -21,7 +21,9 @@ fn fixture(name: &str) -> PathBuf {
 
 /// The placement upstream nextpnr produced, with no routing.
 fn placed_context() -> Context {
-    let known = parse_constids_inc(&std::fs::read_to_string(fixture("constids.inc")).unwrap());
+    let known = parse_constids_inc(
+        &std::fs::read_to_string(fixture("constids.inc")).expect("constids fixture"),
+    );
     let chipdb = ChipDb::load_with_known_constids(&fixture("shared_chipdb.bin"), &known)
         .expect("the shared chipdb must load with the arch's constids");
     let mut ctx = Context::new(chipdb);
@@ -83,9 +85,8 @@ fn placed_signal_nets(ctx: &Context) -> Vec<NetId> {
 
 /// How much of the placed design a router connected, measured the same way
 /// whatever wire identity the router recorded.
+#[derive(Default)]
 struct Coverage {
-    nets: usize,
-    nets_complete: usize,
     sinks: usize,
     sinks_connected: usize,
     wire_entries: usize,
@@ -93,29 +94,20 @@ struct Coverage {
 
 fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
     let chipdb = ctx.chipdb();
-    let mut c = Coverage {
-        nets: nets.len(),
-        nets_complete: 0,
-        sinks: 0,
-        sinks_connected: 0,
-        wire_entries: 0,
-    };
+    let mut c = Coverage::default();
     for &n in nets {
         let net = ctx.net(n);
         c.wire_entries += net.wires().len();
-        // A router that records several members of one node must not hide
-        // the member that carries the driving pip behind one that does not.
-        let mut tree: HashMap<_, Option<_>> = HashMap::new();
-        for (&w, pm) in net.wires() {
-            let slot = tree.entry(chipdb.canonical_wire(w)).or_default();
-            *slot = slot.or(pm.pip);
-        }
+        let drivers: HashMap<WireId, PipId> = net
+            .wires()
+            .iter()
+            .filter_map(|(&wire, entry)| Some((chipdb.canonical_wire(wire), entry.pip?)))
+            .collect();
         let Some(source) = resolve_source_wire(ctx, n).ok().flatten() else {
             continue;
         };
         let source = chipdb.canonical_wire(source);
         let sinks = collect_sink_wires(ctx, n).expect("every sink has a wire");
-        let mut all = true;
         for sink in sinks {
             c.sinks += 1;
             let mut w = chipdb.canonical_wire(sink);
@@ -124,25 +116,22 @@ fn coverage(ctx: &Context, nets: &[NetId]) -> Coverage {
                 if w == source {
                     break true;
                 }
-                match tree.get(&w) {
-                    Some(Some(pip)) if steps < 100_000 => {
-                        w = chipdb.canonical_wire(chipdb.pip_src_wire(*pip));
+                match drivers.get(&w) {
+                    Some(&pip) if steps < 100_000 => {
+                        w = chipdb.canonical_wire(chipdb.pip_src_wire(pip));
                         steps += 1;
                     }
                     _ => break false,
                 }
             };
             c.sinks_connected += usize::from(connected);
-            all &= connected;
         }
-        c.nets_complete += usize::from(all);
     }
     c
 }
 
 /// Route the placed nets and check every recorded wire is its node's one identity,
 /// bound to that net: a node is bound once, not once per tile it crosses.
-///
 fn route_and_check<R: Router>(
     router: &R,
     cfg: &R::Config,
@@ -153,16 +142,6 @@ fn route_and_check<R: Router>(
     let nets = select(&ctx);
     let result = router.route_nets(&mut ctx, cfg, &nets);
     let c = coverage(&ctx, &nets);
-    eprintln!(
-        "{name}: result={:?} nets {}/{} complete, sinks {}/{} connected, {} wire entries, {} bound wires",
-        result.as_ref().err(),
-        c.nets_complete,
-        c.nets,
-        c.sinks_connected,
-        c.sinks,
-        c.wire_entries,
-        ctx.bound_wire_count(),
-    );
 
     let chipdb = ctx.chipdb();
     for &n in &nets {
@@ -226,7 +205,11 @@ fn binding_is_per_node_not_per_member() {
     assert_ne!(root, member);
     assert_eq!(chipdb.canonical_wire(member), root);
 
-    let net = ctx.design.iter_net_indices().next().unwrap();
+    let net = ctx
+        .design
+        .iter_net_indices()
+        .next()
+        .expect("the fixture has nets");
     ctx.try_bind_wire_node(member, net, PlaceStrength::Strong)
         .expect("free node binds");
     assert_eq!(ctx.wire_binding(root).map(|(n, _)| n), Some(net));

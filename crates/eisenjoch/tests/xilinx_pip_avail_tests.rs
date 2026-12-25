@@ -120,15 +120,15 @@ fn variant_pip_routes_only_in_its_site_variant(
 fn example_as_xilinx(pip: PipId, flags: u32) -> Context {
     let mut bytes = std::fs::read(common::example_chipdb_path()).expect("example chipdb");
     let plain = ChipDb::from_bytes(&bytes).expect("example chipdb loads");
-    let root = i32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let root = i32::from_le_bytes(bytes[0..4].try_into().expect("four bytes")) as usize;
     let base = std::ptr::from_ref(plain.chip_info()).addr() - root;
     let flags_at = std::ptr::from_ref(plain.pip_info(pip)).addr() - base
         + std::mem::offset_of!(PipDataPod, flags);
     let uarch_at = plain.uarch().as_ptr().addr() - base;
     bytes[flags_at..flags_at + 4].copy_from_slice(&flags.to_le_bytes());
     bytes[uarch_at..uarch_at + 7].copy_from_slice(b"xilinx\0");
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), &bytes).unwrap();
+    let file = tempfile::NamedTempFile::new().expect("a temporary file");
+    std::fs::write(file.path(), &bytes).expect("the temporary file takes the bytes");
     let chipdb = ChipDb::load_with_known_constids(file.path(), &[]).expect("patched chipdb loads");
     let mut ctx = Context::new(chipdb);
     let site_router = SiteRouter::new(&ctx);

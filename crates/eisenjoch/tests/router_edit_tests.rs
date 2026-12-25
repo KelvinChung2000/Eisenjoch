@@ -395,15 +395,12 @@ fn no_pin_wire(f: &mut Fixture) -> (Edit, ArcEditError) {
     )
 }
 
+fn bind_first_arc(f: &mut Fixture) {
+    bind_arc(&mut f.ctx, f.net, f.s0, &f.arc0, PlaceStrength::Strong).expect("the arc is free");
+}
+
 fn already_routed(f: &mut Fixture) -> (Edit, ArcEditError) {
-    bind_arc(
-        &mut f.ctx,
-        f.net,
-        f.s0,
-        &f.arc0.clone(),
-        PlaceStrength::Strong,
-    )
-    .unwrap();
+    bind_first_arc(f);
     let (net, sink) = arc_names(f, f.s0);
     let (n, s0) = (f.net, f.s0);
     let edit: Edit =
@@ -478,7 +475,7 @@ fn wrong_end(f: &mut Fixture) -> (Edit, ArcEditError) {
     let expected = ArcEditError::WrongEnd {
         net,
         sink,
-        wire: wire_name(&f.ctx, f.ctx.chipdb().pip_dst_wire(*pips.last().unwrap())),
+        wire: wire_name(&f.ctx, f.ctx.chipdb().pip_dst_wire(pips[pips.len() - 1])),
         sink_wire: wire_name(&f.ctx, sink_wire(&f.ctx, f.s0)),
     };
     (bind(f.net, f.s0, pips), expected)
@@ -498,14 +495,7 @@ fn wire_taken(f: &mut Fixture) -> (Edit, ArcEditError) {
 }
 
 fn re_enters_tree(f: &mut Fixture) -> (Edit, ArcEditError) {
-    bind_arc(
-        &mut f.ctx,
-        f.net,
-        f.s0,
-        &f.arc0.clone(),
-        PlaceStrength::Strong,
-    )
-    .unwrap();
+    bind_first_arc(f);
     let (net, sink) = arc_names(f, f.s1);
     let wire = wire_name(&f.ctx, f.ctx.chipdb().pip_dst_wire(f.arc0[0]));
     (
