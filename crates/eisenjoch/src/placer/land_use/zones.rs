@@ -8,7 +8,7 @@ use super::failed;
 pub(super) const MAX_RESOURCES: usize = 8;
 
 /// X inputs per flip-flop BEL of an xc7 slice: AX to DX serve its eight flip-flops.
-const X_INPUTS_PER_FF: f64 = 0.5;
+pub(super) const X_INPUTS_PER_FF: f64 = 0.5;
 
 /// One land-use resource. `XInput` is the xc7 slice X input (AX to DX) that a flip-flop
 /// takes when its D pin is driven from outside its cluster.
@@ -187,6 +187,11 @@ impl ZoneLevel {
 
     pub(super) fn coords(&self, z: u32) -> (usize, usize) {
         (z as usize % self.nx, z as usize / self.nx)
+    }
+
+    pub(super) fn centre(&self, z: u32) -> (f64, f64) {
+        let (zx, zy) = self.coords(z);
+        (self.col_x[zx], self.row_y[zy])
     }
 
     pub(super) fn zone_of_tile(&self, x: i32, y: i32) -> (usize, usize) {
