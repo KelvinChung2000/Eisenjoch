@@ -1,11 +1,11 @@
 cells = "cells.v"
 luts = [
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
+  { area = 1, delays = [427] },
+  { area = 1, delays = [538, 427] },
+  { area = 1, delays = [707, 538, 427] },
+  { area = 1, delays = [772, 707, 538, 427] },
+  { area = 1, delays = [931, 772, 707, 538, 427] },
+  { area = 1, delays = [942, 931, 772, 707, 538, 427] },
 ]
 
 [narrow_arithmetic]
@@ -84,3 +84,76 @@ output = "O"
 cell = "BUFG"
 input = "I"
 output = "O"
+
+[timing]
+net = 300
+
+[timing.cells.CARRY4]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L11-L46"
+dedicated = ["CI"]
+
+[timing.cells.CARRY4.paths]
+"CI" = { O = [222, 334, 239, 313], CO = [271, 157, 228, 114] }
+"CYINIT" = { O = [482, 598, 584, 642], CO = [536, 494, 592, 580] }
+"S[0]" = { O = [223, 400, 523, 582], CO = [340, 433, 512, 508] }
+"S[1]" = { O = [205, 558, 618], CO = [469, 548, 528] }
+"S[2]" = { O = [226, 330], CO = [292, 378] }
+"S[3]" = { O = [227], CO = [380] }
+"DI[0]" = { O = [407, 556, 615], CO = [379, 465, 540, 526] }
+"DI[1]" = { O = [537, 596], CO = [445, 520, 507] }
+"DI[2]" = { O = [438], CO = [356, 398] }
+"DI[3]" = { CO = [385] }
+
+[timing.cells.MUXF7]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L451-L453"
+dedicated = ["I0", "I1"]
+paths = { I0 = { O = [217] }, I1 = { O = [223] }, S = { O = [296] } }
+
+[timing.cells.MUXF8]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L462-L464"
+dedicated = ["I0", "I1"]
+paths = { I0 = { O = [104] }, I1 = { O = [94] }, S = { O = [273] } }
+
+[timing.cells.FDRE]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, R = 404 }
+
+[timing.cells.FDRE_1]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, R = 404 }
+
+[timing.cells.FDSE]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, S = 404 }
+
+[timing.cells.FDSE_1]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, S = 404 }
+
+[timing.cells.FDCE]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, CLR = 404 }
+paths = { CLR = { Q = [764] } }
+
+[timing.cells.FDCE_1]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, CLR = 404 }
+paths = { CLR = { Q = [764] } }
+
+[timing.cells.FDPE]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, PRE = 404 }
+paths = { PRE = { Q = [764] } }
+
+[timing.cells.FDPE_1]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243"
+clock_to = { Q = 303 }
+setup = { CE = 109, PRE = 404 }
+paths = { PRE = { Q = [764] } }

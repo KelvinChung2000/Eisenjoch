@@ -3,11 +3,12 @@ mod writer;
 
 use std::sync::Arc;
 
+use crate::cell::Declarations;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::target::TargetCosts;
 use crate::technology::Technology;
 use crate::timing::Boundaries;
-use crate::view::HwModule;
+use crate::view::Design;
 pub(super) use reader::is_within;
 use reader::Logic;
 
@@ -20,7 +21,7 @@ pub(super) struct CoverLuts {
 }
 
 impl Pass for CoverLuts {
-    type Unit<'m> = HwModule<'m>;
+    type Unit<'m> = Design<'m>;
 
     const NAME: &'static str = "cover-luts";
     const SUMMARY: &'static str = "Cover logic with the LUTs of the technology";
@@ -32,17 +33,20 @@ impl Pass for CoverLuts {
         })
     }
 
-    fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
+    fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let library = self.technology.luts();
-        let boundaries = Boundaries::of(&*self.costs, module);
-        let logic = Logic::read(
-            module,
-            &boundaries,
-            self.technology.narrow_arithmetic,
-            library,
-        )?;
-        let cover = logic.network.mapped(library);
-        writer::write(module, &logic, &cover);
+        let declarations = Declarations::of(&design);
+        for module in design.modules() {
+            let boundaries = Boundaries::of(&*self.costs, &self.technology, &declarations, module);
+            let logic = Logic::read(
+                module,
+                &boundaries,
+                self.technology.narrow_arithmetic,
+                library,
+            )?;
+            let cover = logic.network.mapped(library);
+            writer::write(module, &logic, &cover);
+        }
         Ok(())
     }
 }

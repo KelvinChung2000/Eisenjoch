@@ -2,6 +2,7 @@ mod map_file;
 pub(crate) mod memory_library;
 pub(crate) mod multiplier;
 pub(crate) mod template;
+mod timing;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -9,12 +10,14 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 pub(crate) use map_file::{MapFile, ModuleHeader};
+pub(crate) use timing::CellTiming;
 
 use crate::register_type::RegisterType;
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
 use multiplier::MultiplierBlock;
 use template::Template;
+use timing::Timing;
 
 const MANIFEST: &str = "technology.toml";
 
@@ -67,6 +70,8 @@ struct Manifest {
     luts: LutLibrary,
     narrow_arithmetic: NarrowArithmetic,
     carry_chain: CarryChain,
+    #[serde(default)]
+    timing: Timing,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
     #[serde(default)]
@@ -161,6 +166,7 @@ pub struct Technology {
     pub(crate) multiplier: Option<MultiplierBlock>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     pub(crate) carry_chain: CarryChain,
+    timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
 }
 
@@ -207,6 +213,7 @@ impl Technology {
             clock_buffer: manifest.clock_buffer,
             narrow_arithmetic: manifest.narrow_arithmetic,
             carry_chain: manifest.carry_chain,
+            timing: manifest.timing.of_cells(&cells)?,
             luts: manifest.luts,
             cells,
         })
@@ -214,6 +221,11 @@ impl Technology {
 
     pub fn luts(&self) -> &LutLibrary {
         &self.luts
+    }
+
+    /// The delays of a cell. Every path starts and ends at a cell without them.
+    pub(crate) fn timing(&self, cell: &str) -> Option<&CellTiming> {
+        self.timing.get(cell)
     }
 
     /// Whether the cell file gives an attribute to a port. A cell that the file does

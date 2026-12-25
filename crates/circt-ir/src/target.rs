@@ -239,7 +239,11 @@ pub enum LutLibraryError {
     Sizes(usize),
     #[error("The LUT with {0} inputs has no area. Give it at least 1.")]
     NoArea(usize),
-    #[error("The LUT with {0} inputs is smaller or faster than the one with an input less. Give it at least the same area and delay.")]
+    #[error("The LUT with {inputs} inputs has {delays} delays. Give one for each input.")]
+    Delays { inputs: usize, delays: usize },
+    #[error("An input of the LUT with {0} inputs is slower than the input before it. Give the slowest input first.")]
+    SlowInput(usize),
+    #[error("The LUT with {0} inputs is smaller or faster than the one with an input less. Give it at least the same area and delays.")]
     NotMonotonic(usize),
 }
 
@@ -254,8 +258,19 @@ impl TryFrom<Vec<LutCost>> for LutLibrary {
         if costs[0].area == 0 {
             return Err(LutLibraryError::NoArea(1));
         }
-        let shrinks =
-            |pair: &[LutCost]| pair[1].area < pair[0].area || pair[1].delay < pair[0].delay;
+        for (inputs, cost) in (1..).zip(&costs) {
+            let delays = cost.delays.len();
+            if delays != inputs {
+                return Err(LutLibraryError::Delays { inputs, delays });
+            }
+            if !cost.delays.is_sorted_by(|one, next| one >= next) {
+                return Err(LutLibraryError::SlowInput(inputs));
+            }
+        }
+        let shrinks = |pair: &[LutCost]| {
+            let mut delays = pair[0].delays.iter().zip(&pair[1].delays[1..]);
+            pair[1].area < pair[0].area || delays.any(|(fewer, more)| more < fewer)
+        };
         match costs.windows(2).position(shrinks) {
             Some(index) => Err(LutLibraryError::NotMonotonic(index + 2)),
             None => Ok(Self { costs }),
@@ -263,12 +278,22 @@ impl TryFrom<Vec<LutCost>> for LutLibrary {
     }
 }
 
-/// What a LUT of one size costs, with the net in front of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+/// What a LUT of one size costs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LutCost {
     pub area: u32,
-    pub delay: Picoseconds,
+    /// The delay from each input, the slowest first, with the net in front of it.
+    pub delays: Vec<Picoseconds>,
+}
+
+impl LutCost {
+    /// When the output settles, for inputs in the order in which they settle.
+    pub(crate) fn settling(&self, inputs: &[Picoseconds]) -> Picoseconds {
+        let paths = inputs.iter().zip(&self.delays);
+        let paths = paths.map(|(input, delay)| *input + *delay);
+        paths.max().unwrap_or_default()
+    }
 }
 
 impl LutLibrary {
@@ -279,12 +304,14 @@ impl LutLibrary {
         self.costs.len()
     }
 
-    pub(crate) fn cost(&self, inputs: usize) -> LutCost {
-        self.costs[inputs - 1]
+    pub(crate) fn cost(&self, inputs: usize) -> &LutCost {
+        &self.costs[inputs - 1]
     }
 
-    pub(crate) fn largest(&self) -> LutCost {
-        self.cost(self.max_inputs())
+    /// The delay from the fastest input of the largest LUT.
+    pub(crate) fn least_delay(&self) -> Picoseconds {
+        let delays = &self.cost(self.max_inputs()).delays;
+        delays.last().copied().unwrap_or_default()
     }
 
     /// The number of inputs of the largest LUT that costs no more than the smallest.

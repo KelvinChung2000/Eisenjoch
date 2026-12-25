@@ -3,8 +3,10 @@ use crate::target::Picoseconds;
 
 impl Network {
     pub(super) fn slowest(&self) -> Picoseconds {
-        let settled =
-            |root: &Root| self.estimates[root.literal.node().index()].saturating_sub(root.absorbed);
+        let settled = |root: &Root| {
+            root.end
+                .of_path(self.estimates[root.literal.node().index()])
+        };
         self.roots.iter().map(settled).max().unwrap_or_default()
     }
 
@@ -14,7 +16,7 @@ impl Network {
         let mut required = vec![Picoseconds(u64::MAX); self.nodes.len()];
         for root in &self.roots {
             let root_node = &mut required[root.literal.node().index()];
-            *root_node = (*root_node).min(limit + root.absorbed);
+            *root_node = (*root_node).min(root.end.required(limit));
         }
         for id in self.ids().rev() {
             let time = required[id.index()];

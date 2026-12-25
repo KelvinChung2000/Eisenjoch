@@ -1,9 +1,9 @@
 cells = "cells.v"
 luts = [
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
+  { area = 1, delays = [6000] },
+  { area = 1, delays = [6000, 6000] },
+  { area = 1, delays = [6000, 6000, 6000] },
+  { area = 1, delays = [6000, 6000, 6000, 6000] },
 ]
 
 [narrow_arithmetic]
@@ -60,3 +60,47 @@ a = [{}]
 b = [{}]
 c = [{}]
 output = [{ reset = "ACC" }]
+
+[timing]
+net = 3000
+
+[timing.cells.LUT4_HA]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+dedicated = ["Ci"]
+
+[timing.cells.LUT4_HA.paths]
+Ci = { O = [3000], Co = [200] }
+I0 = { O = [3000] }
+I1 = { O = [3000], Co = [1000] }
+I2 = { O = [3000], Co = [1000] }
+I3 = { O = [3000] }
+
+[timing.cells.LUTFF]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+clock_to = { O = 1000 }
+setup = { D = 2500 }
+
+[timing.cells.LUTFF_E]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+clock_to = { O = 1000 }
+setup = { D = 2500, E = 2500 }
+
+[timing.cells.LUTFF_SR]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+clock_to = { O = 1000 }
+setup = { D = 2500, R = 2500 }
+
+[timing.cells.LUTFF_SS]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+clock_to = { O = 1000 }
+setup = { D = 2500, S = 2500 }
+
+[timing.cells.LUTFF_ESR]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+clock_to = { O = 1000 }
+setup = { D = 2500, E = 2500, R = 2500 }
+
+[timing.cells.LUTFF_ESS]
+source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
+clock_to = { O = 1000 }
+setup = { D = 2500, E = 2500, S = 2500 }

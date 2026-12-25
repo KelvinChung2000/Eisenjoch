@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use circt_ir::{Technology, TechnologyError};
 use rstest::rstest;
 
-const LUTS: &str = "[{ area = 1, delay = 1 }, { area = 1, delay = 1 }]";
+const LUTS: &str = "[{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]";
 const ARITHMETIC: &str = "
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
@@ -65,6 +65,31 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "\n`ifdef A",
     "map.v:2: An `ifdef has no"
 )]
+#[case::pin(
+    "timing = { net = 1, cells.BUF = { source = \"\", paths.\"I[a]\".O = [1] } }",
+    "",
+    "`I[a]` is not a pin"
+)]
+#[case::timed_cell(
+    "timing = { net = 1, cells.BUFX = { source = \"\" } }",
+    "",
+    "does not declare `BUFX`"
+)]
+#[case::timed_input(
+    "timing = { net = 1, cells.BUF = { source = \"\", setup.D = 1 } }",
+    "",
+    "`BUF` has no port `D`"
+)]
+#[case::timed_output(
+    "timing = { net = 1, cells.BUF = { source = \"\", paths.I.Q = [1] } }",
+    "",
+    "`BUF` has no port `Q`"
+)]
+#[case::delays_without_source(
+    "timing = { net = 1, cells.BUF = { paths.I.O = [1] } }",
+    "",
+    "missing field `source`"
+)]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
     let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
@@ -80,9 +105,23 @@ fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[cas
 #[case::larger_is_cheaper(&[(1, 10), (2, 10), (1, 10)], "LUT with 3 inputs is smaller or faster")]
 #[case::larger_is_faster(&[(1, 10), (1, 5)], "LUT with 2 inputs is smaller or faster")]
 fn a_lut_library_without_sense_is_an_error(#[case] costs: &[(u32, u32)], #[case] expected: &str) {
-    let entry = |(area, delay)| format!("{{ area = {area}, delay = {delay} }}");
-    let luts: Vec<_> = costs.iter().copied().map(entry).collect();
-    let luts = luts.join(", ");
+    let entry = |(inputs, (area, delay)): (usize, &(u32, u32))| {
+        let delays = vec![delay; inputs];
+        format!("{{ area = {area}, delays = {delays:?} }}")
+    };
+    let luts: Vec<_> = (1..).zip(costs).map(entry).collect();
+    assert_faulty_luts(&luts.join(", "), expected);
+}
+
+#[rstest]
+#[case::too_few("[10]", "LUT with 2 inputs has 1 delays")]
+#[case::fast_input_first("[10, 20]", "input of the LUT with 2 inputs is slower")]
+fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected: &str) {
+    let luts = format!("{{ area = 1, delays = [10] }}, {{ area = 1, delays = {delays} }}");
+    assert_faulty_luts(&luts, expected);
+}
+
+fn assert_faulty_luts(luts: &str, expected: &str) {
     let manifest = format!("cells = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
     let error = load(&manifest, "").unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");

@@ -120,8 +120,10 @@ no change in Rust. The manifest has these entries:
 | Entry | Content |
 | --- | --- |
 | `cells` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
-| `luts` | The `area` and the `delay` in ps of a LUT with 1 input, 2 inputs and so on, up to 8. The delay includes the net in front of the LUT. |
+| `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
+| `carry_chain` | `luts_per_bit`, the LUTs that a bit of a chain takes besides those of its operands. |
+| `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has a delay for each bit of the output, and fewer delays belong to the highest bits. The net is added to each path, but not for an input in `dedicated`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
 | `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
@@ -146,8 +148,10 @@ cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
 ```
 
 `cover-luts` writes one truth table for each LUT and leaves a wider sum or
-comparison as it is. The delays of `fabulous` are placeholders with the 7-series
-value, so use them to compare depths and not to predict a clock frequency.
+comparison as it is. It counts the delays of the mapped cells from `timing`, and a
+cell without an entry has none. The delays of `fabulous` are the placeholders that
+FABulous uses for a fabric without a timing model, so do not predict a clock
+frequency with them.
 
 A design with memories needs these steps before `legalize-registers`:
 

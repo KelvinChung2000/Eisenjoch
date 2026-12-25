@@ -107,7 +107,7 @@ impl<'n> Mapper<'n> {
         }
     }
 
-    fn lut(&self, cut: &Cut) -> LutCost {
+    fn lut(&self, cut: &Cut) -> &'n LutCost {
         self.library.cost(cut.leaves().len())
     }
 
@@ -186,8 +186,13 @@ impl<'n> Mapper<'n> {
     }
 
     fn arrival(&self, cut: &Cut) -> Picoseconds {
-        let arrivals = cut.leaves().iter().map(|leaf| self.arrivals[leaf.index()]);
-        arrivals.fold(Picoseconds(0), Picoseconds::max) + self.lut(cut).delay
+        let mut arrivals = [Picoseconds(0); MAX_INPUTS];
+        let arrivals = &mut arrivals[..cut.leaves().len()];
+        for (arrival, leaf) in arrivals.iter_mut().zip(cut.leaves()) {
+            *arrival = self.arrivals[leaf.index()];
+        }
+        arrivals.sort_unstable();
+        self.lut(cut).settling(arrivals)
     }
 
     fn candidate(&mut self, cut: Cut, goal: Goal) -> Candidate {
@@ -259,7 +264,7 @@ impl<'n> Mapper<'n> {
         for root in self.network.roots() {
             let index = root.literal.node().index();
             self.readers[index] += 1;
-            self.required[index] = self.required[index].min(self.limit + root.absorbed);
+            self.required[index] = self.required[index].min(root.end.required(self.limit));
         }
         for id in self.network.ids().rev() {
             let required = self.required[id.index()];
@@ -277,11 +282,12 @@ impl<'n> Mapper<'n> {
                 Node::Gate(_) if self.readers[id.index()] == 0 => {}
                 Node::Gate(_) => {
                     let cut = *self.cut(id);
-                    let required = required.saturating_sub(self.lut(&cut).delay);
-                    for leaf in cut.leaves() {
+                    let mut leaves = cut.leaves().to_vec();
+                    leaves.sort_by_key(|leaf| self.arrivals[leaf.index()]);
+                    for (leaf, delay) in leaves.iter().zip(&self.lut(&cut).delays) {
                         self.readers[leaf.index()] += 1;
                         let source = &mut self.required[leaf.index()];
-                        *source = (*source).min(required);
+                        *source = (*source).min(required.saturating_sub(*delay));
                     }
                 }
             }
@@ -294,7 +300,7 @@ impl<'n> Mapper<'n> {
     fn slowest(&self) -> Picoseconds {
         let roots = self.network.roots().iter();
         roots
-            .map(|root| self.arrivals[root.literal.node().index()].saturating_sub(root.absorbed))
+            .map(|root| root.end.of_path(self.arrivals[root.literal.node().index()]))
             .max()
             .unwrap_or_default()
     }
@@ -682,8 +688,8 @@ fn sort_inputs(luts: &mut [Lut], mapper: &Mapper<'_>) {
         };
         let mut order: Vec<_> = lut.inputs.iter().copied().zip(0..).collect();
         order.sort_by_key(|(input, _)| arrival(*input));
-        let last = order.last().map(|(input, _)| arrival(*input));
-        arrivals.push(last.unwrap_or_default() + mapper.library.cost(order.len()).delay);
+        let settled: Vec<_> = order.iter().map(|(input, _)| arrival(*input)).collect();
+        arrivals.push(mapper.library.cost(order.len()).settling(&settled));
         let mut functions = vec![TruthTable::FALSE; order.len()];
         for (place, (_, old)) in order.iter().enumerate() {
             functions[*old] = TruthTable::input(place);

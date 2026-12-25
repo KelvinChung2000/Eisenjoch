@@ -8,7 +8,7 @@ use crate::logic::{LeafId, Literal, Network, Origin, Path};
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::{Delay, LutLibrary, NarrowArithmetic, OperandLimit, Picoseconds};
-use crate::timing::{Boundaries, Settling};
+use crate::timing::{Boundaries, CellBit, Settling};
 use crate::view::{HwModule, OpKind, Predicate, Type};
 
 /// One bit of a value.
@@ -62,15 +62,15 @@ impl<'m> Logic<'m> {
                 replaced.push(operation);
                 continue;
             }
-            for (operand, value) in operation.operands().into_iter().enumerate() {
+            let operands = operation.operands().into_iter().enumerate();
+            for ((operand, value), end) in operands.zip(boundaries.ends(operation)) {
                 let Some(Type::Integer { width }) = Type::of(api, value) else {
                     continue;
                 };
-                let absorbed = boundaries.absorbed(operation, operand);
-                let word = elaboration.word(value);
+                let word = elaboration.word(value)?;
                 for index in 0..width {
                     let literal = elaboration.literal(Place { word, index })?;
-                    elaboration.network.add_root(literal, absorbed);
+                    elaboration.network.add_root(literal, end);
                 }
                 readers.push(Reader { operation, operand });
             }
@@ -100,7 +100,7 @@ impl<'m> Logic<'m> {
 /// The part of the delay of a LUT for each level of two-input gates in it.
 fn gate_delay(library: &LutLibrary) -> Picoseconds {
     let levels = (library.max_inputs() as f64).log2();
-    library.largest().delay.scaled(1.0 / levels)
+    library.least_delay().scaled(1.0 / levels)
 }
 
 /// How the bits of a word follow from the bits of its operands.
@@ -192,11 +192,12 @@ pub(in crate::passes) fn is_within(limit: OperandLimit, operation: Operation<'_>
     limit.admits(operands[0].width(operation.api), has_constant)
 }
 
-enum Rule {
+enum Rule<'m> {
     Logic(Function),
     Start(Picoseconds),
     /// Each bit settles after the bit below it.
     Carry(Delay),
+    ByBit(Vec<CellBit<'m>>),
     /// Each bit depends on all bits of all operands. One further bit collects them.
     Block(Picoseconds),
 }
@@ -204,7 +205,7 @@ enum Rule {
 struct Word<'m> {
     value: Value<'m>,
     operation: Option<Operation<'m>>,
-    rule: Rule,
+    rule: Rule<'m>,
     operands: Vec<Value<'m>>,
     /// A value that is not an integer has one bit, which only carries its timing.
     width: u32,
@@ -240,14 +241,15 @@ struct Elaboration<'b, 'c, 'm> {
 }
 
 impl<'m> Elaboration<'_, '_, 'm> {
-    fn word(&mut self, value: Value<'m>) -> WordId {
+    fn word(&mut self, value: Value<'m>) -> Result<WordId, PassFailure> {
         if let Some(id) = self.ids.get(&value) {
-            return *id;
+            return Ok(*id);
         }
         let operation = value.defining_operation(self.api);
         let rule = match operation.and_then(|operation| Function::of(operation, self.narrow)) {
             Some(function) => Rule::Logic(function),
-            None => match self.boundaries.settling(value) {
+            None => match self.boundaries.settling(value)? {
+                Settling::ByBit(bits) => Rule::ByBit(bits),
                 Settling::AfterClock(time) => Rule::Start(time),
                 Settling::AfterOperands(Delay {
                     lowest_bit,
@@ -275,7 +277,7 @@ impl<'m> Elaboration<'_, '_, 'm> {
             first_bit,
         });
         self.ids.insert(value, id);
-        id
+        Ok(id)
     }
 
     fn state(&mut self, Place { word, index }: Place) -> &mut State {
@@ -296,7 +298,7 @@ impl<'m> Elaboration<'_, '_, 'm> {
                 continue;
             }
             *self.state(top) = State::Open;
-            let inputs = self.inputs(top);
+            let inputs = self.inputs(top)?;
             let mut is_ready = true;
             let mut closes_loop = false;
             for input in &inputs {
@@ -361,6 +363,12 @@ impl<'m> Elaboration<'_, '_, 'm> {
                 function.build(&mut self.network, index, &widths, inputs)
             }
             Rule::Start(time) => self.network.leaf(*time, []),
+            Rule::ByBit(bits) => {
+                let CellBit { start, paths } = &bits[index as usize];
+                let paths = inputs.iter().zip(paths);
+                let paths = paths.map(|(input, cell)| path(input, cell.delay));
+                self.network.leaf(*start, paths)
+            }
             Rule::Block(delay) if index == word.width => {
                 let paths = inputs.iter().map(|input| path(input, *delay));
                 self.network.leaf(Picoseconds(0), paths)
@@ -385,9 +393,19 @@ impl<'m> Elaboration<'_, '_, 'm> {
     }
 
     /// The bits that a bit depends on.
-    fn inputs(&mut self, Place { word: id, index }: Place) -> Vec<Place> {
+    fn inputs(&mut self, Place { word: id, index }: Place) -> Result<Vec<Place>, PassFailure> {
+        if let Rule::ByBit(bits) = &self.words[id.0].rule {
+            let paths = bits[index as usize].paths.clone().into_iter();
+            let places = paths.map(|path| {
+                let word = self.word(path.source)?;
+                let index = path.index;
+                Ok(Place { word, index })
+            });
+            return places.collect();
+        }
         let operands = self.words[id.0].operands.clone();
-        let operands: Vec<_> = operands.iter().map(|value| self.word(*value)).collect();
+        let operands = operands.iter().map(|value| self.word(*value));
+        let operands = operands.collect::<Result<Vec<_>, _>>()?;
         let width = |word: WordId| self.words[word.0].width;
         let all = |word: WordId| (0..width(word)).map(move |index| Place { word, index });
         let every = || operands.iter().copied().flat_map(all).collect();
@@ -398,7 +416,8 @@ impl<'m> Elaboration<'_, '_, 'm> {
                 index,
             }]
         };
-        match &self.words[id.0].rule {
+        Ok(match &self.words[id.0].rule {
+            Rule::ByBit(_) => unreachable!("a cell has paths instead of operands"),
             Rule::Start(_) => Vec::new(),
             Rule::Block(_) if index < width(id) => vec![Place {
                 word: id,
@@ -436,7 +455,7 @@ impl<'m> Elaboration<'_, '_, 'm> {
                     let mut index = index;
                     for word in operands.iter().rev() {
                         if index < width(*word) {
-                            return vec![Place { word: *word, index }];
+                            return Ok(vec![Place { word: *word, index }]);
                         }
                         index -= width(*word);
                     }
@@ -445,7 +464,7 @@ impl<'m> Elaboration<'_, '_, 'm> {
                 Function::Replicate => first(index % width(operands[0])),
                 Function::Reverse => first(width(id) - 1 - index),
             },
-        }
+        })
     }
 }
 

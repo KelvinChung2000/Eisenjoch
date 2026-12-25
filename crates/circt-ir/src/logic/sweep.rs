@@ -80,7 +80,7 @@ impl Sweep {
         for root in old.roots() {
             let literal = known[root.literal.node().index()];
             let literal = literal.inverted_if(root.literal.is_inverted());
-            sweep.network.add_root(literal, root.absorbed);
+            sweep.network.add_root(literal, root.end);
         }
         sweep.network.rebuilt(|literal| literal)
     }

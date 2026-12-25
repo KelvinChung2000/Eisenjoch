@@ -5,6 +5,6 @@ mod paths;
 mod slack;
 
 pub(crate) use arrival::{Arrival, ProductDelays};
-pub(crate) use boundary::{Boundaries, Settling};
+pub(crate) use boundary::{Boundaries, CellBit, Settling};
 pub(crate) use paths::{Paths, Slowest};
 pub(crate) use slack::{Addend, Slack};

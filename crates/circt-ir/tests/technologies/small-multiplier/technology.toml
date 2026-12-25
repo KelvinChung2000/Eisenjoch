@@ -1,9 +1,9 @@
 cells = "../ice40/cells.v"
 luts = [
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
-  { area = 1, delay = 480 },
+  { area = 1, delays = [480] },
+  { area = 1, delays = [480, 480] },
+  { area = 1, delays = [480, 480, 480] },
+  { area = 1, delays = [480, 480, 480, 480] },
 ]
 
 [narrow_arithmetic]

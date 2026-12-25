@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use rstest::rstest;
 
-use super::{Cover, Driver, Gate, Literal, Network, Node, NodeId, Path, Signal};
+use super::{Cover, Driver, End, Gate, Literal, Network, Node, NodeId, Path, Signal};
 use crate::target::{LutCost, LutLibrary, Picoseconds};
 
 const LUT_DELAY: u64 = 10;
@@ -13,11 +13,11 @@ fn library(max_inputs: usize) -> LutLibrary {
 }
 
 fn priced(costs: &[(u32, u64)]) -> LutLibrary {
-    let cost = |(area, delay): &(u32, u64)| LutCost {
+    let cost = |(inputs, (area, delay)): (usize, &(u32, u64))| LutCost {
         area: *area,
-        delay: Picoseconds(*delay),
+        delays: vec![Picoseconds(*delay); inputs],
     };
-    LutLibrary::try_from(costs.iter().map(cost).collect::<Vec<_>>()).unwrap()
+    LutLibrary::try_from((1..).zip(costs).map(cost).collect::<Vec<_>>()).unwrap()
 }
 
 fn leaves(network: &mut Network, count: usize) -> Vec<Literal> {
@@ -29,7 +29,7 @@ fn network(inputs: usize, build: impl Fn(&mut Network, &[Literal]) -> Vec<Litera
     let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
     let leaves = leaves(&mut network, inputs);
     for root in build(&mut network, &leaves) {
-        network.add_root(root, Picoseconds(0));
+        network.add_root(root, End::default());
     }
     network
 }
@@ -234,9 +234,33 @@ fn a_late_signal_passes_one_lut(#[case] start: u64, #[case] delay: u64) {
     let root = others
         .iter()
         .fold(late, |chain, input| network.and(chain, *input));
-    network.add_root(root, Picoseconds(0));
+    network.add_root(root, End::default());
     let cover = network.mapped(&library(4));
     assert_eq!(cover.cost.delay, Picoseconds(delay));
+}
+
+#[rstest]
+#[case::one_is_late(&[0, 0, 0, 30], 40)]
+#[case::all_are_early(&[0, 0, 0, 0], 25)]
+#[case::two_are_late(&[0, 0, 30, 30], 45)]
+fn a_late_signal_takes_the_fast_input(#[case] starts: &[u64], #[case] delay: u64) {
+    let costs = (1..=4).map(|inputs| LutCost {
+        area: 1,
+        delays: [25, 20, 15, 10][4 - inputs..]
+            .iter()
+            .copied()
+            .map(Picoseconds)
+            .collect(),
+    });
+    let library = LutLibrary::try_from(costs.collect::<Vec<_>>()).unwrap();
+    let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
+    let leaves = starts
+        .iter()
+        .map(|start| network.leaf(Picoseconds(*start), []));
+    let leaves = leaves.collect();
+    let root = network.all(leaves);
+    network.add_root(root, End::default());
+    assert_eq!(network.mapped(&library).cost.delay, Picoseconds(delay));
 }
 
 #[rstest]
@@ -250,7 +274,7 @@ fn the_inputs_of_a_lut_follow_their_arrival(#[case] starts: &[u64]) {
     let first = network.and(leaves[0], !leaves[1]);
     let second = network.xor(leaves[2], leaves[3]);
     let root = network.or(first, second);
-    network.add_root(root, Picoseconds(0));
+    network.add_root(root, End::default());
     let cover = network.mapped(&library(4));
     let arrivals = cover.luts[0].inputs.iter().map(|input| match input {
         Signal::Leaf(leaf) => starts[leaf.index()],
@@ -261,9 +285,11 @@ fn the_inputs_of_a_lut_follow_their_arrival(#[case] starts: &[u64]) {
 }
 
 #[rstest]
-#[case::into_the_root(0, 100, 100 + LUT_DELAY)]
-#[case::absorbed(30, 100, 70 + LUT_DELAY)]
+#[case::into_the_root(0, 0, 100, 100 + LUT_DELAY)]
+#[case::absorbed(0, 30, 100, 70 + LUT_DELAY)]
+#[case::before_the_clock(20, 0, 100, 120 + LUT_DELAY)]
 fn a_path_outside_the_logic_adds_its_delay(
+    #[case] setup: u64,
     #[case] absorbed: u64,
     #[case] delay: u64,
     #[case] expected: u64,
@@ -277,7 +303,11 @@ fn a_path_outside_the_logic_adds_its_delay(
     let end = network.leaf(Picoseconds(0), [path]);
     let other = network.leaf(Picoseconds(0), []);
     let root = network.and(end, other);
-    network.add_root(root, Picoseconds(absorbed));
+    let end = End {
+        setup: Picoseconds(setup),
+        absorbed: Picoseconds(absorbed),
+    };
+    network.add_root(root, end);
     let cover = network.mapped(&library(4));
     assert_eq!(cover.cost.delay, Picoseconds(expected));
 }

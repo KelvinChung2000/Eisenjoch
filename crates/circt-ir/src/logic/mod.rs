@@ -118,12 +118,32 @@ struct Leaf {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Origin(pub(crate) u32);
 
-/// A signal that something outside the logic reads, which takes `absorbed` off the
-/// path to it.
+/// How the reader of a signal changes the length of the path to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct End {
+    /// The time that the reader needs before its clock edge.
+    pub(crate) setup: Picoseconds,
+    /// The part of the path that the reader takes in.
+    pub(crate) absorbed: Picoseconds,
+}
+
+impl End {
+    /// When a path ends whose signal settles at `time`.
+    fn of_path(self, time: Picoseconds) -> Picoseconds {
+        (time + self.setup).saturating_sub(self.absorbed)
+    }
+
+    /// When the signal has to settle for the path to end at `limit`.
+    fn required(self, limit: Picoseconds) -> Picoseconds {
+        (limit + self.absorbed).saturating_sub(self.setup)
+    }
+}
+
+/// A signal that something outside the logic reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Root {
     pub(crate) literal: Literal,
-    pub(crate) absorbed: Picoseconds,
+    pub(crate) end: End,
 }
 
 /// The logic of a module, bit by bit. Equal gates exist once.
@@ -223,8 +243,8 @@ impl Network {
         self.push(Node::Leaf(leaf)).literal()
     }
 
-    pub(crate) fn add_root(&mut self, literal: Literal, absorbed: Picoseconds) {
-        self.roots.push(Root { literal, absorbed });
+    pub(crate) fn add_root(&mut self, literal: Literal, end: End) {
+        self.roots.push(Root { literal, end });
     }
 
     /// The conjunction, if it is trivial or its gate exists.

@@ -2,35 +2,85 @@ use super::arrival::ProductDelays;
 use super::graph::{multiplications, Function, Graph};
 use super::slack::operand_delays;
 use crate::accumulation::held_product;
+use crate::cell::{Cell, Declarations};
+use crate::ffi::Api;
+use crate::logic::End;
 use crate::operation::{Operation, Value};
+use crate::pass::PassFailure;
 use crate::target::{Delay, Picoseconds, TargetCosts};
+use crate::technology::{CellTiming, Technology};
 use crate::view::HwModule;
 
 /// The timing of the ops that LUTs do not cover. A multiplication uses DSPs if it
 /// can.
 pub(crate) struct Boundaries<'c, 'm> {
     graph: Graph<'c, 'm>,
+    technology: &'c Technology,
+    declarations: &'c Declarations<'m>,
+}
+
+/// When one bit of an output of a cell settles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellBit<'m> {
+    pub(crate) start: Picoseconds,
+    pub(crate) paths: Vec<CellPath<'m>>,
+}
+
+/// A path from one bit of an operand through a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CellPath<'m> {
+    pub(crate) source: Value<'m>,
+    pub(crate) index: u32,
+    pub(crate) delay: Picoseconds,
 }
 
 /// When the result of an op settles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Settling {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Settling<'m> {
     AfterClock(Picoseconds),
     AfterOperands(Delay),
+    /// Each bit has its own paths.
+    ByBit(Vec<CellBit<'m>>),
 }
 
 impl<'c, 'm> Boundaries<'c, 'm> {
-    pub(crate) fn of(costs: &'c dyn TargetCosts, module: HwModule<'m>) -> Self {
+    pub(crate) fn of(
+        costs: &'c dyn TargetCosts,
+        technology: &'c Technology,
+        declarations: &'c Declarations<'m>,
+        module: HwModule<'m>,
+    ) -> Self {
         let products = multiplications(module).map(|operation| operand_delays(costs, operation));
         Self {
             graph: Graph::without_nodes(costs, module, products),
+            technology,
+            declarations,
         }
     }
 
-    /// What a DSP saves on the path into `operand` if it takes in the register that
-    /// reads it.
-    pub(crate) fn absorbed(&self, reader: Operation<'m>, operand: usize) -> Picoseconds {
-        let product = held_product(reader).filter(|_| operand == 0);
+    fn cell(&self, instance: Operation<'m>) -> Option<(Cell<'m>, &'c CellTiming)> {
+        let cell = self.declarations.cell(instance)?;
+        let timing = self.technology.timing(&cell.module)?;
+        Some((cell, timing))
+    }
+
+    /// The end of the paths into each operand of `reader`.
+    pub(crate) fn ends(&self, reader: Operation<'m>) -> Vec<End> {
+        let mut ends = vec![End::default(); reader.operands().len()];
+        if let Some((cell, timing)) = self.cell(reader) {
+            for (end, (port, _)) in ends.iter_mut().zip(&cell.inputs) {
+                end.setup = timing.setup(port);
+            }
+        }
+        if let Some(data) = ends.first_mut() {
+            data.absorbed = self.absorbed(reader);
+        }
+        ends
+    }
+
+    /// What a DSP saves on the path to the data of a register that it takes in.
+    fn absorbed(&self, reader: Operation<'m>) -> Picoseconds {
+        let product = held_product(reader);
         let absorbs = product.is_some_and(|product| {
             let product = self.graph.product(product);
             self.graph.products[product.0].dsps == 1
@@ -42,7 +92,21 @@ impl<'c, 'm> Boundaries<'c, 'm> {
         }
     }
 
-    pub(crate) fn settling(&self, value: Value<'m>) -> Settling {
+    pub(crate) fn settling(&self, value: Value<'m>) -> Result<Settling<'m>, PassFailure> {
+        let source = value.defining_operation(self.graph.api);
+        let cell = source.and_then(|source| Some((source, self.cell(source)?)));
+        Ok(match cell {
+            Some((source, (cell, timing))) => {
+                let mut outputs = source.results().into_iter().zip(&cell.outputs);
+                let output = outputs.find(|(result, _)| *result == value);
+                let (_, (port, width)) = output.expect("the op has the result");
+                Settling::ByBit(cell_bits(self.graph.api, &cell, timing, port, *width)?)
+            }
+            None => self.settling_as_a_word(value),
+        })
+    }
+
+    fn settling_as_a_word(&self, value: Value<'m>) -> Settling<'m> {
         let delays = &self.graph.delays;
         let (function, _) = self.graph.function(value);
         match function {
@@ -69,4 +133,44 @@ impl<'c, 'm> Boundaries<'c, 'm> {
             }
         }
     }
+}
+
+fn cell_bits<'m>(
+    api: &'static Api,
+    cell: &Cell<'m>,
+    timing: &CellTiming,
+    output: &str,
+    width: u32,
+) -> Result<Vec<CellBit<'m>>, PassFailure> {
+    let start = timing.clock_to(output);
+    let paths = Vec::new();
+    let mut bits = vec![CellBit { start, paths }; width as usize];
+    let misfit = |port: &str| PassFailure::TimingWithoutBit {
+        cell: cell.module.clone(),
+        port: port.to_owned(),
+        reference: timing.source.clone(),
+    };
+    for (pin, delays) in timing.paths_to(output) {
+        let mut inputs = cell.inputs.iter();
+        let input = inputs.find(|(port, _)| *port == pin.port);
+        let (_, source) = input.expect("the technology checks the pins of its cells");
+        let input_width = source.width(api);
+        let indices = match pin.bit {
+            Some(index) => index..index + 1,
+            None => 0..input_width,
+        };
+        if indices.end > input_width {
+            return Err(misfit(&pin.port));
+        }
+        let first = bits.len().checked_sub(delays.len());
+        let first = first.ok_or_else(|| misfit(output))?;
+        for (bit, delay) in bits[first..].iter_mut().zip(delays) {
+            bit.paths.extend(indices.clone().map(|index| CellPath {
+                source: *source,
+                index,
+                delay: *delay,
+            }));
+        }
+    }
+    Ok(bits)
 }
