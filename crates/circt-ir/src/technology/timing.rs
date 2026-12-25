@@ -80,7 +80,7 @@ pub(crate) struct CellDelays<'t> {
     cases: Vec<&'t Case>,
 }
 
-/// A port, or one bit of it.
+/// A port, or one bit of it. In a manifest, `*` and `?` can stand for a part of the name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct Pin {
@@ -140,6 +140,8 @@ impl CellEntry {
             setup: self.setup,
             paths: self.paths,
         });
+        let cases = cases.into_iter().map(|case| case.with_ports_of(cell));
+        let mut cases = cases.collect::<Vec<_>>();
         check_names(&cases, &self.dedicated, cell)?;
         for (input, outputs) in cases.iter_mut().flat_map(|case| &mut case.paths) {
             if !self.dedicated.contains(&input.port) {
@@ -176,7 +178,49 @@ fn check_names(
     Ok(())
 }
 
+/// The ports of a cell that `name` stands for, where `*` stands for any text and `?` for
+/// one character. A name without a port stays, for the check behind it.
+fn ports_like(cell: &ModuleHeader, name: &str) -> Vec<String> {
+    let pattern = glob::Pattern::new(name);
+    let ports = cell.ports.iter().map(|port| port.name.clone());
+    let ports = ports.filter(|port| pattern.as_ref().is_ok_and(|pattern| pattern.matches(port)));
+    let ports: Vec<_> = ports.collect();
+    match ports.is_empty() {
+        true => vec![name.to_owned()],
+        false => ports,
+    }
+}
+
+fn with_ports_of<D: Clone>(
+    cell: &ModuleHeader,
+    delays: BTreeMap<String, D>,
+) -> BTreeMap<String, D> {
+    let delays = delays.into_iter().flat_map(|(name, delay)| {
+        let ports = ports_like(cell, &name).into_iter();
+        ports.map(move |port| (port, delay.clone()))
+    });
+    delays.collect()
+}
+
 impl Case {
+    /// The case with a delay for each port that a name stands for.
+    fn with_ports_of(self, cell: &ModuleHeader) -> Self {
+        let paths = self.paths.into_iter().flat_map(|(input, outputs)| {
+            let outputs = with_ports_of(cell, outputs);
+            let ports = ports_like(cell, &input.port).into_iter();
+            ports.map(move |port| {
+                let bit = input.bit;
+                (Pin { port, bit }, outputs.clone())
+            })
+        });
+        Self {
+            when: self.when,
+            clock_to: with_ports_of(cell, self.clock_to),
+            setup: with_ports_of(cell, self.setup),
+            paths: paths.collect(),
+        }
+    }
+
     fn ports(&self) -> impl Iterator<Item = &str> {
         let outputs = self.paths.values().flat_map(BTreeMap::keys);
         let ports = self.clock_to.keys().chain(self.setup.keys()).chain(outputs);
