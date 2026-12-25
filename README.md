@@ -126,12 +126,15 @@ no change in Rust. The manifest has these entries:
 | `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
 | `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
+| `multiplier` | Optional. The multiplier block of a DSP cell: its generic `cell`, the `width` of `a` and `b` and the `part` that one block of a wide product takes, the `signs` (`signed`, `alike` or `separate`) and the `minimum` operand and product width that is worth a block. |
+| `multiplier.registers` | The `start` and `reset` value of its registers and the `stages` at `a`, `b`, `c`, `d`, `pre_sum`, `product` and `output`. Each register names its `enable` and `reset` pin, and registers with the same name share the pin. |
+| `multiplier.pre_adder`, `multiplier.post_adder`, `multiplier.cascade` | Optional. The adder in front of the multiplier, the adder behind it with its `width`, and the `shifts` and the `length` of the cascade between blocks. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
-The passes `map-memories`, `legalize-registers`, `cover-luts`,
+The passes `map-memories`, `map-multipliers`, `legalize-registers`, `cover-luts`,
 `map-truth-tables`, `techmap{map=<name>}`, `insert-pads` and
-`insert-clock-buffers` read it. This maps a design without memories to 7-series cells and writes the JSON netlist of
-Yosys:
+`insert-clock-buffers` read it. This maps a design without memories and products
+to 7-series cells and writes the JSON netlist of Yosys:
 
 ```sh
 luts="hw.module(hw-aggregate-to-comb,convert-comb-to-synth),cse,canonicalize,cover-luts"
@@ -157,6 +160,19 @@ memories="$memories,techmap{map=memories},canonicalize,cse"
 its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
+
+A design with products needs these steps after the memory steps and before
+`legalize-registers`, because a legalised register no longer reaches the block:
+
+```sh
+multipliers="map-multipliers,remove-unused-state,canonicalize,cse"
+multipliers="$multipliers,techmap{map=multipliers},canonicalize,cse"
+```
+
+`map-multipliers` splits a product that is too wide for one block. It packs the
+registers, the adder in front and the sum behind a product into the block where
+the function stays the same and the sum is on time. A product below the `minimum`
+becomes logic.
 
 ## Place and route a FABulous project
 
