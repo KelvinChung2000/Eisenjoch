@@ -110,6 +110,35 @@ cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
   --device=xc7a100t --passes=canonicalize,arith-combine design.mlir
 ```
 
+## Map a design to a technology
+
+A technology is a directory with a `technology.toml`, a Verilog file that declares
+its cells and the map files that turn the generic cells of Yosys into them.
+`crates/circt-ir/technologies` holds `xc7` and `fabulous`. A new technology needs
+no change in Rust. The manifest has these entries:
+
+| Entry | Content |
+| --- | --- |
+| `cells` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
+| `lut_inputs` | The number of inputs of the largest LUT. |
+| `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
+| `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
+| `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
+
+The passes `legalize-registers`, `map-truth-tables`, `techmap{map=<name>}`,
+`insert-pads` and `insert-clock-buffers` read it. This maps a design without
+memories to 7-series cells and writes the JSON netlist of Yosys:
+
+```sh
+luts="convert-comb-to-synth,synth-lower-variadic,synth-lower-word-to-bits"
+luts="hw.module($luts,cse,synth-generic-lut-mapper{max-lut-size=6})"
+passes="canonicalize,cse,legalize-registers,techmap{map=registers},canonicalize,$luts"
+passes="$passes,map-truth-tables,techmap{map=luts},insert-pads,insert-clock-buffers"
+cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
+  --technology=crates/circt-ir/technologies/xc7 "--passes=$passes,canonicalize" \
+  --output=json sha1 benchmark/verilog/sha.v > sha.json
+```
+
 ## Place and route a FABulous project
 
 `eisenjoch` reads a Himbächel chipdb that the FABulous `himbaechel_db` plugin

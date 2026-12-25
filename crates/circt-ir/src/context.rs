@@ -18,7 +18,7 @@ use crate::technology::Technology;
 use crate::view::{
     Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind, Register, ResetKind,
 };
-use crate::{sv_elab, Circt, Error};
+use crate::{json, sv_elab, Circt, Error};
 
 const EXPORT_PIPELINE: &str = "lower-comb,lower-seq-firmem,\
     lower-seq-to-sv{disable-reg-randomization},\
@@ -238,6 +238,12 @@ impl Module<'_> {
             verilog.replace(&marker, &format!("\\{name} "))
         });
         Ok(verilog + &definitions)
+    }
+
+    /// Writes the JSON netlist of Yosys, which `parse_json` of himbaechel-db reads. The
+    /// design may hold only instances and wiring.
+    pub fn export_json(&self) -> Result<String, Error> {
+        json::netlist(&Design::new(self.raw.operation()))
     }
 
     /// The modules that the design defines, without the black boxes that it declares.

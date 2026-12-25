@@ -5,6 +5,7 @@ mod cycle;
 mod estimate;
 mod ffi;
 mod fold;
+mod json;
 mod known_bits;
 mod latch;
 mod lower;
@@ -30,6 +31,7 @@ mod xc7;
 use std::path::{Path, PathBuf};
 
 pub use context::{Context, Module, VerilogSources};
+pub use json::{UnmappedOp, UnmappedOps};
 pub use operation::{Location, Value};
 pub use pass::PassInfo;
 pub use passes::{DEFAULT_PIPELINE, PASSES};
@@ -41,8 +43,8 @@ pub use target::{
 pub use technology::{Technology, TechnologyError};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
-    MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,
-    UnionField, WriteUnderWrite,
+    MemoryWrite, NoSingleTop, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset,
+    ResetKind, Type, UnionField, WriteUnderWrite,
 };
 pub use xc7::{NotXc7, Xc7};
 
@@ -94,6 +96,10 @@ pub enum Error {
     Export(String),
     #[error("{0}")]
     Residue(Residues),
+    #[error("{0}")]
+    Unmapped(UnmappedOps),
+    #[error(transparent)]
+    NoSingleTop(#[from] NoSingleTop),
     #[error(transparent)]
     Technology(#[from] TechnologyError),
 }

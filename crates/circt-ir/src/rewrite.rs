@@ -26,7 +26,11 @@ const NAME_HINT: &str = "sv.namehint";
 const VERILOG_ATTRIBUTES: &str = "sv.attributes";
 const INIT: &str = "init";
 
-impl Operation<'_> {
+impl<'m> Operation<'m> {
+    pub(crate) fn name_hint(self) -> Option<&'m str> {
+        self.string(NAME_HINT)
+    }
+
     /// The value before the first clock edge that [`Rewriter::initialised`] gives a net.
     pub(crate) fn initial_value(self) -> Option<bool> {
         let api = self.api;

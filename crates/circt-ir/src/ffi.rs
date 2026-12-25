@@ -388,7 +388,12 @@ c_api! {
         fn svSVAttributeAttrGetExpression(MlirAttribute) -> MlirStringRef;
         fn svSVAttributeAttrGetName(MlirAttribute) -> MlirStringRef;
     }
+    CIRCTCAPISynth {
+        fn mlirGetDialectHandle__synth__() -> MlirDialectHandle;
+        fn registerSynthPasses();
+    }
     CIRCTCAPIConversion {
+        fn mlirRegisterCIRCTConversionConvertCombToSynth();
         fn mlirRegisterCIRCTConversionLowerFirMem();
         fn mlirRegisterCIRCTConversionLowerSeqToSV();
     }
@@ -427,6 +432,8 @@ impl Api {
             (api.registerHWPasses)();
             (api.registerCombPasses)();
             (api.registerSeqPasses)();
+            (api.registerSynthPasses)();
+            (api.mlirRegisterCIRCTConversionConvertCombToSynth)();
             (api.mlirRegisterCIRCTConversionLowerFirMem)();
             (api.mlirRegisterCIRCTConversionLowerSeqToSV)();
         }
@@ -437,13 +444,14 @@ impl Api {
         Ok(api)
     }
 
-    pub(crate) fn dialects(&self) -> [MlirDialectHandle; 4] {
+    pub(crate) fn dialects(&self) -> [MlirDialectHandle; 5] {
         unsafe {
             [
                 (self.mlirGetDialectHandle__hw__)(),
                 (self.mlirGetDialectHandle__comb__)(),
                 (self.mlirGetDialectHandle__seq__)(),
                 (self.mlirGetDialectHandle__sv__)(),
+                (self.mlirGetDialectHandle__synth__)(),
             ]
         }
     }

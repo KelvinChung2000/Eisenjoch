@@ -690,6 +690,13 @@ impl<'m> Unit<'m> for HwModule<'m> {
     }
 }
 
+/// A design without one module at the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{roots} modules have no parent, and the design needs one top module. Keep only what is under one of them.")]
+pub struct NoSingleTop {
+    pub roots: usize,
+}
+
 /// All hw modules, which refer to each other by name.
 pub(crate) struct Design<'m>(Operation<'m>);
 
@@ -727,14 +734,14 @@ impl<'m> Design<'m> {
     }
 
     /// The one module without a parent.
-    pub(crate) fn top(&self) -> Result<HwModule<'m>, PassFailure> {
+    pub(crate) fn top(&self) -> Result<HwModule<'m>, NoSingleTop> {
         let instantiated: HashSet<_> = self.modules().flat_map(HwModule::instances).collect();
         let modules = self.modules();
         let roots = modules.filter(|module| !instantiated.contains(module.name()));
         let roots: Vec<_> = roots.collect();
         match roots.as_slice() {
             [top] => Ok(*top),
-            _ => Err(PassFailure::NoSingleTop { roots: roots.len() }),
+            _ => Err(NoSingleTop { roots: roots.len() }),
         }
     }
 

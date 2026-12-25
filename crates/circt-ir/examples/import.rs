@@ -7,14 +7,22 @@ use std::sync::Arc;
 use circt_ir::{Circt, Context, Error, TargetCosts, Technology, VerilogSources, DEFAULT_PIPELINE};
 
 const USAGE: &str = "Run `import <circt prefix> <device> [--technology=<directory>] \
-    [--passes=<pipeline>] <top> <files...>`, where the device is `--chipdb=<file>` or \
-    `--device=xc7a100t`. Without `--passes`, the design goes through the default pipeline.";
+    [--passes=<pipeline>] [--output=verilog|json] <top> <files...>`, where the device is \
+    `--chipdb=<file>` or `--device=xc7a100t`. Without `--passes`, the design goes through \
+    the default pipeline. The JSON netlist takes a design that is mapped to cells.";
+
+#[derive(Clone, Copy)]
+enum Output {
+    Verilog,
+    Json,
+}
 
 struct Request<'a> {
     prefix: &'a Path,
     costs: Arc<dyn TargetCosts>,
     technology: Option<&'a Path>,
     pipeline: &'a str,
+    output: Output,
     sources: VerilogSources,
 }
 
@@ -39,6 +47,7 @@ impl<'a> Request<'a> {
             costs: device::costs(device)?,
             technology: None,
             pipeline: DEFAULT_PIPELINE,
+            output: Output::Verilog,
             sources: VerilogSources {
                 files: files.iter().map(Into::into).collect(),
                 top: top.clone(),
@@ -50,6 +59,8 @@ impl<'a> Request<'a> {
                     request.technology = Some(Path::new(directory));
                 }
                 Some(("--passes", pipeline)) => request.pipeline = pipeline,
+                Some(("--output", "verilog")) => request.output = Output::Verilog,
+                Some(("--output", "json")) => request.output = Output::Json,
                 _ => return Err(format!("`{option}` is not an option. {USAGE}")),
             }
         }
@@ -64,7 +75,10 @@ impl<'a> Request<'a> {
         }
         let mut module = context.import_verilog(&self.sources)?;
         eprint!("{}", module.run_passes(self.pipeline)?);
-        module.export_verilog()
+        match self.output {
+            Output::Verilog => module.export_verilog(),
+            Output::Json => module.export_json(),
+        }
     }
 }
 
@@ -73,8 +87,8 @@ fn main() -> ExitCode {
     let result = Request::read(&arguments)
         .and_then(|request| request.run().map_err(|error| error.to_string()));
     match result {
-        Ok(verilog) => {
-            print!("{verilog}");
+        Ok(design) => {
+            print!("{design}");
             ExitCode::SUCCESS
         }
         Err(error) => {
