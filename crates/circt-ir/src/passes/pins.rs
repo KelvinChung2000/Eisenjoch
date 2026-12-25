@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use crate::ffi::Api;
-use crate::view::{HwModule, OpKind};
+use crate::operation::Operation;
+use crate::view::{HwModule, OpKind, Type};
 use crate::wiring::Bit;
 
 /// The condition that a net has the level `active`.
@@ -90,25 +91,60 @@ pub(super) struct Pins<'m> {
     pub(super) data: Data<'m>,
 }
 
+/// Where an op reads a bit.
+#[derive(Clone, Copy)]
+pub(super) struct Reader<'m> {
+    pub(super) operation: Operation<'m>,
+    pub(super) operand: usize,
+    pub(super) index: u32,
+}
+
+struct Readers<'m> {
+    count: usize,
+    last: Reader<'m>,
+}
+
 /// The muxes of a module.
 pub(super) struct Muxes<'m> {
     api: &'static Api,
-    readers: HashMap<Bit<'m>, usize>,
+    readers: HashMap<Bit<'m>, Readers<'m>>,
 }
 
 impl<'m> Muxes<'m> {
     pub(super) fn of(module: HwModule<'m>) -> Self {
         let api = module.operation().api;
-        let mut readers = HashMap::new();
+        let mut readers: HashMap<Bit<'m>, Readers<'m>> = HashMap::new();
         for operation in module.operation().body() {
-            if !Bit::is_wiring(operation) {
-                let operands = operation.operands().into_iter();
-                for bit in operands.flat_map(|operand| Bit::all(api, operand)) {
-                    *readers.entry(bit).or_default() += 1;
+            if Bit::is_wiring(operation) {
+                continue;
+            }
+            for (operand, value) in operation.operands().into_iter().enumerate() {
+                if matches!(Type::of(api, value), Some(Type::Memory { .. })) {
+                    continue;
+                }
+                for (index, bit) in (0..).zip(Bit::all(api, value)) {
+                    let last = Reader {
+                        operation,
+                        operand,
+                        index,
+                    };
+                    let known = readers.entry(bit).or_insert(Readers { count: 0, last });
+                    known.count += 1;
+                    known.last = last;
                 }
             }
         }
         Self { api, readers }
+    }
+
+    pub(super) fn is_read(&self, bit: Bit<'m>) -> bool {
+        self.readers.contains_key(&bit)
+    }
+
+    /// The one place that reads the bit, if there are no others.
+    pub(super) fn sole_reader(&self, bit: Bit<'m>) -> Option<Reader<'m>> {
+        let readers = self.readers.get(&bit)?;
+        (readers.count == 1).then_some(readers.last)
     }
 
     /// Takes in the muxes in front of the data, the outermost one first. A constant
@@ -180,7 +216,7 @@ impl<'m> Muxes<'m> {
             return None;
         }
         let whole = || Some(data.clone());
-        if matches!(data, Data::Bit(bit) if self.readers.get(bit) != Some(&1)) {
+        if matches!(data, Data::Bit(bit) if self.sole_reader(*bit).is_none()) {
             return whole();
         }
         let Some((select, [high, low])) = self.arms(data) else {
@@ -216,7 +252,7 @@ impl<'m> Muxes<'m> {
 
     /// The select of the mux that makes the data, and the arms for a high and a low
     /// select.
-    fn arms(&self, data: &Data<'m>) -> Option<(Literal<'m>, [Data<'m>; 2])> {
+    pub(super) fn arms(&self, data: &Data<'m>) -> Option<(Literal<'m>, [Data<'m>; 2])> {
         let api = self.api;
         let (value, index) = match data {
             Data::Mux { select, high, low } => {

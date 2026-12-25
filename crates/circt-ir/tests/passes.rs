@@ -257,6 +257,46 @@ fn a_techmap_that_cannot_finish_is_an_error(
 }
 
 #[rstest]
+#[case::no_cell_for_two_write_clocks(
+    "map-memories",
+    "0, 1",
+    "%e",
+    "No memory cell of the technology fits `m`"
+)]
+#[case::read_latency("map-memories", "2, 1", "%c", "Memory `m` has a read latency above 1")]
+#[case::write_latency("map-memories", "0, 2", "%c", "a write latency other than 1")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_memory_that_the_pass_cannot_map_is_an_error(
+    #[case] pass: &str,
+    #[case] latencies: &str,
+    #[case] clock: &str,
+    #[case] expected: &str,
+) {
+    let context = context(Some("technologies/fabulous"));
+    let design = format!(
+        "hw.module @top(in %c : !seq.clock, in %e : !seq.clock, in %a : i5, in %d : i4, out q : i4) {{
+           %m = seq.firmem {latencies}, old, port_order : <32 x 4>
+           %0 = seq.firmem.read_port %m[%a], clock %c : <32 x 4>
+           seq.firmem.write_port %m[%a] = %d, clock %c : <32 x 4>
+           seq.firmem.write_port %m[%a] = %d, clock {clock} : <32 x 4>
+           hw.output %0 : i4
+         }}"
+    );
+    let mut module = context.parse(&design).unwrap();
+    let error = module.run_passes(pass).unwrap_err().to_string();
+    assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_technology_without_memories_is_an_error() {
+    let context = context(FAULTY);
+    let mut module = context.parse("hw.module @top() {}").unwrap();
+    let error = module.run_passes("map-memories").unwrap_err().to_string();
+    assert!(error.contains("[memories]"), "{error}");
+}
+
+#[rstest]
 #[case::no_asynchronous_reset(
     "reset async %s, %one",
     "`state` needs a flip-flop with an asynchronous reset to 1, and the technology"

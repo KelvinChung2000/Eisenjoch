@@ -1,16 +1,14 @@
-mod nets;
-mod pins;
 mod plan;
 mod shared;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nets::{single_literal, Nets};
-use pins::{Clause, Condition, Data, Literal, Muxes, Pins};
 use plan::{Demand, Plan, ResetDemand};
 use shared::Shared;
 
+use super::nets::{single_literal, Nets};
+use super::pins::{Clause, Condition, Data, Literal, Muxes, Pins};
 use crate::cell::{Cell, Declarations};
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};

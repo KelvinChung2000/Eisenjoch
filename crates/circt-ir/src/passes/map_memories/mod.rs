@@ -1,0 +1,255 @@
+mod absorb;
+mod cells;
+pub(super) mod logic;
+pub(super) mod model;
+pub(super) mod registers;
+mod search;
+pub(super) mod share;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use num_bigint::BigUint;
+
+use super::nets::Nets;
+use super::pins::Muxes;
+use crate::cell::Declarations;
+use crate::operation::Value;
+use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
+use crate::rewrite::{rewrite_module, Rewriter};
+use crate::technology::{Memories, Technology};
+use crate::view::{Constant, Design, HwModule, OpKind, Register, Reset};
+use crate::wiring::Bit;
+use absorb::Absorber;
+use cells::{Builder, Outputs};
+use logic::Logic;
+use model::{bits_of, MemoryModel, Word, NEVER};
+use search::Search;
+use share::Sharer;
+
+/// Makes the generic memory cells of the technology that cost the least, and takes the
+/// registers behind or in front of a read into them. A memory that costs less in
+/// registers stays as it is.
+#[derive(Clone)]
+pub(super) struct MapMemories {
+    technology: Arc<Technology>,
+}
+
+impl Pass for MapMemories {
+    type Unit<'m> = Design<'m>;
+
+    const NAME: &'static str = "map-memories";
+    const SUMMARY: &'static str = "Map memories to the generic memory cells of the technology";
+
+    fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
+        let technology = setup.technology()?;
+        match technology.memories {
+            Some(_) => Ok(Self { technology }),
+            None => Err(SetupError::NoMemories),
+        }
+    }
+
+    fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
+        let memories = self.technology.memories.as_ref();
+        let memories = memories.expect("the setup checks that there are memory cells");
+        let mut declarations = Declarations::of(&design);
+        for module in design.modules() {
+            rewrite_module(module, |rewriter| {
+                map_module(module, memories, &mut declarations, rewriter)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn map_module<'m>(
+    module: HwModule<'m>,
+    memories: &Memories,
+    declarations: &mut Declarations<'m>,
+    rewriter: &mut Rewriter<'m>,
+) -> Result<(), PassFailure> {
+    let mut nets = Nets::default();
+    let models = MemoryModel::all(module, rewriter, &mut nets)?;
+    if models.is_empty() {
+        return Ok(());
+    }
+    let muxes = Muxes::of(module);
+    let mut logic = Logic::new(rewriter.api());
+    let mut outputs = Outputs::new();
+    let mut mapped = Vec::new();
+    for mut memory in models {
+        Absorber {
+            muxes: &muxes,
+            nets: &mut nets,
+            logic: &mut logic,
+        }
+        .absorb(rewriter, &mut memory);
+        rewriter.insert_before(memory.operation, memory.operation);
+        memory.keep_used(|bit| muxes.is_read(bit));
+        Sharer {
+            nets: &mut nets,
+            logic: &mut logic,
+        }
+        .share(rewriter, &mut memory);
+        if memory.reads.is_empty() || memory.writes.is_empty() {
+            mapped.push(memory);
+            continue;
+        }
+        let mut search = Search {
+            memories,
+            memory: &memory,
+            logic: &mut logic,
+        };
+        let register_cost = search.register_cost();
+        let plan = search.cheapest();
+        if memory.has_one_write_clock()
+            && (plan.as_ref()).is_none_or(|plan| register_cost <= plan.cost)
+        {
+            continue;
+        }
+        let plan = plan.ok_or_else(|| PassFailure::NoMemoryCell {
+            memory: memory.name.clone(),
+        })?;
+        Builder {
+            nets: &mut nets,
+            rewriter,
+            declarations,
+            memory: &memory,
+            plan: &plan,
+        }
+        .build(&mut outputs);
+        mapped.push(memory);
+    }
+    replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &mapped);
+    Ok(())
+}
+
+/// Puts the new bits in the place of the old ones, and removes the mapped memories. A
+/// register of which some bits remain becomes narrower.
+pub(super) fn replace_outputs<'m>(
+    module: HwModule<'m>,
+    rewriter: &mut Rewriter<'m>,
+    nets: &mut Nets<'m>,
+    muxes: &Muxes<'m>,
+    outputs: &Outputs<'m>,
+    mapped: &[MemoryModel<'m>],
+) {
+    let values: HashSet<_> = (outputs.keys())
+        .filter_map(|bit| match bit {
+            Bit::Signal { value, .. } => Some(*value),
+            Bit::Constant(_) => None,
+        })
+        .collect();
+    let mut words = Vec::new();
+    for operation in module.operation().body() {
+        let Some(OpKind::Register(register)) = OpKind::read(operation) else {
+            continue;
+        };
+        let result = operation.results()[0];
+        if values.contains(&result) {
+            rewriter.insert_before(operation, operation);
+            let word = remaining(rewriter, nets, muxes, outputs, &register, result);
+            words.push((operation, word));
+        }
+    }
+    let ports = mapped.iter().flat_map(|memory| &memory.ports);
+    for port in ports.clone() {
+        if let [result] = port.results()[..] {
+            rewriter.insert_before(*port, *port);
+            let bits = bits_of(result, result.width(rewriter.api()) as usize);
+            let word: Word<'m> = (bits.iter())
+                .map(|bit| outputs.get(bit).copied().unwrap_or(NEVER))
+                .collect();
+            words.push((*port, nets.word(rewriter, &word)));
+        }
+    }
+    let writes: Vec<_> = ports.filter(|port| port.results().is_empty()).collect();
+    for (operation, word) in words {
+        unsafe { rewriter.replace(operation, word) };
+    }
+    for write in writes {
+        unsafe { rewriter.erase(*write) };
+    }
+    for memory in mapped {
+        unsafe { rewriter.erase(memory.operation) };
+    }
+    erase_address_registers(rewriter, mapped);
+}
+
+/// Erases the address registers without a use, since the cells hold the address now.
+fn erase_address_registers<'m>(rewriter: &mut Rewriter<'m>, mapped: &[MemoryModel<'m>]) {
+    let reads = mapped.iter().flat_map(|memory| &memory.reads);
+    let addresses = reads.filter_map(|read| read.asynchronous.as_ref());
+    let values: HashSet<_> = addresses
+        .flat_map(|read| &read.address)
+        .filter_map(|bit| match bit {
+            Bit::Signal { value, .. } => Some(*value),
+            Bit::Constant(_) => None,
+        })
+        .collect();
+    let api = rewriter.api();
+    for value in values {
+        let Some(operation) = value.defining_operation(api) else {
+            continue;
+        };
+        let is_register = matches!(OpKind::read(operation), Some(OpKind::Register(_)));
+        if is_register && value.users(api).next().is_none() {
+            unsafe { rewriter.erase(operation) };
+        }
+    }
+}
+
+/// The new bits of a register, and a register for those of the others that have a use.
+fn remaining<'m>(
+    rewriter: &Rewriter<'m>,
+    nets: &mut Nets<'m>,
+    muxes: &Muxes<'m>,
+    outputs: &Outputs<'m>,
+    register: &Register<'m>,
+    result: Value<'m>,
+) -> Value<'m> {
+    let api = rewriter.api();
+    let bits = bits_of(result, result.width(api) as usize);
+    let is_kept = |bit: &Bit<'m>| !outputs.contains_key(bit) && muxes.is_read(*bit);
+    let kept: Vec<u32> = (0..)
+        .zip(&bits)
+        .filter(|(_, bit)| is_kept(bit))
+        .map(|(at, _)| at)
+        .collect();
+    let narrow = |nets: &mut Nets<'m>, word: Value<'m>| {
+        let word: Word<'m> = kept.iter().map(|at| Bit::of(api, word, *at)).collect();
+        nets.word(rewriter, &word)
+    };
+    let mut held = Vec::new().into_iter();
+    if !kept.is_empty() {
+        let register = Register {
+            next: narrow(nets, register.next),
+            reset: register.reset.map(|reset| Reset {
+                value: narrow(nets, reset.value),
+                ..reset
+            }),
+            preset: register.preset.as_ref().map(|preset| {
+                let source = preset.value();
+                let mut value = BigUint::ZERO;
+                for (to, from) in (0..).zip(&kept) {
+                    value.set_bit(to, source.bit((*from).into()));
+                }
+                Constant::new(kept.len() as u32, &value)
+            }),
+            ..register.clone()
+        };
+        held = bits_of(
+            rewriter.register(register.name.unwrap_or_default(), &register),
+            kept.len(),
+        )
+        .into_iter();
+    }
+    let word: Word<'m> = (bits.iter())
+        .map(|bit| match outputs.get(bit) {
+            Some(new) => *new,
+            None if is_kept(bit) => held.next().expect("every kept bit has a register"),
+            None => NEVER,
+        })
+        .collect();
+    nets.word(rewriter, &word)
+}

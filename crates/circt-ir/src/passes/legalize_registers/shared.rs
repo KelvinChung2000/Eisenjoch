@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use super::pins::{Clause, Condition, Data, Literal};
 use super::{StoragePins, StorageWord};
+use crate::passes::pins::{Clause, Condition, Data, Literal};
 use crate::wiring::Bit;
 
 /// The bits that need no cell of their own.

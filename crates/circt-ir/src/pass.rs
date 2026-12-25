@@ -74,6 +74,8 @@ pub(crate) struct Target {
 pub(crate) enum SetupError {
     #[error("The pass needs a technology. Give the context one with `with_technology`.")]
     NoTechnology,
+    #[error("The technology has no memory cells. Add `[memories]` to its manifest, or run `map-memories-to-registers` alone.")]
+    NoMemories,
     #[error("The pass needs the option `{0}`. Write it as `{{{0}=<value>}}` after the name.")]
     MissingOption(&'static str),
     #[error("The pass has no option `{0}`. Remove it.")]
@@ -108,6 +110,10 @@ pub(crate) enum PassFailure {
     Elaboration(Box<Error>),
     #[error("`{register}` needs {demand}, and the technology has no register type for it. Change the reset or the initial value.")]
     NoRegisterType { register: String, demand: String },
+    #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
+    MemoryLatency { memory: String },
+    #[error("No memory cell of the technology fits `{memory}`, and registers cannot take writes from several clocks. Write it from one clock.")]
+    NoMemoryCell { memory: String },
     #[error("Wire `{wire}` of template `{template}` depends on an input of the cell. Compute it from the parameters.")]
     VariableVerdict { template: String, wire: String },
     #[error("The templates for `{cell}` lead to new cells without end. Give the recursion in the map file an end.")]

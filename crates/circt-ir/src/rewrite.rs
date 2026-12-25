@@ -15,7 +15,7 @@ use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::TargetCosts;
 use crate::timing::Slack;
-use crate::view::{HwModule, Predicate, Type};
+use crate::view::{HwModule, Predicate, Register, ResetKind, Type};
 use crate::wiring::Bit;
 
 /// A chain of registers takes several iterations, one after the other.
@@ -503,6 +503,30 @@ impl<'m> Rewriter<'m> {
             .chain(preset.map(|preset| ("preset", preset)))
             .collect();
         self.create("seq.firreg", &operands, &[ty], &attributes)
+    }
+
+    /// A `seq.firreg` with the pins of `register`. The reset outranks the enable.
+    pub(crate) fn register(&self, name: &str, register: &Register<'m>) -> Value<'m> {
+        let Register { next, clock, .. } = *register;
+        let ty = next.raw_type(self.api);
+        let mut operands = vec![next, clock];
+        let mut attributes = vec![("name", self.string(name))];
+        if let Some(reset) = &register.reset {
+            operands.extend([reset.signal, reset.value]);
+            if reset.kind == ResetKind::Asynchronous {
+                let unit = unsafe { (self.api.mlirUnitAttrGet)(self.context) };
+                attributes.push(("isAsync", unit));
+            }
+        }
+        if let Some(preset) = &register.preset {
+            attributes.push(("preset", self.wide_integer(preset.width, &preset.value())));
+        }
+        let operation = self.create("seq.firreg", &operands, &[ty], &attributes);
+        let held = operation.results()[0];
+        if let Some(enable) = register.enable {
+            operation.set_operand(0, self.mux(enable, next, held));
+        }
+        held
     }
 
     pub(crate) fn add(&self, values: &[Value<'m>]) -> Value<'m> {
