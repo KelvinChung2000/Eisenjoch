@@ -19,6 +19,10 @@ const NETLIST: &str = r#"{
 #[test]
 #[ignore = "requires NEXTPNR_BUILD with the bridge, the executable and the example chip database"]
 fn matches_upstream_cli() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only this test reads the variable"
+    )]
     let build = PathBuf::from(std::env::var_os("NEXTPNR_BUILD").expect("set NEXTPNR_BUILD"));
     let library = build.join("libeisenjoch-nextpnr.so");
     let bridge = unsafe { Nextpnr::load(&library) }.unwrap();

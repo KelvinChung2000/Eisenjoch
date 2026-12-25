@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{c_char, c_int, CStr, CString, NulError};
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -54,8 +54,11 @@ pub enum Error {
         symbol: &'static str,
         source: libloading::Error,
     },
-    #[error("{0} contains a NUL byte")]
-    InvalidString(&'static str),
+    #[error("{field} contains a NUL byte")]
+    InvalidString {
+        field: &'static str,
+        source: NulError,
+    },
     #[error("upstream nextpnr failed: {0}")]
     Nextpnr(String),
     #[error("cannot write nextpnr output {path:?}: {source}")]
@@ -127,9 +130,9 @@ impl Nextpnr {
     /// The chip database must be valid for the device and the loaded nextpnr
     /// revision. Its contents must remain immutable for the duration of the call.
     pub unsafe fn run(&self, request: &Request<'_>) -> Result<(), Error> {
-        let device = CString::new(request.device).map_err(|_| Error::InvalidString("device"))?;
-        let chipdb = path_to_c_string(request.chipdb, "chipdb path")?;
-        let input = path_to_c_string(request.input, "input path")?;
+        let device = c_string(request.device, "device")?;
+        let chipdb = c_string(request.chipdb.as_os_str().as_encoded_bytes(), "chipdb path")?;
+        let input = c_string(request.input.as_os_str().as_encoded_bytes(), "input path")?;
         let output_error = |source| Error::Output {
             path: request.output.to_owned(),
             source,
@@ -139,7 +142,10 @@ impl Nextpnr {
             _ => Path::new("."),
         };
         let temporary = NamedTempFile::new_in(output_dir).map_err(output_error)?;
-        let output = path_to_c_string(temporary.path(), "temporary output path")?;
+        let output = c_string(
+            temporary.path().as_os_str().as_encoded_bytes(),
+            "temporary output path",
+        )?;
         let placer = match request.placer {
             Some(Placer::Heap) => c"heap".as_ptr(),
             Some(Placer::Sa) => c"sa".as_ptr(),
@@ -160,12 +166,7 @@ impl Nextpnr {
             seed: request.seed,
             stop_after: request.stop_after,
         };
-        let mut error = [0u8; 4096];
-        let status =
-            unsafe { (self.run)(&raw const native, error.as_mut_ptr().cast(), error.len()) };
-        if status != 0 {
-            return Err(diagnostic(&error));
-        }
+        diagnosed(|error, capacity| unsafe { (self.run)(&raw const native, error, capacity) })?;
         temporary
             .persist(request.output)
             .map_err(|failure| output_error(failure.error))?;
@@ -187,31 +188,32 @@ impl Nextpnr {
                 symbol: SUMMARY_SYMBOL,
                 source,
             })?;
-        let device = CString::new(device).map_err(|_| Error::InvalidString("device"))?;
-        let chipdb = path_to_c_string(chipdb, "chipdb path")?;
+        let device = c_string(device, "device")?;
+        let chipdb = c_string(chipdb.as_os_str().as_encoded_bytes(), "chipdb path")?;
         let mut summary = ChipdbSummary::default();
-        let mut error = [0u8; 4096];
-        let status = unsafe {
+        diagnosed(|error, capacity| unsafe {
             summarise(
                 device.as_ptr(),
                 chipdb.as_ptr(),
                 &raw mut summary,
-                error.as_mut_ptr().cast(),
-                error.len(),
+                error,
+                capacity,
             )
-        };
-        if status != 0 {
-            return Err(diagnostic(&error));
-        }
+        })?;
         Ok(summary)
     }
 }
 
-fn diagnostic(error: &[u8]) -> Error {
-    let message = CStr::from_bytes_until_nul(error).expect("bridge must terminate its diagnostic");
-    Error::Nextpnr(message.to_string_lossy().trim().to_owned())
+/// Runs a bridge entry point, which writes its diagnostic to a buffer of the given capacity.
+fn diagnosed(call: impl FnOnce(*mut c_char, usize) -> c_int) -> Result<(), Error> {
+    let mut error = [0u8; 4096];
+    if call(error.as_mut_ptr().cast(), error.len()) == 0 {
+        return Ok(());
+    }
+    let message = CStr::from_bytes_until_nul(&error).expect("bridge must terminate its diagnostic");
+    Err(Error::Nextpnr(message.to_string_lossy().trim().to_owned()))
 }
 
-fn path_to_c_string(path: &Path, field: &'static str) -> Result<CString, Error> {
-    CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| Error::InvalidString(field))
+fn c_string(text: impl Into<Vec<u8>>, field: &'static str) -> Result<CString, Error> {
+    CString::new(text).map_err(|source| Error::InvalidString { field, source })
 }

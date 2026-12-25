@@ -5,7 +5,7 @@ use eisenjoch_db::chipdb::{parse_constids_inc, ChipDb};
 use nextpnr_upstream::{ChipdbSummary, Nextpnr};
 
 fn rust_summary(db: &ChipDb) -> ChipdbSummary {
-    let count = |n: usize| u64::try_from(n).unwrap();
+    let count = |n: usize| u64::try_from(n).expect("a count fits u64");
     ChipdbSummary {
         version: db.chip_db_version(),
         width: db.width(),
@@ -23,6 +23,10 @@ fn rust_summary(db: &ChipDb) -> ChipdbSummary {
 #[test]
 #[ignore = "requires NEXTPNR_BUILD with the bridge and the example chip database"]
 fn rust_loader_reads_what_upstream_reads() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only this test reads the variable"
+    )]
     let build = PathBuf::from(std::env::var_os("NEXTPNR_BUILD").expect("set NEXTPNR_BUILD"));
     let bridge = unsafe { Nextpnr::load(&build.join("libeisenjoch-nextpnr.so")) }.unwrap();
     let chipdb = build.join("share/himbaechel/example/chipdb-example.bin");
