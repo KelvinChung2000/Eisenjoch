@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::cut::Cut;
+use super::cut::{Cut, Signatures};
 use super::recipe::{Cookbook, Function, Join, Plan, PlanId, Term, INPUTS};
 use super::{Gate, Literal, Network, Node, NodeId};
 use crate::target::Picoseconds;
@@ -36,8 +36,8 @@ pub(super) struct Resynthesis {
     /// The place in `cuts` of the cuts of each node, if it has them yet.
     cuts_of: Vec<Option<Range<usize>>>,
     tables: Tables,
-    /// The nodes that a claim or a release still has to visit.
-    pending: Vec<(NodeId, u32)>,
+    /// The readers that the last claim or release added or removed.
+    changes: Vec<(NodeId, u32)>,
 }
 
 /// The functions of the nodes in one cone.
@@ -111,7 +111,7 @@ impl Resynthesis {
                 known: 0,
                 pending: Vec::new(),
             },
-            pending: Vec::new(),
+            changes: Vec::new(),
         }
     }
 
@@ -181,36 +181,39 @@ impl Resynthesis {
         Some(inputs.map(|input| self.resolve(input.literal()).node()))
     }
 
-    /// Adds `count` readers. Returns the gates that this brings back to life.
-    fn claim(&mut self, id: NodeId, count: u32) -> u32 {
-        let mut gates = 0;
-        self.pending.push((id, count));
-        while let Some((id, count)) = self.pending.pop() {
+    /// Adds readers to the nodes, and to what this brings back to life.
+    fn claim(&mut self, nodes: impl IntoIterator<Item = (NodeId, u32)>) {
+        self.changes.clear();
+        self.changes.extend(nodes);
+        let mut place = 0;
+        while let Some((id, count)) = self.changes.get(place).copied() {
             let readers = &mut self.readers[id.index()];
             *readers += count;
             if *readers == count {
-                if let Some(inputs) = self.inputs(id) {
-                    gates += 1;
-                    self.pending.extend(inputs.map(|input| (input, 1)));
-                }
+                let inputs = self.inputs(id).into_iter().flatten();
+                self.changes.extend(inputs.map(|input| (input, 1)));
             }
+            place += 1;
         }
-        gates
     }
 
-    /// Removes `count` readers. Returns the gates that die.
+    /// Removes readers of a node, and of what this leaves without a reader. Returns the
+    /// gates that die.
     fn release(&mut self, id: NodeId, count: u32) -> u32 {
+        self.changes.clear();
+        self.changes.push((id, count));
+        let mut place = 0;
         let mut gates = 0;
-        self.pending.push((id, count));
-        while let Some((id, count)) = self.pending.pop() {
+        while let Some((id, count)) = self.changes.get(place).copied() {
             let readers = &mut self.readers[id.index()];
             *readers -= count;
             if *readers == 0 {
                 if let Some(inputs) = self.inputs(id) {
                     gates += 1;
-                    self.pending.extend(inputs.map(|input| (input, 1)));
+                    self.changes.extend(inputs.map(|input| (input, 1)));
                 }
             }
+            place += 1;
         }
         gates
     }
@@ -221,7 +224,7 @@ impl Resynthesis {
             return;
         }
         let readers = self.readers[old.index()];
-        self.claim(new.node(), readers);
+        self.claim([(new.node(), readers)]);
         self.release(old, readers);
         self.replacements[old.index()] = Some(new);
     }
@@ -233,20 +236,26 @@ impl Resynthesis {
         let mut kept: Vec<Cut> = Vec::with_capacity(CUTS_FOR_EACH_NODE + 1);
         if let Some(inputs) = self.inputs(id) {
             let [left, right] = inputs.map(|input| self.cuts_of(input));
+            let right = &self.cuts[right];
+            let signatures = Signatures::of(right.iter());
+            let max_leaves = |kept: &[Cut]| match kept.get(CUTS_FOR_EACH_NODE - 1) {
+                Some(last) => last.size() - 1,
+                None => INPUTS,
+            };
             for one in &self.cuts[left] {
-                for other in &self.cuts[right.clone()] {
-                    let max_leaves = match kept.last() {
-                        Some(last) if kept.len() == CUTS_FOR_EACH_NODE => last.size() - 1,
-                        _ => INPUTS,
-                    };
+                for other in signatures.partners(one, max_leaves(&kept)) {
+                    let (other, max_leaves) = (&right[other], max_leaves(&kept));
                     let Some(cut) = one.union(other, max_leaves) else {
                         continue;
                     };
-                    if kept.iter().any(|old| old.is_within(&cut)) {
+                    let place = kept.partition_point(|old| old.size() <= cut.size());
+                    let (smaller, larger) = kept.split_at(place);
+                    if smaller.iter().any(|old| old.is_within(&cut)) {
                         continue;
                     }
-                    kept.retain(|old| !cut.is_within(old));
-                    let place = kept.partition_point(|old| old.size() <= cut.size());
+                    if larger.iter().any(|old| cut.is_within(old)) {
+                        kept.retain(|old| !cut.is_within(old));
+                    }
                     kept.insert(place, cut);
                     kept.truncate(CUTS_FOR_EACH_NODE);
                 }
@@ -268,6 +277,7 @@ impl Resynthesis {
         };
         let mut best: Option<Improvement> = None;
         let mut places = Vec::new();
+        let mut claimed = Vec::new();
         for cut in self.cuts_of(id) {
             let cut = self.cuts[cut];
             if cut.leaves() == [id] {
@@ -277,11 +287,9 @@ impl Resynthesis {
                 continue;
             };
             let Term { function, inverted } = function.term();
-            for leaf in cut.leaves() {
-                self.claim(*leaf, 1);
-            }
-            let readers = self.readers[id.index()];
-            let freed = self.release(id, readers);
+            self.claim(cut.leaves().iter().map(|leaf| (*leaf, 1)));
+            std::mem::swap(&mut self.changes, &mut claimed);
+            let freed = self.release(id, self.readers[id.index()]);
             self.start_plans(&cut, &mut places);
             for plan in cookbook.choices(function) {
                 let budget = match goal {
@@ -314,9 +322,11 @@ impl Resynthesis {
                     });
                 }
             }
-            self.claim(id, readers);
-            for leaf in cut.leaves() {
-                self.release(*leaf, 1);
+            for (id, count) in &self.changes {
+                self.readers[id.index()] += count;
+            }
+            for (id, count) in &claimed {
+                self.readers[id.index()] -= count;
             }
         }
         if let Some(best) = best {

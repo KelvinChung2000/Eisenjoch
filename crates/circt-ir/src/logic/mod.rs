@@ -10,6 +10,7 @@ mod tests;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::hash::{Hash, Hasher};
 use std::ops::{Not, Range};
 
 use rustc_hash::FxHashMap;
@@ -67,10 +68,20 @@ impl Not for Literal {
 
 /// A function of two signals. The inputs are in ascending order. A complement in
 /// front of an XOR moves behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gate {
     And([Literal; 2]),
     Xor([NodeId; 2]),
+}
+
+impl Hash for Gate {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let [low, high] = match self {
+            Self::And(inputs) => inputs.map(|input| input.0),
+            Self::Xor(inputs) => inputs.map(|input| input.0),
+        };
+        state.write_u64(u64::from(low) << 32 | u64::from(high));
+    }
 }
 
 impl Gate {

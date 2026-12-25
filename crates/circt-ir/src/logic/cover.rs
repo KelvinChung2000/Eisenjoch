@@ -1,9 +1,10 @@
-use std::collections::HashMap;
 use std::ops::{BitAnd, BitXor};
 
-use super::cut::Cut;
+use rustc_hash::FxHashMap;
+
+use super::cut::{Cut, Signatures};
 use super::{Gate, LeafId, Network, Node, NodeId, Origin};
-use crate::target::{LutCost, LutLibrary, Picoseconds};
+use crate::target::{LutLibrary, Picoseconds};
 
 const MAX_INPUTS: usize = LutLibrary::MAX_INPUTS;
 /// The cuts that a node offers to its readers.
@@ -22,6 +23,13 @@ struct Candidate {
     edges: f32,
 }
 
+impl Candidate {
+    /// Orders candidates by their area and then by their connections. Neither is negative.
+    fn area_bits(&self) -> u64 {
+        u64::from(self.area.to_bits()) << 32 | u64::from(self.edges.to_bits())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Goal {
     Delay,
@@ -32,11 +40,10 @@ enum Goal {
 }
 
 impl Goal {
+    /// Whether `one` comes before `other`. A cut always comes before the cuts that hold
+    /// all of its leaves.
     fn prefers(self, one: &Candidate, other: &Candidate) -> bool {
-        let area = one
-            .area
-            .total_cmp(&other.area)
-            .then(one.edges.total_cmp(&other.edges));
+        let area = one.area_bits().cmp(&other.area_bits());
         let time = one.arrival.cmp(&other.arrival);
         let order = match self {
             Self::Delay => time.then(area),
@@ -44,17 +51,101 @@ impl Goal {
         };
         order.then(one.cut.size().cmp(&other.cut.size())).is_lt()
     }
+
+    /// Whether each cut that holds the leaves of `part` comes after `other`.
+    fn excludes(self, part: &Candidate, other: &Candidate) -> bool {
+        match self {
+            Self::Delay => part.arrival > other.arrival,
+            Self::Flow => part.area > other.area,
+            Self::ExactArea => false,
+        }
+    }
+}
+
+/// The LUTs of the present cover.
+struct Luts<'n> {
+    library: &'n LutLibrary,
+    /// The best cut of each gate.
+    cuts: Vec<Option<Cut>>,
+    /// The LUTs and roots that read each node.
+    readers: Vec<u32>,
+    /// The nodes whose LUTs a claim or a release takes along.
+    cone: Vec<NodeId>,
+}
+
+impl Luts<'_> {
+    /// Adds a LUT with this cut to the cover, and what only it reads. Returns the area
+    /// and the connections that this adds.
+    fn claim(&mut self, cut: &Cut) -> (u32, usize) {
+        self.cone.clear();
+        let mut visited = 0;
+        let mut next = Some(cut);
+        let (mut area, mut edges) = (0, 0);
+        while let Some(cut) = next {
+            area += self.library.cost(cut.size()).area;
+            edges += cut.size();
+            for leaf in cut.leaves() {
+                let readers = &mut self.readers[leaf.index()];
+                *readers += 1;
+                if *readers == 1 && self.cuts[leaf.index()].is_some() {
+                    self.cone.push(*leaf);
+                }
+            }
+            next = self
+                .cone
+                .get(visited)
+                .and_then(|id| self.cuts[id.index()].as_ref());
+            visited += 1;
+        }
+        (area, edges)
+    }
+
+    /// Takes a LUT with this cut out of the cover, and what only it reads.
+    fn release(&mut self, cut: &Cut) {
+        self.cone.clear();
+        let mut visited = 0;
+        let mut next = Some(cut);
+        while let Some(cut) = next {
+            for leaf in cut.leaves() {
+                let readers = &mut self.readers[leaf.index()];
+                *readers -= 1;
+                if *readers == 0 && self.cuts[leaf.index()].is_some() {
+                    self.cone.push(*leaf);
+                }
+            }
+            next = self
+                .cone
+                .get(visited)
+                .and_then(|id| self.cuts[id.index()].as_ref());
+            visited += 1;
+        }
+    }
+
+    /// The area and the connections that a claim of this cut would add.
+    fn cost(&mut self, cut: &Cut) -> (u32, usize) {
+        let cost = self.claim(cut);
+        let cone = self.cone.iter();
+        let taken = cone.filter_map(|id| self.cuts[id.index()].as_ref());
+        for cut in taken.chain([cut]) {
+            for leaf in cut.leaves() {
+                self.readers[leaf.index()] -= 1;
+            }
+        }
+        cost
+    }
 }
 
 struct Mapper<'n> {
     network: &'n Network,
     library: &'n LutLibrary,
-    /// The candidates of each gate, the best one first.
-    candidates: Vec<Vec<Candidate>>,
+    /// The candidates that each node offers to its readers, the best one first and the
+    /// node itself last.
+    offers: Vec<Vec<Candidate>>,
+    luts: Luts<'n>,
     arrivals: Vec<Picoseconds>,
     required: Vec<Picoseconds>,
-    /// The LUTs and roots that read each node in the present cover.
-    readers: Vec<u32>,
+    /// The part of the area and of the connections of each cone that one reader takes.
+    shares: Vec<(f32, f32)>,
     /// The number of readers that the area flow expects.
     expected_readers: Vec<f32>,
     is_used: Vec<bool>,
@@ -68,10 +159,16 @@ impl<'n> Mapper<'n> {
         let mut mapper = Self {
             network,
             library,
-            candidates: vec![Vec::new(); count],
+            offers: vec![Vec::new(); count],
+            luts: Luts {
+                library,
+                cuts: vec![None; count],
+                readers: vec![0; count],
+                cone: Vec::new(),
+            },
             arrivals: vec![Picoseconds(0); count],
             required: vec![NEVER; count],
-            readers: vec![0; count],
+            shares: vec![(0.0, 0.0); count],
             expected_readers: vec![0.0; count],
             is_used: vec![false; count],
             limit: Picoseconds(0),
@@ -107,27 +204,35 @@ impl<'n> Mapper<'n> {
         }
     }
 
-    fn lut(&self, cut: &Cut) -> &'n LutCost {
-        self.library.cost(cut.leaves().len())
-    }
-
     fn cut(&self, id: NodeId) -> &Cut {
-        &self.candidates[id.index()][0].cut
+        let cut = self.luts.cuts[id.index()].as_ref();
+        cut.expect("each gate that the roots need has a cut")
     }
 
     fn run(&mut self, goal: Goal) {
+        let mut kept = Vec::with_capacity(CUTS_FOR_EACH_NODE + 1);
         for id in self.network.ids() {
             if !self.is_used[id.index()] {
                 continue;
             }
+            kept.clear();
             match self.network.node(id) {
                 Node::Constant => {}
                 Node::Leaf(leaf) => {
                     let arrivals = |source: NodeId| self.arrivals[source.index()];
                     self.arrivals[id.index()] = self.network.settling(*leaf, arrivals);
                 }
-                Node::Gate(gate) => self.choose(id, *gate, goal),
+                Node::Gate(gate) => {
+                    self.choose(id, *gate, goal, &mut kept);
+                    let best = kept[0];
+                    let readers = self.expected_readers[id.index()].max(1.0);
+                    self.arrivals[id.index()] = best.arrival;
+                    self.shares[id.index()] = (best.area / readers, best.edges / readers);
+                    self.luts.cuts[id.index()] = Some(best.cut);
+                }
             }
+            kept.push(self.candidate(Cut::of(id), goal));
+            self.offers[id.index()].clone_from(&kept);
         }
         if goal == Goal::Delay {
             self.limit = self.slowest();
@@ -135,85 +240,89 @@ impl<'n> Mapper<'n> {
         self.cover();
     }
 
-    fn choose(&mut self, id: NodeId, gate: Gate, goal: Goal) {
-        let is_covered = self.readers[id.index()] > 0;
-        let previous = std::mem::take(&mut self.candidates[id.index()]);
-        if goal == Goal::ExactArea && is_covered {
-            self.release(&previous[0].cut);
+    /// Finds the candidates of a gate and claims the best one, if a LUT reads the gate.
+    fn choose(&mut self, id: NodeId, gate: Gate, goal: Goal, kept: &mut Vec<Candidate>) {
+        let is_covered = self.luts.readers[id.index()] > 0;
+        let previous = self.luts.cuts[id.index()];
+        if let Some(previous) = previous {
+            if goal == Goal::ExactArea && is_covered {
+                self.luts.release(&previous);
+            }
+            kept.push(self.candidate(previous, goal));
         }
-        let mut kept: Vec<Candidate> = Vec::with_capacity(CUTS_FOR_EACH_NODE + 1);
         let limit = match goal {
             Goal::Delay => NEVER,
             Goal::Flow | Goal::ExactArea => self.required[id.index()],
         };
-        if let Some(best) = previous.first() {
-            kept.push(self.candidate(best.cut, goal));
-        }
-        let [left, right] = gate.inputs().map(|input| self.offered(input));
+        let [left, right] = gate
+            .inputs()
+            .map(|input| std::mem::take(&mut self.offers[input.index()]));
+        let signatures = Signatures::of(right.iter().map(|other| &other.cut));
         for one in &left {
-            for other in &right {
-                let Some(cut) = one.union(other, self.library.max_inputs()) else {
+            for other in signatures.partners(&one.cut, self.library.max_inputs()) {
+                let other = &right[other];
+                let worst = kept.get(CUTS_FOR_EACH_NODE - 1);
+                let is_hopeless = |part: &Candidate| {
+                    let is_late = part.arrival > limit;
+                    is_late || worst.is_some_and(|worst| goal.excludes(part, worst))
+                };
+                if is_hopeless(one) {
+                    break;
+                }
+                if is_hopeless(other) {
+                    continue;
+                }
+                let Some(cut) = one.cut.union(&other.cut, self.library.max_inputs()) else {
                     continue;
                 };
-                if kept.iter().any(|old| old.cut.is_within(&cut)) || self.arrival(&cut) > limit {
+                let candidate = self.candidate(cut, goal);
+                if candidate.arrival > limit {
                     continue;
                 }
-                let candidate = self.candidate(cut, goal);
-                kept.retain(|old| !cut.is_within(&old.cut));
-                let place = kept
-                    .iter()
-                    .position(|old| goal.prefers(&candidate, old))
-                    .unwrap_or(kept.len());
-                if place < CUTS_FOR_EACH_NODE {
-                    kept.insert(place, candidate);
-                    kept.truncate(CUTS_FOR_EACH_NODE);
+                let place = kept.partition_point(|old| !goal.prefers(&candidate, old));
+                if place == CUTS_FOR_EACH_NODE {
+                    continue;
                 }
+                let (better, worse) = kept.split_at(place);
+                if better.iter().any(|old| old.cut.is_within(&cut)) {
+                    continue;
+                }
+                if worse.iter().any(|old| cut.is_within(&old.cut)) {
+                    kept.retain(|old| !cut.is_within(&old.cut));
+                }
+                kept.insert(place, candidate);
+                kept.truncate(CUTS_FOR_EACH_NODE);
             }
         }
-        if goal == Goal::ExactArea && is_covered {
-            self.claim(&kept[0].cut);
+        for (input, offers) in gate.inputs().into_iter().zip([left, right]) {
+            self.offers[input.index()] = offers;
         }
-        self.arrivals[id.index()] = kept[0].arrival;
-        self.candidates[id.index()] = kept;
-    }
-
-    fn offered(&self, id: NodeId) -> Vec<Cut> {
-        let candidates = self.candidates[id.index()].iter();
-        candidates
-            .map(|candidate| candidate.cut)
-            .chain([Cut::of(id)])
-            .collect()
+        if goal == Goal::ExactArea && is_covered {
+            self.luts.claim(&kept[0].cut);
+        }
     }
 
     fn arrival(&self, cut: &Cut) -> Picoseconds {
         let mut arrivals = [Picoseconds(0); MAX_INPUTS];
-        let arrivals = &mut arrivals[..cut.leaves().len()];
+        let arrivals = &mut arrivals[..cut.size()];
         for (arrival, leaf) in arrivals.iter_mut().zip(cut.leaves()) {
             *arrival = self.arrivals[leaf.index()];
         }
         arrivals.sort_unstable();
-        self.lut(cut).settling(arrivals)
+        self.library.cost(cut.size()).settling(arrivals)
     }
 
     fn candidate(&mut self, cut: Cut, goal: Goal) -> Candidate {
         let (area, edges) = match goal {
             Goal::Delay | Goal::Flow => {
-                let shares = cut.leaves().iter().map(|leaf| {
-                    let readers = self.expected_readers[leaf.index()].max(1.0);
-                    self.candidates[leaf.index()]
-                        .first()
-                        .map_or((0.0, 0.0), |best| {
-                            (best.area / readers, best.edges / readers)
-                        })
-                });
-                shares.fold(
-                    (self.lut(&cut).area as f32, cut.size() as f32),
-                    |sum, share| (sum.0 + share.0, sum.1 + share.1),
-                )
+                let shares = cut.leaves().iter().map(|leaf| self.shares[leaf.index()]);
+                let area = self.library.cost(cut.size()).area;
+                shares.fold((area as f32, cut.size() as f32), |sum, share| {
+                    (sum.0 + share.0, sum.1 + share.1)
+                })
             }
             Goal::ExactArea => {
-                let (area, edges) = self.claim(&cut);
-                self.release(&cut);
+                let (area, edges) = self.luts.cost(&cut);
                 (area as f32, edges as f32)
             }
         };
@@ -225,45 +334,14 @@ impl<'n> Mapper<'n> {
         }
     }
 
-    /// Adds a LUT with this cut to the cover. Returns the area and the
-    /// connections that this adds.
-    fn claim(&mut self, cut: &Cut) -> (u32, u32) {
-        let mut pending = vec![*cut];
-        let (mut area, mut edges) = (0, 0);
-        while let Some(cut) = pending.pop() {
-            area += self.lut(&cut).area;
-            edges += cut.size() as u32;
-            for leaf in cut.leaves() {
-                self.readers[leaf.index()] += 1;
-                if self.readers[leaf.index()] == 1 {
-                    pending.extend(self.candidates[leaf.index()].first().map(|best| best.cut));
-                }
-            }
-        }
-        (area, edges)
-    }
-
-    /// Takes a LUT with this cut out of the cover, and what only it reads.
-    fn release(&mut self, cut: &Cut) {
-        let mut pending = vec![*cut];
-        while let Some(cut) = pending.pop() {
-            for leaf in cut.leaves() {
-                self.readers[leaf.index()] -= 1;
-                if self.readers[leaf.index()] == 0 {
-                    pending.extend(self.candidates[leaf.index()].first().map(|best| best.cut));
-                }
-            }
-        }
-    }
-
     /// Takes the best cut of each node that the roots need, and derives when each
     /// node has to settle.
     fn cover(&mut self) {
-        self.readers.fill(0);
+        self.luts.readers.fill(0);
         self.required.fill(NEVER);
         for root in self.network.roots() {
             let index = root.literal.node().index();
-            self.readers[index] += 1;
+            self.luts.readers[index] += 1;
             self.required[index] = self.required[index].min(root.end.required(self.limit));
         }
         for id in self.network.ids().rev() {
@@ -279,20 +357,20 @@ impl<'n> Mapper<'n> {
                         *source = (*source).min(required.saturating_sub(path.delay));
                     }
                 }
-                Node::Gate(_) if self.readers[id.index()] == 0 => {}
+                Node::Gate(_) if self.luts.readers[id.index()] == 0 => {}
                 Node::Gate(_) => {
                     let cut = *self.cut(id);
                     let mut leaves = cut.leaves().to_vec();
                     leaves.sort_by_key(|leaf| self.arrivals[leaf.index()]);
-                    for (leaf, delay) in leaves.iter().zip(&self.lut(&cut).delays) {
-                        self.readers[leaf.index()] += 1;
+                    for (leaf, delay) in leaves.iter().zip(&self.library.cost(cut.size()).delays) {
+                        self.luts.readers[leaf.index()] += 1;
                         let source = &mut self.required[leaf.index()];
                         *source = (*source).min(required.saturating_sub(*delay));
                     }
                 }
             }
         }
-        for (expected, readers) in self.expected_readers.iter_mut().zip(&self.readers) {
+        for (expected, readers) in self.expected_readers.iter_mut().zip(&self.luts.readers) {
             *expected = (*expected + 2.0 * *readers as f32) / 3.0;
         }
     }
@@ -314,18 +392,21 @@ pub(crate) struct TruthTable([u64; TruthTable::WORDS]);
 impl TruthTable {
     const WORDS: usize = 1 << (MAX_INPUTS - 6);
     const FALSE: Self = Self([0; Self::WORDS]);
-
-    fn from_outputs(output: impl Fn(usize) -> bool) -> Self {
-        let mut table = Self::FALSE;
-        for index in 0..1 << MAX_INPUTS {
-            table.0[index / 64] |= u64::from(output(index)) << (index % 64);
+    /// The functions that give the value of one input.
+    const INPUTS: [Self; MAX_INPUTS] = {
+        let mut inputs = [Self::FALSE; MAX_INPUTS];
+        let mut place = 0;
+        while place < MAX_INPUTS * Self::WORDS * 64 {
+            let (input, index) = (place / (Self::WORDS * 64), place % (Self::WORDS * 64));
+            inputs[input].0[index / 64] |= ((index >> input & 1) as u64) << (index % 64);
+            place += 1;
         }
-        table
-    }
+        inputs
+    };
 
     /// The function that gives the value of one input.
     fn input(input: usize) -> Self {
-        Self::from_outputs(|index| index >> input & 1 == 1)
+        Self::INPUTS[input]
     }
 
     fn inverted_if(self, inverted: bool) -> Self {
@@ -340,17 +421,34 @@ impl TruthTable {
     }
 
     fn depends_on(self, input: usize) -> bool {
-        (0..1 << MAX_INPUTS).any(|index| self.output(index) != self.output(index ^ 1 << input))
+        match input.checked_sub(6) {
+            None => {
+                let low = !Self::INPUTS[input].0[0];
+                let differs = |word: &u64| (word ^ word >> (1 << input)) & low != 0;
+                self.0.iter().any(differs)
+            }
+            Some(input) => (0..Self::WORDS).any(|word| self.0[word] != self.0[word ^ 1 << input]),
+        }
     }
 
-    /// The function where each input takes the value of a function in `inputs`.
+    /// The function where each input takes the value of a function in `inputs`. It does
+    /// not depend on further inputs.
     fn of_functions(self, inputs: &[Self]) -> Self {
-        Self::from_outputs(|index| {
-            let inputs = inputs.iter().enumerate();
-            self.output(inputs.fold(0, |inner, (input, function)| {
-                inner | usize::from(function.output(index)) << input
-            }))
-        })
+        let outputs = 0..1 << inputs.len();
+        let mut functions: Vec<_> = outputs
+            .map(|index| Self::FALSE.inverted_if(self.output(index)))
+            .collect();
+        for input in inputs {
+            for index in 0..functions.len() / 2 {
+                let [low, high] = [functions[2 * index], functions[2 * index + 1]];
+                functions[index] = Self(std::array::from_fn(|word| {
+                    let input = input.0[word];
+                    high.0[word] & input | low.0[word] & !input
+                }));
+            }
+            functions.truncate(functions.len() / 2);
+        }
+        functions[0]
     }
 
     pub(crate) fn output(self, index: usize) -> bool {
@@ -458,8 +556,9 @@ impl Value {
 #[derive(Default)]
 struct Simplifier {
     luts: Vec<Lut>,
-    ids: HashMap<(Vec<Signal>, TruthTable), LutId>,
-    values: HashMap<NodeId, Value>,
+    ids: FxHashMap<(Vec<Signal>, TruthTable), LutId>,
+    /// The value of each node that the cover has.
+    values: Vec<Option<Value>>,
 }
 
 impl Simplifier {
@@ -467,24 +566,24 @@ impl Simplifier {
         let network = mapper.network;
         for id in network.ids() {
             let value = match network.node(id) {
-                Node::Constant => Value::Constant(false),
-                Node::Leaf(leaf) => Value::Signal(Phase {
+                Node::Constant => Some(Value::Constant(false)),
+                Node::Leaf(leaf) => Some(Value::Signal(Phase {
                     base: Signal::Leaf(*leaf),
                     inverted: false,
-                }),
-                Node::Gate(_) if mapper.readers[id.index()] == 0 => continue,
+                })),
+                Node::Gate(_) if mapper.luts.readers[id.index()] == 0 => None,
                 Node::Gate(_) => {
                     let cut = mapper.cut(id);
                     let table = cone_function(network, id, cut);
-                    self.lut(network.origin(id), cut.leaves(), table)
+                    Some(self.lut(network.origin(id), cut.leaves(), table))
                 }
             };
-            self.values.insert(id, value);
+            self.values.push(value);
         }
         let roots = network.roots().iter();
         let roots: Vec<_> = roots
             .map(|root| {
-                let value = self.values[&root.literal.node()];
+                let value = self.value(root.literal.node());
                 value.inverted_if(root.literal.is_inverted())
             })
             .collect();
@@ -500,8 +599,13 @@ impl Simplifier {
         Cover { luts, roots, cost }
     }
 
+    fn value(&self, id: NodeId) -> Value {
+        let value = self.values[id.index()];
+        value.expect("the cover has each node that a LUT or a root reads")
+    }
+
     fn lut(&mut self, origin: Origin, leaves: &[NodeId], table: TruthTable) -> Value {
-        let values: Vec<_> = leaves.iter().map(|leaf| self.values[leaf]).collect();
+        let values: Vec<_> = leaves.iter().map(|leaf| self.value(*leaf)).collect();
         let mut inputs: Vec<_> = values
             .iter()
             .filter_map(|value| match value {
@@ -599,7 +703,7 @@ impl Simplifier {
             }
             signals.push(signal);
         }
-        let mut inverters = HashMap::new();
+        let mut inverters = FxHashMap::default();
         let roots = roots.iter().map(|root| match *root {
             Value::Constant(value) => Driver::Constant(value),
             Value::Signal(Phase {
@@ -650,11 +754,11 @@ impl Simplifier {
 /// The function of `root` in terms of the leaves of `cut`.
 fn cone_function(network: &Network, root: NodeId, cut: &Cut) -> TruthTable {
     let leaves = cut.leaves().iter().copied();
-    let inputs = (0..MAX_INPUTS).map(TruthTable::input);
-    let mut functions: HashMap<NodeId, TruthTable> = leaves.zip(inputs).collect();
+    let mut functions: Vec<_> = leaves.zip(TruthTable::INPUTS).collect();
     let mut pending = vec![root];
     while let Some(id) = pending.last().copied() {
-        if functions.contains_key(&id) {
+        let find = |id: NodeId| functions.iter().find(|(node, _)| *node == id);
+        if find(id).is_some() {
             pending.pop();
             continue;
         }
@@ -662,7 +766,7 @@ fn cone_function(network: &Network, root: NodeId, cut: &Cut) -> TruthTable {
             .gate(id)
             .expect("the leaves of a cut bound its cone");
         let [left, right] = gate.inputs();
-        let (Some(one), Some(other)) = (functions.get(&left), functions.get(&right)) else {
+        let (Some((_, one)), Some((_, other))) = (find(left), find(right)) else {
             pending.extend([left, right]);
             continue;
         };
@@ -673,9 +777,10 @@ fn cone_function(network: &Network, root: NodeId, cut: &Cut) -> TruthTable {
             }
             Gate::Xor(_) => one.joined(*other, BitXor::bitxor),
         };
-        functions.insert(id, function);
+        functions.push((id, function));
     }
-    functions[&root]
+    let root = functions.iter().find(|(node, _)| *node == root);
+    root.expect("the loop ends with the function of the root").1
 }
 
 /// Many devices have pins of different speed, so the order tells which input is late.
