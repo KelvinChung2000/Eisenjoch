@@ -23,3 +23,12 @@ files = ["ff_map.v"]
 "$_DFFE_?P?P_" = "0"
 "$_SDFF_?P?_" = "0"
 "$_SDFFCE_?P?P_" = "0"
+
+[memories]
+libraries = ["brams.txt", "spram.txt"]
+
+[memories.costs]
+register_bit = 1.0
+mux_bit = 0.5
+write_select = 0.5
+emulation = 2.0

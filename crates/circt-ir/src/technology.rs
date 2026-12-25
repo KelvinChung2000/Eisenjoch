@@ -1,7 +1,8 @@
 mod map_file;
+pub(crate) mod memory_library;
 pub(crate) mod template;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -10,6 +11,7 @@ pub(crate) use map_file::{MapFile, ModuleHeader};
 
 use crate::register_type::RegisterType;
 use crate::target::{LutLibrary, NarrowArithmetic};
+use memory_library::MemoryLibrary;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
@@ -32,6 +34,14 @@ pub enum TechnologyError {
         line: usize,
         complaint: &'static str,
     },
+    #[error("{}:{line}: {complaint}", path.display())]
+    MemoryLibrary {
+        path: PathBuf,
+        line: usize,
+        complaint: String,
+    },
+    #[error("No memory library tests the condition `{condition}`. Remove it from the manifest.")]
+    UnusedCondition { condition: String },
     #[error("Pattern `{pattern}` matches no flip-flop or latch that circt-ir makes. Use the types $_DFF_*, $_DFFE_*, $_SDFF_*, $_SDFFE_*, $_SDFFCE_* and $_DLATCH_* of Yosys without a separate set pin.")]
     RegisterPattern { pattern: String },
     #[error("`{values}` is not a set of initial values for `{pattern}`. Use 0, 1 or 01.")]
@@ -60,6 +70,31 @@ struct Manifest {
     registers: BTreeMap<String, String>,
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
+    memories: Option<MemoryEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryEntry {
+    libraries: Vec<PathBuf>,
+    #[serde(default)]
+    conditions: BTreeSet<String>,
+    costs: MemoryCosts,
+}
+
+/// What it costs to hold or to reach a memory in logic, in the unit of the costs in
+/// the memory libraries.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MemoryCosts {
+    /// A bit of a memory in a register.
+    pub(crate) register_bit: f64,
+    /// A bit of a 2:1 multiplexer.
+    pub(crate) mux_bit: f64,
+    /// A decoded write enable of a cell.
+    pub(crate) write_select: f64,
+    /// A function around the cell that the cell itself does not have.
+    pub(crate) emulation: f64,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +137,13 @@ pub(crate) struct TechnologyMap {
     pub(crate) templates: Vec<Template>,
 }
 
+/// The memory cells of the technology, and the cost of memories without them.
+#[derive(Debug)]
+pub(crate) struct Memories {
+    pub(crate) library: MemoryLibrary,
+    pub(crate) costs: MemoryCosts,
+}
+
 /// What a device family offers, read from a directory with a `technology.toml`, the
 /// declarations of its cells and the map files that turn generic cells into them.
 #[derive(Debug)]
@@ -111,6 +153,7 @@ pub struct Technology {
     pub(crate) registers: Vec<LegalRegister>,
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
+    pub(crate) memories: Option<Memories>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     luts: LutLibrary,
 }
@@ -141,7 +184,16 @@ impl Technology {
             let templates = Template::all(&files)?;
             Ok((name, TechnologyMap { files, templates }))
         });
+        let memories = manifest.memories.map(|entry| {
+            let files = entry.libraries.iter().map(|file| directory.join(file));
+            let library = MemoryLibrary::read(&files.collect::<Vec<_>>(), &entry.conditions)?;
+            Ok(Memories {
+                library,
+                costs: entry.costs,
+            })
+        });
         Ok(Self {
+            memories: memories.transpose()?,
             maps: maps.collect::<Result<_, TechnologyError>>()?,
             registers: legal_registers(&manifest.registers)?,
             pads: manifest.pads,
