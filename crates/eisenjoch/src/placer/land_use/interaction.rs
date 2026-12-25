@@ -6,7 +6,7 @@ use crate::netlist::CellId;
 use crate::placer::analytic::NetFilter;
 use crate::placer::PlacerError;
 
-use super::timing::NetScale;
+use super::timing::TimingWeights;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Endpoint {
@@ -29,6 +29,7 @@ pub(super) struct NetStats {
     pub skipped_global: usize,
     pub clique_weight: f64,
     pub star_weight: f64,
+    pub connection_weight: f64,
 }
 
 /// Symmetric row-row trip weights `a` and per-row pulls toward fixed cells.
@@ -104,19 +105,20 @@ fn endpoint(
 
 /// Expands nets with at most `clique_max_pins` endpoints as cliques of weight `1/(k-1)` and
 /// larger ones as driver stars whose total weight equals that of the largest clique.
-/// Skips GND, VCC and global-buffer nets. `scale` multiplies every weight of a net.
+/// Skips GND, VCC and global-buffer nets. `timing` scales whole nets or adds trips to single connections.
 pub(super) fn build(
     ctx: &Context,
     cell_row: &FxHashMap<CellId, u32>,
     rows: usize,
     clique_max_pins: usize,
-    scale: Option<&NetScale>,
+    timing: Option<&TimingWeights>,
 ) -> Result<Interaction, PlacerError> {
     let star_total = clique_max_pins as f64 / 2.0;
     let filter = NetFilter::default();
     let mut pair: FxHashMap<(u32, u32), f64> = FxHashMap::default();
     let mut fixed: Vec<Vec<FixedPull>> = vec![Vec::new(); rows];
     let mut stats = NetStats::default();
+    let mut connections: Vec<(Endpoint, Endpoint, f64)> = Vec::new();
     let mut link = |p: Endpoint, q: Endpoint, w: f64| match (p, q) {
         (Endpoint::Row(i), Endpoint::Row(j)) => {
             *pair.entry((i, j)).or_default() += w;
@@ -152,7 +154,7 @@ pub(super) fn build(
         if k < 2 {
             continue;
         }
-        let net_scale = scale.map_or(1.0, |s| s.of(net_id));
+        let net_scale = timing.map_or(1.0, |t| t.net_scale(net_id));
         if k <= clique_max_pins {
             let w = net_scale / (k - 1) as f64;
             let ends: Vec<Endpoint> = std::iter::once(driver_end).chain(sinks).collect();
@@ -170,6 +172,26 @@ pub(super) fn build(
             }
             stats.stars += 1;
             stats.star_weight += net_scale * star_total;
+        }
+        if let Some(TimingWeights::PerConnection { urgency, .. }) = timing {
+            for &(user, urgency) in urgency.get(&net_id).into_iter().flatten() {
+                let end = endpoint(ctx, cell_row, user)?;
+                if end != driver_end {
+                    connections.push((driver_end, end, urgency));
+                }
+            }
+        }
+    }
+    let total_urgency: f64 = connections.iter().map(|&(_, _, urgency)| urgency).sum();
+    if let Some(TimingWeights::PerConnection { share, .. }) = timing.filter(|_| total_urgency > 0.0)
+    {
+        stats.connection_weight = share * (stats.clique_weight + stats.star_weight);
+        for (driver, sink, urgency) in connections {
+            link(
+                driver,
+                sink,
+                urgency / total_urgency * stats.connection_weight,
+            );
         }
     }
     Ok(Interaction {

@@ -24,19 +24,38 @@ pub enum CriticalityEstimate {
     ZonePlaced,
 }
 
-/// Scales each net's interaction weight by `1 + weight * crit^exponent`, as HeAP does.
+/// How criticality enters the interaction weights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TimingWeighting {
+    /// Scales every trip of a net by `1 + weight * crit^exponent`, as HeAP does.
+    PerNet { weight: f64, exponent: f64 },
+    /// Adds trips in proportion to `crit^exponent` on each driver-to-sink connection. Together they
+    /// weigh `share` times the wirelength trips, and the exponent grows as the zones shrink.
+    PerConnection { share: f64 },
+}
+
+impl TimingWeighting {
+    /// Panics unless `share` is finite and positive.
+    pub fn per_connection(share: f64) -> Self {
+        assert!(
+            share.is_finite() && share > 0.0,
+            "the connection share must be finite and positive, got {share}"
+        );
+        Self::PerConnection { share }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimingTerm {
     pub estimate: CriticalityEstimate,
-    pub weight: f64,
-    pub exponent: f64,
+    pub weighting: TimingWeighting,
 }
 
 impl TimingTerm {
     /// Upstream HeAP's default `placerHeap/criticalityExponent`.
     pub const UPSTREAM_EXPONENT: f64 = 2.0;
 
-    /// Panics unless `weight` is finite and positive.
+    /// Weighs per net. Panics unless `weight` is finite and positive.
     pub fn new(estimate: CriticalityEstimate, weight: f64) -> Self {
         assert!(
             weight.is_finite() && weight > 0.0,
@@ -44,8 +63,10 @@ impl TimingTerm {
         );
         Self {
             estimate,
-            weight,
-            exponent: Self::UPSTREAM_EXPONENT,
+            weighting: TimingWeighting::PerNet {
+                weight,
+                exponent: Self::UPSTREAM_EXPONENT,
+            },
         }
     }
 }
@@ -155,7 +176,8 @@ impl Default for LandUseCfg {
 impl LandUseCfg {
     /// Each `EISENJOCH_LU_*` variable overrides the field it is assigned to. `EISENJOCH_LU_ZONE` sets
     /// both sides of the first zone level, and `EISENJOCH_LU_LINE` counts zone levels from 1, with 0
-    /// for no line search. `EISENJOCH_LU_CRIT_EXP` panics when no timing term is set.
+    /// for no line search. `EISENJOCH_LU_CONN` above 0 weighs timing per connection with that share.
+    /// `EISENJOCH_LU_CRIT_EXP` and `EISENJOCH_LU_CONN` panic without a timing term they can apply to.
     pub fn apply_env_overrides(&mut self) {
         if let Some(v) = crate::env::var("EISENJOCH_LU_INNER") {
             self.anneal.inner_max = v;
@@ -187,11 +209,19 @@ impl LandUseCfg {
         if let Some(v) = crate::env::var("EISENJOCH_LU_GROUP") {
             self.slice_grouping = Some(SliceGrouping::new(v));
         }
-        if let Some(v) = crate::env::var("EISENJOCH_LU_CRIT_EXP") {
+        if let Some(share) = crate::env::var("EISENJOCH_LU_CONN").filter(|&share| share != 0.0) {
             self.timing
                 .as_mut()
-                .expect("EISENJOCH_LU_CRIT_EXP needs a timing term")
-                .exponent = v;
+                .expect("EISENJOCH_LU_CONN needs a timing term. Set a timing weight, or unset it.")
+                .weighting = TimingWeighting::per_connection(share);
+        }
+        if let Some(v) = crate::env::var("EISENJOCH_LU_CRIT_EXP") {
+            match self.timing.as_mut().map(|term| &mut term.weighting) {
+                Some(TimingWeighting::PerNet { exponent, .. }) => *exponent = v,
+                _ => panic!(
+                    "EISENJOCH_LU_CRIT_EXP needs a timing term that weighs per net. Set a timing weight and unset EISENJOCH_LU_CONN, or unset it."
+                ),
+            }
         }
     }
 }

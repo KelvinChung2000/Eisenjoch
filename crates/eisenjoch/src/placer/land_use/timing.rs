@@ -8,18 +8,44 @@ use crate::sta::{
     NOTIONAL_CLASSLESS_PIPS,
 };
 
-use super::config::{CriticalityEstimate, TimingTerm};
+use super::config::{CriticalityEstimate, TimingTerm, TimingWeighting};
 
 fn failed(msg: impl Into<String>) -> PlacerError {
     PlacerError::PlacementFailed(msg.into())
 }
 
-/// Per-net multiplier `1 + weight * crit^exponent` on the interaction weights.
-pub(super) struct NetScale(FxHashMap<NetId, f64>);
+/// The criticality exponents of the coarsest and the finest zone level, as VPR ramps its own.
+const EXPONENT_RAMP: (f64, f64) = (1.0, 8.0);
 
-impl NetScale {
-    pub fn of(&self, net: NetId) -> f64 {
-        self.0[&net]
+/// Criticality exponent of zone level `depth`, linear in the zone side.
+fn ramped_exponent(sizes: &[(usize, usize)], depth: usize) -> f64 {
+    let side = |level: usize| sizes[level].0 as f64;
+    let (coarsest, finest) = (side(0), side(sizes.len() - 1));
+    let shrunk = if coarsest > finest {
+        (coarsest - side(depth)) / (coarsest - finest)
+    } else {
+        1.0
+    };
+    EXPONENT_RAMP.0 + (EXPONENT_RAMP.1 - EXPONENT_RAMP.0) * shrunk
+}
+
+/// One [`TimingWeighting`] evaluated at the current criticalities.
+pub(super) enum TimingWeights {
+    /// Multiplier of every trip of a net.
+    PerNet(FxHashMap<NetId, f64>),
+    /// Relative trips per timed sink cell of a net, which sum to `share` times the wirelength trips.
+    PerConnection {
+        share: f64,
+        urgency: FxHashMap<NetId, Vec<(CellId, f64)>>,
+    },
+}
+
+impl TimingWeights {
+    pub fn net_scale(&self, net: NetId) -> f64 {
+        match self {
+            Self::PerNet(scale) => scale[&net],
+            Self::PerConnection { .. } => 1.0,
+        }
     }
 }
 
@@ -252,29 +278,40 @@ impl Timing {
         })
     }
 
-    /// `1 + weight * crit^exponent` per net, `crit` the largest WNS-relaxed sink criticality.
-    pub fn scale(&self, ctx: &Context) -> Result<NetScale, PlacerError> {
+    /// Whether the interaction weights differ between zone levels.
+    pub fn changes_with_level(&self) -> bool {
+        self.term.estimate == CriticalityEstimate::ZonePlaced
+            || matches!(self.term.weighting, TimingWeighting::PerConnection { .. })
+    }
+
+    /// Weights at zone level `depth` from the WNS-relaxed sink criticalities; a net takes its largest one.
+    pub fn weights(
+        &self,
+        ctx: &Context,
+        sizes: &[(usize, usize)],
+        depth: usize,
+    ) -> Result<TimingWeights, PlacerError> {
         let sta = |e: crate::sta::StaSessionError| failed(format!("land_use timing: {e}"));
         let mut crit: FxHashMap<NetId, f64> = ctx
             .design
             .iter_alive_nets()
             .map(|(net, _)| (net, 0.0))
             .collect();
-        let mut timed = 0usize;
+        let mut timed: Vec<(TimedSink, f64)> = Vec::new();
         for s in &self.sinks {
             if let Some(c) = self
                 .session
                 .normalised_criticality(s.sink, CritNorm::WnsRelaxed)
                 .map_err(sta)?
             {
-                timed += 1;
+                timed.push((*s, c));
                 let net = crit
                     .get_mut(&s.sink.net)
                     .expect("every alive net has an entry");
                 *net = net.max(c);
             }
         }
-        if timed == 0 {
+        if timed.is_empty() {
             return Err(failed(format!(
                 "land_use timing: none of {} timed sinks has a setup criticality; constrain a clock with add_clock, constrain_clocks or apply_sdc",
                 self.sinks.len()
@@ -288,17 +325,28 @@ impl Timing {
             .map(|b| b.wns_ns)
             .fold(f64::INFINITY, f64::min);
         eprintln!(
-            "[land_use] timing: {timed}/{} sinks timed, {above_half} nets with crit > 0.5, WNS {wns:.3} ns",
+            "[land_use] timing: {}/{} sinks timed, {above_half} nets with crit > 0.5, WNS {wns:.3} ns",
+            timed.len(),
             self.sinks.len()
         );
-        let TimingTerm {
-            weight, exponent, ..
-        } = self.term;
-        Ok(NetScale(
-            crit.into_iter()
-                .map(|(net, c)| (net, 1.0 + weight * c.powf(exponent)))
-                .collect(),
-        ))
+        Ok(match self.term.weighting {
+            TimingWeighting::PerNet { weight, exponent } => TimingWeights::PerNet(
+                crit.into_iter()
+                    .map(|(net, c)| (net, 1.0 + weight * c.powf(exponent)))
+                    .collect(),
+            ),
+            TimingWeighting::PerConnection { share } => {
+                let exponent = ramped_exponent(sizes, depth);
+                let mut urgency: FxHashMap<NetId, Vec<(CellId, f64)>> = FxHashMap::default();
+                for (s, c) in timed {
+                    urgency
+                        .entry(s.sink.net)
+                        .or_default()
+                        .push((s.user, c.powf(exponent)));
+                }
+                TimingWeights::PerConnection { share, urgency }
+            }
+        })
     }
 
     /// Re-times the design with zone-centroid delays; `position` maps a cell to its tile coordinates.
@@ -332,6 +380,16 @@ impl Timing {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[rstest]
+    #[case::coarsest(0, 1.0)]
+    #[case::second(1, 5.0)]
+    #[case::third(2, 7.0)]
+    #[case::finest(3, 8.0)]
+    fn exponent_ramps_with_the_zone_side(#[case] depth: usize, #[case] exponent: f64) {
+        let sizes = [(16, 16), (8, 8), (4, 4), (2, 2)];
+        assert_eq!(ramped_exponent(&sizes, depth), exponent);
+    }
 
     #[rstest]
     #[case::upstream_xilinx_estimate(800.0, 50.0, 50.0)]

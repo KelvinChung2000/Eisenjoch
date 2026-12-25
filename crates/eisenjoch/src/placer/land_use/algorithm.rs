@@ -710,17 +710,21 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         .map(|grouping| ControlSets::build(ctx, &rows, &mut resources, grouping))
         .transpose()?;
     let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
+    let sizes = zone_sizes(cfg)?;
     let mut timing = cfg
         .timing
         .map(|term| Timing::ideal(ctx, term))
         .transpose()?;
-    let scale = timing.as_ref().map(|t| t.scale(ctx)).transpose()?;
+    let weights = timing
+        .as_ref()
+        .map(|t| t.weights(ctx, &sizes, 0))
+        .transpose()?;
     let mut inter = interaction::build(
         ctx,
         &cell_row,
         rows.len(),
         cfg.clique_max_pins,
-        scale.as_ref(),
+        weights.as_ref(),
     )?;
     eprintln!(
         "[land_use] {} rows, resources {:?}, nnz(A)={}, {:?}, setup {:.2}s",
@@ -734,7 +738,6 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         inter.stats,
         started.elapsed().as_secs_f64()
     );
-    let sizes = zone_sizes(cfg)?;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(cfg.num_threads.max(1))
         .build()
@@ -763,31 +766,33 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
             anneal(&mut asg, &inter, cfg, groups.as_ref(), 0)?;
         }
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
-            if let Some(t) = timing
-                .as_mut()
-                .filter(|t| t.term.estimate == CriticalityEstimate::ZonePlaced)
-            {
+            if let Some(t) = timing.as_mut().filter(|t| t.changes_with_level()) {
                 let tt = Instant::now();
-                let (x, y) = argmax_targets(&asg);
-                t.refresh(
-                    |a, b| row_of(ctx, &cell_row, a) == row_of(ctx, &cell_row, b),
-                    |c| {
-                        cell_xy(ctx, &cell_row, (&x, &y), c).ok_or_else(|| {
-                            failed(format!(
-                                "land_use timing: cell {} is neither movable nor bound",
-                                ctx.name_of(ctx.design.cell(c).name)
-                            ))
-                        })
-                    },
-                )?;
-                let scale = t.scale(ctx)?;
+                if t.term.estimate == CriticalityEstimate::ZonePlaced {
+                    let (x, y) = argmax_targets(&asg);
+                    t.refresh(
+                        |a, b| row_of(ctx, &cell_row, a) == row_of(ctx, &cell_row, b),
+                        |c| {
+                            cell_xy(ctx, &cell_row, (&x, &y), c).ok_or_else(|| {
+                                failed(format!(
+                                    "land_use timing: cell {} is neither movable nor bound",
+                                    ctx.name_of(ctx.design.cell(c).name)
+                                ))
+                            })
+                        },
+                    )?;
+                }
+                let weights = t.weights(ctx, &sizes, depth)?;
                 inter = interaction::build(
                     ctx,
                     &cell_row,
                     rows.len(),
                     cfg.clique_max_pins,
-                    Some(&scale),
+                    Some(&weights),
                 )?;
+                if let Some(groups) = &groups {
+                    inter = groups.merge(&inter)?;
+                }
                 eprintln!(
                     "[land_use] L{depth} timing refresh {:.2}s",
                     tt.elapsed().as_secs_f64()
