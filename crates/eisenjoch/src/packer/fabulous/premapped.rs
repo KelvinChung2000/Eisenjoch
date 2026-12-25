@@ -6,12 +6,12 @@
 
 use rustc_hash::FxHashSet;
 
-use super::{GND_NET, I0MUX_FEATURE, LC_TYPE, VCC_NET};
+use super::{is_enabled, I0MUX_FEATURE, LC_TYPE};
 use crate::common::IdString;
 use crate::context::Context;
-use crate::netlist::{CellId, Property};
-use crate::packer::helpers::{connect_port, disconnect_port};
-use crate::packer::PackerError;
+use crate::netlist::CellId;
+use crate::packer::helpers::{disconnect_port, rename_connected_port};
+use crate::packer::{PackerError, GND_NET, VCC_NET};
 
 pub(super) const LC_HDL_TYPES: [&str; 2] = ["LUT4c_frame_config", "LUT4c_frame_config_dffesr"];
 const USER_CLOCK_PORT: &str = "UserCLK";
@@ -88,12 +88,7 @@ fn rename_ports(
             )));
         }
         if pin != port {
-            let net = info.port_net(port);
-            disconnect_port(ctx, cell, port);
-            ctx.design.cell_edit(cell).rename_port(port, pin);
-            if let Some(net) = net {
-                connect_port(ctx, cell, pin, net);
-            }
+            rename_connected_port(ctx, cell, port, pin);
         }
     }
     Ok(())
@@ -101,15 +96,11 @@ fn rename_ports(
 
 fn drop_unread_constant_ties(ctx: &mut Context, cell: CellId) {
     let info = ctx.design.cell(cell);
-    let enabled = |key: &str| info.params.get(&ctx.id(key)).and_then(Property::as_int) == Some(1);
-    let (registered, selects_carry) = (enabled("FF"), enabled(I0MUX_FEATURE));
-    let carry_out_read = info.port_net(ctx.id("Co")).is_some_and(|net| {
-        ctx.design
-            .net(net)
-            .users()
-            .iter()
-            .any(|user| user.is_connected())
-    });
+    let registered = is_enabled(ctx, cell, "FF");
+    let selects_carry = is_enabled(ctx, cell, I0MUX_FEATURE);
+    let carry_out_read = info
+        .port_net(ctx.id("Co"))
+        .is_some_and(|net| ctx.net(net).fanout() > 0);
     let unread = [
         (CLOCK_PIN, !registered),
         ("EN", !registered),

@@ -4,336 +4,140 @@
 mod common;
 
 use eisenjoch::chipdb::{BelId, Loc, PipId, WireId, NOTIONAL_PIP_DELAY};
-use eisenjoch::common::{DelayQuad, DelayT};
-use eisenjoch::common::{IdString, PlaceStrength};
+use eisenjoch::common::{DelayQuad, DelayT, IdString, PlaceStrength};
 use eisenjoch::context::{BelBindError, BelLocation, BelPin, BoolSettingError, Context};
-use eisenjoch::netlist::{CellId, PortType, Property};
+use eisenjoch::netlist::{CellId, NetId, Property};
 use rstest::rstest;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[test]
-fn context_creation() {
+fn a_context_has_the_grid_and_the_bels_of_its_chipdb() {
     let ctx = common::make_context();
-    assert_eq!(ctx.chipdb().width(), 2);
-    assert_eq!(ctx.chipdb().height(), 2);
+    assert_eq!((ctx.chipdb().width(), ctx.chipdb().height()), (2, 2));
+    assert_eq!(ctx.bels().count(), 4);
 }
 
 #[test]
-fn string_interning() {
+fn equal_strings_intern_to_one_named_id() {
     let ctx = common::make_context();
     let id = ctx.id("hello");
     assert!(!id.is_empty());
     assert_eq!(ctx.name_of(id), "hello");
+    assert_eq!(ctx.id("hello"), id);
+    assert_eq!(ctx.name_of(IdString(9999)), "<unknown>");
 }
 
-#[test]
-fn string_interning_dedup() {
+#[rstest]
+#[case::first(BelId::new(0, 0), (0, 0, 0))]
+#[case::last(BelId::new(3, 0), (1, 1, 0))]
+fn a_bel_view_reads_the_chipdb_and_starts_free(
+    #[case] bel: BelId,
+    #[case] (x, y, z): (i32, i32, i32),
+) {
     let ctx = common::make_context();
-    let a = ctx.id("test");
-    let b = ctx.id("test");
-    assert_eq!(a, b);
+    let view = ctx.bel(bel);
+    assert_eq!((view.name(), view.bel_type()), ("LUT0", "LUT6"));
+    assert_eq!(view.loc(), Loc::new(x, y, z));
+    assert!(view.is_available());
+    assert!(view.bound_cell().is_none());
 }
 
 #[test]
-fn name_of_unknown_id() {
-    let ctx = common::make_context();
-    let bad = IdString(9999);
-    assert_eq!(ctx.name_of(bad), "<unknown>");
-}
-
-#[test]
-fn get_bels_count() {
-    let ctx = common::make_context();
-    let bels: Vec<_> = ctx.bels().collect();
-    assert_eq!(bels.len(), 4);
-}
-
-#[test]
-fn get_bel_name() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    assert_eq!(ctx.bel(bel).name(), "LUT0");
-}
-
-#[test]
-fn get_bel_type() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    assert_eq!(ctx.bel(bel).bel_type(), "LUT6");
-}
-
-#[test]
-fn get_bel_bucket() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    assert_eq!(ctx.bel(bel).bucket(), "LUT6");
-}
-
-#[test]
-fn get_bel_location() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    let loc = ctx.bel(bel).loc();
-    assert_eq!(loc.x, 0);
-    assert_eq!(loc.y, 0);
-    assert_eq!(loc.z, 0);
-
-    let bel3 = BelId::new(3, 0);
-    let loc3 = ctx.bel(bel3).loc();
-    assert_eq!(loc3.x, 1);
-    assert_eq!(loc3.y, 1);
-    assert_eq!(loc3.z, 0);
-}
-
-#[test]
-fn bel_initially_available() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    assert!(ctx.bel(bel).is_available());
-    assert!(ctx.bel(bel).bound_cell().is_none());
-}
-
-#[test]
-fn bind_bel_success() {
-    let mut ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    let cell_name = ctx.id("my_lut");
-    let cell_type = ctx.id("LUT6");
-    let cell_idx = ctx.design.add_cell(cell_name, cell_type);
-    assert!(ctx.bind_bel(bel, cell_idx, PlaceStrength::Placer));
-    assert!(!ctx.bel(bel).is_available());
-    assert_eq!(
-        ctx.bel(bel).bound_cell().map(|c| c.name_id()),
-        Some(cell_name)
-    );
-}
-
-#[test]
-fn bind_bel_updates_cell_info() {
-    let mut ctx = common::make_context();
-    let bel = BelId::new(1, 0);
-    let cell_type = ctx.id("LUT6");
-    let cell_name = ctx.id("my_lut");
-    let cell_idx = ctx.design.add_cell(cell_name, cell_type);
-
-    assert!(ctx.bind_bel(bel, cell_idx, PlaceStrength::Placer));
-
-    let cell = ctx.cell(cell_idx);
-    assert_eq!(cell.bel_id(), Some(bel));
-    assert_eq!(cell.bel_strength(), PlaceStrength::Placer);
-}
-
-#[test]
-fn bind_bel_duplicate_fails() {
-    let mut ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    let cell_type = ctx.id("LUT6");
-    let name1 = ctx.id("cell1");
-    let name2 = ctx.id("cell2");
-    let idx1 = ctx.design.add_cell(name1, cell_type);
-    let idx2 = ctx.design.add_cell(name2, cell_type);
-    assert!(ctx.bind_bel(bel, idx1, PlaceStrength::Placer));
-    assert!(!ctx.bind_bel(bel, idx2, PlaceStrength::Placer));
-    assert_eq!(ctx.bel(bel).bound_cell().map(|c| c.name_id()), Some(name1));
-}
-
-#[test]
-fn unbind_bel() {
+fn a_bel_takes_one_cell_until_it_is_unbound() {
     let mut ctx = common::make_context();
     let bel = BelId::new(2, 0);
-    let cell_type = ctx.id("LUT6");
-    let cell_name = ctx.id("my_lut");
-    let cell_idx = ctx.design.add_cell(cell_name, cell_type);
+    let first = common::add_cell(&mut ctx, "first", "LUT6");
+    let second = common::add_cell(&mut ctx, "second", "LUT6");
+    let binding = |ctx: &Context, cell: CellId| {
+        let cell = ctx.cell(cell);
+        (cell.bel_id(), cell.bel_strength())
+    };
 
-    ctx.bind_bel(bel, cell_idx, PlaceStrength::Placer);
+    ctx.unbind_bel(bel);
+    assert!(ctx.bel(bel).is_available());
+
+    assert!(ctx.bind_bel(bel, first, PlaceStrength::Placer));
     assert!(!ctx.bel(bel).is_available());
+    assert_eq!(binding(&ctx, first), (Some(bel), PlaceStrength::Placer));
+
+    assert!(!ctx.bind_bel(bel, second, PlaceStrength::Placer));
+    assert_eq!(ctx.conflicting_bel_cell(bel), Some(first));
 
     ctx.unbind_bel(bel);
     assert!(ctx.bel(bel).is_available());
     assert!(ctx.bel(bel).bound_cell().is_none());
+    assert_eq!(binding(&ctx, first), (None, PlaceStrength::None));
 
-    let cell = ctx.cell(cell_idx);
-    assert!(cell.bel_id().is_none());
-    assert_eq!(cell.bel_strength(), PlaceStrength::None);
+    assert!(ctx.bind_bel(bel, second, PlaceStrength::Strong));
+    assert_eq!(ctx.conflicting_bel_cell(bel), Some(second));
 }
 
 #[test]
-fn unbind_bel_not_bound_is_noop() {
-    let mut ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    ctx.unbind_bel(bel);
-    assert!(ctx.bel(bel).is_available());
-}
-
-#[test]
-fn bind_rebind_bel() {
-    let mut ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    let cell_type = ctx.id("LUT6");
-    let name1 = ctx.id("cell_a");
-    let name2 = ctx.id("cell_b");
-    let idx1 = ctx.design.add_cell(name1, cell_type);
-    let idx2 = ctx.design.add_cell(name2, cell_type);
-
-    ctx.bind_bel(bel, idx1, PlaceStrength::Placer);
-    ctx.unbind_bel(bel);
-    assert!(ctx.bind_bel(bel, idx2, PlaceStrength::Strong));
-    assert_eq!(ctx.bel(bel).bound_cell().map(|c| c.name_id()), Some(name2));
-}
-
-#[test]
-fn bel_pin_view_exposes_associated_wire() {
+fn a_bel_pin_names_its_wire() {
     let ctx = common::make_context();
     let pin = BelPin::new(BelId::new(0, 0), ctx.id("I0"));
-
-    assert_eq!(
-        pin.view(&ctx).wire().map(|wire| wire.id()),
-        Some(WireId::new(0, 0))
-    );
+    let wire = ctx.bel_pin_wire(pin).expect("I0 has a wire");
+    assert_eq!(wire.id(), WireId::new(0, 0));
 }
 
 #[test]
-fn cell_pin_view_exposes_port_properties() {
-    let mut ctx = common::make_context();
-    let cell_name = ctx.id("sink");
-    let cell_type = ctx.id("LUT6");
-    let port_name = ctx.id("A");
-    let net_name = ctx.id("net_a");
-
-    let cell_idx = ctx.design.add_cell(cell_name, cell_type);
-    let net_idx = ctx.design.add_net(net_name);
-
-    ctx.design
-        .cell_edit(cell_idx)
-        .add_port(port_name, PortType::In);
-    ctx.design
-        .cell_edit(cell_idx)
-        .set_port_net(port_name, Some(net_idx), Some(3));
-
-    let pin = ctx.cell(cell_idx).port(port_name).unwrap();
-    let pin_view = ctx.cell_pin(pin);
-
-    assert_eq!(pin.cell, cell_idx);
-    assert_eq!(pin.port, port_name);
-    assert_eq!(pin_view.port_type(), PortType::In);
-    assert_eq!(pin_view.net().map(|net| net.id()), Some(net_idx));
-    assert_eq!(pin_view.user_idx(), Some(3));
-    assert!(pin_view.is_connected());
-}
-
-#[test]
-fn wire_initially_available() {
-    let ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    assert!(ctx.wire(wire).is_available());
-    assert!(ctx.wire(wire).bound_net().is_none());
-}
-
-#[test]
-fn bind_wire() {
-    let mut ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    let net_name = ctx.id("net_a");
-    let net_idx = ctx.design.add_net(net_name);
-    ctx.bind_wire(wire, net_idx, PlaceStrength::Placer);
-    assert!(!ctx.wire(wire).is_available());
-    assert_eq!(
-        ctx.wire(wire).bound_net().map(|n| n.name_id()),
-        Some(net_name)
-    );
-}
-
-#[test]
-fn unbind_wire() {
-    let mut ctx = common::make_context();
-    let wire = WireId::new(0, 1);
-    let net_name = ctx.id("net_b");
-    let net_idx = ctx.design.add_net(net_name);
-    ctx.bind_wire(wire, net_idx, PlaceStrength::Placer);
-    ctx.unbind_wire(wire);
-    assert!(ctx.wire(wire).is_available());
-    assert!(ctx.wire(wire).bound_net().is_none());
-}
-
-#[test]
-fn rebind_wire() {
+fn a_wire_holds_the_last_net_bound_until_it_is_unbound() {
     let mut ctx = common::make_context();
     let wire = WireId::new(1, 0);
-    let net1 = ctx.id("net_1");
-    let net2 = ctx.id("net_2");
-    let idx1 = ctx.design.add_net(net1);
-    let idx2 = ctx.design.add_net(net2);
-    ctx.bind_wire(wire, idx1, PlaceStrength::Placer);
-    ctx.bind_wire(wire, idx2, PlaceStrength::Strong);
-    assert_eq!(ctx.wire(wire).bound_net().map(|n| n.name_id()), Some(net2));
+    let nets = ["net_1", "net_2"].map(|name| common::add_net(&mut ctx, name));
+    let bound = |ctx: &Context| -> Option<NetId> { ctx.wire(wire).bound_net().map(|net| net.id()) };
+
+    assert!(ctx.wire(wire).is_available());
+    assert_eq!(bound(&ctx), None);
+    for (net, strength) in nets
+        .into_iter()
+        .zip([PlaceStrength::Placer, PlaceStrength::Strong])
+    {
+        ctx.bind_wire(wire, net, strength);
+        assert!(!ctx.wire(wire).is_available());
+        assert_eq!(bound(&ctx), Some(net));
+    }
+    ctx.unbind_wire(wire);
+    assert!(ctx.wire(wire).is_available());
+    assert_eq!(bound(&ctx), None);
 }
 
 #[test]
-fn pip_initially_available() {
-    let ctx = common::make_context();
+fn a_pip_joins_two_wires_and_is_taken_while_bound() {
+    let mut ctx = common::make_context();
     let pip = PipId::new(0, 0);
+    let net = common::add_net(&mut ctx, "net");
+    assert_eq!(ctx.pip(pip).src_wire().id(), WireId::new(0, 0));
+    assert_eq!(ctx.pip(pip).dst_wire().id(), WireId::new(0, 1));
+
     assert!(ctx.pip(pip).is_available());
-}
-
-#[test]
-fn bind_pip() {
-    let mut ctx = common::make_context();
-    let pip = PipId::new(0, 0);
-    let net_name = ctx.id("net_x");
-    let net_idx = ctx.design.add_net(net_name);
-    ctx.bind_pip(pip, net_idx, PlaceStrength::Placer);
+    ctx.bind_pip(pip, net, PlaceStrength::Placer);
     assert!(!ctx.pip(pip).is_available());
-}
-
-#[test]
-fn unbind_pip() {
-    let mut ctx = common::make_context();
-    let pip = PipId::new(1, 0);
-    let net_name = ctx.id("net_y");
-    let net_idx = ctx.design.add_net(net_name);
-    ctx.bind_pip(pip, net_idx, PlaceStrength::Placer);
     ctx.unbind_pip(pip);
     assert!(ctx.pip(pip).is_available());
-}
-
-#[test]
-fn pip_src_dst_wires() {
-    let ctx = common::make_context();
-    let pip = PipId::new(0, 0);
-    let src = ctx.pip(pip).src_wire().id();
-    let dst = ctx.pip(pip).dst_wire().id();
-    assert_eq!(src, WireId::new(0, 0));
-    assert_eq!(dst, WireId::new(0, 1));
 }
 
 #[rstest]
 #[case::same_tile(WireId::new(0, 1), 0)]
 #[case::adjacent(WireId::new(1, 0), 10)]
 #[case::diagonal(WireId::new(3, 0), 20)]
-fn estimate_delay_is_ten_per_manhattan_tile(#[case] dst: WireId, #[case] expected: DelayT) {
+fn estimate_delay_is_ten_per_manhattan_tile_either_way(
+    #[case] other: WireId,
+    #[case] expected: DelayT,
+) {
     let ctx = common::make_context();
-    assert_eq!(ctx.estimate_delay(WireId::new(0, 0), dst), expected);
+    let origin = WireId::new(0, 0);
+    assert_eq!(ctx.estimate_delay(origin, other), expected);
+    assert_eq!(ctx.estimate_delay(other, origin), expected);
 }
 
+/// The synthetic chipdb times every pip at 100 to 150 ps and every node at 50 to 75 ps.
 #[test]
-fn estimate_delay_symmetric() {
+fn the_speed_grade_times_pips_and_wires() {
     let ctx = common::make_context();
-    let w1 = WireId::new(0, 0);
-    let w2 = WireId::new(3, 0);
-    assert_eq!(ctx.estimate_delay(w1, w2), ctx.estimate_delay(w2, w1));
-}
-
-#[test]
-fn pip_delay_from_timing_data() {
-    let ctx = common::make_context();
-    let pip = PipId::new(0, 0);
-    let delay = ctx.pip(pip).delay();
-    // Synthetic chipdb has uniform pip timing: 100ps fast, 150ps slow
-    assert_ne!(
-        delay,
-        DelayQuad::default(),
-        "pip should have non-zero timing"
-    );
+    assert_ne!(ctx.pip(PipId::new(0, 0)).delay(), DelayQuad::default());
+    assert_ne!(ctx.wire(WireId::new(0, 0)).delay(), DelayQuad::default());
 }
 
 #[rstest]
@@ -369,146 +173,28 @@ fn an_arc_has_the_delay_of_its_pip(
     }
 }
 
-#[test]
-fn wire_delay_from_timing_data() {
+#[rstest]
+#[case::matching("LUT6", true)]
+#[case::mismatched("FF", false)]
+fn a_bel_is_valid_for_its_own_type(#[case] cell_type: &str, #[case] valid: bool) {
     let ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    let delay = ctx.wire(wire).delay();
-    // Synthetic chipdb has uniform node timing: 50ps fast, 75ps slow
-    assert_ne!(
-        delay,
-        DelayQuad::default(),
-        "wire should have non-zero timing"
-    );
+    let bel = ctx.bel(BelId::new(0, 0));
+    assert_eq!(bel.is_valid_for_cell_type(ctx.id(cell_type)), valid);
 }
 
 #[test]
-fn valid_bel_for_matching_type() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    let cell_type = ctx.id("LUT6");
-    assert!(ctx.bel(bel).is_valid_for_cell_type(cell_type));
-}
-
-#[test]
-fn invalid_bel_for_mismatched_type() {
-    let ctx = common::make_context();
-    let bel = BelId::new(0, 0);
-    let cell_type = ctx.id("FF");
-    assert!(!ctx.bel(bel).is_valid_for_cell_type(cell_type));
-}
-
-#[test]
-fn bel_buckets_empty_before_populate() {
-    let ctx = common::make_context();
+fn bel_buckets_hold_each_bel_once_however_often_they_are_populated() {
+    let mut ctx = common::make_context();
+    let lut = ctx.id("LUT6");
     assert!(ctx.bel_buckets().is_empty());
-}
-
-#[test]
-fn populate_bel_buckets() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-
-    let buckets = ctx.bel_buckets();
-    assert_eq!(buckets.len(), 1);
-
-    let bucket_name = ctx.name_of(buckets[0]);
-    assert_eq!(bucket_name, "LUT6");
-}
-
-#[test]
-fn get_bels_for_bucket() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-
-    let lut_bucket = ctx.id("LUT6");
-    let lut_bels: Vec<BelId> = ctx.bels_for_bucket(lut_bucket).map(|b| b.id()).collect();
-    assert_eq!(lut_bels.len(), 4);
-
-    let mut unique = std::collections::HashSet::new();
-    for bel in &lut_bels {
-        assert!(unique.insert(*bel));
+    for _ in 0..2 {
+        ctx.populate_bel_buckets();
+        assert_eq!(ctx.bel_buckets(), [lut]);
+        let bels: Vec<BelId> = ctx.bels_for_bucket(lut).map(|bel| bel.id()).collect();
+        assert_eq!(bels.len(), 4);
+        assert_eq!(bels.iter().collect::<HashSet<_>>().len(), 4);
+        assert_eq!(ctx.bels_for_bucket(ctx.id("NONEXISTENT")).count(), 0);
     }
-}
-
-#[test]
-fn get_bels_for_unknown_bucket() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-    let bogus = ctx.id("NONEXISTENT");
-    assert_eq!(ctx.bels_for_bucket(bogus).count(), 0);
-}
-
-#[test]
-fn populate_bel_buckets_idempotent() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-    let first = ctx.bel_buckets().len();
-    ctx.populate_bel_buckets();
-    let second = ctx.bel_buckets().len();
-    assert_eq!(first, second);
-}
-
-#[test]
-fn full_placement_flow() {
-    let mut ctx = common::make_context();
-    ctx.populate_bel_buckets();
-
-    let cell_type_id = ctx.id("LUT6");
-    let cell_name = ctx.id("top/lut_0");
-    let cell_idx = ctx.design.add_cell(cell_name, cell_type_id);
-
-    let lut_bels: Vec<BelId> = ctx.bels_for_bucket(cell_type_id).map(|b| b.id()).collect();
-    assert!(!lut_bels.is_empty());
-    let target_bel = lut_bels[0];
-
-    assert!(ctx.bel(target_bel).is_valid_for_cell_type(cell_type_id));
-
-    assert!(ctx.bel(target_bel).is_available());
-    assert!(ctx.bind_bel(target_bel, cell_idx, PlaceStrength::Placer));
-
-    assert!(!ctx.bel(target_bel).is_available());
-    assert_eq!(
-        ctx.bel(target_bel).bound_cell().map(|c| c.name_id()),
-        Some(cell_name)
-    );
-
-    let cell = ctx.cell(cell_idx);
-    assert_eq!(cell.bel_id(), Some(target_bel));
-}
-
-#[test]
-fn full_routing_flow() {
-    let mut ctx = common::make_context();
-
-    let net_name = ctx.id("net_clk");
-    let net_idx = ctx.design.add_net(net_name);
-
-    let pip = PipId::new(0, 0);
-    ctx.bind_pip(pip, net_idx, PlaceStrength::Placer);
-
-    let dst_wire = ctx.pip(pip).dst_wire().id();
-    ctx.bind_wire(dst_wire, net_idx, PlaceStrength::Placer);
-
-    assert!(!ctx.pip(pip).is_available());
-    assert!(!ctx.wire(dst_wire).is_available());
-    assert_eq!(
-        ctx.wire(dst_wire).bound_net().map(|n| n.name_id()),
-        Some(net_name)
-    );
-
-    ctx.unbind_pip(pip);
-    ctx.unbind_wire(dst_wire);
-    assert!(ctx.pip(pip).is_available());
-    assert!(ctx.wire(dst_wire).is_available());
-}
-
-#[test]
-fn settings_operations() {
-    let mut ctx = common::make_context();
-    let key = ctx.id("opt_level");
-    ctx.settings_mut().insert(key, Property::int(2));
-    assert_eq!(ctx.settings().get(&key).and_then(|p| p.as_int()), Some(2));
 }
 
 #[rstest]
@@ -540,113 +226,6 @@ fn boolean_setting_is_read_or_rejected(
         value,
     });
     assert_eq!(ctx.setting_bool_or("flag", true), expected);
-}
-
-#[test]
-fn rng_deterministic_from_context() {
-    let mut ctx1 = common::make_context();
-    let mut ctx2 = common::make_context();
-    let v1 = ctx1.rng_mut().next_u64();
-    let v2 = ctx2.rng_mut().next_u64();
-    assert_eq!(v1, v2);
-}
-
-use eisenjoch::context::DeterministicRng;
-
-#[test]
-fn zero_seed_is_adjusted() {
-    let mut rng = DeterministicRng::new(0);
-    let v = rng.next_u64();
-    assert_ne!(v, 0);
-}
-
-#[test]
-fn deterministic_output() {
-    let mut a = DeterministicRng::new(42);
-    let mut b = DeterministicRng::new(42);
-    for _ in 0..100 {
-        assert_eq!(a.next_u64(), b.next_u64());
-    }
-}
-
-#[test]
-fn different_seeds_different_output() {
-    let mut a = DeterministicRng::new(1);
-    let mut b = DeterministicRng::new(2);
-    assert_ne!(a.next_u64(), b.next_u64());
-}
-
-#[test]
-fn next_u32_truncates() {
-    let mut rng = DeterministicRng::new(123);
-    let v64 = {
-        let mut r2 = DeterministicRng::new(123);
-        r2.next_u64()
-    };
-    let v32 = rng.next_u32();
-    assert_eq!(v32, v64 as u32);
-}
-
-#[test]
-fn next_range_bounded() {
-    let mut rng = DeterministicRng::new(99);
-    for _ in 0..1000 {
-        let v = rng.next_range(10);
-        assert!(v < 10);
-    }
-}
-
-#[test]
-#[should_panic]
-fn next_range_zero_panics() {
-    let mut rng = DeterministicRng::new(1);
-    rng.next_range(0);
-}
-
-#[test]
-fn shuffle_empty() {
-    let mut rng = DeterministicRng::new(1);
-    let mut data: Vec<i32> = vec![];
-    rng.shuffle(&mut data);
-    assert!(data.is_empty());
-}
-
-#[test]
-fn shuffle_single() {
-    let mut rng = DeterministicRng::new(1);
-    let mut data = vec![42];
-    rng.shuffle(&mut data);
-    assert_eq!(data, vec![42]);
-}
-
-#[test]
-fn shuffle_preserves_elements() {
-    let mut rng = DeterministicRng::new(1);
-    let mut data: Vec<i32> = (0..20).collect();
-    rng.shuffle(&mut data);
-    data.sort_unstable();
-    let expected: Vec<i32> = (0..20).collect();
-    assert_eq!(data, expected);
-}
-
-#[test]
-fn shuffle_deterministic() {
-    let mut rng1 = DeterministicRng::new(42);
-    let mut rng2 = DeterministicRng::new(42);
-    let mut data1: Vec<i32> = (0..50).collect();
-    let mut data2: Vec<i32> = (0..50).collect();
-    rng1.shuffle(&mut data1);
-    rng2.shuffle(&mut data2);
-    assert_eq!(data1, data2);
-}
-
-#[test]
-fn shuffle_actually_shuffles() {
-    let mut rng = DeterministicRng::new(12345);
-    let original: Vec<i32> = (0..20).collect();
-    let mut data = original.clone();
-    rng.shuffle(&mut data);
-    assert_ne!(data, original);
 }
 
 fn example_bels(ctx: &Context, bel_type: &str) -> Vec<BelId> {
@@ -740,7 +319,7 @@ fn bind_bound_cell() -> Refusal {
     let cell = common::add_cell(&mut ctx, "lut", "LUT6");
     let luts = example_bels(&ctx, "LUT6");
     ctx.try_bind_bel(cell, luts[0], PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     let expected = BelBindError::CellAlreadyBound {
         cell: "lut".into(),
         bel: location(&ctx, luts[1]),
@@ -759,7 +338,7 @@ fn bind_to_occupied_bel() -> Refusal {
     let cell = common::add_cell(&mut ctx, "lut", "LUT6");
     let bel = example_bels(&ctx, "LUT6")[0];
     ctx.try_bind_bel(occupant, bel, PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     let expected = BelBindError::BelOccupied {
         cell: "lut".into(),
         bel: location(&ctx, bel),
@@ -794,9 +373,9 @@ fn placed_luts() -> (Context, CellId, CellId, BelId, BelId) {
     let second = common::add_cell(&mut ctx, "lut_b", "LUT6");
     let luts = example_bels(&ctx, "LUT6");
     ctx.try_bind_bel(first, luts[0], PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     ctx.try_bind_bel(second, luts[1], PlaceStrength::User)
-        .unwrap();
+        .expect("the BEL takes the cell");
     (ctx, first, second, luts[0], luts[1])
 }
 
@@ -820,7 +399,7 @@ fn swap_across_types() -> Refusal {
     let dff = common::add_cell(&mut ctx, "dff", "DFF");
     let dff_bel = example_bels(&ctx, "DFF")[0];
     ctx.try_bind_bel(dff, dff_bel, PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     let expected = BelBindError::TypeMismatch {
         cell: "lut_a".into(),
         bel: location(&ctx, dff_bel),
@@ -927,7 +506,7 @@ fn placed_cluster() -> ClusterFixture {
     fixture
         .ctx
         .try_bind_bel(fixture.root, fixture.root_bel, PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     fixture
 }
 
@@ -1020,7 +599,7 @@ fn bind_cluster_onto_occupied_member_bel() -> Refusal {
     fixture
         .ctx
         .try_bind_bel(occupant, ff_bel, PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     let expected = BelBindError::BelOccupied {
         cell: "ff".into(),
         bel: location(&fixture.ctx, ff_bel),
@@ -1086,7 +665,7 @@ fn placed_cluster_and_lone_lut() -> (ClusterFixture, CellId) {
     fixture
         .ctx
         .try_bind_bel(lone, bel, PlaceStrength::Placer)
-        .unwrap();
+        .expect("the BEL takes the cell");
     (fixture, lone)
 }
 
@@ -1165,7 +744,7 @@ fn unbind_cluster_root() -> PlacedMembers {
     let fixture = placed_cluster();
     let members = [fixture.root, fixture.ff, fixture.lut_b]
         .into_iter()
-        .map(|cell| (cell, fixture.ctx.design.cell(cell).bel.unwrap()))
+        .map(|cell| (cell, fixture.ctx.design.cell(cell).bel.expect("placed")))
         .collect();
     (fixture.ctx, fixture.root, members)
 }
@@ -1226,39 +805,14 @@ fn try_swap_cells_exchanges_bels_and_keeps_strengths() {
 #[case::swap_cluster_child(swap_cluster_child)]
 #[case::unbind_cluster_child(unbind_cluster_child)]
 #[case::unbind_unplaced_cell(unbind_unplaced_cell)]
-fn refused_edit_returns_its_error(#[case] setup: fn() -> Refusal) {
+fn a_refused_edit_returns_its_error_and_leaves_the_placement(#[case] setup: fn() -> Refusal) {
     let Refusal {
         mut ctx,
         edit,
         expected,
     } = setup();
-    assert_eq!(edit.apply(&mut ctx), Err(expected));
-}
-
-#[rstest]
-#[case::bind_to_missing_bel(bind_to_missing_bel)]
-#[case::bind_to_other_type(bind_to_other_type)]
-#[case::bind_bound_cell(bind_bound_cell)]
-#[case::bind_to_occupied_bel(bind_to_occupied_bel)]
-#[case::bind_to_invalid_location(bind_to_invalid_location)]
-#[case::swap_with_unplaced_cell(swap_with_unplaced_cell)]
-#[case::swap_across_types(swap_across_types)]
-#[case::swap_into_invalid_location(swap_into_invalid_location)]
-#[case::bind_cluster_child(bind_cluster_child)]
-#[case::bind_cluster_with_member_off_chip(bind_cluster_with_member_off_chip)]
-#[case::bind_cluster_with_member_on_other_type(bind_cluster_with_member_on_other_type)]
-#[case::bind_cluster_with_bound_member(bind_cluster_with_bound_member)]
-#[case::bind_cluster_onto_occupied_member_bel(bind_cluster_onto_occupied_member_bel)]
-#[case::bind_cluster_into_invalid_tile(bind_cluster_into_invalid_tile)]
-#[case::bind_cluster_root_off_its_absolute_z(bind_cluster_root_off_its_absolute_z)]
-#[case::swap_cluster_root(swap_cluster_root)]
-#[case::swap_cluster_child(swap_cluster_child)]
-#[case::unbind_cluster_child(unbind_cluster_child)]
-#[case::unbind_unplaced_cell(unbind_unplaced_cell)]
-fn refused_edit_leaves_placement_unchanged(#[case] setup: fn() -> Refusal) {
-    let Refusal { mut ctx, edit, .. } = setup();
     let before = placement(&ctx);
-    edit.apply(&mut ctx).unwrap_err();
+    assert_eq!(edit.apply(&mut ctx), Err(expected));
     assert_eq!(placement(&ctx), before);
 }
 

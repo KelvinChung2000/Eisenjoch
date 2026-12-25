@@ -445,7 +445,7 @@ fn a_constant_net_searches_from_a_tied_wire_outside_its_driver_tile(
 ) {
     let mut ctx = common::make_example_context();
     ctx.populate_bel_buckets();
-    pack_constants(&mut ctx).expect("the example chipdb has constant driver BELs");
+    pack_constants(&mut ctx);
     let net = ctx
         .design
         .net_by_name(ctx.id(net))

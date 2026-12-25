@@ -14,8 +14,8 @@ pub use fabulous::{
 };
 pub use graph::{ArcClass, NodeId, PipArc, RoutingGraph, TileArcs};
 pub use himbaechel_chipdb::chipdb::{
-    parse_constids_inc, BelDataPod, BelId, CellPinRegArcPod, ChipDbError, FormatVersion, Loc,
-    NameError, NameKind, NodeTimingPod, PackageError, PackageSites, PipDataPod, PipId,
+    parse_constids_inc, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, ChipDbError, FormatVersion,
+    Loc, NameError, NameKind, NodeTimingPod, PackageError, PackageSites, PipDataPod, PipId,
     PipTimingPod, RegArcInfo, RelPtr, RelSlice, SpeedGradePod, TileTypePod, TileWireDataPod,
     TimingClass, TimingValue, WireId, NOTIONAL_PIP_DELAY,
 };

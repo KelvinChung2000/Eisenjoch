@@ -1,9 +1,12 @@
+use std::hash::Hash;
+
 use log::{debug, warn};
 use rustc_hash::FxHashSet;
 
-use super::{CellSig, Checkpoint, CheckpointError, DesignDiff, DesignFingerprint, NetSig};
+use super::save::fingerprint;
+use super::types::{CellPlacement, Checkpoint, NetRoute};
 use crate::chipdb::{BelId, PipId, WireId};
-use crate::common::{IdString, PlaceStrength};
+use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::{CellId, NetId};
 use crate::router::net::bind_net_tree;
@@ -15,195 +18,128 @@ pub struct RestoreReport {
     pub nets_skipped: usize,
     pub cells_to_place: Vec<CellId>,
     pub nets_to_route: Vec<NetId>,
-    pub diff: DesignDiff,
 }
 
 /// Restore placements and routes from a checkpoint into the context.
 ///
 /// Matched cells are bound `Fixed`, so a normal place and route afterwards
 /// skips them and the nets already routed.
-pub fn restore(
-    ctx: &mut Context,
-    checkpoint: &Checkpoint,
-) -> Result<RestoreReport, CheckpointError> {
-    let current_fp = compute_fingerprint(ctx);
-    let diff = DesignDiff::compute(&checkpoint.fingerprint, &current_fp);
+pub fn restore(ctx: &mut Context, checkpoint: &Checkpoint) -> RestoreReport {
+    let saved = &checkpoint.fingerprint;
+    let current = fingerprint(ctx);
+    let stale_cells = stale_names(&saved.cell_signatures, &current.cell_signatures, |cell| {
+        &cell.name
+    });
+    let stale_nets = stale_names(&saved.net_signatures, &current.net_signatures, |net| {
+        &net.name
+    });
 
-    let skip_cells: FxHashSet<&str> = diff
-        .removed_cells
-        .iter()
-        .chain(diff.changed_cells.iter())
-        .map(String::as_str)
-        .collect();
-    let skip_nets: FxHashSet<&str> = diff
-        .removed_nets
-        .iter()
-        .chain(diff.changed_nets.iter())
-        .map(String::as_str)
-        .collect();
-
-    let mut cells_restored = 0usize;
-    let mut cells_skipped = 0usize;
-    let mut restored_cell_ids: FxHashSet<IdString> = FxHashSet::default();
-
-    for cp in &checkpoint.placements {
-        if skip_cells.contains(cp.cell_name.as_str()) {
-            cells_skipped += 1;
-            continue;
-        }
-
-        let cell_name_id = ctx.id_pool.intern(&cp.cell_name);
-        let Some(cell_idx) = ctx.design.cell_by_name(cell_name_id) else {
-            cells_skipped += 1;
-            continue;
-        };
-
-        let bel = BelId::new(cp.bel_tile, cp.bel_index);
-        if !bel.is_valid() || !ctx.bel(bel).is_available() {
-            cells_skipped += 1;
-            continue;
-        }
-
-        if ctx.bind_bel(bel, cell_idx, PlaceStrength::Fixed) {
-            cells_restored += 1;
-            restored_cell_ids.insert(cell_name_id);
-        } else {
-            cells_skipped += 1;
+    let mut restored_cells: FxHashSet<CellId> = FxHashSet::default();
+    for placement in &checkpoint.placements {
+        if !stale_cells.contains(placement.cell_name.as_str()) {
+            restored_cells.extend(restore_cell(ctx, placement));
         }
     }
 
-    let mut nets_restored = 0usize;
-    let mut nets_skipped = 0usize;
+    let mut nets_restored = 0;
     let mut nets_with_unrestored_cells: FxHashSet<NetId> = FxHashSet::default();
-
-    for nr in &checkpoint.routes {
-        if skip_nets.contains(nr.net_name.as_str()) {
-            nets_skipped += 1;
+    for route in &checkpoint.routes {
+        if stale_nets.contains(route.net_name.as_str()) {
             continue;
         }
-
-        let net_name_id = ctx.id_pool.intern(&nr.net_name);
-        let Some(net_idx) = ctx.design.net_by_name(net_name_id) else {
-            nets_skipped += 1;
+        let name = ctx.id_pool.intern(&route.net_name);
+        let Some(net) = ctx.design.net_by_name(name) else {
             continue;
         };
-
-        let net = ctx.net(net_idx);
-        let cell_is_restored =
-            |cell_idx: CellId| restored_cell_ids.contains(&ctx.cell(cell_idx).name_id());
-
-        let driver_restored = net.driver().is_none_or(|pin| cell_is_restored(pin.cell));
-        let users_restored = net
-            .users()
-            .iter()
-            .filter(|u| u.is_valid())
-            .all(|u| cell_is_restored(u.cell));
-
-        if !driver_restored || !users_restored {
-            nets_skipped += 1;
-            nets_with_unrestored_cells.insert(net_idx);
-            continue;
+        if !pins_restored(ctx, net, &restored_cells) {
+            nets_with_unrestored_cells.insert(net);
+        } else if restore_route(ctx, net, route) {
+            nets_restored += 1;
         }
-
-        let canonical_src_wire = ctx
-            .chipdb()
-            .canonical_wire(WireId::new(nr.source_wire_tile, nr.source_wire_index));
-        if !canonical_src_wire.is_valid() {
-            nets_skipped += 1;
-            continue;
-        }
-        let pips = nr.pips.iter().map(|&(t, i)| PipId::new(t, i));
-        if let Err(error) = bind_net_tree(ctx, net_idx, canonical_src_wire, pips) {
-            warn!(
-                "Checkpoint restore: dropped the saved route of net {}, which is routed again: {error}",
-                nr.net_name
-            );
-            nets_skipped += 1;
-            continue;
-        }
-        nets_restored += 1;
     }
 
-    let cells_to_place: Vec<CellId> = ctx
-        .design
-        .iter_alive_cells()
-        .filter(|(_, cell)| !cell.is_placed())
-        .map(|(ci, _)| ci)
-        .collect();
-
-    let nets_to_route: Vec<NetId> = ctx
-        .design
-        .iter_alive_nets()
-        .filter_map(|(ni, net)| {
-            if !net.has_driver() || net.num_users() == 0 {
-                return None;
-            }
-            if net.wires.is_empty() || nets_with_unrestored_cells.contains(&ni) {
-                Some(ni)
-            } else {
-                None
-            }
-        })
-        .collect();
-
+    let report = RestoreReport {
+        cells_restored: restored_cells.len(),
+        cells_skipped: checkpoint.placements.len() - restored_cells.len(),
+        nets_restored,
+        nets_skipped: checkpoint.routes.len() - nets_restored,
+        cells_to_place: ctx
+            .design
+            .iter_alive_cells()
+            .filter(|(_, cell)| !cell.is_placed())
+            .map(|(id, _)| id)
+            .collect(),
+        nets_to_route: ctx
+            .design
+            .iter_alive_nets()
+            .filter(|(_, net)| net.has_driver() && net.num_users() > 0)
+            .filter(|(id, net)| net.wires.is_empty() || nets_with_unrestored_cells.contains(id))
+            .map(|(id, _)| id)
+            .collect(),
+    };
     debug!(
-        "Checkpoint restore: {cells_restored} cells restored, {cells_skipped} skipped, {nets_restored} nets restored, {nets_skipped} skipped"
+        "Checkpoint restore: {} cells restored, {} skipped, {} nets restored, {} skipped",
+        report.cells_restored, report.cells_skipped, report.nets_restored, report.nets_skipped
     );
     debug!(
         "Checkpoint restore: {} cells to place, {} nets to route",
-        cells_to_place.len(),
-        nets_to_route.len()
+        report.cells_to_place.len(),
+        report.nets_to_route.len()
     );
-
-    Ok(RestoreReport {
-        cells_restored,
-        cells_skipped,
-        nets_restored,
-        nets_skipped,
-        cells_to_place,
-        nets_to_route,
-        diff,
-    })
+    report
 }
 
-pub fn compute_fingerprint(ctx: &Context) -> DesignFingerprint {
-    let mut cell_signatures: Vec<CellSig> = ctx
-        .design
-        .iter_alive_cells()
-        .map(|(_, cell)| CellSig {
-            name: ctx.name_of(cell.name).to_owned(),
-            cell_type: ctx.name_of(cell.cell_type).to_owned(),
-            port_count: cell.num_ports(),
-        })
-        .collect();
-    cell_signatures.sort_by(|a, b| a.name.cmp(&b.name));
+/// Names whose saved signature the current design no longer has.
+fn stale_names<'a, T: Eq + Hash>(
+    saved: &'a [T],
+    current: &[T],
+    name_of: fn(&T) -> &String,
+) -> FxHashSet<&'a str> {
+    let current: FxHashSet<&T> = current.iter().collect();
+    saved
+        .iter()
+        .filter(|signature| !current.contains(signature))
+        .map(|signature| name_of(signature).as_str())
+        .collect()
+}
 
-    let mut net_signatures: Vec<NetSig> = ctx
-        .design
-        .iter_alive_nets()
-        .map(|(_, net)| {
-            let (driver_cell, driver_port) = match net.driver() {
-                Some(pin) if pin.is_valid() => {
-                    let cell = ctx.design.cell(pin.cell);
-                    (
-                        ctx.name_of(cell.name).to_owned(),
-                        ctx.name_of(pin.port).to_owned(),
-                    )
-                }
-                _ => (String::new(), String::new()),
-            };
-            NetSig {
-                name: ctx.name_of(net.name).to_owned(),
-                driver_cell,
-                driver_port,
-                user_count: net.num_users(),
-            }
-        })
-        .collect();
-    net_signatures.sort_by(|a, b| a.name.cmp(&b.name));
+fn restore_cell(ctx: &mut Context, placement: &CellPlacement) -> Option<CellId> {
+    let name = ctx.id_pool.intern(&placement.cell_name);
+    let cell = ctx.design.cell_by_name(name)?;
+    let bel = BelId::new(placement.bel_tile, placement.bel_index);
+    let bound = bel.is_valid()
+        && ctx.bel(bel).is_available()
+        && ctx.bind_bel(bel, cell, PlaceStrength::Fixed);
+    bound.then_some(cell)
+}
 
-    DesignFingerprint {
-        cell_signatures,
-        net_signatures,
+fn pins_restored(ctx: &Context, net: NetId, restored: &FxHashSet<CellId>) -> bool {
+    let net = ctx.net(net);
+    net.driver().is_none_or(|pin| restored.contains(&pin.cell))
+        && net
+            .users()
+            .iter()
+            .filter(|user| user.is_valid())
+            .all(|user| restored.contains(&user.cell))
+}
+
+fn restore_route(ctx: &mut Context, net: NetId, route: &NetRoute) -> bool {
+    let source = ctx
+        .chipdb()
+        .canonical_wire(WireId::new(route.source_wire_tile, route.source_wire_index));
+    if !source.is_valid() {
+        return false;
     }
+    let pips = route
+        .pips
+        .iter()
+        .map(|&(tile, index)| PipId::new(tile, index));
+    if let Err(error) = bind_net_tree(ctx, net, source, pips) {
+        warn!(
+            "Checkpoint restore: dropped the saved route of net {}, which is routed again: {error}",
+            route.net_name
+        );
+        return false;
+    }
+    true
 }

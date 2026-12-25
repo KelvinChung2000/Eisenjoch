@@ -1,9 +1,9 @@
 mod common;
 
-use common::{add_cell, add_net, context_with_fasm_names, drive, fasm_feature};
+use common::{add_cell, add_net, context_with_fasm_names, drive, fasm_feature, fixture_context};
 
 use eisenjoch::chipdb::fasm_section::{FasmSection, Pip, PipKind, TileType};
-use eisenjoch::chipdb::{BelId, ChipDb, PipId};
+use eisenjoch::chipdb::{BelId, PipId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, Property};
@@ -207,8 +207,7 @@ fn unplaced_cell_is_rejected() {
 #[case::bel_prefix_is_bel_name("C.FF")]
 fn fabulous_features_follow_the_bitstream_spec_names(#[case] feature: &str) {
     let (src, dst) = ("LC_O", "N1BEG0");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
-    let mut ctx = Context::new(ChipDb::load(&path).expect("FABulous chipdb loads"));
+    let mut ctx = fixture_context("fabulous.bin");
     let lc = add_cell(&mut ctx, "lc", "FABULOUS_LC");
     let ff = ctx.id("FF");
     ctx.design

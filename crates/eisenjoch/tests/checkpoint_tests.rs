@@ -1,20 +1,29 @@
 mod common;
 
-use common::{add_cell, add_net, drive, make_example_context};
+use common::{add_cell, add_net, drive, make_context_with_cells, make_example_context};
 use eisenjoch::checkpoint::{
-    self, CellPlacement, CellSig, Checkpoint, DesignDiff, DesignFingerprint, NetRoute, NetSig,
-    CHECKPOINT_VERSION,
+    build_checkpoint, restore, save, CellPlacement, CellSig, Checkpoint, CheckpointError,
+    DesignFingerprint, NetRoute, NetSig, CHECKPOINT_VERSION,
 };
 use eisenjoch::chipdb::PipId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::NetId;
+use eisenjoch::placer::heap::PlacerHeapCfg;
+use eisenjoch::placer::{Placer, PlacerHeap};
 use eisenjoch::router::net::bind_net_tree;
+use rstest::rstest;
 
-#[test]
-fn checkpoint_save_load_roundtrip() {
-    let cp = Checkpoint {
-        version: CHECKPOINT_VERSION,
+fn save_and_load(checkpoint: &Checkpoint) -> Result<Checkpoint, CheckpointError> {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("checkpoint.json");
+    checkpoint.save_to_file(&path).expect("save");
+    Checkpoint::load_from_file(&path)
+}
+
+fn checkpoint_with_version(version: u32) -> Checkpoint {
+    Checkpoint {
+        version,
         placements: vec![CellPlacement {
             cell_name: "cell_0".into(),
             cell_type: "LUT6".into(),
@@ -46,143 +55,96 @@ fn checkpoint_save_load_roundtrip() {
                 user_count: 1,
             }],
         },
-    };
-
-    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_checkpoint");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-    let path = tmp_dir.join("test_checkpoint.json");
-
-    cp.save_to_file(&path).expect("save should succeed");
-    let loaded = Checkpoint::load_from_file(&path).expect("load should succeed");
-
-    assert_eq!(loaded.version, CHECKPOINT_VERSION);
-    assert_eq!(loaded.placements.len(), 1);
-    assert_eq!(loaded.placements[0].cell_name, "cell_0");
-    assert_eq!(loaded.routes.len(), 1);
-    assert_eq!(loaded.routes[0].pips.len(), 2);
-    assert_eq!(loaded.fingerprint.cell_signatures.len(), 1);
-    assert_eq!(loaded.fingerprint.net_signatures.len(), 1);
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }
 
 #[test]
-fn checkpoint_version_mismatch() {
-    let cp = Checkpoint {
-        version: 999,
-        placements: vec![],
-        routes: vec![],
-        fingerprint: DesignFingerprint {
-            cell_signatures: vec![],
-            net_signatures: vec![],
-        },
-    };
-
-    let tmp_dir = std::env::temp_dir().join("eisenjoch_test_version");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-    let path = tmp_dir.join("bad_version.json");
-
-    cp.save_to_file(&path).expect("save should succeed");
-    let err = Checkpoint::load_from_file(&path);
-    assert!(err.is_err());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+fn a_checkpoint_file_loads_as_it_was_saved() {
+    let checkpoint = checkpoint_with_version(CHECKPOINT_VERSION);
+    let loaded = save_and_load(&checkpoint).expect("load");
+    assert_eq!(
+        serde_json::to_value(&loaded).expect("loaded JSON"),
+        serde_json::to_value(&checkpoint).expect("saved JSON")
+    );
 }
 
 #[test]
-fn diff_no_changes() {
-    let fp = DesignFingerprint {
-        cell_signatures: vec![CellSig {
-            name: "c0".into(),
-            cell_type: "LUT6".into(),
-            port_count: 2,
-        }],
-        net_signatures: vec![NetSig {
-            name: "n0".into(),
-            driver_cell: "c0".into(),
-            driver_port: "Q".into(),
-            user_count: 1,
-        }],
-    };
-
-    let diff = DesignDiff::compute(&fp, &fp);
-    assert!(!diff.has_changes());
+fn load_refuses_another_version() {
+    assert!(matches!(
+        save_and_load(&checkpoint_with_version(999)),
+        Err(CheckpointError::VersionMismatch {
+            expected: CHECKPOINT_VERSION,
+            found: 999
+        })
+    ));
 }
 
 #[test]
-fn diff_added_cell() {
-    let old = DesignFingerprint {
-        cell_signatures: vec![],
-        net_signatures: vec![],
-    };
-    let new = DesignFingerprint {
-        cell_signatures: vec![CellSig {
-            name: "new_cell".into(),
-            cell_type: "LUT6".into(),
-            port_count: 1,
-        }],
-        net_signatures: vec![],
-    };
+fn the_fingerprint_lists_cells_and_nets_by_name() {
+    let fingerprint = build_checkpoint(&make_context_with_cells(2)).fingerprint;
+    let cells = &fingerprint.cell_signatures;
+    assert_eq!(cells.len(), 2);
+    assert_eq!(fingerprint.net_signatures.len(), 1);
+    assert!(cells[0].name < cells[1].name);
+}
 
-    let diff = DesignDiff::compute(&old, &new);
-    assert!(diff.has_changes());
-    assert_eq!(diff.added_cells.len(), 1);
-    assert_eq!(diff.added_cells[0], "new_cell");
-    assert!(diff.removed_cells.is_empty());
+/// A checkpoint of `cells` LUTs that HeAP placed on the synthetic chipdb.
+fn placed_checkpoint(cells: usize) -> Checkpoint {
+    let mut ctx = make_context_with_cells(cells);
+    PlacerHeap
+        .place(&mut ctx, &PlacerHeapCfg::default())
+        .expect("place");
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("checkpoint.json");
+    save(&ctx, &path).expect("save");
+    Checkpoint::load_from_file(&path).expect("load")
+}
+
+#[rstest]
+#[case::unchanged(2, 2, None, (2, 0, 0))]
+#[case::cell_removed(3, 2, None, (2, 1, 0))]
+#[case::cell_added(2, 3, None, (2, 0, 1))]
+#[case::cell_retyped(2, 2, Some("DFF"), (1, 1, 1))]
+fn restore_binds_the_cells_that_did_not_change(
+    #[case] saved_cells: usize,
+    #[case] current_cells: usize,
+    #[case] new_type: Option<&str>,
+    #[case] (restored, skipped, to_place): (usize, usize, usize),
+) {
+    let checkpoint = placed_checkpoint(saved_cells);
+    let mut ctx = make_context_with_cells(current_cells);
+    if let Some(new_type) = new_type {
+        let new_type = ctx.id(new_type);
+        let cell = ctx.design.cell_by_name(ctx.id("cell_1")).expect("cell_1");
+        ctx.design.cell_edit(cell).set_type(new_type);
+    }
+
+    let report = restore(&mut ctx, &checkpoint);
+
+    assert_eq!(
+        (report.cells_restored, report.cells_skipped),
+        (restored, skipped)
+    );
+    assert_eq!(report.cells_to_place.len(), to_place);
+    let placed = ctx.design.iter_alive_cells().filter(|(_, c)| c.is_placed());
+    assert_eq!(placed.count(), restored);
 }
 
 #[test]
-fn diff_removed_cell() {
-    let old = DesignFingerprint {
-        cell_signatures: vec![CellSig {
-            name: "old_cell".into(),
-            cell_type: "LUT6".into(),
-            port_count: 1,
-        }],
-        net_signatures: vec![],
-    };
-    let new = DesignFingerprint {
-        cell_signatures: vec![],
-        net_signatures: vec![],
-    };
+fn placement_after_restore_keeps_the_restored_bels() {
+    let checkpoint = placed_checkpoint(2);
+    let mut ctx = make_context_with_cells(2);
+    restore(&mut ctx, &checkpoint);
+    let bels =
+        |ctx: &Context| -> Vec<_> { ctx.design.iter_alive_cells().map(|(_, c)| c.bel).collect() };
+    let restored = bels(&ctx);
 
-    let diff = DesignDiff::compute(&old, &new);
-    assert!(diff.has_changes());
-    assert_eq!(diff.removed_cells.len(), 1);
-}
+    PlacerHeap
+        .place(&mut ctx, &PlacerHeapCfg::default())
+        .expect("place after restore");
 
-#[test]
-fn diff_changed_cell() {
-    let old = DesignFingerprint {
-        cell_signatures: vec![CellSig {
-            name: "c0".into(),
-            cell_type: "LUT6".into(),
-            port_count: 2,
-        }],
-        net_signatures: vec![],
-    };
-    let new = DesignFingerprint {
-        cell_signatures: vec![CellSig {
-            name: "c0".into(),
-            cell_type: "DFF".into(), // type changed
-            port_count: 2,
-        }],
-        net_signatures: vec![],
-    };
-
-    let diff = DesignDiff::compute(&old, &new);
-    assert!(diff.has_changes());
-    assert_eq!(diff.changed_cells.len(), 1);
-}
-
-#[test]
-fn fingerprint_from_context() {
-    let ctx = common::make_context_with_cells(2);
-    let fp = checkpoint::compute_fingerprint(&ctx);
-
-    assert_eq!(fp.cell_signatures.len(), 2);
-    assert_eq!(fp.net_signatures.len(), 1);
-    assert!(fp.cell_signatures[0].name < fp.cell_signatures[1].name);
+    assert!(restored.iter().all(Option::is_some));
+    assert_eq!(bels(&ctx), restored);
 }
 
 const LOGIC_TILE: (i32, i32) = (3, 3);
@@ -219,11 +181,11 @@ fn lut_driving_o(ctx: &mut Context, routed: bool) -> (NetId, PipId) {
 fn restore_rebinds_saved_route() {
     let mut saved = make_example_context();
     lut_driving_o(&mut saved, true);
-    let cp = checkpoint::build_checkpoint(&saved);
+    let cp = build_checkpoint(&saved);
 
     let mut ctx = make_example_context();
     let (net, pip) = lut_driving_o(&mut ctx, false);
-    let report = checkpoint::restore(&mut ctx, &cp).expect("restore");
+    let report = restore(&mut ctx, &cp);
 
     assert_eq!((report.nets_restored, report.nets_skipped), (1, 0));
     let dst = ctx.chipdb().pip_dst_wire(pip);
@@ -234,14 +196,14 @@ fn restore_rebinds_saved_route() {
 fn restore_drops_a_route_whose_wire_another_net_owns() {
     let mut saved = make_example_context();
     lut_driving_o(&mut saved, true);
-    let cp = checkpoint::build_checkpoint(&saved);
+    let cp = build_checkpoint(&saved);
 
     let mut ctx = make_example_context();
     let (net, pip) = lut_driving_o(&mut ctx, false);
     let blocker = add_net(&mut ctx, "blocker");
     let dst = ctx.chipdb().pip_dst_wire(pip);
     ctx.bind_wire(dst, blocker, PlaceStrength::Strong);
-    let report = checkpoint::restore(&mut ctx, &cp).expect("restore");
+    let report = restore(&mut ctx, &cp);
 
     assert_eq!((report.nets_restored, report.nets_skipped), (0, 1));
     assert!(ctx.net(net).wires().is_empty());

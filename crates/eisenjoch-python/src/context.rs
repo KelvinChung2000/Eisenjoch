@@ -208,9 +208,8 @@ impl PyContext {
     fn load_checkpoint(&mut self, path: &str) -> PyResult<()> {
         let cp = checkpoint::Checkpoint::load_from_file(Path::new(path))
             .map_err(failure("Load checkpoint error"))?;
-        checkpoint::restore(&mut self.ctx, &cp)
-            .map(|_| ())
-            .map_err(failure("Restore error"))
+        checkpoint::restore(&mut self.ctx, &cp);
+        Ok(())
     }
 
     /// Place cells of `cell_type` on BELs of `bel_type`, for netlists whose cell types

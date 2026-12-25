@@ -317,7 +317,7 @@ impl StaSession {
                 annotations.insert(segment.from, segment.to, delay.arc_delays());
             }
         }
-        sta.set_net_delays(annotations)?;
+        sta.set_net_delays(&annotations)?;
         let corner = sta.session.default_corner().corner_name.clone();
         let table = sta.session.arc_timing(&corner)?;
         let mut session = Self {
@@ -421,10 +421,6 @@ impl StaSession {
 
     pub fn sink_timing(&self, sink: NetSink) -> Result<SinkTiming, StaSessionError> {
         Ok(self.timing[self.index.entry(sink)?])
-    }
-
-    pub fn criticality(&self, sink: NetSink) -> Result<Option<Criticality>, StaSessionError> {
-        Ok(self.sink_timing(sink)?.criticality())
     }
 
     pub fn normalised_criticality(

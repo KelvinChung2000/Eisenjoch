@@ -7,9 +7,7 @@ use serde::Serialize;
 
 use crate::common::ClockEdge;
 use crate::context::Context;
-use crate::sta::{PathPinReport, PathPoint, PathReport, TimingReport};
-
-const MHZ_NS: f64 = 1000.0;
+use crate::sta::{PathPinReport, PathPoint, PathReport, TimingReport, MHZ_NS};
 
 #[derive(Serialize)]
 struct Report {
@@ -221,7 +219,7 @@ fn segment(
 fn endpoint(ctx: &Context, point: PathPoint) -> Endpoint {
     match point {
         PathPoint::Pin(pin) => Endpoint {
-            cell: ctx.name_of(ctx.design.cell(pin.cell).name).to_owned(),
+            cell: ctx.cell(pin.cell).name().to_owned(),
             port: ctx.name_of(pin.port).to_owned(),
             loc: ctx.cell_loc(pin.cell).map(|loc| [loc.x, loc.y]),
         },

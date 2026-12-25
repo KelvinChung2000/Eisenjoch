@@ -9,6 +9,7 @@ use regex::Regex;
 use rustc_hash::FxHashSet;
 use thiserror::Error;
 
+use super::routed_json::bel_name;
 use crate::chipdb::fasm_section::{FasmSection, Pip, PipKind, Tile, TileType};
 use crate::chipdb::{BelId, PipId, PseudoPip, UnknownPipFlags};
 use crate::context::Context;
@@ -258,9 +259,8 @@ struct DesignFeature<'a> {
     net: Option<&'a str>,
 }
 
-/// Features of every bound pip and every BEL-placed cell parameter, sorted by name. A name starts
-/// with the tile.
-/// A FABulous pseudo-pip chain gives one feature, at its end pip. A region plug configures nothing.
+/// Features of every bound pip and placed cell parameter, sorted by name. A FABulous pseudo-pip
+/// chain gives one feature, at its end pip.
 ///
 /// Fails when the FASM section does not name what the design uses, a chain is incomplete, a cell
 /// is unplaced or a parameter has no exact bits.
@@ -345,11 +345,6 @@ fn pip_name(ctx: &Context, pip: PipId) -> String {
         chipdb.wire_name(chipdb.pip_src_tile_wire(pip)),
         chipdb.wire_name(chipdb.pip_dst_tile_wire(pip)),
     )
-}
-
-fn bel_name(ctx: &Context, bel: BelId) -> String {
-    let chipdb = ctx.chipdb();
-    format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
 }
 
 fn cell_features(

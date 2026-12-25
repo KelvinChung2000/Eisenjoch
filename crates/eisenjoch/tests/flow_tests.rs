@@ -1,18 +1,16 @@
+mod common;
+
 use std::path::{Path, PathBuf};
+
+use common::{fixture, fixture_text, repo_file};
 
 use eisenjoch::flow::{run, FlowError, FlowOptions};
 use eisenjoch::live::{Cancelled, Live};
 use eisenjoch::output::fasm::FasmError;
 use rstest::rstest;
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
 fn blinky() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo/blinky.json")
+    repo_file("demo/blinky.json")
 }
 
 fn flow(
@@ -105,9 +103,8 @@ fn a_pcf_frequency_clocks_the_flow_without_a_default() {
 
 fn plug_period_ns(max_ns: f64) -> f64 {
     let dir = tempfile::tempdir().expect("temp dir");
-    let pcf = std::fs::read_to_string(fixture("fabulous_plug.pcf"))
-        .expect("PCF")
-        .replace("I:O:1.0:2.0", &format!("I:O:1.0:{max_ns}"));
+    let pcf =
+        fixture_text("fabulous_plug.pcf").replace("I:O:1.0:2.0", &format!("I:O:1.0:{max_ns}"));
     let pcf_path = dir.path().join("plug.pcf");
     std::fs::write(&pcf_path, pcf).expect("write PCF");
     let mut options = FlowOptions::new(fixture("fabulous.bin"), fixture("fabulous_plug.json"));

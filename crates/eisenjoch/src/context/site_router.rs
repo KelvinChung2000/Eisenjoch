@@ -1,9 +1,6 @@
 //! Site routability read from the chipdb's site pips, after upstream `fpga_interchange/site_router.cc`.
 //! A site is legal when every net on a bound BEL pin reaches its in-site pins over site wires,
 //! no site wire carries two nets, and a net with users elsewhere reaches a site exit.
-//! This subsumes the hand-coded slice rules of upstream `xilinx_place.cc` (X input, MUX output).
-//! The same site variant gates upstream `checkPipAvail`: a site-internal pip of variant `v > 0`
-//! is available only while the site's bound BELs are of variant `v`.
 //! LUT A pins are site entries, so the site router skips them and the LUT pair rule decides.
 
 use std::sync::{Arc, Mutex};
@@ -117,7 +114,7 @@ struct SiteBel {
 struct TileSites {
     wires: FxHashMap<Wire, SiteWire>,
     bels: Box<[Option<SiteBel>]>,
-    site_bels: FxHashMap<u16, Box<[i32]>>,
+    site_bels: FxHashMap<u16, Vec<i32>>,
     pip_rules: Box<[PipRule]>,
     routes: Mutex<RouteCache>,
     verdicts: Mutex<FxHashMap<SiteShape, bool>>,
@@ -231,10 +228,10 @@ impl TileSites {
         if wires.is_empty() && pip_rules.is_empty() {
             return None;
         }
-        let pin_id = |constid: i32| {
-            ctx.id(chipdb
+        let pin_name = |constid: i32| {
+            chipdb
                 .constid_str(constid)
-                .expect("chipdb BEL pin name has no constid string"))
+                .expect("chipdb BEL pin name has no constid string")
         };
         let bels: Box<[Option<SiteBel>]> = tile_type
             .bels
@@ -248,16 +245,9 @@ impl TileSites {
                     .get()
                     .iter()
                     .filter(|pin| wires.contains_key(&pin.wire()))
-                    .filter(|pin| {
-                        !is_lut
-                            || LutPin::of(
-                                chipdb
-                                    .constid_str(pin.name())
-                                    .expect("chipdb BEL pin name has no constid string"),
-                            ) != LutPin::Input
-                    })
+                    .filter(|pin| !is_lut || LutPin::of(pin_name(pin.name())) != LutPin::Input)
                     .map(|pin| BelPin {
-                        name: pin_id(pin.name()),
+                        name: ctx.id(pin_name(pin.name())),
                         wire: pin.wire(),
                     })
                     .collect::<Box<[BelPin]>>();
@@ -277,10 +267,7 @@ impl TileSites {
         Some(Self {
             wires,
             bels,
-            site_bels: site_bels
-                .into_iter()
-                .map(|(site, bels)| (site, bels.into_boxed_slice()))
-                .collect(),
+            site_bels,
             pip_rules: pip_rules.into_boxed_slice(),
             routes: Mutex::default(),
             verdicts: Mutex::default(),
@@ -298,7 +285,7 @@ impl TileSites {
             .into_iter()
             .flatten()
             .filter_map(move |&index| {
-                let cell = ctx.bel_slot(BelId::new(tile, index)).copied().flatten()?;
+                let cell = ctx.conflicting_bel_cell(BelId::new(tile, index))?;
                 Some((
                     self.bels[index as usize]
                         .as_ref()
@@ -361,56 +348,59 @@ impl SiteProblem<'_> {
     }
 
     fn sink_routes(&self, sink: Wire, driver: Option<Wire>) -> Vec<Route> {
-        let mut routes = Vec::new();
-        let mut path = vec![sink];
-        self.search_uphill(&mut path, driver, &mut routes);
-        routes
-    }
-
-    fn search_uphill(&self, path: &mut Vec<Wire>, driver: Option<Wire>, routes: &mut Vec<Route>) {
-        let wire = *path.last().expect("route search path starts at the sink");
-        let site_wire = &self.wires[&wire];
-        if Some(wire) == driver || site_wire.entry {
-            routes.push(Route {
-                wires: path.clone(),
-                via_entry: Some(wire) != driver,
-            });
-            return;
-        }
-        for pip in site_wire.uphill.iter().filter(|pip| self.usable(pip)) {
-            if path.contains(&pip.wire) {
-                continue;
-            }
-            path.push(pip.wire);
-            self.search_uphill(path, driver, routes);
-            path.pop();
-        }
+        self.routes_from(
+            sink,
+            |site_wire| &site_wire.uphill,
+            |wire, site_wire| {
+                let at_driver = Some(wire) == driver;
+                (at_driver || site_wire.entry).then_some(!at_driver)
+            },
+        )
     }
 
     fn exit_routes(&self, driver: Wire) -> Vec<Route> {
+        self.routes_from(
+            driver,
+            |site_wire| &site_wire.downhill,
+            |_, site_wire| site_wire.exit.then_some(false),
+        )
+    }
+
+    /// Every simple path from `start` over the pips `next` lists to the first wire where `end`
+    /// gives the route's `via_entry`.
+    fn routes_from(
+        &self,
+        start: Wire,
+        next: impl Fn(&SiteWire) -> &[SitePip],
+        end: impl Fn(Wire, &SiteWire) -> Option<bool>,
+    ) -> Vec<Route> {
         let mut routes = Vec::new();
-        let mut path = vec![driver];
-        self.search_downhill(&mut path, &mut routes);
+        self.search(&mut vec![start], &next, &end, &mut routes);
         routes
     }
 
-    fn search_downhill(&self, path: &mut Vec<Wire>, routes: &mut Vec<Route>) {
-        let wire = *path.last().expect("route search path starts at the driver");
+    fn search(
+        &self,
+        path: &mut Vec<Wire>,
+        next: &impl Fn(&SiteWire) -> &[SitePip],
+        end: &impl Fn(Wire, &SiteWire) -> Option<bool>,
+        routes: &mut Vec<Route>,
+    ) {
+        let wire = *path.last().expect("a route search path holds its start");
         let site_wire = &self.wires[&wire];
-        if site_wire.exit {
+        if let Some(via_entry) = end(wire, site_wire) {
             routes.push(Route {
                 wires: path.clone(),
-                via_entry: false,
+                via_entry,
             });
             return;
         }
-        for pip in site_wire.downhill.iter().filter(|pip| self.usable(pip)) {
-            if path.contains(&pip.wire) {
-                continue;
+        for pip in next(site_wire).iter().filter(|pip| self.usable(pip)) {
+            if !path.contains(&pip.wire) {
+                path.push(pip.wire);
+                self.search(path, next, end, routes);
+                path.pop();
             }
-            path.push(pip.wire);
-            self.search_downhill(path, routes);
-            path.pop();
         }
     }
 }
@@ -582,14 +572,7 @@ impl SiteRouter {
             .into_iter()
             .map(|(net_id, mut site_net)| {
                 let enough = site_net.sinks.len() + 1;
-                site_net.users = ctx
-                    .design
-                    .net(net_id)
-                    .users()
-                    .iter()
-                    .filter(|user| user.is_valid())
-                    .take(enough)
-                    .count();
+                site_net.users = ctx.net(net_id).connected_users().take(enough).count();
                 site_net
             })
             .collect();

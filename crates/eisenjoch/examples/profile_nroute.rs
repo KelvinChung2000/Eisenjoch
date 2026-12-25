@@ -74,7 +74,7 @@ fn fixture_context(dir: &Path) -> Context {
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(dir.join("placed.json")).expect("fixture placed design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("placed design parses");
-    packer::passes::remove_nextpnr_iobs(&mut ctx).expect("pseudo-cells trim");
+    packer::passes::remove_nextpnr_iobs(&mut ctx);
     let bels: HashMap<String, BelId> = ctx
         .chipdb()
         .bels()
@@ -110,10 +110,10 @@ fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(design).expect("read design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
     if placement.exists() {
         let saved = Checkpoint::load_from_file(placement).expect("load placement");
-        let report = checkpoint::restore(&mut ctx, &saved).expect("restore placement");
+        let report = checkpoint::restore(&mut ctx, &saved);
         assert!(
             report.cells_to_place.is_empty(),
             "placement checkpoint covers every cell"

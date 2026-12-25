@@ -19,7 +19,7 @@ fn fabulous_ground() -> (Context, NetId) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
     let mut ctx = Context::new(ChipDb::load(&path).expect("FABulous chipdb loads"));
     ctx.populate_bel_buckets();
-    pack_constants(&mut ctx).expect("the chipdb has a GND_DRV BEL");
+    pack_constants(&mut ctx);
     let gnd = ctx
         .design
         .net_by_name(ctx.id("$PACKER_GND_NET"))

@@ -10,15 +10,13 @@ use super::Context;
 impl Context {
     #[inline]
     pub(crate) fn bel_slot(&self, bel: BelId) -> Option<&Option<CellId>> {
-        let tile = usize::try_from(bel.tile()).ok()?;
-        let index = usize::try_from(bel.index()).ok()?;
+        let (tile, index) = bel_key(bel)?;
         self.bel_to_cell.get(tile, index)
     }
 
     #[inline]
     pub(crate) fn bel_slot_mut(&mut self, bel: BelId) -> Option<&mut Option<CellId>> {
-        let tile = usize::try_from(bel.tile()).ok()?;
-        let index = usize::try_from(bel.index()).ok()?;
+        let (tile, index) = bel_key(bel)?;
         self.bel_to_cell.get_mut(tile, index)
     }
 
@@ -47,9 +45,7 @@ impl Context {
 
     #[inline]
     pub(crate) fn pip_binding(&self, pip: PipId) -> Option<(NetId, PlaceStrength)> {
-        let tile = u32::try_from(pip.tile()).ok()?;
-        let index = u32::try_from(pip.index()).ok()?;
-        self.pip_to_net.get(&(tile, index)).copied()
+        self.pip_to_net.get(&pip_key(pip)?).copied()
     }
 
     /// Every bound pip with its net and strength, in no fixed order.
@@ -233,12 +229,6 @@ impl Context {
     }
 
     fn check_bind(&self, cell: CellId, bel: BelId) -> Result<(), BelBindError> {
-        let Some(&occupant) = self.bel_slot(bel) else {
-            return Err(BelBindError::BelNotFound {
-                cell: self.cell_name(cell),
-                bel,
-            });
-        };
         self.check_bel_type(cell, bel)?;
         if let Some(bound_to) = self.design.cell(cell).bel {
             return Err(BelBindError::CellAlreadyBound {
@@ -247,7 +237,7 @@ impl Context {
                 bound_to: self.bel_location(bound_to),
             });
         }
-        if let Some(occupant) = occupant {
+        if let Some(occupant) = self.conflicting_bel_cell(bel) {
             return Err(BelBindError::BelOccupied {
                 cell: self.cell_name(cell),
                 bel: self.bel_location(bel),
@@ -308,10 +298,10 @@ impl Context {
     }
 
     fn cell_name(&self, cell: CellId) -> Box<str> {
-        self.name_of(self.design.cell(cell).name).into()
+        self.cell(cell).name().into()
     }
 
-    fn bel_location(&self, bel: BelId) -> BelLocation {
+    pub(crate) fn bel_location(&self, bel: BelId) -> BelLocation {
         BelLocation {
             tile: self.chipdb.tile_name(bel.tile()).into(),
             bel: self.chipdb.bel_name(bel).into(),
@@ -359,28 +349,33 @@ impl Context {
         net_idx: impl Into<NetId>,
         strength: PlaceStrength,
     ) {
-        let pip = pip.into();
-        let net_idx = net_idx.into();
-        let Ok(tile) = u32::try_from(pip.tile()) else {
-            return;
-        };
-        let Ok(index) = u32::try_from(pip.index()) else {
-            return;
-        };
-        self.pip_to_net.insert((tile, index), (net_idx, strength));
+        if let Some(key) = pip_key(pip.into()) {
+            self.pip_to_net.insert(key, (net_idx.into(), strength));
+        }
     }
 
     /// No-op if not bound.
     pub fn unbind_pip(&mut self, pip: impl Into<PipId>) {
-        let pip = pip.into();
-        let Ok(tile) = u32::try_from(pip.tile()) else {
-            return;
-        };
-        let Ok(index) = u32::try_from(pip.index()) else {
-            return;
-        };
-        self.pip_to_net.remove(&(tile, index));
+        if let Some(key) = pip_key(pip.into()) {
+            self.pip_to_net.remove(&key);
+        }
     }
+}
+
+#[inline]
+fn bel_key(bel: BelId) -> Option<(usize, usize)> {
+    Some((
+        usize::try_from(bel.tile()).ok()?,
+        usize::try_from(bel.index()).ok()?,
+    ))
+}
+
+#[inline]
+fn pip_key(pip: PipId) -> Option<(u32, u32)> {
+    Some((
+        u32::try_from(pip.tile()).ok()?,
+        u32::try_from(pip.index()).ok()?,
+    ))
 }
 
 /// A BEL named by its tile and its name within the tile, displayed as `<tile>.<bel>`.

@@ -27,7 +27,7 @@ fn load(chipdb: &str, constids: &str, design: &str) -> Context {
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
     // The example uarch's pack() drops nextpnr's IO pseudo-cells, which would compete
     // with the synthesised INBUF/OUTBUF for IO bels.
-    let trimmed = eisenjoch::packer::passes::remove_nextpnr_iobs(&mut ctx).expect("trim iobs");
+    let trimmed = eisenjoch::packer::passes::remove_nextpnr_iobs(&mut ctx);
     eprintln!("  (trimmed {trimmed} nextpnr IO pseudo-cells)");
     adapt_cell_types(&mut ctx);
     apply_bel_constraints(&mut ctx);
@@ -367,8 +367,8 @@ fn main() {
         let (f, d) = (ot_ctx.id("F"), ot_ctx.id("D"));
         let n = eisenjoch::packer::passes::constrain_cell_pairs(
             &mut ot_ctx,
-            &[eisenjoch::packer::passes::CellTypePort::new(lut4, f)],
-            &[eisenjoch::packer::passes::CellTypePort::new(dff, d)],
+            &[eisenjoch::packer::rules::CellTypePort::new(lut4, f)],
+            &[eisenjoch::packer::rules::CellTypePort::new(dff, d)],
             1,
             false,
         );

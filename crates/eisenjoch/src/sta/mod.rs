@@ -34,16 +34,13 @@ pub use interconnect::{
     PlacedEstimate, Untabulated,
 };
 
-pub const NOTIONAL_CLASSLESS_PIPS: ClasslessPips = ClasslessPips::Notional(DelayBounds {
-    early_ps: 100,
-    late_ps: 100,
-});
 pub use back_annotation::{
     routed_back_annotation, BackAnnotation, CellDelays, InterconnectDelay, IopathDelay, PinRef,
     TimingCheck,
 };
 pub use clock_skew::{ClockSkewError, ClockSkewTable};
 pub use criticality::{CritNorm, PairBudget};
+pub(crate) use report::MHZ_NS;
 pub use report::{
     ClockModel, DomainReport, HoldReport, NextCyclePoint, PathPinReport, PathPoint, PathReport,
     RegisterSide, TimingReport,
@@ -55,6 +52,11 @@ pub use session::{
     DomainSummary, SinkTiming, SlackSummary, StaSession, StaSessionError, UncheckedEndpoints,
     Untimed,
 };
+
+pub const NOTIONAL_CLASSLESS_PIPS: ClasslessPips = ClasslessPips::Notional(DelayBounds {
+    early_ps: 100,
+    late_ps: 100,
+});
 
 const PS_IN_NS: f64 = 0.001;
 const PS_PER_NS: f64 = 1000.0;
@@ -131,7 +133,6 @@ pub struct SegmentArc {
 pub struct StaIds {
     pub pins: FxHashMap<CellPin, PinLink>,
     pub node_pins: Vec<Option<CellPin>>,
-    pub nets: FxHashMap<NetId, gate::NetId>,
     /// The arc into each sink pin: from the driver, or from the last NextCycle register before it.
     pub net_arcs: FxHashMap<NetSink, usize>,
     /// For each sink behind NextCycle registers, the arcs of its segments, driver side first.
@@ -192,7 +193,6 @@ impl RustSta {
         let GateDesign {
             netlist,
             pins,
-            nets,
             registers,
         } = gate_design(ctx, &library, &roles, &register_counts)?;
         let cell_delays = library::cell_delay_annotations(ctx, &roles, &types, &pins);
@@ -207,20 +207,20 @@ impl RustSta {
             ..AnalysisOptions::default()
         };
         let session = TimingSession::new(netlist, vec![library], &sdc, options)?;
-        let ids = link_ids(ctx, &session, roles, pins, nets, &registers);
+        let ids = link_ids(ctx, &session, roles, pins, &registers);
         let mut sta = Self {
             session,
             ids,
             cell_delays,
             black_boxes,
         };
-        sta.set_net_delays(DelayAnnotations::new())?;
+        sta.set_net_delays(&DelayAnnotations::new())?;
         Ok(sta)
     }
 
     fn set_net_delays(
         &mut self,
-        nets: DelayAnnotations<SessionNodeKey>,
+        nets: &DelayAnnotations<SessionNodeKey>,
     ) -> Result<IncrementalStats, SessionError> {
         let mut annotations = self.cell_delays.clone();
         for (&(from, to), &delays) in nets.iter() {
@@ -276,7 +276,6 @@ fn register_port_name(register: &str, side: RegisterSide) -> String {
 struct GateDesign {
     netlist: GateNetlist,
     pins: FxHashMap<CellPin, SessionNodeKey>,
-    nets: FxHashMap<NetId, gate::NetId>,
     registers: BTreeMap<NetSink, Vec<RegisterPorts>>,
 }
 
@@ -288,20 +287,8 @@ fn next_cycle_registers(
     if !ctx.chipdb().has_next_cycle_wires() {
         return Ok(registers);
     }
-    for (net, info) in ctx.design.iter_alive_nets() {
-        let Some(driver) = info.driver() else {
-            continue;
-        };
-        if roles.off_chip_nets.contains(&net)
-            || matches!(roles.cells[&driver.cell], CellRole::Constant(_))
-        {
-            continue;
-        }
-        for (user, pin) in info.users().iter().enumerate() {
-            if !pin.is_valid() {
-                continue;
-            }
-            let user = u32::try_from(user).expect("net user index fits in u32");
+    for (net, info, _) in roles.timed_nets(ctx) {
+        for (user, _) in connected_users(info) {
             let sink = NetSink { net, user };
             let count = interconnect::next_cycle_registers(ctx, sink)?;
             if count > 0 {
@@ -310,6 +297,13 @@ fn next_cycle_registers(
         }
     }
     Ok(registers)
+}
+
+/// The connected users of a net, by their index in [`NetInfo::users`].
+fn connected_users(net: &NetInfo) -> impl Iterator<Item = (u32, CellPin)> + '_ {
+    (0..)
+        .zip(net.users().iter().copied())
+        .filter(|(_, user)| user.is_valid())
 }
 
 fn port_bit(port: usize) -> u32 {
@@ -347,7 +341,7 @@ fn gate_design(
             _ => None,
         })
         .collect();
-    let mut nets = FxHashMap::default();
+    let mut nets: FxHashMap<NetId, gate::NetId> = FxHashMap::default();
     for (net, info) in ctx.design.iter_alive_nets() {
         if roles.off_chip_nets.contains(&net) {
             continue;
@@ -438,7 +432,6 @@ fn gate_design(
     Ok(GateDesign {
         netlist,
         pins,
-        nets,
         registers,
     })
 }
@@ -474,7 +467,7 @@ fn clock_sdc(ctx: &Context, roles: &Roles) -> Result<String, StaBuildError> {
         let source = match &roles.cells[&driver.cell] {
             CellRole::Instance(_) => format!(
                 "get_pins {{{}/{}}}",
-                glob_escape(&flat_name(ctx.name_of(ctx.design.cell(driver.cell).name))),
+                glob_escape(&flat_name(ctx.cell(driver.cell).name())),
                 glob_escape(ctx.name_of(driver.port)),
             ),
             CellRole::Pad(pad) => format!("get_ports {{{}}}", glob_escape(&pad.name)),
@@ -532,16 +525,18 @@ fn link_ids(
     session: &TimingSession,
     roles: Roles,
     gate_pins: FxHashMap<CellPin, SessionNodeKey>,
-    nets: FxHashMap<NetId, gate::NetId>,
     registers: &BTreeMap<NetSink, Vec<RegisterPorts>>,
 ) -> StaIds {
+    let node = |key: SessionNodeKey| {
+        session
+            .node_of_key(key)
+            .expect("every connected pin and port is a timing graph node")
+    };
     let mut node_pins = vec![None; session.graph().num_nodes()];
     let pins: FxHashMap<CellPin, PinLink> = gate_pins
         .into_iter()
         .map(|(cell_pin, key)| {
-            let node = session
-                .node_of_key(key)
-                .expect("every connected pin and port is a timing graph node");
+            let node = node(key);
             node_pins[node.index()] = Some(cell_pin);
             (cell_pin, PinLink { key, node })
         })
@@ -554,11 +549,6 @@ fn link_ids(
         .filter(|(_, arc)| arc.kind.is_net())
         .map(|(index, arc)| ((arc.src, arc.dst), index))
         .collect();
-    let node = |key: SessionNodeKey| {
-        session
-            .node_of_key(key)
-            .expect("every connected pin and port is a timing graph node")
-    };
     let mut next_cycle_segments = FxHashMap::default();
     let mut next_cycle_points = FxHashMap::default();
     for (&sink, ports) in registers {
@@ -597,21 +587,10 @@ fn link_ids(
         next_cycle_segments.insert(sink, segments);
     }
     let mut net_arcs = FxHashMap::default();
-    for (net_id, net) in ctx.design.iter_alive_nets() {
-        let Some(driver) = net.driver() else { continue };
-        if roles.off_chip_nets.contains(&net_id) {
-            continue;
-        }
-        if let CellRole::Constant(_) = roles.cells[&driver.cell] {
-            continue;
-        }
+    for (net, info, driver) in roles.timed_nets(ctx) {
         let driver_node = pins[&driver].node;
-        for (user, &sink) in net.users().iter().enumerate() {
-            if !sink.is_valid() {
-                continue;
-            }
-            let user = u32::try_from(user).expect("net user index fits in u32");
-            let net_sink = NetSink { net: net_id, user };
+        for (user, sink) in connected_users(info) {
+            let net_sink = NetSink { net, user };
             let arc = match next_cycle_segments.get(&net_sink) {
                 Some(segments) => segments.last().expect("a cut sink has segments").arc,
                 None => arc_by_nodes[&(driver_node, pins[&sink].node)],
@@ -622,7 +601,6 @@ fn link_ids(
     StaIds {
         pins,
         node_pins,
-        nets,
         net_arcs,
         next_cycle_segments,
         next_cycle_points,
@@ -631,23 +609,22 @@ fn link_ids(
 }
 
 fn flat_name(name: &str) -> String {
-    name.chars().fold(String::new(), |mut escaped, ch| {
-        if matches!(ch, '\\' | '/') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-        escaped
-    })
+    escape(name, &['\\', '/'])
 }
 
 fn glob_escape(name: &str) -> String {
-    name.chars().fold(String::new(), |mut escaped, ch| {
-        if matches!(ch, '\\' | '*' | '?' | '[' | ']' | '{' | '}') {
+    escape(name, &['\\', '*', '?', '[', ']', '{', '}'])
+}
+
+fn escape(name: &str, special: &[char]) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if special.contains(&ch) {
             escaped.push('\\');
         }
         escaped.push(ch);
-        escaped
-    })
+    }
+    escaped
 }
 
 fn pin_dir(direction: Direction) -> PinDir {

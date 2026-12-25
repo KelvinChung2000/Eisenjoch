@@ -1,52 +1,84 @@
 use crate::common::IdString;
 use crate::context::Context;
-use crate::netlist::{CellId, NetId, PortType};
+use crate::netlist::{CellId, Cluster, NetId, PortType};
 
 /// A no-op when the port is unconnected or missing.
 pub fn disconnect_port(ctx: &mut Context, cell: CellId, port: IdString) {
-    let cell_info = ctx.design.cell(cell);
-    let Some(net_idx) = cell_info.port_net(port) else {
+    let info = ctx.design.cell(cell);
+    let Some(net) = info.port_net(port) else {
         return;
     };
-    let user_idx = cell_info.port_user_idx(port);
-
-    if let Some(user_idx) = user_idx {
-        ctx.design
-            .net_edit(net_idx)
-            .disconnect_user(user_idx as usize);
-    } else {
-        ctx.design.net_edit(net_idx).clear_driver();
-    }
-
+    let user = info.port_user_idx(port);
+    let mut net = ctx.design.net_edit(net);
+    match user {
+        Some(user) => net.disconnect_user(user as usize),
+        None => net.clear_driver(),
+    };
     ctx.design.cell_edit(cell).set_port_net(port, None, None);
 }
 
 /// Outputs and inouts drive the net; any other port joins its users.
 pub fn connect_port(ctx: &mut Context, cell: CellId, port: IdString, net: NetId) {
-    let port_type = ctx
-        .design
-        .cell(cell)
-        .port_type(port)
-        .unwrap_or(PortType::In);
-
-    if matches!(port_type, PortType::Out | PortType::InOut) {
+    let drives = matches!(
+        ctx.design.cell(cell).port_type(port),
+        Some(PortType::Out | PortType::InOut)
+    );
+    let user = if drives {
         ctx.design.net_edit(net).set_driver(cell, port);
-        ctx.design
-            .cell_edit(cell)
-            .set_port_net(port, Some(net), None);
+        None
     } else {
-        let idx = ctx.design.net_edit(net).add_user(cell, port);
-        ctx.design
-            .cell_edit(cell)
-            .set_port_net(port, Some(net), Some(idx));
+        Some(ctx.design.net_edit(net).add_user(cell, port))
+    };
+    ctx.design
+        .cell_edit(cell)
+        .set_port_net(port, Some(net), user);
+}
+
+/// Rename `port` to `renamed`, whose net then names the new port.
+pub(crate) fn rename_connected_port(
+    ctx: &mut Context,
+    cell: CellId,
+    port: IdString,
+    renamed: IdString,
+) {
+    let net = ctx.design.cell(cell).port_net(port);
+    disconnect_port(ctx, cell, port);
+    ctx.design.cell_edit(cell).rename_port(port, renamed);
+    if let Some(net) = net {
+        connect_port(ctx, cell, renamed, net);
     }
 }
 
-pub fn get_net_for_port(ctx: &Context, cell: CellId, port: IdString) -> Option<NetId> {
-    ctx.design.cell(cell).port_net(port)
+/// A cell's place in its cluster: tiles from the root, and a slot from the root's or, under
+/// `abs_z`, in the tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ClusterOffset {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub abs_z: bool,
 }
 
-pub fn is_single_fanout(ctx: &Context, net: NetId) -> bool {
-    let net_info = ctx.design.net(net);
-    net_info.users().iter().filter(|u| u.is_connected()).count() == 1
+/// Make the unclustered `root` the root of a cluster of one.
+pub(super) fn start_cluster(ctx: &mut Context, root: CellId, z: i32, abs_z: bool) {
+    ctx.design
+        .cell_edit(root)
+        .set_cluster(Some(root))
+        .set_constraints(0, 0, z, abs_z);
+    ctx.design.clusters.insert(root, Cluster::new(root));
+}
+
+/// Add the unclustered `child` to the cluster that `root` started.
+pub(super) fn join_cluster(ctx: &mut Context, root: CellId, child: CellId, offset: ClusterOffset) {
+    ctx.design
+        .cell_edit(child)
+        .set_cluster(Some(root))
+        .set_constraints(offset.x, offset.y, offset.z, offset.abs_z);
+    let cluster = ctx
+        .design
+        .clusters
+        .get_mut(&root)
+        .expect("start_cluster registers every root");
+    cluster.add_member(child);
+    cluster.add_constrained_child(child);
 }
