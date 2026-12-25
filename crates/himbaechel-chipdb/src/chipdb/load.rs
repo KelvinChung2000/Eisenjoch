@@ -13,7 +13,7 @@ impl ChipDb {
     /// in, which is how every stock himbaechel chipdb is built.
     ///
     /// `known` must be the uarch's `constids.inc` in file order -- see
-    /// [`parse_constids_inc`]. A FASM section must have the same list.
+    /// [`parse_constids_inc`](super::parse_constids_inc). A FASM section must have the same list.
     pub fn load_with_known_constids(path: &Path, known: &[String]) -> Result<Self, ChipDbError> {
         Self::open(map(path)?, KnownIds::Exactly(known))
     }

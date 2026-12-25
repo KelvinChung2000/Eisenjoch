@@ -1,6 +1,6 @@
 //! FABulous physical constraints, the command set of upstream nextpnr's viaduct FABulous `pcf.cc`.
 //! [`parse`] turns the text into typed [`Command`]s without a chipdb, so a malformed file fails
-//! before any design state changes; [`apply`] then resolves names against the context.
+//! before any design state changes; [`apply()`] then resolves names against the context.
 
 mod apply;
 

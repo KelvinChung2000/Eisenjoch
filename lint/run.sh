@@ -16,6 +16,10 @@ crates_that_skip_the_lint_table() {
     ! grep -L -zP '\[lints\]\nworkspace = true' crates/*/Cargo.toml | grep .
 }
 
+cargo_doc() {
+    RUSTDOCFLAGS="-D warnings" cargo doc --quiet --no-deps --document-private-items --locked "$@"
+}
+
 uv sync --quiet --inexact --no-install-project --locked --extra cli --group lint || exit 1
 
 if [[ "${1:-}" == --fix ]]; then
@@ -33,6 +37,8 @@ check "ast-grep rule tests" "${python[@]}" ast-grep test --skip-snapshot-tests
 check "ast-grep" "${python[@]}" ast-grep scan "${sources[@]}"
 check "ty" "${python[@]}" ty check
 check "clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+check "rustdoc" cargo_doc --workspace --exclude eisenjoch-python
+check "rustdoc eisenjoch-python" cargo_doc --package eisenjoch-python
 
 if ((${#failed[@]})); then
     printf 'Failed: %s\n' "${failed[*]}" >&2

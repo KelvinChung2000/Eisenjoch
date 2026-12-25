@@ -75,7 +75,7 @@ pub(super) fn max_uncongested_wire_cost(state: &NegotiationState) -> f64 {
     state.cfg.base_cost + history * state.cfg.history_cost_multiplier + hint
 }
 
-/// The largest [`arc_cost`] on the device, 0 if it has no pips.
+/// The largest [`pip_cost`] on the device, 0 if it has no pips.
 pub(super) fn unweighted_max_pip_cost(ctx: &Context) -> DelayT {
     let delays = ctx.class_max_delays().iter();
     delays.max().map_or(0, |&delay| pip_cost(delay))

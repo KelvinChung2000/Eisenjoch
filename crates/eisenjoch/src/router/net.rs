@@ -282,7 +282,7 @@ pub(crate) fn device_box(ctx: &Context) -> BoundingBox {
 }
 
 /// True iff `net`'s placed driver sits on a BEL the chipdb flags global
-/// ([`crate::chipdb::ChipDb::bel_is_global`]), so it uses dedicated global routing.
+/// ([`Context::bel_global_buf`]), so it uses dedicated global routing.
 pub fn is_global_net(ctx: &Context, net: NetId) -> bool {
     ctx.net(net)
         .driver_cell_port()

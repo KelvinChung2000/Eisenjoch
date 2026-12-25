@@ -118,7 +118,7 @@ impl Context {
         self.bel_pin_wire_canon(bp.bel(), want)
     }
 
-    /// [`Context::bel_pin_wire`] for a port already resolved by [`ChipDb::constid_for_name`].
+    /// [`Context::bel_pin_wire`] for a port already resolved by `ChipDb::constid_for_name`.
     /// A logical LUT on a Himbächel xilinx xN5LUT drives O6, which resolves to the O5 pin.
     #[inline]
     pub fn bel_pin_wire_canon(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {

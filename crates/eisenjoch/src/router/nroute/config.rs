@@ -11,7 +11,7 @@ use crate::router::net::{RoutePlan, SinkRoute};
 use crate::sta::{ClasslessPips, CritNorm, NOTIONAL_CLASSLESS_PIPS};
 
 /// From this criticality on, a connection reroutes every pass and its net grows
-/// by [`SinkOrder::Criticality`].
+/// by [`SinkOrder::Criticality`](super::costs::SinkOrder::Criticality).
 pub const PRIORITY_CRITICALITY: f64 = 0.95;
 
 #[derive(Clone)]

@@ -12,7 +12,7 @@ use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout};
 
 use super::{ChipDb, PipId, TimingClass, WireId};
 
-/// A routing node: every tile wire joined to one [canonical](ChipDb::canonical_wire)
+/// A routing node: every tile wire joined to one [canonical](himbaechel_chipdb::chipdb::ChipDb::canonical_wire)
 /// wire. Nodes with arcs come first, then those without, each part in order of
 /// their canonical wires.
 #[derive(
@@ -720,7 +720,7 @@ impl RoutingGraph {
         self.nodes.of(wire)
     }
 
-    /// The node's [canonical](ChipDb::canonical_wire) wire.
+    /// The node's [canonical](himbaechel_chipdb::chipdb::ChipDb::canonical_wire) wire.
     #[inline]
     pub fn wire(&self, node: NodeId) -> WireId {
         self.nodes.wires[node.index()]

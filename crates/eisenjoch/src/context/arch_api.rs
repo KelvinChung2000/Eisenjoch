@@ -18,7 +18,7 @@ pub enum PinWireFault {
     NoWire,
 }
 
-/// A setting [`Context::setting_bool`] cannot read as a boolean.
+/// A setting [`Context::setting_bool_or`] cannot read as a boolean.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("setting {name} is \"{value}\", which is not a boolean. Set it to an integer, or to true, yes, false or no.")]
 pub struct BoolSettingError {

@@ -19,6 +19,9 @@ unused_qualifications = "warn"
 single_use_lifetimes = "warn"
 trivial_numeric_casts = "warn"
 
+[workspace.lints.rustdoc]
+private_intra_doc_links = "allow"
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 allow_attributes = "warn"

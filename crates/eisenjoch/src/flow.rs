@@ -291,7 +291,7 @@ pub fn refine(ctx: &mut Context, options: &FlowOptions) -> Result<(), FlowError>
 }
 
 /// Fix setup and large hold violations of the refined placement with
-/// [`crate::placer::phys_opt`], then validate it.
+/// [`crate::placer::phys_opt()`], then validate it.
 pub fn phys_opt(ctx: &mut Context) -> Result<PhysOptStats, FlowError> {
     let stats = crate::placer::phys_opt(ctx)
         .and_then(|stats| PlacerPipeline::validate(ctx).map(|()| stats))

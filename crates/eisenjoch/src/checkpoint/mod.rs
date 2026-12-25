@@ -1,5 +1,5 @@
 //! Saves and restores placement and routing for incremental place-and-route.
-//! [`restore`] binds the saved cells `Fixed`, so the next placement and routing
+//! [`restore()`] binds the saved cells `Fixed`, so the next placement and routing
 //! run skips them.
 
 mod restore;

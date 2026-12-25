@@ -151,7 +151,7 @@ pub fn file(version: FormatVersion) -> Vec<u8> {
     named_file(version, &rows)
 }
 
-/// The fabric of [`file`] with a `MIX` and a `PAD` site in each tile, as `two_tile` has.
+/// The fabric of [`file()`] with a `MIX` and a `PAD` site in each tile, as `two_tile` has.
 pub fn file_with_pads(version: FormatVersion) -> Vec<u8> {
     named_file(version, &rows_with_pads())
 }
