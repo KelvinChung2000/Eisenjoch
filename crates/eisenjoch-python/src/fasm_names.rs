@@ -30,10 +30,7 @@ pub(crate) fn add_fasm_names<'py>(
     let names = NameTypes::load(py)?.names(names)?;
     let chip_data = chip_data.as_bytes();
     let named = py.detach(|| with_fasm_names(chip_data, &names));
-    match named {
-        Ok(bytes) => Ok(PyBytes::new(py, &bytes)),
-        Err(error) => Err(DeviceDatabaseError::new_err(error.to_string())),
-    }
+    python_bytes(py, named)
 }
 
 /// The bytes of a chip database with the FASM names of a names file.
@@ -45,10 +42,17 @@ pub(crate) fn add_fasm_names_file<'py>(
 ) -> PyResult<Bound<'py, PyBytes>> {
     let py = chip_data.py();
     let chip_data = chip_data.as_bytes();
-    match py.detach(|| with_fasm_names_file(chip_data, file)) {
-        Ok(bytes) => Ok(PyBytes::new(py, &bytes)),
-        Err(error) => Err(DeviceDatabaseError::new_err(error.to_string())),
-    }
+    let named = py.detach(|| with_fasm_names_file(chip_data, file));
+    python_bytes(py, named)
+}
+
+fn python_bytes(
+    py: Python<'_>,
+    named: Result<Vec<u8>, impl std::error::Error>,
+) -> PyResult<Bound<'_, PyBytes>> {
+    named
+        .map(|bytes| PyBytes::new(py, &bytes))
+        .map_err(|error| DeviceDatabaseError::new_err(error.to_string()))
 }
 
 #[derive(IntoPyObject)]
