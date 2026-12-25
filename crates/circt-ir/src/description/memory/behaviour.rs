@@ -32,7 +32,6 @@ pub(super) struct Behaviour {
 pub(super) struct Reader<'e> {
     pub(super) module: &'e Module,
     pub(super) starts: &'e [StartParameter],
-    pub(super) option_costs: &'e BTreeMap<String, f64>,
     /// The start parameter of each output, which a narrow shape cannot tell.
     pub(super) start_of: &'e mut BTreeMap<String, String>,
 }
@@ -114,14 +113,8 @@ impl Reader<'_> {
                 None => None,
             };
             let is_clocked = read != Some(ReadKind::Asynchronous) || port.write.is_some();
-            let costs = options
-                .iter()
-                .zip(&values)
-                .filter(|(_, value)| **value != 0);
-            let costs = costs.filter_map(|(option, _)| self.option_costs.get(&option.name));
             let shown = ports.iter().map(|reader| situation.shown(reader));
             variants.push(PortVariant {
-                cost: costs.sum(),
                 options: values,
                 clock: port.clock.filter(|_| is_clocked).map(|clock| ClockPin {
                     edge: match clock.rises {

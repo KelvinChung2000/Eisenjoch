@@ -26,7 +26,7 @@ chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
 shapes = [{ area = 1 }]
 
 [descriptions.sum_of_products]
-shapes = [{ area = 100, bel = "TWO_PRODUCTS" }]
+shapes = [{ area = 0, bel = "TWO_PRODUCTS" }]
 minimum = { operand = 3, result = 6 }
 
 [timing]

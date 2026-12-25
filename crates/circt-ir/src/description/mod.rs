@@ -8,6 +8,7 @@ mod options;
 mod reader;
 
 use std::collections::BTreeMap;
+use std::ops::Add;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,9 +22,10 @@ pub(crate) use error::Complaint;
 pub use error::DescriptionError;
 pub(crate) use options::{CellOption, Domains, Relation};
 
+use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
-use crate::target::TargetCosts;
-use crate::technology::{MapFile, ModuleHeader};
+use crate::target::{Blocks, Footprint, TargetCosts};
+use crate::technology::{Devices, MapFile, ModuleHeader};
 use crate::threads;
 
 const DIRECTORY: &str = "cells";
@@ -42,13 +44,42 @@ pub(crate) struct Entry {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShapeEntry {
-    /// What the cell uses of the device, in the unit of the LUT areas.
+    /// The LUT sites that the cell takes, in the unit of the LUT areas.
     area: f64,
     /// The type of BEL that holds the cell, for one that multiplies.
     pub(crate) bel: Option<String>,
+    /// The number of these BELs.
+    #[serde(default = "one")]
+    bels: u64,
     /// The values of the parameters that change widths or depths.
     #[serde(default)]
     parameters: BTreeMap<String, u32>,
+}
+
+fn one() -> u64 {
+    1
+}
+
+impl ShapeEntry {
+    fn footprint(&self, devices: &Devices) -> Footprint {
+        let blocks = self.bel.iter().map(|bel| devices.blocks(bel, self.bels));
+        Footprint {
+            area: self.area,
+            blocks: blocks.fold(Blocks::NONE, Blocks::add),
+        }
+    }
+
+    fn is_shape_of(&self, cell: &Cell<'_>) -> bool {
+        self.parameters.iter().all(|(name, value)| {
+            cell.parameters.iter().any(|(parameter, setting)| {
+                let is_value = match setting {
+                    Setting::Integer(constant) => constant.value() == (*value).into(),
+                    Setting::Text(_) => false,
+                };
+                parameter == name && is_value
+            })
+        })
+    }
 }
 
 /// The smallest widths of a product that is worth a cell.
@@ -82,6 +113,8 @@ pub(crate) struct Descriptions {
 struct Source {
     name: String,
     entry: Entry,
+    /// What each shape takes of a device.
+    footprints: Vec<Footprint>,
     file: MapFile,
     /// The module of the map file that takes the place of the cell.
     template: ModuleHeader,
@@ -107,8 +140,7 @@ pub(crate) struct StartParameter {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
-    pub(crate) area: f64,
-    pub(crate) bel: Option<String>,
+    pub(crate) footprint: Footprint,
     pub(crate) parameters: Vec<(String, u32)>,
     pub(crate) datapath: Datapath,
 }
@@ -118,6 +150,7 @@ impl Descriptions {
     pub(crate) fn find(
         directory: &Path,
         entries: BTreeMap<String, Entry>,
+        devices: &Devices,
         read: impl Fn(PathBuf) -> Result<MapFile, crate::TechnologyError>,
     ) -> Result<(Self, Vec<MapFile>), crate::TechnologyError> {
         let directory = directory.join(DIRECTORY);
@@ -126,7 +159,7 @@ impl Descriptions {
         for (name, entry) in entries {
             let file = read(directory.join(format!("{name}.v")))?;
             let map = read(directory.join(format!("{name}_map.v")))?;
-            let source = Source::new(format!("${name}"), entry, file, &map);
+            let source = Source::new(format!("${name}"), entry, devices, file, &map);
             sources.push(source.map_err(crate::TechnologyError::Description)?);
             maps.push(map);
         }
@@ -135,6 +168,18 @@ impl Descriptions {
             read: Mutex::default(),
         };
         Ok((descriptions, maps))
+    }
+
+    /// What the cell takes of a device, if it has a description.
+    pub(crate) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
+        let source = self
+            .sources
+            .iter()
+            .find(|source| source.name == cell.module)?;
+        let shapes = source.entry.shapes.iter().zip(&source.footprints);
+        let mut shapes = shapes.filter(|(shape, _)| shape.is_shape_of(cell));
+        let (_, footprint) = shapes.next().expect("a cell has one of the shapes");
+        Some(*footprint)
     }
 
     /// The descriptions, which the first call elaborates.
@@ -157,6 +202,7 @@ impl Source {
     fn new(
         name: String,
         entry: Entry,
+        devices: &Devices,
         file: MapFile,
         map: &MapFile,
     ) -> Result<Self, DescriptionError> {
@@ -177,8 +223,10 @@ impl Source {
             complaint: missing(),
         })?;
         check(&header, &template, &entry, map).map_err(failure)?;
+        let shapes = entry.shapes.iter();
         Ok(Self {
             name,
+            footprints: shapes.map(|shape| shape.footprint(devices)).collect(),
             entry,
             file,
             template,

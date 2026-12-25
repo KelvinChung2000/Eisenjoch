@@ -3,7 +3,6 @@ use super::super::match_cells::{Load, Matcher, Pattern};
 use crate::description::operator::Operator;
 use crate::description::{Node, NodeId, RegisterNode};
 use crate::target::{Dsp, DspAdder, DspDelays, Widths};
-use crate::technology::Technology;
 use crate::wiring::Bit;
 
 /// The adders behind the multiplier of a cell.
@@ -46,16 +45,14 @@ fn sample(count: u32, signed: bool, width: u32) -> Vec<Bit<'static>> {
 }
 
 /// The laws of the cell that `pattern` describes, without its delays.
-pub(super) fn dsp_of(pattern: &Pattern<'_>, design: &Design<'_>, technology: &Technology) -> Dsp {
+pub(super) fn dsp_of(pattern: &Pattern<'_>, design: &Design<'_>) -> Dsp {
     let description = pattern.description;
-    let bel = description.shapes[pattern.shape].bel.as_ref();
     let shifts = pattern.chain_input.into_iter();
     let adder = Adder::of(pattern);
     Dsp {
         cell: description.name.clone(),
         shape: pattern.shape,
-        kind: technology.block_kind(bel.expect("a cell that multiplies has a BEL")),
-        area: pattern.area(),
+        footprint: description.shapes[pattern.shape].footprint,
         minimum: (description.minimum).expect("a cell that multiplies has a minimum"),
         widths: widths_of(pattern, design),
         shifts: shifts

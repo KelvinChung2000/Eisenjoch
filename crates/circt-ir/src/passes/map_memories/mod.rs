@@ -14,11 +14,12 @@ use num_bigint::BigUint;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
+use crate::description::memory::MemoryCells;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::target::TargetCosts;
-use crate::technology::{Memories, Technology};
+use crate::technology::Technology;
 use crate::view::{Constant, Design, HwModule, OpKind, Register, Reset};
 use crate::wiring::Bit;
 use absorb::Absorber;
@@ -81,7 +82,7 @@ fn refuse_memories(design: &Design<'_>) -> Result<(), PassFailure> {
 
 fn map_module<'m>(
     module: HwModule<'m>,
-    memories: &Memories,
+    cells: &MemoryCells,
     costs: &Arc<dyn TargetCosts>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
@@ -114,14 +115,15 @@ fn map_module<'m>(
             continue;
         }
         let mut search = Search {
-            memories,
+            cells,
             costs,
             memory: &memory,
             logic: &mut logic,
         };
-        let register_cost = (memory.has_one_write_clock()).then(|| search.register_cost());
-        let plan = search.cheapest(rewriter.api(), register_cost.unwrap_or(f64::INFINITY));
-        let plan = match (plan.map_err(crate::Error::from)?, register_cost) {
+        let sites_in_registers =
+            (memory.has_one_write_clock()).then(|| search.sites_in_registers());
+        let plan = search.cheapest(rewriter.api(), sites_in_registers.unwrap_or(f64::INFINITY));
+        let plan = match (plan.map_err(crate::Error::from)?, sites_in_registers) {
             (Some(plan), _) => plan,
             (None, Some(_)) => continue,
             (None, None) => {

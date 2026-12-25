@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::passes::map_cells::split;
 use crate::target::{
-    Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, Extent, Multiplier, Picoseconds, Read,
-    Sites, TargetCosts,
+    AddedLogic, Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, Extent, Multiplier,
+    Picoseconds, Read, Sites, TargetCosts,
 };
 use crate::technology::Technology;
 use crate::{Circt, Error};
@@ -41,6 +41,7 @@ struct Measured {
     /// The area of a bit of a choice between two values, and of a gate.
     choice_area: f64,
     gate_area: f64,
+    register_area: f64,
     memories: Vec<Memory>,
     dsps: Vec<Dsp>,
     delays: Delays,
@@ -79,7 +80,7 @@ impl TechnologyCosts {
         technology: &Arc<Technology>,
         capacity: Capacity,
     ) -> Result<Self, Error> {
-        let measured = measurement::measured(circt, technology);
+        let measured = measurement::measured(circt, technology, capacity);
         let measured = measured.map_err(|error| Error::Costs(Box::new(error)))?;
         Ok(Self::new(Arc::new(measured), capacity))
     }
@@ -92,7 +93,7 @@ impl TechnologyCosts {
 
     fn new(measured: Arc<Measured>, capacity: Capacity) -> Self {
         let dsps = measured.dsps.iter();
-        let dsps = dsps.filter(|dsp| capacity.blocks().count(dsp.kind) > 0);
+        let dsps = dsps.filter(|dsp| dsp.footprint.sites(capacity).is_finite());
         Self {
             dsps: dsps.cloned().collect(),
             measured,
@@ -135,6 +136,12 @@ impl TargetCosts for TechnologyCosts {
 
     fn gates(&self, width: u32, count: u64) -> Sites {
         whole(self.measured.gate_area * f64::from(width) * count as f64 / SHARED_GATES)
+    }
+
+    fn added_logic(&self, logic: AddedLogic) -> f64 {
+        self.measured.gate_area * logic.gates as f64 / SHARED_GATES
+            + self.measured.choice_area * logic.choices as f64 / SHARED_CHOICES
+            + self.measured.register_area * logic.registers as f64
     }
 
     /// Takes the smallest measured memory with enough words, or copies of the largest one.

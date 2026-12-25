@@ -8,9 +8,8 @@ const MANIFEST: &str = "
     luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
-    memories.costs = { register_bit = 1, mux_bit = 0.5, write_select = 0.5, emulation = 2 }
     [memories.cells.cell]
-    shapes = [{ cost = 1 }]
+    shapes = [{ area = 1 }]
 ";
 
 const MEMORY: &str =
@@ -115,18 +114,14 @@ fn a_faulty_description_is_an_error(#[case] old: &str, #[case] new: &str, #[case
 
 #[rstest]
 #[case::no_shape("shapes = []", "The manifest lists no shape")]
-#[case::unknown_shape("shapes = [{ cost = 1, parameters = { DEPTH = 1 } }]", "`DEPTH`")]
+#[case::unknown_shape("shapes = [{ area = 1, parameters = { DEPTH = 1 } }]", "`DEPTH`")]
 #[case::uneven(
-    "shapes = [{ cost = 1 }, { cost = 2, parameters = { START = 0 } }]",
+    "shapes = [{ area = 1 }, { area = 2, parameters = { START = 0 } }]",
     "The shapes in the manifest list different parameters"
 )]
-#[case::option(
-    "shapes = [{ cost = 1 }]\noption_costs = { START = 1 }",
-    "The manifest gives a cost to `START`, which is no option"
-)]
-#[case::cost("shapes = [{ scaled = 1 }]", "missing field `cost`")]
+#[case::area("shapes = [{ bels = 1 }]", "missing field `area`")]
 fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &str) {
-    let manifest = MANIFEST.replacen("shapes = [{ cost = 1 }]", entry, 1);
+    let manifest = MANIFEST.replacen("shapes = [{ area = 1 }]", entry, 1);
     let error = error_of(&manifest, CELL, MAP);
     assert!(error.contains(expected), "{error}");
 }
@@ -172,7 +167,7 @@ fn a_start_needs_a_wide_shape() {
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_cell_that_costs_more_than_registers_is_not_read() {
-    let manifest = MANIFEST.replacen("cost = 1 }", "cost = 128 }", 1);
+    let manifest = MANIFEST.replacen("area = 1 }", "area = 1000 }", 1);
     let error = error_of(&manifest, &CELL.replacen("<= WD", "<= DATA", 1), MAP);
     assert_eq!(error, "The cell is usable.");
 }

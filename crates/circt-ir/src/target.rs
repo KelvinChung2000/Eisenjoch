@@ -34,10 +34,6 @@ impl Blocks {
         self.0.iter().sum()
     }
 
-    pub(crate) fn count(self, kind: BlockKind) -> u64 {
-        self.0[kind.0]
-    }
-
     fn with(self, other: Self, join: impl Fn(u64, u64) -> u64) -> Self {
         Self(std::array::from_fn(|kind| {
             join(self.0[kind], other.0[kind])
@@ -46,6 +42,16 @@ impl Blocks {
 
     pub(crate) fn saturating_sub(self, other: Self) -> Self {
         self.with(other, u64::saturating_sub)
+    }
+
+    /// The blocks of the kinds that `others` has.
+    pub(crate) fn of_kinds_in(self, others: Self) -> Self {
+        self.with(others, |count, other| if other > 0 { count } else { 0 })
+    }
+
+    /// Whether there are blocks of each kind.
+    pub(crate) fn kinds(self) -> [bool; Self::MAX_KINDS] {
+        self.0.map(|count| count > 0)
     }
 
     /// The part of the blocks in `capacity` that these are, where the parts of the kinds
@@ -274,6 +280,75 @@ impl Capacity {
     }
 }
 
+/// What a cell takes of a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Footprint {
+    /// The LUT sites that nothing else can use.
+    pub(crate) area: f64,
+    pub(crate) blocks: Blocks,
+}
+
+impl Footprint {
+    /// The LUT sites, where a block is worth its share of them. A device without the
+    /// block has no finite number of them.
+    pub(crate) fn sites(self, capacity: Capacity) -> f64 {
+        self.area + capacity.sites_worth(self.blocks)
+    }
+}
+
+/// Logic around cells that shares its LUTs, by the number of its bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AddedLogic {
+    /// Gates with two inputs.
+    pub gates: usize,
+    /// Choices between two values.
+    pub choices: usize,
+    pub registers: usize,
+}
+
+impl Add for AddedLogic {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            gates: self.gates + other.gates,
+            choices: self.choices + other.choices,
+            registers: self.registers + other.registers,
+        }
+    }
+}
+
+impl AddedLogic {
+    /// What compares two addresses and an enable.
+    pub(crate) fn comparison(address: usize) -> Self {
+        Self {
+            gates: 2 * address,
+            ..Self::default()
+        }
+    }
+
+    /// What shows a word of `width` bits in the place of another one.
+    pub(crate) fn choice(width: usize) -> Self {
+        Self {
+            choices: width,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn registers(count: usize) -> Self {
+        Self {
+            registers: count,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_at_most(self, other: Self) -> bool {
+        self.gates <= other.gates
+            && self.choices <= other.choices
+            && self.registers <= other.registers
+    }
+}
+
 /// The delays of LUTs and registers, each with the net in front of it, and what one LUT
 /// takes in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -325,8 +400,7 @@ pub struct Dsp {
     /// The name of the description, and the index of the shape in it.
     pub(crate) cell: String,
     pub(crate) shape: usize,
-    pub(crate) kind: BlockKind,
-    pub(crate) area: f64,
+    pub(crate) footprint: Footprint,
     pub(crate) minimum: Minimum,
     pub(crate) widths: Widths,
     /// The shifts to the right on the way from one cell to the next.
@@ -567,6 +641,9 @@ pub trait TargetCosts: Send + Sync {
 
     /// `count` gates with two inputs for each bit, as part of logic that shares LUTs.
     fn gates(&self, width: u32, count: u64) -> Sites;
+
+    /// The LUT sites of logic around cells.
+    fn added_logic(&self, logic: AddedLogic) -> f64;
 
     /// A memory without its address decoders.
     fn memory(&self, depth: u64, width: u32, read: Read) -> Cost;

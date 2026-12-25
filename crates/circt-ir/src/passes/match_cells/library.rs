@@ -96,7 +96,7 @@ impl<'d> Pattern<'d> {
     }
 
     pub(in crate::passes) fn area(&self) -> f64 {
-        self.description.shapes[self.shape].area
+        self.description.shapes[self.shape].footprint.area
     }
 
     /// The output that wires connect to the next cell.

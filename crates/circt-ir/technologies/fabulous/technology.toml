@@ -17,15 +17,8 @@ comparison = { variables = 8, with_constant = 64 }
 [maps.luts]
 files = ["cells_map.v"]
 
-[memories.costs]
-register_bit = 1.0
-mux_bit = 0.5
-write_select = 0.5
-emulation = 2.0
-
 [memories.cells.register_file]
-shapes = [{ cost = 6 }]
-option_costs = { A_REG = -1, B_REG = -1 }
+shapes = [{ area = 0, bel = "RegFile_32x4" }]
 
 [descriptions.adder]
 shapes = [{ area = 1 }]
@@ -35,7 +28,7 @@ chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 112 }
 shapes = [{ area = 1 }]
 
 [descriptions.mul_add]
-shapes = [{ area = 16, bel = "MULADD" }]
+shapes = [{ area = 0, bel = "MULADD" }]
 minimum = { operand = 2, result = 9 }
 
 [timing]

@@ -49,7 +49,7 @@ macro_rules! word_level {
 
 macro_rules! memories {
     () => {
-        "remove-unused-state,map-memories,map-memories-to-registers,constant-registers,canonicalize,cse,remove-unused-state,canonicalize,cse,techmap{map=cells},canonicalize,cse"
+        "remove-unused-state,map-memories,map-memories-to-registers,constant-registers,canonicalize,cse,remove-unused-state,canonicalize,cse"
     };
 }
 
@@ -67,7 +67,7 @@ pub(crate) const SAMPLE_MEMORIES_IN_REGISTERS: &str = "map-memories-to-registers
 
 /// The passes that take the rest to described cells.
 pub(crate) const SAMPLE_CELLS: &str = concat!(
-    "map-cells,remove-unused-state,canonicalize,cse",
+    "techmap{map=cells},canonicalize,cse,map-cells,remove-unused-state,canonicalize,cse",
     ",map-arithmetic,legalize-registers,canonicalize,cse",
 );
 
@@ -82,6 +82,7 @@ pub const MAPPING_PIPELINE: &str = concat!(
     word_level!(),
     ",",
     memories!(),
+    ",techmap{map=cells},canonicalize,cse",
     ",map-cells,constant-registers,remove-unused-state,canonicalize,cse",
     ",techmap{map=cells},canonicalize,cse",
     ",map-shift-registers,remove-unused-state,canonicalize,cse",

@@ -31,7 +31,7 @@ pub(crate) enum MemoryComplaint {
     ResetValue { output: String },
     #[error("Output `{output}` starts with a value that is neither zero nor a parameter. Set it to a parameter in an `initial` statement, or leave it out.")]
     Start { output: String },
-    #[error("Output `{output}` is too narrow to show which parameter gives its start. List a wider shape with a similar cost.")]
+    #[error("Output `{output}` is too narrow to show which parameter gives its start. List a wider shape with the same `bel`.")]
     NarrowStart { output: String },
     #[error("Option `{option}` changes several ports. Give each port an option of its own, or make it a parameter and list its values under `shapes` in the manifest.")]
     SharedOption { option: String },
@@ -41,10 +41,8 @@ pub(crate) enum MemoryComplaint {
     Unused { input: String },
     #[error("The map file lacks `{input}`, so its value is unknown, but it selects or enables. Add it to the map file, as a parameter if it only selects.")]
     UnknownControl { input: String },
-    #[error("The manifest lists no shape. Add one with a cost under `shapes`.")]
+    #[error("The manifest lists no shape. Add one with an `area` under `shapes`.")]
     NoShape,
     #[error("The shapes in the manifest list different parameters. Give each shape a value for all of them.")]
     UnevenShapes,
-    #[error("The manifest gives a cost to `{option}`, which is no option. Name an input that is a parameter of the map file.")]
-    UnknownOption { option: String },
 }

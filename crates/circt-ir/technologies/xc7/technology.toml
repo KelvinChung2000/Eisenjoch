@@ -15,6 +15,7 @@ bels_for_each_site = 2
 [devices.xc7a100t]
 SLICE_LUTX = 126800
 DSP48E1_DSP48E1 = 240
+RAMB18E1_RAMB18E1 = 270
 
 [narrow_arithmetic]
 sum = { variables = 3, with_constant = 6 }
@@ -24,59 +25,53 @@ comparison = { variables = 8, with_constant = 64 }
 files = ["lut_map.v"]
 macros = { LUT_WIDTH = "6" }
 
-[memories.costs]
-register_bit = 1.0
-mux_bit = 0.5
-write_select = 0.5
-emulation = 2.0
-
 [memories.cells.lut_ram_single]
 shapes = [
-    { cost = 8, scaled = 8, parameters = { ADDRESS = 5, WIDTH = 8 } },
-    { cost = 2, parameters = { ADDRESS = 6, WIDTH = 1 } },
-    { cost = 4, parameters = { ADDRESS = 7, WIDTH = 1 } },
-    { cost = 8, parameters = { ADDRESS = 8, WIDTH = 1 } },
+    { area = 4, parameters = { ADDRESS = 5, WIDTH = 8 } },
+    { area = 1, parameters = { ADDRESS = 6, WIDTH = 1 } },
+    { area = 2, parameters = { ADDRESS = 7, WIDTH = 1 } },
+    { area = 4, parameters = { ADDRESS = 8, WIDTH = 1 } },
 ]
 
 [memories.cells.lut_ram_dual]
 shapes = [
-    { cost = 8, scaled = 8, parameters = { ADDRESS = 5, WIDTH = 4 } },
-    { cost = 4, parameters = { ADDRESS = 6, WIDTH = 1 } },
-    { cost = 8, parameters = { ADDRESS = 7, WIDTH = 1 } },
+    { area = 4, parameters = { ADDRESS = 5, WIDTH = 4 } },
+    { area = 2, parameters = { ADDRESS = 6, WIDTH = 1 } },
+    { area = 4, parameters = { ADDRESS = 7, WIDTH = 1 } },
 ]
 
 [memories.cells.lut_ram_quad]
 shapes = [
-    { cost = 7, scaled = 7, parameters = { ADDRESS = 5, WIDTH = 2 } },
-    { cost = 7, parameters = { ADDRESS = 6, WIDTH = 1 } },
+    { area = 4, parameters = { ADDRESS = 5, WIDTH = 2 } },
+    { area = 4, parameters = { ADDRESS = 6, WIDTH = 1 } },
 ]
 
 [memories.cells.lut_ram_simple_dual]
 shapes = [
-    { cost = 8, scaled = 7, parameters = { ADDRESS = 5, WIDTH = 6 } },
-    { cost = 8, scaled = 7, parameters = { ADDRESS = 6, WIDTH = 3 } },
+    { area = 4, parameters = { ADDRESS = 5, WIDTH = 6 } },
+    { area = 4, parameters = { ADDRESS = 6, WIDTH = 3 } },
 ]
 
 [memories.cells.block_ram]
 shapes = [
-    { cost = 129, parameters = { SIZE = 14, WIDTH = 1 } },
-    { cost = 129, parameters = { SIZE = 14, WIDTH = 2 } },
-    { cost = 129, parameters = { SIZE = 14, WIDTH = 4 } },
-    { cost = 129, parameters = { SIZE = 14, WIDTH = 9 } },
-    { cost = 129, parameters = { SIZE = 14, WIDTH = 18 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 1 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 2 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 4 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 9 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 18 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 36 } },
-    { cost = 513, parameters = { SIZE = 16, WIDTH = 1 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 1 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 2 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 4 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 9 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 18 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 1 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 2 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 4 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 9 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 18 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 36 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 4, parameters = { SIZE = 16, WIDTH = 1 } },
 ]
 
 [memories.cells.block_ram_simple_dual]
 shapes = [
-    { cost = 129, parameters = { SIZE = 14, WIDTH = 36 } },
-    { cost = 257, parameters = { SIZE = 15, WIDTH = 72 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 36 } },
+    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 72 } },
 ]
 
 [descriptions.adder]
@@ -95,7 +90,7 @@ shapes = [{ area = 0.5 }]
 shapes = [{ area = 0.5 }]
 
 [descriptions.mul_add]
-shapes = [{ area = 264, bel = "DSP48E1_DSP48E1" }]
+shapes = [{ area = 0, bel = "DSP48E1_DSP48E1" }]
 minimum = { operand = 2, result = 9 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
 

@@ -1,5 +1,5 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::BTreeSet;
+use std::ops::Add;
 use std::sync::Arc;
 
 use num_bigint::BigUint;
@@ -56,15 +56,15 @@ impl Pass for AllocateDsps {
         let (used, forms) = allocation.choose();
         let capacity = costs.capacity();
         if capacity.shortage(used) > (0, Sites(0)) {
-            let kinds: BTreeSet<_> = costs.dsps().iter().map(|dsp| dsp.kind).collect();
-            let dsps = kinds.into_iter().map(|kind| capacity.blocks().count(kind));
+            let dsps = costs.dsps().iter().map(|dsp| dsp.footprint.blocks);
+            let dsps = dsps.fold(Blocks::NONE, Blocks::add);
             design.warn(&format!(
                 "The design does not fit the device. It needs an estimated {} of {} LUT sites and {} of {} DSPs. \
                  Choose a larger device or make the design smaller.",
                 used.sites.0,
                 capacity.sites().0,
                 used.blocks.total(),
-                dsps.sum::<u64>(),
+                capacity.blocks().of_kinds_in(dsps).total(),
             ));
         }
         for (part, forms) in allocation.parts.iter().zip(forms) {

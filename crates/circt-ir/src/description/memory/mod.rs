@@ -17,31 +17,18 @@ pub(crate) use cell::{
 };
 pub(crate) use error::MemoryComplaint;
 
-use super::{Complaint, DescriptionError, DIRECTORY};
+use super::{Complaint, DescriptionError, ShapeEntry, DIRECTORY};
+use crate::cell::Cell;
 use crate::ffi::Api;
-use crate::target::TargetCosts;
-use crate::technology::{MapFile, ModuleHeader};
+use crate::target::{Capacity, Footprint, TargetCosts};
+use crate::technology::{Devices, MapFile, ModuleHeader};
 use crate::TechnologyError;
 
 /// What the manifest says about a memory cell with a description.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MemoryEntry {
-    shapes: Vec<ShapeEntry>,
-    /// What an option adds to the cost while it is not zero.
-    #[serde(default)]
-    option_costs: BTreeMap<String, f64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShapeEntry {
-    cost: f64,
-    /// The part of the cost that scales with the used data bits.
-    #[serde(default)]
-    scaled: f64,
-    #[serde(default)]
-    parameters: BTreeMap<String, u32>,
+    pub(crate) shapes: Vec<ShapeEntry>,
 }
 
 /// The files of a memory cell.
@@ -49,19 +36,21 @@ struct ShapeEntry {
 struct MemoryDescription {
     name: String,
     entry: MemoryEntry,
+    /// What each shape takes of a device.
+    footprints: Vec<Footprint>,
     file: MapFile,
     map: PathBuf,
     /// The module of the map file that takes the place of the cell.
     template: ModuleHeader,
 }
 
-/// Shapes of similar cost, which one elaboration reads.
-#[derive(Debug)]
+/// The shapes that take blocks of the same kinds, or none. One elaboration reads them,
+/// because the start of a second one takes as long as a shape.
+#[derive(Debug, Default)]
 pub(crate) struct Batch {
     /// The shapes of each description, all by their places.
     shapes: BTreeMap<usize, Vec<usize>>,
-    /// The least that a memory in one of the shapes can cost.
-    pub(crate) least_cost: f64,
+    footprints: Vec<Footprint>,
     read: OnceLock<Vec<MemoryCell>>,
 }
 
@@ -79,6 +68,7 @@ impl MemoryCells {
     pub(crate) fn find(
         directory: &Path,
         entries: BTreeMap<String, MemoryEntry>,
+        devices: &Devices,
         read: impl Fn(PathBuf) -> Result<MapFile, TechnologyError>,
     ) -> Result<(Self, Vec<MapFile>), TechnologyError> {
         let directory = directory.join(DIRECTORY);
@@ -87,7 +77,8 @@ impl MemoryCells {
         for (name, entry) in entries {
             let file = read(directory.join(format!("{name}.v")))?;
             let map = read(directory.join(format!("{name}_map.v")))?;
-            let description = MemoryDescription::new(format!("${name}"), entry, file, &map);
+            let description =
+                MemoryDescription::new(format!("${name}"), entry, devices, file, &map);
             descriptions.push(description.map_err(TechnologyError::Description)?);
             maps.push(map);
         }
@@ -100,9 +91,26 @@ impl MemoryCells {
         Ok((cells, maps))
     }
 
-    /// The batches in the order of their least cost.
-    pub(crate) fn batches(&self) -> &[Batch] {
-        &self.batches
+    /// What the cell takes of a device, if it is one of these.
+    pub(crate) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
+        let mut descriptions = self.descriptions.iter();
+        let description = descriptions.find(|description| description.name == cell.module)?;
+        let shapes = description.entry.shapes.iter().zip(&description.footprints);
+        let mut shapes = shapes.filter(|(shape, _)| shape.is_shape_of(cell));
+        let (_, footprint) = shapes.next().expect("a cell has one of the shapes");
+        Some(*footprint)
+    }
+
+    /// The batches with the least that a memory in one of the shapes can cost. The
+    /// cheapest one comes first.
+    pub(crate) fn batches(&self, capacity: Capacity) -> Vec<(&Batch, f64)> {
+        let batches = self.batches.iter().map(|batch| {
+            let sites = batch.footprints.iter().map(|taken| taken.sites(capacity));
+            (batch, sites.fold(f64::INFINITY, f64::min))
+        });
+        let mut batches: Vec<_> = batches.collect();
+        batches.sort_by(|(_, left), (_, right)| left.total_cmp(right));
+        batches
     }
 
     /// The cells of a batch, which the first call elaborates.
@@ -121,47 +129,16 @@ impl MemoryCells {
 }
 
 impl Batch {
-    /// An elaboration has a fixed cost, so it takes at least this number of shapes.
-    const SHAPES: usize = 4;
-    /// The rise of the cost that starts the next batch.
-    const RISE: f64 = 1.5;
-
     fn of(descriptions: &[MemoryDescription]) -> Vec<Self> {
-        let shapes = descriptions
-            .iter()
-            .enumerate()
-            .flat_map(|(at, description)| {
-                let shapes = description.entry.shapes.iter().enumerate();
-                shapes.map(move |(shape, entry)| (at, shape, entry.cost))
-            });
-        let mut shapes: Vec<_> = shapes.collect();
-        shapes.sort_by(|(.., left), (.., right)| left.total_cmp(right));
-        let mut starts = vec![0];
-        for at in 1..shapes.len() {
-            let (cost, last) = (shapes[at].2, shapes[at - 1].2);
-            let is_full = at - starts[starts.len() - 1] >= Self::SHAPES;
-            let fills_another = shapes.len() - at >= Self::SHAPES;
-            if cost > last * Self::RISE && is_full && fills_another {
-                starts.push(at);
+        let mut batches: BTreeMap<_, Self> = BTreeMap::new();
+        for (at, description) in descriptions.iter().enumerate() {
+            for (shape, taken) in description.footprints.iter().enumerate() {
+                let batch = batches.entry(taken.blocks.kinds()).or_default();
+                batch.shapes.entry(at).or_default().push(shape);
+                batch.footprints.push(*taken);
             }
         }
-        let ends = starts.iter().skip(1).copied().chain([shapes.len()]);
-        let batches = starts.iter().zip(ends).map(|(start, end)| {
-            let mut batch = Self {
-                shapes: BTreeMap::new(),
-                least_cost: f64::INFINITY,
-                read: OnceLock::new(),
-            };
-            for &(at, shape, _) in &shapes[*start..end] {
-                let least_cost = descriptions[at].entry.least_cost(shape);
-                batch.shapes.entry(at).or_default().push(shape);
-                batch.least_cost = batch.least_cost.min(least_cost);
-            }
-            batch
-        });
-        let mut batches: Vec<_> = batches.collect();
-        batches.sort_by(|left, right| left.least_cost.total_cmp(&right.least_cost));
-        batches
+        batches.into_values().collect()
     }
 }
 
@@ -169,6 +146,7 @@ impl MemoryDescription {
     fn new(
         name: String,
         entry: MemoryEntry,
+        devices: &Devices,
         file: MapFile,
         map: &MapFile,
     ) -> Result<Self, DescriptionError> {
@@ -190,6 +168,9 @@ impl MemoryDescription {
             }),
             None => Ok(Self {
                 name,
+                footprints: (entry.shapes.iter())
+                    .map(|shape| shape.footprint(devices))
+                    .collect(),
                 entry,
                 file,
                 map: map.path.clone(),
@@ -206,13 +187,6 @@ impl MemoryDescription {
 }
 
 impl MemoryEntry {
-    /// The least that a memory in cells of a shape can cost.
-    fn least_cost(&self, shape: usize) -> f64 {
-        let ShapeEntry { cost, scaled, .. } = self.shapes[shape];
-        let options = self.option_costs.values();
-        cost - scaled + options.map(|cost| cost.min(0.0)).sum::<f64>()
-    }
-
     /// Compares the description with its map file and with the manifest.
     fn check(
         &self,
@@ -253,16 +227,6 @@ impl MemoryEntry {
         if !self.shapes.iter().all(is_even) {
             return Some(MemoryComplaint::UnevenShapes.into());
         }
-        let is_option = |name: &str| {
-            header.port(name).is_some() && template.parameters.iter().any(|known| known == name)
-        };
-        let mut options = self.option_costs.keys();
-        let option = options.find(|name| !is_option(name))?;
-        Some(
-            MemoryComplaint::UnknownOption {
-                option: option.clone(),
-            }
-            .into(),
-        )
+        None
     }
 }

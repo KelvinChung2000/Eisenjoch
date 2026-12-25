@@ -22,17 +22,17 @@ hw.module @two_addresses(in %clk : !seq.clock, in %w : i5, in %r : i5, in %d : i
 
 // CHECK-LABEL: hw.module @width_split(
 // CHECK-DAG: [[UPPER:%.+]] = comb.extract %d from 6
-// CHECK-DAG: [[PADDED:%.+]] = comb.concat %c0_i4, [[UPPER]] : i4, i2
+// CHECK-DAG: [[PADDED:%.+]] = comb.concat %c0_i2, [[UPPER]] : i2, i4
 // CHECK-DAG: [[LOW:%.+]] = hw.instance "m.0.0" @"$lut_ram_simple_dual"<ADDRESS: i32 = 5, WIDTH: i32 = 6>
 // CHECK-DAG: [[HIGH:%.+]] = hw.instance "m.0.1" @"$lut_ram_simple_dual"<ADDRESS: i32 = 5, WIDTH: i32 = 6>({{.+}}WD: [[PADDED]]: i6,
-// CHECK: [[TOP:%.+]] = comb.extract [[HIGH]] from 0 : (i6) -> i2
-// CHECK: [[WORD:%.+]] = comb.concat [[TOP]], [[LOW]] : i2, i6
+// CHECK: [[TOP:%.+]] = comb.extract [[HIGH]] from 0 : (i6) -> i4
+// CHECK: [[WORD:%.+]] = comb.concat [[TOP]], [[LOW]] : i4, i6
 // CHECK: hw.output [[WORD]]
-hw.module @width_split(in %clk : !seq.clock, in %w : i5, in %r : i5, in %d : i8, in %we : i1, out q : i8) {
-  %m = seq.firmem 0, 1, old, port_order : <32 x 8>
-  %0 = seq.firmem.read_port %m[%r], clock %clk : <32 x 8>
-  seq.firmem.write_port %m[%w] = %d, clock %clk enable %we : <32 x 8>
-  hw.output %0 : i8
+hw.module @width_split(in %clk : !seq.clock, in %w : i5, in %r : i5, in %d : i10, in %we : i1, out q : i10) {
+  %m = seq.firmem 0, 1, old, port_order : <32 x 10>
+  %0 = seq.firmem.read_port %m[%r], clock %clk : <32 x 10>
+  seq.firmem.write_port %m[%w] = %d, clock %clk enable %we : <32 x 10>
+  hw.output %0 : i10
 }
 
 // CHECK-LABEL: hw.module @depth_split(
@@ -58,11 +58,11 @@ hw.module @depth_split(in %clk : !seq.clock, in %w : i7, in %r : i7, in %d : i3,
 // CHECK-DAG: [[HIGH:%.+]] = comb.extract %mask from 1
 // CHECK-DAG: [[FIRST]] = comb.and {{(bin )?}}%we, [[LOW]]
 // CHECK-DAG: [[SECOND]] = comb.and {{(bin )?}}%we, [[HIGH]]
-hw.module @masked(in %clk : !seq.clock, in %w : i5, in %r : i5, in %d : i6, in %we : i1, in %mask : i2, out q : i6) {
-  %m = seq.firmem 0, 1, old, port_order : <32 x 6, mask 2>
-  %0 = seq.firmem.read_port %m[%r], clock %clk : <32 x 6, mask 2>
-  seq.firmem.write_port %m[%w] = %d, clock %clk enable %we mask %mask : <32 x 6, mask 2>, i2
-  hw.output %0 : i6
+hw.module @masked(in %clk : !seq.clock, in %w : i5, in %r : i5, in %d : i10, in %we : i1, in %mask : i2, out q : i10) {
+  %m = seq.firmem 0, 1, old, port_order : <32 x 10, mask 2>
+  %0 = seq.firmem.read_port %m[%r], clock %clk : <32 x 10, mask 2>
+  seq.firmem.write_port %m[%w] = %d, clock %clk enable %we mask %mask : <32 x 10, mask 2>, i2
+  hw.output %0 : i10
 }
 
 // CHECK-LABEL: hw.module @exclusive_writes(

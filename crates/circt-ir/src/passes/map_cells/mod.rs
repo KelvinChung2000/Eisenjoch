@@ -96,9 +96,7 @@ pub(crate) fn laws_of_dsps(
     let design = match_cells::Design::new(api, Muxes::of(module));
     let patterns = Pattern::all(&descriptions).into_iter();
     let patterns = patterns.filter(|pattern| pattern.operator() == Some(Operator::Mul));
-    Ok(patterns
-        .map(|pattern| dsp_of(&pattern, &design, technology))
-        .collect())
+    Ok(patterns.map(|pattern| dsp_of(&pattern, &design)).collect())
 }
 
 fn map_module<'m>(

@@ -71,8 +71,15 @@ fn device(directory: &str, technology: &Technology) -> Capacity {
     let capacity = match directory {
         XC7 => technology.device("xc7a100t"),
         FABULOUS => {
-            let bels = repeat_n("FABULOUS_LC", 10_000).chain(repeat_n("MULADD", 100));
-            technology.capacity(bels)
+            let bels = [
+                ("FABULOUS_LC", 10_000),
+                ("MULADD", 100),
+                ("RegFile_32x4", 200),
+            ];
+            technology.capacity(
+                bels.into_iter()
+                    .flat_map(|(bel, count)| repeat_n(bel, count)),
+            )
         }
         _ => technology.device("test"),
     };

@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub(crate) use device::Devices;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
+use crate::cell::Cell;
 use crate::description::memory::{MemoryCells, MemoryEntry};
 use crate::description::{DescriptionError, Descriptions, Entry};
-use crate::target::{BlockKind, Capacity, LutLibrary, NarrowArithmetic};
-use device::{Devices, LutSites};
+use crate::target::{Capacity, Footprint, LutLibrary, NarrowArithmetic};
+use device::LutSites;
 use template::Template;
 use timing::Timing;
 
@@ -94,22 +96,6 @@ struct Manifest {
 #[serde(deny_unknown_fields)]
 struct MemoryManifest {
     cells: BTreeMap<String, MemoryEntry>,
-    costs: MemoryCosts,
-}
-
-/// What it costs to hold or to reach a memory in logic, in the unit of the costs of
-/// the cells.
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct MemoryCosts {
-    /// A bit of a memory in a register.
-    pub(crate) register_bit: f64,
-    /// A bit of a 2:1 multiplexer.
-    pub(crate) mux_bit: f64,
-    /// A decoded write enable of a cell.
-    pub(crate) write_select: f64,
-    /// A function around the cell that the cell itself does not have.
-    pub(crate) emulation: f64,
 }
 
 #[derive(Deserialize)]
@@ -145,14 +131,6 @@ pub(crate) struct TechnologyMap {
     pub(crate) templates: Vec<Template>,
 }
 
-/// The memory cells of the technology, and the cost of memories without them.
-#[derive(Debug)]
-pub(crate) struct Memories {
-    /// The cheapest cell comes first.
-    pub(crate) cells: MemoryCells,
-    pub(crate) costs: MemoryCosts,
-}
-
 /// What a device family offers, read from a directory with a `technology.toml`, the
 /// declarations of its cells and the map files that turn generic cells into them.
 #[derive(Debug)]
@@ -162,7 +140,7 @@ pub struct Technology {
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
-    pub(crate) memories: Option<Memories>,
+    pub(crate) memories: Option<MemoryCells>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     devices: Devices,
     timing: BTreeMap<String, CellTiming>,
@@ -196,21 +174,22 @@ impl Technology {
             Ok((name, TechnologyMap { files, templates }))
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
-        let shapes = manifest
-            .descriptions
-            .values()
-            .flat_map(|entry| &entry.shapes);
+        let descriptions = manifest.descriptions.values();
+        let descriptions = descriptions.flat_map(|entry| &entry.shapes);
+        let memories = manifest
+            .memories
+            .iter()
+            .flat_map(|memories| memories.cells.values());
+        let shapes = descriptions.chain(memories.flat_map(|entry| &entry.shapes));
         let blocks = shapes.filter_map(|shape| shape.bel.clone()).collect();
         let devices = Devices::new(manifest.lut_sites, blocks, manifest.devices)?;
         let read = |path| MapFile::read(path, BTreeMap::new());
-        let (descriptions, mut files) = Descriptions::find(directory, manifest.descriptions, read)?;
+        let (descriptions, mut files) =
+            Descriptions::find(directory, manifest.descriptions, &devices, read)?;
         let memories = manifest.memories.map(|memories| {
-            let (cells, maps) = MemoryCells::find(directory, memories.cells, read)?;
+            let (cells, maps) = MemoryCells::find(directory, memories.cells, &devices, read)?;
             files.extend(maps);
-            Ok::<_, TechnologyError>(Memories {
-                cells,
-                costs: memories.costs,
-            })
+            Ok::<_, TechnologyError>(cells)
         });
         let memories = memories.transpose()?;
         let templates = Template::all(&files)?;
@@ -247,9 +226,11 @@ impl Technology {
         self.devices.capacity(bels)
     }
 
-    pub(crate) fn block_kind(&self, bel: &str) -> BlockKind {
-        let kind = self.devices.kind(bel);
-        kind.expect("the technology lists the BEL of each shape")
+    /// What a cell with a description takes of a device.
+    pub(crate) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
+        let memories = self.memories.as_ref();
+        let memory = memories.and_then(|memories| memories.footprint(cell));
+        memory.or_else(|| self.descriptions.footprint(cell))
     }
 
     /// The delays of a cell. Every path starts and ends at a cell without them.

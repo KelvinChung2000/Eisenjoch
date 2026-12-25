@@ -4,15 +4,14 @@ use std::thread;
 
 use super::curve::{Curve, Point};
 use super::samples::{Factors, Form, Sample, BITWISE_WIDTH};
-use super::{Bitwise, Measured, Memory};
-use crate::cell::{Cell, Declarations, Setting};
-use crate::description::Description;
+use super::{Bitwise, Measured, Memory, TechnologyCosts};
+use crate::cell::Declarations;
 use crate::passes::cover_luts::{mapped, Mapped};
 use crate::passes::map_cells::{laws_of_dsps, split};
 use crate::passes::{SAMPLE_CELLS, SAMPLE_LOGIC, SAMPLE_MEMORIES, SAMPLE_MEMORIES_IN_REGISTERS};
 use crate::target::{
-    Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, DspAdder, DspDelays, Extent, LutLibrary,
-    Multiplier, Picoseconds, Read, Sites, TargetCosts,
+    AddedLogic, Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, DspAdder, DspDelays, Extent,
+    LutLibrary, Multiplier, Picoseconds, Read, Sites, TargetCosts,
 };
 use crate::technology::Technology;
 use crate::threads;
@@ -60,6 +59,10 @@ impl TargetCosts for Unmeasured {
 
     fn gates(&self, _: u32, _: u64) -> Sites {
         Sites(0)
+    }
+
+    fn added_logic(&self, _: AddedLogic) -> f64 {
+        0.0
     }
 
     fn memory(&self, _: u64, _: u32, _: Read) -> Cost {
@@ -114,37 +117,48 @@ impl Measurement {
 
 type Measurements = HashMap<Sample, Measurement>;
 
-/// Samples that go through the passes together.
+/// Samples that go through the passes together, which choose cells by `costs`.
 struct Batch {
-    dsps: Vec<Dsp>,
+    costs: Arc<dyn TargetCosts>,
     samples: Vec<Sample>,
     /// The passes that take the samples to generic cells and logic.
     pipelines: Vec<&'static str>,
 }
 
-pub(super) fn measured(circt: &Circt, technology: &Arc<Technology>) -> Result<Measured, Error> {
-    let (dsps, found) = thread::scope(|scope| {
+pub(super) fn measured(
+    circt: &Circt,
+    technology: &Arc<Technology>,
+    capacity: Capacity,
+) -> Result<Measured, Error> {
+    thread::scope(|scope| {
         let start = |batch: Batch| scope.spawn(move || measure(circt, technology, &batch));
-        let mut threads = vec![start(memories(technology)), start(operators())];
+        let operators = start(operators());
         let dsps = laws(circt, technology)?;
-        threads.extend(dsps.iter().map(Batch::of).map(start));
-        let found = threads.into_iter().map(threads::join);
-        let found = found.collect::<Result<Vec<_>, Error>>()?;
-        Ok::<_, Error>((dsps, found))
-    })?;
-    let found: Measurements = found.into_iter().flatten().collect();
-    let dsps = dsps.into_iter().map(|dsp| Dsp {
-        delays: Factors::of(&dsp).delays(&dsp, &found),
-        ..dsp
-    });
-    Ok(Measured::of(&found, technology.luts(), dsps.collect()))
+        let products: Vec<_> = dsps.iter().map(Batch::of).map(start).collect();
+        let measured = Measured::of(&threads::join(operators)?, technology.luts());
+        let measured = Arc::new(measured);
+        let costs = TechnologyCosts::new(Arc::clone(&measured), capacity);
+        let found = measure(circt, technology, &memories(technology, Arc::new(costs)))?;
+        let measured = Arc::into_inner(measured).expect("the samples are mapped");
+        let dsps = dsps.into_iter().zip(products).map(|(dsp, products)| {
+            let delays = Factors::of(&dsp).delays(&dsp, &threads::join(products)?);
+            Ok(Dsp { delays, ..dsp })
+        });
+        Ok(Measured {
+            memories: Memory::all(&found),
+            dsps: dsps.collect::<Result<_, Error>>()?,
+            ..measured
+        })
+    })
 }
 
 impl Batch {
     /// The samples with the products of one kind of cell.
     fn of(dsp: &Dsp) -> Self {
         Self {
-            dsps: vec![dsp.clone()],
+            costs: Arc::new(Unmeasured {
+                dsps: vec![dsp.clone()],
+            }),
             samples: Factors::of(dsp).samples(dsp),
             pipelines: vec![SAMPLE_CELLS],
         }
@@ -185,24 +199,27 @@ fn operators() -> Batch {
         Sample::Register,
     ]);
     Batch {
-        dsps: Vec::new(),
+        costs: Arc::new(Unmeasured { dsps: Vec::new() }),
         samples,
         pipelines: vec![SAMPLE_CELLS],
     }
 }
 
-fn memories(technology: &Technology) -> Batch {
-    let (depths, pipeline) = match technology.memories {
-        Some(_) => (DEPTHS.as_slice(), SAMPLE_MEMORIES),
-        None => (DEPTHS_IN_REGISTERS.as_slice(), SAMPLE_MEMORIES_IN_REGISTERS),
+fn memories(technology: &Technology, costs: Arc<dyn TargetCosts>) -> Batch {
+    let (depths, pipelines) = match technology.memories {
+        Some(_) => (DEPTHS.as_slice(), vec![SAMPLE_MEMORIES, SAMPLE_CELLS]),
+        None => (
+            DEPTHS_IN_REGISTERS.as_slice(),
+            vec![SAMPLE_MEMORIES_IN_REGISTERS, SAMPLE_CELLS],
+        ),
     };
     let samples = [Read::AfterAddress, Read::AfterClock]
         .into_iter()
         .flat_map(|read| depths.iter().map(move |depth| Sample::Memory(read, *depth)));
     Batch {
-        dsps: Vec::new(),
+        costs,
         samples: samples.collect(),
-        pipelines: vec![pipeline, SAMPLE_CELLS],
+        pipelines,
     }
 }
 
@@ -257,10 +274,8 @@ fn measure(
     technology: &Arc<Technology>,
     batch: &Batch,
 ) -> Result<Measurements, Error> {
-    let costs: Arc<dyn TargetCosts> = Arc::new(Unmeasured {
-        dsps: batch.dsps.clone(),
-    });
-    let context = Context::new(circt, Arc::clone(&costs));
+    let costs = &batch.costs;
+    let context = Context::new(circt, Arc::clone(costs));
     let context = context.with_technology(Arc::clone(technology));
     let name = |index: usize| format!("sample_{index}");
     let samples = &batch.samples;
@@ -269,22 +284,18 @@ fn measure(
         .map(|(index, sample)| sample.text(&name(index)))
         .collect();
     let mut design = context.parse(&texts)?;
+    let mut areas: HashMap<String, f64> = HashMap::new();
     for pipeline in &batch.pipelines {
         design.run_passes(pipeline)?;
-    }
-
-    let descriptions = technology.descriptions.read(circt.api, &costs)?;
-    let areas: HashMap<_, _> = {
         let declarations = Declarations::of(&design.design());
-        let modules = design.hw_modules();
-        let areas = modules.map(|module| {
+        for module in design.hw_modules() {
             let cells = module.operation().body();
             let cells = cells.filter_map(|operation| declarations.cell(operation));
-            let areas = cells.filter_map(|cell| area_of(&descriptions, &cell));
-            (module.name().to_owned(), areas.sum::<f64>())
-        });
-        areas.collect()
-    };
+            let cells = cells.filter_map(|cell| technology.footprint(&cell));
+            *areas.entry(module.name().to_owned()).or_default() +=
+                cells.map(|cell| cell.area).sum::<f64>();
+        }
+    }
     design.run_passes(SAMPLE_LOGIC)?;
 
     let declarations = Declarations::of(&design.design());
@@ -296,7 +307,7 @@ fn measure(
     for module in &modules {
         check_timing(technology, &declarations, *module)?;
     }
-    let paths = mapped(&*costs, technology, &declarations, &modules);
+    let paths = mapped(&**costs, technology, &declarations, &modules);
     let paths = paths.map_err(|failure| Error::Sample(failure.to_string()))?;
     let paths = samples.iter().zip(modules).zip(paths);
     let measurements = paths.map(|((sample, module), paths)| {
@@ -304,24 +315,6 @@ fn measure(
         (*sample, Measurement { area, paths })
     });
     Ok(measurements.collect())
-}
-
-/// The area of a described cell. The others are memory cells.
-fn area_of(descriptions: &[Description], cell: &Cell<'_>) -> Option<f64> {
-    let mut descriptions = descriptions.iter();
-    let description = descriptions.find(|description| description.name == cell.module)?;
-    let has = |(name, value): &(String, u32)| {
-        cell.parameters.iter().any(|(parameter, setting)| {
-            let is_value = match setting {
-                Setting::Integer(constant) => constant.value() == (*value).into(),
-                Setting::Text(_) => false,
-            };
-            parameter == name && is_value
-        })
-    };
-    let mut shapes = description.shapes.iter();
-    let shape = shapes.find(|shape| shape.parameters.iter().all(has));
-    Some(shape.expect("a cell has one of the shapes").area)
 }
 
 fn check_timing(
@@ -337,8 +330,27 @@ fn check_timing(
     }
 }
 
+impl Memory {
+    fn all(found: &Measurements) -> Vec<Self> {
+        let memories = found.iter().filter_map(|(sample, measurement)| {
+            let Sample::Memory(read, depth) = *sample else {
+                return None;
+            };
+            Some(Self {
+                read,
+                depth,
+                cost: measurement.of_each_bit(),
+            })
+        });
+        let mut memories: Vec<_> = memories.collect();
+        memories.sort_by_key(|memory| memory.depth);
+        memories
+    }
+}
+
 impl Measured {
-    fn of(found: &Measurements, luts: &LutLibrary, dsps: Vec<Dsp>) -> Self {
+    /// The costs of the operators, without memories and cells that multiply.
+    fn of(found: &Measurements, luts: &LutLibrary) -> Self {
         let typical = found[&Sample::Adder(TYPICAL_WIDTH)];
         let two_adders = found[&Sample::TwoAdders(TYPICAL_WIDTH)].delay();
         let lowest_bit = two_adders.saturating_sub(typical.delay());
@@ -374,18 +386,6 @@ impl Measured {
             let sum = found[&Sample::AdderOfChoice(choice, TYPICAL_WIDTH)];
             sum.area <= typical.area
         };
-        let memories = found
-            .iter()
-            .filter_map(|(sample, measurement)| match sample {
-                Sample::Memory(read, depth) => Some(Memory {
-                    read: *read,
-                    depth: *depth,
-                    cost: measurement.of_each_bit(),
-                }),
-                _ => None,
-            });
-        let mut memories: Vec<_> = memories.collect();
-        memories.sort_by_key(|memory| memory.depth);
         let inputs = luts.cheap_inputs();
         let largest = luts.cost(inputs);
         Self {
@@ -399,8 +399,9 @@ impl Measured {
             digit: found[&Sample::Mux(Choice::Digit)].of_each_bit(),
             choice_area: found[&Sample::Select].of_each_bit().area / 3.0,
             gate_area: f64::from(largest.area) / (inputs as f64 - 1.0),
-            memories,
-            dsps,
+            register_area: found[&Sample::Register].area,
+            memories: Vec::new(),
+            dsps: Vec::new(),
             delays: Delays {
                 register: found[&Sample::Register].delay(),
                 lut: mean_of_fastest(&largest.delays),

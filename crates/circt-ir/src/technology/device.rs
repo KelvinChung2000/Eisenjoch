@@ -16,7 +16,7 @@ pub(super) struct LutSites {
 
 /// The BELs that a pass counts on a device, and the devices that the manifest names.
 #[derive(Debug)]
-pub(super) struct Devices {
+pub(crate) struct Devices {
     lut_sites: Option<LutSites>,
     /// The BEL of each kind of block.
     blocks: Vec<String>,
@@ -88,7 +88,16 @@ impl Devices {
         })
     }
 
-    pub(super) fn kind(&self, bel: &str) -> Option<BlockKind> {
+    /// Blocks with the BEL of a shape.
+    pub(crate) fn blocks(&self, bel: &str, count: u64) -> Blocks {
+        let kind = self.kind(bel);
+        Blocks::of(
+            kind.expect("the technology lists the BEL of each shape"),
+            count,
+        )
+    }
+
+    fn kind(&self, bel: &str) -> Option<BlockKind> {
         self.blocks
             .iter()
             .position(|block| block == bel)

@@ -1,17 +1,19 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Add;
 use std::sync::Arc;
 
 use super::logic::Logic;
-use super::model::{same_address, Clock, Collision, MemoryModel, SyncRead, Write, ALWAYS};
+use super::model::{
+    same_address, Clock, Collision, MemoryModel, Read, ReadRegister, SyncRead, Write, ALWAYS,
+};
 use crate::description::memory::{
-    ClockEdge, MemoryCell, MemoryShape, PortGroup, PortVariant, ReadDuringWrite, ReadKind,
-    RegisterValue, ResetGate, Shown, SyncOutput,
+    ClockEdge, MemoryCell, MemoryCells, MemoryShape, PortGroup, PortVariant, ReadDuringWrite,
+    ReadKind, RegisterValue, ResetGate, Shown, SyncOutput,
 };
 use crate::description::DescriptionError;
 use crate::ffi::Api;
 use crate::passes::pins::Literal;
-use crate::target::TargetCosts;
-use crate::technology::{Memories, MemoryCosts};
+use crate::target::{AddedLogic, TargetCosts};
 use crate::view::ResetKind;
 use crate::wiring::Bit;
 
@@ -23,13 +25,21 @@ pub(super) struct Plan<'t, 'm> {
     /// Whether the writes wait one cycle, so that a read finds the old value.
     pub(super) delays_writes: bool,
     pub(super) writes: Vec<WritePlan<'t>>,
-    pub(super) reads: Vec<ReadPlan<'t>>,
+    pub(super) reads: Vec<ReadPlan>,
     /// The level of each shared clock pin.
     pub(super) shared_clocks: Vec<Option<Literal<'m>>>,
     pub(super) geometry: Geometry,
     /// The number of times that all cells exist, so that there are enough read ports.
     pub(super) copies: usize,
-    pub(super) cost: f64,
+    cost: PlanCost,
+}
+
+/// The area of a plan. Among equal areas, fewer cells and ports need fewer wires.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+struct PlanCost {
+    sites: f64,
+    cells: usize,
+    ports: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,10 +51,8 @@ pub(super) struct PortChoice {
 impl PortChoice {
     /// A port of a group that nothing uses.
     pub(super) fn unused(cell: &MemoryCell, group: usize) -> Self {
-        let variants = cell.groups[group].variants.iter().enumerate();
-        let cheapest = variants.min_by(|(_, left), (_, right)| left.cost.total_cmp(&right.cost));
-        let (variant, _) = cheapest.expect("a port has a variant");
-        Self { group, variant }
+        assert!(!cell.groups[group].variants.is_empty());
+        Self { group, variant: 0 }
     }
 
     pub(super) fn of(self, cell: &MemoryCell) -> (&PortGroup, &PortVariant) {
@@ -66,9 +74,8 @@ pub(super) struct WritePlan<'t> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ReadPlan<'t> {
+pub(super) struct ReadPlan {
     pub(super) port: PortChoice,
-    pub(super) variant: &'t PortVariant,
     pub(super) shares: Option<usize>,
     /// How a synchronous port makes the read. An asynchronous port has none.
     pub(super) synchronous: Option<Emulation>,
@@ -89,14 +96,26 @@ pub(super) struct Emulation {
 }
 
 impl Emulation {
-    /// The points of `memory_libmap`: one for a gate, two for a flag with a mux and three
-    /// for registers in the data path.
-    fn score(&self) -> usize {
-        3 * self.bypasses.len()
-            + 3 * usize::from(self.enable)
-            + 2 * usize::from(self.start)
-            + 2 * usize::from(self.reset)
-            + usize::from(self.reset_rank)
+    fn logic(&self, memory: &MemoryModel<'_>) -> AddedLogic {
+        let choice = AddedLogic::choice(memory.width);
+        let flag = AddedLogic::registers(1);
+        let word = AddedLogic::registers(memory.width);
+        let bypass = AddedLogic::comparison(memory.address_bits()) + flag + word + choice;
+        let gate = AddedLogic {
+            gates: 1,
+            ..AddedLogic::default()
+        };
+        let parts = [
+            (self.enable, flag + word + choice),
+            (self.start, flag + choice),
+            (self.reset, flag + choice),
+            (self.reset_rank, gate),
+        ];
+        let parts = parts
+            .into_iter()
+            .filter_map(|(is_used, logic)| is_used.then_some(logic));
+        let bypasses = self.bypasses.iter().map(|_| bypass);
+        parts.chain(bypasses).fold(AddedLogic::default(), Add::add)
     }
 }
 
@@ -120,20 +139,18 @@ impl Geometry {
     }
 }
 
-/// The ports that are assigned so far, with the points for emulation.
+/// The ports that are assigned so far, with the logic that they need.
 #[derive(Clone)]
 struct Partial<'t, 'm> {
     cell: &'t MemoryCell,
     delays_writes: bool,
     writes: Vec<WritePlan<'t>>,
-    reads: Vec<ReadPlan<'t>>,
+    reads: Vec<ReadPlan>,
     shared_clocks: Vec<Option<Literal<'m>>>,
     /// The ports of each group that writes use, and those that only read.
     written: Vec<usize>,
     read: Vec<usize>,
-    score: usize,
-    /// What the options of the used ports add to the cost of a cell.
-    options: f64,
+    logic: AddedLogic,
 }
 
 type Key<'m> = (
@@ -143,7 +160,7 @@ type Key<'m> = (
 );
 
 pub(super) struct Search<'a, 't, 'm> {
-    pub(super) memories: &'t Memories,
+    pub(super) cells: &'t MemoryCells,
     pub(super) costs: &'a Arc<dyn TargetCosts>,
     pub(super) memory: &'a MemoryModel<'m>,
     pub(super) logic: &'a mut Logic<'m>,
@@ -158,22 +175,25 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         limit: f64,
     ) -> Result<Option<Plan<'t, 'm>>, DescriptionError> {
         let outranked = self.outranked();
-        let memories = self.memories;
-        let mut limit = limit;
-        let mut cheapest = None;
-        for batch in memories.cells.batches() {
-            if batch.least_cost >= limit {
+        let cells = self.cells;
+        let mut cheapest: Option<Plan<'t, 'm>> = None;
+        for (batch, least) in cells.batches(self.costs.capacity()) {
+            let limit = cheapest.as_ref().map_or(limit, |plan| plan.cost.sites);
+            if least >= limit {
                 break;
             }
-            for cell in memories.cells.read(batch, api, self.costs)? {
+            for cell in cells.read(batch, api, self.costs)? {
                 for delays_writes in [false, true] {
                     if delays_writes && !self.can_delay_writes() {
                         continue;
                     }
                     for partial in self.assign(cell, delays_writes, &outranked) {
                         let plan = self.complete(partial);
-                        if plan.cost < limit {
-                            limit = plan.cost;
+                        let is_better = match &cheapest {
+                            Some(cheapest) => plan.cost < cheapest.cost,
+                            None => plan.cost.sites < limit,
+                        };
+                        if is_better {
                             cheapest = Some(plan);
                         }
                     }
@@ -183,10 +203,43 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         Ok(cheapest)
     }
 
-    /// What the memory costs in registers.
-    pub(super) fn register_cost(&self) -> f64 {
-        let bits = self.memory.depth * self.memory.width;
-        self.memories.costs.register_bit * bits as f64
+    /// The LUT sites of the memory in registers.
+    pub(super) fn sites_in_registers(&self) -> f64 {
+        let MemoryModel { depth, width, .. } = *self.memory;
+        let reads = self.memory.reads.iter();
+        let read = reads.map(|read| self.registers_behind(read));
+        let writes = AddedLogic::choice(depth * width * (self.memory.writes.len() - 1));
+        let words = AddedLogic::registers(depth * width) + writes + self.rows(depth);
+        self.costs.added_logic(read.fold(words, Add::add))
+    }
+
+    /// The decoder in front of each row and the muxes behind them.
+    fn rows(&self, rows: usize) -> AddedLogic {
+        let enables = self.memory.writes.iter().map(|write| distinct(write).len());
+        let inputs = rows.next_power_of_two().trailing_zeros() as usize;
+        AddedLogic {
+            gates: rows * inputs * enables.sum::<usize>(),
+            choices: (rows - 1) * self.memory.width * self.memory.reads.len(),
+            registers: 0,
+        }
+    }
+
+    /// The register of a synchronous read around words that are always visible, with the
+    /// choice of each new value.
+    fn registers_behind(&self, read: &Read<'_>) -> AddedLogic {
+        let Some(read) = &read.synchronous else {
+            return AddedLogic::default();
+        };
+        let address = self.memory.address_bits();
+        if read.register == ReadRegister::Address {
+            return AddedLogic::registers(address);
+        }
+        let new = AddedLogic::comparison(address) + AddedLogic::choice(self.memory.width);
+        let collisions = read.collisions.iter();
+        let new = collisions
+            .filter(|collision| **collision == Collision::New)
+            .map(|_| new);
+        new.fold(AddedLogic::registers(self.memory.width), Add::add)
     }
 
     /// The earlier writes that can meet each write.
@@ -238,11 +291,10 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             shared_clocks: vec![None; cell.shared_clocks],
             written: vec![0; groups],
             read: vec![0; groups],
-            score: match delays_writes {
-                true => 3 * self.memory.writes.len(),
-                false => 0,
+            logic: match delays_writes {
+                true => self.delays(),
+                false => AddedLogic::default(),
             },
-            options: 0.0,
         }];
         for (write, outranks) in self.memory.writes.iter().zip(outranked) {
             let extended = partials
@@ -258,6 +310,14 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             partials = reduced(extended);
         }
         partials
+    }
+
+    /// The registers in front of the writes.
+    fn delays(&self) -> AddedLogic {
+        let word = self.memory.width + self.memory.address_bits();
+        let writes = self.memory.writes.iter();
+        let registers = writes.map(|write| word + distinct(write).len());
+        AddedLogic::registers(registers.sum())
     }
 
     fn write_ports(
@@ -276,9 +336,10 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             if !partial.takes_clock(variant, &write.clock) {
                 continue;
             }
-            partial.score += outranks.len();
+            let comparison = AddedLogic::comparison(self.memory.address_bits());
+            let comparisons = outranks.iter().map(|_| comparison);
+            partial.logic = comparisons.fold(partial.logic, Add::add);
             partial.written[port.group] += 1;
-            partial.options += variant.cost;
             partial.writes.push(WritePlan {
                 port,
                 variant,
@@ -322,12 +383,10 @@ impl<'t, 'm> Search<'_, 't, 'm> {
                     Some(emulation)
                 }
             };
-            partial.score += 1 + self.read_score(at, synchronous.as_ref());
+            partial.logic = partial.logic + self.read_logic(at, synchronous.as_ref());
             partial.read[port.group] += 1;
-            partial.options += variant.cost;
             partial.reads.push(ReadPlan {
                 port,
-                variant,
                 shares: None,
                 synchronous,
             });
@@ -372,10 +431,9 @@ impl<'t, 'm> Search<'_, 't, 'm> {
                 }
             };
             partial.writes[shared].shared_with = Some(at);
-            partial.score += self.read_score(at, synchronous.as_ref());
+            partial.logic = partial.logic + self.read_logic(at, synchronous.as_ref());
             partial.reads.push(ReadPlan {
                 port,
-                variant,
                 shares: Some(shared),
                 synchronous,
             });
@@ -383,19 +441,11 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         }
     }
 
-    /// A port that is synchronous in the source needs a register behind an asynchronous
-    /// port, with a bypass for each new value.
-    fn read_score(&self, at: usize, synchronous: Option<&Emulation>) -> usize {
-        let read = &self.memory.reads[at];
-        match (synchronous, &read.asynchronous, &read.synchronous) {
-            (Some(emulation), ..) => emulation.score(),
-            (None, None, Some(read)) => {
-                let new = read.collisions.iter();
-                3 * new
-                    .filter(|collision| **collision == Collision::New)
-                    .count()
-            }
-            _ => 0,
+    /// The logic behind a synchronous port, or behind one that is not.
+    fn read_logic(&self, at: usize, synchronous: Option<&Emulation>) -> AddedLogic {
+        match synchronous {
+            Some(emulation) => emulation.logic(self.memory),
+            None => self.registers_behind(&self.memory.reads[at]),
         }
     }
 
@@ -562,26 +612,26 @@ impl<'t, 'm> Search<'_, 't, 'm> {
     fn complete(&self, partial: Partial<'t, 'm>) -> Plan<'t, 'm> {
         let cell = partial.cell;
         let groups = (cell.groups.iter()).zip(partial.written.iter().zip(&partial.read));
-        let copies = groups.clone().map(|(group, (written, read))| match read {
+        let copies = groups.map(|(group, (written, read))| match read {
             0 => 1,
             read => read.div_ceil(group.ports.len() - written),
         });
         let copies = copies.max().unwrap_or(1);
-        let writes = partial.writes.iter();
-        let written: f64 = writes.map(|write| write.variant.cost).sum();
-        let reads = partial.reads.iter().filter(|read| read.shares.is_none());
-        let read: f64 = reads.map(|read| read.variant.cost).sum();
-        let unused = groups.enumerate().map(|(at, (group, (written, read)))| {
-            let (_, unused) = PortChoice::unused(cell, at).of(cell);
-            (copies * (group.ports.len() - written) - read) as f64 * unused.cost
-        });
-        let options = copies as f64 * written + read + unused.sum::<f64>();
+        let capacity = self.costs.capacity();
         let shapes = cell.shapes.iter().map(|shape| {
             let geometry = self.geometry(shape, &partial.writes);
-            let cost = self.cost(shape, &geometry, copies, options, partial.score);
+            let logic = partial.logic + self.rows(geometry.rows);
+            let cells = geometry.columns * copies;
+            let sites = cells as f64 * shape.footprint.sites(capacity);
+            let cost = PlanCost {
+                sites: sites + self.costs.added_logic(logic),
+                cells,
+                ports: partial.writes.len() + partial.read.iter().sum::<usize>(),
+            };
             (shape, geometry, cost)
         });
-        let cheapest = shapes.min_by(|(.., left), (.., right)| left.total_cmp(right));
+        let cheapest = shapes
+            .min_by(|(.., left), (.., right)| left.partial_cmp(right).expect("a cost is a number"));
         let (shape, geometry, cost) = cheapest.expect("a cell has a shape");
         Plan {
             cell,
@@ -626,47 +676,6 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             unit,
         }
     }
-
-    /// The cost of all cells and of the logic around them. `options` is what the
-    /// options add for one column.
-    fn cost(
-        &self,
-        shape: &MemoryShape,
-        geometry: &Geometry,
-        copies: usize,
-        options: f64,
-        score: usize,
-    ) -> f64 {
-        let MemoryCosts {
-            mux_bit,
-            write_select,
-            emulation,
-            ..
-        } = self.memories.costs;
-        let Geometry {
-            rows,
-            columns,
-            unit,
-            ..
-        } = *geometry;
-        let used = (rows * self.memory.width) as f64 / unit as f64;
-        let muxes = (rows - 1) * self.memory.width * self.memory.reads.len();
-        let selects = match rows {
-            1 => 0,
-            rows => {
-                let enables = self.memory.writes.iter().map(|write| distinct(write).len());
-                rows * enables.sum::<usize>()
-            }
-        };
-        let fixed = (shape.cost - shape.scaled_cost) * (columns * copies) as f64;
-        let scaled = shape.scaled_cost * used * copies as f64;
-        fixed
-            + scaled
-            + columns as f64 * options
-            + mux_bit * muxes as f64
-            + write_select * selects as f64
-            + emulation * score as f64
-    }
 }
 
 fn distinct<'m>(write: &Write<'m>) -> HashSet<Bit<'m>> {
@@ -703,7 +712,7 @@ impl<'t, 'm> Partial<'t, 'm> {
     }
 
     fn costs_at_most(&self, other: &Self) -> bool {
-        self.score <= other.score && self.options <= other.options
+        self.logic.is_at_most(other.logic)
     }
 
     fn key(&self) -> Key<'m> {

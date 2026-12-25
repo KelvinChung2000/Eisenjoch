@@ -161,8 +161,7 @@ impl Source {
                 widths[start] = width.max(widths[start]);
             }
             read_shapes.push(Shape {
-                area: entry.area,
-                bel: entry.bel.clone(),
+                footprint: self.footprints[shape],
                 parameters: entry.parameters.clone().into_iter().collect(),
                 datapath,
             });

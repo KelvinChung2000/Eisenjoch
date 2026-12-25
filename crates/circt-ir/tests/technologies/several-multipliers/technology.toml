@@ -16,9 +16,9 @@ bels_for_each_site = 1
 
 [devices.test]
 LOGIC_CELL = 10000
-MULTIPLIER_9 = 100
-MULTIPLIER_18 = 80
-MULTIPLIER_27 = 40
+MULTIPLIER_9 = 200
+MULTIPLIER_18 = 111
+MULTIPLIER_27 = 50
 
 [descriptions.adder]
 shapes = [{ area = 1 }]
@@ -29,13 +29,13 @@ shapes = [{ area = 1 }]
 
 [descriptions.mul]
 shapes = [
-  { area = 50, bel = "MULTIPLIER_9", parameters = { WIDTH = 9 } },
-  { area = 90, bel = "MULTIPLIER_18", parameters = { WIDTH = 18 } },
+  { area = 0, bel = "MULTIPLIER_9", parameters = { WIDTH = 9 } },
+  { area = 0, bel = "MULTIPLIER_18", parameters = { WIDTH = 18 } },
 ]
 minimum = { operand = 3, result = 6 }
 
 [descriptions.mul_add_27x18]
-shapes = [{ area = 200, bel = "MULTIPLIER_27" }]
+shapes = [{ area = 0, bel = "MULTIPLIER_27" }]
 minimum = { operand = 3, result = 6 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 8 }
 

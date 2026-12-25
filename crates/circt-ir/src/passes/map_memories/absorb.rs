@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::logic::Logic;
 use super::model::{
     address_bit, same_address, AsyncRead, Clock, Collision, MemoryModel, OutputReset, ReadPins,
-    SyncRead, Word, Write, ALWAYS,
+    ReadRegister, SyncRead, Word, Write, ALWAYS,
 };
 use crate::operation::{Operation, Value};
 use crate::passes::nets::Nets;
@@ -108,6 +108,7 @@ impl<'m> Absorber<'_, 'm> {
             values: values(&bits),
         });
         Some(SyncRead {
+            register: ReadRegister::Output,
             address: address.clone(),
             targets: (bits.iter())
                 .map(|bit| bit.iter().map(|bit| bit.held).collect())
@@ -424,6 +425,7 @@ impl<'m> Absorber<'_, 'm> {
             return None;
         }
         Some(SyncRead {
+            register: ReadRegister::Address,
             address: next,
             targets: targets.clone(),
             pins: ReadPins {

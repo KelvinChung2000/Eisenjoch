@@ -26,7 +26,7 @@ chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
 shapes = [{ area = 1 }]
 
 [descriptions.mul_12x9]
-shapes = [{ area = 100, bel = "MULTIPLIER" }]
+shapes = [{ area = 0, bel = "MULTIPLIER" }]
 minimum = { operand = 3, result = 6 }
 
 [timing]

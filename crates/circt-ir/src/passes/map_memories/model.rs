@@ -74,9 +74,17 @@ pub(in crate::passes) struct AsyncRead<'m> {
     pub(in crate::passes) targets: Targets<'m>,
 }
 
+/// Where the register of a read is, or would be, without a synchronous port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::passes) enum ReadRegister {
+    Address,
+    Output,
+}
+
 /// A read whose data change at a clock edge only.
 #[derive(Clone, Debug)]
 pub(in crate::passes) struct SyncRead<'m> {
+    pub(in crate::passes) register: ReadRegister,
     pub(in crate::passes) address: Word<'m>,
     pub(in crate::passes) targets: Targets<'m>,
     pub(in crate::passes) pins: ReadPins<'m>,
@@ -281,6 +289,7 @@ impl<'m> MemoryModel<'m> {
             true => Read {
                 asynchronous: None,
                 synchronous: Some(SyncRead {
+                    register: ReadRegister::Output,
                     address,
                     targets,
                     pins: ReadPins {
@@ -367,6 +376,11 @@ impl<'m> MemoryModel<'m> {
                 false
             }
         }
+    }
+
+    /// The bits that tell the words apart.
+    pub(super) fn address_bits(&self) -> usize {
+        self.depth.next_power_of_two().trailing_zeros() as usize
     }
 
     /// Whether registers can hold the memory.

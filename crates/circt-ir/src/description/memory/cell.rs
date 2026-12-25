@@ -1,3 +1,5 @@
+use crate::target::Footprint;
+
 /// A generic memory cell, with what its ports do for each value of their options.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MemoryCell {
@@ -16,9 +18,7 @@ pub(crate) struct MemoryShape {
     pub(crate) width: u32,
     /// The bits of a word that one write enable covers.
     pub(crate) lane: u32,
-    pub(crate) cost: f64,
-    /// The part of the cost that scales with the used data bits.
-    pub(crate) scaled_cost: f64,
+    pub(crate) footprint: Footprint,
 }
 
 /// Ports that do the same.
@@ -67,8 +67,6 @@ pub(crate) struct ReadPins {
 pub(crate) struct PortVariant {
     /// The values of [`PortPins::options`].
     pub(crate) options: Vec<u32>,
-    /// What the options add to the cost of the cell.
-    pub(crate) cost: f64,
     pub(crate) clock: Option<ClockPin>,
     pub(crate) read: Option<ReadKind>,
     /// What a read of each group finds where this port writes at the same time.
@@ -176,8 +174,7 @@ impl PortVariant {
     /// Whether whoever can use `other` can use this variant as well.
     fn covers(&self, other: &Self) -> bool {
         let shown = self.shown.iter().zip(&other.shown);
-        self.cost <= other.cost
-            && self.clock == other.clock
+        self.clock == other.clock
             && shown
                 .into_iter()
                 .all(|(own, other)| own == other || *other == Shown::Undefined)

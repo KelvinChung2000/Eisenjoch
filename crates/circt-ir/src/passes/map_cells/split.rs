@@ -77,7 +77,7 @@ fn refined<'m>(
 ) -> Vec<Tile<'m>> {
     let mut rows = grid.iter().map(|tile| tile.row + 1).max().unwrap_or(0);
     let tiles = grid.iter().flat_map(|tile| {
-        let limit = tile.cell.map(|cell| costs.dsps()[cell.0].area);
+        let limit = tile.cell.map(|cell| cell_area(costs, cell));
         let kept = tile.extent().width.min(width - tile.weight);
         let better = least(others, costs, &tile.operands, kept);
         let better = better.filter(|(_, area)| limit.is_none_or(|limit| *area < limit));
@@ -96,10 +96,14 @@ fn refined<'m>(
     tiles.collect()
 }
 
+fn cell_area(costs: &dyn TargetCosts, cell: DspId) -> f64 {
+    costs.dsps()[cell.0].footprint.sites(costs.capacity())
+}
+
 /// The area of the cells and of the LUTs.
 fn area(costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32) -> f64 {
     let cells = tiles.iter().filter_map(|tile| tile.cell);
-    let cells: f64 = cells.map(|cell| costs.dsps()[cell.0].area).sum();
+    let cells: f64 = cells.map(|cell| cell_area(costs, cell)).sum();
     cells + lut_sites(costs, tiles, &chains(costs, tiles, width), width).0 as f64
 }
 
@@ -133,7 +137,7 @@ pub(crate) fn multiplier(
     let tiles = cover(costs, &operands, width)?;
     let chains = chains(costs, &tiles, width);
     let blocks = tiles.iter().filter_map(|tile| tile.cell);
-    let blocks = blocks.map(|cell| Blocks::of(costs.dsps()[cell.0].kind, 1));
+    let blocks = blocks.map(|cell| costs.dsps()[cell.0].footprint.blocks);
     let slowest = chains.iter().map(|chain| {
         let cell = tiles[chain[0]]
             .cell
@@ -358,7 +362,7 @@ mod tests {
 
     use super::*;
     use crate::description::Minimum;
-    use crate::target::{BlockKind, DspDelays, Widths};
+    use crate::target::{DspDelays, Footprint, Widths};
 
     const MINIMUM: Minimum = Minimum {
         operand: 2,
@@ -378,8 +382,7 @@ mod tests {
         Dsp {
             cell: "$mul_add".into(),
             shape: 0,
-            kind: BlockKind(0),
-            area: 264.0,
+            footprint: Footprint::default(),
             minimum: MINIMUM,
             widths: Widths(signs.map(|left| signs.map(|right| widest([left, right])))),
             shifts: vec![0, 17],

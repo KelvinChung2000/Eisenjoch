@@ -10,7 +10,7 @@ use super::gates::GateReader;
 use super::ports::{InputKind, Module};
 use super::{Complaint, DescriptionError, MemoryCells, MemoryDescription, ShapeEntry};
 use crate::ffi::Api;
-use crate::target::TargetCosts;
+use crate::target::{Footprint, TargetCosts};
 use crate::view::HwModule;
 use crate::{Circt, Context, Error, VerilogSources};
 
@@ -33,7 +33,7 @@ fn pattern(parameter: usize) -> BigUint {
 /// The shapes of one description that an elaboration reads.
 struct Selection<'t> {
     description: &'t MemoryDescription,
-    shapes: Vec<&'t ShapeEntry>,
+    shapes: Vec<(&'t ShapeEntry, Footprint)>,
     starts: Vec<StartParameter>,
 }
 
@@ -47,7 +47,12 @@ impl MemoryCells {
     ) -> Result<Vec<MemoryCell>, DescriptionError> {
         let selections = shapes.iter().map(|(description, shapes)| {
             let description = &self.descriptions[*description];
-            let shapes = shapes.iter().map(|shape| &description.entry.shapes[*shape]);
+            let shapes = shapes.iter().map(|shape| {
+                (
+                    &description.entry.shapes[*shape],
+                    description.footprints[*shape],
+                )
+            });
             Selection::new(description, shapes.collect())
         });
         let selections: Vec<_> = selections.collect();
@@ -118,7 +123,7 @@ fn top(selections: &[Selection<'_>]) -> String {
         } = selection;
         let ports = description.header().ports.iter();
         let ports: Vec<_> = ports.map(|port| format!(".\\{} ()", port.name)).collect();
-        for (at, shape) in shapes.iter().enumerate() {
+        for (at, (shape, _)) in shapes.iter().enumerate() {
             let shape = shape.parameters.iter();
             let shape = shape.map(|(name, value)| format!(".\\{name} ({value})"));
             let starts = starts.iter().map(|start| {
@@ -144,9 +149,9 @@ fn top(selections: &[Selection<'_>]) -> String {
 }
 
 impl<'t> Selection<'t> {
-    fn new(description: &'t MemoryDescription, shapes: Vec<&'t ShapeEntry>) -> Self {
+    fn new(description: &'t MemoryDescription, shapes: Vec<(&'t ShapeEntry, Footprint)>) -> Self {
         let parameters = description.header().parameters.iter();
-        let starts = parameters.filter(|name| !shapes[0].parameters.contains_key(*name));
+        let starts = parameters.filter(|name| !shapes[0].0.parameters.contains_key(*name));
         let starts = starts.enumerate().map(|(at, name)| StartParameter {
             name: name.clone(),
             value: pattern(at),
@@ -162,7 +167,7 @@ impl<'t> Selection<'t> {
     fn read(&self, modules: Vec<HwModule<'_>>) -> Result<Vec<MemoryCell>, Complaint> {
         let description = self.description;
         let mut shapes = Vec::new();
-        for (at, (entry, module)) in self.shapes.iter().zip(modules).enumerate() {
+        for (at, ((entry, footprint), module)) in self.shapes.iter().zip(modules).enumerate() {
             let gates = GateReader::read(module)?;
             let mut outputs = gates.outputs.iter().map(|(name, _)| name);
             if let Some(port) = outputs.find(|name| description.kind(name) != InputKind::Port) {
@@ -173,16 +178,15 @@ impl<'t> Selection<'t> {
             }
             let inputs = gates.inputs.iter();
             let kinds = inputs.map(|input| description.kind(&input.name)).collect();
-            shapes.push((at, entry, Module { gates, kinds }));
+            shapes.push((at, entry, *footprint, Module { gates, kinds }));
         }
-        shapes.sort_by_key(|(_, _, module)| std::cmp::Reverse(module.gates.width));
+        shapes.sort_by_key(|(.., module)| std::cmp::Reverse(module.gates.width));
         let mut start_of = BTreeMap::new();
         let mut read = Vec::new();
-        for (at, entry, module) in &shapes {
+        for (at, entry, footprint, module) in &shapes {
             let behaviour = Reader {
                 module,
                 starts: &self.starts,
-                option_costs: &description.entry.option_costs,
                 start_of: &mut start_of,
             }
             .read()?;
@@ -191,8 +195,7 @@ impl<'t> Selection<'t> {
                 address_bits: module.gates.address_bits,
                 width: module.gates.width,
                 lane: behaviour.lane,
-                cost: entry.cost,
-                scaled_cost: entry.scaled,
+                footprint: *footprint,
             };
             read.push((*at, shape, behaviour));
         }
