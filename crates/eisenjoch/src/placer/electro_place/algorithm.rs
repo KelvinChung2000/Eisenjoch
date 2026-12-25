@@ -2,18 +2,15 @@ use log::debug;
 
 use crate::context::Context;
 use crate::metrics::total_hpwl;
-use crate::placer::analytic::{
-    add_wa_wirelength_gradient, clamp_positions, compute_pin_weights, NesterovLoopState,
-    SolverCellPositions,
-};
-use crate::placer::PlacerError;
-use crate::placer::PlacerPipeline;
+use crate::placer::legalize::legalize_electro;
+use crate::placer::opt_trans::InitStrategy;
+use crate::placer::type_aware::TypeAwarePlacement;
+use crate::placer::{init, PlacerError, PlacerPipeline};
 use crate::solver::NesterovSolver;
 
 use super::config::ElectroPlaceCfg;
-use super::density;
-use crate::placer::legalize::legalize_electro;
-use crate::placer::type_aware::TypeAwarePlacement;
+use super::density::{overlap_ratio, BinGrid, DensityField};
+use super::wirelength::{pin_weights, wirelength_gradient};
 
 const DENSITY_NORM_EPSILON: f64 = 1e-30;
 /// Initial density penalty is `DENSITY_ETA * wl_norm / den_norm`.
@@ -23,138 +20,151 @@ const DENSITY_GROW_MULT: f64 = 1.025;
 const DENSITY_GROW_ADDITIVE_THRESHOLD: f64 = 50.0;
 const DENSITY_GROW_ADDITIVE: f64 = 1.0;
 const OVERLAP_CONVERGE: f64 = 0.1;
+/// Sparse designs start with low overlap, so convergence waits for them to spread.
 const CONVERGENCE_MIN_ITERS: usize = 20;
 
+const STEP_SIZE_MIN: f64 = 1e-4;
+const STEP_SIZE_MAX: f64 = 1.0;
+
+struct AxisDescent {
+    solver: NesterovSolver,
+    positions: Vec<f64>,
+    best_positions: Vec<f64>,
+    previous_gradient: Option<Vec<f64>>,
+    max_position: f64,
+}
+
+impl AxisDescent {
+    fn new(positions: Vec<f64>, step_size: f64, extent: i32) -> Self {
+        Self {
+            solver: NesterovSolver::new(&positions, step_size),
+            best_positions: positions.clone(),
+            positions,
+            previous_gradient: None,
+            max_position: f64::from(extent - 1),
+        }
+    }
+
+    fn clamp_positions(&mut self) {
+        for position in &mut self.positions {
+            *position = position.clamp(0.0, self.max_position);
+        }
+    }
+
+    fn look_ahead(&mut self) {
+        self.solver.look_ahead_into(&mut self.positions);
+        self.clamp_positions();
+    }
+
+    /// Returns the L2 norm of the step.
+    fn descend(&mut self, gradient: Vec<f64>) -> f64 {
+        if let Some(previous) = &self.previous_gradient {
+            self.solver
+                .adapt_step_size(previous, &gradient, STEP_SIZE_MIN, STEP_SIZE_MAX);
+        }
+        let step_norm = self.solver.step(&gradient);
+        self.previous_gradient = Some(gradient);
+        self.solver.clamp_positions_range(0.0, self.max_position);
+        step_norm
+    }
+
+    fn take_solver_positions(&mut self) {
+        self.positions.copy_from_slice(self.solver.positions());
+        self.clamp_positions();
+    }
+}
+
+fn norm([x, y]: &[Vec<f64>; 2]) -> f64 {
+    x.iter().chain(y).map(|g| g * g).sum::<f64>().sqrt()
+}
+
+/// The penalty for the next iteration. It starts at the first density gradient
+/// that is not zero, and then grows.
+fn next_penalty(
+    penalty: Option<f64>,
+    wirelength_gradient: &[Vec<f64>; 2],
+    density_gradient: &[Vec<f64>; 2],
+) -> Option<f64> {
+    match penalty {
+        None => {
+            let density_norm = norm(density_gradient);
+            (density_norm > DENSITY_NORM_EPSILON)
+                .then(|| DENSITY_ETA * norm(wirelength_gradient) / density_norm)
+        }
+        Some(p) if p < DENSITY_GROW_ADDITIVE_THRESHOLD => Some(p * DENSITY_GROW_MULT),
+        Some(p) => Some(p + DENSITY_GROW_ADDITIVE),
+    }
+}
+
 pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), PlacerError> {
-    let setup = PlacerPipeline::prepare(ctx, cfg.seed)?;
-    let cell_to_idx = setup.cell_to_idx;
-    let idx_to_cell = setup.idx_to_cell;
-    let mut cell_x = setup.cell_x;
-    let mut cell_y = setup.cell_y;
-
-    let w = ctx.chipdb().width();
-    let h = ctx.chipdb().height();
-    let max_x = f64::from(w - 1);
-    let max_y = f64::from(h - 1);
-    let grid_w = w as usize;
-    let grid_h = h as usize;
-
+    PlacerPipeline::prepare_discrete(ctx, cfg.seed, InitStrategy::RandomBel)?;
+    let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
+    let (cell_to_idx, idx_to_cell) = init::collect_movable_cells(ctx);
     let n = idx_to_cell.len();
     if n == 0 {
         return Ok(());
     }
+    let mut initial_x = vec![0.0; n];
+    let mut initial_y = vec![0.0; n];
+    init::init_positions_from_bels(ctx, &idx_to_cell, &mut initial_x, &mut initial_y);
 
-    let mut nesterov_x = NesterovSolver::new(n, cfg.nesterov_step_size);
-    let mut nesterov_y = NesterovSolver::new(n, cfg.nesterov_step_size);
-    nesterov_x.set_positions(&cell_x);
-    nesterov_y.set_positions(&cell_y);
-
+    let (width, height) = (ctx.chipdb().width(), ctx.chipdb().height());
+    let grid = BinGrid {
+        width: width as usize,
+        height: height as usize,
+    };
+    let mut x = AxisDescent::new(initial_x, cfg.nesterov_step_size, width);
+    let mut y = AxisDescent::new(initial_y, cfg.nesterov_step_size, height);
     debug!(
-        "ElectroPlace: {} movable cells, {}x{} grid, wl_coeff={}",
-        n, grid_w, grid_h, cfg.wl_coeff
+        "ElectroPlace: {n} movable cells, {width}x{height} grid, wl_coeff={}",
+        cfg.wl_coeff
     );
 
-    let pin_weights = compute_pin_weights(ctx, &cell_to_idx, n);
-    let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
-
-    let mut density_penalty = 0.0;
-    let mut density_initialized = false;
-    let mut loop_state = NesterovLoopState::new(&cell_x, &cell_y);
+    let pin_weights = pin_weights(ctx, &cell_to_idx);
+    let mut penalty = None;
+    let mut best_hpwl = f64::INFINITY;
 
     for iter in 0..cfg.max_iters {
-        nesterov_x.look_ahead_into(&mut cell_x);
-        nesterov_y.look_ahead_into(&mut cell_y);
-        clamp_positions(&mut cell_x, &mut cell_y, max_x, max_y);
+        x.look_ahead();
+        y.look_ahead();
 
-        let mut grad_x = vec![0.0; n];
-        let mut grad_y = vec![0.0; n];
-        add_wa_wirelength_gradient(
-            ctx,
-            &SolverCellPositions {
-                cell_to_idx: &cell_to_idx,
-                cell_x: &cell_x,
-                cell_y: &cell_y,
-            },
-            cfg.wl_coeff,
-            &mut grad_x,
-            &mut grad_y,
-            None,
-        );
+        let mut gradient =
+            wirelength_gradient(ctx, &cell_to_idx, &x.positions, &y.positions, cfg.wl_coeff);
+        let density = grid.density(&x.positions, &y.positions);
+        let overlap = overlap_ratio(&density);
+        let density_gradient = DensityField::solve(grid, &density, cfg.target_density)
+            .at_cells(&x.positions, &y.positions);
 
-        let concrete_density = density::compute_concrete_density(&cell_x, &cell_y, grid_w, grid_h);
-        let overlap = density::compute_overlap(&concrete_density);
-
-        let (field_x, field_y) =
-            density::compute_density_field(&concrete_density, grid_w, grid_h, cfg.target_density);
-        let mut density_grad_x = vec![0.0; n];
-        let mut density_grad_y = vec![0.0; n];
-        density::compute_density_gradient(
-            &cell_x,
-            &cell_y,
-            density::DensityField {
-                x: &field_x,
-                y: &field_y,
-                grid_w,
-                grid_h,
-            },
-            &mut density_grad_x,
-            &mut density_grad_y,
-        );
-
-        if !density_initialized {
-            let wl_norm = crate::placer::analytic::gradient_norm(&grad_x, &grad_y);
-            let den_norm = crate::placer::analytic::gradient_norm(&density_grad_x, &density_grad_y);
-            if den_norm > DENSITY_NORM_EPSILON {
-                density_penalty = DENSITY_ETA * wl_norm / den_norm;
-                density_initialized = true;
-            }
-        } else if density_penalty < DENSITY_GROW_ADDITIVE_THRESHOLD {
-            density_penalty *= DENSITY_GROW_MULT;
-        } else {
-            density_penalty += DENSITY_GROW_ADDITIVE;
-        }
-
-        for i in 0..n {
-            grad_x[i] += density_penalty * density_grad_x[i];
-            grad_y[i] += density_penalty * density_grad_y[i];
-        }
-
-        for i in 0..n {
-            let precond = (pin_weights[i] + density_penalty).max(1.0);
-            grad_x[i] /= precond;
-            grad_y[i] /= precond;
-        }
-
-        if iter > 0 {
-            if let Some(bb_x) = nesterov_x.bb_step_size(&loop_state.prev_grad_x, &grad_x) {
-                nesterov_x.set_step_size(bb_x.clamp(1e-4, 1.0));
-            }
-            if let Some(bb_y) = nesterov_y.bb_step_size(&loop_state.prev_grad_y, &grad_y) {
-                nesterov_y.set_step_size(bb_y.clamp(1e-4, 1.0));
+        penalty = next_penalty(penalty, &gradient, &density_gradient);
+        let density_penalty = penalty.unwrap_or(0.0);
+        for (gradient, density_gradient) in gradient.iter_mut().zip(&density_gradient) {
+            for i in 0..n {
+                let preconditioner = (pin_weights[i] + density_penalty).max(1.0);
+                gradient[i] =
+                    (gradient[i] + density_penalty * density_gradient[i]) / preconditioner;
             }
         }
-        loop_state.save_gradients(&grad_x, &grad_y);
-
-        let step_x = nesterov_x.step(&grad_x);
-        let step_y = nesterov_y.step(&grad_y);
-
-        nesterov_x.clamp_positions_range(0.0, max_x);
-        nesterov_y.clamp_positions_range(0.0, max_y);
+        let [gradient_x, gradient_y] = gradient;
+        let step_x = x.descend(gradient_x);
+        let step_y = y.descend(gradient_y);
 
         if iter % cfg.legalize_interval == 0 || iter == cfg.max_iters - 1 {
-            cell_x.copy_from_slice(nesterov_x.positions());
-            cell_y.copy_from_slice(nesterov_y.positions());
-            clamp_positions(&mut cell_x, &mut cell_y, max_x, max_y);
-
-            let displacement = legalize_electro(ctx, &idx_to_cell, &cell_x, &cell_y, &type_aware)?;
+            x.take_solver_positions();
+            y.take_solver_positions();
+            let displacement =
+                legalize_electro(ctx, &idx_to_cell, &x.positions, &y.positions, &type_aware)?;
             let hpwl = total_hpwl(ctx);
-            loop_state.record_metric(hpwl, &cell_x, &cell_y, iter);
+            if hpwl < best_hpwl {
+                best_hpwl = hpwl;
+                for axis in [&mut x, &mut y] {
+                    axis.best_positions.copy_from_slice(&axis.positions);
+                }
+            }
 
             log::info!(
                 "ElectroPlace iter {iter}: HPWL={hpwl:.0}, disp={displacement:.1}, step=({step_x:.4},{step_y:.4}), density_p={density_penalty:.3}, overlap={overlap:.4}",
             );
 
-            // Sparse designs start with low overlap; don't exit before they spread.
             if iter >= CONVERGENCE_MIN_ITERS && overlap < OVERLAP_CONVERGE {
                 log::info!(
                     "ElectroPlace converged at iteration {iter} (overlap {overlap:.4} < {OVERLAP_CONVERGE})"
@@ -164,14 +174,13 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         }
     }
 
-    let _ = legalize_electro(
+    legalize_electro(
         ctx,
         &idx_to_cell,
-        &loop_state.best_positions_x,
-        &loop_state.best_positions_y,
+        &x.best_positions,
+        &y.best_positions,
         &type_aware,
     )?;
-
     PlacerPipeline::validate(ctx)?;
     debug!("ElectroPlace complete");
     Ok(())

@@ -1,38 +1,7 @@
-//! Weighted-average smoothing of HPWL with a fixed `wl_coeff`, matching nextpnr's
+//! Gradient of the weighted-average smoothing of HPWL with a fixed `wl_coeff`, matching nextpnr's
 //! placer_static.cc.
 
 const EXP_CLAMP_MIN: f64 = -3000.0;
-
-pub fn wa_axis_value(coords: &[f64], wl_coeff: f64) -> f64 {
-    if coords.len() < 2 {
-        return 0.0;
-    }
-
-    let center = coords.iter().sum::<f64>() / coords.len() as f64;
-
-    let mut sum_max_exp = 0.0;
-    let mut x_max_weighted = 0.0;
-    let mut sum_min_exp = 0.0;
-    let mut x_min_weighted = 0.0;
-
-    for &x in coords {
-        let max_arg = (wl_coeff * (x - center)).max(EXP_CLAMP_MIN);
-        let max_exp = max_arg.exp();
-        sum_max_exp += max_exp;
-        x_max_weighted += x * max_exp;
-
-        let min_arg = (wl_coeff * (center - x)).max(EXP_CLAMP_MIN);
-        let min_exp = min_arg.exp();
-        sum_min_exp += min_exp;
-        x_min_weighted += x * min_exp;
-    }
-
-    if sum_max_exp < 1e-30 || sum_min_exp < 1e-30 {
-        return 0.0;
-    }
-
-    x_max_weighted / sum_max_exp - x_min_weighted / sum_min_exp
-}
 
 /// Accumulates into `grad_out`.
 pub fn wa_axis_grad(coords: &[f64], wl_coeff: f64, grad_out: &mut [f64]) {
@@ -83,68 +52,39 @@ pub fn wa_axis_grad(coords: &[f64], wl_coeff: f64, grad_out: &mut [f64]) {
     }
 }
 
-pub fn wa_wirelength(positions: &[(f64, f64)], wl_coeff: f64) -> f64 {
-    if positions.len() < 2 {
-        return 0.0;
-    }
-
-    let xs: Vec<f64> = positions.iter().map(|p| p.0).collect();
-    let ys: Vec<f64> = positions.iter().map(|p| p.1).collect();
-
-    wa_axis_value(&xs, wl_coeff) + wa_axis_value(&ys, wl_coeff)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn two_points_approximates_hpwl() {
-        let positions = vec![(0.0, 0.0), (3.0, 4.0)];
-        let wl = wa_wirelength(&positions, 0.5);
-        assert!(
-            wl > 0.0 && wl < 8.0,
-            "WA = {wl}, expected positive and reasonable"
-        );
-
-        let wl_sharp = wa_wirelength(&positions, 5.0);
-        assert!(
-            (wl_sharp - 7.0).abs() < 1.0,
-            "WA(coeff=5) = {wl_sharp}, expected ~7.0"
-        );
-    }
-
-    #[test]
-    fn single_point_is_zero() {
-        assert_eq!(wa_wirelength(&[(1.0, 2.0)], 0.5), 0.0);
-    }
-
-    #[test]
-    fn empty_is_zero() {
-        assert_eq!(wa_wirelength(&[], 0.5), 0.0);
+    fn wa_axis_value(coords: &[f64], wl_coeff: f64) -> f64 {
+        let center = coords.iter().sum::<f64>() / coords.len() as f64;
+        let smooth_extreme = |sign: f64| {
+            let weights = coords.iter().map(|x| (sign * wl_coeff * (x - center)).exp());
+            let weighted: f64 = coords.iter().zip(weights.clone()).map(|(x, w)| x * w).sum();
+            weighted / weights.sum::<f64>()
+        };
+        smooth_extreme(1.0) - smooth_extreme(-1.0)
     }
 
     #[test]
     fn gradient_finite_differences() {
-        let coords = vec![1.0, 4.0, 2.0, 6.0];
+        let coords = [1.0, 4.0, 2.0, 6.0];
         let wl_coeff = 0.5;
         let eps = 1e-6;
 
-        let mut grad = vec![0.0; 4];
+        let mut grad = [0.0; 4];
         wa_axis_grad(&coords, wl_coeff, &mut grad);
 
         for i in 0..coords.len() {
-            let mut c_plus = coords.clone();
-            let mut c_minus = coords.clone();
-            c_plus[i] += eps;
-            c_minus[i] -= eps;
-            let fd = (wa_axis_value(&c_plus, wl_coeff) - wa_axis_value(&c_minus, wl_coeff))
-                / (2.0 * eps);
+            let value_at = |offset: f64| {
+                let mut moved = coords;
+                moved[i] += offset;
+                wa_axis_value(&moved, wl_coeff)
+            };
+            let fd = (value_at(eps) - value_at(-eps)) / (2.0 * eps);
             assert!(
                 (fd - grad[i]).abs() < 1e-4,
-                "Gradient mismatch at pin {}: fd={}, analytic={}",
-                i,
-                fd,
+                "Gradient mismatch at pin {i}: fd={fd}, analytic={}",
                 grad[i]
             );
         }
