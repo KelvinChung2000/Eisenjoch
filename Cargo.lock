@@ -395,6 +395,7 @@ name = "eisenjoch-db"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "derive_more",
  "eisenjoch-db",
  "himbaechel-chipdb",
  "himbaechel-device",
@@ -403,6 +404,7 @@ dependencies = [
  "rstest",
  "rustc-hash",
  "serde_json",
+ "strum",
  "thiserror 2.0.18",
  "zerocopy",
 ]

@@ -1,7 +1,6 @@
-use std::fmt;
-
 use rustc_hash::FxHashMap;
 use serde_json::Value;
+use strum::VariantArray;
 use thiserror::Error;
 
 use super::helpers::parse_property;
@@ -13,7 +12,8 @@ use crate::netlist::{CellId, CellInfo, Cluster, Design, NetInfo, PipMap, Propert
 pub const SDC_SETTING: &str = "EISENJOCH_SDC";
 pub const REGION_SETTING_PREFIX: &str = "EISENJOCH_REGION:";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display, VariantArray)]
+#[display("{}", self.key())]
 pub enum RoutedAttribute {
     NextpnrBel,
     BelStrength,
@@ -28,19 +28,6 @@ pub enum RoutedAttribute {
 }
 
 impl RoutedAttribute {
-    pub const ALL: [Self; 10] = [
-        Self::NextpnrBel,
-        Self::BelStrength,
-        Self::Routing,
-        Self::Cluster,
-        Self::ConstrX,
-        Self::ConstrY,
-        Self::ConstrZ,
-        Self::ConstrAbsZ,
-        Self::Region,
-        Self::ClockPeriod,
-    ];
-
     const CONSTRAINTS: [Self; 4] = [
         Self::ConstrX,
         Self::ConstrY,
@@ -61,12 +48,6 @@ impl RoutedAttribute {
             Self::Region => "EISENJOCH_REGION",
             Self::ClockPeriod => "EISENJOCH_CLOCK_PERIOD_PS",
         }
-    }
-}
-
-impl fmt::Display for RoutedAttribute {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.key())
     }
 }
 
@@ -129,11 +110,13 @@ pub enum RoutedJsonError {
 
 type Fault = (RoutedAttribute, AttributeFault);
 
-struct Keys([IdString; RoutedAttribute::ALL.len()]);
+/// The interned key of each [`RoutedAttribute`], in the order of its variants.
+struct Keys(Vec<IdString>);
 
 impl Keys {
     fn new(pool: &IdStringPool) -> Self {
-        Self(RoutedAttribute::ALL.map(|attribute| pool.intern(attribute.key())))
+        let keys = RoutedAttribute::VARIANTS.iter();
+        Self(keys.map(|key| pool.intern(key.key())).collect())
     }
 
     fn get(&self, attribute: RoutedAttribute) -> IdString {
@@ -291,7 +274,7 @@ fn apply_settings(
         let value = parse_property(value)
             .map_err(|error| RoutedJsonError::Netlist(format!("setting {key}: {error:#}")))?;
         if key == SDC_SETTING {
-            design.sdc = string(&value).map_err(fault)?.to_owned();
+            string(&value).map_err(fault)?.clone_into(&mut design.sdc);
         } else if let Some(name) = key.strip_prefix(REGION_SETTING_PREFIX) {
             let rects = string(&value).and_then(rects).map_err(fault)?;
             let region = design.add_region(pool.intern(name));
@@ -491,8 +474,9 @@ fn int32(value: &Property) -> Result<i32, AttributeFault> {
         return Err(integer(value.as_str()));
     };
     u32::from_str_radix(bits, 2)
+        .ok()
         .map(|value| value as i32)
-        .map_err(|_| integer(bits.clone()))
+        .ok_or_else(|| integer(bits.clone()))
 }
 
 fn clock_period(value: &Property) -> Result<DelayT, AttributeFault> {
@@ -503,20 +487,16 @@ fn clock_period(value: &Property) -> Result<DelayT, AttributeFault> {
 }
 
 fn rects(value: &str) -> Result<Vec<Rect>, AttributeFault> {
-    let malformed = || AttributeFault::Rects {
-        value: value.to_owned(),
-    };
     value
         .split_terminator(';')
         .map(|rect| {
-            let corners: Vec<i32> = rect
-                .split(',')
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .map_err(|_| malformed())?;
-            match corners[..] {
-                [x0, y0, x1, y1] => Ok(Rect::new(x0, y0, x1, y1)),
-                _ => Err(malformed()),
+            let corners: Option<Vec<i32>> =
+                rect.split(',').map(|corner| corner.parse().ok()).collect();
+            match corners.as_deref() {
+                Some(&[x0, y0, x1, y1]) => Ok(Rect::new(x0, y0, x1, y1)),
+                _ => Err(AttributeFault::Rects {
+                    value: value.to_owned(),
+                }),
             }
         })
         .collect()

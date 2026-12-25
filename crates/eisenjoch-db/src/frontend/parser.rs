@@ -1,46 +1,25 @@
 //! Yosys JSON netlist parser.
 
-use crate::common::IdStringPool;
-use crate::netlist::{Design, NetId, PortType};
-use anyhow::{bail, Context, Result};
-use rustc_hash::FxHashMap;
+use std::collections::hash_map::Entry;
+
+use crate::common::{IdString, IdStringPool};
+use crate::netlist::{CellId, Design, NetId, PortType};
+use anyhow::{Context, Result};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use super::helpers::{
-    apply_net_names, collect_bit_indices, connect_port_to_net, create_constant_driver,
-    create_constant_net, infer_port_direction, parse_bit_value, parse_port_direction,
-    parse_property, port_bit_name, BitValue,
+    infer_port_direction, parse_bit_value, parse_port_direction, parse_property, port_bit_name,
+    prefer_netlabel, BitValue,
 };
 
 pub const IO_CELL_PREFIX: &str = "$io$";
 const SCOPEINFO_CELL_TYPE: &str = "$scopeinfo";
 
-/// The module whose `top` attribute evaluates to 1, else the first module.
-fn find_top_module(modules: &serde_json::Map<String, Value>) -> Result<(&str, &Value)> {
-    if modules.is_empty() {
-        bail!("No modules found in JSON");
-    }
-
-    for (name, module) in modules {
-        if let Some(attrs) = module.get("attributes").and_then(|a| a.as_object()) {
-            if let Some(top_val) = attrs.get("top") {
-                let prop = parse_property(top_val)?;
-                if let Some(v) = prop.as_int() {
-                    if v != 0 {
-                        return Ok((name.as_str(), module));
-                    }
-                }
-            }
-        }
-    }
-
-    let (name, module) = modules.iter().next().unwrap();
-    Ok((name.as_str(), module))
-}
-
 /// Builds a [`Design`] from `yosys -o design.json` output.
 pub fn parse_json(json_str: &str, pool: &IdStringPool) -> Result<Design> {
-    parse_netlist(json_str, pool, ConstantDrivers::Synthesise)
+    let json: Value = serde_json::from_str(json_str).context("Failed to parse JSON")?;
+    parse_netlist_value(&json, pool, ConstantDrivers::Synthesise)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,27 +28,21 @@ pub(crate) enum ConstantDrivers {
     InNetlist,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ConstantNets {
-    gnd: NetId,
-    vcc: NetId,
-}
-
-pub(crate) fn parse_netlist(
-    json_str: &str,
-    pool: &IdStringPool,
-    constants: ConstantDrivers,
-) -> Result<Design> {
-    let json: Value = serde_json::from_str(json_str).context("Failed to parse JSON")?;
-    parse_netlist_value(&json, pool, constants)
-}
-
+/// The module whose `top` attribute evaluates to non-zero, else the first module.
 pub(crate) fn top_module(json: &Value) -> Result<(&str, &Value)> {
     let modules = json
         .get("modules")
-        .and_then(|m| m.as_object())
+        .and_then(Value::as_object)
         .context("Missing or invalid 'modules' key in JSON")?;
-    find_top_module(modules)
+    for (name, module) in modules {
+        if let Some(top) = module.get("attributes").and_then(|attrs| attrs.get("top")) {
+            if parse_property(top)?.as_int().is_some_and(|top| top != 0) {
+                return Ok((name, module));
+            }
+        }
+    }
+    let (name, module) = modules.iter().next().context("No modules found in JSON")?;
+    Ok((name, module))
 }
 
 pub(crate) fn parse_netlist_value(
@@ -78,221 +51,252 @@ pub(crate) fn parse_netlist_value(
     constants: ConstantDrivers,
 ) -> Result<Design> {
     let (top_name, top_module) = top_module(json)?;
-
-    let mut design = Design::new();
-    design.top_module = pool.intern(top_name);
-
-    parse_module(top_module, &mut design, pool, constants)
-        .with_context(|| format!("Failed to parse module '{top_name}'"))?;
-
-    Ok(design)
-}
-
-fn parse_module(
-    module: &Value,
-    design: &mut Design,
-    pool: &IdStringPool,
-    constants: ConstantDrivers,
-) -> Result<()> {
-    let mut bit_to_net: FxHashMap<i64, NetId> = FxHashMap::default();
-    collect_bit_indices(module, &mut bit_to_net, design, pool)?;
-
-    let constants = match constants {
-        ConstantDrivers::Synthesise => {
-            let gnd = create_constant_net(design, pool, "$PACKER_GND_NET");
-            let vcc = create_constant_net(design, pool, "$PACKER_VCC_NET");
-            create_constant_driver(design, pool, "$PACKER_GND", "GND", "Y", gnd)?;
-            create_constant_driver(design, pool, "$PACKER_VCC", "VCC", "Y", vcc)?;
-            Some(ConstantNets { gnd, vcc })
-        }
-        ConstantDrivers::InNetlist => None,
+    let mut builder = Builder {
+        design: Design::new(),
+        pool,
+        nets: FxHashMap::default(),
+        constants: None,
     };
-
-    if let Some(cells) = module.get("cells").and_then(|c| c.as_object()) {
-        for (cell_name, cell_json) in cells {
-            parse_cell(cell_name, cell_json, design, pool, &bit_to_net, constants)
-                .with_context(|| format!("Failed to parse cell '{cell_name}'"))?;
-        }
-    }
-
-    if let Some(ports) = module.get("ports").and_then(|p| p.as_object()) {
-        for (port_name, port_json) in ports {
-            parse_top_port(port_name, port_json, design, pool, &bit_to_net, constants)
-                .with_context(|| format!("Failed to parse top-level port '{port_name}'"))?;
-        }
-    }
-
-    // Top-level port names outrank every other label, so collect them first.
-    if let Some(netnames) = module.get("netnames").and_then(|n| n.as_object()) {
-        let top_ports: rustc_hash::FxHashSet<String> = module
-            .get("ports")
-            .and_then(|p| p.as_object())
-            .map_or_default(|ports| ports.keys().cloned().collect());
-        apply_net_names(netnames, design, pool, &bit_to_net, &top_ports)?;
-    }
-
-    Ok(())
+    builder.design.top_module = pool.intern(top_name);
+    builder
+        .add_module(top_module, constants)
+        .with_context(|| format!("Failed to parse module '{top_name}'"))?;
+    Ok(builder.design)
 }
 
-fn constant_net(constants: Option<ConstantNets>) -> Result<ConstantNets> {
-    constants.context("Constant bit in a netlist that carries its own constant drivers")
+/// The members of the JSON object at `key`, or none when there is no such object.
+fn members<'a>(json: &'a Value, key: &str) -> impl Iterator<Item = (&'a String, &'a Value)> {
+    json.get(key)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
 }
 
-fn parse_cell(
-    cell_name: &str,
-    cell_json: &Value,
-    design: &mut Design,
-    pool: &IdStringPool,
-    bit_to_net: &FxHashMap<i64, NetId>,
+fn connection_bits(connection: &Value) -> Result<&[Value]> {
+    connection
+        .as_array()
+        .map(Vec::as_slice)
+        .context("Cell connection bits must be an array")
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ConstantNets {
+    gnd: NetId,
+    vcc: NetId,
+}
+
+struct Builder<'a> {
+    design: Design,
+    pool: &'a IdStringPool,
+    /// The net of each signal bit index.
+    nets: FxHashMap<i64, NetId>,
+    /// None when the netlist carries its own constant drivers.
     constants: Option<ConstantNets>,
-) -> Result<()> {
-    let cell_type_str = cell_json
-        .get("type")
-        .and_then(|t| t.as_str())
-        .context("Cell missing 'type' field")?;
-    if cell_type_str == SCOPEINFO_CELL_TYPE {
-        return Ok(());
+}
+
+impl Builder<'_> {
+    fn add_module(&mut self, module: &Value, constants: ConstantDrivers) -> Result<()> {
+        for (_, cell) in members(module, "cells") {
+            for (_, connection) in members(cell, "connections") {
+                self.add_signal_nets(connection_bits(connection)?)?;
+            }
+        }
+        for (_, port) in members(module, "ports") {
+            if let Some(bits) = port.get("bits").and_then(Value::as_array) {
+                self.add_signal_nets(bits)?;
+            }
+        }
+        if constants == ConstantDrivers::Synthesise {
+            let gnd = self.design.add_net(self.pool.intern("$PACKER_GND_NET"));
+            let vcc = self.design.add_net(self.pool.intern("$PACKER_VCC_NET"));
+            self.add_constant_driver("$PACKER_GND", "GND", gnd);
+            self.add_constant_driver("$PACKER_VCC", "VCC", vcc);
+            self.constants = Some(ConstantNets { gnd, vcc });
+        }
+        for (name, cell) in members(module, "cells") {
+            self.add_cell(name, cell)
+                .with_context(|| format!("Failed to parse cell '{name}'"))?;
+        }
+        for (name, port) in members(module, "ports") {
+            self.add_top_port(name, port)
+                .with_context(|| format!("Failed to parse top-level port '{name}'"))?;
+        }
+        self.name_nets(module)
     }
 
-    let name_id = pool.intern(cell_name);
-    let type_id = pool.intern(cell_type_str);
-
-    let cell_idx = design.add_cell(name_id, type_id);
-
-    let port_dirs: FxHashMap<String, PortType> =
-        if let Some(dirs) = cell_json.get("port_directions").and_then(|d| d.as_object()) {
-            let mut map = FxHashMap::default();
-            for (pname, dir_val) in dirs {
-                let dir_str = dir_val
-                    .as_str()
-                    .context("port_direction value must be a string")?;
-                map.insert(pname.clone(), parse_port_direction(dir_str)?);
+    /// One net per distinct signal bit, under a placeholder name.
+    fn add_signal_nets(&mut self, bits: &[Value]) -> Result<()> {
+        for bit in bits {
+            if let BitValue::Signal(idx) = parse_bit_value(bit)? {
+                self.nets.entry(idx).or_insert_with(|| {
+                    let name = self.pool.intern(&format!("$signal${idx}"));
+                    self.design.add_net(name)
+                });
             }
-            map
-        } else {
-            FxHashMap::default()
-        };
+        }
+        Ok(())
+    }
 
-    if let Some(conns) = cell_json.get("connections").and_then(|c| c.as_object()) {
-        for (port_name, bits_val) in conns {
-            let bits = bits_val
-                .as_array()
-                .context("Connection bits must be an array")?;
+    fn add_constant_driver(&mut self, name: &str, cell_type: &str, net: NetId) {
+        let (name, cell_type) = (self.pool.intern(name), self.pool.intern(cell_type));
+        let output = self.pool.intern("Y");
+        let cell = self.design.add_cell(name, cell_type);
+        self.add_port(cell, output, PortType::Out, Some(net));
+    }
 
-            let port_type = port_dirs
-                .get(port_name)
+    fn add_cell(&mut self, name: &str, json: &Value) -> Result<()> {
+        let type_name = json
+            .get("type")
+            .and_then(Value::as_str)
+            .context("Cell missing 'type' field")?;
+        if type_name == SCOPEINFO_CELL_TYPE {
+            return Ok(());
+        }
+        let (name, cell_type) = (self.pool.intern(name), self.pool.intern(type_name));
+        let cell = self.design.add_cell(name, cell_type);
+
+        let mut directions = FxHashMap::default();
+        for (port, direction) in members(json, "port_directions") {
+            let direction = direction
+                .as_str()
+                .context("port_direction value must be a string")?;
+            directions.insert(port, parse_port_direction(direction)?);
+        }
+
+        for (port, connection) in members(json, "connections") {
+            let bits = connection_bits(connection)?;
+            let port_type = directions
+                .get(port)
                 .copied()
-                .unwrap_or_else(|| infer_port_direction(cell_type_str, port_name));
-            let total_bits = bits.len();
-
+                .unwrap_or_else(|| infer_port_direction(type_name, port));
             for (i, bit) in bits.iter().enumerate() {
-                let bit_val = parse_bit_value(bit)?;
-                let actual_port_name = port_bit_name(port_name, i, total_bits);
-                let port_id = pool.intern(&actual_port_name);
-
-                design.cell_edit(cell_idx).add_port(port_id, port_type);
-
-                let net_idx = match &bit_val {
-                    BitValue::Signal(idx) => Some(
-                        *bit_to_net
-                            .get(idx)
-                            .context("Signal bit index not found in net map")?,
-                    ),
-                    BitValue::Zero => Some(constant_net(constants)?.gnd),
-                    BitValue::One => Some(constant_net(constants)?.vcc),
-                    BitValue::Undef => None,
-                };
-
-                if let Some(net_idx) = net_idx {
-                    connect_port_to_net(design, cell_idx, port_id, port_type, net_idx)?;
-                }
+                let port = self.pool.intern(&port_bit_name(port, i, bits.len()));
+                let net = self.net_of(bit)?;
+                self.add_port(cell, port, port_type, net);
             }
         }
-    }
 
-    if let Some(params) = cell_json.get("parameters").and_then(|p| p.as_object()) {
-        for (param_name, param_val) in params {
-            let key = pool.intern(param_name);
-            let prop = parse_property(param_val)?;
-            design.cell_edit(cell_idx).set_param(key, prop);
+        let mut cell = self.design.cell_edit(cell);
+        for (name, value) in members(json, "parameters") {
+            cell.set_param(self.pool.intern(name), parse_property(value)?);
         }
-    }
-
-    if let Some(attrs) = cell_json.get("attributes").and_then(|a| a.as_object()) {
-        for (attr_name, attr_val) in attrs {
-            let key = pool.intern(attr_name);
-            let prop = parse_property(attr_val)?;
-            design.cell_edit(cell_idx).set_attr(key, prop);
+        for (name, value) in members(json, "attributes") {
+            cell.set_attr(self.pool.intern(name), parse_property(value)?);
         }
+        Ok(())
     }
 
-    Ok(())
-}
-
-/// Inputs become `$nextpnr_IBUF` pseudo-cells, outputs `$nextpnr_OBUF`, inouts `$nextpnr_IOBUF`.
-fn parse_top_port(
-    port_name: &str,
-    port_json: &Value,
-    design: &mut Design,
-    pool: &IdStringPool,
-    bit_to_net: &FxHashMap<i64, NetId>,
-    constants: Option<ConstantNets>,
-) -> Result<()> {
-    let dir_str = port_json
-        .get("direction")
-        .and_then(|d| d.as_str())
-        .context("Top-level port missing 'direction'")?;
-    let port_dir = parse_port_direction(dir_str)?;
-
-    let bits = port_json
-        .get("bits")
-        .and_then(|b| b.as_array())
-        .context("Top-level port missing 'bits'")?;
-
-    let total_bits = bits.len();
-
-    for (i, bit) in bits.iter().enumerate() {
-        let bit_val = parse_bit_value(bit)?;
-        let actual_port_name = port_bit_name(port_name, i, total_bits);
-
-        let (cell_type, internal_port_name, internal_port_type) = match port_dir {
+    /// Inputs become `$nextpnr_IBUF` pseudo-cells, outputs `$nextpnr_OBUF`, inouts `$nextpnr_IOBUF`.
+    fn add_top_port(&mut self, name: &str, json: &Value) -> Result<()> {
+        let direction = json
+            .get("direction")
+            .and_then(Value::as_str)
+            .context("Top-level port missing 'direction'")?;
+        let (cell_type, port, port_type) = match parse_port_direction(direction)? {
             PortType::In => ("$nextpnr_IBUF", "O", PortType::Out),
             PortType::Out => ("$nextpnr_OBUF", "I", PortType::In),
             PortType::InOut => ("$nextpnr_IOBUF", "IO", PortType::InOut),
         };
+        let bits = json
+            .get("bits")
+            .and_then(Value::as_array)
+            .context("Top-level port missing 'bits'")?;
 
-        let cell_name = format!("{IO_CELL_PREFIX}{actual_port_name}");
-        let cell_name_id = pool.intern(&cell_name);
-        let cell_type_id = pool.intern(cell_type);
-        let internal_port_id = pool.intern(internal_port_name);
-
-        let cell_idx = design.add_cell(cell_name_id, cell_type_id);
-
-        design
-            .cell_edit(cell_idx)
-            .add_port(internal_port_id, internal_port_type);
-
-        let net_idx = match &bit_val {
-            BitValue::Signal(idx) => Some(
-                *bit_to_net
-                    .get(idx)
-                    .context("Signal bit index not found in net map")?,
-            ),
-            BitValue::Zero => Some(constant_net(constants)?.gnd),
-            BitValue::One => Some(constant_net(constants)?.vcc),
-            BitValue::Undef => None,
-        };
-
-        if let Some(net_idx) = net_idx {
-            connect_port_to_net(
-                design,
-                cell_idx,
-                internal_port_id,
-                internal_port_type,
-                net_idx,
-            )?;
+        for (i, bit) in bits.iter().enumerate() {
+            let bit_name = port_bit_name(name, i, bits.len());
+            let cell_name = self.pool.intern(&format!("{IO_CELL_PREFIX}{bit_name}"));
+            let cell_type = self.pool.intern(cell_type);
+            let port = self.pool.intern(port);
+            let cell = self.design.add_cell(cell_name, cell_type);
+            let net = self.net_of(bit)?;
+            self.add_port(cell, port, port_type, net);
         }
+        Ok(())
     }
 
-    Ok(())
+    fn net_of(&self, bit: &Value) -> Result<Option<NetId>> {
+        let constants = || {
+            self.constants
+                .context("Constant bit in a netlist that carries its own constant drivers")
+        };
+        Ok(match parse_bit_value(bit)? {
+            BitValue::Signal(idx) => Some(
+                *self
+                    .nets
+                    .get(&idx)
+                    .context("Signal bit index not found in net map")?,
+            ),
+            BitValue::Zero => Some(constants()?.gnd),
+            BitValue::One => Some(constants()?.vcc),
+            BitValue::Undef => None,
+        })
+    }
+
+    fn add_port(&mut self, cell: CellId, port: IdString, port_type: PortType, net: Option<NetId>) {
+        self.design.cell_edit(cell).add_port(port, port_type);
+        let Some(net) = net else { return };
+        let user_idx = match port_type {
+            PortType::Out => {
+                self.design.net_edit(net).set_driver(cell, port);
+                None
+            }
+            PortType::In | PortType::InOut => Some(self.design.net_edit(net).add_user(cell, port)),
+        };
+        self.design
+            .cell_edit(cell)
+            .set_port_net(port, Some(net), user_idx);
+    }
+
+    /// Every label is a candidate, `hide_name` ones included, since nextpnr's frontend ignores
+    /// that flag too. Aliased nets take their primary name from [`prefer_netlabel`].
+    fn name_nets(&mut self, module: &Value) -> Result<()> {
+        let top_ports: FxHashSet<&str> = members(module, "ports")
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let mut best_labels: FxHashMap<NetId, String> = FxHashMap::default();
+
+        for (name, json) in members(module, "netnames") {
+            let bits = json
+                .get("bits")
+                .and_then(Value::as_array)
+                .context("netnames entry missing 'bits'")?;
+            for (i, bit) in bits.iter().enumerate() {
+                let Some(net) = self.signal_net(bit)? else {
+                    continue;
+                };
+                let label = port_bit_name(name, i, bits.len());
+                match best_labels.entry(net) {
+                    Entry::Vacant(best) => {
+                        best.insert(label);
+                    }
+                    Entry::Occupied(mut best) => {
+                        if prefer_netlabel(&label, best.get(), &top_ports) {
+                            best.insert(label);
+                        }
+                    }
+                }
+            }
+            let Some(first_bit) = bits.first() else {
+                continue;
+            };
+            if let Some(net) = self.signal_net(first_bit)? {
+                for (name, value) in members(json, "attributes") {
+                    let (key, value) = (self.pool.intern(name), parse_property(value)?);
+                    self.design.net_edit(net).set_attr(key, value);
+                }
+            }
+        }
+
+        for (net, label) in best_labels {
+            self.design.rename_net(net, self.pool.intern(&label));
+        }
+        Ok(())
+    }
+
+    fn signal_net(&self, bit: &Value) -> Result<Option<NetId>> {
+        Ok(match parse_bit_value(bit)? {
+            BitValue::Signal(idx) => self.nets.get(&idx).copied(),
+            BitValue::Zero | BitValue::One | BitValue::Undef => None,
+        })
+    }
 }
