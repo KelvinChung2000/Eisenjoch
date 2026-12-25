@@ -1,5 +1,6 @@
 mod map_file;
 pub(crate) mod memory_library;
+pub(crate) mod multiplier;
 pub(crate) mod template;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,7 @@ pub(crate) use map_file::{MapFile, ModuleHeader};
 use crate::register_type::RegisterType;
 use crate::target::{LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
+use multiplier::MultiplierBlock;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
@@ -71,6 +73,7 @@ struct Manifest {
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
     memories: Option<MemoryEntry>,
+    multiplier: Option<MultiplierBlock>,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +157,7 @@ pub struct Technology {
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
+    pub(crate) multiplier: Option<MultiplierBlock>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     luts: LutLibrary,
 }
@@ -194,6 +198,7 @@ impl Technology {
         });
         Ok(Self {
             memories: memories.transpose()?,
+            multiplier: manifest.multiplier,
             maps: maps.collect::<Result<_, TechnologyError>>()?,
             registers: legal_registers(&manifest.registers)?,
             pads: manifest.pads,

@@ -55,6 +55,18 @@
 (* blackbox *) module RAM128X1S #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input A0, A1, A2, A3, A4, A5, A6, D, (* clkbuf_sink *) input WCLK, input WE); endmodule
 (* blackbox *) module RAM128X1D #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DPO, SPO, input D, (* clkbuf_sink *) input WCLK, input WE, input [6:0] A, DPRA); endmodule
 (* blackbox *) module RAM256X1S #(parameter [255:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input [7:0] A, input D, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox *) module DSP48E1 #(parameter integer ACASCREG=1, ADREG=1, ALUMODEREG=1, AREG=1, parameter
+  AUTORESET_PATDET="NO_RESET", A_INPUT="DIRECT", parameter integer BCASCREG=1, BREG=1, parameter B_INPUT="DIRECT", parameter
+  integer CARRYINREG=1, CARRYINSELREG=1, CREG=1, DREG=1, INMODEREG=1, MREG=1, OPMODEREG=1, PREG=1, parameter SEL_MASK="MASK",
+  SEL_PATTERN="PATTERN", USE_DPORT="FALSE", USE_MULT="MULTIPLY", USE_PATTERN_DETECT="NO_PATDET", USE_SIMD="ONE48", parameter
+  [47:0] MASK=48'h3FFFFFFFFFFF, PATTERN=48'h000000000000, parameter [3:0] IS_ALUMODE_INVERTED=0, parameter [0:0]
+  IS_CARRYIN_INVERTED=0, IS_CLK_INVERTED=0, parameter [4:0] IS_INMODE_INVERTED=0, parameter [6:0] IS_OPMODE_INVERTED=0) (output
+  [29:0] ACOUT, output [17:0] BCOUT, output CARRYCASCOUT, output [3:0] CARRYOUT, output MULTSIGNOUT, OVERFLOW, output [47:0] P,
+  output PATTERNBDETECT, PATTERNDETECT, output [47:0] PCOUT, output UNDERFLOW, input [29:0] A, ACIN, input [3:0] ALUMODE, input
+  [17:0] B, BCIN, input [47:0] C, input CARRYCASCIN, CARRYIN, input [2:0] CARRYINSEL, input CEA1, CEA2, CEAD, CEALUMODE, CEB1,
+  CEB2, CEC, CECARRYIN, CECTRL, CED, CEINMODE, CEM, CEP, (* clkbuf_sink *) input CLK, input [24:0] D, input [4:0] INMODE, input
+  MULTSIGNIN, input [6:0] OPMODE, input [47:0] PCIN, input RSTA, RSTALLCARRYIN, RSTALUMODE, RSTB, RSTC, RSTCTRL, RSTD, RSTINMODE,
+  RSTM, RSTP); endmodule
 (* blackbox *) module RAMB18E1 #(parameter integer DOA_REG=0, DOB_REG=0, READ_WIDTH_A=0, READ_WIDTH_B=0, WRITE_WIDTH_A=0,
   WRITE_WIDTH_B=0, parameter [255:0] INITP_00=0, INITP_01=0, INITP_02=0, INITP_03=0, INITP_04=0, INITP_05=0, INITP_06=0,
   INITP_07=0, INIT_00=0, INIT_01=0, INIT_02=0, INIT_03=0, INIT_04=0, INIT_05=0, INIT_06=0, INIT_07=0, INIT_08=0, INIT_09=0,

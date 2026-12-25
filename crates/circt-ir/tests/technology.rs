@@ -144,3 +144,68 @@ fn a_faulty_memory_library_is_an_error(#[case] property: &str, #[case] expected:
     let error = load_memories(&library).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
+
+const BLOCK: &str = "
+    [multiplier]
+    cell = \"$__MUL\"
+    a = { width = 12, part = 10 }
+    b = { width = 9, part = 9 }
+    signs = \"signed\"
+    minimum = { operand = 2, product = 4 }";
+
+#[rstest]
+#[case::order(
+    "width = 12, part = 10",
+    "width = 8, part = 8",
+    "`a` is narrower than `b`"
+)]
+#[case::part("part = 10", "part = 13", "Operand `a` is split into parts of 13 bits")]
+#[case::minimum(
+    "operand = 2",
+    "operand = 0",
+    "smallest operand or product has no bits"
+)]
+#[case::pre_adder(
+    "\n",
+    "\n[multiplier.registers]\nstages.d = [{}]\n",
+    "The stage `d` needs a `pre_adder`"
+)]
+#[case::reset_level(
+    "\n",
+    "\n[multiplier.registers]\nstages.a = [{ reset = \"A\" }]\n",
+    "no level after a reset"
+)]
+#[case::level(
+    "\n",
+    "\n[multiplier.registers]\nstart = \"x\"\n",
+    "`x` is not a level"
+)]
+#[case::post_adder(
+    "\n",
+    "\n[multiplier.post_adder]\nwidth = 20\n",
+    "The post-adder has 20 bits, and a product has 21"
+)]
+#[case::accumulator(
+    "\n",
+    "\n[multiplier.post_adder]\nwidth = 24\naccumulates = true\n",
+    "accumulates without a register at the output"
+)]
+#[case::cascade(
+    "\n",
+    "\n[multiplier.cascade]\nshifts = [0]\nlength = 4\n",
+    "A cascade needs a `post_adder`"
+)]
+#[case::stage(
+    "\n",
+    "\n[multiplier.registers]\nstages.middle = [{}]\n",
+    "unknown variant `middle`"
+)]
+fn a_faulty_multiplier_is_an_error(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
+    let block = match old {
+        "\n" => format!("{BLOCK}{new}"),
+        old => BLOCK.replacen(old, new, 1),
+    };
+    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}{NARROW}{block}");
+    let error = load(&manifest, "").unwrap_err().to_string();
+    assert!(error.contains(expected), "{error}");
+}

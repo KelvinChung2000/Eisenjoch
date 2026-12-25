@@ -20,6 +20,9 @@ files = ["cells_map.v"]
 [maps.memories]
 files = ["regfile_map.v"]
 
+[maps.multipliers]
+files = ["dsp_map.v"]
+
 [maps.registers]
 files = ["ff_map.v"]
 
@@ -37,3 +40,20 @@ register_bit = 1.0
 mux_bit = 0.5
 write_select = 0.5
 emulation = 2.0
+
+[multiplier]
+cell = "$__MUL8X8"
+a = { width = 8, part = 8 }
+b = { width = 8, part = 8 }
+signs = "alike"
+minimum = { operand = 2, product = 9 }
+post_adder = { width = 20, accumulates = true }
+
+[multiplier.registers]
+reset = "0"
+
+[multiplier.registers.stages]
+a = [{}]
+b = [{}]
+c = [{}]
+output = [{ reset = "ACC" }]
