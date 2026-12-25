@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::repo_file;
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, Loc};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{fixup_lut_pairs, Context};
@@ -10,14 +11,6 @@ use rstest::rstest;
 
 const LUT_INPUTS: [&str; 6] = ["A1", "A2", "A3", "A4", "A5", "A6"];
 const EIGHTHS: i32 = 8;
-
-fn repo_file(relative: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(relative);
-    assert!(path.exists(), "{} is missing", path.display());
-    path
-}
 
 fn xc7a200t() -> Context {
     let constids = repo_file("third_party/nextpnr/himbaechel/uarch/xilinx/constids.inc");

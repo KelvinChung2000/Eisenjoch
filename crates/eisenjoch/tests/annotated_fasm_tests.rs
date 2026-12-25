@@ -2,7 +2,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{add_cell, add_net, context_with_fasm_names};
+use common::{add_cell, add_net, context_with_fasm_names, fixture, fixture_text};
 use eisenjoch::chipdb::fasm_section::{with_fasm_section, FasmSection, Pip};
 use eisenjoch::chipdb::{ChipDb, PipId};
 use eisenjoch::context::Context;
@@ -14,16 +14,6 @@ use eisenjoch::router::net::{bind_net_tree, collect_routable_nets};
 use fasm::{to_canonical_text, Annotation, Line};
 use rstest::rstest;
 
-fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
-fn text(name: &str) -> String {
-    std::fs::read_to_string(fixture(name)).expect("the fixture reads")
-}
-
 /// The netlist and the PCF `design`, placed and routed on the FABulous fixture. `change` edits
 /// its FASM names.
 fn routed(design: &str, change: impl FnOnce(&mut FasmSection)) -> Context {
@@ -33,8 +23,9 @@ fn routed(design: &str, change: impl FnOnce(&mut FasmSection)) -> Context {
     change(&mut section);
     let named = with_fasm_section(file.bytes(), &section).expect("the names fit");
     let mut ctx = Context::new(ChipDb::from_bytes(&named).expect("the named fixture loads"));
-    ctx.design = parse_json(&text(&format!("{design}.json")), &ctx.id_pool).expect("a netlist");
-    let commands = eisenjoch::pcf::parse(&text(&format!("{design}.pcf"))).expect("a PCF");
+    ctx.design =
+        parse_json(&fixture_text(&format!("{design}.json")), &ctx.id_pool).expect("a netlist");
+    let commands = eisenjoch::pcf::parse(&fixture_text(&format!("{design}.pcf"))).expect("a PCF");
     eisenjoch::pcf::apply(&mut ctx, &commands).expect("the PCF applies");
     pack_default_with(&mut ctx, &PackOptions { min_ii: None }).expect("packs");
     let mut options = FlowOptions::new(chipdb, netlist);

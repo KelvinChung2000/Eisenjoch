@@ -1,18 +1,13 @@
 mod common;
 
-use common::{add_cell, add_net, drive, sink};
-
-use std::collections::HashMap;
+use common::{add_cell, add_net, drive, fixture_context, sink};
 
 use eisenjoch::chipdb::testutil::{make_test_chipdb_with_wire_rc, SyntheticWireRc};
-use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId, TimingValue, WireId};
-use eisenjoch::common::PlaceStrength;
-use eisenjoch::common::{ClockEdge, DelayT};
+use eisenjoch::chipdb::{BelId, PipId, TimingValue, WireId};
+use eisenjoch::common::{ClockEdge, DelayT, PlaceStrength};
 use eisenjoch::context::Context;
-use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, CellPin, NetId, Property};
 use eisenjoch::output::report_json::report_json;
-use eisenjoch::packer::passes::remove_nextpnr_iobs;
 use eisenjoch::router::net::{bind_net_tree, unroute_net};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router};
@@ -907,46 +902,12 @@ fn build_rejects_missing_interconnect_delay(
     assert!(expected(&err), "unexpected error: {err}");
 }
 
-fn npnr_baseline_fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/npnr_baseline")
-        .join(name)
-}
-
 fn placed_npnr_baseline(trim_top_ports: bool) -> Context {
-    let constids = std::fs::read_to_string(npnr_baseline_fixture("constids.inc"))
-        .expect("fixture has constids");
-    let chipdb = ChipDb::load_with_known_constids(
-        &npnr_baseline_fixture("shared_chipdb.bin"),
-        &parse_constids_inc(&constids),
-    )
-    .expect("fixture chipdb loads");
-    let mut ctx = Context::new(chipdb);
-    let json = std::fs::read_to_string(npnr_baseline_fixture("placed.json"))
-        .expect("fixture has a placed design");
-    ctx.design = parse_json(&json, &ctx.id_pool).expect("placed design parses");
     if trim_top_ports {
-        remove_nextpnr_iobs(&mut ctx);
+        common::placed_npnr_baseline()
+    } else {
+        common::placed_npnr_baseline_with_top_ports()
     }
-    let bels: HashMap<String, BelId> = ctx
-        .chipdb()
-        .bels()
-        .map(|bel| {
-            let loc = ctx.chipdb().bel_loc(bel);
-            let name = format!("X{}Y{}/{}", loc.x, loc.y, ctx.chipdb().bel_name(bel));
-            (name, bel)
-        })
-        .collect();
-    let bel_attr = ctx.id("NEXTPNR_BEL");
-    let bindings: Vec<(BelId, CellId)> = ctx
-        .design
-        .iter_alive_cells()
-        .filter_map(|(cell, info)| Some((bels[info.attrs.get(&bel_attr)?.as_str().as_str()], cell)))
-        .collect();
-    for (bel, cell) in bindings {
-        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
-    }
-    ctx
 }
 
 fn constrain_baseline_clock_net(ctx: &mut Context, period_ps: DelayT) {
@@ -1690,8 +1651,7 @@ fn wns_relaxed_norm_desaturates_only_a_failing_pair(#[case] period_ps: DelayT, #
 }
 
 fn fabulous_lc_context(features: &[(&str, &str)]) -> Context {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
-    let mut ctx = Context::new(ChipDb::load(&path).expect("FABulous chipdb loads"));
+    let mut ctx = fixture_context("fabulous.bin");
     let lc = add_cell(&mut ctx, "lc", "FABULOUS_LC");
     for &(feature, value) in features {
         let key = ctx.id(feature);
@@ -1848,9 +1808,7 @@ fn cgra_pip(ctx: &Context, ((x, y), src, dst): ((i32, i32), &str, &str)) -> PipI
 /// Pad `a` in context 0 drives pad `b` in context 1 through one NextCycle register, with each
 /// clock in `clocks` driven by its own unplaced pad and the pads timed against the first clock.
 fn cgra_next_cycle_net(clocks: &[&str]) -> (Context, NetId) {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous_cgra.bin");
-    let mut ctx = Context::new(ChipDb::load(&path).expect("CGRA chipdb loads"));
+    let mut ctx = fixture_context("fabulous_cgra.bin");
     for &clock in clocks {
         let pad = add_cell(&mut ctx, &format!("$io${clock}"), "$nextpnr_IBUF");
         let net = add_net(&mut ctx, clock);

@@ -4,11 +4,15 @@ use eisenjoch::chipdb::fasm_section::{
     with_fasm_section, FasmSection, Feature, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
 };
 use eisenjoch::chipdb::testutil::make_test_chipdb;
-use eisenjoch::chipdb::{BelId, ChipDb, PipId};
+use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId};
+use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
+use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, NetId, PortType};
-use eisenjoch::packer::passes::constrain_cell_pairs;
+use eisenjoch::output::routed_json::bel_name;
+use eisenjoch::packer::passes::{constrain_cell_pairs, remove_nextpnr_iobs};
 use eisenjoch::packer::rules::CellTypePort;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn make_context() -> Context {
@@ -19,6 +23,18 @@ pub(crate) fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
+}
+
+pub(crate) fn fixture_text(name: &str) -> String {
+    std::fs::read_to_string(fixture(name)).expect("the fixture reads")
+}
+
+pub(crate) fn repo_file(relative: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative);
+    assert!(path.exists(), "{} is missing", path.display());
+    path
 }
 
 /// A context on the chipdb fixture `name`.
@@ -238,37 +254,42 @@ pub(crate) fn sink_as(
         .set_port_net(port, Some(net), Some(user));
 }
 
-fn npnr_baseline_fixture(name: &str) -> PathBuf {
-    fixture("npnr_baseline").join(name)
-}
-
 /// The chipdb the npnr_baseline design was placed on.
 pub(crate) fn npnr_baseline_chipdb() -> ChipDb {
-    let constids = std::fs::read_to_string(npnr_baseline_fixture("constids.inc"))
-        .expect("fixture has constids");
     ChipDb::load_with_known_constids(
-        &npnr_baseline_fixture("shared_chipdb.bin"),
-        &eisenjoch::chipdb::parse_constids_inc(&constids),
+        &fixture("npnr_baseline/shared_chipdb.bin"),
+        &parse_constids_inc(&fixture_text("npnr_baseline/constids.inc")),
     )
     .expect("fixture chipdb loads")
 }
 
 /// The nextpnr-placed npnr_baseline design on its chipdb, top-port cells trimmed.
 pub(crate) fn placed_npnr_baseline() -> Context {
+    let mut ctx = npnr_baseline_netlist();
+    remove_nextpnr_iobs(&mut ctx);
+    bind_nextpnr_bels(&mut ctx);
+    ctx
+}
+
+/// As [`placed_npnr_baseline`], with the top-port cells kept.
+pub(crate) fn placed_npnr_baseline_with_top_ports() -> Context {
+    let mut ctx = npnr_baseline_netlist();
+    bind_nextpnr_bels(&mut ctx);
+    ctx
+}
+
+fn npnr_baseline_netlist() -> Context {
     let mut ctx = Context::new(npnr_baseline_chipdb());
-    let json = std::fs::read_to_string(npnr_baseline_fixture("placed.json"))
-        .expect("fixture has a placed design");
-    ctx.design =
-        eisenjoch::frontend::parse_json(&json, &ctx.id_pool).expect("placed design parses");
-    eisenjoch::packer::passes::remove_nextpnr_iobs(&mut ctx);
-    let bels: std::collections::HashMap<String, BelId> = ctx
+    ctx.design = parse_json(&fixture_text("npnr_baseline/placed.json"), &ctx.id_pool)
+        .expect("placed design parses");
+    ctx
+}
+
+fn bind_nextpnr_bels(ctx: &mut Context) {
+    let bels: HashMap<String, BelId> = ctx
         .chipdb()
         .bels()
-        .map(|bel| {
-            let loc = ctx.chipdb().bel_loc(bel);
-            let name = format!("X{}Y{}/{}", loc.x, loc.y, ctx.chipdb().bel_name(bel));
-            (name, bel)
-        })
+        .map(|bel| (bel_name(ctx, bel), bel))
         .collect();
     let bel_attr = ctx.id("NEXTPNR_BEL");
     let bindings: Vec<_> = ctx
@@ -276,10 +297,10 @@ pub(crate) fn placed_npnr_baseline() -> Context {
         .iter_alive_cells()
         .filter_map(|(cell, info)| Some((bels[info.attrs.get(&bel_attr)?.as_str().as_str()], cell)))
         .collect();
+    assert!(!bindings.is_empty(), "the fixture is a placed design");
     for (bel, cell) in bindings {
-        assert!(ctx.bind_bel(bel, cell, eisenjoch::common::PlaceStrength::Placer));
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
     }
-    ctx
 }
 
 pub(crate) fn env_path(var: &str) -> PathBuf {
@@ -293,7 +314,7 @@ pub(crate) fn xc7a50t() -> Context {
         std::fs::read_to_string(env_path("XILINX_CONSTIDS")).expect("read XILINX_CONSTIDS");
     let chipdb = ChipDb::load_with_known_constids(
         &env_path("XC7A50T_CHIPDB"),
-        &eisenjoch::chipdb::parse_constids_inc(&constids),
+        &parse_constids_inc(&constids),
     )
     .expect("load XC7A50T_CHIPDB");
     let mut ctx = Context::new(chipdb);

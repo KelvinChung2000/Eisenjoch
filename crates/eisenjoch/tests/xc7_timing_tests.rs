@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::repo_file;
 use eisenjoch::chipdb::{CellPinRegArcPod, ChipDb, TimingValue};
 use eisenjoch::common::DelayT;
 use eisenjoch::context::{BelPin, Context};
@@ -14,14 +15,6 @@ use eisenjoch::sta::{
     NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
-
-fn repo_file(relative: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(relative);
-    assert!(path.exists(), "{} is missing", path.display());
-    path
-}
 
 fn xc7_context() -> Context {
     let db = ChipDb::load(&repo_file("chip_database/xc7_standard.bin")).expect("load xc7 chipdb");
