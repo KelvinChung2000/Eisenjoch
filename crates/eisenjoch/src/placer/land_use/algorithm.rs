@@ -126,7 +126,7 @@ fn initial_assignment(
     Ok(Assignment { level, support, p })
 }
 
-/// Children of the coarse zones within `radius` of each row's argmax, seeded by parent mass.
+/// Children of each row's occupied coarse zones and of those within `radius` of its argmax, seeded by parent mass.
 fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assignment, PlacerError> {
     let fx = coarse.level.zw / level.zw;
     let fy = coarse.level.zh / level.zh;
@@ -140,21 +140,31 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
                 .max_by(|&a, &b| coarse.p[a].total_cmp(&coarse.p[b]))
                 .unwrap();
             let (bx, by) = coarse.level.coords(coarse.support.zone[best]);
-            let mut zones = Vec::new();
-            let mut mass = Vec::new();
+            let mut parents: Vec<u32> = range
+                .clone()
+                .filter(|&e| coarse.p[e] >= PROLONG_FLOOR)
+                .map(|e| coarse.support.zone[e])
+                .collect();
             for py in by.saturating_sub(radius)..=(by + radius).min(coarse.level.ny - 1) {
                 for px in bx.saturating_sub(radius)..=(bx + radius).min(coarse.level.nx - 1) {
-                    let parent = coarse.level.zone(px, py);
-                    let parent_p = coarse.support.zone[range.clone()]
-                        .binary_search(&parent)
-                        .map_or(0.0, |k| coarse.p[range.start + k]);
-                    for cy in py * fy..((py + 1) * fy).min(level.ny) {
-                        for cx in px * fx..((px + 1) * fx).min(level.nx) {
-                            let z = level.zone(cx, cy);
-                            if level.hosts(z, d) {
-                                zones.push(z);
-                                mass.push((parent_p + PROLONG_FLOOR) * level.demand_capacity(z, d));
-                            }
+                    parents.push(coarse.level.zone(px, py));
+                }
+            }
+            parents.sort_unstable();
+            parents.dedup();
+            let mut zones = Vec::new();
+            let mut mass = Vec::new();
+            for parent in parents {
+                let (px, py) = coarse.level.coords(parent);
+                let parent_p = coarse.support.zone[range.clone()]
+                    .binary_search(&parent)
+                    .map_or(0.0, |k| coarse.p[range.start + k]);
+                for cy in py * fy..((py + 1) * fy).min(level.ny) {
+                    for cx in px * fx..((px + 1) * fx).min(level.nx) {
+                        let z = level.zone(cx, cy);
+                        if level.hosts(z, d) {
+                            zones.push(z);
+                            mass.push((parent_p + PROLONG_FLOOR) * level.demand_capacity(z, d));
                         }
                     }
                 }
@@ -614,4 +624,37 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         started.elapsed().as_secs_f64()
     );
     PlacerPipeline::validate(ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    fn uniform_level(side: usize, zone: usize) -> ZoneLevel {
+        let tiles = TileCapacity {
+            width: side,
+            height: side,
+            k: 1,
+            cap: vec![1.0; side * side],
+        };
+        ZoneLevel::build(&tiles, zone, zone)
+    }
+
+    #[rstest]
+    #[case::occupied_far_from_the_argmax(0.4, true)]
+    #[case::below_the_prolongation_floor(1e-4, false)]
+    fn refinement_keeps_the_occupied_parents(#[case] far_mass: f64, #[case] kept: bool) {
+        let mut demand = Demand::default();
+        demand.add(0).unwrap();
+        let coarse = Assignment {
+            level: uniform_level(16, 4),
+            support: Support::new(vec![vec![0, 15]], vec![demand], 16).unwrap(),
+            p: vec![1.0 - far_mass, far_mass],
+        };
+        let fine = refine(&coarse, uniform_level(16, 2), 1).unwrap();
+        let far_corner = fine.level.zone(7, 7);
+        assert_eq!(fine.support.zone.contains(&far_corner), kept);
+        assert!((fine.p.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
 }
