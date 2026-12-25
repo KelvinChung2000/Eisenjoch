@@ -120,6 +120,12 @@ fn the_mapping_pipeline_ends_in_cells(#[case] technology: &str, #[case] expected
 
 #[rstest]
 #[case::sum("%r = comb.add %a, %b : i8", None)]
+#[case::row_of_registers(
+    "%s = seq.firreg %a clock %c : i8
+    %t = seq.firreg %s clock %c : i8
+    %r = seq.firreg %t clock %c : i8",
+    None
+)]
 #[case::product_for_luts("%r = comb.mul %a, %b : i8", None)]
 #[case::product_for_a_block(
     "%x = comb.concat %a, %b : i8, i8

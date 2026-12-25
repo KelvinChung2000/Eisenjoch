@@ -1,6 +1,7 @@
 mod map_file;
 pub(crate) mod memory_library;
 pub(crate) mod multiplier;
+pub(crate) mod shift_register;
 pub(crate) mod template;
 mod timing;
 
@@ -16,6 +17,7 @@ use crate::register_type::RegisterType;
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
 use multiplier::MultiplierBlock;
+use shift_register::ShiftRegister;
 use template::Template;
 use timing::Timing;
 
@@ -82,6 +84,7 @@ struct Manifest {
     clock_buffer: Option<Buffer>,
     memories: Option<MemoryEntry>,
     multiplier: Option<MultiplierBlock>,
+    shift_register: Option<ShiftRegister>,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +170,7 @@ pub struct Technology {
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
     pub(crate) multiplier: Option<MultiplierBlock>,
+    pub(crate) shift_register: Option<ShiftRegister>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     pub(crate) carry_chain: CarryChain,
     timing: BTreeMap<String, CellTiming>,
@@ -214,9 +218,13 @@ impl Technology {
         if manifest.multiplier.is_none() {
             maps.entry("multipliers".into()).or_default();
         }
+        if manifest.shift_register.is_none() {
+            maps.entry("shift_registers".into()).or_default();
+        }
         Ok(Self {
             memories: memories.transpose()?,
             multiplier: manifest.multiplier,
+            shift_register: manifest.shift_register,
             maps,
             registers: legal_registers(&manifest.registers)?,
             pads: manifest.pads,

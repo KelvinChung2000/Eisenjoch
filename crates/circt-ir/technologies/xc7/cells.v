@@ -55,6 +55,8 @@
 (* blackbox *) module RAM128X1S #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input A0, A1, A2, A3, A4, A5, A6, D, (* clkbuf_sink *) input WCLK, input WE); endmodule
 (* blackbox *) module RAM128X1D #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DPO, SPO, input D, (* clkbuf_sink *) input WCLK, input WE, input [6:0] A, DPRA); endmodule
 (* blackbox *) module RAM256X1S #(parameter [255:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input [7:0] A, input D, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox *) module SRL16E #(parameter [15:0] INIT = 0, parameter [0:0] IS_CLK_INVERTED = 0) (output Q, input A0, A1, A2, A3, CE, (* clkbuf_sink *) input CLK, input D); endmodule
+(* blackbox *) module SRLC32E #(parameter [31:0] INIT = 0, parameter [0:0] IS_CLK_INVERTED = 0) (output Q, Q31, input [4:0] A, input CE, (* clkbuf_sink *) input CLK, input D); endmodule
 (* blackbox *) module DSP48E1 #(parameter integer ACASCREG=1, ADREG=1, ALUMODEREG=1, AREG=1, parameter
   AUTORESET_PATDET="NO_RESET", A_INPUT="DIRECT", parameter integer BCASCREG=1, BREG=1, parameter B_INPUT="DIRECT", parameter
   integer CARRYINREG=1, CARRYINSELREG=1, CREG=1, DREG=1, INMODEREG=1, MREG=1, OPMODEREG=1, PREG=1, parameter SEL_MASK="MASK",

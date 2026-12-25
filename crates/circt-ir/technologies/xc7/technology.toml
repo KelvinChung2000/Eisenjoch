@@ -32,6 +32,9 @@ files = ["dsp_map.v"]
 [maps.registers]
 files = ["ff_map.v"]
 
+[maps.shift_registers]
+files = ["srl_map.v"]
+
 [registers]
 "$_DFFE_?P?P_" = "01"
 "$_SDFFE_?P?P_" = "01"
@@ -69,6 +72,13 @@ d = [{ enable = "D", reset = "D" }]
 pre_sum = [{ enable = "AD", reset = "D" }]
 product = [{ enable = "M", reset = "M" }]
 output = [{ enable = "P", reset = "P" }]
+
+[shift_register]
+cell = "$__SHIFT_REGISTER"
+minimum = 3
+enable = true
+starts = "01"
+tap = "variable"
 
 [pads.input]
 cell = "IBUF"
@@ -255,6 +265,24 @@ setup = { D = 453, WE = 654, A = 616 }
 "DPRA[4]" = { DPO = [635] }
 "DPRA[5]" = { DPO = [524] }
 "DPRA[6]" = { DPO = [470] }
+
+[timing.cells.SRL16E]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLM_R.sdf#L905-L912, with the setup of CE from SRLC32E, because it has none for SRL16E"
+clock_to = { Q = 1472 }
+setup = { D = 173, CE = 109 }
+paths = { A0 = { Q = 631 }, A1 = { Q = 472 }, A2 = { Q = 407 }, A3 = { Q = 238 } }
+
+[timing.cells.SRLC32E]
+source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLM_R.sdf#L904-L912 and slicel.sdf#L248"
+clock_to = { Q = 1472, Q31 = 1114 }
+setup = { D = 173, CE = 109 }
+
+[timing.cells.SRLC32E.paths]
+"A[0]" = { Q = 642 }
+"A[1]" = { Q = 631 }
+"A[2]" = { Q = 472 }
+"A[3]" = { Q = 407 }
+"A[4]" = { Q = 238 }
 
 [timing.cells.RAMB18E1]
 source = "cells_sim.v of Yosys 0.71"
