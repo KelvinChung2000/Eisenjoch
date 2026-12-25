@@ -1,278 +1,147 @@
-//! The `xc7_large` chipdb must encode long wires (LH/LV) as connected nodes. Loads the
-//! `.bin` built from `chip_database/` and skips when it has not been built.
+//! The `xc7_large` chipdb must encode long wires (LH/LV) as connected nodes. Reads the
+//! `.bin` that `chip_database/` builds.
 
 use eisenjoch::chipdb::{ChipDb, WireId};
+use rstest::rstest;
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn chipdb_path() -> Option<PathBuf> {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let candidates = [
-        Path::new(manifest_dir).join("../../chip_database/xc7_large.bin"),
-        Path::new("chip_database/xc7_large.bin").to_path_buf(),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+/// The breadth-first search may pop this many of the ~60M wires. `BFS_CAP` replaces it.
+const BFS_CAP: usize = 150_000_000;
+
+fn load_db() -> ChipDb {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chip_database/xc7_large.bin");
+    ChipDb::load(&path).expect("chip_database/ builds xc7_large.bin")
 }
 
-fn load_db() -> Option<ChipDb> {
-    let path = chipdb_path()?;
-    ChipDb::load(&path).ok()
-}
-
-fn find_mid_clb_tile(db: &ChipDb) -> i32 {
-    let mid_x = db.width() / 2;
-    let mid_y = db.height() / 2;
-    let clb_tt = (0..db.num_tile_types() as i32)
-        .find(|&idx| {
-            (0..db.num_tiles())
-                .any(|t| db.tile_type_index(t) == idx && db.tile_type_name(t) == "CLB")
-        })
-        .expect("chipdb has no CLB tile type");
+fn mid_clb_tile(db: &ChipDb) -> i32 {
+    let (mid_x, mid_y) = (db.width() / 2, db.height() / 2);
     (0..db.num_tiles())
-        .filter(|&t| db.tile_type_index(t) == clb_tt)
-        .min_by_key(|&t| {
-            let (x, y) = db.tile_xy(t);
+        .filter(|&tile| db.tile_type_name(tile) == "CLB")
+        .min_by_key(|&tile| {
+            let (x, y) = db.tile_xy(tile);
             (x - mid_x).abs() + (y - mid_y).abs()
         })
-        .expect("no CLB tile instance")
+        .expect("the chipdb has a CLB tile")
 }
 
-fn wire_peer_count(db: &ChipDb, wire: WireId) -> usize {
-    let mut n = 0;
-    db.node_wires_cb(wire, |_| n += 1);
-    n
+fn wires_by_prefix(db: &ChipDb, tile: i32, prefix: &str) -> Vec<WireId> {
+    let wires = 0..db.tile_type(tile).wires.len();
+    wires
+        .map(|index| WireId::new(tile, index as i32))
+        .filter(|&wire| db.wire_name(wire).starts_with(prefix))
+        .collect()
 }
 
-fn find_wires_by_name_prefix(db: &ChipDb, tile: i32, prefix: &str) -> Vec<(String, WireId)> {
-    let tt = db.tile_type_by_index(db.tile_type_index(tile));
-    let n_wires = tt.wires.len();
-    let mut out = Vec::new();
-    for wi in 0..n_wires {
-        let wire = WireId::new(tile, wi as i32);
-        let name = db.wire_name(wire).to_owned();
-        if name.starts_with(prefix) {
-            out.push((name, wire));
-        }
-    }
-    out
+fn node_peers(db: &ChipDb, wire: WireId) -> Vec<WireId> {
+    let mut peers = Vec::new();
+    db.node_wires_cb(wire, |peer| peers.push(peer));
+    peers
 }
 
 /// LH (12-tile long horizontal) taps, `M1_LH*` in the composite, must belong to nodes
 /// spanning at least two composite columns.
 #[test]
+#[ignore = "needs chip_database/xc7_large.bin"]
 fn m1_lh_wires_have_node_peers() {
-    let Some(db) = load_db() else {
-        eprintln!("skipping: chip_database/xc7_large.bin not present");
-        return;
-    };
-    let tile = find_mid_clb_tile(&db);
-    let lh_wires = find_wires_by_name_prefix(&db, tile, "M1_LH");
-    assert!(
-        !lh_wires.is_empty(),
-        "no M1_LH* wires found in mid-chip CLB tile"
-    );
+    let db = load_db();
+    let wires = wires_by_prefix(&db, mid_clb_tile(&db), "M1_LH");
+    assert!(!wires.is_empty(), "the mid-chip CLB tile has M1_LH wires");
 
-    let mut zero_peer = Vec::new();
-    for (name, wire) in &lh_wires {
-        let peers = wire_peer_count(&db, *wire);
-        if peers == 0 {
-            zero_peer.push(name.clone());
-        }
-    }
+    let alone: Vec<&str> = wires
+        .iter()
+        .filter(|&&wire| node_peers(&db, wire).is_empty())
+        .map(|&wire| db.wire_name(wire))
+        .collect();
     assert!(
-        zero_peer.is_empty(),
-        "{} of {} M1_LH wires have zero node peers (chipdb LH connectivity broken): {:?}",
-        zero_peer.len(),
-        lh_wires.len(),
-        zero_peer
+        alone.is_empty(),
+        "{} of {} M1_LH wires have no node peers: {alone:?}",
+        alone.len(),
+        wires.len(),
     );
 }
 
-/// The M0..M3 LH wires at one tap index of a composite must unify into a node reaching
-/// at least 3 composite columns.
-#[test]
-fn lh_nodes_span_multiple_columns() {
-    let Some(db) = load_db() else {
-        eprintln!("skipping: chip_database/xc7_large.bin not present");
-        return;
+/// The taps of a composite must unify into nodes. LH spans 12 INT tiles, which are 6 composite
+/// columns, and LV spans 18 rows; a node of one column or row means the long wire is lost.
+#[rstest]
+#[case::lh_columns(&["M0_CLBLL_LH", "M1_LH", "M2_LH", "M3_CLBLM_LH"], |(x, _)| x, 3)]
+#[case::lv_rows(&["M1_LV", "M2_LV"], |(_, y)| y, 10)]
+#[ignore = "needs chip_database/xc7_large.bin"]
+fn long_wire_nodes_span(
+    #[case] prefixes: &[&str],
+    #[case] coordinate: fn((i32, i32)) -> i32,
+    #[case] least_span: i32,
+) {
+    let db = load_db();
+    let tile = mid_clb_tile(&db);
+    let span = |wire| {
+        let peers = node_peers(&db, wire);
+        let along = || peers.iter().map(|peer| coordinate(db.tile_xy(peer.tile())));
+        along().max().unwrap_or(0) - along().min().unwrap_or(0)
     };
-    let tile = find_mid_clb_tile(&db);
-    let (tx, _ty) = db.tile_xy(tile);
-
-    let mut candidates: Vec<(String, WireId)> = Vec::new();
-    for prefix in ["M0_CLBLL_LH", "M1_LH", "M2_LH", "M3_CLBLM_LH"] {
-        candidates.extend(find_wires_by_name_prefix(&db, tile, prefix));
-    }
-    assert!(!candidates.is_empty(), "no LH wires found");
-
-    let mut max_dx_span = 0i32;
-    for (_name, wire) in &candidates {
-        let mut xs: FxHashSet<i32> = FxHashSet::default();
-        db.node_wires_cb(*wire, |nw| {
-            let (nx, _) = db.tile_xy(nw.tile());
-            xs.insert(nx - tx);
-        });
-        if let (Some(&lo), Some(&hi)) = (xs.iter().min(), xs.iter().max()) {
-            let span = hi - lo;
-            if span > max_dx_span {
-                max_dx_span = span;
-            }
-        }
-    }
-    // LH spans 12 INT tiles = 6 composite columns; one column or less means the
-    // long-wire topology is lost.
-    assert!(
-        max_dx_span >= 3,
-        "best LH node only spans {max_dx_span} composite columns; expected >= 3"
-    );
+    let best = prefixes
+        .iter()
+        .flat_map(|prefix| wires_by_prefix(&db, tile, prefix))
+        .map(span)
+        .max()
+        .expect("the tile has long wires");
+    assert!(best >= least_span, "the best node spans only {best}");
 }
 
-/// Pure-chipdb BFS from a left-column IOB `IO{N}_O` to any right-column IOB `IO{N}_I`
+/// Breadth-first search from a left-column IOB `IO{N}_O` to any right-column IOB `IO{N}_I`
 /// through PIPs and node equivalence, catching LH gaps across DSP/BRAM composites.
 #[test]
+#[ignore = "needs chip_database/xc7_large.bin"]
 fn left_io_reaches_right_io() {
-    let Some(db) = load_db() else {
-        eprintln!("skipping: chip_database/xc7_large.bin not present");
-        return;
+    let db = load_db();
+    let iob_tiles: Vec<i32> = (0..db.num_tiles())
+        .filter(|&tile| matches!(db.tile_type_name(tile), "IOB_W" | "IOB_E"))
+        .collect();
+    let column = |tile: i32| db.tile_xy(tile).0;
+    let columns = || iob_tiles.iter().map(|&tile| column(tile));
+    let left = columns().min().expect("the chipdb has IOB tiles");
+    let right = columns().max().expect("the chipdb has IOB tiles");
+    assert!(right > left, "two IOB columns, got {left} and {right}");
+
+    let mid_y = db.height() / 2;
+    let io_wires = |x: i32, prefix: &str| -> Vec<WireId> {
+        iob_tiles
+            .iter()
+            .filter(|&&tile| column(tile) == x && (db.tile_xy(tile).1 - mid_y).abs() < 8)
+            .flat_map(|&tile| wires_by_prefix(&db, tile, prefix))
+            .collect()
     };
+    let source = io_wires(left, "IO0_O")[0];
+    let sinks: FxHashSet<WireId> = io_wires(right, "IO0_I").into_iter().collect();
+    assert!(!sinks.is_empty(), "the right column has IO0_I sinks");
 
-    let h = db.height();
-
-    let (mut min_iob_x, mut max_iob_x) = (i32::MAX, i32::MIN);
-    for t in 0..db.num_tiles() {
-        let tt_name = db.tile_type_name(t);
-        if tt_name != "IOB_W" && tt_name != "IOB_E" {
-            continue;
-        }
-        let (tx, _) = db.tile_xy(t);
-        if tx < min_iob_x {
-            min_iob_x = tx;
-        }
-        if tx > max_iob_x {
-            max_iob_x = tx;
-        }
-    }
-    assert!(
-        max_iob_x > min_iob_x,
-        "expected two IOB columns, got min={min_iob_x} max={max_iob_x}"
-    );
-
-    let mid_y = h / 2;
-    let collect_wires = |col: i32, prefix: &str| -> Vec<WireId> {
-        let mut out = Vec::new();
-        for t in 0..db.num_tiles() {
-            let tt_name = db.tile_type_name(t);
-            if tt_name != "IOB_W" && tt_name != "IOB_E" {
-                continue;
-            }
-            let (tx, ty) = db.tile_xy(t);
-            if tx != col || (ty - mid_y).abs() >= 8 {
-                continue;
-            }
-            let tt = db.tile_type_by_index(db.tile_type_index(t));
-            for wi in 0..tt.wires.len() {
-                let wire = WireId::new(t, wi as i32);
-                let name = db.wire_name(wire).to_owned();
-                if name.starts_with(prefix) {
-                    out.push(wire);
-                }
-            }
-        }
-        out
-    };
-    let left_sources = collect_wires(min_iob_x, "IO0_O");
-    let right_sinks: FxHashSet<WireId> = collect_wires(max_iob_x, "IO0_I").into_iter().collect();
-    assert!(!left_sources.is_empty(), "no left IO0_O source wires found");
-    assert!(!right_sinks.is_empty(), "no right IO0_I sinks found");
-
-    // The chipdb has ~60M wires, so BFS_CAP bounds the search.
-    let cap = eisenjoch::env::var::<usize>("BFS_CAP").unwrap_or(150_000_000);
-
-    let src = left_sources[0];
-    let (sx, _sy) = db.tile_xy(src.tile());
-    let mut visited: FxHashSet<WireId> = FxHashSet::default();
-    let mut queue: VecDeque<WireId> = VecDeque::new();
-    visited.insert(src);
-    queue.push_back(src);
-
-    let mut popped = 0usize;
-    let mut max_dx = 0i32;
-    let mut reached: Option<WireId> = None;
+    let cap = eisenjoch::env::var("BFS_CAP").unwrap_or(BFS_CAP);
     let graph = db.routing_graph();
-    while let Some(wire) = queue.pop_front() {
+    let mut visited = FxHashSet::from_iter([source]);
+    let mut queue = VecDeque::from([source]);
+    let mut popped = 0usize;
+    let mut farthest = 0i32;
+    let reached = loop {
+        let Some(wire) = queue.pop_front().filter(|_| popped < cap) else {
+            break false;
+        };
         popped += 1;
-        if popped > cap {
-            break;
+        if sinks.contains(&wire) {
+            break true;
         }
-        if right_sinks.contains(&wire) {
-            reached = Some(wire);
-            break;
-        }
-        let (wx, _) = db.tile_xy(wire.tile());
-        let dx = wx - sx;
-        if dx.abs() > max_dx {
-            max_dx = dx.abs();
-        }
-
-        for arc in graph.downhill_of(wire) {
-            let dst = graph.wire(arc.node);
-            if visited.insert(dst) {
-                queue.push_back(dst);
+        farthest = farthest.max((column(wire.tile()) - left).abs());
+        let downhill = graph.downhill_of(wire).map(|arc| graph.wire(arc.node));
+        for next in downhill.chain(node_peers(&db, wire)) {
+            if visited.insert(next) {
+                queue.push_back(next);
             }
         }
-        db.node_wires_cb(wire, |nw| {
-            if visited.insert(nw) {
-                queue.push_back(nw);
-            }
-        });
-    }
-
-    assert!(
-        reached.is_some(),
-        "left IOB (x={}) cannot reach any right IOB (x={}); \
-         BFS popped={} visited={} max_dx_seen={} \
-         — LH chain is broken across DSP/BRAM composites",
-        min_iob_x,
-        max_iob_x,
-        popped,
-        visited.len(),
-        max_dx
-    );
-}
-
-/// LV (18-tile long vertical) must form nodes; failure means more than LH regressed.
-#[test]
-fn lv_nodes_span_multiple_rows() {
-    let Some(db) = load_db() else {
-        eprintln!("skipping: chip_database/xc7_large.bin not present");
-        return;
     };
-    let tile = find_mid_clb_tile(&db);
-    let (_tx, ty) = db.tile_xy(tile);
-
-    let mut candidates: Vec<(String, WireId)> = Vec::new();
-    for prefix in ["M1_LV", "M2_LV"] {
-        candidates.extend(find_wires_by_name_prefix(&db, tile, prefix));
-    }
-    assert!(!candidates.is_empty(), "no LV wires found");
-
-    let mut max_dy_span = 0i32;
-    for (_name, wire) in &candidates {
-        let mut ys: FxHashSet<i32> = FxHashSet::default();
-        db.node_wires_cb(*wire, |nw| {
-            let (_, ny) = db.tile_xy(nw.tile());
-            ys.insert(ny - ty);
-        });
-        if let (Some(&lo), Some(&hi)) = (ys.iter().min(), ys.iter().max()) {
-            let span = hi - lo;
-            if span > max_dy_span {
-                max_dy_span = span;
-            }
-        }
-    }
     assert!(
-        max_dy_span >= 10,
-        "best LV node only spans {max_dy_span} rows; expected >= 10"
+        reached,
+        "left IOB (x={left}) cannot reach any right IOB (x={right}): popped={popped} \
+         visited={} farthest={farthest}, so the LH chain breaks across DSP/BRAM composites",
+        visited.len(),
     );
 }
