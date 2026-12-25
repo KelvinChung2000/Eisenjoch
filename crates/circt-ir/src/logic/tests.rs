@@ -240,6 +240,23 @@ fn a_late_signal_passes_one_lut(#[case] start: u64, #[case] delay: u64) {
 }
 
 #[rstest]
+#[case::early(0, 4 * LUT_DELAY)]
+#[case::late(9 * LUT_DELAY, 11 * LUT_DELAY)]
+fn the_last_choice_of_a_long_chain_passes_few_luts(#[case] start: u64, #[case] delay: u64) {
+    let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
+    let last = network.leaf(Picoseconds(start), []);
+    let others = leaves(&mut network, 32);
+    let root = others.chunks(2).fold(last, |otherwise, choice| {
+        let chosen = network.and(choice[0], choice[1]);
+        let otherwise = network.and(!choice[0], otherwise);
+        network.or(chosen, otherwise)
+    });
+    network.add_root(root, End::default());
+    let cover = network.mapped(&library(6));
+    assert_eq!(cover.cost.delay, Picoseconds(delay));
+}
+
+#[rstest]
 #[case::one_is_late(&[0, 0, 0, 30], 40)]
 #[case::all_are_early(&[0, 0, 0, 0], 25)]
 #[case::two_are_late(&[0, 0, 30, 30], 45)]

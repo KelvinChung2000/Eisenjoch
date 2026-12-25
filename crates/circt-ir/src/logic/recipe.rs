@@ -285,9 +285,11 @@ fn splits(function: Function) -> Vec<Recipe> {
         let [low, high] = [false, true].map(|bit| function.when(input, bit));
         if low.without(high) == Function(0) {
             splits.push(Recipe::or(low, value.and(high)));
+            splits.push(Recipe::or(low, value.and(high.without(low))));
             splits.push(Recipe::and(high, value.or(low)));
         } else if high.without(low) == Function(0) {
             splits.push(Recipe::or(high, low.without(value)));
+            splits.push(Recipe::or(high, low.without(high).without(value)));
             splits.push(Recipe::and(low, high.or(value.inverted_if(true))));
         } else {
             splits.push(Recipe::or(value.and(high), low.without(value)));
