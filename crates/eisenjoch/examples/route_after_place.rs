@@ -76,7 +76,7 @@ fn main() {
                 report_interval: 1,
                 ..OptTransPlacerCfg::default()
             };
-            if let Ok(legalization) = env::var("EISENJOCH_ROUTE_LEGALIZATION") {
+            if let Some(legalization) = eisenjoch::env::choice("EISENJOCH_ROUTE_LEGALIZATION") {
                 cfg.legalization = legalization;
             }
             cfg.apply_env_overrides();

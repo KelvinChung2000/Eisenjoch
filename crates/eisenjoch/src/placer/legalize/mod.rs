@@ -1,93 +1,82 @@
 //! Legalization: continuous cell positions to discrete BEL bindings.
 
-pub(crate) mod bel_grid;
-pub mod bipartite;
-pub mod common;
-pub mod greedy;
+mod bel_grid;
+mod bipartite;
+pub(crate) mod common;
+mod greedy;
 mod pin_access;
-pub mod ring;
-pub mod snap;
-pub mod sorted;
+mod ring;
+mod snap;
+mod sorted;
 
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
+use std::time::Instant;
 
-pub use bipartite::{BipartiteLegalizer, DistanceCost, LegalizeCost};
-pub use greedy::{legalize_electro, GreedyLegalizer};
-pub use ring::{legalize_ring, RingLegalizer};
-pub use snap::{snap_to_clb_grid, SnapLegalizer};
-pub use sorted::{sorted_legalize, SortedLegalizer};
+pub(crate) use greedy::legalize_electro;
 
-/// Rebind every movable cell, cluster children included, to a valid BEL near its
-/// continuous position. Returns total squared displacement.
-pub trait Legalizer {
-    fn legalize(
-        &self,
-        ctx: &mut Context,
-        idx_to_cell: &[CellId],
-        cell_x: &[f64],
-        cell_y: &[f64],
-        type_aware: &TypeAwarePlacement,
-    ) -> Result<f64, PlacerError>;
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    strum::EnumString,
+    strum::IntoStaticStr,
+    strum::VariantNames,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum LegalizerKind {
+    /// Nearest-site placement, ranking sites within the first tile by pin access.
+    #[default]
+    PinAccess,
+    Sorted,
+    Ring,
+    Bipartite,
+    Greedy,
+    Snap,
 }
 
-/// Fails with [`PlacerError::PlacementFailed`] when `name` names no legaliser.
-pub fn create_legalizer(name: &str) -> Result<Box<dyn Legalizer>, PlacerError> {
-    Ok(match name {
-        "ring" => Box::new(RingLegalizer {
-            x_offset: 0.0,
-            y_offset: 0.0,
-        }),
-        "pin_access" => Box::new(sorted::PinAccessLegalizer),
-        "sorted" => Box::new(SortedLegalizer),
-        "bipartite" => Box::new(BipartiteLegalizer {
-            cost: Box::new(DistanceCost),
-            lap_max_cells: 10000,
-        }),
-        "greedy" => Box::new(GreedyLegalizer),
-        "snap" => Box::new(SnapLegalizer),
-        other => {
-            return Err(PlacerError::PlacementFailed(format!(
-                "legalization={other:?} is not a legaliser: use pin_access, sorted, ring, bipartite, greedy or snap"
-            )))
+struct PhaseTimer(Instant);
+
+impl PhaseTimer {
+    fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    /// `EISENJOCH_LEG_TIMERS`: log the time since the start when a phase ends.
+    fn log(&self, phase: &str) {
+        if crate::env::flag("EISENJOCH_LEG_TIMERS") {
+            log::info!("  LEG_T {phase}: {:.3}s", self.0.elapsed().as_secs_f64());
         }
-    })
+    }
 }
 
-/// `EISENJOCH_LEG_TIMERS`: print per-phase legalisation timings to stderr.
-pub(crate) fn leg_timers() -> bool {
-    use std::sync::OnceLock;
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::env::flag("EISENJOCH_LEG_TIMERS"))
-}
-
-/// `cell_x`/`cell_y` are physical coordinates. Returns total squared displacement.
+/// Rebind every cell of `cells` with its cluster children to a valid BEL near its
+/// continuous position, in physical coordinates. Then check the result. `cells`
+/// holds cluster roots and lone cells. Returns total squared displacement.
 pub fn legalize(
     ctx: &mut Context,
-    idx_to_cell: &[CellId],
+    cells: &[CellId],
     cell_x: &[f64],
     cell_y: &[f64],
-    strategy: &str,
+    kind: LegalizerKind,
 ) -> Result<f64, PlacerError> {
-    let t = std::time::Instant::now();
-    let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
-    if leg_timers() {
-        log::info!("  LEG_T type_aware: {:.3}s", t.elapsed().as_secs_f64());
-    }
-    let legalizer = create_legalizer(strategy)?;
-    let displacement = legalizer.legalize(ctx, idx_to_cell, cell_x, cell_y, &type_aware)?;
-    if leg_timers() {
-        log::info!("  LEG_T legalizer: {:.3}s", t.elapsed().as_secs_f64());
-    }
+    let timer = PhaseTimer::start();
+    let displacement = match kind {
+        LegalizerKind::PinAccess => sorted::legalize_by_pin_access(ctx, cells, cell_x, cell_y),
+        LegalizerKind::Sorted => sorted::legalize_sorted(ctx, cells, cell_x, cell_y),
+        LegalizerKind::Ring => ring::legalize_ring(ctx, cells, cell_x, cell_y),
+        LegalizerKind::Bipartite => bipartite::legalize_bipartite(ctx, cells, cell_x, cell_y),
+        LegalizerKind::Greedy => legalize_electro(ctx, cells, cell_x, cell_y),
+        LegalizerKind::Snap => snap::legalize_snap(ctx, cells, cell_x, cell_y),
+    }?;
+    timer.log("legalizer");
     common::verify_cluster_placement(ctx)?;
-    if leg_timers() {
-        log::info!("  LEG_T verify_cluster: {:.3}s", t.elapsed().as_secs_f64());
-    }
+    timer.log("verify_cluster");
     common::verify_shared_mux_legality(ctx)?;
-    if leg_timers() {
-        log::info!("  LEG_T verify_mux: {:.3}s", t.elapsed().as_secs_f64());
-    }
+    timer.log("verify_mux");
     Ok(displacement)
 }

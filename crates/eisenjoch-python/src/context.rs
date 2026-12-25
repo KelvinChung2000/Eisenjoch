@@ -22,7 +22,7 @@ use ::eisenjoch::placer::opt_trans::config::InitStrategy;
 use ::eisenjoch::placer::opt_trans::{OptTransPlacerCfg, PlacerOptTrans};
 use ::eisenjoch::placer::sa::{PlacerSa, PlacerSaCfg};
 use ::eisenjoch::placer::{
-    refine_placement, Placer, PlacerKind, PlacerPipeline, RefineCfg, RefineDelays,
+    refine_placement, LegalizerKind, Placer, PlacerKind, PlacerPipeline, RefineCfg, RefineDelays,
 };
 use ::eisenjoch::router::native::{NativeRouter2, NativeRouter2Cfg};
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
@@ -243,8 +243,8 @@ impl PyContext {
     /// Run the placer that `options.placer` names on the design.
     ///
     /// Args:
-    ///     options: An `eisenjoch.PlaceOptions`. Raises ValueError for an unknown placer or
-    ///         init_strategy and RuntimeError when the placer fails.
+    ///     options: An `eisenjoch.PlaceOptions`. Raises ValueError for an unknown placer,
+    ///         init_strategy or legalization and RuntimeError when the placer fails.
     fn place(&mut self, options: PlaceOptions) -> PyResult<()> {
         let PlaceOptions {
             placer,
@@ -280,6 +280,7 @@ impl PyContext {
             }
             PlacerKind::OptTrans => {
                 let init_strategy = parse_choice::<InitStrategy>("init_strategy", &init_strategy)?;
+                let legalization = parse_choice::<LegalizerKind>("legalization", &legalization)?;
                 let mut cfg = OptTransPlacerCfg {
                     seed,
                     timing_weight,
@@ -310,7 +311,7 @@ impl PyContext {
                 };
                 let cfg = LandUseCfg {
                     seed,
-                    legalization,
+                    legalization: parse_choice::<LegalizerKind>("legalization", &legalization)?,
                     num_threads,
                     timing: (timing_weight > 0.0).then(|| TimingTerm::new(estimate, timing_weight)),
                     ..LandUseCfg::default()

@@ -3,75 +3,36 @@
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::legalize::common::{place_cluster_children, unbind_movable_cells};
-use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
-use super::Legalizer;
+use super::common::{bind_cluster, distance_sq, unbind_movable_cells};
 
-pub struct GreedyLegalizer;
-
-impl Legalizer for GreedyLegalizer {
-    fn legalize(
-        &self,
-        ctx: &mut Context,
-        idx_to_cell: &[CellId],
-        cell_x: &[f64],
-        cell_y: &[f64],
-        _type_aware: &TypeAwarePlacement,
-    ) -> Result<f64, PlacerError> {
-        legalize_electro(ctx, idx_to_cell, cell_x, cell_y, _type_aware)
-    }
-}
-
-pub fn legalize_electro(
+pub(crate) fn legalize_electro(
     ctx: &mut Context,
-    idx_to_cell: &[CellId],
+    cells: &[CellId],
     cell_x: &[f64],
     cell_y: &[f64],
-    _type_aware: &TypeAwarePlacement,
 ) -> Result<f64, PlacerError> {
-    unbind_movable_cells(ctx, idx_to_cell);
+    unbind_movable_cells(ctx, cells);
 
     let mut total_displacement = 0.0;
-
-    for (i, &cell_id) in idx_to_cell.iter().enumerate() {
+    for (i, &cell_id) in cells.iter().enumerate() {
         let cell_type = ctx.design.cell(cell_id).cell_type;
-        let target_x = cell_x[i];
-        let target_y = cell_y[i];
-
-        let mut best_bel = None;
-        let mut best_cost = f64::INFINITY;
-
-        for bel_view in ctx.bels_for_bucket(cell_type) {
-            if !bel_view.is_available() {
-                continue;
-            }
-            let loc = bel_view.loc();
-            let dx = f64::from(loc.x) - target_x;
-            let dy = f64::from(loc.y) - target_y;
-            let cost = dx * dx + dy * dy;
-
-            if cost < best_cost {
-                best_cost = cost;
-                best_bel = Some(bel_view.id());
+        let mut nearest = None;
+        let mut nearest_dist = f64::INFINITY;
+        for bel in ctx.bels_for_bucket(cell_type).filter(|b| b.is_available()) {
+            let loc = bel.loc();
+            let dist = distance_sq(loc.x, loc.y, cell_x[i], cell_y[i]);
+            if dist < nearest_dist {
+                nearest_dist = dist;
+                nearest = Some(bel.id());
             }
         }
 
-        let bel = best_bel
+        let bel = nearest
             .ok_or_else(|| PlacerError::NoBelsAvailable(ctx.name_of(cell_type).to_owned()))?;
-
-        if !ctx.bind_bel(bel, cell_id, PlaceStrength::Placer) {
-            let cell_name = ctx.design.cell(cell_id).name;
-            return Err(PlacerError::PlacementFailed(format!(
-                "Failed to bind cell {} during ElectroPlace legalization",
-                ctx.name_of(cell_name)
-            )));
-        }
-
-        total_displacement += best_cost;
-        place_cluster_children(ctx, cell_id, bel)?;
+        bind_cluster(ctx, cell_id, bel, PlaceStrength::Placer)?;
+        total_displacement += nearest_dist;
     }
-
     Ok(total_displacement)
 }

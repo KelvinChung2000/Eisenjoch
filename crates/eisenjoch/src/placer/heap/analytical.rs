@@ -1,6 +1,6 @@
 use crate::context::Context;
-use crate::netlist::CellId;
-use crate::placer::PlacerError;
+use crate::netlist::{CellId, Rect};
+use crate::placer::analytic::NetFilter;
 use crate::solver::SparseSystemBuilder;
 use log::debug;
 
@@ -25,11 +25,19 @@ struct Span {
 }
 
 impl Span {
+    fn new(lo: i32, hi: i32) -> Self {
+        Self {
+            lo: f64::from(lo),
+            hi: f64::from(hi),
+        }
+    }
+
     fn clamp(&self, value: f64) -> f64 {
         value.clamp(self.lo, self.hi)
     }
 }
 
+#[derive(Clone, Copy)]
 struct AxisSolve<'a> {
     cfg: &'a PlacerHeapCfg,
     nets: &'a [NetTopology],
@@ -46,13 +54,15 @@ impl AxisSolve<'_> {
     fn pin_pos(&self, pin: Pin, positions: &[f64]) -> f64 {
         match pin {
             Pin::Movable(i) => positions[i],
-            Pin::Fixed { x, y } => {
-                if self.yaxis {
-                    y
-                } else {
-                    x
-                }
-            }
+            Pin::Fixed { x, y } => self.along(x, y),
+        }
+    }
+
+    fn along(&self, x: f64, y: f64) -> f64 {
+        if self.yaxis {
+            y
+        } else {
+            x
         }
     }
 
@@ -135,11 +145,7 @@ impl AxisSolve<'_> {
             for (row, &cell) in self.rows.iter().enumerate() {
                 let target = &targets[cell];
                 if target.weight > 0.0 {
-                    sys.add_anchor(
-                        row,
-                        if self.yaxis { target.y } else { target.x },
-                        target.weight,
-                    );
+                    sys.add_anchor(row, self.along(target.x, target.y), target.weight);
                 }
             }
         }
@@ -163,16 +169,11 @@ fn solver_rows(nets: &[NetTopology], n: usize) -> (Vec<usize>, Vec<Option<usize>
 }
 
 impl HeapState {
-    pub(super) fn solve_analytical(&mut self, ctx: &Context) -> Result<(), PlacerError> {
-        let n = self.movable_cells.len();
-        if n == 0 {
-            return Ok(());
-        }
-
+    pub(super) fn solve_analytical(&mut self, ctx: &Context) {
         let nets = self.collect_topology(ctx);
-        let (rows, row_of) = solver_rows(&nets, n);
+        let (rows, row_of) = solver_rows(&nets, self.movable_cells.len());
         if rows.is_empty() {
-            return Ok(());
+            return;
         }
         let (x_bounds, y_bounds) = self.axis_bounds(ctx);
 
@@ -186,9 +187,6 @@ impl HeapState {
             alpha,
             ..
         } = self;
-        let cfg = &*cfg;
-        let anchor_weight = *alpha;
-        let congestion = congestion_targets.as_deref();
         let solve_x = AxisSolve {
             cfg,
             nets: &nets,
@@ -196,25 +194,19 @@ impl HeapState {
             row_of: &row_of,
             legal: legal_x,
             bounds: &x_bounds,
-            anchor_weight,
-            congestion,
+            anchor_weight: *alpha,
+            congestion: congestion_targets.as_deref(),
             yaxis: false,
         };
         let solve_y = AxisSolve {
-            cfg,
-            nets: &nets,
-            rows: &rows,
-            row_of: &row_of,
             legal: legal_y,
             bounds: &y_bounds,
-            anchor_weight,
-            congestion,
             yaxis: true,
+            ..solve_x
         };
         let (iters_x, iters_y) = rayon::join(|| solve_x.run(cell_x), || solve_y.run(cell_y));
 
         debug!("HeAP: analytical solve: CG iters x={iters_x}, y={iters_y}");
-        Ok(())
     }
 
     fn pin_for(&self, ctx: &Context, cell_idx: CellId) -> Option<Pin> {
@@ -228,73 +220,41 @@ impl HeapState {
     }
 
     fn collect_topology(&self, ctx: &Context) -> Vec<NetTopology> {
-        let net_filter = crate::placer::analytic::NetFilter::from_env();
+        let net_filter = NetFilter::from_env();
         let mut nets = Vec::new();
         for (net_id, net) in ctx.design.iter_alive_nets() {
             let Some(driver) = net.driver() else {
                 continue;
             };
-            if net.users().is_empty() {
+            if net.users().is_empty() || net_filter.should_skip(ctx, net_id) {
                 continue;
             }
-            if net_filter.should_skip(ctx, net_id) {
-                continue;
+            let users = net.users().iter().filter(|user| user.is_connected());
+            let fanout = users.clone().count();
+            let pins: Vec<Pin> = std::iter::once(driver)
+                .chain(users.copied())
+                .filter_map(|pin| self.pin_for(ctx, pin.cell))
+                .collect();
+            if pins.len() >= 2 && fanout > 0 {
+                nets.push(NetTopology {
+                    fanout: fanout as f64,
+                    pins,
+                });
             }
-            let mut pins = Vec::with_capacity(net.users().len() + 1);
-            if let Some(pin) = self.pin_for(ctx, driver.cell) {
-                pins.push(pin);
-            }
-            let mut fanout = 0usize;
-            for user in net.users() {
-                if !user.is_connected() {
-                    continue;
-                }
-                fanout += 1;
-                if let Some(pin) = self.pin_for(ctx, user.cell) {
-                    pins.push(pin);
-                }
-            }
-            if pins.len() < 2 || fanout == 0 {
-                continue;
-            }
-            nets.push(NetTopology {
-                fanout: fanout as f64,
-                pins,
-            });
         }
         nets
     }
 
     fn axis_bounds(&self, ctx: &Context) -> (Vec<Span>, Vec<Span>) {
-        let n = self.movable_cells.len();
-        let mut xs = vec![
-            Span {
-                lo: 0.0,
-                hi: f64::from(self.grid_w - 1)
-            };
-            n
-        ];
-        let mut ys = vec![
-            Span {
-                lo: 0.0,
-                hi: f64::from(self.grid_h - 1)
-            };
-            n
-        ];
-        for (i, region) in self.cell_region.iter().enumerate() {
-            let Some(region_idx) = region else { continue };
-            let Some(bbox) = ctx.design.region(*region_idx).bounding_box() else {
-                continue;
-            };
-            xs[i] = Span {
-                lo: f64::from(bbox.x0),
-                hi: f64::from(bbox.x1),
-            };
-            ys[i] = Span {
-                lo: f64::from(bbox.y0),
-                hi: f64::from(bbox.y1),
-            };
-        }
-        (xs, ys)
+        let grid = Rect::new(0, 0, self.grid_w - 1, self.grid_h - 1);
+        self.cell_region
+            .iter()
+            .map(|region| {
+                let rect = region
+                    .and_then(|index| ctx.design.region(index).bounding_box())
+                    .unwrap_or(grid);
+                (Span::new(rect.x0, rect.x1), Span::new(rect.y0, rect.y1))
+            })
+            .unzip()
     }
 }

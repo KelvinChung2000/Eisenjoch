@@ -4,7 +4,6 @@ use crate::context::Context;
 use crate::metrics::total_hpwl;
 use crate::placer::legalize::legalize_electro;
 use crate::placer::opt_trans::InitStrategy;
-use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::{init, PlacerError, PlacerPipeline};
 use crate::solver::NesterovSolver;
 
@@ -98,7 +97,6 @@ fn next_penalty(
 
 pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), PlacerError> {
     PlacerPipeline::prepare_discrete(ctx, cfg.seed, InitStrategy::RandomBel)?;
-    let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
     let (cell_to_idx, idx_to_cell) = init::collect_movable_cells(ctx);
     let n = idx_to_cell.len();
     if n == 0 {
@@ -128,8 +126,13 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         x.look_ahead();
         y.look_ahead();
 
-        let mut gradient =
-            wirelength_gradient(ctx, &cell_to_idx, &x.positions, &y.positions, cfg.wl_coeff);
+        let mut gradient = wirelength_gradient(
+            ctx,
+            &cell_to_idx,
+            &x.positions,
+            &y.positions,
+            cfg.wl_coeff,
+        );
         let density = grid.density(&x.positions, &y.positions);
         let overlap = overlap_ratio(&density);
         let density_gradient = DensityField::solve(grid, &density, cfg.target_density)
@@ -140,8 +143,7 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         for (gradient, density_gradient) in gradient.iter_mut().zip(&density_gradient) {
             for i in 0..n {
                 let preconditioner = (pin_weights[i] + density_penalty).max(1.0);
-                gradient[i] =
-                    (gradient[i] + density_penalty * density_gradient[i]) / preconditioner;
+                gradient[i] = (gradient[i] + density_penalty * density_gradient[i]) / preconditioner;
             }
         }
         let [gradient_x, gradient_y] = gradient;
@@ -151,8 +153,7 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         if iter % cfg.legalize_interval == 0 || iter == cfg.max_iters - 1 {
             x.take_solver_positions();
             y.take_solver_positions();
-            let displacement =
-                legalize_electro(ctx, &idx_to_cell, &x.positions, &y.positions, &type_aware)?;
+            let displacement = legalize_electro(ctx, &idx_to_cell, &x.positions, &y.positions)?;
             let hpwl = total_hpwl(ctx);
             if hpwl < best_hpwl {
                 best_hpwl = hpwl;
@@ -174,13 +175,7 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         }
     }
 
-    legalize_electro(
-        ctx,
-        &idx_to_cell,
-        &x.best_positions,
-        &y.best_positions,
-        &type_aware,
-    )?;
+    legalize_electro(ctx, &idx_to_cell, &x.best_positions, &y.best_positions)?;
     PlacerPipeline::validate(ctx)?;
     debug!("ElectroPlace complete");
     Ok(())

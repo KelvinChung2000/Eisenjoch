@@ -1,3 +1,5 @@
+use crate::placer::LegalizerKind;
+
 /// Which LUT BELs count as land capacity. `SixOnly` matches the pin_access
 /// legaliser, which leaves A5-D5 empty on the xc7 benchmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +79,7 @@ pub struct AnnealCfg {
 #[derive(Clone, Debug)]
 pub struct LandUseCfg {
     pub seed: u64,
-    pub legalization: String,
+    pub legalization: LegalizerKind,
     pub zone_w: usize,
     pub zone_h: usize,
     /// Side of the finest zone level; its argmax zone centroids go to the legaliser.
@@ -98,7 +100,7 @@ impl Default for LandUseCfg {
     fn default() -> Self {
         Self {
             seed: 1,
-            legalization: "pin_access".into(),
+            legalization: LegalizerKind::PinAccess,
             zone_w: 16,
             zone_h: 16,
             finest_zone: 2,

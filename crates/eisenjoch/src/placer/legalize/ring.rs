@@ -1,364 +1,189 @@
 //! Greedy nearest-available-BEL legalization over expanding Manhattan rings.
 
 use crate::chipdb::BelId;
-use crate::common::{IdString, PlaceStrength};
+use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::legalize::common::{
-    build_cell_legality_cache, cluster_is_legal_cached, place_cluster_children,
-    unbind_movable_cells, CellLegalityCache, DriverNodeRegistry,
-};
-use crate::placer::legalize::snap::snap_to_clb_grid;
 use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::Legalizer;
+use super::common::{
+    bind_cluster, distance_sq, group_by_type, has_bel_bucket, keep_if_arch_valid, manhattan_ring,
+    unbind_movable_cells, ClusterShape, PinOwnership, MAX_SEARCH_RADIUS,
+};
+use super::snap::snap_to_tiles;
 
-const ISLEGAL_SAMPLE_MASK: u64 = 0xFFF;
+type BelsByTile = FxHashMap<(i32, i32), Vec<BelId>>;
 
 struct RingPick {
     bel: BelId,
-    index_in_bel_list: usize,
-    x: i32,
-    y: i32,
+    index_in_tile: usize,
+    tile: (i32, i32),
     dist_sq: f64,
 }
 
-pub struct RingLegalizer {
-    pub x_offset: f64,
-    pub y_offset: f64,
+#[derive(Default)]
+struct Rejects {
+    shared_mux: u64,
+    arch_validity: u64,
 }
 
-impl Legalizer for RingLegalizer {
-    fn legalize(
-        &self,
-        ctx: &mut Context,
-        idx_to_cell: &[CellId],
-        cell_x: &[f64],
-        cell_y: &[f64],
-        _type_aware: &TypeAwarePlacement,
-    ) -> Result<f64, PlacerError> {
-        let phys_x: Vec<f64> = cell_x.iter().map(|&x| x + self.x_offset).collect();
-        let phys_y: Vec<f64> = cell_y.iter().map(|&y| y + self.y_offset).collect();
-        legalize_ring(ctx, idx_to_cell, &phys_x, &phys_y, _type_aware)
-    }
-}
-
-/// `phys_x`/`phys_y` are physical chip coordinates.
-pub fn legalize_ring(
-    ctx: &mut Context,
-    idx_to_cell: &[CellId],
-    phys_x: &[f64],
-    phys_y: &[f64],
-    type_aware: &TypeAwarePlacement,
-) -> Result<f64, PlacerError> {
-    let t_start = std::time::Instant::now();
-
-    // Spread co-located cells first so each ring search starts at a tile with
-    // free capacity, not a saturated centroid. EISENJOCH_RING_PRESPREAD=0 disables.
-    let t_phase = std::time::Instant::now();
-    let prespread_enabled = crate::env::switch("EISENJOCH_RING_PRESPREAD").unwrap_or(true);
-    let (phys_x_owned, phys_y_owned, prespread_used) = if prespread_enabled {
-        let (sx, sy) = snap_to_clb_grid(ctx, idx_to_cell, phys_x, phys_y, type_aware);
-        (sx, sy, true)
-    } else {
-        (phys_x.to_vec(), phys_y.to_vec(), false)
-    };
-    let phys_x: &[f64] = &phys_x_owned;
-    let phys_y: &[f64] = &phys_y_owned;
-    let t_prespread_ms = t_phase.elapsed().as_millis();
-
-    let t_phase = std::time::Instant::now();
-    unbind_movable_cells(ctx, idx_to_cell);
-    let t_unbind_ms = t_phase.elapsed().as_millis();
-
-    let t_phase = std::time::Instant::now();
-    let mut registry = DriverNodeRegistry::seed_from_bound(ctx);
-    let t_seed_ms = t_phase.elapsed().as_millis();
-
-    let t_phase = std::time::Instant::now();
-    let cell_caches: rustc_hash::FxHashMap<CellId, CellLegalityCache> = idx_to_cell
-        .iter()
-        .copied()
-        .map(|cid| (cid, build_cell_legality_cache(ctx, cid)))
-        .collect();
-    let t_cache_ms = t_phase.elapsed().as_millis();
-
-    let mut rejected_for_shared_mux: u64 = 0;
-    let mut arch_validity_rejects: u64 = 0;
-    let mut probe_islegal_calls: u64 = 0;
-    let mut probe_record_calls: u64 = 0;
-
-    let mut groups: FxHashMap<IdString, Vec<usize>> = FxHashMap::default();
-    for (solver_idx, &cell_id) in idx_to_cell.iter().enumerate() {
-        let cell_type = ctx.design.cell(cell_id).cell_type;
-        groups.entry(cell_type).or_default().push(solver_idx);
-    }
-
-    let mut total_displacement = 0.0;
-    let t_assign_start = std::time::Instant::now();
-    let mut sampled_islegal_ns: u128 = 0;
-    let mut probe_islegal_sample_count: u64 = 0;
-
-    for (&cell_type, cell_indices) in &groups {
-        let n_cells = cell_indices.len();
-        let bucket = ctx.resolve_bucket(cell_type);
-
-        let total_capacity: u32 = type_aware
-            .tile_capacity
-            .get(&bucket)
-            .map_or(0, |cap_map| cap_map.values().sum());
-        if (total_capacity as usize) < n_cells {
-            // VCC_DRV/GND_DRV have no BEL bucket; the router ties them off via PIPs.
-            if total_capacity == 0 {
+/// The legal BEL nearest to `(x, y)` on the first ring around `centre` that holds one.
+/// The arch rule is per tile, so a `refused` BEL stays listed for other cells.
+fn nearest_legal_bel(
+    bels_by_tile: &BelsByTile,
+    centre: (i32, i32),
+    (x, y): (f64, f64),
+    refused: &FxHashSet<BelId>,
+    mut is_legal: impl FnMut(BelId) -> bool,
+) -> Option<RingPick> {
+    (0..=MAX_SEARCH_RADIUS).find_map(|radius| {
+        let mut best: Option<RingPick> = None;
+        for (dx, dy) in manhattan_ring(radius) {
+            let tile = (centre.0 + dx, centre.1 + dy);
+            let Some(bels) = bels_by_tile.get(&tile) else {
                 continue;
-            }
-            return Err(PlacerError::NoBelsAvailable(format!(
-                "{} (need {} BELs but only {} total capacity)",
-                ctx.name_of(cell_type),
-                n_cells,
-                total_capacity,
-            )));
-        }
-
-        let mut bels_by_pos: FxHashMap<(i32, i32), Vec<BelId>> = FxHashMap::default();
-        for b in ctx.bels_for_bucket(cell_type).filter(|b| b.is_available()) {
-            let loc = b.loc();
-            bels_by_pos.entry((loc.x, loc.y)).or_default().push(b.id());
-        }
-
-        let mut all_positions: Vec<(i32, i32)> = bels_by_pos.keys().copied().collect();
-        all_positions.sort_unstable();
-
-        // Closest-to-a-BEL first. The key only needs to be roughly monotone, so
-        // probe a coarse position grid instead of every position.
-        let mut sorted_cells: Vec<(usize, f64)> = {
-            const GRID: i32 = 8;
-            let mut grid: FxHashMap<(i32, i32), Vec<(i32, i32)>> = FxHashMap::default();
-            for &(bx, by) in &all_positions {
-                grid.entry((bx / GRID, by / GRID))
-                    .or_default()
-                    .push((bx, by));
-            }
-            cell_indices
+            };
+            let legal = bels
                 .iter()
-                .map(|&si| {
-                    let tx = phys_x[si].round() as i32;
-                    let ty = phys_y[si].round() as i32;
-                    let cx = tx / GRID;
-                    let cy = ty / GRID;
-                    let mut best = f64::MAX;
-                    'r: for r in 0i32..=8 {
-                        for dx in -r..=r {
-                            for dy in -r..=r {
-                                if dx.abs() != r && dy.abs() != r {
-                                    continue;
-                                }
-                                if let Some(bucket) = grid.get(&(cx + dx, cy + dy)) {
-                                    for &(bx, by) in bucket {
-                                        let ddx = f64::from(bx - tx);
-                                        let ddy = f64::from(by - ty);
-                                        let d = ddx * ddx + ddy * ddy;
-                                        if d < best {
-                                            best = d;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if best.is_finite() {
-                            break 'r;
-                        }
-                    }
-                    (si, best)
-                })
-                .collect()
-        };
-        sorted_cells.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                .enumerate()
+                .rev()
+                .find(|(_, bel)| !refused.contains(bel) && is_legal(**bel));
+            let Some((index_in_tile, &bel)) = legal else {
+                continue;
+            };
+            let dist_sq = distance_sq(tile.0, tile.1, x, y);
+            if best.as_ref().is_none_or(|best| dist_sq < best.dist_sq) {
+                best = Some(RingPick {
+                    bel,
+                    index_in_tile,
+                    tile,
+                    dist_sq,
+                });
+            }
+        }
+        best
+    })
+}
 
-        let max_search_radius: i32 = 200;
-        for &(solver_idx, _) in &sorted_cells {
-            let tx = phys_x[solver_idx].round() as i32;
-            let ty = phys_y[solver_idx].round() as i32;
-            let cell_id = idx_to_cell[solver_idx];
+/// Orders cells by the squared distance to the nearest BEL in their own coarse
+/// square, so that cells near a BEL choose first. Cells without one go last.
+fn sort_by_coarse_distance(
+    members: &[usize],
+    bels_by_tile: &BelsByTile,
+    centre_of: impl Fn(usize) -> (i32, i32),
+) -> Vec<usize> {
+    const SQUARE: i32 = 8;
+    let mut squares: FxHashMap<(i32, i32), Vec<(i32, i32)>> = FxHashMap::default();
+    for &(x, y) in bels_by_tile.keys() {
+        let square = squares.entry((x / SQUARE, y / SQUARE)).or_default();
+        square.push((x, y));
+    }
+    let mut keyed: Vec<(usize, f64)> = members
+        .iter()
+        .map(|&i| {
+            let (tx, ty) = centre_of(i);
+            let nearest = squares
+                .get(&(tx / SQUARE, ty / SQUARE))
+                .into_iter()
+                .flatten()
+                .map(|&(x, y)| distance_sq(x, y, f64::from(tx), f64::from(ty)))
+                .fold(f64::MAX, f64::min);
+            (i, nearest)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    keyed.into_iter().map(|(i, _)| i).collect()
+}
 
-            // Refused BELs stay in bels_by_pos: the rule is tile-level, so another cell may fit.
+/// `EISENJOCH_RING_PRESPREAD=0` disables the pre-spread, which moves co-located cells
+/// apart so that each ring search starts at a tile with free capacity.
+pub(super) fn legalize_ring(
+    ctx: &mut Context,
+    cells: &[CellId],
+    cell_x: &[f64],
+    cell_y: &[f64],
+) -> Result<f64, PlacerError> {
+    let started = std::time::Instant::now();
+    let (cell_x, cell_y) = if crate::env::switch("EISENJOCH_RING_PRESPREAD").unwrap_or(true) {
+        let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
+        let snapped = snap_to_tiles(ctx, cells, cell_x, cell_y, &type_aware);
+        (snapped.x, snapped.y)
+    } else {
+        (cell_x.to_vec(), cell_y.to_vec())
+    };
+    unbind_movable_cells(ctx, cells);
+
+    let mut ownership = PinOwnership::of_bound_cells(ctx);
+    let shapes: Vec<ClusterShape> = cells
+        .iter()
+        .map(|&cell| ClusterShape::of(ctx, cell))
+        .collect();
+    let centre_of = |i: usize| (cell_x[i].round() as i32, cell_y[i].round() as i32);
+    let mut rejects = Rejects::default();
+    let mut total_displacement = 0.0;
+
+    for (&cell_type, members) in &group_by_type(ctx, cells) {
+        if !has_bel_bucket(ctx, cell_type, members.len())? {
+            continue;
+        }
+        let mut bels_by_tile = BelsByTile::default();
+        for bel in ctx.bels_for_bucket(cell_type).filter(|b| b.is_available()) {
+            let loc = bel.loc();
+            bels_by_tile
+                .entry((loc.x, loc.y))
+                .or_default()
+                .push(bel.id());
+        }
+
+        for i in sort_by_coarse_distance(members, &bels_by_tile, centre_of) {
+            let cell = cells[i];
+            let centre = centre_of(i);
             let mut refused: FxHashSet<BelId> = FxHashSet::default();
+            loop {
+                let is_legal = |bel| {
+                    let fits = shapes[i].fits(ctx, &ownership, bel);
+                    rejects.shared_mux += u64::from(!fits);
+                    fits
+                };
+                let target = (cell_x[i], cell_y[i]);
+                let pick = nearest_legal_bel(&bels_by_tile, centre, target, &refused, is_legal)
+                    .ok_or_else(|| {
+                        PlacerError::PlacementFailed(format!(
+                            "No legal BEL found for cell {} of type {} near {centre:?} \
+                             ({} shared-mux rejections, {} arch-validity rejections)",
+                            ctx.name_of(ctx.design.cell(cell).name),
+                            ctx.name_of(cell_type),
+                            rejects.shared_mux,
+                            rejects.arch_validity,
+                        ))
+                    })?;
 
-            'retry: loop {
-                let mut best: Option<RingPick> = None;
-
-                'search: for radius in 0..=max_search_radius {
-                    for dx in -radius..=radius {
-                        let dy_abs = radius - dx.abs();
-                        for &dy in &[dy_abs, -dy_abs] {
-                            let px = tx + dx;
-                            let py = ty + dy;
-                            if let Some(bel_list) = bels_by_pos.get(&(px, py)) {
-                                let mut legal_pick: Option<(BelId, usize)> = None;
-                                // Sampled: Instant::now() costs more than the call.
-                                let cache = cell_caches.get(&cell_id);
-                                for (i, &bid) in bel_list.iter().enumerate().rev() {
-                                    if refused.contains(&bid) {
-                                        continue;
-                                    }
-                                    probe_islegal_calls += 1;
-                                    let sample = (probe_islegal_calls & ISLEGAL_SAMPLE_MASK) == 0;
-                                    let legal = if let Some(cache) = cache {
-                                        if sample {
-                                            let t = std::time::Instant::now();
-                                            let r =
-                                                cluster_is_legal_cached(ctx, &registry, cache, bid);
-                                            sampled_islegal_ns += t.elapsed().as_nanos();
-                                            probe_islegal_sample_count += 1;
-                                            r
-                                        } else {
-                                            cluster_is_legal_cached(ctx, &registry, cache, bid)
-                                        }
-                                    } else {
-                                        false
-                                    };
-                                    if legal {
-                                        legal_pick = Some((bid, i));
-                                        break;
-                                    }
-                                    rejected_for_shared_mux += 1;
-                                }
-                                if let Some((bid, bi)) = legal_pick {
-                                    let dist = (f64::from(px) - phys_x[solver_idx]).powi(2)
-                                        + (f64::from(py) - phys_y[solver_idx]).powi(2);
-                                    if best.is_none() || dist < best.as_ref().unwrap().dist_sq {
-                                        best = Some(RingPick {
-                                            bel: bid,
-                                            index_in_bel_list: bi,
-                                            x: px,
-                                            y: py,
-                                            dist_sq: dist,
-                                        });
-                                    }
-                                }
-                            }
-                            if dy_abs == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    if best.is_some() {
-                        break 'search;
-                    }
+                let bound = bind_cluster(ctx, cell, pick.bel, PlaceStrength::Placer)?;
+                if !keep_if_arch_valid(ctx, &bound) {
+                    rejects.arch_validity += 1;
+                    refused.insert(pick.bel);
+                    continue;
                 }
-
-                let RingPick {
-                    bel: bel_id,
-                    index_in_bel_list: bi,
-                    x: bx,
-                    y: by,
-                    ..
-                } = best.ok_or_else(|| {
-                    PlacerError::PlacementFailed(format!(
-                        "No legal BEL found for cell {} of type {} near ({}, {}) \
-                     ({} shared-mux rejections, {} arch-validity rejections)",
-                        ctx.name_of(ctx.design.cell(cell_id).name),
-                        ctx.name_of(cell_type),
-                        tx,
-                        ty,
-                        rejected_for_shared_mux,
-                        arch_validity_rejects,
-                    ))
-                })?;
-
-                if !ctx.bind_bel(bel_id, cell_id, PlaceStrength::Placer) {
-                    let cell_name = ctx.design.cell(cell_id).name;
-                    return Err(PlacerError::PlacementFailed(format!(
-                        "Failed to bind cell {} during ring legalization",
-                        ctx.name_of(cell_name),
-                    )));
-                }
-                place_cluster_children(ctx, cell_id, bel_id)?;
-
-                let children: Vec<CellId> = ctx
-                    .design
-                    .clusters
-                    .get(&cell_id)
-                    .map_or_default(|cluster| cluster.constr_children.clone());
-                let child_bels: Vec<BelId> = children
-                    .iter()
-                    .filter_map(|&child_id| ctx.design.cell(child_id).bel)
-                    .collect();
-
-                // Tile-level rule: ask only once the cell and its children are
-                // bound, since a child can turn a legal lone LUT into an illegal slice.
-                if !std::iter::once(bel_id)
-                    .chain(child_bels.iter().copied())
-                    .all(|b| ctx.is_bel_location_valid(b))
-                {
-                    for &b in &child_bels {
-                        ctx.unbind_bel(b);
-                    }
-                    ctx.unbind_bel(bel_id);
-                    arch_validity_rejects += 1;
-                    refused.insert(bel_id);
-                    continue 'retry;
-                }
-
-                bels_by_pos
-                    .get_mut(&(bx, by))
-                    .expect("the chosen position holds its own bel list")
-                    .swap_remove(bi);
-
-                probe_record_calls += 1;
-                registry.record(ctx, cell_id, bel_id);
-
-                let dx = f64::from(bx) - phys_x[solver_idx];
-                let dy = f64::from(by) - phys_y[solver_idx];
-                total_displacement += dx * dx + dy * dy;
-
-                // Register children's driver wires so later cells see their occupancy.
-                for (&child_id, &child_bel) in children.iter().zip(&child_bels) {
-                    probe_record_calls += 1;
-                    registry.record(ctx, child_id, child_bel);
-                }
-                break 'retry;
+                bels_by_tile
+                    .get_mut(&pick.tile)
+                    .expect("the chosen tile holds its own BEL list")
+                    .swap_remove(pick.index_in_tile);
+                ownership.record_all(ctx, &bound);
+                total_displacement += pick.dist_sq;
+                break;
             }
         }
     }
 
-    let probe_assign_phase_ms = t_assign_start.elapsed().as_millis();
-    let n = idx_to_cell.len() as f64;
-    let rms_disp = (total_displacement / n.max(1.0)).sqrt();
-    let total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     log::info!(
-        "  Legalization: {total_ms:.0}ms, rms_disp={rms_disp:.2}, total_sq_disp={total_displacement:.1}, shared_mux_rejects={rejected_for_shared_mux} arch_validity_rejects={arch_validity_rejects}",
+        "  Legalization: {:.0}ms, rms_disp={:.2}, total_sq_disp={total_displacement:.1}, shared_mux_rejects={} arch_validity_rejects={}",
+        started.elapsed().as_secs_f64() * 1000.0,
+        (total_displacement / cells.len().max(1) as f64).sqrt(),
+        rejects.shared_mux,
+        rejects.arch_validity,
     );
-    let est_islegal_ns = if probe_islegal_sample_count == 0 {
-        0u128
-    } else {
-        (sampled_islegal_ns / u128::from(probe_islegal_sample_count))
-            * u128::from(probe_islegal_calls)
-    };
-    log::info!(
-        "  ring_phase_ms: prespread={} unbind={} seed={} cache={} assign_loop={} (total={}); est_islegal_ms={} prespread_used={}",
-        t_prespread_ms,
-        t_unbind_ms,
-        t_seed_ms,
-        t_cache_ms,
-        probe_assign_phase_ms,
-        total_ms as u128,
-        est_islegal_ns / 1_000_000,
-        prespread_used,
-    );
-    log::info!(
-        "  ring_probe: islegal_calls={} record_calls={} avg_sampled_islegal_ns={}",
-        probe_islegal_calls,
-        probe_record_calls,
-        if probe_islegal_sample_count == 0 {
-            0
-        } else {
-            sampled_islegal_ns / u128::from(probe_islegal_sample_count)
-        },
-    );
-
     Ok(total_displacement)
 }

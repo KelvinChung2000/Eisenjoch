@@ -162,7 +162,7 @@ fn opt_trans_default_placement_is_pinned() {
     }
     let driver_rooted = place_fixture_opt_trans(|cfg| {
         cfg.sweep_mode = eisenjoch::placer::opt_trans::config::SweepMode::JacobiFullscan;
-        cfg.legalization = "sorted".into();
+        cfg.legalization = eisenjoch::placer::LegalizerKind::Sorted;
     });
     assert_eq!(driver_rooted, (151, 0x1933_aa1d_9545_2d00, 482));
 }

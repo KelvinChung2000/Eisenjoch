@@ -609,7 +609,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         started.elapsed().as_secs_f64(),
         target_hpwl(ctx, &cell_row, &target_x, &target_y)
     );
-    crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, &cfg.legalization)?;
+    crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, cfg.legalization)?;
     log::info!(
         "[land_use] legalised {:.2}s",
         started.elapsed().as_secs_f64()

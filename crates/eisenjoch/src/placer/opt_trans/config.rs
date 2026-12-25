@@ -163,7 +163,7 @@ pub struct OptTransPlacerCfg {
     pub num_threads: usize,
     /// The default `pin_access` ranks same-tile BELs by local routing
     /// connectivity before the sorted legalizer's checks.
-    pub legalization: String,
+    pub legalization: crate::placer::LegalizerKind,
 
     /// Maximum freeze-and-refresh DCD outer iterations.
     pub max_outer_iters: usize,
@@ -261,7 +261,7 @@ impl Default for OptTransPlacerCfg {
             lap_max_cells: 10000,
             init_strategy: InitStrategy::Topological,
             num_threads: solve_threads_default(),
-            legalization: "pin_access".to_owned(),
+            legalization: crate::placer::LegalizerKind::PinAccess,
             max_outer_iters: 50,
             dcd_iters_per_cell: 8,
             jacobi_alpha: 1.0,

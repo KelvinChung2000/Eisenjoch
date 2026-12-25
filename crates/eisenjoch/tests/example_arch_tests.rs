@@ -1070,8 +1070,7 @@ fn route_all_via_trait() {
 /// every cell elsewhere.
 #[test]
 fn sorted_legalize_honours_the_arch_validity_rule() {
-    use eisenjoch::placer::legalize::sorted_legalize;
-    use eisenjoch::placer::type_aware::TypeAwarePlacement;
+    use eisenjoch::placer::legalize::{legalize, LegalizerKind};
 
     for banned_bel_count in [0usize, 2usize] {
         let mut ctx = common::make_example_context();
@@ -1096,10 +1095,9 @@ fn sorted_legalize_honours_the_arch_validity_rule() {
             !rejected.contains(&bel)
         }));
 
-        let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
         let xs = vec![0.0; cells.len()];
         let ys = vec![0.0; cells.len()];
-        sorted_legalize(&mut ctx, &cells, &xs, &ys, &type_aware).unwrap_or_else(|e| {
+        legalize(&mut ctx, &cells, &xs, &ys, LegalizerKind::Sorted).unwrap_or_else(|e| {
             panic!("banned_bel_count={banned_bel_count}: legalize failed: {e}")
         });
 
@@ -1138,7 +1136,7 @@ fn pin_access_legalization_uses_the_dedicated_lut_to_ff_pip() {
         &[sink],
         &[f64::from(loc.x)],
         &[f64::from(loc.y)],
-        "pin_access",
+        eisenjoch::placer::LegalizerKind::PinAccess,
     )
     .unwrap();
     let ff = ctx.cell(sink).bel().unwrap();
@@ -1188,7 +1186,7 @@ fn pin_access_separates_launch_wires_of_independent_nets() {
         &[moving],
         &[f64::from(loc.x)],
         &[f64::from(loc.y)],
-        "pin_access",
+        eisenjoch::placer::LegalizerKind::PinAccess,
     )
     .unwrap();
     let chosen = ctx.cell(moving).bel().unwrap();

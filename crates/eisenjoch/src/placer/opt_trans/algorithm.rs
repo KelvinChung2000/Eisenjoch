@@ -212,7 +212,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
         report_distribution("DCD-end", &phys_x, &phys_y, phys_max_x, phys_max_y);
     }
 
-    crate::placer::legalize::legalize(ctx, &idx_to_cell, &phys_x, &phys_y, &cfg.legalization)?;
+    crate::placer::legalize::legalize(ctx, &idx_to_cell, &phys_x, &phys_y, cfg.legalization)?;
     log::info!(
         "  ALG_T legalize_done: {:.2}s",
         t_alg.elapsed().as_secs_f64()

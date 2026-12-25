@@ -6,7 +6,7 @@ use rstest::rstest;
 #[test]
 fn spreading_no_cells() {
     let ctx = common::make_context();
-    let mut state = HeapState::new(&ctx, &PlacerHeapCfg::default()).unwrap();
+    let mut state = HeapState::new(&ctx, &PlacerHeapCfg::default());
     assert!(state.spread(&ctx).unwrap().is_empty());
 }
 
@@ -16,7 +16,7 @@ fn spreading_no_cells() {
 #[case::four_stacked(&[(0.4, 0.2), (0.1, 0.3), (0.2, 0.1), (0.3, 0.4)], 3)]
 fn spreading_leaves_no_overfilled_tile(#[case] positions: &[(f64, f64)], #[case] before: usize) {
     let ctx = common::make_context_with_cells(positions.len());
-    let mut state = HeapState::new(&ctx, &PlacerHeapCfg::default()).unwrap();
+    let mut state = HeapState::new(&ctx, &PlacerHeapCfg::default());
     state.cell_x = positions.iter().map(|p| p.0).collect();
     state.cell_y = positions.iter().map(|p| p.1).collect();
     let [bucket] = state.spread(&ctx).unwrap()[..] else {

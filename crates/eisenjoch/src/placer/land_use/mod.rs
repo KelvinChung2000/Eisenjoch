@@ -12,6 +12,7 @@ pub use algorithm::place_land_use;
 pub use config::{AnnealCfg, CriticalityEstimate, LandUseCfg, LutSites, SinkhornCfg, TimingTerm};
 
 use crate::context::Context;
+use crate::netlist::CellId;
 use crate::placer::PlacerError;
 
 pub struct PlacerLandUse;
@@ -21,5 +22,17 @@ impl super::Placer for PlacerLandUse {
 
     fn place(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), PlacerError> {
         place_land_use(ctx, cfg)
+    }
+
+    fn place_cells(
+        &self,
+        _: &mut Context,
+        _: &Self::Config,
+        _: &[CellId],
+    ) -> Result<(), PlacerError> {
+        Err(PlacerError::PlacementFailed(
+            "land_use cannot place a subset of the cells. Use heap, sa, electro or opt_trans"
+                .into(),
+        ))
     }
 }
