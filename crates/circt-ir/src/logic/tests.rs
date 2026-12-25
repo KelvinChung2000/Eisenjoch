@@ -1,7 +1,9 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use rstest::rstest;
 
+use super::cover::Draft;
 use super::{Cover, Driver, End, Gate, Literal, Network, Node, NodeId, Path, Signal};
 use crate::target::{LutCost, LutLibrary, Picoseconds};
 
@@ -147,7 +149,10 @@ fn a_cover_has_the_functions_of_its_network(
 ) {
     let network = random_network(seed, 9, gates);
     let library = library(max_inputs);
-    let covers = [Cover::of(&network, &library), network.mapped(&library)];
+    let covers = [
+        Draft::of(Arc::new(network.clone()), &library).finished(),
+        network.mapped(&library),
+    ];
     for cover in covers {
         assert!(cover.luts.iter().all(|lut| lut.inputs.len() <= max_inputs));
         assert_equivalent(&network, &cover, 9);
@@ -160,7 +165,7 @@ fn a_cover_has_the_least_depth(
     #[values(1, 2, 3, 4, 5)] seed: u64,
 ) {
     let network = random_network(seed, 8, 24);
-    let cover = Cover::of(&network, &library(max_inputs));
+    let cover = Draft::of(Arc::new(network.clone()), &library(max_inputs)).finished();
     let depth = least_depth(&network, max_inputs);
     assert_eq!(cover.cost.delay, Picoseconds(depth * LUT_DELAY));
 }

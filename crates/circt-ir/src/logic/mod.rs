@@ -120,7 +120,7 @@ impl LeafId {
 }
 
 /// It settles at `start`, or when the last of its paths settles.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Leaf {
     node: NodeId,
     start: Picoseconds,
@@ -173,6 +173,18 @@ pub(crate) struct Network {
     gate_delay: Picoseconds,
     /// When each node settles, if every gate takes `gate_delay`.
     estimates: Vec<Picoseconds>,
+}
+
+impl PartialEq for Network {
+    /// The other fields follow from these.
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+            && self.origins == other.origins
+            && self.leaves == other.leaves
+            && self.paths == other.paths
+            && self.roots == other.roots
+            && self.gate_delay == other.gate_delay
+    }
 }
 
 impl Network {

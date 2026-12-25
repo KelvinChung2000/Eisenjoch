@@ -1,4 +1,5 @@
 use std::ops::{BitAnd, BitXor};
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
@@ -63,8 +64,8 @@ impl Goal {
 }
 
 /// The LUTs of the present cover.
-struct Luts<'n> {
-    library: &'n LutLibrary,
+struct Luts<'l> {
+    library: &'l LutLibrary,
     /// The best cut of each gate.
     cuts: Vec<Option<Cut>>,
     /// The LUTs and roots that read each node.
@@ -135,13 +136,13 @@ impl Luts<'_> {
     }
 }
 
-struct Mapper<'n> {
-    network: &'n Network,
-    library: &'n LutLibrary,
+struct Mapper<'l> {
+    network: Arc<Network>,
+    library: &'l LutLibrary,
     /// The candidates that each node offers to its readers, the best one first and the
     /// node itself last.
     offers: Vec<Vec<Candidate>>,
-    luts: Luts<'n>,
+    luts: Luts<'l>,
     arrivals: Vec<Picoseconds>,
     required: Vec<Picoseconds>,
     /// The part of the area and of the connections of each cone that one reader takes.
@@ -153,13 +154,13 @@ struct Mapper<'n> {
     limit: Picoseconds,
 }
 
-impl<'n> Mapper<'n> {
-    fn new(network: &'n Network, library: &'n LutLibrary) -> Self {
+impl<'l> Mapper<'l> {
+    fn new(network: Arc<Network>, library: &'l LutLibrary) -> Self {
         let count = network.len();
         let mut mapper = Self {
             network,
             library,
-            offers: vec![Vec::new(); count],
+            offers: Vec::new(),
             luts: Luts {
                 library,
                 cuts: vec![None; count],
@@ -178,19 +179,20 @@ impl<'n> Mapper<'n> {
     }
 
     fn count_gate_readers(&mut self) {
-        for root in self.network.roots() {
+        let network = self.network.clone();
+        for root in network.roots() {
             let index = root.literal.node().index();
             self.is_used[index] = true;
             self.expected_readers[index] += 1.0;
         }
-        for id in self.network.ids().rev() {
+        for id in network.ids().rev() {
             if !self.is_used[id.index()] {
                 continue;
             }
-            match self.network.node(id) {
+            match network.node(id) {
                 Node::Constant => {}
                 Node::Leaf(leaf) => {
-                    for path in self.network.paths(*leaf) {
+                    for path in network.paths(*leaf) {
                         self.is_used[path.source.index()] = true;
                     }
                 }
@@ -210,17 +212,19 @@ impl<'n> Mapper<'n> {
     }
 
     fn run(&mut self, goal: Goal) {
+        let network = self.network.clone();
+        self.offers.resize(network.len(), Vec::new());
         let mut kept = Vec::with_capacity(CUTS_FOR_EACH_NODE + 1);
-        for id in self.network.ids() {
+        for id in network.ids() {
             if !self.is_used[id.index()] {
                 continue;
             }
             kept.clear();
-            match self.network.node(id) {
+            match network.node(id) {
                 Node::Constant => {}
                 Node::Leaf(leaf) => {
                     let arrivals = |source: NodeId| self.arrivals[source.index()];
-                    self.arrivals[id.index()] = self.network.settling(*leaf, arrivals);
+                    self.arrivals[id.index()] = network.settling(*leaf, arrivals);
                 }
                 Node::Gate(gate) => {
                     self.choose(id, *gate, goal, &mut kept);
@@ -337,22 +341,23 @@ impl<'n> Mapper<'n> {
     /// Takes the best cut of each node that the roots need, and derives when each
     /// node has to settle.
     fn cover(&mut self) {
+        let network = self.network.clone();
         self.luts.readers.fill(0);
         self.required.fill(NEVER);
-        for root in self.network.roots() {
+        for root in network.roots() {
             let index = root.literal.node().index();
             self.luts.readers[index] += 1;
             self.required[index] = self.required[index].min(root.end.required(self.limit));
         }
-        for id in self.network.ids().rev() {
+        for id in network.ids().rev() {
             let required = self.required[id.index()];
             if required == NEVER {
                 continue;
             }
-            match self.network.node(id) {
+            match network.node(id) {
                 Node::Constant => {}
                 Node::Leaf(leaf) => {
-                    for path in self.network.paths(*leaf) {
+                    for path in network.paths(*leaf) {
                         let source = &mut self.required[path.source.index()];
                         *source = (*source).min(required.saturating_sub(path.delay));
                     }
@@ -505,20 +510,44 @@ pub(crate) struct Cost {
 impl Cost {
     /// Orders costs by the product of area and delay, where each LUT is worth the same
     /// part of the delay in small and in large logic, and then by the delay.
-    pub(super) fn rank(self) -> (u64, Picoseconds) {
-        (self.delay.0 * u64::from(self.area), self.delay)
+    pub(super) fn rank(self) -> (u128, Picoseconds) {
+        (self.product(), self.delay)
+    }
+
+    pub(super) fn product(self) -> u128 {
+        u128::from(self.delay.0) * u128::from(self.area)
     }
 }
 
-impl Cover {
-    /// The cover has the least delay that the structure of the network allows.
-    /// Paths with slack give it up for area.
-    pub(crate) fn of(network: &Network, library: &LutLibrary) -> Self {
+/// A cover that shares area between readers by estimate.
+pub(super) struct Draft<'l>(Mapper<'l>);
+
+impl<'l> Draft<'l> {
+    /// The draft has the least delay that the structure of the network allows. Paths with
+    /// slack give it up for area.
+    pub(super) fn of(network: Arc<Network>, library: &'l LutLibrary) -> Self {
         let mut mapper = Mapper::new(network, library);
         mapper.run(Goal::Delay);
         for _ in 0..FLOW_PASSES {
             mapper.run(Goal::Flow);
         }
+        mapper.offers = Vec::new();
+        Self(mapper)
+    }
+
+    pub(super) fn cost(&self) -> Cost {
+        let ids = self.0.network.ids();
+        let covered = ids.filter(|id| self.0.luts.readers[id.index()] > 0);
+        let cuts = covered.filter_map(|id| self.0.luts.cuts[id.index()]);
+        Cost {
+            delay: self.0.slowest(),
+            area: cuts.map(|cut| self.0.library.cost(cut.size()).area).sum(),
+        }
+    }
+
+    /// Gives up more area, now that each node knows the LUTs that read it.
+    pub(super) fn finished(self) -> Cover {
+        let Self(mut mapper) = self;
         for _ in 0..EXACT_PASSES {
             mapper.run(Goal::ExactArea);
         }
@@ -563,7 +592,7 @@ struct Simplifier {
 
 impl Simplifier {
     fn cover(mut self, mapper: &Mapper<'_>) -> Cover {
-        let network = mapper.network;
+        let network = &*mapper.network;
         for id in network.ids() {
             let value = match network.node(id) {
                 Node::Constant => Some(Value::Constant(false)),
