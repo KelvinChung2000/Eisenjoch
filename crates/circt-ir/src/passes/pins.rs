@@ -4,50 +4,7 @@ use crate::ffi::Api;
 use crate::operation::Operation;
 use crate::view::{HwModule, OpKind, Type};
 use crate::wiring::Bit;
-
-/// The condition that a net has the level `active`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Literal<'m> {
-    pub(super) bit: Bit<'m>,
-    pub(super) active: bool,
-}
-
-impl<'m> Literal<'m> {
-    /// Looks through the inverters in front of `bit`.
-    pub(super) fn of(api: &'static Api, mut bit: Bit<'m>, mut active: bool) -> Self {
-        while let Bit::Signal { value, index } = bit {
-            let Some(operation) = value.defining_operation(api) else {
-                break;
-            };
-            bit = match (OpKind::read(operation), operation.operands().as_slice()) {
-                (Some(OpKind::ClockInverter), &[clock]) => {
-                    active = !active;
-                    Bit::of(api, clock, 0)
-                }
-                (Some(OpKind::Xor), &[left, right]) => {
-                    let [left, right] = [left, right].map(|side| Bit::of(api, side, index));
-                    let (inverted, other) = match (left, right) {
-                        (Bit::Constant(inverted), other) | (other, Bit::Constant(inverted)) => {
-                            (inverted, other)
-                        }
-                        _ => break,
-                    };
-                    active ^= inverted;
-                    other
-                }
-                _ => break,
-            };
-        }
-        Self { bit, active }
-    }
-
-    pub(super) fn negated(self) -> Self {
-        Self {
-            active: !self.active,
-            ..self
-        }
-    }
-}
+pub(super) use crate::wiring::Literal;
 
 /// Holds if one of its literals does.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

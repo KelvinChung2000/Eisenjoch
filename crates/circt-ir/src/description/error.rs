@@ -1,0 +1,70 @@
+use std::path::PathBuf;
+
+use super::options::CellOption;
+use crate::Error;
+
+/// Why a description of a cell cannot be used.
+#[derive(Debug, thiserror::Error)]
+#[error("{}: {complaint}", path.display())]
+pub struct DescriptionError {
+    pub(crate) path: PathBuf,
+    pub(crate) complaint: Complaint,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Complaint {
+    #[error("The file defines no module `{module}`. Give the module the name of the cell in the manifest.")]
+    NoModule { module: String },
+    #[error("Port `{port}` is neither a port nor a parameter of the module with the same name in {map:?}. Add it there, as a parameter if it only selects.")]
+    PortWithoutMap { port: String, map: PathBuf },
+    #[error("Parameter `{parameter}` is not a parameter of the module with the same name in {map:?}. Add it there, or make it a `localparam`.")]
+    ParameterWithoutMap { parameter: String, map: PathBuf },
+    #[error("{map:?} has `{name}`, which the description lacks. Add an input for it, or remove it from the map file.")]
+    MapWithoutPort { name: String, map: PathBuf },
+    #[error("The manifest lists shapes of `{parameter}`, which is no parameter. Name one of the parameters of the module.")]
+    UnknownShape { parameter: String },
+    #[error("The chain names `{port}`, which is no data port of the module. Name an {direction} of the module.")]
+    UnknownChain {
+        port: String,
+        direction: &'static str,
+    },
+    #[error("sv-elab cannot read the description.{}\n{error}", hint(starts))]
+    Import {
+        starts: Vec<String>,
+        error: Box<Error>,
+    },
+    #[error("Option `{port}` has {width} bits. Give an option at most {} bits, or make it a port in the map file.", CellOption::MAX_WIDTH)]
+    WideOption { port: String, width: u32 },
+    #[error("Option `{port}` drives a `{operation}`. Let it only select, or make it a port in the map file.")]
+    OptionAsData { port: String, operation: String },
+    #[error("A select in front of `{port}` depends on too many options. Split it into selects of fewer options.")]
+    LargeSelect { port: String },
+    #[error("Output `{port}` depends on a `{operation}`, which a match cannot use. Write the cell with registers, `+`, `-`, `*` and `?:`.")]
+    Operation { port: String, operation: String },
+    #[error("Output `{port}` depends on the memory `{memory}`, which a match cannot use yet. List the cell under `[memories]`.")]
+    Memory { port: String, memory: String },
+    #[error("The {role} of register `{register}` is not a bit of one port. Connect it to a port without logic in between.")]
+    Control {
+        role: &'static str,
+        register: String,
+    },
+    #[error("Port `{port}` drives registers in two ways. Give each use a port of its own.")]
+    SeveralRoles { port: String },
+    #[error("Register `{register}` resets to a value that is not constant. Reset it to a constant, a parameter or an option.")]
+    VariableReset { register: String },
+    #[error("Parameter `{parameter}` changes more than the start of registers. List its values under `shapes` in the manifest.")]
+    HiddenShape { parameter: String },
+    #[error("Parameter `{parameter}` sets the start of more than {width} bits. Split it into narrower parameters.")]
+    WideStart { parameter: String, width: u32 },
+}
+
+/// Parameters that the manifest does not list are read with all bits clear and set.
+fn hint(starts: &[String]) -> String {
+    match starts {
+        [] => String::new(),
+        starts => format!(
+            " If one of the parameters `{}` changes more than the start of registers, list its values under `shapes` in the manifest.",
+            starts.join("`, `")
+        ),
+    }
+}

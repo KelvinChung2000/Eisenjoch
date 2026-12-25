@@ -3,6 +3,7 @@ mod cell;
 mod context;
 mod cycle;
 mod demanded_bits;
+mod description;
 mod estimate;
 mod ffi;
 mod fold;
@@ -33,6 +34,7 @@ mod xc7;
 use std::path::{Path, PathBuf};
 
 pub use context::{Context, Module, VerilogSources};
+pub use description::DescriptionError;
 pub use json::{UnmappedOp, UnmappedOps};
 pub use operation::{Location, Value};
 pub use pass::PassInfo;
@@ -105,6 +107,8 @@ pub enum Error {
     NoSingleTop(#[from] NoSingleTop),
     #[error(transparent)]
     Technology(#[from] TechnologyError),
+    #[error(transparent)]
+    Description(#[from] DescriptionError),
 }
 
 pub struct Circt {

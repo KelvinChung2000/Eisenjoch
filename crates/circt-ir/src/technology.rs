@@ -13,6 +13,7 @@ use serde::Deserialize;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
+use crate::description::{DescriptionError, Descriptions, Entry};
 use crate::register_type::RegisterType;
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
@@ -65,12 +66,16 @@ pub enum TechnologyError {
         module: String,
         name: String,
     },
+    #[error(transparent)]
+    Description(DescriptionError),
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     cells: PathBuf,
+    #[serde(default)]
+    descriptions: BTreeMap<String, Entry>,
     luts: LutLibrary,
     narrow_arithmetic: NarrowArithmetic,
     carry_chain: CarryChain,
@@ -145,7 +150,7 @@ pub(crate) struct LegalRegister {
 }
 
 /// The map files of one step, with their templates in the order of the module names.
-/// A technology without memory cells or multiplier blocks has empty maps for them.
+/// A technology without memory cells or described cells has empty maps for them.
 #[derive(Debug, Default)]
 pub(crate) struct TechnologyMap {
     pub(crate) files: Vec<MapFile>,
@@ -164,6 +169,7 @@ pub(crate) struct Memories {
 #[derive(Debug)]
 pub struct Technology {
     pub(crate) cells: MapFile,
+    pub(crate) descriptions: Descriptions,
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
     pub(crate) registers: Vec<LegalRegister>,
     pub(crate) pads: Option<Pads>,
@@ -218,10 +224,15 @@ impl Technology {
         if manifest.multiplier.is_none() {
             maps.entry("multipliers".into()).or_default();
         }
+        let read = |path| MapFile::read(path, BTreeMap::new());
+        let (descriptions, files) = Descriptions::find(directory, manifest.descriptions, read)?;
+        let templates = Template::all(&files)?;
+        maps.insert("cells".into(), TechnologyMap { files, templates });
         if manifest.shift_register.is_none() {
             maps.entry("shift_registers".into()).or_default();
         }
         Ok(Self {
+            descriptions,
             memories: memories.transpose()?,
             multiplier: manifest.multiplier,
             shift_register: manifest.shift_register,

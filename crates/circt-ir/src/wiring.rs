@@ -60,6 +60,50 @@ impl<'m> Bit<'m> {
     }
 }
 
+/// The condition that a net has the level `active`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Literal<'m> {
+    pub(crate) bit: Bit<'m>,
+    pub(crate) active: bool,
+}
+
+impl<'m> Literal<'m> {
+    /// Looks through the inverters in front of `bit`.
+    pub(crate) fn of(api: &'static Api, mut bit: Bit<'m>, mut active: bool) -> Self {
+        while let Bit::Signal { value, index } = bit {
+            let Some(operation) = value.defining_operation(api) else {
+                break;
+            };
+            bit = match (OpKind::read(operation), operation.operands().as_slice()) {
+                (Some(OpKind::ClockInverter), &[clock]) => {
+                    active = !active;
+                    Bit::of(api, clock, 0)
+                }
+                (Some(OpKind::Xor), &[left, right]) => {
+                    let [left, right] = [left, right].map(|side| Bit::of(api, side, index));
+                    let (inverted, other) = match (left, right) {
+                        (Bit::Constant(inverted), other) | (other, Bit::Constant(inverted)) => {
+                            (inverted, other)
+                        }
+                        _ => break,
+                    };
+                    active ^= inverted;
+                    other
+                }
+                _ => break,
+            };
+        }
+        Self { bit, active }
+    }
+
+    pub(crate) fn negated(self) -> Self {
+        Self {
+            active: !self.active,
+            ..self
+        }
+    }
+}
+
 fn concatenated<'m>(api: &'static Api, operands: &[Value<'m>], mut index: u32) -> (Value<'m>, u32) {
     for operand in operands.iter().rev() {
         let width = operand.width(api);
