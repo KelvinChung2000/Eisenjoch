@@ -1,13 +1,15 @@
 mod nets;
 mod pins;
 mod plan;
+mod shared;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use nets::{Condition, Nets};
-use pins::{Literal, Pins};
+use nets::{single_literal, Nets};
+use pins::{Clause, Condition, Data, Literal, Muxes, Pins};
 use plan::{Demand, Plan, ResetDemand};
+use shared::Shared;
 
 use crate::cell::{Cell, Declarations};
 use crate::operation::{Operation, Value};
@@ -21,7 +23,7 @@ use crate::wiring::Bit;
 /// Makes a flip-flop or a latch of Yosys's internal cell library for every bit of a
 /// register or a latch, of a type and with an initial value that the technology has.
 /// The muxes that hold a bit or load a constant become its enable and its synchronous
-/// reset. A register without a preset starts with zero.
+/// reset. Equal bits share a cell. A register without a preset starts with any value.
 #[derive(Clone)]
 pub(super) struct LegalizeRegisters {
     technology: Arc<Technology>,
@@ -64,14 +66,31 @@ struct Legalizer<'t, 'd, 'm> {
     plans: HashMap<Demand, Plan>,
 }
 
-/// The nets around one bit.
-struct Surroundings<'m> {
+/// One bit of a register or a latch, and what its pins do.
+struct Storage<'m> {
+    name: String,
+    held: Bit<'m>,
+    pins: StoragePins<'m>,
+}
+
+/// Bits with equal pins hold the same value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct StoragePins<'m> {
+    /// `None` for a latch.
     clock: Option<Literal<'m>>,
     reset: Option<(bool, Condition<'m>)>,
-    enable: Vec<Literal<'m>>,
-    data: Bit<'m>,
-    held: Bit<'m>,
-    starts_high: bool,
+    is_asynchronous: bool,
+    enable: Vec<Clause<'m>>,
+    data: Data<'m>,
+    /// The value before the first clock edge, if the source gives one.
+    start: Option<bool>,
+}
+
+/// The bits of one op, the least significant one first.
+struct StorageWord<'m> {
+    operation: Operation<'m>,
+    name: String,
+    bits: Vec<Storage<'m>>,
 }
 
 impl<'m> Legalizer<'_, '_, 'm> {
@@ -82,124 +101,48 @@ impl<'m> Legalizer<'_, '_, 'm> {
         module: HwModule<'m>,
         rewriter: &mut Rewriter<'m>,
     ) -> Result<(), PassFailure> {
+        let muxes = Muxes::of(module);
         let operations: Vec<_> = module.operation().body().collect();
-        let mut mapped = Vec::new();
+        let mut words = Vec::new();
         for operation in operations {
-            rewriter.insert_before(operation, operation);
-            let word = match OpKind::read(operation) {
+            match OpKind::read(operation) {
                 Some(OpKind::Register(register)) => {
-                    self.register(rewriter, operation, &register)?
+                    rewriter.insert_before(operation, operation);
+                    words.push(read_register(rewriter, &muxes, operation, &register)?);
                 }
                 Some(OpKind::Instance { name, module }) if module.starts_with(HwModule::LATCH) => {
-                    self.latch(rewriter, operation, name)?
+                    words.push(read_latch(operation, name));
                 }
-                _ => continue,
-            };
-            mapped.push((operation, word));
+                _ => {}
+            }
+        }
+        let shared = Shared::among(&mut words);
+        let mut outputs: HashMap<Bit<'m>, Value<'m>> = HashMap::new();
+        let mut mapped = Vec::new();
+        for StorageWord {
+            operation,
+            name,
+            bits,
+        } in words
+        {
+            rewriter.insert_before(operation, operation);
+            let mut nets = Vec::with_capacity(bits.len());
+            for storage in bits {
+                let held = storage.held;
+                let net = match shared.source(held) {
+                    Bit::Constant(constant) => self.nets.bit(rewriter, Bit::Constant(constant)),
+                    source if source != held => outputs[&source],
+                    _ => self.cell(rewriter, storage)?,
+                };
+                outputs.insert(held, net);
+                nets.push(net);
+            }
+            mapped.push((operation, word_of(rewriter, nets, &name)));
         }
         for (operation, word) in mapped {
             unsafe { rewriter.replace(operation, word) };
         }
         Ok(())
-    }
-
-    fn register(
-        &mut self,
-        rewriter: &Rewriter<'m>,
-        operation: Operation<'m>,
-        register: &Register<'m>,
-    ) -> Result<Value<'m>, PassFailure> {
-        let api = rewriter.api();
-        let held = operation.results()[0];
-        let width = held.width(api);
-        let name = register.name.filter(|name| !name.is_empty());
-        let name = name.unwrap_or("register");
-        let preset = register.preset.as_ref().map(|preset| preset.value());
-        let preset = preset.unwrap_or_default();
-        let clock = Literal::of(api, Bit::of(api, register.clock, 0), true);
-        let enable = register
-            .enable
-            .map(|enable| Literal::of(api, Bit::of(api, enable, 0), true));
-        let mut selected = None;
-        let mut bits = Vec::new();
-        for index in 0..width {
-            let mut pins = Pins::default();
-            let mut next = register.next;
-            pins.enable.extend(enable);
-            let mut asynchronous = None;
-            if let Some(reset) = register.reset {
-                let signal = Literal::of(api, Bit::of(api, reset.signal, 0), true);
-                match (reset.kind, Bit::of(api, reset.value, index).constant()) {
-                    (ResetKind::Synchronous, Some(value)) => {
-                        pins.reset = Some((value, vec![vec![signal]]));
-                    }
-                    (ResetKind::Synchronous, None) => {
-                        pins.enable.clear();
-                        next = *selected.get_or_insert_with(|| {
-                            let otherwise = match register.enable {
-                                Some(enable) => rewriter.mux(enable, register.next, held),
-                                None => register.next,
-                            };
-                            rewriter.mux(reset.signal, reset.value, otherwise)
-                        });
-                    }
-                    (ResetKind::Asynchronous, Some(value)) => {
-                        asynchronous = Some((value, vec![vec![signal]]));
-                    }
-                    (ResetKind::Asynchronous, None) => {
-                        let register = name.to_owned();
-                        return Err(PassFailure::AsynchronousLoad { register });
-                    }
-                }
-            }
-            let held = Bit::Signal { value: held, index };
-            pins.absorb(api, Bit::of(api, next, index), held, asynchronous.is_none());
-            let is_asynchronous = asynchronous.is_some();
-            let surroundings = Surroundings {
-                clock: Some(clock),
-                reset: asynchronous.or(pins.reset),
-                enable: pins.enable,
-                data: pins.data,
-                held,
-                starts_high: preset.bit(index.into()),
-            };
-            let plan = self.plan(name, surroundings.demand(is_asynchronous))?;
-            let name = bit_name(name, index, width);
-            bits.push(self.cell(rewriter, &name, plan, surroundings));
-        }
-        Ok(word_of(rewriter, bits, name))
-    }
-
-    fn latch(
-        &mut self,
-        rewriter: &Rewriter<'m>,
-        latch: Operation<'m>,
-        name: &str,
-    ) -> Result<Value<'m>, PassFailure> {
-        let api = rewriter.api();
-        let &[enable, data] = latch.operands().as_slice() else {
-            unreachable!("a latch has an enable and data")
-        };
-        let held = latch.results()[0];
-        let enable = Literal::of(api, Bit::of(api, enable, 0), true);
-        let demand = Demand::Latch {
-            enable: polarity(enable),
-        };
-        let plan = self.plan(name, demand)?;
-        let bits = Bit::all(api, data).zip(0..).map(|(data, index)| {
-            let surroundings = Surroundings {
-                clock: None,
-                reset: None,
-                enable: vec![enable],
-                data,
-                held: Bit::Signal { value: held, index },
-                starts_high: false,
-            };
-            let name = bit_name(name, index, held.width(api));
-            self.cell(rewriter, &name, plan, surroundings)
-        });
-        let bits = bits.collect();
-        Ok(word_of(rewriter, bits, name))
     }
 
     fn plan(&mut self, register: &str, demand: Demand) -> Result<Plan, PassFailure> {
@@ -215,23 +158,22 @@ impl<'m> Legalizer<'_, '_, 'm> {
         Ok(plan)
     }
 
-    /// Makes the cell of `plan` with the logic that the plan asks for.
+    /// Makes the cell of one bit with the logic that its plan asks for.
     fn cell(
         &mut self,
         rewriter: &Rewriter<'m>,
-        name: &str,
-        plan: Plan,
-        surroundings: Surroundings<'m>,
-    ) -> Value<'m> {
-        let Surroundings {
+        storage: Storage<'m>,
+    ) -> Result<Value<'m>, PassFailure> {
+        let Storage { name, held, pins } = storage;
+        let plan = self.plan(&name, pins.demand())?;
+        let StoragePins {
             clock,
             reset,
             enable,
             data,
-            held,
-            starts_high,
-        } = surroundings;
-        let mut data = self.nets.bit(rewriter, data);
+            ..
+        } = pins;
+        let mut data = self.nets.data(rewriter, &data);
         let mut enable = vec![enable];
         let mut reset = reset;
         if plan.holds_in_logic {
@@ -274,7 +216,8 @@ impl<'m> Legalizer<'_, '_, 'm> {
                 (RegisterPin::Data, _) => data,
                 (RegisterPin::Clock, polarity) => {
                     let clock = clock.expect("only a flip-flop has a clock pin");
-                    self.nets.condition(rewriter, &vec![vec![clock]], polarity)
+                    self.nets
+                        .condition(rewriter, &vec![vec![clock.into()]], polarity)
                 }
                 (RegisterPin::Enable, polarity) => self.nets.condition(rewriter, &enable, polarity),
                 (RegisterPin::Reset, polarity) => {
@@ -290,46 +233,137 @@ impl<'m> Legalizer<'_, '_, 'm> {
             outputs: vec![(RegisterType::OUTPUT.to_owned(), 1)],
             parameters: Vec::new(),
         };
-        let output = rewriter.instance(self.declarations, name, &cell)[0];
+        let output = rewriter.instance(self.declarations, &name, &cell)[0];
         let net = match plan.kind {
-            RegisterType::FlipFlop { .. } => {
-                rewriter.initialised(output, starts_high != plan.is_inverted)
-            }
+            RegisterType::FlipFlop { .. } => rewriter.initialised(output, plan.starts_high),
             RegisterType::Latch { .. } => output,
         };
-        match plan.is_inverted {
+        Ok(match plan.is_inverted {
             true => self.nets.inverted(rewriter, net),
             false => net,
+        })
+    }
+}
+
+impl StoragePins<'_> {
+    fn demand(&self) -> Demand {
+        let level = |condition: &[Vec<Clause<'_>>]| {
+            single_literal(condition).map_or(Polarity::Positive, polarity)
+        };
+        let enable = std::slice::from_ref(&self.enable);
+        let Some(clock) = self.clock else {
+            return Demand::Latch {
+                enable: level(enable),
+            };
+        };
+        Demand::FlipFlop {
+            clock: polarity(clock),
+            enable: (!self.enable.is_empty()).then(|| level(enable)),
+            reset: self.reset.as_ref().map(|(value, condition)| ResetDemand {
+                is_asynchronous: self.is_asynchronous,
+                polarity: level(condition),
+                value: *value,
+            }),
+            start: self.start,
         }
     }
 }
 
-impl Surroundings<'_> {
-    fn demand(&self, is_asynchronous: bool) -> Demand {
-        let single = |condition: &[Vec<Literal<'_>>]| match condition {
-            [literals] => match literals.as_slice() {
-                [literal] => polarity(*literal),
-                _ => Polarity::Positive,
-            },
-            _ => Polarity::Positive,
-        };
-        let clock = self
-            .clock
-            .expect("only a flip-flop has a demand of this kind");
-        Demand::FlipFlop {
-            clock: polarity(clock),
-            enable: match self.enable.as_slice() {
-                [] => None,
-                [literal] => Some(polarity(*literal)),
-                _ => Some(Polarity::Positive),
-            },
-            reset: self.reset.as_ref().map(|(value, condition)| ResetDemand {
-                is_asynchronous,
-                polarity: single(condition),
-                value: *value,
-            }),
-            starts_high: self.starts_high,
+fn read_register<'m>(
+    rewriter: &Rewriter<'m>,
+    muxes: &Muxes<'m>,
+    operation: Operation<'m>,
+    register: &Register<'m>,
+) -> Result<StorageWord<'m>, PassFailure> {
+    let api = rewriter.api();
+    let word = operation.results()[0];
+    let width = word.width(api);
+    let name = register.name.filter(|name| !name.is_empty());
+    let name = name.unwrap_or("register");
+    let preset = register.preset.as_ref().map(|preset| preset.value());
+    let literal = |signal| Literal::of(api, Bit::of(api, signal, 0), true);
+    let clock = literal(register.clock);
+    let enable = register.enable.map(literal);
+    let mut selected = None;
+    let mut bits = Vec::new();
+    for index in 0..width {
+        let mut next = register.next;
+        let mut enable = Vec::from_iter(enable.map(Clause::from));
+        let mut reset = None;
+        let mut is_asynchronous = false;
+        if let Some(source) = register.reset {
+            let condition = vec![vec![literal(source.signal).into()]];
+            match (source.kind, Bit::of(api, source.value, index).constant()) {
+                (kind, Some(value)) => {
+                    is_asynchronous = kind == ResetKind::Asynchronous;
+                    reset = Some((value, condition));
+                }
+                (ResetKind::Synchronous, None) => {
+                    enable.clear();
+                    next = *selected.get_or_insert_with(|| {
+                        let otherwise = match register.enable {
+                            Some(enable) => rewriter.mux(enable, register.next, word),
+                            None => register.next,
+                        };
+                        rewriter.mux(source.signal, source.value, otherwise)
+                    });
+                }
+                (ResetKind::Asynchronous, None) => {
+                    let register = name.to_owned();
+                    return Err(PassFailure::AsynchronousLoad { register });
+                }
+            }
         }
+        let held = Bit::Signal { value: word, index };
+        let mut pins = Pins {
+            reset,
+            enable,
+            data: Data::Bit(Bit::of(api, next, index)),
+        };
+        muxes.absorb(&mut pins, held, !is_asynchronous);
+        bits.push(Storage {
+            name: bit_name(name, index, width),
+            held,
+            pins: StoragePins {
+                clock: Some(clock),
+                reset: pins.reset,
+                is_asynchronous,
+                enable: pins.enable,
+                data: pins.data,
+                start: preset.as_ref().map(|preset| preset.bit(index.into())),
+            },
+        });
+    }
+    Ok(StorageWord {
+        operation,
+        name: name.to_owned(),
+        bits,
+    })
+}
+
+fn read_latch<'m>(latch: Operation<'m>, name: &str) -> StorageWord<'m> {
+    let api = latch.api;
+    let &[enable, data] = latch.operands().as_slice() else {
+        unreachable!("a latch has an enable and data")
+    };
+    let word = latch.results()[0];
+    let enable = Literal::of(api, Bit::of(api, enable, 0), true);
+    let bits = Bit::all(api, data).zip(0..).map(|(data, index)| Storage {
+        name: bit_name(name, index, word.width(api)),
+        held: Bit::Signal { value: word, index },
+        pins: StoragePins {
+            clock: None,
+            reset: None,
+            is_asynchronous: false,
+            enable: vec![enable.into()],
+            data: Data::Bit(data),
+            start: None,
+        },
+    });
+    StorageWord {
+        operation: latch,
+        name: name.to_owned(),
+        bits: bits.collect(),
     }
 }
 
@@ -350,13 +384,13 @@ fn either<'m>(left: Condition<'m>, right: &Condition<'m>) -> Condition<'m> {
     products
 }
 
-/// The part of a condition next to `literals`, if all of its products contain them.
-fn without<'m>(condition: &Condition<'m>, literals: &[Literal<'m>]) -> Option<Condition<'m>> {
+/// The part of a condition next to `clauses`, if all of its products contain them.
+fn without<'m>(condition: &Condition<'m>, clauses: &[Clause<'m>]) -> Option<Condition<'m>> {
     let products = condition.iter().map(|product| {
-        let contains_all = literals.iter().all(|literal| product.contains(literal));
+        let contains_all = clauses.iter().all(|clause| product.contains(clause));
         contains_all.then(|| {
-            let rest = product.iter().filter(|literal| !literals.contains(literal));
-            rest.copied().collect()
+            let rest = product.iter().filter(|clause| !clauses.contains(clause));
+            rest.cloned().collect()
         })
     });
     products.collect()

@@ -10,7 +10,7 @@ pub(super) enum Demand {
         clock: Polarity,
         enable: Option<Polarity>,
         reset: Option<ResetDemand>,
-        starts_high: bool,
+        start: Option<bool>,
     },
     Latch {
         enable: Polarity,
@@ -27,18 +27,20 @@ pub(super) struct ResetDemand {
 impl fmt::Display for Demand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::FlipFlop {
-                reset, starts_high, ..
-            } => {
-                formatter.write_str("a flip-flop with ")?;
-                if let Some(reset) = reset {
+            Self::FlipFlop { reset, start, .. } => {
+                let reset = reset.map(|reset| {
                     let kind = match reset.is_asynchronous {
                         true => "an asynchronous",
                         false => "a synchronous",
                     };
-                    write!(formatter, "{kind} reset to {} and ", u8::from(reset.value))?;
+                    format!("{kind} reset to {}", u8::from(reset.value))
+                });
+                let start = start.map(|start| format!("the initial value {}", u8::from(start)));
+                let properties: Vec<_> = reset.into_iter().chain(start).collect();
+                match properties.is_empty() {
+                    true => formatter.write_str("a flip-flop"),
+                    false => write!(formatter, "a flip-flop with {}", properties.join(" and ")),
                 }
-                write!(formatter, "the initial value {}", u8::from(starts_high))
             }
             Self::Latch { .. } => formatter.write_str("a latch"),
         }
@@ -51,6 +53,8 @@ pub(super) struct Plan {
     pub(super) kind: RegisterType,
     /// The cell holds the complement of the bit.
     pub(super) is_inverted: bool,
+    /// The value of the cell before the first clock edge.
+    pub(super) starts_high: bool,
     /// A mux in front of the data reloads the bit while the enable is inactive.
     pub(super) holds_in_logic: bool,
     /// A gate in front of the data loads the value of the synchronous reset.
@@ -80,7 +84,7 @@ fn plan(register: &LegalRegister, demand: Demand, is_inverted: bool) -> Option<(
                 clock,
                 enable,
                 reset,
-                starts_high,
+                start,
             },
             RegisterType::FlipFlop {
                 clock: clock_pin,
@@ -88,13 +92,12 @@ fn plan(register: &LegalRegister, demand: Demand, is_inverted: bool) -> Option<(
                 reset: reset_pin,
             },
         ) => {
-            let starts_right = match starts_high != is_inverted {
-                true => register.starts_high,
-                false => register.starts_low,
-            };
-            if !starts_right {
-                return None;
-            }
+            let mut starts = [(false, register.starts_low), (true, register.starts_high)]
+                .into_iter()
+                .filter(|(starts_high, is_legal)| {
+                    *is_legal && start.is_none_or(|start| (start != is_inverted) == *starts_high)
+                });
+            let (starts_high, _) = starts.next()?;
             let resets_in_logic = match (reset, reset_pin) {
                 (Some(reset), Some(pin)) if meets(reset, pin, is_inverted) => false,
                 (Some(reset), _) if reset.is_asynchronous => return None,
@@ -124,6 +127,7 @@ fn plan(register: &LegalRegister, demand: Demand, is_inverted: bool) -> Option<(
             let plan = Plan {
                 kind: register.kind,
                 is_inverted,
+                starts_high,
                 holds_in_logic,
                 resets_in_logic,
             };
@@ -146,6 +150,7 @@ fn plan(register: &LegalRegister, demand: Demand, is_inverted: bool) -> Option<(
             let plan = Plan {
                 kind: register.kind,
                 is_inverted,
+                starts_high: false,
                 holds_in_logic: false,
                 resets_in_logic: false,
             };

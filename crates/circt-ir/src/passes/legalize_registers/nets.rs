@@ -2,21 +2,19 @@ use std::collections::HashMap;
 
 use num_bigint::BigUint;
 
-use super::pins::Literal;
+use super::pins::{Clause, Condition, Data, Literal};
 use crate::operation::Value;
 use crate::register_type::Polarity;
 use crate::rewrite::Rewriter;
 use crate::wiring::Bit;
-
-/// The products of literals that each fulfil a condition.
-pub(super) type Condition<'m> = Vec<Vec<Literal<'m>>>;
 
 /// The single-bit values that the pins of one module use, each made once.
 #[derive(Default)]
 pub(super) struct Nets<'m> {
     bits: HashMap<Bit<'m>, Value<'m>>,
     inverters: HashMap<Value<'m>, Value<'m>>,
-    products: HashMap<Vec<Literal<'m>>, Value<'m>>,
+    clauses: HashMap<Clause<'m>, Value<'m>>,
+    products: HashMap<Vec<Clause<'m>>, Value<'m>>,
     sums: HashMap<Condition<'m>, Value<'m>>,
 }
 
@@ -44,20 +42,48 @@ impl<'m> Nets<'m> {
         }
     }
 
-    fn all_of(&mut self, rewriter: &Rewriter<'m>, literals: &[Literal<'m>]) -> Value<'m> {
-        if let Some(value) = self.products.get(literals) {
+    pub(super) fn data(&mut self, rewriter: &Rewriter<'m>, data: &Data<'m>) -> Value<'m> {
+        match data {
+            Data::Bit(bit) => self.bit(rewriter, *bit),
+            Data::Mux { select, high, low } => {
+                let [high, low] = [high, low].map(|arm| self.data(rewriter, arm));
+                let (when_true, when_false) = match select.active {
+                    true => (high, low),
+                    false => (low, high),
+                };
+                rewriter.mux(self.bit(rewriter, select.bit), when_true, when_false)
+            }
+        }
+    }
+
+    fn clause(&mut self, rewriter: &Rewriter<'m>, clause: &Clause<'m>) -> Value<'m> {
+        if let Some(value) = self.clauses.get(clause) {
             return *value;
         }
-        let nets = literals
-            .iter()
-            .map(|literal| self.literal(rewriter, *literal));
+        let literals = clause.0.iter();
+        let nets = literals.map(|literal| self.literal(rewriter, *literal));
+        let nets: Vec<_> = nets.collect();
+        let value = match nets.as_slice() {
+            [] => self.bit(rewriter, Bit::Constant(false)),
+            [net] => *net,
+            nets => rewriter.or(nets),
+        };
+        self.clauses.insert(clause.clone(), value);
+        value
+    }
+
+    fn all_of(&mut self, rewriter: &Rewriter<'m>, clauses: &[Clause<'m>]) -> Value<'m> {
+        if let Some(value) = self.products.get(clauses) {
+            return *value;
+        }
+        let nets = clauses.iter().map(|clause| self.clause(rewriter, clause));
         let nets: Vec<_> = nets.collect();
         let value = match nets.as_slice() {
             [] => self.bit(rewriter, Bit::Constant(true)),
             [net] => *net,
             nets => rewriter.and(nets),
         };
-        self.products.insert(literals.to_vec(), value);
+        self.products.insert(clauses.to_vec(), value);
         value
     }
 
@@ -68,10 +94,8 @@ impl<'m> Nets<'m> {
         condition: &Condition<'m>,
         polarity: Polarity,
     ) -> Value<'m> {
-        if let ([literals], false) = (condition.as_slice(), polarity.is_positive()) {
-            if let [literal] = literals.as_slice() {
-                return self.literal(rewriter, literal.negated());
-            }
+        if let (Some(literal), Polarity::Negative) = (single_literal(condition), polarity) {
+            return self.literal(rewriter, literal.negated());
         }
         let holds = self.any_of(rewriter, condition);
         match polarity {
@@ -86,7 +110,7 @@ impl<'m> Nets<'m> {
         }
         let nets = products
             .iter()
-            .map(|literals| self.all_of(rewriter, literals));
+            .map(|clauses| self.all_of(rewriter, clauses));
         let nets: Vec<_> = nets.collect();
         let value = match nets.as_slice() {
             [] => self.bit(rewriter, Bit::Constant(false)),
@@ -95,5 +119,19 @@ impl<'m> Nets<'m> {
         };
         self.sums.insert(products.clone(), value);
         value
+    }
+}
+
+/// The literal that a condition consists of.
+pub(super) fn single_literal<'m>(condition: &[Vec<Clause<'m>>]) -> Option<Literal<'m>> {
+    let [product] = condition else {
+        return None;
+    };
+    let [Clause(literals)] = product.as_slice() else {
+        return None;
+    };
+    match literals.as_slice() {
+        [literal] => Some(*literal),
+        _ => None,
     }
 }

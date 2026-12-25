@@ -10,10 +10,6 @@ pub(crate) enum Polarity {
 impl Polarity {
     const ALL: [Self; 2] = [Self::Positive, Self::Negative];
 
-    pub(crate) fn is_positive(self) -> bool {
-        self == Self::Positive
-    }
-
     fn letter(self) -> char {
         match self {
             Self::Negative => 'N',

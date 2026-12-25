@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use crate::ffi::Api;
-use crate::view::OpKind;
+use crate::view::{HwModule, OpKind};
 use crate::wiring::Bit;
 
 /// The condition that a net has the level `active`.
@@ -46,95 +48,194 @@ impl<'m> Literal<'m> {
     }
 }
 
-/// What the pins of a flip-flop do to one bit. The reset outranks the enable.
-pub(super) struct Pins<'m> {
-    /// The value of the reset, and the products of literals that each activate it.
-    pub(super) reset: Option<(bool, Vec<Vec<Literal<'m>>>)>,
-    /// The bit loads `data` if all of the literals hold.
-    pub(super) enable: Vec<Literal<'m>>,
-    pub(super) data: Bit<'m>,
+/// Holds if one of its literals does.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Clause<'m>(pub(super) Vec<Literal<'m>>);
+
+impl<'m> From<Literal<'m>> for Clause<'m> {
+    fn from(literal: Literal<'m>) -> Self {
+        Self(vec![literal])
+    }
 }
 
-impl Default for Pins<'_> {
-    fn default() -> Self {
-        Self {
-            reset: None,
-            enable: Vec::new(),
-            data: Bit::Constant(false),
+/// The products of clauses that each fulfil a condition.
+pub(super) type Condition<'m> = Vec<Vec<Clause<'m>>>;
+
+/// The data of one bit, with the muxes that remain in front of it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Data<'m> {
+    Bit(Bit<'m>),
+    Mux {
+        select: Literal<'m>,
+        high: Box<Data<'m>>,
+        low: Box<Data<'m>>,
+    },
+}
+
+impl Data<'_> {
+    fn constant(&self) -> Option<bool> {
+        match self {
+            Self::Bit(bit) => bit.constant(),
+            Self::Mux { .. } => None,
         }
     }
 }
 
-impl<'m> Pins<'m> {
-    /// Takes in the muxes in front of `next`, the outermost one first. A constant
+/// What the pins of a flip-flop do to one bit. The reset outranks the enable.
+pub(super) struct Pins<'m> {
+    /// The value of the reset, and the condition that activates it.
+    pub(super) reset: Option<(bool, Condition<'m>)>,
+    /// The bit loads `data` if all of the clauses hold.
+    pub(super) enable: Vec<Clause<'m>>,
+    pub(super) data: Data<'m>,
+}
+
+/// The muxes of a module.
+pub(super) struct Muxes<'m> {
+    api: &'static Api,
+    readers: HashMap<Bit<'m>, usize>,
+}
+
+impl<'m> Muxes<'m> {
+    pub(super) fn of(module: HwModule<'m>) -> Self {
+        let api = module.operation().api;
+        let mut readers = HashMap::new();
+        for operation in module.operation().body() {
+            if !Bit::is_wiring(operation) {
+                let operands = operation.operands().into_iter();
+                for bit in operands.flat_map(|operand| Bit::all(api, operand)) {
+                    *readers.entry(bit).or_default() += 1;
+                }
+            }
+        }
+        Self { api, readers }
+    }
+
+    /// Takes in the muxes in front of the data, the outermost one first. A constant
     /// that an outer mux can hold back resets the bit only while it is enabled.
-    pub(super) fn absorb(
-        &mut self,
-        api: &'static Api,
-        next: Bit<'m>,
-        held: Bit<'m>,
-        can_reset: bool,
-    ) {
-        self.data = next;
+    pub(super) fn absorb(&self, pins: &mut Pins<'m>, held: Bit<'m>, can_reset: bool) {
+        let held = Data::Bit(held);
         loop {
-            if self.data == held {
-                self.data = Bit::Constant(false);
-                self.enable = vec![Literal {
-                    bit: Bit::Constant(false),
-                    active: true,
-                }];
+            if pins.data == held {
+                pins.data = Data::Bit(Bit::Constant(false));
+                pins.enable = vec![Clause(Vec::new())];
                 return;
             }
-            let Some((select, [high, low])) = mux(api, self.data) else {
+            let Some((select, [high, low])) = self.arms(&pins.data) else {
                 return;
             };
             if high == low {
-                self.data = high;
+                pins.data = high;
                 continue;
             }
             if let Bit::Constant(constant) = select.bit {
-                self.data = if constant == select.active { high } else { low };
+                pins.data = if constant == select.active { high } else { low };
                 continue;
             }
             if high.constant().is_some() && low.constant().is_some() {
                 return;
             }
-            let arms = [(select, high, low), (select.negated(), low, high)];
-            let resets_to = |bit: Bit<'_>| {
-                let value = bit.constant().filter(|_| can_reset)?;
-                let known = self.reset.as_ref().map(|(known, _)| *known);
+            let arms = [(select, &high, &low), (select.negated(), &low, &high)];
+            let resets_to = |data: &Data<'m>| {
+                let value = data.constant().filter(|_| can_reset)?;
+                let known = pins.reset.as_ref().map(|(known, _)| *known);
                 (known.unwrap_or(value) == value).then_some(value)
             };
             let reset = arms
                 .iter()
-                .find_map(|(when, arm, other)| Some((*when, resets_to(*arm)?, *other)));
+                .find_map(|(when, arm, other)| Some((*when, resets_to(arm)?, *other)));
             if let Some((when, value, other)) = reset {
-                let products = &mut self.reset.get_or_insert((value, Vec::new())).1;
-                products.push([self.enable.as_slice(), &[when]].concat());
-                self.data = other;
+                let products = &mut pins.reset.get_or_insert((value, Vec::new())).1;
+                products.push([pins.enable.as_slice(), &[when.into()]].concat());
+                pins.data = other.clone();
                 continue;
             }
-            let Some((when, _, other)) = arms.into_iter().find(|(_, arm, _)| *arm == held) else {
+            if let Some((when, _, other)) = arms.into_iter().find(|(_, arm, _)| **arm == held) {
+                pins.enable.push(when.negated().into());
+                pins.data = other.clone();
+                continue;
+            }
+            let known = pins.enable.len();
+            let data = self.without_holds(&pins.data, &held, &mut Vec::new(), &mut pins.enable);
+            if pins.enable.len() == known {
                 return;
-            };
-            self.enable.push(when.negated());
-            self.data = other;
+            }
+            pins.data = data.unwrap_or(Data::Bit(Bit::Constant(false)));
         }
     }
-}
 
-/// The select of the mux that makes `bit`, and the arms for a high and a low select.
-fn mux<'m>(api: &'static Api, bit: Bit<'m>) -> Option<(Literal<'m>, [Bit<'m>; 2])> {
-    let Bit::Signal { value, index } = bit else {
-        return None;
-    };
-    let operation = value.defining_operation(api)?;
-    if OpKind::read(operation)? != OpKind::Mux {
-        return None;
+    /// The data without the arms that hold the bit, or `None` if every arm does. Each
+    /// such arm adds a clause that says when the data does not come from there. A mux
+    /// that something else reads as well stays whole.
+    fn without_holds(
+        &self,
+        data: &Data<'m>,
+        held: &Data<'m>,
+        path: &mut Vec<Literal<'m>>,
+        loads: &mut Vec<Clause<'m>>,
+    ) -> Option<Data<'m>> {
+        if data == held {
+            let leaves = path.iter().map(|literal| literal.negated());
+            loads.push(Clause(leaves.collect()));
+            return None;
+        }
+        let whole = || Some(data.clone());
+        if matches!(data, Data::Bit(bit) if self.readers.get(bit) != Some(&1)) {
+            return whole();
+        }
+        let Some((select, [high, low])) = self.arms(data) else {
+            return whole();
+        };
+        let decided = match select.bit {
+            Bit::Constant(constant) => Some(constant == select.active),
+            _ => path
+                .iter()
+                .find(|literal| literal.bit == select.bit)
+                .map(|literal| literal.active == select.active),
+        };
+        if let Some(is_high) = decided {
+            let arm = if is_high { &high } else { &low };
+            return self.without_holds(arm, held, path, loads);
+        }
+        let mut arm = |when, arm| {
+            path.push(when);
+            let arm = self.without_holds(arm, held, path, loads);
+            path.pop();
+            arm
+        };
+        match (arm(select, &high), arm(select.negated(), &low)) {
+            (Some(new_high), Some(new_low)) if new_high == high && new_low == low => whole(),
+            (Some(high), Some(low)) => Some(Data::Mux {
+                select,
+                high: Box::new(high),
+                low: Box::new(low),
+            }),
+            (high, low) => high.or(low),
+        }
     }
-    let &[select, high, low] = operation.operands().as_slice() else {
-        unreachable!("a verified mux has three operands")
-    };
-    let select = Literal::of(api, Bit::of(api, select, 0), true);
-    Some((select, [high, low].map(|arm| Bit::of(api, arm, index))))
+
+    /// The select of the mux that makes the data, and the arms for a high and a low
+    /// select.
+    fn arms(&self, data: &Data<'m>) -> Option<(Literal<'m>, [Data<'m>; 2])> {
+        let api = self.api;
+        let (value, index) = match data {
+            Data::Mux { select, high, low } => {
+                return Some((*select, [high.as_ref().clone(), low.as_ref().clone()]));
+            }
+            Data::Bit(Bit::Constant(_)) => return None,
+            Data::Bit(Bit::Signal { value, index }) => (*value, *index),
+        };
+        let operation = value.defining_operation(api)?;
+        if OpKind::read(operation)? != OpKind::Mux {
+            return None;
+        }
+        let &[select, high, low] = operation.operands().as_slice() else {
+            unreachable!("a verified mux has three operands")
+        };
+        let select = Literal::of(api, Bit::of(api, select, 0), true);
+        Some((
+            select,
+            [high, low].map(|arm| Data::Bit(Bit::of(api, arm, index))),
+        ))
+    }
 }
