@@ -100,6 +100,14 @@ pub struct Constant {
 }
 
 impl Constant {
+    /// `value` in `width` bits, which hold it.
+    pub(crate) fn new(width: u32, value: &BigUint) -> Self {
+        assert!(value.bits() <= width.into());
+        let mut words = value.to_u64_digits();
+        words.resize(width.div_ceil(64).max(1) as usize, 0);
+        Self { width, words }
+    }
+
     pub(crate) fn value(&self) -> BigUint {
         let bytes: Vec<_> = self
             .words
