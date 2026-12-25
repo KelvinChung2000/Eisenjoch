@@ -74,6 +74,9 @@ pub struct AnnealCfg {
     /// Softassign updates at one `beta`, ended early once the mean row L1 change falls below `inner_tolerance`.
     pub inner_max: usize,
     pub inner_tolerance: f64,
+    /// First zone level, 0 the coarsest, whose updates stop at the least free energy along their
+    /// step (Evans 1976). `None` takes every full step.
+    pub line_search_from: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +123,7 @@ impl Default for LandUseCfg {
                 self_amplification: 0.0,
                 inner_max: 8,
                 inner_tolerance: 0.01,
+                line_search_from: None,
             },
             sinkhorn: SinkhornCfg {
                 max_sweeps: 5000,
@@ -140,17 +144,20 @@ where
 }
 
 impl LandUseCfg {
-    /// `EISENJOCH_LU_INNER`, `EISENJOCH_LU_SELF_AMP`, `EISENJOCH_LU_GROWTH`, `EISENJOCH_LU_COST_Y`,
-    /// `EISENJOCH_LU_GAMMA_START`, `EISENJOCH_LU_ZONE` (both sides of the first zone level) and
-    /// `EISENJOCH_LU_FINEST` override the matching fields; `EISENJOCH_LU_CRIT_EXP` overrides the
-    /// timing exponent and panics when no timing term is set.
+    /// Each `EISENJOCH_LU_*` variable overrides the field it is assigned to. `EISENJOCH_LU_ZONE` sets
+    /// both sides of the first zone level, and `EISENJOCH_LU_LINE` counts zone levels from 1, with 0
+    /// for no line search. `EISENJOCH_LU_CRIT_EXP` panics when no timing term is set.
     pub fn apply_env_overrides(&mut self) {
         override_from_env("EISENJOCH_LU_INNER", &mut self.anneal.inner_max);
+        override_from_env("EISENJOCH_LU_STEP", &mut self.anneal.step);
         override_from_env("EISENJOCH_LU_SELF_AMP", &mut self.anneal.self_amplification);
         override_from_env("EISENJOCH_LU_GROWTH", &mut self.anneal.gamma_growth);
         override_from_env("EISENJOCH_LU_COST_Y", &mut self.cost_y);
         override_from_env("EISENJOCH_LU_GAMMA_START", &mut self.anneal.gamma_start);
         override_from_env("EISENJOCH_LU_FINEST", &mut self.finest_zone);
+        if let Some(v) = crate::env::var::<usize>("EISENJOCH_LU_LINE") {
+            self.anneal.line_search_from = v.checked_sub(1);
+        }
         if let Some(v) = crate::env::var("EISENJOCH_LU_ZONE") {
             (self.zone_w, self.zone_h) = (v, v);
         }
