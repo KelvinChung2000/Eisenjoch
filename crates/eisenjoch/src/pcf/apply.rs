@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::Hash;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
@@ -140,7 +141,10 @@ pub fn apply(ctx: &mut Context, commands: &[Located]) -> Result<Vec<Applied>, Ap
     if uarch != fabulous::UARCH {
         return Err(ApplyError::Uarch(uarch.to_owned()));
     }
-    let mut claims = Claims::default();
+    let mut claims = Claims {
+        bels: Taken::new(Element::Bel),
+        wires: Taken::new(Element::Wire),
+    };
     commands
         .iter()
         .map(|located| {
@@ -158,22 +162,63 @@ struct Claim {
     line: usize,
 }
 
-/// The BELs and plug wires earlier lines took, which a later line may neither take nor prohibit.
-#[derive(Debug, Default)]
-struct Claims {
-    bels: FxHashMap<BelId, Claim>,
-    wires: FxHashMap<WireId, Claim>,
+/// The BELs or plug wires that earlier lines took. A later line may neither take nor prohibit them.
+#[derive(Debug)]
+struct Taken<T> {
+    kind: Element,
+    claims: FxHashMap<T, Claim>,
 }
 
-impl Claim {
-    fn taken(&self, kind: Element, name: String) -> ApplyFault {
-        ApplyFault::Taken {
+impl<T: Copy + Eq + Hash> Taken<T> {
+    fn new(kind: Element) -> Self {
+        Self {
             kind,
-            name,
-            holder: self.holder.clone(),
-            line: self.line,
+            claims: FxHashMap::default(),
         }
     }
+
+    fn fault(&self, claim: &Claim, name: String) -> ApplyFault {
+        ApplyFault::Taken {
+            kind: self.kind,
+            name,
+            holder: claim.holder.clone(),
+            line: claim.line,
+        }
+    }
+
+    fn take(
+        &mut self,
+        element: T,
+        name: &str,
+        prohibited: bool,
+        claim: Claim,
+    ) -> Result<(), ApplyFault> {
+        if prohibited {
+            return Err(ApplyFault::Prohibited {
+                kind: self.kind,
+                name: name.to_owned(),
+            });
+        }
+        if let Some(earlier) = self.claims.get(&element) {
+            return Err(self.fault(earlier, name.to_owned()));
+        }
+        self.claims.insert(element, claim);
+        Ok(())
+    }
+
+    fn expect_free(&self, elements: &[T], name_of: impl Fn(T) -> String) -> Result<(), ApplyFault> {
+        for &element in elements {
+            if let Some(claim) = self.claims.get(&element) {
+                return Err(self.fault(claim, name_of(element)));
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Claims {
+    bels: Taken<BelId>,
+    wires: Taken<WireId>,
 }
 
 fn apply_one(
@@ -219,15 +264,19 @@ fn apply_one(
                 mhz: *mhz,
             })
         }
-        Command::ProhibitBel(pattern) => prohibit_bels(ctx, pattern, claims),
-        Command::ProhibitWire(pattern) => {
-            let nodes = matching_nodes(ctx, pattern)?;
-            if let Some((node, claim)) = nodes
-                .iter()
-                .find_map(|node| Some((node, claims.wires.get(node)?)))
-            {
-                return Err(claim.taken(Element::Wire, wire_name(ctx, *node)));
+        Command::ProhibitBel(pattern) => {
+            let bels = matching(Element::Bel, pattern, matching_bels(ctx, pattern))?;
+            claims.bels.expect_free(&bels, |bel| bel_name(ctx, bel))?;
+            for &bel in &bels {
+                ctx.prohibit_bel(bel);
             }
+            Ok(prohibited(Element::Bel, pattern, bels.len()))
+        }
+        Command::ProhibitWire(pattern) => {
+            let nodes = matching(Element::Wire, pattern, matching_nodes(ctx, pattern))?;
+            claims
+                .wires
+                .expect_free(&nodes, |node| wire_name(ctx, node))?;
             for &node in &nodes {
                 ctx.prohibit_wire(node);
             }
@@ -290,22 +339,13 @@ fn constrain(
 ) -> Result<Applied, ApplyFault> {
     unconstrained(ctx, cell)?;
     let cell_name = ctx.cell(cell).name().to_owned();
-    if ctx.is_bel_prohibited(bel) {
-        return Err(ApplyFault::Prohibited {
-            kind: Element::Bel,
-            name: bel_label.to_owned(),
-        });
-    }
-    if let Some(claim) = claims.bels.get(&bel) {
-        return Err(claim.taken(Element::Bel, bel_label.to_owned()));
-    }
-    claims.bels.insert(
-        bel,
-        Claim {
-            holder: cell_name.clone(),
-            line,
-        },
-    );
+    let claim = Claim {
+        holder: cell_name.clone(),
+        line,
+    };
+    claims
+        .bels
+        .take(bel, bel_label, ctx.is_bel_prohibited(bel), claim)?;
     let bel_attr = ctx.id("BEL");
     let chipdb = ctx.chipdb();
     let attribute = format!("{}.{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel));
@@ -316,31 +356,6 @@ fn constrain(
         cell: cell_name,
         bel: bel_label.to_owned(),
     })
-}
-
-fn prohibit_bels(
-    ctx: &mut Context,
-    pattern: &NamePattern,
-    claims: &Claims,
-) -> Result<Applied, ApplyFault> {
-    let matched = matching(
-        Element::Bel,
-        pattern,
-        ctx.chipdb()
-            .bels()
-            .filter(|&bel| pattern.matches(&bel_name(ctx, bel)))
-            .collect(),
-    )?;
-    if let Some((bel, claim)) = matched
-        .iter()
-        .find_map(|bel| Some((bel, claims.bels.get(bel)?)))
-    {
-        return Err(claim.taken(Element::Bel, bel_name(ctx, *bel)));
-    }
-    for &bel in &matched {
-        ctx.prohibit_bel(bel);
-    }
-    Ok(prohibited(Element::Bel, pattern, matched.len()))
 }
 
 fn matching<T>(kind: Element, pattern: &NamePattern, found: Vec<T>) -> Result<Vec<T>, ApplyFault> {
@@ -361,21 +376,22 @@ fn prohibited(kind: Element, pattern: &NamePattern, count: usize) -> Applied {
     }
 }
 
+fn matching_bels(ctx: &Context, pattern: &NamePattern) -> Vec<BelId> {
+    ctx.chipdb()
+        .bels()
+        .filter(|&bel| pattern.matches(&bel_name(ctx, bel)))
+        .collect()
+}
+
 /// Each node with a tile wire named `<tile>/<wire>` that `pattern` matches, as its canonical wire.
-fn matching_nodes(ctx: &Context, pattern: &NamePattern) -> Result<Vec<WireId>, ApplyFault> {
+fn matching_nodes(ctx: &Context, pattern: &NamePattern) -> Vec<WireId> {
     let chipdb = ctx.chipdb();
     let nodes: FxHashSet<WireId> = chipdb
         .tile_wires()
-        .filter(|&wire| {
-            pattern.matches(&format!(
-                "{}/{}",
-                chipdb.tile_name(wire.tile()),
-                chipdb.wire_name(wire)
-            ))
-        })
+        .filter(|&wire| pattern.matches(&wire_name(ctx, wire)))
         .map(|wire| chipdb.canonical_wire(wire))
         .collect();
-    matching(Element::Wire, pattern, nodes.into_iter().collect())
+    nodes.into_iter().collect()
 }
 
 fn matching_pips(ctx: &Context, pattern: &NamePattern) -> Vec<PipId> {
@@ -399,26 +415,16 @@ fn set_pseudo_plug(
     let mut port_wires: FxHashMap<IdString, WireId> = FxHashMap::default();
     for mapping in ports {
         let (port, _) = cell_port(ctx, cell, &mapping.port)?;
-        let wire = ctx
-            .chipdb()
-            .wire_by_name(&mapping.wire)
-            .map_err(|_| ApplyFault::UnknownWire(mapping.wire.clone()))?;
-        if ctx.is_wire_prohibited(wire) {
-            return Err(ApplyFault::Prohibited {
-                kind: Element::Wire,
-                name: mapping.wire.clone(),
-            });
-        }
-        if let Some(claim) = claims.wires.get(&wire) {
-            return Err(claim.taken(Element::Wire, mapping.wire.clone()));
-        }
-        claims.wires.insert(
-            wire,
-            Claim {
-                holder: name.to_owned(),
-                line,
-            },
-        );
+        let Ok(wire) = ctx.chipdb().wire_by_name(&mapping.wire) else {
+            return Err(ApplyFault::UnknownWire(mapping.wire.clone()));
+        };
+        let claim = Claim {
+            holder: name.to_owned(),
+            line,
+        };
+        claims
+            .wires
+            .take(wire, &mapping.wire, ctx.is_wire_prohibited(wire), claim)?;
         if port_wires.insert(port, wire).is_some() {
             return Err(ApplyFault::PlugPortTwice {
                 cell: name.to_owned(),
