@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-import polars as pl
+import polars as pl  # ty: ignore[import-not-found]
 
 KEY = ["net", "sink", "source_digest"]
 QUANTILES = (0.5, 0.9, 0.99)
@@ -13,9 +13,10 @@ def pass0(run: Path) -> pl.DataFrame:
         .filter(pl.col("iteration") == 0)
         .with_row_index("order")
     )
-    assert frame.select(KEY).is_duplicated().sum() == 0, (
-        f"{run}: pass-0 search key is not unique"
-    )
+    if frame.select(KEY).is_duplicated().any():
+        raise ValueError(
+            f"{run}: pass-0 search key is not unique. Profile the run again."
+        )
     return frame
 
 
