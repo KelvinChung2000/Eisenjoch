@@ -55,12 +55,8 @@ impl Pass for MapCells {
         let api = first.operation().api;
         let descriptions = self.technology.descriptions.read(api, &self.costs);
         let descriptions = descriptions.map_err(crate::Error::from)?;
-        let patterns = descriptions.iter().flat_map(|description| {
-            let shapes = 0..description.shapes.len();
-            shapes.filter_map(|shape| Pattern::new(description, shape))
-        });
-        let patterns = patterns.filter(|pattern| pattern.operator == Operator::Mul);
-        let patterns: Vec<_> = patterns.collect();
+        let mut patterns = Pattern::all(&descriptions);
+        patterns.retain(|pattern| pattern.operator() == Some(Operator::Mul));
         if patterns.is_empty() {
             return Err(PassFailure::NoMultiplier {
                 module: first.name().to_owned(),

@@ -23,23 +23,9 @@ const MAX_ITERATIONS: i64 = 1000;
 const TWO_STATE: &str = "twoState";
 const NAME_HINT: &str = "sv.namehint";
 
-const VERILOG_ATTRIBUTES: &str = "sv.attributes";
-const INIT: &str = "init";
-
 impl<'m> Operation<'m> {
     pub(crate) fn name_hint(self) -> Option<&'m str> {
         self.string(NAME_HINT)
-    }
-
-    /// The value before the first clock edge that [`Rewriter::initialised`] gives a net.
-    pub(crate) fn initial_value(self) -> Option<bool> {
-        let api = self.api;
-        self.attribute(VERILOG_ATTRIBUTES)?;
-        let mut attributes = self.elements(VERILOG_ATTRIBUTES);
-        let init = attributes.find(
-            |attribute| unsafe { (api.svSVAttributeAttrGetName)(*attribute).str() } == INIT,
-        )?;
-        Some(unsafe { (api.svSVAttributeAttrGetExpression)(init).str() } == "1'b1")
     }
 }
 
@@ -397,18 +383,6 @@ impl<'m> Rewriter<'m> {
 
     fn symbol(&self, symbol: &str) -> MlirAttribute {
         unsafe { (self.api.mlirFlatSymbolRefAttrGet)(self.context, MlirStringRef::new(symbol)) }
-    }
-
-    /// A net that has `value` before the first clock edge, as the `init` attribute of
-    /// Verilog says.
-    pub(crate) fn initialised(&self, net: Value<'m>, value: bool) -> Value<'m> {
-        let text = if value { "1'b1" } else { "1'b0" };
-        let init = unsafe {
-            let (name, text) = (MlirStringRef::new(INIT), MlirStringRef::new(text));
-            (self.api.svSVAttributeAttrGet)(self.context, name, text, false)
-        };
-        let attributes = [(VERILOG_ATTRIBUTES, self.array(&[init]))];
-        self.value("hw.wire", &[net], net.raw_type(self.api), &attributes)
     }
 
     /// # Safety

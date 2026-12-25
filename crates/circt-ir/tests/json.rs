@@ -58,7 +58,7 @@ impl Netlist {
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn mapped_design_round_trips_through_parse_json() {
-    let pipeline = "legalize-registers,map-truth-tables,techmap{map=registers},\
+    let pipeline = "legalize-registers,map-truth-tables,techmap{map=cells},\
         techmap{map=luts},canonicalize";
     let json = netlist("technologies/xc7", pipeline, DESIGN).unwrap();
     let pool = IdStringPool::new();
@@ -189,20 +189,6 @@ fn a_technology_with_logic_only_refuses_what_needs_a_block(
     }
 }
 
-#[test]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn initial_value_that_no_cell_takes_stays_on_the_net() {
-    let text = "hw.module @top(in %clk : !seq.clock, in %d : i1, out q : i1) {
-        %r = seq.firreg %d clock %clk preset 0 : i1
-        hw.output %r : i1
-    }";
-    let pipeline = "legalize-registers,techmap{map=registers}";
-    let json = netlist("technologies/fabulous", pipeline, text).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let nets = &json["modules"]["top"]["netnames"];
-    assert_eq!(nets["q"]["attributes"]["init"], "0");
-}
-
 #[rstest]
 #[case::port_bit_first(["q[0]", "q[0]_1"], "q[0]_2", "q[0]_1")]
 #[case::port_bit_last(["q[0]_1", "q[0]"], "q[0]_1", "q[0]_2")]
@@ -240,8 +226,8 @@ fn cell_with_the_name_of_a_port_bit_gets_a_free_name(
 #[case::generic_register(
     "legalize-registers",
     "%r = seq.firreg %d clock %c : i1",
-    "$_SDFFE_PP0P_",
-    "`techmap{map=registers}`"
+    "$flip_flop",
+    "Add a template for it to the technology"
 )]
 #[case::truth_table(
     "canonicalize",

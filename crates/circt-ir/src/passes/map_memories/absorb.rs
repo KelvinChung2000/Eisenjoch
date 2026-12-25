@@ -8,7 +8,7 @@ use super::model::{
 use crate::operation::{Operation, Value};
 use crate::passes::nets::Nets;
 use crate::passes::pins::{Clause, Condition, Data, Literal, Muxes, Pins};
-use crate::register_type::Polarity;
+use crate::polarity::Polarity;
 use crate::rewrite::Rewriter;
 use crate::view::{OpKind, Predicate, Register, ResetKind};
 use crate::wiring::Bit;

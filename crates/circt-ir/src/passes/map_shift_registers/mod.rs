@@ -13,7 +13,7 @@ use super::pins::Muxes;
 use crate::cell::{Cell, Declarations, Setting};
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
-use crate::register_type::Polarity;
+use crate::polarity::Polarity;
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::technology::shift_register::{ShiftRegister, Starts, Tap};
 use crate::technology::Technology;

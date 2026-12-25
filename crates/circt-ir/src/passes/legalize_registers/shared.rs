@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::{StoragePins, StorageWord};
+use crate::description::Trigger;
 use crate::passes::pins::{Clause, Condition, Data, Literal};
 use crate::wiring::Bit;
 
@@ -54,9 +55,7 @@ impl<'m> Shared<'m> {
         if let Some((_, condition)) = &mut pins.reset {
             self.resolve_condition(condition);
         }
-        if let Some(clock) = &mut pins.clock {
-            self.resolve_literal(clock);
-        }
+        self.resolve_literal(&mut pins.clock);
         self.resolve_data(&mut pins.data);
     }
 
@@ -102,7 +101,9 @@ impl StoragePins<'_> {
             (false, Data::Bit(Bit::Constant(value))) => Some(*value),
             (false, _) => return None,
         };
-        self.clock?;
+        if self.trigger == Trigger::Level {
+            return None;
+        }
         let reset = self.reset.as_ref().map(|(value, _)| *value);
         let mut values = [self.start, loaded, reset].into_iter().flatten();
         let value = values.next().unwrap_or_default();

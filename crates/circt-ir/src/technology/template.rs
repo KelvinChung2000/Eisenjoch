@@ -4,11 +4,9 @@ const CELL_TYPE_ATTRIBUTE: &str = "techmap_celltype";
 const ATTRIBUTES: &str = "techmap_";
 pub(crate) const REPLACE: &str = "_TECHMAP_REPLACE_";
 pub(crate) const FAIL: &str = "_TECHMAP_FAIL_";
-pub(crate) const REMOVE_INIT: &str = "_TECHMAP_REMOVEINIT_";
 const CELL_TYPE: &str = "_TECHMAP_CELLTYPE_";
 const CONSTANT_MASK: &str = "_TECHMAP_CONSTMSK_";
 const CONSTANT_VALUE: &str = "_TECHMAP_CONSTVAL_";
-const WIRE_INIT: &str = "_TECHMAP_WIREINIT_";
 
 /// A parameter that the engine sets from the surroundings of the cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,8 +15,6 @@ pub(crate) enum Special {
     /// Which bits of the port are constant.
     ConstantMask(String),
     ConstantValue(String),
-    /// The initial value of the net at the port.
-    WireInit(String),
 }
 
 /// A module of a map file that can take the place of a cell.
@@ -66,9 +62,7 @@ impl Template {
 
 /// The parameters that the engine sets, or the name that it does not know.
 fn specials(header: &ModuleHeader) -> Result<Vec<(String, Special)>, &str> {
-    let is_wire = |name: &str| {
-        name == FAIL || name.starts_with(REPLACE) || port_of(name, REMOVE_INIT).is_some()
-    };
+    let is_wire = |name: &str| name == FAIL || name.starts_with(REPLACE);
     let names = header.specials.iter().filter(|name| !is_wire(name));
     names
         .map(|name| {
@@ -103,11 +97,10 @@ impl Special {
         port(CONSTANT_MASK)
             .map(Self::ConstantMask)
             .or_else(|| port(CONSTANT_VALUE).map(Self::ConstantValue))
-            .or_else(|| port(WIRE_INIT).map(Self::WireInit))
     }
 }
 
 /// The port that a name such as `_TECHMAP_CONSTMSK_A_` refers to.
-pub(crate) fn port_of<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
+fn port_of<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
     name.strip_prefix(prefix)?.strip_suffix('_')
 }

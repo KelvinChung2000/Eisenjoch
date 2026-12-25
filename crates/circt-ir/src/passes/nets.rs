@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use super::pins::{Clause, Condition, Data, Literal};
 use crate::operation::Value;
-use crate::register_type::Polarity;
+use crate::polarity::Polarity;
 use crate::rewrite::Rewriter;
 use crate::wiring::Bit;
 

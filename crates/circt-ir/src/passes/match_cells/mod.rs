@@ -3,16 +3,17 @@ mod chains;
 mod design;
 mod draft;
 mod library;
+mod template;
 pub(super) mod term;
 mod trunk;
 
 use std::collections::{HashMap, HashSet};
 
-use chains::Chains;
 pub(super) use design::{Behind, Design, Load, Shown, Taken, ZERO};
 use design::{Computed, Levels, Want};
-use draft::{Draft, Scene};
-pub(super) use library::{Pattern, PatternId};
+use draft::{ChainSource, Draft, Scene};
+pub(super) use library::{Anchor, Pattern, PatternId};
+pub(super) use template::{PrototypeBit, Template};
 use trunk::{Climber, Trunk};
 
 use super::pins::Data;
@@ -73,13 +74,8 @@ impl<'a, 'd, 'm> Matcher<'a, 'd, 'm> {
             return true;
         }
         let pattern = &self.patterns[id.0];
-        let Pattern {
-            datapath,
-            operator,
-            anchor: root,
-            ..
-        } = *pattern;
-        let width = datapath.width(root);
+        let Anchor { node, operator } = pattern.start();
+        let width = pattern.datapath.width(node);
         let Some(Computed { shown, operands }) =
             Computed::read(self.design.api, anchor, operator, width)
         else {
@@ -93,7 +89,13 @@ impl<'a, 'd, 'm> Matcher<'a, 'd, 'm> {
         let is_claimed = |value| value == result || self.claimed.contains(&value);
         let found = climber.trunks(shown).into_iter().find_map(|group| {
             let completed = group.into_iter().filter_map(|trunk| {
-                let draft = self.complete(pattern, &trunk, &operands, &is_claimed, None)?;
+                let draft = self.complete(
+                    pattern,
+                    &trunk,
+                    &operands,
+                    &is_claimed,
+                    ChainSource::Unknown,
+                )?;
                 Some((draft, trunk))
             });
             completed.reduce(|best, next| match next.0.score() > best.0.score() {
@@ -126,7 +128,7 @@ impl<'a, 'd, 'm> Matcher<'a, 'd, 'm> {
         trunk: &Trunk<'d, 'm>,
         wants: &[Vec<Want<'m>>],
         is_claimed: &dyn Fn(Value<'m>) -> bool,
-        chains: Option<(&Chains<'m>, usize)>,
+        chain: ChainSource<'_, 'm>,
     ) -> Option<Draft<'d, 'm>> {
         let scene = Scene {
             pattern,
@@ -134,11 +136,12 @@ impl<'a, 'd, 'm> Matcher<'a, 'd, 'm> {
             known: &trunk.known,
             own: &trunk.taken,
             is_claimed,
-            chains,
+            chain,
         };
-        let operands = pattern.datapath.node(pattern.anchor).words();
+        let Anchor { node, operator } = pattern.start();
+        let operands = pattern.datapath.node(node).words();
         let draft = trunk.draft.clone();
-        draft.assign(&scene, pattern.operator, operands, wants)
+        draft.assign(&scene, operator, operands, wants)
     }
 
     /// Whether the operands of the anchor can have these bits, in this order.
@@ -153,9 +156,9 @@ impl<'a, 'd, 'm> Matcher<'a, 'd, 'm> {
             known: &HashMap::new(),
             own: &Taken::default(),
             is_claimed: &|_| true,
-            chains: None,
+            chain: ChainSource::Unknown,
         };
-        let words = pattern.datapath.node(pattern.anchor).words();
+        let words = pattern.datapath.node(pattern.start().node).words();
         let mut draft = Draft::new(pattern);
         let mut pairs = words.iter().zip(operands);
         let fits = pairs.all(|(word, operand)| {

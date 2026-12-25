@@ -6,9 +6,8 @@ use tempfile::TempDir;
 use super::CellKey;
 use crate::cell::Setting;
 use crate::netlist::{Netlist, NetlistModule, Trit};
-use crate::register_type::RegisterType;
 use crate::sv_elab;
-use crate::technology::template::{port_of, Template, FAIL, REMOVE_INIT, REPLACE};
+use crate::technology::template::{Template, FAIL, REPLACE};
 use crate::technology::{MapFile, Technology, TechnologyMap};
 use crate::{Error, VerilogSources};
 
@@ -30,19 +29,7 @@ impl Sources {
             directory: tempfile::tempdir()?,
             files: Vec::new(),
         };
-        let registers: String = RegisterType::all()
-            .map(|kind| (kind, kind.to_string()))
-            .filter(|(_, name)| map.files.iter().any(|file| file.text.contains(name)))
-            .map(|(kind, name)| {
-                let pins = kind.pins().into_iter().map(|pin| pin.name());
-                let pins: Vec<_> = pins.collect();
-                let (pins, output) = (pins.join(", "), RegisterType::OUTPUT);
-                format!(
-                    "(* blackbox *) module \\{name} (input {pins}, output {output}); endmodule\n"
-                )
-            })
-            .collect();
-        sources.add("generic.v", &format!("{GENERIC_CELLS}\n{registers}"))?;
+        sources.add("generic.v", GENERIC_CELLS)?;
         sources.add("cells.v", &technology.cells.text)?;
         for (index, file) in map.files.iter().enumerate() {
             let templates = map
@@ -159,21 +146,16 @@ pub(super) fn literal(setting: &Setting) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
     Fails,
-    /// The template takes over the initial values of the nets at these outputs.
-    Maps {
-        remove_init: Vec<String>,
-    },
+    Maps,
     /// This wire depends on an input of the cell.
     Variable(String),
 }
 
 impl Verdict {
     pub(super) fn of(module: &NetlistModule) -> Self {
-        let mut remove_init = Vec::new();
         for signal in &module.signals {
             let name = signal.name.rsplit('.').next().unwrap_or(&signal.name);
-            let port = port_of(name, REMOVE_INIT);
-            if name != FAIL && port.is_none() {
+            if name != FAIL {
                 continue;
             }
             let bits = signal.bits.iter().map(|bit| module.constant(*bit));
@@ -181,13 +163,10 @@ impl Verdict {
                 return Self::Variable(name.to_owned());
             };
             if bits.contains(&Trit::High) {
-                match port {
-                    Some(port) => remove_init.push(port.to_owned()),
-                    None => return Self::Fails,
-                }
+                return Self::Fails;
             }
         }
-        Self::Maps { remove_init }
+        Self::Maps
     }
 }
 

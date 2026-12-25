@@ -1,0 +1,35 @@
+module \$flip_flop #(
+	parameter FALLING = 0, RESET = 0, ASYNC = 0,
+	parameter _TECHMAP_CONSTMSK_EN_ = 0, _TECHMAP_CONSTVAL_EN_ = 0,
+	parameter _TECHMAP_CONSTMSK_RST_ = 0, _TECHMAP_CONSTVAL_RST_ = 0
+) (
+	input CLK, EN, RST, D,
+	output Q
+);
+	localparam HAS_EN = !(_TECHMAP_CONSTMSK_EN_ && _TECHMAP_CONSTVAL_EN_);
+	localparam HAS_RST = !(_TECHMAP_CONSTMSK_RST_ && !_TECHMAP_CONSTVAL_RST_);
+	generate
+		case ({FALLING != 0, HAS_EN != 0, HAS_RST != 0, HAS_RST && ASYNC, HAS_RST && RESET})
+			5'b00000: SB_DFF _TECHMAP_REPLACE_ (.C(CLK), .D(D), .Q(Q));
+			5'b00100: SB_DFFSR _TECHMAP_REPLACE_ (.C(CLK), .R(RST), .D(D), .Q(Q));
+			5'b00101: SB_DFFSS _TECHMAP_REPLACE_ (.C(CLK), .S(RST), .D(D), .Q(Q));
+			5'b00110: SB_DFFR _TECHMAP_REPLACE_ (.C(CLK), .R(RST), .D(D), .Q(Q));
+			5'b00111: SB_DFFS _TECHMAP_REPLACE_ (.C(CLK), .S(RST), .D(D), .Q(Q));
+			5'b01000: SB_DFFE _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .D(D), .Q(Q));
+			5'b01100: SB_DFFESR _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .R(RST), .D(D), .Q(Q));
+			5'b01101: SB_DFFESS _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .S(RST), .D(D), .Q(Q));
+			5'b01110: SB_DFFER _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .R(RST), .D(D), .Q(Q));
+			5'b01111: SB_DFFES _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .S(RST), .D(D), .Q(Q));
+			5'b10000: SB_DFFN _TECHMAP_REPLACE_ (.C(CLK), .D(D), .Q(Q));
+			5'b10100: SB_DFFNSR _TECHMAP_REPLACE_ (.C(CLK), .R(RST), .D(D), .Q(Q));
+			5'b10101: SB_DFFNSS _TECHMAP_REPLACE_ (.C(CLK), .S(RST), .D(D), .Q(Q));
+			5'b10110: SB_DFFNR _TECHMAP_REPLACE_ (.C(CLK), .R(RST), .D(D), .Q(Q));
+			5'b10111: SB_DFFNS _TECHMAP_REPLACE_ (.C(CLK), .S(RST), .D(D), .Q(Q));
+			5'b11000: SB_DFFNE _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .D(D), .Q(Q));
+			5'b11100: SB_DFFNESR _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .R(RST), .D(D), .Q(Q));
+			5'b11101: SB_DFFNESS _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .S(RST), .D(D), .Q(Q));
+			5'b11110: SB_DFFNER _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .R(RST), .D(D), .Q(Q));
+			5'b11111: SB_DFFNES _TECHMAP_REPLACE_ (.C(CLK), .E(EN), .S(RST), .D(D), .Q(Q));
+		endcase
+	endgenerate
+endmodule

@@ -386,9 +386,6 @@ c_api! {
     }
     CIRCTCAPISV {
         fn mlirGetDialectHandle__sv__() -> MlirDialectHandle;
-        fn svSVAttributeAttrGet(MlirContext, MlirStringRef, MlirStringRef, bool) -> MlirAttribute;
-        fn svSVAttributeAttrGetExpression(MlirAttribute) -> MlirStringRef;
-        fn svSVAttributeAttrGetName(MlirAttribute) -> MlirStringRef;
     }
     CIRCTCAPISynth {
         fn mlirGetDialectHandle__synth__() -> MlirDialectHandle;

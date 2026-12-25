@@ -85,21 +85,15 @@ impl fmt::Display for Remedy {
     }
 }
 
-const REGISTERS: Remedy = Remedy::Pass("techmap{map=registers}");
 const LUTS: Remedy = Remedy::Pass("techmap{map=luts}");
 const MEMORIES: Remedy = Remedy::Pass("map-memories,map-memories-to-registers");
 
 /// How to map a cell of the internal library of Yosys, or `None` for any other cell.
 fn remedy_of_cell(cell: &str) -> Option<Remedy> {
-    let generic = cell.strip_prefix('$')?;
-    let is_register = ["_DFF", "_SDFF", "_ALDFF", "_DLATCH"]
-        .iter()
-        .any(|prefix| generic.starts_with(prefix));
-    Some(match generic {
-        "lut" => LUTS,
-        _ if is_register => REGISTERS,
-        _ => Remedy::Template,
-    })
+    match cell.strip_prefix('$')? {
+        "lut" => Some(LUTS),
+        _ => Some(Remedy::Template),
+    }
 }
 
 /// How to map an op that is neither an instance nor wiring.
@@ -249,7 +243,6 @@ struct Writer<'d, 'm> {
     declarations: &'d Declarations<'m>,
     nets: HashMap<Bit<'m>, usize>,
     /// The values of the nets before the first clock edge.
-    initial: HashMap<NetBit, bool>,
     /// The names of ports, cells and nets, which RTLIL keeps in one table.
     names: UniqueNames,
     entry: ModuleEntry,
@@ -261,7 +254,6 @@ impl<'d, 'm> Writer<'d, 'm> {
             module,
             declarations,
             nets: HashMap::new(),
-            initial: HashMap::new(),
             names: UniqueNames::default(),
             entry: ModuleEntry::default(),
         }
@@ -307,11 +299,6 @@ impl<'d, 'm> Writer<'d, 'm> {
     }
 
     fn operation(&mut self, operation: Operation<'m>) -> Result<(), (String, Remedy)> {
-        if let Some(value) = operation.initial_value() {
-            let bits = self.bits(operation.results()[0]);
-            self.initial
-                .extend(bits.into_iter().map(|bit| (bit, value)));
-        }
         if Bit::is_wiring(operation) {
             return Ok(());
         }
@@ -392,26 +379,12 @@ impl<'d, 'm> Writer<'d, 'm> {
         let entries = entries.into_iter().map(|(name, bits)| {
             let entry = NetEntry {
                 hide_name: 0,
-                attributes: self.initial_values(&bits),
+                attributes: Entries::default(),
                 bits,
             };
             (name, entry)
         });
         self.entry.netnames = Entries(entries.collect());
-    }
-
-    fn initial_values(&self, bits: &[NetBit]) -> Entries<String> {
-        let values = bits.iter().rev().map(|bit| self.initial.get(bit));
-        let digits = values.map(|value| match value {
-            Some(true) => '1',
-            Some(false) => '0',
-            None => 'x',
-        });
-        let digits: String = digits.collect();
-        match digits.contains(['0', '1']) {
-            true => Entries(vec![("init".to_owned(), digits)]),
-            false => Entries::default(),
-        }
     }
 
     /// The bits of `value`, the least significant one first, as in Yosys.

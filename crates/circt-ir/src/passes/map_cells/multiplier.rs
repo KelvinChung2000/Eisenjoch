@@ -6,7 +6,7 @@ use crate::wiring::Bit;
 
 /// What the laws of products and sums need to know about a cell that multiplies.
 pub(super) struct Multiplier<'d> {
-    pub(super) area: u32,
+    pub(super) area: f64,
     pub(super) minimum: Minimum,
     pub(super) widths: Widths,
     /// The shifts to the right on the way from one cell to the next.
@@ -35,7 +35,7 @@ pub(super) struct Adder<'d> {
 
 impl Widths {
     fn of(pattern: &Pattern<'_>, design: &Design<'_>) -> Self {
-        let limit = pattern.datapath.width(pattern.anchor);
+        let limit = pattern.datapath.width(pattern.start().node);
         let widest = |signs: [bool; 2], port: usize| {
             let accepts = |width: &u32| {
                 let operand = |at| match at == port {
@@ -74,9 +74,10 @@ impl<'d> Multiplier<'d> {
     pub(super) fn of(pattern: &Pattern<'d>, design: &Design<'_>) -> Self {
         let chain = pattern.description.chain.as_ref();
         let shifts = pattern.chain_input.into_iter();
+        let minimum = pattern.description.minimum;
         Self {
             area: pattern.area(),
-            minimum: pattern.description.minimum,
+            minimum: minimum.expect("the pass checks the minimum of each cell"),
             widths: Widths::of(pattern, design),
             shifts: shifts
                 .flat_map(|port| pattern.datapath.offsets(port))

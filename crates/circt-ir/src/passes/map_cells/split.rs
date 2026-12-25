@@ -46,7 +46,7 @@ fn least<'m>(
     costs: &dyn TargetCosts,
     operands: &[Term<'m>; 2],
     width: u32,
-) -> Option<(Vec<Tile<'m>>, u64)> {
+) -> Option<(Vec<Tile<'m>>, f64)> {
     let covers = usable.iter().flat_map(|id| {
         let grid = split(&cells[id.0], *id, operands.clone(), width).unwrap_or_default();
         let others = usable.iter().copied().filter(|other| other != id);
@@ -58,10 +58,12 @@ fn least<'m>(
     let ranked = covers.map(|tiles| {
         let count = tiles.iter().filter(|tile| tile.cell.is_some()).count();
         let area = area(cells, costs, &tiles, width);
-        ((area, count), tiles)
+        (tiles, area, count)
     });
-    let ((area, _), tiles) = ranked.min_by_key(|(rank, _)| *rank)?;
-    Some((tiles, area))
+    let best = ranked.min_by(|(_, left, few), (_, right, many)| {
+        left.total_cmp(right).then_with(|| few.cmp(many))
+    });
+    best.map(|(tiles, area, _)| (tiles, area))
 }
 
 /// The tiles of a grid, where cells among `others` take those that they compute in less
@@ -75,7 +77,7 @@ fn refined<'m>(
 ) -> Vec<Tile<'m>> {
     let mut rows = grid.iter().map(|tile| tile.row + 1).max().unwrap_or(0);
     let tiles = grid.iter().flat_map(|tile| {
-        let limit = tile.cell.map(|cell| u64::from(cells[cell.0].area));
+        let limit = tile.cell.map(|cell| cells[cell.0].area);
         let kept = tile.extent().width.min(width - tile.weight);
         let better = least(cells, others, costs, &tile.operands, kept);
         let better = better.filter(|(_, area)| limit.is_none_or(|limit| *area < limit));
@@ -95,20 +97,20 @@ fn refined<'m>(
 }
 
 /// The area of the cells, and of the LUTs for the narrow tiles and for the last sum.
-fn area(cells: &[Multiplier<'_>], costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32) -> u64 {
+fn area(cells: &[Multiplier<'_>], costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32) -> f64 {
     let areas = tiles.iter().map(|tile| match tile.cell {
-        Some(cell) => u64::from(cells[cell.0].area),
+        Some(cell) => cells[cell.0].area,
         None => {
             let [left, right] = tile.extents();
             let right = Factor::Variable(right);
             let product = Product::new(left, right, width - tile.weight);
-            product.in_luts(costs).sites.0
+            product.in_luts(costs).sites.0 as f64
         }
     });
     let in_luts = tiles.iter().filter(|tile| tile.cell.is_none()).count();
     let summands = chains(cells, costs, tiles, width).len() + in_luts;
-    let adders = summands.saturating_sub(1) as u64;
-    areas.sum::<u64>() + costs.adder(width).sites.0 * adders
+    let adders = summands.saturating_sub(1) as f64;
+    areas.sum::<f64>() + costs.adder(width).sites.0 as f64 * adders
 }
 
 /// Splits a product of `width` bits into partial products for one kind of cell. Returns
@@ -316,7 +318,7 @@ mod tests {
         let widest = |signs: [bool; 2]| [24 + u32::from(signs[0]), 17 + u32::from(signs[1])];
         let signs = [false, true];
         Multiplier {
-            area: 264,
+            area: 264.0,
             minimum: Minimum {
                 operand: 2,
                 result: 9,

@@ -1,168 +1,172 @@
-use std::fmt;
+use std::fmt::{self, Write as _};
 
-use crate::register_type::{Polarity, RegisterType, ResetPin, ResetRank};
-use crate::technology::LegalRegister;
+use crate::context::Context;
+use crate::description::Trigger;
+use crate::passes::match_cells::{Pattern, PrototypeBit, Template};
 
-/// What one bit needs from its cell. A polarity is the one that needs no inverter.
+/// What one bit needs from its cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Demand {
-    FlipFlop {
-        clock: Polarity,
-        enable: Option<Polarity>,
-        reset: Option<ResetDemand>,
-        start: Option<bool>,
-    },
-    Latch {
-        enable: Polarity,
-    },
+pub(super) struct Demand {
+    pub(super) trigger: Trigger,
+    pub(super) is_clock_inverted: bool,
+    pub(super) has_enable: bool,
+    /// The reset outranks the enable.
+    pub(super) reset: Option<ResetDemand>,
+    pub(super) start: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ResetDemand {
     pub(super) is_asynchronous: bool,
-    pub(super) polarity: Polarity,
     pub(super) value: bool,
+}
+
+const fn input(input: usize) -> PrototypeBit {
+    PrototypeBit { input, index: 0 }
+}
+
+/// The inputs of the prototype, which are high while they act.
+pub(super) const CLOCK: PrototypeBit = input(0);
+pub(super) const DATA: PrototypeBit = input(1);
+pub(super) const ENABLE: PrototypeBit = input(2);
+pub(super) const RESET: PrototypeBit = input(3);
+
+/// What logic does for a cell that lacks it. The most expensive kind comes first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Logic {
+    /// The cell holds the complement of the bit.
+    pub(super) inverts: bool,
+    /// A gate in front of the data loads the value of the synchronous reset.
+    pub(super) resets: bool,
+    /// A mux in front of the data reloads the bit while the enable is inactive.
+    pub(super) holds: bool,
+    pub(super) inverts_clock: bool,
+}
+
+/// A cell of the technology, and what the logic around it adds.
+#[derive(Clone, Debug)]
+pub(super) struct Plan {
+    pub(super) cell: Template,
+    pub(super) logic: Logic,
+}
+
+impl Plan {
+    /// The plan with the least logic, or `None` if no cell can meet the demand.
+    pub(super) fn of(
+        context: &Context<'_>,
+        patterns: &[Pattern<'_>],
+        demand: Demand,
+    ) -> Option<Self> {
+        demand.logic().find_map(|logic| {
+            let text = demand.beside(logic).prototype();
+            let cell = Template::find(context, patterns, &text)?;
+            Some(Self { cell, logic })
+        })
+    }
+}
+
+impl Demand {
+    /// The kinds of logic that can help, the cheapest one first.
+    fn logic(self) -> impl Iterator<Item = Logic> {
+        let choices = (0_u32..16).map(|choice| Logic {
+            inverts: choice & 8 != 0,
+            resets: choice & 4 != 0,
+            holds: choice & 2 != 0,
+            inverts_clock: choice & 1 != 0,
+        });
+        let can_reset = self.reset.is_some_and(|reset| !reset.is_asynchronous);
+        choices.filter(move |logic| {
+            (can_reset || !logic.resets)
+                && (self.has_enable || !logic.holds)
+                && (self.trigger == Trigger::Edge || !logic.inverts)
+        })
+    }
+
+    /// What the cell has to do beside the logic.
+    fn beside(self, logic: Logic) -> Self {
+        let reset = self.reset.filter(|_| !logic.resets);
+        Self {
+            trigger: self.trigger,
+            is_clock_inverted: self.is_clock_inverted != logic.inverts_clock,
+            has_enable: self.has_enable && !logic.holds,
+            reset: reset.map(|reset| ResetDemand {
+                value: reset.value != logic.inverts,
+                ..reset
+            }),
+            start: self.start.map(|start| start != logic.inverts),
+        }
+    }
+
+    fn prototype(self) -> String {
+        let clock = match (self.is_clock_inverted, self.trigger) {
+            (true, _) => "%inverted",
+            (false, Trigger::Level) => "%clock",
+            (false, Trigger::Edge) => "%edge",
+        };
+        let mut body = String::new();
+        let storage = match self.trigger {
+            Trigger::Level => {
+                body += "%high = hw.constant true\n%inverted = comb.xor %clock, %high : i1\n";
+                format!("%q = hw.instance \"q\" @eisenjoch_latch1(en: {clock}: i1, d: %data: i1) -> (q: i1)")
+            }
+            Trigger::Edge => {
+                body += "%edge = seq.to_clock %clock\n%inverted = seq.clock_inv %edge\n";
+                let mut next = "%data";
+                if self.has_enable {
+                    body += "%loaded = comb.mux %enable, %data, %q : i1\n";
+                    next = "%loaded";
+                }
+                let mut reset = String::new();
+                if let Some(ResetDemand {
+                    is_asynchronous,
+                    value,
+                }) = self.reset
+                {
+                    writeln!(body, "%level = hw.constant {value}")
+                        .expect("a String takes any text");
+                    if is_asynchronous {
+                        reset += " reset async %reset, %level";
+                    } else {
+                        writeln!(body, "%next = comb.mux %reset, %level, {next} : i1")
+                            .expect("a String takes any text");
+                        next = "%next";
+                    }
+                }
+                let start = self
+                    .start
+                    .map_or_else(String::new, |start| format!(" preset {}", u8::from(start)));
+                format!("%q = seq.firreg {next} clock {clock}{reset}{start} : i1")
+            }
+        };
+        format!(
+            "hw.module.extern @eisenjoch_latch1(in %en : i1, in %d : i1, out q : i1)
+            hw.module @prototype(in %clock : i1, in %data : i1, in %enable : i1, in %reset : i1, out q : i1) {{
+            {body}{storage}
+            hw.output %q : i1
+            }}"
+        )
+    }
 }
 
 impl fmt::Display for Demand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::FlipFlop { reset, start, .. } => {
-                let reset = reset.map(|reset| {
-                    let kind = match reset.is_asynchronous {
-                        true => "an asynchronous",
-                        false => "a synchronous",
-                    };
-                    format!("{kind} reset to {}", u8::from(reset.value))
-                });
-                let start = start.map(|start| format!("the initial value {}", u8::from(start)));
-                let properties: Vec<_> = reset.into_iter().chain(start).collect();
-                match properties.is_empty() {
-                    true => formatter.write_str("a flip-flop"),
-                    false => write!(formatter, "a flip-flop with {}", properties.join(" and ")),
-                }
-            }
-            Self::Latch { .. } => formatter.write_str("a latch"),
+        if self.trigger == Trigger::Level {
+            return formatter.write_str("a latch");
         }
-    }
-}
-
-/// A type of the technology, and what the logic around the cell adds to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Plan {
-    pub(super) kind: RegisterType,
-    /// The cell holds the complement of the bit.
-    pub(super) is_inverted: bool,
-    /// The value of the cell before the first clock edge.
-    pub(super) starts_high: bool,
-    /// A mux in front of the data reloads the bit while the enable is inactive.
-    pub(super) holds_in_logic: bool,
-    /// A gate in front of the data loads the value of the synchronous reset.
-    pub(super) resets_in_logic: bool,
-}
-
-/// The logic that a plan adds, the most expensive kind first.
-type Cost = (bool, bool, bool, u32, u32);
-
-impl Plan {
-    /// The cheapest plan, or `None` if no type of the technology can meet the demand.
-    pub(super) fn of(legal: &[LegalRegister], demand: Demand) -> Option<Self> {
-        let plans = legal.iter().flat_map(|register| {
-            let plans = [false, true].map(|is_inverted| plan(register, demand, is_inverted));
-            plans.into_iter().flatten()
+        let reset = self.reset.map(|reset| {
+            let kind = match reset.is_asynchronous {
+                true => "an asynchronous",
+                false => "a synchronous",
+            };
+            format!("{kind} reset to {}", u8::from(reset.value))
         });
-        let best = plans.min_by_key(|(plan, cost)| (*cost, plan.kind.to_string()));
-        best.map(|(plan, _)| plan)
-    }
-}
-
-fn plan(register: &LegalRegister, demand: Demand, is_inverted: bool) -> Option<(Plan, Cost)> {
-    let differs = |wanted: Polarity, pin: Polarity| u32::from(wanted != pin);
-    match (demand, register.kind) {
-        (
-            Demand::FlipFlop {
-                clock,
-                enable,
-                reset,
-                start,
-            },
-            RegisterType::FlipFlop {
-                clock: clock_pin,
-                enable: enable_pin,
-                reset: reset_pin,
-            },
-        ) => {
-            let mut starts = [(false, register.starts_low), (true, register.starts_high)]
-                .into_iter()
-                .filter(|(starts_high, is_legal)| {
-                    *is_legal && start.is_none_or(|start| (start != is_inverted) == *starts_high)
-                });
-            let (starts_high, _) = starts.next()?;
-            let resets_in_logic = match (reset, reset_pin) {
-                (Some(reset), Some(pin)) if meets(reset, pin, is_inverted) => false,
-                (Some(reset), _) if reset.is_asynchronous => return None,
-                (Some(_), _) => true,
-                (None, _) => false,
-            };
-            let holds_in_logic = enable.is_some() && enable_pin.is_none();
-            let is_reset_used = reset.is_some() && !resets_in_logic;
-            let unused = match reset_pin {
-                Some(pin) if !is_reset_used => match pin.rank {
-                    ResetRank::Asynchronous => 4,
-                    _ => 2 + u32::from(pin.value),
-                },
-                _ => 0,
-            } + u32::from(enable.is_none() && enable_pin.is_some());
-            let inverters = differs(clock, clock_pin)
-                + match (enable, enable_pin) {
-                    (Some(wanted), Some(pin)) => differs(wanted, pin),
-                    _ => 0,
-                }
-                + match (reset, reset_pin) {
-                    (Some(reset), Some(pin)) if is_reset_used => {
-                        differs(reset.polarity, pin.polarity)
-                    }
-                    _ => 0,
-                };
-            let plan = Plan {
-                kind: register.kind,
-                is_inverted,
-                starts_high,
-                holds_in_logic,
-                resets_in_logic,
-            };
-            let cost = (
-                is_inverted,
-                resets_in_logic,
-                holds_in_logic,
-                inverters,
-                unused,
-            );
-            Some((plan, cost))
+        let start = self
+            .start
+            .map(|start| format!("the initial value {}", u8::from(start)));
+        let properties: Vec<_> = reset.into_iter().chain(start).collect();
+        match properties.is_empty() {
+            true => formatter.write_str("a flip-flop"),
+            false => write!(formatter, "a flip-flop with {}", properties.join(" and ")),
         }
-        (
-            Demand::Latch { enable },
-            RegisterType::Latch {
-                enable: enable_pin,
-                reset,
-            },
-        ) if !is_inverted => {
-            let plan = Plan {
-                kind: register.kind,
-                is_inverted,
-                starts_high: false,
-                holds_in_logic: false,
-                resets_in_logic: false,
-            };
-            let unused = reset.map_or(0, |(_, value)| 1 + u32::from(value));
-            let inverters = differs(enable, enable_pin);
-            Some((plan, (false, false, false, inverters, unused)))
-        }
-        _ => None,
     }
-}
-
-fn meets(reset: ResetDemand, pin: ResetPin, is_inverted: bool) -> bool {
-    reset.is_asynchronous == (pin.rank == ResetRank::Asynchronous)
-        && pin.value == (reset.value != is_inverted)
 }

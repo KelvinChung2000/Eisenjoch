@@ -125,10 +125,9 @@ no change in Rust. The manifest has these entries:
 | `carry_chain` | `luts_per_bit`, the LUTs that a bit of a chain takes besides those of its operands. |
 | `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
-| `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
 | `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
-| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. The `minimum` widths of an `operand` and a `result` are worth a cell. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. |
+| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. |
 | `shift_register` | Optional. The generic `cell` of a shift register, the `minimum` number of stages that is worth one, whether it has an `enable`, the initial values `starts` of its stages (`0`, `1` or `01`) and whether the `tap` is `fixed` at the last stage or `variable`. Without `starts`, no stage has a defined initial value. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
@@ -160,6 +159,11 @@ only other reader is a selection of one stage and the cell has a variable tap.
 `map-arithmetic` turns sums, differences and comparisons that are too wide for LUTs
 into the generic cells `$alu` and `$lcu`. `techmap{map=arithmetic}` maps these.
 
+`legalize-registers` fits each register bit into a described flip-flop or latch. Where no
+cell has the enable, the reset, the start value or the clock edge that the bit needs, it
+builds that from logic around the cell. A bit that no logic can help, such as one with an
+asynchronous reset that no cell has, is an error.
+
 `cover-luts` writes one truth table for each LUT and leaves a wider sum or
 comparison as it is. It counts the delays of the mapped cells from `timing`, and a
 cell without an entry has none. The delays of `fabulous` are the placeholders that
@@ -179,6 +183,9 @@ it. The two headers decide what each port and parameter is:
 | Input | Parameter | An option. It may only select, and the pass picks its value. |
 | Parameter | Parameter | The start value of registers, or a shape that the manifest lists. |
 
+A register without a start value in the description fits only bits whose start value the
+design leaves open.
+
 This cell multiplies and can hold the product in a register:
 
 ```verilog
@@ -197,7 +204,7 @@ module \$mul_12x9 (
 endmodule
 ```
 
-A description consists of registers, `+`, `-`, `*` and `?:`. The clock, the enable and
+A description consists of registers, latches, `+`, `-`, `*` and `?:`. The clock, the enable and
 the reset of a register are bits of ports. Memories stay under `memories`.
 
 ## Place and route a FABulous project

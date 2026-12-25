@@ -106,8 +106,8 @@ pub(crate) enum PassFailure {
     AsynchronousLoad { register: String },
     #[error(transparent)]
     Elaboration(Box<Error>),
-    #[error("`{register}` needs {demand}, and the technology has no register type for it. Change the reset or the initial value.")]
-    NoRegisterType { register: String, demand: String },
+    #[error("`{register}` needs {demand}, and the technology describes no cell for it. Add one to `[descriptions]` in its manifest, or change the register.")]
+    NoRegisterCell { register: String, demand: String },
     #[error("Module `{module}` has the memory `{memory}`, and the technology has no memory cells. Add `[memories]` to its manifest, or run `map-memories-to-registers` alone.")]
     NoMemories { module: String, memory: String },
     #[error("Module `{module}` has a product, and the technology describes no cell that multiplies. Add one to `[descriptions]` in its manifest, or build the product from sums in the source.")]

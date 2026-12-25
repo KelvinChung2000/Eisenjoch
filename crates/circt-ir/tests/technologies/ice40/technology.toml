@@ -16,16 +16,11 @@ luts_per_bit = 1
 [maps.arithmetic]
 files = ["arith_map.v"]
 
-[maps.registers]
-files = ["ff_map.v"]
-
-[registers]
-"$_DFF_?_" = "0"
-"$_DFFE_?P_" = "0"
-"$_DFF_?P?_" = "0"
-"$_DFFE_?P?P_" = "0"
-"$_SDFF_?P?_" = "0"
-"$_SDFFCE_?P?P_" = "0"
+[descriptions.flip_flop]
+shapes = [
+  { area = 1, parameters = { FALLING = 0 } },
+  { area = 1, parameters = { FALLING = 1 } },
+]
 
 [memories]
 libraries = ["brams.txt", "spram.txt"]

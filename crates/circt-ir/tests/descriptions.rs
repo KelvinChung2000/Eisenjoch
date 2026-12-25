@@ -152,6 +152,7 @@ fn a_faulty_map_of_a_cell_is_an_error(
     "The shapes in the manifest set different parameters"
 )]
 #[case::no_area("shapes = [{}]", "missing field `area`")]
+#[case::negative_area("shapes = [{ area = -1 }]", "gives a shape the area -1")]
 #[case::output(
     "shapes = [{ area = 1 }]
      chain = { output = \"Z\", input = \"A\", length = 2 }",
@@ -196,6 +197,14 @@ fn the_manifest_lists_the_shapes_of_a_cell(#[case] entry: &str, #[case] expected
         &with_width(MAP),
     );
     assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_cell_that_multiplies_without_a_minimum_is_an_error() {
+    let manifest = usable_manifest().replace("minimum = { operand = 2, result = 4 }", "");
+    let error = error_of(&manifest, CELL, MAP);
+    assert!(error.contains("has no `minimum` for it"), "{error}");
 }
 
 #[rstest]

@@ -21,8 +21,5 @@ macros = { LUT_SIZE = "6" }
 files = ["../../../technologies/xc7/lut_map.v"]
 macros = { LUT_WIDTH = "4" }
 
-[maps.registers]
-files = ["../../../technologies/xc7/ff_map.v"]
-
-[registers]
-"$_SDFFE_PP?P_" = "01"
+[descriptions.flip_flop]
+shapes = [{ area = 0.5 }]

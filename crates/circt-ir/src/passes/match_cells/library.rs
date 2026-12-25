@@ -28,13 +28,19 @@ pub(in crate::passes) struct Pattern<'d> {
     pub(in crate::passes) description: &'d Description,
     pub(in crate::passes) shape: usize,
     pub(in crate::passes) datapath: &'d Datapath,
-    pub(in crate::passes) anchor: NodeId,
-    pub(in crate::passes) operator: Operator,
+    /// The rarest operator, where a match starts. A cell of registers alone has none.
+    pub(in crate::passes) anchor: Option<Anchor>,
     pub(in crate::passes) chain_input: Option<PortId>,
     pub(super) consumers: Vec<Vec<Consumer>>,
     /// See [`Datapath::order`].
     pub(super) order: Vec<usize>,
     preferences: Vec<Preference>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::passes) struct Anchor {
+    pub(in crate::passes) node: NodeId,
+    pub(in crate::passes) operator: Operator,
 }
 
 /// How the result of the anchor gets to another operator.
@@ -46,10 +52,19 @@ pub(in crate::passes) struct Way<'d> {
 }
 
 impl<'d> Pattern<'d> {
-    /// Returns `None` for a cell without an operator, where no match can start.
-    pub(in crate::passes) fn new(description: &'d Description, shape: usize) -> Option<Self> {
+    /// The patterns of all shapes of the cells.
+    pub(in crate::passes) fn all(descriptions: &'d [Description]) -> Vec<Self> {
+        let patterns = descriptions.iter().flat_map(|description| {
+            let shapes = 0..description.shapes.len();
+            shapes.map(|shape| Self::new(description, shape))
+        });
+        patterns.collect()
+    }
+
+    fn new(description: &'d Description, shape: usize) -> Self {
         let datapath = &description.shapes[shape].datapath;
-        let (anchor, operator) = datapath.anchor()?;
+        let anchor = datapath.anchor();
+        let anchor = anchor.map(|(node, operator)| Anchor { node, operator });
         let chain = description.chain.as_ref();
         let chain_input = chain.and_then(|chain| datapath.input(&chain.input));
         let nodes = (0..datapath.nodes.len()).map(NodeId);
@@ -60,20 +75,27 @@ impl<'d> Pattern<'d> {
             let is_register = |at: NodeId| matches!(datapath.node(at), Node::Register(_));
             consumers.sort_by_key(|consumer| !is_register(consumer.node));
         }
-        Some(Self {
+        Self {
             description,
             shape,
             datapath,
             anchor,
-            operator,
             chain_input,
             consumers,
             order: datapath.order(),
             preferences,
-        })
+        }
     }
 
-    pub(in crate::passes) fn area(&self) -> u32 {
+    pub(in crate::passes) fn operator(&self) -> Option<Operator> {
+        self.anchor.map(|anchor| anchor.operator)
+    }
+
+    pub(in crate::passes) fn start(&self) -> Anchor {
+        self.anchor.expect("a match starts at an operator")
+    }
+
+    pub(in crate::passes) fn area(&self) -> f64 {
         self.description.shapes[self.shape].area
     }
 
@@ -86,7 +108,7 @@ impl<'d> Pattern<'d> {
 
     /// How the anchor feeds the operator `to`, if no other operator comes first.
     pub(in crate::passes) fn way_to(&self, to: NodeId) -> Option<Way<'d>> {
-        let ways = self.ways(self.anchor);
+        let ways = self.ways(self.start().node);
         let ways = ways.into_iter().filter_map(|(registers, end)| match end {
             Some(Consumer { node, position }) if node == to => Some(Way {
                 registers,

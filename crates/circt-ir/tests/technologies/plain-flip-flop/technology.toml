@@ -1,0 +1,17 @@
+cells = "../ice40/cells.v"
+luts = [
+  { area = 1, delays = [480] },
+  { area = 1, delays = [480, 480] },
+  { area = 1, delays = [480, 480, 480] },
+  { area = 1, delays = [480, 480, 480, 480] },
+]
+
+[narrow_arithmetic]
+sum = { variables = 3, with_constant = 6 }
+comparison = { variables = 8, with_constant = 64 }
+
+[carry_chain]
+luts_per_bit = 1
+
+[descriptions.flip_flop]
+shapes = [{ area = 1 }]

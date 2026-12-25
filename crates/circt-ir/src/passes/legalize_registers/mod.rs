@@ -2,28 +2,36 @@ mod plan;
 mod shared;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use plan::{Demand, Plan, ResetDemand};
+use plan::{Demand, Plan, ResetDemand, CLOCK, DATA, ENABLE, RESET};
 use shared::Shared;
 
-use super::nets::{single_literal, Nets};
+use super::match_cells::{Pattern, PrototypeBit};
+use super::nets::Nets;
 use super::pins::{Clause, Condition, Data, Literal, Muxes, Pins};
-use crate::cell::{Cell, Declarations};
+use crate::cell::Declarations;
+use crate::context::Context;
+use crate::description::operator::Operator;
+use crate::description::Trigger;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
-use crate::register_type::{Polarity, RegisterPin, RegisterType, ResetRank};
+use crate::polarity::Polarity;
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::target::TargetCosts;
 use crate::technology::Technology;
 use crate::view::{Design, HwModule, OpKind, Register, ResetKind};
 use crate::wiring::Bit;
+use crate::Circt;
 
-/// Makes a flip-flop or a latch of Yosys's internal cell library for every bit of a
-/// register or a latch, of a type and with an initial value that the technology has.
-/// The muxes that hold a bit or load a constant become its enable and its synchronous
-/// reset. Equal bits share a cell. A register without a preset starts with any value.
+/// Makes a described cell of the technology for every bit of a register or a latch. Logic
+/// does what no cell of the technology does. The muxes that hold a bit or load a constant
+/// become its enable and its synchronous reset. Equal bits share a cell. A register without
+/// a preset starts with any value.
 #[derive(Clone)]
 pub(super) struct LegalizeRegisters {
+    costs: Arc<dyn TargetCosts>,
     technology: Arc<Technology>,
 }
 
@@ -31,23 +39,36 @@ impl Pass for LegalizeRegisters {
     type Unit<'m> = Design<'m>;
 
     const NAME: &'static str = "legalize-registers";
-    const SUMMARY: &'static str = "Map registers and latches to the types that the technology has";
+    const SUMMARY: &'static str =
+        "Map registers and latches to the cells that the technology describes";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
+            costs: setup.costs(),
             technology: setup.technology()?,
         })
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
+        let api = design.operation().api;
+        let descriptions = self.technology.descriptions.read(api, &self.costs);
+        let descriptions = descriptions.map_err(crate::Error::from)?;
+        let mut patterns = Pattern::all(&descriptions);
+        patterns.retain(|pattern| matches!(pattern.operator(), None | Some(Operator::Mux)));
+        let circt = Circt { api };
+        let context = Context::new(&circt, Arc::clone(&self.costs));
+        let mut plans = Plans {
+            context: &context,
+            patterns: &patterns,
+            known: HashMap::new(),
+        };
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
                 let mut legalizer = Legalizer {
-                    technology: &self.technology,
+                    plans: &mut plans,
                     declarations: &mut declarations,
                     nets: Nets::default(),
-                    plans: HashMap::new(),
                 };
                 legalizer.legalize(module, rewriter)
             })?;
@@ -57,11 +78,33 @@ impl Pass for LegalizeRegisters {
     }
 }
 
-struct Legalizer<'t, 'd, 'm> {
-    technology: &'t Technology,
-    declarations: &'d mut Declarations<'m>,
+/// The plan for each kind of bit, made for the first bit of the kind.
+struct Plans<'t> {
+    context: &'t Context<'t>,
+    patterns: &'t [Pattern<'t>],
+    known: HashMap<Demand, Rc<Plan>>,
+}
+
+impl Plans<'_> {
+    fn of(&mut self, register: &str, demand: Demand) -> Result<Rc<Plan>, PassFailure> {
+        if let Some(plan) = self.known.get(&demand) {
+            return Ok(Rc::clone(plan));
+        }
+        let plan = Plan::of(self.context, self.patterns, demand);
+        let plan = plan.ok_or_else(|| PassFailure::NoRegisterCell {
+            register: register.to_owned(),
+            demand: demand.to_string(),
+        })?;
+        let plan = Rc::new(plan);
+        self.known.insert(demand, Rc::clone(&plan));
+        Ok(plan)
+    }
+}
+
+struct Legalizer<'a, 't, 'm> {
+    plans: &'a mut Plans<'t>,
+    declarations: &'a mut Declarations<'m>,
     nets: Nets<'m>,
-    plans: HashMap<Demand, Plan>,
 }
 
 /// One bit of a register or a latch, and what its pins do.
@@ -74,8 +117,8 @@ struct Storage<'m> {
 /// Bits with equal pins hold the same value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct StoragePins<'m> {
-    /// `None` for a latch.
-    clock: Option<Literal<'m>>,
+    trigger: Trigger,
+    clock: Literal<'m>,
     reset: Option<(bool, Condition<'m>)>,
     is_asynchronous: bool,
     enable: Vec<Clause<'m>>,
@@ -143,19 +186,6 @@ impl<'m> Legalizer<'_, '_, 'm> {
         Ok(())
     }
 
-    fn plan(&mut self, register: &str, demand: Demand) -> Result<Plan, PassFailure> {
-        if let Some(plan) = self.plans.get(&demand) {
-            return Ok(*plan);
-        }
-        let plan = Plan::of(&self.technology.registers, demand);
-        let plan = plan.ok_or_else(|| PassFailure::NoRegisterType {
-            register: register.to_owned(),
-            demand: demand.to_string(),
-        })?;
-        self.plans.insert(demand, plan);
-        Ok(plan)
-    }
-
     /// Makes the cell of one bit with the logic that its plan asks for.
     fn cell(
         &mut self,
@@ -163,7 +193,7 @@ impl<'m> Legalizer<'_, '_, 'm> {
         storage: Storage<'m>,
     ) -> Result<Value<'m>, PassFailure> {
         let Storage { name, held, pins } = storage;
-        let plan = self.plan(&name, pins.demand())?;
+        let plan = self.plans.of(&name, pins.demand())?;
         let StoragePins {
             clock,
             reset,
@@ -174,13 +204,13 @@ impl<'m> Legalizer<'_, '_, 'm> {
         let mut data = self.nets.data(rewriter, &data);
         let mut enable = vec![enable];
         let mut reset = reset;
-        if plan.holds_in_logic {
+        if plan.logic.holds {
             let select = self.nets.condition(rewriter, &enable, Polarity::Positive);
             let held = self.nets.bit(rewriter, held);
             data = rewriter.mux(select, data, held);
             enable = vec![Vec::new()];
         }
-        if plan.resets_in_logic {
+        if plan.logic.resets {
             if let Some((value, condition)) = reset.take() {
                 let level = match value {
                     true => Polarity::Positive,
@@ -194,49 +224,39 @@ impl<'m> Legalizer<'_, '_, 'm> {
                 enable = either(enable, &condition);
             }
         }
-        let mut reset = reset.map(|(_, condition)| condition);
-        if let RegisterType::FlipFlop {
-            reset: Some(pin), ..
-        } = plan.kind
-        {
-            if let (ResetRank::BelowEnable, Some(condition)) = (pin.rank, &mut reset) {
-                match without(condition, &enable[0]) {
-                    Some(ungated) => *condition = ungated,
-                    None => enable = either(enable, condition),
-                }
-            }
-        }
-        if plan.is_inverted {
+        if plan.logic.inverts {
             data = self.nets.inverted(rewriter, data);
         }
-        let pins = plan.kind.pins().into_iter().map(|pin| {
-            let net = match (pin, plan.kind.polarity(pin)) {
-                (RegisterPin::Data, _) => data,
-                (RegisterPin::Clock, polarity) => {
-                    let clock = clock.expect("only a flip-flop has a clock pin");
-                    self.nets
-                        .condition(rewriter, &vec![vec![clock.into()]], polarity)
+        let mut reset = reset.map_or_else(Condition::new, |(_, condition)| condition);
+        let mut loads = Condition::new();
+        if plan.cell.joins(&[ENABLE, RESET]) {
+            match without(&reset, &enable[0]) {
+                Some(ungated) => {
+                    reset = ungated;
+                    loads.clone_from(&enable);
                 }
-                (RegisterPin::Enable, polarity) => self.nets.condition(rewriter, &enable, polarity),
-                (RegisterPin::Reset, polarity) => {
-                    let condition = reset.take().unwrap_or_default();
-                    self.nets.condition(rewriter, &condition, polarity)
-                }
+                None => loads = either(enable.clone(), &reset),
+            }
+        }
+        let clock = Literal {
+            active: !plan.logic.inverts_clock,
+            ..clock
+        };
+        let api = rewriter.api();
+        let net =
+            |rewriter: &Rewriter<'m>, nets: &mut Nets<'m>, bits: &[PrototypeBit], polarity| {
+                let value = match bits {
+                    [DATA] => data,
+                    [CLOCK] => nets.literal(rewriter, clock),
+                    [ENABLE] => nets.condition(rewriter, &enable, polarity),
+                    [RESET] => nets.condition(rewriter, &reset, polarity),
+                    _ => nets.condition(rewriter, &loads, polarity),
+                };
+                Bit::of(api, value, 0)
             };
-            (pin.name().to_owned(), net)
-        });
-        let cell = Cell {
-            module: plan.kind.to_string(),
-            inputs: pins.collect(),
-            outputs: vec![(RegisterType::OUTPUT.to_owned(), 1)],
-            parameters: Vec::new(),
-        };
-        let output = rewriter.instance(self.declarations, &name, &cell)[0];
-        let net = match plan.kind {
-            RegisterType::FlipFlop { .. } => rewriter.initialised(output, plan.starts_high),
-            RegisterType::Latch { .. } => output,
-        };
-        Ok(match plan.is_inverted {
+        let outputs = (plan.cell).place(rewriter, self.declarations, &mut self.nets, &name, net);
+        let net = self.nets.bit(rewriter, Bit::of(api, outputs[0], 0));
+        Ok(match plan.logic.inverts {
             true => self.nets.inverted(rewriter, net),
             false => net,
         })
@@ -245,21 +265,12 @@ impl<'m> Legalizer<'_, '_, 'm> {
 
 impl StoragePins<'_> {
     fn demand(&self) -> Demand {
-        let level = |condition: &[Vec<Clause<'_>>]| {
-            single_literal(condition).map_or(Polarity::Positive, polarity)
-        };
-        let enable = std::slice::from_ref(&self.enable);
-        let Some(clock) = self.clock else {
-            return Demand::Latch {
-                enable: level(enable),
-            };
-        };
-        Demand::FlipFlop {
-            clock: polarity(clock),
-            enable: (!self.enable.is_empty()).then(|| level(enable)),
-            reset: self.reset.as_ref().map(|(value, condition)| ResetDemand {
+        Demand {
+            trigger: self.trigger,
+            is_clock_inverted: !self.clock.active,
+            has_enable: !self.enable.is_empty(),
+            reset: self.reset.as_ref().map(|(value, _)| ResetDemand {
                 is_asynchronous: self.is_asynchronous,
-                polarity: level(condition),
                 value: *value,
             }),
             start: self.start,
@@ -363,7 +374,8 @@ fn read_register<'m>(
             name: bit_name(name, index, width),
             held,
             pins: StoragePins {
-                clock: Some(clock),
+                trigger: Trigger::Edge,
+                clock,
                 reset: pins.reset,
                 is_asynchronous,
                 enable: pins.enable,
@@ -390,10 +402,11 @@ fn read_latch<'m>(latch: Operation<'m>, name: &str) -> StorageWord<'m> {
         name: bit_name(name, index, word.width(api)),
         held: Bit::Signal { value: word, index },
         pins: StoragePins {
-            clock: None,
+            trigger: Trigger::Level,
+            clock: enable,
             reset: None,
             is_asynchronous: false,
-            enable: vec![enable.into()],
+            enable: Vec::new(),
             data: Data::Bit(data),
             start: None,
         },
@@ -402,13 +415,6 @@ fn read_latch<'m>(latch: Operation<'m>, name: &str) -> StorageWord<'m> {
         operation: latch,
         name: name.to_owned(),
         bits: bits.collect(),
-    }
-}
-
-fn polarity(literal: Literal<'_>) -> Polarity {
-    match literal.active {
-        true => Polarity::Positive,
-        false => Polarity::Negative,
     }
 }
 

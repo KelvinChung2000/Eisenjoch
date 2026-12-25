@@ -23,15 +23,6 @@ files = ["cells_map.v"]
 [maps.memories]
 files = ["regfile_map.v"]
 
-[maps.registers]
-files = ["ff_map.v"]
-
-[registers]
-"$_DFF_P_" = "0"
-"$_DFFE_PP_" = "0"
-"$_SDFF_PP?_" = "0"
-"$_SDFFCE_PP?P_" = "0"
-
 [memories]
 libraries = ["ram_regfile.txt"]
 
@@ -40,6 +31,9 @@ register_bit = 1.0
 mux_bit = 0.5
 write_select = 0.5
 emulation = 2.0
+
+[descriptions.flip_flop]
+shapes = [{ area = 1 }]
 
 [descriptions.mul_add]
 shapes = [{ area = 16 }]

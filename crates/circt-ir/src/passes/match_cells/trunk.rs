@@ -59,16 +59,17 @@ impl<'d, 'm> Trunk<'d, 'm> {
 impl<'d, 'm> Climber<'_, 'd, 'm> {
     /// The trunks in groups that cover the same, the best group first.
     pub(super) fn trunks(&self, anchor: Shown<'m>) -> Vec<Vec<Trunk<'d, 'm>>> {
+        let from = self.pattern.start().node;
         let start = Trunk {
             draft: Draft::new(self.pattern),
-            known: HashMap::from([(self.pattern.anchor, Rc::new(anchor))]),
+            known: HashMap::from([(from, Rc::new(anchor))]),
             taken: Taken::default(),
             followers: 0,
             register_bits: 0,
             output: 0,
         };
         let mut found = Vec::new();
-        self.climb(start, self.pattern.anchor, &mut found);
+        self.climb(start, from, &mut found);
         let ranked = found.into_iter();
         let ranked = ranked.filter_map(|trunk| Some((trunk.rank()?, trunk)));
         let mut ranked: Vec<_> = ranked.collect();

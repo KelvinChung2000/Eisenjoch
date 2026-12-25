@@ -43,7 +43,7 @@ pub(crate) struct OutputPort {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
     Data,
-    Clock { rising: bool },
+    Clock { active: bool },
     Enable { active: bool },
     Reset { active: bool },
 }
@@ -69,11 +69,21 @@ pub(crate) struct Arm {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RegisterNode {
+    pub(crate) trigger: Trigger,
     pub(crate) clock: PortBit,
     /// The controls, the one that outranks the others first.
     pub(crate) controls: Vec<Control>,
     pub(crate) data: PathWord,
     pub(crate) start: Vec<Level>,
+}
+
+/// When the clock makes a register load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Trigger {
+    /// At the edge that starts its active level.
+    Edge,
+    /// All the time that it is active, as in a latch.
+    Level,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

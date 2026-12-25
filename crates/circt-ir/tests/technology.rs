@@ -34,12 +34,6 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
 #[rstest]
 #[case::unknown_key("speed = 1", "", "unknown field `speed`")]
 #[case::missing_file("maps.a.files = [\"other.v\"]", "", "cannot read")]
-#[case::register_pattern("registers.\"$_JK_?_\" = \"0\"", "", "`$_JK_?_` matches no flip-flop")]
-#[case::initial_value(
-    "registers.\"$_DFF_P_\" = \"x\"",
-    "",
-    "`x` is not a set of initial values"
-)]
 #[case::buffer_cell(
     "clock_buffer = { cell = \"BUFX\", input = \"I\", output = \"O\" }",
     "",

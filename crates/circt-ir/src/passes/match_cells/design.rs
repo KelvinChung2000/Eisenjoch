@@ -9,11 +9,12 @@ use super::super::nets::Nets;
 use super::super::pins::{Clause, Condition, Data, Literal, Muxes, Pins};
 use super::term::Term;
 use crate::description::operator::Operator;
+use crate::description::Trigger;
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::rewrite::Rewriter;
 use crate::target::Extent;
-use crate::view::{OpKind, ResetKind};
+use crate::view::{HwModule, OpKind, ResetKind};
 use crate::wiring::Bit;
 
 pub(in crate::passes) const ZERO: Bit<'static> = Bit::Constant(false);
@@ -27,6 +28,7 @@ pub(super) type Want<'m> = Option<Data<'m>>;
 /// What the registers of one word have in common.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::passes) struct Load<'m> {
+    pub(in crate::passes) trigger: Trigger,
     pub(in crate::passes) clock: Clock<'m>,
     pub(in crate::passes) enable: Vec<Clause<'m>>,
     pub(in crate::passes) reset: Option<Condition<'m>>,
@@ -123,8 +125,12 @@ impl<'m> Design<'m> {
             return None;
         };
         let operation = value.defining_operation(self.api)?;
-        let Some(OpKind::Register(register)) = OpKind::read(operation) else {
-            return None;
+        let register = match OpKind::read(operation)? {
+            OpKind::Register(register) => register,
+            OpKind::Instance { module, .. } if module.starts_with(HwModule::LATCH) => {
+                return Some(self.latched(operation, index));
+            }
+            _ => return None,
         };
         let start = register.preset.as_ref();
         let literal = |signal| Literal::of(self.api, Bit::of(self.api, signal, 0), true);
@@ -146,6 +152,7 @@ impl<'m> Design<'m> {
             reset: pins.reset.as_ref().map(|(level, _)| *level),
         };
         let load = Load {
+            trigger: Trigger::Edge,
             clock: Clock::of(self.api, register.clock),
             enable: pins.enable,
             reset: pins.reset.map(|(_, condition)| condition),
@@ -156,6 +163,26 @@ impl<'m> Design<'m> {
             levels,
             data: pins.data,
         })
+    }
+
+    fn latched(&self, latch: Operation<'m>, index: u32) -> Loaded<'m> {
+        let &[enable, data] = latch.operands().as_slice() else {
+            unreachable!("a latch has an enable and data")
+        };
+        Loaded {
+            load: Load {
+                trigger: Trigger::Level,
+                clock: Clock::of(self.api, enable),
+                enable: Vec::new(),
+                reset: None,
+                is_asynchronous: false,
+            },
+            levels: Levels {
+                start: None,
+                reset: None,
+            },
+            data: Data::Bit(Bit::of(self.api, data, index)),
+        }
     }
 
     /// The registers whose outputs are the bits of a word, and what they load. A

@@ -350,8 +350,7 @@ fn a_name_that_verilog_escapes_survives_the_export() {
     let mut module = context.parse(design).unwrap();
     module.run_passes("legalize-registers").unwrap();
     let verilog = module.export_verilog().unwrap();
-    assert!(verilog.contains("\\$_DFF_P_  state ("), "{verilog}");
-    assert!(verilog.contains("(* init = 1'b0 *)"), "{verilog}");
+    assert!(verilog.contains("\\$flip_flop  #("), "{verilog}");
 }
 
 #[rstest]

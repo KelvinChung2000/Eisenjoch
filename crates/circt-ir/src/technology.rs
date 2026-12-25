@@ -13,7 +13,6 @@ pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
 use crate::description::{DescriptionError, Descriptions, Entry};
-use crate::register_type::RegisterType;
 use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
 use shift_register::ShiftRegister;
@@ -48,10 +47,6 @@ pub enum TechnologyError {
     },
     #[error("No memory library tests the condition `{condition}`. Remove it from the manifest.")]
     UnusedCondition { condition: String },
-    #[error("Pattern `{pattern}` matches no flip-flop or latch that circt-ir makes. Use the types $_DFF_*, $_DFFE_*, $_SDFF_*, $_SDFFE_*, $_SDFFCE_* and $_DLATCH_* of Yosys without a separate set pin.")]
-    RegisterPattern { pattern: String },
-    #[error("`{values}` is not a set of initial values for `{pattern}`. Use 0, 1 or 01.")]
-    InitialValues { pattern: String, values: String },
     #[error("The cell file does not declare `{cell}`. Add a black box with its ports.")]
     UnknownCell { cell: String },
     #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
@@ -82,7 +77,6 @@ struct Manifest {
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
     #[serde(default)]
-    registers: BTreeMap<String, String>,
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
     memories: Option<MemoryEntry>,
@@ -138,14 +132,6 @@ pub(crate) struct Buffer {
     pub(crate) output: String,
 }
 
-/// A register type that the technology has, and the initial values that it can take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LegalRegister {
-    pub(crate) kind: RegisterType,
-    pub(crate) starts_low: bool,
-    pub(crate) starts_high: bool,
-}
-
 /// The map files of one step, with their templates in the order of the module names.
 /// A technology without memory cells or described cells has empty maps for them.
 #[derive(Debug, Default)]
@@ -168,7 +154,6 @@ pub struct Technology {
     pub(crate) cells: MapFile,
     pub(crate) descriptions: Descriptions,
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
-    pub(crate) registers: Vec<LegalRegister>,
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
@@ -229,7 +214,6 @@ impl Technology {
             memories: memories.transpose()?,
             shift_register: manifest.shift_register,
             maps,
-            registers: legal_registers(&manifest.registers)?,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
             narrow_arithmetic: manifest.narrow_arithmetic,
@@ -275,38 +259,4 @@ impl Buffer {
         }
         Ok(())
     }
-}
-
-fn legal_registers(
-    patterns: &BTreeMap<String, String>,
-) -> Result<Vec<LegalRegister>, TechnologyError> {
-    let mut legal = Vec::new();
-    for (pattern, values) in patterns {
-        let (starts_low, starts_high) = match values.as_str() {
-            "0" => (true, false),
-            "1" => (false, true),
-            "01" => (true, true),
-            _ => {
-                return Err(TechnologyError::InitialValues {
-                    pattern: pattern.clone(),
-                    values: values.clone(),
-                })
-            }
-        };
-        let unmatched = || TechnologyError::RegisterPattern {
-            pattern: pattern.clone(),
-        };
-        let matcher = glob::Pattern::new(pattern).map_err(|_| unmatched())?;
-        let known = legal.len();
-        let kinds = RegisterType::all().filter(|kind| matcher.matches(&kind.to_string()));
-        legal.extend(kinds.map(|kind| LegalRegister {
-            kind,
-            starts_low,
-            starts_high,
-        }));
-        if legal.len() == known {
-            return Err(unmatched());
-        }
-    }
-    Ok(legal)
 }

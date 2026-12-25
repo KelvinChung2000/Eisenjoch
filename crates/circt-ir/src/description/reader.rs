@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::datapath::{
     Arm, Control, Datapath, Effect, InputPort, Level, Node, NodeId, OutputPort, PathBit, PathWord,
-    PortBit, PortId, RegisterNode, Role,
+    PortBit, PortId, RegisterNode, Role, Trigger,
 };
 use super::error::Complaint;
 use super::evaluation::{Selects, Table, TooManyOptions};
@@ -131,6 +131,9 @@ impl<'m> Reader<'_, 'm> {
         let kind = OpKind::read(operation).expect("a checked module has typed ops only");
         let node = match &kind {
             OpKind::Register(register) => return self.register(value, register),
+            OpKind::Instance { name, module } if module.starts_with(HwModule::LATCH) => {
+                self.latch(operation, name)?
+            }
             OpKind::Mux | OpKind::ArrayGet => match self.choice(operation, &kind)? {
                 Some(choice) => choice,
                 None if kind == OpKind::Mux => self.operator(operation, Operator::Mux)?,
@@ -265,12 +268,7 @@ impl<'m> Reader<'_, 'm> {
         let name = register.name.unwrap_or_default();
         let clock = Literal::of(self.api, Bit::of(self.api, register.clock, 0), true);
         let clock_pin = self.pin(clock, "clock", name)?;
-        self.note(
-            clock_pin.port,
-            Role::Clock {
-                rising: clock.active,
-            },
-        );
+        self.note_clock(clock_pin.port, clock);
         let id = self.add(held, Node::Input(clock_pin.port));
         let start = match &register.preset {
             Some(preset) => {
@@ -322,12 +320,35 @@ impl<'m> Reader<'_, 'm> {
         }
         let data = self.word(next, "seq.firreg")?;
         self.nodes[id.0] = Node::Register(RegisterNode {
+            trigger: Trigger::Edge,
             clock: clock_pin,
             controls,
             data,
             start,
         });
         Ok(id)
+    }
+
+    fn latch(&mut self, latch: Operation<'m>, name: &str) -> Result<Node, Complaint> {
+        let &[enable, data] = latch.operands().as_slice() else {
+            unreachable!("a latch has an enable and data")
+        };
+        let clock = Literal::of(self.api, Bit::of(self.api, enable, 0), true);
+        let pin = self.pin(clock, "enable", name)?;
+        self.note_clock(pin.port, clock);
+        let data = self.word(data, "latch")?;
+        Ok(Node::Register(RegisterNode {
+            trigger: Trigger::Level,
+            clock: pin,
+            controls: Vec::new(),
+            start: vec![Level::Unknown; data.len()],
+            data,
+        }))
+    }
+
+    fn note_clock(&mut self, port: PortId, clock: Literal<'m>) {
+        let active = clock.active;
+        self.note(port, Role::Clock { active });
     }
 
     /// The select and the arms of a mux that no option controls.

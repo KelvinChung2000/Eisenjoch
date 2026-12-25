@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::datapath::{Datapath, Level};
 use super::error::{Complaint, DescriptionError};
+use super::operator::Operator;
 use super::reader::{options_of, read};
 use super::{Description, Shape, Source, StartParameter};
 use crate::ffi::Api;
@@ -148,6 +149,10 @@ impl Source {
                 }
             }
             let mut datapath = datapath.expect("each shape has a copy without a pattern");
+            let multiplies = matches!(datapath.anchor(), Some((_, Operator::Mul)));
+            if multiplies && self.entry.minimum.is_none() {
+                return Err(Complaint::NoMinimum);
+            }
             for (start, copies) in varied.into_iter().enumerate() {
                 let width = find_start(&mut datapath, start, starts[start], copies)?;
                 widths[start] = width.max(widths[start]);

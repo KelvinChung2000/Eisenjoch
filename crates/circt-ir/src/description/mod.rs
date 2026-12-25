@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 pub(crate) use datapath::{
     nodes_of, Arm, Consumer, Control, Datapath, Effect, InputPort, Level, Node, NodeId, PathBit,
-    PathWord, PortBit, PortId, RegisterNode, Role,
+    PathWord, PortBit, PortId, RegisterNode, Role, Trigger,
 };
 pub(crate) use error::Complaint;
 pub use error::DescriptionError;
@@ -30,7 +30,8 @@ const DIRECTORY: &str = "cells";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
-    pub(crate) minimum: Minimum,
+    /// The products that are worth the cell.
+    pub(crate) minimum: Option<Minimum>,
     pub(crate) chain: Option<Chain>,
     shapes: Vec<ShapeEntry>,
 }
@@ -40,13 +41,13 @@ pub(crate) struct Entry {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShapeEntry {
     /// What the cell uses of the device, in the unit of the LUT areas.
-    area: u32,
+    area: f64,
     /// The values of the parameters that change widths or depths.
     #[serde(default)]
     parameters: BTreeMap<String, u32>,
 }
 
-/// The smallest widths of the rarest operator that are worth a cell.
+/// The smallest widths of a product that is worth a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Minimum {
@@ -86,7 +87,7 @@ struct Source {
 #[derive(Clone, Debug)]
 pub(crate) struct Description {
     pub(crate) name: String,
-    pub(crate) minimum: Minimum,
+    pub(crate) minimum: Option<Minimum>,
     pub(crate) chain: Option<Chain>,
     pub(crate) options: Vec<CellOption>,
     pub(crate) starts: Vec<StartParameter>,
@@ -102,7 +103,7 @@ pub(crate) struct StartParameter {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
-    pub(crate) area: u32,
+    pub(crate) area: f64,
     pub(crate) parameters: Vec<(String, u32)>,
     pub(crate) datapath: Datapath,
 }
@@ -222,7 +223,9 @@ fn check(
         });
     }
     let ports = template.ports.iter().map(|port| &port.name);
-    let mut names = ports.chain(&template.parameters);
+    let parameters = template.parameters.iter();
+    let parameters = parameters.filter(|name| !template.specials.contains(*name));
+    let mut names = ports.chain(parameters);
     if let Some(name) = names.find(|name| !has(header, name)) {
         return Err(Complaint::MapWithoutPort {
             name: name.clone(),
@@ -232,7 +235,10 @@ fn check(
     let Some(first) = entry.shapes.first() else {
         return Err(Complaint::NoShape);
     };
-    for ShapeEntry { parameters, .. } in &entry.shapes {
+    for ShapeEntry { area, parameters } in &entry.shapes {
+        if !(area.is_finite() && *area > 0.0) {
+            return Err(Complaint::Area { area: *area });
+        }
         let mut names = parameters.keys();
         if let Some(parameter) = names.find(|name| !header.parameters.contains(name)) {
             return Err(Complaint::UnknownShape {

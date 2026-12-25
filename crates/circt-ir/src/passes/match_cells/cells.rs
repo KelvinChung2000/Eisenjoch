@@ -6,12 +6,12 @@ use super::super::map_memories::{register_words, Outputs};
 use super::super::nets::Nets;
 use super::chains::{Chains, Sent};
 use super::design::{nets_of, Shown, ZERO};
-use super::draft::Draft;
+use super::draft::{ChainSource, Draft};
 use super::{Matcher, Pattern, Site};
 use crate::cell::{Cell, Declarations, Setting};
 use crate::description::{InputPort, PortBit, PortId, Role};
 use crate::operation::Value;
-use crate::register_type::Polarity;
+use crate::polarity::Polarity;
 use crate::rewrite::Rewriter;
 use crate::view::{Constant, HwModule};
 use crate::wiring::Bit;
@@ -96,7 +96,7 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
                 &site.trunk,
                 &site.wants,
                 &is_claimed,
-                Some((&chains, index)),
+                ChainSource::Cells(&chains, index),
             );
             let draft = draft.expect("the inputs of a placed cell can come from the routing");
             if let Some(before) = draft.before {
@@ -150,7 +150,7 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
     }
 }
 
-fn parameters(pattern: &Pattern<'_>, draft: &Draft<'_, '_>) -> Vec<(String, Setting)> {
+pub(super) fn parameters(pattern: &Pattern<'_>, draft: &Draft<'_, '_>) -> Vec<(String, Setting)> {
     let description = pattern.description;
     let values = draft.options();
     let values = values.expect("a complete match has a value for each option");

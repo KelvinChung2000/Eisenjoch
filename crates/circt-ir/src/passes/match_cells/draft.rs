@@ -60,8 +60,17 @@ pub(super) struct Scene<'a, 'd, 'm> {
     pub(super) own: &'a Taken<'m>,
     /// The operators that belong to other cells.
     pub(super) is_claimed: &'a dyn Fn(Value<'m>) -> bool,
-    /// The cells that can come before this one, once all of them are known.
-    pub(super) chains: Option<(&'a Chains<'m>, usize)>,
+    pub(super) chain: ChainSource<'a, 'm>,
+}
+
+/// What can drive the input that wires connect to the cell before.
+#[derive(Clone, Copy)]
+pub(super) enum ChainSource<'a, 'm> {
+    /// Nothing that is known yet.
+    Unknown,
+    /// One of the cells, for the cell of this number.
+    Cells(&'a Chains<'m>, usize),
+    Word(&'a [Bit<'m>]),
 }
 
 impl<'d, 'm> Draft<'d, 'm> {
@@ -144,11 +153,11 @@ impl<'d, 'm> Draft<'d, 'm> {
     ) -> bool {
         let clock = &pattern.datapath.inputs[node.clock.port.0];
         let is_same_edge = match clock.role {
-            Role::Clock { rising } => load.clock.literal.active == rising,
+            Role::Clock { active } => load.clock.literal.active == active,
             _ => unreachable!("the reader notes the role of a clock"),
         };
         let known = self.clocks.entry(node.clock).or_insert(load.clock);
-        if !is_same_edge || *known != load.clock {
+        if node.trigger != load.trigger || !is_same_edge || *known != load.clock {
             return false;
         }
         let always: Condition<'m> = vec![Vec::new()];
@@ -248,8 +257,24 @@ impl<'d, 'm> Draft<'d, 'm> {
                     if wanted.word.iter().all(is_zero) {
                         continue;
                     }
-                    let (chains, cell) = scene.chains?;
-                    self.before = Some(chains.before(cell, &wanted.word)?);
+                    match scene.chain {
+                        ChainSource::Unknown => return None,
+                        ChainSource::Cells(chains, cell) => {
+                            self.before = Some(chains.before(cell, &wanted.word)?);
+                        }
+                        ChainSource::Word(word) => {
+                            let mut wants = wanted.word.iter().zip(0..);
+                            let is_there = wants.all(|(want, index)| match want {
+                                None => true,
+                                Some(Data::Bit(bit)) => word.get(index) == Some(bit),
+                                Some(Data::Mux { .. }) => false,
+                            });
+                            if !is_there {
+                                return None;
+                            }
+                            self.inputs.insert(*port, wanted.word);
+                        }
+                    }
                 }
                 Node::Input(port) => {
                     self.inputs.insert(*port, wanted.word);
@@ -273,11 +298,18 @@ impl<'d, 'm> Draft<'d, 'm> {
                     return best(plain.into_iter().chain(computed.iter().filter_map(take)));
                 }
                 Node::Register(register) => {
-                    return [true, false].into_iter().find_map(|can_reset| {
-                        let front = design.in_front(&wanted.word, scene.own, can_reset)?;
+                    let take = |front: InFront<'m>| {
                         let mut next = self.clone();
                         let fits = next.take_register(pattern, register, front, wanted.is_copy);
                         fits.then(|| next.complete(scene))?
+                    };
+                    let front = design.in_front(&wanted.word, scene.own, true)?;
+                    let has_reset = front.load.reset.is_some();
+                    return take(front).or_else(|| {
+                        let front = has_reset
+                            .then(|| design.in_front(&wanted.word, scene.own, false))
+                            .flatten()?;
+                        take(front)
                     });
                 }
                 Node::Operator {

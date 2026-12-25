@@ -180,20 +180,7 @@ fn literal_of<'m>(operation: Operation<'m>, cell: &Cell<'m>, special: &Special) 
             None => '0',
         }),
         Special::ConstantValue(port) => bits(port, &digit),
-        Special::WireInit(port) => {
-            let mut nets = cell.outputs.iter().zip(operation.results());
-            let net = nets.find(|((name, _), _)| name == port);
-            let users = net.into_iter().flat_map(|(_, net)| net.users(api));
-            let init = users.filter_map(Operation::initial_value).next();
-            let width = net_width(cell, port);
-            binary(vec![digit(init); width])
-        }
     }
-}
-
-fn net_width(cell: &Cell<'_>, output: &str) -> usize {
-    let port = cell.outputs.iter().find(|(name, _)| name == output);
-    port.map_or(1, |(_, width)| *width as usize)
 }
 
 fn digit(bit: Option<bool>) -> char {
@@ -217,7 +204,6 @@ fn binary(bits: Vec<char>) -> String {
 struct Replacement {
     design: Rc<OwnedModule>,
     module: String,
-    remove_init: Vec<String>,
 }
 
 /// `None` for a cell that every template refuses.
@@ -272,11 +258,10 @@ fn elaborate_new(
             let module = module_name(index);
             match verdicts.remove(&module) {
                 Some(Verdict::Fails) => waiting.push((key, candidates)),
-                Some(Verdict::Maps { remove_init }) => {
+                Some(Verdict::Maps) => {
                     let replacement = Replacement {
                         design: Rc::clone(&elaborated),
                         module,
-                        remove_init,
                     };
                     replacements.insert(key, Some(replacement));
                 }
@@ -327,8 +312,6 @@ struct Body<'r> {
     operations: Vec<(Operation<'r>, Option<String>)>,
     arguments: Vec<Value<'r>>,
     results: Vec<Value<'r>>,
-    /// Which outputs of the cell lose the initial value of their net.
-    removes_init: Vec<bool>,
 }
 
 impl<'r> Body<'r> {
@@ -346,15 +329,9 @@ impl<'r> Body<'r> {
             let ports = ports.iter().filter(move |port| port.direction == direction);
             ports.map(|port| port.value).collect()
         };
-        let outputs = ports
-            .iter()
-            .filter(|port| port.direction == Direction::Output);
         Self {
             arguments: of(Direction::Input),
             results: of(Direction::Output),
-            removes_init: outputs
-                .map(|port| replacement.remove_init.iter().any(|name| name == port.name))
-                .collect(),
             operations: module
                 .operation()
                 .body()
@@ -370,7 +347,6 @@ impl<'r> Body<'r> {
     }
 
     fn replace<'m>(&self, rewriter: &mut Rewriter<'m>, cell: &MappableCell<'m>) {
-        let api = rewriter.api();
         rewriter.insert_before(cell.operation, cell.operation);
         let arguments = self.arguments.iter().copied();
         let mut values: HashMap<Value<'r>, Value<'m>> =
@@ -402,16 +378,6 @@ impl<'r> Body<'r> {
             }
         }
         let results: Vec<_> = self.results.iter().map(|result| values[result]).collect();
-        for (net, removes_init) in cell.operation.results().into_iter().zip(&self.removes_init) {
-            if *removes_init {
-                let users: Vec<_> = net.users(api).collect();
-                for wire in users {
-                    if wire.initial_value().is_some() {
-                        unsafe { rewriter.replace(wire, net) };
-                    }
-                }
-            }
-        }
         unsafe { rewriter.replace_results(cell.operation, &results) };
     }
 }
