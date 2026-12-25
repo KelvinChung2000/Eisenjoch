@@ -11,8 +11,11 @@ hw.module @child(in %a : i1, out y : i1) {
 // CHECK-NEXT: [[CHILD:%.+]] = hw.instance "u" @child(a: [[HIGH:%.+]]: i1) -> (y: i1)
 // CHECK-NEXT: [[A0:%.+]] = comb.extract %a from 0 : (i3) -> i1
 // CHECK-NEXT: [[LOW:%.+]] = hw.instance "a_pad[0]" @IBUF(I: [[A0]]: i1) -> (O: i1)
+// CHECK-NEXT: [[A1:%.+]] = comb.extract %a from 1 : (i3) -> i1
+// CHECK-NEXT: hw.instance "a_pad[1]" @IBUF(I: [[A1]]: i1) -> (O: i1)
 // CHECK-NEXT: [[A2:%.+]] = comb.extract %a from 2 : (i3) -> i1
 // CHECK-NEXT: [[HIGH]] = hw.instance "a_pad[2]" @IBUF(I: [[A2]]: i1) -> (O: i1)
+// CHECK-NEXT: hw.instance "unread_pad" @IBUF(I: %unread: i1) -> (O: i1)
 // CHECK-NEXT: [[Y0:%.+]] = hw.instance "y_pad[0]" @OBUF(I: [[LOW]]: i1) -> (O: i1)
 // CHECK-NEXT: [[Y1:%.+]] = hw.instance "y_pad[1]" @OBUF(I: [[CHILD]]: i1) -> (O: i1)
 // CHECK-NEXT: [[Y:%.+]] = comb.concat [[Y1]], [[Y0]] : i1, i1

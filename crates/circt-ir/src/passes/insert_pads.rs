@@ -13,9 +13,8 @@ use crate::wiring::Bit;
 const EXTERNAL_PIN: &str = "iopad_external_pin";
 
 /// Puts the pad cells of the technology between the ports of the top module and the
-/// logic, one for each bit, as `iopadmap -bits` of Yosys does. An input bit that
-/// nothing reads gets none, and neither does a bit that has a pad. A technology can
-/// have no pads.
+/// logic, one for each bit, as `iopadmap -bits` of Yosys does. A bit that has a pad
+/// gets no other. A technology can have no pads.
 #[derive(Clone)]
 pub(super) struct InsertPads {
     technology: Arc<Technology>,
@@ -40,14 +39,13 @@ impl Pass for InsertPads {
         let top = design.top()?;
         let mut declarations = Declarations::of(&design);
         let padded = self.padded_bits(top, &declarations);
-        let read = read_bits(top);
         let terminator = top.operation().block_terminator();
         rewrite_module(top, |rewriter| {
             rewriter.insert_before(terminator, top.operation());
             for port in top.ports() {
                 if port.direction == Direction::Input {
                     let uses = uses_of(top, port.value);
-                    let needs_pad = |bit| read.contains(&bit) && !padded.contains(&bit);
+                    let needs_pad = |bit| !padded.contains(&bit);
                     let padded = PaddedPort {
                         name: port.name,
                         value: port.value,
@@ -98,15 +96,6 @@ impl InsertPads {
         }
         padded
     }
-}
-
-fn read_bits(module: HwModule<'_>) -> HashSet<Bit<'_>> {
-    let operations = module.operation().body();
-    let readers = operations.filter(|operation| !Bit::is_wiring(*operation));
-    let operands = readers.flat_map(Operation::operands);
-    operands
-        .flat_map(|operand| Bit::all(module.operation().api, operand))
-        .collect()
 }
 
 fn uses_of<'m>(module: HwModule<'m>, value: Value<'m>) -> Vec<(Operation<'m>, usize)> {
