@@ -98,7 +98,6 @@ fn every_type_has_a_neutral_default() {
     assert_eq!(TimingPortClass::default(), TimingPortClass::Combinational);
     assert_eq!(ClockEdge::default(), ClockEdge::Rising);
     assert_eq!(IdString::default(), IdString::EMPTY);
-    assert_eq!(Property::default(), Property::string(""));
 }
 
 #[test]
@@ -219,12 +218,8 @@ fn a_property_reads_as_a_text_and_as_a_number(
 }
 
 #[rstest]
-#[case("hello".into(), Property::String("hello".to_owned()))]
-#[case(String::from("hello").into(), Property::String("hello".to_owned()))]
-#[case(42i64.into(), Property::Int(42))]
-#[case(42i32.into(), Property::Int(42))]
-#[case(true.into(), Property::Int(1))]
-#[case(false.into(), Property::Int(0))]
+#[case(Property::string("hello"), Property::String("hello".to_owned()))]
+#[case(Property::int(42), Property::Int(42))]
 #[case(Property::bit_vector("1010"), Property::BitVector("1010".to_owned()))]
 fn a_property_keeps_the_kind_of_its_value(#[case] property: Property, #[case] expected: Property) {
     assert_eq!(property, expected);

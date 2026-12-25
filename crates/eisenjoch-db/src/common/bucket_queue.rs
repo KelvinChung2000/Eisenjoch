@@ -176,11 +176,8 @@ mod tests {
             }
             let mut left: Vec<_> = queue.entries().collect();
             left.sort_unstable();
-            let expected: Vec<_> = heap.into_sorted_vec().into_iter().rev().collect();
-            assert_eq!(
-                left,
-                expected.into_iter().map(|Reverse(e)| e).collect::<Vec<_>>()
-            );
+            let expected = heap.into_sorted_vec().into_iter().rev();
+            assert!(left.into_iter().eq(expected.map(|Reverse(entry)| entry)));
         }
     }
 
