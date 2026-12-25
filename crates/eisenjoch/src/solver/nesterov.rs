@@ -1,4 +1,4 @@
-//! FISTA-accelerated gradient descent with Lipschitz step estimation and adaptive restart.
+//! FISTA-accelerated gradient descent with a Barzilai-Borwein step size.
 
 const GRAD_EPSILON: f64 = 1e-30;
 
@@ -6,70 +6,32 @@ pub struct NesterovSolver {
     x: Vec<f64>,
     x_prev: Vec<f64>,
     step_size: f64,
-    iter: usize,
     fista_t: f64,
 }
 
 impl NesterovSolver {
-    pub fn new(n: usize, step_size: f64) -> Self {
+    pub fn new(x: &[f64], step_size: f64) -> Self {
         Self {
-            x: vec![0.0; n],
-            x_prev: vec![0.0; n],
+            x: x.to_vec(),
+            x_prev: x.to_vec(),
             step_size,
-            iter: 0,
             fista_t: 1.0,
         }
     }
 
-    /// `grad` must be evaluated at [`Self::look_ahead`]. Returns the L2 norm of the step.
-    pub fn step(&mut self, grad: &[f64]) -> f64 {
-        let n = self.x.len();
-        debug_assert_eq!(grad.len(), n);
-
-        self.iter += 1;
-
-        let fista_t_next = (1.0 + (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt()) / 2.0;
-        let momentum = (self.fista_t - 1.0) / fista_t_next;
-        self.fista_t = fista_t_next;
-
-        let mut step_norm_sq = 0.0;
-        for i in 0..n {
-            let x_old = self.x[i];
-            let y = self.x[i] + momentum * (self.x[i] - self.x_prev[i]);
-            let x_new = y - self.step_size * grad[i];
-            self.x_prev[i] = x_old;
-            self.x[i] = x_new;
-            let delta = x_new - x_old;
-            step_norm_sq += delta * delta;
-        }
-
-        step_norm_sq.sqrt()
+    pub fn positions(&self) -> &[f64] {
+        &self.x
     }
 
-    /// Clamps both the current and the previous positions.
-    pub fn clamp_positions_range(&mut self, lo: f64, hi: f64) {
-        for i in 0..self.x.len() {
-            self.x[i] = self.x[i].clamp(lo, hi);
-            self.x_prev[i] = self.x_prev[i].clamp(lo, hi);
-        }
+    fn fista_t_next(&self) -> f64 {
+        f64::midpoint(1.0, (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt())
     }
 
     fn momentum(&self) -> f64 {
-        if self.iter == 0 {
-            0.0
-        } else {
-            let fista_t_next = (1.0 + (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt()) / 2.0;
-            (self.fista_t - 1.0) / fista_t_next
-        }
+        (self.fista_t - 1.0) / self.fista_t_next()
     }
 
     /// Point where the caller evaluates the gradient for the next [`Self::step`].
-    pub fn look_ahead(&self) -> Vec<f64> {
-        let mut y = vec![0.0; self.x.len()];
-        self.look_ahead_into(&mut y);
-        y
-    }
-
     pub fn look_ahead_into(&self, y: &mut [f64]) {
         debug_assert_eq!(y.len(), self.x.len());
         let momentum = self.momentum();
@@ -78,74 +40,50 @@ impl NesterovSolver {
         }
     }
 
-    pub fn positions(&self) -> &[f64] {
-        &self.x
-    }
+    /// `grad` must be evaluated at [`Self::look_ahead_into`]. Returns the L2 norm of the step.
+    pub fn step(&mut self, grad: &[f64]) -> f64 {
+        debug_assert_eq!(grad.len(), self.x.len());
+        let momentum = self.momentum();
+        self.fista_t = self.fista_t_next();
 
-    /// Also resets the previous positions, dropping momentum.
-    pub fn set_positions(&mut self, x: &[f64]) {
-        debug_assert_eq!(x.len(), self.x.len());
-        self.x.copy_from_slice(x);
-        self.x_prev.copy_from_slice(x);
-    }
-
-    /// Restarts momentum when grad · (x - x_prev) > 0, i.e. momentum opposes descent.
-    pub fn adaptive_restart(&mut self, grad: &[f64]) {
-        let n = self.x.len();
-        debug_assert_eq!(grad.len(), n);
-
-        let mut dot = 0.0;
-        for i in 0..n {
-            dot += grad[i] * (self.x[i] - self.x_prev[i]);
+        let mut step_norm_sq = 0.0;
+        for i in 0..self.x.len() {
+            let x_old = self.x[i];
+            let y = self.x[i] + momentum * (self.x[i] - self.x_prev[i]);
+            let x_new = y - self.step_size * grad[i];
+            self.x_prev[i] = x_old;
+            self.x[i] = x_new;
+            let delta = x_new - x_old;
+            step_norm_sq += delta * delta;
         }
+        step_norm_sq.sqrt()
+    }
 
-        if dot > 0.0 {
-            self.x_prev.copy_from_slice(&self.x);
-            self.iter = 0;
-            self.fista_t = 1.0;
+    /// Clamps both the current and the previous positions.
+    pub fn clamp_positions_range(&mut self, lo: f64, hi: f64) {
+        for x in self.x.iter_mut().chain(&mut self.x_prev) {
+            *x = x.clamp(lo, hi);
         }
     }
 
-    pub fn step_size(&self) -> f64 {
-        self.step_size
-    }
-
-    pub fn set_step_size(&mut self, step_size: f64) {
-        self.step_size = step_size;
-    }
-
-    pub fn iter_count(&self) -> usize {
-        self.iter
-    }
-
-    pub fn len(&self) -> usize {
-        self.x.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.x.is_empty()
-    }
-
-    /// Barzilai-Borwein BB1 step |Δx·Δx| / |Δx·Δg|; `None` when degenerate.
-    pub fn bb_step_size(&self, prev_grad: &[f64], curr_grad: &[f64]) -> Option<f64> {
-        let n = self.x.len();
-        debug_assert_eq!(prev_grad.len(), n);
-        debug_assert_eq!(curr_grad.len(), n);
+    /// Takes the Barzilai-Borwein BB1 step |Δx·Δx| / |Δx·Δg|, clamped to `[lo, hi]`.
+    /// A degenerate Δx·Δg keeps the current step size.
+    pub fn adapt_step_size(&mut self, prev_grad: &[f64], curr_grad: &[f64], lo: f64, hi: f64) {
+        debug_assert_eq!(prev_grad.len(), self.x.len());
+        debug_assert_eq!(curr_grad.len(), self.x.len());
 
         let mut dx_dx = 0.0;
         let mut dx_dg = 0.0;
-        for i in 0..n {
+        for i in 0..self.x.len() {
             let dx = self.x[i] - self.x_prev[i];
             let dg = curr_grad[i] - prev_grad[i];
             dx_dx += dx * dx;
             dx_dg += dx * dg;
         }
-
         if dx_dg.abs() < GRAD_EPSILON {
-            None
-        } else {
-            Some((dx_dx / dx_dg).abs())
+            return;
         }
+        self.step_size = (dx_dx / dx_dg).abs().clamp(lo, hi);
     }
 }
 
@@ -153,85 +91,35 @@ impl NesterovSolver {
 mod tests {
     use super::*;
 
+    fn descend_quadratic(solver: &mut NesterovSolver, iterations: usize) {
+        let mut gradient = vec![0.0; solver.positions().len()];
+        for _ in 0..iterations {
+            solver.look_ahead_into(&mut gradient);
+            solver.step(&gradient);
+        }
+    }
+
     #[test]
     fn quadratic_minimization() {
-        let mut solver = NesterovSolver::new(2, 0.1);
-        solver.set_positions(&[5.0, 3.0]);
-
-        for _ in 0..500 {
-            let y = solver.look_ahead();
-            let grad = vec![y[0], y[1]];
-            solver.step(&grad);
-        }
-
-        let pos = solver.positions();
-        assert!(pos[0].abs() < 1e-3, "x0 = {}", pos[0]);
-        assert!(pos[1].abs() < 1e-3, "x1 = {}", pos[1]);
+        let mut solver = NesterovSolver::new(&[5.0, 3.0], 0.1);
+        descend_quadratic(&mut solver, 500);
+        assert!(solver.positions().iter().all(|x| x.abs() < 1e-3));
     }
 
     #[test]
     fn convergence_faster_than_gd() {
-        let n = 10;
-        let iters = 50;
-        let step = 0.05;
-
-        let mut nesterov = NesterovSolver::new(n, step);
-        let init: Vec<f64> = (0..n).map(|i| (i + 1) as f64).collect();
-        nesterov.set_positions(&init);
-
-        for _ in 0..iters {
-            let y = nesterov.look_ahead();
-            nesterov.step(&y);
+        let (iterations, step) = (50, 0.05);
+        let start: Vec<f64> = (1..=10).map(f64::from).collect();
+        let mut nesterov = NesterovSolver::new(&start, step);
+        descend_quadratic(&mut nesterov, iterations);
+        let mut gradient_descent = start;
+        for _ in 0..iterations {
+            for x in &mut gradient_descent {
+                *x -= step * *x;
+            }
         }
 
-        let nesterov_dist: f64 = nesterov.positions().iter().map(|x| x * x).sum();
-
-        let mut gd = NesterovSolver::new(n, step);
-        gd.set_positions(&init);
-
-        for _ in 0..iters {
-            let grad: Vec<f64> = gd.positions().to_vec();
-            let new_pos: Vec<f64> = gd
-                .positions()
-                .iter()
-                .zip(grad.iter())
-                .map(|(x, g)| x - step * g)
-                .collect();
-            gd.set_positions(&new_pos);
-        }
-
-        let gd_dist: f64 = gd.positions().iter().map(|x| x * x).sum();
-
-        assert!(
-            nesterov_dist < gd_dist,
-            "Nesterov ({nesterov_dist}) should converge faster than GD ({gd_dist})"
-        );
-    }
-
-    #[test]
-    fn adaptive_restart_resets_momentum() {
-        let mut solver = NesterovSolver::new(2, 0.1);
-        solver.set_positions(&[1.0, 1.0]);
-        solver.step(&[0.1, 0.1]);
-        assert!(solver.iter_count() > 0);
-        assert!(solver.fista_t > 1.0);
-
-        let disp = [
-            solver.positions()[0] - solver.x_prev[0],
-            solver.positions()[1] - solver.x_prev[1],
-        ];
-        solver.adaptive_restart(&disp);
-        assert_eq!(solver.iter_count(), 0);
-        assert!(
-            (solver.fista_t - 1.0).abs() < 1e-10,
-            "FISTA param should reset to 1.0"
-        );
-    }
-
-    #[test]
-    fn zero_variables() {
-        let solver = NesterovSolver::new(0, 0.1);
-        assert!(solver.is_empty());
-        assert_eq!(solver.len(), 0);
+        let distance = |positions: &[f64]| positions.iter().map(|x| x * x).sum::<f64>();
+        assert!(distance(nesterov.positions()) < distance(&gradient_descent));
     }
 }

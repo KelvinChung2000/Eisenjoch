@@ -10,11 +10,11 @@ use faer::sparse::{SparseColMat, Triplet};
 const MIN_PIVOT: f64 = 1e-12;
 
 pub struct SparseSystemBuilder {
-    pub n: usize,
-    pub diag: Vec<f64>,
+    n: usize,
+    diag: Vec<f64>,
     /// Upper triangle only (row < col); the matrix is symmetric.
-    pub off_diag: Vec<(usize, usize, f64)>,
-    pub rhs: Vec<f64>,
+    off_diag: Vec<(usize, usize, f64)>,
+    rhs: Vec<f64>,
 }
 
 impl SparseSystemBuilder {
@@ -105,40 +105,63 @@ impl SparseSystemBuilder {
         SparseColMat::try_new_from_triplets(self.n, self.n, &triplets)
             .expect("every entry lies inside the matrix")
     }
-
-    pub fn clear(&mut self) {
-        self.diag.fill(0.0);
-        self.off_diag.clear();
-        self.rhs.fill(0.0);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     #[test]
-    fn system_builder_basic() {
-        let mut sys = SparseSystemBuilder::new(2);
-        sys.add_connection(0, 1, 1.0);
-        sys.add_anchor(0, 0.0, 1.0);
-        sys.add_anchor(1, 10.0, 1.0);
-
-        let mut x = vec![5.0, 5.0];
-        let iters = sys.solve(&mut x, 1e-10, 100);
-        assert!(iters <= 10);
-        assert!((x[0] - 10.0 / 3.0).abs() < 1e-4, "x[0] = {}", x[0]);
-        assert!((x[1] - 20.0 / 3.0).abs() < 1e-4, "x[1] = {}", x[1]);
+    fn a_connection_stamps_the_upper_triangle() {
+        let mut sys = SparseSystemBuilder::new(3);
+        sys.add_connection(2, 0, 5.0);
+        assert_eq!(sys.diag, [5.0, 0.0, 5.0]);
+        assert_eq!(sys.off_diag, [(0, 2, -5.0)]);
+        assert_eq!(sys.rhs, [0.0; 3]);
     }
 
     #[test]
-    fn system_builder_clear() {
-        let mut sys = SparseSystemBuilder::new(3);
-        sys.add_connection(0, 1, 5.0);
-        sys.add_anchor(2, 3.0, 1.0);
-        sys.clear();
-        assert!(sys.diag.iter().all(|&d| d == 0.0));
+    fn a_self_connection_stamps_nothing() {
+        let mut sys = SparseSystemBuilder::new(2);
+        sys.add_connection(1, 1, 3.0);
+        assert_eq!(sys.diag, [0.0, 0.0]);
         assert!(sys.off_diag.is_empty());
-        assert!(sys.rhs.iter().all(|&r| r == 0.0));
+    }
+
+    #[test]
+    fn an_anchor_stamps_the_diagonal_and_the_right_hand_side() {
+        let mut sys = SparseSystemBuilder::new(2);
+        sys.add_anchor(0, 3.0, 2.0);
+        assert_eq!(sys.diag, [2.0, 0.0]);
+        assert_eq!(sys.rhs, [6.0, 0.0]);
+    }
+
+    #[rstest]
+    #[case::empty(&[], &[], &[], &[], 0)]
+    #[case::single_variable(&[4.0], &[], &[12.0], &[3.0], 1)]
+    #[case::identity(&[1.0, 1.0, 1.0], &[], &[2.0, 5.0, -1.0], &[2.0, 5.0, -1.0], 3)]
+    #[case::diagonal(&[2.0, 3.0, 5.0], &[], &[4.0, 9.0, 25.0], &[2.0, 3.0, 5.0], 3)]
+    #[case::diagonally_dominant(&[10.0, 10.0], &[(0, 1, -1.0)], &[9.0, 9.0], &[1.0, 1.0], 2)]
+    #[case::two_anchored(&[2.0, 2.0], &[(0, 1, -1.0)], &[0.0, 10.0], &[10.0 / 3.0, 20.0 / 3.0], 10)]
+    fn solve_reaches_the_solution(
+        #[case] diag: &[f64],
+        #[case] off_diag: &[(usize, usize, f64)],
+        #[case] rhs: &[f64],
+        #[case] expected: &[f64],
+        #[case] max_expected_iters: usize,
+    ) {
+        let sys = SparseSystemBuilder {
+            n: diag.len(),
+            diag: diag.to_vec(),
+            off_diag: off_diag.to_vec(),
+            rhs: rhs.to_vec(),
+        };
+        let mut x = vec![0.0; diag.len()];
+        let iters = sys.solve(&mut x, 1e-10, 100);
+        assert!(iters <= max_expected_iters, "took {iters} iterations");
+        for (got, want) in x.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-6, "{x:?} is not {expected:?}");
+        }
     }
 }

@@ -79,7 +79,7 @@ pub fn place_opt_trans(ctx: &mut Context, cfg: &OptTransPlacerCfg) -> Result<(),
     }
 
     let Positions { x, y } = &positions;
-    legalize::legalize(ctx, &idx_to_cell, x, y, &cfg.legalization)?;
+    legalize::legalize(ctx, &idx_to_cell, x, y, cfg.legalization)?;
     log_phase("legalize_done");
 
     if cfg.diagnostics.wants(Report::Routability) {

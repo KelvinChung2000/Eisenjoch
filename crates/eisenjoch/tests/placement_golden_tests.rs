@@ -6,35 +6,40 @@
 
 mod common;
 
+use std::fmt::Write;
+
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
-use eisenjoch::netlist::{CellId, PortType, Rect};
+use eisenjoch::netlist::{CellId, Cluster, Rect};
 use eisenjoch::placer::electro_place::{place_electro, ElectroPlaceCfg};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
-use eisenjoch::placer::legalize::create_legalizer;
+use eisenjoch::placer::legalize::legalize;
 use eisenjoch::placer::place_common::legalise_relative_constraints;
 use eisenjoch::placer::sa::{place_sa, PlacerSaCfg};
-use eisenjoch::placer::type_aware::TypeAwarePlacement;
-use eisenjoch::placer::{refine_placement, RefineCfg};
+use eisenjoch::placer::{refine_placement, LegalizerKind, RefineCfg};
 
 const GOLDEN: &str = "tests/fixtures/placement_golden.txt";
 
-fn connect(ctx: &mut Context, name: &str, drv: (CellId, &str), users: &[(CellId, &str)]) {
-    let net = ctx.design.add_net(ctx.id(name));
-    let port = ctx.id(drv.1);
-    ctx.design.cell_edit(drv.0).add_port(port, PortType::Out);
-    ctx.design
-        .cell_edit(drv.0)
-        .set_port_net(port, Some(net), None);
-    ctx.design.net_edit(net).set_driver(drv.0, port);
-    for &(cell, p) in users {
-        let port = ctx.id(p);
-        ctx.design.cell_edit(cell).add_port(port, PortType::In);
-        let user = ctx.design.net_edit(net).add_user(cell, port);
-        ctx.design
-            .cell_edit(cell)
-            .set_port_net(port, Some(net), Some(user));
+fn connect(ctx: &mut Context, name: &str, driver: (CellId, &str), users: &[(CellId, &str)]) {
+    let net = common::add_net(ctx, name);
+    common::drive(ctx, net, driver.0, driver.1);
+    for &(cell, port) in users {
+        common::sink(ctx, net, cell, port);
     }
+}
+
+fn cluster_one_slot_up(ctx: &mut Context, root: CellId, child: CellId) {
+    ctx.design.cell_edit(root).set_cluster(Some(root));
+    ctx.design.cell_edit(root).set_constraints(0, 0, 0, false);
+    ctx.design.cell_edit(child).set_cluster(Some(root));
+    ctx.design.cell_edit(child).set_constraints(0, 0, 1, false);
+    let cluster = ctx
+        .design
+        .clusters
+        .entry(root)
+        .or_insert_with(|| Cluster::new(root));
+    cluster.members.push(child);
+    cluster.constr_children.push(child);
 }
 
 /// 24 LUTs (the first 10 each clustered with an FF one slot up), 6 free FFs
@@ -62,18 +67,7 @@ fn build_design() -> Context {
         .collect();
 
     for i in 0..10 {
-        let (root, child) = (luts[i], ffs[i]);
-        ctx.design.cell_edit(root).set_cluster(Some(root));
-        ctx.design.cell_edit(root).set_constraints(0, 0, 0, false);
-        ctx.design.cell_edit(child).set_cluster(Some(root));
-        ctx.design.cell_edit(child).set_constraints(0, 0, 1, false);
-        let cluster = ctx
-            .design
-            .clusters
-            .entry(root)
-            .or_insert_with(|| eisenjoch::netlist::Cluster::new(root));
-        cluster.members.push(child);
-        cluster.constr_children.push(child);
+        cluster_one_slot_up(&mut ctx, luts[i], ffs[i]);
     }
 
     for i in 0..24 {
@@ -137,19 +131,43 @@ fn snapshot(ctx: &Context) -> String {
         })
         .collect();
     rows.sort();
-    rows.into_iter()
-        .map(|(c, b)| format!("{c} {b}\n"))
-        .collect()
+    rows.iter().fold(String::new(), |mut text, (cell, bel)| {
+        writeln!(text, "{cell} {bel}").expect("writing to a string");
+        text
+    })
 }
 
 /// A flow that fails still leaves cells where it put them, and that state
 /// depends on the indexes as much as a success does.
 fn record<E: std::fmt::Display>(out: &mut String, label: &str, ctx: &Context, r: Result<(), E>) {
-    out.push_str(&format!("# {label}\n"));
+    writeln!(out, "# {label}").expect("writing to a string");
     if let Err(e) = r {
-        out.push_str(&format!("error: {e}\n"));
+        writeln!(out, "error: {e}").expect("writing to a string");
     }
     out.push_str(&snapshot(ctx));
+}
+
+fn quick_sa() -> PlacerSaCfg {
+    PlacerSaCfg {
+        cooling_rate: 0.8,
+        inner_iters_per_cell: 4,
+        min_temp: 0.05,
+        ..PlacerSaCfg::default()
+    }
+}
+
+/// Moves a cluster root away from its children.
+fn break_cluster(ctx: &mut Context, root: &str) {
+    let root = ctx.design.cell_by_name(ctx.id(root)).expect("cluster root");
+    let old = ctx.design.cell(root).bel.expect("the root is placed");
+    let free = ctx
+        .bels_for_bucket(ctx.design.cell(root).cell_type)
+        .map(|bel| bel.id())
+        .filter(|&bel| ctx.bel(bel).is_available())
+        .last()
+        .expect("a free BEL");
+    ctx.unbind_bel(old);
+    assert!(ctx.bind_bel(free, root, PlaceStrength::Weak));
 }
 
 /// Movable cells and deterministic, deliberately crowded target positions.
@@ -177,29 +195,12 @@ fn run_all() -> String {
         &mut ctx,
         &PlacerSaCfg {
             seed: 11,
-            cooling_rate: 0.8,
-            inner_iters_per_cell: 4,
-            min_temp: 0.05,
-            ..PlacerSaCfg::default()
+            ..quick_sa()
         },
     );
     record(&mut out, "sa", &ctx, r);
 
-    // Break one cluster by moving its root, so the constraint legaliser has
-    // something to repair.
-    let root = ctx.design.cell_by_name(ctx.id("lut00")).expect("lut00");
-    if let Some(old) = ctx.design.cell(root).bel {
-        let lut_t = ctx.id("LUT6");
-        let free = ctx
-            .bels_for_bucket(lut_t)
-            .map(|b| b.id())
-            .filter(|&b| ctx.bel(b).is_available())
-            .last();
-        if let Some(free) = free {
-            ctx.unbind_bel(old);
-            assert!(ctx.bind_bel(free, root, PlaceStrength::Weak));
-        }
-    }
+    break_cluster(&mut ctx, "lut00");
     let r = legalise_relative_constraints(&mut ctx).map(|_| ());
     record(&mut out, "legalise_relative_constraints", &ctx, r);
 
@@ -208,11 +209,8 @@ fn run_all() -> String {
         &mut ctx,
         &PlacerSaCfg {
             seed: 12,
-            cooling_rate: 0.8,
-            inner_iters_per_cell: 4,
-            min_temp: 0.05,
             congestion_weight: 1.0,
-            ..PlacerSaCfg::default()
+            ..quick_sa()
         },
     );
     record(&mut out, "sa congestion", &ctx, r);
@@ -246,14 +244,17 @@ fn run_all() -> String {
     let r = eisenjoch::placer::init::initial_placement_topological(&mut ctx);
     record(&mut out, "initial_placement_topological", &ctx, r);
 
-    for name in ["sorted", "ring", "snap", "bipartite", "greedy"] {
+    for kind in [
+        LegalizerKind::Sorted,
+        LegalizerKind::Ring,
+        LegalizerKind::Snap,
+        LegalizerKind::Bipartite,
+        LegalizerKind::Greedy,
+    ] {
         let mut ctx = build_design();
         let (cells, xs, ys) = legalizer_inputs(&ctx);
-        let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
-        let r = create_legalizer(name)
-            .expect("known legaliser")
-            .legalize(&mut ctx, &cells, &xs, &ys, &type_aware)
-            .map(|_| ());
+        let r = legalize(&mut ctx, &cells, &xs, &ys, kind).map(|_| ());
+        let name: &str = kind.into();
         record(&mut out, &format!("legalize {name}"), &ctx, r);
     }
 
@@ -267,23 +268,10 @@ fn sorted_legalizer_places_an_aliased_cluster_child() {
     ctx.add_cell_type_alias("DFF_ALT", "DFF");
     let root = ctx.design.add_cell(ctx.id("root"), ctx.id("LUT6"));
     let child = ctx.design.add_cell(ctx.id("child"), ctx.id("DFF_ALT"));
-    ctx.design.cell_edit(root).set_cluster(Some(root));
-    ctx.design.cell_edit(root).set_constraints(0, 0, 0, false);
-    ctx.design.cell_edit(child).set_cluster(Some(root));
-    ctx.design.cell_edit(child).set_constraints(0, 0, 1, false);
-    let cluster = ctx
-        .design
-        .clusters
-        .entry(root)
-        .or_insert_with(|| eisenjoch::netlist::Cluster::new(root));
-    cluster.members.push(child);
-    cluster.constr_children.push(child);
+    cluster_one_slot_up(&mut ctx, root, child);
     ctx.populate_bel_buckets();
 
-    let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
-    create_legalizer("sorted")
-        .expect("known legaliser")
-        .legalize(&mut ctx, &[root], &[4.0], &[4.0], &type_aware)
+    legalize(&mut ctx, &[root], &[4.0], &[4.0], LegalizerKind::Sorted)
         .expect("sorted legalisation");
 
     let root_loc = ctx
@@ -304,7 +292,7 @@ fn placements_match_the_golden_maps() {
     assert_eq!(got, run_all(), "a flow is not deterministic run to run");
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
-    if std::env::var("EISENJOCH_BLESS_PLACEMENT").as_deref() == Ok("1") {
+    if eisenjoch::env::flag("EISENJOCH_BLESS_PLACEMENT") {
         std::fs::write(&path, &got).expect("write golden");
         return;
     }

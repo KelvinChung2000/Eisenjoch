@@ -9,7 +9,8 @@ use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
 use crate::placer::PlacerError;
 
-use super::config::{CriticalityEstimate, LandUseCfg};
+use super::config::{AnnealCfg, CriticalityEstimate, LandUseCfg};
+use super::failed;
 use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
 use super::timing::Timing;
@@ -26,8 +27,21 @@ struct Assignment {
     p: Vec<f64>,
 }
 
-fn failed(msg: impl Into<String>) -> PlacerError {
-    PlacerError::PlacementFailed(msg.into())
+impl Assignment {
+    /// The entry of row `i` with the most mass.
+    fn best_entry(&self, i: usize) -> usize {
+        let best = self
+            .support
+            .row(i)
+            .max_by(|&a, &b| self.p[a].total_cmp(&self.p[b]));
+        best.expect("every row has a zone")
+    }
+
+    /// Centroid of an entry's zone.
+    fn centroid(&self, entry: usize) -> (f64, f64) {
+        let (zx, zy) = self.level.coords(self.support.zone[entry]);
+        (self.level.col_x[zx], self.level.row_y[zy])
+    }
 }
 
 fn splitmix(mut x: u64) -> f64 {
@@ -79,9 +93,9 @@ fn row_demands(
 
 fn zone_sizes(cfg: &LandUseCfg) -> Result<Vec<(usize, usize)>, PlacerError> {
     let finest = (cfg.finest_zone, cfg.finest_zone);
-    let mut sizes = vec![(cfg.zone_w, cfg.zone_h)];
-    while *sizes.last().unwrap() != finest {
-        let (w, h) = *sizes.last().unwrap();
+    let (mut w, mut h) = (cfg.zone_w, cfg.zone_h);
+    let mut sizes = vec![(w, h)];
+    while (w, h) != finest {
         if w < finest.0 || h < finest.1 {
             return Err(failed(format!(
                 "land_use zone halving from {}x{} never reaches the finest {}x{}",
@@ -95,6 +109,7 @@ fn zone_sizes(cfg: &LandUseCfg) -> Result<Vec<(usize, usize)>, PlacerError> {
             )));
         }
         sizes.push(next);
+        (w, h) = next;
     }
     Ok(sizes)
 }
@@ -110,7 +125,7 @@ fn initial_assignment(
         .iter()
         .map(|&d| (0..zones).filter(|&z| level.hosts(z, d)).collect())
         .collect();
-    let support = Support::new(rows, demand.to_vec(), level.zones())?;
+    let support = Support::new(&rows, demand.to_vec(), level.zones())?;
     let mut p = vec![0.0; support.entries()];
     for (i, &d) in demand.iter().enumerate() {
         let range = support.row(i);
@@ -134,11 +149,9 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
         .map(|i| {
             let range = coarse.support.row(i);
             let d = coarse.support.demand[i];
-            let best = range
-                .clone()
-                .max_by(|&a, &b| coarse.p[a].total_cmp(&coarse.p[b]))
-                .unwrap();
-            let (bx, by) = coarse.level.coords(coarse.support.zone[best]);
+            let (bx, by) = coarse
+                .level
+                .coords(coarse.support.zone[coarse.best_entry(i)]);
             let mut zones = Vec::new();
             let mut mass = Vec::new();
             for py in by.saturating_sub(radius)..=(by + radius).min(coarse.level.ny - 1) {
@@ -168,7 +181,7 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
         })
         .collect();
     let (zones, masses): (Vec<Vec<u32>>, Vec<Vec<f64>>) = rows.into_iter().unzip();
-    let support = Support::new(zones, coarse.support.demand.clone(), level.zones())?;
+    let support = Support::new(&zones, coarse.support.demand.clone(), level.zones())?;
     let p = masses.into_iter().flatten().collect();
     Ok(Assignment { level, support, p })
 }
@@ -280,12 +293,9 @@ fn prune(asg: &mut Assignment) -> Result<(), PlacerError> {
     let kept: Vec<(Vec<u32>, Vec<f64>)> = (0..asg.support.rows())
         .into_par_iter()
         .map(|i| {
-            let range = asg.support.row(i);
-            let best = range
-                .clone()
-                .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
-                .unwrap();
-            range
+            let best = asg.best_entry(i);
+            asg.support
+                .row(i)
                 .filter(|&e| e == best || asg.p[e] >= PRUNE_BELOW)
                 .map(|e| (asg.support.zone[e], asg.p[e]))
                 .unzip()
@@ -293,7 +303,7 @@ fn prune(asg: &mut Assignment) -> Result<(), PlacerError> {
         .collect();
     let (zones, masses): (Vec<Vec<u32>>, Vec<Vec<f64>>) = kept.into_iter().unzip();
     asg.support = Support::new(
-        zones,
+        &zones,
         std::mem::take(&mut asg.support.demand),
         asg.level.zones(),
     )?;
@@ -305,15 +315,30 @@ fn mean_position(asg: &Assignment) -> (f64, f64) {
     let (sx, sy) = (0..asg.support.entries())
         .into_par_iter()
         .map(|e| {
-            let (zx, zy) = asg.level.coords(asg.support.zone[e]);
-            (
-                asg.p[e] * asg.level.col_x[zx],
-                asg.p[e] * asg.level.row_y[zy],
-            )
+            let (x, y) = asg.centroid(e);
+            (asg.p[e] * x, asg.p[e] * y)
         })
         .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     let rows = asg.support.rows() as f64;
     (sx / rows, sy / rows)
+}
+
+/// Log of the softassign kernel `P^(1-step) * exp(-step * beta * G)`, where `G` includes
+/// the self-amplification term.
+fn softassign_logits(g: &[f64], p: &[f64], beta: f64, spread: f64, cfg: &AnnealCfg) -> Vec<f64> {
+    let amplify = cfg.self_amplification * spread;
+    let memory = 1.0 - cfg.step;
+    g.par_iter()
+        .zip(p)
+        .map(|(&ge, &pe)| {
+            let fresh = -cfg.step * beta * (ge - amplify * pe);
+            if memory == 0.0 {
+                fresh
+            } else {
+                fresh + memory * pe.max(f64::MIN_POSITIVE).ln()
+            }
+        })
+        .collect()
 }
 
 fn anneal(
@@ -330,9 +355,6 @@ fn anneal(
     let mut updates = 0;
     let mut steps = 0;
     let started = Instant::now();
-    let mut t_grad = 0.0;
-    let mut t_sink = 0.0;
-    let mut t_rest = 0.0;
     let mut total_sweeps = 0usize;
     'schedule: loop {
         steps += 1;
@@ -342,32 +364,14 @@ fn anneal(
         let mut change = f64::INFINITY;
         let mut inner = 0;
         while inner < cfg.anneal.inner_max && change > cfg.anneal.inner_tolerance {
-            let tg = Instant::now();
             let mut g = vec![0.0; asg.support.entries()];
             energy = gradient(asg, inter, cfg.cost_x, cfg.cost_y, &mut g);
-            t_grad += tg.elapsed().as_secs_f64();
             let spread = match scale {
                 Some(s) => s,
                 None => *scale.insert(median_spread(asg, &g)?),
             };
-            let beta = gamma / spread;
-            let amplify = cfg.anneal.self_amplification * spread;
-            let step = cfg.anneal.step;
-            let memory = 1.0 - step;
-            let logits: Vec<f64> = g
-                .par_iter()
-                .zip(&asg.p)
-                .map(|(&ge, &pe)| {
-                    let fresh = -step * beta * (ge - amplify * pe);
-                    if memory == 0.0 {
-                        fresh
-                    } else {
-                        fresh + memory * pe.max(f64::MIN_POSITIVE).ln()
-                    }
-                })
-                .collect();
+            let logits = softassign_logits(&g, &asg.p, gamma / spread, spread, &cfg.anneal);
             let mut next = vec![0.0; asg.support.entries()];
-            let ts = Instant::now();
             let outcome = sinkhorn(
                 &asg.support,
                 &logits,
@@ -377,15 +381,11 @@ fn anneal(
                 &cfg.sinkhorn,
                 &mut next,
             );
-            t_sink += ts.elapsed().as_secs_f64();
             match outcome {
                 SinkhornOutcome::Converged {
                     sweeps: s,
                     overload: o,
-                } => {
-                    (sweeps, overload) = (s, o);
-                    total_sweeps += s;
-                }
+                } => (sweeps, overload) = (s, o),
                 SinkhornOutcome::Exhausted { overload: o } if updates > 0 => {
                     log::info!(
                         "[land_use] L{depth} stops at gamma={gamma:.3}: Sinkhorn overload {o:.4} after {} sweeps",
@@ -406,6 +406,7 @@ fn anneal(
                 .map(|(a, b)| (a - b).abs())
                 .sum::<f64>()
                 / asg.support.rows() as f64;
+            total_sweeps += sweeps;
             asg.p = next;
             let (mean_x, mean_y) = mean_position(asg);
             log::info!(
@@ -414,14 +415,12 @@ fn anneal(
             updates += 1;
             inner += 1;
         }
-        let tr = Instant::now();
         let (hard, entropy) = hardness(asg);
         log::info!(
             "[land_use] L{depth} {}x{} step={steps} gamma={gamma:.3} inner={inner} dP={change:.4} E={energy:.1} sweeps={sweeps} overload={overload:.4} hard={hard:.3} H={entropy:.3} entries={}",
             asg.level.zw, asg.level.zh, asg.support.entries()
         );
         prune(asg)?;
-        t_rest += tr.elapsed().as_secs_f64();
         if hard >= cfg.anneal.hard_fraction || gamma >= cfg.anneal.gamma_max {
             break;
         }
@@ -432,7 +431,7 @@ fn anneal(
             .for_each(|v| *v *= cfg.anneal.gamma_growth);
     }
     log::info!(
-        "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {total_sweeps} sweeps, {} zones, {} entries at start, grad {t_grad:.2}s sinkhorn {t_sink:.2}s prune {t_rest:.2}s, {:.2}s",
+        "[land_use] L{depth} done: {steps} beta steps, {updates} updates, {total_sweeps} sweeps, {} zones, {} entries at start, {:.2}s",
         asg.level.zones(),
         entries,
         started.elapsed().as_secs_f64()
@@ -466,15 +465,7 @@ fn cell_xy(
 /// Centroid of each row's most likely zone.
 fn argmax_targets(asg: &Assignment) -> (Vec<f64>, Vec<f64>) {
     (0..asg.support.rows())
-        .map(|i| {
-            let best = asg
-                .support
-                .row(i)
-                .max_by(|&a, &b| asg.p[a].total_cmp(&asg.p[b]))
-                .unwrap();
-            let (zx, zy) = asg.level.coords(asg.support.zone[best]);
-            (asg.level.col_x[zx], asg.level.row_y[zy])
-        })
+        .map(|i| asg.centroid(asg.best_entry(i)))
         .unzip()
 }
 
@@ -609,7 +600,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         started.elapsed().as_secs_f64(),
         target_hpwl(ctx, &cell_row, &target_x, &target_y)
     );
-    crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, &cfg.legalization)?;
+    crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, cfg.legalization)?;
     log::info!(
         "[land_use] legalised {:.2}s",
         started.elapsed().as_secs_f64()

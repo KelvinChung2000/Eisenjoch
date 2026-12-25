@@ -4,8 +4,8 @@
 use crate::common::IdString;
 use crate::context::Context;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
-#[inline]
 fn scatter_bilinear_tile(
     map: &mut FxHashMap<(i32, i32), f64>,
     x: f64,
@@ -39,6 +39,17 @@ fn scatter_bilinear_tile(
     *map.entry((x1, y1)).or_insert(0.0) += weight * w11;
 }
 
+/// The lower one wins a tie.
+fn nearest(ascending: &[f64], value: f64) -> Option<f64> {
+    let above = ascending.partition_point(|&candidate| candidate < value);
+    let right = ascending.get(above).copied();
+    let left = above.checked_sub(1).map(|below| ascending[below]);
+    match (left, right) {
+        (Some(left), Some(right)) if (value - left) > (right - value) => Some(right),
+        (left, right) => left.or(right),
+    }
+}
+
 pub struct TypeAwarePlacement {
     /// Per bucket, sorted valid x-coordinates.
     pub valid_xs: FxHashMap<IdString, Vec<f64>>,
@@ -48,129 +59,75 @@ pub struct TypeAwarePlacement {
     pub tile_capacity: FxHashMap<IdString, FxHashMap<(i32, i32), u32>>,
     /// Per bucket, compatible BEL pins per virtual tile.
     pub tile_pin_capacity: FxHashMap<IdString, FxHashMap<(i32, i32), u32>>,
-    /// Summed over all active buckets.
-    pub total_tile_pin_capacity: FxHashMap<(i32, i32), u32>,
 }
 
 impl TypeAwarePlacement {
     /// `x0`/`y0` is the virtual grid origin: `vx = loc.x - x0`.
     pub fn build(ctx: &Context, x0: i32, y0: i32) -> Self {
-        let mut cell_types_present: FxHashSet<IdString> = FxHashSet::default();
-        for (_cell_id, cell) in ctx.design.iter_alive_cells() {
-            if cell.bel_strength.is_locked() {
-                continue;
-            }
-            let bucket = ctx.resolve_bucket(cell.cell_type);
-            cell_types_present.insert(bucket);
-        }
+        let buckets: FxHashSet<IdString> = ctx
+            .design
+            .iter_alive_cells()
+            .filter(|(_, cell)| !cell.bel_strength.is_locked())
+            .map(|(_, cell)| ctx.resolve_bucket(cell.cell_type))
+            .collect();
 
-        let mut valid_xs: FxHashMap<IdString, Vec<f64>> = FxHashMap::default();
-        let mut valid_ys: FxHashMap<IdString, FxHashMap<i32, Vec<f64>>> = FxHashMap::default();
-        let mut tile_capacity: FxHashMap<IdString, FxHashMap<(i32, i32), u32>> =
-            FxHashMap::default();
-        let mut tile_pin_capacity: FxHashMap<IdString, FxHashMap<(i32, i32), u32>> =
-            FxHashMap::default();
-        let mut total_tile_pin_capacity: FxHashMap<(i32, i32), u32> = FxHashMap::default();
-
-        for &ct in &cell_types_present {
-            let mut xs_set: FxHashSet<i32> = FxHashSet::default();
-            let mut ys_per_x: FxHashMap<i32, FxHashSet<i32>> = FxHashMap::default();
-            let cap_map = tile_capacity.entry(ct).or_default();
-            let pin_cap_map = tile_pin_capacity.entry(ct).or_default();
-
-            for bel in ctx.bels_for_bucket(ct) {
+        let mut placement = Self {
+            valid_xs: FxHashMap::default(),
+            valid_ys: FxHashMap::default(),
+            tile_capacity: FxHashMap::default(),
+            tile_pin_capacity: FxHashMap::default(),
+        };
+        for &bucket in &buckets {
+            let mut xs: BTreeSet<i32> = BTreeSet::new();
+            let mut ys_of_x: FxHashMap<i32, BTreeSet<i32>> = FxHashMap::default();
+            let capacity = placement.tile_capacity.entry(bucket).or_default();
+            let pin_capacity = placement.tile_pin_capacity.entry(bucket).or_default();
+            for bel in ctx.bels_for_bucket(bucket) {
                 let loc = bel.loc();
-                let vx = loc.x - x0;
-                let vy = loc.y - y0;
-                xs_set.insert(vx);
-                ys_per_x.entry(vx).or_default().insert(vy);
-                *cap_map.entry((vx, vy)).or_insert(0) += 1;
-                let bel_pin_count = ctx.chipdb().bel_info(bel.id()).pins.get().len() as u32;
-                *pin_cap_map.entry((vx, vy)).or_insert(0) += bel_pin_count;
-                *total_tile_pin_capacity.entry((vx, vy)).or_insert(0) += bel_pin_count;
+                let (vx, vy) = (loc.x - x0, loc.y - y0);
+                xs.insert(vx);
+                ys_of_x.entry(vx).or_default().insert(vy);
+                *capacity.entry((vx, vy)).or_insert(0) += 1;
+                *pin_capacity.entry((vx, vy)).or_insert(0) +=
+                    ctx.chipdb().bel_info(bel.id()).pins.get().len() as u32;
             }
-
-            let mut xs: Vec<f64> = xs_set.into_iter().map(|x| f64::from(x)).collect();
-            xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            valid_xs.insert(ct, xs);
-
-            let mut ys_map: FxHashMap<i32, Vec<f64>> = FxHashMap::default();
-            for (x, ys_set) in ys_per_x {
-                let mut ys: Vec<f64> = ys_set.into_iter().map(|y| f64::from(y)).collect();
-                ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                ys_map.insert(x, ys);
-            }
-            valid_ys.insert(ct, ys_map);
-        }
-
-        let n_types = cell_types_present.len();
-        for ct in &cell_types_present {
-            let n_pos = valid_xs.get(ct).map_or(0, |v| v.len());
-            let n_bels: u32 = tile_capacity.get(ct).map_or(0, |m| m.values().sum());
             log::info!(
                 "  type {}: {} valid columns, {} total BELs",
-                ctx.name_of(*ct),
-                n_pos,
-                n_bels,
+                ctx.name_of(bucket),
+                xs.len(),
+                capacity.values().sum::<u32>(),
             );
-        }
-        log::info!("TypeAwarePlacement: {n_types} cell types");
 
-        Self {
-            valid_xs,
-            valid_ys,
-            tile_capacity,
-            tile_pin_capacity,
-            total_tile_pin_capacity,
+            let ascending = |set: BTreeSet<i32>| set.into_iter().map(f64::from).collect();
+            placement.valid_xs.insert(bucket, ascending(xs));
+            let ys = ys_of_x.into_iter().map(|(x, ys)| (x, ascending(ys)));
+            placement.valid_ys.insert(bucket, ys.collect());
         }
+        log::info!("TypeAwarePlacement: {} cell types", buckets.len());
+        placement
     }
 
-    pub fn snap_x(&self, bucket: IdString, x: f64) -> f64 {
-        let xs = match self.valid_xs.get(&bucket) {
-            Some(xs) if !xs.is_empty() => xs,
-            _ => return x,
-        };
-        let idx = xs.partition_point(|&c| c < x);
-        if idx == 0 {
-            xs[0]
-        } else if idx >= xs.len() {
-            *xs.last().unwrap()
-        } else {
-            let left = xs[idx - 1];
-            let right = xs[idx];
-            if (x - left) <= (right - x) {
-                left
-            } else {
-                right
-            }
-        }
+    /// The nearest column with a BEL of `bucket`, or `x` when there is none.
+    pub(super) fn snap_x(&self, bucket: IdString, x: f64) -> f64 {
+        self.valid_xs
+            .get(&bucket)
+            .and_then(|xs| nearest(xs, x))
+            .unwrap_or(x)
     }
 
-    pub fn snap_y(&self, bucket: IdString, snapped_x: i32, y: f64) -> f64 {
-        let ys = match self.valid_ys.get(&bucket) {
-            Some(ys_map) => match ys_map.get(&snapped_x) {
-                Some(ys) if !ys.is_empty() => ys,
-                _ => return y,
-            },
-            _ => return y,
-        };
-        let idx = ys.partition_point(|&c| c < y);
-        if idx == 0 {
-            ys[0]
-        } else if idx >= ys.len() {
-            *ys.last().unwrap()
-        } else {
-            let left = ys[idx - 1];
-            let right = ys[idx];
-            if (y - left) <= (right - y) {
-                left
-            } else {
-                right
-            }
-        }
+    /// The nearest row with a BEL of `bucket` in column `snapped_x`, or `y` when there
+    /// is none.
+    pub(super) fn snap_y(&self, bucket: IdString, snapped_x: i32, y: f64) -> f64 {
+        self.valid_ys
+            .get(&bucket)
+            .and_then(|ys_of_x| ys_of_x.get(&snapped_x))
+            .and_then(|ys| nearest(ys, y))
+            .unwrap_or(y)
     }
 
-    /// Per-bucket pin demand over compatible capacity, per tile. Returns
+    /// Per-bucket pin demand over compatible capacity, per tile, scattered bilinearly so
+    /// that it stays continuous in pin position. A tile without capacity does not count,
+    /// because legalization snaps its cells to valid tiles. Returns
     /// `(max_overflow_ratio, n_tiles_over_capacity, overflow_excess)`.
     pub fn compute_overflow(
         &self,
@@ -185,7 +142,6 @@ impl TypeAwarePlacement {
         let mut n_over = 0usize;
         let mut overflow_excess = 0.0f64;
 
-        // Bilinear scatter keeps the occupancy field continuous in pin position.
         let mut type_tile_count: FxHashMap<IdString, FxHashMap<(i32, i32), f64>> =
             FxHashMap::default();
         for (i, &bucket) in cell_buckets.iter().enumerate() {
@@ -204,15 +160,14 @@ impl TypeAwarePlacement {
             let Some(cap_map) = self.tile_pin_capacity.get(bucket) else {
                 continue;
             };
-            for (&(tx, ty), &count) in tile_counts {
-                let cap = cap_map.get(&(tx, ty)).copied().unwrap_or(0);
-                if cap == 0 {
-                    // Legalization snaps these cells to valid tiles; not overflow.
+            for (tile, &count) in tile_counts {
+                let cap = f64::from(cap_map.get(tile).copied().unwrap_or(0));
+                if cap == 0.0 {
                     continue;
                 }
-                let ratio = count / f64::from(cap);
+                let ratio = count / cap;
                 max_overflow = max_overflow.max(ratio);
-                if count > f64::from(cap) {
+                if count > cap {
                     n_over += 1;
                     overflow_excess += ratio - 1.0;
                 }

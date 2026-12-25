@@ -56,14 +56,13 @@ fn spawn_rss_sampler() {
 fn score(ctx: &Context) -> (WirelenT, usize) {
     let mut total: WirelenT = 0;
     let mut nets = 0usize;
-    let mut tns = 0.0;
     for net_idx in ctx.design.iter_net_indices() {
         let net = ctx.net(net_idx);
         if !net.is_alive() {
             continue;
         }
         nets += 1;
-        total += get_net_metric(ctx, net.id(), MetricType::Wirelength, &mut tns);
+        total += get_net_metric(ctx, net.id(), MetricType::Wirelength);
     }
     (total, nets)
 }

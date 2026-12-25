@@ -13,7 +13,7 @@ use crate::context::Context;
 use crate::env;
 use crate::netlist::NetId;
 use crate::placer::analytic::NetFilter;
-use crate::placer::{init, PlacerError};
+use crate::placer::{init, LegalizerKind, PlacerError};
 
 #[derive(
     Debug,
@@ -312,7 +312,7 @@ pub struct OptTransPlacerCfg {
     pub num_threads: usize,
     /// The default `pin_access` ranks same-tile BELs by local routing
     /// connectivity before the sorted legalizer's checks.
-    pub legalization: String,
+    pub legalization: LegalizerKind,
 
     /// Maximum freeze-and-refresh DCD outer iterations.
     pub max_outer_iters: usize,
@@ -386,7 +386,7 @@ impl Default for OptTransPlacerCfg {
             timing_criticality: FxHashMap::default(),
             init_strategy: InitStrategy::Topological,
             num_threads: 8,
-            legalization: "pin_access".to_owned(),
+            legalization: LegalizerKind::PinAccess,
             max_outer_iters: 50,
             dcd_iters_per_cell: 8,
             jacobi_alpha: 1.0,

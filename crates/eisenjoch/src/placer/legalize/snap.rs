@@ -5,495 +5,247 @@ use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::legalize::common::{
-    cluster_is_legal, place_cluster_children, unbind_movable_cells, DriverNodeRegistry,
-};
 use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::Legalizer;
+use super::common::{
+    bind_cluster, distance_sq, manhattan_ring, unbind_movable_cells, ClusterShape, PinOwnership,
+    MAX_SEARCH_RADIUS,
+};
 
-pub struct SnapLegalizer;
+type BucketTile = (IdString, i32, i32);
 
-impl Legalizer for SnapLegalizer {
-    fn legalize(
-        &self,
-        ctx: &mut Context,
-        idx_to_cell: &[CellId],
-        cell_x: &[f64],
-        cell_y: &[f64],
-        type_aware: &TypeAwarePlacement,
-    ) -> Result<f64, PlacerError> {
-        let t_start = std::time::Instant::now();
-        let n = cell_x.len();
+/// One tile per cell, each compatible with the cell's bucket and within its capacity.
+pub(super) struct SnappedCells {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    buckets: Vec<IdString>,
+}
 
-        let cell_buckets: Vec<IdString> = idx_to_cell
-            .iter()
-            .map(|&ci| ctx.resolve_bucket(ctx.design.cell(ci).cell_type))
-            .collect();
-
-        let mut snapped_x = cell_x.to_vec();
-        let mut snapped_y = cell_y.to_vec();
-        let mut snap_max_disp = 0.0f64;
-        let mut snap_total_disp = 0.0f64;
-
-        for i in 0..n {
-            let bucket = cell_buckets[i];
-            let ox = snapped_x[i];
-            let oy = snapped_y[i];
-            snapped_x[i] = type_aware.snap_x(bucket, ox);
-            let sx = snapped_x[i] as i32;
-            snapped_y[i] = type_aware.snap_y(bucket, sx, oy);
-            let d = ((snapped_x[i] - ox).powi(2) + (snapped_y[i] - oy).powi(2)).sqrt();
-            snap_total_disp += d;
-            snap_max_disp = snap_max_disp.max(d);
-        }
-
-        let snap_avg = snap_total_disp / n.max(1) as f64;
-
-        let spread_count = spread_overcrowded(
-            ctx,
-            idx_to_cell,
-            type_aware,
-            &cell_buckets,
-            &mut snapped_x,
-            &mut snapped_y,
-        );
-
-        unbind_movable_cells(ctx, idx_to_cell);
-
-        let mut registry = DriverNodeRegistry::seed_from_bound(ctx);
-        let mut rejected_for_shared_mux: u64 = 0;
-
-        let mut active_buckets: rustc_hash::FxHashSet<IdString> = rustc_hash::FxHashSet::default();
-        for &b in &cell_buckets {
-            active_buckets.insert(b);
-        }
-        let mut bels_by_tile: FxHashMap<(IdString, i32, i32), Vec<BelId>> = FxHashMap::default();
-        for &bucket in &active_buckets {
-            for bel in ctx.bels_for_bucket(bucket).filter(|b| b.is_available()) {
-                let loc = bel.loc();
-                bels_by_tile
-                    .entry((bucket, loc.x, loc.y))
-                    .or_default()
-                    .push(bel.id());
-            }
-        }
-
-        // Cluster roots need a slot whose constrained child slots are free too,
-        // or `place_cluster_children` cannot satisfy the offsets.
-        let mut total_displacement = 0.0f64;
-        let mut assigned = 0usize;
-        let max_radius: i32 = 200;
-
-        let order: Vec<usize> = {
-            let mut roots: Vec<usize> = Vec::new();
-            let mut leaves: Vec<usize> = Vec::new();
-            for (i, &cid) in idx_to_cell[..n].iter().enumerate() {
-                let cell = ctx.design.cell(cid);
-                // Bound with its root by `place_cluster_children`.
-                if let Some(root_id) = cell.cluster {
-                    if root_id != cid {
-                        continue;
-                    }
-                }
-                if ctx
-                    .design
-                    .clusters
-                    .get(&cid)
-                    .is_some_and(|c| !c.constr_children.is_empty())
-                {
-                    roots.push(i);
-                } else {
-                    leaves.push(i);
-                }
-            }
-            roots.extend(leaves);
-            roots
-        };
-
-        for i in order {
-            let cell_id = idx_to_cell[i];
-            let bucket = cell_buckets[i];
-            let tx = snapped_x[i].round() as i32;
-            let ty = snapped_y[i].round() as i32;
-
-            let has_cluster_children = ctx
-                .design
-                .clusters
-                .get(&cell_id)
-                .is_some_and(|c| !c.constr_children.is_empty());
-
-            let mut found: Option<(BelId, i32, i32)> = None;
-            'r: for radius in 0..=max_radius {
-                for dx in -radius..=radius {
-                    let dy_abs = radius - dx.abs();
-                    for &dy in &[dy_abs, -dy_abs] {
-                        let bx = tx + dx;
-                        let by = ty + dy;
-                        if let Some(list) = bels_by_tile.get_mut(&(bucket, bx, by)) {
-                            let mut pick_idx: Option<usize> = None;
-                            for (idx, &bid) in list.iter().enumerate() {
-                                if !ctx.bel(bid).is_available() {
-                                    continue;
-                                }
-                                if has_cluster_children {
-                                    if !cluster_is_legal(ctx, &registry, cell_id, bid) {
-                                        rejected_for_shared_mux += 1;
-                                        continue;
-                                    }
-                                } else if !registry.is_legal(ctx, cell_id, bid) {
-                                    rejected_for_shared_mux += 1;
-                                    continue;
-                                }
-                                pick_idx = Some(idx);
-                                break;
-                            }
-                            if let Some(idx) = pick_idx {
-                                let bid = list.swap_remove(idx);
-                                found = Some((bid, bx, by));
-                                break 'r;
-                            }
-                        }
-                        if dy_abs == 0 {
-                            break;
-                        }
-                    }
-                }
-            }
-
-            match found {
-                Some((bel_id, bx, by)) => {
-                    let dx = f64::from(bx) - cell_x[i];
-                    let dy = f64::from(by) - cell_y[i];
-                    total_displacement += dx * dx + dy * dy;
-
-                    if !ctx.bind_bel(bel_id, cell_id, PlaceStrength::Placer) {
-                        let cell_name = ctx.design.cell(cell_id).name;
-                        return Err(PlacerError::PlacementFailed(format!(
-                            "Failed to bind cell {} during snap legalization",
-                            ctx.name_of(cell_name),
-                        )));
-                    }
-                    registry.record(ctx, cell_id, bel_id);
-                    place_cluster_children(ctx, cell_id, bel_id)?;
-                    // Register children's pin-wire claims for later cells.
-                    if let Some(cluster) = ctx.design.clusters.get(&cell_id) {
-                        let children: Vec<CellId> = cluster.constr_children.clone();
-                        for child_id in children {
-                            if let Some(child_bel) = ctx.design.cell(child_id).bel {
-                                registry.record(ctx, child_id, child_bel);
-                            }
-                        }
-                    }
-                    assigned += 1;
-                }
-                None => {
-                    return Err(PlacerError::NoBelsAvailable(format!(
-                        "{} at ({}, {}) (shared-mux rejections: {})",
-                        ctx.name_of(bucket),
-                        tx,
-                        ty,
-                        rejected_for_shared_mux,
-                    )));
-                }
-            }
-        }
-
-        let elapsed = t_start.elapsed().as_millis();
-        let rms_disp = (total_displacement / n.max(1) as f64).sqrt();
-        log::info!(
-            "Snap legalize: {n} cells, snap avg={snap_avg:.1} max={snap_max_disp:.1}, spread={spread_count}, assign={assigned}, rms_disp={rms_disp:.1}, shared_mux_rejects={rejected_for_shared_mux}, {elapsed}ms",
-        );
-
-        Ok(total_displacement)
+impl SnappedCells {
+    fn tile(&self, i: usize) -> BucketTile {
+        let (x, y) = (self.x[i].round() as i32, self.y[i].round() as i32);
+        (self.buckets[i], x, y)
     }
 }
 
-/// Average position of the other pins on each cell's nets; fixed cells anchor
-/// at their BEL, clustered children at their root plus offset. Returns
-/// `(centroid_x, centroid_y, has_centroid)`.
-fn compute_pin_centroids(
+/// Snap to compatible tiles and spread overflow without binding any BEL.
+pub(super) fn snap_to_tiles(
     ctx: &Context,
-    idx_to_cell: &[CellId],
+    cells: &[CellId],
     cell_x: &[f64],
     cell_y: &[f64],
-) -> (Vec<f64>, Vec<f64>, Vec<bool>) {
-    let n = idx_to_cell.len();
-    let cell_to_idx: FxHashMap<CellId, usize> = idx_to_cell
+    type_aware: &TypeAwarePlacement,
+) -> SnappedCells {
+    let buckets: Vec<IdString> = cells
         .iter()
-        .enumerate()
-        .map(|(i, &c)| (c, i))
+        .map(|&cell| ctx.resolve_bucket(ctx.design.cell(cell).cell_type))
         .collect();
+    let mut snapped = SnappedCells {
+        x: cell_x.to_vec(),
+        y: cell_y.to_vec(),
+        buckets,
+    };
+    for i in 0..cells.len() {
+        let bucket = snapped.buckets[i];
+        snapped.x[i] = type_aware.snap_x(bucket, cell_x[i]);
+        snapped.y[i] = type_aware.snap_y(bucket, snapped.x[i] as i32, cell_y[i]);
+    }
+    let spread = spread_overcrowded(ctx, cells, type_aware, &mut snapped);
+    log::info!("  Snap: moved {spread} cells off full tiles");
+    snapped
+}
 
-    let pin_pos = |cid: CellId| -> Option<(f64, f64)> {
-        if let Some(&idx) = cell_to_idx.get(&cid) {
-            return Some((cell_x[idx], cell_y[idx]));
+pub(super) fn legalize_snap(
+    ctx: &mut Context,
+    cells: &[CellId],
+    cell_x: &[f64],
+    cell_y: &[f64],
+) -> Result<f64, PlacerError> {
+    let started = std::time::Instant::now();
+    let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
+    let snapped = snap_to_tiles(ctx, cells, cell_x, cell_y, &type_aware);
+    unbind_movable_cells(ctx, cells);
+
+    let mut ownership = PinOwnership::of_bound_cells(ctx);
+    let mut free_bels: FxHashMap<BucketTile, Vec<BelId>> = FxHashMap::default();
+    let buckets: FxHashSet<IdString> = snapped.buckets.iter().copied().collect();
+    for bucket in buckets {
+        for bel in ctx.bels_for_bucket(bucket).filter(|b| b.is_available()) {
+            let loc = bel.loc();
+            let tile = free_bels.entry((bucket, loc.x, loc.y)).or_default();
+            tile.push(bel.id());
         }
-        let cell = ctx.design.cell(cid);
-        if let Some(root_id) = cell.cluster {
-            if root_id != cid {
-                if let Some(&ridx) = cell_to_idx.get(&root_id) {
-                    return Some((
-                        cell_x[ridx] + f64::from(cell.constr_x),
-                        cell_y[ridx] + f64::from(cell.constr_y),
-                    ));
+    }
+
+    let shapes: Vec<ClusterShape> = cells
+        .iter()
+        .map(|&cell| ClusterShape::of(ctx, cell))
+        .collect();
+    let (with_children, lone): (Vec<usize>, Vec<usize>) =
+        (0..cells.len()).partition(|&i| shapes[i].has_children());
+
+    let mut shared_mux_rejects = 0u64;
+    let mut total_displacement = 0.0;
+    for i in with_children.into_iter().chain(lone) {
+        let (bucket, tx, ty) = snapped.tile(i);
+        let mut take_legal_bel = |(dx, dy)| {
+            let (x, y) = (tx + dx, ty + dy);
+            let bels = free_bels.get_mut(&(bucket, x, y))?;
+            let legal = bels.iter().position(|&bel| {
+                if !ctx.bel(bel).is_available() {
+                    return false;
                 }
-            }
+                let fits = shapes[i].fits(ctx, &ownership, bel);
+                shared_mux_rejects += u64::from(!fits);
+                fits
+            })?;
+            Some((bels.swap_remove(legal), x, y))
+        };
+        let found = (0..=MAX_SEARCH_RADIUS)
+            .flat_map(manhattan_ring)
+            .find_map(&mut take_legal_bel);
+        let Some((bel, x, y)) = found else {
+            return Err(PlacerError::NoBelsAvailable(format!(
+                "{} at ({tx}, {ty}) (shared-mux rejections: {shared_mux_rejects})",
+                ctx.name_of(bucket),
+            )));
+        };
+        total_displacement += distance_sq(x, y, cell_x[i], cell_y[i]);
+        let bound = bind_cluster(ctx, cells[i], bel, PlaceStrength::Placer)?;
+        ownership.record_all(ctx, &bound);
+    }
+
+    log::info!(
+        "Snap legalize: {} cells, rms_disp={:.1}, shared_mux_rejects={shared_mux_rejects}, {}ms",
+        cells.len(),
+        (total_displacement / cells.len().max(1) as f64).sqrt(),
+        started.elapsed().as_millis(),
+    );
+    Ok(total_displacement)
+}
+
+/// Average position of the other pins on each cell's nets, or the cell's own position
+/// when it shares no net. Fixed cells anchor at their BEL, clustered children at their
+/// root plus offset.
+fn pin_centroids(ctx: &Context, cells: &[CellId], snapped: &SnappedCells) -> Vec<(f64, f64)> {
+    let index_of: FxHashMap<CellId, usize> =
+        cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+
+    let pin_pos = |cell_id: CellId| -> Option<(f64, f64)> {
+        let cell = ctx.design.cell(cell_id);
+        if let Some(&i) = index_of.get(&cell_id) {
+            return Some((snapped.x[i], snapped.y[i]));
         }
-        ctx.cell_loc(cid)
-            .map(|loc| (f64::from(loc.x), f64::from(loc.y)))
+        if let Some(&i) = cell.cluster.and_then(|root| index_of.get(&root)) {
+            return Some((
+                snapped.x[i] + f64::from(cell.constr_x),
+                snapped.y[i] + f64::from(cell.constr_y),
+            ));
+        }
+        let loc = ctx.cell_loc(cell_id)?;
+        Some((f64::from(loc.x), f64::from(loc.y)))
     };
 
-    let mut sum_x = vec![0.0f64; n];
-    let mut sum_y = vec![0.0f64; n];
-    let mut count = vec![0u32; n];
-
+    let mut sums = vec![(0.0f64, 0.0f64, 0u32); cells.len()];
     let mut pins: Vec<(CellId, f64, f64)> = Vec::new();
     for (_, net) in ctx.design.iter_alive_nets() {
         if net.users().is_empty() {
             continue;
         }
+        let users = net.users().iter().filter(|user| user.is_valid());
+        let pin_cells = net.driver().into_iter().chain(users.copied());
         pins.clear();
-        if let Some(dp) = net.driver() {
-            if let Some((x, y)) = pin_pos(dp.cell) {
-                pins.push((dp.cell, x, y));
-            }
-        }
-        for u in net.users() {
-            if !u.is_valid() {
-                continue;
-            }
-            if let Some((x, y)) = pin_pos(u.cell) {
-                pins.push((u.cell, x, y));
-            }
-        }
+        pins.extend(pin_cells.filter_map(|pin| {
+            let (x, y) = pin_pos(pin.cell)?;
+            Some((pin.cell, x, y))
+        }));
         if pins.len() < 2 {
             continue;
         }
 
-        let nsx: f64 = pins.iter().map(|(_, x, _)| *x).sum();
-        let nsy: f64 = pins.iter().map(|(_, _, y)| *y).sum();
-        let ncnt = pins.len() as u32;
-
-        for &(cid, x, y) in &pins {
-            if let Some(&idx) = cell_to_idx.get(&cid) {
-                sum_x[idx] += nsx - x;
-                sum_y[idx] += nsy - y;
-                count[idx] += ncnt - 1;
+        let net_x: f64 = pins.iter().map(|&(_, x, _)| x).sum();
+        let net_y: f64 = pins.iter().map(|&(_, _, y)| y).sum();
+        for &(cell, x, y) in &pins {
+            if let Some(&i) = index_of.get(&cell) {
+                let (sum_x, sum_y, count) = &mut sums[i];
+                *sum_x += net_x - x;
+                *sum_y += net_y - y;
+                *count += pins.len() as u32 - 1;
             }
         }
     }
 
-    let mut cx = vec![0.0f64; n];
-    let mut cy = vec![0.0f64; n];
-    let mut has = vec![false; n];
-    for i in 0..n {
-        if count[i] > 0 {
-            let c = f64::from(count[i]);
-            cx[i] = sum_x[i] / c;
-            cy[i] = sum_y[i] / c;
-            has[i] = true;
-        }
-    }
-    (cx, cy, has)
+    sums.into_iter()
+        .enumerate()
+        .map(|(i, (x, y, count))| match count {
+            0 => (snapped.x[i], snapped.y[i]),
+            _ => (x / f64::from(count), y / f64::from(count)),
+        })
+        .collect()
 }
 
-/// Each over-capacity (bucket, tile) keeps the `cap` cells whose pin centroid is
-/// closest and evicts the rest. Returns the number of cells moved.
+/// Each over-capacity (bucket, tile) keeps the cells whose pin centroid is closest and
+/// evicts the rest. An evicted cell takes the free slot nearest its centroid on the
+/// first ring around the tile, which bounds displacement. Returns the cells moved.
 fn spread_overcrowded(
     ctx: &Context,
-    idx_to_cell: &[CellId],
+    cells: &[CellId],
     type_aware: &TypeAwarePlacement,
-    cell_buckets: &[IdString],
-    cell_x: &mut [f64],
-    cell_y: &mut [f64],
+    snapped: &mut SnappedCells,
 ) -> usize {
-    let n = cell_x.len();
+    let centroids = pin_centroids(ctx, cells, snapped);
 
-    let (centroid_x, centroid_y, has_centroid) =
-        compute_pin_centroids(ctx, idx_to_cell, cell_x, cell_y);
-
-    let mut type_tile_cells: FxHashMap<(IdString, i32, i32), Vec<usize>> = FxHashMap::default();
-    for i in 0..n {
-        let tx = cell_x[i].round() as i32;
-        let ty = cell_y[i].round() as i32;
-        type_tile_cells
-            .entry((cell_buckets[i], tx, ty))
-            .or_default()
-            .push(i);
+    let mut piles: FxHashMap<BucketTile, Vec<usize>> = FxHashMap::default();
+    for i in 0..cells.len() {
+        piles.entry(snapped.tile(i)).or_default().push(i);
     }
+    let mut piles: Vec<(BucketTile, Vec<usize>)> = piles.into_iter().collect();
+    piles.sort_by_key(|(_, pile)| std::cmp::Reverse(pile.len()));
 
-    let mut remaining_cap: FxHashMap<(IdString, i32, i32), u32> = FxHashMap::default();
-    for (bucket, cap_map) in &type_aware.tile_capacity {
-        for (&(vx, vy), &cap) in cap_map {
-            remaining_cap.insert((*bucket, vx, vy), cap);
+    let mut free_slots: FxHashMap<BucketTile, u32> = FxHashMap::default();
+    for (&bucket, capacities) in &type_aware.tile_capacity {
+        for (&(x, y), &capacity) in capacities {
+            free_slots.insert((bucket, x, y), capacity);
         }
     }
 
-    let mut spread_count = 0usize;
-    let mut spread_dist_sum = 0i64;
-    let mut spread_dist_max = 0i32;
-
-    let mut groups: Vec<_> = type_tile_cells.into_iter().collect();
-    groups.sort_by_key(|(_, cells)| std::cmp::Reverse(cells.len()));
-
-    if let Some(((_bucket, tx, ty), cells)) = groups.first() {
-        let total_overflow: usize = groups.iter().map(|(_, c)| c.len()).sum();
-        let n_groups = groups.len();
-        let big_groups = groups.iter().take(5);
-        let top: Vec<(i32, i32, usize)> =
-            big_groups.map(|((_, x, y), c)| (*x, *y, c.len())).collect();
-        log::info!(
-            "  pile distribution: groups={} total_cells={} biggest=({},{}, size={}) top5={:?}",
-            n_groups,
-            total_overflow,
-            tx,
-            ty,
-            cells.len(),
-            top,
-        );
-    }
-
-    for ((bucket, tx, ty), cells) in &groups {
-        let cap = remaining_cap
-            .get(&(*bucket, *tx, *ty))
-            .copied()
-            .unwrap_or(0) as usize;
-
-        if cells.len() <= cap {
-            if let Some(c) = remaining_cap.get_mut(&(*bucket, *tx, *ty)) {
-                *c = c.saturating_sub(cells.len() as u32);
-            }
+    let mut moved = 0;
+    for (tile, mut pile) in piles {
+        let capacity = free_slots.get(&tile).copied().unwrap_or(0);
+        let kept = pile.len().min(capacity as usize);
+        free_slots.insert(tile, capacity - kept as u32);
+        if kept == pile.len() {
             continue;
         }
 
-        let tx_f = f64::from(*tx);
-        let ty_f = f64::from(*ty);
-        let mut cell_dists: Vec<(usize, f64)> = cells
-            .iter()
-            .map(|&ci| {
-                let (ex, ey) = if has_centroid[ci] {
-                    (centroid_x[ci], centroid_y[ci])
-                } else {
-                    (cell_x[ci], cell_y[ci])
-                };
-                let dx = ex - tx_f;
-                let dy = ey - ty_f;
-                (ci, dx * dx + dy * dy)
-            })
-            .collect();
-        cell_dists.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-
-        remaining_cap.insert((*bucket, *tx, *ty), 0);
-
-        // Rings grow from the pile tile, which bounds displacement; within a
-        // ring, take the free slot closest to the cell's pin centroid.
-        const MAX_SPREAD_RADIUS: i32 = 200;
-        let src_tx = *tx;
-        let src_ty = *ty;
-        for &(ci, _) in cell_dists.iter().skip(cap) {
-            let (anchor_cx, anchor_cy) = if has_centroid[ci] {
-                (centroid_x[ci], centroid_y[ci])
-            } else {
-                (cell_x[ci], cell_y[ci])
-            };
-
-            let mut ring_candidates: Vec<(i32, i32)> = Vec::new();
-            let mut placed = false;
-            'r: for radius in 1..=MAX_SPREAD_RADIUS {
-                ring_candidates.clear();
-                for dx in -radius..=radius {
-                    let dy_abs = radius - dx.abs();
-                    for &dy in &[dy_abs, -dy_abs] {
-                        let bx = src_tx + dx;
-                        let by = src_ty + dy;
-                        if let Some(&c) = remaining_cap.get(&(*bucket, bx, by)) {
-                            if c > 0 {
-                                ring_candidates.push((bx, by));
-                            }
-                        }
-                        if dy_abs == 0 {
-                            break;
-                        }
-                    }
-                }
-                if ring_candidates.is_empty() {
-                    continue;
-                }
-                let (best_bx, best_by) = *ring_candidates
-                    .iter()
-                    .min_by(|a, b| {
-                        let da = (f64::from(a.0) - anchor_cx).powi(2)
-                            + (f64::from(a.1) - anchor_cy).powi(2);
-                        let db = (f64::from(b.0) - anchor_cx).powi(2)
-                            + (f64::from(b.1) - anchor_cy).powi(2);
-                        da.partial_cmp(&db).unwrap()
+        let (bucket, tx, ty) = tile;
+        let centroid_dist = |i: usize, x: i32, y: i32| {
+            let (cx, cy) = centroids[i];
+            distance_sq(x, y, cx, cy)
+        };
+        pile.sort_by(|&a, &b| centroid_dist(a, tx, ty).total_cmp(&centroid_dist(b, tx, ty)));
+        for &i in &pile[kept..] {
+            let nearest_free = (1..=MAX_SEARCH_RADIUS).find_map(|radius| {
+                manhattan_ring(radius)
+                    .map(|(dx, dy)| (tx + dx, ty + dy))
+                    .filter(|&(x, y)| free_slots.get(&(bucket, x, y)).is_some_and(|&n| n > 0))
+                    .min_by(|&(ax, ay), &(bx, by)| {
+                        centroid_dist(i, ax, ay).total_cmp(&centroid_dist(i, bx, by))
                     })
-                    .unwrap();
-                if let Some(c) = remaining_cap.get_mut(&(*bucket, best_bx, best_by)) {
-                    *c -= 1;
-                }
-                cell_x[ci] = f64::from(best_bx);
-                cell_y[ci] = f64::from(best_by);
-                spread_count += 1;
-                let d = (best_bx - src_tx).abs() + (best_by - src_ty).abs();
-                spread_dist_sum += i64::from(d);
-                if d > spread_dist_max {
-                    spread_dist_max = d;
-                }
-                placed = true;
-                break 'r;
-            }
-            let _ = placed;
+            });
+            let Some((x, y)) = nearest_free else {
+                continue;
+            };
+            *free_slots
+                .get_mut(&(bucket, x, y))
+                .expect("the slot was just found") -= 1;
+            snapped.x[i] = f64::from(x);
+            snapped.y[i] = f64::from(y);
+            moved += 1;
         }
     }
-
-    if spread_count > 0 {
-        log::info!(
-            "  spread stats: moved={} avg_manhattan={:.1} max_manhattan={}",
-            spread_count,
-            spread_dist_sum as f64 / spread_count as f64,
-            spread_dist_max,
-        );
-    }
-
-    spread_count
-}
-
-/// Snap to compatible tiles and spread overflow without binding any BEL.
-pub fn snap_to_clb_grid(
-    ctx: &Context,
-    idx_to_cell: &[CellId],
-    cell_x: &[f64],
-    cell_y: &[f64],
-    type_aware: &TypeAwarePlacement,
-) -> (Vec<f64>, Vec<f64>) {
-    let cell_buckets: Vec<IdString> = idx_to_cell
-        .iter()
-        .map(|&ci| ctx.resolve_bucket(ctx.design.cell(ci).cell_type))
-        .collect();
-
-    let mut snapped_x = cell_x.to_vec();
-    let mut snapped_y = cell_y.to_vec();
-
-    for i in 0..cell_x.len() {
-        let bucket = cell_buckets[i];
-        snapped_x[i] = type_aware.snap_x(bucket, snapped_x[i]);
-        let sx = snapped_x[i] as i32;
-        snapped_y[i] = type_aware.snap_y(bucket, sx, snapped_y[i]);
-    }
-
-    spread_overcrowded(
-        ctx,
-        idx_to_cell,
-        type_aware,
-        &cell_buckets,
-        &mut snapped_x,
-        &mut snapped_y,
-    );
-
-    (snapped_x, snapped_y)
+    moved
 }

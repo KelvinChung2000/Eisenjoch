@@ -3,6 +3,7 @@
 //! interpolate cell positions linearly inside each half.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 
 use crate::common::IdString;
 use crate::context::Context;
@@ -476,12 +477,11 @@ impl<'a> CutSpreader<'a> {
             if self.regions[id].cells == 0 {
                 continue;
             }
-            if let Some((lo, hi)) = self.cut_region(id, axis) {
-                queue.push_back((lo, axis.other()));
-                queue.push_back((hi, axis.other()));
-            } else if let Some((lo, hi)) = self.cut_region(id, axis.other()) {
-                queue.push_back((lo, axis));
-                queue.push_back((hi, axis));
+            for cut_axis in [axis, axis.other()] {
+                if let Some(halves) = self.cut_region(id, cut_axis) {
+                    queue.extend(halves.map(|half| (half, cut_axis.other())));
+                    break;
+                }
             }
         }
         Ok(regions)
@@ -518,41 +518,37 @@ impl<'a> CutSpreader<'a> {
         }
         self.regions[id].rect = union(old, target);
 
-        let mut x = self.regions[id].rect.x0;
-        while x < old.x0 {
-            let mut y = self.regions[id].rect.y0;
-            while y <= self.regions[id].rect.y1 {
-                self.process_location(id, x, y);
-                y += 1;
-            }
-            x += 1;
+        for x in self.regions[id].rect.x0..old.x0 {
+            self.process_column(id, x);
         }
-        let mut x = old.x1 + 1;
-        while x <= target.x1 {
-            let mut y = self.regions[id].rect.y0;
-            while y <= self.regions[id].rect.y1 {
-                self.process_location(id, x, y);
-                y += 1;
-            }
-            x += 1;
+        for x in old.x1 + 1..=target.x1 {
+            self.process_column(id, x);
         }
-        let mut y = self.regions[id].rect.y0;
-        while y < old.y0 {
-            let mut x = self.regions[id].rect.x0;
-            while x <= self.regions[id].rect.x1 {
-                self.process_location(id, x, y);
-                x += 1;
-            }
-            y += 1;
+        for y in self.regions[id].rect.y0..old.y0 {
+            self.process_row(id, y);
         }
         let mut y = old.y1 + 1;
         while y <= self.regions[id].rect.y1 {
-            let mut x = self.regions[id].rect.x0;
-            while x <= self.regions[id].rect.x1 {
-                self.process_location(id, x, y);
-                x += 1;
-            }
+            self.process_row(id, y);
             y += 1;
+        }
+    }
+
+    /// Processing a tile can grow the region, so the end is read again at each step.
+    fn process_column(&mut self, id: usize, x: i32) {
+        let mut y = self.regions[id].rect.y0;
+        while y <= self.regions[id].rect.y1 {
+            self.process_location(id, x, y);
+            y += 1;
+        }
+    }
+
+    /// Processing a tile can grow the region, so the end is read again at each step.
+    fn process_row(&mut self, id: usize, y: i32) {
+        let mut x = self.regions[id].rect.x0;
+        while x <= self.regions[id].rect.x1 {
+            self.process_location(id, x, y);
+            x += 1;
         }
     }
 
@@ -688,7 +684,54 @@ impl<'a> CutSpreader<'a> {
             })
     }
 
-    fn cut_region(&mut self, id: usize, axis: Axis) -> Option<(usize, usize)> {
+    /// The first and last slice of `rect` along `axis` that hold a BEL.
+    fn trimmed_span(&self, axis: Axis, rect: Rect) -> (i32, i32) {
+        let (mut lo, mut hi) = axis.along(rect);
+        let (first, last) = (lo, hi);
+        while lo < last && self.slice_bels(axis, lo, rect) == 0 {
+            lo += 1;
+        }
+        while hi > first && self.slice_bels(axis, hi, rect) == 0 {
+            hi -= 1;
+        }
+        (lo, hi)
+    }
+
+    /// The first slice of `allowed` after which a cut leaves both sides closest in utilisation.
+    fn balanced_cut(
+        &self,
+        axis: Axis,
+        region: SpreaderRegion,
+        slices: RangeInclusive<i32>,
+        allowed: RangeInclusive<i32>,
+        left_cells: usize,
+        right_cells: usize,
+    ) -> Option<i32> {
+        let mut left_bels = 0usize;
+        let mut right_bels = region.bels;
+        let mut best_cut = None;
+        let mut best_delta_u = f64::MAX;
+        for i in slices {
+            let slither = self.slice_bels(axis, i, region.rect);
+            left_bels += slither;
+            right_bels = right_bels
+                .checked_sub(slither)
+                .expect("a region's BEL count covers every slice inside it");
+            if allowed.contains(&i) {
+                let delta_u = (left_cells + right_cells) as f64
+                    * (left_cells as f64 / left_bels.max(1) as f64
+                        - right_cells as f64 / right_bels.max(1) as f64)
+                        .abs();
+                if delta_u < best_delta_u {
+                    best_delta_u = delta_u;
+                    best_cut = Some(i);
+                }
+            }
+        }
+        best_cut
+    }
+
+    fn cut_region(&mut self, id: usize, axis: Axis) -> Option<[usize; 2]> {
         let r = self.regions[id];
         let mut cut_cells: Vec<usize> = tiles_of(r.rect)
             .flat_map(|(x, y)| self.cells_at.at(x, y).iter().copied())
@@ -696,10 +739,8 @@ impl<'a> CutSpreader<'a> {
         let model = self.model;
         let size = |cell: usize| model.chain_size(cell);
         let total_cells: usize = cut_cells.iter().map(|&c| size(c)).sum();
-        {
-            let raw = self.raw.on(axis);
-            cut_cells.sort_by(|&a, &b| raw[a].total_cmp(&raw[b]));
-        }
+        let raw = self.raw.on(axis);
+        cut_cells.sort_by(|&a, &b| raw[a].total_cmp(&raw[b]));
         if cut_cells.len() < 2 {
             return None;
         }
@@ -728,43 +769,22 @@ impl<'a> CutSpreader<'a> {
                     }
                 });
 
-        let (along_lo, along_hi) = axis.along(r.rect);
-        let mut trimmed_l = along_lo;
-        while trimmed_l < along_hi && self.slice_bels(axis, trimmed_l, r.rect) == 0 {
-            trimmed_l += 1;
-        }
-        let mut trimmed_r = along_hi;
-        while trimmed_r > along_lo && self.slice_bels(axis, trimmed_r, r.rect) == 0 {
-            trimmed_r -= 1;
-        }
+        let (trimmed_l, trimmed_r) = self.trimmed_span(axis, r.rect);
         if trimmed_r - trimmed_l < clearance_l.max(clearance_r) {
             return None;
         }
 
         let mut left_cells: usize = cut_cells[..=pivot].iter().map(|&c| size(c)).sum();
         let mut right_cells: usize = cut_cells[pivot + 1..].iter().map(|&c| size(c)).sum();
-        let mut left_bels = 0usize;
-        let mut right_bels = r.bels;
-        let mut best_cut: Option<i32> = None;
-        let mut best_delta_u = f64::MAX;
-        for i in trimmed_l..=trimmed_r {
-            let slither = self.slice_bels(axis, i, r.rect);
-            left_bels += slither;
-            right_bels = right_bels
-                .checked_sub(slither)
-                .expect("a region's BEL count covers every slice inside it");
-            if (i - trimmed_l) + 1 >= clearance_l && (trimmed_r - i) + 1 >= clearance_r {
-                let delta_u = (left_cells + right_cells) as f64
-                    * (left_cells as f64 / left_bels.max(1) as f64
-                        - right_cells as f64 / right_bels.max(1) as f64)
-                        .abs();
-                if delta_u < best_delta_u {
-                    best_delta_u = delta_u;
-                    best_cut = Some(i);
-                }
-            }
-        }
-        let best_cut = best_cut?;
+        let allowed = trimmed_l + clearance_l - 1..=trimmed_r - clearance_r + 1;
+        let best_cut = self.balanced_cut(
+            axis,
+            r,
+            trimmed_l..=trimmed_r,
+            allowed,
+            left_cells,
+            right_cells,
+        )?;
         let (left_rect, right_rect) = axis.split(r.rect, best_cut);
         let left_bels = self.rect_bels(left_rect);
         let right_bels = self.rect_bels(right_rect);
@@ -815,27 +835,23 @@ impl<'a> CutSpreader<'a> {
             self.cells_at.at_mut(tile.x, tile.y).push(cell);
         }
 
-        let left_id = self.regions.len();
-        let right_id = left_id + 1;
-        self.regions.push(SpreaderRegion {
-            rect: left_rect,
-            cells: left_cells,
-            bels: left_bels,
-            merged: false,
-        });
-        self.regions.push(SpreaderRegion {
-            rect: right_rect,
-            cells: right_cells,
-            bels: right_bels,
-            merged: false,
-        });
-        for (x, y) in tiles_of(left_rect) {
-            *self.groups.at_mut(x, y) = Some(left_id);
-        }
-        for (x, y) in tiles_of(right_rect) {
-            *self.groups.at_mut(x, y) = Some(right_id);
-        }
-        Some((left_id, right_id))
+        let halves = [
+            (left_rect, left_cells, left_bels),
+            (right_rect, right_cells, right_bels),
+        ];
+        Some(halves.map(|(rect, cells, bels)| {
+            let half = self.regions.len();
+            self.regions.push(SpreaderRegion {
+                rect,
+                cells,
+                bels,
+                merged: false,
+            });
+            for (x, y) in tiles_of(rect) {
+                *self.groups.at_mut(x, y) = Some(half);
+            }
+            half
+        }))
     }
 
     fn spread_binlerp(
@@ -856,14 +872,11 @@ impl<'a> CutSpreader<'a> {
             return;
         }
         let k = n.min(10);
-        let mut bin_bounds: Vec<(usize, f64)> = Vec::with_capacity(k + 1);
-        bin_bounds.push((cells.start, area_l));
-        for i in 1..k {
-            bin_bounds.push((
-                cells.start + (n * i) / k,
-                area_l + ((area_r - area_l + 0.99) * i as f64) / k as f64,
-            ));
-        }
+        let mut bin_bounds = vec![(cells.start, area_l)];
+        bin_bounds.extend((1..k).map(|i| {
+            let area = area_l + ((area_r - area_l + 0.99) * i as f64) / k as f64;
+            (cells.start + (n * i) / k, area)
+        }));
         bin_bounds.push((cells.end, area_r + 0.99));
         for bin in bin_bounds.windows(2) {
             let ((first, area_lo), (end, area_hi)) = (bin[0], bin[1]);
