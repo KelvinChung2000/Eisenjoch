@@ -3,7 +3,7 @@ use himbaechel_chipdb::chipdb::{ChipDbError, FormatVersion};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, with_fasm_section};
 use himbaechel_device::{
     Constant, Device, DeviceError, FeatureBits, LoadError, Lut, LutOutput, NameKind, NodeId, PipId,
-    PipKind, Setting, SettingKind, SiteId, Target, is_name, is_pin_name, is_site_name,
+    PipKind, Setting, SettingKind, SiteId, Target, WireId, is_name, is_pin_name, is_site_name,
     is_wire_name,
 };
 use rstest::rstest;
@@ -12,13 +12,21 @@ use std::path::Path;
 use himbaechel_fixtures::devices::{device, source_first_device};
 
 fn pip(device: &Device, (tile, source): (&str, &str), destination: &str) -> PipId {
-    let tile = device.tile(tile).unwrap();
-    let wire = |name| device.wire(tile, name).unwrap();
-    device.pip(wire(source), wire(destination)).unwrap()
+    device
+        .pip(
+            wire(device, (tile, source)),
+            wire(device, (tile, destination)),
+        )
+        .expect("the device has the PIP")
 }
 
-fn node(device: &Device, (tile, wire): (&str, &str)) -> NodeId {
-    device.node(device.wire(device.tile(tile).unwrap(), wire).unwrap())
+fn wire(device: &Device, (tile, wire): (&str, &str)) -> WireId {
+    let tile = device.tile(tile).expect("the device has the tile");
+    device.wire(tile, wire).expect("the tile has the wire")
+}
+
+fn node(device: &Device, place: (&str, &str)) -> NodeId {
+    device.node(wire(device, place))
 }
 
 fn bits(name: &str, low: u32, width: u64) -> FeatureBits<'_> {
@@ -215,8 +223,7 @@ fn missing_pip_is_rejected(
     #[case] source: &str,
     #[case] destination: &str,
 ) {
-    let tile = source_first_device.tile("X0Y0").unwrap();
-    let wire = |name| source_first_device.wire(tile, name).unwrap();
+    let wire = |name| wire(&source_first_device, ("X0Y0", name));
     assert_eq!(
         source_first_device
             .pip(wire(source), wire(destination))
@@ -231,8 +238,8 @@ fn missing_pip_is_rejected(
 #[case("VCC", Some(Constant::Vcc))]
 #[case("A", None)]
 fn tie_off(device: Device, #[case] wire: &str, #[case] constant: Option<Constant>) {
-    let tile = device.tile("INT_X0Y0").unwrap();
-    assert_eq!(device.tie_off(device.wire(tile, wire).unwrap()), constant);
+    let wire = self::wire(&device, ("INT_X0Y0", wire));
+    assert_eq!(device.tie_off(wire), constant);
 }
 
 #[rstest]
@@ -598,7 +605,9 @@ impl Names {
                 }],
             }],
         };
-        Device::from_bytes(&with_fasm_section(&chip_data, &section).unwrap())
+        Device::from_bytes(
+            &with_fasm_section(&chip_data, &section).expect("the section fits the chip"),
+        )
     }
 }
 
