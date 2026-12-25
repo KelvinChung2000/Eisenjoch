@@ -1,5 +1,7 @@
 mod common;
 
+use std::fmt::Write;
+
 use common::{add_cell, add_net, drive, fixture_context, sink};
 
 use eisenjoch::chipdb::testutil::{make_test_chipdb_with_wire_rc, SyntheticWireRc};
@@ -1525,7 +1527,11 @@ fn propagated_clock_is_rejected(#[case] clock: ClockDefinition, #[case] name: &s
     let mut ctx = common::make_example_context();
     let chain = placed(&mut ctx);
     clock.apply(&mut ctx, chain.clk);
-    ctx.design.sdc += &format!("set_propagated_clock [get_clocks {{{name}}}]\n");
+    writeln!(
+        ctx.design.sdc,
+        "set_propagated_clock [get_clocks {{{name}}}]"
+    )
+    .unwrap();
     let built = StaSession::build(
         &ctx,
         model(&ctx, NOTIONAL, PlacedEstimate::DelayTable),

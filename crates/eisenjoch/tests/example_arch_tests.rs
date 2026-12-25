@@ -3,15 +3,23 @@
 
 mod common;
 
-use eisenjoch::chipdb::{BelId, ChipDb, PipArc, TileTypePod};
-use eisenjoch::common::ClockEdge;
-use eisenjoch::common::PlaceStrength;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+use eisenjoch::chipdb::{BelId, BelPinPod, ChipDb, PipArc, TileTypePod};
+use eisenjoch::common::{ClockEdge, PlaceStrength};
 use eisenjoch::context::{BelPin, Context};
 use eisenjoch::netlist::CellId;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
+use eisenjoch::placer::legalize::{legalize, sorted_legalize};
+use eisenjoch::placer::type_aware::TypeAwarePlacement;
+use eisenjoch::placer::{refine_placement, RefineCfg};
 use eisenjoch::read_packed;
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router};
+use rstest::rstest;
+
+use PipSide::{Downhill, Uphill};
 
 fn find_bel(ctx: &Context, bel_type: &str) -> BelId {
     ctx.chipdb()
@@ -40,30 +48,64 @@ fn find_wire_in_tile(chipdb: &ChipDb, tt: &TileTypePod, name: &str) -> usize {
         .unwrap_or_else(|| panic!("tile should have wire {name}"))
 }
 
-fn uphill_source_names(chipdb: &ChipDb, tt: &TileTypePod, wire_idx: usize) -> Vec<String> {
+#[derive(Clone, Copy, Debug)]
+enum PipSide {
+    Uphill,
+    Downhill,
+}
+
+/// Names of the wires on the other end of the pips on one side of a tile wire.
+fn far_wire_names(
+    chipdb: &ChipDb,
+    tt: &TileTypePod,
+    wire_idx: usize,
+    side: PipSide,
+) -> Vec<String> {
     let wire = &tt.wires.get()[wire_idx];
-    wire.pips_uphill
-        .get()
+    let pips = match side {
+        Uphill => &wire.pips_uphill,
+        Downhill => &wire.pips_downhill,
+    };
+    pips.get()
         .iter()
         .map(|&pip_idx| {
             let pip = &tt.pips.get()[pip_idx as usize];
-            let src_idx: i32 = unsafe { read_packed!(*pip, src_wire) };
-            tile_wire_name(chipdb, &tt.wires.get()[src_idx as usize]).to_owned()
+            let far: i32 = match side {
+                Uphill => unsafe { read_packed!(*pip, src_wire) },
+                Downhill => unsafe { read_packed!(*pip, dst_wire) },
+            };
+            tile_wire_name(chipdb, &tt.wires.get()[far as usize]).to_owned()
         })
         .collect()
 }
 
-fn downhill_dest_names(chipdb: &ChipDb, tt: &TileTypePod, wire_idx: usize) -> Vec<String> {
-    let wire = &tt.wires.get()[wire_idx];
-    wire.pips_downhill
-        .get()
-        .iter()
-        .map(|&pip_idx| {
-            let pip = &tt.pips.get()[pip_idx as usize];
-            let dst_idx: i32 = unsafe { read_packed!(*pip, dst_wire) };
-            tile_wire_name(chipdb, &tt.wires.get()[dst_idx as usize]).to_owned()
-        })
-        .collect()
+fn pin_name(chipdb: &ChipDb, pin: &BelPinPod) -> String {
+    let (name, _, _) = chipdb.bel_pin_fields(pin);
+    chipdb
+        .constid_str(name)
+        .expect("a pin has a name")
+        .to_owned()
+}
+
+fn cell_named(ctx: &Context, name: &str) -> CellId {
+    ctx.design
+        .cell_by_name(ctx.id(name))
+        .expect("the design has the cell")
+}
+
+fn count_by<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, usize> {
+    names.fold(BTreeMap::new(), |mut counts, name| {
+        *counts.entry(name).or_default() += 1;
+        counts
+    })
+}
+
+/// Reject the given bels through the arch validity rule.
+fn reject_bels(ctx: &mut Context, bels: impl Iterator<Item = BelId>) {
+    let rejected: HashSet<BelId> = bels.collect();
+    ctx.set_validity_check(Arc::new(move |_: &Context, bel: BelId| {
+        !rejected.contains(&bel)
+    }));
 }
 
 fn find_constid(chipdb: &ChipDb, name: &str) -> i32 {
@@ -103,31 +145,19 @@ fn chipdb_magic_and_version() {
 #[test]
 fn enumerate_bels_exact_counts() {
     let ctx = common::make_example_context();
-    let mut lut6_count = 0;
-    let mut dff_count = 0;
-    let mut iob_count = 0;
-    let mut bram_count = 0;
-    let mut gnd_count = 0;
-    let mut vcc_count = 0;
-
-    for bel in ctx.bels() {
-        match bel.bel_type() {
-            "LUT6" => lut6_count += 1,
-            "DFF" => dff_count += 1,
-            "IOB" => iob_count += 1,
-            "BRAM_512X16" => bram_count += 1,
-            "GND_DRV" => gnd_count += 1,
-            "VCC_DRV" => vcc_count += 1,
-            other => panic!("unexpected BEL type: {other}"),
-        }
-    }
-
-    assert_eq!(lut6_count, 448, "56 LOGIC tiles * 8 LUT6");
-    assert_eq!(dff_count, 448, "56 LOGIC tiles * 8 DFF");
-    assert_eq!(iob_count, 64, "32 IO tiles * 2 IOBs");
-    assert_eq!(bram_count, 8, "8 BRAM tiles * 1 BRAM");
-    assert_eq!(gnd_count, 4, "4 NULL corners * 1 GND_DRV");
-    assert_eq!(vcc_count, 4, "4 NULL corners * 1 VCC_DRV");
+    let chipdb = ctx.chipdb();
+    let expected = BTreeMap::from([
+        ("LUT6", 56 * 8),
+        ("DFF", 56 * 8),
+        ("IOB", 32 * 2),
+        ("BRAM_512X16", 8),
+        ("GND_DRV", 4),
+        ("VCC_DRV", 4),
+    ]);
+    assert_eq!(
+        count_by(chipdb.bels().map(|bel| chipdb.bel_type(bel))),
+        expected
+    );
 }
 
 #[test]
@@ -196,33 +226,14 @@ fn double_bind_fails() {
     assert!(!ctx.bind_bel(lut_bel, cell_b, PlaceStrength::Placer));
 }
 
-#[test]
-fn bel_pin_wire_resolves_lut6_pins() {
+#[rstest]
+fn bel_pin_wire_resolves(
+    #[values(("LUT6", "F"), ("DFF", "D"), ("DFF", "CLK"), ("DFF", "Q"))] pin: (&str, &str),
+) {
     let ctx = common::make_example_context();
-
-    let lut_bel = find_bel(&ctx, "LUT6");
-
-    let f_port = ctx.id("F");
-    let bp = BelPin::new(lut_bel, f_port);
-    let wire = ctx.bel_pin_wire(bp);
-    assert!(wire.is_some(), "F pin should resolve to a wire");
-}
-
-#[test]
-fn bel_pin_wire_resolves_dff_pins() {
-    let ctx = common::make_example_context();
-
-    let dff_bel = find_bel(&ctx, "DFF");
-
-    for pin_name in &["D", "CLK", "Q"] {
-        let port = ctx.id(*pin_name);
-        let bp = BelPin::new(dff_bel, port);
-        let wire = ctx.bel_pin_wire(bp);
-        assert!(
-            wire.is_some(),
-            "DFF pin {pin_name} should resolve to a wire"
-        );
-    }
+    let (bel_type, port) = pin;
+    let pin = BelPin::new(find_bel(&ctx, bel_type), ctx.id(port));
+    assert!(ctx.bel_pin_wire(pin).is_some());
 }
 
 #[test]
@@ -241,7 +252,6 @@ fn pip_src_dst_wires_are_valid() {
         let tt = chipdb.tile_type(pip.tile());
         assert!((src.index() as usize) < tt.wires.get().len());
         assert!((dst.index() as usize) < tt.wires.get().len());
-        // The pip endpoints are the nodes its tile wires belong to.
         assert_eq!(chipdb.pip_src_wire(pip), chipdb.canonical_wire(src));
         assert_eq!(chipdb.pip_dst_wire(pip), chipdb.canonical_wire(dst));
     }
@@ -276,8 +286,8 @@ fn tile_names_and_types() {
     let interior = chipdb.tile_by_xy(1, 1);
     assert_eq!(chipdb.tile_type_name(interior), "LOGIC");
 
-    // BRAM rows are y % 15 == 7.
-    let bram = chipdb.tile_by_xy(1, 7);
+    let bram_row = 7;
+    let bram = chipdb.tile_by_xy(1, bram_row);
     assert_eq!(chipdb.tile_type_name(bram), "BRAM");
 
     let name = chipdb.tile_name(interior);
@@ -342,47 +352,28 @@ fn bel_loc_matches_tile_xy() {
     }
 }
 
-#[test]
-fn heap_placement_small() {
-    let mut ctx = common::make_example_context_with_cells(4);
+#[rstest]
+#[case::small(4, 42, 5)]
+#[case::medium(16, 99, 10)]
+fn heap_places_every_cell_on_its_own_bel(
+    #[case] cells: usize,
+    #[case] seed: u64,
+    #[case] max_iterations: usize,
+) {
+    let mut ctx = common::make_example_context_with_cells(cells);
     let cfg = PlacerHeapCfg {
-        seed: 42,
-        max_iterations: 5,
+        seed,
+        max_iterations,
         ..PlacerHeapCfg::default()
     };
     place_heap(&mut ctx, &cfg).expect("HeAP should succeed on example chipdb");
 
-    for cell in ctx.cells() {
-        if !cell.is_alive() {
-            continue;
-        }
-        assert!(
-            cell.bel_id().is_some(),
-            "cell {} should be placed",
-            cell.name()
-        );
-    }
-}
-
-#[test]
-fn heap_placement_medium() {
-    let mut ctx = common::make_example_context_with_cells(16);
-    let cfg = PlacerHeapCfg {
-        seed: 99,
-        max_iterations: 10,
-        ..PlacerHeapCfg::default()
-    };
-    place_heap(&mut ctx, &cfg).expect("HeAP should handle 16 cells");
-
-    let mut placed = std::collections::HashSet::new();
-    for cell in ctx.cells() {
-        if !cell.is_alive() {
-            continue;
-        }
+    let mut placed = HashSet::new();
+    for cell in ctx.cells().filter(|cell| cell.is_alive()) {
         let bel = cell.bel_id().expect("cell should be placed");
         assert!(placed.insert(bel), "each cell should be on a unique BEL");
     }
-    assert_eq!(placed.len(), 16);
+    assert_eq!(placed.len(), cells);
 }
 
 #[test]
@@ -413,196 +404,51 @@ fn pip_timing_data_exists() {
 fn exact_tile_type_counts() {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
-    let mut null_count = 0;
-    let mut io_count = 0;
-    let mut logic_count = 0;
-    let mut bram_count = 0;
-
-    for tile in 0..chipdb.num_tiles() {
-        match chipdb.tile_type_name(tile) {
-            "NULL" => null_count += 1,
-            "IO" => io_count += 1,
-            "LOGIC" => logic_count += 1,
-            "BRAM" => bram_count += 1,
-            other => panic!("unexpected tile type: {other}"),
-        }
-    }
-
-    assert_eq!(null_count, 4, "4 corner NULL tiles");
-    assert_eq!(io_count, 32, "32 edge IO tiles");
-    assert_eq!(logic_count, 56, "56 interior LOGIC tiles");
-    assert_eq!(bram_count, 8, "8 BRAM tiles at y=7");
+    let expected = BTreeMap::from([("NULL", 4), ("IO", 32), ("LOGIC", 56), ("BRAM", 8)]);
+    let types = (0..chipdb.num_tiles()).map(|tile| chipdb.tile_type_name(tile));
+    assert_eq!(count_by(types), expected);
 }
 
-#[test]
-fn lut6_pin_directions() {
+#[rstest]
+#[case::lut6("LUT6", &[("F", 1), ("I[0]", 0), ("I[1]", 0), ("I[2]", 0), ("I[3]", 0), ("I[4]", 0), ("I[5]", 0)])]
+#[case::dff("DFF", &[("CLK", 0), ("D", 0), ("Q", 1)])]
+#[case::iob("IOB", &[("I", 0), ("O", 1), ("PAD", 2), ("T", 0)])]
+fn bel_pin_directions(#[case] bel_type: &str, #[case] expected: &[(&str, i32)]) {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
-    let lut_bel = find_bel(&ctx, "LUT6");
-    let bel_info = chipdb.bel_info(lut_bel);
-
-    let mut input_count = 0;
-    let mut output_count = 0;
-
-    for pin in bel_info.pins.get() {
-        let (name_id, _wire, dir) = chipdb.bel_pin_fields(pin);
-        let name = chipdb.constid_str(name_id).unwrap();
-        match dir {
-            0 => {
-                assert!(
-                    name.starts_with("I["),
-                    "LUT6 input pin should be I[n], got {name}"
-                );
-                input_count += 1;
-            }
-            1 => {
-                assert_eq!(name, "F", "LUT6 output pin should be F");
-                output_count += 1;
-            }
-            _ => panic!("unexpected pin direction {dir} for LUT6 pin {name}"),
-        }
-    }
-
-    assert_eq!(input_count, 6, "LUT6 should have 6 inputs (K=6)");
-    assert_eq!(output_count, 1, "LUT6 should have 1 output (F)");
+    let mut pins: Vec<(String, i32)> = chipdb
+        .bel_info(find_bel(&ctx, bel_type))
+        .pins
+        .get()
+        .iter()
+        .map(|pin| (pin_name(chipdb, pin), chipdb.bel_pin_fields(pin).2))
+        .collect();
+    pins.sort();
+    let expected: Vec<_> = expected.iter().map(|&(n, d)| (n.to_owned(), d)).collect();
+    assert_eq!(pins, expected);
 }
 
-#[test]
-fn dff_pin_directions() {
+#[rstest]
+#[case::lut_input("L0_I0", Uphill, &["SWITCH"])]
+#[case::lut_output("L0_O", Downhill, &["SWITCH"])]
+#[case::ff_data("L0_D", Uphill, &["L0_O", "L0_I5"])]
+#[case::neighbours("SWITCH0", Uphill, &["N", "NE", "E", "SE", "S", "SW", "W", "NW"])]
+#[case::constants("SWITCH0", Uphill, &["GND", "VCC"])]
+fn logic_tile_pips_reach(
+    #[case] wire: &str,
+    #[case] side: PipSide,
+    #[case] expected_prefixes: &[&str],
+) {
     let ctx = common::make_example_context();
     let chipdb = ctx.chipdb();
-    let dff_bel = find_bel(&ctx, "DFF");
-    let bel_info = chipdb.bel_info(dff_bel);
-
-    let mut pins: Vec<(String, i32)> = Vec::new();
-    for pin in bel_info.pins.get() {
-        let (name_id, _wire, dir) = chipdb.bel_pin_fields(pin);
-        let name = chipdb.constid_str(name_id).unwrap().to_owned();
-        pins.push((name, dir));
-    }
-
-    pins.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(pins.len(), 3, "DFF should have 3 pins");
-    assert_eq!(pins[0], ("CLK".to_owned(), 0), "CLK is input");
-    assert_eq!(pins[1], ("D".to_owned(), 0), "D is input");
-    assert_eq!(pins[2], ("Q".to_owned(), 1), "Q is output");
-}
-
-#[test]
-fn iob_pin_directions() {
-    let ctx = common::make_example_context();
-    let chipdb = ctx.chipdb();
-    let iob_bel = find_bel(&ctx, "IOB");
-    let bel_info = chipdb.bel_info(iob_bel);
-
-    let mut pins: Vec<(String, i32)> = Vec::new();
-    for pin in bel_info.pins.get() {
-        let (name_id, _wire, dir) = chipdb.bel_pin_fields(pin);
-        let name = chipdb.constid_str(name_id).unwrap().to_owned();
-        pins.push((name, dir));
-    }
-    pins.sort_by(|a, b| a.0.cmp(&b.0));
-
-    assert_eq!(pins.len(), 4, "IOB should have 4 pins");
-    assert_eq!(pins[0], ("I".to_owned(), 0), "I is input");
-    assert_eq!(pins[1], ("O".to_owned(), 1), "O is output");
-    assert_eq!(pins[2], ("PAD".to_owned(), 2), "PAD is inout");
-    assert_eq!(pins[3], ("T".to_owned(), 0), "T is input");
-}
-
-#[test]
-fn logic_tile_has_lut_input_pips() {
-    let ctx = common::make_example_context();
-    let chipdb = ctx.chipdb();
-    let logic_tile = find_tile(chipdb, "LOGIC");
-    let tt = chipdb.tile_type(logic_tile);
-
-    let l0_i0_idx = find_wire_in_tile(chipdb, tt, "L0_I0");
-    let sources = uphill_source_names(chipdb, tt, l0_i0_idx);
-
-    assert!(
-        !sources.is_empty(),
-        "L0_I0 should have uphill PIPs from switch wires"
-    );
-    assert!(
-        sources.iter().any(|n| n.starts_with("SWITCH")),
-        "L0_I0 should be driven by a SWITCH wire"
-    );
-}
-
-#[test]
-fn logic_tile_has_lut_output_pips() {
-    let ctx = common::make_example_context();
-    let chipdb = ctx.chipdb();
-    let logic_tile = find_tile(chipdb, "LOGIC");
-    let tt = chipdb.tile_type(logic_tile);
-
-    let l0_o_idx = find_wire_in_tile(chipdb, tt, "L0_O");
-    let dests = downhill_dest_names(chipdb, tt, l0_o_idx);
-
-    assert!(!dests.is_empty(), "L0_O should have downhill PIPs");
-    assert!(
-        dests.iter().any(|n| n.starts_with("SWITCH")),
-        "L0_O should drive SWITCH wires"
-    );
-}
-
-#[test]
-fn logic_tile_has_ff_data_pip_from_lut() {
-    let ctx = common::make_example_context();
-    let chipdb = ctx.chipdb();
-    let logic_tile = find_tile(chipdb, "LOGIC");
-    let tt = chipdb.tile_type(logic_tile);
-
-    let l0_d_idx = find_wire_in_tile(chipdb, tt, "L0_D");
-    let sources = uphill_source_names(chipdb, tt, l0_d_idx);
-
-    assert!(
-        sources.contains(&"L0_O".to_owned()),
-        "L0_D should have PIP from L0_O, got sources: {sources:?}"
-    );
-    assert!(
-        sources.contains(&"L0_I5".to_owned()),
-        "L0_D should have PIP from L0_I5, got sources: {sources:?}"
-    );
-}
-
-#[test]
-fn logic_tile_has_neighbor_pips() {
-    let ctx = common::make_example_context();
-    let chipdb = ctx.chipdb();
-    let logic_tile = find_tile(chipdb, "LOGIC");
-    let tt = chipdb.tile_type(logic_tile);
-
-    let switch0_idx = find_wire_in_tile(chipdb, tt, "SWITCH0");
-    let sources = uphill_source_names(chipdb, tt, switch0_idx);
-
-    for dir in &["N", "NE", "E", "SE", "S", "SW", "W", "NW"] {
+    let tt = chipdb.tile_type(find_tile(chipdb, "LOGIC"));
+    let names = far_wire_names(chipdb, tt, find_wire_in_tile(chipdb, tt, wire), side);
+    for prefix in expected_prefixes {
         assert!(
-            sources.iter().any(|n| n.starts_with(dir)),
-            "SWITCH0 should have uphill PIP from {dir}* neighbor wire, got: {sources:?}"
+            names.iter().any(|name| name.starts_with(prefix)),
+            "{wire} should have a {side:?} pip to {prefix}*, got: {names:?}"
         );
     }
-}
-
-#[test]
-fn logic_tile_has_constant_pips() {
-    let ctx = common::make_example_context();
-    let chipdb = ctx.chipdb();
-    let logic_tile = find_tile(chipdb, "LOGIC");
-    let tt = chipdb.tile_type(logic_tile);
-
-    let switch0_idx = find_wire_in_tile(chipdb, tt, "SWITCH0");
-    let sources = uphill_source_names(chipdb, tt, switch0_idx);
-
-    assert!(
-        sources.contains(&"GND".to_owned()),
-        "SWITCH0 should have GND PIP"
-    );
-    assert!(
-        sources.contains(&"VCC".to_owned()),
-        "SWITCH0 should have VCC PIP"
-    );
 }
 
 #[test]
@@ -754,7 +600,7 @@ fn pip_timing_values_match_generator() {
     let logic_tile = find_tile(chipdb, "LOGIC");
     let tt = chipdb.tile_type(logic_tile);
 
-    let mut seen_delays = std::collections::HashSet::new();
+    let mut seen_delays = HashSet::new();
     for (pip_idx, _pip) in tt.pips.get().iter().enumerate() {
         let pip_id = eisenjoch::chipdb::PipId::new(logic_tile, pip_idx as i32);
         if let Some(pip_tmg) = chipdb.pip_timing(sg, pip_id) {
@@ -940,9 +786,7 @@ fn clock_wire_exists_in_every_tile() {
 /// through a single SWITCH wire of the staggered switch matrix.
 fn find_routable_lut6_bels(ctx: &Context) -> (BelId, Vec<BelId>) {
     let chipdb = ctx.chipdb();
-    let logic_tile = (0..chipdb.num_tiles())
-        .find(|&t| chipdb.tile_type_name(t) == "LOGIC")
-        .expect("should have a LOGIC tile");
+    let logic_tile = find_tile(chipdb, "LOGIC");
 
     let mut lut6_bels: Vec<BelId> = chipdb
         .bels()
@@ -983,133 +827,75 @@ fn find_routable_lut6_bels(ctx: &Context) -> (BelId, Vec<BelId>) {
     panic!("could not find any routable LUT6 driver->consumer pair in a single tile");
 }
 
-#[test]
-fn route_single_net_on_real_chipdb() {
-    let mut ctx = common::make_example_context_with_cells(2);
-
-    let (driver_bel, consumers) = find_routable_lut6_bels(&ctx);
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    let cell1 = ctx.design.cell_by_name(ctx.id("cell_1")).unwrap();
-    assert!(ctx.bind_bel(driver_bel, cell0, PlaceStrength::Placer));
-    assert!(ctx.bind_bel(consumers[0], cell1, PlaceStrength::Placer));
-
-    let router_cfg = NRouteCfg::default();
-    let net_name = ctx.id("net_0");
-    let net_idx = ctx.design.net_by_name(net_name).unwrap();
-
-    NRoute
-        .route_net(&mut ctx, &router_cfg, net_idx)
-        .expect("routing single net should succeed");
-
-    let net = ctx.net(net_idx);
-    assert!(
-        net.wires().len() >= 2,
-        "routed net should have at least source + sink wires, got {}",
-        net.wires().len()
-    );
+#[derive(Clone, Copy)]
+enum Entry {
+    Net,
+    Nets,
+    All,
 }
 
-#[test]
-fn route_nets_subset() {
-    let mut ctx = common::make_example_context_with_cells(4);
-
+#[rstest]
+#[case::route_net(2, Entry::Net)]
+#[case::route_nets(4, Entry::Nets)]
+#[case::route(4, Entry::All)]
+fn router_entry_points_route_the_net(#[case] cells: usize, #[case] entry: Entry) {
+    let mut ctx = common::make_example_context_with_cells(cells);
     let (driver_bel, consumers) = find_routable_lut6_bels(&ctx);
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    assert!(ctx.bind_bel(driver_bel, cell0, PlaceStrength::Placer));
-    for (i, &consumer_bel) in consumers.iter().take(3).enumerate() {
-        let cell_name = ctx.id(&format!("cell_{}", i + 1));
-        let cell_idx = ctx.design.cell_by_name(cell_name).unwrap();
-        assert!(ctx.bind_bel(consumer_bel, cell_idx, PlaceStrength::Placer));
+    let bels = std::iter::once(driver_bel).chain(consumers);
+    for (i, bel) in bels.take(cells).enumerate() {
+        let cell = cell_named(&ctx, &format!("cell_{i}"));
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
     }
 
-    let router_cfg = NRouteCfg::default();
-    let net_name = ctx.id("net_0");
-    let net_idx = ctx.design.net_by_name(net_name).unwrap();
-
-    NRoute
-        .route_nets(&mut ctx, &router_cfg, &[net_idx])
-        .expect("routing net subset should succeed");
-
-    let net = ctx.net(net_idx);
-    assert!(
-        net.wires().len() >= 2,
-        "routed net should have wires, got {}",
-        net.wires().len()
-    );
-}
-
-#[test]
-fn route_all_via_trait() {
-    let mut ctx = common::make_example_context_with_cells(4);
-
-    let (driver_bel, consumers) = find_routable_lut6_bels(&ctx);
-    let cell0 = ctx.design.cell_by_name(ctx.id("cell_0")).unwrap();
-    assert!(ctx.bind_bel(driver_bel, cell0, PlaceStrength::Placer));
-    for (i, &consumer_bel) in consumers.iter().take(3).enumerate() {
-        let cell_name = ctx.id(&format!("cell_{}", i + 1));
-        let cell_idx = ctx.design.cell_by_name(cell_name).unwrap();
-        assert!(ctx.bind_bel(consumer_bel, cell_idx, PlaceStrength::Placer));
+    let cfg = NRouteCfg::default();
+    let net = ctx.design.net_by_name(ctx.id("net_0")).unwrap();
+    match entry {
+        Entry::Net => NRoute.route_net(&mut ctx, &cfg, net),
+        Entry::Nets => NRoute.route_nets(&mut ctx, &cfg, &[net]),
+        Entry::All => NRoute.route(&mut ctx, &cfg),
     }
+    .expect("routing should succeed");
 
-    let router_cfg = NRouteCfg::default();
-    NRoute
-        .route(&mut ctx, &router_cfg)
-        .expect("full routing should succeed");
-
-    let net_name = ctx.id("net_0");
-    let net_idx = ctx.design.net_by_name(net_name).unwrap();
-    let net = ctx.net(net_idx);
+    let wires = ctx.net(net).wires().len();
     assert!(
-        net.wires().len() >= 2,
-        "net_0 should be routed after route(), got {} wires",
-        net.wires().len()
+        wires >= 2,
+        "a routed net has source and sink wires, got {wires}"
     );
 }
 
 /// The legalizer must honour an installed arch validity rule: banned bels push
 /// every cell elsewhere.
-#[test]
-fn sorted_legalize_honours_the_arch_validity_rule() {
-    use eisenjoch::placer::legalize::sorted_legalize;
-    use eisenjoch::placer::type_aware::TypeAwarePlacement;
+#[rstest]
+fn sorted_legalize_honours_the_arch_validity_rule(#[values(0, 2)] banned_bel_count: usize) {
+    let mut ctx = common::make_example_context();
+    let lut6 = ctx.id("LUT6");
 
-    for banned_bel_count in [0usize, 2usize] {
-        let mut ctx = common::make_example_context();
-        let lut6 = ctx.id("LUT6");
+    let cells: Vec<_> = (0..2)
+        .map(|i| ctx.design.add_cell(ctx.id(&format!("vlut{i}")), lut6))
+        .collect();
+    ctx.populate_bel_buckets();
 
-        // Cells first: bucket population only covers types the design uses.
-        let cells: Vec<_> = (0..2)
-            .map(|i| ctx.design.add_cell(ctx.id(&format!("vlut{i}")), lut6))
-            .collect();
-        ctx.populate_bel_buckets();
+    let bels: Vec<BelId> = ctx.bels_for_bucket(lut6).map(|b| b.id()).collect();
+    assert!(
+        bels.len() > banned_bel_count + 2,
+        "need spare bels for the test"
+    );
 
-        let bels: Vec<BelId> = ctx.bels_for_bucket(lut6).map(|b| b.id()).collect();
+    let nearest_the_target = bels.iter().copied().take(banned_bel_count);
+    reject_bels(&mut ctx, nearest_the_target);
+
+    let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
+    let xs = vec![0.0; cells.len()];
+    let ys = vec![0.0; cells.len()];
+    sorted_legalize(&mut ctx, &cells, &xs, &ys, &type_aware)
+        .unwrap_or_else(|e| panic!("banned_bel_count={banned_bel_count}: legalize failed: {e}"));
+
+    for &c in &cells {
+        let bel = ctx.design.cell(c).bel.expect("cell must be placed");
         assert!(
-            bels.len() > banned_bel_count + 2,
-            "need spare bels for the test"
+            ctx.is_bel_location_valid(bel),
+            "banned_bel_count={banned_bel_count}: cell landed on a bel the arch rejects"
         );
-
-        // Ban the bels nearest the target, so the rule actually has to bite.
-        let rejected: std::collections::HashSet<BelId> =
-            bels.iter().copied().take(banned_bel_count).collect();
-        ctx.set_validity_check(std::sync::Arc::new(move |_: &Context, bel: BelId| {
-            !rejected.contains(&bel)
-        }));
-
-        let type_aware = TypeAwarePlacement::build(&ctx, 0, 0);
-        let xs = vec![0.0; cells.len()];
-        let ys = vec![0.0; cells.len()];
-        sorted_legalize(&mut ctx, &cells, &xs, &ys, &type_aware).unwrap_or_else(|e| {
-            panic!("banned_bel_count={banned_bel_count}: legalize failed: {e}")
-        });
-
-        for &c in &cells {
-            let bel = ctx.design.cell(c).bel.expect("cell must be placed");
-            assert!(
-                ctx.is_bel_location_valid(bel),
-                "banned_bel_count={banned_bel_count}: cell landed on a bel the arch rejects"
-            );
-        }
     }
 }
 
@@ -1122,18 +908,17 @@ fn pin_access_legalization_uses_the_dedicated_lut_to_ff_pip() {
     },"netnames":{"link":{"bits":[2]}}}}}"#;
     ctx.design = eisenjoch::frontend::parse_json(design, &ctx.id_pool).unwrap();
     ctx.populate_bel_buckets();
-    let driver = ctx.design.cell_by_name(ctx.id("driver")).unwrap();
-    let sink = ctx.design.cell_by_name(ctx.id("sink")).unwrap();
-    // Put the producer in a non-first slot so enumeration order alone would
-    // assign the FF in a different slice.
+    let driver = cell_named(&ctx, "driver");
+    let sink = cell_named(&ctx, "sink");
+    let z_after_the_first_slice = 4;
     let lut = ctx
         .bels_for_bucket(ctx.id("LUT6"))
-        .find(|b| b.loc().z == 4)
+        .find(|b| b.loc().z == z_after_the_first_slice)
         .unwrap();
     let loc = lut.loc();
     let bel = lut.id();
     assert!(ctx.bind_bel(bel, driver, PlaceStrength::Fixed));
-    eisenjoch::placer::legalize::legalize(
+    legalize(
         &mut ctx,
         &[sink],
         &[f64::from(loc.x)],
@@ -1161,7 +946,6 @@ fn pin_access_legalization_uses_the_dedicated_lut_to_ff_pip() {
     );
 }
 
-// LUT slots in the fixture expose different subsets of switchbox wires.
 #[test]
 fn pin_access_separates_launch_wires_of_independent_nets() {
     let mut ctx = common::make_example_context();
@@ -1172,18 +956,17 @@ fn pin_access_separates_launch_wires_of_independent_nets() {
     },"netnames":{}}}}"#;
     ctx.design = eisenjoch::frontend::parse_json(json, &ctx.id_pool).unwrap();
     ctx.populate_bel_buckets();
-    let fixed = ctx.design.cell_by_name(ctx.id("fixed")).unwrap();
-    let moving = ctx.design.cell_by_name(ctx.id("moving")).unwrap();
-    // Slot three shares its general routing exits with slot zero, which is
-    // first in chipdb order. Other slots on the same tile have disjoint exits.
+    let fixed = cell_named(&ctx, "fixed");
+    let moving = cell_named(&ctx, "moving");
+    let z_sharing_exits_with_the_first_slot = 6;
     let fixed_bel = ctx
         .bels_for_bucket(ctx.id("LUT6"))
-        .find(|bel| bel.loc().z == 6)
+        .find(|bel| bel.loc().z == z_sharing_exits_with_the_first_slot)
         .unwrap()
         .id();
     let loc = ctx.bel(fixed_bel).loc();
     assert!(ctx.bind_bel(fixed_bel, fixed, PlaceStrength::Fixed));
-    eisenjoch::placer::legalize::legalize(
+    legalize(
         &mut ctx,
         &[moving],
         &[f64::from(loc.x)],
@@ -1196,9 +979,7 @@ fn pin_access_separates_launch_wires_of_independent_nets() {
     let exits = |bel: BelId| {
         let pin = ctx.bel(bel).pin_wire(ctx.id("F")).unwrap().id();
         let exits = ctx.chipdb().routing_graph().downhill_of(pin);
-        exits
-            .map(|arc| arc.node)
-            .collect::<std::collections::HashSet<_>>()
+        exits.map(|arc| arc.node).collect::<HashSet<_>>()
     };
     let chosen_exits = exits(chosen.id());
     assert!(!chosen_exits.is_empty());
@@ -1223,8 +1004,6 @@ fn seed_refine_design(ctx: &mut Context, n: usize, strength: PlaceStrength) -> V
 /// Refinement moves exactly the cells nextpnr would: those bound at or below STRONG.
 #[test]
 fn refine_moves_only_cells_at_or_below_strong() {
-    use eisenjoch::placer::{refine_placement, RefineCfg};
-
     let cases = [
         (PlaceStrength::Weak, true),
         (PlaceStrength::Strong, true),
@@ -1255,32 +1034,24 @@ fn refine_moves_only_cells_at_or_below_strong() {
 
 /// Every move is checked against the arch, so no cell may end up on a bel the
 /// rule rejects -- including the bel a swap partner is pushed onto.
-#[test]
-fn refine_never_lands_a_cell_on_an_arch_rejected_bel() {
-    use eisenjoch::placer::{refine_placement, RefineCfg};
+#[rstest]
+fn refine_never_lands_a_cell_on_an_arch_rejected_bel(#[values(0, 3)] banned_bel_count: usize) {
+    let mut ctx = common::make_example_context();
+    let cells = seed_refine_design(&mut ctx, 4, PlaceStrength::Weak);
 
-    for banned_bel_count in [0usize, 3usize] {
-        let mut ctx = common::make_example_context();
-        let cells = seed_refine_design(&mut ctx, 4, PlaceStrength::Weak);
+    let lut6 = ctx.id("LUT6");
+    let all: Vec<BelId> = ctx.bels_for_bucket(lut6).map(|b| b.id()).collect();
+    let free_bels = all.iter().rev().copied().take(banned_bel_count);
+    reject_bels(&mut ctx, free_bels);
 
-        // Ban bels the refiner would otherwise be free to wander onto.
-        let lut6 = ctx.id("LUT6");
-        let all: Vec<BelId> = ctx.bels_for_bucket(lut6).map(|b| b.id()).collect();
-        let rejected: std::collections::HashSet<BelId> =
-            all.iter().rev().copied().take(banned_bel_count).collect();
-        ctx.set_validity_check(std::sync::Arc::new(move |_: &Context, bel: BelId| {
-            !rejected.contains(&bel)
-        }));
+    refine_placement(&mut ctx, &RefineCfg::default())
+        .unwrap_or_else(|e| panic!("banned_bel_count={banned_bel_count}: refine failed: {e}"));
 
-        refine_placement(&mut ctx, &RefineCfg::default())
-            .unwrap_or_else(|e| panic!("banned_bel_count={banned_bel_count}: refine failed: {e}"));
-
-        for &c in &cells {
-            let bel = ctx.design.cell(c).bel.expect("cell must stay placed");
-            assert!(
-                ctx.is_bel_location_valid(bel),
-                "banned_bel_count={banned_bel_count}: refinement left a cell on a rejected bel",
-            );
-        }
+    for &c in &cells {
+        let bel = ctx.design.cell(c).bel.expect("cell must stay placed");
+        assert!(
+            ctx.is_bel_location_valid(bel),
+            "banned_bel_count={banned_bel_count}: refinement left a cell on a rejected bel",
+        );
     }
 }

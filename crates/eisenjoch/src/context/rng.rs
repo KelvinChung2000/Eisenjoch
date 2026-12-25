@@ -7,8 +7,7 @@
 //! pre-advance state. Every nextpnr placer and router draws from this stream, so any deviation
 //! makes seeds incomparable.
 
-/// nextpnr's default RNG state, and the value `rngseed` falls back to for a
-/// zero seed.
+/// nextpnr's default RNG state, which a zero seed also selects.
 const DEFAULT_STATE: u64 = 0x3141_5926_5358_9793;
 
 const XORSHIFT64STAR_MULTIPLIER: u64 = 0x2545_F491_4F6C_DD1D;
