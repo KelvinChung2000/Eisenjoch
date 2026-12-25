@@ -30,8 +30,8 @@ const NARROW_ARITHMETIC: NarrowArithmetic = NarrowArithmetic {
         with_constant: 6,
     },
     comparison: OperandLimit {
-        variables: 3,
-        with_constant: 6,
+        variables: 8,
+        with_constant: 64,
     },
 };
 

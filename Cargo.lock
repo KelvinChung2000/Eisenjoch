@@ -191,6 +191,7 @@ dependencies = [
  "himbaechel-db",
  "libloading",
  "num-bigint",
+ "rayon",
  "rstest",
  "serde",
  "serde_json",

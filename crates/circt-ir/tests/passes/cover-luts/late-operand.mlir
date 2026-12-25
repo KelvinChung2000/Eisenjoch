@@ -3,7 +3,7 @@
 // CHECK-LABEL: hw.module @product_is_late(
 // CHECK:      [[PRODUCT:%.+]] = comb.mul %a, %b : i16
 // CHECK:      [[LATE:%.+]] = comb.extract [[PRODUCT]] from 15 : (i16) -> i1
-// CHECK:      [[LAST:%.+]] = comb.truth_table {{.*}}[[LATE]]
+// CHECK:      [[LAST:%.+]] = comb.truth_table [[LATE]],
 // CHECK:      hw.output [[LAST]] : i1
 hw.module @product_is_late(in %a : i16, in %b : i16, in %c : i9, out y : i1) {
   %product = comb.mul %a, %b : i16

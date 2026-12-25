@@ -10,6 +10,7 @@ glob = "0.3"
 himbaechel-db = { workspace = true }
 libloading = "0.8"
 num-bigint = "0.4"
+rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"

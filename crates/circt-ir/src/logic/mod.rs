@@ -187,7 +187,11 @@ impl Network {
     }
 
     pub(crate) fn leaf_origin(&self, leaf: LeafId) -> Origin {
-        self.origin(self.leaves[leaf.index()].node)
+        self.origin(self.leaf_node(leaf))
+    }
+
+    fn leaf_node(&self, leaf: LeafId) -> NodeId {
+        self.leaves[leaf.index()].node
     }
 
     pub(crate) fn paths(&self, leaf: LeafId) -> &[Path] {

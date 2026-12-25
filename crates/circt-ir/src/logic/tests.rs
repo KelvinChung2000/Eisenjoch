@@ -240,6 +240,27 @@ fn a_late_signal_passes_one_lut(#[case] start: u64, #[case] delay: u64) {
 }
 
 #[rstest]
+#[case::least_first(&[3, 0, 2, 1])]
+#[case::least_last(&[0, 1, 2, 3])]
+fn the_inputs_of_a_lut_follow_their_arrival(#[case] starts: &[u64]) {
+    let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
+    let starts: Vec<_> = starts.iter().map(|start| Picoseconds(*start)).collect();
+    let leaves = starts.iter().map(|start| network.leaf(*start, []));
+    let leaves: Vec<_> = leaves.collect();
+    let first = network.and(leaves[0], !leaves[1]);
+    let second = network.xor(leaves[2], leaves[3]);
+    let root = network.or(first, second);
+    network.add_root(root, Picoseconds(0));
+    let cover = network.mapped(&library(4));
+    let arrivals = cover.luts[0].inputs.iter().map(|input| match input {
+        Signal::Leaf(leaf) => starts[leaf.index()],
+        Signal::Lut(_) => unreachable!("one LUT holds the logic"),
+    });
+    assert!(arrivals.is_sorted());
+    assert_equivalent(&network, &cover, 4);
+}
+
+#[rstest]
 #[case::into_the_root(0, 100, 100 + LUT_DELAY)]
 #[case::absorbed(30, 100, 70 + LUT_DELAY)]
 fn a_path_outside_the_logic_adds_its_delay(

@@ -378,6 +378,7 @@ impl LutId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Lut {
     pub(crate) origin: Origin,
+    /// The one that settles first comes first.
     pub(crate) inputs: Vec<Signal>,
     pub(crate) table: TruthTable,
 }
@@ -391,11 +392,18 @@ pub(crate) struct Cover {
     pub(crate) cost: Cost,
 }
 
-/// Compares the delay first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cost {
     pub(crate) delay: Picoseconds,
     pub(crate) area: u32,
+}
+
+impl Cost {
+    /// Orders costs by the product of area and delay, where each LUT is worth the same
+    /// part of the delay in small and in large logic, and then by the delay.
+    pub(super) fn rank(self) -> (u64, Picoseconds) {
+        (self.delay.0 * u64::from(self.area), self.delay)
+    }
 }
 
 impl Cover {
@@ -474,7 +482,8 @@ impl Simplifier {
                 value.inverted_if(root.literal.is_inverted())
             })
             .collect();
-        let (luts, roots) = self.with_phases(network, &roots);
+        let (mut luts, roots) = self.with_phases(network, &roots);
+        sort_inputs(&mut luts, mapper);
         let areas = luts
             .iter()
             .map(|lut| mapper.library.cost(lut.inputs.len()).area);
@@ -661,4 +670,25 @@ fn cone_function(network: &Network, root: NodeId, cut: &Cut) -> TruthTable {
         functions.insert(id, function);
     }
     functions[&root]
+}
+
+/// Many devices have pins of different speed, so the order tells which input is late.
+fn sort_inputs(luts: &mut [Lut], mapper: &Mapper<'_>) {
+    let mut arrivals: Vec<Picoseconds> = Vec::with_capacity(luts.len());
+    for lut in luts {
+        let arrival = |signal: Signal| match signal {
+            Signal::Leaf(leaf) => mapper.arrivals[mapper.network.leaf_node(leaf).index()],
+            Signal::Lut(id) => arrivals[id.0],
+        };
+        let mut order: Vec<_> = lut.inputs.iter().copied().zip(0..).collect();
+        order.sort_by_key(|(input, _)| arrival(*input));
+        let last = order.last().map(|(input, _)| arrival(*input));
+        arrivals.push(last.unwrap_or_default() + mapper.library.cost(order.len()).delay);
+        let mut functions = vec![TruthTable::FALSE; order.len()];
+        for (place, (_, old)) in order.iter().enumerate() {
+            functions[*old] = TruthTable::input(place);
+        }
+        lut.table = lut.table.of_functions(&functions);
+        lut.inputs = order.into_iter().map(|(input, _)| input).collect();
+    }
 }
