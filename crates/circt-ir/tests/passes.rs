@@ -311,20 +311,6 @@ fn a_memory_that_the_pass_cannot_map_is_an_error(
 }
 
 #[rstest]
-#[case::memories("map-memories", "[memories]")]
-#[case::multiplier("map-multipliers", "[multiplier]")]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn a_technology_without_the_cells_of_a_pass_is_an_error(
-    #[case] pass: &str,
-    #[case] expected: &str,
-) {
-    let context = context(FAULTY);
-    let mut module = context.parse("hw.module @top() {}").unwrap();
-    let error = module.run_passes(pass).unwrap_err().to_string();
-    assert!(error.contains(expected), "{error}");
-}
-
-#[rstest]
 #[case::no_asynchronous_reset(
     "reset async %s, %one",
     "`state` needs a flip-flop with an asynchronous reset to 1, and the technology"

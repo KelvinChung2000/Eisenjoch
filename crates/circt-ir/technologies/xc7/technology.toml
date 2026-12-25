@@ -157,3 +157,111 @@ source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L
 clock_to = { Q = 303 }
 setup = { CE = 109, PRE = 404 }
 paths = { PRE = { Q = [764] } }
+
+[timing.cells.RAM32M]
+source = "cells_sim.v of Yosys 0.71, with the read paths of RAM64M, because it has none for RAM32M"
+clock_to = { DOA = 1188, DOB = 1187, DOC = 1180, DOD = 1190 }
+setup = { ADDRD = 245, DIA = 453, DIB = 461, DIC = 457, DID = 334, WE = 654 }
+
+[timing.cells.RAM32M.paths]
+"ADDRA[0]" = { DOA = [642, 642] }
+"ADDRA[1]" = { DOA = [631, 631] }
+"ADDRA[2]" = { DOA = [472, 472] }
+"ADDRA[3]" = { DOA = [407, 407] }
+"ADDRA[4]" = { DOA = [238, 238] }
+"ADDRB[0]" = { DOB = [642, 642] }
+"ADDRB[1]" = { DOB = [631, 631] }
+"ADDRB[2]" = { DOB = [472, 472] }
+"ADDRB[3]" = { DOB = [407, 407] }
+"ADDRB[4]" = { DOB = [238, 238] }
+"ADDRC[0]" = { DOC = [642, 642] }
+"ADDRC[1]" = { DOC = [631, 631] }
+"ADDRC[2]" = { DOC = [472, 472] }
+"ADDRC[3]" = { DOC = [407, 407] }
+"ADDRC[4]" = { DOC = [238, 238] }
+"ADDRD[0]" = { DOD = [642, 642] }
+"ADDRD[1]" = { DOD = [631, 631] }
+"ADDRD[2]" = { DOD = [472, 472] }
+"ADDRD[3]" = { DOD = [407, 407] }
+"ADDRD[4]" = { DOD = [238, 238] }
+
+[timing.cells.RAM64M]
+source = "cells_sim.v of Yosys 0.71"
+clock_to = { DOA = 1153, DOB = 1161, DOC = 1158, DOD = 1163 }
+setup = { ADDRD = 362, DIA = 384, DIB = 354, DIC = 375, DID = 310, WE = 654 }
+
+[timing.cells.RAM64M.paths]
+"ADDRA[0]" = { DOA = [642] }
+"ADDRA[1]" = { DOA = [631] }
+"ADDRA[2]" = { DOA = [472] }
+"ADDRA[3]" = { DOA = [407] }
+"ADDRA[4]" = { DOA = [238] }
+"ADDRA[5]" = { DOA = [127] }
+"ADDRB[0]" = { DOB = [642] }
+"ADDRB[1]" = { DOB = [631] }
+"ADDRB[2]" = { DOB = [472] }
+"ADDRB[3]" = { DOB = [407] }
+"ADDRB[4]" = { DOB = [238] }
+"ADDRB[5]" = { DOB = [127] }
+"ADDRC[0]" = { DOC = [642] }
+"ADDRC[1]" = { DOC = [631] }
+"ADDRC[2]" = { DOC = [472] }
+"ADDRC[3]" = { DOC = [407] }
+"ADDRC[4]" = { DOC = [238] }
+"ADDRC[5]" = { DOC = [127] }
+"ADDRD[0]" = { DOD = [642] }
+"ADDRD[1]" = { DOD = [631] }
+"ADDRD[2]" = { DOD = [472] }
+"ADDRD[3]" = { DOD = [407] }
+"ADDRD[4]" = { DOD = [238] }
+"ADDRD[5]" = { DOD = [127] }
+
+[timing.cells.RAM64X1D]
+source = "cells_sim.v of Yosys 0.71"
+clock_to = { SPO = 1153, DPO = 1153 }
+setup = { D = 453, WE = 654, A0 = 362, A1 = 245, A2 = 208, A3 = 147, A4 = 68, A5 = 66 }
+
+[timing.cells.RAM64X1D.paths]
+A0 = { SPO = [642] }
+A1 = { SPO = [632] }
+A2 = { SPO = [472] }
+A3 = { SPO = [407] }
+A4 = { SPO = [238] }
+A5 = { SPO = [127] }
+DPRA0 = { DPO = [642] }
+DPRA1 = { DPO = [631] }
+DPRA2 = { DPO = [472] }
+DPRA3 = { DPO = [407] }
+DPRA4 = { DPO = [238] }
+DPRA5 = { DPO = [127] }
+
+[timing.cells.RAM128X1D]
+source = "cells_sim.v of Yosys 0.71"
+clock_to = { SPO = 1545, DPO = 1550 }
+setup = { D = 453, WE = 654, A = 616 }
+
+[timing.cells.RAM128X1D.paths]
+"A[0]" = { SPO = [1010] }
+"A[1]" = { SPO = [999] }
+"A[2]" = { SPO = [840] }
+"A[3]" = { SPO = [775] }
+"A[4]" = { SPO = [606] }
+"A[5]" = { SPO = [495] }
+"A[6]" = { SPO = [451] }
+"DPRA[0]" = { DPO = [1039] }
+"DPRA[1]" = { DPO = [1028] }
+"DPRA[2]" = { DPO = [869] }
+"DPRA[3]" = { DPO = [804] }
+"DPRA[4]" = { DPO = [635] }
+"DPRA[5]" = { DPO = [524] }
+"DPRA[6]" = { DPO = [470] }
+
+[timing.cells.RAMB18E1]
+source = "cells_sim.v of Yosys 0.71, for an output without a register"
+clock_to = { DOADO = 2454, DOBDO = 2454, DOPADOP = 2454, DOPBDOP = 2454 }
+setup = { ADDRARDADDR = 566, ADDRBWRADDR = 566, WEA = 532, WEBWE = 532, REGCEAREGCE = 360, RSTREGARSTREG = 342, REGCEB = 360, RSTREGB = 342, DIADI = 737, DIBDI = 737, DIPADIP = 737, DIPBDIP = 737 }
+
+[timing.cells.RAMB36E1]
+source = "cells_sim.v of Yosys 0.71, for an output without a register"
+clock_to = { DOADO = 2454, DOBDO = 2454, DOPADOP = 2454, DOPBDOP = 2454 }
+setup = { ADDRARDADDR = 566, ADDRBWRADDR = 566, WEA = 532, WEBWE = 532, REGCEAREGCE = 360, RSTREGARSTREG = 342, REGCEB = 360, RSTREGB = 342, DIADI = 737, DIBDI = 737, DIPADIP = 737, DIPBDIP = 737 }

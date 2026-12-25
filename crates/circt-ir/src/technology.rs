@@ -140,7 +140,8 @@ pub(crate) struct LegalRegister {
 }
 
 /// The map files of one step, with their templates in the order of the module names.
-#[derive(Debug)]
+/// A technology without memory cells or multiplier blocks has empty maps for them.
+#[derive(Debug, Default)]
 pub(crate) struct TechnologyMap {
     pub(crate) files: Vec<MapFile>,
     pub(crate) templates: Vec<Template>,
@@ -204,10 +205,17 @@ impl Technology {
                 costs: entry.costs,
             })
         });
+        let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
+        if memories.is_none() {
+            maps.entry("memories".into()).or_default();
+        }
+        if manifest.multiplier.is_none() {
+            maps.entry("multipliers".into()).or_default();
+        }
         Ok(Self {
             memories: memories.transpose()?,
             multiplier: manifest.multiplier,
-            maps: maps.collect::<Result<_, TechnologyError>>()?,
+            maps,
             registers: legal_registers(&manifest.registers)?,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,

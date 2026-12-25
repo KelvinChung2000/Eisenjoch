@@ -42,7 +42,9 @@ impl Pass for Techmap {
         let technology = setup.technology()?;
         let map = setup.option().to_owned();
         if !technology.maps.contains_key(&map) {
-            let known: Vec<_> = technology.maps.keys().cloned().collect();
+            let maps = technology.maps.iter();
+            let written = maps.filter(|(_, map)| !map.files.is_empty());
+            let known: Vec<_> = written.map(|(name, _)| name.clone()).collect();
             return Err(SetupError::UnknownMap {
                 name: map,
                 known: known.join(", "),

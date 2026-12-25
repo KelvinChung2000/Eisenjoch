@@ -133,50 +133,34 @@ no change in Rust. The manifest has these entries:
 | `multiplier.pre_adder`, `multiplier.post_adder`, `multiplier.cascade` | Optional. The adder in front of the multiplier, the adder behind it with its `width`, and the `shifts` and the `length` of the cascade between blocks. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
-The passes `map-memories`, `map-multipliers`, `legalize-registers`, `cover-luts`,
-`map-truth-tables`, `techmap{map=<name>}`, `insert-pads` and
-`insert-clock-buffers` read it. This maps a design without memories and products
-to 7-series cells and writes the JSON netlist of Yosys:
+This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
 ```sh
-luts="hw.module(hw-aggregate-to-comb,convert-comb-to-synth),cse,canonicalize,cover-luts"
-passes="canonicalize,cse,legalize-registers,techmap{map=registers},canonicalize,$luts"
-passes="$passes,map-truth-tables,techmap{map=luts},insert-pads,insert-clock-buffers"
 cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
-  --technology=crates/circt-ir/technologies/xc7 "--passes=$passes,canonicalize" \
-  --output=json sha1 benchmark/verilog/sha.v > sha.json
+  --technology=crates/circt-ir/technologies/xc7 --output=json \
+  sha1 benchmark/verilog/sha.v > sha.json
 ```
 
-`cover-luts` writes one truth table for each LUT and leaves a wider sum or
-comparison as it is. It counts the delays of the mapped cells from `timing`, and a
-cell without an entry has none. The delays of `fabulous` are the placeholders that
-FABulous uses for a fabric without a timing model, so do not predict a clock
-frequency with them.
-
-A design with memories needs these steps before `legalize-registers`:
-
-```sh
-memories="remove-unused-state,map-memories,map-memories-to-registers,canonicalize,cse"
-memories="$memories,techmap{map=memories},canonicalize,cse"
-```
+The steps are `MAPPING_PIPELINE` in Rust, and `--passes` replaces them.
 
 `map-memories` takes the cheapest cell of the libraries, absorbs the registers at
 its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
 
-A design with products needs these steps after the memory steps and before
-`legalize-registers`, because a legalised register no longer reaches the block:
-
-```sh
-multipliers="map-multipliers,remove-unused-state,canonicalize,cse"
-multipliers="$multipliers,techmap{map=multipliers},canonicalize,cse"
-```
-
 `map-multipliers` splits a product that is too wide for one block. It packs the
 registers, the adder in front and the sum behind a product into the block where
 the function stays the same and the sum is on time. A product below the `minimum`
 becomes logic.
+
+`map-arithmetic` turns sums, differences and comparisons that are too wide for LUTs
+into the generic cells `$alu` and `$lcu`. `techmap{map=arithmetic}` maps these.
+
+`cover-luts` writes one truth table for each LUT and leaves a wider sum or
+comparison as it is. It counts the delays of the mapped cells from `timing`, and a
+cell without an entry has none. The delays of `fabulous` are the placeholders that
+FABulous uses for a fabric without a timing model, so do not predict a clock
+frequency with them.
 
 ## Place and route a FABulous project
 

@@ -1,6 +1,8 @@
 mod common;
 
-use circt_ir::{Context, Error, NoSingleTop};
+use std::collections::BTreeSet;
+
+use circt_ir::{Context, Error, NoSingleTop, MAPPING_PIPELINE};
 use common::{circt, technology_in, xc7a100t};
 use himbaechel_db::common::IdStringPool;
 use himbaechel_db::frontend::parse_json;
@@ -84,6 +86,78 @@ fn mapped_design_round_trips_through_parse_json() {
     assert_eq!(netlist.pin("$io$count[1]", "I"), high);
 }
 
+#[rstest]
+#[case::xc7("technologies/xc7", &["CARRY4", "FDRE", "IBUF", "OBUF", "BUFG", "RAM32M", "DSP48E1"])]
+#[case::fabulous("technologies/fabulous", &["LUT4_HA", "LUTFF_SR", "RegFile_32x4", "MULADD"])]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn the_mapping_pipeline_ends_in_cells(#[case] technology: &str, #[case] expected: &[&str]) {
+    let text = "hw.module @top(in %clk : i1, in %reset : i1, in %write : i1, in %a : i5, in %step : i24, in %x : i8, in %y : i8, out total : i24, out full : i1, out area : i16) {
+        %clock = seq.to_clock %clk
+        %memory = seq.firmem 0, 1, old, port_order : <32 x 24>
+        seq.firmem.write_port %memory[%a] = %step, clock %clock enable %write : <32 x 24>
+        %term = seq.firmem.read_port %memory[%a], clock %clock : <32 x 24>
+        %next = comb.add %total, %term : i24
+        %zero = hw.constant 0 : i24
+        %total = seq.firreg %next clock %clock reset sync %reset, %zero : i24
+        %full = comb.icmp uge %total, %step : i24
+        %high = hw.constant 0 : i8
+        %wide_x = comb.concat %high, %x : i8, i8
+        %wide_y = comb.concat %high, %y : i8, i8
+        %area = comb.mul %wide_x, %wide_y : i16
+        hw.output %total, %full, %area : i24, i1, i16
+    }";
+    let json = netlist(technology, MAPPING_PIPELINE, text).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let cells = json["modules"]["top"]["cells"].as_object().unwrap();
+    let types: BTreeSet<_> = cells
+        .values()
+        .map(|cell| cell["type"].as_str().unwrap())
+        .collect();
+    for cell in expected {
+        assert!(types.contains(cell), "no {cell} in {types:?}");
+    }
+}
+
+#[rstest]
+#[case::sum("%r = comb.add %a, %b : i8", None)]
+#[case::product_for_luts("%r = comb.mul %a, %b : i8", None)]
+#[case::product_for_a_block(
+    "%x = comb.concat %a, %b : i8, i8
+    %y = comb.concat %b, %a : i8, i8
+    %product = comb.mul %x, %y : i16
+    %r = comb.extract %product from 8 : (i16) -> i8",
+    Some("Module `top` has a product, and the technology has no multiplier block. Add `[multiplier]`")
+)]
+#[case::memory(
+    "%m = seq.firmem 0, 1, undefined, undefined : <256 x 8>
+    seq.firmem.write_port %m[%a] = %b, clock %c : <256 x 8>
+    %r = seq.firmem.read_port %m[%b], clock %c : <256 x 8>",
+    Some(
+        "Module `top` has the memory `m`, and the technology has no memory cells. Add `[memories]`"
+    )
+)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_technology_with_logic_only_refuses_what_needs_a_block(
+    #[case] body: &str,
+    #[case] expected: Option<&str>,
+) {
+    let text = format!(
+        "hw.module @top(in %c : !seq.clock, in %a : i8, in %b : i8, out r : i8) {{
+            {body}
+            hw.output %r : i8
+        }}"
+    );
+    let result = netlist("tests/technologies/logic-only", MAPPING_PIPELINE, &text);
+    match (result, expected) {
+        (Ok(_), None) => {}
+        (Err(error), Some(expected)) => {
+            let message = error.to_string();
+            assert!(message.contains(expected), "{message}");
+        }
+        (result, expected) => panic!("{result:?} instead of {expected:?}"),
+    }
+}
+
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn initial_value_that_no_cell_takes_stays_on_the_net() {
@@ -128,6 +202,18 @@ fn initial_value_that_no_cell_takes_stays_on_the_net() {
     "%r = comb.and %d, %e : i1",
     "comb.and",
     "`hw.module(convert-comb-to-synth),cover-luts`"
+)]
+#[case::sum(
+    "canonicalize",
+    "%r = comb.add %d, %e : i1",
+    "comb.add",
+    "`map-arithmetic,techmap{map=arithmetic}`"
+)]
+#[case::product(
+    "canonicalize",
+    "%r = comb.mul %d, %e : i1",
+    "comb.mul",
+    "`map-multipliers,techmap{map=multipliers}`"
 )]
 #[case::unknown_generic_cell(
     "canonicalize",

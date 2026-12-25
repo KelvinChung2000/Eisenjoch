@@ -38,5 +38,25 @@ pub static PASSES: [PassInfo; 16] = [
     PassInfo::of::<techmap::Techmap>(),
 ];
 
+macro_rules! word_level {
+    () => {
+        "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine,allocate-dsps,canonicalize,cse"
+    };
+}
+
 /// The word-level passes that an imported design needs before it is mapped.
-pub const DEFAULT_PIPELINE: &str = "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine,allocate-dsps,canonicalize,cse";
+pub const DEFAULT_PIPELINE: &str = word_level!();
+
+/// The passes that take an imported design to the cells of a technology.
+pub const MAPPING_PIPELINE: &str = concat!(
+    word_level!(),
+    ",remove-unused-state,map-memories,map-memories-to-registers,canonicalize,cse",
+    ",techmap{map=memories},canonicalize,cse",
+    ",map-multipliers,remove-unused-state,canonicalize,cse",
+    ",techmap{map=multipliers},canonicalize,cse",
+    ",map-arithmetic,canonicalize,cse,techmap{map=arithmetic}",
+    ",legalize-registers,techmap{map=registers},canonicalize,cse",
+    ",hw.module(hw-aggregate-to-comb,convert-comb-to-synth{additional-legal-ops=comb.add,comb.sub,comb.mul,comb.icmp})",
+    ",cse,canonicalize,cover-luts,map-truth-tables,techmap{map=luts}",
+    ",insert-pads,insert-clock-buffers,canonicalize",
+);

@@ -172,8 +172,7 @@ impl<'m> MemoryModel<'m> {
         rewriter: &mut Rewriter<'m>,
         nets: &mut Nets<'m>,
     ) -> Result<Self, PassFailure> {
-        let name = memory.name.filter(|name| !name.is_empty());
-        let name = name.unwrap_or("memory").to_owned();
+        let name = memory.label().to_owned();
         if memory.write_latency != 1 || memory.read_latency > 1 {
             return Err(PassFailure::MemoryLatency { memory: name });
         }

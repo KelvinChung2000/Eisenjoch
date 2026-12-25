@@ -43,16 +43,15 @@ impl Pass for MapMemories {
     const SUMMARY: &'static str = "Map memories to the generic memory cells of the technology";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
-        let technology = setup.technology()?;
-        match technology.memories {
-            Some(_) => Ok(Self { technology }),
-            None => Err(SetupError::NoMemories),
-        }
+        Ok(Self {
+            technology: setup.technology()?,
+        })
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let memories = self.technology.memories.as_ref();
-        let memories = memories.expect("the setup checks that there are memory cells");
+        let Some(memories) = &self.technology.memories else {
+            return refuse_memories(&design);
+        };
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
@@ -61,6 +60,20 @@ impl Pass for MapMemories {
         }
         Ok(())
     }
+}
+
+fn refuse_memories(design: &Design<'_>) -> Result<(), PassFailure> {
+    for module in design.modules() {
+        for operation in module.operation().body() {
+            if let Some(OpKind::Memory(memory)) = OpKind::read(operation) {
+                return Err(PassFailure::NoMemories {
+                    module: module.name().to_owned(),
+                    memory: memory.label().to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn map_module<'m>(

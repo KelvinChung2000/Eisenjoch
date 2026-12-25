@@ -152,8 +152,9 @@ fn cell_bits<'m>(
     };
     for (pin, delays) in timing.paths_to(output) {
         let mut inputs = cell.inputs.iter();
-        let input = inputs.find(|(port, _)| *port == pin.port);
-        let (_, source) = input.expect("the technology checks the pins of its cells");
+        let Some((_, source)) = inputs.find(|(port, _)| *port == pin.port) else {
+            continue;
+        };
         let input_width = source.width(api);
         let indices = match pin.bit {
             Some(index) => index..index + 1,

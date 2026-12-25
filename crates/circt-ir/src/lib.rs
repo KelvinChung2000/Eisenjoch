@@ -36,7 +36,7 @@ pub use context::{Context, Module, VerilogSources};
 pub use json::{UnmappedOp, UnmappedOps};
 pub use operation::{Location, Value};
 pub use pass::PassInfo;
-pub use passes::{DEFAULT_PIPELINE, PASSES};
+pub use passes::{DEFAULT_PIPELINE, MAPPING_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
 pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{

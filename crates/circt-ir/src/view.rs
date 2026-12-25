@@ -295,6 +295,14 @@ pub struct Memory<'m> {
     pub write_under_write: WriteUnderWrite,
 }
 
+impl<'m> Memory<'m> {
+    /// The name for messages and cells, also of a memory without a name.
+    pub(crate) fn label(&self) -> &'m str {
+        let name = self.name.filter(|name| !name.is_empty());
+        name.unwrap_or("memory")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MemoryRead<'m> {
     pub memory: Value<'m>,

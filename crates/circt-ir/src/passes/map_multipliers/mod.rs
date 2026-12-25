@@ -45,19 +45,13 @@ impl Pass for MapMultipliers {
         "Map multiplications to the generic multiplier cell of the technology";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
-        let technology = setup.technology()?;
-        match technology.multiplier {
-            Some(_) => Ok(Self {
-                costs: setup.costs(),
-                technology,
-            }),
-            None => Err(SetupError::NoMultiplier),
-        }
+        Ok(Self {
+            costs: setup.costs(),
+            technology: setup.technology()?,
+        })
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let library = self.technology.multiplier.as_ref();
-        let library = library.expect("the setup checks that there is a multiplier");
         let costs = &*self.costs;
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
@@ -65,6 +59,10 @@ impl Pass for MapMultipliers {
             if !body.any(|operation| OpKind::read(operation) == Some(OpKind::Mul)) {
                 continue;
             }
+            let library = self.technology.multiplier.as_ref();
+            let library = library.ok_or_else(|| PassFailure::NoMultiplier {
+                module: module.name().to_owned(),
+            })?;
             rewrite_greedily(module, &[&SplitProduct { costs }])?;
             rewrite_module(module, |rewriter| {
                 map_module(module, library, costs, &mut declarations, rewriter);
