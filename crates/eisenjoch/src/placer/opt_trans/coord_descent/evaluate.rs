@@ -1,597 +1,238 @@
-//! Scoring a cell at a candidate position, full scans for the best one, and
-//! the per-design summaries and bounding boxes the sweeps read.
+//! The cost of a cell at a candidate tile, against frozen distance fields.
 
-use super::dist_cache::{DistCache, NetInfo};
-use super::net_info::{coord_to_node, position_to_node, CellNetMap};
-use crate::common::IdString;
-use crate::context::Context;
-use crate::netlist::CellId;
+use super::dist_cache::DistCache;
+use super::net_info::{CellNets, NetInfo, Pin, DRIVER_PIN};
+use super::recorder::PlateauStat;
 use crate::placer::opt_trans::config::OptTransPlacerCfg;
-use crate::placer::opt_trans::diag::{self, BoundingBoxes, FixedCellRow, PlateauStat};
 use crate::placer::opt_trans::legality::CellValidityMask;
-use crate::placer::opt_trans::network::PipeNetwork;
-use crate::placer::type_aware::TypeAwarePlacement;
+use crate::placer::opt_trans::network::{PipeNetwork, Tile};
 
+/// The cost terms that do not come from the distance fields, refreshed once per
+/// outer iteration.
+pub(super) struct PullTerms {
+    /// 1-Steiner point per net: the mean pin position.
+    centroids: Vec<(f64, f64)>,
+    /// `mst_neighbors[net][pin]` lists the pins that share an MST edge with that pin.
+    mst_neighbors: Vec<Vec<Vec<u16>>>,
+    /// Lagrangian multiplier on tile capacity per node, fed by rejected commits:
+    /// a cell-density signal that bites full tiles no net passes through, which
+    /// BPR misses.
+    pub(super) tile_pressure: Vec<f64>,
+}
+
+impl PullTerms {
+    pub(super) fn new(n_nodes: usize) -> Self {
+        Self {
+            centroids: Vec::new(),
+            mst_neighbors: Vec::new(),
+            tile_pressure: vec![0.0; n_nodes],
+        }
+    }
+
+    /// A net term with weight zero keeps no data.
+    pub(super) fn update_nets(
+        &mut self,
+        net_infos: &[NetInfo],
+        network: &PipeNetwork,
+        cfg: &OptTransPlacerCfg,
+    ) {
+        if cfg.steiner_weight > 0.0 {
+            self.centroids = net_infos
+                .iter()
+                .map(|info| centroid(&info.pins, network))
+                .collect();
+        }
+        if cfg.mst_edge_weight > 0.0 {
+            self.mst_neighbors = net_infos
+                .iter()
+                .map(|info| mst_neighbors(&info.pins, network))
+                .collect();
+        }
+    }
+}
+
+fn node_position(network: &PipeNetwork, node: usize) -> (f64, f64) {
+    let (x, y) = network.node_xy(node);
+    (f64::from(x), f64::from(y))
+}
+
+fn centroid(pins: &[Pin], network: &PipeNetwork) -> (f64, f64) {
+    let (mut sum_x, mut sum_y) = (0.0f64, 0.0f64);
+    for pin in pins {
+        let (x, y) = node_position(network, pin.node);
+        sum_x += x;
+        sum_y += y;
+    }
+    let count = pins.len() as f64;
+    (sum_x / count, sum_y / count)
+}
+
+/// Prim's algorithm in O(n²) from the driver, ties to the lower pin index.
+fn mst_neighbors(pins: &[Pin], network: &PipeNetwork) -> Vec<Vec<u16>> {
+    struct Reach {
+        distance: f64,
+        parent: usize,
+    }
+    let positions: Vec<(f64, f64)> = pins
+        .iter()
+        .map(|pin| node_position(network, pin.node))
+        .collect();
+    let mut neighbors: Vec<Vec<u16>> = vec![Vec::new(); pins.len()];
+    let mut outside: Vec<Option<Reach>> = positions
+        .iter()
+        .map(|&position| {
+            Some(Reach {
+                distance: manhattan_f64(positions[DRIVER_PIN], position),
+                parent: DRIVER_PIN,
+            })
+        })
+        .collect();
+    outside[DRIVER_PIN] = None;
+    for _ in 1..pins.len() {
+        let (joined, &Reach { parent, .. }) = outside
+            .iter()
+            .enumerate()
+            .filter_map(|(pin, reach)| Some((pin, reach.as_ref()?)))
+            .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance))
+            .expect("a pin is still outside the tree");
+        outside[joined] = None;
+        neighbors[joined].push(parent as u16);
+        neighbors[parent].push(joined as u16);
+        for (pin, reach) in outside.iter_mut().enumerate() {
+            let Some(reach) = reach else { continue };
+            let distance = manhattan_f64(positions[joined], positions[pin]);
+            if distance < reach.distance {
+                *reach = Reach {
+                    distance,
+                    parent: joined,
+                };
+            }
+        }
+    }
+    neighbors
+}
+
+fn manhattan_f64(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).abs() + (a.1 - b.1).abs()
+}
+
+/// Everything a move is priced against. Frozen while cells are probed.
 #[derive(Clone, Copy)]
 pub(super) struct NetCostModel<'a> {
     pub(super) net_infos: &'a [NetInfo],
+    pub(super) cell_nets: &'a CellNets,
     pub(super) dist_cache: &'a DistCache,
+    pub(super) pulls: &'a PullTerms,
     pub(super) network: &'a PipeNetwork,
     pub(super) cfg: &'a OptTransPlacerCfg,
+    pub(super) validity: &'a CellValidityMask,
 }
 
-pub(super) fn evaluate_cell_at(
-    cell_idx: usize,
-    gx: i32,
-    gy: i32,
-    cell_nets: &[(usize, usize)],
-    model: &NetCostModel<'_>,
-    validity: &CellValidityMask,
-) -> f64 {
-    let NetCostModel {
-        net_infos,
-        dist_cache,
-        network,
-        cfg,
-    } = *model;
-    // Every caller picks the minimum finite cost, so refusing here covers them all.
-    if !validity.is_valid(cell_idx, gx, gy) {
-        return f64::INFINITY;
-    }
-    if cell_nets.is_empty() {
-        return 0.0;
-    }
-
-    let node = coord_to_node(network, gx, gy);
-    let steiner_w = cfg.steiner_weight;
-    let mst_w = cfg.mst_edge_weight;
-    let width = network.width as usize;
-    let cand_nx = f64::from(gx);
-    let cand_ny = f64::from(gy);
-    let mut cost = 0.0;
-    for &(net_idx, pin_idx) in cell_nets {
-        let info = &net_infos[net_idx];
-        let pin = &info.pins[pin_idx];
-        debug_assert_eq!(pin.cell_idx, Some(cell_idx));
-
-        let weight = dist_cache.path_weight[net_idx];
-
-        if dist_cache.hub_labels || !pin.is_driver {
-            // The candidate is a root tile. A constrained child can use a
-            // different part of the routing field even when its root stays put.
-            let offset = if dist_cache.hub_labels {
-                info.pin_src[pin_idx].cluster_offset()
-            } else {
-                None
-            };
-            let d = if let Some((dx, dy)) = offset {
-                let terminal = position_to_node(
-                    network,
-                    network.net_to_tile(cand_nx) + dx,
-                    network.net_to_tile(cand_ny) + dy,
-                );
-                dist_cache.get(net_idx, terminal)
-            } else {
-                dist_cache.get_at(net_idx, node, gx, gy)
-            };
-            if !d.is_finite() {
-                return f64::INFINITY;
-            }
-            cost += weight * d;
-        }
-
-        // 1-Steiner term: the sink-sink coupling the driver-anchored star model lacks.
-        if steiner_w > 0.0 {
-            let cx = dist_cache.steiner_cx[net_idx];
-            let cy = dist_cache.steiner_cy[net_idx];
-            let dx = (cand_nx - cx).abs();
-            let dy = (cand_ny - cy).abs();
-            cost += steiner_w * weight * (dx + dy);
-        }
-
-        // MST pull: no central attractor, so no centroid crowding.
-        if mst_w > 0.0 && net_idx < dist_cache.mst_neighbors.len() {
-            let nbrs = &dist_cache.mst_neighbors[net_idx];
-            if pin_idx < nbrs.len() {
-                for &nbr_pin in &nbrs[pin_idx] {
-                    let nbr_node = info.pins[nbr_pin as usize].node;
-                    let nbr_x = (nbr_node % width) as f64;
-                    let nbr_y = (nbr_node / width) as f64;
-                    let dx = (cand_nx - nbr_x).abs();
-                    let dy = (cand_ny - nbr_y).abs();
-                    cost += mst_w * weight * (dx + dy);
-                }
-            }
-        }
-    }
-
-    // Lagrangian capacity term from rejected commits: a cell-density signal that
-    // bites full tiles no net passes through, which BPR misses.
-    let tile_pressure_w = cfg.tile_pressure_weight;
-    if tile_pressure_w > 0.0 && node < dist_cache.tile_pressure.len() {
-        cost += tile_pressure_w * dist_cache.tile_pressure[node];
-    }
-
-    // Proximal term `mu * |x - x_k|`: a proximal-point step on the frozen,
-    // locally trusted dist_cache, and a charge that makes Jacobi swaps cost
-    // something. Zero at the current tile, so it only breaks ties toward staying.
-    let proximal_w = cfg.proximal_weight;
-    if proximal_w > 0.0 {
-        let cur_node = current_cell_node(cell_idx, cell_nets, net_infos);
-        let cur_x = (cur_node % width) as f64;
-        let cur_y = (cur_node / width) as f64;
-        cost += proximal_w * ((cand_nx - cur_x).abs() + (cand_ny - cur_y).abs());
-    }
-
-    cost
-}
-
-fn current_cell_node(
-    cell_idx: usize,
-    cell_nets: &[(usize, usize)],
-    net_infos: &[NetInfo],
-) -> usize {
-    for &(net_idx, pin_idx) in cell_nets {
-        let pin = &net_infos[net_idx].pins[pin_idx];
-        if pin.cell_idx == Some(cell_idx) {
-            return pin.node;
-        }
-    }
-    0
-}
-
-pub(super) fn fullscan_find_best_position(
-    cell_idx: usize,
-    cell_nets: &[(usize, usize)],
-    net_infos: &[NetInfo],
-    dist_cache: &DistCache,
-    network: &PipeNetwork,
-    cfg: &OptTransPlacerCfg,
-    validity: &CellValidityMask,
-) -> (i32, i32) {
-    let (pos, _) = fullscan_find_best_position_with_stats(
-        cell_idx,
-        cell_nets,
-        &NetCostModel {
+impl NetCostModel<'_> {
+    /// Cost of `cell` with its root on `tile`; INFINITY where the cell is not
+    /// valid or a net has no label.
+    pub(super) fn cost(&self, cell: usize, tile: Tile) -> f64 {
+        let Self {
             net_infos,
             dist_cache,
+            pulls,
             network,
             cfg,
-        },
-        validity,
-        false,
-    );
-    pos
-}
-
-fn fullscan_find_best_position_with_stats(
-    cell_idx: usize,
-    cell_nets: &[(usize, usize)],
-    model: &NetCostModel<'_>,
-    validity: &CellValidityMask,
-    collect_stats: bool,
-) -> ((i32, i32), Option<PlateauStat>) {
-    let NetCostModel {
-        net_infos, network, ..
-    } = *model;
-    let cur_node = current_cell_node(cell_idx, cell_nets, net_infos);
-    let mut best_x = network.nodes[cur_node].tile_x;
-    let mut best_y = network.nodes[cur_node].tile_y;
-    let mut best_cost = evaluate_cell_at(cell_idx, best_x, best_y, cell_nets, model, validity);
-
-    let mut cost_buf: Vec<f64> = if collect_stats {
-        Vec::with_capacity((network.width as usize) * (network.height as usize))
-    } else {
-        Vec::new()
-    };
-    let mut stat = PlateauStat {
-        cost_min: f64::INFINITY,
-        cost_max: f64::NEG_INFINITY,
-        ..PlateauStat::default()
-    };
-
-    for gy in 0..network.height {
-        for gx in 0..network.width {
-            let cost = evaluate_cell_at(cell_idx, gx, gy, cell_nets, model, validity);
-            if collect_stats {
-                diag::update_plateau(&mut stat, cost);
-                if cost.is_finite() {
-                    cost_buf.push(cost);
-                }
-            }
-            if cost < best_cost {
-                best_cost = cost;
-                best_x = gx;
-                best_y = gy;
-            }
+            ..
+        } = *self;
+        if !self.validity.is_valid(cell, tile) {
+            return f64::INFINITY;
         }
-    }
-
-    let stats = if collect_stats {
-        if best_cost.is_finite() {
-            diag::classify_plateau(&mut stat, &cost_buf, best_cost);
-        }
-        Some(stat)
-    } else {
-        None
-    };
-
-    ((best_x, best_y), stats)
-}
-
-pub(super) fn compute_bounding_boxes(
-    cell_x: &[f64],
-    cell_y: &[f64],
-    net_infos: &[NetInfo],
-    network: &PipeNetwork,
-) -> BoundingBoxes {
-    let n = cell_x.len();
-    let mut movable_min_x = f64::INFINITY;
-    let mut movable_max_x = f64::NEG_INFINITY;
-    let mut movable_min_y = f64::INFINITY;
-    let mut movable_max_y = f64::NEG_INFINITY;
-    for i in 0..n {
-        if cell_x[i] < movable_min_x {
-            movable_min_x = cell_x[i];
-        }
-        if cell_x[i] > movable_max_x {
-            movable_max_x = cell_x[i];
-        }
-        if cell_y[i] < movable_min_y {
-            movable_min_y = cell_y[i];
-        }
-        if cell_y[i] > movable_max_y {
-            movable_max_y = cell_y[i];
-        }
-    }
-    let movable_w = (movable_max_x - movable_min_x).max(0.0).round() as i32;
-    let movable_h = (movable_max_y - movable_min_y).max(0.0).round() as i32;
-    let area = f64::from(movable_w) * f64::from(movable_h);
-    let fill = if area > 0.0 { n as f64 / area } else { 0.0 };
-
-    // Fixed pins included.
-    let mut all_min_x = i32::MAX;
-    let mut all_max_x = i32::MIN;
-    let mut all_min_y = i32::MAX;
-    let mut all_max_y = i32::MIN;
-    for info in net_infos {
-        for pin in &info.pins {
-            let node = &network.nodes[pin.node];
-            if node.tile_x < all_min_x {
-                all_min_x = node.tile_x;
-            }
-            if node.tile_x > all_max_x {
-                all_max_x = node.tile_x;
-            }
-            if node.tile_y < all_min_y {
-                all_min_y = node.tile_y;
-            }
-            if node.tile_y > all_max_y {
-                all_max_y = node.tile_y;
-            }
-        }
-    }
-    let all_w = (all_max_x - all_min_x).max(0);
-    let all_h = (all_max_y - all_min_y).max(0);
-
-    BoundingBoxes {
-        movable_w,
-        movable_h,
-        movable_fill: fill,
-        all_w,
-        all_h,
-    }
-}
-
-#[derive(Default)]
-struct BucketCellCounts {
-    total: usize,
-    with_bel: usize,
-    locked: usize,
-}
-
-const EDGE_BAND_FRAC: f64 = 0.05;
-
-/// Returns (summary_lines, fixed_cell_rows).
-pub(super) fn collect_design_summary(
-    ctx: &Context,
-    network: &PipeNetwork,
-    idx_to_cell: &[CellId],
-    cell_buckets: &[IdString],
-    type_aware: &TypeAwarePlacement,
-) -> (Vec<String>, Vec<FixedCellRow>) {
-    use std::collections::BTreeMap;
-
-    let mut summary = Vec::new();
-    summary.push("=== Design summary ===".to_owned());
-    summary.push(format!(
-        "chipdb: w={} h={} (tile grid)",
-        ctx.chipdb().width(),
-        ctx.chipdb().height()
-    ));
-    summary.push(format!(
-        "network: nodes={} pipes={} width={} height={} origin=({},{})",
-        network.num_nodes(),
-        network.num_pipes(),
-        network.width,
-        network.height,
-        network.x0,
-        network.y0,
-    ));
-
-    let mut design_by_bucket: BTreeMap<String, BucketCellCounts> = BTreeMap::new();
-    let mut total_cells = 0usize;
-    let mut cells_with_bel = 0usize;
-    let mut locked_cells = 0usize;
-    for (_, cell) in ctx.design.iter_alive_cells() {
-        total_cells += 1;
-        let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_owned();
-        let has_bel = cell.bel.is_some();
-        let locked = cell.bel_strength.is_locked();
-        if has_bel {
-            cells_with_bel += 1;
-        }
-        if locked {
-            locked_cells += 1;
-        }
-        let entry = design_by_bucket.entry(bucket).or_default();
-        entry.total += 1;
-        if has_bel {
-            entry.with_bel += 1;
-        }
-        if locked {
-            entry.locked += 1;
-        }
-    }
-
-    summary.push(String::new());
-    summary.push("=== Design cell counts ===".to_owned());
-    summary.push(format!("total alive cells: {total_cells}"));
-    summary.push(format!("cells with BEL assigned: {cells_with_bel}"));
-    summary.push(format!("cells with LOCKED bel: {locked_cells}"));
-    summary.push(format!(
-        "{:<12} {:>6} {:>6} {:>6}",
-        "bucket", "total", "w_bel", "locked"
-    ));
-    for (b, counts) in &design_by_bucket {
-        summary.push(format!(
-            "{:<12} {:>6} {:>6} {:>6}",
-            b, counts.total, counts.with_bel, counts.locked
-        ));
-    }
-
-    let mut movable_by_bucket: BTreeMap<String, usize> = BTreeMap::new();
-    for &b in cell_buckets {
-        *movable_by_bucket
-            .entry(ctx.name_of(b).to_owned())
-            .or_insert(0) += 1;
-    }
-    summary.push(String::new());
-    summary.push("=== Movable cells (placer sees these) ===".to_owned());
-    summary.push(format!("n_movable: {}", idx_to_cell.len()));
-    for (b, c) in &movable_by_bucket {
-        summary.push(format!("{b:<12} {c:>6}"));
-    }
-
-    summary.push(String::new());
-    summary.push("=== Chipdb BEL capacity (from TypeAwarePlacement) ===".to_owned());
-    for (bucket, cap_map) in &type_aware.tile_capacity {
-        let bucket_name = ctx.name_of(*bucket).to_owned();
-        let n_tiles = cap_map.len();
-        let total_bels: u32 = cap_map.values().sum();
-        let need = movable_by_bucket.get(&bucket_name).copied().unwrap_or(0);
-        summary.push(format!(
-            "{:<12} tiles={:>5}  total_bels={:>8}  movable_need={:>5}  ratio={:.6}",
-            bucket_name,
-            n_tiles,
-            total_bels,
-            need,
-            need as f64 / f64::from(total_bels.max(1)),
-        ));
-    }
-
-    let mut fixed_rows: Vec<FixedCellRow> = Vec::new();
-    let mut io_xs = Vec::<i32>::new();
-    let mut io_ys = Vec::<i32>::new();
-    for (cell_id, cell_raw) in ctx.design.iter_alive_cells() {
-        let locked = cell_raw.bel_strength.is_locked();
-        if !locked {
-            continue;
-        }
-        let Some(bel) = cell_raw.bel else { continue };
-        let loc = ctx.bel(bel).loc();
-        let bucket = ctx
-            .name_of(ctx.resolve_bucket(cell_raw.cell_type))
-            .to_owned();
-        let name = ctx.name_of(cell_raw.name).to_owned();
-        // Fanout: max of ports that resolve to a net with users.
-        let mut fanout = 0u32;
-        let cell_view = ctx.cell(cell_id);
-        for pin in cell_view.ports() {
-            if let Some(net_id) = cell_view.port_net(pin.port) {
-                let net = ctx.design.net(net_id);
-                let f = net.num_users() as u32;
-                if f > fanout {
-                    fanout = f;
-                }
-            }
-        }
-        fixed_rows.push((name, bucket, loc.x, loc.y, fanout));
-        io_xs.push(loc.x);
-        io_ys.push(loc.y);
-    }
-
-    if !io_xs.is_empty() {
-        let mnx = *io_xs.iter().min().unwrap();
-        let mxx = *io_xs.iter().max().unwrap();
-        let mny = *io_ys.iter().min().unwrap();
-        let mxy = *io_ys.iter().max().unwrap();
-        summary.push(String::new());
-        summary.push("=== Fixed/locked cell positions (IOs and locked cells) ===".to_owned());
-        summary.push(format!("n_fixed: {}", io_xs.len()));
-        summary.push(format!(
-            "BB: x=[{},{}] w={}  y=[{},{}] h={}",
-            mnx,
-            mxx,
-            mxx - mnx,
-            mny,
-            mxy,
-            mxy - mny
-        ));
-        summary.push(format!(
-            "chip frac: w={:.2}%  h={:.2}%",
-            100.0 * f64::from(mxx - mnx) / f64::from(ctx.chipdb().width().max(1)),
-            100.0 * f64::from(mxy - mny) / f64::from(ctx.chipdb().height().max(1)),
-        ));
-
-        let cx = ctx.chipdb().width() / 2;
-        let cy = ctx.chipdb().height() / 2;
-        let (mut q00, mut q10, mut q01, mut q11) = (0usize, 0usize, 0usize, 0usize);
-        for (x, y) in io_xs.iter().zip(&io_ys) {
-            match (*x < cx, *y < cy) {
-                (true, true) => q00 += 1,
-                (false, true) => q10 += 1,
-                (true, false) => q01 += 1,
-                (false, false) => q11 += 1,
-            }
-        }
-        summary.push(format!(
-            "quadrant counts (chip-center split): SW={q00} SE={q10} NW={q01} NE={q11}"
-        ));
-
-        let ew = (f64::from(ctx.chipdb().width()) * EDGE_BAND_FRAC).round() as i32;
-        let eh = (f64::from(ctx.chipdb().height()) * EDGE_BAND_FRAC).round() as i32;
-        let edge = io_xs
-            .iter()
-            .zip(&io_ys)
-            .filter(|(x, y)| {
-                **x <= ew
-                    || **x >= ctx.chipdb().width() - ew
-                    || **y <= eh
-                    || **y >= ctx.chipdb().height() - eh
-            })
-            .count();
-        summary.push(format!("near chip edge (<5%): {}/{}", edge, io_xs.len()));
-    }
-
-    let mut n_nets_total = 0usize;
-    let mut n_nets_with_fixed = 0usize;
-    let mut fanout_hist: BTreeMap<u32, usize> = BTreeMap::new();
-    for (_, net) in ctx.design.iter_alive_nets() {
-        n_nets_total += 1;
-        let fanout = net.num_users() as u32;
-        let bucket_key = match fanout {
-            0 => 0,
-            1 => 1,
-            2 => 2,
-            3..=5 => 5,
-            6..=20 => 20,
-            21..=50 => 50,
-            51..=200 => 200,
-            _ => 10_000,
+        let nets = &self.cell_nets[cell];
+        let Some(&(first_net, first_pin)) = nets.first() else {
+            return 0.0;
         };
-        *fanout_hist.entry(bucket_key).or_insert(0) += 1;
-        // Fixed pin iff driver is locked/IO or any user is locked/IO.
-        let mut has_fixed = false;
-        if let Some(drv) = net.driver() {
-            if ctx.design.cell(drv.cell).bel_strength.is_locked() {
-                has_fixed = true;
+        let node = network.node_index(tile.0, tile.1);
+        let candidate = (f64::from(tile.0), f64::from(tile.1));
+
+        let mut cost = 0.0;
+        for &(net_idx, pin_idx) in nets {
+            let info = &net_infos[net_idx];
+            let weight = info.path_weight;
+            if self.is_priced_by_labels(pin_idx) {
+                let distance = match self.label_offset(&info.pins[pin_idx]) {
+                    Some((dx, dy)) => {
+                        let terminal = network.nearest_node((candidate.0 + dx, candidate.1 + dy));
+                        dist_cache.get(net_idx, terminal, network.node_xy(terminal))
+                    }
+                    None => dist_cache.get(net_idx, node, tile),
+                };
+                if !distance.is_finite() {
+                    return f64::INFINITY;
+                }
+                cost += weight * distance;
             }
-        }
-        if !has_fixed {
-            for user in net.users() {
-                if ctx.design.cell(user.cell).bel_strength.is_locked() {
-                    has_fixed = true;
-                    break;
+            if cfg.steiner_weight > 0.0 {
+                cost += cfg.steiner_weight
+                    * weight
+                    * manhattan_f64(candidate, pulls.centroids[net_idx]);
+            }
+            if cfg.mst_edge_weight > 0.0 {
+                for &neighbor in &pulls.mst_neighbors[net_idx][pin_idx] {
+                    let other = node_position(network, info.pins[neighbor as usize].node);
+                    cost += cfg.mst_edge_weight * weight * manhattan_f64(candidate, other);
                 }
             }
         }
-        if has_fixed {
-            n_nets_with_fixed += 1;
+        if cfg.tile_pressure.weight > 0.0 {
+            cost += cfg.tile_pressure.weight * pulls.tile_pressure[node];
         }
-    }
-    summary.push(String::new());
-    summary.push("=== Net summary ===".to_owned());
-    summary.push(format!("total alive nets: {n_nets_total}"));
-    summary.push(format!(
-        "nets with fixed pin: {} ({:.1}%)",
-        n_nets_with_fixed,
-        100.0 * n_nets_with_fixed as f64 / n_nets_total.max(1) as f64
-    ));
-    summary.push("fanout histogram (upper bucket bound):".to_owned());
-    for (b, c) in &fanout_hist {
-        summary.push(format!("  <={b:<5}  {c:>5}"));
+        if cfg.proximal_weight > 0.0 {
+            let current = node_position(network, net_infos[first_net].pins[first_pin].node);
+            cost += cfg.proximal_weight * manhattan_f64(candidate, current);
+        }
+        cost
     }
 
-    (summary, fixed_rows)
-}
-
-pub(super) fn collect_cell_metadata(
-    ctx: &Context,
-    cell_net_map: &CellNetMap,
-    net_infos: &[NetInfo],
-    idx_to_cell: &[CellId],
-) -> Vec<(usize, String, String, u32, u32, u32, bool)> {
-    let mut out = Vec::with_capacity(idx_to_cell.len());
-    for (ci, &cell_id) in idx_to_cell.iter().enumerate() {
-        let cell = ctx.design.cell(cell_id);
-        let cell_name = ctx.name_of(cell.name).to_owned();
-        let bucket = ctx.name_of(ctx.resolve_bucket(cell.cell_type)).to_owned();
-        let cell_nets = &cell_net_map.map[ci];
-        let n_nets = cell_nets.len() as u32;
-        let mut max_fan = 0u32;
-        let mut tot_fan = 0u32;
-        let mut has_fixed = false;
-        for &(net_idx, _) in cell_nets {
-            let info = &net_infos[net_idx];
-            let fan = info.pins.len().saturating_sub(1) as u32;
-            if fan > max_fan {
-                max_fan = fan;
-            }
-            tot_fan += fan;
-            if info.has_fixed_pin {
-                has_fixed = true;
-            }
-        }
-        out.push((ci, cell_name, bucket, n_nets, max_fan, tot_fan, has_fixed));
+    /// Labels rooted at the driver say nothing about moving the driver itself.
+    pub(super) fn is_priced_by_labels(&self, pin_idx: usize) -> bool {
+        self.dist_cache.hub_labels || pin_idx != DRIVER_PIN
     }
-    out
-}
 
-pub(super) fn per_net_hpwl(
-    net_infos: &[NetInfo],
-    network: &PipeNetwork,
-) -> (Vec<String>, Vec<u32>, Vec<f64>) {
-    let n = net_infos.len();
-    let mut names = Vec::with_capacity(n);
-    let mut fanout = Vec::with_capacity(n);
-    let mut hpwl = Vec::with_capacity(n);
-    for info in net_infos {
-        names.push(info.debug_name.to_string());
-        fanout.push(info.pins.len().saturating_sub(1) as u32);
-        if info.pins.is_empty() {
-            hpwl.push(0.0);
-            continue;
-        }
-        let first = &network.nodes[info.pins[0].node];
-        let (mut mnx, mut mxx) = (first.tile_x, first.tile_x);
-        let (mut mny, mut mxy) = (first.tile_y, first.tile_y);
-        for pin in info.pins.iter().skip(1) {
-            let node = &network.nodes[pin.node];
-            if node.tile_x < mnx {
-                mnx = node.tile_x;
-            }
-            if node.tile_x > mxx {
-                mxx = node.tile_x;
-            }
-            if node.tile_y < mny {
-                mny = node.tile_y;
-            }
-            if node.tile_y > mxy {
-                mxy = node.tile_y;
-            }
-        }
-        hpwl.push(f64::from(mxx - mnx) + f64::from(mxy - mny));
+    /// How far a constrained child sits from the candidate root tile, which puts
+    /// it on another part of the field. Driver-rooted labels ignore it.
+    pub(super) fn label_offset(&self, pin: &Pin) -> Option<(f64, f64)> {
+        pin.source
+            .cluster_offset()
+            .filter(|_| self.dist_cache.hub_labels)
     }
-    (names, fanout, hpwl)
+
+    /// Scans the whole grid. Ties go to the node of the cell's first pin, then
+    /// to the first tile in row-major order.
+    pub(super) fn fullscan_argmin(&self, cell: usize) -> Tile {
+        let (first_net, first_pin) = self.cell_nets[cell][0];
+        let mut best = self
+            .network
+            .node_xy(self.net_infos[first_net].pins[first_pin].node);
+        let mut best_cost = self.cost(cell, best);
+        for y in 0..self.network.height {
+            for x in 0..self.network.width {
+                let cost = self.cost(cell, (x, y));
+                if cost < best_cost {
+                    best_cost = cost;
+                    best = (x, y);
+                }
+            }
+        }
+        best
+    }
+
+    /// Statistics of the finite costs that `accepts` lets through.
+    pub(super) fn plateau(&self, cell: usize, accepts: impl Fn(Tile) -> bool) -> PlateauStat {
+        let mut costs = Vec::new();
+        for y in 0..self.network.height {
+            for x in 0..self.network.width {
+                if accepts((x, y)) {
+                    costs.push(self.cost(cell, (x, y)));
+                }
+            }
+        }
+        costs.retain(|cost| cost.is_finite());
+        PlateauStat::of_costs(&costs)
+    }
 }

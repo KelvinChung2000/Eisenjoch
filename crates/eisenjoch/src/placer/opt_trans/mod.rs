@@ -5,18 +5,17 @@
 
 mod algorithm;
 pub mod config;
-pub mod congestion;
 mod coord_descent;
-mod demand;
-pub(crate) mod diag;
-pub(crate) mod displacement;
-pub mod fsm;
-pub mod legality;
-pub(crate) mod network;
-pub mod path_solver;
-pub(crate) mod region_min;
+mod displacement;
+mod fsm;
+mod legality;
+mod network;
+mod path_solver;
+mod positions;
+mod region_min;
+mod report;
 mod resistance;
-pub(crate) mod tile_cache;
+mod tile_cache;
 
 pub use algorithm::place_opt_trans;
 pub use config::{GraphModel, InitStrategy, OptTransPlacerCfg, PathModel, SweepMode};

@@ -1,7 +1,6 @@
 //! Discrete Fast Sweeping Method for shortest-path labels on the pipe graph;
-//! produces the same `dist_int` and `path_weight` as
-//! `path_solver::dijkstra_and_forward`. Long-range pipes are relaxed between
-//! sweep rounds.
+//! produces the same `dist_int` and `path_weight` as the Dijkstra solver.
+//! Long-range pipes are relaxed between sweep rounds.
 
 use super::network::{PipeNetwork, DIST_SCALE};
 use super::path_solver::{link_likelihood_from_ints, PathSolverWorkspace};
@@ -9,543 +8,226 @@ use super::path_solver::{link_likelihood_from_ints, PathSolverWorkspace};
 /// Cap on sweep rounds against pathological loops; FSM normally converges in a few.
 const MAX_SWEEP_ROUNDS: usize = 8;
 
-pub(crate) fn fsm_dist_and_forward(
+#[derive(Clone, Copy)]
+struct SweepDirection {
+    x_forward: bool,
+    y_forward: bool,
+}
+
+/// Labels every corridor node from `source` and returns the relaxation count.
+pub(super) fn fsm_dist_and_forward(
     network: &PipeNetwork,
-    source_node: usize,
+    source: usize,
     ws: &mut PathSolverWorkspace,
-    use_corridor: bool,
 ) -> usize {
-    let inv_scale = 1.0 / DIST_SCALE;
-
-    ws.dist_int[source_node] = 0;
-
-    let mut relax_count = 0usize;
-    let mut max_d: u32 = 0;
-
-    for _round in 0..MAX_SWEEP_ROUNDS {
-        let mut changed = false;
-
-        for dir in 0..4u8 {
-            let x_fwd = dir & 1 == 0;
-            let y_fwd = dir & 2 == 0;
-            let (count, max_after) = if use_corridor {
-                sparse_sweep(network, ws, x_fwd, y_fwd, max_d)
-            } else {
-                full_sweep(network, ws, x_fwd, y_fwd, max_d)
+    let width = network.width as usize;
+    let sweeps = [(true, true), (false, true), (true, false), (false, false)].map(
+        |(x_forward, y_forward)| {
+            let direction = SweepDirection {
+                x_forward,
+                y_forward,
             };
-            relax_count += count;
-            max_d = max_after;
-            if count > 0 {
-                changed = true;
+            (
+                direction,
+                visit_order(&ws.corridor_marked, width, direction),
+            )
+        },
+    );
+    ws.dist_int[source] = 0;
+    let mut relax_count = 0usize;
+    for _ in 0..MAX_SWEEP_ROUNDS {
+        let mut relaxed = 0usize;
+        for (direction, nodes) in &sweeps {
+            for &node in nodes {
+                relaxed += usize::from(relax_tile(network, &mut ws.dist_int, node, *direction));
             }
         }
-
-        let (count, max_after) = long_pipe_relax(network, ws, use_corridor, max_d);
-        relax_count += count;
-        max_d = max_after;
-        if count > 0 {
-            changed = true;
-        }
-
-        if !changed {
+        relaxed += relax_long_pipes(network, ws);
+        relax_count += relaxed;
+        if relaxed == 0 {
             break;
         }
     }
-
-    collect_settle_order(network, ws, use_corridor);
-
-    // Accumulate `path_weight` from every upstream-settled neighbour, as
-    // `dijkstra_and_forward` does.
-    ws.path_weight[source_node] = 1.0;
-    ws.dist[source_node] = 0.0;
-    let adj = &network.flat_adjacency;
-    let adj_neighbors = adj.neighbors.as_slice();
-    let adj_pipe_idx = adj.pipe_idx.as_slice();
-    let adj_offsets = adj.offsets.as_slice();
-    for &node in &ws.settle_order {
-        let cur_int = ws.dist_int[node];
-        ws.dist[node] = f64::from(cur_int) * inv_scale;
-        if node == source_node {
-            continue;
-        }
-        let mut acc = 0.0f64;
-        let edge_start = adj_offsets[node] as usize;
-        let edge_end = adj_offsets[node + 1] as usize;
-        for e in edge_start..edge_end {
-            let neighbour = adj_neighbors[e] as usize;
-            if use_corridor && !ws.in_corridor[neighbour] {
-                continue;
-            }
-            let up_int = ws.dist_int[neighbour];
-            if up_int >= cur_int {
-                continue;
-            }
-            let up_weight = ws.path_weight[neighbour];
-            if up_weight <= 0.0 || !up_weight.is_finite() {
-                continue;
-            }
-            let pipe_idx = adj_pipe_idx[e] as usize;
-            let cost_int = network.pipe_cost_int(pipe_idx);
-            let likelihood = link_likelihood_from_ints(up_int, cur_int, cost_int);
-            if likelihood > 0.0 && likelihood.is_finite() {
-                acc += up_weight * likelihood;
-            }
-        }
-        ws.path_weight[node] = acc;
-    }
-
+    collect_settle_order(ws);
+    accumulate_path_weights(network, source, ws);
     relax_count
 }
 
-/// `corridor_marked` is in (y asc, x asc) order; each sweep direction picks a
-/// visit order over it. A tile relaxes from its two sweep-predecessor
-/// neighbours; the complementary sweeps cover the other two.
-fn sparse_sweep(
-    network: &PipeNetwork,
-    ws: &mut PathSolverWorkspace,
-    x_fwd: bool,
-    y_fwd: bool,
-    mut max_d: u32,
-) -> (usize, u32) {
-    let marked = &ws.corridor_marked;
-    let width = network.width as usize;
-
-    let mut count = 0usize;
-
-    match (x_fwd, y_fwd) {
-        (true, true) => {
-            let nodes: Vec<usize> = marked.clone();
-            for node in nodes {
-                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
-                if did_relax {
-                    count += 1;
-                    if new_dist > max_d {
-                        max_d = new_dist;
-                    }
-                }
-            }
-        }
-        (false, false) => {
-            let nodes: Vec<usize> = marked.iter().rev().copied().collect();
-            for node in nodes {
-                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
-                if did_relax {
-                    count += 1;
-                    if new_dist > max_d {
-                        max_d = new_dist;
-                    }
-                }
-            }
-        }
-        (false, true) => {
-            let nodes = per_row_reversed(marked, width);
-            for node in nodes {
-                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
-                if did_relax {
-                    count += 1;
-                    if new_dist > max_d {
-                        max_d = new_dist;
-                    }
-                }
-            }
-        }
-        (true, false) => {
-            let nodes = rows_reversed(marked, width);
-            for node in nodes {
-                let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
-                if did_relax {
-                    count += 1;
-                    if new_dist > max_d {
-                        max_d = new_dist;
-                    }
-                }
-            }
+/// Corridor nodes, given in (y asc, x asc) order, in the order one sweep visits them.
+fn visit_order(marked: &[usize], width: usize, direction: SweepDirection) -> Vec<usize> {
+    let mut rows: Vec<&[usize]> = marked.chunk_by(|a, b| a / width == b / width).collect();
+    if !direction.y_forward {
+        rows.reverse();
+    }
+    let mut order = Vec::with_capacity(marked.len());
+    for row in rows {
+        if direction.x_forward {
+            order.extend_from_slice(row);
+        } else {
+            order.extend(row.iter().rev());
         }
     }
-
-    (count, max_d)
+    order
 }
 
-/// Rows ascending, x descending within each row (SE→NW).
-fn per_row_reversed(marked: &[usize], width: usize) -> Vec<usize> {
-    let mut out = Vec::with_capacity(marked.len());
-    let mut i = 0;
-    while i < marked.len() {
-        let y = marked[i] / width;
-        let start = i;
-        while i < marked.len() && marked[i] / width == y {
-            i += 1;
-        }
-        for &node in marked[start..i].iter().rev() {
-            out.push(node);
-        }
-    }
-    out
-}
-
-/// Rows descending, x ascending within each row (NW→SE).
-fn rows_reversed(marked: &[usize], width: usize) -> Vec<usize> {
-    let mut out = Vec::with_capacity(marked.len());
-    let mut row_starts: Vec<usize> = Vec::with_capacity(32);
-    let mut i = 0;
-    while i < marked.len() {
-        row_starts.push(i);
-        let y = marked[i] / width;
-        while i < marked.len() && marked[i] / width == y {
-            i += 1;
-        }
-    }
-    row_starts.push(marked.len());
-    for win in row_starts.windows(2).rev() {
-        let (start, end) = (win[0], win[1]);
-        for &node in &marked[start..end] {
-            out.push(node);
-        }
-    }
-    out
-}
-
-/// Returns `(did_relax, new_dist)`; `new_dist` is meaningful only when `did_relax`.
+/// Relaxes `node` from its two sweep-predecessor neighbours; the complementary
+/// sweeps cover the other two. Returns whether the label dropped.
 #[inline]
 fn relax_tile(
     network: &PipeNetwork,
-    ws: &mut PathSolverWorkspace,
+    dist_int: &mut [u32],
     node: usize,
-    x_fwd: bool,
-    y_fwd: bool,
-    width: usize,
-) -> (bool, u32) {
-    let y = node / width;
-    let x = node - y * width;
-    let tg = &network.tile_grid;
-    let pipe_e: &[u32] = &tg.pipe_e;
-    let pipe_s: &[u32] = &tg.pipe_s;
-
-    let cur = ws.dist_int[node];
-    let mut new_d = cur;
-
-    // West predecessor: pipe_e[y, x-1] carries (x-1, y) → (x, y).
-    if x_fwd && x > 0 {
-        let slot = node - 1;
-        let pipe = pipe_e[slot];
-        if pipe != u32::MAX {
-            let up = ws.dist_int[slot];
-            if up != u32::MAX {
-                let cand = up.saturating_add(network.pipe_cost_int(pipe as usize));
-                if cand < new_d {
-                    new_d = cand;
-                }
-            }
-        }
-    }
-    if !x_fwd && x + 1 < width {
-        let slot = node;
-        let pipe = pipe_e[slot];
-        if pipe != u32::MAX {
-            let up = ws.dist_int[slot + 1];
-            if up != u32::MAX {
-                let cand = up.saturating_add(network.pipe_cost_int(pipe as usize));
-                if cand < new_d {
-                    new_d = cand;
-                }
-            }
-        }
-    }
-    if y_fwd && y > 0 {
-        let slot = node - width;
-        let pipe = pipe_s[slot];
-        if pipe != u32::MAX {
-            let up = ws.dist_int[slot];
-            if up != u32::MAX {
-                let cand = up.saturating_add(network.pipe_cost_int(pipe as usize));
-                if cand < new_d {
-                    new_d = cand;
-                }
-            }
-        }
-    }
-    if !y_fwd && y + 1 < network.height as usize {
-        let slot = node;
-        let pipe = pipe_s[slot];
-        if pipe != u32::MAX {
-            let up = ws.dist_int[slot + width];
-            if up != u32::MAX {
-                let cand = up.saturating_add(network.pipe_cost_int(pipe as usize));
-                if cand < new_d {
-                    new_d = cand;
-                }
-            }
-        }
-    }
-
-    if new_d < cur {
-        ws.dist_int[node] = new_d;
-        (true, new_d)
+    direction: SweepDirection,
+) -> bool {
+    let width = network.width as usize;
+    let x = node % width;
+    let grid = &network.tile_grid;
+    let along_x = if direction.x_forward {
+        (x > 0).then(|| (node - 1, grid.east(node - 1)))
     } else {
-        (false, cur)
-    }
-}
-
-fn full_sweep(
-    network: &PipeNetwork,
-    ws: &mut PathSolverWorkspace,
-    x_fwd: bool,
-    y_fwd: bool,
-    mut max_d: u32,
-) -> (usize, u32) {
-    let w = network.width;
-    let h = network.height;
-    let width = w as usize;
-    let mut count = 0usize;
-
-    for yi in 0..h {
-        let y = if y_fwd { yi } else { h - 1 - yi };
-        let row_base = (y * w) as usize;
-        for xi in 0..w {
-            let x = if x_fwd { xi } else { w - 1 - xi };
-            let node = row_base + x as usize;
-            let (did_relax, new_dist) = relax_tile(network, ws, node, x_fwd, y_fwd, width);
-            if did_relax {
-                count += 1;
-                if new_dist > max_d {
-                    max_d = new_dist;
-                }
-            }
-        }
-    }
-
-    (count, max_d)
-}
-
-/// With a corridor, only the pre-filtered `corridor_long_pipes`.
-fn long_pipe_relax(
-    network: &PipeNetwork,
-    ws: &mut PathSolverWorkspace,
-    use_corridor: bool,
-    mut max_d: u32,
-) -> (usize, u32) {
-    let pipes = &network.pipes;
-    let mut count = 0usize;
-
-    let pipe_iter: &[u32] = if use_corridor {
-        &ws.corridor_long_pipes
-    } else {
-        &network.tile_grid.long_pipes
+        (x + 1 < width).then(|| (node + 1, grid.east(node)))
     };
-
-    for &pipe_idx in pipe_iter {
-        let pipe = &pipes[pipe_idx as usize];
-        let cost = network.pipe_cost_int(pipe_idx as usize);
-        let from = pipe.from as usize;
-        let to = pipe.to as usize;
-        let df = ws.dist_int[from];
-        let dt = ws.dist_int[to];
-        if df != u32::MAX {
-            let cand = df.saturating_add(cost);
-            if cand < dt {
-                ws.dist_int[to] = cand;
-                if cand > max_d {
-                    max_d = cand;
-                }
-                count += 1;
-            }
+    let along_y = if direction.y_forward {
+        (node >= width).then(|| (node - width, grid.south(node - width)))
+    } else {
+        (node + width < dist_int.len()).then(|| (node + width, grid.south(node)))
+    };
+    let mut best = dist_int[node];
+    for (predecessor, pipe) in [along_x, along_y].into_iter().flatten() {
+        if let Some(pipe_idx) = pipe {
+            best = best.min(dist_int[predecessor].saturating_add(network.pipe_cost_int(pipe_idx)));
         }
-        if dt != u32::MAX {
-            let cand = dt.saturating_add(cost);
-            if cand < ws.dist_int[from] {
-                ws.dist_int[from] = cand;
-                if cand > max_d {
-                    max_d = cand;
-                }
-                count += 1;
+    }
+    let dropped = best < dist_int[node];
+    dist_int[node] = best;
+    dropped
+}
+
+fn relax_long_pipes(network: &PipeNetwork, ws: &mut PathSolverWorkspace) -> usize {
+    let mut relaxed = 0usize;
+    for &pipe_idx in &ws.corridor_long_pipes {
+        let pipe = &network.pipes[pipe_idx as usize];
+        let cost = network.pipe_cost_int(pipe_idx as usize);
+        let ends = [pipe.from as usize, pipe.to as usize];
+        let labels = ends.map(|node| ws.dist_int[node]);
+        for (label, other) in [(labels[0], ends[1]), (labels[1], ends[0])] {
+            let candidate = label.saturating_add(cost);
+            if candidate < ws.dist_int[other] {
+                ws.dist_int[other] = candidate;
+                relaxed += 1;
             }
         }
     }
-
-    (count, max_d)
+    relaxed
 }
 
 /// Ties keep scan order. A stable sort, not per-distance buckets: labels pass
 /// 10^7 under congestion, so buckets would cost a `Vec` header per distance unit.
-fn collect_settle_order(network: &PipeNetwork, ws: &mut PathSolverWorkspace, use_corridor: bool) {
+fn collect_settle_order(ws: &mut PathSolverWorkspace) {
     let dist_int = &ws.dist_int;
-    if use_corridor && !ws.corridor_marked.is_empty() {
-        let reached = ws.corridor_marked.iter().copied();
-        ws.settle_order
-            .extend(reached.filter(|&n| dist_int[n] != u32::MAX));
-    } else {
-        let total = (network.width * network.height) as usize;
-        ws.settle_order
-            .extend((0..total).filter(|&n| dist_int[n] != u32::MAX));
+    let reached = ws.corridor_marked.iter().copied();
+    ws.settle_order
+        .extend(reached.filter(|&node| dist_int[node] != u32::MAX));
+    ws.settle_order.sort_by_key(|&node| dist_int[node]);
+}
+
+/// The Dial forward pass over every upstream-settled neighbour.
+fn accumulate_path_weights(network: &PipeNetwork, source: usize, ws: &mut PathSolverWorkspace) {
+    let adj = &network.flat_adjacency;
+    for &node in &ws.settle_order {
+        let label = ws.dist_int[node];
+        ws.dist[node] = f64::from(label) * (1.0 / DIST_SCALE);
+        if node == source {
+            ws.path_weight[node] = 1.0;
+            continue;
+        }
+        let mut weight = 0.0f64;
+        for e in adj.range(node) {
+            let upstream = adj.neighbors[e] as usize;
+            let upstream_label = ws.dist_int[upstream];
+            let upstream_weight = ws.path_weight[upstream];
+            if ws.in_corridor[upstream]
+                && upstream_label < label
+                && upstream_weight > 0.0
+                && upstream_weight.is_finite()
+            {
+                weight += upstream_weight
+                    * link_likelihood_from_ints(upstream_label, label, adj.cost_int[e]);
+            }
+        }
+        ws.path_weight[node] = weight;
     }
-    ws.settle_order.sort_by_key(|&n| dist_int[n]);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::network::{Direction, Node, Pipe, PipeNetwork, PipeType, TileGrid};
-    use super::super::path_solver::{dijkstra_single_source_for_test, PathSolverWorkspace};
+    use super::super::config::PathSolverCfg;
+    use super::super::path_solver::{dijkstra_single_source, mark_corridor};
     use super::*;
+    use rstest::rstest;
 
-    fn build_grid(
-        w: i32,
-        h: i32,
-        span1_cost: f64,
-        long_pipes: &[(i32, i32, i32, i32, f64)],
-    ) -> PipeNetwork {
-        let mut nodes = Vec::with_capacity((w * h) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                nodes.push(Node {
-                    tile_x: x,
-                    tile_y: y,
-                    pressure: 0.0,
-                });
-            }
-        }
-        let mut pipes = Vec::new();
-        let idx = |x: i32, y: i32| (y * w + x) as usize;
-
-        for y in 0..h {
-            for x in 0..w - 1 {
-                pipes.push(Pipe {
-                    from: idx(x, y) as u32,
-                    to: idx(x + 1, y) as u32,
-                    base_resistance: span1_cost,
-                    capacity: 10.0,
-                    net_count: 0.0,
-                    eff_conductance: 1.0 / span1_cost,
-                    pipe_type: PipeType::InterTile(Direction::East),
-                });
-            }
-        }
-        for y in 0..h - 1 {
-            for x in 0..w {
-                pipes.push(Pipe {
-                    from: idx(x, y) as u32,
-                    to: idx(x, y + 1) as u32,
-                    base_resistance: span1_cost,
-                    capacity: 10.0,
-                    net_count: 0.0,
-                    eff_conductance: 1.0 / span1_cost,
-                    pipe_type: PipeType::InterTile(Direction::South),
-                });
-            }
-        }
-        for &(sx, sy, dx, dy, cost) in long_pipes {
-            pipes.push(Pipe {
-                from: idx(sx, sy) as u32,
-                to: idx(sx + dx, sy + dy) as u32,
-                base_resistance: cost,
-                capacity: 10.0,
-                net_count: 0.0,
-                eff_conductance: 1.0 / cost,
-                pipe_type: PipeType::LongRange { dx, dy },
-            });
-        }
-
-        let pipe_costs: Vec<f64> = pipes
-            .iter()
-            .map(|p| 1.0 / p.eff_conductance.max(1e-12))
-            .collect();
-        let pipe_costs_int: Vec<u32> = pipe_costs
-            .iter()
-            .map(|&c| ((c * DIST_SCALE).round() as u32).max(1))
-            .collect();
-        let tile_grid = TileGrid::build(&pipes, &nodes, w, h);
-        let flat_adjacency =
-            crate::placer::opt_trans::network::FlatAdjacency::build(nodes.len(), &pipes);
-        let tile_templates = std::sync::Arc::new(Vec::new());
-        let n_node_entries = nodes.len();
-
-        let mut net = PipeNetwork {
-            nodes,
-            pipes,
-            pipe_costs,
-            pipe_history: vec![0.0; pipe_costs_int.len()],
-            pipe_costs_int,
-            span_cost_table: crate::placer::opt_trans::tile_cache::SpanCostTable::disabled(),
-            flat_adjacency,
-            tile_templates,
-            tile_grid,
-            tile_type_by_node: vec![0; n_node_entries],
-            width: w,
-            height: h,
-            x0: 0,
-            y0: 0,
-            zero_bel_tiles: 0,
-            total_bels: (w * h) as usize,
-            coarsen: 1,
+    /// Sweeps from node 0 with the far corner as the only sink, so the corridor
+    /// covers the whole grid, and checks every label against Dijkstra.
+    fn sweep_and_compare(network: &PipeNetwork) -> PathSolverWorkspace {
+        let n_nodes = network.num_nodes();
+        let mut ws = PathSolverWorkspace::new(n_nodes);
+        let cfg = PathSolverCfg {
+            fast_sweeping: true,
+            ..PathSolverCfg::default()
         };
-        net.refresh_flat_edge_costs();
-        net
+        assert!(mark_corridor(
+            network,
+            0,
+            &[(n_nodes - 1, 1.0)],
+            &cfg,
+            &mut ws
+        ));
+        assert_eq!(ws.corridor_marked.len(), n_nodes);
+        fsm_dist_and_forward(network, 0, &mut ws);
+        let reference = dijkstra_single_source(network, 0, |pipe_idx| {
+            f64::from(network.pipe_cost_int(pipe_idx))
+        });
+        for (node, &expected) in reference.iter().enumerate() {
+            assert_eq!(
+                f64::from(ws.dist_int[node]),
+                expected,
+                "mismatch at node {node}"
+            );
+        }
+        ws
     }
 
     #[test]
     fn fsm_matches_dijkstra_on_uniform_grid() {
-        let network = build_grid(8, 8, 1.0, &[]);
-        let mut ws = PathSolverWorkspace::new(network.num_nodes());
-        fsm_dist_and_forward(&network, 0, &mut ws, false);
-        let dij = dijkstra_single_source_for_test(&network, 0);
-        for n in 0..network.num_nodes() {
-            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
-        }
+        sweep_and_compare(&PipeNetwork::uniform_grid(8, 8, 1.0));
     }
 
     #[test]
     fn fsm_matches_dijkstra_with_long_pipe() {
-        let network = build_grid(6, 6, 1.0, &[(0, 0, 5, 5, 1.5)]);
-        let mut ws = PathSolverWorkspace::new(network.num_nodes());
-        fsm_dist_and_forward(&network, 0, &mut ws, false);
-        let dij = dijkstra_single_source_for_test(&network, 0);
-        for n in 0..network.num_nodes() {
-            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
-        }
+        let mut edges: Vec<(usize, usize, f64)> = PipeNetwork::uniform_grid(6, 6, 1.0)
+            .pipes
+            .iter()
+            .map(|pipe| (pipe.from as usize, pipe.to as usize, 1.0))
+            .collect();
+        edges.push((0, 35, 1.5));
+        sweep_and_compare(&PipeNetwork::from_edges(6, 6, &edges));
     }
 
     /// Settle ordering must cost only what was reached, not one bucket per
     /// distance unit of an absolute 10^7 label.
-    #[test]
-    fn settle_order_does_not_scale_with_distance() {
-        let mut bytes = Vec::new();
-        for cost in [100, 50_000_000] {
-            let mut network = build_grid(5, 5, 1.0, &[]);
-            let slot = (2 * 5 + 2) as usize;
-            let pipe_idx = network.tile_grid.pipe_e[slot] as usize;
-            network.pipe_costs_int[pipe_idx] = cost;
-            network.refresh_flat_edge_costs();
-
-            let mut ws = PathSolverWorkspace::new(network.num_nodes());
-            fsm_dist_and_forward(&network, 0, &mut ws, false);
-            let dij = dijkstra_single_source_for_test(&network, 0);
-            let order: Vec<u32> = ws.settle_order.iter().map(|&n| ws.dist_int[n]).collect();
-            assert!(
-                order.windows(2).all(|w| w[0] <= w[1]),
-                "not ascending: {order:?}"
-            );
-            assert_eq!(ws.settle_order.len(), network.num_nodes());
-            for n in 0..network.num_nodes() {
-                assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
-            }
-            bytes.push(ws.heap_bytes());
-        }
-        assert_eq!(bytes[0], bytes[1]);
-    }
-
-    #[test]
-    fn fsm_matches_dijkstra_with_nonuniform_costs() {
-        let mut network = build_grid(5, 5, 1.0, &[]);
-        let slot = (2 * 5 + 2) as usize;
-        let pipe_idx = network.tile_grid.pipe_e[slot] as usize;
-        network.pipe_costs[pipe_idx] = 10.0;
-        network.pipe_costs_int[pipe_idx] =
-            ((network.pipe_costs[pipe_idx] * DIST_SCALE).round() as u32).max(1);
-
-        let mut ws = PathSolverWorkspace::new(network.num_nodes());
-        fsm_dist_and_forward(&network, 0, &mut ws, false);
-        let dij = dijkstra_single_source_for_test(&network, 0);
-        for n in 0..network.num_nodes() {
-            assert_eq!(ws.dist_int[n], dij[n], "mismatch at node {n}");
-        }
+    #[rstest]
+    #[case::cheap(100)]
+    #[case::slow_pipe(1000)]
+    #[case::congested(50_000_000)]
+    fn settle_order_ascends_and_does_not_scale_with_distance(#[case] cost: u32) {
+        let uniform = sweep_and_compare(&PipeNetwork::uniform_grid(5, 5, 1.0));
+        let mut network = PipeNetwork::uniform_grid(5, 5, 1.0);
+        let pipe_idx = network.tile_grid.east(12).expect("the grid is 4-connected");
+        network.pipe_costs_int[pipe_idx] = cost;
+        network.refresh_flat_edge_costs();
+        let ws = sweep_and_compare(&network);
+        assert_eq!(ws.settle_order.len(), network.num_nodes());
+        assert!(ws.settle_order.iter().map(|&n| ws.dist_int[n]).is_sorted());
+        assert_eq!(ws.heap_bytes(), uniform.heap_bytes());
     }
 }

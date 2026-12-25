@@ -1,156 +1,179 @@
 //! Shift-invariant displacement table: one Dijkstra from a central node gives
 //! distances by relative offset `(dx, dy)`, valid where the pipe graph is
-//! near-uniform. Drives the `DisplacementPure / Sparse / Warmstart` variants.
+//! near-uniform. Nets on it skip their own search.
 
-use crate::placer::opt_trans::network::{PipeNetwork, DIST_SCALE};
-use crate::placer::opt_trans::path_solver;
 use rustc_hash::FxHashMap;
 
-/// Half-width of the displacement table in tiles; covers most net bounding boxes.
-pub(crate) const DISP_RADIUS: i32 = 20;
+use super::config::GraphModel;
+use super::network::{cost_to_int, PipeNetwork, DIST_SCALE};
+use super::path_solver::{dijkstra_single_source, DialLogitResult, PathSolverWorkspace};
 
-pub(crate) struct DisplacementTable {
-    pub radius: i32,
-    pub stride: i32,
-    /// `dist[(dy + R) * stride + (dx + R)]`, in `pipe_costs_int` units;
-    /// `u32::MAX` means unreachable within the radius.
-    pub dist: Vec<u32>,
+/// Half-width of the displacement table in tiles; covers most net bounding boxes.
+const RADIUS: i32 = 20;
+
+/// A pipe is hot when it costs more than this fraction of its base cost.
+const HOT_PIPE_RATIO_NUM: u32 = 6;
+const HOT_PIPE_RATIO_DEN: u32 = 5;
+
+pub(super) struct DisplacementTable {
+    /// Row by row from `(-RADIUS, -RADIUS)`, in `pipe_costs_int` units;
+    /// `u32::MAX` means unreachable.
+    dist: Vec<u32>,
     /// Most common tile type; pairs on it count as uniform.
-    pub uniform_tile_type: u16,
+    uniform_tile_type: u16,
+    /// Nets whose L-paths touch a hot pipe need the full solve.
+    rejects_hot_paths: bool,
+}
+
+fn offsets() -> impl Iterator<Item = (i32, i32)> {
+    (-RADIUS..=RADIUS).flat_map(|dy| (-RADIUS..=RADIUS).map(move |dx| (dx, dy)))
+}
+
+/// The node at `(dx, dy)` from `(x, y)`, if the grid has one.
+fn node_at_offset(network: &PipeNetwork, x: i32, y: i32, dx: i32, dy: i32) -> Option<usize> {
+    let (x, y) = (x + dx, y + dy);
+    let in_grid = (0..network.width).contains(&x) && (0..network.height).contains(&y);
+    in_grid.then(|| network.node_index(x, y))
 }
 
 impl DisplacementTable {
-    pub(crate) fn build(network: &PipeNetwork) -> Option<Self> {
-        let uniform_tile_type = dominant_tile_type(network)?;
-        let center_node = find_center_uniform_node(network, uniform_tile_type)?;
-
-        let n_nodes = network.nodes.len();
-        let mut dist_nodes = vec![f64::INFINITY; n_nodes];
-        // Live pipe costs: near-quiescent networks make the bias from a hot
-        // pipe near the center negligible.
-        path_solver::dijkstra_single_source(
-            network,
-            center_node,
-            |pipe| pipe.base_resistance,
-            &mut dist_nodes,
-        );
-
-        let stride = 2 * DISP_RADIUS + 1;
-        let tbl_size = (stride * stride) as usize;
-        let mut dist = vec![u32::MAX; tbl_size];
-
-        let center_x = network.nodes[center_node].tile_x;
-        let center_y = network.nodes[center_node].tile_y;
-
-        for (node_idx, &d) in dist_nodes.iter().enumerate() {
-            if !d.is_finite() {
-                continue;
-            }
-            let node = &network.nodes[node_idx];
-            let dx = node.tile_x - center_x;
-            let dy = node.tile_y - center_y;
-            if dx.abs() > DISP_RADIUS || dy.abs() > DISP_RADIUS {
-                continue;
-            }
-            let idx = ((dy + DISP_RADIUS) * stride + (dx + DISP_RADIUS)) as usize;
-            let q = (d * DIST_SCALE).round();
-            let q32 = if q >= f64::from(u32::MAX) {
-                u32::MAX - 1
-            } else {
-                (q as u32).max(1)
-            };
-            if q32 < dist[idx] {
-                dist[idx] = q32;
-            }
-        }
-        let self_idx = (DISP_RADIUS * stride + DISP_RADIUS) as usize;
-        dist[self_idx] = 0;
-
+    /// `None` when the graph model solves every net.
+    pub(super) fn build(network: &PipeNetwork, graph_model: GraphModel) -> Option<Self> {
+        let rejects_hot_paths = match graph_model {
+            GraphModel::DisplacementPure => false,
+            GraphModel::DisplacementSparse => true,
+            _ => return None,
+        };
+        let uniform_tile_type = dominant_tile_type(network);
+        let center = uniform_node_nearest_center(network, uniform_tile_type);
+        let node_dist = dijkstra_single_source(network, center, |pipe_idx| {
+            network.pipes[pipe_idx].base_resistance
+        });
+        let (x, y) = network.node_xy(center);
+        let dist = offsets()
+            .map(|(dx, dy)| match node_at_offset(network, x, y, dx, dy) {
+                Some(node) if node == center => 0,
+                Some(node) if node_dist[node].is_finite() => cost_to_int(node_dist[node]),
+                _ => u32::MAX,
+            })
+            .collect();
         Some(Self {
-            radius: DISP_RADIUS,
-            stride,
             dist,
             uniform_tile_type,
+            rejects_hot_paths,
         })
     }
 
-    #[inline]
-    pub(crate) fn lookup(&self, dx: i32, dy: i32) -> Option<u32> {
-        if dx.abs() > self.radius || dy.abs() > self.radius {
-            return None;
-        }
-        let idx = ((dy + self.radius) * self.stride + (dx + self.radius)) as usize;
-        let d = self.dist[idx];
-        if d == u32::MAX {
-            None
-        } else {
-            Some(d)
-        }
+    fn is_reachable(&self, dx: i32, dy: i32) -> bool {
+        let stride = 2 * RADIUS + 1;
+        dx.abs() <= RADIUS
+            && dy.abs() <= RADIUS
+            && self.dist[((dy + RADIUS) * stride + dx + RADIUS) as usize] != u32::MAX
     }
 
-    /// Returns `true` iff the source + every non-zero-demand sink sits on a
-    /// node of the dominant tile type AND every sink is within the table's
-    /// radius of the source.
-    pub(crate) fn is_uniform_pair(
+    /// The source and every sink sit on the dominant tile type, within the
+    /// table's radius of each other.
+    fn is_uniform_net(&self, network: &PipeNetwork, source: usize, sinks: &[(usize, f64)]) -> bool {
+        let is_uniform = |node: usize| network.tile_type_by_node[node] == self.uniform_tile_type;
+        let (x, y) = network.node_xy(source);
+        is_uniform(source)
+            && sinks.iter().all(|&(sink, _)| {
+                let (sink_x, sink_y) = network.node_xy(sink);
+                is_uniform(sink) && self.is_reachable(sink_x - x, sink_y - y)
+            })
+    }
+
+    /// Fills labels within the radius from the table and splats sink demand on
+    /// L-paths. `None` means that this net needs the full solve; the workspace
+    /// is then untouched.
+    pub(super) fn load(
         &self,
         network: &PipeNetwork,
-        src_node: usize,
-        sinks: &[(usize, f64)],
-    ) -> bool {
-        if src_node >= network.tile_type_by_node.len() {
-            return false;
+        source: usize,
+        sink_demands: &[(usize, f64)],
+        ws: &mut PathSolverWorkspace,
+        collect_usage: bool,
+    ) -> Option<DialLogitResult> {
+        if !self.is_uniform_net(network, source, sink_demands) {
+            return None;
         }
-        if network.tile_type_by_node[src_node] != self.uniform_tile_type {
-            return false;
+        let touches_hot_pipe = || {
+            sink_demands
+                .iter()
+                .flat_map(|&(sink, _)| l_path_pipes(network, source, sink))
+                .any(|pipe_idx| is_hot(network, pipe_idx))
+        };
+        if self.rejects_hot_paths && touches_hot_pipe() {
+            return None;
         }
-        let src = &network.nodes[src_node];
-        for &(node, demand) in sinks {
-            if demand == 0.0 {
+
+        let (x, y) = network.node_xy(source);
+        for ((dx, dy), &label) in offsets().zip(&self.dist) {
+            if label == u32::MAX {
                 continue;
             }
-            if node >= network.tile_type_by_node.len() {
-                return false;
-            }
-            if network.tile_type_by_node[node] != self.uniform_tile_type {
-                return false;
-            }
-            let sink = &network.nodes[node];
-            let dx = sink.tile_x - src.tile_x;
-            let dy = sink.tile_y - src.tile_y;
-            if dx.abs() > self.radius || dy.abs() > self.radius {
-                return false;
-            }
-            let idx = ((dy + self.radius) * self.stride + (dx + self.radius)) as usize;
-            if self.dist[idx] == u32::MAX {
-                return false;
+            if let Some(node) = node_at_offset(network, x, y, dx, dy) {
+                ws.dist_int[node] = label;
+                ws.dist[node] = f64::from(label) * (1.0 / DIST_SCALE);
+                ws.settle_order.push(node);
             }
         }
-        true
+        let mut energy = 0.0;
+        for &(sink, demand) in sink_demands {
+            energy += demand * ws.dist[sink];
+        }
+        if collect_usage {
+            for &(sink, demand) in sink_demands {
+                for pipe_idx in l_path_pipes(network, source, sink) {
+                    ws.record_edge_usage(pipe_idx, demand);
+                }
+            }
+        }
+        Some(DialLogitResult {
+            energy,
+            cap_armed: true,
+            ..DialLogitResult::default()
+        })
     }
 }
 
-fn dominant_tile_type(network: &PipeNetwork) -> Option<u16> {
+fn dominant_tile_type(network: &PipeNetwork) -> u16 {
     let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
-    for &tt in &network.tile_type_by_node {
-        *counts.entry(tt).or_insert(0) += 1;
+    for &tile_type in &network.tile_type_by_node {
+        *counts.entry(tile_type).or_insert(0) += 1;
     }
-    counts.into_iter().max_by_key(|&(_, c)| c).map(|(tt, _)| tt)
+    let dominant = counts.into_iter().max_by_key(|&(_, count)| count);
+    dominant.expect("a pipe network has at least one tile").0
 }
 
-/// Dominant-type node nearest the grid center, ties to the lower node index.
-fn find_center_uniform_node(network: &PipeNetwork, uniform_tile_type: u16) -> Option<usize> {
-    let cx = network.width / 2;
-    let cy = network.height / 2;
-    let mut best: Option<(usize, i32)> = None;
-    for (i, node) in network.nodes.iter().enumerate() {
-        if network.tile_type_by_node.get(i).copied() != Some(uniform_tile_type) {
-            continue;
-        }
-        let d = (node.tile_x - cx).abs() + (node.tile_y - cy).abs();
-        match best {
-            Some((_, bd)) if bd <= d => {}
-            _ => best = Some((i, d)),
-        }
-    }
-    best.map(|(i, _)| i)
+/// Ties go to the lower node index.
+fn uniform_node_nearest_center(network: &PipeNetwork, uniform_tile_type: u16) -> usize {
+    let (center_x, center_y) = (network.width / 2, network.height / 2);
+    (0..network.num_nodes())
+        .filter(|&node| network.tile_type_by_node[node] == uniform_tile_type)
+        .min_by_key(|&node| {
+            let (x, y) = network.node_xy(node);
+            (x - center_x).abs() + (y - center_y).abs()
+        })
+        .expect("the dominant tile type has at least one tile")
+}
+
+/// Pipes of the L-path that runs along the source row, then the sink column.
+fn l_path_pipes(
+    network: &PipeNetwork,
+    source: usize,
+    sink: usize,
+) -> impl Iterator<Item = usize> + '_ {
+    let (source_x, source_y) = network.node_xy(source);
+    let (sink_x, sink_y) = network.node_xy(sink);
+    let row = (source_x.min(sink_x)..source_x.max(sink_x))
+        .filter_map(move |x| network.tile_grid.east(network.node_index(x, source_y)));
+    let column = (source_y.min(sink_y)..source_y.max(sink_y))
+        .filter_map(move |y| network.tile_grid.south(network.node_index(sink_x, y)));
+    row.chain(column)
+}
+
+fn is_hot(network: &PipeNetwork, pipe_idx: usize) -> bool {
+    let base = (network.pipes[pipe_idx].base_resistance * DIST_SCALE).max(1.0) as u32;
+    network.pipe_costs_int[pipe_idx] > base.saturating_mul(HOT_PIPE_RATIO_NUM) / HOT_PIPE_RATIO_DEN
 }

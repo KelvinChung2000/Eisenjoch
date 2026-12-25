@@ -99,7 +99,6 @@ fn main() {
 
     let mut cfg = OptTransPlacerCfg {
         seed: 42,
-        report_interval: 1,
         ..OptTransPlacerCfg::default()
     };
     // Every other knob comes from the placer's env overrides, so an arm is exactly the

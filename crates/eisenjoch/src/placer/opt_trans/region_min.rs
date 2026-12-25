@@ -1,90 +1,94 @@
-//! Sparse per-net region-minimum pyramid over a dist_cache row, used by `bb_2d`
-//! to prune rectangles. Level `k` cell `(cx, cy)` holds the minimum over
+//! Sparse per-net region-minimum pyramid over a dist_cache row, used
+//! by branch-and-bound to prune rectangles. Level `k` cell `(cx, cy)` holds the minimum over
 //! `[2^k·cx, 2^k·(cx+1)) × [2^k·cy, 2^k·(cy+1))`; absent cells read as `INFINITY`.
 
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
-#[derive(Clone, Debug)]
-pub(crate) struct PyrLevel {
-    pub w: i32,
-    pub h: i32,
-    /// `cy * w + cx` -> minimum label inside that cell.
-    data: FxHashMap<u32, f32>,
+struct PyrLevel {
+    width: i32,
+    height: i32,
+    /// `cy * width + cx` -> minimum label inside that cell.
+    minima: FxHashMap<u32, f32>,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct RegionMinPyramid {
-    /// `levels[k-1]` is pyramid level `k` (level 0 is the dist grid itself).
-    pub levels: Vec<PyrLevel>,
+pub(super) struct RegionMinPyramid {
+    /// The size of level 0, which is the labelled grid itself.
+    grid: (i32, i32),
+    /// `levels[k-1]` is pyramid level `k`.
+    levels: Vec<PyrLevel>,
 }
 
 impl RegionMinPyramid {
-    /// Highest level index; that level is one cell covering the whole grid.
-    #[inline]
-    pub(crate) fn max_level(&self) -> i32 {
+    /// Highest level index, at least 1; that level is one cell covering the
+    /// whole grid.
+    pub(super) fn max_level(&self) -> i32 {
         self.levels.len() as i32
+    }
+
+    /// Cells per row and per column of `level`.
+    pub(super) fn dims(&self, level: i32) -> (i32, i32) {
+        if level == 0 {
+            return self.grid;
+        }
+        let PyrLevel { width, height, .. } = self.levels[(level - 1) as usize];
+        (width, height)
     }
 
     /// Minimum over the rectangle covered by pyramid cell `(level, cx, cy)`.
     /// Precondition: `level >= 1`.
     #[inline]
-    pub(crate) fn at(&self, level: i32, cx: i32, cy: i32) -> f32 {
-        debug_assert!(level >= 1);
-        let lvl = &self.levels[(level - 1) as usize];
-        debug_assert!(cx >= 0 && cx < lvl.w && cy >= 0 && cy < lvl.h);
-        lvl.data
-            .get(&((cy * lvl.w + cx) as u32))
+    pub(super) fn at(&self, level: i32, cx: i32, cy: i32) -> f32 {
+        let level = &self.levels[(level - 1) as usize];
+        debug_assert!((0..level.width).contains(&cx) && (0..level.height).contains(&cy));
+        level
+            .minima
+            .get(&((cy * level.width + cx) as u32))
             .copied()
             .unwrap_or(f32::INFINITY)
     }
 
     /// Build from a sparse `node -> label` row; absent nodes are `INFINITY`.
-    pub(crate) fn build(row: &FxHashMap<u32, f32>, width: i32, height: i32) -> Self {
-        let mut levels: Vec<PyrLevel> = Vec::new();
-        let (mut cur_w, mut cur_h) = (width, height);
-        // Level 1 always exists, even on a 1×1 grid, so `max_level() >= 1`
-        // whenever the grid is non-empty.
-        loop {
-            let w = (cur_w + 1) / 2;
-            let h = (cur_h + 1) / 2;
-            let (src, src_w) = match levels.last() {
-                Some(prev) => (&prev.data, prev.w),
-                None => (row, width),
-            };
-            let mut data = FxHashMap::with_capacity_and_hasher(src.len(), Default::default());
-            for (&idx, &v) in src {
-                let (x, y) = (idx as i32 % src_w, idx as i32 / src_w);
-                let m = data
-                    .entry(((y / 2) * w + x / 2) as u32)
-                    .or_insert(f32::INFINITY);
-                if v < *m {
-                    *m = v;
-                }
-            }
-            data.shrink_to_fit();
-            levels.push(PyrLevel { w, h, data });
-            (cur_w, cur_h) = (w, h);
-            if cur_w <= 1 && cur_h <= 1 {
-                break;
-            }
+    fn build(row: &FxHashMap<u32, f32>, width: i32, height: i32) -> Self {
+        let mut levels = vec![halve(row, width, height)];
+        while let Some(finest) = levels.last().filter(|l| l.width > 1 || l.height > 1) {
+            let coarser = halve(&finest.minima, finest.width, finest.height);
+            levels.push(coarser);
         }
-        Self { levels }
+        Self {
+            grid: (width, height),
+            levels,
+        }
     }
 
-    pub(crate) fn heap_bytes(&self) -> usize {
-        // hashbrown: one (key, value) slot plus one control byte per bucket.
-        let slot = std::mem::size_of::<(u32, f32)>() + 1;
-        self.levels.capacity() * std::mem::size_of::<PyrLevel>()
-            + self
-                .levels
-                .iter()
-                .map(|l| l.data.capacity() * slot)
-                .sum::<usize>()
+    pub(super) fn heap_bytes(&self) -> usize {
+        const CONTROL_BYTE: usize = 1;
+        let slots: usize = self.levels.iter().map(|l| l.minima.capacity()).sum();
+        self.levels.capacity() * size_of::<PyrLevel>()
+            + slots * (size_of::<(u32, f32)>() + CONTROL_BYTE)
     }
 }
 
-pub(crate) fn build_all(
+/// The level above a grid of `width` by `height` cells.
+fn halve(finer: &FxHashMap<u32, f32>, width: i32, height: i32) -> PyrLevel {
+    let half_width = (width + 1) / 2;
+    let mut minima = FxHashMap::with_capacity_and_hasher(finer.len(), FxBuildHasher);
+    for (&idx, &label) in finer {
+        let (x, y) = (idx as i32 % width, idx as i32 / width);
+        let minimum = minima
+            .entry(((y / 2) * half_width + x / 2) as u32)
+            .or_insert(f32::INFINITY);
+        *minimum = label.min(*minimum);
+    }
+    minima.shrink_to_fit();
+    PyrLevel {
+        width: half_width,
+        height: (height + 1) / 2,
+        minima,
+    }
+}
+
+pub(super) fn build_all(
     rows: &[FxHashMap<u32, f32>],
     width: i32,
     height: i32,
@@ -112,9 +116,7 @@ mod tests {
         for y in (cy * s)..((cy + 1) * s).min(height) {
             for x in (cx * s)..((cx + 1) * s).min(width) {
                 if let Some(&v) = row.get(&((y * width + x) as u32)) {
-                    if v < m {
-                        m = v;
-                    }
+                    m = m.min(v);
                 }
             }
         }
@@ -140,11 +142,11 @@ mod tests {
         let mut row = disc_row(w, 5, 7, 4);
         row.extend(disc_row(w, 30, 18, 3));
         let pyr = RegionMinPyramid::build(&row, w, h);
-        assert_eq!(pyr.levels.last().map(|l| (l.w, l.h)), Some((1, 1)));
+        assert_eq!(pyr.dims(pyr.max_level()), (1, 1));
         for level in 1..=pyr.max_level() {
-            let lvl = &pyr.levels[(level - 1) as usize];
-            for cy in 0..lvl.h {
-                for cx in 0..lvl.w {
+            let (level_w, level_h) = pyr.dims(level);
+            for cy in 0..level_h {
+                for cx in 0..level_w {
                     assert_eq!(
                         pyr.at(level, cx, cy),
                         dense_min(&row, w, h, level, cx, cy),
@@ -169,15 +171,14 @@ mod tests {
     fn storage_does_not_scale_with_grid_size() {
         let small = RegionMinPyramid::build(&disc_row(12, 6, 6, 5), 12, 12);
         let large = RegionMinPyramid::build(&disc_row(311, 6, 6, 5), 311, 223);
-        // The larger grid only adds levels, each holding the disc in one cell.
-        let extra = large.levels.len() - small.levels.len();
+        let extra_levels = large.levels.len() - small.levels.len();
         assert!(
-            large.heap_bytes() <= small.heap_bytes() + extra * 256,
+            large.heap_bytes() <= small.heap_bytes() + extra_levels * 256,
             "{} B on 311x223 vs {} B on 12x12",
             large.heap_bytes(),
             small.heap_bytes()
         );
-        // Far below a dense pyramid, which holds a third of the grid in f32.
-        assert!(large.heap_bytes() * 20 < 311 * 223 * 4 / 3);
+        let dense_pyramid = 311 * 223 * size_of::<f32>() / 3;
+        assert!(large.heap_bytes() * 20 < dense_pyramid);
     }
 }

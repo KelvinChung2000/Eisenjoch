@@ -1,20 +1,21 @@
 //! Per-net solves that fill the distance cache, windowed across threads, and
-//! the pipe-field updates (conductance, usage, history) between sweeps.
+//! the pipe-field updates (cost, usage, history) between sweeps.
+
+use rayon::prelude::*;
 
 use super::bresenham::solve_all_nets_bresenham_logit;
-use super::dist_cache::{
-    analytic_dist, analytic_k_seed, cache_radius_tiles, DistCache, NetInfo, ANALYTIC_PHASE,
-};
-use super::net_info::{
-    fanout_hist_bucket, net_path_weight, settle_hist_bucket, source_node, SolveAccum, HIST_BUCKETS,
-};
+use super::dist_cache::{manhattan, DistRow};
+use super::net_info::NetInfo;
+use super::solve_stats::SolveStats;
 use crate::placer::opt_trans::config::{GraphModel, OptTransPlacerCfg, PathModel};
-use crate::placer::opt_trans::network::PipeNetwork;
-use crate::placer::opt_trans::path_solver::{self, PathSolverWorkspace, PathStats, WorkspacePool};
-use crate::placer::opt_trans::resistance::ResistanceModel;
-use rayon::prelude::*;
-use rustc_hash::FxHashMap;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use crate::placer::opt_trans::displacement::DisplacementTable;
+use crate::placer::opt_trans::network::{cost_to_int, PipeNetwork};
+use crate::placer::opt_trans::path_solver::{
+    auto_batch_size, DialLogitResult, NetSolver, PathSolverWorkspace, WorkspacePool,
+};
+use crate::placer::opt_trans::report::mebibytes;
+use crate::placer::opt_trans::resistance::effective_capacity;
+use crate::placer::opt_trans::tile_cache::SpanCostTable;
 
 #[derive(Clone, Copy)]
 pub(super) struct SolveInputs<'a> {
@@ -23,568 +24,295 @@ pub(super) struct SolveInputs<'a> {
     pub(super) cfg: &'a OptTransPlacerCfg,
     pub(super) solve_pool: &'a rayon::ThreadPool,
     pub(super) ws_pool: &'a WorkspacePool,
+    pub(super) displacement: Option<&'a DisplacementTable>,
 }
 
-/// A rectilinear 1-median minimizes the unweighted sum of terminal-to-hub
-/// distances in a uniform fabric. For an even pin count, use the midpoint of the
-/// median interval so a two-pin connection can move coherently at both ends.
-pub(super) fn terminal_hub(info: &NetInfo, width: usize) -> usize {
-    fn middle(axis: &mut [usize]) -> usize {
-        let k = axis.len() / 2;
-        let even = axis.len().is_multiple_of(2);
-        let (lower, hi, _) = axis.select_nth_unstable(k);
-        if even {
-            let lo = *lower.iter().max().unwrap();
-            lo + (*hi - lo) / 2
-        } else {
-            *hi
-        }
-    }
-    let a = info.pins[0].node;
-    if info.pins.len() == 2 {
-        let b = info.pins[1].node;
-        return ((a / width + b / width) / 2) * width + (a % width + b % width) / 2;
-    }
-    let mut axis: Vec<_> = info.pins.iter().map(|p| p.node % width).collect();
-    let x = middle(&mut axis);
-    axis.clear();
-    axis.extend(info.pins.iter().map(|p| p.node / width));
-    middle(&mut axis) * width + x
+#[derive(Default)]
+pub(super) struct SolveOutcome {
+    /// Per pipe; empty unless the pass collects usage.
+    pub(super) edge_usage: Vec<f64>,
+    pub(super) energy: f64,
+    pub(super) stats: SolveStats,
 }
 
-fn solve_all_nets_with_displacement(
+/// Which side of a solve the caller needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SolvePass {
+    /// Distance labels for the coming sweep.
+    Labels,
+    /// Pipe usage and energy of the swept positions. The Dial-logit model also
+    /// leaves labels, which serve as the next iteration's label pass.
+    Usage,
+}
+
+/// `rows` holds one distance row per net.
+pub(super) fn solve_all_nets(
     inputs: &SolveInputs<'_>,
-    dist_cache: &mut DistCache,
-    collect_usage: bool,
-    skip_mask: Option<&[bool]>,
-    displacement: Option<&crate::placer::opt_trans::displacement::DisplacementTable>,
-) -> SolveAccum {
+    rows: &mut [DistRow],
+    pass: SolvePass,
+) -> SolveOutcome {
+    match inputs.cfg.path_model {
+        PathModel::BresenhamLogit => solve_all_nets_bresenham_logit(inputs, rows, pass),
+        PathModel::DialLogit => solve_all_nets_dial_logit(inputs, rows, pass),
+    }
+}
+
+fn solve_all_nets_dial_logit(
+    inputs: &SolveInputs<'_>,
+    rows: &mut [DistRow],
+    pass: SolvePass,
+) -> SolveOutcome {
     let SolveInputs {
         network,
-        net_infos,
         cfg,
-        solve_pool,
         ws_pool,
+        displacement,
+        ..
     } = *inputs;
-    if cfg.path_model == PathModel::BresenhamLogit {
-        return solve_all_nets_bresenham_logit(
-            network,
-            net_infos,
-            cfg,
-            solve_pool,
-            &mut dist_cache.rows,
-            collect_usage,
-        );
-    }
-
-    // Nothing reads the labels in the analytic phase, so every net is skipped.
-    let analytic_skip: Option<Vec<bool>> =
-        if ANALYTIC_PHASE.load(std::sync::atomic::Ordering::Relaxed) {
-            Some(vec![true; net_infos.len()])
-        } else {
-            None
-        };
-    let skip_mask = match analytic_skip.as_deref() {
-        Some(m) => Some(m),
-        None => skip_mask,
+    let solver = NetSolver {
+        network,
+        cfg: &cfg.path_solver,
+        displacement,
+        collect_usage: pass == SolvePass::Usage,
     };
-
-    let hub_labels = dist_cache.hub_labels;
-    let batch_size =
-        path_solver::auto_batch_size(cfg.net_parallel_batch_size, net_infos.len(), solve_pool);
-
-    assert_eq!(
-        dist_cache.rows.len(),
-        net_infos.len(),
-        "DistCache must hold exactly one row per net being solved"
-    );
-
-    let mut edge_usage = vec![
-        0.0;
-        if collect_usage {
-            network.num_pipes()
-        } else {
-            0
-        }
-    ];
-    let init_count = AtomicU32::new(0);
-    let (chunks, energy) = solve_windowed(
-        net_infos,
-        &mut dist_cache.rows,
-        batch_size,
-        solve_pool,
-        &mut edge_usage,
-        || {
-            init_count.fetch_add(1, AtomicOrdering::Relaxed);
-            ws_pool.checkout()
-        },
-        |ws, net_idx, info, dist_out, out: &mut ChunkUsage, flows| {
-            // Reuse last iteration's row when the pin signature is unchanged;
-            // BPR drift is small enough for the argmin.
-            if skip_mask.is_some_and(|m| m[net_idx]) {
-                return 0.0;
-            }
-            let Some(source) = source_node(info) else {
-                out.stats.failures += 1;
-                return 0.0;
-            };
-            // Every terminal needs a physical branch to the meeting point.
-            let n_sinks = info.pins.iter().filter(|p| !p.is_driver).count();
-            if n_sinks == 0 {
-                out.stats.failures += 1;
-                return 0.0;
-            }
-            let per_sink = if hub_labels {
-                1.0
+    let hub_labels = cfg.uses_hub_labels();
+    let outcome = solve_windowed(
+        inputs,
+        rows,
+        pass,
+        || ws_pool.checkout(),
+        |ws, info, row, out| {
+            let result = if hub_labels {
+                solve_from_hub(&solver, info, ws, &mut out.stats)
             } else {
-                1.0 / n_sinks as f64
+                solver.solve(info.driver_node(), &unit_demand_over_sinks(info), ws)
             };
-            let sink_demands: Vec<_> = info
-                .pins
-                .iter()
-                .filter(|p| hub_labels || !p.is_driver)
-                .map(|p| (p.node, per_sink))
-                .collect();
-            let origin = if hub_labels {
-                terminal_hub(info, network.width as usize)
-            } else {
-                source
-            };
-            let solve = |ws: &mut PathSolverWorkspace, origin| {
-                ws.begin_net();
-                path_solver::dial_logit_load_dispatch(
-                    network,
-                    origin,
-                    &sink_demands,
-                    ws,
-                    collect_usage,
-                    displacement,
-                    cfg.graph_model,
-                )
-            };
-            let mut result = solve(ws, origin);
-            // A geometric meeting point can lie on a disconnected routing
-            // island. Retry from the physical driver before recording usage.
-            if origin != source && result.missing_demand > 0.0 {
-                out.stats.total_solves += 1;
-                out.stats.total_heap_pops += result.heap_pops;
-                out.stats.max_heap_pops = out.stats.max_heap_pops.max(result.heap_pops);
-                result = solve(ws, source);
-            }
-
-            out.stats.total_solves += 1;
-            out.stats.total_heap_pops += result.heap_pops;
-            out.stats.max_heap_pops = out.stats.max_heap_pops.max(result.heap_pops);
-            if result.missing_demand > 0.0 {
-                out.stats.failures += 1;
-            }
-
-            let settle_len = ws.settle_order.len() as u64;
-            out.diag_solves += 1;
-            out.diag_settle_sum += settle_len;
-            out.diag_above_sum += result.settle_above_sink as u64;
-            out.diag_load_nz_sum += result.load_nonzero as u64;
-            out.diag_heur_prune_sum += result.heuristic_prunable as u64;
-            out.diag_load_mat_sum += result.load_material as u64;
-            let bucket = settle_hist_bucket(settle_len);
-            out.diag_hist_nets[bucket] += 1;
-            out.diag_hist_settles[bucket] += settle_len;
-            let fan_bucket = fanout_hist_bucket(n_sinks);
-            out.diag_fan_nets[fan_bucket] += 1;
-            out.diag_fan_settles[fan_bucket] += settle_len;
-            if settle_len as u32 > out.diag_settle_max {
-                out.diag_settle_max = settle_len as u32;
-            }
-            if result.cap_armed {
-                out.diag_cap_armed += 1;
-            }
+            out.stats.record_search(&result);
+            out.stats
+                .record_net(info.sinks().len(), ws.settle_order.len(), &result);
             if hub_labels {
-                // The workspace has already combined all branches of this
-                // net. A shared trunk can occupy at most one wire per net.
-                flows.extend(
-                    ws.edge_flows()
-                        .iter()
-                        .map(|&(pipe, load)| (pipe, load.min(1.0))),
-                );
+                let one_wire_per_net = |&(pipe, load): &(u32, f64)| (pipe, load.min(1.0));
+                out.flows
+                    .extend(ws.edge_flows().iter().map(one_wire_per_net));
             } else {
-                flows.extend_from_slice(ws.edge_flows());
+                out.flows.extend_from_slice(ws.edge_flows());
             }
-            write_dist_row(dist_out, info, network, ws);
-            net_path_weight(info, cfg) * result.energy
+            write_dist_row(row, info, network, cfg.cache_radius, ws);
+            info.path_weight * result.energy
         },
     );
-
-    let mut accum = merge_chunk_usage(chunks, init_count.load(AtomicOrdering::Relaxed));
-    accum.edge_usage = edge_usage;
-    accum.energy = energy;
-    if collect_usage {
-        let (n_ws, bytes) = ws_pool.pool_stats();
+    if pass == SolvePass::Usage {
+        let (workspaces, bytes) = ws_pool.pool_stats();
         log::info!(
-            "MEM_POOL: workspaces={} workspace_mb={:.0} n_pipes={}",
-            n_ws,
-            bytes as f64 / (1024.0 * 1024.0),
-            network.num_pipes(),
+            "MEM_POOL: workspaces={workspaces} workspace_mb={:.0} n_pipes={}",
+            mebibytes(bytes),
+            network.pipes.len(),
         );
     }
-    accum
+    outcome
+}
+
+/// Every terminal needs a physical branch to the meeting point. That point can
+/// lie on a disconnected routing island, in which case the search starts again
+/// from the driver.
+fn solve_from_hub(
+    solver: &NetSolver<'_>,
+    info: &NetInfo,
+    ws: &mut PathSolverWorkspace,
+    stats: &mut SolveStats,
+) -> DialLogitResult {
+    let demands: Vec<(usize, f64)> = info.pins.iter().map(|pin| (pin.node, 1.0)).collect();
+    let hub = info.terminal_hub(solver.network);
+    let result = solver.solve(hub, &demands, ws);
+    if hub == info.driver_node() || result.missing_demand <= 0.0 {
+        return result;
+    }
+    stats.record_search(&result);
+    solver.solve(info.driver_node(), &demands, ws)
+}
+
+/// One unit of demand split evenly over the sink pins.
+fn unit_demand_over_sinks(info: &NetInfo) -> Vec<(usize, f64)> {
+    let per_sink = 1.0 / info.sinks().len() as f64;
+    info.sinks()
+        .iter()
+        .map(|pin| (pin.node, per_sink))
+        .collect()
+}
+
+/// Solves one net from its driver and replaces its row, so later cells see the
+/// live field. Touches only `row` and `ws`, so disjoint rows refresh in parallel.
+pub(super) fn refresh_dist_row(
+    row: &mut DistRow,
+    info: &NetInfo,
+    network: &PipeNetwork,
+    cfg: &OptTransPlacerCfg,
+    ws: &mut PathSolverWorkspace,
+) {
+    let solver = NetSolver {
+        network,
+        cfg: &cfg.path_solver,
+        displacement: None,
+        collect_usage: false,
+    };
+    solver.solve(info.driver_node(), &unit_demand_over_sinks(info), ws);
+    write_dist_row(row, info, network, cfg.cache_radius, ws);
 }
 
 /// Nets per solve thread between two usage merges. The `(pipe, flow)` pairs
 /// held at once are bounded by two windows of this many nets per thread, so
 /// they scale with threads × search window and not with the design.
-const SOLVE_WINDOW_NETS_PER_THREAD: usize = 256;
+const WINDOW_NETS_PER_THREAD: usize = 256;
+const CHUNK_NETS: usize = 32;
 
-/// One chunk of a solve window: its own stats, plus the usage pairs and energy
-/// of each of its nets in net order.
-struct ChunkOut<S> {
-    stats: S,
-    flows: Vec<(u32, f64)>,
+/// One chunk of a solve window, with its nets in net order.
+#[derive(Default)]
+pub(super) struct ChunkOut {
+    pub(super) stats: SolveStats,
+    /// `(pipe, flow)` pairs.
+    pub(super) flows: Vec<(u32, f64)>,
+    /// One per net.
     energies: Vec<f64>,
 }
 
-/// `solve_net(ws, net_idx, info, slot, stats, flows)` appends a net's
-/// `(pipe, flow)` pairs and returns its energy. Usage is added in net order, so
-/// it matches a one-thread run whatever the chunking; energy is summed in
-/// `batch_size` groups. The previous window merges while the next one solves.
-pub(super) fn solve_windowed<T: Send, S: Default + Send, W>(
-    net_infos: &[NetInfo],
+/// `solve_net(ws, info, slot, chunk)` appends a net's flows and returns its
+/// energy. Usage is added in net order, so it matches a one-thread run whatever
+/// the chunking; energy is summed in batches. The previous window merges while
+/// the next one solves.
+pub(super) fn solve_windowed<T: Send, W>(
+    inputs: &SolveInputs<'_>,
     slots: &mut [T],
-    batch_size: usize,
-    solve_pool: &rayon::ThreadPool,
-    edge_usage: &mut [f64],
+    pass: SolvePass,
     init: impl Fn() -> W + Sync + Send,
-    solve_net: impl Fn(&mut W, usize, &NetInfo, &mut T, &mut S, &mut Vec<(u32, f64)>) -> f64
-        + Sync
-        + Send,
-) -> (Vec<S>, f64) {
-    assert_eq!(slots.len(), net_infos.len());
-    let threads = solve_pool.current_num_threads().max(1);
-    let window = threads * SOLVE_WINDOW_NETS_PER_THREAD;
-    let chunk = (window / (threads * 8)).max(1);
-    let batch_size = batch_size.max(1);
+    solve_net: impl Fn(&mut W, &NetInfo, &mut T, &mut ChunkOut) -> f64 + Sync + Send,
+) -> SolveOutcome {
+    let SolveInputs {
+        network,
+        net_infos,
+        cfg,
+        solve_pool,
+        ..
+    } = *inputs;
+    assert_eq!(slots.len(), net_infos.len(), "one slot per net");
+    let window = solve_pool.current_num_threads() * WINDOW_NETS_PER_THREAD;
+    let batch_size = auto_batch_size(cfg.net_parallel_batch_size, net_infos.len(), solve_pool);
 
-    let mut stats: Vec<S> = Vec::new();
-    let mut energy = 0.0f64;
-    let mut group_energy = 0.0f64;
+    let mut outcome = SolveOutcome::default();
+    if pass == SolvePass::Usage {
+        outcome.edge_usage = vec![0.0; network.pipes.len()];
+    }
+    let mut batch_energy = 0.0f64;
     let mut merged_nets = 0usize;
-    let mut merge = |outs: Vec<ChunkOut<S>>| {
-        for out in outs {
-            for &(pipe, flow) in &out.flows {
-                edge_usage[pipe as usize] += flow;
+    let mut merge = |chunks: Vec<ChunkOut>| {
+        for chunk in chunks {
+            for &(pipe, flow) in &chunk.flows {
+                outcome.edge_usage[pipe as usize] += flow;
             }
-            for e in out.energies {
-                group_energy += e;
+            for energy in chunk.energies {
+                batch_energy += energy;
                 merged_nets += 1;
                 if merged_nets.is_multiple_of(batch_size) || merged_nets == net_infos.len() {
-                    energy += group_energy;
-                    group_energy = 0.0;
+                    outcome.energy += batch_energy;
+                    batch_energy = 0.0;
                 }
             }
-            stats.push(out.stats);
+            outcome.stats.merge(&chunk.stats);
         }
+    };
+    let solve_chunk = |ws: &mut W, (infos, slots): (&[NetInfo], &mut [T])| {
+        let mut chunk = ChunkOut::default();
+        for (info, slot) in infos.iter().zip(slots) {
+            let energy = solve_net(ws, info, slot, &mut chunk);
+            chunk.energies.push(energy);
+        }
+        chunk
     };
 
     solve_pool.install(|| {
-        let mut pending: Option<Vec<ChunkOut<S>>> = None;
-        for (w_idx, (infos, slots)) in net_infos
-            .chunks(window)
-            .zip(slots.chunks_mut(window))
-            .enumerate()
-        {
-            let prev = pending.take();
-            let ((), outs) = rayon::join(
-                || prev.map_or((), &mut merge),
+        let mut solved: Vec<ChunkOut> = Vec::new();
+        for (infos, slots) in net_infos.chunks(window).zip(slots.chunks_mut(window)) {
+            let previous = std::mem::take(&mut solved);
+            ((), solved) = rayon::join(
+                || merge(previous),
                 || {
                     infos
-                        .par_chunks(chunk)
-                        .zip(slots.par_chunks_mut(chunk))
-                        .enumerate()
-                        .map_init(&init, |ws, (c_idx, (infos, slots))| {
-                            let mut out = ChunkOut {
-                                stats: S::default(),
-                                flows: Vec::new(),
-                                energies: Vec::with_capacity(infos.len()),
-                            };
-                            let first = w_idx * window + c_idx * chunk;
-                            for (i, (info, slot)) in infos.iter().zip(slots.iter_mut()).enumerate()
-                            {
-                                let e = solve_net(
-                                    ws,
-                                    first + i,
-                                    info,
-                                    slot,
-                                    &mut out.stats,
-                                    &mut out.flows,
-                                );
-                                out.energies.push(e);
-                            }
-                            out
-                        })
-                        .collect::<Vec<_>>()
+                        .par_chunks(CHUNK_NETS)
+                        .zip(slots.par_chunks_mut(CHUNK_NETS))
+                        .map_init(&init, &solve_chunk)
+                        .collect()
                 },
             );
-            pending = Some(outs);
         }
-        if let Some(outs) = pending {
-            merge(outs);
-        }
+        merge(solved);
     });
-    (stats, energy)
+    outcome
 }
 
-/// Keeps only nodes within `cache_radius_tiles` of a pin, the only positions
-/// DCD queries. Every writer goes through here so the bound always holds.
-pub(super) fn write_dist_row(
-    row: &mut FxHashMap<u32, f32>,
+/// Keeps only nodes within `radius` of a pin, the only positions DCD queries.
+fn write_dist_row(
+    row: &mut DistRow,
     info: &NetInfo,
     network: &PipeNetwork,
+    radius: i32,
     ws: &mut PathSolverWorkspace,
 ) {
-    let r = cache_radius_tiles();
-    let width_n = network.width as usize;
-    ws.pin_xy_scratch.clear();
-    ws.pin_xy_scratch.reserve(info.pins.len());
-    for pin in &info.pins {
-        ws.pin_xy_scratch
-            .push(((pin.node % width_n) as i32, (pin.node / width_n) as i32));
-    }
-
+    let PathSolverWorkspace {
+        pin_xy_scratch: pin_tiles,
+        settle_order,
+        dist,
+        ..
+    } = ws;
+    pin_tiles.clear();
+    pin_tiles.extend(info.pins.iter().map(|pin| network.node_xy(pin.node)));
     row.clear();
-    row.reserve(ws.settle_order.len() / 4 + 8);
-    for &node in &ws.settle_order {
-        let nx = (node % width_n) as i32;
-        let ny = (node / width_n) as i32;
-        let near = ws
-            .pin_xy_scratch
-            .iter()
-            .any(|&(px, py)| (nx - px).abs() + (ny - py).abs() <= r);
-        if near {
-            row.insert(node as u32, ws.dist[node] as f32);
+    row.reserve(settle_order.len() / 4 + 8);
+    for &node in settle_order.iter() {
+        let tile = network.node_xy(node);
+        if pin_tiles.iter().any(|&pin| manhattan(tile, pin) <= radius) {
+            row.insert(node as u32, dist[node] as f32);
         }
     }
     shrink_dist_row(row);
 }
 
 /// `clear()` keeps hashbrown's table, so a row that once ballooned would stay ballooned.
-pub(super) fn shrink_dist_row(row: &mut FxHashMap<u32, f32>) {
+pub(super) fn shrink_dist_row(row: &mut DistRow) {
     if row.capacity() > 4 * row.len().max(8) {
         row.shrink_to_fit();
     }
 }
 
-/// One chunk's scalar contribution to a solve pass.
-#[derive(Default)]
-pub(super) struct ChunkUsage {
-    stats: PathStats,
-    diag_cap_armed: u64,
-    diag_solves: u64,
-    diag_settle_sum: u64,
-    diag_settle_max: u32,
-    /// Settled nodes above `max_sink_dist`: zero-load tail kept only for
-    /// `dist_cache`. See `DialLogitResult::settle_above_sink`.
-    diag_above_sum: u64,
-    diag_load_nz_sum: u64,
-    diag_heur_prune_sum: u64,
-    diag_load_mat_sum: u64,
-    diag_hist_nets: [u64; HIST_BUCKETS],
-    diag_hist_settles: [u64; HIST_BUCKETS],
-    diag_fan_nets: [u64; HIST_BUCKETS],
-    diag_fan_settles: [u64; HIST_BUCKETS],
-}
-
-/// Usage and energy are folded by `solve_windowed`.
-pub(super) fn merge_chunk_usage(chunks: Vec<ChunkUsage>, init_count: u32) -> SolveAccum {
-    let mut accum = SolveAccum {
-        edge_usage: Vec::new(),
-        energy: 0.0,
-        stats: PathStats::default(),
-        diag_cap_armed: 0,
-        diag_solves: 0,
-        diag_settle_sum: 0,
-        diag_settle_max: 0,
-        diag_above_sum: 0,
-        diag_load_nz_sum: 0,
-        diag_load_mat_sum: 0,
-        diag_heur_prune_sum: 0,
-        diag_hist_nets: [0; HIST_BUCKETS],
-        diag_hist_settles: [0; HIST_BUCKETS],
-        diag_fan_nets: [0; HIST_BUCKETS],
-        diag_fan_settles: [0; HIST_BUCKETS],
-        diag_init_count: init_count,
-    };
-    for chunk in chunks {
-        accum.stats.total_solves += chunk.stats.total_solves;
-        accum.stats.total_heap_pops += chunk.stats.total_heap_pops;
-        accum.stats.max_heap_pops = accum.stats.max_heap_pops.max(chunk.stats.max_heap_pops);
-        accum.stats.failures += chunk.stats.failures;
-        accum.diag_cap_armed += chunk.diag_cap_armed;
-        accum.diag_solves += chunk.diag_solves;
-        accum.diag_settle_sum += chunk.diag_settle_sum;
-        accum.diag_above_sum += chunk.diag_above_sum;
-        accum.diag_load_nz_sum += chunk.diag_load_nz_sum;
-        accum.diag_heur_prune_sum += chunk.diag_heur_prune_sum;
-        accum.diag_load_mat_sum += chunk.diag_load_mat_sum;
-        for b in 0..HIST_BUCKETS {
-            accum.diag_hist_nets[b] += chunk.diag_hist_nets[b];
-            accum.diag_hist_settles[b] += chunk.diag_hist_settles[b];
-            accum.diag_fan_nets[b] += chunk.diag_fan_nets[b];
-            accum.diag_fan_settles[b] += chunk.diag_fan_settles[b];
-        }
-        accum.diag_settle_max = accum.diag_settle_max.max(chunk.diag_settle_max);
-    }
-    accum
-}
-
-/// Percentiles of `R_eff / base`, gated on `EISENJOCH_DIAG=1`, on one grep-able line.
-pub(super) fn report_reff_distribution(
-    network: &PipeNetwork,
-    resistance_model: &ResistanceModel,
-    iter: usize,
-) {
-    if !crate::env::flag("EISENJOCH_DIAG") {
-        return;
-    }
-    let pipes = &network.pipes;
-    if pipes.is_empty() {
-        return;
-    }
-    let mut ratios: Vec<f64> = pipes
-        .iter()
-        .map(|p| {
-            let base = p.base_resistance.max(1e-12);
-            resistance_model.effective_resistance(p) / base
-        })
-        .collect();
-    ratios.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let n = ratios.len();
-    let p = |q: f64| ratios[((n as f64 * q) as usize).min(n - 1)];
-    let hot101 = ratios.iter().filter(|r| **r > 1.01).count();
-    let hot12 = ratios.iter().filter(|r| **r > 1.2).count();
-    let hot2 = ratios.iter().filter(|r| **r > 2.0).count();
-    log::info!(
-        "[diag] iter={iter} pipes={n} p50={:.4} p90={:.4} p99={:.4} max={:.4} hot1.01={hot101} hot1.2={hot12} hot2={hot2}",
-        p(0.50),
-        p(0.90),
-        p(0.99),
-        ratios[n - 1],
-    );
-}
-
-pub(super) fn update_effective_conductance(
+/// Re-prices every pipe at its current usage.
+pub(super) fn update_pipe_costs(
     network: &mut PipeNetwork,
     solve_pool: &rayon::ThreadPool,
-    resistance_model: &ResistanceModel,
-    graph_model: GraphModel,
+    cfg: &OptTransPlacerCfg,
 ) {
-    use crate::placer::opt_trans::network::DIST_SCALE;
+    let model = &cfg.resistance;
     if matches!(
-        graph_model,
+        cfg.graph_model,
         GraphModel::TwoLevelSpan | GraphModel::TwoLevelPip
     ) {
-        if graph_model == GraphModel::TwoLevelPip {
-            let stats = crate::placer::opt_trans::tile_cache::rebuild_span_cost_table_pip(
-                network,
-                resistance_model,
-            );
-            let avg_us = if stats.dijkstra_calls > 0 {
-                stats.dijkstra_total_us as f64 / stats.dijkstra_calls as f64
-            } else {
-                0.0
-            };
-            log::info!(
-                "    SwitchMatrix: tile_types={} lookups={} hits={} dijkstra_calls={} avg_us={:.1} total_ms={:.1}",
-                stats.unique_tile_types,
-                stats.switch_lookups,
-                stats.switch_cache_hits,
-                stats.dijkstra_calls,
-                avg_us,
-                stats.dijkstra_total_us as f64 / 1000.0,
-            );
-        } else {
-            crate::placer::opt_trans::tile_cache::rebuild_span_cost_table(
-                network,
-                resistance_model,
-            );
-        }
-        network.refresh_flat_edge_costs();
-        return;
+        network.span_costs = Some(SpanCostTable::build(network, model));
+    } else {
+        let PipeNetwork {
+            pipes,
+            pipe_costs,
+            pipe_costs_int,
+            ..
+        } = network;
+        solve_pool.install(|| {
+            pipes
+                .par_iter()
+                .zip(pipe_costs.par_iter_mut())
+                .zip(pipe_costs_int.par_iter_mut())
+                .for_each(|((pipe, cost), cost_int)| {
+                    *cost = model.effective_resistance(pipe).max(1e-12);
+                    *cost_int = cost_to_int(*cost);
+                });
+        });
     }
-    network.span_cost_table.reset_disabled();
-    solve_pool.install(|| {
-        let pipes = &mut network.pipes;
-        let pipe_costs = &mut network.pipe_costs;
-        let pipe_costs_int = &mut network.pipe_costs_int;
-        pipes
-            .par_iter_mut()
-            .zip(pipe_costs.par_iter_mut())
-            .zip(pipe_costs_int.par_iter_mut())
-            .for_each(|((pipe, cost), cost_int)| {
-                let r_eff = resistance_model.effective_resistance(pipe);
-                let r = r_eff.max(1e-12);
-                pipe.eff_conductance = 1.0 / r;
-                *cost = r;
-                let scaled = (r * DIST_SCALE).round();
-                *cost_int = if scaled >= f64::from(u32::MAX) {
-                    u32::MAX - 1
-                } else {
-                    (scaled as u32).max(1)
-                };
-            });
-    });
     network.refresh_flat_edge_costs();
-}
-
-fn update_net_count_from_usage(
-    network: &mut PipeNetwork,
-    usage: &[f64],
-    blend_alpha: f64,
-    solve_pool: &rayon::ThreadPool,
-) {
-    solve_pool.install(|| {
-        network
-            .pipes
-            .par_iter_mut()
-            .zip(usage.par_iter())
-            .for_each(|(pipe, &u)| {
-                pipe.net_count = blend_alpha * pipe.net_count + (1.0 - blend_alpha) * u;
-            });
-    });
-}
-
-pub(super) fn solve_distance_cache(
-    inputs: &SolveInputs<'_>,
-    dist_cache: &mut DistCache,
-    skip_mask: Option<&[bool]>,
-    displacement: Option<&crate::placer::opt_trans::displacement::DisplacementTable>,
-) -> SolveAccum {
-    let SolveInputs {
-        network, net_infos, ..
-    } = *inputs;
-    let accum =
-        solve_all_nets_with_displacement(inputs, dist_cache, false, skip_mask, displacement);
-    if ANALYTIC_PHASE.load(std::sync::atomic::Ordering::Relaxed) {
-        dist_cache.seed_analytic(net_infos, network.width as usize, analytic_k_seed());
-    } else if analytic_dist() {
-        dist_cache.calibrate_analytic(net_infos, network.width as usize);
-    }
-    accum
-}
-
-pub(super) fn solve_usage_and_energy(
-    inputs: &SolveInputs<'_>,
-    dist_cache: &mut DistCache,
-    displacement: Option<&crate::placer::opt_trans::displacement::DisplacementTable>,
-) -> SolveAccum {
-    let SolveInputs {
-        network, net_infos, ..
-    } = *inputs;
-    let accum = solve_all_nets_with_displacement(inputs, dist_cache, true, None, displacement);
-    if ANALYTIC_PHASE.load(std::sync::atomic::Ordering::Relaxed) {
-        dist_cache.seed_analytic(net_infos, network.width as usize, analytic_k_seed());
-    } else if analytic_dist() {
-        dist_cache.calibrate_analytic(net_infos, network.width as usize);
-    }
-    accum
 }
 
 /// PathFinder `h` dual ascent, driven by raw per-iteration usage: the EMA
@@ -594,26 +322,35 @@ pub(super) fn update_pipe_history(network: &mut PipeNetwork, usage: &[f64], step
     if step <= 0.0 {
         return;
     }
-    let hist = &mut network.pipe_history;
-    for (pipe_idx, pipe) in network.pipes.iter().enumerate() {
-        let eff_cap = crate::placer::opt_trans::resistance::effective_capacity(pipe);
-        if eff_cap <= 0.0 {
-            continue;
-        }
-        let overflow = usage[pipe_idx] - eff_cap;
-        if overflow > 0.0 {
-            hist[pipe_idx] += step * pipe.base_resistance * (overflow / eff_cap);
+    for ((pipe, history), usage) in network
+        .pipes
+        .iter()
+        .zip(&mut network.pipe_history)
+        .zip(usage)
+    {
+        let capacity = effective_capacity(pipe);
+        if capacity > 0.0 && *usage > capacity {
+            *history += step * pipe.base_resistance * ((usage - capacity) / capacity);
         }
     }
 }
 
+/// The history reads the raw usage, so it goes first, before the EMA blends it.
 pub(super) fn apply_usage_for_next_iter(
     network: &mut PipeNetwork,
     usage: &[f64],
     cfg: &OptTransPlacerCfg,
     solve_pool: &rayon::ThreadPool,
 ) {
-    // History first: it reads the raw usage, before the EMA folds it away.
     update_pipe_history(network, usage, cfg.hardening_step);
-    update_net_count_from_usage(network, usage, cfg.blend_alpha, solve_pool);
+    let alpha = cfg.blend_alpha;
+    solve_pool.install(|| {
+        network
+            .pipes
+            .par_iter_mut()
+            .zip(usage.par_iter())
+            .for_each(|(pipe, &new_usage)| {
+                pipe.net_count = alpha * pipe.net_count + (1.0 - alpha) * new_usage;
+            });
+    });
 }

@@ -73,7 +73,6 @@ fn main() {
         "opt_trans" => {
             let mut cfg = OptTransPlacerCfg {
                 seed: 42,
-                report_interval: 1,
                 ..OptTransPlacerCfg::default()
             };
             if let Ok(legalization) = env::var("EISENJOCH_ROUTE_LEGALIZATION") {
