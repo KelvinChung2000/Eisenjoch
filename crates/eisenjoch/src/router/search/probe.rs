@@ -1,9 +1,7 @@
 //! What one search measures for the nRoute profile. Without the `router-profile` feature a
 //! [`Probe`] and a [`Stopwatch`] are empty and every call on them compiles to nothing.
 
-use std::time::Duration;
-#[cfg(feature = "router-profile")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::astar::PathCost;
 use crate::chipdb::WireId;
@@ -57,24 +55,18 @@ impl Probe {
     }
 }
 
-pub struct Stopwatch {
-    #[cfg(feature = "router-profile")]
-    start: Instant,
-}
+/// Times one step of a profiled search. Without the feature it never reads the clock and
+/// [`Self::elapsed`] is zero.
+pub struct Stopwatch(Option<Instant>);
 
 impl Stopwatch {
     #[inline]
     pub fn start() -> Self {
-        Self {
-            #[cfg(feature = "router-profile")]
-            start: Instant::now(),
-        }
+        Self(cfg!(feature = "router-profile").then(Instant::now))
     }
-}
 
-#[cfg(feature = "router-profile")]
-impl Stopwatch {
+    #[inline]
     pub fn elapsed(&self) -> Duration {
-        self.start.elapsed()
+        self.0.map_or(Duration::ZERO, |start| start.elapsed())
     }
 }

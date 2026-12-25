@@ -376,10 +376,12 @@ fn max_allowed_criticality(unweighted_max_pip_cost: DelayT, pip_cost_room: Delay
         .expect("criticality 0 fits whenever the unweighted pip cost does")
 }
 
+/// The edge costs of one search of `net`, whose delay term `weight` scales.
+#[derive(Clone, Copy)]
 struct NRouteCostModel<'a> {
     rivals: RivalCosts<'a>,
-    net_idx: NetId,
-    bbox: &'a BoundingBox,
+    net: NetId,
+    bbox: BoundingBox,
     weight: DelayWeight,
     growth: &'a TreeGrowth,
 }
@@ -442,44 +444,13 @@ impl PathCostModel for NRouteCostModel<'_> {
         in_tree
             || ctx
                 .wire_binding(wire)
-                .is_some_and(|(owner, _)| owner != self.net_idx)
+                .is_some_and(|(owner, _)| owner != self.net)
     }
     fn source_cost(&self, wire: WireId) -> PathCost {
         (self.growth.delay(wire) as f64 * self.weight.of_shared_delay()).ceil() as PathCost
     }
     fn bboxes(&self) -> &[BoundingBox] {
-        std::slice::from_ref(self.bbox)
-    }
-}
-
-#[cfg(feature = "router-profile")]
-struct SinkSearch<'a> {
-    costs: NRouteCostModel<'a>,
-    cost_to_go: &'a CostToGo,
-}
-
-#[cfg(feature = "router-profile")]
-impl<'a> PathCostModel for SinkSearch<'a> {
-    fn pip_cost(&self, ctx: &Context, arc: &PipArc) -> DelayT {
-        self.costs.pip_cost(ctx, arc)
-    }
-    fn wire_penalty(&self, ctx: &Context, wire: WireId) -> DelayT {
-        self.costs.wire_penalty(ctx, wire)
-    }
-    fn heuristic(&self, ctx: &Context, wire: WireId, _dst: WireId) -> PathCost {
-        PathCost::from(
-            self.cost_to_go
-                .lower_bound(ctx, ctx.chipdb().canonical_wire(wire)),
-        )
-    }
-    fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        self.costs.is_blocked(ctx, wire)
-    }
-    fn source_cost(&self, wire: WireId) -> PathCost {
-        self.costs.source_cost(wire)
-    }
-    fn bboxes(&self) -> &[BoundingBox] {
-        self.costs.bboxes()
+        std::slice::from_ref(&self.bbox)
     }
 }
 
@@ -503,134 +474,90 @@ pub fn floor_penalty(cfg: &NegotiationCfg) -> FloorPenalty {
     FloorPenalty::new(scaled_wire_cost(cfg.base_cost))
 }
 
-/// A* from `src_wires` to the sink of `cost_to_go` inside its box, under the
-/// negotiation costs in `state`, with the delay term of every edge scaled by
-/// `weight`. `cost_to_go` settles only as far as the search needs it, towards
-/// `src_wires` when `field` holds them.
-///
-/// The search has no visit cap, so `None` means no path inside the box.
+/// A* from `sources` to the sink of `cost_to_go` inside its box, under the negotiation costs
+/// in `state`, with the delay term of every edge scaled by `weight`. `cost_to_go` settles only
+/// as far as the search needs it, towards `sources` when `field` holds them. The search has no
+/// visit cap, so `None` means no path inside the box.
 pub fn astar_route_nroute(
     ctx: &Context,
-    src_wires: &FxHashSet<WireId>,
-    net_idx: NetId,
+    sources: &FxHashSet<WireId>,
+    net: NetId,
     state: &NRouteState,
     cost_to_go: &mut CostToGo,
     weight: DelayWeight,
     field: Option<&mut ForwardField>,
 ) -> Option<Vec<PipId>> {
-    let growth = TreeGrowth::Free;
-    astar_from_tree(
-        ctx,
-        src_wires,
-        net_idx,
-        RivalCosts::new(state),
-        cost_to_go,
-        weight,
-        &growth,
-        None,
-        field,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn astar_from_tree(
-    ctx: &Context,
-    src_wires: &FxHashSet<WireId>,
-    net_idx: NetId,
-    rivals: RivalCosts,
-    cost_to_go: &mut CostToGo,
-    weight: DelayWeight,
-    growth: &TreeGrowth,
-    search_box: Option<BoundingBox>,
-    mut field: Option<&mut ForwardField>,
-) -> Option<Vec<PipId>> {
-    cost_to_go.fit_weight(ctx, weight);
-    if let Some(field) = field.as_deref_mut() {
-        let tree = src_wires.iter().map(|&wire| (wire, growth.delay(wire)));
-        field.fit_weight(ctx, cost_to_go.weight(), tree);
-    }
-    let bbox = search_box.unwrap_or_else(|| *cost_to_go.bbox());
     let costs = NRouteCostModel {
-        rivals,
-        net_idx,
-        bbox: &bbox,
-        weight,
-        growth,
-    };
-    #[cfg(feature = "router-profile")]
-    let start = Instant::now();
-    let result = two_heap_search(ctx, &costs, src_wires, cost_to_go, field);
-    #[cfg(feature = "router-profile")]
-    profile::record_forward_search(
-        ctx,
-        &SinkSearch { costs, cost_to_go },
-        src_wires,
-        cost_to_go.sink(),
-        net_idx,
-        &result,
-        start.elapsed(),
-        cost_to_go.settled_nodes(),
-    );
-    result.path
-}
-
-#[allow(clippy::too_many_arguments)]
-fn const_route_nroute(
-    ctx: &Context,
-    sink_wire: WireId,
-    const_val: i32,
-    tree_wires: &FxHashSet<WireId>,
-    net_idx: NetId,
-    rivals: RivalCosts,
-    bbox: &BoundingBox,
-    weight: DelayWeight,
-) -> Option<Vec<PipId>> {
-    let model = NRouteCostModel {
-        rivals,
-        net_idx,
-        bbox,
+        rivals: RivalCosts::new(state),
+        net,
+        bbox: *cost_to_go.bbox(),
         weight,
         growth: &TreeGrowth::Free,
     };
-    let is_goal = |ctx: &Context, wire: WireId| match tree_wires.contains(&wire) {
+    route_from_tree(ctx, sources, &costs, cost_to_go, field)
+}
+
+fn route_from_tree(
+    ctx: &Context,
+    tree: &FxHashSet<WireId>,
+    costs: &NRouteCostModel,
+    cost_to_go: &mut CostToGo,
+    mut field: Option<&mut ForwardField>,
+) -> Option<Vec<PipId>> {
+    cost_to_go.fit_weight(ctx, costs.weight);
+    if let Some(field) = field.as_deref_mut() {
+        let seeds = tree.iter().map(|&wire| (wire, costs.growth.delay(wire)));
+        field.fit_weight(ctx, cost_to_go.weight(), seeds);
+    }
+    #[cfg(feature = "router-profile")]
+    let start = Instant::now();
+    let result = two_heap_search(ctx, costs, tree, cost_to_go, field);
+    #[cfg(feature = "router-profile")]
+    profile::record_forward_search(ctx, costs, cost_to_go, tree, &result, start.elapsed());
+    result.path
+}
+
+fn route_from_constant(
+    ctx: &Context,
+    tree: &FxHashSet<WireId>,
+    costs: &NRouteCostModel,
+    sink_wire: WireId,
+    const_val: i32,
+) -> Option<Vec<PipId>> {
+    let is_goal = |ctx: &Context, wire: WireId| match tree.contains(&wire) {
         true => Some(UphillGoal::Held),
         false => (source_wire_const_value(ctx, wire) == const_val).then_some(UphillGoal::Claimed),
     };
-    #[cfg(not(feature = "router-profile"))]
-    let path = uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded).path;
     #[cfg(feature = "router-profile")]
-    let path = profile::profiled_constant_search(net_idx, sink_wire, || {
-        uphill_search_to(ctx, &model, sink_wire, is_goal, VisitBudget::Unbounded)
-    });
-    path
-}
-
-/// A sink's cost-to-go and the region its search keeps to: the box of its
-/// net, or the whole device once that box holds no path to the sink. A
-/// constant sink keeps no cost-to-go and has an entry only once it searches
-/// the device.
-enum SinkCostToGo {
-    NetBox(CostToGo),
-    Device(CostToGo),
-    ConstantDevice,
-}
-
-impl SinkCostToGo {
+    let start = Instant::now();
+    let result = uphill_search_to(ctx, costs, sink_wire, is_goal, VisitBudget::Unbounded);
     #[cfg(feature = "router-profile")]
-    fn cost_to_go(&self) -> Option<&CostToGo> {
-        match self {
-            SinkCostToGo::NetBox(cost_to_go) | SinkCostToGo::Device(cost_to_go) => Some(cost_to_go),
-            SinkCostToGo::ConstantDevice => None,
-        }
-    }
+    profile::record_constant_search(costs.net, sink_wire, &result, start.elapsed());
+    result.path
 }
 
-/// What a net keeps between its reroutes: the cost-to-go of each sink, and how
-/// many nodes its forward field settled last time, which the next one may too.
+/// The cost-to-go of a signal sink, over the box of its net until that box holds no path to
+/// the sink and over the whole device from then on.
+struct SinkTable {
+    cost_to_go: CostToGo,
+    spans_device: bool,
+}
+
+/// What a net keeps between its reroutes.
 #[derive(Default)]
 struct NetTables {
-    sinks: FxHashMap<WireId, SinkCostToGo>,
+    sinks: FxHashMap<WireId, SinkTable>,
+    /// The sinks of a constant net that search the whole device.
+    device_constants: FxHashSet<WireId>,
+    /// Nodes the forward field settled last time, which the next one may too.
     field_settles: usize,
+}
+
+impl NetTables {
+    fn device_sinks(&self) -> usize {
+        let signals = self.sinks.values().filter(|table| table.spans_device);
+        signals.count() + self.device_constants.len()
+    }
 }
 
 type InitialPlan = (RoutePlan, NetTables);
@@ -653,88 +580,66 @@ const TABLE_MARGIN_STEP: i32 = 8;
 /// box, so their distances stay lower bounds, and changes only on every third
 /// doubling of the margin, so they outlive most of its growth.
 fn table_box(ctx: &Context, net: NetId, margin: i32) -> BoundingBox {
-    let margins = std::iter::successors(Some(TABLE_MARGIN), |margin| {
+    let mut margins = std::iter::successors(Some(TABLE_MARGIN), |margin| {
         margin.checked_mul(TABLE_MARGIN_STEP)
     });
-    let margin = margins.into_iter().find(|&table| table >= margin);
+    let margin = margins.find(|&table| table >= margin);
     compute_bbox(ctx, net, margin.expect("a margin stays far below i32::MAX"))
 }
 
-/// A* from `src_wires` to `sink_wire` in the region of `sink`. A sink still
-/// searching the box of `field` moves to the whole device the first time the
-/// box holds no path, so `None` means no path on the device. Only a search in
-/// the box is directed by `field`, which is no lower bound outside it.
-#[allow(clippy::too_many_arguments)]
-fn route_sink(
+/// The path from `tree` to the sink of `table`, or `None` when the device has none. A search in
+/// the box of `field` that finds no path moves the sink to the whole device for good, where
+/// `field` is no lower bound.
+fn route_signal_sink(
     ctx: &Context,
-    src_wires: &FxHashSet<WireId>,
-    net_idx: NetId,
-    rivals: RivalCosts,
+    tree: &FxHashSet<WireId>,
+    costs: &NRouteCostModel,
     field: &mut ForwardField,
-    sink_wire: WireId,
-    weight: DelayWeight,
-    growth: &TreeGrowth,
-    search_box: BoundingBox,
-    sink: &mut SinkCostToGo,
+    table: &mut SinkTable,
 ) -> Option<Vec<PipId>> {
-    let in_box = match sink {
-        SinkCostToGo::ConstantDevice => {
-            panic!("signal net {net_idx:?} has a constant sink entry for {sink_wire:?}")
+    let cost_to_go = &mut table.cost_to_go;
+    if !table.spans_device {
+        assert_eq!(
+            cost_to_go.bbox(),
+            field.bbox(),
+            "the box of net {:?} is fixed while it routes",
+            costs.net
+        );
+        let in_box = route_from_tree(ctx, tree, costs, cost_to_go, Some(field));
+        if in_box.is_some() {
+            return in_box;
         }
-        SinkCostToGo::Device(cost_to_go) => {
-            return astar_from_tree(
-                ctx, src_wires, net_idx, rivals, cost_to_go, weight, growth, None, None,
-            )
-        }
-        SinkCostToGo::NetBox(cost_to_go) => {
-            assert_eq!(
-                cost_to_go.bbox(),
-                field.bbox(),
-                "the box of net {net_idx:?} is fixed while it routes"
-            );
-            astar_from_tree(
-                ctx,
-                src_wires,
-                net_idx,
-                rivals,
-                cost_to_go,
-                weight,
-                growth,
-                Some(search_box),
-                Some(field),
-            )
-        }
-    };
-    if in_box.is_some() {
-        return in_box;
+        let floor = floor_penalty(&costs.rivals.state.cfg);
+        *cost_to_go = CostToGo::new(ctx, cost_to_go.sink(), device_box(ctx), floor);
+        table.spans_device = true;
     }
-    let mut device = CostToGo::new(
-        ctx,
-        sink_wire,
-        device_box(ctx),
-        floor_penalty(&rivals.state.cfg),
-    );
-    let path = astar_from_tree(
-        ctx,
-        src_wires,
-        net_idx,
-        rivals,
-        &mut device,
-        weight,
-        growth,
-        None,
-        None,
-    );
-    *sink = SinkCostToGo::Device(device);
-    path
+    let costs = NRouteCostModel {
+        bbox: *cost_to_go.bbox(),
+        ..*costs
+    };
+    route_from_tree(ctx, tree, &costs, cost_to_go, None)
 }
 
-fn device_sinks(costs_to_go: &FxHashMap<NetId, NetTables>) -> usize {
-    costs_to_go
-        .values()
-        .flat_map(|tables| tables.sinks.values())
-        .filter(|sink| matches!(sink, SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice))
-        .count()
+/// As [`route_signal_sink`], for a sink of a net that takes the constant `const_val`.
+fn route_constant_sink(
+    ctx: &Context,
+    tree: &FxHashSet<WireId>,
+    costs: &NRouteCostModel,
+    (sink_wire, const_val): (WireId, i32),
+    device_constants: &mut FxHashSet<WireId>,
+) -> Option<Vec<PipId>> {
+    if !device_constants.contains(&sink_wire) {
+        let in_box = route_from_constant(ctx, tree, costs, sink_wire, const_val);
+        if in_box.is_some() {
+            return in_box;
+        }
+        device_constants.insert(sink_wire);
+    }
+    let costs = NRouteCostModel {
+        bbox: device_box(ctx),
+        ..*costs
+    };
+    route_from_constant(ctx, tree, &costs, sink_wire, const_val)
 }
 
 /// Completes `partial`: every sink it lacks is routed toward the net's tree,
@@ -753,26 +658,22 @@ fn compute_route_nroute(
         source_wire,
         mut sink_routes,
     } = partial;
-    let bbox = compute_bbox(ctx, net, bb_margin);
-    let table_box = table_box(ctx, net, bb_margin);
-    let mut tree_wires = net_tree(ctx, net, source_wire);
-    let const_val = source_wire_const_value(ctx, source_wire);
     let chipdb = ctx.chipdb();
-    tree_wires.extend(
+    let const_val = source_wire_const_value(ctx, source_wire);
+    let is_signal = const_val == 0;
+    let mut tree = net_tree(ctx, net, source_wire);
+    tree.extend(
         sink_routes
             .iter()
             .flat_map(|route| path_wires(chipdb, &route.pips)),
     );
     let kept_sinks: FxHashSet<WireId> = sink_routes.iter().map(|route| route.sink_wire).collect();
-
-    let mut sinks: Vec<WireId> = collect_sink_wires(ctx, net)?
-        .into_iter()
-        .filter(|sink_wire| !kept_sinks.contains(sink_wire))
-        .collect();
+    let mut sinks = collect_sink_wires(ctx, net)?;
+    sinks.retain(|sink_wire| !kept_sinks.contains(sink_wire));
     let mut growth = match order {
-        SinkOrder::Criticality if const_val == 0 => {
+        SinkOrder::Criticality if is_signal => {
             sinks.sort_by(|&a, &b| weights.of(b).0.total_cmp(&weights.of(a).0));
-            TreeGrowth::DelayFromSource(delays_from_source(ctx, net, &sink_routes, &tree_wires))
+            TreeGrowth::DelayFromSource(delays_from_source(ctx, net, &sink_routes, &tree))
         }
         SinkOrder::Criticality => TreeGrowth::Free,
         SinkOrder::Nearest => {
@@ -784,16 +685,17 @@ fn compute_route_nroute(
             TreeGrowth::Free
         }
     };
-    let mut field = (const_val == 0).then(|| {
-        let floor = floor_penalty(&rivals.state.cfg);
-        let mut field = ForwardField::new(ctx, table_box, floor, tables.field_settles);
-        let tree = tree_wires.iter().map(|&wire| (wire, growth.delay(wire)));
-        field.grow(ctx, tree);
+    let bbox = compute_bbox(ctx, net, bb_margin);
+    let table_box = table_box(ctx, net, bb_margin);
+    let floor = || floor_penalty(&rivals.state.cfg);
+    let mut field = is_signal.then(|| {
+        let mut field = ForwardField::new(ctx, table_box, floor(), tables.field_settles);
+        field.grow(ctx, tree.iter().map(|&wire| (wire, growth.delay(wire))));
         field
     });
     for sink_wire in sinks {
-        if tree_wires.contains(&sink_wire)
-            || (const_val != 0 && source_wire_const_value(ctx, sink_wire) == const_val)
+        if tree.contains(&sink_wire)
+            || (!is_signal && source_wire_const_value(ctx, sink_wire) == const_val)
         {
             sink_routes.push(SinkRoute {
                 sink_wire,
@@ -801,59 +703,28 @@ fn compute_route_nroute(
             });
             continue;
         }
-        let weight = weights.of(sink_wire);
-        let pips = match const_val {
-            0 => {
-                let sink = tables.sinks.entry(sink_wire).or_insert_with(|| {
-                    SinkCostToGo::NetBox(CostToGo::new(
-                        ctx,
-                        sink_wire,
-                        table_box,
-                        floor_penalty(&rivals.state.cfg),
-                    ))
+        let costs = NRouteCostModel {
+            rivals,
+            net,
+            bbox,
+            weight: weights.of(sink_wire),
+            growth: &growth,
+        };
+        let path = match &mut field {
+            Some(field) => {
+                let table = tables.sinks.entry(sink_wire).or_insert_with(|| SinkTable {
+                    cost_to_go: CostToGo::new(ctx, sink_wire, table_box, floor()),
+                    spans_device: false,
                 });
-                route_sink(
-                    ctx,
-                    &tree_wires,
-                    net,
-                    rivals,
-                    field
-                        .as_mut()
-                        .expect("a signal net routes with a forward field"),
-                    sink_wire,
-                    weight,
-                    &growth,
-                    bbox,
-                    sink,
-                )
+                route_signal_sink(ctx, &tree, &costs, field, table)
             }
-            _ => {
-                let search = |bbox: &BoundingBox| {
-                    const_route_nroute(
-                        ctx,
-                        sink_wire,
-                        const_val,
-                        &tree_wires,
-                        net,
-                        rivals,
-                        bbox,
-                        weight,
-                    )
-                };
-                match tables.sinks.get(&sink_wire) {
-                    Some(SinkCostToGo::ConstantDevice) => search(&device_box(ctx)),
-                    Some(SinkCostToGo::NetBox(_) | SinkCostToGo::Device(_)) => {
-                        panic!("constant net {net:?} has a signal cost-to-go for {sink_wire:?}")
-                    }
-                    None => search(&bbox).or_else(|| {
-                        tables.sinks.insert(sink_wire, SinkCostToGo::ConstantDevice);
-                        search(&device_box(ctx))
-                    }),
-                }
+            None => {
+                let sink = (sink_wire, const_val);
+                route_constant_sink(ctx, &tree, &costs, sink, &mut tables.device_constants)
             }
-        }
-        .ok_or_else(|| RouterError::NoPath(ctx.name_of(ctx.net(net).name_id()).to_owned()))?;
-        tree_wires.extend(path_wires(chipdb, &pips));
+        };
+        let pips = path.ok_or_else(|| RouterError::NoPath(ctx.net(net).name().to_owned()))?;
+        tree.extend(path_wires(chipdb, &pips));
         growth.extend(ctx, &pips);
         if let Some(field) = &mut field {
             let path = path_wires(chipdb, &pips).map(|wire| (wire, growth.delay(wire)));
@@ -864,7 +735,6 @@ fn compute_route_nroute(
     if let Some(field) = &field {
         tables.field_settles = field.settles();
     }
-
     Ok(RoutePlan {
         net,
         source_wire,
@@ -1665,7 +1535,7 @@ impl NRoute {
                 .map(|planned| planned.plan.sink_routes.len())
                 .sum(),
             widened_nets: 0,
-            device_sinks: device_sinks(&costs_to_go),
+            device_sinks: costs_to_go.values().map(NetTables::device_sinks).sum(),
             overused_wires: negotiation.overused_wires(),
             timing_refresh,
         }];
@@ -1683,10 +1553,7 @@ impl NRoute {
                     .get_mut(&net)
                     .expect("every overused net was planned in the first pass")
                     .sinks
-                    .retain(|_, sink| match sink {
-                        SinkCostToGo::NetBox(cost_to_go) => *cost_to_go.bbox() == table_box,
-                        SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,
-                    });
+                    .retain(|_, table| table.spans_device || *table.cost_to_go.bbox() == table_box);
             }
             #[cfg(feature = "router-profile")]
             profile::scan_overused_connections(
@@ -1734,7 +1601,7 @@ impl NRoute {
                 replanned_nets: replanned.len(),
                 rerouted_connections,
                 widened_nets: widened.len(),
-                device_sinks: device_sinks(&costs_to_go),
+                device_sinks: costs_to_go.values().map(NetTables::device_sinks).sum(),
                 overused_wires: negotiation.overused_wires(),
                 timing_refresh,
             };
@@ -1912,8 +1779,8 @@ mod tests {
         };
         let model = NRouteCostModel {
             rivals: RivalCosts::new(&state),
-            net_idx: NetId::from_raw(0),
-            bbox: &bbox,
+            net: NetId::from_raw(0),
+            bbox,
             weight: DelayWeight::of_criticality(criticality),
             growth: &growth,
         };

@@ -13,8 +13,7 @@ use crate::speculation::{interleaved_rounds, speculate_round};
 
 use super::{
     compute_route_nroute, default_pip_cost, plan_parents, tree_parent, Negotiation, NetMargins,
-    NetPlan, NetTables, RivalCosts, RouterError, SinkCostToGo, SinkOrder, SinkWeights,
-    NROUTE_COST_SCALE,
+    NetPlan, NetTables, RivalCosts, RouterError, SinkOrder, SinkWeights, NROUTE_COST_SCALE,
 };
 use crate::router::net::{net_tree, source_wire_const_value, RoutePlan, SinkRoute};
 
@@ -292,9 +291,8 @@ impl Prices<'_> {
 fn free_idle(mut tables: NetTables, kept: Option<&[SinkRoute]>) -> NetTables {
     let kept: Option<FxHashSet<WireId>> =
         kept.map(|kept| kept.iter().map(|route| route.sink_wire).collect());
-    tables.sinks.retain(|sink, table| match table {
-        SinkCostToGo::NetBox(_) => kept.as_ref().is_some_and(|kept| !kept.contains(sink)),
-        SinkCostToGo::Device(_) | SinkCostToGo::ConstantDevice => true,
+    tables.sinks.retain(|sink, table| {
+        table.spans_device || kept.as_ref().is_some_and(|kept| !kept.contains(sink))
     });
     tables.sinks.shrink_to_fit();
     tables

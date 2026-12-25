@@ -1003,7 +1003,6 @@ impl ReverseSearch<'_> {
     }
 
     /// Nodes the directing field has settled since it was made.
-    #[cfg(feature = "router-profile")]
     pub fn field_settles(&self) -> usize {
         self.potential
             .field
