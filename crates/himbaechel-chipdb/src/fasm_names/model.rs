@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use serde::Deserialize;
 
 use super::{Constant, Feature, LutOutput, PinDirection, PipKind};
 
@@ -59,7 +60,8 @@ pub struct Site {
     pub settings: Vec<Setting>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Lut {
     /// Unique within the site.
     pub name: String,

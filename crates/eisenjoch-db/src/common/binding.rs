@@ -1,8 +1,9 @@
-use std::fmt;
-
 /// Higher is harder to override. Ordered because nextpnr's placers compare strengths
 /// (`belStrength >= STRENGTH_STRONG`) to decide what may be ripped up.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, derive_more::Display,
+)]
+#[display(rename_all = "UPPERCASE")]
 #[repr(u8)]
 pub enum PlaceStrength {
     #[default]
@@ -44,19 +45,5 @@ impl PlaceStrength {
     #[inline]
     pub fn is_locked(self) -> bool {
         matches!(self, Self::Fixed | Self::Locked | Self::User)
-    }
-}
-
-impl fmt::Display for PlaceStrength {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::None => write!(f, "NONE"),
-            Self::Weak => write!(f, "WEAK"),
-            Self::Strong => write!(f, "STRONG"),
-            Self::Placer => write!(f, "PLACER"),
-            Self::Fixed => write!(f, "FIXED"),
-            Self::Locked => write!(f, "LOCKED"),
-            Self::User => write!(f, "USER"),
-        }
     }
 }

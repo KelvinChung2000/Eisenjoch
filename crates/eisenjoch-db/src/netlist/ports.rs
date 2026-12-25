@@ -1,4 +1,3 @@
-use crate::common::DelayT;
 use crate::common::IdString;
 
 use super::{CellId, NetId, PortType};
@@ -23,12 +22,12 @@ impl CellPin {
 
     #[inline]
     pub const fn is_valid(self) -> bool {
-        self.cell.is_some() && !self.port.is_empty()
+        self.is_connected()
     }
 
     #[inline]
     pub const fn is_connected(self) -> bool {
-        self.is_valid()
+        self.cell.is_some() && !self.port.is_empty()
     }
 }
 
@@ -37,7 +36,6 @@ pub struct PortData {
     pub(crate) port_type: PortType,
     pub(crate) net: Option<NetId>,
     pub(crate) user_idx: Option<u32>,
-    pub(crate) budget: DelayT,
 }
 
 impl PortData {
@@ -46,7 +44,6 @@ impl PortData {
             port_type,
             net: None,
             user_idx: None,
-            budget: 0,
         }
     }
 
@@ -68,25 +65,5 @@ impl PortData {
     #[inline]
     pub fn user_idx(&self) -> Option<u32> {
         self.user_idx
-    }
-
-    #[inline]
-    pub fn budget(&self) -> DelayT {
-        self.budget
-    }
-
-    #[inline]
-    pub(crate) fn set_net(&mut self, net: Option<NetId>) {
-        self.net = net;
-    }
-
-    #[inline]
-    pub(crate) fn set_user_idx(&mut self, user_idx: Option<u32>) {
-        self.user_idx = user_idx;
-    }
-
-    #[inline]
-    pub(crate) fn set_budget(&mut self, budget: DelayT) {
-        self.budget = budget;
     }
 }

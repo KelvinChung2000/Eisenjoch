@@ -1,11 +1,7 @@
 use crate::chipdb::{BelId, PipId, WireId};
-use crate::common::DelayT;
-use crate::common::{IdString, PlaceStrength};
+use crate::common::{DelayT, IdString, PlaceStrength};
 
-use super::{
-    CellId, CellInfo, CellPin, FlatIndex, NetId, NetInfo, PipMap, PortType, Property, RegionPlug,
-    TimingIndex,
-};
+use super::{CellId, CellInfo, CellPin, NetId, NetInfo, PipMap, PortType, Property, RegionPlug};
 
 pub struct CellEditor<'a> {
     cell: &'a mut CellInfo,
@@ -46,16 +42,9 @@ impl<'a> CellEditor<'a> {
         net: Option<NetId>,
         user_idx: Option<u32>,
     ) -> &mut Self {
-        if let Some(p) = self.cell.port_data_mut(port) {
-            p.set_net(net);
-            p.set_user_idx(user_idx);
-        }
-        self
-    }
-
-    pub fn set_port_budget(&mut self, port: IdString, budget: DelayT) -> &mut Self {
-        if let Some(p) = self.cell.port_data_mut(port) {
-            p.set_budget(budget);
+        if let Some(p) = self.cell.ports.get_mut(&port) {
+            p.net = net;
+            p.user_idx = user_idx;
         }
         self
     }
@@ -100,16 +89,6 @@ impl<'a> CellEditor<'a> {
         self
     }
 
-    pub fn set_flat_index(&mut self, idx: Option<FlatIndex>) -> &mut Self {
-        self.cell.flat_index = idx;
-        self
-    }
-
-    pub fn set_timing_index(&mut self, idx: Option<TimingIndex>) -> &mut Self {
-        self.cell.timing_index = idx;
-        self
-    }
-
     pub fn mark_dead(&mut self) -> &mut Self {
         self.cell.alive = false;
         self
@@ -125,11 +104,6 @@ impl<'a> NetEditor<'a> {
         Self { net }
     }
 
-    pub fn set_driver_raw(&mut self, driver: CellPin) -> &mut Self {
-        self.net.driver = driver;
-        self
-    }
-
     pub fn set_driver(&mut self, cell: CellId, port: IdString) -> &mut Self {
         self.net.driver = CellPin::new(cell, port);
         self
@@ -143,12 +117,6 @@ impl<'a> NetEditor<'a> {
     pub fn add_user(&mut self, cell: CellId, port: IdString) -> u32 {
         let idx = self.net.users.len() as u32;
         self.net.users.push(CellPin::new(cell, port));
-        idx
-    }
-
-    pub fn add_user_raw(&mut self, user: CellPin) -> u32 {
-        let idx = self.net.users.len() as u32;
-        self.net.users.push(user);
         idx
     }
 

@@ -2,7 +2,11 @@ use std::mem::offset_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eisenjoch_db::chipdb::*;
+use eisenjoch_db::chipdb::{
+    BelDataPod, BelExtraDataPod, ChipDb, ChipDbError, ChipExtraDataPod, FormatVersion, RelSlice,
+    TileTypePod,
+};
+use himbaechel_chipdb::chipdb::{ChipInfoPod, ChipInfoTailPod};
 use himbaechel_device::Device;
 use himbaechel_fixtures::source_first;
 use rstest::rstest;
@@ -29,13 +33,14 @@ fn xilinx_constids_match_upstream() {
 }
 
 fn read_i32(bytes: &[u8], at: usize) -> i32 {
-    i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    let word = bytes[at..].first_chunk().expect("the file holds a word");
+    i32::from_le_bytes(*word)
 }
 
 fn target(bytes: &[u8], pointer: usize) -> usize {
     pointer
         .checked_add_signed(read_i32(bytes, pointer) as isize)
-        .unwrap()
+        .expect("a relative pointer stays in the file")
 }
 
 /// The position of the FABulous chip extra data of a version 6 file.

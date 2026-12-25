@@ -1,7 +1,4 @@
-use derive_more::Display;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Display)]
-#[display(rename_all = "UPPERCASE")]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
 pub enum PortType {
     #[default]

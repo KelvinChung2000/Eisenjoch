@@ -121,7 +121,7 @@ fn a_fabric_joins_bel_pins_to_wires() {
         .pins
         .get()
         .iter()
-        .map(|pin| (db.constid_str(pin.name()), pin.wire(), pin.dir()))
+        .map(|pin| (db.constid_str(pin.name), pin.wire, pin.dir))
         .collect();
     assert_eq!(pins, [(Some("I"), 0, 0), (Some("O"), 1, 1)]);
 
@@ -130,7 +130,7 @@ fn a_fabric_joins_bel_pins_to_wires() {
         .bel_pins
         .get()
         .iter()
-        .map(|pin| (pin.bel(), db.constid_str(pin.pin())))
+        .map(|pin| (pin.bel, db.constid_str(pin.pin)))
         .collect();
     assert_eq!(refs, [(0, Some("O"))]);
 }

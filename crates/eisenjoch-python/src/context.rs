@@ -5,8 +5,8 @@ use pyo3::exceptions::{PyFileNotFoundError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use ::eisenjoch::checkpoint;
-use ::eisenjoch::chipdb::ChipDb;
-use ::eisenjoch::common::DelayT;
+use ::eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
+use ::eisenjoch::common::{DelayT, PlaceStrength};
 use ::eisenjoch::context::Context;
 use ::eisenjoch::flow::{self, FlowError};
 use ::eisenjoch::frontend::parse_json;
@@ -27,13 +27,15 @@ use ::eisenjoch::placer::{
 use ::eisenjoch::router::native::{NativeRouter2, NativeRouter2Cfg};
 use ::eisenjoch::router::nroute::{NRoute, NRouteCfg, TimingDrivenCfg};
 use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
-use ::eisenjoch::router::RouterKind;
+use ::eisenjoch::router::tie_off;
+use ::eisenjoch::router::{route, RouterKind};
 use ::eisenjoch::sta::{
     routed_back_annotation, ClockSkewTable, CritNorm, Criticality, InterconnectModel,
     InterconnectStage, PlacedEstimate, RustSta, StaSession, StaSessionError,
     NOTIONAL_CLASSLESS_PIPS,
 };
 use rustc_hash::FxHashMap;
+use std::fmt::Display;
 use std::path::Path;
 
 use crate::reports::{PyBackAnnotation, PyFasmFeature, PyTimingReport, PyUtilizationReport};
@@ -44,14 +46,38 @@ pub struct PyContext {
     ctx: Context,
 }
 
+fn value_error(error: impl Display) -> PyErr {
+    PyValueError::new_err(error.to_string())
+}
+
+fn runtime_error(error: impl Display) -> PyErr {
+    PyRuntimeError::new_err(error.to_string())
+}
+
+/// A RuntimeError that says what went wrong, then why.
+fn failure<E: Display>(what: &str) -> impl Fn(E) -> PyErr + '_ {
+    move |error| PyRuntimeError::new_err(format!("{what}: {error}"))
+}
+
 fn parse_choice<T>(field: &str, value: &str) -> PyResult<T>
 where
     T: std::str::FromStr + strum::VariantNames,
 {
-    value.parse().map_err(|_| {
+    value.parse().ok().ok_or_else(|| {
         PyValueError::new_err(format!(
             "{field} {value:?} is not one of {}",
             T::VARIANTS.join(", ")
+        ))
+    })
+}
+
+fn choose<T: Copy>(field: &str, name: &str, choices: &[(&str, T)]) -> PyResult<T> {
+    let found = choices.iter().find(|(choice, _)| *choice == name);
+    found.map(|&(_, value)| value).ok_or_else(|| {
+        let names: Vec<_> = choices.iter().map(|&(choice, _)| choice).collect();
+        PyValueError::new_err(format!(
+            "Unknown {field}: {name}. Available: {}",
+            names.join(", ")
         ))
     })
 }
@@ -72,11 +98,10 @@ struct PlaceOptions {
 #[pymethods]
 impl PyContext {
     /// Create a new context from the `.bin` chip database at `chipdb`.
+    /// `device` is not yet implemented.
     ///
-    /// Args:
-    ///     device: Device name (not yet implemented).
-    ///     constids: `constids.inc` the chipdb was built with, when not the compiled-in one.
-    ///     package: Package whose bonded pads IO may use, e.g. `ffg1156`; all pads when omitted.
+    /// `constids` is the `constids.inc` the chipdb was built with, when not the compiled-in one.
+    /// `package` names the package whose bonded pads IO may use, e.g. `ffg1156`; all pads when omitted.
     #[new]
     #[pyo3(signature = (*, chipdb=None, device=None, constids=None, package=None))]
     fn new(
@@ -85,9 +110,9 @@ impl PyContext {
         constids: Option<&str>,
         package: Option<&str>,
     ) -> PyResult<Self> {
-        let chipdb_path = match (chipdb, device) {
-            (Some(path), _) => path.to_owned(),
-            (None, Some(_dev)) => {
+        let path = Path::new(match (chipdb, device) {
+            (Some(path), _) => path,
+            (None, Some(_)) => {
                 return Err(PyValueError::new_err(
                     "Device name lookup not yet implemented, use chipdb= parameter",
                 ));
@@ -97,26 +122,21 @@ impl PyContext {
                     "Either chipdb or device must be specified",
                 ));
             }
-        };
-
+        });
         let db = match constids {
-            Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|e| {
-                    PyFileNotFoundError::new_err(format!("Failed to read constids {path}: {e}"))
+            Some(constids) => {
+                let text = std::fs::read_to_string(constids).map_err(|e| {
+                    PyFileNotFoundError::new_err(format!("Failed to read constids {constids}: {e}"))
                 })?;
-                ChipDb::load_with_known_constids(
-                    Path::new(&chipdb_path),
-                    &::eisenjoch::chipdb::parse_constids_inc(&text),
-                )
+                ChipDb::load_with_known_constids(path, &parse_constids_inc(&text))
             }
-            None => ChipDb::load(Path::new(&chipdb_path)),
+            None => ChipDb::load(path),
         }
         .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to load chipdb: {e}")))?;
 
         let mut ctx = Context::new(db);
         if let Some(package) = package {
-            ctx.set_package(package)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            ctx.set_package(package).map_err(value_error)?;
         }
         Ok(Self { ctx })
     }
@@ -125,9 +145,8 @@ impl PyContext {
     fn load_design(&mut self, path: &str) -> PyResult<()> {
         let json_str = std::fs::read_to_string(path)
             .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to read {path}: {e}")))?;
-        let design = parse_json(&json_str, &self.ctx.id_pool)
-            .map_err(|e| PyRuntimeError::new_err(format!("Failed to parse JSON: {e}")))?;
-        self.ctx.design = design;
+        self.ctx.design =
+            parse_json(&json_str, &self.ctx.id_pool).map_err(failure("Failed to parse JSON"))?;
         Ok(())
     }
 
@@ -149,53 +168,49 @@ impl PyContext {
             .transpose()?;
         let options = ::eisenjoch::packer::PackOptions { min_ii };
         ::eisenjoch::packer::pack_default_with(&mut self.ctx, &options)
-            .map_err(|e| PyRuntimeError::new_err(format!("Packer error: {e}")))
+            .map_err(failure("Packer error"))
     }
 
     /// Add a region of [x0, y0, x1, y1] tile rectangles and return its index.
-    fn add_region(&mut self, name: &str, rects: Vec<[i32; 4]>) -> PyResult<u32> {
-        let id = self.ctx.id_pool.intern(name);
-        let idx = self.ctx.design.add_region(id);
-        let region = self.ctx.design.region_mut(idx);
-        for r in rects {
-            region.rects.push(Rect::new(r[0], r[1], r[2], r[3]));
-        }
-        Ok(idx)
+    fn add_region(&mut self, name: &str, rects: Vec<[i32; 4]>) -> u32 {
+        let idx = self.ctx.design.add_region(self.ctx.id_pool.intern(name));
+        let rects = rects.into_iter();
+        self.ctx.design.region_mut(idx).rects = rects
+            .map(|[x0, y0, x1, y1]| Rect::new(x0, y0, x1, y1))
+            .collect();
+        idx
     }
 
     /// Constrain a cell to a region index returned by add_region.
     fn constrain_cell_to_region(&mut self, cell: &str, region: u32) -> PyResult<()> {
-        let cell_id = self.ctx.id_pool.intern(cell);
         let cell_idx = self
             .ctx
             .design
-            .cell_by_name(cell_id)
+            .cell_by_name(self.ctx.id_pool.intern(cell))
             .ok_or_else(|| PyValueError::new_err(format!("Cell not found: {cell}")))?;
         self.ctx.design.cell_edit(cell_idx).set_region(Some(region));
         Ok(())
     }
 
     fn constrain_cells_to_region(&mut self, cells: Vec<String>, region: u32) -> PyResult<()> {
-        for cell in &cells {
-            self.constrain_cell_to_region(cell, region)?;
-        }
-        Ok(())
+        cells
+            .into_iter()
+            .try_for_each(|cell| self.constrain_cell_to_region(&cell, region))
     }
 
     /// Save a checkpoint of current placement/routing state.
     fn save_checkpoint(&self, path: &str) -> PyResult<()> {
-        checkpoint::save(&self.ctx, Path::new(path))
-            .map_err(|e| PyRuntimeError::new_err(format!("Save checkpoint error: {e}")))
+        checkpoint::save(&self.ctx, Path::new(path)).map_err(failure("Save checkpoint error"))
     }
 
     /// Load a checkpoint. Restored cells are Fixed, so later place()/route() calls
     /// only handle new or changed cells and nets.
     fn load_checkpoint(&mut self, path: &str) -> PyResult<()> {
         let cp = checkpoint::Checkpoint::load_from_file(Path::new(path))
-            .map_err(|e| PyRuntimeError::new_err(format!("Load checkpoint error: {e}")))?;
+            .map_err(failure("Load checkpoint error"))?;
         checkpoint::restore(&mut self.ctx, &cp)
-            .map_err(|e| PyRuntimeError::new_err(format!("Restore error: {e}")))?;
-        Ok(())
+            .map(|_| ())
+            .map_err(failure("Restore error"))
     }
 
     /// Place cells of `cell_type` on BELs of `bel_type`, for netlists whose cell types
@@ -206,27 +221,18 @@ impl PyContext {
 
     /// Lock a cell before placement to BEL `bel_name` (e.g. "IO0", "L0_LUT") of tile (x, y).
     fn place_cell(&mut self, cell: &str, x: i32, y: i32, bel_name: &str) -> PyResult<()> {
-        use ::eisenjoch::chipdb::BelId;
-        use ::eisenjoch::common::PlaceStrength;
-
-        let cell_id = self.ctx.id_pool.intern(cell);
         let cell_idx = self
             .ctx
             .design
-            .cell_by_name(cell_id)
+            .cell_by_name(self.ctx.id_pool.intern(cell))
             .ok_or_else(|| PyValueError::new_err(format!("Cell '{cell}' not found")))?;
 
-        let tile = self.ctx.chipdb().tile_by_xy(x, y);
         let chipdb = self.ctx.chipdb();
-        let tt = chipdb.tile_type(tile);
-        let bel_idx = tt
-            .bels
-            .get()
+        let tile = chipdb.tile_by_xy(x, y);
+        let bels = chipdb.tile_type(tile).bels.get();
+        let bel_idx = bels
             .iter()
-            .position(|b| {
-                let n: i32 = unsafe { ::eisenjoch::read_packed!(*b, name) };
-                chipdb.constid_str(n) == Some(bel_name)
-            })
+            .position(|bel| chipdb.constid_str(bel.name) == Some(bel_name))
             .ok_or_else(|| {
                 PyValueError::new_err(format!("BEL '{bel_name}' not found in tile ({x}, {y})"))
             })?;
@@ -266,7 +272,7 @@ impl PyContext {
                 };
                 PlacerHeap
                     .place(&mut self.ctx, &cfg)
-                    .map_err(|e| PyRuntimeError::new_err(format!("HeAP placer error: {e}")))
+                    .map_err(failure("HeAP placer error"))
             }
             PlacerKind::Sa => {
                 let cfg = PlacerSaCfg {
@@ -276,7 +282,7 @@ impl PyContext {
                 };
                 PlacerSa
                     .place(&mut self.ctx, &cfg)
-                    .map_err(|e| PyRuntimeError::new_err(format!("SA placer error: {e}")))
+                    .map_err(failure("SA placer error"))
             }
             PlacerKind::OptTrans => {
                 let init_strategy = parse_choice::<InitStrategy>("init_strategy", &init_strategy)?;
@@ -290,25 +296,25 @@ impl PyContext {
                     ..OptTransPlacerCfg::default()
                 };
                 if cfg.timing_weight > 0.0 {
-                    cfg.timing_criticality = ideal_net_criticality(&self.ctx).map_err(sta_error)?;
+                    cfg.timing_criticality =
+                        ideal_net_criticality(&self.ctx).map_err(failure(STA_FAILURE))?;
                 }
                 if let Some(iters) = max_iters {
                     cfg.max_outer_iters = iters;
                 }
                 PlacerOptTrans
                     .place(&mut self.ctx, &cfg)
-                    .map_err(|e| PyRuntimeError::new_err(format!("OptTrans placer error: {e}")))
+                    .map_err(failure("OptTrans placer error"))
             }
             PlacerKind::LandUse => {
-                let estimate = match timing_criticality.as_str() {
-                    "ideal" => CriticalityEstimate::Ideal,
-                    "zone_placed" => CriticalityEstimate::ZonePlaced,
-                    other => {
-                        return Err(PyValueError::new_err(format!(
-                            "Unknown timing_criticality: {other}. Available: ideal, zone_placed"
-                        )))
-                    }
-                };
+                let estimate = choose(
+                    "timing_criticality",
+                    &timing_criticality,
+                    &[
+                        ("ideal", CriticalityEstimate::Ideal),
+                        ("zone_placed", CriticalityEstimate::ZonePlaced),
+                    ],
+                )?;
                 let cfg = LandUseCfg {
                     seed,
                     legalization: parse_choice::<LegalizerKind>("legalization", &legalization)?,
@@ -318,7 +324,7 @@ impl PyContext {
                 };
                 PlacerLandUse
                     .place(&mut self.ctx, &cfg)
-                    .map_err(|e| PyRuntimeError::new_err(format!("Land-use placer error: {e}")))
+                    .map_err(failure("Land-use placer error"))
             }
             PlacerKind::Electro => {
                 let mut cfg = ElectroPlaceCfg {
@@ -330,18 +336,16 @@ impl PyContext {
                 }
                 PlacerElectro
                     .place(&mut self.ctx, &cfg)
-                    .map_err(|e| PyRuntimeError::new_err(format!("ElectroPlace error: {e}")))
+                    .map_err(failure("ElectroPlace error"))
             }
         }
     }
 
     /// Run placer1 refinement on a legal placement; raises RuntimeError if it fails or leaves it illegal.
-    ///
-    /// Args:
-    ///     timing_driven: Weight moves by RustSTA criticality on placed-wire estimates.
-    ///     crit_norm: "required_time" (1 - s/D_req) or "wns_relaxed" (required times shifted by a failing WNS).
-    ///     delay_model: "exact_search" (pip-graph shortest path) or "predicted" (Manhattan, as upstream).
-    ///     tail_gain: Stop once the accept rate collapses and an iteration gains under this wirelength fraction; None keeps upstream's rule.
+    /// `timing_driven` weights moves by RustSTA criticality on placed-wire estimates.
+    /// `crit_norm`: "required_time" (1 - s/D_req) or "wns_relaxed" (required times shifted by a failing WNS).
+    /// `delay_model`: "exact_search" (pip-graph shortest path) or "predicted" (Manhattan, as upstream).
+    /// `tail_gain`: stop once the accept rate collapses and an iteration gains under this wirelength fraction; None keeps upstream's rule.
     #[pyo3(signature = (*, timing_driven, crit_norm, delay_model, tail_gain=None))]
     fn refine(
         &mut self,
@@ -355,24 +359,22 @@ impl PyContext {
                 "tail_gain {gain} is outside [0, 1). Pass a wirelength fraction such as 0.0005, or None for upstream's stop rule."
             )));
         }
-        let delays = match delay_model {
-            "exact_search" => RefineDelays::ExactSearch,
-            "predicted" => RefineDelays::Predicted,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "Unknown delay_model: {other}. Available: exact_search, predicted"
-                )))
-            }
-        };
-        let crit_norm = match crit_norm {
-            "required_time" => CritNorm::RequiredTime,
-            "wns_relaxed" => CritNorm::WnsRelaxed,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "Unknown crit_norm: {other}. Available: required_time, wns_relaxed"
-                )))
-            }
-        };
+        let delays = choose(
+            "delay_model",
+            delay_model,
+            &[
+                ("exact_search", RefineDelays::ExactSearch),
+                ("predicted", RefineDelays::Predicted),
+            ],
+        )?;
+        let crit_norm = choose(
+            "crit_norm",
+            crit_norm,
+            &[
+                ("required_time", CritNorm::RequiredTime),
+                ("wns_relaxed", CritNorm::WnsRelaxed),
+            ],
+        )?;
         let cfg = RefineCfg {
             timing_driven,
             crit_norm,
@@ -382,7 +384,7 @@ impl PyContext {
         };
         refine_placement(&mut self.ctx, &cfg)
             .and_then(|_| PlacerPipeline::validate(&self.ctx))
-            .map_err(|e| PyRuntimeError::new_err(format!("Refine placer error: {e}")))
+            .map_err(failure("Refine placer error"))
     }
 
     /// Fix setup violations with moves and replicas, then large hold violations with LUT1 buffers.
@@ -392,22 +394,19 @@ impl PyContext {
     fn phys_opt(&mut self) -> PyResult<String> {
         flow::phys_opt(&mut self.ctx)
             .map(|stats| stats.to_string())
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+            .map_err(runtime_error)
     }
 
-    /// Route every unrouted connection, keeping the routes that exist. A failure leaves the
-    /// routes as they were.
+    /// Route every unrouted connection with router "nroute", "raster", "corridor" or "native-router2". A failure leaves the routes as they were.
     ///
-    /// Args:
-    ///     router: Router name ("nroute", "raster", "corridor", or "native-router2").
-    ///     bb_margin: Bounding box margin in tiles for A* pruning. Default 3.
-    ///     max_iterations: Max routing iterations. nRoute default 50.
-    ///     skip_unplaced: If true, skip nets whose driver cell is not placed. Default false.
-    ///     timing_driven: Weight each connection's delay by its STA criticality (nroute only). Default false.
-    ///     native_binary: Path to Python-enabled nextpnr-generic for native-router2.
-    ///     seed: Native router2 seed.
+    /// `bb_margin` bounds A* in tiles, default 3; `max_iterations` defaults to 50 for nroute. `skip_unplaced` skips nets with an unplaced driver.
+    /// `timing_driven` weights each connection's delay by its STA criticality (nroute only).
+    /// `native_binary` is the Python-enabled nextpnr-generic that native-router2 runs, and `seed` its seed.
     #[pyo3(signature = (*, router="nroute", bb_margin=None, max_iterations=None, skip_unplaced=false, timing_driven=false, native_binary=None, seed=1))]
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a Python keyword argument"
+    )]
     fn route(
         &mut self,
         router: &str,
@@ -426,8 +425,7 @@ impl PyContext {
             )));
         }
         ::eisenjoch::context::fixup_lut_pairs(&mut self.ctx);
-        use ::eisenjoch::router::route;
-
+        let nets = routable_nets(&self.ctx, skip_unplaced);
         match router {
             RouterKind::NativeRouter2 => {
                 let binary = native_binary.ok_or_else(|| {
@@ -442,9 +440,8 @@ impl PyContext {
                     binary: binary.into(),
                     seed,
                 };
-                let nets = routable_nets(&self.ctx, skip_unplaced);
                 route(&mut self.ctx, &NativeRouter2, &cfg, &nets)
-                    .map_err(|e| PyRuntimeError::new_err(format!("Native router2 error: {e}")))
+                    .map_err(failure("Native router2 error"))
             }
             RouterKind::NRoute => {
                 let mut cfg = NRouteCfg {
@@ -457,32 +454,26 @@ impl PyContext {
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
-                let nets = routable_nets(&self.ctx, skip_unplaced);
-                route(&mut self.ctx, &NRoute, &cfg, &nets)
-                    .map_err(|e| PyRuntimeError::new_err(format!("nRoute error: {e}")))
+                route(&mut self.ctx, &NRoute, &cfg, &nets).map_err(failure("nRoute error"))
             }
-            RouterKind::Raster => {
-                let mut cfg = RasterRouterCfg::default();
-                if let Some(iters) = max_iterations {
-                    cfg.max_iterations = iters;
-                }
-                cfg.verbose = true;
-                let nets = routable_nets(&self.ctx, skip_unplaced);
-                route(&mut self.ctx, &RasterRouter, &cfg, &nets)
-                    .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {e}")))
-            }
-            RouterKind::Corridor => {
-                let mut cfg = RasterRouterCfg {
-                    use_corridor: true,
-                    max_iterations: 1,
-                    ..RasterRouterCfg::default()
+            RouterKind::Raster | RouterKind::Corridor => {
+                let mut cfg = if router == RouterKind::Corridor {
+                    RasterRouterCfg {
+                        use_corridor: true,
+                        max_iterations: 1,
+                        ..RasterRouterCfg::default()
+                    }
+                } else {
+                    RasterRouterCfg {
+                        verbose: true,
+                        ..RasterRouterCfg::default()
+                    }
                 };
                 if let Some(iters) = max_iterations {
                     cfg.max_iterations = iters;
                 }
-                let nets = routable_nets(&self.ctx, skip_unplaced);
                 route(&mut self.ctx, &RasterRouter, &cfg, &nets)
-                    .map_err(|e| PyRuntimeError::new_err(format!("RasterRouter error: {e}")))
+                    .map_err(failure("RasterRouter error"))
             }
         }
     }
@@ -520,8 +511,8 @@ impl PyContext {
     #[pyo3(signature = (*, freq_mhz))]
     fn constrain_clocks(&mut self, freq_mhz: f64) -> PyResult<Vec<String>> {
         flow::constrain_clocks(&mut self.ctx, freq_mhz).map_err(|e| match e {
-            FlowError::Timing(e) => sta_error(e),
-            e => PyValueError::new_err(e.to_string()),
+            FlowError::Timing(e) => failure(STA_FAILURE)(e),
+            e => value_error(e),
         })
     }
 
@@ -531,9 +522,8 @@ impl PyContext {
     /// lacks. Commands before the failing one stay applied.
     #[pyo3(signature = (*, pcf))]
     fn apply_pcf(&mut self, pcf: &str) -> PyResult<Vec<String>> {
-        let commands = pcf::parse(pcf).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let applied = pcf::apply(&mut self.ctx, &commands)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let commands = pcf::parse(pcf).map_err(value_error)?;
+        let applied = pcf::apply(&mut self.ctx, &commands).map_err(value_error)?;
         Ok(applied.iter().map(ToString::to_string).collect())
     }
 
@@ -545,7 +535,7 @@ impl PyContext {
     fn set_clock_skew(&mut self, table: &str) -> PyResult<()> {
         ClockSkewTable::from_json(table)
             .and_then(|table| self.ctx.set_clock_skew(table))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(value_error)
     }
 
     /// Append SDC commands (times in ns) and check them against the current netlist.
@@ -569,27 +559,21 @@ impl PyContext {
     ///     paths_per_domain: Worst paths kept per clock domain pair. Default 1.
     #[pyo3(signature = (*, stage, paths_per_domain=1))]
     fn timing_report(&self, stage: &str, paths_per_domain: usize) -> PyResult<PyTimingReport> {
-        let stage = match stage {
-            "placed" => InterconnectStage::Placed,
-            "routed" => InterconnectStage::Routed,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "Unknown timing stage: {other}. Available: placed, routed"
-                )))
-            }
-        };
-        let model = InterconnectModel::new(
-            &self.ctx,
-            NOTIONAL_CLASSLESS_PIPS,
-            PlacedEstimate::ExactSearch,
-        )
-        .map_err(|e| sta_error(StaSessionError::from(e)))?;
+        let stage = choose(
+            "timing stage",
+            stage,
+            &[
+                ("placed", InterconnectStage::Placed),
+                ("routed", InterconnectStage::Routed),
+            ],
+        )?;
+        let model = interconnect_model(&self.ctx).map_err(failure(STA_FAILURE))?;
         let session = StaSession::build(&self.ctx, model, stage)
             .and_then(|session| session.with_clock_skew(&self.ctx))
-            .map_err(sta_error)?;
+            .map_err(failure(STA_FAILURE))?;
         let report = session
             .report(&self.ctx, paths_per_domain)
-            .map_err(sta_error)?;
+            .map_err(failure(STA_FAILURE))?;
         Ok(PyTimingReport {
             fmax_mhz: report.fmax_mhz(),
             wns_ns: report.wns_ns(),
@@ -612,23 +596,18 @@ impl PyContext {
     /// Routed cell and interconnect delays in ps, for writing an SDF file.
     ///
     /// Raises RuntimeError when a net is not fully routed or the chipdb has no speed grade.
-    fn routed_back_annotation(&self) -> PyResult<PyBackAnnotation> {
-        let model = InterconnectModel::new(
-            &self.ctx,
-            NOTIONAL_CLASSLESS_PIPS,
-            PlacedEstimate::ExactSearch,
-        )
-        .map_err(|e| sta_error(StaSessionError::from(e)))?;
+    fn routed_back_annotation(&self, py: Python<'_>) -> PyResult<PyBackAnnotation> {
+        let model = interconnect_model(&self.ctx).map_err(failure(STA_FAILURE))?;
         routed_back_annotation(&self.ctx, &model)
-            .map(PyBackAnnotation::from)
-            .map_err(sta_error)
+            .map(|annotation| PyBackAnnotation::new(py, annotation))
+            .map_err(failure(STA_FAILURE))
     }
 
     /// Raise RuntimeError when the chip database has no FASM names, which `fasm_text` needs.
     fn require_fasm_names(&self) -> PyResult<()> {
         fasm::fasm_section(&self.ctx)
             .map(|_| ())
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+            .map_err(runtime_error)
     }
 
     /// FASM features of the routed design, named by the FASM section of the chip database.
@@ -638,14 +617,14 @@ impl PyContext {
     fn fasm_features(&self) -> PyResult<Vec<PyFasmFeature>> {
         fasm::fasm_features(&self.ctx)
             .map(|features| features.into_iter().map(PyFasmFeature::from).collect())
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+            .map_err(runtime_error)
     }
 
     /// The routed design as FASM text, one feature per line.
     ///
     /// Raises RuntimeError for the same reasons as `fasm_features`.
     fn fasm_text(&self) -> PyResult<String> {
-        fasm::fasm_text(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        fasm::fasm_text(&self.ctx).map_err(runtime_error)
     }
 
     /// `fasm_text` with the producer, part and design, the site of each cell and the net of each
@@ -655,8 +634,7 @@ impl PyContext {
     /// reasons as `fasm_features`, or when the part is not clear or a cell has no site.
     #[pyo3(signature = (part = None))]
     fn annotated_fasm_text(&self, part: Option<&str>) -> PyResult<String> {
-        fasm::annotated_fasm_text(&self.ctx, part)
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        fasm::annotated_fasm_text(&self.ctx, part).map_err(runtime_error)
     }
 
     /// The part of the chip database that `part` names, or its only part.
@@ -665,8 +643,7 @@ impl PyContext {
     /// and `part` is None.
     #[pyo3(signature = (part = None))]
     fn fasm_part(&self, part: Option<&str>) -> PyResult<&str> {
-        fasm::design_part(&self.ctx, part)
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        fasm::design_part(&self.ctx, part).map_err(runtime_error)
     }
 
     /// Route constant net `net` onto one of `wires` (named `tile/wire`) through free wires.
@@ -675,7 +652,7 @@ impl PyContext {
     /// unknown net or wire name, RuntimeError when `net` is not constant or no free chain
     /// from a constant wire reaches any of `wires`.
     #[pyo3(signature = (net, *, wires))]
-    fn tie_off(&mut self, net: &str, wires: Vec<String>) -> PyResult<String> {
+    fn tie_off(&mut self, net: &str, mut wires: Vec<String>) -> PyResult<String> {
         let net_id = self
             .ctx
             .design
@@ -686,14 +663,14 @@ impl PyContext {
             .iter()
             .map(|name| chipdb.wire_by_name(name))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let tied = ::eisenjoch::router::tie_off::tie_off(&mut self.ctx, net_id, &candidates)
-            .map_err(|error| PyRuntimeError::new_err(format!("Tie-off of {net}: {error}")))?;
+            .map_err(value_error)?;
+        let tied = tie_off::tie_off(&mut self.ctx, net_id, &candidates)
+            .map_err(failure(&format!("Tie-off of {net}")))?;
         let index = candidates
             .iter()
             .position(|&wire| wire == tied)
             .expect("tie_off returns one of its candidates");
-        Ok(wires[index].clone())
+        Ok(wires.swap_remove(index))
     }
 
     /// Set each of `features` on BEL `bel` (named `tile/bel`) through a placeholder cell of its type.
@@ -701,25 +678,21 @@ impl PyContext {
     /// Returns False, adding nothing, when a cell already holds `bel`. Raises ValueError for an
     /// unknown BEL name.
     #[pyo3(signature = (bel, *, features))]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "PyO3 extracts a list by value"
+    )]
     fn configure_unused_bel(&mut self, bel: &str, features: Vec<String>) -> PyResult<bool> {
-        let bel_id = self
-            .ctx
-            .chipdb()
-            .bel_by_name(bel)
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let bel_id = self.ctx.chipdb().bel_by_name(bel).map_err(value_error)?;
         let features: Vec<&str> = features.iter().map(String::as_str).collect();
-        Ok(
-            ::eisenjoch::router::tie_off::configure_unused_bel(&mut self.ctx, bel_id, &features)
-                .is_some(),
-        )
+        Ok(tie_off::configure_unused_bel(&mut self.ctx, bel_id, &features).is_some())
     }
 
     /// The routed design as nextpnr `write_json` text, with NEXTPNR_BEL on cells and ROUTING on nets.
     ///
     /// Raises RuntimeError when a property is an integer wider than 32 bits.
     fn routed_json(&self) -> PyResult<String> {
-        let json =
-            routed_json(&self.ctx).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        let json = routed_json(&self.ctx).map_err(runtime_error)?;
         Ok(serde_json::to_string_pretty(&json).expect("a JSON value serialises"))
     }
 
@@ -889,13 +862,15 @@ fn is_routable_endpoint(ctx: &Context, cell_idx: CellId) -> bool {
     !name.starts_with("$io$") && !name.starts_with("$PACKER_")
 }
 
-fn sta_error(error: StaSessionError) -> PyErr {
-    PyRuntimeError::new_err(format!("Timing analysis error: {error}"))
+const STA_FAILURE: &str = "Timing analysis error";
+
+fn interconnect_model(ctx: &Context) -> Result<InterconnectModel, StaSessionError> {
+    InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
+        .map_err(StaSessionError::from)
 }
 
 fn ideal_net_criticality(ctx: &Context) -> Result<FxHashMap<NetId, f32>, StaSessionError> {
-    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)?;
-    let session = StaSession::build_ideal(ctx, model)?;
+    let session = StaSession::build_ideal(ctx, interconnect_model(ctx)?)?;
     ctx.design
         .iter_alive_nets()
         .map(|(net, _)| {

@@ -58,21 +58,21 @@ impl PackingRule {
     pub fn from_pod(pod: &crate::chipdb::PackingRulePod, ctx: &Context) -> Self {
         let chipdb = ctx.chipdb();
         let intern = |id: i32| intern_constid(chipdb, ctx, id);
-        let flag = pod.flag();
+        let flag = pod.flag;
 
         Self {
             driver: CellTypePort {
-                cell_type: intern(pod.driver.cell_type()),
-                port: intern(pod.driver.port()),
+                cell_type: intern(pod.driver.cell_type),
+                port: intern(pod.driver.port),
             },
             user: CellTypePort {
-                cell_type: intern(pod.user.cell_type()),
-                port: intern(pod.user.port()),
+                cell_type: intern(pod.user.cell_type),
+                port: intern(pod.user.port),
             },
-            rel_x: pod.rel_x(),
-            rel_y: pod.rel_y(),
-            rel_z: pod.rel_z(),
-            base_z: pod.base_z(),
+            rel_x: pod.rel_x,
+            rel_y: pod.rel_y,
+            rel_z: pod.rel_z,
+            base_z: pod.base_z,
             is_base_rule: (flag & crate::chipdb::PackingRulePod::FLAG_BASE_RULE) != 0,
             is_absolute: (flag & crate::chipdb::PackingRulePod::FLAG_ABS_RULE) != 0,
         }

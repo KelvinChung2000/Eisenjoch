@@ -3,7 +3,7 @@
 use pyo3::prelude::*;
 
 use ::eisenjoch::common::{ClockEdge, DelayT};
-use ::eisenjoch::sta::{BackAnnotation, DelayBounds};
+use ::eisenjoch::sta::{BackAnnotation, InterconnectDelay, IopathDelay, TimingCheck};
 use fasm::SetFeature;
 
 /// Setup and hold summary over all clock domain pairs; `str()` gives the per-pair report.
@@ -143,11 +143,21 @@ impl From<SetFeature> for PyFasmFeature {
     }
 }
 
-fn record<T>(py: Python<'_>, value: T) -> Py<T>
+fn record<T>(py: Python<'_>, value: impl Into<T>) -> Py<T>
 where
     T: pyo3::PyClass + Into<PyClassInitializer<T>>,
 {
-    Py::new(py, value).expect("allocating a frozen record cannot fail")
+    Py::new(py, value.into()).expect("allocating a frozen record cannot fail")
+}
+
+fn records<S, T>(py: Python<'_>, sources: Vec<S>) -> Vec<Py<T>>
+where
+    T: pyo3::PyClass + Into<PyClassInitializer<T>> + From<S>,
+{
+    sources
+        .into_iter()
+        .map(|source| record(py, source))
+        .collect()
 }
 
 fn sdf_edge(edge: ClockEdge) -> &'static str {
@@ -157,78 +167,56 @@ fn sdf_edge(edge: ClockEdge) -> &'static str {
     }
 }
 
-impl From<BackAnnotation> for PyBackAnnotation {
-    fn from(annotation: BackAnnotation) -> Self {
-        Python::attach(|py| {
-            let bounds = |delay: DelayBounds| (delay.early_ps, delay.late_ps);
-            Self {
-                design: annotation.design,
-                cells: annotation
-                    .cells
-                    .into_iter()
-                    .map(|cell| {
-                        record(
-                            py,
-                            PyCellDelays {
-                                instance: cell.instance,
-                                cell_type: cell.cell_type,
-                                iopaths: cell
-                                    .iopaths
-                                    .into_iter()
-                                    .map(|arc| {
-                                        let (early_ps, late_ps) = bounds(arc.delay);
-                                        record(
-                                            py,
-                                            PyIopathDelay {
-                                                from_port: arc.from,
-                                                to_port: arc.to,
-                                                launch_edge: arc.launch_edge.map(sdf_edge),
-                                                early_ps,
-                                                late_ps,
-                                            },
-                                        )
-                                    })
-                                    .collect(),
-                                checks: cell
-                                    .checks
-                                    .into_iter()
-                                    .map(|check| {
-                                        record(
-                                            py,
-                                            PyTimingCheck {
-                                                data_port: check.data,
-                                                clock_port: check.clock,
-                                                clock_edge: sdf_edge(check.edge),
-                                                setup_ps: check.setup_ps,
-                                                hold_ps: check.hold_ps,
-                                            },
-                                        )
-                                    })
-                                    .collect(),
-                            },
-                        )
-                    })
-                    .collect(),
-                interconnects: annotation
-                    .interconnects
-                    .into_iter()
-                    .map(|net| {
-                        let (early_ps, late_ps) = bounds(net.delay);
-                        record(
-                            py,
-                            PyInterconnectDelay {
-                                source_instance: net.source.instance,
-                                source_port: net.source.port,
-                                load_instance: net.load.instance,
-                                load_port: net.load.port,
-                                early_ps,
-                                late_ps,
-                            },
-                        )
-                    })
-                    .collect(),
-            }
-        })
+impl From<IopathDelay> for PyIopathDelay {
+    fn from(arc: IopathDelay) -> Self {
+        Self {
+            from_port: arc.from,
+            to_port: arc.to,
+            launch_edge: arc.launch_edge.map(sdf_edge),
+            early_ps: arc.delay.early_ps,
+            late_ps: arc.delay.late_ps,
+        }
+    }
+}
+
+impl From<TimingCheck> for PyTimingCheck {
+    fn from(check: TimingCheck) -> Self {
+        Self {
+            data_port: check.data,
+            clock_port: check.clock,
+            clock_edge: sdf_edge(check.edge),
+            setup_ps: check.setup_ps,
+            hold_ps: check.hold_ps,
+        }
+    }
+}
+
+impl From<InterconnectDelay> for PyInterconnectDelay {
+    fn from(net: InterconnectDelay) -> Self {
+        Self {
+            source_instance: net.source.instance,
+            source_port: net.source.port,
+            load_instance: net.load.instance,
+            load_port: net.load.port,
+            early_ps: net.delay.early_ps,
+            late_ps: net.delay.late_ps,
+        }
+    }
+}
+
+impl PyBackAnnotation {
+    pub(crate) fn new(py: Python<'_>, annotation: BackAnnotation) -> Self {
+        let cells = annotation.cells.into_iter().map(|cell| PyCellDelays {
+            instance: cell.instance,
+            cell_type: cell.cell_type,
+            iopaths: records(py, cell.iopaths),
+            checks: records(py, cell.checks),
+        });
+        Self {
+            design: annotation.design,
+            cells: cells.map(|cell| record(py, cell)).collect(),
+            interconnects: records(py, annotation.interconnects),
+        }
     }
 }
 

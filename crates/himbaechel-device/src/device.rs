@@ -4,7 +4,7 @@ use crate::{
     SiteFeature, SitePin, Target, Unsupported, WireName,
 };
 use derive_more::Display;
-use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, WireId};
+use himbaechel_chipdb::chipdb::{ChipDb, ChipDbError, PipId, TileWireDataPod, WireId};
 use himbaechel_chipdb::fasm_section::{self, FasmSection, Lut, Setting, SettingKind};
 use std::iter;
 use std::path::Path;
@@ -129,10 +129,13 @@ fn pip_tile(pip: PipId) -> TileId {
     TileId(pip.tile() as u32)
 }
 
+fn chip_wires(chipdb: &ChipDb, chip_type: u32) -> &[TileWireDataPod] {
+    chipdb.tile_type_by_index(chip_type as i32).wires.get()
+}
+
 fn chip_wire_name(chipdb: &ChipDb, chip_type: u32, wire: u32) -> &str {
-    let wires = chipdb.tile_type_by_index(chip_type as i32).wires.get();
     chipdb
-        .constid_str(wires[wire as usize].name)
+        .constid_str(chip_wires(chipdb, chip_type)[wire as usize].name)
         .expect("the chip database reader checks that every wire has a name")
 }
 
@@ -248,7 +251,7 @@ impl Device {
         });
         let wires = (0..chipdb.num_tile_types() as u32)
             .map(|chip_type| {
-                let count = chipdb.tile_type_by_index(chip_type as i32).wires.len();
+                let count = chip_wires(&chipdb, chip_type).len();
                 NameIndex::new(count, |wire| chip_wire_name(&chipdb, chip_type, wire))
             })
             .collect();
@@ -298,15 +301,9 @@ impl Device {
         pips
     }
 
-    fn full_name(&self, tile: TileId, feature: u32) -> String {
-        let name = &self.tile_type(tile).features[feature as usize].name;
-        format!("{}.{name}", self.tile_data(tile).name)
-    }
-
     fn site_data(&self, site: SiteId) -> (TileId, &fasm_section::Site) {
-        let place = self.site_places[site.0 as usize];
-        let tile = TileId(place.tile);
-        (tile, &self.tile_type(tile).sites[place.index as usize])
+        let (tile, index) = self.site_place(site);
+        (tile, &self.tile_type(tile).sites[index as usize])
     }
 
     fn site_at(&self, tile: TileId, index: u32) -> SiteId {
@@ -326,29 +323,31 @@ impl Device {
     }
 
     fn undocumented(&self, pip: PipId) -> Unsupported {
-        match (self.site_through(pip), self.path_through(pip)) {
-            (
-                Some(site),
-                Some(Through {
-                    site: name,
-                    entry,
-                    exit,
-                }),
-            ) => Unsupported::UnknownRouteThrough {
-                site_type: self.site_type(site).to_owned(),
-                site: name,
-                entry,
-                exit,
-            },
-            _ => Unsupported::UndocumentedPip {
+        let Some(site) = self.site_through(pip) else {
+            return Unsupported::UndocumentedPip {
                 pip: self.pip_name(pip),
-            },
+            };
+        };
+        let Through {
+            site: name,
+            entry,
+            exit,
+        } = self.path_inside(site, pip);
+        Unsupported::UnknownRouteThrough {
+            site_type: self.site_type(site).to_owned(),
+            site: name,
+            entry,
+            exit,
         }
     }
 
     /// The path of `pip` through the inside of a site, if it passes through one.
     pub fn path_through(&self, pip: PipId) -> Option<Through> {
-        let site = self.site_through(pip)?;
+        self.site_through(pip)
+            .map(|site| self.path_inside(site, pip))
+    }
+
+    fn path_inside(&self, site: SiteId, pip: PipId) -> Through {
         let (source, destination) = self.endpoints(pip);
         let pin_name = |wire| {
             self.pins_on(wire)
@@ -356,19 +355,19 @@ impl Device {
                 .map(|(_, pin)| pin.name.clone())
                 .expect("the chip database reader checks that the site has pins on both wires")
         };
-        Some(Through {
+        Through {
             site: self.site_name(site).to_owned(),
             entry: pin_name(source),
             exit: pin_name(destination),
-        })
+        }
     }
 
     /// The paths through the inside of `site`.
     pub fn paths_through(&self, site: SiteId) -> Vec<Through> {
-        let tile = self.site_data(site).0;
+        let tile = self.site_tile(site);
         (self.pips_in(tile))
             .filter(|&pip| self.site_through(pip) == Some(site))
-            .filter_map(|pip| self.path_through(pip))
+            .map(|pip| self.path_inside(site, pip))
             .collect()
     }
 }
@@ -387,7 +386,7 @@ impl Device {
     /// The names of the wires of `tile`.
     pub fn wire_names(&self, tile: TileId) -> impl Iterator<Item = &str> {
         let chip_type = self.tile_type(tile).chip_type;
-        let count = (self.chipdb.tile_type_by_index(chip_type as i32).wires).len();
+        let count = chip_wires(&self.chipdb, chip_type).len();
         (0..count as u32).map(move |wire| chip_wire_name(&self.chipdb, chip_type, wire))
     }
 
@@ -590,7 +589,8 @@ impl Device {
     }
 
     pub fn feature_full_name(&self, feature: FeatureId) -> String {
-        self.full_name(feature.tile, feature.index)
+        let name = &self.feature_data(feature).name;
+        format!("{}.{name}", self.tile_name(feature.tile))
     }
 
     /// The number of columns and of rows of the grid.
@@ -633,7 +633,7 @@ impl Device {
 
     pub fn wires_in(&self, tile: TileId) -> impl Iterator<Item = WireId> {
         let chip_type = self.tile_type(tile).chip_type;
-        let count = (self.chipdb.tile_type_by_index(chip_type as i32).wires).len();
+        let count = chip_wires(&self.chipdb, chip_type).len();
         (0..count as i32).map(move |wire| WireId::new(tile.0 as i32, wire))
     }
 
@@ -657,7 +657,7 @@ impl Device {
     }
 
     pub fn site_tile(&self, site: SiteId) -> TileId {
-        self.site_data(site).0
+        self.site_place(site).0
     }
 
     /// The pins of `site` with their directions.
@@ -682,8 +682,10 @@ impl Device {
 
     /// The feature of the tile of `site` that a [`Lut`] or a [`Setting`] refers to.
     pub fn site_feature_id(&self, site: SiteId, index: u32) -> FeatureId {
-        let (tile, _) = self.site_data(site);
-        FeatureId { tile, index }
+        FeatureId {
+            tile: self.site_tile(site),
+            index,
+        }
     }
 
     /// The site called `name`, such as `SLICE_X64Y50`.
@@ -744,8 +746,10 @@ impl Device {
     }
 
     pub fn pin_wire(&self, pin: PinId) -> WireId {
-        let (tile, _) = self.site_data(pin.site);
-        WireId::new(tile.0 as i32, self.pin_data(pin).wire as i32)
+        WireId::new(
+            self.site_tile(pin.site).0 as i32,
+            self.pin_data(pin).wire as i32,
+        )
     }
 
     pub fn pin_direction(&self, pin: PinId) -> PinDirection {
@@ -794,7 +798,7 @@ impl Device {
 
     /// The full name of `feature`, which a [`Lut`] or a [`Setting`] of `site` refers to.
     pub fn feature_name(&self, site: SiteId, feature: u32) -> String {
-        self.full_name(self.site_data(site).0, feature)
+        self.feature_full_name(self.site_feature_id(site, feature))
     }
 
     /// The wires on `node`, in every tile it crosses.

@@ -2,7 +2,7 @@ use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
 use rustc_hash::FxHashMap;
 
-use super::{CellId, CellPin, FlatIndex, PortData, PortType, Property, RegionPlug, TimingIndex};
+use super::{CellId, NetId, PortData, PortType, Property, RegionPlug};
 
 pub struct CellInfo {
     pub name: IdString,
@@ -21,9 +21,6 @@ pub struct CellInfo {
     pub constr_z: i32,
     pub constr_abs_z: bool,
     pub region: Option<u32>,
-
-    pub flat_index: Option<FlatIndex>,
-    pub timing_index: Option<TimingIndex>,
 
     pub alive: bool,
 }
@@ -45,8 +42,6 @@ impl CellInfo {
             constr_z: 0,
             constr_abs_z: false,
             region: None,
-            flat_index: None,
-            timing_index: None,
             alive: true,
         }
     }
@@ -75,14 +70,7 @@ impl CellInfo {
     }
 
     #[inline]
-    pub fn port(&self, name: IdString) -> Option<CellPin> {
-        self.ports
-            .contains_key(&name)
-            .then(|| CellPin::new(CellId::NONE, name))
-    }
-
-    #[inline]
-    pub fn port_net(&self, name: IdString) -> Option<super::NetId> {
+    pub fn port_net(&self, name: IdString) -> Option<NetId> {
         self.port_data(name).and_then(PortData::net)
     }
 
@@ -97,32 +85,6 @@ impl CellInfo {
     }
 
     #[inline]
-    pub fn port_budget(&self, name: IdString) -> Option<crate::common::DelayT> {
-        self.port_data(name).map(PortData::budget)
-    }
-
-    #[inline]
-    pub fn set_port_net(&mut self, name: IdString, net: Option<super::NetId>) {
-        if let Some(port) = self.port_data_mut(name) {
-            port.set_net(net);
-        }
-    }
-
-    #[inline]
-    pub fn set_port_user_idx(&mut self, name: IdString, user_idx: Option<u32>) {
-        if let Some(port) = self.port_data_mut(name) {
-            port.set_user_idx(user_idx);
-        }
-    }
-
-    #[inline]
-    pub fn set_port_budget(&mut self, name: IdString, budget: crate::common::DelayT) {
-        if let Some(port) = self.port_data_mut(name) {
-            port.set_budget(budget);
-        }
-    }
-
-    #[inline]
     pub fn ports(&self) -> &FxHashMap<IdString, PortData> {
         &self.ports
     }
@@ -130,10 +92,5 @@ impl CellInfo {
     #[inline]
     pub fn port_data(&self, name: IdString) -> Option<&PortData> {
         self.ports.get(&name)
-    }
-
-    #[inline]
-    pub(crate) fn port_data_mut(&mut self, name: IdString) -> Option<&mut PortData> {
-        self.ports.get_mut(&name)
     }
 }

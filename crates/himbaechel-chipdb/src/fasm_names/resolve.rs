@@ -47,16 +47,9 @@ struct TileTypeResolver<'a> {
 impl<'a> TileTypeResolver<'a> {
     fn new(key: &'a str, names: &'a TileType, chip_type: u32, chipdb: &'a ChipDb) -> Self {
         let chip = chipdb.tile_type_by_index(chip_type as i32);
-        let wires: Vec<&str> = chip
-            .wires
-            .get()
-            .iter()
-            .map(|wire| {
-                chipdb
-                    .constid_str(wire.name)
-                    .expect("check_wire_names ran first")
-            })
-            .collect();
+        let wire_name = |id| chipdb.constid_str(id).expect("check_wire_names ran first");
+        let wires = chip.wires.get().iter().map(|wire| wire_name(wire.name));
+        let wires: Vec<&str> = wires.collect();
         Self {
             key,
             names,

@@ -18,18 +18,18 @@ impl ChipDb {
             return Ok(None);
         }
         let (_, record) = Validator::new(self.bytes())
-            .reference(&self.site(name, extra_data), extra_data.offset)?;
+            .pointee(&self.site(name, extra_data), extra_data.offset)?;
         Ok(Some(record))
     }
 
     /// The items of `list`, a field of a record that [`extra_data`](Self::extra_data) returned.
-    pub fn extra_list<T: Copy + FromBytes + KnownLayout + Immutable>(
+    pub fn extra_list<T: FromBytes + KnownLayout + Immutable>(
         &self,
         name: &'static str,
         list: &RelSlice<T>,
     ) -> Result<&[T], ChipDbError> {
         Ok(Validator::new(self.bytes())
-            .slice(&self.site(name, list), *list)?
+            .slice(&self.site(name, list), list)?
             .items)
     }
 

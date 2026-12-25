@@ -3,9 +3,10 @@ use std::ops::Deref;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+use himbaechel_chipdb::chipdb as reader;
+
 use super::{
-    parse_constids_inc, reader, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph,
-    TimingValue,
+    parse_constids_inc, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph, TimingValue,
 };
 
 /// A chip database that Eisenjoch can place and route on. The reader of the shared file format

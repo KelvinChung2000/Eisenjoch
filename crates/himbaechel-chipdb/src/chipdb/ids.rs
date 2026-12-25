@@ -7,22 +7,8 @@ const fn pack(tile: i32, index: i32) -> u64 {
     ((tile as u32 as u64) << 32) | (index as u32 as u64)
 }
 
-#[inline]
-const fn unpack_tile(packed: u64) -> i32 {
-    (packed >> 32) as u32 as i32
-}
-
-#[inline]
-const fn unpack_index(packed: u64) -> i32 {
-    packed as u32 as i32
-}
-
 macro_rules! define_packed_id {
-    (
-        $(#[$meta:meta])*
-        $name:ident
-    ) => {
-        $(#[$meta])*
+    ($name:ident) => {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
         #[repr(transparent)]
         pub struct $name(u64);
@@ -38,12 +24,12 @@ macro_rules! define_packed_id {
 
             #[inline]
             pub const fn tile(self) -> i32 {
-                unpack_tile(self.0)
+                (self.0 >> 32) as u32 as i32
             }
 
             #[inline]
             pub const fn index(self) -> i32 {
-                unpack_index(self.0)
+                self.0 as u32 as i32
             }
 
             /// `tile != -1`.
@@ -66,7 +52,13 @@ macro_rules! define_packed_id {
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 if self.is_valid() {
-                    write!(f, "{}(tile={}, index={})", stringify!($name), self.tile(), self.index())
+                    write!(
+                        f,
+                        "{}(tile={}, index={})",
+                        stringify!($name),
+                        self.tile(),
+                        self.index()
+                    )
                 } else {
                     write!(f, "{}(INVALID)", stringify!($name))
                 }
@@ -85,14 +77,6 @@ macro_rules! define_packed_id {
     };
 }
 
-define_packed_id! {
-    BelId
-}
-
-define_packed_id! {
-    WireId
-}
-
-define_packed_id! {
-    PipId
-}
+define_packed_id!(BelId);
+define_packed_id!(WireId);
+define_packed_id!(PipId);

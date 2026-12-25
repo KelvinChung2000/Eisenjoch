@@ -5,10 +5,10 @@ use rstest::fixture;
 
 #[fixture]
 pub fn device(#[default(FormatVersion::V6)] version: FormatVersion) -> Device {
-    Device::from_bytes(&two_tile::file(version)).unwrap()
+    Device::from_bytes(&two_tile::file(version)).expect("the fixture is a device")
 }
 
 #[fixture]
 pub fn source_first_device(#[default(FormatVersion::V6)] version: FormatVersion) -> Device {
-    Device::from_bytes(&source_first::file(version)).unwrap()
+    Device::from_bytes(&source_first::file(version)).expect("the fixture is a device")
 }

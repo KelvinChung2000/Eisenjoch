@@ -1,12 +1,13 @@
 use super::chip::ConstIdStr;
 use super::{
-    chip, BelDataPod, BelId, BelPinPod, BelPinRefPod, CellPinRegArcPod, CellPinTimingPod, ChipDb,
-    ChipInfoPod, ChipInfoTailPod, Loc, NodeShapePod, NodeTimingPod, PipDataPod, PipId,
-    PipTimingPod, RelNodeRefPod, RelPtr, SpeedGradePod, TileInstPod, TileRoutingShapePod,
-    TileTypePod, TileWireDataPod, TimingValue, WireId,
+    chip, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, CellPinTimingPod, ChipDb, ChipInfoPod,
+    ChipInfoTailPod, Loc, NodeShapePod, NodeTimingPod, PipDataPod, PipId, PipTimingPod,
+    RelNodeRefPod, RelPtr, SpeedGradePod, TileInstPod, TileRoutingShapePod, TileTypePod,
+    TileWireDataPod, TimingValue, WireId,
 };
 use crate::common::{ClockEdge, DelayPair, DelayQuad, DelayT, TimingPortClass};
 use crate::netlist::PortType;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ffi::CStr;
 
 const BINARY_SEARCH_MIN_LEN: usize = 7;
@@ -25,6 +26,19 @@ unsafe fn text<'a>(start: *const u8) -> &'a str {
     }
 }
 
+fn at<T>(items: &[T], index: i32) -> Option<&T> {
+    items.get(usize::try_from(index).ok()?)
+}
+
+/// `items` must be sorted by `key_of`.
+fn find_sorted<T>(items: &[T], key_of: impl Fn(&T) -> i32, key: i32) -> Option<usize> {
+    if items.len() < BINARY_SEARCH_MIN_LEN {
+        items.iter().position(|item| key_of(item) == key)
+    } else {
+        items.binary_search_by_key(&key, key_of).ok()
+    }
+}
+
 impl From<TimingValue> for DelayQuad {
     fn from(value: TimingValue) -> Self {
         Self::new(
@@ -36,34 +50,25 @@ impl From<TimingValue> for DelayQuad {
 
 impl ChipDb {
     fn tile_type_checked(&self, tile: i32) -> Option<&TileTypePod> {
-        let ci = self.chip_info();
-        let tile_idx = usize::try_from(tile).ok()?;
-        let inst = ci.tile_insts.get().get(tile_idx)?;
-        let tt = usize::try_from(inst.tile_type).ok()?;
-        ci.tile_types.get().get(tt)
+        let tile_type = self.tile_inst_checked(tile)?.tile_type;
+        at(self.chip_info().tile_types.get(), tile_type)
     }
 
     fn tile_inst_checked(&self, tile: i32) -> Option<&TileInstPod> {
-        let tile_idx = usize::try_from(tile).ok()?;
-        self.chip_info().tile_insts.get().get(tile_idx)
+        at(self.chip_info().tile_insts.get(), tile)
     }
 
     fn bel_info_checked(&self, bel: BelId) -> Option<&BelDataPod> {
-        let tt = self.tile_type_checked(bel.tile())?;
-        let bel_idx = usize::try_from(bel.index()).ok()?;
-        tt.bels.get().get(bel_idx)
+        at(self.tile_type_checked(bel.tile())?.bels.get(), bel.index())
     }
 
     fn wire_info_checked(&self, wire: WireId) -> Option<&TileWireDataPod> {
-        let tt = self.tile_type_checked(wire.tile())?;
-        let wire_idx = usize::try_from(wire.index()).ok()?;
-        tt.wires.get().get(wire_idx)
+        let tile_type = self.tile_type_checked(wire.tile())?;
+        at(tile_type.wires.get(), wire.index())
     }
 
     fn pip_info_checked(&self, pip: PipId) -> Option<&PipDataPod> {
-        let tt = self.tile_type_checked(pip.tile())?;
-        let pip_idx = usize::try_from(pip.index()).ok()?;
-        tt.pips.get().get(pip_idx)
+        at(self.tile_type_checked(pip.tile())?.pips.get(), pip.index())
     }
 
     pub fn has_wire(&self, wire: WireId) -> bool {
@@ -118,37 +123,33 @@ impl ChipDb {
 
     fn constid_table(&self) -> &chip::ConstIdCanon {
         self.constid_canon.get_or_init(|| {
-            let mut by_name: rustc_hash::FxHashMap<String, i32> = rustc_hash::FxHashMap::default();
-            let mut canon = vec![0i32; self.constid_strs.len()];
-            for (i, slot) in canon.iter_mut().enumerate() {
-                let idx = i as i32;
-                match self.constid_str(idx) {
-                    Some(s) => {
-                        let rep = *by_name.entry(s.to_owned()).or_insert(idx);
-                        *slot = rep;
-                    }
-                    None => *slot = idx,
-                }
-            }
+            let mut by_name = FxHashMap::default();
+            let canon = (0..self.constid_strs.len() as i32)
+                .map(|id| match self.constid_str(id) {
+                    Some(name) => *by_name.entry(name.to_owned()).or_insert(id),
+                    None => id,
+                })
+                .collect();
             chip::ConstIdCanon { canon, by_name }
         })
     }
 
     pub fn constid_str(&self, index: i32) -> Option<&str> {
-        match self.constid_strs.get(usize::try_from(index).ok()?)? {
+        match at(&self.constid_strs, index)? {
             ConstIdStr::Embedded(ptr) => Some(unsafe { text(*ptr) }),
             ConstIdStr::Known(s) => Some(s.as_str()),
             ConstIdStr::Missing => None,
         }
     }
 
+    fn constid_or_unknown(&self, index: i32) -> &str {
+        self.constid_str(index).unwrap_or("<unknown>")
+    }
+
     pub fn extra_constids(&self) -> &[RelPtr<u8>] {
-        let tail = self.chip_info_tail();
-        if tail.extra_constids.is_null() {
-            return &[];
-        }
-        let data = unsafe { &*tail.extra_constids.get() };
-        data.bba_ids.get()
+        self.chip_info_tail()
+            .constids()
+            .map_or(&[], |ids| ids.bba_ids.get())
     }
 
     #[inline]
@@ -159,10 +160,7 @@ impl ChipDb {
 
     #[inline]
     pub fn tile_type_index(&self, tile: i32) -> i32 {
-        let inst = self
-            .tile_inst_checked(tile)
-            .expect("tile_type_index: tile index out of bounds");
-        inst.tile_type
+        self.tile_inst(tile).tile_type
     }
 
     #[inline]
@@ -180,9 +178,9 @@ impl ChipDb {
     /// Every node only global buffers can drive, directly or through other such nodes; empty
     /// when no BEL is flagged global. A node general fabric can also drive is ordinary routing.
     /// Built once, on first use.
-    pub fn global_network(&self) -> &rustc_hash::FxHashSet<WireId> {
+    pub fn global_network(&self) -> &FxHashSet<WireId> {
         self.global_network.get_or_init(|| {
-            let mut net: rustc_hash::FxHashSet<WireId> = Default::default();
+            let mut net = FxHashSet::default();
             let mut queue: Vec<WireId> = Vec::new();
             for bel in self.bels().filter(|&b| self.bel_is_global(b)) {
                 for pin in self.bel_info(bel).pins.get() {
@@ -219,12 +217,7 @@ impl ChipDb {
     /// Extract (name_constid, wire_index, dir) from a BEL pin.
     #[inline]
     pub fn bel_pin_fields(&self, pin: &BelPinPod) -> (i32, i32, i32) {
-        (pin.name(), pin.wire(), pin.dir())
-    }
-
-    #[inline]
-    pub fn bel_pin_ref_bel(&self, pin_ref: &BelPinRefPod) -> i32 {
-        pin_ref.bel()
+        (pin.name, pin.wire, pin.dir)
     }
 
     #[inline]
@@ -293,11 +286,6 @@ impl ChipDb {
     }
 
     #[inline]
-    pub fn tile_shape_timing_index(&self, tile: i32) -> i32 {
-        self.tile_shape(tile).timing_index
-    }
-
-    #[inline]
     pub fn tile_shape(&self, tile: i32) -> &TileRoutingShapePod {
         let shape_idx = self.tile_shape_index(tile);
         &self.chip_info().tile_shapes.get()[shape_idx as usize]
@@ -317,23 +305,19 @@ impl ChipDb {
         &self.chip_info().node_shapes.get()[index as usize]
     }
 
-    fn iter_tile_elements(
-        &self,
-        count_fn: fn(&TileTypePod) -> usize,
-    ) -> impl Iterator<Item = (i32, usize)> + '_ {
-        let ci = self.chip_info();
-        let tile_insts = ci.tile_insts.get();
-        let tile_types = ci.tile_types.get();
-
-        tile_insts.iter().enumerate().map(move |(tile_idx, inst)| {
-            let tt = &tile_types[inst.tile_type as usize];
-            (tile_idx as i32, count_fn(tt))
+    /// The tile and the index of each item of the list that `len` measures, tile by tile.
+    fn tile_items(&self, len: fn(&TileTypePod) -> usize) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let tile_types = self.chip_info().tile_types.get();
+        let tiles = self.chip_info().tile_insts.get().iter().zip(0..);
+        tiles.flat_map(move |(inst, tile)| {
+            let count = len(&tile_types[inst.tile_type as usize]);
+            (0..count).map(move |index| (tile, index as i32))
         })
     }
 
     pub fn bels(&self) -> impl Iterator<Item = BelId> + '_ {
-        self.iter_tile_elements(|tt| tt.bels.get().len())
-            .flat_map(|(tile, count)| (0..count).map(move |i| BelId::new(tile, i as i32)))
+        self.tile_items(|tile_type| tile_type.bels.len())
+            .map(|(tile, index)| BelId::new(tile, index))
     }
 
     /// Every routing node once, as its [canonical](Self::canonical_wire) wire.
@@ -346,29 +330,26 @@ impl ChipDb {
     /// chipdb's own per-tile structure; routing state is keyed by
     /// [`ChipDb::wires`].
     pub fn tile_wires(&self) -> impl Iterator<Item = WireId> + '_ {
-        self.iter_tile_elements(|tt| tt.wires.get().len())
-            .flat_map(|(tile, count)| (0..count).map(move |i| WireId::new(tile, i as i32)))
+        self.tile_items(|tile_type| tile_type.wires.len())
+            .map(|(tile, index)| WireId::new(tile, index))
     }
 
     pub fn pips(&self) -> impl Iterator<Item = PipId> + '_ {
-        self.iter_tile_elements(|tt| tt.pips.get().len())
-            .flat_map(|(tile, count)| (0..count).map(move |i| PipId::new(tile, i as i32)))
+        self.tile_items(|tile_type| tile_type.pips.len())
+            .map(|(tile, index)| PipId::new(tile, index))
     }
 
     pub fn bel_name(&self, bel: BelId) -> &str {
-        self.constid_str(self.bel_info(bel).name())
-            .unwrap_or("<unknown>")
+        self.constid_or_unknown(self.bel_info(bel).name)
     }
 
     pub fn bel_type(&self, bel: BelId) -> &str {
-        self.constid_str(self.bel_info(bel).bel_type())
-            .unwrap_or("<unknown>")
+        self.constid_or_unknown(self.bel_info(bel).bel_type)
     }
 
     pub fn bel_loc(&self, bel: BelId) -> Loc {
         let (x, y) = self.tile_xy(bel.tile());
-        let info = self.bel_info(bel);
-        Loc::new(x, y, i32::from(info.z()))
+        Loc::new(x, y, self.bel_info(bel).z.into())
     }
 
     pub fn pip_flags(&self, pip: PipId) -> u32 {
@@ -441,18 +422,12 @@ impl ChipDb {
             .expect("tile_inst: tile index out of bounds")
     }
 
-    pub fn wire_flags(&self, wire: WireId) -> i32 {
-        self.wire_info(wire).flags
-    }
-
     pub fn wire_name(&self, wire: WireId) -> &str {
-        self.constid_str(self.wire_info(wire).name)
-            .unwrap_or("<unknown>")
+        self.constid_or_unknown(self.wire_info(wire).name)
     }
 
     pub fn wire_type(&self, wire: WireId) -> &str {
-        self.constid_str(self.wire_info(wire).wire_type)
-            .unwrap_or("<unknown>")
+        self.constid_or_unknown(self.wire_info(wire).wire_type)
     }
 
     pub fn tile_name(&self, tile: i32) -> String {
@@ -464,56 +439,39 @@ impl ChipDb {
     }
 
     pub fn tile_type_name(&self, tile: i32) -> &str {
-        self.constid_str(self.tile_type(tile).type_name)
-            .unwrap_or("<unknown>")
+        self.constid_or_unknown(self.tile_type(tile).type_name)
     }
 
     /// `(wire_index, [(bel_index, pin_constid)])` for each wire on more than one BEL pin.
     pub fn shared_wires_in_tile_type(&self, tile_type_idx: i32) -> Vec<(i32, Vec<(i32, i32)>)> {
-        let tt = &self.chip_info().tile_types.get()[tile_type_idx as usize];
-        tt.wires
-            .get()
-            .iter()
-            .enumerate()
-            .filter_map(|(wi, wire)| {
-                let bel_pins = wire.bel_pins.get();
-                if bel_pins.len() > 1 {
-                    let pins: Vec<(i32, i32)> =
-                        bel_pins.iter().map(|bp| (bp.bel(), bp.pin())).collect();
-                    Some((wi as i32, pins))
-                } else {
-                    None
-                }
+        let wires = self.tile_type_by_index(tile_type_idx).wires.get();
+        (wires.iter().zip(0..))
+            .filter(|(wire, _)| wire.bel_pins.len() > 1)
+            .map(|(wire, index)| {
+                let pins = wire.bel_pins.get().iter();
+                (index, pins.map(|pin| (pin.bel, pin.pin)).collect())
             })
             .collect()
     }
 
+    fn has_bel_type(&self, bel: &BelDataPod, bel_type: &str) -> bool {
+        self.constid_str(bel.bel_type) == Some(bel_type)
+    }
+
     pub fn compatible_tile_types_for_bel_type(&self, bel_type: &str) -> Vec<i32> {
-        self.chip_info()
-            .tile_types
-            .get()
-            .iter()
-            .enumerate()
-            .filter(|(_, tt)| {
-                tt.bels.get().iter().any(|bel| {
-                    self.constid_str(bel.bel_type())
-                        .is_some_and(|s| s == bel_type)
-                })
+        let tile_types = self.chip_info().tile_types.get();
+        (tile_types.iter().zip(0..))
+            .filter(|(tile_type, _)| {
+                let mut bels = tile_type.bels.get().iter();
+                bels.any(|bel| self.has_bel_type(bel, bel_type))
             })
-            .map(|(i, _)| i as i32)
+            .map(|(_, index)| index)
             .collect()
     }
 
     pub fn bel_count_in_tile_type(&self, tile_type_idx: i32, bel_type: &str) -> usize {
-        let tt = &self.chip_info().tile_types.get()[tile_type_idx as usize];
-        tt.bels
-            .get()
-            .iter()
-            .filter(|bel| {
-                self.constid_str(bel.bel_type())
-                    .is_some_and(|s| s == bel_type)
-            })
-            .count()
+        let bels = self.tile_type_by_index(tile_type_idx).bels.get().iter();
+        bels.filter(|bel| self.has_bel_type(bel, bel_type)).count()
     }
 
     /// By tile type index, not tile instance index.
@@ -630,27 +588,13 @@ impl ChipDb {
         }
     }
 
-    /// `slice` must be sorted by `key_fn`.
-    fn db_binary_search<T, F: Fn(&T) -> i32>(slice: &[T], key_fn: F, key: i32) -> Option<usize> {
-        if slice.len() < BINARY_SEARCH_MIN_LEN {
-            for (i, item) in slice.iter().enumerate() {
-                if key_fn(item) == key {
-                    return Some(i);
-                }
-            }
-            None
-        } else {
-            slice.binary_search_by(|item| key_fn(item).cmp(&key)).ok()
-        }
-    }
-
     pub fn cell_timing_index(
         &self,
         speed_grade: &SpeedGradePod,
         type_variant: i32,
     ) -> Option<usize> {
         let cell_types = speed_grade.cell_types.get();
-        Self::db_binary_search(cell_types, |ct| ct.type_variant, type_variant)
+        find_sorted(cell_types, |cell| cell.type_variant, type_variant)
     }
 
     pub fn cell_delay(
@@ -672,14 +616,8 @@ impl ChipDb {
         from_port: i32,
         to_port: i32,
     ) -> Option<TimingValue> {
-        let ct = &speed_grade.cell_types.get()[type_idx];
-        let pins = ct.pins.get();
-        let to_pin_idx = Self::db_binary_search(pins, |pd| pd.pin, to_port)?;
-        let tp = &pins[to_pin_idx];
-        let comb_arcs = tp.comb_arcs.get();
-        let arc_idx = Self::db_binary_search(comb_arcs, |arc| arc.input, from_port)?;
-        let arc = &comb_arcs[arc_idx];
-        Some(arc.delay)
+        let arcs = speed_grade.cell_pin(type_idx, to_port)?.comb_arcs.get();
+        find_sorted(arcs, |arc| arc.input, from_port).map(|index| arcs[index].delay)
     }
 
     pub fn cell_reg_arcs<'a>(
@@ -688,10 +626,8 @@ impl ChipDb {
         type_idx: usize,
         port: i32,
     ) -> Option<&'a [CellPinRegArcPod]> {
-        let ct = &speed_grade.cell_types.get()[type_idx];
-        let pins = ct.pins.get();
-        let pin_idx = Self::db_binary_search(pins, |pd| pd.pin, port)?;
-        Some(pins[pin_idx].reg_arcs.get())
+        let pin = speed_grade.cell_pin(type_idx, port)?;
+        Some(pin.reg_arcs.get())
     }
 
     pub fn port_timing_class(
@@ -701,35 +637,19 @@ impl ChipDb {
         port: i32,
         dir: PortType,
     ) -> TimingPortClass {
-        let ct = &speed_grade.cell_types.get()[type_idx];
-        let pins = ct.pins.get();
-        let pin_idx = Self::db_binary_search(pins, |pd| pd.pin, port);
-        let Some(pin_idx) = pin_idx else {
+        let Some(pin) = speed_grade.cell_pin(type_idx, port) else {
             return match dir {
                 PortType::Out => TimingPortClass::Ignore,
                 _ => TimingPortClass::Combinational,
             };
         };
-        let pin = &pins[pin_idx];
-        let reg_arcs = pin.reg_arcs.get();
-
         match dir {
-            PortType::In => {
-                if pin.flags & CellPinTimingPod::FLAG_CLK != 0 {
-                    TimingPortClass::ClockInput
-                } else if !reg_arcs.is_empty() {
-                    TimingPortClass::RegisterInput
-                } else {
-                    TimingPortClass::Combinational
-                }
+            PortType::In if pin.flags & CellPinTimingPod::FLAG_CLK != 0 => {
+                TimingPortClass::ClockInput
             }
-            _ => {
-                if reg_arcs.is_empty() {
-                    TimingPortClass::Combinational
-                } else {
-                    TimingPortClass::RegisterOutput
-                }
-            }
+            _ if pin.reg_arcs.is_empty() => TimingPortClass::Combinational,
+            PortType::In => TimingPortClass::RegisterInput,
+            _ => TimingPortClass::RegisterOutput,
         }
     }
 
@@ -791,11 +711,16 @@ pub struct TimingClass {
 
 impl SpeedGradePod {
     fn pip_class(&self, index: i32) -> Option<&PipTimingPod> {
-        self.pip_classes.get().get(usize::try_from(index).ok()?)
+        at(self.pip_classes.get(), index)
     }
 
     fn node_class(&self, index: i32) -> Option<&NodeTimingPod> {
-        self.node_classes.get().get(usize::try_from(index).ok()?)
+        at(self.node_classes.get(), index)
+    }
+
+    fn cell_pin(&self, type_idx: usize, port: i32) -> Option<&CellPinTimingPod> {
+        let pins = self.cell_types.get()[type_idx].pins.get();
+        find_sorted(pins, |pin| pin.pin, port).map(|index| &pins[index])
     }
 
     /// PIP delay in ps as upstream Himbächel's `getPipDelay` gives it with `fast_pip_delays`.

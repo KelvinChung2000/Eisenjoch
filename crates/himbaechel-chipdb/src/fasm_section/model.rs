@@ -1,4 +1,5 @@
 use derive_more::Display;
+use serde::Deserialize;
 
 /// `known_ids` holds the constids from index 1 on, as
 /// [`ChipDb::load_with_known_constids`](crate::chipdb::ChipDb::load_with_known_constids) takes them.
@@ -78,7 +79,8 @@ pub struct Lut {
 
 /// Input `i` is bit `i` of the table index. Entry `n` of the table is bit `first_bit + n` of
 /// the value of [`Lut::init`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LutOutput {
     /// Unique within the LUT.
     pub name: String,

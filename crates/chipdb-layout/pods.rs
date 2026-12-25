@@ -1,3 +1,12 @@
+macro_rules! upstream_field {
+    ($rust:ident) => {
+        stringify!($rust)
+    };
+    ($rust:ident $upstream:ident) => {
+        stringify!($upstream)
+    };
+}
+
 pods! {
     BelPinPod => BelPinPOD { name, wire, dir => type },
     BelDataPod => BelDataPOD { name, bel_type, z, padding, flags, site, checker_idx, pins, extra_data },

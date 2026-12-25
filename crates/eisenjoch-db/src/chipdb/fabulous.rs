@@ -1,6 +1,5 @@
 //! What a FABulous chip database holds beyond the format that every uarch shares.
 
-use himbaechel_chipdb::read_packed;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use super::{BelDataPod, BelId, ChipDb, ChipDbError, PipId, RelSlice, WireId};
@@ -32,43 +31,6 @@ pub struct PackingRulePod {
 impl PackingRulePod {
     pub const FLAG_BASE_RULE: i32 = 0x01;
     pub const FLAG_ABS_RULE: i32 = 0x02;
-
-    #[inline]
-    pub fn flag(&self) -> i32 {
-        unsafe { read_packed!(*self, flag) }
-    }
-
-    #[inline]
-    pub fn rel_x(&self) -> i32 {
-        unsafe { read_packed!(*self, rel_x) }
-    }
-
-    #[inline]
-    pub fn rel_y(&self) -> i32 {
-        unsafe { read_packed!(*self, rel_y) }
-    }
-
-    #[inline]
-    pub fn rel_z(&self) -> i32 {
-        unsafe { read_packed!(*self, rel_z) }
-    }
-
-    #[inline]
-    pub fn base_z(&self) -> i32 {
-        unsafe { read_packed!(*self, base_z) }
-    }
-}
-
-impl CellPortPod {
-    #[inline]
-    pub fn cell_type(&self) -> i32 {
-        unsafe { read_packed!(*self, cell_type) }
-    }
-
-    #[inline]
-    pub fn port(&self) -> i32 {
-        unsafe { read_packed!(*self, port) }
-    }
 }
 
 /// Chip-level extra data containing packing rules (matches C++ Chip_extra_data_POD).

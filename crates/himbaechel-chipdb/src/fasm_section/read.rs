@@ -20,7 +20,7 @@ use crate::chipdb::{ChipDb, ChipDbError, Fault, RelSlice};
 pub(crate) struct SectionReader<'a> {
     file: Validator<'a>,
     start: usize,
-    header: Header,
+    header: &'a Header,
     strings: Items<'a, RelSlice<u8>>,
     /// The bytes that lists can still take. No two lists of a section share bytes.
     unread: Cell<usize>,
@@ -31,7 +31,8 @@ impl<'a> SectionReader<'a> {
         let start = section.start;
         let file = Validator::new(&file[..section.end]);
         let at = Place::root("fasm_section", start);
-        let (_, version) = file.pointee::<u32>(&field!(at, Header, version), 0)?;
+        let (_, version) = file.pointee::<[u8; 4]>(&field!(at, Header, version), 0)?;
+        let version = u32::from_ne_bytes(*version);
         if version != SECTION_VERSION {
             return Err(ChipDbError::FasmSection(FasmSectionError::Version {
                 found: version,
@@ -39,7 +40,7 @@ impl<'a> SectionReader<'a> {
             }));
         }
         let (_, header) = file.pointee::<Header>(&at, 0)?;
-        let strings = file.slice(&field!(at, Header, strings), header.strings)?;
+        let strings = file.slice(&field!(at, Header, strings), &header.strings)?;
         Ok(Self {
             file,
             start,
@@ -52,7 +53,7 @@ impl<'a> SectionReader<'a> {
     pub(crate) fn known_ids(&self) -> Result<Vec<String>, ChipDbError> {
         self.texts(
             &field!(self.root(), Header, known_ids),
-            self.header.known_ids,
+            &self.header.known_ids,
         )
     }
 
@@ -65,15 +66,15 @@ impl<'a> SectionReader<'a> {
         let at = self.root();
         let tile_types = self.list(
             &field!(at, Header, tile_types),
-            self.header.tile_types,
+            &self.header.tile_types,
             |at, record| self.tile_type(at, record, chipdb),
         )?;
         let section = FasmSection {
             known_ids,
-            parts: self.texts(&field!(at, Header, parts), self.header.parts)?,
+            parts: self.texts(&field!(at, Header, parts), &self.header.parts)?,
             tiles: self.list(
                 &field!(at, Header, tiles),
-                self.header.tiles,
+                &self.header.tiles,
                 |at, record| self.tile(at, record, tile_types.len()),
             )?,
             tile_types,
@@ -99,7 +100,7 @@ impl<'a> SectionReader<'a> {
                 record.tile_type,
                 tile_types,
             )?,
-            sites: self.texts(&field!(at, TileRecord, sites), record.sites)?,
+            sites: self.texts(&field!(at, TileRecord, sites), &record.sites)?,
         })
     }
 
@@ -117,17 +118,17 @@ impl<'a> SectionReader<'a> {
         let wires = chipdb.tile_type_by_index(chip_type as i32).wires.len();
         let features = self.list(
             &field!(at, TileTypeRecord, features),
-            record.features,
+            &record.features,
             |at, record| self.feature(at, record),
         )?;
         let sites = self.list(
             &field!(at, TileTypeRecord, sites),
-            record.sites,
+            &record.sites,
             |at, record| self.site(at, record, wires, features.len()),
         )?;
         let pips = self.list(
             &field!(at, TileTypeRecord, pips),
-            record.pips,
+            &record.pips,
             |at, record| self.pip(at, record, sites.len(), features.len()),
         )?;
         Ok(TileType {
@@ -155,7 +156,7 @@ impl<'a> SectionReader<'a> {
         let feature = optional(&field!(at, PipRecord, feature), record.feature, features)?;
         let needs = self.list(
             &field!(at, PipRecord, needs),
-            record.needs,
+            &record.needs,
             |at, &feature| item(at, feature, features),
         )?;
         let Some(kind) = kind else {
@@ -189,15 +190,15 @@ impl<'a> SectionReader<'a> {
                 ABSENT => None,
                 prefix => Some(self.text(&prefix_at, prefix)?),
             },
-            pins: self.list(&field!(at, SiteRecord, pins), record.pins, |at, record| {
+            pins: self.list(&field!(at, SiteRecord, pins), &record.pins, |at, record| {
                 self.pin(at, record, wires)
             })?,
-            luts: self.list(&field!(at, SiteRecord, luts), record.luts, |at, record| {
+            luts: self.list(&field!(at, SiteRecord, luts), &record.luts, |at, record| {
                 self.lut(at, record, features)
             })?,
             settings: self.list(
                 &field!(at, SiteRecord, settings),
-                record.settings,
+                &record.settings,
                 |at, record| self.setting(at, record, features),
             )?,
         })
@@ -209,11 +210,11 @@ impl<'a> SectionReader<'a> {
             init: item(&field!(at, LutRecord, init), record.init, features)?,
             outputs: self.list(
                 &field!(at, LutRecord, outputs),
-                record.outputs,
+                &record.outputs,
                 |at, record| {
                     Ok(LutOutput {
                         name: self.text(&field!(at, LutOutputRecord, name), record.name)?,
-                        inputs: self.texts(&field!(at, LutOutputRecord, inputs), record.inputs)?,
+                        inputs: self.texts(&field!(at, LutOutputRecord, inputs), &record.inputs)?,
                         first_bit: record.first_bit,
                     })
                 },
@@ -231,11 +232,11 @@ impl<'a> SectionReader<'a> {
         let word = optional(&field!(at, SettingRecord, word), record.word, features)?;
         let options = self.list(
             &field!(at, SettingRecord, options),
-            record.options,
+            &record.options,
             |at, record| {
                 let name = self.text(&field!(at, OptionRecord, name), record.name)?;
                 let sets = field!(at, OptionRecord, features);
-                let sets = self.list(&sets, record.features, |at, &feature| {
+                let sets = self.list(&sets, &record.features, |at, &feature| {
                     item(at, feature, features)
                 })?;
                 Ok((name, sets))
@@ -270,7 +271,7 @@ impl<'a> SectionReader<'a> {
         Ok(Feature {
             name: self.text(&field!(at, FeatureRecord, name), record.name)?,
             width: record.width,
-            bits: self.list(&field!(at, FeatureRecord, bits), record.bits, |at, bit| {
+            bits: self.list(&field!(at, FeatureRecord, bits), &record.bits, |at, bit| {
                 Ok(Bit {
                     address: bit.address,
                     number: bit.number,
@@ -283,7 +284,7 @@ impl<'a> SectionReader<'a> {
     fn list<T: FromBytes + KnownLayout + Immutable, U>(
         &self,
         at: &Place<'_>,
-        records: RelSlice<T>,
+        records: &RelSlice<T>,
         read: impl Fn(&Place<'_>, &T) -> Result<U, ChipDbError>,
     ) -> Result<Vec<U>, ChipDbError> {
         let records = self.file.slice(at, records)?;
@@ -296,7 +297,7 @@ impl<'a> SectionReader<'a> {
             .collect()
     }
 
-    fn texts(&self, at: &Place<'_>, ids: RelSlice<u32>) -> Result<Vec<String>, ChipDbError> {
+    fn texts(&self, at: &Place<'_>, ids: &RelSlice<u32>) -> Result<Vec<String>, ChipDbError> {
         self.list(at, ids, |at, &id| self.text(at, id))
     }
 
@@ -305,9 +306,11 @@ impl<'a> SectionReader<'a> {
         let root = self.root();
         let strings_at = field!(root, Header, strings);
         let at = self.strings.site(&strings_at, position);
-        let bytes = self.file.slice(&at, self.strings.items[position])?.items;
-        let text = std::str::from_utf8(bytes).map_err(|_| at.fault(Fault::NotUtf8))?;
-        Ok(text.to_owned())
+        let bytes = self.file.slice(&at, &self.strings.items[position])?.items;
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Ok(text.to_owned()),
+            Err(_) => Err(at.fault(Fault::NotUtf8)),
+        }
     }
 }
 

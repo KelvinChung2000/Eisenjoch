@@ -83,13 +83,14 @@ pub enum Fault {
 /// Check `bytes` as a himbaechel chip database and return the position of its `ChipInfoPod`
 /// and its format version.
 pub(super) fn validate(bytes: &[u8]) -> Result<(usize, FormatVersion), ChipDbError> {
-    let (root_ptr, _) =
-        RelPtr::<ChipInfoPod>::read_from_prefix(bytes).map_err(|_| ChipDbError::TooSmall {
+    let Ok((root, _)) = RelPtr::<ChipInfoPod>::ref_from_prefix(bytes) else {
+        return Err(ChipDbError::TooSmall {
             size: bytes.len(),
             min: size_of::<RelPtr<ChipInfoPod>>(),
-        })?;
+        });
+    };
     let v = Validator::new(bytes);
-    let (chip_info, chip) = v.pointee::<ChipInfoPod>(&Site::root("root", 0), root_ptr.offset)?;
+    let (chip_info, chip) = v.pointee::<ChipInfoPod>(&Site::root("root", 0), root.offset)?;
     if chip.magic != CHIPDB_MAGIC {
         return Err(ChipDbError::MagicMismatch {
             expected: CHIPDB_MAGIC as u32,
@@ -103,8 +104,8 @@ pub(super) fn validate(bytes: &[u8]) -> Result<(usize, FormatVersion), ChipDbErr
     let tail_at = at.at(tail_start);
     chip.walk(&v, &at)?;
     tail.walk(&v, &tail_at)?;
-    let constids = v.constids(&tail, &tail_at)?;
-    v.indices(&chip, &at, version, &constids)?;
+    let constids = v.constids(tail, &tail_at)?;
+    v.indices(chip, &at, version, &constids)?;
     Ok((chip_info, version))
 }
 
@@ -148,6 +149,12 @@ impl Site<'_> {
             trail: self.trail,
             pos,
         }
+    }
+
+    fn target(&self, offset: i32) -> Result<i64, ChipDbError> {
+        (self.pos as i64)
+            .checked_add(i64::from(offset))
+            .ok_or_else(|| self.fault(Fault::Overflow))
     }
 
     pub(crate) fn fault(&self, fault: Fault) -> ChipDbError {
@@ -242,12 +249,6 @@ impl<'a> Validator<'a> {
         }
     }
 
-    fn target(&self, at: &Site<'_>, offset: i32) -> Result<i64, ChipDbError> {
-        (at.pos as i64)
-            .checked_add(i64::from(offset))
-            .ok_or_else(|| at.fault(Fault::Overflow))
-    }
-
     fn tail(&self, start: i64) -> Option<(usize, &'a [u8])> {
         let start = usize::try_from(start).ok()?;
         Some((start, self.bytes.get(start..)?))
@@ -261,23 +262,12 @@ impl<'a> Validator<'a> {
         })
     }
 
-    pub(crate) fn pointee<T: FromBytes>(
-        &self,
-        at: &Site<'_>,
-        offset: i32,
-    ) -> Result<(usize, T), ChipDbError> {
-        let start = self.target(at, offset)?;
-        self.tail(start)
-            .and_then(|(pos, tail)| Some((pos, T::read_from_prefix(tail).ok()?.0)))
-            .ok_or_else(|| self.out_of_bounds(at, start, size_of::<T>() as u64))
-    }
-
-    pub(crate) fn reference<T: FromBytes + KnownLayout + Immutable + Unaligned>(
+    pub(crate) fn pointee<T: FromBytes + KnownLayout + Immutable + Unaligned>(
         &self,
         at: &Site<'_>,
         offset: i32,
     ) -> Result<(usize, &'a T), ChipDbError> {
-        let start = self.target(at, offset)?;
+        let start = at.target(offset)?;
         self.tail(start)
             .and_then(|(pos, tail)| Some((pos, T::ref_from_prefix(tail).ok()?.0)))
             .ok_or_else(|| self.out_of_bounds(at, start, size_of::<T>() as u64))
@@ -286,21 +276,19 @@ impl<'a> Validator<'a> {
     pub(crate) fn slice<T: FromBytes + KnownLayout + Immutable>(
         &self,
         at: &Site<'_>,
-        slice: RelSlice<T>,
+        slice: &RelSlice<T>,
     ) -> Result<Items<'a, T>, ChipDbError> {
-        let (offset, length) = (slice.offset, slice.length);
-        if length == 0 {
+        if slice.is_empty() {
             return Ok(Items {
                 start: 0,
                 items: &[],
             });
         }
-        let start = self.target(at, offset)?;
+        let start = at.target(slice.offset)?;
         let out_of_bounds =
-            || self.out_of_bounds(at, start, u64::from(length) * size_of::<T>() as u64);
+            || self.out_of_bounds(at, start, u64::from(slice.length) * size_of::<T>() as u64);
         let (pos, tail) = self.tail(start).ok_or_else(out_of_bounds)?;
-        let count = usize::try_from(length).map_err(|_| out_of_bounds())?;
-        match <[T]>::ref_from_prefix_with_elems(tail, count) {
+        match <[T]>::ref_from_prefix_with_elems(tail, slice.len()) {
             Ok((items, _)) => Ok(Items { start: pos, items }),
             Err(ConvertError::Alignment(_)) => Err(at.fault(Fault::Misaligned {
                 align: align_of::<T>(),
@@ -310,7 +298,7 @@ impl<'a> Validator<'a> {
         }
     }
 
-    fn nested<T: Walk>(&self, at: &Site<'_>, slice: RelSlice<T>) -> Result<(), ChipDbError> {
+    fn nested<T: Walk>(&self, at: &Site<'_>, slice: &RelSlice<T>) -> Result<(), ChipDbError> {
         for (site, item) in self.slice(at, slice)?.sites(at) {
             item.walk(self, &site)?;
         }
@@ -320,12 +308,12 @@ impl<'a> Validator<'a> {
     fn flat<T: FromBytes + KnownLayout + Immutable>(
         &self,
         at: &Site<'_>,
-        slice: RelSlice<T>,
+        slice: &RelSlice<T>,
     ) -> Result<(), ChipDbError> {
         self.slice(at, slice).map(drop)
     }
 
-    fn opt_nested<T: Walk>(&self, at: &Site<'_>, ptr: RelPtr<T>) -> Result<(), ChipDbError> {
+    fn opt_nested<T: Walk>(&self, at: &Site<'_>, ptr: &RelPtr<T>) -> Result<(), ChipDbError> {
         if ptr.offset == 0 {
             return Ok(());
         }
@@ -333,7 +321,7 @@ impl<'a> Validator<'a> {
         value.walk(self, &at.at(start))
     }
 
-    fn blob(&self, at: &Site<'_>, ptr: RelPtr<u8>) -> Result<(), ChipDbError> {
+    fn blob(&self, at: &Site<'_>, ptr: &RelPtr<u8>) -> Result<(), ChipDbError> {
         match ptr.offset {
             0 => Ok(()),
             offset => self.byte(at, offset).map(drop),
@@ -341,20 +329,20 @@ impl<'a> Validator<'a> {
     }
 
     fn byte(&self, at: &Site<'_>, offset: i32) -> Result<(usize, &'a [u8]), ChipDbError> {
-        let start = self.target(at, offset)?;
+        let start = at.target(offset)?;
         self.tail(start)
             .filter(|(_, tail)| !tail.is_empty())
             .ok_or_else(|| self.out_of_bounds(at, start, 1))
     }
 
-    fn string(&self, at: &Site<'_>, ptr: RelPtr<u8>) -> Result<(), ChipDbError> {
+    fn string(&self, at: &Site<'_>, ptr: &RelPtr<u8>) -> Result<(), ChipDbError> {
         match ptr.offset {
             0 => Err(at.fault(Fault::Null)),
             _ => self.opt_string(at, ptr),
         }
     }
 
-    fn opt_string(&self, at: &Site<'_>, ptr: RelPtr<u8>) -> Result<(), ChipDbError> {
+    fn opt_string(&self, at: &Site<'_>, ptr: &RelPtr<u8>) -> Result<(), ChipDbError> {
         if ptr.offset == 0 {
             return Ok(());
         }
@@ -365,8 +353,8 @@ impl<'a> Validator<'a> {
         }
     }
 
-    fn strings(&self, at: &Site<'_>, slice: RelSlice<RelPtr<u8>>) -> Result<(), ChipDbError> {
-        for (site, &ptr) in self.slice(at, slice)?.sites(at) {
+    fn strings(&self, at: &Site<'_>, slice: &RelSlice<RelPtr<u8>>) -> Result<(), ChipDbError> {
+        for (site, ptr) in self.slice(at, slice)?.sites(at) {
             self.opt_string(&site, ptr)?;
         }
         Ok(())
@@ -380,28 +368,28 @@ impl<'a> Validator<'a> {
         constids: &ConstIds<'_>,
     ) -> Result<(), ChipDbError> {
         let types_at = field!(at, ChipInfoPod, tile_types);
-        let types = self.slice(&types_at, chip.tile_types)?;
+        let types = self.slice(&types_at, &chip.tile_types)?;
         let mut type_wires = Vec::with_capacity(types.len());
         for (site, tile_type) in types.sites(&types_at) {
             type_wires.push(self.tile_type(&site, tile_type)?);
         }
 
         let shapes_at = field!(at, ChipInfoPod, tile_shapes);
-        let shapes = self.slice(&shapes_at, chip.tile_shapes)?;
+        let shapes = self.slice(&shapes_at, &chip.tile_shapes)?;
         for (site, shape) in shapes.sites(&shapes_at) {
             self.node_refs(&site, shape, version, |_, _| Ok(()))?;
         }
 
         let node_shapes_at = field!(at, ChipInfoPod, node_shapes);
-        let node_shapes = self.slice(&node_shapes_at, chip.node_shapes)?;
+        let node_shapes = self.slice(&node_shapes_at, &chip.node_shapes)?;
         let mut node_members = Vec::with_capacity(node_shapes.len());
         for (site, node_shape) in node_shapes.sites(&node_shapes_at) {
             let members_at = field!(site, NodeShapePod, tile_wires);
-            node_members.push(self.slice(&members_at, node_shape.tile_wires)?);
+            node_members.push(self.slice(&members_at, &node_shape.tile_wires)?);
         }
 
         let insts_at = field!(at, ChipInfoPod, tile_insts);
-        let insts = self.slice(&insts_at, chip.tile_insts)?;
+        let insts = self.slice(&insts_at, &chip.tile_insts)?;
         let grid = Grid::of(chip, at, insts.len())?;
         let mut tiles = Vec::with_capacity(insts.len());
         for (site, inst) in insts.sites(&insts_at) {
@@ -439,10 +427,10 @@ impl<'a> Validator<'a> {
         let at = field!(shape_at, TileRoutingShapePod, wire_to_node);
         match version {
             FormatVersion::V6 | FormatVersion::V7 => {
-                visit(&at, self.slice(&at, *shape.wire_to_node.refs())?)
+                visit(&at, self.slice(&at, shape.wire_to_node.refs())?)
             }
             FormatVersion::V9 => {
-                for (site, &chunk) in self.slice(&at, *shape.wire_to_node.chunks())?.sites(&at) {
+                for (site, chunk) in self.slice(&at, shape.wire_to_node.chunks())?.sites(&at) {
                     visit(&site, self.chunk(&site, chunk)?)?;
                 }
                 Ok(())
@@ -453,12 +441,12 @@ impl<'a> Validator<'a> {
     fn chunk(
         &self,
         at: &Site<'_>,
-        chunk: RelPtr<NodeRefChunkPod>,
+        chunk: &RelPtr<NodeRefChunkPod>,
     ) -> Result<Items<'a, RelNodeRefPod>, ChipDbError> {
         if chunk.offset == 0 {
             return Err(at.fault(Fault::Null));
         }
-        let (start, chunk) = self.reference::<NodeRefChunkPod>(at, chunk.offset)?;
+        let (start, chunk) = self.pointee::<NodeRefChunkPod>(at, chunk.offset)?;
         let items = &chunk.refs;
         Ok(Items { start, items })
     }
@@ -475,7 +463,7 @@ impl<'a> Validator<'a> {
         let embedded = self
             .slice(
                 &field!(ptr_at.at(start), ConstIdDataPod, bba_ids),
-                data.bba_ids,
+                &data.bba_ids,
             )?
             .items;
         Ok(ConstIds {
@@ -486,15 +474,15 @@ impl<'a> Validator<'a> {
 
     fn tile_type(&self, at: &Site<'_>, tile_type: &TileTypePod) -> Result<usize, ChipDbError> {
         let bels_at = field!(at, TileTypePod, bels);
-        let bels = self.slice(&bels_at, tile_type.bels)?;
+        let bels = self.slice(&bels_at, &tile_type.bels)?;
         let wires_at = field!(at, TileTypePod, wires);
-        let wires = self.slice(&wires_at, tile_type.wires)?;
+        let wires = self.slice(&wires_at, &tile_type.wires)?;
         let pips_at = field!(at, TileTypePod, pips);
-        let pips = self.slice(&pips_at, tile_type.pips)?;
+        let pips = self.slice(&pips_at, &tile_type.pips)?;
 
         for (site, bel) in bels.sites(&bels_at) {
             let pins_at = field!(site, BelDataPod, pins);
-            for (pin_at, pin) in self.slice(&pins_at, bel.pins)?.sites(&pins_at) {
+            for (pin_at, pin) in self.slice(&pins_at, &bel.pins)?.sites(&pins_at) {
                 checked_index!(pin_at, BelPinPod, pin.wire, wires.len())?;
             }
         }
@@ -503,15 +491,15 @@ impl<'a> Validator<'a> {
             let uphill_at = field!(site, TileWireDataPod, pips_uphill);
             let downhill_at = field!(site, TileWireDataPod, pips_downhill);
             for (list_at, list) in [
-                (uphill_at, wire.pips_uphill),
-                (downhill_at, wire.pips_downhill),
+                (uphill_at, &wire.pips_uphill),
+                (downhill_at, &wire.pips_downhill),
             ] {
                 for (pip_at, &pip) in self.slice(&list_at, list)?.sites(&list_at) {
                     index(&pip_at, pip.into(), pips.len())?;
                 }
             }
             let refs_at = field!(site, TileWireDataPod, bel_pins);
-            for (ref_at, bel_pin) in self.slice(&refs_at, wire.bel_pins)?.sites(&refs_at) {
+            for (ref_at, bel_pin) in self.slice(&refs_at, &wire.bel_pins)?.sites(&refs_at) {
                 checked_index!(ref_at, BelPinRefPod, bel_pin.bel, bels.len())?;
             }
         }
@@ -687,7 +675,7 @@ impl Fabric<'_, '_> {
     }
 }
 
-trait Walk: FromBytes + KnownLayout + Immutable {
+trait Walk: FromBytes + KnownLayout + Immutable + Unaligned {
     fn walk(&self, v: &Validator<'_>, at: &Site<'_>) -> Result<(), ChipDbError>;
 }
 
@@ -695,7 +683,7 @@ macro_rules! walk {
     ($($pod:ty { $($field:ident: $kind:ident),* $(,)? })*) => {$(
         impl Walk for $pod {
             fn walk(&self, v: &Validator<'_>, at: &Site<'_>) -> Result<(), ChipDbError> {
-                $(v.$kind(&field!(at, $pod, $field), self.$field)?;)*
+                $(v.$kind(&field!(at, $pod, $field), &self.$field)?;)*
                 Ok(())
             }
         }

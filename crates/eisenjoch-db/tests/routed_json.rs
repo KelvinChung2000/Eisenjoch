@@ -4,7 +4,7 @@ use eisenjoch_db::common::{IdStringPool, PlaceStrength};
 use eisenjoch_db::frontend::{parse_routed_json, AttributeFault, RoutedAttribute, RoutedJsonError};
 use eisenjoch_db::netlist::Design;
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const PLACER: &str = "00000000000000000000000000000011";
 const ROUTED: &str = "TILE_0_0X0Y0/W0;;2;TILE_0_0X0Y0/W1;TILE_0_0X0Y0/W1/W0;5";
@@ -190,12 +190,7 @@ fn bad_attributes_name_the_cell_or_net(
 const ONE: &str = "00000000000000000000000000000001";
 const TWO: &str = "00000000000000000000000000000010";
 
-fn decode_state(
-    lut: serde_json::Value,
-    ff: serde_json::Value,
-    net: serde_json::Value,
-    settings: serde_json::Value,
-) -> Result<Design, RoutedJsonError> {
+fn decode_state(ff: &Value, net: &Value, settings: &Value) -> Result<Design, RoutedJsonError> {
     let json = json!({
         "modules": {
             "top": {
@@ -204,7 +199,6 @@ fn decode_state(
                 "cells": {
                     "lut": {
                         "type": "LUT6",
-                        "attributes": lut,
                         "port_directions": { "O": "output" },
                         "connections": { "O": [2] },
                     },
@@ -217,7 +211,7 @@ fn decode_state(
     parse_routed_json(&json.to_string(), &make_test_chipdb(), &IdStringPool::new())
 }
 
-fn clustered(root: &str, abs_z: &str) -> serde_json::Value {
+fn clustered(root: &str, abs_z: &str) -> Value {
     json!({
         "EISENJOCH_CLUSTER": root,
         "EISENJOCH_CONSTR_X": ONE,
@@ -237,37 +231,37 @@ fn ff_cell(attribute: RoutedAttribute, fault: AttributeFault) -> RoutedJsonError
 
 #[rstest]
 #[case::constraint_not_integer(
-    json!({}), json!({ "EISENJOCH_CLUSTER": "ff", "EISENJOCH_CONSTR_X": "left",
+    json!({ "EISENJOCH_CLUSTER": "ff", "EISENJOCH_CONSTR_X": "left",
         "EISENJOCH_CONSTR_Y": ONE, "EISENJOCH_CONSTR_Z": ONE, "EISENJOCH_CONSTR_ABS_Z": ONE }),
     json!({}), json!({}),
     ff_cell(RoutedAttribute::ConstrX, AttributeFault::Integer { value: "left".to_owned() })
 )]
 #[case::constraint_missing(
-    json!({}), json!({ "EISENJOCH_CLUSTER": "ff" }), json!({}), json!({}),
+    json!({ "EISENJOCH_CLUSTER": "ff" }), json!({}), json!({}),
     ff_cell(RoutedAttribute::ConstrAbsZ, AttributeFault::Missing)
 )]
 #[case::abs_z_not_a_flag(
-    json!({}), clustered("ff", TWO), json!({}), json!({}),
+    clustered("ff", TWO), json!({}), json!({}),
     ff_cell(RoutedAttribute::ConstrAbsZ, AttributeFault::Flag { value: 2 })
 )]
 #[case::root_not_in_netlist(
-    json!({}), clustered("gone", ONE), json!({}), json!({}),
+    clustered("gone", ONE), json!({}), json!({}),
     ff_cell(RoutedAttribute::Cluster, AttributeFault::NoSuchCell { name: "gone".to_owned() })
 )]
 #[case::root_not_rooting_a_cluster(
-    json!({}), clustered("lut", ONE), json!({}), json!({}),
+    clustered("lut", ONE), json!({}), json!({}),
     ff_cell(RoutedAttribute::Cluster, AttributeFault::NotClusterRoot { root: "lut".to_owned() })
 )]
 #[case::constraint_without_cluster(
-    json!({}), json!({ "EISENJOCH_CONSTR_Y": ONE }), json!({}), json!({}),
+    json!({ "EISENJOCH_CONSTR_Y": ONE }), json!({}), json!({}),
     ff_cell(RoutedAttribute::ConstrY, AttributeFault::WithoutCluster)
 )]
 #[case::undefined_region(
-    json!({}), json!({ "EISENJOCH_REGION": "pblock" }), json!({}), json!({}),
+    json!({ "EISENJOCH_REGION": "pblock" }), json!({}), json!({}),
     ff_cell(RoutedAttribute::Region, AttributeFault::NoSuchRegion { name: "pblock".to_owned() })
 )]
 #[case::clock_period_not_positive(
-    json!({}), json!({}), json!({ "EISENJOCH_CLOCK_PERIOD_PS": "0" }), json!({}),
+    json!({}), json!({ "EISENJOCH_CLOCK_PERIOD_PS": "0" }), json!({}),
     RoutedJsonError::Net {
         net: "o".to_owned(),
         attribute: RoutedAttribute::ClockPeriod,
@@ -275,18 +269,17 @@ fn ff_cell(attribute: RoutedAttribute, fault: AttributeFault) -> RoutedJsonError
     }
 )]
 #[case::malformed_region_rects(
-    json!({}), json!({}), json!({}), json!({ "EISENJOCH_REGION:pblock": "1,1,2" }),
+    json!({}), json!({}), json!({ "EISENJOCH_REGION:pblock": "1,1,2" }),
     RoutedJsonError::Setting {
         key: "EISENJOCH_REGION:pblock".to_owned(),
         fault: AttributeFault::Rects { value: "1,1,2".to_owned() },
     }
 )]
 fn bad_eisenjoch_state_names_the_cell_net_or_setting(
-    #[case] lut: serde_json::Value,
-    #[case] ff: serde_json::Value,
-    #[case] net: serde_json::Value,
-    #[case] settings: serde_json::Value,
+    #[case] ff: Value,
+    #[case] net: Value,
+    #[case] settings: Value,
     #[case] error: RoutedJsonError,
 ) {
-    assert_eq!(decode_state(lut, ff, net, settings).err(), Some(error));
+    assert_eq!(decode_state(&ff, &net, &settings).err(), Some(error));
 }

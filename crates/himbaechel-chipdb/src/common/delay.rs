@@ -1,7 +1,6 @@
 //! Delay types; every delay is i32 picoseconds.
 
 use derive_more::{Add, Debug, Sub};
-use std::fmt;
 
 /// Delay value in picoseconds.
 pub type DelayT = i32;
@@ -24,25 +23,7 @@ impl DelayPair {
 
     #[inline]
     pub const fn uniform(delay: DelayT) -> Self {
-        Self {
-            min_delay: delay,
-            max_delay: delay,
-        }
-    }
-
-    #[inline]
-    pub const fn average(self) -> DelayT {
-        i32::midpoint(self.min_delay, self.max_delay)
-    }
-}
-
-impl fmt::Display for DelayPair {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.min_delay == self.max_delay {
-            write!(f, "{}ps", self.min_delay)
-        } else {
-            write!(f, "{}-{}ps", self.min_delay, self.max_delay)
-        }
+        Self::new(delay, delay)
     }
 }
 
@@ -59,20 +40,9 @@ impl DelayQuad {
     }
 
     #[inline]
-    pub const fn uniform_pair(pair: DelayPair) -> Self {
-        Self {
-            rise: pair,
-            fall: pair,
-        }
-    }
-
-    #[inline]
     pub const fn uniform(delay: DelayT) -> Self {
         let pair = DelayPair::uniform(delay);
-        Self {
-            rise: pair,
-            fall: pair,
-        }
+        Self::new(pair, pair)
     }
 
     #[inline]
@@ -83,10 +53,5 @@ impl DelayQuad {
     #[inline]
     pub fn max_delay(self) -> DelayT {
         self.rise.max_delay.max(self.fall.max_delay)
-    }
-
-    #[inline]
-    pub fn as_delay_pair(self) -> DelayPair {
-        DelayPair::new(self.min_delay(), self.max_delay())
     }
 }

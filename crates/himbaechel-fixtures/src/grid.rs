@@ -1,7 +1,7 @@
-use super::{PipRow, chip_tile_type, fasm_pips, pip, position, site, texts, unnamed};
+use super::{PipRow, chip_tile_type, pip, position, site, texts, undocumented_pips, unnamed};
 use himbaechel_chipdb::chipdb::FormatVersion;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
-use himbaechel_chipdb::fasm_section::PipKind::{Programmable, Undocumented};
+use himbaechel_chipdb::fasm_section::PipKind::Programmable;
 use himbaechel_chipdb::fasm_section::{
     Bit, FasmSection, Feature, Pip, Tile, TileType, with_fasm_section,
 };
@@ -57,10 +57,6 @@ fn mesh_pips() -> Vec<PipRow> {
 /// A line of six tiles. The first has the wires of the next four, and a `MIX` without pins as
 /// its last site. The next four are of the type `inner`. The last lacks a wire, has another
 /// site in the place of `MIX`, and none in the place of `PAD`.
-///
-/// `MEET` of an inner tile is on one node with `MIX_I0` of the next one, and `TAP_OUT` of the
-/// first inner tile is on one node with `MIX_I1` of the others. `RAIL` is one node in all of
-/// them, `EAST` leads to `WEST` of the next one, and `FAR` leads to `FAR_END` two tiles on.
 pub(super) struct Grid<'n> {
     pub(super) is_row: bool,
     pub(super) part: &'n str,
@@ -75,13 +71,10 @@ pub(super) struct Grid<'n> {
 }
 
 impl Grid<'_> {
-    pub(super) fn file(self, version: FormatVersion) -> Vec<u8> {
-        let mesh_wires = [
-            "RAIL", "RAIL_END", "EAST", "WEST", "SIDE", "SIDE_END", "FAR", "FAR_END", "GOAL",
-        ];
-        let wires = [self.wires, &mesh_wires, LANES.as_flattened(), &["MAZE"]].concat();
-        let mesh = mesh_pips();
-        let pips = [self.pips, &mesh].concat();
+    /// `MEET` of an inner tile is on one node with `MIX_I0` of the next one, and `TAP_OUT` of the
+    /// first inner tile is on one node with `MIX_I1` of the others. `RAIL` is one node in all of
+    /// them, `EAST` leads to `WEST` of the next one, and `FAR` leads to `FAR_END` two tiles on.
+    fn nodes(&self, wires: &[&str]) -> Vec<Vec<FabricWire>> {
         let wire = |tile, name| FabricWire {
             tile,
             wire: position(wires.iter().copied(), name),
@@ -99,11 +92,19 @@ impl Grid<'_> {
             (1..INNER).map(move |tile| vec![wire(tile, from), wire(tile + 1, to)])
         });
         let far = (1..INNER - 1).map(|tile| vec![wire(tile, "FAR"), wire(tile + 2, "FAR_END")]);
-        let nodes = (twins.chain(next).chain([wide.collect(), rail.collect()]))
+        (twins.chain(next).chain([wide.collect(), rail.collect()]))
             .chain(steps)
             .chain(far)
-            .collect();
+            .collect()
+    }
 
+    pub(super) fn file(self, version: FormatVersion) -> Vec<u8> {
+        let mesh_wires = [
+            "RAIL", "RAIL_END", "EAST", "WEST", "SIDE", "SIDE_END", "FAR", "FAR_END", "GOAL",
+        ];
+        let wires = [self.wires, &mesh_wires, LANES.as_flattened(), &["MAZE"]].concat();
+        let mesh = mesh_pips();
+        let pips = [self.pips, &mesh].concat();
         let last_wires: Vec<_> = { wires.iter().copied() }
             .filter(|&name| name != MISSING_WIRE)
             .collect();
@@ -122,26 +123,20 @@ impl Grid<'_> {
             } else {
                 chip_types.map(|chip_type| vec![chip_type]).to_vec()
             },
-            nodes,
+            nodes: self.nodes(&wires),
         }
         .to_bytes(version);
 
-        let undocumented = |chip_type, pips: &[PipRow], site_types: &[&str]| {
-            let pips = pips
-                .iter()
-                .map(|row| pip(row.source, row.destination, unnamed(Undocumented)));
-            TileType {
-                chip_type,
-                pips: fasm_pips(&pips.collect::<Vec<_>>(), &[]),
-                sites: (site_types.iter())
-                    .map(|site_type| site(site_type, None, &[], &[]))
-                    .collect(),
-                features: vec![],
-            }
+        let undocumented = |chip_type, pips, sites| TileType {
+            chip_type,
+            pips: undocumented_pips(pips),
+            sites,
+            features: vec![],
         };
-        let mut first_sites = vec!["KNOB"; self.sites[0].len()];
-        *first_sites.last_mut().unwrap() = "MIX";
-        let last_sites = vec!["KNOB"; self.sites[INNER + 1].len()];
+        let knobs = |count| vec![site("KNOB", vec![]); count];
+        let mut first_sites = knobs(self.sites[0].len() - 1);
+        first_sites.push(site("MIX", vec![]));
+        let last_sites = knobs(self.sites[INNER + 1].len());
         let tiles = std::iter::zip(self.tile_names, self.sites)
             .zip([0, 1, 1, 1, 1, 2])
             .map(|((name, sites), tile_type)| Tile {
@@ -154,9 +149,9 @@ impl Grid<'_> {
             parts: texts(&[self.part]),
             tiles: tiles.collect(),
             tile_types: vec![
-                undocumented(0, &pips, &first_sites),
+                undocumented(0, &pips, first_sites),
                 with_mesh(self.inner, &mesh),
-                undocumented(1, &last_pips, &last_sites),
+                undocumented(1, &last_pips, last_sites),
             ],
         };
         with_fasm_section(&chip_data, &section).expect("the names fit the chip data")

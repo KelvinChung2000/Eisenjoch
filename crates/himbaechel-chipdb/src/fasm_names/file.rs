@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     site_settings, with_fasm_names, Bit, Constant, FasmNames, FasmNamesFileError, Feature, Lut,
-    LutOutput, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
+    Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
 };
 use crate::chipdb::{BelDataPod, ChipDb, TileTypePod};
 use crate::netlist::PortType;
@@ -36,23 +36,7 @@ struct NamesFile {
 #[serde(deny_unknown_fields)]
 struct FileTileType {
     features: IndexMap<String, String>,
-    luts: IndexMap<String, Vec<FileLut>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileLut {
-    name: String,
-    init: String,
-    outputs: Vec<FileLutOutput>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileLutOutput {
-    name: String,
-    inputs: Vec<String>,
-    first_bit: u32,
+    luts: IndexMap<String, Vec<Lut>>,
 }
 
 /// The bytes of `chipdb`, a chip database without names, with the FASM names of `file`.
@@ -171,13 +155,13 @@ impl<'a> TileTypeReader<'a> {
                 bits: vec![],
             });
             for bit in bits.split_ascii_whitespace() {
-                let number = bit.strip_prefix('!').unwrap_or(bit).parse().map_err(|_| {
-                    FasmNamesFileError::Bit {
+                let Ok(number) = bit.strip_prefix('!').unwrap_or(bit).parse() else {
+                    return Err(FasmNamesFileError::Bit {
                         tile_type: self.name.to_owned(),
                         feature: entry.clone(),
                         bit: bit.to_owned(),
-                    }
-                })?;
+                    });
+                };
                 feature.width = feature.width.max(address + 1);
                 feature.bits.push(Bit {
                     address,
@@ -268,9 +252,7 @@ impl<'a> TileTypeReader<'a> {
                 site_type: text(self.chipdb, bel.bel_type)?.to_owned(),
                 prefix: Some(name.to_owned()),
                 pins: self.pins(chip_type, bel, &constants, &mut undriven)?,
-                luts: (self.file.luts.get(name).into_iter().flatten())
-                    .map(FileLut::lut)
-                    .collect(),
+                luts: self.file.luts.get(name).cloned().unwrap_or_default(),
                 settings: site_settings(name, &features),
             });
         }
@@ -350,22 +332,6 @@ impl<'a> TileTypeReader<'a> {
                 })
             })
             .collect()
-    }
-}
-
-impl FileLut {
-    fn lut(&self) -> Lut {
-        Lut {
-            name: self.name.clone(),
-            init: self.init.clone(),
-            outputs: (self.outputs.iter())
-                .map(|output| LutOutput {
-                    name: output.name.clone(),
-                    inputs: output.inputs.clone(),
-                    first_bit: output.first_bit,
-                })
-                .collect(),
-        }
     }
 }
 

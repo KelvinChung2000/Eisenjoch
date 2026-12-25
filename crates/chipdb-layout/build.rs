@@ -1,18 +1,9 @@
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::Path;
 
 struct Pod {
     upstream: &'static str,
     fields: &'static [&'static str],
-}
-
-macro_rules! upstream_field {
-    ($rust:ident) => {
-        stringify!($rust)
-    };
-    ($rust:ident $upstream:ident) => {
-        stringify!($upstream)
-    };
 }
 
 macro_rules! pods {
@@ -31,13 +22,13 @@ fn probe_source() -> String {
     let mut fields = String::new();
     for pod in PODS {
         let name = pod.upstream;
-        writeln!(sizes, "    {{\"{name}\", sizeof({name})}},").unwrap();
+        writeln!(sizes, "    {{\"{name}\", sizeof({name})}},").expect("a String takes any text");
         for field in pod.fields {
             writeln!(
                 fields,
                 "    {{\"{name}\", \"{field}\", offsetof({name}, {field}), sizeof({name}::{field})}},"
             )
-            .unwrap();
+            .expect("a String takes any text");
         }
     }
     format!(
@@ -55,8 +46,7 @@ fn probe_source() -> String {
 }
 
 fn main() {
-    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let upstream = manifest.join("../../third_party/nextpnr");
+    let upstream = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/nextpnr");
     let header = upstream.join("himbaechel/chipdb.h");
     assert!(
         header.is_file(),
@@ -64,8 +54,13 @@ fn main() {
          `git submodule update --init --checkout -- third_party/nextpnr`.",
         header.display()
     );
-    let probe = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("probe.cc");
-    std::fs::write(&probe, probe_source()).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Cargo names the output directory only here"
+    )]
+    let out_dir = std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR for a build script");
+    let probe = Path::new(&out_dir).join("probe.cc");
+    std::fs::write(&probe, probe_source()).expect("the output directory is writable");
     cc::Build::new()
         .cpp(true)
         .std("c++17")

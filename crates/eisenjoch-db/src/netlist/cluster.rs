@@ -1,11 +1,8 @@
-use crate::common::IdString;
-
 use super::CellId;
 
 pub struct Cluster {
     pub root: CellId,
     pub members: Vec<CellId>,
-    pub ports: Vec<(IdString, IdString, i32)>,
     pub constr_children: Vec<CellId>,
 }
 
@@ -14,7 +11,6 @@ impl Cluster {
         Self {
             root,
             members: vec![root],
-            ports: Vec::new(),
             constr_children: Vec::new(),
         }
     }
