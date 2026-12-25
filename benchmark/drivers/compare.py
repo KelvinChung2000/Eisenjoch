@@ -178,20 +178,19 @@ def graph_model_arms(
     route: RouteOptions | None = None,
     env: dict[str, str] | None = None,
 ) -> list[Arm]:
-    default = ("flat", "disp", "disp_sparse", "corridor", "corridor_warm")
     tight = {"EISENJOCH_OT_CORRIDOR_TIGHT": "1"}
+    models = ("flat", "disp", "disp_sparse", "span", "pip")
+    arms = {model: (model, {}) for model in models} | {"flat_tight": ("flat", tight)}
     return [
         Arm(
-            label=model,
+            label=label,
             place=OT_15,
             route=route,
-            env={"EISENJOCH_OT_GRAPH_MODEL": model}
-            | (tight if model.startswith("corridor") else {})
-            | (env or {}),
+            env={"EISENJOCH_OT_GRAPH_MODEL": model} | knobs | (env or {}),
             baseline=baseline,
-            on_request=model not in default,
+            on_request=model in ("span", "pip"),
         )
-        for model in (*default, "span", "pip")
+        for label, (model, knobs) in arms.items()
     ]
 
 

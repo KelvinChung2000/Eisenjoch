@@ -7,7 +7,6 @@ use super::bisection::bisect_2d;
 use super::branch_bound::branch_and_bound;
 use super::dist_cache::{manhattan, DistCache};
 use super::evaluate::NetCostModel;
-use super::net_info::NetInfo;
 use super::recorder::write_lines;
 use crate::context::Context;
 use crate::placer::opt_trans::config::{OptTransPlacerCfg, TilePressureCfg};
@@ -92,7 +91,7 @@ pub(super) fn static_memory(network: &PipeNetwork, validity: &CellValidityMask) 
     );
 }
 
-/// Percentiles of `R_eff / base`. `benchmark/drivers/sweep_graph_models.py`
+/// Percentiles of `R_eff / base`. `benchmark/drivers/compare.py`
 /// parses this line.
 pub(super) fn resistance_percentiles(network: &PipeNetwork, model: &ResistanceModel, iter: usize) {
     let mut ratios: Vec<f64> = network
@@ -301,166 +300,6 @@ impl EnergyDecomposition {
             network.pipe_history.iter().sum::<f64>(),
         );
     }
-}
-
-/// Hops of a greedy longest-first walk over `distance` tiles with the UltraScale
-/// span set.
-fn greedy_span_hops(distance: i32) -> i32 {
-    let (mut left, mut hops) = (distance, 0);
-    for span in [12, 4, 2, 1] {
-        hops += left / span;
-        left %= span;
-    }
-    hops
-}
-
-/// Cost of a monotone walk that always takes the pipe with the lowest cost per
-/// tile of progress. Against the label it shows what the search finds beyond
-/// pricing. `None` when the walk gets stuck.
-fn monotone_walk_cost(network: &PipeNetwork, source: usize, sink: usize) -> Option<f64> {
-    let adj = &network.flat_adjacency;
-    let target = network.node_xy(sink);
-    let mut node = source;
-    let mut total = 0.0f64;
-    while node != sink {
-        let tile = network.node_xy(node);
-        let left = manhattan(tile, target);
-        let steps = adj.range(node).filter_map(|e| {
-            let next = network.node_xy(adj.neighbors[e] as usize);
-            let is_monotone = (target.0 - next.0).abs() <= (target.0 - tile.0).abs()
-                && (target.1 - next.1).abs() <= (target.1 - tile.1).abs();
-            let progress = left - manhattan(next, target);
-            let cost = f64::from(adj.cost_f[e]);
-            (is_monotone && progress > 0).then(|| (cost / f64::from(progress), cost, e))
-        });
-        let (_, cost, edge) = steps.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        total += cost;
-        node = adj.neighbors[edge] as usize;
-    }
-    Some(total)
-}
-
-/// A net's distance labels summed over its sinks, with closed-form references.
-struct LabelledNet<'a> {
-    info: &'a NetInfo,
-    star: f64,
-    hpwl: f64,
-    manhattan: f64,
-    span_hops: f64,
-    walk: f64,
-    stuck_walks: usize,
-}
-
-impl<'a> LabelledNet<'a> {
-    /// `None` when a sink has no label.
-    fn measure(
-        info: &'a NetInfo,
-        net_idx: usize,
-        network: &PipeNetwork,
-        dist_cache: &DistCache,
-    ) -> Option<Self> {
-        let driver = network.node_xy(info.driver_node());
-        let mut net = Self {
-            info,
-            star: 0.0,
-            hpwl: info.hpwl(network),
-            manhattan: 0.0,
-            span_hops: 0.0,
-            walk: 0.0,
-            stuck_walks: 0,
-        };
-        for sink in info.sinks() {
-            let tile = network.node_xy(sink.node);
-            let label = dist_cache.get(net_idx, sink.node, tile);
-            if !label.is_finite() {
-                return None;
-            }
-            net.star += label;
-            net.manhattan += f64::from(manhattan(driver, tile));
-            let (dx, dy) = ((tile.0 - driver.0).abs(), (tile.1 - driver.1).abs());
-            net.span_hops += f64::from(greedy_span_hops(dx) + greedy_span_hops(dy));
-            match monotone_walk_cost(network, info.driver_node(), sink.node) {
-                Some(cost) => net.walk += cost,
-                None => net.stuck_walks += 1,
-            }
-        }
-        Some(net)
-    }
-
-    fn hpwl_over_star(&self) -> f64 {
-        self.hpwl / self.star
-    }
-}
-
-/// Compares the labels with HPWL, with Manhattan distance and with a monotone
-/// walk. Must run after a solve and before a sweep moves the pins. `star/manh`
-/// or `walk/star` of 1 means the search adds nothing over the closed form.
-pub(super) fn labels_vs_hpwl(network: &PipeNetwork, net_infos: &[NetInfo], dist_cache: &DistCache) {
-    let nets: Vec<LabelledNet<'_>> = net_infos
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, info)| LabelledNet::measure(info, idx, network, dist_cache))
-        .collect();
-    let total = |field: fn(&LabelledNet<'_>) -> f64| nets.iter().map(field).sum::<f64>();
-    let count = |holds: fn(&LabelledNet<'_>) -> bool| nets.iter().filter(|net| holds(net)).count();
-    let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
-    let (hpwl, star) = (total(|n| n.hpwl), total(|n| n.star));
-    let (manhattan, walk) = (total(|n| n.manhattan), total(|n| n.walk));
-
-    let mut comparable: Vec<&LabelledNet<'_>> = nets.iter().filter(|n| n.star > 0.5).collect();
-    let ratio_above = |limit: f64| {
-        let nets = comparable.iter();
-        nets.filter(|n| n.hpwl_over_star() > limit).count()
-    };
-    let ratio_below = |limit: f64| {
-        let nets = comparable.iter();
-        nets.filter(|n| n.hpwl_over_star() < limit).count()
-    };
-    log::info!(
-        "    HPWL_check (pre-sweep): n_valid={} sum_hpwl={hpwl:.0} sum_star={star:.0} global_ratio={:.3}  hpwl/star buckets: >5x={} >2x={} <0.5x={} <0.2x={}",
-        nets.len(),
-        ratio(hpwl, star),
-        ratio_above(5.0),
-        ratio_above(2.0),
-        ratio_below(0.5),
-        ratio_below(0.2),
-    );
-    log::info!(
-        "    ClosedForm_check: sum_manh={manhattan:.0} star/manh={:.4} sum_hops={:.0} detour>5%={} detour>25%={}",
-        ratio(star, manhattan),
-        total(|n| n.span_hops),
-        count(|n| n.manhattan > 0.5 && n.star / n.manhattan > 1.05),
-        count(|n| n.manhattan > 0.5 && n.star / n.manhattan > 1.25),
-    );
-    log::info!(
-        "    SearchValue_check: sum_straight={walk:.0} straight/star={:.4} search_wins>5%={} walk_fail={}",
-        ratio(walk, star),
-        count(|n| n.walk > n.star * 1.05),
-        nets.iter().map(|n| n.stuck_walks).sum::<usize>(),
-    );
-
-    comparable.sort_by(|a, b| b.hpwl_over_star().total_cmp(&a.hpwl_over_star()));
-    let log_nets = |title: &str, nets: &mut dyn Iterator<Item = &&LabelledNet<'_>>| {
-        log::info!("    Top nets by {title}:");
-        for net in nets.take(10) {
-            log::info!(
-                "      fanout={} hpwl={:.0} star={:.1} ratio={:.2}  name={}",
-                net.info.sinks().len(),
-                net.hpwl,
-                net.star,
-                net.hpwl_over_star(),
-                net.info.name,
-            );
-        }
-    };
-    log_nets(
-        "hpwl/star (HPWL overstates routing)",
-        &mut comparable.iter(),
-    );
-    log_nets(
-        "star/hpwl (HPWL understates routing)",
-        &mut comparable.iter().rev(),
-    );
 }
 
 /// Cells that sit on at least one net.

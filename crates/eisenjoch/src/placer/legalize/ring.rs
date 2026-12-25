@@ -98,8 +98,7 @@ fn sort_by_coarse_distance(
     keyed.into_iter().map(|(i, _)| i).collect()
 }
 
-/// `EISENJOCH_RING_PRESPREAD=0` disables the pre-spread, which moves co-located cells
-/// apart so that each ring search starts at a tile with free capacity.
+/// Spreads co-located cells first, so that each ring search starts at a tile with free capacity.
 pub(super) fn legalize_ring(
     ctx: &mut Context,
     cells: &[CellId],
@@ -107,13 +106,9 @@ pub(super) fn legalize_ring(
     cell_y: &[f64],
 ) -> Result<f64, PlacerError> {
     let started = std::time::Instant::now();
-    let (cell_x, cell_y) = if crate::env::switch("EISENJOCH_RING_PRESPREAD").unwrap_or(true) {
-        let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
-        let snapped = snap_to_tiles(ctx, cells, cell_x, cell_y, &type_aware);
-        (snapped.x, snapped.y)
-    } else {
-        (cell_x.to_vec(), cell_y.to_vec())
-    };
+    let type_aware = TypeAwarePlacement::build(ctx, 0, 0);
+    let snapped = snap_to_tiles(ctx, cells, cell_x, cell_y, &type_aware);
+    let (cell_x, cell_y) = (snapped.x, snapped.y);
     unbind_movable_cells(ctx, cells);
 
     let mut ownership = PinOwnership::of_bound_cells(ctx);

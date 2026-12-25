@@ -1,11 +1,11 @@
-//! Two-dimensional bisection per cell, and the sweeps built on it: Jacobi,
-//! sequential and coloured Gauss-Seidel.
+//! Two-dimensional bisection per cell, and the Jacobi and sequential sweeps
+//! built on it.
 
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use super::cell_order::{topological_order, CellColoring};
+use super::cell_order::topological_order;
 use super::dist_cache::DistCache;
 use super::evaluate::NetCostModel;
 use super::net_info::DRIVER_PIN;
@@ -198,71 +198,6 @@ pub(super) fn place_dcd_sweep_sequential_bisection(
             search_time.as_secs_f64() * 1e3,
             refresh_time.as_secs_f64() * 1e3,
         );
-    }
-    moved
-}
-
-/// Colours run in sequence. The cells of one colour bisect in parallel against
-/// labels that already hold the moves of earlier colours, then only the touched
-/// nets refresh.
-pub(super) fn place_dcd_sweep_colored_gs(
-    inputs: &SweepInputs<'_>,
-    mut state: SweepState<'_>,
-    dist_cache: &mut DistCache,
-    coloring: &CellColoring,
-    ws_pool: &WorkspacePool,
-) -> usize {
-    let SweepInputs {
-        cell_nets,
-        network,
-        cfg,
-        validity,
-        ..
-    } = *inputs;
-    let mut moved = 0usize;
-    for cells in &coloring.cells_by_color {
-        let model = inputs.cost_model(state.net_infos, dist_cache);
-        let targets: Vec<Tile> = cells
-            .par_iter()
-            .map(|&cell| {
-                let from = state.positions.tile(cell);
-                let best = bisected_tile(&model, cell, from);
-                let Some(cap) = cfg.coloring.move_cap else {
-                    return best;
-                };
-                let capped = (
-                    best.0
-                        .clamp(from.0.saturating_sub(cap), from.0.saturating_add(cap)),
-                    best.1
-                        .clamp(from.1.saturating_sub(cap), from.1.saturating_add(cap)),
-                );
-                if capped == best || validity.is_valid(cell, capped) {
-                    capped
-                } else {
-                    from
-                }
-            })
-            .collect();
-
-        let mut is_touched = vec![false; state.net_infos.len()];
-        for (&cell, target) in cells.iter().zip(targets) {
-            if state.try_move(inputs, cell, target) {
-                moved += 1;
-                for &(net_idx, _) in &cell_nets[cell] {
-                    is_touched[net_idx] = true;
-                }
-            }
-        }
-        dist_cache
-            .rows
-            .par_iter_mut()
-            .zip(&*state.net_infos)
-            .zip(is_touched)
-            .filter(|&(_, touched)| touched)
-            .for_each_init(
-                || ws_pool.checkout(),
-                |ws, ((row, info), _)| refresh_dist_row(row, info, network, cfg, ws),
-            );
     }
     moved
 }

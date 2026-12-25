@@ -37,12 +37,8 @@ use crate::context::Context;
 use crate::netlist::CellId;
 use crate::placer::analytic;
 use crate::placer::type_aware::TypeAwarePlacement;
-use bisection::{
-    place_dcd_sweep_colored_gs, place_dcd_sweep_jacobi_bisection,
-    place_dcd_sweep_sequential_bisection,
-};
+use bisection::{place_dcd_sweep_jacobi_bisection, place_dcd_sweep_sequential_bisection};
 use branch_bound::place_dcd_sweep_jacobi_bb;
-use cell_order::{measure_coloring_and_exit, CellColoring};
 use dist_cache::DistCache;
 use evaluate::PullTerms;
 use fullscan::place_dcd_sweep;
@@ -54,7 +50,7 @@ use solve::{
     apply_usage_for_next_iter, solve_all_nets, update_pipe_costs, SolveInputs, SolveOutcome,
     SolvePass,
 };
-use sweep::{place_dcd_sweep_median, SweepInputs, SweepState};
+use sweep::{SweepInputs, SweepState};
 
 /// The movable cells and what the netlist and the device fix about them.
 pub(super) struct DescentInputs<'a> {
@@ -269,9 +265,6 @@ impl<'a> Descent<'a> {
         let nets = NameFilteredNets::new(ctx, cfg);
         let net_infos = nets.collect_net_infos(ctx, inputs.cell_to_idx, positions, network, cfg);
         let cell_nets = nets_by_cell(&net_infos, n_cells);
-        if cfg.diagnostics.wants(Report::CellColoring) {
-            measure_coloring_and_exit(&net_infos, &cell_nets, cfg.coloring);
-        }
         let recorder = cfg.diagnostics.wants(Report::SweepCsv).then(|| {
             let recorder = SweepRecorder::create(&cfg.diagnostics.csv_dir, n_cells);
             design_dump::dump_design(ctx, network, cfg, inputs, &net_infos, &cell_nets);
@@ -373,9 +366,6 @@ impl<'a> Descent<'a> {
         if outer == 0 {
             report::cell_tile_types(self.ctx, self.network, self.positions);
         }
-        if diagnostics.wants(Report::LabelsVsHpwl) {
-            report::labels_vs_hpwl(self.network, &self.net_infos, &self.dist_cache);
-        }
         if outer == 0 && diagnostics.wants(Report::BisectionVsFullscan) {
             let model = self.sweep_inputs();
             let model = model.cost_model(&self.net_infos, &self.dist_cache);
@@ -437,7 +427,6 @@ impl<'a> Descent<'a> {
             SweepMode::JacobiBisection => {
                 place_dcd_sweep_jacobi_bisection(&inputs, state, dist_cache)
             }
-            SweepMode::MedianDiag => place_dcd_sweep_median(&inputs, state),
             SweepMode::JacobiBB => {
                 let pyramids =
                     region_min::build_all(&dist_cache.rows, network.width, network.height);
@@ -454,18 +443,6 @@ impl<'a> Descent<'a> {
                     report::branch_bound_vs_fullscan(&model, &pyramids, state.positions);
                 }
                 place_dcd_sweep_jacobi_bb(&inputs, state, dist_cache, &pyramids)
-            }
-            SweepMode::ColoredGs => {
-                let max_fanout = cfg.coloring.max_fanout;
-                let coloring = CellColoring::build(state.net_infos, inputs.cell_nets, max_fanout);
-                if outer == 0 {
-                    log::info!(
-                        "    ColoredGS: C={} colors (fanout_threshold={max_fanout}, {} high-fanout nets excluded)",
-                        coloring.cells_by_color.len(),
-                        coloring.high_fanout_nets,
-                    );
-                }
-                place_dcd_sweep_colored_gs(&inputs, state, dist_cache, &coloring, ws_pool)
             }
         };
         if cfg.diagnostics.wants(Report::StateHashes) {
@@ -485,21 +462,7 @@ impl<'a> Descent<'a> {
         let max_x = f64::from(self.network.width - 1);
         let max_y = f64::from(self.network.height - 1);
         analytic::clamp_positions(x, y, max_x, max_y);
-        let cache = self.cfg.net_cache;
-        if cache.net_infos {
-            update_pin_nodes(&mut self.net_infos, self.positions, self.network);
-        } else {
-            self.net_infos = self.nets.collect_net_infos(
-                self.ctx,
-                self.inputs.cell_to_idx,
-                self.positions,
-                self.network,
-                self.cfg,
-            );
-        }
-        if !cache.cell_net_map {
-            self.cell_nets = nets_by_cell(&self.net_infos, self.positions.len());
-        }
+        update_pin_nodes(&mut self.net_infos, self.positions, self.network);
         self.collect_time += start.elapsed();
     }
 

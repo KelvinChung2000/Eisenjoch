@@ -31,9 +31,6 @@ pub enum Report {
     /// The pipes furthest above capacity.
     #[strum(serialize = "EISENJOCH_OT_HOT_NETS")]
     HotPipes,
-    /// Distance labels against HPWL, Manhattan distance and a monotone walk.
-    #[strum(serialize = "EISENJOCH_OT_HPWL_CHECK")]
-    LabelsVsHpwl,
     #[strum(serialize = "EISENJOCH_OT_BIS_FS_DIAG")]
     BisectionVsFullscan,
     #[strum(serialize = "EISENJOCH_OT_BB_VS_FS_DIAG")]
@@ -42,9 +39,6 @@ pub enum Report {
     BranchBoundStats,
     #[strum(serialize = "EISENJOCH_OT_SEQ_PERF")]
     SequentialStats,
-    /// Prints the cell colouring and exits the process.
-    #[strum(serialize = "EISENJOCH_OT_COLOR_DIAG")]
-    CellColoring,
     /// Hashes of the descent state, for comparing two runs.
     #[strum(serialize = "EISENJOCH_OT_DETERMINISM")]
     StateHashes,

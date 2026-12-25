@@ -1,7 +1,4 @@
-//! State shared by the sweeps, and the sweeps that move cells without a search
-//! of their own.
-
-use rayon::prelude::*;
+//! State shared by the sweeps.
 
 use super::dist_cache::DistCache;
 use super::evaluate::{NetCostModel, PullTerms};
@@ -80,41 +77,4 @@ impl SweepState<'_> {
         }
         moved
     }
-}
-
-/// Diagnostic: moves each cell to its true-HPWL optimum, ignoring the distance
-/// fields, to tell objective fidelity apart from local-descent limits. HPWL is
-/// piecewise-linear convex per axis, so the optimum is the median of the low and
-/// high bounds of the other pins of each net.
-pub(super) fn place_dcd_sweep_median(inputs: &SweepInputs<'_>, mut state: SweepState<'_>) -> usize {
-    let SweepInputs {
-        cell_nets,
-        network,
-        validity,
-        ..
-    } = *inputs;
-    let median_tile = |cell: usize| -> Option<Tile> {
-        let median = |coordinate: fn(Tile) -> i32| {
-            let mut bounds: Vec<i32> = Vec::with_capacity(cell_nets[cell].len() * 2);
-            for &(net_idx, pin_idx) in &cell_nets[cell] {
-                let pins = state.net_infos[net_idx].pins.iter().enumerate();
-                let others = || {
-                    pins.clone()
-                        .filter(|&(idx, _)| idx != pin_idx)
-                        .map(|(_, pin)| coordinate(network.node_xy(pin.node)))
-                };
-                bounds.extend(others().min());
-                bounds.extend(others().max());
-            }
-            bounds.sort_unstable();
-            bounds.get(bounds.len() / 2).copied()
-        };
-        let tile = (median(|(x, _)| x)?, median(|(_, y)| y)?);
-        validity.is_valid(cell, tile).then_some(tile)
-    };
-    let targets = (0..state.positions.len())
-        .into_par_iter()
-        .map(|cell| median_tile(cell).unwrap_or_else(|| state.positions.tile(cell)))
-        .collect();
-    state.move_all(inputs, targets)
 }

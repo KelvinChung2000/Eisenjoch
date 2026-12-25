@@ -48,16 +48,6 @@ pub enum SweepMode {
     /// the same argmin as fullscan under the frozen `dist_cache`.
     #[strum(serialize = "jacobi_bb")]
     JacobiBB,
-    /// Cells greedy-colored by net adjacency (high-fanout nets excluded); each
-    /// color argmins in parallel against a field holding earlier colors' moves,
-    /// then refreshes only the touched nets' dist_cache rows.
-    #[strum(serialize = "colored_gs")]
-    ColoredGs,
-    /// Diagnostic: each cell jumps to the weighted median of its nets' other
-    /// pins, ignoring the dist_cache objective, to separate objective fidelity
-    /// from local-descent limits.
-    #[strum(serialize = "median")]
-    MedianDiag,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -101,13 +91,6 @@ pub enum GraphModel {
     /// touches a pipe with R_eff > 1.2 * base.
     #[strum(serialize = "disp_sparse")]
     DisplacementSparse,
-    /// Limit per-net bucket-Dial to the (src, sinks) bounding box plus a margin,
-    /// stopping once every sink is reached.
-    #[strum(serialize = "corridor")]
-    CorridorPrune,
-    /// `CorridorPrune` plus D_ref as a priority upper bound to prune the frontier.
-    #[strum(serialize = "corridor_warm")]
-    CorridorWarmstart,
 }
 
 #[derive(
@@ -279,23 +262,6 @@ pub struct ConvergenceCfg {
     pub stalls: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ColoringCfg {
-    /// Nets with more movable cells stay out of the conflict graph.
-    pub max_fanout: usize,
-    /// Per-sweep move limit in tiles. Small steps let the outer congestion
-    /// refresh keep pace.
-    pub move_cap: Option<i32>,
-}
-
-/// Reuses netlist-derived tables across iterations. A cached run must reproduce
-/// the uncached one bit for bit.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NetCacheCfg {
-    pub cell_net_map: bool,
-    pub net_infos: bool,
-}
-
 #[derive(Debug, Clone)]
 pub struct OptTransPlacerCfg {
     pub seed: u64,
@@ -327,18 +293,13 @@ pub struct OptTransPlacerCfg {
     pub graph_model: GraphModel,
     pub path_solver: PathSolverCfg,
     pub analytic: AnalyticCfg,
-    pub coloring: ColoringCfg,
     pub warmup: WarmupCfg,
     pub convergence: ConvergenceCfg,
-    pub net_cache: NetCacheCfg,
 
     pub resistance: ResistanceModel,
     /// Base pipe cost is `span^pipe_cost_exp`: 0.5 prices long lines as a delay
     /// proxy, 1.0 makes distance track routed wirelength.
     pub pipe_cost_exp: f64,
-    /// Skips pipe enumeration. Sound only when nothing reads the pipe graph,
-    /// i.e. when `analytic.until` covers every outer iteration.
-    pub skip_pipes: bool,
     /// Manhattan radius around each pin within which distance labels are kept;
     /// DCD never queries farther nodes.
     pub cache_radius: i32,
@@ -401,10 +362,6 @@ impl Default for OptTransPlacerCfg {
                 radius: i32::MAX,
                 seed_rate: 0.33,
             },
-            coloring: ColoringCfg {
-                max_fanout: 16,
-                move_cap: None,
-            },
             warmup: WarmupCfg {
                 starts: 0,
                 iters: 5,
@@ -413,10 +370,8 @@ impl Default for OptTransPlacerCfg {
                 displacement: 0.5,
                 stalls: 3,
             },
-            net_cache: NetCacheCfg::default(),
             resistance: ResistanceModel::default(),
             pipe_cost_exp: 0.5,
-            skip_pipes: false,
             cache_radius: 12,
             blend_alpha: 0.5,
             hardening_step: 0.0,
@@ -510,10 +465,6 @@ impl OptTransPlacerCfg {
             self.commit_order = CommitOrder::ByCell { chunk };
         }
         override_switch(&mut self.swap_moves, "EISENJOCH_OT_SWAP_MOVES");
-        override_var(&mut self.coloring.max_fanout, "EISENJOCH_OT_COLOR_FANOUT");
-        if let Some(tiles) = env::var("EISENJOCH_OT_COLOR_MOVE_CAP") {
-            self.coloring.move_cap = Some(tiles);
-        }
         let softmin = &mut self.softmin;
         let theta = 1e-6..=f64::INFINITY;
         override_switch(&mut softmin.enabled, "EISENJOCH_OT_SOFTMIN");
@@ -534,11 +485,6 @@ impl OptTransPlacerCfg {
             NON_NEGATIVE,
         );
         override_var(&mut convergence.stalls, "EISENJOCH_OT_DISP_STALL");
-        override_switch(
-            &mut self.net_cache.cell_net_map,
-            "EISENJOCH_OT_CACHE_NETMAP",
-        );
-        override_switch(&mut self.net_cache.net_infos, "EISENJOCH_OT_CACHE_NETINFO");
     }
 
     fn apply_path_overrides(&mut self) {
@@ -565,7 +511,6 @@ impl OptTransPlacerCfg {
         override_var(&mut analytic.radius, "EISENJOCH_OT_ANALYTIC_RADIUS");
         override_var(&mut analytic.seed_rate, "EISENJOCH_OT_ANALYTIC_K");
         override_var(&mut self.pipe_cost_exp, "EISENJOCH_OT_PIPE_COST_EXP");
-        override_switch(&mut self.skip_pipes, "EISENJOCH_OT_SKIP_PIPES");
     }
 
     fn apply_cost_overrides(&mut self) {

@@ -20,11 +20,7 @@ impl PipeNetwork {
                 tile_type_by_node.push(tile_type.max(0) as u16);
             }
         }
-        let pipes = if cfg.skip_pipes {
-            Vec::new()
-        } else {
-            enumerate_pipes(chipdb, cfg.pipe_cost_exp)
-        };
+        let pipes = enumerate_pipes(chipdb, cfg.pipe_cost_exp);
         let switch_costs = if cfg.graph_model == GraphModel::TwoLevelPip {
             switch_matrix_costs_by_tile_type(chipdb)
         } else {
