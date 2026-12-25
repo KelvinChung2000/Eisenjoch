@@ -126,13 +126,8 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         x.look_ahead();
         y.look_ahead();
 
-        let mut gradient = wirelength_gradient(
-            ctx,
-            &cell_to_idx,
-            &x.positions,
-            &y.positions,
-            cfg.wl_coeff,
-        );
+        let mut gradient =
+            wirelength_gradient(ctx, &cell_to_idx, &x.positions, &y.positions, cfg.wl_coeff);
         let density = grid.density(&x.positions, &y.positions);
         let overlap = overlap_ratio(&density);
         let density_gradient = DensityField::solve(grid, &density, cfg.target_density)
@@ -143,7 +138,8 @@ pub fn place_electro(ctx: &mut Context, cfg: &ElectroPlaceCfg) -> Result<(), Pla
         for (gradient, density_gradient) in gradient.iter_mut().zip(&density_gradient) {
             for i in 0..n {
                 let preconditioner = (pin_weights[i] + density_penalty).max(1.0);
-                gradient[i] = (gradient[i] + density_penalty * density_gradient[i]) / preconditioner;
+                gradient[i] =
+                    (gradient[i] + density_penalty * density_gradient[i]) / preconditioner;
             }
         }
         let [gradient_x, gradient_y] = gradient;

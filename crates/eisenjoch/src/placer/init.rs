@@ -76,7 +76,13 @@ fn logic_centroid(
     io_cell_types: &FxHashSet<IdString>,
 ) -> Option<Target> {
     let (mut sum_x, mut sum_y, mut count) = (0.0, 0.0, 0usize);
-    for net_id in ctx.design.cell(cell).ports().values().filter_map(PortData::net) {
+    for net_id in ctx
+        .design
+        .cell(cell)
+        .ports()
+        .values()
+        .filter_map(PortData::net)
+    {
         let net = ctx.design.net(net_id);
         let users = net.users().iter().filter(|user| user.is_valid());
         for pin in net.driver().into_iter().chain(users.copied()) {

@@ -40,11 +40,7 @@ pub fn report_top_net_hpwl(ctx: &Context, top_n: usize) {
         cumulative > total * 0.5
     });
     if let Some(i) = past_half {
-        log::info!(
-            "  50% of HPWL from top {} nets (of {})",
-            i + 1,
-            nets.len()
-        );
+        log::info!("  50% of HPWL from top {} nets (of {})", i + 1, nets.len());
     }
 }
 

@@ -246,7 +246,10 @@ fn check_net_perpair(ctx: &Context, ownership: &PinOwnership, pins: &NetPins) ->
             retain_trace: false,
             stop_on_first_touch: true,
         };
-        match astar_search(ctx, &model, &sources, sink, &options).trace.exit {
+        match astar_search(ctx, &model, &sources, sink, &options)
+            .trace
+            .exit
+        {
             AStarExit::Reached => {}
             AStarExit::HeapDrained => verdict.unreached.push(sink),
             AStarExit::VisitLimit => verdict.inconclusive = true,
