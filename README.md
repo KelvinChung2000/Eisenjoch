@@ -122,12 +122,11 @@ no change in Rust. The manifest has these entries:
 | `cells` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
 | `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
-| `carry_chain` | `luts_per_bit`, the LUTs that a bit of a chain takes besides those of its operands. |
 | `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
 | `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
 | `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
-| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. |
+| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. The area leaves out the logic in front of the cell, so it is 0 for a carry chain that lies beside the LUTs. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
@@ -158,7 +157,10 @@ cuts a long row into several described cells. A row stays in flip-flops where th
 take no more area than the cells.
 
 `map-arithmetic` turns sums, differences and comparisons that are too wide for LUTs
-into the generic cells `$alu` and `$lcu`. `techmap{map=arithmetic}` maps these.
+into chains of a described cell that adds. It takes the cell with the least area for a
+bit. A cell without a pin for the first carry gets one more place in front, and a cell
+whose carry logic cannot read gets one more place on top. A sum of several operands and a
+comparison first go through the logic that shortens the chain.
 
 `legalize-registers` fits each register bit into a described flip-flop or latch. Where no
 cell has the enable, the reset, the start value or the clock edge that the bit needs, it

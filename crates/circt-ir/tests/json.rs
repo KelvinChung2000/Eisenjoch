@@ -251,7 +251,7 @@ fn cell_with_the_name_of_a_port_bit_gets_a_free_name(
     "canonicalize",
     "%r = comb.add %d, %e : i1",
     "comb.add",
-    "`map-arithmetic,techmap{map=arithmetic}`"
+    "`map-arithmetic,techmap{map=cells}`"
 )]
 #[case::product(
     "canonicalize",

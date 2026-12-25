@@ -13,7 +13,7 @@ pub(super) use design::{Behind, Design, Load, Shown, Taken, ZERO};
 use design::{Computed, Levels, Want};
 use draft::{ChainSource, Draft, Scene};
 pub(super) use library::{Anchor, Pattern, PatternId};
-pub(super) use template::{PrototypeBit, Template};
+pub(super) use template::{PrototypeBit, Template, NEXT, PREVIOUS};
 use trunk::{Climber, Trunk};
 
 use super::pins::Data;

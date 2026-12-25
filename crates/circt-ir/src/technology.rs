@@ -12,7 +12,7 @@ pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
 use crate::description::{DescriptionError, Descriptions, Entry};
-use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
+use crate::target::{LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
 use template::Template;
 use timing::Timing;
@@ -69,7 +69,6 @@ struct Manifest {
     descriptions: BTreeMap<String, Entry>,
     luts: LutLibrary,
     narrow_arithmetic: NarrowArithmetic,
-    carry_chain: CarryChain,
     #[serde(default)]
     timing: Timing,
     #[serde(default)]
@@ -155,7 +154,6 @@ pub struct Technology {
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
-    pub(crate) carry_chain: CarryChain,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
 }
@@ -209,7 +207,6 @@ impl Technology {
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
             narrow_arithmetic: manifest.narrow_arithmetic,
-            carry_chain: manifest.carry_chain,
             timing: manifest.timing.of_cells(&cells)?,
             luts: manifest.luts,
             cells,

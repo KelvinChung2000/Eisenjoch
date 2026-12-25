@@ -12,13 +12,6 @@ luts = [
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
-[carry_chain]
-luts_per_bit = 0
-
-[maps.arithmetic]
-files = ["arith_map.v"]
-macros = { LUT_SIZE = "6" }
-
 [maps.luts]
 files = ["lut_map.v"]
 macros = { LUT_WIDTH = "6" }
@@ -35,6 +28,15 @@ register_bit = 1.0
 mux_bit = 0.5
 write_select = 0.5
 emulation = 2.0
+
+[descriptions.adder]
+shapes = [
+  { area = 0, parameters = { WIDTH = 1 } },
+  { area = 0, parameters = { WIDTH = 2 } },
+  { area = 0, parameters = { WIDTH = 3 } },
+  { area = 0, parameters = { WIDTH = 4 } },
+]
+chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 50 }
 
 [descriptions.flip_flop]
 shapes = [{ area = 0.5 }]

@@ -236,7 +236,7 @@ fn check(
         return Err(Complaint::NoShape);
     };
     for ShapeEntry { area, parameters } in &entry.shapes {
-        if !(area.is_finite() && *area > 0.0) {
+        if !(area.is_finite() && *area >= 0.0) {
             return Err(Complaint::Area { area: *area });
         }
         let mut names = parameters.keys();

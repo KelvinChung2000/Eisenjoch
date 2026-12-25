@@ -102,7 +102,7 @@ fn remedy_of_op(kind: &OpKind<'_>) -> Remedy {
         OpKind::Register(_) => Remedy::Pass("legalize-registers"),
         OpKind::TruthTable(_) => Remedy::Pass("map-truth-tables"),
         OpKind::Add | OpKind::Sub | OpKind::ICmp(_) => {
-            Remedy::Pass("map-arithmetic,techmap{map=arithmetic}")
+            Remedy::Pass("map-arithmetic,techmap{map=cells}")
         }
         OpKind::Mul => Remedy::Pass("map-cells,techmap{map=cells}"),
         OpKind::Memory(_)

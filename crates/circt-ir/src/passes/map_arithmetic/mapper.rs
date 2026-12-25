@@ -1,43 +1,56 @@
-use std::collections::{HashMap, VecDeque};
-
-use num_bigint::BigUint;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::addends::Addends;
+use super::adder::{Adder, Site, Sum};
 use super::chain::{Above, Chain, ShortSum};
 use super::net::{known_sum, word, Net};
 use super::Comparison;
-use crate::cell::{Cell, Declarations, Setting};
+use crate::cell::Declarations;
+use crate::ffi::Api;
 use crate::operation::Value;
 use crate::passes::arith_combine::sum::Term;
+use crate::passes::nets::Nets;
 use crate::rewrite::Rewriter;
 use crate::technology::Technology;
-use crate::view::{Constant, Predicate};
-use crate::wiring::Bit;
+use crate::view::Predicate;
 
-const ALU: &str = "$alu";
-const LCU: &str = "$lcu";
-
-/// The bits of a sum and the carry out of the highest one.
+/// The bits of a sum, and the carry out of the highest one if something needs it.
 #[derive(Clone)]
 struct Added<'m> {
     bits: Vec<Net<'m>>,
-    carry: Net<'m>,
+    carry: Option<Net<'m>>,
 }
 
 /// Makes the chains of one module, each once.
-pub(super) struct Mapper<'t, 'd, 'm> {
-    technology: &'t Technology,
-    declarations: &'d mut Declarations<'m>,
+pub(super) struct Mapper<'a, 't, 'm> {
+    technology: &'a Technology,
+    adder: &'a mut Adder<'t>,
+    declarations: &'a mut Declarations<'m>,
+    nets: Nets<'m>,
+    /// The chains whose carry out a comparison reads.
+    compared: HashSet<Chain<'m>>,
     sums: HashMap<Chain<'m>, Added<'m>>,
     carries: HashMap<Chain<'m>, Net<'m>>,
     cells: usize,
 }
 
-impl<'t, 'd, 'm> Mapper<'t, 'd, 'm> {
-    pub(super) fn new(technology: &'t Technology, declarations: &'d mut Declarations<'m>) -> Self {
+impl<'a, 't, 'm> Mapper<'a, 't, 'm> {
+    pub(super) fn new(
+        technology: &'a Technology,
+        adder: &'a mut Adder<'t>,
+        declarations: &'a mut Declarations<'m>,
+        api: &'static Api,
+        comparisons: &[Comparison<'m>],
+    ) -> Self {
+        let unsigned = comparisons
+            .iter()
+            .filter(|comparison| !comparison.is_signed);
         Self {
             technology,
+            adder,
             declarations,
+            nets: Nets::default(),
+            compared: unsigned.map(|comparison| comparison.chain(api)).collect(),
             sums: HashMap::new(),
             carries: HashMap::new(),
             cells: 0,
@@ -76,7 +89,7 @@ impl<'t, 'd, 'm> Mapper<'t, 'd, 'm> {
     /// Whether a compressor in front of an adder costs no more than a second adder. It
     /// takes a LUT for the carries, and one for the sums unless the adder takes that in.
     fn takes_three_rows(&self) -> bool {
-        self.technology.carry_chain.luts_per_bit == 0
+        self.adder.area_of_place == 0.0
     }
 
     pub(super) fn comparison(
@@ -84,16 +97,11 @@ impl<'t, 'd, 'm> Mapper<'t, 'd, 'm> {
         rewriter: &Rewriter<'m>,
         comparison: &Comparison<'m>,
     ) -> Net<'m> {
-        let api = rewriter.api();
-        let bits = |value| -> Vec<_> {
-            let bits = Bit::all(api, value).map(|bit| Net::behind(api, bit));
-            bits.collect()
-        };
-        let (large, small) = (bits(comparison.large), bits(comparison.small));
-        let unsigned = Chain::at_least(&large, &small);
+        let unsigned = comparison.chain(rewriter.api());
+        let difference = self.sums.get(&unsigned);
         let carry = match comparison.is_signed {
-            false => match self.sums.get(&unsigned) {
-                Some(difference) => difference.carry,
+            false => match difference.and_then(|difference| difference.carry) {
+                Some(carry) => carry,
                 None => self.carry_out(rewriter, unsigned),
             },
             true => self.signed_carry(rewriter, unsigned),
@@ -128,18 +136,20 @@ impl<'t, 'd, 'm> Mapper<'t, 'd, 'm> {
         } = full.clone().sum();
         let limit = self.technology.narrow_arithmetic.sum;
         let is_narrow = limit.admits(chain.pairs.len() as u32, chain.has_constants_only());
+        let is_above = matches!(above, Above::CarryThen(_) | Above::InvertedCarry);
         let Added { bits: high, carry } = match is_narrow {
             true => add_in_logic(rewriter, &chain),
-            false => self.alu(rewriter, &chain),
+            false => self.chain(rewriter, &chain, is_above || self.compared.contains(&full)),
         };
         bits.extend(high);
+        let shown = || carry.expect("a chain shows a carry that is needed");
         let (carry, copied) = match above {
             Above::Nothing => (carry, None),
             Above::HighestBit => (carry, bits.last().copied()),
-            Above::InvertedCarry => (carry, Some(!carry)),
+            Above::InvertedCarry => (carry, Some(!shown())),
             Above::CarryThen(net) => {
-                bits.push(carry);
-                (net, Some(net))
+                bits.push(shown());
+                (Some(net), Some(net))
             }
         };
         if let Some(copied) = copied {
@@ -176,61 +186,44 @@ impl<'t, 'd, 'm> Mapper<'t, 'd, 'm> {
             true => inputs,
             false => inputs / 2,
         };
-        let luts_per_bit = self.technology.carry_chain.luts_per_bit as usize;
-        if PropagateGenerate::LUTS + luts_per_bit > group * luts_per_bit.max(1) {
-            return self.alu(rewriter, chain).carry;
+        let place = self.adder.area_of_place;
+        if PropagateGenerate::LUTS + place > group as f64 * place.max(1.0) {
+            return self.carry_of(rewriter, chain);
         }
         let groups = groups(&chain.pairs, inputs);
         let groups = groups.map(|pairs| PropagateGenerate::of(rewriter, pairs));
-        self.lcu(rewriter, &groups.collect::<Vec<_>>(), chain.carry)
+        self.carry_of_groups(rewriter, &groups.collect::<Vec<_>>(), chain.carry)
     }
 
-    fn cell_name(&mut self, kind: &str) -> String {
+    /// Adds in cells of the technology.
+    fn chain(
+        &mut self,
+        rewriter: &Rewriter<'m>,
+        chain: &Chain<'m>,
+        needs_carry: bool,
+    ) -> Added<'m> {
+        let name = format!("adder_{}", self.cells);
         self.cells += 1;
-        format!("{kind}_{}", self.cells - 1)
-    }
-
-    fn alu(&mut self, rewriter: &Rewriter<'m>, chain: &Chain<'m>) -> Added<'m> {
-        let width = chain.pairs.len();
-        let operand = |index: usize| {
-            let nets = chain.pairs.iter().map(|pair| pair[index]);
-            word(rewriter, &nets.collect::<Vec<_>>())
+        let mut site = Site {
+            rewriter,
+            declarations: self.declarations,
+            nets: &mut self.nets,
         };
-        let parameters = [
-            ("A_SIGNED", 0),
-            ("B_SIGNED", 0),
-            ("A_WIDTH", width),
-            ("B_WIDTH", width),
-            ("Y_WIDTH", width),
-        ];
-        let cell = Cell {
-            module: ALU.to_owned(),
-            inputs: vec![
-                ("A".to_owned(), operand(0)),
-                ("B".to_owned(), operand(1)),
-                ("CI".to_owned(), word(rewriter, &[chain.carry])),
-                ("BI".to_owned(), word(rewriter, &[Net::Constant(false)])),
-            ],
-            outputs: ["X", "Y", "CO"]
-                .map(|port| (port.to_owned(), width as u32))
-                .into(),
-            parameters: parameters.map(parameter).into(),
-        };
-        let name = self.cell_name("alu");
-        let &[_, sum, carry] = rewriter
-            .instance(self.declarations, &name, &cell)
-            .as_slice()
-        else {
-            unreachable!("$alu has three outputs")
-        };
+        let Sum { bits, carry } = self.adder.add(&mut site, &name, chain, needs_carry);
+        let api = rewriter.api();
         Added {
-            bits: (0..width).map(|index| Net::output(sum, index)).collect(),
-            carry: Net::output(carry, width - 1),
+            bits: bits.into_iter().map(|bit| Net::behind(api, bit)).collect(),
+            carry: carry.map(|bit| Net::behind(api, bit)),
         }
     }
 
+    fn carry_of(&mut self, rewriter: &Rewriter<'m>, chain: &Chain<'m>) -> Net<'m> {
+        let added = self.chain(rewriter, chain, true);
+        added.carry.expect("a chain shows a carry that is needed")
+    }
+
     /// The carry out of the highest group. One or two groups fit into a LUT.
-    fn lcu(
+    fn carry_of_groups(
         &mut self,
         rewriter: &Rewriter<'m>,
         groups: &[PropagateGenerate<'m>],
@@ -248,25 +241,12 @@ impl<'t, 'd, 'm> Mapper<'t, 'd, 'm> {
             let nets = groups.iter().map(net);
             word(rewriter, &nets.collect::<Vec<_>>())
         };
-        let cell = Cell {
-            module: LCU.to_owned(),
-            inputs: vec![
-                ("P".to_owned(), port(|group| group.propagate)),
-                ("G".to_owned(), port(|group| group.generate)),
-                ("CI".to_owned(), word(rewriter, &[carry])),
-            ],
-            outputs: vec![("CO".to_owned(), groups.len() as u32)],
-            parameters: vec![parameter(("WIDTH", groups.len()))],
-        };
-        let name = self.cell_name("lcu");
-        let carries = rewriter.instance(self.declarations, &name, &cell)[0];
-        Net::output(carries, groups.len() - 1)
+        let generate = port(|group| group.generate);
+        let either = rewriter.or(&[generate, port(|group| group.propagate)]);
+        let places = 0..groups.len();
+        let pairs = places.map(|at| [generate, either].map(|word| Net::output(word, at)));
+        self.carry_of(rewriter, &Chain::new(pairs, carry))
     }
-}
-
-fn parameter((name, value): (&str, usize)) -> (String, Setting) {
-    let value = Constant::new(32, &BigUint::from(value));
-    (name.to_owned(), Setting::Integer(value))
 }
 
 /// Whether neighbouring places of a chain pass a carry on, and whether they make one.
@@ -276,7 +256,7 @@ struct PropagateGenerate<'m> {
 }
 
 impl<'m> PropagateGenerate<'m> {
-    const LUTS: usize = 2;
+    const LUTS: f64 = 2.0;
 
     fn of(rewriter: &Rewriter<'m>, pairs: &[[Net<'m>; 2]]) -> Self {
         let [large, small] = compared(rewriter, pairs);
@@ -343,7 +323,10 @@ fn add_in_logic<'m>(rewriter: &Rewriter<'m>, chain: &Chain<'m>) -> Added<'m> {
         bits.push(sum);
         carry = next;
     }
-    Added { bits, carry }
+    Added {
+        bits,
+        carry: Some(carry),
+    }
 }
 
 /// The sum and the carry of three bits.

@@ -25,7 +25,9 @@ pub(crate) enum Complaint {
     UnknownShape { parameter: String },
     #[error("The manifest lists no shape. Give the cell at least one with its `area`.")]
     NoShape,
-    #[error("The manifest gives a shape the area {area}. Give it a positive number of LUT areas.")]
+    #[error(
+        "The manifest gives a shape the area {area}. Give it a number of LUT areas, 0 or more."
+    )]
     Area { area: f64 },
     #[error("The cell multiplies, and the manifest has no `minimum` for it. Give the smallest `operand` and `result` that are worth the cell.")]
     NoMinimum,

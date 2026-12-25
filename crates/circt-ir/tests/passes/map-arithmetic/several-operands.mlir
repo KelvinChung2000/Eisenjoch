@@ -2,7 +2,7 @@
 
 // CHECK-LABEL: hw.module @three(
 // CHECK:         comb.xor %a, %b, {{%.+}} : i16
-// CHECK-COUNT-1: hw.instance
+// CHECK-COUNT-4: hw.instance "adder_0[
 // CHECK-NOT:     hw.instance
 // CHECK:         hw.output
 hw.module @three(in %a : i16, in %b : i16, in %c : i16, out y : i16) {
@@ -12,7 +12,8 @@ hw.module @three(in %a : i16, in %b : i16, in %c : i16, out y : i16) {
 }
 
 // CHECK-LABEL: hw.module @five_with_single_bits(
-// CHECK-COUNT-2: hw.instance
+// CHECK-COUNT-4: hw.instance "adder_0[
+// CHECK-COUNT-4: hw.instance "adder_1[
 // CHECK-NOT:     hw.instance
 // CHECK:         hw.output
 hw.module @five_with_single_bits(in %a : i16, in %b : i16, in %c : i16, in %d : i16, in %e : i16, in %s : i1, in %t : i1, out y : i16) {
@@ -24,7 +25,8 @@ hw.module @five_with_single_bits(in %a : i16, in %b : i16, in %c : i16, in %d : 
 }
 
 // CHECK-LABEL: hw.module @shared_partial_sum(
-// CHECK-COUNT-2: hw.instance
+// CHECK-COUNT-4: hw.instance "adder_0[
+// CHECK-COUNT-4: hw.instance "adder_1[
 // CHECK-NOT:     hw.instance
 // CHECK:         hw.output
 hw.module @shared_partial_sum(in %a : i16, in %b : i16, in %c : i16, out x : i16, out y : i16) {

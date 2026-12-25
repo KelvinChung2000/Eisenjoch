@@ -1,7 +1,7 @@
-// RUN: opt --technology=tests/technologies/ice40 --passes=techmap{map=cells},techmap{map=arithmetic},canonicalize %s | FileCheck %s
+// RUN: opt --technology=tests/technologies/ice40 --passes=techmap{map=cells},canonicalize %s | FileCheck %s
 
 hw.module.extern @"$flip_flop"<ASYNC: i1, RESET: i1, FALLING: i1>(in %CLK : i1, in %EN : i1, in %RST : i1, in %D : i1, out Q : i1) attributes {verilogName = "$flip_flop"}
-hw.module.extern @alu<"A_WIDTH": i32, "B_WIDTH": i32, "Y_WIDTH": i32>(in %a "A" : i3, in %b "B" : i3, in %ci "CI" : i1, in %bi "BI" : i1, out "X" : i3, out "Y" : i3, out "CO" : i3) attributes {verilogName = "$alu"}
+hw.module.extern @"$adder"<FIRST: i1>(in %A : i1, in %B : i1, in %CARRY : i1, in %CARRY_IN : i1, out Y : i2, out CARRY_OUT : i1) attributes {verilogName = "$adder"}
 
 // CHECK-LABEL: hw.module @register(
 // CHECK: hw.instance "state" @SB_DFFNESS(C: %clk: i1, E: %e: i1, S: %r: i1, D: %d: i1) -> (Q: i1)
@@ -11,10 +11,11 @@ hw.module @register(in %clk : i1, in %d : i1, in %e : i1, in %r : i1, out q : i1
 }
 
 // CHECK-LABEL: hw.module @carry_chain(
-// CHECK: hw.instance "sum.slice[0].carry" @"$__ICE40_CARRY_WRAPPER"<LUT: i16 = 27030, I3_IS_CI: i1 = true>(
-// CHECK: hw.instance "sum.slice[2].carry" @"$__ICE40_CARRY_WRAPPER"<LUT: i16 = 27030, I3_IS_CI: i1 = true>(
-hw.module @carry_chain(in %a : i3, in %b : i3, in %ci : i1, out y : i3) {
+// CHECK: [[LOW:%.+]].CO, {{.*}} = hw.instance "low" @"$__ICE40_CARRY_WRAPPER"<LUT: i16 = 27030, I3_IS_CI: i1 = true>({{.*}}CI: %ci: i1
+// CHECK: hw.instance "high" @"$__ICE40_CARRY_WRAPPER"<LUT: i16 = 27030, I3_IS_CI: i1 = true>({{.*}}CI: [[LOW]].CO: i1
+hw.module @carry_chain(in %a : i1, in %b : i1, in %ci : i1, out y : i2) {
   %false = hw.constant false
-  %x, %sum, %co = hw.instance "sum" @alu<"A_WIDTH": i32 = 3, "B_WIDTH": i32 = 3, "Y_WIDTH": i32 = 3>(A: %a: i3, B: %b: i3, CI: %ci: i1, BI: %false: i1) -> (X: i3, Y: i3, CO: i3)
-  hw.output %sum : i3
+  %low, %next = hw.instance "low" @"$adder"<FIRST: i1 = true>(A: %a: i1, B: %b: i1, CARRY: %ci: i1, CARRY_IN: %false: i1) -> (Y: i2, CARRY_OUT: i1)
+  %high, %last = hw.instance "high" @"$adder"<FIRST: i1 = false>(A: %a: i1, B: %b: i1, CARRY: %false: i1, CARRY_IN: %next: i1) -> (Y: i2, CARRY_OUT: i1)
+  hw.output %high : i2
 }

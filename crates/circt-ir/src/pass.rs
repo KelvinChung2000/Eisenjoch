@@ -112,6 +112,8 @@ pub(crate) enum PassFailure {
     NoMemories { module: String, memory: String },
     #[error("Module `{module}` has a product, and the technology describes no cell that multiplies. Add one to `[descriptions]` in its manifest, or build the product from sums in the source.")]
     NoMultiplier { module: String },
+    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell with a `chain` that adds. Add one to `[descriptions]` in its manifest, or raise `[narrow_arithmetic]`.")]
+    NoAdder { module: String },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
     MemoryLatency { memory: String },
     #[error("No memory cell of the technology fits `{memory}`, and registers cannot take writes from several clocks. Write it from one clock.")]

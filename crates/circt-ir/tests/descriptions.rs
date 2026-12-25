@@ -12,7 +12,6 @@ const MANIFEST: &str = "
     luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
-    carry_chain.luts_per_bit = 1
     [descriptions.cell]
     minimum = { operand = 2, result = 4 }
 ";

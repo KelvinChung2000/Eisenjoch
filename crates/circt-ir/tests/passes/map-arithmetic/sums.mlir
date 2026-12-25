@@ -9,9 +9,10 @@ hw.module @narrow(in %a : i3, in %b : i3, out y : i3) {
 
 // CHECK-LABEL: hw.module @carry_in(
 // CHECK-NOT: hw.instance
-// CHECK:     [[SUM:%[^ ]+Y]], {{.*}} = hw.instance "alu_0" @"$alu"<{{.*}}Y_WIDTH: i32 = 8>(A: %a: i8, B: %b: i8, CI: %c: i1, BI: %false: i1)
+// CHECK:     [[LOW:%.+]].Y, [[LOW]].CARRY_OUT = hw.instance "adder_0[0]" @"$adder"<FIRST: i1 = true, WIDTH: i32 = 4>({{.*}}, CARRY: %c: i1, CARRY_IN: %false: i1)
+// CHECK:     [[HIGH:%.+]].Y, {{.*}} = hw.instance "adder_0[1]" @"$adder"<FIRST: i1 = false, WIDTH: i32 = 4>({{.*}}, CARRY_IN: [[LOW]].CARRY_OUT: i1)
 // CHECK-NOT: hw.instance
-// CHECK:     hw.output [[SUM]] : i8
+// CHECK:     hw.output
 hw.module @carry_in(in %a : i8, in %b : i8, in %c : i1, out y : i8) {
   %zero = hw.constant 0 : i7
   %carry = comb.concat %zero, %c : i7, i1
@@ -22,7 +23,10 @@ hw.module @carry_in(in %a : i8, in %b : i8, in %c : i1, out y : i8) {
 // CHECK-LABEL: hw.module @borrow_in(
 // CHECK-DAG: [[INVERTED:%.+]] = comb.xor %b, %c-1_i8 : i8
 // CHECK-DAG: [[CARRY:%.+]] = comb.xor %c, %true : i1
-// CHECK:     hw.instance "alu_0" {{.*}}(A: %a: i8, B: [[INVERTED]]: i8, CI: [[CARRY]]: i1,
+// CHECK-DAG: [[A:%.+]] = comb.extract %a from 0 : (i8) -> i4
+// CHECK-DAG: [[B:%.+]] = comb.extract [[INVERTED]] from 0 : (i8) -> i4
+// CHECK:     hw.instance "adder_0[0]" {{.*}}(A: [[A]]: i4, B: [[B]]: i4, CARRY: [[CARRY]]: i1,
+// CHECK:     hw.instance "adder_0[1]"
 // CHECK-NOT: hw.instance
 // CHECK:     hw.output
 hw.module @borrow_in(in %a : i8, in %b : i8, in %c : i1, out y : i8) {
@@ -34,9 +38,10 @@ hw.module @borrow_in(in %a : i8, in %b : i8, in %c : i1, out y : i8) {
 }
 
 // CHECK-LABEL: hw.module @zero_extended(
-// CHECK: [[SUM:%[^ ]+Y]], [[CARRIES:%[^ ]+CO]] = {{.*}}Y_WIDTH: i32 = 8>(A: %a: i8, B: %b: i8,
-// CHECK: [[CARRY:%.+]] = comb.extract [[CARRIES]] from 7
-// CHECK: [[WORD:%.+]] = comb.concat %c0_i3, [[CARRY]], [[SUM]] : i3, i1, i8
+// CHECK: [[LOW:%.+]].Y, {{.*}} = hw.instance "adder_0[0]"
+// CHECK: [[HIGH:%.+]].Y, {{.*}} = hw.instance "adder_0[1]" {{.*}}WIDTH: i32 = 4>
+// CHECK: [[SUM:%.+]] = comb.extract [[LOW]].Y from 0 : (i5) -> i4
+// CHECK: [[WORD:%.+]] = comb.concat %c0_i3, [[HIGH]].Y, [[SUM]] : i3, i5, i4
 // CHECK: hw.output [[WORD]] : i12
 hw.module @zero_extended(in %a : i8, in %b : i8, out y : i12) {
   %zero = hw.constant 0 : i4
@@ -47,9 +52,10 @@ hw.module @zero_extended(in %a : i8, in %b : i8, out y : i12) {
 }
 
 // CHECK-LABEL: hw.module @sign_extended(
-// CHECK: [[SUM:%[^ ]+Y]], {{.*}}Y_WIDTH: i32 = 9>
-// CHECK: [[SIGN:%.+]] = comb.extract [[SUM]] from 8
-// CHECK: comb.concat [[SIGN]], [[SIGN]], [[SIGN]], [[SUM]] : i1, i1, i1, i9
+// CHECK: [[HIGH:%.+]].Y, {{.*}} = hw.instance "adder_0[2]" {{.*}}WIDTH: i32 = 1>
+// CHECK-NOT: hw.instance
+// CHECK: [[SIGN:%.+]] = comb.extract [[HIGH]].Y from 0 : (i2) -> i1
+// CHECK: comb.concat [[SIGN]], [[SIGN]], [[SIGN]], [[SIGN]], {{.*}} : i1, i1, i1, i1, i4, i4
 hw.module @sign_extended(in %a : i8, in %b : i8, out y : i12) {
   %0 = comb.extract %a from 7 : (i8) -> i1
   %1 = comb.replicate %0 : (i1) -> i4
@@ -63,8 +69,11 @@ hw.module @sign_extended(in %a : i8, in %b : i8, out y : i12) {
 
 // CHECK-LABEL: hw.module @zero_low_bits(
 // CHECK-DAG: [[LOW:%.+]] = comb.extract %a from 0 : (i12) -> i4
-// CHECK-DAG: [[SUM:%[^ ]+Y]], {{.*}}Y_WIDTH: i32 = 8>
-// CHECK:     comb.concat [[SUM]], [[LOW]] : i8, i4
+// CHECK-DAG: [[A:%.+]] = comb.extract %a from 4 : (i12) -> i4
+// CHECK-DAG: hw.instance "adder_0[0]" {{.*}}(A: [[A]]: i4,
+// CHECK-DAG: hw.instance "adder_0[1]" {{.*}}WIDTH: i32 = 4>
+// CHECK-NOT: hw.instance
+// CHECK:     comb.concat {{.*}}, [[LOW]] : i4, i4, i4
 hw.module @zero_low_bits(in %a : i12, in %b : i8, out y : i12) {
   %zero = hw.constant 0 : i4
   %0 = comb.concat %b, %zero : i8, i4
@@ -73,7 +82,10 @@ hw.module @zero_low_bits(in %a : i12, in %b : i8, out y : i12) {
 }
 
 // CHECK-LABEL: hw.module @unused_high_bits(
-// CHECK: Y_WIDTH: i32 = 6>
+// CHECK:     hw.instance "adder_0[0]" {{.*}}WIDTH: i32 = 4>
+// CHECK:     hw.instance "adder_0[1]" {{.*}}WIDTH: i32 = 2>
+// CHECK-NOT: hw.instance
+// CHECK:     hw.output
 hw.module @unused_high_bits(in %a : i12, in %b : i12, out y : i6) {
   %0 = comb.add %a, %b : i12
   %1 = comb.extract %0 from 0 : (i12) -> i6
@@ -81,13 +93,26 @@ hw.module @unused_high_bits(in %a : i12, in %b : i12, out y : i6) {
 }
 
 // CHECK-LABEL: hw.module @constant(
-// CHECK: hw.instance {{.*}}Y_WIDTH: i32 = 10>(A: %c125_i10: i10, B: [[HIGH:%.+]]: i10,
+// CHECK: hw.instance "adder_0[0]" {{.*}}(A: %c-3_i4: i4,
+// CHECK: hw.instance "adder_0[1]" {{.*}}(A: %c7_i4: i4,
+// CHECK: hw.instance "adder_0[2]" {{.*}}(A: %c0_i2: i2,
 // CHECK-NOT: hw.instance
 // CHECK:     hw.output
 hw.module @constant(in %a : i12, out y : i12) {
   %0 = hw.constant 500 : i12
   %1 = comb.add %a, %0 : i12
   hw.output %1 : i12
+}
+
+// CHECK-LABEL: hw.module @longer_than_the_device(
+// CHECK:     [[HIGH:%.+]].Y, {{.*}} = hw.instance "adder_0_0[49]"
+// CHECK:     hw.instance "adder_0_1[0]" {{.*}}FIRST: i1 = true
+// CHECK:     hw.instance "adder_0_1[1]"
+// CHECK-NOT: hw.instance
+// CHECK:     hw.output
+hw.module @longer_than_the_device(in %a : i204, in %b : i204, out y : i204) {
+  %0 = comb.add %a, %b : i204
+  hw.output %0 : i204
 }
 
 // CHECK-LABEL: hw.module @no_need_for_a_chain(

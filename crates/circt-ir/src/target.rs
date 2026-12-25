@@ -349,15 +349,6 @@ impl OperandLimit {
     }
 }
 
-/// The carry chain of the technology.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CarryChain {
-    /// The LUTs that one bit takes besides the logic in front of it. It is 0 where the
-    /// LUT at a bit takes in the functions of its operands.
-    pub luts_per_bit: u32,
-}
-
 /// How many low bits of a word hold its value. The bits above them are zero, or
 /// copies of the sign bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

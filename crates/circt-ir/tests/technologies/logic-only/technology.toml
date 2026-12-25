@@ -10,16 +10,13 @@ luts = [
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
-[carry_chain]
-luts_per_bit = 0
-
-[maps.arithmetic]
-files = ["../../../technologies/xc7/arith_map.v"]
-macros = { LUT_SIZE = "6" }
-
 [maps.luts]
 files = ["../../../technologies/xc7/lut_map.v"]
 macros = { LUT_WIDTH = "4" }
+
+[descriptions.adder]
+shapes = [{ area = 0 }]
+chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 50 }
 
 [descriptions.flip_flop]
 shapes = [{ area = 0.5 }]

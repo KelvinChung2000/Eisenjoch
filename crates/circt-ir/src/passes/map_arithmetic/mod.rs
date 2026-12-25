@@ -1,4 +1,5 @@
 mod addends;
+mod adder;
 mod chain;
 mod mapper;
 mod net;
@@ -6,25 +7,35 @@ mod net;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use adder::Adder;
+use chain::Chain;
 use mapper::Mapper;
 use net::Net;
 
 use super::arith_combine::sum::Sum;
 use super::cover_luts::is_within;
+use super::match_cells::Pattern;
 use crate::cell::Declarations;
+use crate::context::Context;
 use crate::demanded_bits::DemandedBits;
+use crate::description::operator::Operator;
+use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::target::TargetCosts;
 use crate::technology::Technology;
 use crate::view::{Design, HwModule, OpKind, Predicate};
+use crate::wiring::Bit;
 use crate::word::Word;
+use crate::Circt;
 
-/// Maps the sums, differences and order comparisons that are too wide for LUTs to the
-/// `$alu` and `$lcu` cells of Yosys. The cells have only the bits that need a carry.
-/// The propagate and generate functions of an `$lcu` stay logic.
+/// Maps the sums, differences and order comparisons that are too wide for LUTs to chains
+/// of a described cell that adds. A chain has only the places that need a carry. The
+/// functions that bring several operands or places to one place stay logic.
 #[derive(Clone)]
 pub(super) struct MapArithmetic {
+    costs: Arc<dyn TargetCosts>,
     technology: Arc<Technology>,
 }
 
@@ -32,19 +43,29 @@ impl Pass for MapArithmetic {
     type Unit<'m> = Design<'m>;
 
     const NAME: &'static str = "map-arithmetic";
-    const SUMMARY: &'static str = "Turn wide sums and comparisons into $alu and $lcu cells";
+    const SUMMARY: &'static str =
+        "Map wide sums and comparisons to the carry chains that the technology describes";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
+            costs: setup.costs(),
             technology: setup.technology()?,
         })
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
+        let api = design.operation().api;
+        let descriptions = self.technology.descriptions.read(api, &self.costs);
+        let descriptions = descriptions.map_err(crate::Error::from)?;
+        let mut patterns = Pattern::all(&descriptions);
+        patterns.retain(|pattern| pattern.operator() == Some(Operator::Add));
+        let circt = Circt { api };
+        let context = Context::new(&circt, Arc::clone(&self.costs));
+        let mut adder = Adder::find(&context, &patterns);
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
-                self.map(module, rewriter, &mut declarations)
+                self.map(module, rewriter, adder.as_mut(), &mut declarations)
             })?;
         }
         Ok(())
@@ -58,6 +79,7 @@ impl MapArithmetic {
         &self,
         module: HwModule<'m>,
         rewriter: &mut Rewriter<'m>,
+        adder: Option<&mut Adder<'_>>,
         declarations: &mut Declarations<'m>,
     ) -> Result<(), PassFailure> {
         let api = rewriter.api();
@@ -76,10 +98,16 @@ impl MapArithmetic {
                 _ => {}
             }
         }
+        if sums.is_empty() && comparisons.is_empty() {
+            return Ok(());
+        }
+        let adder = adder.ok_or_else(|| PassFailure::NoAdder {
+            module: module.name().to_owned(),
+        })?;
         let nested = sums.iter().flat_map(|sum| &sum.nested);
         let nested: HashSet<_> = nested.map(|operation| operation.results()[0]).collect();
 
-        let mut mapper = Mapper::new(&self.technology, declarations);
+        let mut mapper = Mapper::new(&self.technology, adder, declarations, api, &comparisons);
         let mut results = Vec::new();
         for Sum { root, terms, .. } in sums {
             let result = root.results()[0];
@@ -146,6 +174,15 @@ impl<'m> Comparison<'m> {
             is_signed,
             is_inverted,
         })
+    }
+
+    /// The chain with a carry out if `large` is at least `small` as an unsigned number.
+    fn chain(&self, api: &'static Api) -> Chain<'m> {
+        let nets = |value| -> Vec<_> {
+            let nets = Bit::all(api, value).map(|bit| Net::behind(api, bit));
+            nets.collect()
+        };
+        Chain::at_least(&nets(self.large), &nets(self.small))
     }
 }
 

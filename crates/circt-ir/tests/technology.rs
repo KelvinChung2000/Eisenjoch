@@ -7,8 +7,7 @@ use rstest::rstest;
 const LUTS: &str = "[{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]";
 const ARITHMETIC: &str = "
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
-    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
-    carry_chain.luts_per_bit = 1";
+    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }";
 
 fn load(manifest: &str, map: &str) -> Result<Technology, TechnologyError> {
     let directory = tempfile::tempdir().unwrap();
