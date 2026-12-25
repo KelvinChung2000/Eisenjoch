@@ -1,0 +1,211 @@
+mod map_file;
+pub(crate) mod template;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub(crate) use map_file::{MapFile, ModuleHeader};
+
+use crate::register_type::RegisterType;
+use template::Template;
+
+const MANIFEST: &str = "technology.toml";
+
+#[derive(Debug, thiserror::Error)]
+pub enum TechnologyError {
+    #[error("cannot read {path:?}: {source}. Pass the directory of a technology, and list only files that it holds.")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path:?} is not a technology manifest. Correct it.\n{source}")]
+    Manifest {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+    #[error("{}:{line}: {complaint}", path.display())]
+    Verilog {
+        path: PathBuf,
+        line: usize,
+        complaint: &'static str,
+    },
+    #[error("Pattern `{pattern}` matches no flip-flop or latch that circt-ir makes. Use the types $_DFF_*, $_DFFE_*, $_SDFF_*, $_SDFFE_*, $_SDFFCE_* and $_DLATCH_* of Yosys without a separate set pin.")]
+    RegisterPattern { pattern: String },
+    #[error("`{values}` is not a set of initial values for `{pattern}`. Use 0, 1 or 01.")]
+    InitialValues { pattern: String, values: String },
+    #[error("The cell file does not declare `{cell}`. Add a black box with its ports.")]
+    UnknownCell { cell: String },
+    #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
+    UnknownPort { cell: String, port: String },
+    #[error("Module `{module}` in {path:?} uses `{name}`, which the techmap engine does not support. Write the template without it.")]
+    UnsupportedSpecial {
+        path: PathBuf,
+        module: String,
+        name: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    cells: PathBuf,
+    lut_inputs: u32,
+    #[serde(default)]
+    maps: BTreeMap<String, MapEntry>,
+    #[serde(default)]
+    registers: BTreeMap<String, String>,
+    pads: Option<Pads>,
+    clock_buffer: Option<Buffer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MapEntry {
+    files: Vec<PathBuf>,
+    #[serde(default)]
+    macros: BTreeMap<String, String>,
+}
+
+/// The cells between the ports of the top module and the logic.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pads {
+    pub(crate) input: Buffer,
+    pub(crate) output: Buffer,
+}
+
+/// A cell that passes one bit on.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Buffer {
+    pub(crate) cell: String,
+    pub(crate) input: String,
+    pub(crate) output: String,
+}
+
+/// A register type that the technology has, and the initial values that it can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LegalRegister {
+    pub(crate) kind: RegisterType,
+    pub(crate) starts_low: bool,
+    pub(crate) starts_high: bool,
+}
+
+/// The map files of one step, with their templates in the order of the module names.
+#[derive(Debug)]
+pub(crate) struct TechnologyMap {
+    pub(crate) files: Vec<MapFile>,
+    pub(crate) templates: Vec<Template>,
+}
+
+/// What a device family offers, read from a directory with a `technology.toml`, the
+/// declarations of its cells and the map files that turn generic cells into them.
+#[derive(Debug)]
+pub struct Technology {
+    pub(crate) cells: MapFile,
+    pub(crate) maps: BTreeMap<String, TechnologyMap>,
+    pub(crate) registers: Vec<LegalRegister>,
+    pub(crate) pads: Option<Pads>,
+    pub(crate) clock_buffer: Option<Buffer>,
+    lut_inputs: u32,
+}
+
+impl Technology {
+    pub fn load(directory: &Path) -> Result<Self, TechnologyError> {
+        let path = directory.join(MANIFEST);
+        let text = std::fs::read_to_string(&path).map_err(|source| TechnologyError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let manifest: Manifest =
+            toml::from_str(&text).map_err(|source| TechnologyError::Manifest {
+                path,
+                source: Box::new(source),
+            })?;
+        let cells = MapFile::read(directory.join(manifest.cells), BTreeMap::new())?;
+        for buffer in (manifest.pads.iter())
+            .flat_map(|pads| [&pads.input, &pads.output])
+            .chain(&manifest.clock_buffer)
+        {
+            buffer.check(&cells)?;
+        }
+        let maps = manifest.maps.into_iter().map(|(name, entry)| {
+            let files = entry.files.into_iter();
+            let files = files.map(|file| MapFile::read(directory.join(file), entry.macros.clone()));
+            let files = files.collect::<Result<Vec<_>, _>>()?;
+            let templates = Template::all(&files)?;
+            Ok((name, TechnologyMap { files, templates }))
+        });
+        Ok(Self {
+            maps: maps.collect::<Result<_, TechnologyError>>()?,
+            registers: legal_registers(&manifest.registers)?,
+            pads: manifest.pads,
+            clock_buffer: manifest.clock_buffer,
+            lut_inputs: manifest.lut_inputs,
+            cells,
+        })
+    }
+
+    /// The number of inputs of the largest lookup table.
+    pub fn lut_inputs(&self) -> u32 {
+        self.lut_inputs
+    }
+
+    pub(crate) fn cell(&self, name: &str) -> Option<&ModuleHeader> {
+        self.cells.modules.iter().find(|cell| cell.name == name)
+    }
+}
+
+impl Buffer {
+    fn check(&self, cells: &MapFile) -> Result<(), TechnologyError> {
+        let cell = cells.modules.iter().find(|cell| cell.name == self.cell);
+        let cell = cell.ok_or_else(|| TechnologyError::UnknownCell {
+            cell: self.cell.clone(),
+        })?;
+        for port in [&self.input, &self.output] {
+            if cell.port(port).is_none() {
+                return Err(TechnologyError::UnknownPort {
+                    cell: self.cell.clone(),
+                    port: port.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn legal_registers(
+    patterns: &BTreeMap<String, String>,
+) -> Result<Vec<LegalRegister>, TechnologyError> {
+    let mut legal = Vec::new();
+    for (pattern, values) in patterns {
+        let (starts_low, starts_high) = match values.as_str() {
+            "0" => (true, false),
+            "1" => (false, true),
+            "01" => (true, true),
+            _ => {
+                return Err(TechnologyError::InitialValues {
+                    pattern: pattern.clone(),
+                    values: values.clone(),
+                })
+            }
+        };
+        let unmatched = || TechnologyError::RegisterPattern {
+            pattern: pattern.clone(),
+        };
+        let matcher = glob::Pattern::new(pattern).map_err(|_| unmatched())?;
+        let known = legal.len();
+        let kinds = RegisterType::all().filter(|kind| matcher.matches(&kind.to_string()));
+        legal.extend(kinds.map(|kind| LegalRegister {
+            kind,
+            starts_low,
+            starts_high,
+        }));
+        if legal.len() == known {
+            return Err(unmatched());
+        }
+    }
+    Ok(legal)
+}

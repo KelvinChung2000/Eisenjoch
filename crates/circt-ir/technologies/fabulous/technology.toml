@@ -1,0 +1,18 @@
+cells = "cells.v"
+lut_inputs = 4
+
+[maps.arithmetic]
+files = ["arith_map.v"]
+macros = { ARITH_ha = "" }
+
+[maps.luts]
+files = ["cells_map.v"]
+
+[maps.registers]
+files = ["ff_map.v"]
+
+[registers]
+"$_DFF_P_" = "0"
+"$_DFFE_PP_" = "0"
+"$_SDFF_PP?_" = "0"
+"$_SDFFCE_PP?P_" = "0"

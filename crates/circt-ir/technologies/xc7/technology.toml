@@ -1,0 +1,33 @@
+cells = "cells.v"
+lut_inputs = 6
+
+[maps.arithmetic]
+files = ["arith_map.v"]
+macros = { LUT_SIZE = "6" }
+
+[maps.luts]
+files = ["lut_map.v"]
+macros = { LUT_WIDTH = "6" }
+
+[maps.registers]
+files = ["ff_map.v"]
+
+[registers]
+"$_DFFE_?P?P_" = "01"
+"$_SDFFE_?P?P_" = "01"
+"$_DLATCH_?P?_" = "01"
+
+[pads.input]
+cell = "IBUF"
+input = "I"
+output = "O"
+
+[pads.output]
+cell = "OBUF"
+input = "I"
+output = "O"
+
+[clock_buffer]
+cell = "BUFG"
+input = "I"
+output = "O"

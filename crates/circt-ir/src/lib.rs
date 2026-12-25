@@ -13,11 +13,13 @@ mod partial_products;
 mod pass;
 mod passes;
 mod product;
+mod register_type;
 mod residue;
 mod rewrite;
 mod shift_add;
 mod sv_elab;
 mod target;
+mod technology;
 mod timing;
 mod view;
 mod word;
@@ -34,6 +36,7 @@ pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{
     Capacity, Cost, Delay, Delays, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts,
 };
+pub use technology::{Technology, TechnologyError};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
     MemoryWrite, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset, ResetKind, Type,

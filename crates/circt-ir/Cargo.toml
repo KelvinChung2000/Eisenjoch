@@ -5,11 +5,15 @@ edition = "2021"
 description = "Word-level synthesis IR on CIRCT's hw, comb and seq dialects"
 
 [dependencies]
+glob = "0.3"
 himbaechel-db = { workspace = true }
 libloading = "0.8"
 num-bigint = "0.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"
 thiserror = { workspace = true }
+toml = "1"
 
 [dev-dependencies]
 rstest = "0.28"
-tempfile = "3"
