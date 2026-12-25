@@ -1,5 +1,5 @@
 use crate::ffi::Api;
-use crate::operation::Value;
+use crate::operation::{Operation, Value};
 use crate::view::{ClockLevel, OpKind, Type};
 
 /// One bit behind all wiring, which is the ops that only move bits.
@@ -10,6 +10,14 @@ pub(crate) enum Bit<'m> {
 }
 
 impl<'m> Bit<'m> {
+    /// Whether an op only moves bits, so that [`Self::of`] looks through it.
+    pub(crate) fn is_wiring(operation: Operation<'m>) -> bool {
+        let [value] = operation.results()[..] else {
+            return false;
+        };
+        Self::of(operation.api, value, 0) != Self::Signal { value, index: 0 }
+    }
+
     /// Follows the wiring back from bit `index` of `value`.
     pub(crate) fn of(api: &'static Api, mut value: Value<'m>, mut index: u32) -> Self {
         loop {

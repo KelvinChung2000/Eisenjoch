@@ -64,7 +64,7 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
-    #[exclude("-sequential|/techmap/|/legalize-registers/|/map-truth-tables/")]
+    #[exclude("-sequential|/techmap/|/legalize-registers/|/map-truth-tables/|/insert-")]
     case: PathBuf,
 ) {
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");

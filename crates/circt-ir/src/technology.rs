@@ -153,8 +153,13 @@ impl Technology {
         self.lut_inputs
     }
 
-    pub(crate) fn cell(&self, name: &str) -> Option<&ModuleHeader> {
-        self.cells.modules.iter().find(|cell| cell.name == name)
+    /// Whether the cell file gives an attribute to a port. A cell that the file does
+    /// not declare has none.
+    pub(crate) fn marks(&self, cell: &str, port: &str, attribute: &str) -> bool {
+        let mut cells = self.cells.modules.iter();
+        let cell = cells.find(|header| header.name == cell);
+        let port = cell.and_then(|cell| cell.port(port));
+        port.is_some_and(|port| port.has(attribute))
     }
 }
 

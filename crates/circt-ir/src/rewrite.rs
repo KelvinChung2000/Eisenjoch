@@ -16,6 +16,7 @@ use crate::pass::PassFailure;
 use crate::target::TargetCosts;
 use crate::timing::Slack;
 use crate::view::{HwModule, Predicate, Type};
+use crate::wiring::Bit;
 
 /// A chain of registers takes several iterations, one after the other.
 const MAX_ITERATIONS: i64 = 1000;
@@ -416,6 +417,38 @@ impl<'m> Rewriter<'m> {
             Some(Type::Clock) => self.value("seq.from_clock", &[value], self.integer_type(1), &[]),
             _ if value.width(self.api) == 1 => value,
             _ => self.extract(value, index, 1),
+        }
+    }
+
+    /// A word of the type of `word` that has `replace` applied to each bit, the least
+    /// significant one first. `replace` gets the index, what the wiring ends at and the
+    /// net, and keeps the bit with `None`.
+    pub(crate) fn replace_bits(
+        &self,
+        word: Value<'m>,
+        mut replace: impl FnMut(u32, Bit<'m>, Value<'m>) -> Option<Value<'m>>,
+    ) -> Value<'m> {
+        let mut changed = false;
+        let bits = (0..).zip(Bit::all(self.api, word));
+        let mut nets: Vec<_> = bits
+            .map(|(index, bit)| {
+                let net = self.bit(word, index);
+                let new = replace(index, bit, net);
+                changed |= new.is_some();
+                new.unwrap_or(net)
+            })
+            .collect();
+        if !changed {
+            return word;
+        }
+        nets.reverse();
+        let net = match nets.as_slice() {
+            [net] => *net,
+            nets => self.concat(nets),
+        };
+        match Type::of(self.api, word) {
+            Some(Type::Clock) => self.value("seq.to_clock", &[net], word.raw_type(self.api), &[]),
+            _ => net,
         }
     }
 

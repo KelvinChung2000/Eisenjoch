@@ -98,6 +98,8 @@ pub(crate) enum PassFailure {
     /// A hw module contains an instance of itself.
     #[error("A module instantiates itself. Remove the recursive instance.")]
     RecursiveInstance,
+    #[error("{roots} modules have no parent, and the pass needs one top module. Keep only the design under one of them.")]
+    NoSingleTop { roots: usize },
     #[error("Register `{register}` loads a value that is not constant while its asynchronous reset is active. Reset it to a constant.")]
     AsynchronousLoad { register: String },
     #[error(transparent)]

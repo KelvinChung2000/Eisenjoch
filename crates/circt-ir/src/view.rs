@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_uint, CString};
 
 use num_bigint::BigUint;
@@ -724,6 +724,18 @@ impl<'m> Design<'m> {
 
     pub(crate) fn modules(&self) -> impl Iterator<Item = HwModule<'m>> {
         HwModule::defined_in(self.0)
+    }
+
+    /// The one module without a parent.
+    pub(crate) fn top(&self) -> Result<HwModule<'m>, PassFailure> {
+        let instantiated: HashSet<_> = self.modules().flat_map(HwModule::instances).collect();
+        let modules = self.modules();
+        let roots = modules.filter(|module| !instantiated.contains(module.name()));
+        let roots: Vec<_> = roots.collect();
+        match roots.as_slice() {
+            [top] => Ok(*top),
+            _ => Err(PassFailure::NoSingleTop { roots: roots.len() }),
+        }
     }
 
     /// The modules, parents first, with the number of times that the device holds
