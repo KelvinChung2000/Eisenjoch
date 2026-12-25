@@ -120,7 +120,7 @@ impl Default for LandUseCfg {
                 inner_tolerance: 0.01,
             },
             sinkhorn: SinkhornCfg {
-                max_sweeps: 500,
+                max_sweeps: 5000,
                 tolerance: 1e-2,
             },
             timing: None,

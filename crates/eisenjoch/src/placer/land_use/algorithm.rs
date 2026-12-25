@@ -327,6 +327,21 @@ fn mean_position(asg: &Assignment) -> (f64, f64) {
     (sx / rows, sy / rows)
 }
 
+/// Sums `term(0..entries)` in chunks of fixed size, so the thread count cannot change the rounding.
+fn ordered_sum(entries: usize, term: impl Fn(usize) -> f64 + Sync) -> f64 {
+    const CHUNK: usize = 8192;
+    let partial: Vec<f64> = (0..entries.div_ceil(CHUNK))
+        .into_par_iter()
+        .map(|c| (c * CHUNK..((c + 1) * CHUNK).min(entries)).map(&term).sum())
+        .collect();
+    partial.iter().sum()
+}
+
+/// Mean L1 distance per row from assignment `from` to assignment `to`.
+fn mean_change(rows: usize, from: &[f64], to: &[f64]) -> f64 {
+    ordered_sum(to.len(), |e| (to[e] - from[e]).abs()) / rows as f64
+}
+
 fn anneal(
     asg: &mut Assignment,
     inter: &Interaction,
@@ -411,12 +426,7 @@ fn anneal(
                 )))
                 }
             }
-            change = next
-                .par_iter()
-                .zip(&asg.p)
-                .map(|(a, b)| (a - b).abs())
-                .sum::<f64>()
-                / asg.support.rows() as f64;
+            change = mean_change(asg.support.rows(), &asg.p, &next);
             asg.p = next;
             let (mean_x, mean_y) = mean_position(asg);
             eprintln!(
@@ -656,5 +666,25 @@ mod tests {
         let far_corner = fine.level.zone(7, 7);
         assert_eq!(fine.support.zone.contains(&far_corner), kept);
         assert!((fine.p.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    #[rstest]
+    #[case::one_thread(1)]
+    #[case::three_threads(3)]
+    #[case::five_threads(5)]
+    fn mean_change_does_not_depend_on_the_thread_count(#[case] threads: usize) {
+        let entries = 100_003;
+        let from: Vec<f64> = (0..entries).map(|e| splitmix(e as u64)).collect();
+        let to: Vec<f64> = (0..entries)
+            .map(|e| splitmix((e + entries) as u64))
+            .collect();
+        let on = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| mean_change(entries / 7, &from, &to))
+        };
+        assert_eq!(on(threads).to_bits(), on(8).to_bits());
     }
 }
