@@ -49,7 +49,10 @@ mod tests {
     }
 
     fn owned(name: *const c_char) -> String {
-        unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned()
+        unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .expect("a C++ name is UTF-8")
+            .to_owned()
     }
 
     fn upstream_layout() -> Layout {
@@ -75,15 +78,6 @@ mod tests {
 
     fn field_size<Pod, Field>(_: fn(Pod) -> Field) -> usize {
         size_of::<Field>()
-    }
-
-    macro_rules! upstream_field {
-        ($rust:ident) => {
-            stringify!($rust)
-        };
-        ($rust:ident $upstream:ident) => {
-            stringify!($upstream)
-        };
     }
 
     macro_rules! pods {
