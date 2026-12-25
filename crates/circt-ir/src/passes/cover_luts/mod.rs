@@ -8,6 +8,7 @@ use crate::target::TargetCosts;
 use crate::technology::Technology;
 use crate::timing::Boundaries;
 use crate::view::HwModule;
+pub(super) use reader::is_within;
 use reader::Logic;
 
 /// Covers the logic of a module with the LUTs of the technology, each a `comb.truth_table`. Other

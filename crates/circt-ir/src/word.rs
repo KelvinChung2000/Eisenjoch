@@ -6,6 +6,7 @@ use crate::operation::{Operation, Value};
 use crate::rewrite::Rewriter;
 use crate::target::Extent;
 use crate::view::OpKind;
+use crate::wiring::Bit;
 
 /// A value in a word of `width` bits. The bits above the value are zero, or copies
 /// of its top bit if it is signed. A value that fills the word counts as signed.
@@ -83,6 +84,17 @@ impl<'m> Word<'m> {
 
     pub(crate) fn width(self) -> u32 {
         self.width
+    }
+
+    /// The bits of the whole word, the least significant one first.
+    pub(crate) fn bits(self, api: &'static Api) -> Vec<Bit<'m>> {
+        let mut bits: Vec<_> = Bit::all(api, self.value).collect();
+        let padding = match self.signed {
+            true => bits.last().copied().unwrap_or(Bit::Constant(false)),
+            false => Bit::Constant(false),
+        };
+        bits.resize(self.width as usize, padding);
+        bits
     }
 
     fn is_padded(self, api: &'static Api) -> bool {

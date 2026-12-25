@@ -2,7 +2,7 @@ mod cancel;
 mod differences;
 mod distribute;
 mod mux_of_sums;
-mod sum;
+pub(super) mod sum;
 
 pub(super) use distribute::FactorEveryProduct;
 

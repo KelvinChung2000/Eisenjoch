@@ -5,9 +5,10 @@ use circt_ir::{Technology, TechnologyError};
 use rstest::rstest;
 
 const LUTS: &str = "[{ area = 1, delay = 1 }, { area = 1, delay = 1 }]";
-const NARROW: &str = "
+const ARITHMETIC: &str = "
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
-    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }";
+    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
+    carry_chain.luts_per_bit = 1";
 
 fn load(manifest: &str, map: &str) -> Result<Technology, TechnologyError> {
     let directory = tempfile::tempdir().unwrap();
@@ -66,7 +67,7 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
 )]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
-    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}\n{NARROW}\n{entry}");
+    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
     let error = load(&manifest, map).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
@@ -82,7 +83,7 @@ fn a_lut_library_without_sense_is_an_error(#[case] costs: &[(u32, u32)], #[case]
     let entry = |(area, delay)| format!("{{ area = {area}, delay = {delay} }}");
     let luts: Vec<_> = costs.iter().copied().map(entry).collect();
     let luts = luts.join(", ");
-    let manifest = format!("cells = \"cells.v\"\nluts = [{luts}]\n{NARROW}");
+    let manifest = format!("cells = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
     let error = load(&manifest, "").unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
@@ -95,7 +96,7 @@ emulation = 2.0";
 
 fn load_memories(library: &Path) -> Result<Technology, TechnologyError> {
     let manifest = format!(
-        "cells = \"cells.v\"\nluts = {LUTS}\n{NARROW}\n[memories]\nlibraries = [{library:?}]\n{MEMORY_COSTS}"
+        "cells = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n[memories]\nlibraries = [{library:?}]\n{MEMORY_COSTS}"
     );
     load(&manifest, "")
 }
@@ -205,7 +206,7 @@ fn a_faulty_multiplier_is_an_error(#[case] old: &str, #[case] new: &str, #[case]
         "\n" => format!("{BLOCK}{new}"),
         old => BLOCK.replacen(old, new, 1),
     };
-    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}{NARROW}{block}");
+    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}{ARITHMETIC}{block}");
     let error = load(&manifest, "").unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }

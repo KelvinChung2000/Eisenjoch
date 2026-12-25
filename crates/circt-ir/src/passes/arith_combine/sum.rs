@@ -7,9 +7,17 @@ use crate::view::OpKind;
 use crate::word::Word;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Term<'m> {
-    pub(super) word: Word<'m>,
-    pub(super) negative: bool,
+pub(in crate::passes) struct Term<'m> {
+    pub(in crate::passes) word: Word<'m>,
+    pub(in crate::passes) negative: bool,
+}
+
+/// A sum or a difference with the nested ones that have no other reader.
+pub(in crate::passes) struct Sum<'m> {
+    pub(in crate::passes) root: Operation<'m>,
+    pub(in crate::passes) nested: Vec<Operation<'m>>,
+    /// The nonzero terms.
+    pub(in crate::passes) terms: Vec<Term<'m>>,
 }
 
 impl Term<'_> {
@@ -21,29 +29,39 @@ impl Term<'_> {
     }
 }
 
-/// The nonzero terms of a sum or a difference, and the op that makes it. A nested
-/// one that has no other reader counts as part of it.
+impl<'m> Sum<'m> {
+    pub(in crate::passes) fn read(api: &'static Api, sum: Word<'m>) -> Option<Self> {
+        let (root, mut pending) = direct_terms(api, sum)?;
+        pending.reverse();
+        let mut nested = Vec::new();
+        let mut terms = Vec::new();
+        while let Some(term) = pending.pop() {
+            let inner = direct_terms(api, term.word)
+                .filter(|(inner, _)| *inner != root && term.word.has_one_reader(api));
+            match inner {
+                Some((operation, inner)) => {
+                    nested.push(operation);
+                    let inner = inner.into_iter().rev();
+                    pending.extend(inner.map(|inner| inner.negated_if(term.negative)));
+                }
+                None => terms.push(term),
+            }
+        }
+        Some(Self {
+            root,
+            nested,
+            terms,
+        })
+    }
+}
+
+/// The terms of a sum or a difference, and the op that makes it.
 pub(super) fn terms<'m>(
     api: &'static Api,
     sum: Word<'m>,
 ) -> Option<(Operation<'m>, Vec<Term<'m>>)> {
-    let (operation, mut pending) = direct_terms(api, sum)?;
-    pending.reverse();
-    let mut terms = Vec::new();
-    while let Some(term) = pending.pop() {
-        let nested = direct_terms(api, term.word)
-            .filter(|(nested, _)| *nested != operation && term.word.has_one_reader(api));
-        match nested {
-            Some((_, nested)) => pending.extend(
-                nested
-                    .into_iter()
-                    .rev()
-                    .map(|inner| inner.negated_if(term.negative)),
-            ),
-            None => terms.push(term),
-        }
-    }
-    Some((operation, terms))
+    let Sum { root, terms, .. } = Sum::read(api, sum)?;
+    Some((root, terms))
 }
 
 /// The terms of the result of `root`.

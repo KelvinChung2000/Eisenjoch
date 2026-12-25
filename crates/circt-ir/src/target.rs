@@ -286,6 +286,14 @@ impl LutLibrary {
     pub(crate) fn largest(&self) -> LutCost {
         self.cost(self.max_inputs())
     }
+
+    /// The number of inputs of the largest LUT that costs no more than the smallest.
+    pub(crate) fn cheap_inputs(&self) -> usize {
+        let costs = self.costs.iter();
+        costs
+            .take_while(|cost| cost.area == self.costs[0].area)
+            .count()
+    }
 }
 
 /// The widest operands for which LUTs cost less than a carry chain.
@@ -302,6 +310,25 @@ pub struct OperandLimit {
     pub variables: u32,
     /// Where one operand is a constant.
     pub with_constant: u32,
+}
+
+impl OperandLimit {
+    pub(crate) fn admits(self, width: u32, has_constant: bool) -> bool {
+        width
+            <= match has_constant {
+                true => self.with_constant,
+                false => self.variables,
+            }
+    }
+}
+
+/// The carry chain of the technology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarryChain {
+    /// The LUTs that one bit takes besides the logic in front of it. It is 0 where the
+    /// LUT at a bit takes in the functions of its operands.
+    pub luts_per_bit: u32,
 }
 
 /// How many low bits of a word hold its value. The bits above them are zero, or

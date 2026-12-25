@@ -10,6 +10,9 @@ luts = [
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
+[carry_chain]
+luts_per_bit = 1
+
 [maps.arithmetic]
 files = ["arith_map.v"]
 

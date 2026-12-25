@@ -184,14 +184,12 @@ impl Function {
     }
 }
 
-fn is_within(limit: OperandLimit, operation: Operation<'_>) -> bool {
+/// Whether LUTs are the cheaper way to make a sum or a comparison.
+pub(in crate::passes) fn is_within(limit: OperandLimit, operation: Operation<'_>) -> bool {
     let operands = operation.operands();
     let is_constant = |value: &Value<'_>| constant(operation.api, *value).is_some();
-    let limit = match operands.iter().any(is_constant) {
-        true => limit.with_constant,
-        false => limit.variables,
-    };
-    operands[0].width(operation.api) <= limit
+    let has_constant = operands.iter().any(is_constant);
+    limit.admits(operands[0].width(operation.api), has_constant)
 }
 
 enum Rule {

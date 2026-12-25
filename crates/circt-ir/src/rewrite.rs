@@ -579,9 +579,11 @@ impl<'m> Rewriter<'m> {
         self.value("comb.icmp", &[left, right], ty, &attributes)
     }
 
-    /// The complement of a single bit.
-    pub(crate) fn not(&self, bit: Value<'m>) -> Value<'m> {
-        self.xor(&[bit, self.constant(1, &BigUint::from(1_u8))])
+    /// The complement of every bit.
+    pub(crate) fn not(&self, value: Value<'m>) -> Value<'m> {
+        let width = value.width(self.api);
+        let ones = (BigUint::from(1_u8) << width) - 1_u8;
+        self.xor(&[value, self.constant(width, &ones)])
     }
 
     /// The output of a LUT. The first input is the most significant bit of the index

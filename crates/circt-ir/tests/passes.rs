@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Capacity, Context, Dsps, HwModule, OpKind, Sites, Xc7};
+use circt_ir::{Capacity, Context, Dsps, HwModule, Module, OpKind, Sites, Xc7};
 use common::{circt, circt_root, technology_in, xc7a100t};
 use rstest::rstest;
 
@@ -65,23 +65,43 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
     #[exclude(
-        "-sequential|/techmap/|/legalize-registers/|/map-truth-tables/|/map-multipliers/|/insert-"
+        "-sequential|/techmap/|/legalize-registers/|/map-arithmetic/|/map-truth-tables/|/map-multipliers/|/insert-"
     )]
     case: PathBuf,
 ) {
-    let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
     let text = fs::read_to_string(&case).unwrap();
     let (technology, pipeline) = command(&text);
     let context = context(technology);
     let mut module = context.parse(&text).unwrap();
     module.run_passes(pipeline).unwrap();
+    prove(&case, &module);
+}
+
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
+fn arithmetic_cells_are_equivalent(#[files("tests/passes/map-arithmetic/*.mlir")] case: PathBuf) {
+    let text = fs::read_to_string(&case).unwrap();
+    let (technology, pipeline) = command(&text);
+    let mapped = context(technology);
+    let mut mapped = mapped.parse(&text).unwrap();
+    mapped.run_passes(pipeline).unwrap();
+
+    let context = context(Some("tests/technologies/behavioural"));
+    let mut module = context.parse(&mapped.to_text()).unwrap();
+    let pipeline = "techmap{map=arithmetic},canonicalize,cse";
+    module.run_passes(pipeline).unwrap();
+    prove(&case, &module);
+}
+
+fn prove(case: &Path, module: &Module) {
+    let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
     let mut result = tempfile::NamedTempFile::new().unwrap();
     result.write_all(module.to_text().as_bytes()).unwrap();
 
     for hw in module.hw_modules() {
         let name = hw.name();
         let proof = Command::new(circt_root().join("bin/circt-lec"))
-            .args([case.as_path(), result.path()])
+            .args([case, result.path()])
             .args([format!("--c1={name}"), format!("--c2={name}")])
             .arg(format!("--shared-libs={solver}"))
             .output()

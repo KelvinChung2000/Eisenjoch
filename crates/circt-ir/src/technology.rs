@@ -11,7 +11,7 @@ use serde::Deserialize;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 
 use crate::register_type::RegisterType;
-use crate::target::{LutLibrary, NarrowArithmetic};
+use crate::target::{CarryChain, LutLibrary, NarrowArithmetic};
 use memory_library::MemoryLibrary;
 use multiplier::MultiplierBlock;
 use template::Template;
@@ -66,6 +66,7 @@ struct Manifest {
     cells: PathBuf,
     luts: LutLibrary,
     narrow_arithmetic: NarrowArithmetic,
+    carry_chain: CarryChain,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
     #[serde(default)]
@@ -159,6 +160,7 @@ pub struct Technology {
     pub(crate) memories: Option<Memories>,
     pub(crate) multiplier: Option<MultiplierBlock>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
+    pub(crate) carry_chain: CarryChain,
     luts: LutLibrary,
 }
 
@@ -204,6 +206,7 @@ impl Technology {
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
             narrow_arithmetic: manifest.narrow_arithmetic,
+            carry_chain: manifest.carry_chain,
             luts: manifest.luts,
             cells,
         })
