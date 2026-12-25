@@ -25,6 +25,7 @@ mod shift_add;
 mod sv_elab;
 mod target;
 mod technology;
+mod threads;
 mod timing;
 mod view;
 mod wiring;

@@ -24,6 +24,7 @@ pub(crate) use options::{CellOption, Domains, Relation};
 use crate::ffi::Api;
 use crate::target::TargetCosts;
 use crate::technology::{MapFile, ModuleHeader};
+use crate::threads;
 
 const DIRECTORY: &str = "cells";
 
@@ -143,9 +144,8 @@ impl Descriptions {
         if let Some(read) = &*read {
             return Ok(Arc::clone(read));
         }
-        let sources = self.sources.iter();
-        let new = sources.map(|source| source.read(api, costs));
-        let new = new.collect::<Result<Vec<_>, _>>()?;
+        let new = threads::map(&self.sources, |source| source.read(api, costs));
+        let new = new.into_iter().collect::<Result<Vec<_>, _>>()?;
         Ok(Arc::clone(read.insert(new.into())))
     }
 }
