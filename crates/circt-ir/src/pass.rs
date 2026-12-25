@@ -114,6 +114,8 @@ pub(crate) enum PassFailure {
     MemoryLatency { memory: String },
     #[error("No memory cell of the technology fits `{memory}`, and registers cannot take writes from several clocks. Write it from one clock.")]
     NoMemoryCell { memory: String },
+    #[error("Registers cannot hold `{memory}`, which has writes from several clocks. Write it from one clock, or map it to memory cells.")]
+    SeveralWriteClocks { memory: String },
     #[error("Wire `{wire}` of template `{template}` depends on an input of the cell. Compute it from the parameters.")]
     VariableVerdict { template: String, wire: String },
     #[error("The templates for `{cell}` lead to new cells without end. Give the recursion in the map file an end.")]

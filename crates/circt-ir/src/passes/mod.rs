@@ -6,6 +6,7 @@ mod insert_clock_buffers;
 mod insert_pads;
 mod legalize_registers;
 mod map_memories;
+mod map_memories_to_registers;
 mod map_truth_tables;
 mod merge_registers;
 mod nets;
@@ -15,7 +16,7 @@ mod techmap;
 
 use crate::pass::PassInfo;
 
-pub static PASSES: [PassInfo; 12] = [
+pub static PASSES: [PassInfo; 13] = [
     PassInfo::of::<allocate_dsps::AllocateDsps>(),
     PassInfo::of::<arith_combine::ArithCombine>(),
     PassInfo::of::<constant_registers::ConstantRegisters>(),
@@ -24,6 +25,7 @@ pub static PASSES: [PassInfo; 12] = [
     PassInfo::of::<insert_pads::InsertPads>(),
     PassInfo::of::<legalize_registers::LegalizeRegisters>(),
     PassInfo::of::<map_memories::MapMemories>(),
+    PassInfo::of::<map_memories_to_registers::MapMemoriesToRegisters>(),
     PassInfo::of::<map_truth_tables::MapTruthTables>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
     PassInfo::of::<select_once::SelectOnce>(),

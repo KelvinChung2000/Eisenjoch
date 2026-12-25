@@ -263,6 +263,7 @@ fn a_techmap_that_cannot_finish_is_an_error(
     "%e",
     "No memory cell of the technology fits `m`"
 )]
+#[case::two_write_clocks("map-memories-to-registers", "0, 1", "%e", "Registers cannot hold `m`")]
 #[case::read_latency("map-memories", "2, 1", "%c", "Memory `m` has a read latency above 1")]
 #[case::write_latency("map-memories", "0, 2", "%c", "a write latency other than 1")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
