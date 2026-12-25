@@ -90,14 +90,11 @@ fn every_net_matches_nextpnrs_own_get_net_metric() {
     println!("matched {checked} nets, total wirelength {ours_total} (nextpnr: {golden_total})");
 }
 
-/// Pins the default opt_trans placement, since drift is a numeric change.
-/// `EISENJOCH_OT_DET_SWEEP` commits the moves in cell order, so the result does not
-/// depend on the thread count. The process reads it once, and no other test here runs
-/// opt_trans.
+/// Pins the default opt_trans placement, since drift is a numeric change. The result
+/// does not depend on the thread count.
 #[test]
 fn opt_trans_default_placement_is_pinned() {
-    std::env::set_var("EISENJOCH_OT_DET_SWEEP", "1");
-    for num_threads in [1, 4, 4] {
+    for num_threads in [1, 4, 8, 8] {
         let placement = place_fixture_opt_trans(OptTransPlacerCfg {
             num_threads,
             ..OptTransPlacerCfg::default()

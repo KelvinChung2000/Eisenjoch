@@ -95,3 +95,28 @@ def test_a_clock_skew_table_of_another_part_exits_1(tmp_path: Path) -> None:
     result = run("--clock-skew", str(table))
     assert result.exit_code == 1
     assert "measured on part 'other'" in result.output
+
+
+def test_a_failed_checkpoint_save_exits_1(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "missing" / "design.ckpt"
+    result = run("--save-checkpoint", str(checkpoint))
+    assert result.exit_code == 1, result.output
+    assert "Error saving checkpoint" in result.output
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--package",
+        "--speed",
+        "--debug",
+        "--vopt",
+        "--packer-plugin",
+        "--placer-plugin",
+        "--router-plugin",
+    ],
+)
+def test_an_option_that_has_no_effect_is_rejected(option: str) -> None:
+    result = run(option, "x")
+    assert result.exit_code == 2, result.output
+    assert "No such option" in result.output
