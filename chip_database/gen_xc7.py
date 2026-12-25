@@ -1,163 +1,104 @@
-"""Unified XC7 chipdb generator.
+"""Generate an XC7 chipdb of CLB, BRAM and DSP composite columns.
 
-Variants:
-- standard: base-size collapsed CLB/BRAM/DSP composite fabric.
-- large: paper-scale collapsed CLB/BRAM/DSP composite fabric.
+The standard variant has the resources of the device. The large variant has the paper's.
 """
 
-from __future__ import annotations
-
 import argparse
-import subprocess
-from os import path
+from dataclasses import dataclass
+from pathlib import Path
 
 from chip_database.gen_xc7_columns import (
     PAPER_TARGETS,
-    build_clk_bufg_tile_type,
-    build_composite_tile_type,
-    build_paper_scale_tilegrid,
-    build_standard_scale_tilegrid,
-    load_tileconn,
-    load_tilegrid,
-    parse_targets,
+    ColumnPlan,
+    Targets,
+    discover_composites,
+    solve_paper_scale,
+    solve_standard_scale,
 )
-from chip_database.gen_xc7_hybrid import BBASM, CHIPDB_DIR, generate_xc7_hybrid
+from chip_database.gen_xc7_hybrid import (
+    CHIPDB_DIR,
+    Fabric,
+    assemble,
+    generate_xc7_hybrid,
+)
+from chip_database.prjxray import load_tileconn, load_tilegrid
+from chip_database.xc7_nodes import Grid
 
 
-def _composite_builders(xray, specs, tileconn):
-    builders = {
-        name: (
-            lambda ch, spec=spec: build_composite_tile_type(ch, xray, spec, tileconn)
-        )
-        for name, spec in specs.items()
-    }
-    builders["CLK_BUFG"] = build_clk_bufg_tile_type
-    return builders
+@dataclass(frozen=True)
+class Variant:
+    label: str
+    padded_label: str
+
+
+VARIANTS = {
+    "standard": Variant("Standard composite", "Standard"),
+    "large": Variant("Paper-scale", "Paper-scale"),
+}
+
+
+def _print_plan(plan: ColumnPlan, variant: Variant) -> None:
+    height = plan.height
+    print(
+        f"{variant.label} solution: "
+        f"H_CLB={height}, n_clb={plan.n_clb}, "
+        f"H_BRAM={height}, n_bram={plan.n_bram}, "
+        f"H_DSP={height}, n_dsp={plan.n_dsp}, "
+        f"H_device={height}"
+    )
+    capacity = ", ".join(f"{count} {bel}" for bel, count in plan.capacity.items())
+    print(f"{variant.label} capacity: {capacity}")
+    print(f"{variant.padded_label} padded capacity: {capacity}")
 
 
 def generate(
-    output_bba,
-    xray,
-    tilegrid_path,
-    tileconn_path,
+    output: Path,
     *,
-    variant="standard",
-    include_bufg=True,
-    targets=None,
-    size=None,
-):
-    base_tilegrid = load_tilegrid(tilegrid_path)
-    base_tileconn = load_tileconn(tileconn_path)
-
-    if variant == "standard":
-        if size is not None:
-            raise ValueError(
-                "--size is not supported for the composite standard variant"
-            )
-        standard_tilegrid, synthetic_tileconn, specs, solution, _layout = (
-            build_standard_scale_tilegrid(
-                base_tilegrid,
-                base_tileconn,
-                xray,
-                targets,
-            )
-        )
-        generate_xc7_hybrid(
-            output_bba,
-            xray,
-            standard_tilegrid,
-            base_tileconn,
-            size=None,
-            chip_name="xc7_standard",
-            device_name="XC7_STANDARD",
-            include_bufg=include_bufg,
-            synthetic_tile_builders=_composite_builders(xray, specs, base_tileconn),
-            synthetic_tileconn=synthetic_tileconn,
-            direct_tileconn_types=set(specs),
-        )
-        return solution
-
-    if variant != "large":
-        raise ValueError(f"unknown XC7 variant {variant!r}")
-
-    large_tilegrid, synthetic_tileconn, specs, solution, _layout = (
-        build_paper_scale_tilegrid(
-            base_tilegrid,
-            base_tileconn,
-            xray,
-            targets or PAPER_TARGETS,
-        )
-    )
-    generate_xc7_hybrid(
-        output_bba,
-        xray,
-        large_tilegrid,
-        base_tileconn,
-        size=None,
-        chip_name="xc7_large",
-        device_name="XC7_LARGE",
+    xray: Path,
+    tilegrid: Path,
+    tileconn: Path,
+    variant: str,
+    include_bufg: bool = True,
+    targets: Targets | None = None,
+) -> None:
+    device = load_tilegrid(tilegrid)
+    if variant == "large":
+        plan = solve_paper_scale(targets or PAPER_TARGETS)
+    else:
+        plan = solve_standard_scale(device, targets)
+    _print_plan(plan, VARIANTS[variant])
+    fabric = Fabric(
+        name=f"xc7_{variant}",
+        device=f"XC7_{variant.upper()}",
+        grid=plan.grid(),
+        tileconn=load_tileconn(tileconn),
+        composites=discover_composites(Grid.of(device), xray),
         include_bufg=include_bufg,
-        synthetic_tile_builders=_composite_builders(xray, specs, base_tileconn),
-        synthetic_tileconn=synthetic_tileconn,
-        direct_tileconn_types=set(specs),
     )
-    return solution
+    generate_xc7_hybrid(output, xray, fabric)
 
 
-def generate_standard(
-    output_bba, xray, tilegrid_path, tileconn_path, size=None, include_bufg=True
-):
-    return generate(
-        output_bba,
-        xray,
-        tilegrid_path,
-        tileconn_path,
-        variant="standard",
-        include_bufg=include_bufg,
-        size=size,
-    )
-
-
-def generate_large(
-    output_bba, xray, tilegrid_path, tileconn_path, targets=None, include_bufg=True
-):
-    return generate(
-        output_bba,
-        xray,
-        tilegrid_path,
-        tileconn_path,
-        variant="large",
-        include_bufg=include_bufg,
-        targets=targets,
-    )
-
-
-def assemble_bba(output_bba):
-    output_bin = output_bba.replace(".bba", ".bin")
-    subprocess.run([BBASM, "--le", output_bba, output_bin], check=True)
-    return output_bin
-
-
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate XC7 standard or paper-scale chipdb"
     )
     parser.add_argument(
         "--variant",
-        choices=("standard", "large"),
+        choices=tuple(VARIANTS),
         required=True,
         help="Database variant to generate",
     )
-    parser.add_argument("--xray", required=True, help="Path to prjxray-db/artix7")
     parser.add_argument(
-        "--tilegrid", required=True, help="Path to device tilegrid.json"
+        "--xray", type=Path, required=True, help="Path to prjxray-db/artix7"
     )
-    parser.add_argument(
-        "--tileconn", required=True, help="Path to device tileconn.json"
-    )
+    for name in ("tilegrid", "tileconn"):
+        parser.add_argument(
+            f"--{name}", type=Path, required=True, help=f"Path to device {name}.json"
+        )
     parser.add_argument(
         "--output",
-        default=path.join(CHIPDB_DIR, "xc7_standard.bba"),
+        type=Path,
+        default=CHIPDB_DIR / "xc7_standard.bba",
         help="Output .bba path",
     )
     parser.add_argument(
@@ -168,28 +109,25 @@ def main():
     )
     parser.add_argument(
         "--targets",
-        default=None,
+        type=Targets.parse,
         help="Resource targets, e.g. lut=538000,ff=1075000,bram18=1728,dsp=768",
     )
-    parser.add_argument(
-        "--size",
-        default=None,
-        help="Standard-variant grid override NxN",
-    )
+    parser.add_argument("--size", help="Standard-variant grid override NxN")
     args = parser.parse_args()
+    if args.size is not None and args.variant == "standard":
+        raise ValueError("--size is not supported for the composite standard variant")
 
     generate(
         args.output,
-        args.xray,
-        args.tilegrid,
-        args.tileconn,
+        xray=args.xray,
+        tilegrid=args.tilegrid,
+        tileconn=args.tileconn,
         variant=args.variant,
         include_bufg=not args.no_bufg,
-        targets=parse_targets(args.targets) if args.targets else None,
-        size=args.size,
+        targets=args.targets,
     )
     if args.bin:
-        assemble_bba(args.output)
+        assemble(args.output)
 
 
 if __name__ == "__main__":

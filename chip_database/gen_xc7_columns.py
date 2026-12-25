@@ -1,41 +1,90 @@
-"""Column-composite helpers for paper-scale XC7 benchmark fabrics."""
+"""Column composites for paper-scale XC7 benchmark fabrics.
 
-from __future__ import annotations
+A composite is one tile that holds a row of prjxray tiles, such as a CLB pair with its INT tiles.
+"""
 
-import json
 import math
 from collections import Counter, defaultdict
-from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Self
 
-from chip_database.gen_xc7_hybrid import (
-    BRAM_SITE_TYPES,
-    BUFG_SITE_TYPES,
-    CLOCK_RELAY_DIRS,
-    CLOCK_RELAY_LANES,
-    DSP_SITE_TYPES,
-    IMPORTANT_SITE_TYPES,
+from chip_database.prjxray import (
+    BRAM_TYPES,
+    CLB_TYPES,
+    DSP_TYPES,
+    INT_TYPES,
+    PipStats,
+    TileConnection,
+    TileGrid,
+    add_xray_pips,
+    require_tile_type,
+    routing_class,
+    wire_type,
+)
+from chip_database.tile_parts import create_constant_wires
+from chip_database.xc7_nodes import Grid
+from chip_database.xc7_sites import (
+    BUFG_SITES,
+    RESOURCE_SITES,
+    SLICE_LETTERS,
+    SLICE_SITES,
     SLICE_Z_SLOTS,
-    PinType,
-    _pip_timing_class,
-    _site_bel_types,
-    _wire_type_from_xray_name,
-    _xray_bool,
     add_bufg_bel,
     add_site_bel,
     add_slice_bels,
-    load_tile_type_json,
+    bel_types_of,
+    site_wires,
+)
+from chip_database.xc7_tiles import (
+    RELAY_LANES,
+    RELAY_MESHES,
+    TileContents,
+    add_relay_mesh,
+    all_relay_wires,
 )
 
-CLB_TYPES = {"CLBLL_L", "CLBLL_R", "CLBLM_L", "CLBLM_R"}
-INT_TYPES = {"INT_L", "INT_R"}
-RESOURCE_TYPES = {
-    "CLB": CLB_TYPES,
-    "BRAM": {"BRAM_L", "BRAM_R"},
-    "DSP": {"DSP_L", "DSP_R"},
-}
-PAPER_TARGETS = {"lut": 538000, "ff": 1075000, "bram18": 1728, "dsp": 768}
-N_BUFG = 32
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Mapping
+    from pathlib import Path
+
+    from himbaechel_dbgen.chip import Chip, TileType
+
+FILLER_TYPES = frozenset({"VBRK", "VFRAME", "CLK_FEED"})
+"""Tiles without sites that carry the taps of the LH long wires.
+
+Without them an LH wire cannot cross a DSP or BRAM column.
+"""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Targets:
+    lut: int
+    ff: int
+    bram18: int
+    dsp: int
+
+    @classmethod
+    def of(cls, tilegrid: TileGrid) -> Self:
+        """Return the resources of a device."""
+        counts = Counter(tile["type"] for tile in tilegrid.values())
+        clb = sum(counts[t] for t in CLB_TYPES)
+        return cls(
+            lut=clb * 8,
+            ff=clb * 16,
+            bram18=sum(counts[t] for t in BRAM_TYPES) * 2,
+            dsp=sum(counts[t] for t in DSP_TYPES) * 2,
+        )
+
+    @classmethod
+    def parse(cls, text: str) -> Targets:
+        """Read `lut=N,dsp=N`. A resource without a value keeps that of the paper."""
+        pairs = (part.split("=", 1) for part in text.split(","))
+        return replace(
+            PAPER_TARGETS, **{key.strip().lower(): int(value) for key, value in pairs}
+        )
+
+
+PAPER_TARGETS = Targets(lut=538000, ff=1075000, bram18=1728, dsp=768)
 
 
 @dataclass(frozen=True)
@@ -52,614 +101,278 @@ class CompositeSpec:
 
 
 @dataclass(frozen=True)
-class SolverResult:
-    h_clb: int
+class Composite:
+    spec: CompositeSpec
+    contents: TileContents
+    member_wires: list[dict[str, str]]
+    """For each member, the composite wire of each prjxray wire."""
+
+    def internal_pairs(
+        self, tileconn: Iterable[TileConnection]
+    ) -> Iterator[tuple[tuple[str, str], tuple[str, str]]]:
+        """Yield the prjxray and the composite names of each wire pair between two members."""
+        members = _members_by_type([self.spec])
+        for conn in tileconn:
+            for _, a_index, a in members[conn.a]:
+                for _, b_index, b in members[conn.b]:
+                    if (a.dx + conn.dx, a.dy + conn.dy) != (b.dx, b.dy):
+                        continue
+                    a_wires, b_wires = (
+                        self.member_wires[a_index],
+                        self.member_wires[b_index],
+                    )
+                    for wire_a, wire_b in conn.wire_pairs:
+                        if wire_a in a_wires and wire_b in b_wires:
+                            yield (wire_a, wire_b), (a_wires[wire_a], b_wires[wire_b])
+
+
+def _members_by_type(
+    specs: Iterable[CompositeSpec],
+) -> Mapping[str, list[tuple[str, int, Member]]]:
+    members = defaultdict(list)
+    for spec in specs:
+        for index, member in enumerate(spec.members):
+            members[member.tile_type].append((spec.name, index, member))
+    return members
+
+
+@dataclass(frozen=True)
+class ColumnPlan:
+    height: int
     n_clb: int
-    h_bram: int
     n_bram: int
-    h_dsp: int
     n_dsp: int
 
     @property
-    def h_device(self):
-        return max(self.h_clb, self.h_bram, self.h_dsp)
-
-    @property
-    def capacity(self):
+    def capacity(self) -> dict[str, int]:
         return {
-            "lut": 8 * self.h_clb * self.n_clb,
-            "ff_like": 16 * self.h_clb * self.n_clb,
-            "bram18": 2 * self.h_bram * self.n_bram,
-            "dsp": 2 * self.h_dsp * self.n_dsp,
+            "LUT6": 8 * self.height * self.n_clb,
+            "DFF": 16 * self.height * self.n_clb,
+            "BRAM18E1": 2 * self.height * self.n_bram,
+            "DSP48E1": 2 * self.height * self.n_dsp,
         }
 
+    def layout(self) -> list[str]:
+        """Return the columns from left to right, the DSP and BRAM ones evenly spread."""
+        layout = ["CLB"] * self.n_clb
+        others = ["DSP"] * self.n_dsp + ["BRAM"] * self.n_bram
+        spacing = max(1, math.floor(self.n_clb / (len(others) + 1)))
+        for inserted, kind in enumerate(others):
+            layout.insert((inserted + 1) * spacing + inserted, kind)
+        return layout
 
-def load_tilegrid(tilegrid_path):
-    with open(tilegrid_path) as f:
-        return json.load(f)
+    def grid(self) -> Grid:
+        """Return the columns between two IOB columns, with the BUFG tile on the far right.
 
-
-def load_tileconn(tileconn_path):
-    with open(tileconn_path) as f:
-        return json.load(f)
-
-
-def classify_columns(tilegrid):
-    by_x = defaultdict(Counter)
-    for tile in tilegrid.values():
-        by_x[tile["grid_x"]][tile["type"]] += 1
-    out = {}
-    for x, counts in by_x.items():
-        tile_type, _ = counts.most_common(1)[0]
-        if (
-            tile_type in CLB_TYPES
-            or tile_type in INT_TYPES
-            or tile_type in {"BRAM_L", "BRAM_R", "DSP_L", "DSP_R"}
-            or tile_type.startswith(
-                ("BRAM_INT_INTERFACE", "INT_INTERFACE", "LIOB", "RIOB")
-            )
-        ):
-            kind = tile_type
-        elif "CLK" in tile_type or "HCLK" in tile_type or "BUFG" in tile_type:
-            kind = "CLK_SPINE"
-        else:
-            kind = "OTHER"
-        out[x] = kind
-    return out
+        The BUFG column is mostly NULL, so it must not separate two composite columns.
+        """
+        columns = ["IOB_W", *self.layout(), "IOB_E"]
+        types = {
+            (x, y): kind for x, kind in enumerate(columns) for y in range(self.height)
+        }
+        for y in range(self.height):
+            types[len(columns), y] = "CLK_BUFG" if y == self.height // 2 else "NULL"
+        return Grid(len(columns) + 1, self.height, types)
 
 
-def _grid_by_xy(tilegrid):
-    return {(t["grid_x"], t["grid_y"]): t["type"] for t in tilegrid.values()}
+def solve_columns(targets: Targets, *, heights: range, max_excess: float) -> ColumnPlan:
+    """Return the plan nearest to a square that meets *targets* and stays below *max_excess*."""
+    candidates = []
+    for height in heights:
+        plan = ColumnPlan(
+            height=height,
+            n_clb=math.ceil(targets.lut / (8 * height)),
+            n_bram=math.ceil(targets.bram18 / (2 * height)),
+            n_dsp=math.ceil(targets.dsp / (2 * height)),
+        )
+        capacity = plan.capacity
+        lut = capacity["LUT6"] - targets.lut
+        bram = capacity["BRAM18E1"] - targets.bram18
+        dsp = capacity["DSP48E1"] - targets.dsp
+        excess = lut / targets.lut + bram / targets.bram18 + dsp / targets.dsp
+        if excess > max_excess:
+            continue
+        columns = plan.n_clb + plan.n_bram + plan.n_dsp + 3
+        squareness = abs(columns / height - 1.0)
+        score = (squareness, excess, height * columns, lut, bram, dsp, columns)
+        candidates.append((score, plan))
+    if not candidates:
+        raise RuntimeError(
+            f"No column height in {heights} meets {targets}. Change the targets."
+        )
+    return min(candidates, key=lambda candidate: candidate[0])[1]
 
 
-def _has_site_type(xray, tile_type, site_types):
-    data = load_tile_type_json(xray, tile_type)
-    return bool(
-        data and any(s.get("type") in site_types for s in data.get("sites", []))
+def solve_paper_scale(targets: Targets = PAPER_TARGETS) -> ColumnPlan:
+    return solve_columns(targets, heights=range(64, 513), max_excess=0.20)
+
+
+def solve_standard_scale(
+    tilegrid: TileGrid, targets: Targets | None = None
+) -> ColumnPlan:
+    tallest = max(tile["grid_y"] for tile in tilegrid.values()) + 1
+    return solve_columns(
+        targets or Targets.of(tilegrid), heights=range(16, tallest + 1), max_excess=0.30
     )
 
 
-def _discover_clb_members(tilegrid, xray):
-    grid = _grid_by_xy(tilegrid)
-    for y in sorted({yy for _, yy in grid}):
-        for x in sorted({xx for xx, _ in grid}):
-            types = [grid.get((x + i, y)) for i in range(4)]
-            if types[1:3] != ["INT_L", "INT_R"]:
-                continue
-            if types[0] not in CLB_TYPES or types[3] not in CLB_TYPES:
-                continue
-            if not (
-                _has_site_type(xray, types[0], {"SLICEM"})
-                or _has_site_type(xray, types[3], {"SLICEM"})
-            ):
-                continue
-            return CompositeSpec(
-                "CLB",
-                tuple(Member(t, i) for i, t in enumerate(types)),
-            )
-    raise RuntimeError("could not discover a SLICEL/SLICEM CLB + INT_L/INT_R group")
+def _by_row(grid: Grid) -> list[tuple[tuple[int, int], str]]:
+    return sorted(grid.types.items(), key=lambda tile: (tile[0][1], tile[0][0]))
 
 
-_LH_FILLER_TYPES = {"VBRK", "VFRAME", "CLK_FEED"}
+def _discover_clb(grid: Grid, xray: Path) -> CompositeSpec:
+    for (x, y), _ in _by_row(grid):
+        match [grid.types.get((x + i, y)) for i in range(4)]:
+            case [str(left), "INT_L", "INT_R", str(right)] if {
+                left,
+                right,
+            } <= CLB_TYPES:
+                slices = {
+                    site["type"]
+                    for clb in (left, right)
+                    for site in require_tile_type(xray, clb)["sites"]
+                }
+                if "SLICEM" in slices:
+                    types = (left, "INT_L", "INT_R", right)
+                    return CompositeSpec(
+                        "CLB", tuple(Member(t, i) for i, t in enumerate(types))
+                    )
+    raise RuntimeError("The tilegrid has no CLB, INT_L, INT_R, CLB row with a SLICEM.")
 
 
-def _discover_resource_members(tilegrid, resource_types, site_types, name):
-    """Find the horizontal tile span forming one resource composite.
-
-    The span includes the flanking INT tiles and any filler tiles inside it
-    (VBRK, VFRAME, CLK_FEED): they carry the LH long-wire taps, without which
-    LH wires cannot cross DSP/BRAM columns.
-    """
-    grid = _grid_by_xy(tilegrid)
-    for (x, y), tile_type in sorted(grid.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+def _discover_resource(
+    grid: Grid, name: str, resource_types: frozenset[str]
+) -> CompositeSpec:
+    """Return the span from a resource tile to its INT tiles, with the filler tiles between them."""
+    for (x, y), tile_type in _by_row(grid):
         if tile_type not in resource_types:
             continue
-        best = None
         for radius in range(1, 5):
-            xs = range(x - radius, x + radius + 1)
-            if any(grid.get((xx, y)) == "INT_L" for xx in xs) and any(
-                grid.get((xx, y)) == "INT_R" for xx in xs
-            ):
-                members = []
-                for xx in xs:
-                    tt = grid.get((xx, y))
-                    if (
-                        tt == tile_type
-                        or tt in {"INT_L", "INT_R"}
-                        or tt in _LH_FILLER_TYPES
-                        or (tt and ("INTERFACE" in tt) and not tt.startswith("IO_"))
-                    ):
-                        members.append(Member(tt, xx - x))
-                if any(m.tile_type == tile_type for m in members):
-                    best = members
-                    break
-        if best:
-            return CompositeSpec(name, tuple(best))
-    raise RuntimeError(f"could not discover {name} composite members with {site_types}")
-
-
-def discover_composite_specs(tilegrid, xray):
-    return {
-        "CLB": _discover_clb_members(tilegrid, xray),
-        "BRAM": _discover_resource_members(
-            tilegrid, {"BRAM_L", "BRAM_R"}, BRAM_SITE_TYPES, "BRAM"
-        ),
-        "DSP": _discover_resource_members(
-            tilegrid, {"DSP_L", "DSP_R"}, DSP_SITE_TYPES, "DSP"
-        ),
-    }
-
-
-def solve_paper_scale(targets=None):
-    targets = targets or PAPER_TARGETS
-    return solve_padded_scale(
-        targets, min_height=64, max_height=512, max_over_score=0.20
-    )
-
-
-def derive_standard_targets(tilegrid):
-    counts = Counter(tile["type"] for tile in tilegrid.values())
-    clb_tiles = sum(counts[t] for t in CLB_TYPES)
-    bram_tiles = counts["BRAM_L"] + counts["BRAM_R"]
-    dsp_tiles = counts["DSP_L"] + counts["DSP_R"]
-    return {
-        "lut": clb_tiles * 8,
-        "ff": clb_tiles * 16,
-        "bram18": bram_tiles * 2,
-        "dsp": dsp_tiles * 2,
-    }
-
-
-def solve_standard_scale(tilegrid, targets=None):
-    targets = targets or derive_standard_targets(tilegrid)
-    return solve_padded_scale(
-        targets,
-        min_height=16,
-        max_height=max(tile["grid_y"] for tile in tilegrid.values()) + 1,
-        max_over_score=0.30,
-    )
-
-
-def solve_padded_scale(targets, min_height, max_height, max_over_score):
-    lut_target = int(targets["lut"])
-    bram_target = int(targets["bram18"])
-    dsp_target = int(targets["dsp"])
-
-    best = None
-    for height in range(min_height, max_height + 1):
-        n_clb = _ceil_div(lut_target, 8 * height)
-        n_bram = _ceil_div(bram_target, 2 * height)
-        n_dsp = _ceil_div(dsp_target, 2 * height)
-        sol = SolverResult(height, n_clb, height, n_bram, height, n_dsp)
-        cap = sol.capacity
-        lut_over = cap["lut"] - lut_target
-        bram_over = cap["bram18"] - bram_target
-        dsp_over = cap["dsp"] - dsp_target
-        columns = n_clb + n_bram + n_dsp + 3
-        over_score = (
-            lut_over / lut_target + bram_over / bram_target + dsp_over / dsp_target
-        )
-        if over_score > max_over_score:
-            continue
-        aspect = columns / height
-        score = (
-            abs(aspect - 1.0),
-            over_score,
-            height * columns,
-            lut_over,
-            bram_over,
-            dsp_over,
-            columns,
-        )
-        if best is None or score < best[0]:
-            best = (score, sol)
-    if best is None:
-        raise RuntimeError(f"no padded solution for targets {targets}")
-    return best[1]
-
-
-def _ceil_div(a, b):
-    return (a + b - 1) // b
-
-
-def _divisors(value):
-    out = []
-    for d in range(1, int(value**0.5) + 1):
-        if value % d == 0:
-            out.append(d)
-            if d != value // d:
-                out.append(value // d)
-    return sorted(out)
-
-
-def _next_divisor_height(column_site_rows, minimum):
-    for h in range(minimum, max(minimum + 1, column_site_rows + minimum + 1)):
-        if column_site_rows % h == 0:
-            return h
-    return None
-
-
-def _site_with_renamed_wires(site, rename_for_member):
-    site = deepcopy(site)
-    pins = site.get("site_pins", {})
-    for pin_data in pins.values():
-        if pin_data is not None:
-            pin_data["wire"] = rename_for_member[pin_data["wire"]]
-    return site
-
-
-def _create_remapped_site_bel(
-    tt, site_data, z, rename_for_member, bel_type, name_suffix
-):
-    site = _site_with_renamed_wires(site_data, rename_for_member)
-    return add_site_bel(tt, site, z, bel_type=bel_type, name_suffix=name_suffix)
-
-
-def build_composite_tile_type(chip, xray, spec, tileconn):
-    tt = chip.create_tile_type(spec.name)
-    wire_rename = {}
-    created = set()
-    member_by_type = defaultdict(list)
-
-    for member_idx, member in enumerate(spec.members):
-        data = load_tile_type_json(xray, member.tile_type)
-        if not data:
-            raise RuntimeError(f"missing prjxray tile type JSON for {member.tile_type}")
-        member_by_type[member.tile_type].append(member)
-        for wname in data.get("wires", {}):
-            new_name = f"M{member_idx}_{wname}"
-            tt.create_wire(new_name, _wire_type_from_xray_name(wname))
-            wire_rename[(member_idx, wname)] = new_name
-            created.add(new_name)
-
-    for const_name in ("GND", "VCC"):
-        if const_name not in created:
-            const_value = const_name
-            tt.create_wire(const_name, const_name, const_value=const_value)
-            created.add(const_name)
-
-    pip_stats = {"total": 0, "bidi": 0, "pseudo": 0, "pass_tx": 0}
-    for member_idx, member in enumerate(spec.members):
-        data = load_tile_type_json(xray, member.tile_type)
-        for pdata in data.get("pips", {}).values():
-            src = pdata["src_wire"]
-            dst = pdata["dst_wire"]
-            if (member_idx, src) not in wire_rename or (
-                member_idx,
-                dst,
-            ) not in wire_rename:
-                continue
-            rsrc = wire_rename[(member_idx, src)]
-            rdst = wire_rename[(member_idx, dst)]
-            is_pseudo = _xray_bool(pdata.get("is_pseudo", 0))
-            is_pass = _xray_bool(pdata.get("is_pass_transistor", 0))
-            is_directional = _xray_bool(pdata.get("is_directional", 1))
-            tc = _pip_timing_class(
-                src, dst, is_pseudo=is_pseudo, is_pass_transistor=is_pass
-            )
-            tt.create_pip(rsrc, rdst, timing_class=tc)
-            if not is_directional:
-                tt.create_pip(rdst, rsrc, timing_class=tc)
-            pip_stats["total"] += 1
-            if not is_directional:
-                pip_stats["bidi"] += 1
-            if is_pseudo:
-                pip_stats["pseudo"] += 1
-            if is_pass:
-                pip_stats["pass_tx"] += 1
-            pip_stats.setdefault("by_class", Counter())[tc] += 1
-
-    _absorb_internal_tileconn(tt, spec, tileconn, wire_rename)
-    bel_counts, bel_types = _add_composite_bels(tt, xray, spec, wire_rename)
-    tt.create_group("SWITCHBOX", "SWITCHBOX")
-
-    wire_set = set(created) | set(wire_rename.values())
-    # BRAM/DSP must pass the clock relay mesh through, or each column breaks
-    # row clock distribution.
-    wire_set |= add_clock_relay_to_composite(tt, wire_set)
-
-    assert "CLB" != spec.name or bel_counts["LUT6"] == 8, bel_counts
-    return {
-        "wire_set": wire_set,
-        "bel_counts": bel_counts,
-        "bel_types": bel_types,
-        "wire_rename": wire_rename,
-        "pip_stats": pip_stats,
-        "spec": spec,
-    }
-
-
-def clock_relay_wire(c, direction, side="OUT"):
-    """Boundary wire of a clock relay mesh.
-
-    ``side="OUT"`` carries BUFG{c}_O out to the CLBs, which tap it into the switch
-    matrix. ``side="IN"`` carries IO pads to BUFG{c}_I and has no fabric taps, so
-    input-net search cannot leak into the fabric. Separate meshes keep input and
-    output nets on one lane from competing for wire capacity."""
-    return f"CLK_RELAY_{side}_{c}_{direction}"
-
-
-def build_clk_bufg_tile_type(chip):
-    tt = chip.create_tile_type("CLK_BUFG")
-    wires = set()
-    for i in range(N_BUFG):
-        i_wire = f"BUFG{i}_I"
-        o_wire = f"BUFG{i}_O"
-        tt.create_wire(i_wire, "BUFG")
-        tt.create_wire(o_wire, "BUFG")
-        bel = tt.create_bel(f"BUFG{i}", "BUFG", z=i)
-        tt.add_bel_pin(bel, "I", i_wire, PinType.INPUT)
-        tt.add_bel_pin(bel, "O", o_wire, PinType.OUTPUT)
-        wires.update((i_wire, o_wire))
-    # OUT mesh starts at BUFG{c}_O; IN mesh ends at BUFG{c}_I.
-    for c in range(CLOCK_RELAY_LANES):
-        for side in ("OUT", "IN"):
-            for d in CLOCK_RELAY_DIRS:
-                wname = clock_relay_wire(c, d, side=side)
-                tt.create_wire(wname, "GCLK")
-                wires.add(wname)
-        if c < N_BUFG:
-            for d in CLOCK_RELAY_DIRS:
-                tt.create_pip(f"BUFG{c}_O", clock_relay_wire(c, d, side="OUT"))
-                tt.create_pip(clock_relay_wire(c, d, side="IN"), f"BUFG{c}_I")
-    tt.create_wire("GND", "GND", const_value="GND")
-    tt.create_wire("VCC", "VCC", const_value="VCC")
-    wires.update(("GND", "VCC"))
-    return {
-        "wire_set": wires,
-        "bel_counts": Counter({"BUFG": N_BUFG}),
-        "bel_types": {"BUFG"},
-    }
-
-
-def add_clock_relay_to_composite(tt, composite_wire_set):
-    """Add the OUT and IN clock relay meshes to a CLB composite; only OUT taps the GCLK wires."""
-    added = set()
-    for c in range(CLOCK_RELAY_LANES):
-        for side in ("OUT", "IN"):
-            dirs = []
-            for d in CLOCK_RELAY_DIRS:
-                wname = clock_relay_wire(c, d, side=side)
-                tt.create_wire(wname, "GCLK")
-                dirs.append(wname)
-                added.add(wname)
-            for i, src in enumerate(dirs):
-                for j, dst in enumerate(dirs):
-                    if i != j:
-                        tt.create_pip(src, dst)
-            if side == "OUT":
-                for tap in (f"M1_GCLK_L_B{c}", f"M2_GCLK_B{c}"):
-                    if tap not in composite_wire_set:
-                        continue
-                    for src in dirs:
-                        tt.create_pip(src, tap)
-    return added
-
-
-def _absorb_internal_tileconn(tt, spec, tileconn, wire_rename):
-    members = list(spec.members)
-    by_type = defaultdict(list)
-    for idx, member in enumerate(members):
-        by_type[member.tile_type].append((idx, member))
-
-    for conn in tileconn:
-        a_type, b_type = conn["tile_types"]
-        dx, dy = conn.get("grid_deltas", [0, 0])
-        for a_idx, a_member in by_type.get(a_type, []):
-            for b_idx, b_member in by_type.get(b_type, []):
-                if (a_member.dx + dx, a_member.dy + dy) != (b_member.dx, b_member.dy):
-                    continue
-                for wa, wb in conn["wire_pairs"]:
-                    if (a_idx, wa) not in wire_rename or (b_idx, wb) not in wire_rename:
-                        continue
-                    a_wire = wire_rename[(a_idx, wa)]
-                    b_wire = wire_rename[(b_idx, wb)]
-                    tt.create_pip(a_wire, b_wire)
-                    tt.create_pip(b_wire, a_wire)
-
-
-def _add_composite_bels(tt, xray, spec, wire_rename):
-    bel_counts = Counter()
-    bel_types = set()
-    z = 0
-    clb_slice_seen = set()
-    for member_idx, member in enumerate(spec.members):
-        data = load_tile_type_json(xray, member.tile_type)
-        rename_for_member = {
-            w: renamed for (idx, w), renamed in wire_rename.items() if idx == member_idx
-        }
-        for site_idx, site in enumerate(data.get("sites", [])):
-            site_type = site.get("type")
-            if spec.name == "CLB" and site_type in {"SLICEL", "SLICEM"}:
-                # Merge two source CLB tiles into one logical CLB with one
-                # SLICEL-like and one SLICEM-like slice.
-                if site_type in clb_slice_seen:
-                    continue
-                add_slice_bels(
-                    tt,
-                    _site_with_renamed_wires(site, rename_for_member),
-                    z,
-                    dff_copies=2,
-                    include_latches=False,
+            span = [
+                (dx, grid.types.get((x + dx, y), ""))
+                for dx in range(-radius, radius + 1)
+            ]
+            if {t for _, t in span} >= INT_TYPES:
+                kept = {tile_type} | INT_TYPES | FILLER_TYPES
+                return CompositeSpec(
+                    name,
+                    tuple(
+                        Member(t, dx)
+                        for dx, t in span
+                        if t in kept or ("INTERFACE" in t and not t.startswith("IO_"))
+                    ),
                 )
-                clb_slice_seen.add(site_type)
-                bel_counts["LUT6"] += 4
-                bel_counts["DFF"] += 8
-                bel_types.update(("LUT6", "DFF"))
-                z += SLICE_Z_SLOTS
-                continue
-            if site_type in IMPORTANT_SITE_TYPES:
-                for bel_type in _site_bel_types(site_type):
-                    suffix = f"M{member_idx}_{site_idx}_{bel_type}"
-                    _create_remapped_site_bel(
-                        tt, site, z, rename_for_member, bel_type, suffix
-                    )
-                    bel_counts[bel_type] += 1
-                    bel_types.add(bel_type)
-                    z += 1
-            if site_type in BUFG_SITE_TYPES:
-                add_bufg_bel(tt, _site_with_renamed_wires(site, rename_for_member), z)
-                bel_counts["BUFG"] += 1
-                bel_types.add("BUFG")
-                z += 1
-    return bel_counts, bel_types
+    raise RuntimeError(
+        f"The tilegrid has no {name} tile within 4 columns of INT_L and INT_R."
+    )
 
 
-def build_synthetic_tileconn(specs, xray, tileconn):
-    by_type = defaultdict(list)
-    for spec in specs.values():
-        for member_idx, member in enumerate(spec.members):
-            by_type[member.tile_type].append((spec, member_idx, member))
-
-    conns = defaultdict(list)
-    seen_pairs = defaultdict(set)
-    for conn in tileconn:
-        a_type, b_type = conn["tile_types"]
-        dx, dy = conn.get("grid_deltas", [0, 0])
-        for a_spec, a_idx, a_member in by_type.get(a_type, []):
-            for b_spec, b_idx, b_member in by_type.get(b_type, []):
-                out_dx = a_member.dx + dx - b_member.dx
-                out_dy = a_member.dy + dy - b_member.dy
-                if a_spec.name == b_spec.name and out_dx == 0 and out_dy == 0:
-                    continue
-                # Each composite is one column, so a pair reaches at most the
-                # adjacent composite; rows map 1:1.
-                comp_dx = 0 if out_dx == 0 else (1 if out_dx > 0 else -1)
-                comp_dy = out_dy
-                if a_spec.name == b_spec.name and comp_dx == 0 and comp_dy == 0:
-                    continue
-                key = (a_spec.name, b_spec.name, comp_dx, comp_dy)
-                for wa, wb in conn["wire_pairs"]:
-                    pair = (f"M{a_idx}_{wa}", f"M{b_idx}_{wb}")
-                    if pair in seen_pairs[key]:
-                        continue
-                    seen_pairs[key].add(pair)
-                    conns[key].append(list(pair))
-
+def discover_composites(grid: Grid, xray: Path) -> list[CompositeSpec]:
     return [
-        {"tile_types": [a, b], "grid_deltas": [dx, dy], "wire_pairs": pairs}
-        for (a, b, dx, dy), pairs in sorted(conns.items())
-        if pairs
+        _discover_clb(grid, xray),
+        _discover_resource(grid, "BRAM", BRAM_TYPES),
+        _discover_resource(grid, "DSP", DSP_TYPES),
     ]
 
 
-def compose_paper_scale_tilegrid(solution):
-    layout = _paper_layout(solution.n_clb, solution.n_bram, solution.n_dsp)
-    tilegrid = {}
-    x = 0
-    for y in range(solution.h_device):
-        tilegrid[f"X{x:03d}Y{y:03d}__IOB_L"] = {
-            "grid_x": x,
-            "grid_y": y,
-            "type": "IOB_W",
-        }
-    x += 1
-    for kind in layout:
-        for y in range(solution.h_device):
-            tilegrid[f"X{x:03d}Y{y:03d}__{kind}"] = {
-                "grid_x": x,
-                "grid_y": y,
-                "type": kind,
-            }
-        x += 1
-    for y in range(solution.h_device):
-        tilegrid[f"X{x:03d}Y{y:03d}__IOB_R"] = {
-            "grid_x": x,
-            "grid_y": y,
-            "type": "IOB_E",
-        }
-    x += 1
-    # Keep the BUFG copy as a sidecar column outside the routed fabric. A mostly
-    # NULL column must not be inserted between composite routing columns.
-    bufg_y = solution.h_device // 2
-    for y in range(solution.h_device):
-        tile_type = "CLK_BUFG" if y == bufg_y else "NULL"
-        tilegrid[f"X{x:03d}Y{y:03d}__{tile_type}"] = {
-            "grid_x": x,
-            "grid_y": y,
-            "type": tile_type,
-        }
-    return tilegrid, layout
+def create_composite(
+    chip: Chip, xray: Path, spec: CompositeSpec, tileconn: Iterable[TileConnection]
+) -> Composite:
+    tt = chip.create_tile_type(spec.name)
+    member_data = [require_tile_type(xray, member.tile_type) for member in spec.members]
+    member_wires = []
+    for index, data in enumerate(member_data):
+        member_wires.append({wire: f"M{index}_{wire}" for wire in data["wires"]})
+        for wire, renamed in member_wires[-1].items():
+            tt.create_wire(renamed, wire_type(wire))
+    create_constant_wires(tt)
+
+    stats = PipStats()
+    for data, wires in zip(member_data, member_wires, strict=True):
+        stats += add_xray_pips(
+            tt, data, classify=routing_class, rename=wires.__getitem__
+        )
+    contents = TileContents(wires={"GND", "VCC", *all_relay_wires()}, pip_stats=stats)
+    for wires in member_wires:
+        contents.wires.update(wires.values())
+    composite = Composite(spec, contents, member_wires)
+    for _, (a, b) in composite.internal_pairs(tileconn):
+        tt.create_pip(a, b)
+        tt.create_pip(b, a)
+    _add_composite_bels(tt, xray, composite)
+    tt.create_group("SWITCHBOX", "SWITCHBOX")
+    _add_clock_relays(tt, contents.wires)
+    return composite
 
 
-def _paper_layout(n_clb, n_bram, n_dsp):
-    non_clb = ["DSP"] * n_dsp + ["BRAM"] * n_bram
-    layout = ["CLB"] * n_clb
-    if not non_clb:
-        return layout
-    spacing = max(1, math.floor(n_clb / (len(non_clb) + 1)))
-    for inserted, kind in enumerate(non_clb):
-        pos = min(len(layout), (inserted + 1) * spacing + inserted)
-        layout.insert(pos, kind)
-    return layout
+def _add_clock_relays(tt: TileType, wires: set[str]) -> None:
+    """Add both relay meshes, and let the OUT mesh drive the clock wires of a CLB."""
+    for lane in range(RELAY_LANES):
+        for mesh in RELAY_MESHES:
+            relays = add_relay_mesh(tt, mesh, lane)
+            for tap in (f"M1_GCLK_L_B{lane}", f"M2_GCLK_B{lane}"):
+                if mesh == "OUT" and tap in wires:
+                    for relay in relays:
+                        tt.create_pip(relay, tap)
 
 
-def build_paper_scale_tilegrid(tilegrid, tileconn, xray, targets=None):
-    specs = discover_composite_specs(tilegrid, xray)
-    solution = solve_paper_scale(targets)
-    large_tilegrid, layout = compose_paper_scale_tilegrid(solution)
-    synthetic_tileconn = build_synthetic_tileconn(specs, xray, tileconn)
-    print(
-        "Paper-scale solution: "
-        f"H_CLB={solution.h_clb}, n_clb={solution.n_clb}, "
-        f"H_BRAM={solution.h_bram}, n_bram={solution.n_bram}, "
-        f"H_DSP={solution.h_dsp}, n_dsp={solution.n_dsp}, "
-        f"H_device={solution.h_device}"
+def _add_composite_bels(tt: TileType, xray: Path, composite: Composite) -> None:
+    """Add the BELs of each member. A CLB keeps one SLICEL and one SLICEM, with two DFFs a LUT."""
+    bels = composite.contents.bels
+    slices = set(SLICE_SITES) if composite.spec.name == "CLB" else set()
+    z = 0
+    for index, member in enumerate(composite.spec.members):
+        rename = composite.member_wires[index].__getitem__
+        for site_index, site in enumerate(
+            require_tile_type(xray, member.tile_type)["sites"]
+        ):
+            site_type = site["type"]
+            if site_type in slices:
+                slices.remove(site_type)
+                add_slice_bels(tt, site_wires(site, rename), z=z, ffs=2, latch=False)
+                bels["LUT6"] += len(SLICE_LETTERS)
+                bels["DFF"] += 2 * len(SLICE_LETTERS)
+                z += SLICE_Z_SLOTS
+            elif site_type in RESOURCE_SITES:
+                for bel_type in bel_types_of(site_type):
+                    suffix = f"M{index}_{site_index}_{bel_type}"
+                    wires = site_wires(site, rename)
+                    add_site_bel(tt, site, wires, z=z, bel_type=bel_type, suffix=suffix)
+                    bels[bel_type] += 1
+                    z += 1
+            elif site_type in BUFG_SITES:
+                add_bufg_bel(tt, site, site_wires(site, rename), z=z)
+                bels["BUFG"] += 1
+                z += 1
+
+
+def composite_tileconn(
+    specs: Iterable[CompositeSpec], tileconn: Iterable[TileConnection]
+) -> list[TileConnection]:
+    """Return the wire pairs between members of two composites.
+
+    A composite is one column wide, so a pair reaches the next composite at most.
+    """
+    members = _members_by_type(specs)
+    pairs: dict[tuple[str, str, int, int], dict[tuple[str, str], None]] = defaultdict(
+        dict
     )
-    print(
-        "Paper-scale capacity: "
-        f"{solution.capacity['lut']} LUT6, "
-        f"{solution.capacity['ff_like']} DFF, "
-        f"{solution.capacity['bram18']} BRAM18E1, "
-        f"{solution.capacity['dsp']} DSP48E1"
-    )
-    print(
-        "Paper-scale padded capacity: "
-        f"{8 * solution.h_device * solution.n_clb} LUT6, "
-        f"{16 * solution.h_device * solution.n_clb} DFF, "
-        f"{2 * solution.h_device * solution.n_bram} BRAM18E1, "
-        f"{2 * solution.h_device * solution.n_dsp} DSP48E1"
-    )
-    return large_tilegrid, synthetic_tileconn, specs, solution, layout
-
-
-def build_standard_scale_tilegrid(tilegrid, tileconn, xray, targets=None):
-    specs = discover_composite_specs(tilegrid, xray)
-    solution = solve_standard_scale(tilegrid, targets)
-    standard_tilegrid, layout = compose_paper_scale_tilegrid(solution)
-    synthetic_tileconn = build_synthetic_tileconn(specs, xray, tileconn)
-    print(
-        "Standard composite solution: "
-        f"H_CLB={solution.h_clb}, n_clb={solution.n_clb}, "
-        f"H_BRAM={solution.h_bram}, n_bram={solution.n_bram}, "
-        f"H_DSP={solution.h_dsp}, n_dsp={solution.n_dsp}, "
-        f"H_device={solution.h_device}"
-    )
-    print(
-        "Standard composite capacity: "
-        f"{solution.capacity['lut']} LUT6, "
-        f"{solution.capacity['ff_like']} DFF, "
-        f"{solution.capacity['bram18']} BRAM18E1, "
-        f"{solution.capacity['dsp']} DSP48E1"
-    )
-    print(
-        "Standard padded capacity: "
-        f"{8 * solution.h_device * solution.n_clb} LUT6, "
-        f"{16 * solution.h_device * solution.n_clb} DFF, "
-        f"{2 * solution.h_device * solution.n_bram} BRAM18E1, "
-        f"{2 * solution.h_device * solution.n_dsp} DSP48E1"
-    )
-    return standard_tilegrid, synthetic_tileconn, specs, solution, layout
-
-
-def parse_targets(text):
-    if not text:
-        return PAPER_TARGETS.copy()
-    targets = PAPER_TARGETS.copy()
-    for part in text.split(","):
-        key, value = part.split("=", 1)
-        key = key.strip().lower()
-        if key == "ff":
-            key = "ff"
-        targets[key] = int(value)
-    return targets
+    for conn in tileconn:
+        for a_name, a_index, a in members[conn.a]:
+            for b_name, b_index, b in members[conn.b]:
+                dx = a.dx + conn.dx - b.dx
+                dy = a.dy + conn.dy - b.dy
+                if a_name == b_name and dx == 0 and dy == 0:
+                    continue
+                step = (dx > 0) - (dx < 0)
+                pairs[a_name, b_name, step, dy].update(
+                    dict.fromkeys(
+                        (f"M{a_index}_{wire_a}", f"M{b_index}_{wire_b}")
+                        for wire_a, wire_b in conn.wire_pairs
+                    )
+                )
+    return [
+        TileConnection(*key, list(wires))
+        for key, wires in sorted(pairs.items())
+        if wires
+    ]

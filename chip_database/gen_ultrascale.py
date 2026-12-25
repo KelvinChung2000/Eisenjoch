@@ -18,12 +18,15 @@ from chip_database.neighbour_fabric import (
     create_block_clock,
     create_clock_wires,
     create_global_clock_drivers,
+    create_switch_matrix,
+)
+from chip_database.tile_parts import (
+    create_constant_drivers,
     create_io_bel,
     create_io_wires,
-    create_switch_matrix,
     create_wires,
     open_chip,
-    set_switch_timing,
+    set_pip_timing,
     write_chip,
 )
 
@@ -177,9 +180,7 @@ def create_tieoff_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("TIEOFF")
     outputs = ["GND_DRV_OUT", "VCC_DRV_OUT"]
     create_wires(tt, outputs, "TIEOFF_OUT")
-    for z, net in enumerate(("GND", "VCC")):
-        driver = tt.create_bel(f"{net}_DRV", f"{net}_DRV", z=z)
-        tt.add_bel_pin(driver, net, f"{net}_DRV_OUT", PinType.OUTPUT)
+    create_constant_drivers(tt, suffix="_DRV_OUT")
     create_switch_matrix(tt, inputs=[], outputs=outputs, size=EMPTY_TILE_SWITCH_WIRES)
 
 
@@ -217,7 +218,7 @@ def set_timings(chip: Chip) -> None:
     The ISPD converter emits DFF and DLATCH cells, which become FDRE at load time. The
     CARRY8, DSP48E2 and RAMB36E2 delays are placeholders.
     """
-    set_switch_timing(chip, {"SWINPUT": (80, 5000, 1000), "SWNEIGH": (120, 7000, 1200)})
+    set_pip_timing(chip, {"SWINPUT": (80, 5000, 1000), "SWNEIGH": (120, 7000, 1200)})
     for inputs in range(1, LUT_K + 1):
         lut = chip.timing.add_cell_variant(SPEED_GRADE, f"LUT{inputs}")
         for j in range(LUT_K):

@@ -16,12 +16,16 @@ from chip_database.neighbour_fabric import (
     create_clock_ladder,
     create_clock_wires,
     create_global_clock_drivers,
+    create_switch_matrix,
+)
+from chip_database.tile_parts import (
+    create_constant_drivers,
+    create_constant_wires,
     create_io_bel,
     create_io_wires,
-    create_switch_matrix,
     create_wires,
     open_chip,
-    set_switch_timing,
+    set_pip_timing,
     write_chip,
 )
 
@@ -121,12 +125,8 @@ def create_corner_tiletype(chip: Chip) -> None:
     for c in range(N_CLK):
         tt.create_wire(f"CLK{c}", "TILE_CLK")
         create_clock_ladder(tt, c)
-    tt.create_wire("GND", "GND", const_value="GND")
-    tt.create_wire("VCC", "VCC", const_value="VCC")
-    gnd = tt.create_bel("GND_DRV", "GND_DRV", z=0)
-    tt.add_bel_pin(gnd, "GND", "GND", PinType.OUTPUT)
-    vcc = tt.create_bel("VCC_DRV", "VCC_DRV", z=1)
-    tt.add_bel_pin(vcc, "VCC", "VCC", PinType.OUTPUT)
+    create_constant_wires(tt)
+    create_constant_drivers(tt)
 
 
 def tile_type_at(x: int, y: int, *, width: int, height: int) -> str:
@@ -175,7 +175,7 @@ def clock_node(x: int, y: int, clock: int) -> list[NodeWire]:
 
 def set_timings(chip: Chip) -> None:
     """Set the delays in ps. The DLATCH gets combinational arcs."""
-    set_switch_timing(
+    set_pip_timing(
         chip,
         {
             "SWINPUT": (80, 5000, 1000),
