@@ -64,7 +64,7 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
-    #[exclude("-sequential|/techmap/")]
+    #[exclude("-sequential|/techmap/|/legalize-registers/")]
     case: PathBuf,
 ) {
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
@@ -253,4 +253,44 @@ fn a_techmap_that_cannot_finish_is_an_error(
     let mut module = context.parse(design).unwrap();
     let error = module.run_passes(pipeline).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
+}
+
+#[rstest]
+#[case::no_asynchronous_reset(
+    "reset async %s, %one",
+    "`state` needs a flip-flop with an asynchronous reset to 1 and the initial value 0"
+)]
+#[case::asynchronous_load("reset async %s, %d", "`state` loads a value that is not constant")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_register_that_logic_cannot_emulate_is_an_error(#[case] reset: &str, #[case] expected: &str) {
+    let context = context(Some("technologies/fabulous"));
+    let design = format!(
+        "hw.module @top(in %clk : !seq.clock, in %d : i1, in %s : i1, out q : i1) {{
+           %one = hw.constant 1 : i1
+           %state = seq.firreg %d clock %clk {reset} : i1
+           hw.output %state : i1
+         }}"
+    );
+    let mut module = context.parse(&design).unwrap();
+    let error = module
+        .run_passes("legalize-registers")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(expected), "{error}");
+}
+
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn a_name_that_verilog_escapes_survives_the_export() {
+    let context = context(Some("technologies/fabulous"));
+    let design = "
+        hw.module @top(in %clk : !seq.clock, in %d : i1, out q : i1) {
+          %state = seq.firreg %d clock %clk : i1
+          hw.output %state : i1
+        }";
+    let mut module = context.parse(design).unwrap();
+    module.run_passes("legalize-registers").unwrap();
+    let verilog = module.export_verilog().unwrap();
+    assert!(verilog.contains("\\$_DFF_P_  state ("), "{verilog}");
+    assert!(verilog.contains("(* init = 1'b0 *)"), "{verilog}");
 }

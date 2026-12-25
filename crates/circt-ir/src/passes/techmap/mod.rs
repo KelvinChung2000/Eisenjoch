@@ -2,6 +2,7 @@ mod elaboration;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ptr;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use elaboration::{literal, module_name, name_inside, Sources, Verdict};
@@ -212,7 +213,7 @@ fn binary(bits: Vec<char>) -> String {
 
 /// The elaborated template of a cell.
 struct Replacement {
-    design: Arc<OwnedModule>,
+    design: Rc<OwnedModule>,
     module: String,
     remove_init: Vec<String>,
 }
@@ -264,14 +265,14 @@ fn elaborate_new(
             .retain(|module| verdicts[&module.name] != Verdict::Fails);
         let text =
             lower(netlist).map_err(|residues| PassFailure::from(Error::Residue(residues)))?;
-        let elaborated = Arc::new(design.parse(&text));
+        let elaborated = Rc::new(design.parse(&text));
         for (index, (key, template, candidates)) in attempts.into_iter().enumerate() {
             let module = module_name(index);
             match verdicts.remove(&module) {
                 Some(Verdict::Fails) => waiting.push((key, candidates)),
                 Some(Verdict::Maps { remove_init }) => {
                     let replacement = Replacement {
-                        design: Arc::clone(&elaborated),
+                        design: Rc::clone(&elaborated),
                         module,
                         remove_init,
                     };

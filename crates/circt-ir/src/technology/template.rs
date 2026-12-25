@@ -35,64 +35,63 @@ pub(crate) struct Template {
 
 impl Template {
     pub(super) fn all(files: &[MapFile]) -> Result<Vec<Self>, TechnologyError> {
-        let modules = files.iter().enumerate();
-        let modules = modules.flat_map(|(index, file)| {
+        let modules = files.iter().enumerate().flat_map(|(index, file)| {
             let modules = file.modules.iter();
             modules.map(move |header| (index, file, header))
         });
-        let mut templates = modules
-            .enumerate()
-            .map(|(number, (index, file, header))| {
-                Self::new(file, header).map(|(cell_types, specials)| Self {
-                    header: header.clone(),
-                    file: index,
-                    symbol: format!("eisenjoch_template_{number}"),
-                    specials,
-                    cell_types,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut templates = Vec::new();
+        for (number, (index, file, header)) in modules.enumerate() {
+            let unsupported = |name: &str| TechnologyError::UnsupportedSpecial {
+                path: file.path.clone(),
+                module: header.name.clone(),
+                name: name.to_owned(),
+            };
+            templates.push(Self {
+                header: header.clone(),
+                file: index,
+                symbol: format!("eisenjoch_template_{number}"),
+                specials: specials(header).map_err(unsupported)?,
+                cell_types: cell_types(header).map_err(unsupported)?,
+            });
+        }
         templates.sort_by(|left, right| left.header.name.cmp(&right.header.name));
         Ok(templates)
-    }
-
-    fn new(
-        file: &MapFile,
-        header: &ModuleHeader,
-    ) -> Result<(Vec<glob::Pattern>, Vec<(String, Special)>), TechnologyError> {
-        let unsupported = |name: &str| TechnologyError::UnsupportedSpecial {
-            path: file.path.clone(),
-            module: header.name.clone(),
-            name: name.to_owned(),
-        };
-        let mut patterns = header.name.as_str();
-        for attribute in &header.attributes {
-            match (attribute.name.as_str(), &attribute.text) {
-                (CELL_TYPE_ATTRIBUTE, Some(text)) => patterns = text,
-                (name, _) if name.starts_with(ATTRIBUTES) => return Err(unsupported(name)),
-                _ => {}
-            }
-        }
-        let cell_types = patterns
-            .split_whitespace()
-            .map(|pattern| glob::Pattern::new(pattern).map_err(|_| unsupported(pattern)))
-            .collect::<Result<_, _>>()?;
-        let mut specials = Vec::new();
-        for name in &header.specials {
-            let is_wire =
-                name == FAIL || name.starts_with(REPLACE) || port_of(name, REMOVE_INIT).is_some();
-            if !is_wire {
-                let special = Special::read(name).ok_or_else(|| unsupported(name))?;
-                specials.push((name.clone(), special));
-            }
-        }
-        Ok((cell_types, specials))
     }
 
     pub(crate) fn maps(&self, cell_type: &str) -> bool {
         let mut patterns = self.cell_types.iter();
         patterns.any(|pattern| pattern.matches(cell_type))
     }
+}
+
+/// The parameters that the engine sets, or the name that it does not know.
+fn specials(header: &ModuleHeader) -> Result<Vec<(String, Special)>, &str> {
+    let is_wire = |name: &str| {
+        name == FAIL || name.starts_with(REPLACE) || port_of(name, REMOVE_INIT).is_some()
+    };
+    let names = header.specials.iter().filter(|name| !is_wire(name));
+    names
+        .map(|name| {
+            let special = Special::read(name).ok_or(name.as_str())?;
+            Ok((name.clone(), special))
+        })
+        .collect()
+}
+
+/// The types of the cells that the module maps, or the attribute that has no support.
+fn cell_types(header: &ModuleHeader) -> Result<Vec<glob::Pattern>, &str> {
+    let mut patterns = header.name.as_str();
+    for attribute in &header.attributes {
+        match (attribute.name.as_str(), &attribute.text) {
+            (CELL_TYPE_ATTRIBUTE, Some(text)) => patterns = text,
+            (name, _) if name.starts_with(ATTRIBUTES) => return Err(name),
+            _ => {}
+        }
+    }
+    let patterns = patterns.split_whitespace();
+    patterns
+        .map(|pattern| glob::Pattern::new(pattern).map_err(|_| pattern))
+        .collect()
 }
 
 impl Special {

@@ -1,16 +1,18 @@
 mod allocate_dsps;
 mod arith_combine;
 mod constant_registers;
+mod legalize_registers;
 mod merge_registers;
 mod select_once;
 mod techmap;
 
 use crate::pass::PassInfo;
 
-pub static PASSES: [PassInfo; 6] = [
+pub static PASSES: [PassInfo; 7] = [
     PassInfo::of::<allocate_dsps::AllocateDsps>(),
     PassInfo::of::<arith_combine::ArithCombine>(),
     PassInfo::of::<constant_registers::ConstantRegisters>(),
+    PassInfo::of::<legalize_registers::LegalizeRegisters>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
     PassInfo::of::<select_once::SelectOnce>(),
     PassInfo::of::<techmap::Techmap>(),

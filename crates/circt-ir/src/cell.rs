@@ -199,11 +199,8 @@ fn is_plain_declaration(operation: Operation<'_>) -> bool {
 
 fn interface(declaration: Operation<'_>) -> Interface {
     let api = declaration.api;
-    let name = declaration
-        .string("verilogName")
-        .or_else(|| declaration.string(HwModule::SYMBOL));
     let mut interface = Interface {
-        module: name.expect("a declaration has a name").to_owned(),
+        module: declaration.module_name().to_owned(),
         inputs: Vec::new(),
         outputs: Vec::new(),
         parameters: declaration

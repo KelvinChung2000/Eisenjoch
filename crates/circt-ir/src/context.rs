@@ -219,6 +219,7 @@ impl Module<'_> {
         link_memory_ports_in_block_order(self.raw.operation());
         separate_registers_from_their_resets(self.raw.operation());
         flatten_constant_aggregates(self.raw.operation());
+        let escaped = replace_escaped_names(self.raw.operation());
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
         let definitions = self.raw.operation().body();
@@ -233,6 +234,9 @@ impl Module<'_> {
         if !exported {
             return Err(Error::Export(self.context.diagnostics.take()));
         }
+        let verilog = (escaped.into_iter()).fold(verilog, |verilog, (marker, name)| {
+            verilog.replace(&marker, &format!("\\{name} "))
+        });
         Ok(verilog + &definitions)
     }
 
@@ -338,6 +342,37 @@ fn separate_registers_from_their_resets(design: Operation<'_>) {
             }
         });
     }
+}
+
+/// CIRCT refuses the name of a declared module that Verilog has to escape, such as
+/// `$_DFF_P_`. Returns the names that stand in for such names, with the names.
+fn replace_escaped_names(design: Operation<'_>) -> Vec<(String, String)> {
+    let api = design.api;
+    let declarations = design
+        .body()
+        .filter(|operation| operation.name() == HwModule::DECLARATION);
+    let mut escaped: Vec<(String, String)> = Vec::new();
+    for declaration in declarations {
+        let name = declaration.module_name();
+        let is_simple = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+        if name.chars().all(is_simple) {
+            continue;
+        }
+        let known = escaped.iter().find(|(_, known)| known == name);
+        let marker = known.map_or_else(
+            || format!("eisenjoch_escaped_{}_", escaped.len()),
+            |(marker, _)| marker.clone(),
+        );
+        let text = MlirStringRef::new(&marker);
+        let attribute = unsafe {
+            (api.mlirStringAttrGet)((api.mlirOperationGetContext)(declaration.raw), text)
+        };
+        declaration.set_attribute(HwModule::VERILOG_NAME, attribute);
+        if known.is_none() {
+            escaped.push((marker, name.to_owned()));
+        }
+    }
+    escaped
 }
 
 /// CIRCT prints a constant array as an assignment pattern, which Yosys rejects

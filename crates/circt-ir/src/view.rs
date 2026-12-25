@@ -642,6 +642,13 @@ pub struct Port<'m> {
 }
 
 impl<'m> Operation<'m> {
+    /// The name in Verilog of a hw module or of the declaration of one.
+    pub(crate) fn module_name(self) -> &'m str {
+        self.string(HwModule::VERILOG_NAME)
+            .or_else(|| self.string(HwModule::SYMBOL))
+            .expect("verified modules have a name")
+    }
+
     /// The ports of a hw module or of the declaration of one.
     pub(crate) fn port_types(self) -> Vec<(&'m str, Direction, MlirType)> {
         let api = self.api;
@@ -753,6 +760,8 @@ impl<'m> Design<'m> {
 impl<'m> HwModule<'m> {
     pub(crate) const DECLARATION: &'static str = "hw.module.extern";
     pub(crate) const SYMBOL: &'static str = "sym_name";
+    /// Holds the name in Verilog of a declared module, if it is not the symbol.
+    pub(crate) const VERILOG_NAME: &'static str = "verilogName";
     /// Names the attribute that holds the Verilog text of a declared module.
     pub(crate) const DEFINITION: &'static str = "eisenjoch.definition";
     /// Starts the name of the module that holds a latch. The width follows.
