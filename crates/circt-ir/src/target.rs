@@ -223,6 +223,63 @@ pub struct Delays {
     pub uncertainty: f64,
 }
 
+/// The LUTs that one output can use, by the number of inputs. The largest of them
+/// can stand for several physical LUTs that a later step joins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LutLibrary {
+    costs: Vec<LutCost>,
+}
+
+/// What a LUT of one size costs, with the net in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LutCost {
+    pub area: u32,
+    pub delay: Picoseconds,
+}
+
+impl LutLibrary {
+    pub const MAX_INPUTS: usize = 8;
+
+    /// Takes the costs for 1 input, 2 inputs and so on. Returns `None` unless they
+    /// are for 2 to [`MAX_INPUTS`](Self::MAX_INPUTS) sizes, each at least as large
+    /// and slow as the one before.
+    pub fn new(costs: Vec<LutCost>) -> Option<Self> {
+        let is_monotonic = costs
+            .windows(2)
+            .all(|pair| pair[0].area <= pair[1].area && pair[0].delay <= pair[1].delay);
+        let has_area = costs.first().is_some_and(|smallest| smallest.area > 0);
+        ((2..=Self::MAX_INPUTS).contains(&costs.len()) && is_monotonic && has_area)
+            .then_some(Self { costs })
+    }
+
+    /// The number of inputs of the largest LUT.
+    pub fn max_inputs(&self) -> usize {
+        self.costs.len()
+    }
+
+    pub(crate) fn cost(&self, inputs: usize) -> LutCost {
+        self.costs[inputs - 1]
+    }
+
+    pub(crate) fn largest(&self) -> LutCost {
+        self.cost(self.max_inputs())
+    }
+}
+
+/// The widest operands for which LUTs cost less than a carry chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NarrowArithmetic {
+    pub sum: OperandLimit,
+    pub comparison: OperandLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OperandLimit {
+    pub variables: u32,
+    /// Where one operand is a constant.
+    pub with_constant: u32,
+}
+
 /// How many low bits of a word hold its value. The bits above them are zero, or
 /// copies of the sign bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,4 +372,8 @@ pub trait TargetCosts: Send + Sync {
     fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Cost>;
 
     fn delays(&self) -> Delays;
+
+    fn luts(&self) -> LutLibrary;
+
+    fn narrow_arithmetic(&self) -> NarrowArithmetic;
 }

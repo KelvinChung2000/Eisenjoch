@@ -1,0 +1,259 @@
+use std::collections::HashSet;
+
+use rstest::rstest;
+
+use super::{Cover, Driver, Gate, Literal, Network, Node, NodeId, Path, Signal};
+use crate::target::{LutCost, LutLibrary, Picoseconds};
+
+const LUT_DELAY: u64 = 10;
+
+/// LUTs of equal area and delay.
+fn library(max_inputs: usize) -> LutLibrary {
+    priced(&vec![(1, LUT_DELAY); max_inputs])
+}
+
+fn priced(costs: &[(u32, u64)]) -> LutLibrary {
+    let cost = |(area, delay): &(u32, u64)| LutCost {
+        area: *area,
+        delay: Picoseconds(*delay),
+    };
+    LutLibrary::new(costs.iter().map(cost).collect()).unwrap()
+}
+
+fn leaves(network: &mut Network, count: usize) -> Vec<Literal> {
+    let leaf = |_| network.leaf(Picoseconds(0), []);
+    (0..count).map(leaf).collect()
+}
+
+fn network(inputs: usize, build: impl Fn(&mut Network, &[Literal]) -> Vec<Literal>) -> Network {
+    let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
+    let leaves = leaves(&mut network, inputs);
+    for root in build(&mut network, &leaves) {
+        network.add_root(root, Picoseconds(0));
+    }
+    network
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        (self.0 >> 33) as usize % limit
+    }
+}
+
+/// Gates between random earlier signals. The last eight signals are the roots.
+fn random_network(seed: u64, inputs: usize, gates: usize) -> Network {
+    network(inputs, |network, leaves| {
+        let mut random = Random(seed);
+        let mut signals = leaves.to_vec();
+        for _ in 0..gates {
+            let mut signal = || {
+                let near = random.below(signals.len().min(24));
+                signals[signals.len() - 1 - near].inverted_if(random.below(2) == 1)
+            };
+            let [one, two, three] = [signal(), signal(), signal()];
+            signals.push(match random.below(4) {
+                0 | 1 => network.and(one, two),
+                2 => network.xor(one, two),
+                _ => network.mux(one, two, three),
+            });
+        }
+        signals.split_off(signals.len() - 8)
+    })
+}
+
+fn network_outputs(network: &Network, inputs: usize) -> Vec<bool> {
+    let mut values: Vec<bool> = Vec::new();
+    for id in network.ids() {
+        let of = |literal: Literal| values[literal.node().index()] != literal.is_inverted();
+        values.push(match network.node(id) {
+            Node::Constant => false,
+            Node::Leaf(leaf) => inputs >> leaf.index() & 1 == 1,
+            Node::Gate(Gate::And([left, right])) => of(*left) && of(*right),
+            Node::Gate(Gate::Xor([left, right])) => of(left.literal()) != of(right.literal()),
+        });
+    }
+    let roots = network.roots().iter().map(|root| root.literal);
+    roots
+        .map(|root| values[root.node().index()] != root.is_inverted())
+        .collect()
+}
+
+fn cover_outputs(cover: &Cover, inputs: usize) -> Vec<bool> {
+    let mut luts: Vec<bool> = Vec::new();
+    let value = |luts: &[bool], signal: &Signal| match signal {
+        Signal::Leaf(leaf) => inputs >> leaf.index() & 1 == 1,
+        Signal::Lut(id) => luts[id.index()],
+    };
+    for lut in &cover.luts {
+        let bits = lut.inputs.iter().enumerate();
+        let index = bits.map(|(bit, input)| usize::from(value(&luts, input)) << bit);
+        let index = index.sum();
+        luts.push(lut.table.output(index));
+    }
+    let roots = cover.roots.iter().map(|driver| match driver {
+        Driver::Constant(value) => *value,
+        Driver::Signal(signal) => value(&luts, signal),
+    });
+    roots.collect()
+}
+
+fn assert_equivalent(network: &Network, cover: &Cover, inputs: usize) {
+    for values in 0..1 << inputs {
+        let expected = network_outputs(network, values);
+        assert_eq!(cover_outputs(cover, values), expected, "inputs {values:b}");
+    }
+}
+
+/// The LUTs on the longest path of the best cover, from all cuts.
+fn least_depth(network: &Network, max_inputs: usize) -> u64 {
+    let mut cuts: Vec<HashSet<Vec<NodeId>>> = Vec::new();
+    let mut depths: Vec<u64> = Vec::new();
+    for id in network.ids() {
+        let mut own = HashSet::new();
+        let mut depth = 0;
+        if let Some(gate) = network.gate(id) {
+            let [left, right] = gate.inputs().map(|input| &cuts[input.index()]);
+            for (one, other) in left
+                .iter()
+                .flat_map(|one| right.iter().map(move |r| (one, r)))
+            {
+                let mut cut = [one.as_slice(), other].concat();
+                cut.sort_unstable();
+                cut.dedup();
+                if cut.len() <= max_inputs {
+                    own.insert(cut);
+                }
+            }
+            let depth_of = |cut: &Vec<NodeId>| cut.iter().map(|leaf| depths[leaf.index()]).max();
+            depth = 1 + own.iter().filter_map(depth_of).min().unwrap();
+        }
+        own.insert(vec![id]);
+        cuts.push(own);
+        depths.push(depth);
+    }
+    let roots = network.roots().iter();
+    let roots = roots.map(|root| depths[root.literal.node().index()]);
+    roots.max().unwrap()
+}
+
+#[rstest]
+fn a_cover_has_the_functions_of_its_network(
+    #[values(2, 4, 6, 8)] max_inputs: usize,
+    #[values(1, 2, 3, 4, 5)] seed: u64,
+    #[values(20, 200)] gates: usize,
+) {
+    let network = random_network(seed, 9, gates);
+    let library = library(max_inputs);
+    let cover = Cover::of(&network, &library);
+    assert!(cover.luts.iter().all(|lut| lut.inputs.len() <= max_inputs));
+    assert_equivalent(&network, &cover, 9);
+}
+
+#[rstest]
+fn a_cover_has_the_least_depth(
+    #[values(4, 6)] max_inputs: usize,
+    #[values(1, 2, 3, 4, 5)] seed: u64,
+) {
+    let network = random_network(seed, 8, 24);
+    let cover = Cover::of(&network, &library(max_inputs));
+    let depth = least_depth(&network, max_inputs);
+    assert_eq!(cover.cost.delay, Picoseconds(depth * LUT_DELAY));
+}
+
+#[rstest]
+#[case::conjunction(4, 16, Network::all, 5, 2)]
+#[case::conjunction_in_large_luts(8, 64, Network::all, 9, 2)]
+#[case::parity(4, 16, Network::parity, 5, 2)]
+#[case::parity_in_large_luts(8, 64, Network::parity, 9, 2)]
+fn a_balanced_tree_fills_its_luts(
+    #[case] max_inputs: usize,
+    #[case] inputs: usize,
+    #[case] tree: fn(&mut Network, Vec<Literal>) -> Literal,
+    #[case] luts: usize,
+    #[case] depth: u64,
+) {
+    let network = network(inputs, |network, leaves| {
+        vec![tree(network, leaves.to_vec())]
+    });
+    let cover = Cover::of(&network, &library(max_inputs));
+    assert_eq!(cover.luts.len(), luts);
+    assert_eq!(cover.cost.delay, Picoseconds(depth * LUT_DELAY));
+}
+
+#[rstest]
+#[case::constant(|_: &mut Network, _: &[Literal]| vec![Literal::TRUE], 0)]
+#[case::buffer(|_: &mut Network, i: &[Literal]| vec![i[0]], 0)]
+#[case::inverter(|_: &mut Network, i: &[Literal]| vec![!i[0], !i[0]], 1)]
+#[case::inverted_inputs(|n: &mut Network, i: &[Literal]| vec![n.and(!i[0], !i[1])], 1)]
+#[case::inverted_output_inside(|n: &mut Network, i: &[Literal]| {
+    let inner = n.all(i[..4].to_vec());
+    vec![!inner, n.and(!inner, i[4])]
+}, 2)]
+#[case::both_phases_at_roots(|n: &mut Network, i: &[Literal]| {
+    let gate = n.and(i[0], i[1]);
+    vec![gate, !gate]
+}, 2)]
+#[case::repeated(|n: &mut Network, i: &[Literal]| {
+    let one = n.and(i[0], i[1]);
+    let other = n.and(i[1], i[0]);
+    vec![one, other]
+}, 1)]
+fn logic_that_needs_no_lut_costs_none(
+    #[case] build: fn(&mut Network, &[Literal]) -> Vec<Literal>,
+    #[case] luts: usize,
+) {
+    let network = network(5, build);
+    let cover = Cover::of(&network, &library(4));
+    assert_eq!(cover.luts.len(), luts);
+    assert_equivalent(&network, &cover, 5);
+}
+
+#[rstest]
+#[case::into_the_root(0, 100, 100 + LUT_DELAY)]
+#[case::absorbed(30, 100, 70 + LUT_DELAY)]
+fn a_path_outside_the_logic_adds_its_delay(
+    #[case] absorbed: u64,
+    #[case] delay: u64,
+    #[case] expected: u64,
+) {
+    let mut network = Network::new(Picoseconds(LUT_DELAY));
+    let start = network.leaf(Picoseconds(0), []);
+    let path = Path {
+        source: start.node(),
+        delay: Picoseconds(delay),
+    };
+    let end = network.leaf(Picoseconds(0), [path]);
+    let other = network.leaf(Picoseconds(0), []);
+    let root = network.and(end, other);
+    network.add_root(root, Picoseconds(absorbed));
+    let cover = Cover::of(&network, &library(4));
+    assert_eq!(cover.cost.delay, Picoseconds(expected));
+}
+
+#[rstest]
+#[case::cheaper_apart(&[(1, 10), (1, 10), (1, 10), (1, 10), (4, 20)], 2)]
+#[case::cheaper_together(&[(1, 10), (1, 10), (1, 10), (1, 10), (1, 15)], 1)]
+#[case::faster_together(&[(1, 10), (1, 10), (1, 10), (1, 10), (4, 15)], 1)]
+fn the_costs_decide_the_size_of_a_lut(#[case] costs: &[(u32, u64)], #[case] luts: usize) {
+    let network = network(5, |network, leaves| vec![network.all(leaves.to_vec())]);
+    let cover = Cover::of(&network, &priced(costs));
+    assert_eq!(cover.luts.len(), luts);
+}
+
+#[rstest]
+#[case::empty(&[])]
+#[case::only_inverters(&[(1, 10)])]
+#[case::too_many_sizes(&[(1, 10); 9])]
+#[case::free(&[(0, 10); 4])]
+#[case::larger_is_cheaper(&[(2, 10), (1, 10)])]
+#[case::larger_is_faster(&[(1, 10), (1, 5)])]
+fn a_library_without_sense_is_refused(#[case] costs: &[(u32, u64)]) {
+    let cost = |(area, delay): &(u32, u64)| LutCost {
+        area: *area,
+        delay: Picoseconds(*delay),
+    };
+    assert!(LutLibrary::new(costs.iter().map(cost).collect()).is_none());
+}

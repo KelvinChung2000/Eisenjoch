@@ -108,6 +108,19 @@ impl<'c, 'm> Graph<'c, 'm> {
         module: HwModule<'m>,
         product_delays: impl IntoIterator<Item = ProductDelays>,
     ) -> Self {
+        let mut graph = Self::without_nodes(costs, module, product_delays);
+        for operation in module.operation().body() {
+            graph.add_ends(operation);
+        }
+        graph
+    }
+
+    /// Knows how each value follows from others, but not yet when it settles.
+    pub(super) fn without_nodes(
+        costs: &'c dyn TargetCosts,
+        module: HwModule<'m>,
+        product_delays: impl IntoIterator<Item = ProductDelays>,
+    ) -> Self {
         let mut graph = Self {
             api: module.operation().api,
             costs,
@@ -122,9 +135,6 @@ impl<'c, 'm> Graph<'c, 'm> {
         };
         for (multiplication, delays) in multiplications(module).zip(product_delays) {
             graph.add_product(multiplication, delays);
-        }
-        for operation in module.operation().body() {
-            graph.add_ends(operation);
         }
         graph
     }
@@ -237,7 +247,7 @@ impl<'c, 'm> Graph<'c, 'm> {
         self.ends.insert(operation.raw, ends).unwrap_or_default()
     }
 
-    fn product(&self, multiplication: Operation<'m>) -> ProductId {
+    pub(super) fn product(&self, multiplication: Operation<'m>) -> ProductId {
         self.multiplications[&multiplication.results()[0]]
     }
 
@@ -290,9 +300,12 @@ impl<'c, 'm> Graph<'c, 'm> {
                 let adder = self.costs.adder(bits(api, value)).delay;
                 return (Function::Sum { roles, adder }, terms);
             }
-            OpKind::And | OpKind::Or | OpKind::Xor | OpKind::Mux | OpKind::TruthTable(_) => {
-                Function::Gates
-            }
+            OpKind::And
+            | OpKind::Or
+            | OpKind::Xor
+            | OpKind::Mux
+            | OpKind::TruthTable(_)
+            | OpKind::AndInverter(_) => Function::Gates,
             OpKind::ICmp(predicate) => {
                 Function::Block(self.comparison(predicate, widest(), variables.len()))
             }

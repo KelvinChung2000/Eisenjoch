@@ -378,7 +378,10 @@ fn product_delays<'m>(
     total.unwrap_or_default()
 }
 
-fn operand_delays(costs: &dyn TargetCosts, multiplication: Operation<'_>) -> ProductDelays {
+pub(super) fn operand_delays(
+    costs: &dyn TargetCosts,
+    multiplication: Operation<'_>,
+) -> ProductDelays {
     let api = multiplication.api;
     let operands = multiplication.operands().into_iter();
     product_delays(costs, api, operands.map(|value| Word::whole(api, value)))

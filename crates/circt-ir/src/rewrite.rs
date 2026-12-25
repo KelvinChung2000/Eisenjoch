@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::ffi::{c_uint, c_void};
+use std::ffi::{c_int, c_uint, c_void};
 use std::marker::PhantomData;
 use std::ptr;
 
@@ -411,6 +411,12 @@ impl<'m> Rewriter<'m> {
         self.value("hw.wire", &[net], net.raw_type(self.api), &attributes)
     }
 
+    /// # Safety
+    /// Nothing may read a result of `operation`, and no copy of it may be used again.
+    pub(crate) unsafe fn erase(&mut self, operation: Operation<'m>) {
+        unsafe { (self.api.mlirRewriterBaseEraseOp)(self.raw, operation.raw) };
+    }
+
     pub(crate) fn wire(&self, value: Value<'m>) -> Value<'m> {
         self.value("hw.wire", &[value], value.raw_type(self.api), &[])
     }
@@ -552,6 +558,22 @@ impl<'m> Rewriter<'m> {
     /// The complement of a single bit.
     pub(crate) fn not(&self, bit: Value<'m>) -> Value<'m> {
         self.xor(&[bit, self.constant(1, &BigUint::from(1_u8))])
+    }
+
+    /// The output of a LUT. The first input is the most significant bit of the index
+    /// into `table`.
+    pub(crate) fn truth_table(&self, inputs: &[Value<'m>], table: &[bool]) -> Value<'m> {
+        let table: Vec<_> = table.iter().map(|output| c_int::from(*output)).collect();
+        let table = unsafe {
+            (self.api.mlirDenseBoolArrayGet)(self.context, table.len() as isize, table.as_ptr())
+        };
+        let attributes = [("lookupTable", table)];
+        self.value(
+            "comb.truth_table",
+            inputs,
+            self.integer_type(1),
+            &attributes,
+        )
     }
 
     pub(crate) fn extract(&self, value: Value<'m>, low_bit: u32, width: u32) -> Value<'m> {

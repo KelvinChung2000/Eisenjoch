@@ -222,6 +222,7 @@ c_api! {
             *mut c_void
         ) -> MlirPass;
         fn mlirDenseArrayGetNumElements(MlirAttribute) -> isize;
+        fn mlirDenseBoolArrayGet(MlirContext, isize, *const c_int) -> MlirAttribute;
         fn mlirDenseBoolArrayGetElement(MlirAttribute, isize) -> bool;
         fn mlirDenseI32ArrayGetElement(MlirAttribute, isize) -> i32;
         fn mlirDiagnosticGetLocation(MlirDiagnostic) -> MlirLocation;
@@ -344,6 +345,7 @@ c_api! {
         fn mlirRegisterTransformsPasses();
         fn mlirRewritePatternSetAdd(MlirRewritePatternSet, MlirRewritePattern);
         fn mlirRewritePatternSetCreate(MlirContext) -> MlirRewritePatternSet;
+        fn mlirRewriterBaseEraseOp(MlirRewriterBase, MlirOperation);
         fn mlirRewriterBaseInsert(MlirRewriterBase, MlirOperation) -> MlirOperation;
         fn mlirRewriterBaseReplaceOpWithValues(MlirRewriterBase, MlirOperation, isize, *const MlirValue);
         fn mlirRewriterBaseSetInsertionPointBefore(MlirRewriterBase, MlirOperation);

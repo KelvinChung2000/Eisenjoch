@@ -298,3 +298,22 @@ fn a_name_that_verilog_escapes_survives_the_export() {
     assert!(verilog.contains("\\$_DFF_P_  state ("), "{verilog}");
     assert!(verilog.contains("(* init = 1'b0 *)"), "{verilog}");
 }
+
+#[rstest]
+#[case::logic("comb.xor %a, %0 : i1", true)]
+#[case::register("seq.firreg %a_next clock %clk : i1", false)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn only_a_loop_without_a_register_is_an_error(#[case] operation: &str, #[case] fails: bool) {
+    let design = format!(
+        "hw.module @loop(in %clk : !seq.clock, in %a : i1, out y : i1) {{
+           %0 = {operation}
+           %a_next = comb.xor %a, %0 : i1
+           hw.output %0 : i1
+         }}"
+    );
+    let context = context(None);
+    let mut module = context.parse(&design).unwrap();
+    let error = module.run_passes("cover-luts").err();
+    let is_loop = |error: circt_ir::Error| error.to_string().contains("closes on itself");
+    assert_eq!(error.is_some_and(is_loop), fails);
+}

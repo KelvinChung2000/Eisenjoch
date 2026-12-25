@@ -1,6 +1,9 @@
 use himbaechel_db::chipdb::ChipDb;
 
-use crate::target::{Capacity, Cost, Delay, Delays, Dsps, Extent, Picoseconds, Sites, TargetCosts};
+use crate::target::{
+    Capacity, Cost, Delay, Delays, Dsps, Extent, LutCost, LutLibrary, NarrowArithmetic,
+    OperandLimit, Picoseconds, Sites, TargetCosts,
+};
 
 const HALF_LUT: &str = "SLICE_LUTX";
 const DSP: &str = "DSP48E1_DSP48E1";
@@ -19,6 +22,17 @@ const DELAYS: Delays = Delays {
     accumulate: Picoseconds(1625),
     cascade: Picoseconds(1255),
     uncertainty: 0.11,
+};
+
+const NARROW_ARITHMETIC: NarrowArithmetic = NarrowArithmetic {
+    sum: OperandLimit {
+        variables: 3,
+        with_constant: 6,
+    },
+    comparison: OperandLimit {
+        variables: 3,
+        with_constant: 6,
+    },
 };
 
 /// The chip database lacks a BEL type of the 7-series.
@@ -126,6 +140,18 @@ impl TargetCosts for Xc7 {
 
     fn delays(&self) -> Delays {
         DELAYS
+    }
+
+    fn luts(&self) -> LutLibrary {
+        let lut = LutCost {
+            area: 1,
+            delay: DELAYS.lut,
+        };
+        LutLibrary::new(vec![lut; 6]).expect("the costs do not depend on the size")
+    }
+
+    fn narrow_arithmetic(&self) -> NarrowArithmetic {
+        NARROW_ARITHMETIC
     }
 }
 

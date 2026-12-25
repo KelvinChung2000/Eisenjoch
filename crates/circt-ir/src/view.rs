@@ -325,7 +325,7 @@ pub struct MemoryReadWrite<'m> {
     pub mask: Option<Value<'m>>,
 }
 
-/// The synthesisable hw, comb and seq ops. A variant names its operands only
+/// The synthesisable hw, comb, synth and seq ops. A variant names its operands only
 /// where some of them are optional. Others take [`Op::operands`] in CIRCT order.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum OpKind<'m> {
@@ -382,6 +382,8 @@ pub enum OpKind<'m> {
     Reverse,
     Mux,
     TruthTable(Vec<bool>),
+    /// A bitwise AND that first complements the operands whose flag is set.
+    AndInverter(Vec<bool>),
     Register(Register<'m>),
     Memory(Memory<'m>),
     MemoryRead(MemoryRead<'m>),
@@ -461,6 +463,7 @@ impl<'m> OpKind<'m> {
             "comb.reverse" => Self::Reverse,
             "comb.mux" => Self::Mux,
             "comb.truth_table" => Self::TruthTable(booleans(op, "lookupTable")),
+            "synth.aig.and_inv" => Self::AndInverter(booleans(op, "inverted")),
             "seq.firreg" => Self::Register(fir_register(op)),
             "seq.compreg" => {
                 let [next, clock, reset, reset_value, initial] = op.operand_segments();
