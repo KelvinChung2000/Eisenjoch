@@ -1,7 +1,7 @@
 use super::grid::Grid;
 use super::{
-    FeatureRow, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, lut, named,
-    options, pin, pip, position, site, texts, unnamed, word,
+    FeatureRow, Names, PipFasm, PipRow, chip_tile_type, fasm_features, fasm_pips, feature, named,
+    pin, pip, position, texts, unnamed,
 };
 use himbaechel_chipdb::chipdb::FormatVersion;
 use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricWire};
@@ -139,73 +139,6 @@ fn tile(name: &str, sites: &[&str]) -> Tile {
     }
 }
 
-/// The sites that have settings with several features, and a path that is no LUT.
-fn pad_sites(
-    Rows {
-        wires, features, ..
-    }: &Rows,
-) -> Vec<Site> {
-    let clock_edge = || {
-        options(
-            features,
-            "CLOCK",
-            &[
-                ("RISING", &["CLOCK.RISING"]),
-                ("FALLING", &["CLOCK.FALLING"]),
-            ],
-        )
-    };
-    vec![
-        Site {
-            luts: vec![lut(
-                features,
-                "TABLE",
-                "M.INIT",
-                &[("LOW", &["I0", "I1"], 0), ("HIGH", &["I1", "I0"], 4)],
-            )],
-            settings: vec![
-                clock_edge(),
-                word(features, "TABLE", "M.INIT"),
-                options(
-                    features,
-                    "LEVEL",
-                    &[("1.0", &[]), ("1.8", &["M.L0", "M.L1"])],
-                ),
-            ],
-            ..site(
-                "MIX",
-                Some("M"),
-                wires,
-                &[
-                    pin("I", "TAP", Input),
-                    pin("O", "TAP_OUT", Output),
-                    pin("I0", "MIX_I0", Input),
-                    pin("I1", "MIX_I1", Input),
-                ],
-            )
-        },
-        Site {
-            settings: vec![
-                clock_edge(),
-                options(
-                    features,
-                    "SPEED",
-                    &[("FAST", &["P.FAST"]), ("SLOW", &["P.SLOW"])],
-                ),
-                options(features, "PULL", &[("KEEPER", &["P.KEEPER"])]),
-                options(features, "HOLD", &[("ON", &["P.KEEPER"]), ("false", &[])]),
-                options(features, "in", &[("ON", &["P.KEEPER"])]),
-            ],
-            ..site(
-                "PAD",
-                Some("P"),
-                wires,
-                &[pin("D", "MEET", Input), pin("Z", "PAD_OUT", Output)],
-            )
-        },
-    ]
-}
-
 /// Two equal tiles in a ring. The output of each drives the input of the other. A LUT has
 /// four inputs, and a feature names the source of a PIP first. `SPINE -> CLK` also needs features elsewhere.
 pub fn file(version: FormatVersion) -> Vec<u8> {
@@ -255,23 +188,18 @@ fn rows_with_pads() -> Rows {
 }
 
 fn tile_type(rows: &Rows) -> TileType {
-    let Rows {
-        wires, features, ..
-    } = rows;
-    let switch = |name, feature| options(features, name, &[("ON", &[feature]), ("OFF", &[])]);
+    let names = Names {
+        wires: &rows.wires,
+        features: &rows.features,
+    };
+    let switch = |name, feature| names.options(name, &[("ON", &[feature]), ("OFF", &[])]);
     let mut sites = vec![
         Site {
-            luts: vec![lut(
-                features,
-                "LUT",
-                "A.INIT",
-                &[("O", &["I0", "I1", "I2", "I3"], 0)],
-            )],
-            settings: vec![word(features, "INIT", "A.INIT")],
-            ..site(
+            luts: vec![names.lut("LUT", "A.INIT", &[("O", &["I0", "I1", "I2", "I3"], 0)])],
+            settings: vec![names.word("INIT", "A.INIT")],
+            ..names.site(
                 "LUT4",
-                Some("A"),
-                wires,
+                "A",
                 &[
                     pin("I0", "I0", Input),
                     pin("I1", "I1", Input),
@@ -286,22 +214,17 @@ fn tile_type(rows: &Rows) -> TileType {
                 switch("ENABLE", "A.FF.ENABLE"),
                 switch("BYPASS", "A.FF.BYPASS"),
             ],
-            ..site(
-                "FF",
-                Some("A.FF"),
-                wires,
-                &[pin("D", "D", Input), pin("Q", "Q", Output)],
-            )
+            ..names.site("FF", "A.FF", &[pin("D", "D", Input), pin("Q", "Q", Output)])
         },
     ];
     if rows.has_pads {
-        sites.extend(pad_sites(rows));
+        sites.extend([names.mix("M"), names.pad("P")]);
     }
     TileType {
         chip_type: 0,
-        pips: fasm_pips(&rows.pips, features),
+        pips: fasm_pips(&rows.pips, &rows.features),
         sites,
-        features: fasm_features(features),
+        features: fasm_features(&rows.features),
     }
 }
 
