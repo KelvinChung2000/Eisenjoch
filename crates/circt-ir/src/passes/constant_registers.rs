@@ -1,13 +1,10 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use num_bigint::BigUint;
+use std::collections::HashMap;
 
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
-use crate::pass::{Pass, PassFailure};
+use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_greedily, Replacement, RewritePattern, Rewriter, Root};
-use crate::target::TargetCosts;
 use crate::view::{HwModule, OpKind, Register};
 
 /// A register without a preset starts with zero, as in a device and in a two-state
@@ -21,8 +18,8 @@ impl Pass for ConstantRegisters {
     const NAME: &'static str = "constant-registers";
     const SUMMARY: &'static str = "Replace register bits that only ever load one constant";
 
-    fn new(_: Arc<dyn TargetCosts>) -> Self {
-        Self
+    fn new(_: &PassSetup<'_>) -> Result<Self, SetupError> {
+        Ok(Self)
     }
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {

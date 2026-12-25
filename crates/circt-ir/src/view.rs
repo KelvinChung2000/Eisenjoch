@@ -109,7 +109,7 @@ impl Constant {
         BigUint::from_bytes_le(&bytes)
     }
 
-    fn read(api: &Api, attribute: MlirAttribute) -> Self {
+    pub(crate) fn read(api: &Api, attribute: MlirAttribute) -> Self {
         unsafe {
             assert!((api.mlirAttributeIsAInteger)(attribute));
             let mut words = vec![0; (api.mlirIntegerAttrGetValueNumWords)(attribute) as usize];
@@ -641,6 +641,29 @@ pub struct Port<'m> {
     pub value: Value<'m>,
 }
 
+impl<'m> Operation<'m> {
+    /// The ports of a hw module or of the declaration of one.
+    pub(crate) fn port_types(self) -> Vec<(&'m str, Direction, MlirType)> {
+        let api = self.api;
+        unsafe {
+            let ty = (api.mlirTypeAttrGetValue)(self.required("module_type"));
+            let count = (api.hwModuleTypeGetNumInputs)(ty) + (api.hwModuleTypeGetNumOutputs)(ty);
+            let ports = (0..count).map(|index| {
+                let mut port = HWModulePort::EMPTY;
+                (api.hwModuleTypeGetPort)(ty, index, &mut port);
+                let name = (api.mlirStringAttrGetValue)(port.name).str();
+                let direction = match port.direction {
+                    HWModulePort::INPUT => Direction::Input,
+                    HWModulePort::OUTPUT => Direction::Output,
+                    other => unreachable!("port `{name}` has CIRCT direction {other}"),
+                };
+                (name, direction, port.ty)
+            });
+            ports.collect()
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct HwModule<'m>(Operation<'m>);
 
@@ -672,6 +695,16 @@ impl<'m> Design<'m> {
         let message = CString::new(message).expect("a message has no NUL byte");
         let Self(operation) = self;
         unsafe { (operation.api.mlirEmitWarning)(operation.raw_location(), message.as_ptr()) };
+    }
+
+    pub(crate) fn operation(&self) -> Operation<'m> {
+        self.0
+    }
+
+    /// Another design in the same MLIR context, which has no other ops than the
+    /// importer makes.
+    pub(crate) fn parse(&self, text: &str) -> OwnedModule {
+        OwnedModule::parse(self.0, text)
     }
 
     pub(crate) fn modules(&self) -> impl Iterator<Item = HwModule<'m>> {
@@ -719,10 +752,13 @@ impl<'m> Design<'m> {
 
 impl<'m> HwModule<'m> {
     pub(crate) const DECLARATION: &'static str = "hw.module.extern";
+    pub(crate) const SYMBOL: &'static str = "sym_name";
     /// Names the attribute that holds the Verilog text of a declared module.
     pub(crate) const DEFINITION: &'static str = "eisenjoch.definition";
+    /// Starts the name of the module that holds a latch. The width follows.
+    pub(crate) const LATCH: &'static str = "eisenjoch_latch";
 
-    fn instances(self) -> impl Iterator<Item = &'m str> {
+    pub(crate) fn instances(self) -> impl Iterator<Item = &'m str> {
         let operations = self.0.body();
         operations.filter_map(|operation| match OpKind::read(operation) {
             Some(OpKind::Instance { module, .. }) => Some(module),
@@ -743,7 +779,7 @@ impl<'m> HwModule<'m> {
 
     pub fn name(&self) -> &'m str {
         self.0
-            .string("sym_name")
+            .string(Self::SYMBOL)
             .expect("verified modules have a name")
     }
 
@@ -787,18 +823,13 @@ impl<'m> HwModule<'m> {
         let mut inputs =
             (0..).map(|index| Value::new(unsafe { (api.mlirBlockGetArgument)(body, index) }));
         let mut outputs = self.0.block_terminator().operands().into_iter();
-        let ty = unsafe { (api.mlirTypeAttrGetValue)(self.0.required("module_type")) };
-        let count =
-            unsafe { (api.hwModuleTypeGetNumInputs)(ty) + (api.hwModuleTypeGetNumOutputs)(ty) };
-        (0..count)
-            .map(|index| {
-                let mut port = HWModulePort::EMPTY;
-                unsafe { (api.hwModuleTypeGetPort)(ty, index, &mut port) };
-                let name = unsafe { (api.mlirStringAttrGetValue)(port.name).str() };
-                let (direction, value) = match port.direction {
-                    HWModulePort::INPUT => (Direction::Input, inputs.next()),
-                    HWModulePort::OUTPUT => (Direction::Output, outputs.next()),
-                    other => unreachable!("port `{name}` has CIRCT direction {other}"),
+        self.0
+            .port_types()
+            .into_iter()
+            .map(|(name, direction, _)| {
+                let value = match direction {
+                    Direction::Input => inputs.next(),
+                    Direction::Output => outputs.next(),
                 };
                 (
                     name,

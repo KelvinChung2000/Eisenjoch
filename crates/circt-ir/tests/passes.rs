@@ -7,15 +7,31 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use circt_ir::{Capacity, Context, Dsps, HwModule, OpKind, Sites, Xc7};
-use common::{circt, circt_root, xc7a100t};
+use common::{circt, circt_root, technology_in, xc7a100t};
 use rstest::rstest;
 
-fn pipeline(case: &str) -> &str {
-    case.lines()
-        .next()
-        .and_then(|line| line.strip_prefix("// RUN: opt --passes="))
+/// The technology and the pipeline of the first line of a case.
+fn command(case: &str) -> (Option<&str>, &str) {
+    let line = case.lines().next().unwrap_or_default();
+    let options = line
+        .strip_prefix("// RUN: opt ")
         .and_then(|line| line.strip_suffix(" %s | FileCheck %s"))
-        .expect("the first line is `// RUN: opt --passes=<pipeline> %s | FileCheck %s`")
+        .expect("the first line is `// RUN: opt <options> %s | FileCheck %s`");
+    let option = |name| {
+        options
+            .split(' ')
+            .find_map(|option| option.strip_prefix(name))
+    };
+    let pipeline = option("--passes=").expect("the first line has `--passes=<pipeline>`");
+    (option("--technology="), pipeline)
+}
+
+fn context(technology: Option<&str>) -> Context<'static> {
+    let context = Context::new(circt(), xc7a100t());
+    match technology {
+        Some(directory) => context.with_technology(technology_in(directory)),
+        None => context,
+    }
 }
 
 fn file_check(case: &Path, output: &str) {
@@ -37,9 +53,10 @@ fn file_check(case: &Path, output: &str) {
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBuf) {
     let text = fs::read_to_string(&case).unwrap();
-    let context = Context::new(circt(), xc7a100t());
+    let (technology, pipeline) = command(&text);
+    let context = context(technology);
     let mut module = context.parse(&text).unwrap();
-    module.run_passes(pipeline(&text)).unwrap();
+    module.run_passes(pipeline).unwrap();
     file_check(&case, &module.to_text());
 }
 
@@ -47,14 +64,14 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
-    #[exclude("-sequential")]
+    #[exclude("-sequential|/techmap/")]
     case: PathBuf,
 ) {
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
     let text = fs::read_to_string(&case).unwrap();
     let context = Context::new(circt(), xc7a100t());
     let mut module = context.parse(&text).unwrap();
-    module.run_passes(pipeline(&text)).unwrap();
+    module.run_passes(command(&text).1).unwrap();
     let mut result = tempfile::NamedTempFile::new().unwrap();
     result.write_all(module.to_text().as_bytes()).unwrap();
 
@@ -196,4 +213,44 @@ fn recursive_instances_are_an_error() {
         .unwrap();
     let error = module.run_passes("allocate-dsps").unwrap_err().to_string();
     assert!(error.contains("instantiates itself"), "{error}");
+}
+
+const FAULTY: Option<&str> = Some("tests/technologies/faulty");
+
+#[rstest]
+#[case::no_technology(None, "techmap{map=endless}", "The pass needs a technology.")]
+#[case::no_option(FAULTY, "techmap", "The pass needs the option `map`.")]
+#[case::unknown_option(FAULTY, "techmap{step=a}", "The pass has no option `step=a`.")]
+#[case::unknown_map(
+    FAULTY,
+    "techmap{map=a}",
+    "Use one of these: endless, unknown, variable."
+)]
+#[case::endless(
+    FAULTY,
+    "techmap{map=endless}",
+    "The templates for `$__CELL` lead to new"
+)]
+#[case::variable(
+    FAULTY,
+    "techmap{map=variable}",
+    "`_TECHMAP_FAIL_` of template `$__CELL`"
+)]
+#[case::unknown_cell(FAULTY, "techmap{map=unknown}", "MISSING")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_techmap_that_cannot_finish_is_an_error(
+    #[case] technology: Option<&str>,
+    #[case] pipeline: &str,
+    #[case] expected: &str,
+) {
+    let context = context(technology);
+    let design = "
+        hw.module.extern @cell(in %a \"A\" : i1, out \"Y\" : i1) attributes {verilogName = \"$__CELL\"}
+        hw.module @top(in %a : i1, out y : i1) {
+          %0 = hw.instance \"u\" @cell(A: %a: i1) -> (Y: i1)
+          hw.output %0 : i1
+        }";
+    let mut module = context.parse(design).unwrap();
+    let error = module.run_passes(pipeline).unwrap_err().to_string();
+    assert!(error.contains(expected), "{error}");
 }

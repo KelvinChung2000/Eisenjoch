@@ -191,11 +191,14 @@ macro_rules! c_api {
 
 c_api! {
     MLIRCAPIIR {
+        fn mlirArrayAttrGet(MlirContext, isize, *const MlirAttribute) -> MlirAttribute;
         fn mlirArrayAttrGetElement(MlirAttribute, isize) -> MlirAttribute;
         fn mlirArrayAttrGetNumElements(MlirAttribute) -> isize;
         fn mlirAttributeIsAArray(MlirAttribute) -> bool;
         fn mlirAttributeIsAInteger(MlirAttribute) -> bool;
+        fn mlirAttributeIsAString(MlirAttribute) -> bool;
         fn mlirAttributePrint(MlirAttribute, StringCallback, *mut c_void);
+        fn mlirBlockAppendOwnedOperation(MlirBlock, MlirOperation);
         fn mlirBlockGetArgument(MlirBlock, isize) -> MlirValue;
         fn mlirBlockGetFirstOperation(MlirBlock) -> MlirOperation;
         fn mlirBlockGetTerminator(MlirBlock) -> MlirOperation;
@@ -229,6 +232,7 @@ c_api! {
         fn mlirEmitError(MlirLocation, *const c_char);
         fn mlirEmitWarning(MlirLocation, *const c_char);
         fn mlirExternalPassSignalFailure(MlirExternalPass);
+        fn mlirFlatSymbolRefAttrGet(MlirContext, MlirStringRef) -> MlirAttribute;
         fn mlirIdentifierGet(MlirContext, MlirStringRef) -> MlirIdentifier;
         fn mlirIdentifierStr(MlirIdentifier) -> MlirStringRef;
         fn mlirIntegerAttrGet(MlirType, i64) -> MlirAttribute;
@@ -259,6 +263,7 @@ c_api! {
         fn mlirModuleDestroy(MlirModule);
         fn mlirModuleFromOperation(MlirOperation) -> MlirModule;
         fn mlirModuleGetOperation(MlirModule) -> MlirOperation;
+        fn mlirNoneTypeGet(MlirContext) -> MlirType;
         fn mlirOpOperandGetNextUse(MlirOpOperand) -> MlirOpOperand;
         fn mlirOpOperandGetOwner(MlirOpOperand) -> MlirOperation;
         fn mlirOpPassManagerAddOwnedPass(MlirOpPassManager, MlirPass);
@@ -272,6 +277,8 @@ c_api! {
         fn mlirOpResultGetOwner(MlirValue) -> MlirOperation;
         fn mlirOperationClone(MlirOperation) -> MlirOperation;
         fn mlirOperationCreate(*mut MlirOperationState) -> MlirOperation;
+        fn mlirOperationCreateParse(MlirContext, MlirStringRef, MlirStringRef) -> MlirOperation;
+        fn mlirOperationDestroy(MlirOperation);
         fn mlirOperationGetAttributeByName(MlirOperation, MlirStringRef) -> MlirAttribute;
         fn mlirOperationGetContext(MlirOperation) -> MlirContext;
         fn mlirOperationGetLocation(MlirOperation) -> MlirLocation;
@@ -283,7 +290,9 @@ c_api! {
         fn mlirOperationGetRegion(MlirOperation, isize) -> MlirRegion;
         fn mlirOperationGetResult(MlirOperation, isize) -> MlirValue;
         fn mlirOperationPrint(MlirOperation, StringCallback, *mut c_void);
+        fn mlirOperationRemoveFromParent(MlirOperation);
         fn mlirOperationSetAttributeByName(MlirOperation, MlirStringRef, MlirAttribute);
+        fn mlirOperationSetLocation(MlirOperation, MlirLocation);
         fn mlirOperationSetOperand(MlirOperation, isize, MlirValue);
         fn mlirOperationStateAddAttributes(*mut MlirOperationState, isize, *const MlirNamedAttribute);
         fn mlirOperationStateAddOperands(*mut MlirOperationState, isize, *const MlirValue);
@@ -294,6 +303,7 @@ c_api! {
         fn mlirPassManagerGetAsOpPassManager(MlirPassManager) -> MlirOpPassManager;
         fn mlirPassManagerRunOnOp(MlirPassManager, MlirOperation) -> MlirLogicalResult;
         fn mlirRegionGetFirstBlock(MlirRegion) -> MlirBlock;
+        fn mlirStringAttrGet(MlirContext, MlirStringRef) -> MlirAttribute;
         fn mlirStringAttrGetValue(MlirAttribute) -> MlirStringRef;
         fn mlirSymbolRefAttrGetRootReference(MlirAttribute) -> MlirStringRef;
         fn mlirTypeAttrGetValue(MlirAttribute) -> MlirType;
@@ -344,6 +354,10 @@ c_api! {
         fn hwModuleTypeGetNumInputs(MlirType) -> isize;
         fn hwModuleTypeGetNumOutputs(MlirType) -> isize;
         fn hwModuleTypeGetPort(MlirType, isize, *mut HWModulePort);
+        fn hwParamDeclAttrGet(MlirStringRef, MlirType, MlirAttribute) -> MlirAttribute;
+        fn hwParamDeclAttrGetName(MlirAttribute) -> MlirStringRef;
+        fn hwParamDeclAttrGetType(MlirAttribute) -> MlirType;
+        fn hwParamDeclAttrGetValue(MlirAttribute) -> MlirAttribute;
         fn hwStructTypeGetFieldNum(MlirType, c_uint) -> HWStructFieldInfo;
         fn hwStructTypeGetNumFields(MlirType) -> isize;
         fn hwTypeIsAArrayType(MlirType) -> bool;
@@ -370,6 +384,9 @@ c_api! {
     }
     CIRCTCAPISV {
         fn mlirGetDialectHandle__sv__() -> MlirDialectHandle;
+        fn svSVAttributeAttrGet(MlirContext, MlirStringRef, MlirStringRef, bool) -> MlirAttribute;
+        fn svSVAttributeAttrGetExpression(MlirAttribute) -> MlirStringRef;
+        fn svSVAttributeAttrGetName(MlirAttribute) -> MlirStringRef;
     }
     CIRCTCAPIConversion {
         fn mlirRegisterCIRCTConversionLowerFirMem();

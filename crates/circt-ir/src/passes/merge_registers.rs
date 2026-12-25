@@ -1,12 +1,9 @@
+use crate::operation::{Operation, Value};
+use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
+use crate::rewrite::rewrite_module;
+use crate::view::{Constant, HwModule, OpKind, ResetKind, Type};
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::Arc;
-
-use crate::operation::{Operation, Value};
-use crate::pass::{Pass, PassFailure};
-use crate::rewrite::rewrite_module;
-use crate::target::TargetCosts;
-use crate::view::{Constant, HwModule, OpKind, ResetKind, Type};
 
 /// Assumes that all registers with one preset are equal, and separates them
 /// until no two that are still together have different inputs. This also finds
@@ -20,8 +17,8 @@ impl Pass for MergeRegisters {
     const NAME: &'static str = "merge-registers";
     const SUMMARY: &'static str = "Merge registers that always hold the same value";
 
-    fn new(_: Arc<dyn TargetCosts>) -> Self {
-        Self
+    fn new(_: &PassSetup<'_>) -> Result<Self, SetupError> {
+        Ok(Self)
     }
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {

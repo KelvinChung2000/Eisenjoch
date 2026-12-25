@@ -8,7 +8,7 @@ use crate::estimate::logic_sites;
 use crate::ffi::Api;
 use crate::known_bits::{active_width, constant};
 use crate::operation::{Operation, Value};
-use crate::pass::{Pass, PassFailure, Unit};
+use crate::pass::{Pass, PassFailure, PassSetup, SetupError, Unit};
 use crate::passes::arith_combine::FactorEveryProduct;
 use crate::product::Multiplication;
 use crate::rewrite::{
@@ -34,8 +34,10 @@ impl Pass for AllocateDsps {
     const SUMMARY: &'static str =
         "Choose for the whole design which multiplications use DSPs and which use LUTs";
 
-    fn new(costs: Arc<dyn TargetCosts>) -> Self {
-        Self { costs }
+    fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
+        Ok(Self {
+            costs: setup.costs(),
+        })
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {

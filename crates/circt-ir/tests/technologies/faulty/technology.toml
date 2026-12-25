@@ -1,0 +1,11 @@
+cells = "cells.v"
+lut_inputs = 4
+
+[maps.endless]
+files = ["endless.v"]
+
+[maps.variable]
+files = ["variable.v"]
+
+[maps.unknown]
+files = ["unknown.v"]

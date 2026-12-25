@@ -1,4 +1,4 @@
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_void, CString};
 use std::ptr;
 use std::sync::Arc;
 
@@ -9,7 +9,9 @@ use crate::ffi::{
 use crate::operation::Operation;
 use crate::passes::PASSES;
 use crate::target::TargetCosts;
+use crate::technology::Technology;
 use crate::view::Design;
+use crate::Error;
 
 /// The part of the IR that a pass sees in one run.
 pub(crate) trait Unit<'m> {
@@ -28,30 +30,84 @@ pub(crate) trait Pass: Clone + Send + Sync {
 
     const NAME: &'static str;
     const SUMMARY: &'static str;
+    /// The option that the pass needs, as in `techmap{map=luts}`.
+    const OPTION: Option<&'static str> = None;
 
-    fn new(costs: Arc<dyn TargetCosts>) -> Self;
+    fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError>;
 
     fn run(&self, unit: Self::Unit<'_>) -> Result<(), PassFailure>;
 }
 
-pub(crate) enum PassFailure {
-    /// The patterns of a pass still change the module after the last iteration.
-    NoFixedPoint,
-    /// A hw module contains an instance of itself.
-    RecursiveInstance,
+/// What a context and a pipeline give to a pass.
+pub(crate) struct PassSetup<'s> {
+    pub(crate) target: &'s Target,
+    /// The value of [`Pass::OPTION`].
+    option: Option<&'s str>,
 }
 
-impl PassFailure {
-    fn message(&self) -> &'static CStr {
-        match self {
-            Self::NoFixedPoint => {
-                c"The rewrite patterns do not reach a fixed point. Report the design as a bug in circt-ir."
-            }
-            Self::RecursiveInstance => {
-                c"A module instantiates itself. Remove the recursive instance."
-            }
-        }
+impl PassSetup<'_> {
+    pub(crate) fn costs(&self) -> Arc<dyn TargetCosts> {
+        Arc::clone(&self.target.costs)
     }
+
+    pub(crate) fn technology(&self) -> Result<Arc<Technology>, SetupError> {
+        self.target
+            .technology
+            .clone()
+            .ok_or(SetupError::NoTechnology)
+    }
+
+    pub(crate) fn option(&self) -> &str {
+        self.option
+            .expect("a pass reads only the option that it declares")
+    }
+}
+
+/// The device that the passes of a context optimise for and map to.
+#[derive(Clone)]
+pub(crate) struct Target {
+    pub(crate) costs: Arc<dyn TargetCosts>,
+    pub(crate) technology: Option<Arc<Technology>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SetupError {
+    #[error("The pass needs a technology. Give the context one with `with_technology`.")]
+    NoTechnology,
+    #[error("The pass needs the option `{0}`. Write it as `{{{0}=<value>}}` after the name.")]
+    MissingOption(&'static str),
+    #[error("The pass has no option `{0}`. Remove it.")]
+    UnknownOption(String),
+    #[error("The technology has no map `{name}`. Use one of these: {known}.")]
+    UnknownMap { name: String, known: String },
+}
+
+impl From<Error> for PassFailure {
+    fn from(error: Error) -> Self {
+        Self::Elaboration(Box::new(error))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PassFailure {
+    /// The patterns of a pass still change the module after the last iteration.
+    #[error(
+        "The rewrite patterns do not reach a fixed point. Report the design as a bug in circt-ir."
+    )]
+    NoFixedPoint,
+    /// A hw module contains an instance of itself.
+    #[error("A module instantiates itself. Remove the recursive instance.")]
+    RecursiveInstance,
+    #[error("Register `{register}` loads a value that is not constant while its asynchronous reset is active. Reset it to a constant.")]
+    AsynchronousLoad { register: String },
+    #[error(transparent)]
+    Elaboration(Box<Error>),
+    #[error("`{register}` needs {demand}, and the technology has no register type for it. Change the reset or the initial value.")]
+    NoRegisterType { register: String, demand: String },
+    #[error("Wire `{wire}` of template `{template}` depends on an input of the cell. Compute it from the parameters.")]
+    VariableVerdict { template: String, wire: String },
+    #[error("The templates for `{cell}` lead to new cells without end. Give the recursion in the map file an end.")]
+    EndlessTemplates { cell: String },
 }
 
 /// A pass that [`Module::run_passes`](crate::Module::run_passes) accepts by its
@@ -59,8 +115,11 @@ impl PassFailure {
 pub struct PassInfo {
     pub name: &'static str,
     pub summary: &'static str,
-    append: fn(&'static PassInfo, &'static Api, MlirOpPassManager, Arc<dyn TargetCosts>),
+    append: Append,
 }
+
+type Append =
+    fn(&'static PassInfo, &'static Api, MlirOpPassManager, &Target, &str) -> Result<(), SetupError>;
 
 impl PassInfo {
     pub(crate) const fn of<P: Pass>() -> Self {
@@ -75,9 +134,10 @@ impl PassInfo {
         &'static self,
         api: &'static Api,
         manager: MlirOpPassManager,
-        costs: Arc<dyn TargetCosts>,
-    ) {
-        (self.append)(self, api, manager, costs);
+        target: &Target,
+        options: &str,
+    ) -> Result<(), SetupError> {
+        (self.append)(self, api, manager, target, options)
     }
 }
 
@@ -85,11 +145,13 @@ fn append<P: Pass>(
     info: &'static PassInfo,
     api: &'static Api,
     manager: MlirOpPassManager,
-    costs: Arc<dyn TargetCosts>,
-) {
+    target: &Target,
+    options: &str,
+) -> Result<(), SetupError> {
+    let option = option_value(P::OPTION, options)?;
     let instance = Box::new(Instance {
         api,
-        pass: P::new(costs),
+        pass: P::new(&PassSetup { target, option })?,
     });
     let anchor = MlirStringRef::new(<P::Unit<'_> as Unit<'_>>::OP);
     unsafe {
@@ -110,6 +172,25 @@ fn append<P: Pass>(
             (api.mlirOpPassManagerGetNestedUnder)(manager, anchor)
         };
         (api.mlirOpPassManagerAddOwnedPass)(units, pass);
+    }
+    Ok(())
+}
+
+/// Reads options such as `map=luts`, where `declared` is the only one allowed.
+fn option_value<'p>(
+    declared: Option<&'static str>,
+    options: &'p str,
+) -> Result<Option<&'p str>, SetupError> {
+    let mut value = None;
+    for option in options.split_whitespace() {
+        value = declared
+            .and_then(|name| option.strip_prefix(name)?.strip_prefix('='))
+            .map(Some)
+            .ok_or_else(|| SetupError::UnknownOption(option.to_owned()))?;
+    }
+    match declared {
+        Some(name) if value.is_none() => Err(SetupError::MissingOption(name)),
+        _ => Ok(value),
     }
 }
 
@@ -143,8 +224,9 @@ impl<P: Pass> Instance<P> {
         let Self { api, pass: rust } = unsafe { &*instance.cast::<Self>() };
         let unit = unsafe { Operation::from_raw(api, operation) };
         if let Err(failure) = rust.run(P::Unit::new(unit)) {
+            let message = CString::new(failure.to_string()).expect("a message has no NUL byte");
             unsafe {
-                (api.mlirEmitError)(unit.raw_location(), failure.message().as_ptr());
+                (api.mlirEmitError)(unit.raw_location(), message.as_ptr());
                 (api.mlirExternalPassSignalFailure)(pass);
             }
         }
@@ -152,7 +234,10 @@ impl<P: Pass> Instance<P> {
 }
 
 pub(crate) enum PipelineElement<'p> {
-    Registered(&'static PassInfo),
+    Registered {
+        info: &'static PassInfo,
+        options: &'p str,
+    },
     Mlir(&'p str),
 }
 
@@ -168,9 +253,13 @@ pub(crate) fn split_pipeline(pipeline: &str) -> impl Iterator<Item = PipelineEle
             character == ',' && depth == 0
         })
         .map(|element| {
-            PASSES
-                .iter()
-                .find(|info| info.name == element)
-                .map_or(PipelineElement::Mlir(element), PipelineElement::Registered)
+            let (name, options) = match element.split_once('{') {
+                Some((name, options)) => (name, options.trim_end_matches('}')),
+                None => (element, ""),
+            };
+            match PASSES.iter().find(|info| info.name == name) {
+                Some(info) => PipelineElement::Registered { info, options },
+                None => PipelineElement::Mlir(element),
+            }
         })
 }

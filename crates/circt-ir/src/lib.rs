@@ -1,4 +1,5 @@
 mod accumulation;
+mod cell;
 mod context;
 mod cycle;
 mod estimate;
@@ -22,6 +23,7 @@ mod target;
 mod technology;
 mod timing;
 mod view;
+mod wiring;
 mod word;
 mod xc7;
 
@@ -74,6 +76,11 @@ pub enum Error {
     },
     #[error("sv-elab rejected the sources. Correct them and import again.\n{0}")]
     Import(String),
+    #[error("cannot write {path:?}: {source}. Set TMPDIR to a directory with free space.")]
+    Temporary {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("MLIR rejected the IR. Correct it and parse again.\n{0}")]
     Parse(String),
     #[error("pass pipeline `{pipeline}` failed. Correct the pipeline or the op that it names.\n{diagnostics}")]
@@ -87,6 +94,8 @@ pub enum Error {
     Export(String),
     #[error("{0}")]
     Residue(Residues),
+    #[error(transparent)]
+    Technology(#[from] TechnologyError),
 }
 
 pub struct Circt {

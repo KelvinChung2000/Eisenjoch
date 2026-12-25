@@ -188,6 +188,14 @@ impl<'m> Operation<'m> {
             .map(|value| unsafe { (self.api.mlirStringAttrGetValue)(value).str() })
     }
 
+    /// The elements of an array attribute.
+    pub(crate) fn elements(self, name: &str) -> impl Iterator<Item = MlirAttribute> + use<'m> {
+        let Self { api, .. } = self;
+        let array = self.required(name);
+        (0..unsafe { (api.mlirArrayAttrGetNumElements)(array) })
+            .map(move |index| unsafe { (api.mlirArrayAttrGetElement)(array, index) })
+    }
+
     pub(crate) fn body_block(self) -> MlirBlock {
         unsafe {
             (self.api.mlirRegionGetFirstBlock)((self.api.mlirOperationGetRegion)(self.raw, 0))

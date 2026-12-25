@@ -5,6 +5,7 @@ use std::ptr;
 
 use num_bigint::BigUint;
 
+use crate::cell::{Cell, Declarations, Setting};
 use crate::ffi::{
     Api, Handle, MlirAttribute, MlirContext, MlirLocation, MlirLogicalResult, MlirNamedAttribute,
     MlirOperation, MlirPatternRewriter, MlirRewritePattern, MlirRewritePatternCallbacks,
@@ -14,12 +15,28 @@ use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::TargetCosts;
 use crate::timing::Slack;
-use crate::view::{HwModule, Predicate};
+use crate::view::{HwModule, Predicate, Type};
 
 /// A chain of registers takes several iterations, one after the other.
 const MAX_ITERATIONS: i64 = 1000;
 const TWO_STATE: &str = "twoState";
 const NAME_HINT: &str = "sv.namehint";
+
+const VERILOG_ATTRIBUTES: &str = "sv.attributes";
+const INIT: &str = "init";
+
+impl Operation<'_> {
+    /// The value before the first clock edge that [`Rewriter::initialised`] gives a net.
+    pub(crate) fn initial_value(self) -> Option<bool> {
+        let api = self.api;
+        self.attribute(VERILOG_ATTRIBUTES)?;
+        let mut attributes = self.elements(VERILOG_ATTRIBUTES);
+        let init = attributes.find(
+            |attribute| unsafe { (api.svSVAttributeAttrGetName)(*attribute).str() } == INIT,
+        )?;
+        Some(unsafe { (api.svSVAttributeAttrGetExpression)(init).str() } == "1'b1")
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Root {
@@ -208,12 +225,16 @@ pub(crate) struct Rewriter<'m> {
     made: RefCell<Vec<Operation<'m>>>,
 }
 
-pub(crate) fn rewrite_module<'m>(module: HwModule<'m>, rewrite: impl FnOnce(&mut Rewriter<'m>)) {
+pub(crate) fn rewrite_module<'m, T>(
+    module: HwModule<'m>,
+    rewrite: impl FnOnce(&mut Rewriter<'m>) -> T,
+) -> T {
     let operation = module.operation();
     let api = operation.api;
     let raw = unsafe { (api.mlirIRRewriterCreateFromOp)(operation.raw) };
-    rewrite(&mut Rewriter::new(operation, raw));
+    let result = rewrite(&mut Rewriter::new(operation, raw));
     unsafe { (api.mlirIRRewriterDestroy)(raw) };
+    result
 }
 
 impl<'m> Rewriter<'m> {
@@ -278,8 +299,133 @@ impl<'m> Rewriter<'m> {
         };
     }
 
+    /// Replaces an op by one value for each of its results.
+    ///
+    /// # Safety
+    /// No copy of `operation` or of its results may be used again.
+    pub(crate) unsafe fn replace_results(
+        &mut self,
+        operation: Operation<'m>,
+        values: &[Value<'m>],
+    ) {
+        let values: Vec<_> = values.iter().map(|value| value.0).collect();
+        unsafe {
+            (self.api.mlirRewriterBaseReplaceOpWithValues)(
+                self.raw,
+                operation.raw,
+                values.len() as isize,
+                values.as_ptr(),
+            )
+        };
+    }
+
+    /// A copy of an op of another module, which keeps its operands and takes the
+    /// location of the origin.
+    pub(crate) fn copy(&self, foreign: Operation<'_>) -> Operation<'m> {
+        let api = self.api;
+        unsafe {
+            let copy = (api.mlirOperationClone)(foreign.raw);
+            (api.mlirOperationSetLocation)(copy, self.location);
+            Operation::from_raw(api, (api.mlirRewriterBaseInsert)(self.raw, copy))
+        }
+    }
+
+    /// Makes an instance of a declared module refer to another declaration.
+    pub(crate) fn retarget(&self, instance: Operation<'m>, name: &str, symbol: &str) {
+        instance.set_attribute("instanceName", self.string(name));
+        instance.set_attribute("moduleName", self.symbol(symbol));
+    }
+
+    pub(crate) fn rename_register(&self, register: Operation<'m>, name: &str) {
+        register.set_attribute("name", self.string(name));
+    }
+
+    /// Instantiates `cell` and declares its module if the design does not. A
+    /// declaration changes the design, so only a pass over a
+    /// [`Design`](crate::view::Design) can add cells.
+    pub(crate) fn instance(
+        &self,
+        declarations: &mut Declarations<'m>,
+        name: &str,
+        cell: &Cell<'m>,
+    ) -> Vec<Value<'m>> {
+        let symbol = declarations.declare(&cell.interface(|value| value.width(self.api)));
+        let operands: Vec<_> = cell.inputs.iter().map(|(_, value)| *value).collect();
+        let outputs = cell.outputs.iter();
+        let results: Vec<_> = outputs
+            .map(|(_, width)| self.integer_type(*width))
+            .collect();
+        let names = |names: &mut dyn Iterator<Item = &String>| {
+            let names: Vec<_> = names.map(|name| self.string(name)).collect();
+            self.array(&names)
+        };
+        let parameters = cell.parameters.iter().map(|(name, setting)| {
+            let (ty, value) = match setting {
+                Setting::Integer(constant) => (
+                    self.integer_type(constant.width),
+                    self.wide_integer(constant.width, &constant.value()),
+                ),
+                Setting::Text(text) => (
+                    unsafe { (self.api.mlirNoneTypeGet)(self.context) },
+                    self.string(text),
+                ),
+            };
+            unsafe { (self.api.hwParamDeclAttrGet)(MlirStringRef::new(name), ty, value) }
+        });
+        let parameters: Vec<_> = parameters.collect();
+        let attributes = [
+            ("instanceName", self.string(name)),
+            ("moduleName", self.symbol(&symbol)),
+            (
+                "argNames",
+                names(&mut cell.inputs.iter().map(|(name, _)| name)),
+            ),
+            (
+                "resultNames",
+                names(&mut cell.outputs.iter().map(|(name, _)| name)),
+            ),
+            ("parameters", self.array(&parameters)),
+        ];
+        self.create("hw.instance", &operands, &results, &attributes)
+            .results()
+    }
+
+    fn symbol(&self, symbol: &str) -> MlirAttribute {
+        unsafe { (self.api.mlirFlatSymbolRefAttrGet)(self.context, MlirStringRef::new(symbol)) }
+    }
+
+    /// A net that has `value` before the first clock edge, as the `init` attribute of
+    /// Verilog says.
+    pub(crate) fn initialised(&self, net: Value<'m>, value: bool) -> Value<'m> {
+        let text = if value { "1'b1" } else { "1'b0" };
+        let init = unsafe {
+            let (name, text) = (MlirStringRef::new(INIT), MlirStringRef::new(text));
+            (self.api.svSVAttributeAttrGet)(self.context, name, text, false)
+        };
+        let attributes = [(VERILOG_ATTRIBUTES, self.array(&[init]))];
+        self.value("hw.wire", &[net], net.raw_type(self.api), &attributes)
+    }
+
     pub(crate) fn wire(&self, value: Value<'m>) -> Value<'m> {
         self.value("hw.wire", &[value], value.raw_type(self.api), &[])
+    }
+
+    /// Bit `index` of an integer or a clock, as an integer.
+    pub(crate) fn bit(&self, value: Value<'m>, index: u32) -> Value<'m> {
+        match Type::of(self.api, value) {
+            Some(Type::Clock) => self.value("seq.from_clock", &[value], self.integer_type(1), &[]),
+            _ if value.width(self.api) == 1 => value,
+            _ => self.extract(value, index, 1),
+        }
+    }
+
+    /// Names the value for the export, unless it has a name.
+    pub(crate) fn suggest_name(&self, value: Value<'m>, name: &str) {
+        if let Some(source) = value.defining_operation(self.api) {
+            if source.attribute(NAME_HINT).is_none() {
+                source.set_attribute(NAME_HINT, self.string(name));
+            }
+        }
     }
 
     /// The constant `value` modulo 2 to the power of `width`.
@@ -508,6 +654,15 @@ impl<'m> Rewriter<'m> {
         };
         self.made.borrow_mut().push(operation);
         operation
+    }
+
+    fn string(&self, text: &str) -> MlirAttribute {
+        unsafe { (self.api.mlirStringAttrGet)(self.context, MlirStringRef::new(text)) }
+    }
+
+    fn array(&self, elements: &[MlirAttribute]) -> MlirAttribute {
+        let count = elements.len() as isize;
+        unsafe { (self.api.mlirArrayAttrGet)(self.context, count, elements.as_ptr()) }
     }
 
     fn integer_type(&self, width: u32) -> MlirType {

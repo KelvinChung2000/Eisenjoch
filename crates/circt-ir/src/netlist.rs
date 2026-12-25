@@ -344,6 +344,20 @@ impl NetlistModule {
             .unwrap_or(Driver::Undriven)
     }
 
+    /// The value of a signal that only other nets drive.
+    pub(crate) fn constant(&self, signal: Signal) -> Option<Trit> {
+        let mut net = Net::Signal(signal);
+        loop {
+            net = match net {
+                Net::Constant(value) => return Some(value),
+                Net::Signal(signal) => match self.driver(signal) {
+                    Driver::Net(net) => net,
+                    _ => return None,
+                },
+            };
+        }
+    }
+
     /// The node and the output bit of the multiplexer that drives `signal`.
     pub(crate) fn multiplexer(&self, signal: Signal) -> Option<(usize, usize)> {
         match self.driver(signal) {

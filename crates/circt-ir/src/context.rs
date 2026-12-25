@@ -10,10 +10,11 @@ use crate::ffi::{
 };
 use crate::lower::lower;
 use crate::operation::{Location, Operation};
-use crate::pass::{split_pipeline, PipelineElement, Unit};
+use crate::pass::{split_pipeline, PipelineElement, Target, Unit};
 use crate::residue::Residues;
 use crate::rewrite::rewrite_module;
 use crate::target::{Resources, TargetCosts};
+use crate::technology::Technology;
 use crate::view::{
     Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind, Register, ResetKind,
 };
@@ -75,7 +76,7 @@ pub struct Context<'c> {
     circt: &'c Circt,
     raw: MlirContext,
     diagnostics: Arc<Diagnostics>,
-    costs: Arc<dyn TargetCosts>,
+    target: Target,
 }
 
 impl<'c> Context<'c> {
@@ -102,8 +103,18 @@ impl<'c> Context<'c> {
             circt,
             raw,
             diagnostics,
-            costs,
+            target: Target {
+                costs,
+                technology: None,
+            },
         }
+    }
+
+    /// Gives the passes that map a design the cells of `technology`.
+    #[must_use]
+    pub fn with_technology(mut self, technology: Arc<Technology>) -> Self {
+        self.target.technology = Some(technology);
+        self
     }
 
     /// Elaborates `sources` with sv-elab and lowers the netlist to hw, comb and
@@ -150,6 +161,17 @@ impl OwnedModule {
             api,
             raw: unsafe { (api.mlirModuleFromOperation)(copy) },
         }
+    }
+
+    pub(crate) fn parse(neighbour: Operation<'_>, text: &str) -> Self {
+        let api = neighbour.api;
+        let terminated = format!("{text}\0");
+        let source = MlirStringRef::new(&terminated[..text.len()]);
+        let raw = unsafe {
+            (api.mlirModuleCreateParse)((api.mlirOperationGetContext)(neighbour.raw), source)
+        };
+        let raw = raw.non_null().expect("the lowering prints valid MLIR");
+        Self { api, raw }
     }
 
     pub(crate) fn operation(&self) -> Operation<'_> {
@@ -229,7 +251,7 @@ impl Module<'_> {
         Ok(counts
             .into_iter()
             .map(|(module, instances)| {
-                estimate::resources(&*self.context.costs, module) * instances
+                estimate::resources(&*self.context.target.costs, module) * instances
             })
             .sum())
     }
@@ -255,8 +277,9 @@ impl Module<'_> {
         let passes = unsafe { (api.mlirPassManagerGetAsOpPassManager)(manager.raw) };
         for element in split_pipeline(pipeline) {
             let text = match element {
-                PipelineElement::Registered(info) => {
-                    info.append_to(api, passes, Arc::clone(&self.context.costs));
+                PipelineElement::Registered { info, options } => {
+                    info.append_to(api, passes, &self.context.target, options)
+                        .map_err(|error| failure(format!("{}: {error}", info.name)))?;
                     continue;
                 }
                 PipelineElement::Mlir(text) => MlirStringRef::new(text),

@@ -8,7 +8,7 @@ pub(super) use distribute::FactorEveryProduct;
 
 use std::sync::Arc;
 
-use crate::pass::{Pass, PassFailure};
+use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::rewrite_within_slack;
 use crate::target::TargetCosts;
 use crate::view::HwModule;
@@ -25,8 +25,10 @@ impl Pass for ArithCombine {
     const SUMMARY: &'static str =
         "Combine adders, multipliers and comparisons that can share logic";
 
-    fn new(costs: Arc<dyn TargetCosts>) -> Self {
-        Self { costs }
+    fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
+        Ok(Self {
+            costs: setup.costs(),
+        })
     }
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {

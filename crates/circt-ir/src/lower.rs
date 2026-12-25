@@ -71,7 +71,7 @@ struct SynchronousReset {
     otherwise: Bits,
 }
 
-struct Quoted<'a>(&'a str);
+pub(crate) struct Quoted<'a>(pub(crate) &'a str);
 
 impl fmt::Display for Quoted<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -168,7 +168,7 @@ impl Externs {
     }
 
     fn latch(&mut self, width: usize) -> String {
-        let symbol = format!("eisenjoch_latch{width}");
+        let symbol = format!("{}{width}", HwModule::LATCH);
         if self.latches.insert(width) {
             let last = width - 1;
             let definition = format!(

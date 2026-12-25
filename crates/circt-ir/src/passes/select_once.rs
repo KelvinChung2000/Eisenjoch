@@ -7,7 +7,7 @@ use crate::estimate::bits;
 use crate::ffi::Api;
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
-use crate::pass::{Pass, PassFailure};
+use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{
     rewrite_greedily, rewrite_module, Replacement, RewritePattern, Rewriter, Root,
 };
@@ -27,8 +27,10 @@ impl Pass for SelectOnce {
     const NAME: &'static str = "select-once";
     const SUMMARY: &'static str = "Select each distinct value of a case table once";
 
-    fn new(costs: Arc<dyn TargetCosts>) -> Self {
-        Self { costs }
+    fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
+        Ok(Self {
+            costs: setup.costs(),
+        })
     }
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
