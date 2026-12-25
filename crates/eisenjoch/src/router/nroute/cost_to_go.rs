@@ -19,8 +19,8 @@ use crate::context::Context;
 use crate::metrics::BoundingBox;
 use crate::router::search::astar::arc_cost;
 
+use super::costs::DelayWeight;
 use super::forward_field::{ForwardField, TreeStamp};
-use super::DelayWeight;
 
 /// Heuristic value of a node from which the sink cannot be reached inside the box.
 pub const UNREACHABLE: DelayT = DelayT::MAX / 4;

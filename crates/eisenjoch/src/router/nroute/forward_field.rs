@@ -18,7 +18,7 @@ use crate::metrics::BoundingBox;
 use crate::router::search::astar::{arc_cost, PathCost};
 
 use super::cost_to_go::{FloorPenalty, UNREACHABLE};
-use super::DelayWeight;
+use super::costs::DelayWeight;
 
 /// `(distance, node)` packed so that integer order is the Dijkstra pop order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -19,8 +19,10 @@ use crate::netlist::NetId;
 use crate::metrics::BoundingBox;
 
 use super::cost_to_go::{CostToGo, Footprint, UNREACHABLE};
+use super::costs::NRouteCostModel;
+use super::net_route::{NetTables, SinkTable};
+use super::route_tree::{plan_parents, walks_overused_wire};
 use super::two_heap::ForwardResult;
-use super::{NRouteCostModel, NetTables, SinkTable};
 use crate::router::negotiation::NegotiationState;
 use crate::router::net::RoutePlan;
 use crate::router::search::astar::{
@@ -374,7 +376,7 @@ fn diff(
         let new = after.wires.get(&wire).copied().unwrap_or(UNTOUCHED);
         let old_cost = foreign_cost(state, before.present_cost, old);
         let new_cost = foreign_cost(state, after.present_cost, new);
-        if old_cost == new_cost {
+        if old_cost.total_cmp(&new_cost).is_eq() {
             continue;
         }
         result.changed += 1;
@@ -383,7 +385,7 @@ fn diff(
         }
         match (
             old.usage != new.usage,
-            old.history != new.history || old.hint != new.hint,
+            (old.history, old.hint) != (new.history, new.hint),
         ) {
             (true, _) => result.usage_changed += 1,
             (false, true) => result.history_changed += 1,
@@ -621,10 +623,10 @@ pub fn scan_overused_connections<'a>(
         planned_pips: 0,
     };
     for plan in plans {
-        let parents = super::plan_parents(ctx, plan);
+        let parents = plan_parents(ctx, plan);
         let before = flagged.len();
         for route in &plan.sink_routes {
-            if super::walks_overused_wire(ctx, state, &parents, route.sink_wire) {
+            if walks_overused_wire(ctx, state, &parents, route.sink_wire) {
                 flagged.push(OverusedConnection {
                     iteration,
                     net: plan.net,
@@ -768,7 +770,7 @@ fn ceiling_sample(
     let manhattan = search.rerun(|wire| PathCost::from(ctx.estimate_delay(wire, sink)));
     let exact_distance = |wire| {
         let known = exact.get(&ctx.chipdb().canonical_wire(wire));
-        known.copied().unwrap_or(PathCost::from(UNREACHABLE))
+        known.map_or_else(|| PathCost::from(UNREACHABLE), |&distance| distance)
     };
     let runs = [
         current,
