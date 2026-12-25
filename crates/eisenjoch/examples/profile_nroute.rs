@@ -113,7 +113,7 @@ fn placed_context(chipdb: &str, design: &str, placement: &Path) -> Context {
     packer::pack_default(&mut ctx).expect("pack");
     if placement.exists() {
         let saved = Checkpoint::load_from_file(placement).expect("load placement");
-        let report = checkpoint::restore(&mut ctx, &saved).expect("restore placement");
+        let report = checkpoint::restore(&mut ctx, &saved);
         assert!(
             report.cells_to_place.is_empty(),
             "placement checkpoint covers every cell"

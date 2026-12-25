@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     ctx.design = parse_json(&std::fs::read_to_string(&args[1])?, &ctx.id_pool)?;
     packer::pack_default(&mut ctx)?;
     let cp = Checkpoint::load_from_file(Path::new(&args[2]))?;
-    let report = restore(&mut ctx, &cp)?;
+    let report = restore(&mut ctx, &cp);
     ensure!(
         report.cells_to_place.is_empty() && report.nets_to_route.is_empty(),
         "checkpoint is incomplete"

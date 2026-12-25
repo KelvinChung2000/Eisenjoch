@@ -193,8 +193,7 @@ impl PyContext {
     fn load_checkpoint(&mut self, path: &str) -> PyResult<()> {
         let cp = checkpoint::Checkpoint::load_from_file(Path::new(path))
             .map_err(|e| PyRuntimeError::new_err(format!("Load checkpoint error: {e}")))?;
-        checkpoint::restore(&mut self.ctx, &cp)
-            .map_err(|e| PyRuntimeError::new_err(format!("Restore error: {e}")))?;
+        checkpoint::restore(&mut self.ctx, &cp);
         Ok(())
     }
 
