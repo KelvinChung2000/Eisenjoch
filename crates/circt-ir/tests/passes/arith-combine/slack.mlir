@@ -34,8 +34,7 @@ hw.module @late_select_near_the_slowest_path(in %a : i8, in %b : i8, in %c : i8,
   %p = comb.add %a, %b : i8
   %q = comb.xor %p, %a : i8
   %r = comb.add %q, %b : i8
-  %s = comb.xor %r, %a : i8
-  %slow = comb.add %s, %b : i8
+  %slow = comb.xor %r, %a : i8
   %0 = comb.icmp ult %a, %c : i8
   %1 = comb.sub %a, %b : i8
   %2 = comb.mux %0, %a, %1 : i8

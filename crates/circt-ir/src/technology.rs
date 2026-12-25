@@ -1,3 +1,4 @@
+mod device;
 mod map_file;
 pub(crate) mod template;
 mod timing;
@@ -12,7 +13,8 @@ pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
 use crate::description::memory::{MemoryCells, MemoryEntry};
 use crate::description::{DescriptionError, Descriptions, Entry};
-use crate::target::{LutLibrary, NarrowArithmetic};
+use crate::target::{Capacity, DspKind, LutLibrary, NarrowArithmetic};
+use device::{Devices, LutSites};
 use template::Template;
 use timing::Timing;
 
@@ -48,6 +50,20 @@ pub enum TechnologyError {
         module: String,
         name: String,
     },
+    #[error("The manifest does not say which BEL holds the LUTs. Add `[lut_sites]` to it.")]
+    NoLutSites,
+    #[error("The device has no `{bel}` BEL to fill a LUT site. Pass a device of the technology.")]
+    NoLutBel { bel: String },
+    #[error(
+        "The manifest puts no `{bel}` BEL into a LUT site. Set `bels_for_each_site` to at least 1."
+    )]
+    EmptySite { bel: String },
+    #[error("The manifest has no device `{name}`. Use one of these: {known}.")]
+    UnknownDevice { name: String, known: String },
+    #[error("Device `{device}` has a number for BEL `{bel}`, which neither `[lut_sites]` nor a shape names. Remove it.")]
+    UnknownBel { device: String, bel: String },
+    #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Dsps::MAX_KINDS)]
+    DspKinds(usize),
     #[error(transparent)]
     Description(DescriptionError),
 }
@@ -68,6 +84,10 @@ struct Manifest {
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
     memories: Option<MemoryManifest>,
+    lut_sites: Option<LutSites>,
+    /// The number of BELs of each device.
+    #[serde(default)]
+    devices: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +164,7 @@ pub struct Technology {
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) memories: Option<Memories>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
+    devices: Devices,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
 }
@@ -175,6 +196,12 @@ impl Technology {
             Ok((name, TechnologyMap { files, templates }))
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
+        let shapes = manifest
+            .descriptions
+            .values()
+            .flat_map(|entry| &entry.shapes);
+        let dsps = shapes.filter_map(|shape| shape.bel.clone()).collect();
+        let devices = Devices::new(manifest.lut_sites, dsps, manifest.devices)?;
         let read = |path| MapFile::read(path, BTreeMap::new());
         let (descriptions, mut files) = Descriptions::find(directory, manifest.descriptions, read)?;
         let memories = manifest.memories.map(|memories| {
@@ -194,6 +221,7 @@ impl Technology {
             maps,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
+            devices,
             narrow_arithmetic: manifest.narrow_arithmetic,
             timing: manifest.timing.of_cells(&cells)?,
             luts: manifest.luts,
@@ -203,6 +231,25 @@ impl Technology {
 
     pub fn luts(&self) -> &LutLibrary {
         &self.luts
+    }
+
+    /// What the device `name` of the manifest has.
+    pub fn device(&self, name: &str) -> Result<Capacity, TechnologyError> {
+        self.devices.named(name)
+    }
+
+    /// What a device with BELs of these types has.
+    pub fn capacity<'t>(
+        &self,
+        bel_types: impl IntoIterator<Item = &'t str>,
+    ) -> Result<Capacity, TechnologyError> {
+        let bels = bel_types.into_iter().map(|bel_type| (bel_type, 1));
+        self.devices.capacity(bels)
+    }
+
+    pub(crate) fn dsp_kind(&self, bel: &str) -> DspKind {
+        let kind = self.devices.kind(bel);
+        kind.expect("the technology lists the BEL of each shape")
     }
 
     /// The delays of a cell. Every path starts and ends at a cell without them.

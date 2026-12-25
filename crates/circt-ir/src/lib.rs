@@ -1,6 +1,7 @@
 mod accumulation;
 mod cell;
 mod context;
+mod costs;
 mod cycle;
 mod demanded_bits;
 mod description;
@@ -30,11 +31,11 @@ mod timing;
 mod view;
 mod wiring;
 mod word;
-mod xc7;
 
 use std::path::{Path, PathBuf};
 
 pub use context::{Context, Module, VerilogSources};
+pub use costs::TechnologyCosts;
 pub use description::DescriptionError;
 pub use json::{UnmappedOp, UnmappedOps};
 pub use operation::{Location, Value};
@@ -43,8 +44,9 @@ pub use passes::{DEFAULT_PIPELINE, MAPPING_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
 pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{
-    Capacity, Cost, Delay, Delays, Dsps, Extent, LutCost, LutLibrary, LutLibraryError,
-    NarrowArithmetic, OperandLimit, Picoseconds, Resources, Sites, TargetCosts,
+    Capacity, Choice, Cost, Delay, Delays, Dsp, DspDelays, DspId, DspKind, Dsps, Extent, LutCost,
+    LutLibrary, LutLibraryError, Multiplier, NarrowArithmetic, OperandLimit, Picoseconds, Read,
+    Resources, Sites, TargetCosts,
 };
 pub use technology::{Technology, TechnologyError};
 pub use view::{
@@ -52,7 +54,6 @@ pub use view::{
     MemoryWrite, NoSingleTop, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset,
     ResetKind, Type, UnionField, WriteUnderWrite,
 };
-pub use xc7::{NotXc7, Xc7};
 
 use ffi::Api;
 
@@ -110,6 +111,12 @@ pub enum Error {
     Technology(#[from] TechnologyError),
     #[error(transparent)]
     Description(#[from] DescriptionError),
+    #[error("The mapping of small designs does not show the costs of the technology. {0}")]
+    Costs(Box<Error>),
+    #[error("Cell `{cell}` has no timing, and the costs need it. Add the cell to `[timing.cells]` in the manifest.")]
+    NoTiming { cell: String },
+    #[error("{0}")]
+    Sample(String),
 }
 
 pub struct Circt {

@@ -1,20 +1,21 @@
 use std::collections::HashMap;
 
 use super::super::match_cells::term::{holds, Term};
-use super::super::match_cells::{Behind, Design, Pattern, PatternId, Shown, ZERO};
-use super::multiplier::{Adder, Multiplier};
+use super::super::match_cells::{Behind, Design, Pattern, Shown, ZERO};
+use super::multiplier::Adder;
 use super::split::{above, chains, cover, Chains, Tile};
 use crate::known_bits::extent;
 use crate::operation::{Operation, Value};
 use crate::product::Multiplication;
-use crate::target::{Extent, TargetCosts};
+use crate::target::{DspId, Extent, TargetCosts};
 use crate::timing::Slack;
 use crate::view::OpKind;
 use crate::wiring::Bit;
 
 /// How the products and the sums of a module are divided among cells.
 pub(super) struct Plan<'a, 'm> {
-    cells: &'a [Multiplier<'a>],
+    /// The adders of the cells, each for a pattern and for a cell of the costs.
+    adders: &'a [Option<Adder<'a>>],
     patterns: &'a [Pattern<'a>],
     costs: &'a dyn TargetCosts,
     slack: Slack<'a, 'm>,
@@ -94,14 +95,14 @@ struct Summand {
 
 impl<'a, 'm> Plan<'a, 'm> {
     pub(super) fn new(
-        cells: &'a [Multiplier<'a>],
+        adders: &'a [Option<Adder<'a>>],
         patterns: &'a [Pattern<'a>],
         costs: &'a dyn TargetCosts,
         slack: Slack<'a, 'm>,
         design: Design<'m>,
     ) -> Self {
         Self {
-            cells,
+            adders,
             patterns,
             costs,
             slack,
@@ -141,11 +142,11 @@ impl<'a, 'm> Plan<'a, 'm> {
         shift += zeros_below;
         width -= zeros_below;
         let terms = [0, 1].map(|at| terms[at].above(zeros[at]).within(width));
-        let Some(tiles) = cover(self.cells, self.costs, &terms, width) else {
+        let Some(tiles) = cover(self.costs, &terms, width) else {
             self.in_luts.push(operation);
             return;
         };
-        let chains = chains(self.cells, self.costs, &tiles, width);
+        let chains = chains(self.costs, &tiles, width);
         let product = self.products.len();
         let is_whole = tiles.iter().all(|tile| tile.cell.is_some());
         let steps = |chain: &Vec<usize>| {
@@ -204,12 +205,12 @@ impl<'a, 'm> Plan<'a, 'm> {
     /// of their sum only if another one follows, which stays at the output.
     fn pipeline(
         &mut self,
-        cell: PatternId,
+        cell: DspId,
         steps: &[Step],
         mut shown: Shown<'m>,
     ) -> (Vec<Behind<'m>>, Shown<'m>) {
         let mut stages: Vec<Behind<'m>> = Vec::new();
-        let Some(adder) = &self.cells[cell.0].adder else {
+        let Some(adder) = &self.adders[cell.0] else {
             return (stages, shown);
         };
         while let Some(behind) = self.design.behind(&shown, &self.design.taken) {
@@ -246,8 +247,8 @@ impl<'a, 'm> Plan<'a, 'm> {
         let Some(first) = order.first() else {
             return;
         };
-        let cells = self.cells;
-        let adder = &cells[self.cell(first).0].adder;
+        let adders = self.adders;
+        let adder = &adders[self.cell(first).0];
         let adder = adder.as_ref().expect("the cells of the order can add");
         let latest = &order[order.len() - 1..];
         let mut orders = [order.as_slice(), latest].into_iter();
@@ -263,7 +264,7 @@ impl<'a, 'm> Plan<'a, 'm> {
     /// The products that cells add up, in the order of their chain, and what the first
     /// or the last of them does with the rest. Only the last one can have several cells.
     fn order(&self, operation: Operation<'m>) -> Option<(Vec<Summand>, Form)> {
-        let adder_of = |summand: &Summand| self.cells[self.cell(summand).0].adder.as_ref();
+        let adder_of = |summand: &Summand| self.adders[self.cell(summand).0].as_ref();
         let subtracts =
             |summand: &Summand, does: fn(&Adder<'_>) -> bool| adder_of(summand).is_some_and(does);
         let operands = operation.operands().into_iter().enumerate();
@@ -299,14 +300,13 @@ impl<'a, 'm> Plan<'a, 'm> {
                 .count()
         })?;
         summands.retain(|summand| self.place(summand) == place);
-        let (PatternId(cell), _) = place;
-        let cell = &self.cells[cell];
-        let products = cell.adder.as_ref().map_or(1, |adder| adder.products);
+        let (DspId(cell), _) = place;
+        let products = self.adders[cell].as_ref().map_or(1, |adder| adder.products);
         let (single, long): (Vec<_>, Vec<_>) = summands
             .into_iter()
             .partition(|summand| length(summand) == 1);
         let long = long.first().copied();
-        let limit = cell.chain_length.unwrap_or(1);
+        let limit = self.costs.dsps()[cell].chain_length.unwrap_or(1);
         let free = limit.saturating_sub(long.as_ref().map_or(0, length));
         let mut order: Vec<_> = single.into_iter().take(free * products).collect();
         order.extend(long);
@@ -315,15 +315,15 @@ impl<'a, 'm> Plan<'a, 'm> {
 
     /// The kind of the cells of a word, and its position in a sum. Only products that
     /// agree in both share a chain.
-    fn place(&self, summand: &Summand) -> (PatternId, u32) {
+    fn place(&self, summand: &Summand) -> (DspId, u32) {
         (self.cell(summand), self.base(summand))
     }
 
-    fn cell(&self, summand: &Summand) -> PatternId {
+    fn cell(&self, summand: &Summand) -> DspId {
         self.cell_of(&self.words[summand.word].steps)
     }
 
-    fn cell_of(&self, steps: &[Step]) -> PatternId {
+    fn cell_of(&self, steps: &[Step]) -> DspId {
         let cell = self.tile(steps[0].tiles[0]).cell;
         cell.expect("a chain has only tiles in cells")
     }
@@ -341,9 +341,9 @@ impl<'a, 'm> Plan<'a, 'm> {
         });
         let products: Vec<_> = products.collect();
         let width = operation.results()[0].width(operation.api);
-        let arrival = self
-            .slack
-            .cascaded(width, &others(&operands, order), &products);
+        let dsp = &self.costs.dsps()[self.cell(&order[0]).0];
+        let addends = others(&operands, order);
+        let arrival = self.slack.cascaded(dsp, width, &addends, &products);
         self.slack.allows(&[(operation, arrival)])
     }
 
@@ -446,7 +446,7 @@ impl<'a, 'm> Plan<'a, 'm> {
         rest: Option<Extent>,
         width: u32,
     ) -> Option<Vec<Extent>> {
-        let adder = self.cells[self.cell_of(steps).0].adder.as_ref();
+        let adder = self.adders[self.cell_of(steps).0].as_ref();
         let adder_width = adder.map(|adder| adder.width);
         let mut rest = rest.map(|extent| (steps[0].weight, extent));
         let mut extents = Vec::with_capacity(steps.len());

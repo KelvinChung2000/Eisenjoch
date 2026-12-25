@@ -57,7 +57,7 @@ impl<'c, 'm> Paths<'c, 'm> {
         for (index, node) in graph.nodes.iter().enumerate() {
             let has_choice = match &node.function {
                 Function::Product(product) | Function::ProductRegister(product) => {
-                    graph.products[product.0].dsps > 0
+                    graph.products[product.0].in_dsps.is_some()
                 }
                 _ => false,
             };
@@ -135,7 +135,7 @@ impl<'c, 'm> Paths<'c, 'm> {
         let delays = through(false).into_iter().zip(through(true));
         delays
             .zip(products)
-            .map(|((in_luts, in_dsps), product)| product.dsps > 0 && in_dsps < in_luts)
+            .map(|((in_luts, in_dsps), product)| product.in_dsps.is_some() && in_dsps < in_luts)
             .collect()
     }
 

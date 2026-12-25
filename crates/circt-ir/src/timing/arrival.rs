@@ -1,11 +1,8 @@
 use std::ops::Range;
 
 use crate::product::Product;
-use crate::target::{Delay, Delays, Picoseconds, TargetCosts};
+use crate::target::{Delay, Delays, Dsp, DspId, Multiplier, Picoseconds, TargetCosts};
 
-const LUT_INPUTS: f64 = 6.0;
-/// The LUT of an adder reads one bit of an operand and four signals for the other.
-const LEAVES_IN_ADDER_LUT: f64 = 4.0;
 const ROUNDING: f64 = 1e-6;
 
 /// One bit behind a cone of gates, which technology mapping balances. An input
@@ -28,8 +25,11 @@ impl Bit {
     }
 
     /// When the cone settles, if the LUT that reads it takes in `leaves` of its signals.
-    fn settled(self, lut: Picoseconds, leaves: f64) -> Picoseconds {
-        let levels = (self.output - self.inputs) / lut.0 as f64 - leaves.log(LUT_INPUTS);
+    fn settled(self, delays: &Delays, leaves: f64) -> Picoseconds {
+        let Delays {
+            lut, lut_inputs, ..
+        } = *delays;
+        let levels = (self.output - self.inputs) / lut.0 as f64 - leaves.log(lut_inputs);
         Picoseconds(self.inputs as u64) + lut * (levels - ROUNDING).ceil().max(0.0) as u64
     }
 
@@ -40,12 +40,12 @@ impl Bit {
         }
     }
 
-    fn through_gate(lut: Picoseconds, sources: impl Iterator<Item = Self> + Clone) -> Self {
+    fn through_gate(delays: &Delays, sources: impl Iterator<Item = Self> + Clone) -> Self {
         let latest = sources.clone().fold(Self::default(), Self::beside);
-        let lut = lut.0 as f64;
-        let leaves = sources.map(|source| LUT_INPUTS.powf((source.output - latest.output) / lut));
+        let (lut, inputs) = (delays.lut.0 as f64, delays.lut_inputs);
+        let leaves = sources.map(|source| inputs.powf((source.output - latest.output) / lut));
         Self {
-            output: latest.output + lut * leaves.sum::<f64>().max(1.0).log(LUT_INPUTS),
+            output: latest.output + lut * leaves.sum::<f64>().max(1.0).log(inputs),
             ..latest
         }
     }
@@ -79,11 +79,14 @@ impl Arrival {
         Self::at(Delay::of_all_bits(time))
     }
 
-    fn settled(self, lut: Picoseconds, leaves: f64) -> Delay {
-        let lowest_bit = self.lowest.settled(lut, leaves);
+    fn settled(self, delays: &Delays, leaves: f64) -> Delay {
+        let lowest_bit = self.lowest.settled(delays, leaves);
         Delay {
             lowest_bit,
-            carry: self.highest.settled(lut, leaves).saturating_sub(lowest_bit),
+            carry: self
+                .highest
+                .settled(delays, leaves)
+                .saturating_sub(lowest_bit),
         }
     }
 
@@ -101,7 +104,32 @@ pub(super) enum Place {
     /// A single bit. One of them takes the carry input of the adder.
     Carry,
     /// A product that brings the adder of its DSP.
-    Dsp,
+    Dsp(Accumulator),
+}
+
+/// The delays of the adder in a DSP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Accumulator {
+    /// From an addend to the output.
+    pub(super) addend: Picoseconds,
+    /// From the output of the DSP before it.
+    pub(super) cascade: Picoseconds,
+}
+
+impl Accumulator {
+    pub(super) fn of(dsp: &Dsp) -> Option<Self> {
+        dsp.adder.map(|_| Self {
+            addend: dsp.delays.accumulate,
+            cascade: dsp.delays.cascade,
+        })
+    }
+
+    fn beside(self, other: Self) -> Self {
+        Self {
+            addend: self.addend.max(other.addend),
+            cascade: self.cascade.max(other.cascade),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -138,6 +166,7 @@ impl Addends {
 pub(super) struct Terms {
     in_luts: Addends,
     in_dsps: Addends,
+    accumulator: Accumulator,
 }
 
 impl Terms {
@@ -145,6 +174,7 @@ impl Terms {
         Self {
             in_luts: self.in_luts.beside(other.in_luts),
             in_dsps: self.in_dsps.beside(other.in_dsps),
+            accumulator: self.accumulator.beside(other.accumulator),
         }
     }
 }
@@ -153,15 +183,30 @@ impl Terms {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ProductDelays {
     pub(crate) in_luts: Delay,
-    /// The number of blocks in series, or 0 without a form in DSPs.
-    pub(crate) dsps: u64,
+    pub(crate) in_dsps: Option<InDsps>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InDsps {
+    pub(crate) delay: Delay,
+    /// The cell, if one computes the whole product.
+    pub(crate) only_cell: Option<DspId>,
+}
+
+impl From<Multiplier> for InDsps {
+    fn from(multiplier: Multiplier) -> Self {
+        Self {
+            delay: multiplier.cost.delay,
+            only_cell: multiplier.only_cell,
+        }
+    }
 }
 
 impl ProductDelays {
     pub(super) fn of(costs: &dyn TargetCosts, product: &Product) -> Self {
         Self {
             in_luts: product.in_luts(costs).delay,
-            dsps: product.in_dsps(costs).map_or(0, |cost| cost.dsps.0),
+            in_dsps: product.in_dsps(costs).map(InDsps::from),
         }
     }
 
@@ -170,17 +215,12 @@ impl ProductDelays {
     pub(super) fn before(self, next: Self) -> Self {
         Self {
             in_luts: self.in_luts.before(next.in_luts),
-            dsps: match self.dsps.min(next.dsps) {
-                0 => 0,
-                _ => self.dsps + next.dsps,
-            },
+            in_dsps: self.in_dsps.zip(next.in_dsps).map(|(first, next)| InDsps {
+                delay: first.delay.before(next.delay),
+                only_cell: None,
+            }),
         }
     }
-}
-
-/// The levels of a tree of LUTs that joins `inputs` signals.
-pub(super) fn lut_levels(inputs: u32) -> u64 {
-    f64::from(inputs).log(LUT_INPUTS).ceil().max(1.0) as u64
 }
 
 /// The levels of 3:2 compressors that bring `terms` numbers down to two.
@@ -194,8 +234,20 @@ fn compressor_levels(mut terms: usize) -> u64 {
 }
 
 impl Delays {
+    /// The levels of a tree of LUTs that joins `inputs` signals.
+    pub(super) fn lut_levels(&self, inputs: u32) -> u64 {
+        f64::from(inputs).log(self.lut_inputs).ceil().max(1.0) as u64
+    }
+
+    /// The levels of LUTs that choose with `selects` signals.
+    pub(super) fn select_levels(&self, selects: u32) -> u64 {
+        let fits = |selects: &u32| f64::from((1 << selects) + selects) <= self.lut_inputs;
+        let in_lut = (1..).take_while(fits).last().unwrap_or(1);
+        selects.div_ceil(in_lut).into()
+    }
+
     pub(super) fn settled(&self, inputs: impl Iterator<Item = Arrival>) -> Delay {
-        let settled = inputs.map(|input| input.settled(self.lut, 1.0));
+        let settled = inputs.map(|input| input.settled(self, 1.0));
         settled.fold(Delay::default(), Delay::beside)
     }
 
@@ -221,8 +273,8 @@ impl Delays {
 
     pub(super) fn gates(&self, inputs: impl Iterator<Item = Arrival> + Clone) -> Arrival {
         Arrival {
-            lowest: Bit::through_gate(self.lut, inputs.clone().map(|input| input.lowest)),
-            highest: Bit::through_gate(self.lut, inputs.map(|input| input.highest)),
+            lowest: Bit::through_gate(self, inputs.clone().map(|input| input.lowest)),
+            highest: Bit::through_gate(self, inputs.map(|input| input.highest)),
         }
     }
 
@@ -241,38 +293,45 @@ impl Delays {
         product: ProductDelays,
         in_dsps: bool,
     ) -> Arrival {
-        match product.dsps.checked_sub(1).filter(|_| in_dsps) {
-            Some(following) => self.block(inputs, self.multiply + self.cascade * following),
-            None => Arrival::at(self.settled(inputs).before(product.in_luts)),
-        }
+        let delay = match product.in_dsps.filter(|_| in_dsps) {
+            Some(in_dsps) => in_dsps.delay,
+            None => product.in_luts,
+        };
+        Arrival::at(self.settled(inputs).before(delay))
     }
 
     /// Whether the DSPs give the product earlier than LUTs.
     pub(super) fn is_faster_in_dsps(&self, product: ProductDelays) -> bool {
-        let in_dsps = product
-            .dsps
-            .checked_sub(1)
-            .map(|following| self.multiply + self.cascade * following);
-        in_dsps.is_some_and(|in_dsps| in_dsps < product.in_luts.total())
+        let in_dsps = product.in_dsps;
+        in_dsps.is_some_and(|in_dsps| in_dsps.delay.total() < product.in_luts.total())
     }
 
     pub(super) fn term(&self, arrival: Arrival, place: Place) -> Terms {
         let addends = |words, carries| Addends {
             words,
             carries,
-            settled: arrival.settled(self.lut, 1.0),
-            merged: arrival.settled(self.lut, LEAVES_IN_ADDER_LUT),
+            settled: arrival.settled(self, 1.0),
+            merged: arrival.settled(self, self.leaves_in_adder),
         };
-        let (in_luts, in_dsps) = match place {
-            Place::Word => (addends(1, 0), Addends::default()),
-            Place::Carry => (addends(0, 1), Addends::default()),
-            Place::Dsp => (Addends::default(), addends(1, 0)),
-        };
-        Terms { in_luts, in_dsps }
+        let mut terms = Terms::default();
+        match place {
+            Place::Word => terms.in_luts = addends(1, 0),
+            Place::Carry => terms.in_luts = addends(0, 1),
+            Place::Dsp(accumulator) => {
+                terms.in_dsps = addends(1, 0);
+                terms.accumulator = accumulator;
+            }
+        }
+        terms
     }
 
     /// Adds up the terms in LUTs first, and then the products in one DSP each.
-    pub(super) fn sum(&self, Terms { in_luts, in_dsps }: Terms, adder: Delay) -> Arrival {
+    pub(super) fn sum(&self, terms: Terms, adder: Delay) -> Arrival {
+        let Terms {
+            in_luts,
+            in_dsps,
+            accumulator,
+        } = terms;
         let words = in_luts.words + in_luts.carries.saturating_sub(1);
         let compressors = Delay::of_all_bits(self.lut * compressor_levels(words));
         let added = match words + in_luts.carries.min(1) {
@@ -285,8 +344,8 @@ impl Delays {
         };
         let first = match words + in_luts.carries {
             0 => in_dsps.settled.total(),
-            _ => (added.total() + self.accumulate).max(in_dsps.settled.total()),
+            _ => (added.total() + accumulator.addend).max(in_dsps.settled.total()),
         };
-        Arrival::of_all_bits(first + self.accumulate * following as u64)
+        Arrival::of_all_bits(first + accumulator.cascade * following as u64)
     }
 }

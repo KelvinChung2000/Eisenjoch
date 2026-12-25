@@ -243,7 +243,7 @@ impl Module<'_> {
     /// Writes the JSON netlist of Yosys, which `parse_json` of himbaechel-db reads. The
     /// design may hold only instances and wiring.
     pub fn export_json(&self) -> Result<String, Error> {
-        json::netlist(&Design::new(self.raw.operation()))
+        json::netlist(&self.design())
     }
 
     /// The modules that the design defines, without the black boxes that it declares.
@@ -251,10 +251,14 @@ impl Module<'_> {
         HwModule::defined_in(self.raw.operation())
     }
 
+    pub(crate) fn design(&self) -> Design<'_> {
+        Design::new(self.raw.operation())
+    }
+
     /// Estimates what the design takes on the device of the context, where each
     /// multiplication that can use DSPs does so.
     pub fn resources(&self) -> Result<Resources, Error> {
-        let design = Design::new(self.raw.operation());
+        let design = self.design();
         let counts = design
             .instance_counts()
             .map_err(|_| Error::RecursiveInstance)?;

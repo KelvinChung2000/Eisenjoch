@@ -5,7 +5,7 @@ use num_bigint::BigUint;
 use super::sum::{adders, build_sum, terms, Term};
 use crate::operation::{Operation, Value};
 use crate::rewrite::{Replacement, Rewriter, Root, TimedPattern};
-use crate::target::{Sites, TargetCosts};
+use crate::target::{self, Sites, TargetCosts};
 use crate::timing::{Addend, Arrival, Slack};
 use crate::view::OpKind;
 use crate::word::Word;
@@ -38,7 +38,9 @@ impl TimedPattern for MuxOfSums<'_> {
         let width = when_true.width(root.api);
         let merged = MergedSum::of(&arms);
         let dying = arms.iter().map(|arm| arm.dying_sites(self.costs)).sum();
-        if merged.sites(self.costs, width) >= self.costs.mux(width).sites + dying {
+        if merged.sites(self.costs, width)
+            >= self.costs.mux(width, target::Choice::TwoValues).sites + dying
+        {
             return None;
         }
         if !slack.allows(&[(root, merged.arrival(slack, select, width))]) {
@@ -80,7 +82,11 @@ impl<'m> Arm<'m> {
         let sum = self.origin.filter(|_| self.dies);
         sum.map_or(Sites(0), |sum| {
             let width = sum.results()[0].width(sum.api);
-            costs.adder(width).sites * adders(&self.terms) as u64
+            let additions = adders(&self.terms) as u64;
+            let negative = self.terms.iter().filter(|term| term.negative).count() as u64;
+            let subtractions = negative.min(additions);
+            costs.subtractor(width).sites * subtractions
+                + costs.adder(width).sites * (additions - subtractions)
         })
     }
 
@@ -178,7 +184,16 @@ impl<'m> MergedSum<'m> {
         let operands = self.common.len() + self.choices.len();
         let adders = operands.saturating_sub(1).max(usize::from(negates));
         let muxes = self.choices.len().saturating_sub(adders);
-        costs.adder(width).sites * adders as u64 + costs.mux(width).sites * muxes as u64
+        let chosen = self.choices.len() - muxes;
+        let subtracted = self.common.iter().filter(|term| term.negative).count();
+        let subtracted = subtracted.min(adders - chosen);
+        costs
+            .adder_of_choice(width, target::Choice::TwoValues)
+            .sites
+            * chosen as u64
+            + costs.subtractor(width).sites * subtracted as u64
+            + costs.adder(width).sites * (adders - chosen - subtracted) as u64
+            + costs.mux(width, target::Choice::TwoValues).sites * muxes as u64
     }
 
     fn arrival(&self, slack: &Slack<'_, 'm>, select: Value<'m>, width: u32) -> Arrival {

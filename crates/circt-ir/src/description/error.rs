@@ -32,6 +32,8 @@ pub(crate) enum Complaint {
     Area { area: f64 },
     #[error("The cell multiplies, and the manifest has no `minimum` for it. Give the smallest `operand` and `result` that are worth the cell.")]
     NoMinimum,
+    #[error("The cell multiplies, and a shape in the manifest has no `bel`. Give each shape the type of BEL that holds the cell.")]
+    NoBel,
     #[error("The shapes in the manifest set different parameters. Give each shape a value for all of them.")]
     UnevenShapes,
     #[error("The chain names `{port}`, which is no data port of the module. Name an {direction} of the module.")]

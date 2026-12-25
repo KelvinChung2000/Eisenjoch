@@ -8,6 +8,14 @@ luts = [
   { area = 1, delays = [942, 931, 772, 707, 538, 427] },
 ]
 
+[lut_sites]
+bel = "SLICE_LUTX"
+bels_for_each_site = 2
+
+[devices.xc7a100t]
+SLICE_LUTX = 126800
+DSP48E1_DSP48E1 = 240
+
 [narrow_arithmetic]
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
@@ -87,7 +95,7 @@ shapes = [{ area = 0.5 }]
 shapes = [{ area = 0.5 }]
 
 [descriptions.mul_add]
-shapes = [{ area = 264 }]
+shapes = [{ area = 264, bel = "DSP48E1_DSP48E1" }]
 minimum = { operand = 2, result = 9 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
 

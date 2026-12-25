@@ -4,14 +4,77 @@ use std::ops::{Add, Mul};
 
 use serde::Deserialize;
 
+use crate::description::Minimum;
+
 /// LUT positions of slices. A carry chain needs one site per bit, even where the
 /// LUT function already exists elsewhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Sites(pub u64);
 
-/// DSP blocks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Dsps(pub u64);
+/// The DSP blocks of one type of BEL, by its place in the manifest of the technology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DspKind(pub(crate) usize);
+
+/// DSP blocks of each kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dsps([u64; Dsps::MAX_KINDS]);
+
+impl Dsps {
+    pub const MAX_KINDS: usize = 4;
+    pub const NONE: Self = Self([0; Self::MAX_KINDS]);
+
+    pub(crate) fn of(kind: DspKind, count: u64) -> Self {
+        let mut dsps = Self::NONE;
+        dsps.0[kind.0] = count;
+        dsps
+    }
+
+    pub fn total(self) -> u64 {
+        self.0.iter().sum()
+    }
+
+    pub(crate) fn count(self, kind: DspKind) -> u64 {
+        self.0[kind.0]
+    }
+
+    fn with(self, other: Self, join: impl Fn(u64, u64) -> u64) -> Self {
+        Self(std::array::from_fn(|kind| {
+            join(self.0[kind], other.0[kind])
+        }))
+    }
+
+    pub(crate) fn saturating_sub(self, other: Self) -> Self {
+        self.with(other, u64::saturating_sub)
+    }
+
+    /// The part of the blocks in `capacity` that these are, where the parts of the kinds
+    /// add up with `join`.
+    fn share(self, capacity: Self, join: impl Fn(f64, f64) -> f64) -> f64 {
+        let used = self
+            .0
+            .iter()
+            .zip(&capacity.0)
+            .filter(|(used, _)| **used > 0);
+        let shares = used.map(|(used, capacity)| *used as f64 / *capacity as f64);
+        shares.fold(0.0, join)
+    }
+}
+
+impl Add for Dsps {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        self.with(other, u64::add)
+    }
+}
+
+impl Mul<u64> for Dsps {
+    type Output = Self;
+
+    fn mul(self, count: u64) -> Self {
+        Self(self.0.map(|dsps| dsps * count))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub struct Picoseconds(pub u64);
@@ -48,7 +111,7 @@ macro_rules! quantity {
     )*};
 }
 
-quantity!(Sites Dsps Picoseconds);
+quantity!(Sites Picoseconds);
 
 /// An amount of each resource.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,7 +221,7 @@ impl Cost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capacity {
     sites: NonZeroU64,
-    dsps: NonZeroU64,
+    dsps: Dsps,
 }
 
 impl Picoseconds {
@@ -168,11 +231,11 @@ impl Picoseconds {
 }
 
 impl Capacity {
-    /// Returns `None` if the device lacks one of the resources.
+    /// Returns `None` if the device has no LUT sites.
     pub const fn new(sites: Sites, dsps: Dsps) -> Option<Self> {
-        match (NonZeroU64::new(sites.0), NonZeroU64::new(dsps.0)) {
-            (Some(sites), Some(dsps)) => Some(Self { sites, dsps }),
-            _ => None,
+        match NonZeroU64::new(sites.0) {
+            Some(sites) => Some(Self { sites, dsps }),
+            None => None,
         }
     }
 
@@ -181,48 +244,123 @@ impl Capacity {
     }
 
     pub fn dsps(self) -> Dsps {
-        Dsps(self.dsps.get())
+        self.dsps
     }
 
-    /// The share of the scarcer resource that `used` takes. More than 1 does not fit.
+    /// The share of the scarcest resource that `used` takes. More than 1 does not fit.
     pub fn utilisation(self, used: Resources) -> f64 {
         let sites = used.sites.0 as f64 / self.sites.get() as f64;
-        let dsps = used.dsps.0 as f64 / self.dsps.get() as f64;
-        sites.max(dsps)
+        sites.max(used.dsps.share(self.dsps, f64::max))
     }
 
     /// What `used` needs beyond the device. The DSPs come first, because the
     /// estimate of the LUT sites is less exact.
-    pub(crate) fn shortage(self, used: Resources) -> (Dsps, Sites) {
+    pub(crate) fn shortage(self, used: Resources) -> (u64, Sites) {
         (
-            used.dsps.saturating_sub(self.dsps()),
+            used.dsps.saturating_sub(self.dsps).total(),
             used.sites.saturating_sub(self.sites()),
         )
     }
 
+    /// The LUT sites that take the same share of the device as `dsps`.
+    pub(crate) fn sites_worth(self, dsps: Dsps) -> f64 {
+        dsps.share(self.dsps, f64::add) * self.sites.get() as f64
+    }
+
     /// The area as one number, where a DSP is worth its share of the LUT sites.
     pub fn area(self, cost: Cost) -> Sites {
-        cost.sites + Sites(cost.dsps.0 * self.sites.get() / self.dsps)
+        cost.sites + Sites(self.sites_worth(cost.dsps) as u64)
     }
 }
 
-/// The delays of single elements, each with the net in front of it.
+/// The delays of LUTs and registers, each with the net in front of it, and what one LUT
+/// takes in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Delays {
     pub register: Picoseconds,
     pub lut: Picoseconds,
-    /// A multiplication in one DSP, to its output or to the register behind it.
+    pub lut_inputs: f64,
+    /// The signals that the LUT of an adder takes in for one bit of an operand.
+    pub leaves_in_adder: f64,
+}
+
+/// The delays of a cell that multiplies, each with the net in front of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DspDelays {
+    /// To the output of the cell, or to the register behind the multiplier.
     pub multiply: Picoseconds,
     pub multiply_to_register: Picoseconds,
-    /// From the register behind the multiplier to the output of the DSP.
+    /// From the register behind the multiplier to the output of the cell.
     pub registered_product: Picoseconds,
-    /// One more DSP that adds its product to a sum.
+    /// From an addend to the output, if the cell has an adder.
     pub accumulate: Picoseconds,
-    /// One more DSP that computes a part of the same product.
+    /// One more cell that adds its product to that of the cell before it.
     pub cascade: Picoseconds,
-    /// How much two delays of one design have to differ, as a share, before the
-    /// slower one is slower after technology mapping too.
-    pub uncertainty: f64,
+}
+
+/// The index of a cell that multiplies in [`TargetCosts::dsps`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DspId(pub(crate) usize);
+
+/// The widest operands that a cell multiplies, by the signs of both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Widths(pub(crate) [[[u32; 2]; 2]; 2]);
+
+impl Widths {
+    pub(crate) fn widest(&self, [left, right]: [bool; 2]) -> [u32; 2] {
+        self.0[usize::from(left)][usize::from(right)]
+    }
+
+    /// The bits that unsigned operands leave free in the ports of the cell.
+    pub(crate) fn padding(&self, signs: [bool; 2]) -> [u32; 2] {
+        let (most, widest) = (self.widest([true; 2]), self.widest(signs));
+        [0, 1].map(|at| most[at].saturating_sub(widest[at]))
+    }
+}
+
+/// The laws and the costs of a described cell that multiplies.
+#[derive(Clone, Debug)]
+pub struct Dsp {
+    /// The name of the description, and the index of the shape in it.
+    pub(crate) cell: String,
+    pub(crate) shape: usize,
+    pub(crate) kind: DspKind,
+    pub(crate) area: f64,
+    pub(crate) minimum: Minimum,
+    pub(crate) widths: Widths,
+    /// The shifts to the right on the way from one cell to the next.
+    pub(crate) shifts: Vec<u32>,
+    /// The longest chain that wires connect, if there are any.
+    pub(crate) chain_length: Option<usize>,
+    pub(crate) adder: Option<DspAdder>,
+    pub(crate) delays: DspDelays,
+}
+
+/// The adder behind the multipliers of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DspAdder {
+    /// The width of the sums that the cell can give.
+    pub(crate) width: u32,
+    /// The products that one cell adds up.
+    pub(crate) products: usize,
+    /// Whether it can add a product from the register behind the multiplier.
+    pub(crate) adds_registered_products: bool,
+}
+
+/// A multiplier in DSPs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Multiplier {
+    pub cost: Cost,
+    /// The cell, if one computes the whole product.
+    pub only_cell: Option<DspId>,
+}
+
+/// What logic in front of an adder or a register chooses from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Choice {
+    TwoValues,
+    /// Zero and three values, as a digit of a multiplier does.
+    Digit,
 }
 
 /// The LUTs that one output can use, by the number of inputs. The largest of them
@@ -351,7 +489,7 @@ impl OperandLimit {
 
 /// How many low bits of a word hold its value. The bits above them are zero, or
 /// copies of the sign bit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Extent {
     pub width: u32,
     pub signed: bool,
@@ -413,32 +551,52 @@ impl Extent {
 pub trait TargetCosts: Send + Sync {
     fn capacity(&self) -> Capacity;
 
-    /// An adder or a subtractor of two operands. Each bit of one operand may be a
-    /// function of up to four signals at no extra cost.
     fn adder(&self, width: u32) -> Cost;
 
-    /// A choice between up to four values.
-    fn mux(&self, width: u32) -> Cost;
+    fn subtractor(&self, width: u32) -> Cost;
 
-    /// `count` choices between two values, as part of logic that shares LUTs. The
-    /// delay is that of one choice in a chain.
-    fn choices(&self, width: u32, count: u64) -> Cost;
+    /// An adder with a choice between values in front of one operand.
+    fn adder_of_choice(&self, width: u32, choice: Choice) -> Cost;
+
+    /// A choice between values.
+    fn mux(&self, width: u32, choice: Choice) -> Cost;
+
+    /// `count` choices between two values, as part of logic that shares LUTs.
+    fn choices(&self, width: u32, count: u64) -> Sites;
 
     /// `count` gates with two inputs for each bit, as part of logic that shares LUTs.
-    /// The delay is that of one gate in a chain.
-    fn gates(&self, width: u32, count: u64) -> Cost;
+    fn gates(&self, width: u32, count: u64) -> Sites;
 
     /// A memory without its address decoders.
-    fn memory(&self, depth: u64, width: u32) -> Cost;
+    fn memory(&self, depth: u64, width: u32, read: Read) -> Cost;
 
     /// An unsigned order comparison of two variables.
     fn comparison(&self, width: u32) -> Cost;
 
     fn comparison_with_constant(&self, width: u32) -> Cost;
 
+    /// The cells that multiply, without those that the device lacks.
+    fn dsps(&self) -> &[Dsp];
+
     /// A multiplier in DSPs that gives the low `width` bits of the product. Returns
     /// `None` where technology mapping uses no DSP for it.
-    fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Cost>;
+    fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Multiplier>;
 
     fn delays(&self) -> Delays;
+}
+
+/// When a memory gives the word at an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Read {
+    AfterAddress,
+    AfterClock,
+}
+
+impl Read {
+    pub(crate) fn with_latency(latency: u32) -> Self {
+        match latency {
+            0 => Self::AfterAddress,
+            _ => Self::AfterClock,
+        }
+    }
 }

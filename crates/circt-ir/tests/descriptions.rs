@@ -12,7 +12,7 @@ const MANIFEST: &str = "
     minimum = { operand = 2, result = 4 }
 ";
 
-const ONE_SHAPE: &str = "shapes = [{ area = 1 }]\n";
+const ONE_SHAPE: &str = "shapes = [{ area = 1, bel = \"CELL\" }]\n";
 
 const PRODUCT: &str = "hw.module @product(in %a : i8, in %b : i8, out y : i8) {
     %0 = comb.mul %a, %b : i8
@@ -36,9 +36,14 @@ fn usable_manifest() -> String {
     format!("{MANIFEST}{ONE_SHAPE}")
 }
 
-/// Maps a product to a cell with these files, and returns the error.
+/// Reads a cell with these files, and returns the error.
 fn error_of(manifest: &str, cell: &str, map: &str) -> String {
-    error_of_cell(manifest, cell, map, PRODUCT, "map-cells")
+    error_in("map-arithmetic", manifest, cell, map)
+}
+
+/// Runs the passes on a product with a technology of these files, and returns the error.
+fn error_in(pipeline: &str, manifest: &str, cell: &str, map: &str) -> String {
+    error_of_cell(manifest, cell, map, PRODUCT, pipeline)
 }
 
 #[rstest]
@@ -146,13 +151,13 @@ fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &
     "`START`, `WIDTH` changes more than the start of registers, list its values"
 )]
 #[case::one(
-    "shapes = [{ area = 1, parameters = { WIDTH = 8 } }]",
+    "shapes = [{ area = 1, bel = \"CELL\", parameters = { WIDTH = 8 } }]",
     "The cell is usable."
 )]
 #[case::two(
     "shapes = [
-        { area = 1, parameters = { WIDTH = 8 } },
-        { area = 2, parameters = { WIDTH = 9 } },
+        { area = 1, bel = \"CELL\", parameters = { WIDTH = 8 } },
+        { area = 2, bel = \"CELL\", parameters = { WIDTH = 9 } },
     ]",
     "The cell is usable."
 )]
@@ -170,12 +175,14 @@ fn the_manifest_lists_the_shapes_of_a_cell(#[case] entry: &str, #[case] expected
     assert!(error.contains(expected), "{error}");
 }
 
-#[test]
+#[rstest]
+#[case::minimum("minimum = { operand = 2, result = 4 }", "has no `minimum` for it")]
+#[case::bel(", bel = \"CELL\"", "a shape in the manifest has no `bel`")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn a_cell_that_multiplies_without_a_minimum_is_an_error() {
-    let manifest = usable_manifest().replace("minimum = { operand = 2, result = 4 }", "");
+fn a_cell_that_multiplies_needs_these_entries(#[case] entry: &str, #[case] expected: &str) {
+    let manifest = usable_manifest().replace(entry, "");
     let error = error_of(&manifest, CELL, MAP);
-    assert!(error.contains("has no `minimum` for it"), "{error}");
+    assert!(error.contains(expected), "{error}");
 }
 
 #[rstest]
@@ -208,6 +215,6 @@ fn a_cell_without_a_product_is_an_error(
     #[case] expected: &str,
 ) {
     let module = |text: &str| format!("module \\$cell {text} endmodule");
-    let error = error_of(&usable_manifest(), &module(cell), &module(map));
+    let error = error_in("map-cells", &usable_manifest(), &module(cell), &module(map));
     assert!(error.contains(expected), "{error}");
 }

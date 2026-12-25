@@ -1,7 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::iter;
 
-use super::arrival::{Arrival, Place, ProductDelays, Terms};
+use super::arrival::{Accumulator, Arrival, Place, ProductDelays, Terms};
 use super::graph::{multiplications, Function, Graph, Node, NodeId, Signal};
 use super::paths::Paths;
 use crate::accumulation::held_product;
@@ -9,7 +10,7 @@ use crate::ffi::Api;
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
-use crate::target::{Picoseconds, TargetCosts};
+use crate::target::{Dsp, Picoseconds, TargetCosts};
 use crate::view::{HwModule, OpKind, Predicate};
 use crate::word::Word;
 
@@ -119,24 +120,27 @@ impl<'c, 'm> Slack<'c, 'm> {
         delays.sum(terms, self.graph.costs.adder(width).delay)
     }
 
-    /// The sum of `addends` and `products` if DSPs add the products one after the other.
-    /// Each product comes with the number of DSPs that compute its parts.
+    /// The sum of `addends` and `products` if cells of the kind `dsp` add the products one
+    /// after the other. Each product comes with the number of cells that compute its parts.
     pub(crate) fn cascaded(
         &self,
+        dsp: &Dsp,
         width: u32,
         addends: &[Value<'m>],
         products: &[(Value<'m>, usize)],
     ) -> Arrival {
         let delays = &self.graph.delays;
+        let accumulator = Accumulator::of(dsp).expect("the cells add up the products");
         let settled = |arrival| delays.settled([arrival].into_iter()).total();
         let words: Vec<_> = addends
             .iter()
             .map(|addend| Addend::word(self.arrival(*addend)))
             .collect();
         let mut sum = (!words.is_empty()).then(|| settled(self.sum(width, &words)));
-        for (product, dsps) in products {
-            let parts = delays.cascade * (*dsps as u64 - 1);
-            let before = sum.map(|sum| sum + delays.accumulate + parts);
+        let links = iter::once(accumulator.addend).chain(iter::repeat(accumulator.cascade));
+        for ((product, dsps), link) in products.iter().zip(links) {
+            let parts = accumulator.cascade * (*dsps as u64 - 1);
+            let before = sum.map(|sum| sum + link + parts);
             let product = settled(self.arrival(*product));
             sum = Some(before.unwrap_or_default().max(product));
         }
@@ -162,12 +166,13 @@ impl<'c, 'm> Slack<'c, 'm> {
     fn fastest_product(&self, product: ProductDelays, inputs: &[Arrival]) -> Addend {
         let delays = &self.graph.delays;
         let in_dsps = delays.is_faster_in_dsps(product);
+        let cell = product.in_dsps.filter(|_| in_dsps);
+        let cell = cell.and_then(|in_dsps| in_dsps.only_cell);
+        let dsp = cell.map(|cell| &self.graph.costs.dsps()[cell.0]);
+        let accumulator = dsp.and_then(Accumulator::of);
         Addend {
             arrival: delays.product(inputs.iter().copied(), product, in_dsps),
-            place: match in_dsps && product.dsps == 1 {
-                true => Place::Dsp,
-                false => Place::Word,
-            },
+            place: accumulator.map_or(Place::Word, Place::Dsp),
         }
     }
 

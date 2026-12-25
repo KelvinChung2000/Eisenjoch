@@ -7,10 +7,11 @@
 // CHECK-NEXT: [[D:%.+]] = comb.extract [[WIDE]] from 0 : (i9) -> i8
 // CHECK-NEXT: [[BORROW:%.+]] = comb.extract [[WIDE]] from 8 : (i9) -> i1
 // CHECK-NEXT: hw.output [[D]], [[BORROW]]
-hw.module @below(in %a : i8, in %b : i8, out y : i8, out z : i1) {
+hw.module @below(in %a : i8, in %b : i8, out y : i8, out z : i1, out slow : i8) {
+  %slow = comb.mul %a, %b : i8
   %0 = comb.sub %a, %b : i8
   %1 = comb.icmp ult %a, %b : i8
-  hw.output %0, %1 : i8, i1
+  hw.output %0, %1, %slow : i8, i1, i8
 }
 
 // CHECK-LABEL: hw.module @below_swapped(
@@ -20,10 +21,11 @@ hw.module @below(in %a : i8, in %b : i8, out y : i8, out z : i1) {
 // CHECK-NEXT: [[D:%.+]] = comb.extract [[WIDE]] from 0 : (i9) -> i8
 // CHECK-NEXT: [[BORROW:%.+]] = comb.extract [[WIDE]] from 8 : (i9) -> i1
 // CHECK-NEXT: hw.output [[D]], [[BORROW]]
-hw.module @below_swapped(in %a : i8, in %b : i8, out y : i8, out z : i1) {
+hw.module @below_swapped(in %a : i8, in %b : i8, out y : i8, out z : i1, out slow : i8) {
+  %slow = comb.mul %a, %b : i8
   %0 = comb.sub %a, %b : i8
   %1 = comb.icmp ugt %b, %a : i8
-  hw.output %0, %1 : i8, i1
+  hw.output %0, %1, %slow : i8, i1, i8
 }
 
 // CHECK-LABEL: hw.module @not_below(
@@ -34,10 +36,11 @@ hw.module @below_swapped(in %a : i8, in %b : i8, out y : i8, out z : i1) {
 // CHECK-NEXT: [[BORROW:%.+]] = comb.extract [[WIDE]] from 8 : (i9) -> i1
 // CHECK:      [[NO_BORROW:%.+]] = comb.xor [[BORROW]], %true : i1
 // CHECK-NEXT: hw.output [[D]], [[NO_BORROW]]
-hw.module @not_below(in %a : i8, in %b : i8, out y : i8, out z : i1) {
+hw.module @not_below(in %a : i8, in %b : i8, out y : i8, out z : i1, out slow : i8) {
+  %slow = comb.mul %a, %b : i8
   %0 = comb.sub %a, %b : i8
   %1 = comb.icmp uge %a, %b : i8
-  hw.output %0, %1 : i8, i1
+  hw.output %0, %1, %slow : i8, i1, i8
 }
 
 // CHECK-LABEL: hw.module @above(

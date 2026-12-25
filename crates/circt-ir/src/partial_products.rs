@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use crate::operation::Value;
 use crate::rewrite::Rewriter;
-use crate::target::{Cost, Extent, Picoseconds, Sites, TargetCosts};
+use crate::target::{Choice, Cost, Extent, Picoseconds, Sites, TargetCosts};
 
 /// The adders that multiply two variables.
 ///
@@ -19,6 +19,14 @@ pub(crate) struct PartialProducts {
 }
 
 const DIGIT: u32 = 2;
+
+/// The multiples of the multiplicand that a digit selects from.
+fn digit_choice(digit: &Range<u32>) -> Choice {
+    match digit.len() {
+        1 => Choice::TwoValues,
+        _ => Choice::Digit,
+    }
+}
 
 /// A partial product without the bits below its weight. `carry` still has to be added to it.
 struct Partial<'m> {
@@ -83,16 +91,23 @@ impl PartialProducts {
 
     fn cost_of(&self, costs: &dyn TargetCosts, bits: Range<u32>) -> Cost {
         let Some((low, high)) = self.split(&bits) else {
-            return costs.mux(self.extent(&bits).width);
+            return costs.mux(self.extent(&bits).width, digit_choice(&bits));
         };
         let shift = high.start - low.start;
         let carry = u32::from(self.pending_carry(&high));
-        let adder = costs.adder(self.extent(&bits).width - shift + carry);
-        let addends = match self.split(&high) {
-            Some(_) => self.cost_of(costs, low).beside(self.cost_of(costs, high)),
-            None => self.cost_of(costs, low),
-        };
-        addends.before(adder)
+        let width = self.extent(&bits).width - shift + carry;
+        let low = self.cost_of(costs, low);
+        if self.split(&high).is_some() {
+            let addends = low.beside(self.cost_of(costs, high));
+            return addends.before(costs.adder(width));
+        }
+        let of_digit = costs.adder_of_choice(width, digit_choice(&high));
+        let of_low = low.delay.before(costs.adder(width).delay);
+        Cost {
+            sites: low.sites + of_digit.sites,
+            dsps: low.dsps,
+            delay: of_low.beside(of_digit.delay),
+        }
     }
 
     /// The width of 3 times the multiplicand, if a digit selects it.

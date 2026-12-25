@@ -1,7 +1,7 @@
 mod build;
 mod multiplier;
 mod plan;
-mod split;
+pub(crate) mod split;
 
 use std::sync::Arc;
 
@@ -10,14 +10,15 @@ use super::match_cells::{self, Matcher, Pattern};
 use super::pins::Muxes;
 use crate::cell::Declarations;
 use crate::description::operator::Operator;
+use crate::description::DescriptionError;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_greedily, rewrite_module, Rewriter};
-use crate::target::TargetCosts;
+use crate::target::{Dsp, TargetCosts};
 use crate::technology::Technology;
 use crate::timing::Slack;
 use crate::view::{Design, HwModule, OpKind};
 use build::Builder;
-use multiplier::Multiplier;
+use multiplier::{dsp_of, Adder};
 use plan::Plan;
 
 /// Makes generic cells of the technology for the products that are worth one, and takes
@@ -55,13 +56,23 @@ impl Pass for MapCells {
         let api = first.operation().api;
         let descriptions = self.technology.descriptions.read(api, &self.costs);
         let descriptions = descriptions.map_err(crate::Error::from)?;
-        let mut patterns = Pattern::all(&descriptions);
-        patterns.retain(|pattern| pattern.operator() == Some(Operator::Mul));
-        if patterns.is_empty() {
+        let mut all = Pattern::all(&descriptions);
+        all.retain(|pattern| pattern.operator() == Some(Operator::Mul));
+        if all.is_empty() {
             return Err(PassFailure::NoMultiplier {
                 module: first.name().to_owned(),
             });
         }
+        let patterns = costs.dsps().iter().map(|dsp| {
+            let place = all.iter().position(|pattern| {
+                pattern.description.name == dsp.cell && pattern.shape == dsp.shape
+            });
+            let place = place.ok_or_else(|| PassFailure::ForeignCosts {
+                cell: dsp.cell.clone(),
+            });
+            place.map(|place| all.swap_remove(place))
+        });
+        let patterns = patterns.collect::<Result<Vec<_>, _>>()?;
         let mut declarations = Declarations::of(&design);
         for module in modules {
             rewrite_greedily(module, &[&SplitProduct { costs }])?;
@@ -73,6 +84,23 @@ impl Pass for MapCells {
     }
 }
 
+/// The laws of the cells of `technology` that multiply. The Verilog text of `module` does
+/// not matter.
+pub(crate) fn laws_of_dsps(
+    technology: &Technology,
+    costs: &Arc<dyn TargetCosts>,
+    module: HwModule<'_>,
+) -> Result<Vec<Dsp>, DescriptionError> {
+    let api = module.operation().api;
+    let descriptions = technology.descriptions.read(api, costs)?;
+    let design = match_cells::Design::new(api, Muxes::of(module));
+    let patterns = Pattern::all(&descriptions).into_iter();
+    let patterns = patterns.filter(|pattern| pattern.operator() == Some(Operator::Mul));
+    Ok(patterns
+        .map(|pattern| dsp_of(&pattern, &design, technology))
+        .collect())
+}
+
 fn map_module<'m>(
     module: HwModule<'m>,
     patterns: &[Pattern<'_>],
@@ -82,10 +110,8 @@ fn map_module<'m>(
 ) {
     let api = rewriter.api();
     let design = match_cells::Design::new(api, Muxes::of(module));
-    let cells = patterns.iter();
-    let cells = cells.map(|pattern| Multiplier::of(pattern, &design));
-    let cells: Vec<_> = cells.collect();
-    let mut plan = Plan::new(&cells, patterns, costs, Slack::of(costs, module), design);
+    let adders: Vec<_> = patterns.iter().map(Adder::of).collect();
+    let mut plan = Plan::new(&adders, patterns, costs, Slack::of(costs, module), design);
     let body: Vec<_> = module.operation().body().collect();
     for operation in &body {
         if OpKind::read(*operation) == Some(OpKind::Mul) {

@@ -12,3 +12,5 @@ module MAC27 #(parameter SOURCE = 0) (
 	output signed [47:0] P, PCOUT
 );
 endmodule
+(* blackbox *) module \$__ICE40_CARRY_WRAPPER #(parameter LUT = 0, I3_IS_CI = 0) (output CO, O, input A, B, CI, I0, I3); endmodule
+(* blackbox *) module SB_DFF (output Q, input C, D); endmodule

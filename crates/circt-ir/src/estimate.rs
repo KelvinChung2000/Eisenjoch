@@ -3,7 +3,7 @@ use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
-use crate::target::{Resources, Sites, TargetCosts};
+use crate::target::{DspId, Dsps, Read, Resources, Sites, TargetCosts};
 use crate::view::{HwModule, OpKind, Type};
 use crate::word::Word;
 
@@ -15,8 +15,8 @@ pub(crate) fn resources(costs: &dyn TargetCosts, module: HwModule<'_>) -> Resour
         .body()
         .filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul))
         .map(|operation| {
-            let multiplier = multiplier(costs, operation);
-            ((operation, multiplier.dsps), multiplier)
+            let (multiplier, only_cell) = multiplier(costs, operation);
+            ((operation, only_cell), multiplier)
         })
         .unzip();
     let absorbed = absorbed_adders(costs, &products).into_iter().sum();
@@ -36,24 +36,29 @@ pub(crate) fn logic_sites(costs: &dyn TargetCosts, module: HwModule<'_>) -> Site
         .sum()
 }
 
-fn multiplier(costs: &dyn TargetCosts, operation: Operation<'_>) -> Resources {
+/// The resources of a multiplication, and its cell if one computes all of it.
+fn multiplier(costs: &dyn TargetCosts, operation: Operation<'_>) -> (Resources, Option<DspId>) {
     let api = operation.api;
     let operands = operation.operands();
     let width = operands[0].width(api);
     let mut partial = extent(api, operands[0]);
     let mut total = Resources::default();
+    let mut only_cell = None;
     for operand in &operands[1..] {
         let Some(factor) = Factor::of(api, Word::whole(api, *operand)) else {
-            return Resources::default();
+            return (Resources::default(), None);
         };
         let product = Product::new(partial, factor, width);
-        let cost = product
-            .in_dsps(costs)
-            .unwrap_or_else(|| product.in_luts(costs));
+        let in_dsps = product.in_dsps(costs);
+        only_cell = in_dsps
+            .and_then(|multiplier| multiplier.only_cell)
+            .filter(|_| total.dsps == Dsps::NONE);
+        let cost = in_dsps.map(|multiplier| multiplier.cost);
+        let cost = cost.unwrap_or_else(|| product.in_luts(costs));
         total = total + cost.resources();
         partial = product.extent();
     }
-    total
+    (total, only_cell)
 }
 
 fn logic(costs: &dyn TargetCosts, operation: Operation<'_>, kind: &OpKind<'_>) -> Sites {
@@ -65,24 +70,28 @@ fn logic(costs: &dyn TargetCosts, operation: Operation<'_>, kind: &OpKind<'_>) -
     let widest = widths.max().unwrap_or(0);
     let result = || bits(api, operation.results()[0]);
     match kind {
-        OpKind::Add | OpKind::Sub => costs.adder(result()).sites * (operands.len() as u64 - 1),
+        OpKind::Add => costs.adder(result()).sites * (operands.len() as u64 - 1),
+        OpKind::Sub => costs.subtractor(result()).sites,
         OpKind::ICmp(_) if variables < 2 => costs.comparison_with_constant(widest).sites,
         OpKind::ICmp(_) => costs.comparison(widest).sites,
         OpKind::Mux if register_absorbs(operation) => Sites(0),
-        OpKind::Mux => costs.choices(result(), 1).sites,
-        OpKind::ArrayGet => costs.choices(result(), choices(api, operands[0]) - 1).sites,
+        OpKind::Mux => costs.choices(result(), 1),
+        OpKind::ArrayGet => costs.choices(result(), choices(api, operands[0]) - 1),
         OpKind::And | OpKind::Or | OpKind::Xor => {
-            costs.gates(result(), variables.saturating_sub(1)).sites
+            costs.gates(result(), variables.saturating_sub(1))
         }
-        OpKind::Parity => costs.gates(1, widest.into()).sites,
+        OpKind::Parity => costs.gates(1, widest.into()),
         OpKind::Shl | OpKind::ShrU | OpKind::ShrS if !is_constant(&operands[1]) => {
             let stages = result().next_power_of_two().trailing_zeros();
-            costs.choices(result(), stages.into()).sites
+            costs.choices(result(), stages.into())
         }
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
-            costs.adder(result()).sites * u64::from(result())
+            costs.subtractor(result()).sites * u64::from(result())
         }
-        OpKind::Memory(memory) => costs.memory(memory.depth, memory.width).sites,
+        OpKind::Memory(memory) => {
+            let read = Read::with_latency(memory.read_latency);
+            costs.memory(memory.depth, memory.width, read).sites
+        }
         _ => Sites(0),
     }
 }

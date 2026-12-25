@@ -119,7 +119,7 @@ impl TimedPattern for MirroredDifference<'_> {
             && borrow_comparisons(mirror).is_empty();
         let width = left.width(api);
         let zero_test = self.costs.comparison_with_constant(width);
-        if mirror_dies_instead || zero_test.sites >= self.costs.adder(width).sites {
+        if mirror_dies_instead || zero_test.sites >= self.costs.subtractor(width).sites {
             return None;
         }
 
@@ -278,8 +278,9 @@ impl TimedPattern for BorrowComparison<'_> {
             true => self.costs.comparison_with_constant(width).sites,
             false => Sites(0),
         };
-        let before = self.costs.adder(width).sites + comparator.sites * comparisons.len() as u64;
-        if self.costs.adder(width + 1).sites + zero_test >= before {
+        let before =
+            self.costs.subtractor(width).sites + comparator.sites * comparisons.len() as u64;
+        if self.costs.subtractor(width + 1).sites + zero_test >= before {
             return None;
         }
 

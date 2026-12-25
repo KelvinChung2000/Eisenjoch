@@ -1,0 +1,94 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+
+use super::TechnologyError;
+use crate::target::{Capacity, DspKind, Dsps, Sites};
+
+/// The BELs that hold the LUTs of a device.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LutSites {
+    bel: String,
+    /// The number of BELs in one site. The parts of a fracturable LUT share a site.
+    bels_for_each_site: u64,
+}
+
+/// The BELs that a pass counts on a device, and the devices that the manifest names.
+#[derive(Debug)]
+pub(super) struct Devices {
+    lut_sites: Option<LutSites>,
+    /// The BEL of each kind of DSP.
+    dsps: Vec<String>,
+    named: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+impl Devices {
+    pub(super) fn new(
+        lut_sites: Option<LutSites>,
+        dsps: BTreeSet<String>,
+        named: BTreeMap<String, BTreeMap<String, u64>>,
+    ) -> Result<Self, TechnologyError> {
+        if dsps.len() > Dsps::MAX_KINDS {
+            return Err(TechnologyError::DspKinds(dsps.len()));
+        }
+        if let Some(LutSites {
+            bel,
+            bels_for_each_site: 0,
+        }) = &lut_sites
+        {
+            return Err(TechnologyError::EmptySite { bel: bel.clone() });
+        }
+        let mut counts = named.iter().flat_map(|(device, counts)| {
+            let bels = counts.keys();
+            bels.map(move |bel| (device, bel))
+        });
+        let is_unknown = |bel: &String| {
+            !dsps.contains(bel) && lut_sites.as_ref().is_none_or(|sites| sites.bel != *bel)
+        };
+        if let Some((device, bel)) = counts.find(|(_, bel)| is_unknown(bel)) {
+            return Err(TechnologyError::UnknownBel {
+                device: device.clone(),
+                bel: bel.clone(),
+            });
+        }
+        Ok(Self {
+            lut_sites,
+            dsps: dsps.into_iter().collect(),
+            named,
+        })
+    }
+
+    pub(super) fn named(&self, name: &str) -> Result<Capacity, TechnologyError> {
+        let counts = self.named.get(name);
+        let counts = counts.ok_or_else(|| TechnologyError::UnknownDevice {
+            name: name.to_owned(),
+            known: self.named.keys().cloned().collect::<Vec<_>>().join(", "),
+        })?;
+        self.capacity(counts.iter().map(|(bel, count)| (bel.as_str(), *count)))
+    }
+
+    pub(super) fn capacity<'t>(
+        &self,
+        bels: impl IntoIterator<Item = (&'t str, u64)>,
+    ) -> Result<Capacity, TechnologyError> {
+        let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
+        let mut luts = 0;
+        let mut dsps = Dsps::NONE;
+        for (bel, count) in bels {
+            if bel == sites.bel {
+                luts += count;
+            } else if let Some(kind) = self.kind(bel) {
+                dsps = dsps + Dsps::of(kind, count);
+            }
+        }
+        let capacity = Capacity::new(Sites(luts / sites.bels_for_each_site), dsps);
+        capacity.ok_or_else(|| TechnologyError::NoLutBel {
+            bel: sites.bel.clone(),
+        })
+    }
+
+    pub(super) fn kind(&self, bel: &str) -> Option<DspKind> {
+        self.dsps.iter().position(|dsp| dsp == bel).map(DspKind)
+    }
+}

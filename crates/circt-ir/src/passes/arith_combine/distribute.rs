@@ -101,8 +101,11 @@ impl FactorProducts<'_> {
         let cofactors = cofactor_extents(root, pair);
         let products = cofactors.map(|cofactor| Product::new(cofactor, factor.clone(), width));
         let sum = |extents| {
-            self.costs
-                .adder(sum_extent(terms, pair, extents, width).width)
+            let width = sum_extent(terms, pair, extents, width).width;
+            match OpKind::read(root) {
+                Some(OpKind::Sub) => self.costs.subtractor(width),
+                _ => self.costs.adder(width),
+            }
         };
         let before = sum(products.each_ref().map(Product::extent)).sites
             + products
@@ -116,7 +119,7 @@ impl FactorProducts<'_> {
     fn cost(&self, product: &Product) -> Cost {
         let forms = [
             Some(product.in_luts(self.costs)),
-            product.in_dsps(self.costs),
+            product.in_dsps(self.costs).map(|dsps| dsps.cost),
         ];
         let forms = forms.into_iter().flatten();
         forms

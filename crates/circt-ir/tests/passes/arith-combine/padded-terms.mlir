@@ -115,8 +115,11 @@ hw.module @unsigned_product_under_sign_extension_stays(in %a : i4, in %b : i4, i
 // CHECK-NEXT: [[N:%.+]] = comb.concat %c0_i10, %n : i10, i2
 // CHECK-NEXT: [[SHIFTED:%.+]] = comb.shl [[SUM]], [[N]] : i12
 // CHECK-NEXT: hw.output [[SHIFTED]]
-hw.module @padded_shifts(in %a : i4, in %b : i4, in %n : i2, out y : i12) {
+hw.module @padded_shifts(in %a : i4, in %b : i4, in %n : i2, out y : i12, out slow : i12) {
   %c0_i4 = hw.constant 0 : i4
+  %c0_i8 = hw.constant 0 : i8
+  %wide = comb.concat %c0_i8, %a : i8, i4
+  %slow = comb.mul %wide, %wide : i12
   %c0_i6 = hw.constant 0 : i6
   %0 = comb.concat %c0_i4, %a : i4, i4
   %1 = comb.concat %c0_i4, %b : i4, i4
@@ -126,7 +129,7 @@ hw.module @padded_shifts(in %a : i4, in %b : i4, in %n : i2, out y : i12) {
   %5 = comb.concat %c0_i4, %3 : i4, i8
   %6 = comb.concat %c0_i4, %4 : i4, i8
   %7 = comb.add %5, %6 : i12
-  hw.output %7 : i12
+  hw.output %7, %slow : i12, i12
 }
 
 // CHECK-LABEL: hw.module @padded_terms_cancel(

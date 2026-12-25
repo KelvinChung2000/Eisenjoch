@@ -2,8 +2,8 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use circt_ir::{Context, Error, NoSingleTop, MAPPING_PIPELINE};
-use common::{circt, technology_in, xc7a100t};
+use circt_ir::{Error, NoSingleTop, MAPPING_PIPELINE};
+use common::context_in;
 use himbaechel_db::common::IdStringPool;
 use himbaechel_db::frontend::parse_json;
 use himbaechel_db::netlist::{CellInfo, Design, PortType, Property};
@@ -21,7 +21,7 @@ hw.module @counter(in %clk : i1, in %step : i1, in %load : i2, out count : i2, o
 }"#;
 
 fn netlist(technology: &str, pipeline: &str, text: &str) -> Result<String, Error> {
-    let context = Context::new(circt(), xc7a100t()).with_technology(technology_in(technology));
+    let context = context_in(technology);
     let mut module = context.parse(text)?;
     module.run_passes(pipeline)?;
     module.export_json()
@@ -152,12 +152,12 @@ fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {
     None
 )]
 #[case::product_for_luts("%r = comb.mul %a, %b : i8", None)]
-#[case::product_for_a_block(
+#[case::product_too_wide_for_a_lut(
     "%x = comb.concat %a, %b : i8, i8
     %y = comb.concat %b, %a : i8, i8
     %product = comb.mul %x, %y : i16
     %r = comb.extract %product from 8 : (i16) -> i8",
-    Some("Module `top` has a product, and the technology describes no cell that multiplies. Add one to `[descriptions]`")
+    None
 )]
 #[case::memory(
     "%m = seq.firmem 0, 1, undefined, undefined : <256 x 8>
@@ -168,7 +168,7 @@ fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {
     )
 )]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn a_technology_with_logic_only_refuses_what_needs_a_block(
+fn a_technology_with_logic_only_refuses_what_logic_cannot_hold(
     #[case] body: &str,
     #[case] expected: Option<&str>,
 ) {

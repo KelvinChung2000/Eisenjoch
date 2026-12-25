@@ -10,6 +10,57 @@ luts = [
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
+[lut_sites]
+bel = "LOGIC_CELL"
+bels_for_each_site = 1
+
+[devices.test]
+LOGIC_CELL = 10000
+TWO_PRODUCTS = 100
+
+[descriptions.adder]
+shapes = [{ area = 1 }]
+chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
+
+[descriptions.flip_flop]
+shapes = [{ area = 1 }]
+
 [descriptions.sum_of_products]
-shapes = [{ area = 100 }]
+shapes = [{ area = 100, bel = "TWO_PRODUCTS" }]
 minimum = { operand = 3, result = 6 }
+
+[timing]
+net = 0
+
+[timing.cells."$__ICE40_CARRY_WRAPPER"]
+source = "Numbers for the tests"
+dedicated = ["CI"]
+paths = { A = { O = 480, CO = 400 }, B = { O = 480, CO = 400 }, CI = { O = 350, CO = 100 } }
+
+[timing.cells.SB_DFF]
+source = "Numbers for the tests"
+clock_to = { Q = 300 }
+setup = { D = 100 }
+
+[timing.cells.TWO_PRODUCTS]
+source = "Numbers for the tests"
+
+[[timing.cells.TWO_PRODUCTS.cases]]
+when = { IN_STAGE = [0], OUT_STAGE = [0] }
+paths = { A0 = { P = 3000 }, B0 = { P = 3000 }, A1 = { P = 3000 }, B1 = { P = 3000 }, C = { P = 1500 } }
+
+[[timing.cells.TWO_PRODUCTS.cases]]
+when = { IN_STAGE = [0], OUT_STAGE = [1] }
+setup = { A0 = 2700, B0 = 2700, A1 = 2700, B1 = 2700, C = 1200 }
+
+[[timing.cells.TWO_PRODUCTS.cases]]
+when = { IN_STAGE = [1] }
+setup = { A0 = 200, B0 = 200, A1 = 200, B1 = 200, C = 200 }
+
+[[timing.cells.TWO_PRODUCTS.cases]]
+when = { IN_STAGE = [1], OUT_STAGE = [0] }
+clock_to = { P = 3200 }
+
+[[timing.cells.TWO_PRODUCTS.cases]]
+when = { OUT_STAGE = [1] }
+clock_to = { P = 400 }

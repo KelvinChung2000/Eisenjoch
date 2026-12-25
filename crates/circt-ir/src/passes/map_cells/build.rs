@@ -9,7 +9,7 @@ use crate::operation::{Operation, Value};
 use crate::polarity::Polarity;
 use crate::product::Multiplication;
 use crate::rewrite::Rewriter;
-use crate::target::{Extent, TargetCosts};
+use crate::target::{DspId, Extent, TargetCosts};
 use crate::view::{HwModule, ResetKind};
 use crate::wiring::Bit;
 
@@ -24,7 +24,7 @@ pub(super) struct Anchor<'m> {
 /// A product that a cell computes, with the registers behind it.
 #[derive(Clone)]
 struct Made<'m> {
-    cell: PatternId,
+    cell: DspId,
     product: Operation<'m>,
     held: Term<'m>,
     name: String,
@@ -44,7 +44,7 @@ pub(super) struct Builder<'a, 'm> {
 impl<'m> Made<'m> {
     fn anchor(&self, sum: Option<Operation<'m>>) -> Anchor<'m> {
         Anchor {
-            cell: self.cell,
+            cell: PatternId(self.cell.0),
             product: self.product,
             sum,
             name: self.name.clone(),

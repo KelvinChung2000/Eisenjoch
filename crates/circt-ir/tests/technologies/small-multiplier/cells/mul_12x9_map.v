@@ -7,9 +7,8 @@ module \$mul_12x9 #(
 	input EN_OUT,
 	output [20:0] Y
 );
-	wire signed [20:0] product = $signed({A_SIGNED & A[11], A}) * $signed({B_SIGNED & B[8], B});
-	reg [20:0] held = 0;
-	always @(posedge CLK)
-		if (EN_OUT) held <= product;
-	assign Y = OUTPUT_REGS ? held : product;
+	MUL_12X9 #(.HOLDS(OUTPUT_REGS)) _TECHMAP_REPLACE_ (
+		.CK(CLK), .CE(EN_OUT),
+		.A({A_SIGNED & A[11], A}), .B({B_SIGNED & B[8], B}), .P(Y)
+	);
 endmodule

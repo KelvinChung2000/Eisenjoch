@@ -153,12 +153,16 @@ impl Source {
             if multiplies && self.entry.minimum.is_none() {
                 return Err(Complaint::NoMinimum);
             }
+            if multiplies && entry.bel.is_none() {
+                return Err(Complaint::NoBel);
+            }
             for (start, copies) in varied.into_iter().enumerate() {
                 let width = find_start(&mut datapath, start, starts[start], copies)?;
                 widths[start] = width.max(widths[start]);
             }
             read_shapes.push(Shape {
                 area: entry.area,
+                bel: entry.bel.clone(),
                 parameters: entry.parameters.clone().into_iter().collect(),
                 datapath,
             });

@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use super::arrival::{lut_levels, Arrival, Place, ProductDelays, Terms};
+use super::arrival::{Accumulator, Arrival, Place, ProductDelays, Terms};
 use crate::accumulation::{held_product, Accumulation};
 use crate::estimate::{bits, Loaded};
 use crate::ffi::{Api, MlirOperation};
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
-use crate::target::{Delay, Delays, Picoseconds, TargetCosts};
+use crate::target::{Delay, Delays, Dsp, Picoseconds, Read, TargetCosts};
 use crate::view::{HwModule, MemoryRead, MemoryReadWrite, OpKind, Predicate};
 
 /// The index of a node in its graph.
@@ -65,7 +65,8 @@ pub(super) enum Function {
 pub(super) enum Role {
     Word,
     Carry,
-    Product(ProductId),
+    /// Has the adder behind the product if its DSP takes that in.
+    Product(ProductId, Option<Accumulator>),
     PartialSum,
 }
 
@@ -282,7 +283,9 @@ impl<'c, 'm> Graph<'c, 'm> {
                 let Some(OpKind::Memory(memory)) = memory else {
                     unreachable!("a verified port has a memory")
                 };
-                let delay = self.costs.memory(memory.depth, memory.width).delay.total();
+                let read = Read::with_latency(memory.read_latency);
+                let cost = self.costs.memory(memory.depth, memory.width, read);
+                let delay = cost.delay.total();
                 if memory.read_latency > 0 {
                     return start(delay);
                 }
@@ -297,7 +300,11 @@ impl<'c, 'm> Graph<'c, 'm> {
             OpKind::Add | OpKind::Sub => {
                 let terms = variables.iter().map(|operand| self.term(*operand));
                 let (terms, roles) = terms.unzip();
-                let adder = self.costs.adder(bits(api, value)).delay;
+                let width = bits(api, value);
+                let adder = match kind {
+                    OpKind::Sub => self.costs.subtractor(width).delay,
+                    _ => self.costs.adder(width).delay,
+                };
                 return (Function::Sum { roles, adder }, terms);
             }
             OpKind::And
@@ -314,16 +321,16 @@ impl<'c, 'm> Graph<'c, 'm> {
                 let highest_bit = low_bit + value.width(api);
                 Function::Extract(f64::from(low_bit) / source..f64::from(highest_bit) / source)
             }
-            OpKind::Parity => levels(lut_levels(widest())),
+            OpKind::Parity => levels(delays.lut_levels(widest())),
             OpKind::ArrayGet => {
                 let index = operation.operands()[1].width(api);
-                levels(u64::from(index).div_ceil(2))
+                levels(delays.select_levels(index))
             }
             OpKind::Shl | OpKind::ShrU | OpKind::ShrS if variables.len() > 1 => {
                 Function::Block(self.shift(bits(api, value)))
             }
             OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
-                let row = self.costs.adder(bits(api, value)).delay.total();
+                let row = self.costs.subtractor(bits(api, value)).delay.total();
                 Function::Block(row * u64::from(bits(api, value)))
             }
             _ => Function::Wires,
@@ -338,16 +345,18 @@ impl<'c, 'm> Graph<'c, 'm> {
         variables: usize,
     ) -> Picoseconds {
         match predicate {
-            Predicate::Eq | Predicate::Ne => self.delays.lut * lut_levels(width * variables as u32),
+            Predicate::Eq | Predicate::Ne => {
+                self.delays.lut * self.delays.lut_levels(width * variables as u32)
+            }
             _ if variables < 2 => self.costs.comparison_with_constant(width).delay.total(),
             _ => self.costs.comparison(width).delay.total(),
         }
     }
 
-    /// The delay of a shift by a variable amount, with four choices for each LUT.
+    /// The delay of a shift by a variable amount.
     pub(super) fn shift(&self, width: u32) -> Picoseconds {
         let stages = width.next_power_of_two().trailing_zeros();
-        self.delays.lut * u64::from(stages).div_ceil(2)
+        self.delays.lut * self.delays.select_levels(stages)
     }
 
     /// What an adder adds with `operand`, and its role there.
@@ -355,7 +364,7 @@ impl<'c, 'm> Graph<'c, 'm> {
         let source = Accumulation::behind(self.api, operand);
         let source = source.filter(|(_, accumulation)| accumulation.operand == operand);
         match source {
-            Some((source, _)) => match self.product_role(source) {
+            Some((source, accumulation)) => match self.product_role(source, &accumulation) {
                 Some(role) => (operand, role),
                 None => (source.results()[0], Role::PartialSum),
             },
@@ -363,9 +372,14 @@ impl<'c, 'm> Graph<'c, 'm> {
         }
     }
 
-    fn product_role(&self, source: Operation<'m>) -> Option<Role> {
+    fn product_role(&self, source: Operation<'m>, accumulation: &Accumulation<'m>) -> Option<Role> {
         let is_product = OpKind::read(source) == Some(OpKind::Mul);
-        is_product.then(|| Role::Product(self.product(source)))
+        is_product.then(|| {
+            let product = self.product(source);
+            let dsp = self.only_dsp(product);
+            let dsp = dsp.filter(|dsp| accumulation.fits(dsp));
+            Role::Product(product, dsp.and_then(Accumulator::of))
+        })
     }
 
     fn word_role(&self, value: Value<'m>) -> Role {
@@ -375,21 +389,30 @@ impl<'c, 'm> Graph<'c, 'm> {
         }
     }
 
-    /// Whether the DSP of a product takes in the adder behind it.
-    fn absorbs_adder(&self, product: ProductId, in_dsps: &[bool]) -> bool {
-        in_dsps[product.0] && self.products[product.0].dsps == 1
+    /// The DSP of a product that needs only one.
+    pub(super) fn only_dsp(&self, product: ProductId) -> Option<&'c Dsp> {
+        let in_dsps = self.products[product.0].in_dsps;
+        let cell = in_dsps.and_then(|in_dsps| in_dsps.only_cell);
+        cell.map(|cell| &self.costs.dsps()[cell.0])
+    }
+
+    fn chosen_dsp(&self, product: ProductId, in_dsps: &[bool]) -> Option<&'c Dsp> {
+        self.only_dsp(product).filter(|_| in_dsps[product.0])
     }
 
     /// Where the only adder that reads `term` adds it.
     pub(super) fn place(&self, term: Value<'m>, in_dsps: &[bool]) -> Place {
         let source = Accumulation::behind(self.api, term);
-        let product = source.and_then(|(source, _)| self.product_role(source));
+        let product =
+            source.and_then(|(source, accumulation)| self.product_role(source, &accumulation));
         self.place_of(product.unwrap_or_else(|| self.word_role(term)), in_dsps)
     }
 
     fn place_of(&self, role: Role, in_dsps: &[bool]) -> Place {
         match role {
-            Role::Product(product) if self.absorbs_adder(product, in_dsps) => Place::Dsp,
+            Role::Product(product, Some(accumulator)) if in_dsps[product.0] => {
+                Place::Dsp(accumulator)
+            }
             Role::Carry => Place::Carry,
             _ => Place::Word,
         }
@@ -408,9 +431,9 @@ impl<'c, 'm> Graph<'c, 'm> {
         let arrival = match &node.function {
             Function::Start(time) => Arrival::of_all_bits(*time),
             Function::ProductRegister(product) => {
-                Arrival::of_all_bits(match self.absorbs_adder(*product, in_dsps) {
-                    true => delays.registered_product,
-                    false => delays.register,
+                Arrival::of_all_bits(match self.chosen_dsp(*product, in_dsps) {
+                    Some(dsp) => dsp.delays.registered_product,
+                    None => delays.register,
                 })
             }
             Function::Wires => delays.wires(inputs),
@@ -436,11 +459,12 @@ impl<'c, 'm> Graph<'c, 'm> {
             }
             Function::End { product } => {
                 let settled = delays.settled(inputs).total();
-                Arrival::of_all_bits(match product {
-                    Some(product) if self.absorbs_adder(*product, in_dsps) => {
+                let dsp = product.and_then(|product| self.chosen_dsp(product, in_dsps));
+                Arrival::of_all_bits(match dsp {
+                    Some(Dsp { delays, .. }) => {
                         settled.saturating_sub(delays.multiply) + delays.multiply_to_register
                     }
-                    _ => settled,
+                    None => settled,
                 })
             }
         };

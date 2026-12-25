@@ -146,8 +146,8 @@ impl<'m> Tree<'m> {
         }
         let muxes = self.muxes.len() as u64;
         let choices = leaves.len() as u64 - 1;
-        let once = costs.choices(width, choices).sites + costs.gates(1, choices * muxes).sites;
-        2 * leaves.len() <= self.muxes.len() + 1 && once < costs.choices(width, muxes).sites
+        let once = costs.choices(width, choices) + costs.gates(1, choices * muxes);
+        2 * leaves.len() <= self.muxes.len() + 1 && once < costs.choices(width, muxes)
     }
 
     fn select_once(&self, rewriter: &Rewriter<'m>) -> Value<'m> {

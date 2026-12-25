@@ -35,7 +35,7 @@ pub(crate) struct Entry {
     /// The products that are worth the cell.
     pub(crate) minimum: Option<Minimum>,
     pub(crate) chain: Option<Chain>,
-    shapes: Vec<ShapeEntry>,
+    pub(crate) shapes: Vec<ShapeEntry>,
 }
 
 /// A form in which the device has a cell.
@@ -44,6 +44,8 @@ pub(crate) struct Entry {
 pub(crate) struct ShapeEntry {
     /// What the cell uses of the device, in the unit of the LUT areas.
     area: f64,
+    /// The type of BEL that holds the cell, for one that multiplies.
+    pub(crate) bel: Option<String>,
     /// The values of the parameters that change widths or depths.
     #[serde(default)]
     parameters: BTreeMap<String, u32>,
@@ -106,6 +108,7 @@ pub(crate) struct StartParameter {
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
     pub(crate) area: f64,
+    pub(crate) bel: Option<String>,
     pub(crate) parameters: Vec<(String, u32)>,
     pub(crate) datapath: Datapath,
 }
@@ -236,7 +239,10 @@ fn check(
     let Some(first) = entry.shapes.first() else {
         return Err(Complaint::NoShape);
     };
-    for ShapeEntry { area, parameters } in &entry.shapes {
+    for ShapeEntry {
+        area, parameters, ..
+    } in &entry.shapes
+    {
         if !(area.is_finite() && *area >= 0.0) {
             return Err(Complaint::Area { area: *area });
         }

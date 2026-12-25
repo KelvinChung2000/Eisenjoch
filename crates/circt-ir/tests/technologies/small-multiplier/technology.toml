@@ -1,4 +1,4 @@
-cells = "../ice40/cells.v"
+cells = "cells.v"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -10,6 +10,46 @@ luts = [
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
+[lut_sites]
+bel = "LOGIC_CELL"
+bels_for_each_site = 1
+
+[devices.test]
+LOGIC_CELL = 10000
+MULTIPLIER = 100
+
+[descriptions.adder]
+shapes = [{ area = 1 }]
+chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
+
+[descriptions.flip_flop]
+shapes = [{ area = 1 }]
+
 [descriptions.mul_12x9]
-shapes = [{ area = 100 }]
+shapes = [{ area = 100, bel = "MULTIPLIER" }]
 minimum = { operand = 3, result = 6 }
+
+[timing]
+net = 0
+
+[timing.cells."$__ICE40_CARRY_WRAPPER"]
+source = "Numbers for the tests"
+dedicated = ["CI"]
+paths = { A = { O = 480, CO = 400 }, B = { O = 480, CO = 400 }, CI = { O = 350, CO = 100 } }
+
+[timing.cells.SB_DFF]
+source = "Numbers for the tests"
+clock_to = { Q = 300 }
+setup = { D = 100 }
+
+[timing.cells.MUL_12X9]
+source = "Numbers for the tests"
+
+[[timing.cells.MUL_12X9.cases]]
+when = { HOLDS = [0] }
+paths = { A = { P = 2000 }, B = { P = 2000 } }
+
+[[timing.cells.MUL_12X9.cases]]
+when = { HOLDS = [1] }
+setup = { A = 1700, B = 1700 }
+clock_to = { P = 400 }

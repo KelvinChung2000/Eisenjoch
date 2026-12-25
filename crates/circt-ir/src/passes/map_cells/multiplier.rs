@@ -1,24 +1,10 @@
 use super::super::match_cells::Design;
 use super::super::match_cells::{Load, Matcher, Pattern};
 use crate::description::operator::Operator;
-use crate::description::{Minimum, Node, NodeId, RegisterNode};
+use crate::description::{Node, NodeId, RegisterNode};
+use crate::target::{Dsp, DspAdder, DspDelays, Widths};
+use crate::technology::Technology;
 use crate::wiring::Bit;
-
-/// What the laws of products and sums need to know about a cell that multiplies.
-pub(super) struct Multiplier<'d> {
-    pub(super) area: f64,
-    pub(super) minimum: Minimum,
-    pub(super) widths: Widths,
-    /// The shifts to the right on the way from one cell to the next.
-    pub(super) shifts: Vec<u32>,
-    /// The longest chain that wires connect, if there are any.
-    pub(super) chain_length: Option<usize>,
-    pub(super) adder: Option<Adder<'d>>,
-}
-
-/// The widest operands that a cell multiplies, by the signs of both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Widths(pub(super) [[[u32; 2]; 2]; 2]);
 
 /// The adders behind the multiplier of a cell.
 pub(super) struct Adder<'d> {
@@ -33,32 +19,21 @@ pub(super) struct Adder<'d> {
     outer: Vec<&'d RegisterNode>,
 }
 
-impl Widths {
-    fn of(pattern: &Pattern<'_>, design: &Design<'_>) -> Self {
-        let limit = pattern.datapath.width(pattern.start().node);
-        let widest = |signs: [bool; 2], port: usize| {
-            let accepts = |width: &u32| {
-                let operand = |at| match at == port {
-                    true => sample(*width, signs[at], limit),
-                    false => sample(1, signs[at], limit),
-                };
-                Matcher::accepts(pattern, design, &[operand(0), operand(1)])
+fn widths_of(pattern: &Pattern<'_>, design: &Design<'_>) -> Widths {
+    let limit = pattern.datapath.width(pattern.start().node);
+    let widest = |signs: [bool; 2], port: usize| {
+        let widths: Vec<_> = (1..=limit).collect();
+        let accepts = |width: &u32| {
+            let operand = |at| match at == port {
+                true => sample(*width, signs[at], limit),
+                false => sample(1, signs[at], limit),
             };
-            (1..=limit).take_while(accepts).last().unwrap_or(0)
+            Matcher::accepts(pattern, design, &[operand(0), operand(1)])
         };
-        let signs = [false, true];
-        Self(signs.map(|left| signs.map(|right| [0, 1].map(|at| widest([left, right], at)))))
-    }
-
-    pub(super) fn widest(&self, [left, right]: [bool; 2]) -> [u32; 2] {
-        self.0[usize::from(left)][usize::from(right)]
-    }
-
-    /// The bits that unsigned operands leave free in the ports of the cell.
-    pub(super) fn padding(&self, signs: [bool; 2]) -> [u32; 2] {
-        let (most, widest) = (self.widest([true; 2]), self.widest(signs));
-        [0, 1].map(|at| most[at].saturating_sub(widest[at]))
-    }
+        widths.partition_point(accepts) as u32
+    };
+    let signs = [false, true];
+    Widths(signs.map(|left| signs.map(|right| [0, 1].map(|at| widest([left, right], at)))))
 }
 
 /// An integer that needs all of its `count` bits, in a word of `width` bits.
@@ -70,26 +45,34 @@ fn sample(count: u32, signed: bool, width: u32) -> Vec<Bit<'static>> {
     bits.map(Bit::Constant).collect()
 }
 
-impl<'d> Multiplier<'d> {
-    pub(super) fn of(pattern: &Pattern<'d>, design: &Design<'_>) -> Self {
-        let chain = pattern.description.chain.as_ref();
-        let shifts = pattern.chain_input.into_iter();
-        let minimum = pattern.description.minimum;
-        Self {
-            area: pattern.area(),
-            minimum: minimum.expect("the pass checks the minimum of each cell"),
-            widths: Widths::of(pattern, design),
-            shifts: shifts
-                .flat_map(|port| pattern.datapath.offsets(port))
-                .collect(),
-            chain_length: chain.map(|chain| chain.length),
-            adder: Adder::of(pattern),
-        }
+/// The laws of the cell that `pattern` describes, without its delays.
+pub(super) fn dsp_of(pattern: &Pattern<'_>, design: &Design<'_>, technology: &Technology) -> Dsp {
+    let description = pattern.description;
+    let bel = description.shapes[pattern.shape].bel.as_ref();
+    let shifts = pattern.chain_input.into_iter();
+    let adder = Adder::of(pattern);
+    Dsp {
+        cell: description.name.clone(),
+        shape: pattern.shape,
+        kind: technology.dsp_kind(bel.expect("a cell that multiplies has a BEL")),
+        area: pattern.area(),
+        minimum: (description.minimum).expect("a cell that multiplies has a minimum"),
+        widths: widths_of(pattern, design),
+        shifts: shifts
+            .flat_map(|port| pattern.datapath.offsets(port))
+            .collect(),
+        chain_length: description.chain.as_ref().map(|chain| chain.length),
+        adder: adder.map(|adder| DspAdder {
+            width: adder.width,
+            products: adder.products,
+            adds_registered_products: !adder.inner.is_empty(),
+        }),
+        delays: DspDelays::default(),
     }
 }
 
 impl<'d> Adder<'d> {
-    fn of(pattern: &Pattern<'d>) -> Option<Self> {
+    pub(super) fn of(pattern: &Pattern<'d>) -> Option<Self> {
         let datapath = pattern.datapath;
         let is_product = |id: &NodeId| match datapath.node(*id) {
             Node::Operator { operator, .. } => *operator == Operator::Mul,

@@ -2,12 +2,13 @@ mod common;
 
 use std::fs;
 use std::io::Write;
+use std::iter::repeat_n;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Capacity, Context, Dsps, HwModule, Module, OpKind, Sites, Xc7};
-use common::{circt, circt_root, technology_in, xc7a100t};
+use circt_ir::{Context, HwModule, Module, OpKind, TechnologyCosts};
+use common::{circt, circt_root, context_in, costs_in, technology_in, xc7a100t, XC7};
 use rstest::rstest;
 
 /// The technology and the pipeline of the first line of a case.
@@ -27,10 +28,9 @@ fn command(case: &str) -> (Option<&str>, &str) {
 }
 
 fn context(technology: Option<&str>) -> Context<'static> {
-    let context = Context::new(circt(), xc7a100t());
     match technology {
-        Some(directory) => context.with_technology(technology_in(directory)),
-        None => context,
+        Some(directory) => context_in(directory),
+        None => Context::new(circt(), xc7a100t()),
     }
 }
 
@@ -112,12 +112,13 @@ fn prove(case: &Path, module: &Module) {
     }
 }
 
-fn device(sites: u64, dsps: u64) -> Arc<Xc7> {
-    let capacity = Capacity::new(Sites(sites), Dsps(dsps)).unwrap();
-    Arc::new(Xc7 { capacity })
+fn device(sites: usize, dsps: usize) -> Arc<TechnologyCosts> {
+    let bels = repeat_n("SLICE_LUTX", 2 * sites).chain(repeat_n("DSP48E1_DSP48E1", dsps));
+    let capacity = technology_in(XC7).capacity(bels).unwrap();
+    Arc::new(costs_in(XC7).with_capacity(capacity))
 }
 
-fn multiplications(sites: u64, dsps: u64, design: &str) -> Vec<(String, usize)> {
+fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {
     let context = Context::new(circt(), device(sites, dsps));
     let mut module = context.parse(design).unwrap();
     module.run_passes("allocate-dsps").unwrap();
@@ -148,8 +149,8 @@ fn four_products() -> String {
 #[case::shortage_of_both(300, 2, 2)]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn dsps_go_to_as_many_products_as_the_device_favours(
-    #[case] sites: u64,
-    #[case] dsps: u64,
+    #[case] sites: usize,
+    #[case] dsps: usize,
     #[case] kept: usize,
 ) {
     let multiplications = multiplications(sites, dsps, &four_products());
@@ -163,8 +164,8 @@ fn dsps_go_to_as_many_products_as_the_device_favours(
 #[case::too_large(200, 2, "The design does not fit the device.")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn a_design_that_does_not_fit_gives_a_warning(
-    #[case] sites: u64,
-    #[case] dsps: u64,
+    #[case] sites: usize,
+    #[case] dsps: usize,
     #[case] expected: &str,
 ) {
     let context = Context::new(circt(), device(sites, dsps));

@@ -380,12 +380,13 @@ impl<'l> Mapper<'l> {
         }
     }
 
-    fn slowest(&self) -> Picoseconds {
+    fn settled(&self) -> impl Iterator<Item = Picoseconds> + '_ {
         let roots = self.network.roots().iter();
-        roots
-            .map(|root| root.end.of_path(self.arrivals[root.literal.node().index()]))
-            .max()
-            .unwrap_or_default()
+        roots.map(|root| root.end.of_path(self.arrivals[root.literal.node().index()]))
+    }
+
+    fn slowest(&self) -> Picoseconds {
+        self.settled().max().unwrap_or_default()
     }
 }
 
@@ -498,6 +499,8 @@ pub(crate) struct Cover {
     pub(crate) luts: Vec<Lut>,
     /// The drivers of the roots, in the order of the network.
     pub(crate) roots: Vec<Driver>,
+    /// When each root settles, with the setup time behind it.
+    pub(crate) settled: Vec<Picoseconds>,
     pub(crate) cost: Cost,
 }
 
@@ -625,7 +628,12 @@ impl Simplifier {
             delay: mapper.slowest(),
             area: areas.sum(),
         };
-        Cover { luts, roots, cost }
+        Cover {
+            luts,
+            roots,
+            settled: mapper.settled().collect(),
+            cost,
+        }
     }
 
     fn value(&self, id: NodeId) -> Value {

@@ -191,26 +191,24 @@ impl Planner<'_> {
 
     fn combine(&self, combination: Combination, width: u32) -> Product {
         let adder = match combination.form {
-            _ if combination.is_concatenation(self.input.signed) => 0,
-            Form::HighPlusLow | Form::LowMinusHigh => width - combination.shift,
-            Form::HighMinusLow => width,
+            _ if combination.is_concatenation(self.input.signed) => Cost::default(),
+            Form::HighPlusLow => self.costs.adder(width - combination.shift),
+            Form::LowMinusHigh => self.costs.subtractor(width - combination.shift),
+            Form::HighMinusLow => self.costs.subtractor(width),
         };
         self.product(width, adder, Step::Combine(combination))
     }
 
     fn negated(&self, magnitude: &Rc<Product>) -> Product {
-        self.product(self.width, self.width, Step::Negate(Rc::clone(magnitude)))
+        let negation = self.costs.subtractor(self.width);
+        self.product(self.width, negation, Step::Negate(Rc::clone(magnitude)))
     }
 
-    fn product(&self, width: u32, adder: u32, step: Step) -> Product {
+    fn product(&self, width: u32, adder: Cost, step: Step) -> Product {
         let inputs = match &step {
             Step::Input => Cost::default(),
             Step::Negate(product) => product.cost,
             Step::Combine(Combination { high, low, .. }) => high.cost.beside(low.cost),
-        };
-        let adder = match adder {
-            0 => Cost::default(),
-            adder => self.costs.adder(adder),
         };
         Product {
             width,

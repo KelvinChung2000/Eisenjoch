@@ -6,7 +6,7 @@ use crate::operation::{Operation, Value};
 use crate::partial_products::PartialProducts;
 use crate::rewrite::Rewriter;
 use crate::shift_add::ShiftAdd;
-use crate::target::{Cost, Extent, TargetCosts};
+use crate::target::{Cost, Extent, Multiplier, TargetCosts};
 use crate::word::Word;
 
 #[derive(Clone)]
@@ -89,7 +89,7 @@ impl Product {
         self.shift
     }
 
-    pub(crate) fn in_dsps(&self, costs: &dyn TargetCosts) -> Option<Cost> {
+    pub(crate) fn in_dsps(&self, costs: &dyn TargetCosts) -> Option<Multiplier> {
         let ([left, right], width) = self.multiplier();
         costs.multiplier(left, right, width)
     }

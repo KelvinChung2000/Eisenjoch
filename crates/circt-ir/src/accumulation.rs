@@ -4,7 +4,7 @@ use crate::estimate::{register_absorbs, Loaded};
 use crate::ffi::Api;
 use crate::known_bits::extent;
 use crate::operation::{Operation, Value};
-use crate::target::{Dsps, Sites, TargetCosts};
+use crate::target::{Dsp, DspId, Sites, TargetCosts};
 use crate::view::OpKind;
 
 /// The adder that a value feeds and nothing else. A DSP takes in the adder of its
@@ -14,6 +14,8 @@ pub(crate) struct Accumulation<'m> {
     pub(crate) adder: Operation<'m>,
     /// The operand of the adder that carries the value.
     pub(crate) operand: Value<'m>,
+    /// Whether a register holds the value in front of the adder.
+    is_registered: bool,
 }
 
 /// The register that the result of `operation` goes to and nowhere else.
@@ -66,7 +68,11 @@ impl<'m> Accumulation<'m> {
         let is_addend = operands.iter().filter(|other| **other == operand).count() == 1
             && starts_with(operation.api, operand, value);
         match OpKind::read(adder) {
-            Some(OpKind::Add | OpKind::Sub) if is_addend => Some(Self { adder, operand }),
+            Some(OpKind::Add | OpKind::Sub) if is_addend => Some(Self {
+                adder,
+                operand,
+                is_registered: register.is_some(),
+            }),
             _ => None,
         }
     }
@@ -74,17 +80,32 @@ impl<'m> Accumulation<'m> {
     fn sum(&self) -> Value<'m> {
         self.adder.results()[0]
     }
+
+    fn width(&self) -> u32 {
+        extent(self.adder.api, self.sum()).width
+    }
+
+    /// Whether `dsp` can take in the adder if it computes the product.
+    pub(crate) fn fits(&self, dsp: &Dsp) -> bool {
+        dsp.adder.is_some_and(|adder| {
+            self.width() <= adder.width && (!self.is_registered || adder.adds_registered_products)
+        })
+    }
 }
 
 /// The LUT sites that each product saves because its DSP takes in one addition of
-/// its sum. A cascade of several DSPs already uses its adders.
+/// its sum. Each product comes with its cell if it has only one, because a cascade of
+/// several already uses its adders.
 pub(crate) fn absorbed_adders(
     costs: &dyn TargetCosts,
-    products: &[(Operation<'_>, Dsps)],
+    products: &[(Operation<'_>, Option<DspId>)],
 ) -> Vec<Sites> {
     let accumulations: Vec<_> = products
         .iter()
-        .map(|(product, dsps)| Accumulation::of(*product).filter(|_| *dsps == Dsps(1)))
+        .map(|(product, cell)| {
+            let dsp = &costs.dsps()[cell.as_ref()?.0];
+            Accumulation::of(*product).filter(|sum| sum.fits(dsp))
+        })
         .collect();
     let mut products_in: HashMap<Value<'_>, u64> = HashMap::new();
     for accumulation in accumulations.iter().flatten() {
@@ -93,8 +114,7 @@ pub(crate) fn absorbed_adders(
     let share = |accumulation: &Accumulation<'_>| {
         let products = products_in[&accumulation.sum()];
         let additions = accumulation.adder.operands().len() as u64 - 1;
-        let width = extent(accumulation.adder.api, accumulation.sum()).width;
-        Sites(costs.adder(width).sites.0 * additions.min(products) / products)
+        Sites(costs.adder(accumulation.width()).sites.0 * additions.min(products) / products)
     };
     let shares = accumulations
         .iter()

@@ -7,7 +7,7 @@ use crate::ffi::Api;
 use crate::logic::End;
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
-use crate::target::{Delay, Picoseconds, TargetCosts};
+use crate::target::{Delay, Dsp, Picoseconds, TargetCosts};
 use crate::technology::{CellDelays, Delays, Technology};
 use crate::view::HwModule;
 
@@ -93,16 +93,11 @@ impl<'c, 'm> Boundaries<'c, 'm> {
 
     /// What a DSP saves on the path to the data of a register that it takes in.
     fn absorbed(&self, reader: Operation<'m>) -> Picoseconds {
-        let product = held_product(reader);
-        let absorbs = product.is_some_and(|product| {
-            let product = self.graph.product(product);
-            self.graph.products[product.0].dsps == 1
-        });
-        let delays = &self.graph.delays;
-        match absorbs {
-            true => delays.multiply.saturating_sub(delays.multiply_to_register),
-            false => Picoseconds(0),
-        }
+        let product = held_product(reader).map(|product| self.graph.product(product));
+        let dsp = product.and_then(|product| self.graph.only_dsp(product));
+        dsp.map_or(Picoseconds(0), |Dsp { delays, .. }| {
+            delays.multiply.saturating_sub(delays.multiply_to_register)
+        })
     }
 
     pub(crate) fn settling(&self, value: Value<'m>) -> Result<Settling<'m>, PassFailure> {
@@ -128,18 +123,16 @@ impl<'c, 'm> Boundaries<'c, 'm> {
         match function {
             Function::Start(time) => Settling::AfterClock(time),
             Function::ProductRegister(product) => {
-                Settling::AfterClock(match self.graph.products[product.0].dsps {
-                    1 => delays.registered_product,
-                    _ => delays.register,
+                Settling::AfterClock(match self.graph.only_dsp(product) {
+                    Some(dsp) => dsp.delays.registered_product,
+                    None => delays.register,
                 })
             }
             Function::Block(delay) => Settling::AfterOperands(Delay::of_all_bits(delay)),
             Function::Product(product) => {
-                let ProductDelays { in_luts, dsps } = self.graph.products[product.0];
-                Settling::AfterOperands(match dsps.checked_sub(1) {
-                    Some(following) => {
-                        Delay::of_all_bits(delays.multiply + delays.cascade * following)
-                    }
+                let ProductDelays { in_luts, in_dsps } = self.graph.products[product.0];
+                Settling::AfterOperands(match in_dsps {
+                    Some(in_dsps) => in_dsps.delay,
                     None => in_luts,
                 })
             }
