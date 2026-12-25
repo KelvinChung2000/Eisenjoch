@@ -1,4 +1,4 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -10,6 +10,9 @@ from chip_database.measure_clock_skew import (
     read_paths,
     skew_table,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def site(name: str, x: int, region: str) -> Site:
