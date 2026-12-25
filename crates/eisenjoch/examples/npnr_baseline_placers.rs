@@ -170,8 +170,7 @@ fn score(ctx: &Context) -> (WirelenT, usize) {
     let mut total: WirelenT = 0;
     let mut n = 0usize;
     for net in ctx.nets() {
-        let mut tns = 0.0f32;
-        total += get_net_metric(ctx, net.id(), MetricType::Wirelength, &mut tns);
+        total += get_net_metric(ctx, net.id(), MetricType::Wirelength);
         n += 1;
     }
     (total, n)
@@ -209,8 +208,7 @@ fn score_by_class(ctx: &Context) -> ClassStats {
             .chain(live.iter().copied())
             .any(|p| ctx.design.cell(p.cell).cell_type == iob);
 
-        let mut tns = 0.0f32;
-        let wl = get_net_metric(ctx, id, MetricType::Wirelength, &mut tns);
+        let wl = get_net_metric(ctx, id, MetricType::Wirelength);
         let slot = if is_lutff {
             &mut s.lutff
         } else if touches_io {

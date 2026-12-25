@@ -112,8 +112,7 @@ fn every_net_matches_nextpnrs_own_get_net_metric() {
 
     for net in ctx.nets() {
         let name = net.name();
-        let mut tns = 0.0f32;
-        let ours = get_net_metric(&ctx, net.id(), MetricType::Wirelength, &mut tns);
+        let ours = get_net_metric(&ctx, net.id(), MetricType::Wirelength);
         ours_total += ours;
 
         let Some(&want) = golden.get(name) else {
@@ -237,8 +236,7 @@ fn place_fixture_opt_trans(
     }
     let mut hpwl: WirelenT = 0;
     for net in ctx.nets() {
-        let mut tns = 0.0f32;
-        hpwl += get_net_metric(&ctx, net.id(), MetricType::Wirelength, &mut tns);
+        hpwl += get_net_metric(&ctx, net.id(), MetricType::Wirelength);
     }
     (placed.len(), hash, hpwl)
 }
