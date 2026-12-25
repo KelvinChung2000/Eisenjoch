@@ -131,6 +131,7 @@ no change in Rust. The manifest has these entries:
 | `multiplier` | Optional. The multiplier block of a DSP cell: its generic `cell`, the `width` of `a` and `b` and the `part` that one block of a wide product takes, the `signs` (`signed`, `alike` or `separate`) and the `minimum` operand and product width that is worth a block. |
 | `multiplier.registers` | The `start` and `reset` value of its registers and the `stages` at `a`, `b`, `c`, `d`, `pre_sum`, `product` and `output`. Each register names its `enable` and `reset` pin, and registers with the same name share the pin. |
 | `multiplier.pre_adder`, `multiplier.post_adder`, `multiplier.cascade` | Optional. The adder in front of the multiplier, the adder behind it with its `width`, and the `shifts` and the `length` of the cascade between blocks. |
+| `shift_register` | Optional. The generic `cell` of a shift register, the `minimum` number of stages that is worth one, whether it has an `enable`, the initial values `starts` of its stages (`0`, `1` or `01`) and whether the `tap` is `fixed` at the last stage or `variable`. Without `starts`, no stage has a defined initial value. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
@@ -152,6 +153,10 @@ technology.
 registers, the adder in front and the sum behind a product into the block where
 the function stays the same and the sum is on time. A product below the `minimum`
 becomes logic.
+
+`map-shift-registers` takes rows of register bits that load at the same time and
+have no reset. It cuts a row behind a stage that something else reads, unless the
+only other reader is a selection of one stage and the cell has a variable tap.
 
 `map-arithmetic` turns sums, differences and comparisons that are too wide for LUTs
 into the generic cells `$alu` and `$lcu`. `techmap{map=arithmetic}` maps these.
