@@ -130,17 +130,6 @@ impl InitStrategy {
     }
 }
 
-/// How the Jacobi sweeps apply their moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CommitOrder {
-    /// A contested slot goes to whichever thread wins the race.
-    #[default]
-    Racing,
-    /// Cells probe in chunks against frozen occupancy and commit in cell order.
-    /// Smaller chunks let later cells see earlier commits.
-    ByCell { chunk: usize },
-}
-
 /// Region a net's path solve may enter: tiles whose detour stays within
 /// `stretch * direct + halo`, where the halo grows with the pin span.
 #[derive(Debug, Clone, Copy)]
@@ -288,7 +277,10 @@ pub struct OptTransPlacerCfg {
     /// conflicts), 0.0 does not move.
     pub jacobi_alpha: f64,
     pub sweep_mode: SweepMode,
-    pub commit_order: CommitOrder,
+    /// Cells that a full-scan sweep probes against frozen occupancy before it commits
+    /// them in cell order (`EISENJOCH_OT_DET_CHUNK`). Smaller chunks let later cells see
+    /// earlier commits.
+    pub commit_chunk: usize,
     pub path_model: PathModel,
     pub graph_model: GraphModel,
     pub path_solver: PathSolverCfg,
@@ -352,7 +344,7 @@ impl Default for OptTransPlacerCfg {
             dcd_iters_per_cell: 8,
             jacobi_alpha: 1.0,
             sweep_mode: SweepMode::JacobiHub,
-            commit_order: CommitOrder::Racing,
+            commit_chunk: 4096,
             path_model: PathModel::DialLogit,
             graph_model: GraphModel::TwoLevelPip,
             path_solver: PathSolverCfg::default(),
@@ -459,11 +451,7 @@ impl OptTransPlacerCfg {
             "EISENJOCH_OT_JACOBI_ALPHA",
             FRACTION,
         );
-        if env::flag("EISENJOCH_OT_DET_SWEEP") {
-            let mut chunk = usize::MAX;
-            override_positive(&mut chunk, "EISENJOCH_OT_DET_CHUNK");
-            self.commit_order = CommitOrder::ByCell { chunk };
-        }
+        override_positive(&mut self.commit_chunk, "EISENJOCH_OT_DET_CHUNK");
         override_switch(&mut self.swap_moves, "EISENJOCH_OT_SWAP_MOVES");
         let softmin = &mut self.softmin;
         let theta = 1e-6..=f64::INFINITY;

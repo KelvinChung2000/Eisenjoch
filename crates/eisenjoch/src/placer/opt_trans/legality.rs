@@ -222,7 +222,7 @@ impl MuxSlotTracker {
         !self.drives_external(cell_idx) || from == to
     }
 
-    /// Racy pre-check against the live counter to prune full destinations;
+    /// Pre-check against the live counter to prune full destinations;
     /// `try_commit` is authoritative.
     #[inline]
     pub(super) fn would_fit(&self, cell_idx: usize, from: Tile, to: Tile) -> bool {

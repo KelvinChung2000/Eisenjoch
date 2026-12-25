@@ -4,13 +4,10 @@
 use std::convert::Infallible;
 use std::sync::OnceLock;
 
-use rayon::prelude::*;
-
 use super::dist_cache::DistCache;
 use super::evaluate::NetCostModel;
 use super::recorder::PlateauStat;
 use super::sweep::{SweepInputs, SweepState};
-use crate::placer::opt_trans::config::CommitOrder;
 use crate::placer::opt_trans::legality::{CellValidityMask, MuxSlotTracker};
 use crate::placer::opt_trans::network::{PipeNetwork, Tile};
 use crate::speculation::speculate_round;
@@ -257,28 +254,19 @@ pub(super) fn place_dcd_sweep(
         to
     };
 
-    let moves: Vec<Option<Tile>> = match cfg.commit_order {
-        CommitOrder::Racing => (0..n_cells)
-            .into_par_iter()
-            .map(|cell| commit_cell(cell, plan_cell(cell)))
-            .collect(),
-        CommitOrder::ByCell { chunk } => {
-            let chunk = chunk.min(n_cells);
-            let mut moves = Vec::with_capacity(n_cells);
-            for start in (0..n_cells).step_by(chunk) {
-                let Ok(()) = speculate_round(
-                    &mut moves,
-                    (start..(start + chunk).min(n_cells)).collect(),
-                    |_, cell| (cell, plan_cell(cell)),
-                    |moves, (cell, plan)| {
-                        moves.push(commit_cell(cell, plan));
-                        Ok::<(), Infallible>(())
-                    },
-                );
-            }
-            moves
-        }
-    };
+    let mut moves: Vec<Option<Tile>> = Vec::with_capacity(n_cells);
+    for start in (0..n_cells).step_by(cfg.commit_chunk) {
+        let end = start.saturating_add(cfg.commit_chunk).min(n_cells);
+        let Ok(()) = speculate_round(
+            &mut moves,
+            (start..end).collect(),
+            |_, cell| (cell, plan_cell(cell)),
+            |moves, (cell, plan)| {
+                moves.push(commit_cell(cell, plan));
+                Ok::<(), Infallible>(())
+            },
+        );
+    }
 
     let mut moved = 0;
     for (cell, to) in moves.into_iter().enumerate() {
