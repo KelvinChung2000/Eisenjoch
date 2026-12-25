@@ -90,24 +90,27 @@ attribute. A memory with initial contents, or one that a reset clears in whole,
 becomes one register per word. A latch becomes an instance of
 `eisenjoch_latch<width>`, and the exported Verilog defines that module.
 
-The example imports a design and prints the Verilog that CIRCT exports. The
+The example maps a design to a technology and prints the Verilog that CIRCT exports.
+With `--word-level` it runs only the passes before the mapping. The
 ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
 prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
 
 ```sh
 cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
-  --device=xc7a100t diffeq_paj_convert benchmark/verilog/diffeq1.v
+  --device=xc7a100t --technology=crates/circt-ir/technologies/xc7 --word-level \
+  diffeq_paj_convert benchmark/verilog/diffeq1.v
 Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
 ```
 
 `opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline
 takes the passes that `opt --list-passes` prints and those of CIRCT. Some passes
-choose by the resources of the device. `--chipdb=<file>` reads them from a
-7-series chip database.
+choose by the costs of the technology and the resources of the device.
+`--chipdb=<file>` counts the resources in a chip database.
 
 ```sh
 cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
-  --device=xc7a100t --passes=canonicalize,arith-combine design.mlir
+  --device=xc7a100t --technology=crates/circt-ir/technologies/xc7 \
+  --passes=canonicalize,arith-combine design.mlir
 ```
 
 ## Map a design to a technology
@@ -115,18 +118,36 @@ cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
 A technology is a directory with a `technology.toml`, a Verilog file that declares
 its cells and the map files that turn the generic cells of Yosys into them.
 `crates/circt-ir/technologies` holds `xc7` and `fabulous`. A new technology needs
-no change in Rust. The manifest has these entries:
+no change in Rust. To add one:
+
+1. Declare the cells in `cells.v` and set `cells`, `luts`, `narrow_arithmetic` and
+   `lut_sites` in the manifest.
+2. Describe a cell that adds and a flip-flop, as in [Describe a cell](#describe-a-cell).
+   The other descriptions, `memories` and the pads are optional. Without a cell that
+   multiplies, products become logic.
+3. Give `timing` for every described cell and for the cells of the `memories`. A
+   placeholder is allowed when its `source` says so.
+4. List devices under `devices`, or read each device from a chip database.
+
+The word-level passes need to know what a sum, a selection, a product or a memory costs.
+No entry states that. Each run maps small operators to the cells of the technology and
+measures their area and delay. A cell in them that has no entry in `timing` is an
+error. The device adds only the number of its LUT sites and of its cells that multiply.
+
+The manifest has these entries:
 
 | Entry | Content |
 | --- | --- |
 | `cells` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
 | `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
-| `timing` | Optional. The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. |
+| `lut_sites` | The `bel` that holds a LUT in the chip database and the number of `bels_for_each_site`, which is 2 where the two halves of a fracturable LUT are BELs of their own. |
+| `devices.<name>` | Optional. The number of BELs of each type on a device, for `--device=<name>`. |
+| `timing` | The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. In the name of a port, `*` stands for any text and `?` for one character. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
 | `memories.cells.<name>` | Optional. A memory cell that `cells/<name>.v` describes. The `shapes` list the `cost` of a cell for each set of `parameters`, and the `scaled` part of it that falls with the unused data bits. `option_costs` adds to the cost while an option is not zero. |
 | `memories.costs` | The cost of logic in the unit of the `shapes`: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
-| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. The area leaves out the logic in front of the cell, so it is 0 for a carry chain that lies beside the LUTs. |
+| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. A shape that multiplies names its `bel`, and shapes with the same `bel` share the blocks of a device. The area leaves out the logic in front of the cell, so it is 0 for a carry chain that lies beside the LUTs. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
@@ -167,11 +188,11 @@ cell has the enable, the reset, the start value or the clock edge that the bit n
 builds that from logic around the cell. A bit that no logic can help, such as one with an
 asynchronous reset that no cell has, is an error.
 
-`cover-luts` writes one truth table for each LUT and leaves a wider sum or
-comparison as it is. It counts the delays of the mapped cells from `timing`, and a
-cell without an entry has none. The delays of `fabulous` are the placeholders that
-FABulous uses for a fabric without a timing model, so do not predict a clock
-frequency with them.
+`cover-luts` writes one truth table for each LUT and leaves a wider sum or comparison as
+it is. It counts the delays of the mapped cells from `timing`, and a cell that only the
+design uses and that has no entry has none. The delays of `fabulous` are the
+placeholders that FABulous uses for a fabric without a timing model, so do not predict a
+clock frequency with them.
 
 ### Describe a cell
 
