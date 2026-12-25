@@ -212,36 +212,34 @@ fn routed_cell(ctx: &Context, cell: &CellInfo) -> Result<Cell, RoutedJsonError> 
     let mut attributes = encode_properties(ctx, &cell.attrs, |key| {
         format!("Attribute {key} of cell {name}")
     })?;
+    let mut set = |attribute: RoutedAttribute, value| {
+        attributes.insert(attribute.key().to_owned(), value);
+    };
     if let Some(bel) = cell.bel {
-        attributes.remove("BEL");
-        attributes.insert(
-            RoutedAttribute::NextpnrBel.key().to_owned(),
-            bel_name(ctx, bel),
-        );
-        attributes.insert(
-            RoutedAttribute::BelStrength.key().to_owned(),
+        set(RoutedAttribute::NextpnrBel, bel_name(ctx, bel));
+        set(
+            RoutedAttribute::BelStrength,
             yosys_int(cell.bel_strength as i32),
         );
     }
     if let Some(root) = cell.cluster {
-        attributes.insert(
-            RoutedAttribute::Cluster.key().to_owned(),
+        set(
+            RoutedAttribute::Cluster,
             yosys_string(&cell_name(ctx, root)),
         );
-        for (attribute, value) in [
-            (RoutedAttribute::ConstrX, cell.constr_x),
-            (RoutedAttribute::ConstrY, cell.constr_y),
-            (RoutedAttribute::ConstrZ, cell.constr_z),
-            (RoutedAttribute::ConstrAbsZ, i32::from(cell.constr_abs_z)),
-        ] {
-            attributes.insert(attribute.key().to_owned(), yosys_int(value));
-        }
+        set(RoutedAttribute::ConstrX, yosys_int(cell.constr_x));
+        set(RoutedAttribute::ConstrY, yosys_int(cell.constr_y));
+        set(RoutedAttribute::ConstrZ, yosys_int(cell.constr_z));
+        set(
+            RoutedAttribute::ConstrAbsZ,
+            yosys_int(i32::from(cell.constr_abs_z)),
+        );
     }
     if let Some(region) = cell.region {
-        attributes.insert(
-            RoutedAttribute::Region.key().to_owned(),
-            region_name(ctx, region),
-        );
+        set(RoutedAttribute::Region, region_name(ctx, region));
+    }
+    if cell.bel.is_some() {
+        attributes.remove("BEL");
     }
     let mut port_directions = BTreeMap::new();
     let mut connections = BTreeMap::new();
@@ -267,25 +265,22 @@ fn routed_net(ctx: &Context, id: NetId, net: &NetInfo) -> Result<NetName, Routed
     let mut attributes = encode_properties(ctx, &net.attrs, |key| {
         format!("Attribute {key} of net {name}")
     })?;
+    let mut set = |attribute: RoutedAttribute, value| {
+        attributes.insert(attribute.key().to_owned(), value);
+    };
     let wires = net
         .wires
         .iter()
         .map(|(&wire, binding)| (wire, binding.pip, binding.strength));
-    attributes.insert(
-        RoutedAttribute::Routing.key().to_owned(),
-        yosys_string(&routing(ctx, wires)),
-    );
+    set(RoutedAttribute::Routing, yosys_string(&routing(ctx, wires)));
     if net.clock_constraint > 0 {
-        attributes.insert(
-            RoutedAttribute::ClockPeriod.key().to_owned(),
+        set(
+            RoutedAttribute::ClockPeriod,
             yosys_int(net.clock_constraint),
         );
     }
     if let Some(region) = net.region {
-        attributes.insert(
-            RoutedAttribute::Region.key().to_owned(),
-            region_name(ctx, region),
-        );
+        set(RoutedAttribute::Region, region_name(ctx, region));
     }
     Ok(NetName {
         hide_name: hide_name(name),
@@ -330,14 +325,13 @@ fn encode_property(
     match value {
         Property::String(text) => Ok(yosys_string(text)),
         Property::BitVector(bits) => Ok(bits.clone()),
-        Property::Int(value) => {
-            i32::try_from(*value)
-                .map(yosys_int)
-                .map_err(|_| RoutedJsonError::IntegerOutOfRange {
-                    owner: owner(),
-                    value: *value,
-                })
-        }
+        Property::Int(value) => match i32::try_from(*value) {
+            Ok(value) => Ok(yosys_int(value)),
+            Err(_) => Err(RoutedJsonError::IntegerOutOfRange {
+                owner: owner(),
+                value: *value,
+            }),
+        },
     }
 }
 

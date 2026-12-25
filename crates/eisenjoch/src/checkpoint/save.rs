@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use crate::chipdb::{PipId, WireId};
+use crate::chipdb::PipId;
 use crate::context::Context;
 use crate::netlist::{CellInfo, NetInfo};
+use crate::output::routed_json::wire_name;
 
 use super::types::{
     CellPlacement, CellSig, Checkpoint, CheckpointError, DesignFingerprint, NetRoute, NetSig,
@@ -66,15 +67,6 @@ fn route(ctx: &Context, net: &NetInfo) -> NetRoute {
         }
     }
     route
-}
-
-fn wire_name(ctx: &Context, wire: WireId) -> String {
-    let chipdb = ctx.chipdb();
-    format!(
-        "{}/{}",
-        chipdb.tile_name(wire.tile()),
-        chipdb.wire_name(wire)
-    )
 }
 
 fn pip_name(ctx: &Context, pip: PipId) -> String {
