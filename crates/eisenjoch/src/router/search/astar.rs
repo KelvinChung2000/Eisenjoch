@@ -475,7 +475,7 @@ fn search<M: PathCostModel>(
         best_score: finish.unwrap_or(PathCost::MAX),
         exit,
         min_approach,
-        visited: visits.iter().len(),
+        visited: visits.all().len(),
         probe,
     }
 }
@@ -621,7 +621,7 @@ where
             best_score: goal.map_or(PathCost::MAX, |(_, score)| score),
             exit,
             min_approach: 0,
-            visited: visits.iter().len(),
+            visited: visits.all().len(),
             probe: Probe::default(),
         },
     }

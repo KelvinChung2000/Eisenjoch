@@ -33,11 +33,7 @@ pub struct Probe {
 
 #[cfg_attr(
     not(feature = "router-profile"),
-    expect(
-        clippy::unused_self,
-        unused_variables,
-        reason = "an empty probe records nothing"
-    )
+    expect(unused_variables, reason = "an empty probe records nothing")
 )]
 impl Probe {
     #[inline]

@@ -112,7 +112,7 @@ impl<S: Default> Visits<S> {
     }
 
     /// Every visit, in the order the search first reached its node.
-    pub fn iter(&self) -> std::slice::Iter<'_, Visit<S>> {
-        self.visits.iter()
+    pub fn all(&self) -> &[Visit<S>] {
+        &self.visits
     }
 }

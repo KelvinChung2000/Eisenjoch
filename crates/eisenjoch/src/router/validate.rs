@@ -347,14 +347,12 @@ fn report_shared<K: Copy>(
 
 fn placement_name(ctx: &Context, cell: CellId) -> String {
     let view = ctx.cell(cell);
-    match view.bel() {
-        Some(bel) => bel.name().to_owned(),
-        None => {
-            assert!(
-                ctx.design.cell(cell).plug().is_some(),
-                "only a placed cell reaches a pin wire lookup's result"
-            );
-            format!("region plug {}", view.name())
-        }
+    if let Some(bel) = view.bel() {
+        return bel.name().to_owned();
     }
+    assert!(
+        ctx.design.cell(cell).plug().is_some(),
+        "only a placed cell reaches a pin wire lookup's result"
+    );
+    format!("region plug {}", view.name())
 }

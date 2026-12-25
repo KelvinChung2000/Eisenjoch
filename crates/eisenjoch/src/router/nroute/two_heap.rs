@@ -427,7 +427,7 @@ fn search<M: PathCostModel>(
         }
     });
     search.probe.reach(|| {
-        let visits = search.visits.iter();
+        let visits = search.visits.all().iter();
         visits.map(|visit| graph.wire(visit.node)).collect()
     });
     ForwardResult {
