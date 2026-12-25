@@ -1,6 +1,5 @@
-use std::collections::HashMap;
-
 use batsat::{lbool, Callbacks, ClauseKind, Lit, Solver, SolverInterface, SolverOpts, Var};
+use rustc_hash::FxHashMap;
 
 use super::{Gate, Literal, Network, Node, NodeId};
 use crate::target::Picoseconds;
@@ -26,7 +25,7 @@ pub(super) struct Sweep {
     responses: Responses,
     classes: Classes,
     prover: Prover,
-    counterexamples: Vec<HashMap<NodeId, bool>>,
+    counterexamples: Vec<Counterexample>,
 }
 
 impl Sweep {
@@ -185,10 +184,10 @@ impl Responses {
     }
 
     /// Takes up the counterexamples, and random changes of them.
-    fn learn(&mut self, network: &Network, counterexamples: &[HashMap<NodeId, bool>]) {
+    fn learn(&mut self, network: &Network, counterexamples: &[Counterexample]) {
         let word = self.oldest;
         self.oldest = word % (WORDS - 1) + 1;
-        let mut inputs: HashMap<NodeId, Inputs> = HashMap::new();
+        let mut inputs: FxHashMap<NodeId, Inputs> = FxHashMap::default();
         for bit in 0..64 {
             for (id, input) in &counterexamples[bit % counterexamples.len()] {
                 let inputs = inputs.entry(*id).or_default();
@@ -296,16 +295,22 @@ impl Classes {
     }
 }
 
+/// The values of the leaves that tell two nodes apart.
+type Counterexample = Vec<(NodeId, bool)>;
+
 enum Comparison {
     Equal,
-    /// The leaves that tell the nodes apart.
-    Different(HashMap<NodeId, bool>),
+    Different(Counterexample),
     Unknown,
 }
 
 struct Prover {
     solver: Solver<Budget>,
-    variables: HashMap<NodeId, Var>,
+    variables: FxHashMap<NodeId, Var>,
+    /// The variables that stand for leaves.
+    leaves: Vec<(NodeId, Var)>,
+    /// The memory of the clause that goes to the solver.
+    clause: Vec<Lit>,
 }
 
 /// Stops the solver after [`CONFLICTS`] conflicts.
@@ -332,7 +337,9 @@ impl Default for Prover {
     fn default() -> Self {
         Self {
             solver: Solver::new(SolverOpts::default(), Budget::default()),
-            variables: HashMap::new(),
+            variables: FxHashMap::default(),
+            leaves: Vec::new(),
+            clause: Vec::new(),
         }
     }
 }
@@ -347,8 +354,7 @@ impl Prover {
         for assumptions in [[one, !other], [!one, other]] {
             let result = self.solver.solve_limited(&assumptions);
             if result == lbool::TRUE {
-                let leaves = self.variables.iter();
-                let leaves = leaves.filter(|(id, _)| network.gate(**id).is_none());
+                let leaves = self.leaves.iter();
                 let leaves = leaves
                     .map(|(id, variable)| (*id, self.solver.value_var(*variable) == lbool::TRUE));
                 return Comparison::Different(leaves.collect());
@@ -369,42 +375,45 @@ impl Prover {
             }
             let gate = network.gate(id);
             let inputs = gate.into_iter().flat_map(Gate::inputs);
-            let missing = inputs.filter(|input| !self.variables.contains_key(input));
-            let missing: Vec<_> = missing.collect();
-            if !missing.is_empty() {
-                pending.push(id);
-                pending.extend(missing);
+            let first = pending.len();
+            pending.push(id);
+            pending.extend(inputs.filter(|input| !self.variables.contains_key(input)));
+            if pending.len() > first + 1 {
                 continue;
             }
+            pending.pop();
             let variable = self.solver.new_var_default();
             self.variables.insert(id, variable);
             let output = Lit::new(variable, true);
-            let clauses = match gate {
+            match gate {
                 Some(Gate::And(inputs)) => {
                     let [left, right] = inputs.map(|input| self.known(input));
-                    vec![
-                        vec![!output, left],
-                        vec![!output, right],
-                        vec![output, !left, !right],
-                    ]
+                    self.add([!output, left]);
+                    self.add([!output, right]);
+                    self.add([output, !left, !right]);
                 }
                 Some(Gate::Xor(inputs)) => {
                     let [left, right] = inputs.map(|input| self.known(input.literal()));
-                    vec![
-                        vec![!output, left, right],
-                        vec![!output, !left, !right],
-                        vec![output, !left, right],
-                        vec![output, left, !right],
-                    ]
+                    self.add([!output, left, right]);
+                    self.add([!output, !left, !right]);
+                    self.add([output, !left, right]);
+                    self.add([output, left, !right]);
                 }
-                None if id == Literal::FALSE.node() => vec![vec![!output]],
-                None => Vec::new(),
-            };
-            for mut clause in clauses {
-                self.solver.add_clause_reuse(&mut clause);
+                None => {
+                    self.leaves.push((id, variable));
+                    if id == Literal::FALSE.node() {
+                        self.add([!output]);
+                    }
+                }
             }
         }
         self.known(literal)
+    }
+
+    fn add<const LITERALS: usize>(&mut self, clause: [Lit; LITERALS]) {
+        self.clause.clear();
+        self.clause.extend(clause);
+        self.solver.add_clause_reuse(&mut self.clause);
     }
 
     fn known(&self, literal: Literal) -> Lit {
