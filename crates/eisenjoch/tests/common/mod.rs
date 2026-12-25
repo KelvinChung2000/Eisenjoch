@@ -7,7 +7,8 @@ use eisenjoch::chipdb::testutil::make_test_chipdb;
 use eisenjoch::chipdb::{BelId, ChipDb, PipId};
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, PortType};
-use eisenjoch::packer::passes::{constrain_cell_pairs, CellTypePort};
+use eisenjoch::packer::passes::constrain_cell_pairs;
+use eisenjoch::packer::rules::CellTypePort;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn make_context() -> Context {
@@ -259,7 +260,7 @@ pub(crate) fn placed_npnr_baseline() -> Context {
         .expect("fixture has a placed design");
     ctx.design =
         eisenjoch::frontend::parse_json(&json, &ctx.id_pool).expect("placed design parses");
-    eisenjoch::packer::passes::remove_nextpnr_iobs(&mut ctx).expect("remove the IO pseudo cells");
+    eisenjoch::packer::passes::remove_nextpnr_iobs(&mut ctx);
     let bels: std::collections::HashMap<String, BelId> = ctx
         .chipdb()
         .bels()

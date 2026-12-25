@@ -926,7 +926,7 @@ fn placed_npnr_baseline(trim_top_ports: bool) -> Context {
         .expect("fixture has a placed design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("placed design parses");
     if trim_top_ports {
-        remove_nextpnr_iobs(&mut ctx).expect("pseudo-cells trim");
+        remove_nextpnr_iobs(&mut ctx);
     }
     let bels: HashMap<String, BelId> = ctx
         .chipdb()

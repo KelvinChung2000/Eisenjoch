@@ -10,10 +10,10 @@ mod premapped;
 use std::collections::BTreeMap;
 
 use super::helpers::{connect_port, disconnect_port};
-use super::{passes, BindingFault, PackerError, PadFault};
+use super::{passes, BindingFault, PackerError, PadFault, GND_NET, VCC_NET};
 use crate::chipdb::{BelId, WireId};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::{BelPin, Context, PinWireFault};
+use crate::context::{Context, PinWireFault};
 use crate::frontend::IO_CELL_PREFIX;
 use crate::netlist::{CellId, CellPin, NetId, PortType, Property};
 
@@ -25,8 +25,6 @@ const CARRY_LUT_TYPE: &str = "LUT4_HA";
 const I0MUX_PARAM: &str = "I0MUX";
 const I0MUX_FEATURE: &str = "I0mux";
 const PASS_THROUGH_I0_INIT: &str = "1010101010101010";
-const GND_NET: &str = "$PACKER_GND_NET";
-const VCC_NET: &str = "$PACKER_VCC_NET";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BelRequest {
@@ -140,7 +138,7 @@ pub fn remove_pad_buffers(ctx: &mut Context) -> Result<(), PackerError> {
     for buffer in passes::nextpnr_iobs(ctx) {
         pad_peer(ctx, buffer)?;
     }
-    passes::remove_nextpnr_iobs(ctx)?;
+    passes::remove_nextpnr_iobs(ctx);
     Ok(())
 }
 
@@ -155,13 +153,6 @@ pub fn pad_peer(ctx: &Context, buffer: CellId) -> Result<CellId, PackerError> {
         .name_of(cell.name)
         .trim_start_matches(IO_CELL_PREFIX)
         .to_owned();
-    let pin_name = |pin: CellPin| {
-        format!(
-            "{}.{}",
-            ctx.name_of(ctx.design.cell(pin.cell).name),
-            ctx.name_of(pin.port)
-        )
-    };
     let fault = |fault| PackerError::TopLevelPort {
         port: port.clone(),
         fault,
@@ -172,13 +163,13 @@ pub fn pad_peer(ctx: &Context, buffer: CellId) -> Result<CellId, PackerError> {
         let pins = net.driver().into_iter().chain(net.users().iter().copied());
         for pin in pins.filter(|pin| pin.is_connected() && pin.cell != buffer) {
             if pin.port != pad {
-                return Err(fault(PadFault::NotPad(pin_name(pin))));
+                return Err(fault(PadFault::NotPad(ctx.pin_name(pin))));
             }
             match peer {
                 Some(found) if found != pin.cell => {
                     return Err(fault(PadFault::TwoPads(
-                        pin_name(CellPin::new(found, pad)),
-                        pin_name(pin),
+                        ctx.pin_name(CellPin::new(found, pad)),
+                        ctx.pin_name(pin),
                     )));
                 }
                 _ => peer = Some(pin.cell),
@@ -194,26 +185,19 @@ fn drive_far_constants(
     init_bit: char,
 ) -> Result<(), PackerError> {
     let net = constant_net(ctx, net_name)?;
-    let users: Vec<(CellId, IdString)> = ctx
-        .design
-        .net(net)
-        .users()
-        .iter()
-        .filter(|user| user.is_connected())
-        .map(|user| (user.cell, user.port))
-        .collect();
+    let users: Vec<CellPin> = ctx.net(net).connected_users().collect();
     if users.is_empty() {
         return Ok(());
     }
     let const_id = driven_const_value(ctx, net)?;
-    let far: Vec<(CellId, IdString)> = users
+    let far: Vec<CellPin> = users
         .into_iter()
-        .filter(|&(cell, port)| !reaches_constant_locally(ctx, cell, port, const_id))
+        .filter(|&user| !reaches_constant_locally(ctx, user, const_id))
         .collect();
     let init = ctx.id("INIT");
     let o = ctx.id("O");
     let lc_type = ctx.id(LC_TYPE);
-    for (index, (cell, port)) in far.into_iter().enumerate() {
+    for (index, CellPin { cell, port }) in far.into_iter().enumerate() {
         let lc = ctx
             .design
             .add_cell(ctx.id(&format!("{net_name}$lc{index}")), lc_type);
@@ -260,16 +244,13 @@ fn driven_const_value(ctx: &Context, net: NetId) -> Result<i32, PackerError> {
     }
 }
 
-fn reaches_constant_locally(ctx: &Context, cell: CellId, port: IdString, const_id: i32) -> bool {
-    let candidates: Vec<Option<WireId>> = match ctx.cell_pin_wire(CellPin::new(cell, port)) {
+fn reaches_constant_locally(ctx: &Context, pin: CellPin, const_id: i32) -> bool {
+    let candidates: Vec<Option<WireId>> = match ctx.cell_pin_wire(pin) {
         Ok(wire) => vec![Some(wire)],
         Err(PinWireFault::NoWire) => vec![None],
         Err(PinWireFault::Unplaced) => ctx
-            .bels_for_bucket(ctx.design.cell(cell).cell_type)
-            .map(|bel| {
-                ctx.bel_pin_wire(BelPin::new(bel.id(), port))
-                    .map(|wire| wire.id())
-            })
+            .bels_for_bucket(ctx.design.cell(pin.cell).cell_type)
+            .map(|bel| bel.pin_wire(pin.port).map(|wire| wire.id()))
             .collect(),
     };
     let chipdb = ctx.chipdb();
@@ -292,21 +273,16 @@ fn packed_type(cell_type: &str) -> &str {
     }
 }
 
-fn bel_location(ctx: &Context, bel: BelId) -> String {
-    let chipdb = ctx.chipdb();
-    format!("{}.{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel))
-}
-
 fn illegal_binding(ctx: &Context, cell: CellId, bel: BelId, fault: BindingFault) -> PackerError {
     PackerError::IllegalBinding {
-        cell: ctx.name_of(ctx.design.cell(cell).name).to_owned(),
-        bel: bel_location(ctx, bel),
+        cell: ctx.cell(cell).name().to_owned(),
+        bel: ctx.bel_location(bel).to_string(),
         fault,
     }
 }
 
 fn find_bel_attribute(ctx: &Context, cell: CellId, location: &str) -> Result<BelId, PackerError> {
-    let cell_name = ctx.name_of(ctx.design.cell(cell).name);
+    let cell_name = ctx.cell(cell).name();
     let (tile, bel_name) = location.split_once('.').ok_or_else(|| {
         PackerError::Generic(format!(
             "Cell {cell_name} has BEL attribute '{location}'. Write it as <tile>.<bel>, for example X0Y14.B."
@@ -352,7 +328,8 @@ fn take_bel_requests(ctx: &mut Context) -> Result<BelRequests, PackerError> {
                 let bel = find_bel_attribute(ctx, cell, &location)?;
                 match bound {
                     Some(bound) if bound.bel != bel => {
-                        let fault = BindingFault::AlreadyBound(bel_location(ctx, bound.bel));
+                        let fault =
+                            BindingFault::AlreadyBound(ctx.bel_location(bound.bel).to_string());
                         return Err(illegal_binding(ctx, cell, bel, fault));
                     }
                     Some(bound) => bound,
@@ -364,7 +341,7 @@ fn take_bel_requests(ctx: &mut Context) -> Result<BelRequests, PackerError> {
             }
             None => bound.expect("collected for its attribute or its binding"),
         };
-        let packed = packed_type(ctx.name_of(ctx.design.cell(cell).cell_type));
+        let packed = packed_type(ctx.cell(cell).cell_type());
         let bel_type = ctx.chipdb().bel_type(request.bel);
         if bel_type != packed {
             let fault = BindingFault::TypeMismatch {
@@ -389,7 +366,7 @@ fn take_bel_requests(ctx: &mut Context) -> Result<BelRequests, PackerError> {
 fn bind_requests(ctx: &mut Context, requests: BelRequests) -> Result<(), PackerError> {
     for (cell, request) in requests {
         if let Some(holder) = ctx.conflicting_bel_cell(request.bel) {
-            let holder = ctx.name_of(ctx.design.cell(holder).name).to_owned();
+            let holder = ctx.cell(holder).name().to_owned();
             return Err(illegal_binding(
                 ctx,
                 cell,
@@ -476,17 +453,17 @@ fn merge_flop(
 }
 
 fn sole_lut_driver(ctx: &Context, net: NetId) -> Option<CellId> {
-    let info = ctx.design.net(net);
-    let driver = info.driver()?;
-    let cell = ctx.design.cell(driver.cell);
-    let is_lc = ctx.name_of(cell.cell_type) == LC_TYPE;
-    let has_flop = cell.params.get(&ctx.id("FF")).and_then(Property::as_int) == Some(1);
-    let users = info
-        .users()
-        .iter()
-        .filter(|user| user.is_connected())
-        .count();
-    (is_lc && !has_flop && ctx.name_of(driver.port) == "O" && users == 1).then_some(driver.cell)
+    let driver = ctx.net(net).driver()?;
+    let is_lc = ctx.cell(driver.cell).cell_type() == LC_TYPE;
+    let has_flop = is_enabled(ctx, driver.cell, "FF");
+    let is_sole_lut_output = ctx.name_of(driver.port) == "O" && ctx.net(net).fanout() == 1;
+    (is_lc && !has_flop && is_sole_lut_output).then_some(driver.cell)
+}
+
+/// Whether the 1-bit BelMap parameter `key` of `cell` is set.
+fn is_enabled(ctx: &Context, cell: CellId, key: &str) -> bool {
+    let params = &ctx.design.cell(cell).params;
+    params.get(&ctx.id(key)).and_then(Property::as_int) == Some(1)
 }
 
 fn move_port(

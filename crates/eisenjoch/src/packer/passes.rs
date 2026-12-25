@@ -1,189 +1,151 @@
 //! Architecture-generic packing passes: constant drivers, IO and BUFG.
 
-use super::helpers::connect_port;
-use super::PackerError;
+use super::helpers::{connect_port, disconnect_port, join_cluster, start_cluster, ClusterOffset};
+use super::rules::CellTypePort;
+use super::{GND_NET, VCC_NET};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
-use crate::netlist::{CellId, Cluster, NetId, PortType};
+use crate::netlist::{CellId, CellPin, NetId, PortType};
 
-/// Ensure the `$PACKER_GND`/`$PACKER_VCC` driver cells and their `_NET` nets
-/// exist. Idempotent.
-pub fn pack_constants(ctx: &mut Context) -> Result<(), PackerError> {
-    let default_out_port = ctx.id("Y");
-    let (gnd_type, gnd_port) = constant_driver(
-        ctx,
-        &[("GND_DRV", "GND"), ("GND_DRV", "O"), ("PSEUDO_GND", "Y")],
-        "GND",
-    );
-    let (vcc_type, vcc_port) = constant_driver(
-        ctx,
-        &[("VCC_DRV", "VCC"), ("VCC_DRV", "O"), ("PSEUDO_VCC", "Y")],
-        "VCC",
-    );
+const GENERIC_OUT_PORT: &str = "Y";
 
-    let gnd_idx = ensure_const_driver(
-        ctx,
-        "$PACKER_GND",
-        "$PACKER_GND_NET",
-        gnd_type,
-        gnd_port,
-        default_out_port,
-    );
-    let vcc_idx = ensure_const_driver(
-        ctx,
-        "$PACKER_VCC",
-        "$PACKER_VCC_NET",
-        vcc_type,
-        vcc_port,
-        default_out_port,
-    );
+/// The BEL type and output pin that drive one constant.
+#[derive(Clone, Copy)]
+struct ConstantDriver {
+    cell_type: IdString,
+    out_port: IdString,
+}
 
-    // The router resolves their output wires through the bound BELs.
-    bind_to_first_available_bel(ctx, gnd_idx, gnd_type);
-    bind_to_first_available_bel(ctx, vcc_idx, vcc_type);
-
-    Ok(())
+/// Ensure the `$PACKER_GND`/`$PACKER_VCC` driver cells and their `_NET` nets exist, each bound to
+/// a BEL through which the router resolves its output wire. Idempotent. Reads the BEL buckets.
+pub fn pack_constants(ctx: &mut Context) {
+    let drivers = [
+        constant_driver(
+            ctx,
+            &[("GND_DRV", "GND"), ("GND_DRV", "O"), ("PSEUDO_GND", "Y")],
+            "GND",
+        ),
+        constant_driver(
+            ctx,
+            &[("VCC_DRV", "VCC"), ("VCC_DRV", "O"), ("PSEUDO_VCC", "Y")],
+            "VCC",
+        ),
+    ];
+    let cells = [("$PACKER_GND", GND_NET), ("$PACKER_VCC", VCC_NET)];
+    let mut placeable = Vec::with_capacity(drivers.len());
+    for ((cell_name, net_name), driver) in cells.into_iter().zip(drivers) {
+        let cell_name = ctx.id(cell_name);
+        let net_name = ctx.id(net_name);
+        let net = match ctx.design.net_by_name(net_name) {
+            Some(net) => net,
+            None => ctx.design.add_net(net_name),
+        };
+        let cell = match ctx.design.cell_by_name(cell_name) {
+            Some(cell) => {
+                retype_constant_driver(ctx, cell, net, driver);
+                cell
+            }
+            None => add_constant_driver(ctx, cell_name, net, driver),
+        };
+        placeable.push((cell, driver.cell_type));
+    }
+    for (cell, bel_type) in placeable {
+        bind_to_first_available_bel(ctx, cell, bel_type);
+    }
 }
 
 /// The first `(bel type, output pin)` the chipdb has, else `generic` with pin `Y`.
 /// The FABulous LUT generator names the constant pin `GND`/`VCC`, the CGRA one `O`.
-fn constant_driver(
-    ctx: &Context,
-    candidates: &[(&str, &str)],
-    generic: &str,
-) -> (IdString, IdString) {
+fn constant_driver(ctx: &Context, candidates: &[(&str, &str)], generic: &str) -> ConstantDriver {
+    let named = |&(bel_type, pin): &(&str, &str)| ConstantDriver {
+        cell_type: ctx.id(bel_type),
+        out_port: ctx.id(pin),
+    };
     candidates
         .iter()
-        .map(|&(bel_type, pin)| (ctx.id(bel_type), ctx.id(pin)))
-        .find(|&(bel_type, pin)| {
-            ctx.has_bel_type(bel_type)
+        .map(named)
+        .find(|driver| {
+            ctx.has_bel_type(driver.cell_type)
                 && ctx
-                    .bels_valid_for_cell_type(bel_type)
+                    .bels_valid_for_cell_type(driver.cell_type)
                     .first()
-                    .is_some_and(|&bel| ctx.bel(bel).pin_wire(pin).is_some())
+                    .is_some_and(|&bel| ctx.bel(bel).pin_wire(driver.out_port).is_some())
         })
-        .unwrap_or_else(|| (ctx.id(generic), ctx.id("Y")))
+        .unwrap_or_else(|| named(&(generic, GENERIC_OUT_PORT)))
 }
 
-/// Create the driver cell and net, or retype an existing cell and rename its `Y` port.
-fn ensure_const_driver(
-    ctx: &mut Context,
-    cell_name: &str,
-    net_name: &str,
-    cell_type: IdString,
-    out_port: IdString,
-    default_out_port: IdString,
-) -> CellId {
-    let cell_name_id = ctx.id(cell_name);
-    let net_name_id = ctx.id(net_name);
-
-    let net_idx = ctx
-        .design
-        .net_by_name(net_name_id)
-        .unwrap_or_else(|| ctx.design.add_net(net_name_id));
-
-    if let Some(idx) = ctx.design.cell_by_name(cell_name_id) {
-        ctx.design.cell_edit(idx).set_type(cell_type);
-        if out_port != default_out_port {
-            ctx.design
-                .cell_edit(idx)
-                .rename_port(default_out_port, out_port);
-            ctx.design.net_edit(net_idx).set_driver(idx, out_port);
-        }
-        idx
-    } else {
-        let idx = ctx.design.add_cell(cell_name_id, cell_type);
-        ctx.design.cell_edit(idx).add_port(out_port, PortType::Out);
-        connect_port(ctx, idx, out_port, net_idx);
-        idx
+fn retype_constant_driver(ctx: &mut Context, cell: CellId, net: NetId, driver: ConstantDriver) {
+    let generic_port = ctx.id(GENERIC_OUT_PORT);
+    ctx.design.cell_edit(cell).set_type(driver.cell_type);
+    if driver.out_port != generic_port {
+        ctx.design
+            .cell_edit(cell)
+            .rename_port(generic_port, driver.out_port);
+        ctx.design.net_edit(net).set_driver(cell, driver.out_port);
     }
+}
+
+fn add_constant_driver(
+    ctx: &mut Context,
+    name: IdString,
+    net: NetId,
+    driver: ConstantDriver,
+) -> CellId {
+    let cell = ctx.design.add_cell(name, driver.cell_type);
+    ctx.design
+        .cell_edit(cell)
+        .add_port(driver.out_port, PortType::Out);
+    connect_port(ctx, cell, driver.out_port, net);
+    cell
 }
 
 /// Retype `$nextpnr_IBUF`/`OBUF`/`IOBUF` pseudo-cells as `IOB`.
-pub fn pack_io(ctx: &mut Context) -> Result<(), PackerError> {
-    let ibuf_type = ctx.id("$nextpnr_IBUF");
-    let obuf_type = ctx.id("$nextpnr_OBUF");
-    let iobuf_type = ctx.id("$nextpnr_IOBUF");
+pub fn pack_io(ctx: &mut Context) {
+    let buffers = nextpnr_iobs(ctx);
     let iob_type = ctx.id("IOB");
-
-    let cells_to_remap: Vec<_> = ctx
-        .design
-        .iter_cell_indices()
-        .filter(|&idx| {
-            let cell = ctx.design.cell(idx);
-            cell.alive
-                && (cell.cell_type == ibuf_type
-                    || cell.cell_type == obuf_type
-                    || cell.cell_type == iobuf_type)
-        })
-        .collect();
-
-    for idx in cells_to_remap {
-        ctx.design.cell_edit(idx).set_type(iob_type);
+    for buffer in buffers {
+        ctx.design.cell_edit(buffer).set_type(iob_type);
     }
-
-    Ok(())
 }
 
 /// Delete nextpnr's IO pseudo-cells when synthesis (`iopadmap`) already inserted
 /// real buffers, where [`pack_io`] would double-book the IO site. Port of
 /// upstream `HimbaechelHelpers::remove_nextpnr_iobs`, without its top-level
 /// port-type check. Returns the number removed.
-pub fn remove_nextpnr_iobs(ctx: &mut Context) -> Result<usize, PackerError> {
-    let pseudo_ports = [ctx.id("I"), ctx.id("O"), ctx.id("IO")];
-    let victims = nextpnr_iobs(ctx);
-
-    for idx in &victims {
-        for &port in &pseudo_ports {
-            let cell = ctx.design.cell(*idx);
-            let Some(net) = cell.port_net(port) else {
+pub fn remove_nextpnr_iobs(ctx: &mut Context) -> usize {
+    let ports = ["I", "O", "IO"].map(|port| ctx.id(port));
+    let buffers = nextpnr_iobs(ctx);
+    for &buffer in &buffers {
+        for port in ports {
+            let info = ctx.design.cell(buffer);
+            let Some(net) = info.port_net(port) else {
                 continue;
             };
-            let user_idx = cell.port_user_idx(port);
-            let drives = ctx
-                .design
-                .net(net)
-                .driver()
-                .is_some_and(|d| d.cell == *idx && d.port == port);
-
-            if drives {
-                ctx.design.net_edit(net).clear_driver();
-            } else if let Some(u) = user_idx {
-                ctx.design.net_edit(net).disconnect_user(u as usize);
+            let other_drives = info.port_user_idx(port).is_none()
+                && ctx.design.net(net).driver() != Some(CellPin::new(buffer, port));
+            if other_drives {
+                ctx.design.cell_edit(buffer).set_port_net(port, None, None);
+            } else {
+                disconnect_port(ctx, buffer, port);
             }
-            ctx.design.cell_edit(*idx).set_port_net(port, None, None);
         }
-        ctx.design.cell_edit(*idx).mark_dead();
+        ctx.design.cell_edit(buffer).mark_dead();
     }
-
-    Ok(victims.len())
+    buffers.len()
 }
 
 /// The alive `$nextpnr_IBUF`, `OBUF` and `IOBUF` pseudo-cells the frontend made for top-level ports.
 pub fn nextpnr_iobs(ctx: &Context) -> Vec<CellId> {
-    let pseudo_types = [
-        ctx.id("$nextpnr_IBUF"),
-        ctx.id("$nextpnr_OBUF"),
-        ctx.id("$nextpnr_IOBUF"),
-    ];
+    let types = ["$nextpnr_IBUF", "$nextpnr_OBUF", "$nextpnr_IOBUF"].map(|name| ctx.id(name));
+    alive_cells_of(ctx, &types)
+}
+
+fn alive_cells_of(ctx: &Context, types: &[IdString]) -> Vec<CellId> {
     ctx.design
         .iter_alive_cells()
-        .filter(|(_, cell)| pseudo_types.contains(&cell.cell_type))
-        .map(|(idx, _)| idx)
+        .filter(|(_, cell)| types.contains(&cell.cell_type))
+        .map(|(cell, _)| cell)
         .collect()
-}
-
-/// A (cell type, port) pair. Upstream's `CellTypePort`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CellTypePort {
-    pub cell_type: IdString,
-    pub port: IdString,
-}
-
-impl CellTypePort {
-    pub fn new(cell_type: IdString, port: IdString) -> Self {
-        Self { cell_type, port }
-    }
 }
 
 /// Cluster driver-sink pairs at `delta_z` so site legality holds by
@@ -197,114 +159,71 @@ pub fn constrain_cell_pairs(
     delta_z: i32,
     allow_fanout: bool,
 ) -> usize {
-    let candidates: Vec<CellId> = ctx
+    let is_free = |ctx: &Context, cell: CellId| ctx.design.cell(cell).cluster.is_none();
+    let cells: Vec<CellId> = ctx
         .design
         .iter_alive_cells()
-        .filter(|(_, cell)| cell.cluster.is_none())
-        .map(|(idx, _)| idx)
+        .map(|(cell, _)| cell)
         .collect();
-
-    let mut constrained = 0usize;
-    for root in candidates {
-        // A cell constrained as some earlier root's child is no longer free.
-        if ctx.design.cell(root).cluster.is_some() {
+    let mut constrained = 0;
+    for root in cells {
+        if !is_free(ctx, root) {
             continue;
         }
-
         let Some(net) = driven_source_net(ctx, root, src_ports) else {
             continue;
         };
-
-        // `users` keeps blanked slots after disconnect_user.
-        let connected_users: Vec<_> = ctx
-            .design
-            .net(net)
-            .users()
-            .iter()
-            .copied()
-            .filter(|u| u.cell.is_some())
-            .collect();
-        if !allow_fanout && connected_users.len() > 1 {
+        let users: Vec<CellPin> = ctx.net(net).connected_users().collect();
+        if !allow_fanout && users.len() > 1 {
             continue;
         }
-
-        let Some(sink) = connected_users.into_iter().find(|u| {
-            let sink_cell = ctx.design.cell(u.cell);
-            sink_cell.cluster.is_none()
-                && sink_ports
-                    .iter()
-                    .any(|p| p.cell_type == sink_cell.cell_type && p.port == u.port)
+        let Some(sink) = users.into_iter().find(|&user| {
+            is_free(ctx, user.cell) && sink_ports.iter().any(|port| port.matches(ctx, user))
         }) else {
             continue;
         };
-
-        ctx.design.cell_edit(root).set_cluster(Some(root));
-        ctx.design.cell_edit(root).set_constraints(0, 0, 0, false);
-        ctx.design.cell_edit(sink.cell).set_cluster(Some(root));
-        ctx.design
-            .cell_edit(sink.cell)
-            .set_constraints(0, 0, delta_z, false);
-
-        let cluster = ctx
-            .design
-            .clusters
-            .entry(root)
-            .or_insert_with(|| Cluster::new(root));
-        cluster.members.push(sink.cell);
-        cluster.constr_children.push(sink.cell);
+        start_cluster(ctx, root, 0, false);
+        let offset = ClusterOffset {
+            x: 0,
+            y: 0,
+            z: delta_z,
+            abs_z: false,
+        };
+        join_cluster(ctx, root, sink.cell, offset);
         constrained += 1;
     }
-
     constrained
 }
 
-/// Bind BUFG cells to BUFG BELs; Yosys `clkbufmap` already wired them.
-pub fn pack_bufg(ctx: &mut Context) -> Result<(), PackerError> {
-    let bufg_type = ctx.id("BUFG");
-    if !ctx.has_bel_type(bufg_type) {
-        return Ok(());
-    }
-
-    let cells_to_bind: Vec<_> = ctx
-        .design
-        .iter_cell_indices()
-        .filter(|&idx| {
-            let cell = ctx.design.cell(idx);
-            cell.alive && cell.cell_type == bufg_type
-        })
-        .collect();
-
-    for idx in cells_to_bind {
-        bind_to_first_available_bel(ctx, idx, bufg_type);
-    }
-
-    Ok(())
-}
-
 /// The net on the first of `cell`'s output ports listed in `src_ports`.
-fn driven_source_net(ctx: &Context, cell_idx: CellId, src_ports: &[CellTypePort]) -> Option<NetId> {
-    let cell = ctx.design.cell(cell_idx);
+fn driven_source_net(ctx: &Context, cell: CellId, src_ports: &[CellTypePort]) -> Option<NetId> {
+    let cell = ctx.design.cell(cell);
     src_ports
         .iter()
-        .filter(|s| s.cell_type == cell.cell_type)
-        .find_map(|s| {
-            if cell.port_type(s.port) != Some(PortType::Out) {
-                return None;
-            }
-            cell.port_net(s.port)
+        .filter(|source| {
+            source.cell_type == cell.cell_type && cell.port_type(source.port) == Some(PortType::Out)
         })
+        .find_map(|source| cell.port_net(source.port))
+}
+
+/// Bind BUFG cells to BUFG BELs; Yosys `clkbufmap` already wired them.
+pub fn pack_bufg(ctx: &mut Context) {
+    let bufg_type = ctx.id("BUFG");
+    for cell in alive_cells_of(ctx, &[bufg_type]) {
+        bind_to_first_available_bel(ctx, cell, bufg_type);
+    }
 }
 
 /// Leaves the cell unbound when no BEL of `bel_type` is free.
-fn bind_to_first_available_bel(ctx: &mut Context, cell_idx: CellId, bel_type: IdString) {
-    if ctx.design.cell(cell_idx).bel.is_some() {
+fn bind_to_first_available_bel(ctx: &mut Context, cell: CellId, bel_type: IdString) {
+    if ctx.design.cell(cell).bel.is_some() {
         return;
     }
-    let bel = ctx
+    let free = ctx
         .bels_for_bucket(bel_type)
-        .find(|b| b.is_available())
-        .map(|b| b.id());
-    if let Some(bel) = bel {
-        ctx.bind_bel(bel, cell_idx, PlaceStrength::Locked);
+        .find(|bel| bel.is_available())
+        .map(|bel| bel.id());
+    if let Some(bel) = free {
+        ctx.bind_bel(bel, cell, PlaceStrength::Locked);
     }
 }

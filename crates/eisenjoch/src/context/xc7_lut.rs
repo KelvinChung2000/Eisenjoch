@@ -6,12 +6,12 @@
 use crate::common::IdString;
 use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::{CellId, NetId, PortType, Property};
-use crate::packer::helpers::{connect_port, disconnect_port};
+use crate::packer::helpers::{connect_port, disconnect_port, rename_connected_port};
+use crate::packer::VCC_NET;
 
 pub(crate) const LUT_CELL_TYPE: &str = "SLICE_LUTX";
 const LUT_INPUTS: [&str; 6] = ["A1", "A2", "A3", "A4", "A5", "A6"];
 const LUT5_INPUTS: usize = 5;
-const VCC_NET: &str = "$PACKER_VCC_NET";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LutPin {
@@ -261,7 +261,7 @@ impl LutPorts {
     }
 
     fn rewire(&self, ctx: &mut Context, cell: CellId, physical: &[NetId], width: usize) {
-        let name = ctx.name_of(ctx.design.cell(cell).name).to_owned();
+        let name = ctx.cell(cell).name().to_owned();
         let connected = self.connected_inputs(ctx, cell);
         assert!(
             connected.iter().enumerate().all(|(i, &(pin, _))| i == pin),
@@ -299,7 +299,7 @@ impl LutPorts {
         if self.is_fractured(ctx, five) {
             return false;
         }
-        let name = ctx.name_of(ctx.design.cell(five).name).to_owned();
+        let name = ctx.cell(five).name().to_owned();
         let five_tags = self.tags(ctx, five, false);
         let six_tags = six.map(|six| self.tags(ctx, six, false));
         assert!(
@@ -318,19 +318,13 @@ impl LutPorts {
             &five_tags.inputs,
         );
         self.rewire(ctx, five, &physical, LUT5_INPUTS);
-        let out = ctx.design.cell(five).port_net(self.o6);
-        disconnect_port(ctx, five, self.o6);
-        ctx.design.cell_edit(five).rename_port(self.o6, self.o5);
-        if let Some(out) = out {
-            connect_port(ctx, five, self.o5, out);
-        }
+        rename_connected_port(ctx, five, self.o6, self.o5);
         if let Some(six) = six {
             self.rewire(ctx, six, &physical, LUT_INPUTS.len());
-            let vcc_name = ctx.id(VCC_NET);
             let vcc = ctx
                 .design
-                .net_by_name(vcc_name)
-                .unwrap_or_else(|| panic!("{VCC_NET} is missing; pack the design first"));
+                .net_by_name(ctx.id(VCC_NET))
+                .unwrap_or_else(|| panic!("{VCC_NET} is missing. Pack the design first."));
             self.connect_input(ctx, six, LUT_INPUTS.len() - 1, vcc);
         }
         for (pin, &port) in self.inputs[..LUT5_INPUTS].iter().enumerate() {
@@ -365,7 +359,7 @@ pub fn fixup_lut_pairs(ctx: &mut Context) -> usize {
                 let six_loc = crate::chipdb::Loc::new(loc.x, loc.y, LutBel::Five.partner_z(loc.z));
                 let six = ctx
                     .bucket_bel_at(ports.cell_type, six_loc)
-                    .and_then(|six_bel| ctx.bel_slot(six_bel).copied().flatten());
+                    .and_then(|six_bel| ctx.conflicting_bel_cell(six_bel));
                 (id, six)
             })
         })
@@ -379,8 +373,10 @@ pub fn fixup_lut_pairs(ctx: &mut Context) -> usize {
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
+    use rustc_hash::FxHashMap;
 
     use super::*;
+    use crate::context::DeterministicRng;
 
     fn nets(ids: &[usize]) -> Vec<NetId> {
         ids.iter().map(|&i| NetId::from_raw(i as u32)).collect()
@@ -433,7 +429,7 @@ mod tests {
         assert_eq!(pair_inputs(&nets(six), &nets(five)), nets(physical));
     }
 
-    fn eval(init: &[bool], inputs: &[NetId], values: &rustc_hash::FxHashMap<NetId, bool>) -> bool {
+    fn eval(init: &[bool], inputs: &[NetId], values: &FxHashMap<NetId, bool>) -> bool {
         let index = inputs
             .iter()
             .enumerate()
@@ -453,7 +449,7 @@ mod tests {
         #[case] width: usize,
     ) {
         let (logical, physical) = (nets(logical), nets(physical));
-        let mut rng = crate::context::DeterministicRng::new(7);
+        let mut rng = DeterministicRng::new(7);
         for _ in 0..16 {
             let init: Vec<bool> = (0..1 << logical.len())
                 .map(|_| rng.rng() & 1 == 1)
@@ -462,7 +458,7 @@ mod tests {
             assert_eq!(rewired.len(), 1 << width);
             for vector in 0..1usize << physical.len() {
                 let unused = NetId::from_raw(u32::MAX);
-                let mut values: rustc_hash::FxHashMap<NetId, bool> = physical
+                let mut values: FxHashMap<NetId, bool> = physical
                     .iter()
                     .enumerate()
                     .map(|(pin, &net)| (net, (vector >> pin) & 1 == 1))
@@ -482,7 +478,7 @@ mod tests {
         ctx: &mut Context,
         name: &str,
         inputs: &[NetId],
-        rng: &mut crate::context::DeterministicRng,
+        rng: &mut DeterministicRng,
     ) -> (CellId, Vec<bool>) {
         let (name_id, lut_type, o6, init_key) = (
             ctx.id(name),
@@ -511,7 +507,7 @@ mod tests {
         ctx: &Context,
         ports: &LutPorts,
         cell: CellId,
-        values: &rustc_hash::FxHashMap<NetId, bool>,
+        values: &FxHashMap<NetId, bool>,
     ) -> bool {
         let data = ctx.design.cell(cell);
         let init = parse_init(data.params.get(&ctx.id("INIT")), "evaluated");
@@ -548,7 +544,7 @@ mod tests {
     ) {
         let mut ctx = crate::context::buckets::example_context();
         let ports = LutPorts::new(&ctx);
-        let mut rng = crate::context::DeterministicRng::new(11);
+        let mut rng = DeterministicRng::new(11);
         let vcc_name = ctx.id(VCC_NET);
         let vcc = ctx.design.add_net(vcc_name);
         let inputs: Vec<NetId> = (0..LUT5_INPUTS)
@@ -569,14 +565,8 @@ mod tests {
             inputs
                 .iter()
                 .map(|&net| {
-                    let mut cells: Vec<CellId> = ctx
-                        .design
-                        .net(net)
-                        .users()
-                        .iter()
-                        .filter(|user| user.is_valid())
-                        .map(|user| user.cell)
-                        .collect();
+                    let users = ctx.net(net).connected_users();
+                    let mut cells: Vec<CellId> = users.map(|user| user.cell).collect();
                     cells.sort();
                     cells
                 })
@@ -589,7 +579,7 @@ mod tests {
         assert_eq!(sinks(&ctx), before);
         assert!(ports.is_fractured(&ctx, five_cell));
         for vector in 0..1usize << inputs.len() {
-            let mut values: rustc_hash::FxHashMap<NetId, bool> = inputs
+            let mut values: FxHashMap<NetId, bool> = inputs
                 .iter()
                 .enumerate()
                 .map(|(i, &net)| (net, (vector >> i) & 1 == 1))
