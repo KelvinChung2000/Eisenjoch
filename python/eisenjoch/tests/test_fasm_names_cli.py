@@ -3,8 +3,9 @@ import lzma
 from pathlib import Path
 
 import pytest
-from eisenjoch.fasm_names_cli import app
 from typer.testing import CliRunner
+
+from eisenjoch.fasm_names_cli import app
 
 _FABULOUS = Path(__file__).parents[3] / "crates/himbaechel-fixtures/data/fabulous"
 _TRAILER = 16

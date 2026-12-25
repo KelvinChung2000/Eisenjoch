@@ -1,6 +1,8 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from typer.testing import CliRunner
+
 from eisenjoch.config_loops import (
     ConfigLoopError,
     Fabric,
@@ -12,7 +14,10 @@ from eisenjoch.config_loops import (
     transient_loops,
 )
 from eisenjoch.config_loops_cli import app
-from typer.testing import CliRunner
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 LUT_INIT_BITS = {
     ("INIT" if i == 0 else f"INIT[{i}]"): {100 + i: "1"} for i in range(16)
@@ -26,11 +31,9 @@ def write_fabric(
     features: dict[str, dict[int, str]],
 ) -> tuple[Path, Path, Path]:
     """A one-tile X1Y1 fabric: pip lines `src,dst,feature`, BELs `(letter, type, inputs, outputs)`."""
-    pips_path, bels_path, spec_path = (
-        root / "pips.txt",
-        root / "bel.v2.txt",
-        root / "bitStreamSpec.csv",
-    )
+    pips_path = root / "pips.txt"
+    bels_path = root / "bel.v2.txt"
+    spec_path = root / "bitStreamSpec.csv"
     pips_path.write_text(
         "#Tile-internal pips on tile X1Y1:\n"
         + "".join(
@@ -148,70 +151,68 @@ def lut_fabric(root: Path) -> Fabric:
     return load_fabric(*paths)
 
 
-def test_blank_bitstream_closes_the_regfile_loop_through_the_default_mux(tmp_path):
-    fabric = regfile_fabric(tmp_path)
-
-    loops = find_loops(fabric, parse_fasm("", fabric).bits)
-
-    assert [(loop.cycle, loop.bels) for loop in loops] == [
-        (("X1Y1.A_ADR0", "X1Y1.AD0", "X1Y1.A_ADR0"), ("X1Y1.A:RegFile_32x4",))
-    ]
+REGFILE_LOOP = ("X1Y1.A_ADR0", "X1Y1.AD0", "X1Y1.A_ADR0")
 
 
-@pytest.mark.parametrize("fasm", ["X1Y1.GND0.A_ADR0\n", "X1Y1.A.AD_reg\n"])
-def test_selecting_a_constant_or_registering_the_read_port_opens_the_loop(
-    tmp_path, fasm
-):
-    fabric = regfile_fabric(tmp_path)
+@pytest.mark.parametrize(
+    ("make_fabric", "fasm", "loops"),
+    [
+        pytest.param(
+            regfile_fabric,
+            "",
+            [(REGFILE_LOOP, ("X1Y1.A:RegFile_32x4",))],
+            id="blank bitstream",
+        ),
+        pytest.param(regfile_fabric, "X1Y1.GND0.A_ADR0\n", [], id="constant selected"),
+        pytest.param(regfile_fabric, "X1Y1.A.AD_reg\n", [], id="registered port"),
+        pytest.param(lut_fabric, "", [], id="unused LUT holds a constant"),
+        pytest.param(
+            lut_fabric,
+            "X1Y1.A.INIT[15:0] = 16'b0101010101010101\n",
+            [(("X1Y1.I0", "X1Y1.O", "X1Y1.I0"), ("X1Y1.A:FABULOUS_LC",))],
+            id="LUT inverts its own output",
+        ),
+    ],
+)
+def test_loops_at_rest(
+    tmp_path: Path,
+    make_fabric: Callable[[Path], Fabric],
+    fasm: str,
+    loops: list[tuple[tuple[str, ...], tuple[str, ...]]],
+) -> None:
+    fabric = make_fabric(tmp_path)
+    found = find_loops(fabric, parse_fasm(fasm, fabric).bits)
+    assert [(loop.cycle, loop.bels) for loop in found] == loops
 
-    assert find_loops(fabric, parse_fasm(fasm, fabric).bits) == []
 
-
-def test_unused_lut_holds_a_constant_and_closes_no_loop(tmp_path):
-    fabric = lut_fabric(tmp_path)
-
-    assert find_loops(fabric, parse_fasm("", fabric).bits) == []
-
-
-def test_lut_that_depends_on_its_fed_back_input_closes_a_loop(tmp_path):
-    fabric = lut_fabric(tmp_path)
-    inverter = "X1Y1.A.INIT[15:0] = 16'b0101010101010101\n"
-
-    loops = find_loops(fabric, parse_fasm(inverter, fabric).bits)
-
-    assert [loop.cycle for loop in loops] == [("X1Y1.I0", "X1Y1.O", "X1Y1.I0")]
-
-
-def test_reconfiguration_closes_a_loop_when_a_frame_unregisters_the_port_before_the_mux_moves(
-    tmp_path,
-):
-    fabric = regfile_fabric(tmp_path, mux_bit=40, reg_bit=0)
+@pytest.mark.parametrize(
+    ("mux_bit", "reg_bit", "transients"),
+    [
+        pytest.param(40, 0, [((1, 0), REGFILE_LOOP)], id="port unregistered first"),
+        pytest.param(0, 40, [], id="mux moved first"),
+    ],
+)
+def test_reconfiguration_passes_through_a_loop(
+    tmp_path: Path,
+    mux_bit: int,
+    reg_bit: int,
+    transients: list[tuple[tuple[int, int], tuple[str, ...]]],
+) -> None:
+    fabric = regfile_fabric(tmp_path, mux_bit=mux_bit, reg_bit=reg_bit)
     old = parse_fasm("X1Y1.A.AD_reg\n", fabric).bits
     new = parse_fasm("X1Y1.GND0.A_ADR0\n", fabric).bits
-
     found = transient_loops(fabric, old, new, frame_bits=32)
-
-    assert [(step, loop.cycle) for step, loop in found] == [
-        ((1, 0), ("X1Y1.A_ADR0", "X1Y1.AD0", "X1Y1.A_ADR0"))
-    ]
+    assert [(step, loop.cycle) for step, loop in found] == transients
 
 
-def test_reconfiguration_that_moves_the_mux_first_passes_through_no_loop(tmp_path):
-    fabric = regfile_fabric(tmp_path, mux_bit=0, reg_bit=40)
-    old = parse_fasm("X1Y1.A.AD_reg\n", fabric).bits
-    new = parse_fasm("X1Y1.GND0.A_ADR0\n", fabric).bits
-
-    assert transient_loops(fabric, old, new, frame_bits=32) == []
-
-
-def test_fasm_feature_missing_from_the_spec_is_rejected(tmp_path):
+def test_fasm_feature_missing_from_the_spec_is_rejected(tmp_path: Path) -> None:
     fabric = regfile_fabric(tmp_path)
 
-    with pytest.raises(ConfigLoopError, match="X1Y1.A.ACCout"):
+    with pytest.raises(ConfigLoopError, match=r"X1Y1\.A\.ACCout"):
         parse_fasm("X1Y1.A.ACCout\n", fabric)
 
 
-def test_mux_without_an_all_zero_input_is_rejected(tmp_path):
+def test_mux_without_an_all_zero_input_is_rejected(tmp_path: Path) -> None:
     paths = write_fabric(
         tmp_path,
         ["AD0,A_ADR0,AD0.A_ADR0", "GND0,A_ADR0,GND0.A_ADR0"],
@@ -231,22 +232,19 @@ def test_mux_without_an_all_zero_input_is_rejected(tmp_path):
     ],
 )
 def test_cli_exits_1_while_the_bitstream_closes_a_loop(
-    tmp_path, fasm, exit_code, report
-):
+    tmp_path: Path, fasm: str, exit_code: int, report: str
+) -> None:
     regfile_fabric(tmp_path)
     (tmp_path / "design.fasm").write_text(fasm)
-    args = [
-        "--pips",
-        tmp_path / "pips.txt",
-        "--bels",
-        tmp_path / "bel.v2.txt",
-        "--spec",
-        tmp_path / "bitStreamSpec.csv",
-        "--fasm",
-        tmp_path / "design.fasm",
-    ]
+    files = {
+        "--pips": "pips.txt",
+        "--bels": "bel.v2.txt",
+        "--spec": "bitStreamSpec.csv",
+        "--fasm": "design.fasm",
+    }
+    args = [arg for flag, name in files.items() for arg in (flag, str(tmp_path / name))]
 
-    result = CliRunner().invoke(app, [str(arg) for arg in args])
+    result = CliRunner().invoke(app, args)
 
     assert result.exit_code == exit_code, result.output
     assert report in result.stdout
@@ -265,8 +263,11 @@ def test_cli_exits_1_while_the_bitstream_closes_a_loop(
     ],
 )
 def test_break_loops_registers_unused_bels_and_ties_the_remaining_cycles_to_ground(
-    tmp_path, make_fabric, held, breaks
-):
+    tmp_path: Path,
+    make_fabric: Callable[[Path], Fabric],
+    held: frozenset[str],
+    breaks: LoopBreaks,
+) -> None:
     fabric = make_fabric(tmp_path)
     design = LocalDesign(fabric, held)
 
@@ -274,7 +275,7 @@ def test_break_loops_registers_unused_bels_and_ties_the_remaining_cycles_to_grou
     assert find_loops(fabric, parse_fasm(design.fasm_text(), fabric).bits) == []
 
 
-def test_break_loops_names_the_loop_no_ground_chain_reaches(tmp_path):
+def test_break_loops_names_the_loop_no_ground_chain_reaches(tmp_path: Path) -> None:
     paths = write_fabric(
         tmp_path,
         ["W1,W0,W1.W0", "W2,W0,W2.W0", "W0,W1,W0.W1"],
@@ -283,5 +284,5 @@ def test_break_loops_names_the_loop_no_ground_chain_reaches(tmp_path):
     )
     fabric = load_fabric(*paths)
 
-    with pytest.raises(ConfigLoopError, match="no free chain(.|\n)*routing ring"):
+    with pytest.raises(ConfigLoopError, match=r"no free chain(.|\n)*routing ring"):
         break_loops(LocalDesign(fabric), fabric)

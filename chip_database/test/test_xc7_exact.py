@@ -1,102 +1,54 @@
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
 from chip_database import gen_xc7
+from chip_database.gen_xc7_columns import ColumnPlan, CompositeSpec, Member
+from chip_database.gen_xc7_hybrid import Fabric
+from chip_database.prjxray import GridTile, TileConnection
+
+if TYPE_CHECKING:
+    from pytest_mock import MockerFixture
 
 
-def test_generate_standard_uses_composite_tilegrid(monkeypatch):
-    call = {}
+@pytest.mark.parametrize(
+    ("variant", "solver", "name", "device"),
+    [
+        ("standard", "solve_standard_scale", "xc7_standard", "XC7_STANDARD"),
+        ("large", "solve_paper_scale", "xc7_large", "XC7_LARGE"),
+    ],
+)
+def test_each_variant_generates_its_composite_grid(
+    mocker: MockerFixture, variant: str, solver: str, name: str, device: str
+) -> None:
+    plan = ColumnPlan(height=4, n_clb=2, n_bram=1, n_dsp=1)
+    specs = [CompositeSpec("CLB", (Member("CLBLL_L", 0),))]
+    tileconn = [TileConnection("A", "B", 1, 0, [])]
+    tilegrid = {"T": GridTile(grid_x=0, grid_y=0, type="CLBLL_L")}
+    mocker.patch.object(gen_xc7, "load_tilegrid", return_value=tilegrid)
+    mocker.patch.object(gen_xc7, "load_tileconn", return_value=tileconn)
+    mocker.patch.object(gen_xc7, "discover_composites", return_value=specs)
+    mocker.patch.object(gen_xc7, solver, return_value=plan)
+    generate = mocker.patch.object(gen_xc7, "generate_xc7_hybrid")
 
-    monkeypatch.setattr(gen_xc7, "load_tilegrid", lambda tilegrid_path: {"T": {}})
-    monkeypatch.setattr(
-        gen_xc7,
-        "load_tileconn",
-        lambda tileconn_path: [{"tile_types": ["A", "B"], "wire_pairs": []}],
+    gen_xc7.generate(
+        Path("out.bba"),
+        xray=Path("/xray"),
+        tilegrid=Path("/tilegrid.json"),
+        tileconn=Path("/tileconn.json"),
+        variant=variant,
     )
 
-    class Solution:
-        pass
-
-    def fake_build(tilegrid, tileconn, xray, targets):
-        call["build"] = (tilegrid, tileconn, xray, targets)
-        return (
-            {"S": {"grid_x": 0, "grid_y": 0, "type": "CLB"}},
-            [],
-            {"CLB": object()},
-            Solution(),
-            ["CLB"],
-        )
-
-    def fake_builder(ch, xray, spec, tileconn):
-        return {"wire_set": {"W"}, "bel_counts": {"LUT6": 8}, "bel_types": {"LUT6"}}
-
-    def fake_generate_xc7_hybrid(*args, **kwargs):
-        call["args"] = args
-        call["kwargs"] = kwargs
-
-    monkeypatch.setattr(gen_xc7, "build_standard_scale_tilegrid", fake_build)
-    monkeypatch.setattr(gen_xc7, "build_composite_tile_type", fake_builder)
-    monkeypatch.setattr(gen_xc7, "generate_xc7_hybrid", fake_generate_xc7_hybrid)
-
-    gen_xc7.generate_standard(
-        "out.bba",
-        "/xray",
-        "/tilegrid.json",
-        "/tileconn.json",
+    generate.assert_called_once_with(
+        Path("out.bba"),
+        Path("/xray"),
+        Fabric(
+            name=name,
+            device=device,
+            grid=plan.grid(),
+            tileconn=tileconn,
+            composites=specs,
+            include_bufg=True,
+        ),
     )
-
-    assert call["args"] == (
-        "out.bba",
-        "/xray",
-        {"S": {"grid_x": 0, "grid_y": 0, "type": "CLB"}},
-        [{"tile_types": ["A", "B"], "wire_pairs": []}],
-    )
-    assert call["kwargs"]["chip_name"] == "xc7_standard"
-    assert call["kwargs"]["device_name"] == "XC7_STANDARD"
-    assert call["kwargs"]["include_bufg"] is True
-    assert "CLB" in call["kwargs"]["synthetic_tile_builders"]
-
-
-def test_generate_large_uses_composite_tilegrid(monkeypatch):
-    call = {}
-
-    monkeypatch.setattr(gen_xc7, "load_tilegrid", lambda tilegrid_path: {"T": {}})
-    monkeypatch.setattr(
-        gen_xc7,
-        "load_tileconn",
-        lambda tileconn_path: [{"tile_types": ["A", "B"], "wire_pairs": []}],
-    )
-
-    class Solution:
-        pass
-
-    def fake_build(tilegrid, tileconn, xray, targets):
-        call["build"] = (tilegrid, tileconn, xray, targets)
-        return (
-            {"Q": {"grid_x": 0, "grid_y": 0, "type": "CLB"}},
-            [],
-            {"CLB": object()},
-            Solution(),
-            ["CLB"],
-        )
-
-    def fake_builder(ch, xray, spec, tileconn):
-        return {"wire_set": {"W"}, "bel_counts": {"LUT6": 8}, "bel_types": {"LUT6"}}
-
-    def fake_generate_xc7_hybrid(*args, **kwargs):
-        call["args"] = args
-        call["kwargs"] = kwargs
-
-    monkeypatch.setattr(gen_xc7, "build_paper_scale_tilegrid", fake_build)
-    monkeypatch.setattr(gen_xc7, "build_composite_tile_type", fake_builder)
-    monkeypatch.setattr(gen_xc7, "generate_xc7_hybrid", fake_generate_xc7_hybrid)
-
-    gen_xc7.generate_large("large.bba", "/xray", "/tilegrid.json", "/tileconn.json")
-
-    assert call["args"] == (
-        "large.bba",
-        "/xray",
-        {"Q": {"grid_x": 0, "grid_y": 0, "type": "CLB"}},
-        [{"tile_types": ["A", "B"], "wire_pairs": []}],
-    )
-    assert call["kwargs"]["chip_name"] == "xc7_large"
-    assert call["kwargs"]["device_name"] == "XC7_LARGE"
-    assert call["kwargs"]["include_bufg"] is True
-    assert "CLB" in call["kwargs"]["synthetic_tile_builders"]

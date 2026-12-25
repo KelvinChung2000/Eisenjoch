@@ -1,16 +1,14 @@
 from dataclasses import dataclass
-from typing import Self
+from typing import TYPE_CHECKING, Self, cast
 
 import pytest
-
-from chip_database.gen_xilinx import (
-    MuxInput,
-    SiteDelay,
-    SliceDelays,
-    set_site_delays,
-)
 from himbaechel_dbgen.chip import Chip, TimingValue
 from xilinx_gen import PipClass, PipExtraData
+
+from chip_database.gen_xilinx import MuxInput, SiteDelay, SliceDelays, set_site_delays
+
+if TYPE_CHECKING:
+    from xilinx_device import Tile
 
 LUT = SiteDelay(fast_min=45, fast_max=56, slow_min=100, slow_max=124)
 AMUX = SiteDelay(fast_min=71, fast_max=88, slow_min=168, slow_max=209)
@@ -53,7 +51,7 @@ class FakeSite:
     def available_variants(self) -> list[str]:
         return [self.kind]
 
-    def variant(self, name: str) -> Self:
+    def variant(self, _name: str) -> Self:
         return self
 
     def pins(self) -> list[FakePin]:
@@ -98,14 +96,12 @@ def test_a_site_pip_takes_the_delay_of_its_pin_or_output_mux(
     pip = tt.create_pip(source, "SINK", "SITE_NULL")
     pip.flags = pip_class.value
     pip.extra_data = PipExtraData(
-        site_key=0,
-        bel_name=ch.strs.id(mux),
-        pip_config=ch.strs.id(mux_input).index,
+        site_key=0, bel_name=ch.strs.id(mux), pip_config=ch.strs.id(mux_input).index
     )
     tile = FakeTile(FakeSite(site_type, [FakePin("A1", 0.4, 0.516)]))
     slices = {"SLICEL": SliceDelays(lut=LUT, muxes={MuxInput("AOUTMUX", "O6"): AMUX})}
 
-    set_site_delays(ch=ch, tt=tt, tile=tile, slices=slices)
+    set_site_delays(ch=ch, tt=tt, tile=cast("Tile", tile), slices=slices)
 
     (grade,) = ch.timing.speed_grades
     assert grade.pip_classes[pip.timing_idx].int_delay.slow_max == expected

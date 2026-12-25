@@ -1,26 +1,30 @@
-"""Run VTR benchmarks through Yosys and the Eisenjoch pack/place/route/timing flow.
+"""Run VTR benchmarks through Yosys and the Eisenjoch pack, place, route and timing flow.
 
-Usage: python run_benchmarks.py [--size NxN] [--benchmarks name1,name2,...] [--placer heap|sa]
+Usage: uv run python benchmark/drivers/run_benchmarks.py [--size NxN] [--benchmarks name1,name2]
 """
 
-import argparse
 import json
 import math
 import os
 import subprocess
 import sys
 import time
+from collections import Counter
+from itertools import chain
+from pathlib import Path
+from typing import Annotated, Any, Literal, Required, TypedDict
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
-VERILOG_DIR = os.path.join(ROOT, "benchmark", "verilog")
-DEMO_DIR = os.path.join(ROOT, "demo")
-# Upstream nextpnr: $EISENJOCH_UPSTREAM, else the pinned submodule, as in chip_database/.
-UPSTREAM = os.environ.get("EISENJOCH_UPSTREAM") or os.path.join(
-    ROOT, "third_party", "nextpnr"
-)
-BBASM = os.path.join(UPSTREAM, "build", "bba", "bbasm")
-RAM_PRIMITIVES = os.path.join(VERILOG_DIR, "ram_primitives.v")
+import typer
+from eisenjoch import Context, PlaceOptions, Placer
+from io_placement import io_cells, is_clock, lock_all_ios
+
+ROOT = Path(__file__).resolve().parents[2]
+VERILOG_DIR = ROOT / "benchmark/verilog"
+OUTPUT_DIR = ROOT / "benchmark/output"
+DEMO_DIR = ROOT / "demo"
+UPSTREAM = Path(os.environ.get("EISENJOCH_UPSTREAM") or ROOT / "third_party/nextpnr")
+BBASM = UPSTREAM / "build/bba/bbasm"
+RAM_PRIMITIVES = VERILOG_DIR / "ram_primitives.v"
 
 NEEDS_RAM = {"ch_intrinsics", "mkPktMerge", "or1200", "LU8PEEng", "spree", "raygentop"}
 
@@ -46,527 +50,355 @@ SLICES_PER_TILE = 8
 NON_BRAM_ROW_FRACTION = 14.0 / 15.0
 EDGE_IOS_PER_UNIT_SIDE = 8.0
 UNROUTABLE_DENSITY = 0.70
+LUT_HEADROOM = 2.0
+MIN_GRID_SIDE = 30
 
 
-def compute_grid_size(lut_count, io_count=0, headroom=2.0):
-    """Smallest grid side, rounded up to 10, that fits lut_count * headroom LUTs and io_count edge IOs."""
-    target = int(lut_count * headroom)
-    luts_per_inner = NON_BRAM_ROW_FRACTION * SLICES_PER_TILE
-    inner_needed = target / luts_per_inner
-    n_logic = math.ceil(math.sqrt(inner_needed)) + 2
+class BenchmarkResult(TypedDict, total=False):
+    """One entry of results.json. Each stage of the flow adds its keys when it ends."""
 
-    n_io = math.ceil(io_count / EDGE_IOS_PER_UNIT_SIDE) + 2 if io_count > 0 else 0
+    status: Required[str]
+    error: str
+    skip_reason: str
+    luts: int
+    dffs: int
+    ios: int
+    cell_types: dict[str, int]
+    synth_time: float
+    grid_size: str
+    cells: int
+    nets: int
+    load_time: float
+    pack_time: float
+    place_time: float
+    route_time: float
+    timing_time: float
+    total_time: float
+    max_density_pct: float
+    avg_density_pct: float
+    density_hotspot: tuple[int, int]
+    fmax_mhz: float | None
+    wns_ns: float | None
+    tns_ns: float
+    failing_endpoints: int
+    total_endpoints: int
 
-    n = max(n_logic, n_io)
-    n = ((n + 9) // 10) * 10
-    return max(n, 30)
+
+class Stopwatch:
+    """`lap` returns the seconds since the previous lap."""
+
+    def __init__(self) -> None:
+        self._last = time.perf_counter()
+
+    def lap(self) -> float:
+        last, self._last = self._last, time.perf_counter()
+        return self._last - last
 
 
-def generate_chipdb(size, output_bin):
-    bba_path = output_bin.replace(".bin", ".bba")
+def grid_side(logic_cells: int, *, ios: int) -> int:
+    """Smallest side, rounded up to 10, that fits the logic with headroom and the edge IOs."""
+    target = int(logic_cells * LUT_HEADROOM)
+    inner_tiles = target / (NON_BRAM_ROW_FRACTION * SLICES_PER_TILE)
+    logic_side = math.ceil(math.sqrt(inner_tiles)) + 2
+    io_side = math.ceil(ios / EDGE_IOS_PER_UNIT_SIDE) + 2 if ios > 0 else 0
+    return max((max(logic_side, io_side) + 9) // 10 * 10, MIN_GRID_SIDE)
 
+
+def side_of(size: str) -> int:
+    """Side N of a grid size written as NxN."""
+    return int(size.lower().split("x")[0])
+
+
+def run_tool(command: list[str | Path], *, cwd: Path = ROOT) -> str:
+    result = subprocess.run(
+        command, cwd=cwd, capture_output=True, check=False, text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr)
+    return result.stdout
+
+
+def generate_chipdb(size: str, chipdb: Path) -> None:
     print(f"  Generating {size} chipdb...")
-    t0 = time.time()
-    result = subprocess.run(
-        [
-            sys.executable,
-            os.path.join(ROOT, "chip_database", "gen_chipdb.py"),
-            bba_path,
-            "--size",
-            size,
-        ],
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-    if result.returncode != 0:
-        print(f"  ERROR generating chipdb: {result.stderr}")
-        return False
-    print(f"  {result.stdout.strip()}")
-
+    clock = Stopwatch()
+    bba = chipdb.with_suffix(".bba").resolve()
+    generator = [sys.executable, "-m", "chip_database.gen_chipdb", bba, "--size", size]
+    print(f"  {run_tool(generator).strip()}")
     print("  Assembling binary...")
-    result = subprocess.run(
-        [BBASM, "--le", bba_path, output_bin],
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-    if result.returncode != 0:
-        print(f"  ERROR assembling: {result.stderr}")
-        return False
-
-    os.remove(bba_path)
-    size_mb = os.path.getsize(output_bin) / (1024 * 1024)
-    elapsed = time.time() - t0
-    print(f"  Chipdb: {size_mb:.1f} MB ({elapsed:.1f}s)")
-    return True
+    run_tool([BBASM, "--le", bba, chipdb.resolve()])
+    bba.unlink()
+    print(f"  Chipdb: {megabytes(chipdb)} ({clock.lap():.1f}s)")
 
 
-def get_or_create_chipdb(grid_n, out_dir):
-    size_str = f"{grid_n}x{grid_n}"
-    chipdb_path = os.path.join(out_dir, f"benchmark_{size_str}.bin")
-    if os.path.exists(chipdb_path):
-        size_mb = os.path.getsize(chipdb_path) / (1024 * 1024)
-        print(f"  Using cached {size_str} chipdb: {size_mb:.1f} MB")
-        return chipdb_path
-    if not generate_chipdb(size_str, chipdb_path):
-        return None
-    return chipdb_path
+def megabytes(path: Path) -> str:
+    return f"{path.stat().st_size / (1024 * 1024):.1f} MB"
 
 
-def synthesize(benchmark_name, verilog_path, output_json):
-    top = TOP_MODULES.get(benchmark_name, benchmark_name)
+def get_or_create_chipdb(side: int, out_dir: Path) -> Path:
+    size = f"{side}x{side}"
+    chipdb = out_dir / f"benchmark_{size}.bin"
+    if chipdb.exists():
+        print(f"  Using cached {size} chipdb: {megabytes(chipdb)}")
+    else:
+        generate_chipdb(size, chipdb)
+    return chipdb
 
-    ram_read = (
-        f"read_verilog -defer {RAM_PRIMITIVES}\n" if benchmark_name in NEEDS_RAM else ""
-    )
-    synth_script = f"""
-read_verilog -defer {verilog_path}
+
+def synthesize(name: str, output_json: Path) -> BenchmarkResult:
+    clock = Stopwatch()
+    top = TOP_MODULES.get(name, name)
+    ram_read = f"read_verilog -defer {RAM_PRIMITIVES}\n" if name in NEEDS_RAM else ""
+    script = f"""
+read_verilog -defer {VERILOG_DIR / name}.v
 {ram_read}hierarchy -top {top} -check
 synth -top {top} -flatten -noalumacc
 async2sync
 dfflegalize -cell $_DFF_P_ 01 -cell $_DLATCH_P_ 01
-dfflibmap -liberty {os.path.join(DEMO_DIR, "cells.lib")}
+dfflibmap -liberty {DEMO_DIR / "cells.lib"}
 techmap -map +/adff2dff.v
 abc -lut 6
-techmap -map {os.path.join(DEMO_DIR, "cells_map.v")}
+techmap -map {DEMO_DIR / "cells_map.v"}
 clean -purge
 opt_clean
 delete t:$scopeinfo
 clean -purge
 write_json {output_json}
 """
+    run_tool(["yosys", "-q", "-p", script])
 
-    result = subprocess.run(
-        ["yosys", "-q", "-p", synth_script],
-        capture_output=True,
-        check=False,
-        text=True,
+    design = json.loads(output_json.read_text())
+    if not design["modules"]:
+        raise RuntimeError(f"{output_json} has no modules. Check the top module {top}.")
+    module = next(iter(design["modules"].values()))
+    insert_clock_bufgs(module)
+    output_json.write_text(json.dumps(design, indent=2) + "\n")
+
+    cell_types = Counter(cell["type"] for cell in module["cells"].values())
+    return BenchmarkResult(
+        status="synth_ok",
+        luts=cell_types["LUT6"],
+        dffs=cell_types["DFF"],
+        ios=sum(len(port["bits"]) for port in module["ports"].values()),
+        cell_types=dict(cell_types),
+        synth_time=clock.lap(),
     )
-    if result.returncode != 0:
-        return None, result.stderr
-
-    _insert_clock_bufgs(output_json)
-
-    with open(output_json) as f:
-        design = json.load(f)
-
-    modules = design.get("modules", {})
-    if not modules:
-        return None, "No modules in JSON"
-
-    top_mod = next(iter(modules.values()))
-    cells = top_mod.get("cells", {})
-    cell_types = {}
-    for cell in cells.values():
-        ct = cell.get("type", "?")
-        cell_types[ct] = cell_types.get(ct, 0) + 1
-
-    # Each port bit becomes one IO cell after packing.
-    ports = top_mod.get("ports", {})
-    io_count = sum(len(p.get("bits", [])) for p in ports.values())
-    cell_types["_io_count"] = io_count
-
-    return cell_types, None
 
 
-def _insert_clock_bufgs(output_json):
-    """Add BUFG cells on nets driving DFF.CLK.
+def insert_clock_bufgs(module: dict[str, Any]) -> None:
+    """Put a BUFG on each clock port that drives a DFF.
 
-    Mapping flops to the synthetic DFF hides clock pins from yosys clkbufmap.
+    yosys clkbufmap cannot see the clock pin of the synthetic DFF.
     """
-    with open(output_json) as f:
-        design = json.load(f)
-
-    modules = design.get("modules", {})
-    if not modules:
-        return
-    module = next(iter(modules.values()))
-    cells = module.get("cells", {})
-    ports = module.get("ports", {})
-    netnames = module.setdefault("netnames", {})
-
-    used_bits = set()
-    for port in ports.values():
-        used_bits.update(bit for bit in port.get("bits", []) if isinstance(bit, int))
-    for net in netnames.values():
-        used_bits.update(bit for bit in net.get("bits", []) if isinstance(bit, int))
-    for cell in cells.values():
-        for bits in cell.get("connections", {}).values():
-            used_bits.update(bit for bit in bits if isinstance(bit, int))
-    next_bit = max(used_bits, default=0) + 1
-
-    clock_bits = {}
-    for port_name, port in ports.items():
-        if port.get("direction") != "input":
+    cells, ports, netnames = module["cells"], module["ports"], module["netnames"]
+    groups = chain(
+        (port["bits"] for port in ports.values()),
+        (net["bits"] for net in netnames.values()),
+        *(cell["connections"].values() for cell in cells.values()),
+    )
+    used = (bit for bits in groups for bit in bits if isinstance(bit, int))
+    next_bit = max(used, default=0) + 1
+    clock_ports = sorted(
+        (port["bits"][0], name)
+        for name, port in ports.items()
+        if port["direction"] == "input"
+        and is_clock(name)
+        and len(port["bits"]) == 1
+        and isinstance(port["bits"][0], int)
+    )
+    for clock_bit, name in clock_ports:
+        loads = [
+            cell["connections"]
+            for cell in cells.values()
+            if cell["type"] == "DFF" and cell["connections"]["CLK"] == [clock_bit]
+        ]
+        if not loads:
             continue
-        lower = port_name.lower()
-        if "clk" not in lower and "clock" not in lower:
-            continue
-        bits = [bit for bit in port.get("bits", []) if isinstance(bit, int)]
-        if len(bits) == 1:
-            clock_bits[bits[0]] = port_name
-
-    for old_bit, port_name in sorted(clock_bits.items()):
-        drives_clock = False
-        for cell in cells.values():
-            if cell.get("type") != "DFF":
-                continue
-            clk_bits = cell.get("connections", {}).get("CLK", [])
-            if clk_bits == [old_bit]:
-                drives_clock = True
-                break
-        if not drives_clock:
-            continue
-
-        new_bit = next_bit
-        next_bit += 1
-        bufg_name = f"$bufg${port_name}"
-        bufg_net = f"$bufg${port_name}$O"
-
-        cells[bufg_name] = {
+        for connections in loads:
+            connections["CLK"] = [next_bit]
+        attributes = {"src": "clkbufmap"}
+        cells[f"$bufg${name}"] = {
             "hide_name": 1,
             "type": "BUFG",
             "parameters": {},
-            "attributes": {"src": "clkbufmap"},
+            "attributes": attributes,
             "port_directions": {"I": "input", "O": "output"},
-            "connections": {"I": [old_bit], "O": [new_bit]},
+            "connections": {"I": [clock_bit], "O": [next_bit]},
         }
-        netnames[bufg_net] = {
+        netnames[f"$bufg${name}$O"] = {
             "hide_name": 1,
-            "bits": [new_bit],
-            "attributes": {"src": "clkbufmap"},
+            "bits": [next_bit],
+            "attributes": attributes,
         }
-
-        for cell in cells.values():
-            if cell.get("type") == "DFF" and cell.get("connections", {}).get("CLK") == [
-                old_bit
-            ]:
-                cell["connections"]["CLK"] = [new_bit]
-
-    with open(output_json, "w") as f:
-        json.dump(design, f, indent=2)
-        f.write("\n")
+        next_bit += 1
 
 
-def run_pnr(benchmark_name, json_path, chipdb_path, placer, router, results):
-    """Run pack, place, route, timing through Eisenjoch Python API."""
-    try:
-        import eisenjoch
-    except ImportError:
-        print("  ERROR: eisenjoch Python module not available. Run: maturin develop")
-        return False
+def progress(text: str) -> None:
+    print(text, end=" ", flush=True)
 
-    ctx = eisenjoch.Context(chipdb=chipdb_path)
 
-    t0 = time.time()
-    ctx.load_design(json_path)
-    results["load_time"] = time.time() - t0
-    results["cells"] = len(ctx.cells)
-    results["nets"] = len(ctx.nets)
-
-    t0 = time.time()
-    ctx.pack()
-    results["pack_time"] = time.time() - t0
-
-    all_io = [c for c in ctx.cells if c.startswith("$io$")]
-
-    def is_clock_io(name):
-        lower = name.lower()
-        return "clk" in lower or "clock" in lower
-
-    clk_io = [c for c in all_io if is_clock_io(c)]
-    non_clk_io = [c for c in all_io if not is_clock_io(c)]
-
-    width = ctx.width
-    height = ctx.height
-
-    # The clock ladders start at GCLK0_OUT of tile (1,0) and GCLK1_OUT of tile (2,0).
-    clock_bels = [(1, 0, "IO0"), (2, 0, "IO1")]
-    placed_io = 0
-    failed_io = []
-
-    for i, cell_name in enumerate(clk_io):
-        if i < len(clock_bels):
-            x, y, bel_name = clock_bels[i]
-            try:
-                ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
-                placed_io += 1
-                continue
-            except ValueError, RuntimeError:
-                pass
-        non_clk_io.append(cell_name)
-
-    reserved = set(clock_bels[: min(len(clk_io), len(clock_bels))])
-    io_bels = []
-    for x in range(1, width - 1):
-        for bel in ["IO0", "IO1"]:
-            if (x, 0, bel) not in reserved:
-                io_bels.append((x, 0, bel))
-    for y in range(1, height - 1):
-        for bel in ["IO0", "IO1"]:
-            io_bels.append((0, y, bel))
-            io_bels.append((width - 1, y, bel))
-    for x in range(1, width - 1):
-        for bel in ["IO0", "IO1"]:
-            io_bels.append((x, height - 1, bel))
-
-    bel_idx = 0
-    for cell_name in non_clk_io:
-        placed = False
-        while bel_idx < len(io_bels):
-            x, y, bel_name = io_bels[bel_idx]
-            bel_idx += 1
-            try:
-                ctx.place_cell(cell_name, x=x, y=y, bel_name=bel_name)
-                placed = True
-                placed_io += 1
-                break
-            except ValueError, RuntimeError:
-                continue
-        if not placed:
-            failed_io.append(cell_name)
-    if failed_io:
+def report_locked_ios(ctx: Context) -> None:
+    left_over = lock_all_ios(ctx)
+    ios = io_cells(ctx)
+    if left_over:
         print(
-            f"    WARNING: {len(failed_io)} IO cells failed to pre-place (of {len(all_io)} total)"
+            f"    WARNING: {len(left_over)} IO cells failed to pre-place (of {len(ios)} total)"
         )
-    elif all_io:
-        print(f"    Pre-placed {placed_io}/{len(all_io)} IO cells", end=" ", flush=True)
+    elif ios:
+        progress(f"    Pre-placed {len(ios)}/{len(ios)} IO cells")
 
-    t0 = time.time()
-    ctx.place(eisenjoch.PlaceOptions(placer=placer, seed=42))
-    results["place_time"] = time.time() - t0
 
+def is_routable(ctx: Context, result: BenchmarkResult) -> bool:
+    """Record the density of the placement and compare its densest window with the limit."""
     density = ctx.placement_density(window=10)
-    max_dens = density["max_density"]
-    avg_dens = density["avg_density"]
-    hotspot = density["hotspot"]
-    n_hot = density["hot_regions"]
-    results["max_density_pct"] = max_dens * 100
-    results["avg_density_pct"] = avg_dens * 100
-    results["density_hotspot"] = hotspot
+    peak, average = density["max_density"], density["avg_density"]
+    x, y = density["hotspot"]
+    result["max_density_pct"] = peak * 100
+    result["avg_density_pct"] = average * 100
+    result["density_hotspot"] = (x, y)
 
-    util = ctx.utilization_report()
-    util_str = " ".join(f"{r}:{p:.0f}%" for r, _, _, p in util.rows if p > 0)
-    print(
-        f"dens=max:{max_dens:.0%},avg:{avg_dens:.0%} util=[{util_str}]",
-        end=" ",
-        flush=True,
+    used = " ".join(
+        f"{resource}:{percent:.0f}%"
+        for resource, _, _, percent in ctx.utilization_report().rows
+        if percent > 0
     )
-    if n_hot > 0:
-        print(f"hotspot=({hotspot[0]},{hotspot[1]})", end=" ", flush=True)
+    progress(f"dens=max:{peak:.0%},avg:{average:.0%} util=[{used}]")
+    if density["hot_regions"] > 0:
+        progress(f"hotspot=({x},{y})")
+    if peak <= UNROUTABLE_DENSITY:
+        return True
+    result["skip_reason"] = f"local density {peak:.0%} at ({x},{y})"
+    print(
+        f"\n    SKIP: {result['skip_reason']} exceeds {UNROUTABLE_DENSITY:.0%} -- likely unroutable"
+    )
+    return False
 
-    if max_dens > UNROUTABLE_DENSITY:
-        print(
-            f"\n    SKIP: local density {max_dens:.0%} at ({hotspot[0]},{hotspot[1]}) "
-            f"exceeds {UNROUTABLE_DENSITY:.0%} -- likely unroutable"
-        )
-        results["status"] = "density_skip"
-        results["skip_reason"] = (
-            f"local density {max_dens:.0%} at ({hotspot[0]},{hotspot[1]})"
-        )
+
+def bb_margin(ctx: Context) -> int:
+    """Bounding-box margin, which must grow with the grid for nRoute."""
+    return max(3, max(ctx.width, ctx.height) // 10)
+
+
+def run_pnr(
+    json_path: Path, chipdb: Path, *, placer: str, router: str, result: BenchmarkResult
+) -> bool:
+    """Fill `result` stage by stage. False means that the placement is too dense to route."""
+    ctx = Context(chipdb=str(chipdb))
+    clock = Stopwatch()
+    ctx.load_design(str(json_path))
+    result["load_time"] = clock.lap()
+    result["cells"], result["nets"] = len(ctx.cells), len(ctx.nets)
+    clock.lap()
+    ctx.pack()
+    result["pack_time"] = clock.lap()
+
+    report_locked_ios(ctx)
+    clock.lap()
+    ctx.place(PlaceOptions(placer=Placer(placer), seed=42))
+    result["place_time"] = clock.lap()
+    if not is_routable(ctx, result):
         return False
 
-    clock_names = [n for n in ctx.nets if "clk" in n.lower() or "clock" in n.lower()]
-    for clk_name in clock_names:
-        ctx.add_clock(clk_name, freq_mhz=100.0)
+    for net in ctx.nets:
+        if is_clock(net):
+            ctx.add_clock(net, freq_mhz=100.0)
+    clock.lap()
+    ctx.route(router=router, bb_margin=bb_margin(ctx))
+    result["route_time"] = clock.lap()
 
-    t0 = time.time()
-    # nRoute needs a larger bounding-box margin on large grids.
-    grid_size = max(ctx.width, ctx.height)
-    bb_margin = max(3, grid_size // 10)
-    ctx.route(router=router, bb_margin=bb_margin)
-    results["route_time"] = time.time() - t0
-
-    t0 = time.time()
     timing = ctx.timing_report(stage="routed")
-    results["timing_time"] = time.time() - t0
-    results["fmax_mhz"] = timing.fmax_mhz
-    results["wns_ns"] = timing.wns_ns
-    results["tns_ns"] = timing.tns_ns
-    results["failing_endpoints"] = timing.num_failing
-    results["total_endpoints"] = timing.num_endpoints
-
-    results["total_time"] = (
-        results["load_time"]
-        + results["pack_time"]
-        + results["place_time"]
-        + results["route_time"]
-        + results["timing_time"]
+    result["timing_time"] = clock.lap()
+    result["fmax_mhz"] = timing.fmax_mhz
+    result["wns_ns"] = timing.wns_ns
+    result["tns_ns"] = timing.tns_ns
+    result["failing_endpoints"] = timing.num_failing
+    result["total_endpoints"] = timing.num_endpoints
+    result["total_time"] = (
+        result["load_time"]
+        + result["pack_time"]
+        + result["place_time"]
+        + result["route_time"]
+        + result["timing_time"]
     )
     return True
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Run VTR benchmarks")
-    parser.add_argument(
-        "--size", default=None, help="Override chipdb grid size (e.g. 50x50)"
-    )
-    parser.add_argument(
-        "--benchmarks",
-        default=None,
-        help="Comma-separated benchmark names (default: all)",
-    )
-    parser.add_argument(
-        "--placer", default="heap", choices=["heap", "sa"], help="Placer algorithm"
-    )
-    parser.add_argument(
-        "--router",
-        default="nroute",
-        choices=["nroute", "raster"],
-        help="Router algorithm",
-    )
-    parser.add_argument(
-        "--synth-only", action="store_true", help="Only run synthesis, skip P&R"
-    )
-    args = parser.parse_args()
-
-    available = sorted(
-        os.path.splitext(f)[0]
-        for f in os.listdir(VERILOG_DIR)
-        if f.endswith(".v") and f != "ram_primitives.v"
-    )
-
-    if args.benchmarks:
-        benchmarks = [b.strip() for b in args.benchmarks.split(",")]
-        for b in benchmarks:
-            if b not in available:
-                print(f"ERROR: benchmark '{b}' not found in {VERILOG_DIR}")
-                sys.exit(1)
-    else:
-        benchmarks = available
-
-    print("=" * 72)
-    mode = f"fixed {args.size}" if args.size else "auto-sized"
-    print(
-        f"VTR Benchmark Suite -- Eisenjoch ({mode} grid, {args.placer} placer, {args.router})"
-    )
-    print("=" * 72)
-    print(f"Benchmarks: {', '.join(benchmarks)}")
-    print()
-
-    out_dir = os.path.join(ROOT, "benchmark", "output")
-    os.makedirs(out_dir, exist_ok=True)
-
+def synthesize_all(benchmarks: list[str]) -> dict[str, BenchmarkResult]:
     print("--- Phase 1: Yosys Synthesis ---")
-    synth_results = {}
+    results: dict[str, BenchmarkResult] = {}
     for name in benchmarks:
-        verilog_path = os.path.join(VERILOG_DIR, f"{name}.v")
-        json_path = os.path.join(out_dir, f"{name}.json")
-
-        print(f"  [{name}] synthesizing...", end=" ", flush=True)
-        t0 = time.time()
-        cell_types, err = synthesize(name, verilog_path, json_path)
-        elapsed = time.time() - t0
-
-        if err:
-            print(f"FAILED ({elapsed:.1f}s)")
-            print(f"    {err[:200]}")
-            synth_results[name] = {"status": "synth_fail", "error": err[:200]}
+        progress(f"  [{name}] synthesizing...")
+        clock = Stopwatch()
+        try:
+            result = synthesize(name, OUTPUT_DIR / f"{name}.json")
+        except RuntimeError as error:
+            result = BenchmarkResult(status="synth_fail", error=str(error)[:200])
+            print(f"FAILED ({clock.lap():.1f}s)\n    {result['error']}")
         else:
-            luts = cell_types.get("LUT6", 0)
-            dffs = cell_types.get("DFF", 0)
-            ios = cell_types.get("_io_count", 0)
-            print(f"OK  {luts} LUT6, {dffs} DFF, {ios} IOs ({elapsed:.1f}s)")
-            synth_results[name] = {
-                "status": "synth_ok",
-                "luts": luts,
-                "dffs": dffs,
-                "ios": ios,
-                "cell_types": cell_types,
-                "synth_time": elapsed,
-            }
+            print(
+                f"OK  {result['luts']} LUT6, {result['dffs']} DFF, {result['ios']} IOs "
+                f"({result['synth_time']:.1f}s)"
+            )
+        results[name] = result
     print()
+    return results
 
-    if args.synth_only:
-        print_synth_summary(synth_results)
+
+def implement(
+    name: str, result: BenchmarkResult, *, size: str | None, placer: str, router: str
+) -> None:
+    """Place and route one synthesised benchmark. A failure goes into `result`."""
+    luts, dffs = result["luts"], result["dffs"]
+    side = side_of(size) if size else grid_side(luts + dffs, ios=result["ios"])
+    grid = f"{side}x{side}"
+    print(f"  [{name}] needs {grid} grid for {luts} LUTs + {dffs} DFFs")
+    try:
+        chipdb = get_or_create_chipdb(side, OUTPUT_DIR)
+    except RuntimeError as error:
+        result["status"] = "chipdb_fail"
+        print(f"  [{name}] FAILED: chipdb generation failed: {error}")
         return
 
-    print("--- Phase 2+3: Generate Chipdbs & Place & Route ---")
-    chipdb_cache = {}
-    all_results = {}
-    for name in benchmarks:
-        sr = synth_results.get(name, {})
-        if sr.get("status") != "synth_ok":
-            all_results[name] = sr
-            continue
-
-        luts = sr["luts"]
-        dffs = sr["dffs"]
-        ios = sr.get("ios", 0)
-        total_cells = luts + dffs
-
-        if args.size:
-            parts = args.size.lower().split("x")
-            grid_n = int(parts[0])
-        else:
-            grid_n = compute_grid_size(total_cells, io_count=ios)
-
-        if grid_n not in chipdb_cache:
-            print(
-                f"  [{name}] needs {grid_n}x{grid_n} grid for {luts} LUTs + {dffs} DFFs"
-            )
-            chipdb_path = get_or_create_chipdb(grid_n, out_dir)
-            if chipdb_path is None:
-                all_results[name] = {**sr, "status": "chipdb_fail"}
-                print(f"  [{name}] FAILED: chipdb generation failed")
-                continue
-            chipdb_cache[grid_n] = chipdb_path
-        chipdb_path = chipdb_cache[grid_n]
-
-        json_path = os.path.join(out_dir, f"{name}.json")
-        print(f"  [{name}] ({luts} LUTs, {grid_n}x{grid_n}) ", end="", flush=True)
-
-        pnr_results = {**sr}
-        pnr_results["grid_size"] = f"{grid_n}x{grid_n}"
-        try:
-            t0 = time.time()
-            ok = run_pnr(
-                name, json_path, chipdb_path, args.placer, args.router, pnr_results
-            )
-            wall = time.time() - t0
-            if ok:
-                pnr_results["status"] = "ok"
-                fmax = pnr_results["fmax_mhz"]
-                fmax_text = "-" if fmax is None else f"{fmax:.1f}"
-                print(
-                    f"OK  place={pnr_results['place_time']:.2f}s "
-                    f"route={pnr_results['route_time']:.2f}s "
-                    f"fmax={fmax_text}MHz "
-                    f"total={wall:.2f}s"
-                )
-            else:
-                pnr_results["status"] = "pnr_fail"
-                print(f"FAILED ({wall:.2f}s)")
-        except Exception as e:  # noqa: BLE001 - one failed run must not end the sweep
-            pnr_results["status"] = "pnr_fail"
-            pnr_results["error"] = str(e)[:200]
-            print(f"ERROR: {str(e)[:100]}")
-
-        all_results[name] = pnr_results
-
-    print()
-
-    results_path = os.path.join(out_dir, "results.json")
-    with open(results_path, "w") as f:
-        json.dump(all_results, f, indent=2)
-
-    print_summary(all_results)
+    progress(f"  [{name}] ({luts} LUTs, {grid})")
+    result["grid_size"] = grid
+    clock = Stopwatch()
+    try:
+        ok = run_pnr(
+            OUTPUT_DIR / f"{name}.json",
+            chipdb,
+            placer=placer,
+            router=router,
+            result=result,
+        )
+    except (ValueError, RuntimeError) as error:
+        result["status"], result["error"] = "pnr_fail", str(error)[:200]
+        print(f"ERROR: {str(error)[:100]}")
+        return
+    result["status"] = "ok" if ok else "pnr_fail"
+    if ok:
+        print(
+            f"OK  place={result['place_time']:.2f}s route={result['route_time']:.2f}s "
+            f"fmax={fmax_text(result)}MHz total={clock.lap():.2f}s"
+        )
+    else:
+        print(f"FAILED ({clock.lap():.2f}s)")
 
 
-def print_synth_summary(results):
+def fmax_text(result: BenchmarkResult) -> str:
+    fmax = result["fmax_mhz"]
+    return "-" if fmax is None else f"{fmax:.1f}"
+
+
+def print_synth_summary(results: dict[str, BenchmarkResult]) -> None:
     print("=" * 72)
     print(f"{'Benchmark':<20} {'Status':<10} {'LUT6':>8} {'DFF':>8}")
     print("-" * 72)
     for name, r in sorted(results.items()):
-        status = r.get("status", "?")
-        luts = r.get("luts", "-")
-        dffs = r.get("dffs", "-")
-        print(f"{name:<20} {status:<10} {luts:>8} {dffs:>8}")
+        luts, dffs = r.get("luts", "-"), r.get("dffs", "-")
+        print(f"{name:<20} {r['status']:<10} {luts:>8} {dffs:>8}")
     print("=" * 72)
 
 
-def print_summary(results):
+def print_summary(results: dict[str, BenchmarkResult]) -> None:
     print("=" * 100)
     print(
         f"{'Benchmark':<18} {'LUTs':>6} {'DFFs':>6} {'Grid':>8} {'Dens':>5} "
@@ -574,25 +406,71 @@ def print_summary(results):
     )
     print("-" * 100)
     for name, r in sorted(results.items()):
-        status = r.get("status", "?")
-        luts = r.get("luts", "-")
-        dffs = r.get("dffs", "-")
-        grid = r.get("grid_size", "-")
+        luts, dffs, grid = (
+            r.get("luts", "-"),
+            r.get("dffs", "-"),
+            r.get("grid_size", "-"),
+        )
         dens = f"{r['max_density_pct']:.0f}%" if "max_density_pct" in r else "-"
-        if status == "ok":
-            pack_t = f"{r.get('pack_time', 0):.2f}s"
-            place_t = f"{r.get('place_time', 0):.2f}s"
-            route_t = f"{r.get('route_time', 0):.2f}s"
-            total_t = f"{r.get('total_time', 0):.2f}s"
-            fmax = "-" if r["fmax_mhz"] is None else f"{r['fmax_mhz']:.1f}"
-        else:
-            pack_t = place_t = route_t = total_t = fmax = "-"
+        stages = ["-"] * 5
+        if r["status"] == "ok":
+            times = r["pack_time"], r["place_time"], r["route_time"], r["total_time"]
+            stages = [f"{seconds:.2f}s" for seconds in times] + [fmax_text(r)]
+        pack, place, route, total, fmax = stages
         print(
             f"{name:<18} {luts:>6} {dffs:>6} {grid:>8} {dens:>5} "
-            f"{pack_t:>7} {place_t:>7} {route_t:>7} {total_t:>7} {fmax:>8} {status:<12}"
+            f"{pack:>7} {place:>7} {route:>7} {total:>7} {fmax:>8} {r['status']:<12}"
         )
     print("=" * 100)
 
 
+def selected_benchmarks(names: str | None) -> list[str]:
+    available = sorted(
+        path.stem for path in VERILOG_DIR.glob("*.v") if path != RAM_PRIMITIVES
+    )
+    if not names:
+        return available
+    selected = [name.strip() for name in names.split(",")]
+    for name in selected:
+        if name not in available:
+            raise typer.BadParameter(f"benchmark '{name}' not found in {VERILOG_DIR}")
+    return selected
+
+
+def main(
+    *,
+    size: Annotated[
+        str | None, typer.Option(help="Chipdb grid size, such as 50x50")
+    ] = None,
+    benchmarks: Annotated[
+        str | None, typer.Option(help="Comma-separated names (default: all)")
+    ] = None,
+    placer: Annotated[Literal["heap", "sa"], typer.Option()] = "heap",
+    router: Annotated[Literal["nroute", "raster"], typer.Option()] = "nroute",
+    synth_only: Annotated[bool, typer.Option("--synth-only")] = False,
+) -> None:
+    """Run VTR benchmarks."""
+    names = selected_benchmarks(benchmarks)
+    mode = f"fixed {size}" if size else "auto-sized"
+    print("=" * 72)
+    print(f"VTR Benchmark Suite -- Eisenjoch ({mode} grid, {placer} placer, {router})")
+    print("=" * 72)
+    print(f"Benchmarks: {', '.join(names)}\n")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    results = synthesize_all(names)
+    if synth_only:
+        print_synth_summary(results)
+        return
+
+    print("--- Phase 2+3: Generate Chipdbs & Place & Route ---")
+    for name, result in results.items():
+        if result["status"] == "synth_ok":
+            implement(name, result, size=size, placer=placer, router=router)
+    print()
+    (OUTPUT_DIR / "results.json").write_text(json.dumps(results, indent=2))
+    print_summary(results)
+
+
 if __name__ == "__main__":
-    main()
+    typer.run(main)

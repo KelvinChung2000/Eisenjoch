@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sdf_toolkit.core.builder import SDFBuilder
 from sdf_toolkit.core.delays import PortSpec, TimingPortSpec
 from sdf_toolkit.core.enums import Divider, EdgeType, TimeUnit
 from sdf_toolkit.core.identifiers import sdf_escape
-from sdf_toolkit.core.sdffile import SDFFile
 from sdf_toolkit.core.values import DelayValues, Timescale, Values
 from sdf_toolkit.io.writer import emit_sdf
 
 if TYPE_CHECKING:
+    from sdf_toolkit.core.sdffile import SDFFile
+
     from eisenjoch import BackAnnotation
 
 PROGRAM = "eisenjoch"
@@ -75,6 +75,6 @@ def build_sdf(annotation: BackAnnotation) -> SDFFile:
     return builder.build()
 
 
-def write_sdf(annotation: BackAnnotation, path: Path) -> None:
-    """Write *annotation* to *path* as SDF 3.0."""
-    path.write_text(emit_sdf(build_sdf(annotation)))
+def sdf_text(annotation: BackAnnotation) -> str:
+    """Return *annotation* as the text of an SDF 3.0 file."""
+    return emit_sdf(build_sdf(annotation))

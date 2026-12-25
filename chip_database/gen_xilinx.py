@@ -1,28 +1,24 @@
-"""Generate an xc7 chipdb with upstream's `xilinx_gen` and the delays of the site pins and slice output muxes.
+"""Generate an xc7 chipdb with upstream's `xilinx_gen` and real delays inside the sites.
 
-Usage:
-    python gen_xilinx.py --xray <prjxray-db/artix7> --device xc7a100t --bba <output.bba>
+The delays are those of the site pins, the LUTs and the slice output muxes. Give the options of
+`xilinx_gen`: `--xray <prjxray-db/artix7> --device xc7a100t --bba <output.bba>`.
 """
 
-from __future__ import annotations
-
 import argparse
-import os
-import sys
-from collections.abc import Mapping
 from dataclasses import dataclass
-from os import path
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
-CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
-    path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
-)
-sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-sys.path.append(path.join(CPP_NEXTPNR, "himbaechel", "uarch", "xilinx", "gen"))
 import parse_sdf
 import xilinx_gen
 from himbaechel_dbgen.chip import Chip, PipData, TileType, TimingValue
-from xilinx_device import SitePin, Tile
 from xilinx_gen import PipClass
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from xilinx_device import SitePin, Tile
+    from xilinx_gen import PipExtraData
 
 SPEED_GRADE = "DEFAULT"
 PS_PER_NS = 1000
@@ -97,12 +93,9 @@ def mux_sources(letter: str) -> dict[str, str]:
         "CARRY4_MUX": f"carry4_co{index}",
         "XOR": f"carry4_o{index}",
         "CARRY4_XOR": f"carry4_o{index}",
-        **{
-            "A": {"F7": "f7amux"},
-            "B": {"F8": "f8mux"},
-            "C": {"F7": "f7bmux"},
-            "D": {},
-        }[letter],
+        **{"A": {"F7": "f7amux"}, "B": {"F8": "f8mux"}, "C": {"F7": "f7bmux"}, "D": {}}[
+            letter
+        ],
     }
 
 
@@ -112,8 +105,8 @@ class SliceDelays:
     muxes: Mapping[MuxInput, SiteDelay]
 
     @classmethod
-    def load(cls, sdf_path: str) -> SliceDelays:
-        cells = parse_sdf.parse_sdf_file(sdf_path).cells
+    def load(cls, sdf: Path) -> SliceDelays:
+        cells = parse_sdf.parse_sdf_file(str(sdf)).cells
         routing = {
             inst.partition("/")[2]: cell.interconnect
             for (cell_type, inst), cell in cells.items()
@@ -139,7 +132,7 @@ class SliceDelays:
         }
         if len(iopaths) != 1:
             raise SiteDelayError(
-                f"{sdf_path} gives {len(iopaths)} delays for a LUT6. One is needed."
+                f"{sdf} gives {len(iopaths)} delays for a LUT6. One is needed."
             )
         return cls(lut=iopaths.pop(), muxes=muxes)
 
@@ -158,7 +151,11 @@ def set_site_delays(
     *, ch: Chip, tt: TileType, tile: Tile, slices: Mapping[str, SliceDelays]
 ) -> None:
     """Give the pips into a site, through a LUT or through a slice output mux their delay."""
-    slice_of = {site.index: slices.get(site.site_type()) for site in tile.sites()}
+    slice_of = {
+        site.index: slices[site.site_type()]
+        for site in tile.sites()
+        if site.site_type() in slices
+    }
     pins = {
         ch.strs.id(pin.tile_wire().name()).index: pin
         for site in tile.sites()
@@ -172,19 +169,18 @@ def set_site_delays(
             for source, delay in delays.muxes.items()
         }
         for site, delays in slice_of.items()
-        if delays is not None
     }
 
     def delay_of(pip: PipData) -> SiteDelay | None:
-        site = pip.extra_data.site_key >> 8
+        extra = cast("PipExtraData", pip.extra_data)
+        site = extra.site_key >> 8
         if pip.flags in ENTRANCES:
             return SiteDelay.of_pin(pins[tt.wires[pip.src_wire].name.index])
         if pip.flags == PipClass.LUT_ROUTETHRU.value:
             pin = pins[tt.wires[pip.src_wire].name.index]
             return SiteDelay.of_pin(pin) + slice_of[site].lut
         if pip.flags == PipClass.SITE_INTERNAL.value and site in muxes:
-            source = (pip.extra_data.bel_name.index, pip.extra_data.pip_config)
-            return muxes[site].get(source)
+            return muxes[site].get((extra.bel_name.index, extra.pip_config))
         return None
 
     for pip in tt.pips:
@@ -195,12 +191,10 @@ def set_site_delays(
 
 def main() -> None:
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--xray", required=True)
+    parser.add_argument("--xray", type=Path, required=True)
     xray = parser.parse_known_args()[0].xray
     slices = {
-        site_type: SliceDelays.load(
-            path.join(xray, "timings", f"{site_type.lower()}.sdf")
-        )
+        site_type: SliceDelays.load(xray / "timings" / f"{site_type.lower()}.sdf")
         for site_type in ("SLICEL", "SLICEM")
     }
     import_tiletype = xilinx_gen.import_tiletype
@@ -209,7 +203,7 @@ def main() -> None:
         import_tiletype(ch, tile)
         set_site_delays(ch=ch, tt=ch.tile_types[-1], tile=tile, slices=slices)
 
-    xilinx_gen.import_tiletype = import_timed_tiletype
+    xilinx_gen.import_tiletype = import_timed_tiletype  # ty: ignore[invalid-assignment]
     xilinx_gen.main()
 
 

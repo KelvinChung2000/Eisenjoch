@@ -1,6 +1,7 @@
 //! Measure or refine a routed LUT6/IOB combinational design's modeled delay.
 //! Usage: refine_routed_timing <chipdb> <netlist> <checkpoint> [<output> <passes>]
 //! Use the same chipdb and unpacked netlist as the original place-and-route run.
+#![expect(clippy::print_stdout, reason = "the delays go to stdout")]
 
 use anyhow::{ensure, Context as _, Result};
 use eisenjoch::{

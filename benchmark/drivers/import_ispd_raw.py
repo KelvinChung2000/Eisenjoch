@@ -1,283 +1,141 @@
-"""Re-import ISPD'2016 raw .nodes/.nets/.pl/.lib keeping IBUF/OBUF/BUFGCE and LUT arities.
+"""Import a raw ISPD 2016 design and keep its IBUF, OBUF and BUFGCE cells and LUT arities.
 
 Unlike `run_ispd_benchmarks`, cells keep their types so the `.pl` FIXED positions
 can anchor I/O and clock cells; meta.json carries them as `fixed_placements`.
 Pin names map to the xc_ultrascale chipdb (LUT I0.. -> I[0].., O -> F; FDRE C -> CLK, R/CE dropped).
-
-Usage:
-  python import_ispd_raw.py <design_dir> <output.json>
 """
 
-from __future__ import annotations
+from collections import Counter
+from pathlib import Path  # noqa: TC003 - typer reads the annotation at run time
+from typing import Annotated
 
-import argparse
-import json
-import sys
-from collections import defaultdict, namedtuple
-from pathlib import Path
+import typer
+from bookshelf import (
+    Json,
+    Pin,
+    connect,
+    parse_fixed,
+    parse_lib,
+    parse_nets,
+    parse_nodes,
+    write_json,
+    yosys_cell,
+    yosys_design,
+)
 
-PinDef = namedtuple("PinDef", ["name", "direction", "is_clock", "is_ctrl"])
-NodeDef = namedtuple("NodeDef", ["name", "master"])
-NetDef = namedtuple("NetDef", ["name", "pins"])
-PlacementDef = namedtuple("PlacementDef", ["x", "y", "z"])
-
-
-def parse_lib(path: Path) -> dict[str, list[PinDef]]:
-    masters: dict[str, list[PinDef]] = {}
-    cur_name: str | None = None
-    cur_pins: list[PinDef] = []
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("CELL "):
-            cur_name = line.split()[1]
-            cur_pins = []
-        elif line == "END CELL":
-            if cur_name is not None:
-                masters[cur_name] = cur_pins
-            cur_name = None
-            cur_pins = []
-        elif line.startswith("PIN "):
-            parts = line.split()
-            pname = parts[1]
-            pdir = parts[2].lower() if len(parts) > 2 else "input"
-            flags = [t.upper() for t in parts[3:]]
-            is_clock = "CLOCK" in flags or pname.upper() in {"CLK", "CK", "C"}
-            is_ctrl = "CTRL" in flags or pname.upper() in {"CE", "R", "S", "CLR", "PRE"}
-            cur_pins.append(PinDef(pname, pdir, is_clock, is_ctrl))
-    return masters
+FLIP_FLOPS = {"FDRE", "FDSE", "FDCE", "FDPE"}
+FLIP_FLOP_PORTS = {"D": "D", "C": "CLK", "CK": "CLK", "CLK": "CLK", "Q": "Q"}
 
 
-def parse_nodes(path: Path) -> list[NodeDef]:
-    nodes: list[NodeDef] = []
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("#", "UCLA", "Num", "version")):
-            continue
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        nodes.append(NodeDef(parts[0], parts[1]))
-    return nodes
+def cell_ports(master: str, pins: list[Pin]) -> dict[str, str]:
+    """Chipdb cell port of each master pin. Pins without a port are absent."""
+    if master in FLIP_FLOPS:
+        ports = {pin.name: FLIP_FLOP_PORTS.get(pin.name.upper()) for pin in pins}
+        return {pin: port for pin, port in ports.items() if port}
+    if master.startswith("LUT"):
+        inputs = [pin.name for pin in pins if pin.direction == "input"]
+        outputs = [pin.name for pin in pins if pin.direction == "output"]
+        ports = {pin: f"I[{index}]" for index, pin in enumerate(inputs)}
+        return ports | dict.fromkeys(outputs, "F")
+    return {pin.name: pin.name for pin in pins}
 
 
-def parse_nets(path: Path) -> list[NetDef]:
-    nets: list[NetDef] = []
-    cur: NetDef | None = None
-    remaining = 0
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("#", "UCLA", "Num", "version")):
-            continue
-        parts = line.split()
-        if parts[0] == "net" and len(parts) >= 3:
-            if cur is not None:
-                nets.append(cur)
-            cur = NetDef(parts[1], [])
-            remaining = int(parts[2])
-            continue
-        if cur is None or remaining <= 0 or len(parts) < 2:
-            continue
-        cur.pins.append((parts[0], parts[1]))
-        remaining -= 1
-    if cur is not None:
-        nets.append(cur)
-    return nets
-
-
-def parse_pl(path: Path) -> dict[str, PlacementDef]:
-    out: dict[str, PlacementDef] = {}
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split()
-        if len(parts) < 4:
-            continue
-        is_fixed = "FIXED" in [p.upper() for p in parts[4:]]
-        if not is_fixed:
-            continue
-        out[parts[0]] = PlacementDef(int(parts[1]), int(parts[2]), int(parts[3]))
-    return out
-
-
-def map_cell_pins(master_name: str, master_pins: list[PinDef]) -> dict[str, str]:
-    """Map a master pin name to the chipdb cell port name."""
-    name = master_name.upper()
-    if name.startswith("LUT"):
-        m: dict[str, str] = {}
-        idx = 0
-        for pin in master_pins:
-            if pin.direction == "input":
-                m[pin.name] = f"I[{idx}]"
-                idx += 1
-            elif pin.direction == "output":
-                m[pin.name] = "F"
-        return m
-    if name in {"FDRE", "FDSE", "FDCE", "FDPE"}:
-        m = {}
-        for pin in master_pins:
-            up = pin.name.upper()
-            if up == "D":
-                m[pin.name] = "D"
-            elif up in {"C", "CK", "CLK"}:
-                m[pin.name] = "CLK"
-            elif up == "Q":
-                m[pin.name] = "Q"
-        return m
-    if name in {"IBUF", "OBUF", "BUFGCE", "BUFG", "BUFGCTRL"}:
-        return {pin.name: pin.name for pin in master_pins}
-    return {pin.name: pin.name for pin in master_pins}
-
-
-def canonical_cell_type(master_name: str) -> str:
-    name = master_name.upper()
-    if name.startswith("LUT"):
-        return name
-    if name in {"FDRE", "FDSE", "FDCE", "FDPE", "FDR", "FDS", "FDC", "FDP"}:
-        return "FDRE"
-    return name
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("design_dir", type=Path)
-    parser.add_argument("output_json", type=Path)
-    parser.add_argument(
-        "--per-port-tieoff",
-        action="store_true",
-        help="Split shared GND/VCC nets into per-cell-port tieoffs (TODO)",
+def make_cell(
+    node: str, master: str, pins: list[Pin], bits: dict[str, int]
+) -> Json | str:
+    """The Yosys cell, or the reason why the design cannot use this node."""
+    ports = cell_ports(master, pins)
+    wired = [pin for pin in pins if pin.name in ports and pin.name in bits]
+    directions = {ports[pin.name]: pin.direction for pin in wired}
+    connections = {ports[pin.name]: [bits[pin.name]] for pin in wired}
+    if master.startswith("LUT"):
+        inputs = [f"I[{index}]" for index in range(int(master.removeprefix("LUT")))]
+        connections = {port: ["0"] for port in inputs} | connections
+        directions = dict.fromkeys(inputs, "input") | directions
+        if "F" not in connections:
+            return "no-output"
+    if not connections:
+        return "no-connections"
+    return yosys_cell(
+        "FDRE" if master in FLIP_FLOPS | {"FDR", "FDS", "FDC", "FDP"} else master,
+        node=node,
+        master=master,
+        directions=directions,
+        connections=connections,
     )
-    args = parser.parse_args(argv)
 
-    ddir: Path = args.design_dir
-    nodes = parse_nodes(ddir / "design.nodes")
-    nets = parse_nets(ddir / "design.nets")
-    pls = parse_pl(ddir / "design.pl")
-    lib = parse_lib(ddir / "design.lib")
 
+def main(
+    design_dir: Path,
+    output_json: Path,
+    *,
+    per_port_tieoff: Annotated[  # noqa: ARG001 - accepted, but not implemented
+        bool,
+        typer.Option(
+            "--per-port-tieoff",
+            help="Split shared GND/VCC nets into per-cell-port tieoffs (TODO)",
+        ),
+    ] = False,
+) -> None:
+    """Write DESIGN_DIR as Yosys JSON to OUTPUT_JSON, with a .meta.json next to it."""
+    nodes = parse_nodes(design_dir / "design.nodes")
+    nets = parse_nets(design_dir / "design.nets")
+    fixed = parse_fixed(design_dir / "design.pl")
+    lib = parse_lib(design_dir / "design.lib")
     print(
-        f"Parsed: {len(nodes)} nodes, {len(nets)} nets, {len(pls)} fixed, {len(lib)} masters"
+        f"Parsed: {len(nodes)} nodes, {len(nets)} nets, {len(fixed)} fixed, {len(lib)} masters"
     )
-    type_counts: dict[str, int] = defaultdict(int)
-    for n in nodes:
-        type_counts[n.master] += 1
-    for ty in sorted(type_counts, key=lambda k: -type_counts[k]):
-        print(f"  {ty:>10}: {type_counts[ty]}")
+    type_counts = Counter(node.master for node in nodes)
+    for master, count in type_counts.most_common():
+        print(f"  {master:>10}: {count}")
 
-    masters_by_name = {n.upper(): pins for n, pins in lib.items()}
-
-    node_to_net_bits: dict[str, dict[str, int]] = defaultdict(dict)
-    bit_for_net: dict[str, int] = {}
-    next_bit = 2
-    netnames: dict[str, dict] = {}
-
-    for net in nets:
-        bit = bit_for_net.setdefault(net.name, next_bit)
-        if bit == next_bit:
-            next_bit += 1
-        netnames[net.name] = {"hide_name": 0, "bits": [bit], "attributes": {}}
-        for inst, pin in net.pins:
-            node_to_net_bits[inst][pin] = bit
-
-    cells_out: dict[str, dict] = {}
-    fixed_placements: list[dict] = []
-    skipped: dict[str, int] = defaultdict(int)
-
+    masters = {name.upper(): master.pins for name, master in lib.items()}
+    connected = connect(nets)
+    cells: Json = {}
+    fixed_placements: list[Json] = []
+    skipped: Counter[str] = Counter()
     for node in nodes:
-        master_name = node.master.upper()
-        master_pins = masters_by_name.get(master_name)
-        if master_pins is None:
-            skipped[f"{master_name}:no-master"] += 1
+        master = node.master.upper()
+        if master not in masters:
+            skipped[f"{master}:no-master"] += 1
             continue
-
-        cell_type = canonical_cell_type(master_name)
-        pin_map = map_cell_pins(master_name, master_pins)
-
-        port_dirs: dict[str, str] = {}
-        connections: dict[str, list] = {}
-
-        for pin in master_pins:
-            cell_port = pin_map.get(pin.name)
-            if cell_port is None:
-                continue
-            net_bit = node_to_net_bits.get(node.name, {}).get(pin.name)
-            if net_bit is None:
-                continue
-            port_dirs[cell_port] = pin.direction
-            connections[cell_port] = [net_bit]
-
-        # LUT cells: pad I[k] up to LUT arity so the chipdb sees a uniform port set.
-        if cell_type.startswith("LUT"):
-            arity = int(cell_type[3:])
-            for i in range(arity):
-                key = f"I[{i}]"
-                if key not in connections:
-                    connections[key] = ["0"]
-                    port_dirs[key] = "input"
-            if "F" not in connections:
-                skipped[f"{master_name}:no-output"] += 1
-                continue
-
-        if not connections:
-            skipped[f"{master_name}:no-connections"] += 1
+        bits = connected.node_bits.get(node.name, {})
+        cell = make_cell(node.name, master, masters[master], bits)
+        if isinstance(cell, str):
+            skipped[f"{master}:{cell}"] += 1
             continue
-
-        cells_out[node.name] = {
-            "hide_name": 0,
-            "type": cell_type,
-            "parameters": {},
-            "attributes": {"src_master": master_name, "src_instance": node.name},
-            "port_directions": port_dirs,
-            "connections": connections,
-        }
-
-        if node.name in pls:
-            p = pls[node.name]
+        cells[node.name] = cell
+        if node.name in fixed:
+            x, y, z = fixed[node.name]
             fixed_placements.append(
-                {
-                    "cell": node.name,
-                    "x": p.x,
-                    "y": p.y,
-                    "z": p.z,
-                    "cell_type": cell_type,
-                }
+                {"cell": node.name, "x": x, "y": y, "z": z, "cell_type": cell["type"]}
             )
 
-    print(f"Emitted: {len(cells_out)} cells, {len(fixed_placements)} fixed placements")
+    print(f"Emitted: {len(cells)} cells, {len(fixed_placements)} fixed placements")
     if skipped:
         print("Skipped:")
-        for reason, n in sorted(skipped.items()):
-            print(f"  {reason}: {n}")
+        for reason, count in sorted(skipped.items()):
+            print(f"  {reason}: {count}")
 
-    design = {
-        "creator": "eisenjoch.import_ispd_raw",
-        "modules": {
-            "top": {
-                "attributes": {"top": "1"},
-                "ports": {},
-                "cells": cells_out,
-                "netnames": netnames,
-            }
+    write_json(
+        output_json,
+        yosys_design(
+            "eisenjoch.import_ispd_raw",
+            ports={},
+            cells=cells,
+            netnames=connected.netnames,
+        ),
+    )
+    write_json(
+        output_json.with_suffix(".meta.json"),
+        {
+            "name": design_dir.name,
+            "cell_counts": type_counts,
+            "fixed_placements": fixed_placements,
+            "skipped_masters": skipped,
         },
-    }
-
-    args.output_json.parent.mkdir(parents=True, exist_ok=True)
-    args.output_json.write_text(json.dumps(design, indent=2, sort_keys=True) + "\n")
-    print(f"wrote {args.output_json}")
-
-    meta_path = args.output_json.with_suffix(".meta.json")
-    meta = {
-        "name": ddir.name,
-        "cell_counts": dict(type_counts),
-        "fixed_placements": fixed_placements,
-        "skipped_masters": dict(skipped),
-    }
-    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
-    print(f"wrote {meta_path}")
-    return 0
+    )
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    typer.run(main)

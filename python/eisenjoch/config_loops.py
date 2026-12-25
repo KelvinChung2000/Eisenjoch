@@ -9,10 +9,13 @@ from __future__ import annotations
 import ast
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Protocol
+from itertools import chain
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 Node = str
 """A routing node, `X<x>Y<y>.<wire>`, the name `pips.txt` and `bel.v2.txt` use."""
@@ -73,10 +76,16 @@ class Behaviour:
     """Output pins the configuration ties to a fixed value."""
 
 
-Feature = Callable[[str], bool]
+@dataclass(frozen=True)
+class BelState:
+    bel: Bel
+    on: Callable[[str], bool]
+    """Whether the configuration sets a feature of the BEL."""
+    values: Mapping[Node, bool]
 
 
-def _lc(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
+def _lc(state: BelState) -> Behaviour:
+    on = state.on
     arcs = [(pin, "Co") for pin in ("Ci", "I1", "I2")]
     if on("FF"):
         return Behaviour(tuple(arcs))
@@ -96,28 +105,29 @@ def _lc(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
 _MUX8_DATA = {"M_AB": "AB", "M_AD": "ABCD", "M_EF": "EF", "M_AH": "ABCDEFGH"}
 
 
-def _mux8lut(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
+def _mux8lut(state: BelState) -> Behaviour:
     arcs, constants = [], {}
     for out, data in _MUX8_DATA.items():
-        held = {values.get(bel.inputs[pin]) for pin in data}
-        if len(held) == 1 and None not in held:
-            constants[out] = held.pop()
-            continue
-        arcs += [(pin, out) for pin in (*data, "S0", "S1", "S2", "S3")]
+        held = _common_value((state.bel.inputs[pin] for pin in data), state.values)
+        if held is None:
+            arcs += [(pin, out) for pin in (*data, "S0", "S1", "S2", "S3")]
+        else:
+            constants[out] = held
     return Behaviour(tuple(arcs), constants)
 
 
-def _regfile(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
+def _regfile(state: BelState) -> Behaviour:
     arcs = []
     for address, data in (("A_ADR", "AD"), ("B_ADR", "BD")):
-        if not on(f"{data}_reg"):
+        if not state.on(f"{data}_reg"):
             arcs += [
                 (f"{address}{a}", f"{data}{d}") for a in range(5) for d in range(4)
             ]
     return Behaviour(tuple(arcs))
 
 
-def _muladd(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
+def _muladd(state: BelState) -> Behaviour:
+    on = state.on
     if on("ACCout"):
         return Behaviour(())
     combinational = [
@@ -132,26 +142,25 @@ def _muladd(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
     return Behaviour(
         tuple(
             (pin, out)
-            for pin in bel.inputs
+            for pin in state.bel.inputs
             if pin.rstrip("0123456789") in combinational
-            for out in bel.outputs
+            for out in state.bel.outputs
         )
     )
 
 
-def _arcs_only_through_external_pins(
-    on: Feature, bel: Bel, values: Mapping[Node, bool]
-) -> Behaviour:
+def _arcs_only_through_external_pins(_: BelState) -> Behaviour:
     return Behaviour(())
 
 
-def _every_arc(on: Feature, bel: Bel, values: Mapping[Node, bool]) -> Behaviour:
+def _every_arc(state: BelState) -> Behaviour:
+    bel = state.bel
     return Behaviour(tuple((i, o) for i in bel.inputs for o in bel.outputs))
 
 
 @dataclass(frozen=True)
 class BelModel:
-    behaviour: Callable[[Feature, Bel, Mapping[Node, bool]], Behaviour]
+    behaviour: Callable[[BelState], Behaviour]
     breakers: tuple[str, ...] = ()
     """Features that leave no combinational arc when set on a BEL no design uses."""
 
@@ -358,7 +367,9 @@ class _State:
 
 def _selected(fabric: Fabric, config: Config) -> dict[Node, tuple[Node, ...]]:
     """Destination to the sources it may follow; more than one for an undefined control code."""
-    selected = {dst: (connection.source,) for dst, connection in fabric.fixed.items()}
+    selected: dict[Node, tuple[Node, ...]] = {
+        dst: (connection.source,) for dst, connection in fabric.fixed.items()
+    }
     for dst, inputs in fabric.muxes.items():
         tile_bits = config.get(inputs[0].tile, {})
         chosen = tuple(i.source for i in inputs if _matches(i.pattern, tile_bits))
@@ -366,41 +377,54 @@ def _selected(fabric: Fabric, config: Config) -> dict[Node, tuple[Node, ...]]:
     return selected
 
 
+def _configured(
+    fabric: Fabric, config: Config, bel: Bel, values: Mapping[Node, bool]
+) -> BelState:
+    tile_features = fabric.features.get(bel.tile, {})
+    tile_bits = config.get(bel.tile, {})
+
+    def on(name: str) -> bool:
+        pattern = tile_features.get(f"{bel.letter}.{name}")
+        return pattern is not None and _matches(pattern, tile_bits)
+
+    return BelState(bel=bel, on=on, values=values)
+
+
+def _common_value(nodes: Iterable[Node], values: Mapping[Node, bool]) -> bool | None:
+    """Return the value that every node holds, or `None` if one is open or two differ."""
+    held = {values.get(node) for node in nodes}
+    return held.pop() if len(held) == 1 else None
+
+
+def _settle(
+    selected: Mapping[Node, tuple[Node, ...]],
+    readers: Sequence[BelState],
+    values: dict[Node, bool],
+) -> list[Behaviour]:
+    """Spread constants through BELs and muxes into *values* until none changes."""
+    while True:
+        known = len(values)
+        behaviours = [model_of(r.bel.type).behaviour(r) for r in readers]
+        for reader, behaviour in zip(readers, behaviours, strict=True):
+            for pin, value in behaviour.constants.items():
+                values.setdefault(reader.bel.outputs[pin], value)
+        for dst, sources in selected.items():
+            held = _common_value(sources, values)
+            if held is not None:
+                values.setdefault(dst, held)
+        if len(values) == known:
+            return behaviours
+
+
 def _state(fabric: Fabric, config: Config) -> _State:
     selected = _selected(fabric, config)
     values: dict[Node, bool] = {}
-    for nodes in (selected.keys(), *selected.values()):
-        for node in nodes:
-            wire = node.split(".", 1)[1]
-            if wire in CONSTANT_WIRES:
-                values[node] = CONSTANT_WIRES[wire]
-
-    def feature_reader(bel: Bel) -> Feature:
-        tile_features = fabric.features.get(bel.tile, {})
-        tile_bits = config.get(bel.tile, {})
-
-        def on(name: str) -> bool:
-            pattern = tile_features.get(f"{bel.letter}.{name}")
-            return pattern is not None and _matches(pattern, tile_bits)
-
-        return on
-
-    readers = [
-        (bel, feature_reader(bel), model_of(bel.type).behaviour) for bel in fabric.bels
-    ]
-    behaviours: list[Behaviour] = []
-    while True:
-        known = len(values)
-        behaviours = [behave(on, bel, values) for bel, on, behave in readers]
-        for (bel, _, _), behaviour in zip(readers, behaviours, strict=True):
-            for pin, value in behaviour.constants.items():
-                values.setdefault(bel.outputs[pin], value)
-        for dst, sources in selected.items():
-            held = {values.get(src) for src in sources}
-            if dst not in values and len(held) == 1 and None not in held:
-                values[dst] = held.pop()
-        if len(values) == known:
-            break
+    for node in (*selected, *chain.from_iterable(selected.values())):
+        wire = node.split(".", 1)[1]
+        if wire in CONSTANT_WIRES:
+            values[node] = CONSTANT_WIRES[wire]
+    readers = [_configured(fabric, config, bel, values) for bel in fabric.bels]
+    behaviours = _settle(selected, readers, values)
 
     edges: dict[Node, set[Node]] = defaultdict(set)
     for dst, sources in selected.items():
@@ -408,37 +432,53 @@ def _state(fabric: Fabric, config: Config) -> _State:
             for src in sources:
                 edges[src].add(dst)
     arc_bels = {}
-    for (bel, _, _), behaviour in zip(readers, behaviours, strict=True):
+    for reader, behaviour in zip(readers, behaviours, strict=True):
+        bel = reader.bel
         for pin, out in behaviour.arcs:
             src, dst = bel.inputs.get(pin), bel.outputs.get(out)
             if src is None or dst is None or dst in values:
                 continue
             edges[src].add(dst)
-            arc_bels[(src, dst)] = bel
+            arc_bels[src, dst] = bel
     return _State({n: frozenset(d) for n, d in edges.items()}, arc_bels)
 
 
+def _pop_through(stack: list[Node], node: Node) -> list[Node]:
+    popped = [stack.pop()]
+    while popped[-1] != node:
+        popped.append(stack.pop())
+    return popped
+
+
 def _components(edges: Mapping[Node, frozenset[Node]]) -> Iterator[list[Node]]:
-    """Tarjan's strongly connected components that hold a cycle, iteratively."""
+    """Strongly connected components that hold a cycle."""
+    for component in _strong_components(edges):
+        if len(component) > 1 or component[0] in edges.get(component[0], ()):
+            yield component
+
+
+def _strong_components(edges: Mapping[Node, frozenset[Node]]) -> Iterator[list[Node]]:
+    """Tarjan's algorithm, iteratively."""
     index: dict[Node, int] = {}
     low: dict[Node, int] = {}
     stack: list[Node] = []
     on_stack: set[Node] = set()
+    work: list[tuple[Node, Iterator[Node]]] = []
+
+    def visit(node: Node) -> None:
+        index[node] = low[node] = len(index)
+        stack.append(node)
+        on_stack.add(node)
+        work.append((node, iter(edges.get(node, ()))))
+
     for root in list(edges):
-        if root in index:
-            continue
-        index[root] = low[root] = len(index)
-        stack.append(root)
-        on_stack.add(root)
-        work = [(root, iter(edges.get(root, ())))]
+        if root not in index:
+            visit(root)
         while work:
             node, successors = work[-1]
             for succ in successors:
                 if succ not in index:
-                    index[succ] = low[succ] = len(index)
-                    stack.append(succ)
-                    on_stack.add(succ)
-                    work.append((succ, iter(edges.get(succ, ()))))
+                    visit(succ)
                     break
                 if succ in on_stack:
                     low[node] = min(low[node], index[succ])
@@ -448,15 +488,9 @@ def _components(edges: Mapping[Node, frozenset[Node]]) -> Iterator[list[Node]]:
                     parent = work[-1][0]
                     low[parent] = min(low[parent], low[node])
                 if low[node] == index[node]:
-                    component = []
-                    while True:
-                        member = stack.pop()
-                        on_stack.discard(member)
-                        component.append(member)
-                        if member == node:
-                            break
-                    if len(component) > 1 or node in edges.get(node, ()):
-                        yield component
+                    component = _pop_through(stack, node)
+                    on_stack.difference_update(component)
+                    yield component
 
 
 def _cycle(
@@ -491,13 +525,7 @@ def _loops(state: _State) -> list[Loop]:
     loops = []
     for component in _components(state.edges):
         members = frozenset(component)
-        through = sorted(
-            {
-                f"{bel.name}:{bel.type}"
-                for (src, dst), bel in state.arc_bels.items()
-                if src in members and dst in members
-            }
-        )
+        through = sorted(f"{bel.name}:{bel.type}" for bel in _bels_on(members, state))
         start = min(
             (src for (src, dst) in state.arc_bels if src in members and dst in members),
             default=min(members),
@@ -516,7 +544,7 @@ def frame_steps(
     """
     changed: dict[tuple[int, int], list[tuple[str, int]]] = defaultdict(list)
     for tile in set(old) | set(new):
-        column = int(re.match(r"X(\d+)", tile)[1])
+        column = int(tile.removeprefix("X").partition("Y")[0])
         for pos in set(old.get(tile, {})) | set(new.get(tile, {})):
             if old.get(tile, {}).get(pos, False) != new.get(tile, {}).get(pos, False):
                 changed[(column, pos // frame_bits)].append((tile, pos))
@@ -597,7 +625,7 @@ def break_loops(design: RoutedDesign, fabric: Fabric) -> LoopBreaks:
         earlier = set(tied)
         for loop in loops:
             edges = {node: state.edges[node] & loop.nodes for node in loop.nodes}
-            for bel in _bels_on(loop, state):
+            for bel in _bels_on(loop.nodes, state):
                 breakers = list(model_of(bel.type).breakers)
                 if breakers and design.configure_unused_bel(
                     f"{bel.tile}/{bel.letter}", features=breakers
@@ -622,11 +650,11 @@ def break_loops(design: RoutedDesign, fabric: Fabric) -> LoopBreaks:
                 edges = _cyclic({src: dsts - {node} for src, dsts in edges.items()})
 
 
-def _bels_on(loop: Loop, state: _State) -> list[Bel]:
+def _bels_on(nodes: frozenset[Node], state: _State) -> list[Bel]:
     on_loop = {
         bel.name: bel
         for (src, dst), bel in state.arc_bels.items()
-        if src in loop.nodes and dst in loop.nodes
+        if src in nodes and dst in nodes
     }
     return [on_loop[name] for name in sorted(on_loop)]
 

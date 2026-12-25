@@ -1,95 +1,72 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
+import pytest
 import run_ispd_benchmarks as rib
+from ispd_benchmarks import Manifest, Validation
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+LIB = """CELL LUT_A
+PIN A INPUT
+PIN B INPUT
+PIN Y OUTPUT
+END CELL
+CELL FDRE
+PIN D INPUT
+PIN Q OUTPUT
+PIN C INPUT CLOCK
+END CELL
+CELL IBUF
+PIN O OUTPUT
+END CELL
+CELL OBUF
+PIN I INPUT
+END CELL
+"""
+NODES = "ibuf0 IBUF terminal\nlut0 LUT_A\nff0 FDRE\nobuf0 OBUF terminal\n"
+NETS = """NumNets : 3
+NumPins : 6
+NetDegree : 2 net_in
+ibuf0 O
+lut0 A
+NetDegree : 2 net_lut_ff
+lut0 Y
+ff0 D
+NetDegree : 2 net_out
+ff0 Q
+obuf0 I
+NetDegree : 1 clk_net
+ff0 C
+"""
+DSP_CELL = "CELL DSP48E2\nPIN A INPUT\nPIN P OUTPUT\nEND CELL\n"
 
 
-def write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-
-
-def build_manifest_fixture(tmp_path: Path) -> tuple[dict, Path]:
-    root = tmp_path / "ispd"
-    bench = root / "extracted" / "2016" / "FPGA01"
-    write(
-        bench / "design.lib",
-        "\n".join(
-            [
-                "CELL LUT_A",
-                "PIN A INPUT",
-                "PIN B INPUT",
-                "PIN Y OUTPUT",
-                "END CELL",
-                "CELL FDRE",
-                "PIN D INPUT",
-                "PIN Q OUTPUT",
-                "PIN C INPUT CLOCK",
-                "END CELL",
-                "CELL IBUF",
-                "PIN O OUTPUT",
-                "END CELL",
-                "CELL OBUF",
-                "PIN I INPUT",
-                "END CELL",
-            ]
-        ),
-    )
-    write(
-        bench / "design.nodes",
-        "\n".join(
-            [
-                "ibuf0 IBUF terminal",
-                "lut0 LUT_A",
-                "ff0 FDRE",
-                "obuf0 OBUF terminal",
-            ]
-        ),
-    )
-    write(
-        bench / "design.nets",
-        "\n".join(
-            [
-                "NumNets : 3",
-                "NumPins : 6",
-                "NetDegree : 2 net_in",
-                "ibuf0 O",
-                "lut0 A",
-                "NetDegree : 2 net_lut_ff",
-                "lut0 Y",
-                "ff0 D",
-                "NetDegree : 2 net_out",
-                "ff0 Q",
-                "obuf0 I",
-                "NetDegree : 1 clk_net",
-                "ff0 C",
-            ]
-        ),
-    )
-    write(
-        bench / "design.pl",
-        "\n".join(
-            [
-                "ibuf0 0 0 0 /FIXED",
-                "obuf0 1 0 0 /FIXED",
-            ]
-        ),
-    )
-    manifest = {
-        "year": "2016",
-        "name": "FPGA01",
-        "files": {
-            "lib": "extracted/2016/FPGA01/design.lib",
-            "nodes": "extracted/2016/FPGA01/design.nodes",
-            "nets": "extracted/2016/FPGA01/design.nets",
-            "pl": "extracted/2016/FPGA01/design.pl",
-        },
+@pytest.fixture
+def manifest(tmp_path: Path) -> Manifest:
+    texts = {
+        "lib": LIB,
+        "nodes": NODES,
+        "nets": NETS,
+        "pl": "ibuf0 0 0 0 /FIXED\nobuf0 1 0 0 /FIXED",
     }
-    return manifest, root
+    for kind, text in texts.items():
+        (tmp_path / f"design.{kind}").write_text(text)
+    return Manifest(
+        year="2016",
+        name="FPGA01",
+        archive_name="FPGA01.tar.gz",
+        source_url="",
+        dataset_root=".",
+        files={kind: f"design.{kind}" for kind in texts},
+        bookshelf={},
+        clock_metadata={},
+        validation=Validation(errors=[], warnings=[]),
+    )
 
 
-def test_convert_manifest_to_yosys_json(tmp_path: Path) -> None:
-    manifest, root = build_manifest_fixture(tmp_path)
-    design, meta = rib.convert_manifest_to_yosys_json(manifest, root)
+def test_convert_to_yosys(manifest: Manifest, tmp_path: Path) -> None:
+    design, meta = rib.convert_to_yosys(manifest, tmp_path)
 
     module = design["modules"]["top"]
     assert module["ports"]["ibuf0"]["direction"] == "input"
@@ -100,26 +77,17 @@ def test_convert_manifest_to_yosys_json(tmp_path: Path) -> None:
     assert meta["unsupported_masters"] == []
 
 
-def test_pick_grid_size_uses_converted_counts() -> None:
-    size = rib.pick_grid_size(
-        {
-            "cell_counts": {"LUT6": 10, "DFF": 8},
-            "port_count": 4,
-        }
-    )
-    assert size.endswith("x" + size.split("x")[0])
+def test_pick_grid_side_uses_converted_counts() -> None:
+    meta = {"cell_counts": {"LUT6": 10, "DFF": 8}, "port_count": 4}
+    assert rib.pick_grid_side(meta) == 30
 
 
-def test_convert_reports_unsupported_masters(tmp_path: Path) -> None:
-    manifest, root = build_manifest_fixture(tmp_path)
-    lib_path = root / "extracted" / "2016" / "FPGA01" / "design.lib"
-    lib_path.write_text(
-        lib_path.read_text() + "\nCELL DSP48E2\nPIN A INPUT\nPIN P OUTPUT\nEND CELL\n"
-    )
-    nodes_path = root / "extracted" / "2016" / "FPGA01" / "design.nodes"
-    nodes_path.write_text(nodes_path.read_text() + "\ndsp0 DSP48E2\n")
-    nets_path = root / "extracted" / "2016" / "FPGA01" / "design.nets"
-    nets_path.write_text(nets_path.read_text() + "\nNetDegree : 1 net_dsp\ndsp0 A\n")
+def test_convert_reports_unsupported_masters(
+    manifest: Manifest, tmp_path: Path
+) -> None:
+    (tmp_path / "design.lib").write_text(LIB + DSP_CELL)
+    (tmp_path / "design.nodes").write_text(NODES + "dsp0 DSP48E2\n")
+    (tmp_path / "design.nets").write_text(NETS + "NetDegree : 1 net_dsp\ndsp0 A\n")
 
-    _, meta = rib.convert_manifest_to_yosys_json(manifest, root)
+    _, meta = rib.convert_to_yosys(manifest, tmp_path)
     assert "DSP48E2" in meta["unsupported_masters"]

@@ -12,14 +12,16 @@ import random
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from loguru import logger
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
 
 PS_PER_NS = 1000
 CHAIN_SEED = 1
@@ -266,7 +268,7 @@ def region_credits(paths: Iterable[ClockPath]) -> dict[tuple[Check, str, str], i
     for path in paths:
         key = path.check, path.launch.region, path.capture.region
         seen[key].append(path.credit_ps)
-    return {key: min(credits) for key, credits in sorted(seen.items())}
+    return {key: min(values) for key, values in sorted(seen.items())}
 
 
 def skew_table(part: str, sites: Sequence[Site], paths: Sequence[ClockPath]) -> dict:
@@ -275,11 +277,11 @@ def skew_table(part: str, sites: Sequence[Site], paths: Sequence[ClockPath]) -> 
     Raises `ValueError` when a region pair or a tile was not measured.
     """
     regions = sorted({site.region for site in sites})
-    credits = region_credits(paths)
+    credit_ps = region_credits(paths)
     for launch in regions:
         for capture in regions:
             for check in Check:
-                if (check, launch, capture) not in credits:
+                if (check, launch, capture) not in credit_ps:
                     raise ValueError(f"no {check} path from {launch} to {capture}")
     region_of = {site.tile: regions.index(site.region) for site in sites}
     return {
@@ -287,7 +289,7 @@ def skew_table(part: str, sites: Sequence[Site], paths: Sequence[ClockPath]) -> 
         "clock_buffer": "BUFG_BUFG",
         "regions": regions,
         "credits_ps": {
-            check.value: [[credits[check, a, b] for b in regions] for a in regions]
+            check.value: [[credit_ps[check, a, b] for b in regions] for a in regions]
             for check in Check
         },
         "tiles": [

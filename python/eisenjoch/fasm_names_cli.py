@@ -1,13 +1,13 @@
 """Command line that adds a file of FASM names to a chip database."""
 
-import sys
-from pathlib import Path
+from pathlib import Path  # noqa: TC003
 from typing import Annotated
 
 import typer
 from loguru import logger
 
 from eisenjoch.chipdb import DeviceDatabaseError, add_fasm_names_file
+from eisenjoch.cli_logging import log_to_stderr
 
 app = typer.Typer(add_completion=False)
 
@@ -29,8 +29,7 @@ def add(
     ],
 ) -> None:
     """Add FASM names to a chip database, for `eisenjoch --fasm` and fasmpp."""
-    logger.remove()
-    logger.add(lambda message: sys.stderr.write(message), format="{level}: {message}")
+    log_to_stderr()
     try:
         named = add_fasm_names_file(
             chipdb.read_bytes(), file=names.read_text(encoding="utf-8")
