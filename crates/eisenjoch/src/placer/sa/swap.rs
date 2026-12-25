@@ -3,7 +3,10 @@ use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::metrics::net_hpwl;
 use crate::netlist::{CellId, NetId};
+use crate::placer::legalize::common::cluster_slots;
+use crate::placer::refine::displaced_root_bel;
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 
 use super::congestion::CongestionCache;
 
@@ -18,34 +21,34 @@ fn hpwl_of(ctx: &Context, nets: &[NetId]) -> f64 {
     }
 }
 
-/// A move that is applied. Negative deltas are improvements.
-pub struct Swap {
-    pub delta_cost: f64,
-    pub delta_congestion: f64,
+struct Move {
     cell: CellId,
     from: BelId,
     to: BelId,
-    displaced: Option<CellId>,
+}
+
+/// A swap that is applied. Negative deltas are improvements.
+pub struct Swap {
+    pub delta_cost: f64,
+    pub delta_congestion: f64,
+    moves: Vec<Move>,
     affected_nets: Vec<NetId>,
 }
 
-/// Move `cell` to `target`, swapping with any occupant. `None` leaves the placement
-/// alone: the cell has no BEL, is there already, or the occupant is locked.
+/// Move `cell` to `target` with the rest of its cluster. An occupant takes the BEL of the
+/// cell that displaces it, and brings its own cluster. `None` leaves the placement alone:
+/// the cell has no BEL or is there already, or some cell cannot make its move.
 pub fn try_swap(
     ctx: &mut Context,
     cell: CellId,
     target: BelId,
     mut congestion: Option<&mut CongestionCache>,
 ) -> Option<Swap> {
-    let from = ctx.design.cell(cell).bel.filter(|&bel| bel != target)?;
-    let displaced = ctx.bel(target).bound_cell().map(|c| c.id());
-    if displaced.is_some_and(|other| ctx.design.cell(other).bel_strength.is_locked()) {
-        return None;
-    }
-
-    let mut affected_nets: Vec<NetId> = std::iter::once(cell)
-        .chain(displaced)
-        .flat_map(|cell| ctx.design.cell(cell).ports().values())
+    ctx.design.cell(cell).bel.filter(|&bel| bel != target)?;
+    let moves = moves_of_swap(ctx, cell, target)?;
+    let mut affected_nets: Vec<NetId> = moves
+        .iter()
+        .flat_map(|step| ctx.design.cell(step.cell).ports().values())
         .filter_map(|port| port.net())
         .collect();
     affected_nets.sort_unstable();
@@ -53,10 +56,7 @@ pub fn try_swap(
     let mut swap = Swap {
         delta_cost: 0.0,
         delta_congestion: 0.0,
-        cell,
-        from,
-        to: target,
-        displaced,
+        moves,
         affected_nets,
     };
 
@@ -65,13 +65,55 @@ pub fn try_swap(
         cache.remove_nets(ctx, &swap.affected_nets);
         swap.delta_congestion -= cache.total_congestion_cost();
     }
-    swap.exchange(ctx, from, target);
+    swap.rebind(ctx, |step| (step.from, step.to));
+    let is_valid = swap
+        .moves
+        .iter()
+        .all(|step| ctx.is_bel_location_valid(step.to));
+    if !is_valid {
+        swap.rebind(ctx, |step| (step.to, step.from));
+    }
     swap.delta_cost = hpwl_of(ctx, &swap.affected_nets) - cost_before;
     if let Some(cache) = congestion {
         cache.add_nets(ctx, &swap.affected_nets);
         swap.delta_congestion += cache.total_congestion_cost();
     }
-    Some(swap)
+    is_valid.then_some(swap)
+}
+
+fn moves_of_swap(ctx: &Context, cell: CellId, target: BelId) -> Option<Vec<Move>> {
+    let mut moves = moves_of_unit(ctx, cell, target)?;
+    let mut next = 0;
+    while let Some(&Move { from, to, .. }) = moves.get(next) {
+        next += 1;
+        let Some(occupant) = ctx.bel(to).bound_cell().map(|occupant| occupant.id()) else {
+            continue;
+        };
+        if moves.iter().all(|step| step.cell != occupant) {
+            moves.extend(moves_of_unit(ctx, occupant, from)?);
+        }
+    }
+    let targets: FxHashSet<BelId> = moves.iter().map(|step| step.to).collect();
+    (targets.len() == moves.len()).then_some(moves)
+}
+
+/// The moves that bring `cell` to `bel` and keep the shape of its cluster. `None` if a
+/// member is locked, or has no BEL of its type and in its region there.
+fn moves_of_unit(ctx: &Context, cell: CellId, bel: BelId) -> Option<Vec<Move>> {
+    let slots = match ctx.design.cell(cell).cluster {
+        Some(root) => cluster_slots(ctx, root, displaced_root_bel(ctx, root, cell, bel)?)?,
+        None => cluster_slots(ctx, cell, bel)?,
+    };
+    slots
+        .into_iter()
+        .map(|(cell, to)| {
+            let info = ctx.design.cell(cell);
+            let from = info.bel.filter(|_| !info.bel_strength.is_locked())?;
+            info.region
+                .is_none_or(|region| ctx.is_bel_in_region(to, region))
+                .then_some(Move { cell, from, to })
+        })
+        .collect()
 }
 
 impl Swap {
@@ -81,20 +123,18 @@ impl Swap {
         if let Some(cache) = &mut congestion {
             cache.remove_nets(ctx, &self.affected_nets);
         }
-        self.exchange(ctx, self.to, self.from);
+        self.rebind(ctx, |step| (step.to, step.from));
         if let Some(cache) = congestion {
             cache.add_nets(ctx, &self.affected_nets);
         }
     }
 
-    fn exchange(&self, ctx: &mut Context, cell_bel: BelId, other_bel: BelId) {
-        ctx.unbind_bel(cell_bel);
-        if self.displaced.is_some() {
-            ctx.unbind_bel(other_bel);
+    fn rebind(&self, ctx: &mut Context, ends: impl Fn(&Move) -> (BelId, BelId)) {
+        for step in &self.moves {
+            ctx.unbind_bel(ends(step).0);
         }
-        ctx.bind_bel(other_bel, self.cell, PlaceStrength::Placer);
-        if let Some(displaced) = self.displaced {
-            ctx.bind_bel(cell_bel, displaced, PlaceStrength::Placer);
+        for step in &self.moves {
+            ctx.bind_bel(ends(step).1, step.cell, PlaceStrength::Placer);
         }
     }
 }

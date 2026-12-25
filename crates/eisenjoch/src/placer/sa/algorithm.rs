@@ -10,6 +10,7 @@ use std::sync::Arc;
 use super::config::PlacerSaCfg;
 use super::congestion::CongestionCache;
 use super::swap::try_swap;
+use crate::placer::init::is_lone_or_root;
 use crate::placer::opt_trans::InitStrategy;
 use crate::placer::PlacerError;
 use crate::placer::PlacerPipeline;
@@ -56,27 +57,19 @@ impl Candidates {
     }
 }
 
-/// A random candidate BEL for a random cell, or `None` when the draw gives no move.
+/// A random candidate BEL for a random cell, or `None` when the cell has no candidate.
 fn propose(
     ctx: &mut Context,
     movable: &[CellId],
     candidates: &Candidates,
 ) -> Option<(CellId, BelId)> {
     let cell = movable[ctx.rng_mut().next_range(movable.len() as u32) as usize];
-    let home = ctx.design.cell(cell).bel?;
     let bels = candidates.of(ctx, cell);
     if bels.is_empty() {
         return None;
     }
     let target = bels[ctx.rng_mut().next_range(bels.len() as u32) as usize];
-    let occupant_fits_home = ctx.bel(target).bound_cell().is_none_or(|occupant| {
-        let occupant = ctx.design.cell(occupant.id());
-        ctx.bel(home).is_valid_for_cell_type(occupant.cell_type)
-            && occupant
-                .region
-                .is_none_or(|region| ctx.is_bel_in_region(home, region))
-    });
-    occupant_fits_home.then_some((cell, target))
+    Some((cell, target))
 }
 
 /// Metropolis criterion. An improvement draws no random number.
@@ -91,7 +84,7 @@ pub fn place_sa(ctx: &mut Context, cfg: &PlacerSaCfg) -> Result<(), PlacerError>
     let movable: Vec<CellId> = ctx
         .design
         .iter_alive_cells()
-        .filter(|(_, cell)| !cell.bel_strength.is_locked())
+        .filter(|&(id, cell)| !cell.bel_strength.is_locked() && is_lone_or_root(ctx, id))
         .map(|(id, _)| id)
         .collect();
     if movable.is_empty() {

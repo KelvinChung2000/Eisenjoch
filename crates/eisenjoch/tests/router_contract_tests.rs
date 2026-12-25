@@ -241,21 +241,21 @@ fn a_failed_route_leaves_every_route_as_it_was(#[case] method: Method) {
     let mut ctx = placed_blinky();
     let routed = routed_trees();
     let nets: Vec<NetId> = routed.keys().copied().collect();
-    let (&stuck, _) = routed
+    let (stuck, first_arc, blocked) = routed
         .iter()
-        .find(|(&net, _)| {
-            collect_sink_wires(&ctx, net).is_ok_and(|sinks| sinks.len() >= 2)
-                && !ctx.net(net).name().starts_with("$PACKER")
+        .filter(|(&net, _)| !ctx.net(net).name().starts_with("$PACKER"))
+        .find_map(|(&net, tree)| {
+            let sinks = collect_sink_wires(&ctx, net).expect("every sink has a wire");
+            let first_arc = arc(&ctx, tree, *sinks.first()?);
+            let blocked = sinks.into_iter().find(|&sink| {
+                let wire = ctx.chipdb().canonical_wire(sink);
+                !first_arc.contains_key(&(wire.tile(), wire.index()))
+            })?;
+            Some((net, first_arc, blocked))
         })
-        .expect("the demo has a multi-sink signal net");
-    let sinks = collect_sink_wires(&ctx, stuck).expect("every sink has a wire");
-    let first_arc = arc(&ctx, &routed[&stuck], sinks[0]);
+        .expect("the demo has a signal net whose first arc misses a sink");
     hold(&mut ctx, stuck, &first_arc);
     let blocker = common::add_net(&mut ctx, "blocker");
-    let blocked = *sinks
-        .iter()
-        .find(|&&sink| ctx.wire_binding(sink).is_none())
-        .expect("one sink is still unrouted");
     ctx.bind_wire(blocked, blocker, PlaceStrength::User);
     let before = trees(&ctx);
     let bound = ctx.bound_wire_count();

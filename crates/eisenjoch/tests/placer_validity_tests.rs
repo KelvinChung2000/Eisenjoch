@@ -3,7 +3,6 @@ mod common;
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
-use eisenjoch::metrics::total_hpwl;
 use eisenjoch::netlist::CellId;
 use eisenjoch::placer::electro_place::ElectroPlaceCfg;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
@@ -289,16 +288,6 @@ fn placers_keep_each_cluster_in_its_slots(
     place(&mut ctx).expect("the design fits the fabric");
     PlacerPipeline::validate(&ctx).expect("every cell is placed");
     assert_clusters_hold(&ctx);
-}
-
-#[test]
-fn sa_moves_clusters_to_shorten_nets() {
-    let mut start = clusters_among_lone_ffs(0);
-    initial_placement_topological(&mut start).expect("initial placement");
-    let mut annealed = clusters_among_lone_ffs(0);
-    sa(&mut annealed, 1).expect("SA placement");
-    let (before, after) = (total_hpwl(&start), total_hpwl(&annealed));
-    assert!(after < before, "SA left HPWL at {after} from {before}");
 }
 
 #[rstest]

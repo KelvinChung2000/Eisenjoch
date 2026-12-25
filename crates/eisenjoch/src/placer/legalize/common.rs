@@ -139,9 +139,13 @@ impl ChildConstraint {
         )
     }
 
+    fn slot(&self, ctx: &Context, root: Loc) -> Option<BelId> {
+        ctx.bucket_bel_at(self.cell_type, self.target_loc(root))
+    }
+
     /// The BEL this child takes, unless it is missing or taken.
     fn free_bel(&self, ctx: &Context, root: Loc) -> Option<BelId> {
-        ctx.bucket_bel_at(self.cell_type, self.target_loc(root))
+        self.slot(ctx, root)
             .filter(|&bel| ctx.bel(bel).is_available())
     }
 }
@@ -151,6 +155,27 @@ impl std::fmt::Display for ChildConstraint {
         let abs_z = if self.abs_z { ", abs_z" } else { "" };
         write!(f, "constr_offset={}{abs_z}", self.offset)
     }
+}
+
+/// The BEL of `root`, a cluster root or a lone cell, and of each child with the root on
+/// `root_bel`, whatever holds them now. `None` when one is missing, of another type or,
+/// for the root, off its absolute z.
+pub(crate) fn cluster_slots(
+    ctx: &Context,
+    root: CellId,
+    root_bel: BelId,
+) -> Option<Vec<(CellId, BelId)>> {
+    let root_loc = ctx.bel(root_bel).loc();
+    let info = ctx.design.cell(root);
+    if info.constr_abs_z && root_loc.z != info.constr_z {
+        return None;
+    }
+    let root_slot = ctx.bucket_bel_at(info.cell_type, root_loc)?;
+    let mut slots = vec![(root, root_slot)];
+    for child in cluster_children(ctx, root) {
+        slots.push((child, ChildConstraint::of(ctx, child).slot(ctx, root_loc)?));
+    }
+    Some(slots)
 }
 
 /// Binds each cluster child at exactly its constrained offset from the root and

@@ -5,5 +5,6 @@ mod algorithm;
 mod config;
 mod cost;
 
+pub(super) use algorithm::displaced_root_bel;
 pub use algorithm::refine_placement;
 pub use config::{RefineCfg, RefineDelays, RefineStats, RefineTiming};

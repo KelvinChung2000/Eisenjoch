@@ -9,6 +9,7 @@ use crate::chipdb::{BelId, Loc};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, NetId};
+use crate::placer::init::is_lone_or_root;
 use crate::placer::PlacerError;
 use crate::sta::{
     DelayBounds, InterconnectModel, InterconnectStage, NetSink, StaSession, StaSessionError,
@@ -118,7 +119,7 @@ fn movable_cells(ctx: &Context) -> (Vec<CellId>, Vec<CellId>) {
     ctx.design
         .iter_alive_cells()
         .filter(|(_, cell)| cell.bel.is_some() && cell.bel_strength <= PlaceStrength::Strong)
-        .filter(|(id, cell)| cell.cluster.is_none_or(|root| root == *id))
+        .filter(|&(id, _)| is_lone_or_root(ctx, id))
         .map(|(id, _)| id)
         .partition(|&id| ctx.design.cell(id).cluster.is_none())
 }
@@ -404,7 +405,7 @@ fn move_chain(ctx: &mut Context, root: CellId, new_base: BelId, homes: &mut Home
 }
 
 /// Where the root of `cluster` must go so that `member` lands on `member_bel`.
-fn displaced_root_bel(
+pub(in crate::placer) fn displaced_root_bel(
     ctx: &Context,
     cluster: CellId,
     member: CellId,

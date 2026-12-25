@@ -1,6 +1,6 @@
 mod common;
 
-use eisenjoch::chipdb::BelId;
+use eisenjoch::chipdb::{BelId, Loc};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{net_hpwl, total_hpwl};
@@ -134,4 +134,37 @@ fn a_swap_exchanges_two_cells_until_it_is_reverted(#[values(false, true)] conges
     swap.revert(&mut ctx, cache.as_mut());
     assert_eq!(bels(&ctx), [Some(bel0), Some(bel1)]);
     assert!((cost_before - cost(&cache)).abs() < 1e-9);
+}
+
+/// A LUT and flip-flop cluster at z 0 and 1 of one tile and, at the same slots of
+/// another tile, a second cluster or two lone cells.
+#[rstest]
+fn a_swap_keeps_clusters_together(#[values(false, true)] displaces_cluster: bool) {
+    let mut ctx = common::make_example_context();
+    let first = common::add_lut_into_ff(&mut ctx, "lut0", "ff0");
+    if !displaces_cluster {
+        assert_eq!(common::cluster_lut_ff_pairs(&mut ctx), 1);
+    }
+    let second = common::add_lut_into_ff(&mut ctx, "lut1", "ff1");
+    if displaces_cluster {
+        assert_eq!(common::cluster_lut_ff_pairs(&mut ctx), 2);
+    }
+    ctx.populate_bel_buckets();
+    let slots = |ctx: &Context, x| {
+        [0, 1].map(|z| {
+            let loc = Loc::new(x, 3, z);
+            ctx.bel_by_location(loc).expect("a logic tile has the slot")
+        })
+    };
+    let (here, there) = (slots(&ctx, 3), slots(&ctx, 4));
+    let cells = [first.0, first.1, second.0, second.1];
+    for (cell, bel) in cells.into_iter().zip([here, there].concat()) {
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
+    }
+    let bels = |ctx: &Context| cells.map(|cell| ctx.design.cell(cell).bel.unwrap());
+
+    let swap = try_swap(&mut ctx, first.0, there[0], None).expect("the swap is legal");
+    assert_eq!(bels(&ctx).as_slice(), [there, here].concat());
+    swap.revert(&mut ctx, None);
+    assert_eq!(bels(&ctx).as_slice(), [here, there].concat());
 }

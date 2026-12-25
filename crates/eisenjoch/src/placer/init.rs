@@ -8,7 +8,7 @@ use crate::netlist::{CellId, PortData};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::analytic::clamp_positions;
-use super::legalize::common::manhattan_ring;
+use super::legalize::common::{cluster_slots, manhattan_ring};
 pub use super::topological::init_positions_topological;
 use super::validate::validate_arch_validity;
 use super::PlacerError;
@@ -57,7 +57,7 @@ pub(crate) fn centroid_place_boundary_cells(ctx: &mut Context) -> Result<(), Pla
     }
 
     let moved = targets.len();
-    bind_near_targets(ctx, targets)?;
+    bind_near_targets(ctx, targets, bind_alone)?;
     log::info!("Centroid-relocated {moved} IO cells");
     validate_arch_validity(ctx)
 }
@@ -107,7 +107,11 @@ fn logic_centroid(
 /// that leaves its tile valid. A cell gives up the BEL it holds first. Targets far from
 /// the chip centre have the strongest preference, so they pick first. Ties go to the
 /// first BEL in bucket order.
-fn bind_near_targets(ctx: &mut Context, targets: Vec<Target>) -> Result<(), PlacerError> {
+fn bind_near_targets(
+    ctx: &mut Context,
+    targets: Vec<Target>,
+    bind: Bind,
+) -> Result<(), PlacerError> {
     let (width, height) = (ctx.chipdb().width(), ctx.chipdb().height());
     let (centre_x, centre_y) = (f64::from(width / 2), f64::from(height / 2));
     let from_centre = |t: &Target| (t.x - centre_x).abs() + (t.y - centre_y).abs();
@@ -149,7 +153,7 @@ fn bind_near_targets(ctx: &mut Context, targets: Vec<Target>) -> Result<(), Plac
                 candidates
                     .into_iter()
                     .map(|(_, bel)| bel)
-                    .find(|&bel| bind_keeping_tile_valid(ctx, cell, bel))
+                    .find(|&bel| bind(ctx, cell, bel))
             });
             let Some(bound) = bound else {
                 return Err(no_valid_bel(ctx, cell));
@@ -179,35 +183,58 @@ fn require_enough_bels(
     )))
 }
 
-/// Bind `cell` to the free `bel`, then keep the binding only if every bound
-/// BEL in the tile still passes [`Context::is_bel_location_valid`].
-fn bind_keeping_tile_valid(ctx: &mut Context, cell: CellId, bel: BelId) -> bool {
-    assert!(
-        ctx.bind_bel(bel, cell, PlaceStrength::Placer),
-        "init binder offered occupied BEL {bel}"
-    );
-    let tile = bel.tile();
-    let tile_is_valid = ctx.is_bel_location_valid(bel)
-        && (0..ctx.chipdb().tile_type(tile).bels.get().len())
-            .map(|index| BelId::new(tile, index as i32))
-            .filter(|&tile_bel| tile_bel != bel && !ctx.bel(tile_bel).is_available())
-            .all(|tile_bel| ctx.is_bel_location_valid(tile_bel));
-    if !tile_is_valid {
-        ctx.unbind_bel(bel);
-    }
-    tile_is_valid
+/// Tries to bind a cell at a BEL and says whether it did.
+type Bind = fn(&mut Context, CellId, BelId) -> bool;
+
+/// Bind `cell` alone, whatever cluster it belongs to.
+fn bind_alone(ctx: &mut Context, cell: CellId, bel: BelId) -> bool {
+    bind_keeping_tiles_valid(ctx, &[(cell, bel)])
 }
 
-/// Bind `cell` to the first free candidate that [`bind_keeping_tile_valid`] accepts.
+/// Bind `cell` with its cluster children in their slots.
+fn bind_with_cluster(ctx: &mut Context, cell: CellId, bel: BelId) -> bool {
+    cluster_slots(ctx, cell, bel).is_some_and(|slots| bind_keeping_tiles_valid(ctx, &slots))
+}
+
+/// Bind every member if its BEL is free and in its region, then keep the bindings only
+/// if every bound BEL in their tiles still passes [`Context::is_bel_location_valid`].
+fn bind_keeping_tiles_valid(ctx: &mut Context, members: &[(CellId, BelId)]) -> bool {
+    let is_open = |&(cell, bel): &(CellId, BelId)| {
+        let region = ctx.design.cell(cell).region;
+        ctx.bel(bel).is_available() && region.is_none_or(|region| ctx.is_bel_in_region(bel, region))
+    };
+    if !members.iter().all(is_open) {
+        return false;
+    }
+    for &(cell, bel) in members {
+        ctx.bind_bel(bel, cell, PlaceStrength::Placer);
+    }
+    let tiles_are_valid = members
+        .iter()
+        .all(|&(_, bel)| tile_is_valid(ctx, bel.tile()));
+    if !tiles_are_valid {
+        for &(_, bel) in members {
+            ctx.unbind_bel(bel);
+        }
+    }
+    tiles_are_valid
+}
+
+fn tile_is_valid(ctx: &Context, tile: i32) -> bool {
+    (0..ctx.chipdb().tile_type(tile).bels.get().len())
+        .map(|index| BelId::new(tile, index as i32))
+        .filter(|&bel| !ctx.bel(bel).is_available())
+        .all(|bel| ctx.is_bel_location_valid(bel))
+}
+
 fn bind_first_valid(
     ctx: &mut Context,
     cell: CellId,
     candidates: &[BelId],
+    bind: Bind,
 ) -> Result<(), PlacerError> {
-    for &bel in candidates {
-        if ctx.bel(bel).is_available() && bind_keeping_tile_valid(ctx, cell, bel) {
-            return Ok(());
-        }
+    if candidates.iter().any(|&bel| bind(ctx, cell, bel)) {
+        return Ok(());
     }
     Err(no_valid_bel(ctx, cell))
 }
@@ -228,7 +255,12 @@ fn cells_by_type(ctx: &Context) -> FxHashMap<IdString, Vec<CellId>> {
 }
 
 /// Place `cell` on a random valid BEL inside its region.
-fn place_in_region(ctx: &mut Context, cell: CellId, region: u32) -> Result<(), PlacerError> {
+fn place_in_region(
+    ctx: &mut Context,
+    cell: CellId,
+    region: u32,
+    bind: Bind,
+) -> Result<(), PlacerError> {
     let cell_type = ctx.design.cell(cell).cell_type;
     let mut available: Vec<BelId> = ctx
         .bels_for_bucket_in_region(cell_type, region)
@@ -242,7 +274,15 @@ fn place_in_region(ctx: &mut Context, cell: CellId, region: u32) -> Result<(), P
         )));
     }
     ctx.rng_mut().shuffle(&mut available);
-    bind_first_valid(ctx, cell, &available)
+    bind_first_valid(ctx, cell, &available, bind)
+}
+
+/// False for a cluster child, which moves only with its root.
+pub(super) fn is_lone_or_root(ctx: &Context, cell: CellId) -> bool {
+    ctx.design
+        .cell(cell)
+        .cluster
+        .is_none_or(|root| root == cell)
 }
 
 /// Splits the unplaced cells of `cells` into region-constrained and free ones.
@@ -261,13 +301,14 @@ fn unplaced_by_region(ctx: &Context, cells: &[CellId]) -> (Vec<(CellId, u32)>, V
 }
 
 /// Place every unplaced cell on a random valid BEL, inside its region if it has one.
+/// Cluster children land apart from their roots, so a legaliser must follow.
 pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
     ctx.populate_bel_buckets();
 
     for (&cell_type, cells) in &cells_by_type(ctx) {
         let (constrained, free) = unplaced_by_region(ctx, cells);
         for (cell, region) in constrained {
-            place_in_region(ctx, cell, region)?;
+            place_in_region(ctx, cell, region, bind_alone)?;
         }
         if free.is_empty() {
             continue;
@@ -288,7 +329,7 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
 
         let mut candidates = available.as_slice();
         for cell in free {
-            bind_first_valid(ctx, cell, candidates)?;
+            bind_first_valid(ctx, cell, candidates, bind_alone)?;
             while let [first, rest @ ..] = candidates {
                 if ctx.bel(*first).is_available() {
                     break;
@@ -301,22 +342,24 @@ pub fn initial_placement(ctx: &mut Context) -> Result<(), PlacerError> {
     validate_arch_validity(ctx)
 }
 
-/// Bind each cell to the BEL nearest its [`init_positions_topological`]
-/// position. Region-constrained cells are placed randomly in their region first,
-/// since topological coordinates ignore regions.
+/// Bind each cluster, then each lone cell, to the BEL nearest its
+/// [`init_positions_topological`] position. Region-constrained cells are placed randomly
+/// in their region first, since topological coordinates ignore regions.
 pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerError> {
     ctx.populate_bel_buckets();
 
     for cells in cells_by_type(ctx).values() {
         for (cell, region) in unplaced_by_region(ctx, cells).0 {
-            place_in_region(ctx, cell, region)?;
+            if is_lone_or_root(ctx, cell) {
+                place_in_region(ctx, cell, region, bind_with_cluster)?;
+            }
         }
     }
 
     let cells: Vec<CellId> = ctx
         .design
         .iter_alive_cells()
-        .filter(|&(id, cell)| !cell.is_placed() && cell.cluster.is_none_or(|root| root == id))
+        .filter(|&(id, cell)| !cell.is_placed() && is_lone_or_root(ctx, id))
         .map(|(id, _)| id)
         .collect();
     if !cells.is_empty() {
@@ -324,12 +367,13 @@ pub fn initial_placement_topological(ctx: &mut Context) -> Result<(), PlacerErro
         let mut cell_y = vec![0.0f64; cells.len()];
         init_positions_topological(ctx, &cells, &mut cell_x, &mut cell_y);
         let positions = cell_x.into_iter().zip(cell_y);
-        let targets = cells
+        let (clusters, lone) = cells
             .into_iter()
             .zip(positions)
             .map(|(cell, (x, y))| Target { cell, x, y })
-            .collect();
-        bind_near_targets(ctx, targets)?;
+            .partition(|target| ctx.design.cell(target.cell).cluster.is_some());
+        bind_near_targets(ctx, clusters, bind_with_cluster)?;
+        bind_near_targets(ctx, lone, bind_alone)?;
     }
     validate_arch_validity(ctx)
 }
@@ -339,9 +383,7 @@ pub(crate) fn collect_movable_cells(ctx: &Context) -> (FxHashMap<CellId, usize>,
     let idx_to_cell: Vec<CellId> = ctx
         .design
         .iter_alive_cells()
-        .filter(|&(id, cell)| {
-            !cell.bel_strength.is_locked() && cell.cluster.is_none_or(|root| root == id)
-        })
+        .filter(|&(id, cell)| !cell.bel_strength.is_locked() && is_lone_or_root(ctx, id))
         .map(|(id, _)| id)
         .collect();
     let mut cell_to_idx = FxHashMap::default();
