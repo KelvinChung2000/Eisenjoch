@@ -6,7 +6,7 @@ use crate::chipdb::SpeedGradePod;
 use crate::common::IdString;
 use crate::context::Context;
 use crate::frontend::IO_CELL_PREFIX;
-use crate::netlist::{CellId, CellInfo, NetId, PortType};
+use crate::netlist::{CellId, CellInfo, CellPin, NetId, NetInfo, PortType};
 
 const TOP_PORT_TYPES: [&str; 3] = ["$nextpnr_IBUF", "$nextpnr_OBUF", "$nextpnr_IOBUF"];
 const IO_BUFFER_TYPES: [&str; 5] = ["IOB", "INBUF", "OUTBUF", "IBUF", "OBUF"];
@@ -54,6 +54,21 @@ pub(super) struct Roles {
     pub off_chip_nets: FxHashSet<NetId>,
 }
 
+impl Roles {
+    /// The nets on chip that a cell drives, constants excepted, with the driver pin.
+    pub(super) fn timed_nets<'a>(
+        &'a self,
+        ctx: &'a Context,
+    ) -> impl Iterator<Item = (NetId, &'a NetInfo, CellPin)> {
+        ctx.design.iter_alive_nets().filter_map(|(id, net)| {
+            let driver = net.driver()?;
+            let timed = !self.off_chip_nets.contains(&id)
+                && !matches!(self.cells[&driver.cell], CellRole::Constant(_));
+            timed.then_some((id, net, driver))
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IoKind {
     TopPort,
@@ -94,15 +109,8 @@ fn off_chip_nets(ctx: &Context) -> FxHashSet<NetId> {
                 .chain(info.users().iter().copied().filter(|pin| pin.is_valid()))
                 .map(|pin| io_kind(ctx, ctx.design.cell(pin.cell)))
                 .collect();
-            let buffers = kinds
-                .iter()
-                .filter(|&&kind| kind == Some(IoKind::Buffer))
-                .count();
-            let top_ports = kinds
-                .iter()
-                .filter(|&&kind| kind == Some(IoKind::TopPort))
-                .count();
-            buffers == 1 && buffers + top_ports == kinds.len()
+            let count = |of: IoKind| kinds.iter().filter(|&&kind| kind == Some(of)).count();
+            count(IoKind::Buffer) == 1 && count(IoKind::TopPort) + 1 == kinds.len()
         })
         .map(|(net, _)| net)
         .collect()

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::connected_users;
 use super::interconnect::{DelayBounds, InterconnectModel, InterconnectStage};
 use super::library::{self, CellType};
 use super::role::{self, CellRole, CellTiming, Roles};
@@ -103,22 +104,8 @@ fn interconnects(
     roles: &Roles,
 ) -> Result<Vec<InterconnectDelay>, StaSessionError> {
     let mut delays = Vec::new();
-    for (net_id, net) in ctx.design.iter_alive_nets() {
-        let Some(driver) = net.driver() else {
-            continue;
-        };
-        if roles.off_chip_nets.contains(&net_id)
-            || matches!(roles.cells[&driver.cell], CellRole::Constant(_))
-        {
-            continue;
-        }
-        let users: Vec<u32> = net
-            .users()
-            .iter()
-            .enumerate()
-            .filter(|(_, user)| user.is_valid())
-            .map(|(user, _)| u32::try_from(user).expect("net user index fits in u32"))
-            .collect();
+    for (net_id, net, driver) in roles.timed_nets(ctx) {
+        let users: Vec<u32> = connected_users(net).map(|(user, _)| user).collect();
         let source = pin_ref(ctx, driver.cell, driver.port);
         for (user, delay) in model.net_delays(ctx, InterconnectStage::Routed, net_id, &users)? {
             let load = net.users()[user as usize];

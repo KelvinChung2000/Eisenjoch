@@ -261,8 +261,9 @@ fn assert_chain_timing(session: &StaSession, chain: &Chain, expected: &Expected)
             expected.hold_ps,
         );
         let criticality = session
-            .criticality(sink)
+            .sink_timing(sink)
             .expect("chain sink is timed")
+            .criticality()
             .expect("chain sink has setup slack")
             .value();
         assert!(
@@ -821,7 +822,8 @@ fn snapshot(ctx: &Context, session: &StaSession) -> Vec<String> {
                     session.connection_delay(NetSink { net, user }).ok()
                 })
                 .collect();
-            format!("{net:?} {:?} {delays:?}", session.net_sinks(net).unwrap())
+            let sinks = session.net_sinks(net).expect("a net of the design");
+            format!("{net:?} {sinks:?} {delays:?}")
         })
         .collect();
     lines.push(format!("{:?}", session.domains()));
@@ -1523,9 +1525,7 @@ fn propagated_clock_is_rejected(#[case] clock: ClockDefinition, #[case] name: &s
     let mut ctx = common::make_example_context();
     let chain = placed(&mut ctx);
     clock.apply(&mut ctx, chain.clk);
-    ctx.design
-        .sdc
-        .push_str(&format!("set_propagated_clock [get_clocks {{{name}}}]\n"));
+    ctx.design.sdc += &format!("set_propagated_clock [get_clocks {{{name}}}]\n");
     let built = StaSession::build(
         &ctx,
         model(&ctx, NOTIONAL, PlacedEstimate::DelayTable),

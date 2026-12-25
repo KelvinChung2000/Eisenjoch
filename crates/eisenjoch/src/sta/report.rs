@@ -11,7 +11,7 @@ use crate::common::ClockEdge;
 use crate::context::Context;
 use crate::netlist::CellPin;
 
-const MHZ_NS: f64 = 1000.0;
+pub(crate) const MHZ_NS: f64 = 1000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisterSide {
@@ -372,7 +372,7 @@ struct PathSkew {
 impl PathPoint {
     pub fn name(self, ctx: &Context) -> String {
         match self {
-            Self::Pin(pin) => format!("{}/{}", ctx.cell(pin.cell).name(), ctx.name_of(pin.port),),
+            Self::Pin(pin) => format!("{}/{}", ctx.cell(pin.cell).name(), ctx.name_of(pin.port)),
             Self::NextCycle(point) => {
                 format!("{}/{}", point.register_name(ctx), point.side.port_name())
             }

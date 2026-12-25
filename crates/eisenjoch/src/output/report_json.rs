@@ -7,9 +7,7 @@ use serde::Serialize;
 
 use crate::common::ClockEdge;
 use crate::context::Context;
-use crate::sta::{PathPinReport, PathPoint, PathReport, TimingReport};
-
-const MHZ_NS: f64 = 1000.0;
+use crate::sta::{PathPinReport, PathPoint, PathReport, TimingReport, MHZ_NS};
 
 #[derive(Serialize)]
 struct Report {
