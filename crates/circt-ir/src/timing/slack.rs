@@ -119,6 +119,30 @@ impl<'c, 'm> Slack<'c, 'm> {
         delays.sum(terms, self.graph.costs.adder(width).delay)
     }
 
+    /// The sum of `addends` and `products` if DSPs add the products one after the other.
+    /// Each product comes with the number of DSPs that compute its parts.
+    pub(crate) fn cascaded(
+        &self,
+        width: u32,
+        addends: &[Value<'m>],
+        products: &[(Value<'m>, usize)],
+    ) -> Arrival {
+        let delays = &self.graph.delays;
+        let settled = |arrival| delays.settled([arrival].into_iter()).total();
+        let words: Vec<_> = addends
+            .iter()
+            .map(|addend| Addend::word(self.arrival(*addend)))
+            .collect();
+        let mut sum = (!words.is_empty()).then(|| settled(self.sum(width, &words)));
+        for (product, dsps) in products {
+            let parts = delays.cascade * (*dsps as u64 - 1);
+            let before = sum.map(|sum| sum + delays.accumulate + parts);
+            let product = settled(self.arrival(*product));
+            sum = Some(before.unwrap_or_default().max(product));
+        }
+        Arrival::of_all_bits(sum.unwrap_or_default())
+    }
+
     /// The product of `product` as a term, in its faster form.
     pub(crate) fn product(&self, product: &Product, inputs: &[Arrival]) -> Addend {
         self.fastest_product(ProductDelays::of(self.graph.costs, product), inputs)

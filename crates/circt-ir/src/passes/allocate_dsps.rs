@@ -425,8 +425,8 @@ impl<'c, 'm> Allocation<'c, 'm> {
 
 /// Makes products of two operands, and folds the constant zero. A constant goes
 /// to the operand that is ready first, unless that needs more DSPs.
-struct SplitProduct<'c> {
-    costs: &'c dyn TargetCosts,
+pub(super) struct SplitProduct<'c> {
+    pub(super) costs: &'c dyn TargetCosts,
 }
 
 impl RewritePattern for SplitProduct<'_> {

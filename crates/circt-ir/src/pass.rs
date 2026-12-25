@@ -76,6 +76,8 @@ pub(crate) enum SetupError {
     NoTechnology,
     #[error("The technology has no memory cells. Add `[memories]` to its manifest, or run `map-memories-to-registers` alone.")]
     NoMemories,
+    #[error("The technology has no multiplier block. Add `[multiplier]` to its manifest, or leave `map-multipliers` out.")]
+    NoMultiplier,
     #[error("The pass needs the option `{0}`. Write it as `{{{0}=<value>}}` after the name.")]
     MissingOption(&'static str),
     #[error("The pass has no option `{0}`. Remove it.")]

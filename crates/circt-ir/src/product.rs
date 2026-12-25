@@ -78,9 +78,20 @@ impl Product {
         .within(self.width)
     }
 
-    pub(crate) fn in_dsps(&self, costs: &dyn TargetCosts) -> Option<Cost> {
+    /// The extents of the operands of the multiplier itself, and the width of its product.
+    pub(crate) fn multiplier(&self) -> ([Extent; 2], u32) {
         let Extent { width, .. } = self.product;
-        costs.multiplier(self.left, self.right.extent(width), width)
+        ([self.left, self.right.extent(width)], width)
+    }
+
+    /// The trailing zeros of a constant operand, which the multiplier leaves out.
+    pub(crate) fn shift(&self) -> u32 {
+        self.shift
+    }
+
+    pub(crate) fn in_dsps(&self, costs: &dyn TargetCosts) -> Option<Cost> {
+        let ([left, right], width) = self.multiplier();
+        costs.multiplier(left, right, width)
     }
 
     pub(crate) fn in_luts(&self, costs: &dyn TargetCosts) -> Cost {

@@ -64,7 +64,9 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
-    #[exclude("-sequential|/techmap/|/legalize-registers/|/map-truth-tables/|/insert-")]
+    #[exclude(
+        "-sequential|/techmap/|/legalize-registers/|/map-truth-tables/|/map-multipliers/|/insert-"
+    )]
     case: PathBuf,
 ) {
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
@@ -288,13 +290,18 @@ fn a_memory_that_the_pass_cannot_map_is_an_error(
     assert!(error.contains(expected), "{error}");
 }
 
-#[test]
+#[rstest]
+#[case::memories("map-memories", "[memories]")]
+#[case::multiplier("map-multipliers", "[multiplier]")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
-fn a_technology_without_memories_is_an_error() {
+fn a_technology_without_the_cells_of_a_pass_is_an_error(
+    #[case] pass: &str,
+    #[case] expected: &str,
+) {
     let context = context(FAULTY);
     let mut module = context.parse("hw.module @top() {}").unwrap();
-    let error = module.run_passes("map-memories").unwrap_err().to_string();
-    assert!(error.contains("[memories]"), "{error}");
+    let error = module.run_passes(pass).unwrap_err().to_string();
+    assert!(error.contains(expected), "{error}");
 }
 
 #[rstest]

@@ -14,7 +14,7 @@ use num_bigint::BigUint;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
-use crate::operation::Value;
+use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::technology::{Memories, Technology};
@@ -135,24 +135,7 @@ pub(super) fn replace_outputs<'m>(
     outputs: &Outputs<'m>,
     mapped: &[MemoryModel<'m>],
 ) {
-    let values: HashSet<_> = (outputs.keys())
-        .filter_map(|bit| match bit {
-            Bit::Signal { value, .. } => Some(*value),
-            Bit::Constant(_) => None,
-        })
-        .collect();
-    let mut words = Vec::new();
-    for operation in module.operation().body() {
-        let Some(OpKind::Register(register)) = OpKind::read(operation) else {
-            continue;
-        };
-        let result = operation.results()[0];
-        if values.contains(&result) {
-            rewriter.insert_before(operation, operation);
-            let word = remaining(rewriter, nets, muxes, outputs, &register, result);
-            words.push((operation, word));
-        }
-    }
+    let mut words = register_words(module, rewriter, nets, muxes, outputs);
     let ports = mapped.iter().flat_map(|memory| &memory.ports);
     for port in ports.clone() {
         if let [result] = port.results()[..] {
@@ -175,6 +158,35 @@ pub(super) fn replace_outputs<'m>(
         unsafe { rewriter.erase(memory.operation) };
     }
     erase_address_registers(rewriter, mapped);
+}
+
+/// The registers of which `outputs` has new bits, with the words that replace them.
+pub(super) fn register_words<'m>(
+    module: HwModule<'m>,
+    rewriter: &mut Rewriter<'m>,
+    nets: &mut Nets<'m>,
+    muxes: &Muxes<'m>,
+    outputs: &Outputs<'m>,
+) -> Vec<(Operation<'m>, Value<'m>)> {
+    let values: HashSet<_> = (outputs.keys())
+        .filter_map(|bit| match bit {
+            Bit::Signal { value, .. } => Some(*value),
+            Bit::Constant(_) => None,
+        })
+        .collect();
+    let mut words = Vec::new();
+    for operation in module.operation().body() {
+        let Some(OpKind::Register(register)) = OpKind::read(operation) else {
+            continue;
+        };
+        let result = operation.results()[0];
+        if values.contains(&result) {
+            rewriter.insert_before(operation, operation);
+            let word = remaining(rewriter, nets, muxes, outputs, &register, result);
+            words.push((operation, word));
+        }
+    }
+    words
 }
 
 /// Erases the address registers without a use, since the cells hold the address now.

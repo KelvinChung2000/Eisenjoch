@@ -102,6 +102,8 @@ pub(super) struct Reader<'m> {
 struct Readers<'m> {
     count: usize,
     last: Reader<'m>,
+    /// Whether all of them are operands of one op.
+    are_together: bool,
 }
 
 /// The muxes of a module.
@@ -128,8 +130,13 @@ impl<'m> Muxes<'m> {
                         operand,
                         index,
                     };
-                    let known = readers.entry(bit).or_insert(Readers { count: 0, last });
+                    let known = readers.entry(bit).or_insert(Readers {
+                        count: 0,
+                        last,
+                        are_together: true,
+                    });
                     known.count += 1;
+                    known.are_together &= known.last.operation == operation;
                     known.last = last;
                 }
             }
@@ -145,6 +152,12 @@ impl<'m> Muxes<'m> {
     pub(super) fn sole_reader(&self, bit: Bit<'m>) -> Option<Reader<'m>> {
         let readers = self.readers.get(&bit)?;
         (readers.count == 1).then_some(readers.last)
+    }
+
+    /// The one op that reads the bit, and the number of places where it does.
+    pub(super) fn sole_operation(&self, bit: Bit<'m>) -> Option<(Operation<'m>, usize)> {
+        let readers = self.readers.get(&bit)?;
+        (readers.are_together).then_some((readers.last.operation, readers.count))
     }
 
     /// Takes in the muxes in front of the data, the outermost one first. A constant
