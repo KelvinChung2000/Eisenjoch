@@ -3,94 +3,77 @@
 use std::io::Write;
 
 use crate::context::Context;
+use crate::metrics::wirelength::net_hpwl;
 use crate::metrics::{total_hpwl, total_line_estimate};
 use crate::netlist::CellId;
 
-/// Returns `(hpwl, line_estimate)`.
-pub fn report_post_legalization(ctx: &Context) -> (f64, f64) {
-    let post_hpwl = total_hpwl(ctx);
-    let post_line = total_line_estimate(ctx);
-    log::info!("Post-legalization: HPWL={post_hpwl:.0}, line={post_line:.0}");
-    (post_hpwl, post_line)
+pub fn report_post_legalization(ctx: &Context) {
+    log::info!(
+        "Post-legalization: HPWL={:.0}, line={:.0}",
+        total_hpwl(ctx),
+        total_line_estimate(ctx)
+    );
 }
 
 /// Print the highest-HPWL nets and how concentrated the total HPWL is.
 pub fn report_top_net_hpwl(ctx: &Context, top_n: usize) {
-    use crate::metrics::wirelength::net_hpwl;
-
-    let mut net_hpwls: Vec<(f64, usize, crate::netlist::NetId)> = Vec::new();
-    for (net_id, net) in ctx.design.iter_alive_nets() {
-        if net.driver().is_none() || net.num_users() == 0 {
-            continue;
-        }
-        net_hpwls.push((net_hpwl(ctx, net_id), net.num_users(), net_id));
+    let mut nets: Vec<(f64, usize)> = ctx
+        .design
+        .iter_alive_nets()
+        .filter(|(_, net)| net.driver().is_some() && net.num_users() > 0)
+        .map(|(id, net)| (net_hpwl(ctx, id), net.num_users()))
+        .collect();
+    nets.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let total: f64 = nets.iter().map(|(hpwl, _)| hpwl).sum();
+    log::info!("Per-net HPWL: {} nets, total={total:.0}", nets.len());
+    for (i, (hpwl, fanout)) in nets.iter().take(top_n).enumerate() {
+        let percent = if total > 0.0 {
+            hpwl / total * 100.0
+        } else {
+            0.0
+        };
+        log::info!("  #{i}: hpwl={hpwl:.0} fanout={fanout} ({percent:.1}%)");
     }
-    net_hpwls.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-    let total: f64 = net_hpwls.iter().map(|(h, _, _)| h).sum();
-    log::info!("Per-net HPWL: {} nets, total={:.0}", net_hpwls.len(), total);
-    for (i, &(h, f, _)) in net_hpwls.iter().take(top_n).enumerate() {
+    let mut cumulative = 0.0;
+    let past_half = nets.iter().position(|(hpwl, _)| {
+        cumulative += hpwl;
+        cumulative > total * 0.5
+    });
+    if let Some(i) = past_half {
         log::info!(
-            "  #{}: hpwl={:.0} fanout={} ({:.1}%)",
-            i,
-            h,
-            f,
-            if total > 0.0 { h / total * 100.0 } else { 0.0 },
+            "  50% of HPWL from top {} nets (of {})",
+            i + 1,
+            nets.len()
         );
     }
-    let mut cumul = 0.0;
-    for (i, &(h, _, _)) in net_hpwls.iter().enumerate() {
-        cumul += h;
-        if cumul > total * 0.5 {
-            log::info!(
-                "  50% of HPWL from top {} nets (of {})",
-                i + 1,
-                net_hpwls.len()
-            );
-            break;
-        }
-    }
 }
 
-pub fn dump_position_csv(
-    ctx: &Context,
-    path: &str,
-    idx_to_cell: &[CellId],
-    continuous_x: &[f64],
-    continuous_y: &[f64],
-) -> std::io::Result<usize> {
-    let mut f = std::fs::File::create(path)?;
-    writeln!(f, "idx,cont_x,cont_y,legal_x,legal_y,disp")?;
-    for (i, &cell_id) in idx_to_cell.iter().enumerate() {
-        let cell = ctx.design.cell(cell_id);
-        let (lx, ly) = if let Some(bel) = cell.bel {
-            let loc = ctx.chipdb.bel_loc(bel);
-            (f64::from(loc.x), f64::from(loc.y))
-        } else {
-            (continuous_x[i], continuous_y[i])
-        };
-        let dx = lx - continuous_x[i];
-        let dy = ly - continuous_y[i];
-        let disp = (dx * dx + dy * dy).sqrt();
-        writeln!(
-            f,
-            "{},{:.3},{:.3},{:.0},{:.0},{:.3}",
-            i, continuous_x[i], continuous_y[i], lx, ly, disp
-        )?;
-    }
-    Ok(continuous_x.len())
-}
-
-/// `env_var` names the CSV path; unset means no dump.
+/// Dump each cell's continuous and legal position to the CSV path that `env_var`
+/// names. Unset means no dump.
 pub fn dump_position_csv_from_env(
     ctx: &Context,
     env_var: &str,
-    idx_to_cell: &[CellId],
+    cells: &[CellId],
     continuous_x: &[f64],
     continuous_y: &[f64],
 ) -> std::io::Result<()> {
-    if let Some(path) = crate::env::var::<String>(env_var) {
-        let count = dump_position_csv(ctx, &path, idx_to_cell, continuous_x, continuous_y)?;
-        log::info!("Dumped {count} cell positions to {path}");
+    let Some(path) = crate::env::var::<String>(env_var) else {
+        return Ok(());
+    };
+    let mut file = std::fs::File::create(&path)?;
+    writeln!(file, "idx,cont_x,cont_y,legal_x,legal_y,disp")?;
+    for (i, &cell) in cells.iter().enumerate() {
+        let (x, y) = (continuous_x[i], continuous_y[i]);
+        let (legal_x, legal_y) = ctx.design.cell(cell).bel.map_or((x, y), |bel| {
+            let loc = ctx.chipdb.bel_loc(bel);
+            (f64::from(loc.x), f64::from(loc.y))
+        });
+        let displacement = ((legal_x - x).powi(2) + (legal_y - y).powi(2)).sqrt();
+        writeln!(
+            file,
+            "{i},{x:.3},{y:.3},{legal_x:.0},{legal_y:.0},{displacement:.3}"
+        )?;
     }
+    log::info!("Dumped {} cell positions to {path}", cells.len());
     Ok(())
 }

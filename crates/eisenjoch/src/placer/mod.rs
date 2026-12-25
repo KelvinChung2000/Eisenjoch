@@ -14,6 +14,7 @@ pub mod refine;
 pub mod report;
 pub mod routability;
 pub mod sa;
+mod topological;
 pub mod type_aware;
 pub mod validate;
 
