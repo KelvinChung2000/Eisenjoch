@@ -70,11 +70,13 @@ def generate_chipdb(size, output_bin):
     result = subprocess.run(
         [
             sys.executable,
-            os.path.join(ROOT, "chip_database", "gen_chipdb.py"),
-            bba_path,
+            "-m",
+            "chip_database.gen_chipdb",
+            os.path.abspath(bba_path),
             "--size",
             size,
         ],
+        cwd=ROOT,
         capture_output=True,
         check=False,
         text=True,

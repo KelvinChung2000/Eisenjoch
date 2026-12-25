@@ -1,47 +1,37 @@
-"""Generate a simplified-UltraScale chipdb matching an ISPD'2016 design.scl.
+"""Generate a simplified UltraScale chipdb that matches an ISPD 2016 design.scl.
 
-Architecture follows DREAMPlaceFPGA-PL (Rajarathnam et al., ISPD'23); the column
-layout is read from the reference design.scl and its gaps are filled with NULL tiles.
-
-Usage:
-    python gen_ultrascale.py <output.bba> [--scl <design.scl>]
+The architecture follows DREAMPlaceFPGA-PL (Rajarathnam et al., ISPD'23). The column
+layout comes from the reference design.scl, and NULL tiles fill its gaps.
 """
 
 import argparse
-import os
-import sys
-from collections import defaultdict
-from os import path
+from collections import Counter
+from pathlib import Path
 
-# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
-CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
-    path.dirname(path.dirname(path.abspath(__file__))), "third_party", "nextpnr"
-)
-sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.chip import *
+from himbaechel_dbgen.chip import Chip, ClockEdge, NodeWire, PinType, TimingValue
 
-FIXTURES_DIR = path.join(
-    path.dirname(path.abspath(__file__)),
-    "..",
-    "crates",
-    "eisenjoch",
-    "tests",
-    "fixtures",
+from chip_database import ROOT
+from chip_database.neighbour_fabric import (
+    DIRECTIONS,
+    N_CLK,
+    SPEED_GRADE,
+    create_block_clock,
+    create_clock_wires,
+    create_global_clock_drivers,
+    create_io_bel,
+    create_io_wires,
+    create_switch_matrix,
+    create_wires,
+    open_chip,
+    set_switch_timing,
+    write_chip,
 )
 
-DEFAULT_SCL = path.join(
-    path.dirname(path.dirname(path.abspath(__file__))),
-    "benchmark/ispd/extracted/2016/FPGA01/FPGA01/design.scl",
-)
+DEFAULT_SCL = ROOT / "benchmark/ispd/extracted/2016/FPGA01/FPGA01/design.scl"
 
 LUT_K = 6
 N_LUT_PER_SLICE = 16
 N_FF_PER_SLICE = 16
-N_BLE_PER_SLICE = 8
-N_CARRY_PER_SLICE = 1
-
-# BLEs 0..3 share CLK0, BLEs 4..7 share CLK1.
-N_CLK = 2
 
 DSP_A_WIDTH = 30
 DSP_B_WIDTH = 18
@@ -51,92 +41,32 @@ BRAM_DATA_WIDTH = 36
 
 N_IO_PER_TILE = 64
 
-SWITCH_WIRES_PER_TILE = 96
+SWITCH_WIRES = 96
 EMPTY_TILE_SWITCH_WIRES = 32
-INPUT_PIP_STRIDE = 6
-OUTPUT_PIP_STRIDE = 6
-
-DIRS = [
-    ("N", 0, -1),
-    ("NE", 1, -1),
-    ("E", 1, 0),
-    ("SE", 1, 1),
-    ("S", 0, 1),
-    ("SW", -1, 1),
-    ("W", -1, 0),
-    ("NW", -1, -1),
-]
 
 
-def parse_scl_sitemap(scl_path):
-    """Returns (X, Y, sites) where sites[(x,y)] = SLICE|DSP|BRAM|IO."""
+def parse_scl_sitemap(scl: Path) -> tuple[int, int, dict[tuple[int, int], str]]:
+    """Return the width, the height and the SLICE, DSP, BRAM or IO of each used cell."""
     sites = {}
-    X = Y = 0
+    width = height = 0
     in_map = False
-    with open(scl_path) as f:
-        for raw in f:
-            line = raw.strip()
-            if line.startswith("SITEMAP"):
-                parts = line.split()
-                X, Y = int(parts[1]), int(parts[2])
+    for line in scl.read_text().splitlines():
+        match line.split():
+            case ["SITEMAP", x, y, *_]:
+                width, height = int(x), int(y)
                 in_map = True
-                continue
-            if line.startswith("END SITEMAP"):
+            case ["END", "SITEMAP", *_]:
                 in_map = False
-                continue
-            if not in_map or not line:
-                continue
-            parts = line.split()
-            if len(parts) < 3:
-                continue
-            sites[(int(parts[0]), int(parts[1]))] = parts[2]
-    return X, Y, sites
+            case [x, y, site, *_] if in_map:
+                sites[int(x), int(y)] = site
+    return width, height, sites
 
 
-def create_switch_matrix(
-    tt, inputs, outputs, *, switch_wires=SWITCH_WIRES_PER_TILE, n_clk=N_CLK
-):
-    tt.create_wire("GND", "GND", const_value="GND")
-    tt.create_wire("VCC", "VCC", const_value="VCC")
-    for i in range(switch_wires):
-        tt.create_wire(f"SWITCH{i}", "SWITCH")
-    for i in range(switch_wires):
-        for d, _, _ in DIRS:
-            tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
-    for i, w in enumerate(inputs):
-        for j in range((i % INPUT_PIP_STRIDE), switch_wires, INPUT_PIP_STRIDE):
-            tt.create_pip(f"SWITCH{j}", w, timing_class="SWINPUT")
-    for i, w in enumerate(outputs):
-        for j in range((i % OUTPUT_PIP_STRIDE), switch_wires, OUTPUT_PIP_STRIDE):
-            tt.create_pip(w, f"SWITCH{j}", timing_class="SWINPUT")
-    for i in range(switch_wires):
-        tt.create_pip("GND", f"SWITCH{i}")
-        tt.create_pip("VCC", f"SWITCH{i}")
-    for i in range(switch_wires):
-        for j, (d, _, _) in enumerate(DIRS):
-            tt.create_pip(
-                f"{d}{(i + j) % switch_wires}", f"SWITCH{i}", timing_class="SWNEIGH"
-            )
-            tt.create_pip(
-                f"SWITCH{i}", f"{d}{(i + j) % switch_wires}", timing_class="SWNEIGH"
-            )
-    for c in range(n_clk):
-        if not tt.has_wire(f"CLK{c}"):
-            tt.create_wire(f"CLK{c}", "TILE_CLK")
-        tt.create_wire(f"CLK{c}_PREV", "CLK_ROUTE")
-        tt.create_pip(f"CLK{c}_PREV", f"CLK{c}")
-        for j in range(0, switch_wires, INPUT_PIP_STRIDE):
-            tt.create_pip(f"SWITCH{j}", f"CLK{c}")
-        tt.create_pip(f"CLK{c}", f"SWITCH{c}")
-    tt.create_group("SWITCHBOX", "SWITCHBOX")
-
-
-def create_slice_tiletype(chip):
+def create_slice_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("SLICE")
     inputs, outputs = [], []
 
-    for c in range(N_CLK):
-        tt.create_wire(f"CLK{c}", "TILE_CLK")
+    create_clock_wires(tt)
 
     for i in range(N_LUT_PER_SLICE):
         for j in range(LUT_K):
@@ -155,7 +85,6 @@ def create_slice_tiletype(chip):
         tt.create_wire(f"F{i}_CLK", "FF_CLK")
         outputs.append(f"F{i}_Q")
 
-        # FF D can come from either LUT in the same BLE.
         ble = i // 2
         tt.create_pip(f"L{ble * 2}_O", f"F{i}_D")
         tt.create_pip(f"L{ble * 2 + 1}_O", f"F{i}_D")
@@ -168,7 +97,6 @@ def create_slice_tiletype(chip):
 
         ff = tt.create_bel(f"F{i}_FF", "FDRE", z=N_LUT_PER_SLICE + i)
         tt.add_bel_pin(ff, "D", f"F{i}_D", PinType.INPUT)
-        # FDRE's clock pin is "C", but the ISPD-JSON converter emits port "CLK".
         tt.add_bel_pin(ff, "CLK", f"F{i}_CLK", PinType.INPUT)
         tt.add_bel_pin(ff, "Q", f"F{i}_Q", PinType.OUTPUT)
 
@@ -176,26 +104,20 @@ def create_slice_tiletype(chip):
     tt.create_wire("CARRY_CO", "CARRY_OUT")
     inputs.append("CARRY_CI")
     outputs.append("CARRY_CO")
-    carry = tt.create_bel("CARRY", "CARRY8", z=N_LUT_PER_SLICE + N_FF_PER_SLICE + 0)
+    carry = tt.create_bel("CARRY", "CARRY8", z=N_LUT_PER_SLICE + N_FF_PER_SLICE)
     tt.add_bel_pin(carry, "CI", "CARRY_CI", PinType.INPUT)
     tt.add_bel_pin(carry, "CO", "CARRY_CO", PinType.OUTPUT)
 
-    create_switch_matrix(tt, inputs, outputs)
-    return tt
+    create_switch_matrix(tt, inputs=inputs, outputs=outputs, size=SWITCH_WIRES)
 
 
-def create_dsp_tiletype(chip):
+def create_dsp_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("DSP")
     inputs = [f"DSP_A{i}" for i in range(DSP_A_WIDTH)]
     inputs += [f"DSP_B{i}" for i in range(DSP_B_WIDTH)]
     outputs = [f"DSP_P{i}" for i in range(DSP_P_WIDTH)]
-    for w in inputs + outputs:
-        tt.create_wire(w, "DSP_DATA")
-    for c in range(N_CLK):
-        tt.create_wire(f"CLK{c}", "TILE_CLK")
-    tt.create_wire("DSP_CLK", "FF_CLK")
-    for c in range(N_CLK):
-        tt.create_pip(f"CLK{c}", "DSP_CLK")
+    create_wires(tt, inputs + outputs, "DSP_DATA")
+    create_block_clock(tt, "DSP_CLK")
 
     dsp = tt.create_bel("DSP", "DSP48E2", z=0)
     tt.add_bel_pin(dsp, "CLK", "DSP_CLK", PinType.INPUT)
@@ -206,25 +128,18 @@ def create_dsp_tiletype(chip):
     for i in range(DSP_P_WIDTH):
         tt.add_bel_pin(dsp, f"P[{i}]", f"DSP_P{i}", PinType.OUTPUT)
 
-    create_switch_matrix(tt, inputs, outputs)
-    return tt
+    create_switch_matrix(tt, inputs=inputs, outputs=outputs, size=SWITCH_WIRES)
 
 
-def create_bram_tiletype(chip):
+def create_bram_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("BRAM")
     inputs = [f"RAM_A{i}" for i in range(BRAM_ADDR_WIDTH)]
     inputs += [f"RAM_DI{i}" for i in range(BRAM_DATA_WIDTH)]
     inputs += [f"RAM_WE{i}" for i in range(BRAM_DATA_WIDTH // 8 + 1)]
     outputs = [f"RAM_DO{i}" for i in range(BRAM_DATA_WIDTH)]
-    for w in inputs:
-        tt.create_wire(w, "RAM_IN")
-    for w in outputs:
-        tt.create_wire(w, "RAM_OUT")
-    for c in range(N_CLK):
-        tt.create_wire(f"CLK{c}", "TILE_CLK")
-    tt.create_wire("RAM_CLK", "FF_CLK")
-    for c in range(N_CLK):
-        tt.create_pip(f"CLK{c}", "RAM_CLK")
+    create_wires(tt, inputs, "RAM_IN")
+    create_wires(tt, outputs, "RAM_OUT")
+    create_block_clock(tt, "RAM_CLK")
 
     ram = tt.create_bel("BRAM", "RAMB36E2", z=0)
     tt.add_bel_pin(ram, "CLK", "RAM_CLK", PinType.INPUT)
@@ -236,164 +151,113 @@ def create_bram_tiletype(chip):
     for i in range(BRAM_DATA_WIDTH // 8 + 1):
         tt.add_bel_pin(ram, f"WE[{i}]", f"RAM_WE{i}", PinType.INPUT)
 
-    create_switch_matrix(tt, inputs, outputs)
-    return tt
+    create_switch_matrix(tt, inputs=inputs, outputs=outputs, size=SWITCH_WIRES)
 
 
-def create_io_tiletype(chip):
+def create_io_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("IO")
     inputs, outputs = [], []
-    for c in range(N_CLK):
-        tt.create_wire(f"CLK{c}", "TILE_CLK")
+    create_clock_wires(tt)
     for i in range(N_IO_PER_TILE):
-        tt.create_wire(f"IO{i}_T", "IO_T")
-        tt.create_wire(f"IO{i}_I", "IO_I")
-        tt.create_wire(f"IO{i}_O", "IO_O")
-        tt.create_wire(f"IO{i}_PAD", "IO_PAD")
+        create_io_wires(tt, f"IO{i}")
         inputs += [f"IO{i}_T", f"IO{i}_I"]
-        outputs += [f"IO{i}_O"]
-        io = tt.create_bel(f"IO{i}", "IOB", z=i)
-        tt.add_bel_pin(io, "I", f"IO{i}_I", PinType.INPUT)
-        tt.add_bel_pin(io, "T", f"IO{i}_T", PinType.INPUT)
-        tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
-        tt.add_bel_pin(io, "PAD", f"IO{i}_PAD", PinType.INOUT)
-
-    # The first IOs of the clock tile drive the global clock nets.
-    for c in range(N_CLK):
-        tt.create_wire(f"GCLK{c}_OUT", "GCLK")
-        tt.create_pip(f"IO{c}_O", f"GCLK{c}_OUT")
-
-    create_switch_matrix(tt, inputs, outputs)
-    return tt
+        outputs.append(f"IO{i}_O")
+        create_io_bel(tt, f"IO{i}", z=i)
+    create_global_clock_drivers(tt)
+    create_switch_matrix(tt, inputs=inputs, outputs=outputs, size=SWITCH_WIRES)
 
 
-def create_null_tiletype(chip):
+def create_null_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("NULL")
-    create_switch_matrix(tt, [], [], switch_wires=EMPTY_TILE_SWITCH_WIRES)
-    return tt
+    create_switch_matrix(tt, inputs=[], outputs=[], size=EMPTY_TILE_SWITCH_WIRES)
 
 
-def create_tieoff_tiletype(chip):
-    """Tile hosting GND_DRV and VCC_DRV BELs for the packer's constant-driver cells."""
+def create_tieoff_tiletype(chip: Chip) -> None:
+    """Create the tile of the GND_DRV and VCC_DRV BELs, which drive the packer's constants."""
     tt = chip.create_tile_type("TIEOFF")
-    tt.create_wire("GND_DRV_OUT", "TIEOFF_OUT")
-    tt.create_wire("VCC_DRV_OUT", "TIEOFF_OUT")
-
-    gnd = tt.create_bel("GND_DRV", "GND_DRV", z=0)
-    tt.add_bel_pin(gnd, "GND", "GND_DRV_OUT", PinType.OUTPUT)
-
-    vcc = tt.create_bel("VCC_DRV", "VCC_DRV", z=1)
-    tt.add_bel_pin(vcc, "VCC", "VCC_DRV_OUT", PinType.OUTPUT)
-
-    create_switch_matrix(
-        tt, [], ["GND_DRV_OUT", "VCC_DRV_OUT"], switch_wires=EMPTY_TILE_SWITCH_WIRES
-    )
-    return tt
+    outputs = ["GND_DRV_OUT", "VCC_DRV_OUT"]
+    create_wires(tt, outputs, "TIEOFF_OUT")
+    for z, net in enumerate(("GND", "VCC")):
+        driver = tt.create_bel(f"{net}_DRV", f"{net}_DRV", z=z)
+        tt.add_bel_pin(driver, net, f"{net}_DRV_OUT", PinType.OUTPUT)
+    create_switch_matrix(tt, inputs=[], outputs=outputs, size=EMPTY_TILE_SWITCH_WIRES)
 
 
-def create_nodes(chip, X, Y, layout):
-    """Tile-to-tile neighbor wires and clock ladders; `layout` must name every cell."""
-
-    def switch_wires_of(tile_type):
-        return (
-            EMPTY_TILE_SWITCH_WIRES
-            if tile_type in ("NULL", "TIEOFF")
-            else SWITCH_WIRES_PER_TILE
-        )
-
-    for y in range(Y):
-        for x in range(X):
-            ty_here = layout[(x, y)]
-            switch_wires_here = switch_wires_of(ty_here)
-            for i in range(switch_wires_here):
-                node = [NodeWire(x, y, f"SWITCH{i}")]
-                for d, dx, dy in DIRS:
-                    nx, ny = x - dx, y - dy
-                    if not (0 <= nx < X and 0 <= ny < Y):
-                        continue
-                    switch_wires_there = switch_wires_of(layout[(nx, ny)])
-                    if i >= switch_wires_there:
-                        continue
-                    node.append(NodeWire(nx, ny, f"{d}{i}"))
-                if len(node) > 1:
-                    chip.add_node(node)
-
-            for c in range(N_CLK):
-                if y == 0:
-                    if x == c + 1 and layout.get((c + 1, 0)) == "IO":
-                        chip.add_node(
-                            [
-                                NodeWire(c + 1, 0, f"GCLK{c}_OUT"),
-                                NodeWire(c + 1, 0, f"CLK{c}_PREV"),
-                            ]
-                        )
-                    continue
-                clk_node = [
-                    NodeWire(x, y - 1, f"CLK{c}"),
-                    NodeWire(x, y, f"CLK{c}_PREV"),
-                ]
-                chip.add_node(clk_node)
+def switch_wires_of(tile_type: str | None) -> int:
+    """Return the number of switch wires of a tile, or 0 outside the grid."""
+    if tile_type is None:
+        return 0
+    return EMPTY_TILE_SWITCH_WIRES if tile_type in ("NULL", "TIEOFF") else SWITCH_WIRES
 
 
-def set_timings(chip):
-    speed = "DEFAULT"
-    tmg = chip.set_speed_grades([speed])
-    tmg.set_pip_class(
-        grade=speed,
-        name="SWINPUT",
-        delay=TimingValue(80),
-        in_cap=TimingValue(5000),
-        out_res=TimingValue(1000),
-    )
-    tmg.set_pip_class(
-        grade=speed,
-        name="SWNEIGH",
-        delay=TimingValue(120),
-        in_cap=TimingValue(7000),
-        out_res=TimingValue(1200),
-    )
-    for lut_name in ("LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"):
-        lut = chip.timing.add_cell_variant(speed, lut_name)
+def create_nodes(chip: Chip, layout: dict[tuple[int, int], str]) -> None:
+    """Join the switch wires of neighbours and the clock ladders, row by row."""
+    for (x, y), tile_type in sorted(layout.items(), key=lambda tile: tile[0][::-1]):
+        reached = [
+            (x - dx, y - dy, d, switch_wires_of(layout.get((x - dx, y - dy))))
+            for d, (dx, dy) in DIRECTIONS.items()
+        ]
+        for i in range(switch_wires_of(tile_type)):
+            node = [
+                NodeWire(nx, ny, f"{d}{i}") for nx, ny, d, size in reached if i < size
+            ]
+            if node:
+                chip.add_node([NodeWire(x, y, f"SWITCH{i}"), *node])
+        for c in range(N_CLK):
+            here = NodeWire(x, y, f"CLK{c}_PREV")
+            if y > 0:
+                chip.add_node([NodeWire(x, y - 1, f"CLK{c}"), here])
+            elif x == c + 1 and tile_type == "IO":
+                chip.add_node([NodeWire(x, 0, f"GCLK{c}_OUT"), here])
+
+
+def set_timings(chip: Chip) -> None:
+    """Set the delays in ps.
+
+    The ISPD converter emits DFF and DLATCH cells, which become FDRE at load time. The
+    CARRY8, DSP48E2 and RAMB36E2 delays are placeholders.
+    """
+    set_switch_timing(chip, {"SWINPUT": (80, 5000, 1000), "SWNEIGH": (120, 7000, 1200)})
+    for inputs in range(1, LUT_K + 1):
+        lut = chip.timing.add_cell_variant(SPEED_GRADE, f"LUT{inputs}")
         for j in range(LUT_K):
             lut.add_comb_arc(f"I[{j}]", "F", TimingValue(150 + j * 15))
-    # The ISPD-JSON converter emits DFF/DLATCH cells, aliased onto FDRE at load time.
     for ff_name in ("FDRE", "DFF"):
-        ff = chip.timing.add_cell_variant(speed, ff_name)
+        ff = chip.timing.add_cell_variant(SPEED_GRADE, ff_name)
         ff.add_setup_hold(
             "CLK", "D", ClockEdge.RISING, TimingValue(150), TimingValue(25)
         )
         ff.add_clock_out("CLK", "Q", ClockEdge.RISING, TimingValue(200))
-    dl = chip.timing.add_cell_variant(speed, "DLATCH")
-    dl.add_comb_arc("D", "Q", TimingValue(180))
-    dl.add_comb_arc("CLK", "Q", TimingValue(200))
-    # CARRY8 and DSP48E2 timings are placeholders.
-    carry = chip.timing.add_cell_variant(speed, "CARRY8")
+    latch = chip.timing.add_cell_variant(SPEED_GRADE, "DLATCH")
+    latch.add_comb_arc("D", "Q", TimingValue(180))
+    latch.add_comb_arc("CLK", "Q", TimingValue(200))
+    carry = chip.timing.add_cell_variant(SPEED_GRADE, "CARRY8")
     carry.add_comb_arc("CI", "CO", TimingValue(60))
-    dsp = chip.timing.add_cell_variant(speed, "DSP48E2")
+    dsp = chip.timing.add_cell_variant(SPEED_GRADE, "DSP48E2")
     dsp.add_clock_out("CLK", "P[0]", ClockEdge.RISING, TimingValue(800))
-    bram = chip.timing.add_cell_variant(speed, "RAMB36E2")
+    bram = chip.timing.add_cell_variant(SPEED_GRADE, "RAMB36E2")
     bram.add_clock_out("CLK", "DO[0]", ClockEdge.RISING, TimingValue(900))
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate Ultrascale-like chipdb from design.scl"
     )
     parser.add_argument("output", help="Output .bba file")
     parser.add_argument(
-        "--scl", default=DEFAULT_SCL, help="Reference design.scl to read SITEMAP from"
+        "--scl",
+        type=Path,
+        default=DEFAULT_SCL,
+        help="Reference design.scl to read SITEMAP from",
     )
     args = parser.parse_args()
 
-    X, Y, sites = parse_scl_sitemap(args.scl)
-    counts = defaultdict(int)
-    for ty in sites.values():
-        counts[ty] += 1
-    null_cells = X * Y - sum(counts.values())
-    print(f"Grid: {X} x {Y} ({X * Y} cells)")
-    for ty in ("SLICE", "DSP", "BRAM", "IO"):
-        print(f"  {ty:>5}: {counts[ty]} tiles")
-    print(f"  NULL : {null_cells} tiles (gap-fill)")
+    width, height, sites = parse_scl_sitemap(args.scl)
+    counts = Counter(sites.values())
+    print(f"Grid: {width} x {height} ({width * height} cells)")
+    for site in ("SLICE", "DSP", "BRAM", "IO"):
+        print(f"  {site:>5}: {counts[site]} tiles")
+    print(f"  NULL : {width * height - counts.total()} tiles (gap-fill)")
     print(
         f"Resource budget: "
         f"LUT={counts['SLICE'] * N_LUT_PER_SLICE} "
@@ -403,10 +267,7 @@ def main():
         f"IO={counts['IO'] * N_IO_PER_TILE}"
     )
 
-    chip = Chip("ultrascale", "ULTRASCALE", X, Y)
-    chip.strs.read_constids(path.join(FIXTURES_DIR, "constids.inc"))
-    chip.read_gfxids(path.join(FIXTURES_DIR, "gfxids.inc"))
-
+    chip = open_chip("ultrascale", "ULTRASCALE", width=width, height=height)
     create_slice_tiletype(chip)
     create_dsp_tiletype(chip)
     create_bram_tiletype(chip)
@@ -414,28 +275,25 @@ def main():
     create_null_tiletype(chip)
     create_tieoff_tiletype(chip)
 
-    layout = {}
-    for x in range(X):
-        for y in range(Y):
-            ty = sites.get((x, y), "NULL")
-            layout[(x, y)] = ty
-
-    tieoff_xy = next(((x, y) for (x, y), ty in layout.items() if ty == "NULL"), None)
-    if tieoff_xy is None:
-        raise RuntimeError("No NULL slot available to host TIEOFF tile")
-    layout[tieoff_xy] = "TIEOFF"
-    print(f"  TIEOFF: 1 tile at {tieoff_xy}")
-
-    for (x, y), ty in layout.items():
-        chip.set_tile_type(x, y, ty)
+    layout = {
+        (x, y): sites.get((x, y), "NULL") for x in range(width) for y in range(height)
+    }
+    tieoff = next((xy for xy, tile_type in layout.items() if tile_type == "NULL"), None)
+    if tieoff is None:
+        raise RuntimeError(
+            "No NULL tile is free for the TIEOFF tile. Use a design.scl with a gap."
+        )
+    layout[tieoff] = "TIEOFF"
+    print(f"  TIEOFF: 1 tile at {tieoff}")
+    for (x, y), tile_type in layout.items():
+        chip.set_tile_type(x, y, tile_type)
 
     print("Building nodes...")
-    create_nodes(chip, X, Y, layout)
+    create_nodes(chip, layout)
     print("Setting timings...")
     set_timings(chip)
-    chip.strs.known_id_count = 0
     print(f"Writing BBA to {args.output}...")
-    chip.write_bba(args.output)
+    write_chip(chip, args.output)
     print("Done.")
 
 
