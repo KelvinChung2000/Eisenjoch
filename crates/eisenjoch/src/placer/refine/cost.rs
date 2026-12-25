@@ -13,11 +13,11 @@ use crate::sta::{NetSink, StaSession};
 use super::config::RefineCfg;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct BoundingBox {
-    pub x0: i32,
-    pub x1: i32,
-    pub y0: i32,
-    pub y1: i32,
+struct BoundingBox {
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
 }
 
 /// Pins on each edge of a net's box: `[x0, x1, y0, y1]`.
@@ -229,10 +229,10 @@ impl CostModel {
 
     /// Predicted arc delay times its cached weight.
     fn arc_cost(ctx: &Context, net: NetId, pin: CellPin, weight: f64) -> f64 {
-        match weight == 0.0 {
-            true => 0.0,
-            false => ctx.delay_ns(ctx.predict_arc_delay(net, pin)) * weight,
+        if weight == 0.0 {
+            return 0.0;
         }
+        ctx.delay_ns(ctx.predict_arc_delay(net, pin)) * weight
     }
 
     fn arc_costs(ctx: &Context, net: NetId, weights: &[f64]) -> Vec<f64> {
@@ -288,10 +288,10 @@ impl CostModel {
             let loc = Self::cell_loc(ctx, cell).expect("a moved cell is placed");
             bb.add(&mut counts, loc);
         }
-        match counts.contains(&0) {
-            true => Self::net_bounds(ctx, self.nets[i]),
-            false => (bb, counts),
+        if counts.contains(&0) {
+            return Self::net_bounds(ctx, self.nets[i]);
         }
+        (bb, counts)
     }
 
     /// Rescore every net touched by `cells` against the current bindings. Call
@@ -323,33 +323,30 @@ impl CostModel {
             let net = self.nets[i];
             let (bb, counts) = self.moved_bounds(ctx, i, group);
             let weights = &self.arc_weight[i];
-            let update =
-                match weights.is_empty() || group.iter().any(|&(_, pin, _)| pin == Pin::Driver) {
-                    true => {
-                        let arcs = Self::arc_costs(ctx, net, weights);
-                        staged.timing_delta +=
-                            arcs.iter().sum::<f64>() - self.arc_cost[i].iter().sum::<f64>();
-                        ArcUpdate::All(arcs)
-                    }
-                    false => {
-                        let users = ctx.design.net(net).users();
-                        let arcs: Vec<(usize, f64)> = group
-                            .iter()
-                            .map(|&(_, pin, _)| {
-                                let Pin::User(user) = pin else {
-                                    unreachable!("driver groups recompute every arc")
-                                };
-                                let user = user as usize;
-                                (user, Self::arc_cost(ctx, net, users[user], weights[user]))
-                            })
-                            .collect();
-                        staged.timing_delta += arcs
-                            .iter()
-                            .map(|&(user, c)| c - self.arc_cost[i][user])
-                            .sum::<f64>();
-                        ArcUpdate::Users(arcs)
-                    }
-                };
+            let driver_moved = group.iter().any(|&(_, pin, _)| pin == Pin::Driver);
+            let update = if weights.is_empty() || driver_moved {
+                let arcs = Self::arc_costs(ctx, net, weights);
+                staged.timing_delta +=
+                    arcs.iter().sum::<f64>() - self.arc_cost[i].iter().sum::<f64>();
+                ArcUpdate::All(arcs)
+            } else {
+                let users = ctx.design.net(net).users();
+                let arcs: Vec<(usize, f64)> = group
+                    .iter()
+                    .map(|&(_, pin, _)| {
+                        let Pin::User(user) = pin else {
+                            unreachable!("driver groups recompute every arc")
+                        };
+                        let user = user as usize;
+                        (user, Self::arc_cost(ctx, net, users[user], weights[user]))
+                    })
+                    .collect();
+                staged.timing_delta += arcs
+                    .iter()
+                    .map(|&(user, c)| c - self.arc_cost[i][user])
+                    .sum::<f64>();
+                ArcUpdate::Users(arcs)
+            };
             staged.wirelen_delta += bb.hpwl(cfg) - self.bounds[i].hpwl(cfg);
             staged.touched.push((i, bb, counts, update));
         }

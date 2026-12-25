@@ -8,8 +8,7 @@ use std::sync::Arc;
 use crate::chipdb::{BelId, Loc};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
-use crate::netlist::CellId;
-use crate::netlist::NetId;
+use crate::netlist::{CellId, NetId};
 use crate::placer::PlacerError;
 use crate::sta::{
     DelayBounds, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
@@ -17,109 +16,68 @@ use crate::sta::{
 };
 
 use super::config::{RefineCfg, RefineDelays, RefineStats};
-use super::cost::CostModel;
+use super::cost::{CostModel, Staged};
 
 const EXIT_TEMPERATURE: f64 = 1e-7;
 const ACCEPT_COLLAPSE_RATIO: u64 = 5;
 const GREEDY_TEMPERATURE: f64 = 1e-8;
+/// Upstream draws until a BEL fits. This bound stops an empty window from hanging the placer.
 const MAX_PICK_ATTEMPTS: usize = 64;
 
 /// The placement must already be legal; cells bound above `STRONG` are pinned.
 pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStats, PlacerError> {
-    let mut autoplaced: Vec<CellId> = Vec::new();
-    let mut chain_basis: Vec<CellId> = Vec::new();
-    for (cell_id, cell) in ctx.design.iter_alive_cells() {
-        if cell.bel.is_none() || cell.bel_strength > PlaceStrength::Strong {
-            continue;
-        }
-        match cell.cluster {
-            // Non-root cluster members move only with their root.
-            Some(root) if root != cell_id => continue,
-            Some(_) => chain_basis.push(cell_id),
-            None => autoplaced.push(cell_id),
-        }
-    }
-
+    let (autoplaced, chain_roots) = movable_cells(ctx);
     let mut stats = RefineStats {
         autoplaced: autoplaced.len(),
-        chain_basis: chain_basis.len(),
+        chain_basis: chain_roots.len(),
         ..RefineStats::default()
     };
-    if autoplaced.is_empty() && chain_basis.is_empty() {
+    if autoplaced.is_empty() && chain_roots.is_empty() {
         return Ok(stats);
     }
 
     ctx.ensure_bel_buckets();
-    let bels_by_type = candidate_lists(ctx, &autoplaced, &chain_basis);
-    let (max_x, max_y) = fabric_extent(ctx);
-
-    let nets: Vec<NetId> = ctx.design.iter_alive_nets().map(|(net, _)| net).collect();
-    let mut sta = match cfg.timing_driven {
-        true => {
-            let model =
-                InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-                    .map_err(StaSessionError::from)?;
-            Some(match cfg.delays {
-                RefineDelays::ExactSearch => {
-                    StaSession::build(ctx, model, InterconnectStage::Placed)?
-                }
-                RefineDelays::Predicted => {
-                    let mut sta = StaSession::build_ideal(ctx, model)?;
-                    sta.set_connection_delays(&predicted_delays(ctx, &sta, &nets)?)?;
-                    sta
-                }
-            })
-        }
+    let bels_by_type = candidate_lists(ctx, autoplaced.iter().chain(&chain_roots));
+    let mut timing = match cfg.timing_driven {
+        true => Some(RefineSta::build(ctx, cfg.delays)?),
         false => None,
     };
-
     let mut cost = CostModel::build(ctx);
-    cost.refresh(ctx, sta.as_ref(), cfg);
+    cost.refresh(ctx, timing.as_ref().map(|timing| &timing.sta), cfg);
     stats.wirelen_before = cost.wirelen;
     stats.timing.cost_before = cost.timing;
     stats.timing.critical_arcs = cost.critical_arcs();
 
-    let mut temp = cfg.temp;
-    let mut diameter = cfg.diameter;
-    let mut avg_wirelen = cost.wirelen;
+    let mut schedule = Schedule {
+        temp: cfg.temp,
+        diameter: cfg.diameter,
+        avg_wirelen: cost.wirelen,
+    };
     let mut min_wirelen = cost.wirelen;
-    let mut n_no_progress = 0usize;
     let mut peak_accept = 0u64;
-
     for iter in 1.. {
         let mut n_move = 0u64;
         let mut n_accept = 0u64;
-        let mut improved = false;
-
         for _ in 0..cfg.inner_iters {
             for &cell in &autoplaced {
-                let Some(target) =
-                    random_bel_for_cell(ctx, &bels_by_type, cell, diameter, cfg, None)
-                else {
-                    continue;
-                };
-                if Some(target) == ctx.design.cell(cell).bel {
-                    continue;
-                }
-                n_move += 1;
-                if try_swap_position(ctx, &mut cost, cfg, cell, target, temp) {
-                    n_accept += 1;
+                let bel =
+                    random_bel_for_cell(ctx, &bels_by_type, cell, schedule.diameter, cfg, None);
+                if let Some(target) = bel.filter(|&bel| Some(bel) != ctx.design.cell(cell).bel) {
+                    n_move += 1;
+                    let accepted =
+                        try_swap_position(ctx, &mut cost, cfg, cell, target, schedule.temp);
+                    n_accept += u64::from(accepted);
                 }
             }
-            for &root in &chain_basis {
-                let root_bel = ctx.design.cell(root).bel.expect("chain root is placed");
-                let base_z = ctx.chipdb().bel_loc(root_bel).z;
-                let Some(target) =
-                    random_bel_for_cell(ctx, &bels_by_type, root, diameter, cfg, Some(base_z))
-                else {
-                    continue;
-                };
-                if target == root_bel {
-                    continue;
-                }
-                n_move += 1;
-                if try_swap_chain(ctx, &mut cost, cfg, root, target, temp) {
-                    n_accept += 1;
+            for &root in &chain_roots {
+                let root_bel = placed_bel(ctx, root);
+                let base_z = Some(ctx.chipdb().bel_loc(root_bel).z);
+                let bel =
+                    random_bel_for_cell(ctx, &bels_by_type, root, schedule.diameter, cfg, base_z);
+                if let Some(target) = bel.filter(|&bel| bel != root_bel) {
+                    n_move += 1;
+                    let accepted = try_swap_chain(ctx, &mut cost, cfg, root, target, schedule.temp);
+                    n_accept += u64::from(accepted);
                 }
             }
         }
@@ -133,55 +91,21 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         let tail_stop = cfg.tail_gain.is_some_and(|gain| {
             stops_in_tail(n_accept, peak_accept, cost.wirelen, min_wirelen, gain)
         });
-        if cost.wirelen < min_wirelen {
-            min_wirelen = cost.wirelen;
-            improved = true;
-        }
-        if improved {
-            n_no_progress = 0;
-        } else {
-            n_no_progress += 1;
-        }
-
-        if (temp <= EXIT_TEMPERATURE && n_no_progress >= 1) || tail_stop {
+        let improved = cost.wirelen < min_wirelen;
+        min_wirelen = min_wirelen.min(cost.wirelen);
+        if (schedule.temp <= EXIT_TEMPERATURE && !improved) || tail_stop {
             break;
         }
 
-        let r_accept = if n_move == 0 {
-            0.0
-        } else {
-            n_accept as f64 / n_move as f64
+        let accept_rate = match n_move {
+            0 => 0.0,
+            _ => n_accept as f64 / n_move as f64,
         };
-        let m = max_x.max(max_y) + 1;
-        if cost.wirelen < (95 * avg_wirelen) / 100 && cost.wirelen > 0 {
-            avg_wirelen = (8 * avg_wirelen + 2 * cost.wirelen) / 10;
-        } else {
-            let diam_next = f64::from(diameter) * (1.0 - 0.44 + r_accept);
-            diameter = ((diam_next + 0.5) as i32).clamp(1, m);
-            if r_accept > 0.96 {
-                temp *= 0.5;
-            } else if r_accept > 0.8 {
-                temp *= 0.9;
-            } else if r_accept > 0.15 && diameter > 1 {
-                temp *= 0.95;
-            } else {
-                temp *= 0.8;
-            }
+        schedule.advance(ctx, cost.wirelen, accept_rate);
+        if let Some(timing) = &mut timing {
+            timing.update(ctx)?;
         }
-
-        if let Some(sta) = &mut sta {
-            match cfg.delays {
-                RefineDelays::ExactSearch => {
-                    sta.update_nets(ctx, InterconnectStage::Placed, &nets)?;
-                }
-                RefineDelays::Predicted => {
-                    let delays = predicted_delays(ctx, sta, &nets)?;
-                    sta.set_connection_delays(&delays)?;
-                }
-            }
-        }
-        // Criticalities have moved, and a full rebuild stops rounding drift.
-        cost.refresh(ctx, sta.as_ref(), cfg);
+        cost.refresh(ctx, timing.as_ref().map(|timing| &timing.sta), cfg);
     }
 
     stats.wirelen_after = cost.wirelen;
@@ -189,10 +113,88 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
     Ok(stats)
 }
 
+/// Unclustered cells and cluster roots. Other cluster members move only with their root.
+fn movable_cells(ctx: &Context) -> (Vec<CellId>, Vec<CellId>) {
+    ctx.design
+        .iter_alive_cells()
+        .filter(|(_, cell)| cell.bel.is_some() && cell.bel_strength <= PlaceStrength::Strong)
+        .filter(|(id, cell)| cell.cluster.is_none_or(|root| root == *id))
+        .map(|(id, _)| id)
+        .partition(|&id| ctx.design.cell(id).cluster.is_none())
+}
+
+struct Schedule {
+    temp: f64,
+    diameter: i32,
+    avg_wirelen: i64,
+}
+
+impl Schedule {
+    fn advance(&mut self, ctx: &Context, wirelen: i64, accept_rate: f64) {
+        if wirelen < (95 * self.avg_wirelen) / 100 && wirelen > 0 {
+            self.avg_wirelen = (8 * self.avg_wirelen + 2 * wirelen) / 10;
+            return;
+        }
+        let max_diameter = ctx.chipdb().width().max(ctx.chipdb().height()).max(2);
+        let next_diameter = f64::from(self.diameter) * (1.0 - 0.44 + accept_rate);
+        self.diameter = ((next_diameter + 0.5) as i32).clamp(1, max_diameter);
+        self.temp *= if accept_rate > 0.96 {
+            0.5
+        } else if accept_rate > 0.8 {
+            0.9
+        } else if accept_rate > 0.15 && self.diameter > 1 {
+            0.95
+        } else {
+            0.8
+        };
+    }
+}
+
 /// True once the accept rate has collapsed, leaving greedy diameter-1 moves, and the
 /// iteration ended less than `gain` of `best` below it.
 fn stops_in_tail(n_accept: u64, peak_accept: u64, wirelen: i64, best: i64, gain: f64) -> bool {
     n_accept * ACCEPT_COLLAPSE_RATIO < peak_accept && wirelen as f64 > best as f64 * (1.0 - gain)
+}
+
+struct RefineSta {
+    sta: StaSession,
+    nets: Vec<NetId>,
+    delays: RefineDelays,
+}
+
+impl RefineSta {
+    fn build(ctx: &Context, delays: RefineDelays) -> Result<Self, StaSessionError> {
+        let model =
+            InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)?;
+        let nets = ctx.design.iter_alive_nets().map(|(net, _)| net).collect();
+        match delays {
+            RefineDelays::ExactSearch => Ok(Self {
+                sta: StaSession::build(ctx, model, InterconnectStage::Placed)?,
+                nets,
+                delays,
+            }),
+            RefineDelays::Predicted => {
+                let sta = StaSession::build_ideal(ctx, model)?;
+                let mut timing = Self { sta, nets, delays };
+                timing.update(ctx)?;
+                Ok(timing)
+            }
+        }
+    }
+
+    fn update(&mut self, ctx: &Context) -> Result<(), StaSessionError> {
+        match self.delays {
+            RefineDelays::ExactSearch => {
+                self.sta
+                    .update_nets(ctx, InterconnectStage::Placed, &self.nets)?;
+            }
+            RefineDelays::Predicted => {
+                let delays = predicted_delays(ctx, &self.sta, &self.nets)?;
+                self.sta.set_connection_delays(&delays)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Every timed connection at [`Context::predict_arc_delay`], the estimate the move cost
@@ -230,43 +232,40 @@ fn random_bel_for_cell(
     cfg: &RefineCfg,
     force_z: Option<i32>,
 ) -> Option<BelId> {
-    let cell_type = ctx.design.cell(cell).cell_type;
-    let bels = bels_by_type.get(&cell_type)?;
-    let curr = ctx.chipdb().bel_loc(ctx.design.cell(cell).bel?);
-    let region = ctx.design.cell(cell).region;
+    let info = ctx.design.cell(cell);
+    let region = info.region;
+    let bels = &bels_by_type[&info.cell_type];
+    let curr = ctx.chipdb().bel_loc(info.bel?);
     let whole_fabric =
         cfg.min_bels_for_grid_pick >= 0 && (bels.len() as i32) < cfg.min_bels_for_grid_pick;
 
-    // Upstream spins forever; bounded so an empty window cannot hang the placer.
     for _ in 0..MAX_PICK_ATTEMPTS {
-        let bucket = match whole_fabric {
-            true => &bels[..],
-            false => {
-                let nx = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.x - diameter).max(0);
-                let ny = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.y - diameter).max(0);
-                ctx.bucket_grid(bels).at(nx, ny)
-            }
+        let bucket = if whole_fabric {
+            &bels[..]
+        } else {
+            let nx = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.x - diameter).max(0);
+            let ny = ctx.rng_mut().rng_n(2 * diameter + 1) + (curr.y - diameter).max(0);
+            ctx.bucket_grid(bels).at(nx, ny)
         };
         if bucket.is_empty() {
             continue;
         }
         let bel = bucket[ctx.rng_mut().rng_n(bucket.len() as i32) as usize];
-        if let Some(z) = force_z {
-            if ctx.chipdb().bel_loc(bel).z != z {
-                continue;
-            }
+        if force_z.is_none_or(|z| ctx.chipdb().bel_loc(bel).z == z)
+            && region.is_none_or(|region| ctx.is_bel_in_region(bel, region))
+        {
+            return Some(bel);
         }
-        if let Some(rid) = region {
-            if !ctx.is_bel_in_region(bel, rid) {
-                continue;
-            }
-        }
-        return Some(bel);
     }
     None
 }
 
-/// Move one unclustered cell, swapping with whatever occupies the target.
+fn placed_bel(ctx: &Context, cell: CellId) -> BelId {
+    ctx.design.cell(cell).bel.expect("the cell is placed")
+}
+
+/// Move one unclustered cell, swapping with whatever occupies the target. A swap
+/// partner must itself be free to move alone.
 fn try_swap_position(
     ctx: &mut Context,
     cost: &mut CostModel,
@@ -275,68 +274,40 @@ fn try_swap_position(
     new_bel: BelId,
     temp: f64,
 ) -> bool {
-    if ctx.design.cell(cell).cluster.is_some() {
-        return false;
-    }
-    let old_bel = ctx.design.cell(cell).bel.expect("movable cell is placed");
+    let old_bel = placed_bel(ctx, cell);
     let other = ctx.conflicting_bel_cell(new_bel);
-    if let Some(oc) = other {
-        let info = ctx.design.cell(oc);
-        // A swap partner must itself be free to move, and free to move alone.
-        if info.cluster.is_some() || info.bel_strength > PlaceStrength::Weak {
-            return false;
-        }
-    }
-
-    let cell_type = ctx.design.cell(cell).cell_type;
-    if !ctx.bel(new_bel).is_valid_for_cell_type(cell_type) {
+    let accepts_type = |bel: BelId, cell: CellId| {
+        ctx.bel(bel)
+            .is_valid_for_cell_type(ctx.design.cell(cell).cell_type)
+    };
+    let partner_can_move = other.is_none_or(|other| {
+        let info = ctx.design.cell(other);
+        info.cluster.is_none()
+            && info.bel_strength <= PlaceStrength::Weak
+            && accepts_type(old_bel, other)
+    });
+    if !partner_can_move || !accepts_type(new_bel, cell) {
         return false;
     }
-    if let Some(oc) = other {
-        let other_type = ctx.design.cell(oc).cell_type;
-        if !ctx.bel(old_bel).is_valid_for_cell_type(other_type) {
-            return false;
-        }
-    }
 
-    ctx.unbind_bel(old_bel);
-    if other.is_some() {
-        ctx.unbind_bel(new_bel);
-    }
-    ctx.bind_bel(new_bel, cell, PlaceStrength::Weak);
-    if let Some(oc) = other {
-        ctx.bind_bel(old_bel, oc, PlaceStrength::Weak);
-    }
-
-    let restore = |ctx: &mut Context| {
-        ctx.unbind_bel(new_bel);
+    let exchange = |ctx: &mut Context, from: BelId, to: BelId| {
+        ctx.unbind_bel(from);
         if other.is_some() {
-            ctx.unbind_bel(old_bel);
+            ctx.unbind_bel(to);
         }
-        ctx.bind_bel(old_bel, cell, PlaceStrength::Weak);
-        if let Some(oc) = other {
-            ctx.bind_bel(new_bel, oc, PlaceStrength::Weak);
+        ctx.bind_bel(to, cell, PlaceStrength::Weak);
+        if let Some(other) = other {
+            ctx.bind_bel(from, other, PlaceStrength::Weak);
         }
     };
-
-    // Both ends: vacating a BEL can invalidate the tile it left.
-    if !ctx.is_bel_location_valid(new_bel) || !ctx.is_bel_location_valid(old_bel) {
-        restore(ctx);
-        return false;
+    exchange(ctx, old_bel, new_bel);
+    let both_ends_valid = ctx.is_bel_location_valid(new_bel) && ctx.is_bel_location_valid(old_bel);
+    let moved: Vec<CellId> = std::iter::once(cell).chain(other).collect();
+    let accepted = both_ends_valid && accept_and_commit(ctx, cost, cfg, &moved, temp);
+    if !accepted {
+        exchange(ctx, new_bel, old_bel);
     }
-
-    let mut moved = vec![cell];
-    moved.extend(other);
-    let staged = cost.stage(ctx, cfg, &moved);
-    // Upstream's constraint-distance term is zero here: both cells are unclustered.
-    let delta = weighted_delta(cost, &staged, cfg);
-    if accept(ctx, delta, temp) {
-        cost.commit(staged);
-        true
-    } else {
-        restore(ctx);
-        false
-    }
+    accepted
 }
 
 /// Move a whole cluster to a new base, displacing occupants, recursively for
@@ -349,151 +320,128 @@ fn try_swap_chain(
     new_base: BelId,
     temp: f64,
 ) -> bool {
-    let mut moved: FxHashMap<CellId, BelId> = FxHashMap::default();
-    let mut queue: Vec<(CellId, BelId)> = vec![(root, new_base)];
-    let mut ok = true;
-
-    'outer: while let Some((cluster, base)) = queue.pop() {
-        let Some(dest) = ctx.cluster_placement(cluster, base) else {
-            ok = false;
-            break;
-        };
-        // Rip the cluster up first so its own bels count as free below.
-        for &(cid, _) in &dest {
-            if let Some(bel) = ctx.design.cell(cid).bel {
-                moved.entry(cid).or_insert(bel);
+    let mut homes = Homes::default();
+    let legal = move_chain(ctx, root, new_base, &mut homes).is_some()
+        && homes.keys().all(|&cell| {
+            let info = ctx.design.cell(cell);
+            info.bel.is_some_and(|bel| {
+                ctx.is_bel_location_valid(bel)
+                    && info
+                        .region
+                        .is_none_or(|region| ctx.is_bel_in_region(bel, region))
+            })
+        });
+    let disturbed: Vec<CellId> = homes.keys().copied().collect();
+    let accepted = legal && accept_and_commit(ctx, cost, cfg, &disturbed, temp);
+    if !accepted {
+        for &cell in &disturbed {
+            if let Some(bel) = ctx.design.cell(cell).bel {
                 ctx.unbind_bel(bel);
             }
         }
-        for &(cid, target) in &dest {
-            let old_bel = moved.get(&cid).copied();
-            let bound = ctx.conflicting_bel_cell(target);
-            if let Some(b) = bound {
-                let Some(old_bel) = old_bel else {
-                    ok = false;
-                    break 'outer;
-                };
-                if !ctx.bel(old_bel).is_available() {
-                    ok = false;
-                    break 'outer;
-                }
-                if moved.contains_key(&b) || ctx.design.cell(b).bel_strength > PlaceStrength::Strong
-                {
-                    ok = false;
-                    break 'outer;
-                }
-                match ctx.design.cell(b).cluster {
-                    Some(other_root) => {
-                        let b_bel = ctx.design.cell(b).bel.expect("bound cell is placed");
-                        let root_bel = ctx
-                            .design
-                            .cell(ctx.cluster_root_cell(other_root))
-                            .bel
-                            .expect("cluster root is placed");
-                        let old_loc = ctx.chipdb().bel_loc(old_bel);
-                        let b_loc = ctx.chipdb().bel_loc(b_bel);
-                        let r_loc = ctx.chipdb().bel_loc(root_bel);
-                        let new_loc = Loc {
-                            x: old_loc.x + (r_loc.x - b_loc.x),
-                            y: old_loc.y + (r_loc.y - b_loc.y),
-                            z: old_loc.z + (r_loc.z - b_loc.z),
-                        };
-                        let Some(new_root_bel) = ctx.bel_by_location(new_loc) else {
-                            ok = false;
-                            break 'outer;
-                        };
-                        let members: Vec<CellId> = ctx
-                            .design
-                            .clusters
-                            .get(&other_root)
-                            .map_or_default(|c| c.members.clone());
-                        for m in members {
-                            if let Some(mb) = ctx.design.cell(m).bel {
-                                moved.entry(m).or_insert(mb);
-                                ctx.unbind_bel(mb);
-                            }
-                        }
-                        queue.push((other_root, new_root_bel));
-                    }
-                    None => {
-                        moved.entry(b).or_insert_with(|| b_bel_of(ctx, b));
-                        if let Some(bb) = ctx.design.cell(b).bel {
-                            ctx.unbind_bel(bb);
-                        }
-                        ctx.bind_bel(old_bel, b, PlaceStrength::Weak);
-                    }
-                }
-            } else if !ctx.bel(target).is_available() {
-                ok = false;
-                break 'outer;
-            }
-            let strength = match ctx.design.cell(cid).cluster {
-                Some(_) => PlaceStrength::Strong,
-                None => PlaceStrength::Weak,
-            };
-            if !ctx.bind_bel(target, cid, strength) {
-                ok = false;
-                break 'outer;
-            }
+        for (cell, bel) in homes {
+            ctx.bind_bel(bel, cell, legalised_strength(ctx, cell));
         }
     }
+    accepted
+}
 
-    let rollback = |ctx: &mut Context, moved: &FxHashMap<CellId, BelId>| {
-        for &cid in moved.keys() {
-            if let Some(bel) = ctx.design.cell(cid).bel {
-                ctx.unbind_bel(bel);
-            }
-        }
-        for (&cid, &bel) in moved {
-            let strength = match ctx.design.cell(cid).cluster {
-                Some(_) => PlaceStrength::Strong,
-                None => PlaceStrength::Weak,
-            };
-            ctx.bind_bel(bel, cid, strength);
-        }
-    };
+/// The BEL each cell of a chain move came from.
+type Homes = FxHashMap<CellId, BelId>;
 
-    if !ok {
-        rollback(ctx, &moved);
-        return false;
-    }
-
-    let disturbed: Vec<CellId> = moved.keys().copied().collect();
-    for &cid in &disturbed {
-        let Some(bel) = ctx.design.cell(cid).bel else {
-            rollback(ctx, &moved);
-            return false;
-        };
-        if !ctx.is_bel_location_valid(bel) {
-            rollback(ctx, &moved);
-            return false;
-        }
-        if let Some(rid) = ctx.design.cell(cid).region {
-            if !ctx.is_bel_in_region(bel, rid) {
-                rollback(ctx, &moved);
-                return false;
-            }
-        }
-    }
-
-    let staged = cost.stage(ctx, cfg, &disturbed);
-    let delta = weighted_delta(cost, &staged, cfg);
-    if accept(ctx, delta, temp) {
-        cost.commit(staged);
-        true
-    } else {
-        rollback(ctx, &moved);
-        false
+/// Unbinds `cell` and records its first BEL.
+fn lift(ctx: &mut Context, cell: CellId, homes: &mut Homes) {
+    if let Some(bel) = ctx.design.cell(cell).bel {
+        homes.entry(cell).or_insert(bel);
+        ctx.unbind_bel(bel);
     }
 }
 
-fn b_bel_of(ctx: &Context, cell: CellId) -> BelId {
-    ctx.design.cell(cell).bel.expect("bound cell is placed")
+fn legalised_strength(ctx: &Context, cell: CellId) -> PlaceStrength {
+    match ctx.design.cell(cell).cluster {
+        Some(_) => PlaceStrength::Strong,
+        None => PlaceStrength::Weak,
+    }
+}
+
+/// Bind a cluster at `new_base`. An occupant takes the BEL that its new neighbour left,
+/// and a clustered one brings its whole cluster. `None` leaves a partial move in `homes`.
+fn move_chain(ctx: &mut Context, root: CellId, new_base: BelId, homes: &mut Homes) -> Option<()> {
+    let mut queue: Vec<(CellId, BelId)> = vec![(root, new_base)];
+    while let Some((cluster, base)) = queue.pop() {
+        let dest = ctx.cluster_placement(cluster, base)?;
+        for &(cell, _) in &dest {
+            lift(ctx, cell, homes);
+        }
+        for (cell, target) in dest {
+            if let Some(occupant) = ctx.conflicting_bel_cell(target) {
+                let vacated = *homes.get(&cell)?;
+                let info = ctx.design.cell(occupant);
+                if !ctx.bel(vacated).is_available()
+                    || homes.contains_key(&occupant)
+                    || info.bel_strength > PlaceStrength::Strong
+                {
+                    return None;
+                }
+                if let Some(other) = info.cluster {
+                    queue.push((other, displaced_root_bel(ctx, other, occupant, vacated)?));
+                    let members = ctx.design.clusters.get(&other);
+                    for member in members.map_or_default(|cluster| cluster.members.clone()) {
+                        lift(ctx, member, homes);
+                    }
+                } else {
+                    lift(ctx, occupant, homes);
+                    ctx.bind_bel(vacated, occupant, PlaceStrength::Weak);
+                }
+            } else if !ctx.bel(target).is_available() {
+                return None;
+            }
+            if !ctx.bind_bel(target, cell, legalised_strength(ctx, cell)) {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+/// Where the root of `cluster` must go so that `member` lands on `member_bel`.
+fn displaced_root_bel(
+    ctx: &Context,
+    cluster: CellId,
+    member: CellId,
+    member_bel: BelId,
+) -> Option<BelId> {
+    let loc = |bel| ctx.chipdb().bel_loc(bel);
+    let from = loc(placed_bel(ctx, member));
+    let root = loc(placed_bel(ctx, ctx.cluster_root_cell(cluster)));
+    let to = loc(member_bel);
+    ctx.bel_by_location(Loc {
+        x: to.x + (root.x - from.x),
+        y: to.y + (root.y - from.y),
+        z: to.z + (root.z - from.z),
+    })
+}
+
+/// Score `moved` at its current BELs and commit the cost when the move is accepted.
+/// Upstream's constraint-distance term is zero here, because a chain keeps its shape.
+fn accept_and_commit(
+    ctx: &mut Context,
+    cost: &mut CostModel,
+    cfg: &RefineCfg,
+    moved: &[CellId],
+    temp: f64,
+) -> bool {
+    let staged = cost.stage(ctx, cfg, moved);
+    let accepted = accept(ctx, weighted_delta(cost, &staged, cfg), temp);
+    if accepted {
+        cost.commit(staged);
+    }
+    accepted
 }
 
 /// Timing and wirelength deltas, each normalised by its current total so
 /// neither unit dominates.
-fn weighted_delta(cost: &CostModel, staged: &super::cost::Staged, cfg: &RefineCfg) -> f64 {
+fn weighted_delta(cost: &CostModel, staged: &Staged, cfg: &RefineCfg) -> f64 {
     const EPSILON: f64 = 1e-20;
     cfg.lambda * (staged.timing_delta / cost.timing.max(EPSILON))
         + (1.0 - cfg.lambda) * (staged.wirelen_delta as f64 / (cost.wirelen as f64).max(EPSILON))
@@ -511,24 +459,12 @@ fn accept(ctx: &mut Context, delta: f64, temp: f64) -> bool {
     r <= (-delta / temp).exp()
 }
 
-fn fabric_extent(ctx: &Context) -> (i32, i32) {
-    (
-        (ctx.chipdb().width() - 1).max(1),
-        (ctx.chipdb().height() - 1).max(1),
-    )
-}
-
 /// The context's own per-type lists, tile-sorted, so they double as the location index.
-fn candidate_lists(
+fn candidate_lists<'a>(
     ctx: &Context,
-    autoplaced: &[CellId],
-    chain_basis: &[CellId],
+    cells: impl Iterator<Item = &'a CellId>,
 ) -> FxHashMap<IdString, Arc<[BelId]>> {
-    let types: FxHashSet<IdString> = autoplaced
-        .iter()
-        .chain(chain_basis)
-        .map(|&c| ctx.design.cell(c).cell_type)
-        .collect();
+    let types: FxHashSet<IdString> = cells.map(|&cell| ctx.design.cell(cell).cell_type).collect();
     types
         .into_iter()
         .map(|t| (t, ctx.bels_valid_for_cell_type(t)))
@@ -560,6 +496,7 @@ mod tests {
         );
     }
 
+    /// `is_valid_for_cell_type` does not follow aliases, so an alias list is empty.
     #[test]
     fn candidate_lists_do_not_scale_with_cell_type_count() {
         let mut ctx = example_context();
@@ -571,10 +508,9 @@ mod tests {
             let ty = ctx.id(alias.as_str());
             cells.push(ctx.design.add_cell(ctx.id(format!("c{i}").as_str()), ty));
         }
-        let lists = candidate_lists(&ctx, &cells, &[]);
+        let lists = candidate_lists(&ctx, cells.iter());
         let lut_list = ctx.bucket_bel_list(lut);
         assert!(Arc::ptr_eq(&lists[&lut], &lut_list));
-        // `is_valid_for_cell_type` does not follow aliases, so neither do these.
         for (&ty, list) in &lists {
             assert!(ty == lut || list.is_empty(), "{}", ctx.name_of(ty));
         }
