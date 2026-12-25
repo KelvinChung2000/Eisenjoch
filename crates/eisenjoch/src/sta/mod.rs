@@ -474,7 +474,7 @@ fn clock_sdc(ctx: &Context, roles: &Roles) -> Result<String, StaBuildError> {
         let source = match &roles.cells[&driver.cell] {
             CellRole::Instance(_) => format!(
                 "get_pins {{{}/{}}}",
-                glob_escape(&flat_name(ctx.name_of(ctx.design.cell(driver.cell).name))),
+                glob_escape(&flat_name(ctx.cell(driver.cell).name())),
                 glob_escape(ctx.name_of(driver.port)),
             ),
             CellRole::Pad(pad) => format!("get_ports {{{}}}", glob_escape(&pad.name)),

@@ -12,18 +12,19 @@ use super::xc7_lut::{pair_is_valid, LutBel, LutPin, LutPorts, LUT_CELL_TYPE};
 use super::{ArchValidityCheck, Context};
 use crate::chipdb::{BelDataPod, BelId};
 use crate::common::IdString;
-use crate::netlist::CellId;
+use crate::netlist::{CellId, NetId};
 
-struct Sharer {
+/// A BEL pin, `role` its place on a LUT BEL and `None` on any other BEL.
+#[derive(Clone, Copy)]
+struct TilePin {
     bel: i32,
     pin: IdString,
     role: Option<LutPin>,
 }
 
 struct SharedPin {
-    pin: IdString,
-    role: Option<LutPin>,
-    sharers: Box<[Sharer]>,
+    pin: TilePin,
+    sharers: Vec<TilePin>,
 }
 
 struct LutSite {
@@ -32,110 +33,123 @@ struct LutSite {
     slicem: bool,
 }
 
+impl LutSite {
+    fn new(tile: TileBels<'_>, bel: &BelDataPod) -> Self {
+        let z = i32::from(bel.z());
+        let kind = LutBel::of_z(z);
+        let partner_z = kind.partner_z(z);
+        let partner = tile
+            .bels
+            .iter()
+            .position(|other| tile.is_lut(other) && i32::from(other.z()) == partner_z)
+            .unwrap_or_else(|| panic!("SLICE_LUTX BEL at z {z} has no partner at z {partner_z}"));
+        Self {
+            bel: kind,
+            partner: partner as i32,
+            slicem: tile.pin_names(bel).any(|name| name == "WE"),
+        }
+    }
+}
+
 struct BelRule {
     ports: FxHashSet<IdString>,
-    shared: Box<[SharedPin]>,
+    shared: Vec<SharedPin>,
     lut: Option<LutSite>,
 }
 
+impl BelRule {
+    fn new(tile: TileBels<'_>, bel: &BelDataPod, lut: &LutPorts) -> Self {
+        let site = tile.is_lut(bel).then(|| LutSite::new(tile, bel));
+        let mut ports: FxHashSet<IdString> =
+            tile.pin_names(bel).map(|name| tile.ctx.id(name)).collect();
+        if let Some(site) = &site {
+            ports.extend(lut.inputs());
+            if site.bel == LutBel::Five {
+                ports.insert(lut.o6());
+            }
+        }
+        Self {
+            ports,
+            shared: Vec::new(),
+            lut: site,
+        }
+    }
+}
+
+/// The BELs of one tile type.
+#[derive(Clone, Copy)]
+struct TileBels<'a> {
+    ctx: &'a Context,
+    bels: &'a [BelDataPod],
+}
+
+impl<'a> TileBels<'a> {
+    fn pin_name(self, constid: i32) -> &'a str {
+        self.ctx
+            .chipdb()
+            .constid_str(constid)
+            .expect("chipdb BEL pin name has no constid string")
+    }
+
+    fn pin_names(self, bel: &'a BelDataPod) -> impl Iterator<Item = &'a str> {
+        let pins = bel.pins.get().iter();
+        pins.map(move |pin| self.pin_name(pin.name()))
+    }
+
+    fn is_lut(self, bel: &BelDataPod) -> bool {
+        self.ctx.chipdb().constid_str(bel.bel_type()) == Some(LUT_CELL_TYPE)
+    }
+
+    fn pin(self, (bel, pin): (i32, i32)) -> TilePin {
+        let name = self.pin_name(pin);
+        TilePin {
+            bel,
+            pin: self.ctx.id(name),
+            role: self
+                .is_lut(&self.bels[bel as usize])
+                .then(|| LutPin::of(name)),
+        }
+    }
+}
+
 struct SharedWireRules {
-    tile_types: Box<[Box<[BelRule]>]>,
+    tile_types: Vec<Vec<BelRule>>,
     lut: LutPorts,
 }
 
 impl SharedWireRules {
     fn new(ctx: &Context) -> Self {
-        let chipdb = ctx.chipdb();
         let lut = LutPorts::new(ctx);
-        let pin_str = |constid: i32| {
-            chipdb
-                .constid_str(constid)
-                .expect("chipdb BEL pin name has no constid string")
-        };
-        let is_lut = |bel: &BelDataPod| chipdb.constid_str(bel.bel_type()) == Some(LUT_CELL_TYPE);
-        let role = |bels: &[BelDataPod], bel: i32, pin: i32| {
-            is_lut(&bels[bel as usize]).then(|| LutPin::of(pin_str(pin)))
-        };
-        let lut_site = |bels: &[BelDataPod], bel: &BelDataPod| {
-            is_lut(bel).then(|| {
-                let z = i32::from(bel.z());
-                let kind = LutBel::of_z(z);
-                let partner_z = kind.partner_z(z);
-                let partner = bels
-                    .iter()
-                    .position(|other| is_lut(other) && i32::from(other.z()) == partner_z)
-                    .unwrap_or_else(|| {
-                        panic!("SLICE_LUTX BEL at z {z} has no partner at z {partner_z}")
-                    });
-                LutSite {
-                    bel: kind,
-                    partner: partner as i32,
-                    slicem: bel.pins.get().iter().any(|p| pin_str(p.name()) == "WE"),
-                }
-            })
-        };
-        let tile_types = (0..chipdb.num_tile_types() as i32)
-            .map(|tt_idx| {
-                let bels = chipdb.tile_type_by_index(tt_idx).bels.get();
-                let mut rules: Box<[BelRule]> = bels
-                    .iter()
-                    .map(|bel| {
-                        let site = lut_site(bels, bel);
-                        let mut ports: FxHashSet<IdString> = bel
-                            .pins
-                            .get()
-                            .iter()
-                            .map(|p| ctx.id(pin_str(p.name())))
-                            .collect();
-                        if let Some(site) = &site {
-                            ports.extend(lut.inputs());
-                            if site.bel == LutBel::Five {
-                                ports.insert(lut.o6());
-                            }
-                        }
-                        BelRule {
-                            ports,
-                            shared: Box::default(),
-                            lut: site,
-                        }
-                    })
-                    .collect();
-                let mut shared: Vec<Vec<SharedPin>> = bels.iter().map(|_| Vec::new()).collect();
-                for (_wire, bel_pins) in chipdb.shared_wires_in_tile_type(tt_idx) {
-                    for &(bel, pin) in &bel_pins {
-                        let sharers = bel_pins
-                            .iter()
-                            .filter(|&&(other, _)| other != bel)
-                            .map(|&(other, other_pin)| Sharer {
-                                bel: other,
-                                pin: ctx.id(pin_str(other_pin)),
-                                role: role(bels, other, other_pin),
-                            })
-                            .collect();
-                        shared[bel as usize].push(SharedPin {
-                            pin: ctx.id(pin_str(pin)),
-                            role: role(bels, bel, pin),
-                            sharers,
-                        });
-                    }
-                }
-                for (rule, pins) in rules.iter_mut().zip(shared) {
-                    rule.shared = pins.into_boxed_slice();
-                }
-                rules
-            })
+        let tile_types = (0..ctx.chipdb().num_tile_types() as i32)
+            .map(|tile_type| tile_type_rules(ctx, tile_type, &lut))
             .collect();
         Self { tile_types, lut }
     }
 
-    fn claims(&self, ctx: &Context, cell: CellId, role: Option<LutPin>) -> bool {
-        role != Some(LutPin::WritePort) || self.lut.uses_write_port(ctx, cell)
+    fn claims(&self, ctx: &Context, cell: CellId, pin: TilePin) -> bool {
+        pin.role != Some(LutPin::WritePort) || self.lut.uses_write_port(ctx, cell)
     }
 
-    fn pin_net(&self, ctx: &Context, cell: CellId, pin: IdString) -> Option<crate::netlist::NetId> {
+    fn pin_net(&self, ctx: &Context, cell: CellId, pin: TilePin) -> Option<NetId> {
         ctx.design
             .cell(cell)
-            .port_net(self.lut.pin_port(ctx, cell, pin))
+            .port_net(self.lut.pin_port(ctx, cell, pin.pin))
+    }
+
+    /// Whether the cells on two sharing pins agree on the wire. A pair of LUT inputs always
+    /// does, since the LUT pair rule decides it.
+    fn agree(
+        &self,
+        ctx: &Context,
+        (cell, pin): (CellId, TilePin),
+        other: (CellId, TilePin),
+    ) -> bool {
+        let both_lut_inputs = [pin, other.1]
+            .iter()
+            .all(|pin| pin.role == Some(LutPin::Input));
+        both_lut_inputs
+            || !self.claims(ctx, other.0, other.1)
+            || self.pin_net(ctx, other.0, other.1) == self.pin_net(ctx, cell, pin)
     }
 
     fn pair_is_valid(
@@ -156,44 +170,59 @@ impl SharedWireRules {
     }
 
     fn is_valid(&self, ctx: &Context, bel: BelId) -> bool {
-        let bound = |bel: BelId| ctx.bel_slot(bel).copied().flatten();
-        let Some(cell_id) = bound(bel) else {
+        let Some(cell) = ctx.conflicting_bel_cell(bel) else {
             return true;
         };
         let tile = bel.tile();
+        let bound = |index: i32| ctx.conflicting_bel_cell(BelId::new(tile, index));
         let rule =
             &self.tile_types[ctx.chipdb().tile_type_index(tile) as usize][bel.index() as usize];
-        let cell = ctx.design.cell(cell_id);
-        let pins_exist = cell
+        let pins_exist = ctx
+            .design
+            .cell(cell)
             .ports()
             .iter()
             .all(|(port, data)| data.net().is_none() || rule.ports.contains(port));
-        let pair_ok = rule.lut.as_ref().is_none_or(|site| {
-            self.pair_is_valid(ctx, cell_id, bound(BelId::new(tile, site.partner)), site)
-        });
+        let pair_ok = rule
+            .lut
+            .as_ref()
+            .is_none_or(|site| self.pair_is_valid(ctx, cell, bound(site.partner), site));
+        let mut claimed = rule
+            .shared
+            .iter()
+            .filter(|shared| self.claims(ctx, cell, shared.pin));
         pins_exist
             && pair_ok
-            && rule
-                .shared
-                .iter()
-                .filter(|shared| self.claims(ctx, cell_id, shared.role))
-                .all(|shared| {
-                    let net = self.pin_net(ctx, cell_id, shared.pin);
-                    shared
-                        .sharers
-                        .iter()
-                        .filter(|sharer| {
-                            !(shared.role == Some(LutPin::Input)
-                                && sharer.role == Some(LutPin::Input))
-                        })
-                        .all(|sharer| {
-                            bound(BelId::new(tile, sharer.bel)).is_none_or(|other| {
-                                !self.claims(ctx, other, sharer.role)
-                                    || self.pin_net(ctx, other, sharer.pin) == net
-                            })
-                        })
+            && claimed.all(|shared| {
+                shared.sharers.iter().all(|&sharer| {
+                    bound(sharer.bel)
+                        .is_none_or(|other| self.agree(ctx, (cell, shared.pin), (other, sharer)))
                 })
+            })
     }
+}
+
+fn tile_type_rules(ctx: &Context, tile_type: i32, lut: &LutPorts) -> Vec<BelRule> {
+    let bels = ctx.chipdb().tile_type_by_index(tile_type).bels.get();
+    let tile = TileBels { ctx, bels };
+    let mut rules: Vec<BelRule> = bels
+        .iter()
+        .map(|bel| BelRule::new(tile, bel, lut))
+        .collect();
+    for (_wire, bel_pins) in ctx.chipdb().shared_wires_in_tile_type(tile_type) {
+        let pins: Vec<TilePin> = bel_pins.into_iter().map(|pin| tile.pin(pin)).collect();
+        for &pin in &pins {
+            let sharers = pins
+                .iter()
+                .copied()
+                .filter(|other| other.bel != pin.bel)
+                .collect();
+            rules[pin.bel as usize]
+                .shared
+                .push(SharedPin { pin, sharers });
+        }
+    }
+    rules
 }
 
 /// Build the rule for the loaded chipdb, to install with [`Context::set_validity_check`].

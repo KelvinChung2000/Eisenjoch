@@ -1,11 +1,11 @@
-use crate::chipdb::ChipDb;
-use crate::common::{IdString, IdStringPool, IntoIdString};
-use crate::netlist::Property;
-use crate::netlist::{CellId, CellPin, Design, NetId};
 use rustc_hash::FxHashMap;
 
-use super::views::{Bel, BelPin, BelPinView, Cell, CellPinView, Net, Pip, Wire};
-use super::Context;
+use super::views::{Bel, BelPin, Cell, Net, Pip, Wire};
+use super::{Context, DeterministicRng};
+use crate::chipdb::{BelId, ChipDb, PipId, WireId};
+use crate::common::{IdString, IntoIdString};
+use crate::metrics;
+use crate::netlist::{CellId, CellPin, NetId, Property};
 
 impl Context {
     #[inline]
@@ -25,23 +25,13 @@ impl Context {
     }
 
     #[inline]
-    pub fn rng(&self) -> &super::DeterministicRng {
-        &self.rng
-    }
-
-    #[inline]
-    pub fn rng_mut(&mut self) -> &mut super::DeterministicRng {
+    pub fn rng_mut(&mut self) -> &mut DeterministicRng {
         &mut self.rng
     }
 
     #[inline]
     pub fn reseed_rng(&mut self, seed: u64) {
-        self.rng = super::DeterministicRng::new(seed);
-    }
-
-    #[inline]
-    pub fn settings(&self) -> &FxHashMap<IdString, Property> {
-        &self.settings
+        self.rng = DeterministicRng::new(seed);
     }
 
     #[inline]
@@ -50,13 +40,8 @@ impl Context {
     }
 
     #[inline]
-    pub fn bel(&self, bel: crate::chipdb::BelId) -> Bel<'_> {
+    pub fn bel(&self, bel: BelId) -> Bel<'_> {
         Bel::new(self, bel)
-    }
-
-    #[inline]
-    pub fn bel_pin(&self, pin: BelPin) -> BelPinView<'_> {
-        pin.view(self)
     }
 
     #[inline]
@@ -65,7 +50,7 @@ impl Context {
     }
 
     #[inline]
-    pub fn wire(&self, wire: crate::chipdb::WireId) -> Wire<'_> {
+    pub fn wire(&self, wire: WireId) -> Wire<'_> {
         Wire::new(self, wire)
     }
 
@@ -75,7 +60,7 @@ impl Context {
     }
 
     #[inline]
-    pub fn pip(&self, pip: crate::chipdb::PipId) -> Pip<'_> {
+    pub fn pip(&self, pip: PipId) -> Pip<'_> {
         Pip::new(self, pip)
     }
 
@@ -97,20 +82,13 @@ impl Context {
     }
 
     #[inline]
-    pub fn net_by_name(&self, net_name: IdString) -> Option<Net<'_>> {
-        self.design
-            .net_by_name(net_name)
-            .map(|net_idx| self.net(net_idx))
-    }
-
-    #[inline]
     pub fn cell(&self, cell_idx: CellId) -> Cell<'_> {
         Cell::new(self, cell_idx)
     }
 
-    #[inline]
-    pub fn cell_pin(&self, pin: CellPin) -> CellPinView<'_> {
-        CellPinView::new(self, pin)
+    /// `pin` as `<cell>.<port>`.
+    pub(crate) fn pin_name(&self, pin: CellPin) -> String {
+        format!("{}.{}", self.cell(pin.cell).name(), self.name_of(pin.port))
     }
 
     #[inline]
@@ -120,43 +98,35 @@ impl Context {
             .map(|cell_idx| self.cell(cell_idx))
     }
 
-    #[inline]
-    pub fn cell_by_name(&self, cell_name: IdString) -> Option<Cell<'_>> {
-        self.design
-            .cell_by_name(cell_name)
-            .map(|cell_idx| self.cell(cell_idx))
-    }
-
-    pub fn utilization_report(&self) -> crate::metrics::UtilizationReport {
-        crate::metrics::utilization_report(self)
+    pub fn utilization_report(&self) -> metrics::UtilizationReport {
+        metrics::utilization_report(self)
     }
 
     /// Compute spatial placement density using a sliding window.
-    pub fn placement_density(&self, window: i32) -> crate::metrics::DensityReport {
-        crate::metrics::placement_density(self, window)
+    pub fn placement_density(&self, window: i32) -> metrics::DensityReport {
+        metrics::placement_density(self, window)
     }
 
     /// Estimate routing congestion using edge-based demand.
-    pub fn estimate_congestion(&self, threshold: f64) -> crate::metrics::CongestionReport {
-        crate::metrics::estimate_congestion(self, threshold)
+    pub fn estimate_congestion(&self, threshold: f64) -> metrics::CongestionReport {
+        metrics::estimate_congestion(self, threshold)
     }
 
+    /// Matches the pin by constid, not by name: the legaliser calls this millions of times.
     pub fn bel_pin_wire(&self, bp: BelPin) -> Option<Wire<'_>> {
-        let port_name = self.name_of(bp.port());
-        // Compare constids, not names: the legalizer calls this millions of times.
-        let want = self.chipdb.constid_for_name(port_name)?;
+        let want = self.chipdb.constid_for_name(self.name_of(bp.port()))?;
         self.bel_pin_wire_canon(bp.bel(), want)
     }
 
     /// [`Context::bel_pin_wire`] for a port already resolved by [`ChipDb::constid_for_name`].
     /// A logical LUT on a Himbächel xilinx xN5LUT drives O6, which resolves to the O5 pin.
     #[inline]
-    pub fn bel_pin_wire_canon(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
+    pub fn bel_pin_wire_canon(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
         self.find_bel_pin_wire(bel, want)
             .or_else(|| self.lut5_o6_wire(bel, want))
     }
 
-    fn lut5_o6_wire(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
+    fn lut5_o6_wire(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
         let is_lut5_o6 = self.chipdb.uarch() == super::XILINX_UARCH
             && self.chipdb.constid_for_name("O6") == Some(want)
             && self.chipdb.bel_type(bel) == super::xc7_lut::LUT_CELL_TYPE;
@@ -171,12 +141,12 @@ impl Context {
             .flatten()
     }
 
-    fn find_bel_pin_wire(&self, bel: crate::chipdb::BelId, want: i32) -> Option<Wire<'_>> {
+    fn find_bel_pin_wire(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
         let bel_info = self.chipdb.bel_info(bel);
         bel_info.pins.get().iter().find_map(|pin| {
             let (name_constid, wire_idx, _dir) = self.chipdb.bel_pin_fields(pin);
             (self.chipdb.constid_canon(name_constid) == want).then(|| {
-                let wire = crate::chipdb::WireId::new(bel.tile(), wire_idx);
+                let wire = WireId::new(bel.tile(), wire_idx);
                 Wire::new(self, self.chipdb.canonical_wire(wire))
             })
         })

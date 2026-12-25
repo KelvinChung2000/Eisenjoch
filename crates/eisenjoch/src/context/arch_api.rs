@@ -164,17 +164,11 @@ impl Context {
 
     /// `predictArcDelay`; 0 when either end is unplaced, as in nextpnr.
     pub fn predict_arc_delay(&self, net: NetId, user: CellPin) -> DelayT {
-        let net_info = self.design.net(net);
-        let Some(driver) = net_info.driver() else {
-            return 0;
-        };
-        let Some(driver_loc) = self.cell_loc(driver.cell) else {
-            return 0;
-        };
-        let Some(user_loc) = self.cell_loc(user.cell) else {
-            return 0;
-        };
-        super::timing::manhattan_delay((driver_loc.x, driver_loc.y), (user_loc.x, user_loc.y))
+        self.design
+            .net(net)
+            .driver()
+            .and_then(|driver| self.placed_delay(driver.cell, user.cell))
+            .unwrap_or(0)
     }
 
     /// `getPortTimingClass` without the clock count. Untimed ports, or no speed grade, give
@@ -201,8 +195,7 @@ impl Context {
     /// nextpnr seeds some settings in `command.cc`; mirrors of those must pass the seeded
     /// value as `default` (see [`Self::timing_driven`]).
     pub fn setting_bool_or(&self, name: &str, default: bool) -> Result<bool, BoolSettingError> {
-        let key = self.id(name);
-        let Some(value) = self.settings().get(&key) else {
+        let Some(value) = self.settings.get(&self.id(name)) else {
             return Ok(default);
         };
         parse_bool(value).ok_or_else(|| BoolSettingError {
@@ -303,32 +296,6 @@ impl Context {
 pub(crate) enum ClusterPlacementMiss {
     NoBel { cell: CellId, loc: Loc },
     WrongType { cell: CellId, bel: BelId },
-}
-
-/// nextpnr's `BoundingBox` -- inclusive on all four edges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BoundingBox {
-    pub x0: i32,
-    pub y0: i32,
-    pub x1: i32,
-    pub y1: i32,
-}
-
-impl BoundingBox {
-    #[inline]
-    pub fn contains(&self, x: i32, y: i32) -> bool {
-        x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
-    }
-
-    #[inline]
-    pub fn expand(&self, d: i32) -> Self {
-        Self {
-            x0: self.x0 - d,
-            y0: self.y0 - d,
-            x1: self.x1 + d,
-            y1: self.y1 + d,
-        }
-    }
 }
 
 fn parse_bool(value: &Property) -> Option<bool> {

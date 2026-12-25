@@ -195,7 +195,7 @@ fn apply_one(
                 return Err(ApplyFault::BelType {
                     bel: pin.clone(),
                     bel_type: bel_type.to_owned(),
-                    cell: ctx.name_of(ctx.design.cell(io_cell).name).to_owned(),
+                    cell: ctx.cell(io_cell).name().to_owned(),
                     cell_type: cell_type.to_owned(),
                 });
             }
@@ -289,7 +289,7 @@ fn constrain(
     claims: &mut Claims,
 ) -> Result<Applied, ApplyFault> {
     unconstrained(ctx, cell)?;
-    let cell_name = ctx.name_of(ctx.design.cell(cell).name).to_owned();
+    let cell_name = ctx.cell(cell).name().to_owned();
     if ctx.is_bel_prohibited(bel) {
         return Err(ApplyFault::Prohibited {
             kind: Element::Bel,
@@ -468,7 +468,7 @@ fn cell_port(ctx: &Context, cell: CellId, port: &str) -> Result<(IdString, PortT
         .get(&id)
         .map(|data| (id, data.port_type()))
         .ok_or_else(|| ApplyFault::UnknownCellPort {
-            cell: ctx.name_of(ctx.design.cell(cell).name).to_owned(),
+            cell: ctx.cell(cell).name().to_owned(),
             port: port.to_owned(),
         })
 }

@@ -74,7 +74,7 @@ fn fixture_context(dir: &Path) -> Context {
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(dir.join("placed.json")).expect("fixture placed design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("placed design parses");
-    packer::passes::remove_nextpnr_iobs(&mut ctx).expect("pseudo-cells trim");
+    packer::passes::remove_nextpnr_iobs(&mut ctx);
     let bels: HashMap<String, BelId> = ctx
         .chipdb()
         .bels()

@@ -653,5 +653,5 @@ fn pin_wire(ctx: &Context, pin: CellPin) -> Result<WireId, InterconnectError> {
 }
 
 fn cell_name(ctx: &Context, pin: CellPin) -> String {
-    ctx.name_of(ctx.design.cell(pin.cell).name).to_owned()
+    ctx.cell(pin.cell).name().to_owned()
 }

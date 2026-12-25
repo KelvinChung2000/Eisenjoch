@@ -4,6 +4,7 @@
 //! only at specific locations, such as a CGRA macro or a carry chain, rejects
 //! a placement here that the router could never complete.
 
+use std::hash::Hash;
 use std::sync::RwLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -43,17 +44,15 @@ impl Reachability {
                     pin_wire(ctx, CellPin { cell, port })
                         .expect("the cell is bound, so its pin has a wire")
                 };
-                let net = ctx.design.net(net);
+                let net = ctx.net(net);
                 match port_type {
                     PortType::In => net
                         .driver()
                         .and_then(|driver| pin_wire(ctx, driver))
                         .is_none_or(|source| self.has_path(ctx, source, pin())),
                     PortType::Out => net
-                        .users()
-                        .iter()
-                        .filter(|user| user.is_connected())
-                        .filter_map(|&user| pin_wire(ctx, user))
+                        .connected_users()
+                        .filter_map(|user| pin_wire(ctx, user))
                         .all(|sink| self.has_path(ctx, pin(), sink)),
                     PortType::InOut => true,
                 }
@@ -68,44 +67,49 @@ impl Reachability {
     }
 
     fn constant_reaches(&self, ctx: &Context, constant: i32, sink: WireId) -> bool {
-        let cached = self
-            .constants
-            .read()
-            .expect("no path search panicked")
-            .get(&constant)
-            .map(|reached| reached.contains(&sink));
-        cached.unwrap_or_else(|| {
-            let chipdb = ctx.chipdb();
+        let chipdb = ctx.chipdb();
+        let reached_from_constant = || {
             let tied = chipdb
                 .wires()
                 .filter(|&wire| chipdb.wire_info(wire).const_value == constant)
                 .map(|wire| chipdb.canonical_wire(wire));
-            let reached = closure(ctx, tied);
-            let found = reached.contains(&sink);
-            self.constants
-                .write()
-                .expect("no path search panicked")
-                .insert(constant, reached);
-            found
-        })
+            downhill_of(ctx, tied).collect()
+        };
+        cached(
+            &self.constants,
+            constant,
+            reached_from_constant,
+            |reached: &FxHashSet<WireId>| reached.contains(&sink),
+        )
     }
 
     fn has_signal_path(&self, ctx: &Context, source: WireId, sink: WireId) -> bool {
-        let cached = self
-            .paths
-            .read()
-            .expect("no path search panicked")
-            .get(&(source, sink))
-            .copied();
-        cached.unwrap_or_else(|| {
-            let found = search(ctx, source, sink);
-            self.paths
-                .write()
-                .expect("no path search panicked")
-                .insert((source, sink), found);
-            found
-        })
+        let search = || downhill_of(ctx, [source]).any(|wire| wire == sink);
+        cached(&self.paths, (source, sink), search, |&found| found)
     }
+}
+
+/// `read` of the value `cache` holds for `key`, which `compute` gives on the first use.
+fn cached<K: Eq + Hash, V, R>(
+    cache: &RwLock<FxHashMap<K, V>>,
+    key: K,
+    compute: impl FnOnce() -> V,
+    read: impl Fn(&V) -> R,
+) -> R {
+    let known = cache
+        .read()
+        .expect("no path search panicked")
+        .get(&key)
+        .map(&read);
+    known.unwrap_or_else(|| {
+        let value = compute();
+        let result = read(&value);
+        cache
+            .write()
+            .expect("no path search panicked")
+            .insert(key, value);
+        result
+    })
 }
 
 /// The wire of a placed cell pin; `None` while the cell is unplaced.
@@ -115,41 +119,28 @@ fn pin_wire(ctx: &Context, pin: CellPin) -> Option<WireId> {
         Err(PinWireFault::Unplaced) => None,
         Err(PinWireFault::NoWire) => panic!(
             "cell {} port {} has no wire on its BEL",
-            ctx.name_of(ctx.design.cell(pin.cell).name),
+            ctx.cell(pin.cell).name(),
             ctx.name_of(pin.port)
         ),
     }
 }
 
-fn closure(ctx: &Context, sources: impl Iterator<Item = WireId>) -> FxHashSet<WireId> {
+/// `sources` and every wire downhill of them, each once.
+fn downhill_of(
+    ctx: &Context,
+    sources: impl IntoIterator<Item = WireId>,
+) -> impl Iterator<Item = WireId> + '_ {
     let graph = ctx.chipdb().routing_graph();
-    let mut stack: Vec<WireId> = sources.collect();
+    let mut stack: Vec<WireId> = sources.into_iter().collect();
     let mut visited: FxHashSet<WireId> = stack.iter().copied().collect();
-    while let Some(wire) = stack.pop() {
+    std::iter::from_fn(move || {
+        let wire = stack.pop()?;
         for arc in graph.downhill_of(wire) {
             let next = graph.wire(arc.node);
             if visited.insert(next) {
                 stack.push(next);
             }
         }
-    }
-    visited
-}
-
-fn search(ctx: &Context, source: WireId, sink: WireId) -> bool {
-    let graph = ctx.chipdb().routing_graph();
-    let mut stack = vec![source];
-    let mut visited = FxHashSet::from_iter([source]);
-    while let Some(wire) = stack.pop() {
-        if wire == sink {
-            return true;
-        }
-        for arc in graph.downhill_of(wire) {
-            let next = graph.wire(arc.node);
-            if visited.insert(next) {
-                stack.push(next);
-            }
-        }
-    }
-    false
+        Some(wire)
+    })
 }

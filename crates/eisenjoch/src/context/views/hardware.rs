@@ -3,45 +3,25 @@ use crate::common::DelayQuad;
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 
-use super::common::define_hardware_view;
+use super::common::define_view;
 use super::design::{Cell, Net};
 use super::pins::BelPin;
 
-#[derive(Clone, Copy)]
-pub struct TileView {
-    ctx: *const Context,
-    id: i32,
+define_view!(Bel, BelId);
+define_view!(Wire, WireId);
+define_view!(Pip, PipId);
+
+macro_rules! display_as_id {
+    ($($name:ident),+) => {
+        $(impl std::fmt::Display for $name<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.id.fmt(f)
+            }
+        })+
+    };
 }
 
-impl TileView {
-    pub(crate) fn new(ctx: &Context, id: i32) -> Self {
-        Self { ctx, id }
-    }
-
-    #[inline]
-    fn ctx(&self) -> &Context {
-        unsafe { &*self.ctx }
-    }
-
-    #[inline]
-    pub fn id(&self) -> i32 {
-        self.id
-    }
-
-    #[inline]
-    pub fn x(&self) -> i32 {
-        self.ctx().chipdb().tile_xy(self.id).0
-    }
-
-    #[inline]
-    pub fn y(&self) -> i32 {
-        self.ctx().chipdb().tile_xy(self.id).1
-    }
-}
-
-define_hardware_view!(Bel, BelId);
-define_hardware_view!(Wire, WireId);
-define_hardware_view!(Pip, PipId);
+display_as_id!(Bel, Wire, Pip);
 
 impl<'a> Bel<'a> {
     #[inline]
@@ -63,11 +43,6 @@ impl<'a> Bel<'a> {
     #[inline]
     pub fn loc(&self) -> Loc {
         self.ctx.chipdb().bel_loc(self.id)
-    }
-
-    #[inline]
-    pub fn tile(&self) -> TileView {
-        TileView::new(self.ctx, self.id.tile())
     }
 
     #[inline]
@@ -99,11 +74,6 @@ impl<'a> Bel<'a> {
 
 impl<'a> Wire<'a> {
     #[inline]
-    pub fn tile(&self) -> TileView {
-        TileView::new(self.ctx, self.id.tile())
-    }
-
-    #[inline]
     pub fn bound_net(&self) -> Option<Net<'a>> {
         self.ctx
             .wire_binding(self.id)
@@ -130,11 +100,6 @@ impl<'a> Wire<'a> {
 }
 
 impl<'a> Pip<'a> {
-    #[inline]
-    pub fn tile(&self) -> TileView {
-        TileView::new(self.ctx, self.id.tile())
-    }
-
     #[inline]
     pub fn src_wire(&self) -> Wire<'a> {
         Wire::new(self.ctx, self.ctx.chipdb().pip_src_wire(self.id))

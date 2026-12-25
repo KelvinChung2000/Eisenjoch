@@ -8,7 +8,7 @@ pub fn net_hpwl(ctx: &Context, net_idx: NetId) -> f64 {
         return 0.0;
     }
 
-    let Some(driver_pin) = net.driver_cell_port() else {
+    let Some(driver_pin) = net.driver() else {
         return 0.0;
     };
 
@@ -50,7 +50,7 @@ pub fn net_hpwl_locked_only(ctx: &Context, net_idx: NetId) -> f64 {
     if !net.is_alive() || net.users().is_empty() {
         return 0.0;
     }
-    let Some(driver_pin) = net.driver_cell_port() else {
+    let Some(driver_pin) = net.driver() else {
         return 0.0;
     };
 
@@ -102,7 +102,7 @@ pub fn net_line_estimate(ctx: &Context, net_idx: NetId) -> f64 {
         return 0.0;
     }
 
-    let Some(driver_pin) = net.driver_cell_port() else {
+    let Some(driver_pin) = net.driver() else {
         return 0.0;
     };
     let Some(driver_loc) = ctx.cell_loc(driver_pin.cell) else {

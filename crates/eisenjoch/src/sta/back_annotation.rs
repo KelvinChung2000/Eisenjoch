@@ -135,7 +135,7 @@ fn interconnects(
 
 fn pin_ref(ctx: &Context, cell: CellId, port: IdString) -> PinRef {
     PinRef {
-        instance: ctx.name_of(ctx.design.cell(cell).name).to_owned(),
+        instance: ctx.cell(cell).name().to_owned(),
         port: ctx.name_of(port).to_owned(),
     }
 }

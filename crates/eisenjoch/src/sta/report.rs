@@ -372,11 +372,7 @@ struct PathSkew {
 impl PathPoint {
     pub fn name(self, ctx: &Context) -> String {
         match self {
-            Self::Pin(pin) => format!(
-                "{}/{}",
-                ctx.name_of(ctx.design.cell(pin.cell).name),
-                ctx.name_of(pin.port),
-            ),
+            Self::Pin(pin) => format!("{}/{}", ctx.cell(pin.cell).name(), ctx.name_of(pin.port),),
             Self::NextCycle(point) => {
                 format!("{}/{}", point.register_name(ctx), point.side.port_name())
             }

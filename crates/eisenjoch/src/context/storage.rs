@@ -26,17 +26,12 @@ impl<T> TileSlotMap<T> {
         let start = *self.offsets.get(tile)?;
         let end = *self.offsets.get(tile + 1)?;
         let idx = start.checked_add(slot)?;
-        if idx < end {
-            Some(idx)
-        } else {
-            None
-        }
+        (idx < end).then_some(idx)
     }
 
     #[inline]
     pub(crate) fn get(&self, tile: usize, slot: usize) -> Option<&T> {
-        let idx = self.index_of(tile, slot)?;
-        self.data.get(idx)
+        self.data.get(self.index_of(tile, slot)?)
     }
 
     #[inline]

@@ -176,7 +176,7 @@ fn reopened(strength: PlaceStrength) -> PlaceStrength {
 }
 
 fn cell_name(ctx: &Context, cell: CellId) -> String {
-    ctx.name_of(ctx.design.cell(cell).name).to_owned()
+    ctx.cell(cell).name().to_owned()
 }
 
 fn net_name(ctx: &Context, net: NetId) -> String {

@@ -179,7 +179,7 @@ fn place_fixture_opt_trans(
     // bel; everything else is unbound.
     let mut ctx = load_placed_context();
     // The fixture is packed with real IO buffers; port pseudo-cells would double-book IO sites.
-    remove_nextpnr_iobs(&mut ctx).unwrap();
+    remove_nextpnr_iobs(&mut ctx);
     ctx.populate_bel_buckets();
     let bound: Vec<_> = ctx
         .design
