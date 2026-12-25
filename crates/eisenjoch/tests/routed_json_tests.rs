@@ -405,7 +405,7 @@ fn clock_periods(ctx: &Context) -> String {
 }
 
 fn user_sdc(ctx: &mut Context) {
-    ctx.design.sdc = "set_false_path -from [get_cells a] -to [get_cells b]\n".to_owned();
+    ctx.design.sdc = "set_false_path -from [get_cells a] -to [get_cells b]\n".into();
 }
 
 fn sdc(ctx: &Context) -> String {

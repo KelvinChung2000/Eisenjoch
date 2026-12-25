@@ -144,10 +144,6 @@ pub fn run(
     live: Option<Arc<Live>>,
     log: &mut dyn FnMut(&str),
 ) -> Result<FlowSummary, FlowError> {
-    let cancelled = || match live.as_ref().is_some_and(|live| live.is_cancelled()) {
-        true => Err(Cancelled),
-        false => Ok(()),
-    };
     let chipdb = ChipDb::load(&options.chipdb).map_err(|error| FlowError::Chipdb {
         path: options.chipdb.clone(),
         message: error.to_string(),
@@ -159,8 +155,8 @@ pub fn run(
     if let Some(path) = &options.clock_skew {
         ctx.set_clock_skew(ClockSkewTable::load(path)?)?;
     }
-    if let Some(live) = &live {
-        ctx.attach_live(Arc::clone(live));
+    if let Some(live) = live {
+        ctx.attach_live(live);
     }
     let netlist_error = |message: String| FlowError::Netlist {
         path: options.netlist.clone(),
@@ -170,7 +166,7 @@ pub fn run(
         .map_err(|error| netlist_error(error.to_string()))?;
     ctx.design = crate::frontend::parse_json(&text, &ctx.id_pool)
         .map_err(|error| netlist_error(format!("{error:#}")))?;
-    cancelled()?;
+    ctx.live_cancelled()?;
 
     if let Some(path) = &options.pcf {
         for applied in apply_pcf(&mut ctx, path)? {
@@ -197,7 +193,7 @@ pub fn run(
             clocks.join(", ")
         }
     ));
-    cancelled()?;
+    ctx.live_cancelled()?;
 
     log("Placing with HeAP");
     place(&mut ctx, options)?;
@@ -211,7 +207,7 @@ pub fn run(
     fixup_lut_pairs(&mut ctx);
     let nets = collect_routable_nets(&ctx);
     route(&mut ctx, options, &nets)?;
-    cancelled()?;
+    ctx.live_cancelled()?;
 
     let report = routed_timing(&ctx)?;
     let timing = report.to_string();

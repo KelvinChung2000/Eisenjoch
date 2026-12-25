@@ -234,28 +234,29 @@ fn congestion_skips_the_edges_that_lead_off_the_grid() {
     assert_eq!(report.v_congestion, [[1.0, 1.0], [0.0, 0.0]]);
 }
 
+/// Tiles as `(placed, capacity)` in rows of `width`.
 #[rstest]
-#[case::empty(&[0; 16], &[2; 16], (4, 4), 2, 0.0, 0.0, (0, 0), 0)]
-#[case::fully_packed(&[2; 16], &[2; 16], (4, 4), 2, 1.0, 1.0, (0, 0), 16)]
+#[case::empty(&[(0, 2); 16], 4, 2, (0.0, 0.0), (0, 0), 0)]
+#[case::fully_packed(&[(2, 2); 16], 4, 2, (1.0, 1.0), (0, 0), 16)]
 #[case::single_hotspot(
-    &[4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[4; 16], (4, 4), 1, 1.0, 0.0625, (0, 0), 1
+    &[(4, 4), (0, 4), (0, 4), (0, 4)], 2, 1, (1.0, 0.25), (0, 0), 1
 )]
-#[case::window_larger_than_grid(&[1; 4], &[2; 4], (2, 2), 10, 0.5, 0.5, (0, 0), 0)]
+#[case::window_larger_than_grid(&[(1, 2); 4], 2, 10, (0.5, 0.5), (0, 0), 0)]
 #[case::window_steps_by_half(
-    &[0, 0, 0, 0, 2, 2], &[2; 6], (6, 1), 2, 1.0, 2.5 / 6.0, (4, 0), 2
+    &[(0, 2), (0, 2), (0, 2), (0, 2), (2, 2), (2, 2)], 6, 2, (1.0, 2.5 / 6.0), (4, 0), 2
 )]
-#[case::no_capacity(&[0; 4], &[0; 4], (2, 2), 1, 0.0, 0.0, (0, 0), 0)]
+#[case::no_capacity(&[(0, 0); 4], 2, 1, (0.0, 0.0), (0, 0), 0)]
 fn sliding_window_density(
-    #[case] placed: &[u32],
-    #[case] capacity: &[u32],
-    #[case] (width, height): (i32, i32),
+    #[case] tiles: &[(u32, u32)],
+    #[case] width: i32,
     #[case] window: i32,
-    #[case] max: f64,
-    #[case] average: f64,
+    #[case] (max, average): (f64, f64),
     #[case] hotspot: (i32, i32),
     #[case] hot_regions: usize,
 ) {
-    let report = compute_sliding_window_density(placed, capacity, width, height, window);
+    let (placed, capacity): (Vec<u32>, Vec<u32>) = tiles.iter().copied().unzip();
+    let height = tiles.len() as i32 / width;
+    let report = compute_sliding_window_density(&placed, &capacity, width, height, window);
     assert_eq!(report.max_density, max);
     assert_eq!(report.avg_density, average);
     assert_eq!(report.hotspot, hotspot);

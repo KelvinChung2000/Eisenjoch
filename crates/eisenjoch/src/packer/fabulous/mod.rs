@@ -403,25 +403,22 @@ fn merge_flop(
             (Some(lut_request), Some(flop_request)) => lut_request.bel == flop_request.bel,
             _ => true,
         });
-    let lc = match absorbing_lut {
-        Some(lut) => {
-            disconnect_port(ctx, lut, o);
-            disconnect_port(ctx, flop, d);
-            let d_name = ctx.design.net(d_net).name;
-            ctx.design.remove_net(d_name);
-            lut
-        }
-        None => {
-            let lc_name = ctx.id(&format!("{}$lc", ctx.name_of(flop_name)));
-            let lc_type = ctx.id(LC_TYPE);
-            let lc = ctx.design.add_cell(lc_name, lc_type);
-            let init = ctx.id("INIT");
-            ctx.design
-                .cell_edit(lc)
-                .set_param(init, Property::bit_vector(PASS_THROUGH_I0_INIT));
-            move_port(ctx, flop, d, lc, i0, PortType::In);
-            lc
-        }
+    let lc = if let Some(lut) = absorbing_lut {
+        disconnect_port(ctx, lut, o);
+        disconnect_port(ctx, flop, d);
+        let d_name = ctx.design.net(d_net).name;
+        ctx.design.remove_net(d_name);
+        lut
+    } else {
+        let lc_name = ctx.id(&format!("{}$lc", ctx.name_of(flop_name)));
+        let lc_type = ctx.id(LC_TYPE);
+        let lc = ctx.design.add_cell(lc_name, lc_type);
+        let init = ctx.id("INIT");
+        ctx.design
+            .cell_edit(lc)
+            .set_param(init, Property::bit_vector(PASS_THROUGH_I0_INIT));
+        move_port(ctx, flop, d, lc, i0, PortType::In);
+        lc
     };
     if let Some(request) = flop_request {
         requests.entry(lc).or_insert(request);

@@ -96,11 +96,9 @@ pub(super) fn fingerprint(ctx: &Context) -> DesignFingerprint {
         .design
         .iter_alive_nets()
         .map(|(_, net)| {
-            let (driver_cell, driver_port) = net
-                .driver()
-                .filter(|pin| pin.is_valid())
-                .map(|pin| (ctx.cell(pin.cell).name(), ctx.name_of(pin.port)))
-                .unwrap_or_default();
+            let driver = net.driver().filter(|pin| pin.is_valid());
+            let (driver_cell, driver_port) =
+                driver.map_or_default(|pin| (ctx.cell(pin.cell).name(), ctx.name_of(pin.port)));
             NetSig {
                 name: ctx.name_of(net.name).to_owned(),
                 driver_cell: driver_cell.to_owned(),

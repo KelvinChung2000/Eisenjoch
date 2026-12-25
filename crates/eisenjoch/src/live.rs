@@ -118,16 +118,16 @@ impl Live {
         self.captured.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn capture(&self, ctx: &Context, progress: &LiveProgress<'_>) -> Result<(), RoutedJsonError> {
+    fn capture(&self, ctx: &Context, progress: LiveProgress<'_>) -> Result<(), RoutedJsonError> {
         self.wanted.store(false, Ordering::Release);
         let netlist = match self.lock().netlist {
             Some(_) => None,
             None => Some(Arc::new(routed_json(ctx)?)),
         };
-        let mut frame = frame(ctx, progress);
+        let frame = frame(ctx, progress);
         let mut captured = self.lock();
-        frame.version = captured.frame.as_ref().map_or(0, |last| last.version) + 1;
-        captured.frame = Some(Arc::new(frame));
+        let version = captured.frame.as_ref().map_or(0, |last| last.version) + 1;
+        captured.frame = Some(Arc::new(LiveFrame { version, ..frame }));
         if netlist.is_some() {
             captured.netlist = netlist;
         }
@@ -166,20 +166,26 @@ impl Context {
     /// Capture the state whether or not a viewer asked, as at the end of a phase.
     pub fn publish_live(&self, progress: LiveProgress<'_>) {
         if let Some(live) = &self.live {
-            if let Err(error) = live.capture(self, &progress) {
+            if let Err(error) = live.capture(self, progress) {
                 log::warn!("Live state not captured: {error}");
             }
         }
     }
 }
 
-fn frame(ctx: &Context, progress: &LiveProgress<'_>) -> LiveFrame {
+fn frame(ctx: &Context, progress: LiveProgress<'_>) -> LiveFrame {
+    let LiveProgress {
+        phase,
+        iteration,
+        overused,
+        routing: source,
+    } = progress;
     let cells = ctx
         .design
         .iter_alive_cells()
         .filter_map(|(_, cell)| Some((ctx.name_of(cell.name).to_owned(), bel_name(ctx, cell.bel?))))
         .collect();
-    let nets = match progress.routing {
+    let nets = match source {
         LiveRouting::Bound => ctx
             .design
             .iter_alive_nets()
@@ -206,9 +212,9 @@ fn frame(ctx: &Context, progress: &LiveProgress<'_>) -> LiveFrame {
     };
     LiveFrame {
         version: 0,
-        phase: progress.phase.to_owned(),
-        iteration: progress.iteration,
-        overused: progress.overused,
+        phase: phase.to_owned(),
+        iteration,
+        overused,
         cells,
         nets,
     }

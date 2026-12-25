@@ -88,18 +88,15 @@ fn apply_packing_rule(ctx: &mut Context, base: CellId, new: CellId, rule: &Packi
     if ctx.design.cell(new).cluster.is_some() {
         return false;
     }
-    let root = match ctx.design.cell(base).cluster {
-        Some(root) => {
-            if cluster_has_conflicting_child(ctx, root, rule, new) {
-                return false;
-            }
-            root
+    let root = if let Some(root) = ctx.design.cell(base).cluster {
+        if cluster_has_conflicting_child(ctx, root, rule, new) {
+            return false;
         }
-        None => {
-            let z = if rule.is_absolute { rule.base_z } else { 0 };
-            start_cluster(ctx, base, z, rule.is_absolute);
-            base
-        }
+        root
+    } else {
+        let z = if rule.is_absolute { rule.base_z } else { 0 };
+        start_cluster(ctx, base, z, rule.is_absolute);
+        base
     };
     let offset = ClusterOffset {
         x: rule.rel_x,
@@ -161,14 +158,13 @@ fn modulo_sharing(
     if contexts <= 1 {
         return Ok(None);
     }
-    let min_ii = match options.min_ii {
-        Some(min_ii) => min_ii,
-        None => {
-            let real_bels = NonZeroU32::new(extra.real_bel_count as u32)
-                .ok_or(ContextLayoutError::NoRealBels { contexts })?;
-            let cells = ctx.design.iter_alive_cells().count() as u32;
-            NonZeroU32::new(cells.div_ceil(real_bels.get())).unwrap_or(NonZeroU32::MIN)
-        }
+    let min_ii = if let Some(min_ii) = options.min_ii {
+        min_ii
+    } else {
+        let real_bels = NonZeroU32::new(extra.real_bel_count as u32)
+            .ok_or(ContextLayoutError::NoRealBels { contexts })?;
+        let cells = ctx.design.iter_alive_cells().count() as u32;
+        NonZeroU32::new(cells.div_ceil(real_bels.get())).unwrap_or(NonZeroU32::MIN)
     };
     log::debug!("Sharing BELs across {contexts} contexts at minII {min_ii}");
     Ok(Some(ModuloSharing::new(ctx, contexts, min_ii)?))

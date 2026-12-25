@@ -24,7 +24,7 @@ fn wanted(cell: usize) -> usize {
 
 fn place(threads: usize, rounds: usize) -> (Vec<Option<usize>>, usize) {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
-    pool.unwrap().install(|| {
+    pool.expect("the thread pool starts").install(|| {
         let mut sites = Sites {
             owner: vec![None; CELLS],
         };

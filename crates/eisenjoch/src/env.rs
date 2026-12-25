@@ -27,6 +27,10 @@ where
 /// Read `name`, or `None` when it is unset. A value that does not parse is a
 /// configuration error and panics, so a mistyped knob cannot pass as a run
 /// with the knob at its default.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this is the one reader of the environment"
+)]
 pub fn var<T>(name: &str) -> Option<T>
 where
     T: FromStr,
@@ -36,7 +40,8 @@ where
         Ok(raw) => Some(parse_var(name, &raw)),
         Err(VarError::NotPresent) => None,
         Err(VarError::NotUnicode(raw)) => panic!(
-            "{name} holds bytes that are not UTF-8 ({raw:?}). Give it a {} value.",
+            "{name} holds bytes that are not UTF-8 ({}). Give it a {} value.",
+            raw.display(),
             std::any::type_name::<T>()
         ),
     }
@@ -107,15 +112,14 @@ mod tests {
 
     #[test]
     fn parse_var_panics_naming_the_variable_and_the_value() {
-        let cases = [
+        for (raw, expected) in [
             ("", "is set but empty"),
             ("12.5", "EISENJOCH_OT_MAX_ITERS=\"12.5\" is not a usize"),
             ("twenty", "EISENJOCH_OT_MAX_ITERS=\"twenty\" is not a usize"),
             (" 20", "EISENJOCH_OT_MAX_ITERS=\" 20\" is not a usize"),
             ("20 ", "EISENJOCH_OT_MAX_ITERS=\"20 \" is not a usize"),
             ("-1", "EISENJOCH_OT_MAX_ITERS=\"-1\" is not a usize"),
-        ];
-        for (raw, expected) in cases {
+        ] {
             let message = panic_message::<usize>("EISENJOCH_OT_MAX_ITERS", raw);
             assert!(
                 message.contains(expected),
