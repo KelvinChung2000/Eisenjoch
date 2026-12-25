@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::fmt::Write;
+
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, Cluster, Rect};
@@ -129,17 +131,18 @@ fn snapshot(ctx: &Context) -> String {
         })
         .collect();
     rows.sort();
-    rows.into_iter()
-        .map(|(c, b)| format!("{c} {b}\n"))
-        .collect()
+    rows.iter().fold(String::new(), |mut text, (cell, bel)| {
+        writeln!(text, "{cell} {bel}").expect("writing to a string");
+        text
+    })
 }
 
 /// A flow that fails still leaves cells where it put them, and that state
 /// depends on the indexes as much as a success does.
 fn record<E: std::fmt::Display>(out: &mut String, label: &str, ctx: &Context, r: Result<(), E>) {
-    out.push_str(&format!("# {label}\n"));
+    writeln!(out, "# {label}").expect("writing to a string");
     if let Err(e) = r {
-        out.push_str(&format!("error: {e}\n"));
+        writeln!(out, "error: {e}").expect("writing to a string");
     }
     out.push_str(&snapshot(ctx));
 }
@@ -289,7 +292,7 @@ fn placements_match_the_golden_maps() {
     assert_eq!(got, run_all(), "a flow is not deterministic run to run");
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
-    if std::env::var("EISENJOCH_BLESS_PLACEMENT").as_deref() == Ok("1") {
+    if eisenjoch::env::flag("EISENJOCH_BLESS_PLACEMENT") {
         std::fs::write(&path, &got).expect("write golden");
         return;
     }
