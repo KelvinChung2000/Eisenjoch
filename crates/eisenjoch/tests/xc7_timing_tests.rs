@@ -111,7 +111,7 @@ fn stereovision3(period_ps: DelayT) -> Context {
     let json = std::fs::read_to_string(repo_file("benchmark/output/stereovision3.json"))
         .expect("read stereovision3");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse stereovision3");
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
     for clock in ["tm3_clk_v0", "tm3_clk_v2"] {
         let net = ctx
             .design

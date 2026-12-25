@@ -24,11 +24,6 @@ impl Context {
         &self.chipdb
     }
 
-    /// Split borrow: returns mutable design + immutable chipdb + immutable id pool.
-    pub fn packer_parts(&mut self) -> (&mut Design, &ChipDb, &IdStringPool) {
-        (&mut self.design, &self.chipdb, &self.id_pool)
-    }
-
     #[inline]
     pub fn rng(&self) -> &super::DeterministicRng {
         &self.rng

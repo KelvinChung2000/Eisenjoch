@@ -66,7 +66,7 @@ fn main() {
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(&design).expect("read design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
 
     let t_place = Instant::now();
     match arm.as_str() {

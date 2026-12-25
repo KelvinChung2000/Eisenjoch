@@ -11,7 +11,6 @@ pub mod output;
 pub mod packer;
 pub mod pcf;
 pub mod placer;
-pub mod plugin;
 pub mod router;
 pub mod solver;
 pub mod speculation;

@@ -333,7 +333,7 @@ pub(crate) fn xc7a50t() -> Context {
     )
     .expect("load XC7A50T_CHIPDB");
     let mut ctx = Context::new(chipdb);
-    eisenjoch::packer::pack(&mut ctx, None).expect("pack the empty design");
+    eisenjoch::packer::pack_default(&mut ctx).expect("pack the empty design");
     ctx
 }
 

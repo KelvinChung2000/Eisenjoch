@@ -1,6 +1,6 @@
-//! Packs Yosys cells into BEL-ready cells. [`pack`] runs a plugin when given
-//! one, else the chipdb-driven packer: constants and IO first, then chipdb
-//! packing rules checked against shared wires and site capacity.
+//! Packs Yosys cells into BEL-ready cells. The packer reads the
+//! chipdb: constants and IO first, then chipdb packing rules checked against
+//! shared wires and site capacity.
 
 pub mod cgra;
 pub mod extractor;
@@ -12,12 +12,11 @@ pub mod rules;
 pub mod tagger;
 pub mod validator;
 
-pub use pipeline::{pack, pack_default, pack_default_with};
+pub use pipeline::{pack_default, pack_default_with};
 
 use std::num::NonZeroU32;
 
 use crate::context::ContextLayoutError;
-use crate::plugin::PluginError;
 
 /// Choices the built-in packer takes from the flow.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -34,9 +33,6 @@ pub enum PackerError {
 
     #[error("Unsupported cell type: {0}")]
     UnsupportedCellType(String),
-
-    #[error("{0}")]
-    Plugin(#[from] PluginError),
 
     /// A cell bound or pinned to a BEL that cannot hold it after packing.
     #[error("Cell {cell} cannot take BEL {bel}: {fault}")]

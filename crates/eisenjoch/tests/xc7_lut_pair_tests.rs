@@ -96,7 +96,7 @@ fn every_bound_bel_stays_valid_through_the_fixup(#[case] tile_type: &str) {
             add_lut(&mut ctx, &format!("five{eighth}"), &pick(five)),
         ));
     }
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
     let tile = (0..ctx.chipdb().num_tiles())
         .find(|&tile| ctx.chipdb().tile_type_name(tile) == tile_type)
         .unwrap_or_else(|| panic!("the xc7a200t has no {tile_type} tile"));

@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     );
     let mut ctx = Context::new(ChipDb::load(Path::new(&args[0]))?);
     ctx.design = parse_json(&std::fs::read_to_string(&args[1])?, &ctx.id_pool)?;
-    packer::pack(&mut ctx, None)?;
+    packer::pack_default(&mut ctx)?;
     let cp = Checkpoint::load_from_file(Path::new(&args[2]))?;
     let report = restore(&mut ctx, &cp)?;
     ensure!(

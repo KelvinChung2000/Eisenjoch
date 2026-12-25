@@ -91,7 +91,7 @@ fn placed_blinky() -> Context {
     )
     .expect("the demo netlist exists");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("the demo netlist parses");
-    eisenjoch::packer::pack(&mut ctx, None).expect("the demo packs");
+    eisenjoch::packer::pack_default(&mut ctx).expect("the demo packs");
     let clock_pad = ctx
         .design
         .cell_by_name(ctx.id("$io$clk"))

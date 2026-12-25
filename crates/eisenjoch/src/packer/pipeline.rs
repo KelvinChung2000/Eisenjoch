@@ -7,23 +7,10 @@ use crate::context::{
     SiteRouter, XILINX_UARCH,
 };
 use crate::netlist::{CellId, Cluster};
-use crate::plugin::{PackerPlugin, PluginContext};
 
 use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
 use super::{cgra, fabulous, passes, PackOptions, PackerError};
-
-/// Pack with `plugin` when given, else with [`pack_default`].
-pub fn pack(ctx: &mut Context, plugin: Option<&mut dyn PackerPlugin>) -> Result<(), PackerError> {
-    if let Some(plugin) = plugin {
-        let (design, chipdb, id_pool) = ctx.packer_parts();
-        let mut plugin_ctx = PluginContext::new(design, chipdb, id_pool);
-        plugin.pack(&mut plugin_ctx).map_err(PackerError::Plugin)?;
-    } else {
-        pack_default(ctx)?;
-    }
-    Ok(())
-}
 
 /// [`pack_default_with`] under the default [`PackOptions`].
 pub fn pack_default(ctx: &mut Context) -> Result<(), PackerError> {

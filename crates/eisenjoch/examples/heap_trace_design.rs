@@ -112,7 +112,7 @@ fn main() {
     let mut ctx = Context::new(db);
     let json = std::fs::read_to_string(&design).expect("read design");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse design");
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
     eprintln!("load+pack: {:.1}s", t_load.elapsed().as_secs_f64());
 
     let mut cfg = PlacerHeapCfg {
