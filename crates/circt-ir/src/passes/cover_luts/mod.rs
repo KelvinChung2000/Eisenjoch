@@ -5,39 +5,42 @@ use std::sync::Arc;
 
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::target::TargetCosts;
+use crate::technology::Technology;
 use crate::timing::Boundaries;
 use crate::view::HwModule;
 use reader::Logic;
 
-/// Covers the logic of a module with the LUTs of the target, each a `comb.truth_table`. Other
+/// Covers the logic of a module with the LUTs of the technology, each a `comb.truth_table`. Other
 /// ops stay as they are, and their operands and results bound the logic.
 #[derive(Clone)]
 pub(super) struct CoverLuts {
     costs: Arc<dyn TargetCosts>,
+    technology: Arc<Technology>,
 }
 
 impl Pass for CoverLuts {
     type Unit<'m> = HwModule<'m>;
 
     const NAME: &'static str = "cover-luts";
-    const SUMMARY: &'static str = "Cover logic with the LUTs of the target";
+    const SUMMARY: &'static str = "Cover logic with the LUTs of the technology";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
             costs: setup.costs(),
+            technology: setup.technology()?,
         })
     }
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
-        let library = self.costs.luts();
+        let library = self.technology.luts();
         let boundaries = Boundaries::of(&*self.costs, module);
         let logic = Logic::read(
             module,
             &boundaries,
-            self.costs.narrow_arithmetic(),
-            &library,
+            self.technology.narrow_arithmetic,
+            library,
         )?;
-        let cover = logic.network.mapped(&library);
+        let cover = logic.network.mapped(library);
         writer::write(module, &logic, &cover);
         Ok(())
     }

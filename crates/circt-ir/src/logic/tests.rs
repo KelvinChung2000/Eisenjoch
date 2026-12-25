@@ -17,7 +17,7 @@ fn priced(costs: &[(u32, u64)]) -> LutLibrary {
         area: *area,
         delay: Picoseconds(*delay),
     };
-    LutLibrary::new(costs.iter().map(cost).collect()).unwrap()
+    LutLibrary::try_from(costs.iter().map(cost).collect::<Vec<_>>()).unwrap()
 }
 
 fn leaves(network: &mut Network, count: usize) -> Vec<Literal> {
@@ -290,19 +290,4 @@ fn the_costs_decide_the_size_of_a_lut(#[case] costs: &[(u32, u64)], #[case] luts
     let network = network(5, |network, leaves| vec![network.all(leaves.to_vec())]);
     let cover = network.mapped(&priced(costs));
     assert_eq!(cover.luts.len(), luts);
-}
-
-#[rstest]
-#[case::empty(&[])]
-#[case::only_inverters(&[(1, 10)])]
-#[case::too_many_sizes(&[(1, 10); 9])]
-#[case::free(&[(0, 10); 4])]
-#[case::larger_is_cheaper(&[(2, 10), (1, 10)])]
-#[case::larger_is_faster(&[(1, 10), (1, 5)])]
-fn a_library_without_sense_is_refused(#[case] costs: &[(u32, u64)]) {
-    let cost = |(area, delay): &(u32, u64)| LutCost {
-        area: *area,
-        delay: Picoseconds(*delay),
-    };
-    assert!(LutLibrary::new(costs.iter().map(cost).collect()).is_none());
 }

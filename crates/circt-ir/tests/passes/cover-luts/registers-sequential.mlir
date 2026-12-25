@@ -1,4 +1,4 @@
-// RUN: opt --passes=hw.module(hw-aggregate-to-comb,convert-comb-to-synth{additional-legal-ops=comb.add,comb.sub,comb.mul,comb.icmp}),cover-luts %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=hw.module(hw-aggregate-to-comb,convert-comb-to-synth{additional-legal-ops=comb.add,comb.sub,comb.mul,comb.icmp}),cover-luts %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @closed_path(
 // CHECK:      [[BIT:%.+]] = comb.extract %r from 0 : (i2) -> i1

@@ -39,8 +39,8 @@ pub use passes::{DEFAULT_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
 pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{
-    Capacity, Cost, Delay, Delays, Dsps, Extent, LutCost, LutLibrary, NarrowArithmetic,
-    OperandLimit, Picoseconds, Resources, Sites, TargetCosts,
+    Capacity, Cost, Delay, Delays, Dsps, Extent, LutCost, LutLibrary, LutLibraryError,
+    NarrowArithmetic, OperandLimit, Picoseconds, Resources, Sites, TargetCosts,
 };
 pub use technology::{Technology, TechnologyError};
 pub use view::{

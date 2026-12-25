@@ -120,24 +120,29 @@ no change in Rust. The manifest has these entries:
 | Entry | Content |
 | --- | --- |
 | `cells` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
-| `lut_inputs` | The number of inputs of the largest LUT. |
+| `luts` | The `area` and the `delay` in ps of a LUT with 1 input, 2 inputs and so on, up to 8. The delay includes the net in front of the LUT. |
+| `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
 | `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
-The passes `legalize-registers`, `map-truth-tables`, `techmap{map=<name>}`,
-`insert-pads` and `insert-clock-buffers` read it. This maps a design without
-memories to 7-series cells and writes the JSON netlist of Yosys:
+The passes `legalize-registers`, `cover-luts`, `map-truth-tables`,
+`techmap{map=<name>}`, `insert-pads` and `insert-clock-buffers` read it. This
+maps a design without memories to 7-series cells and writes the JSON netlist of
+Yosys:
 
 ```sh
-luts="convert-comb-to-synth,synth-lower-variadic,synth-lower-word-to-bits"
-luts="hw.module($luts,cse,synth-generic-lut-mapper{max-lut-size=6})"
+luts="hw.module(hw-aggregate-to-comb,convert-comb-to-synth),cse,canonicalize,cover-luts"
 passes="canonicalize,cse,legalize-registers,techmap{map=registers},canonicalize,$luts"
 passes="$passes,map-truth-tables,techmap{map=luts},insert-pads,insert-clock-buffers"
 cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
   --technology=crates/circt-ir/technologies/xc7 "--passes=$passes,canonicalize" \
   --output=json sha1 benchmark/verilog/sha.v > sha.json
 ```
+
+`cover-luts` writes one truth table for each LUT and leaves a wider sum or
+comparison as it is. The delays of `fabulous` are placeholders with the 7-series
+value, so use them to compare depths and not to predict a clock frequency.
 
 ## Place and route a FABulous project
 

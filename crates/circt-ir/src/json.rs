@@ -130,7 +130,7 @@ fn remedy_of_op(kind: &OpKind<'_>) -> Remedy {
         | OpKind::StructExplode
         | OpKind::UnionCreate { .. }
         | OpKind::UnionExtract { .. } => Remedy::Pass("hw.module(hw-aggregate-to-comb)"),
-        _ => Remedy::Pass("hw.module(convert-comb-to-synth,synth-generic-lut-mapper)"),
+        _ => Remedy::Pass("hw.module(convert-comb-to-synth),cover-luts"),
     }
 }
 

@@ -2,6 +2,8 @@ use std::iter::Sum;
 use std::num::NonZeroU64;
 use std::ops::{Add, Mul};
 
+use serde::Deserialize;
+
 /// LUT positions of slices. A carry chain needs one site per bit, even where the
 /// LUT function already exists elsewhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -11,7 +13,7 @@ pub struct Sites(pub u64);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Dsps(pub u64);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub struct Picoseconds(pub u64);
 
 macro_rules! quantity {
@@ -225,13 +227,45 @@ pub struct Delays {
 
 /// The LUTs that one output can use, by the number of inputs. The largest of them
 /// can stand for several physical LUTs that a later step joins.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Vec<LutCost>")]
 pub struct LutLibrary {
     costs: Vec<LutCost>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LutLibraryError {
+    #[error("A technology has LUTs of {0} sizes. Give the costs for 1 input, 2 inputs and so on, up to between 2 and {max} inputs.", max = LutLibrary::MAX_INPUTS)]
+    Sizes(usize),
+    #[error("The LUT with {0} inputs has no area. Give it at least 1.")]
+    NoArea(usize),
+    #[error("The LUT with {0} inputs is smaller or faster than the one with an input less. Give it at least the same area and delay.")]
+    NotMonotonic(usize),
+}
+
+impl TryFrom<Vec<LutCost>> for LutLibrary {
+    type Error = LutLibraryError;
+
+    /// Takes the costs for 1 input, 2 inputs and so on.
+    fn try_from(costs: Vec<LutCost>) -> Result<Self, LutLibraryError> {
+        if !(2..=Self::MAX_INPUTS).contains(&costs.len()) {
+            return Err(LutLibraryError::Sizes(costs.len()));
+        }
+        if costs[0].area == 0 {
+            return Err(LutLibraryError::NoArea(1));
+        }
+        let shrinks =
+            |pair: &[LutCost]| pair[1].area < pair[0].area || pair[1].delay < pair[0].delay;
+        match costs.windows(2).position(shrinks) {
+            Some(index) => Err(LutLibraryError::NotMonotonic(index + 2)),
+            None => Ok(Self { costs }),
+        }
+    }
+}
+
 /// What a LUT of one size costs, with the net in front of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LutCost {
     pub area: u32,
     pub delay: Picoseconds,
@@ -239,18 +273,6 @@ pub struct LutCost {
 
 impl LutLibrary {
     pub const MAX_INPUTS: usize = 8;
-
-    /// Takes the costs for 1 input, 2 inputs and so on. Returns `None` unless they
-    /// are for 2 to [`MAX_INPUTS`](Self::MAX_INPUTS) sizes, each at least as large
-    /// and slow as the one before.
-    pub fn new(costs: Vec<LutCost>) -> Option<Self> {
-        let is_monotonic = costs
-            .windows(2)
-            .all(|pair| pair[0].area <= pair[1].area && pair[0].delay <= pair[1].delay);
-        let has_area = costs.first().is_some_and(|smallest| smallest.area > 0);
-        ((2..=Self::MAX_INPUTS).contains(&costs.len()) && is_monotonic && has_area)
-            .then_some(Self { costs })
-    }
 
     /// The number of inputs of the largest LUT.
     pub fn max_inputs(&self) -> usize {
@@ -267,13 +289,15 @@ impl LutLibrary {
 }
 
 /// The widest operands for which LUTs cost less than a carry chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NarrowArithmetic {
     pub sum: OperandLimit,
     pub comparison: OperandLimit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OperandLimit {
     pub variables: u32,
     /// Where one operand is a constant.
@@ -372,8 +396,4 @@ pub trait TargetCosts: Send + Sync {
     fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Cost>;
 
     fn delays(&self) -> Delays;
-
-    fn luts(&self) -> LutLibrary;
-
-    fn narrow_arithmetic(&self) -> NarrowArithmetic;
 }

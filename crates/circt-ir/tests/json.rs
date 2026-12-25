@@ -127,7 +127,7 @@ fn initial_value_that_no_cell_takes_stays_on_the_net() {
     "canonicalize",
     "%r = comb.and %d, %e : i1",
     "comb.and",
-    "synth-generic-lut-mapper"
+    "`hw.module(convert-comb-to-synth),cover-luts`"
 )]
 #[case::unknown_generic_cell(
     "canonicalize",

@@ -1,0 +1,19 @@
+cells = "../../../technologies/xc7/cells.v"
+luts = [
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 2, delay = 697 },
+  { area = 4, delay = 801 },
+]
+
+[narrow_arithmetic]
+sum = { variables = 3, with_constant = 6 }
+comparison = { variables = 8, with_constant = 64 }
+
+[maps.luts]
+files = ["../../../technologies/xc7/lut_map.v"]
+macros = { LUT_WIDTH = "6" }

@@ -1,5 +1,14 @@
 cells = "cells.v"
-lut_inputs = 4
+luts = [
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+  { area = 1, delay = 480 },
+]
+
+[narrow_arithmetic]
+sum = { variables = 3, with_constant = 6 }
+comparison = { variables = 8, with_constant = 64 }
 
 [maps.arithmetic]
 files = ["arith_map.v"]

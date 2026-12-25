@@ -69,9 +69,10 @@ fn combinational_pass_output_is_equivalent(
 ) {
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
     let text = fs::read_to_string(&case).unwrap();
-    let context = Context::new(circt(), xc7a100t());
+    let (technology, pipeline) = command(&text);
+    let context = context(technology);
     let mut module = context.parse(&text).unwrap();
-    module.run_passes(command(&text).1).unwrap();
+    module.run_passes(pipeline).unwrap();
     let mut result = tempfile::NamedTempFile::new().unwrap();
     result.write_all(module.to_text().as_bytes()).unwrap();
 
@@ -311,7 +312,7 @@ fn only_a_loop_without_a_register_is_an_error(#[case] operation: &str, #[case] f
            hw.output %0 : i1
          }}"
     );
-    let context = context(None);
+    let context = context(Some("technologies/xc7"));
     let mut module = context.parse(&design).unwrap();
     let error = module.run_passes("cover-luts").err();
     let is_loop = |error: circt_ir::Error| error.to_string().contains("closes on itself");

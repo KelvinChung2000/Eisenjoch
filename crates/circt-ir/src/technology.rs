@@ -9,6 +9,7 @@ use serde::Deserialize;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 
 use crate::register_type::RegisterType;
+use crate::target::{LutLibrary, NarrowArithmetic};
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
@@ -51,7 +52,8 @@ pub enum TechnologyError {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     cells: PathBuf,
-    lut_inputs: u32,
+    luts: LutLibrary,
+    narrow_arithmetic: NarrowArithmetic,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
     #[serde(default)]
@@ -109,7 +111,8 @@ pub struct Technology {
     pub(crate) registers: Vec<LegalRegister>,
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
-    lut_inputs: u32,
+    pub(crate) narrow_arithmetic: NarrowArithmetic,
+    luts: LutLibrary,
 }
 
 impl Technology {
@@ -143,14 +146,14 @@ impl Technology {
             registers: legal_registers(&manifest.registers)?,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
-            lut_inputs: manifest.lut_inputs,
+            narrow_arithmetic: manifest.narrow_arithmetic,
+            luts: manifest.luts,
             cells,
         })
     }
 
-    /// The number of inputs of the largest lookup table.
-    pub fn lut_inputs(&self) -> u32 {
-        self.lut_inputs
+    pub fn luts(&self) -> &LutLibrary {
+        &self.luts
     }
 
     /// Whether the cell file gives an attribute to a port. A cell that the file does
