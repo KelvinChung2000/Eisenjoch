@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+use std::ops::Range;
+
+use rustc_hash::FxHashMap;
 
 /// The number of inputs that a function can have.
 pub(super) const INPUTS: usize = 6;
@@ -16,7 +18,7 @@ const VALUES: [u64; INPUTS] = [
 ];
 
 /// A function as its table. The inputs are the bits of the index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Function(u64);
 
 impl Function {
@@ -137,26 +139,111 @@ impl Recipe {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Join {
+    And,
+    Or,
+    Xor,
+}
+
+/// What a gate of a plan reads: a place of the plan or its complement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Side {
+    pub(super) place: usize,
+    pub(super) inverted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) join: Join,
+    pub(super) sides: [Side; 2],
+}
+
+/// The gates of a function. The inputs take the first places, then comes zero and then
+/// each step after those that it reads.
+#[derive(Debug)]
+pub(super) struct Plan {
+    pub(super) steps: Vec<Step>,
+    /// The place of the function.
+    pub(super) output: usize,
+}
+
+/// The index of a plan in its cookbook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PlanId(usize);
+
 /// Gates for functions, with few gates in each tree. It keeps what it found.
 #[derive(Default)]
 pub(super) struct Cookbook {
-    best: HashMap<Function, (Recipe, u32)>,
+    best: FxHashMap<Function, (Recipe, u32)>,
+    plans: Vec<Plan>,
+    choices: FxHashMap<Function, Range<usize>>,
 }
 
 impl Cookbook {
-    pub(super) fn best(&mut self, function: Function) -> Recipe {
-        self.solve(function).0
+    pub(super) fn plan(&self, id: PlanId) -> &Plan {
+        &self.plans[id.0]
     }
 
-    /// The last steps to try, the one with the smallest tree first.
-    pub(super) fn choices(&mut self, function: Function) -> Vec<Recipe> {
-        let best = self.best(function);
-        let mut choices = vec![best];
+    /// The plans to try for a function that gives zero for zeros. They differ in the last
+    /// step, and the one with the smallest tree comes first.
+    pub(super) fn choices(&mut self, function: Function) -> impl Iterator<Item = PlanId> {
+        let known = self.choices.get(&function).cloned();
+        let choices = known.unwrap_or_else(|| self.add_choices(function));
+        choices.map(PlanId)
+    }
+
+    fn add_choices(&mut self, function: Function) -> Range<usize> {
+        let first = self.plans.len();
+        let (best, _) = self.solve(function);
+        self.add_plan(function, best);
         if forced(function).is_none() {
-            let others = splits(function);
-            choices.extend(others.into_iter().filter(|recipe| *recipe != best));
+            for recipe in splits(function) {
+                if recipe != best {
+                    self.add_plan(function, recipe);
+                }
+            }
         }
+        let choices = first..self.plans.len();
+        self.choices.insert(function, choices.clone());
         choices
+    }
+
+    fn add_plan(&mut self, function: Function, recipe: Recipe) {
+        let mut known: Vec<_> = (0..INPUTS).map(Function::input).collect();
+        known.push(Function(0));
+        let mut steps = Vec::new();
+        let output = self.add_steps(function, recipe, &mut known, &mut steps);
+        self.plans.push(Plan { steps, output });
+    }
+
+    /// Returns the place of `function`. `known` has the function of each place.
+    fn add_steps(
+        &mut self,
+        function: Function,
+        recipe: Recipe,
+        known: &mut Vec<Function>,
+        steps: &mut Vec<Step>,
+    ) -> usize {
+        if let Some(place) = known.iter().position(|known| *known == function) {
+            return place;
+        }
+        let (join, terms) = match recipe {
+            Recipe::Zero | Recipe::Input(_) => unreachable!("a plan starts with these places"),
+            Recipe::And(terms) => (Join::And, terms),
+            Recipe::Or(terms) => (Join::Or, terms),
+            Recipe::Xor(functions) => (Join::Xor, functions.map(Function::term)),
+        };
+        let sides = terms.map(|term| {
+            let (recipe, _) = self.solve(term.function);
+            Side {
+                place: self.add_steps(term.function, recipe, known, steps),
+                inverted: term.inverted,
+            }
+        });
+        steps.push(Step { join, sides });
+        known.push(function);
+        known.len() - 1
     }
 
     fn solve(&mut self, function: Function) -> (Recipe, u32) {

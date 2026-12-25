@@ -1,7 +1,7 @@
-use std::ops::Not;
+use std::ops::Range;
 
 use super::cut::Cut;
-use super::recipe::{Cookbook, Function, Recipe, Term, INPUTS};
+use super::recipe::{Cookbook, Function, Join, Plan, PlanId, Term, INPUTS};
 use super::{Gate, Literal, Network, Node, NodeId};
 use crate::target::Picoseconds;
 
@@ -32,33 +32,57 @@ pub(super) struct Resynthesis {
     /// The gates and roots that read each node. A node without readers is dead.
     readers: Vec<u32>,
     replacements: Vec<Option<Literal>>,
-    /// Empty for a node that has no cuts yet.
-    cuts: Vec<Vec<Cut>>,
+    cuts: Vec<Cut>,
+    /// The place in `cuts` of the cuts of each node, if it has them yet.
+    cuts_of: Vec<Option<Range<usize>>>,
+    tables: Tables,
+    /// The nodes that a claim or a release still has to visit.
+    pending: Vec<(NodeId, u32)>,
 }
 
-/// A signal of a structure that exists only in part.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Draft {
-    Existing(Literal),
-    New { index: usize, inverted: bool },
+/// The functions of the nodes in one cone.
+struct Tables {
+    /// The function of each node, and the cone that it belongs to.
+    functions: Vec<(u32, Function)>,
+    cone: u32,
+    known: usize,
+    pending: Vec<NodeId>,
 }
 
-impl Draft {
-    fn inverted_if(self, change: bool) -> Self {
-        match self {
-            Self::Existing(literal) => Self::Existing(literal.inverted_if(change)),
-            Self::New { index, inverted } => Self::New {
-                index,
-                inverted: inverted != change,
-            },
-        }
+impl Tables {
+    fn start(&mut self) {
+        self.cone += 1;
+        self.known = 0;
+        self.pending.clear();
+    }
+
+    fn get(&self, id: NodeId) -> Option<Function> {
+        let (cone, function) = self.functions[id.index()];
+        (cone == self.cone).then_some(function)
+    }
+
+    fn insert(&mut self, id: NodeId, function: Function) {
+        self.functions[id.index()] = (self.cone, function);
+        self.known += 1;
     }
 }
 
-/// The gates that a structure adds to a network.
-struct Estimate {
-    known: Vec<(Function, Draft, Picoseconds)>,
-    gates: u32,
+/// A place of a plan, for signals that exist in part.
+#[derive(Clone, Copy)]
+struct Draft {
+    /// The signal, if the network has it.
+    literal: Option<Literal>,
+    time: Picoseconds,
+}
+
+/// A plan for the function of a cut, with what it brings.
+struct Improvement {
+    /// The gates that the network loses.
+    gain: i64,
+    time: Picoseconds,
+    plan: PlanId,
+    inverted: bool,
+    cut: Cut,
 }
 
 impl Resynthesis {
@@ -79,7 +103,15 @@ impl Resynthesis {
             network: network.clone(),
             readers,
             replacements: vec![None; count],
-            cuts: vec![Vec::new(); count],
+            cuts: Vec::new(),
+            cuts_of: vec![None; count],
+            tables: Tables {
+                functions: vec![(0, Function::default()); count],
+                cone: 0,
+                known: 0,
+                pending: Vec::new(),
+            },
+            pending: Vec::new(),
         }
     }
 
@@ -131,7 +163,10 @@ impl Resynthesis {
         let count = self.network.len();
         self.readers.resize(count, 0);
         self.replacements.resize(count, None);
-        self.cuts.resize(count, Vec::new());
+        self.cuts_of.resize(count, None);
+        self.tables
+            .functions
+            .resize(count, (0, Function::default()));
     }
 
     fn resolve(&self, mut literal: Literal) -> Literal {
@@ -141,21 +176,23 @@ impl Resynthesis {
         literal
     }
 
-    fn inputs(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        let inputs = self.network.gate(id).into_iter().flat_map(Gate::inputs);
-        inputs.map(|input| self.resolve(input.literal()).node())
+    fn inputs(&self, id: NodeId) -> Option<[NodeId; 2]> {
+        let inputs = self.network.gate(id)?.inputs();
+        Some(inputs.map(|input| self.resolve(input.literal()).node()))
     }
 
     /// Adds `count` readers. Returns the gates that this brings back to life.
     fn claim(&mut self, id: NodeId, count: u32) -> u32 {
-        let mut pending = vec![(id, count)];
         let mut gates = 0;
-        while let Some((id, count)) = pending.pop() {
+        self.pending.push((id, count));
+        while let Some((id, count)) = self.pending.pop() {
             let readers = &mut self.readers[id.index()];
             *readers += count;
             if *readers == count {
-                gates += u32::from(self.network.gate(id).is_some());
-                pending.extend(self.inputs(id).map(|input| (input, 1)));
+                if let Some(inputs) = self.inputs(id) {
+                    gates += 1;
+                    self.pending.extend(inputs.map(|input| (input, 1)));
+                }
             }
         }
         gates
@@ -163,14 +200,16 @@ impl Resynthesis {
 
     /// Removes `count` readers. Returns the gates that die.
     fn release(&mut self, id: NodeId, count: u32) -> u32 {
-        let mut pending = vec![(id, count)];
         let mut gates = 0;
-        while let Some((id, count)) = pending.pop() {
+        self.pending.push((id, count));
+        while let Some((id, count)) = self.pending.pop() {
             let readers = &mut self.readers[id.index()];
             *readers -= count;
             if *readers == 0 {
-                gates += u32::from(self.network.gate(id).is_some());
-                pending.extend(self.inputs(id).map(|input| (input, 1)));
+                if let Some(inputs) = self.inputs(id) {
+                    gates += 1;
+                    self.pending.extend(inputs.map(|input| (input, 1)));
+                }
             }
         }
         gates
@@ -187,33 +226,38 @@ impl Resynthesis {
         self.replacements[old.index()] = Some(new);
     }
 
-    fn cuts_of(&mut self, id: NodeId) -> Vec<Cut> {
-        if self.cuts[id.index()].is_empty() {
-            let mut kept: Vec<Cut> = Vec::with_capacity(CUTS_FOR_EACH_NODE + 1);
-            let inputs: Vec<_> = self.inputs(id).collect();
-            if let [left, right] = inputs[..] {
-                let [left, right] = [left, right].map(|input| self.cuts_of(input));
-                for one in &left {
-                    for other in &right {
-                        let Some(cut) = one.union(other, INPUTS) else {
-                            continue;
-                        };
-                        if kept.iter().any(|old| old.is_within(&cut)) {
-                            continue;
-                        }
-                        kept.retain(|old| !cut.is_within(old));
-                        let place = kept.partition_point(|old| old.size() <= cut.size());
-                        if place < CUTS_FOR_EACH_NODE {
-                            kept.insert(place, cut);
-                            kept.truncate(CUTS_FOR_EACH_NODE);
-                        }
+    fn cuts_of(&mut self, id: NodeId) -> Range<usize> {
+        if let Some(cuts) = &self.cuts_of[id.index()] {
+            return cuts.clone();
+        }
+        let mut kept: Vec<Cut> = Vec::with_capacity(CUTS_FOR_EACH_NODE + 1);
+        if let Some(inputs) = self.inputs(id) {
+            let [left, right] = inputs.map(|input| self.cuts_of(input));
+            for one in &self.cuts[left] {
+                for other in &self.cuts[right.clone()] {
+                    let max_leaves = match kept.last() {
+                        Some(last) if kept.len() == CUTS_FOR_EACH_NODE => last.size() - 1,
+                        _ => INPUTS,
+                    };
+                    let Some(cut) = one.union(other, max_leaves) else {
+                        continue;
+                    };
+                    if kept.iter().any(|old| old.is_within(&cut)) {
+                        continue;
                     }
+                    kept.retain(|old| !cut.is_within(old));
+                    let place = kept.partition_point(|old| old.size() <= cut.size());
+                    kept.insert(place, cut);
+                    kept.truncate(CUTS_FOR_EACH_NODE);
                 }
             }
-            kept.push(Cut::of(id));
-            self.cuts[id.index()] = kept;
         }
-        self.cuts[id.index()].clone()
+        kept.push(Cut::of(id));
+        let first = self.cuts.len();
+        self.cuts.extend(kept);
+        let cuts = first..self.cuts.len();
+        self.cuts_of[id.index()] = Some(cuts.clone());
+        cuts
     }
 
     fn improve(&mut self, id: NodeId, required: Picoseconds, cookbook: &mut Cookbook, goal: Goal) {
@@ -222,8 +266,10 @@ impl Resynthesis {
             Goal::Delay => present.saturating_sub(self.network.gate_delay),
             _ => required.max(present),
         };
-        let mut best: Option<(i64, Picoseconds, Function, Recipe, bool, Cut)> = None;
+        let mut best: Option<Improvement> = None;
+        let mut places = Vec::new();
         for cut in self.cuts_of(id) {
+            let cut = self.cuts[cut];
             if cut.leaves() == [id] {
                 continue;
             }
@@ -236,7 +282,8 @@ impl Resynthesis {
             }
             let readers = self.readers[id.index()];
             let freed = self.release(id, readers);
-            for recipe in cookbook.choices(function) {
+            self.start_plans(&cut, &mut places);
+            for plan in cookbook.choices(function) {
                 let budget = match goal {
                     Goal::Gates => freed - 1,
                     Goal::Structures => freed,
@@ -244,21 +291,27 @@ impl Resynthesis {
                 };
                 let budget = match &best {
                     Some(best) if goal != Goal::Delay => {
-                        budget.min((i64::from(freed) - best.0) as u32)
+                        budget.min((i64::from(freed) - best.gain) as u32)
                     }
                     _ => budget,
                 };
-                let Some((gates, time)) = self.estimate(function, recipe, &cut, cookbook, budget)
-                else {
+                let estimate = self.estimate(cookbook.plan(plan), &mut places, budget);
+                let Some((gates, time)) = estimate else {
                     continue;
                 };
                 let gain = i64::from(freed) - i64::from(gates);
                 let is_better = best.as_ref().is_none_or(|best| match goal {
-                    Goal::Delay => (time, -gain) < (best.1, -best.0),
-                    _ => (-gain, time) < (-best.0, best.1),
+                    Goal::Delay => (time, -gain) < (best.time, -best.gain),
+                    _ => (-gain, time) < (-best.gain, best.time),
                 });
                 if time <= limit && is_better {
-                    best = Some((gain, time, function, recipe, inverted, cut));
+                    best = Some(Improvement {
+                        gain,
+                        time,
+                        plan,
+                        inverted,
+                        cut,
+                    });
                 }
             }
             self.claim(id, readers);
@@ -266,196 +319,135 @@ impl Resynthesis {
                 self.release(*leaf, 1);
             }
         }
-        if let Some((_, _, function, recipe, inverted, cut)) = best {
-            let literal = self.build(function, recipe, &cut, cookbook);
-            self.replace(id, literal.inverted_if(inverted));
+        if let Some(best) = best {
+            let literal = self.build(cookbook.plan(best.plan), &best.cut);
+            self.replace(id, literal.inverted_if(best.inverted));
         }
     }
 
     /// The function of `root` in terms of the leaves of `cut`. Returns `None` if a
     /// replacement moved the cone away from the leaves.
-    fn function(&self, root: NodeId, cut: &Cut) -> Option<Function> {
-        let leaves = cut.leaves().iter().copied();
-        let mut known: Vec<_> = leaves.zip((0..).map(Function::input)).collect();
-        let mut pending = vec![root];
-        while let Some(id) = pending.last().copied() {
-            let find = |id: NodeId| known.iter().find(|(node, _)| *node == id);
-            if find(id).is_some() {
-                pending.pop();
+    fn function(&mut self, root: NodeId, cut: &Cut) -> Option<Function> {
+        self.tables.start();
+        for (input, leaf) in cut.leaves().iter().enumerate() {
+            self.tables.insert(*leaf, Function::input(input));
+        }
+        self.tables.pending.push(root);
+        while let Some(id) = self.tables.pending.last().copied() {
+            if self.tables.get(id).is_some() {
+                self.tables.pending.pop();
                 continue;
             }
-            let value = |literal: Literal| {
-                let literal = self.resolve(literal);
-                match find(literal.node()) {
-                    Some((_, function)) => Ok(function.inverted_if(literal.is_inverted())),
-                    None => Err(literal.node()),
-                }
-            };
             let gate = self.network.gate(id)?;
             let literals = match gate {
                 Gate::And(inputs) => inputs,
                 Gate::Xor(inputs) => inputs.map(NodeId::literal),
             };
-            let function = match literals.map(value) {
-                [Ok(left), Ok(right)] => match gate {
-                    Gate::And(_) => left.and(right),
-                    Gate::Xor(_) => left.xor(right),
-                },
-                missing => {
-                    pending.extend(missing.into_iter().filter_map(Result::err));
-                    if known.len() + pending.len() > MAX_CONE {
-                        return None;
-                    }
-                    continue;
+            let literals = literals.map(|literal| self.resolve(literal));
+            let values = literals.map(|literal| {
+                let function = self.tables.get(literal.node())?;
+                Some(function.inverted_if(literal.is_inverted()))
+            });
+            let [Some(left), Some(right)] = values else {
+                let missing = literals.iter().zip(values);
+                let missing = missing.filter(|(_, value)| value.is_none());
+                let missing = missing.map(|(literal, _)| literal.node());
+                self.tables.pending.extend(missing);
+                if self.tables.known + self.tables.pending.len() > MAX_CONE {
+                    return None;
                 }
+                continue;
             };
-            known.push((id, function));
+            let function = match gate {
+                Gate::And(_) => left.and(right),
+                Gate::Xor(_) => left.xor(right),
+            };
+            self.tables.insert(id, function);
         }
-        let root = known.iter().find(|(node, _)| *node == root);
-        root.map(|(_, function)| *function)
+        self.tables.get(root)
     }
 
-    /// The gates that a recipe adds and when it settles, or `None` for more gates
-    /// than `budget`.
+    /// Puts the leaves of `cut` and zero in the first places.
+    fn start_plans(&self, cut: &Cut, places: &mut Vec<Draft>) {
+        let zero = Draft {
+            literal: Some(Literal::FALSE),
+            time: Picoseconds(0),
+        };
+        places.clear();
+        places.extend(cut.leaves().iter().map(|leaf| Draft {
+            literal: Some(leaf.literal()),
+            time: self.network.estimates[leaf.index()],
+        }));
+        places.resize(INPUTS + 1, zero);
+    }
+
+    /// The gates that a plan adds and when it settles, or `None` for more gates than
+    /// `budget`.
     fn estimate(
         &self,
-        function: Function,
-        recipe: Recipe,
-        cut: &Cut,
-        cookbook: &mut Cookbook,
+        plan: &Plan,
+        places: &mut Vec<Draft>,
         budget: u32,
     ) -> Option<(u32, Picoseconds)> {
-        let leaves = cut.leaves().iter().enumerate();
-        let mut estimate = Estimate {
-            known: leaves
-                .map(|(input, leaf)| {
-                    let time = self.network.estimates[leaf.index()];
-                    (
-                        Function::input(input),
-                        Draft::Existing(leaf.literal()),
-                        time,
-                    )
-                })
-                .collect(),
-            gates: 0,
-        };
-        let (_, time) = self.draft(function, recipe, cookbook, budget, &mut estimate)?;
-        Some((estimate.gates, time))
+        places.truncate(INPUTS + 1);
+        let mut gates = 0;
+        for step in &plan.steps {
+            let [left, right] = step.sides.map(|side| places[side.place]);
+            let literals = [left, right].map(|draft| draft.literal);
+            let existing = match literals {
+                [Some(left), Some(right)] => {
+                    let left = left.inverted_if(step.sides[0].inverted);
+                    let right = right.inverted_if(step.sides[1].inverted);
+                    match step.join {
+                        Join::And => self.network.known_and(left, right),
+                        Join::Or => self.network.known_and(!left, !right).map(|and| !and),
+                        Join::Xor => self.network.known_xor(left, right),
+                    }
+                }
+                _ => None,
+            };
+            places.push(match existing {
+                Some(literal) => {
+                    let literal = self.resolve(literal);
+                    let id = literal.node();
+                    let is_dead = self.readers[id.index()] == 0 && self.network.gate(id).is_some();
+                    gates += u32::from(is_dead);
+                    Draft {
+                        literal: Some(literal),
+                        time: self.network.estimates[id.index()],
+                    }
+                }
+                None => {
+                    gates += 1;
+                    Draft {
+                        literal: None,
+                        time: left.time.max(right.time) + self.network.gate_delay,
+                    }
+                }
+            });
+            if gates > budget {
+                return None;
+            }
+        }
+        Some((gates, places[plan.output].time))
     }
 
-    fn draft(
-        &self,
-        function: Function,
-        recipe: Recipe,
-        cookbook: &mut Cookbook,
-        budget: u32,
-        estimate: &mut Estimate,
-    ) -> Option<(Draft, Picoseconds)> {
-        let known = estimate.known.iter();
-        if let Some((_, draft, time)) = known.clone().find(|(known, ..)| *known == function) {
-            return Some((*draft, *time));
+    fn build(&mut self, plan: &Plan, cut: &Cut) -> Literal {
+        let leaves = cut.leaves().iter().map(|leaf| leaf.literal());
+        let mut places: Vec<_> = leaves.collect();
+        places.resize(INPUTS + 1, Literal::FALSE);
+        for step in &plan.steps {
+            let sides = step.sides;
+            let [left, right] = sides.map(|side| places[side.place].inverted_if(side.inverted));
+            let literal = match step.join {
+                Join::And => self.network.and(left, right),
+                Join::Or => self.network.or(left, right),
+                Join::Xor => self.network.xor(left, right),
+            };
+            self.grow();
+            places.push(self.resolve(literal));
         }
-        let mut side = |term: Term| {
-            let recipe = cookbook.best(term.function);
-            let (draft, time) = self.draft(term.function, recipe, cookbook, budget, estimate)?;
-            Some((draft.inverted_if(term.inverted), time))
-        };
-        let sides = match recipe {
-            Recipe::Zero => return Some((Draft::Existing(Literal::FALSE), Picoseconds(0))),
-            Recipe::Input(_) => unreachable!("the cut has a leaf for each input"),
-            Recipe::And([left, right]) | Recipe::Or([left, right]) => [side(left)?, side(right)?],
-            Recipe::Xor(sides) => {
-                let [left, right] = sides.map(Function::term);
-                [side(left)?, side(right)?]
-            }
-        };
-        let [(left, left_time), (right, right_time)] = sides;
-        let existing = match (left, right) {
-            (Draft::Existing(left), Draft::Existing(right)) => match recipe {
-                Recipe::Or(_) => self.network.known_and(!left, !right).map(Literal::not),
-                Recipe::Xor(_) => self.network.known_xor(left, right),
-                _ => self.network.known_and(left, right),
-            },
-            _ => None,
-        };
-        let (draft, time) = match existing {
-            Some(literal) => {
-                let literal = self.resolve(literal);
-                let index = literal.node().index();
-                let is_dead =
-                    self.readers[index] == 0 && self.network.gate(literal.node()).is_some();
-                estimate.gates += u32::from(is_dead);
-                (Draft::Existing(literal), self.network.estimates[index])
-            }
-            None => {
-                estimate.gates += 1;
-                let draft = Draft::New {
-                    index: estimate.known.len(),
-                    inverted: false,
-                };
-                (draft, left_time.max(right_time) + self.network.gate_delay)
-            }
-        };
-        if estimate.gates > budget {
-            return None;
-        }
-        estimate.known.push((function, draft, time));
-        Some((draft, time))
-    }
-
-    fn build(
-        &mut self,
-        function: Function,
-        recipe: Recipe,
-        cut: &Cut,
-        cookbook: &mut Cookbook,
-    ) -> Literal {
-        let inputs = cut.leaves().iter().enumerate();
-        let mut known: Vec<_> = inputs
-            .map(|(input, leaf)| (Function::input(input), leaf.literal()))
-            .collect();
-        self.build_from(function, recipe, cookbook, &mut known)
-    }
-
-    fn build_from(
-        &mut self,
-        function: Function,
-        recipe: Recipe,
-        cookbook: &mut Cookbook,
-        known: &mut Vec<(Function, Literal)>,
-    ) -> Literal {
-        if let Some((_, literal)) = known.iter().find(|(known, _)| *known == function) {
-            return *literal;
-        }
-        let mut side = |this: &mut Self, term: Term| {
-            let recipe = cookbook.best(term.function);
-            let literal = this.build_from(term.function, recipe, cookbook, known);
-            literal.inverted_if(term.inverted)
-        };
-        let literal = match recipe {
-            Recipe::Zero => Literal::FALSE,
-            Recipe::Input(_) => unreachable!("the cut has a leaf for each input"),
-            Recipe::And([left, right]) => {
-                let left = side(self, left);
-                let right = side(self, right);
-                self.network.and(left, right)
-            }
-            Recipe::Or([left, right]) => {
-                let left = side(self, left);
-                let right = side(self, right);
-                self.network.or(left, right)
-            }
-            Recipe::Xor(sides) => {
-                let [left, right] = sides.map(Function::term);
-                let left = side(self, left);
-                let right = side(self, right);
-                self.network.xor(left, right)
-            }
-        };
-        self.grow();
-        let literal = self.resolve(literal);
-        known.push((function, literal));
-        literal
+        places[plan.output]
     }
 
     fn into_network(self) -> Network {

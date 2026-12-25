@@ -9,8 +9,10 @@ mod sweep;
 mod tests;
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::ops::{Not, Range};
+
+use rustc_hash::FxHashMap;
 
 use crate::target::Picoseconds;
 
@@ -156,7 +158,7 @@ pub(crate) struct Network {
     leaves: Vec<Leaf>,
     paths: Vec<Path>,
     roots: Vec<Root>,
-    gates: HashMap<Gate, NodeId>,
+    gates: FxHashMap<Gate, NodeId>,
     gate_delay: Picoseconds,
     /// When each node settles, if every gate takes `gate_delay`.
     estimates: Vec<Picoseconds>,
@@ -173,7 +175,7 @@ impl Network {
             leaves: Vec::new(),
             paths: Vec::new(),
             roots: Vec::new(),
-            gates: HashMap::new(),
+            gates: FxHashMap::default(),
             gate_delay,
             estimates: vec![Picoseconds(0)],
         }

@@ -207,7 +207,7 @@ impl<'n> Mapper<'n> {
                         })
                 });
                 shares.fold(
-                    (self.lut(&cut).area as f32, f32::from(cut.size())),
+                    (self.lut(&cut).area as f32, cut.size() as f32),
                     |sum, share| (sum.0 + share.0, sum.1 + share.1),
                 )
             }
@@ -232,7 +232,7 @@ impl<'n> Mapper<'n> {
         let (mut area, mut edges) = (0, 0);
         while let Some(cut) = pending.pop() {
             area += self.lut(&cut).area;
-            edges += u32::from(cut.size());
+            edges += cut.size() as u32;
             for leaf in cut.leaves() {
                 self.readers[leaf.index()] += 1;
                 if self.readers[leaf.index()] == 1 {

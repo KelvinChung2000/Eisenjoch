@@ -21,8 +21,8 @@ impl Cut {
         }
     }
 
-    pub(super) fn size(&self) -> u8 {
-        self.size
+    pub(super) fn size(&self) -> usize {
+        self.size.into()
     }
 
     pub(super) fn leaves(&self) -> &[NodeId] {
