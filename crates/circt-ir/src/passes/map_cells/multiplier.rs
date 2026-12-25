@@ -54,7 +54,7 @@ pub(super) fn dsp_of(pattern: &Pattern<'_>, design: &Design<'_>, technology: &Te
     Dsp {
         cell: description.name.clone(),
         shape: pattern.shape,
-        kind: technology.dsp_kind(bel.expect("a cell that multiplies has a BEL")),
+        kind: technology.block_kind(bel.expect("a cell that multiplies has a BEL")),
         area: pattern.area(),
         minimum: (description.minimum).expect("a cell that multiplies has a minimum"),
         widths: widths_of(pattern, design),

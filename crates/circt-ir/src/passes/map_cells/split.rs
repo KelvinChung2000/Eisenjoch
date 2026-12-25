@@ -3,7 +3,7 @@ use std::ops::Add;
 use super::super::match_cells::term::{holds, Term};
 use crate::product::{Factor, Product};
 use crate::target::{
-    Cost, Delay, Dsp, DspAdder, DspId, Dsps, Extent, Multiplier, Sites, TargetCosts,
+    Blocks, Cost, Delay, Dsp, DspAdder, DspId, Extent, Multiplier, Sites, TargetCosts,
 };
 use crate::wiring::Bit;
 
@@ -133,7 +133,7 @@ pub(crate) fn multiplier(
     let tiles = cover(costs, &operands, width)?;
     let chains = chains(costs, &tiles, width);
     let blocks = tiles.iter().filter_map(|tile| tile.cell);
-    let blocks = blocks.map(|cell| Dsps::of(costs.dsps()[cell.0].kind, 1));
+    let blocks = blocks.map(|cell| Blocks::of(costs.dsps()[cell.0].kind, 1));
     let slowest = chains.iter().map(|chain| {
         let cell = tiles[chain[0]]
             .cell
@@ -145,7 +145,7 @@ pub(crate) fn multiplier(
     Some(Multiplier {
         cost: Cost {
             sites: lut_sites(costs, &tiles, &chains, width),
-            dsps: blocks.fold(Dsps::NONE, Dsps::add),
+            blocks: blocks.fold(Blocks::NONE, Blocks::add),
             delay: before_sum(costs, slowest, chains.len() + in_luts, width),
         },
         only_cell: match tiles.as_slice() {
@@ -358,7 +358,7 @@ mod tests {
 
     use super::*;
     use crate::description::Minimum;
-    use crate::target::{DspDelays, DspKind, Widths};
+    use crate::target::{BlockKind, DspDelays, Widths};
 
     const MINIMUM: Minimum = Minimum {
         operand: 2,
@@ -378,7 +378,7 @@ mod tests {
         Dsp {
             cell: "$mul_add".into(),
             shape: 0,
-            kind: DspKind(0),
+            kind: BlockKind(0),
             area: 264.0,
             minimum: MINIMUM,
             widths: Widths(signs.map(|left| signs.map(|right| widest([left, right])))),

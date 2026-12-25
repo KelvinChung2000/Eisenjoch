@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use super::TechnologyError;
-use crate::target::{Capacity, DspKind, Dsps, Sites};
+use crate::target::{BlockKind, Blocks, Capacity, Sites};
 
 /// The BELs that hold the LUTs of a device.
 #[derive(Clone, Debug, Deserialize)]
@@ -18,19 +18,19 @@ pub(super) struct LutSites {
 #[derive(Debug)]
 pub(super) struct Devices {
     lut_sites: Option<LutSites>,
-    /// The BEL of each kind of DSP.
-    dsps: Vec<String>,
+    /// The BEL of each kind of block.
+    blocks: Vec<String>,
     named: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 impl Devices {
     pub(super) fn new(
         lut_sites: Option<LutSites>,
-        dsps: BTreeSet<String>,
+        blocks: BTreeSet<String>,
         named: BTreeMap<String, BTreeMap<String, u64>>,
     ) -> Result<Self, TechnologyError> {
-        if dsps.len() > Dsps::MAX_KINDS {
-            return Err(TechnologyError::DspKinds(dsps.len()));
+        if blocks.len() > Blocks::MAX_KINDS {
+            return Err(TechnologyError::BlockKinds(blocks.len()));
         }
         if let Some(LutSites {
             bel,
@@ -44,7 +44,7 @@ impl Devices {
             bels.map(move |bel| (device, bel))
         });
         let is_unknown = |bel: &String| {
-            !dsps.contains(bel) && lut_sites.as_ref().is_none_or(|sites| sites.bel != *bel)
+            !blocks.contains(bel) && lut_sites.as_ref().is_none_or(|sites| sites.bel != *bel)
         };
         if let Some((device, bel)) = counts.find(|(_, bel)| is_unknown(bel)) {
             return Err(TechnologyError::UnknownBel {
@@ -54,7 +54,7 @@ impl Devices {
         }
         Ok(Self {
             lut_sites,
-            dsps: dsps.into_iter().collect(),
+            blocks: blocks.into_iter().collect(),
             named,
         })
     }
@@ -74,21 +74,24 @@ impl Devices {
     ) -> Result<Capacity, TechnologyError> {
         let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
         let mut luts = 0;
-        let mut dsps = Dsps::NONE;
+        let mut blocks = Blocks::NONE;
         for (bel, count) in bels {
             if bel == sites.bel {
                 luts += count;
             } else if let Some(kind) = self.kind(bel) {
-                dsps = dsps + Dsps::of(kind, count);
+                blocks = blocks + Blocks::of(kind, count);
             }
         }
-        let capacity = Capacity::new(Sites(luts / sites.bels_for_each_site), dsps);
+        let capacity = Capacity::new(Sites(luts / sites.bels_for_each_site), blocks);
         capacity.ok_or_else(|| TechnologyError::NoLutBel {
             bel: sites.bel.clone(),
         })
     }
 
-    pub(super) fn kind(&self, bel: &str) -> Option<DspKind> {
-        self.dsps.iter().position(|dsp| dsp == bel).map(DspKind)
+    pub(super) fn kind(&self, bel: &str) -> Option<BlockKind> {
+        self.blocks
+            .iter()
+            .position(|block| block == bel)
+            .map(BlockKind)
     }
 }

@@ -3,7 +3,7 @@ use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
 use crate::operation::{Operation, Value};
 use crate::product::{Factor, Product};
-use crate::target::{DspId, Dsps, Read, Resources, Sites, TargetCosts};
+use crate::target::{Blocks, DspId, Read, Resources, Sites, TargetCosts};
 use crate::view::{HwModule, OpKind, Type};
 use crate::word::Word;
 
@@ -52,7 +52,7 @@ fn multiplier(costs: &dyn TargetCosts, operation: Operation<'_>) -> (Resources, 
         let in_dsps = product.in_dsps(costs);
         only_cell = in_dsps
             .and_then(|multiplier| multiplier.only_cell)
-            .filter(|_| total.dsps == Dsps::NONE);
+            .filter(|_| total.blocks == Blocks::NONE);
         let cost = in_dsps.map(|multiplier| multiplier.cost);
         let cost = cost.unwrap_or_else(|| product.in_luts(costs));
         total = total + cost.resources();

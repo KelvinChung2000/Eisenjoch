@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::passes::map_cells::split;
 use crate::target::{
-    Capacity, Choice, Cost, Delay, Delays, Dsp, Dsps, Extent, Multiplier, Picoseconds, Read, Sites,
-    TargetCosts,
+    Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, Extent, Multiplier, Picoseconds, Read,
+    Sites, TargetCosts,
 };
 use crate::technology::Technology;
 use crate::{Circt, Error};
@@ -65,7 +65,7 @@ impl Bitwise {
     fn at(self, width: u32) -> Cost {
         Cost {
             sites: whole(self.area * f64::from(width)),
-            dsps: Dsps::NONE,
+            blocks: Blocks::NONE,
             delay: Delay::of_all_bits(self.delay),
         }
     }
@@ -92,7 +92,7 @@ impl TechnologyCosts {
 
     fn new(measured: Arc<Measured>, capacity: Capacity) -> Self {
         let dsps = measured.dsps.iter();
-        let dsps = dsps.filter(|dsp| capacity.dsps().count(dsp.kind) > 0);
+        let dsps = dsps.filter(|dsp| capacity.blocks().count(dsp.kind) > 0);
         Self {
             dsps: dsps.cloned().collect(),
             measured,

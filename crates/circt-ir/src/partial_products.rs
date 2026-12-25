@@ -105,7 +105,7 @@ impl PartialProducts {
         let of_low = low.delay.before(costs.adder(width).delay);
         Cost {
             sites: low.sites + of_digit.sites,
-            dsps: low.dsps,
+            blocks: low.blocks,
             delay: of_low.beside(of_digit.delay),
         }
     }

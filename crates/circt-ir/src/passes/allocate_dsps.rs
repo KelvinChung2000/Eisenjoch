@@ -1,4 +1,5 @@
 use std::cmp::{Ordering, Reverse};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use num_bigint::BigUint;
@@ -15,7 +16,7 @@ use crate::rewrite::{
     rewrite_greedily, rewrite_module, Replacement, RewritePattern, Rewriter, Root,
 };
 use crate::target::{
-    self, Capacity, Delay, Dsps, Extent, Picoseconds, Resources, Sites, TargetCosts,
+    self, Blocks, Capacity, Delay, Extent, Picoseconds, Resources, Sites, TargetCosts,
 };
 use crate::timing::{Paths, ProductDelays, Slowest};
 use crate::view::{Design, HwModule, OpKind};
@@ -55,13 +56,15 @@ impl Pass for AllocateDsps {
         let (used, forms) = allocation.choose();
         let capacity = costs.capacity();
         if capacity.shortage(used) > (0, Sites(0)) {
+            let kinds: BTreeSet<_> = costs.dsps().iter().map(|dsp| dsp.kind).collect();
+            let dsps = kinds.into_iter().map(|kind| capacity.blocks().count(kind));
             design.warn(&format!(
                 "The design does not fit the device. It needs an estimated {} of {} LUT sites and {} of {} DSPs. \
                  Choose a larger device or make the design smaller.",
                 used.sites.0,
                 capacity.sites().0,
-                used.dsps.total(),
-                capacity.dsps().total(),
+                used.blocks.total(),
+                dsps.sum::<u64>(),
             ));
         }
         for (part, forms) in allocation.parts.iter().zip(forms) {
@@ -155,7 +158,7 @@ struct InDsps {
     /// The form of one instance.
     each: target::Multiplier,
     /// The DSPs of all instances, and the LUT sites that they save.
-    dsps: Dsps,
+    blocks: Blocks,
     saved: Sites,
 }
 
@@ -163,14 +166,14 @@ impl InDsps {
     fn applied_to(self, used: Resources) -> Resources {
         Resources {
             sites: used.sites.saturating_sub(self.saved),
-            dsps: used.dsps + self.dsps,
+            blocks: used.blocks + self.blocks,
         }
     }
 
     /// The LUT sites that the DSPs save, over those that take the same share of the
     /// device.
     fn gain(self, capacity: Capacity) -> f64 {
-        self.saved.0 as f64 / capacity.sites_worth(self.dsps)
+        self.saved.0 as f64 / capacity.sites_worth(self.blocks)
     }
 
     fn fits_beside(self, used: Resources, capacity: Capacity) -> bool {
@@ -202,7 +205,7 @@ impl<'m> Multiplier<'m> {
                     let saved = (in_luts.sites + absorbed).saturating_sub(form.cost.sites);
                     (saved > Sites(0)).then_some(InDsps {
                         each: form,
-                        dsps: form.cost.dsps * instances,
+                        blocks: form.cost.blocks * instances,
                         saved: saved * instances,
                     })
                 });
@@ -380,7 +383,7 @@ impl<'c, 'm> Allocation<'c, 'm> {
         let multipliers = self.parts.iter().flat_map(|part| &part.multipliers);
         Resources {
             sites: self.logic + multipliers.map(|multiplier| multiplier.lut_sites).sum(),
-            dsps: Dsps::NONE,
+            blocks: Blocks::NONE,
         }
     }
 
@@ -512,7 +515,7 @@ impl SplitProduct<'_> {
             let [scaled, others] =
                 [scaled_width.min(width), active(&variables)].map(Extent::unsigned);
             let multiplier = self.costs.multiplier(scaled, others, width);
-            multiplier.map(|multiplier| multiplier.cost.dsps.total())
+            multiplier.map(|multiplier| multiplier.cost.blocks.total())
         };
         let input_width = active(&[scaled]);
         if dsps(input_width + factor.bits() as u32) > dsps(input_width) {

@@ -11,7 +11,7 @@ use crate::passes::cover_luts::{mapped, Mapped};
 use crate::passes::map_cells::{laws_of_dsps, split};
 use crate::passes::{SAMPLE_CELLS, SAMPLE_LOGIC, SAMPLE_MEMORIES, SAMPLE_MEMORIES_IN_REGISTERS};
 use crate::target::{
-    Capacity, Choice, Cost, Delay, Delays, Dsp, DspAdder, DspDelays, Dsps, Extent, LutLibrary,
+    Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, DspAdder, DspDelays, Extent, LutLibrary,
     Multiplier, Picoseconds, Read, Sites, TargetCosts,
 };
 use crate::technology::Technology;
@@ -35,7 +35,7 @@ struct Unmeasured {
 
 impl TargetCosts for Unmeasured {
     fn capacity(&self) -> Capacity {
-        Capacity::new(Sites(1), Dsps::NONE).expect("the device has a site")
+        Capacity::new(Sites(1), Blocks::NONE).expect("the device has a site")
     }
 
     fn adder(&self, _: u32) -> Cost {

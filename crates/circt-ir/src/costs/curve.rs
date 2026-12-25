@@ -1,4 +1,4 @@
-use crate::target::{Cost, Delay, Dsps, Picoseconds, Sites};
+use crate::target::{Blocks, Cost, Delay, Picoseconds, Sites};
 
 /// A cost in LUTs of one width.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -36,7 +36,7 @@ impl Curve {
         };
         Cost {
             sites: whole(between(from.sites, to.sites)),
-            dsps: Dsps::NONE,
+            blocks: Blocks::NONE,
             delay: Delay {
                 lowest_bit: delay(from.delay.lowest_bit, to.delay.lowest_bit),
                 carry: delay(from.delay.carry, to.delay.carry),

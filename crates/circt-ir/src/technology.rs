@@ -13,7 +13,7 @@ pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
 use crate::description::memory::{MemoryCells, MemoryEntry};
 use crate::description::{DescriptionError, Descriptions, Entry};
-use crate::target::{Capacity, DspKind, LutLibrary, NarrowArithmetic};
+use crate::target::{BlockKind, Capacity, LutLibrary, NarrowArithmetic};
 use device::{Devices, LutSites};
 use template::Template;
 use timing::Timing;
@@ -62,8 +62,8 @@ pub enum TechnologyError {
     UnknownDevice { name: String, known: String },
     #[error("Device `{device}` has a number for BEL `{bel}`, which neither `[lut_sites]` nor a shape names. Remove it.")]
     UnknownBel { device: String, bel: String },
-    #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Dsps::MAX_KINDS)]
-    DspKinds(usize),
+    #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Blocks::MAX_KINDS)]
+    BlockKinds(usize),
     #[error(transparent)]
     Description(DescriptionError),
 }
@@ -200,8 +200,8 @@ impl Technology {
             .descriptions
             .values()
             .flat_map(|entry| &entry.shapes);
-        let dsps = shapes.filter_map(|shape| shape.bel.clone()).collect();
-        let devices = Devices::new(manifest.lut_sites, dsps, manifest.devices)?;
+        let blocks = shapes.filter_map(|shape| shape.bel.clone()).collect();
+        let devices = Devices::new(manifest.lut_sites, blocks, manifest.devices)?;
         let read = |path| MapFile::read(path, BTreeMap::new());
         let (descriptions, mut files) = Descriptions::find(directory, manifest.descriptions, read)?;
         let memories = manifest.memories.map(|memories| {
@@ -247,7 +247,7 @@ impl Technology {
         self.devices.capacity(bels)
     }
 
-    pub(crate) fn dsp_kind(&self, bel: &str) -> DspKind {
+    pub(crate) fn block_kind(&self, bel: &str) -> BlockKind {
         let kind = self.devices.kind(bel);
         kind.expect("the technology lists the BEL of each shape")
     }

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use circt_ir::{
-    Capacity, Dsps, Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts,
+    Blocks, Capacity, Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts,
 };
 use common::{circt, costs_in, technology_in, FABULOUS, XC7};
 use rstest::rstest;
@@ -30,7 +30,7 @@ fn capacity_comes_from_the_bels(
     let capacity = technology_in(XC7).capacity(bels);
     match (capacity, expected) {
         (Ok(capacity), Ok(expected)) => {
-            assert_eq!((capacity.sites(), capacity.dsps().total()), expected);
+            assert_eq!((capacity.sites(), capacity.blocks().total()), expected);
         }
         (Err(error), Err(expected)) => {
             let message = error.to_string();
@@ -57,7 +57,7 @@ fn multiplier_tiles_match_yosys(
     #[case] dsps: Option<u64>,
 ) {
     let multiplier = costs_in(XC7).multiplier(left, right, width);
-    assert_eq!(multiplier.map(|form| form.cost.dsps.total()), dsps);
+    assert_eq!(multiplier.map(|form| form.cost.blocks.total()), dsps);
 }
 
 #[rstest]
@@ -72,7 +72,7 @@ fn a_multiplier_takes_the_cells_of_the_technology(
 ) {
     let word = Extent::unsigned(16);
     let multiplier = costs_in(technology).multiplier(word, word, 32);
-    assert_eq!(multiplier.map(|form| form.cost.dsps.total()), dsps);
+    assert_eq!(multiplier.map(|form| form.cost.blocks.total()), dsps);
 }
 
 #[rstest]
@@ -124,7 +124,7 @@ fn a_technology_without_what_the_costs_need_is_an_error(
     #[case] table: &str,
     #[case] expected: &str,
 ) {
-    let capacity = Capacity::new(Sites(1), Dsps::NONE).unwrap();
+    let capacity = Capacity::new(Sites(1), Blocks::NONE).unwrap();
     let directory = copy_without(table);
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let costs = TechnologyCosts::measure(circt(), &technology, capacity);

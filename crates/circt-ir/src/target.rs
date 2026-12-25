@@ -11,29 +11,30 @@ use crate::description::Minimum;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Sites(pub u64);
 
-/// The DSP blocks of one type of BEL, by its place in the manifest of the technology.
+/// The type of BEL of a block that a device has few of, by its place among those that the
+/// manifest of the technology names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DspKind(pub(crate) usize);
+pub struct BlockKind(pub(crate) usize);
 
-/// DSP blocks of each kind.
+/// Blocks of each kind, such as DSPs and block RAMs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Dsps([u64; Dsps::MAX_KINDS]);
+pub struct Blocks([u64; Blocks::MAX_KINDS]);
 
-impl Dsps {
+impl Blocks {
     pub const MAX_KINDS: usize = 4;
     pub const NONE: Self = Self([0; Self::MAX_KINDS]);
 
-    pub(crate) fn of(kind: DspKind, count: u64) -> Self {
-        let mut dsps = Self::NONE;
-        dsps.0[kind.0] = count;
-        dsps
+    pub(crate) fn of(kind: BlockKind, count: u64) -> Self {
+        let mut blocks = Self::NONE;
+        blocks.0[kind.0] = count;
+        blocks
     }
 
     pub fn total(self) -> u64 {
         self.0.iter().sum()
     }
 
-    pub(crate) fn count(self, kind: DspKind) -> u64 {
+    pub(crate) fn count(self, kind: BlockKind) -> u64 {
         self.0[kind.0]
     }
 
@@ -60,7 +61,7 @@ impl Dsps {
     }
 }
 
-impl Add for Dsps {
+impl Add for Blocks {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
@@ -68,11 +69,11 @@ impl Add for Dsps {
     }
 }
 
-impl Mul<u64> for Dsps {
+impl Mul<u64> for Blocks {
     type Output = Self;
 
     fn mul(self, count: u64) -> Self {
-        Self(self.0.map(|dsps| dsps * count))
+        Self(self.0.map(|blocks| blocks * count))
     }
 }
 
@@ -117,7 +118,7 @@ quantity!(Sites Picoseconds);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
     pub sites: Sites,
-    pub dsps: Dsps,
+    pub blocks: Blocks,
 }
 
 impl Add for Resources {
@@ -126,7 +127,7 @@ impl Add for Resources {
     fn add(self, other: Self) -> Self {
         Self {
             sites: self.sites + other.sites,
-            dsps: self.dsps + other.dsps,
+            blocks: self.blocks + other.blocks,
         }
     }
 }
@@ -137,7 +138,7 @@ impl Mul<u64> for Resources {
     fn mul(self, count: u64) -> Self {
         Self {
             sites: self.sites * count,
-            dsps: self.dsps * count,
+            blocks: self.blocks * count,
         }
     }
 }
@@ -189,7 +190,7 @@ impl Delay {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
     pub sites: Sites,
-    pub dsps: Dsps,
+    pub blocks: Blocks,
     pub delay: Delay,
 }
 
@@ -197,14 +198,14 @@ impl Cost {
     pub fn resources(self) -> Resources {
         Resources {
             sites: self.sites,
-            dsps: self.dsps,
+            blocks: self.blocks,
         }
     }
 
     pub fn beside(self, other: Self) -> Self {
         Self {
             sites: self.sites + other.sites,
-            dsps: self.dsps + other.dsps,
+            blocks: self.blocks + other.blocks,
             delay: self.delay.beside(other.delay),
         }
     }
@@ -221,7 +222,7 @@ impl Cost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capacity {
     sites: NonZeroU64,
-    dsps: Dsps,
+    blocks: Blocks,
 }
 
 impl Picoseconds {
@@ -232,9 +233,9 @@ impl Picoseconds {
 
 impl Capacity {
     /// Returns `None` if the device has no LUT sites.
-    pub const fn new(sites: Sites, dsps: Dsps) -> Option<Self> {
+    pub const fn new(sites: Sites, blocks: Blocks) -> Option<Self> {
         match NonZeroU64::new(sites.0) {
-            Some(sites) => Some(Self { sites, dsps }),
+            Some(sites) => Some(Self { sites, blocks }),
             None => None,
         }
     }
@@ -243,33 +244,33 @@ impl Capacity {
         Sites(self.sites.get())
     }
 
-    pub fn dsps(self) -> Dsps {
-        self.dsps
+    pub fn blocks(self) -> Blocks {
+        self.blocks
     }
 
     /// The share of the scarcest resource that `used` takes. More than 1 does not fit.
     pub fn utilisation(self, used: Resources) -> f64 {
         let sites = used.sites.0 as f64 / self.sites.get() as f64;
-        sites.max(used.dsps.share(self.dsps, f64::max))
+        sites.max(used.blocks.share(self.blocks, f64::max))
     }
 
-    /// What `used` needs beyond the device. The DSPs come first, because the
+    /// What `used` needs beyond the device. The blocks come first, because the
     /// estimate of the LUT sites is less exact.
     pub(crate) fn shortage(self, used: Resources) -> (u64, Sites) {
         (
-            used.dsps.saturating_sub(self.dsps).total(),
+            used.blocks.saturating_sub(self.blocks).total(),
             used.sites.saturating_sub(self.sites()),
         )
     }
 
-    /// The LUT sites that take the same share of the device as `dsps`.
-    pub(crate) fn sites_worth(self, dsps: Dsps) -> f64 {
-        dsps.share(self.dsps, f64::add) * self.sites.get() as f64
+    /// The LUT sites that take the same share of the device as `blocks`.
+    pub(crate) fn sites_worth(self, blocks: Blocks) -> f64 {
+        blocks.share(self.blocks, f64::add) * self.sites.get() as f64
     }
 
-    /// The area as one number, where a DSP is worth its share of the LUT sites.
+    /// The area as one number, where a block is worth its share of the LUT sites.
     pub fn area(self, cost: Cost) -> Sites {
-        cost.sites + Sites(self.sites_worth(cost.dsps) as u64)
+        cost.sites + Sites(self.sites_worth(cost.blocks) as u64)
     }
 }
 
@@ -324,7 +325,7 @@ pub struct Dsp {
     /// The name of the description, and the index of the shape in it.
     pub(crate) cell: String,
     pub(crate) shape: usize,
-    pub(crate) kind: DspKind,
+    pub(crate) kind: BlockKind,
     pub(crate) area: f64,
     pub(crate) minimum: Minimum,
     pub(crate) widths: Widths,
