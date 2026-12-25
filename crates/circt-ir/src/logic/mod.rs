@@ -1,5 +1,10 @@
 mod cover;
 mod cut;
+mod optimisation;
+mod rebuild;
+mod recipe;
+mod resynthesis;
+mod sweep;
 #[cfg(test)]
 mod tests;
 

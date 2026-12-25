@@ -3,7 +3,6 @@ mod writer;
 
 use std::sync::Arc;
 
-use crate::logic::Cover;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::target::TargetCosts;
 use crate::timing::Boundaries;
@@ -38,7 +37,7 @@ impl Pass for CoverLuts {
             self.costs.narrow_arithmetic(),
             &library,
         )?;
-        let cover = Cover::of(&logic.network, &library);
+        let cover = logic.network.mapped(&library);
         writer::write(module, &logic, &cover);
         Ok(())
     }

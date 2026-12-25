@@ -147,9 +147,11 @@ fn a_cover_has_the_functions_of_its_network(
 ) {
     let network = random_network(seed, 9, gates);
     let library = library(max_inputs);
-    let cover = Cover::of(&network, &library);
-    assert!(cover.luts.iter().all(|lut| lut.inputs.len() <= max_inputs));
-    assert_equivalent(&network, &cover, 9);
+    let covers = [Cover::of(&network, &library), network.mapped(&library)];
+    for cover in covers {
+        assert!(cover.luts.iter().all(|lut| lut.inputs.len() <= max_inputs));
+        assert_equivalent(&network, &cover, 9);
+    }
 }
 
 #[rstest]
@@ -178,7 +180,7 @@ fn a_balanced_tree_fills_its_luts(
     let network = network(inputs, |network, leaves| {
         vec![tree(network, leaves.to_vec())]
     });
-    let cover = Cover::of(&network, &library(max_inputs));
+    let cover = network.mapped(&library(max_inputs));
     assert_eq!(cover.luts.len(), luts);
     assert_eq!(cover.cost.delay, Picoseconds(depth * LUT_DELAY));
 }
@@ -201,14 +203,40 @@ fn a_balanced_tree_fills_its_luts(
     let other = n.and(i[1], i[0]);
     vec![one, other]
 }, 1)]
+#[case::equal_functions(|n: &mut Network, i: &[Literal]| {
+    let either = n.or(i[1], i[2]);
+    let one = n.and(i[0], either);
+    let [left, right] = [i[1], i[2]].map(|input| n.and(i[0], input));
+    vec![one, n.or(left, right)]
+}, 1)]
+#[case::hidden_constant(|n: &mut Network, i: &[Literal]| {
+    let either = n.or(i[0], i[1]);
+    let both = n.and(i[0], i[1]);
+    vec![n.and(both, !either)]
+}, 0)]
 fn logic_that_needs_no_lut_costs_none(
     #[case] build: fn(&mut Network, &[Literal]) -> Vec<Literal>,
     #[case] luts: usize,
 ) {
     let network = network(5, build);
-    let cover = Cover::of(&network, &library(4));
+    let cover = network.mapped(&library(4));
     assert_eq!(cover.luts.len(), luts);
     assert_equivalent(&network, &cover, 5);
+}
+
+#[rstest]
+#[case::early(0, 2 * LUT_DELAY)]
+#[case::late(5 * LUT_DELAY, 6 * LUT_DELAY)]
+fn a_late_signal_passes_one_lut(#[case] start: u64, #[case] delay: u64) {
+    let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
+    let late = network.leaf(Picoseconds(start), []);
+    let others = leaves(&mut network, 9);
+    let root = others
+        .iter()
+        .fold(late, |chain, input| network.and(chain, *input));
+    network.add_root(root, Picoseconds(0));
+    let cover = network.mapped(&library(4));
+    assert_eq!(cover.cost.delay, Picoseconds(delay));
 }
 
 #[rstest]
@@ -229,7 +257,7 @@ fn a_path_outside_the_logic_adds_its_delay(
     let other = network.leaf(Picoseconds(0), []);
     let root = network.and(end, other);
     network.add_root(root, Picoseconds(absorbed));
-    let cover = Cover::of(&network, &library(4));
+    let cover = network.mapped(&library(4));
     assert_eq!(cover.cost.delay, Picoseconds(expected));
 }
 
@@ -239,7 +267,7 @@ fn a_path_outside_the_logic_adds_its_delay(
 #[case::faster_together(&[(1, 10), (1, 10), (1, 10), (1, 10), (4, 15)], 1)]
 fn the_costs_decide_the_size_of_a_lut(#[case] costs: &[(u32, u64)], #[case] luts: usize) {
     let network = network(5, |network, leaves| vec![network.all(leaves.to_vec())]);
-    let cover = Cover::of(&network, &priced(costs));
+    let cover = network.mapped(&priced(costs));
     assert_eq!(cover.luts.len(), luts);
 }
 

@@ -1,0 +1,299 @@
+use std::collections::HashMap;
+
+/// The number of inputs that a function can have.
+pub(super) const INPUTS: usize = 6;
+
+/// The splits of a function that the search follows.
+const SPLITS: usize = 3;
+
+const VALUES: [u64; INPUTS] = [
+    0xaaaa_aaaa_aaaa_aaaa,
+    0xcccc_cccc_cccc_cccc,
+    0xf0f0_f0f0_f0f0_f0f0,
+    0xff00_ff00_ff00_ff00,
+    0xffff_0000_ffff_0000,
+    0xffff_ffff_0000_0000,
+];
+
+/// A function as its table. The inputs are the bits of the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Function(u64);
+
+impl Function {
+    pub(super) fn input(input: usize) -> Self {
+        Self(VALUES[input])
+    }
+
+    pub(super) fn and(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    pub(super) fn xor(self, other: Self) -> Self {
+        Self(self.0 ^ other.0)
+    }
+
+    pub(super) fn inverted_if(self, inverted: bool) -> Self {
+        Self(if inverted { !self.0 } else { self.0 })
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// The function where `input` is one of the constants.
+    fn when(self, input: usize, value: bool) -> Self {
+        let shift = 1 << input;
+        Self(match value {
+            true => {
+                let kept = self.0 & VALUES[input];
+                kept | kept >> shift
+            }
+            false => {
+                let kept = self.0 & !VALUES[input];
+                kept | kept << shift
+            }
+        })
+    }
+
+    /// The function where `input` takes the value of another function.
+    fn with(self, input: usize, value: Self) -> Self {
+        let when_true = self.when(input, true).and(value);
+        when_true.or(self.when(input, false).without(value))
+    }
+
+    fn depends_on(self, input: usize) -> bool {
+        self.when(input, false) != self.when(input, true)
+    }
+
+    fn support(self) -> impl Iterator<Item = usize> + Clone {
+        (0..INPUTS).filter(move |input| self.depends_on(*input))
+    }
+
+    pub(super) fn term(self) -> Term {
+        let inverted = self.0 & 1 == 1;
+        Term {
+            function: self.inverted_if(inverted),
+            inverted,
+        }
+    }
+}
+
+/// A function that gives zero for zeros, or the complement of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Term {
+    pub(super) function: Function,
+    pub(super) inverted: bool,
+}
+
+impl Term {
+    fn whole(self) -> Function {
+        self.function.inverted_if(self.inverted)
+    }
+}
+
+/// The last step of a function that gives zero for zeros.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Recipe {
+    Zero,
+    Input(usize),
+    And([Term; 2]),
+    Or([Term; 2]),
+    Xor([Function; 2]),
+}
+
+impl Recipe {
+    fn and(left: Function, right: Function) -> Self {
+        Self::And([left.term(), right.term()])
+    }
+
+    fn or(left: Function, right: Function) -> Self {
+        Self::Or([left.term(), right.term()])
+    }
+
+    fn xor(left: Function, right: Function) -> Self {
+        Self::Xor([left, right].map(|side| side.term().function))
+    }
+
+    /// The recipe of the function where `input` takes the value of another one.
+    fn with(self, input: usize, value: Function) -> Self {
+        let side = |function: Function| function.with(input, value);
+        match self {
+            Self::Zero => Self::Zero,
+            Self::Input(_) => unreachable!("a pair of inputs has a recipe of its own"),
+            Self::And(sides) => {
+                let [left, right] = sides.map(|term| side(term.whole()));
+                Self::and(left, right)
+            }
+            Self::Or(sides) => {
+                let [left, right] = sides.map(|term| side(term.whole()));
+                Self::or(left, right)
+            }
+            Self::Xor([left, right]) => Self::xor(side(left), side(right)),
+        }
+    }
+}
+
+/// Gates for functions, with few gates in each tree. It keeps what it found.
+#[derive(Default)]
+pub(super) struct Cookbook {
+    best: HashMap<Function, (Recipe, u32)>,
+}
+
+impl Cookbook {
+    pub(super) fn best(&mut self, function: Function) -> Recipe {
+        self.solve(function).0
+    }
+
+    /// The last steps to try, the one with the smallest tree first.
+    pub(super) fn choices(&mut self, function: Function) -> Vec<Recipe> {
+        let best = self.best(function);
+        let mut choices = vec![best];
+        if forced(function).is_none() {
+            let others = splits(function);
+            choices.extend(others.into_iter().filter(|recipe| *recipe != best));
+        }
+        choices
+    }
+
+    fn solve(&mut self, function: Function) -> (Recipe, u32) {
+        if let Some(solved) = self.best.get(&function) {
+            return *solved;
+        }
+        let solved = match forced(function) {
+            Some(recipe) => (recipe, self.cost(recipe)),
+            None => promising(splits(function))
+                .into_iter()
+                .map(|recipe| (recipe, self.cost(recipe)))
+                .min_by_key(|(_, cost)| *cost)
+                .expect("a function of three inputs has a split for each of them"),
+        };
+        self.best.insert(function, solved);
+        solved
+    }
+
+    fn cost(&mut self, recipe: Recipe) -> u32 {
+        match recipe {
+            Recipe::Zero | Recipe::Input(_) => 0,
+            Recipe::And(sides) | Recipe::Or(sides) => {
+                let [left, right] = sides.map(|term| self.solve(term.function).1);
+                left + right + 1
+            }
+            Recipe::Xor(sides) => {
+                let [left, right] = sides.map(|function| self.solve(function).1);
+                left + right + 1
+            }
+        }
+    }
+}
+
+/// The recipe of a function where one input, or a gate of two inputs, splits off.
+/// No tree without it is smaller.
+fn forced(function: Function) -> Option<Recipe> {
+    let support = function.support();
+    let Some(first) = support.clone().next() else {
+        return Some(Recipe::Zero);
+    };
+    if function == Function::input(first) {
+        return Some(Recipe::Input(first));
+    }
+    let zero = Function(0);
+    let one = Function(u64::MAX);
+    for input in support.clone() {
+        let value = Function::input(input);
+        let not = value.inverted_if(true);
+        let [low, high] = [false, true].map(|bit| function.when(input, bit));
+        if low == zero {
+            return Some(Recipe::and(value, high));
+        }
+        if high == zero {
+            return Some(Recipe::and(not, low));
+        }
+        if low == one {
+            return Some(Recipe::or(not, high));
+        }
+        if high == one {
+            return Some(Recipe::or(value, low));
+        }
+        if low == high.inverted_if(true) {
+            return Some(Recipe::xor(value, low));
+        }
+    }
+    for left in support.clone() {
+        for right in support.clone().filter(|right| *right > left) {
+            if let Some((gate, inner)) = shared_gate(function, left, right) {
+                return Some(match forced(inner.term().function) {
+                    Some(recipe) => recipe.with(left, gate),
+                    None => {
+                        let split = splits(inner).swap_remove(0);
+                        split.with(left, gate)
+                    }
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The gate through which alone `function` reads the two inputs, and the function
+/// that has the output of the gate in the place of `left`.
+fn shared_gate(function: Function, left: usize, right: usize) -> Option<(Function, Function)> {
+    let rows = [false, true].map(|bit| function.when(left, bit));
+    let [[both_low, only_right], [only_left, both_high]] =
+        rows.map(|row| [false, true].map(|bit| row.when(right, bit)));
+    let one = Function::input(left);
+    let other = Function::input(right);
+    let (gate, open, closed) = if both_low == only_right && both_low == only_left {
+        (one.and(other), both_high, both_low)
+    } else if both_low == only_right && both_low == both_high {
+        (one.without(other), only_left, both_low)
+    } else if both_low == only_left && both_low == both_high {
+        (other.without(one), only_right, both_low)
+    } else if only_right == only_left && only_left == both_high {
+        (one.or(other), both_high, both_low)
+    } else if both_low == both_high && only_left == only_right {
+        (one.xor(other), only_left, both_low)
+    } else {
+        return None;
+    };
+    Some((gate, open.and(one).or(closed.without(one))))
+}
+
+/// The splits whose sides read the fewest inputs. The others rarely lead to a smaller
+/// tree, and large functions have too many of them to try all.
+fn promising(mut splits: Vec<Recipe>) -> Vec<Recipe> {
+    let reads = |function: Function| function.support().count();
+    splits.sort_by_key(|recipe| match recipe {
+        Recipe::Zero | Recipe::Input(_) => 0,
+        Recipe::And(sides) | Recipe::Or(sides) => {
+            sides.map(|term| reads(term.function)).iter().sum()
+        }
+        Recipe::Xor(sides) => sides.map(reads).iter().sum(),
+    });
+    splits.truncate(SPLITS);
+    splits
+}
+
+/// The ways to split a function by one of its inputs.
+fn splits(function: Function) -> Vec<Recipe> {
+    let mut splits = Vec::new();
+    for input in function.support() {
+        let value = Function::input(input);
+        let [low, high] = [false, true].map(|bit| function.when(input, bit));
+        if low.without(high) == Function(0) {
+            splits.push(Recipe::or(low, value.and(high)));
+            splits.push(Recipe::and(high, value.or(low)));
+        } else if high.without(low) == Function(0) {
+            splits.push(Recipe::or(high, low.without(value)));
+            splits.push(Recipe::and(low, high.or(value.inverted_if(true))));
+        } else {
+            splits.push(Recipe::or(value.and(high), low.without(value)));
+            splits.push(Recipe::xor(low, value.and(low.xor(high))));
+            splits.push(Recipe::xor(high, low.xor(high).without(value)));
+        }
+    }
+    splits
+}

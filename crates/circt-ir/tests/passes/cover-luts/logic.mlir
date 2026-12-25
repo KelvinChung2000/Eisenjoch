@@ -14,3 +14,16 @@ hw.module @shared_gate(in %a : i1, in %b : i1, in %c : i1, in %s : i1, out y : i
   %4 = comb.and %b, %a : i1
   hw.output %3, %4 : i1, i1
 }
+
+// CHECK-LABEL: hw.module @equal_functions(
+// CHECK:      [[BIT:%.+]] = comb.truth_table
+// CHECK-NOT:  comb.truth_table
+// CHECK:      hw.output [[BIT]], [[BIT]] : i1, i1
+hw.module @equal_functions(in %a : i1, in %b : i1, in %c : i1, out y : i1, out z : i1) {
+  %0 = comb.or %b, %c : i1
+  %1 = comb.and %a, %0 : i1
+  %2 = comb.and %a, %b : i1
+  %3 = comb.and %a, %c : i1
+  %4 = comb.or %2, %3 : i1
+  hw.output %1, %4 : i1, i1
+}
