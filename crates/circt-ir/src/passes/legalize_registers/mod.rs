@@ -267,6 +267,46 @@ impl StoragePins<'_> {
     }
 }
 
+/// The register bits that are constant or equal to another one, with the bit that takes
+/// their place. Both bits have a reader. A register that resets to a variable stays out.
+pub(super) fn shared_bits<'m>(
+    module: HwModule<'m>,
+    rewriter: &Rewriter<'m>,
+    muxes: &Muxes<'m>,
+) -> Result<HashMap<Bit<'m>, Bit<'m>>, PassFailure> {
+    let api = rewriter.api();
+    let mut words = Vec::new();
+    for operation in module.operation().body() {
+        let Some(OpKind::Register(register)) = OpKind::read(operation) else {
+            continue;
+        };
+        let resets_to_constant = register.reset.is_none_or(|reset| {
+            let mut value = Bit::all(api, reset.value);
+            value.all(|bit| bit.constant().is_some())
+        });
+        if resets_to_constant {
+            words.push(read_register(rewriter, muxes, operation, &register)?);
+        }
+    }
+    let shared = Shared::among(&mut words);
+    let mut kept = HashMap::new();
+    let mut replaced = HashMap::new();
+    let bits = words.iter().flat_map(|word| &word.bits);
+    for held in bits.map(|storage| storage.held) {
+        if !muxes.is_read(held) {
+            continue;
+        }
+        let source = match shared.source(held) {
+            Bit::Constant(constant) => Bit::Constant(constant),
+            source => *kept.entry(source).or_insert(held),
+        };
+        if source != held {
+            replaced.insert(held, source);
+        }
+    }
+    Ok(replaced)
+}
+
 fn read_register<'m>(
     rewriter: &Rewriter<'m>,
     muxes: &Muxes<'m>,
@@ -394,7 +434,7 @@ fn without<'m>(condition: &Condition<'m>, clauses: &[Clause<'m>]) -> Option<Cond
     products.collect()
 }
 
-fn bit_name(word: &str, index: u32, width: u32) -> String {
+pub(super) fn bit_name(word: &str, index: u32, width: u32) -> String {
     match width {
         1 => word.to_owned(),
         _ => format!("{word}[{index}]"),

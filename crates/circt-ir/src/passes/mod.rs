@@ -9,6 +9,7 @@ mod map_arithmetic;
 mod map_memories;
 mod map_memories_to_registers;
 mod map_multipliers;
+mod map_shift_registers;
 mod map_truth_tables;
 mod merge_registers;
 mod nets;
@@ -19,7 +20,7 @@ mod techmap;
 
 use crate::pass::PassInfo;
 
-pub static PASSES: [PassInfo; 16] = [
+pub static PASSES: [PassInfo; 17] = [
     PassInfo::of::<allocate_dsps::AllocateDsps>(),
     PassInfo::of::<arith_combine::ArithCombine>(),
     PassInfo::of::<constant_registers::ConstantRegisters>(),
@@ -31,6 +32,7 @@ pub static PASSES: [PassInfo; 16] = [
     PassInfo::of::<map_memories::MapMemories>(),
     PassInfo::of::<map_memories_to_registers::MapMemoriesToRegisters>(),
     PassInfo::of::<map_multipliers::MapMultipliers>(),
+    PassInfo::of::<map_shift_registers::MapShiftRegisters>(),
     PassInfo::of::<map_truth_tables::MapTruthTables>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
     PassInfo::of::<remove_unused_state::RemoveUnusedState>(),
@@ -55,6 +57,8 @@ pub const MAPPING_PIPELINE: &str = concat!(
     ",techmap{map=memories},canonicalize,cse",
     ",map-multipliers,remove-unused-state,canonicalize,cse",
     ",techmap{map=multipliers},canonicalize,cse",
+    ",map-shift-registers,remove-unused-state,canonicalize,cse",
+    ",techmap{map=shift_registers},canonicalize,cse",
     ",map-arithmetic,canonicalize,cse,techmap{map=arithmetic}",
     ",legalize-registers,techmap{map=registers},canonicalize,cse",
     ",hw.module(hw-aggregate-to-comb,convert-comb-to-synth{additional-legal-ops=comb.add,comb.sub,comb.mul,comb.icmp})",
