@@ -1,30 +1,11 @@
-//! Faithful port of nextpnr's `DeterministicRNG`.
-//!
-//! Source: upstream YosysHQ nextpnr `main` @ `4d235150`,
-//! `common/kernel/deterministic_rng.h`.
-//!
-//! ```text
-//!  nextpnr -- Next Generation Place and Route
-//!
-//!  Copyright (C) 2018  Claire Xenia Wolf <claire@yosyshq.com>
-//!  Copyright (C) 2018  Serge Bazanski <q3k@q3k.org>
-//!
-//!  Permission to use, copy, modify, and/or distribute this software for any
-//!  purpose with or without fee is hereby granted, provided that the above
-//!  copyright notice and this permission notice appear in all copies.
-//!
-//!  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-//!  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-//!  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-//!  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-//!  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
-//!  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
-//!  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-//! ```
-//!
-//! xorshift64* with the multiply on the pre-advance state. Every nextpnr placer and router
-//! draws from this stream, so any deviation makes seeds incomparable; golden-tested in
-//! `tests/rng_golden_tests.rs`.
+// SPDX-FileCopyrightText: 2018 Claire Xenia Wolf <claire@yosyshq.com>
+// SPDX-FileCopyrightText: 2018 Serge Bazanski <q3k@q3k.org>
+// SPDX-License-Identifier: ISC
+
+//! Port of nextpnr's `DeterministicRNG` (`common/kernel/deterministic_rng.h` at `4d235150`),
+//! under the licence in `LICENSE.nextpnr`. It is xorshift64* with the multiply on the
+//! pre-advance state. Every nextpnr placer and router draws from this stream, so any deviation
+//! makes seeds incomparable.
 
 /// nextpnr's default RNG state, and the value `rngseed` falls back to for a
 /// zero seed.
@@ -104,12 +85,6 @@ impl DeterministicRng {
         }
     }
 
-    /// `rngf`: in `[0, n)`, computed in `f32` throughout to match the C++ bit for bit.
-    pub fn rngf(&mut self, n: f32) -> f32 {
-        let draw = (self.rng64() & 0x3fff_ffff) as f32;
-        draw * (n / 0x3fff_ffff_u32 as f32)
-    }
-
     /// `shuffle`: nextpnr's ascending Fisher-Yates, swapping `i` with `i + rng(size - i)`.
     /// The descending variant yields different permutations from the same seed.
     pub fn shuffle<T>(&mut self, slice: &mut [T]) {
@@ -120,18 +95,6 @@ impl DeterministicRng {
                 slice.swap(i, j);
             }
         }
-    }
-
-    /// `sorted_shuffle` -- sort, then shuffle, so the result does not depend
-    /// on the caller's input order.
-    pub fn sorted_shuffle<T: Ord>(&mut self, slice: &mut [T]) {
-        slice.sort();
-        self.shuffle(slice);
-    }
-
-    #[inline]
-    pub fn next_u64(&mut self) -> u64 {
-        self.rng64()
     }
 
     #[inline]
