@@ -393,9 +393,16 @@ impl<'t> Headers<'t> {
         if self.peek() == Some(Token::Symbol('#')) {
             self.next += 2;
             let items = self.items(|token| token == Token::Symbol(')'));
-            header
-                .parameters
-                .extend(items.into_iter().filter_map(declared_name));
+            let mut is_local = false;
+            let settable = items.into_iter().filter(|item| {
+                match item.first() {
+                    Some((Token::Word("localparam"), _)) => is_local = true,
+                    Some((Token::Word("parameter"), _)) => is_local = false,
+                    _ => {}
+                }
+                !is_local
+            });
+            header.parameters.extend(settable.filter_map(declared_name));
         }
         if self.peek() == Some(Token::Symbol('(')) {
             self.next += 1;
