@@ -3,6 +3,7 @@ use crate::context::Context;
 use crate::placer::PlacerError;
 
 use super::config::LutSites;
+use super::failed;
 
 pub(super) const MAX_RESOURCES: usize = 8;
 
@@ -44,7 +45,7 @@ impl Resources {
             return Ok(r);
         }
         if self.items.len() == MAX_RESOURCES {
-            return Err(PlacerError::PlacementFailed(format!(
+            return Err(failed(format!(
                 "land_use supports at most {MAX_RESOURCES} resources among movable cells"
             )));
         }

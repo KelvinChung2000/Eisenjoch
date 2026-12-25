@@ -1,7 +1,7 @@
 //! Land-use and transport equilibrium placer.
 
 mod algorithm;
-pub mod config;
+mod config;
 mod interaction;
 mod sinkhorn;
 mod timing;
@@ -14,6 +14,10 @@ pub use config::{AnnealCfg, CriticalityEstimate, LandUseCfg, LutSites, SinkhornC
 use crate::context::Context;
 use crate::netlist::CellId;
 use crate::placer::PlacerError;
+
+fn failed(msg: impl Into<String>) -> PlacerError {
+    PlacerError::PlacementFailed(msg.into())
+}
 
 pub struct PlacerLandUse;
 
@@ -30,9 +34,8 @@ impl super::Placer for PlacerLandUse {
         _: &Self::Config,
         _: &[CellId],
     ) -> Result<(), PlacerError> {
-        Err(PlacerError::PlacementFailed(
-            "land_use cannot place a subset of the cells. Use heap, sa, electro or opt_trans"
-                .into(),
+        Err(failed(
+            "land_use cannot place a subset of the cells. Use heap, sa, electro or opt_trans",
         ))
     }
 }

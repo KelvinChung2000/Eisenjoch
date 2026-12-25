@@ -6,6 +6,7 @@ use crate::netlist::CellId;
 use crate::placer::analytic::NetFilter;
 use crate::placer::PlacerError;
 
+use super::failed;
 use super::timing::NetScale;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,7 +62,7 @@ fn endpoint(
         return Ok(Endpoint::Row(row));
     }
     let bel = info.bel.ok_or_else(|| {
-        PlacerError::PlacementFailed(format!(
+        failed(format!(
             "land_use: cell {} is neither movable nor bound",
             ctx.name_of(info.name)
         ))
@@ -145,6 +146,6 @@ pub(super) fn build(
         .map(|((i, j), w)| Triplet::new(i as usize, j as usize, w))
         .collect();
     let a = SparseColMat::try_new_from_triplets(rows, rows, &triplets)
-        .map_err(|e| PlacerError::PlacementFailed(format!("land_use interaction matrix: {e:?}")))?;
+        .map_err(|e| failed(format!("land_use interaction matrix: {e:?}")))?;
     Ok(Interaction { a, fixed, stats })
 }

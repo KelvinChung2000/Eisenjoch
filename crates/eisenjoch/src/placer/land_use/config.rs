@@ -130,32 +130,29 @@ impl Default for LandUseCfg {
     }
 }
 
+fn override_from_env<T>(name: &str, field: &mut T)
+where
+    T: std::str::FromStr<Err: std::fmt::Display>,
+{
+    if let Some(value) = crate::env::var(name) {
+        *field = value;
+    }
+}
+
 impl LandUseCfg {
     /// `EISENJOCH_LU_INNER`, `EISENJOCH_LU_SELF_AMP`, `EISENJOCH_LU_GROWTH`, `EISENJOCH_LU_COST_Y`,
     /// `EISENJOCH_LU_GAMMA_START`, `EISENJOCH_LU_ZONE` (both sides of the first zone level) and
     /// `EISENJOCH_LU_FINEST` override the matching fields; `EISENJOCH_LU_CRIT_EXP` overrides the
     /// timing exponent and panics when no timing term is set.
     pub fn apply_env_overrides(&mut self) {
-        if let Some(v) = crate::env::var("EISENJOCH_LU_INNER") {
-            self.anneal.inner_max = v;
-        }
-        if let Some(v) = crate::env::var("EISENJOCH_LU_SELF_AMP") {
-            self.anneal.self_amplification = v;
-        }
-        if let Some(v) = crate::env::var("EISENJOCH_LU_GROWTH") {
-            self.anneal.gamma_growth = v;
-        }
-        if let Some(v) = crate::env::var("EISENJOCH_LU_COST_Y") {
-            self.cost_y = v;
-        }
-        if let Some(v) = crate::env::var("EISENJOCH_LU_GAMMA_START") {
-            self.anneal.gamma_start = v;
-        }
+        override_from_env("EISENJOCH_LU_INNER", &mut self.anneal.inner_max);
+        override_from_env("EISENJOCH_LU_SELF_AMP", &mut self.anneal.self_amplification);
+        override_from_env("EISENJOCH_LU_GROWTH", &mut self.anneal.gamma_growth);
+        override_from_env("EISENJOCH_LU_COST_Y", &mut self.cost_y);
+        override_from_env("EISENJOCH_LU_GAMMA_START", &mut self.anneal.gamma_start);
+        override_from_env("EISENJOCH_LU_FINEST", &mut self.finest_zone);
         if let Some(v) = crate::env::var("EISENJOCH_LU_ZONE") {
             (self.zone_w, self.zone_h) = (v, v);
-        }
-        if let Some(v) = crate::env::var("EISENJOCH_LU_FINEST") {
-            self.finest_zone = v;
         }
         if let Some(v) = crate::env::var("EISENJOCH_LU_CRIT_EXP") {
             self.timing
