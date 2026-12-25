@@ -16,8 +16,7 @@ use eisenjoch::router::nroute::{
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::NRoute;
 use eisenjoch::sta::{
-    InterconnectModel, InterconnectStage, PlacedEstimate, SlackSummary, StaSession,
-    NOTIONAL_CLASSLESS_PIPS,
+    InterconnectModel, InterconnectStage, SlackSummary, StaSession, NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
 
@@ -72,8 +71,8 @@ fn assert_legal(ctx: &Context) {
 }
 
 fn session(ctx: &Context, stage: InterconnectStage) -> StaSession {
-    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-        .expect("the fixture has pip classes");
+    let model =
+        InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).expect("the fixture has pip classes");
     StaSession::build(ctx, model, stage)
         .and_then(|session| session.with_clock_skew(ctx))
         .expect("the design times")

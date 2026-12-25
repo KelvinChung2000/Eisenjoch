@@ -24,8 +24,7 @@ use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
 use crate::router::{NRoute, RouterError};
 use crate::sta::{
     register_clock_nets, ClockSkewError, ClockSkewTable, CritNorm, InterconnectModel,
-    InterconnectStage, PlacedEstimate, StaSession, StaSessionError, TimingReport,
-    NOTIONAL_CLASSLESS_PIPS,
+    InterconnectStage, StaSession, StaSessionError, TimingReport, NOTIONAL_CLASSLESS_PIPS,
 };
 
 /// The clock target, in MHz, of a flow given no frequency, as nextpnr's default.
@@ -338,7 +337,7 @@ pub fn write_outputs(
 
 /// Time the routed design with the interconnect model the flow signs off with.
 pub fn routed_timing(ctx: &Context) -> Result<TimingReport, StaSessionError> {
-    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)?;
+    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS)?;
     StaSession::build(ctx, model, InterconnectStage::Routed)?
         .with_clock_skew(ctx)?
         .report(ctx, 1)

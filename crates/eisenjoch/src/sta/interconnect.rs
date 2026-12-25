@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::ops::Add;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use ruststa::engine::delay::annotate::ArcDelays;
@@ -9,7 +9,6 @@ use thiserror::Error;
 use zerocopy::FromZeros;
 
 use super::delay_search::SearchedDelays;
-use super::delay_table::{DelayTable, Reach, TableEntry, TableKey, TileOffset};
 use super::{NetSink, PS_IN_NS};
 use crate::chipdb::{
     ChipDb, NodeId, NodeMap, NodeTimingPod, PipId, PipTimingPod, RoutingGraph, TimingClass,
@@ -74,18 +73,6 @@ pub enum InterconnectStage {
     Routed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Untabulated {
-    NoSample,
-    VariesWithSource,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlacedEstimate {
-    DelayTable,
-    ExactSearch,
-}
-
 #[derive(Debug, Error)]
 pub enum InterconnectError {
     #[error("chipdb has no speed grade {index}")]
@@ -120,16 +107,6 @@ pub enum InterconnectError {
         net: String,
         cell: String,
         port: String,
-    },
-    #[error(
-        "net '{net}': the delay table holds no delay for pin '{port}' of cell '{cell}' at offset {offset:?}: {reason:?}"
-    )]
-    Untabulated {
-        net: String,
-        cell: String,
-        port: String,
-        offset: TileOffset,
-        reason: Untabulated,
     },
     #[error("net '{net}': pin '{port}' of cell '{cell}' is not routed")]
     Unrouted {
@@ -306,23 +283,13 @@ impl PipDelays {
 }
 
 #[derive(Debug, Clone)]
-enum PlacedEstimator {
-    Table(OnceLock<DelayTable>),
-    Search(Arc<SearchedDelays>),
-}
-
-#[derive(Debug, Clone)]
 pub struct InterconnectModel {
     pips: PipDelays,
-    placed: PlacedEstimator,
+    searched: Arc<SearchedDelays>,
 }
 
 impl InterconnectModel {
-    pub fn new(
-        ctx: &Context,
-        classless_pips: ClasslessPips,
-        placed: PlacedEstimate,
-    ) -> Result<Self, InterconnectError> {
+    pub fn new(ctx: &Context, classless_pips: ClasslessPips) -> Result<Self, InterconnectError> {
         let speed_grade =
             ctx.speed_grade()
                 .ok_or_else(|| InterconnectError::MissingSpeedGrade {
@@ -334,13 +301,8 @@ impl InterconnectModel {
             speed_grade.node_classes.get(),
             classless_pips,
         )?;
-        let placed = match placed {
-            PlacedEstimate::DelayTable => PlacedEstimator::Table(OnceLock::new()),
-            PlacedEstimate::ExactSearch => {
-                PlacedEstimator::Search(Arc::clone(ctx.searched_delays()))
-            }
-        };
-        Ok(Self { pips, placed })
+        let searched = Arc::clone(ctx.searched_delays());
+        Ok(Self { pips, searched })
     }
 
     pub fn pip_delay(&self, chipdb: &ChipDb, pip: PipId) -> Option<DelayBounds> {
@@ -350,17 +312,6 @@ impl InterconnectModel {
     /// The delay of every arc, indexed by its class.
     pub(crate) fn arc_delays(&self, chipdb: &ChipDb) -> Vec<Option<DelayBounds>> {
         self.pips.arc_delays(chipdb.routing_graph())
-    }
-
-    pub fn delay_table(&self, chipdb: &ChipDb) -> Option<&DelayTable> {
-        match &self.placed {
-            PlacedEstimator::Table(table) => Some(self.built(table, chipdb)),
-            PlacedEstimator::Search(_) => None,
-        }
-    }
-
-    fn built<'a>(&self, table: &'a OnceLock<DelayTable>, chipdb: &ChipDb) -> &'a DelayTable {
-        table.get_or_init(|| DelayTable::build(chipdb, &self.pips))
     }
 
     /// The fastest placed delay from `source` to every node it reaches.
@@ -387,31 +338,22 @@ impl InterconnectModel {
                 Ok((user, sink, pin_wire(ctx, sink)?))
             })
             .collect::<Result<Vec<_>, InterconnectError>>()?;
-        match (stage, &self.placed) {
-            (InterconnectStage::Placed, PlacedEstimator::Search(searched)) => {
-                self.estimate(ctx, searched, info, source, &sinks)
-            }
-            (InterconnectStage::Placed, PlacedEstimator::Table(table)) => {
-                look_up(self.built(table, ctx.chipdb()), ctx, info, source, &sinks)
-            }
-            (InterconnectStage::Routed, _) => sinks
+        match stage {
+            InterconnectStage::Placed => self.estimate(ctx, info, source, &sinks),
+            InterconnectStage::Routed => sinks
                 .iter()
                 .map(|&(user, sink, wire)| Ok((user, self.routed(ctx, info, source, sink, wire)?)))
                 .collect(),
         }
     }
 
-    /// [`Self::net_delays`] of many nets, in parallel. The delay table is built first, as a
-    /// worker that waits for it could run a search that waits for it too.
+    /// [`Self::net_delays`] of many nets, in parallel.
     pub(super) fn connection_delays(
         &self,
         ctx: &Context,
         stage: InterconnectStage,
         nets: &[(NetId, Vec<u32>)],
     ) -> Result<Vec<(NetSink, DelayBounds)>, InterconnectError> {
-        if let (InterconnectStage::Placed, PlacedEstimator::Table(table)) = (stage, &self.placed) {
-            self.built(table, ctx.chipdb());
-        }
         let per_net = nets
             .par_iter()
             .map(|(net, users)| self.net_delays(ctx, stage, *net, users))
@@ -430,13 +372,14 @@ impl InterconnectModel {
     fn estimate(
         &self,
         ctx: &Context,
-        searched: &SearchedDelays,
         net: &NetInfo,
         source: WireId,
         sinks: &[(u32, CellPin, WireId)],
     ) -> Result<Vec<(u32, DelayBounds)>, InterconnectError> {
         let wires: Vec<WireId> = sinks.iter().map(|&(_, _, wire)| wire).collect();
-        let delays = searched.delays_to(ctx.chipdb(), &self.pips, source, &wires);
+        let delays = self
+            .searched
+            .delays_to(ctx.chipdb(), &self.pips, source, &wires);
         sinks
             .iter()
             .zip(delays)
@@ -580,43 +523,6 @@ impl SearchEntry {
             node,
         }
     }
-}
-
-fn look_up(
-    table: &DelayTable,
-    ctx: &Context,
-    net: &NetInfo,
-    source: WireId,
-    sinks: &[(u32, CellPin, WireId)],
-) -> Result<Vec<(u32, DelayBounds)>, InterconnectError> {
-    let chipdb = ctx.chipdb();
-    sinks
-        .iter()
-        .map(|&(user, sink, wire)| {
-            let key = TableKey::between(chipdb, source, wire);
-            let untabulated = |reason| InterconnectError::Untabulated {
-                net: ctx.name_of(net.name).to_owned(),
-                cell: cell_name(ctx, sink),
-                port: ctx.name_of(sink.port).to_owned(),
-                offset: key.offset,
-                reason,
-            };
-            match table.get(&key) {
-                Some(TableEntry::Sampled {
-                    reach: Reach::Delay(delay),
-                    ..
-                }) => Ok((user, delay)),
-                Some(TableEntry::Sampled {
-                    reach: Reach::Unreachable,
-                    ..
-                }) => Err(unreachable(ctx, net, sink)),
-                Some(TableEntry::VariesWithSource) => {
-                    Err(untabulated(Untabulated::VariesWithSource))
-                }
-                None => Err(untabulated(Untabulated::NoSample)),
-            }
-        })
-        .collect()
 }
 
 fn unreachable(ctx: &Context, net: &NetInfo, sink: CellPin) -> InterconnectError {

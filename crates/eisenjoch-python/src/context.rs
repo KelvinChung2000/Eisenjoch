@@ -31,8 +31,7 @@ use ::eisenjoch::router::tie_off;
 use ::eisenjoch::router::{route, RouterKind};
 use ::eisenjoch::sta::{
     routed_back_annotation, ClockSkewTable, CritNorm, Criticality, InterconnectModel,
-    InterconnectStage, PlacedEstimate, RustSta, StaSession, StaSessionError,
-    NOTIONAL_CLASSLESS_PIPS,
+    InterconnectStage, RustSta, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
 };
 use rustc_hash::FxHashMap;
 use std::fmt::Display;
@@ -864,8 +863,7 @@ fn is_routable_endpoint(ctx: &Context, cell_idx: CellId) -> bool {
 const STA_FAILURE: &str = "Timing analysis error";
 
 fn interconnect_model(ctx: &Context) -> Result<InterconnectModel, StaSessionError> {
-    InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-        .map_err(StaSessionError::from)
+    InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).map_err(StaSessionError::from)
 }
 
 fn ideal_net_criticality(ctx: &Context) -> Result<FxHashMap<NetId, f32>, StaSessionError> {

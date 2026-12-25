@@ -20,8 +20,7 @@ use eisenjoch::router::search::astar::{
 use eisenjoch::router::validate::validate_all_routed;
 use eisenjoch::router::{Congested, NRoute, RasterRouter, Router, RouterError};
 use eisenjoch::sta::{
-    CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
-    NOTIONAL_CLASSLESS_PIPS,
+    CritNorm, InterconnectModel, InterconnectStage, NetSink, StaSession, NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -107,7 +106,7 @@ fn timing_cfg(timing: TimingDrivenCfg) -> NRouteCfg {
 }
 
 fn session(ctx: &Context, stage: InterconnectStage) -> StaSession {
-    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::DelayTable)
+    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS)
         .expect("fixture chipdb has pip classes");
     StaSession::build(ctx, model, stage).expect("session builds the fixture")
 }

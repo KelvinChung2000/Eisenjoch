@@ -217,7 +217,7 @@ impl SearchArena {
     }
 }
 
-/// Delays [`PlacedEstimate::ExactSearch`](super::PlacedEstimate::ExactSearch) has found
+/// Delays [`InterconnectModel`](super::InterconnectModel) has found
 /// between two wires at one speed grade, `None` where no timed path exists.
 #[derive(Debug, Default)]
 pub struct SearchedDelays {

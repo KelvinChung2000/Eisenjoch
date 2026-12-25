@@ -11,8 +11,8 @@ use crate::context::Context;
 use crate::netlist::{CellId, NetId};
 use crate::placer::PlacerError;
 use crate::sta::{
-    DelayBounds, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession,
-    StaSessionError, NOTIONAL_CLASSLESS_PIPS,
+    DelayBounds, InterconnectModel, InterconnectStage, NetSink, StaSession, StaSessionError,
+    NOTIONAL_CLASSLESS_PIPS,
 };
 
 use super::config::{RefineCfg, RefineDelays, RefineStats};
@@ -164,8 +164,7 @@ struct RefineSta {
 
 impl RefineSta {
     fn build(ctx: &Context, delays: RefineDelays) -> Result<Self, StaSessionError> {
-        let model =
-            InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)?;
+        let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS)?;
         let nets = ctx.design.iter_alive_nets().map(|(net, _)| net).collect();
         match delays {
             RefineDelays::ExactSearch => Ok(Self {

@@ -4,7 +4,7 @@ use crate::context::{BelPin, Context};
 use crate::netlist::{CellId, CellPin, NetId};
 use crate::placer::PlacerError;
 use crate::sta::{
-    CritNorm, DelayBounds, InterconnectModel, NetSink, PlacedEstimate, StaSession, StaSessionError,
+    CritNorm, DelayBounds, InterconnectModel, NetSink, StaSession, StaSessionError,
     NOTIONAL_CLASSLESS_PIPS,
 };
 
@@ -216,9 +216,7 @@ pub(super) struct Timing {
 impl Timing {
     /// Times the design with zero interconnect delay; fails when no clock constrains any sink.
     pub(super) fn ideal(ctx: &Context, term: TimingTerm) -> Result<Self, PlacerError> {
-        let model =
-            InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-                .map_err(timing_fault)?;
+        let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).map_err(timing_fault)?;
         let mut sinks = Vec::new();
         let zone_delay_model = model.clone();
         let session = StaSession::build_ideal(ctx, model).map_err(timing_fault)?;

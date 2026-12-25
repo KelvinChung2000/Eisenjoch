@@ -2,7 +2,6 @@ mod back_annotation;
 mod clock_skew;
 mod criticality;
 mod delay_search;
-mod delay_table;
 mod interconnect;
 mod library;
 mod report;
@@ -28,10 +27,8 @@ use crate::netlist::{CellPin, NetId, NetInfo, PortType};
 use role::{CellRole, CellTiming, Pad, Roles};
 
 pub use delay_search::SearchedDelays;
-pub use delay_table::{DelayTable, PinWire, Reach, TableEntry, TableKey, TileOffset};
 pub use interconnect::{
     ClasslessPips, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
-    PlacedEstimate, Untabulated,
 };
 
 pub use back_annotation::{

@@ -11,8 +11,7 @@ use eisenjoch::placer::heap::PlacerHeapCfg;
 use eisenjoch::placer::{Placer, PlacerHeap};
 use eisenjoch::read_packed;
 use eisenjoch::sta::{
-    DelayBounds, InterconnectModel, InterconnectStage, PlacedEstimate, StaSession,
-    NOTIONAL_CLASSLESS_PIPS,
+    DelayBounds, InterconnectModel, InterconnectStage, StaSession, NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
 
@@ -120,8 +119,7 @@ fn stereovision3(period_ps: DelayT) -> Context {
 #[ignore = "needs benchmark/output/stereovision3.json and the xc7_standard.bin"]
 fn stereovision3_session_has_finite_setup_and_hold_slack(#[case] period_ps: DelayT) {
     let ctx = stereovision3(period_ps);
-    let model = InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-        .expect("interconnect model");
+    let model = InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS).expect("interconnect model");
     let session = StaSession::build_ideal(&ctx, model).expect("session");
 
     let mut setup = Vec::new();
@@ -155,10 +153,8 @@ fn stereovision3_placed_session_matches_exhaustive_search(#[case] net_name: &str
     PlacerHeap
         .place(&mut ctx, &PlacerHeapCfg::default())
         .expect("heap placement");
-    let model = || {
-        InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-            .expect("interconnect model")
-    };
+    let model =
+        || InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS).expect("interconnect model");
     let session =
         StaSession::build(&ctx, model(), InterconnectStage::Placed).expect("placed session");
     let setup: Vec<f64> = ctx

@@ -10,8 +10,8 @@ use crate::netlist::{CellId, CellPin, NetId};
 use crate::packer::helpers::{connect_port, disconnect_port};
 use crate::placer::PlacerError;
 use crate::sta::{
-    InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, SlackSummary, StaSession,
-    StaSessionError, NOTIONAL_CLASSLESS_PIPS,
+    InterconnectModel, InterconnectStage, NetSink, SlackSummary, StaSession, StaSessionError,
+    NOTIONAL_CLASSLESS_PIPS,
 };
 
 /// Slack within this of the worst puts a connection on a worst path.
@@ -79,8 +79,8 @@ pub(crate) struct SetupOpt<'a> {
 /// and is kept only when STA with the clock skew table shows better slack.
 pub fn optimise_setup(ctx: &mut Context, cfg: &SetupOptCfg) -> Result<SetupOptStats, PlacerError> {
     ctx.ensure_bel_buckets();
-    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-        .map_err(StaSessionError::from)?;
+    let model =
+        InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).map_err(StaSessionError::from)?;
     let session = timed(ctx, &model)?;
     let before = session.setup_summary();
     let mut opt = SetupOpt {

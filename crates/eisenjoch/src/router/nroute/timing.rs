@@ -13,8 +13,8 @@ use crate::context::Context;
 use crate::netlist::NetId;
 use crate::router::RouterError;
 use crate::sta::{
-    CritNorm, InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, SlackSummary,
-    StaSession, StaSessionError,
+    CritNorm, InterconnectModel, InterconnectStage, NetSink, SlackSummary, StaSession,
+    StaSessionError,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -75,8 +75,8 @@ impl TimingDriven {
         if !(cfg.criticality_exponent > 0.0 && cfg.criticality_exponent.is_finite()) {
             return Err(RouterError::CriticalityExponent(cfg.criticality_exponent));
         }
-        let model = InterconnectModel::new(ctx, cfg.classless_pips, PlacedEstimate::ExactSearch)
-            .map_err(StaSessionError::from)?;
+        let model =
+            InterconnectModel::new(ctx, cfg.classless_pips).map_err(StaSessionError::from)?;
         let session = StaSession::build(ctx, model.clone(), InterconnectStage::Placed)?
             .with_clock_skew(ctx)?;
         let clocks = &session.sta().session().state().constraints.clocks;
