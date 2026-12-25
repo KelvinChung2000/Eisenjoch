@@ -337,6 +337,93 @@ fn ordered_sum(entries: usize, term: impl Fn(usize) -> f64 + Sync) -> f64 {
     partial.iter().sum()
 }
 
+/// The free energy `<P, A P D>/2 + <P, F> + <P, ln P>/beta` along `from + share * (to - from)`.
+/// `slope` and `curvature` describe its quadratic part.
+struct Chord<'a> {
+    from: &'a [f64],
+    to: &'a [f64],
+    slope: f64,
+    curvature: f64,
+    beta: f64,
+}
+
+impl Chord<'_> {
+    fn derivative(&self, share: f64) -> f64 {
+        let mixing = ordered_sum(self.from.len(), |e| {
+            let d = self.to[e] - self.from[e];
+            if d == 0.0 {
+                0.0
+            } else {
+                d * (self.from[e] + share * d).max(f64::MIN_POSITIVE).ln()
+            }
+        });
+        self.slope + share * self.curvature + mixing / self.beta
+    }
+
+    /// Exact line search of Evans' partial linearisation (Transportation Research 10, 1976).
+    fn minimiser(&self, tolerance: f64) -> f64 {
+        if self.derivative(1.0) <= 0.0 {
+            return 1.0;
+        }
+        let (mut low, mut high) = (0.0, 1.0);
+        while high - low > tolerance {
+            let mid = 0.5 * (low + high);
+            if self.derivative(mid) <= 0.0 {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        0.5 * (low + high)
+    }
+}
+
+/// The gradient `g` of an assignment and its energy without the entropy term.
+struct Linearisation {
+    g: Vec<f64>,
+    energy: f64,
+}
+
+impl Linearisation {
+    fn at(asg: &Assignment, inter: &Interaction, cfg: &LandUseCfg) -> Self {
+        let mut g = vec![0.0; asg.support.entries()];
+        let energy = gradient(asg, inter, cfg.cost_x, cfg.cost_y, &mut g);
+        Self { g, energy }
+    }
+}
+
+/// Moves `asg` back along the chord from `from` to the least free energy.
+/// Returns the share of the step kept and the linearisation there, which is exact as `G` is affine in `P`.
+fn line_search(
+    asg: &mut Assignment,
+    from: &[f64],
+    here: &Linearisation,
+    inter: &Interaction,
+    cfg: &LandUseCfg,
+    beta: f64,
+) -> (f64, Linearisation) {
+    let there = Linearisation::at(asg, inter, cfg);
+    let step = |e: usize| asg.p[e] - from[e];
+    let chord = Chord {
+        from,
+        to: &asg.p,
+        slope: ordered_sum(from.len(), |e| here.g[e] * step(e)),
+        curvature: ordered_sum(from.len(), |e| (there.g[e] - here.g[e]) * step(e)),
+        beta,
+    };
+    let share = chord.minimiser(cfg.anneal.inner_tolerance);
+    let energy = here.energy + share * chord.slope + 0.5 * share * share * chord.curvature;
+    let blend = |a: &[f64], b: &[f64]| -> Vec<f64> {
+        a.par_iter()
+            .zip(b)
+            .map(|(&a, &b)| a + share * (b - a))
+            .collect()
+    };
+    let g = blend(&here.g, &there.g);
+    asg.p = blend(from, &asg.p);
+    (share, Linearisation { g, energy })
+}
+
 /// Mean L1 distance per row from assignment `from` to assignment `to`.
 fn mean_change(rows: usize, from: &[f64], to: &[f64]) -> f64 {
     ordered_sum(to.len(), |e| (to[e] - from[e]).abs()) / rows as f64
@@ -360,27 +447,40 @@ fn anneal(
     let mut t_sink = 0.0;
     let mut t_rest = 0.0;
     let mut total_sweeps = 0usize;
+    let searches = cfg
+        .anneal
+        .line_search_from
+        .is_some_and(|first| depth >= first);
+    let mut shares: Vec<f64> = Vec::new();
     'schedule: loop {
         steps += 1;
         let mut energy = 0.0;
         let mut sweeps = 0;
         let mut overload = 0.0;
         let mut change = f64::INFINITY;
+        let mut share = 1.0;
+        let mut searched: Option<Linearisation> = None;
         let mut inner = 0;
-        while inner < cfg.anneal.inner_max && change > cfg.anneal.inner_tolerance {
+        while inner < cfg.anneal.inner_max
+            && change > cfg.anneal.inner_tolerance
+            && share > cfg.anneal.inner_tolerance
+        {
             let tg = Instant::now();
-            let mut g = vec![0.0; asg.support.entries()];
-            energy = gradient(asg, inter, cfg.cost_x, cfg.cost_y, &mut g);
+            let here = searched
+                .take()
+                .unwrap_or_else(|| Linearisation::at(asg, inter, cfg));
+            energy = here.energy;
             t_grad += tg.elapsed().as_secs_f64();
             let spread = match scale {
                 Some(s) => s,
-                None => *scale.insert(median_spread(asg, &g)?),
+                None => *scale.insert(median_spread(asg, &here.g)?),
             };
             let beta = gamma / spread;
             let amplify = cfg.anneal.self_amplification * spread;
             let step = cfg.anneal.step;
             let memory = 1.0 - step;
-            let logits: Vec<f64> = g
+            let logits: Vec<f64> = here
+                .g
                 .par_iter()
                 .zip(&asg.p)
                 .map(|(&ge, &pe)| {
@@ -427,7 +527,15 @@ fn anneal(
                 }
             }
             change = mean_change(asg.support.rows(), &asg.p, &next);
-            asg.p = next;
+            let from = std::mem::replace(&mut asg.p, next);
+            if searches {
+                let tg = Instant::now();
+                let (kept, at_kept) = line_search(asg, &from, &here, inter, cfg, beta);
+                share = kept;
+                shares.push(kept);
+                searched = Some(at_kept);
+                t_grad += tg.elapsed().as_secs_f64();
+            }
             let (mean_x, mean_y) = mean_position(asg);
             eprintln!(
                 "[land_use]   L{depth} update={updates} gamma={gamma:.3} sweeps={sweeps} E={energy:.1} dP={change:.4} mean=({mean_x:.1},{mean_y:.1})"
@@ -458,6 +566,14 @@ fn anneal(
         entries,
         started.elapsed().as_secs_f64()
     );
+    if !shares.is_empty() {
+        eprintln!(
+            "[land_use] L{depth} line search: mean share {:.3}, least {:.3} over {} updates",
+            shares.iter().sum::<f64>() / shares.len() as f64,
+            shares.iter().copied().fold(f64::INFINITY, f64::min),
+            shares.len()
+        );
+    }
     Ok(())
 }
 
@@ -686,5 +802,23 @@ mod tests {
                 .install(|| mean_change(entries / 7, &from, &to))
         };
         assert_eq!(on(threads).to_bits(), on(8).to_bits());
+    }
+
+    #[rstest]
+    #[case::downhill_all_the_way(-3.0, 2.0, 1.0)]
+    #[case::least_energy_inside(-1.0, 4.0, 0.25)]
+    fn line_search_stops_at_the_least_free_energy(
+        #[case] slope: f64,
+        #[case] curvature: f64,
+        #[case] share: f64,
+    ) {
+        let chord = Chord {
+            from: &[0.7, 0.3],
+            to: &[0.3, 0.7],
+            slope,
+            curvature,
+            beta: f64::INFINITY,
+        };
+        assert!((chord.minimiser(1e-6) - share).abs() < 1e-6);
     }
 }
