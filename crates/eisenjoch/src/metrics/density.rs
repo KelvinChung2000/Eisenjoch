@@ -18,31 +18,19 @@ pub struct DensityReport {
 /// Fraction of BELs occupied in each `window` x `window` tile region.
 pub fn placement_density(ctx: &Context, window: i32) -> DensityReport {
     let chipdb = ctx.chipdb();
-    let grid_w = chipdb.width();
-    let grid_h = chipdb.height();
-    let n_tiles = (grid_w * grid_h) as usize;
-
-    let mut tile_placed = vec![0u32; n_tiles];
-    let mut tile_capacity = vec![0u32; n_tiles];
-
-    for (tile_idx, capacity) in tile_capacity.iter_mut().enumerate() {
-        let tt = chipdb.tile_type(tile_idx as i32);
-        *capacity = tt.bels.get().len() as u32;
+    let (width, height) = (chipdb.width(), chipdb.height());
+    let tile_capacity: Vec<u32> = (0..width * height)
+        .map(|tile| chipdb.tile_type(tile).bels.get().len() as u32)
+        .collect();
+    let mut tile_placed = vec![0; tile_capacity.len()];
+    for bel in ctx
+        .design
+        .iter_alive_cells()
+        .filter_map(|(_, cell)| cell.bel)
+    {
+        tile_placed[bel.tile() as usize] += 1;
     }
-
-    for cell in ctx.cells() {
-        if !cell.is_alive() {
-            continue;
-        }
-        if let Some(bel_id) = cell.bel_id() {
-            let tile = bel_id.tile() as usize;
-            if tile < n_tiles {
-                tile_placed[tile] += 1;
-            }
-        }
-    }
-
-    compute_sliding_window_density(&tile_placed, &tile_capacity, grid_w, grid_h, window)
+    compute_sliding_window_density(&tile_placed, &tile_capacity, width, height, window)
 }
 
 /// `tile_placed` and `tile_capacity` count placed cells and BELs per tile,
@@ -54,54 +42,49 @@ pub fn compute_sliding_window_density(
     grid_h: i32,
     window: i32,
 ) -> DensityReport {
-    let mut max_density = 0.0f64;
-    let mut density_sum = 0.0f64;
-    let mut region_count = 0usize;
-    let mut hotspot = (0i32, 0i32);
-    let mut hot_regions: Vec<(i32, i32, f64)> = Vec::new();
+    let mut max_density = 0.0;
+    let mut density_sum = 0.0;
+    let mut regions = 0u32;
+    let mut hotspot = (0, 0);
+    let mut grid = Vec::new();
 
-    let step = std::cmp::max(1, window / 2);
-    for wy in (0..grid_h).step_by(step as usize) {
-        for wx in (0..grid_w).step_by(step as usize) {
-            let mut placed = 0u32;
-            let mut capacity = 0u32;
-            for dy in 0..window {
-                for dx in 0..window {
-                    let tx = wx + dx;
-                    let ty = wy + dy;
-                    if tx < grid_w && ty < grid_h {
-                        let idx = (ty * grid_w + tx) as usize;
-                        placed += tile_placed[idx];
-                        capacity += tile_capacity[idx];
-                    }
+    let step = (window / 2).max(1) as usize;
+    for wy in (0..grid_h).step_by(step) {
+        for wx in (0..grid_w).step_by(step) {
+            let mut placed = 0;
+            let mut capacity = 0;
+            for y in wy..(wy + window).min(grid_h) {
+                for x in wx..(wx + window).min(grid_w) {
+                    let tile = (y * grid_w + x) as usize;
+                    placed += tile_placed[tile];
+                    capacity += tile_capacity[tile];
                 }
             }
-            if capacity > 0 {
-                let density = f64::from(placed) / f64::from(capacity);
-                density_sum += density;
-                region_count += 1;
-                if density > max_density {
-                    max_density = density;
-                    hotspot = (wx, wy);
-                }
-                if density > HOT_REGION_DENSITY {
-                    hot_regions.push((wx, wy, density));
-                }
+            if capacity == 0 {
+                continue;
+            }
+            let density = f64::from(placed) / f64::from(capacity);
+            density_sum += density;
+            regions += 1;
+            if density > max_density {
+                max_density = density;
+                hotspot = (wx, wy);
+            }
+            if density > HOT_REGION_DENSITY {
+                grid.push((wx, wy, density));
             }
         }
     }
 
-    let avg_density = if region_count > 0 {
-        density_sum / region_count as f64
-    } else {
-        0.0
-    };
-
     DensityReport {
         max_density,
-        avg_density,
+        avg_density: if regions > 0 {
+            density_sum / f64::from(regions)
+        } else {
+            0.0
+        },
         hotspot,
-        hot_regions: hot_regions.len(),
-        grid: hot_regions,
+        hot_regions: grid.len(),
+        grid,
     }
 }
