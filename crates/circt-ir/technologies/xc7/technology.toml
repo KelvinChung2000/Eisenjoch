@@ -20,6 +20,9 @@ macros = { LUT_SIZE = "6" }
 files = ["lut_map.v"]
 macros = { LUT_WIDTH = "6" }
 
+[maps.memories]
+files = ["lutram_map.v", "bram_map.v"]
+
 [maps.registers]
 files = ["ff_map.v"]
 
@@ -27,6 +30,16 @@ files = ["ff_map.v"]
 "$_DFFE_?P?P_" = "01"
 "$_SDFFE_?P?P_" = "01"
 "$_DLATCH_?P?_" = "01"
+
+[memories]
+libraries = ["lutrams.txt", "brams.txt"]
+conditions = ["HAS_SIZE_36", "HAS_CASCADE", "HAS_MIXWIDTH_SDP"]
+
+[memories.costs]
+register_bit = 1.0
+mux_bit = 0.5
+write_select = 0.5
+emulation = 2.0
 
 [pads.input]
 cell = "IBUF"

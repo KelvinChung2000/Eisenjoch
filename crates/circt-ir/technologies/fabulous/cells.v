@@ -35,3 +35,6 @@
 (* blackbox *) module LUTFF_SS (output O, input CLK, S, D); endmodule
 (* blackbox *) module LUTFF_ESR (output O, input CLK, E, R, D); endmodule
 (* blackbox *) module LUTFF_ESS (output O, input CLK, E, S, D); endmodule
+
+(* blackbox *) module RegFile_32x4 #(parameter [0:0] AD_reg = 0, BD_reg = 0) (input D0, D1, D2, D3, W_ADR0, W_ADR1, W_ADR2, W_ADR3, W_ADR4, W_en,
+  output AD0, AD1, AD2, AD3, input A_ADR0, A_ADR1, A_ADR2, A_ADR3, A_ADR4, output BD0, BD1, BD2, BD3, input B_ADR0, B_ADR1, B_ADR2, B_ADR3, B_ADR4, CLK); endmodule
