@@ -37,3 +37,28 @@ hw.module @register_of_an_instance(in %clk : !seq.clock, in %d : i4) {
   %live = seq.firreg %d clock %clk : i4
   hw.instance "leaf" @leaf(a: %live: i4) -> ()
 }
+
+hw.module.extern @"$block"(in %a : i4, out x : i4, out y : i4)
+
+// CHECK-LABEL: hw.module @generic_cells_in_a_dead_loop(
+// CHECK-NOT: hw.instance "dead"
+// CHECK: hw.instance "live"
+// CHECK-NOT: hw.instance "dead"
+hw.module @generic_cells_in_a_dead_loop(in %clk : !seq.clock, in %d : i4, out q : i4) {
+  %dead.x, %dead.y = hw.instance "dead" @"$block"(a: %held: i4) -> (x: i4, y: i4)
+  %held = seq.firreg %dead.y clock %clk : i4
+  %live.x, %live.y = hw.instance "live" @"$block"(a: %d: i4) -> (x: i4, y: i4)
+  hw.output %live.y : i4
+}
+
+// CHECK-LABEL: hw.module @generic_cell_behind_unread_bits(
+// CHECK-NOT: hw.instance "dead"
+// CHECK: hw.instance "live"
+hw.module @generic_cell_behind_unread_bits(in %clk : !seq.clock, in %d : i4, out q : i4) {
+  %dead.x, %dead.y = hw.instance "dead" @"$block"(a: %d: i4) -> (x: i4, y: i4)
+  %live.x, %live.y = hw.instance "live" @"$block"(a: %d: i4) -> (x: i4, y: i4)
+  %0 = comb.concat %dead.x, %live.x : i4, i4
+  %1 = seq.firreg %0 clock %clk : i8
+  %2 = comb.extract %1 from 0 : (i8) -> i4
+  hw.output %2 : i4
+}

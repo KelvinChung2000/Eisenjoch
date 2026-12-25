@@ -50,7 +50,8 @@ pub const DEFAULT_PIPELINE: &str = word_level!();
 /// The passes that take an imported design to the cells of a technology.
 pub const MAPPING_PIPELINE: &str = concat!(
     word_level!(),
-    ",remove-unused-state,map-memories,map-memories-to-registers,canonicalize,cse",
+    ",remove-unused-state,map-memories,map-memories-to-registers",
+    ",constant-registers,canonicalize,cse,remove-unused-state,canonicalize,cse",
     ",techmap{map=memories},canonicalize,cse",
     ",map-multipliers,remove-unused-state,canonicalize,cse",
     ",techmap{map=multipliers},canonicalize,cse",
