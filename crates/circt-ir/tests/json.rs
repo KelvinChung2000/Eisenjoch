@@ -135,7 +135,7 @@ fn initial_value_that_no_cell_takes_stays_on_the_net() {
     "$macc",
     "Add a template"
 )]
-#[case::memory("canonicalize", "%m = seq.firmem 0, 1, undefined, undefined : <2 x 1>\nseq.firmem.write_port %m[%d] = %e, clock %c : <2 x 1>\n%r = seq.firmem.read_port %m[%d], clock %c : <2 x 1>", "seq.firmem", "No pass maps memories")]
+#[case::memory("canonicalize", "%m = seq.firmem 0, 1, undefined, undefined : <2 x 1>\nseq.firmem.write_port %m[%d] = %e, clock %c : <2 x 1>\n%r = seq.firmem.read_port %m[%d], clock %c : <2 x 1>", "seq.firmem", "`map-memories,map-memories-to-registers`")]
 #[case::clock_gate(
     "canonicalize",
     "%g = seq.clock_gate %c, %d\n%r = seq.from_clock %g",

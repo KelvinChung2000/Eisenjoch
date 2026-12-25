@@ -124,11 +124,13 @@ no change in Rust. The manifest has these entries:
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
 | `registers` | The register types of Yosys that the technology has, each with its legal initial values `0`, `1` or `01`. |
+| `memories` | Optional. The `libraries` in the format of Yosys `memory_libmap` and the `conditions` that their `ifdef` blocks read. |
+| `memories.costs` | The cost of logic in the unit of the libraries: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
-The passes `legalize-registers`, `cover-luts`, `map-truth-tables`,
-`techmap{map=<name>}`, `insert-pads` and `insert-clock-buffers` read it. This
-maps a design without memories to 7-series cells and writes the JSON netlist of
+The passes `map-memories`, `legalize-registers`, `cover-luts`,
+`map-truth-tables`, `techmap{map=<name>}`, `insert-pads` and
+`insert-clock-buffers` read it. This maps a design without memories to 7-series cells and writes the JSON netlist of
 Yosys:
 
 ```sh
@@ -143,6 +145,18 @@ cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
 `cover-luts` writes one truth table for each LUT and leaves a wider sum or
 comparison as it is. The delays of `fabulous` are placeholders with the 7-series
 value, so use them to compare depths and not to predict a clock frequency.
+
+A design with memories needs these steps before `legalize-registers`:
+
+```sh
+memories="remove-unused-state,map-memories,map-memories-to-registers,canonicalize,cse"
+memories="$memories,techmap{map=memories},canonicalize,cse"
+```
+
+`map-memories` takes the cheapest cell of the libraries, absorbs the registers at
+its ports and splits a memory that is too deep or too wide. It leaves a memory
+that is cheaper in registers to `map-memories-to-registers`, which needs no
+technology.
 
 ## Place and route a FABulous project
 

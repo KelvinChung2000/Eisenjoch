@@ -69,7 +69,6 @@ impl fmt::Display for UnmappedOp {
 enum Remedy {
     Pass(&'static str),
     Template,
-    Memory,
     Clock,
 }
 
@@ -79,9 +78,6 @@ impl fmt::Display for Remedy {
             Self::Pass(pass) => write!(formatter, "Map it with `{pass}`."),
             Self::Template => formatter
                 .write_str("Add a template for it to the technology, and map it with `techmap`."),
-            Self::Memory => formatter.write_str(
-                "No pass maps memories. Instantiate a memory cell of the technology in the source.",
-            ),
             Self::Clock => formatter.write_str(
                 "No pass maps clock logic. Instantiate a clock cell of the technology in the source.",
             ),
@@ -91,6 +87,7 @@ impl fmt::Display for Remedy {
 
 const REGISTERS: Remedy = Remedy::Pass("techmap{map=registers}");
 const LUTS: Remedy = Remedy::Pass("techmap{map=luts}");
+const MEMORIES: Remedy = Remedy::Pass("map-memories,map-memories-to-registers");
 
 /// How to map a cell of the internal library of Yosys, or `None` for any other cell.
 fn remedy_of_cell(cell: &str) -> Option<Remedy> {
@@ -113,7 +110,7 @@ fn remedy_of_op(kind: &OpKind<'_>) -> Remedy {
         OpKind::Memory(_)
         | OpKind::MemoryRead(_)
         | OpKind::MemoryWrite(_)
-        | OpKind::MemoryReadWrite(_) => Remedy::Memory,
+        | OpKind::MemoryReadWrite(_) => MEMORIES,
         OpKind::ClockGate { .. }
         | OpKind::ClockMux
         | OpKind::ClockInverter
