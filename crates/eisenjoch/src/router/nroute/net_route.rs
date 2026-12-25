@@ -20,7 +20,8 @@ use crate::context::Context;
 use crate::metrics::{compute_bbox, BoundingBox};
 use crate::netlist::NetId;
 use crate::router::net::{
-    collect_sink_wires, net_tree, path_wires, source_wire_const_value, RoutePlan, SinkRoute,
+    collect_sink_wires, device_box, net_tree, path_wires, source_wire_const_value, RoutePlan,
+    SinkRoute,
 };
 use crate::router::search::astar::{uphill_search_to, UphillGoal, VisitBudget};
 use crate::router::RouterError;
@@ -108,16 +109,6 @@ impl NetTables {
     pub(super) fn device_sinks(&self) -> usize {
         let signals = self.sinks.values().filter(|table| table.spans_device);
         signals.count() + self.device_constants.len()
-    }
-}
-
-pub(super) fn device_box(ctx: &Context) -> BoundingBox {
-    let chipdb = ctx.chipdb();
-    BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: chipdb.width() - 1,
-        y1: chipdb.height() - 1,
     }
 }
 
@@ -247,10 +238,7 @@ pub(super) fn compute_route_nroute(
         if tree.contains(&sink_wire)
             || (!is_signal && source_wire_const_value(ctx, sink_wire) == const_val)
         {
-            sink_routes.push(SinkRoute {
-                sink_wire,
-                pips: vec![],
-            });
+            sink_routes.push(SinkRoute::held(sink_wire));
             continue;
         }
         let costs = NRouteCostModel {

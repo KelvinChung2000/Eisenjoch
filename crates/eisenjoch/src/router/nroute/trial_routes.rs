@@ -235,11 +235,7 @@ impl TrialRoutes<'_> {
         let critical = &self.timing.pins[&net];
         let mut sinks = collect_sink_wires(self.opt.ctx, net)?;
         sinks.retain(|&wire| critical.iter().all(|pin| pin.wire != wire));
-        let untried = |sink_wire| SinkRoute {
-            sink_wire,
-            pips: Vec::new(),
-        };
-        Ok(sinks.into_iter().map(untried).collect())
+        Ok(sinks.into_iter().map(SinkRoute::held).collect())
     }
 
     fn worst_slack_ns(&self, net: NetId) -> Result<f64, PlacerError> {

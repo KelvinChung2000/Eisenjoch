@@ -44,9 +44,6 @@ pub struct NegotiationState {
     pub wire_usage: FxHashMap<WireId, u32>,
     external_hints: FxHashMap<WireId, f64>,
     pub rip_up_count: FxHashMap<NetId, u32>,
-    /// Nets that once reached the rip-up gate with a partial tree; the gate never rips
-    /// them again, since rebuilding from scratch repeats the failure that left the partial.
-    pub ever_seen_partial: FxHashSet<NetId>,
 }
 
 impl NegotiationState {
@@ -59,7 +56,6 @@ impl NegotiationState {
             wire_usage: FxHashMap::default(),
             external_hints: FxHashMap::default(),
             rip_up_count: FxHashMap::default(),
-            ever_seen_partial: FxHashSet::default(),
         }
     }
 

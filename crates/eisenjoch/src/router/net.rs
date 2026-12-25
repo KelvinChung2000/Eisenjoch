@@ -4,6 +4,7 @@
 use crate::chipdb::{ChipDb, PipId, WireId};
 use crate::common::PlaceStrength;
 use crate::context::{Context, PinWireFault};
+use crate::metrics::BoundingBox;
 use crate::netlist::{NetId, PipMap};
 use crate::router::RouterError;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -19,6 +20,16 @@ pub struct RoutePlan {
 pub struct SinkRoute {
     pub sink_wire: WireId,
     pub pips: Vec<PipId>,
+}
+
+impl SinkRoute {
+    /// The route to a sink the net's tree already holds.
+    pub(crate) fn held(sink_wire: WireId) -> Self {
+        Self {
+            sink_wire,
+            pips: Vec::new(),
+        }
+    }
 }
 
 /// The net's driver wire, or `Ok(None)` if it has no connected driver; binds nothing.
@@ -256,6 +267,18 @@ pub(crate) fn net_tree(ctx: &Context, net: NetId, source_wire: WireId) -> FxHash
         .wire_ids()
         .chain(std::iter::once(source_wire))
         .collect()
+}
+
+/// The box of the whole device. Dedicated global routing can run far outside the box of a net's
+/// pins.
+pub(crate) fn device_box(ctx: &Context) -> BoundingBox {
+    let chipdb = ctx.chipdb();
+    BoundingBox {
+        x0: 0,
+        y0: 0,
+        x1: chipdb.width() - 1,
+        y1: chipdb.height() - 1,
+    }
 }
 
 /// True iff `net`'s placed driver sits on a BEL the chipdb flags global
