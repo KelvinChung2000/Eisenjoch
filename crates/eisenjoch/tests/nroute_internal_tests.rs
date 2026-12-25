@@ -5,7 +5,6 @@ use eisenjoch::common::{DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::metrics::{compute_bbox, BoundingBox};
 use eisenjoch::netlist::NetId;
-use eisenjoch::netlist::PortType;
 use eisenjoch::router::negotiation::NegotiationCfg;
 use eisenjoch::router::nroute::cost_to_go::{CostToGo, Reach, UNREACHABLE};
 use eisenjoch::router::nroute::forward_field::ForwardField;
@@ -47,174 +46,82 @@ fn route_nroute(
     )
 }
 
-#[test]
-fn bbox_contains_within() {
-    let bb = BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: 3,
-        y1: 3,
-    };
-    assert!(bb.contains(0, 0));
-    assert!(bb.contains(1, 2));
-    assert!(bb.contains(3, 3));
+const fn bbox(x0: i32, y0: i32, x1: i32, y1: i32) -> BoundingBox {
+    BoundingBox { x0, y0, x1, y1 }
 }
 
-#[test]
-fn bbox_contains_boundary() {
-    let bb = BoundingBox {
-        x0: 1,
-        y0: 1,
-        x1: 5,
-        y1: 5,
-    };
-    assert!(bb.contains(1, 1));
-    assert!(bb.contains(5, 1));
-    assert!(bb.contains(1, 5));
-    assert!(bb.contains(5, 5));
+#[rstest]
+#[case::corners_and_interior(bbox(0, 0, 3, 3), &[(0, 0), (1, 2), (3, 3)], &[])]
+#[case::every_corner(bbox(1, 1, 5, 5), &[(1, 1), (5, 1), (1, 5), (5, 5)], &[])]
+#[case::outside(bbox(1, 1, 3, 3), &[], &[(0, 0), (4, 2), (2, 4)])]
+#[case::single_point(bbox(2, 3, 2, 3), &[(2, 3)], &[(1, 3)])]
+fn bbox_contains_its_boundary_and_nothing_outside(
+    #[case] bbox: BoundingBox,
+    #[case] inside: &[(i32, i32)],
+    #[case] outside: &[(i32, i32)],
+) {
+    assert!(inside.iter().all(|&(x, y)| bbox.contains(x, y)));
+    assert!(!outside.iter().any(|&(x, y)| bbox.contains(x, y)));
 }
 
-#[test]
-fn bbox_excludes_outside() {
-    let bb = BoundingBox {
-        x0: 1,
-        y0: 1,
-        x1: 3,
-        y1: 3,
-    };
-    assert!(!bb.contains(0, 0));
-    assert!(!bb.contains(4, 2));
-    assert!(!bb.contains(2, 4));
-}
-
-#[test]
-fn bbox_single_point() {
-    let bb = BoundingBox {
-        x0: 2,
-        y0: 3,
-        x1: 2,
-        y1: 3,
-    };
-    assert!(bb.contains(2, 3));
-    assert!(!bb.contains(1, 3));
-}
-
-#[test]
-fn compute_bbox_no_placed_cells() {
+#[rstest]
+#[case::no_placed_cell(false, 0, bbox(0, 0, 1, 1))]
+#[case::single_cell(true, 0, bbox(0, 0, 0, 0))]
+#[case::with_margin(true, 1, bbox(0, 0, 1, 1))]
+fn compute_bbox_covers_the_placed_cells(
+    #[case] is_placed: bool,
+    #[case] margin: i32,
+    #[case] expected: BoundingBox,
+) {
     let mut ctx = common::make_context();
-    let net_idx = ctx.design.add_net(ctx.id("unplaced_net"));
-    let bb = compute_bbox(&ctx, net_idx, 0);
-    assert_eq!(bb.x0, 0);
-    assert_eq!(bb.y0, 0);
-    assert_eq!(bb.x1, ctx.chipdb().width() - 1);
-    assert_eq!(bb.y1, ctx.chipdb().height() - 1);
+    let net = common::add_net(&mut ctx, "net");
+    if is_placed {
+        let cell = common::add_cell(&mut ctx, "driver", "LUT6");
+        common::drive(&mut ctx, net, cell, "I0");
+        assert!(ctx.bind_bel(BelId::new(0, 0), cell, PlaceStrength::Placer));
+    }
+    assert_eq!(compute_bbox(&ctx, net, margin), expected);
+}
+
+#[rstest]
+#[case::base_only(1.0, 0, 0.0, 1.0)]
+#[case::with_congestion(1.0, 1, 0.0, 3.0)]
+#[case::with_history(3.0, 0, 5.0, 16.0)]
+#[case::combined(1.0, 2, 1.0, 6.0)]
+fn wire_cost_adds_present_and_history_cost(
+    #[case] history_cost_multiplier: f64,
+    #[case] usage: u32,
+    #[case] history: f64,
+    #[case] expected: f64,
+) {
+    let mut state = NRouteState::new(NegotiationCfg {
+        base_cost: 1.0,
+        present_cost_multiplier: 2.0,
+        initial_present_cost: 1.0,
+        history_cost_multiplier,
+        ..NegotiationCfg::default()
+    });
+    let wire = WireId::new(0, 0);
+    state.wire_usage.insert(wire, usage);
+    state.wire_history.insert(wire, history);
+    assert!((state.wire_cost(wire) - expected).abs() < f64::EPSILON);
 }
 
 #[test]
-fn compute_bbox_single_cell() {
-    let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
-    let port = ctx.id("I0");
-    let cell_idx = ctx.design.add_cell(ctx.id("driver"), lut_type);
-    ctx.design.cell_edit(cell_idx).add_port(port, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("test_net"));
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
-    let bb = compute_bbox(&ctx, net_idx, 0);
-    assert_eq!((bb.x0, bb.y0, bb.x1, bb.y1), (0, 0, 0, 0));
-}
-
-#[test]
-fn compute_bbox_with_margin() {
-    let mut ctx = common::make_context();
-    let lut_type = ctx.id("LUT6");
-    let port = ctx.id("I0");
-    let cell_idx = ctx.design.add_cell(ctx.id("driver"), lut_type);
-    ctx.design.cell_edit(cell_idx).add_port(port, PortType::Out);
-    ctx.bind_bel(BelId::new(0, 0), cell_idx, PlaceStrength::Placer);
-    let net_idx = ctx.design.add_net(ctx.id("test_net"));
-    ctx.design.net_edit(net_idx).set_driver(cell_idx, port);
-    let bb = compute_bbox(&ctx, net_idx, 1);
-    assert_eq!((bb.x0, bb.y0, bb.x1, bb.y1), (0, 0, 1, 1));
-}
-
-#[test]
-fn wire_cost_base_only() {
+fn an_unused_wire_costs_the_base_cost() {
     let state = nroute_state(&NRouteCfg::default());
     assert!((state.wire_cost(WireId::new(0, 0)) - 1.0).abs() < f64::EPSILON);
 }
 
-#[test]
-fn wire_cost_with_congestion() {
-    let cfg = NRouteCfg {
-        negotiation: NegotiationCfg {
-            base_cost: 1.0,
-            present_cost_multiplier: 2.0,
-            initial_present_cost: 1.0,
-            history_cost_multiplier: 1.0,
-            ..NegotiationCfg::default()
-        },
-        ..NRouteCfg::default()
-    };
-    let mut state = nroute_state(&cfg);
-    let wire = WireId::new(0, 0);
-    state.wire_usage.insert(wire, 1);
-    assert!((state.wire_cost(wire) - 3.0).abs() < f64::EPSILON);
-}
-
-#[test]
-fn wire_cost_with_history() {
-    let cfg = NRouteCfg {
-        negotiation: NegotiationCfg {
-            base_cost: 1.0,
-            present_cost_multiplier: 2.0,
-            initial_present_cost: 1.0,
-            history_cost_multiplier: 3.0,
-            ..NegotiationCfg::default()
-        },
-        ..NRouteCfg::default()
-    };
-    let mut state = nroute_state(&cfg);
-    let wire = WireId::new(0, 0);
-    state.wire_history.insert(wire, 5.0);
-    assert!((state.wire_cost(wire) - 16.0).abs() < f64::EPSILON);
-}
-
-#[test]
-fn wire_cost_combined() {
-    let cfg = NRouteCfg {
-        negotiation: NegotiationCfg {
-            base_cost: 1.0,
-            present_cost_multiplier: 2.0,
-            initial_present_cost: 1.0,
-            history_cost_multiplier: 1.0,
-            ..NegotiationCfg::default()
-        },
-        ..NRouteCfg::default()
-    };
-    let mut state = nroute_state(&cfg);
-    let wire = WireId::new(0, 0);
-    state.wire_usage.insert(wire, 2);
-    state.wire_history.insert(wire, 1.0);
-    assert!((state.wire_cost(wire) - 6.0).abs() < f64::EPSILON);
-}
-
-#[test]
-fn update_history_no_congestion() {
+#[rstest]
+#[case::no_congestion(1, None)]
+#[case::with_congestion(3, Some(2.0))]
+fn update_history_records_only_excess_usage(#[case] usage: u32, #[case] expected: Option<f64>) {
     let mut state = nroute_state(&NRouteCfg::default());
     let wire = WireId::new(0, 0);
-    state.wire_usage.insert(wire, 1);
+    state.wire_usage.insert(wire, usage);
     state.update_history();
-    assert!(!state.wire_history.contains_key(&wire));
-}
-
-#[test]
-fn update_history_with_congestion() {
-    let mut state = nroute_state(&NRouteCfg::default());
-    let wire = WireId::new(0, 0);
-    state.wire_usage.insert(wire, 3);
-    state.update_history();
-    assert!((state.wire_history[&wire] - 2.0).abs() < f64::EPSILON);
+    assert_eq!(state.wire_history.get(&wire).copied(), expected);
 }
 
 #[rstest]
@@ -263,173 +170,64 @@ fn history_grows_with_the_present_cost(
     assert!((state.wire_history[&wire] - 2.0 * history_per_excess).abs() < 1e-12);
 }
 
-#[test]
-fn update_usage_empty_design() {
-    let ctx = common::make_context();
-    let mut state = nroute_state(&NRouteCfg::default());
-    state.update_usage(&ctx.design);
-    assert!(state.wire_usage.is_empty());
-}
-
-#[test]
-fn update_usage_single_net() {
-    let mut ctx = common::make_context();
-    let net_idx = ctx.design.add_net(ctx.id("net_a"));
-    let wire = WireId::new(0, 0);
-    ctx.design
-        .net_edit(net_idx)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    let mut state = nroute_state(&NRouteCfg::default());
-    state.update_usage(&ctx.design);
-    assert_eq!(state.wire_usage[&wire], 1);
-}
-
-#[test]
-fn update_usage_multiple_nets_same_wire() {
+#[rstest]
+#[case::empty_design(&[], None, false)]
+#[case::single_net(&["net_a"], Some(1), false)]
+#[case::two_nets_on_one_wire(&["net_a", "net_b"], Some(2), true)]
+fn update_usage_counts_the_nets_on_a_wire(
+    #[case] names: &[&str],
+    #[case] usage: Option<u32>,
+    #[case] is_congested: bool,
+) {
     let mut ctx = common::make_context();
     let wire = WireId::new(0, 0);
-    let net_a = ctx.design.add_net(ctx.id("net_a"));
-    let net_b = ctx.design.add_net(ctx.id("net_b"));
-    ctx.design
-        .net_edit(net_a)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    ctx.design
-        .net_edit(net_b)
-        .add_wire(wire, None, PlaceStrength::Strong);
+    let mut holders = FxHashSet::default();
+    for name in names {
+        let net = common::add_net(&mut ctx, name);
+        ctx.design
+            .net_edit(net)
+            .add_wire(wire, None, PlaceStrength::Strong);
+        holders.insert(net);
+    }
     let mut state = nroute_state(&NRouteCfg::default());
     state.update_usage(&ctx.design);
-    assert_eq!(state.wire_usage[&wire], 2);
+    assert_eq!(state.wire_usage.get(&wire).copied(), usage);
+    let congested = state.find_congested_nets(&ctx.design);
+    let expected = if is_congested {
+        holders
+    } else {
+        FxHashSet::default()
+    };
+    assert_eq!(congested.into_iter().collect::<FxHashSet<_>>(), expected);
 }
 
-#[test]
-fn find_congested_nets_none() {
-    let mut ctx = common::make_context();
-    let net_idx = ctx.design.add_net(ctx.id("net_a"));
-    ctx.design
-        .net_edit(net_idx)
-        .add_wire(WireId::new(0, 0), None, PlaceStrength::Strong);
-    let mut state = nroute_state(&NRouteCfg::default());
-    state.update_usage(&ctx.design);
-    assert!(state.find_congested_nets(&ctx.design).is_empty());
-}
+const WHOLE_GRID: BoundingBox = bbox(0, 0, 1, 1);
+const FIRST_TILE: BoundingBox = bbox(0, 0, 0, 0);
 
-#[test]
-fn find_congested_nets_shared_wire() {
-    let mut ctx = common::make_context();
-    let wire = WireId::new(0, 0);
-    let net_a = ctx.design.add_net(ctx.id("net_a"));
-    let net_b = ctx.design.add_net(ctx.id("net_b"));
-    ctx.design
-        .net_edit(net_a)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    ctx.design
-        .net_edit(net_b)
-        .add_wire(wire, None, PlaceStrength::Strong);
-    let mut state = nroute_state(&NRouteCfg::default());
-    state.update_usage(&ctx.design);
-    let set: FxHashSet<NetId> = state.find_congested_nets(&ctx.design).into_iter().collect();
-    assert!(set.contains(&net_a));
-    assert!(set.contains(&net_b));
-}
-
-#[test]
-fn astar_nroute_same_wire_returns_empty_path() {
+#[rstest]
+#[case::same_wire(&[WireId::new(0, 0)], WireId::new(0, 0), WHOLE_GRID, Some(vec![]))]
+#[case::single_pip(&[WireId::new(0, 0)], WireId::new(0, 1), WHOLE_GRID, Some(vec![PipId::new(0, 0)]))]
+#[case::no_path(&[WireId::new(0, 1)], WireId::new(0, 0), WHOLE_GRID, None)]
+#[case::sink_outside_the_box(&[WireId::new(0, 0)], WireId::new(1, 0), FIRST_TILE, None)]
+#[case::no_source(&[], WireId::new(0, 1), WHOLE_GRID, None)]
+fn astar_nroute_finds_the_path_inside_the_box(
+    #[case] sources: &[WireId],
+    #[case] sink: WireId,
+    #[case] bbox: BoundingBox,
+    #[case] expected: Option<Vec<PipId>>,
+) {
     let ctx = common::make_context();
     let state = nroute_state(&NRouteCfg::default());
-    let wire = WireId::new(0, 0);
-    let bbox = BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: 1,
-        y1: 1,
-    };
-    assert!(route_nroute(&ctx, &[wire], wire, &state, bbox)
-        .unwrap()
-        .is_empty());
-}
-
-#[test]
-fn astar_nroute_single_pip_path() {
-    let ctx = common::make_context();
-    let state = nroute_state(&NRouteCfg::default());
-    let bbox = BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: 1,
-        y1: 1,
-    };
-    assert_eq!(
-        route_nroute(&ctx, &[WireId::new(0, 0)], WireId::new(0, 1), &state, bbox).unwrap(),
-        vec![PipId::new(0, 0)]
-    );
-}
-
-#[test]
-fn astar_nroute_no_path_returns_none() {
-    let ctx = common::make_context();
-    let state = nroute_state(&NRouteCfg::default());
-    let bbox = BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: 1,
-        y1: 1,
-    };
-    assert!(route_nroute(&ctx, &[WireId::new(0, 1)], WireId::new(0, 0), &state, bbox).is_none());
-}
-
-#[test]
-fn astar_nroute_bbox_prunes_out_of_range() {
-    let ctx = common::make_context();
-    let state = nroute_state(&NRouteCfg::default());
-    let bbox = BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: 0,
-        y1: 0,
-    };
-    assert!(route_nroute(&ctx, &[WireId::new(0, 0)], WireId::new(1, 0), &state, bbox).is_none());
-}
-
-#[test]
-fn astar_nroute_empty_sources_returns_none() {
-    let ctx = common::make_context();
-    let state = nroute_state(&NRouteCfg::default());
-    let bbox = BoundingBox {
-        x0: 0,
-        y0: 0,
-        x1: 1,
-        y1: 1,
-    };
-    assert!(route_nroute(&ctx, &[], WireId::new(0, 1), &state, bbox).is_none());
+    assert_eq!(route_nroute(&ctx, sources, sink, &state, bbox), expected);
 }
 
 #[test]
 fn present_cost_initialized_from_config() {
-    let cfg = NRouteCfg {
-        negotiation: NegotiationCfg {
-            initial_present_cost: 2.5,
-            ..NegotiationCfg::default()
-        },
-        ..NRouteCfg::default()
-    };
-    let state = nroute_state(&cfg);
+    let state = NRouteState::new(NegotiationCfg {
+        initial_present_cost: 2.5,
+        ..NegotiationCfg::default()
+    });
     assert!((state.present_cost - 2.5).abs() < f64::EPSILON);
-}
-
-#[test]
-fn present_cost_grows() {
-    let cfg = NRouteCfg {
-        negotiation: NegotiationCfg {
-            initial_present_cost: 1.0,
-            present_cost_growth: 2.0,
-            ..NegotiationCfg::default()
-        },
-        ..NRouteCfg::default()
-    };
-    let mut state = nroute_state(&cfg);
-    state.present_cost *= state.cfg.present_cost_growth;
-    state.present_cost *= state.cfg.present_cost_growth;
-    assert!((state.present_cost - 4.0).abs() < f64::EPSILON);
 }
 
 fn nets(raw: &[u32]) -> Vec<NetId> {
@@ -467,21 +265,16 @@ fn margin_grows_only_for_nets_on_an_overused_wire(
     assert_eq!(grown, margins);
 }
 
-#[test]
-fn count_congested_wires_none() {
+#[rstest]
+#[case::none(&[(WireId::new(0, 0), 1), (WireId::new(0, 1), 1)], 0)]
+#[case::two(&[(WireId::new(0, 0), 2), (WireId::new(0, 1), 1), (WireId::new(1, 0), 3)], 2)]
+fn count_congested_wires_counts_shared_wires(
+    #[case] usage: &[(WireId, u32)],
+    #[case] expected: usize,
+) {
     let mut state = nroute_state(&NRouteCfg::default());
-    state.wire_usage.insert(WireId::new(0, 0), 1);
-    state.wire_usage.insert(WireId::new(0, 1), 1);
-    assert_eq!(state.count_congested_wires(), 0);
-}
-
-#[test]
-fn count_congested_wires_some() {
-    let mut state = nroute_state(&NRouteCfg::default());
-    state.wire_usage.insert(WireId::new(0, 0), 2);
-    state.wire_usage.insert(WireId::new(0, 1), 1);
-    state.wire_usage.insert(WireId::new(1, 0), 3);
-    assert_eq!(state.count_congested_wires(), 2);
+    state.wire_usage.extend(usage.iter().copied());
+    assert_eq!(state.count_congested_wires(), expected);
 }
 
 fn source_and_sink(ctx: &Context, source_rank: usize, hops: usize) -> (WireId, WireId) {
