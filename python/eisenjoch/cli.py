@@ -85,8 +85,6 @@ def main(  # noqa: PLR0913
             "without --sdc, nextpnr's default target of 12 MHz"
         ),
     ] = None,
-    package: Annotated[str | None, typer.Option(help="Package name")] = None,  # noqa: ARG001
-    speed: Annotated[str | None, typer.Option(help="Speed grade")] = None,  # noqa: ARG001
     sdc: Annotated[Path | None, typer.Option(help="SDC constraints file")] = None,
     pcf: Annotated[
         Path | None,
@@ -144,7 +142,6 @@ def main(  # noqa: PLR0913
     verbose: Annotated[
         bool, typer.Option("-v", "--verbose", help="Verbose output")
     ] = False,
-    debug: Annotated[bool, typer.Option("--debug", help="Debug output")] = False,  # noqa: ARG001
     force: Annotated[
         bool, typer.Option("--force", help="Force continue on errors")
     ] = False,
@@ -158,10 +155,6 @@ def main(  # noqa: PLR0913
             help="Exit 0 and write the FASM despite negative setup or hold slack",
         ),
     ] = False,
-    vopt: Annotated[  # noqa: ARG001
-        list[str] | None,
-        typer.Option("-o", "--vopt", help="Arch-specific options (key=value)"),
-    ] = None,
     min_ii: Annotated[
         int | None,
         typer.Option(
@@ -170,11 +163,6 @@ def main(  # noqa: PLR0913
             "fabric; default max(ceil(cells / real BELs), 1)",
         ),
     ] = None,
-    packer_plugin: Annotated[  # noqa: ARG001
-        Path | None, typer.Option(help="Packer plugin (.so/.dll or .py)")
-    ] = None,
-    placer_plugin: Annotated[Path | None, typer.Option(help="Placer plugin")] = None,  # noqa: ARG001
-    router_plugin: Annotated[Path | None, typer.Option(help="Router plugin")] = None,  # noqa: ARG001
     constraints: Annotated[
         Path | None, typer.Option(help="Region constraints JSON file")
     ] = None,
@@ -290,7 +278,7 @@ def main(  # noqa: PLR0913
         snapshot("3-routed")
 
     if save_checkpoint is not None:
-        with reporting("Error saving checkpoint", fatal=False):
+        with reporting("Error saving checkpoint"):
             ctx.save_checkpoint(str(save_checkpoint))
             say(f"Saved checkpoint to {save_checkpoint}")
 

@@ -1,0 +1,5 @@
+id: python-unused-argument-needs-reason
+valid:
+  - "def f(a): ...  # noqa: ARG001 - the caller passes it"
+invalid:
+  - "def f(a): ...  # noqa: ARG001"

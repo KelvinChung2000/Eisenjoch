@@ -1,0 +1,8 @@
+id: python-unused-argument-needs-reason
+language: Python
+severity: error
+message: An unused argument needs a reason.
+note: A CLI option that nothing reads misleads the user, so remove it. If a caller fixes the signature, write `noqa ARG001 - why`.
+rule:
+  kind: comment
+  regex: 'noqa: ARG001\s*$'

@@ -7,7 +7,6 @@ Pin names map to the xc_ultrascale chipdb (LUT I0.. -> I[0].., O -> F; FDRE C ->
 
 from collections import Counter
 from pathlib import Path  # noqa: TC003 - typer reads the annotation at run time
-from typing import Annotated
 
 import typer
 from bookshelf import (
@@ -65,18 +64,7 @@ def make_cell(
     )
 
 
-def main(
-    design_dir: Path,
-    output_json: Path,
-    *,
-    per_port_tieoff: Annotated[  # noqa: ARG001 - accepted, but not implemented
-        bool,
-        typer.Option(
-            "--per-port-tieoff",
-            help="Split shared GND/VCC nets into per-cell-port tieoffs (TODO)",
-        ),
-    ] = False,
-) -> None:
+def main(design_dir: Path, output_json: Path) -> None:
     """Write DESIGN_DIR as Yosys JSON to OUTPUT_JSON, with a .meta.json next to it."""
     nodes = parse_nodes(design_dir / "design.nodes")
     nets = parse_nets(design_dir / "design.nets")
