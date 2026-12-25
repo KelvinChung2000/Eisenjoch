@@ -42,7 +42,7 @@ impl HeapState {
 
         let grid_w = ctx.chipdb().width();
         let grid_h = ctx.chipdb().height();
-        let midpoint = |lo: i32, hi: i32| (f64::from(lo) + f64::from(hi)) / 2.0;
+        let midpoint = |lo: i32, hi: i32| f64::midpoint(f64::from(lo), f64::from(hi));
         let (cell_x, cell_y): (Vec<f64>, Vec<f64>) = cell_region
             .iter()
             .map(|region| {

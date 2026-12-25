@@ -24,7 +24,7 @@ impl NesterovSolver {
     }
 
     fn fista_t_next(&self) -> f64 {
-        (1.0 + (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt()) / 2.0
+        f64::midpoint(1.0, (1.0 + 4.0 * self.fista_t * self.fista_t).sqrt())
     }
 
     fn momentum(&self) -> f64 {

@@ -115,7 +115,6 @@ pub(super) fn keep_if_arch_valid(ctx: &mut Context, members: &[(CellId, BelId)])
 }
 
 struct ChildConstraint {
-    cell: CellId,
     cell_type: IdString,
     offset: Loc,
     abs_z: bool,
@@ -125,7 +124,6 @@ impl ChildConstraint {
     fn of(ctx: &Context, cell: CellId) -> Self {
         let child = ctx.design.cell(cell);
         Self {
-            cell,
             cell_type: child.cell_type,
             offset: Loc::new(child.constr_x, child.constr_y, child.constr_z),
             abs_z: child.constr_abs_z,
@@ -220,7 +218,12 @@ impl PinClaims {
             }
         }
         claims.sort_by_key(|&(drives, ..)| !drives);
-        Self(claims.into_iter().map(|(_, port, net)| (port, net)).collect())
+        Self(
+            claims
+                .into_iter()
+                .map(|(_, port, net)| (port, net))
+                .collect(),
+        )
     }
 
     /// `(canonical node wire, net)` of each claim with the cell on `bel`.

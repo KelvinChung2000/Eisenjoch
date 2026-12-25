@@ -121,7 +121,7 @@ impl<'a> RingCandidates<'a> {
                 self.push_tile(x, cy - r);
                 self.push_tile(x, cy + r);
             }
-            for y in ((cy - r + 1)..(cy + r)) {
+            for y in (cy - r + 1)..(cy + r) {
                 self.push_tile(cx - r, y);
                 self.push_tile(cx + r, y);
             }

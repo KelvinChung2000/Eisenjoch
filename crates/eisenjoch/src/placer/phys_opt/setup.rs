@@ -252,7 +252,11 @@ impl SetupOpt<'_> {
         let mut centres: Vec<Loc> = Vec::new();
         for &a in &ahead {
             for &b in &behind {
-                centres.push(Loc::new((a.x + b.x) / 2, (a.y + b.y) / 2, 0));
+                centres.push(Loc::new(
+                    i32::midpoint(a.x, b.x),
+                    i32::midpoint(a.y, b.y),
+                    0,
+                ));
             }
         }
         centres.extend(ahead.into_iter().chain(behind));

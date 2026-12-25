@@ -64,8 +64,7 @@ impl Assignment {
     ) -> Result<Option<Candidate>, PlacerError> {
         let shape = ClusterShape::of(ctx, cell);
         let info = ctx.design.cell(cell);
-        let required_z =
-            (info.cluster == Some(cell) && info.constr_abs_z).then_some(info.constr_z);
+        let required_z = (info.cluster == Some(cell) && info.constr_abs_z).then_some(info.constr_z);
         let strength = match info.cluster {
             Some(_) => PlaceStrength::Strong,
             None => PlaceStrength::Weak,

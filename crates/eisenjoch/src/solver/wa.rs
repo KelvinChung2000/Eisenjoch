@@ -59,7 +59,9 @@ mod tests {
     fn wa_axis_value(coords: &[f64], wl_coeff: f64) -> f64 {
         let center = coords.iter().sum::<f64>() / coords.len() as f64;
         let smooth_extreme = |sign: f64| {
-            let weights = coords.iter().map(|x| (sign * wl_coeff * (x - center)).exp());
+            let weights = coords
+                .iter()
+                .map(|x| (sign * wl_coeff * (x - center)).exp());
             let weighted: f64 = coords.iter().zip(weights.clone()).map(|(x, w)| x * w).sum();
             weighted / weights.sum::<f64>()
         };

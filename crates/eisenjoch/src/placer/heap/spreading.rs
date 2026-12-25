@@ -3,6 +3,7 @@
 //! interpolate cell positions linearly inside each half.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 
 use crate::common::IdString;
 use crate::context::Context;
@@ -683,6 +684,53 @@ impl<'a> CutSpreader<'a> {
             })
     }
 
+    /// The first and last slice of `rect` along `axis` that hold a BEL.
+    fn trimmed_span(&self, axis: Axis, rect: Rect) -> (i32, i32) {
+        let (mut lo, mut hi) = axis.along(rect);
+        let (first, last) = (lo, hi);
+        while lo < last && self.slice_bels(axis, lo, rect) == 0 {
+            lo += 1;
+        }
+        while hi > first && self.slice_bels(axis, hi, rect) == 0 {
+            hi -= 1;
+        }
+        (lo, hi)
+    }
+
+    /// The first slice of `allowed` after which a cut leaves both sides closest in utilisation.
+    fn balanced_cut(
+        &self,
+        axis: Axis,
+        region: SpreaderRegion,
+        slices: RangeInclusive<i32>,
+        allowed: RangeInclusive<i32>,
+        left_cells: usize,
+        right_cells: usize,
+    ) -> Option<i32> {
+        let mut left_bels = 0usize;
+        let mut right_bels = region.bels;
+        let mut best_cut = None;
+        let mut best_delta_u = f64::MAX;
+        for i in slices {
+            let slither = self.slice_bels(axis, i, region.rect);
+            left_bels += slither;
+            right_bels = right_bels
+                .checked_sub(slither)
+                .expect("a region's BEL count covers every slice inside it");
+            if allowed.contains(&i) {
+                let delta_u = (left_cells + right_cells) as f64
+                    * (left_cells as f64 / left_bels.max(1) as f64
+                        - right_cells as f64 / right_bels.max(1) as f64)
+                        .abs();
+                if delta_u < best_delta_u {
+                    best_delta_u = delta_u;
+                    best_cut = Some(i);
+                }
+            }
+        }
+        best_cut
+    }
+
     fn cut_region(&mut self, id: usize, axis: Axis) -> Option<[usize; 2]> {
         let r = self.regions[id];
         let mut cut_cells: Vec<usize> = tiles_of(r.rect)
@@ -721,43 +769,22 @@ impl<'a> CutSpreader<'a> {
                     }
                 });
 
-        let (along_lo, along_hi) = axis.along(r.rect);
-        let mut trimmed_l = along_lo;
-        while trimmed_l < along_hi && self.slice_bels(axis, trimmed_l, r.rect) == 0 {
-            trimmed_l += 1;
-        }
-        let mut trimmed_r = along_hi;
-        while trimmed_r > along_lo && self.slice_bels(axis, trimmed_r, r.rect) == 0 {
-            trimmed_r -= 1;
-        }
+        let (trimmed_l, trimmed_r) = self.trimmed_span(axis, r.rect);
         if trimmed_r - trimmed_l < clearance_l.max(clearance_r) {
             return None;
         }
 
         let mut left_cells: usize = cut_cells[..=pivot].iter().map(|&c| size(c)).sum();
         let mut right_cells: usize = cut_cells[pivot + 1..].iter().map(|&c| size(c)).sum();
-        let mut left_bels = 0usize;
-        let mut right_bels = r.bels;
-        let mut best_cut: Option<i32> = None;
-        let mut best_delta_u = f64::MAX;
-        for i in trimmed_l..=trimmed_r {
-            let slither = self.slice_bels(axis, i, r.rect);
-            left_bels += slither;
-            right_bels = right_bels
-                .checked_sub(slither)
-                .expect("a region's BEL count covers every slice inside it");
-            if (i - trimmed_l) + 1 >= clearance_l && (trimmed_r - i) + 1 >= clearance_r {
-                let delta_u = (left_cells + right_cells) as f64
-                    * (left_cells as f64 / left_bels.max(1) as f64
-                        - right_cells as f64 / right_bels.max(1) as f64)
-                        .abs();
-                if delta_u < best_delta_u {
-                    best_delta_u = delta_u;
-                    best_cut = Some(i);
-                }
-            }
-        }
-        let best_cut = best_cut?;
+        let allowed = trimmed_l + clearance_l - 1..=trimmed_r - clearance_r + 1;
+        let best_cut = self.balanced_cut(
+            axis,
+            r,
+            trimmed_l..=trimmed_r,
+            allowed,
+            left_cells,
+            right_cells,
+        )?;
         let (left_rect, right_rect) = axis.split(r.rect, best_cut);
         let left_bels = self.rect_bels(left_rect);
         let right_bels = self.rect_bels(right_rect);
