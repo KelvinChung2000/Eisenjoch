@@ -2,7 +2,11 @@ use std::mem::offset_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eisenjoch_db::chipdb::*;
+use eisenjoch_db::chipdb::{
+    BelDataPod, BelExtraDataPod, ChipDb, ChipDbError, ChipExtraDataPod, FormatVersion, RelSlice,
+    TileTypePod,
+};
+use himbaechel_chipdb::chipdb::{ChipInfoPod, ChipInfoTailPod};
 use himbaechel_device::Device;
 use himbaechel_fixtures::source_first;
 use rstest::rstest;

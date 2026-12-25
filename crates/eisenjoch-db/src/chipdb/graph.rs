@@ -91,6 +91,16 @@ struct EntryWire {
     node_timing: i32,
 }
 
+impl EntryWire {
+    fn of(chipdb: &ChipDb, member: WireId, node_timing: i32) -> Self {
+        Self {
+            tile_type: chipdb.tile_type_index(member.tile()),
+            wire: member.index(),
+            node_timing,
+        }
+    }
+}
+
 /// The number of every timing class in use, by pip index and then node index.
 struct ClassNumbers {
     nodes: usize,
@@ -118,9 +128,12 @@ impl ClassNumbers {
         usize::try_from(timing + 1).expect("a timing index is at least -1")
     }
 
-    fn get(&self, class: TimingClass) -> ArcClass {
-        self.numbers[Self::slot(class.pip) * self.nodes + Self::slot(class.node)]
-            .expect("every pip enters a node at a wire already numbered")
+    fn pip_class(&self, pip: i32, class: TimingClass) -> PipClass {
+        PipClass {
+            pip: u16::try_from(pip).expect("a pip index fits u16"),
+            class: self.numbers[Self::slot(class.pip) * self.nodes + Self::slot(class.node)]
+                .expect("every pip enters a node at a wire already numbered"),
+        }
     }
 }
 
@@ -388,6 +401,10 @@ fn on_every_core<I: Send, T: Send>(
             .collect::<Vec<_>>()
     };
     let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "every worker starts before the first join"
+        )]
         let workers: Vec<_> = (0..cores()).map(|_| scope.spawn(worker)).collect();
         workers
             .into_iter()
@@ -406,25 +423,21 @@ struct Roots {
     isolated: Vec<WireId>,
 }
 
-/// The nodes of one chipdb and the pips between them. See [`ChipDb::routing_graph`].
+/// The canonical wire of each node, and the node of each tile wire.
 #[derive(Debug, PartialEq, Eq)]
-pub struct RoutingGraph {
-    width: i32,
+struct Nodes {
     wire_numbers: WireNumbers,
-    node_of_wire: Box<[NodeId]>,
+    of_wire: Box<[NodeId]>,
     wires: Box<[WireId]>,
-    timing_classes: Box<[TimingClass]>,
-    pips: Box<[PipClass]>,
-    downhill: Arcs,
-    uphill: Arcs,
+    /// How many nodes have arcs. Those nodes come first.
+    connected: usize,
 }
 
-impl RoutingGraph {
-    pub(super) fn new(chipdb: &ChipDb) -> Self {
+impl Nodes {
+    fn new(chipdb: &ChipDb) -> Self {
         let wires_of = |tile: i32| chipdb.tile_type(tile).wires.get();
         let wire_numbers =
             WireNumbers::new((0..chipdb.num_tiles()).map(|tile| wires_of(tile).len()));
-        let number = |wire| wire_numbers.number(wire);
         let has_arcs = |wire| {
             let mut has_arcs = false;
             chipdb.node_members_cb(wire, |member| {
@@ -440,7 +453,7 @@ impl RoutingGraph {
                 for (index, _) in (0..).zip(wires_of(tile)) {
                     let wire = WireId::new(tile, index);
                     let root = chipdb.canonical_wire(wire);
-                    roots.root_of_wire.push(number(root));
+                    roots.root_of_wire.push(wire_numbers.number(root));
                     if root == wire {
                         if has_arcs(wire) {
                             roots.connected.push(wire);
@@ -458,29 +471,45 @@ impl RoutingGraph {
             .chain(roots.iter().flat_map(|part| &part.isolated))
             .copied()
             .collect();
-        let connected = roots.iter().map(|part| part.connected.len()).sum();
         let mut node_of_root = vec![NodeId(u32::MAX); wire_numbers.len()];
         for (index, &wire) in wires.iter().enumerate() {
-            node_of_root[number(wire) as usize] = NodeId::at(index);
+            node_of_root[wire_numbers.number(wire) as usize] = NodeId::at(index);
         }
-        let node_of_wire: Box<[NodeId]> = roots
-            .iter()
-            .flat_map(|part| &part.root_of_wire)
-            .map(|&root| node_of_root[root as usize])
-            .collect();
-        drop((node_of_root, roots));
+        Self {
+            of_wire: roots
+                .iter()
+                .flat_map(|part| &part.root_of_wire)
+                .map(|&root| node_of_root[root as usize])
+                .collect(),
+            connected: roots.iter().map(|part| part.connected.len()).sum(),
+            wires,
+            wire_numbers,
+        }
+    }
 
-        let entry = |member: WireId, node_timing| EntryWire {
-            tile_type: chipdb.tile_type_index(member.tile()),
-            wire: member.index(),
-            node_timing,
-        };
-        let counts = on_every_core(parts_of(connected), |nodes| {
+    #[inline]
+    fn of(&self, wire: WireId) -> NodeId {
+        self.of_wire[self.wire_numbers.number(wire) as usize]
+    }
+}
+
+/// What the arcs of the connected nodes need: how much room, and which classes.
+struct Survey {
+    downhill: Vec<(usize, Extent)>,
+    uphill: Vec<(usize, Extent)>,
+    node_timings: Vec<i32>,
+    /// A wire at which each kind of entry happens.
+    entries: BTreeMap<EntryWire, WireId>,
+}
+
+impl Survey {
+    fn new(chipdb: &ChipDb, nodes: &Nodes) -> Self {
+        let counts = on_every_core(parts_of(nodes.connected), |part| {
             let (mut downhill, mut uphill) = (Extent::default(), Extent::default());
             let mut entries: FxHashMap<EntryWire, WireId> = FxHashMap::default();
-            let count = nodes.len();
+            let count = part.len();
             let mut timings = Vec::with_capacity(count);
-            for &wire in &wires[nodes] {
+            for &wire in &nodes.wires[part] {
                 let timing = chipdb.wire_timing_index(wire);
                 timings.push(timing);
                 chipdb.node_members_cb(wire, |member| {
@@ -488,22 +517,39 @@ impl RoutingGraph {
                     downhill.add(info.pips_downhill.len());
                     uphill.add(info.pips_uphill.len());
                     if !info.pips_uphill.is_empty() {
-                        entries.entry(entry(member, timing)).or_insert(member);
+                        let entry = EntryWire::of(chipdb, member, timing);
+                        entries.entry(entry).or_insert(member);
                     }
                 });
             }
             ((count, downhill), (count, uphill), timings, entries)
         });
-        let node_timings: Vec<i32> = counts
-            .iter()
-            .flat_map(|(_, _, timings, _)| timings)
-            .copied()
-            .collect();
-        let entries: BTreeMap<EntryWire, WireId> = counts
-            .iter()
-            .flat_map(|(.., entries)| entries)
-            .map(|(&entry, &member)| (entry, member))
-            .collect();
+        Self {
+            downhill: counts.iter().map(|&(downhill, ..)| downhill).collect(),
+            uphill: counts.iter().map(|&(_, uphill, ..)| uphill).collect(),
+            node_timings: counts
+                .iter()
+                .flat_map(|(_, _, timings, _)| timings)
+                .copied()
+                .collect(),
+            entries: counts
+                .into_iter()
+                .flat_map(|(.., entries)| entries)
+                .collect(),
+        }
+    }
+}
+
+/// The timing classes in use, and the pips that enter a node at each [`EntryWire`].
+struct Classes {
+    timing_classes: Vec<TimingClass>,
+    numbers: ClassNumbers,
+    entry_pips: FxHashMap<EntryWire, u32>,
+    bundles: Bundles,
+}
+
+impl Classes {
+    fn new(chipdb: &ChipDb, entries: &BTreeMap<EntryWire, WireId>) -> Self {
         let entering = |(entry, member): (&EntryWire, &WireId)| {
             let (tile, node) = (member.tile(), entry.node_timing);
             let pips = chipdb.wire_info(*member).pips_uphill.get().iter();
@@ -516,81 +562,131 @@ impl RoutingGraph {
         let mut timing_classes: Vec<TimingClass> =
             classes.collect::<FxHashSet<_>>().into_iter().collect();
         timing_classes.sort_unstable();
-        let class_numbers = ClassNumbers::new(&timing_classes);
-        let pip_class = |index: i32, class| PipClass {
-            pip: u16::try_from(index).expect("a pip index fits u16"),
-            class: class_numbers.get(class),
-        };
+        let numbers = ClassNumbers::new(&timing_classes);
         let mut bundles = Bundles::default();
-        let entry_pips: FxHashMap<EntryWire, u32> = entries
+        let entry_pips = entries
             .iter()
             .map(|(entry, member)| {
-                let pips = entering((entry, member)).map(|(index, class)| pip_class(index, class));
+                let pips = entering((entry, member));
+                let pips = pips.map(|(index, class)| numbers.pip_class(index, class));
                 (*entry, bundles.start_of(&pips.collect::<Vec<_>>()))
             })
             .collect();
+        Self {
+            timing_classes,
+            numbers,
+            entry_pips,
+            bundles,
+        }
+    }
+}
 
-        let (down_parts, up_parts): (Vec<_>, Vec<_>) =
-            counts.iter().map(|&(down, up, ..)| (down, up)).unzip();
-        drop(counts);
-        let mut downhill = Arcs::with_room(wires.len(), &down_parts);
-        let mut uphill = Arcs::with_room(wires.len(), &up_parts);
+/// Writes the arcs of runs of nodes into their places.
+struct ArcsWriter<'a> {
+    chipdb: &'a ChipDb,
+    nodes: &'a Nodes,
+    node_timings: &'a [i32],
+    classes: &'a Classes,
+}
+
+impl ArcsWriter<'_> {
+    /// Write the arcs of the nodes in `range`. The pips of the downhill arcs start in the bundles
+    /// this returns.
+    fn write(
+        &self,
+        range: Range<usize>,
+        downhill: &mut ArcsPart<'_>,
+        uphill: &mut ArcsPart<'_>,
+    ) -> Bundles {
+        let chipdb = self.chipdb;
+        let mut leaving = Bundles::default();
+        let (mut far, mut bundle) = (Vec::new(), Vec::new());
+        let timed_wires = self.nodes.wires[range.clone()]
+            .iter()
+            .zip(&self.node_timings[range]);
+        for (&wire, &timing) in timed_wires {
+            downhill.open_node();
+            uphill.open_node();
+            chipdb.node_members_cb(wire, |member| {
+                let info = chipdb.wire_info(member);
+                let tile = member.tile();
+                let (x, y) = chipdb.tile_xy(tile);
+                let xy = (
+                    i16::try_from(x).expect("a tile x fits i16"),
+                    i16::try_from(y).expect("a tile y fits i16"),
+                );
+                let pip = |&index: &i32| PipId::new(tile, index);
+                let up = info.pips_uphill.get();
+                if !up.is_empty() {
+                    let driver = |pip| self.nodes.of(chipdb.pip_src_tile_wire(pip));
+                    far.clear();
+                    far.extend(up.iter().map(pip).map(driver));
+                    let entry = EntryWire::of(chipdb, member, timing);
+                    uphill.write(xy, &far, self.classes.entry_pips[&entry]);
+                }
+                let down = info.pips_downhill.get();
+                if !down.is_empty() {
+                    far.clear();
+                    bundle.clear();
+                    for pip in down.iter().map(pip) {
+                        let node = self.nodes.of(chipdb.pip_dst_tile_wire(pip));
+                        let class = TimingClass {
+                            pip: chipdb.pip_timing_index(pip),
+                            node: self.node_timings[node.index()],
+                        };
+                        far.push(node);
+                        bundle.push(self.classes.numbers.pip_class(pip.index(), class));
+                    }
+                    downhill.write(xy, &far, leaving.start_of(&bundle));
+                }
+            });
+        }
+        leaving
+    }
+}
+
+/// The nodes of one chipdb and the pips between them. See [`ChipDb::routing_graph`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct RoutingGraph {
+    width: i32,
+    nodes: Nodes,
+    timing_classes: Box<[TimingClass]>,
+    pips: Box<[PipClass]>,
+    downhill: Arcs,
+    uphill: Arcs,
+}
+
+impl RoutingGraph {
+    pub(super) fn new(chipdb: &ChipDb) -> Self {
+        let nodes = Nodes::new(chipdb);
+        let survey = Survey::new(chipdb, &nodes);
+        let mut classes = Classes::new(chipdb, &survey.entries);
+        let mut downhill = Arcs::with_room(nodes.wires.len(), &survey.downhill);
+        let mut uphill = Arcs::with_room(nodes.wires.len(), &survey.uphill);
         assert_eq!(
             downhill.nodes.len(),
             uphill.nodes.len(),
             "every pip leaves one node and enters one node"
         );
-        let node = |wire| node_of_wire[number(wire) as usize];
-        let rooms = downhill.split(&down_parts).zip(uphill.split(&up_parts));
+        let writer = ArcsWriter {
+            chipdb,
+            nodes: &nodes,
+            node_timings: &survey.node_timings,
+            classes: &classes,
+        };
+        let rooms = downhill
+            .split(&survey.downhill)
+            .zip(uphill.split(&survey.uphill));
         let parts = on_every_core(
-            parts_of(connected).zip(rooms),
-            |(nodes, (mut downhill, mut uphill))| {
-                let mut leaving = Bundles::default();
-                let (mut far, mut bundle) = (Vec::new(), Vec::new());
-                for (&wire, &timing) in wires[nodes.clone()].iter().zip(&node_timings[nodes]) {
-                    downhill.open_node();
-                    uphill.open_node();
-                    chipdb.node_members_cb(wire, |member| {
-                        let info = chipdb.wire_info(member);
-                        let tile = member.tile();
-                        let (x, y) = chipdb.tile_xy(tile);
-                        let xy = (
-                            i16::try_from(x).expect("a tile x fits i16"),
-                            i16::try_from(y).expect("a tile y fits i16"),
-                        );
-                        let pip = |&index: &i32| PipId::new(tile, index);
-                        let up = info.pips_uphill.get();
-                        if !up.is_empty() {
-                            far.clear();
-                            far.extend(
-                                up.iter()
-                                    .map(|index| node(chipdb.pip_src_tile_wire(pip(index)))),
-                            );
-                            uphill.write(xy, &far, entry_pips[&entry(member, timing)]);
-                        }
-                        let down = info.pips_downhill.get();
-                        if !down.is_empty() {
-                            far.clear();
-                            bundle.clear();
-                            for pip in down.iter().map(pip) {
-                                let node = node(chipdb.pip_dst_tile_wire(pip));
-                                let class = TimingClass {
-                                    pip: chipdb.pip_timing_index(pip),
-                                    node: node_timings[node.index()],
-                                };
-                                far.push(node);
-                                bundle.push(pip_class(pip.index(), class));
-                            }
-                            downhill.write(xy, &far, leaving.start_of(&bundle));
-                        }
-                    });
-                }
+            parts_of(nodes.connected).zip(rooms),
+            |(range, (mut downhill, mut uphill))| {
+                let leaving = writer.write(range, &mut downhill, &mut uphill);
                 (leaving, downhill.tiles)
             },
         );
         let moves: Vec<FxHashMap<u32, u32>> = parts
             .iter()
-            .map(|(leaving, _)| bundles.absorb(leaving))
+            .map(|(leaving, _)| classes.bundles.absorb(leaving))
             .collect();
         on_every_core(parts.into_iter().zip(&moves), |((_, tiles), moves)| {
             for tile in tiles {
@@ -599,11 +695,9 @@ impl RoutingGraph {
         });
         Self {
             width: chipdb.width(),
-            wire_numbers,
-            node_of_wire,
-            wires,
-            timing_classes: timing_classes.into_boxed_slice(),
-            pips: bundles.pips.into_boxed_slice(),
+            nodes,
+            timing_classes: classes.timing_classes.into_boxed_slice(),
+            pips: classes.bundles.pips.into_boxed_slice(),
             downhill,
             uphill,
         }
@@ -612,7 +706,7 @@ impl RoutingGraph {
     /// The number of nodes; ids run `0..nodes()`.
     #[inline]
     pub fn nodes(&self) -> usize {
-        self.wires.len()
+        self.nodes.wires.len()
     }
 
     /// Every timing class an arc has, for tables indexed by [`ArcClass`].
@@ -623,13 +717,13 @@ impl RoutingGraph {
     /// The node any tile wire belongs to. Panics when the chipdb has no such wire.
     #[inline]
     pub fn node(&self, wire: WireId) -> NodeId {
-        self.node_of_wire[self.wire_numbers.number(wire) as usize]
+        self.nodes.of(wire)
     }
 
     /// The node's [canonical](ChipDb::canonical_wire) wire.
     #[inline]
     pub fn wire(&self, node: NodeId) -> WireId {
-        self.wires[node.index()]
+        self.nodes.wires[node.index()]
     }
 
     /// The pips the node drives, each with the node it leads to.
@@ -721,7 +815,7 @@ mod tests {
         };
         let (connected, isolated): (Vec<_>, Vec<_>) = chipdb.wires().partition(has_arcs);
         assert!(!connected.is_empty() && !isolated.is_empty());
-        let by_id: Vec<WireId> = graph.wires.to_vec();
+        let by_id: Vec<WireId> = graph.nodes.wires.to_vec();
         assert_eq!(by_id, [connected, isolated].concat());
     }
 }
