@@ -144,6 +144,39 @@ fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {
 }
 
 #[rstest]
+#[case::table("LUT4", 1)]
+#[case::flip_flop("DFFE", 1)]
+#[case::carry_chain("CARRY", 17)]
+#[case::multiplier("MUL16", 1)]
+#[case::block_ram("RAM1K16", 1)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_technology_needs_one_cell_of_each_kind(#[case] kind: &str, #[case] count: usize) {
+    let text = "hw.module @top(in %clk : !seq.clock, in %x : i16, in %y : i16, in %a : i10, in %b : i10, in %en : i1, out p : i32, out q : i16, out s : i16, out f : i1) {
+        %zero = hw.constant 0 : i16
+        %left = comb.concat %zero, %x : i16, i16
+        %right = comb.concat %zero, %y : i16, i16
+        %product = comb.mul %left, %right : i32
+        %next = comb.mux %en, %product, %p : i32
+        %p = seq.firreg %next clock %clk : i32
+        %m = seq.firmem 0, 1, undefined, undefined : <1024 x 16>
+        seq.firmem.write_port %m[%a] = %x, clock %clk enable %en : <1024 x 16>
+        %word = seq.firmem.read_port %m[%b], clock %clk : <1024 x 16>
+        %q = seq.firreg %word clock %clk : i16
+        %s = comb.add %x, %y : i16
+        %both = comb.and %en, %first : i1
+        %first = comb.extract %a from 0 : (i10) -> i1
+        %f = seq.firreg %both clock %clk : i1
+        hw.output %p, %q, %s, %f : i32, i16, i16, i1
+    }";
+    let directory = "tests/technologies/one-of-each";
+    let json = netlist(directory, MAPPING_PIPELINE, text).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let cells = json["modules"]["top"]["cells"].as_object().unwrap();
+    let cells = cells.values().filter(|cell| cell["type"] == kind);
+    assert_eq!(cells.count(), count);
+}
+
+#[rstest]
 #[case::sum("%r = comb.add %a, %b : i8", None)]
 #[case::row_of_registers(
     "%s = seq.firreg %a clock %c : i8

@@ -115,17 +115,20 @@ cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
 
 ## Map a design to a technology
 
-A technology is a directory with a `technology.toml`, a Verilog file that declares
-its cells and the map files that turn the generic cells of Yosys into them.
-`crates/circt-ir/technologies` holds `xc7` and `fabulous`. A new technology needs
-no change in Rust. To add one:
+A technology is a directory with a `technology.toml`, a Verilog file that declares its
+cells, and a description and a map file in `cells/` for each generic cell that the
+passes can use. `crates/circt-ir/technologies` holds `xc7` and `fabulous`. A new
+technology needs no change in Rust.
+`crates/circt-ir/tests/technologies/one-of-each` is a small one to start from, with a
+LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 
-1. Declare the cells in a Verilog file and set `black_boxes`, `luts`, `narrow_arithmetic` and
-   `lut_sites` in the manifest.
+1. Declare the cells as black boxes, and write the map of the LUTs. Set `black_boxes`,
+   `luts`, `narrow_arithmetic`, `lut_sites` and `maps.luts` in the manifest.
 2. Describe a cell that adds and a flip-flop, as in [Describe a cell](#describe-a-cell).
    The other cells and the pads are optional. Without a cell that multiplies, products
-   become logic.
-3. Give `timing` for every cell that the map files instantiate. A placeholder is allowed when its `source` says so.
+   become logic. A design with a memory needs a memory cell.
+3. Give `timing` for every cell that the map files instantiate. A placeholder is allowed
+   when its `source` says so.
 4. List devices under `devices`, or read each device from a chip database.
 
 The passes need to know what a sum, a selection, a product, a memory or the logic around
@@ -144,7 +147,7 @@ The manifest has these entries:
 | `lut_sites` | The `bel` that holds a LUT in the chip database and the number of `bels_for_each_site`, which is 2 where the two halves of a fracturable LUT are BELs of their own. |
 | `devices.<name>` | Optional. The number of each BEL that `lut_sites` or a shape names, for `--device=<name>`. |
 | `timing` | The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. In the name of a port, `*` stands for any text and `?` for one character. |
-| `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
+| `maps.<name>` | The `files` and the `macros` of one `techmap` step. The map `luts` is required. It holds the module `$lut` with the parameters `WIDTH` and `LUT`, the truth table, the input `A[WIDTH-1:0]` and the output `Y`. |
 | `cells.<name>` | A cell that `cells/<name>.v` describes, see [Describe a cell](#describe-a-cell). |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 

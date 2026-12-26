@@ -12,8 +12,9 @@ pub const XC7: &str = "technologies/xc7";
 pub const FABULOUS: &str = "technologies/fabulous";
 
 /// The technologies of the tests that have what the costs need.
-const WITH_COSTS: [&str; 4] = [
+const WITH_COSTS: [&str; 5] = [
     "tests/technologies/logic-only",
+    "tests/technologies/one-of-each",
     "tests/technologies/several-multipliers",
     "tests/technologies/small-multiplier",
     "tests/technologies/two-products",
