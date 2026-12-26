@@ -5,6 +5,7 @@ use std::sync::Arc;
 use num_bigint::BigUint;
 
 use crate::accumulation::absorbed_adders;
+use crate::cell::Declarations;
 use crate::estimate::logic_sites;
 use crate::ffi::Api;
 use crate::known_bits::{active_width, constant};
@@ -18,7 +19,8 @@ use crate::rewrite::{
 use crate::target::{
     self, Blocks, Capacity, Delay, Extent, Picoseconds, Resources, Sites, TargetCosts,
 };
-use crate::timing::{Paths, ProductDelays, Slowest};
+use crate::technology::Technology;
+use crate::timing::{Paths, ProductDelays, Slowest, TimedCells};
 use crate::view::{Design, HwModule, OpKind};
 
 /// How much two delays of one design have to differ, as a share, before the slower one
@@ -32,6 +34,7 @@ const UNCERTAINTY: f64 = 0.11;
 #[derive(Clone)]
 pub(super) struct AllocateDsps {
     costs: Arc<dyn TargetCosts>,
+    technology: Arc<Technology>,
 }
 
 impl Pass for AllocateDsps {
@@ -44,6 +47,7 @@ impl Pass for AllocateDsps {
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
             costs: setup.costs(),
+            technology: setup.technology()?,
         })
     }
 
@@ -52,7 +56,7 @@ impl Pass for AllocateDsps {
         if self.factoring_pays(&design)? {
             self.factor_products(&design)?;
         }
-        let allocation = Allocation::of(costs, &design)?;
+        let allocation = Allocation::of(costs, &self.technology, &design)?;
         let (used, forms) = allocation.choose();
         let capacity = costs.capacity();
         if capacity.shortage(used) > (0, Sites(0)) {
@@ -99,8 +103,8 @@ impl AllocateDsps {
         if multiplications(&factored) >= multiplications(&plain) {
             return Ok(false);
         }
-        let plain = Allocation::of(&*self.costs, &plain)?.outcome();
-        let factored = Allocation::of(&*self.costs, &factored)?.outcome();
+        let plain = Allocation::of(&*self.costs, &self.technology, &plain)?.outcome();
+        let factored = Allocation::of(&*self.costs, &self.technology, &factored)?.outcome();
         Ok(factored.is_better_than(plain))
     }
 }
@@ -130,16 +134,21 @@ struct Part<'c, 'm> {
 }
 
 impl<'c, 'm> Part<'c, 'm> {
-    fn of(costs: &'c dyn TargetCosts, module: HwModule<'m>, instances: u64) -> Self {
+    fn of(
+        costs: &'c dyn TargetCosts,
+        cells: TimedCells<'_, 'm>,
+        module: HwModule<'m>,
+        instances: u64,
+    ) -> Result<Self, PassFailure> {
         let multipliers = Multiplier::all_in(costs, module, instances);
         let products = multipliers.iter().map(|multiplier| ProductDelays {
             in_luts: multiplier.lut_delay,
             in_dsps: multiplier.in_dsps.map(|form| form.each.into()),
         });
-        Self {
-            paths: Paths::of(costs, module, products),
+        Ok(Self {
+            paths: Paths::of(costs, module, cells.outputs(module)?, products),
             multipliers,
-        }
+        })
     }
 }
 
@@ -290,13 +299,21 @@ struct Allocation<'c, 'm> {
 }
 
 impl<'c, 'm> Allocation<'c, 'm> {
-    fn of(costs: &'c dyn TargetCosts, design: &Design<'m>) -> Result<Self, PassFailure> {
+    fn of(
+        costs: &'c dyn TargetCosts,
+        technology: &Technology,
+        design: &Design<'m>,
+    ) -> Result<Self, PassFailure> {
+        let cells = TimedCells {
+            technology,
+            declarations: &Declarations::of(design),
+        };
         let mut logic = Sites(0);
         let mut parts = Vec::new();
         for (module, instances) in design.instance_counts()? {
             rewrite_greedily(module, &[&SplitProduct { costs }])?;
             logic = logic + logic_sites(costs, module) * instances;
-            parts.push(Part::of(costs, module, instances));
+            parts.push(Part::of(costs, cells, module, instances)?);
         }
         Ok(Self {
             costs,

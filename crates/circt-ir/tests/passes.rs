@@ -122,6 +122,7 @@ fn device(sites: usize, memory_sites: usize, dsps: usize, rams: usize) -> Arc<Te
 
 fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {
     let context = Context::new(circt(), device(sites, sites / 4, dsps, 270));
+    let context = context.with_technology(technology_in(XC7));
     let mut module = context.parse(design).unwrap();
     module.run_passes("allocate-dsps").unwrap();
     let count = |hw: HwModule| hw.ops().filter(|op| op.kind == OpKind::Mul).count();
@@ -171,10 +172,53 @@ fn a_design_that_does_not_fit_gives_a_warning(
     #[case] expected: &str,
 ) {
     let context = Context::new(circt(), device(sites, sites / 4, dsps, 270));
+    let context = context.with_technology(technology_in(XC7));
     let mut module = context.parse(&four_products()).unwrap();
     let warnings = module.run_passes("allocate-dsps").unwrap();
     assert_eq!(warnings.is_empty(), expected.is_empty(), "{warnings}");
     assert!(warnings.contains(expected), "{warnings}");
+}
+
+/// Half of the DSPs is a large share, so a product takes one only on a slow path. The sum of
+/// 256 bits is as slow as a product in LUTs behind a register.
+#[rstest]
+#[case::register("%q = seq.firreg %d clock %c : i16", 0)]
+#[case::lut_ram(
+    "%m = seq.firmem 0, 1, undefined, undefined : <64 x 16>
+     %q = seq.firmem.read_port %m[%from], clock %c : <64 x 16>
+     seq.firmem.write_port %m[%a] = %d, clock %c : <64 x 16>",
+    1
+)]
+#[case::block_ram(
+    "%m = seq.firmem 1, 1, undefined, undefined : <512 x 72>
+     %word = seq.firmem.read_port %m[%i], clock %c : <512 x 72>
+     %q = comb.extract %word from 0 : (i72) -> i16
+     %rest = comb.extract %word from 16 : (i72) -> i56
+     hw.instance \"rest\" @use(d: %rest: i56) -> ()
+     %wide = comb.replicate %i : (i9) -> i72
+     seq.firmem.write_port %m[%i] = %wide, clock %c : <512 x 72>",
+    1
+)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_product_counts_the_delay_of_the_memory_in_front(#[case] source: &str, #[case] kept: usize) {
+    let context = Context::new(circt(), device(100_000, 25_000, 2, 1000));
+    let context = context.with_technology(technology_in(XC7));
+    let design = format!(
+        "hw.module.extern @use(in %d : i56)
+         hw.module @top(in %c : !seq.clock, in %a : i6, in %b : i16, in %d : i16, in %i : i9,
+                        in %l : i256, in %r : i256, out y : i16, out s : i256) {{
+           %from = seq.firreg %a clock %c : i6
+           {source}
+           %y = comb.mul %q, %b : i16
+           %s = comb.add %l, %r : i256
+           hw.output %y, %s : i16, i256
+         }}"
+    );
+    let mut module = context.parse(&design).unwrap();
+    let pipeline = "map-memories,techmap{map=cells},canonicalize,cse,allocate-dsps";
+    module.run_passes(pipeline).unwrap();
+    let mapped = module.to_text();
+    assert_eq!(mapped.matches("comb.mul").count(), kept, "{mapped}");
 }
 
 #[rstest]
@@ -233,7 +277,7 @@ fn each_instance_takes_its_own_dsps() {
 #[rstest]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn recursive_instances_are_an_error() {
-    let context = Context::new(circt(), xc7a100t());
+    let context = context(Some(XC7));
     let mut module = context
         .parse("hw.module @top() { hw.instance \"u\" @top() -> () }")
         .unwrap();

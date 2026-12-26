@@ -1,4 +1,4 @@
-// RUN: opt --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @full_word(
 // CHECK: [[V0:%.+]] = comb.mul %a, %b : i18

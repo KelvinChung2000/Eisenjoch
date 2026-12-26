@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::arrival::ProductDelays;
 use super::graph::{multiplications, Function, Graph};
 use super::slack::operand_delays;
@@ -15,9 +17,25 @@ use crate::view::HwModule;
 /// can.
 pub(crate) struct Boundaries<'c, 'm> {
     graph: Graph<'c, 'm>,
-    technology: &'c Technology,
-    declarations: &'c Declarations<'m>,
+    cells: TimedCells<'c, 'm>,
 }
+
+/// The cells of a design with the delays that the manifest gives them.
+#[derive(Clone, Copy)]
+pub(crate) struct TimedCells<'c, 'm> {
+    pub(crate) technology: &'c Technology,
+    pub(crate) declarations: &'c Declarations<'m>,
+}
+
+/// When the last bit of an output of a cell settles.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CellOutput<'m> {
+    pub(super) start: Picoseconds,
+    /// The slowest path from each operand.
+    pub(super) paths: HashMap<Value<'m>, Picoseconds>,
+}
+
+pub(crate) type CellOutputs<'m> = HashMap<Value<'m>, CellOutput<'m>>;
 
 /// When one bit of an output of a cell settles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,23 +61,37 @@ pub(crate) enum Settling<'m> {
     ByBit(Vec<CellBit<'m>>),
 }
 
-impl<'c, 'm> Boundaries<'c, 'm> {
-    pub(crate) fn of(
-        costs: &'c dyn TargetCosts,
-        technology: &'c Technology,
-        declarations: &'c Declarations<'m>,
-        module: HwModule<'m>,
-    ) -> Self {
-        let products = multiplications(module).map(|operation| operand_delays(costs, operation));
-        Self {
-            graph: Graph::without_nodes(costs, module, products),
-            technology,
-            declarations,
+impl<'m> CellOutput<'m> {
+    fn of_word(bits: &[CellBit<'m>]) -> Self {
+        let mut output = Self::default();
+        for bit in bits {
+            output.start = output.start.max(bit.start);
+            for path in &bit.paths {
+                let delay = output.paths.entry(path.source).or_default();
+                *delay = path.delay.max(*delay);
+            }
         }
+        output
+    }
+}
+
+impl<'c, 'm> TimedCells<'c, 'm> {
+    pub(crate) fn outputs(self, module: HwModule<'m>) -> Result<CellOutputs<'m>, PassFailure> {
+        let mut outputs = CellOutputs::new();
+        for instance in module.operation().body() {
+            let Some((cell, timing)) = self.cell(instance)? else {
+                continue;
+            };
+            for (value, (port, width)) in instance.results().into_iter().zip(&cell.outputs) {
+                let bits = cell_bits(instance.api, &cell, &timing, port, *width)?;
+                outputs.insert(value, CellOutput::of_word(&bits));
+            }
+        }
+        Ok(outputs)
     }
 
     fn cell(
-        &self,
+        self,
         instance: Operation<'m>,
     ) -> Result<Option<(Cell<'m>, CellDelays<'c>)>, PassFailure> {
         let Some(cell) = self.declarations.cell(instance) else {
@@ -76,11 +108,25 @@ impl<'c, 'm> Boundaries<'c, 'm> {
         })?;
         Ok(Some((cell, delays)))
     }
+}
+
+impl<'c, 'm> Boundaries<'c, 'm> {
+    pub(crate) fn of(
+        costs: &'c dyn TargetCosts,
+        cells: TimedCells<'c, 'm>,
+        module: HwModule<'m>,
+    ) -> Self {
+        let products = multiplications(module).map(|operation| operand_delays(costs, operation));
+        Self {
+            graph: Graph::without_nodes(costs, module, CellOutputs::new(), products),
+            cells,
+        }
+    }
 
     /// The end of the paths into each operand of `reader`.
     pub(crate) fn ends(&self, reader: Operation<'m>) -> Result<Vec<End>, PassFailure> {
         let mut ends = vec![End::default(); reader.operands().len()];
-        if let Some((cell, timing)) = self.cell(reader)? {
+        if let Some((cell, timing)) = self.cells.cell(reader)? {
             for (end, (port, _)) in ends.iter_mut().zip(&cell.inputs) {
                 end.setup = timing.setup(port);
             }
@@ -103,7 +149,7 @@ impl<'c, 'm> Boundaries<'c, 'm> {
     pub(crate) fn settling(&self, value: Value<'m>) -> Result<Settling<'m>, PassFailure> {
         let source = value.defining_operation(self.graph.api);
         let cell = source
-            .map(|source| self.cell(source))
+            .map(|source| self.cells.cell(source))
             .transpose()?
             .flatten();
         Ok(match source.zip(cell) {
@@ -137,6 +183,7 @@ impl<'c, 'm> Boundaries<'c, 'm> {
                 })
             }
             Function::Sum { adder, .. } => Settling::AfterOperands(adder),
+            Function::Cell { .. } => unreachable!("the graph has no outputs of cells"),
             Function::Wires | Function::Extract(_) | Function::Gates | Function::End { .. } => {
                 Settling::AfterOperands(Delay::default())
             }

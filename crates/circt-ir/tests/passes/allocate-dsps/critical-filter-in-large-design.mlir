@@ -1,4 +1,4 @@
-// RUN: opt --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @filter(
 // CHECK-NOT:   comb.add {{.+}} : i5

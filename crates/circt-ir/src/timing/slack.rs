@@ -3,6 +3,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::iter;
 
 use super::arrival::{Accumulator, Arrival, Place, ProductDelays, Terms};
+use super::boundary::CellOutputs;
 use super::graph::{multiplications, Function, Graph, Node, NodeId, Signal};
 use super::paths::Paths;
 use crate::accumulation::held_product;
@@ -57,7 +58,7 @@ impl Addend {
 impl<'c, 'm> Slack<'c, 'm> {
     pub(crate) fn of(costs: &'c dyn TargetCosts, module: HwModule<'m>) -> Self {
         let products = multiplications(module).map(|operation| operand_delays(costs, operation));
-        let mut graph = Graph::of(costs, module, products);
+        let mut graph = Graph::of(costs, module, CellOutputs::new(), products);
         for operation in module.operation().body() {
             for value in operation.results() {
                 graph.node(value);

@@ -1,4 +1,4 @@
-// RUN: opt --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @above_one_dsp(
 // CHECK: [[V0:%.+]] = comb.extract %a from 19 : (i20) -> i1

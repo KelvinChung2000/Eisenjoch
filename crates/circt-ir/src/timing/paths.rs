@@ -1,4 +1,5 @@
 use super::arrival::ProductDelays;
+use super::boundary::CellOutputs;
 use super::graph::{Function, Graph, NodeId, Signal};
 use crate::target::{Picoseconds, TargetCosts};
 use crate::view::HwModule;
@@ -43,9 +44,10 @@ impl<'c, 'm> Paths<'c, 'm> {
     pub(crate) fn of(
         costs: &'c dyn TargetCosts,
         module: HwModule<'m>,
+        cell_outputs: CellOutputs<'m>,
         products: impl IntoIterator<Item = ProductDelays>,
     ) -> Self {
-        Self::through(Graph::of(costs, module, products))
+        Self::through(Graph::of(costs, module, cell_outputs, products))
     }
 
     pub(super) fn through(graph: Graph<'c, 'm>) -> Self {

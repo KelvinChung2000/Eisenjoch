@@ -8,7 +8,7 @@ use circt_ir::{
     MemoryReadWrite, MemoryWrite, Module, OpKind, Predicate, ReadUnderWrite, Register, Reset,
     ResetKind, ResidueCause, Type, VerilogSources, WriteUnderWrite, DEFAULT_PIPELINE,
 };
-use common::{circt, xc7a100t};
+use common::{circt, context_in, xc7a100t, XC7};
 use rstest::rstest;
 
 fn design(name: &str, top: &str) -> VerilogSources {
@@ -60,7 +60,7 @@ fn missing_prefix_is_an_error() {
 #[case("ch_intrinsics", "memset")]
 #[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
 fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
-    let context = Context::new(circt(), xc7a100t());
+    let context = context_in(XC7);
     let mut module = context.import_verilog(&design(name, top)).unwrap();
     module.run_passes(DEFAULT_PIPELINE).unwrap();
 

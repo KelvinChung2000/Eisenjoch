@@ -1,4 +1,4 @@
-// RUN: opt --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=allocate-dsps,canonicalize,cse %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @factor_goes_to_the_input_of_a_chain(
 // CHECK: [[V0:%.+]] = comb.mul %a, %b : i9

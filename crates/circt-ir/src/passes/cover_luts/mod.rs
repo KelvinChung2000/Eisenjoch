@@ -10,7 +10,7 @@ use crate::logic::Cover;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::target::{Picoseconds, TargetCosts};
 use crate::technology::Technology;
-use crate::timing::Boundaries;
+use crate::timing::{Boundaries, TimedCells};
 use crate::view::{Design, HwModule, OpKind};
 pub(super) use reader::is_within;
 use reader::{Logic, Reader};
@@ -32,8 +32,12 @@ pub(crate) fn mapped(
     modules: &[HwModule<'_>],
 ) -> Result<Vec<Mapped>, PassFailure> {
     let library = technology.luts();
+    let cells = TimedCells {
+        technology,
+        declarations,
+    };
     let logics = modules.iter().map(|module| {
-        let boundaries = Boundaries::of(costs, technology, declarations, *module);
+        let boundaries = Boundaries::of(costs, cells, *module);
         Logic::read(*module, &boundaries, technology.narrow_arithmetic, library)
     });
     let logics = logics.collect::<Result<Vec<_>, _>>()?;
@@ -89,9 +93,12 @@ impl Pass for CoverLuts {
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let library = self.technology.luts();
-        let declarations = Declarations::of(&design);
+        let cells = TimedCells {
+            technology: &self.technology,
+            declarations: &Declarations::of(&design),
+        };
         for module in design.modules() {
-            let boundaries = Boundaries::of(&*self.costs, &self.technology, &declarations, module);
+            let boundaries = Boundaries::of(&*self.costs, cells, module);
             let logic = Logic::read(
                 module,
                 &boundaries,

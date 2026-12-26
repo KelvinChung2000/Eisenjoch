@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::arrival::{Accumulator, Arrival, Place, ProductDelays, Terms};
+use super::boundary::CellOutputs;
 use crate::accumulation::{held_product, Accumulation};
 use crate::estimate::{bits, Loaded};
 use crate::ffi::{Api, MlirOperation};
@@ -48,6 +49,11 @@ pub(super) enum Function {
     /// Bitwise logic of its inputs.
     Gates,
     Block(Picoseconds),
+    /// The output of a cell, with the delay from each input and the time after the clock.
+    Cell {
+        start: Picoseconds,
+        delays: Vec<Picoseconds>,
+    },
     Product(ProductId),
     /// Has the role of each input.
     Sum {
@@ -89,6 +95,8 @@ pub(super) struct Graph<'c, 'm> {
     pub(super) products: Vec<ProductDelays>,
     /// Whether a path closes on itself. The graph leaves out the word that closes it.
     pub(super) has_cycle: bool,
+    /// Those of the cells whose delays are known.
+    cell_outputs: CellOutputs<'m>,
     ids: HashMap<Value<'m>, NodeId>,
     multiplications: HashMap<Value<'m>, ProductId>,
     ends: HashMap<MlirOperation, Vec<NodeId>>,
@@ -107,9 +115,10 @@ impl<'c, 'm> Graph<'c, 'm> {
     pub(super) fn of(
         costs: &'c dyn TargetCosts,
         module: HwModule<'m>,
+        cell_outputs: CellOutputs<'m>,
         product_delays: impl IntoIterator<Item = ProductDelays>,
     ) -> Self {
-        let mut graph = Self::without_nodes(costs, module, product_delays);
+        let mut graph = Self::without_nodes(costs, module, cell_outputs, product_delays);
         for operation in module.operation().body() {
             graph.add_ends(operation);
         }
@@ -120,6 +129,7 @@ impl<'c, 'm> Graph<'c, 'm> {
     pub(super) fn without_nodes(
         costs: &'c dyn TargetCosts,
         module: HwModule<'m>,
+        cell_outputs: CellOutputs<'m>,
         product_delays: impl IntoIterator<Item = ProductDelays>,
     ) -> Self {
         let mut graph = Self {
@@ -130,6 +140,7 @@ impl<'c, 'm> Graph<'c, 'm> {
             nodes: Vec::new(),
             products: Vec::new(),
             has_cycle: false,
+            cell_outputs,
             ids: HashMap::new(),
             multiplications: HashMap::new(),
             ends: HashMap::new(),
@@ -291,9 +302,16 @@ impl<'c, 'm> Graph<'c, 'm> {
                 }
                 Function::Block(delay)
             }
+            OpKind::Instance { .. } => {
+                let Some(output) = self.cell_outputs.get(&value) else {
+                    return start(Picoseconds(0));
+                };
+                let (inputs, delays) = output.paths.iter().unzip();
+                let start = output.start;
+                return (Function::Cell { start, delays }, inputs);
+            }
             OpKind::Constant(_)
             | OpKind::AggregateConstant(_)
-            | OpKind::Instance { .. }
             | OpKind::Memory(_)
             | OpKind::ConstantClock(_) => return start(Picoseconds(0)),
             OpKind::Mul => Function::Product(self.product(operation)),
@@ -440,6 +458,14 @@ impl<'c, 'm> Graph<'c, 'm> {
             Function::Extract(part) => delays.extract(inputs, part),
             Function::Gates => delays.gates(inputs),
             Function::Block(delay) => delays.block(inputs, *delay),
+            Function::Cell {
+                start,
+                delays: paths,
+            } => {
+                let paths = inputs.zip(paths);
+                let paths = paths.map(|(input, delay)| delays.block([input].into_iter(), *delay));
+                delays.wires(paths.chain([Arrival::of_all_bits(*start)]))
+            }
             Function::Product(product) => {
                 delays.product(inputs, self.products[product.0], in_dsps[product.0])
             }
