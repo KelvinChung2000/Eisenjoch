@@ -58,7 +58,6 @@ pub(super) fn dsp_of(pattern: &Pattern<'_>, design: &Design<'_>) -> Dsp {
         shifts: shifts
             .flat_map(|port| pattern.datapath.offsets(port))
             .collect(),
-        chain_length: description.chain.as_ref().map(|chain| chain.length),
         adder: adder.map(|adder| DspAdder {
             width: adder.width,
             products: adder.products,

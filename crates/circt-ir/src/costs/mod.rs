@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::passes::map_cells::split;
 use crate::target::{
-    AddedLogic, Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, Extent, Multiplier,
-    Picoseconds, Read, Sites, TargetCosts,
+    AddedLogic, Blocks, Choice, Cost, Delay, Delays, Device, Dsp, Extent, Multiplier, Picoseconds,
+    Read, Sites, TargetCosts,
 };
 use crate::technology::Technology;
 use crate::{Circt, Error};
@@ -23,7 +23,7 @@ const SHARED_CHOICES: f64 = 4.0 / 3.0;
 /// designs shows it.
 pub struct TechnologyCosts {
     measured: Arc<Measured>,
-    capacity: Capacity,
+    device: Device,
     /// Those of the technology that the device has.
     dsps: Vec<Dsp>,
     multipliers: Mutex<HashMap<(Extent, Extent, u32), Option<Multiplier>>>,
@@ -78,34 +78,34 @@ impl TechnologyCosts {
     pub fn measure(
         circt: &Circt,
         technology: &Arc<Technology>,
-        capacity: Capacity,
+        device: Device,
     ) -> Result<Self, Error> {
-        let measured = measurement::measured(circt, technology, capacity);
+        let measured = measurement::measured(circt, technology, &device);
         let measured = measured.map_err(|error| Error::Costs(Box::new(error)))?;
-        Ok(Self::new(Arc::new(measured), capacity))
+        Ok(Self::new(Arc::new(measured), device))
     }
 
     /// The same costs on another device.
     #[must_use]
-    pub fn with_capacity(&self, capacity: Capacity) -> Self {
-        Self::new(Arc::clone(&self.measured), capacity)
+    pub fn with_device(&self, device: Device) -> Self {
+        Self::new(Arc::clone(&self.measured), device)
     }
 
-    fn new(measured: Arc<Measured>, capacity: Capacity) -> Self {
+    fn new(measured: Arc<Measured>, device: Device) -> Self {
         let dsps = measured.dsps.iter();
-        let dsps = dsps.filter(|dsp| dsp.footprint.sites(capacity).is_finite());
+        let dsps = dsps.filter(|dsp| dsp.footprint.sites(device.capacity()).is_finite());
         Self {
             dsps: dsps.cloned().collect(),
             measured,
-            capacity,
+            device,
             multipliers: Mutex::default(),
         }
     }
 }
 
 impl TargetCosts for TechnologyCosts {
-    fn capacity(&self) -> Capacity {
-        self.capacity
+    fn device(&self) -> &Device {
+        &self.device
     }
 
     fn adder(&self, width: u32) -> Cost {

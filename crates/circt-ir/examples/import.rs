@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use circt_ir::{Circt, Context, Error, VerilogSources, DEFAULT_PIPELINE, MAPPING_PIPELINE};
 
-const USAGE: &str = "Run `import <circt prefix> <device> --technology=<directory> \
+const USAGE: &str = "Run `import <circt prefix> --chipdb=<file> --technology=<directory> \
     [--word-level | --passes=<pipeline>] [--output=verilog|json] <top> <files...>`. The design \
     is mapped to the cells of the technology, or goes only through the word-level passes with \
     `--word-level`. The JSON netlist takes a design that is mapped to cells.";
@@ -18,7 +18,7 @@ enum Output {
 
 struct Request<'a> {
     prefix: &'a Path,
-    device: &'a str,
+    chipdb: &'a Path,
     technology: &'a Path,
     pipeline: &'a str,
     output: Output,
@@ -27,8 +27,8 @@ struct Request<'a> {
 
 impl<'a> Request<'a> {
     fn read(arguments: &'a [String]) -> Result<Self, String> {
-        let missing = || format!("An argument is missing. {USAGE} {}", device::USAGE);
-        let [prefix, device, rest @ ..] = arguments else {
+        let missing = || format!("An argument is missing. {USAGE}");
+        let [prefix, chipdb, rest @ ..] = arguments else {
             return Err(missing());
         };
         let options = rest
@@ -56,7 +56,7 @@ impl<'a> Request<'a> {
         }
         Ok(Self {
             prefix: Path::new(prefix),
-            device,
+            chipdb: device::chipdb(chipdb)?,
             technology: technology.ok_or_else(missing)?,
             pipeline,
             output,
@@ -69,7 +69,7 @@ impl<'a> Request<'a> {
 
     fn run(&self) -> Result<String, String> {
         let circt = unsafe { Circt::load(self.prefix) }.map_err(|error| error.to_string())?;
-        let context = device::context(&circt, self.technology, self.device)?;
+        let context = device::context(&circt, self.technology, self.chipdb)?;
         self.netlist(&context).map_err(|error| error.to_string())
     }
 

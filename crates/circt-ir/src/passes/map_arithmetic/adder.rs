@@ -8,6 +8,7 @@ use crate::context::Context;
 use crate::passes::match_cells::{Pattern, PrototypeBit, Template, NEXT, PREVIOUS, ZERO};
 use crate::passes::nets::Nets;
 use crate::rewrite::Rewriter;
+use crate::target::Device;
 use crate::wiring::Bit;
 
 /// What a cell adds to its operands.
@@ -84,18 +85,23 @@ pub(super) struct Site<'a, 'd, 'm> {
 
 impl<'t> Adder<'t> {
     /// The cell with the least area for a place, and the widest one of those.
-    pub(super) fn find(context: &'t Context<'t>, patterns: &'t [Pattern<'t>]) -> Option<Self> {
+    pub(super) fn find(
+        context: &'t Context<'t>,
+        patterns: &'t [Pattern<'t>],
+        device: &Device,
+    ) -> Option<Self> {
         let cells =
             patterns.chunk_by(|one, other| std::ptr::eq(one.description, other.description));
-        let adders = cells.filter_map(|patterns| Self::of(context, patterns));
+        let adders = cells.filter_map(|patterns| Self::of(context, patterns, device));
         adders.min_by(|one, other| {
             let areas = one.area_of_place.total_cmp(&other.area_of_place);
             areas.then_with(|| other.width.cmp(&one.width))
         })
     }
 
-    fn of(context: &'t Context<'t>, patterns: &'t [Pattern<'t>]) -> Option<Self> {
-        let length = patterns.first()?.description.chain.as_ref()?.length;
+    fn of(context: &'t Context<'t>, patterns: &'t [Pattern<'t>], device: &Device) -> Option<Self> {
+        let cell = &patterns.first()?.description.name;
+        let length = device.chain_length(cell)?;
         let widths = patterns.iter();
         let widths = widths.map(|pattern| pattern.datapath.width(pattern.start().node) as usize);
         let mut parts = Parts {

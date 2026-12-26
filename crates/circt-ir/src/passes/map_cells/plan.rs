@@ -306,7 +306,8 @@ impl<'a, 'm> Plan<'a, 'm> {
             .into_iter()
             .partition(|summand| length(summand) == 1);
         let long = long.first().copied();
-        let limit = self.costs.dsps()[cell].chain_length.unwrap_or(1);
+        let name = &self.costs.dsps()[cell].cell;
+        let limit = self.costs.device().chain_length(name).unwrap_or(1);
         let free = limit.saturating_sub(long.as_ref().map_or(0, length));
         let mut order: Vec<_> = single.into_iter().take(free * products).collect();
         order.extend(long);

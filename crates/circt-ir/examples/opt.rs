@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use circt_ir::{Circt, Context, Error, PASSES};
 
-const USAGE: &str = "Run `opt <circt prefix> <device> --technology=<directory> \
+const USAGE: &str = "Run `opt <circt prefix> --chipdb=<file> --technology=<directory> \
     --passes=<pipeline> <file.mlir>`, or run `opt --list-passes`.";
 
 fn optimise(context: &Context<'_>, pipeline: &str, text: &str) -> Result<String, Error> {
@@ -20,7 +20,8 @@ fn run(arguments: &[&str]) -> Result<String, String> {
             .iter()
             .map(|pass| format!("{:20} {}\n", pass.name, pass.summary))
             .collect()),
-        [prefix, device, technology, passes, file] => {
+        [prefix, chipdb, technology, passes, file] => {
+            let chipdb = device::chipdb(chipdb)?;
             let technology = technology
                 .strip_prefix("--technology=")
                 .ok_or_else(|| format!("`{technology}` is not a technology. {USAGE}"))?;
@@ -31,13 +32,10 @@ fn run(arguments: &[&str]) -> Result<String, String> {
                 .map_err(|error| format!("cannot read `{file}`: {error}. {USAGE}"))?;
             let circt = unsafe { Circt::load(Path::new(prefix)) };
             let circt = circt.map_err(|error| error.to_string())?;
-            let context = device::context(&circt, Path::new(technology), device)?;
+            let context = device::context(&circt, Path::new(technology), chipdb)?;
             optimise(&context, pipeline, &text).map_err(|error| error.to_string())
         }
-        _ => Err(format!(
-            "The arguments do not match. {USAGE} {}",
-            device::USAGE
-        )),
+        _ => Err(format!("The arguments do not match. {USAGE}")),
     }
 }
 

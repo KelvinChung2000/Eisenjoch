@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use himbaechel_db::chipdb::{BelDataPod, BelId, ChipDb};
 use serde::Deserialize;
 
 use super::TechnologyError;
@@ -14,20 +15,18 @@ pub(super) struct LutSites {
     bels_for_each_site: u64,
 }
 
-/// The BELs that a pass counts on a device, and the devices that the manifest names.
+/// The BELs that the manifest names, which a pass counts on a device.
 #[derive(Debug)]
-pub(crate) struct Devices {
+pub(crate) struct NamedBels {
     lut_sites: Option<LutSites>,
     /// The BEL of each kind of block.
     blocks: Vec<String>,
-    named: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-impl Devices {
+impl NamedBels {
     pub(super) fn new(
         lut_sites: Option<LutSites>,
         blocks: BTreeSet<String>,
-        named: BTreeMap<String, BTreeMap<String, u64>>,
     ) -> Result<Self, TechnologyError> {
         if blocks.len() > Blocks::MAX_KINDS {
             return Err(TechnologyError::BlockKinds(blocks.len()));
@@ -39,58 +38,20 @@ impl Devices {
         {
             return Err(TechnologyError::EmptySite { bel: bel.clone() });
         }
-        let mut counts = named.iter().flat_map(|(device, counts)| {
-            let bels = counts.keys();
-            bels.map(move |bel| (device, bel))
-        });
-        let is_unknown = |bel: &String| {
-            !blocks.contains(bel) && lut_sites.as_ref().is_none_or(|sites| sites.bel != *bel)
-        };
-        if let Some((device, bel)) = counts.find(|(_, bel)| is_unknown(bel)) {
-            return Err(TechnologyError::UnknownBel {
-                device: device.clone(),
-                bel: bel.clone(),
-            });
-        }
-        for (device, counts) in &named {
-            let mut bels = lut_sites.iter().map(|sites| &sites.bel).chain(&blocks);
-            if let Some(bel) = bels.find(|bel| !counts.contains_key(*bel)) {
-                return Err(TechnologyError::UncountedBel {
-                    device: device.clone(),
-                    bel: bel.clone(),
-                });
-            }
-        }
         Ok(Self {
             lut_sites,
             blocks: blocks.into_iter().collect(),
-            named,
         })
     }
 
-    pub(super) fn named(&self, name: &str) -> Result<Capacity, TechnologyError> {
-        let counts = self.named.get(name);
-        let counts = counts.ok_or_else(|| TechnologyError::UnknownDevice {
-            name: name.to_owned(),
-            known: self.named.keys().cloned().collect::<Vec<_>>().join(", "),
-        })?;
-        self.capacity(counts.iter().map(|(bel, count)| (bel.as_str(), *count)))
-    }
-
-    pub(super) fn capacity<'t>(
-        &self,
-        bels: impl IntoIterator<Item = (&'t str, u64)>,
-    ) -> Result<Capacity, TechnologyError> {
+    /// The LUT sites and the blocks of a device.
+    pub(super) fn capacity(&self, database: &ChipDb) -> Result<Capacity, TechnologyError> {
         let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
-        let mut luts = 0;
-        let mut blocks = Blocks::NONE;
-        for (bel, count) in bels {
-            if bel == sites.bel {
-                luts += count;
-            } else if let Some(kind) = self.kind(bel) {
-                blocks = blocks + Blocks::of(kind, count);
-            }
-        }
+        let kinds = self.blocks.iter().enumerate();
+        let blocks = kinds.fold(Blocks::NONE, |blocks, (kind, bel)| {
+            blocks + Blocks::of(BlockKind(kind), count(database, bel, |_| true))
+        });
+        let luts = count(database, &sites.bel, |_| true);
         let capacity = Capacity::new(Sites(luts / sites.bels_for_each_site), blocks);
         capacity.ok_or_else(|| TechnologyError::NoLutBel {
             bel: sites.bel.clone(),
@@ -99,17 +60,24 @@ impl Devices {
 
     /// Blocks with the BEL of a shape.
     pub(crate) fn blocks(&self, bel: &str, count: u64) -> Blocks {
-        let kind = self.kind(bel);
-        Blocks::of(
-            kind.expect("the technology lists the BEL of each shape"),
-            count,
-        )
+        let kind = self.blocks.iter().position(|block| block == bel);
+        let kind = kind.expect("the technology lists the BEL of each shape");
+        Blocks::of(BlockKind(kind), count)
     }
+}
 
-    fn kind(&self, bel: &str) -> Option<BlockKind> {
-        self.blocks
-            .iter()
-            .position(|block| block == bel)
-            .map(BlockKind)
+/// The number of BELs of a type that `fits` accepts. It looks at one tile of each type.
+fn count(database: &ChipDb, bel_type: &str, fits: impl Fn(&BelDataPod) -> bool) -> u64 {
+    let mut tiles = vec![Vec::new(); database.num_tile_types()];
+    for tile in 0..database.num_tiles() {
+        tiles[database.tile_type_index(tile) as usize].push(tile);
     }
+    let counts = tiles.iter().filter_map(|tiles| {
+        let first = *tiles.first()?;
+        let bels = (0..database.tile_type(first).bels.len() as i32).map(|at| BelId::new(first, at));
+        let bels = bels.filter(|bel| database.bel_type(*bel) == bel_type);
+        let fitting = bels.filter(|bel| fits(database.bel_info(*bel)));
+        Some(fitting.count() * tiles.len())
+    });
+    counts.sum::<usize>() as u64
 }

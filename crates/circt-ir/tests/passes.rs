@@ -2,13 +2,13 @@ mod common;
 
 use std::fs;
 use std::io::Write;
-use std::iter::repeat_n;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use circt_ir::{Context, HwModule, Module, OpKind, TechnologyCosts};
-use common::{circt, circt_root, context_in, costs_in, technology_in, xc7a100t, XC7};
+use common::fabric::database;
+use common::{circt, circt_root, context_in, costs_in, seven_series, technology_in, xc7a100t, XC7};
 use rstest::rstest;
 
 /// The technology and the pipeline of the first line of a case.
@@ -113,9 +113,9 @@ fn prove(case: &Path, module: &Module) {
 }
 
 fn device(sites: usize, dsps: usize) -> Arc<TechnologyCosts> {
-    let bels = repeat_n("SLICE_LUTX", 2 * sites).chain(repeat_n("DSP48E1_DSP48E1", dsps));
-    let capacity = technology_in(XC7).capacity(bels).unwrap();
-    Arc::new(costs_in(XC7).with_capacity(capacity))
+    let database = database(&seven_series(sites, dsps));
+    let device = technology_in(XC7).device(&database).unwrap();
+    Arc::new(costs_in(XC7).with_device(device))
 }
 
 fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {

@@ -14,17 +14,12 @@ comparison = { variables = 4, with_constant = 16 }
 bel = "LUT4"
 bels_for_each_site = 1
 
-[devices.test]
-LUT4 = 10000
-MUL16 = 50
-RAM1K16 = 50
-
 [maps.luts]
 files = ["lut_map.v"]
 
 [cells.adder]
 shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 64 }
+chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LUT4", output = "CO", input = "CI" } }
 
 [cells.flip_flop]
 shapes = [{ area = 0 }]

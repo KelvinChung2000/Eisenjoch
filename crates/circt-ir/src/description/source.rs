@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use super::{Complaint, DescriptionError, Entry, ShapeEntry};
 use crate::cell::Cell;
 use crate::target::Footprint;
-use crate::technology::{Devices, MapFile, ModuleHeader};
+use crate::technology::{MapFile, ModuleHeader, NamedBels};
 use crate::TechnologyError;
 
 const DIRECTORY: &str = "cells";
@@ -40,7 +40,7 @@ impl Source {
         directory: &Path,
         name: &str,
         entry: Entry,
-        devices: &Devices,
+        bels: &NamedBels,
     ) -> Result<(Self, MapFile), TechnologyError> {
         let directory = directory.join(DIRECTORY);
         let read = |file| MapFile::read(directory.join(file), BTreeMap::new());
@@ -60,7 +60,7 @@ impl Source {
         };
         let shapes = entry.shapes.iter();
         let source = Self {
-            footprints: shapes.map(|shape| shape.footprint(devices)).collect(),
+            footprints: shapes.map(|shape| shape.footprint(bels)).collect(),
             header: module(&file)?,
             template: module(&map)?,
             file: file.path,

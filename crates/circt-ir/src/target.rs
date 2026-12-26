@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::iter::Sum;
 use std::num::NonZeroU64;
 use std::ops::{Add, Mul};
@@ -224,6 +225,39 @@ impl Cost {
     }
 }
 
+/// A device as a technology sees it. [`Technology::device`](crate::Technology::device)
+/// reads it from a chip database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    capacity: Capacity,
+    /// The number of cells in the longest chain, by the name of the cell.
+    chains: BTreeMap<String, usize>,
+}
+
+impl Device {
+    pub(crate) fn new(capacity: Capacity, chains: BTreeMap<String, usize>) -> Self {
+        Self { capacity, chains }
+    }
+
+    pub fn capacity(&self) -> Capacity {
+        self.capacity
+    }
+
+    /// The number of cells in the longest chain that wires connect, for a cell that has
+    /// one.
+    pub fn chain_length(&self, cell: &str) -> Option<usize> {
+        self.chains.get(cell).copied()
+    }
+
+    /// The same device with the capacity of one LUT site.
+    pub(crate) fn of_one_site(&self) -> Self {
+        Self {
+            capacity: Capacity::new(Sites(1), Blocks::NONE).expect("the device has a site"),
+            ..self.clone()
+        }
+    }
+}
+
 /// What a device has of each resource.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capacity {
@@ -405,8 +439,6 @@ pub struct Dsp {
     pub(crate) widths: Widths,
     /// The shifts to the right on the way from one cell to the next.
     pub(crate) shifts: Vec<u32>,
-    /// The longest chain that wires connect, if there are any.
-    pub(crate) chain_length: Option<usize>,
     pub(crate) adder: Option<DspAdder>,
     pub(crate) delays: DspDelays,
 }
@@ -624,7 +656,11 @@ impl Extent {
 /// What word-level operators cost on a device. A pass asks it before it makes
 /// a rewrite whose gain depends on the device.
 pub trait TargetCosts: Send + Sync {
-    fn capacity(&self) -> Capacity;
+    fn device(&self) -> &Device;
+
+    fn capacity(&self) -> Capacity {
+        self.device().capacity()
+    }
 
     fn adder(&self, width: u32) -> Cost;
 

@@ -1,44 +1,17 @@
 mod common;
 
 use std::fs;
-use std::iter::repeat_n;
 use std::path::Path;
 use std::sync::Arc;
 
-use circt_ir::{
-    Blocks, Capacity, Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts,
-};
-use common::{circt, costs_in, technology_in, FABULOUS, XC7};
+use circt_ir::{Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts};
+use common::fabric::{database, Bels};
+use common::{circt, costs_in, FABULOUS, XC7};
 use rstest::rstest;
 use tempfile::TempDir;
 
 const COMPLETE: &str = "tests/technologies/small-multiplier";
 const NO_MULTIPLIER: &str = "tests/technologies/logic-only";
-
-#[rstest]
-#[case::both(8, 3, Ok((Sites(4), 3)))]
-#[case::no_dsp(8, 0, Ok((Sites(4), 0)))]
-#[case::no_lut(0, 3, Err("The device has no `SLICE_LUTX`"))]
-fn capacity_comes_from_the_bels(
-    #[case] half_luts: usize,
-    #[case] dsps: usize,
-    #[case] expected: Result<(Sites, u64), &str>,
-) {
-    let bels = repeat_n("SLICE_LUTX", half_luts)
-        .chain(repeat_n("DSP48E1_DSP48E1", dsps))
-        .chain(["CARRY4"]);
-    let capacity = technology_in(XC7).capacity(bels);
-    match (capacity, expected) {
-        (Ok(capacity), Ok(expected)) => {
-            assert_eq!((capacity.sites(), capacity.blocks().total()), expected);
-        }
-        (Err(error), Err(expected)) => {
-            let message = error.to_string();
-            assert!(message.contains(expected), "{message}");
-        }
-        (capacity, _) => panic!("{capacity:?} instead of {expected:?}"),
-    }
-}
 
 #[rstest]
 #[case::unsigned(Extent::unsigned(24), Extent::unsigned(17), 41, Some(1))]
@@ -124,10 +97,11 @@ fn a_technology_without_what_the_costs_need_is_an_error(
     #[case] table: &str,
     #[case] expected: &str,
 ) {
-    let capacity = Capacity::new(Sites(1), Blocks::NONE).unwrap();
+    let bels = Bels::new("LOGIC_CELL", 128).linked("COUT", "CIN", 128);
     let directory = copy_without(table);
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
-    let costs = TechnologyCosts::measure(circt(), &technology, capacity);
+    let device = technology.device(&database(&[bels])).unwrap();
+    let costs = TechnologyCosts::measure(circt(), &technology, device);
     let error = costs.err().unwrap().to_string();
     assert!(error.contains(expected), "{error}");
 }

@@ -10,8 +10,8 @@ use crate::passes::cover_luts::{mapped, Mapped};
 use crate::passes::map_cells::{laws_of_dsps, split};
 use crate::passes::{SAMPLE_CELLS, SAMPLE_LOGIC, SAMPLE_MEMORIES, SAMPLE_MEMORIES_IN_REGISTERS};
 use crate::target::{
-    AddedLogic, Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, DspAdder, DspDelays, Extent,
-    LutLibrary, Multiplier, Picoseconds, Read, Sites, TargetCosts,
+    AddedLogic, Choice, Cost, Delay, Delays, Device, Dsp, DspAdder, DspDelays, Extent, LutLibrary,
+    Multiplier, Picoseconds, Read, Sites, TargetCosts,
 };
 use crate::technology::Technology;
 use crate::threads;
@@ -29,12 +29,13 @@ const DEPTHS_IN_REGISTERS: [u64; 1] = [16];
 
 /// The laws of the cells that multiply, while nothing is measured yet.
 struct Unmeasured {
+    device: Device,
     dsps: Vec<Dsp>,
 }
 
 impl TargetCosts for Unmeasured {
-    fn capacity(&self) -> Capacity {
-        Capacity::new(Sites(1), Blocks::NONE).expect("the device has a site")
+    fn device(&self) -> &Device {
+        &self.device
     }
 
     fn adder(&self, _: u32) -> Cost {
@@ -128,16 +129,25 @@ struct Batch {
 pub(super) fn measured(
     circt: &Circt,
     technology: &Arc<Technology>,
-    capacity: Capacity,
+    device: &Device,
 ) -> Result<Measured, Error> {
+    let unmeasured = |dsps| {
+        Arc::new(Unmeasured {
+            device: device.of_one_site(),
+            dsps,
+        })
+    };
     thread::scope(|scope| {
         let start = |batch: Batch| scope.spawn(move || measure(circt, technology, &batch));
-        let operators = start(operators());
-        let dsps = laws(circt, technology)?;
-        let products: Vec<_> = dsps.iter().map(Batch::of).map(start).collect();
+        let operators = start(operators(unmeasured(Vec::new())));
+        let dsps = laws(circt, technology, unmeasured(Vec::new()))?;
+        let products: Vec<_> = dsps
+            .iter()
+            .map(|dsp| start(Batch::of(dsp, unmeasured(vec![dsp.clone()]))))
+            .collect();
         let measured = Measured::of(&threads::join(operators)?, technology.luts());
         let measured = Arc::new(measured);
-        let costs = TechnologyCosts::new(Arc::clone(&measured), capacity);
+        let costs = TechnologyCosts::new(Arc::clone(&measured), device.clone());
         let found = measure(
             circt,
             technology,
@@ -158,19 +168,20 @@ pub(super) fn measured(
 
 impl Batch {
     /// The samples with the products of one kind of cell.
-    fn of(dsp: &Dsp) -> Self {
+    fn of(dsp: &Dsp, costs: Arc<Unmeasured>) -> Self {
         Self {
-            costs: Arc::new(Unmeasured {
-                dsps: vec![dsp.clone()],
-            }),
+            costs,
             samples: Factors::of(dsp).samples(dsp),
             pipelines: vec![SAMPLE_CELLS],
         }
     }
 }
 
-fn laws(circt: &Circt, technology: &Arc<Technology>) -> Result<Vec<Dsp>, Error> {
-    let costs = Arc::new(Unmeasured { dsps: Vec::new() });
+fn laws(
+    circt: &Circt,
+    technology: &Arc<Technology>,
+    costs: Arc<Unmeasured>,
+) -> Result<Vec<Dsp>, Error> {
     let context = Context::new(circt, costs.clone());
     let module = context.parse("hw.module @empty() { hw.output }")?;
     let module = module.hw_modules().next().expect("the text has a module");
@@ -178,7 +189,7 @@ fn laws(circt: &Circt, technology: &Arc<Technology>) -> Result<Vec<Dsp>, Error> 
     Ok(laws_of_dsps(technology, &costs, module)?)
 }
 
-fn operators() -> Batch {
+fn operators(costs: Arc<Unmeasured>) -> Batch {
     let sums = SUM_WIDTHS.map(|width| {
         [
             Sample::Adder(width),
@@ -203,7 +214,7 @@ fn operators() -> Batch {
         Sample::Register,
     ]);
     Batch {
-        costs: Arc::new(Unmeasured { dsps: Vec::new() }),
+        costs,
         samples,
         pipelines: vec![SAMPLE_CELLS],
     }

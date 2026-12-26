@@ -14,13 +14,9 @@ comparison = { variables = 8, with_constant = 64 }
 bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
-[devices.test]
-LOGIC_CELL = 10000
-MULTIPLIER = 100
-
 [cells.adder]
 shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
+chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LOGIC_CELL", output = "COUT", input = "CIN" } }
 
 [cells.flip_flop]
 shapes = [{ area = 1 }]

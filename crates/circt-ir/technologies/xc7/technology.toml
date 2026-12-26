@@ -12,11 +12,6 @@ luts = [
 bel = "SLICE_LUTX"
 bels_for_each_site = 2
 
-[devices.xc7a100t]
-SLICE_LUTX = 126800
-DSP48E1_DSP48E1 = 240
-RAMB18E1_RAMB18E1 = 270
-
 [narrow_arithmetic]
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
@@ -81,7 +76,7 @@ shapes = [
   { area = 0, parameters = { WIDTH = 3 } },
   { area = 0, parameters = { WIDTH = 4 } },
 ]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 50 }
+chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "CARRY4", output = "CO3", input = "CIN" } }
 
 [cells.flip_flop]
 shapes = [{ area = 0.5 }]
@@ -92,7 +87,7 @@ shapes = [{ area = 0.5 }]
 [cells.mul_add]
 shapes = [{ area = 0, bel = "DSP48E1_DSP48E1" }]
 minimum = { operand = 2, result = 9 }
-chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
+chain = { output = "CASCADE_OUT", input = "CASCADE_IN", link = { bel = "DSP48E1_DSP48E1", output = "PCOUT0", input = "PCIN0" } }
 
 [cells.shift_register]
 shapes = [

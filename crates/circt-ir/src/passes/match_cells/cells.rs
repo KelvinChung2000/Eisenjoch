@@ -13,6 +13,7 @@ use crate::description::{InputPort, PortBit, PortId, Role};
 use crate::operation::Value;
 use crate::polarity::Polarity;
 use crate::rewrite::Rewriter;
+use crate::target::Device;
 use crate::view::{Constant, HwModule};
 use crate::wiring::Bit;
 
@@ -23,8 +24,9 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
         module: HwModule<'m>,
         rewriter: &mut Rewriter<'m>,
         declarations: &mut Declarations<'m>,
+        device: &Device,
     ) {
-        let drafts = self.complete_all();
+        let drafts = self.complete_all(device);
         let mut nets = Nets::default();
         let mut made: Vec<Option<Vec<Value<'m>>>> = vec![None; drafts.len()];
         for index in 0..drafts.len() {
@@ -73,13 +75,12 @@ impl<'d, 'm> Matcher<'_, 'd, 'm> {
         }
     }
 
-    fn complete_all(&self) -> Vec<Draft<'d, 'm>> {
+    fn complete_all(&self, device: &Device) -> Vec<Draft<'d, 'm>> {
         let sent = self.sites.iter().map(|site| {
             let pattern = &self.patterns[site.pattern.0];
-            let chain = pattern.description.chain.as_ref();
             Sent {
                 pattern: site.pattern,
-                length: chain.map_or(1, |chain| chain.length),
+                length: device.chain_length(&pattern.description.name).unwrap_or(1),
                 shown: match pattern.chain_output() {
                     Some(output) => self.output(site, output),
                     None => Shown::new(),

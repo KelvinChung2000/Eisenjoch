@@ -114,6 +114,8 @@ pub(crate) enum PassFailure {
     NoMultiplier { module: String },
     #[error("The costs are those of a technology with the cell `{cell}`, which the technology of the context does not describe. Give the context the costs of its technology.")]
     ForeignCosts { cell: String },
+    #[error("The device of the costs has no chain of `{cell}`, a cell of the technology of the context. Give the context the costs of its technology.")]
+    ForeignTechnology { cell: String },
     #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell with a `chain` that adds. Add one to `[cells]` in its manifest, or raise `[narrow_arithmetic]`.")]
     NoAdder { module: String },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]

@@ -298,7 +298,10 @@ fn chains_of(id: DspId, costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32)
     else {
         return in_cells.into_iter().map(|tile| vec![tile]).collect();
     };
-    let limit = cell.chain_length.unwrap_or(usize::MAX);
+    let limit = costs
+        .device()
+        .chain_length(&cell.cell)
+        .unwrap_or(usize::MAX);
     let unbroken = |order: &[usize]| unbroken(adder_width, limit, tiles, order);
     let rows = in_cells.chunk_by(|left, right| tiles[*left].row == tiles[*right].row);
     let rows = rows.flat_map(unbroken).collect();
@@ -386,7 +389,6 @@ mod tests {
             minimum: MINIMUM,
             widths: Widths(signs.map(|left| signs.map(|right| widest([left, right])))),
             shifts: vec![0, 17],
-            chain_length: Some(20),
             adder: None,
             delays: DspDelays::default(),
         }

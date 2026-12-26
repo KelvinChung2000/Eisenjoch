@@ -131,13 +131,18 @@ fn a_faulty_map_of_a_cell_is_an_error(
 #[case::negative_area("shapes = [{ area = -1 }]", "gives a shape the area -1")]
 #[case::output(
     "shapes = [{ area = 1 }]
-     chain = { output = \"Z\", input = \"A\", length = 2 }",
+     chain = { output = \"Z\", input = \"A\", link = { bel = \"B\", output = \"O\", input = \"I\" } }",
     "The chain names `Z`"
 )]
 #[case::input(
     "shapes = [{ area = 1 }]
-     chain = { output = \"Y\", input = \"HOLD\", length = 2 }",
+     chain = { output = \"Y\", input = \"HOLD\", link = { bel = \"B\", output = \"O\", input = \"I\" } }",
     "The chain names `HOLD`"
+)]
+#[case::no_link(
+    "shapes = [{ area = 1 }]
+     chain = { output = \"Y\", input = \"A\" }",
+    "missing field `link`"
 )]
 #[case::unknown("speed = 1", "unknown field `speed`")]
 fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &str) {

@@ -14,15 +14,9 @@ comparison = { variables = 8, with_constant = 64 }
 bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
-[devices.test]
-LOGIC_CELL = 10000
-MULTIPLIER_9 = 200
-MULTIPLIER_18 = 111
-MULTIPLIER_27 = 50
-
 [cells.adder]
 shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
+chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LOGIC_CELL", output = "COUT", input = "CIN" } }
 
 [cells.flip_flop]
 shapes = [{ area = 1 }]
@@ -37,7 +31,7 @@ minimum = { operand = 3, result = 6 }
 [cells.mul_add_27x18]
 shapes = [{ area = 0, bel = "MULTIPLIER_27" }]
 minimum = { operand = 3, result = 6 }
-chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 8 }
+chain = { output = "CASCADE_OUT", input = "CASCADE_IN", link = { bel = "MULTIPLIER_27", output = "PCOUT", input = "PCIN" } }
 
 [timing]
 net = 0

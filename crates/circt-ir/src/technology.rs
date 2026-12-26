@@ -1,4 +1,5 @@
 mod device;
+mod link;
 mod map_file;
 pub(crate) mod template;
 mod timing;
@@ -6,14 +7,16 @@ mod timing;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use himbaechel_db::chipdb::ChipDb;
 use serde::Deserialize;
 
-pub(crate) use device::Devices;
+pub(crate) use device::NamedBels;
+pub(crate) use link::Link;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
 use crate::description::{Cells, DescriptionError, Entry};
-use crate::target::{Capacity, LutLibrary, NarrowArithmetic};
+use crate::target::{Device, LutLibrary, NarrowArithmetic};
 use device::LutSites;
 use template::Template;
 use timing::Timing;
@@ -58,12 +61,21 @@ pub enum TechnologyError {
         "The manifest puts no `{bel}` BEL into a LUT site. Set `bels_for_each_site` to at least 1."
     )]
     EmptySite { bel: String },
-    #[error("The manifest has no device `{name}`. Use one of these: {known}.")]
-    UnknownDevice { name: String, known: String },
-    #[error("Device `{device}` has a number for BEL `{bel}`, which neither `[lut_sites]` nor a shape names. Remove it.")]
-    UnknownBel { device: String, bel: String },
-    #[error("Device `{device}` has no number for BEL `{bel}`, which `[lut_sites]` or a shape names. Add it, and write 0 if the device has none.")]
-    UncountedBel { device: String, bel: String },
+    #[error("The device has no `{bel}` BEL, which the chain of `{cell}` names. Pass a device of the technology, or correct `link.bel` of the chain.")]
+    NoChainBel { cell: String, bel: String },
+    #[error("No `{bel}` BEL of the device has the pin `{pin}`, which the chain of `{cell}` names. Correct `link` of the chain.")]
+    NoChainPin {
+        cell: String,
+        bel: String,
+        pin: String,
+    },
+    #[error("No dedicated wires of the device lead from pin `{output}` of one `{bel}` BEL to pin `{input}` of another, as the chain of `{cell}` says. Correct `link` of the chain, or remove the chain.")]
+    NoChainLink {
+        cell: String,
+        bel: String,
+        output: String,
+        input: String,
+    },
     #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Blocks::MAX_KINDS)]
     BlockKinds(usize),
     #[error(transparent)]
@@ -86,9 +98,6 @@ struct Manifest {
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
     lut_sites: Option<LutSites>,
-    /// The number of BELs of each device.
-    #[serde(default)]
-    devices: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 #[derive(Deserialize)]
@@ -134,7 +143,7 @@ pub struct Technology {
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
-    devices: Devices,
+    bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
 }
@@ -168,8 +177,8 @@ impl Technology {
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
         let shapes = manifest.cells.values().flat_map(|entry| &entry.shapes);
         let blocks = shapes.filter_map(|shape| shape.bel.clone()).collect();
-        let devices = Devices::new(manifest.lut_sites, blocks, manifest.devices)?;
-        let (cells, files) = Cells::find(directory, manifest.cells, &devices)?;
+        let bels = NamedBels::new(manifest.lut_sites, blocks)?;
+        let (cells, files) = Cells::find(directory, manifest.cells, &bels)?;
         let templates = Template::all(&files)?;
         maps.insert("cells".into(), TechnologyMap { files, templates });
         Ok(Self {
@@ -177,7 +186,7 @@ impl Technology {
             maps,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
-            devices,
+            bels,
             narrow_arithmetic: manifest.narrow_arithmetic,
             timing: manifest.timing.of_cells(&black_boxes)?,
             luts: manifest.luts,
@@ -189,18 +198,14 @@ impl Technology {
         &self.luts
     }
 
-    /// What the device `name` of the manifest has.
-    pub fn device(&self, name: &str) -> Result<Capacity, TechnologyError> {
-        self.devices.named(name)
-    }
-
-    /// What a device with BELs of these types has.
-    pub fn capacity<'t>(
-        &self,
-        bel_types: impl IntoIterator<Item = &'t str>,
-    ) -> Result<Capacity, TechnologyError> {
-        let bels = bel_types.into_iter().map(|bel_type| (bel_type, 1));
-        self.devices.capacity(bels)
+    /// What a chip database says about the cells of the technology.
+    pub fn device(&self, database: &ChipDb) -> Result<Device, TechnologyError> {
+        let chains = self.cells.links().map(|(cell, link)| {
+            let length = link.longest_chain(cell, database)?;
+            Ok((cell.to_owned(), length))
+        });
+        let chains = chains.collect::<Result<_, TechnologyError>>()?;
+        Ok(Device::new(self.bels.capacity(database)?, chains))
     }
 
     /// The delays of a cell. Every path starts and ends at a cell without them.

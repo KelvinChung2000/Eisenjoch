@@ -19,6 +19,7 @@ use crate::cell::Declarations;
 use crate::context::Context;
 use crate::demanded_bits::DemandedBits;
 use crate::description::operator::Operator;
+use crate::description::Description;
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
@@ -59,9 +60,18 @@ impl Pass for MapArithmetic {
         let descriptions = descriptions.map_err(crate::Error::from)?;
         let mut patterns = Pattern::all(descriptions);
         patterns.retain(|pattern| pattern.operator() == Some(Operator::Add));
+        let device = self.costs.device();
+        let is_foreign =
+            |cell: &&Description| cell.chain.is_some() && device.chain_length(&cell.name).is_none();
+        let mut cells = patterns.iter().map(|pattern| pattern.description);
+        if let Some(cell) = cells.find(is_foreign) {
+            return Err(PassFailure::ForeignTechnology {
+                cell: cell.name.clone(),
+            });
+        }
         let circt = Circt { api };
         let context = Context::new(&circt, Arc::clone(&self.costs));
-        let mut adder = Adder::find(&context, &patterns);
+        let mut adder = Adder::find(&context, &patterns, device);
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {

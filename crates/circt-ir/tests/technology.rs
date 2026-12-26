@@ -93,16 +93,7 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "",
     "missing field `source`"
 )]
-#[case::unknown_bel(
-    "lut_sites = { bel = \"LC\", bels_for_each_site = 1 }\ndevices.a = { LC = 1, DSP = 1 }",
-    "",
-    "Device `a` has a number for BEL `DSP`"
-)]
-#[case::uncounted_bel(
-    "lut_sites = { bel = \"LC\", bels_for_each_site = 1 }\ndevices.a = {}",
-    "",
-    "Device `a` has no number for BEL `LC`"
-)]
+#[case::devices("devices.a = { LC = 1 }", "", "unknown field `devices`")]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
     let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");

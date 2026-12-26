@@ -134,5 +134,5 @@ fn map_module<'m>(
             "a cell computes every product that fits its ports"
         );
     }
-    matcher.build(module, rewriter, declarations);
+    matcher.build(module, rewriter, declarations, costs.device());
 }

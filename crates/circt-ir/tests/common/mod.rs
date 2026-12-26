@@ -1,12 +1,14 @@
 #![allow(dead_code)]
 
+pub mod fabric;
+
 use std::collections::HashMap;
 use std::fs;
-use std::iter::repeat_n;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use circt_ir::{Capacity, Circt, Context, TargetCosts, Technology, TechnologyCosts};
+use circt_ir::{Circt, Context, Device, TargetCosts, Technology, TechnologyCosts};
+use fabric::{database, Bels};
 
 pub const XC7: &str = "technologies/xc7";
 pub const FABULOUS: &str = "technologies/fabulous";
@@ -67,24 +69,46 @@ pub fn error_of_cell(manifest: &str, cell: &str, map: &str, source: &str, pass: 
     }
 }
 
+/// A 7-series device with chains of a fixed length.
+pub fn seven_series(sites: usize, dsps: usize) -> [Bels; 4] {
+    [
+        Bels::new("SLICE_LUTX", 2 * sites),
+        Bels::new("CARRY4", 100).linked("CO3", "CIN", 50),
+        Bels::new("DSP48E1_DSP48E1", dsps).linked("PCOUT0", "PCIN0", 20),
+        Bels::new("RAMB18E1_RAMB18E1", 270),
+    ]
+}
+
 /// The device of the tests with the cells of a technology.
-fn device(directory: &str, technology: &Technology) -> Capacity {
-    let capacity = match directory {
-        XC7 => technology.device("xc7a100t"),
-        FABULOUS => {
-            let bels = [
-                ("FABULOUS_LC", 10_000),
-                ("MULADD", 100),
-                ("RegFile_32x4", 200),
-            ];
-            technology.capacity(
-                bels.into_iter()
-                    .flat_map(|(bel, count)| repeat_n(bel, count)),
-            )
-        }
-        _ => technology.device("test"),
+fn device(directory: &str, technology: &Technology) -> Device {
+    let logic_cells = Bels::new("LOGIC_CELL", 10_000).linked("COUT", "CIN", 128);
+    let bels = match directory {
+        XC7 => seven_series(63_400, 240).to_vec(),
+        FABULOUS => vec![
+            Bels::new("FABULOUS_LC", 10_000).linked("Co", "Ci", 112),
+            Bels::new("MULADD", 100),
+            Bels::new("RegFile_32x4", 200),
+        ],
+        "tests/technologies/logic-only" => vec![
+            Bels::new("LOGIC_CELL", 10_000),
+            Bels::new("CARRY4", 100).linked("CO3", "CIN", 50),
+        ],
+        "tests/technologies/one-of-each" => vec![
+            Bels::new("LUT4", 10_000).linked("CO", "CI", 64),
+            Bels::new("MUL16", 50),
+            Bels::new("RAM1K16", 50),
+        ],
+        "tests/technologies/several-multipliers" => vec![
+            logic_cells,
+            Bels::new("MULTIPLIER_9", 200),
+            Bels::new("MULTIPLIER_18", 111),
+            Bels::new("MULTIPLIER_27", 50).linked("PCOUT", "PCIN", 8),
+        ],
+        "tests/technologies/small-multiplier" => vec![logic_cells, Bels::new("MULTIPLIER", 100)],
+        "tests/technologies/two-products" => vec![logic_cells, Bels::new("TWO_PRODUCTS", 100)],
+        _ => panic!("`{directory}` has no device. Add one here."),
     };
-    capacity.unwrap()
+    technology.device(&database(&bels)).unwrap()
 }
 
 /// What operators cost with the technology in a directory of this crate.
@@ -96,8 +120,8 @@ pub fn costs_in(directory: &str) -> Arc<TechnologyCosts> {
     let known = known.get_or_insert_default();
     let costs = known.entry(directory.to_owned()).or_insert_with(|| {
         let technology = technology_in(directory);
-        let capacity = device(directory, &technology);
-        Arc::new(TechnologyCosts::measure(circt(), &technology, capacity).unwrap())
+        let device = device(directory, &technology);
+        Arc::new(TechnologyCosts::measure(circt(), &technology, device).unwrap())
     });
     Arc::clone(costs)
 }

@@ -91,13 +91,14 @@ becomes one register per word. A latch becomes an instance of
 `eisenjoch_latch<width>`, and the exported Verilog defines that module.
 
 The example maps a design to a technology and prints the Verilog that CIRCT exports.
+`--chipdb` takes the Himbächel `.bin` file of the device.
 With `--word-level` it runs only the passes before the mapping. The
 ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
 prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
 
 ```sh
 cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
-  --device=xc7a100t --technology=crates/circt-ir/technologies/xc7 --word-level \
+  --chipdb=chipdb-xc7a100t.bin --technology=crates/circt-ir/technologies/xc7 --word-level \
   diffeq_paj_convert benchmark/verilog/diffeq1.v
 Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
 ```
@@ -105,11 +106,10 @@ Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
 `opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline
 takes the passes that `opt --list-passes` prints and those of CIRCT. Some passes
 choose by the costs of the technology and the resources of the device.
-`--chipdb=<file>` counts the resources in a chip database.
 
 ```sh
 cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
-  --device=xc7a100t --technology=crates/circt-ir/technologies/xc7 \
+  --chipdb=chipdb-xc7a100t.bin --technology=crates/circt-ir/technologies/xc7 \
   --passes=canonicalize,arith-combine design.mlir
 ```
 
@@ -129,13 +129,16 @@ LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
    become logic. A design with a memory needs a memory cell.
 3. Give `timing` for every cell that the map files instantiate. A placeholder is allowed
    when its `source` says so.
-4. List devices under `devices`, or read each device from a chip database.
+4. Take the BEL and pin names in the manifest from the chip databases of the devices.
 
 The passes need to know what a sum, a selection, a product, a memory or the logic around
 a memory cell costs. No entry states that. Each run maps small operators to the cells of
 the technology and measures their area and delay. A cell in them that has no entry in
-`timing` is an error. The device adds only the number of its LUT sites and of the BELs
-that the shapes name.
+`timing` is an error.
+
+The manifest says nothing about a device. `Technology::device` reads the number of LUT
+sites, the number of each BEL that a shape names and the longest chain of each cell from a
+chip database.
 
 The manifest has these entries:
 
@@ -145,7 +148,6 @@ The manifest has these entries:
 | `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `lut_sites` | The `bel` that holds a LUT in the chip database and the number of `bels_for_each_site`, which is 2 where the two halves of a fracturable LUT are BELs of their own. |
-| `devices.<name>` | Optional. The number of each BEL that `lut_sites` or a shape names, for `--device=<name>`. |
 | `timing` | The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. In the name of a port, `*` stands for any text and `?` for one character. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. The map `luts` is required. It holds the module `$lut` with the parameters `WIDTH` and `LUT`, the truth table, the input `A[WIDTH-1:0]` and the output `Y`. |
 | `cells.<name>` | A cell that `cells/<name>.v` describes, see [Describe a cell](#describe-a-cell). |
@@ -154,7 +156,7 @@ The manifest has these entries:
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
 ```sh
-cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
+cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --chipdb=chipdb-xc7a100t.bin \
   --technology=crates/circt-ir/technologies/xc7 --output=json \
   sha1 benchmark/verilog/sha.v > sha.json
 ```
@@ -214,7 +216,8 @@ The entry has these keys:
 | `shapes.bels` | Optional. The number of these BELs, 1 by default. |
 | `shapes.parameters` | Optional. The values of the parameters that change a width or a depth. |
 | `minimum` | The widths of an `operand` and a `result` that are worth a cell that multiplies. |
-| `chain` | Optional. The `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. |
+| `chain` | Optional. The `output` and the `input` that wires connect between neighbours, and the `link` between their BELs. |
+| `chain.link` | The `bel` that holds one cell, and its `output` and `input` pins in the chip database. The longest chain that the PIPs and nodes between these pins make limits the chains of the cell. |
 
 A block costs its share of the LUT sites of the device. With 63400 sites and 270 block
 RAMs, one of them costs as much as 235 sites.
@@ -226,6 +229,10 @@ minimum = { operand = 3, result = 6 }
 
 [cells.ram_256x16]
 shapes = [{ area = 0, bel = "BLOCK_RAM" }]
+
+[cells.adder]
+shapes = [{ area = 0 }]
+chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "CARRY4", output = "CO3", input = "CIN" } }
 ```
 
 The two headers decide what each port and parameter is:

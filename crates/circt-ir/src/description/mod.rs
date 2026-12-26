@@ -28,7 +28,7 @@ pub(crate) use options::{CellOption, Domains, Relation};
 use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
 use crate::target::{Blocks, Footprint, TargetCosts};
-use crate::technology::{Devices, MapFile};
+use crate::technology::{Link, MapFile, NamedBels};
 use crate::view::{HwModule, OpKind};
 use crate::{threads, TechnologyError};
 use datapaths::ZEROS;
@@ -67,8 +67,8 @@ fn one() -> u64 {
 }
 
 impl ShapeEntry {
-    fn footprint(&self, devices: &Devices) -> Footprint {
-        let blocks = self.bel.iter().map(|bel| devices.blocks(bel, self.bels));
+    fn footprint(&self, named: &NamedBels) -> Footprint {
+        let blocks = self.bel.iter().map(|bel| named.blocks(bel, self.bels));
         Footprint {
             area: self.area,
             blocks: blocks.fold(Blocks::NONE, Blocks::add),
@@ -96,14 +96,14 @@ pub(crate) struct Minimum {
     pub(crate) result: u32,
 }
 
-/// The wires from the output of a cell to the input of its neighbour.
+/// The ports of a cell that dedicated wires connect to its neighbours.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Chain {
     pub(crate) output: String,
     pub(crate) input: String,
-    /// The number of cells in the longest chain.
-    pub(crate) length: usize,
+    /// The pins of the BEL that these ports become.
+    link: Link,
 }
 
 /// The generic cells of a technology, which Verilog describes. A pass reads those that it
@@ -153,10 +153,10 @@ impl Cells {
     pub(crate) fn find(
         directory: &Path,
         entries: BTreeMap<String, Entry>,
-        devices: &Devices,
+        bels: &NamedBels,
     ) -> Result<(Self, Vec<MapFile>), TechnologyError> {
         let sources = entries.into_iter();
-        let sources = sources.map(|(name, entry)| Source::find(directory, &name, entry, devices));
+        let sources = sources.map(|(name, entry)| Source::find(directory, &name, entry, bels));
         let sources = sources.collect::<Result<Vec<_>, _>>()?;
         let (sources, maps) = sources.into_iter().unzip();
         let cells = Self {
@@ -164,6 +164,14 @@ impl Cells {
             ..Self::default()
         };
         Ok((cells, maps))
+    }
+
+    /// The names of the cells with a chain, and the BEL pins that make it.
+    pub(crate) fn links(&self) -> impl Iterator<Item = (&str, &Link)> {
+        self.sources.iter().filter_map(|source| {
+            let chain = source.entry.chain.as_ref()?;
+            Some((source.name.as_str(), &chain.link))
+        })
     }
 
     /// What `cell` takes of a device, if it is one of these.

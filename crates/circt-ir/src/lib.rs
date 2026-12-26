@@ -44,9 +44,9 @@ pub use passes::{DEFAULT_PIPELINE, MAPPING_PIPELINE, PASSES};
 pub use residue::{Residue, ResidueCause, Residues};
 pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{
-    AddedLogic, BlockKind, Blocks, Capacity, Choice, Cost, Delay, Delays, Dsp, DspDelays, DspId,
-    Extent, LutCost, LutLibrary, LutLibraryError, Multiplier, NarrowArithmetic, OperandLimit,
-    Picoseconds, Read, Resources, Sites, TargetCosts,
+    AddedLogic, BlockKind, Blocks, Capacity, Choice, Cost, Delay, Delays, Device, Dsp, DspDelays,
+    DspId, Extent, LutCost, LutLibrary, LutLibraryError, Multiplier, NarrowArithmetic,
+    OperandLimit, Picoseconds, Read, Resources, Sites, TargetCosts,
 };
 pub use technology::{Technology, TechnologyError};
 pub use view::{
