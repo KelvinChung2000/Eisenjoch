@@ -3,7 +3,7 @@ use crate::description::{
     nodes_of, Consumer, Datapath, Description, Node, NodeId, PathBit, PathWord, PortId,
     RegisterNode,
 };
-use crate::target::Footprint;
+use crate::target::{Device, Footprint};
 
 /// What a match prefers for a word that several parts of a cell can give. Constants
 /// and the neighbour in the chain cost no routing, and a register saves logic. A part
@@ -53,10 +53,11 @@ pub(in crate::passes) struct Way<'d> {
 }
 
 impl<'d> Pattern<'d> {
-    /// The patterns of all shapes of the cells.
-    pub(in crate::passes) fn all(descriptions: &'d [Description]) -> Vec<Self> {
+    /// The patterns of the shapes that a device has.
+    pub(in crate::passes) fn all(descriptions: &'d [Description], device: &Device) -> Vec<Self> {
         let patterns = descriptions.iter().flat_map(|description| {
             let shapes = 0..description.shapes.len();
+            let shapes = shapes.filter(|shape| device.offers(&description.name, *shape));
             shapes.map(|shape| Self::new(description, shape))
         });
         patterns.collect()

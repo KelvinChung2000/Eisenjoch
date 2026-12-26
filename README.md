@@ -140,6 +140,13 @@ The manifest says nothing about a device. `Technology::device` reads these numbe
 chip database: the LUT sites, the part of them that can hold a memory, each BEL that a
 shape names and the longest chain of each cell.
 
+The mapping does not use a cell or a shape whose BEL the device lacks. Without the cells
+that multiply, products become logic. Memories go to the other memory cells or to
+registers. A sum that is too wide for LUTs needs the cell that adds, so a device without it
+is an error. The database cannot tell an absent BEL from a wrong name in the manifest, so
+each run of a pipeline gives a warning for each cell that names a BEL which the device
+lacks.
+
 The manifest has these entries:
 
 | Entry | Content |
@@ -218,7 +225,7 @@ The entry has these keys:
 | `shapes.parameters` | Optional. The values of the parameters that change a width or a depth. |
 | `minimum` | The widths of an `operand` and a `result` that are worth a cell that multiplies. |
 | `chain` | Optional. The `output` and the `input` that wires connect between neighbours, and the `link` between their BELs. |
-| `chain.link` | The `bel` that holds one cell, and its `output` and `input` pins in the chip database. The longest chain that the PIPs and nodes between these pins make limits the chains of the cell. |
+| `chain.link` | The `bel` that holds one cell, and its `output` and `input` pins in the chip database. The longest chain that the PIPs and nodes between these pins make limits the chains of the cell. All shapes need the `bel`. |
 
 A block costs its share of the LUT sites of the device. With 63400 sites and 270 block
 RAMs, one of them costs as much as 235 sites.

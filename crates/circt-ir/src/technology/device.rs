@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use himbaechel_db::chipdb::{BelDataPod, BelId, ChipDb};
 use serde::Deserialize;
@@ -98,6 +98,18 @@ impl NamedBels {
         let kind = kind.expect("the technology lists the BEL of each shape");
         Blocks::of(BlockKind(kind), count)
     }
+}
+
+/// The types of the BELs in the tiles of a device.
+pub(super) fn bel_types(database: &ChipDb) -> HashSet<&str> {
+    let tiles = 0..database.num_tiles();
+    let types = tiles.map(|tile| (database.tile_type_index(tile), tile));
+    let one_of_each: HashMap<_, _> = types.collect();
+    let bels = one_of_each.into_values().flat_map(|tile| {
+        let bels = 0..database.tile_type(tile).bels.len() as i32;
+        bels.map(move |at| database.bel_type(BelId::new(tile, at)))
+    });
+    bels.collect()
 }
 
 /// The number of BELs of a type that `fits` accepts. It looks at one tile of each type.

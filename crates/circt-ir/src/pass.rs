@@ -118,9 +118,15 @@ pub(crate) enum PassFailure {
     ForeignTechnology { cell: String },
     #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell with a `chain` that adds. Add one to `[cells]` in its manifest, or raise `[narrow_arithmetic]`.")]
     NoAdder { module: String },
+    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the device has no {bels} BEL for `{cell}`, the cell that adds. Pass another device, correct the `bel` in the manifest, or raise `[narrow_arithmetic]`.")]
+    NoAdderBel {
+        module: String,
+        cell: String,
+        bels: String,
+    },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
     MemoryLatency { memory: String },
-    #[error("No memory cell of the technology fits `{memory}`, and registers cannot take writes from several clocks. Write it from one clock.")]
+    #[error("No memory cell of the technology fits `{memory}` on the device, and registers cannot take writes from several clocks. Write it from one clock.")]
     NoMemoryCell { memory: String },
     #[error("The design does not fit the device. Each instance of memory `{memory}` finds {free} free, and fits neither them nor registers. Choose a larger device or make the design smaller.")]
     NoMemoryResources { memory: String, free: String },

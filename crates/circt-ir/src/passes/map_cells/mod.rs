@@ -10,7 +10,7 @@ use super::match_cells::{self, Matcher, Pattern};
 use super::pins::Muxes;
 use crate::cell::Declarations;
 use crate::description::operator::Operator;
-use crate::description::DescriptionError;
+use crate::description::{Description, DescriptionError};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_greedily, rewrite_module, Rewriter};
 use crate::target::{Dsp, TargetCosts};
@@ -56,13 +56,12 @@ impl Pass for MapCells {
         let api = first.operation().api;
         let descriptions = self.technology.cells.operators(api, &self.costs);
         let descriptions = descriptions.map_err(crate::Error::from)?;
-        let mut all = Pattern::all(descriptions);
-        all.retain(|pattern| pattern.operator() == Some(Operator::Mul));
-        if all.is_empty() {
+        if !descriptions.iter().any(Description::multiplies) {
             return Err(PassFailure::NoMultiplier {
                 module: first.name().to_owned(),
             });
         }
+        let mut all = Pattern::all(descriptions, costs.device());
         let patterns = costs.dsps().iter().map(|dsp| {
             let place = all.iter().position(|pattern| {
                 pattern.description.name == dsp.cell && pattern.shape == dsp.shape
@@ -84,8 +83,8 @@ impl Pass for MapCells {
     }
 }
 
-/// The laws of the cells of `technology` that multiply. The Verilog text of `module` does
-/// not matter.
+/// The laws of the cells of `technology` that multiply and that the device has. The Verilog
+/// text of `module` does not matter.
 pub(crate) fn laws_of_dsps(
     technology: &Technology,
     costs: &Arc<dyn TargetCosts>,
@@ -94,7 +93,7 @@ pub(crate) fn laws_of_dsps(
     let api = module.operation().api;
     let descriptions = technology.cells.operators(api, costs)?;
     let design = match_cells::Design::new(api, Muxes::of(module));
-    let patterns = Pattern::all(descriptions).into_iter();
+    let patterns = Pattern::all(descriptions, costs.device()).into_iter();
     let patterns = patterns.filter(|pattern| pattern.operator() == Some(Operator::Mul));
     Ok(patterns.map(|pattern| dsp_of(&pattern, &design)).collect())
 }

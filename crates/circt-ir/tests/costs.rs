@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use circt_ir::{Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts};
 use common::fabric::{database, Bels};
-use common::{circt, copy_with, costs_in, FABULOUS, XC7};
+use common::{circt, copy_with, costs_in, technology_in, FABULOUS, XC7};
 use rstest::rstest;
 use tempfile::TempDir;
 
@@ -70,6 +70,36 @@ fn copy_without(table: &str) -> TempDir {
         let kept = parts.filter(|part| !part.starts_with(&header));
         kept.collect::<Vec<_>>().join("\n\n")
     })
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_device_without_the_adder_is_an_error() {
+    let bels = [Bels::new("LOGIC_CELL", 128), Bels::new("MULTIPLIER", 10)];
+    let directory = copy_with(COMPLETE, |manifest| {
+        manifest.replace("link = { bel = \"LOGIC_CELL\"", "link = { bel = \"CARRY\"")
+    });
+    let technology = Arc::new(Technology::load(directory.path()).unwrap());
+    let device = technology.device(&database(&bels)).unwrap();
+    let costs = TechnologyCosts::measure(circt(), &technology, device);
+    let error = costs.err().unwrap().to_string();
+    assert!(
+        error.contains("the device has no `CARRY` BEL for `$adder`"),
+        "{error}"
+    );
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn costs_do_not_go_to_a_device_with_other_cells() {
+    let bels = Bels::new("LOGIC_CELL", 128).linked("COUT", "CIN", 128);
+    let device = technology_in(COMPLETE).device(&database(&[bels])).unwrap();
+    let error = costs_in(COMPLETE)
+        .with_device(device)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("other cells of the technology"), "{error}");
 }
 
 #[rstest]

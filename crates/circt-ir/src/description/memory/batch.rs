@@ -13,7 +13,7 @@ use crate::description::elaboration::{elaborate, Copy};
 use crate::description::source::{InputKind, Source};
 use crate::description::{Complaint, DescriptionError};
 use crate::ffi::Api;
-use crate::target::{Blocks, Capacity, Footprint, TargetCosts};
+use crate::target::{Blocks, Capacity, Device, Footprint, TargetCosts};
 use crate::view::HwModule;
 
 /// The width of the values that show where a start parameter goes.
@@ -66,6 +66,15 @@ impl Batch {
             }
         }
         Ok(batches.into_values().collect())
+    }
+
+    /// Whether a device has the shapes, which all need the same kind of block.
+    pub(in crate::description) fn is_in(&self, device: &Device, sources: &[Source]) -> bool {
+        let mut shapes = self.shapes.iter().flat_map(|(place, shapes)| {
+            let cell = sources[*place].name.as_str();
+            shapes.iter().map(move |shape| (cell, *shape))
+        });
+        shapes.all(|(cell, shape)| device.offers(cell, shape))
     }
 
     /// The blocks that one cell of each shape takes.

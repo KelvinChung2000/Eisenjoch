@@ -22,6 +22,7 @@ const DSPS: Bels = Bels::new("DSP48E1_DSP48E1", 5).linked("PCOUT0", "PCIN0", 5);
     (4, 4, 7),
     &[("$flip_flop", None)]
 )]
+#[case::no_dsp(XC7, &[LUTS, MEMORY_LUTS, CARRIES], (4, 1, 0), &[("$adder", Some(3)), ("$mul_add", None)])]
 #[case::fabulous(
     FABULOUS,
     &[Bels::new("FABULOUS_LC", 20).linked("Co", "Ci", 8), Bels::new("MULADD", 2)],
@@ -49,7 +50,6 @@ fn a_device_comes_from_its_chip_database(
 #[rstest]
 #[case::no_lut(&[CARRIES, DSPS], "The device has no `SLICE_LUTX` BEL")]
 #[case::no_memory_pin(&[LUTS, CARRIES, DSPS], "`SLICE_LUTX` BELs have the pin `WE`")]
-#[case::no_bel(&[MEMORY_LUTS, CARRIES], "no `DSP48E1_DSP48E1` BEL, which the chain of `$mul_add` names")]
 #[case::no_pin(
     &[MEMORY_LUTS, DSPS, Bels::new("CARRY4", 7).linked("CO3", "CI", 3)],
     "No `CARRY4` BEL of the device has the pin `CIN`"

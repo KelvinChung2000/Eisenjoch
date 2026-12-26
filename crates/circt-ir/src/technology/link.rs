@@ -21,8 +21,8 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    /// The number of BELs in the longest chain of a device. `cell` is the cell that names
-    /// the link.
+    /// The number of BELs in the longest chain of a device, which has some of them. `cell`
+    /// is the cell that names the link.
     pub(super) fn longest_chain(
         &self,
         cell: &str,
@@ -32,12 +32,6 @@ impl Link {
         let bels: Vec<_> = bels
             .filter(|bel| database.bel_type(*bel) == self.bel)
             .collect();
-        if bels.is_empty() {
-            return Err(TechnologyError::NoChainBel {
-                cell: cell.to_owned(),
-                bel: self.bel.clone(),
-            });
-        }
         let [outputs, inputs] = [&self.output, &self.input].map(|pin| {
             let wires: Vec<_> = bels.iter().map(|bel| wire(database, *bel, pin)).collect();
             match wires.iter().any(Option::is_some) {

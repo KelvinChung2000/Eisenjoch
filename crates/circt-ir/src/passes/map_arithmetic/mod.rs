@@ -58,9 +58,9 @@ impl Pass for MapArithmetic {
         let api = design.operation().api;
         let descriptions = self.technology.cells.operators(api, &self.costs);
         let descriptions = descriptions.map_err(crate::Error::from)?;
-        let mut patterns = Pattern::all(descriptions);
-        patterns.retain(|pattern| pattern.operator() == Some(Operator::Add));
         let device = self.costs.device();
+        let mut patterns = Pattern::all(descriptions, device);
+        patterns.retain(|pattern| pattern.operator() == Some(Operator::Add));
         let is_foreign =
             |cell: &&Description| cell.chain.is_some() && device.chain_length(&cell.name).is_none();
         let mut cells = patterns.iter().map(|pattern| pattern.description);
@@ -75,7 +75,13 @@ impl Pass for MapArithmetic {
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
-                self.map(module, rewriter, adder.as_mut(), &mut declarations)
+                self.map(
+                    module,
+                    rewriter,
+                    descriptions,
+                    adder.as_mut(),
+                    &mut declarations,
+                )
             })?;
         }
         Ok(())
@@ -83,12 +89,28 @@ impl Pass for MapArithmetic {
 }
 
 impl MapArithmetic {
+    fn no_adder(&self, module: HwModule<'_>, descriptions: &[Description]) -> PassFailure {
+        let module = module.name().to_owned();
+        let device = self.costs.device();
+        let missing = descriptions.iter().filter(|cell| cell.adds());
+        let mut missing = missing.filter_map(|cell| Some((cell, device.missing(&cell.name)?)));
+        match missing.next() {
+            Some((cell, missing)) => PassFailure::NoAdderBel {
+                module,
+                cell: cell.name.clone(),
+                bels: missing.bels(),
+            },
+            None => PassFailure::NoAdder { module },
+        }
+    }
+
     /// Makes all cells before it replaces the first op, because a cell can read the
     /// result of another op.
     fn map<'m>(
         &self,
         module: HwModule<'m>,
         rewriter: &mut Rewriter<'m>,
+        descriptions: &[Description],
         adder: Option<&mut Adder<'_>>,
         declarations: &mut Declarations<'m>,
     ) -> Result<(), PassFailure> {
@@ -111,9 +133,7 @@ impl MapArithmetic {
         if sums.is_empty() && comparisons.is_empty() {
             return Ok(());
         }
-        let adder = adder.ok_or_else(|| PassFailure::NoAdder {
-            module: module.name().to_owned(),
-        })?;
+        let adder = adder.ok_or_else(|| self.no_adder(module, descriptions))?;
         let nested = sums.iter().flat_map(|sum| &sum.nested);
         let nested: HashSet<_> = nested.map(|operation| operation.results()[0]).collect();
 

@@ -203,10 +203,14 @@ pub struct Module<'ctx> {
 impl Module<'_> {
     /// Runs a pipeline such as `canonicalize,arith-combine`. A name comes from
     /// [`PASSES`](crate::PASSES), or from MLIR and CIRCT. Returns the warnings of the
-    /// passes. The module stays unchanged if a pass fails or leaves an op without an
+    /// passes, and one for each cell that needs a BEL which the device lacks. The module
+    /// stays unchanged if a pass fails or leaves an op without an
     /// [`OpKind`](crate::OpKind).
     pub fn run_passes(&mut self, pipeline: &str) -> Result<String, Error> {
         let result = OwnedModule::copy_of(self.raw.operation());
+        self.context.diagnostics.clear();
+        let warnings = self.context.target.costs.device().warnings();
+        warnings.for_each(|warning| Design::new(result.operation()).warn(&warning));
         self.run_pipeline(&result, pipeline)?;
         let warnings = self.context.diagnostics.take();
         result.check()?;
@@ -220,6 +224,7 @@ impl Module<'_> {
         separate_registers_from_their_resets(self.raw.operation());
         flatten_constant_aggregates(self.raw.operation());
         let escaped = replace_escaped_names(self.raw.operation());
+        self.context.diagnostics.clear();
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
         let definitions = self.raw.operation().body();
@@ -283,7 +288,6 @@ impl Module<'_> {
             pipeline: pipeline.to_owned(),
             diagnostics,
         };
-        self.context.diagnostics.clear();
         let manager = PassManager {
             api,
             raw: unsafe { (api.mlirPassManagerCreate)(self.context.raw) },

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Context, HwModule, Module, OpKind, Technology, TechnologyCosts};
+use circt_ir::{Context, HwModule, Module, OpKind, Technology, TechnologyCosts, MAPPING_PIPELINE};
 use common::fabric::{database, Bels};
 use common::{
     circt, circt_root, context_in, copy_with, costs_in, seven_series, technology_in, xc7a100t, XC7,
@@ -117,7 +117,7 @@ fn prove(case: &Path, module: &Module) {
 fn device(sites: usize, memory_sites: usize, dsps: usize, rams: usize) -> Arc<TechnologyCosts> {
     let database = database(&seven_series(sites, memory_sites, dsps, rams));
     let device = technology_in(XC7).device(&database).unwrap();
-    Arc::new(costs_in(XC7).with_device(device))
+    Arc::new(costs_in(XC7).with_device(device).unwrap())
 }
 
 fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {
@@ -571,4 +571,99 @@ fn a_memory_that_nothing_can_hold_is_an_error(
     let error = module.run_passes("map-memories").unwrap_err().to_string();
     assert!(error.contains("does not fit the device"), "{error}");
     assert!(error.contains(expected), "{error}");
+}
+
+const PRODUCT: &str = "MUL16";
+const RAM: &str = "RAM1K16";
+
+/// A design with a product, a sum and a memory goes to the cells that the device has. A
+/// name that the manifest gets wrong looks like an absent BEL.
+#[rstest]
+#[case::all_blocks(&[PRODUCT, RAM], (PRODUCT, PRODUCT), [1, 1], &[])]
+#[case::no_multiplier(&[RAM], (PRODUCT, PRODUCT), [0, 1], &["no `MUL16` BEL for the cell `$multiplier`"])]
+#[case::no_block_ram(&[PRODUCT], (PRODUCT, PRODUCT), [1, 0], &["no `RAM1K16` BEL for the cell `$block_ram`"])]
+#[case::no_blocks(&[], (PRODUCT, PRODUCT), [0, 0], &["`$block_ram`", "`$multiplier`"])]
+#[case::wrong_name(&[PRODUCT, RAM], (PRODUCT, "MUL_16"), [0, 1], &["no `MUL_16` BEL"])]
+#[case::one_shape(
+    &[PRODUCT, RAM],
+    ("bel = \"RAM1K16\" }", "bel = \"RAM1K16\" }, { area = 0, bel = \"RAM2K16\" }"),
+    [1, 1],
+    &["no `RAM2K16` BEL for some shapes of the cell `$block_ram`"]
+)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_cell_whose_bel_the_device_lacks_is_not_used(
+    #[case] blocks: &[&'static str],
+    #[case] (name, in_manifest): (&str, &str),
+    #[case] expected: [usize; 2],
+    #[case] expected_warnings: &[&str],
+) {
+    let directory = copy_with("tests/technologies/one-of-each", |manifest| {
+        let (head, timing) = manifest.split_once("[timing]").unwrap();
+        format!("{}[timing]{timing}", head.replace(name, in_manifest))
+    });
+    let technology = Arc::new(Technology::load(directory.path()).unwrap());
+    let mut bels = vec![Bels::new("LUT4", 10_000).linked("CO", "CI", 64)];
+    bels.extend(blocks.iter().map(|bel| Bels::new(bel, 1000)));
+    let device = technology.device(&database(&bels)).unwrap();
+    let costs = TechnologyCosts::measure(circt(), &technology, device).unwrap();
+    let context = Context::new(circt(), Arc::new(costs)).with_technology(technology);
+    let design = "
+        hw.module @top(in %c : !seq.clock, in %e : i1, in %a : i16, in %b : i16, out y : i16) {
+          %from = comb.extract %a from 0 : (i16) -> i9
+          %to = comb.extract %b from 0 : (i16) -> i9
+          %m = seq.firmem 1, 1, undefined, undefined : <512 x 16>
+          %word = seq.firmem.read_port %m[%from], clock %c : <512 x 16>
+          seq.firmem.write_port %m[%to] = %a, clock %c enable %e : <512 x 16>
+          %product = comb.mul %word, %b : i16
+          %y = comb.add %product, %a : i16
+          hw.output %y : i16
+        }";
+    let mut module = context.parse(design).unwrap();
+    let warnings = module.run_passes(MAPPING_PIPELINE).unwrap();
+    let warnings: Vec<_> = warnings.lines().collect();
+    assert_eq!(warnings.len(), expected_warnings.len(), "{warnings:?}");
+    for (warning, expected) in warnings.iter().zip(expected_warnings) {
+        assert!(warning.contains(expected), "{warning}");
+    }
+    let netlist = module.to_text();
+    assert_eq!(
+        [PRODUCT, RAM].map(|cell| count(&netlist, &format!("@{cell}"))),
+        expected,
+        "{netlist}"
+    );
+    module.export_json().unwrap();
+}
+
+/// The passes also work alone, without `allocate-dsps` in front.
+#[rstest]
+#[case::product("map-cells", "%y = comb.mul %a, %b : i16", "comb.mul")]
+#[case::memory(
+    "map-memories,map-memories-to-registers",
+    "%m = seq.firmem 0, 1, undefined, undefined : <16 x 16>
+     %s = comb.extract %b from 0 : (i16) -> i4
+     %y = seq.firmem.read_port %m[%s], clock %c : <16 x 16>
+     seq.firmem.write_port %m[%s] = %a, clock %c : <16 x 16>",
+    "seq.firmem"
+)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_pass_builds_logic_where_the_device_has_no_block(
+    #[case] pipeline: &str,
+    #[case] body: &str,
+    #[case] replaced: &str,
+) {
+    let technology = technology_in("tests/technologies/one-of-each");
+    let bels = Bels::new("LUT4", 10_000).linked("CO", "CI", 64);
+    let device = technology.device(&database(&[bels])).unwrap();
+    let costs = TechnologyCosts::measure(circt(), &technology, device).unwrap();
+    let context = Context::new(circt(), Arc::new(costs)).with_technology(technology);
+    let design = format!(
+        "hw.module @top(in %c : !seq.clock, in %a : i16, in %b : i16, out y : i16) {{
+           {body}
+           hw.output %y : i16
+         }}"
+    );
+    let mut module = context.parse(&design).unwrap();
+    module.run_passes(pipeline).unwrap();
+    let mapped = module.to_text();
+    assert!(!mapped.contains(replaced), "{mapped}");
 }

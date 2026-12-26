@@ -115,6 +115,8 @@ pub enum Error {
     Costs(Box<Error>),
     #[error("Cell `{cell}` has no timing, and the costs need it. Add the cell to `[timing.cells]` in the manifest.")]
     NoTiming { cell: String },
+    #[error("The costs come from a device that has other cells of the technology. Measure them on this device.")]
+    OtherCells,
     #[error("{0}")]
     Sample(String),
 }

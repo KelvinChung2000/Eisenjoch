@@ -24,8 +24,6 @@ const SHARED_CHOICES: f64 = 4.0 / 3.0;
 pub struct TechnologyCosts {
     measured: Arc<Measured>,
     device: Device,
-    /// Those of the technology that the device has.
-    dsps: Vec<Dsp>,
     multipliers: Mutex<HashMap<(Extent, Extent, u32), Option<Multiplier>>>,
 }
 
@@ -43,6 +41,7 @@ struct Measured {
     gate_area: f64,
     register_area: f64,
     memories: Vec<Memory>,
+    /// Those of the technology that the device has.
     dsps: Vec<Dsp>,
     delays: Delays,
 }
@@ -85,17 +84,16 @@ impl TechnologyCosts {
         Ok(Self::new(Arc::new(measured), device))
     }
 
-    /// The same costs on another device.
-    #[must_use]
-    pub fn with_device(&self, device: Device) -> Self {
-        Self::new(Arc::clone(&self.measured), device)
+    /// The same costs on another device, which has the same cells of the technology.
+    pub fn with_device(&self, device: Device) -> Result<Self, Error> {
+        match device.offers_the_cells_of(&self.device) {
+            true => Ok(Self::new(Arc::clone(&self.measured), device)),
+            false => Err(Error::OtherCells),
+        }
     }
 
     fn new(measured: Arc<Measured>, device: Device) -> Self {
-        let dsps = measured.dsps.iter();
-        let dsps = dsps.filter(|dsp| dsp.footprint.sites(device.capacity()).is_finite());
         Self {
-            dsps: dsps.cloned().collect(),
             measured,
             device,
             multipliers: Mutex::default(),
@@ -168,7 +166,7 @@ impl TargetCosts for TechnologyCosts {
     }
 
     fn dsps(&self) -> &[Dsp] {
-        &self.dsps
+        &self.measured.dsps
     }
 
     fn multiplier(&self, left: Extent, right: Extent, width: u32) -> Option<Multiplier> {

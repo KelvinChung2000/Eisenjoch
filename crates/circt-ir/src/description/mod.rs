@@ -9,7 +9,7 @@ mod options;
 mod reader;
 mod source;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Add;
 use std::path::Path;
 use std::sync::Arc;
@@ -27,13 +27,14 @@ pub(crate) use options::{CellOption, Domains, Relation};
 
 use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
-use crate::target::{Blocks, Footprint, TargetCosts};
+use crate::target::{Blocks, Footprint, Missing, TargetCosts};
 use crate::technology::{Link, MapFile, NamedBels};
 use crate::view::{HwModule, OpKind};
 use crate::{threads, TechnologyError};
 use datapaths::ZEROS;
 use elaboration::{elaborate, Copy};
 use memory::{Batch, MemoryCell};
+use operator::Operator;
 use source::Source;
 
 /// What the manifest says about a cell with a description.
@@ -62,6 +63,29 @@ pub(crate) struct ShapeEntry {
     /// The values of the parameters that change widths or depths.
     #[serde(default)]
     parameters: BTreeMap<String, u32>,
+}
+
+impl Entry {
+    /// What a device lacks for the cell, if it `lacks` a BEL. Each shape needs the BEL of
+    /// the chain.
+    fn missing(&self, lacks: impl Fn(&str) -> bool) -> Option<Missing> {
+        let of_chain = self.chain.as_ref().map(|chain| &chain.link.bel);
+        let mut bels = BTreeSet::new();
+        let mut shapes = BTreeSet::new();
+        for (at, shape) in self.shapes.iter().enumerate() {
+            for bel in of_chain.into_iter().chain(&shape.bel) {
+                if lacks(bel) {
+                    bels.insert(bel.clone());
+                    shapes.insert(at);
+                }
+            }
+        }
+        (!shapes.is_empty()).then_some(Missing {
+            bels,
+            is_whole_cell: shapes.len() == self.shapes.len(),
+            shapes,
+        })
+    }
 }
 
 fn one() -> u64 {
@@ -136,6 +160,18 @@ pub(crate) struct Description {
     pub(crate) shapes: Vec<Shape>,
 }
 
+impl Description {
+    pub(crate) fn adds(&self) -> bool {
+        let mut anchors = self.shapes.iter().map(|shape| shape.datapath.anchor());
+        anchors.any(|anchor| matches!(anchor, Some((_, Operator::Add))))
+    }
+
+    /// Only a cell that multiplies has a minimum.
+    pub(crate) fn multiplies(&self) -> bool {
+        self.minimum.is_some()
+    }
+}
+
 /// A parameter that sets the start of registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StartParameter {
@@ -177,6 +213,15 @@ impl Cells {
         })
     }
 
+    /// The cells with a shape or a chain that names a BEL which a device `lacks`.
+    pub(crate) fn missing(&self, lacks: impl Fn(&str) -> bool) -> BTreeMap<String, Missing> {
+        let cells = self.sources.iter().filter_map(|source| {
+            let missing = source.entry.missing(&lacks)?;
+            Some((source.name.clone(), missing))
+        });
+        cells.collect()
+    }
+
     /// What `cell` takes of a device, if it is one of these.
     pub(crate) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
         let mut sources = self.sources.iter();
@@ -197,14 +242,24 @@ impl Cells {
         operators.map(Vec::as_slice)
     }
 
-    /// The memory cells in batches, with the least that a memory in one of their shapes can
-    /// cost on a device. The cheapest one comes first.
+    /// Whether the technology has memory cells, on any device.
+    pub(crate) fn have_memories(
+        &self,
+        api: &'static Api,
+        costs: &Arc<dyn TargetCosts>,
+    ) -> Result<bool, DescriptionError> {
+        Ok(!self.kinds(api, costs)?.memories.is_empty())
+    }
+
+    /// The memory cells that the device has in batches, with the least that a memory in one
+    /// of their shapes can cost. The cheapest one comes first.
     pub(crate) fn memories(
         &self,
         api: &'static Api,
         costs: &Arc<dyn TargetCosts>,
     ) -> Result<Vec<(&Batch, f64)>, DescriptionError> {
         let memories = self.kinds(api, costs)?.memories.iter();
+        let memories = memories.filter(|batch| batch.is_in(costs.device(), &self.sources));
         let mut memories: Vec<_> = memories
             .map(|batch| (batch, batch.least_sites(costs.capacity())))
             .collect();

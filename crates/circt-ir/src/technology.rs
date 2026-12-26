@@ -61,8 +61,6 @@ pub enum TechnologyError {
         "The manifest puts no `{bel}` BEL into a LUT site. Set `bels_for_each_site` to at least 1."
     )]
     EmptySite { bel: String },
-    #[error("The device has no `{bel}` BEL, which the chain of `{cell}` names. Pass a device of the technology, or correct `link.bel` of the chain.")]
-    NoChainBel { cell: String, bel: String },
     #[error("No `{bel}` BEL of the device has the pin `{pin}`, which the chain of `{cell}` names. Correct `link` of the chain.")]
     NoChainPin {
         cell: String,
@@ -203,16 +201,21 @@ impl Technology {
         &self.luts
     }
 
-    /// What a chip database says about the cells of the technology.
+    /// What a chip database says about the cells of the technology. The passes do not use a
+    /// cell whose BEL the device lacks, and warn about it.
     pub fn device(&self, database: &ChipDb) -> Result<Device, TechnologyError> {
         let capacity = self.bels.capacity(database)?;
         let memory_sites = self.bels.memory_sites(database)?;
-        let chains = self.cells.links().map(|(cell, link)| {
+        let bels = device::bel_types(database);
+        let missing = self.cells.missing(|bel| !bels.contains(bel));
+        let links = self.cells.links();
+        let links = links.filter(|(_, link)| bels.contains(link.bel.as_str()));
+        let chains = links.map(|(cell, link)| {
             let length = link.longest_chain(cell, database)?;
             Ok((cell.to_owned(), length))
         });
         let chains = chains.collect::<Result<_, TechnologyError>>()?;
-        Ok(Device::new(capacity, memory_sites, chains))
+        Ok(Device::new(capacity, memory_sites, chains, missing))
     }
 
     /// The delays of a cell. Every path starts and ends at a cell without them.

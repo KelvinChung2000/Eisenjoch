@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Sum;
 use std::num::NonZeroU64;
 use std::ops::{Add, Div, Mul};
@@ -273,6 +273,23 @@ impl Cost {
     }
 }
 
+/// What a device lacks for a cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Missing {
+    pub(crate) bels: BTreeSet<String>,
+    /// The shapes that need them, by their places.
+    pub(crate) shapes: BTreeSet<usize>,
+    /// Whether no other shape is left.
+    pub(crate) is_whole_cell: bool,
+}
+
+impl Missing {
+    pub(crate) fn bels(&self) -> String {
+        let bels: Vec<_> = self.bels.iter().map(String::as_str).collect();
+        format!("`{}`", bels.join("` or `"))
+    }
+}
+
 /// A device as a technology sees it. [`Technology::device`](crate::Technology::device)
 /// reads it from a chip database.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +299,8 @@ pub struct Device {
     for_memories: Resources,
     /// The number of cells in the longest chain, by the name of the cell.
     chains: BTreeMap<String, usize>,
+    /// The cells that the device cannot hold in each of their shapes, by their names.
+    missing: BTreeMap<String, Missing>,
 }
 
 impl Device {
@@ -289,6 +308,7 @@ impl Device {
         capacity: Capacity,
         memory_sites: Sites,
         chains: BTreeMap<String, usize>,
+        missing: BTreeMap<String, Missing>,
     ) -> Self {
         Self {
             capacity,
@@ -297,6 +317,7 @@ impl Device {
                 blocks: capacity.blocks(),
             },
             chains,
+            missing,
         }
     }
 
@@ -318,6 +339,36 @@ impl Device {
     /// one.
     pub fn chain_length(&self, cell: &str) -> Option<usize> {
         self.chains.get(cell).copied()
+    }
+
+    /// Whether the device has the BELs of a shape of a cell. Each pass takes only such shapes.
+    pub(crate) fn offers(&self, cell: &str, shape: usize) -> bool {
+        let missing = self.missing(cell);
+        missing.is_none_or(|missing| !missing.shapes.contains(&shape))
+    }
+
+    pub(crate) fn missing(&self, cell: &str) -> Option<&Missing> {
+        self.missing.get(cell)
+    }
+
+    pub(crate) fn offers_the_cells_of(&self, other: &Self) -> bool {
+        self.missing == other.missing
+    }
+
+    /// A warning for each cell that the device lacks a BEL for. The chip database cannot
+    /// tell an absent block from a wrong name in the manifest.
+    pub(crate) fn warnings(&self) -> impl Iterator<Item = String> + '_ {
+        self.missing.iter().map(|(cell, missing)| {
+            let (needs, unused) = match missing.is_whole_cell {
+                true => ("the cell", "the cell"),
+                false => ("some shapes of the cell", "these shapes"),
+            };
+            let bels = missing.bels();
+            format!(
+                "The device has no {bels} BEL for {needs} `{cell}`, so the mapping does not use {unused}. \
+                 If the device has such a block, correct the `bel` in the manifest."
+            )
+        })
     }
 
     /// The same device with the capacity of one LUT site.
