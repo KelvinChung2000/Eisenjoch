@@ -802,6 +802,8 @@ impl<'m> HwModule<'m> {
     pub(crate) const VERILOG_NAME: &'static str = "verilogName";
     /// Names the attribute that holds the Verilog text of a declared module.
     pub(crate) const DEFINITION: &'static str = "eisenjoch.definition";
+    /// Names the attribute with the LUT sites that hold memories in one instance.
+    const MEMORY_SITES: &'static str = "eisenjoch.memory_sites";
     /// Starts the name of the module that holds a latch. The width follows.
     pub(crate) const LATCH: &'static str = "eisenjoch_latch";
 
@@ -822,6 +824,23 @@ impl<'m> HwModule<'m> {
 
     pub(crate) fn operation(self) -> Operation<'m> {
         self.0
+    }
+
+    /// The LUT sites that hold memories and shift registers in one instance.
+    pub(crate) fn memory_sites(self) -> u64 {
+        let recorded = self.0.attribute(Self::MEMORY_SITES);
+        recorded.map_or(0, |sites| Constant::read(self.0.api, sites).words[0])
+    }
+
+    pub(crate) fn set_memory_sites(self, sites: u64) {
+        let Self(module) = self;
+        let api = module.api;
+        let sites = i64::try_from(sites).expect("a device has fewer sites");
+        let sites = unsafe {
+            let ty = (api.mlirIntegerTypeGet)((api.mlirOperationGetContext)(module.raw), 64);
+            (api.mlirIntegerAttrGet)(ty, sites)
+        };
+        module.set_attribute(Self::MEMORY_SITES, sites);
     }
 
     pub fn name(&self) -> &'m str {

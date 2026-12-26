@@ -64,6 +64,13 @@ pub(super) struct Piece {
     pub(super) cell: RowCell,
 }
 
+impl Piece {
+    /// The LUT sites with a memory that the cell takes.
+    pub(super) fn memory_sites(&self) -> f64 {
+        self.cell.template.memory_area
+    }
+}
+
 /// The cells of a technology that can hold rows of stages, each found once for all rows
 /// of the same kind.
 pub(super) struct Cells<'t> {
@@ -168,11 +175,13 @@ impl<'t> Cells<'t> {
     }
 
     /// The cells for a row whose last stage alone has a reader outside. The stages that
-    /// are not in a piece stay in flip-flops.
+    /// are not in a piece stay in flip-flops, as do those for which `free_sites` are too
+    /// few.
     pub(super) fn cover(
         &mut self,
         control: Control,
         starts: &[Option<bool>],
+        free_sites: &mut f64,
     ) -> Result<Vec<Piece>, PassFailure> {
         let register = self.register_area(control)?;
         let depths = self.depths.clone();
@@ -180,7 +189,7 @@ impl<'t> Cells<'t> {
         let mut first = 0;
         while first < starts.len() {
             let rest = &starts[first..];
-            let mut best: Option<(f64, usize, usize)> = None;
+            let mut best: Option<(f64, usize, usize, f64)> = None;
             for depth in &depths {
                 let longest = rest.len().min(*depth);
                 let lengths = BTreeSet::from([longest, alike(&rest[..longest])]);
@@ -191,16 +200,25 @@ impl<'t> Cells<'t> {
                 let Some((length, area)) = found else {
                     continue;
                 };
+                let ends = [false, true].map(|is_inside| {
+                    let end = self.at_the_end(control, *depth, &rest[..length], is_inside);
+                    end.map_or(0.0, |(_, cell)| cell.template.memory_area)
+                });
+                let sites = ends[0].max(ends[1]);
+                if sites > *free_sites {
+                    continue;
+                }
                 let saved = (length as f64 * register - area) / area;
                 if saved > best.map_or(0.0, |(saved, ..)| saved) {
-                    best = Some((saved, length, *depth));
+                    best = Some((saved, length, *depth, sites));
                 }
                 if length == rest.len() {
                     break;
                 }
             }
             first += match best {
-                Some((_, length, depth)) => {
+                Some((_, length, depth, sites)) => {
+                    *free_sites -= sites;
                     pieces.push((first, length, depth));
                     length
                 }
@@ -227,11 +245,12 @@ impl<'t> Cells<'t> {
 
     /// The cells for a row of which a tap selects a stage, or `None` if flip-flops take
     /// less area. The low bits of the tap select a stage of each cell. The cells of a
-    /// longer row are equally deep but for the last one.
+    /// longer row are equally deep but for the last one, and take at most `free_sites`.
     pub(super) fn select(
         &mut self,
         control: Control,
         starts: &[Option<bool>],
+        free_sites: &mut f64,
     ) -> Result<Option<Vec<Piece>>, PassFailure> {
         let flip_flops = self.register_area(control)? * starts.len() as f64;
         let mut best: Option<(f64, Vec<Piece>)> = None;
@@ -247,14 +266,21 @@ impl<'t> Cells<'t> {
             let is_better = |best: &(f64, Vec<Piece>)| {
                 area < best.0 || area == best.0 && pieces.len() < best.1.len()
             };
-            if area < flip_flops && best.as_ref().is_none_or(is_better) {
+            let sites: f64 = pieces.iter().map(Piece::memory_sites).sum();
+            if sites <= *free_sites && area < flip_flops && best.as_ref().is_none_or(is_better) {
                 best = Some((area, pieces));
             }
             if depth >= starts.len() {
                 break;
             }
         }
-        Ok(best.map(|(_, pieces)| pieces))
+        let pieces = best.map(|(_, pieces)| pieces);
+        *free_sites -= pieces
+            .iter()
+            .flatten()
+            .map(Piece::memory_sites)
+            .sum::<f64>();
+        Ok(pieces)
     }
 
     fn split(

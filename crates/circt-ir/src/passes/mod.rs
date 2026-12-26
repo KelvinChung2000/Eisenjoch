@@ -12,6 +12,7 @@ mod map_memories_to_registers;
 mod map_shift_registers;
 mod map_truth_tables;
 mod match_cells;
+mod memory_sites;
 mod merge_registers;
 mod nets;
 mod pins;

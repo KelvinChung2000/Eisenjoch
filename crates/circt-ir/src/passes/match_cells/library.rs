@@ -3,6 +3,7 @@ use crate::description::{
     nodes_of, Consumer, Datapath, Description, Node, NodeId, PathBit, PathWord, PortId,
     RegisterNode,
 };
+use crate::target::Footprint;
 
 /// What a match prefers for a word that several parts of a cell can give. Constants
 /// and the neighbour in the chain cost no routing, and a register saves logic. A part
@@ -95,8 +96,8 @@ impl<'d> Pattern<'d> {
         self.anchor.expect("a match starts at an operator")
     }
 
-    pub(in crate::passes) fn area(&self) -> f64 {
-        self.description.shapes[self.shape].footprint.area
+    pub(in crate::passes) fn footprint(&self) -> Footprint {
+        self.description.shapes[self.shape].footprint
     }
 
     /// The output that wires connect to the next cell.

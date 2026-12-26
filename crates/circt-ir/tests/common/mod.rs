@@ -69,10 +69,12 @@ pub fn error_of_cell(manifest: &str, cell: &str, map: &str, source: &str, pass: 
     }
 }
 
-/// A 7-series device with chains of a fixed length.
-pub fn seven_series(sites: usize, dsps: usize) -> [Bels; 4] {
+/// A 7-series device with chains of a fixed length, where a part of the LUT sites can hold
+/// a memory.
+pub fn seven_series(sites: usize, memory_sites: usize, dsps: usize) -> [Bels; 5] {
     [
-        Bels::new("SLICE_LUTX", 2 * sites),
+        Bels::new("SLICE_LUTX", 2 * (sites - memory_sites)),
+        Bels::new("SLICE_LUTX", 2 * memory_sites).with_pin("WE"),
         Bels::new("CARRY4", 100).linked("CO3", "CIN", 50),
         Bels::new("DSP48E1_DSP48E1", dsps).linked("PCOUT0", "PCIN0", 20),
         Bels::new("RAMB18E1_RAMB18E1", 270),
@@ -83,7 +85,7 @@ pub fn seven_series(sites: usize, dsps: usize) -> [Bels; 4] {
 fn device(directory: &str, technology: &Technology) -> Device {
     let logic_cells = Bels::new("LOGIC_CELL", 10_000).linked("COUT", "CIN", 128);
     let bels = match directory {
-        XC7 => seven_series(63_400, 240).to_vec(),
+        XC7 => seven_series(63_400, 19_000, 240).to_vec(),
         FABULOUS => vec![
             Bels::new("FABULOUS_LC", 10_000).linked("Co", "Ci", 112),
             Bels::new("MULADD", 100),

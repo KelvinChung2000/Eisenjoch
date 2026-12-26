@@ -145,11 +145,17 @@ impl Source {
             return Err(Complaint::NoShape);
         };
         for ShapeEntry {
-            area, parameters, ..
+            area,
+            lut_pin,
+            parameters,
+            ..
         } in shapes
         {
             if !(area.is_finite() && *area >= 0.0) {
                 return Err(Complaint::Area { area: *area });
+            }
+            if let (Some(pin), true) = (lut_pin, *area == 0.0) {
+                return Err(Complaint::PinWithoutArea { pin: pin.clone() });
             }
             let mut names = parameters.keys();
             if let Some(parameter) = names.find(|name| !header.parameters.contains(name)) {

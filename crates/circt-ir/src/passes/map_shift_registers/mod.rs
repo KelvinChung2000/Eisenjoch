@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::legalize_registers::{bit_name, shared_bits};
 use super::map_memories::{register_words, Outputs};
 use super::match_cells::{Pattern, PrototypeBit};
+use super::memory_sites::MemorySites;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
@@ -62,10 +63,11 @@ impl Pass for MapShiftRegisters {
             return Ok(());
         }
         let mut declarations = Declarations::of(&design);
+        let mut sites = MemorySites::of(&design, self.costs.device())?;
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
                 share_bits(module, rewriter)?;
-                map_module(module, &mut cells, &mut declarations, rewriter)
+                map_module(module, &mut cells, &mut sites, &mut declarations, rewriter)
             })?;
         }
         Ok(())
@@ -84,6 +86,14 @@ struct Chains<'m> {
     selection: Option<Selection<'m>>,
 }
 
+impl Chains<'_> {
+    /// The LUT sites with a memory that the cells take.
+    fn memory_sites(&self) -> f64 {
+        let chains = self.chains.iter();
+        chains.map(|chain| chain.piece.memory_sites()).sum()
+    }
+}
+
 /// Leaves one register bit of those that are equal and none for a constant, so that no
 /// two cells hold the same row and no cell hides a constant.
 fn share_bits<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(), PassFailure> {
@@ -99,6 +109,7 @@ fn share_bits<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(
 fn map_module<'m>(
     module: HwModule<'m>,
     cells: &mut Cells<'_>,
+    sites: &mut MemorySites<'m>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) -> Result<(), PassFailure> {
@@ -106,7 +117,9 @@ fn map_module<'m>(
     let stages = Stages::of(module, &muxes);
     let mut covered = Vec::new();
     for row in stages.rows() {
-        covered.extend(cut(&stages, cells, &row)?);
+        let chains = cut(&stages, cells, &row, sites.free_in(module))?;
+        sites.take(module, chains.iter().map(Chains::memory_sites).sum());
+        covered.extend(chains);
     }
     let mut nets = Nets::default();
     let mut outputs = Outputs::new();
@@ -168,11 +181,12 @@ fn chosen<'m>(
 }
 
 /// Cuts a row behind each stage that something else reads, and covers the parts with
-/// cells. A selection takes the end of the row in one piece.
+/// cells for at most `free_sites`. A selection takes the end of the row in one piece.
 fn cut<'m>(
     stages: &Stages<'m>,
     cells: &mut Cells<'_>,
     row: &[Bit<'m>],
+    mut free_sites: f64,
 ) -> Result<Vec<Chains<'m>>, PassFailure> {
     let load = &stages.stage(row[0]).load;
     let control = Control {
@@ -198,7 +212,7 @@ fn cut<'m>(
     let read = (0..row.len()).find(|stage| !stages.uses(row[*stage]).others.is_empty());
     let selection = read.and_then(|first| Selector::new(stages, row).from(first));
     if let Some(selection) = selection {
-        if let Some(pieces) = cells.select(control, &starts[selection.first..])? {
+        if let Some(pieces) = cells.select(control, &starts[selection.first..], &mut free_sites)? {
             end = selection.first;
             covered.push(chains(end, pieces, Some(selection)));
         }
@@ -206,7 +220,7 @@ fn cut<'m>(
     let mut first = 0;
     for last in 0..end {
         if last + 1 == end || !stages.is_inside(row[last]) {
-            let pieces = cells.cover(control, &starts[first..=last])?;
+            let pieces = cells.cover(control, &starts[first..=last], &mut free_sites)?;
             covered.push(chains(first, pieces, None));
             first = last + 1;
         }

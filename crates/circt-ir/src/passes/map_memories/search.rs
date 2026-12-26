@@ -34,6 +34,13 @@ pub(super) struct Plan<'t, 'm> {
     cost: PlanCost,
 }
 
+impl Plan<'_, '_> {
+    /// The LUT sites with a memory that the cells take.
+    pub(super) fn memory_sites(&self) -> f64 {
+        self.cost.cells as f64 * self.shape.footprint.memory_area
+    }
+}
+
 /// The area of a plan. Among equal areas, fewer cells and ports need fewer wires.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 struct PlanCost {
@@ -166,6 +173,10 @@ pub(super) struct Search<'a, 't, 'm> {
     pub(super) costs: &'a Arc<dyn TargetCosts>,
     pub(super) memory: &'a MemoryModel<'m>,
     pub(super) logic: &'a mut Logic<'m>,
+    /// The LUT sites with a memory that cells can take.
+    pub(super) free_sites: f64,
+    /// Whether a way to hold the memory needed more of them.
+    pub(super) lacks_sites: bool,
 }
 
 impl<'t, 'm> Search<'_, 't, 'm> {
@@ -189,7 +200,9 @@ impl<'t, 'm> Search<'_, 't, 'm> {
                         continue;
                     }
                     for partial in self.assign(cell, delays_writes, &outranked) {
-                        let plan = self.complete(partial);
+                        let Some(plan) = self.complete(partial) else {
+                            continue;
+                        };
                         let is_better = match &cheapest {
                             Some(cheapest) => plan.cost < cheapest.cost,
                             None => plan.cost.sites < limit,
@@ -610,7 +623,8 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         }
     }
 
-    fn complete(&self, partial: Partial<'t, 'm>) -> Plan<'t, 'm> {
+    /// The shape with the least cost, if the free LUT sites suffice for one.
+    fn complete(&mut self, partial: Partial<'t, 'm>) -> Option<Plan<'t, 'm>> {
         let cell = partial.cell;
         let groups = (cell.groups.iter()).zip(partial.written.iter().zip(&partial.read));
         let copies = groups.map(|(group, (written, read))| match read {
@@ -631,10 +645,15 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             };
             (shape, geometry, cost)
         });
-        let cheapest = shapes
+        let (fitting, others): (Vec<_>, Vec<_>) = shapes.partition(|(shape, _, cost)| {
+            cost.cells as f64 * shape.footprint.memory_area <= self.free_sites
+        });
+        self.lacks_sites |= !others.is_empty();
+        let cheapest = fitting
+            .into_iter()
             .min_by(|(.., left), (.., right)| left.partial_cmp(right).expect("a cost is a number"));
-        let (shape, geometry, cost) = cheapest.expect("a cell has a shape");
-        Plan {
+        let (shape, geometry, cost) = cheapest?;
+        Some(Plan {
             cell,
             shape,
             delays_writes: partial.delays_writes,
@@ -644,7 +663,7 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             geometry,
             copies,
             cost,
-        }
+        })
     }
 
     /// Lanes with one enable share a byte, and all lanes of a cell that needs a uniform

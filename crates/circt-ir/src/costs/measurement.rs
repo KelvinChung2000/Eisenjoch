@@ -131,6 +131,7 @@ pub(super) fn measured(
     technology: &Arc<Technology>,
     device: &Device,
 ) -> Result<Measured, Error> {
+    let device = device.with_endless_memory_sites();
     let unmeasured = |dsps| {
         Arc::new(Unmeasured {
             device: device.of_one_site(),

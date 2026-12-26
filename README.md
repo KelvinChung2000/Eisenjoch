@@ -136,9 +136,9 @@ a memory cell costs. No entry states that. Each run maps small operators to the 
 the technology and measures their area and delay. A cell in them that has no entry in
 `timing` is an error.
 
-The manifest says nothing about a device. `Technology::device` reads the number of LUT
-sites, the number of each BEL that a shape names and the longest chain of each cell from a
-chip database.
+The manifest says nothing about a device. `Technology::device` reads these numbers from a
+chip database: the LUT sites, the part of them that can hold a memory, each BEL that a
+shape names and the longest chain of each cell.
 
 The manifest has these entries:
 
@@ -214,6 +214,7 @@ The entry has these keys:
 | `shapes.area` | The LUT sites that nothing else can use, in the unit of the LUT areas. It leaves out the logic in front of the cell, so it is 0 for a carry chain beside the LUTs and for a block with a site of its own. |
 | `shapes.bel` | The BEL of a scarce block that the cell occupies. A cell that multiplies needs one, a memory cell can have one, and other cells have none. |
 | `shapes.bels` | Optional. The number of these BELs, 1 by default. |
+| `shapes.lut_pin` | Optional. The pin of the chip database that only the LUT BELs which can hold the cell have. Give it for a LUT RAM and a shift register, where not every LUT has a memory. All shapes that have it name the same pin. |
 | `shapes.parameters` | Optional. The values of the parameters that change a width or a depth. |
 | `minimum` | The widths of an `operand` and a `result` that are worth a cell that multiplies. |
 | `chain` | Optional. The `output` and the `input` that wires connect between neighbours, and the `link` between their BELs. |
@@ -221,6 +222,11 @@ The entry has these keys:
 
 A block costs its share of the LUT sites of the device. With 63400 sites and 270 block
 RAMs, one of them costs as much as 235 sites.
+
+The LUT sites with the `lut_pin` limit the cells that need it, and do not change their
+cost. Memories take these sites first, in the order of the design, and shift registers
+take what is left. When they run out, a memory moves to block RAM or registers and a shift
+register stays in flip-flops. A memory that has no other place is an error.
 
 ```toml
 [cells.mul_12x9]

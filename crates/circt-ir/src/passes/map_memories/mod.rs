@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use num_bigint::BigUint;
 
+use super::memory_sites::MemorySites;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
@@ -65,10 +66,20 @@ impl Pass for MapMemories {
             return Err(PassFailure::NoMemories { module, memory });
         }
         let mut declarations = Declarations::of(&design);
+        let mut sites = MemorySites::of(&design, self.costs.device())?;
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
                 let costs = &self.costs;
-                map_module(module, cells, &batches, costs, &mut declarations, rewriter)
+                let declarations = &mut declarations;
+                map_module(
+                    module,
+                    cells,
+                    &batches,
+                    costs,
+                    &mut sites,
+                    declarations,
+                    rewriter,
+                )
             })?;
         }
         Ok(())
@@ -89,6 +100,7 @@ fn map_module<'m>(
     cells: &Cells,
     batches: &[(&Batch, f64)],
     costs: &Arc<dyn TargetCosts>,
+    sites: &mut MemorySites<'m>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) -> Result<(), PassFailure> {
@@ -125,12 +137,25 @@ fn map_module<'m>(
             costs,
             memory: &memory,
             logic: &mut logic,
+            free_sites: sites.free_in(module),
+            lacks_sites: false,
         };
         let sites_in_registers =
             (memory.has_one_write_clock()).then(|| search.sites_in_registers());
         let plan = search.cheapest(rewriter.api(), sites_in_registers.unwrap_or(f64::INFINITY));
         let plan = match (plan.map_err(crate::Error::from)?, sites_in_registers) {
             (Some(plan), _) => plan,
+            (None, in_registers)
+                if search.lacks_sites
+                    && in_registers
+                        .is_none_or(|sites| sites > costs.capacity().sites().0 as f64) =>
+            {
+                return Err(PassFailure::NoMemorySites {
+                    memory: memory.name.clone(),
+                    free: search.free_sites as u64,
+                    total: costs.device().memory_sites().0,
+                })
+            }
             (None, Some(_)) => continue,
             (None, None) => {
                 return Err(PassFailure::NoMemoryCell {
@@ -146,6 +171,7 @@ fn map_module<'m>(
             plan: &plan,
         }
         .build(&mut outputs);
+        sites.take(module, plan.memory_sites());
         mapped.push(memory);
     }
     replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &mapped);

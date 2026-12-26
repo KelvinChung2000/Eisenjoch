@@ -230,17 +230,31 @@ impl Cost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     capacity: Capacity,
+    memory_sites: Sites,
     /// The number of cells in the longest chain, by the name of the cell.
     chains: BTreeMap<String, usize>,
 }
 
 impl Device {
-    pub(crate) fn new(capacity: Capacity, chains: BTreeMap<String, usize>) -> Self {
-        Self { capacity, chains }
+    pub(crate) fn new(
+        capacity: Capacity,
+        memory_sites: Sites,
+        chains: BTreeMap<String, usize>,
+    ) -> Self {
+        Self {
+            capacity,
+            memory_sites,
+            chains,
+        }
     }
 
     pub fn capacity(&self) -> Capacity {
         self.capacity
+    }
+
+    /// The part of the LUT sites that can hold memories and shift registers.
+    pub fn memory_sites(&self) -> Sites {
+        self.memory_sites
     }
 
     /// The number of cells in the longest chain that wires connect, for a cell that has
@@ -253,6 +267,14 @@ impl Device {
     pub(crate) fn of_one_site(&self) -> Self {
         Self {
             capacity: Capacity::new(Sites(1), Blocks::NONE).expect("the device has a site"),
+            ..self.clone()
+        }
+    }
+
+    /// The same device where memories never lack LUT sites.
+    pub(crate) fn with_endless_memory_sites(&self) -> Self {
+        Self {
+            memory_sites: Sites(u64::MAX),
             ..self.clone()
         }
     }
@@ -319,6 +341,8 @@ impl Capacity {
 pub(crate) struct Footprint {
     /// The LUT sites that nothing else can use.
     pub(crate) area: f64,
+    /// The part of the area that needs LUT sites which can hold a memory.
+    pub(crate) memory_area: f64,
     pub(crate) blocks: Blocks,
 }
 

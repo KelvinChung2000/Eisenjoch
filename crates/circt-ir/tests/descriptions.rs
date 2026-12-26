@@ -129,6 +129,14 @@ fn a_faulty_map_of_a_cell_is_an_error(
 )]
 #[case::no_area("shapes = [{}]", "missing field `area`")]
 #[case::negative_area("shapes = [{ area = -1 }]", "gives a shape the area -1")]
+#[case::pin_without_area(
+    "shapes = [{ area = 0, lut_pin = \"WE\" }]",
+    "gives a shape the `lut_pin` `WE` and the area 0"
+)]
+#[case::two_lut_pins(
+    "shapes = [{ area = 1, lut_pin = \"WE\" }, { area = 1, lut_pin = \"CE\" }]",
+    "The shapes name the LUT pins `CE`, `WE`"
+)]
 #[case::output(
     "shapes = [{ area = 1 }]
      chain = { output = \"Z\", input = \"A\", link = { bel = \"B\", output = \"O\", input = \"I\" } }",

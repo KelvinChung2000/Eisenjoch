@@ -9,28 +9,29 @@ use himbaechel_db::chipdb::fabric::{
 use himbaechel_db::netlist::PortType;
 use rstest::rstest;
 
-const LUTS: Bels = Bels::new("SLICE_LUTX", 8);
+const LUTS: Bels = Bels::new("SLICE_LUTX", 5);
+const MEMORY_LUTS: Bels = Bels::new("SLICE_LUTX", 3).with_pin("WE");
 const CARRIES: Bels = Bels::new("CARRY4", 7).linked("CO3", "CIN", 3);
 const DSPS: Bels = Bels::new("DSP48E1_DSP48E1", 5).linked("PCOUT0", "PCIN0", 5);
 
 #[rstest]
-#[case::xc7(XC7, &[LUTS, CARRIES, DSPS], (4, 5), &[("$adder", Some(3)), ("$mul_add", Some(5))])]
+#[case::xc7(XC7, &[LUTS, MEMORY_LUTS, CARRIES, DSPS], (4, 1, 5), &[("$adder", Some(3)), ("$mul_add", Some(5))])]
 #[case::odd_half_of_a_site(
     XC7,
-    &[Bels::new("SLICE_LUTX", 9), CARRIES, DSPS, Bels::new("RAMB18E1_RAMB18E1", 2)],
-    (4, 7),
+    &[Bels::new("SLICE_LUTX", 9).with_pin("WE"), CARRIES, DSPS, Bels::new("RAMB18E1_RAMB18E1", 2)],
+    (4, 4, 7),
     &[("$flip_flop", None)]
 )]
 #[case::fabulous(
     FABULOUS,
     &[Bels::new("FABULOUS_LC", 20).linked("Co", "Ci", 8), Bels::new("MULADD", 2)],
-    (20, 2),
+    (20, 0, 2),
     &[("$adder", Some(8)), ("$mul_add", None)]
 )]
 fn a_device_comes_from_its_chip_database(
     #[case] technology: &str,
     #[case] bels: &[Bels],
-    #[case] (sites, blocks): (u64, u64),
+    #[case] (sites, memory_sites, blocks): (u64, u64, u64),
     #[case] chains: &[(&str, Option<usize>)],
 ) {
     let device = technology_in(technology).device(&database(bels)).unwrap();
@@ -39,6 +40,7 @@ fn a_device_comes_from_its_chip_database(
         (capacity.sites(), capacity.blocks().total()),
         (Sites(sites), blocks)
     );
+    assert_eq!(device.memory_sites(), Sites(memory_sites));
     for (cell, length) in chains {
         assert_eq!(device.chain_length(cell), *length, "{cell}");
     }
@@ -46,13 +48,14 @@ fn a_device_comes_from_its_chip_database(
 
 #[rstest]
 #[case::no_lut(&[CARRIES, DSPS], "The device has no `SLICE_LUTX` BEL")]
-#[case::no_bel(&[LUTS, CARRIES], "no `DSP48E1_DSP48E1` BEL, which the chain of `$mul_add` names")]
+#[case::no_memory_pin(&[LUTS, CARRIES, DSPS], "`SLICE_LUTX` BELs have the pin `WE`")]
+#[case::no_bel(&[MEMORY_LUTS, CARRIES], "no `DSP48E1_DSP48E1` BEL, which the chain of `$mul_add` names")]
 #[case::no_pin(
-    &[LUTS, DSPS, Bels::new("CARRY4", 7).linked("CO3", "CI", 3)],
+    &[MEMORY_LUTS, DSPS, Bels::new("CARRY4", 7).linked("CO3", "CI", 3)],
     "No `CARRY4` BEL of the device has the pin `CIN`"
 )]
 #[case::no_link(
-    &[LUTS, DSPS, Bels::new("CARRY4", 7).linked("CO3", "CIN", 1)],
+    &[MEMORY_LUTS, DSPS, Bels::new("CARRY4", 7).linked("CO3", "CIN", 1)],
     "from pin `CO3` of one `CARRY4` BEL to pin `CIN` of another"
 )]
 fn a_database_of_another_technology_is_an_error(#[case] bels: &[Bels], #[case] expected: &str) {

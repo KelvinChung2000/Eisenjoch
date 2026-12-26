@@ -22,29 +22,29 @@ macros = { LUT_WIDTH = "6" }
 
 [cells.lut_ram_single]
 shapes = [
-    { area = 4, parameters = { ADDRESS = 5, WIDTH = 8 } },
-    { area = 1, parameters = { ADDRESS = 6, WIDTH = 1 } },
-    { area = 2, parameters = { ADDRESS = 7, WIDTH = 1 } },
-    { area = 4, parameters = { ADDRESS = 8, WIDTH = 1 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 8 } },
+    { area = 1, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 1 } },
+    { area = 2, lut_pin = "WE", parameters = { ADDRESS = 7, WIDTH = 1 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 8, WIDTH = 1 } },
 ]
 
 [cells.lut_ram_dual]
 shapes = [
-    { area = 4, parameters = { ADDRESS = 5, WIDTH = 4 } },
-    { area = 2, parameters = { ADDRESS = 6, WIDTH = 1 } },
-    { area = 4, parameters = { ADDRESS = 7, WIDTH = 1 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 4 } },
+    { area = 2, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 1 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 7, WIDTH = 1 } },
 ]
 
 [cells.lut_ram_quad]
 shapes = [
-    { area = 4, parameters = { ADDRESS = 5, WIDTH = 2 } },
-    { area = 4, parameters = { ADDRESS = 6, WIDTH = 1 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 2 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 1 } },
 ]
 
 [cells.lut_ram_simple_dual]
 shapes = [
-    { area = 4, parameters = { ADDRESS = 5, WIDTH = 6 } },
-    { area = 4, parameters = { ADDRESS = 6, WIDTH = 3 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 6 } },
+    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 3 } },
 ]
 
 [cells.block_ram]
@@ -91,12 +91,12 @@ chain = { output = "CASCADE_OUT", input = "CASCADE_IN", link = { bel = "DSP48E1_
 
 [cells.shift_register]
 shapes = [
-  { area = 1, parameters = { DEPTH = 32 } },
-  { area = 2, parameters = { DEPTH = 64 } },
+  { area = 1, lut_pin = "WE", parameters = { DEPTH = 32 } },
+  { area = 2, lut_pin = "WE", parameters = { DEPTH = 64 } },
 ]
 
 [cells.shift_register_16]
-shapes = [{ area = 1 }]
+shapes = [{ area = 1, lut_pin = "WE" }]
 
 [pads.input]
 cell = "IBUF"

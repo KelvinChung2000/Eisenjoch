@@ -112,14 +112,14 @@ fn prove(case: &Path, module: &Module) {
     }
 }
 
-fn device(sites: usize, dsps: usize) -> Arc<TechnologyCosts> {
-    let database = database(&seven_series(sites, dsps));
+fn device(sites: usize, memory_sites: usize, dsps: usize) -> Arc<TechnologyCosts> {
+    let database = database(&seven_series(sites, memory_sites, dsps));
     let device = technology_in(XC7).device(&database).unwrap();
     Arc::new(costs_in(XC7).with_device(device))
 }
 
 fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {
-    let context = Context::new(circt(), device(sites, dsps));
+    let context = Context::new(circt(), device(sites, sites / 4, dsps));
     let mut module = context.parse(design).unwrap();
     module.run_passes("allocate-dsps").unwrap();
     let count = |hw: HwModule| hw.ops().filter(|op| op.kind == OpKind::Mul).count();
@@ -168,7 +168,7 @@ fn a_design_that_does_not_fit_gives_a_warning(
     #[case] dsps: usize,
     #[case] expected: &str,
 ) {
-    let context = Context::new(circt(), device(sites, dsps));
+    let context = Context::new(circt(), device(sites, sites / 4, dsps));
     let mut module = context.parse(&four_products()).unwrap();
     let warnings = module.run_passes("allocate-dsps").unwrap();
     assert_eq!(warnings.is_empty(), expected.is_empty(), "{warnings}");
@@ -371,4 +371,105 @@ fn only_a_loop_without_a_register_is_an_error(#[case] operation: &str, #[case] f
     let error = module.run_passes("cover-luts").err();
     let is_loop = |error: circt_ir::Error| error.to_string().contains("closes on itself");
     assert_eq!(error.is_some_and(is_loop), fails);
+}
+
+/// A module with memories of 64 bits and with rows of 32 registers, which `top` holds
+/// `instances` times.
+fn memories_and_rows(memories: usize, latency: u32, rows: usize, instances: usize) -> String {
+    let memories = (0..memories).map(|at| {
+        format!(
+            "%m{at} = seq.firmem {latency}, 1, undefined, undefined : <64 x 1>
+             %r{at} = seq.firmem.read_port %m{at}[%a], clock %c : <64 x 1>
+             seq.firmem.write_port %m{at}[%b] = %d, clock %c enable %e : <64 x 1>
+             hw.instance \"o{at}\" @use(d: %r{at}: i1) -> ()\n"
+        )
+    });
+    let rows = (0..rows).map(|row| {
+        let stages = (1..32).map(|stage| {
+            let before = stage - 1;
+            format!("%s{row}_{stage} = seq.firreg %s{row}_{before} clock %c : i1\n")
+        });
+        let stages: String = stages.collect();
+        format!(
+            "%d{row} = comb.extract %w from {row} : (i8) -> i1
+             %s{row}_0 = seq.firreg %d{row} clock %c : i1
+             {stages}hw.instance \"t{row}\" @use(d: %s{row}_31: i1) -> ()\n"
+        )
+    });
+    let inputs = [
+        ("c", "!seq.clock"),
+        ("e", "i1"),
+        ("a", "i6"),
+        ("b", "i6"),
+        ("d", "i1"),
+        ("w", "i8"),
+    ];
+    let ports = inputs
+        .map(|(name, ty)| format!("in %{name} : {ty}"))
+        .join(", ");
+    let values = inputs
+        .map(|(name, ty)| format!("{name}: %{name}: {ty}"))
+        .join(", ");
+    let copies = (0..instances).map(|at| format!("hw.instance \"u{at}\" @part({values}) -> ()\n"));
+    format!(
+        "hw.module.extern @use(in %d : i1)
+         hw.module @top({ports}) {{ {} }}
+         hw.module private @part({ports}) {{ {}{} }}",
+        copies.collect::<String>(),
+        memories.collect::<String>(),
+        rows.collect::<String>(),
+    )
+}
+
+/// A LUT RAM takes two LUT sites, and a shift register takes one.
+#[rstest]
+#[case::memories_fit((3, 1), 0, 1, 6, [3, 0, 0, 0])]
+#[case::block_ram_takes_the_rest((3, 1), 0, 1, 5, [2, 1, 0, 0])]
+#[case::each_instance_takes_sites((1, 1), 0, 2, 3, [0, 1, 0, 0])]
+#[case::registers_take_the_rest((3, 0), 0, 1, 5, [2, 0, 1, 0])]
+#[case::rows_fit((0, 0), 3, 1, 3, [0, 0, 0, 3])]
+#[case::flip_flops_take_the_rest((0, 0), 3, 1, 2, [0, 0, 0, 2])]
+#[case::rows_take_what_memories_leave((2, 1), 3, 1, 5, [2, 0, 0, 1])]
+#[case::rows_in_each_instance((1, 1), 2, 2, 7, [1, 0, 0, 1])]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn memories_and_shift_registers_share_the_lut_sites_with_a_memory(
+    #[case] (memories, latency): (usize, u32),
+    #[case] rows: usize,
+    #[case] instances: usize,
+    #[case] memory_sites: usize,
+    #[case] expected: [usize; 4],
+) {
+    let context = Context::new(circt(), device(10_000, memory_sites, 20));
+    let context = context.with_technology(technology_in(XC7));
+    let design = memories_and_rows(memories, latency, rows, instances);
+    let mut module = context.parse(&design).unwrap();
+    module.run_passes("map-memories").unwrap();
+    let mapped = module.to_text();
+    module
+        .run_passes("techmap{map=cells},canonicalize,cse,map-shift-registers")
+        .unwrap();
+    let shifted = module.to_text();
+    let count = |text: &str, name: &str| {
+        let lines = text.lines().map(str::trim_start);
+        let lines =
+            lines.filter(|line| line.contains("hw.instance") || line.contains("seq.firmem "));
+        lines.filter(|line| line.contains(name)).count()
+    };
+    let counts = [
+        count(&mapped, "$lut_ram"),
+        count(&mapped, "$block_ram"),
+        count(&mapped, "seq.firmem "),
+        count(&shifted, "$shift_register"),
+    ];
+    assert_eq!(counts, expected, "{mapped}\n{shifted}");
+}
+
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_memory_that_nothing_can_hold_is_an_error() {
+    let context = Context::new(circt(), device(20, 3, 20)).with_technology(technology_in(XC7));
+    let mut module = context.parse(&memories_and_rows(2, 0, 0, 1)).unwrap();
+    let error = module.run_passes("map-memories").unwrap_err().to_string();
+    assert!(error.contains("does not fit the device"), "{error}");
+    assert!(error.contains("Memory `m1`"), "{error}");
 }

@@ -78,6 +78,10 @@ pub enum TechnologyError {
     },
     #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Blocks::MAX_KINDS)]
     BlockKinds(usize),
+    #[error("The shapes name the LUT pins `{pins}`. Name one pin, which all LUT BELs with a memory have.")]
+    MemoryPins { pins: String },
+    #[error("The device has no LUT site whose `{bel}` BELs have the pin `{pin}`, which `lut_pin` of a shape names. Correct the pin, or remove the shapes with it.")]
+    NoMemoryPin { bel: String, pin: String },
     #[error(transparent)]
     Description(DescriptionError),
 }
@@ -176,8 +180,9 @@ impl Technology {
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
         let shapes = manifest.cells.values().flat_map(|entry| &entry.shapes);
-        let blocks = shapes.filter_map(|shape| shape.bel.clone()).collect();
-        let bels = NamedBels::new(manifest.lut_sites, blocks)?;
+        let blocks = shapes.clone().filter_map(|shape| shape.bel.clone());
+        let memory_pins = shapes.filter_map(|shape| shape.lut_pin.clone());
+        let bels = NamedBels::new(manifest.lut_sites, blocks.collect(), memory_pins.collect())?;
         let (cells, files) = Cells::find(directory, manifest.cells, &bels)?;
         let templates = Template::all(&files)?;
         maps.insert("cells".into(), TechnologyMap { files, templates });
@@ -200,12 +205,14 @@ impl Technology {
 
     /// What a chip database says about the cells of the technology.
     pub fn device(&self, database: &ChipDb) -> Result<Device, TechnologyError> {
+        let capacity = self.bels.capacity(database)?;
+        let memory_sites = self.bels.memory_sites(database)?;
         let chains = self.cells.links().map(|(cell, link)| {
             let length = link.longest_chain(cell, database)?;
             Ok((cell.to_owned(), length))
         });
         let chains = chains.collect::<Result<_, TechnologyError>>()?;
-        Ok(Device::new(self.bels.capacity(database)?, chains))
+        Ok(Device::new(capacity, memory_sites, chains))
     }
 
     /// The delays of a cell. Every path starts and ends at a cell without them.

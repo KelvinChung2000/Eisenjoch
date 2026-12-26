@@ -30,6 +30,8 @@ pub(crate) enum Complaint {
         "The manifest gives a shape the area {area}. Give it a number of LUT areas, 0 or more."
     )]
     Area { area: f64 },
+    #[error("The manifest gives a shape the `lut_pin` `{pin}` and the area 0. Give it the LUT sites that it takes, or remove the pin.")]
+    PinWithoutArea { pin: String },
     #[error("The cell multiplies, and the manifest has no `minimum` for it. Give the smallest `operand` and `result` that are worth the cell.")]
     NoMinimum,
     #[error("The cell multiplies, and a shape in the manifest has no `bel`. Give each shape the type of BEL that holds the cell.")]

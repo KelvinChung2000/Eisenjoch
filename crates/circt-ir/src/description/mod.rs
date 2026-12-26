@@ -57,6 +57,8 @@ pub(crate) struct ShapeEntry {
     /// The number of these BELs.
     #[serde(default = "one")]
     bels: u64,
+    /// The pin of the LUT BELs that can hold the cell, if not all of them can.
+    pub(crate) lut_pin: Option<String>,
     /// The values of the parameters that change widths or depths.
     #[serde(default)]
     parameters: BTreeMap<String, u32>,
@@ -71,6 +73,7 @@ impl ShapeEntry {
         let blocks = self.bel.iter().map(|bel| named.blocks(bel, self.bels));
         Footprint {
             area: self.area,
+            memory_area: self.lut_pin.as_ref().map_or(0.0, |_| self.area),
             blocks: blocks.fold(Blocks::NONE, Blocks::add),
         }
     }

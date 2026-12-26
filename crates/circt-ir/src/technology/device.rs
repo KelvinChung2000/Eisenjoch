@@ -21,12 +21,15 @@ pub(crate) struct NamedBels {
     lut_sites: Option<LutSites>,
     /// The BEL of each kind of block.
     blocks: Vec<String>,
+    /// The pin that only the LUT BELs with a memory have.
+    memory_pin: Option<String>,
 }
 
 impl NamedBels {
     pub(super) fn new(
         lut_sites: Option<LutSites>,
         blocks: BTreeSet<String>,
+        memory_pins: BTreeSet<String>,
     ) -> Result<Self, TechnologyError> {
         if blocks.len() > Blocks::MAX_KINDS {
             return Err(TechnologyError::BlockKinds(blocks.len()));
@@ -38,9 +41,14 @@ impl NamedBels {
         {
             return Err(TechnologyError::EmptySite { bel: bel.clone() });
         }
+        if memory_pins.len() > 1 {
+            let pins = memory_pins.into_iter().collect::<Vec<_>>().join("`, `");
+            return Err(TechnologyError::MemoryPins { pins });
+        }
         Ok(Self {
             lut_sites,
             blocks: blocks.into_iter().collect(),
+            memory_pin: memory_pins.into_iter().next(),
         })
     }
 
@@ -56,6 +64,25 @@ impl NamedBels {
         capacity.ok_or_else(|| TechnologyError::NoLutBel {
             bel: sites.bel.clone(),
         })
+    }
+
+    /// The LUT sites whose BELs have the pin that the shapes name.
+    pub(super) fn memory_sites(&self, database: &ChipDb) -> Result<Sites, TechnologyError> {
+        let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
+        let Some(pin) = &self.memory_pin else {
+            return Ok(Sites(0));
+        };
+        let has_pin = |bel: &BelDataPod| {
+            let mut pins = bel.pins.get().iter();
+            pins.any(|candidate| database.constid_str(candidate.name()) == Some(pin))
+        };
+        match count(database, &sites.bel, has_pin) / sites.bels_for_each_site {
+            0 => Err(TechnologyError::NoMemoryPin {
+                bel: sites.bel.clone(),
+                pin: pin.clone(),
+            }),
+            fitting => Ok(Sites(fitting)),
+        }
     }
 
     /// Blocks with the BEL of a shape.

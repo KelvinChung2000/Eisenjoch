@@ -28,6 +28,8 @@ pub(in crate::passes) const NEXT: &str = "next";
 #[derive(Clone, Debug)]
 pub(in crate::passes) struct Template {
     pub(in crate::passes) area: f64,
+    /// The part of the area that needs LUT sites which can hold a memory.
+    pub(in crate::passes) memory_area: f64,
     /// The controls of the cell that the prototype does not need.
     idle_controls: usize,
     module: String,
@@ -122,8 +124,10 @@ impl Template {
             Some((input.name.clone(), sources))
         });
         let outputs = pattern.datapath.outputs.iter();
+        let footprint = pattern.footprint();
         Some(Self {
-            area: pattern.area(),
+            area: footprint.area,
+            memory_area: footprint.memory_area,
             idle_controls: idle_controls(pattern, &draft),
             module: pattern.description.name.clone(),
             parameters: parameters(pattern, &draft),
