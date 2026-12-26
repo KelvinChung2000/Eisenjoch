@@ -1,4 +1,4 @@
-use crate::target::Footprint;
+use crate::target::{Blocks, Footprint};
 
 /// A generic memory cell, with what its ports do for each value of their options.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +19,14 @@ pub(crate) struct MemoryShape {
     /// The bits of a word that one write enable covers.
     pub(crate) lane: u32,
     pub(crate) footprint: Footprint,
+}
+
+impl MemoryShape {
+    /// The blocks of the cells that hold `depth` words of `width` bits.
+    pub(crate) fn blocks(&self, depth: u64, width: u32) -> Blocks {
+        let rows = depth.div_ceil(1 << self.address_bits);
+        self.footprint.blocks * (rows * u64::from(width.div_ceil(self.width)))
+    }
 }
 
 /// Ports that do the same.

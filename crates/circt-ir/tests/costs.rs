@@ -2,7 +2,7 @@ mod common;
 
 use std::sync::Arc;
 
-use circt_ir::{Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts};
+use circt_ir::{Extent, Picoseconds, Read, Sites, TargetCosts, Technology, TechnologyCosts};
 use common::fabric::{database, Bels};
 use common::{circt, copy_with, costs_in, technology_in, FABULOUS, XC7};
 use rstest::rstest;
@@ -60,6 +60,24 @@ fn sums_cost_what_the_mapping_makes_of_them(
     assert_eq!([adder, subtractor], sites_of_16_bits.map(Sites));
     let measured = [16, 32].map(|width| costs.adder(width).delay.total());
     assert_eq!(measured, delays.map(Picoseconds));
+}
+
+#[rstest]
+#[case::one_block(XC7, (512, 32), Read::AfterClock, 1)]
+#[case::two_blocks_side_by_side(XC7, (256, 72), Read::AfterClock, 2)]
+#[case::four_blocks_in_depth(XC7, (4096, 16), Read::AfterClock, 4)]
+#[case::lut_ram(XC7, (64, 32), Read::AfterClock, 0)]
+#[case::no_block_reads_without_a_clock(XC7, (512, 32), Read::AfterAddress, 0)]
+#[case::blocks_that_read_without_a_clock(FABULOUS, (64, 8), Read::AfterAddress, 4)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_memory_costs_the_blocks_that_hold_it(
+    #[case] technology: &str,
+    #[case] (depth, width): (u64, u32),
+    #[case] read: Read,
+    #[case] blocks: u64,
+) {
+    let cost = costs_in(technology).memory(depth, width, read);
+    assert_eq!(cost.blocks.total(), blocks);
 }
 
 /// Makes a copy of a technology without the table `[<name>]` of its manifest.

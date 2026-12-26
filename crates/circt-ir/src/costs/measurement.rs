@@ -4,14 +4,15 @@ use std::thread;
 
 use super::curve::{Curve, Point};
 use super::samples::{Factors, Form, Sample, BITWISE_WIDTH};
-use super::{Bitwise, Measured, Memory, TechnologyCosts};
+use super::{Bitwise, BlockShape, Measured, Memory, TechnologyCosts};
 use crate::cell::Declarations;
+use crate::description::memory::ReadKind;
 use crate::passes::cover_luts::{mapped, Mapped};
 use crate::passes::map_cells::{laws_of_dsps, split};
 use crate::passes::{SAMPLE_CELLS, SAMPLE_LOGIC, SAMPLE_MEMORIES, SAMPLE_MEMORIES_IN_REGISTERS};
 use crate::target::{
-    AddedLogic, Choice, Cost, Delay, Delays, Device, Dsp, DspAdder, DspDelays, Extent, LutLibrary,
-    Multiplier, Picoseconds, Read, Sites, TargetCosts,
+    AddedLogic, Blocks, Choice, Cost, Delay, Delays, Device, Dsp, DspAdder, DspDelays, Extent,
+    LutLibrary, Multiplier, Picoseconds, Read, Sites, TargetCosts,
 };
 use crate::technology::Technology;
 use crate::threads;
@@ -100,6 +101,7 @@ impl TargetCosts for Unmeasured {
 #[derive(Clone, Copy, Debug)]
 struct Measurement {
     area: f64,
+    blocks: Blocks,
     paths: Mapped,
 }
 
@@ -141,6 +143,8 @@ pub(super) fn measured(
     thread::scope(|scope| {
         let start = |batch: Batch| scope.spawn(move || measure(circt, technology, &batch));
         let operators = start(operators(unmeasured(Vec::new())));
+        let without_dsps: Arc<dyn TargetCosts> = unmeasured(Vec::new());
+        let blocks = scope.spawn(move || BlockShape::all(circt, technology, &without_dsps));
         let dsps = laws(circt, technology, unmeasured(Vec::new()))?;
         let products: Vec<_> = dsps
             .iter()
@@ -161,6 +165,7 @@ pub(super) fn measured(
         });
         Ok(Measured {
             memories: Memory::all(&found),
+            blocks_for_memories: threads::join(blocks)?,
             dsps: dsps.collect::<Result<_, Error>>()?,
             ..measured
         })
@@ -301,7 +306,7 @@ fn measure(
         .map(|(index, sample)| sample.text(&name(index)))
         .collect();
     let mut design = context.parse(&texts)?;
-    let mut areas: HashMap<String, f64> = HashMap::new();
+    let mut footprints: HashMap<String, (f64, Blocks)> = HashMap::new();
     for pipeline in &batch.pipelines {
         design.run_passes(pipeline)?;
         let declarations = Declarations::of(&design.design());
@@ -309,8 +314,11 @@ fn measure(
             let cells = module.operation().body();
             let cells = cells.filter_map(|operation| declarations.cell(operation));
             let cells = cells.filter_map(|cell| technology.cells.footprint(&cell));
-            *areas.entry(module.name().to_owned()).or_default() +=
-                cells.map(|cell| cell.area).sum::<f64>();
+            let (area, blocks) = footprints.entry(module.name().to_owned()).or_default();
+            for cell in cells {
+                *area += cell.area;
+                *blocks = *blocks + cell.blocks;
+            }
         }
     }
     design.run_passes(SAMPLE_LOGIC)?;
@@ -328,8 +336,13 @@ fn measure(
     let paths = paths.map_err(|failure| Error::Sample(failure.to_string()))?;
     let paths = samples.iter().zip(modules).zip(paths);
     let measurements = paths.map(|((sample, module), paths)| {
-        let area = areas[module.name()] + f64::from(paths.lut_area);
-        (*sample, Measurement { area, paths })
+        let (area, blocks) = footprints[module.name()];
+        let measurement = Measurement {
+            area: area + f64::from(paths.lut_area),
+            blocks,
+            paths,
+        };
+        (*sample, measurement)
     });
     Ok(measurements.collect())
 }
@@ -347,6 +360,30 @@ fn check_timing(
     }
 }
 
+impl BlockShape {
+    fn all(
+        circt: &Circt,
+        technology: &Technology,
+        costs: &Arc<dyn TargetCosts>,
+    ) -> Result<Vec<Self>, Error> {
+        let batches = technology.cells.memories(circt.api, costs)?.into_iter();
+        let batches = batches.filter(|(batch, _)| batch.blocks() != Blocks::NONE);
+        let mut shapes = Vec::new();
+        for (batch, _) in batches {
+            for cell in technology.cells.read(batch, circt.api, costs)? {
+                let variants = cell.groups.iter().flat_map(|group| &group.variants);
+                let mut reads = variants.filter_map(|variant| variant.read);
+                let reads_without_clock = reads.any(|read| read == ReadKind::Asynchronous);
+                shapes.extend(cell.shapes.iter().map(|shape| Self {
+                    shape: shape.clone(),
+                    reads_without_clock,
+                }));
+            }
+        }
+        Ok(shapes)
+    }
+}
+
 impl Memory {
     fn all(found: &Measurements) -> Vec<Self> {
         let memories = found.iter().filter_map(|(sample, measurement)| {
@@ -357,6 +394,7 @@ impl Memory {
                 read,
                 depth,
                 cost: measurement.of_each_bit(),
+                takes_blocks: measurement.blocks != Blocks::NONE,
             })
         });
         let mut memories: Vec<_> = memories.collect();
@@ -373,7 +411,7 @@ impl Measured {
         let lowest_bit = two_adders.saturating_sub(typical.delay());
         let sum = |sample: &dyn Fn(u32) -> Sample| {
             let points = SUM_WIDTHS.map(|width| {
-                let Measurement { area, paths } = found[&sample(width)];
+                let Measurement { area, paths, .. } = found[&sample(width)];
                 let plain = found[&Sample::Adder(width)].delay();
                 let delay = paths.to_outputs;
                 let lowest_bit = (lowest_bit + delay).saturating_sub(plain).min(delay);
@@ -418,6 +456,7 @@ impl Measured {
             gate_area: f64::from(largest.area) / (inputs as f64 - 1.0),
             register_area: found[&Sample::Register].area,
             memories: Vec::new(),
+            blocks_for_memories: Vec::new(),
             dsps: Vec::new(),
             delays: Delays {
                 register: found[&Sample::Register].delay(),

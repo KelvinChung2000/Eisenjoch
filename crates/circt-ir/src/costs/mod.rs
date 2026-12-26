@@ -5,6 +5,7 @@ mod samples;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::description::memory::MemoryShape;
 use crate::passes::map_cells::split;
 use crate::target::{
     AddedLogic, Blocks, Choice, Cost, Delay, Delays, Device, Dsp, Extent, Multiplier, Picoseconds,
@@ -41,6 +42,7 @@ struct Measured {
     gate_area: f64,
     register_area: f64,
     memories: Vec<Memory>,
+    blocks_for_memories: Vec<BlockShape>,
     /// Those of the technology that the device has.
     dsps: Vec<Dsp>,
     delays: Delays,
@@ -59,6 +61,21 @@ struct Memory {
     read: Read,
     depth: u64,
     cost: Bitwise,
+    /// Whether the sample is in blocks, which `cost` leaves out.
+    takes_blocks: bool,
+}
+
+/// A shape of a memory cell that takes blocks.
+#[derive(Clone, Debug)]
+struct BlockShape {
+    shape: MemoryShape,
+    reads_without_clock: bool,
+}
+
+impl BlockShape {
+    fn has(&self, read: Read) -> bool {
+        read == Read::AfterClock || self.reads_without_clock
+    }
 }
 
 impl Bitwise {
@@ -143,6 +160,7 @@ impl TargetCosts for TechnologyCosts {
     }
 
     /// Takes the smallest measured memory with enough words, or copies of the largest one.
+    /// Blocks hold the memory if they are the smaller share of the device.
     fn memory(&self, depth: u64, width: u32, read: Read) -> Cost {
         let memories = self.measured.memories.iter();
         let mut memories = memories.filter(|memory| memory.read == read);
@@ -150,11 +168,25 @@ impl TargetCosts for TechnologyCosts {
         let chosen = memories.find(|memory| depth <= memory.depth).or(largest);
         let chosen = chosen.expect("each kind of read has samples");
         let copies = depth.div_ceil(chosen.depth) as f64;
-        Bitwise {
+        let measured = Bitwise {
             area: chosen.cost.area * copies,
             ..chosen.cost
         }
-        .at(width)
+        .at(width);
+        let shapes = self.measured.blocks_for_memories.iter();
+        let shapes = shapes.filter(|block| block.has(read));
+        let blocks = shapes.map(|block| block.shape.blocks(depth, width));
+        let sites_worth = |blocks: &Blocks| self.capacity().sites_worth(*blocks);
+        let blocks = blocks.min_by(|left, right| sites_worth(left).total_cmp(&sites_worth(right)));
+        match blocks {
+            Some(blocks) if chosen.takes_blocks => Cost { blocks, ..measured },
+            Some(blocks) if sites_worth(&blocks) < measured.sites.0 as f64 => Cost {
+                sites: Sites(0),
+                blocks,
+                ..measured
+            },
+            _ => measured,
+        }
     }
 
     fn comparison(&self, width: u32) -> Cost {
