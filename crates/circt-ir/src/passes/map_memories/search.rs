@@ -13,7 +13,7 @@ use crate::description::memory::{
 use crate::description::{Cells, DescriptionError};
 use crate::ffi::Api;
 use crate::passes::pins::Literal;
-use crate::target::{AddedLogic, TargetCosts};
+use crate::target::{AddedLogic, Resources, TargetCosts};
 use crate::view::ResetKind;
 use crate::wiring::Bit;
 
@@ -35,9 +35,8 @@ pub(super) struct Plan<'t, 'm> {
 }
 
 impl Plan<'_, '_> {
-    /// The LUT sites with a memory that the cells take.
-    pub(super) fn memory_sites(&self) -> f64 {
-        self.cost.cells as f64 * self.shape.footprint.memory_area
+    pub(super) fn resources(&self) -> Resources {
+        self.shape.footprint.for_memories(self.cost.cells)
     }
 }
 
@@ -173,10 +172,10 @@ pub(super) struct Search<'a, 't, 'm> {
     pub(super) costs: &'a Arc<dyn TargetCosts>,
     pub(super) memory: &'a MemoryModel<'m>,
     pub(super) logic: &'a mut Logic<'m>,
-    /// The LUT sites with a memory that cells can take.
-    pub(super) free_sites: f64,
-    /// Whether a way to hold the memory needed more of them.
-    pub(super) lacks_sites: bool,
+    /// What the cells can take.
+    pub(super) free: Resources,
+    /// Whether a way to hold the memory needed more.
+    pub(super) lacks_resources: bool,
 }
 
 impl<'t, 'm> Search<'_, 't, 'm> {
@@ -623,7 +622,7 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         }
     }
 
-    /// The shape with the least cost, if the free LUT sites suffice for one.
+    /// The shape with the least cost, if the free resources suffice for one.
     fn complete(&mut self, partial: Partial<'t, 'm>) -> Option<Plan<'t, 'm>> {
         let cell = partial.cell;
         let groups = (cell.groups.iter()).zip(partial.written.iter().zip(&partial.read));
@@ -646,9 +645,9 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             (shape, geometry, cost)
         });
         let (fitting, others): (Vec<_>, Vec<_>) = shapes.partition(|(shape, _, cost)| {
-            cost.cells as f64 * shape.footprint.memory_area <= self.free_sites
+            shape.footprint.for_memories(cost.cells).fit_in(self.free)
         });
-        self.lacks_sites |= !others.is_empty();
+        self.lacks_resources |= !others.is_empty();
         let cheapest = fitting
             .into_iter()
             .min_by(|(.., left), (.., right)| left.partial_cmp(right).expect("a cost is a number"));

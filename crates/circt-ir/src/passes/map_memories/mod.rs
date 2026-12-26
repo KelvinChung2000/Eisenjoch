@@ -7,20 +7,20 @@ mod search;
 pub(super) mod share;
 
 use std::collections::HashSet;
+use std::ops::Add;
 use std::sync::Arc;
 
 use num_bigint::BigUint;
 
-use super::memory_sites::MemorySites;
+use super::free_resources::FreeResources;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
 use crate::description::memory::Batch;
-use crate::description::Cells;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
-use crate::target::TargetCosts;
+use crate::target::{Blocks, Resources, TargetCosts};
 use crate::technology::Technology;
 use crate::view::{Constant, Design, HwModule, OpKind, Register, Reset};
 use crate::wiring::Bit;
@@ -66,17 +66,17 @@ impl Pass for MapMemories {
             return Err(PassFailure::NoMemories { module, memory });
         }
         let mut declarations = Declarations::of(&design);
-        let mut sites = MemorySites::of(&design, self.costs.device())?;
+        let mut free = FreeResources::of(&design, &*self.costs)?;
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
                 let costs = &self.costs;
                 let declarations = &mut declarations;
                 map_module(
                     module,
-                    cells,
+                    &self.technology,
                     &batches,
                     costs,
-                    &mut sites,
+                    &mut free,
                     declarations,
                     rewriter,
                 )
@@ -97,10 +97,10 @@ fn first_memory(module: HwModule<'_>) -> Option<(String, String)> {
 
 fn map_module<'m>(
     module: HwModule<'m>,
-    cells: &Cells,
+    technology: &Technology,
     batches: &[(&Batch, f64)],
     costs: &Arc<dyn TargetCosts>,
-    sites: &mut MemorySites<'m>,
+    free: &mut FreeResources<'m>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) -> Result<(), PassFailure> {
@@ -132,13 +132,13 @@ fn map_module<'m>(
             continue;
         }
         let mut search = Search {
-            cells,
+            cells: &technology.cells,
             batches,
             costs,
             memory: &memory,
             logic: &mut logic,
-            free_sites: sites.free_in(module),
-            lacks_sites: false,
+            free: free.in_each(module),
+            lacks_resources: false,
         };
         let sites_in_registers =
             (memory.has_one_write_clock()).then(|| search.sites_in_registers());
@@ -146,15 +146,15 @@ fn map_module<'m>(
         let plan = match (plan.map_err(crate::Error::from)?, sites_in_registers) {
             (Some(plan), _) => plan,
             (None, in_registers)
-                if search.lacks_sites
+                if search.lacks_resources
                     && in_registers
                         .is_none_or(|sites| sites > costs.capacity().sites().0 as f64) =>
             {
-                return Err(PassFailure::NoMemorySites {
+                let all = costs.device().for_memories();
+                return Err(PassFailure::NoMemoryResources {
                     memory: memory.name.clone(),
-                    free: search.free_sites as u64,
-                    total: costs.device().memory_sites().0,
-                })
+                    free: free_of_all(technology, batches, search.free, all),
+                });
             }
             (None, Some(_)) => continue,
             (None, None) => {
@@ -171,11 +171,32 @@ fn map_module<'m>(
             plan: &plan,
         }
         .build(&mut outputs);
-        sites.take(module, plan.memory_sites());
+        free.take(module, plan.resources());
         mapped.push(memory);
     }
     replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &mapped);
     Ok(())
+}
+
+/// How much is free of each resource that memory cells take.
+fn free_of_all(
+    technology: &Technology,
+    batches: &[(&Batch, f64)],
+    free: Resources,
+    all: Resources,
+) -> String {
+    let taken = batches.iter().map(|(batch, _)| batch.blocks());
+    let taken = taken.fold(Blocks::NONE, Blocks::add);
+    let sites = format!(
+        "{} of the {} LUT sites that can hold a memory",
+        free.sites.0, all.sites.0
+    );
+    let blocks = technology.bels.kinds_in(taken).map(|(kind, bel)| {
+        let [free, all] = [free, all].map(|resources| resources.blocks.count(kind));
+        format!("{free} of the {all} `{bel}` BELs")
+    });
+    let amounts: Vec<_> = std::iter::once(sites).chain(blocks).collect();
+    amounts.join(" and ")
 }
 
 /// Puts the new bits in the place of the old ones, and removes the mapped memories. A

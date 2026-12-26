@@ -85,6 +85,13 @@ impl NamedBels {
         }
     }
 
+    /// The kinds of which there are blocks, with their BELs.
+    pub(crate) fn kinds_in(&self, blocks: Blocks) -> impl Iterator<Item = (BlockKind, &str)> {
+        let kinds = self.blocks.iter().enumerate();
+        let kinds = kinds.map(|(kind, bel)| (BlockKind(kind), bel.as_str()));
+        kinds.filter(move |(kind, _)| blocks.count(*kind) > 0)
+    }
+
     /// Blocks with the BEL of a shape.
     pub(crate) fn blocks(&self, bel: &str, count: u64) -> Blocks {
         let kind = self.blocks.iter().position(|block| block == bel);

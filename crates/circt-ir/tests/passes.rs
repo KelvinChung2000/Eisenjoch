@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Context, HwModule, Module, OpKind, TechnologyCosts};
-use common::fabric::database;
-use common::{circt, circt_root, context_in, costs_in, seven_series, technology_in, xc7a100t, XC7};
+use circt_ir::{Context, HwModule, Module, OpKind, Technology, TechnologyCosts};
+use common::fabric::{database, Bels};
+use common::{
+    circt, circt_root, context_in, copy_with, costs_in, seven_series, technology_in, xc7a100t, XC7,
+};
 use rstest::rstest;
 
 /// The technology and the pipeline of the first line of a case.
@@ -112,14 +114,14 @@ fn prove(case: &Path, module: &Module) {
     }
 }
 
-fn device(sites: usize, memory_sites: usize, dsps: usize) -> Arc<TechnologyCosts> {
-    let database = database(&seven_series(sites, memory_sites, dsps));
+fn device(sites: usize, memory_sites: usize, dsps: usize, rams: usize) -> Arc<TechnologyCosts> {
+    let database = database(&seven_series(sites, memory_sites, dsps, rams));
     let device = technology_in(XC7).device(&database).unwrap();
     Arc::new(costs_in(XC7).with_device(device))
 }
 
 fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {
-    let context = Context::new(circt(), device(sites, sites / 4, dsps));
+    let context = Context::new(circt(), device(sites, sites / 4, dsps, 270));
     let mut module = context.parse(design).unwrap();
     module.run_passes("allocate-dsps").unwrap();
     let count = |hw: HwModule| hw.ops().filter(|op| op.kind == OpKind::Mul).count();
@@ -168,7 +170,7 @@ fn a_design_that_does_not_fit_gives_a_warning(
     #[case] dsps: usize,
     #[case] expected: &str,
 ) {
-    let context = Context::new(circt(), device(sites, sites / 4, dsps));
+    let context = Context::new(circt(), device(sites, sites / 4, dsps, 270));
     let mut module = context.parse(&four_products()).unwrap();
     let warnings = module.run_passes("allocate-dsps").unwrap();
     assert_eq!(warnings.is_empty(), expected.is_empty(), "{warnings}");
@@ -421,6 +423,13 @@ fn memories_and_rows(memories: usize, latency: u32, rows: usize, instances: usiz
     )
 }
 
+/// The memories and the cells whose name contains `name`.
+fn count(text: &str, name: &str) -> usize {
+    let lines = text.lines().map(str::trim_start);
+    let lines = lines.filter(|line| line.contains("hw.instance") || line.contains("seq.firmem "));
+    lines.filter(|line| line.contains(name)).count()
+}
+
 /// A LUT RAM takes two LUT sites, and a shift register takes one.
 #[rstest]
 #[case::memories_fit((3, 1), 0, 1, 6, [3, 0, 0, 0])]
@@ -439,7 +448,7 @@ fn memories_and_shift_registers_share_the_lut_sites_with_a_memory(
     #[case] memory_sites: usize,
     #[case] expected: [usize; 4],
 ) {
-    let context = Context::new(circt(), device(10_000, memory_sites, 20));
+    let context = Context::new(circt(), device(10_000, memory_sites, 20, 270));
     let context = context.with_technology(technology_in(XC7));
     let design = memories_and_rows(memories, latency, rows, instances);
     let mut module = context.parse(&design).unwrap();
@@ -449,12 +458,6 @@ fn memories_and_shift_registers_share_the_lut_sites_with_a_memory(
         .run_passes("techmap{map=cells},canonicalize,cse,map-shift-registers")
         .unwrap();
     let shifted = module.to_text();
-    let count = |text: &str, name: &str| {
-        let lines = text.lines().map(str::trim_start);
-        let lines =
-            lines.filter(|line| line.contains("hw.instance") || line.contains("seq.firmem "));
-        lines.filter(|line| line.contains(name)).count()
-    };
     let counts = [
         count(&mapped, "$lut_ram"),
         count(&mapped, "$block_ram"),
@@ -464,12 +467,108 @@ fn memories_and_shift_registers_share_the_lut_sites_with_a_memory(
     assert_eq!(counts, expected, "{mapped}\n{shifted}");
 }
 
+/// A module with memories of `depth` words of `width` bits, which `top` holds `instances`
+/// times.
+fn memories(count: usize, (depth, width): (usize, usize), instances: usize) -> String {
+    let address = depth.ilog2();
+    let ports = [
+        ("c", "!seq.clock".to_owned()),
+        ("e", "i1".to_owned()),
+        ("a", format!("i{address}")),
+        ("b", format!("i{address}")),
+        ("d", format!("i{width}")),
+    ];
+    let inputs = ports.each_ref();
+    let inputs = inputs.map(|(name, ty)| format!("in %{name} : {ty}"));
+    let values = ports.map(|(name, ty)| format!("{name}: %{name}: {ty}"));
+    let (inputs, values) = (inputs.join(", "), values.join(", "));
+    let memories = (0..count).map(|at| {
+        format!(
+            "%m{at} = seq.firmem 1, 1, undefined, undefined : <{depth} x {width}>
+             %r{at} = seq.firmem.read_port %m{at}[%a], clock %c : <{depth} x {width}>
+             seq.firmem.write_port %m{at}[%b] = %d, clock %c enable %e : <{depth} x {width}>
+             hw.instance \"o{at}\" @use(d: %r{at}: i{width}) -> ()\n"
+        )
+    });
+    let copies = (0..instances).map(|at| format!("hw.instance \"u{at}\" @part({values}) -> ()\n"));
+    format!(
+        "hw.module.extern @use(in %d : i{width})
+         hw.module @top({inputs}) {{ {} }}
+         hw.module private @part({inputs}) {{ {} }}",
+        copies.collect::<String>(),
+        memories.collect::<String>(),
+    )
+}
+
+const BIT: (usize, usize) = (64, 1);
+/// Words that one cell with two blocks holds.
+const WIDE: (usize, usize) = (512, 72);
+
 #[rstest]
+#[case::blocks_fit((3, BIT, 1), (100, 1, 3), [0, 3, 0])]
+#[case::registers_take_the_rest((3, BIT, 1), (100, 1, 2), [0, 2, 1])]
+#[case::lut_rams_take_the_rest((5, BIT, 1), (4, 4, 4), [1, 4, 0])]
+#[case::each_instance_takes_blocks((2, BIT, 2), (100, 1, 3), [0, 1, 1])]
+#[case::no_block_for_each_instance((1, BIT, 2), (100, 1, 1), [0, 0, 1])]
+#[case::a_shape_of_two_blocks((2, WIDE, 1), (900, 900, 3), [192, 1, 0])]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn a_memory_that_nothing_can_hold_is_an_error() {
-    let context = Context::new(circt(), device(20, 3, 20)).with_technology(technology_in(XC7));
-    let mut module = context.parse(&memories_and_rows(2, 0, 0, 1)).unwrap();
+fn memories_take_no_more_blocks_than_the_device_has(
+    #[case] (count_of_memories, words, instances): (usize, (usize, usize), usize),
+    #[case] (sites, memory_sites, rams): (usize, usize, usize),
+    #[case] expected: [usize; 3],
+) {
+    let context = Context::new(circt(), device(sites, memory_sites, 20, rams));
+    let context = context.with_technology(technology_in(XC7));
+    let design = memories(count_of_memories, words, instances);
+    let mut module = context.parse(&design).unwrap();
+    module.run_passes("map-memories").unwrap();
+    let mapped = module.to_text();
+    let counts = ["$lut_ram", "$block_ram", "seq.firmem "].map(|name| count(&mapped, name));
+    assert_eq!(counts, expected, "{mapped}");
+}
+
+/// A technology whose multipliers and memories are the same blocks.
+#[rstest]
+#[case::enough(3, 2)]
+#[case::product_comes_first(2, 1)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn memories_leave_the_blocks_of_the_products(#[case] blocks: usize, #[case] in_blocks: usize) {
+    let directory = copy_with("tests/technologies/one-of-each", |manifest| {
+        manifest.replace("bel = \"MUL16\"", "bel = \"RAM1K16\"")
+    });
+    let technology = Arc::new(Technology::load(directory.path()).unwrap());
+    let bels = [
+        Bels::new("LUT4", 24_000).linked("CO", "CI", 64),
+        Bels::new("RAM1K16", blocks),
+    ];
+    let device = technology.device(&database(&bels)).unwrap();
+    let costs = TechnologyCosts::measure(circt(), &technology, device).unwrap();
+    let context = Context::new(circt(), Arc::new(costs)).with_technology(technology);
+    let product = "hw.module @product(in %a : i16, in %b : i16, out y : i16) {
+        %y = comb.mul %a, %b : i16
+        hw.output %y : i16
+    }";
+    let design = memories(2, (1024, 16), 1) + product;
+    let mut module = context.parse(&design).unwrap();
+    module.run_passes("map-memories").unwrap();
+    let mapped = module.to_text();
+    assert_eq!(count(&mapped, "$block_ram"), in_blocks, "{mapped}");
+}
+
+#[rstest]
+#[case::lut_sites(memories_and_rows(2, 0, 0, 1), (20, 3, 270), "finds 1 of the 3 LUT sites")]
+#[case::blocks(memories(2, BIT, 1), (20, 1, 1), "0 of the 1 `RAMB18E1_RAMB18E1` BELs free")]
+#[case::each_instance(memories(1, BIT, 2), (20, 1, 1), "0 of the 1 `RAMB18E1_RAMB18E1` BELs free")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_memory_that_nothing_can_hold_is_an_error(
+    #[case] design: String,
+    #[case] (sites, memory_sites, rams): (usize, usize, usize),
+    #[case] expected: &str,
+) {
+    let context = Context::new(circt(), device(sites, memory_sites, 20, rams));
+    let context = context.with_technology(technology_in(XC7));
+    let mut module = context.parse(&design).unwrap();
     let error = module.run_passes("map-memories").unwrap_err().to_string();
     assert!(error.contains("does not fit the device"), "{error}");
-    assert!(error.contains("Memory `m1`"), "{error}");
+    assert!(error.contains(expected), "{error}");
 }

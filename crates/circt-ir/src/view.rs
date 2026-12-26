@@ -7,6 +7,7 @@ use crate::context::OwnedModule;
 use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
 use crate::operation::{Location, Operation, Value};
 use crate::pass::{PassFailure, Unit};
+use crate::target::Resources;
 
 /// A type whose values a design carries. Aggregate members are in CIRCT order,
 /// so the first struct field holds the most significant bits.
@@ -802,8 +803,9 @@ impl<'m> HwModule<'m> {
     pub(crate) const VERILOG_NAME: &'static str = "verilogName";
     /// Names the attribute that holds the Verilog text of a declared module.
     pub(crate) const DEFINITION: &'static str = "eisenjoch.definition";
-    /// Names the attribute with the LUT sites that hold memories in one instance.
-    const MEMORY_SITES: &'static str = "eisenjoch.memory_sites";
+    /// Names the attribute with the LUT sites and the blocks of each kind that hold memories
+    /// in one instance.
+    const MEMORY_RESOURCES: &'static str = "eisenjoch.memory_resources";
     /// Starts the name of the module that holds a latch. The width follows.
     pub(crate) const LATCH: &'static str = "eisenjoch_latch";
 
@@ -826,21 +828,28 @@ impl<'m> HwModule<'m> {
         self.0
     }
 
-    /// The LUT sites that hold memories and shift registers in one instance.
-    pub(crate) fn memory_sites(self) -> u64 {
-        let recorded = self.0.attribute(Self::MEMORY_SITES);
-        recorded.map_or(0, |sites| Constant::read(self.0.api, sites).words[0])
+    /// What holds memories and shift registers in one instance.
+    pub(crate) fn memory_resources(self) -> Resources {
+        let Self(module) = self;
+        let Some(_) = module.attribute(Self::MEMORY_RESOURCES) else {
+            return Resources::default();
+        };
+        let amounts = module.elements(Self::MEMORY_RESOURCES);
+        Resources::from_amounts(amounts.map(|amount| Constant::read(module.api, amount).words[0]))
     }
 
-    pub(crate) fn set_memory_sites(self, sites: u64) {
+    pub(crate) fn set_memory_resources(self, resources: Resources) {
         let Self(module) = self;
         let api = module.api;
-        let sites = i64::try_from(sites).expect("a device has fewer sites");
-        let sites = unsafe {
-            let ty = (api.mlirIntegerTypeGet)((api.mlirOperationGetContext)(module.raw), 64);
-            (api.mlirIntegerAttrGet)(ty, sites)
-        };
-        module.set_attribute(Self::MEMORY_SITES, sites);
+        let context = unsafe { (api.mlirOperationGetContext)(module.raw) };
+        let amounts = resources.amounts().map(|amount| {
+            let amount = i64::try_from(amount).expect("a device has fewer sites and blocks");
+            unsafe { (api.mlirIntegerAttrGet)((api.mlirIntegerTypeGet)(context, 64), amount) }
+        });
+        let amounts: Vec<_> = amounts.collect();
+        let amounts =
+            unsafe { (api.mlirArrayAttrGet)(context, amounts.len() as isize, amounts.as_ptr()) };
+        module.set_attribute(Self::MEMORY_RESOURCES, amounts);
     }
 
     pub fn name(&self) -> &'m str {

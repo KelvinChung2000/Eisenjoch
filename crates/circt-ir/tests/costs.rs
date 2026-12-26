@@ -1,12 +1,10 @@
 mod common;
 
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 
 use circt_ir::{Extent, Picoseconds, Sites, TargetCosts, Technology, TechnologyCosts};
 use common::fabric::{database, Bels};
-use common::{circt, costs_in, FABULOUS, XC7};
+use common::{circt, copy_with, costs_in, FABULOUS, XC7};
 use rstest::rstest;
 use tempfile::TempDir;
 
@@ -66,26 +64,12 @@ fn sums_cost_what_the_mapping_makes_of_them(
 
 /// Makes a copy of a technology without the table `[<name>]` of its manifest.
 fn copy_without(table: &str) -> TempDir {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(COMPLETE);
-    let copy = tempfile::tempdir().unwrap();
-    fs::create_dir(copy.path().join("cells")).unwrap();
-    for directory in ["", "cells"] {
-        for entry in fs::read_dir(source.join(directory)).unwrap() {
-            let entry = entry.unwrap();
-            if entry.path().is_file() {
-                let to = copy.path().join(directory).join(entry.file_name());
-                fs::copy(entry.path(), to).unwrap();
-            }
-        }
-    }
-    let path = copy.path().join("technology.toml");
-    let manifest = fs::read_to_string(&path).unwrap();
     let header = format!("[{table}]\n");
-    let kept = manifest
-        .split("\n\n")
-        .filter(|part| !part.starts_with(&header));
-    fs::write(&path, kept.collect::<Vec<_>>().join("\n\n")).unwrap();
-    copy
+    copy_with(COMPLETE, |manifest| {
+        let parts = manifest.split("\n\n");
+        let kept = parts.filter(|part| !part.starts_with(&header));
+        kept.collect::<Vec<_>>().join("\n\n")
+    })
 }
 
 #[rstest]

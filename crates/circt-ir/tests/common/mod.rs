@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use circt_ir::{Circt, Context, Device, TargetCosts, Technology, TechnologyCosts};
 use fabric::{database, Bels};
+use tempfile::TempDir;
 
 pub const XC7: &str = "technologies/xc7";
 pub const FABULOUS: &str = "technologies/fabulous";
@@ -31,6 +32,26 @@ pub fn circt_root() -> PathBuf {
 pub fn circt() -> &'static Circt {
     static CIRCT: OnceLock<Circt> = OnceLock::new();
     CIRCT.get_or_init(|| unsafe { Circt::load(&circt_root()) }.unwrap())
+}
+
+/// Makes a copy of a technology in a directory of this crate, with another manifest.
+pub fn copy_with(directory: &str, change: impl Fn(&str) -> String) -> TempDir {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
+    let copy = tempfile::tempdir().unwrap();
+    fs::create_dir(copy.path().join("cells")).unwrap();
+    for directory in ["", "cells"] {
+        for entry in fs::read_dir(source.join(directory)).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                let to = copy.path().join(directory).join(entry.file_name());
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let path = copy.path().join("technology.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(&path, change(&manifest)).unwrap();
+    copy
 }
 
 /// The technology in a directory of this crate.
@@ -71,13 +92,13 @@ pub fn error_of_cell(manifest: &str, cell: &str, map: &str, source: &str, pass: 
 
 /// A 7-series device with chains of a fixed length, where a part of the LUT sites can hold
 /// a memory.
-pub fn seven_series(sites: usize, memory_sites: usize, dsps: usize) -> [Bels; 5] {
+pub fn seven_series(sites: usize, memory_sites: usize, dsps: usize, rams: usize) -> [Bels; 5] {
     [
         Bels::new("SLICE_LUTX", 2 * (sites - memory_sites)),
         Bels::new("SLICE_LUTX", 2 * memory_sites).with_pin("WE"),
         Bels::new("CARRY4", 100).linked("CO3", "CIN", 50),
         Bels::new("DSP48E1_DSP48E1", dsps).linked("PCOUT0", "PCIN0", 20),
-        Bels::new("RAMB18E1_RAMB18E1", 270),
+        Bels::new("RAMB18E1_RAMB18E1", rams),
     ]
 }
 
@@ -85,7 +106,7 @@ pub fn seven_series(sites: usize, memory_sites: usize, dsps: usize) -> [Bels; 5]
 fn device(directory: &str, technology: &Technology) -> Device {
     let logic_cells = Bels::new("LOGIC_CELL", 10_000).linked("COUT", "CIN", 128);
     let bels = match directory {
-        XC7 => seven_series(63_400, 19_000, 240).to_vec(),
+        XC7 => seven_series(63_400, 19_000, 240, 270).to_vec(),
         FABULOUS => vec![
             Bels::new("FABULOUS_LC", 10_000).linked("Co", "Ci", 112),
             Bels::new("MULADD", 100),

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::iter::Sum;
 use std::num::NonZeroU64;
-use std::ops::{Add, Mul};
+use std::ops::{Add, Div, Mul};
 
 use serde::Deserialize;
 
@@ -43,6 +43,16 @@ impl Blocks {
 
     pub(crate) fn saturating_sub(self, other: Self) -> Self {
         self.with(other, u64::saturating_sub)
+    }
+
+    /// So many blocks of each kind in `self` that a design never takes all.
+    fn endless(self) -> Self {
+        Self(self.0.map(|count| if count > 0 { u64::MAX } else { 0 }))
+    }
+
+    /// The blocks of one kind.
+    pub(crate) fn count(self, kind: BlockKind) -> u64 {
+        self.0[kind.0]
     }
 
     /// The blocks of the kinds that `others` has.
@@ -150,6 +160,44 @@ impl Mul<u64> for Resources {
     }
 }
 
+/// The part of each of `parts` equal shares.
+impl Div<u64> for Resources {
+    type Output = Self;
+
+    fn div(self, parts: u64) -> Self {
+        Self {
+            sites: Sites(self.sites.0 / parts),
+            blocks: Blocks(self.blocks.0.map(|count| count / parts)),
+        }
+    }
+}
+
+impl Resources {
+    /// The LUT sites, and then the blocks of each kind.
+    pub(crate) fn amounts(self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.sites.0).chain(self.blocks.0)
+    }
+
+    pub(crate) fn from_amounts(mut amounts: impl Iterator<Item = u64>) -> Self {
+        let mut next = || amounts.next().expect("each resource has an amount");
+        Self {
+            sites: Sites(next()),
+            blocks: Blocks(std::array::from_fn(|_| next())),
+        }
+    }
+
+    pub(crate) fn saturating_sub(self, other: Self) -> Self {
+        Self {
+            sites: self.sites.saturating_sub(other.sites),
+            blocks: self.blocks.saturating_sub(other.blocks),
+        }
+    }
+
+    pub(crate) fn fit_in(self, free: Self) -> bool {
+        self.saturating_sub(free) == Self::default()
+    }
+}
+
 impl Sum for Resources {
     fn sum<I: Iterator<Item = Self>>(values: I) -> Self {
         values.fold(Self::default(), Self::add)
@@ -230,7 +278,8 @@ impl Cost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     capacity: Capacity,
-    memory_sites: Sites,
+    /// The LUT sites that can hold a memory, and the blocks.
+    for_memories: Resources,
     /// The number of cells in the longest chain, by the name of the cell.
     chains: BTreeMap<String, usize>,
 }
@@ -243,7 +292,10 @@ impl Device {
     ) -> Self {
         Self {
             capacity,
-            memory_sites,
+            for_memories: Resources {
+                sites: memory_sites,
+                blocks: capacity.blocks(),
+            },
             chains,
         }
     }
@@ -254,7 +306,12 @@ impl Device {
 
     /// The part of the LUT sites that can hold memories and shift registers.
     pub fn memory_sites(&self) -> Sites {
-        self.memory_sites
+        self.for_memories.sites
+    }
+
+    /// What memories and shift registers can take.
+    pub(crate) fn for_memories(&self) -> Resources {
+        self.for_memories
     }
 
     /// The number of cells in the longest chain that wires connect, for a cell that has
@@ -271,10 +328,13 @@ impl Device {
         }
     }
 
-    /// The same device where memories never lack LUT sites.
-    pub(crate) fn with_endless_memory_sites(&self) -> Self {
+    /// The same device where memories never lack LUT sites, or blocks of a kind that it has.
+    pub(crate) fn with_endless_memories(&self) -> Self {
         Self {
-            memory_sites: Sites(u64::MAX),
+            for_memories: Resources {
+                sites: Sites(u64::MAX),
+                blocks: self.for_memories.blocks.endless(),
+            },
             ..self.clone()
         }
     }
@@ -319,10 +379,11 @@ impl Capacity {
     /// What `used` needs beyond the device. The blocks come first, because the
     /// estimate of the LUT sites is less exact.
     pub(crate) fn shortage(self, used: Resources) -> (u64, Sites) {
-        (
-            used.blocks.saturating_sub(self.blocks).total(),
-            used.sites.saturating_sub(self.sites()),
-        )
+        let lacking = used.saturating_sub(Resources {
+            sites: self.sites(),
+            blocks: self.blocks,
+        });
+        (lacking.blocks.total(), lacking.sites)
     }
 
     /// The LUT sites that take the same share of the device as `blocks`.
@@ -351,6 +412,14 @@ impl Footprint {
     /// block has no finite number of them.
     pub(crate) fn sites(self, capacity: Capacity) -> f64 {
         self.area + capacity.sites_worth(self.blocks)
+    }
+
+    /// What `cells` of these take of the resources that memories share.
+    pub(crate) fn for_memories(self, cells: usize) -> Resources {
+        Resources {
+            sites: Sites((cells as f64 * self.memory_area).ceil() as u64),
+            blocks: self.blocks * cells as u64,
+        }
     }
 }
 

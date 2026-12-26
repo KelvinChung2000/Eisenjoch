@@ -122,12 +122,8 @@ pub(crate) enum PassFailure {
     MemoryLatency { memory: String },
     #[error("No memory cell of the technology fits `{memory}`, and registers cannot take writes from several clocks. Write it from one clock.")]
     NoMemoryCell { memory: String },
-    #[error("The design does not fit the device. Memory `{memory}` finds {free} free LUT sites of the {total} that can hold a memory, and fits neither them nor other cells nor registers. Choose a larger device or make the design smaller.")]
-    NoMemorySites {
-        memory: String,
-        free: u64,
-        total: u64,
-    },
+    #[error("The design does not fit the device. Each instance of memory `{memory}` finds {free} free, and fits neither them nor registers. Choose a larger device or make the design smaller.")]
+    NoMemoryResources { memory: String, free: String },
     #[error("Registers cannot hold `{memory}`, which has writes from several clocks. Write it from one clock, or map it to memory cells.")]
     SeveralWriteClocks { memory: String },
     #[error("The timing of cell `{cell}` has a delay for a bit that port `{port}` does not have. Correct the pins that come from {reference}.")]

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Add;
 use std::sync::Arc;
 
 use num_bigint::BigUint;
@@ -12,7 +13,7 @@ use crate::description::elaboration::{elaborate, Copy};
 use crate::description::source::{InputKind, Source};
 use crate::description::{Complaint, DescriptionError};
 use crate::ffi::Api;
-use crate::target::{Capacity, Footprint, TargetCosts};
+use crate::target::{Blocks, Capacity, Footprint, TargetCosts};
 use crate::view::HwModule;
 
 /// The width of the values that show where a start parameter goes.
@@ -65,6 +66,12 @@ impl Batch {
             }
         }
         Ok(batches.into_values().collect())
+    }
+
+    /// The blocks that one cell of each shape takes.
+    pub(crate) fn blocks(&self) -> Blocks {
+        let blocks = self.footprints.iter().map(|taken| taken.blocks);
+        blocks.fold(Blocks::NONE, Blocks::add)
     }
 
     /// The least that a memory in one of the shapes can cost.

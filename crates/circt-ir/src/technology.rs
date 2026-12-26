@@ -147,7 +147,7 @@ pub struct Technology {
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
-    bels: NamedBels,
+    pub(crate) bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
 }

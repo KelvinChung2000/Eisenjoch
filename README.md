@@ -224,9 +224,11 @@ A block costs its share of the LUT sites of the device. With 63400 sites and 270
 RAMs, one of them costs as much as 235 sites.
 
 The LUT sites with the `lut_pin` limit the cells that need it, and do not change their
-cost. Memories take these sites first, in the order of the design, and shift registers
-take what is left. When they run out, a memory moves to block RAM or registers and a shift
-register stays in flip-flops. A memory that has no other place is an error.
+cost. The blocks of the device limit the cells with a `bel`. The products that DSPs compute
+take their blocks first. The memories follow in the order of the design, and shift registers
+take the LUT sites that are left. When a resource runs out, a memory moves to the cheapest
+other cell that fits or to registers, and a shift register stays in flip-flops. A memory
+that has no other place is an error.
 
 ```toml
 [cells.mul_12x9]

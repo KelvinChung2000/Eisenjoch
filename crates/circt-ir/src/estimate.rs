@@ -1,3 +1,5 @@
+use std::ops::Add;
+
 use crate::accumulation::absorbed_adders;
 use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
@@ -25,6 +27,14 @@ pub(crate) fn resources(costs: &dyn TargetCosts, module: HwModule<'_>) -> Resour
         ..Resources::default()
     };
     logic + multipliers.into_iter().sum()
+}
+
+/// The blocks of the multiplications of a module that can use DSPs.
+pub(crate) fn blocks_of_products(costs: &dyn TargetCosts, module: HwModule<'_>) -> Blocks {
+    let products = module.operation().body();
+    let products = products.filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul));
+    let blocks = products.map(|operation| multiplier(costs, operation).0.blocks);
+    blocks.fold(Blocks::NONE, Add::add)
 }
 
 /// The LUT sites of everything but the multiplications.
