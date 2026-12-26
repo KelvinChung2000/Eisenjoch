@@ -5,7 +5,6 @@ mod selection;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::free_resources::FreeResources;
 use super::legalize_registers::{bit_name, shared_bits};
 use super::map_memories::{register_words, Outputs};
 use super::match_cells::{Pattern, PrototypeBit};
@@ -14,6 +13,7 @@ use super::pins::Muxes;
 use crate::cell::Declarations;
 use crate::context::Context;
 use crate::description::operator::Operator;
+use crate::estimate::DesignResources;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
@@ -63,11 +63,17 @@ impl Pass for MapShiftRegisters {
             return Ok(());
         }
         let mut declarations = Declarations::of(&design);
-        let mut free = FreeResources::of(&design, &*self.costs)?;
+        let mut resources = DesignResources::of_memories(&design, &*self.costs)?;
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
                 share_bits(module, rewriter)?;
-                map_module(module, &mut cells, &mut free, &mut declarations, rewriter)
+                map_module(
+                    module,
+                    &mut cells,
+                    &mut resources,
+                    &mut declarations,
+                    rewriter,
+                )
             })?;
         }
         Ok(())
@@ -109,7 +115,7 @@ fn share_bits<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(
 fn map_module<'m>(
     module: HwModule<'m>,
     cells: &mut Cells<'_>,
-    free: &mut FreeResources<'m>,
+    resources: &mut DesignResources<'m>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) -> Result<(), PassFailure> {
@@ -117,14 +123,16 @@ fn map_module<'m>(
     let stages = Stages::of(module, &muxes);
     let mut covered = Vec::new();
     for row in stages.rows() {
-        let Sites(free_sites) = free.in_each(module).sites;
+        let Sites(free_sites) = resources.free_in_each(module).memory_sites;
         let chains = cut(&stages, cells, &row, free_sites as f64)?;
         let sites: f64 = chains.iter().map(Chains::memory_sites).sum();
+        let sites = Sites(sites.ceil() as u64);
         let taken = Resources {
-            sites: Sites(sites.ceil() as u64),
+            sites,
+            memory_sites: sites,
             blocks: Blocks::NONE,
         };
-        free.take(module, taken);
+        resources.hold_memory(module, taken);
         covered.extend(chains);
     }
     let mut nets = Nets::default();

@@ -36,7 +36,7 @@ pub(super) struct Plan<'t, 'm> {
 
 impl Plan<'_, '_> {
     pub(super) fn resources(&self) -> Resources {
-        self.shape.footprint.for_memories(self.cost.cells)
+        self.shape.footprint.of_cells(self.cost.cells)
     }
 }
 
@@ -644,9 +644,8 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             };
             (shape, geometry, cost)
         });
-        let (fitting, others): (Vec<_>, Vec<_>) = shapes.partition(|(shape, _, cost)| {
-            shape.footprint.for_memories(cost.cells).fit_in(self.free)
-        });
+        let (fitting, others): (Vec<_>, Vec<_>) = shapes
+            .partition(|(shape, _, cost)| shape.footprint.of_cells(cost.cells).fit_in(self.free));
         self.lacks_resources |= !others.is_empty();
         let cheapest = fitting
             .into_iter()

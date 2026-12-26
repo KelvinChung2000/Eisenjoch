@@ -263,16 +263,8 @@ impl Module<'_> {
     /// Estimates what the design takes on the device of the context, where each
     /// multiplication that can use DSPs does so.
     pub fn resources(&self) -> Result<Resources, Error> {
-        let design = self.design();
-        let counts = design
-            .instance_counts()
-            .map_err(|_| Error::RecursiveInstance)?;
-        Ok(counts
-            .into_iter()
-            .map(|(module, instances)| {
-                estimate::resources(&*self.context.target.costs, module) * instances
-            })
-            .sum())
+        estimate::resources(&*self.context.target.costs, &self.design())
+            .map_err(|_| Error::RecursiveInstance)
     }
 
     pub fn to_text(&self) -> String {

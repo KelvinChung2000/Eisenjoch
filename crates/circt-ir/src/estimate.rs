@@ -1,17 +1,110 @@
-use std::ops::Add;
+use std::collections::{HashMap, HashSet};
 
 use crate::accumulation::absorbed_adders;
 use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
 use crate::operation::{Operation, Value};
+use crate::pass::PassFailure;
 use crate::product::{Factor, Product};
-use crate::target::{Blocks, DspId, Read, Resources, Sites, TargetCosts};
-use crate::view::{HwModule, OpKind, Type};
+use crate::target::{AddedLogic, Blocks, DspId, Read, Resources, Sites, TargetCosts};
+use crate::view::{Design, HwModule, Memory, OpKind, Type};
 use crate::word::Word;
 
-/// The resources of a module without the bodies of its instances, where each
-/// multiplication that can use DSPs does so.
-pub(crate) fn resources(costs: &dyn TargetCosts, module: HwModule<'_>) -> Resources {
+/// What a design takes of its device, and what is free. Each module records what holds its
+/// memories, because `techmap` replaces the cells that show it.
+pub(crate) struct DesignResources<'m> {
+    instances: HashMap<&'m str, u64>,
+    device: Resources,
+    used: Resources,
+}
+
+impl<'m> DesignResources<'m> {
+    /// Counts what holds the memories and shift registers that are mapped.
+    pub(crate) fn of_memories(
+        design: &Design<'m>,
+        costs: &dyn TargetCosts,
+    ) -> Result<Self, PassFailure> {
+        let counts = design.instance_counts()?;
+        let used = counts.iter();
+        let used = used.map(|(module, instances)| module.memory_resources() * *instances);
+        Ok(Self {
+            device: costs.device().resources(),
+            used: used.sum(),
+            instances: counts
+                .into_iter()
+                .map(|(module, instances)| (HwModule::name(&module), instances))
+                .collect(),
+        })
+    }
+
+    /// Estimates everything but the multiplications. A memory that is not mapped goes to
+    /// blocks until none is left, then to LUTs, and to registers last.
+    pub(crate) fn without_products(
+        design: &Design<'m>,
+        costs: &dyn TargetCosts,
+    ) -> Result<Self, PassFailure> {
+        let mut resources = Self::of_memories(design, costs)?;
+        for module in design.modules() {
+            let logic = Resources {
+                sites: logic_sites(costs, module),
+                ..Resources::default()
+            };
+            resources.take(module, logic);
+            for memory in memories(costs, module) {
+                let free = resources.free_in_each(module);
+                let mut ways = memory.into_iter();
+                let way = ways.find(|way| way.fit_in(free));
+                resources.take(module, way.expect("registers take no blocks"));
+            }
+        }
+        Ok(resources)
+    }
+
+    pub(crate) fn used(&self) -> Resources {
+        self.used
+    }
+
+    /// What is free for one instance of a module, where all instances get as much.
+    pub(crate) fn free_in_each(&self, module: HwModule<'m>) -> Resources {
+        self.device.saturating_sub(self.used) / self.instances[module.name()]
+    }
+
+    /// Gives `resources` to each instance of a module, which records them.
+    pub(crate) fn hold_memory(&mut self, module: HwModule<'m>, resources: Resources) {
+        assert!(resources.fit_in(self.free_in_each(module)));
+        if resources != Resources::default() {
+            self.take(module, resources);
+            module.set_memory_resources(module.memory_resources() + resources);
+        }
+    }
+
+    fn take(&mut self, module: HwModule<'m>, resources: Resources) {
+        self.used = self.used + resources * self.instances[module.name()];
+    }
+}
+
+/// The resources of a design, where each multiplication that can use DSPs does so.
+pub(crate) fn resources(
+    costs: &dyn TargetCosts,
+    design: &Design<'_>,
+) -> Result<Resources, PassFailure> {
+    let mut resources = DesignResources::without_products(design, costs)?;
+    let mut absorbed = Sites(0);
+    for module in design.modules() {
+        let (products, saved) = products(costs, module);
+        resources.take(module, products);
+        absorbed = absorbed + saved * resources.instances[module.name()];
+    }
+    let used = resources.used();
+    Ok(Resources {
+        sites: used.sites.saturating_sub(absorbed),
+        ..used
+    })
+}
+
+/// The resources of the multiplications of a module, and the LUT sites of the adders that
+/// their DSPs take in.
+fn products(costs: &dyn TargetCosts, module: HwModule<'_>) -> (Resources, Sites) {
     let (products, multipliers): (Vec<_>, Vec<_>) = module
         .operation()
         .body()
@@ -22,23 +115,53 @@ pub(crate) fn resources(costs: &dyn TargetCosts, module: HwModule<'_>) -> Resour
         })
         .unzip();
     let absorbed = absorbed_adders(costs, &products).into_iter().sum();
-    let logic = Resources {
-        sites: logic_sites(costs, module).saturating_sub(absorbed),
-        ..Resources::default()
+    (multipliers.into_iter().sum(), absorbed)
+}
+
+/// What each memory of a module can take, with the way that the mapping prefers first.
+fn memories(costs: &dyn TargetCosts, module: HwModule<'_>) -> Vec<Vec<Resources>> {
+    let operations = || module.operation().body();
+    let memories = operations().filter_map(|operation| match OpKind::read(operation) {
+        Some(OpKind::Memory(memory)) => Some((operation.results()[0], memory)),
+        _ => None,
+    });
+    let memories: Vec<_> = memories.collect();
+    if memories.is_empty() {
+        return Vec::new();
+    }
+    let api = module.operation().api;
+    let held: HashSet<_> = operations()
+        .filter_map(|operation| match OpKind::read(operation) {
+            Some(OpKind::Register(register)) => {
+                Some(Loaded::of(api, register.next, operation.results()[0]).data)
+            }
+            _ => None,
+        })
+        .collect();
+    let reads_after_clock = |memory: Value<'_>| {
+        let mut results = memory.users(api).flat_map(Operation::results);
+        results.all(|word| word.has_one_use(api) && held.contains(&word))
     };
-    logic + multipliers.into_iter().sum()
+    let ways = memories.into_iter().map(|(value, memory)| {
+        let Memory { depth, width, .. } = memory;
+        let after_clock = memory.read_latency > 0 || reads_after_clock(value);
+        let reads = [Read::AfterClock, Read::AfterAddress];
+        let reads = reads.into_iter().skip(usize::from(!after_clock));
+        let in_cells = reads.map(|read| costs.memory(depth, width, read).resources());
+        let words = depth as usize * width as usize;
+        let in_registers =
+            AddedLogic::registers(words) + AddedLogic::choice(words - width as usize);
+        let in_registers = Resources {
+            sites: Sites(costs.added_logic(in_registers).ceil() as u64),
+            ..Resources::default()
+        };
+        in_cells.chain([in_registers]).collect()
+    });
+    ways.collect()
 }
 
-/// The blocks of the multiplications of a module that can use DSPs.
-pub(crate) fn blocks_of_products(costs: &dyn TargetCosts, module: HwModule<'_>) -> Blocks {
-    let products = module.operation().body();
-    let products = products.filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul));
-    let blocks = products.map(|operation| multiplier(costs, operation).0.blocks);
-    blocks.fold(Blocks::NONE, Add::add)
-}
-
-/// The LUT sites of everything but the multiplications.
-pub(crate) fn logic_sites(costs: &dyn TargetCosts, module: HwModule<'_>) -> Sites {
+/// The LUT sites of the logic of a module, without multiplications and memories.
+fn logic_sites(costs: &dyn TargetCosts, module: HwModule<'_>) -> Sites {
     module
         .operation()
         .body()
@@ -97,10 +220,6 @@ fn logic(costs: &dyn TargetCosts, operation: Operation<'_>, kind: &OpKind<'_>) -
         }
         OpKind::DivU | OpKind::DivS | OpKind::ModU | OpKind::ModS => {
             costs.subtractor(result()).sites * u64::from(result())
-        }
-        OpKind::Memory(memory) => {
-            let read = Read::with_latency(memory.read_latency);
-            costs.memory(memory.depth, memory.width, read).sites
         }
         _ => Sites(0),
     }

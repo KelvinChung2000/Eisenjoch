@@ -175,6 +175,12 @@ its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
 
+`allocate-dsps` chooses for the whole design which products use DSPs. It runs after the
+memories are mapped, so it knows the LUT sites and the blocks that they take. A design that
+fits comes first, then a short slowest path, and then a balance between LUT sites and DSPs.
+A design that does not fit gives a warning with the LUT sites that it needs and the blocks
+that it takes. With `--word-level` no memory is mapped, and an estimate takes its place.
+
 `map-cells` fits products into the described cells that multiply. It splits a
 product that is too wide for one cell, and takes the cells and shapes that need the
 least area together with the LUTs that add up the parts. It takes in the registers, the adder in front
@@ -231,11 +237,11 @@ A block costs its share of the LUT sites of the device. With 63400 sites and 270
 RAMs, one of them costs as much as 235 sites.
 
 The LUT sites with the `lut_pin` limit the cells that need it, and do not change their
-cost. The blocks of the device limit the cells with a `bel`. The products that DSPs compute
-take their blocks first. The memories follow in the order of the design, and shift registers
-take the LUT sites that are left. When a resource runs out, a memory moves to the cheapest
-other cell that fits or to registers, and a shift register stays in flip-flops. A memory
-that has no other place is an error.
+cost. The blocks of the device limit the cells with a `bel`. The memories take theirs first,
+in the order of the design. The products take the blocks that are left, and the shift
+registers take the LUT sites with the `lut_pin` that are left. When a resource runs out, a
+memory moves to the cheapest other cell that fits or to registers, and a shift register
+stays in flip-flops. A memory that has no other place is an error.
 
 ```toml
 [cells.mul_12x9]

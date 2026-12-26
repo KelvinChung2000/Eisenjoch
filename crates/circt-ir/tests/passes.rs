@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use circt_ir::{Context, HwModule, Module, OpKind, Technology, TechnologyCosts, MAPPING_PIPELINE};
+use circt_ir::{
+    Context, HwModule, Module, OpKind, Sites, Technology, TechnologyCosts, MAPPING_PIPELINE,
+};
 use common::fabric::{database, Bels};
 use common::{
     circt, circt_root, context_in, copy_with, costs_in, seven_series, technology_in, xc7a100t, XC7,
@@ -161,22 +163,90 @@ fn dsps_go_to_as_many_products_as_the_device_favours(
     assert_eq!(total, kept);
 }
 
+const MAP_MEMORIES: &str = "map-memories,techmap{map=cells},canonicalize,cse,allocate-dsps";
+
+/// A memory that no pass has mapped counts by an estimate.
 #[rstest]
-#[case::fits(1000, 4, "")]
-#[case::fits_without_dsps(100_000, 2, "")]
-#[case::too_large(200, 2, "The design does not fit the device.")]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+#[case::fits(four_products(), (1000, 4, 270), "allocate-dsps", &[])]
+#[case::fits_without_dsps(four_products(), (100_000, 2, 270), "allocate-dsps", &[])]
+#[case::too_large(
+    four_products(),
+    (200, 2, 270),
+    "allocate-dsps",
+    &["of the 200 LUT sites and 2 of the 2 `DSP48E1_DSP48E1` BELs."]
+)]
+#[case::estimated_blocks(memories(100, (512, 32), 1), (4000, 2, 100), "allocate-dsps", &[])]
+#[case::estimated_lut_rams(
+    memories(100, (512, 32), 1),
+    (4000, 2, 10),
+    "allocate-dsps",
+    &["of the 4000 LUT sites and 10 of the 10 `RAMB18E1_RAMB18E1` BELs."]
+)]
+#[case::mapped_blocks(memories(100, (512, 32), 1), (4000, 2, 100), MAP_MEMORIES, &[])]
+#[case::mapped_blocks_and_products(
+    memories(100, (512, 32), 1) + &four_products(),
+    (200, 2, 100),
+    MAP_MEMORIES,
+    &["2 of the 2 `DSP48E1_DSP48E1` BELs", "100 of the 100 `RAMB18E1_RAMB18E1` BELs"]
+)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_design_that_does_not_fit_gives_a_warning(
-    #[case] sites: usize,
-    #[case] dsps: usize,
-    #[case] expected: &str,
+    #[case] design: String,
+    #[case] (sites, dsps, rams): (usize, usize, usize),
+    #[case] pipeline: &str,
+    #[case] expected: &[&str],
 ) {
-    let context = Context::new(circt(), device(sites, sites / 4, dsps, 270));
+    let context = Context::new(circt(), device(sites, sites / 4, dsps, rams));
     let context = context.with_technology(technology_in(XC7));
-    let mut module = context.parse(&four_products()).unwrap();
-    let warnings = module.run_passes("allocate-dsps").unwrap();
+    let mut module = context.parse(&design).unwrap();
+    let warnings = module.run_passes(pipeline).unwrap();
     assert_eq!(warnings.is_empty(), expected.is_empty(), "{warnings}");
-    assert!(warnings.contains(expected), "{warnings}");
+    for expected in expected {
+        assert!(warnings.contains(expected), "{warnings}");
+    }
+}
+
+/// The sum is slower than each product, so the balance between LUT sites and DSPs decides.
+#[rstest]
+#[case::no_block_ram(0)]
+#[case::most_block_rams(260)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn block_rams_do_not_change_the_balance_of_products(#[case] count_of_memories: usize) {
+    let context = Context::new(circt(), device(4000, 1000, 20, 270));
+    let context = context.with_technology(technology_in(XC7));
+    let sum = "hw.module @sum(in %a : i600, in %b : i600, out y : i600) {
+        %0 = comb.add %a, %b : i600
+        hw.output %0 : i600
+    }";
+    let design = memories(count_of_memories, (512, 32), 1) + &four_products() + sum;
+    let mut module = context.parse(&design).unwrap();
+    module.run_passes(MAP_MEMORIES).unwrap();
+    let mapped = module.to_text();
+    assert_eq!(mapped.matches("comb.mul").count(), 3, "{mapped}");
+}
+
+/// The words of 64 x 16 bits take half a LUT site for each flip-flop.
+#[rstest]
+#[case::estimated_block("canonicalize", (512, 32), (0, 0, 1))]
+#[case::mapped_block("map-memories", (512, 32), (0, 0, 1))]
+#[case::mapped_lut_ram("map-memories", (64, 3), (4, 4, 0))]
+#[case::lut_ram_after_techmap("map-memories,techmap{map=cells}", (64, 3), (4, 4, 0))]
+#[case::registers("map-memories-to-registers", (64, 16), (512, 0, 0))]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn the_resources_of_a_design_include_its_memories(
+    #[case] pipeline: &str,
+    #[case] words: (usize, usize),
+    #[case] (sites, memory_sites, blocks): (u64, u64, u64),
+) {
+    let context = context(Some(XC7));
+    let mut module = context.parse(&memories(1, words, 1)).unwrap();
+    module.run_passes(pipeline).unwrap();
+    let used = module.resources().unwrap();
+    assert!(used.sites >= Sites(sites), "{used:?}");
+    assert_eq!(
+        (used.memory_sites, used.blocks.total()),
+        (Sites(memory_sites), blocks)
+    );
 }
 
 /// Half of the DSPs is a large share, so a product takes one only on a slow path. The sum of
@@ -215,8 +285,7 @@ fn a_product_counts_the_delay_of_the_memory_in_front(#[case] source: &str, #[cas
          }}"
     );
     let mut module = context.parse(&design).unwrap();
-    let pipeline = "map-memories,techmap{map=cells},canonicalize,cse,allocate-dsps";
-    module.run_passes(pipeline).unwrap();
+    module.run_passes(MAP_MEMORIES).unwrap();
     let mapped = module.to_text();
     assert_eq!(mapped.matches("comb.mul").count(), kept, "{mapped}");
 }
@@ -573,10 +642,13 @@ fn memories_take_no_more_blocks_than_the_device_has(
 
 /// A technology whose multipliers and memories are the same blocks.
 #[rstest]
-#[case::enough(3, 2)]
-#[case::product_comes_first(2, 1)]
+#[case::enough(3, [2, 1])]
+#[case::memories_come_first(2, [2, 0])]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn memories_leave_the_blocks_of_the_products(#[case] blocks: usize, #[case] in_blocks: usize) {
+fn products_take_the_blocks_that_memories_leave(
+    #[case] blocks: usize,
+    #[case] expected: [usize; 2],
+) {
     let directory = copy_with("tests/technologies/one-of-each", |manifest| {
         manifest.replace("bel = \"MUL16\"", "bel = \"RAM1K16\"")
     });
@@ -594,9 +666,13 @@ fn memories_leave_the_blocks_of_the_products(#[case] blocks: usize, #[case] in_b
     }";
     let design = memories(2, (1024, 16), 1) + product;
     let mut module = context.parse(&design).unwrap();
-    module.run_passes("map-memories").unwrap();
+    module.run_passes(MAP_MEMORIES).unwrap();
     let mapped = module.to_text();
-    assert_eq!(count(&mapped, "$block_ram"), in_blocks, "{mapped}");
+    let taken = [
+        count(&mapped, "@RAM1K16"),
+        mapped.matches("comb.mul").count(),
+    ];
+    assert_eq!(taken, expected, "{mapped}");
 }
 
 #[rstest]

@@ -6,7 +6,7 @@ use num_bigint::BigUint;
 
 use crate::accumulation::absorbed_adders;
 use crate::cell::Declarations;
-use crate::estimate::logic_sites;
+use crate::estimate::DesignResources;
 use crate::ffi::Api;
 use crate::known_bits::{active_width, constant};
 use crate::operation::{Operation, Value};
@@ -60,15 +60,10 @@ impl Pass for AllocateDsps {
         let (used, forms) = allocation.choose();
         let capacity = costs.capacity();
         if capacity.shortage(used) > (0, Sites(0)) {
-            let dsps = costs.dsps().iter().map(|dsp| dsp.footprint.blocks);
-            let dsps = dsps.fold(Blocks::NONE, Blocks::add);
             design.warn(&format!(
-                "The design does not fit the device. It needs an estimated {} of {} LUT sites and {} of {} DSPs. \
+                "The design does not fit the device. It needs an estimated {}. \
                  Choose a larger device or make the design smaller.",
-                used.sites.0,
-                capacity.sites().0,
-                used.blocks.total(),
-                capacity.blocks().of_kinds_in(dsps).total(),
+                self.shares(used),
             ));
         }
         for (part, forms) in allocation.parts.iter().zip(forms) {
@@ -81,6 +76,19 @@ impl Pass for AllocateDsps {
 }
 
 impl AllocateDsps {
+    /// How much of the LUT sites and of each kind of block `used` takes.
+    fn shares(&self, used: Resources) -> String {
+        let capacity = self.costs.capacity();
+        let sites = format!("{} of the {} LUT sites", used.sites.0, capacity.sites().0);
+        let blocks = self.technology.bels.kinds_in(used.blocks);
+        let blocks = blocks.map(|(kind, bel)| {
+            let [used, all] = [used.blocks, capacity.blocks()].map(|blocks| blocks.count(kind));
+            format!("{used} of the {all} `{bel}` BELs")
+        });
+        let shares: Vec<_> = std::iter::once(sites).chain(blocks).collect();
+        shares.join(" and ")
+    }
+
     fn factor_products(&self, design: &Design<'_>) -> Result<(), PassFailure> {
         let costs = &*self.costs;
         design
@@ -176,6 +184,7 @@ impl InDsps {
         Resources {
             sites: used.sites.saturating_sub(self.saved),
             blocks: used.blocks + self.blocks,
+            ..used
         }
     }
 
@@ -294,7 +303,7 @@ struct Choice {
 struct Allocation<'c, 'm> {
     costs: &'c dyn TargetCosts,
     /// The rest of the design.
-    logic: Sites,
+    others: Resources,
     parts: Vec<Part<'c, 'm>>,
 }
 
@@ -308,16 +317,14 @@ impl<'c, 'm> Allocation<'c, 'm> {
             technology,
             declarations: &Declarations::of(design),
         };
-        let mut logic = Sites(0);
         let mut parts = Vec::new();
         for (module, instances) in design.instance_counts()? {
             rewrite_greedily(module, &[&SplitProduct { costs }])?;
-            logic = logic + logic_sites(costs, module) * instances;
             parts.push(Part::of(costs, cells, module, instances)?);
         }
         Ok(Self {
             costs,
-            logic,
+            others: DesignResources::without_products(design, costs)?.used(),
             parts,
         })
     }
@@ -327,9 +334,20 @@ impl<'c, 'm> Allocation<'c, 'm> {
         let capacity = self.costs.capacity();
         Outcome {
             shortage: capacity.shortage(used),
-            utilisation: capacity.utilisation(used),
+            utilisation: self.utilisation(used),
             delay: self.slowest(&forms).overall(),
         }
+    }
+
+    /// The share of the scarcest resource that a choice can change. A design with many
+    /// block RAMs would make all choices equal if they counted too.
+    fn utilisation(&self, used: Resources) -> f64 {
+        let dsps = self.costs.dsps().iter().map(|dsp| dsp.footprint.blocks);
+        let dsps = dsps.fold(Blocks::NONE, Blocks::add);
+        self.costs.capacity().utilisation(Resources {
+            blocks: used.blocks.of_kinds_in(dsps),
+            ..used
+        })
     }
 
     /// Finds the choice that fits the device, then the one without a slower path,
@@ -374,7 +392,7 @@ impl<'c, 'm> Allocation<'c, 'm> {
         let best = fitting()
             .filter(|choice| choice.delay <= limit)
             .min_by(|left, right| {
-                let utilisation = |choice: &Choice| capacity.utilisation(choice.used);
+                let utilisation = |choice: &Choice| self.utilisation(choice.used);
                 utilisation(left).total_cmp(&utilisation(right))
             })
             .expect("the fastest choice meets the limit");
@@ -398,9 +416,10 @@ impl<'c, 'm> Allocation<'c, 'm> {
 
     fn used_in_luts(&self) -> Resources {
         let multipliers = self.parts.iter().flat_map(|part| &part.multipliers);
+        let sites = multipliers.map(|multiplier| multiplier.lut_sites).sum();
         Resources {
-            sites: self.logic + multipliers.map(|multiplier| multiplier.lut_sites).sum(),
-            blocks: Blocks::NONE,
+            sites: self.others.sites + sites,
+            ..self.others
         }
     }
 

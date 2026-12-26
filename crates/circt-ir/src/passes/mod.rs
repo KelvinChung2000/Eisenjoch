@@ -2,7 +2,6 @@ mod allocate_dsps;
 mod arith_combine;
 mod constant_registers;
 pub(crate) mod cover_luts;
-mod free_resources;
 mod insert_clock_buffers;
 mod insert_pads;
 mod legalize_registers;
@@ -44,7 +43,13 @@ pub static PASSES: [PassInfo; 17] = [
 
 macro_rules! word_level {
     () => {
-        "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine,allocate-dsps,canonicalize,cse"
+        "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine"
+    };
+}
+
+macro_rules! dsps {
+    () => {
+        "allocate-dsps,canonicalize,cse"
     };
 }
 
@@ -76,14 +81,16 @@ pub(crate) const SAMPLE_CELLS: &str = concat!(
 pub(crate) const SAMPLE_LOGIC: &str = concat!("techmap{map=cells},canonicalize,cse,", logic!());
 
 /// The word-level passes that an imported design needs before it is mapped.
-pub const DEFAULT_PIPELINE: &str = word_level!();
+pub const DEFAULT_PIPELINE: &str = concat!(word_level!(), ",", dsps!());
 
-/// The passes that take an imported design to the cells of a technology.
+/// The passes that take an imported design to the cells of a technology. Products take the
+/// blocks and the LUT sites that memories leave.
 pub const MAPPING_PIPELINE: &str = concat!(
     word_level!(),
-    ",",
+    ",canonicalize,cse,",
     memories!(),
-    ",techmap{map=cells},canonicalize,cse",
+    ",techmap{map=cells},canonicalize,cse,",
+    dsps!(),
     ",map-cells,constant-registers,remove-unused-state,canonicalize,cse",
     ",techmap{map=cells},canonicalize,cse",
     ",map-shift-registers,remove-unused-state,canonicalize,cse",

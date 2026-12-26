@@ -135,6 +135,8 @@ quantity!(Sites Picoseconds);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
     pub sites: Sites,
+    /// Those of `sites` that have to hold a memory.
+    pub memory_sites: Sites,
     pub blocks: Blocks,
 }
 
@@ -144,6 +146,7 @@ impl Add for Resources {
     fn add(self, other: Self) -> Self {
         Self {
             sites: self.sites + other.sites,
+            memory_sites: self.memory_sites + other.memory_sites,
             blocks: self.blocks + other.blocks,
         }
     }
@@ -155,6 +158,7 @@ impl Mul<u64> for Resources {
     fn mul(self, count: u64) -> Self {
         Self {
             sites: self.sites * count,
+            memory_sites: self.memory_sites * count,
             blocks: self.blocks * count,
         }
     }
@@ -167,21 +171,24 @@ impl Div<u64> for Resources {
     fn div(self, parts: u64) -> Self {
         Self {
             sites: Sites(self.sites.0 / parts),
+            memory_sites: Sites(self.memory_sites.0 / parts),
             blocks: Blocks(self.blocks.0.map(|count| count / parts)),
         }
     }
 }
 
 impl Resources {
-    /// The LUT sites, and then the blocks of each kind.
+    /// The LUT sites, those that hold a memory, and then the blocks of each kind.
     pub(crate) fn amounts(self) -> impl Iterator<Item = u64> {
-        std::iter::once(self.sites.0).chain(self.blocks.0)
+        let sites = [self.sites.0, self.memory_sites.0];
+        sites.into_iter().chain(self.blocks.0)
     }
 
     pub(crate) fn from_amounts(mut amounts: impl Iterator<Item = u64>) -> Self {
         let mut next = || amounts.next().expect("each resource has an amount");
         Self {
             sites: Sites(next()),
+            memory_sites: Sites(next()),
             blocks: Blocks(std::array::from_fn(|_| next())),
         }
     }
@@ -189,12 +196,16 @@ impl Resources {
     pub(crate) fn saturating_sub(self, other: Self) -> Self {
         Self {
             sites: self.sites.saturating_sub(other.sites),
+            memory_sites: self.memory_sites.saturating_sub(other.memory_sites),
             blocks: self.blocks.saturating_sub(other.blocks),
         }
     }
 
+    /// Whether cells for memories find a place. Other LUT sites do not limit them, because
+    /// an estimate says how many of those the logic takes.
     pub(crate) fn fit_in(self, free: Self) -> bool {
-        self.saturating_sub(free) == Self::default()
+        self.memory_sites <= free.memory_sites
+            && self.blocks.saturating_sub(free.blocks) == Blocks::NONE
     }
 }
 
@@ -253,6 +264,7 @@ impl Cost {
     pub fn resources(self) -> Resources {
         Resources {
             sites: self.sites,
+            memory_sites: Sites(0),
             blocks: self.blocks,
         }
     }
@@ -294,9 +306,10 @@ impl Missing {
 /// reads it from a chip database.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
+    /// What sets the prices.
     capacity: Capacity,
-    /// The LUT sites that can hold a memory, and the blocks.
-    for_memories: Resources,
+    /// What limits a design.
+    resources: Resources,
     /// The number of cells in the longest chain, by the name of the cell.
     chains: BTreeMap<String, usize>,
     /// The cells that the device cannot hold in each of their shapes, by their names.
@@ -312,8 +325,9 @@ impl Device {
     ) -> Self {
         Self {
             capacity,
-            for_memories: Resources {
-                sites: memory_sites,
+            resources: Resources {
+                sites: capacity.sites(),
+                memory_sites,
                 blocks: capacity.blocks(),
             },
             chains,
@@ -327,12 +341,11 @@ impl Device {
 
     /// The part of the LUT sites that can hold memories and shift registers.
     pub fn memory_sites(&self) -> Sites {
-        self.for_memories.sites
+        self.resources.memory_sites
     }
 
-    /// What memories and shift registers can take.
-    pub(crate) fn for_memories(&self) -> Resources {
-        self.for_memories
+    pub(crate) fn resources(&self) -> Resources {
+        self.resources
     }
 
     /// The number of cells in the longest chain that wires connect, for a cell that has
@@ -382,9 +395,10 @@ impl Device {
     /// The same device where memories never lack LUT sites, or blocks of a kind that it has.
     pub(crate) fn with_endless_memories(&self) -> Self {
         Self {
-            for_memories: Resources {
-                sites: Sites(u64::MAX),
-                blocks: self.for_memories.blocks.endless(),
+            resources: Resources {
+                memory_sites: Sites(u64::MAX),
+                blocks: self.resources.blocks.endless(),
+                ..self.resources
             },
             ..self.clone()
         }
@@ -430,11 +444,8 @@ impl Capacity {
     /// What `used` needs beyond the device. The blocks come first, because the
     /// estimate of the LUT sites is less exact.
     pub(crate) fn shortage(self, used: Resources) -> (u64, Sites) {
-        let lacking = used.saturating_sub(Resources {
-            sites: self.sites(),
-            blocks: self.blocks,
-        });
-        (lacking.blocks.total(), lacking.sites)
+        let blocks = used.blocks.saturating_sub(self.blocks);
+        (blocks.total(), used.sites.saturating_sub(self.sites()))
     }
 
     /// The LUT sites that take the same share of the device as `blocks`.
@@ -465,10 +476,11 @@ impl Footprint {
         self.area + capacity.sites_worth(self.blocks)
     }
 
-    /// What `cells` of these take of the resources that memories share.
-    pub(crate) fn for_memories(self, cells: usize) -> Resources {
+    pub(crate) fn of_cells(self, cells: usize) -> Resources {
+        let sites = |area: f64| Sites((cells as f64 * area).ceil() as u64);
         Resources {
-            sites: Sites((cells as f64 * self.memory_area).ceil() as u64),
+            sites: sites(self.area),
+            memory_sites: sites(self.memory_area),
             blocks: self.blocks * cells as u64,
         }
     }

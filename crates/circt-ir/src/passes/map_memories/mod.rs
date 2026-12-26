@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use num_bigint::BigUint;
 
-use super::free_resources::FreeResources;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
 use crate::description::memory::Batch;
+use crate::estimate::DesignResources;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
@@ -68,7 +68,7 @@ impl Pass for MapMemories {
         let batches = cells.memories(api, &self.costs);
         let batches = batches.map_err(crate::Error::from)?;
         let mut declarations = Declarations::of(&design);
-        let mut free = FreeResources::of(&design, &*self.costs)?;
+        let mut resources = DesignResources::of_memories(&design, &*self.costs)?;
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
                 let costs = &self.costs;
@@ -78,7 +78,7 @@ impl Pass for MapMemories {
                     &self.technology,
                     &batches,
                     costs,
-                    &mut free,
+                    &mut resources,
                     declarations,
                     rewriter,
                 )
@@ -102,7 +102,7 @@ fn map_module<'m>(
     technology: &Technology,
     batches: &[(&Batch, f64)],
     costs: &Arc<dyn TargetCosts>,
-    free: &mut FreeResources<'m>,
+    resources: &mut DesignResources<'m>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
 ) -> Result<(), PassFailure> {
@@ -139,7 +139,7 @@ fn map_module<'m>(
             costs,
             memory: &memory,
             logic: &mut logic,
-            free: free.in_each(module),
+            free: resources.free_in_each(module),
             lacks_resources: false,
         };
         let sites_in_registers =
@@ -152,7 +152,7 @@ fn map_module<'m>(
                     && in_registers
                         .is_none_or(|sites| sites > costs.capacity().sites().0 as f64) =>
             {
-                let all = costs.device().for_memories();
+                let all = costs.device().resources();
                 return Err(PassFailure::NoMemoryResources {
                     memory: memory.name.clone(),
                     free: free_of_all(technology, batches, search.free, all),
@@ -173,7 +173,7 @@ fn map_module<'m>(
             plan: &plan,
         }
         .build(&mut outputs);
-        free.take(module, plan.resources());
+        resources.hold_memory(module, plan.resources());
         mapped.push(memory);
     }
     replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &mapped);
@@ -191,7 +191,7 @@ fn free_of_all(
     let taken = taken.fold(Blocks::NONE, Blocks::add);
     let sites = format!(
         "{} of the {} LUT sites that can hold a memory",
-        free.sites.0, all.sites.0
+        free.memory_sites.0, all.memory_sites.0
     );
     let blocks = technology.bels.kinds_in(taken).map(|(kind, bel)| {
         let [free, all] = [free, all].map(|resources| resources.blocks.count(kind));

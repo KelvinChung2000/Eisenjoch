@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::map_memories::logic::Logic;
 use super::map_memories::model::{MemoryModel, Word};
 use super::map_memories::registers::Surroundings;
@@ -7,12 +9,15 @@ use super::nets::Nets;
 use super::pins::Muxes;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::target::{AddedLogic, Resources, Sites, TargetCosts};
 use crate::view::HwModule;
 
 /// Turns each memory into one register for each word, with a decoder for each write and
 /// a tree of muxes for each read.
 #[derive(Clone)]
-pub(super) struct MapMemoriesToRegisters;
+pub(super) struct MapMemoriesToRegisters {
+    costs: Arc<dyn TargetCosts>,
+}
 
 impl Pass for MapMemoriesToRegisters {
     type Unit<'m> = HwModule<'m>;
@@ -20,16 +25,24 @@ impl Pass for MapMemoriesToRegisters {
     const NAME: &'static str = "map-memories-to-registers";
     const SUMMARY: &'static str = "Turn memories into registers and muxes";
 
-    fn new(_: &PassSetup<'_>) -> Result<Self, SetupError> {
-        Ok(Self)
+    fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
+        Ok(Self {
+            costs: setup.costs(),
+        })
     }
 
     fn run(&self, module: HwModule<'_>) -> Result<(), PassFailure> {
-        rewrite_module(module, |rewriter| map_module(module, rewriter))
+        rewrite_module(module, |rewriter| {
+            map_module(module, &*self.costs, rewriter)
+        })
     }
 }
 
-fn map_module<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(), PassFailure> {
+fn map_module<'m>(
+    module: HwModule<'m>,
+    costs: &dyn TargetCosts,
+    rewriter: &mut Rewriter<'m>,
+) -> Result<(), PassFailure> {
     let mut nets = Nets::default();
     let mut memories = MemoryModel::all(module, rewriter, &mut nets)?;
     if memories.is_empty() {
@@ -38,6 +51,7 @@ fn map_module<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(
     let muxes = Muxes::of(module);
     let mut logic = Logic::new(rewriter.api());
     let mut outputs = Outputs::new();
+    let mut registers = AddedLogic::default();
     for memory in &mut memories {
         if !memory.has_one_write_clock() {
             return Err(PassFailure::SeveralWriteClocks {
@@ -54,6 +68,7 @@ fn map_module<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(
         if memory.writes.is_empty() {
             continue;
         }
+        registers = registers + AddedLogic::registers(memory.depth * memory.width);
         let mut surroundings = Surroundings {
             nets: &mut nets,
             rewriter,
@@ -79,6 +94,13 @@ fn map_module<'m>(module: HwModule<'m>, rewriter: &mut Rewriter<'m>) -> Result<(
         }
     }
     replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &memories);
+    module.set_memory_resources(
+        module.memory_resources()
+            + Resources {
+                sites: Sites(costs.added_logic(registers).ceil() as u64),
+                ..Resources::default()
+            },
+    );
     Ok(())
 }
 
