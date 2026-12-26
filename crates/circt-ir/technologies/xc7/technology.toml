@@ -289,6 +289,48 @@ setup = { D = 453, WE = 654, A = 616 }
 "DPRA[5]" = { DPO = [524] }
 "DPRA[6]" = { DPO = [470] }
 
+[timing.cells.RAM64X1S]
+source = "The port with SPO of RAM64X1D, because Yosys has no numbers for RAM64X1S"
+clock_to = { O = 1153 }
+setup = { D = 453, WE = 654, A0 = 362, A1 = 245, A2 = 208, A3 = 147, A4 = 68, A5 = 66 }
+
+[timing.cells.RAM64X1S.paths]
+A0 = { O = [642] }
+A1 = { O = [632] }
+A2 = { O = [472] }
+A3 = { O = [407] }
+A4 = { O = [238] }
+A5 = { O = [127] }
+
+[timing.cells.RAM128X1S]
+source = "The port with SPO of RAM128X1D, because Yosys has no numbers for RAM128X1S"
+clock_to = { O = 1545 }
+setup = { D = 453, WE = 654, A0 = 616, A1 = 616, A2 = 616, A3 = 616, A4 = 616, A5 = 616, A6 = 616 }
+
+[timing.cells.RAM128X1S.paths]
+A0 = { O = [1010] }
+A1 = { O = [999] }
+A2 = { O = [840] }
+A3 = { O = [775] }
+A4 = { O = [606] }
+A5 = { O = [495] }
+A6 = { O = [451] }
+
+[timing.cells.RAM256X1S]
+source = "Estimate: the port with SPO of RAM128X1D and MUXF8 behind it, because Yosys has no numbers for RAM256X1S. The path of A[7] has the select of MUXF8 in the place of the one of MUXF7"
+clock_to = { O = 1649 }
+setup = { D = 453, WE = 654, A = 616 }
+
+[timing.cells.RAM256X1S.paths]
+"A[0]" = { O = [1114] }
+"A[1]" = { O = [1103] }
+"A[2]" = { O = [944] }
+"A[3]" = { O = [879] }
+"A[4]" = { O = [710] }
+"A[5]" = { O = [599] }
+"A[6]" = { O = [555] }
+"A[7]" = { O = [428] }
+
 [timing.cells.SRL16E]
 source = "cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLM_R.sdf#L905-L912, with the setup of CE from SRLC32E, because it has none for SRL16E"
 clock_to = { Q = 1472 }
