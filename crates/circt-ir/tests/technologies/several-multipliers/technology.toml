@@ -1,4 +1,4 @@
-cells = "cells.v"
+black_boxes = "cells.v"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -20,21 +20,21 @@ MULTIPLIER_9 = 200
 MULTIPLIER_18 = 111
 MULTIPLIER_27 = 50
 
-[descriptions.adder]
+[cells.adder]
 shapes = [{ area = 1 }]
 chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
 
-[descriptions.flip_flop]
+[cells.flip_flop]
 shapes = [{ area = 1 }]
 
-[descriptions.mul]
+[cells.mul]
 shapes = [
   { area = 0, bel = "MULTIPLIER_9", parameters = { WIDTH = 9 } },
   { area = 0, bel = "MULTIPLIER_18", parameters = { WIDTH = 18 } },
 ]
 minimum = { operand = 3, result = 6 }
 
-[descriptions.mul_add_27x18]
+[cells.mul_add_27x18]
 shapes = [{ area = 0, bel = "MULTIPLIER_27" }]
 minimum = { operand = 3, result = 6 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 8 }

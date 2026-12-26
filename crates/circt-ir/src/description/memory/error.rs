@@ -1,7 +1,7 @@
 /// Why a pass cannot use a description of a memory cell.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MemoryComplaint {
-    #[error("The module holds {count} memories. Describe a cell with one array of words without `initial` contents. List a cell without a memory under `[descriptions]`.")]
+    #[error("The module holds {count} memories. Describe a cell with one array of words without `initial` contents, in every shape or in none.")]
     Memories { count: usize },
     #[error("The memory has {depth} words. Give it 2**n words for an address of n bits.")]
     Depth { depth: u64 },
@@ -41,8 +41,4 @@ pub(crate) enum MemoryComplaint {
     Unused { input: String },
     #[error("The map file lacks `{input}`, so its value is unknown, but it selects or enables. Add it to the map file, as a parameter if it only selects.")]
     UnknownControl { input: String },
-    #[error("The manifest lists no shape. Add one with an `area` under `shapes`.")]
-    NoShape,
-    #[error("The shapes in the manifest list different parameters. Give each shape a value for all of them.")]
-    UnevenShapes,
 }

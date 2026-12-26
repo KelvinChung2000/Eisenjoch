@@ -1,15 +1,6 @@
 use super::error::MemoryComplaint;
 use super::gates::{Bit, Clock, Gates, HeldWord, InputId, Values, Word};
-
-/// Where the map file has an input of the description.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InputKind {
-    Port,
-    /// The cell gets the value as a parameter.
-    Parameter,
-    /// The map file lacks the input. Nobody knows its value.
-    Unknown,
-}
+use crate::description::source::InputKind;
 
 /// What reads or writes the memory at one address.
 #[derive(Debug)]

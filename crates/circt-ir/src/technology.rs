@@ -12,10 +12,8 @@ pub(crate) use device::Devices;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Delays};
 
-use crate::cell::Cell;
-use crate::description::memory::{MemoryCells, MemoryEntry};
-use crate::description::{DescriptionError, Descriptions, Entry};
-use crate::target::{Capacity, Footprint, LutLibrary, NarrowArithmetic};
+use crate::description::{Cells, DescriptionError, Entry};
+use crate::target::{Capacity, LutLibrary, NarrowArithmetic};
 use device::LutSites;
 use template::Template;
 use timing::Timing;
@@ -64,6 +62,8 @@ pub enum TechnologyError {
     UnknownDevice { name: String, known: String },
     #[error("Device `{device}` has a number for BEL `{bel}`, which neither `[lut_sites]` nor a shape names. Remove it.")]
     UnknownBel { device: String, bel: String },
+    #[error("Device `{device}` has no number for BEL `{bel}`, which `[lut_sites]` or a shape names. Add it, and write 0 if the device has none.")]
+    UncountedBel { device: String, bel: String },
     #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Blocks::MAX_KINDS)]
     BlockKinds(usize),
     #[error(transparent)]
@@ -73,9 +73,9 @@ pub enum TechnologyError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    cells: PathBuf,
+    black_boxes: PathBuf,
     #[serde(default)]
-    descriptions: BTreeMap<String, Entry>,
+    cells: BTreeMap<String, Entry>,
     luts: LutLibrary,
     narrow_arithmetic: NarrowArithmetic,
     #[serde(default)]
@@ -85,17 +85,10 @@ struct Manifest {
     #[serde(default)]
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
-    memories: Option<MemoryManifest>,
     lut_sites: Option<LutSites>,
     /// The number of BELs of each device.
     #[serde(default)]
     devices: BTreeMap<String, BTreeMap<String, u64>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MemoryManifest {
-    cells: BTreeMap<String, MemoryEntry>,
 }
 
 #[derive(Deserialize)]
@@ -135,12 +128,11 @@ pub(crate) struct TechnologyMap {
 /// declarations of its cells and the map files that turn generic cells into them.
 #[derive(Debug)]
 pub struct Technology {
-    pub(crate) cells: MapFile,
-    pub(crate) descriptions: Descriptions,
+    pub(crate) black_boxes: MapFile,
+    pub(crate) cells: Cells,
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
-    pub(crate) memories: Option<MemoryCells>,
     pub(crate) narrow_arithmetic: NarrowArithmetic,
     devices: Devices,
     timing: BTreeMap<String, CellTiming>,
@@ -159,12 +151,12 @@ impl Technology {
                 path,
                 source: Box::new(source),
             })?;
-        let cells = MapFile::read(directory.join(manifest.cells), BTreeMap::new())?;
+        let black_boxes = MapFile::read(directory.join(manifest.black_boxes), BTreeMap::new())?;
         for buffer in (manifest.pads.iter())
             .flat_map(|pads| [&pads.input, &pads.output])
             .chain(&manifest.clock_buffer)
         {
-            buffer.check(&cells)?;
+            buffer.check(&black_boxes)?;
         }
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
@@ -174,37 +166,22 @@ impl Technology {
             Ok((name, TechnologyMap { files, templates }))
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
-        let descriptions = manifest.descriptions.values();
-        let descriptions = descriptions.flat_map(|entry| &entry.shapes);
-        let memories = manifest
-            .memories
-            .iter()
-            .flat_map(|memories| memories.cells.values());
-        let shapes = descriptions.chain(memories.flat_map(|entry| &entry.shapes));
+        let shapes = manifest.cells.values().flat_map(|entry| &entry.shapes);
         let blocks = shapes.filter_map(|shape| shape.bel.clone()).collect();
         let devices = Devices::new(manifest.lut_sites, blocks, manifest.devices)?;
-        let read = |path| MapFile::read(path, BTreeMap::new());
-        let (descriptions, mut files) =
-            Descriptions::find(directory, manifest.descriptions, &devices, read)?;
-        let memories = manifest.memories.map(|memories| {
-            let (cells, maps) = MemoryCells::find(directory, memories.cells, &devices, read)?;
-            files.extend(maps);
-            Ok::<_, TechnologyError>(cells)
-        });
-        let memories = memories.transpose()?;
+        let (cells, files) = Cells::find(directory, manifest.cells, &devices)?;
         let templates = Template::all(&files)?;
         maps.insert("cells".into(), TechnologyMap { files, templates });
         Ok(Self {
-            descriptions,
-            memories,
+            cells,
             maps,
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
             devices,
             narrow_arithmetic: manifest.narrow_arithmetic,
-            timing: manifest.timing.of_cells(&cells)?,
+            timing: manifest.timing.of_cells(&black_boxes)?,
             luts: manifest.luts,
-            cells,
+            black_boxes,
         })
     }
 
@@ -226,13 +203,6 @@ impl Technology {
         self.devices.capacity(bels)
     }
 
-    /// What a cell with a description takes of a device.
-    pub(crate) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
-        let memories = self.memories.as_ref();
-        let memory = memories.and_then(|memories| memories.footprint(cell));
-        memory.or_else(|| self.descriptions.footprint(cell))
-    }
-
     /// The delays of a cell. Every path starts and ends at a cell without them.
     pub(crate) fn timing(&self, cell: &str) -> Option<&CellTiming> {
         self.timing.get(cell)
@@ -241,7 +211,7 @@ impl Technology {
     /// Whether the cell file gives an attribute to a port. A cell that the file does
     /// not declare has none.
     pub(crate) fn marks(&self, cell: &str, port: &str, attribute: &str) -> bool {
-        let mut cells = self.cells.modules.iter();
+        let mut cells = self.black_boxes.modules.iter();
         let cell = cells.find(|header| header.name == cell);
         let port = cell.and_then(|cell| cell.port(port));
         port.is_some_and(|port| port.has(attribute))

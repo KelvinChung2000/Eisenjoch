@@ -1,4 +1,4 @@
-cells = "cells.v"
+black_boxes = "cells.v"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -10,14 +10,14 @@ luts = [
 sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
-[descriptions.adder]
+[cells.adder]
 shapes = [{ area = 1 }]
 chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
 
-[descriptions.flip_flop]
+[cells.flip_flop]
 shapes = [{ area = 1 }]
 
-[memories.cells.block_ram]
+[cells.block_ram]
 shapes = [
     { area = 32, parameters = { WIDTH = 2, LANE = 2 } },
     { area = 32, parameters = { WIDTH = 4, LANE = 4 } },
@@ -25,5 +25,5 @@ shapes = [
     { area = 32, parameters = { WIDTH = 16, LANE = 1 } },
 ]
 
-[memories.cells.large_ram]
+[cells.large_ram]
 shapes = [{ area = 1024 }]

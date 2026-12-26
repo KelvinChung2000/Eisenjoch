@@ -138,7 +138,11 @@ pub(super) fn measured(
         let measured = Measured::of(&threads::join(operators)?, technology.luts());
         let measured = Arc::new(measured);
         let costs = TechnologyCosts::new(Arc::clone(&measured), capacity);
-        let found = measure(circt, technology, &memories(technology, Arc::new(costs)))?;
+        let found = measure(
+            circt,
+            technology,
+            &memories(circt, technology, Arc::new(costs))?,
+        )?;
         let measured = Arc::into_inner(measured).expect("the samples are mapped");
         let dsps = dsps.into_iter().zip(products).map(|(dsp, products)| {
             let delays = Factors::of(&dsp).delays(&dsp, &threads::join(products)?);
@@ -205,22 +209,23 @@ fn operators() -> Batch {
     }
 }
 
-fn memories(technology: &Technology, costs: Arc<dyn TargetCosts>) -> Batch {
-    let (depths, pipelines) = match technology.memories {
-        Some(_) => (DEPTHS.as_slice(), vec![SAMPLE_MEMORIES, SAMPLE_CELLS]),
-        None => (
-            DEPTHS_IN_REGISTERS.as_slice(),
-            vec![SAMPLE_MEMORIES_IN_REGISTERS, SAMPLE_CELLS],
-        ),
+fn memories(
+    circt: &Circt,
+    technology: &Technology,
+    costs: Arc<dyn TargetCosts>,
+) -> Result<Batch, Error> {
+    let (depths, pipeline) = match technology.cells.memories(circt.api, &costs)?.is_empty() {
+        true => (DEPTHS_IN_REGISTERS.as_slice(), SAMPLE_MEMORIES_IN_REGISTERS),
+        false => (DEPTHS.as_slice(), SAMPLE_MEMORIES),
     };
     let samples = [Read::AfterAddress, Read::AfterClock]
         .into_iter()
         .flat_map(|read| depths.iter().map(move |depth| Sample::Memory(read, *depth)));
-    Batch {
+    Ok(Batch {
         costs,
         samples: samples.collect(),
-        pipelines,
-    }
+        pipelines: vec![pipeline, SAMPLE_CELLS],
+    })
 }
 
 impl Form {
@@ -291,7 +296,7 @@ fn measure(
         for module in design.hw_modules() {
             let cells = module.operation().body();
             let cells = cells.filter_map(|operation| declarations.cell(operation));
-            let cells = cells.filter_map(|cell| technology.footprint(&cell));
+            let cells = cells.filter_map(|cell| technology.cells.footprint(&cell));
             *areas.entry(module.name().to_owned()).or_default() +=
                 cells.map(|cell| cell.area).sum::<f64>();
         }

@@ -4,11 +4,11 @@ use common::error_of_cell;
 use rstest::rstest;
 
 const MANIFEST: &str = "
-    cells = \"cells.v\"
+    black_boxes = \"cells.v\"
     luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
-    [memories.cells.cell]
+    [cells.cell]
     shapes = [{ area = 1 }]
 ";
 
@@ -45,11 +45,11 @@ fn error_of(manifest: &str, cell: &str, map: &str) -> String {
 
 #[rstest]
 #[case::usable("", "", "The cell is usable.")]
-#[case::no_memory("if (WE) words[ADDR] <= WD;", "", "The module holds 0 memories")]
+#[case::no_memory("if (WE) words[ADDR] <= WD;", "", "holds one array of words")]
 #[case::contents(
     "initial RD",
     "initial words[0] = 1; initial RD",
-    "The module holds 0 memories"
+    "without `initial` contents"
 )]
 #[case::depth("words [0:15]", "words [0:11]", "The memory has 12 words")]
 #[case::operation("<= WD", "<= WD + 1", "The module uses a `comb.add`")]
@@ -117,7 +117,11 @@ fn a_faulty_description_is_an_error(#[case] old: &str, #[case] new: &str, #[case
 #[case::unknown_shape("shapes = [{ area = 1, parameters = { DEPTH = 1 } }]", "`DEPTH`")]
 #[case::uneven(
     "shapes = [{ area = 1 }, { area = 2, parameters = { START = 0 } }]",
-    "The shapes in the manifest list different parameters"
+    "The shapes in the manifest set different parameters"
+)]
+#[case::minimum(
+    "shapes = [{ area = 1 }]\nminimum = { operand = 2, result = 9 }",
+    "The cell has a memory, and the manifest has a `minimum` or a `chain`"
 )]
 #[case::area("shapes = [{ bels = 1 }]", "missing field `area`")]
 fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &str) {
@@ -168,6 +172,6 @@ fn a_start_needs_a_wide_shape() {
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_cell_that_costs_more_than_registers_is_not_read() {
     let manifest = MANIFEST.replacen("area = 1 }", "area = 1000 }", 1);
-    let error = error_of(&manifest, &CELL.replacen("<= WD", "<= DATA", 1), MAP);
+    let error = error_of(&manifest, &CELL.replacen("RD <= 0", "RD <= 3", 1), MAP);
     assert_eq!(error, "The cell is usable.");
 }

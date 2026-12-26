@@ -106,15 +106,15 @@ pub(crate) enum PassFailure {
     AsynchronousLoad { register: String },
     #[error(transparent)]
     Elaboration(Box<Error>),
-    #[error("`{register}` needs {demand}, and the technology describes no cell for it. Add one to `[descriptions]` in its manifest, or change the register.")]
+    #[error("`{register}` needs {demand}, and the technology describes no cell for it. Add one to `[cells]` in its manifest, or change the register.")]
     NoRegisterCell { register: String, demand: String },
-    #[error("Module `{module}` has the memory `{memory}`, and the technology has no memory cells. Add `[memories]` to its manifest, or run `map-memories-to-registers` alone.")]
+    #[error("Module `{module}` has the memory `{memory}`, and the technology has no memory cells. Add one to `[cells]` in its manifest, whose module holds one array of words without `initial` contents, or run `map-memories-to-registers` alone.")]
     NoMemories { module: String, memory: String },
-    #[error("Module `{module}` has a product, and the technology describes no cell that multiplies. Add one to `[descriptions]` in its manifest, or build the product from sums in the source.")]
+    #[error("Module `{module}` has a product, and the technology describes no cell that multiplies. Add one to `[cells]` in its manifest, or build the product from sums in the source.")]
     NoMultiplier { module: String },
     #[error("The costs are those of a technology with the cell `{cell}`, which the technology of the context does not describe. Give the context the costs of its technology.")]
     ForeignCosts { cell: String },
-    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell with a `chain` that adds. Add one to `[descriptions]` in its manifest, or raise `[narrow_arithmetic]`.")]
+    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell with a `chain` that adds. Add one to `[cells]` in its manifest, or raise `[narrow_arithmetic]`.")]
     NoAdder { module: String },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
     MemoryLatency { memory: String },

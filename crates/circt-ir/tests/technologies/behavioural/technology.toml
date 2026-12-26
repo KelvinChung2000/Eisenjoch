@@ -1,4 +1,4 @@
-cells = "cells.v"
+black_boxes = "cells.v"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },

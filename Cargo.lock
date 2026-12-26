@@ -191,6 +191,7 @@ dependencies = [
  "himbaechel-db",
  "libloading",
  "num-bigint",
+ "once_cell",
  "rayon",
  "rstest",
  "rustc-hash",

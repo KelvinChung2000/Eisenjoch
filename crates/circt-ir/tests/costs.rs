@@ -116,8 +116,8 @@ fn copy_without(table: &str) -> TempDir {
 }
 
 #[rstest]
-#[case::carry_chain("descriptions.adder", "describes no cell with a `chain` that adds")]
-#[case::flip_flop("descriptions.flip_flop", "needs a flip-flop")]
+#[case::carry_chain("cells.adder", "describes no cell with a `chain` that adds")]
+#[case::flip_flop("cells.flip_flop", "needs a flip-flop")]
 #[case::delays("timing.cells.SB_DFF", "Cell `SB_DFF` has no timing")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_technology_without_what_the_costs_need_is_an_error(

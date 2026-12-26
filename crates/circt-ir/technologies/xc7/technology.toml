@@ -1,4 +1,4 @@
-cells = "cells.v"
+black_boxes = "cells.v"
 luts = [
   { area = 1, delays = [427] },
   { area = 1, delays = [538, 427] },
@@ -25,7 +25,7 @@ comparison = { variables = 8, with_constant = 64 }
 files = ["lut_map.v"]
 macros = { LUT_WIDTH = "6" }
 
-[memories.cells.lut_ram_single]
+[cells.lut_ram_single]
 shapes = [
     { area = 4, parameters = { ADDRESS = 5, WIDTH = 8 } },
     { area = 1, parameters = { ADDRESS = 6, WIDTH = 1 } },
@@ -33,26 +33,26 @@ shapes = [
     { area = 4, parameters = { ADDRESS = 8, WIDTH = 1 } },
 ]
 
-[memories.cells.lut_ram_dual]
+[cells.lut_ram_dual]
 shapes = [
     { area = 4, parameters = { ADDRESS = 5, WIDTH = 4 } },
     { area = 2, parameters = { ADDRESS = 6, WIDTH = 1 } },
     { area = 4, parameters = { ADDRESS = 7, WIDTH = 1 } },
 ]
 
-[memories.cells.lut_ram_quad]
+[cells.lut_ram_quad]
 shapes = [
     { area = 4, parameters = { ADDRESS = 5, WIDTH = 2 } },
     { area = 4, parameters = { ADDRESS = 6, WIDTH = 1 } },
 ]
 
-[memories.cells.lut_ram_simple_dual]
+[cells.lut_ram_simple_dual]
 shapes = [
     { area = 4, parameters = { ADDRESS = 5, WIDTH = 6 } },
     { area = 4, parameters = { ADDRESS = 6, WIDTH = 3 } },
 ]
 
-[memories.cells.block_ram]
+[cells.block_ram]
 shapes = [
     { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 1 } },
     { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 2 } },
@@ -68,13 +68,13 @@ shapes = [
     { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 4, parameters = { SIZE = 16, WIDTH = 1 } },
 ]
 
-[memories.cells.block_ram_simple_dual]
+[cells.block_ram_simple_dual]
 shapes = [
     { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 36 } },
     { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 72 } },
 ]
 
-[descriptions.adder]
+[cells.adder]
 shapes = [
   { area = 0, parameters = { WIDTH = 1 } },
   { area = 0, parameters = { WIDTH = 2 } },
@@ -83,24 +83,24 @@ shapes = [
 ]
 chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 50 }
 
-[descriptions.flip_flop]
+[cells.flip_flop]
 shapes = [{ area = 0.5 }]
 
-[descriptions.latch]
+[cells.latch]
 shapes = [{ area = 0.5 }]
 
-[descriptions.mul_add]
+[cells.mul_add]
 shapes = [{ area = 0, bel = "DSP48E1_DSP48E1" }]
 minimum = { operand = 2, result = 9 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", length = 20 }
 
-[descriptions.shift_register]
+[cells.shift_register]
 shapes = [
   { area = 1, parameters = { DEPTH = 32 } },
   { area = 2, parameters = { DEPTH = 64 } },
 ]
 
-[descriptions.shift_register_16]
+[cells.shift_register_16]
 shapes = [{ area = 1 }]
 
 [pads.input]

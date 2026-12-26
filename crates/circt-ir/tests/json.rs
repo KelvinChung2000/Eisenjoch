@@ -164,7 +164,7 @@ fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {
     seq.firmem.write_port %m[%a] = %b, clock %c : <256 x 8>
     %r = seq.firmem.read_port %m[%b], clock %c : <256 x 8>",
     Some(
-        "Module `top` has the memory `m`, and the technology has no memory cells. Add `[memories]`"
+        "Module `top` has the memory `m`, and the technology has no memory cells. Add one to `[cells]`"
     )
 )]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]

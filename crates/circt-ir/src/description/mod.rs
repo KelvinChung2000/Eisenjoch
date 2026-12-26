@@ -1,4 +1,5 @@
 mod datapath;
+mod datapaths;
 mod elaboration;
 mod error;
 mod evaluation;
@@ -6,12 +7,14 @@ pub(crate) mod memory;
 pub(crate) mod operator;
 mod options;
 mod reader;
+mod source;
 
 use std::collections::BTreeMap;
 use std::ops::Add;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 
+use once_cell::sync::OnceCell;
 use serde::Deserialize;
 
 pub(crate) use datapath::{
@@ -25,10 +28,13 @@ pub(crate) use options::{CellOption, Domains, Relation};
 use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
 use crate::target::{Blocks, Footprint, TargetCosts};
-use crate::technology::{Devices, MapFile, ModuleHeader};
-use crate::threads;
-
-const DIRECTORY: &str = "cells";
+use crate::technology::{Devices, MapFile};
+use crate::view::{HwModule, OpKind};
+use crate::{threads, TechnologyError};
+use datapaths::ZEROS;
+use elaboration::{elaborate, Copy};
+use memory::{Batch, MemoryCell};
+use source::Source;
 
 /// What the manifest says about a cell with a description.
 #[derive(Clone, Debug, Deserialize)]
@@ -46,7 +52,7 @@ pub(crate) struct Entry {
 pub(crate) struct ShapeEntry {
     /// The LUT sites that the cell takes, in the unit of the LUT areas.
     area: f64,
-    /// The type of BEL that holds the cell, for one that multiplies.
+    /// The type of BEL that holds the cell, for one that multiplies or has a memory.
     pub(crate) bel: Option<String>,
     /// The number of these BELs.
     #[serde(default = "one")]
@@ -100,24 +106,20 @@ pub(crate) struct Chain {
     pub(crate) length: usize,
 }
 
-/// The generic cells of a technology that Verilog describes. A description is read
-/// when a pass first needs it.
+/// The generic cells of a technology, which Verilog describes. A pass reads those that it
+/// needs.
 #[derive(Debug, Default)]
-pub(crate) struct Descriptions {
+pub(crate) struct Cells {
     sources: Vec<Source>,
-    read: Mutex<Option<Arc<[Description]>>>,
+    kinds: OnceCell<Kinds>,
+    operators: OnceCell<Vec<Description>>,
 }
 
-/// The files of one cell.
+/// The cells by what their modules hold.
 #[derive(Debug)]
-struct Source {
-    name: String,
-    entry: Entry,
-    /// What each shape takes of a device.
-    footprints: Vec<Footprint>,
-    file: MapFile,
-    /// The module of the map file that takes the place of the cell.
-    template: ModuleHeader,
+struct Kinds {
+    operators: Vec<usize>,
+    memories: Vec<Batch>,
 }
 
 /// A generic cell, with a datapath for each of its shapes.
@@ -145,172 +147,100 @@ pub(crate) struct Shape {
     pub(crate) datapath: Datapath,
 }
 
-impl Descriptions {
-    /// Finds the files of each cell in the directory of a technology.
+impl Cells {
+    /// Finds the files of each cell in the directory of a technology. Returns their map
+    /// files too.
     pub(crate) fn find(
         directory: &Path,
         entries: BTreeMap<String, Entry>,
         devices: &Devices,
-        read: impl Fn(PathBuf) -> Result<MapFile, crate::TechnologyError>,
-    ) -> Result<(Self, Vec<MapFile>), crate::TechnologyError> {
-        let directory = directory.join(DIRECTORY);
-        let mut sources = Vec::new();
-        let mut maps = Vec::new();
-        for (name, entry) in entries {
-            let file = read(directory.join(format!("{name}.v")))?;
-            let map = read(directory.join(format!("{name}_map.v")))?;
-            let source = Source::new(format!("${name}"), entry, devices, file, &map);
-            sources.push(source.map_err(crate::TechnologyError::Description)?);
-            maps.push(map);
-        }
-        let descriptions = Self {
+    ) -> Result<(Self, Vec<MapFile>), TechnologyError> {
+        let sources = entries.into_iter();
+        let sources = sources.map(|(name, entry)| Source::find(directory, &name, entry, devices));
+        let sources = sources.collect::<Result<Vec<_>, _>>()?;
+        let (sources, maps) = sources.into_iter().unzip();
+        let cells = Self {
             sources,
-            read: Mutex::default(),
+            ..Self::default()
         };
-        Ok((descriptions, maps))
+        Ok((cells, maps))
     }
 
-    /// What the cell takes of a device, if it has a description.
+    /// What `cell` takes of a device, if it is one of these.
     pub(crate) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
-        let source = self
-            .sources
-            .iter()
-            .find(|source| source.name == cell.module)?;
-        let shapes = source.entry.shapes.iter().zip(&source.footprints);
-        let mut shapes = shapes.filter(|(shape, _)| shape.is_shape_of(cell));
-        let (_, footprint) = shapes.next().expect("a cell has one of the shapes");
-        Some(*footprint)
+        let mut sources = self.sources.iter();
+        sources.find_map(|source| source.footprint(cell))
     }
 
-    /// The descriptions, which the first call elaborates.
-    pub(crate) fn read(
+    /// The cells without a memory.
+    pub(crate) fn operators(
         &self,
         api: &'static Api,
         costs: &Arc<dyn TargetCosts>,
-    ) -> Result<Arc<[Description]>, DescriptionError> {
-        let mut read = self.read.lock().expect("no reader panicked");
-        if let Some(read) = &*read {
-            return Ok(Arc::clone(read));
-        }
-        let new = threads::map(&self.sources, |source| source.read(api, costs));
-        let new = new.into_iter().collect::<Result<Vec<_>, _>>()?;
-        Ok(Arc::clone(read.insert(new.into())))
-    }
-}
-
-impl Source {
-    fn new(
-        name: String,
-        entry: Entry,
-        devices: &Devices,
-        file: MapFile,
-        map: &MapFile,
-    ) -> Result<Self, DescriptionError> {
-        let failure = |complaint| DescriptionError {
-            path: file.path.clone(),
-            complaint,
-        };
-        let find = |file: &MapFile| {
-            let mut modules = file.modules.iter();
-            modules.find(|module| module.name == name).cloned()
-        };
-        let missing = || Complaint::NoModule {
-            module: name.clone(),
-        };
-        let header = find(&file).ok_or_else(|| failure(missing()))?;
-        let template = find(map).ok_or_else(|| DescriptionError {
-            path: map.path.clone(),
-            complaint: missing(),
-        })?;
-        check(&header, &template, &entry, map).map_err(failure)?;
-        let shapes = entry.shapes.iter();
-        Ok(Self {
-            name,
-            footprints: shapes.map(|shape| shape.footprint(devices)).collect(),
-            entry,
-            file,
-            template,
-        })
-    }
-
-    fn header(&self) -> &ModuleHeader {
-        let mut modules = self.file.modules.iter();
-        let module = modules.find(|module| module.name == self.name);
-        module.expect("the file defines the module")
-    }
-
-    fn is_shaped(&self, parameter: &str) -> bool {
-        let mut shapes = self.entry.shapes.iter();
-        shapes.any(|shape| shape.parameters.contains_key(parameter))
-    }
-
-    fn is_option(&self, port: &str) -> bool {
-        self.template.port(port).is_none()
-    }
-}
-
-/// Compares the ports and the parameters of a description with those of its map file.
-fn check(
-    header: &ModuleHeader,
-    template: &ModuleHeader,
-    entry: &Entry,
-    map: &MapFile,
-) -> Result<(), Complaint> {
-    let map = || map.path.clone();
-    let has = |module: &ModuleHeader, name: &str| {
-        let mut parameters = module.parameters.iter();
-        module.port(name).is_some() || parameters.any(|parameter| parameter == name)
-    };
-    if let Some(port) = header.ports.iter().find(|port| !has(template, &port.name)) {
-        return Err(Complaint::PortWithoutMap {
-            port: port.name.clone(),
-            map: map(),
+    ) -> Result<&[Description], DescriptionError> {
+        let operators = self.operators.get_or_try_init(|| {
+            let operators = &self.kinds(api, costs)?.operators;
+            let read = |place: &usize| Description::read(&self.sources[*place], api, costs);
+            threads::map(operators, read).into_iter().collect()
         });
+        operators.map(Vec::as_slice)
     }
-    let mut parameters = header.parameters.iter();
-    if let Some(parameter) = parameters.find(|name| !template.parameters.contains(name)) {
-        return Err(Complaint::ParameterWithoutMap {
-            parameter: parameter.clone(),
-            map: map(),
-        });
+
+    /// The memory cells in batches, with the least that a memory in one of their shapes can
+    /// cost on a device. The cheapest one comes first.
+    pub(crate) fn memories(
+        &self,
+        api: &'static Api,
+        costs: &Arc<dyn TargetCosts>,
+    ) -> Result<Vec<(&Batch, f64)>, DescriptionError> {
+        let memories = self.kinds(api, costs)?.memories.iter();
+        let mut memories: Vec<_> = memories
+            .map(|batch| (batch, batch.least_sites(costs.capacity())))
+            .collect();
+        memories.sort_by(|(_, left), (_, right)| left.total_cmp(right));
+        Ok(memories)
     }
-    let ports = template.ports.iter().map(|port| &port.name);
-    let parameters = template.parameters.iter();
-    let parameters = parameters.filter(|name| !template.specials.contains(*name));
-    let mut names = ports.chain(parameters);
-    if let Some(name) = names.find(|name| !has(header, name)) {
-        return Err(Complaint::MapWithoutPort {
-            name: name.clone(),
-            map: map(),
-        });
+
+    /// The memory cells of a batch.
+    pub(crate) fn read<'t>(
+        &'t self,
+        batch: &'t Batch,
+        api: &'static Api,
+        costs: &Arc<dyn TargetCosts>,
+    ) -> Result<&'t [MemoryCell], DescriptionError> {
+        batch.read(&self.sources, api, costs)
     }
-    let Some(first) = entry.shapes.first() else {
-        return Err(Complaint::NoShape);
-    };
-    for ShapeEntry {
-        area, parameters, ..
-    } in &entry.shapes
-    {
-        if !(area.is_finite() && *area >= 0.0) {
-            return Err(Complaint::Area { area: *area });
-        }
-        let mut names = parameters.keys();
-        if let Some(parameter) = names.find(|name| !header.parameters.contains(name)) {
-            return Err(Complaint::UnknownShape {
-                parameter: parameter.clone(),
+
+    /// Elaborates the first shape of each cell to see whether it has a memory.
+    fn kinds(
+        &self,
+        api: &'static Api,
+        costs: &Arc<dyn TargetCosts>,
+    ) -> Result<&Kinds, DescriptionError> {
+        self.kinds.get_or_try_init(|| {
+            let copies = self.sources.iter().map(|source| Copy {
+                source,
+                shape: 0,
+                starts: vec![ZEROS.to_owned(); source.starts().len()],
             });
-        }
-        if !parameters.keys().eq(first.parameters.keys()) {
-            return Err(Complaint::UnevenShapes);
-        }
-    }
-    let ends = entry.chain.iter();
-    let mut ends = ends.flat_map(|chain| [(&chain.output, "output"), (&chain.input, "input")]);
-    match ends.find(|(port, _)| template.port(port).is_none() || header.port(port).is_none()) {
-        Some((port, direction)) => Err(Complaint::UnknownChain {
-            port: port.clone(),
-            direction,
-        }),
-        None => Ok(()),
+            let copies: Vec<_> = copies.collect();
+            let holds_memory = |module: &HwModule<'_>| {
+                let mut operations = module.operation().body();
+                operations
+                    .any(|operation| matches!(OpKind::read(operation), Some(OpKind::Memory(_))))
+            };
+            let memories: Vec<bool> = match copies.is_empty() {
+                true => Vec::new(),
+                false => elaborate(&copies, None, api, costs, |modules| {
+                    Ok(modules.iter().map(holds_memory).collect())
+                })?,
+            };
+            let (memories, operators): (Vec<_>, Vec<_>) =
+                (0..self.sources.len()).partition(|place| memories[*place]);
+            Ok(Kinds {
+                operators,
+                memories: Batch::all(&self.sources, &memories)?,
+            })
+        })
     }
 }

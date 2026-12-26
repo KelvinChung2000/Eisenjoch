@@ -51,9 +51,9 @@ impl Pass for MapShiftRegisters {
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let api = design.operation().api;
-        let descriptions = self.technology.descriptions.read(api, &self.costs);
+        let descriptions = self.technology.cells.operators(api, &self.costs);
         let descriptions = descriptions.map_err(crate::Error::from)?;
-        let mut patterns = Pattern::all(&descriptions);
+        let mut patterns = Pattern::all(descriptions);
         patterns.retain(|pattern| matches!(pattern.operator(), None | Some(Operator::Mux)));
         let circt = Circt { api };
         let context = Context::new(&circt, Arc::clone(&self.costs));

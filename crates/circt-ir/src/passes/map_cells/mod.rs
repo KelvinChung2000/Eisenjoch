@@ -54,9 +54,9 @@ impl Pass for MapCells {
             return Ok(());
         };
         let api = first.operation().api;
-        let descriptions = self.technology.descriptions.read(api, &self.costs);
+        let descriptions = self.technology.cells.operators(api, &self.costs);
         let descriptions = descriptions.map_err(crate::Error::from)?;
-        let mut all = Pattern::all(&descriptions);
+        let mut all = Pattern::all(descriptions);
         all.retain(|pattern| pattern.operator() == Some(Operator::Mul));
         if all.is_empty() {
             return Err(PassFailure::NoMultiplier {
@@ -92,9 +92,9 @@ pub(crate) fn laws_of_dsps(
     module: HwModule<'_>,
 ) -> Result<Vec<Dsp>, DescriptionError> {
     let api = module.operation().api;
-    let descriptions = technology.descriptions.read(api, costs)?;
+    let descriptions = technology.cells.operators(api, costs)?;
     let design = match_cells::Design::new(api, Muxes::of(module));
-    let patterns = Pattern::all(&descriptions).into_iter();
+    let patterns = Pattern::all(descriptions).into_iter();
     let patterns = patterns.filter(|pattern| pattern.operator() == Some(Operator::Mul));
     Ok(patterns.map(|pattern| dsp_of(&pattern, &design)).collect())
 }

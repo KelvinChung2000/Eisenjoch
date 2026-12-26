@@ -7,10 +7,10 @@ use super::model::{
     same_address, Clock, Collision, MemoryModel, Read, ReadRegister, SyncRead, Write, ALWAYS,
 };
 use crate::description::memory::{
-    ClockEdge, MemoryCell, MemoryCells, MemoryShape, PortGroup, PortVariant, ReadDuringWrite,
-    ReadKind, RegisterValue, ResetGate, Shown, SyncOutput,
+    Batch, ClockEdge, MemoryCell, MemoryShape, PortGroup, PortVariant, ReadDuringWrite, ReadKind,
+    RegisterValue, ResetGate, Shown, SyncOutput,
 };
-use crate::description::DescriptionError;
+use crate::description::{Cells, DescriptionError};
 use crate::ffi::Api;
 use crate::passes::pins::Literal;
 use crate::target::{AddedLogic, TargetCosts};
@@ -160,7 +160,9 @@ type Key<'m> = (
 );
 
 pub(super) struct Search<'a, 't, 'm> {
-    pub(super) cells: &'t MemoryCells,
+    pub(super) cells: &'t Cells,
+    /// The memory cells, with the least that each batch can cost.
+    pub(super) batches: &'a [(&'t Batch, f64)],
     pub(super) costs: &'a Arc<dyn TargetCosts>,
     pub(super) memory: &'a MemoryModel<'m>,
     pub(super) logic: &'a mut Logic<'m>,
@@ -175,14 +177,13 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         limit: f64,
     ) -> Result<Option<Plan<'t, 'm>>, DescriptionError> {
         let outranked = self.outranked();
-        let cells = self.cells;
         let mut cheapest: Option<Plan<'t, 'm>> = None;
-        for (batch, least) in cells.batches(self.costs.capacity()) {
+        for (batch, least) in self.batches {
             let limit = cheapest.as_ref().map_or(limit, |plan| plan.cost.sites);
-            if least >= limit {
+            if *least >= limit {
                 break;
             }
-            for cell in cells.read(batch, api, self.costs)? {
+            for cell in self.cells.read(batch, api, self.costs)? {
                 for delays_writes in [false, true] {
                     if delays_writes && !self.can_delay_writes() {
                         continue;

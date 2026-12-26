@@ -93,9 +93,19 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "",
     "missing field `source`"
 )]
+#[case::unknown_bel(
+    "lut_sites = { bel = \"LC\", bels_for_each_site = 1 }\ndevices.a = { LC = 1, DSP = 1 }",
+    "",
+    "Device `a` has a number for BEL `DSP`"
+)]
+#[case::uncounted_bel(
+    "lut_sites = { bel = \"LC\", bels_for_each_site = 1 }\ndevices.a = {}",
+    "",
+    "Device `a` has no number for BEL `LC`"
+)]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
-    let manifest = format!("cells = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
+    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
     let error = load(&manifest, map).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }
@@ -125,7 +135,7 @@ fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected:
 }
 
 fn assert_faulty_luts(luts: &str, expected: &str) {
-    let manifest = format!("cells = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
+    let manifest = format!("black_boxes = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
     let error = load(&manifest, "").unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }

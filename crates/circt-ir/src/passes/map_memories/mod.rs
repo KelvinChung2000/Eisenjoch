@@ -14,7 +14,8 @@ use num_bigint::BigUint;
 use super::nets::Nets;
 use super::pins::Muxes;
 use crate::cell::Declarations;
-use crate::description::memory::MemoryCells;
+use crate::description::memory::Batch;
+use crate::description::Cells;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
@@ -53,36 +54,40 @@ impl Pass for MapMemories {
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let Some(memories) = &self.technology.memories else {
-            return refuse_memories(&design);
+        let mut modules = design.modules();
+        let Some((module, memory)) = modules.find_map(first_memory) else {
+            return Ok(());
         };
+        let cells = &self.technology.cells;
+        let batches = cells.memories(design.operation().api, &self.costs);
+        let batches = batches.map_err(crate::Error::from)?;
+        if batches.is_empty() {
+            return Err(PassFailure::NoMemories { module, memory });
+        }
         let mut declarations = Declarations::of(&design);
         for module in design.modules() {
             rewrite_module(module, |rewriter| {
-                map_module(module, memories, &self.costs, &mut declarations, rewriter)
+                let costs = &self.costs;
+                map_module(module, cells, &batches, costs, &mut declarations, rewriter)
             })?;
         }
         Ok(())
     }
 }
 
-fn refuse_memories(design: &Design<'_>) -> Result<(), PassFailure> {
-    for module in design.modules() {
-        for operation in module.operation().body() {
-            if let Some(OpKind::Memory(memory)) = OpKind::read(operation) {
-                return Err(PassFailure::NoMemories {
-                    module: module.name().to_owned(),
-                    memory: memory.label().to_owned(),
-                });
-            }
-        }
-    }
-    Ok(())
+/// The names of the module and of its first memory.
+fn first_memory(module: HwModule<'_>) -> Option<(String, String)> {
+    let mut operations = module.operation().body();
+    operations.find_map(|operation| match OpKind::read(operation) {
+        Some(OpKind::Memory(memory)) => Some((module.name().to_owned(), memory.label().to_owned())),
+        _ => None,
+    })
 }
 
 fn map_module<'m>(
     module: HwModule<'m>,
-    cells: &MemoryCells,
+    cells: &Cells,
+    batches: &[(&Batch, f64)],
     costs: &Arc<dyn TargetCosts>,
     declarations: &mut Declarations<'m>,
     rewriter: &mut Rewriter<'m>,
@@ -116,6 +121,7 @@ fn map_module<'m>(
         }
         let mut search = Search {
             cells,
+            batches,
             costs,
             memory: &memory,
             logic: &mut logic,

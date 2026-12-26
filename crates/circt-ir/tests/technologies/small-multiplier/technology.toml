@@ -1,4 +1,4 @@
-cells = "cells.v"
+black_boxes = "cells.v"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -18,14 +18,14 @@ bels_for_each_site = 1
 LOGIC_CELL = 10000
 MULTIPLIER = 100
 
-[descriptions.adder]
+[cells.adder]
 shapes = [{ area = 1 }]
 chain = { output = "CARRY_OUT", input = "CARRY_IN", length = 128 }
 
-[descriptions.flip_flop]
+[cells.flip_flop]
 shapes = [{ area = 1 }]
 
-[descriptions.mul_12x9]
+[cells.mul_12x9]
 shapes = [{ area = 0, bel = "MULTIPLIER" }]
 minimum = { operand = 3, result = 6 }
 

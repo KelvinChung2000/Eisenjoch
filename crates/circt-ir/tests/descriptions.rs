@@ -4,14 +4,14 @@ use common::error_of_cell;
 use rstest::rstest;
 
 const MANIFEST: &str = "
-    cells = \"cells.v\"
+    black_boxes = \"cells.v\"
     luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
-    [descriptions.cell]
-    minimum = { operand = 2, result = 4 }
+    [cells.cell]
 ";
 
+const MINIMUM: &str = "minimum = { operand = 2, result = 4 }\n";
 const ONE_SHAPE: &str = "shapes = [{ area = 1, bel = \"CELL\" }]\n";
 
 const PRODUCT: &str = "hw.module @product(in %a : i8, in %b : i8, out y : i8) {
@@ -33,7 +33,7 @@ const MAP: &str = "module \\$cell #(parameter START = 0, HOLD = 0) (
 endmodule";
 
 fn usable_manifest() -> String {
-    format!("{MANIFEST}{ONE_SHAPE}")
+    format!("{MANIFEST}{MINIMUM}{ONE_SHAPE}")
 }
 
 /// Reads a cell with these files, and returns the error.
@@ -141,7 +141,7 @@ fn a_faulty_map_of_a_cell_is_an_error(
 )]
 #[case::unknown("speed = 1", "unknown field `speed`")]
 fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &str) {
-    let error = error_of(&format!("{MANIFEST}{entry}"), CELL, MAP);
+    let error = error_of(&format!("{MANIFEST}{MINIMUM}{entry}"), CELL, MAP);
     assert!(error.contains(expected), "{error}");
 }
 
@@ -168,7 +168,7 @@ fn the_manifest_lists_the_shapes_of_a_cell(#[case] entry: &str, #[case] expected
         text.replacen("[7:0] A", "[WIDTH - 1:0] A", 1)
     };
     let error = error_of(
-        &format!("{MANIFEST}{entry}"),
+        &format!("{MANIFEST}{MINIMUM}{entry}"),
         &with_width(CELL),
         &with_width(MAP),
     );
@@ -192,29 +192,39 @@ fn a_cell_that_multiplies_needs_these_entries(#[case] entry: &str, #[case] expec
          always @(posedge CLK) if (RST) s <= RESET; else if (EN) s <= D;
          always @(posedge CLK or posedge RST) if (RST) a <= RESET; else if (EN) a <= D;
          assign Q = ASYNC ? a : s;",
-    "#(parameter START = 0, RESET = 0, ASYNC = 0) (input CLK, EN, RST, D, output Q);",
-    "describes no cell that multiplies"
+    "#(parameter START = 0, RESET = 0, ASYNC = 0) (input CLK, EN, RST, D, output Q);"
 )]
 #[case::adder(
     "(input [3:0] A, B, input CI, output [3:0] Y, output CO); assign {CO, Y} = A + B + CI;",
-    "(input [3:0] A, B, input CI, output [3:0] Y, output CO);",
-    "describes no cell that multiplies"
+    "(input [3:0] A, B, input CI, output [3:0] Y, output CO);"
 )]
 #[case::memory(
     "(input CLK, WE, input [4:0] WA, RA, input [1:0] WD, output [1:0] QA);
          reg [1:0] m [0:31];
          always @(posedge CLK) if (WE) m[WA] <= WD;
          assign QA = m[RA];",
-    "(input CLK, WE, input [4:0] WA, RA, input [1:0] WD, output [1:0] QA);",
-    "Output `QA` depends on the memory `m`"
+    "(input CLK, WE, input [4:0] WA, RA, input [1:0] WD, output [1:0] QA);"
 )]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn a_cell_without_a_product_is_an_error(
-    #[case] cell: &str,
-    #[case] map: &str,
-    #[case] expected: &str,
-) {
+fn a_product_needs_a_cell_that_multiplies(#[case] cell: &str, #[case] map: &str) {
     let module = |text: &str| format!("module \\$cell {text} endmodule");
-    let error = error_in("map-cells", &usable_manifest(), &module(cell), &module(map));
-    assert!(error.contains(expected), "{error}");
+    let manifest = format!("{MANIFEST}shapes = [{{ area = 1 }}]");
+    let error = error_in("map-cells", &manifest, &module(cell), &module(map));
+    assert!(
+        error.contains("describes no cell that multiplies"),
+        "{error}"
+    );
+}
+
+#[rstest]
+#[case::minimum(&format!("{MINIMUM}shapes = [{{ area = 1 }}]"))]
+#[case::bel(ONE_SHAPE)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_cell_of_logic_has_no_block(#[case] entry: &str) {
+    let module = "module \\$cell (input A, B, output Y); assign Y = A + B; endmodule";
+    let error = error_of(&format!("{MANIFEST}{entry}"), module, module);
+    assert!(
+        error.contains("has a `minimum` or a `bel` for it"),
+        "{error}"
+    );
 }

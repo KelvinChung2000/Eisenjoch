@@ -120,34 +120,32 @@ its cells and the map files that turn the generic cells of Yosys into them.
 `crates/circt-ir/technologies` holds `xc7` and `fabulous`. A new technology needs
 no change in Rust. To add one:
 
-1. Declare the cells in `cells.v` and set `cells`, `luts`, `narrow_arithmetic` and
+1. Declare the cells in a Verilog file and set `black_boxes`, `luts`, `narrow_arithmetic` and
    `lut_sites` in the manifest.
 2. Describe a cell that adds and a flip-flop, as in [Describe a cell](#describe-a-cell).
-   The other descriptions, `memories` and the pads are optional. Without a cell that
-   multiplies, products become logic.
-3. Give `timing` for every described cell and for the cells of the `memories`. A
-   placeholder is allowed when its `source` says so.
+   The other cells and the pads are optional. Without a cell that multiplies, products
+   become logic.
+3. Give `timing` for every cell that the map files instantiate. A placeholder is allowed when its `source` says so.
 4. List devices under `devices`, or read each device from a chip database.
 
-The word-level passes need to know what a sum, a selection, a product or a memory costs.
-No entry states that. Each run maps small operators to the cells of the technology and
-measures their area and delay. A cell in them that has no entry in `timing` is an
-error. The device adds only the number of its LUT sites and of its cells that multiply.
+The passes need to know what a sum, a selection, a product, a memory or the logic around
+a memory cell costs. No entry states that. Each run maps small operators to the cells of
+the technology and measures their area and delay. A cell in them that has no entry in
+`timing` is an error. The device adds only the number of its LUT sites and of the BELs
+that the shapes name.
 
 The manifest has these entries:
 
 | Entry | Content |
 | --- | --- |
-| `cells` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
+| `black_boxes` | The Verilog file with the black boxes. Its attributes `clkbuf_sink`, `clkbuf_driver` and `iopad_external_pin` mark clock and pad pins. |
 | `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `lut_sites` | The `bel` that holds a LUT in the chip database and the number of `bels_for_each_site`, which is 2 where the two halves of a fracturable LUT are BELs of their own. |
-| `devices.<name>` | Optional. The number of BELs of each type on a device, for `--device=<name>`. |
+| `devices.<name>` | Optional. The number of each BEL that `lut_sites` or a shape names, for `--device=<name>`. |
 | `timing` | The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. In the name of a port, `*` stands for any text and `?` for one character. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. |
-| `memories.cells.<name>` | Optional. A memory cell that `cells/<name>.v` describes. The `shapes` list the `cost` of a cell for each set of `parameters`, and the `scaled` part of it that falls with the unused data bits. `option_costs` adds to the cost while an option is not zero. |
-| `memories.costs` | The cost of logic in the unit of the `shapes`: a `register_bit`, a `mux_bit` of a 2:1 multiplexer, a decoded `write_select` and the `emulation` of a function that the cell lacks. |
-| `descriptions.<name>` | Optional. A cell that `cells/<name>.v` describes. A cell that multiplies has the `minimum` widths of an `operand` and a `result` that are worth it. The `chain` names the `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. The `shapes` list the forms that the device has, each with its `area` in the unit of the LUT areas and its `parameters` that change a width. A shape that multiplies names its `bel`, and shapes with the same `bel` share the blocks of a device. The area leaves out the logic in front of the cell, so it is 0 for a carry chain that lies beside the LUTs. |
+| `cells.<name>` | A cell that `cells/<name>.v` describes, see [Describe a cell](#describe-a-cell). |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
@@ -160,7 +158,7 @@ cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --device=xc7a100t \
 
 The steps are `MAPPING_PIPELINE` in Rust, and `--passes` replaces them.
 
-`map-memories` takes the cheapest cell under `memories.cells`, absorbs the registers at
+`map-memories` takes the cheapest memory cell, absorbs the registers at
 its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
@@ -196,10 +194,38 @@ clock frequency with them.
 
 ### Describe a cell
 
-`cells/<name>.v` holds a module `$<name>` that states in behavioural Verilog what the
-cell computes, with its registers inside. `cells/<name>_map.v` holds a module with the
-same name that instantiates the cell of the technology, and `techmap{map=cells}` applies
-it. The two headers decide what each port and parameter is:
+Each cell has an entry `cells.<name>` in the manifest and two files. `cells/<name>.v`
+holds a module `$<name>` that states in behavioural Verilog what the cell does, with its
+registers inside. `cells/<name>_map.v` holds a module with the same name that
+instantiates the cell of the technology, and `techmap{map=cells}` applies it. No entry
+states the kind of a cell. A module with an array of words is a memory cell, and any
+other one computes.
+
+The entry has these keys:
+
+| Key | Content |
+| --- | --- |
+| `shapes` | The forms that the device has, at least one. |
+| `shapes.area` | The LUT sites that nothing else can use, in the unit of the LUT areas. It leaves out the logic in front of the cell, so it is 0 for a carry chain beside the LUTs and for a block with a site of its own. |
+| `shapes.bel` | The BEL of a scarce block that the cell occupies. A cell that multiplies needs one, a memory cell can have one, and other cells have none. |
+| `shapes.bels` | Optional. The number of these BELs, 1 by default. |
+| `shapes.parameters` | Optional. The values of the parameters that change a width or a depth. |
+| `minimum` | The widths of an `operand` and a `result` that are worth a cell that multiplies. |
+| `chain` | Optional. The `output` and the `input` that wires connect between neighbours, and the `length` of the longest chain. |
+
+A block costs its share of the LUT sites of the device. With 63400 sites and 270 block
+RAMs, one of them costs as much as 235 sites.
+
+```toml
+[cells.mul_12x9]
+shapes = [{ area = 0, bel = "MULTIPLIER" }]
+minimum = { operand = 3, result = 6 }
+
+[cells.ram_256x16]
+shapes = [{ area = 0, bel = "BLOCK_RAM" }]
+```
+
+The two headers decide what each port and parameter is:
 
 | Description | Map file | Meaning |
 | --- | --- | --- |
@@ -209,6 +235,8 @@ it. The two headers decide what each port and parameter is:
 
 A register without a start value in the description fits only bits whose start value the
 design leaves open.
+
+#### A cell that computes
 
 This cell multiplies and can hold the product in a register:
 
@@ -230,12 +258,10 @@ endmodule
 
 A description consists of registers, latches, `+`, `-`, `*` and `?:`. The clock, the enable and
 the reset of a register are bits of ports.
-Memories have a form of their own, see below.
 
-### Describe a memory cell
+#### A memory cell
 
-A cell under `memories.cells` has the same two files. Its module holds one array of
-words, and the pass finds the ports, the enables, the resets and the options in it:
+The module holds one array of words, and the pass finds the ports, the enables, the resets and the options in it:
 
 ```verilog
 module \$ram_256x16 (

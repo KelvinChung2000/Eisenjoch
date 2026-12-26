@@ -52,6 +52,15 @@ impl Devices {
                 bel: bel.clone(),
             });
         }
+        for (device, counts) in &named {
+            let mut bels = lut_sites.iter().map(|sites| &sites.bel).chain(&blocks);
+            if let Some(bel) = bels.find(|bel| !counts.contains_key(*bel)) {
+                return Err(TechnologyError::UncountedBel {
+                    device: device.clone(),
+                    bel: bel.clone(),
+                });
+            }
+        }
         Ok(Self {
             lut_sites,
             blocks: blocks.into_iter().collect(),

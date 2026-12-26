@@ -8,14 +8,15 @@ use super::cell::{
 };
 use super::error::MemoryComplaint;
 use super::gates::{Bit, HeldWord, InputId, Values, Word};
-use super::ports::{InputKind, Module, Port, Read, Setting, Write};
+use super::ports::{Module, Port, Read, Setting, Write};
+use crate::description::source::InputKind;
 
 /// The option bits of a port, of which the reader tries out all values.
 const MAX_OPTION_BITS: u32 = 6;
 
 /// A parameter that sets the start of registers, with the value that the module has.
 #[derive(Debug)]
-pub(super) struct StartParameter {
+pub(super) struct Start {
     pub(super) name: String,
     pub(super) value: BigUint,
 }
@@ -31,7 +32,7 @@ pub(super) struct Behaviour {
 
 pub(super) struct Reader<'e> {
     pub(super) module: &'e Module,
-    pub(super) starts: &'e [StartParameter],
+    pub(super) starts: &'e [Start],
     /// The start parameter of each output, which a narrow shape cannot tell.
     pub(super) start_of: &'e mut BTreeMap<String, String>,
 }

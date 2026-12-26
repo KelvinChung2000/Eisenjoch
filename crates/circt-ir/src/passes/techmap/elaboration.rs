@@ -30,7 +30,7 @@ impl Sources {
             files: Vec::new(),
         };
         sources.add("generic.v", GENERIC_CELLS)?;
-        sources.add("cells.v", &technology.cells.text)?;
+        sources.add("cells.v", &technology.black_boxes.text)?;
         for (index, file) in map.files.iter().enumerate() {
             let templates = map
                 .templates

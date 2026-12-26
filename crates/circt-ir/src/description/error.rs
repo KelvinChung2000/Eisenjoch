@@ -34,6 +34,12 @@ pub(crate) enum Complaint {
     NoMinimum,
     #[error("The cell multiplies, and a shape in the manifest has no `bel`. Give each shape the type of BEL that holds the cell.")]
     NoBel,
+    #[error("The cell neither multiplies nor has a memory, and the manifest has a `minimum` or a `bel` for it. Remove them, and give the LUT sites that the cell takes as the `area`.")]
+    LogicWithBlock,
+    #[error(
+        "The cell has a memory, and the manifest has a `minimum` or a `chain` for it. Remove them."
+    )]
+    MemoryWithDatapath,
     #[error("The shapes in the manifest set different parameters. Give each shape a value for all of them.")]
     UnevenShapes,
     #[error("The chain names `{port}`, which is no data port of the module. Name an {direction} of the module.")]
@@ -54,7 +60,7 @@ pub(crate) enum Complaint {
     LargeSelect { port: String },
     #[error("Output `{port}` depends on a `{operation}`, which a match cannot use. Write the cell with registers, `+`, `-`, `*` and `?:`.")]
     Operation { port: String, operation: String },
-    #[error("Output `{port}` depends on the memory `{memory}`. List a cell with a memory under `[memories.cells]`.")]
+    #[error("Output `{port}` depends on the memory `{memory}`. Let all shapes of the cell have the memory, or none.")]
     Memory { port: String, memory: String },
     #[error("The {role} of register `{register}` is not a bit of one port. Connect it to a port without logic in between.")]
     Control {
