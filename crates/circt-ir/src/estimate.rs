@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use crate::accumulation::absorbed_adders;
@@ -37,8 +38,8 @@ impl<'m> DesignResources<'m> {
         })
     }
 
-    /// Estimates everything but the multiplications. A memory that is not mapped goes to
-    /// blocks until none is left, then to LUTs, and to registers last.
+    /// Estimates everything but the multiplications. The memories that are not mapped go to
+    /// blocks until none is left, the largest first, then to LUTs, and to registers last.
     pub(crate) fn without_products(
         design: &Design<'m>,
         costs: &dyn TargetCosts,
@@ -50,12 +51,18 @@ impl<'m> DesignResources<'m> {
                 ..Resources::default()
             };
             resources.take(module, logic);
-            for memory in memories(costs, module) {
-                let free = resources.free_in_each(module);
-                let mut ways = memory.into_iter();
-                let way = ways.find(|way| way.fit_in(free));
-                resources.take(module, way.expect("registers take no blocks"));
-            }
+        }
+        let memories = design.modules().flat_map(|module| {
+            let memories = memories(costs, module).into_iter();
+            memories.map(move |memory| (module, memory))
+        });
+        let mut memories: Vec<_> = memories.collect();
+        memories.sort_by_key(|(_, memory)| Reverse(memory.bits));
+        for (module, memory) in memories {
+            let free = resources.free_in_each(module);
+            let mut ways = memory.ways.into_iter();
+            let way = ways.find(|way| way.fit_in(free));
+            resources.take(module, way.expect("registers take no blocks"));
         }
         Ok(resources)
     }
@@ -118,8 +125,13 @@ fn products(costs: &dyn TargetCosts, module: HwModule<'_>) -> (Resources, Sites)
     (multipliers.into_iter().sum(), absorbed)
 }
 
-/// What each memory of a module can take, with the way that the mapping prefers first.
-fn memories(costs: &dyn TargetCosts, module: HwModule<'_>) -> Vec<Vec<Resources>> {
+struct UnmappedMemory {
+    bits: u64,
+    /// What it can take, with the way that the mapping prefers first.
+    ways: Vec<Resources>,
+}
+
+fn memories(costs: &dyn TargetCosts, module: HwModule<'_>) -> Vec<UnmappedMemory> {
     let operations = || module.operation().body();
     let memories = operations().filter_map(|operation| match OpKind::read(operation) {
         Some(OpKind::Memory(memory)) => Some((operation.results()[0], memory)),
@@ -142,7 +154,7 @@ fn memories(costs: &dyn TargetCosts, module: HwModule<'_>) -> Vec<Vec<Resources>
         let mut results = memory.users(api).flat_map(Operation::results);
         results.all(|word| word.has_one_use(api) && held.contains(&word))
     };
-    let ways = memories.into_iter().map(|(value, memory)| {
+    let unmapped = memories.into_iter().map(|(value, memory)| {
         let Memory { depth, width, .. } = memory;
         let after_clock = memory.read_latency > 0 || reads_after_clock(value);
         let reads = [Read::AfterClock, Read::AfterAddress];
@@ -155,9 +167,12 @@ fn memories(costs: &dyn TargetCosts, module: HwModule<'_>) -> Vec<Vec<Resources>
             sites: Sites(costs.added_logic(in_registers).ceil() as u64),
             ..Resources::default()
         };
-        in_cells.chain([in_registers]).collect()
+        UnmappedMemory {
+            bits: depth * u64::from(width),
+            ways: in_cells.chain([in_registers]).collect(),
+        }
     });
-    ways.collect()
+    unmapped.collect()
 }
 
 /// The LUT sites of the logic of a module, without multiplications and memories.

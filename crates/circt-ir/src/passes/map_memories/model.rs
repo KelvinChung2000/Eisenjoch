@@ -147,6 +147,15 @@ pub(in crate::passes) fn same_address<'m>(left: &[Bit<'m>], right: &[Bit<'m>]) -
 }
 
 impl<'m> MemoryModel<'m> {
+    pub(super) fn bits(&self) -> usize {
+        self.depth * self.width
+    }
+
+    /// Whether nothing reads or nothing writes the memory.
+    pub(super) fn has_no_state(&self) -> bool {
+        self.reads.is_empty() || self.writes.is_empty()
+    }
+
     /// The memories of a module, whose ports use the logic that joins enables and masks.
     pub(in crate::passes) fn all(
         module: HwModule<'m>,

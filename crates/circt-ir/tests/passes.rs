@@ -640,6 +640,76 @@ fn memories_take_no_more_blocks_than_the_device_has(
     assert_eq!(counts, expected, "{mapped}");
 }
 
+/// Modules with one memory for each of their sizes, which is a depth and a width.
+fn modules_with_memories(modules: &[Vec<(usize, usize)>]) -> String {
+    let module = |(at, sizes): (usize, &Vec<(usize, usize)>)| {
+        let ports = (0..).zip(sizes).map(|(at, (depth, width))| {
+            let address = depth.ilog2();
+            format!(
+                "in %a{at} : i{address}, in %b{at} : i{address}, in %d{at} : i{width}, out q{at} : i{width}, "
+            )
+        });
+        let memories = (0..).zip(sizes).map(|(at, (depth, width))| {
+            format!(
+                "%m{at} = seq.firmem 1, 1, undefined, undefined : <{depth} x {width}>
+                 %r{at} = seq.firmem.read_port %m{at}[%a{at}], clock %c : <{depth} x {width}>
+                 seq.firmem.write_port %m{at}[%b{at}] = %d{at}, clock %c enable %e : <{depth} x {width}>\n"
+            )
+        });
+        let names: Vec<_> = (0..sizes.len()).map(|at| format!("%r{at}")).collect();
+        let types: Vec<_> = sizes.iter().map(|(_, width)| format!("i{width}")).collect();
+        format!(
+            "hw.module @m{at}({}in %c : !seq.clock, in %e : i1) {{ {} hw.output {} : {} }}\n",
+            ports.collect::<String>(),
+            memories.collect::<String>(),
+            names.join(", "),
+            types.join(", "),
+        )
+    };
+    modules.iter().enumerate().map(module).collect()
+}
+
+/// The last two blocks can hold `WIDE`, which fits nowhere else, or `BIT`, which also fits
+/// in registers.
+#[rstest]
+#[case::in_one_module(vec![vec![BIT, WIDE]])]
+#[case::in_one_module_and_first(vec![vec![WIDE, BIT]])]
+#[case::in_a_later_module(vec![vec![BIT], vec![WIDE]])]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn the_largest_memory_is_the_first_to_take_blocks(#[case] modules: Vec<Vec<(usize, usize)>>) {
+    let context = Context::new(circt(), device(900, 1, 20, 2));
+    let context = context.with_technology(technology_in(XC7));
+    let mut module = context.parse(&modules_with_memories(&modules)).unwrap();
+    let estimated = module.resources().unwrap().blocks;
+    module.run_passes("map-memories").unwrap();
+    let mapped = module.to_text();
+    let counts = ["$lut_ram", "$block_ram", "seq.firmem "].map(|name| count(&mapped, name));
+    assert_eq!(counts, [0, 1, 1], "{mapped}");
+    assert_eq!(estimated, module.resources().unwrap().blocks);
+}
+
+/// Registers can hold the larger memory, but only a block has two write clocks.
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_memory_that_only_a_block_can_hold_comes_before_a_larger_one() {
+    let context = Context::new(circt(), device(900, 1, 20, 1));
+    let context = context.with_technology(technology_in(XC7));
+    let two_clocks = "hw.module @two_clocks(in %c : !seq.clock, in %k : !seq.clock, in %e : i1,
+                                            in %a : i6, in %b : i6, in %d : i1, out q : i1) {
+        %m = seq.firmem 1, 1, undefined, undefined : <64 x 1>
+        %r = seq.firmem.read_port %m[%a], clock %c : <64 x 1>
+        seq.firmem.write_port %m[%a] = %d, clock %c enable %e : <64 x 1>
+        seq.firmem.write_port %m[%b] = %d, clock %k enable %e : <64 x 1>
+        hw.output %r : i1
+    }";
+    let design = modules_with_memories(&[vec![(64, 2)]]) + two_clocks;
+    let mut module = context.parse(&design).unwrap();
+    module.run_passes("map-memories").unwrap();
+    let mapped = module.to_text();
+    let counts = ["$lut_ram", "$block_ram", "seq.firmem "].map(|name| count(&mapped, name));
+    assert_eq!(counts, [0, 1, 1], "{mapped}");
+}
+
 /// A technology whose multipliers and memories are the same blocks.
 #[rstest]
 #[case::enough(3, [2, 1])]

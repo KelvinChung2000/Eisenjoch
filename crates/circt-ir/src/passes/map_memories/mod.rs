@@ -6,6 +6,7 @@ pub(super) mod registers;
 mod search;
 pub(super) mod share;
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::Add;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ use cells::Builder;
 pub(super) use cells::{record, Outputs};
 use logic::Logic;
 use model::{bits_of, MemoryModel, Word, NEVER};
-use search::Search;
+use search::{Plan, Search};
 use share::Sharer;
 
 /// Makes the generic memory cells of the technology that cost the least, and takes the
@@ -67,22 +68,22 @@ impl Pass for MapMemories {
         }
         let batches = cells.memories(api, &self.costs);
         let batches = batches.map_err(crate::Error::from)?;
-        let mut declarations = Declarations::of(&design);
         let mut resources = DesignResources::of_memories(&design, &*self.costs)?;
-        for module in design.modules() {
-            rewrite_module(module, |rewriter| {
-                let costs = &self.costs;
-                let declarations = &mut declarations;
-                map_module(
-                    module,
-                    &self.technology,
-                    &batches,
-                    costs,
-                    &mut resources,
-                    declarations,
-                    rewriter,
-                )
-            })?;
+        let modules = design.modules();
+        let modules = modules.filter(|module| first_memory(*module).is_some());
+        let modules = modules.map(ModuleMemories::of);
+        let mut modules: Vec<_> = modules.collect::<Result<_, _>>()?;
+        let cells = MemoryCells {
+            technology: &self.technology,
+            batches: &batches,
+            costs: &self.costs,
+        };
+        for (module, memory) in in_order_of_need(&mut modules, &cells, &resources)? {
+            modules[module].plan(memory, &cells, &mut resources)?;
+        }
+        let mut declarations = Declarations::of(&design);
+        for module in modules {
+            module.build(&mut declarations);
         }
         Ok(())
     }
@@ -97,87 +98,206 @@ fn first_memory(module: HwModule<'_>) -> Option<(String, String)> {
     })
 }
 
-fn map_module<'m>(
-    module: HwModule<'m>,
-    technology: &Technology,
-    batches: &[(&Batch, f64)],
-    costs: &Arc<dyn TargetCosts>,
-    resources: &mut DesignResources<'m>,
-    declarations: &mut Declarations<'m>,
-    rewriter: &mut Rewriter<'m>,
-) -> Result<(), PassFailure> {
-    let mut nets = Nets::default();
-    let models = MemoryModel::all(module, rewriter, &mut nets)?;
-    if models.is_empty() {
-        return Ok(());
+/// The module and the memory of each memory. Those that only blocks can hold come first,
+/// and then those with the most bits, because a small memory costs the least in LUTs.
+fn in_order_of_need<'t, 'm>(
+    modules: &mut [ModuleMemories<'t, 'm>],
+    cells: &MemoryCells<'_, 't>,
+    resources: &DesignResources<'m>,
+) -> Result<Vec<(usize, usize)>, PassFailure> {
+    let mut memories = Vec::new();
+    for (at, module) in modules.iter_mut().enumerate() {
+        for memory in 0..module.memories.len() {
+            let has_other_place = !module.needs_blocks(memory, cells, resources)?;
+            let bits = module.memories[memory].model.bits();
+            memories.push(((has_other_place, Reverse(bits)), (at, memory)));
+        }
     }
-    let muxes = Muxes::of(module);
-    let mut logic = Logic::new(rewriter.api());
-    let mut outputs = Outputs::new();
-    let mut mapped = Vec::new();
-    for mut memory in models {
-        Absorber {
-            muxes: &muxes,
-            nets: &mut nets,
-            logic: &mut logic,
-        }
-        .absorb(rewriter, &mut memory);
-        rewriter.insert_before(memory.operation, memory.operation);
-        memory.keep_used(|bit| muxes.is_read(bit));
-        Sharer {
-            nets: &mut nets,
-            logic: &mut logic,
-        }
-        .share(rewriter, &mut memory);
-        if memory.reads.is_empty() || memory.writes.is_empty() {
-            mapped.push(memory);
-            continue;
-        }
-        let mut search = Search {
-            cells: &technology.cells,
-            batches,
-            costs,
-            memory: &memory,
-            logic: &mut logic,
-            free: resources.free_in_each(module),
+    memories.sort_by_key(|(need, _)| *need);
+    Ok(memories.into_iter().map(|(_, memory)| memory).collect())
+}
+
+/// The memory cells, with the least that each batch can cost.
+struct MemoryCells<'a, 't> {
+    technology: &'t Technology,
+    batches: &'a [(&'t Batch, f64)],
+    costs: &'a Arc<dyn TargetCosts>,
+}
+
+impl<'a, 't> MemoryCells<'a, 't> {
+    fn search<'m>(
+        &self,
+        memory: &'a MemoryModel<'m>,
+        logic: &'a mut Logic<'m>,
+        free: Resources,
+    ) -> Search<'a, 't, 'm> {
+        Search {
+            cells: &self.technology.cells,
+            batches: self.batches,
+            costs: self.costs,
+            memory,
+            logic,
+            free,
             lacks_resources: false,
-        };
-        let sites_in_registers =
-            (memory.has_one_write_clock()).then(|| search.sites_in_registers());
-        let plan = search.cheapest(rewriter.api(), sites_in_registers.unwrap_or(f64::INFINITY));
-        let plan = match (plan.map_err(crate::Error::from)?, sites_in_registers) {
-            (Some(plan), _) => plan,
-            (None, in_registers)
-                if search.lacks_resources
-                    && in_registers
-                        .is_none_or(|sites| sites > costs.capacity().sites().0 as f64) =>
-            {
-                let all = costs.device().resources();
-                return Err(PassFailure::NoMemoryResources {
-                    memory: memory.name.clone(),
-                    free: free_of_all(technology, batches, search.free, all),
+        }
+    }
+}
+
+struct PlannedMemory<'t, 'm> {
+    model: MemoryModel<'m>,
+    holder: Holder<'t, 'm>,
+}
+
+/// What a memory becomes.
+enum Holder<'t, 'm> {
+    /// A memory without reads or without writes needs none.
+    Nothing,
+    Registers,
+    Cells(Plan<'t, 'm>),
+}
+
+/// The memories of a module, which get their cells after those of all modules are known.
+struct ModuleMemories<'t, 'm> {
+    module: HwModule<'m>,
+    nets: Nets<'m>,
+    muxes: Muxes<'m>,
+    logic: Logic<'m>,
+    memories: Vec<PlannedMemory<'t, 'm>>,
+}
+
+impl<'t, 'm> ModuleMemories<'t, 'm> {
+    /// Takes the registers and the logic around the memories into their ports.
+    fn of(module: HwModule<'m>) -> Result<Self, PassFailure> {
+        rewrite_module(module, |rewriter| {
+            let mut nets = Nets::default();
+            let models = MemoryModel::all(module, rewriter, &mut nets)?;
+            let muxes = Muxes::of(module);
+            let mut logic = Logic::new(rewriter.api());
+            let mut memories = Vec::new();
+            for mut model in models {
+                Absorber {
+                    muxes: &muxes,
+                    nets: &mut nets,
+                    logic: &mut logic,
+                }
+                .absorb(rewriter, &mut model);
+                rewriter.insert_before(model.operation, model.operation);
+                model.keep_used(|bit| muxes.is_read(bit));
+                Sharer {
+                    nets: &mut nets,
+                    logic: &mut logic,
+                }
+                .share(rewriter, &mut model);
+                memories.push(PlannedMemory {
+                    model,
+                    holder: Holder::Nothing,
                 });
             }
-            (None, Some(_)) => continue,
-            (None, None) => {
+            Ok(Self {
+                module,
+                nets,
+                muxes,
+                logic,
+                memories,
+            })
+        })
+    }
+
+    /// Whether neither registers nor cells without a block can hold a memory.
+    fn needs_blocks(
+        &mut self,
+        memory: usize,
+        cells: &MemoryCells<'_, 't>,
+        resources: &DesignResources<'m>,
+    ) -> Result<bool, PassFailure> {
+        let model = &self.memories[memory].model;
+        if model.has_no_state() {
+            return Ok(false);
+        }
+        let without_blocks = Resources {
+            blocks: Blocks::NONE,
+            ..resources.free_in_each(self.module)
+        };
+        let mut search = cells.search(model, &mut self.logic, without_blocks);
+        if search.fits_in_registers() {
+            return Ok(false);
+        }
+        let api = self.module.operation().api;
+        let plan = search.cheapest(api, f64::INFINITY);
+        Ok(plan.map_err(crate::Error::from)?.is_none())
+    }
+
+    /// Chooses what holds a memory among the resources that are free.
+    fn plan(
+        &mut self,
+        memory: usize,
+        cells: &MemoryCells<'_, 't>,
+        resources: &mut DesignResources<'m>,
+    ) -> Result<(), PassFailure> {
+        let PlannedMemory { model, holder } = &mut self.memories[memory];
+        if model.has_no_state() {
+            return Ok(());
+        }
+        let free = resources.free_in_each(self.module);
+        let mut search = cells.search(model, &mut self.logic, free);
+        let sites_in_registers = search.sites_in_registers();
+        let api = self.module.operation().api;
+        let plan = search.cheapest(api, sites_in_registers.unwrap_or(f64::INFINITY));
+        *holder = match plan.map_err(crate::Error::from)? {
+            Some(plan) => {
+                resources.hold_memory(self.module, plan.resources());
+                Holder::Cells(plan)
+            }
+            None if search.lacks_resources && !search.fits_in_registers() => {
+                let all = cells.costs.device().resources();
+                return Err(PassFailure::NoMemoryResources {
+                    memory: model.name.clone(),
+                    free: free_of_all(cells.technology, cells.batches, free, all),
+                });
+            }
+            None if sites_in_registers.is_some() => Holder::Registers,
+            None => {
                 return Err(PassFailure::NoMemoryCell {
-                    memory: memory.name.clone(),
+                    memory: model.name.clone(),
                 })
             }
         };
-        Builder {
-            nets: &mut nets,
-            rewriter,
-            declarations,
-            memory: &memory,
-            plan: &plan,
-        }
-        .build(&mut outputs);
-        resources.hold_memory(module, plan.resources());
-        mapped.push(memory);
+        Ok(())
     }
-    replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &mapped);
-    Ok(())
+
+    /// Makes the cells, and removes the memories that do not stay for registers.
+    fn build(self, declarations: &mut Declarations<'m>) {
+        let Self {
+            module,
+            mut nets,
+            muxes,
+            memories,
+            ..
+        } = self;
+        rewrite_module(module, |rewriter| {
+            let mut outputs = Outputs::new();
+            let mut mapped = Vec::new();
+            for PlannedMemory { model, holder } in memories {
+                match holder {
+                    Holder::Registers => continue,
+                    Holder::Nothing => {}
+                    Holder::Cells(plan) => {
+                        rewriter.insert_before(model.operation, model.operation);
+                        Builder {
+                            nets: &mut nets,
+                            rewriter,
+                            declarations,
+                            memory: &model,
+                            plan: &plan,
+                        }
+                        .build(&mut outputs);
+                    }
+                }
+                mapped.push(model);
+            }
+            replace_outputs(module, rewriter, &mut nets, &muxes, &outputs, &mapped);
+        });
+    }
 }
 
 /// How much is free of each resource that memory cells take.

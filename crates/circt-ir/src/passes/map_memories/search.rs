@@ -167,7 +167,6 @@ type Key<'m> = (
 
 pub(super) struct Search<'a, 't, 'm> {
     pub(super) cells: &'t Cells,
-    /// The memory cells, with the least that each batch can cost.
     pub(super) batches: &'a [(&'t Batch, f64)],
     pub(super) costs: &'a Arc<dyn TargetCosts>,
     pub(super) memory: &'a MemoryModel<'m>,
@@ -216,14 +215,23 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         Ok(cheapest)
     }
 
-    /// The LUT sites of the memory in registers.
-    pub(super) fn sites_in_registers(&self) -> f64 {
+    /// The LUT sites of the memory in registers, which take only one write clock.
+    pub(super) fn sites_in_registers(&self) -> Option<f64> {
+        if !self.memory.has_one_write_clock() {
+            return None;
+        }
         let MemoryModel { depth, width, .. } = *self.memory;
         let reads = self.memory.reads.iter();
         let read = reads.map(|read| self.registers_behind(read));
         let writes = AddedLogic::choice(depth * width * (self.memory.writes.len() - 1));
         let words = AddedLogic::registers(depth * width) + writes + self.rows(depth);
-        self.costs.added_logic(read.fold(words, Add::add))
+        Some(self.costs.added_logic(read.fold(words, Add::add)))
+    }
+
+    /// Whether the device has enough LUT sites for the memory in registers.
+    pub(super) fn fits_in_registers(&self) -> bool {
+        let all = self.costs.capacity().sites().0 as f64;
+        self.sites_in_registers().is_some_and(|sites| sites <= all)
     }
 
     /// The decoder in front of each row and the muxes behind them.
