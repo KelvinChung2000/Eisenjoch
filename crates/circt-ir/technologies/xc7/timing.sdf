@@ -1,0 +1,629 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ps)
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L11-L46
+  (CELL
+    (CELLTYPE "CARRY4")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH CI O[0] (222))
+        (IOPATH CI O[1] (334))
+        (IOPATH CI O[2] (239))
+        (IOPATH CI O[3] (313))
+        (IOPATH CI CO[0] (271))
+        (IOPATH CI CO[1] (157))
+        (IOPATH CI CO[2] (228))
+        (IOPATH CI CO[3] (114))
+        (IOPATH CYINIT O[0] (482))
+        (IOPATH CYINIT O[1] (598))
+        (IOPATH CYINIT O[2] (584))
+        (IOPATH CYINIT O[3] (642))
+        (IOPATH CYINIT CO[0] (536))
+        (IOPATH CYINIT CO[1] (494))
+        (IOPATH CYINIT CO[2] (592))
+        (IOPATH CYINIT CO[3] (580))
+        (IOPATH DI[0] O[1] (407))
+        (IOPATH DI[0] O[2] (556))
+        (IOPATH DI[0] O[3] (615))
+        (IOPATH DI[0] CO[0] (379))
+        (IOPATH DI[0] CO[1] (465))
+        (IOPATH DI[0] CO[2] (540))
+        (IOPATH DI[0] CO[3] (526))
+        (IOPATH DI[1] O[2] (537))
+        (IOPATH DI[1] O[3] (596))
+        (IOPATH DI[1] CO[1] (445))
+        (IOPATH DI[1] CO[2] (520))
+        (IOPATH DI[1] CO[3] (507))
+        (IOPATH DI[2] O[3] (438))
+        (IOPATH DI[2] CO[2] (356))
+        (IOPATH DI[2] CO[3] (398))
+        (IOPATH DI[3] CO[3] (385))
+        (IOPATH S[0] O[0] (223))
+        (IOPATH S[0] O[1] (400))
+        (IOPATH S[0] O[2] (523))
+        (IOPATH S[0] O[3] (582))
+        (IOPATH S[0] CO[0] (340))
+        (IOPATH S[0] CO[1] (433))
+        (IOPATH S[0] CO[2] (512))
+        (IOPATH S[0] CO[3] (508))
+        (IOPATH S[1] O[1] (205))
+        (IOPATH S[1] O[2] (558))
+        (IOPATH S[1] O[3] (618))
+        (IOPATH S[1] CO[1] (469))
+        (IOPATH S[1] CO[2] (548))
+        (IOPATH S[1] CO[3] (528))
+        (IOPATH S[2] O[2] (226))
+        (IOPATH S[2] O[3] (330))
+        (IOPATH S[2] CO[2] (292))
+        (IOPATH S[2] CO[3] (378))
+        (IOPATH S[3] O[3] (227))
+        (IOPATH S[3] CO[3] (380))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L451-L453
+  (CELL
+    (CELLTYPE "MUXF7")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (217))
+        (IOPATH I1 O (223))
+        (IOPATH S O (296))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L462-L464
+  (CELL
+    (CELLTYPE "MUXF8")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (104))
+        (IOPATH I1 O (94))
+        (IOPATH S O (273))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDRE")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (303))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (posedge C) (109))
+      (SETUP R (posedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDRE_1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (negedge C) Q (303))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (negedge C) (109))
+      (SETUP R (negedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDSE")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (303))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (posedge C) (109))
+      (SETUP S (posedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDSE_1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (negedge C) Q (303))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (negedge C) (109))
+      (SETUP S (negedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDCE")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (303))
+        (IOPATH CLR Q (764))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (posedge C) (109))
+      (SETUP CLR (posedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDCE_1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (negedge C) Q (303))
+        (IOPATH CLR Q (764))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (negedge C) (109))
+      (SETUP CLR (negedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDPE")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (303))
+        (IOPATH PRE Q (764))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (posedge C) (109))
+      (SETUP PRE (posedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/slicel.sdf#L248-L274 and CLBLL_L.sdf#L243
+  (CELL
+    (CELLTYPE "FDPE_1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (negedge C) Q (303))
+        (IOPATH PRE Q (764))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP CE (negedge C) (109))
+      (SETUP PRE (negedge C) (404))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, with the read paths of RAM64M, because it has none for RAM32M
+  (CELL
+    (CELLTYPE "RAM32M")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) DOA (1188))
+        (IOPATH (posedge WCLK) DOB (1187))
+        (IOPATH (posedge WCLK) DOC (1180))
+        (IOPATH (posedge WCLK) DOD (1190))
+        (IOPATH ADDRA[0] DOA[0] (642))
+        (IOPATH ADDRA[0] DOA[1] (642))
+        (IOPATH ADDRA[1] DOA[0] (631))
+        (IOPATH ADDRA[1] DOA[1] (631))
+        (IOPATH ADDRA[2] DOA[0] (472))
+        (IOPATH ADDRA[2] DOA[1] (472))
+        (IOPATH ADDRA[3] DOA[0] (407))
+        (IOPATH ADDRA[3] DOA[1] (407))
+        (IOPATH ADDRA[4] DOA[0] (238))
+        (IOPATH ADDRA[4] DOA[1] (238))
+        (IOPATH ADDRB[0] DOB[0] (642))
+        (IOPATH ADDRB[0] DOB[1] (642))
+        (IOPATH ADDRB[1] DOB[0] (631))
+        (IOPATH ADDRB[1] DOB[1] (631))
+        (IOPATH ADDRB[2] DOB[0] (472))
+        (IOPATH ADDRB[2] DOB[1] (472))
+        (IOPATH ADDRB[3] DOB[0] (407))
+        (IOPATH ADDRB[3] DOB[1] (407))
+        (IOPATH ADDRB[4] DOB[0] (238))
+        (IOPATH ADDRB[4] DOB[1] (238))
+        (IOPATH ADDRC[0] DOC[0] (642))
+        (IOPATH ADDRC[0] DOC[1] (642))
+        (IOPATH ADDRC[1] DOC[0] (631))
+        (IOPATH ADDRC[1] DOC[1] (631))
+        (IOPATH ADDRC[2] DOC[0] (472))
+        (IOPATH ADDRC[2] DOC[1] (472))
+        (IOPATH ADDRC[3] DOC[0] (407))
+        (IOPATH ADDRC[3] DOC[1] (407))
+        (IOPATH ADDRC[4] DOC[0] (238))
+        (IOPATH ADDRC[4] DOC[1] (238))
+        (IOPATH ADDRD[0] DOD[0] (642))
+        (IOPATH ADDRD[0] DOD[1] (642))
+        (IOPATH ADDRD[1] DOD[0] (631))
+        (IOPATH ADDRD[1] DOD[1] (631))
+        (IOPATH ADDRD[2] DOD[0] (472))
+        (IOPATH ADDRD[2] DOD[1] (472))
+        (IOPATH ADDRD[3] DOD[0] (407))
+        (IOPATH ADDRD[3] DOD[1] (407))
+        (IOPATH ADDRD[4] DOD[0] (238))
+        (IOPATH ADDRD[4] DOD[1] (238))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP ADDRD (posedge WCLK) (245))
+      (SETUP DIA (posedge WCLK) (453))
+      (SETUP DIB (posedge WCLK) (461))
+      (SETUP DIC (posedge WCLK) (457))
+      (SETUP DID (posedge WCLK) (334))
+      (SETUP WE (posedge WCLK) (654))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "RAM64M")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) DOA (1153))
+        (IOPATH (posedge WCLK) DOB (1161))
+        (IOPATH (posedge WCLK) DOC (1158))
+        (IOPATH (posedge WCLK) DOD (1163))
+        (IOPATH ADDRA[0] DOA (642))
+        (IOPATH ADDRA[1] DOA (631))
+        (IOPATH ADDRA[2] DOA (472))
+        (IOPATH ADDRA[3] DOA (407))
+        (IOPATH ADDRA[4] DOA (238))
+        (IOPATH ADDRA[5] DOA (127))
+        (IOPATH ADDRB[0] DOB (642))
+        (IOPATH ADDRB[1] DOB (631))
+        (IOPATH ADDRB[2] DOB (472))
+        (IOPATH ADDRB[3] DOB (407))
+        (IOPATH ADDRB[4] DOB (238))
+        (IOPATH ADDRB[5] DOB (127))
+        (IOPATH ADDRC[0] DOC (642))
+        (IOPATH ADDRC[1] DOC (631))
+        (IOPATH ADDRC[2] DOC (472))
+        (IOPATH ADDRC[3] DOC (407))
+        (IOPATH ADDRC[4] DOC (238))
+        (IOPATH ADDRC[5] DOC (127))
+        (IOPATH ADDRD[0] DOD (642))
+        (IOPATH ADDRD[1] DOD (631))
+        (IOPATH ADDRD[2] DOD (472))
+        (IOPATH ADDRD[3] DOD (407))
+        (IOPATH ADDRD[4] DOD (238))
+        (IOPATH ADDRD[5] DOD (127))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP ADDRD (posedge WCLK) (362))
+      (SETUP DIA (posedge WCLK) (384))
+      (SETUP DIB (posedge WCLK) (354))
+      (SETUP DIC (posedge WCLK) (375))
+      (SETUP DID (posedge WCLK) (310))
+      (SETUP WE (posedge WCLK) (654))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "RAM64X1D")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) SPO (1153))
+        (IOPATH (posedge WCLK) DPO (1153))
+        (IOPATH A0 SPO (642))
+        (IOPATH A1 SPO (632))
+        (IOPATH A2 SPO (472))
+        (IOPATH A3 SPO (407))
+        (IOPATH A4 SPO (238))
+        (IOPATH A5 SPO (127))
+        (IOPATH DPRA0 DPO (642))
+        (IOPATH DPRA1 DPO (631))
+        (IOPATH DPRA2 DPO (472))
+        (IOPATH DPRA3 DPO (407))
+        (IOPATH DPRA4 DPO (238))
+        (IOPATH DPRA5 DPO (127))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge WCLK) (453))
+      (SETUP WE (posedge WCLK) (654))
+      (SETUP A0 (posedge WCLK) (362))
+      (SETUP A1 (posedge WCLK) (245))
+      (SETUP A2 (posedge WCLK) (208))
+      (SETUP A3 (posedge WCLK) (147))
+      (SETUP A4 (posedge WCLK) (68))
+      (SETUP A5 (posedge WCLK) (66))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "RAM128X1D")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) SPO (1545))
+        (IOPATH (posedge WCLK) DPO (1550))
+        (IOPATH A[0] SPO (1010))
+        (IOPATH A[1] SPO (999))
+        (IOPATH A[2] SPO (840))
+        (IOPATH A[3] SPO (775))
+        (IOPATH A[4] SPO (606))
+        (IOPATH A[5] SPO (495))
+        (IOPATH A[6] SPO (451))
+        (IOPATH DPRA[0] DPO (1039))
+        (IOPATH DPRA[1] DPO (1028))
+        (IOPATH DPRA[2] DPO (869))
+        (IOPATH DPRA[3] DPO (804))
+        (IOPATH DPRA[4] DPO (635))
+        (IOPATH DPRA[5] DPO (524))
+        (IOPATH DPRA[6] DPO (470))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge WCLK) (453))
+      (SETUP WE (posedge WCLK) (654))
+      (SETUP A (posedge WCLK) (616))
+    )
+  )
+
+  // The port with SPO of RAM64X1D, because Yosys has no numbers for RAM64X1S
+  (CELL
+    (CELLTYPE "RAM64X1S")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) O (1153))
+        (IOPATH A0 O (642))
+        (IOPATH A1 O (632))
+        (IOPATH A2 O (472))
+        (IOPATH A3 O (407))
+        (IOPATH A4 O (238))
+        (IOPATH A5 O (127))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge WCLK) (453))
+      (SETUP WE (posedge WCLK) (654))
+      (SETUP A0 (posedge WCLK) (362))
+      (SETUP A1 (posedge WCLK) (245))
+      (SETUP A2 (posedge WCLK) (208))
+      (SETUP A3 (posedge WCLK) (147))
+      (SETUP A4 (posedge WCLK) (68))
+      (SETUP A5 (posedge WCLK) (66))
+    )
+  )
+
+  // The port with SPO of RAM128X1D, because Yosys has no numbers for RAM128X1S
+  (CELL
+    (CELLTYPE "RAM128X1S")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) O (1545))
+        (IOPATH A0 O (1010))
+        (IOPATH A1 O (999))
+        (IOPATH A2 O (840))
+        (IOPATH A3 O (775))
+        (IOPATH A4 O (606))
+        (IOPATH A5 O (495))
+        (IOPATH A6 O (451))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge WCLK) (453))
+      (SETUP WE (posedge WCLK) (654))
+      (SETUP A0 (posedge WCLK) (616))
+      (SETUP A1 (posedge WCLK) (616))
+      (SETUP A2 (posedge WCLK) (616))
+      (SETUP A3 (posedge WCLK) (616))
+      (SETUP A4 (posedge WCLK) (616))
+      (SETUP A5 (posedge WCLK) (616))
+      (SETUP A6 (posedge WCLK) (616))
+    )
+  )
+
+  // Estimate: the port with SPO of RAM128X1D and MUXF8 behind it, because Yosys has no numbers for RAM256X1S. The path of A[7] has the select of MUXF8 in the place of the one of MUXF7
+  (CELL
+    (CELLTYPE "RAM256X1S")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge WCLK) O (1649))
+        (IOPATH A[0] O (1114))
+        (IOPATH A[1] O (1103))
+        (IOPATH A[2] O (944))
+        (IOPATH A[3] O (879))
+        (IOPATH A[4] O (710))
+        (IOPATH A[5] O (599))
+        (IOPATH A[6] O (555))
+        (IOPATH A[7] O (428))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge WCLK) (453))
+      (SETUP WE (posedge WCLK) (654))
+      (SETUP A (posedge WCLK) (616))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLM_R.sdf#L905-L912, with the setup of CE from SRLC32E, because it has none for SRL16E
+  (CELL
+    (CELLTYPE "SRL16E")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge CLK) Q (1472))
+        (IOPATH A0 Q (631))
+        (IOPATH A1 Q (472))
+        (IOPATH A2 Q (407))
+        (IOPATH A3 Q (238))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge CLK) (173))
+      (SETUP CE (posedge CLK) (109))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLM_R.sdf#L904-L912 and slicel.sdf#L248
+  (CELL
+    (CELLTYPE "SRLC32E")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge CLK) Q (1472))
+        (IOPATH (posedge CLK) Q31 (1114))
+        (IOPATH A[0] Q (642))
+        (IOPATH A[1] Q (631))
+        (IOPATH A[2] Q (472))
+        (IOPATH A[3] Q (407))
+        (IOPATH A[4] Q (238))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge CLK) (173))
+      (SETUP CE (posedge CLK) (109))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "RAMB18E1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (COND DOA_REG == 0 (IOPATH (posedge CLKARDCLK) DOADO (2454)))
+        (COND DOA_REG == 0 (IOPATH (posedge CLKARDCLK) DOPADOP (2454)))
+        (COND DOA_REG == 1 (IOPATH (posedge CLKARDCLK) DOADO (882)))
+        (COND DOA_REG == 1 (IOPATH (posedge CLKARDCLK) DOPADOP (882)))
+        (COND DOB_REG == 0 (IOPATH (posedge CLKBWRCLK) DOBDO (2454)))
+        (COND DOB_REG == 0 (IOPATH (posedge CLKBWRCLK) DOPBDOP (2454)))
+        (COND DOB_REG == 1 (IOPATH (posedge CLKBWRCLK) DOBDO (882)))
+        (COND DOB_REG == 1 (IOPATH (posedge CLKBWRCLK) DOPBDOP (882)))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP ADDRARDADDR (posedge CLKARDCLK) (566))
+      (SETUP ADDRBWRADDR (posedge CLKBWRCLK) (566))
+      (SETUP WEA (posedge CLKARDCLK) (532))
+      (SETUP WEBWE (posedge CLKBWRCLK) (532))
+      (SETUP REGCEAREGCE (posedge CLKARDCLK) (360))
+      (SETUP RSTREGARSTREG (posedge CLKARDCLK) (342))
+      (SETUP REGCEB (posedge CLKBWRCLK) (360))
+      (SETUP RSTREGB (posedge CLKBWRCLK) (342))
+      (SETUP DIADI (posedge CLKARDCLK) (737))
+      (SETUP DIBDI (posedge CLKBWRCLK) (737))
+      (SETUP DIPADIP (posedge CLKARDCLK) (737))
+      (SETUP DIPBDIP (posedge CLKBWRCLK) (737))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "RAMB36E1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (COND DOA_REG == 0 (IOPATH (posedge CLKARDCLK) DOADO (2454)))
+        (COND DOA_REG == 0 (IOPATH (posedge CLKARDCLK) DOPADOP (2454)))
+        (COND DOA_REG == 1 (IOPATH (posedge CLKARDCLK) DOADO (882)))
+        (COND DOA_REG == 1 (IOPATH (posedge CLKARDCLK) DOPADOP (882)))
+        (COND DOB_REG == 0 (IOPATH (posedge CLKBWRCLK) DOBDO (2454)))
+        (COND DOB_REG == 0 (IOPATH (posedge CLKBWRCLK) DOPBDOP (2454)))
+        (COND DOB_REG == 1 (IOPATH (posedge CLKBWRCLK) DOBDO (882)))
+        (COND DOB_REG == 1 (IOPATH (posedge CLKBWRCLK) DOPBDOP (882)))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP ADDRARDADDR (posedge CLKARDCLK) (566))
+      (SETUP ADDRBWRADDR (posedge CLKBWRCLK) (566))
+      (SETUP WEA (posedge CLKARDCLK) (532))
+      (SETUP WEBWE (posedge CLKBWRCLK) (532))
+      (SETUP REGCEAREGCE (posedge CLKARDCLK) (360))
+      (SETUP RSTREGARSTREG (posedge CLKARDCLK) (342))
+      (SETUP REGCEB (posedge CLKBWRCLK) (360))
+      (SETUP RSTREGB (posedge CLKBWRCLK) (342))
+      (SETUP DIADI (posedge CLKARDCLK) (737))
+      (SETUP DIBDI (posedge CLKBWRCLK) (737))
+      (SETUP DIPADIP (posedge CLKARDCLK) (737))
+      (SETUP DIPBDIP (posedge CLKBWRCLK) (737))
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71, for USE_MULT = MULTIPLY without a pattern detector
+  (CELL
+    (CELLTYPE "DSP48E1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (COND PREG == 1 (IOPATH (posedge CLK) P (329)))
+        (COND PREG == 1 (IOPATH (posedge CLK) PCOUT (435)))
+        (COND PREG == 0 (IOPATH PCIN P (1107)))
+        (COND PREG == 0 (IOPATH PCIN PCOUT (1255)))
+        (COND PREG == 0 && MREG == 1 (IOPATH (posedge CLK) P (1671)))
+        (COND PREG == 0 && MREG == 1 (IOPATH (posedge CLK) PCOUT (1819)))
+        (COND PREG == 0 && CREG == 1 (IOPATH (posedge CLK) P (1687)))
+        (COND PREG == 0 && CREG == 1 (IOPATH (posedge CLK) PCOUT (1835)))
+        (COND PREG == 0 && CREG == 0 (IOPATH C P (1325)))
+        (COND PREG == 0 && CREG == 0 (IOPATH C PCOUT (1474)))
+        (COND PREG == 0 && MREG == 0 && (BREG == 1 || BREG == 2) (IOPATH (posedge CLK) P (2813)))
+        (COND PREG == 0 && MREG == 0 && (BREG == 1 || BREG == 2) (IOPATH (posedge CLK) PCOUT (2960)))
+        (COND PREG == 0 && MREG == 0 && BREG == 0 (IOPATH B P (2690)))
+        (COND PREG == 0 && MREG == 0 && BREG == 0 (IOPATH B PCOUT (2838)))
+        (COND USE_DPORT == FALSE && PREG == 0 && MREG == 0 && (AREG == 1 || AREG == 2) (IOPATH (posedge CLK) P (2952)))
+        (COND USE_DPORT == FALSE && PREG == 0 && MREG == 0 && (AREG == 1 || AREG == 2) (IOPATH (posedge CLK) PCOUT (3098)))
+        (COND USE_DPORT == FALSE && PREG == 0 && MREG == 0 && AREG == 0 (IOPATH A P (2823)))
+        (COND USE_DPORT == FALSE && PREG == 0 && MREG == 0 && AREG == 0 (IOPATH A PCOUT (2970)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 1 (IOPATH (posedge CLK) P (2958)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 1 (IOPATH (posedge CLK) PCOUT (2859)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && (AREG == 1 || AREG == 2) (IOPATH (posedge CLK) P (3935)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && (AREG == 1 || AREG == 2) (IOPATH (posedge CLK) PCOUT (4083)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && DREG == 1 (IOPATH (posedge CLK) P (3908)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && DREG == 1 (IOPATH (posedge CLK) PCOUT (4056)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && AREG == 0 (IOPATH A P (3806)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && AREG == 0 (IOPATH A PCOUT (3954)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && DREG == 0 (IOPATH D P (3717)))
+        (COND USE_DPORT == TRUE && PREG == 0 && MREG == 0 && ADREG == 0 && DREG == 0 (IOPATH D PCOUT (3700)))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP (COND PREG == 1 PCIN) (posedge CLK) (1025))
+      (SETUP (COND CREG == 1 C) (posedge CLK) (168))
+      (SETUP (COND PREG == 1 && CREG == 0 C) (posedge CLK) (1244))
+      (SETUP (COND BREG == 1 || BREG == 2 B) (posedge CLK) (324))
+      (SETUP (COND MREG == 1 && BREG == 0 B) (posedge CLK) (1285))
+      (SETUP (COND PREG == 1 && MREG == 0 && BREG == 0 B) (posedge CLK) (2608))
+      (SETUP (COND AREG == 1 || AREG == 2 A) (posedge CLK) (254))
+      (SETUP (COND USE_DPORT == FALSE && MREG == 1 && AREG == 0 A) (posedge CLK) (1416))
+      (SETUP (COND USE_DPORT == FALSE && PREG == 1 && MREG == 0 && AREG == 0 A) (posedge CLK) (2739))
+      (SETUP (COND USE_DPORT == TRUE && DREG == 1 D) (posedge CLK) (248))
+      (SETUP (COND USE_DPORT == TRUE && ADREG == 1 && AREG == 0 A) (posedge CLK) (1283))
+      (SETUP (COND USE_DPORT == TRUE && ADREG == 1 && DREG == 0 D) (posedge CLK) (1195))
+      (SETUP (COND USE_DPORT == TRUE && MREG == 1 && ADREG == 0 && AREG == 0 A) (posedge CLK) (2400))
+      (SETUP (COND USE_DPORT == TRUE && MREG == 1 && ADREG == 0 && DREG == 0 D) (posedge CLK) (2310))
+      (SETUP (COND USE_DPORT == TRUE && PREG == 1 && MREG == 0 && ADREG == 0 && AREG == 0 A) (posedge CLK) (3723))
+      (SETUP (COND USE_DPORT == TRUE && PREG == 1 && MREG == 0 && ADREG == 0 && DREG == 0 D) (posedge CLK) (3635))
+    )
+  )
+)

@@ -1,4 +1,5 @@
 black_boxes = "cells.v"
+timing = "timing.sdf"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -33,28 +34,6 @@ shapes = [{ area = 0, bel = "MULTIPLIER_27" }]
 minimum = { operand = 3, result = 6 }
 chain = { output = "CASCADE_OUT", input = "CASCADE_IN", link = { bel = "MULTIPLIER_27", output = "PCOUT", input = "PCIN" } }
 
-[timing]
+[routing]
 net = 0
-
-[timing.cells."$__ICE40_CARRY_WRAPPER"]
-source = "Numbers for the tests"
-dedicated = ["CI"]
-paths = { A = { O = 480, CO = 400 }, B = { O = 480, CO = 400 }, CI = { O = 350, CO = 100 } }
-
-[timing.cells.SB_DFF]
-source = "Numbers for the tests"
-clock_to = { Q = 300 }
-setup = { D = 100 }
-
-[timing.cells.MULT9]
-source = "Numbers for the tests"
-paths = { A = { P = 1500 }, B = { P = 1500 } }
-
-[timing.cells.MULT18]
-source = "Numbers for the tests"
-paths = { A = { P = 2200 }, B = { P = 2200 } }
-
-[timing.cells.MAC27]
-source = "Numbers for the tests"
-dedicated = ["PCIN"]
-paths = { A = { P = 2800, PCOUT = 2800 }, B = { P = 2800, PCOUT = 2800 }, C = { P = 1300, PCOUT = 1300 }, PCIN = { P = 1100, PCOUT = 1200 } }
+dedicated = { "$__ICE40_CARRY_WRAPPER" = ["CI"], MAC27 = ["PCIN"] }

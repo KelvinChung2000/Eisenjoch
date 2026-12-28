@@ -10,7 +10,7 @@ use crate::logic::End;
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::{Delay, Dsp, Picoseconds, TargetCosts};
-use crate::technology::{CellDelays, Delays, Technology};
+use crate::technology::{CellDelays, Pin, Technology};
 use crate::view::HwModule;
 
 /// The timing of the ops that LUTs do not cover. A multiplication uses DSPs if it
@@ -38,7 +38,7 @@ pub(crate) struct CellOutput<'m> {
 pub(crate) type CellOutputs<'m> = HashMap<Value<'m>, CellOutput<'m>>;
 
 /// When one bit of an output of a cell settles.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CellBit<'m> {
     pub(crate) start: Picoseconds,
     pub(crate) paths: Vec<CellPath<'m>>,
@@ -198,39 +198,34 @@ fn cell_bits<'m>(
     output: &str,
     width: u32,
 ) -> Result<Vec<CellBit<'m>>, PassFailure> {
-    let start = timing.clock_to(output);
-    let paths = Vec::new();
-    let mut bits = vec![CellBit { start, paths }; width as usize];
-    let misfit = |port: &str| PassFailure::TimingWithoutBit {
-        cell: cell.module.clone(),
-        port: port.to_owned(),
-        reference: timing.source.to_owned(),
+    let bits_of = |pin: &Pin, width: u32| {
+        pin.bits(width)
+            .ok_or_else(|| PassFailure::TimingWithoutBit {
+                cell: cell.module.clone(),
+                port: pin.port.clone(),
+                file: timing.file().clone(),
+            })
     };
-    for (pin, delays) in timing.paths_to(output) {
+    let mut bits = vec![CellBit::default(); width as usize];
+    for (pin, delay) in timing.clock_to(output) {
+        for index in bits_of(pin, width)? {
+            let start = &mut bits[index as usize].start;
+            *start = (*start).max(delay);
+        }
+    }
+    for (input, pin, delay) in timing.paths_to(output) {
         let mut inputs = cell.inputs.iter();
-        let Some((_, source)) = inputs.find(|(port, _)| *port == pin.port) else {
+        let Some((_, source)) = inputs.find(|(port, _)| *port == input.port) else {
             continue;
         };
-        let input_width = source.width(api);
-        let indices = match pin.bit {
-            Some(index) => index..index + 1,
-            None => 0..input_width,
-        };
-        if indices.end > input_width {
-            return Err(misfit(&pin.port));
-        }
-        let delays = match delays {
-            Delays::Same(delay) => &vec![*delay; bits.len()],
-            Delays::ByBit(delays) => delays,
-        };
-        let first = bits.len().checked_sub(delays.len());
-        let first = first.ok_or_else(|| misfit(output))?;
-        for (bit, delay) in bits[first..].iter_mut().zip(delays) {
-            bit.paths.extend(indices.clone().map(|index| CellPath {
+        let sources = bits_of(input, source.width(api))?;
+        for index in bits_of(pin, width)? {
+            let paths = sources.clone().map(|index| CellPath {
                 source: *source,
                 index,
-                delay: *delay,
-            }));
+                delay,
+            });
+            bits[index as usize].paths.extend(paths);
         }
     }
     Ok(bits)

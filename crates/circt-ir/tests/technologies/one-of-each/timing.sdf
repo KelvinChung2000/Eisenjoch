@@ -1,0 +1,71 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ps)
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "CARRY")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH A S (500))
+        (IOPATH A CO (400))
+        (IOPATH B S (500))
+        (IOPATH B CO (400))
+        (IOPATH CI S (300))
+        (IOPATH CI CO (50))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "DFFE")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (300))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge C) (100))
+      (SETUP E (posedge C) (100))
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "MUL16")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (COND HOLDS == 0 (IOPATH A P[31] (2000)))
+        (COND HOLDS == 0 (IOPATH B P[31] (2000)))
+        (COND HOLDS == 1 (IOPATH (posedge C) P (400)))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP (COND HOLDS == 1 A) (posedge C) (1800))
+      (SETUP (COND HOLDS == 1 B) (posedge C) (1800))
+      (SETUP (COND HOLDS == 1 E) (posedge C) (100))
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "RAM1K16")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (1500))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP WE (posedge C) (200))
+      (SETUP RE (posedge C) (200))
+      (SETUP WA (posedge C) (200))
+      (SETUP RA (posedge C) (200))
+      (SETUP D (posedge C) (200))
+    )
+  )
+)

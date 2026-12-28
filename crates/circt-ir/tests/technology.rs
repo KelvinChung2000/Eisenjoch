@@ -9,14 +9,15 @@ const ARITHMETIC: &str = "
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }";
 
-fn load(manifest: &str, map: &str) -> Result<Technology, TechnologyError> {
+fn load(manifest: &str, map: &str, delays: &str) -> Result<Technology, TechnologyError> {
     let directory = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| fs::write(directory.path().join(name), text).unwrap();
     write("technology.toml", manifest);
     write("map.v", map);
+    write("timing.sdf", delays);
     write(
         "cells.v",
-        "(* blackbox *) module BUF (output O, input I); endmodule",
+        "(* blackbox *) module BUF #(parameter DEPTH = 0, MODE = \"FAST\") (output O, input I); endmodule",
     );
     Technology::load(directory.path())
 }
@@ -58,47 +59,118 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "\n`ifdef A",
     "map.v:2: An `ifdef has no"
 )]
-#[case::pin(
-    "timing = { net = 1, cells.BUF = { source = \"\", paths.\"I[a]\".O = [1] } }",
+#[case::timing_without_routing(
+    "timing = \"timing.sdf\"",
     "",
-    "`I[a]` is not a pin"
+    "only one of `timing` and `[routing]`"
 )]
-#[case::timed_cell(
-    "timing = { net = 1, cells.BUFX = { source = \"\" } }",
+#[case::routing_without_timing("routing.net = 1", "", "only one of `timing` and `[routing]`")]
+#[case::missing_net(
+    "timing = \"timing.sdf\"\nrouting.dedicated = {}",
+    "",
+    "missing field `net`"
+)]
+#[case::missing_delays("timing = \"other.sdf\"\nrouting.net = 1", "", "cannot read")]
+#[case::dedicated_cell(
+    "timing = \"timing.sdf\"\nrouting = { net = 1, dedicated = { BUFX = [\"I\"] } }",
     "",
     "does not declare `BUFX`"
 )]
-#[case::timed_input(
-    "timing = { net = 1, cells.BUF = { source = \"\", setup.D = 1 } }",
+#[case::dedicated_port(
+    "timing = \"timing.sdf\"\nrouting = { net = 1, dedicated = { BUF = [\"A\"] } }",
     "",
-    "`BUF` has no port `D`"
-)]
-#[case::timed_output(
-    "timing = { net = 1, cells.BUF = { source = \"\", paths.I.Q = [1] } }",
-    "",
-    "`BUF` has no port `Q`"
-)]
-#[case::timed_pattern(
-    "timing = { net = 1, cells.BUF = { source = \"\", paths.\"?\".\"Q*\" = [1] } }",
-    "",
-    "`BUF` has no port `Q*`"
-)]
-#[case::timed_parameter(
-    "timing = { net = 1, cells.BUF = { source = \"\", cases = [{ when = { DEPTH = [1] } }] } }",
-    "",
-    "`BUF` has no parameter `DEPTH`"
-)]
-#[case::delays_without_source(
-    "timing = { net = 1, cells.BUF = { paths.I.O = [1] } }",
-    "",
-    "missing field `source`"
+    "`BUF` has no port `A`"
 )]
 #[case::devices("devices.a = { LC = 1 }", "", "unknown field `devices`")]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
     let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
-    let error = load(&manifest, map).unwrap_err().to_string();
+    let delays = "(DELAYFILE (TIMESCALE 1ps))";
+    let error = load(&manifest, map, delays).unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
+}
+
+#[rstest]
+#[case::cell("BUFX", "", "The cell file does not declare the cell")]
+#[case::input("BUF", "(DELAY (ABSOLUTE (IOPATH A O (1))))", "no port `A`")]
+#[case::output("BUF", "(DELAY (ABSOLUTE (IOPATH I Q (1))))", "no port `Q`")]
+#[case::clock("BUF", "(TIMINGCHECK (SETUP I (posedge C) (1)))", "no port `C`")]
+#[case::pin("BUF", "(DELAY (ABSOLUTE (IOPATH I[a] O (1))))", "`I[a]` is not a pin")]
+#[case::setup_of_a_bit(
+    "BUF",
+    "(TIMINGCHECK (SETUP I[0] (posedge I) (1)))",
+    "The setup time of `I[0]` belongs to one bit"
+)]
+#[case::missing_delay(
+    "BUF",
+    "(DELAY (ABSOLUTE (IOPATH I O ())))",
+    "`ABSOLUTE IOPATH I O` has no single delay"
+)]
+#[case::missing_setup("BUF", "(TIMINGCHECK (SETUP I (posedge I) ()))", "has no single delay")]
+#[case::rise_and_fall(
+    "BUF",
+    "(DELAY (ABSOLUTE (IOPATH I O (1) (2))))",
+    "has no single delay"
+)]
+#[case::corners(
+    "BUF",
+    "(DELAY (ABSOLUTE (IOPATH I O (1:2:3))))",
+    "has no single delay"
+)]
+#[case::fraction("BUF", "(DELAY (ABSOLUTE (IOPATH I O (1.5))))", "has no single delay")]
+#[case::negative("BUF", "(DELAY (ABSOLUTE (IOPATH I O (-1))))", "has no single delay")]
+#[case::increment("BUF", "(DELAY (INCREMENT (IOPATH I O (1))))", "is not supported")]
+#[case::else_condition(
+    "BUF",
+    "(DELAY (ABSOLUTE (CONDELSE (IOPATH I O (1)))))",
+    "is not supported"
+)]
+#[case::hold("BUF", "(TIMINGCHECK (HOLD I (posedge I) (1)))", "is not supported")]
+#[case::parameter(
+    "BUF",
+    "(DELAY (ABSOLUTE (COND WIDTH == 1 (IOPATH I O (1)))))",
+    "no parameter `WIDTH`, which the condition `WIDTH == 1` names"
+)]
+#[case::two_parameters(
+    "BUF",
+    "(DELAY (ABSOLUTE (COND DEPTH == MODE (IOPATH I O (1)))))",
+    "`DEPTH == MODE` compares with the parameter `MODE`"
+)]
+#[case::other_operator(
+    "BUF",
+    "(DELAY (ABSOLUTE (COND DEPTH > 1 (IOPATH I O (1)))))",
+    "The condition `DEPTH > 1` is not supported"
+)]
+#[case::condition_of_a_setup(
+    "BUF",
+    "(TIMINGCHECK (SETUP (COND !DEPTH I) (posedge I) (1)))",
+    "is not supported"
+)]
+fn a_faulty_delay_is_an_error(#[case] cell: &str, #[case] entries: &str, #[case] expected: &str) {
+    let delays =
+        format!("(DELAYFILE (TIMESCALE 1ps) (CELL (CELLTYPE \"{cell}\") (INSTANCE *) {entries}))");
+    assert_faulty_delays(&delays, &[&format!("cell `{cell}`"), expected]);
+}
+
+#[rstest]
+#[case::syntax("(DELAYFILE (CELL))", "is not an SDF file")]
+#[case::time_unit("(DELAYFILE)", "has no time unit")]
+#[case::instance(
+    "(DELAYFILE (TIMESCALE 1ps) (CELL (CELLTYPE \"BUF\") (INSTANCE a)))",
+    "belong to the instance `a`"
+)]
+fn a_faulty_delay_file_is_an_error(#[case] delays: &str, #[case] expected: &str) {
+    assert_faulty_delays(delays, &[expected]);
+}
+
+fn assert_faulty_delays(delays: &str, expected: &[&str]) {
+    let manifest = format!(
+        "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"\nluts = {LUTS}\n{ARITHMETIC}\nrouting.net = 1"
+    );
+    let error = load(&manifest, "", delays).unwrap_err().to_string();
+    for expected in expected.iter().chain(&["timing.sdf"]) {
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[rstest]
@@ -127,6 +199,6 @@ fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected:
 
 fn assert_faulty_luts(luts: &str, expected: &str) {
     let manifest = format!("black_boxes = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
-    let error = load(&manifest, "").unwrap_err().to_string();
+    let error = load(&manifest, "", "").unwrap_err().to_string();
     assert!(error.contains(expected), "{error}");
 }

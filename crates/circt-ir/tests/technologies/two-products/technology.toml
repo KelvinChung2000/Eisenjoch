@@ -1,4 +1,5 @@
 black_boxes = "cells.v"
+timing = "timing.sdf"
 luts = [
   { area = 1, delays = [480] },
   { area = 1, delays = [480, 480] },
@@ -25,38 +26,6 @@ shapes = [{ area = 1 }]
 shapes = [{ area = 0, bel = "TWO_PRODUCTS" }]
 minimum = { operand = 3, result = 6 }
 
-[timing]
+[routing]
 net = 0
-
-[timing.cells."$__ICE40_CARRY_WRAPPER"]
-source = "Numbers for the tests"
-dedicated = ["CI"]
-paths = { A = { O = 480, CO = 400 }, B = { O = 480, CO = 400 }, CI = { O = 350, CO = 100 } }
-
-[timing.cells.SB_DFF]
-source = "Numbers for the tests"
-clock_to = { Q = 300 }
-setup = { D = 100 }
-
-[timing.cells.TWO_PRODUCTS]
-source = "Numbers for the tests"
-
-[[timing.cells.TWO_PRODUCTS.cases]]
-when = { IN_STAGE = [0], OUT_STAGE = [0] }
-paths = { A0 = { P = 3000 }, B0 = { P = 3000 }, A1 = { P = 3000 }, B1 = { P = 3000 }, C = { P = 1500 } }
-
-[[timing.cells.TWO_PRODUCTS.cases]]
-when = { IN_STAGE = [0], OUT_STAGE = [1] }
-setup = { A0 = 2700, B0 = 2700, A1 = 2700, B1 = 2700, C = 1200 }
-
-[[timing.cells.TWO_PRODUCTS.cases]]
-when = { IN_STAGE = [1] }
-setup = { A0 = 200, B0 = 200, A1 = 200, B1 = 200, C = 200 }
-
-[[timing.cells.TWO_PRODUCTS.cases]]
-when = { IN_STAGE = [1], OUT_STAGE = [0] }
-clock_to = { P = 3200 }
-
-[[timing.cells.TWO_PRODUCTS.cases]]
-when = { OUT_STAGE = [1] }
-clock_to = { P = 400 }
+dedicated = { "$__ICE40_CARRY_WRAPPER" = ["CI"] }

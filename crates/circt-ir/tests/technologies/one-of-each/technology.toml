@@ -1,4 +1,5 @@
 black_boxes = "cells.v"
+timing = "timing.sdf"
 luts = [
     { area = 1, delays = [200] },
     { area = 1, delays = [300, 200] },
@@ -31,27 +32,6 @@ minimum = { operand = 3, result = 6 }
 [cells.block_ram]
 shapes = [{ area = 0, bel = "RAM1K16" }]
 
-[timing]
+[routing]
 net = 0
-
-[timing.cells.CARRY]
-source = "Numbers for the tests"
-dedicated = ["CI"]
-paths = { A = { S = [500], CO = [400] }, B = { S = [500], CO = [400] }, CI = { S = [300], CO = [50] } }
-
-[timing.cells.DFFE]
-source = "Numbers for the tests"
-clock_to = { Q = 300 }
-setup = { D = 100, E = 100 }
-
-[timing.cells.MUL16]
-source = "Numbers for the tests"
-cases = [
-    { when = { HOLDS = [0] }, paths = { A = { P = [2000] }, B = { P = [2000] } } },
-    { when = { HOLDS = [1] }, setup = { A = 1800, B = 1800, E = 100 }, clock_to = { P = 400 } },
-]
-
-[timing.cells.RAM1K16]
-source = "Numbers for the tests"
-clock_to = { Q = 1500 }
-setup = { WE = 200, RE = 200, WA = 200, RA = 200, D = 200 }
+dedicated = { CARRY = ["CI"] }

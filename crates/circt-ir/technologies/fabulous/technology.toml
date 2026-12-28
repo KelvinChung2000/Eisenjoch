@@ -1,4 +1,5 @@
 black_boxes = "cells.v"
+timing = "timing.sdf"
 luts = [
   { area = 1, delays = [6000] },
   { area = 1, delays = [6000, 6000] },
@@ -31,106 +32,6 @@ shapes = [{ area = 1 }]
 shapes = [{ area = 0, bel = "MULADD" }]
 minimum = { operand = 2, result = 9 }
 
-[timing]
+[routing]
 net = 3000
-
-[timing.cells.LUT4_HA]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-dedicated = ["Ci"]
-
-[timing.cells.LUT4_HA.paths]
-Ci = { O = [3000], Co = [200] }
-I0 = { O = [3000] }
-I1 = { O = [3000], Co = [1000] }
-I2 = { O = [3000], Co = [1000] }
-I3 = { O = [3000] }
-
-[timing.cells.LUTFF]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-clock_to = { O = 1000 }
-setup = { D = 2500 }
-
-[timing.cells.LUTFF_E]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-clock_to = { O = 1000 }
-setup = { D = 2500, E = 2500 }
-
-[timing.cells.LUTFF_SR]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-clock_to = { O = 1000 }
-setup = { D = 2500, R = 2500 }
-
-[timing.cells.LUTFF_SS]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-clock_to = { O = 1000 }
-setup = { D = 2500, S = 2500 }
-
-[timing.cells.LUTFF_ESR]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-clock_to = { O = 1000 }
-setup = { D = 2500, E = 2500, R = 2500 }
-
-[timing.cells.LUTFF_ESS]
-source = "Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py"
-clock_to = { O = 1000 }
-setup = { D = 2500, E = 2500, S = 2500 }
-
-[timing.cells.MULADD]
-source = "Placeholder: twice the LUT delay of FABulous for a product and once for an addend or a memory, because gen_npnr_model.py has no delay for this cell"
-
-[[timing.cells.MULADD.cases]]
-when = { A_reg = [0], ACCout = [0] }
-paths = { "A*" = { "Q*" = 6000 } }
-
-[[timing.cells.MULADD.cases]]
-when = { A_reg = [0], ACCout = [1] }
-setup = { "A*" = 6000 }
-
-[[timing.cells.MULADD.cases]]
-when = { A_reg = [1] }
-setup = { "A*" = 2500 }
-
-[[timing.cells.MULADD.cases]]
-when = { A_reg = [1], ACCout = [0] }
-clock_to = { "Q*" = 7000 }
-
-[[timing.cells.MULADD.cases]]
-when = { B_reg = [0], ACCout = [0] }
-paths = { "B*" = { "Q*" = 6000 } }
-
-[[timing.cells.MULADD.cases]]
-when = { B_reg = [0], ACCout = [1] }
-setup = { "B*" = 6000 }
-
-[[timing.cells.MULADD.cases]]
-when = { B_reg = [1] }
-setup = { "B*" = 2500 }
-
-[[timing.cells.MULADD.cases]]
-when = { B_reg = [1], ACCout = [0] }
-clock_to = { "Q*" = 7000 }
-
-[[timing.cells.MULADD.cases]]
-when = { C_reg = [0], ACCout = [0] }
-paths = { "C*" = { "Q*" = 3000 } }
-
-[[timing.cells.MULADD.cases]]
-when = { C_reg = [0], ACCout = [1] }
-setup = { "C*" = 3000 }
-
-[[timing.cells.MULADD.cases]]
-when = { C_reg = [1] }
-setup = { "C*" = 2500 }
-
-[[timing.cells.MULADD.cases]]
-when = { C_reg = [1], ACCout = [0] }
-clock_to = { "Q*" = 4000 }
-
-[[timing.cells.MULADD.cases]]
-when = { ACCout = [1] }
-clock_to = { "Q*" = 1000 }
-
-[timing.cells.RegFile_32x4]
-source = "Placeholder: twice the LUT delay of FABulous for a product and once for an addend or a memory, because gen_npnr_model.py has no delay for this cell"
-setup = { "D?" = 2500, "W_*" = 2500 }
-paths = { "A_ADR?" = { "AD?" = 3000 }, "B_ADR?" = { "BD?" = 3000 } }
+dedicated = { LUT4_HA = ["Ci"] }

@@ -48,7 +48,7 @@ pub use target::{
     DspId, Extent, LutCost, LutLibrary, LutLibraryError, Multiplier, NarrowArithmetic,
     OperandLimit, Picoseconds, Read, Resources, Sites, TargetCosts,
 };
-pub use technology::{Technology, TechnologyError};
+pub use technology::{DelayFault, Technology, TechnologyError};
 pub use view::{
     Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
     MemoryWrite, NoSingleTop, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset,
@@ -113,7 +113,7 @@ pub enum Error {
     Description(#[from] DescriptionError),
     #[error("The mapping of small designs does not show the costs of the technology. {0}")]
     Costs(Box<Error>),
-    #[error("Cell `{cell}` has no timing, and the costs need it. Add the cell to `[timing.cells]` in the manifest.")]
+    #[error("Cell `{cell}` has no timing, and the costs need it. Add the cell to the SDF file that `timing` in the manifest names.")]
     NoTiming { cell: String },
     #[error("The costs come from a device that has other cells of the technology. Measure them on this device.")]
     OtherCells,

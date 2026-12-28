@@ -13,11 +13,13 @@ num-bigint = "0.4"
 once_cell = "1.21"
 rayon = { workspace = true }
 rustc-hash = { workspace = true }
+sdf-toolkit = { git = "https://github.com/FPGA-Research/SDF-toolkit", rev = "d8041c2747f13085e790616f27f57e3566bb8f31" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
 thiserror = { workspace = true }
 toml = "1"
+winnow = "1"
 
 [dev-dependencies]
 himbaechel-db = { workspace = true, features = ["test-utils"] }

@@ -1,0 +1,76 @@
+(DELAYFILE
+  (SDFVERSION "4.0")
+  (TIMESCALE 1ps)
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "$__ICE40_CARRY_WRAPPER")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH A O (480))
+        (IOPATH A CO (400))
+        (IOPATH B O (480))
+        (IOPATH B CO (400))
+        (IOPATH CI O (350))
+        (IOPATH CI CO (100))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "SB_DFF")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH (posedge C) Q (300))
+      )
+    )
+    (TIMINGCHECK
+      (SETUP D (posedge C) (100))
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "MULT9")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH A P (1500))
+        (IOPATH B P (1500))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "MULT18")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH A P (2200))
+        (IOPATH B P (2200))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "MAC27")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH A P (2800))
+        (IOPATH A PCOUT (2800))
+        (IOPATH B P (2800))
+        (IOPATH B PCOUT (2800))
+        (IOPATH C P (1300))
+        (IOPATH C PCOUT (1300))
+        (IOPATH PCIN P (1100))
+        (IOPATH PCIN PCOUT (1200))
+      )
+    )
+  )
+)

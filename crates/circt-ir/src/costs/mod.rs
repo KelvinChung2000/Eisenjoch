@@ -89,8 +89,8 @@ impl Bitwise {
 }
 
 impl TechnologyCosts {
-    /// Maps the small designs to the cells of `technology`. Every cell in them needs an
-    /// entry under `[timing.cells]` of the manifest.
+    /// Maps the small designs to the cells of `technology`. The SDF file needs the delays
+    /// of every cell in them.
     pub fn measure(
         circt: &Circt,
         technology: &Arc<Technology>,

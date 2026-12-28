@@ -116,9 +116,9 @@ cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
 ## Map a design to a technology
 
 A technology is a directory with a `technology.toml`, a Verilog file that declares its
-cells, and a description and a map file in `cells/` for each generic cell that the
-passes can use. `crates/circt-ir/technologies` holds `xc7` and `fabulous`. A new
-technology needs no change in Rust.
+cells, an SDF file with their delays, and a description and a map file in `cells/` for
+each generic cell that the passes can use. `crates/circt-ir/technologies` holds `xc7` and
+`fabulous`. A new technology needs no change in Rust.
 `crates/circt-ir/tests/technologies/one-of-each` is a small one to start from, with a
 LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 
@@ -127,14 +127,14 @@ LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 2. Describe a cell that adds and a flip-flop, as in [Describe a cell](#describe-a-cell).
    The other cells and the pads are optional. Without a cell that multiplies, products
    become logic. A design with a memory needs a memory cell.
-3. Give `timing` for every cell that the map files instantiate. A placeholder is allowed
-   when its `source` says so.
+3. Write the [delays](#delays-of-the-cells) of every cell that the map files instantiate. A
+   placeholder is allowed when the comment above the cell says so.
 4. Take the BEL and pin names in the manifest from the chip databases of the devices.
 
 The passes need to know what a sum, a selection, a product, a memory or the logic around
 a memory cell costs. No entry states that. Each run maps small operators to the cells of
-the technology and measures their area and delay. A cell in them that has no entry in
-`timing` is an error.
+the technology and measures their area and delay. A cell in them that has no delays in
+the SDF file is an error.
 
 The manifest says nothing about a device. `Technology::device` reads these numbers from a
 chip database: the LUT sites, the part of them that can hold a memory, each BEL that a
@@ -155,7 +155,8 @@ The manifest has these entries:
 | `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
 | `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
 | `lut_sites` | The `bel` that holds a LUT in the chip database and the number of `bels_for_each_site`, which is 2 where the two halves of a fracturable LUT are BELs of their own. |
-| `timing` | The delay of a `net` in ps, and for each of the `cells` the `source` of its numbers, `clock_to` outputs, `setup` of inputs and `paths` between them. A path has one delay, or a list with a delay for each bit of the output, where fewer delays belong to the highest bits. The `cases` add delays `when` parameters have one of the listed values. The net is added to each path, but not for an input in `dedicated`. In the name of a port, `*` stands for any text and `?` for one character. |
+| `timing` | The SDF file with the [delays of the cells](#delays-of-the-cells). It needs `routing`. |
+| `routing` | The delay of a `net` in ps, which each path of a cell gets in front. The table `dedicated` lists for each cell the inputs whose net has no delay. |
 | `maps.<name>` | The `files` and the `macros` of one `techmap` step. The map `luts` is required. It holds the module `$lut` with the parameters `WIDTH` and `LUT`, the truth table, the input `A[WIDTH-1:0]` and the output `Y`. |
 | `cells.<name>` | A cell that `cells/<name>.v` describes, see [Describe a cell](#describe-a-cell). |
 | `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
@@ -205,10 +206,42 @@ builds that from logic around the cell. A bit that no logic can help, such as on
 asynchronous reset that no cell has, is an error.
 
 `cover-luts` writes one truth table for each LUT and leaves a wider sum or comparison as
-it is. It counts the delays of the mapped cells from `timing`, and a cell that only the
-design uses and that has no entry has none. The delays of `fabulous` are the
+it is. It counts the delays of the mapped cells from the SDF file, and a cell that only the
+design uses and that the file lacks has none. The delays of `fabulous` are the
 placeholders that FABulous uses for a fabric without a timing model, so do not predict a
 clock frequency with them.
+
+### Delays of the cells
+
+The SDF file has a `CELL` for each black box, with `(INSTANCE *)`, because the delays count
+for all instances. State the source of the numbers in a comment above the cell.
+
+```
+(DELAYFILE
+  (TIMESCALE 1ps)
+  // The data sheet of the device
+  (CELL
+    (CELLTYPE "MULTIPLIER")
+    (INSTANCE *)
+    (DELAY (ABSOLUTE
+      (COND PREG == 0 && (AREG == 1 || AREG == 2) (IOPATH (posedge CLK) P (2952)))
+      (COND PREG == 0 && AREG == 0 (IOPATH A[0] P[1] (2823)))))
+    (TIMINGCHECK
+      (SETUP (COND PREG == 1 A) (posedge CLK) (254)))))
+```
+
+| Entry | Meaning |
+| --- | --- |
+| `IOPATH` from an edge | The time from the clock edge to an output. A path from an asynchronous reset has no edge. |
+| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. |
+| `SETUP` | The time that an input needs before the clock edge. It counts for all bits of a port. |
+
+A pin is a port, which stands for all its bits, or one bit such as `S[0]`. Each entry has
+one delay, which is a whole number of ps. The longest delay counts where a pin has several.
+`TIMESCALE` is required.
+
+`COND` compares parameters of the cell with integers or words by `==`, and combines that
+with `&&`, `||` and parentheses. Every other entry or condition is an error.
 
 ### Describe a cell
 

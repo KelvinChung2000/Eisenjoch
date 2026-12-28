@@ -1,4 +1,5 @@
 use std::ffi::{c_void, CString};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::Arc;
 
@@ -132,11 +133,11 @@ pub(crate) enum PassFailure {
     NoMemoryResources { memory: String, free: String },
     #[error("Registers cannot hold `{memory}`, which has writes from several clocks. Write it from one clock, or map it to memory cells.")]
     SeveralWriteClocks { memory: String },
-    #[error("The timing of cell `{cell}` has a delay for a bit that port `{port}` does not have. Correct the pins that come from {reference}.")]
+    #[error("The timing of cell `{cell}` has a delay for a bit that port `{port}` does not have. Correct the pins of the cell in {file:?}.")]
     TimingWithoutBit {
         cell: String,
         port: String,
-        reference: String,
+        file: PathBuf,
     },
     #[error("The timing of cell `{cell}` depends on its parameter `{parameter}`, which an instance does not set. Set it.")]
     TimingWithoutParameter { cell: String, parameter: String },

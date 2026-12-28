@@ -1,3 +1,5 @@
+mod condition;
+mod delay_file;
 mod device;
 mod link;
 mod map_file;
@@ -10,16 +12,17 @@ use std::path::{Path, PathBuf};
 use himbaechel_db::chipdb::ChipDb;
 use serde::Deserialize;
 
+pub use delay_file::DelayFault;
 pub(crate) use device::NamedBels;
 pub(crate) use link::Link;
 pub(crate) use map_file::{MapFile, ModuleHeader};
-pub(crate) use timing::{CellDelays, CellTiming, Delays};
+pub(crate) use timing::{CellDelays, CellTiming, Pin};
 
 use crate::description::{Cells, DescriptionError, Entry};
 use crate::target::{Device, LutLibrary, NarrowArithmetic};
+use delay_file::Routing;
 use device::LutSites;
 use template::Template;
-use timing::Timing;
 
 const MANIFEST: &str = "technology.toml";
 
@@ -41,6 +44,23 @@ pub enum TechnologyError {
         line: usize,
         complaint: &'static str,
     },
+    #[error("{path:?} is not an SDF file. Correct it.\n{source}")]
+    DelayFile {
+        path: PathBuf,
+        source: Box<sdf::ParseError>,
+    },
+    #[error(
+        "{path:?} has no time unit, and SDF then takes 1 ns. Add `(TIMESCALE 1ps)` to its header."
+    )]
+    NoTimescale { path: PathBuf },
+    #[error("The delays of cell `{cell}` in {path:?} are wrong. {fault}")]
+    Delays {
+        path: PathBuf,
+        cell: String,
+        fault: DelayFault,
+    },
+    #[error("The manifest has only one of `timing` and `[routing]`. Give the SDF file in `timing` and the delay of a `net` in `[routing]`, or remove both.")]
+    TimingWithoutRouting,
     #[error("The cell file does not declare `{cell}`. Add a black box with its ports.")]
     UnknownCell { cell: String },
     #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
@@ -92,8 +112,8 @@ struct Manifest {
     cells: BTreeMap<String, Entry>,
     luts: LutLibrary,
     narrow_arithmetic: NarrowArithmetic,
-    #[serde(default)]
-    timing: Timing,
+    timing: Option<PathBuf>,
+    routing: Option<Routing>,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
     #[serde(default)]
@@ -169,6 +189,13 @@ impl Technology {
         {
             buffer.check(&black_boxes)?;
         }
+        let timing = match (manifest.timing, manifest.routing) {
+            (Some(file), Some(routing)) => {
+                delay_file::read(directory.join(file), &routing, &black_boxes)?
+            }
+            (None, None) => BTreeMap::new(),
+            (Some(_), None) | (None, Some(_)) => return Err(TechnologyError::TimingWithoutRouting),
+        };
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
             let files = files.map(|file| MapFile::read(directory.join(file), entry.macros.clone()));
@@ -191,7 +218,7 @@ impl Technology {
             clock_buffer: manifest.clock_buffer,
             bels,
             narrow_arithmetic: manifest.narrow_arithmetic,
-            timing: manifest.timing.of_cells(&black_boxes)?,
+            timing,
             luts: manifest.luts,
             black_boxes,
         })

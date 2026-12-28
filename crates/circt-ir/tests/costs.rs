@@ -1,5 +1,6 @@
 mod common;
 
+use std::fs;
 use std::sync::Arc;
 
 use circt_ir::{Extent, Picoseconds, Read, Sites, TargetCosts, Technology, TechnologyCosts};
@@ -80,14 +81,15 @@ fn a_memory_costs_the_blocks_that_hold_it(
     assert_eq!(cost.blocks.total(), blocks);
 }
 
-/// Makes a copy of a technology without the table `[<name>]` of its manifest.
-fn copy_without(table: &str) -> TempDir {
-    let header = format!("[{table}]\n");
-    copy_with(COMPLETE, |manifest| {
-        let parts = manifest.split("\n\n");
-        let kept = parts.filter(|part| !part.starts_with(&header));
-        kept.collect::<Vec<_>>().join("\n\n")
-    })
+/// Makes a copy of a technology where `file` lacks the paragraph with `text`.
+fn copy_without(file: &str, text: &str) -> TempDir {
+    let copy = copy_with(COMPLETE, str::to_owned);
+    let path = copy.path().join(file);
+    let complete = fs::read_to_string(&path).unwrap();
+    let parts = complete.split("\n\n");
+    let kept = parts.filter(|part| !part.contains(text));
+    fs::write(&path, kept.collect::<Vec<_>>().join("\n\n")).unwrap();
+    copy
 }
 
 #[test]
@@ -121,16 +123,21 @@ fn costs_do_not_go_to_a_device_with_other_cells() {
 }
 
 #[rstest]
-#[case::carry_chain("cells.adder", "describes no cell with a `chain` that adds")]
-#[case::flip_flop("cells.flip_flop", "needs a flip-flop")]
-#[case::delays("timing.cells.SB_DFF", "Cell `SB_DFF` has no timing")]
+#[case::carry_chain(
+    "technology.toml",
+    "[cells.adder]",
+    "describes no cell with a `chain` that adds"
+)]
+#[case::flip_flop("technology.toml", "[cells.flip_flop]", "needs a flip-flop")]
+#[case::delays("timing.sdf", "(CELLTYPE \"SB_DFF\")", "Cell `SB_DFF` has no timing")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_technology_without_what_the_costs_need_is_an_error(
-    #[case] table: &str,
+    #[case] file: &str,
+    #[case] text: &str,
     #[case] expected: &str,
 ) {
     let bels = Bels::new("LOGIC_CELL", 128).linked("COUT", "CIN", 128);
-    let directory = copy_without(table);
+    let directory = copy_without(file, text);
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let device = technology.device(&database(&[bels])).unwrap();
     let costs = TechnologyCosts::measure(circt(), &technology, device);

@@ -788,8 +788,7 @@ fn a_cell_whose_bel_the_device_lacks_is_not_used(
     #[case] expected_warnings: &[&str],
 ) {
     let directory = copy_with("tests/technologies/one-of-each", |manifest| {
-        let (head, timing) = manifest.split_once("[timing]").unwrap();
-        format!("{}[timing]{timing}", head.replace(name, in_manifest))
+        manifest.replace(name, in_manifest)
     });
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let mut bels = vec![Bels::new("LUT4", 10_000).linked("CO", "CI", 64)];
