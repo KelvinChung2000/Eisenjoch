@@ -5,14 +5,12 @@ use crate::cell::{Cell, Declarations};
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
-use crate::technology::{Buffer, Technology};
+use crate::technology::known_cell::EXTERNAL_PIN;
+use crate::technology::{KnownCell, Technology};
 use crate::view::{Design, Direction, HwModule};
 use crate::wiring::Bit;
 
-/// Marks the pin of a pad cell that connects to the outside.
-const EXTERNAL_PIN: &str = "iopad_external_pin";
-
-/// Puts the pad cells of the technology between the ports of the top module and the
+/// Puts `$input_pad` and `$output_pad` cells between the ports of the top module and the
 /// logic, one for each bit, as `iopadmap -bits` of Yosys does. A bit that has a pad
 /// gets no other. A technology can have no pads.
 #[derive(Clone)]
@@ -24,7 +22,8 @@ impl Pass for InsertPads {
     type Unit<'m> = Design<'m>;
 
     const NAME: &'static str = "insert-pads";
-    const SUMMARY: &'static str = "Connect the ports of the top module through pad cells";
+    const SUMMARY: &'static str =
+        "Connect the ports of the top module through $input_pad and $output_pad cells";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
@@ -33,9 +32,9 @@ impl Pass for InsertPads {
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let Some(pads) = &self.technology.pads else {
+        if !self.technology.describes(KnownCell::InputPad) {
             return Ok(());
-        };
+        }
         let top = design.top()?;
         let mut declarations = Declarations::of(&design);
         let padded = self.padded_bits(top, &declarations);
@@ -49,7 +48,7 @@ impl Pass for InsertPads {
                     let padded = PaddedPort {
                         name: port.name,
                         value: port.value,
-                        pad: &pads.input,
+                        pad: KnownCell::InputPad,
                     };
                     let inside = padded.insert(rewriter, &mut declarations, needs_pad);
                     for (operation, index) in uses {
@@ -63,7 +62,7 @@ impl Pass for InsertPads {
                 let port = PaddedPort {
                     name: port.name,
                     value: port.value,
-                    pad: &pads.output,
+                    pad: KnownCell::OutputPad,
                 };
                 let outside =
                     port.insert(rewriter, &mut declarations, |bit| !padded.contains(&bit));
@@ -109,13 +108,13 @@ fn uses_of<'m>(module: HwModule<'m>, value: Value<'m>) -> Vec<(Operation<'m>, us
         .collect()
 }
 
-struct PaddedPort<'p, 'm> {
+struct PaddedPort<'m> {
     name: &'m str,
     value: Value<'m>,
-    pad: &'p Buffer,
+    pad: KnownCell,
 }
 
-impl<'m> PaddedPort<'_, 'm> {
+impl<'m> PaddedPort<'m> {
     /// The value on the other side of the pads.
     fn insert(
         &self,
@@ -136,19 +135,19 @@ impl<'m> PaddedPort<'_, 'm> {
     }
 }
 
-impl Buffer {
-    /// Instantiates the buffer behind `net` and returns its output.
+impl KnownCell {
+    /// Instantiates a pad or a buffer behind `net` and returns its output.
     pub(super) fn insert<'m>(
-        &self,
+        self,
         rewriter: &Rewriter<'m>,
         declarations: &mut Declarations<'m>,
         name: &str,
         net: Value<'m>,
     ) -> Value<'m> {
         let cell = Cell {
-            module: self.cell.clone(),
-            inputs: vec![(self.input.clone(), net)],
-            outputs: vec![(self.output.clone(), 1)],
+            module: self.name().to_owned(),
+            inputs: vec![(self.input().to_owned(), net)],
+            outputs: vec![(self.output().to_owned(), 1)],
             parameters: Vec::new(),
         };
         rewriter.instance(declarations, name, &cell)[0]

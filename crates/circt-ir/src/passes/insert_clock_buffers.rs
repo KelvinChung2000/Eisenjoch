@@ -5,16 +5,12 @@ use crate::cell::Declarations;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::rewrite_module;
-use crate::technology::{Buffer, Technology};
+use crate::technology::known_cell::{CLOCK_DRIVER, CLOCK_SINK};
+use crate::technology::{KnownCell, Technology};
 use crate::view::{Design, Direction, HwModule, OpKind};
 use crate::wiring::Bit;
 
-/// Marks an input that wants a clock from a clock buffer.
-const SINK: &str = "clkbuf_sink";
-/// Marks an output that supplies a buffered clock.
-const DRIVER: &str = "clkbuf_driver";
-
-/// Puts the clock buffer of the technology in front of the clock pins, one for each
+/// Puts `$clock_buffer` cells in front of the clock pins, one for each
 /// net without a clock buffer, as `clkbufmap` of Yosys does. The attributes in the
 /// cell file say which pins those are. A clock that enters a module below the top gets
 /// its buffer in the parent. A technology can have no clock buffer.
@@ -27,7 +23,7 @@ impl Pass for InsertClockBuffers {
     type Unit<'m> = Design<'m>;
 
     const NAME: &'static str = "insert-clock-buffers";
-    const SUMMARY: &'static str = "Drive the clock pins through clock buffers";
+    const SUMMARY: &'static str = "Drive the clock pins through $clock_buffer cells";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
@@ -36,9 +32,9 @@ impl Pass for InsertClockBuffers {
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let Some(buffer) = &self.technology.clock_buffer else {
+        if !self.technology.describes(KnownCell::ClockBuffer) {
             return Ok(());
-        };
+        }
         let mut declarations = Declarations::of(&design);
         let mut ports = ClockPorts::default();
         let top = design.top()?.name();
@@ -49,7 +45,7 @@ impl Pass for InsertClockBuffers {
                 ports.record(module, &clocks);
                 clocks.trust_the_inputs_of(module);
             }
-            clocks.buffer(module, buffer, &mut declarations);
+            clocks.buffer(module, &mut declarations);
         }
         Ok(())
     }
@@ -118,12 +114,12 @@ impl<'m> Clocks<'m> {
                 None => known.contains(&(child, port)),
             };
             for (operand, port) in operation.strings("argNames").enumerate() {
-                if marks(port, SINK, &ports.sinks) {
+                if marks(port, CLOCK_SINK, &ports.sinks) {
                     clocks.sinks.push(Sink { operation, operand });
                 }
             }
             for (port, value) in operation.strings("resultNames").zip(operation.results()) {
-                if marks(port, DRIVER, &ports.drivers) {
+                if marks(port, CLOCK_DRIVER, &ports.drivers) {
                     clocks.buffered.extend(Bit::all(operation.api, value));
                 }
             }
@@ -140,7 +136,7 @@ impl<'m> Clocks<'m> {
         }
     }
 
-    fn buffer(self, module: HwModule<'m>, buffer: &Buffer, declarations: &mut Declarations<'m>) {
+    fn buffer(self, module: HwModule<'m>, declarations: &mut Declarations<'m>) {
         let mut outputs: HashMap<Bit<'m>, Value<'m>> = HashMap::new();
         rewrite_module(module, |rewriter| {
             for Sink { operation, operand } in self.sinks {
@@ -151,9 +147,9 @@ impl<'m> Clocks<'m> {
                         return None;
                     }
                     let name = format!("clock_buffer_{}", outputs.len());
-                    let output = outputs
-                        .entry(bit)
-                        .or_insert_with(|| buffer.insert(rewriter, declarations, &name, net));
+                    let output = outputs.entry(bit).or_insert_with(|| {
+                        KnownCell::ClockBuffer.insert(rewriter, declarations, &name, net)
+                    });
                     Some(*output)
                 });
                 operation.set_operand(operand, clock);

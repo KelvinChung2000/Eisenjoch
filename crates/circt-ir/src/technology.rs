@@ -31,8 +31,6 @@ use attributes::Role;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
-/// The entry of the LUTs in `[cells]`.
-const LUT: &str = "lut";
 
 #[derive(Debug, thiserror::Error)]
 pub enum TechnologyError {
@@ -71,6 +69,8 @@ pub enum TechnologyError {
         "The manifest describes no LUT. Add `[cells.lut]`, with a shape for each number of inputs."
     )]
     NoLut,
+    #[error("The manifest describes only one of the cells `[cells.input_pad]` and `[cells.output_pad]`. Add the other one, or remove both.")]
+    OnePad,
     #[error("The cell file has `net_delay` on {0} cells. Give it to the largest LUT cell, and to no other.")]
     NetDelays(usize),
     #[error("{}:{line}: {place} has the attribute `{attribute}`, which this file cannot give. {known}", path.display())]
@@ -100,12 +100,6 @@ pub enum TechnologyError {
     UnequalDefines { path: PathBuf },
     #[error("The function and map files of the cells do not elaborate.\n{0}")]
     Elaboration(Box<Error>),
-    #[error("The cell file does not declare `{cell}`. Add a black box with its ports.")]
-    UnknownCell { cell: String },
-    #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
-    UnknownPort { cell: String, port: String },
-    #[error("Cell `{cell}` has no parameter `{parameter}`. Name one of the parameters in the cell file.")]
-    UnknownParameter { cell: String, parameter: String },
     #[error("Module `{module}` in {path:?} uses `{name}`, which the techmap engine does not support. Write the template without it.")]
     UnsupportedSpecial {
         path: PathBuf,
@@ -146,9 +140,6 @@ struct Manifest {
     cells: BTreeMap<String, Entry>,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
-    #[serde(default)]
-    pads: Option<Pads>,
-    clock_buffer: Option<Buffer>,
 }
 
 #[derive(Deserialize)]
@@ -157,23 +148,6 @@ struct MapEntry {
     files: Vec<PathBuf>,
     #[serde(default)]
     defines: BTreeMap<String, String>,
-}
-
-/// The cells between the ports of the top module and the logic.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Pads {
-    pub(crate) input: Buffer,
-    pub(crate) output: Buffer,
-}
-
-/// A cell that passes one bit on.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Buffer {
-    pub(crate) cell: String,
-    pub(crate) input: String,
-    pub(crate) output: String,
 }
 
 /// The map files of one step, with their templates in the order of the module names.
@@ -206,8 +180,7 @@ pub struct Technology {
     pub(crate) black_boxes: MapFile,
     pub(crate) cells: Cells,
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
-    pub(crate) pads: Option<Pads>,
-    pub(crate) clock_buffer: Option<Buffer>,
+    known: Vec<KnownCell>,
     pub(crate) bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
@@ -225,17 +198,15 @@ impl Technology {
                 path,
                 source: Box::new(source),
             })?;
-        if !manifest.cells.contains_key(LUT) {
+        let lists = |cell: KnownCell| manifest.cells.contains_key(cell.entry());
+        if !lists(KnownCell::Lut) {
             return Err(TechnologyError::NoLut);
+        }
+        if lists(KnownCell::InputPad) != lists(KnownCell::OutputPad) {
+            return Err(TechnologyError::OnePad);
         }
         let black_boxes = directory.join(manifest.black_boxes);
         let black_boxes = MapFile::read(black_boxes, BTreeMap::new(), Role::BlackBoxes)?;
-        for buffer in (manifest.pads.iter())
-            .flat_map(|pads| [&pads.input, &pads.output])
-            .chain(&manifest.clock_buffer)
-        {
-            buffer.check(&black_boxes)?;
-        }
         let facts = BlackBox::all(&black_boxes)?;
         let net = net_delay(&facts)?;
         let timing = delay_file::read(directory.join(manifest.timing), net, &black_boxes)?;
@@ -257,13 +228,13 @@ impl Technology {
             map,
             bels,
             luts,
+            known,
         } = Cells::find(directory, manifest.cells, real)?;
         maps.insert("cells".into(), map);
         Ok(Self {
             cells,
             maps,
-            pads: manifest.pads,
-            clock_buffer: manifest.clock_buffer,
+            known,
             bels,
             timing,
             luts,
@@ -297,9 +268,17 @@ impl Technology {
         self.timing.get(cell)
     }
 
-    /// Whether the cell file gives an attribute to a port. A cell that the file does
-    /// not declare has none.
+    /// Whether the technology can map a cell that a pass writes by its name.
+    pub(crate) fn describes(&self, cell: KnownCell) -> bool {
+        self.known.contains(&cell)
+    }
+
+    /// Whether the cell file gives an attribute to a port, or a known cell has it. A cell
+    /// that the file does not declare has none.
     pub(crate) fn marks(&self, cell: &str, port: &str, attribute: &str) -> bool {
+        if let Some(known) = KnownCell::named(cell) {
+            return known.marks(port, attribute);
+        }
         let mut cells = self.black_boxes.modules.iter();
         let cell = cells.find(|header| header.name == cell);
         let port = cell.and_then(|cell| cell.port(port));
@@ -313,23 +292,5 @@ fn net_delay(cells: &BTreeMap<String, BlackBox>) -> Result<Picoseconds, Technolo
     match delays.collect::<Vec<_>>().as_slice() {
         [delay] => Ok(*delay),
         delays => Err(TechnologyError::NetDelays(delays.len())),
-    }
-}
-
-impl Buffer {
-    fn check(&self, cells: &MapFile) -> Result<(), TechnologyError> {
-        let cell = cells.modules.iter().find(|cell| cell.name == self.cell);
-        let cell = cell.ok_or_else(|| TechnologyError::UnknownCell {
-            cell: self.cell.clone(),
-        })?;
-        for port in [&self.input, &self.output] {
-            if cell.port(port).is_none() {
-                return Err(TechnologyError::UnknownPort {
-                    cell: self.cell.clone(),
-                    port: port.clone(),
-                });
-            }
-        }
-        Ok(())
     }
 }

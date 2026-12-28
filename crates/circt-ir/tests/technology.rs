@@ -40,15 +40,10 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
 #[rstest]
 #[case::unknown_key("speed = 1", "", "unknown field `speed`")]
 #[case::missing_file("maps.a.files = [\"other.v\"]", "", "cannot read")]
-#[case::buffer_cell(
-    "clock_buffer = { cell = \"BUFX\", input = \"I\", output = \"O\" }",
+#[case::one_pad(
+    "cells.input_pad = { function = \"pad.v\", map = \"map.v\" }",
     "",
-    "does not declare `BUFX`"
-)]
-#[case::buffer_port(
-    "clock_buffer = { cell = \"BUF\", input = \"A\", output = \"O\" }",
-    "",
-    "`BUF` has no port `A`"
+    "only one of the cells `[cells.input_pad]` and `[cells.output_pad]`"
 )]
 #[case::special_name(
     "maps.a.files = [\"map.v\"]",
@@ -91,6 +86,29 @@ fn a_technology_has_delays(#[case] files: &str, #[case] expected: &str) {
 fn a_technology_without_luts_is_an_error() {
     let error = load(FILES, LUT4, "", NO_DELAYS).unwrap_err().to_string();
     assert!(error.contains("Add `[cells.lut]`"), "{error}");
+}
+
+#[rstest]
+#[case::port("input A, output O")]
+#[case::additional_port("input I, OE, output O")]
+#[case::parameter("input I, output O, parameter DRIVE = 0")]
+fn a_pad_with_another_interface_is_an_error(#[case] header: &str) {
+    let map = match header.split_once(", parameter ") {
+        Some((ports, parameter)) => {
+            format!("module \\$input_pad #(parameter {parameter}) ({ports}); endmodule")
+        }
+        None => format!("module \\$input_pad ({header}); endmodule"),
+    };
+    let pad = "{ function = \"map.v\", map = \"map.v\" }";
+    let manifest = format!(
+        "{FILES}\ncells.input_pad = {pad}\ncells.output_pad = {pad}\n{}",
+        lut_entry()
+    );
+    let error = load(&manifest, LUT4, &map, NO_DELAYS)
+        .unwrap_err()
+        .to_string();
+    let expected = "Declare it as `module \\$input_pad (input I, output O)`";
+    assert!(error.contains(expected), "{error}");
 }
 
 #[rstest]

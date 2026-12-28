@@ -5,6 +5,7 @@ use serde::{Serialize, Serializer};
 
 use crate::cell::{Declarations, Setting};
 use crate::operation::{Location, Operation, Value};
+use crate::technology::KnownCell;
 use crate::view::{Design, Direction, HwModule, OpKind};
 use crate::wiring::Bit;
 use crate::Error;
@@ -85,14 +86,13 @@ impl fmt::Display for Remedy {
     }
 }
 
-const LUTS: Remedy = Remedy::Pass("techmap{map=cells}");
 const MEMORIES: Remedy = Remedy::Pass("map-memories,map-memories-to-registers");
 
 /// How to map a cell of the internal library of Yosys, or `None` for any other cell.
 fn remedy_of_cell(cell: &str) -> Option<Remedy> {
-    match cell.strip_prefix('$')? {
-        "lut" => Some(LUTS),
-        _ => Some(Remedy::Template),
+    match KnownCell::named(cell) {
+        Some(_) => Some(Remedy::Pass("techmap{map=cells}")),
+        None => cell.starts_with('$').then_some(Remedy::Template),
     }
 }
 

@@ -1,5 +1,12 @@
 use std::fmt;
 
+/// Marks the pin of a pad cell that connects to the outside.
+pub(crate) const EXTERNAL_PIN: &str = "iopad_external_pin";
+/// Marks an input that wants a clock from a clock buffer.
+pub(crate) const CLOCK_SINK: &str = "clkbuf_sink";
+/// Marks an output that supplies a buffered clock.
+pub(crate) const CLOCK_DRIVER: &str = "clkbuf_driver";
+
 /// The parameters of a `$lut`: the number of its inputs, and its output for each value of
 /// them.
 pub(crate) const WIDTH: &str = "WIDTH";
@@ -35,6 +42,11 @@ impl KnownCell {
         }
     }
 
+    /// The key in `[cells]`.
+    pub(super) fn entry(self) -> &'static str {
+        &self.name()[1..]
+    }
+
     pub(crate) fn input(self) -> &'static str {
         match self {
             Self::Lut => "A",
@@ -54,6 +66,17 @@ impl KnownCell {
             Self::Lut => &[WIDTH, TABLE],
             Self::InputPad | Self::OutputPad | Self::ClockBuffer => &[],
         }
+    }
+
+    /// Whether a port of the cell has an attribute that the cell file gives to real cells.
+    pub(super) fn marks(self, port: &str, attribute: &str) -> bool {
+        let marked = match self {
+            Self::Lut => return false,
+            Self::InputPad => (self.input(), EXTERNAL_PIN),
+            Self::OutputPad => (self.output(), EXTERNAL_PIN),
+            Self::ClockBuffer => (self.output(), CLOCK_DRIVER),
+        };
+        marked == (port, attribute)
     }
 }
 

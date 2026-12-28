@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::known_cell::{CLOCK_DRIVER, CLOCK_SINK, EXTERNAL_PIN};
 use super::map_file::{Attribute, ModuleHeader};
 use super::template::ATTRIBUTES as TECHMAP;
 use super::TechnologyError;
@@ -42,10 +43,10 @@ impl Role {
             Self::BlackBoxes => &[
                 CHAIN_IN,
                 CHAIN_OUT,
-                "clkbuf_driver",
-                "clkbuf_sink",
+                CLOCK_DRIVER,
+                CLOCK_SINK,
                 DEDICATED,
-                "iopad_external_pin",
+                EXTERNAL_PIN,
             ],
             Self::Function => &[CHAIN_IN, CHAIN_OUT],
             Self::Map => &["force_downto"],

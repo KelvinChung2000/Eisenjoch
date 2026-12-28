@@ -99,6 +99,6 @@ pub const MAPPING_PIPELINE: &str = concat!(
     ",legalize-registers,techmap{map=cells},canonicalize,cse",
     ",",
     logic!(),
-    ",cover-luts,map-truth-tables,techmap{map=cells}",
-    ",insert-pads,insert-clock-buffers,canonicalize",
+    ",cover-luts,map-truth-tables,insert-pads,insert-clock-buffers",
+    ",techmap{map=cells},canonicalize",
 );

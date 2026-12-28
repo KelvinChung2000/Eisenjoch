@@ -116,6 +116,8 @@ pub(crate) struct Library {
     pub(crate) map: TechnologyMap,
     pub(crate) bels: NamedBels,
     pub(crate) luts: LutLibrary,
+    /// The cells that passes write by name.
+    pub(crate) known: Vec<KnownCell>,
 }
 
 /// A generic cell, with a datapath for each of its shapes.
@@ -173,6 +175,7 @@ impl Cells {
         }
         let map = TechnologyMap::new(maps)?;
         let elaborated = Elaborated::all(&cells, &map, real.file)?;
+        let known = cells.iter().filter_map(|files| files.known).collect();
         let mut luts = None;
         let mut described = Vec::new();
         for (files, elaborated) in cells.into_iter().zip(elaborated) {
@@ -212,6 +215,7 @@ impl Cells {
             map,
             bels,
             luts,
+            known,
         })
     }
 

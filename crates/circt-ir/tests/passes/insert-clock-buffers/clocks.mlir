@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/xc7 --passes=insert-clock-buffers %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=insert-clock-buffers,insert-clock-buffers,techmap{map=cells} %s | FileCheck %s
 
 hw.module.extern @FDRE<INIT: i1>(in %c "C" : i1, in %ce "CE" : i1, in %d "D" : i1, in %r "R" : i1, out "Q" : i1)
 hw.module.extern @BUFG(in %i "I" : i1, out "O" : i1)

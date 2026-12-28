@@ -81,17 +81,14 @@ shapes = [{ DEPTH = 32 }, { DEPTH = 64 }]
 function = "cells/shift_register_16.v"
 map = "cells/shift_register_16_map.v"
 
-[pads.input]
-cell = "IBUF"
-input = "I"
-output = "O"
+[cells.input_pad]
+function = "../common/input_pad.v"
+map = "cells/input_pad_map.v"
 
-[pads.output]
-cell = "OBUF"
-input = "I"
-output = "O"
+[cells.output_pad]
+function = "../common/output_pad.v"
+map = "cells/output_pad_map.v"
 
-[clock_buffer]
-cell = "BUFG"
-input = "I"
-output = "O"
+[cells.clock_buffer]
+function = "../common/clock_buffer.v"
+map = "cells/clock_buffer_map.v"

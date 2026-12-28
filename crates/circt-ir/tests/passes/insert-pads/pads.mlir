@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/xc7 --passes=insert-pads,cse,canonicalize %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=insert-pads,insert-pads,techmap{map=cells},cse,canonicalize %s | FileCheck %s
 
 hw.module.extern @IBUF(in %i "I" : i1, out "O" : i1)
 
