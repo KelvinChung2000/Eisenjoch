@@ -4,6 +4,56 @@
 
   // Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py
   (CELL
+    (CELLTYPE "LUT1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (3000))
+      )
+    )
+  )
+
+  // Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py
+  (CELL
+    (CELLTYPE "LUT2")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (3000))
+        (IOPATH I1 O (3000))
+      )
+    )
+  )
+
+  // Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py
+  (CELL
+    (CELLTYPE "LUT3")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (3000))
+        (IOPATH I1 O (3000))
+        (IOPATH I2 O (3000))
+      )
+    )
+  )
+
+  // Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py
+  (CELL
+    (CELLTYPE "LUT4")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (3000))
+        (IOPATH I1 O (3000))
+        (IOPATH I2 O (3000))
+        (IOPATH I3 O (3000))
+      )
+    )
+  )
+
+  // Placeholder: the constants of FABulous for fabrics without a timing model, in gen_npnr_model.py
+  (CELL
     (CELLTYPE "LUT4_HA")
     (INSTANCE *)
     (DELAY

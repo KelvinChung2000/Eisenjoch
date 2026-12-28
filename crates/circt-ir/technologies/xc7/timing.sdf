@@ -2,6 +2,87 @@
   (SDFVERSION "4.0")
   (TIMESCALE 1ps)
 
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "LUT1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (127))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "LUT2")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (238))
+        (IOPATH I1 O (127))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "LUT3")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (407))
+        (IOPATH I1 O (238))
+        (IOPATH I2 O (127))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "LUT4")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (472))
+        (IOPATH I1 O (407))
+        (IOPATH I2 O (238))
+        (IOPATH I3 O (127))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "LUT5")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (631))
+        (IOPATH I1 O (472))
+        (IOPATH I2 O (407))
+        (IOPATH I3 O (238))
+        (IOPATH I4 O (127))
+      )
+    )
+  )
+
+  // cells_sim.v of Yosys 0.71
+  (CELL
+    (CELLTYPE "LUT6")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (642))
+        (IOPATH I1 O (631))
+        (IOPATH I2 O (472))
+        (IOPATH I3 O (407))
+        (IOPATH I4 O (238))
+        (IOPATH I5 O (127))
+      )
+    )
+  )
+
   // cells_sim.v of Yosys 0.71, from prjxray-db artix7/timings/CLBLL_L.sdf#L11-L46
   (CELL
     (CELLTYPE "CARRY4")

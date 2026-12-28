@@ -478,3 +478,83 @@ fn mean_of_fastest(delays: &[Picoseconds]) -> Picoseconds {
     let sum: Picoseconds = fastest.iter().copied().sum();
     Picoseconds(sum.0 / fastest.len() as u64)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use rstest::rstest;
+
+    use super::*;
+    use crate::target::Capacity;
+    use crate::timing::{Boundaries, Settling, TimedCells};
+
+    /// The delays from the inputs `A[0]`, `A[1]` and so on of the module `$lut` in the map
+    /// file, with the net.
+    fn delays_through_map(
+        circt: &Circt,
+        technology: &Arc<Technology>,
+        costs: &Arc<dyn TargetCosts>,
+        inputs: usize,
+    ) -> Vec<Picoseconds> {
+        let context = Context::new(circt, Arc::clone(costs));
+        let context = context.with_technology(Arc::clone(technology));
+        let ports: String = (0..inputs).map(|at| format!("in %a{at} : i1, ")).collect();
+        let high_to_low: Vec<_> = (0..inputs).rev().map(|at| format!("%a{at}")).collect();
+        let entries = 1 << inputs;
+        let table: Vec<_> = (1..=entries)
+            .map(|entry| (entry == entries).to_string())
+            .collect();
+        let design = format!(
+            "hw.module @and({ports}out y : i1) {{
+               %y = comb.truth_table {} -> [{}]
+               hw.output %y : i1
+             }}",
+            high_to_low.join(", "),
+            table.join(", ")
+        );
+        let mut design = context.parse(&design).unwrap();
+        let passes = "map-truth-tables,techmap{map=luts},canonicalize";
+        design.run_passes(passes).unwrap();
+        let declarations = Declarations::of(&design.design());
+        let cells = TimedCells {
+            technology,
+            declarations: &declarations,
+        };
+        let module = design.hw_modules().next().unwrap();
+        let mut body = module.operation().body();
+        let cell = body.find(|operation| declarations.cell(*operation).is_some());
+        let output = cell.unwrap().results()[0];
+        let boundaries = Boundaries::of(&**costs, cells, module);
+        let Settling::ByBit(bits) = boundaries.settling(output).unwrap() else {
+            panic!("the cell has no delays");
+        };
+        let ports = module.ports().into_iter().take(inputs);
+        let delays = ports.map(|port| {
+            let mut paths = bits[0].paths.iter();
+            paths.find(|path| path.source == port.value).unwrap().delay
+        });
+        delays.collect()
+    }
+
+    #[rstest]
+    #[case::xc7("xc7")]
+    #[case::fabulous("fabulous")]
+    #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+    fn a_lut_has_the_delays_of_its_cell_and_the_net(#[case] name: &str) {
+        let prefix = std::env::var_os("CIRCT_ROOT").expect("set CIRCT_ROOT");
+        let circt = unsafe { Circt::load(Path::new(&prefix)) }.unwrap();
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("technologies");
+        let technology = Arc::new(Technology::load(&directory.join(name)).unwrap());
+        let capacity = Capacity::new(Sites(1), Blocks::NONE).unwrap();
+        let costs: Arc<dyn TargetCosts> = Arc::new(Unmeasured {
+            device: Device::new(capacity, Sites(0), BTreeMap::new(), BTreeMap::new()),
+            dsps: Vec::new(),
+        });
+        for inputs in 1..=technology.luts().max_inputs() {
+            let delays = delays_through_map(&circt, &technology, &costs, inputs);
+            assert_eq!(delays, technology.luts().cost(inputs).delays);
+        }
+    }
+}
