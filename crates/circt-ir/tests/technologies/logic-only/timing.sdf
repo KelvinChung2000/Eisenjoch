@@ -79,4 +79,54 @@
       (SETUP R (posedge C) (100))
     )
   )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "LUT1")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (180))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "LUT2")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (180))
+        (IOPATH I1 O (180))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "LUT3")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (180))
+        (IOPATH I1 O (180))
+        (IOPATH I2 O (180))
+      )
+    )
+  )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "LUT4")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (180))
+        (IOPATH I1 O (180))
+        (IOPATH I2 O (180))
+        (IOPATH I3 O (180))
+      )
+    )
+  )
 )

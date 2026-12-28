@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Add;
 
 use super::source::{ChainPorts, Files};
-use super::{Chain, Complaint, ShapeEntry};
+use super::{Chain, Complaint};
 use crate::fold::Roots;
 use crate::lower::holds_memory;
-use crate::netlist::{Bits, Cell, Driver, Instance, Net, NetlistModule, WordOperator};
+use crate::netlist::{Bits, Cell, Driver, Instance, Net, NetlistModule, Port, WordOperator};
 use crate::target::{Blocks, Footprint, Missing};
 use crate::technology::elaboration::{module_with, place_of, Instantiation, Sources};
-use crate::technology::{BlackBox, Link, MapFile, NamedBels, TechnologyMap};
+use crate::technology::{BlackBox, KnownCell, Link, MapFile, NamedBels, TechnologyMap};
 use crate::{Error, TechnologyError};
 
 const TOP: &str = "eisenjoch_constructions";
@@ -35,46 +35,16 @@ pub(super) struct Occupancy {
 }
 
 impl Construction {
-    /// Elaborates the function file of each cell, and its map file for each shape, in one
-    /// design. The options of the cells have their default values.
-    pub(super) fn all(
-        cells: &[Files],
-        map: &TechnologyMap,
-        black_box_file: &MapFile,
-        black_boxes: &BTreeMap<String, BlackBox>,
-    ) -> Result<Vec<Self>, TechnologyError> {
-        if cells.is_empty() {
-            return Ok(Vec::new());
-        }
-        let chains = cells.iter().map(|files| {
-            let ports = files.chain_ports();
-            ports.map_err(|complaint| TechnologyError::Description(files.error(complaint)))
-        });
-        let chains = chains.collect::<Result<Vec<_>, _>>()?;
-        let modules = elaborated(cells, map, black_box_file)
-            .map_err(|error| TechnologyError::Elaboration(Box::new(error)))?;
-        let mut modules = modules.iter();
-        let mut next = || modules.next().expect("each cell has its modules");
-        let constructions = cells.iter().zip(chains).map(|(files, chain)| {
-            let function = next();
-            let shapes = files.entry.shapes.iter().map(|shape| (shape, next()));
-            let shapes: Vec<_> = shapes.collect();
-            let construction = Self::of(files, function, &shapes, chain, black_boxes);
-            construction.map_err(|complaint| TechnologyError::Description(files.error(complaint)))
-        });
-        constructions.collect()
-    }
-
-    fn of(
+    pub(super) fn of(
         files: &Files,
-        function: &NetlistModule,
-        shapes: &[(&ShapeEntry, &NetlistModule)],
-        ports: Option<ChainPorts<'_>>,
+        elaborated: &Elaborated,
         black_boxes: &BTreeMap<String, BlackBox>,
     ) -> Result<Self, Complaint> {
+        let ports = files.chain_ports()?;
+        let function = &elaborated.function;
         let mut occupancies = Vec::new();
         let mut chain: Option<Chain> = None;
-        for (shape, module) in shapes {
+        for (shape, module) in files.entry.shapes.iter().zip(&elaborated.shapes) {
             let instances = module.instances.iter().enumerate();
             let real = instances.filter_map(|(place, (instance, _))| {
                 Some(RealCell {
@@ -163,6 +133,51 @@ fn multiplies(module: &NetlistModule, roots: &Roots) -> bool {
     })
 }
 
+/// The modules of a cell.
+pub(super) struct Elaborated {
+    /// The module of the function file, in the first shape.
+    function: NetlistModule,
+    /// The module of the map file, in each shape.
+    pub(super) shapes: Vec<NetlistModule>,
+}
+
+impl Elaborated {
+    /// Elaborates the function file of each cell, and its map file for each shape, in one
+    /// design. The options of the cells have their default values.
+    pub(super) fn all(
+        cells: &[Files],
+        map: &TechnologyMap,
+        black_boxes: &MapFile,
+    ) -> Result<Vec<Self>, TechnologyError> {
+        let modules = elaborated(cells, map, black_boxes)
+            .map_err(|error| TechnologyError::Elaboration(Box::new(error)))?;
+        let mut modules = modules.into_iter();
+        let mut next = || modules.next().expect("each cell has its modules");
+        let cells = cells.iter().map(|files| Self {
+            function: next(),
+            shapes: files.entry.shapes.iter().map(|_| next()).collect(),
+        });
+        Ok(cells.collect())
+    }
+
+    /// Whether a known cell has the interface that the passes write.
+    fn has_interface(module: &NetlistModule, known: KnownCell, width: usize) -> bool {
+        let has_one = |ports: &[Port], name: &str, width: usize| matches!(ports, [port] if port.name == name && port.bits.len() == width);
+        has_one(&module.inputs, known.input(), width) && has_one(&module.outputs, known.output(), 1)
+    }
+
+    pub(super) fn function_fits(&self, known: KnownCell) -> bool {
+        Self::has_interface(&self.function, known, 1)
+    }
+
+    /// The same for the map file. The input of a LUT gets wider from shape to shape.
+    pub(super) fn map_fits(&self, known: KnownCell) -> bool {
+        (1..)
+            .zip(&self.shapes)
+            .all(|(width, module)| Self::has_interface(module, known, width))
+    }
+}
+
 /// The module of each function file, which the modules of the shapes in the map file follow.
 fn elaborated(
     cells: &[Files],
@@ -194,15 +209,15 @@ fn elaborated(
     let instances = cells.iter().zip(&symbols).flat_map(|(files, symbol)| {
         let shapes = &files.entry.shapes;
         let template = map.template(&files.name, &files.map);
-        let function = (symbol, &files.header, &shapes[0]);
-        let shapes = shapes.iter();
-        let shapes = shapes.map(|shape| (&template.symbol, &template.header, shape));
+        let function = (symbol, &files.header, files.settings(&shapes[0]));
+        let shapes = shapes.iter().map(|shape| files.settings(shape));
+        let shapes = shapes.map(|settings| (&template.symbol, &template.header, settings));
         std::iter::once(function).chain(shapes)
     });
-    let instances = instances.map(|(module, header, shape)| Instantiation {
+    let instances = instances.map(|(module, header, parameters)| Instantiation {
         module,
         ports: &header.ports,
-        parameters: shape.settings().collect(),
+        parameters,
     });
     let instances: Vec<_> = instances.collect();
     let netlist = sources.elaborate(TOP, &module_with(TOP, &instances))?;
@@ -299,14 +314,28 @@ mod tests {
     use super::*;
     use crate::Technology;
 
-    const MANIFEST: &str = "
-        black_boxes = \"cells.v\"
-        luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
-        lut_sites = { bel = \"LUT\", bels_for_each_site = 1 }
-        cells.cell = { function = \"cell.v\", map = \"map.v\", shapes = [{ KIND = 1 }] }
-    ";
+    const MANIFEST: &str = concat!(
+        "black_boxes = \"cells.v\"\n",
+        "timing = \"",
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/technologies/ice40/timing.sdf\"\n",
+        "[cells.cell]\n",
+        "function = \"cell.v\"\n",
+        "map = \"map.v\"\n",
+        "shapes = [{ KIND = 1 }]\n",
+        "[cells.lut]\n",
+        "function = \"",
+        env!("CARGO_MANIFEST_DIR"),
+        "/technologies/common/lut.v\"\n",
+        "map = \"",
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/technologies/one-of-each/lut_map.v\"\n",
+        "shapes = [{ WIDTH = 1 }, { WIDTH = 2 }]\n",
+    );
 
     const BLACK_BOXES: &str = "
+        (* blackbox, area = 1, bel = \"LUT4\", net_delay = 0 *)
+        module LUT4 #(parameter INIT = 0) (input I0, I1, I2, I3, output O); endmodule
         (* blackbox *) module FREE (input A, output Y); endmodule
         (* blackbox, area = 1.5 *) module LOGIC (input A, output Y); endmodule
         (* blackbox, area = 2, lut_pin = \"WE\" *) module RAM (input A, output Y); endmodule

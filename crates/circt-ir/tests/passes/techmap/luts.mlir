@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/xc7 --passes=techmap{map=luts} %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=techmap{map=cells} %s | FileCheck %s
 
 hw.module.extern @lut2<"WIDTH": i32, "LUT": i4>(in %a "A" : i2, out "Y" : i1) attributes {verilogName = "$lut"}
 hw.module.extern @lut7<"WIDTH": i32, "LUT": i128>(in %a "A" : i7, out "Y" : i1) attributes {verilogName = "$lut"}

@@ -507,7 +507,7 @@ mod tests {
             table.join(", ")
         );
         let mut design = context.parse(&design).unwrap();
-        let passes = "map-truth-tables,techmap{map=luts},canonicalize";
+        let passes = "map-truth-tables,techmap{map=cells},canonicalize";
         design.run_passes(passes).unwrap();
         let declarations = Declarations::of(&design.design());
         let cells = TimedCells {

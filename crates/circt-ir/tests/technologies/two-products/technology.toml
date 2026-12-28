@@ -1,15 +1,10 @@
 black_boxes = "cells.v"
 timing = "timing.sdf"
-luts = [
-  { area = 1, delays = [480] },
-  { area = 1, delays = [480, 480] },
-  { area = 1, delays = [480, 480, 480] },
-  { area = 1, delays = [480, 480, 480, 480] },
-]
 
-[lut_sites]
-bel = "LOGIC_CELL"
-bels_for_each_site = 1
+[cells.lut]
+function = "../../../technologies/common/lut.v"
+map = "../one-of-each/lut_map.v"
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
 
 [cells.adder]
 function = "../../../technologies/common/adder_with_carry.v"
@@ -23,6 +18,3 @@ defines = { FLIP_FLOP = "SB_DFF" }
 [cells.sum_of_products]
 function = "cells/sum_of_products.v"
 map = "cells/sum_of_products_map.v"
-
-[routing]
-net = 0

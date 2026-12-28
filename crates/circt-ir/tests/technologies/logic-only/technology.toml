@@ -1,19 +1,11 @@
-black_boxes = "../../../technologies/xc7/cells.v"
+black_boxes = "cells.v"
 timing = "timing.sdf"
-luts = [
-  { area = 1, delays = [480] },
-  { area = 1, delays = [480, 480] },
-  { area = 1, delays = [480, 480, 480] },
-  { area = 1, delays = [480, 480, 480, 480] },
-]
 
-[maps.luts]
-files = ["../../../technologies/xc7/lut_map.v"]
+[cells.lut]
+function = "../../../technologies/common/lut.v"
+map = "../../../technologies/xc7/lut_map.v"
 defines = { LUT_WIDTH = "4" }
-
-[lut_sites]
-bel = "LOGIC_CELL"
-bels_for_each_site = 1
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
 
 [cells.adder]
 function = "cells/adder.v"
@@ -22,6 +14,3 @@ map = "cells/adder_map.v"
 [cells.flip_flop]
 function = "cells/flip_flop.v"
 map = "cells/flip_flop_map.v"
-
-[routing]
-net = 300

@@ -4,9 +4,8 @@ use crate::cell::{Cell, Declarations, Setting};
 use crate::operation::Operation;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::technology::known_cell::{KnownCell, TABLE, WIDTH};
 use crate::view::{Constant, Design, OpKind};
-
-const LUT: &str = "$lut";
 
 /// Makes a `$lut` cell of Yosys for every truth table. Bit `i` of its parameter `LUT`
 /// is the output for the input word `A` with the value `i`.
@@ -61,13 +60,14 @@ fn map<'m>(
         bits.set_bit(index, *value);
     }
     let integer = |width, value| Setting::Integer(Constant::new(width, &value));
+    let lut = KnownCell::Lut;
     let cell = Cell {
-        module: LUT.to_owned(),
-        inputs: vec![("A".to_owned(), inputs)],
-        outputs: vec![("Y".to_owned(), 1)],
+        module: lut.name().to_owned(),
+        inputs: vec![(lut.input().to_owned(), inputs)],
+        outputs: vec![(lut.output().to_owned(), 1)],
         parameters: vec![
-            ("WIDTH".to_owned(), integer(32, operands.len().into())),
-            ("LUT".to_owned(), integer(table.len() as u32, bits)),
+            (WIDTH.to_owned(), integer(32, operands.len().into())),
+            (TABLE.to_owned(), integer(table.len() as u32, bits)),
         ],
     };
     let output = rewriter.instance(declarations, name, &cell)[0];

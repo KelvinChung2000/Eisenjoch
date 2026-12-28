@@ -363,7 +363,7 @@ const FAULTY: Option<&str> = Some("tests/technologies/faulty");
 #[case::unknown_map(
     FAULTY,
     "techmap{map=a}",
-    "Use one of these: endless, unknown, variable."
+    "Use one of these: cells, endless, unknown, variable."
 )]
 #[case::endless(
     FAULTY,
@@ -787,8 +787,8 @@ const RAM: &str = "RAM1K16";
         ("cells/block_ram.v", "$block_ram", "$block_ram #(parameter LARGE = 0)"),
         ("cells/block_ram_map.v", "$block_ram", "$block_ram #(parameter LARGE = 0)"),
         ("cells/block_ram_map.v", "RAM1K16", "if (LARGE) RAM2K16 other (.C(CLK)); else RAM1K16"),
-        ("cells.v", "(* blackbox *)\nmodule LUT4", "(* blackbox, bel = \"RAM2K16\" *)
-          module RAM2K16 (input C); endmodule (* blackbox *) module LUT4"),
+        ("cells.v", "(* blackbox *)\nmodule DFFE", "(* blackbox, bel = \"RAM2K16\" *)
+          module RAM2K16 (input C); endmodule (* blackbox *) module DFFE"),
     ],
     [1, 1],
     &["no `RAM2K16` BEL for some shapes of the cell `$block_ram`"]

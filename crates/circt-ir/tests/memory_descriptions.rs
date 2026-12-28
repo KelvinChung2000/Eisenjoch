@@ -5,7 +5,6 @@ use rstest::rstest;
 
 const MANIFEST: &str = "
     black_boxes = \"cells.v\"
-    luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
     [cells.cell]
     function = \"cells/cell.v\"
     map = \"cells/cell_map.v\"

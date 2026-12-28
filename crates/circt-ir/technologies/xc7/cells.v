@@ -21,12 +21,12 @@
 // Black boxes with the ports, parameters and attributes of cells_sim.v, for the
 // cells that the map files use.
 
-(* blackbox *) module LUT1 #(parameter [1:0] INIT = 0) (output O, input I0); endmodule
-(* blackbox *) module LUT2 #(parameter [3:0] INIT = 0) (output O, input I0, I1); endmodule
-(* blackbox *) module LUT3 #(parameter [7:0] INIT = 0) (output O, input I0, I1, I2); endmodule
-(* blackbox *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
-(* blackbox *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
-(* blackbox *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
+(* blackbox, area = 1 *) module LUT1 #(parameter [1:0] INIT = 0) (output O, input I0); endmodule
+(* blackbox, area = 1 *) module LUT2 #(parameter [3:0] INIT = 0) (output O, input I0, I1); endmodule
+(* blackbox, area = 1 *) module LUT3 #(parameter [7:0] INIT = 0) (output O, input I0, I1, I2); endmodule
+(* blackbox, area = 1 *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
+(* blackbox, area = 1 *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
+(* blackbox, area = 1, bel = "SLICE_LUTX", bels = 2, net_delay = 300 *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
 (* blackbox *) module INV (output O, input I); endmodule
 (* blackbox *) module MUXF7 (output O, (* dedicated *) input I0, (* dedicated *) input I1, input S); endmodule
 (* blackbox *) module MUXF8 (output O, (* dedicated *) input I0, (* dedicated *) input I1, input S); endmodule

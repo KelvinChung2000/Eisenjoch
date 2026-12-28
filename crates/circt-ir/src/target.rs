@@ -3,8 +3,6 @@ use std::iter::Sum;
 use std::num::NonZeroU64;
 use std::ops::{Add, Div, Mul};
 
-use serde::Deserialize;
-
 /// LUT positions of slices. A carry chain needs one site per bit, even where the
 /// LUT function already exists elsewhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,7 +90,7 @@ impl Mul<u64> for Blocks {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Picoseconds(pub u64);
 
 macro_rules! quantity {
@@ -625,8 +623,7 @@ pub enum Choice {
 
 /// The LUTs that one output can use, by the number of inputs. The largest of them
 /// can stand for several physical LUTs that a later step joins.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "Vec<LutCost>")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LutLibrary {
     costs: Vec<LutCost>,
 }
@@ -635,13 +632,13 @@ pub struct LutLibrary {
 pub enum LutLibraryError {
     #[error("A technology has LUTs of {0} sizes. Give the costs for 1 input, 2 inputs and so on, up to between 2 and {max} inputs.", max = LutLibrary::MAX_INPUTS)]
     Sizes(usize),
-    #[error("The LUT with {0} inputs has no area. Give it at least 1.")]
+    #[error("The LUT with {0} inputs has no area. Give its cell an `area` of at least 1 in the cell file.")]
     NoArea(usize),
     #[error("The LUT with {inputs} inputs has {delays} delays. Give one for each input.")]
     Delays { inputs: usize, delays: usize },
-    #[error("An input of the LUT with {0} inputs is slower than the input before it. Give the slowest input first.")]
+    #[error("An input of the LUT with {0} inputs is slower than the input before it. Connect the slowest pin of the cell to `A[0]` in the map file, and the fastest one to the highest bit.")]
     SlowInput(usize),
-    #[error("The LUT with {0} inputs is smaller or faster than the one with an input less. Give it at least the same area and delays.")]
+    #[error("The LUT with {0} inputs is smaller or faster than the one with an input less. Give it at least the same `area` in the cell file, and at least the same delays in the SDF file.")]
     NotMonotonic(usize),
 }
 
@@ -677,8 +674,7 @@ impl TryFrom<Vec<LutCost>> for LutLibrary {
 }
 
 /// What a LUT of one size costs.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LutCost {
     pub area: u32,
     /// The delay from each input, the slowest first, with the net in front of it.

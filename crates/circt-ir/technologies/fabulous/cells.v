@@ -21,10 +21,10 @@
 // Black boxes with the ports and parameters of primitives/prims.v in FABulous, for
 // the cells that the map files use.
 
-(* blackbox *) module LUT1 #(parameter [1:0] INIT = 0) (output O, input I0); endmodule
-(* blackbox *) module LUT2 #(parameter [3:0] INIT = 0) (output O, input I0, I1); endmodule
-(* blackbox *) module LUT3 #(parameter [7:0] INIT = 0) (output O, input I0, I1, I2); endmodule
-(* blackbox *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
+(* blackbox, area = 1 *) module LUT1 #(parameter [1:0] INIT = 0) (output O, input I0); endmodule
+(* blackbox, area = 1 *) module LUT2 #(parameter [3:0] INIT = 0) (output O, input I0, I1); endmodule
+(* blackbox, area = 1 *) module LUT3 #(parameter [7:0] INIT = 0) (output O, input I0, I1, I2); endmodule
+(* blackbox, area = 1, bel = "FABULOUS_LC", net_delay = 3000 *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
 (* blackbox *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
 (* blackbox *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
 (* blackbox, area = 1, bel = "FABULOUS_LC" *) module LUT4_HA #(parameter [15:0] INIT = 0, parameter I0MUX = 1'b1) (output O, (* chain_out = "Co" *) output Co, input I0, I1, I2, I3, (* chain_in = "Ci", dedicated *) input Ci); endmodule

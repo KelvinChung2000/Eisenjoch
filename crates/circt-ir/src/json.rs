@@ -85,7 +85,7 @@ impl fmt::Display for Remedy {
     }
 }
 
-const LUTS: Remedy = Remedy::Pass("techmap{map=luts}");
+const LUTS: Remedy = Remedy::Pass("techmap{map=cells}");
 const MEMORIES: Remedy = Remedy::Pass("map-memories,map-memories-to-registers");
 
 /// How to map a cell of the internal library of Yosys, or `None` for any other cell.

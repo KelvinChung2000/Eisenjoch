@@ -64,7 +64,22 @@ pub fn technology_in(directory: &str) -> Arc<Technology> {
     Arc::new(Technology::load(&directory).unwrap())
 }
 
-/// The files of a technology with one cell.
+/// A black box for the LUTs of `lut_entry`.
+pub const LUT4: &str = "(* blackbox, area = 1, bel = \"LUT4\", net_delay = 0 *) \
+    module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule";
+
+/// The LUTs of a manifest in another directory.
+pub fn lut_entry() -> String {
+    let root = env!("CARGO_MANIFEST_DIR");
+    format!(
+        "[cells.lut]
+         function = \"{root}/technologies/common/lut.v\"
+         map = \"{root}/tests/technologies/one-of-each/lut_map.v\"
+         shapes = [{{ WIDTH = 1 }}, {{ WIDTH = 2 }}, {{ WIDTH = 3 }}, {{ WIDTH = 4 }}]"
+    )
+}
+
+/// The files of a technology with one cell and the LUTs of `lut_entry`.
 #[derive(Clone, Copy)]
 pub struct CellFiles<'t> {
     pub manifest: &'t str,
@@ -78,9 +93,15 @@ pub fn error_of_cell(files: CellFiles<'_>, source: &str, pass: &str) -> String {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     fs::create_dir(path.join("cells")).unwrap();
+    let delays = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/technologies/ice40/timing.sdf"
+    );
+    let manifest = format!("timing = \"{delays}\"\n{}\n{}", files.manifest, lut_entry());
+    let black_boxes = format!("{}\n{LUT4}", files.black_boxes);
     let files = [
-        ("technology.toml", files.manifest),
-        ("cells.v", files.black_boxes),
+        ("technology.toml", manifest.as_str()),
+        ("cells.v", &black_boxes),
         ("cells/cell.v", files.function),
         ("cells/cell_map.v", files.map),
     ];

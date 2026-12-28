@@ -6,7 +6,6 @@ use sdf::{
     Cond, DelayCond, DelayMode, Delval, Entry, Iopath, LimitCheck, LimitCheckKind, Number,
     ParseOptions, Timescale, Values,
 };
-use serde::Deserialize;
 
 use super::attributes::DEDICATED;
 use super::condition::{Comparison, Condition, Value};
@@ -15,14 +14,6 @@ use super::{MapFile, ModuleHeader, TechnologyError};
 use crate::target::Picoseconds;
 
 const FEMTOSECONDS_IN_A_PICOSECOND: u64 = 1000;
-
-/// The nets between the cells, which the SDF file leaves out.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Routing {
-    /// The delay of the net in front of a pin.
-    net: Picoseconds,
-}
 
 /// What is wrong with the delays of a cell.
 #[derive(Debug, thiserror::Error)]
@@ -55,10 +46,11 @@ pub enum DelayFault {
     Unsupported(String),
 }
 
-/// Reads the delays of the cells from an SDF file and adds the nets to the paths.
+/// Reads the delays of the cells from an SDF file, and adds the delay of a `net` to the
+/// paths from the inputs that general wires reach.
 pub(super) fn read(
     path: PathBuf,
-    routing: &Routing,
+    net: Picoseconds,
     cells: &MapFile,
 ) -> Result<BTreeMap<String, CellTiming>, TechnologyError> {
     let text = std::fs::read_to_string(&path).map_err(|source| TechnologyError::Read {
@@ -80,7 +72,7 @@ pub(super) fn read(
             let reader = Reader {
                 cell,
                 timescale,
-                routing,
+                net,
             };
             reader.delays(instances)
         });
@@ -98,7 +90,8 @@ pub(super) fn read(
 struct Reader<'c> {
     cell: &'c ModuleHeader,
     timescale: Timescale,
-    routing: &'c Routing,
+    /// The delay of a net of general wires.
+    net: Picoseconds,
 }
 
 impl Reader<'_> {
@@ -153,7 +146,7 @@ impl Reader<'_> {
                         let is_dedicated = port.is_some_and(|port| port.has(DEDICATED));
                         let net = match is_dedicated {
                             true => Picoseconds(0),
-                            false => self.routing.net,
+                            false => self.net,
                         };
                         let input = from;
                         (Span::Path { input, output }, delay + net)
@@ -266,10 +259,10 @@ mod tests {
         std::fs::write(&cells, CELL).unwrap();
         std::fs::write(&file, text).unwrap();
         let cells = MapFile::read(cells, BTreeMap::new(), Role::BlackBoxes).unwrap();
-        let routing = Routing {
-            net: Picoseconds(10),
-        };
-        read(file, &routing, &cells).unwrap().remove("ADD").unwrap()
+        read(file, Picoseconds(10), &cells)
+            .unwrap()
+            .remove("ADD")
+            .unwrap()
     }
 
     #[rstest]

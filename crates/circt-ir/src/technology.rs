@@ -4,6 +4,7 @@ mod condition;
 mod delay_file;
 mod device;
 pub(crate) mod elaboration;
+pub(crate) mod known_cell;
 mod link;
 mod map_file;
 pub(crate) mod template;
@@ -15,21 +16,23 @@ use std::path::{Path, PathBuf};
 use himbaechel_db::chipdb::ChipDb;
 use serde::Deserialize;
 
-pub(crate) use black_box::BlackBox;
+pub(crate) use black_box::{BlackBox, BlackBoxes};
 pub use delay_file::DelayFault;
 pub(crate) use device::{LutSites, NamedBels};
+pub(crate) use known_cell::KnownCell;
 pub(crate) use link::Link;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Pin};
 
-use crate::description::{Cells, DescriptionError, Entry};
-use crate::target::{Device, LutLibrary};
+use crate::description::{Cells, DescriptionError, Entry, Library};
+use crate::target::{Device, LutLibrary, Picoseconds};
 use crate::Error;
 use attributes::Role;
-use delay_file::Routing;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
+/// The entry of the LUTs in `[cells]`.
+const LUT: &str = "lut";
 
 #[derive(Debug, thiserror::Error)]
 pub enum TechnologyError {
@@ -64,8 +67,12 @@ pub enum TechnologyError {
         cell: String,
         fault: DelayFault,
     },
-    #[error("The manifest has only one of `timing` and `[routing]`. Give the SDF file in `timing` and the delay of a `net` in `[routing]`, or remove both.")]
-    TimingWithoutRouting,
+    #[error(
+        "The manifest describes no LUT. Add `[cells.lut]`, with a shape for each number of inputs."
+    )]
+    NoLut,
+    #[error("The cell file has `net_delay` on {0} cells. Give it to the largest LUT cell, and to no other.")]
+    NetDelays(usize),
     #[error("{}:{line}: {place} has the attribute `{attribute}`, which this file cannot give. {known}", path.display())]
     UnknownAttribute {
         path: PathBuf,
@@ -105,14 +112,8 @@ pub enum TechnologyError {
         module: String,
         name: String,
     },
-    #[error("The manifest does not say which BEL holds the LUTs. Add `[lut_sites]` to it.")]
-    NoLutSites,
     #[error("The device has no `{bel}` BEL to fill a LUT site. Pass a device of the technology.")]
     NoLutBel { bel: String },
-    #[error(
-        "The manifest puts no `{bel}` BEL into a LUT site. Set `bels_for_each_site` to at least 1."
-    )]
-    EmptySite { bel: String },
     #[error("No `{bel}` BEL of the device has the pin `{pin}`, which the chain of `{cell}` needs. Correct `chain_in` and `chain_out` in the cell file.")]
     NoChainPin {
         cell: String,
@@ -140,17 +141,14 @@ pub enum TechnologyError {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     black_boxes: PathBuf,
+    timing: PathBuf,
     #[serde(default)]
     cells: BTreeMap<String, Entry>,
-    luts: LutLibrary,
-    timing: Option<PathBuf>,
-    routing: Option<Routing>,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
     #[serde(default)]
     pads: Option<Pads>,
     clock_buffer: Option<Buffer>,
-    lut_sites: Option<LutSites>,
 }
 
 #[derive(Deserialize)]
@@ -179,8 +177,7 @@ pub(crate) struct Buffer {
 }
 
 /// The map files of one step, with their templates in the order of the module names.
-/// A technology without described cells has an empty map for them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TechnologyMap {
     pub(crate) files: Vec<MapFile>,
     pub(crate) templates: Vec<Template>,
@@ -228,6 +225,9 @@ impl Technology {
                 path,
                 source: Box::new(source),
             })?;
+        if !manifest.cells.contains_key(LUT) {
+            return Err(TechnologyError::NoLut);
+        }
         let black_boxes = directory.join(manifest.black_boxes);
         let black_boxes = MapFile::read(black_boxes, BTreeMap::new(), Role::BlackBoxes)?;
         for buffer in (manifest.pads.iter())
@@ -236,13 +236,9 @@ impl Technology {
         {
             buffer.check(&black_boxes)?;
         }
-        let timing = match (manifest.timing, manifest.routing) {
-            (Some(file), Some(routing)) => {
-                delay_file::read(directory.join(file), &routing, &black_boxes)?
-            }
-            (None, None) => BTreeMap::new(),
-            (Some(_), None) | (None, Some(_)) => return Err(TechnologyError::TimingWithoutRouting),
-        };
+        let facts = BlackBox::all(&black_boxes)?;
+        let net = net_delay(&facts)?;
+        let timing = delay_file::read(directory.join(manifest.timing), net, &black_boxes)?;
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
             let files = files
@@ -251,8 +247,17 @@ impl Technology {
             Ok((name, TechnologyMap::new(files)?))
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
-        let (cells, map, bels) =
-            Cells::find(directory, manifest.cells, manifest.lut_sites, &black_boxes)?;
+        let real = BlackBoxes {
+            file: &black_boxes,
+            facts: &facts,
+            timing: &timing,
+        };
+        let Library {
+            cells,
+            map,
+            bels,
+            luts,
+        } = Cells::find(directory, manifest.cells, real)?;
         maps.insert("cells".into(), map);
         Ok(Self {
             cells,
@@ -261,7 +266,7 @@ impl Technology {
             clock_buffer: manifest.clock_buffer,
             bels,
             timing,
-            luts: manifest.luts,
+            luts,
             black_boxes,
         })
     }
@@ -299,6 +304,15 @@ impl Technology {
         let cell = cells.find(|header| header.name == cell);
         let port = cell.and_then(|cell| cell.port(port));
         port.is_some_and(|port| port.has(attribute))
+    }
+}
+
+/// The delay of a net of general wires, which one cell gives.
+fn net_delay(cells: &BTreeMap<String, BlackBox>) -> Result<Picoseconds, TechnologyError> {
+    let delays = cells.values().filter_map(|cell| cell.net_delay);
+    match delays.collect::<Vec<_>>().as_slice() {
+        [delay] => Ok(*delay),
+        delays => Err(TechnologyError::NetDelays(delays.len())),
     }
 }
 

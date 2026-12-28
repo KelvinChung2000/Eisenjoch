@@ -1,8 +1,17 @@
 use std::collections::BTreeMap;
 
-use super::attributes::{AREA, BEL, BELS, CHAIN_IN, CHAIN_OUT, LUT_PIN};
+use super::attributes::{AREA, BEL, BELS, CHAIN_IN, CHAIN_OUT, LUT_PIN, NET_DELAY};
 use super::map_file::{Attribute, AttributeValue};
-use super::{MapFile, ModuleHeader, TechnologyError};
+use super::{CellTiming, MapFile, ModuleHeader, TechnologyError};
+use crate::target::Picoseconds;
+
+/// The declared cells of a technology, with all that its files say about them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlackBoxes<'t> {
+    pub(crate) file: &'t MapFile,
+    pub(crate) facts: &'t BTreeMap<String, BlackBox>,
+    pub(crate) timing: &'t BTreeMap<String, CellTiming>,
+}
 
 /// The physical facts of a real cell, from the attributes in the cell file.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +21,8 @@ pub(crate) struct BlackBox {
     pub(crate) place: Option<Place>,
     /// The pin of the LUT BELs that can hold the cell, if not all of them can.
     pub(crate) lut_pin: Option<String>,
+    /// The delay of a net of general wires, which only the largest LUT gives.
+    pub(crate) net_delay: Option<Picoseconds>,
 }
 
 /// The BELs that hold a cell.
@@ -53,10 +64,12 @@ impl BlackBox {
         }
         let bel = reader.text(BEL, "the type of a BEL in quotation marks")?;
         let count = reader.number(BELS, "a number of BELs, 1 or more", |count| *count > 0)?;
+        let net_delay = reader.number(NET_DELAY, "a delay in whole ps, 0 or more", |_| true)?;
         let chain_inputs = reader.pins(header, CHAIN_IN)?;
         let chain_outputs = reader.pins(header, CHAIN_OUT)?;
         let needs_bel = [
             (BELS, count.is_some()),
+            (NET_DELAY, net_delay.is_some()),
             (CHAIN_IN, !chain_inputs.is_empty()),
             (CHAIN_OUT, !chain_outputs.is_empty()),
         ];
@@ -75,6 +88,7 @@ impl BlackBox {
             area,
             place,
             lut_pin,
+            net_delay: net_delay.map(Picoseconds),
         })
     }
 }

@@ -97,7 +97,7 @@ fn copy_without(name: &str, missing: &str) -> TempDir {
 fn a_device_without_the_adder_is_an_error() {
     let bels = [Bels::new("LOGIC_CELL", 128), Bels::new("MULTIPLIER", 10)];
     let directory = copy_with(COMPLETE, |file, text| match file {
-        "cells.v" => text.replace("bel = \"LOGIC_CELL\"", "bel = \"CARRY\""),
+        "cells.v" => text.replacen("bel = \"LOGIC_CELL\"", "bel = \"CARRY\"", 1),
         _ => text,
     });
     let technology = Arc::new(Technology::load(directory.path()).unwrap());

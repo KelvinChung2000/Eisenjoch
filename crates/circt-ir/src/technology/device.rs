@@ -1,24 +1,31 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use himbaechel_db::chipdb::{BelDataPod, BelId, ChipDb};
-use serde::Deserialize;
 
 use super::TechnologyError;
 use crate::target::{BlockKind, Blocks, Capacity, Sites};
 
 /// The BELs that hold the LUTs of a device.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LutSites {
-    bel: String,
-    /// The number of BELs in one site. The parts of a fracturable LUT share a site.
-    bels_for_each_site: u64,
+    pub(crate) bel: String,
+    /// The number of BELs that the largest LUT takes. The parts of a fracturable LUT share
+    /// a site.
+    pub(crate) bels: u64,
+    /// The LUT sites that it takes.
+    pub(crate) area: u64,
+}
+
+impl LutSites {
+    fn among(&self, bels: u64) -> Sites {
+        Sites(bels / self.bels * self.area)
+    }
 }
 
 /// The BELs that a pass counts on a device.
 #[derive(Debug)]
 pub(crate) struct NamedBels {
-    lut_sites: Option<LutSites>,
+    lut_sites: LutSites,
     /// The BEL of each kind of block.
     blocks: Vec<String>,
     /// The pin that only the LUT BELs with a memory have.
@@ -27,19 +34,13 @@ pub(crate) struct NamedBels {
 
 impl NamedBels {
     pub(crate) fn new(
-        lut_sites: Option<LutSites>,
-        blocks: BTreeSet<String>,
+        lut_sites: LutSites,
+        mut blocks: BTreeSet<String>,
         memory_pins: BTreeSet<String>,
     ) -> Result<Self, TechnologyError> {
+        blocks.remove(&lut_sites.bel);
         if blocks.len() > Blocks::MAX_KINDS {
             return Err(TechnologyError::BlockKinds(blocks.len()));
-        }
-        if let Some(LutSites {
-            bel,
-            bels_for_each_site: 0,
-        }) = &lut_sites
-        {
-            return Err(TechnologyError::EmptySite { bel: bel.clone() });
         }
         if memory_pins.len() > 1 {
             let pins = memory_pins.into_iter().collect::<Vec<_>>().join("`, `");
@@ -54,13 +55,13 @@ impl NamedBels {
 
     /// The LUT sites and the blocks of a device.
     pub(super) fn capacity(&self, database: &ChipDb) -> Result<Capacity, TechnologyError> {
-        let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
+        let sites = &self.lut_sites;
         let kinds = self.blocks.iter().enumerate();
         let blocks = kinds.fold(Blocks::NONE, |blocks, (kind, bel)| {
             blocks + Blocks::of(BlockKind(kind), count(database, bel, |_| true))
         });
         let luts = count(database, &sites.bel, |_| true);
-        let capacity = Capacity::new(Sites(luts / sites.bels_for_each_site), blocks);
+        let capacity = Capacity::new(sites.among(luts), blocks);
         capacity.ok_or_else(|| TechnologyError::NoLutBel {
             bel: sites.bel.clone(),
         })
@@ -68,7 +69,7 @@ impl NamedBels {
 
     /// The LUT sites whose BELs have the pin that the cells name.
     pub(super) fn memory_sites(&self, database: &ChipDb) -> Result<Sites, TechnologyError> {
-        let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
+        let sites = &self.lut_sites;
         let Some(pin) = &self.memory_pin else {
             return Ok(Sites(0));
         };
@@ -76,12 +77,12 @@ impl NamedBels {
             let mut pins = bel.pins.get().iter();
             pins.any(|candidate| database.constid_str(candidate.name()) == Some(pin))
         };
-        match count(database, &sites.bel, has_pin) / sites.bels_for_each_site {
-            0 => Err(TechnologyError::NoMemoryPin {
+        match sites.among(count(database, &sites.bel, has_pin)) {
+            Sites(0) => Err(TechnologyError::NoMemoryPin {
                 bel: sites.bel.clone(),
                 pin: pin.clone(),
             }),
-            fitting => Ok(Sites(fitting)),
+            fitting => Ok(fitting),
         }
     }
 
@@ -92,8 +93,12 @@ impl NamedBels {
         kinds.filter(move |(kind, _)| blocks.count(*kind) > 0)
     }
 
-    /// Blocks with the BEL of a cell that multiplies or has a memory.
+    /// Blocks with the BEL of a cell that multiplies or has a memory. The BEL of the LUTs is
+    /// no block.
     pub(crate) fn blocks(&self, bel: &str, count: u64) -> Blocks {
+        if bel == self.lut_sites.bel {
+            return Blocks::NONE;
+        }
         let kind = self.blocks.iter().position(|block| block == bel);
         let kind = kind.expect("the technology lists the BEL of each block");
         Blocks::of(BlockKind(kind), count)

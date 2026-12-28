@@ -31,7 +31,7 @@ pub(crate) trait Pass: Clone + Send + Sync {
 
     const NAME: &'static str;
     const SUMMARY: &'static str;
-    /// The option that the pass needs, as in `techmap{map=luts}`.
+    /// The option that the pass needs, as in `techmap{map=cells}`.
     const OPTION: Option<&'static str> = None;
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError>;
@@ -213,7 +213,7 @@ fn append<P: Pass>(
     Ok(())
 }
 
-/// Reads options such as `map=luts`, where `declared` is the only one allowed.
+/// Reads options such as `map=cells`, where `declared` is the only one allowed.
 fn option_value<'p>(
     declared: Option<&'static str>,
     options: &'p str,

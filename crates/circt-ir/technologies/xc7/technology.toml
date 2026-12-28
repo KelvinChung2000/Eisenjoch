@@ -1,21 +1,11 @@
 black_boxes = "cells.v"
 timing = "timing.sdf"
-luts = [
-  { area = 1, delays = [427] },
-  { area = 1, delays = [538, 427] },
-  { area = 1, delays = [707, 538, 427] },
-  { area = 1, delays = [772, 707, 538, 427] },
-  { area = 1, delays = [931, 772, 707, 538, 427] },
-  { area = 1, delays = [942, 931, 772, 707, 538, 427] },
-]
 
-[lut_sites]
-bel = "SLICE_LUTX"
-bels_for_each_site = 2
-
-[maps.luts]
-files = ["lut_map.v"]
+[cells.lut]
+function = "../common/lut.v"
+map = "lut_map.v"
 defines = { LUT_WIDTH = "6" }
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }, { WIDTH = 5 }, { WIDTH = 6 }]
 
 [cells.lut_ram_single]
 function = "cells/lut_ram_single.v"
@@ -105,6 +95,3 @@ output = "O"
 cell = "BUFG"
 input = "I"
 output = "O"
-
-[routing]
-net = 300

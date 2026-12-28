@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use super::memory::MemoryComplaint;
 use super::options::CellOption;
+use crate::target::{LutLibrary, LutLibraryError};
+use crate::technology::KnownCell;
 use crate::Error;
 
 /// Why a description of a cell cannot be used.
@@ -78,6 +80,28 @@ pub(crate) enum Complaint {
     HiddenShape { parameter: String },
     #[error("Parameter `{parameter}` sets the start of more than {width} bits. Split it into narrower parameters.")]
     WideStart { parameter: String, width: u32 },
+    #[error("A pass writes this cell with a fixed interface, and {file:?} declares another one. Declare it as `{known}`.")]
+    KnownInterface { file: PathBuf, known: KnownCell },
+    #[error("The manifest does not list one shape of the LUT for each number of inputs. List `WIDTH = 1`, `WIDTH = 2` and so on, up to between 2 and {max}.", max = LutLibrary::MAX_INPUTS)]
+    LutShapes,
+    #[error("{map:?} builds the LUT with {inputs} inputs with logic, with a `$lut` that is no smaller, or in a loop. Connect only cells of the cell file and smaller `$lut` between `A` and `Y`.")]
+    LutStructure { map: PathBuf, inputs: usize },
+    #[error("The LUT with {inputs} inputs has the area {area}, which is no whole number. Correct the `area` of its cells in the cell file.")]
+    LutArea { inputs: usize, area: f64 },
+    #[error("The LUT with {inputs} inputs has no path from `A[{input}]` to `Y`. Connect this bit in the map file, and give the pins of the cells an `IOPATH` in the SDF file.")]
+    LutWithoutPath { inputs: usize, input: usize },
+    #[error("The LUTs take the cell `{cell}`, which has no delays. Add it to the SDF file.")]
+    LutWithoutDelays { cell: String },
+    #[error("The LUTs take the cell `{cell}`, whose delays depend on the parameter `{parameter}`. Set this parameter in the map file.")]
+    LutWithoutParameter { cell: String, parameter: String },
+    #[error("The SDF file gives a delay to a bit of `{port}` that the cell `{cell}` does not have. Correct the bit.")]
+    LutWithoutBit { cell: String, port: String },
+    #[error("{map:?} builds no LUT from one cell of the cell file alone. Build at least one of them so, because that cell gives the BEL of the LUTs.")]
+    NoLutCell { map: PathBuf },
+    #[error("`{cell}` is the largest cell that is a LUT alone, and it has no `net_delay`. Move this attribute to it from the other cell.")]
+    NoNetDelay { cell: String },
+    #[error(transparent)]
+    Luts(#[from] LutLibraryError),
     #[error(transparent)]
     MemoryCell(#[from] MemoryComplaint),
 }

@@ -1,18 +1,10 @@
 black_boxes = "cells.v"
 timing = "timing.sdf"
-luts = [
-    { area = 1, delays = [200] },
-    { area = 1, delays = [300, 200] },
-    { area = 1, delays = [400, 300, 200] },
-    { area = 1, delays = [500, 400, 300, 200] },
-]
 
-[lut_sites]
-bel = "LUT4"
-bels_for_each_site = 1
-
-[maps.luts]
-files = ["lut_map.v"]
+[cells.lut]
+function = "../../../technologies/common/lut.v"
+map = "lut_map.v"
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
 
 [cells.adder]
 function = "../../../technologies/common/adder.v"
@@ -29,6 +21,3 @@ map = "cells/multiplier_map.v"
 [cells.block_ram]
 function = "cells/block_ram.v"
 map = "cells/block_ram_map.v"
-
-[routing]
-net = 0

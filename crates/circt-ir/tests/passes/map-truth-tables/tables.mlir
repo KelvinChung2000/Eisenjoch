@@ -1,4 +1,4 @@
-// RUN: opt --technology=technologies/xc7 --passes=map-truth-tables,techmap{map=luts} %s | FileCheck %s
+// RUN: opt --technology=technologies/xc7 --passes=map-truth-tables,techmap{map=cells} %s | FileCheck %s
 
 // The function is a and not b, so entry 2 is high, and `b` is the low index bit.
 // CHECK-LABEL: hw.module @asymmetric(in %a : i1, in %b : i1, out y : i1) {

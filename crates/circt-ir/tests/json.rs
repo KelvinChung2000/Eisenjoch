@@ -58,8 +58,7 @@ impl Netlist {
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn mapped_design_round_trips_through_parse_json() {
-    let pipeline = "legalize-registers,map-truth-tables,techmap{map=cells},\
-        techmap{map=luts},canonicalize";
+    let pipeline = "legalize-registers,map-truth-tables,techmap{map=cells},canonicalize";
     let json = netlist("technologies/xc7", pipeline, DESIGN).unwrap();
     let pool = IdStringPool::new();
     let design = parse_json(&json, &pool).unwrap();
@@ -272,7 +271,7 @@ fn cell_with_the_name_of_a_port_bit_gets_a_free_name(
     "map-truth-tables",
     "%r = comb.truth_table %d, %e -> [false, true, true, false]",
     "$lut",
-    "`techmap{map=luts}`"
+    "`techmap{map=cells}`"
 )]
 #[case::logic(
     "canonicalize",

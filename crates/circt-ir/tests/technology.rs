@@ -1,10 +1,13 @@
+mod common;
+
 use std::fs;
 use std::path::Path;
 
 use circt_ir::{Technology, TechnologyError};
+use common::{lut_entry, LUT4};
 use rstest::rstest;
 
-const LUTS: &str = "[{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]";
+const FILES: &str = "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"";
 
 const BLACK_BOXES: &str = "(* blackbox *) module BUF #(parameter DEPTH = 0, MODE = \"FAST\") (output O, input I); endmodule";
 const NO_DELAYS: &str = "(DELAYFILE (TIMESCALE 1ps))";
@@ -62,22 +65,51 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "\n`ifdef A",
     "map.v:2: An `ifdef has no"
 )]
-#[case::timing_without_routing(
-    "timing = \"timing.sdf\"",
-    "",
-    "only one of `timing` and `[routing]`"
-)]
-#[case::routing_without_timing("routing.net = 1", "", "only one of `timing` and `[routing]`")]
-#[case::missing_net("timing = \"timing.sdf\"\nrouting = {}", "", "missing field `net`")]
-#[case::missing_delays("timing = \"other.sdf\"\nrouting.net = 1", "", "cannot read")]
 #[case::devices("devices.a = { LC = 1 }", "", "unknown field `devices`")]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
-    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{entry}");
-    let error = load(&manifest, BLACK_BOXES, map, NO_DELAYS)
+    let manifest = format!("{FILES}\n{entry}\n{}", lut_entry());
+    let black_boxes = format!("{BLACK_BOXES}\n{LUT4}");
+    let error = load(&manifest, &black_boxes, map, NO_DELAYS)
         .unwrap_err()
         .to_string();
     assert!(error.contains(expected), "{error}");
+}
+
+#[rstest]
+#[case::no_delays("black_boxes = \"cells.v\"", "missing field `timing`")]
+#[case::missing_delays("black_boxes = \"cells.v\"\ntiming = \"other.sdf\"", "cannot read")]
+fn a_technology_has_delays(#[case] files: &str, #[case] expected: &str) {
+    let manifest = format!("{files}\n{}", lut_entry());
+    let error = load(&manifest, LUT4, "", NO_DELAYS)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+fn a_technology_without_luts_is_an_error() {
+    let error = load(FILES, LUT4, "", NO_DELAYS).unwrap_err().to_string();
+    assert!(error.contains("Add `[cells.lut]`"), "{error}");
+}
+
+#[rstest]
+#[case::none("", 0)]
+#[case::two(
+    "(* blackbox, bel = \"B\", net_delay = 1 *) module BUF (input I); endmodule",
+    2
+)]
+fn one_cell_has_the_net_delay(#[case] black_box: &str, #[case] count: usize) {
+    let black_boxes = match count {
+        0 => BLACK_BOXES.to_owned(),
+        _ => format!("{LUT4}\n{black_box}"),
+    };
+    let manifest = format!("{FILES}\n{}", lut_entry());
+    let error = load(&manifest, &black_boxes, "", NO_DELAYS)
+        .unwrap_err()
+        .to_string();
+    let expected = format!("`net_delay` on {count} cells");
+    assert!(error.contains(&expected), "{error}");
 }
 
 #[rstest]
@@ -124,6 +156,16 @@ fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[cas
     "Give it no value, because it only marks the port"
 )]
 #[case::bels_alone("blackbox, bels = 2", "", "has the attribute `bels` and no `bel`")]
+#[case::net_delay(
+    "blackbox, bel = \"B\", net_delay = 1.5",
+    "",
+    "Give it a delay in whole ps, 0 or more"
+)]
+#[case::net_delay_alone(
+    "blackbox, net_delay = 1",
+    "",
+    "has the attribute `net_delay` and no `bel`"
+)]
 #[case::chain_alone(
     "blackbox",
     "chain_in = \"I\"",
@@ -144,7 +186,7 @@ fn a_faulty_attribute_of_a_cell_is_an_error(
         attribute => format!("(* {attribute} *)"),
     };
     let cells = format!("(* {of_cell} *) module BUF (output O, {of_input} input I); endmodule");
-    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}");
+    let manifest = format!("{FILES}\n{}", lut_entry());
     let error = load(&manifest, &cells, "", NO_DELAYS)
         .unwrap_err()
         .to_string();
@@ -225,45 +267,12 @@ fn a_faulty_delay_file_is_an_error(#[case] delays: &str, #[case] expected: &str)
 }
 
 fn assert_faulty_delays(delays: &str, expected: &[&str]) {
-    let manifest = format!(
-        "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"\nluts = {LUTS}\nrouting.net = 1"
-    );
-    let error = load(&manifest, BLACK_BOXES, "", delays)
+    let manifest = format!("{FILES}\n{}", lut_entry());
+    let black_boxes = format!("{BLACK_BOXES}\n{LUT4}");
+    let error = load(&manifest, &black_boxes, "", delays)
         .unwrap_err()
         .to_string();
     for expected in expected.iter().chain(&["timing.sdf"]) {
         assert!(error.contains(expected), "{error}");
     }
-}
-
-#[rstest]
-#[case::none(&[], "has LUTs of 0 sizes")]
-#[case::only_inverters(&[(1, 10)], "has LUTs of 1 sizes")]
-#[case::too_many_sizes(&[(1, 10); 9], "has LUTs of 9 sizes")]
-#[case::free(&[(0, 10); 4], "LUT with 1 inputs has no area")]
-#[case::larger_is_cheaper(&[(1, 10), (2, 10), (1, 10)], "LUT with 3 inputs is smaller or faster")]
-#[case::larger_is_faster(&[(1, 10), (1, 5)], "LUT with 2 inputs is smaller or faster")]
-fn a_lut_library_without_sense_is_an_error(#[case] costs: &[(u32, u32)], #[case] expected: &str) {
-    let entry = |(inputs, (area, delay)): (usize, &(u32, u32))| {
-        let delays = vec![delay; inputs];
-        format!("{{ area = {area}, delays = {delays:?} }}")
-    };
-    let luts: Vec<_> = (1..).zip(costs).map(entry).collect();
-    assert_faulty_luts(&luts.join(", "), expected);
-}
-
-#[rstest]
-#[case::too_few("[10]", "LUT with 2 inputs has 1 delays")]
-#[case::fast_input_first("[10, 20]", "input of the LUT with 2 inputs is slower")]
-fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected: &str) {
-    let luts = format!("{{ area = 1, delays = [10] }}, {{ area = 1, delays = {delays} }}");
-    assert_faulty_luts(&luts, expected);
-}
-
-fn assert_faulty_luts(luts: &str, expected: &str) {
-    let manifest = format!("black_boxes = \"cells.v\"\nluts = [{luts}]");
-    let error = load(&manifest, BLACK_BOXES, "", NO_DELAYS)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains(expected), "{error}");
 }

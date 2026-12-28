@@ -41,3 +41,4 @@
 (* blackbox, area = 1 *) module SB_DFFNESS (output Q, input C, E, S, D); endmodule
 (* blackbox, area = 32 *) module SB_RAM40_4K #(parameter WRITE_MODE = 0, READ_MODE = 0) (output [15:0] RDATA, input RCLK, RCLKE, RE, input [10:0] RADDR, input WCLK, WCLKE, WE, input [10:0] WADDR, input [15:0] MASK, WDATA); endmodule
 (* blackbox, area = 1024 *) module SB_SPRAM256KA (input [13:0] ADDRESS, input [15:0] DATAIN, input [3:0] MASKWREN, input WREN, CHIPSELECT, CLOCK, STANDBY, SLEEP, POWEROFF, output [15:0] DATAOUT); endmodule
+(* blackbox, area = 1, bel = "LOGIC_CELL", net_delay = 0 *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule

@@ -48,4 +48,18 @@
       (SETUP (COND HOLDS == 1 B) (posedge CK) (1700))
     )
   )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "LUT4")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (480))
+        (IOPATH I1 O (480))
+        (IOPATH I2 O (480))
+        (IOPATH I3 O (480))
+      )
+    )
+  )
 )

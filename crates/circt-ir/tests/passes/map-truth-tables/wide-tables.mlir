@@ -1,4 +1,4 @@
-// RUN: opt --technology=tests/technologies/wide-luts --passes=hw.module(convert-comb-to-synth),cover-luts,map-truth-tables,techmap{map=luts} %s | FileCheck %s
+// RUN: opt --technology=tests/technologies/wide-luts --passes=hw.module(convert-comb-to-synth),cover-luts,map-truth-tables,techmap{map=cells} %s | FileCheck %s
 
 // CHECK-LABEL: hw.module @product_bit(
 // CHECK-COUNT-2: @LUT6<

@@ -4,6 +4,7 @@ mod datapaths;
 mod elaboration;
 mod error;
 mod evaluation;
+mod lut;
 pub(crate) mod memory;
 pub(crate) mod operator;
 mod options;
@@ -28,10 +29,10 @@ pub(crate) use options::{CellOption, Domains, Relation};
 
 use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
-use crate::target::{Footprint, Missing, TargetCosts};
-use crate::technology::{BlackBox, Link, LutSites, MapFile, NamedBels, TechnologyMap};
+use crate::target::{Footprint, LutLibrary, Missing, TargetCosts};
+use crate::technology::{BlackBoxes, KnownCell, Link, MapFile, NamedBels, TechnologyMap};
 use crate::{threads, TechnologyError};
-use construction::Construction;
+use construction::{Construction, Elaborated};
 use memory::{Batch, MemoryCell};
 use operator::Operator;
 use source::{Files, Source};
@@ -102,11 +103,19 @@ pub(crate) struct Chain {
 
 /// The generic cells of a technology, which Verilog describes. A pass reads those that it
 /// needs.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Cells {
     sources: Vec<Source>,
     memories: Vec<Batch>,
     operators: OnceCell<Vec<Description>>,
+}
+
+/// What the entries in `[cells]` of a manifest give.
+pub(crate) struct Library {
+    pub(crate) cells: Cells,
+    pub(crate) map: TechnologyMap,
+    pub(crate) bels: NamedBels,
+    pub(crate) luts: LutLibrary,
 }
 
 /// A generic cell, with a datapath for each of its shapes.
@@ -150,10 +159,8 @@ impl Cells {
     pub(crate) fn find(
         directory: &Path,
         entries: BTreeMap<String, Entry>,
-        lut_sites: Option<LutSites>,
-        black_box_file: &MapFile,
-    ) -> Result<(Self, TechnologyMap, NamedBels), TechnologyError> {
-        let black_boxes = BlackBox::all(black_box_file)?;
+        real: BlackBoxes<'_>,
+    ) -> Result<Library, TechnologyError> {
         let mut cells: Vec<Files> = Vec::new();
         let mut maps: Vec<MapFile> = Vec::new();
         for (name, entry) in entries {
@@ -165,16 +172,33 @@ impl Cells {
             cells.push(files);
         }
         let map = TechnologyMap::new(maps)?;
-        let constructions = Construction::all(&cells, &map, black_box_file, &black_boxes)?;
+        let elaborated = Elaborated::all(&cells, &map, real.file)?;
+        let mut luts = None;
+        let mut described = Vec::new();
+        for (files, elaborated) in cells.into_iter().zip(elaborated) {
+            let error = |complaint| TechnologyError::Description(files.error(complaint));
+            files.check_interface(&elaborated).map_err(error)?;
+            if files.known == Some(KnownCell::Lut) {
+                luts = Some(lut::read(&files, &elaborated, real).map_err(error)?);
+                continue;
+            }
+            let construction = Construction::of(&files, &elaborated, real.facts);
+            let construction = construction.map_err(error)?;
+            if files.known.is_none() {
+                described.push((files, construction));
+            }
+        }
+        let (luts, sites) = luts.expect("the manifest describes the LUT");
 
-        let blocks = constructions.iter().filter(|cell| cell.takes_blocks());
+        let constructions = described.iter().map(|(_, construction)| construction);
+        let blocks = constructions.clone().filter(|cell| cell.takes_blocks());
         let blocks = blocks.flat_map(|cell| &cell.shapes);
         let blocks = blocks.flat_map(|shape| shape.bels.keys().cloned());
-        let shapes = constructions.iter().flat_map(|cell| &cell.shapes);
+        let shapes = constructions.flat_map(|cell| &cell.shapes);
         let lut_pins = shapes.flat_map(|shape| shape.lut_pins.iter().cloned());
-        let bels = NamedBels::new(lut_sites, blocks.collect(), lut_pins.collect())?;
+        let bels = NamedBels::new(sites, blocks.collect(), lut_pins.collect())?;
 
-        let sources = cells.into_iter().zip(constructions);
+        let sources = described.into_iter();
         let sources: Vec<_> = sources
             .map(|(files, construction)| Source::new(files, construction, &bels))
             .collect();
@@ -183,7 +207,12 @@ impl Cells {
             sources,
             operators: OnceCell::new(),
         };
-        Ok((cells, map, bels))
+        Ok(Library {
+            cells,
+            map,
+            bels,
+            luts,
+        })
     }
 
     /// The names of the cells with a chain, and the BEL pins that make it.

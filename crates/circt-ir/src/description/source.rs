@@ -1,17 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use super::construction::Construction;
-use super::{Complaint, DescriptionError, Entry};
+use super::construction::{Construction, Elaborated};
+use super::{Complaint, DescriptionError, Entry, ShapeEntry};
 use crate::cell::Cell;
-use crate::target::Footprint;
+use crate::target::{Footprint, LutLibrary};
 use crate::technology::attributes::{Role, CHAIN_IN, CHAIN_OUT};
-use crate::technology::{MapFile, ModuleHeader, NamedBels};
+use crate::technology::known_cell::{TABLE, WIDTH};
+use crate::technology::{KnownCell, MapFile, ModuleHeader, NamedBels};
 use crate::TechnologyError;
 
 /// The files of a cell, and what the manifest says about it.
 #[derive(Debug)]
 pub(super) struct Files {
     pub(super) name: String,
+    pub(super) known: Option<KnownCell>,
     pub(super) entry: Entry,
     pub(super) function: MapFile,
     pub(super) header: ModuleHeader,
@@ -74,6 +76,7 @@ impl Files {
             template: module(&map)?,
             function,
             map: map.path.clone(),
+            known: KnownCell::named(&name),
             name,
             entry,
         };
@@ -153,7 +156,69 @@ impl Files {
                 return Err(Complaint::UnevenShapes);
             }
         }
-        Ok(())
+        self.chain_ports()?;
+        self.known.map_or(Ok(()), |known| self.check_known(known))
+    }
+
+    /// Compares the names in the headers, and the shapes, with what the passes write.
+    fn check_known(&self, known: KnownCell) -> Result<(), Complaint> {
+        let has_interface = |header: &ModuleHeader| {
+            let parameters = header.parameters.iter();
+            let mut parameters = parameters.filter(|name| !header.specials.contains(*name));
+            let ports = [known.input(), known.output()];
+            header.ports.len() == ports.len()
+                && ports.iter().all(|port| header.port(port).is_some())
+                && parameters.clone().count() == known.parameters().len()
+                && parameters.all(|name| known.parameters().contains(&name.as_str()))
+        };
+        if !has_interface(&self.header) {
+            return Err(self.wrong_interface(&self.function.path, known));
+        }
+        if !has_interface(&self.template) {
+            return Err(self.wrong_interface(&self.map, known));
+        }
+        if known != KnownCell::Lut {
+            return Ok(());
+        }
+        let shapes = &self.entry.shapes;
+        let mut sized = (1..).zip(shapes);
+        let is_gapless =
+            sized.all(|(width, shape)| shape.0.len() == 1 && shape.0.get(WIDTH) == Some(&width));
+        match is_gapless && (2..=LutLibrary::MAX_INPUTS).contains(&shapes.len()) {
+            true => Ok(()),
+            false => Err(Complaint::LutShapes),
+        }
+    }
+
+    fn wrong_interface(&self, file: &Path, known: KnownCell) -> Complaint {
+        Complaint::KnownInterface {
+            file: file.to_owned(),
+            known,
+        }
+    }
+
+    /// Compares the ports of the elaborated modules with what the passes write.
+    pub(super) fn check_interface(&self, elaborated: &Elaborated) -> Result<(), Complaint> {
+        let Some(known) = self.known else {
+            return Ok(());
+        };
+        if !elaborated.function_fits(known) {
+            return Err(self.wrong_interface(&self.function.path, known));
+        }
+        match elaborated.map_fits(known) {
+            true => Ok(()),
+            false => Err(self.wrong_interface(&self.map, known)),
+        }
+    }
+
+    /// The parameters of a shape, and their values in Verilog. A LUT gets a table that fits
+    /// its width, as it does in a design.
+    pub(super) fn settings<'s>(&self, shape: &'s ShapeEntry) -> Vec<(&'s str, String)> {
+        let mut settings: Vec<_> = shape.settings().collect();
+        if self.known == Some(KnownCell::Lut) {
+            settings.push((TABLE, format!("{}'d0", 1 << shape.0[WIDTH])));
+        }
+        settings
     }
 
     pub(super) fn chain_ports(&self) -> Result<Option<ChainPorts<'_>>, Complaint> {

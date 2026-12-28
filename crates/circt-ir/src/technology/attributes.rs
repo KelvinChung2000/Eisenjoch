@@ -11,6 +11,8 @@ pub(super) const BEL: &str = "bel";
 pub(super) const BELS: &str = "bels";
 /// The pin of the LUT BELs that can hold the cell, if not all of them can.
 pub(super) const LUT_PIN: &str = "lut_pin";
+/// The delay in ps of a net of general wires, on the largest LUT cell.
+pub(super) const NET_DELAY: &str = "net_delay";
 /// A port that dedicated wires connect to a neighbour. On a black box, the value is the pin
 /// of the BEL.
 pub(crate) const CHAIN_IN: &str = "chain_in";
@@ -29,7 +31,7 @@ pub(crate) enum Role {
 impl Role {
     fn of_modules(self) -> &'static [&'static str] {
         match self {
-            Self::BlackBoxes => &[AREA, BEL, BELS, "blackbox", LUT_PIN],
+            Self::BlackBoxes => &[AREA, BEL, BELS, "blackbox", LUT_PIN, NET_DELAY],
             Self::Function => &[],
             Self::Map => &["techmap_celltype"],
         }

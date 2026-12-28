@@ -68,4 +68,18 @@
       (SETUP D (posedge C) (200))
     )
   )
+
+  // Numbers for the tests
+  (CELL
+    (CELLTYPE "LUT4")
+    (INSTANCE *)
+    (DELAY
+      (ABSOLUTE
+        (IOPATH I0 O (500))
+        (IOPATH I1 O (400))
+        (IOPATH I2 O (300))
+        (IOPATH I3 O (200))
+      )
+    )
+  )
 )
