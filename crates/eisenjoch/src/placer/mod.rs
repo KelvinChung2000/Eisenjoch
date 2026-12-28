@@ -63,6 +63,8 @@ pub enum PlacerError {
     #[error("trial routes: {0}")]
     TrialRoutes(#[from] crate::router::RouterError),
     #[error(transparent)]
+    ExitDelay(#[from] refine::ExitDelayError),
+    #[error(transparent)]
     Setting(#[from] crate::context::BoolSettingError),
     #[error(transparent)]
     Cancelled(#[from] crate::live::Cancelled),

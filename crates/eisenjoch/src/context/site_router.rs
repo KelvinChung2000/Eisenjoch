@@ -16,7 +16,7 @@ use crate::netlist::{CellId, NetId};
 type Wire = i32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum XilinxPipClass {
+pub(crate) enum XilinxPipClass {
     TileRouting,
     SiteEntry,
     SiteExit,
@@ -28,7 +28,7 @@ enum XilinxPipClass {
 }
 
 impl XilinxPipClass {
-    fn from_flags(flags: u32) -> Self {
+    pub(crate) fn from_flags(flags: u32) -> Self {
         match flags {
             0 => Self::TileRouting,
             1 => Self::SiteEntry,
@@ -129,6 +129,11 @@ struct TileSites {
     verdicts: Mutex<FxHashMap<SiteShape, bool>>,
 }
 
+/// The site of a site-internal pip.
+pub(crate) fn site_of_pip(pip: &PipDataPod) -> Option<SiteKey> {
+    SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PipRule {
     Always,
@@ -140,12 +145,10 @@ enum PipRule {
 impl PipRule {
     fn new(pip: &PipDataPod) -> Self {
         match XilinxPipClass::from_flags(pip.flags) {
-            XilinxPipClass::SiteInternal => {
-                match SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key) {
-                    Some(key) if key.variant > 0 => Self::InVariant(key),
-                    _ => Self::Always,
-                }
-            }
+            XilinxPipClass::SiteInternal => match site_of_pip(pip) {
+                Some(key) if key.variant > 0 => Self::InVariant(key),
+                _ => Self::Always,
+            },
             XilinxPipClass::Unroutable => Self::Never,
             XilinxPipClass::LutPermutation if !LutPermutationPip::decode(pip).is_identity() => {
                 Self::Permutes(pip.dst_wire)

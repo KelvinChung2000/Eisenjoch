@@ -11,6 +11,7 @@ use crate::netlist::{CellId, CellPin, NetId};
 use crate::sta::{NetSink, StaSession};
 
 use super::config::RefineCfg;
+use super::exit_delay::ArcDelays;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct BoundingBox {
@@ -90,7 +91,8 @@ enum Pin {
 }
 
 /// Per-net cost state, indexed densely like upstream's `NetInfo::udata`.
-pub(super) struct CostModel {
+pub(super) struct CostModel<'a> {
+    arc_delays: &'a ArcDelays,
     nets: Vec<NetId>,
     ignored: Vec<bool>,
     bounds: Vec<BoundingBox>,
@@ -119,8 +121,8 @@ pub(super) struct Staged {
     pub timing_delta: f64,
 }
 
-impl CostModel {
-    pub(super) fn build(ctx: &Context) -> Self {
+impl<'a> CostModel<'a> {
+    pub(super) fn build(ctx: &Context, arc_delays: &'a ArcDelays) -> Self {
         let nets: Vec<NetId> = ctx.design.iter_alive_nets().map(|(id, _)| id).collect();
         let mut pins_of_cell: FxHashMap<CellId, Vec<(usize, Pin)>> = FxHashMap::default();
         for (i, &net) in nets.iter().enumerate() {
@@ -144,6 +146,7 @@ impl CostModel {
 
         let n = nets.len();
         Self {
+            arc_delays,
             nets,
             ignored: vec![false; n],
             bounds: vec![BoundingBox::default(); n],
@@ -228,19 +231,19 @@ impl CostModel {
     }
 
     /// Predicted arc delay times its cached weight.
-    fn arc_cost(ctx: &Context, net: NetId, pin: CellPin, weight: f64) -> f64 {
+    fn arc_cost(&self, ctx: &Context, net: NetId, pin: CellPin, weight: f64) -> f64 {
         if weight == 0.0 {
             return 0.0;
         }
-        ctx.delay_ns(ctx.predict_arc_delay(net, pin)) * weight
+        ctx.delay_ns(self.arc_delays.predict(ctx, net, pin)) * weight
     }
 
-    fn arc_costs(ctx: &Context, net: NetId, weights: &[f64]) -> Vec<f64> {
+    fn arc_costs(&self, ctx: &Context, net: NetId, weights: &[f64]) -> Vec<f64> {
         let users = ctx.design.net(net).users();
         weights
             .iter()
             .zip(users)
-            .map(|(&weight, &pin)| Self::arc_cost(ctx, net, pin, weight))
+            .map(|(&weight, &pin)| self.arc_cost(ctx, net, pin, weight))
             .collect()
     }
 
@@ -266,7 +269,7 @@ impl CostModel {
             }
             (self.bounds[i], self.edge_counts[i]) = Self::net_bounds(ctx, net);
             self.arc_weight[i] = Self::arc_weights(sta, ctx, net, cfg);
-            self.arc_cost[i] = Self::arc_costs(ctx, net, &self.arc_weight[i]);
+            self.arc_cost[i] = self.arc_costs(ctx, net, &self.arc_weight[i]);
             self.wirelen += self.bounds[i].hpwl(cfg);
             self.timing += self.arc_cost[i].iter().sum::<f64>();
         }
@@ -325,7 +328,7 @@ impl CostModel {
             let weights = &self.arc_weight[i];
             let driver_moved = group.iter().any(|&(_, pin, _)| pin == Pin::Driver);
             let update = if weights.is_empty() || driver_moved {
-                let arcs = Self::arc_costs(ctx, net, weights);
+                let arcs = self.arc_costs(ctx, net, weights);
                 staged.timing_delta +=
                     arcs.iter().sum::<f64>() - self.arc_cost[i].iter().sum::<f64>();
                 ArcUpdate::All(arcs)
@@ -338,7 +341,7 @@ impl CostModel {
                             unreachable!("driver groups recompute every arc")
                         };
                         let user = user as usize;
-                        (user, Self::arc_cost(ctx, net, users[user], weights[user]))
+                        (user, self.arc_cost(ctx, net, users[user], weights[user]))
                     })
                     .collect();
                 staged.timing_delta += arcs
@@ -351,6 +354,18 @@ impl CostModel {
             staged.touched.push((i, bb, counts, update));
         }
         staged
+    }
+
+    /// Sets every arc weight and rebuilds the timing total, in place of a timing session.
+    #[cfg(test)]
+    pub(super) fn weigh_arcs(&mut self, ctx: &Context, weight: impl Fn(NetId, usize) -> f64) {
+        for i in (0..self.nets.len()).filter(|&i| !self.ignored[i]) {
+            let net = self.nets[i];
+            let users = ctx.design.net(net).users().len();
+            self.arc_weight[i] = (0..users).map(|user| weight(net, user)).collect();
+            self.arc_cost[i] = self.arc_costs(ctx, net, &self.arc_weight[i]);
+        }
+        self.timing = self.arc_cost.iter().flatten().sum();
     }
 
     /// Zero means criticality came back flat and the timing term is inert.

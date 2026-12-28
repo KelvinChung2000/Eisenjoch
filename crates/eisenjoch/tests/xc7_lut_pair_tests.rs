@@ -8,6 +8,7 @@ use eisenjoch::netlist::{CellId, NetId, PortType, Property};
 use eisenjoch::packer;
 use eisenjoch::packer::helpers::{connect_port, disconnect_port};
 use eisenjoch::placer::lone_luts::{move_lone_luts, LoneLutStats};
+use eisenjoch::placer::refine::ExitDelays;
 use rstest::rstest;
 
 const LUT_INPUTS: [&str; 6] = ["A1", "A2", "A3", "A4", "A5", "A6"];
@@ -186,4 +187,53 @@ fn a_lut_leaves_the_five_position_only_when_it_is_alone(
         let ff_bel = ctx.design.cell(ff).bel.expect("the FF stays placed");
         assert_eq!(ctx.chipdb().bel_loc(ff_bel).z, final_z + 2);
     }
+}
+
+#[derive(Clone, Copy)]
+enum Sink {
+    OtherTile,
+    FfOfTheEighth,
+}
+
+#[rstest]
+#[case::six_lut_pays_one_notional_site_pip("CLBLL_L", 0, Sink::OtherTile, 20)]
+#[case::six_lut_to_its_ff("CLBLL_L", 0, Sink::FfOfTheEighth, 0)]
+#[case::five_lut_of_a_slicel("CLBLL_L", 1, Sink::OtherTile, 202)]
+#[case::five_lut_of_a_slicem("CLBLM_L", 0x31, Sink::OtherTile, 231)]
+#[case::five_lut_to_the_ff_of_its_eighth("CLBLL_L", 1, Sink::FfOfTheEighth, 0)]
+#[ignore = "needs chip_database/chipdb-xc7a200t.bin built with real site delays"]
+fn a_lut_pays_the_output_mux_only_outside_its_site(
+    #[case] tile_type: &str,
+    #[case] lut_z: i32,
+    #[case] sink: Sink,
+    #[case] expected_ps: i32,
+) {
+    let mut ctx = xc7a200t();
+    let input = ctx.id("in");
+    let input = ctx.design.add_net(input);
+    let lut = add_lut(&mut ctx, "lut", &[input]);
+    let ff = add_ff_on(&mut ctx, "lut_out");
+    let tiles: Vec<i32> = (0..ctx.chipdb().num_tiles())
+        .filter(|&tile| ctx.chipdb().tile_type_name(tile) == tile_type)
+        .collect();
+    let (ff_tile, ff_z) = match sink {
+        Sink::OtherTile => (tiles[1], 2),
+        Sink::FfOfTheEighth => (tiles[0], lut_z + 2),
+    };
+    for (cell, tile, z) in [(lut, tiles[0], lut_z), (ff, ff_tile, ff_z)] {
+        let (x, y) = ctx.chipdb().tile_xy(tile);
+        let bel = ctx.bel_by_location(Loc::new(x, y, z)).expect("slice BEL");
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Weak), "bind z {z}");
+    }
+    let net = ctx.id("lut_out");
+    let net = ctx.design.net_by_name(net).expect("the net exists");
+    let user = *ctx
+        .design
+        .net(net)
+        .users()
+        .iter()
+        .find(|user| user.cell == ff)
+        .expect("the FF reads the LUT");
+    let exits = ExitDelays::build(&ctx).expect("real site delays");
+    assert_eq!(exits.arc_delay(&ctx, net, user), expected_ps);
 }
