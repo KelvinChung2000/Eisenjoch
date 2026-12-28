@@ -11,10 +11,10 @@ sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
 [cells.delay]
-shapes = [
-  { area = 1, parameters = { DEPTH = 4 } },
-  { area = 1.5, parameters = { DEPTH = 8 } },
-]
+function = "cells/delay.v"
+map = "cells/delay_map.v"
+shapes = [{ DEPTH = 4 }, { DEPTH = 8 }]
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"

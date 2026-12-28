@@ -31,45 +31,45 @@
 (* blackbox *) module MUXF7 (output O, input I0, I1, S); endmodule
 (* blackbox *) module MUXF8 (output O, input I0, I1, S); endmodule
 (* blackbox *) module MUXF9 (output O, input I0, I1, S); endmodule
-(* blackbox *) module CARRY4 (output [3:0] CO, O, input CI, CYINIT, input [3:0] DI, S); endmodule
+(* blackbox, bel = "CARRY4" *) module CARRY4 ((* chain_out = "CO3" *) output [3:0] CO, output [3:0] O, (* chain_in = "CIN" *) input CI, input CYINIT, input [3:0] DI, S); endmodule
 
-(* blackbox *) module FDRE #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
-(* blackbox *) module FDRE_1 #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
-(* blackbox *) module FDSE #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, S); endmodule
-(* blackbox *) module FDSE_1 #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, S); endmodule
-(* blackbox *) module FDCE #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, CLR, D); endmodule
-(* blackbox *) module FDCE_1 #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, CLR, D); endmodule
-(* blackbox *) module FDPE #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, PRE); endmodule
-(* blackbox *) module FDPE_1 #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, PRE); endmodule
-(* blackbox *) module LDCE #(parameter [0:0] INIT = 0, IS_G_INVERTED = 0) (output Q, input CLR, D, G, GE); endmodule
-(* blackbox *) module LDPE #(parameter [0:0] INIT = 1, IS_G_INVERTED = 0) (output Q, input D, G, GE, PRE); endmodule
+(* blackbox, area = 0.5 *) module FDRE #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
+(* blackbox, area = 0.5 *) module FDRE_1 #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
+(* blackbox, area = 0.5 *) module FDSE #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, S); endmodule
+(* blackbox, area = 0.5 *) module FDSE_1 #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, S); endmodule
+(* blackbox, area = 0.5 *) module FDCE #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, CLR, D); endmodule
+(* blackbox, area = 0.5 *) module FDCE_1 #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, CLR, D); endmodule
+(* blackbox, area = 0.5 *) module FDPE #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, PRE); endmodule
+(* blackbox, area = 0.5 *) module FDPE_1 #(parameter [0:0] INIT = 1) (output Q, (* clkbuf_sink *) input C, input CE, D, PRE); endmodule
+(* blackbox, area = 0.5 *) module LDCE #(parameter [0:0] INIT = 0, IS_G_INVERTED = 0) (output Q, input CLR, D, G, GE); endmodule
+(* blackbox, area = 0.5 *) module LDPE #(parameter [0:0] INIT = 1, IS_G_INVERTED = 0) (output Q, input D, G, GE, PRE); endmodule
 
 (* blackbox *) module IBUF (output O, (* iopad_external_pin *) input I); endmodule
 (* blackbox *) module OBUF ((* iopad_external_pin *) output O, input I); endmodule
 (* blackbox *) module BUFG ((* clkbuf_driver *) output O, input I); endmodule
 
-(* blackbox *) module RAM32M #(parameter [63:0] INIT_A = 0, INIT_B = 0, INIT_C = 0, INIT_D = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output [1:0] DOA, DOB, DOC, DOD, input [4:0] ADDRA, ADDRB, ADDRC, ADDRD, input [1:0] DIA, DIB, DIC, DID, (* clkbuf_sink *) input WCLK, input WE); endmodule
-(* blackbox *) module RAM64M #(parameter [63:0] INIT_A = 0, INIT_B = 0, INIT_C = 0, INIT_D = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DOA, DOB, DOC, DOD, input [5:0] ADDRA, ADDRB, ADDRC, ADDRD, input DIA, DIB, DIC, DID, (* clkbuf_sink *) input WCLK, input WE); endmodule
-(* blackbox *) module RAM64X1S #(parameter [63:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input A0, A1, A2, A3, A4, A5, D, (* clkbuf_sink *) input WCLK, input WE); endmodule
-(* blackbox *) module RAM64X1D #(parameter [63:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DPO, SPO, input D, (* clkbuf_sink *) input WCLK, input WE, A0, A1, A2, A3, A4, A5, DPRA0, DPRA1, DPRA2, DPRA3, DPRA4, DPRA5); endmodule
-(* blackbox *) module RAM128X1S #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input A0, A1, A2, A3, A4, A5, A6, D, (* clkbuf_sink *) input WCLK, input WE); endmodule
-(* blackbox *) module RAM128X1D #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DPO, SPO, input D, (* clkbuf_sink *) input WCLK, input WE, input [6:0] A, DPRA); endmodule
-(* blackbox *) module RAM256X1S #(parameter [255:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input [7:0] A, input D, (* clkbuf_sink *) input WCLK, input WE); endmodule
-(* blackbox *) module SRL16E #(parameter [15:0] INIT = 0, parameter [0:0] IS_CLK_INVERTED = 0) (output Q, input A0, A1, A2, A3, CE, (* clkbuf_sink *) input CLK, input D); endmodule
-(* blackbox *) module SRLC32E #(parameter [31:0] INIT = 0, parameter [0:0] IS_CLK_INVERTED = 0) (output Q, Q31, input [4:0] A, input CE, (* clkbuf_sink *) input CLK, input D); endmodule
-(* blackbox *) module DSP48E1 #(parameter integer ACASCREG=1, ADREG=1, ALUMODEREG=1, AREG=1, parameter
+(* blackbox, area = 4, lut_pin = "WE" *) module RAM32M #(parameter [63:0] INIT_A = 0, INIT_B = 0, INIT_C = 0, INIT_D = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output [1:0] DOA, DOB, DOC, DOD, input [4:0] ADDRA, ADDRB, ADDRC, ADDRD, input [1:0] DIA, DIB, DIC, DID, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox, area = 4, lut_pin = "WE" *) module RAM64M #(parameter [63:0] INIT_A = 0, INIT_B = 0, INIT_C = 0, INIT_D = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DOA, DOB, DOC, DOD, input [5:0] ADDRA, ADDRB, ADDRC, ADDRD, input DIA, DIB, DIC, DID, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox, area = 1, lut_pin = "WE" *) module RAM64X1S #(parameter [63:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input A0, A1, A2, A3, A4, A5, D, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox, area = 2, lut_pin = "WE" *) module RAM64X1D #(parameter [63:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DPO, SPO, input D, (* clkbuf_sink *) input WCLK, input WE, A0, A1, A2, A3, A4, A5, DPRA0, DPRA1, DPRA2, DPRA3, DPRA4, DPRA5); endmodule
+(* blackbox, area = 2, lut_pin = "WE" *) module RAM128X1S #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input A0, A1, A2, A3, A4, A5, A6, D, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox, area = 4, lut_pin = "WE" *) module RAM128X1D #(parameter [127:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output DPO, SPO, input D, (* clkbuf_sink *) input WCLK, input WE, input [6:0] A, DPRA); endmodule
+(* blackbox, area = 4, lut_pin = "WE" *) module RAM256X1S #(parameter [255:0] INIT = 0, parameter [0:0] IS_WCLK_INVERTED = 0) (output O, input [7:0] A, input D, (* clkbuf_sink *) input WCLK, input WE); endmodule
+(* blackbox, area = 1, lut_pin = "WE" *) module SRL16E #(parameter [15:0] INIT = 0, parameter [0:0] IS_CLK_INVERTED = 0) (output Q, input A0, A1, A2, A3, CE, (* clkbuf_sink *) input CLK, input D); endmodule
+(* blackbox, area = 1, lut_pin = "WE" *) module SRLC32E #(parameter [31:0] INIT = 0, parameter [0:0] IS_CLK_INVERTED = 0) (output Q, Q31, input [4:0] A, input CE, (* clkbuf_sink *) input CLK, input D); endmodule
+(* blackbox, bel = "DSP48E1_DSP48E1" *) module DSP48E1 #(parameter integer ACASCREG=1, ADREG=1, ALUMODEREG=1, AREG=1, parameter
   AUTORESET_PATDET="NO_RESET", A_INPUT="DIRECT", parameter integer BCASCREG=1, BREG=1, parameter B_INPUT="DIRECT", parameter
   integer CARRYINREG=1, CARRYINSELREG=1, CREG=1, DREG=1, INMODEREG=1, MREG=1, OPMODEREG=1, PREG=1, parameter SEL_MASK="MASK",
   SEL_PATTERN="PATTERN", USE_DPORT="FALSE", USE_MULT="MULTIPLY", USE_PATTERN_DETECT="NO_PATDET", USE_SIMD="ONE48", parameter
   [47:0] MASK=48'h3FFFFFFFFFFF, PATTERN=48'h000000000000, parameter [3:0] IS_ALUMODE_INVERTED=0, parameter [0:0]
   IS_CARRYIN_INVERTED=0, IS_CLK_INVERTED=0, parameter [4:0] IS_INMODE_INVERTED=0, parameter [6:0] IS_OPMODE_INVERTED=0) (output
   [29:0] ACOUT, output [17:0] BCOUT, output CARRYCASCOUT, output [3:0] CARRYOUT, output MULTSIGNOUT, OVERFLOW, output [47:0] P,
-  output PATTERNBDETECT, PATTERNDETECT, output [47:0] PCOUT, output UNDERFLOW, input [29:0] A, ACIN, input [3:0] ALUMODE, input
+  output PATTERNBDETECT, PATTERNDETECT, (* chain_out = "PCOUT0" *) output [47:0] PCOUT, output UNDERFLOW, input [29:0] A, ACIN, input [3:0] ALUMODE, input
   [17:0] B, BCIN, input [47:0] C, input CARRYCASCIN, CARRYIN, input [2:0] CARRYINSEL, input CEA1, CEA2, CEAD, CEALUMODE, CEB1,
   CEB2, CEC, CECARRYIN, CECTRL, CED, CEINMODE, CEM, CEP, (* clkbuf_sink *) input CLK, input [24:0] D, input [4:0] INMODE, input
-  MULTSIGNIN, input [6:0] OPMODE, input [47:0] PCIN, input RSTA, RSTALLCARRYIN, RSTALUMODE, RSTB, RSTC, RSTCTRL, RSTD, RSTINMODE,
+  MULTSIGNIN, input [6:0] OPMODE, (* chain_in = "PCIN0" *) input [47:0] PCIN, input RSTA, RSTALLCARRYIN, RSTALUMODE, RSTB, RSTC, RSTCTRL, RSTD, RSTINMODE,
   RSTM, RSTP); endmodule
-(* blackbox *) module RAMB18E1 #(parameter integer DOA_REG=0, DOB_REG=0, READ_WIDTH_A=0, READ_WIDTH_B=0, WRITE_WIDTH_A=0,
+(* blackbox, bel = "RAMB18E1_RAMB18E1" *) module RAMB18E1 #(parameter integer DOA_REG=0, DOB_REG=0, READ_WIDTH_A=0, READ_WIDTH_B=0, WRITE_WIDTH_A=0,
   WRITE_WIDTH_B=0, parameter [255:0] INITP_00=0, INITP_01=0, INITP_02=0, INITP_03=0, INITP_04=0, INITP_05=0, INITP_06=0,
   INITP_07=0, INIT_00=0, INIT_01=0, INIT_02=0, INIT_03=0, INIT_04=0, INIT_05=0, INIT_06=0, INIT_07=0, INIT_08=0, INIT_09=0,
   INIT_0A=0, INIT_0B=0, INIT_0C=0, INIT_0D=0, INIT_0E=0, INIT_0F=0, INIT_10=0, INIT_11=0, INIT_12=0, INIT_13=0, INIT_14=0,
@@ -85,7 +85,7 @@
   REGCEAREGCE, REGCEB, RSTRAMARSTRAM, RSTRAMB, RSTREGARSTREG, RSTREGB, input [13:0] ADDRARDADDR, ADDRBWRADDR, input [15:0] DIADI,
   DIBDI, input [1:0] DIPADIP, DIPBDIP, WEA, input [3:0] WEBWE, output [15:0] DOADO, DOBDO, output [1:0] DOPADOP, DOPBDOP);
   endmodule
-(* blackbox *) module RAMB36E1 #(parameter integer DOA_REG=0, DOB_REG=0, READ_WIDTH_A=0, READ_WIDTH_B=0, WRITE_WIDTH_A=0,
+(* blackbox, bel = "RAMB18E1_RAMB18E1", bels = 2 *) module RAMB36E1 #(parameter integer DOA_REG=0, DOB_REG=0, READ_WIDTH_A=0, READ_WIDTH_B=0, WRITE_WIDTH_A=0,
   WRITE_WIDTH_B=0, parameter EN_ECC_READ="FALSE", EN_ECC_WRITE="FALSE", INIT_FILE="NONE", RAM_EXTENSION_A="NONE",
   RAM_EXTENSION_B="NONE", RAM_MODE="TDP", RDADDR_COLLISION_HWCONFIG="DELAYED_WRITE", RSTREG_PRIORITY_A="RSTREG",
   RSTREG_PRIORITY_B="RSTREG", SIM_COLLISION_CHECK="ALL", SIM_DEVICE="VIRTEX6", WRITE_MODE_A="WRITE_FIRST",

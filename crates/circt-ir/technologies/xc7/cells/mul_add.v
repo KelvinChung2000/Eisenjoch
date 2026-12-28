@@ -13,10 +13,12 @@ module \$mul_add (
 	input CLK,
 	input signed [24:0] A, D,
 	input signed [17:0] B,
-	input signed [47:0] C, CASCADE_IN,
+	input signed [47:0] C,
+	(* chain_in *) input signed [47:0] CASCADE_IN,
 	input EN_A1, EN_A2, EN_B1, EN_B2, EN_C, EN_D, EN_AD, EN_M, EN_P,
 	input RST_A, RST_B, RST_C, RST_D, RST_M, RST_P,
-	output signed [47:0] Y, CASCADE_OUT
+	output signed [47:0] Y,
+	(* chain_out *) output signed [47:0] CASCADE_OUT
 );
 	wire signed [24:0] a1, a, d, pre_sum;
 	wire signed [17:0] b1, b;

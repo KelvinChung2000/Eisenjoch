@@ -18,17 +18,20 @@ comparison = { variables = 8, with_constant = 64 }
 files = ["cells_map.v"]
 
 [cells.register_file]
-shapes = [{ area = 0, bel = "RegFile_32x4" }]
+function = "cells/register_file.v"
+map = "cells/register_file_map.v"
 
 [cells.adder]
-shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "FABULOUS_LC", output = "Co", input = "Ci" } }
+function = "cells/adder.v"
+map = "cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
 
 [cells.mul_add]
-shapes = [{ area = 0, bel = "MULADD" }]
+function = "cells/mul_add.v"
+map = "cells/mul_add_map.v"
 minimum = { operand = 2, result = 9 }
 
 [timing]

@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use himbaechel_db::chipdb::{BelId, ChipDb, WireId};
-use serde::Deserialize;
 
 use super::TechnologyError;
 
@@ -12,8 +11,7 @@ const MOST_PIPS: usize = 8;
 const MOST_WIRES: usize = 256;
 
 /// The pins of neighbouring BELs that dedicated wires connect.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Link {
     pub(crate) bel: String,
     pub(crate) output: String,
@@ -22,7 +20,7 @@ pub(crate) struct Link {
 
 impl Link {
     /// The number of BELs in the longest chain of a device, which has some of them. `cell`
-    /// is the cell that names the link.
+    /// is the cell that has the link.
     pub(super) fn longest_chain(
         &self,
         cell: &str,

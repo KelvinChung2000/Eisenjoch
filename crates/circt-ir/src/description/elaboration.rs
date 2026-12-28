@@ -1,11 +1,13 @@
-use std::collections::{BTreeSet, HashMap};
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
-use super::source::Source;
+use super::source::Files;
 use super::{Complaint, DescriptionError};
 use crate::ffi::Api;
 use crate::target::TargetCosts;
+use crate::technology::elaboration::{module_with, place_of, Instantiation};
+use crate::technology::MapFile;
 use crate::view::HwModule;
 use crate::{Circt, Context, Error, VerilogSources};
 
@@ -13,7 +15,7 @@ const TOP: &str = "eisenjoch_descriptions";
 
 /// A copy of the module of a description, with values for its parameters.
 pub(super) struct Copy<'t> {
-    pub(super) source: &'t Source,
+    pub(super) files: &'t Files,
     pub(super) shape: usize,
     /// The value of each start parameter.
     pub(super) starts: Vec<String>,
@@ -28,20 +30,24 @@ pub(super) fn elaborate<T>(
     costs: &Arc<dyn TargetCosts>,
     read: impl FnOnce(&[HwModule<'_>]) -> Result<T, DescriptionError>,
 ) -> Result<T, DescriptionError> {
-    let sources = copies.iter().map(|copy| (&copy.source.file, copy.source));
-    let sources: HashMap<_, _> = sources.collect();
-    let files: BTreeSet<_> = sources.keys().copied().cloned().collect();
+    let functions = copies.iter().map(|copy| {
+        let function = &copy.files.function;
+        (function.path.as_path(), function)
+    });
+    let functions: BTreeMap<&Path, &MapFile> = functions.collect();
     let import = |error| {
-        let starts = sources.values().flat_map(|source| source.starts());
-        let first = files.first().expect("there is a copy");
+        let starts = copies.iter().flat_map(|copy| copy.files.starts());
+        let starts: BTreeSet<_> = starts.collect();
+        let mut paths = functions.keys();
+        let first = paths.next().expect("there is a copy");
         let directory = first.parent().expect("the file is in a directory");
         DescriptionError {
-            path: match files.len() {
-                1 => first.clone(),
-                _ => directory.to_owned(),
+            path: match paths.next() {
+                None => first.to_path_buf(),
+                Some(_) => directory.to_owned(),
             },
             complaint: Complaint::Import {
-                starts: starts.map(str::to_owned).collect(),
+                starts: starts.into_iter().map(str::to_owned).collect(),
                 error: Box::new(error),
             },
         }
@@ -53,50 +59,47 @@ pub(super) fn elaborate<T>(
         })
     };
     let directory = tempfile::tempdir().map_err(temporary)?;
-    let path = directory.path().join("copies.v");
-    std::fs::write(&path, top(copies)).map_err(temporary)?;
+    let texts = functions.values();
+    let texts = texts.map(|function| function.text_with_names(std::iter::empty()));
+    let texts = texts.chain([module_with(TOP, &instances(copies))]);
+    let mut files = Vec::new();
+    for (index, text) in texts.enumerate() {
+        let path = directory.path().join(format!("file_{index}.v"));
+        std::fs::write(&path, text).map_err(temporary)?;
+        files.push(path);
+    }
     let circt = Circt { api };
     let context = Context::new(&circt, Arc::clone(costs));
     let sources = VerilogSources {
-        files: files.iter().cloned().chain([path]).collect(),
+        files,
         top: TOP.to_owned(),
     };
     let mut design = context.import_verilog(&sources).map_err(import)?;
     if let Some(passes) = passes {
         design.run_passes(passes).map_err(import)?;
     }
-    let modules = design.hw_modules().filter_map(|module| {
-        let (_, index) = module.name().rsplit_once("copy_")?;
-        Some((index.parse().ok()?, module))
-    });
+    let modules = design.hw_modules();
+    let modules = modules.filter_map(|module| Some((place_of(module.name())?, module)));
     let modules: HashMap<usize, _> = modules.collect();
     let modules: Vec<_> = (0..copies.len()).map(|index| modules[&index]).collect();
     read(&modules)
 }
 
-/// A module with an instance for each copy.
-fn top(copies: &[Copy<'_>]) -> String {
-    let mut top = format!("module {TOP}();\n");
-    for (index, copy) in copies.iter().enumerate() {
-        let source = copy.source;
-        let shape = source.entry.shapes[copy.shape].parameters.iter();
-        let shape = shape.map(|(name, value)| format!(".\\{name} ({value})"));
-        let starts = source.starts().into_iter().zip(&copy.starts);
-        let starts = starts.map(|(name, value)| format!(".\\{name} ({value})"));
-        let settings: Vec<_> = shape.chain(starts).collect();
-        let settings = match settings.is_empty() {
-            true => String::new(),
-            false => format!("#({}) ", settings.join(", ")),
-        };
-        let ports = source.header.ports.iter();
-        let ports: Vec<_> = ports.map(|port| format!(".\\{} ()", port.name)).collect();
-        writeln!(
-            top,
-            "  (* keep_hierarchy *) \\{} {settings}copy_{index} ({});",
-            source.name,
-            ports.join(", ")
-        )
-        .expect("a String takes any text");
-    }
-    top + "endmodule\n"
+fn instances<'t>(copies: &'t [Copy<'_>]) -> Vec<Instantiation<'t>> {
+    let instances = copies.iter().map(|copy| {
+        let Files {
+            name,
+            entry,
+            header,
+            ..
+        } = copy.files;
+        let starts = copy.files.starts().into_iter();
+        let starts = starts.zip(copy.starts.iter().cloned());
+        Instantiation {
+            module: name,
+            ports: &header.ports,
+            parameters: entry.shapes[copy.shape].settings().chain(starts).collect(),
+        }
+    });
+    instances.collect()
 }

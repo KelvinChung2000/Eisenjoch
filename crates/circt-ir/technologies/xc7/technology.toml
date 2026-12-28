@@ -21,82 +21,79 @@ files = ["lut_map.v"]
 macros = { LUT_WIDTH = "6" }
 
 [cells.lut_ram_single]
+function = "cells/lut_ram_single.v"
+map = "cells/lut_ram_single_map.v"
 shapes = [
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 8 } },
-    { area = 1, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 1 } },
-    { area = 2, lut_pin = "WE", parameters = { ADDRESS = 7, WIDTH = 1 } },
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 8, WIDTH = 1 } },
+    { ADDRESS = 5, WIDTH = 8 },
+    { ADDRESS = 6, WIDTH = 1 },
+    { ADDRESS = 7, WIDTH = 1 },
+    { ADDRESS = 8, WIDTH = 1 },
 ]
 
 [cells.lut_ram_dual]
-shapes = [
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 4 } },
-    { area = 2, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 1 } },
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 7, WIDTH = 1 } },
-]
+function = "cells/lut_ram_dual.v"
+map = "cells/lut_ram_dual_map.v"
+shapes = [{ ADDRESS = 5, WIDTH = 4 }, { ADDRESS = 6, WIDTH = 1 }, { ADDRESS = 7, WIDTH = 1 }]
 
 [cells.lut_ram_quad]
-shapes = [
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 2 } },
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 1 } },
-]
+function = "cells/lut_ram_quad.v"
+map = "cells/lut_ram_quad_map.v"
+shapes = [{ ADDRESS = 5, WIDTH = 2 }, { ADDRESS = 6, WIDTH = 1 }]
 
 [cells.lut_ram_simple_dual]
-shapes = [
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 5, WIDTH = 6 } },
-    { area = 4, lut_pin = "WE", parameters = { ADDRESS = 6, WIDTH = 3 } },
-]
+function = "cells/lut_ram_simple_dual.v"
+map = "cells/lut_ram_simple_dual_map.v"
+shapes = [{ ADDRESS = 5, WIDTH = 6 }, { ADDRESS = 6, WIDTH = 3 }]
 
 [cells.block_ram]
+function = "cells/block_ram.v"
+map = "cells/block_ram_map.v"
 shapes = [
-    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 1 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 2 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 4 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 9 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 18 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 1 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 2 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 4 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 9 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 18 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 36 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 4, parameters = { SIZE = 16, WIDTH = 1 } },
+    { SIZE = 14, WIDTH = 1 },
+    { SIZE = 14, WIDTH = 2 },
+    { SIZE = 14, WIDTH = 4 },
+    { SIZE = 14, WIDTH = 9 },
+    { SIZE = 14, WIDTH = 18 },
+    { SIZE = 15, WIDTH = 1 },
+    { SIZE = 15, WIDTH = 2 },
+    { SIZE = 15, WIDTH = 4 },
+    { SIZE = 15, WIDTH = 9 },
+    { SIZE = 15, WIDTH = 18 },
+    { SIZE = 15, WIDTH = 36 },
+    { SIZE = 16, WIDTH = 1 },
 ]
 
 [cells.block_ram_simple_dual]
-shapes = [
-    { area = 0, bel = "RAMB18E1_RAMB18E1", parameters = { SIZE = 14, WIDTH = 36 } },
-    { area = 0, bel = "RAMB18E1_RAMB18E1", bels = 2, parameters = { SIZE = 15, WIDTH = 72 } },
-]
+function = "cells/block_ram_simple_dual.v"
+map = "cells/block_ram_simple_dual_map.v"
+shapes = [{ SIZE = 14, WIDTH = 36 }, { SIZE = 15, WIDTH = 72 }]
 
 [cells.adder]
-shapes = [
-  { area = 0, parameters = { WIDTH = 1 } },
-  { area = 0, parameters = { WIDTH = 2 } },
-  { area = 0, parameters = { WIDTH = 3 } },
-  { area = 0, parameters = { WIDTH = 4 } },
-]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "CARRY4", output = "CO3", input = "CIN" } }
+function = "cells/adder.v"
+map = "cells/adder_map.v"
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
 
 [cells.flip_flop]
-shapes = [{ area = 0.5 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
 
 [cells.latch]
-shapes = [{ area = 0.5 }]
+function = "cells/latch.v"
+map = "cells/latch_map.v"
 
 [cells.mul_add]
-shapes = [{ area = 0, bel = "DSP48E1_DSP48E1" }]
+function = "cells/mul_add.v"
+map = "cells/mul_add_map.v"
 minimum = { operand = 2, result = 9 }
-chain = { output = "CASCADE_OUT", input = "CASCADE_IN", link = { bel = "DSP48E1_DSP48E1", output = "PCOUT0", input = "PCIN0" } }
 
 [cells.shift_register]
-shapes = [
-  { area = 1, lut_pin = "WE", parameters = { DEPTH = 32 } },
-  { area = 2, lut_pin = "WE", parameters = { DEPTH = 64 } },
-]
+function = "cells/shift_register.v"
+map = "cells/shift_register_map.v"
+shapes = [{ DEPTH = 32 }, { DEPTH = 64 }]
 
 [cells.shift_register_16]
-shapes = [{ area = 1, lut_pin = "WE" }]
+function = "cells/shift_register_16.v"
+map = "cells/shift_register_16_map.v"
 
 [pads.input]
 cell = "IBUF"

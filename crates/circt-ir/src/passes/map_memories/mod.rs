@@ -61,13 +61,10 @@ impl Pass for MapMemories {
             return Ok(());
         };
         let cells = &self.technology.cells;
-        let api = design.operation().api;
-        let have_memories = cells.have_memories(api, &self.costs);
-        if !have_memories.map_err(crate::Error::from)? {
+        if !cells.have_memories() {
             return Err(PassFailure::NoMemories { module, memory });
         }
-        let batches = cells.memories(api, &self.costs);
-        let batches = batches.map_err(crate::Error::from)?;
+        let batches = cells.memories(&*self.costs);
         let mut resources = DesignResources::of_memories(&design, &*self.costs)?;
         let modules = design.modules();
         let modules = modules.filter(|module| first_memory(*module).is_some());

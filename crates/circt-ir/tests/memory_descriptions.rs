@@ -1,6 +1,6 @@
 mod common;
 
-use common::error_of_cell;
+use common::{error_of_cell, CellFiles};
 use rstest::rstest;
 
 const MANIFEST: &str = "
@@ -9,8 +9,11 @@ const MANIFEST: &str = "
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
     [cells.cell]
-    shapes = [{ area = 1 }]
+    function = \"cells/cell.v\"
+    map = \"cells/cell_map.v\"
 ";
+
+const BLACK_BOXES: &str = "(* blackbox, area = 1 *) module CELL (input A, output Y); endmodule";
 
 const MEMORY: &str =
     "hw.module @memory(in %clk : !seq.clock, in %a : i4, in %d : i8, in %we : i1, out q : i8) {
@@ -36,11 +39,18 @@ endmodule";
 const MAP: &str = "module \\$cell #(parameter START = 0, OLD = 0) (
     input CLK, EN, RST, WE, input [3:0] ADDR, input [7:0] WD, output [7:0] RD
 );
+    CELL _TECHMAP_REPLACE_ (.A(CLK), .Y(RD[0]));
 endmodule";
 
 /// Maps a memory to a cell with these files, and returns the error.
 fn error_of(manifest: &str, cell: &str, map: &str) -> String {
-    error_of_cell(manifest, cell, map, MEMORY, "map-memories")
+    let files = CellFiles {
+        manifest,
+        black_boxes: BLACK_BOXES,
+        function: cell,
+        map,
+    };
+    error_of_cell(files, MEMORY, "map-memories")
 }
 
 #[rstest]
@@ -101,7 +111,7 @@ fn error_of(manifest: &str, cell: &str, map: &str) -> String {
     "&& !UNKNOWN[0]",
     "The map file lacks `UNKNOWN`, so its value is unknown"
 )]
-#[case::syntax("<= WD", "<= DATA", "sv-elab cannot read the description")]
+#[case::syntax("<= WD", "<= DATA", "the cells do not elaborate")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_faulty_description_is_an_error(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
     let error = error_of(
@@ -114,19 +124,30 @@ fn a_faulty_description_is_an_error(#[case] old: &str, #[case] new: &str, #[case
 
 #[rstest]
 #[case::no_shape("shapes = []", "The manifest lists no shape")]
-#[case::unknown_shape("shapes = [{ area = 1, parameters = { DEPTH = 1 } }]", "`DEPTH`")]
+#[case::unknown_shape("shapes = [{ DEPTH = 1 }]", "`DEPTH`")]
 #[case::uneven(
-    "shapes = [{ area = 1 }, { area = 2, parameters = { START = 0 } }]",
+    "shapes = [{}, { START = 0 }]",
     "The shapes in the manifest set different parameters"
 )]
-#[case::minimum(
-    "shapes = [{ area = 1 }]\nminimum = { operand = 2, result = 9 }",
-    "The cell has a memory, and the manifest has a `minimum` or a `chain`"
-)]
-#[case::area("shapes = [{ bels = 1 }]", "missing field `area`")]
 fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &str) {
-    let manifest = MANIFEST.replacen("shapes = [{ area = 1 }]", entry, 1);
-    let error = error_of(&manifest, CELL, MAP);
+    let error = error_of(&format!("{MANIFEST}{entry}"), CELL, MAP);
+    assert!(error.contains(expected), "{error}");
+}
+
+#[rstest]
+#[case::minimum("minimum = { operand = 2, result = 9 }", CELL)]
+#[case::chain("", &CELL.replace("input CLK", "(* chain_in *) input CLK").replace("output", "(* chain_out *) output"))]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_memory_is_no_datapath(#[case] entry: &str, #[case] cell: &str) {
+    let files = CellFiles {
+        manifest: &format!("{MANIFEST}{entry}"),
+        black_boxes: "(* blackbox, area = 1, bel = \"LC\" *) module CELL (
+            (* chain_in = \"I\" *) input A, (* chain_out = \"O\" *) output Y); endmodule",
+        function: cell,
+        map: MAP,
+    };
+    let error = error_of_cell(files, MEMORY, "map-memories");
+    let expected = "The cell has a memory, and it has a `minimum` in the manifest or ports with";
     assert!(error.contains(expected), "{error}");
 }
 
@@ -171,7 +192,12 @@ fn a_start_needs_a_wide_shape() {
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_cell_that_costs_more_than_registers_is_not_read() {
-    let manifest = MANIFEST.replacen("area = 1 }", "area = 1000 }", 1);
-    let error = error_of(&manifest, &CELL.replacen("RD <= 0", "RD <= 3", 1), MAP);
+    let files = CellFiles {
+        manifest: MANIFEST,
+        black_boxes: &BLACK_BOXES.replacen("area = 1", "area = 1000", 1),
+        function: &CELL.replacen("RD <= 0", "RD <= 3", 1),
+        map: MAP,
+    };
+    let error = error_of_cell(files, MEMORY, "map-memories");
     assert_eq!(error, "The cell is usable.");
 }

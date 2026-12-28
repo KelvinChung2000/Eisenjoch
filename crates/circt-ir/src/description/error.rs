@@ -24,31 +24,34 @@ pub(crate) enum Complaint {
     MapWithoutPort { name: String, map: PathBuf },
     #[error("The manifest lists shapes of `{parameter}`, which is no parameter. Name one of the parameters of the module.")]
     UnknownShape { parameter: String },
-    #[error("The manifest lists no shape. Give the cell at least one with its `area`.")]
-    NoShape,
     #[error(
-        "The manifest gives a shape the area {area}. Give it a number of LUT areas, 0 or more."
+        "The manifest lists no shape. Remove the empty `shapes`, or give the cell at least one."
     )]
-    Area { area: f64 },
-    #[error("The manifest gives a shape the `lut_pin` `{pin}` and the area 0. Give it the LUT sites that it takes, or remove the pin.")]
-    PinWithoutArea { pin: String },
+    NoShape,
+    #[error("{map:?} instantiates no cell of the cell file for {shape}. Build it from at least one, and declare that in the cell file.")]
+    NoRealCell { map: PathBuf, shape: String },
     #[error("The cell multiplies, and the manifest has no `minimum` for it. Give the smallest `operand` and `result` that are worth the cell.")]
     NoMinimum,
-    #[error("The cell multiplies, and a shape in the manifest has no `bel`. Give each shape the type of BEL that holds the cell.")]
-    NoBel,
-    #[error("The cell neither multiplies nor has a memory, and the manifest has a `minimum` or a `bel` for it. Remove them, and give the LUT sites that the cell takes as the `area`.")]
-    LogicWithBlock,
-    #[error(
-        "The cell has a memory, and the manifest has a `minimum` or a `chain` for it. Remove them."
-    )]
+    #[error("The cell multiplies, and {map:?} builds {shape} from cells without a `bel`. Give the cell that multiplies this attribute in the cell file.")]
+    NoBel { map: PathBuf, shape: String },
+    #[error("The cell neither multiplies nor has a memory, and the manifest has a `minimum` for it. Remove it.")]
+    LogicWithMinimum,
+    #[error("The cell has a memory, and it has a `minimum` in the manifest or ports with `chain_in` and `chain_out`. Remove them.")]
     MemoryWithDatapath,
     #[error("The shapes in the manifest set different parameters. Give each shape a value for all of them.")]
     UnevenShapes,
-    #[error("The chain names `{port}`, which is no data port of the module. Name an {direction} of the module.")]
-    UnknownChain {
-        port: String,
-        direction: &'static str,
+    #[error("The module marks {inputs} ports with `chain_in` and {outputs} with `chain_out`. Mark one of each, or none.")]
+    ChainEnds { inputs: usize, outputs: usize },
+    #[error("Chain port `{port}` is no port of the module with the same name in {map:?}. Mark a data port of the cell.")]
+    ChainOption { port: String, map: PathBuf },
+    #[error("{map:?} does not connect the chain ports `{input}` and `{output}` to pins of one cell with `chain_in` and `chain_out`. Connect both to one cell, and give these attributes to its pins in the cell file.")]
+    LooseChain {
+        input: String,
+        output: String,
+        map: PathBuf,
     },
+    #[error("{map:?} connects the chain ports to other BEL pins in some shapes. Build all shapes from the same cell.")]
+    UnevenChains { map: PathBuf },
     #[error("sv-elab cannot read the description.{}\n{error}", hint(starts))]
     Import {
         starts: Vec<String>,

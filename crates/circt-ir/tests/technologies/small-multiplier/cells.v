@@ -1,4 +1,4 @@
-(* blackbox *)
+(* blackbox, bel = "MULTIPLIER" *)
 module MUL_12X9 #(parameter HOLDS = 0) (
 	input CK, CE,
 	input signed [12:0] A,
@@ -6,5 +6,5 @@ module MUL_12X9 #(parameter HOLDS = 0) (
 	output [20:0] P
 );
 endmodule
-(* blackbox *) module \$__ICE40_CARRY_WRAPPER #(parameter LUT = 0, I3_IS_CI = 0) (output CO, O, input A, B, CI, I0, I3); endmodule
-(* blackbox *) module SB_DFF (output Q, input C, D); endmodule
+(* blackbox, area = 1, bel = "LOGIC_CELL" *) module \$__ICE40_CARRY_WRAPPER #(parameter LUT = 0, I3_IS_CI = 0) ((* chain_out = "COUT" *) output CO, output O, input A, B, (* chain_in = "CIN" *) input CI, input I0, I3); endmodule
+(* blackbox, area = 1 *) module SB_DFF (output Q, input C, D); endmodule

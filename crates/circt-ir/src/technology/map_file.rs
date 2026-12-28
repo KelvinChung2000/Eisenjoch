@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use super::attributes::Role;
 use super::TechnologyError;
 
 const SPECIAL: &str = "_TECHMAP_";
@@ -31,7 +32,15 @@ pub(crate) struct ModuleHeader {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Attribute {
     pub(crate) name: String,
-    pub(crate) text: Option<String>,
+    pub(crate) value: Option<AttributeValue>,
+    pub(crate) line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AttributeValue {
+    Text(String),
+    /// What the file has in the place of a text, such as a number.
+    Expression(String),
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +53,7 @@ impl MapFile {
     pub(crate) fn read(
         path: PathBuf,
         macros: BTreeMap<String, String>,
+        role: Role,
     ) -> Result<Self, TechnologyError> {
         let text = std::fs::read_to_string(&path).map_err(|source| TechnologyError::Read {
             path: path.clone(),
@@ -57,6 +67,7 @@ impl MapFile {
             next: 0,
         }
         .modules()?;
+        role.check(&path, &modules)?;
         Ok(Self {
             path,
             text,
@@ -86,6 +97,15 @@ impl MapFile {
 impl ModuleHeader {
     pub(crate) fn port(&self, name: &str) -> Option<&PortHeader> {
         self.ports.iter().find(|port| port.name == name)
+    }
+
+    pub(crate) fn ports_with<'h>(
+        &'h self,
+        attribute: &'h str,
+    ) -> impl Iterator<Item = &'h str> + 'h {
+        let ports = self.ports.iter();
+        let marked = ports.filter(move |port| port.has(attribute));
+        marked.map(|port| port.name.as_str())
     }
 }
 
@@ -365,7 +385,10 @@ impl<'t> Headers<'t> {
 
     fn attributes(&mut self) -> Vec<Attribute> {
         let items = self.items(|token| token == Token::CloseAttribute);
-        items.into_iter().filter_map(attribute).collect()
+        let attributes = items.into_iter();
+        attributes
+            .filter_map(|item| attribute(self.text, item))
+            .collect()
     }
 
     /// Splits the tokens up to `ends` at the commas outside of brackets.
@@ -424,7 +447,10 @@ impl<'t> Headers<'t> {
         if self.peek() == Some(Token::Symbol('(')) {
             self.next += 1;
             let items = self.items(|token| token == Token::Symbol(')'));
-            header.ports.extend(items.into_iter().filter_map(port));
+            let ports = items.into_iter();
+            header
+                .ports
+                .extend(ports.filter_map(|item| port(self.text, item)));
         }
         let mut attributes = Vec::new();
         loop {
@@ -465,13 +491,22 @@ impl<'t> Headers<'t> {
     }
 }
 
-fn attribute(item: &[Spanned<'_>]) -> Option<Attribute> {
-    let name = item.first()?.0.identifier()?.to_owned();
-    let text = item.iter().find_map(|(token, _)| match token {
-        Token::Text(text) => Some((*text).to_owned()),
-        _ => None,
-    });
-    Some(Attribute { name, text })
+fn attribute(text: &str, item: &[Spanned<'_>]) -> Option<Attribute> {
+    let ((name, name_range), rest) = item.split_first()?;
+    let value = match rest {
+        [] => None,
+        [_, (Token::Text(text), _)] => Some(AttributeValue::Text((*text).to_owned())),
+        [(_, equals), ..] => {
+            let (_, last) = rest.last().expect("the item has a value");
+            let value = text[equals.end..last.end].trim();
+            Some(AttributeValue::Expression(value.to_owned()))
+        }
+    };
+    Some(Attribute {
+        name: name.identifier()?.to_owned(),
+        value,
+        line: line_of(text, name_range.start),
+    })
 }
 
 /// The last identifier outside of brackets and before the default value.
@@ -492,14 +527,14 @@ fn declared_name(item: &[Spanned<'_>]) -> Option<String> {
     name.map(str::to_owned)
 }
 
-fn port(item: &[Spanned<'_>]) -> Option<PortHeader> {
+fn port(text: &str, item: &[Spanned<'_>]) -> Option<PortHeader> {
     let name = declared_name(item)?;
     let mut attributes = Vec::new();
     let mut rest = item;
     while let [(Token::OpenAttribute, _), tail @ ..] = rest {
         let end = (tail.iter()).position(|(token, _)| *token == Token::CloseAttribute)?;
         let items = tail[..end].split(|(token, _)| *token == Token::Symbol(','));
-        attributes.extend(items.filter_map(attribute));
+        attributes.extend(items.filter_map(|item| attribute(text, item)));
         rest = &tail[end + 1..];
     }
     Some(PortHeader { name, attributes })

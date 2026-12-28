@@ -34,23 +34,27 @@ pub fn circt() -> &'static Circt {
     CIRCT.get_or_init(|| unsafe { Circt::load(&circt_root()) }.unwrap())
 }
 
-/// Makes a copy of a technology in a directory of this crate, with another manifest.
-pub fn copy_with(directory: &str, change: impl Fn(&str) -> String) -> TempDir {
+/// Makes a copy of a technology in a directory of this crate. `change` gets the name and the
+/// text of each file.
+pub fn copy_with(directory: &str, change: impl Fn(&str, String) -> String) -> TempDir {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
     let copy = tempfile::tempdir().unwrap();
     fs::create_dir(copy.path().join("cells")).unwrap();
-    for directory in ["", "cells"] {
-        for entry in fs::read_dir(source.join(directory)).unwrap() {
+    let above = format!("\"{}/../", source.display());
+    for folder in ["", "cells/"] {
+        for entry in fs::read_dir(source.join(folder)).unwrap() {
             let entry = entry.unwrap();
             if entry.path().is_file() {
-                let to = copy.path().join(directory).join(entry.file_name());
-                fs::copy(entry.path(), to).unwrap();
+                let name = format!("{folder}{}", entry.file_name().display());
+                let text = fs::read_to_string(entry.path()).unwrap();
+                let text = match name.as_str() {
+                    "technology.toml" => text.replace("\"../", &above),
+                    _ => text,
+                };
+                fs::write(copy.path().join(&name), change(&name, text)).unwrap();
             }
         }
     }
-    let path = copy.path().join("technology.toml");
-    let manifest = fs::read_to_string(&path).unwrap();
-    fs::write(&path, change(&manifest)).unwrap();
     copy
 }
 
@@ -60,20 +64,25 @@ pub fn technology_in(directory: &str) -> Arc<Technology> {
     Arc::new(Technology::load(&directory).unwrap())
 }
 
-/// Runs the pass with a technology whose cell `$cell` has these files, and returns the
-/// error.
-pub fn error_of_cell(manifest: &str, cell: &str, map: &str, source: &str, pass: &str) -> String {
+/// The files of a technology with one cell.
+#[derive(Clone, Copy)]
+pub struct CellFiles<'t> {
+    pub manifest: &'t str,
+    pub black_boxes: &'t str,
+    pub function: &'t str,
+    pub map: &'t str,
+}
+
+/// Runs the pass with a technology of these files, and returns the error.
+pub fn error_of_cell(files: CellFiles<'_>, source: &str, pass: &str) -> String {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     fs::create_dir(path.join("cells")).unwrap();
     let files = [
-        ("technology.toml", manifest),
-        (
-            "cells.v",
-            "(* blackbox *) module BUF (output O, input I); endmodule",
-        ),
-        ("cells/cell.v", cell),
-        ("cells/cell_map.v", map),
+        ("technology.toml", files.manifest),
+        ("cells.v", files.black_boxes),
+        ("cells/cell.v", files.function),
+        ("cells/cell_map.v", files.map),
     ];
     for (name, text) in files {
         fs::write(path.join(name), text).unwrap();

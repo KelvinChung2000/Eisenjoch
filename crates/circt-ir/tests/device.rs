@@ -29,6 +29,7 @@ const DSPS: Bels = Bels::new("DSP48E1_DSP48E1", 5).linked("PCOUT0", "PCIN0", 5);
     (20, 0, 2),
     &[("$adder", Some(8)), ("$mul_add", None)]
 )]
+#[ignore = "requires EISENJOCH_SV_ELAB"]
 fn a_device_comes_from_its_chip_database(
     #[case] technology: &str,
     #[case] bels: &[Bels],
@@ -58,6 +59,7 @@ fn a_device_comes_from_its_chip_database(
     &[MEMORY_LUTS, DSPS, Bels::new("CARRY4", 7).linked("CO3", "CIN", 1)],
     "from pin `CO3` of one `CARRY4` BEL to pin `CIN` of another"
 )]
+#[ignore = "requires EISENJOCH_SV_ELAB"]
 fn a_database_of_another_technology_is_an_error(#[case] bels: &[Bels], #[case] expected: &str) {
     let device = technology_in(XC7).device(&database(bels));
     let error = device.unwrap_err().to_string();
@@ -119,6 +121,7 @@ fn column(links: &[bool], pips: usize) -> Fabric {
 #[case::long_way(&[true, true, false], 8, Some(3))]
 #[case::too_long_a_way(&[true, true, false], 9, None)]
 #[case::no_link(&[false, false, false], 1, None)]
+#[ignore = "requires EISENJOCH_SV_ELAB"]
 fn the_wires_between_tiles_give_the_longest_chain(
     #[case] links: &[bool],
     #[case] pips: usize,

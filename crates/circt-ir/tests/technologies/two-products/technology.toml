@@ -15,14 +15,16 @@ bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
 [cells.adder]
-shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LOGIC_CELL", output = "COUT", input = "CIN" } }
+function = "cells/adder.v"
+map = "cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
 
 [cells.sum_of_products]
-shapes = [{ area = 0, bel = "TWO_PRODUCTS" }]
+function = "cells/sum_of_products.v"
+map = "cells/sum_of_products_map.v"
 minimum = { operand = 3, result = 6 }
 
 [timing]

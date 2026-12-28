@@ -116,9 +116,9 @@ pub(crate) enum PassFailure {
     ForeignCosts { cell: String },
     #[error("The device of the costs has no chain of `{cell}`, a cell of the technology of the context. Give the context the costs of its technology.")]
     ForeignTechnology { cell: String },
-    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell with a `chain` that adds. Add one to `[cells]` in its manifest, or raise `[narrow_arithmetic]`.")]
+    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell that adds and has ports with `chain_in` and `chain_out`. Add one to `[cells]` in its manifest, or raise `[narrow_arithmetic]`.")]
     NoAdder { module: String },
-    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the device has no {bels} BEL for `{cell}`, the cell that adds. Pass another device, correct the `bel` in the manifest, or raise `[narrow_arithmetic]`.")]
+    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the device has no {bels} BEL for `{cell}`, the cell that adds. Pass another device, correct the `bel` in the cell file, or raise `[narrow_arithmetic]`.")]
     NoAdderBel {
         module: String,
         cell: String,

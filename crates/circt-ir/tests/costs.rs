@@ -83,8 +83,11 @@ fn a_memory_costs_the_blocks_that_hold_it(
 /// Makes a copy of a technology without the table `[<name>]` of its manifest.
 fn copy_without(table: &str) -> TempDir {
     let header = format!("[{table}]\n");
-    copy_with(COMPLETE, |manifest| {
-        let parts = manifest.split("\n\n");
+    copy_with(COMPLETE, |file, text| {
+        if file != "technology.toml" {
+            return text;
+        }
+        let parts = text.split("\n\n");
         let kept = parts.filter(|part| !part.starts_with(&header));
         kept.collect::<Vec<_>>().join("\n\n")
     })
@@ -94,8 +97,9 @@ fn copy_without(table: &str) -> TempDir {
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_device_without_the_adder_is_an_error() {
     let bels = [Bels::new("LOGIC_CELL", 128), Bels::new("MULTIPLIER", 10)];
-    let directory = copy_with(COMPLETE, |manifest| {
-        manifest.replace("link = { bel = \"LOGIC_CELL\"", "link = { bel = \"CARRY\"")
+    let directory = copy_with(COMPLETE, |file, text| match file {
+        "cells.v" => text.replace("bel = \"LOGIC_CELL\"", "bel = \"CARRY\""),
+        _ => text,
     });
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let device = technology.device(&database(&bels)).unwrap();
@@ -121,7 +125,10 @@ fn costs_do_not_go_to_a_device_with_other_cells() {
 }
 
 #[rstest]
-#[case::carry_chain("cells.adder", "describes no cell with a `chain` that adds")]
+#[case::carry_chain(
+    "cells.adder",
+    "describes no cell that adds and has ports with `chain_in`"
+)]
 #[case::flip_flop("cells.flip_flop", "needs a flip-flop")]
 #[case::delays("timing.cells.SB_DFF", "Cell `SB_DFF` has no timing")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]

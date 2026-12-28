@@ -8,7 +8,7 @@ use super::reader::{options_of, read};
 use super::source::{InputKind, Source};
 use super::{Description, Shape, StartParameter};
 use crate::ffi::Api;
-use crate::target::TargetCosts;
+use crate::target::{Blocks, TargetCosts};
 use crate::view::HwModule;
 
 /// The passes that give a description the form of a design in front of the mapping.
@@ -16,7 +16,7 @@ const PIPELINE: &str = "canonicalize,cse";
 /// The bits of a start parameter that the patterns tell apart.
 const MAX_START: u32 = 64;
 /// The value of a start parameter that clears all registers.
-pub(super) const ZEROS: &str = "'0";
+const ZEROS: &str = "'0";
 const ONES: &str = "'1";
 
 /// The values of a start parameter that together name each of its bits. The first two
@@ -42,14 +42,15 @@ impl Description {
         api: &'static Api,
         costs: &Arc<dyn TargetCosts>,
     ) -> Result<Self, DescriptionError> {
-        let ports = source.header.ports.iter().map(|port| &port.name);
-        let mut unknown = ports.filter(|port| source.kind(port) == InputKind::Unknown);
+        let files = &source.files;
+        let ports = files.header.ports.iter().map(|port| &port.name);
+        let mut unknown = ports.filter(|port| files.kind(port) == InputKind::Unknown);
         if let Some(port) = unknown.next() {
-            return Err(source.error(source.port_without_map(port)));
+            return Err(files.error(files.port_without_map(port)));
         }
-        let starts = source.starts().len();
+        let starts = files.starts().len();
         let patterns = patterns();
-        let copies = (0..source.entry.shapes.len()).flat_map(|shape| {
+        let copies = (0..files.entry.shapes.len()).flat_map(|shape| {
             let zeros = vec![ZEROS.to_owned(); starts];
             let varied = (0..starts).flat_map(|start| {
                 let zeros = &zeros;
@@ -62,7 +63,7 @@ impl Description {
             let varied: Vec<_> = varied.collect();
             let copies = std::iter::once(zeros).chain(varied);
             copies.map(move |starts| Copy {
-                source,
+                files,
                 shape,
                 starts,
             })
@@ -70,34 +71,40 @@ impl Description {
         let copies: Vec<_> = copies.collect();
         elaborate(&copies, Some(PIPELINE), api, costs, |modules| {
             let description = Self::of(source, modules, patterns.len());
-            description.map_err(|complaint| source.error(complaint))
+            description.map_err(|complaint| files.error(complaint))
         })
     }
 
     /// Reads the modules of each shape. The first one has all start parameters at zero,
     /// and `patterns` modules follow for each of them.
     fn of(source: &Source, modules: &[HwModule<'_>], patterns: usize) -> Result<Self, Complaint> {
-        let entry = &source.entry;
-        let is_option = |port: &str| source.kind(port) == InputKind::Parameter;
+        let Source {
+            files,
+            construction,
+            footprints,
+        } = source;
+        let entry = &files.entry;
+        let is_option = |port: &str| files.kind(port) == InputKind::Parameter;
         let options = options_of(modules[0], is_option)?;
-        let starts = source.starts();
+        let starts = files.starts();
         let mut widths = vec![0; starts.len()];
         let mut shapes = Vec::new();
         let modules = modules.chunks(1 + starts.len() * patterns);
-        for ((shape, footprint), modules) in
-            entry.shapes.iter().zip(&source.footprints).zip(modules)
-        {
+        for ((shape, footprint), modules) in entry.shapes.iter().zip(footprints).zip(modules) {
             let copies = modules.iter().map(|module| read(*module, &options));
             let copies = copies.collect::<Result<Vec<_>, _>>()?;
             let (datapath, varied) = copies.split_first().expect("each shape has a copy");
             let mut datapath = datapath.clone();
             let multiplies = matches!(datapath.anchor(), Some((_, Operator::Mul)));
-            match (multiplies, &shape.bel) {
-                (true, _) if entry.minimum.is_none() => return Err(Complaint::NoMinimum),
-                (true, None) => return Err(Complaint::NoBel),
-                (false, bel) if entry.minimum.is_some() || bel.is_some() => {
-                    return Err(Complaint::LogicWithBlock)
+            match (multiplies, entry.minimum) {
+                (true, None) => return Err(Complaint::NoMinimum),
+                (true, Some(_)) if footprint.blocks == Blocks::NONE => {
+                    return Err(Complaint::NoBel {
+                        map: files.map.clone(),
+                        shape: shape.to_string(),
+                    })
                 }
+                (false, Some(_)) => return Err(Complaint::LogicWithMinimum),
                 _ => {}
             }
             for (start, copies) in varied.chunks(patterns).enumerate() {
@@ -106,15 +113,15 @@ impl Description {
             }
             shapes.push(Shape {
                 footprint: *footprint,
-                parameters: shape.parameters.clone().into_iter().collect(),
+                parameters: shape.0.clone().into_iter().collect(),
                 datapath,
             });
         }
         let starts = starts.into_iter().zip(widths);
         Ok(Self {
-            name: source.name.clone(),
+            name: files.name.clone(),
             minimum: entry.minimum,
-            chain: entry.chain.clone(),
+            chain: construction.chain.clone(),
             options,
             starts: starts
                 .map(|(name, width)| StartParameter {

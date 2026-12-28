@@ -719,8 +719,9 @@ fn products_take_the_blocks_that_memories_leave(
     #[case] blocks: usize,
     #[case] expected: [usize; 2],
 ) {
-    let directory = copy_with("tests/technologies/one-of-each", |manifest| {
-        manifest.replace("bel = \"MUL16\"", "bel = \"RAM1K16\"")
+    let directory = copy_with("tests/technologies/one-of-each", |file, text| match file {
+        "cells.v" => text.replace("bel = \"MUL16\"", "bel = \"RAM1K16\""),
+        _ => text,
     });
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let bels = [
@@ -767,29 +768,44 @@ const PRODUCT: &str = "MUL16";
 const RAM: &str = "RAM1K16";
 
 /// A design with a product, a sum and a memory goes to the cells that the device has. A
-/// name that the manifest gets wrong looks like an absent BEL.
+/// name that the cell file gets wrong looks like an absent BEL.
 #[rstest]
-#[case::all_blocks(&[PRODUCT, RAM], (PRODUCT, PRODUCT), [1, 1], &[])]
-#[case::no_multiplier(&[RAM], (PRODUCT, PRODUCT), [0, 1], &["no `MUL16` BEL for the cell `$multiplier`"])]
-#[case::no_block_ram(&[PRODUCT], (PRODUCT, PRODUCT), [1, 0], &["no `RAM1K16` BEL for the cell `$block_ram`"])]
-#[case::no_blocks(&[], (PRODUCT, PRODUCT), [0, 0], &["`$block_ram`", "`$multiplier`"])]
-#[case::wrong_name(&[PRODUCT, RAM], (PRODUCT, "MUL_16"), [0, 1], &["no `MUL_16` BEL"])]
+#[case::all_blocks(&[PRODUCT, RAM], &[], [1, 1], &[])]
+#[case::no_multiplier(&[RAM], &[], [0, 1], &["no `MUL16` BEL for the cell `$multiplier`"])]
+#[case::no_block_ram(&[PRODUCT], &[], [1, 0], &["no `RAM1K16` BEL for the cell `$block_ram`"])]
+#[case::no_blocks(&[], &[], [0, 0], &["`$block_ram`", "`$multiplier`"])]
+#[case::wrong_name(
+    &[PRODUCT, RAM],
+    &[("cells.v", "bel = \"MUL16\"", "bel = \"MUL_16\"")],
+    [0, 1],
+    &["no `MUL_16` BEL"]
+)]
 #[case::one_shape(
     &[PRODUCT, RAM],
-    ("bel = \"RAM1K16\" }", "bel = \"RAM1K16\" }, { area = 0, bel = \"RAM2K16\" }"),
+    &[
+        ("technology.toml", "_ram_map.v\"\n", "_ram_map.v\"\nshapes = [{ LARGE = 0 }, { LARGE = 1 }]\n"),
+        ("cells/block_ram.v", "$block_ram", "$block_ram #(parameter LARGE = 0)"),
+        ("cells/block_ram_map.v", "$block_ram", "$block_ram #(parameter LARGE = 0)"),
+        ("cells/block_ram_map.v", "RAM1K16", "if (LARGE) RAM2K16 other (.C(CLK)); else RAM1K16"),
+        ("cells.v", "(* blackbox *)\nmodule LUT4", "(* blackbox, bel = \"RAM2K16\" *)
+          module RAM2K16 (input C); endmodule (* blackbox *) module LUT4"),
+    ],
     [1, 1],
     &["no `RAM2K16` BEL for some shapes of the cell `$block_ram`"]
 )]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_cell_whose_bel_the_device_lacks_is_not_used(
     #[case] blocks: &[&'static str],
-    #[case] (name, in_manifest): (&str, &str),
+    #[case] changes: &[(&str, &str, &str)],
     #[case] expected: [usize; 2],
     #[case] expected_warnings: &[&str],
 ) {
-    let directory = copy_with("tests/technologies/one-of-each", |manifest| {
-        let (head, timing) = manifest.split_once("[timing]").unwrap();
-        format!("{}[timing]{timing}", head.replace(name, in_manifest))
+    let directory = copy_with("tests/technologies/one-of-each", |file, text| {
+        let changes = changes.iter().filter(|(changed, ..)| *changed == file);
+        changes.fold(text, |text, (_, old, new)| {
+            assert!(text.contains(old), "{file} lacks {old}");
+            text.replace(old, new)
+        })
     });
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let mut bels = vec![Bels::new("LUT4", 10_000).linked("CO", "CI", 64)];

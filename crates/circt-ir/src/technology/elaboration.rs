@@ -1,13 +1,17 @@
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
 
+use super::map_file::PortHeader;
 use super::{MapFile, TechnologyMap};
 use crate::netlist::Netlist;
 use crate::sv_elab;
 use crate::{Error, VerilogSources};
 
 const GENERIC_CELLS: &str = include_str!("generic.v");
+/// In front of the place of a copy in the name of its instance.
+const COPY: &str = "copy_";
 
 /// The files of a technology as slang reads them.
 pub(crate) struct Sources {
@@ -68,4 +72,44 @@ impl TechnologyMap {
             )
         })
     }
+}
+
+/// An instance of a module that sv-elab keeps apart from the others.
+pub(crate) struct Instantiation<'t> {
+    pub(crate) module: &'t str,
+    pub(crate) ports: &'t [PortHeader],
+    /// The names of parameters, and their values in Verilog.
+    pub(crate) parameters: Vec<(&'t str, String)>,
+}
+
+/// A module with these instances.
+pub(crate) fn module_with(top: &str, instances: &[Instantiation<'_>]) -> String {
+    let mut text = format!("module {top}();\n");
+    for (place, instance) in instances.iter().enumerate() {
+        let settings = instance.parameters.iter();
+        let settings: Vec<_> = settings
+            .map(|(name, value)| format!(".\\{name} ({value})"))
+            .collect();
+        let settings = match settings.is_empty() {
+            true => String::new(),
+            false => format!("#({}) ", settings.join(", ")),
+        };
+        let ports = instance.ports.iter();
+        let ports: Vec<_> = ports.map(|port| format!(".\\{} ()", port.name)).collect();
+        writeln!(
+            text,
+            "  (* keep_hierarchy *) \\{} {settings}{COPY}{place} ({});",
+            instance.module,
+            ports.join(", ")
+        )
+        .expect("a String takes any text");
+    }
+    text + "endmodule\n"
+}
+
+/// The place of the instance whose module sv-elab gives this name. The name ends with the
+/// path of the instance.
+pub(crate) fn place_of(module: &str) -> Option<usize> {
+    let (_, place) = module.rsplit_once(COPY)?;
+    place.parse().ok()
 }
