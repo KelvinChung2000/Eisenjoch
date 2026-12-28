@@ -15,7 +15,7 @@ mod site_router;
 mod storage;
 mod timing;
 mod views;
-mod xc7_lut;
+pub(crate) mod xc7_lut;
 
 pub use crate::metrics::{ResourceRow, UtilizationReport};
 pub use arch_api::{BoolSettingError, BoundingBox, PinWireFault};

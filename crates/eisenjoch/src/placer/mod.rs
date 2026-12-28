@@ -6,6 +6,7 @@ pub mod heap;
 pub mod init;
 pub mod land_use;
 pub mod legalize;
+pub mod lone_luts;
 pub mod opt_trans;
 pub mod phys_opt;
 pub mod pipeline;

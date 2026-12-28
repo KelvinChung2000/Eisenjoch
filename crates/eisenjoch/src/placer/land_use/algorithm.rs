@@ -817,6 +817,12 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         target_hpwl(ctx, &cell_row, &target_x, &target_y)
     );
     crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, &cfg.legalization)?;
+    if crate::env::flag("EISENJOCH_LU_LUT6") {
+        eprintln!(
+            "[land_use] {:?}",
+            crate::placer::lone_luts::move_lone_luts(ctx)
+        );
+    }
     eprintln!(
         "[land_use] legalised {:.2}s",
         started.elapsed().as_secs_f64()
