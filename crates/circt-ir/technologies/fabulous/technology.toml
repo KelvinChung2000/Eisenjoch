@@ -22,7 +22,7 @@ function = "cells/register_file.v"
 map = "cells/register_file_map.v"
 
 [cells.adder]
-function = "cells/adder.v"
+function = "../common/adder.v"
 map = "cells/adder_map.v"
 
 [cells.flip_flop]

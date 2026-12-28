@@ -15,12 +15,13 @@ bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
 [cells.adder]
-function = "cells/adder.v"
-map = "cells/adder_map.v"
+function = "../../../technologies/common/adder_with_carry.v"
+map = "../ice40/cells/adder_map.v"
 
 [cells.flip_flop]
-function = "cells/flip_flop.v"
-map = "cells/flip_flop_map.v"
+function = "../../../technologies/common/flip_flop.v"
+map = "../../../technologies/common/flip_flop_map.v"
+defines = { FLIP_FLOP = "SB_DFF" }
 
 [cells.mul_12x9]
 function = "cells/mul_12x9.v"

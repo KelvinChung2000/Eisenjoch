@@ -11,7 +11,7 @@ sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
 [cells.adder]
-function = "cells/adder.v"
+function = "../../../technologies/common/adder_with_carry.v"
 map = "cells/adder_map.v"
 
 [cells.flip_flop]

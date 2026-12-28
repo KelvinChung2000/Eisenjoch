@@ -16,5 +16,6 @@ map = "cells/delay_map.v"
 shapes = [{ DEPTH = 4 }, { DEPTH = 8 }]
 
 [cells.flip_flop]
-function = "cells/flip_flop.v"
-map = "cells/flip_flop_map.v"
+function = "../../../technologies/common/flip_flop.v"
+map = "../../../technologies/common/flip_flop_map.v"
+defines = { FLIP_FLOP = "DFF" }
