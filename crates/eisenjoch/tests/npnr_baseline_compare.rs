@@ -16,6 +16,7 @@ use eisenjoch::placer::opt_trans::config::SweepMode;
 use eisenjoch::placer::opt_trans::{place_opt_trans, OptTransPlacerCfg};
 use eisenjoch::placer::place_common::{get_net_metric, MetricType, WirelenT};
 use eisenjoch::placer::LegalizerKind;
+use rstest::rstest;
 
 /// `name -> wirelength`, plus the total nextpnr reported.
 fn load_golden() -> (HashMap<String, WirelenT>, WirelenT) {
@@ -95,14 +96,16 @@ fn every_net_matches_nextpnrs_own_get_net_metric() {
 #[test]
 fn opt_trans_default_placement_is_pinned() {
     for num_threads in [1, 4, 8, 8] {
-        let placement = place_fixture_opt_trans(OptTransPlacerCfg {
+        let placement = place_fixture_opt_trans(&OptTransPlacerCfg {
             num_threads,
+            max_outer_iters: 6,
             ..OptTransPlacerCfg::default()
         });
         assert_eq!(placement, (151, 0xca3d_80ab_baaf_430a, 460));
     }
-    let driver_rooted = place_fixture_opt_trans(OptTransPlacerCfg {
+    let driver_rooted = place_fixture_opt_trans(&OptTransPlacerCfg {
         num_threads: 4,
+        max_outer_iters: 6,
         sweep_mode: SweepMode::JacobiFullscan,
         legalization: LegalizerKind::Sorted,
         ..OptTransPlacerCfg::default()
@@ -110,15 +113,32 @@ fn opt_trans_default_placement_is_pinned() {
     assert_eq!(driver_rooted, (151, 0x1933_aa1d_9545_2d00, 482));
 }
 
-/// Place the fixture's netlist from scratch in 6 outer iterations.
-/// Returns `(cells, FNV-1a of the sorted cell->bel list, total HPWL)`.
-fn place_fixture_opt_trans(cfg: OptTransPlacerCfg) -> (usize, u64, WirelenT) {
-    let mut ctx = unplaced_npnr_baseline();
-    let cfg = OptTransPlacerCfg {
-        max_outer_iters: 6,
-        ..cfg
+/// The iteration after the analytic phase needs labels, which that phase never solves for.
+#[rstest]
+#[case::fitted_field_after(true)]
+#[case::solved_labels_after(false)]
+fn cells_move_in_the_first_iteration_after_the_analytic_phase(
+    #[case] always: bool,
+    #[values(1, 2)] until: usize,
+) {
+    let placed_after = |max_outer_iters: usize| {
+        let mut cfg = OptTransPlacerCfg {
+            max_outer_iters,
+            ..OptTransPlacerCfg::default()
+        };
+        cfg.analytic.until = until;
+        cfg.analytic.always = always;
+        cfg.softmin.enabled = false;
+        place_fixture_opt_trans(&cfg)
     };
-    place_opt_trans(&mut ctx, &cfg).expect("opt_trans must place the fixture");
+    assert_ne!(placed_after(until), placed_after(until + 1));
+}
+
+/// Place the fixture's netlist from scratch.
+/// Returns `(cells, FNV-1a of the sorted cell->bel list, total HPWL)`.
+fn place_fixture_opt_trans(cfg: &OptTransPlacerCfg) -> (usize, u64, WirelenT) {
+    let mut ctx = unplaced_npnr_baseline();
+    place_opt_trans(&mut ctx, cfg).expect("opt_trans must place the fixture");
 
     let mut placed: Vec<(String, String)> = ctx
         .design
