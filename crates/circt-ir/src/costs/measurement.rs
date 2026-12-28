@@ -153,11 +153,7 @@ pub(super) fn measured(
         let measured = Measured::of(&threads::join(operators)?, technology.luts());
         let measured = Arc::new(measured);
         let costs = TechnologyCosts::new(Arc::clone(&measured), device.clone());
-        let found = measure(
-            circt,
-            technology,
-            &memories(circt, technology, Arc::new(costs))?,
-        )?;
+        let found = measure(circt, technology, &memories(technology, Arc::new(costs)))?;
         let measured = Arc::into_inner(measured).expect("the samples are mapped");
         let dsps = dsps.into_iter().zip(products).map(|(dsp, products)| {
             let delays = Factors::of(&dsp).delays(&dsp, &threads::join(products)?);
@@ -226,23 +222,19 @@ fn operators(costs: Arc<Unmeasured>) -> Batch {
     }
 }
 
-fn memories(
-    circt: &Circt,
-    technology: &Technology,
-    costs: Arc<dyn TargetCosts>,
-) -> Result<Batch, Error> {
-    let (depths, pipeline) = match technology.cells.memories(circt.api, &costs)?.is_empty() {
+fn memories(technology: &Technology, costs: Arc<dyn TargetCosts>) -> Batch {
+    let (depths, pipeline) = match technology.cells.memories(&*costs).is_empty() {
         true => (DEPTHS_IN_REGISTERS.as_slice(), SAMPLE_MEMORIES_IN_REGISTERS),
         false => (DEPTHS.as_slice(), SAMPLE_MEMORIES),
     };
     let samples = [Read::AfterAddress, Read::AfterClock]
         .into_iter()
         .flat_map(|read| depths.iter().map(move |depth| Sample::Memory(read, *depth)));
-    Ok(Batch {
+    Batch {
         costs,
         samples: samples.collect(),
         pipelines: vec![pipeline, SAMPLE_CELLS],
-    })
+    }
 }
 
 impl Form {
@@ -366,7 +358,7 @@ impl BlockShape {
         technology: &Technology,
         costs: &Arc<dyn TargetCosts>,
     ) -> Result<Vec<Self>, Error> {
-        let batches = technology.cells.memories(circt.api, costs)?.into_iter();
+        let batches = technology.cells.memories(&**costs).into_iter();
         let batches = batches.filter(|(batch, _)| batch.blocks() != Blocks::NONE);
         let mut shapes = Vec::new();
         for (batch, _) in batches {

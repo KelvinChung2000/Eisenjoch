@@ -13,7 +13,7 @@ use crate::description::Minimum;
 pub struct Sites(pub u64);
 
 /// The type of BEL of a block that a device has few of, by its place among those that the
-/// manifest of the technology names.
+/// cells of the technology take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockKind(pub(crate) usize);
 
@@ -369,7 +369,7 @@ impl Device {
     }
 
     /// A warning for each cell that the device lacks a BEL for. The chip database cannot
-    /// tell an absent block from a wrong name in the manifest.
+    /// tell an absent block from a wrong name in the cell file.
     pub(crate) fn warnings(&self) -> impl Iterator<Item = String> + '_ {
         self.missing.iter().map(|(cell, missing)| {
             let (needs, unused) = match missing.is_whole_cell {
@@ -379,7 +379,7 @@ impl Device {
             let bels = missing.bels();
             format!(
                 "The device has no {bels} BEL for {needs} `{cell}`, so the mapping does not use {unused}. \
-                 If the device has such a block, correct the `bel` in the manifest."
+                 If the device has such a block, correct the `bel` in the cell file."
             )
         })
     }

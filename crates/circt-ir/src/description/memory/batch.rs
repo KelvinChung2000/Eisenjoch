@@ -49,19 +49,18 @@ struct Selection<'t> {
 
 impl Batch {
     /// Divides the shapes of the sources that have a memory.
-    pub(in crate::description) fn all(
-        sources: &[Source],
-        memories: &[usize],
-    ) -> Result<Vec<Self>, DescriptionError> {
+    pub(in crate::description) fn all(sources: &[Source]) -> Result<Vec<Self>, DescriptionError> {
         let mut batches: BTreeMap<_, Self> = BTreeMap::new();
-        for place in memories {
-            let source = &sources[*place];
-            if source.entry.minimum.is_some() || source.entry.chain.is_some() {
-                return Err(source.error(Complaint::MemoryWithDatapath));
+        let memories = sources.iter().enumerate();
+        let memories = memories.filter(|(_, source)| source.construction.holds_memory);
+        for (place, source) in memories {
+            let files = &source.files;
+            if files.entry.minimum.is_some() || source.construction.chain.is_some() {
+                return Err(files.error(Complaint::MemoryWithDatapath));
             }
             for (shape, taken) in source.footprints.iter().enumerate() {
                 let batch = batches.entry(taken.blocks.kinds()).or_default();
-                batch.shapes.entry(*place).or_default().push(shape);
+                batch.shapes.entry(place).or_default().push(shape);
                 batch.footprints.push(*taken);
             }
         }
@@ -71,7 +70,7 @@ impl Batch {
     /// Whether a device has the shapes, which all need the same kind of block.
     pub(in crate::description) fn is_in(&self, device: &Device, sources: &[Source]) -> bool {
         let mut shapes = self.shapes.iter().flat_map(|(place, shapes)| {
-            let cell = sources[*place].name.as_str();
+            let cell = sources[*place].files.name.as_str();
             shapes.iter().map(move |shape| (cell, *shape))
         });
         shapes.all(|(cell, shape)| device.offers(cell, shape))
@@ -107,7 +106,8 @@ impl Batch {
                 for selection in &selections {
                     let (own, others) = modules.split_at(selection.shapes.len());
                     let read = selection.read(own);
-                    cells.extend(read.map_err(|complaint| selection.source.error(complaint))?);
+                    cells
+                        .extend(read.map_err(|complaint| selection.source.files.error(complaint))?);
                     modules = others;
                 }
                 Ok(cells)
@@ -119,7 +119,7 @@ impl Batch {
 
 impl<'t> Selection<'t> {
     fn new(source: &'t Source, shapes: &'t [usize]) -> Self {
-        let starts = source.starts().into_iter().enumerate();
+        let starts = source.files.starts().into_iter().enumerate();
         let starts = starts.map(|(at, name)| Start {
             name: name.to_owned(),
             value: pattern(at),
@@ -134,7 +134,7 @@ impl<'t> Selection<'t> {
     fn copies(&self) -> impl Iterator<Item = Copy<'t>> + '_ {
         let value = |start: &Start| format!("{START_WIDTH}'h{:x}", start.value);
         self.shapes.iter().map(move |shape| Copy {
-            source: self.source,
+            files: &self.source.files,
             shape: *shape,
             starts: self.starts.iter().map(value).collect(),
         })
@@ -142,16 +142,18 @@ impl<'t> Selection<'t> {
 
     /// Reads the module of each shape. The shapes that behave alike are one cell.
     fn read(&self, modules: &[HwModule<'_>]) -> Result<Vec<MemoryCell>, Complaint> {
-        let source = self.source;
+        let Source {
+            files, footprints, ..
+        } = self.source;
         let mut shapes = Vec::new();
         for (shape, module) in self.shapes.iter().zip(modules) {
             let gates = GateReader::read(*module)?;
             let mut outputs = gates.outputs.iter().map(|(name, _)| name);
-            if let Some(port) = outputs.find(|name| source.kind(name) != InputKind::Port) {
-                return Err(source.port_without_map(port));
+            if let Some(port) = outputs.find(|name| files.kind(name) != InputKind::Port) {
+                return Err(files.port_without_map(port));
             }
             let inputs = gates.inputs.iter();
-            let kinds = inputs.map(|input| source.kind(&input.name)).collect();
+            let kinds = inputs.map(|input| files.kind(&input.name)).collect();
             shapes.push((*shape, Module { gates, kinds }));
         }
         shapes.sort_by_key(|(_, module)| std::cmp::Reverse(module.gates.width));
@@ -165,15 +167,11 @@ impl<'t> Selection<'t> {
             }
             .read()?;
             let shape = MemoryShape {
-                parameters: source.entry.shapes[*at]
-                    .parameters
-                    .clone()
-                    .into_iter()
-                    .collect(),
+                parameters: files.entry.shapes[*at].0.clone().into_iter().collect(),
                 address_bits: module.gates.address_bits,
                 width: module.gates.width,
                 lane: behaviour.lane,
-                footprint: source.footprints[*at],
+                footprint: footprints[*at],
             };
             read.push((*at, shape, behaviour));
         }
@@ -191,7 +189,7 @@ impl<'t> Selection<'t> {
             match known.find(|cell| cell.groups == behaviour.groups) {
                 Some(cell) => cell.shapes.push(shape),
                 None => cells.push(MemoryCell {
-                    name: source.name.clone(),
+                    name: files.name.clone(),
                     shapes: vec![shape],
                     shared_clocks: behaviour.shared_clocks,
                     groups: behaviour.groups,

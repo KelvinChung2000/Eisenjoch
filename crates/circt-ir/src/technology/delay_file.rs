@@ -275,6 +275,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::technology::attributes::Role;
 
     const CELL: &str =
         "(* blackbox *) module ADD (output [1:0] O, input [1:0] A, input C); endmodule";
@@ -287,7 +288,7 @@ mod tests {
         let text = format!("{header} (CELL (CELLTYPE \"ADD\") (INSTANCE *) {entries}))");
         std::fs::write(&cells, CELL).unwrap();
         std::fs::write(&file, text).unwrap();
-        let cells = MapFile::read(cells, BTreeMap::new()).unwrap();
+        let cells = MapFile::read(cells, BTreeMap::new(), Role::BlackBoxes).unwrap();
         let routing = Routing {
             net: Picoseconds(10),
             dedicated: BTreeMap::from([("ADD".into(), vec!["C".into()])]),

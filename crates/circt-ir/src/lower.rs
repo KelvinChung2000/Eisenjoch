@@ -15,6 +15,8 @@ use crate::view::HwModule;
 
 mod memory;
 
+pub(crate) use memory::holds_memory;
+
 /// Prints `netlist` as MLIR assembly in the hw, comb and seq dialects.
 pub(crate) fn lower(mut netlist: Netlist) -> Result<String, Residues> {
     let modules = netlist.modules.iter_mut();

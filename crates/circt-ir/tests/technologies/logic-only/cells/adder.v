@@ -2,9 +2,10 @@
 module \$adder (
 	input FIRST,
 	input [3:0] A, B,
-	input CARRY, CARRY_IN,
+	input CARRY,
+	(* chain_in *) input CARRY_IN,
 	output [3:0] Y,
-	output CARRY_OUT
+	(* chain_out *) output CARRY_OUT
 );
 	assign {CARRY_OUT, Y} = A + B + (FIRST ? CARRY : CARRY_IN);
 endmodule

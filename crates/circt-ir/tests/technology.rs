@@ -9,22 +9,28 @@ const ARITHMETIC: &str = "
     narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
     narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }";
 
-fn load(manifest: &str, map: &str, delays: &str) -> Result<Technology, TechnologyError> {
+const BLACK_BOXES: &str = "(* blackbox *) module BUF #(parameter DEPTH = 0, MODE = \"FAST\") (output O, input I); endmodule";
+const NO_DELAYS: &str = "(DELAYFILE (TIMESCALE 1ps))";
+
+fn load(
+    manifest: &str,
+    black_boxes: &str,
+    map: &str,
+    delays: &str,
+) -> Result<Technology, TechnologyError> {
     let directory = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| fs::write(directory.path().join(name), text).unwrap();
     write("technology.toml", manifest);
     write("map.v", map);
+    write("cells.v", black_boxes);
     write("timing.sdf", delays);
-    write(
-        "cells.v",
-        "(* blackbox *) module BUF #(parameter DEPTH = 0, MODE = \"FAST\") (output O, input I); endmodule",
-    );
     Technology::load(directory.path())
 }
 
 #[rstest]
 #[case::xc7("xc7", 6)]
 #[case::fabulous("fabulous", 4)]
+#[ignore = "requires EISENJOCH_SV_ELAB"]
 fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let technology = Technology::load(&root.join("technologies").join(name)).unwrap();
@@ -85,8 +91,75 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
     let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
-    let delays = "(DELAYFILE (TIMESCALE 1ps))";
-    let error = load(&manifest, map, delays).unwrap_err().to_string();
+    let error = load(&manifest, BLACK_BOXES, map, NO_DELAYS)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(expected), "{error}");
+}
+
+#[rstest]
+#[case::misspelt(
+    "blackbox, aera = 4",
+    "",
+    "cells.v:1: Module `BUF` has the attribute `aera`"
+)]
+#[case::of_a_port(
+    "blackbox, chain_in = \"I\"",
+    "",
+    "Module `BUF` has the attribute `chain_in`"
+)]
+#[case::of_a_module(
+    "blackbox",
+    "area = 1",
+    "Port `I` of module `BUF` has the attribute `area`"
+)]
+#[case::area(
+    "blackbox, area = \"4\"",
+    "",
+    "Give it a number of LUT areas, 0 or more"
+)]
+#[case::negative_area("blackbox, area = -1", "", "Give it a number of LUT areas, 0 or more")]
+#[case::area_without_value("blackbox, area", "", "Give it a number of LUT areas, 0 or more")]
+#[case::bel(
+    "blackbox, bel = 1",
+    "",
+    "Give it the type of a BEL in quotation marks"
+)]
+#[case::no_bels(
+    "blackbox, bel = \"B\", bels = 0",
+    "",
+    "Give it a number of BELs, 1 or more"
+)]
+#[case::chain(
+    "blackbox, bel = \"B\"",
+    "chain_in",
+    "Give it the name of a pin of the BEL"
+)]
+#[case::bels_alone("blackbox, bels = 2", "", "has the attribute `bels` and no `bel`")]
+#[case::chain_alone(
+    "blackbox",
+    "chain_in = \"I\"",
+    "has the attribute `chain_in` and no `bel`"
+)]
+#[case::lut_pin_alone(
+    "blackbox, lut_pin = \"WE\"",
+    "",
+    "has the attribute `lut_pin` and no `area`"
+)]
+fn a_faulty_attribute_of_a_cell_is_an_error(
+    #[case] of_cell: &str,
+    #[case] of_input: &str,
+    #[case] expected: &str,
+) {
+    let of_input = match of_input {
+        "" => String::new(),
+        attribute => format!("(* {attribute} *)"),
+    };
+    let cells = format!("(* {of_cell} *) module BUF (output O, {of_input} input I); endmodule");
+    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}");
+    let error = load(&manifest, &cells, "", NO_DELAYS)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains(expected), "{error}");
 }
 
@@ -167,7 +240,9 @@ fn assert_faulty_delays(delays: &str, expected: &[&str]) {
     let manifest = format!(
         "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"\nluts = {LUTS}\n{ARITHMETIC}\nrouting.net = 1"
     );
-    let error = load(&manifest, "", delays).unwrap_err().to_string();
+    let error = load(&manifest, BLACK_BOXES, "", delays)
+        .unwrap_err()
+        .to_string();
     for expected in expected.iter().chain(&["timing.sdf"]) {
         assert!(error.contains(expected), "{error}");
     }
@@ -199,6 +274,8 @@ fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected:
 
 fn assert_faulty_luts(luts: &str, expected: &str) {
     let manifest = format!("black_boxes = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
-    let error = load(&manifest, "", "").unwrap_err().to_string();
+    let error = load(&manifest, BLACK_BOXES, "", NO_DELAYS)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains(expected), "{error}");
 }

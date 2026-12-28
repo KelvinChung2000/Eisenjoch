@@ -1,26 +1,39 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{Complaint, DescriptionError, Entry, ShapeEntry};
+use super::construction::Construction;
+use super::{Complaint, DescriptionError, Entry};
 use crate::cell::Cell;
 use crate::target::Footprint;
+use crate::technology::attributes::{Role, CHAIN_IN, CHAIN_OUT};
 use crate::technology::{MapFile, ModuleHeader, NamedBels};
 use crate::TechnologyError;
 
-const DIRECTORY: &str = "cells";
-
 /// The files of a cell, and what the manifest says about it.
 #[derive(Debug)]
-pub(super) struct Source {
+pub(super) struct Files {
     pub(super) name: String,
     pub(super) entry: Entry,
-    /// What each shape takes of a device.
-    pub(super) footprints: Vec<Footprint>,
-    pub(super) file: PathBuf,
+    pub(super) function: MapFile,
     pub(super) header: ModuleHeader,
-    map: PathBuf,
+    pub(super) map: PathBuf,
     /// The module of the map file that takes the place of the cell.
     template: ModuleHeader,
+}
+
+/// The ports of a cell that dedicated wires connect to its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ChainPorts<'t> {
+    pub(super) output: &'t str,
+    pub(super) input: &'t str,
+}
+
+/// A cell with what its map file builds it from.
+#[derive(Debug)]
+pub(super) struct Source {
+    pub(super) files: Files,
+    pub(super) construction: Construction,
+    /// What each shape takes of a device.
+    pub(super) footprints: Vec<Footprint>,
 }
 
 /// Where the map file has an input of the description.
@@ -33,19 +46,17 @@ pub(in crate::description) enum InputKind {
     Unknown,
 }
 
-impl Source {
-    /// Finds the files of the cell `name` in the directory of a technology. Returns the
-    /// map file too.
-    pub(super) fn find(
+impl Files {
+    /// Reads the files of the cell `name` in the directory of a technology. Returns the map
+    /// file too.
+    pub(super) fn read(
         directory: &Path,
         name: &str,
         entry: Entry,
-        bels: &NamedBels,
     ) -> Result<(Self, MapFile), TechnologyError> {
-        let directory = directory.join(DIRECTORY);
-        let read = |file| MapFile::read(directory.join(file), BTreeMap::new());
-        let file = read(format!("{name}.v"))?;
-        let map = read(format!("{name}_map.v"))?;
+        let read = |file, role| MapFile::read(directory.join(file), entry.defines.clone(), role);
+        let function = read(&entry.function, Role::Function)?;
+        let map = read(&entry.map, Role::Map)?;
         let name = format!("${name}");
         let module = |file: &MapFile| {
             let mut modules = file.modules.iter();
@@ -58,24 +69,22 @@ impl Source {
             };
             module.ok_or_else(|| TechnologyError::Description(error()))
         };
-        let shapes = entry.shapes.iter();
-        let source = Self {
-            footprints: shapes.map(|shape| shape.footprint(bels)).collect(),
-            header: module(&file)?,
+        let files = Self {
+            header: module(&function)?,
             template: module(&map)?,
-            file: file.path,
+            function,
             map: map.path.clone(),
             name,
             entry,
         };
-        let error = |complaint| TechnologyError::Description(source.error(complaint));
-        source.check().map_err(error)?;
-        Ok((source, map))
+        let error = |complaint| TechnologyError::Description(files.error(complaint));
+        files.check().map_err(error)?;
+        Ok((files, map))
     }
 
     pub(super) fn error(&self, complaint: Complaint) -> DescriptionError {
         DescriptionError {
-            path: self.file.clone(),
+            path: self.function.path.clone(),
             complaint,
         }
     }
@@ -92,21 +101,15 @@ impl Source {
 
     /// The parameters that the shapes do not list. They set the start of registers.
     pub(super) fn starts(&self) -> Vec<&str> {
-        let shape = &self.entry.shapes[0].parameters;
+        let shape = &self.entry.shapes[0];
         let parameters = self.header.parameters.iter();
-        let starts = parameters.filter(|name| !shape.contains_key(*name));
+        let starts = parameters.filter(|name| !shape.0.contains_key(*name));
         starts.map(String::as_str).collect()
     }
 
-    /// What `cell` takes of a device, if it is this one.
-    pub(super) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
-        if self.name != cell.module {
-            return None;
-        }
-        let mut shapes = self.entry.shapes.iter().zip(&self.footprints);
-        let shape = shapes.find(|(shape, _)| shape.is_shape_of(cell));
-        let (_, footprint) = shape.expect("a cell has one of the shapes");
-        Some(*footprint)
+    /// Whether the BELs of the cell are blocks that a device has few of.
+    pub(super) fn takes_blocks(&self, construction: &Construction) -> bool {
+        self.entry.minimum.is_some() || construction.holds_memory
     }
 
     pub(super) fn port_without_map(&self, port: &str) -> Complaint {
@@ -144,37 +147,65 @@ impl Source {
         let Some(first) = shapes.first() else {
             return Err(Complaint::NoShape);
         };
-        for ShapeEntry {
-            area,
-            lut_pin,
-            parameters,
-            ..
-        } in shapes
-        {
-            if !(area.is_finite() && *area >= 0.0) {
-                return Err(Complaint::Area { area: *area });
-            }
-            if let (Some(pin), true) = (lut_pin, *area == 0.0) {
-                return Err(Complaint::PinWithoutArea { pin: pin.clone() });
-            }
-            let mut names = parameters.keys();
+        for shape in shapes {
+            let mut names = shape.0.keys();
             if let Some(parameter) = names.find(|name| !header.parameters.contains(name)) {
                 return Err(Complaint::UnknownShape {
                     parameter: parameter.clone(),
                 });
             }
-            if !parameters.keys().eq(first.parameters.keys()) {
+            if !shape.0.keys().eq(first.0.keys()) {
                 return Err(Complaint::UnevenShapes);
             }
         }
-        let ends = self.entry.chain.iter();
-        let mut ends = ends.flat_map(|chain| [(&chain.output, "output"), (&chain.input, "input")]);
-        match ends.find(|(port, _)| template.port(port).is_none() || header.port(port).is_none()) {
-            Some((port, direction)) => Err(Complaint::UnknownChain {
-                port: port.clone(),
-                direction,
-            }),
-            None => Ok(()),
+        Ok(())
+    }
+
+    pub(super) fn chain_ports(&self) -> Result<Option<ChainPorts<'_>>, Complaint> {
+        let [inputs, outputs] = [CHAIN_IN, CHAIN_OUT]
+            .map(|attribute| self.header.ports_with(attribute).collect::<Vec<_>>());
+        let (input, output) = match (inputs.as_slice(), outputs.as_slice()) {
+            ([], []) => return Ok(None),
+            ([input], [output]) => (*input, *output),
+            _ => {
+                return Err(Complaint::ChainEnds {
+                    inputs: inputs.len(),
+                    outputs: outputs.len(),
+                })
+            }
+        };
+        for port in [input, output] {
+            if self.kind(port) != InputKind::Port {
+                return Err(Complaint::ChainOption {
+                    port: port.to_owned(),
+                    map: self.map.clone(),
+                });
+            }
         }
+        Ok(Some(ChainPorts { output, input }))
+    }
+}
+
+impl Source {
+    pub(super) fn new(files: Files, construction: Construction, bels: &NamedBels) -> Self {
+        let takes_blocks = files.takes_blocks(&construction);
+        let shapes = construction.shapes.iter();
+        let footprints = shapes.map(|shape| shape.footprint(takes_blocks.then_some(bels)));
+        Self {
+            footprints: footprints.collect(),
+            files,
+            construction,
+        }
+    }
+
+    /// What `cell` takes of a device, if it is this one.
+    pub(super) fn footprint(&self, cell: &Cell<'_>) -> Option<Footprint> {
+        if self.files.name != cell.module {
+            return None;
+        }
+        let mut shapes = self.files.entry.shapes.iter().zip(&self.footprints);
+        let shape = shapes.find(|(shape, _)| shape.is_shape_of(cell));
+        let (_, footprint) = shape.expect("a cell has one of the shapes");
+        Some(*footprint)
     }
 }

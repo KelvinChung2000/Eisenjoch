@@ -20,11 +20,12 @@ bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
 [cells.adder]
-shapes = [{ area = 0 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "CARRY4", output = "CO3", input = "CIN" } }
+function = "cells/adder.v"
+map = "cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 0.5 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
 
 [routing]
 net = 300

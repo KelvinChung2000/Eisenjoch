@@ -16,14 +16,17 @@ bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
 [cells.adder]
-shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LOGIC_CELL", output = "COUT", input = "CIN" } }
+function = "../../../technologies/common/adder_with_carry.v"
+map = "../ice40/cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "../../../technologies/common/flip_flop.v"
+map = "../../../technologies/common/flip_flop_map.v"
+defines = { FLIP_FLOP = "SB_DFF" }
 
 [cells.sum_of_products]
-shapes = [{ area = 0, bel = "TWO_PRODUCTS" }]
+function = "cells/sum_of_products.v"
+map = "cells/sum_of_products_map.v"
 minimum = { operand = 3, result = 6 }
 
 [routing]

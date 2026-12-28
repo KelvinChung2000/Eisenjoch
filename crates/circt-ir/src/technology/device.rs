@@ -9,13 +9,13 @@ use crate::target::{BlockKind, Blocks, Capacity, Sites};
 /// The BELs that hold the LUTs of a device.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct LutSites {
+pub(crate) struct LutSites {
     bel: String,
     /// The number of BELs in one site. The parts of a fracturable LUT share a site.
     bels_for_each_site: u64,
 }
 
-/// The BELs that the manifest names, which a pass counts on a device.
+/// The BELs that a pass counts on a device.
 #[derive(Debug)]
 pub(crate) struct NamedBels {
     lut_sites: Option<LutSites>,
@@ -26,7 +26,7 @@ pub(crate) struct NamedBels {
 }
 
 impl NamedBels {
-    pub(super) fn new(
+    pub(crate) fn new(
         lut_sites: Option<LutSites>,
         blocks: BTreeSet<String>,
         memory_pins: BTreeSet<String>,
@@ -66,7 +66,7 @@ impl NamedBels {
         })
     }
 
-    /// The LUT sites whose BELs have the pin that the shapes name.
+    /// The LUT sites whose BELs have the pin that the cells name.
     pub(super) fn memory_sites(&self, database: &ChipDb) -> Result<Sites, TechnologyError> {
         let sites = self.lut_sites.as_ref().ok_or(TechnologyError::NoLutSites)?;
         let Some(pin) = &self.memory_pin else {
@@ -92,10 +92,10 @@ impl NamedBels {
         kinds.filter(move |(kind, _)| blocks.count(*kind) > 0)
     }
 
-    /// Blocks with the BEL of a shape.
+    /// Blocks with the BEL of a cell that multiplies or has a memory.
     pub(crate) fn blocks(&self, bel: &str, count: u64) -> Blocks {
         let kind = self.blocks.iter().position(|block| block == bel);
-        let kind = kind.expect("the technology lists the BEL of each shape");
+        let kind = kind.expect("the technology lists the BEL of each block");
         Blocks::of(BlockKind(kind), count)
     }
 }

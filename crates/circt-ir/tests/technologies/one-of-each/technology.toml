@@ -19,18 +19,21 @@ bels_for_each_site = 1
 files = ["lut_map.v"]
 
 [cells.adder]
-shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LUT4", output = "CO", input = "CI" } }
+function = "../../../technologies/common/adder.v"
+map = "cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 0 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
 
 [cells.multiplier]
-shapes = [{ area = 0, bel = "MUL16" }]
+function = "cells/multiplier.v"
+map = "cells/multiplier_map.v"
 minimum = { operand = 3, result = 6 }
 
 [cells.block_ram]
-shapes = [{ area = 0, bel = "RAM1K16" }]
+function = "cells/block_ram.v"
+map = "cells/block_ram_map.v"
 
 [routing]
 net = 0

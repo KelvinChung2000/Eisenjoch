@@ -1,3 +1,4 @@
+mod construction;
 mod datapath;
 mod datapaths;
 mod elaboration;
@@ -9,9 +10,9 @@ mod options;
 mod reader;
 mod source;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Add;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
@@ -27,83 +28,47 @@ pub(crate) use options::{CellOption, Domains, Relation};
 
 use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
-use crate::target::{Blocks, Footprint, Missing, TargetCosts};
-use crate::technology::{Link, MapFile, NamedBels};
-use crate::view::{HwModule, OpKind};
+use crate::target::{Footprint, Missing, TargetCosts};
+use crate::technology::{BlackBox, Link, LutSites, MapFile, NamedBels, TechnologyMap};
 use crate::{threads, TechnologyError};
-use datapaths::ZEROS;
-use elaboration::{elaborate, Copy};
+use construction::Construction;
 use memory::{Batch, MemoryCell};
 use operator::Operator;
-use source::Source;
+use source::{Files, Source};
 
 /// What the manifest says about a cell with a description.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
     /// The products that are worth the cell.
-    pub(crate) minimum: Option<Minimum>,
-    pub(crate) chain: Option<Chain>,
-    pub(crate) shapes: Vec<ShapeEntry>,
-}
-
-/// A form in which the device has a cell.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ShapeEntry {
-    /// The LUT sites that the cell takes, in the unit of the LUT areas.
-    area: f64,
-    /// The type of BEL that holds the cell, for one that multiplies or has a memory.
-    pub(crate) bel: Option<String>,
-    /// The number of these BELs.
-    #[serde(default = "one")]
-    bels: u64,
-    /// The pin of the LUT BELs that can hold the cell, if not all of them can.
-    pub(crate) lut_pin: Option<String>,
-    /// The values of the parameters that change widths or depths.
+    minimum: Option<Minimum>,
+    function: PathBuf,
+    map: PathBuf,
+    /// The macros for both files.
     #[serde(default)]
-    parameters: BTreeMap<String, u32>,
+    defines: BTreeMap<String, String>,
+    #[serde(default = "only_shape")]
+    shapes: Vec<ShapeEntry>,
 }
 
-impl Entry {
-    /// What a device lacks for the cell, if it `lacks` a BEL. Each shape needs the BEL of
-    /// the chain.
-    fn missing(&self, lacks: impl Fn(&str) -> bool) -> Option<Missing> {
-        let of_chain = self.chain.as_ref().map(|chain| &chain.link.bel);
-        let mut bels = BTreeSet::new();
-        let mut shapes = BTreeSet::new();
-        for (at, shape) in self.shapes.iter().enumerate() {
-            for bel in of_chain.into_iter().chain(&shape.bel) {
-                if lacks(bel) {
-                    bels.insert(bel.clone());
-                    shapes.insert(at);
-                }
-            }
-        }
-        (!shapes.is_empty()).then_some(Missing {
-            bels,
-            is_whole_cell: shapes.len() == self.shapes.len(),
-            shapes,
-        })
-    }
-}
+/// The values of the parameters that change widths or depths, for a form in which the
+/// device has a cell.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ShapeEntry(BTreeMap<String, u32>);
 
-fn one() -> u64 {
-    1
+fn only_shape() -> Vec<ShapeEntry> {
+    vec![ShapeEntry::default()]
 }
 
 impl ShapeEntry {
-    fn footprint(&self, named: &NamedBels) -> Footprint {
-        let blocks = self.bel.iter().map(|bel| named.blocks(bel, self.bels));
-        Footprint {
-            area: self.area,
-            memory_area: self.lut_pin.as_ref().map_or(0.0, |_| self.area),
-            blocks: blocks.fold(Blocks::NONE, Blocks::add),
-        }
+    /// The names of the parameters, and their values in Verilog.
+    fn settings(&self) -> impl Iterator<Item = (&str, String)> {
+        let parameters = self.0.iter();
+        parameters.map(|(name, value)| (name.as_str(), value.to_string()))
     }
 
     fn is_shape_of(&self, cell: &Cell<'_>) -> bool {
-        self.parameters.iter().all(|(name, value)| {
+        self.0.iter().all(|(name, value)| {
             cell.parameters.iter().any(|(parameter, setting)| {
                 let is_value = match setting {
                     Setting::Integer(constant) => constant.value() == (*value).into(),
@@ -112,6 +77,19 @@ impl ShapeEntry {
                 parameter == name && is_value
             })
         })
+    }
+}
+
+impl fmt::Display for ShapeEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parameters = self.0.iter();
+        let parameters: Vec<_> = parameters
+            .map(|(name, value)| format!("{name} = {value}"))
+            .collect();
+        match parameters.is_empty() {
+            true => write!(formatter, "the cell"),
+            false => write!(formatter, "the shape `{}`", parameters.join(", ")),
+        }
     }
 }
 
@@ -124,8 +102,7 @@ pub(crate) struct Minimum {
 }
 
 /// The ports of a cell that dedicated wires connect to its neighbours.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chain {
     pub(crate) output: String,
     pub(crate) input: String,
@@ -138,15 +115,8 @@ pub(crate) struct Chain {
 #[derive(Debug, Default)]
 pub(crate) struct Cells {
     sources: Vec<Source>,
-    kinds: OnceCell<Kinds>,
-    operators: OnceCell<Vec<Description>>,
-}
-
-/// The cells by what their modules hold.
-#[derive(Debug)]
-struct Kinds {
-    operators: Vec<usize>,
     memories: Vec<Batch>,
+    operators: OnceCell<Vec<Description>>,
 }
 
 /// A generic cell, with a datapath for each of its shapes.
@@ -187,37 +157,61 @@ pub(crate) struct Shape {
 }
 
 impl Cells {
-    /// Finds the files of each cell in the directory of a technology. Returns their map
-    /// files too.
+    /// Reads the files of each cell in the directory of a technology, and finds the real
+    /// cells that their map files instantiate.
     pub(crate) fn find(
         directory: &Path,
         entries: BTreeMap<String, Entry>,
-        bels: &NamedBels,
-    ) -> Result<(Self, Vec<MapFile>), TechnologyError> {
-        let sources = entries.into_iter();
-        let sources = sources.map(|(name, entry)| Source::find(directory, &name, entry, bels));
-        let sources = sources.collect::<Result<Vec<_>, _>>()?;
-        let (sources, maps) = sources.into_iter().unzip();
+        lut_sites: Option<LutSites>,
+        black_box_file: &MapFile,
+    ) -> Result<(Self, TechnologyMap, NamedBels), TechnologyError> {
+        let black_boxes = BlackBox::all(black_box_file)?;
+        let mut cells: Vec<Files> = Vec::new();
+        let mut maps: Vec<MapFile> = Vec::new();
+        for (name, entry) in entries {
+            let (files, map) = Files::read(directory, &name, entry)?;
+            is_new(&files.function, cells.iter().map(|known| &known.function))?;
+            if is_new(&map, maps.iter())? {
+                maps.push(map);
+            }
+            cells.push(files);
+        }
+        let map = TechnologyMap::new(maps)?;
+        let constructions = Construction::all(&cells, &map, black_box_file, &black_boxes)?;
+
+        let blocks = cells.iter().zip(&constructions);
+        let blocks = blocks.filter(|(files, construction)| files.takes_blocks(construction));
+        let blocks = blocks.flat_map(|(_, construction)| &construction.shapes);
+        let blocks = blocks.flat_map(|shape| shape.bels.keys().cloned());
+        let shapes = constructions.iter().flat_map(|cell| &cell.shapes);
+        let lut_pins = shapes.flat_map(|shape| shape.lut_pins.iter().cloned());
+        let bels = NamedBels::new(lut_sites, blocks.collect(), lut_pins.collect())?;
+
+        let sources = cells.into_iter().zip(constructions);
+        let sources: Vec<_> = sources
+            .map(|(files, construction)| Source::new(files, construction, &bels))
+            .collect();
         let cells = Self {
+            memories: Batch::all(&sources).map_err(TechnologyError::Description)?,
             sources,
-            ..Self::default()
+            operators: OnceCell::new(),
         };
-        Ok((cells, maps))
+        Ok((cells, map, bels))
     }
 
     /// The names of the cells with a chain, and the BEL pins that make it.
     pub(crate) fn links(&self) -> impl Iterator<Item = (&str, &Link)> {
         self.sources.iter().filter_map(|source| {
-            let chain = source.entry.chain.as_ref()?;
-            Some((source.name.as_str(), &chain.link))
+            let chain = source.construction.chain.as_ref()?;
+            Some((source.files.name.as_str(), &chain.link))
         })
     }
 
-    /// The cells with a shape or a chain that names a BEL which a device `lacks`.
+    /// The cells with a shape that takes a BEL which a device `lacks`.
     pub(crate) fn missing(&self, lacks: impl Fn(&str) -> bool) -> BTreeMap<String, Missing> {
         let cells = self.sources.iter().filter_map(|source| {
-            let missing = source.entry.missing(&lacks)?;
-            Some((source.name.clone(), missing))
+            let missing = source.construction.missing(&lacks)?;
+            Some((source.files.name.clone(), missing))
         });
         cells.collect()
     }
@@ -235,36 +229,30 @@ impl Cells {
         costs: &Arc<dyn TargetCosts>,
     ) -> Result<&[Description], DescriptionError> {
         let operators = self.operators.get_or_try_init(|| {
-            let operators = &self.kinds(api, costs)?.operators;
-            let read = |place: &usize| Description::read(&self.sources[*place], api, costs);
-            threads::map(operators, read).into_iter().collect()
+            let operators = self.sources.iter();
+            let operators = operators.filter(|source| !source.construction.holds_memory);
+            let operators: Vec<_> = operators.collect();
+            let read = |source: &&Source| Description::read(source, api, costs);
+            threads::map(&operators, read).into_iter().collect()
         });
         operators.map(Vec::as_slice)
     }
 
     /// Whether the technology has memory cells, on any device.
-    pub(crate) fn have_memories(
-        &self,
-        api: &'static Api,
-        costs: &Arc<dyn TargetCosts>,
-    ) -> Result<bool, DescriptionError> {
-        Ok(!self.kinds(api, costs)?.memories.is_empty())
+    pub(crate) fn have_memories(&self) -> bool {
+        !self.memories.is_empty()
     }
 
     /// The memory cells that the device has in batches, with the least that a memory in one
     /// of their shapes can cost. The cheapest one comes first.
-    pub(crate) fn memories(
-        &self,
-        api: &'static Api,
-        costs: &Arc<dyn TargetCosts>,
-    ) -> Result<Vec<(&Batch, f64)>, DescriptionError> {
-        let memories = self.kinds(api, costs)?.memories.iter();
+    pub(crate) fn memories(&self, costs: &dyn TargetCosts) -> Vec<(&Batch, f64)> {
+        let memories = self.memories.iter();
         let memories = memories.filter(|batch| batch.is_in(costs.device(), &self.sources));
         let mut memories: Vec<_> = memories
             .map(|batch| (batch, batch.least_sites(costs.capacity())))
             .collect();
         memories.sort_by(|(_, left), (_, right)| left.total_cmp(right));
-        Ok(memories)
+        memories
     }
 
     /// The memory cells of a batch.
@@ -276,37 +264,18 @@ impl Cells {
     ) -> Result<&'t [MemoryCell], DescriptionError> {
         batch.read(&self.sources, api, costs)
     }
+}
 
-    /// Elaborates the first shape of each cell to see whether it has a memory.
-    fn kinds(
-        &self,
-        api: &'static Api,
-        costs: &Arc<dyn TargetCosts>,
-    ) -> Result<&Kinds, DescriptionError> {
-        self.kinds.get_or_try_init(|| {
-            let copies = self.sources.iter().map(|source| Copy {
-                source,
-                shape: 0,
-                starts: vec![ZEROS.to_owned(); source.starts().len()],
-            });
-            let copies: Vec<_> = copies.collect();
-            let holds_memory = |module: &HwModule<'_>| {
-                let mut operations = module.operation().body();
-                operations
-                    .any(|operation| matches!(OpKind::read(operation), Some(OpKind::Memory(_))))
-            };
-            let memories: Vec<bool> = match copies.is_empty() {
-                true => Vec::new(),
-                false => elaborate(&copies, None, api, costs, |modules| {
-                    Ok(modules.iter().map(holds_memory).collect())
-                })?,
-            };
-            let (memories, operators): (Vec<_>, Vec<_>) =
-                (0..self.sources.len()).partition(|place| memories[*place]);
-            Ok(Kinds {
-                operators,
-                memories: Batch::all(&self.sources, &memories)?,
-            })
-        })
+/// Whether no other cell names the file. One that several cells name has one text.
+fn is_new<'f>(
+    file: &MapFile,
+    mut known: impl Iterator<Item = &'f MapFile>,
+) -> Result<bool, TechnologyError> {
+    match known.find(|known| known.path == file.path) {
+        None => Ok(true),
+        Some(known) if known.macros == file.macros => Ok(false),
+        Some(_) => Err(TechnologyError::UnequalDefines {
+            path: file.path.clone(),
+        }),
     }
 }

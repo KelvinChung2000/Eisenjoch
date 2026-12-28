@@ -11,4 +11,6 @@ sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "../../../technologies/common/flip_flop.v"
+map = "../../../technologies/common/flip_flop_map.v"
+defines = { FLIP_FLOP = "SB_DFF" }

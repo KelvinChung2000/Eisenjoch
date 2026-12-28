@@ -11,19 +11,23 @@ sum = { variables = 3, with_constant = 6 }
 comparison = { variables = 8, with_constant = 64 }
 
 [cells.adder]
-shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LOGIC_CELL", output = "COUT", input = "CIN" } }
+function = "../../../technologies/common/adder_with_carry.v"
+map = "cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
 
 [cells.block_ram]
+function = "cells/block_ram.v"
+map = "cells/block_ram_map.v"
 shapes = [
-    { area = 32, parameters = { WIDTH = 2, LANE = 2 } },
-    { area = 32, parameters = { WIDTH = 4, LANE = 4 } },
-    { area = 32, parameters = { WIDTH = 8, LANE = 8 } },
-    { area = 32, parameters = { WIDTH = 16, LANE = 1 } },
+    { WIDTH = 2, LANE = 2 },
+    { WIDTH = 4, LANE = 4 },
+    { WIDTH = 8, LANE = 8 },
+    { WIDTH = 16, LANE = 1 },
 ]
 
 [cells.large_ram]
-shapes = [{ area = 1024 }]
+function = "cells/large_ram.v"
+map = "cells/large_ram_map.v"

@@ -10,11 +10,11 @@ module DFFE #(parameter START = 0) (
 );
 endmodule
 
-(* blackbox *)
-module CARRY (input A, B, CI, output S, CO);
+(* blackbox, area = 1, bel = "LUT4" *)
+module CARRY (input A, B, (* chain_in = "CI" *) input CI, output S, (* chain_out = "CO" *) output CO);
 endmodule
 
-(* blackbox *)
+(* blackbox, bel = "MUL16" *)
 module MUL16 #(parameter HOLDS = 0) (
 	(* clkbuf_sink *) input C,
 	input E,
@@ -23,7 +23,7 @@ module MUL16 #(parameter HOLDS = 0) (
 );
 endmodule
 
-(* blackbox *)
+(* blackbox, bel = "RAM1K16" *)
 module RAM1K16 (
 	(* clkbuf_sink *) input C,
 	input WE, RE,

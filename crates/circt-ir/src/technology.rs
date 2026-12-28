@@ -1,6 +1,9 @@
+pub(crate) mod attributes;
+mod black_box;
 mod condition;
 mod delay_file;
 mod device;
+pub(crate) mod elaboration;
 mod link;
 mod map_file;
 pub(crate) mod template;
@@ -12,16 +15,18 @@ use std::path::{Path, PathBuf};
 use himbaechel_db::chipdb::ChipDb;
 use serde::Deserialize;
 
+pub(crate) use black_box::BlackBox;
 pub use delay_file::DelayFault;
-pub(crate) use device::NamedBels;
+pub(crate) use device::{LutSites, NamedBels};
 pub(crate) use link::Link;
 pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Pin};
 
 use crate::description::{Cells, DescriptionError, Entry};
 use crate::target::{Device, LutLibrary, NarrowArithmetic};
+use crate::Error;
+use attributes::Role;
 use delay_file::Routing;
-use device::LutSites;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
@@ -61,6 +66,33 @@ pub enum TechnologyError {
     },
     #[error("The manifest has only one of `timing` and `[routing]`. Give the SDF file in `timing` and the delay of a `net` in `[routing]`, or remove both.")]
     TimingWithoutRouting,
+    #[error("{}:{line}: {place} has the attribute `{attribute}`, which this file cannot give. {known}", path.display())]
+    UnknownAttribute {
+        path: PathBuf,
+        line: usize,
+        place: String,
+        attribute: String,
+        known: String,
+    },
+    #[error("{}:{line}: Attribute `{attribute}` of module `{module}` has a wrong value. Give it {expected}.", path.display())]
+    AttributeValue {
+        path: PathBuf,
+        line: usize,
+        module: String,
+        attribute: String,
+        expected: &'static str,
+    },
+    #[error("{}: Cell `{cell}` has the attribute `{attribute}` and no `{needed}`. Add `{needed}` to its module, or remove `{attribute}`.", path.display())]
+    IncompleteCell {
+        path: PathBuf,
+        cell: String,
+        attribute: &'static str,
+        needed: &'static str,
+    },
+    #[error("Two cells name the file {path:?} with different `defines`. Give both the same `defines`, or a file for each.")]
+    UnequalDefines { path: PathBuf },
+    #[error("The function and map files of the cells do not elaborate.\n{0}")]
+    Elaboration(Box<Error>),
     #[error("The cell file does not declare `{cell}`. Add a black box with its ports.")]
     UnknownCell { cell: String },
     #[error("Cell `{cell}` has no port `{port}`. Name one of the ports in the cell file.")]
@@ -81,24 +113,24 @@ pub enum TechnologyError {
         "The manifest puts no `{bel}` BEL into a LUT site. Set `bels_for_each_site` to at least 1."
     )]
     EmptySite { bel: String },
-    #[error("No `{bel}` BEL of the device has the pin `{pin}`, which the chain of `{cell}` names. Correct `link` of the chain.")]
+    #[error("No `{bel}` BEL of the device has the pin `{pin}`, which the chain of `{cell}` needs. Correct `chain_in` and `chain_out` in the cell file.")]
     NoChainPin {
         cell: String,
         bel: String,
         pin: String,
     },
-    #[error("No dedicated wires of the device lead from pin `{output}` of one `{bel}` BEL to pin `{input}` of another, as the chain of `{cell}` says. Correct `link` of the chain, or remove the chain.")]
+    #[error("No dedicated wires of the device lead from pin `{output}` of one `{bel}` BEL to pin `{input}` of another, as the chain of `{cell}` needs. Correct `chain_in` and `chain_out` in the cell file, or remove them from the function file.")]
     NoChainLink {
         cell: String,
         bel: String,
         output: String,
         input: String,
     },
-    #[error("The shapes name {0} different BELs. Name at most {max}.", max = crate::target::Blocks::MAX_KINDS)]
+    #[error("The cells that multiply or have a memory take {0} types of BEL. Give them at most {max}.", max = crate::target::Blocks::MAX_KINDS)]
     BlockKinds(usize),
-    #[error("The shapes name the LUT pins `{pins}`. Name one pin, which all LUT BELs with a memory have.")]
+    #[error("The cells have the LUT pins `{pins}`. Name one `lut_pin`, which all LUT BELs with a memory have.")]
     MemoryPins { pins: String },
-    #[error("The device has no LUT site whose `{bel}` BELs have the pin `{pin}`, which `lut_pin` of a shape names. Correct the pin, or remove the shapes with it.")]
+    #[error("The device has no LUT site whose `{bel}` BELs have the pin `{pin}`, which `lut_pin` of a cell names. Correct the pin, or remove the shapes with that cell.")]
     NoMemoryPin { bel: String, pin: String },
     #[error(transparent)]
     Description(DescriptionError),
@@ -155,6 +187,22 @@ pub(crate) struct TechnologyMap {
     pub(crate) templates: Vec<Template>,
 }
 
+impl TechnologyMap {
+    pub(crate) fn new(files: Vec<MapFile>) -> Result<Self, TechnologyError> {
+        let templates = Template::all(&files)?;
+        Ok(Self { files, templates })
+    }
+
+    /// The template with the name of a cell in one of the files.
+    pub(crate) fn template(&self, cell: &str, file: &Path) -> &Template {
+        let mut templates = self.templates.iter();
+        let template = templates.find(|template| {
+            template.header.name == cell && self.files[template.file].path == file
+        });
+        template.expect("the map file has a module with the name of the cell")
+    }
+}
+
 /// What a device family offers, read from a directory with a `technology.toml`, the
 /// declarations of its cells and the map files that turn generic cells into them.
 #[derive(Debug)]
@@ -182,7 +230,8 @@ impl Technology {
                 path,
                 source: Box::new(source),
             })?;
-        let black_boxes = MapFile::read(directory.join(manifest.black_boxes), BTreeMap::new())?;
+        let black_boxes = directory.join(manifest.black_boxes);
+        let black_boxes = MapFile::read(black_boxes, BTreeMap::new(), Role::BlackBoxes)?;
         for buffer in (manifest.pads.iter())
             .flat_map(|pads| [&pads.input, &pads.output])
             .chain(&manifest.clock_buffer)
@@ -198,19 +247,15 @@ impl Technology {
         };
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
-            let files = files.map(|file| MapFile::read(directory.join(file), entry.macros.clone()));
+            let files = files
+                .map(|file| MapFile::read(directory.join(file), entry.macros.clone(), Role::Map));
             let files = files.collect::<Result<Vec<_>, _>>()?;
-            let templates = Template::all(&files)?;
-            Ok((name, TechnologyMap { files, templates }))
+            Ok((name, TechnologyMap::new(files)?))
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
-        let shapes = manifest.cells.values().flat_map(|entry| &entry.shapes);
-        let blocks = shapes.clone().filter_map(|shape| shape.bel.clone());
-        let memory_pins = shapes.filter_map(|shape| shape.lut_pin.clone());
-        let bels = NamedBels::new(manifest.lut_sites, blocks.collect(), memory_pins.collect())?;
-        let (cells, files) = Cells::find(directory, manifest.cells, &bels)?;
-        let templates = Template::all(&files)?;
-        maps.insert("cells".into(), TechnologyMap { files, templates });
+        let (cells, map, bels) =
+            Cells::find(directory, manifest.cells, manifest.lut_sites, &black_boxes)?;
+        maps.insert("cells".into(), map);
         Ok(Self {
             cells,
             maps,

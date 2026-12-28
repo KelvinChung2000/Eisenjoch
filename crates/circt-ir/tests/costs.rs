@@ -1,6 +1,5 @@
 mod common;
 
-use std::fs;
 use std::sync::Arc;
 
 use circt_ir::{Extent, Picoseconds, Read, Sites, TargetCosts, Technology, TechnologyCosts};
@@ -81,23 +80,25 @@ fn a_memory_costs_the_blocks_that_hold_it(
     assert_eq!(cost.blocks.total(), blocks);
 }
 
-/// Makes a copy of a technology where `file` lacks the paragraph with `text`.
-fn copy_without(file: &str, text: &str) -> TempDir {
-    let copy = copy_with(COMPLETE, str::to_owned);
-    let path = copy.path().join(file);
-    let complete = fs::read_to_string(&path).unwrap();
-    let parts = complete.split("\n\n");
-    let kept = parts.filter(|part| !part.contains(text));
-    fs::write(&path, kept.collect::<Vec<_>>().join("\n\n")).unwrap();
-    copy
+/// Makes a copy of a technology where `name` lacks the paragraph with `missing`.
+fn copy_without(name: &str, missing: &str) -> TempDir {
+    copy_with(COMPLETE, |file, text| {
+        if file != name {
+            return text;
+        }
+        let parts = text.split("\n\n");
+        let kept = parts.filter(|part| !part.contains(missing));
+        kept.collect::<Vec<_>>().join("\n\n")
+    })
 }
 
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_device_without_the_adder_is_an_error() {
     let bels = [Bels::new("LOGIC_CELL", 128), Bels::new("MULTIPLIER", 10)];
-    let directory = copy_with(COMPLETE, |manifest| {
-        manifest.replace("link = { bel = \"LOGIC_CELL\"", "link = { bel = \"CARRY\"")
+    let directory = copy_with(COMPLETE, |file, text| match file {
+        "cells.v" => text.replace("bel = \"LOGIC_CELL\"", "bel = \"CARRY\""),
+        _ => text,
     });
     let technology = Arc::new(Technology::load(directory.path()).unwrap());
     let device = technology.device(&database(&bels)).unwrap();
@@ -126,7 +127,7 @@ fn costs_do_not_go_to_a_device_with_other_cells() {
 #[case::carry_chain(
     "technology.toml",
     "[cells.adder]",
-    "describes no cell with a `chain` that adds"
+    "describes no cell that adds and has ports with `chain_in`"
 )]
 #[case::flip_flop("technology.toml", "[cells.flip_flop]", "needs a flip-flop")]
 #[case::delays("timing.sdf", "(CELLTYPE \"SB_DFF\")", "Cell `SB_DFF` has no timing")]

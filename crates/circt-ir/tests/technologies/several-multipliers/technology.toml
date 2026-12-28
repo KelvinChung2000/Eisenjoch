@@ -16,23 +16,24 @@ bel = "LOGIC_CELL"
 bels_for_each_site = 1
 
 [cells.adder]
-shapes = [{ area = 1 }]
-chain = { output = "CARRY_OUT", input = "CARRY_IN", link = { bel = "LOGIC_CELL", output = "COUT", input = "CIN" } }
+function = "../../../technologies/common/adder_with_carry.v"
+map = "../ice40/cells/adder_map.v"
 
 [cells.flip_flop]
-shapes = [{ area = 1 }]
+function = "../../../technologies/common/flip_flop.v"
+map = "../../../technologies/common/flip_flop_map.v"
+defines = { FLIP_FLOP = "SB_DFF" }
 
 [cells.mul]
-shapes = [
-  { area = 0, bel = "MULTIPLIER_9", parameters = { WIDTH = 9 } },
-  { area = 0, bel = "MULTIPLIER_18", parameters = { WIDTH = 18 } },
-]
+function = "cells/mul.v"
+map = "cells/mul_map.v"
+shapes = [{ WIDTH = 9 }, { WIDTH = 18 }]
 minimum = { operand = 3, result = 6 }
 
 [cells.mul_add_27x18]
-shapes = [{ area = 0, bel = "MULTIPLIER_27" }]
+function = "cells/mul_add_27x18.v"
+map = "cells/mul_add_27x18_map.v"
 minimum = { operand = 3, result = 6 }
-chain = { output = "CASCADE_OUT", input = "CASCADE_IN", link = { bel = "MULTIPLIER_27", output = "PCOUT", input = "PCIN" } }
 
 [routing]
 net = 0

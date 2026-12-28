@@ -1,7 +1,8 @@
+use super::map_file::AttributeValue;
 use super::{MapFile, ModuleHeader, TechnologyError};
 
 const CELL_TYPE_ATTRIBUTE: &str = "techmap_celltype";
-const ATTRIBUTES: &str = "techmap_";
+pub(super) const ATTRIBUTES: &str = "techmap_";
 pub(crate) const REPLACE: &str = "_TECHMAP_REPLACE_";
 pub(crate) const FAIL: &str = "_TECHMAP_FAIL_";
 const CELL_TYPE: &str = "_TECHMAP_CELLTYPE_";
@@ -76,8 +77,8 @@ fn specials(header: &ModuleHeader) -> Result<Vec<(String, Special)>, &str> {
 fn cell_types(header: &ModuleHeader) -> Result<Vec<glob::Pattern>, &str> {
     let mut patterns = header.name.as_str();
     for attribute in &header.attributes {
-        match (attribute.name.as_str(), &attribute.text) {
-            (CELL_TYPE_ATTRIBUTE, Some(text)) => patterns = text,
+        match (attribute.name.as_str(), &attribute.value) {
+            (CELL_TYPE_ATTRIBUTE, Some(AttributeValue::Text(text))) => patterns = text,
             (name, _) if name.starts_with(ATTRIBUTES) => return Err(name),
             _ => {}
         }

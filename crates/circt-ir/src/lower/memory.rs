@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use super::{constant_bits, joined, literal, ModuleLowering, Place, Quoted, Value};
-use crate::fold::is_zero;
+use crate::fold::{is_zero, Roots};
 use crate::netlist::{
-    extended, Bits, Cell, Clock, Memory, MemoryId, Net, Position, Trit, WritePort,
+    extended, Bits, Cell, Clock, Memory, MemoryId, Net, NetlistModule, Position, Trit, WritePort,
 };
 use crate::residue::ResidueCause;
 
@@ -45,6 +47,47 @@ fn greatest_common_divisor(a: usize, b: usize) -> usize {
     }
 }
 
+/// Whether the lowering keeps one of the memories. The others become constants or registers.
+pub(crate) fn holds_memory(module: &NetlistModule, roots: &Roots) -> bool {
+    let mut memories = (0..module.memories.len()).map(MemoryId);
+    memories.any(|id| stays_memory(module, roots, id))
+}
+
+/// A memory with contents, or with a write that clears every word, becomes registers. One
+/// without writes becomes constants.
+fn stays_memory(module: &NetlistModule, roots: &Roots, id: MemoryId) -> bool {
+    let memory = &module.memories[id.0];
+    let writes = module.writes.iter().filter(|(port, _)| port.memory == id);
+    let mut writes = writes.peekable();
+    writes.peek().is_some()
+        && memory.contents.is_empty()
+        && !clears_every_word(roots, memory, writes)
+}
+
+fn clears_every_word<'n>(
+    roots: &Roots,
+    memory: &Memory,
+    writes: impl Iterator<Item = PlacedWrite<'n>>,
+) -> bool {
+    let cleared = writes.filter_map(|(port, _)| constant_index(roots, memory, &port.address));
+    let cleared: BTreeSet<u64> = cleared.collect();
+    cleared.len() as u64 == memory.depth
+}
+
+/// The word that a constant address names, if it lies in the memory.
+fn constant_index(roots: &Roots, memory: &Memory, address: &[Net]) -> Option<u64> {
+    let mut value = 0i128;
+    for (bit, net) in address.iter().enumerate() {
+        match roots.root(*net) {
+            Net::Signal(_) => return None,
+            Net::HIGH => value |= 1i128.checked_shl(bit as u32)?,
+            Net::Constant(_) => {}
+        }
+    }
+    let index = u64::try_from(value - i128::from(memory.lowest_index)).ok()?;
+    (index < memory.depth).then_some(index)
+}
+
 impl<'n> ModuleLowering<'n> {
     pub(super) fn lower_memory(&mut self, id: MemoryId) {
         let module = self.module;
@@ -70,7 +113,7 @@ impl<'n> ModuleLowering<'n> {
         self.locate(memory.position);
         let first = writes.first().map(|(port, _)| port);
         if let Some(first) = first {
-            if memory.contents.is_empty() && !self.clears_every_word(memory, &writes) {
+            if stays_memory(module, &self.roots, id) {
                 self.define_memory(Value::Memory(id.0), memory, first.clock, &writes, &reads);
                 return;
             }
@@ -90,30 +133,6 @@ impl<'n> ModuleLowering<'n> {
             })
             .collect();
         self.read_words(memory, &shape, &words, &reads);
-    }
-
-    fn clears_every_word(&self, memory: &Memory, writes: &[PlacedWrite]) -> bool {
-        let mut cleared: Vec<u64> = writes
-            .iter()
-            .filter_map(|(port, _)| self.constant_index(memory, &port.address))
-            .collect();
-        cleared.sort_unstable();
-        cleared.dedup();
-        cleared.len() as u64 == memory.depth
-    }
-
-    /// The word that a constant address names, if it lies in the memory.
-    fn constant_index(&self, memory: &Memory, address: &[Net]) -> Option<u64> {
-        let mut value = 0i128;
-        for (bit, net) in address.iter().enumerate() {
-            match self.roots.root(*net) {
-                Net::Signal(_) => return None,
-                Net::HIGH => value |= 1i128.checked_shl(bit as u32)?,
-                Net::Constant(_) => {}
-            }
-        }
-        let index = u64::try_from(value - i128::from(memory.lowest_index)).ok()?;
-        (index < memory.depth).then_some(index)
     }
 
     fn read_words(&mut self, memory: &Memory, shape: &Shape, words: &[Value], reads: &[ReadPort]) {
@@ -268,7 +287,7 @@ impl<'n> ModuleLowering<'n> {
         let mut next = state;
         for (port, position) in writes {
             self.locate(*position);
-            let hit = match self.constant_index(memory, &port.address) {
+            let hit = match constant_index(&self.roots, memory, &port.address) {
                 Some(written) if written == index => None,
                 Some(_) => continue,
                 None => {
