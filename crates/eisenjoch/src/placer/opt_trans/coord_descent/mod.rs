@@ -215,8 +215,8 @@ struct Descent<'a> {
     nets: NameFilteredNets,
     net_infos: Vec<NetInfo>,
     cell_nets: CellNets,
-    /// After a Dial-logit usage solve the labels match the swept positions, so
-    /// only the first iteration solves for labels alone. The change in pipe
+    /// After a Dial-logit usage solve the labels match the swept positions, so only
+    /// the first iteration after the analytic phase solves for labels alone. The change in pipe
     /// costs since then is small enough for the argmin.
     dist_cache: DistCache,
     pulls: PullTerms,
@@ -342,8 +342,8 @@ impl<'a> Descent<'a> {
     ) -> SolveOutcome {
         self.pulls
             .update_nets(&self.net_infos, self.network, self.cfg);
-        let has_labels = outer > 0 || self.is_analytic_phase(outer);
-        let solved = if has_labels && self.cfg.path_model == PathModel::DialLogit {
+        let needs_first_solve = outer == self.cfg.analytic.until;
+        let solved = if !needs_first_solve && self.cfg.path_model == PathModel::DialLogit {
             SolveOutcome::default()
         } else {
             self.solve_all_nets(displacement, SolvePass::Labels)
