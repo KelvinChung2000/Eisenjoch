@@ -10,6 +10,7 @@ use crate::target::Picoseconds;
 pub(crate) struct CellTiming {
     /// The SDF file with the delays.
     pub(super) file: PathBuf,
+    /// In the order of their spans, so that the order in the file cannot break a tie.
     pub(super) delays: Vec<CellDelay>,
 }
 
@@ -21,7 +22,7 @@ pub(super) struct CellDelay {
     pub(super) delay: Picoseconds,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Span {
     ClockTo { output: Pin },
     Setup { input: String },
@@ -29,7 +30,7 @@ pub(super) enum Span {
 }
 
 /// A port, or one bit of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Pin {
     pub(crate) port: String,
     pub(crate) bit: Option<u32>,

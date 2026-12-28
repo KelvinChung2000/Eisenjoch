@@ -143,6 +143,7 @@ impl Reader<'_> {
                 delays.push(self.delay(entry)?);
             }
         }
+        delays.sort_by(|one, other| one.span.cmp(&other.span));
         Ok(delays)
     }
 
@@ -330,5 +331,25 @@ mod tests {
             (vec![Picoseconds(5)], Picoseconds(7))
         );
         assert_eq!(delays.paths_to("O").count(), 0);
+    }
+
+    #[test]
+    fn the_order_of_the_entries_does_not_matter() {
+        let entries = [
+            "(IOPATH C O[1] (3))",
+            "(IOPATH A[1] O (2))",
+            "(IOPATH A[0] O (1))",
+        ];
+        let mut reversed = entries;
+        reversed.reverse();
+        let [first, second] = [entries, reversed].map(|entries| {
+            let entries = entries.concat();
+            let timing = delays("1ps", &format!("(DELAY (ABSOLUTE {entries}))"));
+            let delays = timing.with(&[]).unwrap();
+            let paths = delays.paths_to("O");
+            let paths = paths.map(|(input, output, delay)| (input.clone(), output.clone(), delay));
+            paths.collect::<Vec<_>>()
+        });
+        assert_eq!(first, second);
     }
 }
