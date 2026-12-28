@@ -61,9 +61,11 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
     };
     let mut min_wirelen = cost.wirelen;
     let mut peak_accept = 0u64;
+    let combined_stop = crate::env::flag("EISENJOCH_LU_STOP");
     for iter in 1.. {
         let mut n_move = 0u64;
         let mut n_accept = 0u64;
+        let before = (cost.timing, cost.wirelen);
         for _ in 0..cfg.inner_iters {
             for &cell in &autoplaced {
                 let bel =
@@ -94,10 +96,15 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         ctx.offer_live(crate::live::LiveProgress::bound("refine", Some(iter)))?;
 
         peak_accept = peak_accept.max(n_accept);
-        let tail_stop = cfg.tail_gain.is_some_and(|gain| {
-            stops_in_tail(n_accept, peak_accept, cost.wirelen, min_wirelen, gain)
-        });
-        let improved = cost.wirelen < min_wirelen;
+        let tail_stop = !combined_stop
+            && cfg.tail_gain.is_some_and(|gain| {
+                stops_in_tail(n_accept, peak_accept, cost.wirelen, min_wirelen, gain)
+            });
+        let improved = if combined_stop {
+            combined_gain(cfg.lambda, before, &cost) > 0.0
+        } else {
+            cost.wirelen < min_wirelen
+        };
         min_wirelen = min_wirelen.min(cost.wirelen);
         if (schedule.temp <= EXIT_TEMPERATURE && !improved) || tail_stop {
             break;
@@ -112,6 +119,12 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
             timing.update(ctx)?;
         }
         cost.refresh(ctx, timing.as_ref().map(|timing| &timing.sta), cfg);
+        if combined_stop && n_accept * ACCEPT_COLLAPSE_RATIO < peak_accept {
+            let retimed_gain = combined_gain(cfg.lambda, before, &cost);
+            if cfg.tail_gain.is_some_and(|gain| retimed_gain < gain) {
+                break;
+            }
+        }
     }
 
     stats.wirelen_after = cost.wirelen;
@@ -463,9 +476,27 @@ fn accept_and_commit(
 /// Timing and wirelength deltas, each normalised by its current total so
 /// neither unit dominates.
 fn weighted_delta(cost: &CostModel, staged: &Staged, cfg: &RefineCfg) -> f64 {
+    blended_change(
+        cfg.lambda,
+        (staged.timing_delta, cost.timing),
+        (staged.wirelen_delta as f64, cost.wirelen as f64),
+    )
+}
+
+/// Fall of the move cost since the iteration started at the totals `(timing, wirelen)`.
+fn combined_gain(lambda: f64, (timing, wirelen): (f64, i64), cost: &CostModel) -> f64 {
+    -blended_change(
+        lambda,
+        (cost.timing - timing, timing),
+        ((cost.wirelen - wirelen) as f64, wirelen as f64),
+    )
+}
+
+/// Each pair is a change and the total that it is relative to.
+fn blended_change(lambda: f64, timing: (f64, f64), wirelen: (f64, f64)) -> f64 {
     const EPSILON: f64 = 1e-20;
-    cfg.lambda * (staged.timing_delta / cost.timing.max(EPSILON))
-        + (1.0 - cfg.lambda) * (staged.wirelen_delta as f64 / (cost.wirelen as f64).max(EPSILON))
+    lambda * (timing.0 / timing.1.max(EPSILON))
+        + (1.0 - lambda) * (wirelen.0 / wirelen.1.max(EPSILON))
 }
 
 /// Metropolis acceptance; at refinement temperature almost, not exactly, greedy.
