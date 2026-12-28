@@ -68,22 +68,8 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
     "only one of `timing` and `[routing]`"
 )]
 #[case::routing_without_timing("routing.net = 1", "", "only one of `timing` and `[routing]`")]
-#[case::missing_net(
-    "timing = \"timing.sdf\"\nrouting.dedicated = {}",
-    "",
-    "missing field `net`"
-)]
+#[case::missing_net("timing = \"timing.sdf\"\nrouting = {}", "", "missing field `net`")]
 #[case::missing_delays("timing = \"other.sdf\"\nrouting.net = 1", "", "cannot read")]
-#[case::dedicated_cell(
-    "timing = \"timing.sdf\"\nrouting = { net = 1, dedicated = { BUFX = [\"I\"] } }",
-    "",
-    "does not declare `BUFX`"
-)]
-#[case::dedicated_port(
-    "timing = \"timing.sdf\"\nrouting = { net = 1, dedicated = { BUF = [\"A\"] } }",
-    "",
-    "`BUF` has no port `A`"
-)]
 #[case::devices("devices.a = { LC = 1 }", "", "unknown field `devices`")]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
@@ -131,6 +117,11 @@ fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[cas
     "blackbox, bel = \"B\"",
     "chain_in",
     "Give it the name of a pin of the BEL"
+)]
+#[case::dedicated(
+    "blackbox",
+    "dedicated = 1",
+    "Give it no value, because it only marks the port"
 )]
 #[case::bels_alone("blackbox, bels = 2", "", "has the attribute `bels` and no `bel`")]
 #[case::chain_alone(

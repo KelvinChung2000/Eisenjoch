@@ -25,4 +25,3 @@ map = "cells/flip_flop_map.v"
 
 [routing]
 net = 300
-dedicated = { CARRY4 = ["CI"] }

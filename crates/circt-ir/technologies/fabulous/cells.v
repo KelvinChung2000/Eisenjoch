@@ -27,7 +27,7 @@
 (* blackbox *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
 (* blackbox *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
 (* blackbox *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
-(* blackbox, area = 1, bel = "FABULOUS_LC" *) module LUT4_HA #(parameter [15:0] INIT = 0, parameter I0MUX = 1'b1) (output O, (* chain_out = "Co" *) output Co, input I0, I1, I2, I3, (* chain_in = "Ci" *) input Ci); endmodule
+(* blackbox, area = 1, bel = "FABULOUS_LC" *) module LUT4_HA #(parameter [15:0] INIT = 0, parameter I0MUX = 1'b1) (output O, (* chain_out = "Co" *) output Co, input I0, I1, I2, I3, (* chain_in = "Ci", dedicated *) input Ci); endmodule
 
 (* blackbox, area = 1 *) module LUTFF (input CLK, D, output O); endmodule
 (* blackbox, area = 1 *) module LUTFF_E (output O, input CLK, E, D); endmodule

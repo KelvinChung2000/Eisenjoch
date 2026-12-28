@@ -9,10 +9,10 @@ module MAC27 #(parameter SOURCE = 0) (
 	input signed [26:0] A,
 	input signed [17:0] B,
 	input signed [47:0] C,
-	(* chain_in = "PCIN" *) input signed [47:0] PCIN,
+	(* chain_in = "PCIN", dedicated *) input signed [47:0] PCIN,
 	output signed [47:0] P,
 	(* chain_out = "PCOUT" *) output signed [47:0] PCOUT
 );
 endmodule
-(* blackbox, area = 1, bel = "LOGIC_CELL" *) module \$__ICE40_CARRY_WRAPPER #(parameter LUT = 0, I3_IS_CI = 0) ((* chain_out = "COUT" *) output CO, output O, input A, B, (* chain_in = "CIN" *) input CI, input I0, I3); endmodule
+(* blackbox, area = 1, bel = "LOGIC_CELL" *) module \$__ICE40_CARRY_WRAPPER #(parameter LUT = 0, I3_IS_CI = 0) ((* chain_out = "COUT" *) output CO, output O, input A, B, (* chain_in = "CIN", dedicated *) input CI, input I0, I3); endmodule
 (* blackbox, area = 1 *) module SB_DFF (output Q, input C, D); endmodule

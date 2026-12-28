@@ -11,7 +11,7 @@ module DFFE #(parameter START = 0) (
 endmodule
 
 (* blackbox, area = 1, bel = "LUT4" *)
-module CARRY (input A, B, (* chain_in = "CI" *) input CI, output S, (* chain_out = "CO" *) output CO);
+module CARRY (input A, B, (* chain_in = "CI", dedicated *) input CI, output S, (* chain_out = "CO" *) output CO);
 endmodule
 
 (* blackbox, bel = "MUL16" *)

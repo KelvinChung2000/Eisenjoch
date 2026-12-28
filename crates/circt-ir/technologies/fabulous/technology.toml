@@ -32,4 +32,3 @@ map = "cells/mul_add_map.v"
 
 [routing]
 net = 3000
-dedicated = { LUT4_HA = ["Ci"] }

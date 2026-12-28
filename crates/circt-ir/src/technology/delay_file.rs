@@ -8,6 +8,7 @@ use sdf::{
 };
 use serde::Deserialize;
 
+use super::attributes::DEDICATED;
 use super::condition::{Comparison, Condition, Value};
 use super::timing::{CellDelay, CellTiming, Pin, Span};
 use super::{MapFile, ModuleHeader, TechnologyError};
@@ -21,9 +22,6 @@ const FEMTOSECONDS_IN_A_PICOSECOND: u64 = 1000;
 pub(super) struct Routing {
     /// The delay of the net in front of a pin.
     net: Picoseconds,
-    /// The inputs of each cell whose net has no delay.
-    #[serde(default)]
-    dedicated: BTreeMap<String, Vec<String>>,
 }
 
 /// What is wrong with the delays of a cell.
@@ -57,38 +55,12 @@ pub enum DelayFault {
     Unsupported(String),
 }
 
-impl Routing {
-    /// Whether each dedicated input is a port of a declared cell.
-    fn check(&self, cells: &MapFile) -> Result<(), TechnologyError> {
-        for (name, ports) in &self.dedicated {
-            let cell = cells.modules.iter().find(|cell| cell.name == *name);
-            let cell = cell.ok_or_else(|| TechnologyError::UnknownCell { cell: name.clone() })?;
-            if let Some(port) = ports.iter().find(|port| cell.port(port).is_none()) {
-                return Err(TechnologyError::UnknownPort {
-                    cell: name.clone(),
-                    port: port.clone(),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn net_to(&self, cell: &ModuleHeader, input: &Pin) -> Picoseconds {
-        let dedicated = self.dedicated.get(&cell.name);
-        match dedicated.is_some_and(|ports| ports.contains(&input.port)) {
-            true => Picoseconds(0),
-            false => self.net,
-        }
-    }
-}
-
 /// Reads the delays of the cells from an SDF file and adds the nets to the paths.
 pub(super) fn read(
     path: PathBuf,
     routing: &Routing,
     cells: &MapFile,
 ) -> Result<BTreeMap<String, CellTiming>, TechnologyError> {
-    routing.check(cells)?;
     let text = std::fs::read_to_string(&path).map_err(|source| TechnologyError::Read {
         path: path.clone(),
         source,
@@ -177,7 +149,12 @@ impl Reader<'_> {
                 let (span, delay) = match input.edge {
                     Some(_) => (Span::ClockTo { output }, delay),
                     None => {
-                        let net = self.routing.net_to(self.cell, &from);
+                        let port = self.cell.port(&from.port);
+                        let is_dedicated = port.is_some_and(|port| port.has(DEDICATED));
+                        let net = match is_dedicated {
+                            true => Picoseconds(0),
+                            false => self.routing.net,
+                        };
                         let input = from;
                         (Span::Path { input, output }, delay + net)
                     }
@@ -278,7 +255,7 @@ mod tests {
     use crate::technology::attributes::Role;
 
     const CELL: &str =
-        "(* blackbox *) module ADD (output [1:0] O, input [1:0] A, input C); endmodule";
+        "(* blackbox *) module ADD (output [1:0] O, input [1:0] A, (* dedicated *) input C); endmodule";
 
     /// The net in front of a pin takes 10 ps, but not in front of `C`.
     fn delays(timescale: &str, entries: &str) -> CellTiming {
@@ -291,7 +268,6 @@ mod tests {
         let cells = MapFile::read(cells, BTreeMap::new(), Role::BlackBoxes).unwrap();
         let routing = Routing {
             net: Picoseconds(10),
-            dedicated: BTreeMap::from([("ADD".into(), vec!["C".into()])]),
         };
         read(file, &routing, &cells).unwrap().remove("ADD").unwrap()
     }

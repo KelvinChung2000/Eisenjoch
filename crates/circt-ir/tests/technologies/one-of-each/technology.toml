@@ -32,4 +32,3 @@ map = "cells/block_ram_map.v"
 
 [routing]
 net = 0
-dedicated = { CARRY = ["CI"] }

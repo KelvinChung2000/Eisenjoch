@@ -26,4 +26,3 @@ map = "cells/sum_of_products_map.v"
 
 [routing]
 net = 0
-dedicated = { "$__ICE40_CARRY_WRAPPER" = ["CI"] }

@@ -15,6 +15,8 @@ pub(super) const LUT_PIN: &str = "lut_pin";
 /// of the BEL.
 pub(crate) const CHAIN_IN: &str = "chain_in";
 pub(crate) const CHAIN_OUT: &str = "chain_out";
+/// An input that dedicated wires reach, so that its net has no delay.
+pub(super) const DEDICATED: &str = "dedicated";
 
 /// What a technology uses a Verilog file for, which decides the attributes in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +42,22 @@ impl Role {
                 CHAIN_OUT,
                 "clkbuf_driver",
                 "clkbuf_sink",
+                DEDICATED,
                 "iopad_external_pin",
             ],
             Self::Function => &[CHAIN_IN, CHAIN_OUT],
             Self::Map => &["force_downto"],
+        }
+    }
+
+    /// What an error says about a value of a port attribute that must have none.
+    fn reason_against_a_value(self, attribute: &str) -> Option<&'static str> {
+        match self {
+            Self::BlackBoxes if attribute == DEDICATED => {
+                Some("no value, because it only marks the port")
+            }
+            Self::Function => Some("no value, because the cell file names the pin"),
+            Self::BlackBoxes | Self::Map => None,
         }
     }
 
@@ -84,14 +98,18 @@ impl Role {
                     return error(unknown, known, place);
                 }
                 let mut attributes = port.attributes.iter();
-                let valued = attributes.find(|attribute| attribute.value.is_some());
-                if let (Self::Function, Some(attribute)) = (self, valued) {
+                let valued = attributes.find_map(|attribute| {
+                    attribute.value.as_ref()?;
+                    let expected = self.reason_against_a_value(&attribute.name)?;
+                    Some((attribute, expected))
+                });
+                if let Some((attribute, expected)) = valued {
                     return Err(TechnologyError::AttributeValue {
                         path: path.to_owned(),
                         line: attribute.line,
                         module: module.name.clone(),
                         attribute: attribute.name.clone(),
-                        expected: "no value, because the cell file names the pin",
+                        expected,
                     });
                 }
             }

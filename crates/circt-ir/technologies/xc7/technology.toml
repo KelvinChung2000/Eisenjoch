@@ -108,9 +108,3 @@ output = "O"
 
 [routing]
 net = 300
-
-[routing.dedicated]
-CARRY4 = ["CI"]
-MUXF7 = ["I0", "I1"]
-MUXF8 = ["I0", "I1"]
-DSP48E1 = ["PCIN"]

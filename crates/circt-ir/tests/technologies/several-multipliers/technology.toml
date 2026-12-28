@@ -31,4 +31,3 @@ map = "cells/mul_add_27x18_map.v"
 
 [routing]
 net = 0
-dedicated = { "$__ICE40_CARRY_WRAPPER" = ["CI"], MAC27 = ["PCIN"] }

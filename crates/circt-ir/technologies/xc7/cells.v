@@ -28,10 +28,10 @@
 (* blackbox *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
 (* blackbox *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
 (* blackbox *) module INV (output O, input I); endmodule
-(* blackbox *) module MUXF7 (output O, input I0, I1, S); endmodule
-(* blackbox *) module MUXF8 (output O, input I0, I1, S); endmodule
+(* blackbox *) module MUXF7 (output O, (* dedicated *) input I0, (* dedicated *) input I1, input S); endmodule
+(* blackbox *) module MUXF8 (output O, (* dedicated *) input I0, (* dedicated *) input I1, input S); endmodule
 (* blackbox *) module MUXF9 (output O, input I0, I1, S); endmodule
-(* blackbox, bel = "CARRY4" *) module CARRY4 ((* chain_out = "CO3" *) output [3:0] CO, output [3:0] O, (* chain_in = "CIN" *) input CI, input CYINIT, input [3:0] DI, S); endmodule
+(* blackbox, bel = "CARRY4" *) module CARRY4 ((* chain_out = "CO3" *) output [3:0] CO, output [3:0] O, (* chain_in = "CIN", dedicated *) input CI, input CYINIT, input [3:0] DI, S); endmodule
 
 (* blackbox, area = 0.5 *) module FDRE #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
 (* blackbox, area = 0.5 *) module FDRE_1 #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
@@ -67,7 +67,7 @@
   output PATTERNBDETECT, PATTERNDETECT, (* chain_out = "PCOUT0" *) output [47:0] PCOUT, output UNDERFLOW, input [29:0] A, ACIN, input [3:0] ALUMODE, input
   [17:0] B, BCIN, input [47:0] C, input CARRYCASCIN, CARRYIN, input [2:0] CARRYINSEL, input CEA1, CEA2, CEAD, CEALUMODE, CEB1,
   CEB2, CEC, CECARRYIN, CECTRL, CED, CEINMODE, CEM, CEP, (* clkbuf_sink *) input CLK, input [24:0] D, input [4:0] INMODE, input
-  MULTSIGNIN, input [6:0] OPMODE, (* chain_in = "PCIN0" *) input [47:0] PCIN, input RSTA, RSTALLCARRYIN, RSTALUMODE, RSTB, RSTC, RSTCTRL, RSTD, RSTINMODE,
+  MULTSIGNIN, input [6:0] OPMODE, (* chain_in = "PCIN0", dedicated *) input [47:0] PCIN, input RSTA, RSTALLCARRYIN, RSTALUMODE, RSTB, RSTC, RSTCTRL, RSTD, RSTINMODE,
   RSTM, RSTP); endmodule
 (* blackbox, bel = "RAMB18E1_RAMB18E1" *) module RAMB18E1 #(parameter integer DOA_REG=0, DOB_REG=0, READ_WIDTH_A=0, READ_WIDTH_B=0, WRITE_WIDTH_A=0,
   WRITE_WIDTH_B=0, parameter [255:0] INITP_00=0, INITP_01=0, INITP_02=0, INITP_03=0, INITP_04=0, INITP_05=0, INITP_06=0,
