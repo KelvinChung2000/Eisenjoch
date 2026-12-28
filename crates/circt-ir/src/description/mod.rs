@@ -42,7 +42,7 @@ use source::{Files, Source};
 pub(crate) struct Entry {
     function: PathBuf,
     map: PathBuf,
-    /// The macros for both files.
+    /// The Verilog macros for both files.
     #[serde(default)]
     defines: BTreeMap<String, String>,
     #[serde(default = "only_shape")]
@@ -260,7 +260,7 @@ fn is_new<'f>(
 ) -> Result<bool, TechnologyError> {
     match known.find(|known| known.path == file.path) {
         None => Ok(true),
-        Some(known) if known.macros == file.macros => Ok(false),
+        Some(known) if known.defines == file.defines => Ok(false),
         Some(_) => Err(TechnologyError::UnequalDefines {
             path: file.path.clone(),
         }),

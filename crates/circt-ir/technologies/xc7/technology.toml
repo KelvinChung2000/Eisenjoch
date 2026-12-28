@@ -15,7 +15,7 @@ bels_for_each_site = 2
 
 [maps.luts]
 files = ["lut_map.v"]
-macros = { LUT_WIDTH = "6" }
+defines = { LUT_WIDTH = "6" }
 
 [cells.lut_ram_single]
 function = "cells/lut_ram_single.v"

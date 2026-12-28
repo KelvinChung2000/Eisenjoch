@@ -13,7 +13,7 @@ const SPECIAL: &str = "_TECHMAP_";
 pub(crate) struct MapFile {
     pub(crate) path: PathBuf,
     pub(crate) text: String,
-    pub(crate) macros: BTreeMap<String, String>,
+    pub(crate) defines: BTreeMap<String, String>,
     pub(crate) modules: Vec<ModuleHeader>,
 }
 
@@ -52,14 +52,14 @@ pub(crate) struct PortHeader {
 impl MapFile {
     pub(crate) fn read(
         path: PathBuf,
-        macros: BTreeMap<String, String>,
+        defines: BTreeMap<String, String>,
         role: Role,
     ) -> Result<Self, TechnologyError> {
         let text = std::fs::read_to_string(&path).map_err(|source| TechnologyError::Read {
             path: path.clone(),
             source,
         })?;
-        let tokens = Lexer::new(&path, &text, &macros).tokens()?;
+        let tokens = Lexer::new(&path, &text, &defines).tokens()?;
         let modules = Headers {
             path: &path,
             text: &text,
@@ -71,7 +71,7 @@ impl MapFile {
         Ok(Self {
             path,
             text,
-            macros,
+            defines,
             modules,
         })
     }
@@ -87,10 +87,10 @@ impl MapFile {
         for (header, name) in names {
             text.replace_range(header.name_range.clone(), name);
         }
-        let macros: String = (self.macros.iter())
+        let defines: String = (self.defines.iter())
             .map(|(name, value)| format!("`define {name} {value}\n"))
             .collect();
-        format!("{macros}`line 1 \"{}\" 0\n{text}", self.path.display())
+        format!("{defines}`line 1 \"{}\" 0\n{text}", self.path.display())
     }
 }
 
@@ -152,12 +152,12 @@ struct Lexer<'t> {
 }
 
 impl<'t> Lexer<'t> {
-    fn new(path: &'t Path, text: &'t str, macros: &'t BTreeMap<String, String>) -> Self {
+    fn new(path: &'t Path, text: &'t str, defines: &'t BTreeMap<String, String>) -> Self {
         Self {
             path,
             text,
             at: 0,
-            defined: macros.keys().map(String::as_str).collect(),
+            defined: defines.keys().map(String::as_str).collect(),
             conditionals: Vec::new(),
         }
     }

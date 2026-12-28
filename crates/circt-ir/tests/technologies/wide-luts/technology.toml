@@ -12,4 +12,4 @@ luts = [
 
 [maps.luts]
 files = ["../../../technologies/xc7/lut_map.v"]
-macros = { LUT_WIDTH = "6" }
+defines = { LUT_WIDTH = "6" }

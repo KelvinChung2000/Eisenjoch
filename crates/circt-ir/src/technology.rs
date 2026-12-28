@@ -158,7 +158,7 @@ struct Manifest {
 struct MapEntry {
     files: Vec<PathBuf>,
     #[serde(default)]
-    macros: BTreeMap<String, String>,
+    defines: BTreeMap<String, String>,
 }
 
 /// The cells between the ports of the top module and the logic.
@@ -246,7 +246,7 @@ impl Technology {
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
             let files = files
-                .map(|file| MapFile::read(directory.join(file), entry.macros.clone(), Role::Map));
+                .map(|file| MapFile::read(directory.join(file), entry.defines.clone(), Role::Map));
             let files = files.collect::<Result<Vec<_>, _>>()?;
             Ok((name, TechnologyMap::new(files)?))
         });
