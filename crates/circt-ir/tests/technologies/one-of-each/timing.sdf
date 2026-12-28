@@ -39,8 +39,8 @@
     (INSTANCE *)
     (DELAY
       (ABSOLUTE
-        (COND HOLDS == 0 (IOPATH A P[31] (2000)))
-        (COND HOLDS == 0 (IOPATH B P[31] (2000)))
+        (COND HOLDS == 0 (IOPATH A P (2000)))
+        (COND HOLDS == 0 (IOPATH B P (2000)))
         (COND HOLDS == 1 (IOPATH (posedge C) P (400)))
       )
     )
