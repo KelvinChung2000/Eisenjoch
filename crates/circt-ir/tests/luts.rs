@@ -258,10 +258,12 @@ fn a_lut_with_other_names_is_an_error(#[case] old: &str, #[case] new: &str) {
 #[case::direction("input [WIDTH-1:0] A, output Y", "output [WIDTH-1:0] A, input Y")]
 #[ignore = "requires EISENJOCH_SV_ELAB"]
 fn a_lut_with_other_ports_is_an_error(#[case] old: &str, #[case] new: &str) {
-    let mut luts = Luts::default();
-    luts.map = "module \\$lut #(parameter WIDTH = 0, LUT = 0) (input [WIDTH-1:0] A, output Y);
-        LUT1 a (); endmodule"
-        .replacen(old, new, 1);
+    let map = "module \\$lut #(parameter WIDTH = 0, LUT = 0) (input [WIDTH-1:0] A, output Y);
+        LUT1 a (); endmodule";
+    let luts = Luts {
+        map: map.replacen(old, new, 1),
+        ..Luts::default()
+    };
     let error = luts.error();
     assert!(
         error.contains("lut_map.v\" declares another one"),
