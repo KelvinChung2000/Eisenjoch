@@ -123,25 +123,24 @@ Rust.
 `crates/circt-ir/tests/technologies/one-of-each` is a small one to start from, with a
 LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 
-1. Declare the cells as black boxes with their [attributes](#attributes-of-the-cells), and
-   write the map of the LUTs. Set `black_boxes`, `luts`, `narrow_arithmetic`, `lut_sites`
-   and `maps.luts` in the manifest.
-2. Describe a cell that adds and a flip-flop, as in [Describe a cell](#describe-a-cell).
-   The other cells and the pads are optional. Without a cell that multiplies, products
-   become logic. A design with a memory needs a memory cell.
+1. Declare the cells as black boxes with their [attributes](#attributes-of-the-cells). Take
+   the names of the BELs and their pins from the chip databases of the devices.
+2. Write the map file of the LUTs. Then describe a cell that adds and a flip-flop, as in
+   [Describe a cell](#describe-a-cell). The other cells are optional. Without a cell that
+   multiplies, products become logic. A design with a memory needs a memory cell.
 3. Write the [delays](#delays-of-the-cells) of every cell that the map files instantiate. A
    placeholder is allowed when the comment above the cell says so.
-4. Take the BEL and pin names in the cell file and in `lut_sites` from the chip databases of
-   the devices.
+4. List the files in the manifest, and the shapes that the device has.
 
 The passes need to know what a sum, a selection, a product, a memory or the logic around
 a memory cell costs. No entry states that. Each run maps small operators to the cells of
 the technology and measures their area and delay. A cell in them that has no delays in
 the SDF file is an error.
 
-The manifest says nothing about a device. `Technology::device` reads these numbers from a
-chip database: the LUT sites, the part of them that can hold a memory, the BELs of the
-cells that multiply or have a memory and the longest chain of each cell.
+The manifest lists files and shapes, and says nothing about a device. `Technology::device`
+reads these numbers from a chip database: the LUT sites, the part of them that can hold a
+memory, the BELs of the cells that multiply or have a memory and the longest chain of each
+cell.
 
 The mapping does not use a cell or a shape whose BEL the device lacks. Without the cells
 that multiply, products become logic. Memories go to the other memory cells or to
@@ -155,14 +154,9 @@ The manifest has these entries:
 | Entry | Content |
 | --- | --- |
 | `black_boxes` | The cell file, which is the Verilog file with the black boxes. See [Attributes of the cells](#attributes-of-the-cells). |
-| `luts` | The `area` and the `delays` of a LUT with 1 input, 2 inputs and so on, up to 8. Each input has a delay in ps, the slowest input first. The delays include the net in front of the LUT. |
-| `narrow_arithmetic` | The widest `sum` and `comparison` that `cover-luts` builds from LUTs, for two `variables` and for one operand `with_constant`. |
-| `lut_sites` | The `bel` that holds a LUT in the chip database and the number of `bels_for_each_site`, which is 2 where the two halves of a fracturable LUT are BELs of their own. |
-| `timing` | The SDF file with the [delays of the cells](#delays-of-the-cells). It needs `routing`. |
-| `routing` | The delay of a `net` in ps, which each path of a cell gets in front. The table `dedicated` lists for each cell the inputs whose net has no delay. |
-| `maps.<name>` | The `files` and the `macros` of one `techmap` step. The map `luts` is required. It holds the module `$lut` with the parameters `WIDTH` and `LUT`, the truth table, the input `A[WIDTH-1:0]` and the output `Y`. |
-| `cells.<name>` | A generic cell that the passes can use, see [Describe a cell](#describe-a-cell). |
-| `pads.input`, `pads.output`, `clock_buffer` | Optional. The `cell` with its `input` and `output` ports. |
+| `timing` | The SDF file with the [delays of the cells](#delays-of-the-cells). |
+| `cells.<name>` | A generic cell that the passes can use, see [Describe a cell](#describe-a-cell). The cell `lut` is required. |
+| `maps.<name>` | Optional. The `files` and the `defines` of a `techmap` step of your own, which `techmap{map=<name>}` runs. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
@@ -189,7 +183,7 @@ that it takes. With `--word-level` no memory is mapped, and an estimate takes it
 product that is too wide for one cell, and takes the cells and shapes that need the
 least area together with the LUTs that add up the parts. It takes in the registers, the adder in front
 and the sum behind a product where the function stays the same and the sum is on
-time. A product below the `minimum` becomes logic.
+time. A product with an operand of 1 bit or a result of fewer than 9 bits becomes logic.
 
 `map-shift-registers` takes rows of register bits that load at the same time and
 have no reset. It cuts a row behind a stage that something else reads, unless the
@@ -208,11 +202,17 @@ cell has the enable, the reset, the start value or the clock edge that the bit n
 builds that from logic around the cell. A bit that no logic can help, such as one with an
 asynchronous reset that no cell has, is an error.
 
-`cover-luts` writes one truth table for each LUT and leaves a wider sum or comparison as
-it is. It counts the delays of the mapped cells from the SDF file, and a cell that only the
-design uses and that the file lacks has none. The delays of `fabulous` are the
-placeholders that FABulous uses for a fabric without a timing model, so do not predict a
-clock frequency with them.
+`cover-luts` writes one truth table for each LUT. It takes in a sum of up to 3 bits and
+a comparison of up to 8 bits, or of up to 6 and 64 bits where one operand is a constant.
+It leaves a wider one as it is. It counts the delays of the mapped cells from the SDF
+file, and a cell that only the design uses and that the file lacks has none. The delays
+of `fabulous` are the placeholders that FABulous uses for a fabric without a timing
+model, so do not predict a clock frequency with them.
+
+`map-truth-tables` writes a `$lut` for each truth table. `insert-pads` puts an `$input_pad`
+or an `$output_pad` at each bit of the ports of the top module, and `insert-clock-buffers`
+puts a `$clock_buffer` in front of the clock pins. A bit that has a pad or a buffer gets no
+other. The last `techmap{map=cells}` turns these cells into real ones.
 
 ### Attributes of the cells
 
@@ -223,14 +223,20 @@ The physical facts of a cell are attributes in the cell file:
 | `area` | Cell | The LUT sites that nothing else can use, in the unit of the LUT areas. A cell without it takes none, such as a carry chain beside the LUTs or a block with a site of its own. |
 | `bel` | Cell | The type of BEL that holds the cell. A cell that multiplies needs it, and so does a cell with a chain. |
 | `bels` | Cell | The number of these BELs, 1 by default. |
+| `net_delay` | Cell | The delay in ps of a net of general wires. Give it to the largest cell that makes a LUT alone, and to no other. Its `bel` and `bels` are the BELs that hold the LUTs of the device. |
 | `lut_pin` | Cell | The pin of the chip database that only the LUT BELs which can hold the cell have. Give it to a LUT RAM and a shift register, where not every LUT has a memory. All cells that have it name the same pin. |
 | `chain_out`, `chain_in` | Port | The pin of the BEL that wires connect to the next cell of a chain, or to the one before. The longest chain that the PIPs and nodes between these pins make limits the chains. |
+| `dedicated` | Port | Marks an input that dedicated wires reach, such as a carry input. Its net has no delay. It has no value. |
 | `clkbuf_sink`, `clkbuf_driver`, `iopad_external_pin` | Port | Marks a clock pin or a pad pin, as in Yosys. |
 
 An attribute that is not in the table is an error, except `blackbox`. The name of a pin or a
 BEL stands in quotation marks:
 
 ```verilog
+(* blackbox, area = 1, bel = "SLICE_LUTX", bels = 2, net_delay = 300 *)
+module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5);
+endmodule
+
 (* blackbox, area = 4, lut_pin = "WE" *)
 module RAM32M (output [1:0] DOA, input [4:0] ADDRA, input [1:0] DIA, input WCLK, WE);
 endmodule
@@ -243,7 +249,7 @@ endmodule
 module CARRY4 (
 	(* chain_out = "CO3" *) output [3:0] CO,
 	output [3:0] O,
-	(* chain_in = "CIN" *) input CI,
+	(* chain_in = "CIN", dedicated *) input CI,
 	input CYINIT,
 	input [3:0] DI, S
 );
@@ -272,7 +278,7 @@ for all instances. State the source of the numbers in a comment above the cell.
 | Entry | Meaning |
 | --- | --- |
 | `IOPATH` from an edge | The time from the clock edge to an output. A path from an asynchronous reset has no edge. |
-| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. |
+| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. The `net_delay` of the LUT cell comes on top, unless the input is `dedicated`. |
 | `SETUP` | The time that an input needs before the clock edge. It counts for all bits of a port. |
 
 A pin is a port, which stands for all its bits, or one bit such as `S[0]`. Each entry has
@@ -296,8 +302,7 @@ The entry has these keys:
 | --- | --- |
 | `function`, `map` | The two files. A path is relative to the manifest, and several technologies can name one file. |
 | `shapes` | Optional. The forms that the device has. Each one gives values to the parameters that change a width or a depth. A cell without such a parameter has no `shapes`. |
-| `defines` | Optional. The macros for both files. |
-| `minimum` | The widths of an `operand` and a `result` that are worth a cell that multiplies. |
+| `defines` | Optional. The Verilog macros for both files. |
 
 A shape takes the area, the BELs and the `lut_pin` of the cells that its map file
 instantiates, while the options of the cell have their default values. Logic that the map
@@ -323,7 +328,6 @@ flops. A memory that has no other place is an error.
 [cells.mul_12x9]
 function = "cells/mul_12x9.v"
 map = "cells/mul_12x9_map.v"
-minimum = { operand = 3, result = 6 }
 
 [cells.lut_ram]
 function = "cells/lut_ram.v"
@@ -346,6 +350,29 @@ The two headers decide what each port and parameter is:
 
 A register without a start value in the description fits only bits whose start value the
 design leaves open.
+
+#### The cells that passes write by name
+
+The passes write four cells with a fixed interface. The files in `common` state their
+function, so a technology only needs the map files:
+
+| Cell | Function file | Interface |
+| --- | --- | --- |
+| `lut` | `common/lut.v` | The parameters `WIDTH` and `LUT`, the truth table, the input `A` with `WIDTH` bits and the output `Y`. |
+| `input_pad`, `output_pad` | `common/input_pad.v`, `common/output_pad.v` | The input `I` and the output `O`. A technology has both or none. |
+| `clock_buffer` | `common/clock_buffer.v` | The input `I` and the output `O`. Optional. |
+
+The LUT has the shapes `WIDTH = 1`, `WIDTH = 2` and so on, up to at most 8. The passes read
+the area and the delays of each size from the cells that the map file instantiates for it. The
+map file connects only cells of the cell file and `$lut` cells with fewer inputs, and the
+slowest pin to `A[0]`.
+
+```toml
+[cells.lut]
+function = "../common/lut.v"
+map = "lut_map.v"
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
+```
 
 #### A cell that computes
 
