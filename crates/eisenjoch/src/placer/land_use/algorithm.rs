@@ -724,6 +724,21 @@ fn target_hpwl(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, x: &[f64], y: &
         .sum()
 }
 
+/// Legalises the targets. `EISENJOCH_LU_LUT6` then moves the lone LUTs to their xN6LUT.
+fn legalise(
+    ctx: &mut Context,
+    rows: &[CellId],
+    (x, y): (&[f64], &[f64]),
+    cfg: &LandUseCfg,
+) -> Result<(), PlacerError> {
+    crate::placer::legalize::legalize(ctx, rows, x, y, cfg.legalization)?;
+    if crate::env::flag("EISENJOCH_LU_LUT6") {
+        let stats = crate::placer::lone_luts::move_lone_luts(ctx);
+        log::info!("[land_use] {stats:?}");
+    }
+    Ok(())
+}
+
 pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerError> {
     let mut cfg = cfg.clone();
     cfg.apply_env_overrides();
@@ -836,7 +851,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         started.elapsed().as_secs_f64(),
         target_hpwl(ctx, &cell_row, &target_x, &target_y)
     );
-    crate::placer::legalize::legalize(ctx, &rows, &target_x, &target_y, cfg.legalization)?;
+    legalise(ctx, &rows, (&target_x, &target_y), cfg)?;
     log::info!(
         "[land_use] legalised {:.2}s",
         started.elapsed().as_secs_f64()

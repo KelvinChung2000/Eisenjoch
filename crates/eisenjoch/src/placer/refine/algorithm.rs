@@ -111,6 +111,10 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
 
     stats.wirelen_after = cost.wirelen;
     stats.timing.cost_after = cost.timing;
+    if crate::env::flag("EISENJOCH_LU_LUT6") {
+        let lone_luts = crate::placer::lone_luts::move_lone_luts(ctx);
+        log::info!("[refine] {stats:?} {lone_luts:?}");
+    }
     Ok(stats)
 }
 

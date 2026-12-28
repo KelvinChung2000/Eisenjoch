@@ -6,7 +6,8 @@ use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{fixup_lut_pairs, Context};
 use eisenjoch::netlist::{CellId, NetId, PortType, Property};
 use eisenjoch::packer;
-use eisenjoch::packer::helpers::connect_port;
+use eisenjoch::packer::helpers::{connect_port, disconnect_port};
+use eisenjoch::placer::lone_luts::{move_lone_luts, LoneLutStats};
 use rstest::rstest;
 
 const LUT_INPUTS: [&str; 6] = ["A1", "A2", "A3", "A4", "A5", "A6"];
@@ -117,4 +118,72 @@ fn every_bound_bel_stays_valid_through_the_fixup(#[case] tile_type: &str) {
     assert_eq!(fixup_lut_pairs(&mut ctx), EIGHTHS as usize);
     assert_eq!(invalid(&ctx), Vec::<String>::new(), "after the fixup");
     assert_eq!(fixup_lut_pairs(&mut ctx), 0);
+}
+
+fn add_ff_on(ctx: &mut Context, net: &str) -> CellId {
+    let (name, ff_type, d, net) = (ctx.id("ff"), ctx.id("SLICE_FFX"), ctx.id("D"), ctx.id(net));
+    let net = ctx.design.net_by_name(net).expect("the net exists");
+    let ff = ctx.design.add_cell(name, ff_type);
+    ctx.design.cell_edit(ff).add_port(d, PortType::In);
+    connect_port(ctx, ff, d, net);
+    ff
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    Nothing,
+    LutOnSix,
+    PackedFf,
+    UnpackedFf,
+    DisconnectedFf,
+}
+
+#[rstest]
+#[case::empty_six(Beside::Nothing, 0, LoneLutStats { moved: 1, ..LoneLutStats::default() })]
+#[case::pair(Beside::LutOnSix, 1, LoneLutStats::default())]
+#[case::packed_ff(Beside::PackedFf, 0, LoneLutStats { moved: 1, ..LoneLutStats::default() })]
+#[case::unpacked_ff(Beside::UnpackedFf, 1, LoneLutStats { feeds_second_ff: 1, ..LoneLutStats::default() })]
+#[case::disconnected_ff(Beside::DisconnectedFf, 0, LoneLutStats { moved: 1, ..LoneLutStats::default() })]
+#[ignore = "needs chip_database/chipdb-xc7a200t.bin built from the pinned upstream"]
+fn a_lut_leaves_the_five_position_only_when_it_is_alone(
+    #[case] beside: Beside,
+    #[case] final_z: i32,
+    #[case] expected: LoneLutStats,
+) {
+    let mut ctx = xc7a200t();
+    let input = ctx.id("in");
+    let input = ctx.design.add_net(input);
+    let lone = add_lut(&mut ctx, "lone", &[input]);
+    let six = (beside == Beside::LutOnSix).then(|| add_lut(&mut ctx, "six", &[input]));
+    let packed_ff = (beside == Beside::PackedFf).then(|| add_ff_on(&mut ctx, "lone_out"));
+    packer::pack(&mut ctx, None).expect("pack");
+    let ff = match beside {
+        Beside::UnpackedFf => Some(add_ff_on(&mut ctx, "lone_out")),
+        Beside::DisconnectedFf => {
+            let ff = add_ff_on(&mut ctx, "lone_out");
+            let d = ctx.id("D");
+            disconnect_port(&mut ctx, ff, d);
+            None
+        }
+        Beside::Nothing | Beside::LutOnSix | Beside::PackedFf => packed_ff,
+    };
+    let tile = (0..ctx.chipdb().num_tiles())
+        .find(|&tile| ctx.chipdb().tile_type_name(tile) == "CLBLL_L")
+        .expect("the xc7a200t has a CLBLL_L tile");
+    let (x, y) = ctx.chipdb().tile_xy(tile);
+    for (cell, z) in [(six, 0), (Some(lone), 1), (ff, 3)]
+        .into_iter()
+        .filter_map(|(cell, z)| Some((cell?, z)))
+    {
+        let bel = ctx.bel_by_location(Loc::new(x, y, z)).expect("slice BEL");
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Weak), "bind z {z}");
+    }
+
+    assert_eq!(move_lone_luts(&mut ctx), expected);
+    let bel = ctx.design.cell(lone).bel.expect("the LUT stays placed");
+    assert_eq!(ctx.chipdb().bel_loc(bel).z, final_z);
+    if let Some(ff) = ff {
+        let ff_bel = ctx.design.cell(ff).bel.expect("the FF stays placed");
+        assert_eq!(ctx.chipdb().bel_loc(ff_bel).z, final_z + 2);
+    }
 }

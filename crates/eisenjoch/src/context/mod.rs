@@ -40,4 +40,4 @@ pub use sole_drivers::SoleDriverRules;
 pub use timing_variants::MissingTimingVariant;
 pub use views::{Bel, BelPin, Cell, Net, Pip, Wire};
 pub use xc7_lut::fixup_lut_pairs;
-pub(crate) use xc7_lut::{LutPorts, LUT_CELL_TYPE};
+pub(crate) use xc7_lut::{LutBel, LutPorts, LUT_CELL_TYPE};
