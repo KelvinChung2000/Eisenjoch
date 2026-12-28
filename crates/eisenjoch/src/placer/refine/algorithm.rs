@@ -18,6 +18,7 @@ use crate::sta::{
 
 use super::config::{RefineCfg, RefineDelays, RefineStats};
 use super::cost::CostModel;
+use super::exit_delay::{ArcDelays, ExitDelays};
 
 const EXIT_TEMPERATURE: f64 = 1e-7;
 const ACCEPT_COLLAPSE_RATIO: u64 = 5;
@@ -53,6 +54,10 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
     let bels_by_type = candidate_lists(ctx, &autoplaced, &chain_basis);
     let (max_x, max_y) = fabric_extent(ctx);
 
+    let exits = crate::env::flag("EISENJOCH_LU_EXIT")
+        .then(|| ExitDelays::build(ctx))
+        .transpose()?;
+    let arc_delays = ArcDelays { exits };
     let nets: Vec<NetId> = ctx.design.iter_alive_nets().map(|(net, _)| net).collect();
     let mut sta = match cfg.timing_driven {
         true => {
@@ -65,7 +70,8 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
                 }
                 RefineDelays::Predicted => {
                     let mut sta = StaSession::build_ideal(ctx, model)?;
-                    sta.set_connection_delays(&predicted_delays(ctx, &sta, &nets)?)?;
+                    let delays = predicted_delays(ctx, &arc_delays, &sta, &nets)?;
+                    sta.set_connection_delays(&delays)?;
                     sta
                 }
             })
@@ -73,7 +79,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
         false => None,
     };
 
-    let mut cost = CostModel::build(ctx);
+    let mut cost = CostModel::build(ctx, &arc_delays);
     cost.refresh(ctx, sta.as_ref(), cfg);
     stats.wirelen_before = cost.wirelen;
     stats.timing.cost_before = cost.timing;
@@ -175,7 +181,7 @@ pub fn refine_placement(ctx: &mut Context, cfg: &RefineCfg) -> Result<RefineStat
                     sta.update_nets(ctx, InterconnectStage::Placed, &nets)?;
                 }
                 RefineDelays::Predicted => {
-                    let delays = predicted_delays(ctx, sta, &nets)?;
+                    let delays = predicted_delays(ctx, &arc_delays, sta, &nets)?;
                     sta.set_connection_delays(&delays)?;
                 }
             }
@@ -201,10 +207,11 @@ fn stops_in_tail(n_accept: u64, peak_accept: u64, wirelen: i64, best: i64, gain:
     n_accept * ACCEPT_COLLAPSE_RATIO < peak_accept && wirelen as f64 > best as f64 * (1.0 - gain)
 }
 
-/// Every timed connection at [`Context::predict_arc_delay`], the estimate the move cost
-/// uses, as upstream `placer1` times with `predictArcDelay`.
+/// Every timed connection at [`ArcDelays::predict`], the estimate the move cost uses, as
+/// upstream `placer1` times with `predictArcDelay`.
 fn predicted_delays(
     ctx: &Context,
+    arc_delays: &ArcDelays,
     sta: &StaSession,
     nets: &[NetId],
 ) -> Result<Vec<(NetSink, DelayBounds)>, StaSessionError> {
@@ -212,7 +219,7 @@ fn predicted_delays(
     for &net in nets {
         let users = ctx.design.net(net).users();
         for user in sta.timed_users(net)? {
-            let delay = ctx.predict_arc_delay(net, users[user as usize]);
+            let delay = arc_delays.predict(ctx, net, users[user as usize]);
             delays.push((
                 NetSink { net, user },
                 DelayBounds {
@@ -275,7 +282,7 @@ fn random_bel_for_cell(
 /// Move one unclustered cell, swapping with whatever occupies the target.
 fn try_swap_position(
     ctx: &mut Context,
-    cost: &mut CostModel,
+    cost: &mut CostModel<'_>,
     cfg: &RefineCfg,
     cell: CellId,
     new_bel: BelId,
@@ -349,7 +356,7 @@ fn try_swap_position(
 /// clustered ones.
 fn try_swap_chain(
     ctx: &mut Context,
-    cost: &mut CostModel,
+    cost: &mut CostModel<'_>,
     cfg: &RefineCfg,
     root: CellId,
     new_base: BelId,
@@ -500,7 +507,7 @@ fn b_bel_of(ctx: &Context, cell: CellId) -> BelId {
 
 /// Timing and wirelength deltas, each normalised by its current total so
 /// neither unit dominates.
-fn weighted_delta(cost: &CostModel, staged: &super::cost::Staged, cfg: &RefineCfg) -> f64 {
+fn weighted_delta(cost: &CostModel<'_>, staged: &super::cost::Staged, cfg: &RefineCfg) -> f64 {
     const EPSILON: f64 = 1e-20;
     cfg.lambda * (staged.timing_delta / cost.timing.max(EPSILON))
         + (1.0 - cfg.lambda) * (staged.wirelen_delta as f64 / (cost.wirelen as f64).max(EPSILON))
@@ -545,7 +552,10 @@ fn candidate_lists(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chipdb::ChipDb;
     use crate::context::example_context;
+    use crate::netlist::PortType;
+    use crate::packer::helpers::connect_port;
     use rstest::rstest;
 
     #[rstest]
@@ -564,6 +574,187 @@ mod tests {
         assert_eq!(
             stops_in_tail(n_accept, peak_accept, wirelen, best, 0.0005),
             stops
+        );
+    }
+
+    const LUTS: usize = 240;
+    const PACKED_FFS: usize = 40;
+
+    fn xc7a200t() -> Context {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let constids = repo.join("third_party/nextpnr/himbaechel/uarch/xilinx/constids.inc");
+        let known = crate::chipdb::parse_constids_inc(
+            &std::fs::read_to_string(constids).expect("read constids"),
+        );
+        let path = repo.join("chip_database/chipdb-xc7a200t.bin");
+        Context::new(ChipDb::load_with_known_constids(&path, &known).expect("load the chipdb"))
+    }
+
+    fn add_cell(ctx: &mut Context, name: &str, kind: &str, input: &str, output: &str) -> CellId {
+        let cell = ctx.design.add_cell(ctx.id(name), ctx.id(kind));
+        let (input, output) = (ctx.id(input), ctx.id(output));
+        ctx.design.cell_edit(cell).add_port(input, PortType::In);
+        ctx.design.cell_edit(cell).add_port(output, PortType::Out);
+        let net = ctx.design.add_net(ctx.id(format!("{name}_out").as_str()));
+        connect_port(ctx, cell, output, net);
+        cell
+    }
+
+    fn drive(ctx: &mut Context, driver: &str, sink: CellId, input: &str) {
+        let net = ctx.id(format!("{driver}_out").as_str());
+        let net = ctx.design.net_by_name(net).expect("driver net");
+        let input = ctx.id(input);
+        connect_port(ctx, sink, input, net);
+    }
+
+    fn lut(ctx: &mut Context, name: &str) -> CellId {
+        add_cell(ctx, name, "SLICE_LUTX", "A1", "O6")
+    }
+
+    fn clb_tiles(ctx: &Context) -> Vec<i32> {
+        (0..ctx.chipdb().num_tiles())
+            .filter(|&tile| ctx.chipdb().tile_type_name(tile).starts_with("CLBL"))
+            .collect()
+    }
+
+    fn bind(ctx: &mut Context, cell: CellId, tile: i32, z: i32) {
+        let (x, y) = ctx.chipdb().tile_xy(tile);
+        let bel = ctx.bel_by_location(Loc::new(x, y, z)).expect("slice BEL");
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Weak), "bind z {z}");
+    }
+
+    fn arc_delays(ctx: &Context) -> ArcDelays {
+        ArcDelays {
+            exits: Some(ExitDelays::build(ctx).expect("real site delays")),
+        }
+    }
+
+    #[rstest]
+    #[case::critical_on_the_five_lut(1.0, 0.1, true)]
+    #[case::critical_on_the_six_lut(0.1, 1.0, false)]
+    #[ignore = "needs chip_database/chipdb-xc7a200t.bin built with real site delays"]
+    fn a_pair_swaps_when_it_gives_the_critical_lut_the_six_lut(
+        #[case] five_weight: f64,
+        #[case] six_weight: f64,
+        #[case] swaps: bool,
+    ) {
+        let mut ctx = xc7a200t();
+        let [five, six, far] = ["five", "six", "far"].map(|name| lut(&mut ctx, name));
+        for (driver, sink) in [("far", five), ("far", six), ("five", far)] {
+            drive(&mut ctx, driver, sink, "A1");
+        }
+        let a2 = ctx.id("A2");
+        ctx.design.cell_edit(far).add_port(a2, PortType::In);
+        drive(&mut ctx, "six", far, "A2");
+        crate::packer::pack(&mut ctx, None).expect("pack");
+        let tiles = clb_tiles(&ctx);
+        for (cell, tile, z) in [(six, tiles[0], 0), (five, tiles[0], 1), (far, tiles[9], 0)] {
+            bind(&mut ctx, cell, tile, z);
+        }
+        let bel_of = |ctx: &Context, cell| ctx.design.cell(cell).bel.expect("placed");
+        let (five_bel, six_bel) = (bel_of(&ctx, five), bel_of(&ctx, six));
+
+        ctx.ensure_bel_buckets();
+        let cfg = RefineCfg::default();
+        let lists = candidate_lists(&ctx, &[five], &[]);
+        let proposed = (0..10_000)
+            .any(|_| random_bel_for_cell(&mut ctx, &lists, five, 1, &cfg, None) == Some(six_bel));
+        assert!(proposed, "the other half of the eighth is never proposed");
+
+        let delays = arc_delays(&ctx);
+        let mut cost = CostModel::build(&ctx, &delays);
+        cost.refresh(&ctx, None, &cfg);
+        let five_net = ctx.design.net_by_name(ctx.id("five_out")).expect("net");
+        let six_net = ctx.design.net_by_name(ctx.id("six_out")).expect("net");
+        cost.weigh_arcs(&ctx, |net, _| match net {
+            net if net == five_net => five_weight,
+            net if net == six_net => six_weight,
+            _ => 0.0,
+        });
+        let accepted = try_swap_position(&mut ctx, &mut cost, &cfg, five, six_bel, cfg.temp);
+        assert_eq!(accepted, swaps);
+        let expected = match swaps {
+            true => (six_bel, five_bel),
+            false => (five_bel, six_bel),
+        };
+        assert_eq!((bel_of(&ctx, five), bel_of(&ctx, six)), expected);
+    }
+
+    #[rstest]
+    #[case::greedy(1e-7)]
+    #[case::hot(1.0)]
+    #[ignore = "needs chip_database/chipdb-xc7a200t.bin built with real site delays"]
+    fn incremental_cost_equals_a_rebuild_after_many_moves(#[case] temp: f64) {
+        let mut ctx = xc7a200t();
+        let names: Vec<String> = (0..LUTS).map(|i| format!("lut{i}")).collect();
+        let luts: Vec<CellId> = names.iter().map(|name| lut(&mut ctx, name)).collect();
+        for (i, &cell) in luts.iter().enumerate() {
+            drive(&mut ctx, &names[(i / 3 + 7 * (i % 3)) % LUTS], cell, "A1");
+        }
+        for (i, name) in names.iter().enumerate().take(PACKED_FFS) {
+            let ff = add_cell(&mut ctx, &format!("ff{i}"), "SLICE_FFX", "D", "Q");
+            drive(&mut ctx, name, ff, "D");
+        }
+        crate::packer::pack(&mut ctx, None).expect("pack");
+        let tiles = clb_tiles(&ctx);
+        let (mut free, mut roots) = (Vec::new(), Vec::new());
+        for (i, &cell) in luts.iter().enumerate() {
+            let (tile, z) = (tiles[i / 12], (i % 8) as i32 * 16 + i32::from(i % 12 >= 8));
+            match ctx.design.cell(cell).cluster {
+                None => {
+                    bind(&mut ctx, cell, tile, z);
+                    free.push(cell);
+                }
+                Some(root) => {
+                    let (x, y) = ctx.chipdb().tile_xy(tile);
+                    let bel = ctx.bel_by_location(Loc::new(x, y, z)).expect("slice BEL");
+                    for (member, bel) in ctx.cluster_placement(root, bel).expect("LUT and FF fit") {
+                        assert!(ctx.bind_bel(bel, member, PlaceStrength::Strong));
+                    }
+                    roots.push(root);
+                }
+            }
+        }
+
+        ctx.ensure_bel_buckets();
+        let cfg = RefineCfg::default();
+        let lists = candidate_lists(&ctx, &free, &roots);
+        let delays = arc_delays(&ctx);
+        let weight = |net: NetId, user: usize| f64::from((net.raw() * 31 + user as u32) % 17);
+        let mut cost = CostModel::build(&ctx, &delays);
+        cost.refresh(&ctx, None, &cfg);
+        cost.weigh_arcs(&ctx, weight);
+        let mut inside_a_tile = 0;
+        for _ in 0..40 {
+            for &cell in &free {
+                let from = ctx.design.cell(cell).bel.expect("placed");
+                if let Some(to) = random_bel_for_cell(&mut ctx, &lists, cell, 2, &cfg, None) {
+                    let moved =
+                        to != from && try_swap_position(&mut ctx, &mut cost, &cfg, cell, to, temp);
+                    inside_a_tile += usize::from(moved && to.tile() == from.tile());
+                }
+            }
+            for &root in &roots {
+                let from = ctx.design.cell(root).bel.expect("placed");
+                let z = ctx.chipdb().bel_loc(from).z;
+                if let Some(to) = random_bel_for_cell(&mut ctx, &lists, root, 2, &cfg, Some(z)) {
+                    if to != from {
+                        try_swap_chain(&mut ctx, &mut cost, &cfg, root, to, temp);
+                    }
+                }
+            }
+        }
+        assert!(inside_a_tile > 0, "no accepted move stayed in its tile");
+
+        let mut rebuilt = CostModel::build(&ctx, &delays);
+        rebuilt.refresh(&ctx, None, &cfg);
+        rebuilt.weigh_arcs(&ctx, weight);
+        assert_eq!(cost.wirelen, rebuilt.wirelen);
+        assert!(
+            (cost.timing - rebuilt.timing).abs() <= 1e-9 * rebuilt.timing,
+            "incremental {} against rebuilt {}",
+            cost.timing,
+            rebuilt.timing
         );
     }
 

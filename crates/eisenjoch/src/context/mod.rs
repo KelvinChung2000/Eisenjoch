@@ -29,7 +29,7 @@ pub use occupancy::{BelBindError, BelLocation};
 pub use reachability::Reachability;
 pub use rng::DeterministicRng;
 pub use shared_wires::shared_wire_rule;
-pub(crate) use site_router::lut_permutation_pip;
+pub(crate) use site_router::{lut_permutation_pip, SiteKey, XilinxPipClass};
 pub use site_router::{SiteRouter, XILINX_UARCH};
 pub use views::{
     Bel, BelPin, BelPinView, Cell, CellPinView, ChipView, IdStringView, Net, Pip, PlacementView,

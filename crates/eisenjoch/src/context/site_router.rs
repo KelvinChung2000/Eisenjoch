@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 
 use super::xc7_lut::{LutPin, LutPorts, LUT_CELL_TYPE};
 use super::Context;
-use crate::chipdb::{BelId, ChipDb, PipId, RelPtr};
+use crate::chipdb::{BelId, ChipDb, PipDataPod, PipId, RelPtr};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
@@ -21,7 +21,7 @@ pub const XILINX_UARCH: &str = "xilinx";
 type Wire = i32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum XilinxPipClass {
+pub(crate) enum XilinxPipClass {
     TileRouting,
     SiteEntry,
     SiteExit,
@@ -32,7 +32,7 @@ enum XilinxPipClass {
 }
 
 impl XilinxPipClass {
-    fn from_flags(flags: u32) -> Self {
+    pub(crate) fn from_flags(flags: u32) -> Self {
         match flags {
             0 => Self::TileRouting,
             1 => Self::SiteEntry,
@@ -122,17 +122,22 @@ struct TileSites {
 }
 
 #[derive(Clone, Copy)]
-struct SiteKey {
-    site: u16,
-    variant: u8,
+pub(crate) struct SiteKey {
+    pub site: u16,
+    pub variant: u8,
 }
 
 impl SiteKey {
-    fn unpack(packed: i32) -> Option<Self> {
+    pub(crate) fn unpack(packed: i32) -> Option<Self> {
         (packed >= 0).then_some(Self {
             site: ((packed >> 8) & 0xFFFF) as u16,
             variant: (packed & 0xFF) as u8,
         })
+    }
+
+    /// The site of a site-internal pip.
+    pub(crate) fn of_pip(pip: &PipDataPod) -> Option<Self> {
+        Self::unpack(pip_extra_data(&pip.extra_data).site_key)
     }
 }
 
@@ -187,7 +192,7 @@ impl TileSites {
             .iter()
             .map(|pip| {
                 (XilinxPipClass::from_flags(pip.flags) == XilinxPipClass::SiteInternal)
-                    .then(|| SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key))
+                    .then(|| SiteKey::of_pip(pip))
                     .flatten()
             })
             .collect();
