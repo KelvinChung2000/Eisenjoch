@@ -24,7 +24,7 @@ use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
-use crate::target::TargetCosts;
+use crate::target::{OperandLimit, TargetCosts};
 use crate::technology::Technology;
 use crate::view::{Design, HwModule, OpKind, Predicate};
 use crate::wiring::Bit;
@@ -115,16 +115,17 @@ impl MapArithmetic {
         declarations: &mut Declarations<'m>,
     ) -> Result<(), PassFailure> {
         let api = rewriter.api();
-        let narrow = self.technology.narrow_arithmetic;
         let demanded = DemandedBits::of(module);
         let mut sums = Vec::new();
         let mut comparisons = Vec::new();
         for operation in module.operation().body() {
             match OpKind::read(operation) {
-                Some(OpKind::Add | OpKind::Sub) if !is_within(narrow.sum, operation) => {
+                Some(OpKind::Add | OpKind::Sub) if !is_within(OperandLimit::SUM, operation) => {
                     sums.extend(Sum::read(api, Word::whole(api, operation.results()[0])));
                 }
-                Some(OpKind::ICmp(predicate)) if !is_within(narrow.comparison, operation) => {
+                Some(OpKind::ICmp(predicate))
+                    if !is_within(OperandLimit::COMPARISON, operation) =>
+                {
                     comparisons.extend(Comparison::of(operation, predicate));
                 }
                 _ => {}

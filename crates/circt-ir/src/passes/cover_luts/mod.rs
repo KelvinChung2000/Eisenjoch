@@ -38,7 +38,7 @@ pub(crate) fn mapped(
     };
     let logics = modules.iter().map(|module| {
         let boundaries = Boundaries::of(costs, cells, *module);
-        Logic::read(*module, &boundaries, technology.narrow_arithmetic, library)
+        Logic::read(*module, &boundaries, library)
     });
     let logics = logics.collect::<Result<Vec<_>, _>>()?;
     let networks: Vec<_> = logics.iter().map(|logic| &logic.network).collect();
@@ -99,12 +99,7 @@ impl Pass for CoverLuts {
         };
         for module in design.modules() {
             let boundaries = Boundaries::of(&*self.costs, cells, module);
-            let logic = Logic::read(
-                module,
-                &boundaries,
-                self.technology.narrow_arithmetic,
-                library,
-            )?;
+            let logic = Logic::read(module, &boundaries, library)?;
             let cover = logic.network.mapped(library);
             writer::write(module, &logic, &cover);
         }

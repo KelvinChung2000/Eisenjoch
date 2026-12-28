@@ -5,9 +5,6 @@ use circt_ir::{Technology, TechnologyError};
 use rstest::rstest;
 
 const LUTS: &str = "[{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]";
-const ARITHMETIC: &str = "
-    narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
-    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }";
 
 const BLACK_BOXES: &str = "(* blackbox *) module BUF #(parameter DEPTH = 0, MODE = \"FAST\") (output O, input I); endmodule";
 const NO_DELAYS: &str = "(DELAYFILE (TIMESCALE 1ps))";
@@ -90,7 +87,7 @@ fn a_shipped_technology_loads(#[case] name: &str, #[case] lut_inputs: usize) {
 #[case::devices("devices.a = { LC = 1 }", "", "unknown field `devices`")]
 #[case::include("maps.a.files = [\"map.v\"]", "`include \"b.v\"", "cannot include")]
 fn a_faulty_technology_is_an_error(#[case] entry: &str, #[case] map: &str, #[case] expected: &str) {
-    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}\n{entry}");
+    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{entry}");
     let error = load(&manifest, BLACK_BOXES, map, NO_DELAYS)
         .unwrap_err()
         .to_string();
@@ -156,7 +153,7 @@ fn a_faulty_attribute_of_a_cell_is_an_error(
         attribute => format!("(* {attribute} *)"),
     };
     let cells = format!("(* {of_cell} *) module BUF (output O, {of_input} input I); endmodule");
-    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}\n{ARITHMETIC}");
+    let manifest = format!("black_boxes = \"cells.v\"\nluts = {LUTS}");
     let error = load(&manifest, &cells, "", NO_DELAYS)
         .unwrap_err()
         .to_string();
@@ -238,7 +235,7 @@ fn a_faulty_delay_file_is_an_error(#[case] delays: &str, #[case] expected: &str)
 
 fn assert_faulty_delays(delays: &str, expected: &[&str]) {
     let manifest = format!(
-        "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"\nluts = {LUTS}\n{ARITHMETIC}\nrouting.net = 1"
+        "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"\nluts = {LUTS}\nrouting.net = 1"
     );
     let error = load(&manifest, BLACK_BOXES, "", delays)
         .unwrap_err()
@@ -273,7 +270,7 @@ fn the_delays_of_a_lut_follow_its_inputs(#[case] delays: &str, #[case] expected:
 }
 
 fn assert_faulty_luts(luts: &str, expected: &str) {
-    let manifest = format!("black_boxes = \"cells.v\"\nluts = [{luts}]\n{ARITHMETIC}");
+    let manifest = format!("black_boxes = \"cells.v\"\nluts = [{luts}]");
     let error = load(&manifest, BLACK_BOXES, "", NO_DELAYS)
         .unwrap_err()
         .to_string();

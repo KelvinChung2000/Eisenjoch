@@ -3,7 +3,6 @@ use std::sync::Arc;
 use super::datapath::{Datapath, Level};
 use super::elaboration::{elaborate, Copy};
 use super::error::{Complaint, DescriptionError};
-use super::operator::Operator;
 use super::reader::{options_of, read};
 use super::source::{InputKind, Source};
 use super::{Description, Shape, StartParameter};
@@ -95,17 +94,16 @@ impl Description {
             let copies = copies.collect::<Result<Vec<_>, _>>()?;
             let (datapath, varied) = copies.split_first().expect("each shape has a copy");
             let mut datapath = datapath.clone();
-            let multiplies = matches!(datapath.anchor(), Some((_, Operator::Mul)));
-            match (multiplies, entry.minimum) {
-                (true, None) => return Err(Complaint::NoMinimum),
-                (true, Some(_)) if footprint.blocks == Blocks::NONE => {
-                    return Err(Complaint::NoBel {
-                        map: files.map.clone(),
-                        shape: shape.to_string(),
-                    })
-                }
-                (false, Some(_)) => return Err(Complaint::LogicWithMinimum),
-                _ => {}
+            if datapath.multiplies() != construction.multiplies {
+                return Err(Complaint::UnevenProducts {
+                    shape: shape.to_string(),
+                });
+            }
+            if construction.multiplies && footprint.blocks == Blocks::NONE {
+                return Err(Complaint::NoBel {
+                    map: files.map.clone(),
+                    shape: shape.to_string(),
+                });
             }
             for (start, copies) in varied.chunks(patterns).enumerate() {
                 let width = find_start(&mut datapath, start, starts[start], copies.to_vec())?;
@@ -120,7 +118,6 @@ impl Description {
         let starts = starts.into_iter().zip(widths);
         Ok(Self {
             name: files.name.clone(),
-            minimum: entry.minimum,
             chain: construction.chain.clone(),
             options,
             starts: starts

@@ -5,7 +5,7 @@ use super::source::{ChainPorts, Files};
 use super::{Chain, Complaint, ShapeEntry};
 use crate::fold::Roots;
 use crate::lower::holds_memory;
-use crate::netlist::{Driver, Instance, Net, NetlistModule};
+use crate::netlist::{Bits, Cell, Driver, Instance, Net, NetlistModule, WordOperator};
 use crate::target::{Blocks, Footprint, Missing};
 use crate::technology::elaboration::{module_with, place_of, Instantiation, Sources};
 use crate::technology::{BlackBox, Link, MapFile, NamedBels, TechnologyMap};
@@ -17,6 +17,7 @@ const TOP: &str = "eisenjoch_constructions";
 #[derive(Debug)]
 pub(super) struct Construction {
     pub(super) holds_memory: bool,
+    pub(super) multiplies: bool,
     /// The real cells of each shape.
     pub(super) shapes: Vec<Occupancy>,
     pub(super) chain: Option<Chain>,
@@ -112,11 +113,20 @@ impl Construction {
                 }
             }
         }
+        let roots = Roots::of(function).ok();
         Ok(Self {
-            holds_memory: Roots::of(function).is_ok_and(|roots| holds_memory(function, &roots)),
+            holds_memory: roots
+                .as_ref()
+                .is_some_and(|roots| holds_memory(function, roots)),
+            multiplies: roots.is_some_and(|roots| multiplies(function, &roots)),
             shapes: occupancies,
             chain,
         })
+    }
+
+    /// Whether the BELs of the cell are blocks that a device has few of.
+    pub(super) fn takes_blocks(&self) -> bool {
+        self.multiplies || self.holds_memory
     }
 
     /// What a device lacks for the cell, if it `lacks` a BEL.
@@ -135,6 +145,22 @@ impl Construction {
             shapes,
         })
     }
+}
+
+/// Whether a module has the product of two variables.
+fn multiplies(module: &NetlistModule, roots: &Roots) -> bool {
+    let varies = |bits: &Bits| {
+        let mut bits = bits.iter();
+        bits.any(|bit| matches!(roots.root(*bit), Net::Signal(_)))
+    };
+    module.nodes.iter().any(|node| match &node.cell {
+        Cell::Word {
+            operator: WordOperator::Multiply,
+            a,
+            b,
+        } => varies(a) && varies(b),
+        _ => false,
+    })
 }
 
 /// The module of each function file, which the modules of the shapes in the map file follow.
@@ -277,8 +303,6 @@ mod tests {
         black_boxes = \"cells.v\"
         luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
         lut_sites = { bel = \"LUT\", bels_for_each_site = 1 }
-        narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
-        narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
         cells.cell = { function = \"cell.v\", map = \"map.v\", shapes = [{ KIND = 1 }] }
     ";
 

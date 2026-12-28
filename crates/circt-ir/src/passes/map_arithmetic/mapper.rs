@@ -11,6 +11,7 @@ use crate::operation::Value;
 use crate::passes::arith_combine::sum::Term;
 use crate::passes::nets::Nets;
 use crate::rewrite::Rewriter;
+use crate::target::OperandLimit;
 use crate::technology::Technology;
 use crate::view::Predicate;
 
@@ -134,8 +135,8 @@ impl<'a, 't, 'm> Mapper<'a, 't, 'm> {
             chain,
             above,
         } = full.clone().sum();
-        let limit = self.technology.narrow_arithmetic.sum;
-        let is_narrow = limit.admits(chain.pairs.len() as u32, chain.has_constants_only());
+        let width = chain.pairs.len() as u32;
+        let is_narrow = OperandLimit::SUM.admits(width, chain.has_constants_only());
         let is_above = matches!(above, Above::CarryThen(_) | Above::InvertedCarry);
         let Added { bits: high, carry } = match is_narrow {
             true => add_in_logic(rewriter, &chain),
@@ -177,8 +178,7 @@ impl<'a, 't, 'm> Mapper<'a, 't, 'm> {
         let has_constants_only = chain.has_constants_only();
         let carry_place = usize::from(chain.carry.constant().is_none());
         let width = (chain.pairs.len() + carry_place) as u32;
-        let limit = self.technology.narrow_arithmetic.comparison;
-        if limit.admits(width, has_constants_only) {
+        if OperandLimit::COMPARISON.admits(width, has_constants_only) {
             return compare_in_logic(rewriter, chain);
         }
         let inputs = self.technology.luts().cheap_inputs();

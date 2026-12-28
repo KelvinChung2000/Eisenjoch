@@ -7,10 +7,6 @@ luts = [
   { area = 1, delays = [480, 480, 480, 480] },
 ]
 
-[narrow_arithmetic]
-sum = { variables = 3, with_constant = 6 }
-comparison = { variables = 8, with_constant = 64 }
-
 [lut_sites]
 bel = "LOGIC_CELL"
 bels_for_each_site = 1
@@ -27,7 +23,6 @@ defines = { FLIP_FLOP = "SB_DFF" }
 [cells.mul_12x9]
 function = "cells/mul_12x9.v"
 map = "cells/mul_12x9_map.v"
-minimum = { operand = 3, result = 6 }
 
 [routing]
 net = 0

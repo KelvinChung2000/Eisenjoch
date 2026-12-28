@@ -7,6 +7,10 @@ use crate::target::{
 };
 use crate::wiring::Bit;
 
+/// The smallest widths of a product that is worth a cell.
+const LEAST_OPERAND: u32 = 2;
+const LEAST_RESULT: u32 = 9;
+
 /// A part of a product, times 2 to the power of `weight`.
 #[derive(Clone, Debug)]
 pub(super) struct Tile<'m> {
@@ -186,8 +190,7 @@ fn before_sum(costs: &dyn TargetCosts, slowest: Delay, terms: usize, width: u32)
 /// Splits a product of `width` bits into partial products for one kind of cell. Returns
 /// `None` for one that is not worth a cell.
 fn split<'m>(cell: &Dsp, id: DspId, operands: [Term<'m>; 2], width: u32) -> Option<Vec<Tile<'m>>> {
-    let minimum = cell.minimum;
-    let is_worth = |narrow: u32, width: u32| narrow >= minimum.operand && width >= minimum.result;
+    let is_worth = |narrow: u32, width: u32| narrow >= LEAST_OPERAND && width >= LEAST_RESULT;
     let is_full = |term: &Term<'_>| term.width() >= width;
     let is_signed = operands.iter().any(|term| term.signed && !is_full(term));
     let operands = operands.map(|term| Term {
@@ -364,13 +367,8 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::description::Minimum;
     use crate::target::{DspDelays, Footprint, Widths};
 
-    const MINIMUM: Minimum = Minimum {
-        operand: 2,
-        result: 9,
-    };
     const WIDE_PORT: u32 = 25;
     const NARROW_PORT: u32 = 18;
 
@@ -386,7 +384,6 @@ mod tests {
             cell: "$mul_add".into(),
             shape: 0,
             footprint: Footprint::default(),
-            minimum: MINIMUM,
             widths: Widths(signs.map(|left| signs.map(|right| widest([left, right])))),
             shifts: vec![0, 17],
             adder: None,
@@ -403,7 +400,7 @@ mod tests {
         let operand =
             |extent: Extent| extent.width.min(width) + u32::from(signed && !is_signed(extent));
         let (left, right) = (operand(left), operand(right));
-        if left.min(right) < MINIMUM.operand || width < MINIMUM.result {
+        if left.min(right) < LEAST_OPERAND || width < LEAST_RESULT {
             return 0;
         }
         let sign_bit = u32::from(!signed);
@@ -418,7 +415,7 @@ mod tests {
     /// Counts the blocks of a signed multiplier whose product has `width` bits, of
     /// which the low `used` ones have a use.
     fn blocks(wide: u32, narrow: u32, width: u32, used: u32) -> usize {
-        if used == 0 || wide.min(narrow) < MINIMUM.operand || width < MINIMUM.result {
+        if used == 0 || wide.min(narrow) < LEAST_OPERAND || width < LEAST_RESULT {
             return 0;
         }
         let (split, other, limit) = if wide > WIDE_PORT {

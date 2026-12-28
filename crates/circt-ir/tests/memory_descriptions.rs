@@ -6,8 +6,6 @@ use rstest::rstest;
 const MANIFEST: &str = "
     black_boxes = \"cells.v\"
     luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
-    narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
-    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
     [cells.cell]
     function = \"cells/cell.v\"
     map = \"cells/cell_map.v\"
@@ -134,20 +132,20 @@ fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &
     assert!(error.contains(expected), "{error}");
 }
 
-#[rstest]
-#[case::minimum("minimum = { operand = 2, result = 9 }", CELL)]
-#[case::chain("", &CELL.replace("input CLK", "(* chain_in *) input CLK").replace("output", "(* chain_out *) output"))]
+#[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn a_memory_is_no_datapath(#[case] entry: &str, #[case] cell: &str) {
+fn a_memory_has_no_chain() {
+    let cell = CELL.replace("input CLK", "(* chain_in *) input CLK");
+    let cell = cell.replace("output", "(* chain_out *) output");
     let files = CellFiles {
-        manifest: &format!("{MANIFEST}{entry}"),
+        manifest: MANIFEST,
         black_boxes: "(* blackbox, area = 1, bel = \"LC\" *) module CELL (
             (* chain_in = \"I\" *) input A, (* chain_out = \"O\" *) output Y); endmodule",
-        function: cell,
+        function: &cell,
         map: MAP,
     };
     let error = error_of_cell(files, MEMORY, "map-memories");
-    let expected = "The cell has a memory, and it has a `minimum` in the manifest or ports with";
+    let expected = "The cell has a memory, and it has ports with `chain_in`";
     assert!(error.contains(expected), "{error}");
 }
 

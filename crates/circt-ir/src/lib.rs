@@ -45,8 +45,8 @@ pub use residue::{Residue, ResidueCause, Residues};
 pub use sv_elab::BRIDGE_VARIABLE;
 pub use target::{
     AddedLogic, BlockKind, Blocks, Capacity, Choice, Cost, Delay, Delays, Device, Dsp, DspDelays,
-    DspId, Extent, LutCost, LutLibrary, LutLibraryError, Multiplier, NarrowArithmetic,
-    OperandLimit, Picoseconds, Read, Resources, Sites, TargetCosts,
+    DspId, Extent, LutCost, LutLibrary, LutLibraryError, Multiplier, Picoseconds, Read, Resources,
+    Sites, TargetCosts,
 };
 pub use technology::{DelayFault, Technology, TechnologyError};
 pub use view::{

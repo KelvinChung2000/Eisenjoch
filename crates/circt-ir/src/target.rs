@@ -5,8 +5,6 @@ use std::ops::{Add, Div, Mul};
 
 use serde::Deserialize;
 
-use crate::description::Minimum;
-
 /// LUT positions of slices. A carry chain needs one site per bit, even where the
 /// LUT function already exists elsewhere.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -591,7 +589,6 @@ pub struct Dsp {
     pub(crate) cell: String,
     pub(crate) shape: usize,
     pub(crate) footprint: Footprint,
-    pub(crate) minimum: Minimum,
     pub(crate) widths: Widths,
     /// The shifts to the right on the way from one cell to the next.
     pub(crate) shifts: Vec<u32>,
@@ -725,22 +722,23 @@ impl LutLibrary {
 }
 
 /// The widest operands for which LUTs cost less than a carry chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NarrowArithmetic {
-    pub sum: OperandLimit,
-    pub comparison: OperandLimit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OperandLimit {
-    pub variables: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OperandLimit {
+    variables: u32,
     /// Where one operand is a constant.
-    pub with_constant: u32,
+    with_constant: u32,
 }
 
 impl OperandLimit {
+    pub(crate) const SUM: Self = Self {
+        variables: 3,
+        with_constant: 6,
+    };
+    pub(crate) const COMPARISON: Self = Self {
+        variables: 8,
+        with_constant: 64,
+    };
+
     pub(crate) fn admits(self, width: u32, has_constant: bool) -> bool {
         width
             <= match has_constant {

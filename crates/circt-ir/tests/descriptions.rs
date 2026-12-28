@@ -6,8 +6,6 @@ use rstest::rstest;
 const MANIFEST: &str = "
     black_boxes = \"cells.v\"
     luts = [{ area = 1, delays = [1] }, { area = 1, delays = [1, 1] }]
-    narrow_arithmetic.sum = { variables = 1, with_constant = 2 }
-    narrow_arithmetic.comparison = { variables = 1, with_constant = 2 }
     [cells.cell]
     function = \"cells/cell.v\"
     map = \"cells/cell_map.v\"
@@ -15,8 +13,6 @@ const MANIFEST: &str = "
 
 const BLACK_BOXES: &str =
     "(* blackbox, area = 1, bel = \"CELL\" *) module CELL (input A, output Y); endmodule";
-
-const MINIMUM: &str = "minimum = { operand = 2, result = 4 }\n";
 
 const PRODUCT: &str = "hw.module @product(in %a : i8, in %b : i8, out y : i8) {
     %0 = comb.mul %a, %b : i8
@@ -36,10 +32,6 @@ const MAP: &str = "module \\$cell #(parameter START = 0, HOLD = 0) (
 );
     CELL _TECHMAP_REPLACE_ (.A(CLK), .Y(Y[0]));
 endmodule";
-
-fn usable_manifest() -> String {
-    format!("{MANIFEST}{MINIMUM}")
-}
 
 /// Reads a cell with these files, and returns the error.
 fn error_of(manifest: &str, cell: &str, map: &str) -> String {
@@ -104,7 +96,7 @@ fn error_in(pipeline: &str, manifest: &str, cell: &str, map: &str) -> String {
 #[case::syntax("held <= A * B", "held <= C", "the cells do not elaborate")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_faulty_description_is_an_error(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
-    let error = error_of(&usable_manifest(), &CELL.replacen(old, new, 1), MAP);
+    let error = error_of(MANIFEST, &CELL.replacen(old, new, 1), MAP);
     assert!(error.contains(expected), "{error}");
 }
 
@@ -124,7 +116,7 @@ fn a_faulty_map_of_a_cell_is_an_error(
     #[case] new: &str,
     #[case] expected: &str,
 ) {
-    let error = error_of(&usable_manifest(), CELL, &MAP.replacen(old, new, 1));
+    let error = error_of(MANIFEST, CELL, &MAP.replacen(old, new, 1));
     assert!(error.contains(expected), "{error}");
 }
 
@@ -145,7 +137,7 @@ fn a_faulty_map_of_a_cell_is_an_error(
 )]
 fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &str) {
     let with_other = |text: &str| format!("{text}\n{}", text.replace("$cell", "$other"));
-    let manifest = format!("{MANIFEST}{MINIMUM}{entry}");
+    let manifest = format!("{MANIFEST}{entry}");
     let error = error_of(&manifest, &with_other(CELL), &with_other(MAP));
     assert!(error.contains(expected), "{error}");
 }
@@ -154,7 +146,7 @@ fn a_faulty_entry_of_a_cell_is_an_error(#[case] entry: &str, #[case] expected: &
 #[case::function("function = \"cells/cell.v\"", "missing field `function`")]
 #[case::map("map = \"cells/cell_map.v\"", "missing field `map`")]
 fn a_cell_names_its_files(#[case] entry: &str, #[case] expected: &str) {
-    let error = error_of(&usable_manifest().replace(entry, ""), CELL, MAP);
+    let error = error_of(&MANIFEST.replace(entry, ""), CELL, MAP);
     assert!(error.contains(expected), "{error}");
 }
 
@@ -189,7 +181,7 @@ fn a_faulty_attribute_of_a_description_is_an_error(
     #[case] new: &str,
     #[case] expected: &str,
 ) {
-    let error = error_of(&usable_manifest(), &CELL.replacen(old, new, 1), MAP);
+    let error = error_of(MANIFEST, &CELL.replacen(old, new, 1), MAP);
     assert!(error.contains(expected), "{error}");
 }
 
@@ -202,7 +194,7 @@ fn a_faulty_attribute_of_a_description_is_an_error(
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn a_map_file_knows_other_attributes(#[case] port: &str, #[case] expected: &str) {
     let map = MAP.replacen("input CLK", port, 1);
-    let error = error_of(&usable_manifest(), CELL, &map);
+    let error = error_of(MANIFEST, CELL, &map);
     assert!(error.contains(expected), "{error}");
 }
 
@@ -268,25 +260,35 @@ fn the_manifest_lists_the_shapes_of_a_cell(#[case] entry: &str, #[case] expected
         text.replacen("[7:0] A", "[WIDTH - 1:0] A", 1)
     };
     let error = error_of(
-        &format!("{MANIFEST}{MINIMUM}{entry}"),
+        &format!("{MANIFEST}{entry}"),
         &with_width(CELL),
         &with_width(MAP),
     );
     assert!(error.contains(expected), "{error}");
 }
 
-#[rstest]
-#[case::minimum("minimum = { operand = 2, result = 4 }", "has no `minimum` for it")]
-#[case::bel(", bel = \"CELL\"", "builds the cell from cells without a `bel`")]
+#[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn a_cell_that_multiplies_needs_these_entries(#[case] entry: &str, #[case] expected: &str) {
+fn a_cell_that_multiplies_needs_a_bel() {
     let files = CellFiles {
-        manifest: &usable_manifest().replace(entry, ""),
-        black_boxes: &BLACK_BOXES.replace(entry, ""),
+        manifest: MANIFEST,
+        black_boxes: &BLACK_BOXES.replace(", bel = \"CELL\"", ""),
         function: CELL,
         map: MAP,
     };
     let error = error_of_cell(files, PRODUCT, "map-arithmetic");
+    let expected = "builds the cell from cells without a `bel`";
+    assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn all_shapes_of_a_cell_multiply_or_none() {
+    let with_kind = |text: &str| text.replacen("START = 0", "START = 0, KIND = 0", 1);
+    let cell = with_kind(CELL).replace("A * B", "(KIND ? A + B : A * B)");
+    let manifest = format!("{MANIFEST}shapes = [{{ KIND = 0 }}, {{ KIND = 1 }}]");
+    let error = error_of(&manifest, &cell, &with_kind(MAP));
+    let expected = "the shape `KIND = 1` differs from the first one";
     assert!(error.contains(expected), "{error}");
 }
 
@@ -319,14 +321,4 @@ fn a_product_needs_a_cell_that_multiplies(#[case] cell: &str, #[case] map: &str)
         error.contains("describes no cell that multiplies"),
         "{error}"
     );
-}
-
-#[test]
-#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
-fn a_cell_of_logic_has_no_minimum() {
-    let ports = "module \\$cell (input A, B, output Y);";
-    let cell = format!("{ports} assign Y = A + B; endmodule");
-    let map = format!("{ports} CELL _TECHMAP_REPLACE_ (.A(A), .Y(Y)); endmodule");
-    let error = error_of(&usable_manifest(), &cell, &map);
-    assert!(error.contains("has a `minimum` for it"), "{error}");
 }

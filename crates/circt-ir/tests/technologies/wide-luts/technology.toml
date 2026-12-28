@@ -10,10 +10,6 @@ luts = [
   { area = 4, delays = [801, 801, 801, 801, 801, 801, 801, 801] },
 ]
 
-[narrow_arithmetic]
-sum = { variables = 3, with_constant = 6 }
-comparison = { variables = 8, with_constant = 64 }
-
 [maps.luts]
 files = ["../../../technologies/xc7/lut_map.v"]
 macros = { LUT_WIDTH = "6" }

@@ -6,10 +6,6 @@ luts = [
   { area = 1, delays = [480, 480, 480, 480] },
 ]
 
-[narrow_arithmetic]
-sum = { variables = 3, with_constant = 6 }
-comparison = { variables = 8, with_constant = 64 }
-
 [cells.flip_flop]
 function = "../../../technologies/common/flip_flop.v"
 map = "../../../technologies/common/flip_flop_map.v"

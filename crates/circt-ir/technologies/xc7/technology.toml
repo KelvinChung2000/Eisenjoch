@@ -13,10 +13,6 @@ luts = [
 bel = "SLICE_LUTX"
 bels_for_each_site = 2
 
-[narrow_arithmetic]
-sum = { variables = 3, with_constant = 6 }
-comparison = { variables = 8, with_constant = 64 }
-
 [maps.luts]
 files = ["lut_map.v"]
 macros = { LUT_WIDTH = "6" }
@@ -85,7 +81,6 @@ map = "cells/latch_map.v"
 [cells.mul_add]
 function = "cells/mul_add.v"
 map = "cells/mul_add_map.v"
-minimum = { operand = 2, result = 9 }
 
 [cells.shift_register]
 function = "cells/shift_register.v"

@@ -107,11 +107,6 @@ impl Files {
         starts.map(String::as_str).collect()
     }
 
-    /// Whether the BELs of the cell are blocks that a device has few of.
-    pub(super) fn takes_blocks(&self, construction: &Construction) -> bool {
-        self.entry.minimum.is_some() || construction.holds_memory
-    }
-
     pub(super) fn port_without_map(&self, port: &str) -> Complaint {
         Complaint::PortWithoutMap {
             port: port.to_owned(),
@@ -188,7 +183,7 @@ impl Files {
 
 impl Source {
     pub(super) fn new(files: Files, construction: Construction, bels: &NamedBels) -> Self {
-        let takes_blocks = files.takes_blocks(&construction);
+        let takes_blocks = construction.takes_blocks();
         let shapes = construction.shapes.iter();
         let footprints = shapes.map(|shape| shape.footprint(takes_blocks.then_some(bels)));
         Self {

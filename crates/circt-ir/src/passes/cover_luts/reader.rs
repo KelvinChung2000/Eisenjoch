@@ -7,7 +7,7 @@ use crate::known_bits::constant;
 use crate::logic::{LeafId, Literal, Network, Origin, Path};
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
-use crate::target::{Delay, LutLibrary, NarrowArithmetic, OperandLimit, Picoseconds};
+use crate::target::{Delay, LutLibrary, OperandLimit, Picoseconds};
 use crate::timing::{Boundaries, CellBit, Settling};
 use crate::view::{HwModule, OpKind, Predicate, Type};
 
@@ -41,7 +41,6 @@ impl<'m> Logic<'m> {
     pub(super) fn read(
         module: HwModule<'m>,
         boundaries: &Boundaries<'_, 'm>,
-        narrow: NarrowArithmetic,
         library: &LutLibrary,
     ) -> Result<Self, PassFailure> {
         let api = module.operation().api;
@@ -49,7 +48,6 @@ impl<'m> Logic<'m> {
             api,
             boundaries,
             network: Network::new(gate_delay(library)),
-            narrow,
             words: Vec::new(),
             ids: HashMap::new(),
             bits: Vec::new(),
@@ -58,7 +56,7 @@ impl<'m> Logic<'m> {
         let mut readers = Vec::new();
         let mut replaced = Vec::new();
         for operation in module.operation().body() {
-            if Function::of(operation, narrow).is_some() {
+            if Function::of(operation).is_some() {
                 replaced.push(operation);
                 continue;
             }
@@ -133,7 +131,7 @@ enum Function {
 
 impl Function {
     /// Returns `None` for an op that is not logic.
-    fn of(operation: Operation<'_>, narrow: NarrowArithmetic) -> Option<Self> {
+    fn of(operation: Operation<'_>) -> Option<Self> {
         Some(match OpKind::read(operation)? {
             OpKind::Constant(constant) => Self::Constant(constant.value()),
             OpKind::And => Self::And(vec![false; operation.operands().len()]),
@@ -146,9 +144,11 @@ impl Function {
             }
             OpKind::Parity => Self::Parity,
             OpKind::TruthTable(outputs) => Self::Table(outputs),
-            OpKind::ICmp(predicate) => Self::comparison(operation, predicate, narrow.comparison)?,
-            OpKind::Add if is_within(narrow.sum, operation) => Self::Sum { subtracts: false },
-            OpKind::Sub if is_within(narrow.sum, operation) => Self::Sum { subtracts: true },
+            OpKind::ICmp(predicate) => Self::comparison(operation, predicate)?,
+            OpKind::Add if is_within(OperandLimit::SUM, operation) => {
+                Self::Sum { subtracts: false }
+            }
+            OpKind::Sub if is_within(OperandLimit::SUM, operation) => Self::Sum { subtracts: true },
             OpKind::Extract { low_bit } => Self::Extract { low_bit },
             OpKind::Concat => Self::Concat,
             OpKind::Replicate => Self::Replicate,
@@ -157,11 +157,7 @@ impl Function {
         })
     }
 
-    fn comparison(
-        operation: Operation<'_>,
-        predicate: Predicate,
-        limit: OperandLimit,
-    ) -> Option<Self> {
+    fn comparison(operation: Operation<'_>, predicate: Predicate) -> Option<Self> {
         let order = |swapped, inverted, signed| Self::Order {
             swapped,
             inverted,
@@ -180,7 +176,7 @@ impl Function {
             Predicate::Sle => order(true, true, true),
             Predicate::WildcardEq | Predicate::WildcardNe => return None,
         };
-        is_within(limit, operation).then_some(function)
+        is_within(OperandLimit::COMPARISON, operation).then_some(function)
     }
 }
 
@@ -232,7 +228,6 @@ enum State {
 struct Elaboration<'b, 'c, 'm> {
     api: &'static Api,
     boundaries: &'b Boundaries<'c, 'm>,
-    narrow: NarrowArithmetic,
     network: Network,
     words: Vec<Word<'m>>,
     ids: HashMap<Value<'m>, WordId>,
@@ -246,7 +241,7 @@ impl<'m> Elaboration<'_, '_, 'm> {
             return Ok(*id);
         }
         let operation = value.defining_operation(self.api);
-        let rule = match operation.and_then(|operation| Function::of(operation, self.narrow)) {
+        let rule = match operation.and_then(Function::of) {
             Some(function) => Rule::Logic(function),
             None => match self.boundaries.settling(value)? {
                 Settling::ByBit(bits) => Rule::ByBit(bits),

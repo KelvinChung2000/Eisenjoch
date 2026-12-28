@@ -30,14 +30,12 @@ pub(crate) enum Complaint {
     NoShape,
     #[error("{map:?} instantiates no cell of the cell file for {shape}. Build it from at least one, and declare that in the cell file.")]
     NoRealCell { map: PathBuf, shape: String },
-    #[error("The cell multiplies, and the manifest has no `minimum` for it. Give the smallest `operand` and `result` that are worth the cell.")]
-    NoMinimum,
     #[error("The cell multiplies, and {map:?} builds {shape} from cells without a `bel`. Give the cell that multiplies this attribute in the cell file.")]
     NoBel { map: PathBuf, shape: String },
-    #[error("The cell neither multiplies nor has a memory, and the manifest has a `minimum` for it. Remove it.")]
-    LogicWithMinimum,
-    #[error("The cell has a memory, and it has a `minimum` in the manifest or ports with `chain_in` and `chain_out`. Remove them.")]
-    MemoryWithDatapath,
+    #[error("The cell multiplies in some of its shapes, and {shape} differs from the first one. Describe the shapes that multiply as a cell of their own.")]
+    UnevenProducts { shape: String },
+    #[error("The cell has a memory, and it has ports with `chain_in` and `chain_out`. Remove these attributes.")]
+    MemoryWithChain,
     #[error("The shapes in the manifest set different parameters. Give each shape a value for all of them.")]
     UnevenShapes,
     #[error("The module marks {inputs} ports with `chain_in` and {outputs} with `chain_out`. Mark one of each, or none.")]

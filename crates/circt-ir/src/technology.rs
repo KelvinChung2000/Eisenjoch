@@ -23,7 +23,7 @@ pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Pin};
 
 use crate::description::{Cells, DescriptionError, Entry};
-use crate::target::{Device, LutLibrary, NarrowArithmetic};
+use crate::target::{Device, LutLibrary};
 use crate::Error;
 use attributes::Role;
 use delay_file::Routing;
@@ -143,7 +143,6 @@ struct Manifest {
     #[serde(default)]
     cells: BTreeMap<String, Entry>,
     luts: LutLibrary,
-    narrow_arithmetic: NarrowArithmetic,
     timing: Option<PathBuf>,
     routing: Option<Routing>,
     #[serde(default)]
@@ -212,7 +211,6 @@ pub struct Technology {
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
     pub(crate) pads: Option<Pads>,
     pub(crate) clock_buffer: Option<Buffer>,
-    pub(crate) narrow_arithmetic: NarrowArithmetic,
     pub(crate) bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
@@ -262,7 +260,6 @@ impl Technology {
             pads: manifest.pads,
             clock_buffer: manifest.clock_buffer,
             bels,
-            narrow_arithmetic: manifest.narrow_arithmetic,
             timing,
             luts: manifest.luts,
             black_boxes,

@@ -40,8 +40,6 @@ use source::{Files, Source};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
-    /// The products that are worth the cell.
-    minimum: Option<Minimum>,
     function: PathBuf,
     map: PathBuf,
     /// The macros for both files.
@@ -93,14 +91,6 @@ impl fmt::Display for ShapeEntry {
     }
 }
 
-/// The smallest widths of a product that is worth a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Minimum {
-    pub(crate) operand: u32,
-    pub(crate) result: u32,
-}
-
 /// The ports of a cell that dedicated wires connect to its neighbours.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chain {
@@ -123,7 +113,6 @@ pub(crate) struct Cells {
 #[derive(Clone, Debug)]
 pub(crate) struct Description {
     pub(crate) name: String,
-    pub(crate) minimum: Option<Minimum>,
     pub(crate) chain: Option<Chain>,
     pub(crate) options: Vec<CellOption>,
     pub(crate) starts: Vec<StartParameter>,
@@ -136,9 +125,8 @@ impl Description {
         anchors.any(|anchor| matches!(anchor, Some((_, Operator::Add))))
     }
 
-    /// Only a cell that multiplies has a minimum.
     pub(crate) fn multiplies(&self) -> bool {
-        self.minimum.is_some()
+        self.shapes.iter().any(|shape| shape.datapath.multiplies())
     }
 }
 
@@ -179,9 +167,8 @@ impl Cells {
         let map = TechnologyMap::new(maps)?;
         let constructions = Construction::all(&cells, &map, black_box_file, &black_boxes)?;
 
-        let blocks = cells.iter().zip(&constructions);
-        let blocks = blocks.filter(|(files, construction)| files.takes_blocks(construction));
-        let blocks = blocks.flat_map(|(_, construction)| &construction.shapes);
+        let blocks = constructions.iter().filter(|cell| cell.takes_blocks());
+        let blocks = blocks.flat_map(|cell| &cell.shapes);
         let blocks = blocks.flat_map(|shape| shape.bels.keys().cloned());
         let shapes = constructions.iter().flat_map(|cell| &cell.shapes);
         let lut_pins = shapes.flat_map(|shape| shape.lut_pins.iter().cloned());

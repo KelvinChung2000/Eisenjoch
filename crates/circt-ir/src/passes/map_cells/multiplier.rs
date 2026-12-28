@@ -53,7 +53,6 @@ pub(super) fn dsp_of(pattern: &Pattern<'_>, design: &Design<'_>) -> Dsp {
         cell: description.name.clone(),
         shape: pattern.shape,
         footprint: description.shapes[pattern.shape].footprint,
-        minimum: (description.minimum).expect("a cell that multiplies has a minimum"),
         widths: widths_of(pattern, design),
         shifts: shifts
             .flat_map(|port| pattern.datapath.offsets(port))

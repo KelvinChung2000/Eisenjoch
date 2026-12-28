@@ -186,6 +186,10 @@ impl Datapath {
         })
     }
 
+    pub(crate) fn multiplies(&self) -> bool {
+        matches!(self.anchor(), Some((_, Operator::Mul)))
+    }
+
     pub(crate) fn consumers(&self) -> Vec<Vec<Consumer>> {
         let mut consumers = vec![Vec::new(); self.nodes.len()];
         for (at, node) in self.nodes.iter().enumerate() {

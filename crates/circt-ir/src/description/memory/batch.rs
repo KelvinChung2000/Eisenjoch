@@ -55,8 +55,8 @@ impl Batch {
         let memories = memories.filter(|(_, source)| source.construction.holds_memory);
         for (place, source) in memories {
             let files = &source.files;
-            if files.entry.minimum.is_some() || source.construction.chain.is_some() {
-                return Err(files.error(Complaint::MemoryWithDatapath));
+            if source.construction.chain.is_some() {
+                return Err(files.error(Complaint::MemoryWithChain));
             }
             for (shape, taken) in source.footprints.iter().enumerate() {
                 let batch = batches.entry(taken.blocks.kinds()).or_default();

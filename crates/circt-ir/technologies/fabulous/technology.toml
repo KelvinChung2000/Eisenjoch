@@ -11,10 +11,6 @@ luts = [
 bel = "FABULOUS_LC"
 bels_for_each_site = 1
 
-[narrow_arithmetic]
-sum = { variables = 3, with_constant = 6 }
-comparison = { variables = 8, with_constant = 64 }
-
 [maps.luts]
 files = ["cells_map.v"]
 
@@ -33,7 +29,6 @@ map = "cells/flip_flop_map.v"
 [cells.mul_add]
 function = "cells/mul_add.v"
 map = "cells/mul_add_map.v"
-minimum = { operand = 2, result = 9 }
 
 [routing]
 net = 3000
