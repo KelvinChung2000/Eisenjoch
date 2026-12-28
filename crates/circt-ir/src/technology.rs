@@ -1,4 +1,5 @@
 mod device;
+pub(crate) mod elaboration;
 mod link;
 mod map_file;
 pub(crate) mod template;

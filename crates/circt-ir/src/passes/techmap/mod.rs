@@ -5,7 +5,7 @@ use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use elaboration::{literal, module_name, name_inside, Sources, Verdict};
+use elaboration::{elaborate, literal, module_name, name_inside, Verdict};
 
 use crate::cell::{Cell, Declarations, Setting};
 use crate::context::OwnedModule;
@@ -13,6 +13,7 @@ use crate::lower::lower;
 use crate::operation::{Operation, Value};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
+use crate::technology::elaboration::Sources;
 use crate::technology::template::{Special, Template};
 use crate::technology::{Technology, TechnologyMap};
 use crate::view::{Design, Direction, HwModule, OpKind, Register};
@@ -55,12 +56,13 @@ impl Pass for Techmap {
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let map = &self.technology.maps[&self.map];
-        let sources = Sources::new(&self.technology, map).map_err(|source| {
-            PassFailure::from(Error::Temporary {
-                path: std::env::temp_dir(),
-                source,
-            })
-        })?;
+        let sources =
+            Sources::new(&self.technology.black_boxes, map.texts()).map_err(|source| {
+                PassFailure::from(Error::Temporary {
+                    path: std::env::temp_dir(),
+                    source,
+                })
+            })?;
         let mut declarations = Declarations::of(&design);
         let mut replacements = HashMap::new();
         for _ in 0..MAX_ROUNDS {
@@ -243,7 +245,7 @@ fn elaborate_new(
             .iter()
             .map(|(key, template, _)| (key, *template))
             .collect();
-        let mut netlist = sources.elaborate(&requests)?;
+        let mut netlist = elaborate(sources, &requests)?;
         let mut verdicts = HashMap::new();
         for module in &netlist.modules {
             verdicts.insert(module.name.clone(), Verdict::of(module));

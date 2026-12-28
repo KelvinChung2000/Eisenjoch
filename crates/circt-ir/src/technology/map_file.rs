@@ -64,6 +64,23 @@ impl MapFile {
             modules,
         })
     }
+
+    /// The text with its macros, where some of the modules have other names.
+    pub(crate) fn text_with_names<'n>(
+        &self,
+        names: impl Iterator<Item = (&'n ModuleHeader, &'n str)>,
+    ) -> String {
+        let mut names: Vec<_> = names.collect();
+        names.sort_by_key(|(header, _)| std::cmp::Reverse(header.name_range.start));
+        let mut text = self.text.clone();
+        for (header, name) in names {
+            text.replace_range(header.name_range.clone(), name);
+        }
+        let macros: String = (self.macros.iter())
+            .map(|(name, value)| format!("`define {name} {value}\n"))
+            .collect();
+        format!("{macros}`line 1 \"{}\" 0\n{text}", self.path.display())
+    }
 }
 
 impl ModuleHeader {
