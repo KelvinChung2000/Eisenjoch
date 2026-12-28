@@ -34,7 +34,7 @@ from io_placement import (
     lock_to_perimeter,
 )
 from ispd_benchmarks import DEFAULT_ROOT, Year, inspect_benchmark
-from run_benchmarks import bb_margin, get_or_create_chipdb, grid_side, side_of
+from run_benchmarks import Grid, bb_margin, fitting_grid, get_or_create_chipdb
 
 if TYPE_CHECKING:
     from ispd_benchmarks import Manifest
@@ -181,10 +181,10 @@ def convert_to_yosys(manifest: Manifest, ispd_root: Path) -> tuple[Json, Json]:
     return design, meta
 
 
-def pick_grid_side(meta: Json) -> int:
+def pick_grid(meta: Json) -> Grid:
     counts = meta["cell_counts"]
     registers = counts.get("DFF", 0) + counts.get("DLATCH", 0)
-    return grid_side(max(counts.get("LUT6", 0), registers), ios=meta["port_count"])
+    return fitting_grid(max(counts.get("LUT6", 0), registers), ios=meta["port_count"])
 
 
 def lock_fixed_ios(ctx: Context, port_names: list[str]) -> None:
@@ -232,7 +232,12 @@ def main(
     ] = "heap",
     router: Annotated[Literal["nroute", "raster"], typer.Option()] = "nroute",
     size: Annotated[
-        str | None, typer.Option(help="Override synthetic chipdb size NxN")
+        Grid | None,
+        typer.Option(
+            parser=Grid.parse,
+            metavar="WxH",
+            help="Synthetic chipdb grid size, such as 50x40",
+        ),
     ] = None,
     convert_only: Annotated[
         bool, typer.Option("--convert-only", help="Only emit JSON conversion output")
@@ -259,10 +264,9 @@ def main(
         sys.exit(
             f"unsupported masters prevent run: {', '.join(meta['unsupported_masters'])}"
         )
-    side = side_of(size) if size else pick_grid_side(meta)
     run_flow(
         json_path,
-        get_or_create_chipdb(side, out_dir),
+        get_or_create_chipdb(size or pick_grid(meta), out_dir),
         fixed_ports=meta["fixed_port_names"],
         placer=placer,
         router=router,

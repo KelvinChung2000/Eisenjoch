@@ -1,6 +1,6 @@
 """Run VTR benchmarks through Yosys and the Eisenjoch pack, place, route and timing flow.
 
-Usage: uv run python benchmark/drivers/run_benchmarks.py [--size NxN] [--benchmarks name1,name2]
+Usage: uv run python benchmark/drivers/run_benchmarks.py [--size WxH] [--benchmarks name1,name2]
 """
 
 import json
@@ -10,9 +10,9 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from itertools import chain
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal, Required, TypedDict
+from typing import Annotated, Literal, Required, TypedDict
 
 import typer
 from eisenjoch import Context, PlaceOptions, Placer
@@ -95,18 +95,32 @@ class Stopwatch:
         return self._last - last
 
 
-def grid_side(logic_cells: int, *, ios: int) -> int:
-    """Smallest side, rounded up to 10, that fits the logic with headroom and the edge IOs."""
+def fitting_grid(logic_cells: int, *, ios: int) -> Grid:
+    """Smallest square, in steps of 10, that fits the logic with headroom and the edge IOs."""
     target = int(logic_cells * LUT_HEADROOM)
     inner_tiles = target / (NON_BRAM_ROW_FRACTION * SLICES_PER_TILE)
     logic_side = math.ceil(math.sqrt(inner_tiles)) + 2
     io_side = math.ceil(ios / EDGE_IOS_PER_UNIT_SIDE) + 2 if ios > 0 else 0
-    return max((max(logic_side, io_side) + 9) // 10 * 10, MIN_GRID_SIDE)
+    side = max((max(logic_side, io_side) + 9) // 10 * 10, MIN_GRID_SIDE)
+    return Grid(side, side)
 
 
-def side_of(size: str) -> int:
-    """Side N of a grid size written as NxN."""
-    return int(size.lower().split("x")[0])
+@dataclass(frozen=True)
+class Grid:
+    width: int
+    height: int
+
+    @classmethod
+    def parse(cls, text: str) -> Grid:
+        """Read `50x40`, or `50` for a square."""
+        width, separator, height = text.lower().partition("x")
+        sides = (width, height if separator else width)
+        if not all(side.isdecimal() for side in sides):
+            raise typer.BadParameter(f"'{text}' is not a grid size such as 50x40")
+        return cls(*map(int, sides))
+
+    def __str__(self) -> str:
+        return f"{self.width}x{self.height}"
 
 
 def run_tool(command: list[str | Path], *, cwd: Path = ROOT) -> str:
@@ -118,11 +132,12 @@ def run_tool(command: list[str | Path], *, cwd: Path = ROOT) -> str:
     return result.stdout
 
 
-def generate_chipdb(size: str, chipdb: Path) -> None:
-    print(f"  Generating {size} chipdb...")
+def generate_chipdb(grid: Grid, chipdb: Path) -> None:
+    print(f"  Generating {grid} chipdb...")
     clock = Stopwatch()
     bba = chipdb.with_suffix(".bba").resolve()
-    generator = [sys.executable, "-m", "chip_database.gen_chipdb", bba, "--size", size]
+    module = "chip_database.gen_chipdb"
+    generator = [sys.executable, "-m", module, bba, "--size", str(grid)]
     print(f"  {run_tool(generator).strip()}")
     print("  Assembling binary...")
     run_tool([BBASM, "--le", bba, chipdb.resolve()])
@@ -134,13 +149,12 @@ def megabytes(path: Path) -> str:
     return f"{path.stat().st_size / (1024 * 1024):.1f} MB"
 
 
-def get_or_create_chipdb(side: int, out_dir: Path) -> Path:
-    size = f"{side}x{side}"
-    chipdb = out_dir / f"benchmark_{size}.bin"
+def get_or_create_chipdb(grid: Grid, out_dir: Path) -> Path:
+    chipdb = out_dir / f"benchmark_{grid}.bin"
     if chipdb.exists():
-        print(f"  Using cached {size} chipdb: {megabytes(chipdb)}")
+        print(f"  Using cached {grid} chipdb: {megabytes(chipdb)}")
     else:
-        generate_chipdb(size, chipdb)
+        generate_chipdb(grid, chipdb)
     return chipdb
 
 
@@ -170,8 +184,6 @@ write_json {output_json}
     if not design["modules"]:
         raise RuntimeError(f"{output_json} has no modules. Check the top module {top}.")
     module = next(iter(design["modules"].values()))
-    insert_clock_bufgs(module)
-    output_json.write_text(json.dumps(design, indent=2) + "\n")
 
     cell_types = Counter(cell["type"] for cell in module["cells"].values())
     return BenchmarkResult(
@@ -182,54 +194,6 @@ write_json {output_json}
         cell_types=dict(cell_types),
         synth_time=clock.lap(),
     )
-
-
-def insert_clock_bufgs(module: dict[str, Any]) -> None:
-    """Put a BUFG on each clock port that drives a DFF.
-
-    yosys clkbufmap cannot see the clock pin of the synthetic DFF.
-    """
-    cells, ports, netnames = module["cells"], module["ports"], module["netnames"]
-    groups = chain(
-        (port["bits"] for port in ports.values()),
-        (net["bits"] for net in netnames.values()),
-        *(cell["connections"].values() for cell in cells.values()),
-    )
-    used = (bit for bits in groups for bit in bits if isinstance(bit, int))
-    next_bit = max(used, default=0) + 1
-    clock_ports = sorted(
-        (port["bits"][0], name)
-        for name, port in ports.items()
-        if port["direction"] == "input"
-        and is_clock(name)
-        and len(port["bits"]) == 1
-        and isinstance(port["bits"][0], int)
-    )
-    for clock_bit, name in clock_ports:
-        loads = [
-            cell["connections"]
-            for cell in cells.values()
-            if cell["type"] == "DFF" and cell["connections"]["CLK"] == [clock_bit]
-        ]
-        if not loads:
-            continue
-        for connections in loads:
-            connections["CLK"] = [next_bit]
-        attributes = {"src": "clkbufmap"}
-        cells[f"$bufg${name}"] = {
-            "hide_name": 1,
-            "type": "BUFG",
-            "parameters": {},
-            "attributes": attributes,
-            "port_directions": {"I": "input", "O": "output"},
-            "connections": {"I": [clock_bit], "O": [next_bit]},
-        }
-        netnames[f"$bufg${name}$O"] = {
-            "hide_name": 1,
-            "bits": [next_bit],
-            "attributes": attributes,
-        }
-        next_bit += 1
 
 
 def progress(text: str) -> None:
@@ -344,22 +308,21 @@ def synthesize_all(benchmarks: list[str]) -> dict[str, BenchmarkResult]:
 
 
 def implement(
-    name: str, result: BenchmarkResult, *, size: str | None, placer: str, router: str
+    name: str, result: BenchmarkResult, *, size: Grid | None, placer: str, router: str
 ) -> None:
     """Place and route one synthesised benchmark. A failure goes into `result`."""
     luts, dffs = result["luts"], result["dffs"]
-    side = side_of(size) if size else grid_side(luts + dffs, ios=result["ios"])
-    grid = f"{side}x{side}"
+    grid = size or fitting_grid(luts + dffs, ios=result["ios"])
     print(f"  [{name}] needs {grid} grid for {luts} LUTs + {dffs} DFFs")
     try:
-        chipdb = get_or_create_chipdb(side, OUTPUT_DIR)
+        chipdb = get_or_create_chipdb(grid, OUTPUT_DIR)
     except RuntimeError as error:
         result["status"] = "chipdb_fail"
         print(f"  [{name}] FAILED: chipdb generation failed: {error}")
         return
 
     progress(f"  [{name}] ({luts} LUTs, {grid})")
-    result["grid_size"] = grid
+    result["grid_size"] = str(grid)
     clock = Stopwatch()
     try:
         ok = run_pnr(
@@ -424,6 +387,12 @@ def print_summary(results: dict[str, BenchmarkResult]) -> None:
     print("=" * 100)
 
 
+def exit_on_failure(results: dict[str, BenchmarkResult], *, passed: str) -> None:
+    failed = [name for name, result in results.items() if result["status"] != passed]
+    if failed:
+        sys.exit(f"{len(failed)} of {len(results)} failed: {', '.join(failed)}")
+
+
 def selected_benchmarks(names: str | None) -> list[str]:
     available = sorted(
         path.stem for path in VERILOG_DIR.glob("*.v") if path != RAM_PRIMITIVES
@@ -440,7 +409,10 @@ def selected_benchmarks(names: str | None) -> list[str]:
 def main(
     *,
     size: Annotated[
-        str | None, typer.Option(help="Chipdb grid size, such as 50x50")
+        Grid | None,
+        typer.Option(
+            parser=Grid.parse, metavar="WxH", help="Chipdb grid size, such as 50x40"
+        ),
     ] = None,
     benchmarks: Annotated[
         str | None, typer.Option(help="Comma-separated names (default: all)")
@@ -461,6 +433,7 @@ def main(
     results = synthesize_all(names)
     if synth_only:
         print_synth_summary(results)
+        exit_on_failure(results, passed="synth_ok")
         return
 
     print("--- Phase 2+3: Generate Chipdbs & Place & Route ---")
@@ -470,6 +443,7 @@ def main(
     print()
     (OUTPUT_DIR / "results.json").write_text(json.dumps(results, indent=2))
     print_summary(results)
+    exit_on_failure(results, passed="ok")
 
 
 if __name__ == "__main__":

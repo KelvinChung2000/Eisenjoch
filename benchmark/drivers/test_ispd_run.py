@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 import pytest
 import run_ispd_benchmarks as rib
 from ispd_benchmarks import Manifest, Validation
+from run_benchmarks import Grid
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -77,9 +78,9 @@ def test_convert_to_yosys(manifest: Manifest, tmp_path: Path) -> None:
     assert meta["unsupported_masters"] == []
 
 
-def test_pick_grid_side_uses_converted_counts() -> None:
+def test_pick_grid_uses_converted_counts() -> None:
     meta = {"cell_counts": {"LUT6": 10, "DFF": 8}, "port_count": 4}
-    assert rib.pick_grid_side(meta) == 30
+    assert rib.pick_grid(meta) == Grid(30, 30)
 
 
 def test_convert_reports_unsupported_masters(
