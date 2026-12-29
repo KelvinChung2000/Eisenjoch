@@ -6,83 +6,123 @@ use crate::placer::PlacerError;
 
 use super::config::SinkhornCfg;
 use super::failed;
-use super::zones::{Demand, MAX_RESOURCES};
+use super::zones::{Load, RowDemand, Units, ZoneLoads};
 
-/// The sparse pattern of the soft assignment, indexed by row (CSR) and by occupied zone.
-/// Column `c` lists the entries of zone `col_zone[c]`; zones with no entry have no column.
-/// `col_row` and `col_demand` hold each column entry's row and demand in column order.
+/// The sparse pattern of the soft assignment, indexed by row (CSR) and by strip.
+/// A strip is one column of zones. A row's load can cross zones only inside its strip.
 pub(super) struct Support {
     pub row_ptr: Vec<usize>,
     pub zone: Vec<u32>,
     pub entry_row: Vec<u32>,
-    col_zone: Vec<u32>,
-    col_ptr: Vec<usize>,
-    col_entry: Vec<usize>,
-    col_row: Vec<u32>,
-    col_demand: Vec<Demand>,
-    pub demand: Vec<Demand>,
+    entry_loads: Vec<LoadSpan>,
+    strips: Vec<Strip>,
+}
+
+/// Where the loads of one entry lie in the [`ZoneLoads`].
+#[derive(Clone, Copy)]
+struct LoadSpan {
+    first: u32,
+    count: u32,
+}
+
+impl LoadSpan {
+    fn of(self, loads: &ZoneLoads) -> &[Load] {
+        loads.span(self.first as usize..(self.first + self.count) as usize)
+    }
+}
+
+/// The entries whose root lies in one column of zones, and the zones that they load.
+struct Strip {
+    /// In ascending order. `rows` and `loads` follow it.
+    entries: Vec<usize>,
+    rows: Vec<u32>,
+    loads: Vec<LoadSpan>,
+    zones: Vec<ZoneColumn>,
+}
+
+/// The entries that load one zone, as positions in the strip with their [`Load`] index.
+struct ZoneColumn {
+    zone: usize,
+    loads: Vec<(u32, u32)>,
 }
 
 impl Support {
-    /// Fails when a row has no zone.
+    /// Fails when a row has no zone. Zone `z` lies in strip `z % strips`.
     pub(super) fn new(
         rows: &[Vec<u32>],
-        demand: Vec<Demand>,
-        zones: usize,
+        demand: &RowDemand,
+        loads: &ZoneLoads,
+        strips: usize,
     ) -> Result<Self, PlacerError> {
-        assert_eq!(rows.len(), demand.len());
+        assert_eq!(rows.len(), demand.rows());
         let mut row_ptr = Vec::with_capacity(rows.len() + 1);
         row_ptr.push(0);
         let mut zone = Vec::new();
         let mut entry_row = Vec::new();
-        let mut col_count = vec![0usize; zones];
         for (i, r) in rows.iter().enumerate() {
             if r.is_empty() {
                 return Err(failed(format!(
                     "land_use row {i} has no zone with capacity for its demand"
                 )));
             }
-            for &z in r {
-                zone.push(z);
-                entry_row.push(i as u32);
-                col_count[z as usize] += 1;
-            }
+            zone.extend_from_slice(r);
+            entry_row.resize(zone.len(), i as u32);
             row_ptr.push(zone.len());
         }
-        let col_zone: Vec<u32> = (0..zones as u32)
-            .filter(|&z| col_count[z as usize] > 0)
+        let entry_loads: Vec<LoadSpan> = entry_row
+            .iter()
+            .zip(&zone)
+            .map(|(&row, &zone)| {
+                let range = loads.range(demand.footprint_of(row as usize), zone);
+                LoadSpan {
+                    first: range.start as u32,
+                    count: range.len() as u32,
+                }
+            })
             .collect();
-        let mut col_ptr = Vec::with_capacity(col_zone.len() + 1);
-        col_ptr.push(0);
-        let mut fill = vec![0usize; zones];
-        let mut end = 0;
-        for &z in &col_zone {
-            fill[z as usize] = end;
-            end += col_count[z as usize];
-            col_ptr.push(end);
-        }
-        let mut col_entry = vec![0usize; zone.len()];
+        let mut entries: Vec<Vec<usize>> = vec![Vec::new(); strips];
         for (e, &z) in zone.iter().enumerate() {
-            col_entry[fill[z as usize]] = e;
-            fill[z as usize] += 1;
+            entries[z as usize % strips].push(e);
         }
-        let col_row: Vec<u32> = col_entry.iter().map(|&e| entry_row[e]).collect();
-        let col_demand = col_row.iter().map(|&i| demand[i as usize]).collect();
+        let strips = entries
+            .into_par_iter()
+            .enumerate()
+            .map(|(x, entries)| {
+                let mut columns: Vec<ZoneColumn> = (x..loads.zones())
+                    .step_by(strips)
+                    .map(|zone| ZoneColumn {
+                        zone,
+                        loads: Vec::new(),
+                    })
+                    .collect();
+                for (at, &e) in entries.iter().enumerate() {
+                    let LoadSpan { first, count } = entry_loads[e];
+                    for index in first..first + count {
+                        let target = loads.load(index).zone as usize;
+                        assert_eq!(target % strips, x, "a load leaves its strip");
+                        columns[target / strips].loads.push((at as u32, index));
+                    }
+                }
+                columns.retain(|column| !column.loads.is_empty());
+                Strip {
+                    rows: entries.iter().map(|&e| entry_row[e]).collect(),
+                    loads: entries.iter().map(|&e| entry_loads[e]).collect(),
+                    entries,
+                    zones: columns,
+                }
+            })
+            .collect();
         Ok(Self {
             row_ptr,
             zone,
             entry_row,
-            col_zone,
-            col_ptr,
-            col_entry,
-            col_row,
-            col_demand,
-            demand,
+            entry_loads,
+            strips,
         })
     }
 
     pub(super) fn rows(&self) -> usize {
-        self.demand.len()
+        self.row_ptr.len() - 1
     }
 
     pub(super) fn entries(&self) -> usize {
@@ -92,25 +132,14 @@ impl Support {
     pub(super) fn row(&self, i: usize) -> Range<usize> {
         self.row_ptr[i]..self.row_ptr[i + 1]
     }
+}
 
-    #[cfg(test)]
-    fn col(&self, c: usize) -> &[usize] {
-        &self.col_entry[self.col_ptr[c]..self.col_ptr[c + 1]]
-    }
-
-    /// Column `c`'s slices of `col_values` (indexed like `col_entry`), rows and demands.
-    fn col_slices<'a>(
-        &'a self,
-        c: usize,
-        col_values: &'a [f64],
-    ) -> (&'a [f64], &'a [u32], &'a [Demand]) {
-        let range = self.col_ptr[c]..self.col_ptr[c + 1];
-        (
-            &col_values[range.clone()],
-            &self.col_row[range.clone()],
-            &self.col_demand[range],
-        )
-    }
+/// The load of every row and the capacity it is held to, laid out `[zone * k + r]`.
+#[derive(Clone, Copy)]
+pub(super) struct ZoneLimits<'a> {
+    pub loads: &'a ZoneLoads,
+    pub cap: &'a [f64],
+    pub k: usize,
 }
 
 /// Log-domain dual potentials: `u` per row, `v <= 0` per `(zone, resource)`.
@@ -135,26 +164,147 @@ pub(super) enum SinkhornOutcome {
     Exhausted { overload: f64 },
 }
 
-fn shift(v: &[f64], k: usize, z: u32, demand: Demand) -> f64 {
-    demand.iter().map(|r| v[z as usize * k + r]).sum()
+fn shift(v: &[f64], k: usize, loads: &[Load]) -> f64 {
+    let priced = |load: &Load| -> f64 {
+        let v = &v[load.zone as usize * k..(load.zone as usize + 1) * k];
+        v.iter().zip(&load.units).map(|(v, unit)| v * unit).sum()
+    };
+    loads.iter().map(priced).sum()
 }
 
-/// Project `exp(logits)` onto rows summing to 1 and per-resource column load at most `cap`,
+const DUAL_TOLERANCE: f64 = 1e-12;
+
+impl ZoneColumn {
+    /// The units of `r` that each entry takes here, with the entry's mass.
+    fn terms<'a>(
+        &'a self,
+        loads: &'a ZoneLoads,
+        mass: &'a [f64],
+        r: usize,
+    ) -> impl Iterator<Item = (f64, f64)> + 'a {
+        let of = self.loads.iter();
+        of.map(move |&(at, load)| (loads.load(load).units[r], mass[at as usize]))
+    }
+
+    /// Expected units taken of each of the first `k` resources.
+    fn used(&self, loads: &ZoneLoads, mass: &[f64], k: usize) -> Units {
+        let mut used = Units::default();
+        for &(at, load) in &self.loads {
+            let units = &loads.load(load).units[..k];
+            for (sum, unit) in used.iter_mut().zip(units) {
+                *sum += unit * mass[at as usize];
+            }
+        }
+        used
+    }
+}
+
+#[expect(
+    clippy::float_cmp,
+    reason = "a unit near one takes the general step, which gives the same result more slowly"
+)]
+fn is_one_unit(unit: f64) -> bool {
+    unit == 1.0
+}
+
+/// The `step` at which `sum(unit * mass * exp(unit * step))` equals `cap`, by Newton on its log.
+/// The log is convex and rises, so every iterate after the first is on or above the root.
+fn dual_step<I: Iterator<Item = (f64, f64)>>(terms: impl Fn() -> I, cap: f64) -> f64 {
+    let mut step = 0.0;
+    loop {
+        let (mut load, mut slope) = (0.0, 0.0);
+        for (unit, mass) in terms() {
+            let term = unit * mass * (unit * step).exp();
+            load += term;
+            slope += unit * term;
+        }
+        let change = (cap / load).ln() * load / slope;
+        assert!(
+            change.is_finite(),
+            "no dual step takes load {load} to {cap}"
+        );
+        step += change;
+        if change.abs() <= DUAL_TOLERANCE * step.abs().max(1.0) {
+            return step;
+        }
+    }
+}
+
+/// The overload of a strip before its duals move, and the moved duals of each of its zones.
+struct StripStep {
+    overload: f64,
+    duals: Vec<Units>,
+}
+
+impl Strip {
+    /// One exact dual ascent step per zone and resource, in order. `mass` follows `entries`.
+    fn ascend(&self, mass: &mut [f64], limits: ZoneLimits<'_>, v: &[f64]) -> StripStep {
+        let ZoneLimits { loads, cap, k } = limits;
+        let cap_of = |zone: usize| &cap[zone * k..(zone + 1) * k];
+        let over = |column: &ZoneColumn| {
+            let used = column.used(loads, mass, k);
+            let pairs = cap_of(column.zone).iter().zip(used);
+            pairs
+                .filter(|&(&cap, _)| cap > 0.0)
+                .map(|(cap, used)| used / cap - 1.0)
+                .fold(0.0, f64::max)
+        };
+        let overload = self.zones.iter().map(over).fold(0.0, f64::max);
+        let ascend = |column: &ZoneColumn| {
+            let cap = cap_of(column.zone);
+            let mut vz = Units::default();
+            vz[..k].copy_from_slice(&v[column.zone * k..(column.zone + 1) * k]);
+            for r in 0..k {
+                let terms = || column.terms(loads, mass, r);
+                let load: f64 = terms().map(|(unit, mass)| unit * mass).sum();
+                if load <= 0.0 || (load <= cap[r] && vz[r] == 0.0) {
+                    continue;
+                }
+                let step = if terms().all(|(unit, _)| unit == 0.0 || is_one_unit(unit)) {
+                    (cap[r] / load).ln()
+                } else {
+                    dual_step(terms, cap[r])
+                };
+                let next = (vz[r] + step).min(0.0);
+                let step = next - vz[r];
+                let single = step.exp();
+                for &(at, load) in &column.loads {
+                    let unit = loads.load(load).units[r];
+                    if is_one_unit(unit) {
+                        mass[at as usize] *= single;
+                    } else if unit > 0.0 {
+                        mass[at as usize] *= (unit * step).exp();
+                    }
+                }
+                vz[r] = next;
+            }
+            vz
+        };
+        let duals = self.zones.iter().map(ascend).collect();
+        StripStep { overload, duals }
+    }
+}
+
+/// Project `exp(logits)` onto rows summing to 1 and per-resource zone load at most `cap`,
 /// by block dual ascent (Dykstra's form for KL). Ends on a row step, so rows are exact.
 /// Writes `p` only when the overload falls within `cfg.tolerance` inside `cfg.max_sweeps` sweeps.
 pub(super) fn sinkhorn(
     support: &Support,
+    limits: ZoneLimits<'_>,
     logits: &[f64],
-    cap: &[f64],
-    k: usize,
     duals: &mut Duals,
     cfg: &SinkhornCfg,
     p: &mut [f64],
 ) -> SinkhornOutcome {
+    let ZoneLimits { loads, cap, k } = limits;
     assert_eq!(logits.len(), support.entries());
     assert_eq!(p.len(), support.entries());
     assert_eq!(cap.len(), duals.v.len());
-    let col_logits: Vec<f64> = support.col_entry.par_iter().map(|&e| logits[e]).collect();
+    let strip_logits: Vec<Vec<f64>> = support
+        .strips
+        .par_iter()
+        .map(|strip| strip.entries.iter().map(|&e| logits[e]).collect())
+        .collect();
     let mut last_overload = f64::INFINITY;
     for sweep in 1..=cfg.max_sweeps {
         let v = &duals.v;
@@ -163,74 +313,46 @@ pub(super) fn sinkhorn(
             .par_iter_mut()
             .enumerate()
             .for_each_init(Vec::new, |shifted, (i, u)| {
-                let d = support.demand[i];
-                let range = support.row(i);
                 shifted.clear();
-                shifted.extend(range.map(|e| logits[e] + shift(v, k, support.zone[e], d)));
+                let range = support.row(i);
+                let of = logits[range.clone()]
+                    .iter()
+                    .zip(&support.entry_loads[range]);
+                shifted.extend(of.map(|(logit, span)| logit + shift(v, k, span.of(loads))));
                 let peak = shifted.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let sum: f64 = shifted.iter().map(|&x| (x - peak).exp()).sum();
                 *u = -(peak + sum.ln());
             });
         let u = &duals.u;
-        let v = &duals.v;
-        let columns: Vec<(f64, [f64; MAX_RESOURCES])> =
-            support
-                .col_zone
-                .par_iter()
-                .enumerate()
-                .map_init(Vec::new, |mass, (c, &z)| {
-                    let (col_logits, rows, demands) = support.col_slices(c, &col_logits);
-                    mass.clear();
-                    mass.extend(col_logits.iter().zip(rows).zip(demands).map(
-                        |((&logit, &i), &d)| (logit + u[i as usize] + shift(v, k, z, d)).exp(),
-                    ));
-                    let load = |mass: &[f64], r: usize| -> f64 {
-                        demands
-                            .iter()
-                            .zip(mass)
-                            .filter(|&(d, _)| d.contains(r))
-                            .map(|(_, &m)| m)
-                            .sum()
-                    };
-                    let z = z as usize;
-                    let cap = &cap[z * k..(z + 1) * k];
-                    let overload = (0..k)
-                        .filter(|&r| cap[r] > 0.0)
-                        .map(|r| load(mass, r) / cap[r] - 1.0)
-                        .fold(0.0, f64::max);
-                    let mut vz = [0.0; MAX_RESOURCES];
-                    vz[..k].copy_from_slice(&v[z * k..(z + 1) * k]);
-                    for r in 0..k {
-                        let lr = load(mass, r);
-                        if (lr > cap[r] || vz[r] < 0.0) && lr > 0.0 {
-                            let next = (vz[r] + (cap[r] / lr).ln()).min(0.0);
-                            let scale = (next - vz[r]).exp();
-                            for (m, d) in mass.iter_mut().zip(demands) {
-                                if d.contains(r) {
-                                    *m *= scale;
-                                }
-                            }
-                            vz[r] = next;
-                        }
-                    }
-                    (overload, vz)
-                })
-                .collect();
-        let overload = columns.iter().map(|c| c.0).fold(0.0, f64::max);
+        let mass_of = |logit: f64, row: u32, span: LoadSpan| {
+            (logit + u[row as usize] + shift(v, k, span.of(loads))).exp()
+        };
+        let steps: Vec<StripStep> = support
+            .strips
+            .par_iter()
+            .zip(&strip_logits)
+            .map_init(Vec::new, |mass, (strip, logits)| {
+                mass.clear();
+                let of = logits.iter().zip(&strip.rows).zip(&strip.loads);
+                mass.extend(of.map(|((&logit, &row), &span)| mass_of(logit, row, span)));
+                strip.ascend(mass, limits, v)
+            })
+            .collect();
+        let overload = steps.iter().map(|step| step.overload).fold(0.0, f64::max);
         last_overload = overload;
         if overload <= cfg.tolerance {
             p.par_iter_mut().enumerate().for_each(|(e, pe)| {
-                let i = support.entry_row[e] as usize;
-                *pe = (logits[e] + u[i] + shift(v, k, support.zone[e], support.demand[i])).exp();
+                *pe = mass_of(logits[e], support.entry_row[e], support.entry_loads[e]);
             });
             return SinkhornOutcome::Converged {
                 sweeps: sweep,
                 overload,
             };
         }
-        for (&z, (_, vz)) in support.col_zone.iter().zip(&columns) {
-            let z = z as usize;
-            duals.v[z * k..(z + 1) * k].copy_from_slice(&vz[..k]);
+        for (strip, step) in support.strips.iter().zip(&steps) {
+            for (column, vz) in strip.zones.iter().zip(&step.duals) {
+                duals.v[column.zone * k..(column.zone + 1) * k].copy_from_slice(&vz[..k]);
+            }
         }
     }
     SinkhornOutcome::Exhausted {
@@ -240,6 +362,7 @@ pub(super) fn sinkhorn(
 
 #[cfg(test)]
 mod tests {
+    use super::super::zones::Footprint;
     use super::*;
     use rstest::rstest;
 
@@ -250,33 +373,72 @@ mod tests {
         (*state >> 11) as f64 / (1u64 << 53) as f64
     }
 
+    /// What every third row demands on top of one unit of its own resource.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Extra {
+        OneOfNext,
+        /// Three more units of its own resource.
+        Stack,
+        /// Two units of its own resource in the next zone.
+        Tall,
+    }
+
+    impl Extra {
+        fn loads(self, row: usize, k: usize, zone: u32) -> Vec<Load> {
+            let own = row % k;
+            let mut here = Load {
+                zone,
+                units: Units::default(),
+            };
+            here.units[own] = 1.0;
+            let extra = row.is_multiple_of(3).then_some(self);
+            match extra {
+                Some(Self::OneOfNext) if k > 1 => here.units[(row + 1) % k] = 1.0,
+                Some(Self::Stack) => here.units[own] = 4.0,
+                Some(Self::Tall) => {
+                    let mut above = Load {
+                        zone: zone + 1,
+                        units: Units::default(),
+                    };
+                    above.units[own] = 2.0;
+                    return vec![here, above];
+                }
+                _ => {}
+            }
+            vec![here]
+        }
+    }
+
     #[rstest]
-    #[case::dense_one_resource(40, 6, 1, 1.5, 1.0, None)]
-    #[case::dense_two_resources(60, 9, 2, 1.2, 5.0, None)]
-    #[case::banded_tight(80, 16, 2, 1.05, 20.0, Some(4))]
-    #[case::banded_sharp(50, 25, 3, 2.0, 200.0, Some(6))]
-    fn rows_sum_to_one_and_columns_stay_within_capacity(
+    #[case::dense_one_resource(40, 6, 1, 1.5, 1.0, None, Extra::OneOfNext)]
+    #[case::dense_two_resources(60, 9, 2, 1.2, 5.0, None, Extra::OneOfNext)]
+    #[case::banded_tight(80, 16, 2, 1.05, 20.0, Some(4), Extra::OneOfNext)]
+    #[case::banded_sharp(50, 25, 3, 2.0, 200.0, Some(6), Extra::OneOfNext)]
+    #[case::stacked(60, 9, 2, 1.2, 5.0, None, Extra::Stack)]
+    #[case::stacked_sharp(60, 9, 2, 1.2, 200.0, None, Extra::Stack)]
+    #[case::tall(60, 9, 2, 1.3, 5.0, None, Extra::Tall)]
+    #[case::tall_sharp(60, 9, 2, 1.3, 200.0, None, Extra::Tall)]
+    fn rows_sum_to_one_and_zones_stay_within_capacity(
         #[case] rows: usize,
         #[case] zones: usize,
         #[case] k: usize,
         #[case] slack: f64,
         #[case] beta: f64,
         #[case] band: Option<usize>,
+        #[case] extra: Extra,
     ) {
         let mut seed = 0x5eed_u64 ^ (rows * zones * k) as u64;
-        let demand: Vec<Demand> = (0..rows)
-            .map(|i| {
-                let mut d = Demand::default();
-                d.add(i % k).unwrap();
-                if k > 1 && i % 3 == 0 {
-                    d.add((i + 1) % k).unwrap();
-                }
-                d
-            })
-            .collect();
+        let mut demand = RowDemand::default();
+        for i in 0..rows {
+            let mut footprint = Footprint::default();
+            footprint.add(i as i32, 0);
+            demand.push(footprint);
+        }
+        let loads = ZoneLoads::new(rows, zones, |row, zone| extra.loads(row, k, zone));
+        let roots = zones - usize::from(extra == Extra::Tall);
         let support_rows: Vec<Vec<u32>> = (0..rows)
             .map(|i| match band {
-                None => (0..zones as u32).collect(),
+                None => (0..roots as u32).collect(),
                 Some(w) => {
                     let start = (i * zones / rows).min(zones - w);
                     (start as u32..(start + w) as u32).collect()
@@ -285,12 +447,13 @@ mod tests {
             .collect();
         let mut cap = vec![0.0; zones * k];
         for r in 0..k {
-            let users = demand.iter().filter(|d| d.contains(r)).count() as f64;
+            let of_row = |i| -> f64 { loads.of(i, 0).iter().map(|load| load.units[r]).sum() };
+            let total: f64 = (0..rows).map(of_row).sum();
             for z in 0..zones {
-                cap[z * k + r] = (slack * users / zones as f64).ceil();
+                cap[z * k + r] = (slack * total / zones as f64).ceil();
             }
         }
-        let support = Support::new(&support_rows, demand, zones).unwrap();
+        let support = Support::new(&support_rows, &demand, &loads, 1).unwrap();
         let logits: Vec<f64> = (0..support.entries())
             .map(|_| -beta * lcg(&mut seed))
             .collect();
@@ -299,8 +462,13 @@ mod tests {
             max_sweeps: 20_000,
             tolerance: 1e-3,
         };
+        let limits = ZoneLimits {
+            loads: &loads,
+            cap: &cap,
+            k,
+        };
         let mut p = vec![0.0; support.entries()];
-        let outcome = sinkhorn(&support, &logits, &cap, k, &mut duals, &cfg, &mut p);
+        let outcome = sinkhorn(&support, limits, &logits, &mut duals, &cfg, &mut p);
         assert!(
             matches!(outcome, SinkhornOutcome::Converged { .. }),
             "Sinkhorn did not converge"
@@ -309,21 +477,32 @@ mod tests {
             let sum: f64 = support.row(i).map(|e| p[e]).sum();
             assert!((sum - 1.0).abs() < 1e-9, "row {i} sums to {sum}");
         }
-        for (c, &z) in support.col_zone.iter().enumerate() {
-            let z = z as usize;
-            for r in 0..k {
-                let load: f64 = support
-                    .col(c)
-                    .iter()
-                    .filter(|&&e| support.demand[support.entry_row[e] as usize].contains(r))
-                    .map(|&e| p[e])
-                    .sum();
-                assert!(
-                    load <= cap[z * k + r] * (1.0 + cfg.tolerance) + 1e-12,
-                    "zone {z} resource {r} load {load} over capacity {}",
-                    cap[z * k + r]
-                );
+        let mut used = vec![0.0; cap.len()];
+        for (e, mass) in p.iter().enumerate() {
+            for load in support.entry_loads[e].of(&loads) {
+                for r in 0..k {
+                    used[load.zone as usize * k + r] += mass * load.units[r];
+                }
             }
         }
+        for (at, (used, cap)) in used.iter().zip(&cap).enumerate() {
+            assert!(
+                *used <= cap * (1.0 + cfg.tolerance) + 1e-12,
+                "zone {} resource {} load {used} over capacity {cap}",
+                at / k,
+                at % k
+            );
+        }
+    }
+
+    #[rstest]
+    #[case::flat(&[(1.0, 2.0), (1.0, 1.0)], 1.5)]
+    #[case::mixed(&[(1.0, 2.0), (4.0, 1.0), (0.25, 3.0)], 0.5)]
+    #[case::room_to_grow(&[(1.0, 0.1), (4.0, 0.01)], 8.0)]
+    #[case::far(&[(1.0, 1.0), (8.0, 1e6)], 1e-3)]
+    fn a_dual_step_meets_the_capacity(#[case] terms: &[(f64, f64)], #[case] cap: f64) {
+        let step = dual_step(|| terms.iter().copied(), cap);
+        let load: f64 = terms.iter().map(|(u, m)| u * m * (u * step).exp()).sum();
+        assert!((load / cap - 1.0).abs() < 1e-9, "load {load}, not {cap}");
     }
 }

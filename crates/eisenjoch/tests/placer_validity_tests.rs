@@ -3,14 +3,16 @@ mod common;
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
-use eisenjoch::netlist::CellId;
+use eisenjoch::netlist::{CellId, Cluster};
 use eisenjoch::placer::electro_place::ElectroPlaceCfg;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::init::{initial_placement, initial_placement_topological};
+use eisenjoch::placer::land_use::LandUseCfg;
 use eisenjoch::placer::legalize::legalize;
 use eisenjoch::placer::sa::PlacerSaCfg;
 use eisenjoch::placer::{
-    LegalizerKind, Placer, PlacerElectro, PlacerError, PlacerHeap, PlacerPipeline, PlacerSa,
+    LegalizerKind, Placer, PlacerElectro, PlacerError, PlacerHeap, PlacerLandUse, PlacerPipeline,
+    PlacerSa,
 };
 use rstest::rstest;
 use std::collections::HashSet;
@@ -251,8 +253,8 @@ fn clusters_among_lone_ffs(lone: usize) -> Context {
     ctx
 }
 
-fn assert_clusters_hold(ctx: &Context) {
-    assert_eq!(ctx.design.clusters.len(), CLUSTERS);
+fn assert_clusters_hold(ctx: &Context, clusters: usize) {
+    assert_eq!(ctx.design.clusters.len(), clusters);
     for &root in ctx.design.clusters.keys() {
         let bel_of = |cell| ctx.design.cell(cell).bel;
         let root_bel = bel_of(root).expect("the cluster root is placed");
@@ -274,6 +276,76 @@ fn sa_with_congestion(ctx: &mut Context) -> Result<(), PlacerError> {
     PlacerSa.place(ctx, &cfg)
 }
 
+fn land_use(ctx: &mut Context, legalization: LegalizerKind) -> Result<(), PlacerError> {
+    let cfg = LandUseCfg {
+        legalization,
+        zone_w: 4,
+        zone_h: 4,
+        num_threads: 1,
+        ..LandUseCfg::default()
+    };
+    PlacerLandUse.place(ctx, &cfg)
+}
+
+const TOWERS: usize = 4;
+
+/// Lone flip-flops, then a ring of clusters of LUTs. A cluster fills `luts` slots in each of
+/// `tiles` tiles, one tile above the other. Its last LUT drives the next cluster and its share
+/// of the lone flip-flops.
+fn towers_among_lone_ffs(tiles: i32, luts: i32, lone: usize) -> Context {
+    let mut ctx = common::make_example_context();
+    let lone_ffs: Vec<CellId> = (0..lone)
+        .map(|i| common::add_cell(&mut ctx, &format!("lone{i}"), "DFF"))
+        .collect();
+    let slots: Vec<(i32, i32)> = (0..tiles)
+        .flat_map(|dy| (0..luts).map(move |lut| (dy, 2 * lut)))
+        .collect();
+    let towers: Vec<Vec<CellId>> = (0..TOWERS)
+        .map(|tower| add_tower(&mut ctx, tower, &slots))
+        .collect();
+    for (i, tower) in towers.iter().enumerate() {
+        let net = common::add_net(&mut ctx, &format!("ring{i}"));
+        common::drive(&mut ctx, net, tower[tower.len() - 1], "F");
+        common::sink(&mut ctx, net, towers[(i + 1) % TOWERS][0], "I[0]");
+        for &ff in lone_ffs.iter().skip(i).step_by(TOWERS) {
+            common::sink(&mut ctx, net, ff, "D");
+        }
+    }
+    ctx.populate_bel_buckets();
+    ctx
+}
+
+fn add_tower(ctx: &mut Context, tower: usize, slots: &[(i32, i32)]) -> Vec<CellId> {
+    let luts: Vec<CellId> = (0..slots.len())
+        .map(|i| common::add_cell(ctx, &format!("tower{tower}_{i}"), "LUT6"))
+        .collect();
+    let mut cluster = Cluster::new(luts[0]);
+    for (&lut, &(dy, dz)) in luts.iter().zip(slots) {
+        ctx.design
+            .cell_edit(lut)
+            .set_cluster(Some(luts[0]))
+            .set_constraints(0, dy, dz, false);
+        if lut != luts[0] {
+            cluster.add_member(lut);
+            cluster.add_constrained_child(lut);
+        }
+    }
+    ctx.design.clusters.insert(luts[0], cluster);
+    luts
+}
+
+#[rstest]
+fn land_use_keeps_each_tower_in_its_slots(
+    #[values(LegalizerKind::PinAccess, LegalizerKind::Sorted)] legalization: LegalizerKind,
+    #[values((1, 8), (2, 5), (3, 8), (4, 1))] (tiles, luts): (i32, i32),
+    #[values(0, 60)] lone: usize,
+) {
+    let mut ctx = towers_among_lone_ffs(tiles, luts, lone);
+    land_use(&mut ctx, legalization).expect("the design fits the fabric");
+    PlacerPipeline::validate(&ctx).expect("every cell is placed");
+    assert_clusters_hold(&ctx, TOWERS);
+}
+
 #[rstest]
 #[case::topological_start(initial_placement_topological as InitBinder)]
 #[case::heap(|ctx: &mut Context| heap(ctx, 1))]
@@ -287,7 +359,7 @@ fn placers_keep_each_cluster_in_its_slots(
     let mut ctx = clusters_among_lone_ffs(lone);
     place(&mut ctx).expect("the design fits the fabric");
     PlacerPipeline::validate(&ctx).expect("every cell is placed");
-    assert_clusters_hold(&ctx);
+    assert_clusters_hold(&ctx, CLUSTERS);
 }
 
 #[rstest]
@@ -313,5 +385,5 @@ fn legalisers_keep_each_cluster_in_its_slots(
     let centre = vec![3.0; cells.len()];
     legalize(&mut ctx, &cells, &centre, &centre, kind).expect("the design fits the fabric");
     PlacerPipeline::validate(&ctx).expect("every cell is placed");
-    assert_clusters_hold(&ctx);
+    assert_clusters_hold(&ctx, CLUSTERS);
 }

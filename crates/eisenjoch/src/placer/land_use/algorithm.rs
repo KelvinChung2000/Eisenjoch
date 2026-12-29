@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -12,10 +13,10 @@ use crate::placer::{PlacerError, PriceMap, SitePrices, SiteResource};
 use super::config::{AnnealCfg, CriticalityEstimate, LandUseCfg};
 use super::failed;
 use super::interaction::{self, Interaction};
-use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
+use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support, ZoneLimits};
 use super::timing::Timing;
-use super::transform::l1_transform;
-use super::zones::{Demand, Resources, TileCapacity, ZoneLevel};
+use super::transform::{l1_transform, l1_transform_at};
+use super::zones::{Footprint, Resources, RowDemand, TileCapacity, ZoneLevel, ZoneLoads};
 
 const HARD_ROW: f64 = 0.9;
 const PROLONG_FLOOR: f64 = 1e-3;
@@ -23,6 +24,7 @@ const PRUNE_BELOW: f64 = 1e-6;
 
 struct Assignment {
     level: ZoneLevel,
+    loads: ZoneLoads,
     support: Support,
     p: Vec<f64>,
 }
@@ -57,38 +59,36 @@ fn row_demands(
     ctx: &Context,
     rows: &[CellId],
     resources: &mut Resources,
-) -> Result<Vec<Demand>, PlacerError> {
+) -> Result<RowDemand, PlacerError> {
     let x_input_ff = (ctx.chipdb().uarch() == XILINX_UARCH).then(|| ctx.id(XC7_FF_BUCKET));
-    rows.iter()
-        .map(|&c| {
-            let mut demand = Demand::default();
-            let children = ctx
-                .design
-                .clusters
-                .get(&c)
-                .map_or_default(|cl| cl.constr_children.clone());
-            let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
-            if children.is_empty() && Some(bucket) == x_input_ff {
-                let r = resources.index_of(SiteResource::XInput { ff: bucket })?;
-                demand
-                    .add(r)
-                    .map_err(|e| failed(format!("land_use X input: {e}")))?;
-            }
-            for member in std::iter::once(c).chain(children) {
-                let r = resources.index_of(SiteResource::Bucket(
-                    ctx.resolve_bucket(ctx.design.cell(member).cell_type),
-                ))?;
-                demand.add(r).map_err(|e| {
-                    failed(format!(
-                        "land_use: {} in cluster {}",
-                        e,
+    let mut demand = RowDemand::default();
+    for &c in rows {
+        let mut footprint = Footprint::default();
+        let children = ctx
+            .design
+            .clusters
+            .get(&c)
+            .map_or_default(|cl| cl.constr_children.clone());
+        let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
+        if children.is_empty() && Some(bucket) == x_input_ff {
+            footprint.add(0, resources.index_of(SiteResource::XInput { ff: bucket })?);
+        }
+        for member in std::iter::once(c).chain(children) {
+            let offset = ctx.cluster_offset(member);
+            if offset.x != 0 {
+                return Err(failed(format!(
+                        "land_use keeps a cluster in one tile column, but {} is {} columns from its root {}",
+                        ctx.name_of(ctx.design.cell(member).name),
+                        offset.x,
                         ctx.name_of(ctx.design.cell(c).name)
-                    ))
-                })?;
+                    )));
             }
-            Ok(demand)
-        })
-        .collect()
+            let bucket = ctx.resolve_bucket(ctx.design.cell(member).cell_type);
+            footprint.add(offset.y, resources.index_of(SiteResource::Bucket(bucket))?);
+        }
+        demand.push(footprint);
+    }
+    Ok(demand)
 }
 
 fn zone_sizes(cfg: &LandUseCfg) -> Result<Vec<(usize, usize)>, PlacerError> {
@@ -115,40 +115,55 @@ fn zone_sizes(cfg: &LandUseCfg) -> Result<Vec<(usize, usize)>, PlacerError> {
 }
 
 fn initial_assignment(
+    tiles: &TileCapacity,
     level: ZoneLevel,
-    demand: &[Demand],
+    demand: &RowDemand,
     seed: u64,
     noise: f64,
 ) -> Result<Assignment, PlacerError> {
     let zones = level.zones() as u32;
-    let rows: Vec<Vec<u32>> = demand
-        .iter()
-        .map(|&d| (0..zones).filter(|&z| level.hosts(z, d)).collect())
+    let loads = level.loads(tiles, demand);
+    let rows: Vec<Vec<u32>> = (0..demand.rows())
+        .map(|i| {
+            let hosts = |z: &u32| !loads.of(demand.footprint_of(i), *z).is_empty();
+            (0..zones).filter(hosts).collect()
+        })
         .collect();
-    let support = Support::new(&rows, demand.to_vec(), level.zones())?;
+    let support = Support::new(&rows, demand, &loads, level.nx)?;
     let mut p = vec![0.0; support.entries()];
-    for (i, &d) in demand.iter().enumerate() {
+    for i in 0..demand.rows() {
         let range = support.row(i);
         let mut total = 0.0;
         for e in range.clone() {
             let jitter = 1.0 + noise * (2.0 * splitmix(seed ^ ((i as u64) << 32) ^ e as u64) - 1.0);
-            p[e] = level.demand_capacity(support.zone[e], d) * jitter;
+            p[e] = level.room(loads.of(demand.footprint_of(i), support.zone[e])) * jitter;
             total += p[e];
         }
         range.for_each(|e| p[e] /= total);
     }
-    Ok(Assignment { level, support, p })
+    Ok(Assignment {
+        level,
+        loads,
+        support,
+        p,
+    })
 }
 
 /// Children of the coarse zones within `radius` of each row's argmax, seeded by parent mass.
-fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assignment, PlacerError> {
+fn refine(
+    coarse: &Assignment,
+    tiles: &TileCapacity,
+    level: ZoneLevel,
+    demand: &RowDemand,
+    radius: usize,
+) -> Result<Assignment, PlacerError> {
+    let loads = level.loads(tiles, demand);
     let fx = coarse.level.zw / level.zw;
     let fy = coarse.level.zh / level.zh;
     let rows: Vec<(Vec<u32>, Vec<f64>)> = (0..coarse.support.rows())
         .into_par_iter()
         .map(|i| {
             let range = coarse.support.row(i);
-            let d = coarse.support.demand[i];
             let (bx, by) = coarse
                 .level
                 .coords(coarse.support.zone[coarse.best_entry(i)]);
@@ -163,9 +178,10 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
                     for cy in py * fy..((py + 1) * fy).min(level.ny) {
                         for cx in px * fx..((px + 1) * fx).min(level.nx) {
                             let z = level.zone(cx, cy);
-                            if level.hosts(z, d) {
+                            let taken = loads.of(demand.footprint_of(i), z);
+                            if !taken.is_empty() {
                                 zones.push(z);
-                                mass.push((parent_p + PROLONG_FLOOR) * level.demand_capacity(z, d));
+                                mass.push((parent_p + PROLONG_FLOOR) * level.room(taken));
                             }
                         }
                     }
@@ -181,9 +197,14 @@ fn refine(coarse: &Assignment, level: ZoneLevel, radius: usize) -> Result<Assign
         })
         .collect();
     let (zones, masses): (Vec<Vec<u32>>, Vec<Vec<f64>>) = rows.into_iter().unzip();
-    let support = Support::new(&zones, coarse.support.demand.clone(), level.zones())?;
+    let support = Support::new(&zones, demand, &loads, level.nx)?;
     let p = masses.into_iter().flatten().collect();
-    Ok(Assignment { level, support, p })
+    Ok(Assignment {
+        level,
+        loads,
+        support,
+        p,
+    })
 }
 
 /// Writes `G = A P D + fixed` into `g` and returns `0.5 <P, A P D> + <P, fixed>`.
@@ -219,6 +240,17 @@ fn gradient(asg: &Assignment, inter: &Interaction, cost_x: f64, cost_y: f64, g: 
                     *acc += w * m;
                 }
             }
+            let mut by_offset: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
+            for pull in &inter.shifted[i] {
+                let j = pull.row as usize;
+                for (acc, m) in pull_x.iter_mut().zip(&mx[j * nx..(j + 1) * nx]) {
+                    *acc += pull.weight * m;
+                }
+                let pull_y = by_offset.entry(pull.dy).or_insert_with(|| vec![0.0; ny]);
+                for (acc, m) in pull_y.iter_mut().zip(&my[j * ny..(j + 1) * ny]) {
+                    *acc += pull.weight * m;
+                }
+            }
             for pull in &inter.fixed[i] {
                 let (zx, zy) = asg.level.zone_of_tile(pull.x, pull.y);
                 fix_x[zx] += pull.weight;
@@ -229,6 +261,12 @@ fn gradient(asg: &Assignment, inter: &Interaction, cost_x: f64, cost_y: f64, g: 
             l1_transform(&asg.level.row_y, &pull_y, &mut t[1]);
             l1_transform(&asg.level.col_x, &fix_x, &mut t[2]);
             l1_transform(&asg.level.row_y, &fix_y, &mut t[3]);
+            let mut away = vec![0.0; ny];
+            for (dy, mass) in &by_offset {
+                let seen: Vec<f64> = asg.level.row_y.iter().map(|y| y + f64::from(*dy)).collect();
+                l1_transform_at(&seen, &asg.level.row_y, mass, &mut away);
+                t[1].iter_mut().zip(&away).for_each(|(sum, d)| *sum += d);
+            }
             let mut energy = 0.0;
             let gi = asg
                 .support
@@ -289,7 +327,7 @@ fn hardness(asg: &Assignment) -> (f64, f64) {
 }
 
 /// Drop entries below `PRUNE_BELOW`, keeping each row's largest, so the support shrinks as `P` hardens.
-fn prune(asg: &mut Assignment) -> Result<(), PlacerError> {
+fn prune(asg: &mut Assignment, demand: &RowDemand) -> Result<(), PlacerError> {
     let kept: Vec<(Vec<u32>, Vec<f64>)> = (0..asg.support.rows())
         .into_par_iter()
         .map(|i| {
@@ -302,11 +340,7 @@ fn prune(asg: &mut Assignment) -> Result<(), PlacerError> {
         })
         .collect();
     let (zones, masses): (Vec<Vec<u32>>, Vec<Vec<f64>>) = kept.into_iter().unzip();
-    asg.support = Support::new(
-        &zones,
-        std::mem::take(&mut asg.support.demand),
-        asg.level.zones(),
-    )?;
+    asg.support = Support::new(&zones, demand, &asg.loads, asg.level.nx)?;
     asg.p = masses.into_iter().flatten().collect();
     Ok(())
 }
@@ -345,6 +379,7 @@ fn softassign_logits(g: &[f64], p: &[f64], beta: f64, spread: f64, cfg: &AnnealC
 /// converged projection.
 fn anneal(
     asg: &mut Assignment,
+    demand: &RowDemand,
     inter: &Interaction,
     cfg: &LandUseCfg,
     depth: usize,
@@ -377,9 +412,12 @@ fn anneal(
             let mut next = vec![0.0; asg.support.entries()];
             let outcome = sinkhorn(
                 &asg.support,
+                ZoneLimits {
+                    loads: &asg.loads,
+                    cap: &asg.level.cap,
+                    k,
+                },
                 &logits,
-                &asg.level.cap,
-                k,
                 &mut duals,
                 &cfg.sinkhorn,
                 &mut next,
@@ -427,7 +465,7 @@ fn anneal(
             "[land_use] L{depth} {}x{} step={steps} gamma={gamma:.3} inner={inner} dP={change:.4} E={energy:.1} sweeps={sweeps} overload={overload:.4} hard={hard:.3} H={entropy:.3} entries={}",
             asg.level.zw, asg.level.zh, asg.support.entries()
         );
-        prune(asg)?;
+        prune(asg, demand)?;
         if hard >= cfg.anneal.hard_fraction || gamma >= cfg.anneal.gamma_max {
             break;
         }
@@ -481,7 +519,7 @@ fn row_of(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, c: CellId) -> Option
         .copied()
 }
 
-/// A row's target, or a bound cell's tile; cluster children sit at their root.
+/// A row's target at the cell's height in its cluster, or a bound cell's tile.
 fn cell_xy(
     ctx: &Context,
     cell_row: &FxHashMap<CellId, u32>,
@@ -489,7 +527,10 @@ fn cell_xy(
     c: CellId,
 ) -> Option<(f64, f64)> {
     match row_of(ctx, cell_row, c) {
-        Some(i) => Some((x[i as usize], y[i as usize])),
+        Some(i) => {
+            let above = f64::from(ctx.cluster_offset(c).y);
+            Some((x[i as usize], y[i as usize] + above))
+        }
         None => ctx
             .cell_loc(c)
             .map(|loc| (f64::from(loc.x), f64::from(loc.y))),
@@ -587,12 +628,13 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<SitePrices,
         .map_err(|e| failed(format!("land_use thread pool: {e}")))?;
     let (asg, zone_prices) = pool.install(|| -> Result<(Assignment, Vec<f64>), PlacerError> {
         let mut asg = initial_assignment(
+            &tiles,
             ZoneLevel::build(&tiles, sizes[0].0, sizes[0].1),
             &demand,
             cfg.seed,
             cfg.init_noise,
         )?;
-        let mut zone_prices = anneal(&mut asg, &inter, cfg, 0)?;
+        let mut zone_prices = anneal(&mut asg, &demand, &inter, cfg, 0)?;
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
             if let Some(t) = timing
                 .as_mut()
@@ -624,8 +666,9 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<SitePrices,
                     tt.elapsed().as_secs_f64()
                 );
             }
-            asg = refine(&asg, ZoneLevel::build(&tiles, zw, zh), cfg.support_radius)?;
-            zone_prices = anneal(&mut asg, &inter, cfg, depth)?;
+            let level = ZoneLevel::build(&tiles, zw, zh);
+            asg = refine(&asg, &tiles, level, &demand, cfg.support_radius)?;
+            zone_prices = anneal(&mut asg, &demand, &inter, cfg, depth)?;
         }
         Ok((asg, zone_prices))
     })?;
@@ -665,10 +708,15 @@ mod tests {
             cap: cap.to_vec(),
         };
         let resources = Resources { items: vec![SITE] };
-        let mut demand = Demand::default();
-        demand.add(0).unwrap();
+        let mut demand = RowDemand::default();
+        for _ in PULLS {
+            let mut footprint = Footprint::default();
+            footprint.add(0, 0);
+            demand.push(footprint);
+        }
         let inter = Interaction {
             a: SparseColMat::try_new_from_triplets(PULLS.len(), PULLS.len(), &[]).unwrap(),
+            shifted: vec![Vec::new(); PULLS.len()],
             fixed: PULLS
                 .iter()
                 .map(|&weight| vec![interaction::FixedPull { x: 0, y: 0, weight }])
@@ -676,9 +724,8 @@ mod tests {
             stats: interaction::NetStats::default(),
         };
         let level = ZoneLevel::build(&tiles, 1, 1);
-        let mut asg =
-            initial_assignment(level, &[demand; PULLS.len()], cfg.seed, cfg.init_noise).unwrap();
-        let zone_prices = anneal(&mut asg, &inter, cfg, 0).unwrap();
+        let mut asg = initial_assignment(&tiles, level, &demand, cfg.seed, cfg.init_noise).unwrap();
+        let zone_prices = anneal(&mut asg, &demand, &inter, cfg, 0).unwrap();
         let prices = site_prices(&tiles, &asg.level, &resources, &zone_prices);
         let map = prices.of(SITE).unwrap();
         let price = [0, 1].map(|x| map.at(x, 0).unwrap());
