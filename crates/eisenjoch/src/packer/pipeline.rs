@@ -7,7 +7,7 @@ use super::tagger::CellTagger;
 use super::{cgra, fabulous, passes, PackOptions, PackerError};
 use crate::context::{
     shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModuloSharing, Reachability,
-    SiteRouter, XILINX_UARCH,
+    SiteRouter, SoleDriverRules, XILINX_UARCH,
 };
 use crate::netlist::CellId;
 use crate::plugin::{PackerPlugin, PluginContext};
@@ -144,16 +144,18 @@ fn cluster_has_conflicting_child(
 }
 
 /// Install the FABulous `isBelLocationValid`: modulo sharing on a multi-context
-/// fabric, the pin flag rules and routability. Errors when a cell port has no
+/// fabric, the pin flag rules, one net for each sole driver and routability. Errors when a cell port has no
 /// BEL pin or the context layout rejects the minII.
 fn install_fabulous_validity(ctx: &mut Context, options: &PackOptions) -> Result<(), PackerError> {
     cgra::check_bel_pins(ctx)?;
     let sharing = modulo_sharing(ctx, options)?;
     let pins = FabulousPinRules::new(ctx);
+    let sole_drivers = SoleDriverRules::new(ctx);
     let reach = Reachability::new();
     ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
         sharing.as_ref().is_none_or(|s| s.is_valid(ctx, bel))
             && pins.is_valid(ctx, bel)
+            && sole_drivers.is_valid(ctx, bel)
             && reach.is_valid(ctx, bel)
     }));
     Ok(())

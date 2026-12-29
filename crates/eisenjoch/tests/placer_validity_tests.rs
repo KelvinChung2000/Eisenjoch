@@ -3,17 +3,19 @@ mod common;
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
-use eisenjoch::netlist::CellId;
+use eisenjoch::netlist::{CellId, NetId};
+use eisenjoch::packer::pack_default;
 use eisenjoch::placer::electro_place::ElectroPlaceCfg;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::init::{initial_placement, initial_placement_topological};
 use eisenjoch::placer::legalize::legalize;
 use eisenjoch::placer::sa::PlacerSaCfg;
 use eisenjoch::placer::{
-    LegalizerKind, Placer, PlacerElectro, PlacerError, PlacerHeap, PlacerPipeline, PlacerSa,
+    refine_placement, LegalizerKind, Placer, PlacerElectro, PlacerError, PlacerHeap,
+    PlacerPipeline, PlacerSa, RefineCfg,
 };
 use rstest::rstest;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 type Place = fn(&mut Context, u64) -> Result<(), PlacerError>;
@@ -314,4 +316,38 @@ fn legalisers_keep_each_cluster_in_its_slots(
     legalize(&mut ctx, &cells, &centre, &centre, kind).expect("the design fits the fabric");
     PlacerPipeline::validate(&ctx).expect("every cell is placed");
     assert_clusters_hold(&ctx);
+}
+
+/// The eight logic cells of a FABulous tile take `EN` from one wire and `SR` from another.
+#[rstest]
+fn a_shared_control_wire_carries_one_net(
+    #[values(heap, sa, electro)] place: Place,
+    #[values("EN", "SR")] pin: &str,
+) {
+    const NETS: usize = 3;
+    let mut ctx = common::fixture_context("fabulous.bin");
+    let nets: Vec<NetId> = (0..NETS)
+        .map(|i| {
+            let driver = common::add_cell(&mut ctx, &format!("driver{i}"), "FABULOUS_LC");
+            let net = common::add_net(&mut ctx, &format!("control{i}"));
+            common::drive(&mut ctx, net, driver, "O");
+            net
+        })
+        .collect();
+    let users: Vec<(CellId, NetId)> = (0..48)
+        .map(|i| {
+            let cell = common::add_cell(&mut ctx, &format!("user{i}"), "FABULOUS_LC");
+            common::sink(&mut ctx, nets[i % NETS], cell, pin);
+            (cell, nets[i % NETS])
+        })
+        .collect();
+    pack_default(&mut ctx).expect("the design packs");
+    place(&mut ctx, 1).expect("the design fits the fabric");
+    refine_placement(&mut ctx, &RefineCfg::default()).expect("the placement refines");
+
+    let mut net_of_tile = HashMap::new();
+    for (cell, net) in users {
+        let bel = ctx.design.cell(cell).bel.expect("the cell is placed");
+        assert_eq!(*net_of_tile.entry(bel.tile()).or_insert(net), net);
+    }
 }
