@@ -5,6 +5,7 @@ use super::carry_outputs::separate_carry_outputs;
 use super::helpers::{join_cluster, member_offsets, rule_offset, start_cluster, ClusterOffset};
 use super::linked::pack_linked_cells;
 use super::rules::{get_packing_rules, PackingRule};
+use super::site_joins::join_linked_users;
 use super::tagger::CellTagger;
 use super::{cgra, fabulous, passes, PackOptions, PackerError};
 use crate::common::IdString;
@@ -58,7 +59,9 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             let moved = separate_carry_outputs(ctx);
             let links = ctx.site_links().expect("the site router is set");
             let packing = pack_linked_cells(ctx, &links)?;
-            log::info!("Moved {moved} carries and packed over the site links: {packing:?}");
+            let joined = join_linked_users(ctx, &links);
+            log::info!("Moved {moved} carries, joined {joined} pairs, {packing:?}");
+            return Ok(());
         }
         _ => {
             passes::pack_io(ctx);
