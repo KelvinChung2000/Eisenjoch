@@ -62,3 +62,16 @@ hw.module @generic_cell_behind_unread_bits(in %clk : !seq.clock, in %d : i4, out
   %2 = comb.extract %1 from 0 : (i8) -> i4
   hw.output %2 : i4
 }
+
+hw.module.extern @eisenjoch_latch4(in %en : i1, in %d : i4, out q : i4)
+
+// CHECK-LABEL: hw.module @latch_that_feeds_only_itself(
+// CHECK-NOT: hw.instance "dead"
+// CHECK: hw.instance "live"
+// CHECK-NOT: hw.instance "dead"
+hw.module @latch_that_feeds_only_itself(in %clk : !seq.clock, in %en : i1, in %d : i4, out q : i4) {
+  %dead.q = hw.instance "dead" @eisenjoch_latch4(en: %en: i1, d: %held: i4) -> (q: i4)
+  %held = seq.firreg %dead.q clock %clk : i4
+  %live.q = hw.instance "live" @eisenjoch_latch4(en: %en: i1, d: %d: i4) -> (q: i4)
+  hw.output %live.q : i4
+}

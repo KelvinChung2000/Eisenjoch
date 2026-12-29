@@ -8,8 +8,8 @@ use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::view::{HwModule, OpKind, Type};
 
-/// Removes the registers, memories and generic cells that no output and no other
-/// instance depends on. A register that only holds itself has a use, so
+/// Removes the registers, latches, memories and generic cells that no output and no
+/// other instance depends on. A register that only holds itself has a use, so
 /// canonicalisation keeps it.
 #[derive(Clone)]
 pub(super) struct RemoveUnusedState;
@@ -19,7 +19,7 @@ impl Pass for RemoveUnusedState {
 
     const NAME: &'static str = "remove-unused-state";
     const SUMMARY: &'static str =
-        "Remove registers, memories and generic cells that no output depends on";
+        "Remove registers, latches, memories and generic cells that no output depends on";
 
     fn new(_: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self)
@@ -63,9 +63,10 @@ impl Pass for RemoveUnusedState {
     }
 }
 
-/// Whether the passes make the cell. Another instance can do more than drive its outputs.
+/// Whether the cell is a latch or one that the passes make. Another instance can do more
+/// than drive its outputs.
 fn is_generic(module: &str) -> bool {
-    module.starts_with('$')
+    module.starts_with('$') || module.starts_with(HwModule::LATCH)
 }
 
 fn replace_with_zero<'m>(rewriter: &mut Rewriter<'m>, operation: Operation<'m>) {
