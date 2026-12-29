@@ -58,6 +58,24 @@ fn is_inverted(ctx: &Context, cell: CellId, pin: &str) -> bool {
         .is_some_and(|value| value != 0)
 }
 
+/// `base` and the members of its cluster in the same tile.
+fn members_in_tile_of(ctx: &Context, base: CellId) -> impl Iterator<Item = CellId> + '_ {
+    let tile_of = |cell: CellId| {
+        let offset = ctx.cluster_offset(cell);
+        (offset.x, offset.y)
+    };
+    let cluster = ctx
+        .design
+        .cell(base)
+        .cluster
+        .and_then(|root| ctx.design.clusters.get(&root));
+    let others = cluster
+        .into_iter()
+        .flat_map(|cluster| cluster.members.iter().copied())
+        .filter(move |&member| member != base && tile_of(member) == tile_of(base));
+    std::iter::once(base).chain(others)
+}
+
 pub struct CellTagger {
     tags: FxHashMap<CellId, CellTags>,
 }
@@ -73,10 +91,12 @@ impl CellTagger {
         Self { tags }
     }
 
-    /// Whether `new` may join the cluster of `base`: the wires they share agree, and a tile has a
-    /// BEL left for `new`. Both must be alive when [`Self::new`] ran.
+    /// Whether `new` may join the cluster of `base`: the wires it shares with each member in the
+    /// tile of `base` agree, and a tile has a BEL left for `new`. Every member and `new` must be
+    /// alive when [`Self::new`] ran.
     pub fn may_pack(&self, ctx: &Context, base: CellId, new: CellId) -> bool {
-        self.shared_wires_agree(base, new) && self.tile_has_room(ctx, base, new)
+        members_in_tile_of(ctx, base).all(|member| self.shared_wires_agree(member, new))
+            && self.tile_has_room(ctx, base, new)
     }
 
     /// Cells sharing a wire must drive the same net with the same inversion.
