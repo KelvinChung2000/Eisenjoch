@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use super::site_model::{LogicBel, PipRule, SiteModel, SiteWire, SiteWiring};
+use super::site_links::{dedicated_exits, SiteLinks};
+use super::site_model::{Exit, LogicBel, PipRule, SiteModel, SiteWire, SiteWiring};
 use super::xc7_lut::LutPorts;
-use super::Context;
+use super::{BucketPin, Context};
 use crate::chipdb::{BelId, PipId, XILINX_UARCH};
-use crate::netlist::{CellId, NetId};
+use crate::netlist::{CellId, CellPin, NetId};
 
 /// The sites of one tile type with the routes and verdicts found so far.
 struct TileSites {
@@ -104,6 +105,7 @@ enum RouteKey {
     Exit {
         variant: u8,
         driver: SiteWire,
+        exit: Exit,
     },
     Driver(SiteWire),
 }
@@ -127,11 +129,11 @@ impl SiteProblem<'_> {
         )
     }
 
-    fn exit_routes(&self, driver: SiteWire) -> Vec<Route> {
+    fn exit_routes(&self, driver: SiteWire, exit: Exit) -> Vec<Route> {
         Self::routes_from(
             driver,
             |wire| self.wiring.targets(wire, self.variant),
-            |wire| self.wiring.is_output_pin(wire).then_some(false),
+            |wire| self.wiring.is_exit(wire, exit).then_some(false),
         )
     }
 
@@ -171,17 +173,32 @@ fn search(
     }
 }
 
-/// One net's pins on site wires of one site. `users` counts all its valid users, in or out of the site.
+/// One net's pins on site wires of one site. `users` counts its valid users, in or out of the
+/// site, without the `cascades`: the captive pins of other sites that a dedicated wire reaches.
 #[derive(Default)]
 struct SiteNet {
     source: Source,
     sinks: Vec<SiteWire>,
     users: usize,
+    cascades: usize,
 }
 
 impl SiteNet {
     fn forced_exit(&self) -> bool {
         self.users > self.sinks.len()
+    }
+
+    /// Whether the driver reaches a dedicated wire that leaves the site.
+    fn may_cascade(&self, problem: &SiteProblem, cache: &mut RouteCache) -> bool {
+        self.source.driver().is_some_and(|driver| {
+            let variant = problem.variant;
+            let key = RouteKey::Exit {
+                variant,
+                driver,
+                exit: Exit::Dedicated,
+            };
+            !cached_routes(problem, cache, key).is_empty()
+        })
     }
 }
 
@@ -190,7 +207,7 @@ impl SiteNet {
 #[derive(PartialEq, Eq, Hash)]
 struct SiteShape {
     variant: u8,
-    nets: Vec<(Source, Vec<SiteWire>, bool)>,
+    nets: Vec<(Source, Vec<SiteWire>, bool, bool)>,
 }
 
 impl SiteShape {
@@ -200,7 +217,7 @@ impl SiteShape {
             .map(|net| {
                 let mut sinks = net.sinks.clone();
                 sinks.sort_unstable();
-                (net.source, sinks, net.forced_exit())
+                (net.source, sinks, net.forced_exit(), net.cascades > 0)
             })
             .collect();
         nets.sort_unstable();
@@ -279,6 +296,7 @@ impl Search<'_> {
 pub struct SiteRouter {
     tile_types: Box<[Option<TileSites>]>,
     lut: LutPorts,
+    links: Arc<SiteLinks>,
 }
 
 impl SiteRouter {
@@ -298,10 +316,23 @@ impl SiteRouter {
                 })
             })
             .collect();
-        Self {
+        let mut router = Self {
             tile_types,
             lut: LutPorts::new(ctx),
+            links: Arc::default(),
+        };
+        for (tile_type, exits) in dedicated_exits(ctx, &router) {
+            let sites = router.tile_types[tile_type as usize].as_mut();
+            let sites = sites.expect("a tile type with a site exit has sites");
+            sites.model.wiring.set_dedicated_exits(exits);
         }
+        router.links = Arc::new(SiteLinks::new(ctx, &router));
+        router
+    }
+
+    /// The BEL pins that reach each other without the tile routing.
+    pub fn links(&self) -> &Arc<SiteLinks> {
+        &self.links
     }
 
     /// The sites of the tile type of `tile`; `None` when it has none.
@@ -378,6 +409,10 @@ impl SiteRouter {
                 }
             }
         }
+        let problem = SiteProblem {
+            wiring: &sites.model.wiring,
+            variant,
+        };
         let nets: Vec<SiteNet> = nets
             .into_iter()
             .map(|(net_id, mut site_net)| {
@@ -386,6 +421,15 @@ impl SiteRouter {
                 if site_net.source == Source::Outside {
                     site_net.source = net_constant(ctx, net_id).map_or_default(Source::Constant);
                 }
+                let mut routes = sites.routes.lock().expect("site route cache lock");
+                if site_net.may_cascade(&problem, &mut routes) {
+                    let is_here = |user: &CellPin| bound.iter().any(|&(_, cell)| cell == user.cell);
+                    let users = ctx.net(net_id).connected_users();
+                    let elsewhere = users.filter(|user| !is_here(user));
+                    site_net.cascades =
+                        elsewhere.filter(|&user| self.is_captive(ctx, user)).count();
+                    site_net.users = ctx.net(net_id).connected_users().count() - site_net.cascades;
+                }
                 site_net
             })
             .collect();
@@ -393,16 +437,17 @@ impl SiteRouter {
         *verdicts
             .entry(SiteShape::new(variant, &nets))
             .or_insert_with(|| {
-                let problem = SiteProblem {
-                    wiring: &sites.model.wiring,
-                    variant,
-                };
                 route_site(
                     &problem,
                     &nets,
                     &mut sites.routes.lock().expect("site route cache lock"),
                 )
             })
+    }
+
+    fn is_captive(&self, ctx: &Context, pin: CellPin) -> bool {
+        let captive = self.links.captive_pins();
+        captive.contains(&BucketPin::of(ctx, pin))
     }
 
     /// `checkPipAvail`: false for a site-internal pip of variant `v > 0` unless its site is
@@ -440,7 +485,7 @@ fn cached_routes(problem: &SiteProblem, cache: &mut RouteCache, key: RouteKey) -
     Arc::clone(cache.entry(key).or_insert_with(|| {
         match key {
             RouteKey::Sink { sink, source, .. } => problem.sink_routes(sink, source).into(),
-            RouteKey::Exit { driver, .. } => problem.exit_routes(driver).into(),
+            RouteKey::Exit { driver, exit, .. } => problem.exit_routes(driver, exit).into(),
             RouteKey::Driver(driver) => [Route {
                 wires: vec![driver],
                 via_entry: false,
@@ -476,9 +521,21 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
         }
         if let Some(driver) = pins.source.driver() {
             let forced = pins.forced_exit();
-            let routes = cached_routes(problem, cache, RouteKey::Exit { variant, driver });
+            let exit_over = |exit| RouteKey::Exit {
+                variant,
+                driver,
+                exit,
+            };
+            let routes = cached_routes(problem, cache, exit_over(Exit::Routed));
             if forced && routes.is_empty() {
                 return false;
+            }
+            if pins.cascades > 0 {
+                exits.push(Demand {
+                    net,
+                    kind: DemandKind::Exit { forced: true },
+                    routes: cached_routes(problem, cache, exit_over(Exit::Dedicated)),
+                });
             }
             demands.push(Demand {
                 net,
@@ -505,6 +562,7 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
+    use rustc_hash::FxHashSet;
 
     use super::*;
     use crate::common::IdString;
@@ -520,6 +578,7 @@ mod tests {
     const AMUX: SiteWire = SiteWire(7);
     const FF5_Q: SiteWire = SiteWire(8);
     const TIED: SiteWire = SiteWire(9);
+    const CARRY_OUT: SiteWire = SiteWire(10);
     const GND: i32 = 1;
     const VCC: i32 = 2;
 
@@ -557,6 +616,7 @@ mod tests {
             source: driver.map_or_default(Source::Driver),
             sinks: sinks.to_vec(),
             users,
+            cascades: 0,
         }
     }
 
@@ -623,6 +683,47 @@ mod tests {
                 &[holds_ax, under_test],
                 &mut RouteCache::default()
             ),
+            routable
+        );
+    }
+
+    #[rstest]
+    #[case::routed_beside_o5(1, 0, true, false)]
+    #[case::cascade_beside_o5(0, 1, true, true)]
+    #[case::cascade_and_routed_beside_o5(1, 1, true, false)]
+    #[case::cascade_and_routed_alone(1, 1, false, true)]
+    fn a_dedicated_exit_serves_only_cascades(
+        #[case] users: usize,
+        #[case] cascades: usize,
+        #[case] o5_leaves: bool,
+        #[case] routable: bool,
+    ) {
+        let pip = |class, src, dst| SitePip {
+            class,
+            src,
+            dst,
+            variant: 0,
+            bel: IdString::EMPTY,
+        };
+        let carry = [
+            pip(XilinxPipClass::SiteExit, CARRY_OUT, FABRIC),
+            pip(XilinxPipClass::SiteInternal, CARRY_OUT, AMUX),
+        ];
+        let mut wiring = SiteWiring::new(letter_a_pips().into_iter().chain(carry));
+        wiring.set_dedicated_exits(FxHashSet::from_iter([CARRY_OUT]));
+        let mut nets = vec![SiteNet {
+            cascades,
+            ..net(Some(CARRY_OUT), &[], users)
+        }];
+        if o5_leaves {
+            nets.push(net(Some(O5), &[], 1));
+        }
+        let problem = SiteProblem {
+            wiring: &wiring,
+            variant: 0,
+        };
+        assert_eq!(
+            route_site(&problem, &nets, &mut RouteCache::default()),
             routable
         );
     }

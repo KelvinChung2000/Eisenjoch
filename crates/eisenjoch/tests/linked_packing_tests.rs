@@ -212,3 +212,43 @@ fn a_carry_out_into_two_chains_is_rejected() {
         "{error}"
     );
 }
+
+/// `CO3` reaches the slice above over `COUT` and all other users over `DMUX`, which `O5` of the
+/// LUT beside it needs too.
+#[rstest]
+#[case::cascade(true, false, true)]
+#[case::routed(false, true, false)]
+#[case::both(true, true, false)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_carry_out_needs_the_output_mux_for_a_routed_user(
+    #[case] cascades: bool,
+    #[case] is_routed: bool,
+    #[case] legal: bool,
+) {
+    let mut ctx = common::xc7a50t();
+    let carry = common::add_cell(&mut ctx, "carry", "CARRY4");
+    let carry_out = common::add_net(&mut ctx, "carry_out");
+    common::drive(&mut ctx, carry_out, carry, "CO3");
+    let low = common::add_net(&mut ctx, "low");
+    let lut = common::add_cell(&mut ctx, "lut", "SLICE_LUTX");
+    common::drive(&mut ctx, low, lut, "O5");
+    let user = common::add_cell(&mut ctx, "user", "SLICE_LUTX");
+    common::sink(&mut ctx, low, user, "A1");
+    if is_routed {
+        common::sink(&mut ctx, carry_out, user, "A2");
+    }
+    if cascades {
+        let above = common::add_cell(&mut ctx, "above", "CARRY4");
+        common::sink(&mut ctx, carry_out, above, "CIN");
+    }
+    let slot = |ctx: &Context, bel: &str| {
+        let name = format!("X13Y10/SLICE_X0Y0.{bel}");
+        ctx.chipdb()
+            .bel_by_name(&name)
+            .expect("the slice has the BEL")
+    };
+    let (carry_bel, lut_bel) = (slot(&ctx, "CARRY4"), slot(&ctx, "D5LUT"));
+    assert!(ctx.bind_bel(carry_bel, carry, PlaceStrength::Fixed));
+    assert!(ctx.bind_bel(lut_bel, lut, PlaceStrength::Fixed));
+    assert_eq!(ctx.is_bel_location_valid(carry_bel), legal);
+}

@@ -2,6 +2,8 @@
 //! names so the ported placers and routers stay diffable against upstream. Arch-specific
 //! behaviour follows `BaseArch`'s defaults, as a himbaechel arch without a uarch hook gets.
 
+use std::sync::Arc;
+
 use crate::chipdb::{BelId, Loc, PipId, WireId};
 use crate::common::DelayT;
 use crate::netlist::{CellId, CellPin, NetId, Property};
@@ -151,15 +153,15 @@ impl Context {
     }
 
     /// Install the Himbächel xilinx site rule that [`Self::check_pip_avail`] consults.
-    pub fn set_site_router(&mut self, router: std::sync::Arc<crate::context::SiteRouter>) {
+    pub fn set_site_router(&mut self, router: Arc<crate::context::SiteRouter>) {
         self.site_router = Some(router);
     }
 
     /// The BEL pins that reach each other without the tile routing. `None` until
     /// [`Self::set_site_router`].
-    pub fn site_links(&self) -> Option<crate::context::SiteLinks> {
+    pub fn site_links(&self) -> Option<Arc<crate::context::SiteLinks>> {
         let router = self.site_router.as_deref()?;
-        Some(crate::context::SiteLinks::new(self, router))
+        Some(Arc::clone(router.links()))
     }
 
     /// The site inputs that BEL pins compete for. `None` until [`Self::set_site_router`].

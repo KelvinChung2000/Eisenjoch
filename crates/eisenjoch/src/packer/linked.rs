@@ -40,13 +40,6 @@ struct HeldDriver {
     offset: Loc,
 }
 
-fn kind_of(ctx: &Context, pin: CellPin) -> BucketPin {
-    BucketPin {
-        bucket: ctx.resolve_bucket(ctx.design.cell(pin.cell).cell_type),
-        pin: pin.port,
-    }
-}
-
 fn captive_pins(ctx: &Context, links: &SiteLinks) -> Vec<CellPin> {
     let mut pins_of: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for kind in links.captive_pins() {
@@ -76,8 +69,8 @@ fn hold_captive_drivers(
         let Some(driver) = net.and_then(|net| ctx.design.net(net).driver()) else {
             continue;
         };
-        let user_kind = kind_of(ctx, user);
-        let link = links.between(kind_of(ctx, driver), user_kind).next();
+        let user_kind = BucketPin::of(ctx, user);
+        let link = links.between(BucketPin::of(ctx, driver), user_kind).next();
         let link = link.copied();
         let taken_by = user_of.get(&driver.cell).copied();
         let (driver, link) = match (link, taken_by) {
