@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::constructions::SYMMETRIC;
 use super::known_cell::{CLOCK_DRIVER, CLOCK_SINK, EXTERNAL_PIN};
 use super::map_file::{Attribute, ModuleHeader};
 use super::template::ATTRIBUTES as TECHMAP;
@@ -26,6 +27,8 @@ pub(super) const DEDICATED: &str = "dedicated";
 pub(crate) enum Role {
     BlackBoxes,
     Function,
+    /// The function of an operator that map files build.
+    Operator,
     Map,
 }
 
@@ -33,7 +36,7 @@ impl Role {
     fn of_modules(self) -> &'static [&'static str] {
         match self {
             Self::BlackBoxes => &[AREA, BEL, BELS, "blackbox", LUT_PIN, NET_DELAY],
-            Self::Function => &[],
+            Self::Function | Self::Operator => &[],
             Self::Map => &["techmap_celltype"],
         }
     }
@@ -49,6 +52,7 @@ impl Role {
                 EXTERNAL_PIN,
             ],
             Self::Function => &[CHAIN_IN, CHAIN_OUT],
+            Self::Operator => &[SYMMETRIC],
             Self::Map => &["force_downto"],
         }
     }
@@ -60,6 +64,7 @@ impl Role {
                 Some("no value, because it only marks the port")
             }
             Self::Function => Some("no value, because the cell file names the pin"),
+            Self::Operator => Some("no value, because it only marks the port"),
             Self::BlackBoxes | Self::Map => None,
         }
     }

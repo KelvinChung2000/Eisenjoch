@@ -1,6 +1,7 @@
 pub(crate) mod attributes;
 mod black_box;
 mod condition;
+pub(crate) mod constructions;
 mod delay_file;
 mod device;
 pub(crate) mod elaboration;
@@ -28,6 +29,7 @@ use crate::description::{Cells, DescriptionError, Entry, Library};
 use crate::target::{Device, LutLibrary, Picoseconds};
 use crate::Error;
 use attributes::Role;
+use constructions::{ConstructionEntry, Constructions};
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
@@ -127,6 +129,14 @@ pub enum TechnologyError {
     MemoryPins { pins: String },
     #[error("The device has no LUT site whose `{bel}` BELs have the pin `{pin}`, which `lut_pin` of a cell names. Correct the pin, or remove the shapes with that cell.")]
     NoMemoryPin { bel: String, pin: String },
+    #[error("{path:?} describes an operator and has {modules} modules. Give each function file of `[constructions]` one module.")]
+    OperatorFile { path: PathBuf, modules: usize },
+    #[error("{path:?} cannot build the operator `{operator}`. {fault}")]
+    Construction {
+        path: PathBuf,
+        operator: String,
+        fault: String,
+    },
     #[error(transparent)]
     Description(DescriptionError),
 }
@@ -140,6 +150,10 @@ struct Manifest {
     cells: BTreeMap<String, Entry>,
     #[serde(default)]
     maps: BTreeMap<String, MapEntry>,
+    #[serde(default)]
+    constructions: BTreeMap<String, ConstructionEntry>,
+    #[serde(default)]
+    construction_helpers: Vec<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +194,7 @@ pub struct Technology {
     pub(crate) black_boxes: MapFile,
     pub(crate) cells: Cells,
     pub(crate) maps: BTreeMap<String, TechnologyMap>,
+    pub(crate) constructions: Constructions,
     known: Vec<KnownCell>,
     pub(crate) bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
@@ -231,9 +246,17 @@ impl Technology {
             known,
         } = Cells::find(directory, manifest.cells, real)?;
         maps.insert("cells".into(), map);
+        let chained: Vec<_> = cells.links().map(|(cell, _)| cell).collect();
+        let constructions = Constructions::read(
+            directory,
+            &manifest.constructions,
+            &manifest.construction_helpers,
+            &chained,
+        )?;
         Ok(Self {
             cells,
             maps,
+            constructions,
             known,
             bels,
             timing,
