@@ -3,7 +3,9 @@
 //! cell on a bus BEL takes `P[0]`. A pin driven only by other BELs of the tile
 //! needs its driver in the cell's macro, which the chipdb packing rules build.
 
-use super::helpers::{join_cluster, rename_connected_port, start_cluster, ClusterOffset};
+use super::helpers::{
+    join_cluster, member_offsets, rename_connected_port, rule_offset, start_cluster,
+};
 use super::rules::{load_rules_from_extra_data, CellTypePort, PackingRule};
 use super::tagger::CellTagger;
 use super::PackerError;
@@ -111,52 +113,12 @@ fn join_macro(ctx: &mut Context, base: CellId, new: CellId, rule: &PackingRule) 
         start_cluster(ctx, base, z, rule.is_absolute);
         base
     });
-    let offset = child_offset(ctx, base, root, rule);
-    if macro_offsets(ctx, root).any(|taken| taken == offset) {
+    let offset = rule_offset(ctx, base, root, rule);
+    if member_offsets(ctx, root).any(|taken| taken == offset) {
         return false;
     }
     join_cluster(ctx, root, new, offset);
     true
-}
-
-fn cell_offset(ctx: &Context, cell: CellId, root: CellId) -> ClusterOffset {
-    let info = ctx.design.cell(cell);
-    let (x, y, z) = match (cell == root, info.constr_abs_z) {
-        (true, false) => (0, 0, 0),
-        (true, true) => (0, 0, info.constr_z),
-        (false, _) => (info.constr_x, info.constr_y, info.constr_z),
-    };
-    ClusterOffset {
-        x,
-        y,
-        z,
-        abs_z: info.constr_abs_z,
-    }
-}
-
-fn child_offset(ctx: &Context, base: CellId, root: CellId, rule: &PackingRule) -> ClusterOffset {
-    let base = cell_offset(ctx, base, root);
-    match rule.is_absolute {
-        true => ClusterOffset {
-            x: rule.rel_x,
-            y: rule.rel_y,
-            z: rule.rel_z,
-            abs_z: true,
-        },
-        false => ClusterOffset {
-            x: base.x + rule.rel_x,
-            y: base.y + rule.rel_y,
-            z: base.z + rule.rel_z,
-            abs_z: base.abs_z,
-        },
-    }
-}
-
-fn macro_offsets(ctx: &Context, root: CellId) -> impl Iterator<Item = ClusterOffset> + '_ {
-    let children = ctx.design.clusters[&root].constr_children.iter().copied();
-    std::iter::once(root)
-        .chain(children)
-        .map(move |cell| cell_offset(ctx, cell, root))
 }
 
 /// Errors on the first port of a placeable cell that shares a net with another

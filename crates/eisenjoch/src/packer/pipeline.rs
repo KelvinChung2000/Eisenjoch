@@ -1,10 +1,11 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use super::helpers::{join_cluster, start_cluster, ClusterOffset};
+use super::helpers::{join_cluster, member_offsets, rule_offset, start_cluster, ClusterOffset};
 use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
 use super::{bel_netlist, cgra, clusters, fabulous, passes, PackOptions, PackerError};
+use crate::common::IdString;
 use crate::context::{
     shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModeRules, ModuloSharing,
     Reachability, SiteRouter, SoleDriverRules, XILINX_UARCH,
@@ -136,44 +137,36 @@ fn apply_packing_rule(ctx: &mut Context, base: CellId, new: CellId, rule: &Packi
     if ctx.design.cell(new).cluster.is_some() {
         return false;
     }
-    let root = if let Some(root) = ctx.design.cell(base).cluster {
-        if cluster_has_conflicting_child(ctx, root, rule, new) {
-            return false;
-        }
-        root
-    } else {
+    let root = ctx.design.cell(base).cluster.unwrap_or_else(|| {
         let z = if rule.is_absolute { rule.base_z } else { 0 };
         start_cluster(ctx, base, z, rule.is_absolute);
         base
-    };
-    let offset = ClusterOffset {
-        x: rule.rel_x,
-        y: rule.rel_y,
-        z: rule.rel_z,
-        abs_z: rule.is_absolute,
-    };
+    });
+    let offset = rule_offset(ctx, base, root, rule);
+    if member_offsets(ctx, root).any(|taken| taken == offset)
+        || tile_holds_child_of_type(ctx, root, offset, ctx.design.cell(new).cell_type)
+    {
+        return false;
+    }
     join_cluster(ctx, root, new, offset);
     true
 }
 
 /// Two same-type cells in one xc7 SLICE conflict on CE/CLK/RST even at
 /// distinct z, because the SLICE input muxes resolve those pins to one node.
-fn cluster_has_conflicting_child(
+fn tile_holds_child_of_type(
     ctx: &Context,
     root: CellId,
-    rule: &PackingRule,
-    new: CellId,
+    tile: ClusterOffset,
+    cell_type: IdString,
 ) -> bool {
-    let new_type = ctx.design.cell(new).cell_type;
     ctx.design.clusters[&root]
         .constr_children
         .iter()
         .any(|&child| {
             let child = ctx.design.cell(child);
-            child.constr_x == rule.rel_x
-                && child.constr_y == rule.rel_y
-                && child.constr_abs_z == rule.is_absolute
-                && (child.constr_z == rule.rel_z || child.cell_type == new_type)
+            (child.constr_x, child.constr_y, child.constr_abs_z) == (tile.x, tile.y, tile.abs_z)
+                && child.cell_type == cell_type
         })
 }
 
@@ -225,7 +218,6 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::common::IdString;
     use crate::context::example_context;
     use crate::netlist::PortType;
     use crate::packer::helpers::connect_port;
