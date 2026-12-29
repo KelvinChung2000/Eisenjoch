@@ -4,7 +4,7 @@ use lasso::{Key, Spur, ThreadedRodeo};
 use std::fmt;
 
 /// Index 0 is the empty string.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct IdString(pub i32);
 
 impl IdString {

@@ -277,6 +277,32 @@ impl SiteRouter {
         self.sites_of(ctx, tile).map(|sites| &sites.model)
     }
 
+    pub(super) fn model_of_type(&self, tile_type: i32) -> Option<&SiteModel> {
+        let sites = self.tile_types[tile_type as usize].as_ref();
+        sites.map(|sites| &sites.model)
+    }
+
+    /// The site wires that `cell` drives on `bel`, with their site and net.
+    pub(super) fn driven_wires(
+        &self,
+        ctx: &Context,
+        cell: CellId,
+        bel: BelId,
+    ) -> Vec<(u16, NetId, SiteWire)> {
+        let model = self.model(ctx, bel.tile());
+        let Some(logic_bel) = model.and_then(|model| model.logic_bel(bel.index())) else {
+            return Vec::new();
+        };
+        let pins = logic_bel.pins.iter().filter_map(|pin| {
+            let port = self.lut.pin_port(ctx, cell, pin.name);
+            let net = ctx.design.cell(cell).port_net(port)?;
+            let driver = ctx.design.net(net).driver()?;
+            let drives = driver.cell == cell && driver.port == port;
+            drives.then_some((logic_bel.key.site, net, pin.wire))
+        });
+        pins.collect()
+    }
+
     fn sites_of(&self, ctx: &Context, tile: i32) -> Option<&TileSites> {
         self.tile_types[ctx.chipdb().tile_type_index(tile) as usize].as_ref()
     }
@@ -484,6 +510,17 @@ mod tests {
             sinks: sinks.to_vec(),
             users,
         }
+    }
+
+    #[rstest]
+    #[case::ff_d(FF_D, &[AX])]
+    #[case::ff5_d(FF5_D, &[AX])]
+    #[case::output_mux_without_an_input(AMUX, &[])]
+    fn inputs_reach_a_wire_through_routing_bels(
+        #[case] wire: SiteWire,
+        #[case] inputs: &[SiteWire],
+    ) {
+        assert_eq!(letter_a().inputs_reaching(wire, 0), inputs);
     }
 
     #[rstest]

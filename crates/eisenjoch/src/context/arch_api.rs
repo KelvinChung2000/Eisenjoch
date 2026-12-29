@@ -156,6 +156,12 @@ impl Context {
         self.site_router = Some(router);
     }
 
+    /// The site inputs that BEL pins compete for. `None` until [`Self::set_site_router`].
+    pub fn site_inputs(&self) -> Option<crate::context::SiteInputs<'_>> {
+        let router = self.site_router.as_deref()?;
+        Some(crate::context::SiteInputs::new(self, router))
+    }
+
     /// `getDelayNS`. Stays `f64` like nextpnr's `double`, since the placers feed it into `exp`.
     #[inline]
     pub fn delay_ns(&self, delay: DelayT) -> f64 {

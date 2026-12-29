@@ -2,6 +2,7 @@
 
 mod algorithm;
 mod config;
+mod demand;
 mod interaction;
 mod sinkhorn;
 mod timing;

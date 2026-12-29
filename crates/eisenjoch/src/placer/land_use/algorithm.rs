@@ -4,19 +4,20 @@ use std::time::Instant;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::context::{Context, XILINX_UARCH};
+use crate::context::Context;
 use crate::netlist::CellId;
 use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
-use crate::placer::{PlacerError, PriceMap, SitePrices, SiteResource};
+use crate::placer::{PlacerError, PriceMap, SitePrices};
 
 use super::config::{AnnealCfg, CriticalityEstimate, LandUseCfg};
+use super::demand::SiteDemand;
 use super::failed;
 use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support, ZoneLimits};
 use super::timing::Timing;
 use super::transform::{l1_transform, l1_transform_at};
-use super::zones::{Footprint, Resources, RowDemand, TileCapacity, ZoneLevel, ZoneLoads};
+use super::zones::{Resources, RowDemand, TileCapacity, ZoneLevel, ZoneLoads};
 
 const HARD_ROW: f64 = 0.9;
 const PROLONG_FLOOR: f64 = 1e-3;
@@ -51,44 +52,6 @@ fn splitmix(mut x: u64) -> f64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-}
-
-const XC7_FF_BUCKET: &str = "SLICE_FFX";
-
-fn row_demands(
-    ctx: &Context,
-    rows: &[CellId],
-    resources: &mut Resources,
-) -> Result<RowDemand, PlacerError> {
-    let x_input_ff = (ctx.chipdb().uarch() == XILINX_UARCH).then(|| ctx.id(XC7_FF_BUCKET));
-    let mut demand = RowDemand::default();
-    for &c in rows {
-        let mut footprint = Footprint::default();
-        let children = ctx
-            .design
-            .clusters
-            .get(&c)
-            .map_or_default(|cl| cl.constr_children.clone());
-        let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
-        if children.is_empty() && Some(bucket) == x_input_ff {
-            footprint.add(0, resources.index_of(SiteResource::XInput { ff: bucket })?);
-        }
-        for member in std::iter::once(c).chain(children) {
-            let offset = ctx.cluster_offset(member);
-            if offset.x != 0 {
-                return Err(failed(format!(
-                        "land_use keeps a cluster in one tile column, but {} is {} columns from its root {}",
-                        ctx.name_of(ctx.design.cell(member).name),
-                        offset.x,
-                        ctx.name_of(ctx.design.cell(c).name)
-                    )));
-            }
-            let bucket = ctx.resolve_bucket(ctx.design.cell(member).cell_type);
-            footprint.add(offset.y, resources.index_of(SiteResource::Bucket(bucket))?);
-        }
-        demand.push(footprint);
-    }
-    Ok(demand)
 }
 
 fn zone_sizes(cfg: &LandUseCfg) -> Result<Vec<(usize, usize)>, PlacerError> {
@@ -594,9 +557,11 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<SitePrices,
         .enumerate()
         .map(|(i, &c)| (c, i as u32))
         .collect();
-    let mut resources = Resources { items: Vec::new() };
-    let demand = row_demands(ctx, &rows, &mut resources)?;
-    let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
+    let SiteDemand {
+        resources,
+        rows: demand,
+        tiles,
+    } = SiteDemand::new(ctx, &rows, cfg.lut_sites)?;
     let mut timing = cfg
         .timing
         .map(|term| Timing::ideal(ctx, term))
@@ -690,8 +655,10 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<SitePrices,
 #[cfg(test)]
 mod tests {
     use super::super::config::SinkhornCfg;
+    use super::super::zones::Footprint;
     use super::*;
     use crate::common::IdString;
+    use crate::placer::SiteResource;
     use faer::sparse::SparseColMat;
     use rstest::rstest;
 
@@ -711,7 +678,7 @@ mod tests {
         let mut demand = RowDemand::default();
         for _ in PULLS {
             let mut footprint = Footprint::default();
-            footprint.add(0, 0);
+            footprint.add(0, 0, 1.0);
             demand.push(footprint);
         }
         let inter = Interaction {

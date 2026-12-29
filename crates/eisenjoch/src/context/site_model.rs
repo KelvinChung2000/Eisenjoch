@@ -7,6 +7,7 @@ use super::xc7_lut::{LutBel, LutPin, LUT_CELL_TYPE};
 use super::Context;
 use crate::chipdb::{BelDataPod, ChipDb, PipDataPod, PipId, RelPtr};
 use crate::common::IdString;
+use crate::netlist::PortType;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum XilinxPipClass {
@@ -295,6 +296,28 @@ impl SiteWiring {
             .collect()
     }
 
+    /// `wire` and every wire that routing BELs can bring to it in `variant`.
+    pub(super) fn wires_reaching(&self, wire: SiteWire, variant: u8) -> Vec<SiteWire> {
+        let mut found = vec![wire];
+        let mut next = 0;
+        while let Some(&wire) = found.get(next) {
+            for source in self.sources(wire, variant) {
+                if !found.contains(&source) {
+                    found.push(source);
+                }
+            }
+            next += 1;
+        }
+        found
+    }
+
+    /// The input pins of the site that can bring a net to `wire` in `variant`.
+    pub(super) fn inputs_reaching(&self, wire: SiteWire, variant: u8) -> Vec<SiteWire> {
+        let mut wires = self.wires_reaching(wire, variant);
+        wires.retain(|&wire| self.is_input_pin(wire));
+        wires
+    }
+
     /// The wires that a routing BEL can pass `wire` to in `variant`.
     pub(super) fn targets(&self, wire: SiteWire, variant: u8) -> Vec<SiteWire> {
         let readers = self.wires[&wire].readers.iter();
@@ -313,6 +336,7 @@ impl SiteWiring {
 pub(super) struct LogicPin {
     pub name: IdString,
     pub wire: SiteWire,
+    pub is_input: bool,
 }
 
 /// A logic BEL with at least one pin on a site wire.
@@ -382,6 +406,7 @@ impl SiteModel {
                     .map(|pin| LogicPin {
                         name: ctx.id(name(pin.name())),
                         wire: SiteWire(pin.wire()),
+                        is_input: pin.dir() == PortType::In as i32,
                     })
                     .collect();
                 (!pins.is_empty()).then_some(LogicBel { key, pins })
@@ -409,6 +434,12 @@ impl SiteModel {
     /// `None` for a BEL without a pin on a site wire.
     pub(super) fn logic_bel(&self, index: i32) -> Option<&LogicBel> {
         self.logic_bels[index as usize].as_ref()
+    }
+
+    /// Every BEL with a pin on a site wire, with its index in the tile type, in index order.
+    pub(super) fn logic_bels(&self) -> impl Iterator<Item = (i32, &LogicBel)> {
+        let bels = (0..).zip(&self.logic_bels);
+        bels.filter_map(|(index, bel)| Some((index, bel.as_ref()?)))
     }
 
     /// The logic BELs of `site` with their index in the tile type.
