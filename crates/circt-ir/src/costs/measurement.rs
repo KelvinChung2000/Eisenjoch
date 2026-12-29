@@ -7,6 +7,7 @@ use super::samples::{Factors, Form, Sample, BITWISE_WIDTH};
 use super::{Bitwise, BlockShape, Measured, Memory, TechnologyCosts};
 use crate::cell::Declarations;
 use crate::description::memory::ReadKind;
+use crate::logic::Network;
 use crate::passes::cover_luts::{mapped, Mapped};
 use crate::passes::map_cells::{laws_of_dsps, split};
 use crate::passes::{SAMPLE_CELLS, SAMPLE_LOGIC, SAMPLE_MEMORIES, SAMPLE_MEMORIES_IN_REGISTERS};
@@ -324,7 +325,13 @@ fn measure(
     for module in &modules {
         check_timing(technology, &declarations, *module)?;
     }
-    let paths = mapped(&**costs, technology, &declarations, &modules);
+    let paths = mapped(
+        &**costs,
+        technology,
+        &declarations,
+        &modules,
+        Network::mapped,
+    );
     let paths = paths.map_err(|failure| Error::Sample(failure.to_string()))?;
     let paths = samples.iter().zip(modules).zip(paths);
     let measurements = paths.map(|((sample, module), paths)| {

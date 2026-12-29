@@ -117,13 +117,21 @@ pub(crate) enum PassFailure {
     ForeignCosts { cell: String },
     #[error("The device of the costs has no chain of `{cell}`, a cell of the technology of the context. Give the context the costs of its technology.")]
     ForeignTechnology { cell: String },
-    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the technology describes no cell that adds and has ports with `chain_in` and `chain_out`. Add one to `[cells]` in its manifest.")]
-    NoAdder { module: String },
-    #[error("Module `{module}` has a sum or a comparison that is too wide for LUTs, and the device has no {bels} BEL for `{cell}`, the cell that adds. Pass another device, or correct the `bel` in the cell file.")]
-    NoAdderBel {
-        module: String,
-        cell: String,
-        bels: String,
+    #[error("Module `{module}` needs the operator `{operator}`, and the technology does not build it. Add `[constructions.{}]` to its manifest, with a function file and map files.", operator.trim_start_matches('$'))]
+    NoConstruction { module: String, operator: String },
+    #[error("No map file takes the operator {operator}. {missing}Change one of {files} so that it does.")]
+    NoMapFile {
+        operator: String,
+        files: String,
+        missing: String,
+    },
+    #[error("The map files build {operator} from operators without end. Give the recursion in {files} an end.")]
+    EndlessConstruction { operator: String, files: String },
+    #[error("The operator {operator} has {nets} nets, and the map files can tell {max} apart. Split it in the source.")]
+    TooManyNets {
+        operator: String,
+        nets: usize,
+        max: usize,
     },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
     MemoryLatency { memory: String },

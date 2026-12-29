@@ -180,7 +180,7 @@ fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {
 #[rstest]
 #[case::table("LUT4", 1)]
 #[case::flip_flop("DFFE", 1)]
-#[case::carry_chain("CARRY", 17)]
+#[case::carry_chain("CARRY", 16)]
 #[case::multiplier("MUL16", 1)]
 #[case::block_ram("RAM1K16", 1)]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
@@ -318,7 +318,7 @@ fn cell_with_the_name_of_a_port_bit_gets_a_free_name(
     "canonicalize",
     "%r = comb.add %d, %e : i1",
     "comb.add",
-    "`map-arithmetic,techmap{map=cells}`"
+    "`map-constructions,techmap{map=cells}`"
 )]
 #[case::product(
     "canonicalize",

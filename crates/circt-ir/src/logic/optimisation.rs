@@ -55,6 +55,11 @@ impl Network {
         let (_, cover) = best.expect("the least draft is promising");
         cover
     }
+
+    /// A cover of the network without its redundant gates, to compare it with other networks.
+    pub(crate) fn sketched(&self, library: &LutLibrary) -> Cover {
+        Draft::of(Arc::new(Sweep::run(self)), library).finished()
+    }
 }
 
 impl<Offer: FnMut(Arc<Network>)> Optimisation<Offer> {

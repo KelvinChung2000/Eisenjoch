@@ -209,6 +209,7 @@ c_api! {
             Option<DeleteUserData>
         ) -> u64;
         fn mlirContextCreate() -> MlirContext;
+        fn mlirContextDetachDiagnosticHandler(MlirContext, u64);
         fn mlirContextDestroy(MlirContext);
         fn mlirCreateExternalPass(
             MlirTypeID,

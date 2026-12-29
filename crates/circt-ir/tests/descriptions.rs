@@ -34,7 +34,7 @@ endmodule";
 
 /// Reads a cell with these files, and returns the error.
 fn error_of(manifest: &str, cell: &str, map: &str) -> String {
-    error_in("map-arithmetic", manifest, cell, map)
+    error_in("legalize-registers", manifest, cell, map)
 }
 
 /// Runs the passes on a product with a technology of these files, and returns the error.
@@ -275,7 +275,7 @@ fn a_cell_that_multiplies_needs_a_bel() {
         function: CELL,
         map: MAP,
     };
-    let error = error_of_cell(files, PRODUCT, "map-arithmetic");
+    let error = error_of_cell(files, PRODUCT, "legalize-registers");
     let expected = "builds the cell from cells without a `bel`";
     assert!(error.contains(expected), "{error}");
 }

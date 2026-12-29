@@ -48,7 +48,7 @@ fn a_multiplier_takes_the_cells_of_the_technology(
 
 #[rstest]
 #[case::xc7(XC7, [16, 16], [1928, 2384])]
-#[case::fabulous(FABULOUS, [17, 33], [10_000, 13_200])]
+#[case::fabulous(FABULOUS, [16, 33], [9800, 13_000])]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
 fn sums_cost_what_the_mapping_makes_of_them(
     #[case] technology: &str,
@@ -105,7 +105,7 @@ fn a_device_without_the_adder_is_an_error() {
     let costs = TechnologyCosts::measure(circt(), &technology, device);
     let error = costs.err().unwrap().to_string();
     assert!(
-        error.contains("the device has no `CARRY` BEL for `$adder`"),
+        error.contains("The device has no `CARRY` BEL for `$adder`"),
         "{error}"
     );
 }
@@ -124,11 +124,7 @@ fn costs_do_not_go_to_a_device_with_other_cells() {
 }
 
 #[rstest]
-#[case::carry_chain(
-    "technology.toml",
-    "[cells.adder]",
-    "describes no cell that adds and has ports with `chain_in`"
-)]
+#[case::sum("technology.toml", "[constructions.add]", "needs the operator `$add`")]
 #[case::flip_flop("technology.toml", "[cells.flip_flop]", "needs a flip-flop")]
 #[case::delays("timing.sdf", "(CELLTYPE \"SB_DFF\")", "Cell `SB_DFF` has no timing")]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
