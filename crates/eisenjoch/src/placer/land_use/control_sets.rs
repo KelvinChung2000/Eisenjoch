@@ -3,14 +3,14 @@ use rustc_hash::FxHashMap;
 
 use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::CellId;
-use crate::placer::PlacerError;
+use crate::placer::{PlacerError, SiteResource};
 
 use super::algorithm::{cluster_children, Assignment, XC7_FF_BUCKET};
 use super::config::SliceGrouping;
 use super::failed;
 use super::interaction::Interaction;
 use super::sinkhorn::{SlicePrice, Support};
-use super::zones::{Demand, Resource, Resources, ZoneLevel, X_INPUTS_PER_FF};
+use super::zones::{Demand, Resources, ZoneLevel, X_INPUTS_PER_FF};
 
 /// The flip-flops one slice takes. A lone flip-flop, one outside any cluster, also takes an X input.
 #[derive(Clone, Copy)]
@@ -102,9 +102,12 @@ impl ControlSets {
                     })
             })
             .collect();
-        let ff_resource = resources.index_of(Resource::Bucket(ff))?;
+        let ff_resource = resources.index_of(SiteResource::Bucket(ff))?;
         let mut lone_demand = Demand::default();
-        for resource in [ff_resource, resources.index_of(Resource::XInput { ff })?] {
+        for resource in [
+            ff_resource,
+            resources.index_of(SiteResource::XInput { ff })?,
+        ] {
             lone_demand.add(resource).map_err(failed)?;
         }
         Ok(Self {

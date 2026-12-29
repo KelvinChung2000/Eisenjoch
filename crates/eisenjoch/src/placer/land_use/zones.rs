@@ -1,6 +1,6 @@
 use crate::common::IdString;
 use crate::context::Context;
-use crate::placer::PlacerError;
+use crate::placer::{PlacerError, SiteResource};
 
 use super::config::LutSites;
 use super::failed;
@@ -10,15 +10,7 @@ pub(super) const MAX_RESOURCES: usize = 8;
 /// X inputs per flip-flop BEL of an xc7 slice: AX to DX serve its eight flip-flops.
 pub(super) const X_INPUTS_PER_FF: f64 = 0.5;
 
-/// One land-use resource. `XInput` is the xc7 slice X input (AX to DX) that a flip-flop
-/// takes when its D pin is driven from outside its cluster.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Resource {
-    Bucket(IdString),
-    XInput { ff: IdString },
-}
-
-impl Resource {
+impl SiteResource {
     fn bels_and_share(self) -> (IdString, f64) {
         match self {
             Self::Bucket(bucket) => (bucket, 1.0),
@@ -36,11 +28,11 @@ impl Resource {
 
 /// The resources that the movable rows occupy.
 pub(super) struct Resources {
-    pub items: Vec<Resource>,
+    pub items: Vec<SiteResource>,
 }
 
 impl Resources {
-    pub(super) fn index_of(&mut self, resource: Resource) -> Result<usize, PlacerError> {
+    pub(super) fn index_of(&mut self, resource: SiteResource) -> Result<usize, PlacerError> {
         if let Some(r) = self.items.iter().position(|&item| item == resource) {
             return Ok(r);
         }

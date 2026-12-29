@@ -129,7 +129,7 @@ impl Support {
 /// Log-domain dual potentials: `u` per row, `v <= 0` per `(zone, resource)` and optional slice prices.
 pub(super) struct Duals {
     u: Vec<f64>,
-    v: Vec<f64>,
+    pub v: Vec<f64>,
     pub slices: Option<SlicePrice>,
 }
 
