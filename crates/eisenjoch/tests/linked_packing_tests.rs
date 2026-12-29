@@ -1,0 +1,138 @@
+mod common;
+
+use eisenjoch::chipdb::Loc;
+use eisenjoch::common::PlaceStrength;
+use eisenjoch::context::Context;
+use eisenjoch::netlist::{CellId, NetId, Property};
+use eisenjoch::packer::{pack_default, PackerError};
+use rstest::rstest;
+
+const LETTERS: usize = 4;
+
+#[derive(Clone, Copy)]
+enum SelectSource {
+    /// A LUT for each S pin.
+    OwnLut,
+    /// One LUT for every S pin.
+    SharedLut,
+    FlipFlop,
+}
+
+fn lut(ctx: &mut Context, name: &str) -> NetId {
+    let cell = common::add_cell(ctx, name, "SLICE_LUTX");
+    let init = ctx.id("INIT");
+    ctx.design
+        .cell_edit(cell)
+        .set_param(init, Property::BitVector("10".to_owned()));
+    let net = common::add_net(ctx, &format!("{name}_o"));
+    common::drive(ctx, net, cell, "O6");
+    let source = common::add_cell(ctx, &format!("{name}_source"), "SLICE_FFX");
+    let input = common::add_net(ctx, &format!("{name}_i"));
+    common::drive(ctx, input, source, "Q");
+    common::sink(ctx, input, cell, "A1");
+    net
+}
+
+fn flip_flop(ctx: &mut Context, name: &str) -> NetId {
+    let cell = common::add_cell(ctx, name, "SLICE_FFX");
+    let net = common::add_net(ctx, &format!("{name}_q"));
+    common::drive(ctx, net, cell, "Q");
+    net
+}
+
+/// A chain of `slices` `CARRY4` cells, the first one at the bottom.
+fn carry_chain(ctx: &mut Context, slices: usize, source: SelectSource) -> Vec<CellId> {
+    let shared = match source {
+        SelectSource::OwnLut => None,
+        SelectSource::SharedLut => Some(lut(ctx, "shared")),
+        SelectSource::FlipFlop => Some(flip_flop(ctx, "shared")),
+    };
+    let chain: Vec<CellId> = (0..slices)
+        .map(|i| common::add_cell(ctx, &format!("carry{i}"), "CARRY4"))
+        .collect();
+    for (slice, &carry) in chain.iter().enumerate() {
+        for letter in 0..LETTERS {
+            let select = shared.unwrap_or_else(|| lut(ctx, &format!("select{slice}_{letter}")));
+            common::sink(ctx, select, carry, &format!("S{letter}"));
+        }
+    }
+    for (i, pair) in chain.windows(2).enumerate() {
+        let net = common::add_net(ctx, &format!("cascade{i}"));
+        common::drive(ctx, net, pair[0], "CO3");
+        common::sink(ctx, net, pair[1], "CIN");
+    }
+    chain
+}
+
+fn loc_from(ctx: &Context, root: CellId, cell: CellId) -> Loc {
+    let info = ctx.design.cell(cell);
+    assert_eq!(info.cluster, Some(root), "{}", ctx.cell(cell).name());
+    match cell == root {
+        true => Loc::new(0, 0, 0),
+        false => Loc::new(info.constr_x, info.constr_y, info.constr_z),
+    }
+}
+
+/// Bind the cluster of `root` where it first fits and check every member with the site rules.
+fn bind_where_it_is_valid(ctx: &mut Context, root: CellId) {
+    let bels = ctx.bucket_bel_list(ctx.design.cell(root).cell_type);
+    let mut placements = bels.iter().map(|&bel| ctx.cluster_placement(root, bel));
+    let placement = placements.find_map(|placement| placement);
+    let placement = placement.expect("the cluster fits the device");
+    for &(cell, bel) in &placement {
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Strong));
+    }
+    for (cell, bel) in placement {
+        assert!(ctx.is_bel_location_valid(bel), "{}", ctx.cell(cell).name());
+    }
+}
+
+#[rstest]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_carry_chain_packs_into_one_legal_column(
+    #[values(1, 2, 12)] slices: usize,
+    #[values(SelectSource::OwnLut, SelectSource::SharedLut, SelectSource::FlipFlop)]
+    source: SelectSource,
+) {
+    let mut ctx = common::xc7a50t();
+    let chain = carry_chain(&mut ctx, slices, source);
+    pack_default(&mut ctx).expect("pack");
+    let root = ctx
+        .design
+        .cell(chain[0])
+        .cluster
+        .expect("the chain is clustered");
+    let base = loc_from(&ctx, root, chain[0]);
+    for (above, &carry) in chain.iter().enumerate() {
+        let at = loc_from(&ctx, root, carry);
+        assert_eq!(at, Loc::new(base.x, base.y - above as i32, base.z));
+        for letter in 0..LETTERS {
+            let port = ctx.id(&format!("S{letter}"));
+            let select = ctx
+                .design
+                .cell(carry)
+                .port_net(port)
+                .expect("S is connected");
+            let driver = ctx.net(select).driver().expect("S is driven").cell;
+            assert_eq!(ctx.cell(driver).cell_type(), "SLICE_LUTX");
+            let slot = Loc::new(at.x, at.y, at.z - 15 + 16 * letter as i32);
+            assert_eq!(loc_from(&ctx, root, driver), slot);
+        }
+    }
+    bind_where_it_is_valid(&mut ctx, root);
+}
+
+#[test]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_carry_out_into_two_chains_is_rejected() {
+    let mut ctx = common::xc7a50t();
+    let chain = carry_chain(&mut ctx, 2, SelectSource::OwnLut);
+    let cascade = ctx.design.cell(chain[1]).port_net(ctx.id("CIN"));
+    let other = common::add_cell(&mut ctx, "other", "CARRY4");
+    common::sink(&mut ctx, cascade.expect("CIN is connected"), other, "CIN");
+    let error = pack_default(&mut ctx).expect_err("one CO3 wire reaches one CIN");
+    assert!(
+        matches!(&error, PackerError::Generic(text) if text.contains("carry0.CO3 drives both")),
+        "{error}"
+    );
+}

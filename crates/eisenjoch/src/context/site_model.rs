@@ -22,6 +22,10 @@ pub(super) enum XilinxPipClass {
 }
 
 impl XilinxPipClass {
+    pub(super) fn of(chipdb: &ChipDb, pip: PipId) -> Self {
+        Self::from_flags(chipdb.pip_info(pip).flags)
+    }
+
     fn from_flags(flags: u32) -> Self {
         match flags {
             0 => Self::TileRouting,

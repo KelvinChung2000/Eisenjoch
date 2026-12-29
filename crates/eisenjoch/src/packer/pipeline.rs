@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::helpers::{join_cluster, member_offsets, rule_offset, start_cluster, ClusterOffset};
+use super::linked::pack_linked_cells;
 use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
 use super::{cgra, fabulous, passes, PackOptions, PackerError};
@@ -53,6 +54,9 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
                 shared(ctx, bel) && site.is_valid(ctx, bel)
             }));
+            let links = ctx.site_links().expect("the site router is set");
+            let packing = pack_linked_cells(ctx, &links)?;
+            log::info!("Packed over the site links: {packing:?}");
         }
         _ => {
             passes::pack_io(ctx);

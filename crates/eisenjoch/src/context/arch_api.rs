@@ -156,6 +156,13 @@ impl Context {
         self.site_router = Some(router);
     }
 
+    /// The BEL pins that reach each other without the tile routing. `None` until
+    /// [`Self::set_site_router`].
+    pub fn site_links(&self) -> Option<crate::context::SiteLinks> {
+        let router = self.site_router.as_deref()?;
+        Some(crate::context::SiteLinks::new(self, router))
+    }
+
     /// The site inputs that BEL pins compete for. `None` until [`Self::set_site_router`].
     pub fn site_inputs(&self) -> Option<crate::context::SiteInputs<'_>> {
         let router = self.site_router.as_deref()?;
