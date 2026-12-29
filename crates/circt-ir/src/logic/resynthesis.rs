@@ -1,6 +1,8 @@
 use std::ops::Range;
 
+use super::choices::{Trace, Variant};
 use super::cut::{Cut, Signatures};
+use super::rebuild::Trees;
 use super::recipe::{Cookbook, Function, Join, Plan, PlanId, Term, INPUTS};
 use super::{Gate, Literal, Network, Node, NodeId};
 use crate::target::Picoseconds;
@@ -123,7 +125,27 @@ impl Resynthesis {
         }
     }
 
+    /// The result with its trees as they are, for structural choices.
+    pub(super) fn variant(mut self, cookbook: &mut Cookbook, goal: Goal) -> Variant {
+        let nodes = self.network.len();
+        self.improve_all(cookbook, goal);
+        let resolve = |literal| self.resolve(literal);
+        let (network, resolved) = self.network.traced(resolve, Trees::Kept);
+        let mut trace = Trace::none(nodes);
+        for id in self.network.ids().take(nodes) {
+            if let Some(literal) = resolved.follow(self.resolve(id.literal())) {
+                trace.insert(id, literal);
+            }
+        }
+        Variant { network, trace }
+    }
+
     pub(super) fn run(mut self, cookbook: &mut Cookbook, goal: Goal) -> Network {
+        self.improve_all(cookbook, goal);
+        self.into_network()
+    }
+
+    fn improve_all(&mut self, cookbook: &mut Cookbook, goal: Goal) {
         let required = self.network.required();
         let aim = match goal {
             Goal::SlowestPaths => self.network.gate_delay,
@@ -167,7 +189,6 @@ impl Resynthesis {
                 self.improve(present, required, cookbook, goal);
             }
         }
-        self.into_network()
     }
 
     fn grow(&mut self) {
@@ -361,11 +382,7 @@ impl Resynthesis {
                 continue;
             }
             let gate = self.network.gate(id)?;
-            let literals = match gate {
-                Gate::And(inputs) => inputs,
-                Gate::Xor(inputs) => inputs.map(NodeId::literal),
-            };
-            let literals = literals.map(|literal| self.resolve(literal));
+            let literals = gate.literals().map(|literal| self.resolve(literal));
             let values = literals.map(|literal| {
                 let function = self.tables.get(literal.node())?;
                 Some(function.inverted_if(literal.is_inverted()))
@@ -453,20 +470,11 @@ impl Resynthesis {
 
     fn build(&mut self, plan: &Plan, cut: &Cut) -> Literal {
         let leaves = cut.leaves().iter().map(|leaf| leaf.literal());
-        let mut places: Vec<_> = leaves.collect();
-        places.resize(INPUTS + 1, Literal::FALSE);
-        for step in &plan.steps {
-            let sides = step.sides;
-            let [left, right] = sides.map(|side| places[side.place].inverted_if(side.inverted));
-            let literal = match step.join {
-                Join::And => self.network.and(left, right),
-                Join::Or => self.network.or(left, right),
-                Join::Xor => self.network.xor(left, right),
-            };
+        plan.build(leaves, |join, left, right| {
+            let literal = self.network.joined(join, left, right);
             self.grow();
-            places.push(self.resolve(literal));
-        }
-        places[plan.output]
+            self.resolve(literal)
+        })
     }
 
     fn into_network(self) -> Network {

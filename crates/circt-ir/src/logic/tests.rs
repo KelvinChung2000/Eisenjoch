@@ -103,7 +103,15 @@ fn cover_outputs(cover: &Cover, inputs: usize) -> Vec<bool> {
 }
 
 fn assert_equivalent(network: &Network, cover: &Cover, inputs: usize) {
-    for values in 0..1 << inputs {
+    assert_equal_outputs(network, cover, 0..1 << inputs);
+}
+
+fn assert_equal_outputs(
+    network: &Network,
+    cover: &Cover,
+    patterns: impl IntoIterator<Item = usize>,
+) {
+    for values in patterns {
         let expected = network_outputs(network, values);
         assert_eq!(cover_outputs(cover, values), expected, "inputs {values:b}");
     }
@@ -245,9 +253,11 @@ fn a_late_signal_passes_one_lut(#[case] start: u64, #[case] delay: u64) {
 }
 
 #[rstest]
-#[case::early(0, 4 * LUT_DELAY)]
+#[case::early(0, 3 * LUT_DELAY)]
 #[case::late(9 * LUT_DELAY, 11 * LUT_DELAY)]
 fn the_last_choice_of_a_long_chain_passes_few_luts(#[case] start: u64, #[case] delay: u64) {
+    /// The leaves that select a choice.
+    const SELECTS: usize = 0xaaaa_aaaa;
     let mut network = Network::new(Picoseconds(LUT_DELAY / 2));
     let last = network.leaf(Picoseconds(start), []);
     let others = leaves(&mut network, 32);
@@ -259,6 +269,16 @@ fn the_last_choice_of_a_long_chain_passes_few_luts(#[case] start: u64, #[case] d
     network.add_root(root, End::default());
     let cover = network.mapped(&library(6));
     assert_eq!(cover.cost.delay, Picoseconds(delay));
+    let mut random = Random(1);
+    let patterns = (0..=16).flat_map(|choices| {
+        let without_later = !(SELECTS & usize::MAX << (2 * choices + 1));
+        [without_later; 1000]
+    });
+    let patterns = patterns.map(|mask| {
+        let [low, high] = [(); 2].map(|()| random.below(1 << 31));
+        (low | high << 31) & mask
+    });
+    assert_equal_outputs(&network, &cover, patterns);
 }
 
 #[test]
@@ -361,4 +381,83 @@ fn the_costs_decide_the_size_of_a_lut(#[case] costs: &[(u32, u64)], #[case] luts
     let network = network(5, |network, leaves| vec![network.all(leaves.to_vec())]);
     let cover = network.mapped(&priced(costs));
     assert_eq!(cover.luts.len(), luts);
+}
+
+#[rstest]
+fn refinement_makes_no_cover_worse(
+    #[values(4, 6, 8)] max_inputs: usize,
+    #[values(1, 2, 3, 4, 5)] seed: u64,
+    #[values(20, 200)] gates: usize,
+) {
+    let network = random_network(seed, 9, gates);
+    let library = library(max_inputs);
+    let mut draft = Draft::of(Arc::new(network.clone()), &library);
+    let present = draft.finished();
+    let refined = draft.refined();
+    assert!(refined.cost.rank() <= present.cost.rank());
+    assert!(refined.cost.delay <= present.cost.delay);
+    assert_equivalent(&network, &refined, 9);
+}
+
+/// `other` differs from `parity` only where D is false, and there the last root does not
+/// depend on it.
+#[test]
+fn a_lut_reads_a_signal_from_outside_its_cone() {
+    let network = network(6, |network, inputs| {
+        let [a, b, c, d, e, f] = inputs[..] else {
+            unreachable!("the network has six inputs")
+        };
+        let parity = network.parity(vec![a, b, c]);
+        let changed = network.or(c, !d);
+        let other = network.parity(vec![a, b, changed]);
+        vec![parity, network.all(vec![d, other, e, f])]
+    });
+    let library = library(4);
+    let mut draft = Draft::of(Arc::new(network.clone()), &library);
+    assert_eq!(draft.finished().luts.len(), 3);
+    let refined = draft.refined();
+    assert_eq!(refined.luts.len(), 2);
+    assert_equivalent(&network, &refined, 6);
+}
+
+#[test]
+fn a_signal_without_readers_may_settle_after_logic() {
+    let mut network = Network::new(Picoseconds(LUT_DELAY));
+    let inputs = leaves(&mut network, 5);
+    let gate = network.all(inputs);
+    network.add_root(gate, End::default());
+    let path = Path {
+        source: gate.node(),
+        delay: Picoseconds(LUT_DELAY),
+    };
+    network.leaf(Picoseconds(0), [path]);
+    let cover = network.mapped(&library(4));
+    assert_eq!(cover.cost.delay, Picoseconds(2 * LUT_DELAY));
+    assert_equivalent(&network, &cover, 5);
+}
+
+/// Random patterns see few of the values that these signals can have together.
+#[rstest]
+fn a_cover_of_rare_events_has_the_functions_of_its_network(
+    #[values(4, 6, 8)] max_inputs: usize,
+    #[values(1, 2, 3, 4, 5, 6, 7, 8)] seed: u64,
+) {
+    const INPUTS: usize = 16;
+    let network = network(INPUTS, |network, inputs| {
+        let mut random = Random(seed);
+        let mut signals = inputs.to_vec();
+        for _ in 0..24 {
+            let mut some = |count: usize| -> Vec<Literal> {
+                let signal = |_| signals[random.below(signals.len())];
+                (0..count).map(signal).collect()
+            };
+            let [wide, pair] = [some(7), some(2)];
+            let event = network.all(wide);
+            let other = network.xor(pair[0], pair[1]);
+            signals.push(network.or(event, other));
+            signals.push(event);
+        }
+        signals.split_off(signals.len() - 12)
+    });
+    assert_equivalent(&network, &network.mapped(&library(max_inputs)), INPUTS);
 }
