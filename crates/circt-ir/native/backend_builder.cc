@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <map>
 
+#include "slang/ast/ASTContext.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/Expression.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/Symbol.h"
 #include "slang/ast/expressions/Operator.h"
+#include "slang/ast/symbols/AttributeSymbol.h"
 #include "slang/numeric/ConstantValue.h"
+#include "slang/syntax/AllSyntax.h"
 #include "slang/text/SourceManager.h"
 
 namespace ir {
@@ -45,6 +48,35 @@ eisenjoch::Text text(std::string_view view)
 eisenjoch::Nets nets(const ir::Value &value)
 {
     return {reinterpret_cast<const uint32_t *>(value.nets.data()), value.nets.size()};
+}
+
+/// The parameters or the attributes of an instance in the form that crosses the bridge.
+struct Settings
+{
+    std::vector<ir::Value> values;
+    std::vector<eisenjoch::Parameter> converted;
+
+    explicit Settings(std::span<const BackendGraphBuilderBase::ParameterValue> settings)
+    {
+        for (const auto &setting : settings)
+            values.emplace_back(setting.value);
+        for (size_t i = 0; i < settings.size(); i++)
+            converted.push_back({text(settings[i].name), nets(values[i]), settings[i].is_string});
+    }
+};
+
+/// slang evaluates text to a number, so only the expression tells them apart.
+bool is_text(const ast::Symbol &owner, const ast::AttributeSymbol &attribute)
+{
+    const auto *syntax = attribute.getSyntax();
+    if (!syntax || syntax->kind != slang::syntax::SyntaxKind::AttributeSpec)
+        return attribute.getValue().isString();
+    const auto *value = syntax->as<slang::syntax::AttributeSpecSyntax>().value;
+    if (!value)
+        return false;
+    const ast::ASTContext context(*owner.getParentScope(), ast::LookupLocation::before(owner),
+                                  ast::ASTFlags::NonProcedural);
+    return ast::Expression::bind(*value->expr, context).isImplicitString();
 }
 
 eisenjoch::UnaryOperator unary_operator(ast::UnaryOperator op)
@@ -300,14 +332,17 @@ void BackendGraphBuilder::emit_instance(std::string_view module, std::string_vie
     std::vector<eisenjoch::Connection> connections;
     for (const auto &port : ports)
         connections.push_back({text(port.name), direction(port.direction), nets(port.value)});
-    std::vector<ir::Value> values;
-    for (const auto &parameter : parameters)
-        values.emplace_back(parameter.value);
-    std::vector<eisenjoch::Parameter> converted;
-    for (size_t i = 0; i < parameters.size(); i++)
-        converted.push_back({text(parameters[i].name), nets(values[i]), parameters[i].is_string});
-    const eisenjoch::Instance instance{text(module),       text(name),       black_box,       connections.data(),
-                                       connections.size(), converted.data(), converted.size()};
+    const Settings settings(parameters);
+    const Settings attached(attributes);
+    const eisenjoch::Instance instance{.module = text(module),
+                                       .name = text(name),
+                                       .black_box = black_box,
+                                       .connections = connections.data(),
+                                       .connection_count = connections.size(),
+                                       .parameters = settings.converted.data(),
+                                       .parameter_count = settings.converted.size(),
+                                       .attributes = attached.converted.data(),
+                                       .attribute_count = attached.converted.size()};
     locate();
     sink.instance(sink.user, &instance);
 }
@@ -372,9 +407,13 @@ void BackendGraphBuilder::add_dffsre(std::string_view name, const ir::Net clk, c
     emit_flip_flop({text(name), {clk.id, clk_polarity}, nullptr, nullptr, true, nets(d), nets(q)});
 }
 
-void transfer_attrs(NetlistContext &, const ast::Symbol &from, AttributeGuard &guard)
+void transfer_attrs(NetlistContext &netlist, const ast::Symbol &from, AttributeGuard &guard)
 {
     guard.set_source({from.location, from.location});
+    for (const auto *attribute : netlist.compilation.getAttributes(from)) {
+        if (auto value = netlist.convert_const(attribute->getValue(), attribute->location))
+            guard.add({std::string(attribute->name), std::move(*value), is_text(from, *attribute)});
+    }
 }
 
 void transfer_attrs(NetlistContext &, const ast::Statement &from, AttributeGuard &guard)

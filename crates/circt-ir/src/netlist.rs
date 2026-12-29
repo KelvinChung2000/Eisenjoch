@@ -165,6 +165,7 @@ pub(crate) struct Instance {
     pub(crate) module: String,
     pub(crate) name: String,
     pub(crate) parameters: Vec<Parameter>,
+    pub(crate) attributes: Vec<Parameter>,
     pub(crate) inputs: Vec<(String, Bits)>,
     pub(crate) outputs: Vec<(String, Bits)>,
 }

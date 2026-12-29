@@ -88,7 +88,8 @@ export EISENJOCH_SV_ELAB="$PWD/build/sv-elab/libeisenjoch-sv-elab.so"
 The importer flattens the design, except for modules with a `keep_hierarchy`
 attribute. A memory with initial contents, or one that a reset clears in whole,
 becomes one register per word. A latch becomes an instance of
-`eisenjoch_latch<width>`, and the exported Verilog defines that module.
+`eisenjoch_latch<width>`, and the exported Verilog defines that module. An
+instance of a black box keeps its attributes, such as `BEL`, in the JSON netlist.
 
 The example maps a design to a technology and prints the Verilog that CIRCT exports.
 `--chipdb` takes the Himbächel `.bin` file of the device.

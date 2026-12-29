@@ -115,10 +115,7 @@ impl<'m> Declarations<'m> {
             inputs: inputs.zip(instance.operands()).collect(),
             outputs: interface.outputs.clone(),
             parameters: parameters
-                .map(|parameter| {
-                    let name = unsafe { (api.hwParamDeclAttrGetName)(parameter).str() };
-                    (name.to_owned(), setting(instance, parameter))
-                })
+                .map(|parameter| named_setting(instance, parameter))
                 .collect(),
         })
     }
@@ -226,6 +223,22 @@ fn interface(declaration: Operation<'_>) -> Interface {
         }
     }
     interface
+}
+
+/// The attributes that an instance has in Verilog.
+pub(crate) fn verilog_attributes(instance: Operation<'_>) -> Vec<(String, Setting)> {
+    if instance.attribute(HwModule::VERILOG_ATTRIBUTES).is_none() {
+        return Vec::new();
+    }
+    let attributes = instance.elements(HwModule::VERILOG_ATTRIBUTES);
+    attributes
+        .map(|attribute| named_setting(instance, attribute))
+        .collect()
+}
+
+fn named_setting(instance: Operation<'_>, parameter: MlirAttribute) -> (String, Setting) {
+    let name = unsafe { (instance.api.hwParamDeclAttrGetName)(parameter).str() };
+    (name.to_owned(), setting(instance, parameter))
 }
 
 fn setting(instance: Operation<'_>, parameter: MlirAttribute) -> Setting {

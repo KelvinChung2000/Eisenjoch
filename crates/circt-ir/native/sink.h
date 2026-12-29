@@ -134,6 +134,8 @@ struct Instance
     size_t connection_count;
     const Parameter *parameters;
     size_t parameter_count;
+    const Parameter *attributes;
+    size_t attribute_count;
 };
 
 struct Sink

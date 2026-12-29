@@ -2,7 +2,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use circt_ir::{Error, NoSingleTop, MAPPING_PIPELINE};
+use circt_ir::{Error, NoSingleTop, VerilogSources, MAPPING_PIPELINE};
 use common::context_in;
 use eisenjoch_db::common::IdStringPool;
 use eisenjoch_db::frontend::parse_json;
@@ -83,6 +83,41 @@ fn mapped_design_round_trips_through_parse_json() {
     let high = netlist.pin("state", "CE");
     assert_eq!(high, (PortType::In, "$PACKER_VCC_NET"));
     assert_eq!(netlist.pin("$io$count[1]", "I"), high);
+}
+
+#[rstest]
+#[case::text("BEL = \"X0Y1/A\"", "BEL", Property::string("X0Y1/A"))]
+#[case::number("weight = 4'd5", "weight", Property::bit_vector("0101".to_owned()))]
+#[case::no_value("keep", "keep", Property::bit_vector("1".to_owned()))]
+#[case::joined_text("BEL = {TILE, \".A\"}", "BEL", Property::string("X0Y1.A"))]
+#[case::place("src = \"pads.v:7\"", "src", Property::string("pads.v:7"))]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn an_instance_keeps_its_attributes_through_the_mapping(
+    #[case] attribute: &str,
+    #[case] name: &str,
+    #[case] expected: Property,
+) {
+    let source = format!(
+        "(* blackbox *) module pad(input i, output o); endmodule
+        module half #(parameter TILE = \"X0Y1\") (input i, output o); (* {attribute} *) pad p(.i(i), .o(o)); endmodule
+        module top(input a, output q); wire b; half h(.i(a), .o(b)); assign q = ~b; endmodule"
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("top.v");
+    std::fs::write(&file, source).unwrap();
+    let context = context_in("technologies/xc7");
+    let sources = VerilogSources {
+        files: vec![file],
+        top: "top".to_owned(),
+    };
+    let mut module = context.import_verilog(&sources).unwrap();
+    module.run_passes(MAPPING_PIPELINE).unwrap();
+
+    let pool = IdStringPool::new();
+    let design = parse_json(&module.export_json().unwrap(), &pool).unwrap();
+    let netlist = Netlist { design, pool };
+    let found = &netlist.cell("h.p").attrs[&netlist.pool.intern(name)];
+    assert_eq!(found, &expected);
 }
 
 #[rstest]

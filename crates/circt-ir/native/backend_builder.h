@@ -23,6 +23,7 @@ struct BackendGraphBuilder : BackendGraphBuilderBase
     const eisenjoch::Sink &sink;
     const slang::SourceManager &sources;
     slang::SourceRange source;
+    std::vector<ParameterValue> attributes;
 
     BackendGraphBuilder(const eisenjoch::Sink &sink, const slang::SourceManager &sources)
         : sink(sink), sources(sources)
@@ -92,17 +93,26 @@ private:
 class AttributeGuard
 {
 public:
-    explicit AttributeGuard(GraphBuilder &graph) : builder(*graph.backend), saved(builder.source) {}
-    ~AttributeGuard() { builder.source = saved; }
+    explicit AttributeGuard(GraphBuilder &graph) : builder(*graph.backend), source(builder.source)
+    {
+        attributes.swap(builder.attributes);
+    }
+    ~AttributeGuard()
+    {
+        builder.source = source;
+        attributes.swap(builder.attributes);
+    }
     AttributeGuard(const AttributeGuard &) = delete;
     AttributeGuard &operator=(const AttributeGuard &) = delete;
 
     void set(std::string_view, std::string_view) {}
     void set_source(slang::SourceRange source) { builder.source = source; }
+    void add(BackendGraphBuilderBase::ParameterValue attribute) { builder.attributes.push_back(std::move(attribute)); }
 
 private:
     BackendGraphBuilder &builder;
-    slang::SourceRange saved;
+    slang::SourceRange source;
+    std::vector<BackendGraphBuilderBase::ParameterValue> attributes;
 };
 
 }

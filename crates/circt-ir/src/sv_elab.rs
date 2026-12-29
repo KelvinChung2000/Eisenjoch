@@ -19,7 +19,7 @@ use crate::Error;
 /// The environment variable that names the library built from `native/`.
 pub const BRIDGE_VARIABLE: &str = "EISENJOCH_SV_ELAB";
 
-const ENTRY_POINT: &str = "eisenjoch_sv_elab_elaborate_v1";
+const ENTRY_POINT: &str = "eisenjoch_sv_elab_elaborate_v2";
 const FIRST_SIGNAL: u32 = 3;
 
 #[derive(Clone, Copy)]
@@ -181,6 +181,8 @@ struct NativeInstance {
     connection_count: usize,
     parameters: *const NativeParameter,
     parameter_count: usize,
+    attributes: *const NativeParameter,
+    attribute_count: usize,
 }
 
 type User = *mut c_void;
@@ -691,6 +693,7 @@ extern "C" fn instance(user: User, native: *const NativeInstance) {
     let native = unsafe { &*native };
     let connections = unsafe { items(native.connections, native.connection_count) };
     let parameters = unsafe { items(native.parameters, native.parameter_count) };
+    let attributes = unsafe { items(native.attributes, native.attribute_count) };
     let mut instance = Instance {
         definition: match native.black_box {
             true => Definition::BlackBox,
@@ -699,6 +702,7 @@ extern "C" fn instance(user: User, native: *const NativeInstance) {
         module: unsafe { native.module.read() },
         name: unsafe { native.name.read() },
         parameters: parameters.iter().map(parameter).collect(),
+        attributes: attributes.iter().map(parameter).collect(),
         inputs: Vec::new(),
         outputs: Vec::new(),
     };

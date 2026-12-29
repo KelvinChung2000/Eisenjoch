@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::{Serialize, Serializer};
 
-use crate::cell::{Declarations, Setting};
+use crate::cell::{verilog_attributes, Declarations, Setting};
 use crate::operation::{Location, Operation, Value};
 use crate::technology::KnownCell;
 use crate::view::{Design, Direction, HwModule, OpKind};
@@ -338,7 +338,7 @@ impl<'d, 'm> Writer<'d, 'm> {
                     .map(|(name, setting)| (name, property(&setting)))
                     .collect(),
             ),
-            attributes: source(operation),
+            attributes: attributes(operation),
             port_directions: Entries::default(),
             connections: Entries::default(),
         };
@@ -416,6 +416,17 @@ fn net_name(operation: Operation<'_>) -> Option<&str> {
         _ => None,
     };
     named.or_else(|| operation.name_hint())
+}
+
+/// The attributes of the source, and its place as `src` unless the source sets that itself.
+fn attributes(instance: Operation<'_>) -> Entries<String> {
+    let written = verilog_attributes(instance).into_iter();
+    let written: Vec<_> = written
+        .map(|(name, setting)| (name, property(&setting)))
+        .collect();
+    let has_source = written.iter().any(|(name, _)| name == "src");
+    let place = source(instance).0.into_iter().filter(|_| !has_source);
+    Entries(place.chain(written).collect())
 }
 
 fn source(operation: Operation<'_>) -> Entries<String> {

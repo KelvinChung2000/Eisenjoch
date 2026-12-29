@@ -1082,8 +1082,20 @@ impl<'n> ModuleLowering<'n> {
             true => String::new(),
             false => format!("{results} = "),
         };
+        let attributes = joined(instance.attributes.iter().map(|attribute| {
+            let ty = parameter_type(&attribute.value);
+            let value = parameter_value(&attribute.value);
+            format!(
+                "#hw.param.decl<{}: {ty} = {value}>",
+                Quoted(&attribute.name)
+            )
+        }));
+        let attributes = match attributes.is_empty() {
+            true => attributes,
+            false => format!(" {{{} = [{attributes}]}}", HwModule::VERILOG_ATTRIBUTES),
+        };
         self.perform(format_args!(
-            "{assignment}hw.instance {} @{}{parameters}({arguments}) -> ({types})",
+            "{assignment}hw.instance {} @{}{parameters}({arguments}) -> ({types}){attributes}",
             Quoted(&name),
             Quoted(&symbol),
         ));

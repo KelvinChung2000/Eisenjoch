@@ -803,6 +803,8 @@ impl<'m> HwModule<'m> {
     pub(crate) const VERILOG_NAME: &'static str = "verilogName";
     /// Names the attribute that holds the Verilog text of a declared module.
     pub(crate) const DEFINITION: &'static str = "eisenjoch.definition";
+    /// Names the attribute that holds the attributes of an instance in Verilog.
+    pub(crate) const VERILOG_ATTRIBUTES: &'static str = "eisenjoch.verilog_attributes";
     /// Names the attribute with the [`Resources`] that hold memories in one instance.
     const MEMORY_RESOURCES: &'static str = "eisenjoch.memory_resources";
     /// Starts the name of the module that holds a latch. The width follows.

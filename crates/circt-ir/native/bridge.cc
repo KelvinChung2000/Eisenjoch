@@ -125,7 +125,7 @@ bool elaborate(const Request &request, const eisenjoch::Sink &sink)
 
 }
 
-extern "C" __attribute__((visibility("default"))) int eisenjoch_sv_elab_elaborate_v1(
+extern "C" __attribute__((visibility("default"))) int eisenjoch_sv_elab_elaborate_v2(
     const Request *request, const eisenjoch::Sink *sink) noexcept
 {
     try {
