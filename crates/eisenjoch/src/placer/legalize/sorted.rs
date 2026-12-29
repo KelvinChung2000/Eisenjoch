@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use super::bel_grid::{nearest_first, RingCandidates};
 use super::common::{
-    bind_cluster, distance_sq, keep_if_arch_valid, unbind_movable_cells, ClusterShape, PinOwnership,
+    bind_cluster, distance_sq, keep_if_arch_valid, tiles_covered, unbind_movable_cells,
+    ClusterShape, PinOwnership,
 };
 use super::pin_access::AccessDemand;
 use super::PhaseTimer;
@@ -114,7 +115,7 @@ pub(super) fn legalize_sorted(
     cell_x: &[f64],
     cell_y: &[f64],
 ) -> Result<f64, PlacerError> {
-    assign_outer_first(ctx, cells, cell_x, cell_y, |_| None)
+    assign_in_order(ctx, cells, cell_x, cell_y, |_| None)
 }
 
 pub(super) fn legalize_by_pin_access(
@@ -124,12 +125,13 @@ pub(super) fn legalize_by_pin_access(
     cell_y: &[f64],
 ) -> Result<f64, PlacerError> {
     let demand = |ctx: &Context| Some(AccessDemand::of_bound_cells(ctx));
-    assign_outer_first(ctx, cells, cell_x, cell_y, demand)
+    assign_in_order(ctx, cells, cell_x, cell_y, demand)
 }
 
-/// Binds plain cells WEAK and clustered cells STRONG, as upstream does, because
-/// refinement only moves cells at or below STRONG.
-fn assign_outer_first(
+/// Clusters that cover the most tiles go first, since a lone cell can break up the only free run
+/// of tiles. Outer cells go next. Binds plain cells WEAK and clustered cells STRONG, as upstream
+/// does, because refinement only moves cells at or below STRONG.
+fn assign_in_order(
     ctx: &mut Context,
     cells: &[CellId],
     cell_x: &[f64],
@@ -144,11 +146,13 @@ fn assign_outer_first(
     let centre_x = (f64::from(ctx.chipdb().width()) - 1.0) / 2.0;
     let centre_y = (f64::from(ctx.chipdb().height()) - 1.0) / 2.0;
     let from_centre = |i: usize| (cell_x[i] - centre_x).powi(2) + (cell_y[i] - centre_y).powi(2);
-    let mut outer_first: Vec<usize> = (0..cells.len()).collect();
-    outer_first.sort_by(|&a, &b| {
-        from_centre(b)
+    let tiles: Vec<usize> = cells.iter().map(|&c| tiles_covered(ctx, c)).collect();
+    let mut order: Vec<usize> = (0..cells.len()).collect();
+    order.sort_by(|&a, &b| {
+        let outer_first = from_centre(b)
             .partial_cmp(&from_centre(a))
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .unwrap_or(std::cmp::Ordering::Equal);
+        tiles[b].cmp(&tiles[a]).then(outer_first)
     });
 
     let timer = PhaseTimer::start();
@@ -165,7 +169,7 @@ fn assign_outer_first(
     timer.log("registry_seed");
 
     let mut total_displacement = 0.0;
-    for i in outer_first {
+    for i in order {
         let cell = cells[i];
         let info = ctx.design.cell(cell);
         if info.cluster.is_some_and(|root| root != cell) {

@@ -50,26 +50,108 @@ impl Resources {
     }
 }
 
-/// The resources a row occupies, one unit each.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Demand(u8);
+/// Units of each resource.
+pub(super) type Units = [f64; MAX_RESOURCES];
 
-impl Demand {
-    pub(super) fn contains(self, r: usize) -> bool {
-        self.0 & (1 << r) != 0
+/// What a row takes in each tile it covers, by tile height above the root's tile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Footprint(Vec<(i32, Units)>);
+
+impl Footprint {
+    pub(super) fn add(&mut self, dy: i32, resource: usize) {
+        let at = self.0.iter().position(|&(tile, _)| tile == dy);
+        let at = at.unwrap_or_else(|| {
+            self.0.push((dy, Units::default()));
+            self.0.len() - 1
+        });
+        self.0[at].1[resource] += 1.0;
+    }
+}
+
+/// The footprint of every row. Rows with equal footprints share one.
+#[derive(Default)]
+pub(super) struct RowDemand {
+    footprints: Vec<Footprint>,
+    of_row: Vec<u32>,
+}
+
+impl RowDemand {
+    pub(super) fn push(&mut self, footprint: Footprint) {
+        let known = self.footprints.iter().position(|f| *f == footprint);
+        let id = known.unwrap_or_else(|| {
+            self.footprints.push(footprint);
+            self.footprints.len() - 1
+        });
+        self.of_row.push(id as u32);
     }
 
-    /// Fails when `r` is already present: the Sinkhorn projection is exact only for 0/1 demand.
-    pub(super) fn add(&mut self, r: usize) -> Result<(), String> {
-        if self.contains(r) {
-            return Err(format!("resource {r} demanded twice by one row"));
+    pub(super) fn rows(&self) -> usize {
+        self.of_row.len()
+    }
+
+    /// The demand of `rows`, in that order.
+    pub(super) fn select(&self, rows: impl Iterator<Item = usize>) -> Self {
+        Self {
+            footprints: self.footprints.clone(),
+            of_row: rows.map(|row| self.of_row[row]).collect(),
         }
-        self.0 |= 1 << r;
-        Ok(())
     }
 
-    pub(super) fn iter(self) -> impl Iterator<Item = usize> {
-        (0..MAX_RESOURCES).filter(move |&r| self.contains(r))
+    pub(super) fn footprint_of(&self, row: usize) -> usize {
+        self.of_row[row] as usize
+    }
+}
+
+/// The part of a row's demand that falls in `zone`, for its root in some zone.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Load {
+    pub zone: u32,
+    pub units: Units,
+}
+
+/// Per footprint and root zone, the loads of a row there. Empty where no tile can hold the root.
+pub(super) struct ZoneLoads {
+    zones: usize,
+    ptr: Vec<usize>,
+    loads: Vec<Load>,
+}
+
+impl ZoneLoads {
+    pub(super) fn new(
+        footprints: usize,
+        zones: usize,
+        loads_at: impl Fn(usize, u32) -> Vec<Load>,
+    ) -> Self {
+        let mut ptr = vec![0];
+        let mut loads = Vec::new();
+        for footprint in 0..footprints {
+            for zone in 0..zones as u32 {
+                loads.extend(loads_at(footprint, zone));
+                ptr.push(loads.len());
+            }
+        }
+        Self { zones, ptr, loads }
+    }
+
+    pub(super) fn zones(&self) -> usize {
+        self.zones
+    }
+
+    pub(super) fn range(&self, footprint: usize, zone: u32) -> std::ops::Range<usize> {
+        let at = footprint * self.zones + zone as usize;
+        self.ptr[at]..self.ptr[at + 1]
+    }
+
+    pub(super) fn of(&self, footprint: usize, zone: u32) -> &[Load] {
+        self.span(self.range(footprint, zone))
+    }
+
+    pub(super) fn span(&self, range: std::ops::Range<usize>) -> &[Load] {
+        &self.loads[range]
+    }
+
+    pub(super) fn load(&self, index: u32) -> &Load {
+        &self.loads[index as usize]
     }
 }
 
@@ -104,6 +186,18 @@ impl TileCapacity {
             k,
             cap,
         }
+    }
+
+    /// Whether every tile of `footprint` exists and can hold its units, with the root at `(x, y)`.
+    fn fits(&self, footprint: &Footprint, x: i32, y: i32) -> bool {
+        footprint.0.iter().all(|(dy, units)| {
+            let y = y + dy;
+            (0..self.height as i32).contains(&y) && {
+                let t = y as usize * self.width + x as usize;
+                let cap = &self.cap[t * self.k..(t + 1) * self.k];
+                cap.iter().zip(units).all(|(cap, unit)| unit <= cap)
+            }
+        })
     }
 }
 
@@ -190,16 +284,58 @@ impl ZoneLevel {
         (x as usize / self.zw, y as usize / self.zh)
     }
 
-    pub(super) fn hosts(&self, z: u32, demand: Demand) -> bool {
-        demand
-            .iter()
-            .all(|r| self.cap[z as usize * self.k + r] > 0.0)
+    /// The loads of every footprint. A root is equally likely on each tile of its zone where the
+    /// whole footprint fits.
+    pub(super) fn loads(&self, tiles: &TileCapacity, demand: &RowDemand) -> ZoneLoads {
+        let footprints = &demand.footprints;
+        ZoneLoads::new(footprints.len(), self.zones(), |f, zone| {
+            self.spread(tiles, &footprints[f], zone)
+        })
     }
 
-    pub(super) fn demand_capacity(&self, z: u32, demand: Demand) -> f64 {
-        demand
+    fn spread(&self, tiles: &TileCapacity, footprint: &Footprint, zone: u32) -> Vec<Load> {
+        let (zx, zy) = self.coords(zone);
+        let columns = zx * self.zw..((zx + 1) * self.zw).min(tiles.width);
+        let rows = zy * self.zh..((zy + 1) * self.zh).min(tiles.height);
+        let roots: Vec<(i32, i32)> = rows
+            .flat_map(|y| columns.clone().map(move |x| (x as i32, y as i32)))
+            .filter(|&(x, y)| tiles.fits(footprint, x, y))
+            .collect();
+        let mut loads: Vec<Load> = Vec::new();
+        for &(dy, ref units) in &footprint.0 {
+            for &(x, y) in &roots {
+                let (zx, zy) = self.zone_of_tile(x, y + dy);
+                let zone = self.zone(zx, zy);
+                let at = loads.iter().position(|load| load.zone == zone);
+                let at = at.unwrap_or_else(|| {
+                    loads.push(Load {
+                        zone,
+                        units: Units::default(),
+                    });
+                    loads.len() - 1
+                });
+                for (sum, unit) in loads[at].units.iter_mut().zip(units) {
+                    *sum += unit;
+                }
+            }
+        }
+        for load in &mut loads {
+            let tiles = roots.len() as f64;
+            load.units.iter_mut().for_each(|sum| *sum /= tiles);
+        }
+        loads.sort_unstable_by_key(|load| load.zone);
+        loads
+    }
+
+    /// The capacity for the resources of `loads`, over the zones that they fall in.
+    pub(super) fn room(&self, loads: &[Load]) -> f64 {
+        let taken = |load: &Load, r: usize| load.units[r] > 0.0;
+        loads
             .iter()
-            .map(|r| self.cap[z as usize * self.k + r])
+            .flat_map(|load| {
+                let rs = (0..self.k).filter(move |&r| taken(load, r));
+                rs.map(|r| self.cap[load.zone as usize * self.k + r])
+            })
             .sum()
     }
 }

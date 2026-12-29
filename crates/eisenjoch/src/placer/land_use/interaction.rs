@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use faer::sparse::{SparseColMat, Triplet};
 use rustc_hash::FxHashMap;
 
@@ -11,14 +13,38 @@ use super::timing::TimingWeights;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Endpoint {
-    Row(u32),
-    Fixed { x: i32, y: i32 },
+    /// A pin `dy` tiles above the root of `row`.
+    Row {
+        row: u32,
+        dy: i32,
+    },
+    Fixed {
+        x: i32,
+        y: i32,
+    },
+}
+
+impl Endpoint {
+    fn moves_apart_from(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Row { row, .. }, Self::Row { row: other, .. }) => row != other,
+            _ => self != other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FixedPull {
     pub x: i32,
     pub y: i32,
+    pub weight: f64,
+}
+
+/// A pull toward `row`, whose pin sits `dy` tiles lower in its cluster than the pulled pin.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ShiftedPull {
+    pub row: u32,
+    pub dy: i32,
     pub weight: f64,
 }
 
@@ -33,9 +59,11 @@ pub(super) struct NetStats {
     pub connection_weight: f64,
 }
 
-/// Symmetric row-row trip weights `a` and per-row pulls toward fixed cells.
+/// Symmetric row-row trip weights `a` between pins at one height in their clusters, the pulls
+/// between pins at unequal heights, and per-row pulls toward fixed cells.
 pub(super) struct Interaction {
     pub a: SparseColMat<usize, f64>,
+    pub shifted: Vec<Vec<ShiftedPull>>,
     pub fixed: Vec<Vec<FixedPull>>,
     pub stats: NetStats,
 }
@@ -45,15 +73,21 @@ impl Interaction {
     pub(super) fn merged(&self, merged_row: &[u32], rows: usize) -> Result<Self, PlacerError> {
         let a = self.a.as_ref();
         let mut pair: FxHashMap<(u32, u32), f64> = FxHashMap::default();
+        let mut shifted = vec![Vec::new(); rows];
         let mut fixed = vec![Vec::new(); rows];
         for (j, &to) in merged_row.iter().enumerate() {
             for (&i, &w) in a.row_idx_of_col_raw(j).iter().zip(a.val_of_col(j)) {
                 *pair.entry((merged_row[i], to)).or_default() += w;
             }
+            shifted[to as usize].extend(self.shifted[j].iter().map(|pull| ShiftedPull {
+                row: merged_row[pull.row as usize],
+                ..*pull
+            }));
             fixed[to as usize].extend_from_slice(&self.fixed[j]);
         }
         Ok(Self {
             a: trip_matrix(pair, rows)?,
+            shifted,
             fixed,
             stats: self.stats,
         })
@@ -88,11 +122,12 @@ fn endpoint(
     cell: CellId,
 ) -> Result<Endpoint, PlacerError> {
     if let Some(&row) = cell_row.get(&cell) {
-        return Ok(Endpoint::Row(row));
+        return Ok(Endpoint::Row { row, dy: 0 });
     }
     let info = ctx.design.cell(cell);
     if let Some(&row) = info.cluster.and_then(|root| cell_row.get(&root)) {
-        return Ok(Endpoint::Row(row));
+        let dy = ctx.cluster_offset(cell).y;
+        return Ok(Endpoint::Row { row, dy });
     }
     let bel = info.bel.ok_or_else(|| {
         failed(format!(
@@ -117,17 +152,25 @@ pub(super) fn build(
     let star_total = clique_max_pins as f64 / 2.0;
     let filter = NetFilter::default();
     let mut pair: FxHashMap<(u32, u32), f64> = FxHashMap::default();
+    let mut unequal: BTreeMap<(u32, u32, i32), f64> = BTreeMap::new();
     let mut fixed: Vec<Vec<FixedPull>> = vec![Vec::new(); rows];
+    let top = ctx.chipdb().height() - 1;
     let mut stats = NetStats::default();
     let mut connections: Vec<(Endpoint, Endpoint, f64)> = Vec::new();
     let mut link = |p: Endpoint, q: Endpoint, w: f64| match (p, q) {
-        (Endpoint::Row(i), Endpoint::Row(j)) => {
+        (Endpoint::Row { row: i, .. }, Endpoint::Row { row: j, .. }) if i == j => {}
+        (Endpoint::Row { row: i, dy: di }, Endpoint::Row { row: j, dy: dj }) if di == dj => {
             *pair.entry((i, j)).or_default() += w;
             *pair.entry((j, i)).or_default() += w;
         }
-        (Endpoint::Row(i), Endpoint::Fixed { x, y })
-        | (Endpoint::Fixed { x, y }, Endpoint::Row(i)) => {
-            fixed[i as usize].push(FixedPull { x, y, weight: w });
+        (Endpoint::Row { row: i, dy: di }, Endpoint::Row { row: j, dy: dj }) => {
+            *unequal.entry((i, j, di - dj)).or_default() += w;
+            *unequal.entry((j, i, dj - di)).or_default() += w;
+        }
+        (Endpoint::Row { row, dy }, Endpoint::Fixed { x, y })
+        | (Endpoint::Fixed { x, y }, Endpoint::Row { row, dy }) => {
+            let y = (y - dy).clamp(0, top);
+            fixed[row as usize].push(FixedPull { x, y, weight: w });
         }
         (Endpoint::Fixed { .. }, Endpoint::Fixed { .. }) => {}
     };
@@ -177,7 +220,7 @@ pub(super) fn build(
         if let Some(TimingWeights::PerConnection { urgency, .. }) = timing {
             for &(user, urgency) in urgency.get(&net_id).into_iter().flatten() {
                 let end = endpoint(ctx, cell_row, user)?;
-                if end != driver_end {
+                if end.moves_apart_from(driver_end) {
                     connections.push((driver_end, end, urgency));
                 }
             }
@@ -195,8 +238,13 @@ pub(super) fn build(
             );
         }
     }
+    let mut shifted: Vec<Vec<ShiftedPull>> = vec![Vec::new(); rows];
+    for ((i, row, dy), weight) in unequal {
+        shifted[i as usize].push(ShiftedPull { row, dy, weight });
+    }
     Ok(Interaction {
         a: trip_matrix(pair, rows)?,
+        shifted,
         fixed,
         stats,
     })
