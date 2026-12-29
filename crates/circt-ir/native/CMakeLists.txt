@@ -26,6 +26,7 @@ add_library(eisenjoch-sv-elab SHARED
     bridge.cc
     memory_initialization.cc
     memory_lvalue.cc
+    synthesis_semantics.cc
     "${SV_ELAB}/src/addressing.cc"
     "${SV_ELAB}/src/async_pattern.cc"
     "${SV_ELAB}/src/builder.cc"

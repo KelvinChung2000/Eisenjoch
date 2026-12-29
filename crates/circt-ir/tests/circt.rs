@@ -534,6 +534,34 @@ fn export_reads_a_reset_from_another_register(#[case] body: &str) {
     );
 }
 
+#[rstest]
+#[case::full_case_attribute(
+    "always @(*) (* full_case *) case (e) 0: q = d; 1: q = ~d; 2: q = 0; endcase",
+    false
+)]
+#[case::full_case_comment(
+    "always @(*) case (e) // synopsys full_case\n0: q = d; 1: q = ~d; 2: q = 0; endcase",
+    false
+)]
+#[case::other_comment(
+    "always @(*) case (e) // not a full_case\n0: q = d; 1: q = ~d; 2: q = 0; endcase",
+    true
+)]
+#[case::function_variable(
+    "function [3:0] f(input [3:0] a); reg [3:0] v; begin v = a + 1; f = v ^ a; end endfunction
+    always @(*) if (e[0]) q = f(d); else q = 0;",
+    false
+)]
+#[case::open_case("always @(*) case (e) 0: q = d; 1: q = ~d; 2: q = 0; endcase", true)]
+#[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
+fn import_infers_a_latch_only_for_a_value_that_is_held(#[case] body: &str, #[case] latch: bool) {
+    let context = Context::new(circt(), xc7a100t());
+    let ports = "input [1:0] e, input [3:0] d, output reg [3:0] q";
+    let module = import_top(&context, ports, body).unwrap();
+    let verilog = module.export_verilog().unwrap();
+    assert_eq!(verilog.contains("eisenjoch_latch"), latch, "{verilog}");
+}
+
 #[test]
 #[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
 fn export_defines_each_latch_width_once() {

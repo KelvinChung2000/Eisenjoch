@@ -14,6 +14,7 @@
 #include "slang/driver/Driver.h"
 #include "slang/util/OS.h"
 #include "slang_frontend.h"
+#include "synthesis_semantics.h"
 
 namespace {
 
@@ -95,6 +96,7 @@ bool elaborate(const Request &request, const eisenjoch::Sink &sink)
     driver.reportCompilation(*compilation, true);
     if (driver.diagEngine.getNumErrors() != 0)
         return driver.reportDiagnostics(true);
+    eisenjoch::apply_synthesis_semantics(*compilation);
 
     HierarchyQueue hierarchy;
     try {
