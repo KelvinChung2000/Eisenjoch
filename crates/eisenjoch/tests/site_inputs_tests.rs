@@ -3,6 +3,7 @@ mod common;
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{BucketPin, Context, SiteRouter};
+use eisenjoch::packer::{GND_NET, VCC_NET};
 use rstest::rstest;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -103,4 +104,33 @@ fn a_bound_flip_flop_takes_an_x_input_for_a_net_from_outside(
         panic!("flip-flop D pins have one pool, not {pools:?}");
     };
     assert_eq!(inputs.free(&ctx, tile, pool), free);
+}
+
+#[rstest]
+#[case::ground_on_carry_in(CARRY_INIT, Some(GND_NET), 0)]
+#[case::power_on_carry_in(CARRY_INIT, Some(VCC_NET), 0)]
+#[case::signal_on_carry_in(CARRY_INIT, None, 1)]
+#[case::power_on_an_enable(FF_CE, Some(VCC_NET), 0)]
+#[case::ground_on_an_enable(FF_CE, Some(GND_NET), 1)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_pin_with_a_tied_wire_for_its_constant_needs_no_site_input(
+    #[case] (user_type, pin): (&str, &str),
+    #[case] constant: Option<&str>,
+    #[case] needs: usize,
+) {
+    let mut ctx = xc7a50t();
+    let net = if let Some(name) = constant {
+        let net = ctx.design.net_by_name(ctx.id(name));
+        net.expect("the packer adds the constant nets")
+    } else {
+        let net = common::add_net(&mut ctx, "net");
+        let driver = common::add_cell(&mut ctx, "driver", "SLICE_FFX");
+        common::drive(&mut ctx, net, driver, "Q");
+        net
+    };
+    let user = common::add_cell(&mut ctx, "user", user_type);
+    common::sink(&mut ctx, net, user, pin);
+    let user_bel = ctx.bucket_bel_list(ctx.id(user_type))[0];
+    let inputs = ctx.site_inputs().expect("the site router is set");
+    assert_eq!(inputs.needs(&ctx, &[(user, user_bel)]).len(), needs);
 }

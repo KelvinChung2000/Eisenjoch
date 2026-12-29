@@ -218,6 +218,8 @@ pub(super) struct SitePip {
 pub(super) struct SiteWiring {
     wires: FxHashMap<SiteWire, WireLinks>,
     routing_bels: Vec<RoutingBel>,
+    /// The `const_value` of the wires that the silicon ties to a constant.
+    constants: FxHashMap<SiteWire, i32>,
 }
 
 impl SiteWiring {
@@ -276,6 +278,15 @@ impl SiteWiring {
         });
         self.links_mut(output).drivers.push(id);
         id
+    }
+
+    pub(super) fn with_constants(self, constants: FxHashMap<SiteWire, i32>) -> Self {
+        Self { constants, ..self }
+    }
+
+    /// The `const_value` that the silicon ties `wire` to.
+    pub(super) fn constant(&self, wire: SiteWire) -> Option<i32> {
+        self.constants.get(&wire).copied()
     }
 
     pub(super) fn contains(&self, wire: SiteWire) -> bool {
@@ -396,6 +407,10 @@ impl SiteModel {
                 *rule = PipRule::Always;
             }
         }
+        let wires = tile_type.wires.get().iter().zip(0..);
+        let tied = wires.filter(|(wire, _)| wire.const_value != 0);
+        let constants = tied.map(|(wire, index)| (SiteWire(index), wire.const_value));
+        let wiring = wiring.with_constants(constants.collect());
         if pip_rules.iter().all(|&rule| rule == PipRule::Always) {
             pip_rules.clear();
         }
