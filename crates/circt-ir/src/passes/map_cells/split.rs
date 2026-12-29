@@ -111,16 +111,23 @@ fn area(costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32) -> f64 {
     cells + lut_sites(costs, tiles, &chains(costs, tiles, width), width).0 as f64
 }
 
-/// The LUTs for the narrow tiles and for the last sum, where a term passes on the bits of
-/// the others below its weight.
-fn lut_sites(costs: &dyn TargetCosts, tiles: &[Tile<'_>], chains: &Chains, width: u32) -> Sites {
+/// The widths of the adders for the last sum, the widest one first. A term passes on the
+/// bits of the others below its weight.
+fn adder_widths(tiles: &[Tile<'_>], chains: &Chains, width: u32) -> Vec<u32> {
     let in_luts = tiles.iter().filter(|tile| tile.cell.is_none());
     let lowest = |chain: &Vec<usize>| chain.iter().map(|tile| tiles[*tile].weight).min();
     let mut weights: Vec<_> = chains.iter().filter_map(lowest).collect();
-    weights.extend(in_luts.clone().map(|tile| tile.weight));
+    weights.extend(in_luts.map(|tile| tile.weight));
     weights.sort_unstable();
-    let adders = weights.iter().skip(1);
-    let adders = adders.map(|weight| costs.adder(width - weight).sites);
+    let above_lowest = weights.into_iter().skip(1);
+    above_lowest.map(|weight| width - weight).collect()
+}
+
+/// The LUTs for the narrow tiles and for the last sum.
+fn lut_sites(costs: &dyn TargetCosts, tiles: &[Tile<'_>], chains: &Chains, width: u32) -> Sites {
+    let in_luts = tiles.iter().filter(|tile| tile.cell.is_none());
+    let adders = adder_widths(tiles, chains, width).into_iter();
+    let adders = adders.map(|width| costs.adder(width).sites);
     let products = in_luts.map(|tile| {
         let [left, right] = tile.extents();
         let right = Factor::Variable(right);
@@ -142,19 +149,11 @@ pub(crate) fn multiplier(
     let chains = chains(costs, &tiles, width);
     let blocks = tiles.iter().filter_map(|tile| tile.cell);
     let blocks = blocks.map(|cell| costs.dsps()[cell.0].footprint.blocks);
-    let slowest = chains.iter().map(|chain| {
-        let cell = tiles[chain[0]]
-            .cell
-            .expect("a chain has only tiles in cells");
-        chain_delay(&costs.dsps()[cell.0], chain.len())
-    });
-    let slowest = slowest.fold(Delay::default(), Delay::beside);
-    let in_luts = tiles.iter().filter(|tile| tile.cell.is_none()).count();
     Some(Multiplier {
         cost: Cost {
             sites: lut_sites(costs, &tiles, &chains, width),
             blocks: blocks.fold(Blocks::NONE, Blocks::add),
-            delay: before_sum(costs, slowest, chains.len() + in_luts, width),
+            delay: delay(costs, &tiles, &chains, width),
         },
         only_cell: match tiles.as_slice() {
             [tile] => tile.cell,
@@ -172,19 +171,30 @@ fn any_integer(extent: Extent) -> Term<'static> {
     }
 }
 
-/// The first cell gives the lowest bits, and the last one the highest bits.
-fn chain_delay(dsp: &Dsp, length: usize) -> Delay {
+/// The delay of the chains and of the LUTs that add them up. The first cell of a chain
+/// gives the lowest bits, and the last one the highest bits. All bits of a cell settle
+/// together, so the carry of the first adder starts behind the slowest chain.
+fn delay(costs: &dyn TargetCosts, tiles: &[Tile<'_>], chains: &Chains, width: u32) -> Delay {
+    let chains_alone = chains.iter().map(|chain| {
+        let cell = tiles[chain[0]].cell;
+        let cell = cell.expect("a chain has only tiles in cells");
+        let delays = &costs.dsps()[cell.0].delays;
+        Delay {
+            lowest_bit: delays.multiply,
+            carry: delays.cascade * (chain.len() as u64 - 1),
+        }
+    });
+    let slowest = chains_alone.fold(Delay::default(), Delay::beside);
+    let adders = adder_widths(tiles, chains, width);
+    let Some(widest) = adders.first() else {
+        return slowest;
+    };
+    let levels = (adders.len() + 1).next_power_of_two().trailing_zeros();
+    let adder = costs.adder(*widest).delay;
     Delay {
-        lowest_bit: dsp.delays.multiply,
-        carry: dsp.delays.cascade * (length as u64 - 1),
+        carry: slowest.carry + adder.lowest_bit * u64::from(levels) + adder.carry,
+        ..slowest
     }
-}
-
-/// The delay of `terms` numbers together with the LUTs that add them up.
-fn before_sum(costs: &dyn TargetCosts, slowest: Delay, terms: usize, width: u32) -> Delay {
-    let levels = terms.next_power_of_two().trailing_zeros();
-    let adder = costs.adder(width).delay;
-    (0..levels).fold(slowest, |delay, _| delay.before(adder))
 }
 
 /// Splits a product of `width` bits into partial products for one kind of cell. Returns
@@ -310,18 +320,8 @@ fn chains_of(id: DspId, costs: &dyn TargetCosts, tiles: &[Tile<'_>], width: u32)
     let rows = rows.flat_map(unbroken).collect();
     in_cells.sort_by_key(|tile| tiles[*tile].weight);
     let single = unbroken(&in_cells);
-    let others = tiles.len() - in_cells.len();
-    let delay = |chains: &Chains| {
-        let longest = chains.iter().map(Vec::len).max().unwrap_or(1);
-        before_sum(
-            costs,
-            chain_delay(cell, longest),
-            chains.len() + others,
-            width,
-        )
-        .total()
-    };
-    match delay(&rows) < delay(&single) {
+    let total = |chains: &Chains| delay(costs, tiles, chains, width).total();
+    match total(&rows) < total(&single) {
         true => rows,
         false => single,
     }

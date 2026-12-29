@@ -9,18 +9,18 @@ hw.module @full_word(in %a : i18, in %b : i18, out y : i18) {
 }
 
 // CHECK-LABEL: hw.module @narrower_than_the_word(
-// CHECK: [[V0:%.+]] = comb.concat %c0_i9, %a : i9, i8
-// CHECK-NEXT: [[V1:%.+]] = comb.concat %c0_i8, %b : i8, i9
-// CHECK-NEXT: [[V2:%.+]] = comb.mul [[V0]], [[V1]] : i17
-// CHECK-NEXT: [[V3:%.+]] = comb.concat %c0_i7, [[V2]] : i7, i17
-// CHECK-NEXT: hw.output [[V3]] : i24
-hw.module @narrower_than_the_word(in %a : i8, in %b : i9, out y : i24) {
-  %a_zeros = hw.constant 0 : i16
-  %a_wide = comb.concat %a_zeros, %a : i16, i8
-  %b_zeros = hw.constant 0 : i15
-  %b_wide = comb.concat %b_zeros, %b : i15, i9
-  %product = comb.mul %a_wide, %b_wide : i24
-  hw.output %product : i24
+// CHECK: [[V0:%.+]] = comb.concat %c0_i24, %a : i24, i17
+// CHECK-NEXT: [[V1:%.+]] = comb.concat %c0_i17, %b : i17, i24
+// CHECK-NEXT: [[V2:%.+]] = comb.mul [[V0]], [[V1]] : i41
+// CHECK-NEXT: [[V3:%.+]] = comb.concat %c0_i7, [[V2]] : i7, i41
+// CHECK-NEXT: hw.output [[V3]] : i48
+hw.module @narrower_than_the_word(in %a : i17, in %b : i24, out y : i48) {
+  %a_zeros = hw.constant 0 : i31
+  %a_wide = comb.concat %a_zeros, %a : i31, i17
+  %b_zeros = hw.constant 0 : i24
+  %b_wide = comb.concat %b_zeros, %b : i24, i24
+  %product = comb.mul %a_wide, %b_wide : i48
+  hw.output %product : i48
 }
 
 // CHECK-LABEL: hw.module @signed(
@@ -47,14 +47,14 @@ hw.module @signed(in %a : i18, in %b : i25, out y : i48) {
 }
 
 // CHECK-LABEL: hw.module @trailing_zeros(
-// CHECK: [[V0:%.+]] = comb.concat %c0_i13, %a : i13, i24
-// CHECK-NEXT: [[V1:%.+]] = comb.mul [[V0]], %c6805_i37 : i37
-// CHECK-NEXT: [[V2:%.+]] = comb.concat %c0_i8, [[V1]], %c0_i3 : i8, i37, i3
+// CHECK: [[V0:%.+]] = comb.concat %c0_i16, %a : i16, i24
+// CHECK-NEXT: [[V1:%.+]] = comb.mul [[V0]], %c54613_i40 : i40
+// CHECK-NEXT: [[V2:%.+]] = comb.concat %c0_i5, [[V1]], %c0_i3 : i5, i40, i3
 // CHECK-NEXT: hw.output [[V2]] : i48
 hw.module @trailing_zeros(in %a : i24, out y : i48) {
   %a_zeros = hw.constant 0 : i24
   %a_wide = comb.concat %a_zeros, %a : i24, i24
-  %factor = hw.constant 54440 : i48
+  %factor = hw.constant 436904 : i48
   %product = comb.mul %a_wide, %factor : i48
   hw.output %product : i48
 }

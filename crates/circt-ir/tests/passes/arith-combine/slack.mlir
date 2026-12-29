@@ -49,9 +49,13 @@ hw.module @late_select_near_the_slowest_path(in %a : i8, in %b : i8, in %c : i8,
 // CHECK-NOT:  comb.and
 // CHECK:      hw.output
 hw.module @two_rewrites_do_not_share_slack(in %a : i8, in %b : i8, in %c : i8, in %d : i8, in %e : i32, in %f : i32, out y : i8, out slow : i32) {
-  %p = comb.mul %e, %f : i32
-  %q = comb.xor %p, %e : i32
-  %slow = comb.add %q, %f : i32
+  %p0 = comb.add %e, %f : i32
+  %q1 = comb.xor %p0, %e : i32
+  %p1 = comb.add %q1, %f : i32
+  %q2 = comb.xor %p1, %e : i32
+  %p2 = comb.add %q2, %f : i32
+  %q3 = comb.xor %p2, %e : i32
+  %slow = comb.add %q3, %f : i32
   %0 = comb.icmp ult %a, %c : i8
   %1 = comb.sub %a, %b : i8
   %2 = comb.mux %0, %a, %1 : i8

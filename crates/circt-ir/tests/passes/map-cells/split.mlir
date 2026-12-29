@@ -68,3 +68,13 @@ hw.module @too_small(in %a : i4, in %b : i4, out y : i8) {
   %p = comb.mul %0, %1 : i8
   hw.output %p : i8
 }
+
+// CHECK-LABEL: hw.module @no_adder_behind_three_cells(
+// CHECK: hw.instance "product_0.1" {{.+}}CASCADE_IN: %product_0.0.CASCADE_OUT: i48
+// CHECK: hw.instance "product_0.2" {{.+}}CASCADE_IN: %product_0.1.CASCADE_OUT: i48
+// CHECK-NOT: comb.add
+// CHECK: hw.output
+hw.module @no_adder_behind_three_cells(in %a : i32, in %b : i32, out y : i32) {
+  %p = comb.mul %a, %b : i32
+  hw.output %p : i32
+}
