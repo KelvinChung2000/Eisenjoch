@@ -34,21 +34,66 @@ struct Construction<'c> {
     module: String,
 }
 
-/// What a construction takes, where the area comes first.
+/// What a construction takes.
 #[derive(Clone, Copy)]
 struct Cost {
     area: f64,
     delay: Picoseconds,
 }
 
-/// The best map file for each key.
+/// Which of the map files that take an operator builds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Form {
+    Smallest,
+    Fastest,
+}
+
+struct Forms<'c> {
+    smallest: Construction<'c>,
+    fastest: Construction<'c>,
+    /// How much later the smallest one settles.
+    saving: Picoseconds,
+}
+
+impl<'c> Forms<'c> {
+    /// Modules of `design` that no other one competes with have no costs.
+    fn of(design: &Rc<Module<'c>>, modules: &[String], costs: &HashMap<String, Cost>) -> Self {
+        let construction = |module: &String| Construction {
+            design: Rc::clone(design),
+            module: module.clone(),
+        };
+        if let [only] = modules {
+            return Self {
+                smallest: construction(only),
+                fastest: construction(only),
+                saving: Picoseconds(0),
+            };
+        }
+        let by_area = |one: &Cost, other: &Cost| one.area.total_cmp(&other.area);
+        let by_delay = |one: &Cost, other: &Cost| one.delay.cmp(&other.delay);
+        let candidates = || modules.iter().map(|module| (module, &costs[module]));
+        let smallest =
+            candidates().min_by(|(_, a), (_, b)| by_area(a, b).then_with(|| by_delay(a, b)));
+        let fastest =
+            candidates().min_by(|(_, a), (_, b)| by_delay(a, b).then_with(|| by_area(a, b)));
+        let [smallest, fastest] =
+            [smallest, fastest].map(|form| form.expect("a map file takes the key"));
+        Self {
+            smallest: construction(smallest.0),
+            fastest: construction(fastest.0),
+            saving: smallest.1.delay.saturating_sub(fastest.1.delay),
+        }
+    }
+}
+
+/// The best map files for each key.
 pub(super) struct Library<'c> {
     context: &'c Context<'c>,
     costs: &'c dyn TargetCosts,
     technology: &'c Technology,
     sources: Sources,
     cells: Templates<'c>,
-    best: HashMap<Key, Construction<'c>>,
+    best: HashMap<Key, Forms<'c>>,
     depth: usize,
 }
 
@@ -134,19 +179,16 @@ impl<'c> Library<'c> {
         let costs = self.measure(&design, &compared.flatten().collect())?;
         let design = Rc::new(design);
         for (key, takers) in new.into_iter().zip(takers) {
-            let best = takers.into_iter().min_by(|one, other| {
-                let [one, other] = [one, other].map(|module| &costs[module]);
-                let areas = one.area.total_cmp(&other.area);
-                areas.then(one.delay.cmp(&other.delay))
-            });
-            let construction = Construction {
-                design: Rc::clone(&design),
-                module: best.expect("a map file takes the key"),
-            };
-            self.best.insert(key.clone(), construction);
+            let forms = Forms::of(&design, &takers, &costs);
+            self.best.insert(key.clone(), forms);
         }
         self.depth -= 1;
         Ok(())
+    }
+
+    /// How much later the smallest form of a key settles than the fastest one.
+    pub(super) fn saving(&self, key: &Key) -> Picoseconds {
+        self.best[key].saving
     }
 
     fn stand_in(&self, name: &str, key: &Key, template: &Template) -> Result<String, PassFailure> {
@@ -208,7 +250,7 @@ impl<'c> Library<'c> {
                     let name = operation
                         .string("instanceName")
                         .expect("an instance has a name");
-                    let outputs = placer.place(rewriter, name, &site);
+                    let outputs = placer.place(rewriter, name, &site, Form::Smallest);
                     let mut outputs = site.key.outputs.iter().map(|(name, _)| name).zip(outputs);
                     let cell = placer
                         .declarations
@@ -326,7 +368,7 @@ fn is_behind<'m>(
 /// Puts constructions into a design.
 pub(super) struct Placer<'l, 'c, 'm> {
     library: &'l Library<'c>,
-    bodies: HashMap<&'l Key, Body<'l>>,
+    bodies: HashMap<(&'l Key, Form), Body<'l>>,
     words: Words<'m>,
     pub(super) declarations: Declarations<'m>,
 }
@@ -347,10 +389,15 @@ impl<'l, 'c, 'm> Placer<'l, 'c, 'm> {
         rewriter: &Rewriter<'m>,
         name: &str,
         site: &Site<'m>,
+        form: Form,
     ) -> Vec<Value<'m>> {
         let known = self.library.best.get_key_value(&site.key);
-        let (key, Construction { design, module }) = known.expect("the library has the key");
-        let body = self.bodies.entry(key);
+        let (key, forms) = known.expect("the library has the key");
+        let Construction { design, module } = match form {
+            Form::Smallest => &forms.smallest,
+            Form::Fastest => &forms.fastest,
+        };
+        let body = self.bodies.entry((key, form));
         let body = body.or_insert_with(|| Body::of(design.owned(), module, &mut self.declarations));
         let nets = &site.bits;
         let input = (!nets.is_empty()).then(|| self.words.word(rewriter, nets));

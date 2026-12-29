@@ -1,5 +1,6 @@
-/// Adds words with a tree of adders. With COMPRESS, full adders in logic take three rows to two
-/// in front of each adder. A single is a bit that the carry input of an adder can take.
+/// Adds words with a tree of adders. Full adders in logic take three rows to two: none of them
+/// with COMPRESS 0, one row of them in front of each adder with 1, and with 2 as many as leave
+/// one adder. A single is a bit that the carry input of an adder can take.
 module \$sum_tree #(
 	parameter WIDTH = 1, TERMS = 1, COMPRESS = 0,
 	parameter [TERMS-1:0] NEGATIVE = 0,
@@ -80,7 +81,8 @@ module \$sum_tree #(
 	localparam PADDING = missing(WORDS, SINGLES);
 	localparam ROWS = WORDS + PADDING;
 	localparam CARRIES = SINGLES > PADDING ? SINGLES - PADDING : 0;
-	localparam STEPS = COMPRESS ? ROWS / 2 : ROWS - 1;
+	localparam SAVES = COMPRESS == 2 && ROWS > 2 ? ROWS - 2 : 0;
+	localparam STEPS = COMPRESS == 1 ? ROWS / 2 : ROWS - 1 - SAVES;
 
 	/// How many bits a row has below the copies of its highest one.
 	function automatic integer active(input integer row);
@@ -110,7 +112,7 @@ module \$sum_tree #(
 
 	wire [SINGLES:0] singles;
 	wire [ROWS-1:0][WIDTH-1:0] rows;
-	wire [ROWS+STEPS-1:0][WIDTH-1:0] queue;
+	wire [ROWS+2*SAVES+STEPS-1:0][WIDTH-1:0] queue;
 	genvar at;
 	generate
 		for (at = 0; at < SINGLE_TERMS.count; at = at + 1) begin : bits
@@ -132,10 +134,16 @@ module \$sum_tree #(
 		for (at = 0; at < ROWS; at = at + 1) begin : order
 			assign queue[at] = rows[ORDER[at]];
 		end
+		for (at = 0; at < SAVES; at = at + 1) begin : saves
+			wire [WIDTH-1:0] x = queue[3*at], y = queue[3*at+1], z = queue[3*at+2];
+			wire [WIDTH-1:0] carries = (x & y) | (z & (x | y));
+			assign queue[ROWS+2*at] = x ^ y ^ z;
+			assign queue[ROWS+2*at+1] = {carries, singles[at < CARRIES ? CARRIES - 1 - at : SINGLES]};
+		end
 		for (at = 0; at < STEPS; at = at + 1) begin : steps
-			localparam THREE = COMPRESS && ROWS - 2 * at >= 3;
-			localparam FIRST = (COMPRESS ? 3 : 2) * at;
-			localparam USED = (COMPRESS ? 2 : 1) * at;
+			localparam THREE = COMPRESS == 1 && ROWS - 2 * at >= 3;
+			localparam FIRST = 3 * SAVES + (COMPRESS == 1 ? 3 : 2) * at;
+			localparam USED = SAVES + (COMPRESS == 1 ? 2 : 1) * at;
 			localparam ONE = USED < CARRIES ? CARRIES - 1 - USED : SINGLES;
 			localparam NEXT = USED + 1 < CARRIES ? CARRIES - 2 - USED : SINGLES;
 			wire [WIDTH-1:0] a, b;
@@ -150,9 +158,9 @@ module \$sum_tree #(
 			end
 			\$add #(.WIDTH(WIDTH)) add (
 				.A(a), .B(b), .CI(singles[THREE ? NEXT : ONE]),
-				.Y(queue[ROWS+at]), .CO(), .SIGNED_CO()
+				.Y(queue[ROWS+2*SAVES+at]), .CO(), .SIGNED_CO()
 			);
 		end
 	endgenerate
-	assign Y = queue[ROWS+STEPS-1];
+	assign Y = queue[ROWS+2*SAVES+STEPS-1];
 endmodule
