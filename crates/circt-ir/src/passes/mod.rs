@@ -14,15 +14,17 @@ mod map_shift_registers;
 mod map_truth_tables;
 mod match_cells;
 mod merge_registers;
+mod narrow_state;
 mod nets;
 mod pins;
+mod prove_constants;
 mod remove_unused_state;
 mod select_once;
 mod techmap;
 
 use crate::pass::PassInfo;
 
-pub static PASSES: [PassInfo; 17] = [
+pub static PASSES: [PassInfo; 18] = [
     PassInfo::of::<allocate_dsps::AllocateDsps>(),
     PassInfo::of::<arith_combine::ArithCombine>(),
     PassInfo::of::<constant_registers::ConstantRegisters>(),
@@ -37,6 +39,7 @@ pub static PASSES: [PassInfo; 17] = [
     PassInfo::of::<map_shift_registers::MapShiftRegisters>(),
     PassInfo::of::<map_truth_tables::MapTruthTables>(),
     PassInfo::of::<merge_registers::MergeRegisters>(),
+    PassInfo::of::<prove_constants::ProveConstants>(),
     PassInfo::of::<remove_unused_state::RemoveUnusedState>(),
     PassInfo::of::<select_once::SelectOnce>(),
     PassInfo::of::<techmap::Techmap>(),
@@ -44,7 +47,7 @@ pub static PASSES: [PassInfo; 17] = [
 
 macro_rules! word_level {
     () => {
-        "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine"
+        "canonicalize,cse,constant-registers,canonicalize,cse,prove-constants,canonicalize,cse,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine"
     };
 }
 

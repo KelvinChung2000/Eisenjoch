@@ -57,8 +57,16 @@ impl Addend {
 
 impl<'c, 'm> Slack<'c, 'm> {
     pub(crate) fn of(costs: &'c dyn TargetCosts, module: HwModule<'m>) -> Self {
+        Self::with_cells(costs, module, CellOutputs::new())
+    }
+
+    pub(crate) fn with_cells(
+        costs: &'c dyn TargetCosts,
+        module: HwModule<'m>,
+        cell_outputs: CellOutputs<'m>,
+    ) -> Self {
         let products = multiplications(module).map(|operation| operand_delays(costs, operation));
-        let mut graph = Graph::of(costs, module, CellOutputs::new(), products);
+        let mut graph = Graph::of(costs, module, cell_outputs, products);
         for operation in module.operation().body() {
             for value in operation.results() {
                 graph.node(value);
@@ -195,25 +203,13 @@ impl<'c, 'm> Slack<'c, 'm> {
     /// Whether the results of the ops may arrive at these times instead. The slowest
     /// path that changes may then not get slower, or has to stay within the limit.
     pub(crate) fn allows(&self, replaced: &[(Operation<'m>, Arrival)]) -> bool {
-        let delays = &self.graph.delays;
-        let replaced: HashMap<_, _> = replaced
-            .iter()
-            .map(|(operation, arrival)| {
-                let signal = Signal {
-                    arrival: *arrival,
-                    terms: delays.term(*arrival, Place::Word),
-                };
-                (self.id(operation.results()[0]), signal)
-            })
-            .collect();
+        let (replaced, changed) = self.replaced(replaced);
         if self.graph.has_cycle {
             return replaced.iter().all(|(id, signal)| {
                 let arrival = self.signals[id.0].arrival;
                 !signal.arrival.is_later_than(arrival)
             });
         }
-        let readers = replaced.keys().flat_map(|id| &self.readers[id.0]);
-        let changed = self.propagate(readers.copied().collect(), &replaced);
         let ends = changed
             .iter()
             .filter(|(id, _)| self.graph.nodes[id.0].is_end());
@@ -222,6 +218,48 @@ impl<'c, 'm> Slack<'c, 'm> {
             .map(|(before, after)| (self.graph.settled(before), self.graph.settled(after)))
             .unzip();
         after.into_iter().max() <= before.into_iter().chain([self.limit]).max()
+    }
+
+    /// The new signals of the ops, and all signals that change with them.
+    fn replaced(
+        &self,
+        replaced: &[(Operation<'m>, Arrival)],
+    ) -> (HashMap<NodeId, Signal>, HashMap<NodeId, Signal>) {
+        let delays = &self.graph.delays;
+        let replaced = replaced.iter().map(|(operation, arrival)| {
+            let signal = Signal {
+                arrival: *arrival,
+                terms: delays.term(*arrival, Place::Word),
+            };
+            (self.id(operation.results()[0]), signal)
+        });
+        let replaced: HashMap<_, _> = replaced.collect();
+        let readers = replaced.keys().flat_map(|id| &self.readers[id.0]);
+        let changed = self.propagate(readers.copied().collect(), &replaced);
+        (replaced, changed)
+    }
+
+    /// The number of values in front of `value`, on the longest way.
+    pub(crate) fn values_before(&self, value: Value<'m>) -> u32 {
+        self.depths[self.id(value).0]
+    }
+
+    /// Makes the results of the ops arrive later if [`Self::allows`] it, and tells whether it
+    /// does. A later change in front of the ops makes this one void.
+    pub(crate) fn delay(&mut self, operations: &[Operation<'m>], delay: Picoseconds) -> bool {
+        let later = operations.iter().map(|operation| {
+            let arrival = self.arrival(operation.results()[0]);
+            (*operation, arrival.later_by(delay))
+        });
+        let later: Vec<_> = later.collect();
+        let is_allowed = self.allows(&later);
+        if is_allowed {
+            let (_, changed) = self.replaced(&later);
+            for (id, signal) in changed {
+                self.signals[id.0] = signal;
+            }
+        }
+        is_allowed
     }
 
     /// Takes in a rewrite that made the ops `made`, drivers first, and gave `values`

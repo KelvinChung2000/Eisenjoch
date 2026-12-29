@@ -12,7 +12,7 @@ use crate::target::{LutLibrary, Picoseconds, TargetCosts};
 use crate::technology::Technology;
 use crate::timing::{Boundaries, TimedCells};
 use crate::view::{Design, HwModule, OpKind};
-pub(super) use reader::is_within;
+pub(super) use reader::{is_within, Function};
 use reader::{Logic, Reader};
 
 /// The LUTs of a module and its slowest paths.

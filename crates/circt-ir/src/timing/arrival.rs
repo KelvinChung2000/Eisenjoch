@@ -90,6 +90,17 @@ impl Arrival {
         }
     }
 
+    pub(super) fn later_by(self, delay: Picoseconds) -> Self {
+        let later = |bit: Bit| Bit {
+            inputs: bit.inputs + delay.0 as f64,
+            output: bit.output + delay.0 as f64,
+        };
+        Self {
+            lowest: later(self.lowest),
+            highest: later(self.highest),
+        }
+    }
+
     pub(super) fn is_later_than(self, other: Self) -> bool {
         let is_later =
             |bit: Bit, other: Bit| bit.inputs > other.inputs || bit.output > other.output;

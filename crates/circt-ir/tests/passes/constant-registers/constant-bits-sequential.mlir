@@ -38,3 +38,14 @@ hw.module @bits_that_move_within_the_register(in %clk : !seq.clock, out y : i4) 
   %a = seq.firreg %rotated clock %clk preset 1 : i4
   hw.output %a : i4
 }
+
+// CHECK-LABEL: hw.module @bits_of_a_register_with_an_enable(
+// CHECK: [[LOADED:%.+]] = comb.extract %d from 0 : (i8) -> i3
+// CHECK: %a = seq.firreg [[NEXT:%.+]] clock %clk : i3
+// CHECK: [[NEXT]] = comb.mux %en, [[LOADED]], %a : i3
+hw.module @bits_of_a_register_with_an_enable(in %clk : !seq.clock, in %en : i1, in %d : i8, out y : i8) {
+  %c7_i8 = hw.constant 7 : i8
+  %low = comb.and %d, %c7_i8 : i8
+  %a = seq.compreg.ce %low, %clk, %en : i8
+  hw.output %a : i8
+}

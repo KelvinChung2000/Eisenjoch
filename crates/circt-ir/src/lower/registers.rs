@@ -75,7 +75,7 @@ impl ModuleLowering<'_> {
         for (enable, data) in groups {
             let width = data.len();
             let [enable, data] = [self.word(&[enable]), self.word(&data)];
-            let latch = externs.latch(width);
+            let latch = externs.latch(width as u32);
             let op = format!(
                 "hw.instance {} @{latch}(en: {enable}: i1, d: {data}: i{width}) -> (q: i{width})",
                 Quoted(name)

@@ -44,4 +44,5 @@ function = "../common/constructions/sum.v"
 maps = [
     "../common/constructions/sum_adders.v",
     "../common/constructions/sum_compressors.v",
+    "../common/constructions/sum_carry_save.v",
 ]

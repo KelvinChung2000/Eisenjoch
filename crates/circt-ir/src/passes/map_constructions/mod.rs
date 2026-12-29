@@ -7,23 +7,26 @@ mod stand_in;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use library::{Library, Placer};
+use library::{Form, Library, Placer};
 use nets::Nets;
 use operator::{Operator, Site};
 use read::{requests, Request};
 
+use crate::cell::Declarations;
 use crate::context::Context;
 use crate::operation::Value;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
-use crate::target::TargetCosts;
+use crate::target::{Picoseconds, TargetCosts};
 use crate::technology::constructions::Constructions;
 use crate::technology::Technology;
+use crate::timing::{Slack, TimedCells};
 use crate::view::{Design, HwModule};
 use crate::Circt;
 
-/// Builds each sum and each order comparison that LUTs alone do not take from the cheapest
-/// map file of the technology, which the LUT mapping of all of them shows.
+/// Builds each sum and each order comparison that LUTs alone do not take from a map file of
+/// the technology. The LUT mapping of all of them shows the smallest and the fastest one. The
+/// fastest one is for the operators on paths that the smallest one makes too slow.
 #[derive(Clone)]
 pub(super) struct MapConstructions {
     costs: Arc<dyn TargetCosts>,
@@ -34,7 +37,8 @@ impl Pass for MapConstructions {
     type Unit<'m> = Design<'m>;
 
     const NAME: &'static str = "map-constructions";
-    const SUMMARY: &'static str = "Build sums and comparisons from the cheapest map files";
+    const SUMMARY: &'static str =
+        "Build sums and comparisons from the map files that their paths need";
 
     fn new(setup: &PassSetup<'_>) -> Result<Self, SetupError> {
         Ok(Self {
@@ -62,11 +66,52 @@ impl Pass for MapConstructions {
         let context = context.with_technology(Arc::clone(&self.technology));
         let mut library = Library::new(&context, &*self.costs, &self.technology)?;
         library.resolve(keys)?;
+        let forms = plans.iter();
+        let forms = forms.map(|(module, plan)| self.forms(&design, *module, &library, plan));
+        let forms = forms.collect::<Result<Vec<_>, _>>()?;
         let mut placer = Placer::new(&library, &design);
-        for (module, plan) in &plans {
-            rewrite_module(*module, |rewriter| place(rewriter, &mut placer, plan))?;
+        for ((module, plan), forms) in plans.iter().zip(&forms) {
+            rewrite_module(*module, |rewriter| {
+                place(rewriter, &mut placer, plan, forms)
+            })?;
         }
         Ok(())
+    }
+}
+
+impl MapConstructions {
+    /// Decides from the inputs to the outputs, because each smallest form takes slack from the
+    /// operators behind it.
+    fn forms<'m>(
+        &self,
+        design: &Design<'m>,
+        module: HwModule<'m>,
+        library: &Library<'_>,
+        plan: &[Shared<'m>],
+    ) -> Result<Vec<Form>, PassFailure> {
+        let mut forms = vec![Form::Smallest; plan.len()];
+        let saving = |at: &usize| library.saving(&plan[*at].site.key);
+        let mut open: Vec<_> = (0..plan.len()).collect();
+        open.retain(|at| saving(at) > Picoseconds(0));
+        if open.is_empty() {
+            return Ok(forms);
+        }
+        let cells = TimedCells {
+            technology: &self.technology,
+            declarations: &Declarations::of(design),
+        };
+        let mut slack = Slack::with_cells(&*self.costs, module, cells.outputs(module)?);
+        let roots = |at: usize| plan[at].requests.iter().map(|request| request.root);
+        open.sort_by_key(|at| {
+            let values = roots(*at).map(|root| slack.values_before(root.results()[0]));
+            values.max()
+        });
+        for at in open {
+            if !slack.delay(&roots(at).collect::<Vec<_>>(), saving(&at)) {
+                forms[at] = Form::Fastest;
+            }
+        }
+        Ok(forms)
     }
 }
 
@@ -118,12 +163,13 @@ fn place<'m>(
     rewriter: &mut Rewriter<'m>,
     placer: &mut Placer<'_, '_, 'm>,
     plan: &[Shared<'m>],
+    forms: &[Form],
 ) -> Result<(), PassFailure> {
     let mut results = Vec::new();
-    for (at, Shared { site, requests }) in plan.iter().enumerate() {
+    for (at, (Shared { site, requests }, form)) in plan.iter().zip(forms).enumerate() {
         let root = requests[0].root;
         rewriter.insert_before(root, root);
-        let outputs = placer.place(rewriter, &format!("operator_{at}"), site);
+        let outputs = placer.place(rewriter, &format!("operator_{at}"), site, *form);
         for request in requests {
             let mut names = site.key.outputs.iter();
             let output = names.position(|(name, _)| name == request.output);

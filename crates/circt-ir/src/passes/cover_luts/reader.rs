@@ -102,7 +102,7 @@ fn gate_delay(library: &LutLibrary) -> Picoseconds {
 }
 
 /// How the bits of a word follow from the bits of its operands.
-enum Function {
+pub(in crate::passes) enum Function {
     Constant(BigUint),
     And(Vec<bool>),
     Or,
@@ -131,7 +131,7 @@ enum Function {
 
 impl Function {
     /// Returns `None` for an op that is not logic.
-    fn of(operation: Operation<'_>) -> Option<Self> {
+    pub(in crate::passes) fn of(operation: Operation<'_>) -> Option<Self> {
         Some(match OpKind::read(operation)? {
             OpKind::Constant(constant) => Self::Constant(constant.value()),
             OpKind::And => Self::And(vec![false; operation.operands().len()]),
@@ -405,12 +405,6 @@ impl<'m> Elaboration<'_, '_, 'm> {
         let all = |word: WordId| (0..width(word)).map(move |index| Place { word, index });
         let every = || operands.iter().copied().flat_map(all).collect();
         let same = |word: &WordId| Place { word: *word, index };
-        let first = |index| {
-            vec![Place {
-                word: operands[0],
-                index,
-            }]
-        };
         Ok(match &self.words[id.0].rule {
             Rule::ByBit(_) => unreachable!("a cell has paths instead of operands"),
             Rule::Start(_) => Vec::new(),
@@ -425,48 +419,63 @@ impl<'m> Elaboration<'_, '_, 'm> {
                 let operands = operands.iter().filter(|word| index < width(**word));
                 below.into_iter().chain(operands.map(same)).collect()
             }
-            Rule::Logic(function) => match function {
-                Function::Constant(_) => Vec::new(),
-                Function::And(_) | Function::Or | Function::Xor => {
-                    operands.iter().map(same).collect()
-                }
-                Function::Mux => {
-                    let arms = operands[1..].iter().map(same);
-                    first(0).into_iter().chain(arms).collect()
-                }
-                Function::Parity
-                | Function::Table(_)
-                | Function::Equality { .. }
-                | Function::Order { .. } => every(),
-                Function::Sum { .. } => {
-                    let up_to = |word: &WordId| {
-                        let word = *word;
-                        (0..=index).map(move |index| Place { word, index })
-                    };
-                    operands.iter().flat_map(up_to).collect()
-                }
-                Function::Extract { low_bit } => first(low_bit + index),
-                Function::Concat => {
-                    let mut index = index;
-                    for word in operands.iter().rev() {
-                        if index < width(*word) {
-                            return Ok(vec![Place { word: *word, index }]);
-                        }
-                        index -= width(*word);
-                    }
-                    unreachable!("a verified concat is as wide as its operands")
-                }
-                Function::Replicate => first(index % width(operands[0])),
-                Function::Reverse => first(width(id) - 1 - index),
-            },
+            Rule::Logic(function) => {
+                let widths: Vec<_> = operands.iter().map(|word| width(*word)).collect();
+                let bits = function.inputs(index, width(id), &widths).into_iter();
+                let place = |(operand, index): (usize, u32)| Place {
+                    word: operands[operand],
+                    index,
+                };
+                bits.map(place).collect()
+            }
         })
     }
 }
 
 impl Function {
+    /// The bits that bit `index` of a word of `width` bits depends on, each with the place
+    /// of its operand.
+    pub(in crate::passes) fn inputs(
+        &self,
+        index: u32,
+        width: u32,
+        widths: &[u32],
+    ) -> Vec<(usize, u32)> {
+        let up_to = |limit: fn(u32, u32) -> u32| {
+            let operands = widths.iter().enumerate();
+            let bits = operands.flat_map(|(operand, width)| {
+                (0..limit(index, *width)).map(move |index| (operand, index))
+            });
+            bits.collect()
+        };
+        let same = || (0..widths.len()).map(|operand| (operand, index)).collect();
+        match self {
+            Self::Constant(_) => Vec::new(),
+            Self::And(_) | Self::Or | Self::Xor => same(),
+            Self::Mux => vec![(0, 0), (1, index), (2, index)],
+            Self::Parity | Self::Table(_) | Self::Equality { .. } | Self::Order { .. } => {
+                up_to(|_, width| width)
+            }
+            Self::Sum { .. } => up_to(|index, _| index + 1),
+            Self::Extract { low_bit } => vec![(0, low_bit + index)],
+            Self::Concat => {
+                let mut index = index;
+                for (operand, width) in widths.iter().enumerate().rev() {
+                    if index < *width {
+                        return vec![(operand, index)];
+                    }
+                    index -= width;
+                }
+                unreachable!("a verified concat is as wide as its operands")
+            }
+            Self::Replicate => vec![(0, index % widths[0])],
+            Self::Reverse => vec![(0, width - 1 - index)],
+        }
+    }
+
     /// Bit `index` of the word. `inputs` holds `widths` bits of each operand, the
     /// lowest bit first.
-    fn build(
+    pub(in crate::passes) fn build(
         &self,
         network: &mut Network,
         index: u32,

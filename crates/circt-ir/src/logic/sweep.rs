@@ -131,7 +131,7 @@ impl Default for Responses {
             words: Default::default(),
             keys: Vec::new(),
             oldest: 1,
-            random: Random(1),
+            random: Random::default(),
         }
     }
 }
@@ -229,10 +229,16 @@ fn hash(output: u64, word: usize) -> u64 {
 }
 
 /// The generator xorshift64*.
-struct Random(u64);
+pub(super) struct Random(u64);
+
+impl Default for Random {
+    fn default() -> Self {
+        Self(1)
+    }
+}
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -296,15 +302,15 @@ impl Classes {
 }
 
 /// The values of the leaves that tell two nodes apart.
-type Counterexample = Vec<(NodeId, bool)>;
+pub(super) type Counterexample = Vec<(NodeId, bool)>;
 
-enum Comparison {
+pub(super) enum Comparison {
     Equal,
     Different(Counterexample),
     Unknown,
 }
 
-struct Prover {
+pub(super) struct Prover {
     solver: Solver<Budget>,
     variables: FxHashMap<NodeId, Var>,
     /// The variables that stand for leaves.
@@ -345,7 +351,7 @@ impl Default for Prover {
 }
 
 impl Prover {
-    fn compare(&mut self, network: &Network, one: NodeId, other: Literal) -> Comparison {
+    pub(super) fn compare(&mut self, network: &Network, one: NodeId, other: Literal) -> Comparison {
         if self.solver.num_vars() > VARIABLES {
             *self = Self::default();
         }
