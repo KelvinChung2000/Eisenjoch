@@ -69,6 +69,7 @@ impl<Offer: FnMut(Arc<Network>)> Optimisation<Offer> {
         let smaller = self.with_fewer_gates(&swept);
         let swept = self.offered(Sweep::run(&smaller));
         let shorter = self.shortened(swept);
+        self.offer_shortest(&shorter);
         let smaller = self.with_fewer_gates(&shorter);
         let smaller = self.offered(smaller);
         let swept = self.offered(Sweep::run(&smaller));
@@ -89,6 +90,18 @@ impl<Offer: FnMut(Arc<Network>)> Optimisation<Offer> {
     fn with_fewer_gates(&mut self, network: &Network) -> Network {
         let network = self.resynthesised(network, Goal::Structures);
         self.resynthesised(&network, Goal::Gates)
+    }
+
+    fn offer_shortest(&mut self, network: &Network) {
+        let shorter = |network: &Network, cookbook: &mut Cookbook| {
+            let shorter = Resynthesis::of(network).run(cookbook, Goal::SlowestPaths);
+            (shorter.slowest() < network.slowest()).then_some(shorter)
+        };
+        let first = shorter(network, &mut self.cookbook);
+        let steps = std::iter::successors(first, |last| shorter(last, &mut self.cookbook));
+        if let Some(shortest) = steps.last() {
+            self.offered(shortest);
+        }
     }
 
     fn shortened(&mut self, mut network: Arc<Network>) -> Arc<Network> {

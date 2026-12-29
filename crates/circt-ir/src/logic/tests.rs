@@ -261,6 +261,25 @@ fn the_last_choice_of_a_long_chain_passes_few_luts(#[case] start: u64, #[case] d
     assert_eq!(cover.cost.delay, Picoseconds(delay));
 }
 
+#[test]
+fn a_decoder_whose_parts_have_readers_becomes_a_tree() {
+    let network = network(4, |network, inputs| {
+        let [a, b, c, d] = inputs[..] else {
+            unreachable!("the network has four inputs")
+        };
+        let neither = network.and(!a, !d);
+        let none_of_three = network.and(neither, !c);
+        let only_b = network.and(b, !d);
+        let first_code = network.and(!neither, only_b);
+        let second_code = network.and(none_of_three, !only_b);
+        let is_known = network.or(first_code, second_code);
+        vec![neither, none_of_three, only_b, is_known]
+    });
+    let cover = network.mapped(&library(2));
+    assert_eq!(cover.cost.delay, Picoseconds(3 * LUT_DELAY));
+    assert_equivalent(&network, &cover, 4);
+}
+
 #[rstest]
 #[case::one_is_late(&[0, 0, 0, 30], 40)]
 #[case::all_are_early(&[0, 0, 0, 0], 25)]

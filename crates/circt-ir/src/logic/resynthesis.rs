@@ -23,6 +23,14 @@ pub(super) enum Goal {
     Structures,
     /// Shorter paths, for more gates.
     Delay,
+    /// A shorter slowest path, with changes only to the gates on it.
+    SlowestPaths,
+}
+
+impl Goal {
+    fn shortens(self) -> bool {
+        matches!(self, Self::Delay | Self::SlowestPaths)
+    }
 }
 
 /// Replaces gates by functions of the same signals that need fewer gates, but not
@@ -117,7 +125,10 @@ impl Resynthesis {
 
     pub(super) fn run(mut self, cookbook: &mut Cookbook, goal: Goal) -> Network {
         let required = self.network.required();
-        let aim = Picoseconds(self.network.slowest().0 / DELAY_STEP);
+        let aim = match goal {
+            Goal::SlowestPaths => self.network.gate_delay,
+            _ => Picoseconds(self.network.slowest().0 / DELAY_STEP),
+        };
         for id in self.network.ids().take(required.len()) {
             if let Node::Leaf(leaf) = *self.network.node(id) {
                 let times = |source: NodeId| {
@@ -152,7 +163,7 @@ impl Resynthesis {
             }
             let required = required[id.index()];
             let is_late = self.network.estimates[present.index()] > required.saturating_sub(aim);
-            if goal != Goal::Delay || is_late {
+            if !goal.shortens() || is_late {
                 self.improve(present, required, cookbook, goal);
             }
         }
@@ -272,7 +283,7 @@ impl Resynthesis {
     fn improve(&mut self, id: NodeId, required: Picoseconds, cookbook: &mut Cookbook, goal: Goal) {
         let present = self.network.estimates[id.index()];
         let limit = match goal {
-            Goal::Delay => present.saturating_sub(self.network.gate_delay),
+            Goal::Delay | Goal::SlowestPaths => present.saturating_sub(self.network.gate_delay),
             _ => required.max(present),
         };
         let mut best: Option<Improvement> = None;
@@ -291,14 +302,15 @@ impl Resynthesis {
             std::mem::swap(&mut self.changes, &mut claimed);
             let freed = self.release(id, self.readers[id.index()]);
             self.start_plans(&cut, &mut places);
-            for plan in cookbook.choices(function) {
+            let balanced = (goal == Goal::SlowestPaths).then(|| cookbook.balanced(function));
+            for plan in cookbook.choices(function).chain(balanced) {
                 let budget = match goal {
                     Goal::Gates => freed - 1,
                     Goal::Structures => freed,
-                    Goal::Delay => freed + GATES_FOR_DELAY,
+                    Goal::Delay | Goal::SlowestPaths => freed + GATES_FOR_DELAY,
                 };
                 let budget = match &best {
-                    Some(best) if goal != Goal::Delay => {
+                    Some(best) if !goal.shortens() => {
                         budget.min((i64::from(freed) - best.gain) as u32)
                     }
                     _ => budget,
@@ -309,7 +321,7 @@ impl Resynthesis {
                 };
                 let gain = i64::from(freed) - i64::from(gates);
                 let is_better = best.as_ref().is_none_or(|best| match goal {
-                    Goal::Delay => (time, -gain) < (best.time, -best.gain),
+                    Goal::Delay | Goal::SlowestPaths => (time, -gain) < (best.time, -best.gain),
                     _ => (-gain, time) < (-best.gain, best.time),
                 });
                 if time <= limit && is_better {
