@@ -9,6 +9,7 @@ mod clusters;
 mod connections;
 pub mod fabulous;
 pub mod helpers;
+pub mod linked;
 pub mod passes;
 mod pipeline;
 pub mod rules;
