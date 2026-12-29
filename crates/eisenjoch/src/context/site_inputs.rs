@@ -9,13 +9,22 @@ use super::site_router::{net_constant, SiteRouter};
 use super::Context;
 use crate::chipdb::BelId;
 use crate::common::IdString;
-use crate::netlist::{CellId, NetId};
+use crate::netlist::{CellId, CellPin, NetId};
 
 /// An input pin of the BELs of one bucket.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct BucketPin {
     pub bucket: IdString,
     pub pin: IdString,
+}
+
+impl BucketPin {
+    pub(crate) fn of(ctx: &Context, pin: CellPin) -> Self {
+        Self {
+            bucket: ctx.resolve_bucket(ctx.design.cell(pin.cell).cell_type),
+            pin: pin.port,
+        }
+    }
 }
 
 /// Site inputs that `kinds` compete for. They are all that feed the pin `of`, and they are the

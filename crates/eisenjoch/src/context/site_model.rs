@@ -1,7 +1,7 @@
 //! The inside of the sites of one tile type, read from the site pips of the chipdb. A site holds
 //! logic BELs, which cells occupy, and routing BELs, which only pass a net on.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::xc7_lut::{LutBel, LutPin, LUT_CELL_TYPE};
 use super::Context;
@@ -195,6 +195,14 @@ impl RoutingInput {
     }
 }
 
+/// How a net leaves a site.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Exit {
+    Routed,
+    /// Over a dedicated wire, which reaches only captive pins of other sites.
+    Dedicated,
+}
+
 /// What joins one site wire to the rest of the site and to the tile.
 #[derive(Default)]
 struct WireLinks {
@@ -220,6 +228,7 @@ pub(super) struct SiteWiring {
     routing_bels: Vec<RoutingBel>,
     /// The `const_value` of the wires that the silicon ties to a constant.
     constants: FxHashMap<SiteWire, i32>,
+    dedicated_exits: FxHashSet<SiteWire>,
 }
 
 impl SiteWiring {
@@ -284,6 +293,16 @@ impl SiteWiring {
         Self { constants, ..self }
     }
 
+    /// Set the output pins that only dedicated wires leave, such as `COUT`.
+    pub(super) fn set_dedicated_exits(&mut self, exits: FxHashSet<SiteWire>) {
+        self.dedicated_exits = exits;
+    }
+
+    pub(super) fn is_exit(&self, wire: SiteWire, exit: Exit) -> bool {
+        let is_dedicated = self.dedicated_exits.contains(&wire);
+        self.wires[&wire].is_output_pin && is_dedicated == (exit == Exit::Dedicated)
+    }
+
     /// The `const_value` that the silicon ties `wire` to.
     pub(super) fn constant(&self, wire: SiteWire) -> Option<i32> {
         self.constants.get(&wire).copied()
@@ -295,10 +314,6 @@ impl SiteWiring {
 
     pub(super) fn is_input_pin(&self, wire: SiteWire) -> bool {
         self.wires[&wire].is_input_pin
-    }
-
-    pub(super) fn is_output_pin(&self, wire: SiteWire) -> bool {
-        self.wires[&wire].is_output_pin
     }
 
     /// The wires that a routing BEL can pass to `wire` in `variant`.

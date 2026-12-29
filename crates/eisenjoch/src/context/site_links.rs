@@ -3,12 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::site_model::{SiteModel, SiteWire, XilinxPipClass};
 use super::site_router::SiteRouter;
 use super::{BucketPin, Context};
-use crate::chipdb::{BelId, Loc, WireId};
+use crate::chipdb::{BelId, Loc, PipId, WireId};
 
 /// `driver` reaches `user` without the tile routing, when the BEL of `user`
 /// is `offset` from the BEL of `driver`.
@@ -169,6 +169,63 @@ fn outputs_on(
             (bucket_pin(ctx, tile, index, pin.name), at)
         })
         .collect()
+}
+
+/// The site wires of each tile type that leave the site over dedicated wires alone.
+pub(super) fn dedicated_exits(
+    ctx: &Context,
+    router: &SiteRouter,
+) -> FxHashMap<i32, FxHashSet<SiteWire>> {
+    let chipdb = ctx.chipdb();
+    let mut exits_of: FxHashMap<i32, FxHashSet<SiteWire>> = FxHashMap::default();
+    let mut routed: FxHashSet<(i32, SiteWire)> = FxHashSet::default();
+    for tile in 0..chipdb.num_tiles() {
+        if router.model(ctx, tile).is_none() {
+            continue;
+        }
+        let tile_type = chipdb.tile_type_index(tile);
+        for (index, pip) in (0..).zip(chipdb.tile_type(tile).pips.get()) {
+            let source = SiteWire(pip.src_wire);
+            let pip = PipId::new(tile, index);
+            if XilinxPipClass::of(chipdb, pip) != XilinxPipClass::SiteExit
+                || routed.contains(&(tile_type, source))
+            {
+                continue;
+            }
+            let exits = exits_of.entry(tile_type).or_default();
+            if reaches_tile_routing(ctx, chipdb.pip_dst_wire(pip)) {
+                routed.insert((tile_type, source));
+                exits.remove(&source);
+            } else {
+                exits.insert(source);
+            }
+        }
+    }
+    exits_of
+}
+
+/// Whether a node with more than one source is downhill of `wire`, outside the sites.
+fn reaches_tile_routing(ctx: &Context, wire: WireId) -> bool {
+    let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
+    let mut found = vec![chipdb.canonical_wire(wire)];
+    let mut next = 0;
+    while let Some(&node) = found.get(next) {
+        next += 1;
+        for arc in graph.downhill_of(node) {
+            if XilinxPipClass::of(chipdb, arc.pip) != XilinxPipClass::TileRouting {
+                continue;
+            }
+            let node = chipdb.canonical_wire(chipdb.pip_dst_wire(arc.pip));
+            if graph.uphill_of(node).nth(1).is_some() {
+                return true;
+            }
+            if !found.contains(&node) {
+                found.push(node);
+            }
+        }
+    }
+    false
 }
 
 enum Source {
