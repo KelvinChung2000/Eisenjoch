@@ -1,19 +1,21 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write};
 
 use crate::cycle::combinational_cycles;
 use crate::fold::{is_zero, Roots};
 use crate::latch::recover_latches;
 use crate::netlist::{
-    extended, AsyncLoad, Bits, Cell, Clock, Comparison, Connective, Control, Definition,
-    DivisionOperator, Driver, FlipFlop, Instance, MemoryId, NamedSignal, Net, Netlist,
-    NetlistModule, Node, Parameter, ParameterValue, Port, Position, Reduction, ShiftOperator,
-    Signal, WordOperator,
+    extended, Bits, Cell, Clock, Comparison, Connective, Control, Definition, DivisionOperator,
+    Driver, Instance, MemoryId, NamedSignal, Net, Netlist, NetlistModule, Node, Parameter, Port,
+    Position, Reduction, ShiftOperator, Signal, WordOperator,
 };
 use crate::residue::{Residue, ResidueCause, Residues};
 use crate::view::HwModule;
+use externs::{parameter_list, parameter_type, parameter_value, Externs, Signature};
 
+mod externs;
 mod memory;
+mod registers;
 
 pub(crate) use memory::holds_memory;
 
@@ -67,12 +69,6 @@ struct Place {
     bit: usize,
 }
 
-struct SynchronousReset {
-    control: Control,
-    value: Bits,
-    otherwise: Bits,
-}
-
 pub(crate) struct Quoted<'a>(pub(crate) &'a str);
 
 impl fmt::Display for Quoted<'_> {
@@ -114,102 +110,6 @@ fn constant_bits(value: u64, width: usize) -> Bits {
             false => Net::LOW,
         })
         .collect()
-}
-
-#[derive(PartialEq, Eq)]
-struct Signature {
-    module: String,
-    inputs: Vec<(String, usize)>,
-    outputs: Vec<(String, usize)>,
-    parameters: Vec<(String, String)>,
-}
-
-#[derive(Default)]
-struct Externs {
-    text: String,
-    symbols: Vec<(Signature, String)>,
-    latches: BTreeSet<usize>,
-}
-
-impl Externs {
-    fn symbol(&mut self, signature: Signature) -> String {
-        if let Some((_, symbol)) = self.symbols.iter().find(|(known, _)| *known == signature) {
-            return symbol.clone();
-        }
-        let symbol = format!("{}.extern{}", signature.module, self.symbols.len());
-        let ports = |ports: &[(String, usize)], direction: &str| -> Vec<String> {
-            ports
-                .iter()
-                .enumerate()
-                .map(|(index, (name, width))| match direction {
-                    "in" => format!("in %p{index} {} : i{width}", Quoted(name)),
-                    _ => format!("out {} : i{width}", Quoted(name)),
-                })
-                .collect()
-        };
-        let declared = [
-            ports(&signature.inputs, "in"),
-            ports(&signature.outputs, "out"),
-        ];
-        let parameters = parameter_list(
-            signature
-                .parameters
-                .iter()
-                .map(|(name, ty)| format!("{}: {ty}", Quoted(name))),
-        );
-        writeln!(
-            self.text,
-            "hw.module.extern @{}{parameters}({}) attributes {{verilogName = {}}}",
-            Quoted(&symbol),
-            joined(declared.concat()),
-            Quoted(&signature.module),
-        )
-        .expect("a String takes any text");
-        self.symbols.push((signature, symbol.clone()));
-        symbol
-    }
-
-    fn latch(&mut self, width: usize) -> String {
-        let symbol = format!("{}{width}", HwModule::LATCH);
-        if self.latches.insert(width) {
-            let last = width - 1;
-            let definition = format!(
-                "module {symbol}(input en, input [{last}:0] d, output reg [{last}:0] q);\n  \
-                 always_latch if (en) q = d;\n\
-                 endmodule\n"
-            );
-            writeln!(
-                self.text,
-                "hw.module.extern @{symbol}(in %en \"en\" : i1, in %d \"d\" : i{width}, \
-                 out \"q\" : i{width}) attributes {{{} = {}}}",
-                HwModule::DEFINITION,
-                Quoted(&definition),
-            )
-            .expect("a String takes any text");
-        }
-        symbol
-    }
-}
-
-fn parameter_list(parameters: impl Iterator<Item = String>) -> String {
-    match joined(parameters) {
-        list if list.is_empty() => list,
-        list => format!("<{list}>"),
-    }
-}
-
-fn parameter_type(value: &ParameterValue) -> String {
-    match value {
-        ParameterValue::Integer(bits) => format!("i{}", bits.len()),
-        ParameterValue::Text(_) => "none".to_owned(),
-    }
-}
-
-fn parameter_value(value: &ParameterValue) -> String {
-    match value {
-        ParameterValue::Integer(bits) => literal(bits.iter().copied()),
-        ParameterValue::Text(text) => Quoted(text).to_string(),
-    }
 }
 
 struct ModuleLowering<'n> {
@@ -629,7 +529,7 @@ impl<'n> ModuleLowering<'n> {
             Cell::Demux { word, select } => self.lower_demux(result, node, word, select),
             Cell::FlipFlop(flip_flop) => self.lower_flip_flop(result, node, flip_flop),
             Cell::Latch { name, enable, data } => {
-                self.lower_latch(result, name, [enable, data], externs)
+                self.lower_latch(result, name, [enable, data], externs);
             }
             Cell::MemoryRead { .. } => {}
         }
@@ -871,140 +771,6 @@ impl<'n> ModuleLowering<'n> {
 
     fn uniform(&self, bits: &[Net]) -> Option<Net> {
         self.roots.uniform(bits)
-    }
-
-    fn lower_flip_flop(&mut self, result: Value, node: &Node, flip_flop: &FlipFlop) {
-        let width = node.outputs.len();
-        let ty = format!("i{width}");
-        let clock = self.clock(flip_flop.clock);
-        let clear = match (&flip_flop.load, flip_flop.enable) {
-            (None, None) => self.synchronous_reset(&flip_flop.next),
-            _ => None,
-        };
-        let mut next = match &clear {
-            Some(clear) => self.word(&clear.otherwise),
-            None => self.word(&flip_flop.next),
-        };
-        if let Some(enable) = flip_flop.enable {
-            let enable = self.asserted(enable);
-            next = self.mux(enable, next, result, &ty);
-        }
-        let reset = match (&flip_flop.load, &clear) {
-            (Some(AsyncLoad { control, value }), _) => Some(("async", control, value)),
-            (None, Some(clear)) => Some(("sync", &clear.control, &clear.value)),
-            (None, None) => None,
-        };
-        let reset = reset.map(|(kind, control, value)| {
-            let control = self.asserted(*control);
-            let value = self.word(value);
-            format!(" reset {kind} {control}, {value}")
-        });
-        let states: Vec<Option<bool>> = node
-            .outputs
-            .iter()
-            .map(|output| self.module.power_on.get(output).copied())
-            .collect();
-        let preset = states.iter().any(Option::is_some).then(|| {
-            let bits = states.iter().map(|state| state.unwrap_or(false));
-            format!(" preset {}", literal(bits))
-        });
-        let name = Quoted(&flip_flop.name);
-        self.define(
-            result,
-            format_args!(
-                "seq.firreg {next} clock {clock}{}{} {{name = {name}}} : {ty}",
-                reset.unwrap_or_default(),
-                preset.unwrap_or_default(),
-            ),
-        );
-    }
-
-    fn lower_latch(
-        &mut self,
-        result: Value,
-        name: &str,
-        [enable, data]: [&[Net]; 2],
-        externs: &mut Externs,
-    ) {
-        let mut groups: Vec<(Net, Bits)> = Vec::new();
-        for (enable, data) in enable.iter().zip(data) {
-            let enable = self.roots.root(*enable);
-            match groups.last_mut() {
-                Some((last, word)) if *last == enable => word.push(*data),
-                _ => groups.push((enable, vec![*data])),
-            }
-        }
-        let whole = groups.len() == 1;
-        let mut parts = Vec::new();
-        for (enable, data) in groups {
-            let width = data.len();
-            let [enable, data] = [self.word(&[enable]), self.word(&data)];
-            let latch = externs.latch(width);
-            let op = format!(
-                "hw.instance {} @{latch}(en: {enable}: i1, d: {data}: i{width}) -> (q: i{width})",
-                Quoted(name)
-            );
-            match whole {
-                true => self.define(result, format_args!("{op}")),
-                false => parts.push((self.emit(format_args!("{op}")), format!("i{width}"))),
-            }
-        }
-        if !whole {
-            let values = joined(parts.iter().rev().map(|(value, _)| value));
-            let types = joined(parts.iter().rev().map(|(_, ty)| ty));
-            self.define(result, format_args!("comb.concat {values} : {types}"));
-        }
-    }
-
-    /// The outermost choice of `next`, if one arm of it is constant in every bit.
-    fn synchronous_reset(&self, next: &[Net]) -> Option<SynchronousReset> {
-        let mut select = None;
-        let mut arms = [Vec::new(), Vec::new()];
-        for net in next.iter().map(|net| self.roots.root(*net)) {
-            let choice = match net {
-                Net::Constant(_) => [net, net],
-                Net::Signal(signal) => {
-                    let Driver::Node { node, bit } = self.module.driver(signal) else {
-                        return None;
-                    };
-                    let Cell::Mux {
-                        select: selects,
-                        low,
-                        high,
-                    } = &self.module.nodes[node].cell
-                    else {
-                        return None;
-                    };
-                    let chosen = self.roots.root(selects[bit]);
-                    if *select.get_or_insert(chosen) != chosen {
-                        return None;
-                    }
-                    [low[bit], high[bit]]
-                }
-            };
-            for (arm, net) in arms.iter_mut().zip(choice) {
-                arm.push(net);
-            }
-        }
-        let net = select?;
-        let [low, high] = arms;
-        let (active_high, value, otherwise) = if self.is_constant(&high) {
-            (true, high, low)
-        } else if self.is_constant(&low) {
-            (false, low, high)
-        } else {
-            return None;
-        };
-        Some(SynchronousReset {
-            control: Control { net, active_high },
-            value,
-            otherwise,
-        })
-    }
-
-    fn is_constant(&self, bits: &[Net]) -> bool {
-        bits.iter()
-            .all(|net| matches!(self.roots.root(*net), Net::Constant(_)))
     }
 
     fn lower_instance(&mut self, index: usize, instance: &Instance, externs: &mut Externs) {
