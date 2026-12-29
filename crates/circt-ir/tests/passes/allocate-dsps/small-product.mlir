@@ -96,3 +96,24 @@ hw.module @square(in %a : i3, out y : i6) {
   %1 = comb.mul bin %0, %0 : i6
   hw.output %1 : i6
 }
+
+// CHECK-LABEL: hw.module @one_adder_for_two_rows(
+// CHECK: comb.add
+// CHECK-NOT: comb.add
+// CHECK: hw.output
+hw.module @one_adder_for_two_rows(in %a : i5, in %b : i3, out y : i8) {
+  %a_zeros = hw.constant 0 : i3
+  %a_wide = comb.concat %a_zeros, %a : i3, i5
+  %b_zeros = hw.constant 0 : i5
+  %b_wide = comb.concat %b_zeros, %b : i5, i3
+  %product = comb.mul %a_wide, %b_wide : i8
+  hw.output %product : i8
+}
+
+// CHECK-LABEL: hw.module @even_number_of_rows(
+// CHECK-NOT: comb.mul
+// CHECK: hw.output
+hw.module @even_number_of_rows(in %a : i7, in %b : i7, out y : i7) {
+  %product = comb.mul %a, %b : i7
+  hw.output %product : i7
+}

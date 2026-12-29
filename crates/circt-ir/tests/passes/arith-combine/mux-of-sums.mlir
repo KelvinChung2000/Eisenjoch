@@ -44,7 +44,7 @@ hw.module @add_or_subtract(in %s : i1, in %a : i8, in %b : i8, out y : i8) {
 // CHECK-NEXT: [[DIFFERENCE:%.+]] = comb.sub [[MAX]], [[MIN]] : i8
 // CHECK-NEXT: hw.output [[DIFFERENCE]], %{{.+}}
 hw.module @absolute_difference(in %a : i8, in %b : i8, out y : i8, out slow : i8) {
-  %slow = comb.mul %a, %b : i8
+  %slow = comb.mul %a, %b, %b : i8
   %0 = comb.icmp ult %a, %b : i8
   %1 = comb.sub %b, %a : i8
   %2 = comb.sub %a, %b : i8
