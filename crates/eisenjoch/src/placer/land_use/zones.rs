@@ -1,27 +1,18 @@
-use crate::common::IdString;
-use crate::context::Context;
+use crate::context::{BucketPin, Context};
 use crate::placer::{PlacerError, SiteResource};
 
 use super::config::LutSites;
 use super::failed;
 
-pub(super) const MAX_RESOURCES: usize = 8;
-
-/// X inputs per flip-flop BEL of an xc7 slice: AX to DX serve its eight flip-flops.
-pub(super) const X_INPUTS_PER_FF: f64 = 0.5;
+pub(super) const MAX_RESOURCES: usize = 16;
 
 impl SiteResource {
-    fn bels_and_share(self) -> (IdString, f64) {
-        match self {
-            Self::Bucket(bucket) => (bucket, 1.0),
-            Self::XInput { ff } => (ff, X_INPUTS_PER_FF),
-        }
-    }
-
     pub(super) fn describe(self, ctx: &Context) -> String {
         match self {
             Self::Bucket(bucket) => ctx.name_of(bucket).to_owned(),
-            Self::XInput { ff } => format!("{} X input", ctx.name_of(ff)),
+            Self::Input(BucketPin { bucket, pin }) => {
+                format!("inputs of {}.{}", ctx.name_of(bucket), ctx.name_of(pin))
+            }
         }
     }
 }
@@ -58,13 +49,13 @@ pub(super) type Units = [f64; MAX_RESOURCES];
 pub(super) struct Footprint(Vec<(i32, Units)>);
 
 impl Footprint {
-    pub(super) fn add(&mut self, dy: i32, resource: usize) {
+    pub(super) fn add(&mut self, dy: i32, resource: usize, units: f64) {
         let at = self.0.iter().position(|&(tile, _)| tile == dy);
         let at = at.unwrap_or_else(|| {
             self.0.push((dy, Units::default()));
             self.0.len() - 1
         });
-        self.0[at].1[resource] += 1.0;
+        self.0[at].1[resource] += units;
     }
 }
 
@@ -155,7 +146,7 @@ impl ZoneLoads {
     }
 }
 
-/// Free BELs per tile and resource, laid out `[tile * k + r]` with `tile = y * width + x`.
+/// Free BELs or site inputs per tile and resource, laid out `[tile * k + r]` with `tile = y * width + x`.
 pub(super) struct TileCapacity {
     pub width: usize,
     pub height: usize,
@@ -164,20 +155,32 @@ pub(super) struct TileCapacity {
 }
 
 impl TileCapacity {
-    pub(super) fn build(ctx: &Context, resources: &Resources, lut_sites: LutSites) -> Self {
+    pub(super) fn build<'a>(
+        ctx: &Context,
+        resources: &Resources,
+        lut_sites: LutSites,
+        free_inputs: impl Fn(BucketPin) -> &'a [usize],
+    ) -> Self {
         let width = ctx.chipdb().width() as usize;
         let height = ctx.chipdb().height() as usize;
         let k = resources.len();
         let mut cap = vec![0.0; width * height * k];
         for (r, resource) in resources.items.iter().enumerate() {
-            let (bucket, share) = resource.bels_and_share();
-            for &bel in ctx.bucket_bel_list(bucket).iter() {
-                let view = ctx.bel(bel);
-                if !view.is_available() || !lut_sites.admits(view.name()) {
-                    continue;
+            match *resource {
+                SiteResource::Bucket(bucket) => {
+                    for &bel in ctx.bucket_bel_list(bucket).iter() {
+                        let view = ctx.bel(bel);
+                        if view.is_available() && lut_sites.admits(view.name()) {
+                            let loc = view.loc();
+                            cap[(loc.y as usize * width + loc.x as usize) * k + r] += 1.0;
+                        }
+                    }
                 }
-                let loc = view.loc();
-                cap[(loc.y as usize * width + loc.x as usize) * k + r] += share;
+                SiteResource::Input(of) => {
+                    for (tile, &free) in free_inputs(of).iter().enumerate() {
+                        cap[tile * k + r] = free as f64;
+                    }
+                }
             }
         }
         Self {

@@ -5,12 +5,24 @@ use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::CellId;
 use crate::placer::{PlacerError, SiteResource};
 
-use super::algorithm::{cluster_children, Assignment, XC7_FF_BUCKET};
+use super::algorithm::Assignment;
 use super::config::SliceGrouping;
 use super::failed;
 use super::interaction::Interaction;
 use super::sinkhorn::{SlicePrice, Support};
-use super::zones::{Resources, RowDemand, ZoneLevel, X_INPUTS_PER_FF};
+use super::zones::{Resources, RowDemand, ZoneLevel};
+
+const XC7_FF_BUCKET: &str = "SLICE_FFX";
+
+/// X inputs per flip-flop BEL of an xc7 slice: AX to DX serve its eight flip-flops.
+const X_INPUTS_PER_FF: f64 = 0.5;
+
+fn cluster_children(ctx: &Context, root: CellId) -> Vec<CellId> {
+    ctx.design
+        .clusters
+        .get(&root)
+        .map_or_default(|cluster| cluster.constr_children.clone())
+}
 
 /// The flip-flops one slice takes, and how many of them can be lone, each with an X input.
 #[derive(Clone, Copy)]
@@ -44,12 +56,13 @@ pub(super) struct ControlSets {
 }
 
 impl ControlSets {
+    /// None when no row takes a flip-flop.
     pub(super) fn build(
         ctx: &Context,
         rows: &[CellId],
-        resources: &mut Resources,
+        resources: &Resources,
         grouping: SliceGrouping,
-    ) -> Result<Self, PlacerError> {
+    ) -> Result<Option<Self>, PlacerError> {
         let unsupported = |why: String| {
             failed(format!(
                 "land_use cannot group flip-flops into slices: {why}. Unset `slice_grouping`."
@@ -91,6 +104,10 @@ impl ControlSets {
                 )))
             }
         };
+        let ff_bucket = SiteResource::Bucket(ff);
+        let Some(ff_resource) = resources.items.iter().position(|&item| item == ff_bucket) else {
+            return Ok(None);
+        };
         let mut index = FxHashMap::default();
         let is_ff = |&c: &CellId| ctx.resolve_bucket(ctx.design.cell(c).cell_type) == ff;
         let of_row = rows
@@ -119,8 +136,7 @@ impl ControlSets {
                 Ok(Some(RowFf { set, is_lone }))
             })
             .collect::<Result<_, PlacerError>>()?;
-        let ff_resource = resources.index_of(SiteResource::Bucket(ff))?;
-        Ok(Self {
+        Ok(Some(Self {
             shape: SliceShape {
                 ffs,
                 lone_ffs: ffs * X_INPUTS_PER_FF,
@@ -129,7 +145,7 @@ impl ControlSets {
             of_row,
             count: index.len(),
             grouping,
-        })
+        }))
     }
 
     fn is_lone(&self, row: usize) -> bool {
@@ -268,7 +284,7 @@ impl ControlSets {
     }
 }
 
-/// The mean assignment of `rows`, which share one demand, over every zone that hosts it.
+/// The mean assignment of `rows` over every zone that hosts the first of them.
 fn mean_on_all_hosts(asg: &Assignment, demand: &RowDemand, rows: &[usize]) -> (Vec<u32>, Vec<f64>) {
     let footprint = demand.footprint_of(rows[0]);
     let hosts: Vec<u32> = (0..asg.level.zones() as u32)
@@ -524,8 +540,8 @@ mod tests {
         let mut demand = RowDemand::default();
         for _ in 0..2 {
             let mut pair = Footprint::default();
-            pair.add(0, FF);
-            pair.add(0, LUT);
+            pair.add(0, FF, 1.0);
+            pair.add(0, LUT, 1.0);
             demand.push(pair);
         }
         let level = ZoneLevel::build(&tiles, 1, 1);

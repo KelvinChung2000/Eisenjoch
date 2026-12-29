@@ -2,14 +2,14 @@
 
 use super::{Placer, PlacerError};
 use crate::common::IdString;
-use crate::context::Context;
+use crate::context::{BucketPin, Context};
 
-/// One priced site resource. `XInput` is the xc7 slice X input (AX to DX) that a flip-flop
-/// takes when its D pin is driven from outside its cluster.
+/// One priced site resource: a BEL of a bucket, or one of the site inputs that
+/// can feed a pin from outside its site, such as AX to DX of an xc7 slice for `SLICE_FFX.D`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteResource {
     Bucket(IdString),
-    XInput { ff: IdString },
+    Input(BucketPin),
 }
 
 /// The price of one resource at each tile, never negative, in the placer's gradient units:

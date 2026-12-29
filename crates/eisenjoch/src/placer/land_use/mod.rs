@@ -3,6 +3,7 @@
 mod algorithm;
 mod config;
 mod control_sets;
+mod demand;
 mod interaction;
 mod sinkhorn;
 mod timing;

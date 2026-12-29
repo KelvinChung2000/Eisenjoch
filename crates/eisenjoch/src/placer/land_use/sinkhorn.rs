@@ -596,7 +596,7 @@ mod tests {
         let mut demand = RowDemand::default();
         for _ in 0..rows {
             let mut one = Footprint::default();
-            one.add(0, 0);
+            one.add(0, 0, 1.0);
             demand.push(one);
         }
         let loads = ZoneLoads::new(1, zones, |_, zone| {
@@ -706,7 +706,7 @@ mod tests {
         let mut demand = RowDemand::default();
         for i in 0..rows {
             let mut footprint = Footprint::default();
-            footprint.add(i as i32, 0);
+            footprint.add(i as i32, 0, 1.0);
             demand.push(footprint);
         }
         let loads = ZoneLoads::new(rows, zones, |row, zone| extra.loads(row, k, zone));
