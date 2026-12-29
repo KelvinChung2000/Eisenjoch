@@ -343,7 +343,8 @@ impl SiteRouter {
     }
 
     /// `checkPipAvail`: false for a site-internal pip of variant `v > 0` unless its site is
-    /// configured in variant `v`, and for a pip that the chipdb marks as unroutable.
+    /// configured in variant `v`, for a pip through a LUT slot that holds a cell, and for a pip
+    /// that the chipdb marks as unroutable.
     #[inline]
     pub fn check_pip_avail(&self, ctx: &Context, pip: PipId) -> bool {
         let tile = pip.tile();
@@ -357,6 +358,9 @@ impl SiteRouter {
                 let bound = sites.bound_bels(ctx, tile, key.site);
                 site_variant(bound.map(|(bel, _)| bel.key.variant)) == Some(key.variant)
             }
+            PipRule::PassThrough(luts) => luts
+                .iter()
+                .all(|&lut| ctx.conflicting_bel_cell(BelId::new(tile, lut)).is_none()),
         }
     }
 }

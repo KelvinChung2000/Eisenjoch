@@ -3,9 +3,9 @@
 
 use rustc_hash::FxHashMap;
 
-use super::xc7_lut::{LutPin, LUT_CELL_TYPE};
+use super::xc7_lut::{LutBel, LutPin, LUT_CELL_TYPE};
 use super::Context;
-use crate::chipdb::{ChipDb, PipDataPod, PipId, RelPtr};
+use crate::chipdb::{BelDataPod, ChipDb, PipDataPod, PipId, RelPtr};
 use crate::common::IdString;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,7 +15,7 @@ pub(super) enum XilinxPipClass {
     SiteExit,
     SiteInternal,
     LutPermutation,
-    LutRoutethru,
+    LutPassThrough,
     ConstDriver,
     Unroutable,
 }
@@ -28,7 +28,7 @@ impl XilinxPipClass {
             2 => Self::SiteExit,
             3 => Self::SiteInternal,
             4 => Self::LutPermutation,
-            5 => Self::LutRoutethru,
+            5 => Self::LutPassThrough,
             6 => Self::ConstDriver,
             7 => Self::Unroutable,
             other => {
@@ -67,14 +67,44 @@ pub(crate) fn lut_permutation_pip(chipdb: &ChipDb, pip: PipId) -> Option<LutPerm
     let info = chipdb.pip_info(pip);
     (XilinxPipClass::from_flags(info.flags) == XilinxPipClass::LutPermutation).then(|| {
         let config = pip_extra_data(&info.extra_data).pip_config;
-        let nibble = |shift: u32| ((config >> shift) & 0xF) as u8;
         LutPermutationPip {
-            eighth: nibble(8),
-            from: nibble(4),
-            to: nibble(0),
+            eighth: config_nibble(config, 8),
+            from: config_nibble(config, 4),
+            to: config_nibble(config, 0),
         }
     })
 }
+
+fn config_nibble(config: i32, shift: u32) -> u8 {
+    ((config >> shift) & 0xF) as u8
+}
+
+/// The 6LUT and 5LUT BELs of each LUT slot of a tile type, by the slot's `eighth`.
+struct LutSlots(FxHashMap<u8, [i32; 2]>);
+
+impl LutSlots {
+    fn new(chipdb: &ChipDb, bels: &[BelDataPod]) -> Self {
+        let mut slots: FxHashMap<u8, [Option<i32>; 2]> = FxHashMap::default();
+        for (index, bel) in bels.iter().enumerate() {
+            if chipdb.constid_str(bel.bel_type()) != Some(LUT_CELL_TYPE) {
+                continue;
+            }
+            let z = i32::from(bel.z());
+            let slot = slots.entry((z >> 4) as u8).or_default();
+            slot[LutBel::of_z(z) as usize] = Some(index as i32);
+        }
+        let paired = slots.into_iter().map(|(eighth, luts)| {
+            let luts = luts.map(|lut| lut.expect("a LUT slot has a 6LUT and a 5LUT"));
+            (eighth, luts)
+        });
+        Self(paired.collect())
+    }
+}
+
+/// The LUT slot that upstream keeps for the ground driver of the slice.
+const GROUND_EIGHTH: u8 = 0;
+/// Bit 0 of a pass-through `pip_config`: the pip ends at the output mux, which upstream refuses.
+const TO_OUTPUT_MUX: i32 = 1;
 
 /// A site of a tile type and one of the types it can take. Variant 0 fits every configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,16 +126,25 @@ impl SiteKey {
 pub(super) enum PipRule {
     Always,
     InVariant(SiteKey),
+    /// The pip passes a net through a LUT slot, so neither of these LUT BELs may hold a cell.
+    PassThrough([i32; 2]),
     Never,
 }
 
 impl PipRule {
-    fn new(pip: &PipDataPod) -> Self {
+    fn new(pip: &PipDataPod, luts: &LutSlots) -> Self {
         match XilinxPipClass::from_flags(pip.flags) {
             XilinxPipClass::SiteInternal => {
                 match SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key) {
                     Some(key) if key.variant > 0 => Self::InVariant(key),
                     _ => Self::Always,
+                }
+            }
+            XilinxPipClass::LutPassThrough => {
+                let config = pip_extra_data(&pip.extra_data).pip_config;
+                match (config_nibble(config, 8), config & 1) {
+                    (GROUND_EIGHTH, _) | (_, TO_OUTPUT_MUX) => Self::Never,
+                    (eighth, _) => Self::PassThrough(luts.0[&eighth]),
                 }
             }
             XilinxPipClass::Unroutable => Self::Never,
@@ -116,7 +155,7 @@ impl PipRule {
     fn variant(self) -> u8 {
         match self {
             Self::InVariant(key) => key.variant,
-            Self::Always | Self::Never => 0,
+            Self::Always | Self::PassThrough(_) | Self::Never => 0,
         }
     }
 }
@@ -187,7 +226,7 @@ impl SiteWiring {
                 XilinxPipClass::SiteExit => wiring.links_mut(pip.src).is_output_pin = true,
                 XilinxPipClass::SiteInternal => wiring.add_routing_input(&pip),
                 XilinxPipClass::TileRouting
-                | XilinxPipClass::LutRoutethru
+                | XilinxPipClass::LutPassThrough
                 | XilinxPipClass::ConstDriver
                 | XilinxPipClass::Unroutable => {}
             }
@@ -304,7 +343,8 @@ impl SiteModel {
                 .expect("a chipdb pin or routing BEL name has a constid string")
         };
         let pips = tile_type.pips.get();
-        let mut pip_rules: Vec<PipRule> = pips.iter().map(PipRule::new).collect();
+        let luts = LutSlots::new(chipdb, tile_type.bels.get());
+        let mut pip_rules: Vec<PipRule> = pips.iter().map(|pip| PipRule::new(pip, &luts)).collect();
         let wiring = SiteWiring::new(pips.iter().zip(&pip_rules).map(|(pip, rule)| {
             let class = XilinxPipClass::from_flags(pip.flags);
             SitePip {
