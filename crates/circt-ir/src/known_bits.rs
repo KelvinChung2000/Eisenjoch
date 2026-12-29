@@ -82,21 +82,30 @@ fn extent_within(api: &'static Api, value: Value<'_>, depth: u32) -> Extent {
     }
 }
 
-/// The extent of a value that repeats the top bit of its lower part.
+/// The extent of a value whose leading bits all repeat one bit.
 fn sign_extended(api: &'static Api, concat: Operation<'_>) -> Option<Extent> {
     let operands = concat.operands();
     let (padding, rest) = operands.split_first()?;
-    repeats_top_bit(api, *padding, *rest.first()?)
-        .then(|| Extent::signed(rest.iter().map(|value| value.width(api)).sum()))
+    let below = rest.iter().map(|value| value.width(api)).sum();
+    if repeats_top_bit(api, *padding, *rest.first()?) {
+        return Some(Extent::signed(below));
+    }
+    let is_sign = padding.width(api) > 1 && repeated_bit(api, *padding).is_some();
+    is_sign.then(|| Extent::signed(below + 1))
 }
 
 pub(crate) fn repeats_top_bit(api: &'static Api, padding: Value<'_>, value: Value<'_>) -> bool {
+    repeated_bit(api, padding)
+        .is_some_and(|bit| bit_source(api, bit, 0) == bit_source(api, value, value.width(api) - 1))
+}
+
+fn repeated_bit<'m>(api: &'static Api, padding: Value<'m>) -> Option<Value<'m>> {
     let source = padding.defining_operation(api);
     let bit = match source.and_then(|source| Some((source, OpKind::read(source)?))) {
         Some((source, OpKind::Replicate)) => source.operands()[0],
         _ => padding,
     };
-    bit.width(api) == 1 && bit_source(api, bit, 0) == bit_source(api, value, value.width(api) - 1)
+    (bit.width(api) == 1).then_some(bit)
 }
 
 fn bit_source<'m>(api: &'static Api, value: Value<'m>, index: u32) -> (Value<'m>, u32) {

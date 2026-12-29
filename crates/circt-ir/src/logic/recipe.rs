@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ops::Range;
 
 use rustc_hash::FxHashMap;
@@ -175,6 +177,13 @@ pub(super) struct Cookbook {
     best: FxHashMap<Function, (Recipe, u32)>,
     plans: Vec<Plan>,
     choices: FxHashMap<Function, Range<usize>>,
+    balanced: FxHashMap<Function, PlanId>,
+}
+
+/// The gates of a plan so far, where each place has its function and its depth.
+struct Levels {
+    places: Vec<(Function, u32)>,
+    steps: Vec<Step>,
 }
 
 impl Cookbook {
@@ -204,6 +213,92 @@ impl Cookbook {
         let choices = first..self.plans.len();
         self.choices.insert(function, choices.clone());
         choices
+    }
+
+    /// The plan with the smallest tree, where equal gates in a row become a balanced tree.
+    pub(super) fn balanced(&mut self, function: Function) -> PlanId {
+        if let Some(known) = self.balanced.get(&function) {
+            return *known;
+        }
+        let inputs = (0..INPUTS).map(Function::input);
+        let places = inputs.chain([Function(0)]).map(|function| (function, 0));
+        let mut levels = Levels {
+            places: places.collect(),
+            steps: Vec::new(),
+        };
+        let output = self.add_levels(function, &mut levels);
+        let plan = PlanId(self.plans.len());
+        self.plans.push(Plan {
+            steps: levels.steps,
+            output,
+        });
+        self.balanced.insert(function, plan);
+        plan
+    }
+
+    /// Returns the place of `function`.
+    fn add_levels(&mut self, function: Function, levels: &mut Levels) -> usize {
+        let mut places = levels.places.iter();
+        if let Some(place) = places.position(|(known, _)| *known == function) {
+            return place;
+        }
+        let join = match self.solve(function).0 {
+            Recipe::Zero | Recipe::Input(_) => unreachable!("a plan starts with these places"),
+            Recipe::And(_) => Join::And,
+            Recipe::Or(_) => Join::Or,
+            Recipe::Xor(_) => Join::Xor,
+        };
+        let whole = Term {
+            function,
+            inverted: false,
+        };
+        let mut terms = Vec::new();
+        self.flatten(join, whole, &mut terms);
+        let sides = terms.into_iter().map(|term| {
+            let place = self.add_levels(term.function, levels);
+            Reverse((levels.places[place].1, place, term.inverted))
+        });
+        let mut pending: BinaryHeap<_> = sides.collect();
+        loop {
+            let Reverse((_, place, inverted)) = pending.pop().expect("a gate has inputs");
+            let Some(Reverse((depth, other, other_inverted))) = pending.pop() else {
+                return place;
+            };
+            let sides = [(place, inverted), (other, other_inverted)];
+            let [left, right] =
+                sides.map(|(place, inverted)| levels.places[place].0.inverted_if(inverted));
+            let joined = match join {
+                Join::And => left.and(right),
+                Join::Or => left.or(right),
+                Join::Xor => left.xor(right),
+            };
+            levels.steps.push(Step {
+                join,
+                sides: sides.map(|(place, inverted)| Side { place, inverted }),
+            });
+            levels.places.push((joined, depth + 1));
+            pending.push(Reverse((depth + 1, levels.places.len() - 1, false)));
+        }
+    }
+
+    /// Adds the terms that `join` combines to `term`.
+    fn flatten(&mut self, join: Join, term: Term, terms: &mut Vec<Term>) {
+        let sides = match (join, self.solve(term.function).0) {
+            (Join::And, Recipe::And(sides)) | (Join::Or, Recipe::Or(sides)) if !term.inverted => {
+                sides
+            }
+            (Join::And, Recipe::Or(sides)) | (Join::Or, Recipe::And(sides)) if term.inverted => {
+                sides.map(|side| Term {
+                    inverted: !side.inverted,
+                    ..side
+                })
+            }
+            (Join::Xor, Recipe::Xor(sides)) => sides.map(Function::term),
+            _ => return terms.push(term),
+        };
+        for side in sides {
+            self.flatten(join, side, terms);
+        }
     }
 
     fn add_plan(&mut self, function: Function, recipe: Recipe) {

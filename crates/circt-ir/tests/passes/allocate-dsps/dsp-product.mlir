@@ -76,3 +76,15 @@ hw.module @signed_constant(in %a : i16, out y : i40) {
   %product = comb.mul %a_wide, %factor : i40
   hw.output %product : i40
 }
+
+// CHECK-LABEL: hw.module @computed_signs(
+// CHECK: [[PRODUCT:%.+]] = comb.mul {{.+}} : i18
+// CHECK: hw.output {{.+}} : i32
+hw.module @computed_signs(in %a : i8, in %b : i8, in %s : i1, in %t : i1, out y : i32) {
+  %a_signs = comb.replicate %s : (i1) -> i24
+  %a_wide = comb.concat %a_signs, %a : i24, i8
+  %b_signs = comb.replicate %t : (i1) -> i24
+  %b_wide = comb.concat %b_signs, %b : i24, i8
+  %product = comb.mul %a_wide, %b_wide : i32
+  hw.output %product : i32
+}
