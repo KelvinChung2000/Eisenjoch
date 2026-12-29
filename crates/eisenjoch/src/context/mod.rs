@@ -18,7 +18,7 @@ mod views;
 mod xc7_lut;
 
 pub use crate::metrics::{ResourceRow, UtilizationReport};
-pub use arch_api::{BoolSettingError, BoundingBox, PinWireFault};
+pub use arch_api::{BoolSettingError, PinWireFault};
 #[cfg(test)]
 pub(crate) use buckets::example_context;
 pub use buckets::BucketGrid;
@@ -31,8 +31,6 @@ pub use rng::DeterministicRng;
 pub use shared_wires::shared_wire_rule;
 pub(crate) use site_router::lut_permutation_pip;
 pub use site_router::{SiteRouter, XILINX_UARCH};
-pub use views::{
-    Bel, BelPin, BelPinView, Cell, CellPinView, IdStringView, Net, Pip, TileView, Wire,
-};
+pub use views::{Bel, BelPin, Cell, Net, Pip, Wire};
 pub use xc7_lut::fixup_lut_pairs;
 pub(crate) use xc7_lut::{LutPorts, LUT_CELL_TYPE};

@@ -26,7 +26,7 @@ for line in sys.stdin:
     elif kind == "T":
         net, cell, bel, x, y, z, port, wire, driver = json.loads(payload)
         if cell not in cells_by_id:
-            ctx.addBel(bel, "placed", Loc(x, y, z), False, False)
+            ctx.addBel(bel, "placed", Loc(x, y, z), gb=False, hidden=False)
             cells_by_id[cell] = ctx.createCell(str(cell), "placed")
             ctx.bindBel(bel, cells_by_id[cell], STRENGTH_LOCKED)
         c = cells_by_id[cell]

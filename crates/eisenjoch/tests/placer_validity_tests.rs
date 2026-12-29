@@ -3,11 +3,107 @@ mod common;
 use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
+use eisenjoch::netlist::CellId;
+use eisenjoch::placer::electro_place::ElectroPlaceCfg;
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::placer::init::{initial_placement, initial_placement_topological};
-use eisenjoch::placer::{PlacerError, PlacerPipeline};
+use eisenjoch::placer::legalize::legalize;
+use eisenjoch::placer::sa::PlacerSaCfg;
+use eisenjoch::placer::{
+    LegalizerKind, Placer, PlacerElectro, PlacerError, PlacerHeap, PlacerPipeline, PlacerSa,
+};
 use rstest::rstest;
+use std::collections::HashSet;
 use std::sync::Arc;
+
+type Place = fn(&mut Context, u64) -> Result<(), PlacerError>;
+
+fn heap(ctx: &mut Context, seed: u64) -> Result<(), PlacerError> {
+    let cfg = PlacerHeapCfg {
+        seed,
+        max_iterations: 5,
+        ..PlacerHeapCfg::default()
+    };
+    PlacerHeap.place(ctx, &cfg)
+}
+
+fn sa(ctx: &mut Context, seed: u64) -> Result<(), PlacerError> {
+    let cfg = PlacerSaCfg {
+        seed,
+        cooling_rate: 0.9,
+        inner_iters_per_cell: 5,
+        min_temp: 0.01,
+        ..PlacerSaCfg::default()
+    };
+    PlacerSa.place(ctx, &cfg)
+}
+
+fn electro(ctx: &mut Context, seed: u64) -> Result<(), PlacerError> {
+    let cfg = ElectroPlaceCfg {
+        seed,
+        max_iters: 10,
+        legalize_interval: 2,
+        ..ElectroPlaceCfg::default()
+    };
+    PlacerElectro.place(ctx, &cfg)
+}
+
+#[rstest]
+fn every_cell_gets_its_own_bel(
+    #[values(heap, sa, electro)] place: Place,
+    #[values(0, 1, 2, 4)] cells: usize,
+) {
+    let mut ctx = common::make_context_with_cells(cells);
+    place(&mut ctx, 42).expect("placement");
+    let bels: HashSet<BelId> = bound_bels(&ctx).into_iter().collect();
+    assert_eq!(bels.len(), cells);
+}
+
+#[rstest]
+fn the_same_seed_gives_the_same_placement(#[values(heap, sa, electro)] place: Place) {
+    let [first, second] = [(); 2].map(|()| {
+        let mut ctx = common::make_context_with_cells(3);
+        place(&mut ctx, 99).expect("placement");
+        bound_bels(&ctx)
+    });
+    assert_eq!(first, second);
+}
+
+#[test]
+fn default_heap_config() {
+    let cfg = PlacerHeapCfg::default();
+    assert_eq!(cfg.seed, 1);
+    assert_eq!(cfg.max_iterations, 20);
+    assert_eq!(cfg.solver_tolerance, 1e-5);
+    assert_eq!(cfg.max_solver_iters, 100);
+    assert_eq!(cfg.stall_limit, 5);
+    assert_eq!(cfg.solved_legal_ratio, None);
+    assert_eq!(cfg.alpha, 0.1);
+    assert_eq!(cfg.solve_passes, 5);
+    assert_eq!(cfg.initial_solve_rounds, 4);
+}
+
+#[test]
+fn default_sa_config() {
+    let cfg = PlacerSaCfg::default();
+    assert_eq!(cfg.seed, 1);
+    assert_eq!(cfg.cooling_rate, 0.995);
+    assert_eq!(cfg.inner_iters_per_cell, 10);
+    assert_eq!(cfg.initial_temp_factor, 1.5);
+    assert_eq!(cfg.min_temp, 1e-6);
+    assert_eq!(cfg.congestion_weight, 0.0);
+}
+
+#[test]
+fn default_electro_config() {
+    let cfg = ElectroPlaceCfg::default();
+    assert_eq!(cfg.seed, 1);
+    assert_eq!(cfg.wl_coeff, 0.5);
+    assert_eq!(cfg.target_density, 1.0);
+    assert_eq!(cfg.nesterov_step_size, 0.1);
+    assert_eq!(cfg.max_iters, 500);
+    assert_eq!(cfg.legalize_interval, 5);
+}
 
 #[rstest]
 #[case(0)]
@@ -50,8 +146,7 @@ fn heap_placement_satisfies_the_arch(#[case] cells: usize) {
     let mut ctx = common::make_context_with_cells(cells);
     ctx.set_validity_check(Arc::new(|_: &Context, _: BelId| true));
     place_heap(&mut ctx, &PlacerHeapCfg::default()).expect("heap placement");
-    for cell in ctx.cells().filter(|c| c.is_alive()) {
-        let bel = cell.bel_id().expect("every cell placed");
+    for bel in bound_bels(&ctx) {
         assert!(ctx.is_bel_location_valid(bel));
     }
 }
@@ -70,8 +165,8 @@ fn lut_tiles(ctx: &Context) -> Vec<i32> {
 
 fn bound_bels(ctx: &Context) -> Vec<BelId> {
     ctx.cells()
-        .filter(|c| c.is_alive())
-        .map(|c| c.bel_id().expect("init binds every cell"))
+        .filter(eisenjoch::context::Cell::is_alive)
+        .map(|c| c.bel_id().expect("every cell has a BEL"))
         .collect()
 }
 
@@ -130,4 +225,93 @@ fn init_binders_name_the_cell_no_valid_bel_accepts(#[case] bind: InitBinder) {
         err.to_string(),
         "Initial placement failed: could not place cell cell_0: no free BEL of its type leaves its tile valid"
     );
+}
+
+const CLUSTERS: usize = 20;
+
+/// Lone flip-flops, then LUTs that each have a flip-flop one slot up. The lone cells come
+/// first, so they compete for the slots that the clusters need.
+fn clusters_among_lone_ffs(lone: usize) -> Context {
+    let mut ctx = common::make_example_context();
+    let clock = common::add_net(&mut ctx, "clock");
+    for i in 0..lone {
+        let ff = common::add_cell(&mut ctx, &format!("lone{i}"), "DFF");
+        common::sink(&mut ctx, clock, ff, "CLK");
+    }
+    let pairs: Vec<(CellId, CellId)> = (0..CLUSTERS)
+        .map(|i| common::add_lut_into_ff(&mut ctx, &format!("lut{i}"), &format!("ff{i}")))
+        .collect();
+    for (i, &(_, ff)) in pairs.iter().enumerate() {
+        let q = common::add_net(&mut ctx, &format!("q{i}"));
+        common::drive(&mut ctx, q, ff, "Q");
+        common::sink(&mut ctx, q, pairs[(i + 1) % CLUSTERS].0, "I[0]");
+    }
+    assert_eq!(common::cluster_lut_ff_pairs(&mut ctx), CLUSTERS);
+    ctx.populate_bel_buckets();
+    ctx
+}
+
+fn assert_clusters_hold(ctx: &Context) {
+    assert_eq!(ctx.design.clusters.len(), CLUSTERS);
+    for &root in ctx.design.clusters.keys() {
+        let bel_of = |cell| ctx.design.cell(cell).bel;
+        let root_bel = bel_of(root).expect("the cluster root is placed");
+        let placement = ctx
+            .cluster_placement(root, root_bel)
+            .expect("the cluster fits at its root");
+        for (member, slot) in placement {
+            assert_eq!(bel_of(member), Some(slot), "{}", ctx.cell(member).name());
+        }
+    }
+}
+
+fn sa_with_congestion(ctx: &mut Context) -> Result<(), PlacerError> {
+    let cfg = PlacerSaCfg {
+        cooling_rate: 0.9,
+        congestion_weight: 1.0,
+        ..PlacerSaCfg::default()
+    };
+    PlacerSa.place(ctx, &cfg)
+}
+
+#[rstest]
+#[case::topological_start(initial_placement_topological as InitBinder)]
+#[case::heap(|ctx: &mut Context| heap(ctx, 1))]
+#[case::sa(|ctx: &mut Context| sa(ctx, 1))]
+#[case::sa_with_congestion(sa_with_congestion as InitBinder)]
+#[case::electro(|ctx: &mut Context| electro(ctx, 1))]
+fn placers_keep_each_cluster_in_its_slots(
+    #[case] place: InitBinder,
+    #[values(0, 30, 60)] lone: usize,
+) {
+    let mut ctx = clusters_among_lone_ffs(lone);
+    place(&mut ctx).expect("the design fits the fabric");
+    PlacerPipeline::validate(&ctx).expect("every cell is placed");
+    assert_clusters_hold(&ctx);
+}
+
+#[rstest]
+fn legalisers_keep_each_cluster_in_its_slots(
+    #[values(
+        LegalizerKind::PinAccess,
+        LegalizerKind::Sorted,
+        LegalizerKind::Ring,
+        LegalizerKind::Bipartite,
+        LegalizerKind::Greedy,
+        LegalizerKind::Snap
+    )]
+    kind: LegalizerKind,
+    #[values(0, 30, 60)] lone: usize,
+) {
+    let mut ctx = clusters_among_lone_ffs(lone);
+    let cells: Vec<CellId> = ctx
+        .design
+        .iter_alive_cells()
+        .filter(|&(id, cell)| cell.cluster.is_none_or(|root| root == id))
+        .map(|(id, _)| id)
+        .collect();
+    let centre = vec![3.0; cells.len()];
+    legalize(&mut ctx, &cells, &centre, &centre, kind).expect("the design fits the fabric");
+    PlacerPipeline::validate(&ctx).expect("every cell is placed");
+    assert_clusters_hold(&ctx);
 }

@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::repo_file;
 use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, Loc};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{fixup_lut_pairs, Context};
@@ -10,14 +11,6 @@ use rstest::rstest;
 
 const LUT_INPUTS: [&str; 6] = ["A1", "A2", "A3", "A4", "A5", "A6"];
 const EIGHTHS: i32 = 8;
-
-fn repo_file(relative: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(relative);
-    assert!(path.exists(), "{} is missing", path.display());
-    path
-}
 
 fn xc7a200t() -> Context {
     let constids = repo_file("third_party/nextpnr/himbaechel/uarch/xilinx/constids.inc");
@@ -96,7 +89,7 @@ fn every_bound_bel_stays_valid_through_the_fixup(#[case] tile_type: &str) {
             add_lut(&mut ctx, &format!("five{eighth}"), &pick(five)),
         ));
     }
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
     let tile = (0..ctx.chipdb().num_tiles())
         .find(|&tile| ctx.chipdb().tile_type_name(tile) == tile_type)
         .unwrap_or_else(|| panic!("the xc7a200t has no {tile_type} tile"));

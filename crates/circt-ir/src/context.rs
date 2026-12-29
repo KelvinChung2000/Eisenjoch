@@ -245,7 +245,7 @@ impl Module<'_> {
         Ok(verilog + &definitions)
     }
 
-    /// Writes the JSON netlist of Yosys, which `parse_json` of himbaechel-db reads. The
+    /// Writes the JSON netlist of Yosys, which `parse_json` of eisenjoch-db reads. The
     /// design may hold only instances and wiring.
     pub fn export_json(&self) -> Result<String, Error> {
         json::netlist(&self.design())

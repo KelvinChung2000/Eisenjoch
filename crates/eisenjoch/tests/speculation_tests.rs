@@ -24,7 +24,7 @@ fn wanted(cell: usize) -> usize {
 
 fn place(threads: usize, rounds: usize) -> (Vec<Option<usize>>, usize) {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
-    pool.unwrap().install(|| {
+    pool.expect("the thread pool starts").install(|| {
         let mut sites = Sites {
             owner: vec![None; CELLS],
         };
@@ -35,12 +35,11 @@ fn place(threads: usize, rounds: usize) -> (Vec<Option<usize>>, usize) {
                 round,
                 |sites, cell| (cell, sites.nearest_free(wanted(cell))),
                 |sites, (cell, drafted)| {
-                    let site = match sites.owner[drafted] {
-                        None => drafted,
-                        Some(_) => {
-                            redone += 1;
-                            sites.nearest_free(wanted(cell))
-                        }
+                    let site = if sites.owner[drafted].is_none() {
+                        drafted
+                    } else {
+                        redone += 1;
+                        sites.nearest_free(wanted(cell))
                     };
                     sites.owner[site] = Some(cell);
                     Ok::<(), Infallible>(())

@@ -18,7 +18,7 @@ pub enum PinWireFault {
     NoWire,
 }
 
-/// A setting [`Context::setting_bool`] cannot read as a boolean.
+/// A setting [`Context::setting_bool_or`] cannot read as a boolean.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("setting {name} is \"{value}\", which is not a boolean. Set it to an integer, or to true, yes, false or no.")]
 pub struct BoolSettingError {
@@ -159,22 +159,16 @@ impl Context {
     /// `getDelayNS`. Stays `f64` like nextpnr's `double`, since the placers feed it into `exp`.
     #[inline]
     pub fn delay_ns(&self, delay: DelayT) -> f64 {
-        delay as f64 / 1000.0
+        f64::from(delay) / 1000.0
     }
 
     /// `predictArcDelay`; 0 when either end is unplaced, as in nextpnr.
     pub fn predict_arc_delay(&self, net: NetId, user: CellPin) -> DelayT {
-        let net_info = self.design.net(net);
-        let Some(driver) = net_info.driver() else {
-            return 0;
-        };
-        let Some(driver_loc) = self.cell_loc(driver.cell) else {
-            return 0;
-        };
-        let Some(user_loc) = self.cell_loc(user.cell) else {
-            return 0;
-        };
-        super::timing::manhattan_delay((driver_loc.x, driver_loc.y), (user_loc.x, user_loc.y))
+        self.design
+            .net(net)
+            .driver()
+            .and_then(|driver| self.placed_delay(driver.cell, user.cell))
+            .unwrap_or(0)
     }
 
     /// `getPortTimingClass` without the clock count. Untimed ports, or no speed grade, give
@@ -187,11 +181,10 @@ impl Context {
         let Some(port_info) = info.ports().get(&port) else {
             return TimingPortClass::Ignore;
         };
-        let type_idx = info.timing_index.map(|ti| ti.0 as usize).or_else(|| {
-            self.chipdb()
-                .cell_timing_index(speed_grade, info.cell_type.index())
-        });
-        let Some(type_idx) = type_idx else {
+        let Some(type_idx) = self
+            .chipdb()
+            .cell_timing_index(speed_grade, info.cell_type.index())
+        else {
             return TimingPortClass::Ignore;
         };
         self.chipdb()
@@ -201,8 +194,7 @@ impl Context {
     /// nextpnr seeds some settings in `command.cc`; mirrors of those must pass the seeded
     /// value as `default` (see [`Self::timing_driven`]).
     pub fn setting_bool_or(&self, name: &str, default: bool) -> Result<bool, BoolSettingError> {
-        let key = self.id(name);
-        let Some(value) = self.settings().get(&key) else {
+        let Some(value) = self.settings.get(&self.id(name)) else {
             return Ok(default);
         };
         parse_bool(value).ok_or_else(|| BoolSettingError {
@@ -303,32 +295,6 @@ impl Context {
 pub(crate) enum ClusterPlacementMiss {
     NoBel { cell: CellId, loc: Loc },
     WrongType { cell: CellId, bel: BelId },
-}
-
-/// nextpnr's `BoundingBox` -- inclusive on all four edges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BoundingBox {
-    pub x0: i32,
-    pub y0: i32,
-    pub x1: i32,
-    pub y1: i32,
-}
-
-impl BoundingBox {
-    #[inline]
-    pub fn contains(&self, x: i32, y: i32) -> bool {
-        x >= self.x0 && x <= self.x1 && y >= self.y0 && y <= self.y1
-    }
-
-    #[inline]
-    pub fn expand(&self, d: i32) -> Self {
-        Self {
-            x0: self.x0 - d,
-            y0: self.y0 - d,
-            x1: self.x1 + d,
-            y1: self.y1 + d,
-        }
-    }
 }
 
 fn parse_bool(value: &Property) -> Option<bool> {

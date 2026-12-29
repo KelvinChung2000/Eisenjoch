@@ -1,13 +1,11 @@
-//! nRoute's forward A*, with the sink's reverse cost-to-go extended only as
-//! far as the search needs. Arrivals at settled nodes wait in the main heap
-//! under g + d. An arrival at an unsettled node u costs at least
-//! g + K - pi(u) >= K + max(0, g - cap), where K is the reverse least key, so one
-//! group heap orders them by g. The reverse search settles while that bound leads.
-//! Sources the field holds wait outside both heaps, under g = 0, until settled.
-//! A [`SinkSide`] search meets it, so congestion near the sink costs no flood.
+//! nRoute's forward A*, with the sink's reverse cost-to-go extended only as far as the search
+//! needs. Arrivals at settled nodes wait in the main heap under g + d. One group heap orders
+//! those at unsettled nodes by g, as such a node u costs at least g + K - pi(u) >=
+//! K + max(0, g - cap), where K is the reverse least key. Sources a field holds wait under
+//! g = 0. A [`SinkSide`] search meets this one, so congestion near the sink costs no flood.
 
 use std::cell::RefCell;
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use rustc_hash::FxHashSet;
@@ -16,17 +14,18 @@ use crate::chipdb::{NodeId, PipArc, PipId, WireId};
 use crate::common::DelayT;
 use crate::context::Context;
 
-use super::cost_to_go::{CostToGo, Radius, Reach, ReverseSearch};
+use super::cost_to_go::{CostToGo, Radius, Reach, ReverseSearch, UNREACHABLE};
 use super::forward_field::ForwardField;
 use super::sink_side::SinkSide;
 use crate::router::search::astar::{AStarExit, PathCost, PathCostModel};
+use crate::router::search::probe::{Probe, Stopwatch};
 use crate::router::search::visits::Visits;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Arrival {
-    node: NodeId,
     cost: PathCost,
     penalty: PathCost,
+    node: NodeId,
 }
 
 impl Arrival {
@@ -35,44 +34,19 @@ impl Arrival {
     }
 }
 
-#[derive(Clone, Copy)]
+/// An arrival in the main heap, whose field order is the pop order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Ranked {
-    arrival: Arrival,
     estimate: PathCost,
+    arrival: Arrival,
 }
 
 impl Ranked {
     fn new(arrival: Arrival, cost_to_go: DelayT) -> Self {
         Self {
-            arrival,
             estimate: arrival.score().saturating_add(PathCost::from(cost_to_go)),
+            arrival,
         }
-    }
-}
-
-impl PartialEq for Ranked {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for Ranked {}
-
-impl PartialOrd for Ranked {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Ranked {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let (mine, theirs) = (self.arrival, other.arrival);
-        other
-            .estimate
-            .cmp(&self.estimate)
-            .then_with(|| theirs.cost.cmp(&mine.cost))
-            .then_with(|| theirs.penalty.cmp(&mine.penalty))
-            .then_with(|| theirs.node.cmp(&mine.node))
     }
 }
 
@@ -88,34 +62,27 @@ thread_local! {
     static VISITS: RefCell<(Visits<Queue>, Visits<()>)> = RefCell::default();
 }
 
-/// One forward search's path, cost and exit. `reached` lists every wire the
-/// search arrived at while the profile retains reached sets, else nothing.
 pub struct ForwardResult {
     pub path: Option<Vec<PipId>>,
     pub pops: usize,
     pub best_score: PathCost,
     pub exit: AStarExit,
-    #[cfg(feature = "router-profile")]
-    pub reached: Vec<WireId>,
-    #[cfg(feature = "router-profile")]
-    pub counters: super::profile::SearchCounters,
+    pub probe: Probe,
 }
 
 struct Search<'a, M> {
     ctx: &'a Context,
     model: &'a M,
-    main: BinaryHeap<Ranked>,
+    main: BinaryHeap<Reverse<Ranked>>,
     group: BinaryHeap<Reverse<(PathCost, NodeId)>>,
     visits: &'a mut Visits<Queue>,
     sink_side: SinkSide<'a>,
     /// Sources the reverse search has yet to settle, when a field holds them.
     waiting_sources: usize,
-    #[cfg(feature = "router-profile")]
-    counters: super::profile::SearchCounters,
+    probe: Probe,
 }
 
 impl<M: PathCostModel> Search<'_, M> {
-    #[cfg_attr(not(feature = "router-profile"), allow(clippy::needless_return))]
     fn offer(&mut self, reverse: &ReverseSearch, arrival: Arrival) {
         match reverse.reach(arrival.node) {
             Reach::Settled(distance) => {
@@ -123,7 +90,7 @@ impl<M: PathCostModel> Search<'_, M> {
                 if ranked.estimate >= self.sink_side.estimate_limit() {
                     return;
                 }
-                self.main.push(ranked);
+                self.main.push(Reverse(ranked));
             }
             Reach::BeyondRadius => {
                 self.group.push(Reverse((arrival.score(), arrival.node)));
@@ -134,10 +101,7 @@ impl<M: PathCostModel> Search<'_, M> {
             }
             Reach::Unreachable => return,
         }
-        #[cfg(feature = "router-profile")]
-        {
-            self.counters.pushes += 1;
-        }
+        self.probe.count(|counters| counters.pushes += 1);
     }
 
     /// A lower bound on the g of every arrival still waiting for a settle,
@@ -169,10 +133,11 @@ impl<M: PathCostModel> Search<'_, M> {
             && self
                 .main
                 .peek()
-                .is_none_or(|ranked| bound < ranked.estimate)
+                .is_none_or(|Reverse(ranked)| bound < ranked.estimate)
     }
 
     fn settle_while_group_leads(&mut self, reverse: &mut ReverseSearch) {
+        let settling = Stopwatch::start();
         while self.group_leads(reverse) {
             if reverse.tighten() {
                 continue;
@@ -180,10 +145,7 @@ impl<M: PathCostModel> Search<'_, M> {
             let (node, distance) = reverse
                 .settle_next()
                 .expect("the group waits only while the radius is open");
-            #[cfg(feature = "router-profile")]
-            {
-                self.counters.reverse_settled += 1;
-            }
+            self.probe.count(|counters| counters.reverse_settled += 1);
             if reverse.holds_source(node) {
                 self.waiting_sources -= 1;
                 self.start(node, distance);
@@ -194,11 +156,8 @@ impl<M: PathCostModel> Search<'_, M> {
                         cost: visit.cost,
                         penalty: visit.penalty,
                     };
-                    self.main.push(Ranked::new(arrival, distance));
-                    #[cfg(feature = "router-profile")]
-                    {
-                        self.counters.group_moves += 1;
-                    }
+                    self.main.push(Reverse(Ranked::new(arrival, distance)));
+                    self.probe.count(|counters| counters.group_moves += 1);
                 }
             }
             if reverse.least_key() == Radius::Exhausted {
@@ -211,6 +170,8 @@ impl<M: PathCostModel> Search<'_, M> {
                 }
             }
         }
+        self.probe
+            .count(|counters| counters.reverse_elapsed += settling.elapsed());
     }
 
     fn source_arrival(&self, node: NodeId) -> Arrival {
@@ -226,7 +187,7 @@ impl<M: PathCostModel> Search<'_, M> {
     fn start(&mut self, node: NodeId, distance: DelayT) {
         let arrival = self.source_arrival(node);
         self.record(arrival, None);
-        self.main.push(Ranked::new(arrival, distance));
+        self.main.push(Reverse(Ranked::new(arrival, distance)));
     }
 
     fn expand(&mut self, reverse: &ReverseSearch, from: Arrival) {
@@ -270,13 +231,105 @@ impl<M: PathCostModel> Search<'_, M> {
         }
         improves
     }
+
+    fn start_from(
+        &mut self,
+        sources: &FxHashSet<WireId>,
+        settled: Option<Vec<(NodeId, DelayT)>>,
+        reverse: &ReverseSearch,
+    ) {
+        if let Some(settled) = settled {
+            if reverse.least_key() != Radius::Exhausted {
+                self.waiting_sources = sources.len() - settled.len();
+            }
+            for (node, distance) in settled {
+                self.start(node, distance);
+            }
+            return;
+        }
+        let chipdb = self.ctx.chipdb();
+        for &source in sources {
+            assert_eq!(
+                chipdb.canonical_wire(source),
+                source,
+                "source {source:?} is a canonical wire"
+            );
+            let arrival = self.source_arrival(chipdb.routing_graph().node(source));
+            self.record(arrival, None);
+            self.offer(reverse, arrival);
+        }
+    }
+
+    /// Expand arrivals until none can beat the best meeting, and count the pops.
+    fn run(&mut self, reverse: &mut ReverseSearch) -> usize {
+        let mut pops = 0;
+        loop {
+            self.sink_side
+                .settle(self.ctx, self.model, reverse, self.visits);
+            self.settle_while_group_leads(reverse);
+            let limit = self.sink_side.estimate_limit();
+            let next = self.main.pop();
+            let Some(Reverse(Ranked { arrival, .. })) =
+                next.filter(|Reverse(ranked)| ranked.estimate < limit)
+            else {
+                return pops;
+            };
+            pops += 1;
+            let visit = self
+                .visits
+                .get_mut(arrival.node)
+                .expect("a queued arrival has a visit");
+            if visit.score() < arrival.score() {
+                self.probe.count(|counters| counters.stale_pops += 1);
+                continue;
+            }
+            if visit.expanded || self.sink_side.has_settled(arrival.node) {
+                continue;
+            }
+            visit.expanded = true;
+            self.probe.count(|counters| counters.expanded += 1);
+            self.expand(reverse, arrival);
+        }
+    }
+
+    /// The whole path through the node where both searches meet at least cost.
+    fn meeting(&self) -> Option<Arrival> {
+        let node = self.sink_side.meeting()?;
+        let ahead = self
+            .visits
+            .get(node)
+            .expect("both searches reached the meeting node");
+        let behind = self.sink_side.arrival(node);
+        Some(Arrival {
+            cost: ahead.cost + behind.cost,
+            penalty: ahead.penalty + behind.penalty,
+            node,
+        })
+    }
+}
+
+/// The least estimate the queued sources give, for the profile.
+fn source_estimate(
+    queued: &BinaryHeap<Reverse<Ranked>>,
+    sources: usize,
+    least_key: Radius,
+) -> PathCost {
+    let waiting = match least_key {
+        _ if queued.len() == sources => PathCost::MAX,
+        Radius::Open(radius) => PathCost::from(radius),
+        Radius::Exhausted => PathCost::from(UNREACHABLE),
+    };
+    queued
+        .iter()
+        .map(|Reverse(ranked)| ranked.estimate - ranked.arrival.cost)
+        .fold(waiting, PathCost::min)
 }
 
 /// A* from `sources` to the sink of `cost_to_go` inside its box, under the
-/// edge costs of `model`, with the reverse search directed by `field` when
-/// given. Optimal because d is consistent and every arrival leaves the group
-/// only once its lower bound no longer leads. Panics unless `model`'s box is
-/// that of `cost_to_go`, every source is canonical and `field` holds them all.
+/// edge costs of `model`, with the reverse search directed by `field` when given. Optimal as
+/// d is consistent and an arrival leaves the group only once its lower bound no longer leads.
+/// Panics unless the box of `cost_to_go` covers `model`'s, every source is canonical and
+/// `field` holds them all.
 pub fn two_heap_search<M: PathCostModel>(
     ctx: &Context,
     model: &M,
@@ -300,15 +353,14 @@ pub fn two_heap_search<M: PathCostModel>(
     }
     let sink = cost_to_go.sink();
     if sources.contains(&sink) {
+        let mut probe = Probe::default();
+        probe.reach(|| vec![sink]);
         return ForwardResult {
             path: Some(Vec::new()),
             pops: 0,
             best_score: 0,
             exit: AStarExit::Reached,
-            #[cfg(feature = "router-profile")]
-            reached: vec![sink],
-            #[cfg(feature = "router-profile")]
-            counters: Default::default(),
+            probe,
         };
     }
     VISITS.with_borrow_mut(|(visits, sink_visits)| {
@@ -328,16 +380,13 @@ fn search<M: PathCostModel>(
     visits: &mut Visits<Queue>,
     sink_visits: &mut Visits<()>,
 ) -> ForwardResult {
-    let chipdb = ctx.chipdb();
-    let sink = cost_to_go.sink();
-    #[cfg(feature = "router-profile")]
-    let field_settles = field.as_deref().map_or(0, ForwardField::settles);
+    let settles_before = field.as_deref().map_or(0, ForwardField::settles);
     let settled_sources = field
         .as_deref()
         .map(|field| cost_to_go.settled_sources(ctx, sources, field));
+    let graph = ctx.chipdb().routing_graph();
+    let sink_node = graph.node(cost_to_go.sink());
     let mut reverse = cost_to_go.reverse_search(ctx, field);
-    let graph = chipdb.routing_graph();
-    let sink_node = graph.node(sink);
     let mut search = Search {
         ctx,
         model,
@@ -346,145 +395,49 @@ fn search<M: PathCostModel>(
         visits,
         sink_side: SinkSide::new(sink_node, sink_visits),
         waiting_sources: 0,
-        #[cfg(feature = "router-profile")]
-        counters: super::profile::SearchCounters {
-            source_estimate: PathCost::MAX,
-            ..Default::default()
-        },
+        probe: Probe::default(),
     };
-    match settled_sources {
-        Some(settled) => {
-            if reverse.least_key() != Radius::Exhausted {
-                search.waiting_sources = sources.len() - settled.len();
-            }
-            for (node, distance) in settled {
-                search.start(node, distance);
-            }
-        }
-        None => {
-            for &source in sources {
-                assert_eq!(
-                    chipdb.canonical_wire(source),
-                    source,
-                    "source {source:?} is a canonical wire"
-                );
-                let arrival = search.source_arrival(graph.node(source));
-                search.record(arrival, None);
-                search.offer(&reverse, arrival);
-            }
-        }
-    }
-    #[cfg(feature = "router-profile")]
-    {
-        let settled = search
-            .main
-            .iter()
-            .map(|ranked| ranked.estimate - ranked.arrival.cost);
-        let waiting = match reverse.least_key() {
-            Radius::Open(radius) => radius,
-            Radius::Exhausted => super::cost_to_go::UNREACHABLE,
-        };
-        search.counters.source_estimate = match settled.len() == sources.len() {
-            true => settled.min().unwrap_or(PathCost::MAX),
-            false => settled.min().unwrap_or(PathCost::MAX).min(waiting.into()),
-        };
-    }
-
-    let mut pops = 0usize;
-    loop {
-        search.sink_side.settle(ctx, model, &reverse, search.visits);
-        #[cfg(feature = "router-profile")]
-        let settling = std::time::Instant::now();
-        search.settle_while_group_leads(&mut reverse);
-        #[cfg(feature = "router-profile")]
-        {
-            search.counters.reverse_elapsed += settling.elapsed();
-        }
-        let limit = search.sink_side.estimate_limit();
-        let Some(Ranked { arrival, .. }) =
-            search.main.pop().filter(|ranked| ranked.estimate < limit)
-        else {
-            break;
-        };
-        pops += 1;
-        let visit = search
-            .visits
-            .get_mut(arrival.node)
-            .expect("a queued arrival has a visit");
-        if visit.score() < arrival.score() {
-            #[cfg(feature = "router-profile")]
-            {
-                search.counters.stale_pops += 1;
-            }
-            continue;
-        }
-        if visit.expanded || search.sink_side.has_settled(arrival.node) {
-            continue;
-        }
-        visit.expanded = true;
-        #[cfg(feature = "router-profile")]
-        {
-            search.counters.expanded += 1;
-        }
-        search.expand(&reverse, arrival);
-    }
-    let reached = search.sink_side.meeting().map(|node| {
-        let ahead = search
-            .visits
-            .get(node)
-            .expect("both searches reached the meeting node");
-        let behind = search.sink_side.arrival(node);
-        Arrival {
-            node,
-            cost: ahead.cost + behind.cost,
-            penalty: ahead.penalty + behind.penalty,
-        }
+    search.start_from(sources, settled_sources, &reverse);
+    search.probe.count(|counters| {
+        counters.source_estimate =
+            source_estimate(&search.main, sources.len(), reverse.least_key());
     });
-    let path = reached.map(|Arrival { node, .. }| {
+    let pops = search.run(&mut reverse);
+    let meeting = search.meeting();
+    let path = meeting.map(|Arrival { node, .. }| {
         let mut pips = search.visits.path_to(node);
         pips.extend(search.sink_side.path_from(node));
         pips
     });
-    #[cfg(feature = "router-profile")]
-    {
-        search.counters.reverse_promoted = reverse.promoted();
-        search.counters.field_settled = u32::try_from(reverse.field_settles() - field_settles)
+    search.probe.count(|counters| {
+        counters.reverse_promoted = reverse.promoted();
+        counters.field_settled = u32::try_from(reverse.field_settles() - settles_before)
             .expect("one search settles fewer than 2^32 field nodes");
-    }
-    #[cfg(feature = "router-profile")]
-    let closing = std::time::Instant::now();
+    });
+    let closing = Stopwatch::start();
     reverse.close();
-    #[cfg(feature = "router-profile")]
-    {
-        search.counters.reverse_elapsed += closing.elapsed();
-        search.counters.rerun_cap = search
-            .counters
+    search.probe.count(|counters| {
+        counters.reverse_elapsed += closing.elapsed();
+        counters.rerun_cap = counters
             .source_estimate
             .min(PathCost::from(cost_to_go.unsettled_bound()));
-        if let Some(arrival) = reached {
-            search.counters.reached_cost = arrival.cost;
-            search.counters.reached_penalty = arrival.penalty;
+        if let Some(arrival) = meeting {
+            counters.reached_cost = arrival.cost;
+            counters.reached_penalty = arrival.penalty;
         }
-    }
-
+    });
+    search.probe.reach(|| {
+        let visits = search.visits.all().iter();
+        visits.map(|visit| graph.wire(visit.node)).collect()
+    });
     ForwardResult {
         path,
         pops,
-        best_score: reached.map_or(PathCost::MAX, Arrival::score),
-        exit: match reached {
+        best_score: meeting.map_or(PathCost::MAX, Arrival::score),
+        exit: match meeting {
             Some(_) => AStarExit::Reached,
             None => AStarExit::HeapDrained,
         },
-        #[cfg(feature = "router-profile")]
-        reached: match super::profile::retains_reached() {
-            true => search
-                .visits
-                .iter()
-                .map(|visit| graph.wire(visit.node))
-                .collect(),
-            false => Vec::new(),
-        },
-        #[cfg(feature = "router-profile")]
-        counters: search.counters,
+        probe: search.probe,
     }
 }

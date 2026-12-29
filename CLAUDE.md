@@ -54,23 +54,51 @@ uv run python benchmark/drivers/<benchmark_script>.py
 ## Project Structure
 
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
-- `crates/himbaechel-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
-  `himbaechel-chipdb` reader from fasm-toolkit (a git dependency pinned in `Cargo.toml`)
+- `crates/eisenjoch-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
+  `himbaechel-chipdb` reader
+- `crates/himbaechel-chipdb/` - reader for nextpnr-himbaechel chip databases and their FASM section
+- `crates/himbaechel-device/` - device layer on that reader: names, sites, nodes and route search.
+  fasmpp uses both crates. They depend on no `fasm` or `eisenjoch` crate, and a test checks it
+- `crates/himbaechel-fixtures/` - small invented fabrics for tests, as code and as files in `data/`
 - `crates/chipdb-layout/` - checks the `himbaechel-chipdb` structs against upstream's `chipdb.h`
 - `crates/nextpnr-upstream/` - native bridge to upstream nextpnr's Himbächel core
 - `crates/eisenjoch-python/` - PyO3 Python bindings for `crates/eisenjoch`
-- `python/eisenjoch/` - Python package (scripting API, CLIs, SDF export, config-loop breaking)
-- `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them
-- `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests
+- `python/eisenjoch/` - Python package (scripting API, CLIs, FASM names for chipdb generators, SDF
+  export, config-loop breaking)
+- `benchmark/` - benchmark designs and the scripts in `benchmark/drivers/` that run them.
+  `compare.py <preset>` compares placer and router arms. Add a preset, not another script
+- `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests. Run one with
+  `uv run python -m chip_database.<module>`
+- `lint/` - the lint command, the ast-grep rules and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
+
+## Linting
+
+CI's lint job runs one command, and a change is ready when it passes:
+```
+lint/run.sh          # check
+lint/run.sh --fix    # apply the automatic fixes first
+```
+- `Cargo.toml` `[workspace.lints]` and `clippy.toml` hold the Rust rules.
+- `pyproject.toml` `[tool.ruff]` and `[tool.ty]` hold the Python rules.
+- `lint/rules/` holds the ast-grep rules for what those tools cannot express. `lint/tests/` tests each one.
+
+Silence a rule only on the one item that needs it, with `#[expect(..., reason = "...")]` or
+`# noqa: <code>`. When a review finds a new kind of mistake, add a rule for it.
 
 ## Testing
 
 The Rust suite is the real one:
 ```
-cargo test --workspace --release --no-fail-fast --features test-utils
+cargo test --workspace --release --no-fail-fast
 ```
-Without `test-utils` the STA session tests are not compiled.
+
+The Python tests open the files in `crates/himbaechel-fixtures/data/`, and
+`examples/add_fasm_names.py` gives the same names as `source-first.bin`. After a
+change to those fabrics, write the files again:
+```
+cargo run -p himbaechel-fixtures
+```
 
 The `nextpnr-upstream` parity test is `#[ignore]`d and needs a cmake build of
 upstream. README.md gives the command.
@@ -79,8 +107,9 @@ Use `pytest` for Python tests and `pytest-mock` for mocking. Run via:
 ```
 uv run pytest
 ```
-The Python unit tests cover the chipdb generators (`chip_database/test/`) and
-the ISPD benchmark import (`benchmark/drivers/test_*.py`). The
+The Python unit tests cover the chipdb generators (`chip_database/test/`),
+the ISPD benchmark import (`benchmark/drivers/test_*.py`) and the Python package
+(`python/eisenjoch/tests/`). The
 generators import `himbaechel_dbgen` from `$EISENJOCH_UPSTREAM`, falling back to the
 `third_party/nextpnr` submodule. The other scripts under
 `benchmark/drivers/` are benchmark drivers that need a chipdb; keep

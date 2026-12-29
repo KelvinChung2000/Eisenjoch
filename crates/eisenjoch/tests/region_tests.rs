@@ -1,39 +1,35 @@
 mod common;
 
-use eisenjoch::netlist::Rect;
+use eisenjoch::context::Context;
+use eisenjoch::netlist::{Rect, RegionConstraint};
 use eisenjoch::placer::heap::PlacerHeapCfg;
 use eisenjoch::placer::init::initial_placement;
 use eisenjoch::placer::sa::PlacerSaCfg;
-use eisenjoch::placer::{Placer, PlacerHeap, PlacerSa};
+use eisenjoch::placer::{Placer, PlacerError, PlacerHeap, PlacerSa};
+use rstest::rstest;
 
-#[test]
-fn rect_contains_inside() {
-    let r = Rect::new(1, 2, 5, 6);
-    assert!(r.contains(1, 2));
-    assert!(r.contains(5, 6));
-    assert!(r.contains(3, 4));
-}
-
-#[test]
-fn rect_contains_outside() {
-    let r = Rect::new(1, 2, 5, 6);
-    assert!(!r.contains(0, 4));
-    assert!(!r.contains(6, 4));
-    assert!(!r.contains(3, 1));
-    assert!(!r.contains(3, 7));
+#[rstest]
+#[case::low_corner(1, 2, true)]
+#[case::high_corner(5, 6, true)]
+#[case::middle(3, 4, true)]
+#[case::left(0, 4, false)]
+#[case::right(6, 4, false)]
+#[case::below(3, 1, false)]
+#[case::above(3, 7, false)]
+fn rect_contains_its_edges(#[case] x: i32, #[case] y: i32, #[case] inside: bool) {
+    assert_eq!(Rect::new(1, 2, 5, 6).contains(x, y), inside);
 }
 
 #[test]
 fn rect_area() {
-    let r = Rect::new(0, 0, 3, 3);
-    assert_eq!(r.area(), 16);
+    assert_eq!(Rect::new(0, 0, 3, 3).area(), 16);
 }
 
 #[test]
-fn region_contains_multi_rect() {
+fn region_is_the_union_of_its_rects() {
     let ctx = common::make_context();
-    let name = ctx.id("test_region");
-    let mut region = eisenjoch::netlist::RegionConstraint::new(name);
+    let mut region = RegionConstraint::new(ctx.id("test_region"));
+    assert_eq!(region.bounding_box(), None);
     region.rects.push(Rect::new(0, 0, 0, 0));
     region.rects.push(Rect::new(1, 1, 1, 1));
 
@@ -41,32 +37,7 @@ fn region_contains_multi_rect() {
     assert!(region.contains(1, 1));
     assert!(!region.contains(1, 0));
     assert!(!region.contains(0, 1));
-}
-
-#[test]
-fn region_bounding_box() {
-    let ctx = common::make_context();
-    let name = ctx.id("test_region");
-    let mut region = eisenjoch::netlist::RegionConstraint::new(name);
-    region.rects.push(Rect::new(0, 0, 0, 0));
-    region.rects.push(Rect::new(1, 1, 1, 1));
-
-    let bbox = region.bounding_box();
-    assert!(bbox.is_some());
-    let bbox = bbox.unwrap();
-    assert_eq!(bbox.x0, 0);
-    assert_eq!(bbox.y0, 0);
-    assert_eq!(bbox.x1, 1);
-    assert_eq!(bbox.y1, 1);
-}
-
-#[test]
-fn region_bounding_box_empty() {
-    let ctx = common::make_context();
-    let name = ctx.id("empty_region");
-    let region = eisenjoch::netlist::RegionConstraint::new(name);
-    // An empty region's bounding box is zero-area at the origin, not None.
-    let _bbox = region.bounding_box();
+    assert_eq!(region.bounding_box(), Some(Rect::new(0, 0, 1, 1)));
 }
 
 #[test]
@@ -81,107 +52,46 @@ fn design_add_and_lookup_region() {
     assert_eq!(ctx.design.region_by_name(name), Some(0));
 }
 
-#[test]
-fn initial_placement_respects_region() {
-    let mut ctx = common::make_context_with_cells(2);
-
-    let region_name = ctx.id("bottom_left");
-    let region_idx = ctx.design.add_region(region_name);
-    ctx.design
-        .region_mut(region_idx)
-        .rects
-        .push(Rect::new(0, 0, 0, 0));
-
-    let cell0_name = ctx.id("cell_0");
-    let cell0_idx = ctx.design.cell_by_name(cell0_name).unwrap();
-    ctx.design.cell_edit(cell0_idx).set_region(Some(region_idx));
-
-    initial_placement(&mut ctx).expect("initial placement should succeed");
-
-    let cell0 = ctx.cell(cell0_idx);
-    let bel = cell0.bel().expect("cell_0 should be placed");
-    let loc = bel.loc();
-    assert_eq!((loc.x, loc.y), (0, 0), "cell_0 should be in region (0,0)");
+fn heap(ctx: &mut Context) -> Result<(), PlacerError> {
+    PlacerHeap.place(ctx, &PlacerHeapCfg::default())
 }
 
-#[test]
-fn heap_respects_region_constraint() {
-    let mut ctx = common::make_context_with_cells(2);
-
-    let region_name = ctx.id("top_right");
-    let region_idx = ctx.design.add_region(region_name);
-    ctx.design
-        .region_mut(region_idx)
-        .rects
-        .push(Rect::new(1, 1, 1, 1));
-
-    let cell0_name = ctx.id("cell_0");
-    let cell0_idx = ctx.design.cell_by_name(cell0_name).unwrap();
-    ctx.design.cell_edit(cell0_idx).set_region(Some(region_idx));
-
-    let cfg = PlacerHeapCfg::default();
-    PlacerHeap
-        .place(&mut ctx, &cfg)
-        .expect("HeAP should succeed");
-
-    let cell0 = ctx.cell(cell0_idx);
-    let bel = cell0.bel().expect("cell_0 should be placed");
-    let loc = bel.loc();
-    assert_eq!(
-        (loc.x, loc.y),
-        (1, 1),
-        "cell_0 should be placed in region (1,1)"
-    );
+fn sa(ctx: &mut Context) -> Result<(), PlacerError> {
+    PlacerSa.place(ctx, &PlacerSaCfg::default())
 }
 
-#[test]
-fn sa_respects_region_constraint() {
+fn add_one_tile_region(ctx: &mut Context, x: i32, y: i32) -> u32 {
+    let region = ctx.design.add_region(ctx.id("one_tile"));
+    let rects = &mut ctx.design.region_mut(region).rects;
+    rects.push(Rect::new(x, y, x, y));
+    region
+}
+
+#[rstest]
+fn a_constrained_cell_lands_in_its_region(
+    #[values(initial_placement, heap, sa)] place: fn(&mut Context) -> Result<(), PlacerError>,
+    #[values((0, 0), (1, 1))] tile: (i32, i32),
+) {
     let mut ctx = common::make_context_with_cells(2);
+    let region = add_one_tile_region(&mut ctx, tile.0, tile.1);
+    let cell = ctx.design.cell_by_name(ctx.id("cell_0")).expect("cell_0");
+    ctx.design.cell_edit(cell).set_region(Some(region));
 
-    let region_name = ctx.id("bottom_left");
-    let region_idx = ctx.design.add_region(region_name);
-    ctx.design
-        .region_mut(region_idx)
-        .rects
-        .push(Rect::new(0, 0, 0, 0));
+    place(&mut ctx).expect("placement");
 
-    let cell0_name = ctx.id("cell_0");
-    let cell0_idx = ctx.design.cell_by_name(cell0_name).unwrap();
-    ctx.design.cell_edit(cell0_idx).set_region(Some(region_idx));
-
-    let cfg = PlacerSaCfg::default();
-    PlacerSa.place(&mut ctx, &cfg).expect("SA should succeed");
-
-    let cell0 = ctx.cell(cell0_idx);
-    let bel = cell0.bel().expect("cell_0 should be placed");
-    let loc = bel.loc();
-    assert_eq!(
-        (loc.x, loc.y),
-        (0, 0),
-        "cell_0 should be placed in region (0,0)"
-    );
+    let loc = ctx.cell_loc(cell).expect("cell_0 is placed");
+    assert_eq!((loc.x, loc.y), tile);
 }
 
 #[test]
 fn is_bel_in_region() {
-    let mut ctx = common::make_context_with_cells(1);
-
-    let region_name = ctx.id("corner");
-    let region_idx = ctx.design.add_region(region_name);
-    ctx.design
-        .region_mut(region_idx)
-        .rects
-        .push(Rect::new(0, 0, 0, 0));
-
-    let mut in_region = 0;
-    let mut out_region = 0;
-    for bel in ctx.bels() {
-        if ctx.is_bel_in_region(bel.id(), region_idx) {
-            in_region += 1;
-        } else {
-            out_region += 1;
-        }
-    }
-    assert!(in_region > 0, "some bels should be in region");
-    assert!(out_region > 0, "some bels should be outside region");
+    let mut ctx = common::make_context();
+    let region = add_one_tile_region(&mut ctx, 0, 0);
+    let (inside, outside): (Vec<_>, Vec<_>) = ctx
+        .bels()
+        .partition(|bel| ctx.is_bel_in_region(bel.id(), region));
+    assert!(!inside.is_empty() && !outside.is_empty());
+    assert!(inside
+        .iter()
+        .all(|bel| (bel.loc().x, bel.loc().y) == (0, 0)));
 }

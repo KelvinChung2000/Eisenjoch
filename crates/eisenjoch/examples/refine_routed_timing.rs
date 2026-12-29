@@ -1,6 +1,7 @@
 //! Measure or refine a routed LUT6/IOB combinational design's modeled delay.
 //! Usage: refine_routed_timing <chipdb> <netlist> <checkpoint> [<output> <passes>]
 //! Use the same chipdb and unpacked netlist as the original place-and-route run.
+#![expect(clippy::print_stdout, reason = "the delays go to stdout")]
 
 use anyhow::{ensure, Context as _, Result};
 use eisenjoch::{
@@ -14,6 +15,7 @@ use eisenjoch::{
 use std::path::Path;
 
 fn main() -> Result<()> {
+    eisenjoch::logging::to_stderr();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     ensure!(
         matches!(args.len(), 3 | 5),
@@ -21,9 +23,9 @@ fn main() -> Result<()> {
     );
     let mut ctx = Context::new(ChipDb::load(Path::new(&args[0]))?);
     ctx.design = parse_json(&std::fs::read_to_string(&args[1])?, &ctx.id_pool)?;
-    packer::pack(&mut ctx, None)?;
+    packer::pack_default(&mut ctx)?;
     let cp = Checkpoint::load_from_file(Path::new(&args[2]))?;
-    let report = restore(&mut ctx, &cp)?;
+    let report = restore(&mut ctx, &cp);
     ensure!(
         report.cells_to_place.is_empty() && report.nets_to_route.is_empty(),
         "checkpoint is incomplete"

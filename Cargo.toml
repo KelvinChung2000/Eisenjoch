@@ -1,6 +1,72 @@
 [workspace]
 resolver = "2"
-members = ["crates/chipdb-layout", "crates/circt-ir", "crates/eisenjoch", "crates/himbaechel-db", "crates/nextpnr-upstream", "crates/eisenjoch-python"]
+members = [
+    "crates/chipdb-layout",
+    "crates/circt-ir",
+    "crates/eisenjoch",
+    "crates/eisenjoch-db",
+    "crates/eisenjoch-python",
+    "crates/himbaechel-chipdb",
+    "crates/himbaechel-device",
+    "crates/himbaechel-fixtures",
+    "crates/nextpnr-upstream",
+]
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+single_use_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace.lints.rustdoc]
+private_intra_doc_links = "allow"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+branches_sharing_code = "warn"
+collection_is_never_read = "warn"
+dbg_macro = "warn"
+derive_partial_eq_without_eq = "warn"
+exit = "warn"
+get_unwrap = "warn"
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+needless_collect = "warn"
+or_fun_call = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+redundant_clone = "warn"
+redundant_type_annotations = "warn"
+self_named_module_files = "warn"
+str_to_string = "warn"
+todo = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+unwrap_used = "warn"
+use_self = "warn"
+assert_is_empty = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+implicit_hasher = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+many_single_char_names = "allow"
+match_bool = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+redundant_closure_for_method_calls = "allow"
+similar_names = "allow"
+struct_field_names = "allow"
+trivially_copy_pass_by_ref = "allow"
+unreadable_literal = "allow"
 
 [profile.release]
 debug = "line-tables-only"
@@ -18,12 +84,12 @@ rayon = "1"
 ndarray = "0.16"
 lapjv = "0.3"
 strum = { version = "0.27", features = ["derive"] }
+derive_more = { version = "2.1.1", features = ["add", "debug", "display", "eq"] }
+indexmap = "2.15.0"
+env_logger = { version = "0.11", default-features = false }
 eisenjoch = { path = "crates/eisenjoch" }
-himbaechel-chipdb = { git = "https://github.com/KelvinChung2000/fasm-toolkit", rev = "6d606926fdd8c482be6bad71ace81ad8bb3aef4a" }
-himbaechel-db = { path = "crates/himbaechel-db" }
-
-[patch."https://github.com/lab-emi/RustEDA-Common.git"]
-rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-workspace = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-compute = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
-rusteda-formats = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0000eddda623758702cb21f360d2e577eeb26c57" }
+eisenjoch-db = { path = "crates/eisenjoch-db" }
+fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fasm-toolkit", branch = "master" }
+himbaechel-chipdb = { path = "crates/himbaechel-chipdb" }
+himbaechel-device = { path = "crates/himbaechel-device" }
+himbaechel-fixtures = { path = "crates/himbaechel-fixtures" }

@@ -1,173 +1,102 @@
-//! Legalization by minimum-cost bipartite matching (Jonker-Volgenant).
+//! Legalization by minimum-cost bipartite matching (Jonker-Volgenant). The matching sees
+//! one BEL per cell, so a cell whose match turns out illegal takes the nearest legal BEL.
 
 use crate::chipdb::BelId;
-use crate::common::PlaceStrength;
+use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::CellId;
-use crate::placer::legalize::common::{place_cluster_children, unbind_movable_cells};
-use crate::placer::type_aware::TypeAwarePlacement;
 use crate::placer::PlacerError;
 
 use ndarray::Array2;
-use rustc_hash::FxHashMap;
 
-use super::Legalizer;
+use super::common::{
+    bind_cluster, distance_sq, group_by_type, has_bel_bucket, keep_if_arch_valid,
+    unbind_movable_cells, ClusterShape, PinOwnership,
+};
+use super::greedy::bind_nearest;
 
-pub struct BipartiteLegalizer {
-    pub cost: Box<dyn LegalizeCost>,
-    pub lap_max_cells: usize,
-}
+/// The cost matrix is dense, so a larger cell type would exhaust memory.
+const MAX_CELLS_PER_TYPE: usize = 10_000;
 
-impl Legalizer for BipartiteLegalizer {
-    fn legalize(
-        &self,
-        ctx: &mut Context,
-        idx_to_cell: &[CellId],
-        cell_x: &[f64],
-        cell_y: &[f64],
-        _type_aware: &TypeAwarePlacement,
-    ) -> Result<f64, PlacerError> {
-        legalize_bipartite(
-            ctx,
-            idx_to_cell,
-            cell_x,
-            cell_y,
-            &*self.cost,
-            self.lap_max_cells,
-            _type_aware,
-        )
-    }
-}
-
-/// `cell_x`/`cell_y` are continuous solver positions.
-pub trait LegalizeCost {
-    fn cost(&self, cell_x: f64, cell_y: f64, bel_x: i32, bel_y: i32) -> f64;
-}
-
-/// Squared Euclidean distance.
-pub struct DistanceCost;
-
-impl LegalizeCost for DistanceCost {
-    fn cost(&self, cell_x: f64, cell_y: f64, bel_x: i32, bel_y: i32) -> f64 {
-        let dx = bel_x as f64 - cell_x;
-        let dy = bel_y as f64 - cell_y;
-        dx * dx + dy * dy
-    }
-}
-
-/// Returns total squared displacement.
-pub fn legalize_bipartite(
+pub(super) fn legalize_bipartite(
     ctx: &mut Context,
-    idx_to_cell: &[CellId],
+    cells: &[CellId],
     cell_x: &[f64],
     cell_y: &[f64],
-    cost: &dyn LegalizeCost,
-    lap_max_cells: usize,
-    type_aware: &TypeAwarePlacement,
 ) -> Result<f64, PlacerError> {
-    unbind_movable_cells(ctx, idx_to_cell);
+    unbind_movable_cells(ctx, cells);
 
-    let mut groups: FxHashMap<crate::common::IdString, Vec<usize>> = FxHashMap::default();
-    for (solver_idx, &cell_id) in idx_to_cell.iter().enumerate() {
-        let cell_type = ctx.design.cell(cell_id).cell_type;
-        groups.entry(cell_type).or_default().push(solver_idx);
+    let mut ownership = PinOwnership::of_bound_cells(ctx);
+    let shapes: Vec<ClusterShape> = cells
+        .iter()
+        .map(|&cell| ClusterShape::of(ctx, cell))
+        .collect();
+    let mut groups: Vec<(IdString, Vec<usize>)> = group_by_type(ctx, cells).into_iter().collect();
+    for (_, members) in &mut groups {
+        members.sort_by_key(|&i| !shapes[i].has_children());
     }
+    groups.sort_by_key(|(_, members)| !shapes[members[0]].has_children());
 
+    let farthest = f64::from(ctx.chipdb().width() + ctx.chipdb().height()).powi(2);
     let mut total_displacement = 0.0;
-
-    for (&cell_type, cell_indices) in &groups {
-        let n_cells = cell_indices.len();
-
-        if n_cells > lap_max_cells {
+    for (cell_type, members) in groups {
+        let n_cells = members.len();
+        if n_cells > MAX_CELLS_PER_TYPE {
             return Err(PlacerError::PlacementFailed(format!(
-                "Cell type {} has {} cells, exceeding lap_max_cells limit of {}",
+                "Cell type {} has {n_cells} cells and bipartite legalisation takes at most \
+                 {MAX_CELLS_PER_TYPE}. Use pin_access, sorted or ring",
                 ctx.name_of(cell_type),
-                n_cells,
-                lap_max_cells,
             )));
         }
-
-        let bucket = ctx.resolve_bucket(cell_type);
-        let total_capacity: u32 = type_aware
-            .tile_capacity
-            .get(&bucket)
-            .map(|cap_map| cap_map.values().sum())
-            .unwrap_or(0);
-        if (total_capacity as usize) < n_cells {
-            // VCC_DRV/GND_DRV have no BEL bucket; the router ties them off via PIPs.
-            if total_capacity == 0 {
-                continue;
-            }
-            return Err(PlacerError::NoBelsAvailable(format!(
-                "{} (need {} BELs but only {} total capacity)",
-                ctx.name_of(cell_type),
-                n_cells,
-                total_capacity,
-            )));
+        if !has_bel_bucket(ctx, cell_type, n_cells)? {
+            continue;
         }
 
         let bels: Vec<(BelId, i32, i32)> = ctx
             .bels_for_bucket(cell_type)
-            .filter(|b| b.is_available())
-            .map(|b| {
-                let loc = b.loc();
-                (b.id(), loc.x, loc.y)
-            })
+            .filter(|bel| bel.is_available())
+            .map(|bel| (bel.id(), bel.loc().x, bel.loc().y))
             .collect();
-
-        let n_bels = bels.len();
-
-        if n_bels < n_cells {
+        if bels.len() < n_cells {
             return Err(PlacerError::NoBelsAvailable(format!(
-                "{} (need {} BELs but only {} available)",
+                "{} (need {n_cells} BELs but only {} available)",
                 ctx.name_of(cell_type),
-                n_cells,
-                n_bels,
+                bels.len(),
             )));
         }
 
-        // lapjv requires a square matrix.
-        let dim = n_cells.max(n_bels);
-        let mut cost_matrix = Array2::<f64>::zeros((dim, dim));
-
-        for (row, &solver_idx) in cell_indices.iter().enumerate() {
-            let cx = cell_x[solver_idx];
-            let cy = cell_y[solver_idx];
-            for (col, &(_, bx, by)) in bels.iter().enumerate() {
-                cost_matrix[[row, col]] = cost.cost(cx, cy, bx, by);
+        let no_fit = farthest * bels.len() as f64;
+        let mut square_costs = Array2::<f64>::zeros((bels.len(), bels.len()));
+        for (row, &i) in members.iter().enumerate() {
+            for (column, &(bel, x, y)) in bels.iter().enumerate() {
+                let fits = !shapes[i].has_children() || shapes[i].fits(ctx, &ownership, bel);
+                let distance = distance_sq(x, y, cell_x[i], cell_y[i]);
+                square_costs[[row, column]] = if fits { distance } else { no_fit };
             }
         }
+        let (column_of_row, _) = lapjv::lapjv(&square_costs)
+            .map_err(|e| PlacerError::PlacementFailed(format!("LAPJV solver failed: {e:?}")))?;
 
-        let result = lapjv::lapjv(&cost_matrix)
-            .map_err(|e| PlacerError::PlacementFailed(format!("LAPJV solver failed: {:?}", e)))?;
-
-        for (row, &solver_idx) in cell_indices.iter().enumerate() {
-            let col = result.0[row];
-            if col >= n_bels {
-                return Err(PlacerError::PlacementFailed(format!(
-                    "LAPJV assigned cell to dummy BEL for type {}",
-                    ctx.name_of(cell_type),
-                )));
+        let mut unmatched = Vec::new();
+        for (&i, &column) in members.iter().zip(&column_of_row) {
+            let (bel, x, y) = bels[column];
+            if !ctx.bel(bel).is_available() || !shapes[i].fits(ctx, &ownership, bel) {
+                unmatched.push(i);
+                continue;
             }
-
-            let (bel_id, bx, by) = bels[col];
-            let cell_id = idx_to_cell[solver_idx];
-
-            if !ctx.bind_bel(bel_id, cell_id, PlaceStrength::Placer) {
-                let cell_name = ctx.design.cell(cell_id).name;
-                return Err(PlacerError::PlacementFailed(format!(
-                    "Failed to bind cell {} during bipartite legalization",
-                    ctx.name_of(cell_name)
-                )));
+            let bound = bind_cluster(ctx, cells[i], bel, PlaceStrength::Placer)?;
+            if keep_if_arch_valid(ctx, &bound) {
+                ownership.record_all(ctx, &bound);
+                total_displacement += distance_sq(x, y, cell_x[i], cell_y[i]);
+            } else {
+                unmatched.push(i);
             }
-
-            let dx = bx as f64 - cell_x[solver_idx];
-            let dy = by as f64 - cell_y[solver_idx];
-            total_displacement += dx * dx + dy * dy;
-
-            place_cluster_children(ctx, cell_id, bel_id)?;
+        }
+        for i in unmatched {
+            let position = (cell_x[i], cell_y[i]);
+            total_displacement +=
+                bind_nearest(ctx, &mut ownership, &shapes[i], cells[i], position)?;
         }
     }
-
     Ok(total_displacement)
 }

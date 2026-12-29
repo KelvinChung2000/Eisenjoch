@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use himbaechel_db::chipdb::{BelId, ChipDb, WireId};
+use eisenjoch_db::chipdb::{BelId, ChipDb, WireId};
 
 use super::TechnologyError;
 

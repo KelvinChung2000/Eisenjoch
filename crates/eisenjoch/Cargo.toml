@@ -5,16 +5,18 @@ edition = "2021"
 description = "Rust reimplementation of nextpnr FPGA place-and-route"
 
 [features]
-test-utils = ["himbaechel-db/test-utils"]
 router-profile = ["dep:pprof", "dep:libc"]
 
 [dependencies]
-himbaechel-db = { workspace = true }
+fasm = { workspace = true }
+eisenjoch-db = { workspace = true }
 rustc-hash = { workspace = true }
 radsort = "0.1"
 regex = "1.13"
 zerocopy = { version = "0.8", features = ["derive", "alloc"] }
 log = { workspace = true }
+env_logger = { workspace = true }
+num-bigint = "0.4.6"
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,102 +31,24 @@ ndarray = { workspace = true }
 lapjv = { workspace = true }
 faer = { version = "0.24", default-features = false, features = ["std", "sparse", "sparse-linalg", "rand", "npy"] }
 dyn-stack = { version = "0.13", features = ["alloc"] }
-ruststa = { git = "https://github.com/KelvinChung2000/RustSTA.git", rev = "8c1a72f5773fc1dc958855bbde17dffe7c773a41" }
+ruststa = { git = "https://github.com/KelvinChung2000/RustSTA.git", rev = "7926442ff273b7b59dd2ef62d09cce67d7a808ff" }
 pprof = { version = "0.15", optional = true }
 libc = { version = "0.2", optional = true }
-rusteda-core = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed0a8e6ecd3cf4b56586a26ab845e29e6e58ca56" }
+rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0256d752f451845228bfd23d82837008c5de849b" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 faer = { version = "0.24", default-features = false, features = ["rayon"] }
 
 [dev-dependencies]
-himbaechel-db = { workspace = true, features = ["test-utils"] }
+eisenjoch-db = { workspace = true, features = ["test-utils"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"
 rstest_reuse = "0.7.2"
 
-[[test]]
-name = "context"
-path = "tests/context.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "sa_tests"
-path = "tests/sa_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "heap_tests"
-path = "tests/heap_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "router_shared_tests"
-path = "tests/router_shared_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "live_tests"
-path = "tests/live_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "flow_tests"
-path = "tests/flow_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "nroute_tests"
-path = "tests/nroute_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "packer_tests"
-path = "tests/packer_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "pcf_tests"
-path = "tests/pcf_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "plugin_tests"
-path = "tests/plugin_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "region_tests"
-path = "tests/region_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "checkpoint_tests"
-path = "tests/checkpoint_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "incremental_tests"
-path = "tests/incremental_tests.rs"
-required-features = ["test-utils"]
-
-
-[[test]]
-name = "ruststa_adapter_tests"
-path = "tests/ruststa_adapter_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "sta_session_tests"
-path = "tests/sta_session_tests.rs"
-required-features = ["test-utils"]
-
-[[test]]
-name = "electro_place_tests"
-path = "tests/electro_place_tests.rs"
-required-features = ["test-utils"]
-
 [[example]]
 name = "profile_nroute"
 required-features = ["router-profile"]
+
+[lints]
+workspace = true

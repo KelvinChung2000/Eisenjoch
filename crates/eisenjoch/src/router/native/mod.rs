@@ -1,9 +1,6 @@
 //! Routes with the router2 of a Python-enabled nextpnr-generic, over the fixed placement and
 //! the chipdb's routing graph. The generic timing model is for connectivity experiments, not
 //! timing signoff.
-//!
-//! nextpnr sees what is bound only through the graph it gets. A pip into a bound wire is left
-//! out, and a virtual pip joins a net's source to each wire the net may start from.
 
 use super::net::{
     apply_route_plan, collect_sink_wires, commit_error, net_fully_routed, net_tree,
@@ -20,6 +17,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The kind of a pip that joins a net's source to a wire the net may start from. nextpnr sees
+/// what is bound only through the graph it gets, which leaves out each pip into a bound wire.
 const VIRTUAL_PIP: &str = "virtual";
 
 pub struct NativeRouter2;

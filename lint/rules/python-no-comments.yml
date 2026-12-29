@@ -1,0 +1,9 @@
+id: python-no-comments
+language: Python
+severity: error
+message: Plain comments are not allowed.
+note: Say it with a name, a type or an assertion. Put the rationale in the commit message. Only tool directives are exempt.
+rule:
+  kind: comment
+  not:
+    regex: '^#(!| (noqa|type: ignore|ty: ignore|ruff: |fmt: |SPDX|/// |requires-python|dependencies|\]))'

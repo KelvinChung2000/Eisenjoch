@@ -8,6 +8,7 @@ use std::iter;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::net::{add_to_tree, is_taken, net_tree};
 use super::search::astar::{arc_cost, astar_search, AStarOptions, PathCost, PathCostModel};
 use crate::chipdb::{PipArc, PipId, WireId};
 use crate::common::{DelayT, PlaceStrength};
@@ -253,16 +254,11 @@ pub fn bind_arc(
     let arc = ArcEnds::resolve(ctx, net, sink)?;
     check_chain(ctx, net, &arc, pips)?;
     if !ctx.net(net).wires().contains_key(&arc.source_wire) {
-        ctx.bind_wire(arc.source_wire, net, strength);
-        ctx.design
-            .net_edit(net)
-            .add_wire(arc.source_wire, None, strength);
+        add_to_tree(ctx, net, arc.source_wire, None, strength);
     }
     for &pip in pips {
         let wire = ctx.chipdb().pip_dst_wire(pip);
-        ctx.bind_pip(pip, net, strength);
-        ctx.bind_wire(wire, net, strength);
-        ctx.design.net_edit(net).add_wire(wire, Some(pip), strength);
+        add_to_tree(ctx, net, wire, Some(pip), strength);
     }
     Ok(())
 }
@@ -368,10 +364,7 @@ impl PathCostModel for FreeWireCost<'_> {
     }
 
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        self.blocked.contains(&wire)
-            || ctx
-                .wire_binding(wire)
-                .is_some_and(|(owner, _)| owner != self.net)
+        self.blocked.contains(&wire) || is_taken(ctx, wire, self.net)
     }
 }
 
@@ -412,17 +405,9 @@ fn search_arc(
             wire,
         });
     }
-    let mut blocked: FxHashSet<WireId> = ctx
-        .net(net)
-        .wire_ids()
-        .chain(iter::once(arc.source_wire))
-        .collect();
+    let mut blocked = net_tree(ctx, net, arc.source_wire);
     let mut starts = blocked.clone();
     let mut pips = Vec::new();
-    let opts = AStarOptions {
-        retain_trace: false,
-        ..AStarOptions::default()
-    };
     let targets = waypoints
         .iter()
         .map(|&wire| ctx.chipdb().canonical_wire(wire))
@@ -432,7 +417,7 @@ fn search_arc(
             net,
             blocked: &blocked,
         };
-        let leg = astar_search(ctx, &model, &starts, target, &opts)
+        let leg = astar_search(ctx, &model, &starts, target, &AStarOptions::default())
             .path
             .ok_or_else(|| ArcEditError::NoPath {
                 net: arc.net.clone(),

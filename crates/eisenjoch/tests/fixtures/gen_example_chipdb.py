@@ -1,29 +1,42 @@
-"""Generate a small (10x10) example arch chipdb for integration testing.
+"""Generate a small example arch chipdb, 10x10 with the edge IOBs, for the tests.
 
 Adapted from upstream nextpnr himbaechel/uarch/example/example_arch_gen.py.
+`himbaechel_dbgen` comes from `$EISENJOCH_UPSTREAM`, else the third_party/nextpnr submodule.
 """
 
 import os
 import sys
-from os import path
+from dataclasses import dataclass
+from itertools import product
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-# himbaechel_dbgen: $EISENJOCH_UPSTREAM, else the third_party/nextpnr submodule.
-_REPO = path.dirname(
-    path.dirname(path.dirname(path.dirname(path.dirname(path.abspath(__file__)))))
+HERE = Path(__file__).resolve().parent
+SUBMODULE = HERE.parents[3] / "third_party/nextpnr"
+CPP_NEXTPNR = Path(os.environ.get("EISENJOCH_UPSTREAM") or SUBMODULE)
+sys.path.append(str(CPP_NEXTPNR / "himbaechel"))
+from himbaechel_dbgen.chip import (  # noqa: E402
+    BBAStruct,
+    BelData,
+    Chip,
+    ClockEdge,
+    IdString,
+    NodeWire,
+    PinType,
+    PipData,
+    TileType,
+    TimingValue,
 )
-CPP_NEXTPNR = os.environ.get("EISENJOCH_UPSTREAM") or path.join(
-    _REPO, "third_party", "nextpnr"
-)
-sys.path.append(path.join(CPP_NEXTPNR, "himbaechel"))
-from himbaechel_dbgen.bba import BBAWriter
-from himbaechel_dbgen.chip import *
+
+if TYPE_CHECKING:
+    from himbaechel_dbgen.bba import BBAWriter
 
 
 @dataclass
 class FasmFeature(BBAStruct):
     feature: IdString
 
-    def serialise(self, context: str, bba: BBAWriter):
+    def serialise(self, context: str, bba: BBAWriter) -> None:  # noqa: ARG002
         bba.u32(self.feature.index)
 
 
@@ -33,13 +46,12 @@ def create_pip(tt: TileType, src: str, dst: str, timing_class: str = "") -> PipD
     return pip
 
 
-def create_bel(tt: TileType, name: str, type: str, z: int) -> BelData:
-    bel = tt.create_bel(name, type, z=z)
+def create_bel(tt: TileType, name: str, bel_type: str, z: int) -> BelData:
+    bel = tt.create_bel(name, bel_type, z=z)
     bel.extra_data = FasmFeature(bel.name)
     return bel
 
 
-# Includes the edge IOBs.
 X = 10
 Y = 10
 LUT_INPUTS = 6
@@ -48,26 +60,25 @@ LOCAL_WIRES_PER_TILE = SLICES_PER_TILE * (LUT_INPUTS + 1) + 16
 INPUT_PIP_STRIDE = 6
 OUTPUT_PIP_STRIDE = 6
 
-dirs = [  # name, dx, dy
-    ("N", 0, -1),
-    ("NE", 1, -1),
-    ("E", 1, 0),
-    ("SE", 1, 1),
-    ("S", 0, 1),
-    ("SW", -1, 1),
-    ("W", -1, 0),
-    ("NW", -1, -1),
-]
+NEIGHBOUR_OFFSETS = {
+    "N": (0, -1),
+    "NE": (1, -1),
+    "E": (1, 0),
+    "SE": (1, 1),
+    "S": (0, 1),
+    "SW": (-1, 1),
+    "W": (-1, 0),
+    "NW": (-1, -1),
+}
 
 
-def create_switch_matrix(tt: TileType, inputs: list[str], outputs: list[str]):
+def create_switch_matrix(tt: TileType, inputs: list[str], outputs: list[str]) -> None:
     tt.create_wire("GND", "GND", const_value="GND")
     tt.create_wire("VCC", "VCC", const_value="VCC")
     for i in range(LOCAL_WIRES_PER_TILE):
         tt.create_wire(f"SWITCH{i}", "SWITCH")
-    for i in range(LOCAL_WIRES_PER_TILE):
-        for d, dx, dy in dirs:
-            tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
+    for i, d in product(range(LOCAL_WIRES_PER_TILE), NEIGHBOUR_OFFSETS):
+        tt.create_wire(f"{d}{i}", f"NEIGH_{d}")
     for i, w in enumerate(inputs):
         for j in range((i % INPUT_PIP_STRIDE), LOCAL_WIRES_PER_TILE, INPUT_PIP_STRIDE):
             create_pip(tt, f"SWITCH{j}", w, timing_class="SWINPUT")
@@ -80,22 +91,20 @@ def create_switch_matrix(tt: TileType, inputs: list[str], outputs: list[str]):
         create_pip(tt, "GND", f"SWITCH{i}")
         create_pip(tt, "VCC", f"SWITCH{i}")
     for i in range(LOCAL_WIRES_PER_TILE):
-        for j, (d, dx, dy) in enumerate(dirs):
+        for j, d in enumerate(NEIGHBOUR_OFFSETS):
             create_pip(
                 tt,
                 f"{d}{(i + j) % LOCAL_WIRES_PER_TILE}",
                 f"SWITCH{i}",
                 timing_class="SWNEIGH",
             )
-    if not tt.has_wire("CLK"):
-        tt.create_wire("CLK", "TILE_CLK")
     tt.create_wire("CLK_PREV", "CLK_ROUTE")
     create_pip(tt, "CLK_PREV", "CLK")
 
     tt.create_group("SWITCHBOX", "SWITCHBOX")
 
 
-def create_logic_tiletype(chip: Chip):
+def create_logic_tiletype(chip: Chip) -> None:
     tt = chip.create_tile_type("LOGIC")
     inputs = []
     outputs = []
@@ -120,13 +129,13 @@ def create_logic_tiletype(chip: Chip):
         tt.add_bel_pin(ff, "CLK", "CLK", PinType.INPUT)
         tt.add_bel_pin(ff, "Q", f"L{i}_Q", PinType.OUTPUT)
     create_switch_matrix(tt, inputs, outputs)
-    return tt
 
 
 N_io = 2
 
 
-def create_io_tiletype(chip: Chip):
+def create_io_tiletype(chip: Chip) -> None:
+    """Every IO tile has `GCLK_OUT`, but only the top-left one drives the clock with it."""
     tt = chip.create_tile_type("IO")
     inputs = []
     outputs = []
@@ -144,14 +153,12 @@ def create_io_tiletype(chip: Chip):
         tt.add_bel_pin(io, "T", f"IO{i}_T", PinType.INPUT)
         tt.add_bel_pin(io, "O", f"IO{i}_O", PinType.OUTPUT)
         tt.add_bel_pin(io, "PAD", f"IO{i}_PAD", PinType.INOUT)
-    # Only the top-left IO tile uses it.
     tt.create_wire("GCLK_OUT", "GCLK")
     create_pip(tt, "IO0_O", "GCLK_OUT")
     create_switch_matrix(tt, inputs, outputs)
-    return tt
 
 
-def create_bram_tiletype(chip: Chip):
+def create_bram_tiletype(chip: Chip) -> None:
     addr_bits = 9
     data_bits = 16
 
@@ -177,10 +184,9 @@ def create_bram_tiletype(chip: Chip):
         tt.add_bel_pin(ram, f"DI[{i}]", f"RAM_DI{i}", PinType.INPUT)
         tt.add_bel_pin(ram, f"DO[{i}]", f"RAM_DO{i}", PinType.OUTPUT)
     create_switch_matrix(tt, inputs, outputs)
-    return tt
 
 
-def create_corner_tiletype(ch):
+def create_corner_tiletype(ch: Chip) -> None:
     tt = ch.create_tile_type("NULL")
     tt.create_wire("CLK", "TILE_CLK")
     tt.create_wire("CLK_PREV", "CLK_ROUTE")
@@ -194,44 +200,46 @@ def create_corner_tiletype(ch):
     vcc = create_bel(tt, "VCC_DRV", "VCC_DRV", z=1)
     tt.add_bel_pin(vcc, "VCC", "VCC", PinType.OUTPUT)
 
-    return tt
+
+def tile_type_at(x: int, y: int) -> str:
+    on_edge = (x in (0, X - 1), y in (0, Y - 1))
+    if all(on_edge):
+        return "NULL"
+    if any(on_edge):
+        return "IO"
+    return "BRAM" if y % 15 == 7 else "LOGIC"
 
 
-def is_corner(x, y):
-    return ((x == 0) or (x == (X - 1))) and ((y == 0) or (y == (Y - 1)))
+def switch_nodes(x: int, y: int) -> list[list[NodeWire]]:
+    nodes = [[NodeWire(x, y, f"SWITCH{i}")] for i in range(LOCAL_WIRES_PER_TILE)]
+    for d, (dx, dy) in NEIGHBOUR_OFFSETS.items():
+        x1, y1 = x - dx, y - dy
+        if x1 not in range(X) or y1 not in range(Y) or tile_type_at(x1, y1) == "NULL":
+            continue
+        for i, node in enumerate(nodes):
+            node.append(NodeWire(x1, y1, f"{d}{i}"))
+    return nodes
 
 
-def create_nodes(ch):
+def clock_node(x: int, y: int) -> list[NodeWire]:
+    """Join the clock of a tile to the tile before it, along row 0 and then down."""
+    if y != 0:
+        return [NodeWire(x, y - 1, "CLK"), NodeWire(x, y, "CLK_PREV")]
+    source = NodeWire(1, 0, "GCLK_OUT") if x == 0 else NodeWire(x - 1, y, "CLK")
+    return [source, NodeWire(x, y, "CLK_PREV"), NodeWire(x, y + 1, "CLK_PREV")]
+
+
+def create_nodes(ch: Chip) -> None:
     for y in range(Y):
         for x in range(X):
-            if not is_corner(x, y):
-                local_nodes = [
-                    [NodeWire(x, y, f"SWITCH{i}")] for i in range(LOCAL_WIRES_PER_TILE)
-                ]
-                for d, dx, dy in dirs:
-                    x1 = x - dx
-                    y1 = y - dy
-                    if x1 < 0 or x1 >= X or y1 < 0 or y1 >= Y or is_corner(x1, y1):
-                        continue
-                    for i in range(LOCAL_WIRES_PER_TILE):
-                        local_nodes[i].append(NodeWire(x1, y1, f"{d}{i}"))
-                for n in local_nodes:
-                    ch.add_node(n)
+            if tile_type_at(x, y) != "NULL":
+                for node in switch_nodes(x, y):
+                    ch.add_node(node)
             if y != 1:
-                if y == 0:
-                    if x == 0:
-                        clk_node = [NodeWire(1, 0, "GCLK_OUT")]
-                    else:
-                        clk_node = [NodeWire(x - 1, y, "CLK")]
-                else:
-                    clk_node = [NodeWire(x, y - 1, "CLK")]
-                clk_node.append(NodeWire(x, y, "CLK_PREV"))
-                if y == 0:
-                    clk_node.append(NodeWire(x, y + 1, "CLK_PREV"))
-                ch.add_node(clk_node)
+                ch.add_node(clock_node(x, y))
 
 
-def set_timings(ch):
+def set_timings(ch: Chip) -> None:
     speed = "DEFAULT"
     tmg = ch.set_speed_grades([speed])
     tmg.set_pip_class(
@@ -275,30 +283,24 @@ def set_timings(ch):
     )
 
 
-def main():
+def main() -> None:
+    """Write the chipdb to `argv[1]`.
+
+    The Rust loader reads every constid from the chipdb, unlike C++ nextpnr with its
+    compiled-in IDs, so the known id count is zero.
+    """
     ch = Chip("example", "EX1", X, Y)
-    ch.strs.read_constids(path.join(path.dirname(__file__), "constids.inc"))
-    ch.read_gfxids(path.join(path.dirname(__file__), "gfxids.inc"))
+    ch.strs.read_constids(HERE / "constids.inc")
+    ch.read_gfxids(HERE / "gfxids.inc")
     create_logic_tiletype(ch)
     create_io_tiletype(ch)
     create_bram_tiletype(ch)
     create_corner_tiletype(ch)
     for x in range(X):
         for y in range(Y):
-            if x == 0 or x == X - 1:
-                if y == 0 or y == Y - 1:
-                    ch.set_tile_type(x, y, "NULL")
-                else:
-                    ch.set_tile_type(x, y, "IO")
-            elif y == 0 or y == Y - 1:
-                ch.set_tile_type(x, y, "IO")
-            elif (y % 15) == 7:
-                ch.set_tile_type(x, y, "BRAM")
-            else:
-                ch.set_tile_type(x, y, "LOGIC")
+            ch.set_tile_type(x, y, tile_type_at(x, y))
     create_nodes(ch)
     set_timings(ch)
-    # The Rust loader reads every constid from the chipdb, unlike C++ nextpnr's compiled-in IDs.
     ch.strs.known_id_count = 0
     ch.write_bba(sys.argv[1])
 

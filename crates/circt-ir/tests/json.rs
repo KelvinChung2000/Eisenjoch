@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use circt_ir::{Error, NoSingleTop, MAPPING_PIPELINE};
 use common::context_in;
-use himbaechel_db::common::IdStringPool;
-use himbaechel_db::frontend::parse_json;
-use himbaechel_db::netlist::{CellInfo, Design, PortType, Property};
+use eisenjoch_db::common::IdStringPool;
+use eisenjoch_db::frontend::parse_json;
+use eisenjoch_db::netlist::{CellInfo, Design, PortType, Property};
 use rstest::rstest;
 
 const DESIGN: &str = r#"

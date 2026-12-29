@@ -1,8 +1,7 @@
 # Synthesise a design to the example uarch's cell library (LUT4 + DFF).
 #
-# Mirrors nextpnr's own synth_generic.tcl so the netlist is exactly what the
-# example uarch expects. IO buffers are not instantiated here -- the uarch's
-# pack step derives them from top-level ports.
+# Follows nextpnr's own synth_generic.tcl. The example uarch trims nextpnr's IOBs and
+# expects an INBUF or OUTBUF on every top-level port, which iopadmap inserts.
 #
 # Usage: yosys -c synth.tcl -- <src.v> <top> <W> <out.json>
 
@@ -31,8 +30,6 @@ yosys dfflegalize -cell {$_DFF_P_} 0
 yosys abc -lut $LUT_K -dress
 yosys clean
 yosys techmap -D LUT_K=$LUT_K -map $here/cells_map.v
-# The example uarch trims nextpnr's own IOBs and assumes synthesis already
-# inserted buffers, so every top-level port needs an explicit INBUF/OUTBUF.
 yosys iopadmap -bits -inpad INBUF O:PAD -outpad OUTBUF I:PAD \
     -ignore INBUF PAD -ignore OUTBUF PAD
 yosys clean

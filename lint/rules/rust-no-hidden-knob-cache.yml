@@ -1,0 +1,11 @@
+id: rust-no-hidden-knob-cache
+language: Rust
+severity: error
+message: A knob is cached in a static, so no caller sees that the function depends on it and no test can change it.
+note: Read the knob once into a config struct with `eisenjoch::env` and pass that struct down.
+rule:
+  any:
+    - pattern: $CELL.get_or_init($READ)
+    - pattern: LazyLock::new($READ)
+constraints:
+  READ: {regex: '\benv::(var|flag|switch|choice|parse_var)\b'}

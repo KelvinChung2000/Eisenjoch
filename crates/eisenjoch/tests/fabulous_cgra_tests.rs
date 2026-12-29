@@ -2,7 +2,7 @@ mod common;
 
 use std::num::NonZeroU32;
 
-use eisenjoch::chipdb::{BelId, ChipDb};
+use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{Context, ContextLayoutError};
 use eisenjoch::netlist::{CellId, NetId, PortType};
@@ -10,9 +10,7 @@ use eisenjoch::packer::{pack_default, pack_default_with, PackOptions, PackerErro
 use rstest::rstest;
 
 fn cgra_context() -> Context {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous_cgra.bin");
-    Context::new(ChipDb::load(&path).expect("FABulous CGRA chipdb loads"))
+    common::fixture_context("fabulous_cgra.bin")
 }
 
 /// `(cell name, cell type, port)`.

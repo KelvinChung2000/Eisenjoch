@@ -3,8 +3,8 @@
 use pyo3::prelude::*;
 
 use ::eisenjoch::common::{ClockEdge, DelayT};
-use ::eisenjoch::output::fasm;
-use ::eisenjoch::sta::{BackAnnotation, DelayBounds};
+use ::eisenjoch::sta::{BackAnnotation, InterconnectDelay, IopathDelay, TimingCheck};
+use fasm::SetFeature;
 
 /// Setup and hold summary over all clock domain pairs; `str()` gives the per-pair report.
 #[pyclass(name = "TimingReport")]
@@ -54,7 +54,8 @@ pub struct PyTimingReport {
 #[pymethods]
 impl PyTimingReport {
     fn __repr__(&self) -> String {
-        let optional = |value: Option<f64>| value.map_or("None".to_owned(), |v| format!("{v:.3}"));
+        let optional =
+            |value: Option<f64>| value.map_or_else(|| "None".to_owned(), |v| format!("{v:.3}"));
         format!(
             "TimingReport(fmax_mhz={}, wns_ns={}, tns_ns={:.3}, failing={}/{}, hold_wns_ns={}, hold_failing={}/{})",
             optional(self.fmax_mhz),
@@ -75,7 +76,7 @@ impl PyTimingReport {
 
 /// One INTERCONNECT delay from a driver pin to a load pin.
 #[pyclass(name = "InterconnectDelay", get_all, frozen)]
-pub struct PyInterconnectDelay {
+pub(crate) struct PyInterconnectDelay {
     pub source_instance: String,
     pub source_port: String,
     pub load_instance: String,
@@ -86,7 +87,7 @@ pub struct PyInterconnectDelay {
 
 /// One IOPATH delay; launch_edge is "posedge" or "negedge" for a clock-to-output arc.
 #[pyclass(name = "IopathDelay", get_all, frozen)]
-pub struct PyIopathDelay {
+pub(crate) struct PyIopathDelay {
     pub from_port: String,
     pub to_port: String,
     pub launch_edge: Option<&'static str>,
@@ -96,7 +97,7 @@ pub struct PyIopathDelay {
 
 /// Setup and hold limits of a data pin against a clock edge ("posedge" or "negedge").
 #[pyclass(name = "TimingCheck", get_all, frozen)]
-pub struct PyTimingCheck {
+pub(crate) struct PyTimingCheck {
     pub data_port: String,
     pub clock_port: String,
     pub clock_edge: &'static str,
@@ -106,7 +107,7 @@ pub struct PyTimingCheck {
 
 /// The IOPATH delays and timing checks of one cell instance.
 #[pyclass(name = "CellDelays", get_all, frozen)]
-pub struct PyCellDelays {
+pub(crate) struct PyCellDelays {
     pub instance: String,
     pub cell_type: String,
     pub iopaths: Vec<Py<PyIopathDelay>>,
@@ -115,7 +116,7 @@ pub struct PyCellDelays {
 
 /// Routed delays of the top module `design`, cells and interconnect sorted by name.
 #[pyclass(name = "BackAnnotation", get_all, frozen)]
-pub struct PyBackAnnotation {
+pub(crate) struct PyBackAnnotation {
     pub design: String,
     pub cells: Vec<Py<PyCellDelays>>,
     pub interconnects: Vec<Py<PyInterconnectDelay>>,
@@ -123,30 +124,40 @@ pub struct PyBackAnnotation {
 
 /// One FASM feature of `tile`; `bits` is None for a set feature, else its value LSB first.
 #[pyclass(name = "FasmFeature", get_all, frozen)]
-pub struct PyFasmFeature {
+pub(crate) struct PyFasmFeature {
     pub tile: String,
     pub feature: String,
     pub bits: Option<Vec<bool>>,
 }
 
-impl From<fasm::FasmFeature> for PyFasmFeature {
-    fn from(feature: fasm::FasmFeature) -> Self {
-        PyFasmFeature {
-            tile: feature.tile,
-            feature: feature.feature,
-            bits: match feature.setting {
-                fasm::FeatureSetting::Enabled => None,
-                fasm::FeatureSetting::Bits { lsb_first } => Some(lsb_first),
-            },
+impl From<SetFeature> for PyFasmFeature {
+    fn from(set: SetFeature) -> Self {
+        let (tile, feature) = (set.feature())
+            .split_once('.')
+            .expect("the name of a feature starts with its tile");
+        Self {
+            tile: tile.to_owned(),
+            feature: feature.to_owned(),
+            bits: (set.value()).map(|value| (0..set.width()).map(|n| value.bits.bit(n)).collect()),
         }
     }
 }
 
-fn record<T>(py: Python<'_>, value: T) -> Py<T>
+fn record<T>(py: Python<'_>, value: impl Into<T>) -> Py<T>
 where
-    T: pyo3::PyClass + Into<pyo3::PyClassInitializer<T>>,
+    T: pyo3::PyClass + Into<PyClassInitializer<T>>,
 {
-    Py::new(py, value).expect("allocating a frozen record cannot fail")
+    Py::new(py, value.into()).expect("allocating a frozen record cannot fail")
+}
+
+fn records<S, T>(py: Python<'_>, sources: Vec<S>) -> Vec<Py<T>>
+where
+    T: pyo3::PyClass + Into<PyClassInitializer<T>> + From<S>,
+{
+    sources
+        .into_iter()
+        .map(|source| record(py, source))
+        .collect()
 }
 
 fn sdf_edge(edge: ClockEdge) -> &'static str {
@@ -156,78 +167,56 @@ fn sdf_edge(edge: ClockEdge) -> &'static str {
     }
 }
 
-impl From<BackAnnotation> for PyBackAnnotation {
-    fn from(annotation: BackAnnotation) -> Self {
-        Python::attach(|py| {
-            let bounds = |delay: DelayBounds| (delay.early_ps, delay.late_ps);
-            PyBackAnnotation {
-                design: annotation.design,
-                cells: annotation
-                    .cells
-                    .into_iter()
-                    .map(|cell| {
-                        record(
-                            py,
-                            PyCellDelays {
-                                instance: cell.instance,
-                                cell_type: cell.cell_type,
-                                iopaths: cell
-                                    .iopaths
-                                    .into_iter()
-                                    .map(|arc| {
-                                        let (early_ps, late_ps) = bounds(arc.delay);
-                                        record(
-                                            py,
-                                            PyIopathDelay {
-                                                from_port: arc.from,
-                                                to_port: arc.to,
-                                                launch_edge: arc.launch_edge.map(sdf_edge),
-                                                early_ps,
-                                                late_ps,
-                                            },
-                                        )
-                                    })
-                                    .collect(),
-                                checks: cell
-                                    .checks
-                                    .into_iter()
-                                    .map(|check| {
-                                        record(
-                                            py,
-                                            PyTimingCheck {
-                                                data_port: check.data,
-                                                clock_port: check.clock,
-                                                clock_edge: sdf_edge(check.edge),
-                                                setup_ps: check.setup_ps,
-                                                hold_ps: check.hold_ps,
-                                            },
-                                        )
-                                    })
-                                    .collect(),
-                            },
-                        )
-                    })
-                    .collect(),
-                interconnects: annotation
-                    .interconnects
-                    .into_iter()
-                    .map(|net| {
-                        let (early_ps, late_ps) = bounds(net.delay);
-                        record(
-                            py,
-                            PyInterconnectDelay {
-                                source_instance: net.source.instance,
-                                source_port: net.source.port,
-                                load_instance: net.load.instance,
-                                load_port: net.load.port,
-                                early_ps,
-                                late_ps,
-                            },
-                        )
-                    })
-                    .collect(),
-            }
-        })
+impl From<IopathDelay> for PyIopathDelay {
+    fn from(arc: IopathDelay) -> Self {
+        Self {
+            from_port: arc.from,
+            to_port: arc.to,
+            launch_edge: arc.launch_edge.map(sdf_edge),
+            early_ps: arc.delay.early_ps,
+            late_ps: arc.delay.late_ps,
+        }
+    }
+}
+
+impl From<TimingCheck> for PyTimingCheck {
+    fn from(check: TimingCheck) -> Self {
+        Self {
+            data_port: check.data,
+            clock_port: check.clock,
+            clock_edge: sdf_edge(check.edge),
+            setup_ps: check.setup_ps,
+            hold_ps: check.hold_ps,
+        }
+    }
+}
+
+impl From<InterconnectDelay> for PyInterconnectDelay {
+    fn from(net: InterconnectDelay) -> Self {
+        Self {
+            source_instance: net.source.instance,
+            source_port: net.source.port,
+            load_instance: net.load.instance,
+            load_port: net.load.port,
+            early_ps: net.delay.early_ps,
+            late_ps: net.delay.late_ps,
+        }
+    }
+}
+
+impl PyBackAnnotation {
+    pub(crate) fn new(py: Python<'_>, annotation: BackAnnotation) -> Self {
+        let cells = annotation.cells.into_iter().map(|cell| PyCellDelays {
+            instance: cell.instance,
+            cell_type: cell.cell_type,
+            iopaths: records(py, cell.iopaths),
+            checks: records(py, cell.checks),
+        });
+        Self {
+            design: annotation.design,
+            cells: cells.map(|cell| record(py, cell)).collect(),
+            interconnects: records(py, annotation.interconnects),
+        }
     }
 }
 

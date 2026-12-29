@@ -1,7 +1,8 @@
 //! Rank sites on the nearest candidate tile by local connectivity and competition for routing
 //! nodes one programmable switch away from each connected BEL pin.
 
-use super::common::DriverNodeRegistry;
+use super::common::{bound_cells, PinOwnership};
+use super::sorted::Candidate;
 use crate::chipdb::{BelId, PipArc, WireId};
 use crate::context::Context;
 use crate::netlist::{CellId, CellPin, NetId};
@@ -11,7 +12,7 @@ use rustc_hash::FxHashMap;
 /// switches the global route matters more than this local lookahead.
 fn local_hops(
     ctx: &Context,
-    registry: &DriverNodeRegistry,
+    ownership: &PinOwnership,
     net: NetId,
     from: WireId,
     to: WireId,
@@ -23,7 +24,10 @@ fn local_hops(
     let downhill: Vec<WireId> = graph
         .downhill_of(from)
         .map(|arc| graph.wire(arc.node))
-        .filter(|&wire| registry.lookup(ctx, wire).is_none_or(|owner| owner == net))
+        .filter(|&wire| {
+            let node = ctx.chipdb().canonical_wire(wire);
+            ownership.owner(node).is_none_or(|owner| owner == net)
+        })
         .collect();
     if downhill.contains(&to) {
         return 1;
@@ -37,9 +41,9 @@ fn local_hops(
 
 fn rank_pin_access(
     ctx: &Context,
-    registry: &DriverNodeRegistry,
+    ownership: &PinOwnership,
     cell: CellId,
-    options: &mut [(BelId, u32)],
+    options: &mut [Candidate],
     demand: &AccessDemand,
 ) {
     if options.len() < 2 {
@@ -58,11 +62,10 @@ fn rank_pin_access(
             if !other.is_valid() {
                 return;
             }
-            if let Some(bel) = ctx.design.cell(other.cell).bel {
-                if bel.tile() == tile {
-                    if let Some(w) = ctx.bel(bel).pin_wire(other.port) {
-                        neighbors.push((port, net_id, outgoing, w.id()));
-                    }
+            let same_tile_bel = ctx.design.cell(other.cell).bel;
+            if let Some(bel) = same_tile_bel.filter(|bel| bel.tile() == tile) {
+                if let Some(w) = ctx.bel(bel).pin_wire(other.port) {
+                    neighbors.push((port, net_id, outgoing, w.id()));
                 }
             }
         };
@@ -86,7 +89,7 @@ fn rank_pin_access(
                 } else {
                     (other, pin.id())
                 };
-                u64::from(local_hops(ctx, registry, net, from, to))
+                u64::from(local_hops(ctx, ownership, net, from, to))
             })
             .sum::<u64>();
         (hops, demand.cost(ctx, cell, bel).to_bits())
@@ -103,12 +106,10 @@ pub(super) struct AccessDemand {
 }
 
 impl AccessDemand {
-    pub(super) fn seed_from_bound(ctx: &Context) -> Self {
+    pub(super) fn of_bound_cells(ctx: &Context) -> Self {
         let mut demand = Self::default();
-        for (cell, data) in ctx.design.iter_alive_cells() {
-            if let Some(bel) = data.bel {
-                demand.record(ctx, cell, bel);
-            }
+        for (cell, bel) in bound_cells(ctx) {
+            demand.record(ctx, cell, bel);
         }
         demand
     }
@@ -142,7 +143,13 @@ impl AccessDemand {
         }
     }
 
-    pub(super) fn record(&mut self, ctx: &Context, cell: CellId, bel: BelId) {
+    pub(super) fn record_all(&mut self, ctx: &Context, bound: &[(CellId, BelId)]) {
+        for &(cell, bel) in bound {
+            self.record(ctx, cell, bel);
+        }
+    }
+
+    fn record(&mut self, ctx: &Context, cell: CellId, bel: BelId) {
         Self::visit(ctx, cell, bel, |wire, net, share| {
             let own = self.by_net.entry((wire, net)).or_default();
             if share > *own {
@@ -162,23 +169,23 @@ impl AccessDemand {
         cost
     }
 
+    /// Takes the candidates on the first candidate's tile and ranks them. Leaves the
+    /// other tiles alone, because first-switch pressure cannot price the traffic
+    /// between tiles that a move to another tile creates.
     pub(super) fn rank_nearest_tile(
         &self,
         ctx: &Context,
-        registry: &DriverNodeRegistry,
+        ownership: &PinOwnership,
         cell: CellId,
-        candidates: &mut std::iter::Peekable<impl Iterator<Item = (BelId, u32)>>,
-    ) -> Vec<(BelId, u32)> {
-        let mut nearby = Vec::new();
-        if let Some(&(first, _)) = candidates.peek() {
-            // Stay on the transport solution's tile: first-switch pressure cannot
-            // price the inter-tile traffic a move to another tile creates.
-            while let Some(slot) = candidates.next_if(|(bel, _)| bel.tile() == first.tile()) {
-                nearby.push(slot);
-            }
-            rank_pin_access(ctx, registry, cell, &mut nearby, self);
-        }
-
+        candidates: &mut std::iter::Peekable<impl Iterator<Item = Candidate>>,
+    ) -> Vec<Candidate> {
+        let Some(&(first, _)) = candidates.peek() else {
+            return Vec::new();
+        };
+        let same_tile = |(bel, _): &Candidate| bel.tile() == first.tile();
+        let mut nearby: Vec<Candidate> =
+            std::iter::from_fn(|| candidates.next_if(same_tile)).collect();
+        rank_pin_access(ctx, ownership, cell, &mut nearby, self);
         nearby
     }
 }

@@ -1,0 +1,9 @@
+id: rust-no-ignored-write
+language: Rust
+severity: error
+message: The result of this write is thrown away, so a full disk or a bad path goes unseen.
+note: Return the error with `?`, or call `.expect("...")` with the condition and the way out.
+rule:
+  any:
+    - pattern: let _ = writeln!($$$ARGS);
+    - pattern: let _ = write!($$$ARGS);

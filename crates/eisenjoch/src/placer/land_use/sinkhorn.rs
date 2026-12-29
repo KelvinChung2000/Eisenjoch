@@ -5,6 +5,7 @@ use rayon::prelude::*;
 use crate::placer::PlacerError;
 
 use super::config::SinkhornCfg;
+use super::failed;
 use super::zones::{Demand, MAX_RESOURCES};
 
 /// The sparse pattern of the soft assignment, indexed by row (CSR) and by occupied zone.
@@ -24,8 +25,8 @@ pub(super) struct Support {
 
 impl Support {
     /// Fails when a row has no zone.
-    pub fn new(
-        rows: Vec<Vec<u32>>,
+    pub(super) fn new(
+        rows: &[Vec<u32>],
         demand: Vec<Demand>,
         zones: usize,
     ) -> Result<Self, PlacerError> {
@@ -37,7 +38,7 @@ impl Support {
         let mut col_count = vec![0usize; zones];
         for (i, r) in rows.iter().enumerate() {
             if r.is_empty() {
-                return Err(PlacerError::PlacementFailed(format!(
+                return Err(failed(format!(
                     "land_use row {i} has no zone with capacity for its demand"
                 )));
             }
@@ -54,9 +55,11 @@ impl Support {
         let mut col_ptr = Vec::with_capacity(col_zone.len() + 1);
         col_ptr.push(0);
         let mut fill = vec![0usize; zones];
+        let mut end = 0;
         for &z in &col_zone {
-            fill[z as usize] = *col_ptr.last().unwrap();
-            col_ptr.push(fill[z as usize] + col_count[z as usize]);
+            fill[z as usize] = end;
+            end += col_count[z as usize];
+            col_ptr.push(end);
         }
         let mut col_entry = vec![0usize; zone.len()];
         for (e, &z) in zone.iter().enumerate() {
@@ -78,15 +81,15 @@ impl Support {
         })
     }
 
-    pub fn rows(&self) -> usize {
+    pub(super) fn rows(&self) -> usize {
         self.demand.len()
     }
 
-    pub fn entries(&self) -> usize {
+    pub(super) fn entries(&self) -> usize {
         self.zone.len()
     }
 
-    pub fn row(&self, i: usize) -> Range<usize> {
+    pub(super) fn row(&self, i: usize) -> Range<usize> {
         self.row_ptr[i]..self.row_ptr[i + 1]
     }
 
@@ -117,7 +120,7 @@ pub(super) struct Duals {
 }
 
 impl Duals {
-    pub fn zero(rows: usize, zones: usize, k: usize) -> Self {
+    pub(super) fn zero(rows: usize, zones: usize, k: usize) -> Self {
         Self {
             u: vec![0.0; rows],
             v: vec![0.0; zones * k],
@@ -287,7 +290,7 @@ mod tests {
                 cap[z * k + r] = (slack * users / zones as f64).ceil();
             }
         }
-        let support = Support::new(support_rows, demand, zones).unwrap();
+        let support = Support::new(&support_rows, demand, zones).unwrap();
         let logits: Vec<f64> = (0..support.entries())
             .map(|_| -beta * lcg(&mut seed))
             .collect();

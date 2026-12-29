@@ -1,17 +1,8 @@
-//! Router trait and implementations.
-//!
-//! - [`search`] is the A* kernel, lookahead and canned query that every router
-//!   (and the placer's routability check) searches with.
-//! - [`net`], [`negotiation`] and [`validate`] are the per-net operations,
-//!   PathFinder congestion state and post-route checks the routers share.
-//! - [`Router`] is what a router implements and [`scope`] is what one request may change.
-//! - [`tie_off`] binds a constant net onto a wire no sink needs and configures unused BELs.
-//! - [`nroute`] and [`raster`] are the routers, and [`route`] is the entry every
-//!   design-level caller routes through; [`edit`] makes
-//!   arc-level edits on a routed context, [`timing_refine`] reroutes the example
-//!   fabric for delay, and [`native`] hands routing to nextpnr-generic.
+//! The routers and what they share. [`Router`] is what a router implements, [`RouteScope`] is
+//! what one request may change and [`route`] is the entry of every design-level caller.
 
 pub mod edit;
+pub mod gaps;
 pub mod lut_permutation;
 pub mod native;
 pub mod negotiation;
@@ -61,8 +52,8 @@ pub enum Congested {
 impl std::fmt::Display for Congested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Congested::OverusedNodes(n) => write!(f, "{n} routing nodes still overused"),
-            Congested::Tiles(n) => write!(f, "{n} tiles still congested"),
+            Self::OverusedNodes(n) => write!(f, "{n} routing nodes still overused"),
+            Self::Tiles(n) => write!(f, "{n} tiles still congested"),
         }
     }
 }
@@ -195,7 +186,7 @@ pub fn route<R: Router>(
         router.route_scope(ctx, cfg, scope)?;
         if ctx.chipdb().uarch() == XILINX_UARCH {
             let fixup = fixup_lut_permutations(ctx)?;
-            log::info!(
+            log::debug!(
                 "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",
                 fixup.luts,
                 fixup.replaced_pips

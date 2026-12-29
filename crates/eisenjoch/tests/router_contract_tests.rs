@@ -23,8 +23,6 @@ use rstest_reuse::{apply, template};
 enum Method {
     NRoute,
     Raster,
-    RasterInloopRipup,
-    RasterOveruse,
     Corridor,
     NativeRouter2,
 }
@@ -35,22 +33,6 @@ impl Method {
         match self {
             Self::NRoute => NRoute.route_nets(ctx, &NRouteCfg::default(), nets),
             Self::Raster => RasterRouter.route_nets(ctx, &raster, nets),
-            Self::RasterInloopRipup => RasterRouter.route_nets(
-                ctx,
-                &RasterRouterCfg {
-                    inloop_ripup: true,
-                    ..raster
-                },
-                nets,
-            ),
-            Self::RasterOveruse => RasterRouter.route_nets(
-                ctx,
-                &RasterRouterCfg {
-                    overuse: true,
-                    ..raster
-                },
-                nets,
-            ),
             Self::Corridor => RasterRouter.route_nets(
                 ctx,
                 &RasterRouterCfg {
@@ -75,8 +57,6 @@ impl Method {
 #[rstest]
 #[case::nroute(Method::NRoute)]
 #[case::raster(Method::Raster)]
-#[case::raster_inloop_ripup(Method::RasterInloopRipup)]
-#[case::raster_overuse(Method::RasterOveruse)]
 #[case::corridor(Method::Corridor)]
 #[ignore = "needs EISENJOCH_NATIVE_ROUTER2, a nextpnr-generic with Python"]
 #[case::native_router2(Method::NativeRouter2)]
@@ -91,7 +71,7 @@ fn placed_blinky() -> Context {
     )
     .expect("the demo netlist exists");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("the demo netlist parses");
-    eisenjoch::packer::pack(&mut ctx, None).expect("the demo packs");
+    eisenjoch::packer::pack_default(&mut ctx).expect("the demo packs");
     let clock_pad = ctx
         .design
         .cell_by_name(ctx.id("$io$clk"))
@@ -261,21 +241,21 @@ fn a_failed_route_leaves_every_route_as_it_was(#[case] method: Method) {
     let mut ctx = placed_blinky();
     let routed = routed_trees();
     let nets: Vec<NetId> = routed.keys().copied().collect();
-    let (&stuck, _) = routed
+    let (stuck, first_arc, blocked) = routed
         .iter()
-        .find(|(&net, _)| {
-            collect_sink_wires(&ctx, net).is_ok_and(|sinks| sinks.len() >= 2)
-                && !ctx.name_of(ctx.net(net).name_id()).starts_with("$PACKER")
+        .filter(|(&net, _)| !ctx.net(net).name().starts_with("$PACKER"))
+        .find_map(|(&net, tree)| {
+            let sinks = collect_sink_wires(&ctx, net).expect("every sink has a wire");
+            let first_arc = arc(&ctx, tree, *sinks.first()?);
+            let blocked = sinks.into_iter().find(|&sink| {
+                let wire = ctx.chipdb().canonical_wire(sink);
+                !first_arc.contains_key(&(wire.tile(), wire.index()))
+            })?;
+            Some((net, first_arc, blocked))
         })
-        .expect("the demo has a multi-sink signal net");
-    let sinks = collect_sink_wires(&ctx, stuck).expect("every sink has a wire");
-    let first_arc = arc(&ctx, &routed[&stuck], sinks[0]);
+        .expect("the demo has a signal net whose first arc misses a sink");
     hold(&mut ctx, stuck, &first_arc);
     let blocker = common::add_net(&mut ctx, "blocker");
-    let blocked = *sinks
-        .iter()
-        .find(|&&sink| ctx.wire_binding(sink).is_none())
-        .expect("one sink is still unrouted");
     ctx.bind_wire(blocked, blocker, PlaceStrength::User);
     let before = trees(&ctx);
     let bound = ctx.bound_wire_count();

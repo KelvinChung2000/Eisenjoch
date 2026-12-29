@@ -68,19 +68,15 @@ pub fn utilization_report(ctx: &Context) -> UtilizationReport {
     let mut placed_cells = 0;
     for cell in ctx.cells() {
         total_cells += 1;
+        placed_cells += usize::from(ctx.design.cell(cell.id()).is_placed());
         *used.entry(cell.cell_type()).or_insert(0) += 1;
-        if ctx.design.cell(cell.id()).is_placed() {
-            placed_cells += 1;
-        }
     }
-
-    let total_nets = ctx.design.num_nets();
 
     let all_types: BTreeSet<&str> = available.keys().chain(used.keys()).copied().collect();
     let rows = all_types
         .into_iter()
         .map(|t| ResourceRow {
-            resource: t.to_string(),
+            resource: t.to_owned(),
             used: used.get(t).copied().unwrap_or(0),
             available: available.get(t).copied().unwrap_or(0),
         })
@@ -89,7 +85,7 @@ pub fn utilization_report(ctx: &Context) -> UtilizationReport {
     UtilizationReport {
         rows,
         total_cells,
-        total_nets,
+        total_nets: ctx.design.num_nets(),
         placed_cells,
     }
 }

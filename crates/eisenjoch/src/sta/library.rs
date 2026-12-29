@@ -10,8 +10,7 @@ use super::interconnect::DelayBounds;
 use super::role::{CellRole, CellTiming, Roles};
 use super::{StaBuildError, PS_IN_NS};
 use crate::chipdb::{ChipDb, SpeedGradePod};
-use crate::common::IdString;
-use crate::common::{ClockEdge, DelayT};
+use crate::common::{ClockEdge, DelayT, IdString};
 use crate::context::Context;
 use crate::netlist::{CellInfo, CellPin, NetId, PortType};
 
@@ -51,9 +50,10 @@ pub(super) fn liberty_name(ctx: &Context, timing: CellTiming, cell: &CellInfo) -
             ctx.name_of(cell.cell_type),
             ctx.name_of(cell.name)
         ),
-        CellTiming::SpeedGrade { .. } | CellTiming::BlackBox => {
-            ctx.name_of(cell.cell_type).to_owned()
+        CellTiming::SpeedGrade { type_idx } => {
+            format!("{}$timing${type_idx}", ctx.name_of(cell.cell_type))
         }
+        CellTiming::BlackBox => ctx.name_of(cell.cell_type).to_owned(),
     }
 }
 
@@ -78,7 +78,7 @@ pub(super) fn cell_types(
             let declared = *cell_type
                 .ports
                 .entry(port_name.to_owned())
-                .or_insert(TypePort {
+                .or_insert_with(|| TypePort {
                     id: port,
                     dir: data.port_type(),
                 });
@@ -94,11 +94,7 @@ pub(super) fn cell_types(
     }
     for cell_type in types.values_mut() {
         declare_clock_pins(ctx, speed_grade, cell_type);
-    }
-    for cell_type in types.values_mut() {
-        if let CellTiming::SpeedGrade { .. } = cell_type.timing {
-            cell_type.delay_arcs = delay_arcs(ctx, speed_grade, cell_type);
-        }
+        cell_type.delay_arcs = delay_arcs(ctx, speed_grade, cell_type);
     }
     for (_, cell) in ctx.design.iter_alive_cells() {
         if let Some(plug) = cell.plug().filter(|plug| !plug.arcs.is_empty()) {
@@ -341,7 +337,11 @@ fn delay_arc(ctx: &Context, arc: &DelayArc) -> TimingArc {
         related_pin: ctx.name_of(arc.from.id).to_owned(),
         timing_sense,
         timing_type,
-        ..delay_tables(arc.bounds.late_ps)
+        cell_rise: Some(scalar(arc.bounds.late_ps)),
+        cell_fall: Some(scalar(arc.bounds.late_ps)),
+        rise_transition: Some(scalar(0)),
+        fall_transition: Some(scalar(0)),
+        ..TimingArc::default()
     }
 }
 
@@ -362,11 +362,12 @@ fn check_arcs(
             ("setup", info.setup.max_delay),
             ("hold", info.hold.max_delay),
         ] {
+            let constraint = Some(scalar(value));
             arcs.push(TimingArc {
                 related_pin: related_pin.clone(),
                 timing_type: format!("{check}_{}", edge_name(edge)),
-                rise_constraint: scalar(value),
-                fall_constraint: scalar(value),
+                rise_constraint: constraint.clone(),
+                fall_constraint: constraint,
                 ..TimingArc::default()
             });
         }
@@ -390,21 +391,11 @@ fn register_arcs<'a>(
         })
 }
 
-fn delay_tables(delay: DelayT) -> TimingArc {
-    TimingArc {
-        cell_rise: scalar(delay),
-        cell_fall: scalar(delay),
-        rise_transition: scalar(0),
-        fall_transition: scalar(0),
-        ..TimingArc::default()
-    }
-}
-
-fn scalar(value: DelayT) -> Option<Table> {
-    Some(Table {
+fn scalar(value: DelayT) -> Table {
+    Table {
         values: vec![f64::from(value)],
         ..Table::default()
-    })
+    }
 }
 
 fn edge_name(edge: ClockEdge) -> &'static str {

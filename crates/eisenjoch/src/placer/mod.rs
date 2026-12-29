@@ -14,6 +14,7 @@ pub mod refine;
 pub mod report;
 pub mod routability;
 pub mod sa;
+mod topological;
 pub mod type_aware;
 pub mod validate;
 
@@ -26,9 +27,9 @@ pub use refine::{refine_placement, RefineCfg, RefineDelays, RefineStats};
 pub use electro_place::PlacerElectro;
 pub use heap::PlacerHeap;
 pub use land_use::PlacerLandUse;
-pub use legalize::Legalizer;
+pub use legalize::LegalizerKind;
 pub use opt_trans::PlacerOptTrans;
-pub use pipeline::{PlacerPipeline, PlacerSetup};
+pub use pipeline::PlacerPipeline;
 pub use sa::PlacerSa;
 
 use crate::common::PlaceStrength;
@@ -71,18 +72,15 @@ pub trait Placer {
 
     fn place(&self, ctx: &mut Context, cfg: &Self::Config) -> Result<(), PlacerError>;
 
-    /// Place only `cells`, treating every other placed cell as fixed. The default
-    /// reports incremental placement as unsupported.
+    /// Place only `cells`, treating every other placed cell as fixed.
     fn place_cells(
         &self,
         ctx: &mut Context,
         cfg: &Self::Config,
         cells: &[CellId],
     ) -> Result<(), PlacerError> {
-        let _ = (ctx, cfg, cells);
-        Err(PlacerError::PlacementFailed(
-            "incremental placement not supported by this algorithm".into(),
-        ))
+        let target: FxHashSet<CellId> = cells.iter().copied().collect();
+        with_locked_others(ctx, &target, |ctx| self.place(ctx, cfg))
     }
 }
 

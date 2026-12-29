@@ -44,10 +44,15 @@ mod tests {
         static FIELDS: [FieldLayout; 0];
         #[link_name = "chipdb_layout_field_count"]
         static FIELD_COUNT: usize;
+        #[link_name = "chipdb_layout_version"]
+        static VERSION: i32;
     }
 
     fn owned(name: *const c_char) -> String {
-        unsafe { CStr::from_ptr(name) }.to_str().unwrap().to_owned()
+        unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .expect("a C++ name is UTF-8")
+            .to_owned()
     }
 
     fn upstream_layout() -> Layout {
@@ -73,15 +78,6 @@ mod tests {
 
     fn field_size<Pod, Field>(_: fn(Pod) -> Field) -> usize {
         size_of::<Field>()
-    }
-
-    macro_rules! upstream_field {
-        ($rust:ident) => {
-            stringify!($rust)
-        };
-        ($rust:ident $upstream:ident) => {
-            stringify!($upstream)
-        };
     }
 
     macro_rules! pods {
@@ -124,6 +120,11 @@ mod tests {
             })
             .filter(|(_, rust, upstream)| rust != upstream)
             .collect()
+    }
+
+    #[test]
+    fn format_version_matches_upstream() {
+        assert_eq!(FormatVersion::V9 as i32, unsafe { VERSION });
     }
 
     #[test]

@@ -1,134 +1,132 @@
 # sa
-error: Placement failed: Cell ff00 (index 24) is alive but has no BEL after placement
-ff00 -
-ff01 -
-ff02 -
-ff03 -
-ff04 -
-ff05 -
-ff06 -
-ff07 -
-ff08 -
-ff09 -
-ff10 3 5 1 L0_FF
-ff11 3 4 7 L3_FF
-ff12 5 2 11 L5_FF
-ff13 2 2 11 L5_FF
-ff14 4 2 3 L1_FF
-ff15 5 3 11 L5_FF
-lut00 4 3 10 L5_LUT
-lut01 4 5 4 L2_LUT
-lut02 4 5 14 L7_LUT
-lut03 4 5 0 L0_LUT
-lut04 3 5 4 L2_LUT
-lut05 5 3 14 L7_LUT
-lut06 3 2 4 L2_LUT
-lut07 3 3 12 L6_LUT
-lut08 3 4 8 L4_LUT
-lut09 3 4 2 L1_LUT
-lut10 4 5 6 L3_LUT
-lut11 3 5 10 L5_LUT
-lut12 3 4 14 L7_LUT
-lut13 4 2 4 L2_LUT
-lut14 5 2 10 L5_LUT
-lut15 4 4 0 L0_LUT
-lut16 3 3 6 L3_LUT
-lut17 3 5 8 L4_LUT
-lut18 3 5 0 L0_LUT
-lut19 3 4 10 L5_LUT
-lut20 2 2 2 L1_LUT
-lut21 2 2 12 L6_LUT
-lut22 2 2 6 L3_LUT
-lut23 2 2 14 L7_LUT
+ff00 3 4 7 L3_FF
+ff01 3 5 7 L3_FF
+ff02 3 5 15 L7_FF
+ff03 3 5 5 L2_FF
+ff04 3 4 11 L5_FF
+ff05 3 4 9 L4_FF
+ff06 3 4 5 L2_FF
+ff07 3 4 15 L7_FF
+ff08 4 4 11 L5_FF
+ff09 4 4 5 L2_FF
+ff10 3 3 1 L0_FF
+ff11 4 5 15 L7_FF
+ff12 2 4 15 L7_FF
+ff13 3 3 7 L3_FF
+ff14 3 5 13 L6_FF
+ff15 4 4 15 L7_FF
+lut00 3 4 6 L3_LUT
+lut01 3 5 6 L3_LUT
+lut02 3 5 14 L7_LUT
+lut03 3 5 4 L2_LUT
+lut04 3 4 10 L5_LUT
+lut05 3 4 8 L4_LUT
+lut06 3 4 4 L2_LUT
+lut07 3 4 14 L7_LUT
+lut08 4 4 10 L5_LUT
+lut09 4 4 4 L2_LUT
+lut10 4 5 4 L2_LUT
+lut11 4 4 2 L1_LUT
+lut12 3 4 12 L6_LUT
+lut13 2 4 2 L1_LUT
+lut14 2 4 12 L6_LUT
+lut15 2 5 4 L2_LUT
+lut16 4 3 6 L3_LUT
+lut17 3 3 12 L6_LUT
+lut18 4 3 4 L2_LUT
+lut19 4 3 8 L4_LUT
+lut20 2 2 10 L5_LUT
+lut21 2 2 14 L7_LUT
+lut22 2 2 0 L0_LUT
+lut23 2 2 4 L2_LUT
 ram0 3 7 0 RAM
-ram1 4 7 0 RAM
+ram1 2 7 0 RAM
 # legalise_relative_constraints
 ff00 8 8 15 L7_FF
-ff01 4 6 5 L2_FF
-ff02 4 3 15 L7_FF
-ff03 4 8 1 L0_FF
-ff04 3 6 5 L2_FF
-ff05 5 4 15 L7_FF
-ff06 3 1 5 L2_FF
-ff07 3 2 13 L6_FF
-ff08 3 8 9 L4_FF
-ff09 4 1 3 L1_FF
-ff10 3 5 1 L0_FF
-ff11 3 4 7 L3_FF
-ff12 5 2 11 L5_FF
-ff13 2 2 11 L5_FF
-ff14 4 2 3 L1_FF
-ff15 5 3 11 L5_FF
+ff01 3 5 7 L3_FF
+ff02 3 5 15 L7_FF
+ff03 3 5 5 L2_FF
+ff04 3 4 11 L5_FF
+ff05 3 4 9 L4_FF
+ff06 3 4 5 L2_FF
+ff07 3 4 15 L7_FF
+ff08 4 4 11 L5_FF
+ff09 4 4 5 L2_FF
+ff10 3 3 1 L0_FF
+ff11 4 5 15 L7_FF
+ff12 2 4 15 L7_FF
+ff13 3 3 7 L3_FF
+ff14 3 5 13 L6_FF
+ff15 4 4 15 L7_FF
 lut00 8 8 14 L7_LUT
-lut01 4 6 4 L2_LUT
-lut02 4 3 14 L7_LUT
-lut03 4 8 0 L0_LUT
-lut04 3 6 4 L2_LUT
-lut05 5 4 14 L7_LUT
-lut06 3 1 4 L2_LUT
-lut07 3 2 12 L6_LUT
-lut08 3 8 8 L4_LUT
-lut09 4 1 2 L1_LUT
-lut10 4 5 6 L3_LUT
-lut11 3 5 10 L5_LUT
-lut12 3 4 14 L7_LUT
-lut13 4 2 4 L2_LUT
-lut14 5 2 10 L5_LUT
-lut15 4 4 0 L0_LUT
-lut16 3 3 6 L3_LUT
-lut17 3 5 8 L4_LUT
-lut18 3 5 0 L0_LUT
-lut19 3 4 10 L5_LUT
-lut20 2 2 2 L1_LUT
-lut21 2 2 12 L6_LUT
-lut22 2 2 6 L3_LUT
+lut01 3 5 6 L3_LUT
+lut02 3 5 14 L7_LUT
+lut03 3 5 4 L2_LUT
+lut04 3 4 10 L5_LUT
+lut05 3 4 8 L4_LUT
+lut06 3 4 4 L2_LUT
+lut07 3 4 14 L7_LUT
+lut08 4 4 10 L5_LUT
+lut09 4 4 4 L2_LUT
+lut10 4 5 4 L2_LUT
+lut11 4 4 2 L1_LUT
+lut12 3 4 12 L6_LUT
+lut13 2 4 2 L1_LUT
+lut14 2 4 12 L6_LUT
+lut15 2 5 4 L2_LUT
+lut16 4 3 6 L3_LUT
+lut17 3 3 12 L6_LUT
+lut18 4 3 4 L2_LUT
+lut19 4 3 8 L4_LUT
+lut20 2 2 10 L5_LUT
+lut21 2 2 14 L7_LUT
+lut22 2 2 0 L0_LUT
+lut23 2 2 4 L2_LUT
+ram0 3 7 0 RAM
+ram1 2 7 0 RAM
+# sa congestion
+ff00 3 3 9 L4_FF
+ff01 3 3 5 L2_FF
+ff02 3 4 11 L5_FF
+ff03 3 3 15 L7_FF
+ff04 3 3 3 L1_FF
+ff05 3 2 9 L4_FF
+ff06 3 2 7 L3_FF
+ff07 3 3 1 L0_FF
+ff08 3 3 7 L3_FF
+ff09 2 3 5 L2_FF
+ff10 3 3 13 L6_FF
+ff11 2 3 3 L1_FF
+ff12 3 2 15 L7_FF
+ff13 2 2 11 L5_FF
+ff14 2 3 11 L5_FF
+ff15 3 4 5 L2_FF
+lut00 3 3 8 L4_LUT
+lut01 3 3 4 L2_LUT
+lut02 3 4 10 L5_LUT
+lut03 3 3 14 L7_LUT
+lut04 3 3 2 L1_LUT
+lut05 3 2 8 L4_LUT
+lut06 3 2 6 L3_LUT
+lut07 3 3 0 L0_LUT
+lut08 3 3 6 L3_LUT
+lut09 2 3 4 L2_LUT
+lut10 2 4 10 L5_LUT
+lut11 3 3 10 L5_LUT
+lut12 3 4 12 L6_LUT
+lut13 2 3 2 L1_LUT
+lut14 4 2 14 L7_LUT
+lut15 2 4 14 L7_LUT
+lut16 2 3 8 L4_LUT
+lut17 3 4 6 L3_LUT
+lut18 2 3 14 L7_LUT
+lut19 2 3 0 L0_LUT
+lut20 2 2 12 L6_LUT
+lut21 2 2 10 L5_LUT
+lut22 2 2 8 L4_LUT
 lut23 2 2 14 L7_LUT
 ram0 3 7 0 RAM
-ram1 4 7 0 RAM
-# sa congestion
-error: Placement failed: Cell ff00 (index 24) is alive but has no BEL after placement
-ff00 -
-ff01 -
-ff02 -
-ff03 -
-ff04 -
-ff05 -
-ff06 -
-ff07 -
-ff08 -
-ff09 -
-ff10 2 5 5 L2_FF
-ff11 3 4 3 L1_FF
-ff12 2 4 7 L3_FF
-ff13 2 3 5 L2_FF
-ff14 2 4 5 L2_FF
-ff15 2 4 13 L6_FF
-lut00 2 4 12 L6_LUT
-lut01 3 5 12 L6_LUT
-lut02 3 4 12 L6_LUT
-lut03 3 5 14 L7_LUT
-lut04 2 4 10 L5_LUT
-lut05 2 4 0 L0_LUT
-lut06 2 4 2 L1_LUT
-lut07 2 4 14 L7_LUT
-lut08 2 4 8 L4_LUT
-lut09 3 4 2 L1_LUT
-lut10 3 4 10 L5_LUT
-lut11 1 4 14 L7_LUT
-lut12 2 3 10 L5_LUT
-lut13 2 2 4 L2_LUT
-lut14 2 4 4 L2_LUT
-lut15 3 4 6 L3_LUT
-lut16 2 3 8 L4_LUT
-lut17 3 4 14 L7_LUT
-lut18 3 4 4 L2_LUT
-lut19 2 3 4 L2_LUT
-lut20 2 2 12 L6_LUT
-lut21 2 2 0 L0_LUT
-lut22 2 2 10 L5_LUT
-lut23 2 2 14 L7_LUT
-ram0 2 7 0 RAM
-ram1 3 7 0 RAM
+ram1 2 7 0 RAM
 # heap
 ff00 1 1 1 L0_FF
 ff01 1 1 3 L1_FF
@@ -259,16 +257,16 @@ lut23 1 2 14 L7_LUT
 ram0 1 7 0 RAM
 ram1 2 7 0 RAM
 # initial_placement_topological
-ff00 -
-ff01 -
-ff02 -
-ff03 -
-ff04 -
-ff05 -
-ff06 -
-ff07 -
-ff08 -
-ff09 -
+ff00 3 5 1 L0_FF
+ff01 3 4 1 L0_FF
+ff02 3 5 7 L3_FF
+ff03 3 5 5 L2_FF
+ff04 3 5 3 L1_FF
+ff05 4 5 3 L1_FF
+ff06 4 5 1 L0_FF
+ff07 4 5 7 L3_FF
+ff08 4 5 9 L4_FF
+ff09 4 5 5 L2_FF
 ff10 5 5 3 L1_FF
 ff11 5 4 1 L0_FF
 ff12 5 4 3 L1_FF

@@ -1,10 +1,11 @@
-pub use himbaechel_db::{chipdb, common, frontend, netlist, read_packed};
+pub use eisenjoch_db::{chipdb, common, frontend, netlist, read_packed};
 
 pub mod checkpoint;
 pub mod context;
 pub mod env;
 pub mod flow;
 pub mod live;
+pub mod logging;
 pub mod metrics;
 pub mod output;
 pub mod packer;

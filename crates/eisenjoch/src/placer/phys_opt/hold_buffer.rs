@@ -9,7 +9,7 @@ use crate::context::Context;
 use crate::netlist::CellPin;
 use crate::placer::PlacerError;
 use crate::sta::{
-    InterconnectModel, InterconnectStage, NetSink, PlacedEstimate, StaSession, StaSessionError,
+    InterconnectModel, InterconnectStage, NetSink, StaSession, StaSessionError,
     NOTIONAL_CLASSLESS_PIPS,
 };
 
@@ -62,8 +62,8 @@ pub fn insert_hold_buffers(
         return Ok(stats);
     };
     ctx.ensure_bel_buckets();
-    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-        .map_err(StaSessionError::from)?;
+    let model =
+        InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).map_err(StaSessionError::from)?;
     loop {
         let session = StaSession::build(ctx, model.clone(), InterconnectStage::Placed)?
             .with_clock_skew(ctx)?;

@@ -1,0 +1,9 @@
+id: rust-file-length
+language: Rust
+severity: error
+message: A source file is at most 1000 lines.
+note: Split it along the types it defines. A reader, or an agent, has to load the whole file to change one part.
+ignores: ["**/tests/**", "**/tests.rs"]
+rule:
+  kind: source_file
+  regex: '\A(?:[^\n]*\n){1001}'

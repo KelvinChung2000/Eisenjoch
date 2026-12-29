@@ -1,65 +1,49 @@
 """Demo: full Yosys -> Eisenjoch P&R flow on a blinky design."""
 
-import os
+from pathlib import Path
 
-import eisenjoch
+from eisenjoch import Context, PlaceOptions, Placer, Router
 
-# Resolve paths relative to this script
-here = os.path.dirname(os.path.abspath(__file__))
-root = os.path.dirname(here)
+ROOT = Path(__file__).resolve().parents[1]
+CHIPDB = ROOT / "crates/eisenjoch/tests/fixtures/example.bin"
+DESIGN = ROOT / "demo/blinky.json"
+RULE = "=" * 60
 
-chipdb_path = os.path.join(
-    root, "crates", "eisenjoch", "tests", "fixtures", "example.bin"
-)
-json_path = os.path.join(here, "blinky.json")
 
-print("=" * 60)
-print("Eisenjoch demo: blinky on example arch")
-print("=" * 60)
-print()
+def main() -> None:
+    print(f"{RULE}\nEisenjoch demo: blinky on example arch\n{RULE}\n")
 
-ctx = eisenjoch.Context(chipdb=chipdb_path)
-print(f"Chip: {ctx.width}x{ctx.height} grid")
+    ctx = Context(chipdb=str(CHIPDB))
+    print(f"Chip: {ctx.width}x{ctx.height} grid")
+    ctx.load_design(str(DESIGN))
+    print(f"Design loaded: {len(ctx.cells)} cells, {len(ctx.nets)} nets\n")
 
-# Load synthesized design
-ctx.load_design(json_path)
-print(f"Design loaded: {len(ctx.cells)} cells, {len(ctx.nets)} nets")
-print()
+    print("--- Packing ---")
+    ctx.pack()
+    print(f"After pack: {len(ctx.cells)} cells, {len(ctx.nets)} nets\n")
 
-# Pack
-print("--- Packing ---")
-ctx.pack()
-print(f"After pack: {len(ctx.cells)} cells, {len(ctx.nets)} nets")
-print()
+    print("--- Pre-placing clock IOB ---")
+    lock_clock_to_its_pad(ctx)
+    print("  $io$clk -> IO0 @ (1,0)\n")
 
-# Lock clock IOB to tile (1,0) BEL IO0 — the only tile whose GCLK_OUT
-# wire connects to the clock ladder network.
-print("--- Pre-placing clock IOB ---")
-ctx.place_cell("$io$clk", x=1, y=0, bel_name="IO0")
-print("  $io$clk -> IO0 @ (1,0)")
-print()
+    print("--- Placing (HeAP) ---")
+    ctx.place(PlaceOptions(placer=Placer.HEAP, seed=42))
+    print("Placement complete.\n")
 
-# Place (HeAP)
-print("--- Placing (HeAP) ---")
-ctx.place(eisenjoch.PlaceOptions(placer="heap", seed=42))
-print("Placement complete.")
-print()
+    ctx.add_clock("clk", freq_mhz=100.0)
+    print("--- Routing (nRoute) ---")
+    ctx.route(router=Router.NROUTE)
+    print("Routing complete.\n")
 
-# Add clock constraint
-ctx.add_clock("clk", freq_mhz=100.0)
+    print("--- Timing Report ---")
+    print(f"{ctx.timing_report(stage='routed')}\n")
+    print(f"{RULE}\nDEMO COMPLETE\n{RULE}")
 
-# Route (nRoute)
-print("--- Routing (nRoute) ---")
-ctx.route(router="nroute")
-print("Routing complete.")
-print()
 
-# Timing report
-print("--- Timing Report ---")
-timing = ctx.timing_report(stage="routed")
-print(timing)
-print()
+def lock_clock_to_its_pad(ctx: Context) -> None:
+    """Only the GCLK_OUT wire of tile (1, 0) reaches the clock ladder network."""
+    ctx.place_cell("$io$clk", x=1, y=0, bel_name="IO0")
 
-print("=" * 60)
-print("DEMO COMPLETE")
-print("=" * 60)
+
+if __name__ == "__main__":
+    main()

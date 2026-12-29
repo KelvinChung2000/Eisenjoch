@@ -1,31 +1,25 @@
 mod common;
 
-use common::{add_cell, add_net, drive, sink};
+use std::fmt::Write;
 
-use std::collections::HashMap;
+use common::{add_cell, add_net, drive, fixture_context, sink};
 
 use eisenjoch::chipdb::testutil::{make_test_chipdb_with_wire_rc, SyntheticWireRc};
-use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId, TimingValue, WireId};
-use eisenjoch::common::PlaceStrength;
-use eisenjoch::common::{ClockEdge, DelayT};
+use eisenjoch::chipdb::{BelId, PipId, TimingValue, WireId};
+use eisenjoch::common::{ClockEdge, DelayT, PlaceStrength};
 use eisenjoch::context::Context;
-use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, CellPin, NetId, Property};
 use eisenjoch::output::report_json::report_json;
-use eisenjoch::packer::passes::remove_nextpnr_iobs;
 use eisenjoch::router::net::{bind_net_tree, unroute_net};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router};
 use eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, ClockModel,
     ClockSkewTable, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
-    IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef, PlacedEstimate, Reach,
-    RegisterSide, SinkTiming, StaBuildError, StaSession, StaSessionError, TableEntry, TimingCheck,
-    UncheckedEndpoints, Untimed,
+    IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef, RegisterSide, SinkTiming,
+    StaBuildError, StaSession, StaSessionError, TimingCheck, UncheckedEndpoints, Untimed,
 };
-use rayon::prelude::*;
 use rstest::rstest;
-use rustc_hash::FxHashMap;
 use ruststa::engine::incr::SessionNodeKey;
 
 const SLACK_TOLERANCE_NS: f64 = 1e-9;
@@ -176,11 +170,11 @@ impl QRoute {
     fn pips(self, ctx: &Context) -> Vec<PipId> {
         let input = format!("L{CAPTURE_SLICE}_I1");
         match self {
-            QRoute::Direct => vec![
+            Self::Direct => vec![
                 pip_at(ctx, LOGIC_TILE, "L0_Q", "SWITCH1"),
                 pip_at(ctx, LOGIC_TILE, "SWITCH1", &input),
             ],
-            QRoute::Detour => vec![
+            Self::Detour => vec![
                 pip_at(ctx, LOGIC_TILE, "L0_Q", "SWITCH1"),
                 pip_at(ctx, DETOUR_TILE, "NE1", "SWITCH0"),
                 pip_at(ctx, LOGIC_TILE, "SW0", "SWITCH67"),
@@ -191,8 +185,8 @@ impl QRoute {
 
     fn delay_ps(self) -> DelayT {
         match self {
-            QRoute::Direct => 2 * SWINPUT_PIP_PS,
-            QRoute::Detour => 2 * SWINPUT_PIP_PS + 2 * SWNEIGH_PIP_PS,
+            Self::Direct => 2 * SWINPUT_PIP_PS,
+            Self::Detour => 2 * SWINPUT_PIP_PS + 2 * SWNEIGH_PIP_PS,
         }
     }
 }
@@ -222,8 +216,7 @@ fn routed_chain(ctx: &mut Context, route: QRoute, period_ps: DelayT) -> Chain {
 }
 
 fn session(ctx: &Context, stage: InterconnectStage) -> StaSession {
-    StaSession::build(ctx, model(ctx, NOTIONAL, PlacedEstimate::DelayTable), stage)
-        .expect("session builds the chain")
+    StaSession::build(ctx, model(ctx, NOTIONAL), stage).expect("session builds the chain")
 }
 
 fn assert_ns(actual_ns: f64, expected_ps: DelayT) {
@@ -266,8 +259,9 @@ fn assert_chain_timing(session: &StaSession, chain: &Chain, expected: &Expected)
             expected.hold_ps,
         );
         let criticality = session
-            .criticality(sink)
+            .sink_timing(sink)
             .expect("chain sink is timed")
+            .criticality()
             .expect("chain sink has setup slack")
             .value();
         assert!(
@@ -604,8 +598,7 @@ fn ideal_wires_time_an_unplaced_chain_at_zero_interconnect_delay(#[case] period_
     let chain = placed_chain(&mut ctx, 0, period_ps);
     let bel = ctx.design.cell(chain.lut).bel.expect("lut is placed");
     ctx.unbind_bel(bel);
-    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::DelayTable)
-        .expect("example chipdb has pip classes");
+    let model = InterconnectModel::new(&ctx, NOTIONAL).expect("example chipdb has pip classes");
     let session = StaSession::build_ideal(&ctx, model).expect("ideal wires need no placement");
 
     for sink in [chain.q_sink(), chain.d_sink()] {
@@ -651,8 +644,7 @@ fn back_annotation_carries_routed_and_cell_delays(#[case] route: QRoute) {
     let chain = routed_chain(&mut ctx, route, 1000);
 
     let annotation =
-        routed_back_annotation(&ctx, &model(&ctx, NOTIONAL, PlacedEstimate::DelayTable))
-            .expect("the routed chain annotates");
+        routed_back_annotation(&ctx, &model(&ctx, NOTIONAL)).expect("the routed chain annotates");
 
     let delay = |source: PinRef, load: PinRef| {
         annotation
@@ -758,21 +750,21 @@ enum Edit {
 impl Edit {
     fn stage(self) -> InterconnectStage {
         match self {
-            Edit::MoveLut | Edit::MoveCapture => InterconnectStage::Placed,
-            Edit::RerouteQ => InterconnectStage::Routed,
+            Self::MoveLut | Self::MoveCapture => InterconnectStage::Placed,
+            Self::RerouteQ => InterconnectStage::Routed,
         }
     }
 
     fn design(self, ctx: &mut Context) -> Chain {
         match self {
-            Edit::MoveLut | Edit::MoveCapture => placed_chain(ctx, 0, 1000),
-            Edit::RerouteQ => routed_chain(ctx, QRoute::Direct, 1000),
+            Self::MoveLut | Self::MoveCapture => placed_chain(ctx, 0, 1000),
+            Self::RerouteQ => routed_chain(ctx, QRoute::Direct, 1000),
         }
     }
 
     fn apply(self, ctx: &mut Context, chain: &Chain) {
         match self {
-            Edit::MoveLut => {
+            Self::MoveLut => {
                 let bel = ctx.design.cell(chain.lut).bel.expect("lut is placed");
                 ctx.unbind_bel(bel);
                 place(
@@ -782,7 +774,7 @@ impl Edit {
                     &format!("L{CAPTURE_SLICE}_LUT"),
                 );
             }
-            Edit::MoveCapture => {
+            Self::MoveCapture => {
                 let capture = capture_register(ctx);
                 let bel = ctx.design.cell(capture).bel.expect("capture is placed");
                 ctx.unbind_bel(bel);
@@ -793,7 +785,7 @@ impl Edit {
                     &format!("L{CAPTURE_SLICE}_FF"),
                 );
             }
-            Edit::RerouteQ => {
+            Self::RerouteQ => {
                 unroute_net(ctx, chain.q);
                 route_q(ctx, chain, QRoute::Detour);
             }
@@ -807,9 +799,9 @@ impl Edit {
         chain: &Chain,
     ) -> Result<(), StaSessionError> {
         match self {
-            Edit::MoveLut => session.update_cells(ctx, self.stage(), &[chain.lut]),
-            Edit::MoveCapture => session.update_cells(ctx, self.stage(), &[capture_register(ctx)]),
-            Edit::RerouteQ => session.update_nets(ctx, self.stage(), &[chain.q]),
+            Self::MoveLut => session.update_cells(ctx, self.stage(), &[chain.lut]),
+            Self::MoveCapture => session.update_cells(ctx, self.stage(), &[capture_register(ctx)]),
+            Self::RerouteQ => session.update_nets(ctx, self.stage(), &[chain.q]),
         }
         .map(|_| ())
     }
@@ -826,7 +818,8 @@ fn snapshot(ctx: &Context, session: &StaSession) -> Vec<String> {
                     session.connection_delay(NetSink { net, user }).ok()
                 })
                 .collect();
-            format!("{net:?} {:?} {delays:?}", session.net_sinks(net).unwrap())
+            let sinks = session.net_sinks(net).expect("a net of the design");
+            format!("{net:?} {sinks:?} {delays:?}")
         })
         .collect();
     lines.push(format!("{:?}", session.domains()));
@@ -896,57 +889,21 @@ fn build_rejects_missing_interconnect_delay(
     #[case] design: fn(&mut Context) -> Chain,
     #[case] classless_pips: ClasslessPips,
     #[case] stage: InterconnectStage,
-    #[values(PlacedEstimate::DelayTable, PlacedEstimate::ExactSearch)]
-    placed_estimate: PlacedEstimate,
     #[case] expected: fn(&StaSessionError) -> bool,
 ) {
     let mut ctx = common::make_example_context();
     design(&mut ctx);
-    let err = StaSession::build(&ctx, model(&ctx, classless_pips, placed_estimate), stage)
+    let err = StaSession::build(&ctx, model(&ctx, classless_pips), stage)
         .expect_err("a connection has no delay");
     assert!(expected(&err), "unexpected error: {err}");
 }
 
-fn npnr_baseline_fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/npnr_baseline")
-        .join(name)
-}
-
 fn placed_npnr_baseline(trim_top_ports: bool) -> Context {
-    let constids = std::fs::read_to_string(npnr_baseline_fixture("constids.inc"))
-        .expect("fixture has constids");
-    let chipdb = ChipDb::load_with_known_constids(
-        &npnr_baseline_fixture("shared_chipdb.bin"),
-        &parse_constids_inc(&constids),
-    )
-    .expect("fixture chipdb loads");
-    let mut ctx = Context::new(chipdb);
-    let json = std::fs::read_to_string(npnr_baseline_fixture("placed.json"))
-        .expect("fixture has a placed design");
-    ctx.design = parse_json(&json, &ctx.id_pool).expect("placed design parses");
     if trim_top_ports {
-        remove_nextpnr_iobs(&mut ctx).expect("pseudo-cells trim");
+        common::placed_npnr_baseline()
+    } else {
+        common::placed_npnr_baseline_with_top_ports()
     }
-    let bels: HashMap<String, BelId> = ctx
-        .chipdb()
-        .bels()
-        .map(|bel| {
-            let loc = ctx.chipdb().bel_loc(bel);
-            let name = format!("X{}Y{}/{}", loc.x, loc.y, ctx.chipdb().bel_name(bel));
-            (name, bel)
-        })
-        .collect();
-    let bel_attr = ctx.id("NEXTPNR_BEL");
-    let bindings: Vec<(BelId, CellId)> = ctx
-        .design
-        .iter_alive_cells()
-        .filter_map(|(cell, info)| Some((bels[info.attrs.get(&bel_attr)?.as_str().as_str()], cell)))
-        .collect();
-    for (bel, cell) in bindings {
-        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Placer));
-    }
-    ctx
 }
 
 fn constrain_baseline_clock_net(ctx: &mut Context, period_ps: DelayT) {
@@ -1256,52 +1213,8 @@ fn scattered_with_bram(ctx: &mut Context) -> Scattered {
     design
 }
 
-fn model(
-    ctx: &Context,
-    classless_pips: ClasslessPips,
-    placed: PlacedEstimate,
-) -> InterconnectModel {
-    InterconnectModel::new(ctx, classless_pips, placed).expect("example chipdb has pip classes")
-}
-
-#[rstest]
-#[case::notional(NOTIONAL)]
-#[case::reject(ClasslessPips::Reject)]
-fn table_entries_equal_exact_search_at_their_sample(#[case] classless_pips: ClasslessPips) {
-    let ctx = common::make_example_context();
-    let table_model = model(&ctx, classless_pips, PlacedEstimate::DelayTable);
-    let table = table_model
-        .delay_table(ctx.chipdb())
-        .expect("the model holds a delay table");
-    let chipdb = ctx.chipdb();
-    let mut by_source: FxHashMap<WireId, Vec<(WireId, Reach)>> = FxHashMap::default();
-    for (key, entry) in table.entries() {
-        let TableEntry::Sampled { sample, reach } = *entry else {
-            continue;
-        };
-        let (x, y) = chipdb.tile_xy(sample);
-        let sink_tile = chipdb.tile_by_xy(x + key.offset.dx, y + key.offset.dy);
-        by_source
-            .entry(WireId::new(sample, key.source.wire))
-            .or_default()
-            .push((WireId::new(sink_tile, key.sink.wire), reach));
-    }
-    let mismatches: Vec<(WireId, WireId, Reach, Option<DelayBounds>)> = by_source
-        .par_iter()
-        .flat_map_iter(|(&source, sinks)| {
-            let exact = table_model.exact_delays_from(chipdb, source);
-            sinks.iter().filter_map(move |&(sink, reach)| {
-                let searched = exact.get(chipdb.routing_graph().node(sink)).copied();
-                let agrees = match reach {
-                    Reach::Delay(delay) => searched == Some(delay),
-                    Reach::Unreachable => searched.is_none(),
-                };
-                (!agrees).then_some((source, sink, reach, searched))
-            })
-        })
-        .collect();
-    assert!(!by_source.is_empty(), "the table holds sampled entries");
-    assert_eq!(mismatches, Vec::new());
+fn model(ctx: &Context, classless_pips: ClasslessPips) -> InterconnectModel {
+    InterconnectModel::new(ctx, classless_pips).expect("example chipdb has pip classes")
 }
 
 #[rstest]
@@ -1316,7 +1229,7 @@ fn exact_search_equals_exhaustive_search_when_sinks_are_added(#[case] first: usi
         .net_by_name(ctx.id("clk"))
         .expect("the clock pad drives clk");
     let info = ctx.design.net(net);
-    let model = model(&ctx, NOTIONAL, PlacedEstimate::ExactSearch);
+    let model = model(&ctx, NOTIONAL);
     let exhaustive = model.exact_delays_from(
         ctx.chipdb(),
         pin_wire(info.driver().expect("clk is driven")),
@@ -1344,13 +1257,13 @@ fn exact_search_equals_exhaustive_search_when_sinks_are_added(#[case] first: usi
 #[rstest]
 #[case::luts_ffs_pads(scattered)]
 #[case::luts_ffs_pads_bram(scattered_with_bram)]
-fn table_estimate_equals_exact_search_on_placed_design(
+fn placed_delays_equal_exhaustive_search_on_placed_design(
     #[case] design: fn(&mut Context) -> Scattered,
 ) {
     let mut ctx = common::make_example_context();
     design(&mut ctx);
-    let table = model(&ctx, NOTIONAL, PlacedEstimate::DelayTable);
-    let exact = model(&ctx, NOTIONAL, PlacedEstimate::ExactSearch);
+    let model = model(&ctx, NOTIONAL);
+    let pin_wire = |pin| ctx.cell_pin_wire(pin).expect("every pin is placed");
     let mut connections = 0;
     for (net, info) in ctx.design.iter_alive_nets() {
         if info.clock_constraint > 0 {
@@ -1360,38 +1273,27 @@ fn table_estimate_equals_exact_search_on_placed_design(
             .filter(|&user| info.users()[user].is_valid())
             .map(|user| u32::try_from(user).expect("few users"))
             .collect();
-        let searched = exact
+        let searched = model
             .net_delays(&ctx, InterconnectStage::Placed, net, &users)
             .expect("every data connection has a timed path");
-        let looked_up = table
-            .net_delays(&ctx, InterconnectStage::Placed, net, &users)
-            .expect("the table holds every data connection");
+        let source = pin_wire(info.driver().expect("every net is driven"));
+        let exhaustive = model.exact_delays_from(ctx.chipdb(), source);
         connections += searched.len();
-        assert_eq!(looked_up, searched, "net {}", ctx.name_of(info.name));
+        for (user, delay) in searched {
+            let sink = pin_wire(info.users()[user as usize]);
+            let node = ctx.chipdb().routing_graph().node(sink);
+            let name = ctx.name_of(info.name);
+            assert_eq!(
+                exhaustive.get(node),
+                Some(&delay),
+                "net {name}, user {user}"
+            );
+        }
     }
     assert!(
         connections > 150,
         "the design has {connections} connections"
     );
-}
-
-#[rstest]
-#[case::chain(|ctx: &mut Context| { placed(ctx); })]
-#[case::scattered(|ctx: &mut Context| { scattered(ctx); })]
-fn table_session_equals_exact_session(#[case] design: fn(&mut Context)) {
-    let mut ctx = common::make_example_context();
-    design(&mut ctx);
-    let build = |placed_estimate| {
-        StaSession::build(
-            &ctx,
-            model(&ctx, NOTIONAL, placed_estimate),
-            InterconnectStage::Placed,
-        )
-        .expect("session builds the design")
-    };
-    let table = build(PlacedEstimate::DelayTable);
-    let exact = build(PlacedEstimate::ExactSearch);
-    assert_eq!(snapshot(&ctx, &table), snapshot(&ctx, &exact));
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1407,8 +1309,8 @@ impl ClockDefinition {
     fn apply(self, ctx: &mut Context, clk: NetId) {
         let period_ps = ctx.design.net(clk).clock_constraint;
         match self {
-            ClockDefinition::NetConstraint => {}
-            ClockDefinition::UserSdcNamedApart => {
+            Self::NetConstraint => {}
+            Self::UserSdcNamedApart => {
                 ctx.design.net_edit(clk).set_clock_constraint(0);
                 ctx.design.sdc = format!(
                     "create_clock -name {} -period {} [get_ports {{clk}}]\n",
@@ -1416,7 +1318,7 @@ impl ClockDefinition {
                     f64::from(period_ps) / 1000.0
                 );
             }
-            ClockDefinition::Undefined => {
+            Self::Undefined => {
                 ctx.design.net_edit(clk).set_clock_constraint(0);
             }
         }
@@ -1429,10 +1331,10 @@ impl ClockDefinition {
     ) -> bool {
         match (self, result) {
             (
-                ClockDefinition::NetConstraint | ClockDefinition::UserSdcNamedApart,
+                Self::NetConstraint | Self::UserSdcNamedApart,
                 Err(StaSessionError::IdealClockSink(rejected)),
             )
-            | (ClockDefinition::Undefined, Err(StaSessionError::UnclockedClockSink(rejected))) => {
+            | (Self::Undefined, Err(StaSessionError::UnclockedClockSink(rejected))) => {
                 rejected == sink
             }
             _ => false,
@@ -1441,13 +1343,13 @@ impl ClockDefinition {
 
     fn clock_sink_timing(self) -> SinkTiming {
         match self {
-            ClockDefinition::NetConstraint | ClockDefinition::UserSdcNamedApart => {
+            Self::NetConstraint | Self::UserSdcNamedApart => {
                 SinkTiming::Arc(ArcTiming::Propagated {
                     setup: None,
                     hold_slack_ns: None,
                 })
             }
-            ClockDefinition::Undefined => SinkTiming::Arc(ArcTiming::NoArrival),
+            Self::Undefined => SinkTiming::Arc(ArcTiming::NoArrival),
         }
     }
 }
@@ -1503,7 +1405,7 @@ fn unclocked_register_is_unconstrained(
             SinkTiming::Arc(ArcTiming::NoArrival)
         );
     }
-    assert!(session.domains().is_empty());
+    assert_eq!(session.domains(), []);
 }
 
 fn clock_also_drives_lut(ctx: &mut Context) -> (Chain, NetSink) {
@@ -1529,30 +1431,25 @@ fn clock_net_data_sink_keeps_its_delay(
     let mut ctx = common::make_example_context();
     let (chain, data_sink) = clock_also_drives_lut(&mut ctx);
     clock.apply(&mut ctx, chain.clk);
-    let build = |placed_estimate| {
-        StaSession::build(
-            &ctx,
-            model(&ctx, NOTIONAL, placed_estimate),
-            InterconnectStage::Placed,
-        )
-        .expect("session builds the design")
-    };
-    let (table, exact) = (
-        build(PlacedEstimate::DelayTable),
-        build(PlacedEstimate::ExactSearch),
-    );
+    let session = session(&ctx, InterconnectStage::Placed);
     for user in 0..data_sink.user {
         let clock_sink = NetSink {
             net: chain.clk,
             user,
         };
-        assert!(clock.rejects_clock_sink(table.connection_delay(clock_sink), clock_sink));
+        assert!(clock.rejects_clock_sink(session.connection_delay(clock_sink), clock_sink));
     }
-    assert_eq!(
-        table.connection_delay(data_sink).unwrap(),
-        exact.connection_delay(data_sink).unwrap()
-    );
-    assert!(table.connection_delay(data_sink).unwrap().late_ps > 0);
+    let pin_wire = |pin| ctx.cell_pin_wire(pin).expect("every pin is placed");
+    let info = ctx.design.net(chain.clk);
+    let source = pin_wire(info.driver().expect("the clock is driven"));
+    let sink = pin_wire(info.users()[data_sink.user as usize]);
+    let expected = model(&ctx, NOTIONAL)
+        .exact_delays_from(ctx.chipdb(), source)
+        .get(ctx.chipdb().routing_graph().node(sink))
+        .copied()
+        .expect("the clock reaches the LUT");
+    assert_eq!(session.connection_delay(data_sink).unwrap(), expected);
+    assert!(expected.late_ps > 0);
 }
 
 #[rstest]
@@ -1562,14 +1459,12 @@ fn propagated_clock_is_rejected(#[case] clock: ClockDefinition, #[case] name: &s
     let mut ctx = common::make_example_context();
     let chain = placed(&mut ctx);
     clock.apply(&mut ctx, chain.clk);
-    ctx.design
-        .sdc
-        .push_str(&format!("set_propagated_clock [get_clocks {{{name}}}]\n"));
-    let built = StaSession::build(
-        &ctx,
-        model(&ctx, NOTIONAL, PlacedEstimate::DelayTable),
-        InterconnectStage::Placed,
-    );
+    writeln!(
+        ctx.design.sdc,
+        "set_propagated_clock [get_clocks {{{name}}}]"
+    )
+    .unwrap();
+    let built = StaSession::build(&ctx, model(&ctx, NOTIONAL), InterconnectStage::Placed);
     assert!(matches!(
         built,
         Err(StaSessionError::PropagatedClock { clock }) if clock == name
@@ -1639,7 +1534,7 @@ fn required_time_norm_is_the_ruststa_criticality(#[case] sdc: &str, #[case] pair
             .sink_timing(sink)
             .expect("a live user is a sink")
             .criticality()
-            .map(|crit| crit.value());
+            .map(eisenjoch::sta::Criticality::value);
         let normalised = session
             .normalised_criticality(sink, CritNorm::RequiredTime)
             .expect("a live user is a sink");
@@ -1690,8 +1585,7 @@ fn wns_relaxed_norm_desaturates_only_a_failing_pair(#[case] period_ps: DelayT, #
 }
 
 fn fabulous_lc_context(features: &[(&str, &str)]) -> Context {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
-    let mut ctx = Context::new(ChipDb::load(&path).expect("FABulous chipdb loads"));
+    let mut ctx = fixture_context("fabulous.bin");
     let lc = add_cell(&mut ctx, "lc", "FABULOUS_LC");
     for &(feature, value) in features {
         let key = ctx.id(feature);
@@ -1735,9 +1629,50 @@ fn fabulous_lc_timing_feature_is_a_single_bit(#[case] value: &str) {
             value: got,
             ..
         }) => {
-            assert_eq!((feature.as_str(), got.as_str()), ("FF", value))
+            assert_eq!((feature.as_str(), got.as_str()), ("FF", value));
         }
         other => panic!("expected an invalid FF value, got {other:?}"),
+    }
+}
+
+#[rstest]
+#[case::register_first(["1", "0"])]
+#[case::logic_first(["0", "1"])]
+fn each_fabulous_lc_is_timed_by_its_own_variant(#[case] ff: [&str; 2]) {
+    let mut ctx = fabulous_lc_context(&[]);
+    ctx.populate_bel_buckets();
+    let clk = add_net(&mut ctx, "clk");
+    for (name, value) in ["first", "second"].into_iter().zip(ff) {
+        let lc = add_cell(&mut ctx, name, "FABULOUS_LC");
+        let key = ctx.id("FF");
+        ctx.design
+            .cell_edit(lc)
+            .set_param(key, Property::bit_vector(value));
+        let [input, output] = ["i", "o"].map(|end| add_net(&mut ctx, &format!("{name}_{end}")));
+        sink(&mut ctx, clk, lc, "CLK");
+        sink(&mut ctx, input, lc, "I0");
+        drive(&mut ctx, output, lc, "O");
+        let bel = ctx
+            .bels_valid_for_cell_type(ctx.id("FABULOUS_LC"))
+            .iter()
+            .copied()
+            .find(|&bel| ctx.bel(bel).is_available())
+            .expect("the fabric has a free LC BEL");
+        assert!(ctx.bind_bel(bel, lc, PlaceStrength::Placer));
+    }
+
+    let annotation =
+        routed_back_annotation(&ctx, &model(&ctx, NOTIONAL)).expect("the design annotates");
+
+    for (name, value) in ["first", "second"].into_iter().zip(ff) {
+        let cell = annotation
+            .cells
+            .iter()
+            .find(|cell| cell.instance == name)
+            .expect("the LC is annotated");
+        let launches = cell.iopaths.iter().any(|path| path.launch_edge.is_some());
+        let through = cell.iopaths.iter().any(|path| path.from == "I0");
+        assert_eq!((launches, through), (value == "1", value == "0"), "{name}");
     }
 }
 
@@ -1763,7 +1698,7 @@ fn pip_delay_adds_the_driven_node_wire_rc(
         node_res: corners(100_000, 300_000),
         node_cap: corners(50, 100),
     }));
-    let model = InterconnectModel::new(&ctx, ClasslessPips::Reject, PlacedEstimate::ExactSearch)
+    let model = InterconnectModel::new(&ctx, ClasslessPips::Reject)
         .expect("every pip and wire class is in range");
     assert_eq!(
         model.pip_delay(ctx.chipdb(), PipId::new(0, 0)),
@@ -1806,9 +1741,7 @@ fn cgra_pip(ctx: &Context, ((x, y), src, dst): ((i32, i32), &str, &str)) -> PipI
 /// Pad `a` in context 0 drives pad `b` in context 1 through one NextCycle register, with each
 /// clock in `clocks` driven by its own unplaced pad and the pads timed against the first clock.
 fn cgra_next_cycle_net(clocks: &[&str]) -> (Context, NetId) {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous_cgra.bin");
-    let mut ctx = Context::new(ChipDb::load(&path).expect("CGRA chipdb loads"));
+    let mut ctx = fixture_context("fabulous_cgra.bin");
     for &clock in clocks {
         let pad = add_cell(&mut ctx, &format!("$io${clock}"), "$nextpnr_IBUF");
         let net = add_net(&mut ctx, clock);
@@ -1853,7 +1786,7 @@ fn next_cycle_crossing_is_a_register_on_the_clock(
     #[case] segment: &[((i32, i32), &str, &str)],
 ) {
     let (ctx, net) = cgra_next_cycle_net(&["clk"]);
-    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::ExactSearch).expect("model");
+    let model = InterconnectModel::new(&ctx, NOTIONAL).expect("model");
     let segment_ps: DelayT = segment
         .iter()
         .map(|&pip| {
@@ -1896,7 +1829,7 @@ fn next_cycle_crossing_is_a_register_on_the_clock(
 #[case::two_clocks(&["clk", "clk2"])]
 fn next_cycle_crossing_needs_exactly_one_clock(#[case] clocks: &[&str]) {
     let (ctx, _) = cgra_next_cycle_net(clocks);
-    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::ExactSearch).expect("model");
+    let model = InterconnectModel::new(&ctx, NOTIONAL).expect("model");
     let err = StaSession::build(&ctx, model, InterconnectStage::Routed)
         .expect_err("the cut needs one clock");
     assert!(
@@ -1908,7 +1841,7 @@ fn next_cycle_crossing_needs_exactly_one_clock(#[case] clocks: &[&str]) {
 #[test]
 fn next_cycle_sink_rejects_a_single_connection_delay() {
     let (ctx, net) = cgra_next_cycle_net(&["clk"]);
-    let model = InterconnectModel::new(&ctx, NOTIONAL, PlacedEstimate::ExactSearch).expect("model");
+    let model = InterconnectModel::new(&ctx, NOTIONAL).expect("model");
     let mut session = StaSession::build(&ctx, model, InterconnectStage::Routed).expect("session");
     let sink = NetSink { net, user: 0 };
     let err = session

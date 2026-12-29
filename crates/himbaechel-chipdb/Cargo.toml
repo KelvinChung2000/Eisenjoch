@@ -1,0 +1,28 @@
+[package]
+name = "himbaechel-chipdb"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Reader for the chip databases of nextpnr-himbaechel"
+
+[features]
+test-utils = []
+
+[dependencies]
+derive_more = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
+memmap2 = "0.9.11"
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10.9"
+thiserror = { workspace = true }
+zerocopy = { version = "0.8.66", features = ["derive"] }
+
+[dev-dependencies]
+himbaechel-chipdb = { path = ".", features = ["test-utils"] }
+rstest = "0.28"
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use circt_ir::{Circt, Context, Technology, TechnologyCosts};
-use himbaechel_db::chipdb::ChipDb;
+use eisenjoch_db::chipdb::ChipDb;
 
 /// The path in a `--chipdb=<file>` option.
 pub fn chipdb(argument: &str) -> Result<&Path, String> {

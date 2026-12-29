@@ -1,0 +1,25 @@
+id: rust-short-docs
+language: Rust
+severity: error
+message: A doc block is at most 5 lines.
+note: Keep the contract and delete the rest. A block that needs more lines often documents an item that does too much.
+rule:
+  kind: line_comment
+  regex: '^//[/!]'
+  not:
+    precedes: { kind: line_comment, regex: '^//[/!]' }
+  follows:
+    kind: line_comment
+    regex: '^//[/!]'
+    follows:
+      kind: line_comment
+      regex: '^//[/!]'
+      follows:
+        kind: line_comment
+        regex: '^//[/!]'
+        follows:
+          kind: line_comment
+          regex: '^//[/!]'
+          follows:
+            kind: line_comment
+            regex: '^//[/!]'

@@ -1,11 +1,12 @@
 mod common;
 
-use eisenjoch::chipdb::{BelId, ChipDb, PipId, WireId};
+use common::{fixture, fixture_context, fixture_text};
+use eisenjoch::chipdb::{BelId, PipId, WireId};
 use eisenjoch::context::Context;
 use eisenjoch::flow::{place, route, FlowOptions};
 use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, PortType, Property};
-use eisenjoch::output::routed_json::{pip_name, wire_name};
+use eisenjoch::output::routed_json::{bel_name, pip_name, wire_name};
 use eisenjoch::packer::pack_default;
 use eisenjoch::pcf::{
     apply, parse, ApplyError, Command, Element, Located, ParseFault, PlugArc, PlugPort,
@@ -107,15 +108,13 @@ fn rejects_an_invalid_regex() {
 }
 
 fn fabulous_context() -> Context {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
-    Context::new(ChipDb::load(&path).expect("FABulous chipdb loads"))
+    fixture_context("fabulous.bin")
 }
 
 fn bel_named(ctx: &Context, name: &str) -> BelId {
-    let chipdb = ctx.chipdb();
-    chipdb
+    ctx.chipdb()
         .bels()
-        .find(|&bel| format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel)) == name)
+        .find(|&bel| bel_name(ctx, bel) == name)
         .unwrap_or_else(|| panic!("BEL {name} exists"))
 }
 
@@ -156,15 +155,14 @@ fn names_of_type(ctx: &Context, bel_type: &str) -> Vec<String> {
     chipdb
         .bels()
         .filter(|&bel| chipdb.bel_type(bel) == bel_type)
-        .map(|bel| format!("{}/{}", chipdb.tile_name(bel.tile()), chipdb.bel_name(bel)))
+        .map(|bel| bel_name(ctx, bel))
         .collect()
 }
 
-fn placed(ctx: &mut Context) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fabulous.bin");
-    let mut options = FlowOptions::new(path, "unused.json");
+fn untimed() -> FlowOptions {
+    let mut options = FlowOptions::new(fixture("fabulous.bin"), "unused.json");
     options.timing_driven = false;
-    place(ctx, &options).expect("places");
+    options
 }
 
 #[test]
@@ -175,7 +173,7 @@ fn prohibit_bel_leaves_the_placer_only_the_free_io_bel() {
     let free = io_bels.pop().expect("an IO BEL");
     applied(&mut ctx, &format!("prohibit_bel {}", io_bels.join("|"))).expect("applies");
     pack_default(&mut ctx).expect("pack");
-    placed(&mut ctx);
+    place(&mut ctx, &untimed()).expect("places");
     assert_eq!(ctx.design.cell(pad).bel, Some(bel_named(&ctx, &free)));
 }
 
@@ -292,12 +290,6 @@ fn rejects_a_chipdb_that_is_not_fabulous() {
     ));
 }
 
-fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
 /// The two-flop design under its fixture PCF plus `extra`, packed, placed and routed.
 fn routed_two_flops(extra: &str) -> Context {
     routed("fabulous_two_flops", extra)
@@ -306,13 +298,12 @@ fn routed_two_flops(extra: &str) -> Context {
 /// The `<design>.json` netlist under `<design>.pcf` plus `extra`, packed, placed and routed.
 fn routed(design: &str, extra: &str) -> Context {
     let mut ctx = fabulous_context();
-    let json = std::fs::read_to_string(fixture(&format!("{design}.json"))).expect("netlist");
+    let json = fixture_text(&format!("{design}.json"));
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parses");
-    let pcf = std::fs::read_to_string(fixture(&format!("{design}.pcf"))).expect("PCF");
+    let pcf = fixture_text(&format!("{design}.pcf"));
     applied(&mut ctx, &format!("{pcf}\n{extra}")).expect("applies");
     pack_default(&mut ctx).expect("pack");
-    let mut options = FlowOptions::new(fixture("fabulous.bin"), "unused.json");
-    options.timing_driven = false;
+    let options = untimed();
     place(&mut ctx, &options).expect("places");
     let nets = collect_routable_nets(&ctx);
     route(&mut ctx, &options, &nets).expect("routes");

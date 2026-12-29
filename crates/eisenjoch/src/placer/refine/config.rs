@@ -10,12 +10,10 @@ pub enum RefineDelays {
 }
 
 /// Upstream `Placer1Cfg` with its defaults, restricted to what refinement reads.
-/// `net_share_weight` is omitted: upstream defaults it to 0, which zeroes the
-/// whole `nets_by_tile` term.
+/// `net_share_weight` is omitted, because upstream defaults it to 0. `constraint_weight`
+/// is omitted, because every refinement move keeps its cluster's shape.
 #[derive(Clone, Debug)]
 pub struct RefineCfg {
-    /// Penalty on cluster-constraint distance, scaled by `1/temp`.
-    pub constraint_weight: f64,
     /// Exponent applied to criticality, so near-critical arcs dominate.
     pub crit_exp: f64,
     pub crit_norm: CritNorm,
@@ -46,7 +44,6 @@ pub struct RefineCfg {
 impl Default for RefineCfg {
     fn default() -> Self {
         Self {
-            constraint_weight: 10.0,
             crit_exp: 8.0,
             crit_norm: CritNorm::RequiredTime,
             delays: RefineDelays::ExactSearch,

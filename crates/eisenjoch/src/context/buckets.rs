@@ -144,10 +144,6 @@ impl Context {
         Ok(())
     }
 
-    pub fn package(&self) -> Option<&str> {
-        self.package.as_ref().map(|p| p.name.as_str())
-    }
-
     /// Keep `bel` out of every bucket, so no placer chooses it. Explicit bindings still reach it.
     pub fn prohibit_bel(&mut self, bel: BelId) {
         self.prohibited_bels.insert(bel);

@@ -1,13 +1,21 @@
+"""Rewrite a flat Yosys netlist of `$lut` and flip-flop cells with only LUT6 and DFF cells.
+
+Usage: vtr_to_lut6.py <in.json> <out.json>
+"""
+
 import json
 import sys
 from pathlib import Path
+
+type Bit = int | str
 
 LUT_INPUTS = 6
 ZERO_INIT = "0" * 64
 
 
-def lut6(inputs: list, output: int) -> dict:
-    assert len(inputs) <= LUT_INPUTS, f"{len(inputs)} inputs exceed a LUT6"
+def lut6(inputs: list[Bit], output: Bit) -> dict:
+    if len(inputs) > LUT_INPUTS:
+        raise ValueError(f"{len(inputs)} inputs exceed a LUT6. Map with `abc -lut 6`.")
     padded = inputs + ["0"] * (LUT_INPUTS - len(inputs))
     connections = {f"I[{i}]": [bit] for i, bit in enumerate(padded)}
     connections["F"] = [output]
@@ -22,7 +30,7 @@ def lut6(inputs: list, output: int) -> dict:
     }
 
 
-def dff(clock: int, data: int, output: int) -> dict:
+def dff(clock: Bit, data: Bit, output: Bit) -> dict:
     return {
         "type": "DFF",
         "parameters": {},
@@ -50,9 +58,8 @@ def convert(module: dict) -> dict:
         if kind == "$lut":
             cells[name] = lut6(conn["A"], conn["Y"][0])
             continue
-        assert kind.startswith(("$_DFF", "$_SDFF", "$_DLATCH")), (
-            f"unmapped cell type {kind}"
-        )
+        if not kind.startswith(("$_DFF", "$_SDFF", "$_DLATCH")):
+            raise ValueError(f"unmapped cell type {kind}. Run techmap on the design.")
         clock_port = "E" if kind.startswith("$_DLATCH") else "C"
         controls = [
             conn[port][0] for port in ("E", "R") if port in conn and port != clock_port

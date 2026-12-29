@@ -1,24 +1,25 @@
 use rustc_hash::FxHashMap;
 
 use crate::context::{BelPin, Context};
-use crate::netlist::{CellId, NetId};
+use crate::netlist::{CellId, CellPin, NetId};
 use crate::placer::PlacerError;
 use crate::sta::{
-    CritNorm, DelayBounds, InterconnectModel, NetSink, PlacedEstimate, StaSession,
+    CritNorm, DelayBounds, InterconnectModel, NetSink, StaSession, StaSessionError,
     NOTIONAL_CLASSLESS_PIPS,
 };
 
 use super::config::{CriticalityEstimate, TimingTerm};
+use super::failed;
 
-fn failed(msg: impl Into<String>) -> PlacerError {
-    PlacerError::PlacementFailed(msg.into())
+fn timing_fault(error: impl Into<StaSessionError>) -> PlacerError {
+    failed(format!("land_use timing: {}", error.into()))
 }
 
 /// Per-net multiplier `1 + weight * crit^exponent` on the interaction weights.
 pub(super) struct NetScale(FxHashMap<NetId, f64>);
 
 impl NetScale {
-    pub fn of(&self, net: NetId) -> f64 {
+    pub(super) fn of(&self, net: NetId) -> f64 {
         self.0[&net]
     }
 }
@@ -91,7 +92,7 @@ impl ZoneDelay {
         model: &InterconnectModel,
         sinks: &[TimedSink],
     ) -> Result<Self, PlacerError> {
-        let bucket_port = |pin: crate::netlist::CellPin| {
+        let bucket_port = |pin: CellPin| {
             (
                 ctx.resolve_bucket(ctx.design.cell(pin.cell).cell_type),
                 pin.port,
@@ -147,24 +148,20 @@ impl ZoneDelay {
                 };
                 let loc = ctx.bel(bel).loc();
                 let (dx, dy) = (
-                    (loc.x - origin.x).abs() as f64,
-                    (loc.y - origin.y).abs() as f64,
+                    f64::from((loc.x - origin.x).abs()),
+                    f64::from((loc.y - origin.y).abs()),
                 );
-                match reached.get(ctx.chipdb().routing_graph().node(wire)) {
-                    Some(d) => {
-                        early.push(Sample {
-                            dx,
-                            dy,
-                            delay_ps: d.early_ps as f64,
-                        });
-                        late.push(Sample {
-                            dx,
-                            dy,
-                            delay_ps: d.late_ps as f64,
-                        });
-                    }
-                    None => unreached += 1,
-                }
+                let Some(delay) = reached.get(ctx.chipdb().routing_graph().node(wire)) else {
+                    unreached += 1;
+                    continue;
+                };
+                let sample = |delay_ps| Sample {
+                    dx,
+                    dy,
+                    delay_ps: f64::from(delay_ps),
+                };
+                early.push(sample(delay.early_ps));
+                late.push(sample(delay.late_ps));
             }
         }
         let fit = |samples: &[Sample]| {
@@ -180,7 +177,7 @@ impl ZoneDelay {
             early: fit(&early)?,
             late: fit(&late)?,
         };
-        eprintln!(
+        log::info!(
             "[land_use] zone delay from {}.{} at ({},{}): {} samples, {unreached} unreached, {delay:?}",
             ctx.name_of(source_bucket),
             ctx.name_of(source_port),
@@ -218,19 +215,16 @@ pub(super) struct Timing {
 
 impl Timing {
     /// Times the design with zero interconnect delay; fails when no clock constrains any sink.
-    pub fn ideal(ctx: &Context, term: TimingTerm) -> Result<Self, PlacerError> {
-        let sta = |e: crate::sta::StaSessionError| failed(format!("land_use timing: {e}"));
-        let model =
-            InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-                .map_err(|e| sta(e.into()))?;
+    pub(super) fn ideal(ctx: &Context, term: TimingTerm) -> Result<Self, PlacerError> {
+        let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).map_err(timing_fault)?;
         let mut sinks = Vec::new();
         let zone_delay_model = model.clone();
-        let session = StaSession::build_ideal(ctx, model).map_err(sta)?;
+        let session = StaSession::build_ideal(ctx, model).map_err(timing_fault)?;
         for (net, info) in ctx.design.iter_alive_nets() {
             let Some(driver) = info.driver() else {
                 continue;
             };
-            for user in session.timed_users(net).map_err(sta)? {
+            for user in session.timed_users(net).map_err(timing_fault)? {
                 sinks.push(TimedSink {
                     sink: NetSink { net, user },
                     driver: driver.cell,
@@ -253,8 +247,7 @@ impl Timing {
     }
 
     /// `1 + weight * crit^exponent` per net, `crit` the largest WNS-relaxed sink criticality.
-    pub fn scale(&self, ctx: &Context) -> Result<NetScale, PlacerError> {
-        let sta = |e: crate::sta::StaSessionError| failed(format!("land_use timing: {e}"));
+    pub(super) fn scale(&self, ctx: &Context) -> Result<NetScale, PlacerError> {
         let mut crit: FxHashMap<NetId, f64> = ctx
             .design
             .iter_alive_nets()
@@ -265,7 +258,7 @@ impl Timing {
             if let Some(c) = self
                 .session
                 .normalised_criticality(s.sink, CritNorm::WnsRelaxed)
-                .map_err(sta)?
+                .map_err(timing_fault)?
             {
                 timed += 1;
                 let net = crit
@@ -287,7 +280,7 @@ impl Timing {
             .iter()
             .map(|b| b.wns_ns)
             .fold(f64::INFINITY, f64::min);
-        eprintln!(
+        log::info!(
             "[land_use] timing: {timed}/{} sinks timed, {above_half} nets with crit > 0.5, WNS {wns:.3} ns",
             self.sinks.len()
         );
@@ -302,7 +295,7 @@ impl Timing {
     }
 
     /// Re-times the design with zone-centroid delays; `position` maps a cell to its tile coordinates.
-    pub fn refresh(
+    pub(super) fn refresh(
         &mut self,
         same_row: impl Fn(CellId, CellId) -> bool,
         position: impl Fn(CellId) -> Result<(f64, f64), PlacerError>,
@@ -314,16 +307,17 @@ impl Timing {
             .sinks
             .iter()
             .map(|s| {
-                let delay = match same_row(s.driver, s.user) {
-                    true => DelayBounds::ZERO,
-                    false => zone_delay.between(position(s.driver)?, position(s.user)?),
+                let delay = if same_row(s.driver, s.user) {
+                    DelayBounds::ZERO
+                } else {
+                    zone_delay.between(position(s.driver)?, position(s.user)?)
                 };
                 Ok((s.sink, delay))
             })
             .collect::<Result<Vec<_>, PlacerError>>()?;
         self.session
             .set_connection_delays(&delays)
-            .map_err(|e| failed(format!("land_use timing: {e}")))?;
+            .map_err(timing_fault)?;
         Ok(())
     }
 }
@@ -338,7 +332,7 @@ mod tests {
     #[case::vertical_dearer(120.0, 30.0, 70.0)]
     fn fit_recovers_a_planted_plane(#[case] c0: f64, #[case] cx: f64, #[case] cy: f64) {
         let samples: Vec<Sample> = (0..20)
-            .flat_map(|dx| (0..15).map(move |dy| (dx as f64, dy as f64)))
+            .flat_map(|dx| (0..15).map(move |dy| (f64::from(dx), f64::from(dy))))
             .map(|(dx, dy)| Sample {
                 dx,
                 dy,

@@ -1,5 +1,6 @@
-use std::path::{Path, PathBuf};
+mod common;
 
+use common::repo_file;
 use eisenjoch::chipdb::{CellPinRegArcPod, ChipDb, TimingValue};
 use eisenjoch::common::DelayT;
 use eisenjoch::context::{BelPin, Context};
@@ -10,18 +11,9 @@ use eisenjoch::placer::heap::PlacerHeapCfg;
 use eisenjoch::placer::{Placer, PlacerHeap};
 use eisenjoch::read_packed;
 use eisenjoch::sta::{
-    DelayBounds, InterconnectModel, InterconnectStage, PlacedEstimate, StaSession,
-    NOTIONAL_CLASSLESS_PIPS,
+    DelayBounds, InterconnectModel, InterconnectStage, StaSession, NOTIONAL_CLASSLESS_PIPS,
 };
 use rstest::rstest;
-
-fn repo_file(relative: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(relative);
-    assert!(path.exists(), "{} is missing", path.display());
-    path
-}
 
 fn xc7_context() -> Context {
     let db = ChipDb::load(&repo_file("chip_database/xc7_standard.bin")).expect("load xc7 chipdb");
@@ -111,7 +103,7 @@ fn stereovision3(period_ps: DelayT) -> Context {
     let json = std::fs::read_to_string(repo_file("benchmark/output/stereovision3.json"))
         .expect("read stereovision3");
     ctx.design = parse_json(&json, &ctx.id_pool).expect("parse stereovision3");
-    packer::pack(&mut ctx, None).expect("pack");
+    packer::pack_default(&mut ctx).expect("pack");
     for clock in ["tm3_clk_v0", "tm3_clk_v2"] {
         let net = ctx
             .design
@@ -127,8 +119,7 @@ fn stereovision3(period_ps: DelayT) -> Context {
 #[ignore = "needs benchmark/output/stereovision3.json and the xc7_standard.bin"]
 fn stereovision3_session_has_finite_setup_and_hold_slack(#[case] period_ps: DelayT) {
     let ctx = stereovision3(period_ps);
-    let model = InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-        .expect("interconnect model");
+    let model = InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS).expect("interconnect model");
     let session = StaSession::build_ideal(&ctx, model).expect("session");
 
     let mut setup = Vec::new();
@@ -162,10 +153,8 @@ fn stereovision3_placed_session_matches_exhaustive_search(#[case] net_name: &str
     PlacerHeap
         .place(&mut ctx, &PlacerHeapCfg::default())
         .expect("heap placement");
-    let model = || {
-        InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS, PlacedEstimate::ExactSearch)
-            .expect("interconnect model")
-    };
+    let model =
+        || InterconnectModel::new(&ctx, NOTIONAL_CLASSLESS_PIPS).expect("interconnect model");
     let session =
         StaSession::build(&ctx, model(), InterconnectStage::Placed).expect("placed session");
     let setup: Vec<f64> = ctx

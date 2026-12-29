@@ -1,0 +1,10 @@
+id: rust-no-glob-reexport
+language: Rust
+severity: error
+message: Name each re-exported item.
+note: A glob re-export hides where an item is defined and what a crate promises.
+rule:
+  kind: use_declaration
+  all:
+    - has: { kind: visibility_modifier }
+    - has: { kind: use_wildcard, stopBy: end }

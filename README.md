@@ -43,7 +43,7 @@ git submodule update --init --checkout --recursive -- third_party/nextpnr
 ```
 
 `.gitmodules` sets `update = none` for this submodule, so a plain
-`git submodule update` and a Cargo git dependency on `himbaechel-db` skip it.
+`git submodule update` and a Cargo git dependency on `eisenjoch-db` skip it.
 `--checkout` overrides that setting.
 
 ```sh
@@ -58,7 +58,7 @@ cmake --build build/nextpnr --target eisenjoch-nextpnr
 Load the bridge with `nextpnr_upstream::Nextpnr::load` and pass a `Request` to
 `Nextpnr::run`. The request names the Himbächel device, the chip database, the
 Yosys JSON input, the output path, the placer, the router, the seed and the last
-stage to run. The first supported device is the Himbächel `EXAMPLE` device.
+stage to run. The first supported device is the Himbächel `EX1` device.
 
 ## Import Verilog into CIRCT IR
 
@@ -472,6 +472,21 @@ The command writes `my-project/.FABulous/chipdb-fabulous.bin`. When FABulous
 fails to load the fabric, for example with no Yosys on `PATH`, `FABulous run`
 still exits 0 and writes nothing. Check that the log prints the chipdb path.
 
+`--fasm` takes each FASM name from the chipdb. With `FAB_HIMBAECHEL__FASM_NAMES=true`, after
+`gen_all_tile`, the plugin also writes these names to `fasm-names.json`. Add them to the chipdb:
+
+```sh
+uv run --project "$EISENJOCH" --extra cli eisenjoch-fasm-names \
+  --chipdb my-project/.FABulous/chipdb-fabulous.bin \
+  --names my-project/.FABulous/fasm-names.json --output chipdb-named.bin
+```
+
+Without the names, `eisenjoch --fasm` stops before placement.
+
+With `--annotate-fasm`, the file also names the part, the site of each cell and the
+net of each routed feature, as FASM annotations. The configured bits are the same.
+Give `--part` when the chipdb serves several parts.
+
 Synthesise with `synth_fabulous` and the project's `yosys/` library, as the
 project's `Test/Taskfile.yml` `run-yosys` task does. The `BEL` attributes in
 `top_wrapper.v` fix each IO cell to its BEL, and the FABulous packer keeps them.
@@ -494,7 +509,7 @@ that holds `my-project`.
 
 ```sh
 uv run --project "$EISENJOCH" --extra cli eisenjoch \
-  --chipdb my-project/.FABulous/chipdb-fabulous.bin --json design.json --fasm design.fasm
+  --chipdb chipdb-named.bin --json design.json --fasm design.fasm
 bit_gen -genBitstream design.fasm my-project/.FABulous/bitStreamSpec.bin design.bin
 ```
 
@@ -502,8 +517,9 @@ Timing-driven placement and routing is on by default and needs a net that
 drives a register clock pin. Pass `--no-timing-driven` for a purely
 combinational design. `--freq 50` sets a 50 MHz target on every register clock
 net, and the target is 12 MHz without it. A design that fails timing after routing
-exits 1 and gets no FASM unless `--timing-allow-fail` is passed. `eisenjoch` reads no PCF, so the IO
-placement comes only from the `BEL` attributes in `top_wrapper.v`.
+exits 1 and gets no FASM unless `--timing-allow-fail` is passed. Here the IO
+placement comes from the `BEL` attributes in `top_wrapper.v`. `--pcf design.pcf`
+applies a FABulous physical constraints file before packing.
 
 Timing is repaired before and after routing. Before routing, cells on failing
 setup paths move, or their drivers are replicated. On 7-series parts, LUT1
@@ -551,6 +567,98 @@ Add `--break-config-loops`, which the next section explains, before the
 bitstream goes onto silicon. FABulous 4dc66b20a, nextpnr 856ef0ff and Yosys 0.70
 run this flow on the stock `sequential_16bit_en` demo.
 
+## Add FASM names to a chip database
+
+`--fasm` needs a chip database with a FASM section, which holds the names of its
+tiles, sites, pins and features. A generator creates every tile and pip, so it knows
+these names. It gives them in one of two ways.
+
+### Names file
+
+A generator writes a JSON file beside its chip database, and `eisenjoch-fasm-names` adds it.
+This suits a fabric with one site for each BEL and feature names that follow a rule. The
+generator needs no eisenjoch package.
+
+```json
+{
+  "version": 1,
+  "chipdb_sha256": "the SHA-256 of the chip database",
+  "known_ids": [],
+  "parts": ["my-part"],
+  "tile_name": "X{x}Y{y}",
+  "site_name": "{tile}.{site}",
+  "pip_feature": "{source}.{destination}",
+  "tile_types": {
+    "LOGIC": {
+      "features": {"B.A": "7 !8", "C.A": "!7 8", "A.F": "", "A.INIT[0]": "3", "A.INIT[1]": "2"},
+      "luts": {
+        "A": [{
+          "name": "LUT",
+          "init": "A.INIT",
+          "outputs": [{"name": "O", "inputs": ["I0"], "first_bit": 0}]
+        }]
+      }
+    }
+  }
+}
+```
+
+A tile type lists each feature with its bits. `7` is a bit that the feature sets, and `!7` is
+a bit that it clears. A PIP whose feature has no bits is permanent. Site pins, constants and
+settings come from the chip database and the features.
+
+### Python API
+
+For any other device, the generator passes the names to `add_fasm_names` together with the
+finished chip data:
+
+```python
+from pathlib import Path
+
+from eisenjoch.chipdb import (
+    Bit,
+    FasmNames,
+    Feature,
+    Pip,
+    PipKind,
+    Tile,
+    TileType,
+    add_fasm_names,
+)
+
+switch = TileType(
+    chip_type="SWITCH",
+    pips={("IN", "OUT"): Pip(kind=PipKind.PROGRAMMABLE, feature="IN.OUT")},
+    sites=[],
+    features=[Feature(name="IN.OUT", bits=[Bit(number=0)])],
+)
+names = FasmNames(
+    known_ids=[],  # the strings of constids.inc, if the generator has that file
+    parts=["my-part"],
+    tile_types={"SWITCH": switch},
+    tiles={(0, 0): Tile(name="X0Y0", tile_type="SWITCH", sites=[])},
+)
+Path("chipdb.bin").write_bytes(add_fasm_names(chip_data, names=names))
+```
+
+Every pip of a tile type and every tile of the grid must have an entry. A pip inside a
+site has no FASM name, so its entry is `None`.
+
+The bits of a `Feature` tell which features exclude each other: two features of a tile that need
+different values for one bit cannot both be on. The number of a `Bit` is any number that is unique
+within the tile type. It is not a place in the bitstream, which the bitstream specification gives.
+
+A `Site` lists its LUTs with the pins that each output reads, and its settings. A setting is
+a number (`Word`) or a choice of options, where each option sets some features.
+`site_settings(prefix, features)` makes the settings of a site from its features.
+
+A name starts with a letter and has only letters, digits and `_`. The name of a site
+or a setting can join such names with dots, and an option can be any text on one line.
+`himbaechel_device::Device` rejects any other name, except on a wire that no named pip touches.
+[`examples/add_fasm_names.py`](examples/add_fasm_names.py) names tiles with sites.
+Rust programs call `with_fasm_names` of the crate
+[`himbaechel-chipdb`](crates/himbaechel-chipdb).
+
 ## Check a FABulous bitstream for combinational loops
 
 A FABulous config latch holds 0 unless the bitstream sets it. So every mux the
@@ -588,18 +696,18 @@ uv run --extra cli eisenjoch --chipdb my-project/.FABulous/chipdb-fabulous.bin \
 ## Compare against the upstream executable
 
 ```sh
-cmake --build build/nextpnr --target nextpnr-himbaechel
+cmake --build build/nextpnr --target nextpnr-himbaechel nextpnr-himbaechel-example-chipdb
 NEXTPNR_BUILD="$PWD/build/nextpnr" cargo test -p nextpnr-upstream -- --ignored
 ```
 
 These tests check two things. The bridge must route like `nextpnr-himbaechel`.
 Upstream and `himbaechel-chipdb` must read the same BEL, wire and pip counts from
-`npnr_baseline/shared_chipdb.bin`.
+the example chip database, which nextpnr's own generator writes.
 
 ## Update the nextpnr revision
 
-Fetch upstream and check out the new revision in the submodule. Run
-`cargo test -p chipdb-layout`, which compares the `himbaechel-chipdb` structs
-with upstream's `himbaechel/chipdb.h`. Rebuild the bridge and the upstream
-executable, then run the tests above. Stage `third_party/nextpnr` to record the
-new revision in Eisenjoch.
+Dependabot looks at nextpnr `main` each day and opens a pull request for commits
+that are at least 3 days old. CI runs the tests above on it. `cargo test -p
+chipdb-layout` fails when upstream changes the chip database format. When upstream
+changes its xilinx constids, copy them over
+`crates/eisenjoch-db/src/chipdb/xilinx_constids.inc`.

@@ -1,0 +1,29 @@
+[package]
+name = "eisenjoch-db"
+version = "0.1.0"
+edition = "2021"
+description = "Netlist model and Yosys JSON frontend on a Himbaechel chip database"
+
+[features]
+default = []
+test-utils = ["himbaechel-chipdb/test-utils"]
+
+[dependencies]
+himbaechel-chipdb = { workspace = true }
+derive_more = { workspace = true }
+rustc-hash = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+lasso = { workspace = true }
+strum = { workspace = true }
+zerocopy = { version = "0.8", features = ["derive", "alloc"] }
+
+[dev-dependencies]
+eisenjoch-db = { path = ".", features = ["test-utils"] }
+himbaechel-device = { workspace = true }
+himbaechel-fixtures = { workspace = true }
+rstest = "0.28"
+
+[lints]
+workspace = true

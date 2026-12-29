@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,6 @@ use eisenjoch::placer::PlacerError;
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router, RouterError};
-use serde_json::{Map, Value};
 
 fn watched(mut ctx: Context) -> (Context, Arc<Live>) {
     let live = Live::new();
@@ -24,28 +24,17 @@ fn route(ctx: &mut Context) -> Result<(), RouterError> {
     NRoute.route_nets(ctx, &NRouteCfg::default(), &nets)
 }
 
-fn routed_attributes(ctx: &Context, kind: &str, attribute: &str) -> Map<String, Value> {
+/// The non-empty values of `attribute` in the `kind` section of the routed JSON, by item name.
+fn routed_attributes(ctx: &Context, kind: &str, attribute: &str) -> BTreeMap<String, String> {
     let json = routed_json(ctx).expect("routed JSON");
-    let module = json["modules"]
+    json["modules"][ctx.name_of(ctx.design.top_module)][kind]
         .as_object()
-        .unwrap()
-        .values()
-        .next()
-        .unwrap();
-    module[kind]
-        .as_object()
-        .unwrap()
+        .expect("a section of the top module")
         .iter()
         .filter_map(|(name, item)| {
             let value = item["attributes"][attribute].as_str()?.trim_end();
-            (!value.is_empty()).then(|| (name.clone(), Value::from(value)))
+            (!value.is_empty()).then(|| (name.clone(), value.to_owned()))
         })
-        .collect()
-}
-
-fn names(map: &std::collections::BTreeMap<String, String>) -> Map<String, Value> {
-    map.iter()
-        .map(|(name, value)| (name.clone(), Value::from(value.as_str())))
         .collect()
 }
 
@@ -60,7 +49,7 @@ fn a_request_captures_nroute_at_its_next_offer() {
     assert!(placed.frame.nets.is_empty());
     assert_eq!(placed.netlist.as_ref(), &routed_json(&ctx).unwrap());
     let cells = routed_attributes(&ctx, "cells", "NEXTPNR_BEL");
-    assert_eq!(names(&placed.frame.cells), cells);
+    assert_eq!(placed.frame.cells, cells);
 
     live.request();
     route(&mut ctx).expect("negotiation converges");
@@ -81,8 +70,8 @@ fn a_request_captures_nroute_at_its_next_offer() {
     ctx.publish_live(LiveProgress::bound("routed", None));
     let routed = live.latest().unwrap();
     assert_eq!(routed.frame.version, 3);
-    assert_eq!(names(&routed.frame.cells), cells);
-    assert_eq!(names(&routed.frame.nets), routing);
+    assert_eq!(routed.frame.cells, cells);
+    assert_eq!(routed.frame.nets, routing);
 }
 
 #[test]

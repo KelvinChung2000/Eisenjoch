@@ -3,8 +3,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-import numpy as np
-import polars as pl
+import numpy as np  # ty: ignore[import-not-found]
+import polars as pl  # ty: ignore[import-not-found]
 
 QUANTILES = (0.5, 0.9, 0.99)
 
@@ -188,8 +188,10 @@ def repetition_report(searches: pl.DataFrame) -> None:
     joined = keyed.filter(pl.col("iteration") > 0).join(
         previous, on=["iteration", "net", "sink"], how="left"
     )
-    same_sources = (joined["source_digest"] == joined["prev_source"]).fill_null(False)
-    same_path = (joined["path_digest"] == joined["prev_path"]).fill_null(False)
+    same_sources = (joined["source_digest"] == joined["prev_source"]).fill_null(
+        value=False
+    )
+    same_path = (joined["path_digest"] == joined["prev_path"]).fill_null(value=False)
     n = joined.height
     print(f"searches in iterations >= 1: {n}")
     if n == 0:

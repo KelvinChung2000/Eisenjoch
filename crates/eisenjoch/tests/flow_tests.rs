@@ -1,17 +1,16 @@
+mod common;
+
 use std::path::{Path, PathBuf};
+
+use common::{fixture, fixture_text, repo_file};
 
 use eisenjoch::flow::{run, FlowError, FlowOptions};
 use eisenjoch::live::{Cancelled, Live};
+use eisenjoch::output::fasm::FasmError;
 use rstest::rstest;
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
 fn blinky() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demo/blinky.json")
+    repo_file("demo/blinky.json")
 }
 
 fn flow(
@@ -59,6 +58,21 @@ fn a_cancelled_flow_stops_before_packing() {
     assert!(live.latest().is_none());
 }
 
+#[test]
+fn a_chipdb_without_fasm_names_stops_a_flow_that_writes_fasm() {
+    let mut options = FlowOptions::new(fixture("example.bin"), blinky());
+    options.fasm = Some("design.fasm".into());
+    let (result, lines) = flow(&options, None);
+    assert!(
+        matches!(
+            result,
+            Err(FlowError::Fasm(FasmError::NoFasmSection { .. }))
+        ),
+        "{result:?}"
+    );
+    assert!(lines.is_empty());
+}
+
 #[rstest]
 #[case(0.0)]
 #[case(-12.0)]
@@ -89,9 +103,8 @@ fn a_pcf_frequency_clocks_the_flow_without_a_default() {
 
 fn plug_period_ns(max_ns: f64) -> f64 {
     let dir = tempfile::tempdir().expect("temp dir");
-    let pcf = std::fs::read_to_string(fixture("fabulous_plug.pcf"))
-        .expect("PCF")
-        .replace("I:O:1.0:2.0", &format!("I:O:1.0:{max_ns}"));
+    let pcf =
+        fixture_text("fabulous_plug.pcf").replace("I:O:1.0:2.0", &format!("I:O:1.0:{max_ns}"));
     let pcf_path = dir.path().join("plug.pcf");
     std::fs::write(&pcf_path, pcf).expect("write PCF");
     let mut options = FlowOptions::new(fixture("fabulous.bin"), fixture("fabulous_plug.json"));
@@ -167,12 +180,13 @@ fn a_design_that_fails_timing_fails_the_flow_and_gets_no_fasm(
     options.report = Some(dir.path().join("report.json"));
     options.routed = Some(dir.path().join("routed.json"));
     let (result, _) = flow(&options, None);
-    match accepted {
-        true => result.expect("flow"),
-        false => assert!(
+    if accepted {
+        result.expect("flow");
+    } else {
+        assert!(
             matches!(result, Err(FlowError::TimingFailed(_))),
             "{result:?}"
-        ),
+        );
     }
     assert_eq!(dir.path().join("design.fasm").exists(), accepted);
     assert!(dir.path().join("report.json").exists());

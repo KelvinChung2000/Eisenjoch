@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{bel_location, BelRequests, LC_TYPE};
+use super::{BelRequests, LC_TYPE};
 use crate::chipdb::{BelId, WireId};
 use crate::common::IdString;
 use crate::context::{BelPin, Context};
-use crate::netlist::{CellId, CellPin, Cluster, NetId};
+use crate::netlist::{CellId, CellPin, NetId};
+use crate::packer::helpers::{join_cluster, start_cluster, ClusterOffset};
 use crate::packer::{CarryFault, PackerError};
 
 const CARRY_IN: &str = "Ci";
@@ -58,7 +59,7 @@ impl CarryGeometry {
                 [next] => next,
                 ref sinks => {
                     return Err(CarryFault::AmbiguousSuccessor {
-                        bel: bel_location(ctx, bel),
+                        bel: ctx.bel_location(bel).to_string(),
                         count: sinks.len(),
                     })
                 }
@@ -77,8 +78,8 @@ impl CarryGeometry {
                 Entry::Occupied(entry) if *entry.get() == step => {}
                 Entry::Occupied(_) => {
                     return Err(CarryFault::IrregularStep {
-                        first: bel_location(ctx, first_bel[&from.z]),
-                        second: bel_location(ctx, bel),
+                        first: ctx.bel_location(first_bel[&from.z]).to_string(),
+                        second: ctx.bel_location(bel).to_string(),
                     })
                 }
             }
@@ -162,7 +163,7 @@ pub(super) fn cluster_carry_chains(
     let geometry = CarryGeometry::derive(ctx).map_err(|fault| chain_error(ctx, first[0], fault))?;
     for chain in chains {
         if let Some((&cell, request)) = chain.iter().find_map(|cell| requests.get_key_value(cell)) {
-            let fault = CarryFault::Pinned(bel_location(ctx, request.bel));
+            let fault = CarryFault::Pinned(ctx.bel_location(request.bel).to_string());
             return Err(chain_error(ctx, cell, fault));
         }
         let slots = geometry
@@ -175,18 +176,16 @@ pub(super) fn cluster_carry_chains(
 
 fn constrain_chain(ctx: &mut Context, chain: &[CellId], slots: &[RelativeSlot]) {
     let root = chain[0];
-    let mut cluster = Cluster::new(root);
-    for (&cell, slot) in chain.iter().zip(slots) {
-        ctx.design
-            .cell_edit(cell)
-            .set_cluster(Some(root))
-            .set_constraints(slot.dx, slot.dy, slot.z, true);
-        if cell != root {
-            cluster.add_member(cell);
-            cluster.add_constrained_child(cell);
-        }
+    start_cluster(ctx, root, slots[0].z, true);
+    for (&cell, slot) in chain.iter().zip(slots).skip(1) {
+        let offset = ClusterOffset {
+            x: slot.dx,
+            y: slot.dy,
+            z: slot.z,
+            abs_z: true,
+        };
+        join_cluster(ctx, root, cell, offset);
     }
-    ctx.design.clusters.insert(root, cluster);
 }
 
 /// Every LC that uses Ci or Co, grouped head first along Co -> Ci.
@@ -257,14 +256,7 @@ impl CarryPins {
 
     /// The LC whose Ci the Co net `net` drives. Fails when the net reaches anything else.
     fn successor(&self, ctx: &Context, net: NetId) -> Result<Option<CellId>, CarryFault> {
-        let users: Vec<CellPin> = ctx
-            .design
-            .net(net)
-            .users()
-            .iter()
-            .copied()
-            .filter(|user| user.is_connected())
-            .collect();
+        let users: Vec<CellPin> = ctx.net(net).connected_users().collect();
         match users[..] {
             [] => Ok(None),
             [user] if self.is_lc_pin(ctx, user, self.ci) => Ok(Some(user.cell)),
@@ -274,7 +266,7 @@ impl CarryPins {
                     .copied()
                     .find(|&user| !self.is_lc_pin(ctx, user, self.ci))
                     .unwrap_or_else(|| users[1]);
-                Err(CarryFault::CoLeavesChain(pin_name(ctx, stray)))
+                Err(CarryFault::CoLeavesChain(ctx.pin_name(stray)))
             }
         }
     }
@@ -282,26 +274,18 @@ impl CarryPins {
     fn check_carry_driver(&self, ctx: &Context, net: NetId) -> Result<(), CarryFault> {
         match ctx.design.net(net).driver() {
             Some(driver) if self.is_lc_pin(ctx, driver, self.co) => Ok(()),
-            Some(driver) => Err(CarryFault::CiNotFromCarry(pin_name(ctx, driver))),
+            Some(driver) => Err(CarryFault::CiNotFromCarry(ctx.pin_name(driver))),
             None => Err(CarryFault::CiNotFromCarry(format!(
                 "nothing (net {})",
-                ctx.name_of(ctx.design.net(net).name)
+                ctx.net(net).name()
             ))),
         }
     }
 }
 
-fn pin_name(ctx: &Context, pin: CellPin) -> String {
-    format!(
-        "{}.{}",
-        ctx.name_of(ctx.design.cell(pin.cell).name),
-        ctx.name_of(pin.port)
-    )
-}
-
 fn chain_error(ctx: &Context, cell: CellId, fault: CarryFault) -> PackerError {
     PackerError::CarryChain {
-        cell: ctx.name_of(ctx.design.cell(cell).name).to_owned(),
+        cell: ctx.cell(cell).name().to_owned(),
         fault,
     }
 }

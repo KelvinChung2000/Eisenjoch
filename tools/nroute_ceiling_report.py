@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 
-import polars as pl
+import polars as pl  # ty: ignore[import-not-found]
 
 QUANTILES = (0.5, 0.9, 0.99)
 HEURISTICS = ("Current", "Manhattan", "Exact")
@@ -21,21 +21,21 @@ def report(ceiling: pl.DataFrame) -> None:
     print(
         f"gate 2: searches at the exact optimum={ceiling.height} of {ceiling.height} (asserted in-run)"
     )
-    for (iteration,), frame in ceiling.sort("iteration").group_by(
+    for (iteration,), searches in ceiling.sort("iteration").group_by(
         "iteration", maintain_order=True
     ):
-        cost_differs = frame.filter(
+        cost_differs = searches.filter(
             pl.col("cost_Current") != pl.col("cost_Manhattan")
         ).height
-        path_differs = frame.filter(
+        path_differs = searches.filter(
             pl.col("path_Current") != pl.col("path_Manhattan")
         ).height
-        print(f"## iteration {iteration}, {frame.height} sampled searches")
+        print(f"## iteration {iteration}, {searches.height} sampled searches")
         print(f"  cost differs from Manhattan rerun: {cost_differs}")
         print(
             f"  equal cost, other path than Manhattan rerun: {path_differs - cost_differs}"
         )
-        frame = frame.with_columns(
+        frame = searches.with_columns(
             [
                 (pl.col("pops_Manhattan") / pl.col(f"pops_{h}")).alias(
                     f"manhattan_over_{h}"

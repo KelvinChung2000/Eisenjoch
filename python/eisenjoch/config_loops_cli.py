@@ -1,12 +1,12 @@
 """Command line for the FABulous configuration loop check in `eisenjoch.config_loops`."""
 
-import sys
-from pathlib import Path
+from pathlib import Path  # noqa: TC003
 from typing import Annotated
 
 import typer
 from loguru import logger
 
+from eisenjoch.cli_logging import log_to_stderr
 from eisenjoch.config_loops import (
     ConfigLoopError,
     describe,
@@ -60,12 +60,7 @@ def check(
     Exits 1 when the design closes a loop at rest, or part-way through the write when --from
     is given. `eisenjoch --break-config-loops` breaks the loops at rest during place and route.
     """
-    logger.remove()
-    logger.add(
-        lambda message: sys.stderr.write(message),
-        level="INFO",
-        format="{level}: {message}",
-    )
+    log_to_stderr()
     try:
         fabric = load_fabric(pips, bels, spec)
         design = parse_fasm(fasm.read_text() if fasm else "", fabric)

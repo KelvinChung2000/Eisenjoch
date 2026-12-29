@@ -1,6 +1,6 @@
 //! FABulous physical constraints, the command set of upstream nextpnr's viaduct FABulous `pcf.cc`.
 //! [`parse`] turns the text into typed [`Command`]s without a chipdb, so a malformed file fails
-//! before any design state changes; [`apply`] then resolves names against the context.
+//! before any design state changes; [`apply()`] then resolves names against the context.
 
 mod apply;
 
@@ -88,14 +88,14 @@ impl PartialEq for NamePattern {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("PCF line {line}: {fault}")]
 pub struct ParseError {
     pub line: usize,
     pub fault: ParseFault,
 }
 
-#[derive(Debug, Clone, PartialEq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseFault {
     #[error("unsupported command '{0}'")]
     UnknownCommand(String),
@@ -173,15 +173,12 @@ fn parse_command(name: &str, args: &[&str]) -> Result<Command, ParseFault> {
         }
         "set_frequency" => {
             let [net, mhz] = positional("set_frequency", args)?;
-            let frequency = mhz
+            let mhz = mhz
                 .parse::<f64>()
                 .ok()
                 .filter(|mhz| mhz.is_finite() && *mhz > 0.0)
                 .ok_or(ParseFault::Frequency(mhz))?;
-            Command::SetFrequency {
-                net,
-                mhz: frequency,
-            }
+            Command::SetFrequency { net, mhz }
         }
         "set_pseudo_plug" => parse_pseudo_plug(args)?,
         "prohibit_bel" => Command::ProhibitBel(pattern("prohibit_bel", args)?),
@@ -294,11 +291,10 @@ fn plug_port(mapping: &str) -> Result<PlugPort, ParseFault> {
 
 fn plug_arc(spec: &str) -> Result<PlugArc, ParseFault> {
     let fault = || ParseFault::TimingArc(spec.to_owned());
-    let [from, to, min, max]: [&str; 4] = spec
-        .split(':')
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| fault())?;
+    let fields: Vec<&str> = spec.split(':').collect();
+    let &[from, to, min, max] = fields.as_slice() else {
+        return Err(fault());
+    };
     let delay = |text: &str| {
         text.parse::<f64>()
             .ok()

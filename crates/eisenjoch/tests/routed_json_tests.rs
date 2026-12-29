@@ -400,12 +400,12 @@ fn clock_periods(ctx: &Context) -> String {
         .iter_alive_nets()
         .map(|(_, net)| (ctx.name_of(net.name), net.clock_constraint))
         .collect();
-    periods.sort();
+    periods.sort_unstable();
     format!("{periods:?}")
 }
 
 fn user_sdc(ctx: &mut Context) {
-    ctx.design.sdc = "set_false_path -from [get_cells a] -to [get_cells b]\n".to_owned();
+    ctx.design.sdc = "set_false_path -from [get_cells a] -to [get_cells b]\n".into();
 }
 
 fn sdc(ctx: &Context) -> String {
@@ -562,8 +562,7 @@ fn reopen_rejects_a_conflicting_or_unknown_binding(
     two_luts(&mut ctx);
     let tile = ctx
         .chipdb()
-        .tile_name(ctx.chipdb().tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1))
-        .to_owned();
+        .tile_name(ctx.chipdb().tile_by_xy(LOGIC_TILE.0, LOGIC_TILE.1));
     let mut json = routed_json(&ctx).expect("routed JSON");
     corrupt(&mut json);
     assert_eq!(

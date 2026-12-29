@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use himbaechel_db::chipdb::{BelDataPod, BelId, ChipDb};
+use eisenjoch_db::chipdb::{BelDataPod, BelId, ChipDb};
 
 use super::TechnologyError;
 use crate::target::{BlockKind, Blocks, Capacity, Sites};

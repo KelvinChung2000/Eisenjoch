@@ -15,14 +15,16 @@ pub enum Axis {
     Vertical,
 }
 
+/// One value per tile, indexed `[y][x]`.
+pub type TileGrid = Vec<Vec<f64>>;
+
+/// One value for the east edge and one for the south edge of each tile.
+pub type EdgeGrids = (TileGrid, TileGrid);
+
 #[derive(Debug, Clone)]
 pub struct CongestionReport {
-    /// `[y][x]`: nets crossing the east edge of tile (x, y).
-    pub h_demand: Vec<Vec<f64>>,
-    /// `[y][x]`: nets crossing the south edge of tile (x, y).
-    pub v_demand: Vec<Vec<f64>>,
-    pub h_congestion: Vec<Vec<f64>>,
-    pub v_congestion: Vec<Vec<f64>>,
+    pub h_congestion: TileGrid,
+    pub v_congestion: TileGrid,
     pub max_congestion: f64,
     pub avg_congestion: f64,
     pub hotspot: (i32, i32),
@@ -75,238 +77,143 @@ pub fn bresenham_line_into(points: &mut Vec<(i32, i32)>, x0: i32, y0: i32, x1: i
     }
 }
 
-/// `(east, south)` edge capacity per tile, `max(nwires / WIRES_PER_EDGE_TRACK, 1)`:
-/// the generic chipdb has no per-direction wire types.
-pub fn compute_tile_capacities(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
-    let w = ctx.chipdb().width();
-    let h = ctx.chipdb().height();
-    let wu = w as usize;
-    let hu = h as usize;
-
-    let mut h_capacity = vec![vec![0.0f64; wu]; hu];
-    let mut v_capacity = vec![vec![0.0f64; wu]; hu];
-    for ty in 0..h {
-        for tx in 0..w {
-            let tile_idx = ty * w + tx;
-            let tt = ctx.chipdb().tile_type(tile_idx);
-            let nwires = tt.wires.get().len() as f64;
-            let cap = (nwires / WIRES_PER_EDGE_TRACK).max(1.0);
-            h_capacity[ty as usize][tx as usize] = cap;
-            v_capacity[ty as usize][tx as usize] = cap;
-        }
-    }
-
-    (h_capacity, v_capacity)
+/// `max(nwires / WIRES_PER_EDGE_TRACK, 1)` for both edges of a tile: the generic
+/// chipdb has no per-direction wire types.
+pub fn compute_tile_capacities(ctx: &Context) -> EdgeGrids {
+    let chipdb = ctx.chipdb();
+    let width = chipdb.width();
+    let capacity = |tile| {
+        let wires = chipdb.tile_type(tile).wires.get().len() as f64;
+        (wires / WIRES_PER_EDGE_TRACK).max(1.0)
+    };
+    let capacities: TileGrid = (0..chipdb.height())
+        .map(|y| (0..width).map(|x| capacity(y * width + x)).collect())
+        .collect();
+    (capacities.clone(), capacities)
 }
 
 /// Demand from [`compute_net_demand`] against [`compute_tile_capacities`].
 pub fn estimate_congestion(ctx: &Context, threshold: f64) -> CongestionReport {
-    let w = ctx.chipdb().width();
-    let h = ctx.chipdb().height();
-    let wu = w as usize;
-    let hu = h as usize;
-
-    let (h_capacity, v_capacity) = compute_tile_capacities(ctx);
-
-    let net_indices: Vec<NetId> = ctx.design.iter_alive_nets().map(|(idx, _)| idx).collect();
-
-    let (h_demand, v_demand) = net_indices
-        .par_iter()
-        .fold(
-            || (vec![vec![0.0f64; wu]; hu], vec![vec![0.0f64; wu]; hu]),
-            |(mut local_h, mut local_v), &net_idx| {
-                accumulate_net_demand(ctx, net_idx, w, h, &mut local_h, &mut local_v);
-                (local_h, local_v)
-            },
-        )
-        .reduce(
-            || (vec![vec![0.0f64; wu]; hu], vec![vec![0.0f64; wu]; hu]),
-            |(mut ah, mut av), (bh, bv)| {
-                for y in 0..hu {
-                    for x in 0..wu {
-                        ah[y][x] += bh[y][x];
-                        av[y][x] += bv[y][x];
-                    }
-                }
-                (ah, av)
-            },
-        );
-
-    let ratios =
-        compute_congestion_ratios(&h_demand, &v_demand, &h_capacity, &v_capacity, threshold);
-
-    CongestionReport {
-        h_demand,
-        v_demand,
-        h_congestion: ratios.h_congestion,
-        v_congestion: ratios.v_congestion,
-        max_congestion: ratios.max_congestion,
-        avg_congestion: ratios.avg_congestion,
-        hotspot: ratios.hotspot,
-        hotspot_axis: ratios.hotspot_axis,
-        hot_edges: ratios.hot_edges,
-    }
+    congestion_report(
+        &compute_net_demand(ctx),
+        &compute_tile_capacities(ctx),
+        threshold,
+    )
 }
 
-pub struct CongestionRatios {
-    pub h_congestion: Vec<Vec<f64>>,
-    pub v_congestion: Vec<Vec<f64>>,
-    pub max_congestion: f64,
-    pub avg_congestion: f64,
-    pub hotspot: (i32, i32),
-    pub hotspot_axis: Axis,
-    pub hot_edges: Vec<(i32, i32, Axis, f64)>,
-}
-
-pub fn compute_congestion_ratios(
-    h_demand: &[Vec<f64>],
-    v_demand: &[Vec<f64>],
-    h_capacity: &[Vec<f64>],
-    v_capacity: &[Vec<f64>],
+/// The demand to capacity ratio of each edge inside the grid.
+pub fn congestion_report(
+    demand: &EdgeGrids,
+    capacity: &EdgeGrids,
     threshold: f64,
-) -> CongestionRatios {
-    let hu = h_demand.len();
-    let wu = if hu > 0 { h_demand[0].len() } else { 0 };
+) -> CongestionReport {
+    let height = demand.0.len();
+    let width = demand.0.first().map_or(0, Vec::len);
 
-    let mut result = CongestionRatios {
-        h_congestion: vec![vec![0.0f64; wu]; hu],
-        v_congestion: vec![vec![0.0f64; wu]; hu],
+    let mut report = CongestionReport {
+        h_congestion: vec![vec![0.0; width]; height],
+        v_congestion: vec![vec![0.0; width]; height],
         max_congestion: 0.0,
         avg_congestion: 0.0,
         hotspot: (0, 0),
         hotspot_axis: Axis::Horizontal,
         hot_edges: Vec::new(),
     };
-    let mut congestion_sum = 0.0f64;
-    let mut edge_count = 0u64;
+    let mut sum = 0.0;
+    let mut edges = 0u64;
 
-    for y in 0..hu {
-        for x in 0..wu {
-            if x + 1 < wu {
-                let ratio = h_demand[y][x] / h_capacity[y][x];
-                result.h_congestion[y][x] = ratio;
-                congestion_sum += ratio;
-                edge_count += 1;
-                if ratio > result.max_congestion {
-                    result.max_congestion = ratio;
-                    result.hotspot = (x as i32, y as i32);
-                    result.hotspot_axis = Axis::Horizontal;
+    for y in 0..height {
+        for x in 0..width {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                let (inside, demand, capacity, congestion) = match axis {
+                    Axis::Horizontal => (
+                        x + 1 < width,
+                        &demand.0,
+                        &capacity.0,
+                        &mut report.h_congestion,
+                    ),
+                    Axis::Vertical => (
+                        y + 1 < height,
+                        &demand.1,
+                        &capacity.1,
+                        &mut report.v_congestion,
+                    ),
+                };
+                if !inside {
+                    continue;
+                }
+                let ratio = demand[y][x] / capacity[y][x];
+                congestion[y][x] = ratio;
+                sum += ratio;
+                edges += 1;
+                if ratio > report.max_congestion {
+                    report.max_congestion = ratio;
+                    report.hotspot = (x as i32, y as i32);
+                    report.hotspot_axis = axis;
                 }
                 if ratio > threshold {
-                    result
-                        .hot_edges
-                        .push((x as i32, y as i32, Axis::Horizontal, ratio));
-                }
-            }
-
-            if y + 1 < hu {
-                let ratio = v_demand[y][x] / v_capacity[y][x];
-                result.v_congestion[y][x] = ratio;
-                congestion_sum += ratio;
-                edge_count += 1;
-                if ratio > result.max_congestion {
-                    result.max_congestion = ratio;
-                    result.hotspot = (x as i32, y as i32);
-                    result.hotspot_axis = Axis::Vertical;
-                }
-                if ratio > threshold {
-                    result
-                        .hot_edges
-                        .push((x as i32, y as i32, Axis::Vertical, ratio));
+                    report.hot_edges.push((x as i32, y as i32, axis, ratio));
                 }
             }
         }
     }
 
-    result.avg_congestion = if edge_count > 0 {
-        congestion_sum / edge_count as f64
-    } else {
-        0.0
-    };
-
-    result
+    if edges > 0 {
+        report.avg_congestion = sum / edges as f64;
+    }
+    report
 }
 
-/// `(east, south)` edge demand grids, `[grid_h][grid_w]`.
-pub fn compute_net_demand(ctx: &Context) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
-    let w = ctx.chipdb().width();
-    let h = ctx.chipdb().height();
-    let wu = w as usize;
-    let hu = h as usize;
-
-    let mut h_demand = vec![vec![0.0f64; wu]; hu];
-    let mut v_demand = vec![vec![0.0f64; wu]; hu];
-
-    for (net_idx, _) in ctx.design.iter_alive_nets() {
-        accumulate_net_demand(ctx, net_idx, w, h, &mut h_demand, &mut v_demand);
-    }
-
-    (h_demand, v_demand)
+/// The number of driver-to-sink lines that cross each tile edge.
+pub fn compute_net_demand(ctx: &Context) -> EdgeGrids {
+    let chipdb = ctx.chipdb();
+    let zero = || {
+        let grid = vec![vec![0.0; chipdb.width() as usize]; chipdb.height() as usize];
+        (grid.clone(), grid)
+    };
+    let nets: Vec<NetId> = ctx.design.iter_alive_nets().map(|(net, _)| net).collect();
+    nets.par_iter()
+        .fold(zero, |mut demand, &net| {
+            add_net_demand(ctx, net, &mut demand);
+            demand
+        })
+        .reduce(zero, |mut total, part| {
+            add_grid(&mut total.0, &part.0);
+            add_grid(&mut total.1, &part.1);
+            total
+        })
 }
 
-fn accumulate_net_demand(
-    ctx: &Context,
-    net_idx: NetId,
-    grid_w: i32,
-    grid_h: i32,
-    h_demand: &mut [Vec<f64>],
-    v_demand: &mut [Vec<f64>],
-) {
-    let net = ctx.net(net_idx);
-    if !net.is_alive() {
-        return;
+fn add_grid(total: &mut TileGrid, part: &TileGrid) {
+    for (total, part) in total.iter_mut().flatten().zip(part.iter().flatten()) {
+        *total += part;
     }
+}
 
-    let Some(driver_pin) = net.driver() else {
+fn add_net_demand(ctx: &Context, net: NetId, demand: &mut EdgeGrids) {
+    let net = ctx.net(net);
+    let Some(driver) = net.driver().and_then(|pin| ctx.cell_loc(pin.cell)) else {
         return;
     };
-    let Some(driver_loc) = ctx.cell_loc(driver_pin.cell) else {
-        return;
-    };
-
-    for user in net.users() {
-        if !user.is_valid() {
-            continue;
+    for sink in net.connected_users() {
+        if let Some(sink) = ctx.cell_loc(sink.cell) {
+            let line = bresenham_line(driver.x, driver.y, sink.x, sink.y);
+            add_edge_crossings(&line, demand);
         }
-        let Some(sink_loc) = ctx.cell_loc(user.cell) else {
-            continue;
-        };
-
-        let points = bresenham_line(driver_loc.x, driver_loc.y, sink_loc.x, sink_loc.y);
-        accumulate_edge_crossings(&points, grid_w, grid_h, h_demand, v_demand, 1.0);
     }
 }
 
-/// Add `weight` to each edge a Bresenham line crosses; a negative weight
-/// removes demand, clamped at zero.
-pub fn accumulate_edge_crossings(
-    points: &[(i32, i32)],
-    grid_w: i32,
-    grid_h: i32,
-    h_demand: &mut [Vec<f64>],
-    v_demand: &mut [Vec<f64>],
-    weight: f64,
-) {
-    for pair in points.windows(2) {
-        let (x1, y1) = pair[0];
-        let (x2, y2) = pair[1];
-        let dx = x2 - x1;
-        let dy = y2 - y1;
-
-        if dx > 0 && x1 >= 0 && x1 < grid_w && y1 >= 0 && y1 < grid_h {
-            let slot = &mut h_demand[y1 as usize][x1 as usize];
-            *slot = (*slot + weight).max(0.0);
-        } else if dx < 0 && x2 >= 0 && x2 < grid_w && y2 >= 0 && y2 < grid_h {
-            let slot = &mut h_demand[y2 as usize][x2 as usize];
-            *slot = (*slot + weight).max(0.0);
+/// Add one to each edge that a line inside the grid crosses.
+pub fn add_edge_crossings(line: &[(i32, i32)], (east, south): &mut EdgeGrids) {
+    for step in line.windows(2) {
+        let ((x1, y1), (x2, y2)) = (step[0], step[1]);
+        if x1 != x2 {
+            let (x, y) = if x1 < x2 { (x1, y1) } else { (x2, y2) };
+            east[y as usize][x as usize] += 1.0;
         }
-
-        if dy > 0 && x1 >= 0 && x1 < grid_w && y1 >= 0 && y1 < grid_h {
-            let slot = &mut v_demand[y1 as usize][x1 as usize];
-            *slot = (*slot + weight).max(0.0);
-        } else if dy < 0 && x2 >= 0 && x2 < grid_w && y2 >= 0 && y2 < grid_h {
-            let slot = &mut v_demand[y2 as usize][x2 as usize];
-            *slot = (*slot + weight).max(0.0);
+        if y1 != y2 {
+            let (x, y) = if y1 < y2 { (x1, y1) } else { (x2, y2) };
+            south[y as usize][x as usize] += 1.0;
         }
     }
 }

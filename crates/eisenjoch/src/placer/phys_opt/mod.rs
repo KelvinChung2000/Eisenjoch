@@ -68,7 +68,7 @@ pub fn phys_opt(ctx: &mut Context) -> Result<PhysOptStats, PlacerError> {
 }
 
 /// The BELs of `grid` by growing Chebyshev distance from `centre`, every tile once.
-fn nearest_bels<'a>(grid: BucketGrid<'a>, centre: Loc) -> impl Iterator<Item = BelId> + 'a {
+fn nearest_bels(grid: BucketGrid<'_>, centre: Loc) -> impl Iterator<Item = BelId> + '_ {
     (0..grid.width().max(grid.height()))
         .flat_map(move |radius| {
             (-radius..=radius).flat_map(move |dy| {
@@ -122,12 +122,12 @@ fn connection_delay(
 
 /// A name that no cell and no net has, for a cell this pass adds and the net it drives.
 fn unused_name(ctx: &Context, stem: &str) -> IdString {
-    (0usize..)
+    (0..=ctx.design.num_cells() + ctx.design.num_nets())
         .map(|n| ctx.id(format!("{stem}${n}").as_str()))
         .find(|&name| {
             ctx.design.cell_by_name(name).is_none() && ctx.design.net_by_name(name).is_none()
         })
-        .expect("names are unbounded")
+        .expect("one name more than there are cells and nets")
 }
 
 /// Remove a cell this pass added and the net of the same name, which no sink uses any more.

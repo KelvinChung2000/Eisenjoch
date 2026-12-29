@@ -7,8 +7,8 @@ use crate::{
     netlist::{CellId, NetId, PortType},
     router::{
         net::{
-            apply_route_plan, collect_sink_wires, resolve_source_wire, unroute_net, RoutePlan,
-            SinkRoute,
+            apply_route_plan, collect_sink_wires, is_taken, resolve_source_wire, unroute_net,
+            RoutePlan, SinkRoute,
         },
         search::astar::{astar_search, AStarOptions, PathCost, PathCostModel, VisitBudget},
         validate::validate_all_routed,
@@ -19,28 +19,27 @@ use std::collections::{HashMap, VecDeque};
 
 const REFINE_VISIT_LIMIT: usize = 20_000;
 
+/// A constant driver launches no input-to-output timing path.
 fn is_constant_driver(cell_type: &str) -> bool {
     matches!(cell_type, "GND_DRV" | "VCC_DRV")
 }
 
 fn topological_cells(ctx: &Context) -> Result<Vec<CellId>> {
     let cells: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
-    let mut incoming: HashMap<_, usize> = cells.iter().map(|&id| (id, 0)).collect();
+    let mut incoming: HashMap<CellId, usize> = HashMap::with_capacity(cells.len());
     let mut dependents = HashMap::<_, Vec<_>>::new();
     for &id in &cells {
         let cell = ctx.cell(id);
-        for pin in cell
+        let drivers = cell
             .ports()
-            .filter(|p| cell.port_type(p.port) == Some(PortType::In))
-        {
-            if let Some(driver) = cell
-                .port_net(pin.port)
-                .and_then(|n| ctx.net(n).driver_cell_port())
-            {
-                *incoming.get_mut(&id).unwrap() += 1;
-                dependents.entry(driver.cell).or_default().push(id);
-            }
+            .filter(|pin| cell.port_type(pin.port) == Some(PortType::In))
+            .filter_map(|pin| ctx.net(cell.port_net(pin.port)?).driver_cell_port());
+        let mut count = 0;
+        for driver in drivers {
+            count += 1;
+            dependents.entry(driver.cell).or_default().push(id);
         }
+        incoming.insert(id, count);
     }
     let mut ready: VecDeque<_> = cells
         .iter()
@@ -51,7 +50,9 @@ fn topological_cells(ctx: &Context) -> Result<Vec<CellId>> {
     while let Some(id) = ready.pop_front() {
         sorted.push(id);
         for sink in dependents.remove(&id).unwrap_or_default() {
-            let remaining = incoming.get_mut(&sink).unwrap();
+            let remaining = incoming
+                .get_mut(&sink)
+                .expect("a dependent is a cell of the design");
             *remaining -= 1;
             if *remaining == 0 {
                 ready.push_back(sink);
@@ -115,7 +116,6 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
                 .net(net)
                 .driver_cell_port()
                 .context("input net without driver")?;
-            // Constant drivers do not launch input-to-output timing paths.
             if is_constant_driver(ctx.cell(driver.cell).cell_type()) {
                 continue;
             }
@@ -128,18 +128,12 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
             };
             let base = at.total();
             let src = resolve_source_wire(ctx, net)?.context("missing driver wire")?;
-            let mut wire = match ctx.cell_pin_wire(pin) {
+            let sink = match ctx.cell_pin_wire(pin) {
                 Ok(wire) => wire,
                 Err(PinWireFault::Unplaced) => panic!("timed cell {} is not placed", cell.name()),
                 Err(PinWireFault::NoWire) => bail!("missing sink wire"),
             };
-            while wire != src {
-                let pip = ctx.net(net).wires()[&wire]
-                    .pip
-                    .context("missing route parent")?;
-                at.route += i64::from(pip_and_wire_delay(ctx, pip));
-                wire = db.pip_src_wire(pip);
-            }
+            at.route += tree_path_delay(ctx, net, src, sink).context("missing route parent")?;
             if lut {
                 let canon = |name: &str| {
                     db.constid_for_name(name)
@@ -180,7 +174,10 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
             continue;
         };
         let tail = tail + arc.delay;
-        let through = arrivals[&arc.driver].unwrap().total() + tail;
+        let through = arrivals[&arc.driver]
+            .expect("a timed arc has a driver that launches a path")
+            .total()
+            + tail;
         remaining
             .entry(arc.driver)
             .and_modify(|v| *v = (*v).max(tail))
@@ -204,6 +201,19 @@ fn pip_and_wire_delay(ctx: &Context, pip: PipId) -> DelayT {
     ctx.pip_max_delay(pip) + driven.delay().max_delay()
 }
 
+/// The delay of the branch from `source` to `sink` in `net`'s tree, or `None` if it starts
+/// elsewhere.
+fn tree_path_delay(ctx: &Context, net: NetId, source: WireId, sink: WireId) -> Option<i64> {
+    let mut wire = sink;
+    let mut delay = 0;
+    while wire != source {
+        let pip = ctx.net(net).wires()[&wire].pip?;
+        delay += i64::from(pip_and_wire_delay(ctx, pip));
+        wire = ctx.chipdb().pip_src_wire(pip);
+    }
+    Some(delay)
+}
+
 struct DelayModel(NetId);
 
 impl PathCostModel for DelayModel {
@@ -216,13 +226,17 @@ impl PathCostModel for DelayModel {
     }
 
     fn is_blocked(&self, ctx: &Context, wire: WireId) -> bool {
-        ctx.wire_binding(wire)
-            .is_some_and(|(owner, _)| owner != self.0)
+        is_taken(ctx, wire, self.0)
     }
 }
 
+/// Reroutes `net` over the wires that are free without it. Keeps its old tree if a sink is not
+/// reached, a sink is slower or no sink is faster.
 fn shorten(ctx: &mut Context, net: NetId) -> bool {
-    let source_wire = resolve_source_wire(ctx, net).unwrap().unwrap();
+    let source_wire = resolve_source_wire(ctx, net)
+        .ok()
+        .flatten()
+        .expect("validate_all_routed found the driver wire");
     let sinks = collect_sink_wires(ctx, net).expect("validate_all_routed found every sink wire");
     let sink_count = sinks.len();
     let old = RoutePlan {
@@ -243,23 +257,14 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
     let old_delays: Vec<_> = sinks
         .iter()
         .map(|&sink| {
-            let mut wire = sink;
-            let mut delay = 0;
-            while wire != source_wire {
-                let pip = ctx.net(net).wires()[&wire].pip.unwrap();
-                delay += pip_and_wire_delay(ctx, pip);
-                wire = ctx.chipdb().pip_src_wire(pip);
-            }
-            delay
+            tree_path_delay(ctx, net, source_wire, sink)
+                .expect("validate_all_routed connected every sink to the driver")
         })
         .collect();
-    // Search the occupancy graph with only this net removed. Preserve its
-    // existing tree if any sink cannot be reached or its delay increases.
     unroute_net(ctx, net);
     let sources = [source_wire].into_iter().collect();
     let options = AStarOptions {
         visit_limit: VisitBudget::Limit(REFINE_VISIT_LIMIT),
-        retain_trace: false,
         ..AStarOptions::default()
     };
     let mut improved = false;
@@ -269,7 +274,10 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
         let Some(pips) = astar_search(ctx, &model, &sources, sink, &options).path else {
             break;
         };
-        let after: DelayT = pips.iter().map(|&p| pip_and_wire_delay(ctx, p)).sum();
+        let after: i64 = pips
+            .iter()
+            .map(|&pip| i64::from(pip_and_wire_delay(ctx, pip)))
+            .sum();
         let slower = after > before;
         if slower || forks_existing_tree(ctx, &mut parents, &pips) {
             break;
@@ -290,7 +298,7 @@ fn shorten(ctx: &mut Context, net: NetId) -> bool {
             return true;
         }
     }
-    apply_route_plan(ctx, &old).unwrap();
+    apply_route_plan(ctx, &old).expect("the wires of the old tree are free again");
     false
 }
 

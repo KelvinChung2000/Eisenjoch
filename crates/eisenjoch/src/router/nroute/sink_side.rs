@@ -28,7 +28,7 @@ pub(super) struct SinkSide<'a> {
 }
 
 impl<'a> SinkSide<'a> {
-    pub fn new(sink: NodeId, visits: &'a mut Visits<()>) -> Self {
+    pub(super) fn new(sink: NodeId, visits: &'a mut Visits<()>) -> Self {
         visits.improve(sink, 0, 0, None);
         Self {
             open: BinaryHeap::from([Reverse((0, 0, sink))]),
@@ -38,7 +38,7 @@ impl<'a> SinkSide<'a> {
     }
 
     /// No path whose forward estimate reaches this limit beats the best one.
-    pub fn estimate_limit(&self) -> PathCost {
+    pub(super) fn estimate_limit(&self) -> PathCost {
         let Some(&Reverse((excess, ..))) = self.open.peek() else {
             return PathCost::MIN;
         };
@@ -46,16 +46,16 @@ impl<'a> SinkSide<'a> {
             .map_or(PathCost::MAX, |best| best.cost.saturating_sub(excess))
     }
 
-    pub fn has_settled(&self, node: NodeId) -> bool {
+    pub(super) fn has_settled(&self, node: NodeId) -> bool {
         self.visits.get(node).is_some_and(|visit| visit.expanded)
     }
 
-    pub fn meeting(&self) -> Option<NodeId> {
+    pub(super) fn meeting(&self) -> Option<NodeId> {
         self.best.map(|best| best.node)
     }
 
     /// Note the path through `node`, which the forward search reaches for `cost`.
-    pub fn meet(&mut self, node: NodeId, cost: PathCost) {
+    pub(super) fn meet(&mut self, node: NodeId, cost: PathCost) {
         let Some(behind) = self.visits.get(node) else {
             return;
         };
@@ -67,7 +67,7 @@ impl<'a> SinkSide<'a> {
 
     /// Settle the open node of least excess, unless the congestion-free distance
     /// of that node is still unknown.
-    pub fn settle<M: PathCostModel, S: Default>(
+    pub(super) fn settle<M: PathCostModel, S: Default>(
         &mut self,
         ctx: &Context,
         model: &M,
@@ -140,14 +140,14 @@ impl<'a> SinkSide<'a> {
         }
     }
 
-    pub fn arrival(&self, node: NodeId) -> &Visit<()> {
+    pub(super) fn arrival(&self, node: NodeId) -> &Visit<()> {
         self.visits
             .get(node)
             .expect("the sink side reached the node")
     }
 
     /// The pips from `node` to the sink.
-    pub fn path_from(&self, node: NodeId) -> impl Iterator<Item = PipId> + '_ {
+    pub(super) fn path_from(&self, node: NodeId) -> impl Iterator<Item = PipId> + '_ {
         let next = |node| self.arrival(node).parent;
         std::iter::successors(next(node), move |&(_, node)| next(node)).map(|(pip, _)| pip)
     }

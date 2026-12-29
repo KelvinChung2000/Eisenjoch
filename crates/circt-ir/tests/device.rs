@@ -3,10 +3,10 @@ mod common;
 use circt_ir::{Device, Sites, TechnologyError};
 use common::fabric::{database, load, Bels};
 use common::{technology_in, FABULOUS, XC7};
-use himbaechel_db::chipdb::fabric::{
+use eisenjoch_db::chipdb::fabric::{
     Fabric, FabricBel, FabricBelPin, FabricPip, FabricTileType, FabricWire,
 };
-use himbaechel_db::netlist::PortType;
+use eisenjoch_db::netlist::PortType;
 use rstest::rstest;
 
 const LUTS: Bels = Bels::new("SLICE_LUTX", 5);

@@ -1,6 +1,7 @@
 //! PyO3 bindings for Eisenjoch, imported as `import eisenjoch`.
 
 mod context;
+mod fasm_names;
 mod reports;
 
 use ::eisenjoch::placer::opt_trans::config::InitStrategy;
@@ -20,7 +21,11 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[pymodule]
 fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    ::eisenjoch::logging::to_stderr();
     m.add_class::<PyContext>()?;
+    m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names, m)?)?;
+    m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names_file, m)?)?;
+    m.add_function(wrap_pyfunction!(fasm_names::site_settings, m)?)?;
     m.add_class::<PyTimingReport>()?;
     m.add_class::<PyUtilizationReport>()?;
     m.add_class::<PyBackAnnotation>()?;

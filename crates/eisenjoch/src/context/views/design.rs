@@ -3,7 +3,7 @@ use std::fmt;
 use crate::chipdb::{BelId, WireId};
 use crate::common::IdString;
 use crate::context::Context;
-use crate::netlist::{CellId, CellInfo, FlatIndex, NetId, NetInfo, PipMap, TimingIndex};
+use crate::netlist::{CellId, CellInfo, NetId, NetInfo, PipMap};
 use crate::netlist::{PortType, Property};
 use rustc_hash::FxHashMap;
 
@@ -197,15 +197,5 @@ impl<'a> Cell<'a> {
     #[inline]
     pub fn region(&self) -> Option<u32> {
         self.info().region
-    }
-
-    #[inline]
-    pub fn flat_index(&self) -> Option<FlatIndex> {
-        self.info().flat_index
-    }
-
-    #[inline]
-    pub fn timing_index(&self) -> Option<TimingIndex> {
-        self.info().timing_index
     }
 }

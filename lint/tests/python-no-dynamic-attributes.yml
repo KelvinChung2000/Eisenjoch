@@ -1,0 +1,6 @@
+id: python-no-dynamic-attributes
+valid:
+  - "a.b"
+invalid:
+  - "getattr(a, 'b')"
+  - "hasattr(a, 'b')"

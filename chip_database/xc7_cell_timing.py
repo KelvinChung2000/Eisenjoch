@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from enum import Enum
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sdf_toolkit import parse_sdf_file
 from sdf_toolkit.core import (
@@ -20,6 +18,11 @@ from sdf_toolkit.core import (
     Setup,
     Values,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+    from decimal import Decimal
+    from pathlib import Path
 
 SPEED_GRADE = "1"
 PS_PER_NS = 1000

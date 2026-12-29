@@ -13,7 +13,7 @@ mod timing;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use himbaechel_db::chipdb::ChipDb;
+use eisenjoch_db::chipdb::ChipDb;
 use serde::Deserialize;
 
 pub(crate) use black_box::{BlackBox, BlackBoxes};
