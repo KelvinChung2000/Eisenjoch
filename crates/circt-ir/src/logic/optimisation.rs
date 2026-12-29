@@ -23,8 +23,8 @@ struct Optimisation<Offer> {
 }
 
 impl Network {
-    /// The cover with the least product of area and delay among several structures. Of
-    /// equal covers, the first structure has it.
+    /// Refines the cover with the least product of area and delay among several structures.
+    /// Of equal covers, the first structure has it.
     pub(crate) fn mapped(&self, library: &LutLibrary) -> Cover {
         let (sender, drafts) = mpsc::channel();
         rayon::scope(|scope| {
@@ -50,10 +50,10 @@ impl Network {
         let least = least.expect("the network itself is one of the structures");
         drafts.retain(|(_, draft)| product(draft) * 100 <= least * PROMISING_PERCENT);
         let covers = drafts.into_par_iter();
-        let covers = covers.map(|(place, draft)| (place, draft.finished()));
-        let best = covers.min_by_key(|(place, cover)| (cover.cost.rank(), *place));
-        let (_, cover) = best.expect("the least draft is promising");
-        cover
+        let covers = covers.map(|(place, mut draft)| (draft.finished(), place, draft));
+        let best = covers.min_by_key(|(cover, place, _)| (cover.cost.rank(), *place));
+        let (_, _, draft) = best.expect("the least draft is promising");
+        draft.refined()
     }
 
     /// A cover of the network without its redundant gates, to compare it with other networks.

@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
+use super::{Literal, Network};
+
 /// The number of inputs that a function can have.
 pub(super) const INPUTS: usize = 6;
 
@@ -145,6 +147,16 @@ pub(super) enum Join {
     Xor,
 }
 
+impl Network {
+    pub(super) fn joined(&mut self, join: Join, left: Literal, right: Literal) -> Literal {
+        match join {
+            Join::And => self.and(left, right),
+            Join::Or => self.or(left, right),
+            Join::Xor => self.xor(left, right),
+        }
+    }
+}
+
 /// What a gate of a plan reads: a place of the plan or its complement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Side {
@@ -165,6 +177,24 @@ pub(super) struct Plan {
     pub(super) steps: Vec<Step>,
     /// The place of the function.
     pub(super) output: usize,
+}
+
+impl Plan {
+    /// Joins `inputs` step by step. Returns the literal of the function.
+    pub(super) fn build(
+        &self,
+        inputs: impl IntoIterator<Item = Literal>,
+        mut join: impl FnMut(Join, Literal, Literal) -> Literal,
+    ) -> Literal {
+        let mut places: Vec<_> = inputs.into_iter().collect();
+        places.resize(INPUTS + 1, Literal::FALSE);
+        for step in &self.steps {
+            let sides = step.sides;
+            let [left, right] = sides.map(|side| places[side.place].inverted_if(side.inverted));
+            places.push(join(step.join, left, right));
+        }
+        places[self.output]
+    }
 }
 
 /// The index of a plan in its cookbook.
@@ -189,6 +219,34 @@ struct Levels {
 impl Cookbook {
     pub(super) fn plan(&self, id: PlanId) -> &Plan {
         &self.plans[id.0]
+    }
+
+    /// Adds the gates of a table to the network. The inputs are the bits of the index, and
+    /// the table does not depend on further ones.
+    pub(super) fn gates(
+        &mut self,
+        network: &mut Network,
+        table: &[u64],
+        inputs: &[Literal],
+    ) -> Literal {
+        if let [word] = table {
+            let Term { function, inverted } = Function(*word).term();
+            let plan = self.choices(function).next();
+            let plan = self.plan(plan.expect("each function has a plan"));
+            let inputs = inputs.iter().copied().take(INPUTS);
+            let output = plan.build(inputs, |join, left, right| {
+                network.joined(join, left, right)
+            });
+            return output.inverted_if(inverted);
+        }
+        let (low, high) = table.split_at(table.len() / 2);
+        let when_false = self.gates(network, low, inputs);
+        let select = INPUTS + low.len().ilog2() as usize;
+        let Some(select) = inputs.get(select) else {
+            return when_false;
+        };
+        let when_true = self.gates(network, high, inputs);
+        network.mux(*select, when_true, when_false)
     }
 
     /// The plans to try for a function that gives zero for zeros. They differ in the last

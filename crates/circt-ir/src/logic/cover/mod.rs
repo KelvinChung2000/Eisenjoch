@@ -1,3 +1,6 @@
+mod resubstitution;
+mod rounds;
+
 use std::ops::{BitAnd, BitXor};
 use std::sync::Arc;
 
@@ -136,6 +139,15 @@ impl Luts<'_> {
     }
 }
 
+/// The function of a LUT that its gates may not show.
+#[derive(Clone, Copy)]
+struct Known {
+    cut: Cut,
+    table: TruthTable,
+    /// Whether the leaves of the cut bound a cone of gates.
+    is_bounded: bool,
+}
+
 struct Mapper<'l> {
     network: Arc<Network>,
     library: &'l LutLibrary,
@@ -143,6 +155,10 @@ struct Mapper<'l> {
     /// node itself last.
     offers: Vec<Vec<Candidate>>,
     luts: Luts<'l>,
+    /// The nodes in an order where each LUT comes after those that it reads.
+    order: Vec<NodeId>,
+    /// The functions of LUTs that come from another cover or from a proof.
+    tables: FxHashMap<NodeId, Known>,
     arrivals: Vec<Picoseconds>,
     required: Vec<Picoseconds>,
     /// The part of the area and of the connections of each cone that one reader takes.
@@ -158,6 +174,7 @@ impl<'l> Mapper<'l> {
     fn new(network: Arc<Network>, library: &'l LutLibrary) -> Self {
         let count = network.len();
         let mut mapper = Self {
+            order: network.ids().collect(),
             network,
             library,
             offers: Vec::new(),
@@ -167,6 +184,7 @@ impl<'l> Mapper<'l> {
                 readers: vec![0; count],
                 cone: Vec::new(),
             },
+            tables: FxHashMap::default(),
             arrivals: vec![Picoseconds(0); count],
             required: vec![NEVER; count],
             shares: vec![(0.0, 0.0); count],
@@ -201,6 +219,11 @@ impl<'l> Mapper<'l> {
                         self.is_used[input.index()] = true;
                         self.expected_readers[input.index()] += 1.0;
                     }
+                    for choice in network.choices(id) {
+                        for input in choice.gate.inputs() {
+                            self.is_used[input.index()] = true;
+                        }
+                    }
                 }
             }
         }
@@ -209,6 +232,19 @@ impl<'l> Mapper<'l> {
     fn cut(&self, id: NodeId) -> &Cut {
         let cut = self.luts.cuts[id.index()].as_ref();
         cut.expect("each gate that the roots need has a cut")
+    }
+
+    fn is_covered(&self, id: NodeId) -> bool {
+        self.luts.readers[id.index()] > 0 && self.luts.cuts[id.index()].is_some()
+    }
+
+    /// The function of a LUT in terms of the leaves of its cut.
+    fn table(&self, id: NodeId) -> TruthTable {
+        let cut = self.cut(id);
+        match self.tables.get(&id) {
+            Some(known) if known.cut == *cut => known.table,
+            _ => cone_function(&self.network, id, cut),
+        }
     }
 
     fn run(&mut self, goal: Goal) {
@@ -235,6 +271,9 @@ impl<'l> Mapper<'l> {
                     self.luts.cuts[id.index()] = Some(best.cut);
                 }
             }
+            if let Some(known) = self.tables.get(&id).filter(|known| !known.is_bounded) {
+                kept.retain(|candidate| candidate.cut != known.cut);
+            }
             kept.push(self.candidate(Cut::of(id), goal));
             self.offers[id.index()].clone_from(&kept);
         }
@@ -242,6 +281,12 @@ impl<'l> Mapper<'l> {
             self.limit = self.slowest();
         }
         self.cover();
+    }
+
+    fn run_exact_passes(&mut self) {
+        for _ in 0..EXACT_PASSES {
+            self.run(Goal::ExactArea);
+        }
     }
 
     /// Finds the candidates of a gate and claims the best one, if a LUT reads the gate.
@@ -258,6 +303,18 @@ impl<'l> Mapper<'l> {
             Goal::Delay => NEVER,
             Goal::Flow | Goal::ExactArea => self.required[id.index()],
         };
+        self.join(gate, goal, limit, kept);
+        let network = self.network.clone();
+        for choice in network.choices(id) {
+            self.join(choice.gate, goal, limit, kept);
+        }
+        if goal == Goal::ExactArea && is_covered {
+            self.luts.claim(&kept[0].cut);
+        }
+    }
+
+    /// Finds the candidates that the cuts of the inputs of a gate give.
+    fn join(&mut self, gate: Gate, goal: Goal, limit: Picoseconds, kept: &mut Vec<Candidate>) {
         let [left, right] = gate
             .inputs()
             .map(|input| std::mem::take(&mut self.offers[input.index()]));
@@ -300,9 +357,6 @@ impl<'l> Mapper<'l> {
         }
         for (input, offers) in gate.inputs().into_iter().zip([left, right]) {
             self.offers[input.index()] = offers;
-        }
-        if goal == Goal::ExactArea && is_covered {
-            self.luts.claim(&kept[0].cut);
         }
     }
 
@@ -349,7 +403,7 @@ impl<'l> Mapper<'l> {
             self.luts.readers[index] += 1;
             self.required[index] = self.required[index].min(root.end.required(self.limit));
         }
-        for id in network.ids().rev() {
+        for id in self.order.iter().rev().copied() {
             let required = self.required[id.index()];
             if required == NEVER {
                 continue;
@@ -409,6 +463,11 @@ impl TruthTable {
         }
         inputs
     };
+
+    /// The function that a table gives for its first inputs.
+    fn of_inputs(table: [u64; Self::WORDS], inputs: usize) -> Self {
+        Self(table).of_functions(&Self::INPUTS[..inputs])
+    }
 
     /// The function that gives the value of one input.
     fn input(input: usize) -> Self {
@@ -549,12 +608,9 @@ impl<'l> Draft<'l> {
     }
 
     /// Gives up more area, now that each node knows the LUTs that read it.
-    pub(super) fn finished(self) -> Cover {
-        let Self(mut mapper) = self;
-        for _ in 0..EXACT_PASSES {
-            mapper.run(Goal::ExactArea);
-        }
-        Simplifier::default().cover(&mapper)
+    pub(super) fn finished(&mut self) -> Cover {
+        self.0.run_exact_passes();
+        Simplifier::default().cover(&self.0)
     }
 }
 
@@ -596,7 +652,8 @@ struct Simplifier {
 impl Simplifier {
     fn cover(mut self, mapper: &Mapper<'_>) -> Cover {
         let network = &*mapper.network;
-        for id in network.ids() {
+        self.values = vec![None; network.len()];
+        for id in mapper.order.iter().copied() {
             let value = match network.node(id) {
                 Node::Constant => Some(Value::Constant(false)),
                 Node::Leaf(leaf) => Some(Value::Signal(Phase {
@@ -606,11 +663,11 @@ impl Simplifier {
                 Node::Gate(_) if mapper.luts.readers[id.index()] == 0 => None,
                 Node::Gate(_) => {
                     let cut = mapper.cut(id);
-                    let table = cone_function(network, id, cut);
+                    let table = mapper.table(id);
                     Some(self.lut(network.origin(id), cut.leaves(), table))
                 }
             };
-            self.values.push(value);
+            self.values[id.index()] = value;
         }
         let roots = network.roots().iter();
         let roots: Vec<_> = roots
@@ -788,36 +845,62 @@ impl Simplifier {
     }
 }
 
+/// Whether each path from an input of the logic to `root` passes a leaf of `cut`.
+fn is_bounded(network: &Network, root: NodeId, cut: &Cut) -> bool {
+    Cone::of(network, cut).function(root).is_some()
+}
+
 /// The function of `root` in terms of the leaves of `cut`.
 fn cone_function(network: &Network, root: NodeId, cut: &Cut) -> TruthTable {
-    let leaves = cut.leaves().iter().copied();
-    let mut functions: Vec<_> = leaves.zip(TruthTable::INPUTS).collect();
-    let mut pending = vec![root];
-    while let Some(id) = pending.last().copied() {
-        let find = |id: NodeId| functions.iter().find(|(node, _)| *node == id);
-        if find(id).is_some() {
-            pending.pop();
-            continue;
+    let function = Cone::of(network, cut).function(root);
+    function.expect("the leaves of a cut bound its cone")
+}
+
+/// The gates between the leaves of a cut and a node.
+struct Cone<'n> {
+    network: &'n Network,
+    first_leaf: NodeId,
+    /// The functions of the nodes, or `None` where a path passes no leaf.
+    functions: Vec<(NodeId, Option<TruthTable>)>,
+}
+
+impl<'n> Cone<'n> {
+    fn of(network: &'n Network, cut: &Cut) -> Self {
+        let leaves = cut.leaves().iter().copied();
+        Self {
+            network,
+            first_leaf: cut.leaves()[0],
+            functions: leaves.zip(TruthTable::INPUTS.map(Some)).collect(),
         }
-        let gate = network
-            .gate(id)
-            .expect("the leaves of a cut bound its cone");
-        let [left, right] = gate.inputs();
-        let (Some((_, one)), Some((_, other))) = (find(left), find(right)) else {
-            pending.extend([left, right]);
-            continue;
-        };
-        let function = match gate {
-            Gate::And([left, right]) => {
-                let one = one.inverted_if(left.is_inverted());
-                one.joined(other.inverted_if(right.is_inverted()), BitAnd::bitand)
-            }
-            Gate::Xor(_) => one.joined(*other, BitXor::bitxor),
-        };
-        functions.push((id, function));
     }
-    let root = functions.iter().find(|(node, _)| *node == root);
-    root.expect("the loop ends with the function of the root").1
+
+    /// Takes the first gate of each node whose inputs the leaves bound.
+    fn function(&mut self, id: NodeId) -> Option<TruthTable> {
+        if let Some((_, known)) = self.functions.iter().find(|(node, _)| *node == id) {
+            return *known;
+        }
+        let gate = self.network.gate(id).filter(|_| id > self.first_leaf);
+        let function = gate.and_then(|gate| {
+            let choices = self.network.choices(id).iter();
+            let choices = choices.map(|choice| (choice.gate, choice.inverted));
+            let mut gates = [(gate, false)].into_iter().chain(choices);
+            gates.find_map(|(gate, inverted)| {
+                let [left, right] = gate.inputs();
+                let one = self.function(left)?;
+                let other = self.function(right)?;
+                let function = match gate {
+                    Gate::And([left, right]) => {
+                        let one = one.inverted_if(left.is_inverted());
+                        one.joined(other.inverted_if(right.is_inverted()), BitAnd::bitand)
+                    }
+                    Gate::Xor(_) => one.joined(other, BitXor::bitxor),
+                };
+                Some(function.inverted_if(inverted))
+            })
+        });
+        self.functions.push((id, function));
+        function
+    }
 }
 
 /// Many devices have pins of different speed, so the order tells which input is late.

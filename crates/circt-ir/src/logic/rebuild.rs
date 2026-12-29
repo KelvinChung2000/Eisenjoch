@@ -1,5 +1,13 @@
+use super::choices::Trace;
 use super::{Gate, LeafId, Literal, Network, Node, NodeId, Path, Root};
 use crate::target::Picoseconds;
+
+/// What becomes of the trees of equal gates.
+#[derive(Clone, Copy)]
+pub(super) enum Trees {
+    Balanced,
+    Kept,
+}
 
 impl Network {
     pub(super) fn slowest(&self) -> Picoseconds {
@@ -74,6 +82,15 @@ impl Network {
     /// The network that the roots need, where `resolve` gives the literal that stands
     /// for another one. Balances the trees of gates.
     pub(super) fn rebuilt(&self, resolve: impl Fn(Literal) -> Literal) -> Self {
+        self.traced(resolve, Trees::Balanced).0
+    }
+
+    /// Also returns what became of the nodes.
+    pub(super) fn traced(
+        &self,
+        resolve: impl Fn(Literal) -> Literal,
+        trees: Trees,
+    ) -> (Self, Trace) {
         let mut readers = vec![0_u32; self.nodes.len()];
         let mut pending: Vec<_> = self.roots.iter().map(|root| root.literal).collect();
         while let Some(literal) = pending.pop() {
@@ -89,14 +106,14 @@ impl Network {
             }
         }
         let mut result = self.without_nodes();
-        let mut known: Vec<Option<Literal>> = vec![None; self.nodes.len()];
-        known[0] = Some(Literal::FALSE);
+        let mut trace = Trace::none(self.nodes.len());
+        trace.insert(NodeId(0), Literal::FALSE);
         let roots = self.roots.iter().map(|root| root.literal);
         let leaves = self.leaves.iter().map(|leaf| leaf.node.literal());
         for start in roots.chain(leaves) {
             let mut pending = vec![resolve(start).node()];
             while let Some(id) = pending.last().copied() {
-                if known[id.index()].is_some() {
+                if trace.follow(id.literal()).is_some() {
                     pending.pop();
                     continue;
                 }
@@ -106,17 +123,22 @@ impl Network {
                         let sources = self.paths(*leaf).iter();
                         sources.map(|path| resolve(path.source.literal())).collect()
                     }
-                    Node::Gate(gate) => self.tree_inputs(*gate, &readers, &resolve),
+                    Node::Gate(gate) => match trees {
+                        Trees::Balanced => self.tree_inputs(*gate, &readers, &resolve),
+                        Trees::Kept => gate.literals().map(&resolve).to_vec(),
+                    },
                 };
-                let missing = inputs.iter().map(|input| input.node());
-                let missing: Vec<_> = missing.filter(|id| known[id.index()].is_none()).collect();
+                let missing = inputs
+                    .iter()
+                    .filter(|input| trace.follow(**input).is_none());
+                let missing: Vec<_> = missing.map(|input| input.node()).collect();
                 if !missing.is_empty() {
                     pending.extend(missing);
                     continue;
                 }
                 let inputs = inputs.iter().map(|input| {
-                    let known = known[input.node().index()].expect("no input is missing");
-                    known.inverted_if(input.is_inverted())
+                    let literal = trace.follow(*input);
+                    literal.expect("no input is missing")
                 });
                 result.origin = self.origin(id);
                 let literal = match self.node(id) {
@@ -125,7 +147,7 @@ impl Network {
                     Node::Gate(Gate::And(_)) => result.all(inputs.collect()),
                     Node::Gate(Gate::Xor(_)) => result.parity(inputs.collect()),
                 };
-                known[id.index()] = Some(literal);
+                trace.insert(id, literal);
                 pending.pop();
             }
         }
@@ -133,15 +155,14 @@ impl Network {
             .roots
             .iter()
             .map(|root| {
-                let literal = resolve(root.literal);
-                let known = known[literal.node().index()].expect("each root has a literal");
+                let literal = trace.follow(resolve(root.literal));
                 Root {
-                    literal: known.inverted_if(literal.is_inverted()),
+                    literal: literal.expect("each root has a literal"),
                     ..*root
                 }
             })
             .collect();
-        result
+        (result, trace)
     }
 
     /// The inputs of the largest tree of equal gates at `gate` whose inner gates have
@@ -153,11 +174,7 @@ impl Network {
         resolve: &impl Fn(Literal) -> Literal,
     ) -> Vec<Literal> {
         let is_and = matches!(gate, Gate::And(_));
-        let literals = |gate| match gate {
-            Gate::And(inputs) => inputs,
-            Gate::Xor(inputs) => inputs.map(NodeId::literal),
-        };
-        let mut pending = literals(gate).to_vec();
+        let mut pending = gate.literals().to_vec();
         let mut inputs = Vec::new();
         while let Some(literal) = pending.pop() {
             let literal = resolve(literal);
@@ -172,7 +189,7 @@ impl Network {
             match inner {
                 Some(inner) => {
                     let inverted = !is_and && literal.is_inverted();
-                    let mut inner = literals(inner);
+                    let mut inner = inner.literals();
                     inner[0] = inner[0].inverted_if(inverted);
                     pending.extend(inner);
                 }
