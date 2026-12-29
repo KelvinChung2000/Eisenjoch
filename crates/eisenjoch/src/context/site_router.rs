@@ -61,13 +61,47 @@ struct Demand {
     routes: Arc<[Route]>,
 }
 
+/// Where a net starts inside a site, other than at a site input.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]
+enum Source {
+    #[default]
+    Outside,
+    Driver(SiteWire),
+    /// Every site wire that the silicon ties to this `const_value`.
+    Constant(i32),
+}
+
+impl Source {
+    fn is_at(self, wiring: &SiteWiring, wire: SiteWire) -> bool {
+        match self {
+            Self::Outside => false,
+            Self::Driver(driver) => wire == driver,
+            Self::Constant(value) => wiring.constant(wire) == Some(value),
+        }
+    }
+
+    fn driver(self) -> Option<SiteWire> {
+        match self {
+            Self::Driver(driver) => Some(driver),
+            Self::Outside | Self::Constant(_) => None,
+        }
+    }
+}
+
+/// The `const_value` of the wire that drives `net`; `None` for a signal or an unplaced driver.
+pub(super) fn net_constant(ctx: &Context, net: NetId) -> Option<i32> {
+    let wire = ctx.cell_pin_wire(ctx.design.net(net).driver()?).ok()?;
+    let value = ctx.chipdb().wire_info(wire).const_value;
+    (value != 0).then_some(value)
+}
+
 /// The site routes of one demand, which depend only on the tile type and these fields.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum RouteKey {
     Sink {
         variant: u8,
         sink: SiteWire,
-        driver: Option<SiteWire>,
+        source: Source,
     },
     Exit {
         variant: u8,
@@ -84,13 +118,13 @@ struct SiteProblem<'a> {
 }
 
 impl SiteProblem<'_> {
-    fn sink_routes(&self, sink: SiteWire, driver: Option<SiteWire>) -> Vec<Route> {
+    fn sink_routes(&self, sink: SiteWire, source: Source) -> Vec<Route> {
         Self::routes_from(
             sink,
             |wire| self.wiring.sources(wire, self.variant),
             |wire| {
-                let at_driver = Some(wire) == driver;
-                (at_driver || self.wiring.is_input_pin(wire)).then_some(!at_driver)
+                let at_source = source.is_at(self.wiring, wire);
+                (at_source || self.wiring.is_input_pin(wire)).then_some(!at_source)
             },
         )
     }
@@ -142,7 +176,7 @@ fn search(
 /// One net's pins on site wires of one site. `users` counts all its valid users, in or out of the site.
 #[derive(Default)]
 struct SiteNet {
-    driver: Option<SiteWire>,
+    source: Source,
     sinks: Vec<SiteWire>,
     users: usize,
 }
@@ -158,7 +192,7 @@ impl SiteNet {
 #[derive(PartialEq, Eq, Hash)]
 struct SiteShape {
     variant: u8,
-    nets: Vec<(Option<SiteWire>, Vec<SiteWire>, bool)>,
+    nets: Vec<(Source, Vec<SiteWire>, bool)>,
 }
 
 impl SiteShape {
@@ -168,7 +202,7 @@ impl SiteShape {
             .map(|net| {
                 let mut sinks = net.sinks.clone();
                 sinks.sort_unstable();
-                (net.driver, sinks, net.forced_exit())
+                (net.source, sinks, net.forced_exit())
             })
             .collect();
         nets.sort_unstable();
@@ -339,8 +373,10 @@ impl SiteRouter {
                     .is_some_and(|d| d.cell == cell_id && d.port == port);
                 if !drives {
                     site_net.sinks.push(pin.wire);
-                } else if site_net.driver.replace(pin.wire).is_some() {
+                } else if site_net.source.driver().is_some() {
                     return false;
+                } else {
+                    site_net.source = Source::Driver(pin.wire);
                 }
             }
         }
@@ -349,6 +385,9 @@ impl SiteRouter {
             .map(|(net_id, mut site_net)| {
                 let enough = site_net.sinks.len() + 1;
                 site_net.users = ctx.net(net_id).connected_users().take(enough).count();
+                if site_net.source == Source::Outside {
+                    site_net.source = net_constant(ctx, net_id).map_or_default(Source::Constant);
+                }
                 site_net
             })
             .collect();
@@ -394,7 +433,7 @@ impl SiteRouter {
 fn cached_routes(problem: &SiteProblem, cache: &mut RouteCache, key: RouteKey) -> Arc<[Route]> {
     Arc::clone(cache.entry(key).or_insert_with(|| {
         match key {
-            RouteKey::Sink { sink, driver, .. } => problem.sink_routes(sink, driver).into(),
+            RouteKey::Sink { sink, source, .. } => problem.sink_routes(sink, source).into(),
             RouteKey::Exit { driver, .. } => problem.exit_routes(driver).into(),
             RouteKey::Driver(driver) => [Route {
                 wires: vec![driver],
@@ -417,7 +456,7 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
                 RouteKey::Sink {
                     variant,
                     sink,
-                    driver: pins.driver,
+                    source: pins.source,
                 },
             );
             if routes.is_empty() {
@@ -429,7 +468,7 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
                 routes,
             });
         }
-        if let Some(driver) = pins.driver {
+        if let Some(driver) = pins.source.driver() {
             let forced = pins.forced_exit();
             let routes = cached_routes(problem, cache, RouteKey::Exit { variant, driver });
             if forced && routes.is_empty() {
@@ -474,6 +513,9 @@ mod tests {
     const A: SiteWire = SiteWire(6);
     const AMUX: SiteWire = SiteWire(7);
     const FF5_Q: SiteWire = SiteWire(8);
+    const TIED: SiteWire = SiteWire(9);
+    const GND: i32 = 1;
+    const VCC: i32 = 2;
 
     fn letter_a_pips() -> Vec<SitePip> {
         let pip = |class, src, dst| SitePip {
@@ -506,7 +548,7 @@ mod tests {
 
     fn net(driver: Option<SiteWire>, sinks: &[SiteWire], users: usize) -> SiteNet {
         SiteNet {
-            driver,
+            source: driver.map_or_default(Source::Driver),
             sinks: sinks.to_vec(),
             users,
         }
@@ -540,6 +582,39 @@ mod tests {
                     variant: 0
                 },
                 &nets,
+                &mut RouteCache::default()
+            ),
+            routable
+        );
+    }
+
+    #[rstest]
+    #[case::constant_of_the_wire(Source::Constant(GND), true)]
+    #[case::the_other_constant(Source::Constant(VCC), false)]
+    #[case::signal(Source::Outside, false)]
+    fn a_net_enters_at_a_tied_wire_of_its_constant(#[case] source: Source, #[case] routable: bool) {
+        let ground_to_ff5_d = SitePip {
+            class: XilinxPipClass::SiteInternal,
+            src: TIED,
+            dst: FF5_D,
+            variant: 0,
+            bel: IdString::EMPTY,
+        };
+        let wiring = SiteWiring::new(letter_a_pips().into_iter().chain([ground_to_ff5_d]))
+            .with_constants(FxHashMap::from_iter([(TIED, GND)]));
+        let holds_ax = net(None, &[FF_D], 1);
+        let under_test = SiteNet {
+            source,
+            ..net(None, &[FF5_D], 1)
+        };
+        let problem = SiteProblem {
+            wiring: &wiring,
+            variant: 0,
+        };
+        assert_eq!(
+            route_site(
+                &problem,
+                &[holds_ax, under_test],
                 &mut RouteCache::default()
             ),
             routable
@@ -588,7 +663,7 @@ mod tests {
             .rev()
             .map(|n| {
                 net(
-                    n.driver,
+                    n.source.driver(),
                     &n.sinks.iter().rev().copied().collect::<Vec<_>>(),
                     n.users,
                 )

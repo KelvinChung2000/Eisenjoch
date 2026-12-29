@@ -5,7 +5,13 @@ import pytest
 from himbaechel_dbgen.chip import Chip, TimingValue
 from xilinx_gen import PipClass, PipExtraData
 
-from chip_database.gen_xilinx import MuxInput, SiteDelay, SliceDelays, set_site_delays
+from chip_database.gen_xilinx import (
+    MuxInput,
+    SiteDelay,
+    SliceDelays,
+    set_site_constants,
+    set_site_delays,
+)
 
 if TYPE_CHECKING:
     from xilinx_device import Tile
@@ -105,3 +111,21 @@ def test_a_site_pip_takes_the_delay_of_its_pin_or_output_mux(
 
     (grade,) = ch.timing.speed_grades
     assert grade.pip_classes[pip.timing_idx].int_delay.slow_max == expected
+
+
+@pytest.mark.parametrize(
+    ("wire", "expected"),
+    [
+        ("SLICE_X0Y0.CYINITGND_HARD0", "GND"),
+        ("SLICE_X0Y0.CEUSEDVCC_HARD1", "VCC"),
+        ("SLICE_X0Y0.CYINIT_OUT", ""),
+    ],
+)
+def test_a_hard_wired_site_wire_carries_its_constant(wire: str, expected: str) -> None:
+    ch = Chip("xilinx", "test", 1, 1)
+    tt = ch.create_tile_type("TILE")
+    tt.create_wire(wire)
+
+    set_site_constants(ch=ch, tt=tt)
+
+    assert tt.wires[0].const_value == ch.strs.id(expected)

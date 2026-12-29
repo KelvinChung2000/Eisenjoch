@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use rustc_hash::FxHashMap;
 
 use super::site_model::{SiteModel, SiteWire};
-use super::site_router::SiteRouter;
+use super::site_router::{net_constant, SiteRouter};
 use super::Context;
 use crate::chipdb::BelId;
 use crate::common::IdString;
@@ -186,9 +186,11 @@ impl<'a> SiteInputs<'a> {
                     continue;
                 };
                 let driver = drivers.get(&(tile, fed.site, net));
-                let inside = driver.is_some_and(|driver| {
-                    let reaching = wiring.wires_reaching(pin.wire, fed.variant);
-                    reaching.contains(driver)
+                let constant = net_constant(ctx, net);
+                let reaching = wiring.wires_reaching(pin.wire, fed.variant);
+                let inside = reaching.iter().any(|&wire| {
+                    driver == Some(&wire)
+                        || constant.is_some_and(|value| wiring.constant(wire) == Some(value))
                 });
                 if !inside {
                     let need = InputNeed {
