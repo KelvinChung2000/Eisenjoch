@@ -73,3 +73,13 @@ endmodule
 module BUFG (input I, output O);
     BUFG_BUFG _TECHMAP_REPLACE_ (.I0(I), .O(O));
 endmodule
+
+module CARRY4 (output [3:0] CO, O, input CI, CYINIT, input [3:0] DI, S);
+    CARRY4 _TECHMAP_REPLACE_ (
+        .CIN(CI), .CYINIT(CYINIT),
+        .DI0(DI[0]), .DI1(DI[1]), .DI2(DI[2]), .DI3(DI[3]),
+        .S0(S[0]), .S1(S[1]), .S2(S[2]), .S3(S[3]),
+        .CO0(CO[0]), .CO1(CO[1]), .CO2(CO[2]), .CO3(CO[3]),
+        .O0(O[0]), .O1(O[1]), .O2(O[2]), .O3(O[3])
+    );
+endmodule
