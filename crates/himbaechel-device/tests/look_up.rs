@@ -90,7 +90,7 @@ fn pip_feature_resolves_to_the_same_pip(
     #[case] source: (&str, &str),
     #[case] destination: &str,
     #[case] kind: PipKind,
-    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
+    #[values(FormatVersion::V6, FormatVersion::V8, FormatVersion::V9)] version: FormatVersion,
 ) {
     let device = device(version);
     let pip = pip(&device, source, destination);
@@ -172,7 +172,12 @@ fn unknown_feature_is_rejected(
 #[case(("INT_X0Y0", "LONG0"), ("HALF_X0Y1", "LONG0"), false)]
 #[case(("INT_X0Y0", "A"), ("INT_X0Y0", "B"), false)]
 fn wires_joined_across_tiles_share_a_node(
-    #[values(device(FormatVersion::V6), device(FormatVersion::V9))] device: Device,
+    #[values(
+        device(FormatVersion::V6),
+        device(FormatVersion::V8),
+        device(FormatVersion::V9)
+    )]
+    device: Device,
     #[case] first: (&str, &str),
     #[case] second: (&str, &str),
     #[case] shared: bool,
@@ -268,7 +273,7 @@ fn pip_configuration(
     #[case] source: (&str, &str),
     #[case] destination: &str,
     #[case] expected: Result<Vec<&str>, &str>,
-    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
+    #[values(FormatVersion::V6, FormatVersion::V8, FormatVersion::V9)] version: FormatVersion,
 ) {
     let device = device(version);
     let pip = pip(&device, source, destination);

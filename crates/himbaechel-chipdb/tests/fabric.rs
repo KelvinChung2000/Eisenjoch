@@ -77,7 +77,7 @@ fn load(known_ids: &[&str], version: FormatVersion) -> ChipDb {
 #[case::ids_known_to_the_reader(&["LUT1", "UNUSED", "MID"])]
 fn a_fabric_keeps_its_names(
     #[case] known_ids: &[&str],
-    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
+    #[values(FormatVersion::V6, FormatVersion::V8, FormatVersion::V9)] version: FormatVersion,
 ) {
     let db = load(known_ids, version);
     assert_eq!(db.chip_db_version(), version as i32);
@@ -141,7 +141,7 @@ fn a_fabric_joins_bel_pins_to_wires() {
 #[case::member_to_the_right(WireId::new(5, 0))]
 fn a_node_reaches_across_tiles(
     #[case] wire: WireId,
-    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
+    #[values(FormatVersion::V6, FormatVersion::V8, FormatVersion::V9)] version: FormatVersion,
 ) {
     let db = load(&[], version);
     assert_eq!(db.canonical_wire(wire), WireId::new(4, 2));
@@ -184,7 +184,7 @@ fn wide(version: FormatVersion) -> ChipDb {
 fn every_version_gives_a_wire_the_same_node(
     #[case] wire: WireId,
     #[case] root: Option<WireId>,
-    #[values(FormatVersion::V6, FormatVersion::V9)] version: FormatVersion,
+    #[values(FormatVersion::V6, FormatVersion::V8, FormatVersion::V9)] version: FormatVersion,
 ) {
     let db = wide(version);
     assert_eq!(db.canonical_wire(wire), root.unwrap_or(wire));
