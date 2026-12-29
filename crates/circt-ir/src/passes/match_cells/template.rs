@@ -18,10 +18,6 @@ use crate::wiring::Bit;
 
 /// The module of a prototype.
 const PROTOTYPE: &str = "prototype";
-/// The input of a prototype that only the cell before it drives.
-pub(in crate::passes) const PREVIOUS: &str = "previous";
-/// The output of a prototype that only the next cell reads.
-pub(in crate::passes) const NEXT: &str = "next";
 
 /// A cell that computes a prototype, which is a small module `@prototype` in the form of
 /// a design. A pass finds the cell once and puts it into each place of the same kind.
@@ -87,29 +83,24 @@ impl Template {
         let (inputs, outputs): (Vec<_>, Vec<_>) = ports
             .into_iter()
             .partition(|port| port.direction == Direction::Input);
-        let previous = inputs.iter().find(|port| port.name == PREVIOUS);
-        let previous = previous.map_or_else(Vec::new, |port| bits(port.value));
         let known = inputs.iter().enumerate().flat_map(|(input, port)| {
             let bits = bits(port.value).into_iter().zip(0..);
             bits.map(move |(bit, index)| (bit, PrototypeBit { input, index }))
         });
         let known: Inputs<'p> = known.collect();
-        let wants: Vec<_> = outputs
-            .iter()
-            .map(|port| (port.name == NEXT, bits(port.value)))
-            .collect();
+        let wants: Vec<_> = outputs.iter().map(|port| bits(port.value)).collect();
         let scene = Scene {
             pattern,
             design,
             known: &HashMap::new(),
             own: &Taken::default(),
             is_claimed: &|_| false,
-            chain: ChainSource::Word(&previous),
+            chain: ChainSource::Unknown,
         };
         let found = placements(pattern, &wants).into_iter().find_map(|shown| {
             let mut draft = Draft::new(pattern);
             let mut places = shown.iter().zip(&wants);
-            let fits = places.all(|(output, (_, word))| {
+            let fits = places.all(|(output, word)| {
                 let output = &pattern.datapath.outputs[*output].word;
                 let wants: Vec<Want<'p>> = word.iter().map(|bit| Some(Data::Bit(*bit))).collect();
                 draft.want(output, &wants, false)
@@ -176,13 +167,10 @@ impl Template {
 }
 
 /// The ways to give each word an output of the cell that is as wide.
-fn placements(pattern: &Pattern<'_>, wants: &[(bool, Vec<Bit<'_>>)]) -> Vec<Vec<usize>> {
+fn placements(pattern: &Pattern<'_>, wants: &[Vec<Bit<'_>>]) -> Vec<Vec<usize>> {
     let mut placements = vec![Vec::new()];
-    for (is_next, word) in wants {
-        let outputs: Vec<_> = match is_next {
-            true => pattern.chain_output().into_iter().collect(),
-            false => pattern.free_outputs().map(|(output, _)| output).collect(),
-        };
+    for word in wants {
+        let outputs: Vec<_> = pattern.free_outputs().map(|(output, _)| output).collect();
         let fits = |output: &usize| pattern.datapath.outputs[*output].word.len() >= word.len();
         let longer = placements.iter().flat_map(|placement: &Vec<usize>| {
             let free = outputs.iter().copied().filter(fits);
