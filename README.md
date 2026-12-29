@@ -129,6 +129,8 @@ LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 2. Write the map file of the LUTs. Then describe a cell that adds and a flip-flop, as in
    [Describe a cell](#describe-a-cell). The other cells are optional. Without a cell that
    multiplies, products become logic. A design with a memory needs a memory cell.
+   List the files that [build sums and comparisons](#build-sums-and-comparisons) from the
+   cell that adds.
 3. Write the [delays](#delays-of-the-cells) of every cell that the map files instantiate. A
    placeholder is allowed when the comment above the cell says so.
 4. List the files in the manifest, and the shapes that the device has.
@@ -157,6 +159,8 @@ The manifest has these entries:
 | `black_boxes` | The cell file, which is the Verilog file with the black boxes. See [Attributes of the cells](#attributes-of-the-cells). |
 | `timing` | The SDF file with the [delays of the cells](#delays-of-the-cells). |
 | `cells.<name>` | A generic cell that the passes can use, see [Describe a cell](#describe-a-cell). The cell `lut` is required. |
+| `constructions.<name>` | An operator that the technology builds from cells: its `function` file and its `maps`. See [Build sums and comparisons](#build-sums-and-comparisons). |
+| `construction_helpers` | Files with modules that these map files share, such as the carry chain. |
 | `maps.<name>` | Optional. The `files` and the `defines` of a `techmap` step of your own, which `techmap{map=<name>}` runs. |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
@@ -192,11 +196,10 @@ only other reader is a selection of one stage and a cell has a variable tap. It
 cuts a long row into several described cells. A row stays in flip-flops where they
 take no more area than the cells.
 
-`map-arithmetic` turns sums, differences and comparisons that are too wide for LUTs
-into chains of a described cell that adds. It takes the cell with the least area for a
-bit. A cell without a pin for the first carry gets one more place in front, and a cell
-whose carry logic cannot read gets one more place on top. A sum of several operands and a
-comparison first go through the logic that shortens the chain.
+`map-constructions` builds the sums, differences and order comparisons that are too wide
+for LUTs. Each one becomes an operator, and the pass takes the cheapest of the map files that
+the technology has for it. A difference and the comparisons of the same operands share one
+operator. See [Build sums and comparisons](#build-sums-and-comparisons).
 
 `legalize-registers` fits each register bit into a described flip-flop or latch. Where no
 cell has the enable, the reset, the start value or the clock edge that the bit needs, it
@@ -214,6 +217,51 @@ model, so do not predict a clock frequency with them.
 or an `$output_pad` at each bit of the ports of the top module, and `insert-clock-buffers`
 puts a `$clock_buffer` in front of the clock pins. A bit that has a pad or a buffer gets no
 other. The last `techmap{map=cells}` turns these cells into real ones.
+
+### Build sums and comparisons
+
+The pass asks for `$add` and `$sum`, and their map files also use `$carry`. The function
+files are in `crates/circt-ir/technologies/common/constructions`:
+
+| Operator | Function |
+| --- | --- |
+| `$add` | `A + B + CI`, with the carry out `CO` and the carry of signed words `SIGNED_CO`. A comparison is a carry out. |
+| `$carry` | The carry out alone. |
+| `$sum` | The sum of the words in `T`. A bit in `NEGATIVE` marks a word to subtract. |
+
+`[constructions.<name>]` lists one or more map files for each. To add a way to build an
+operator, write a map file with a module of the same name and add it to `maps`. Its ports and
+parameters are those of the function file. A file that leaves out an output is not a
+candidate where the design reads that output. Inputs with the attribute `symmetric` in the
+function file can swap their bits at each place, so the pass puts a constant bit into the
+first of them.
+
+```verilog
+module \$carry #(parameter WIDTH = 1, CHAIN_adder = 1) (
+	input [WIDTH-1:0] A, B,
+	input CI,
+	output CO
+);
+	wire _TECHMAP_FAIL_ = CHAIN_adder == 0;
+	generate if (CHAIN_adder > 0) \$carry_chain #(.WIDTH(WIDTH), .CELLS(CHAIN_adder)) chain (
+		.A(A), .B(B), .CI(CI), .Y(), .CO(CO)
+	); endgenerate
+endmodule
+```
+
+A file refuses an operator with `_TECHMAP_FAIL_`. It can instantiate described cells with a
+chain, the operators and the modules of `construction_helpers`. An operator that leads back
+to the same one is an error. The pass sets these parameters where a map file declares them:
+
+| Parameter | Value |
+| --- | --- |
+| `NETS_<input>` | 16 bits for each bit of the input. Equal numbers are the same net. Numbers that differ in the lowest bit alone are complements. 0 and 1 are the constants. |
+| `NEEDS_<output>` | Whether the design reads the output. |
+| `LUT_INPUTS` | The inputs of the largest LUT that costs no more for each input than a smaller one. |
+| `CHAIN_<cell>` | The cells in the longest chain of the device, or 0 if the device lacks the BEL. |
+
+The pass maps each candidate to cells and LUTs and compares the areas, then the delays. It
+does not check that a map file computes the function, so test a new one with a simulation.
 
 ### Attributes of the cells
 
