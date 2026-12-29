@@ -10,6 +10,7 @@ pub mod opt_trans;
 pub mod phys_opt;
 pub mod pipeline;
 pub mod place_common;
+pub mod prices;
 pub mod refine;
 pub mod report;
 pub mod routability;
@@ -30,6 +31,7 @@ pub use land_use::PlacerLandUse;
 pub use legalize::LegalizerKind;
 pub use opt_trans::PlacerOptTrans;
 pub use pipeline::PlacerPipeline;
+pub use prices::{PriceMap, PricedPlacer, SitePrices, SiteResource};
 pub use sa::PlacerSa;
 
 use crate::common::PlaceStrength;

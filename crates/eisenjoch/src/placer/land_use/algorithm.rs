@@ -7,7 +7,7 @@ use crate::context::{Context, XILINX_UARCH};
 use crate::netlist::CellId;
 use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
-use crate::placer::PlacerError;
+use crate::placer::{PlacerError, PriceMap, SitePrices, SiteResource};
 
 use super::config::{AnnealCfg, CriticalityEstimate, LandUseCfg};
 use super::failed;
@@ -15,7 +15,7 @@ use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
 use super::timing::Timing;
 use super::transform::l1_transform;
-use super::zones::{Demand, Resource, Resources, TileCapacity, ZoneLevel};
+use super::zones::{Demand, Resources, TileCapacity, ZoneLevel};
 
 const HARD_ROW: f64 = 0.9;
 const PROLONG_FLOOR: f64 = 1e-3;
@@ -69,13 +69,13 @@ fn row_demands(
                 .map_or_default(|cl| cl.constr_children.clone());
             let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
             if children.is_empty() && Some(bucket) == x_input_ff {
-                let r = resources.index_of(Resource::XInput { ff: bucket })?;
+                let r = resources.index_of(SiteResource::XInput { ff: bucket })?;
                 demand
                     .add(r)
                     .map_err(|e| failed(format!("land_use X input: {e}")))?;
             }
             for member in std::iter::once(c).chain(children) {
-                let r = resources.index_of(Resource::Bucket(
+                let r = resources.index_of(SiteResource::Bucket(
                     ctx.resolve_bucket(ctx.design.cell(member).cell_type),
                 ))?;
                 demand.add(r).map_err(|e| {
@@ -341,15 +341,18 @@ fn softassign_logits(g: &[f64], p: &[f64], beta: f64, spread: f64, cfg: &AnnealC
         .collect()
 }
 
+/// Returns the price per `(zone, resource)`, laid out like `ZoneLevel::cap`, of the last
+/// converged projection.
 fn anneal(
     asg: &mut Assignment,
     inter: &Interaction,
     cfg: &LandUseCfg,
     depth: usize,
-) -> Result<(), PlacerError> {
+) -> Result<Vec<f64>, PlacerError> {
     let k = asg.level.k;
     let entries = asg.support.entries();
     let mut duals = Duals::zero(asg.support.rows(), asg.level.zones(), k);
+    let mut prices = vec![0.0; duals.v.len()];
     let mut scale = None;
     let mut gamma = cfg.anneal.gamma_start;
     let mut updates = 0;
@@ -385,7 +388,11 @@ fn anneal(
                 SinkhornOutcome::Converged {
                     sweeps: s,
                     overload: o,
-                } => (sweeps, overload) = (s, o),
+                } => {
+                    (sweeps, overload) = (s, o);
+                    let price_per_nat = spread / (cfg.anneal.step * gamma);
+                    prices = duals.v.iter().map(|v| v.abs() * price_per_nat).collect();
+                }
                 SinkhornOutcome::Exhausted { overload: o } if updates > 0 => {
                     log::info!(
                         "[land_use] L{depth} stops at gamma={gamma:.3}: Sinkhorn overload {o:.4} after {} sweeps",
@@ -436,7 +443,34 @@ fn anneal(
         entries,
         started.elapsed().as_secs_f64()
     );
-    Ok(())
+    Ok(prices)
+}
+
+/// Gives each tile the price of its zone for every resource that the tile itself offers.
+fn site_prices(
+    tiles: &TileCapacity,
+    level: &ZoneLevel,
+    resources: &Resources,
+    zone_prices: &[f64],
+) -> SitePrices {
+    let (width, height, k) = (tiles.width as i32, tiles.height as i32, tiles.k);
+    let maps = resources
+        .items
+        .iter()
+        .enumerate()
+        .map(|(r, &resource)| {
+            let prices = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .zip(tiles.cap.chunks_exact(k))
+                .map(|((x, y), cap)| {
+                    let (zx, zy) = level.zone_of_tile(x, y);
+                    (cap[r] > 0.0).then(|| zone_prices[level.zone(zx, zy) as usize * k + r])
+                })
+                .collect();
+            (resource, PriceMap::new(width, height, prices))
+        })
+        .collect();
+    SitePrices { maps }
 }
 
 fn row_of(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, c: CellId) -> Option<u32> {
@@ -496,7 +530,7 @@ fn target_hpwl(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, x: &[f64], y: &
         .sum()
 }
 
-pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerError> {
+pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<SitePrices, PlacerError> {
     let mut cfg = cfg.clone();
     cfg.apply_env_overrides();
     let cfg = &cfg;
@@ -505,7 +539,8 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
     ctx.reseed_rng(cfg.seed);
     let (_, rows) = init::collect_movable_cells(ctx);
     if rows.is_empty() {
-        return PlacerPipeline::validate(ctx);
+        PlacerPipeline::validate(ctx)?;
+        return Ok(SitePrices::default());
     }
     if let Some(&c) = rows.iter().find(|&&c| ctx.design.cell(c).region.is_some()) {
         return Err(failed(format!(
@@ -550,14 +585,14 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         .num_threads(cfg.num_threads.max(1))
         .build()
         .map_err(|e| failed(format!("land_use thread pool: {e}")))?;
-    let asg = pool.install(|| -> Result<Assignment, PlacerError> {
+    let (asg, zone_prices) = pool.install(|| -> Result<(Assignment, Vec<f64>), PlacerError> {
         let mut asg = initial_assignment(
             ZoneLevel::build(&tiles, sizes[0].0, sizes[0].1),
             &demand,
             cfg.seed,
             cfg.init_noise,
         )?;
-        anneal(&mut asg, &inter, cfg, 0)?;
+        let mut zone_prices = anneal(&mut asg, &inter, cfg, 0)?;
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
             if let Some(t) = timing
                 .as_mut()
@@ -590,9 +625,9 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
                 );
             }
             asg = refine(&asg, ZoneLevel::build(&tiles, zw, zh), cfg.support_radius)?;
-            anneal(&mut asg, &inter, cfg, depth)?;
+            zone_prices = anneal(&mut asg, &inter, cfg, depth)?;
         }
-        Ok(asg)
+        Ok((asg, zone_prices))
     })?;
     let (target_x, target_y) = argmax_targets(&asg);
     log::info!(
@@ -605,5 +640,124 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         "[land_use] legalised {:.2}s",
         started.elapsed().as_secs_f64()
     );
-    PlacerPipeline::validate(ctx)
+    PlacerPipeline::validate(ctx)?;
+    Ok(site_prices(&tiles, &asg.level, &resources, &zone_prices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::config::SinkhornCfg;
+    use super::*;
+    use crate::common::IdString;
+    use faer::sparse::SparseColMat;
+    use rstest::rstest;
+
+    const SITE: SiteResource = SiteResource::Bucket(IdString(1));
+    const PULLS: [f64; 3] = [1.0, 2.0, 4.0];
+    const MEDIAN_PULL: f64 = PULLS[1];
+
+    /// Anneals one row per pull on two one-tile zones, every row pulled toward zone 0.
+    fn anneal_two_zones(cap: [f64; 2], cfg: &LandUseCfg) -> (Assignment, [f64; 2]) {
+        let tiles = TileCapacity {
+            width: 2,
+            height: 1,
+            k: 1,
+            cap: cap.to_vec(),
+        };
+        let resources = Resources { items: vec![SITE] };
+        let mut demand = Demand::default();
+        demand.add(0).unwrap();
+        let inter = Interaction {
+            a: SparseColMat::try_new_from_triplets(PULLS.len(), PULLS.len(), &[]).unwrap(),
+            fixed: PULLS
+                .iter()
+                .map(|&weight| vec![interaction::FixedPull { x: 0, y: 0, weight }])
+                .collect(),
+            stats: interaction::NetStats::default(),
+        };
+        let level = ZoneLevel::build(&tiles, 1, 1);
+        let mut asg =
+            initial_assignment(level, &[demand; PULLS.len()], cfg.seed, cfg.init_noise).unwrap();
+        let zone_prices = anneal(&mut asg, &inter, cfg, 0).unwrap();
+        let prices = site_prices(&tiles, &asg.level, &resources, &zone_prices);
+        let map = prices.of(SITE).unwrap();
+        let price = [0, 1].map(|x| map.at(x, 0).unwrap());
+        (asg, price)
+    }
+
+    /// `gammas` is start, growth and maximum. No zone hardness ends the schedule early.
+    fn schedule(gammas: [f64; 3], step: f64, max_sweeps: usize) -> LandUseCfg {
+        let mut cfg = LandUseCfg::default();
+        [
+            cfg.anneal.gamma_start,
+            cfg.anneal.gamma_growth,
+            cfg.anneal.gamma_max,
+        ] = gammas;
+        cfg.anneal.step = step;
+        cfg.anneal.hard_fraction = f64::INFINITY;
+        cfg.anneal.inner_max = 200;
+        cfg.anneal.inner_tolerance = 1e-12;
+        cfg.sinkhorn = SinkhornCfg {
+            max_sweeps,
+            tolerance: 1e-9,
+        };
+        cfg
+    }
+
+    #[rstest]
+    #[case::one_gamma([1.0, 2.0, 1.0], 1.0, 500, [1.0, 3.0], 1.0)]
+    #[case::grown_gamma([1.0, 2.0, 4.0], 1.0, 500, [1.0, 3.0], 4.0)]
+    #[case::damped_step([1.0, 2.0, 4.0], 0.5, 500, [1.0, 3.0], 4.0)]
+    #[case::exhausted_after_first_gamma([1.0, 4.0, 4.0], 1.0, 3, [2.5, 3.0], 1.0)]
+    fn zone_odds_follow_pull_plus_price(
+        #[case] gammas: [f64; 3],
+        #[case] step: f64,
+        #[case] max_sweeps: usize,
+        #[case] cap: [f64; 2],
+        #[case] last_converged_gamma: f64,
+    ) {
+        let (asg, price) = anneal_two_zones(cap, &schedule(gammas, step, max_sweeps));
+        let beta = last_converged_gamma / MEDIAN_PULL;
+        for (i, pull) in PULLS.iter().enumerate() {
+            let p = &asg.p[asg.support.row(i)];
+            let odds = (p[0] / p[1]).ln();
+            let want = -beta * (price[0] - (pull + price[1]));
+            assert!((odds - want).abs() < 1e-6, "row {i}: {odds} != {want}");
+        }
+    }
+
+    #[rstest]
+    #[case::over_demanded([1.0, 3.0], true)]
+    #[case::below_capacity([3.0, 3.0], false)]
+    fn only_an_over_demanded_zone_has_a_price(#[case] cap: [f64; 2], #[case] priced: bool) {
+        let (_, price) = anneal_two_zones(cap, &schedule([1.0, 2.0, 1.0], 1.0, 500));
+        assert_eq!(price[0] > 0.0, priced, "{price:?}");
+        assert_eq!(price[1], 0.0);
+    }
+
+    #[rstest]
+    #[case::priced_zone(0, 0, Some(5.0))]
+    #[case::free_zone(2, 1, Some(0.0))]
+    #[case::no_capacity_in_priced_zone(1, 1, None)]
+    #[case::no_capacity_in_free_zone(2, 0, None)]
+    #[case::left_of_grid(-1, 0, None)]
+    #[case::right_of_grid(3, 0, None)]
+    #[case::above_grid(0, -1, None)]
+    #[case::below_grid(0, 2, None)]
+    fn a_tile_has_a_price_only_where_it_has_capacity(
+        #[case] x: i32,
+        #[case] y: i32,
+        #[case] want: Option<f64>,
+    ) {
+        let tiles = TileCapacity {
+            width: 3,
+            height: 2,
+            k: 1,
+            cap: vec![1.0, 1.0, 0.0, 1.0, 0.0, 1.0],
+        };
+        let resources = Resources { items: vec![SITE] };
+        let level = ZoneLevel::build(&tiles, 2, 2);
+        let prices = site_prices(&tiles, &level, &resources, &[5.0, 0.0]);
+        assert_eq!(prices.of(SITE).unwrap().at(x, y), want);
+    }
 }
