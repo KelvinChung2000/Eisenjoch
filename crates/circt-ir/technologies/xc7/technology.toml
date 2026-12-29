@@ -1,5 +1,6 @@
 black_boxes = "cells.v"
 timing = "timing.sdf"
+construction_helpers = ["../common/constructions/sum_tree.v", "constructions/carry_chain.v"]
 
 [cells.lut]
 function = "../common/lut.v"
@@ -92,3 +93,26 @@ map = "cells/output_pad_map.v"
 [cells.clock_buffer]
 function = "../common/clock_buffer.v"
 map = "cells/clock_buffer_map.v"
+
+[constructions.add]
+function = "../common/constructions/add.v"
+maps = [
+    "../common/constructions/add_logic.v",
+    "../common/constructions/add_chain.v",
+    "../common/constructions/add_carry.v",
+]
+
+[constructions.carry]
+function = "../common/constructions/carry.v"
+maps = [
+    "../common/constructions/carry_logic.v",
+    "../common/constructions/carry_places.v",
+    "../common/constructions/carry_groups.v",
+]
+
+[constructions.sum]
+function = "../common/constructions/sum.v"
+maps = [
+    "../common/constructions/sum_adders.v",
+    "../common/constructions/sum_compressors.v",
+]

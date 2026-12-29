@@ -72,7 +72,6 @@ pub(super) enum ChainSource<'a, 'm> {
     Unknown,
     /// One of the cells, for the cell of this number.
     Cells(&'a Chains<'m>, usize),
-    Word(&'a [Bit<'m>]),
 }
 
 impl<'d, 'm> Draft<'d, 'm> {
@@ -259,18 +258,6 @@ impl<'d, 'm> Draft<'d, 'm> {
                         ChainSource::Unknown => return None,
                         ChainSource::Cells(chains, cell) => {
                             self.before = Some(chains.before(cell, &wanted.word)?);
-                        }
-                        ChainSource::Word(word) => {
-                            let mut wants = wanted.word.iter().zip(0..);
-                            let is_there = wants.all(|(want, index)| match want {
-                                None => true,
-                                Some(Data::Bit(bit)) => word.get(index) == Some(bit),
-                                Some(Data::Mux { .. }) => false,
-                            });
-                            if !is_there {
-                                return None;
-                            }
-                            self.inputs.insert(*port, wanted.word);
                         }
                     }
                 }

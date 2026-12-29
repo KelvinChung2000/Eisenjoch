@@ -6,9 +6,9 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::cell::Declarations;
-use crate::logic::Cover;
+use crate::logic::{Cover, Network};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
-use crate::target::{Picoseconds, TargetCosts};
+use crate::target::{LutLibrary, Picoseconds, TargetCosts};
 use crate::technology::Technology;
 use crate::timing::{Boundaries, TimedCells};
 use crate::view::{Design, HwModule, OpKind};
@@ -30,6 +30,7 @@ pub(crate) fn mapped(
     technology: &Technology,
     declarations: &Declarations<'_>,
     modules: &[HwModule<'_>],
+    cover: impl Fn(&Network, &LutLibrary) -> Cover + Sync,
 ) -> Result<Vec<Mapped>, PassFailure> {
     let library = technology.luts();
     let cells = TimedCells {
@@ -42,7 +43,7 @@ pub(crate) fn mapped(
     });
     let logics = logics.collect::<Result<Vec<_>, _>>()?;
     let networks: Vec<_> = logics.iter().map(|logic| &logic.network).collect();
-    let covers = networks.par_iter().map(|network| network.mapped(library));
+    let covers = networks.par_iter().map(|network| cover(network, library));
     let covers: Vec<_> = covers.collect();
     Ok(logics
         .iter()

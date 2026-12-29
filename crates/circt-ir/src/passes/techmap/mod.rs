@@ -1,24 +1,24 @@
-mod elaboration;
+pub(super) mod elaboration;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use elaboration::{elaborate, literal, module_name, name_inside, Verdict};
+use elaboration::{elaborate, literal, module_name, name_inside, stand_in, Elaborated};
+
+use super::body::Body;
 
 use crate::cell::{Cell, Declarations, Setting};
 use crate::context::OwnedModule;
-use crate::lower::lower;
-use crate::operation::{Operation, Value};
+use crate::operation::Operation;
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
-use crate::rewrite::{rewrite_module, Rewriter};
+use crate::rewrite::rewrite_module;
 use crate::technology::elaboration::Sources;
 use crate::technology::template::{Special, Template};
 use crate::technology::{Technology, TechnologyMap};
-use crate::view::{Design, Direction, HwModule, OpKind, Register};
+use crate::view::{Design, HwModule, OpKind};
 use crate::wiring::Bit;
-use crate::Error;
 
 /// A template can leave cells that another template maps, but not without end.
 const MAX_ROUNDS: usize = 100;
@@ -54,20 +54,38 @@ impl Pass for Techmap {
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let map = &self.technology.maps[&self.map];
-        let sources =
-            Sources::new(&self.technology.black_boxes, map.texts()).map_err(|source| {
-                PassFailure::from(Error::Temporary {
-                    path: std::env::temp_dir(),
-                    source,
-                })
-            })?;
-        let mut declarations = Declarations::of(&design);
-        let mut replacements = HashMap::new();
+        Templates::new(&self.technology, &self.map)?.replace_cells(&design)
+    }
+}
+
+/// The templates of a map, with those that the cells of designs in one context took.
+pub(super) struct Templates<'t> {
+    map: &'t TechnologyMap,
+    sources: Sources,
+    replacements: Replacements,
+}
+
+impl<'t> Templates<'t> {
+    pub(super) fn new(technology: &'t Technology, map: &str) -> Result<Self, PassFailure> {
+        let map = &technology.maps[map];
+        Ok(Self {
+            map,
+            sources: Sources::new(&technology.black_boxes, map.texts())?,
+            replacements: HashMap::new(),
+        })
+    }
+
+    pub(super) fn replace_cells(&mut self, design: &Design<'_>) -> Result<(), PassFailure> {
+        let Self {
+            map,
+            sources,
+            replacements,
+        } = self;
+        let mut declarations = Declarations::of(design);
         for _ in 0..MAX_ROUNDS {
-            let cells = mappable_cells(&design, &declarations, map);
-            elaborate_new(&design, map, &sources, &cells, &mut replacements)?;
-            if !inline(&mut declarations, cells, &replacements) {
+            let cells = mappable_cells(design, &declarations, map);
+            elaborate_new(design, map, sources, &cells, replacements)?;
+            if !inline(&mut declarations, cells, replacements) {
                 declarations.remove_unused(|module| {
                     let mut templates = map.templates.iter();
                     templates.any(|template| template.maps(module))
@@ -75,7 +93,7 @@ impl Pass for Techmap {
                 return Ok(());
             }
         }
-        let cells = mappable_cells(&design, &declarations, map);
+        let cells = mappable_cells(design, &declarations, map);
         let endless = cells.iter().find(|cell| replacements[&cell.key].is_some());
         Err(PassFailure::EndlessTemplates {
             cell: endless.map_or_else(String::new, |cell| cell.key.cell_type.clone()),
@@ -242,37 +260,24 @@ fn elaborate_new(
         }
         let requests: Vec<_> = attempts
             .iter()
-            .map(|(key, template, _)| (key, *template))
+            .enumerate()
+            .map(|(index, (key, template, _))| {
+                let text = stand_in(&module_name(index), key, template);
+                (text, *template)
+            })
             .collect();
-        let mut netlist = elaborate(sources, &requests)?;
-        let mut verdicts = HashMap::new();
-        for module in &netlist.modules {
-            verdicts.insert(module.name.clone(), Verdict::of(module));
-        }
-        netlist
-            .modules
-            .retain(|module| verdicts[&module.name] != Verdict::Fails);
-        let text =
-            lower(netlist).map_err(|residues| PassFailure::from(Error::Residue(residues)))?;
+        let Elaborated { text, is_taken } = elaborate(sources, &requests)?;
         let elaborated = Rc::new(design.parse(&text));
-        for (index, (key, template, candidates)) in attempts.into_iter().enumerate() {
-            let module = module_name(index);
-            match verdicts.remove(&module) {
-                Some(Verdict::Fails) => waiting.push((key, candidates)),
-                Some(Verdict::Maps) => {
+        for (index, (key, _, candidates)) in attempts.into_iter().enumerate() {
+            match is_taken[index] {
+                true => {
                     let replacement = Replacement {
                         design: Rc::clone(&elaborated),
-                        module,
+                        module: module_name(index),
                     };
                     replacements.insert(key, Some(replacement));
                 }
-                Some(Verdict::Variable(wire)) => {
-                    return Err(PassFailure::VariableVerdict {
-                        template: template.header.name.clone(),
-                        wire,
-                    })
-                }
-                None => unreachable!("sv-elab keeps `{module}`, which has `keep_hierarchy`"),
+                false => waiting.push((key, candidates)),
             }
         }
     }
@@ -297,88 +302,16 @@ fn inline<'m>(
                 let Some(replacement) = &replacements[&cell.key] else {
                     continue;
                 };
-                let body = bodies
-                    .entry(ptr::from_ref(replacement))
-                    .or_insert_with(|| Body::of(replacement, declarations));
-                body.replace(rewriter, &cell);
+                let body = bodies.entry(ptr::from_ref(replacement)).or_insert_with(|| {
+                    Body::of(&replacement.design, &replacement.module, declarations)
+                });
+                rewriter.insert_before(cell.operation, cell.operation);
+                let rename = |name: &str| name_inside(cell.name, name);
+                let values = body.place(rewriter, cell.operation.operands(), rename);
+                unsafe { rewriter.replace_results(cell.operation, &values) };
                 has_changed = true;
             }
         });
     }
     has_changed
-}
-
-/// The ops of a replacement, whose instances refer to declarations of the design.
-struct Body<'r> {
-    operations: Vec<(Operation<'r>, Option<String>)>,
-    arguments: Vec<Value<'r>>,
-    results: Vec<Value<'r>>,
-}
-
-impl<'r> Body<'r> {
-    fn of(replacement: &'r Replacement, declarations: &mut Declarations<'_>) -> Self {
-        let design = replacement.design.operation();
-        let module = HwModule::defined_in(design)
-            .find(|module| module.name() == replacement.module)
-            .expect("the elaboration has a module for each cell");
-        let declared: HashMap<_, _> = design
-            .body()
-            .filter_map(|operation| Some((operation.string(HwModule::SYMBOL)?, operation)))
-            .collect();
-        let ports = module.ports();
-        let of = |direction| {
-            let ports = ports.iter().filter(move |port| port.direction == direction);
-            ports.map(|port| port.value).collect()
-        };
-        Self {
-            arguments: of(Direction::Input),
-            results: of(Direction::Output),
-            operations: module
-                .operation()
-                .body()
-                .filter(|operation| *operation != module.operation().block_terminator())
-                .map(|operation| match OpKind::read(operation) {
-                    Some(OpKind::Instance { module, .. }) => {
-                        (operation, Some(declarations.adopt(declared[module])))
-                    }
-                    _ => (operation, None),
-                })
-                .collect(),
-        }
-    }
-
-    fn replace<'m>(&self, rewriter: &mut Rewriter<'m>, cell: &MappableCell<'m>) {
-        rewriter.insert_before(cell.operation, cell.operation);
-        let arguments = self.arguments.iter().copied();
-        let mut values: HashMap<Value<'r>, Value<'m>> =
-            arguments.zip(cell.operation.operands()).collect();
-        let mut copies = Vec::with_capacity(self.operations.len());
-        for (operation, symbol) in &self.operations {
-            let copy = rewriter.copy(*operation);
-            values.extend(operation.results().into_iter().zip(copy.results()));
-            let rename = |name: &str| name_inside(cell.name, name);
-            match (OpKind::read(*operation), symbol) {
-                (Some(OpKind::Instance { name, .. }), Some(symbol)) => {
-                    rewriter.retarget(copy, &rename(name), symbol);
-                }
-                (
-                    Some(OpKind::Register(Register {
-                        name: Some(name), ..
-                    })),
-                    _,
-                ) => {
-                    rewriter.rename_register(copy, &rename(name));
-                }
-                _ => {}
-            }
-            copies.push((copy, operation.operands()));
-        }
-        for (copy, operands) in copies {
-            for (index, operand) in operands.into_iter().enumerate() {
-                copy.set_operand(index, values[&operand]);
-            }
-        }
-        let results: Vec<_> = self.results.iter().map(|result| values[result]).collect();
-        unsafe { rewriter.replace_results(cell.operation, &results) };
-    }
 }

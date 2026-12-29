@@ -22,6 +22,8 @@ pub(crate) struct ModuleHeader {
     pub(crate) name: String,
     /// The bytes of the name in the text, with the backslash of an escaped name.
     pub(crate) name_range: Range<usize>,
+    /// The bytes from `module` to the end of the port list.
+    interface_range: Range<usize>,
     pub(crate) attributes: Vec<Attribute>,
     pub(crate) ports: Vec<PortHeader>,
     pub(crate) parameters: Vec<String>,
@@ -46,6 +48,8 @@ pub(crate) enum AttributeValue {
 #[derive(Clone, Debug)]
 pub(crate) struct PortHeader {
     pub(crate) name: String,
+    /// The direction and the ranges in the port list, without spaces between their tokens.
+    pub(crate) shape: String,
     pub(crate) attributes: Vec<Attribute>,
 }
 
@@ -87,14 +91,23 @@ impl MapFile {
         for (header, name) in names {
             text.replace_range(header.name_range.clone(), name);
         }
-        let defines: Vec<_> = (self.defines.iter())
-            .map(|(name, value)| format!("`define {name} {value}\n"))
-            .collect();
         format!(
             "{}`line 1 \"{}\" 0\n{text}",
-            defines.concat(),
+            self.macros(),
             self.path.display()
         )
+    }
+
+    /// The declaration of one of the modules without its body.
+    pub(crate) fn black_box(&self, header: &ModuleHeader) -> String {
+        let interface = &self.text[header.interface_range.clone()];
+        format!("{}(* blackbox *) {interface}; endmodule\n", self.macros())
+    }
+
+    fn macros(&self) -> String {
+        let defines = self.defines.iter();
+        let defines = defines.map(|(name, value)| format!("`define {name} {value}\n"));
+        defines.collect::<Vec<_>>().concat()
     }
 }
 
@@ -427,6 +440,7 @@ impl<'t> Headers<'t> {
         let mut header = ModuleHeader {
             name: name.identifier().ok_or_else(nameless)?.to_owned(),
             name_range: name_range.clone(),
+            interface_range: start..start,
             attributes,
             ports: Vec::new(),
             parameters: Vec::new(),
@@ -451,11 +465,17 @@ impl<'t> Headers<'t> {
         if self.peek() == Some(Token::Symbol('(')) {
             self.next += 1;
             let items = self.items(|token| token == Token::Symbol(')'));
-            let ports = items.into_iter();
-            header
-                .ports
-                .extend(ports.filter_map(|item| port(self.text, item)));
+            for item in items {
+                let Some(mut port) = port(self.text, item) else {
+                    continue;
+                };
+                if let (true, Some(before)) = (port.shape.is_empty(), header.ports.last()) {
+                    port.shape.clone_from(&before.shape);
+                }
+                header.ports.push(port);
+            }
         }
+        header.interface_range.end = self.tokens[self.next - 1].1.end;
         let mut attributes = Vec::new();
         loop {
             let token = self.take().ok_or_else(|| {
@@ -541,5 +561,15 @@ fn port(text: &str, item: &[Spanned<'_>]) -> Option<PortHeader> {
         attributes.extend(items.filter_map(|item| attribute(text, item)));
         rest = &tail[end + 1..];
     }
-    Some(PortHeader { name, attributes })
+    let mut end = rest.iter();
+    let end = end.rposition(|(token, _)| token.identifier() == Some(&name))?;
+    let tokens = rest[..end].iter();
+    let tokens =
+        tokens.filter(|(token, _)| !matches!(token, Token::Word("wire" | "reg" | "logic")));
+    let shape = tokens.map(|(_, range)| &text[range.clone()]).collect();
+    Some(PortHeader {
+        name,
+        shape,
+        attributes,
+    })
 }

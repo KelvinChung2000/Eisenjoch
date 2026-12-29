@@ -34,7 +34,6 @@ use crate::technology::{BlackBoxes, KnownCell, Link, MapFile, NamedBels, Technol
 use crate::{threads, TechnologyError};
 use construction::{Construction, Elaborated};
 use memory::{Batch, MemoryCell};
-use operator::Operator;
 use source::{Files, Source};
 
 /// What the manifest says about a cell with a description.
@@ -131,11 +130,6 @@ pub(crate) struct Description {
 }
 
 impl Description {
-    pub(crate) fn adds(&self) -> bool {
-        let mut anchors = self.shapes.iter().map(|shape| shape.datapath.anchor());
-        anchors.any(|anchor| matches!(anchor, Some((_, Operator::Add))))
-    }
-
     pub(crate) fn multiplies(&self) -> bool {
         self.shapes.iter().any(|shape| shape.datapath.multiplies())
     }

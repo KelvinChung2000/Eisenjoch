@@ -23,6 +23,16 @@ impl Sources {
     pub(crate) fn new(
         black_boxes: &MapFile,
         texts: impl IntoIterator<Item = String>,
+    ) -> Result<Self, Error> {
+        Self::written(black_boxes, texts).map_err(|source| Error::Temporary {
+            path: std::env::temp_dir(),
+            source,
+        })
+    }
+
+    fn written(
+        black_boxes: &MapFile,
+        texts: impl IntoIterator<Item = String>,
     ) -> std::io::Result<Self> {
         let mut sources = Self {
             directory: tempfile::tempdir()?,

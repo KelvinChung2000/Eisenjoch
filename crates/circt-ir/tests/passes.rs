@@ -71,7 +71,7 @@ fn pass_output_matches_its_checks(#[files("tests/passes/*/*.mlir")] case: PathBu
 fn combinational_pass_output_is_equivalent(
     #[files("tests/passes/*/*.mlir")]
     #[exclude(
-        "-sequential|/techmap/|/legalize-registers/|/map-arithmetic/|/map-truth-tables/|/map-cells/|/insert-"
+        "-sequential|/techmap/|/legalize-registers/|/map-constructions/|/map-truth-tables/|/map-cells/|/insert-"
     )]
     case: PathBuf,
 ) {
@@ -85,7 +85,9 @@ fn combinational_pass_output_is_equivalent(
 
 #[rstest]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release and Z3_LIBRARY"]
-fn arithmetic_cells_are_equivalent(#[files("tests/passes/map-arithmetic/*.mlir")] case: PathBuf) {
+fn arithmetic_cells_are_equivalent(
+    #[files("tests/passes/map-constructions/*.mlir")] case: PathBuf,
+) {
     let text = fs::read_to_string(&case).unwrap();
     let (technology, pipeline) = command(&text);
     let mapped = context(technology);

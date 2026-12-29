@@ -24,6 +24,10 @@ pub(crate) use cover::{Cover, Driver, Signal};
 pub(crate) struct NodeId(u32);
 
 impl NodeId {
+    pub(crate) fn at(index: usize) -> Self {
+        Self(index as u32)
+    }
+
     pub(crate) fn index(self) -> usize {
         self.0 as usize
     }

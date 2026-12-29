@@ -200,11 +200,7 @@ fn elaborated(
     }
     let functions = functions.into_values();
     let functions = functions.map(|(file, names)| file.text_with_names(names.into_iter()));
-    let sources = Sources::new(black_boxes, map.texts().chain(functions));
-    let sources = sources.map_err(|source| Error::Temporary {
-        path: std::env::temp_dir(),
-        source,
-    })?;
+    let sources = Sources::new(black_boxes, map.texts().chain(functions))?;
 
     let instances = cells.iter().zip(&symbols).flat_map(|(files, symbol)| {
         let shapes = &files.entry.shapes;

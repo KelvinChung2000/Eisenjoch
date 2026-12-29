@@ -76,6 +76,8 @@ extern "C" fn record_diagnostic(
 pub struct Context<'c> {
     circt: &'c Circt,
     raw: MlirContext,
+    handler: u64,
+    is_owned: bool,
     diagnostics: Arc<Diagnostics>,
     target: Target,
 }
@@ -84,25 +86,43 @@ impl<'c> Context<'c> {
     /// A context whose passes optimise for the device that `costs` describes.
     pub fn new(circt: &'c Circt, costs: Arc<dyn TargetCosts>) -> Self {
         let api = circt.api;
+        let raw = unsafe { (api.mlirContextCreate)() };
+        for dialect in api.dialects() {
+            unsafe { (api.mlirDialectHandleLoadDialect)(dialect, raw) };
+        }
+        Self::over(circt, raw, costs, true)
+    }
+
+    /// The context of `design`, for passes over other modules in it.
+    pub(crate) fn of(circt: &'c Circt, design: Operation<'c>, costs: Arc<dyn TargetCosts>) -> Self {
+        let raw = unsafe { (circt.api.mlirOperationGetContext)(design.raw) };
+        Self::over(circt, raw, costs, false)
+    }
+
+    fn over(
+        circt: &'c Circt,
+        raw: MlirContext,
+        costs: Arc<dyn TargetCosts>,
+        is_owned: bool,
+    ) -> Self {
+        let api = circt.api;
         let diagnostics = Arc::new(Diagnostics {
             api,
             text: Mutex::default(),
         });
-        let raw = unsafe { (api.mlirContextCreate)() };
-        unsafe {
+        let handler = unsafe {
             (api.mlirContextAttachDiagnosticHandler)(
                 raw,
                 record_diagnostic,
                 Arc::as_ptr(&diagnostics).cast_mut().cast(),
                 None,
-            );
-        }
-        for dialect in api.dialects() {
-            unsafe { (api.mlirDialectHandleLoadDialect)(dialect, raw) };
-        }
+            )
+        };
         Self {
             circt,
             raw,
+            handler,
+            is_owned,
             diagnostics,
             target: Target {
                 costs,
@@ -145,7 +165,13 @@ impl<'c> Context<'c> {
 
 impl Drop for Context<'_> {
     fn drop(&mut self) {
-        unsafe { (self.circt.api.mlirContextDestroy)(self.raw) };
+        let api = self.circt.api;
+        unsafe {
+            (api.mlirContextDetachDiagnosticHandler)(self.raw, self.handler);
+            if self.is_owned {
+                (api.mlirContextDestroy)(self.raw);
+            }
+        }
     }
 }
 
@@ -257,6 +283,29 @@ impl Module<'_> {
     /// The modules that the design defines, without the black boxes that it declares.
     pub fn hw_modules(&self) -> impl Iterator<Item = HwModule<'_>> {
         HwModule::defined_in(self.raw.operation())
+    }
+
+    pub(crate) fn owned(&self) -> &OwnedModule {
+        &self.raw
+    }
+
+    pub(crate) fn copy(&self) -> Self {
+        Self {
+            context: self.context,
+            raw: OwnedModule::copy_of(self.raw.operation()),
+        }
+    }
+
+    pub(crate) fn remove_modules(&mut self, is_obsolete: impl Fn(&str) -> bool) {
+        let modules = self.hw_modules();
+        let obsolete = modules.filter(|module| is_obsolete(module.name()));
+        let obsolete: Vec<_> = obsolete.map(|module| module.operation()).collect();
+        for Operation { api, raw, .. } in obsolete {
+            unsafe {
+                (api.mlirOperationRemoveFromParent)(raw);
+                (api.mlirOperationDestroy)(raw);
+            }
+        }
     }
 
     pub(crate) fn design(&self) -> Design<'_> {

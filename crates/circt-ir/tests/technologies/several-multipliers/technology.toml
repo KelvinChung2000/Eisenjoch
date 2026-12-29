@@ -1,5 +1,9 @@
 black_boxes = "cells.v"
 timing = "timing.sdf"
+construction_helpers = [
+    "../../../technologies/common/constructions/sum_tree.v",
+    "../ice40/constructions/carry_chain.v",
+]
 
 [cells.lut]
 function = "../../../technologies/common/lut.v"
@@ -23,3 +27,26 @@ shapes = [{ WIDTH = 9 }, { WIDTH = 18 }]
 [cells.mul_add_27x18]
 function = "cells/mul_add_27x18.v"
 map = "cells/mul_add_27x18_map.v"
+
+[constructions.add]
+function = "../../../technologies/common/constructions/add.v"
+maps = [
+    "../../../technologies/common/constructions/add_logic.v",
+    "../../../technologies/common/constructions/add_chain.v",
+    "../../../technologies/common/constructions/add_carry.v",
+]
+
+[constructions.carry]
+function = "../../../technologies/common/constructions/carry.v"
+maps = [
+    "../../../technologies/common/constructions/carry_logic.v",
+    "../../../technologies/common/constructions/carry_places.v",
+    "../../../technologies/common/constructions/carry_groups.v",
+]
+
+[constructions.sum]
+function = "../../../technologies/common/constructions/sum.v"
+maps = [
+    "../../../technologies/common/constructions/sum_adders.v",
+    "../../../technologies/common/constructions/sum_compressors.v",
+]
