@@ -214,6 +214,19 @@ impl<'m> ReachableBits<'m> {
                 zero: (&a.zero & &b.zero) | (&a.one & &b.one),
                 one: (&a.zero & &b.one) | (&a.one & &b.zero),
             }),
+            OpKind::Add | OpKind::Sub | OpKind::Mul
+                if !operands.iter().all(|operand| self.has_value(*operand)) =>
+            {
+                Reachable::NOTHING
+            }
+            OpKind::Add => arithmetic(width, values(), |sum, operand| sum + operand),
+            OpKind::Sub => arithmetic(width, values(), |difference, operand| {
+                difference + (BigUint::from(1_u8) << width) - operand
+            }),
+            OpKind::Mul if values().any(|operand| operand.one == BigUint::ZERO) => {
+                Reachable::only(width, &BigUint::ZERO)
+            }
+            OpKind::Mul => arithmetic(width, values(), |product, operand| product * operand),
             OpKind::ICmp(_) if !operands.iter().all(|operand| self.has_value(*operand)) => {
                 Reachable::NOTHING
             }
@@ -241,4 +254,22 @@ fn fold(
 ) -> Reachable {
     let first = values.next().expect("a bitwise op has an operand");
     values.fold(first, join)
+}
+
+/// A low bit of a sum or a product follows from the bits of the operands up to it.
+fn arithmetic(
+    width: u32,
+    operands: impl Iterator<Item = Reachable> + Clone,
+    join: impl Fn(BigUint, BigUint) -> BigUint,
+) -> Reachable {
+    let variable = operands.clone().map(|operand| operand.variable());
+    let first_variable = variable.filter_map(|bits| bits.trailing_zeros()).min();
+    let known = ones(first_variable.map_or(width, |bit| bit as u32));
+    let values = operands.map(|operand| operand.one & &known);
+    let value = values.reduce(join).expect("arithmetic has an operand") & &known;
+    let unknown = ones(width) ^ &known;
+    Reachable {
+        zero: &unknown | (&known ^ &value),
+        one: unknown | value,
+    }
 }

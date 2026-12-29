@@ -54,3 +54,23 @@ hw.module @loop_without_a_register(in %clk : !seq.clock, in %d : i1, out y : i1)
   %held = seq.firreg %ring clock %clk : i1
   hw.output %held : i1
 }
+
+// CHECK-LABEL: hw.module @accumulators_that_never_leave_zero(
+// CHECK-NOT: %product = seq.firreg
+// CHECK-NOT: %difference = seq.firreg
+// CHECK: %even = seq.firreg {{.*}} : i3
+// CHECK: %count = seq.firreg {{.*}} : i4
+hw.module @accumulators_that_never_leave_zero(in %clk : !seq.clock, in %d : i4, out w : i4, out x : i4, out y : i4, out z : i4) {
+  %c1_i4 = hw.constant 1 : i4
+  %c2_i4 = hw.constant 2 : i4
+  %0 = comb.mul %product, %d : i4
+  %1 = comb.add %product, %0 : i4
+  %product = seq.firreg %1 clock %clk : i4
+  %2 = comb.sub %difference, %0 : i4
+  %difference = seq.firreg %2 clock %clk : i4
+  %3 = comb.add %even, %c2_i4 : i4
+  %even = seq.firreg %3 clock %clk : i4
+  %4 = comb.add %count, %c1_i4 : i4
+  %count = seq.firreg %4 clock %clk : i4
+  hw.output %product, %difference, %even, %count : i4, i4, i4, i4
+}
