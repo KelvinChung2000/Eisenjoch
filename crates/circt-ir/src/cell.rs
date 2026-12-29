@@ -131,19 +131,32 @@ impl<'m> Declarations<'m> {
             .chain(numbered)
             .find(|symbol| !self.taken.contains(symbol))
             .expect("there is a number for every declaration");
+        self.append(&symbol, &declaration(&symbol, interface));
+        self.record(&symbol, interface.clone());
+        symbol
+    }
+
+    /// The symbol of the module that holds a latch of `width` bits.
+    pub(crate) fn declare_latch(&mut self, width: u32) -> String {
+        let symbol = latch_symbol(width);
+        if !self.taken.contains(&symbol) {
+            self.append(&symbol, &latch_declaration(width));
+        }
+        symbol
+    }
+
+    fn append(&mut self, symbol: &str, declaration: &str) {
         let api = self.design.api;
-        let text = format!("{}\0", declaration(&symbol, interface));
+        let text = format!("{declaration}\0");
         unsafe {
             let context = (api.mlirOperationGetContext)(self.design.raw);
             let source = MlirStringRef::new(&text[..text.len() - 1]);
             let operation =
-                (api.mlirOperationCreateParse)(context, source, MlirStringRef::new(&symbol));
+                (api.mlirOperationCreateParse)(context, source, MlirStringRef::new(symbol));
             assert!(!operation.is_null(), "MLIR parses each declaration");
             (api.mlirBlockAppendOwnedOperation)(self.design.body_block(), operation);
         }
-        self.taken.insert(symbol.clone());
-        self.record(&symbol, interface.clone());
-        symbol
+        self.taken.insert(symbol.to_owned());
     }
 
     /// As [`Self::declare`], for a declaration of another design.
@@ -188,6 +201,26 @@ impl<'m> Declarations<'m> {
             }
         }
     }
+}
+
+pub(crate) fn latch_symbol(width: u32) -> String {
+    format!("{}{width}", HwModule::LATCH)
+}
+
+pub(crate) fn latch_declaration(width: u32) -> String {
+    let symbol = latch_symbol(width);
+    let last = width - 1;
+    let definition = format!(
+        "module {symbol}(input en, input [{last}:0] d, output reg [{last}:0] q);\n  \
+         always_latch if (en) q = d;\n\
+         endmodule\n"
+    );
+    format!(
+        "hw.module.extern @{symbol}(in %en \"en\" : i1, in %d \"d\" : i{width}, \
+         out \"q\" : i{width}) attributes {{{} = {}}}",
+        HwModule::DEFINITION,
+        Quoted(&definition),
+    )
 }
 
 fn is_plain_declaration(operation: Operation<'_>) -> bool {

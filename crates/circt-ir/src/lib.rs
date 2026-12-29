@@ -20,6 +20,7 @@ mod pass;
 mod passes;
 mod polarity;
 mod product;
+mod reachable_bits;
 mod residue;
 mod rewrite;
 mod shift_add;

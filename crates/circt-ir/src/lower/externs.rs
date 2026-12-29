@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use super::{joined, literal, Quoted};
+use crate::cell::{latch_declaration, latch_symbol};
 use crate::netlist::ParameterValue;
-use crate::view::HwModule;
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Signature {
@@ -17,7 +17,7 @@ pub(super) struct Signature {
 pub(super) struct Externs {
     pub(super) text: String,
     symbols: Vec<(Signature, String)>,
-    latches: BTreeSet<usize>,
+    latches: BTreeSet<u32>,
 }
 
 impl Externs {
@@ -58,25 +58,11 @@ impl Externs {
         symbol
     }
 
-    pub(super) fn latch(&mut self, width: usize) -> String {
-        let symbol = format!("{}{width}", HwModule::LATCH);
+    pub(super) fn latch(&mut self, width: u32) -> String {
         if self.latches.insert(width) {
-            let last = width - 1;
-            let definition = format!(
-                "module {symbol}(input en, input [{last}:0] d, output reg [{last}:0] q);\n  \
-                 always_latch if (en) q = d;\n\
-                 endmodule\n"
-            );
-            writeln!(
-                self.text,
-                "hw.module.extern @{symbol}(in %en \"en\" : i1, in %d \"d\" : i{width}, \
-                 out \"q\" : i{width}) attributes {{{} = {}}}",
-                HwModule::DEFINITION,
-                Quoted(&definition),
-            )
-            .expect("a String takes any text");
+            writeln!(self.text, "{}", latch_declaration(width)).expect("a String takes any text");
         }
-        symbol
+        latch_symbol(width)
     }
 }
 

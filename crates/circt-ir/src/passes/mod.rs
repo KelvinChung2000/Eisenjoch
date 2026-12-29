@@ -44,7 +44,7 @@ pub static PASSES: [PassInfo; 17] = [
 
 macro_rules! word_level {
     () => {
-        "canonicalize,cse,constant-registers,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine"
+        "canonicalize,cse,constant-registers,canonicalize,cse,merge-registers,canonicalize,cse,select-once,canonicalize,cse,arith-combine"
     };
 }
 
