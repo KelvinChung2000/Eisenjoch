@@ -1,6 +1,7 @@
 //! Packs Yosys cells into BEL-ready cells: constants and IO first, then chipdb
 //! packing rules checked against shared wires and site capacity.
 
+mod carry_outputs;
 pub mod cgra;
 pub mod fabulous;
 pub mod helpers;

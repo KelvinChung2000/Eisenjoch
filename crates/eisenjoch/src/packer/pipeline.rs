@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use super::carry_outputs::separate_carry_outputs;
 use super::helpers::{join_cluster, member_offsets, rule_offset, start_cluster, ClusterOffset};
 use super::linked::pack_linked_cells;
 use super::rules::{get_packing_rules, PackingRule};
@@ -54,9 +55,10 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
                 shared(ctx, bel) && site.is_valid(ctx, bel)
             }));
+            let moved = separate_carry_outputs(ctx);
             let links = ctx.site_links().expect("the site router is set");
             let packing = pack_linked_cells(ctx, &links)?;
-            log::info!("Packed over the site links: {packing:?}");
+            log::info!("Moved {moved} carries and packed over the site links: {packing:?}");
         }
         _ => {
             passes::pack_io(ctx);

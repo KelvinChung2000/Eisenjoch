@@ -73,11 +73,29 @@ module BUFG (input I, output O);
 endmodule
 
 module CARRY4 (output [3:0] CO, O, input CI, CYINIT, input [3:0] DI, S);
-    CARRY4 _TECHMAP_REPLACE_ (
-        .CIN(CI), .CYINIT(CYINIT),
-        .DI0(DI[0]), .DI1(DI[1]), .DI2(DI[2]), .DI3(DI[3]),
-        .S0(S[0]), .S1(S[1]), .S2(S[2]), .S3(S[3]),
-        .CO0(CO[0]), .CO1(CO[1]), .CO2(CO[2]), .CO3(CO[3]),
-        .O0(O[0]), .O1(O[1]), .O2(O[2]), .O3(O[3])
-    );
+    parameter [0:0] _TECHMAP_CONSTMSK_CI_ = 0;
+    parameter [0:0] _TECHMAP_CONSTVAL_CI_ = 0;
+    parameter [0:0] _TECHMAP_CONSTMSK_CYINIT_ = 0;
+    parameter [0:0] _TECHMAP_CONSTVAL_CYINIT_ = 0;
+    generate
+        if (_TECHMAP_CONSTMSK_CI_) begin
+            CARRY4 _TECHMAP_REPLACE_ (
+                .CYINIT(_TECHMAP_CONSTVAL_CI_ === 1'b1 ? 1'b1 : CYINIT),
+                .DI0(DI[0]), .DI1(DI[1]), .DI2(DI[2]), .DI3(DI[3]),
+                .S0(S[0]), .S1(S[1]), .S2(S[2]), .S3(S[3]),
+                .CO0(CO[0]), .CO1(CO[1]), .CO2(CO[2]), .CO3(CO[3]),
+                .O0(O[0]), .O1(O[1]), .O2(O[2]), .O3(O[3])
+            );
+        end else if (_TECHMAP_CONSTMSK_CYINIT_ && _TECHMAP_CONSTVAL_CYINIT_ !== 1'b1) begin
+            CARRY4 _TECHMAP_REPLACE_ (
+                .CIN(CI),
+                .DI0(DI[0]), .DI1(DI[1]), .DI2(DI[2]), .DI3(DI[3]),
+                .S0(S[0]), .S1(S[1]), .S2(S[2]), .S3(S[3]),
+                .CO0(CO[0]), .CO1(CO[1]), .CO2(CO[2]), .CO3(CO[3]),
+                .O0(O[0]), .O1(O[1]), .O2(O[2]), .O3(O[3])
+            );
+        end else begin
+            wire _TECHMAP_FAIL_ = 1;
+        end
+    endgenerate
 endmodule
