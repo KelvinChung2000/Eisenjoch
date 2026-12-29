@@ -75,3 +75,15 @@ hw.module @latch_that_feeds_only_itself(in %clk : !seq.clock, in %en : i1, in %d
   %live.q = hw.instance "live" @eisenjoch_latch4(en: %en: i1, d: %d: i4) -> (q: i4)
   hw.output %live.q : i4
 }
+
+// CHECK-LABEL: hw.module @unread_bits_of_a_register_and_a_latch(
+// CHECK: %[[D:.*]] = comb.extract %d from 1 : (i4) -> i2
+// CHECK: %[[Q:.*]] = hw.instance "held" @eisenjoch_latch2(en: %en: i1, d: %[[D]]: i2)
+// CHECK: seq.firreg %[[Q]] clock %clk : i2
+// CHECK-NOT: seq.firreg
+hw.module @unread_bits_of_a_register_and_a_latch(in %clk : !seq.clock, in %en : i1, in %d : i4, out q : i2) {
+  %held.q = hw.instance "held" @eisenjoch_latch4(en: %en: i1, d: %d: i4) -> (q: i4)
+  %0 = seq.firreg %held.q clock %clk : i4
+  %1 = comb.extract %0 from 1 : (i4) -> i2
+  hw.output %1 : i2
+}

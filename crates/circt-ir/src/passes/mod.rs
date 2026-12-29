@@ -14,6 +14,7 @@ mod map_shift_registers;
 mod map_truth_tables;
 mod match_cells;
 mod merge_registers;
+mod narrow_state;
 mod nets;
 mod pins;
 mod remove_unused_state;

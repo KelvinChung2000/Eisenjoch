@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use crate::known_bits::constant;
 use crate::operation::{Operation, Value};
-use crate::view::{HwModule, OpKind, Type};
+use crate::view::{HwModule, Latch, OpKind, Type};
 
 /// The bits of each integer that an output, a cell or a memory of the module depends on.
 pub(crate) struct DemandedBits<'m> {
@@ -61,6 +61,10 @@ impl<'m> DemandedBits<'m> {
         }
     }
 
+    pub(crate) fn mask(&self, value: Value<'m>) -> BigUint {
+        self.masks.get(&value).cloned().unwrap_or_default()
+    }
+
     /// The width of `value` without the leading bits that nothing depends on.
     pub(crate) fn width(&self, value: Value<'m>) -> u32 {
         self.masks.get(&value).map_or(0, |mask| mask.bits() as u32)
@@ -72,8 +76,8 @@ impl<'m> DemandedBits<'m> {
 fn is_transparent(operation: Operation<'_>) -> bool {
     let is_integer =
         |value: &Value<'_>| matches!(Type::of(operation.api, *value), Some(Type::Integer { .. }));
-    operation.results().iter().all(is_integer)
-        && !matches!(
+    let is_logic_or_state = || {
+        !matches!(
             OpKind::read(operation),
             None | Some(
                 OpKind::Instance { .. }
@@ -83,6 +87,9 @@ fn is_transparent(operation: Operation<'_>) -> bool {
                     | OpKind::Output
             )
         )
+    };
+    let has_integers = operation.results().iter().all(is_integer);
+    has_integers && (Latch::read(operation).is_some() || is_logic_or_state())
 }
 
 fn ones(width: u32) -> BigUint {
@@ -114,6 +121,9 @@ fn operand_masks<'m>(operation: Operation<'m>, mask: &BigUint) -> Vec<(Value<'m>
         operands.map(|operand| (*operand, mask(*operand))).collect()
     };
     let width = operation.results()[0].width(api);
+    if let Some(latch) = Latch::read(operation) {
+        return vec![(latch.enable, ones(1)), (latch.data, mask.clone())];
+    }
     match OpKind::read(operation) {
         Some(OpKind::And) => bitwise(&|constant| constant),
         Some(OpKind::Or) => bitwise(&|constant| ones(width) ^ constant),
