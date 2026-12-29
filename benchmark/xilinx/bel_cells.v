@@ -20,3 +20,10 @@ endmodule
 (* blackbox *)
 module BUFG_BUFG (input I0, output O);
 endmodule
+
+(* blackbox *)
+module CARRY4 (
+    input CIN, CYINIT, DI0, DI1, DI2, DI3, S0, S1, S2, S3,
+    output CO0, CO1, CO2, CO3, O0, O1, O2, O3
+);
+endmodule
