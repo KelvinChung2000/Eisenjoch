@@ -1,9 +1,12 @@
+mod choices;
 mod cover;
 mod cut;
 mod induction;
 mod optimisation;
+mod prover;
 mod rebuild;
 mod recipe;
+mod responses;
 mod resynthesis;
 mod sweep;
 #[cfg(test)]
@@ -17,6 +20,7 @@ use std::ops::{Not, Range};
 use rustc_hash::FxHashMap;
 
 use crate::target::Picoseconds;
+use choices::Choice;
 
 pub(crate) use cover::{Cover, Driver, Signal};
 pub(crate) use induction::{Held, Invariants};
@@ -95,6 +99,13 @@ impl Gate {
         match self {
             Self::And(inputs) => inputs.map(Literal::node),
             Self::Xor(inputs) => inputs,
+        }
+    }
+
+    fn literals(self) -> [Literal; 2] {
+        match self {
+            Self::And(inputs) => inputs,
+            Self::Xor(inputs) => inputs.map(NodeId::literal),
         }
     }
 }
@@ -176,6 +187,8 @@ pub(crate) struct Network {
     paths: Vec<Path>,
     roots: Vec<Root>,
     gates: FxHashMap<Gate, NodeId>,
+    /// Other gates for some nodes, whose inputs come before the node.
+    choices: FxHashMap<NodeId, Vec<Choice>>,
     gate_delay: Picoseconds,
     /// When each node settles, if every gate takes `gate_delay`.
     estimates: Vec<Picoseconds>,
@@ -205,6 +218,7 @@ impl Network {
             paths: Vec::new(),
             roots: Vec::new(),
             gates: FxHashMap::default(),
+            choices: FxHashMap::default(),
             gate_delay,
             estimates: vec![Picoseconds(0)],
         }

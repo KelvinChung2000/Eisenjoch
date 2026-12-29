@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::sweep::{Comparison, Counterexample, Prover, Random};
+use super::prover::{Comparison, Counterexample, Prover};
+use super::responses::Random;
 use super::{Gate, Literal, Network, Node, NodeId};
 use crate::target::Picoseconds;
 

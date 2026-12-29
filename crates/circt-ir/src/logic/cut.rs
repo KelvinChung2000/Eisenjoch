@@ -26,12 +26,31 @@ impl Cut {
         }
     }
 
+    /// The cut with these leaves, which are in ascending order.
+    pub(super) fn with_leaves(nodes: &[NodeId]) -> Self {
+        let mut leaves = [NONE; MAX_LEAVES];
+        leaves[..nodes.len()].copy_from_slice(nodes);
+        let signatures = nodes.iter().map(|leaf| 1 << (leaf.index() % 64));
+        Self {
+            leaves,
+            size: nodes.len() as u8,
+            signature: signatures.fold(0, |all, one: u64| all | one),
+        }
+    }
+
     pub(super) fn size(&self) -> usize {
         self.size.into()
     }
 
     pub(super) fn leaves(&self) -> &[NodeId] {
         &self.leaves[..self.size.into()]
+    }
+
+    /// The cut without the leaf at one place.
+    pub(super) fn without(&self, place: usize) -> Self {
+        let mut leaves = self.leaves;
+        leaves.copy_within(place + 1.., place);
+        Self::with_leaves(&leaves[..self.size() - 1])
     }
 
     fn short_signature(&self) -> u32 {
