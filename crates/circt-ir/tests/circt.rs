@@ -27,8 +27,15 @@ fn residues(result: Result<Module<'_>, Error>) -> Vec<(ResidueCause, String, u32
         panic!("{:?}", result.map(|module| module.to_text()));
     };
     let place = |residue: &circt_ir::Residue| {
-        let location = residue.location.clone().unwrap();
-        let file = location.file.file_name().unwrap().to_str().unwrap();
+        let location = residue
+            .location
+            .clone()
+            .expect("the residue has a location");
+        let file = location
+            .file
+            .file_name()
+            .expect("the location names a file");
+        let file = file.to_str().expect("the name is UTF-8");
         (residue.cause.clone(), file.to_owned(), location.line)
     };
     residues.as_slice().iter().map(place).collect()
@@ -81,9 +88,10 @@ fn design_round_trips_to_verilog(#[case] name: &str, #[case] top: &str) {
 }
 
 fn import_top<'c>(context: &'c Context<'_>, ports: &str, body: &str) -> Result<Module<'c>, Error> {
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().expect("the temporary directory is writable");
     let file = scratch.path().join("top.v");
-    fs::write(&file, format!("module top({ports});\n{body}\nendmodule\n")).unwrap();
+    fs::write(&file, format!("module top({ports});\n{body}\nendmodule\n"))
+        .expect("the temporary directory is writable");
     context.import_verilog(&VerilogSources {
         files: vec![file],
         top: "top".to_owned(),

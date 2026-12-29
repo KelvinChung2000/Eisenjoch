@@ -550,15 +550,14 @@ impl<'m> GateReader<'m> {
     fn stored(&mut self, address: InputId) -> Word {
         let first = Gate::Stored { address, bit: 0 };
         let known = self.gates.gates.iter().position(|gate| *gate == first);
-        match known {
-            Some(first) => (0..self.gates.width)
+        if let Some(first) = known {
+            (0..self.gates.width)
                 .map(|bit| Bit(first as u32 + bit))
-                .collect(),
-            None => {
-                let bits = 0..self.gates.width;
-                bits.map(|bit| self.add(Gate::Stored { address, bit }))
-                    .collect()
-            }
+                .collect()
+        } else {
+            let bits = 0..self.gates.width;
+            bits.map(|bit| self.add(Gate::Stored { address, bit }))
+                .collect()
         }
     }
 

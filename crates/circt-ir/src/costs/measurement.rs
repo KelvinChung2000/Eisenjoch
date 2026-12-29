@@ -268,8 +268,7 @@ impl Factors {
         let delay = |form| paths(form).to_outputs;
         let multiply = delay(Form::Alone);
         let registered = paths(Form::Registered);
-        let of_adder =
-            |delay: &dyn Fn(DspAdder) -> Picoseconds| dsp.adder.map(delay).unwrap_or_default();
+        let of_adder = |delay: &dyn Fn(DspAdder) -> Picoseconds| dsp.adder.map_or_default(delay);
         DspDelays {
             multiply,
             multiply_to_register: registered.to_cells,
@@ -492,17 +491,18 @@ mod tests {
     ) -> Vec<Picoseconds> {
         let context = Context::new(circt, Arc::clone(costs));
         let context = context.with_technology(Arc::clone(technology));
-        let ports: String = (0..inputs).map(|at| format!("in %a{at} : i1, ")).collect();
+        let ports: Vec<_> = (0..inputs).map(|at| format!("in %a{at} : i1, ")).collect();
         let high_to_low: Vec<_> = (0..inputs).rev().map(|at| format!("%a{at}")).collect();
         let entries = 1 << inputs;
         let table: Vec<_> = (1..=entries)
             .map(|entry| (entry == entries).to_string())
             .collect();
         let design = format!(
-            "hw.module @and({ports}out y : i1) {{
+            "hw.module @and({}out y : i1) {{
                %y = comb.truth_table {} -> [{}]
                hw.output %y : i1
              }}",
+            ports.concat(),
             high_to_low.join(", "),
             table.join(", ")
         );
@@ -535,6 +535,10 @@ mod tests {
     #[case::fabulous("fabulous")]
     #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
     fn a_lut_has_the_delays_of_its_cell_and_the_net(#[case] name: &str) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "only this unit test reads the variable"
+        )]
         let prefix = std::env::var_os("CIRCT_ROOT").expect("set CIRCT_ROOT");
         let circt = unsafe { Circt::load(Path::new(&prefix)) }.unwrap();
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("technologies");

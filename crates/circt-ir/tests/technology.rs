@@ -18,8 +18,10 @@ fn load(
     map: &str,
     delays: &str,
 ) -> Result<Technology, TechnologyError> {
-    let directory = tempfile::tempdir().unwrap();
-    let write = |name: &str, text: &str| fs::write(directory.path().join(name), text).unwrap();
+    let directory = tempfile::tempdir().expect("the temporary directory is writable");
+    let write = |name: &str, text: &str| {
+        fs::write(directory.path().join(name), text).expect("the temporary directory is writable");
+    };
     write("technology.toml", manifest);
     write("map.v", map);
     write("cells.v", black_boxes);
@@ -288,7 +290,7 @@ fn assert_faulty_delays(delays: &str, expected: &[&str]) {
     let manifest = format!("{FILES}\n{}", lut_entry());
     let black_boxes = format!("{BLACK_BOXES}\n{LUT4}");
     let error = load(&manifest, &black_boxes, "", delays)
-        .unwrap_err()
+        .expect_err("the delay file has a fault")
         .to_string();
     for expected in expected.iter().chain(&["timing.sdf"]) {
         assert!(error.contains(expected), "{error}");

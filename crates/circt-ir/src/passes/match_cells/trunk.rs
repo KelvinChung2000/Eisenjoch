@@ -33,7 +33,7 @@ pub(super) struct Climber<'a, 'd, 'm> {
     pub(super) followers: &'a [Operation<'m>],
 }
 
-impl<'d, 'm> Trunk<'d, 'm> {
+impl<'m> Trunk<'_, 'm> {
     /// Sorts the trunks that cover most first, and then those with the fewest options
     /// in use.
     fn rank(&self) -> Option<(usize, usize, i64)> {
@@ -69,7 +69,7 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
             output: 0,
         };
         let mut found = Vec::new();
-        self.climb(start, from, &mut found);
+        self.climb(&start, from, &mut found);
         let ranked = found.into_iter();
         let ranked = ranked.filter_map(|trunk| Some((trunk.rank()?, trunk)));
         let mut ranked: Vec<_> = ranked.collect();
@@ -84,9 +84,9 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
         groups.into_iter().map(|(_, group)| group).collect()
     }
 
-    fn climb(&self, trunk: Trunk<'d, 'm>, at: NodeId, found: &mut Vec<Trunk<'d, 'm>>) {
+    fn climb(&self, trunk: &Trunk<'d, 'm>, at: NodeId, found: &mut Vec<Trunk<'d, 'm>>) {
         for (output, word) in self.pattern.free_outputs() {
-            if nodes_of(word).eq([at]) && self.shows_enough(&trunk, at, word) {
+            if nodes_of(word).eq([at]) && self.shows_enough(trunk, at, word) {
                 let trunk = trunk.clone();
                 found.push(Trunk { output, ..trunk });
             }
@@ -103,12 +103,12 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
                     if next.draft.require(&arm.when) {
                         let shown = next.shown(&arm.word);
                         next.known.insert(*id, Rc::new(shown));
-                        self.climb(next, *id, found);
+                        self.climb(&next, *id, found);
                     }
                 }
                 Node::Register(register) => {
-                    if let Some(next) = self.take_register(&trunk, *id, register) {
-                        self.climb(next, *id, found);
+                    if let Some(next) = self.take_register(trunk, *id, register) {
+                        self.climb(&next, *id, found);
                     }
                 }
                 Node::Operator {
@@ -125,15 +125,15 @@ impl<'d, 'm> Climber<'_, 'd, 'm> {
                         position: *position,
                         shown,
                     };
-                    for next in self.follow(&trunk, &place) {
-                        self.climb(next, *id, found);
+                    for next in self.follow(trunk, &place) {
+                        self.climb(&next, *id, found);
                     }
                     if operator.passes(*position) {
                         let mut next = trunk.clone();
                         let mut others = (0..operands.len()).filter(|at| at != position);
                         if others.all(|other| next.draft.want_zero(&operands[other])) {
                             next.known.insert(*id, Rc::new(place.shown));
-                            self.climb(next, *id, found);
+                            self.climb(&next, *id, found);
                         }
                     }
                 }

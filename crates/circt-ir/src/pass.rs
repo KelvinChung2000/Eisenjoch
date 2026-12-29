@@ -11,7 +11,7 @@ use crate::operation::Operation;
 use crate::passes::PASSES;
 use crate::target::TargetCosts;
 use crate::technology::Technology;
-use crate::view::{Design, NoSingleTop};
+use crate::view::{Design, NoSingleTop, RecursiveInstance};
 use crate::Error;
 
 /// The part of the IR that a pass sees in one run.
@@ -25,7 +25,7 @@ pub(crate) trait Unit<'m> {
 /// A transformation of one unit. MLIR clones the pass and runs the clones on
 /// several units in parallel.
 pub(crate) trait Pass: Clone + Send + Sync {
-    /// An [`HwModule`](crate::HwModule), or a [`Design`](crate::view::Design) for
+    /// An [`HwModule`](crate::HwModule), or a [`Design`] for
     /// a decision about all modules together.
     type Unit<'m>: Unit<'m>;
 
@@ -96,9 +96,8 @@ pub(crate) enum PassFailure {
         "The rewrite patterns do not reach a fixed point. Report the design as a bug in circt-ir."
     )]
     NoFixedPoint,
-    /// A hw module contains an instance of itself.
-    #[error("A module instantiates itself. Remove the recursive instance.")]
-    RecursiveInstance,
+    #[error(transparent)]
+    RecursiveInstance(#[from] RecursiveInstance),
     #[error("A path through logic closes on itself. Put a register into the loop.")]
     CombinationalLoop,
     #[error(transparent)]

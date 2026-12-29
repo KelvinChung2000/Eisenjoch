@@ -61,7 +61,7 @@ impl Product {
             left,
             right: match right {
                 Factor::Constant(value) => Factor::Constant(low_bits(&value, product.width)),
-                variable => variable,
+                Factor::Variable(extent) => Factor::Variable(extent),
             },
             product,
             shift,

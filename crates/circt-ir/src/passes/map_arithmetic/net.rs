@@ -109,7 +109,7 @@ fn inverter_input<'m>(api: &'static Api, value: Value<'m>, index: u32) -> Option
 
 /// The sum and the carry of three bits, where both are one of the bits or its complement.
 /// This is so if two of the bits are equal or opposite.
-pub(super) fn known_sum<'m>(bits: [Net<'m>; 3]) -> Option<[Net<'m>; 2]> {
+pub(super) fn known_sum(bits: [Net<'_>; 3]) -> Option<[Net<'_>; 2]> {
     let [first, second, third] = bits;
     let orders = [
         [first, second, third],

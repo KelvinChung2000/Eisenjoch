@@ -19,7 +19,7 @@ pub(crate) struct Accumulation<'m> {
 }
 
 /// The register that the result of `operation` goes to and nowhere else.
-pub(crate) fn only_register<'m>(operation: Operation<'m>) -> Option<Value<'m>> {
+pub(crate) fn only_register(operation: Operation<'_>) -> Option<Value<'_>> {
     let value = operation.results()[0];
     let (user, _) = only_user(operation, value)?;
     match OpKind::read(user) {
@@ -62,7 +62,7 @@ impl<'m> Accumulation<'m> {
             Some(OpKind::Mul) => only_register(operation),
             _ => None,
         };
-        let value = register.unwrap_or(operation.results()[0]);
+        let value = register.unwrap_or_else(|| operation.results()[0]);
         let (adder, operand) = only_user(operation, value)?;
         let operands = adder.operands();
         let is_addend = operands.iter().filter(|other| **other == operand).count() == 1
@@ -133,11 +133,10 @@ fn only_user<'m>(origin: Operation<'m>, value: Value<'m>) -> Option<(Operation<'
             if passes_on(user, wire) {
                 let result = user.results()[0];
                 wires.extend(seen.insert(result).then_some(result));
-            } else if user.results() == [value] {
-                continue;
-            } else if found.is_some_and(|other| other != (user, wire)) {
-                return None;
-            } else {
+            } else if user.results() != [value] {
+                if found.is_some_and(|other| other != (user, wire)) {
+                    return None;
+                }
                 found = Some((user, wire));
             }
         }

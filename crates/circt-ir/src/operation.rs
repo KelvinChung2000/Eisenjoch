@@ -174,7 +174,7 @@ impl<'m> Operation<'m> {
 
     pub(crate) fn set_attribute(self, name: &str, value: MlirAttribute) {
         unsafe {
-            (self.api.mlirOperationSetAttributeByName)(self.raw, MlirStringRef::new(name), value)
+            (self.api.mlirOperationSetAttributeByName)(self.raw, MlirStringRef::new(name), value);
         };
     }
 

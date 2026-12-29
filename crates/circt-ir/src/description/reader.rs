@@ -96,8 +96,7 @@ struct Reader<'d, 'm> {
 impl<'m> Reader<'_, 'm> {
     /// The bits of a value that the op `reader` reads.
     fn word(&mut self, value: Value<'m>, reader: &str) -> Result<PathWord, Complaint> {
-        let bits: Vec<_> = Bit::all(self.api, value).collect();
-        bits.into_iter()
+        Bit::all(self.api, value)
             .map(|bit| self.path_bit(bit, reader))
             .collect()
     }
@@ -208,14 +207,13 @@ impl<'m> Reader<'_, 'm> {
         kind: &OpKind<'m>,
     ) -> Result<Option<Node>, Complaint> {
         let operands = operation.operands();
-        let (select, arms) = match kind {
-            OpKind::Mux => (operands[0], vec![operands[2], operands[1]]),
-            _ => {
-                let array = operands[0].defining_operation(self.api);
-                let array = array.filter(|array| OpKind::read(*array) == Some(OpKind::ArrayCreate));
-                let array = array.ok_or_else(|| self.refused(operation))?;
-                (operands[1], array.operands().into_iter().rev().collect())
-            }
+        let (select, arms) = if *kind == OpKind::Mux {
+            (operands[0], vec![operands[2], operands[1]])
+        } else {
+            let array = operands[0].defining_operation(self.api);
+            let array = array.filter(|array| OpKind::read(*array) == Some(OpKind::ArrayCreate));
+            let array = array.ok_or_else(|| self.refused(operation))?;
+            (operands[1], array.operands().into_iter().rev().collect())
         };
         let Some(table) = self.tabulate(select)? else {
             return Ok(None);
@@ -493,12 +491,10 @@ impl<'m> Reader<'_, 'm> {
     }
 
     fn assign_roles(&mut self) -> Result<(), Complaint> {
-        let data = self.nodes.iter().filter_map(|node| match node {
-            Node::Input(port) => Some(*port),
-            _ => None,
-        });
-        for port in data.collect::<Vec<_>>() {
-            self.note(port, Role::Data);
+        for node in &self.nodes {
+            if let Node::Input(port) = node {
+                self.roles.entry(*port).or_default().push(Role::Data);
+            }
         }
         for (port, roles) in &self.roles {
             let input = &mut self.inputs[port.0];

@@ -85,7 +85,7 @@ fn cell_types(header: &ModuleHeader) -> Result<Vec<glob::Pattern>, &str> {
     }
     let patterns = patterns.split_whitespace();
     patterns
-        .map(|pattern| glob::Pattern::new(pattern).map_err(|_| pattern))
+        .map(|pattern| glob::Pattern::new(pattern).map_err(|glob::PatternError { .. }| pattern))
         .collect()
 }
 

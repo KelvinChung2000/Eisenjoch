@@ -36,6 +36,10 @@ pub(super) fn read(
     }
     let costs = (1..).zip(luts).map(|(inputs, lut)| {
         let area = lut.area as u32;
+        #[expect(
+            clippy::float_cmp,
+            reason = "the area is a whole number only if the cast loses nothing"
+        )]
         match f64::from(area) == lut.area {
             true => Ok(LutCost {
                 area,
@@ -90,7 +94,7 @@ impl Lut {
             map: map.to_owned(),
             inputs,
         };
-        let roots = Roots::of(module).map_err(|_| structure())?;
+        let roots = Roots::of(module).map_err(|Signal(_)| structure())?;
         let mut paths = Paths {
             map,
             module,
@@ -101,12 +105,11 @@ impl Lut {
         };
         let mut area = 0.0;
         for (instance, _) in &module.instances {
-            area += match paths.nested(instance) {
-                Some(lut) => lut.area,
-                None => {
-                    let facts = cells.facts.get(&instance.module);
-                    facts.ok_or_else(structure)?.area
-                }
+            area += if let Some(lut) = paths.nested(instance) {
+                lut.area
+            } else {
+                let facts = cells.facts.get(&instance.module);
+                facts.ok_or_else(structure)?.area
             };
         }
         let arrivals = paths.to(module.outputs[0].bits[0])?;

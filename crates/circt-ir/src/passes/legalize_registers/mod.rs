@@ -174,7 +174,7 @@ impl<'m> Legalizer<'_, '_, 'm> {
                 let net = match shared.source(held) {
                     Bit::Constant(constant) => self.nets.bit(rewriter, Bit::Constant(constant)),
                     source if source != held => outputs[&source],
-                    _ => self.cell(rewriter, storage)?,
+                    Bit::Signal { .. } => self.cell(rewriter, storage)?,
                 };
                 outputs.insert(held, net);
                 nets.push(net);
@@ -310,7 +310,7 @@ pub(super) fn shared_bits<'m>(
         }
         let source = match shared.source(held) {
             Bit::Constant(constant) => Bit::Constant(constant),
-            source => *kept.entry(source).or_insert(held),
+            source @ Bit::Signal { .. } => *kept.entry(source).or_insert(held),
         };
         if source != held {
             replaced.insert(held, source);

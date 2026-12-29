@@ -286,7 +286,12 @@ impl<'m> Rewriter<'m> {
             }
         }
         unsafe {
-            (self.api.mlirRewriterBaseReplaceOpWithValues)(self.raw, operation.raw, 1, &value.0)
+            (self.api.mlirRewriterBaseReplaceOpWithValues)(
+                self.raw,
+                operation.raw,
+                1,
+                &raw const value.0,
+            );
         };
     }
 
@@ -306,7 +311,7 @@ impl<'m> Rewriter<'m> {
                 operation.raw,
                 values.len() as isize,
                 values.as_ptr(),
-            )
+            );
         };
     }
 
@@ -688,21 +693,21 @@ impl<'m> Rewriter<'m> {
                 .collect();
             let mut state = (api.mlirOperationStateGet)(MlirStringRef::new(name), self.location);
             (api.mlirOperationStateAddResults)(
-                &mut state,
+                &raw mut state,
                 results.len() as isize,
                 results.as_ptr(),
             );
             (api.mlirOperationStateAddOperands)(
-                &mut state,
+                &raw mut state,
                 operands.len() as isize,
                 operands.as_ptr(),
             );
             (api.mlirOperationStateAddAttributes)(
-                &mut state,
+                &raw mut state,
                 attributes.len() as isize,
                 attributes.as_ptr(),
             );
-            let raw = (api.mlirOperationCreate)(&mut state);
+            let raw = (api.mlirOperationCreate)(&raw mut state);
             assert!(!raw.is_null(), "MLIR creates `{name}`");
             (api.mlirRewriterBaseInsert)(self.raw, raw)
         };

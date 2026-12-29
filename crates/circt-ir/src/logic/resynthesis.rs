@@ -416,23 +416,20 @@ impl Resynthesis {
                 }
                 _ => None,
             };
-            places.push(match existing {
-                Some(literal) => {
-                    let literal = self.resolve(literal);
-                    let id = literal.node();
-                    let is_dead = self.readers[id.index()] == 0 && self.network.gate(id).is_some();
-                    gates += u32::from(is_dead);
-                    Draft {
-                        literal: Some(literal),
-                        time: self.network.estimates[id.index()],
-                    }
+            places.push(if let Some(literal) = existing {
+                let literal = self.resolve(literal);
+                let id = literal.node();
+                let is_dead = self.readers[id.index()] == 0 && self.network.gate(id).is_some();
+                gates += u32::from(is_dead);
+                Draft {
+                    literal: Some(literal),
+                    time: self.network.estimates[id.index()],
                 }
-                None => {
-                    gates += 1;
-                    Draft {
-                        literal: None,
-                        time: left.time.max(right.time) + self.network.gate_delay,
-                    }
+            } else {
+                gates += 1;
+                Draft {
+                    literal: None,
+                    time: left.time.max(right.time) + self.network.gate_delay,
                 }
             });
             if gates > budget {

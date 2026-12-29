@@ -61,12 +61,11 @@ fn cycles_through(
                     continue;
                 }
             };
-            match pending.pop() {
-                Some(next) => stack.push((next, None)),
-                None => {
-                    *visit = Visit::Done;
-                    stack.pop();
-                }
+            if let Some(next) = pending.pop() {
+                stack.push((next, None));
+            } else {
+                *visit = Visit::Done;
+                stack.pop();
             }
         }
     }

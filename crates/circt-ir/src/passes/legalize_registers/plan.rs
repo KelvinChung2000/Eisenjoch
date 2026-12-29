@@ -33,6 +33,10 @@ pub(super) const RESET: PrototypeBit = input(3);
 
 /// What logic does for a cell that lacks it. The most expensive kind comes first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag adds its own logic to the cell, and a cell can need several"
+)]
 pub(in crate::passes) struct Logic {
     /// The cell holds the complement of the bit.
     pub(in crate::passes) inverts: bool,

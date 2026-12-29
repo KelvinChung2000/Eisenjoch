@@ -89,6 +89,10 @@ pub(super) struct ReadPlan {
 
 /// What logic has to add to a synchronous read port.
 #[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag adds its own logic to the port, and a port can need several"
+)]
 pub(super) struct Emulation {
     pub(super) enable: bool,
     pub(super) start: bool,
@@ -724,7 +728,7 @@ pub(super) fn pin_level<'m>(clock: &Clock<'m>, edge: ClockEdge) -> Literal<'m> {
     }
 }
 
-impl<'t, 'm> Partial<'t, 'm> {
+impl<'m> Partial<'_, 'm> {
     /// Puts a clock on the pin of a port. A pin that ports share can have one clock.
     fn takes_clock(&mut self, variant: &PortVariant, clock: &Clock<'m>) -> bool {
         let Some(pin) = variant.clock else {
@@ -763,15 +767,14 @@ fn reduced<'t, 'm>(partials: Vec<Partial<'t, 'm>>) -> Vec<Partial<'t, 'm>> {
         {
             continue;
         }
-        match others
+        if let Some(other) = others
             .iter()
             .find(|other| partial.costs_at_most(&kept[**other]))
         {
-            Some(other) => kept[*other] = partial,
-            None => {
-                others.push(kept.len());
-                kept.push(partial);
-            }
+            kept[*other] = partial;
+        } else {
+            others.push(kept.len());
+            kept.push(partial);
         }
     }
     kept

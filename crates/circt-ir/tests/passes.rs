@@ -44,11 +44,13 @@ fn file_check(case: &Path, output: &str) {
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
-    let mut input = check.stdin.take().unwrap();
-    input.write_all(output.as_bytes()).unwrap();
+        .expect("CIRCT_ROOT has FileCheck");
+    let mut input = check.stdin.take().expect("the input is a pipe");
+    input
+        .write_all(output.as_bytes())
+        .expect("FileCheck reads its input");
     drop(input);
-    let result = check.wait_with_output().unwrap();
+    let result = check.wait_with_output().expect("FileCheck ends");
     let complaint = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{complaint}\n{output}");
 }
@@ -98,9 +100,15 @@ fn arithmetic_cells_are_equivalent(#[files("tests/passes/map-arithmetic/*.mlir")
 }
 
 fn prove(case: &Path, module: &Module) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only this proof reads the variable"
+    )]
     let solver = std::env::var("Z3_LIBRARY").expect("set Z3_LIBRARY to the path of libz3.so");
-    let mut result = tempfile::NamedTempFile::new().unwrap();
-    result.write_all(module.to_text().as_bytes()).unwrap();
+    let mut result = tempfile::NamedTempFile::new().expect("the temporary directory is writable");
+    result
+        .write_all(module.to_text().as_bytes())
+        .expect("the temporary directory is writable");
 
     for hw in module.hw_modules() {
         let name = hw.name();
@@ -109,7 +117,7 @@ fn prove(case: &Path, module: &Module) {
             .args([format!("--c1={name}"), format!("--c2={name}")])
             .arg(format!("--shared-libs={solver}"))
             .output()
-            .unwrap();
+            .expect("CIRCT_ROOT has circt-lec");
         let verdict = String::from_utf8_lossy(&proof.stdout);
         let complaint = String::from_utf8_lossy(&proof.stderr);
         assert_eq!(verdict.trim(), "c1 == c2", "@{name}\n{complaint}");
@@ -118,15 +126,23 @@ fn prove(case: &Path, module: &Module) {
 
 fn device(sites: usize, memory_sites: usize, dsps: usize, rams: usize) -> Arc<TechnologyCosts> {
     let database = database(&seven_series(sites, memory_sites, dsps, rams));
-    let device = technology_in(XC7).device(&database).unwrap();
-    Arc::new(costs_in(XC7).with_device(device).unwrap())
+    let device = technology_in(XC7)
+        .device(&database)
+        .expect("the device fits the technology");
+    Arc::new(
+        costs_in(XC7)
+            .with_device(device)
+            .expect("the device has the cells of the costs"),
+    )
 }
 
 fn multiplications(sites: usize, dsps: usize, design: &str) -> Vec<(String, usize)> {
     let context = Context::new(circt(), device(sites, sites / 4, dsps, 270));
     let context = context.with_technology(technology_in(XC7));
-    let mut module = context.parse(design).unwrap();
-    module.run_passes("allocate-dsps").unwrap();
+    let mut module = context.parse(design).expect("the design parses");
+    module
+        .run_passes("allocate-dsps")
+        .expect("the pass succeeds");
     let count = |hw: HwModule| hw.ops().filter(|op| op.kind == OpKind::Mul).count();
     module
         .hw_modules()

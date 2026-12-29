@@ -228,12 +228,11 @@ fn muxes_after_readers<'m>(module: HwModule<'m>) -> Vec<Operation<'m>> {
             .map(|mux| (mux, arms(mux).to_vec()))
             .collect();
         while let Some((mux, pending)) = stack.last_mut() {
-            match pending.pop() {
-                Some(arm) => stack.extend(enter(arm).map(|mux| (mux, arms(mux).to_vec()))),
-                None => {
-                    ordered.push(*mux);
-                    stack.pop();
-                }
+            if let Some(arm) = pending.pop() {
+                stack.extend(enter(arm).map(|mux| (mux, arms(mux).to_vec())));
+            } else {
+                ordered.push(*mux);
+                stack.pop();
             }
         }
     }

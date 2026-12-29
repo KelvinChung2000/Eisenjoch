@@ -16,7 +16,8 @@ use crate::rewrite::rewrite_module;
 use crate::target::{Resources, TargetCosts};
 use crate::technology::Technology;
 use crate::view::{
-    Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind, Register, ResetKind,
+    Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind, RecursiveInstance,
+    Register, ResetKind,
 };
 use crate::{json, sv_elab, Circt, Error};
 
@@ -46,7 +47,7 @@ impl Diagnostics {
     fn record(&self, diagnostic: MlirDiagnostic) {
         let api = self.api;
         let message = collect_text(|append, sink| unsafe {
-            (api.mlirDiagnosticPrint)(diagnostic, append, sink)
+            (api.mlirDiagnosticPrint)(diagnostic, append, sink);
         });
         let location =
             Location::resolve(api, unsafe { (api.mlirDiagnosticGetLocation)(diagnostic) });
@@ -124,7 +125,7 @@ impl<'c> Context<'c> {
         self.parse(&lower(netlist).map_err(Error::Residue)?)
     }
 
-    /// Parses textual MLIR. Every op must have an [`OpKind`](crate::OpKind).
+    /// Parses textual MLIR. Every op must have an [`OpKind`].
     pub fn parse(&self, text: &str) -> Result<Module<'_>, Error> {
         let api = self.circt.api;
         let terminated = format!("{text}\0");
@@ -193,7 +194,7 @@ impl Drop for OwnedModule {
     }
 }
 
-/// A design whose every op has an [`OpKind`](crate::OpKind). MLIR owns the IR
+/// A design whose every op has an [`OpKind`]. MLIR owns the IR
 /// and the views borrow from it.
 pub struct Module<'ctx> {
     context: &'ctx Context<'ctx>,
@@ -205,7 +206,7 @@ impl Module<'_> {
     /// [`PASSES`](crate::PASSES), or from MLIR and CIRCT. Returns the warnings of the
     /// passes, and one for each cell that needs a BEL which the device lacks. The module
     /// stays unchanged if a pass fails or leaves an op without an
-    /// [`OpKind`](crate::OpKind).
+    /// [`OpKind`].
     pub fn run_passes(&mut self, pipeline: &str) -> Result<String, Error> {
         let result = OwnedModule::copy_of(self.raw.operation());
         self.context.diagnostics.clear();
@@ -229,9 +230,11 @@ impl Module<'_> {
         let api = self.raw.api;
         let definitions = self.raw.operation().body();
         let definitions = definitions.filter_map(|module| module.string(HwModule::DEFINITION));
-        let definitions = definitions
-            .map(|text| format!("\n{text}"))
-            .collect::<String>();
+        let definitions = definitions.fold(String::new(), |mut definitions, text| {
+            definitions.push('\n');
+            definitions.push_str(text);
+            definitions
+        });
         let mut exported = false;
         let verilog = collect_text(|append, sink| {
             exported = unsafe { (api.mlirExportVerilog)(self.raw.raw, append, sink) }.is_success();
@@ -264,13 +267,13 @@ impl Module<'_> {
     /// multiplication that can use DSPs does so.
     pub fn resources(&self) -> Result<Resources, Error> {
         estimate::resources(&*self.context.target.costs, &self.design())
-            .map_err(|_| Error::RecursiveInstance)
+            .map_err(|RecursiveInstance| Error::RecursiveInstance)
     }
 
     pub fn to_text(&self) -> String {
         let operation = self.raw.operation();
         collect_text(|append, sink| unsafe {
-            (operation.api.mlirOperationPrint)(operation.raw, append, sink)
+            (operation.api.mlirOperationPrint)(operation.raw, append, sink);
         })
     }
 
@@ -403,12 +406,12 @@ fn flatten_constant_aggregates(design: Operation<'_>) {
 fn link_memory_ports_in_block_order(design: Operation<'_>) {
     for module in HwModule::defined_in(design) {
         let operations: Vec<_> = module.operation().body().collect();
-        for operation in operations.into_iter().rev() {
+        for operation in operations.iter().rev() {
             if let Some(
                 OpKind::MemoryRead(MemoryRead { memory, .. })
                 | OpKind::MemoryWrite(MemoryWrite { memory, .. })
                 | OpKind::MemoryReadWrite(MemoryReadWrite { memory, .. }),
-            ) = OpKind::read(operation)
+            ) = OpKind::read(*operation)
             {
                 operation.set_operand(0, memory);
             }

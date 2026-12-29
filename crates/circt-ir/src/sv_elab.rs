@@ -771,6 +771,10 @@ struct Bridge {
 
 impl Bridge {
     fn open() -> Result<Self, Error> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this is the one reader of the path, and an unset variable is an `Error`"
+        )]
         let path = PathBuf::from(std::env::var_os(BRIDGE_VARIABLE).ok_or(Error::BridgeUnset)?);
         let failure = |source| Error::Bridge {
             path: path.clone(),
@@ -833,7 +837,7 @@ pub(crate) fn elaborate(sources: &VerilogSources) -> Result<Netlist, Error> {
         instance,
         finish,
     };
-    if unsafe { (bridge.elaborate)(&request, &sink) } != 0 {
+    if unsafe { (bridge.elaborate)(&raw const request, &raw const sink) } != 0 {
         return Err(Error::Import(recorder.diagnostics.trim().to_owned()));
     }
     match Residues::new(recorder.residues) {

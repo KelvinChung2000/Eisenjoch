@@ -10,8 +10,8 @@ use crate::cell::Setting;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Condition {
     Equal(Comparison),
-    Both(Box<[Condition; 2]>),
-    Either(Box<[Condition; 2]>),
+    Both(Box<[Self; 2]>),
+    Either(Box<[Self; 2]>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

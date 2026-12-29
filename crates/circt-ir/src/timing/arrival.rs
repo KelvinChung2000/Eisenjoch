@@ -186,6 +186,14 @@ pub(crate) struct ProductDelays {
     pub(crate) in_dsps: Option<InDsps>,
 }
 
+impl ProductDelays {
+    /// Whether the DSPs give the product earlier than LUTs.
+    pub(super) fn is_faster_in_dsps(self) -> bool {
+        let in_dsps = self.in_dsps;
+        in_dsps.is_some_and(|in_dsps| in_dsps.delay.total() < self.in_luts.total())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InDsps {
     pub(crate) delay: Delay,
@@ -242,7 +250,7 @@ impl Delays {
     /// The levels of LUTs that choose with `selects` signals.
     pub(super) fn select_levels(&self, selects: u32) -> u64 {
         let fits = |selects: &u32| f64::from((1 << selects) + selects) <= self.lut_inputs;
-        let in_lut = (1..).take_while(fits).last().unwrap_or(1);
+        let in_lut = (1..u32::BITS).take_while(fits).last().unwrap_or(1);
         selects.div_ceil(in_lut).into()
     }
 
@@ -251,7 +259,7 @@ impl Delays {
         settled.fold(Delay::default(), Delay::beside)
     }
 
-    pub(super) fn wires(&self, inputs: impl Iterator<Item = Arrival>) -> Arrival {
+    pub(super) fn wires(inputs: impl Iterator<Item = Arrival>) -> Arrival {
         inputs.fold(Arrival::default(), |latest, input| Arrival {
             lowest: latest.lowest.beside(input.lowest),
             highest: latest.highest.beside(input.highest),
@@ -259,12 +267,8 @@ impl Delays {
     }
 
     /// The bits in `part`, which is a share of the word.
-    pub(super) fn extract(
-        &self,
-        inputs: impl Iterator<Item = Arrival>,
-        part: &Range<f64>,
-    ) -> Arrival {
-        let Arrival { lowest, highest } = self.wires(inputs);
+    pub(super) fn extract(inputs: impl Iterator<Item = Arrival>, part: &Range<f64>) -> Arrival {
+        let Arrival { lowest, highest } = Self::wires(inputs);
         Arrival {
             lowest: lowest.towards(highest, part.start),
             highest: lowest.towards(highest, part.end),
@@ -298,12 +302,6 @@ impl Delays {
             None => product.in_luts,
         };
         Arrival::at(self.settled(inputs).before(delay))
-    }
-
-    /// Whether the DSPs give the product earlier than LUTs.
-    pub(super) fn is_faster_in_dsps(&self, product: ProductDelays) -> bool {
-        let in_dsps = product.in_dsps;
-        in_dsps.is_some_and(|in_dsps| in_dsps.delay.total() < product.in_luts.total())
     }
 
     pub(super) fn term(&self, arrival: Arrival, place: Place) -> Terms {

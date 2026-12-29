@@ -315,16 +315,16 @@ impl<'m> Design<'m> {
         own: &Taken<'m>,
     ) -> Option<Behind<'m>> {
         let mut common: Option<Load<'m>> = None;
-        let mut held = vec![Vec::new(); word.len()];
-        let mut levels = vec![Vec::new(); word.len()];
+        let mut held: Vec<Vec<Bit<'m>>> = Vec::with_capacity(word.len());
+        let mut levels: Vec<Vec<Levels>> = Vec::with_capacity(word.len());
         let mut muxes = Vec::new();
         for (index, bits) in word.iter().enumerate() {
             if index > 0 && *bits == word[index - 1] {
-                held[index] = held[index - 1].clone();
-                levels[index] = levels[index - 1].clone();
+                held.push(held[index - 1].clone());
+                levels.push(levels[index - 1].clone());
                 continue;
             }
-            let (held, levels) = (&mut held[index], &mut levels[index]);
+            let (mut registers, mut loads) = (Vec::new(), Vec::new());
             for bit in bits.iter().filter(|bit| self.is_read(**bit, own)) {
                 for register in self.holders(*bit, own, &mut muxes)? {
                     let loaded = self.loaded(register, true)?;
@@ -333,12 +333,14 @@ impl<'m> Design<'m> {
                     if !is_alike || loaded.data != Data::Bit(*bit) {
                         return None;
                     }
-                    if !held.contains(&register) {
-                        held.push(register);
-                        levels.push(loaded.levels);
+                    if !registers.contains(&register) {
+                        registers.push(register);
+                        loads.push(loaded.levels);
                     }
                 }
             }
+            held.push(registers);
+            levels.push(loads);
         }
         Some(Behind {
             load: common?,

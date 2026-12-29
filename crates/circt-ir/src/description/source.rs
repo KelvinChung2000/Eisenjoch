@@ -172,10 +172,10 @@ impl Files {
                 && parameters.all(|name| known.parameters().contains(&name.as_str()))
         };
         if !has_interface(&self.header) {
-            return Err(self.wrong_interface(&self.function.path, known));
+            return Err(Self::wrong_interface(&self.function.path, known));
         }
         if !has_interface(&self.template) {
-            return Err(self.wrong_interface(&self.map, known));
+            return Err(Self::wrong_interface(&self.map, known));
         }
         if known != KnownCell::Lut {
             return Ok(());
@@ -190,7 +190,7 @@ impl Files {
         }
     }
 
-    fn wrong_interface(&self, file: &Path, known: KnownCell) -> Complaint {
+    fn wrong_interface(file: &Path, known: KnownCell) -> Complaint {
         Complaint::KnownInterface {
             file: file.to_owned(),
             known,
@@ -203,11 +203,11 @@ impl Files {
             return Ok(());
         };
         if !elaborated.function_fits(known) {
-            return Err(self.wrong_interface(&self.function.path, known));
+            return Err(Self::wrong_interface(&self.function.path, known));
         }
         match elaborated.map_fits(known) {
             true => Ok(()),
-            false => Err(self.wrong_interface(&self.map, known)),
+            false => Err(Self::wrong_interface(&self.map, known)),
         }
     }
 

@@ -24,3 +24,6 @@ winnow = "1"
 [dev-dependencies]
 eisenjoch-db = { workspace = true, features = ["test-utils"] }
 rstest = "0.28"
+
+[lints]
+workspace = true

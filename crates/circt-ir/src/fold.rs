@@ -168,7 +168,7 @@ impl Roots {
                     let flipped = signed && bit == sign;
                     match self.root(*net) {
                         Net::Signal(_) => largest,
-                        net => (net == Net::HIGH) != flipped,
+                        net @ Net::Constant(_) => (net == Net::HIGH) != flipped,
                     }
                 })
                 .rev()

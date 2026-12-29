@@ -294,10 +294,6 @@ impl<'n> ModuleLowering<'n> {
         value
     }
 
-    fn constant(&mut self, bits: Bits) -> Value {
-        self.word(&bits)
-    }
-
     fn word(&mut self, bits: &[Net]) -> Value {
         if bits.is_empty() {
             return self.word(&[Net::LOW]);
@@ -394,7 +390,7 @@ impl<'n> ModuleLowering<'n> {
     }
 
     fn inverted(&mut self, value: Value, width: usize) -> Value {
-        let ones = self.constant(vec![Net::HIGH; width]);
+        let ones = self.word(&vec![Net::HIGH; width]);
         self.emit(format_args!("comb.xor {value}, {ones} : i{width}"))
     }
 
@@ -404,7 +400,7 @@ impl<'n> ModuleLowering<'n> {
         if width == 1 {
             return value;
         }
-        let zero = self.constant(vec![Net::LOW; width]);
+        let zero = self.word(&vec![Net::LOW; width]);
         self.emit(format_args!("comb.icmp ne {value}, {zero} : i{width}"))
     }
 
@@ -568,12 +564,12 @@ impl<'n> ModuleLowering<'n> {
             }
             (Reduction::Xor, true) => {
                 let odd = self.emit(format_args!("comb.parity {value} : i{width}"));
-                let one = self.constant(vec![Net::HIGH]);
+                let one = self.word(&[Net::HIGH]);
                 self.define(result, format_args!("comb.xor {odd}, {one} : i1"));
                 return;
             }
         };
-        let limit = self.constant(vec![fill; width]);
+        let limit = self.word(&vec![fill; width]);
         self.define(
             result,
             format_args!("comb.icmp {predicate} {value}, {limit} : i{width}"),
@@ -592,7 +588,7 @@ impl<'n> ModuleLowering<'n> {
         };
         let [a, b] = [a, b].map(|bits| self.word(bits));
         if operator == WordOperator::Xnor {
-            let ones = self.constant(vec![Net::HIGH; width]);
+            let ones = self.word(&vec![Net::HIGH; width]);
             self.define(result, format_args!("comb.xor {a}, {b}, {ones} : i{width}"));
             return;
         }
@@ -647,7 +643,7 @@ impl<'n> ModuleLowering<'n> {
         let count = amount.len();
         let source = a.len().max(count);
         let word = self.word(&extended(&a, source, false));
-        let zero = self.constant(vec![Net::LOW; count]);
+        let zero = self.word(&vec![Net::LOW; count]);
         let offset = self.word(amount);
         let opposite = self.emit(format_args!("comb.sub {zero}, {offset} : i{count}"));
         let ty = format!("i{source}");
@@ -688,7 +684,7 @@ impl<'n> ModuleLowering<'n> {
             return value;
         }
         let padding = wanted - width;
-        let zero = self.constant(vec![Net::LOW; padding]);
+        let zero = self.word(&vec![Net::LOW; padding]);
         self.emit(format_args!(
             "comb.concat {zero}, {value} : i{padding}, i{width}"
         ))
@@ -751,13 +747,13 @@ impl<'n> ModuleLowering<'n> {
             if kept.is_empty() {
                 continue;
             }
-            let index = self.constant(constant_bits(slot as u64, width));
+            let index = self.word(&constant_bits(slot as u64, width));
             let hit = self.emit(format_args!("comb.icmp eq {selected}, {index} : i{width}"));
             let ty = format!("i{}", kept.len());
             let value = match self.uniform(&kept) {
                 Some(Net::HIGH) if kept.len() == 1 => hit,
                 _ => {
-                    let zero = self.constant(vec![Net::LOW; kept.len()]);
+                    let zero = self.word(&vec![Net::LOW; kept.len()]);
                     let kept = self.word(&kept);
                     self.mux(hit, kept, zero, &ty)
                 }

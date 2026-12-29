@@ -82,7 +82,7 @@ impl PartialProducts {
         };
         let bits = 0..self.multiplier.width;
         let product = self.cost_of(costs, bits.clone());
-        let last = match self.is_negative(&bits) && self.split(&bits).is_none() {
+        let last = match self.is_negative(&bits) && Self::split(&bits).is_none() {
             true => costs.adder(self.extent(&bits).width),
             false => Cost::default(),
         };
@@ -90,14 +90,14 @@ impl PartialProducts {
     }
 
     fn cost_of(&self, costs: &dyn TargetCosts, bits: Range<u32>) -> Cost {
-        let Some((low, high)) = self.split(&bits) else {
+        let Some((low, high)) = Self::split(&bits) else {
             return costs.mux(self.extent(&bits).width, digit_choice(&bits));
         };
         let shift = high.start - low.start;
         let carry = u32::from(self.pending_carry(&high));
         let width = self.extent(&bits).width - shift + carry;
         let low = self.cost_of(costs, low);
-        if self.split(&high).is_some() {
+        if Self::split(&high).is_some() {
             let addends = low.beside(self.cost_of(costs, high));
             return addends.before(costs.adder(width));
         }
@@ -123,7 +123,7 @@ impl PartialProducts {
     }
 
     fn pending_carry(&self, bits: &Range<u32>) -> bool {
-        self.is_negative(bits) && self.split(bits).is_none()
+        self.is_negative(bits) && Self::split(bits).is_none()
     }
 
     /// The extent of the multiplicand times these bits of the multiplier.
@@ -139,7 +139,7 @@ impl PartialProducts {
         product.within(self.width - bits.start)
     }
 
-    fn split(&self, bits: &Range<u32>) -> Option<(Range<u32>, Range<u32>)> {
+    fn split(bits: &Range<u32>) -> Option<(Range<u32>, Range<u32>)> {
         let digits = (bits.len() as u32).div_ceil(DIGIT);
         (digits > 1).then(|| {
             let low_digits = digits.next_power_of_two() / 2;
@@ -185,7 +185,7 @@ impl PartialProducts {
         operands: &Operands<'m>,
         bits: Range<u32>,
     ) -> Partial<'m> {
-        let Some((low, high)) = self.split(&bits) else {
+        let Some((low, high)) = Self::split(&bits) else {
             return self.build_digit(rewriter, operands, bits);
         };
         let shift = high.start - low.start;

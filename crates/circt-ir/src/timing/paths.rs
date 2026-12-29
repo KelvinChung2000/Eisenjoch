@@ -144,7 +144,7 @@ impl<'c, 'm> Paths<'c, 'm> {
     /// The products that a pass which looks for the fastest design puts in DSPs.
     pub(super) fn fastest_choice(&self) -> Vec<bool> {
         let products = self.graph.products.iter();
-        let alone = products.map(|product| self.graph.delays.is_faster_in_dsps(*product));
+        let alone = products.map(|product| product.is_faster_in_dsps());
         let choices = [self.faster_in_dsps(), alone.collect()];
         let fastest = choices
             .into_iter()

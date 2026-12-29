@@ -9,7 +9,7 @@ use eisenjoch_db::frontend::parse_json;
 use eisenjoch_db::netlist::{CellInfo, Design, PortType, Property};
 use rstest::rstest;
 
-const DESIGN: &str = r#"
+const DESIGN: &str = r"
 hw.module @counter(in %clk : i1, in %step : i1, in %load : i2, out count : i2, out busy : i1) {
   %clock = seq.to_clock %clk
   %0 = comb.extract %load from 1 : (i2) -> i1
@@ -18,7 +18,7 @@ hw.module @counter(in %clk : i1, in %step : i1, in %load : i2, out count : i2, o
   %one = hw.constant 1 : i1
   %1 = comb.concat %one, %state : i1, i1
   hw.output %1, %state : i2, i1
-}"#;
+}";
 
 fn netlist(technology: &str, pipeline: &str, text: &str) -> Result<String, Error> {
     let context = context_in(technology);
@@ -40,7 +40,8 @@ impl Netlist {
     }
 
     fn cell_type(&self, cell: &str) -> &str {
-        self.pool.lookup(self.cell(cell).cell_type).unwrap()
+        let cell_type = self.cell(cell).cell_type;
+        self.pool.lookup(cell_type).expect("the pool has the type")
     }
 
     fn parameter(&self, cell: &str, name: &str) -> &Property {
@@ -49,9 +50,11 @@ impl Netlist {
 
     fn pin(&self, cell: &str, port: &str) -> (PortType, &str) {
         let (cell, port) = (self.cell(cell), self.pool.intern(port));
-        let net = self.design.net(cell.port_net(port).unwrap());
-        let direction = cell.port_type(port).unwrap();
-        (direction, self.pool.lookup(net.name).unwrap())
+        let net = cell.port_net(port).expect("the port has a net");
+        let net = self.design.net(net);
+        let direction = cell.port_type(port).expect("the cell has the port");
+        let net = self.pool.lookup(net.name).expect("the pool has the net");
+        (direction, net)
     }
 }
 

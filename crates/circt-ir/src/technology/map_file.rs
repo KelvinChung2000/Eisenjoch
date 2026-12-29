@@ -87,10 +87,14 @@ impl MapFile {
         for (header, name) in names {
             text.replace_range(header.name_range.clone(), name);
         }
-        let defines: String = (self.defines.iter())
+        let defines: Vec<_> = (self.defines.iter())
             .map(|(name, value)| format!("`define {name} {value}\n"))
             .collect();
-        format!("{defines}`line 1 \"{}\" 0\n{text}", self.path.display())
+        format!(
+            "{}`line 1 \"{}\" 0\n{text}",
+            defines.concat(),
+            self.path.display()
+        )
     }
 }
 

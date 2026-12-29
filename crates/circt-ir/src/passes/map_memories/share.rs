@@ -141,22 +141,21 @@ impl<'m> Sharer<'_, 'm> {
         second: &Write<'m>,
     ) -> Write<'m> {
         let writes = self.nets.either(rewriter, &second.enable);
-        let address = match same_address(&first.address, &second.address) {
-            true => first.address.clone(),
-            false => {
-                let width = first.address.len().max(second.address.len());
-                let pad = |address: &Word<'m>| {
-                    let mut address = address.clone();
-                    address.resize(width, NEVER);
-                    address
-                };
-                self.nets.select(
-                    rewriter,
-                    &vec![writes; width],
-                    &pad(&second.address),
-                    &pad(&first.address),
-                )
-            }
+        let address = if same_address(&first.address, &second.address) {
+            first.address.clone()
+        } else {
+            let width = first.address.len().max(second.address.len());
+            let pad = |address: &Word<'m>| {
+                let mut address = address.clone();
+                address.resize(width, NEVER);
+                address
+            };
+            self.nets.select(
+                rewriter,
+                &vec![writes; width],
+                &pad(&second.address),
+                &pad(&first.address),
+            )
         };
         let lanes = first.enable.iter().zip(&second.enable);
         let selects: Word<'m> = (lanes.clone())

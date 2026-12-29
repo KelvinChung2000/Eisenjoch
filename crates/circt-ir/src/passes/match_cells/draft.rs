@@ -305,7 +305,7 @@ impl<'d, 'm> Draft<'d, 'm> {
                     }
                     let take = |front: InFront<'m>| {
                         let mut next = self.clone();
-                        let fits = next.take_register(register, front, wanted.is_copy);
+                        let fits = next.take_register(register, &front, wanted.is_copy);
                         fits.then(|| next.complete(scene))?
                     };
                     let front = design.in_front(&wanted.word, scene.own, true)?;
@@ -323,7 +323,7 @@ impl<'d, 'm> Draft<'d, 'm> {
                     width,
                 } => {
                     let covered = (!wanted.is_copy)
-                        .then(|| self.cover(scene, *operator, *width, &wanted.word))
+                        .then(|| Self::cover(scene, *operator, *width, &wanted.word))
                         .flatten();
                     let covered = covered.and_then(|(value, wants)| {
                         let mut next = self.clone();
@@ -358,7 +358,7 @@ impl<'d, 'm> Draft<'d, 'm> {
     fn take_register(
         &mut self,
         register: &'d RegisterNode,
-        front: InFront<'m>,
+        front: &InFront<'m>,
         is_copy: bool,
     ) -> bool {
         let levels = front.levels.iter().enumerate();
@@ -372,7 +372,6 @@ impl<'d, 'm> Draft<'d, 'm> {
 
     /// The operator of the design that makes a word, if nothing else reads it.
     fn cover(
-        &self,
         scene: &Scene<'_, 'd, 'm>,
         operator: Operator,
         width: u32,

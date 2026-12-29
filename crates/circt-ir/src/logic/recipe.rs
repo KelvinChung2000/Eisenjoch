@@ -49,15 +49,12 @@ impl Function {
     /// The function where `input` is one of the constants.
     fn when(self, input: usize, value: bool) -> Self {
         let shift = 1 << input;
-        Self(match value {
-            true => {
-                let kept = self.0 & VALUES[input];
-                kept | kept >> shift
-            }
-            false => {
-                let kept = self.0 & !VALUES[input];
-                kept | kept << shift
-            }
+        Self(if value {
+            let kept = self.0 & VALUES[input];
+            kept | kept >> shift
+        } else {
+            let kept = self.0 & !VALUES[input];
+            kept | kept << shift
         })
     }
 
@@ -312,12 +309,11 @@ fn forced(function: Function) -> Option<Recipe> {
     for left in support.clone() {
         for right in support.clone().filter(|right| *right > left) {
             if let Some((gate, inner)) = shared_gate(function, left, right) {
-                return Some(match forced(inner.term().function) {
-                    Some(recipe) => recipe.with(left, gate),
-                    None => {
-                        let split = splits(inner).swap_remove(0);
-                        split.with(left, gate)
-                    }
+                return Some(if let Some(recipe) = forced(inner.term().function) {
+                    recipe.with(left, gate)
+                } else {
+                    let split = splits(inner).swap_remove(0);
+                    split.with(left, gate)
                 });
             }
         }

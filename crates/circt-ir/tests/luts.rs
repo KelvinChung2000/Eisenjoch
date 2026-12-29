@@ -1,5 +1,6 @@
 mod common;
 
+use std::fmt::Write;
 use std::fs;
 
 use circt_ir::{LutCost, LutLibrary, Picoseconds, Technology};
@@ -84,23 +85,27 @@ impl Default for Luts {
 impl Luts {
     /// What a read of the files returns as the error.
     fn error(&self) -> String {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir().expect("the temporary directory is writable");
         let mut black_boxes = String::new();
         let mut delays = String::from("(DELAYFILE (TIMESCALE 1ps)");
         for (inputs, (attributes, pins)) in (1..).zip(&self.cells) {
             let ports: Vec<_> = (0..inputs).map(|input| format!("I{input}")).collect();
-            black_boxes += &format!(
+            writeln!(
+                black_boxes,
                 "(* blackbox, {attributes} *) module LUT{inputs} #(parameter INIT = 0)
-                 (output O, input {}); endmodule\n",
+                 (output O, input {}); endmodule",
                 ports.join(", ")
-            );
+            )
+            .expect("a String takes any text");
             let paths = ports.iter().zip(pins);
             let paths = paths.map(|(port, delay)| format!("(IOPATH {port} O ({delay}))"));
-            let paths = paths.collect::<String>();
+            let paths = paths.collect::<Vec<_>>().concat();
             if !paths.is_empty() {
-                delays += &format!(
+                write!(
+                    delays,
                     "(CELL (CELLTYPE \"LUT{inputs}\") (INSTANCE *) (DELAY (ABSOLUTE {paths})))"
-                );
+                )
+                .expect("a String takes any text");
             }
         }
         let shapes = self.widths.iter();
@@ -120,7 +125,8 @@ impl Luts {
             ("lut.v", &self.function),
             ("lut_map.v", &self.map),
         ] {
-            fs::write(directory.path().join(name), text).unwrap();
+            fs::write(directory.path().join(name), text)
+                .expect("the temporary directory is writable");
         }
         match Technology::load(directory.path()) {
             Ok(_) => String::from("The LUTs are usable."),

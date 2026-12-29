@@ -6,7 +6,7 @@ use num_bigint::BigUint;
 use crate::context::OwnedModule;
 use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
 use crate::operation::{Location, Operation, Value};
-use crate::pass::{PassFailure, Unit};
+use crate::pass::Unit;
 use crate::target::Resources;
 
 /// A type whose values a design carries. Aggregate members are in CIRCT order,
@@ -15,8 +15,8 @@ use crate::target::Resources;
 pub enum Type {
     Integer { width: u32 },
     Clock,
-    Array { length: u64, element: Box<Type> },
-    Struct(Vec<Type>),
+    Array { length: u64, element: Box<Self> },
+    Struct(Vec<Self>),
     Union(Vec<UnionField>),
     Memory { depth: u64, width: u32 },
 }
@@ -135,7 +135,7 @@ impl Constant {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Aggregate {
     Integer(Constant),
-    Elements(Vec<Aggregate>),
+    Elements(Vec<Self>),
 }
 
 impl Aggregate {
@@ -208,14 +208,14 @@ impl Predicate {
     ];
 
     pub(crate) fn code(self) -> i64 {
-        code(&Self::BY_CODE, self)
+        code(&Self::BY_CODE, &self)
     }
 }
 
-pub(crate) fn code<T: PartialEq>(by_code: &[T], value: T) -> i64 {
+pub(crate) fn code<T: PartialEq>(by_code: &[T], value: &T) -> i64 {
     by_code
         .iter()
-        .position(|candidate| *candidate == value)
+        .position(|candidate| candidate == value)
         .expect("every variant has a CIRCT code") as i64
 }
 
@@ -228,7 +228,7 @@ pub enum ClockLevel {
 impl ClockLevel {
     fn read(api: &Api, attribute: MlirAttribute) -> Option<Self> {
         let text = collect_text(|append, sink| unsafe {
-            (api.mlirAttributePrint)(attribute, append, sink)
+            (api.mlirAttributePrint)(attribute, append, sink);
         });
         match text.as_str() {
             "#seq<clock_constant low> : !seq.clock" => Some(Self::Low),
@@ -484,38 +484,9 @@ impl<'m> OpKind<'m> {
             }
             "seq.compreg.ce" => Self::Register(comp_register(op, op.operand_segments())?),
             "seq.firmem" => Self::Memory(memory(op)?),
-            "seq.firmem.read_port" => {
-                let operands = op.operands();
-                Self::MemoryRead(MemoryRead {
-                    memory: operands[0],
-                    address: operands[1],
-                    clock: operands[2],
-                    enable: operands.get(3).copied(),
-                })
-            }
-            "seq.firmem.write_port" => {
-                let [memory, address, clock, enable, data, mask] = op.operand_segments();
-                Self::MemoryWrite(MemoryWrite {
-                    memory: memory[0],
-                    address: address[0],
-                    clock: clock[0],
-                    enable: enable.first().copied(),
-                    data: data[0],
-                    mask: mask.first().copied(),
-                })
-            }
-            "seq.firmem.read_write_port" => {
-                let [memory, address, clock, enable, data, write, mask] = op.operand_segments();
-                Self::MemoryReadWrite(MemoryReadWrite {
-                    memory: memory[0],
-                    address: address[0],
-                    clock: clock[0],
-                    enable: enable.first().copied(),
-                    data: data[0],
-                    write: write[0],
-                    mask: mask.first().copied(),
-                })
-            }
+            "seq.firmem.read_port" => Self::MemoryRead(memory_read(op)),
+            "seq.firmem.write_port" => Self::MemoryWrite(memory_write(op)),
+            "seq.firmem.read_write_port" => Self::MemoryReadWrite(memory_read_write(op)),
             "seq.clock_gate" => {
                 let operands = op.operands();
                 Self::ClockGate {
@@ -535,6 +506,41 @@ impl<'m> OpKind<'m> {
             "seq.from_clock" => Self::FromClock,
             _ => return None,
         })
+    }
+}
+
+fn memory_read(op: Operation<'_>) -> MemoryRead<'_> {
+    let operands = op.operands();
+    MemoryRead {
+        memory: operands[0],
+        address: operands[1],
+        clock: operands[2],
+        enable: operands.get(3).copied(),
+    }
+}
+
+fn memory_write(op: Operation<'_>) -> MemoryWrite<'_> {
+    let [memory, address, clock, enable, data, mask] = op.operand_segments();
+    MemoryWrite {
+        memory: memory[0],
+        address: address[0],
+        clock: clock[0],
+        enable: enable.first().copied(),
+        data: data[0],
+        mask: mask.first().copied(),
+    }
+}
+
+fn memory_read_write(op: Operation<'_>) -> MemoryReadWrite<'_> {
+    let [memory, address, clock, enable, data, write, mask] = op.operand_segments();
+    MemoryReadWrite {
+        memory: memory[0],
+        address: address[0],
+        clock: clock[0],
+        enable: enable.first().copied(),
+        data: data[0],
+        write: write[0],
+        mask: mask.first().copied(),
     }
 }
 
@@ -677,7 +683,7 @@ impl<'m> Operation<'m> {
             let count = (api.hwModuleTypeGetNumInputs)(ty) + (api.hwModuleTypeGetNumOutputs)(ty);
             let ports = (0..count).map(|index| {
                 let mut port = HWModulePort::EMPTY;
-                (api.hwModuleTypeGetPort)(ty, index, &mut port);
+                (api.hwModuleTypeGetPort)(ty, index, &raw mut port);
                 let name = (api.mlirStringAttrGetValue)(port.name).str();
                 let direction = match port.direction {
                     HWModulePort::INPUT => Direction::Input,
@@ -701,6 +707,11 @@ impl<'m> Unit<'m> for HwModule<'m> {
         Self(operation)
     }
 }
+
+/// A hw module contains an instance of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("A module instantiates itself. Remove the recursive instance.")]
+pub(crate) struct RecursiveInstance;
 
 /// A design without one module at the top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -759,7 +770,7 @@ impl<'m> Design<'m> {
 
     /// The modules, parents first, with the number of times that the device holds
     /// each of them. The device holds a module without parents once.
-    pub(crate) fn instance_counts(&self) -> Result<Vec<(HwModule<'m>, u64)>, PassFailure> {
+    pub(crate) fn instance_counts(&self) -> Result<Vec<(HwModule<'m>, u64)>, RecursiveInstance> {
         let modules: Vec<_> = self.modules().collect();
         let index: HashMap<_, _> = (0..).zip(&modules).map(|(at, m)| (m.name(), at)).collect();
         let children: Vec<Vec<usize>> = modules
@@ -790,7 +801,7 @@ impl<'m> Design<'m> {
             }
         }
         if ordered.len() < modules.len() {
-            return Err(PassFailure::RecursiveInstance);
+            return Err(RecursiveInstance);
         }
         Ok(ordered)
     }

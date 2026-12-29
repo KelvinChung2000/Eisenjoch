@@ -37,7 +37,7 @@ impl Shape {
 }
 
 fn bit_length(value: u64) -> usize {
-    (u64::BITS - value.leading_zeros()) as usize
+    value.bit_width() as usize
 }
 
 fn greatest_common_divisor(a: usize, b: usize) -> usize {
@@ -88,7 +88,7 @@ fn constant_index(roots: &Roots, memory: &Memory, address: &[Net]) -> Option<u64
     (index < memory.depth).then_some(index)
 }
 
-impl<'n> ModuleLowering<'n> {
+impl ModuleLowering<'_> {
     pub(super) fn lower_memory(&mut self, id: MemoryId) {
         let module = self.module;
         let memory = &module.memories[id.0];

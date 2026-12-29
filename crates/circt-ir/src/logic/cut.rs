@@ -83,7 +83,7 @@ impl Cut {
 /// Short signatures of the cuts that a node offers. They rule out most partners of a cut
 /// at once.
 pub(super) struct Signatures {
-    signatures: [u32; Signatures::MAX_CUTS],
+    signatures: [u32; Self::MAX_CUTS],
     count: usize,
 }
 

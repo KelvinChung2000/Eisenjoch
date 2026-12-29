@@ -1,3 +1,9 @@
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the design goes to stdout and the reports go to stderr"
+)]
+
 mod device;
 
 use std::path::Path;

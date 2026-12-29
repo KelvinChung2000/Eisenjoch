@@ -37,8 +37,8 @@ enum Choice<'m> {
     Stage(usize),
     Mux {
         select: Literal<'m>,
-        high: Box<Choice<'m>>,
-        low: Box<Choice<'m>>,
+        high: Box<Self>,
+        low: Box<Self>,
     },
 }
 
@@ -212,8 +212,8 @@ impl<'a, 'm> Selector<'a, 'm> {
         };
         let made = array.defining_operation(api);
         let made = made.filter(|made| OpKind::read(*made) == Some(OpKind::ArrayCreate));
-        let elements = (0..length as u32).map(|number| match made {
-            Some(operation) => {
+        let elements = (0..length as u32).map(|number| {
+            if let Some(operation) = made {
                 let operand = (length as u32 - 1 - number) as usize;
                 let place = Reader {
                     operation,
@@ -221,8 +221,7 @@ impl<'a, 'm> Selector<'a, 'm> {
                     index: lane,
                 };
                 (Bit::of(api, operation.operands()[operand], lane), place)
-            }
-            None => {
+            } else {
                 let index = number * element.width() as u32 + lane;
                 let place = Reader {
                     operation: get,

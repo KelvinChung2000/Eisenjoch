@@ -218,8 +218,8 @@ fn split<'m>(cell: &Dsp, id: DspId, operands: [Term<'m>; 2], width: u32) -> Opti
         false => [wide, narrow],
     };
     let signs = [wide.signed, narrow.signed];
-    let columns = parts(cell, narrow, usize::from(!is_swapped), signs[0])?;
-    let rows = parts(cell, wide, usize::from(is_swapped), signs[1])?;
+    let columns = parts(cell, &narrow, usize::from(!is_swapped), signs[0])?;
+    let rows = parts(cell, &wide, usize::from(is_swapped), signs[1])?;
     let mut tiles = Vec::new();
     for (row, (wide, high)) in rows.into_iter().enumerate() {
         for (narrow, low) in &columns {
@@ -247,7 +247,7 @@ fn split<'m>(cell: &Dsp, id: DspId, operands: [Term<'m>; 2], width: u32) -> Opti
 /// unsigned. Their distance is one that the wires between the cells can shift by.
 fn parts<'m>(
     cell: &Dsp,
-    term: Term<'m>,
+    term: &Term<'m>,
     port: usize,
     other_is_signed: bool,
 ) -> Option<Vec<(Term<'m>, u32)>> {

@@ -5,7 +5,7 @@ use circt_ir::{Circt, Context, Technology, TechnologyCosts};
 use eisenjoch_db::chipdb::ChipDb;
 
 /// The path in a `--chipdb=<file>` option.
-pub fn chipdb(argument: &str) -> Result<&Path, String> {
+pub(crate) fn chipdb(argument: &str) -> Result<&Path, String> {
     let path = argument.strip_prefix("--chipdb=").map(Path::new);
     path.ok_or_else(|| {
         format!(
@@ -17,7 +17,7 @@ pub fn chipdb(argument: &str) -> Result<&Path, String> {
 
 /// A context for designs that go to the device of a chip database with the cells of a
 /// technology.
-pub fn context<'c>(
+pub(crate) fn context<'c>(
     circt: &'c Circt,
     technology: &Path,
     chipdb: &Path,
@@ -25,10 +25,13 @@ pub fn context<'c>(
     let technology = Technology::load(technology).map_err(|error| error.to_string())?;
     let technology = Arc::new(technology);
     let database = ChipDb::load(chipdb).map_err(|error| {
-        format!("cannot read {chipdb:?}: {error}. Pass the chip database of a device.")
+        format!(
+            "cannot read \"{}\": {error}. Pass the chip database of a device.",
+            chipdb.display()
+        )
     })?;
     let device = technology.device(&database);
-    let device = device.map_err(|error| format!("{chipdb:?}: {error}"))?;
+    let device = device.map_err(|error| format!("\"{}\": {error}", chipdb.display()))?;
     let costs = TechnologyCosts::measure(circt, &technology, device);
     let costs = Arc::new(costs.map_err(|error| error.to_string())?);
     Ok(Context::new(circt, costs).with_technology(technology))

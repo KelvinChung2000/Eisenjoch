@@ -25,8 +25,8 @@ pub(super) enum Data<'m> {
     Bit(Bit<'m>),
     Mux {
         select: Literal<'m>,
-        high: Box<Data<'m>>,
-        low: Box<Data<'m>>,
+        high: Box<Self>,
+        low: Box<Self>,
     },
 }
 
@@ -194,7 +194,7 @@ impl<'m> Muxes<'m> {
         };
         let decided = match select.bit {
             Bit::Constant(constant) => Some(constant == select.active),
-            _ => path
+            Bit::Signal { .. } => path
                 .iter()
                 .find(|literal| literal.bit == select.bit)
                 .map(|literal| literal.active == select.active),

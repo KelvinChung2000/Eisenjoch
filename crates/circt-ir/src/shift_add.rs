@@ -196,15 +196,15 @@ impl Planner<'_> {
             Form::LowMinusHigh => self.costs.subtractor(width - combination.shift),
             Form::HighMinusLow => self.costs.subtractor(width),
         };
-        self.product(width, adder, Step::Combine(combination))
+        Self::product(width, adder, Step::Combine(combination))
     }
 
     fn negated(&self, magnitude: &Rc<Product>) -> Product {
         let negation = self.costs.subtractor(self.width);
-        self.product(self.width, negation, Step::Negate(Rc::clone(magnitude)))
+        Self::product(self.width, negation, Step::Negate(Rc::clone(magnitude)))
     }
 
-    fn product(&self, width: u32, adder: Cost, step: Step) -> Product {
+    fn product(width: u32, adder: Cost, step: Step) -> Product {
         let inputs = match &step {
             Step::Input => Cost::default(),
             Step::Negate(product) => product.cost,

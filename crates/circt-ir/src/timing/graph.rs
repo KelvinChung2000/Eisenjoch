@@ -423,10 +423,10 @@ impl<'c, 'm> Graph<'c, 'm> {
         let source = Accumulation::behind(self.api, term);
         let product =
             source.and_then(|(source, accumulation)| self.product_role(source, &accumulation));
-        self.place_of(product.unwrap_or_else(|| self.word_role(term)), in_dsps)
+        Self::place_of(product.unwrap_or_else(|| self.word_role(term)), in_dsps)
     }
 
-    fn place_of(&self, role: Role, in_dsps: &[bool]) -> Place {
+    fn place_of(role: Role, in_dsps: &[bool]) -> Place {
         match role {
             Role::Product(product, Some(accumulator)) if in_dsps[product.0] => {
                 Place::Dsp(accumulator)
@@ -454,8 +454,8 @@ impl<'c, 'm> Graph<'c, 'm> {
                     None => delays.register,
                 })
             }
-            Function::Wires => delays.wires(inputs),
-            Function::Extract(part) => delays.extract(inputs, part),
+            Function::Wires => Delays::wires(inputs),
+            Function::Extract(part) => Delays::extract(inputs, part),
             Function::Gates => delays.gates(inputs),
             Function::Block(delay) => delays.block(inputs, *delay),
             Function::Cell {
@@ -464,7 +464,7 @@ impl<'c, 'm> Graph<'c, 'm> {
             } => {
                 let paths = inputs.zip(paths);
                 let paths = paths.map(|(input, delay)| delays.block([input].into_iter(), *delay));
-                delays.wires(paths.chain([Arrival::of_all_bits(*start)]))
+                Delays::wires(paths.chain([Arrival::of_all_bits(*start)]))
             }
             Function::Product(product) => {
                 delays.product(inputs, self.products[product.0], in_dsps[product.0])
@@ -474,7 +474,7 @@ impl<'c, 'm> Graph<'c, 'm> {
                     let signal = signals(*input);
                     match role {
                         Role::PartialSum => signal.terms,
-                        role => delays.term(signal.arrival, self.place_of(*role, in_dsps)),
+                        role => delays.term(signal.arrival, Self::place_of(*role, in_dsps)),
                     }
                 });
                 let terms = terms.fold(Terms::default(), Terms::beside);
@@ -505,7 +505,7 @@ impl<'c, 'm> Graph<'c, 'm> {
     }
 }
 
-pub(super) fn multiplications<'m>(module: HwModule<'m>) -> impl Iterator<Item = Operation<'m>> {
+pub(super) fn multiplications(module: HwModule<'_>) -> impl Iterator<Item = Operation<'_>> {
     let operations = module.operation().body();
     operations.filter(|operation| OpKind::read(*operation) == Some(OpKind::Mul))
 }

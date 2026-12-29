@@ -50,7 +50,7 @@ impl<'m> Absorber<'_, 'm> {
             rewriter.insert_before(memory.operation, memory.operation);
             let synchronous = self
                 .output_register(rewriter, memory, &address, &lanes)
-                .or_else(|| self.address_register(rewriter, memory, at));
+                .or_else(|| Self::address_register(rewriter, memory, at));
             memory.reads[at].synchronous = synchronous;
         }
     }
@@ -81,7 +81,7 @@ impl<'m> Absorber<'_, 'm> {
         if !bits.iter().flatten().all(is_alike) {
             return None;
         }
-        let active = self.when_loading(first);
+        let active = Self::when_loading(first);
         let mut collisions = Vec::new();
         for write in &memory.writes {
             collisions.push(match write.clock == first.clock {
@@ -126,12 +126,11 @@ impl<'m> Absorber<'_, 'm> {
     }
 
     fn condition(&mut self, rewriter: &Rewriter<'m>, condition: &Condition<'m>) -> Bit<'m> {
-        match condition.iter().any(Vec::is_empty) {
-            true => ALWAYS,
-            false => {
-                let net = self.nets.condition(rewriter, condition, Polarity::Positive);
-                Bit::of(rewriter.api(), net, 0)
-            }
+        if condition.iter().any(Vec::is_empty) {
+            ALWAYS
+        } else {
+            let net = self.nets.condition(rewriter, condition, Polarity::Positive);
+            Bit::of(rewriter.api(), net, 0)
         }
     }
 
@@ -212,7 +211,7 @@ impl<'m> Absorber<'_, 'm> {
     }
 
     /// Literals that all hold when the register loads its data.
-    fn when_loading(&self, bit: &OutputBit<'m>) -> Vec<Literal<'m>> {
+    fn when_loading(bit: &OutputBit<'m>) -> Vec<Literal<'m>> {
         let single = |clause: &Clause<'m>| match clause.0.as_slice() {
             [literal] => Some(*literal),
             _ => None,
@@ -388,7 +387,6 @@ impl<'m> Absorber<'_, 'm> {
     /// The read with the registers of its address, which every write then has to pass.
     /// A memory without initial contents has no data to show before the first edge.
     fn address_register(
-        &mut self,
         rewriter: &Rewriter<'m>,
         memory: &MemoryModel<'m>,
         read: usize,

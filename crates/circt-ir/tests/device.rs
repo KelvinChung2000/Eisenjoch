@@ -129,11 +129,10 @@ fn the_wires_between_tiles_give_the_longest_chain(
 ) {
     let device: Result<Device, TechnologyError> =
         technology_in(FABULOUS).device(&load(&column(links, pips)));
-    match length {
-        Some(_) => assert_eq!(device.unwrap().chain_length("$adder"), length),
-        None => {
-            let error = device.unwrap_err().to_string();
-            assert!(error.contains("No dedicated wires"), "{error}");
-        }
+    if length.is_some() {
+        assert_eq!(device.unwrap().chain_length("$adder"), length);
+    } else {
+        let error = device.unwrap_err().to_string();
+        assert!(error.contains("No dedicated wires"), "{error}");
     }
 }

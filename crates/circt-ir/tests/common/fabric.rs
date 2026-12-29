@@ -7,7 +7,7 @@ const BELS_IN_A_TILE: usize = 100;
 
 /// Dedicated wires between BELs of one type.
 #[derive(Clone, Copy, Debug)]
-pub struct Links {
+pub(crate) struct Links {
     pub output: &'static str,
     pub input: &'static str,
     /// The number of BELs in the longest chain.
@@ -16,7 +16,7 @@ pub struct Links {
 
 /// The BELs of one type in a small device.
 #[derive(Clone, Copy, Debug)]
-pub struct Bels {
+pub(crate) struct Bels {
     pub bel: &'static str,
     pub count: usize,
     pub pin: Option<&'static str>,
@@ -24,7 +24,7 @@ pub struct Bels {
 }
 
 impl Bels {
-    pub const fn new(bel: &'static str, count: usize) -> Self {
+    pub(crate) const fn new(bel: &'static str, count: usize) -> Self {
         Self {
             bel,
             count,
@@ -33,14 +33,19 @@ impl Bels {
         }
     }
 
-    pub const fn with_pin(self, pin: &'static str) -> Self {
+    pub(crate) const fn with_pin(self, pin: &'static str) -> Self {
         Self {
             pin: Some(pin),
             ..self
         }
     }
 
-    pub const fn linked(self, output: &'static str, input: &'static str, length: usize) -> Self {
+    pub(crate) const fn linked(
+        self,
+        output: &'static str,
+        input: &'static str,
+        length: usize,
+    ) -> Self {
         let links = Some(Links {
             output,
             input,
@@ -85,7 +90,7 @@ impl Bels {
 }
 
 /// The chip database of a device with one row of tiles.
-pub fn database(bels: &[Bels]) -> ChipDb {
+pub(crate) fn database(bels: &[Bels]) -> ChipDb {
     let mut fabric = Fabric::default();
     let mut row = Vec::new();
     for bels in bels {
@@ -104,6 +109,6 @@ pub fn database(bels: &[Bels]) -> ChipDb {
     load(&fabric)
 }
 
-pub fn load(fabric: &Fabric) -> ChipDb {
-    ChipDb::from_bytes(&fabric.to_bytes(FormatVersion::V9)).unwrap()
+pub(crate) fn load(fabric: &Fabric) -> ChipDb {
+    ChipDb::from_bytes(&fabric.to_bytes(FormatVersion::V9)).expect("the fabric is a chip database")
 }

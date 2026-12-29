@@ -167,9 +167,10 @@ fn cofactor_extents(root: Operation<'_>, pair: &Pair<'_>) -> [Extent; 2] {
     pair.cofactors.each_ref().map(|words| {
         let extents = words.iter().map(|word| word.extent(root.api));
         let product = extents.reduce(Extent::times);
-        product.map_or(Extent::unsigned(1), |extent| {
-            extent.within(pair.factor.width())
-        })
+        product.map_or_else(
+            || Extent::unsigned(1),
+            |extent| extent.within(pair.factor.width()),
+        )
     })
 }
 

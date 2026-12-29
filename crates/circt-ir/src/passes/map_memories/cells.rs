@@ -332,7 +332,7 @@ impl<'m> PortBuilder<'_, '_, 'm> {
         if let Some(name) = &pins.clock {
             let write = self.own.write.map(|write| self.writes[write].clock);
             let read = self.own.read.and_then(|read| self.logic[read].as_ref());
-            let clock = write.or(read.map(|logic| logic.pins.clock));
+            let clock = write.or_else(|| read.map(|logic| logic.pins.clock));
             let level = self.variant.clock.and_then(|pin| match pin.shared {
                 Some(shared) => builder.plan.shared_clocks[shared],
                 None => clock.map(|clock| pin_level(&clock, pin.edge)),
@@ -376,7 +376,7 @@ impl<'m> PortBuilder<'_, '_, 'm> {
                 (Some(logic), _) => Some(&logic.address),
                 (None, read) => {
                     let asynchronous = read.asynchronous.as_ref().map(|read| &read.address);
-                    asynchronous.or(read.synchronous.as_ref().map(|read| &read.address))
+                    asynchronous.or_else(|| read.synchronous.as_ref().map(|read| &read.address))
                 }
             },
             (None, None) => None,

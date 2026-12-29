@@ -58,7 +58,9 @@ impl Text {
     }
 
     fn inputs(&mut self, names: &[&str], width: u32) {
-        names.iter().for_each(|name| self.input(name, width));
+        for name in names {
+            self.input(name, width);
+        }
     }
 
     fn clock(&mut self) {

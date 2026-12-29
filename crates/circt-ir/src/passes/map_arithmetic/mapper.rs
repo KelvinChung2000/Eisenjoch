@@ -105,19 +105,19 @@ impl<'a, 't, 'm> Mapper<'a, 't, 'm> {
                 Some(carry) => carry,
                 None => self.carry_out(rewriter, unsigned),
             },
-            true => self.signed_carry(rewriter, unsigned),
+            true => self.signed_carry(rewriter, &unsigned),
         };
         carry.inverted_if(comparison.is_inverted)
     }
 
     /// The carry out of a chain with the complement of its highest pair, which is the
     /// pair of the sign bits.
-    fn signed_carry(&mut self, rewriter: &Rewriter<'m>, unsigned: Chain<'m>) -> Net<'m> {
+    fn signed_carry(&mut self, rewriter: &Rewriter<'m>, unsigned: &Chain<'m>) -> Net<'m> {
         let mut signed = unsigned.clone();
         let Some([one, other]) = signed.pairs.pop() else {
             unreachable!("a comparison has a sign bit")
         };
-        if let Some(difference) = self.sums.get(&unsigned) {
+        if let Some(difference) = self.sums.get(unsigned) {
             let sign = *difference.bits.last().expect("a difference has a sign bit");
             let (partial, _) = full_adder(rewriter, [one, other, sign]);
             return full_adder(rewriter, [!one, !other, partial]).1;

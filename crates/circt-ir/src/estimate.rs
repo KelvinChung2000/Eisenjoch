@@ -5,10 +5,9 @@ use crate::accumulation::absorbed_adders;
 use crate::ffi::Api;
 use crate::known_bits::{constant, extent};
 use crate::operation::{Operation, Value};
-use crate::pass::PassFailure;
 use crate::product::{Factor, Product};
 use crate::target::{AddedLogic, Blocks, DspId, Read, Resources, Sites, TargetCosts};
-use crate::view::{Design, HwModule, Memory, OpKind, Type};
+use crate::view::{Design, HwModule, Memory, OpKind, RecursiveInstance, Type};
 use crate::word::Word;
 
 /// What a design takes of its device, and what is free. Each module records what holds its
@@ -24,7 +23,7 @@ impl<'m> DesignResources<'m> {
     pub(crate) fn of_memories(
         design: &Design<'m>,
         costs: &dyn TargetCosts,
-    ) -> Result<Self, PassFailure> {
+    ) -> Result<Self, RecursiveInstance> {
         let counts = design.instance_counts()?;
         let used = counts.iter();
         let used = used.map(|(module, instances)| module.memory_resources() * *instances);
@@ -43,7 +42,7 @@ impl<'m> DesignResources<'m> {
     pub(crate) fn without_products(
         design: &Design<'m>,
         costs: &dyn TargetCosts,
-    ) -> Result<Self, PassFailure> {
+    ) -> Result<Self, RecursiveInstance> {
         let mut resources = Self::of_memories(design, costs)?;
         for module in design.modules() {
             let logic = Resources {
@@ -94,7 +93,7 @@ impl<'m> DesignResources<'m> {
 pub(crate) fn resources(
     costs: &dyn TargetCosts,
     design: &Design<'_>,
-) -> Result<Resources, PassFailure> {
+) -> Result<Resources, RecursiveInstance> {
     let mut resources = DesignResources::without_products(design, costs)?;
     let mut absorbed = Sites(0);
     for module in design.modules() {

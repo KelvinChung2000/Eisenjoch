@@ -28,7 +28,7 @@ pub(super) struct ShortSum<'m> {
     pub(super) above: Above<'m>,
 }
 
-fn in_order<'m>([one, other]: [Net<'m>; 2]) -> [Net<'m>; 2] {
+fn in_order([one, other]: [Net<'_>; 2]) -> [Net<'_>; 2] {
     let rank = |net| match net {
         Net::Constant(_) => 0,
         Net::Signal { inverted, .. } => 1 + u8::from(inverted),

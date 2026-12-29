@@ -113,7 +113,7 @@ impl AllocateDsps {
         }
         let plain = Allocation::of(&*self.costs, &self.technology, &plain)?.outcome();
         let factored = Allocation::of(&*self.costs, &self.technology, &factored)?.outcome();
-        Ok(factored.is_better_than(plain))
+        Ok(factored.is_better_than(&plain))
     }
 }
 
@@ -125,11 +125,11 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn is_better_than(&self, other: Self) -> bool {
+    fn is_better_than(&self, other: &Self) -> bool {
         let area_delay = |outcome: &Self| outcome.utilisation * outcome.delay.0 as f64;
         match self.shortage.cmp(&other.shortage) {
             Ordering::Less => true,
-            Ordering::Equal => area_delay(self) < area_delay(&other),
+            Ordering::Equal => area_delay(self) < area_delay(other),
             Ordering::Greater => false,
         }
     }

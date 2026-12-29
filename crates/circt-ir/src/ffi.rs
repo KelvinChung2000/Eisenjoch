@@ -168,14 +168,14 @@ type DeleteUserData = extern "C" fn(*mut c_void);
 
 macro_rules! c_api {
     ($($library:ident { $(fn $name:ident($($argument:ty),*) $(-> $result:ty)?;)* })*) => {
-        #[allow(non_snake_case)]
+        #[expect(non_snake_case, reason = "a field has the name of its C function")]
         pub(crate) struct Api {
             $($(pub(crate) $name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*)*
             _libraries: Vec<Library>,
         }
 
         impl Api {
-            #[allow(non_snake_case)]
+            #[expect(non_snake_case, reason = "a variable has the name of its C function")]
             unsafe fn open(directory: &Path) -> Result<Self, Error> {
                 let mut libraries = Vec::new();
                 $(

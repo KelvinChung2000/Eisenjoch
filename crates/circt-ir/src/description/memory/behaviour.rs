@@ -62,7 +62,7 @@ impl Reader<'_> {
         Ok(Behaviour {
             lane: self.module.gates.width / lanes.max().unwrap_or(1),
             shared_clocks: shared.len(),
-            groups: grouped(read),
+            groups: grouped(&read),
         })
     }
 
@@ -430,7 +430,7 @@ enum Found {
 }
 
 /// Joins the ports that do the same. A group promises what all of its ports promise.
-fn grouped(ports: Vec<ReadPort>) -> Vec<PortGroup> {
+fn grouped(ports: &[ReadPort]) -> Vec<PortGroup> {
     let is_same = |left: &ReadPort, right: &ReadPort| {
         let plain = |port: &ReadPort| {
             let variants = port.variants.iter().cloned();

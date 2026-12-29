@@ -81,11 +81,10 @@ impl<'m> Literal<'m> {
                 }
                 (Some(OpKind::Xor), &[left, right]) => {
                     let [left, right] = [left, right].map(|side| Bit::of(api, side, index));
-                    let (inverted, other) = match (left, right) {
-                        (Bit::Constant(inverted), other) | (other, Bit::Constant(inverted)) => {
-                            (inverted, other)
-                        }
-                        _ => break,
+                    let ((Bit::Constant(inverted), other) | (other, Bit::Constant(inverted))) =
+                        (left, right)
+                    else {
+                        break;
                     };
                     active ^= inverted;
                     other

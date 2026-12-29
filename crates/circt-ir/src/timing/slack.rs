@@ -166,7 +166,7 @@ impl<'c, 'm> Slack<'c, 'm> {
 
     fn fastest_product(&self, product: ProductDelays, inputs: &[Arrival]) -> Addend {
         let delays = &self.graph.delays;
-        let in_dsps = delays.is_faster_in_dsps(product);
+        let in_dsps = product.is_faster_in_dsps();
         let cell = product.in_dsps.filter(|_| in_dsps);
         let cell = cell.and_then(|in_dsps| in_dsps.only_cell);
         let dsp = cell.map(|cell| &self.graph.costs.dsps()[cell.0]);
@@ -235,7 +235,7 @@ impl<'c, 'm> Slack<'c, 'm> {
             if OpKind::read(*operation) == Some(OpKind::Mul) {
                 let product = operand_delays(self.graph.costs, *operation);
                 self.graph.add_product(*operation, product);
-                let is_faster = self.graph.delays.is_faster_in_dsps(product);
+                let is_faster = product.is_faster_in_dsps();
                 self.in_dsps.push(is_faster);
             }
             let constants = operation.operands().into_iter();

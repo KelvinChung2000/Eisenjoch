@@ -15,7 +15,7 @@ pub struct BlockKind(pub(crate) usize);
 
 /// Blocks of each kind, such as DSPs and block RAMs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Blocks([u64; Blocks::MAX_KINDS]);
+pub struct Blocks([u64; Self::MAX_KINDS]);
 
 impl Blocks {
     pub const MAX_KINDS: usize = 4;
@@ -104,7 +104,8 @@ macro_rules! quantity {
         }
 
         impl $name {
-            pub fn saturating_sub(self, other: Self) -> Self {
+            #[must_use]
+    pub fn saturating_sub(self, other: Self) -> Self {
                 Self(self.0.saturating_sub(other.0))
             }
         }
@@ -232,6 +233,7 @@ impl Delay {
         self.lowest_bit + self.carry
     }
 
+    #[must_use]
     pub fn beside(self, other: Self) -> Self {
         let lowest_bit = self.lowest_bit.max(other.lowest_bit);
         Self {
@@ -240,6 +242,7 @@ impl Delay {
         }
     }
 
+    #[must_use]
     pub fn before(self, next: Self) -> Self {
         Self {
             lowest_bit: self.lowest_bit + next.lowest_bit,
@@ -265,6 +268,7 @@ impl Cost {
         }
     }
 
+    #[must_use]
     pub fn beside(self, other: Self) -> Self {
         Self {
             sites: self.sites + other.sites,
@@ -273,6 +277,7 @@ impl Cost {
         }
     }
 
+    #[must_use]
     pub fn before(self, next: Self) -> Self {
         Self {
             delay: self.delay.before(next.delay),
@@ -768,6 +773,7 @@ impl Extent {
     }
 
     /// The smallest extent that holds the values of both.
+    #[must_use]
     pub fn including(self, other: Self) -> Self {
         let signed = self.signed || other.signed;
         let width = |extent: Self| extent.width + u32::from(signed && !extent.signed);
@@ -786,6 +792,7 @@ impl Extent {
     }
 
     /// The extent of the product.
+    #[must_use]
     pub fn times(self, other: Self) -> Self {
         Self {
             width: self.width + other.width,
@@ -794,6 +801,7 @@ impl Extent {
     }
 
     /// The extent of the low `width` bits.
+    #[must_use]
     pub fn within(self, width: u32) -> Self {
         if self.width < width {
             self

@@ -218,7 +218,7 @@ fn sources<'p>(
     let positive = |bit: &Bit<'p>| {
         Some(match bit {
             Bit::Constant(level) => Source::Constant(*level),
-            bit => Source::Any {
+            Bit::Signal { .. } => Source::Any {
                 of: vec![*known.get(bit)?],
                 polarity: Polarity::Positive,
             },

@@ -172,7 +172,7 @@ fn literal_of<'m>(operation: Operation<'m>, cell: &Cell<'m>, special: &Special) 
     let bits = |port: &str, digit: &dyn Fn(Option<bool>) -> char| {
         let input = cell.inputs.iter().find(|(name, _)| name == port);
         let bits = input.map(|(_, value)| Bit::all(api, *value).map(|bit| digit(bit.constant())));
-        binary(bits.into_iter().flatten().collect())
+        binary(&bits.into_iter().flatten().collect::<Vec<_>>())
     };
     match special {
         Special::CellType => literal(&Setting::Text(cell.module.clone())),
@@ -193,7 +193,7 @@ fn digit(bit: Option<bool>) -> char {
 }
 
 /// The literal of `bits`, which has the least significant one first.
-fn binary(bits: Vec<char>) -> String {
+fn binary(bits: &[char]) -> String {
     if bits.is_empty() {
         return "1'bx".to_owned();
     }

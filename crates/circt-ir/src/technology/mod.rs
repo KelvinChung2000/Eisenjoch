@@ -209,7 +209,7 @@ impl Technology {
         let black_boxes = MapFile::read(black_boxes, BTreeMap::new(), Role::BlackBoxes)?;
         let facts = BlackBox::all(&black_boxes)?;
         let net = net_delay(&facts)?;
-        let timing = delay_file::read(directory.join(manifest.timing), net, &black_boxes)?;
+        let timing = delay_file::read(&directory.join(manifest.timing), net, &black_boxes)?;
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
             let files = files
@@ -232,13 +232,13 @@ impl Technology {
         } = Cells::find(directory, manifest.cells, real)?;
         maps.insert("cells".into(), map);
         Ok(Self {
+            black_boxes,
             cells,
             maps,
             known,
             bels,
             timing,
             luts,
-            black_boxes,
         })
     }
 

@@ -263,9 +263,8 @@ impl<'t> Cells<'t> {
             };
             let areas = pieces.iter().map(|piece| piece.cell.template.area);
             let area: f64 = areas.sum();
-            let is_better = |best: &(f64, Vec<Piece>)| {
-                area < best.0 || area == best.0 && pieces.len() < best.1.len()
-            };
+            let is_better =
+                |best: &(f64, Vec<Piece>)| (area, pieces.len()) < (best.0, best.1.len());
             let sites: f64 = pieces.iter().map(Piece::memory_sites).sum();
             if sites <= *free_sites && area < flip_flops && best.as_ref().is_none_or(is_better) {
                 best = Some((area, pieces));

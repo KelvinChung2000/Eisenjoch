@@ -266,7 +266,7 @@ impl<'m> Elaboration<'_, '_, 'm> {
             value,
             operation,
             rule,
-            operands: operation.map(Operation::operands).unwrap_or_default(),
+            operands: operation.map_or_default(Operation::operands),
             width,
             is_integer,
             first_bit,

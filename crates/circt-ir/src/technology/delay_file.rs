@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::Path;
 
 use sdf::number::format_whole;
 use sdf::{
@@ -49,22 +49,24 @@ pub enum DelayFault {
 /// Reads the delays of the cells from an SDF file, and adds the delay of a `net` to the
 /// paths from the inputs that general wires reach.
 pub(super) fn read(
-    path: PathBuf,
+    path: &Path,
     net: Picoseconds,
     cells: &MapFile,
 ) -> Result<BTreeMap<String, CellTiming>, TechnologyError> {
-    let text = std::fs::read_to_string(&path).map_err(|source| TechnologyError::Read {
-        path: path.clone(),
+    let text = std::fs::read_to_string(path).map_err(|source| TechnologyError::Read {
+        path: path.to_owned(),
         source,
     })?;
     let file = sdf::parse_sdf(&text, &ParseOptions::default()).map_err(|source| {
         TechnologyError::DelayFile {
-            path: path.clone(),
+            path: path.to_owned(),
             source: Box::new(source),
         }
     })?;
     let timescale = file.header.timescale;
-    let timescale = timescale.ok_or_else(|| TechnologyError::NoTimescale { path: path.clone() })?;
+    let timescale = timescale.ok_or_else(|| TechnologyError::NoTimescale {
+        path: path.to_owned(),
+    })?;
     let timings = file.cells.iter().map(|(name, instances)| {
         let cell = cells.modules.iter().find(|cell| cell.name == *name);
         let cell = cell.ok_or(DelayFault::UnknownCell);
@@ -77,11 +79,11 @@ pub(super) fn read(
             reader.delays(instances)
         });
         let delays = delays.map_err(|fault| TechnologyError::Delays {
-            path: path.clone(),
+            path: path.to_owned(),
             cell: name.clone(),
             fault,
         })?;
-        let file = path.clone();
+        let file = path.to_owned();
         Ok((name.clone(), CellTiming { file, delays }))
     });
     timings.collect()
@@ -139,18 +141,17 @@ impl Reader<'_> {
                     _ => None,
                 };
                 let delay = delay.ok_or_else(|| DelayFault::NoSingleDelay(name()))?;
-                let (span, delay) = match input.edge {
-                    Some(_) => (Span::ClockTo { output }, delay),
-                    None => {
-                        let port = self.cell.port(&from.port);
-                        let is_dedicated = port.is_some_and(|port| port.has(DEDICATED));
-                        let net = match is_dedicated {
-                            true => Picoseconds(0),
-                            false => self.net,
-                        };
-                        let input = from;
-                        (Span::Path { input, output }, delay + net)
-                    }
+                let (span, delay) = if input.edge.is_some() {
+                    (Span::ClockTo { output }, delay)
+                } else {
+                    let port = self.cell.port(&from.port);
+                    let is_dedicated = port.is_some_and(|port| port.has(DEDICATED));
+                    let net = match is_dedicated {
+                        true => Picoseconds(0),
+                        false => self.net,
+                    };
+                    let input = from;
+                    (Span::Path { input, output }, delay + net)
                 };
                 Ok(CellDelay {
                     conditions,
@@ -259,7 +260,7 @@ mod tests {
         std::fs::write(&cells, CELL).unwrap();
         std::fs::write(&file, text).unwrap();
         let cells = MapFile::read(cells, BTreeMap::new(), Role::BlackBoxes).unwrap();
-        read(file, Picoseconds(10), &cells)
+        read(&file, Picoseconds(10), &cells)
             .unwrap()
             .remove("ADD")
             .unwrap()

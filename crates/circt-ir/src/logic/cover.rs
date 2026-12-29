@@ -393,7 +393,7 @@ impl<'l> Mapper<'l> {
 /// The inputs of a LUT are the bits of the index into its table, the first one
 /// being the least significant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TruthTable([u64; TruthTable::WORDS]);
+pub(crate) struct TruthTable([u64; Self::WORDS]);
 
 impl TruthTable {
     const WORDS: usize = 1 << (MAX_INPUTS - 6);
