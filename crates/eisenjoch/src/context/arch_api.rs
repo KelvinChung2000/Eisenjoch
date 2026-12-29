@@ -270,7 +270,8 @@ impl Context {
         Ok(placement)
     }
 
-    fn member_bel(&self, cell: CellId, loc: Loc) -> Result<BelId, ClusterPlacementMiss> {
+    /// The BEL at `loc`, when it can hold `cell`.
+    pub(crate) fn member_bel(&self, cell: CellId, loc: Loc) -> Result<BelId, ClusterPlacementMiss> {
         let bel = self
             .bel_by_location(loc)
             .ok_or(ClusterPlacementMiss::NoBel { cell, loc })?;

@@ -4,8 +4,6 @@ use eisenjoch::chipdb::Loc;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, Property};
-use eisenjoch::packer::carry_outputs::separate_carry_outputs;
-use eisenjoch::packer::linked::{pack_linked_cells, LinkedPacking};
 use eisenjoch::packer::PackerError;
 use rstest::rstest;
 
@@ -66,12 +64,6 @@ fn carry_chain(ctx: &mut Context, slices: usize, source: SelectSource) -> Vec<Ce
     chain
 }
 
-fn pack_over_links(ctx: &mut Context) -> Result<LinkedPacking, PackerError> {
-    separate_carry_outputs(ctx);
-    let links = ctx.site_links().expect("the packer sets the site router");
-    pack_linked_cells(ctx, &links)
-}
-
 fn loc_from(ctx: &Context, root: CellId, cell: CellId) -> Loc {
     let info = ctx.design.cell(cell);
     assert_eq!(info.cluster, Some(root), "{}", ctx.cell(cell).name());
@@ -104,7 +96,7 @@ fn a_carry_chain_packs_into_one_legal_column(
 ) {
     let mut ctx = common::xc7a50t();
     let chain = carry_chain(&mut ctx, slices, source);
-    pack_over_links(&mut ctx).expect("pack");
+    common::pack_over_links(&mut ctx).expect("pack");
     let root = ctx
         .design
         .cell(chain[0])
@@ -170,7 +162,7 @@ fn a_carry_that_competes_with_its_sum_leaves_elsewhere(
         common::drive(&mut ctx, sum, chain[0], &format!("O{letter}"));
         common::sink(&mut ctx, sum, user, "A2");
     }
-    pack_over_links(&mut ctx).expect("pack");
+    common::pack_over_links(&mut ctx).expect("pack");
     let net_on = |cell: CellId, port: &str| ctx.design.cell(cell).port_net(ctx.id(port));
     let read = net_on(user, "A1").expect("the user reads the carry");
     let driver = ctx.net(read).driver().expect("the carry is driven");
@@ -206,7 +198,7 @@ fn a_carry_out_into_two_chains_is_rejected() {
     let cascade = ctx.design.cell(chain[1]).port_net(ctx.id("CIN"));
     let other = common::add_cell(&mut ctx, "other", "CARRY4");
     common::sink(&mut ctx, cascade.expect("CIN is connected"), other, "CIN");
-    let error = pack_over_links(&mut ctx).expect_err("one CO3 wire reaches one CIN");
+    let error = common::pack_over_links(&mut ctx).expect_err("one CO3 wire reaches one CIN");
     assert!(
         matches!(&error, PackerError::Generic(text) if text.contains("carry0.CO3 drives both")),
         "{error}"

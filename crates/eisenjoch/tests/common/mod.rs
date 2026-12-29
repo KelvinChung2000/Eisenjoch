@@ -10,8 +10,12 @@ use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, NetId, PortType, Property};
 use eisenjoch::output::routed_json::bel_name;
+use eisenjoch::packer::carry_outputs::separate_carry_outputs;
+use eisenjoch::packer::linked::{pack_linked_cells, LinkedPacking};
 use eisenjoch::packer::passes::{constrain_cell_pairs, remove_nextpnr_iobs};
 use eisenjoch::packer::rules::CellTypePort;
+use eisenjoch::packer::site_joins::join_linked_users;
+use eisenjoch::packer::PackerError;
 use eisenjoch::sta::{
     routed_back_annotation, CellDelays, InterconnectModel, NOTIONAL_CLASSLESS_PIPS,
 };
@@ -340,6 +344,17 @@ pub(crate) fn xc7a50t() -> Context {
     let mut ctx = Context::new(chipdb);
     eisenjoch::packer::pack_default(&mut ctx).expect("pack the empty design");
     ctx
+}
+
+/// Cluster an xc7 netlist over the [`SiteLinks`](eisenjoch::context::SiteLinks) alone, without
+/// the packer that xc7 devices use.
+pub(crate) fn pack_over_links(ctx: &mut Context) -> Result<LinkedPacking, PackerError> {
+    ctx.populate_bel_buckets();
+    separate_carry_outputs(ctx);
+    let links = ctx.site_links().expect("the packer sets the site router");
+    let packing = pack_linked_cells(ctx, &links)?;
+    join_linked_users(ctx, &links);
+    Ok(packing)
 }
 
 /// A table whose odd columns capture hold checks `late_ps` after the even columns launch.

@@ -14,6 +14,7 @@ pub mod linked;
 pub mod passes;
 mod pipeline;
 pub mod rules;
+pub mod site_joins;
 pub mod tagger;
 
 pub use pipeline::{pack, pack_default, pack_default_with, restore_packed_rules};
