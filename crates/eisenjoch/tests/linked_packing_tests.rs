@@ -4,6 +4,7 @@ use eisenjoch::chipdb::Loc;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, Property};
+use eisenjoch::packer::carry_outputs::separate_carry_outputs;
 use eisenjoch::packer::linked::{pack_linked_cells, LinkedPacking};
 use eisenjoch::packer::PackerError;
 use rstest::rstest;
@@ -66,6 +67,7 @@ fn carry_chain(ctx: &mut Context, slices: usize, source: SelectSource) -> Vec<Ce
 }
 
 fn pack_over_links(ctx: &mut Context) -> Result<LinkedPacking, PackerError> {
+    separate_carry_outputs(ctx);
     let links = ctx.site_links().expect("the packer sets the site router");
     pack_linked_cells(ctx, &links)
 }
@@ -125,6 +127,74 @@ fn a_carry_chain_packs_into_one_legal_column(
             assert_eq!(loc_from(&ctx, root, driver), slot);
         }
     }
+    bind_where_it_is_valid(&mut ctx, root);
+}
+
+#[derive(Clone, Copy)]
+enum CarryFrom {
+    Itself,
+    /// `O ^ S` of this slice and letter.
+    Letter(usize, usize),
+    /// `O[0]` of a slice that extends the chain.
+    Extension,
+}
+
+#[rstest]
+#[case::the_letter_above(1, 0, true, CarryFrom::Letter(0, 1))]
+#[case::the_slice_above(2, 3, true, CarryFrom::Letter(1, 0))]
+#[case::above_the_top(1, 3, true, CarryFrom::Extension)]
+#[case::the_sum_is_unused(1, 0, false, CarryFrom::Itself)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_carry_that_competes_with_its_sum_leaves_elsewhere(
+    #[case] slices: usize,
+    #[case] letter: usize,
+    #[case] sum_is_used: bool,
+    #[case] from: CarryFrom,
+) {
+    let mut ctx = common::xc7a50t();
+    let chain = carry_chain(&mut ctx, slices, SelectSource::OwnLut);
+    let carry = ctx.id(&format!("CO{letter}"));
+    let carry = ctx
+        .design
+        .cell(chain[0])
+        .port_net(carry)
+        .unwrap_or_else(|| {
+            let net = common::add_net(&mut ctx, "carry");
+            common::drive(&mut ctx, net, chain[0], &format!("CO{letter}"));
+            net
+        });
+    let user = common::add_cell(&mut ctx, "user", "SLICE_LUTX");
+    common::sink(&mut ctx, carry, user, "A1");
+    if sum_is_used {
+        let sum = common::add_net(&mut ctx, "sum");
+        common::drive(&mut ctx, sum, chain[0], &format!("O{letter}"));
+        common::sink(&mut ctx, sum, user, "A2");
+    }
+    pack_over_links(&mut ctx).expect("pack");
+    let net_on = |cell: CellId, port: &str| ctx.design.cell(cell).port_net(ctx.id(port));
+    let read = net_on(user, "A1").expect("the user reads the carry");
+    let driver = ctx.net(read).driver().expect("the carry is driven");
+    match from {
+        CarryFrom::Itself => assert_eq!(read, carry),
+        CarryFrom::Letter(slice, letter) => {
+            let init = ctx.design.cell(driver.cell).params.get(&ctx.id("INIT"));
+            assert_eq!(init, Some(&Property::BitVector("0110".to_owned())));
+            let [sum, select] =
+                ["O", "S"].map(|pin| net_on(chain[slice], &format!("{pin}{letter}")));
+            assert_eq!(net_on(driver.cell, "A1"), sum);
+            assert!(net_on(driver.cell, "A2").is_some() && select.is_some());
+        }
+        CarryFrom::Extension => {
+            assert_eq!(ctx.cell(driver.cell).cell_type(), "CARRY4");
+            assert_eq!(ctx.name_of(driver.port), "O0");
+            assert_eq!(net_on(driver.cell, "CIN"), Some(carry));
+        }
+    }
+    let root = ctx
+        .design
+        .cell(chain[0])
+        .cluster
+        .expect("the chain is clustered");
     bind_where_it_is_valid(&mut ctx, root);
 }
 

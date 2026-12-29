@@ -4,6 +4,7 @@
 mod bel_netlist;
 #[cfg(test)]
 mod bel_netlist_tests;
+pub mod carry_outputs;
 pub mod cgra;
 mod clusters;
 mod connections;
