@@ -1,5 +1,3 @@
-mod recoded;
-
 use std::ops::Range;
 
 use num_bigint::BigUint;
@@ -7,15 +5,12 @@ use num_bigint::BigUint;
 use crate::operation::Value;
 use crate::rewrite::Rewriter;
 use crate::target::{Choice, Cost, Extent, Picoseconds, Sites, TargetCosts};
-use recoded::Recoded;
 
 /// The adders that multiply two variables.
 ///
 /// Each digit of the multiplier has two bits and selects 0, 1, 2 or 3 times the
-/// multiplicand. The top digit of a signed multiplier counts from -2 to 1. The digits of
-/// the `recoded` form need no 3 times the multiplicand.
+/// multiplicand. The top digit of a signed multiplier counts from -2 to 1.
 pub(crate) struct PartialProducts {
-    recoded: Option<Recoded>,
     multiplicand: Extent,
     multiplier: Extent,
     width: u32,
@@ -31,40 +26,6 @@ fn digit_choice(digit: &Range<u32>) -> Choice {
         1 => Choice::TwoValues,
         _ => Choice::Digit,
     }
-}
-
-/// The part with the most digits that a full tree of adders can have, and the rest.
-fn halves(digits: &Range<u32>) -> Option<(Range<u32>, Range<u32>)> {
-    let count = digits.len() as u32;
-    (count > 1).then(|| {
-        let middle = digits.start + count.next_power_of_two() / 2;
-        (digits.start..middle, middle..digits.end)
-    })
-}
-
-/// An adder of `width` bits behind `low`, whose LUTs also select the other addend.
-fn adder_of_digit(costs: &dyn TargetCosts, low: Cost, width: u32, choice: Choice) -> Cost {
-    let of_digit = costs.adder_of_choice(width, choice);
-    let of_low = low.delay.before(costs.adder(width).delay);
-    Cost {
-        sites: low.sites + of_digit.sites,
-        blocks: low.blocks,
-        delay: of_low.beside(of_digit.delay),
-    }
-}
-
-/// The sum of two words of the same width and of a carry into their lowest bits.
-fn sum_with_carry<'m>(
-    rewriter: &Rewriter<'m>,
-    addends: [Value<'m>; 2],
-    carry: Option<Value<'m>>,
-) -> Value<'m> {
-    let Some(carry) = carry else {
-        return rewriter.add(&addends);
-    };
-    let width = addends[0].width(rewriter.api());
-    let sum = rewriter.add(&addends.map(|addend| rewriter.concat(&[addend, carry])));
-    rewriter.extract(sum, 1, width)
 }
 
 /// A partial product without the bits below its weight. `carry` still has to be added to it.
@@ -90,25 +51,18 @@ impl PartialProducts {
             .within(width)
         });
         [(left, right, false), (right, left, true)]
-            .into_iter()
-            .flat_map(|(multiplicand, multiplier, swapped)| {
-                let plan = |recoded| Self {
-                    recoded,
+            .map(|(multiplicand, multiplier, swapped)| {
+                let mut plan = Self {
                     multiplicand,
                     multiplier,
                     width,
                     swapped,
                     cost: Cost::default(),
                 };
-                let recoded = Recoded::new([multiplicand, multiplier], width);
-                let recoded = recoded.map(|recoded| plan(Some(recoded)));
-                [Some(plan(None)), recoded]
+                plan.cost = plan.total_cost(costs);
+                plan
             })
-            .flatten()
-            .map(|plan| Self {
-                cost: plan.total_cost(costs),
-                ..plan
-            })
+            .into_iter()
             .min_by_key(Self::rank)
             .expect("there are two operands")
     }
@@ -122,9 +76,6 @@ impl PartialProducts {
     }
 
     fn total_cost(&self, costs: &dyn TargetCosts) -> Cost {
-        if let Some(recoded) = &self.recoded {
-            return recoded.cost(costs);
-        }
         let triple = match self.triple_width() {
             Some(width) => costs.adder(width - 1),
             None => Cost::default(),
@@ -150,7 +101,13 @@ impl PartialProducts {
             let addends = low.beside(self.cost_of(costs, high));
             return addends.before(costs.adder(width));
         }
-        adder_of_digit(costs, low, width, digit_choice(&high))
+        let of_digit = costs.adder_of_choice(width, digit_choice(&high));
+        let of_low = low.delay.before(costs.adder(width).delay);
+        Cost {
+            sites: low.sites + of_digit.sites,
+            blocks: low.blocks,
+            delay: of_low.beside(of_digit.delay),
+        }
     }
 
     /// The width of 3 times the multiplicand, if a digit selects it.
@@ -183,9 +140,10 @@ impl PartialProducts {
     }
 
     fn split(bits: &Range<u32>) -> Option<(Range<u32>, Range<u32>)> {
-        let digits = 0..(bits.len() as u32).div_ceil(DIGIT);
-        halves(&digits).map(|(low, _)| {
-            let middle = bits.start + low.end * DIGIT;
+        let digits = (bits.len() as u32).div_ceil(DIGIT);
+        (digits > 1).then(|| {
+            let low_digits = digits.next_power_of_two() / 2;
+            let middle = bits.start + low_digits * DIGIT;
             (bits.start..middle, middle..bits.end)
         })
     }
@@ -199,9 +157,6 @@ impl PartialProducts {
         };
         let Extent { width, signed } = self.multiplicand;
         let multiplicand = rewriter.resize(multiplicand, width, signed);
-        if let Some(recoded) = &self.recoded {
-            return recoded.build(rewriter, multiplicand, multiplier);
-        }
         let operands = Operands {
             multiplicand,
             triple: self.triple_width().map(|width| {
@@ -244,7 +199,13 @@ impl PartialProducts {
             rewriter.resize(overlap, width - shift, signs[0]),
             rewriter.resize(high.value, width - shift, signs[1]),
         ];
-        let sum = sum_with_carry(rewriter, addends, high.carry);
+        let sum = match high.carry {
+            Some(carry) => {
+                let sum = rewriter.add(&addends.map(|addend| rewriter.concat(&[addend, carry])));
+                rewriter.extract(sum, 1, width - shift)
+            }
+            None => rewriter.add(&addends),
+        };
         Partial {
             value: rewriter.concat(&[sum, rewriter.extract(low, 0, shift)]),
             carry: None,

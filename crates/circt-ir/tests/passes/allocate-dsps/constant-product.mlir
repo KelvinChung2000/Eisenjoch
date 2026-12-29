@@ -140,9 +140,9 @@ hw.module @signed(in %a : i6, out y : i16) {
 }
 
 // CHECK-LABEL: hw.module @slowest(
-// CHECK: [[V0:%.+]] = comb.mul %a, %b : i34
-// CHECK-NEXT: hw.output [[V0]] : i34
-hw.module @slowest(in %a : i34, in %b : i34, out y : i34) {
-  %0 = comb.mul %a, %b : i34
-  hw.output %0 : i34
+// CHECK: [[V0:%.+]] = comb.mul %a, %b : i32
+// CHECK-NEXT: hw.output [[V0]] : i32
+hw.module @slowest(in %a : i32, in %b : i32, out y : i32) {
+  %0 = comb.mul %a, %b : i32
+  hw.output %0 : i32
 }

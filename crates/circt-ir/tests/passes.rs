@@ -268,7 +268,7 @@ fn the_resources_of_a_design_include_its_memories(
 }
 
 /// Half of the DSPs is a large share, so a product takes one only on a slow path. The sum of
-/// 200 bits is as slow as a product in LUTs behind a register.
+/// 256 bits is as slow as a product in LUTs behind a register.
 #[rstest]
 #[case::register("%q = seq.firreg %d clock %c : i16", 0)]
 #[case::lut_ram(
@@ -294,12 +294,12 @@ fn a_product_counts_the_delay_of_the_memory_in_front(#[case] source: &str, #[cas
     let design = format!(
         "hw.module.extern @use(in %d : i56)
          hw.module @top(in %c : !seq.clock, in %a : i6, in %b : i16, in %d : i16, in %i : i9,
-                        in %l : i200, in %r : i200, out y : i16, out s : i200) {{
+                        in %l : i256, in %r : i256, out y : i16, out s : i256) {{
            %from = seq.firreg %a clock %c : i6
            {source}
            %y = comb.mul %q, %b : i16
-           %s = comb.add %l, %r : i200
-           hw.output %y, %s : i16, i200
+           %s = comb.add %l, %r : i256
+           hw.output %y, %s : i16, i256
          }}"
     );
     let mut module = context.parse(&design).unwrap();
