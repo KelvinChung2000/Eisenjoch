@@ -7,292 +7,33 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use super::xc7_lut::{LutPin, LutPorts, LUT_CELL_TYPE};
+use super::site_model::{LogicBel, PipRule, SiteModel, SiteWire, SiteWiring};
+use super::xc7_lut::LutPorts;
 use super::Context;
-use crate::chipdb::{BelId, ChipDb, PipDataPod, PipId, RelPtr};
-use crate::common::IdString;
+use crate::chipdb::{BelId, PipId};
 use crate::netlist::{CellId, NetId};
 
 pub const XILINX_UARCH: &str = "xilinx";
 
-type Wire = i32;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum XilinxPipClass {
-    TileRouting,
-    SiteEntry,
-    SiteExit,
-    SiteInternal,
-    LutPermutation,
-    LutRoutethru,
-    ConstDriver,
-    Unroutable,
-}
-
-impl XilinxPipClass {
-    fn from_flags(flags: u32) -> Self {
-        match flags {
-            0 => Self::TileRouting,
-            1 => Self::SiteEntry,
-            2 => Self::SiteExit,
-            3 => Self::SiteInternal,
-            4 => Self::LutPermutation,
-            5 => Self::LutRoutethru,
-            6 => Self::ConstDriver,
-            7 => Self::Unroutable,
-            other => {
-                panic!("pip flags {other} is not an XlnxPipType of the Himbächel xilinx uarch")
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-#[repr(C, packed)]
-struct XlnxPipExtraData {
-    site_key: i32,
-    _bel_name: i32,
-    pip_config: i32,
-}
-
-fn pip_extra_data(extra_data: &RelPtr<u8>) -> XlnxPipExtraData {
-    assert!(
-        !extra_data.is_null(),
-        "Himbächel xilinx site pip has no XlnxPipExtraDataPOD"
-    );
-    unsafe { extra_data.get().cast::<XlnxPipExtraData>().read_unaligned() }
-}
-
-/// A Himbächel xilinx LUT permutation pip: tile input `from` drives LUT input `to` of `eighth`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct LutPermutationPip {
-    pub eighth: u8,
-    pub from: u8,
-    pub to: u8,
-}
-
-/// Decode `pip` as a LUT permutation pip; `None` for every other pip class.
-pub(crate) fn lut_permutation_pip(chipdb: &ChipDb, pip: PipId) -> Option<LutPermutationPip> {
-    let info = chipdb.pip_info(pip);
-    (XilinxPipClass::from_flags(info.flags) == XilinxPipClass::LutPermutation).then(|| {
-        let config = pip_extra_data(&info.extra_data).pip_config;
-        let nibble = |shift: u32| ((config >> shift) & 0xF) as u8;
-        LutPermutationPip {
-            eighth: nibble(8),
-            from: nibble(4),
-            to: nibble(0),
-        }
-    })
-}
-
-#[derive(Clone, Copy)]
-struct SitePip {
-    wire: Wire,
-    variant: u8,
-}
-
-#[derive(Default)]
-struct SiteWire {
-    uphill: Vec<SitePip>,
-    downhill: Vec<SitePip>,
-    entry: bool,
-    exit: bool,
-}
-
-struct BelPin {
-    name: IdString,
-    wire: Wire,
-}
-
-struct SiteBel {
-    site: u16,
-    variant: u8,
-    pins: Box<[BelPin]>,
-}
-
-#[derive(Default)]
+/// The sites of one tile type with the routes and verdicts found so far.
 struct TileSites {
-    wires: FxHashMap<Wire, SiteWire>,
-    bels: Box<[Option<SiteBel>]>,
-    site_bels: FxHashMap<u16, Vec<i32>>,
-    pip_rules: Box<[PipRule]>,
+    model: SiteModel,
     routes: Mutex<RouteCache>,
     verdicts: Mutex<FxHashMap<SiteShape, bool>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct SiteKey {
-    site: u16,
-    variant: u8,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PipRule {
-    Always,
-    InVariant(SiteKey),
-    Never,
-}
-
-impl PipRule {
-    fn new(pip: &PipDataPod) -> Self {
-        match XilinxPipClass::from_flags(pip.flags) {
-            XilinxPipClass::SiteInternal => {
-                match SiteKey::unpack(pip_extra_data(&pip.extra_data).site_key) {
-                    Some(key) if key.variant > 0 => Self::InVariant(key),
-                    _ => Self::Always,
-                }
-            }
-            XilinxPipClass::Unroutable => Self::Never,
-            _ => Self::Always,
-        }
-    }
-
-    fn variant(self) -> u8 {
-        match self {
-            Self::InVariant(key) => key.variant,
-            Self::Always | Self::Never => 0,
-        }
-    }
-}
-
-impl SiteKey {
-    fn unpack(packed: i32) -> Option<Self> {
-        (packed >= 0).then_some(Self {
-            site: ((packed >> 8) & 0xFFFF) as u16,
-            variant: (packed & 0xFF) as u8,
-        })
-    }
-}
-
-struct ClassifiedPip {
-    class: XilinxPipClass,
-    src: Wire,
-    dst: Wire,
-    variant: u8,
-}
-
-fn site_wires(pips: impl IntoIterator<Item = ClassifiedPip>) -> FxHashMap<Wire, SiteWire> {
-    let mut wires: FxHashMap<Wire, SiteWire> = FxHashMap::default();
-    for ClassifiedPip {
-        class,
-        src,
-        dst,
-        variant,
-    } in pips
-    {
-        match class {
-            XilinxPipClass::SiteEntry | XilinxPipClass::LutPermutation => {
-                wires.entry(dst).or_default().entry = true;
-            }
-            XilinxPipClass::SiteExit => wires.entry(src).or_default().exit = true,
-            XilinxPipClass::SiteInternal => {
-                wires
-                    .entry(dst)
-                    .or_default()
-                    .uphill
-                    .push(SitePip { wire: src, variant });
-                wires
-                    .entry(src)
-                    .or_default()
-                    .downhill
-                    .push(SitePip { wire: dst, variant });
-            }
-            XilinxPipClass::TileRouting
-            | XilinxPipClass::LutRoutethru
-            | XilinxPipClass::ConstDriver
-            | XilinxPipClass::Unroutable => {}
-        }
-    }
-    wires
-}
-
 impl TileSites {
-    fn new(ctx: &Context, tt_idx: i32) -> Option<Self> {
-        let chipdb = ctx.chipdb();
-        let tile_type = chipdb.tile_type_by_index(tt_idx);
-        let pips = tile_type.pips.get();
-        let mut pip_rules: Vec<PipRule> = pips.iter().map(PipRule::new).collect();
-        let wires = site_wires(
-            pips.iter()
-                .zip(&pip_rules)
-                .map(|(pip, rule)| ClassifiedPip {
-                    class: XilinxPipClass::from_flags(pip.flags),
-                    src: pip.src_wire,
-                    dst: pip.dst_wire,
-                    variant: rule.variant(),
-                }),
-        );
-        if pip_rules.iter().all(|&rule| rule == PipRule::Always) {
-            pip_rules.clear();
-        }
-        if wires.is_empty() && pip_rules.is_empty() {
-            return None;
-        }
-        let pin_name = |constid: i32| {
-            chipdb
-                .constid_str(constid)
-                .expect("chipdb BEL pin name has no constid string")
-        };
-        let bels: Box<[Option<SiteBel>]> = tile_type
-            .bels
-            .get()
-            .iter()
-            .map(|bel| {
-                let key = SiteKey::unpack(bel.site)?;
-                let is_lut = chipdb.constid_str(bel.bel_type()) == Some(LUT_CELL_TYPE);
-                let pins = bel
-                    .pins
-                    .get()
-                    .iter()
-                    .filter(|pin| wires.contains_key(&pin.wire()))
-                    .filter(|pin| !is_lut || LutPin::of(pin_name(pin.name())) != LutPin::Input)
-                    .map(|pin| BelPin {
-                        name: ctx.id(pin_name(pin.name())),
-                        wire: pin.wire(),
-                    })
-                    .collect::<Box<[BelPin]>>();
-                (!pins.is_empty()).then_some(SiteBel {
-                    site: key.site,
-                    variant: key.variant,
-                    pins,
-                })
-            })
-            .collect();
-        let mut site_bels: FxHashMap<u16, Vec<i32>> = FxHashMap::default();
-        for (index, bel) in bels.iter().enumerate() {
-            if let Some(bel) = bel {
-                site_bels.entry(bel.site).or_default().push(index as i32);
-            }
-        }
-        Some(Self {
-            wires,
-            bels,
-            site_bels,
-            pip_rules: pip_rules.into_boxed_slice(),
-            routes: Mutex::default(),
-            verdicts: Mutex::default(),
-        })
-    }
-
     fn bound_bels<'a>(
         &'a self,
         ctx: &'a Context,
         tile: i32,
         site: u16,
-    ) -> impl Iterator<Item = (&'a SiteBel, CellId)> + 'a {
-        self.site_bels
-            .get(&site)
-            .into_iter()
-            .flatten()
-            .filter_map(move |&index| {
-                let cell = ctx.conflicting_bel_cell(BelId::new(tile, index))?;
-                Some((
-                    self.bels[index as usize]
-                        .as_ref()
-                        .expect("site_bels lists only site BELs"),
-                    cell,
-                ))
-            })
+    ) -> impl Iterator<Item = (&'a LogicBel, CellId)> + 'a {
+        let bels = self.model.logic_bels_of(site);
+        bels.filter_map(move |(index, bel)| {
+            let cell = ctx.conflicting_bel_cell(BelId::new(tile, index))?;
+            Some((bel, cell))
+        })
     }
 }
 
@@ -305,7 +46,7 @@ fn site_variant(bound: impl IntoIterator<Item = u8>) -> Option<u8> {
 }
 
 struct Route {
-    wires: Vec<Wire>,
+    wires: Vec<SiteWire>,
     via_entry: bool,
 }
 
@@ -325,82 +66,75 @@ struct Demand {
 enum RouteKey {
     Sink {
         variant: u8,
-        sink: Wire,
-        driver: Option<Wire>,
+        sink: SiteWire,
+        driver: Option<SiteWire>,
     },
     Exit {
         variant: u8,
-        driver: Wire,
+        driver: SiteWire,
     },
-    Driver(Wire),
+    Driver(SiteWire),
 }
 
 type RouteCache = FxHashMap<RouteKey, Arc<[Route]>>;
 
 struct SiteProblem<'a> {
-    wires: &'a FxHashMap<Wire, SiteWire>,
+    wiring: &'a SiteWiring,
     variant: u8,
 }
 
 impl SiteProblem<'_> {
-    fn usable(&self, pip: &SitePip) -> bool {
-        pip.variant == 0 || pip.variant == self.variant
-    }
-
-    fn sink_routes(&self, sink: Wire, driver: Option<Wire>) -> Vec<Route> {
-        self.routes_from(
+    fn sink_routes(&self, sink: SiteWire, driver: Option<SiteWire>) -> Vec<Route> {
+        Self::routes_from(
             sink,
-            |site_wire| &site_wire.uphill,
-            |wire, site_wire| {
+            |wire| self.wiring.sources(wire, self.variant),
+            |wire| {
                 let at_driver = Some(wire) == driver;
-                (at_driver || site_wire.entry).then_some(!at_driver)
+                (at_driver || self.wiring.is_input_pin(wire)).then_some(!at_driver)
             },
         )
     }
 
-    fn exit_routes(&self, driver: Wire) -> Vec<Route> {
-        self.routes_from(
+    fn exit_routes(&self, driver: SiteWire) -> Vec<Route> {
+        Self::routes_from(
             driver,
-            |site_wire| &site_wire.downhill,
-            |_, site_wire| site_wire.exit.then_some(false),
+            |wire| self.wiring.targets(wire, self.variant),
+            |wire| self.wiring.is_output_pin(wire).then_some(false),
         )
     }
 
-    /// Every simple path from `start` over the pips `next` lists to the first wire where `end`
+    /// Every simple path from `start` over the wires `next` lists to the first wire where `end`
     /// gives the route's `via_entry`.
     fn routes_from(
-        &self,
-        start: Wire,
-        next: impl Fn(&SiteWire) -> &[SitePip],
-        end: impl Fn(Wire, &SiteWire) -> Option<bool>,
+        start: SiteWire,
+        next: impl Fn(SiteWire) -> Vec<SiteWire>,
+        end: impl Fn(SiteWire) -> Option<bool>,
     ) -> Vec<Route> {
         let mut routes = Vec::new();
-        self.search(&mut vec![start], &next, &end, &mut routes);
+        search(&mut vec![start], &next, &end, &mut routes);
         routes
     }
+}
 
-    fn search(
-        &self,
-        path: &mut Vec<Wire>,
-        next: &impl Fn(&SiteWire) -> &[SitePip],
-        end: &impl Fn(Wire, &SiteWire) -> Option<bool>,
-        routes: &mut Vec<Route>,
-    ) {
-        let wire = *path.last().expect("a route search path holds its start");
-        let site_wire = &self.wires[&wire];
-        if let Some(via_entry) = end(wire, site_wire) {
-            routes.push(Route {
-                wires: path.clone(),
-                via_entry,
-            });
-            return;
-        }
-        for pip in next(site_wire).iter().filter(|pip| self.usable(pip)) {
-            if !path.contains(&pip.wire) {
-                path.push(pip.wire);
-                self.search(path, next, end, routes);
-                path.pop();
-            }
+fn search(
+    path: &mut Vec<SiteWire>,
+    next: &impl Fn(SiteWire) -> Vec<SiteWire>,
+    end: &impl Fn(SiteWire) -> Option<bool>,
+    routes: &mut Vec<Route>,
+) {
+    let wire = *path.last().expect("a route search path holds its start");
+    if let Some(via_entry) = end(wire) {
+        routes.push(Route {
+            wires: path.clone(),
+            via_entry,
+        });
+        return;
+    }
+    for wire in next(wire) {
+        if !path.contains(&wire) {
+            path.push(wire);
+            search(path, next, end, routes);
+            path.pop();
         }
     }
 }
@@ -408,8 +142,8 @@ impl SiteProblem<'_> {
 /// One net's pins on site wires of one site. `users` counts all its valid users, in or out of the site.
 #[derive(Default)]
 struct SiteNet {
-    driver: Option<Wire>,
-    sinks: Vec<Wire>,
+    driver: Option<SiteWire>,
+    sinks: Vec<SiteWire>,
     users: usize,
 }
 
@@ -424,7 +158,7 @@ impl SiteNet {
 #[derive(PartialEq, Eq, Hash)]
 struct SiteShape {
     variant: u8,
-    nets: Vec<(Option<Wire>, Vec<Wire>, bool)>,
+    nets: Vec<(Option<SiteWire>, Vec<SiteWire>, bool)>,
 }
 
 impl SiteShape {
@@ -444,7 +178,7 @@ impl SiteShape {
 
 struct Search<'a> {
     demands: &'a [Demand],
-    occupancy: FxHashMap<Wire, (usize, u32)>,
+    occupancy: FxHashMap<SiteWire, (usize, u32)>,
     entry_routes: FxHashMap<usize, u32>,
 }
 
@@ -524,7 +258,13 @@ impl SiteRouter {
             "site pip classes are decoded only for the Himbächel xilinx uarch, not {uarch}"
         );
         let tile_types = (0..ctx.chipdb().num_tile_types() as i32)
-            .map(|tt_idx| TileSites::new(ctx, tt_idx))
+            .map(|tile_type| {
+                Some(TileSites {
+                    model: SiteModel::new(ctx, tile_type)?,
+                    routes: Mutex::default(),
+                    verdicts: Mutex::default(),
+                })
+            })
             .collect();
         Self {
             tile_types,
@@ -532,17 +272,27 @@ impl SiteRouter {
         }
     }
 
+    /// The sites of the tile type of `tile`; `None` when it has none.
+    pub fn model(&self, ctx: &Context, tile: i32) -> Option<&SiteModel> {
+        self.sites_of(ctx, tile).map(|sites| &sites.model)
+    }
+
+    fn sites_of(&self, ctx: &Context, tile: i32) -> Option<&TileSites> {
+        self.tile_types[ctx.chipdb().tile_type_index(tile) as usize].as_ref()
+    }
+
     /// `isBelLocationValid` for a BEL of a Himbächel xilinx site.
     pub fn is_valid(&self, ctx: &Context, bel: BelId) -> bool {
         let tile = bel.tile();
-        let Some(sites) = &self.tile_types[ctx.chipdb().tile_type_index(tile) as usize] else {
+        let Some(sites) = self.sites_of(ctx, tile) else {
             return true;
         };
-        let Some(site_bel) = &sites.bels[bel.index() as usize] else {
+        let Some(site_bel) = sites.model.logic_bel(bel.index()) else {
             return true;
         };
-        let bound: Vec<(&SiteBel, CellId)> = sites.bound_bels(ctx, tile, site_bel.site).collect();
-        let Some(variant) = site_variant(bound.iter().map(|(bel, _)| bel.variant)) else {
+        let bound: Vec<(&LogicBel, CellId)> =
+            sites.bound_bels(ctx, tile, site_bel.key.site).collect();
+        let Some(variant) = site_variant(bound.iter().map(|(bel, _)| bel.key.variant)) else {
             return false;
         };
         let mut nets: FxHashMap<NetId, SiteNet> = FxHashMap::default();
@@ -581,7 +331,7 @@ impl SiteRouter {
             .entry(SiteShape::new(variant, &nets))
             .or_insert_with(|| {
                 let problem = SiteProblem {
-                    wires: &sites.wires,
+                    wiring: &sites.model.wiring,
                     variant,
                 };
                 route_site(
@@ -597,15 +347,15 @@ impl SiteRouter {
     #[inline]
     pub fn check_pip_avail(&self, ctx: &Context, pip: PipId) -> bool {
         let tile = pip.tile();
-        let Some(sites) = &self.tile_types[ctx.chipdb().tile_type_index(tile) as usize] else {
+        let Some(sites) = self.sites_of(ctx, tile) else {
             return true;
         };
-        match sites.pip_rules.get(pip.index() as usize) {
-            None | Some(PipRule::Always) => true,
-            Some(PipRule::Never) => false,
-            Some(PipRule::InVariant(key)) => {
+        match sites.model.pip_rule(pip.index()) {
+            PipRule::Always => true,
+            PipRule::Never => false,
+            PipRule::InVariant(key) => {
                 let bound = sites.bound_bels(ctx, tile, key.site);
-                site_variant(bound.map(|(bel, _)| bel.variant)) == Some(key.variant)
+                site_variant(bound.map(|(bel, _)| bel.key.variant)) == Some(key.variant)
             }
         }
     }
@@ -682,23 +432,26 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::common::IdString;
+    use crate::context::site_model::{SitePip, XilinxPipClass};
 
-    const FABRIC: Wire = 0;
-    const AX: Wire = 1;
-    const O6: Wire = 2;
-    const O5: Wire = 3;
-    const FF_D: Wire = 4;
-    const FF5_D: Wire = 5;
-    const A: Wire = 6;
-    const AMUX: Wire = 7;
-    const FF5_Q: Wire = 8;
+    const FABRIC: SiteWire = SiteWire(0);
+    const AX: SiteWire = SiteWire(1);
+    const O6: SiteWire = SiteWire(2);
+    const O5: SiteWire = SiteWire(3);
+    const FF_D: SiteWire = SiteWire(4);
+    const FF5_D: SiteWire = SiteWire(5);
+    const A: SiteWire = SiteWire(6);
+    const AMUX: SiteWire = SiteWire(7);
+    const FF5_Q: SiteWire = SiteWire(8);
 
-    fn letter_a_pips() -> Vec<ClassifiedPip> {
-        let pip = |class, src, dst| ClassifiedPip {
+    fn letter_a_pips() -> Vec<SitePip> {
+        let pip = |class, src, dst| SitePip {
             class,
             src,
             dst,
             variant: 0,
+            bel: IdString::EMPTY,
         };
         let internal = |src, dst| pip(XilinxPipClass::SiteInternal, src, dst);
         vec![
@@ -717,11 +470,11 @@ mod tests {
         ]
     }
 
-    fn letter_a() -> FxHashMap<Wire, SiteWire> {
-        site_wires(letter_a_pips())
+    fn letter_a() -> SiteWiring {
+        SiteWiring::new(letter_a_pips())
     }
 
-    fn net(driver: Option<Wire>, sinks: &[Wire], users: usize) -> SiteNet {
+    fn net(driver: Option<SiteWire>, sinks: &[SiteWire], users: usize) -> SiteNet {
         SiteNet {
             driver,
             sinks: sinks.to_vec(),
@@ -738,11 +491,11 @@ mod tests {
     #[case::o5_feeds_5ff_and_leaves_while_5ff_q_leaves(vec![net(Some(O5), &[FF5_D], 2), net(Some(FF5_Q), &[], 1)], false)]
     #[case::o5_feeds_only_5ff(vec![net(Some(O5), &[FF5_D], 1), net(Some(FF5_Q), &[], 1)], true)]
     fn letter_routability(#[case] nets: Vec<SiteNet>, #[case] routable: bool) {
-        let wires = letter_a();
+        let wiring = letter_a();
         assert_eq!(
             route_site(
                 &SiteProblem {
-                    wires: &wires,
+                    wiring: &wiring,
                     variant: 0
                 },
                 &nets,
@@ -756,20 +509,21 @@ mod tests {
     #[case::variant_zero_first(&[0, 1, 0, 1])]
     #[case::variant_one_first(&[1, 0, 1, 0])]
     fn shared_route_cache_keeps_variant_verdicts(#[case] variants: &[u8]) {
-        let o5_to_a_in_variant_one = ClassifiedPip {
+        let o5_to_a_in_variant_one = SitePip {
             class: XilinxPipClass::SiteInternal,
             src: O5,
             dst: A,
             variant: 1,
+            bel: IdString::EMPTY,
         };
-        let wires = site_wires(letter_a_pips().into_iter().chain([o5_to_a_in_variant_one]));
+        let wiring = SiteWiring::new(letter_a_pips().into_iter().chain([o5_to_a_in_variant_one]));
         let nets = [net(Some(O5), &[], 1), net(Some(FF5_Q), &[], 1)];
         let mut cache = RouteCache::default();
         for &variant in variants {
             assert_eq!(
                 route_site(
                     &SiteProblem {
-                        wires: &wires,
+                        wiring: &wiring,
                         variant
                     },
                     &nets,
@@ -799,11 +553,11 @@ mod tests {
                 )
             })
             .collect();
-        let wires = letter_a();
+        let wiring = letter_a();
         let verdict = |nets: &[SiteNet]| {
             route_site(
                 &SiteProblem {
-                    wires: &wires,
+                    wiring: &wiring,
                     variant: 0,
                 },
                 nets,
