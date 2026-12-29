@@ -229,6 +229,31 @@ fn a_lut_passes_a_net_through_only_while_its_slot_is_free(
     assert_eq!(ctx.check_pip_avail(pip), available);
 }
 
+#[rstest]
+#[case::output_mux("BOUTMUX", 8)]
+#[case::carry_data_mux("ACY0", 2)]
+#[case::carry_init_mux("PRECYINIT", 4)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_slice_mux_is_one_routing_bel_in_each_of_the_two_slices(
+    #[case] name: &str,
+    #[case] inputs: usize,
+) {
+    let ctx = common::xc7a50t();
+    let bels = ctx.chipdb().bels();
+    let slice = bels
+        .into_iter()
+        .find(|&bel| ctx.chipdb().bel_type(bel) == "CARRY4")
+        .expect("the device has slices");
+    let router = SiteRouter::new(&ctx);
+    let model = router.model(&ctx, slice.tile()).expect("a slice has sites");
+    let named = model.routing_bels().iter();
+    let found: Vec<usize> = named
+        .filter(|bel| ctx.name_of(bel.name) == name)
+        .map(|bel| bel.inputs.len())
+        .collect();
+    assert_eq!(found, [inputs; 2]);
+}
+
 /// The example chipdb under the uarch name `xilinx`, with the PIP class `flags` on `pip`.
 fn example_as_xilinx(pip: PipId, flags: u32) -> Context {
     let mut bytes = std::fs::read(common::example_chipdb_path()).expect("example chipdb");
