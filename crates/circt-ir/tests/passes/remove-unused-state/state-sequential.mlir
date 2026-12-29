@@ -87,3 +87,19 @@ hw.module @unread_bits_of_a_register_and_a_latch(in %clk : !seq.clock, in %en : 
   %1 = comb.extract %0 from 1 : (i4) -> i2
   hw.output %1 : i2
 }
+
+// CHECK-LABEL: hw.module @bits_that_a_constant_part_of_a_word_decides(
+// CHECK: seq.firreg {{.*}} : i1
+// CHECK: seq.firreg {{.*}} : i3
+// CHECK-NOT: seq.firreg
+hw.module @bits_that_a_constant_part_of_a_word_decides(in %clk : !seq.clock, in %d : i4, in %m : i3, in %n : i1, out x : i4, out y : i4) {
+  %c0_i3 = hw.constant 0 : i3
+  %true = hw.constant true
+  %cleared = seq.firreg %d clock %clk : i4
+  %0 = comb.concat %c0_i3, %n : i3, i1
+  %1 = comb.and %cleared, %0 : i4
+  %set = seq.firreg %d clock %clk : i4
+  %2 = comb.concat %m, %true : i3, i1
+  %3 = comb.or %set, %2 : i4
+  hw.output %1, %3 : i4, i4
+}

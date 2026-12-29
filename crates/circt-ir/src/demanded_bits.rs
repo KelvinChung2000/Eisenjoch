@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use num_bigint::BigUint;
 
-use crate::known_bits::constant;
+use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::view::{HwModule, Latch, OpKind, Type};
 
@@ -103,16 +103,36 @@ fn every_bit<'m>(operation: Operation<'m>, value: Value<'m>) -> BigUint {
     }
 }
 
+/// The bits of `value` that a constant, or a constant part of a word, holds at `level`.
+fn constant_bits(api: &'static Api, value: Value<'_>, level: bool) -> BigUint {
+    let Some(operation) = value.defining_operation(api) else {
+        return BigUint::ZERO;
+    };
+    match OpKind::read(operation) {
+        Some(OpKind::Constant(constant)) if level => constant.value(),
+        Some(OpKind::Constant(constant)) => ones(constant.width) ^ constant.value(),
+        Some(OpKind::Concat) => operation
+            .operands()
+            .iter()
+            .fold(BigUint::ZERO, |high, part| {
+                (high << part.width(api)) | constant_bits(api, *part, level)
+            }),
+        _ => BigUint::ZERO,
+    }
+}
+
 fn operand_masks<'m>(operation: Operation<'m>, mask: &BigUint) -> Vec<(Value<'m>, BigUint)> {
     let api = operation.api;
     let operands = operation.operands();
     let up_to_highest = || ones(mask.bits() as u32);
-    let bitwise = |keeps: &dyn Fn(BigUint) -> BigUint| {
+    let bitwise = |decided_by: bool| {
         let of_operand = |operand: &Value<'m>| {
             let others = operands.iter().filter(|other| *other != operand);
-            let constants = others.filter_map(|other| constant(api, *other));
-            let mask = constants.fold(mask.clone(), |mask, constant| mask & keeps(constant));
-            (*operand, mask)
+            let undecided = others.fold(mask.clone(), |mask, other| {
+                let decided = constant_bits(api, *other, decided_by);
+                &mask ^ (&mask & decided)
+            });
+            (*operand, undecided)
         };
         operands.iter().map(of_operand).collect()
     };
@@ -125,8 +145,8 @@ fn operand_masks<'m>(operation: Operation<'m>, mask: &BigUint) -> Vec<(Value<'m>
         return vec![(latch.enable, ones(1)), (latch.data, mask.clone())];
     }
     match OpKind::read(operation) {
-        Some(OpKind::And) => bitwise(&|constant| constant),
-        Some(OpKind::Or) => bitwise(&|constant| ones(width) ^ constant),
+        Some(OpKind::And) => bitwise(false),
+        Some(OpKind::Or) => bitwise(true),
         Some(OpKind::Xor | OpKind::AndInverter(_) | OpKind::Wire { .. }) => {
             each(&mut |_| mask.clone())
         }
