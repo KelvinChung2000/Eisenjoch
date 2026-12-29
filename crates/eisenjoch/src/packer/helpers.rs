@@ -1,6 +1,7 @@
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::{CellId, Cluster, NetId, PortType};
+use crate::packer::rules::PackingRule;
 
 /// A no-op when the port is unconnected or missing.
 pub fn disconnect_port(ctx: &mut Context, cell: CellId, port: IdString) {
@@ -81,4 +82,56 @@ pub(super) fn join_cluster(ctx: &mut Context, root: CellId, child: CellId, offse
         .expect("start_cluster registers every root");
     cluster.add_member(child);
     cluster.add_constrained_child(child);
+}
+
+/// Where `cell`, a member of the cluster of `root`, sits.
+fn member_offset(ctx: &Context, cell: CellId, root: CellId) -> ClusterOffset {
+    let info = ctx.design.cell(cell);
+    let (x, y, z) = match (cell == root, info.constr_abs_z) {
+        (true, false) => (0, 0, 0),
+        (true, true) => (0, 0, info.constr_z),
+        (false, _) => (info.constr_x, info.constr_y, info.constr_z),
+    };
+    ClusterOffset {
+        x,
+        y,
+        z,
+        abs_z: info.constr_abs_z,
+    }
+}
+
+/// Where the root of a cluster and each of its constrained children sit.
+pub(super) fn member_offsets(
+    ctx: &Context,
+    root: CellId,
+) -> impl Iterator<Item = ClusterOffset> + '_ {
+    let children = ctx.design.clusters[&root].constr_children.iter().copied();
+    std::iter::once(root)
+        .chain(children)
+        .map(move |cell| member_offset(ctx, cell, root))
+}
+
+/// Where `rule` puts the cell that joins `base`, a member of the cluster of `root`. A relative
+/// rule counts from `base`, which need not be the root.
+pub(super) fn rule_offset(
+    ctx: &Context,
+    base: CellId,
+    root: CellId,
+    rule: &PackingRule,
+) -> ClusterOffset {
+    if rule.is_absolute {
+        return ClusterOffset {
+            x: rule.rel_x,
+            y: rule.rel_y,
+            z: rule.rel_z,
+            abs_z: true,
+        };
+    }
+    let base = member_offset(ctx, base, root);
+    ClusterOffset {
+        x: base.x + rule.rel_x,
+        y: base.y + rule.rel_y,
+        z: base.z + rule.rel_z,
+        abs_z: base.abs_z,
+    }
 }
