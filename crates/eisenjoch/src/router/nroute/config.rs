@@ -104,7 +104,7 @@ impl Default for TimingDrivenCfg {
         Self {
             criticality_exponent: 1.0,
             max_criticality: 0.99,
-            norm: CritNorm::default(),
+            norm: CritNorm::WnsRelaxed,
             classless_pips: NOTIONAL_CLASSLESS_PIPS,
             setup_repair_passes: 10,
             hold_fix: true,
