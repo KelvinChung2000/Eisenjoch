@@ -1,5 +1,6 @@
 mod cover;
 mod cut;
+mod induction;
 mod optimisation;
 mod rebuild;
 mod recipe;
@@ -18,6 +19,7 @@ use rustc_hash::FxHashMap;
 use crate::target::Picoseconds;
 
 pub(crate) use cover::{Cover, Driver, Signal};
+pub(crate) use induction::{Held, Invariants};
 
 /// The index of a node in its network. Each node comes after the nodes that it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
