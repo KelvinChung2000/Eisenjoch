@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::iter;
 use std::marker::PhantomData;
 use std::os::unix::ffi::OsStrExt;
@@ -114,6 +115,14 @@ pub(crate) struct Operation<'m> {
 impl PartialEq for Operation<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.raw == other.raw
+    }
+}
+
+impl Eq for Operation<'_> {}
+
+impl Hash for Operation<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
     }
 }
 

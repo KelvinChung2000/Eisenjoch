@@ -62,3 +62,44 @@ hw.module @generic_cell_behind_unread_bits(in %clk : !seq.clock, in %d : i4, out
   %2 = comb.extract %1 from 0 : (i8) -> i4
   hw.output %2 : i4
 }
+
+hw.module.extern @eisenjoch_latch4(in %en : i1, in %d : i4, out q : i4)
+
+// CHECK-LABEL: hw.module @latch_that_feeds_only_itself(
+// CHECK-NOT: hw.instance "dead"
+// CHECK: hw.instance "live"
+// CHECK-NOT: hw.instance "dead"
+hw.module @latch_that_feeds_only_itself(in %clk : !seq.clock, in %en : i1, in %d : i4, out q : i4) {
+  %dead.q = hw.instance "dead" @eisenjoch_latch4(en: %en: i1, d: %held: i4) -> (q: i4)
+  %held = seq.firreg %dead.q clock %clk : i4
+  %live.q = hw.instance "live" @eisenjoch_latch4(en: %en: i1, d: %d: i4) -> (q: i4)
+  hw.output %live.q : i4
+}
+
+// CHECK-LABEL: hw.module @unread_bits_of_a_register_and_a_latch(
+// CHECK: %[[D:.*]] = comb.extract %d from 1 : (i4) -> i2
+// CHECK: %[[Q:.*]] = hw.instance "held" @eisenjoch_latch2(en: %en: i1, d: %[[D]]: i2)
+// CHECK: seq.firreg %[[Q]] clock %clk : i2
+// CHECK-NOT: seq.firreg
+hw.module @unread_bits_of_a_register_and_a_latch(in %clk : !seq.clock, in %en : i1, in %d : i4, out q : i2) {
+  %held.q = hw.instance "held" @eisenjoch_latch4(en: %en: i1, d: %d: i4) -> (q: i4)
+  %0 = seq.firreg %held.q clock %clk : i4
+  %1 = comb.extract %0 from 1 : (i4) -> i2
+  hw.output %1 : i2
+}
+
+// CHECK-LABEL: hw.module @bits_that_a_constant_part_of_a_word_decides(
+// CHECK: seq.firreg {{.*}} : i1
+// CHECK: seq.firreg {{.*}} : i3
+// CHECK-NOT: seq.firreg
+hw.module @bits_that_a_constant_part_of_a_word_decides(in %clk : !seq.clock, in %d : i4, in %m : i3, in %n : i1, out x : i4, out y : i4) {
+  %c0_i3 = hw.constant 0 : i3
+  %true = hw.constant true
+  %cleared = seq.firreg %d clock %clk : i4
+  %0 = comb.concat %c0_i3, %n : i3, i1
+  %1 = comb.and %cleared, %0 : i4
+  %set = seq.firreg %d clock %clk : i4
+  %2 = comb.concat %m, %true : i3, i1
+  %3 = comb.or %set, %2 : i4
+  hw.output %1, %3 : i4, i4
+}

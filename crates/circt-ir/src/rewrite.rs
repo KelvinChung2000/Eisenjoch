@@ -35,7 +35,6 @@ pub(crate) enum Root {
     Mul,
     Sub,
     Mux,
-    Register,
     ArrayGet,
 }
 
@@ -46,7 +45,6 @@ impl Root {
             Self::Mul => "comb.mul",
             Self::Sub => "comb.sub",
             Self::Mux => "comb.mux",
-            Self::Register => "seq.firreg",
             Self::ArrayGet => "hw.array_get",
         }
     }
@@ -461,27 +459,24 @@ impl<'m> Rewriter<'m> {
         )
     }
 
-    /// A register with the name, the clock and the reset signal of `origin`.
-    pub(crate) fn register_like(
+    /// A latch with the name and the enable of `origin`.
+    pub(crate) fn latch_like(
         &self,
+        declarations: &mut Declarations<'m>,
         origin: Operation<'m>,
-        next: Value<'m>,
-        reset_value: Option<Value<'m>>,
-        preset: Option<&BigUint>,
-    ) -> Operation<'m> {
+        data: Value<'m>,
+    ) -> Value<'m> {
         let mut operands = origin.operands();
-        operands[0] = next;
-        if let Some(value) = reset_value {
-            operands[3] = value;
-        }
-        let ty = next.raw_type(self.api);
-        let preset = preset.map(|value| self.wide_integer(next.width(self.api), value));
-        let attributes: Vec<_> = ["name", "isAsync"]
+        operands[1] = data;
+        let symbol = declarations.declare_latch(data.width(self.api));
+        let attributes: Vec<_> = ["instanceName", "argNames", "resultNames", "parameters"]
             .into_iter()
-            .filter_map(|name| Some((name, origin.attribute(name)?)))
-            .chain(preset.map(|preset| ("preset", preset)))
+            .map(|name| (name, origin.required(name)))
+            .chain([("moduleName", self.symbol(&symbol))])
             .collect();
-        self.create("seq.firreg", &operands, &[ty], &attributes)
+        let ty = data.raw_type(self.api);
+        let latch = self.create("hw.instance", &operands, &[ty], &attributes);
+        latch.results()[0]
     }
 
     /// A `seq.firreg` with the pins of `register`. The reset outranks the enable.

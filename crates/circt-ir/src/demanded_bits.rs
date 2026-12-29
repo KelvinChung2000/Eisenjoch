@@ -2,9 +2,9 @@ use std::collections::HashMap;
 
 use num_bigint::BigUint;
 
-use crate::known_bits::constant;
+use crate::ffi::Api;
 use crate::operation::{Operation, Value};
-use crate::view::{HwModule, OpKind, Type};
+use crate::view::{HwModule, Latch, OpKind, Type};
 
 /// The bits of each integer that an output, a cell or a memory of the module depends on.
 pub(crate) struct DemandedBits<'m> {
@@ -61,6 +61,10 @@ impl<'m> DemandedBits<'m> {
         }
     }
 
+    pub(crate) fn mask(&self, value: Value<'m>) -> BigUint {
+        self.masks.get(&value).cloned().unwrap_or_default()
+    }
+
     /// The width of `value` without the leading bits that nothing depends on.
     pub(crate) fn width(&self, value: Value<'m>) -> u32 {
         self.masks.get(&value).map_or(0, |mask| mask.bits() as u32)
@@ -72,8 +76,8 @@ impl<'m> DemandedBits<'m> {
 fn is_transparent(operation: Operation<'_>) -> bool {
     let is_integer =
         |value: &Value<'_>| matches!(Type::of(operation.api, *value), Some(Type::Integer { .. }));
-    operation.results().iter().all(is_integer)
-        && !matches!(
+    let is_logic_or_state = || {
+        !matches!(
             OpKind::read(operation),
             None | Some(
                 OpKind::Instance { .. }
@@ -83,6 +87,9 @@ fn is_transparent(operation: Operation<'_>) -> bool {
                     | OpKind::Output
             )
         )
+    };
+    let has_integers = operation.results().iter().all(is_integer);
+    has_integers && (Latch::read(operation).is_some() || is_logic_or_state())
 }
 
 fn ones(width: u32) -> BigUint {
@@ -96,16 +103,36 @@ fn every_bit<'m>(operation: Operation<'m>, value: Value<'m>) -> BigUint {
     }
 }
 
+/// The bits of `value` that a constant, or a constant part of a word, holds at `level`.
+fn constant_bits(api: &'static Api, value: Value<'_>, level: bool) -> BigUint {
+    let Some(operation) = value.defining_operation(api) else {
+        return BigUint::ZERO;
+    };
+    match OpKind::read(operation) {
+        Some(OpKind::Constant(constant)) if level => constant.value(),
+        Some(OpKind::Constant(constant)) => ones(constant.width) ^ constant.value(),
+        Some(OpKind::Concat) => operation
+            .operands()
+            .iter()
+            .fold(BigUint::ZERO, |high, part| {
+                (high << part.width(api)) | constant_bits(api, *part, level)
+            }),
+        _ => BigUint::ZERO,
+    }
+}
+
 fn operand_masks<'m>(operation: Operation<'m>, mask: &BigUint) -> Vec<(Value<'m>, BigUint)> {
     let api = operation.api;
     let operands = operation.operands();
     let up_to_highest = || ones(mask.bits() as u32);
-    let bitwise = |keeps: &dyn Fn(BigUint) -> BigUint| {
+    let bitwise = |decided_by: bool| {
         let of_operand = |operand: &Value<'m>| {
             let others = operands.iter().filter(|other| *other != operand);
-            let constants = others.filter_map(|other| constant(api, *other));
-            let mask = constants.fold(mask.clone(), |mask, constant| mask & keeps(constant));
-            (*operand, mask)
+            let undecided = others.fold(mask.clone(), |mask, other| {
+                let decided = constant_bits(api, *other, decided_by);
+                &mask ^ (&mask & decided)
+            });
+            (*operand, undecided)
         };
         operands.iter().map(of_operand).collect()
     };
@@ -114,9 +141,12 @@ fn operand_masks<'m>(operation: Operation<'m>, mask: &BigUint) -> Vec<(Value<'m>
         operands.map(|operand| (*operand, mask(*operand))).collect()
     };
     let width = operation.results()[0].width(api);
+    if let Some(latch) = Latch::read(operation) {
+        return vec![(latch.enable, ones(1)), (latch.data, mask.clone())];
+    }
     match OpKind::read(operation) {
-        Some(OpKind::And) => bitwise(&|constant| constant),
-        Some(OpKind::Or) => bitwise(&|constant| ones(width) ^ constant),
+        Some(OpKind::And) => bitwise(false),
+        Some(OpKind::Or) => bitwise(true),
         Some(OpKind::Xor | OpKind::AndInverter(_) | OpKind::Wire { .. }) => {
             each(&mut |_| mask.clone())
         }

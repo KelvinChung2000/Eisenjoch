@@ -283,6 +283,27 @@ pub struct Register<'m> {
     pub preset: Option<Constant>,
 }
 
+/// A latch, which takes `data` while `enable` is high. Each width has its own module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Latch<'m> {
+    pub(crate) enable: Value<'m>,
+    pub(crate) data: Value<'m>,
+}
+
+impl<'m> Latch<'m> {
+    pub(crate) fn read(operation: Operation<'m>) -> Option<Self> {
+        match OpKind::read(operation)? {
+            OpKind::Instance { module, .. } if module.starts_with(HwModule::LATCH) => {
+                let &[enable, data] = operation.operands().as_slice() else {
+                    unreachable!("a latch has an enable and data")
+                };
+                Some(Self { enable, data })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A memory array. Its ports are the ops that take its result as `memory`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Memory<'m> {
