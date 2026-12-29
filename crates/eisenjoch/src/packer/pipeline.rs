@@ -53,7 +53,8 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             passes::pack_bufg(ctx);
         }
     }
-    cluster_by_rules(ctx);
+    let rules = get_packing_rules(ctx);
+    cluster_by_rules(ctx, &rules);
     Ok(())
 }
 
@@ -95,11 +96,11 @@ fn install_site_rules(ctx: &mut Context) {
     }));
 }
 
-fn cluster_by_rules(ctx: &mut Context) {
+fn cluster_by_rules(ctx: &mut Context, rules: &[PackingRule]) {
     let tagger = CellTagger::new(ctx);
     let mut constrained = 0;
     let mut refused = 0;
-    for rule in &get_packing_rules(ctx) {
+    for rule in rules {
         for (driver, user) in rule_matches(ctx, rule) {
             if !tagger.may_pack(ctx, driver, user) {
                 refused += 1;
@@ -217,4 +218,119 @@ fn modulo_sharing(
     };
     log::debug!("Sharing BELs across {contexts} contexts at minII {min_ii}");
     Ok(Some(ModuloSharing::new(ctx, contexts, min_ii)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+    use crate::common::IdString;
+    use crate::context::example_context;
+    use crate::netlist::PortType;
+    use crate::packer::helpers::connect_port;
+    use crate::packer::rules::CellTypePort;
+
+    const LUT_TO_FLOP: [(&str, &str); 2] = [("LUT6", "F"), ("DFF", "D")];
+    const FLOP_TO_LUT: [(&str, &str); 2] = [("DFF", "Q"), ("LUT6", "I[0]")];
+
+    fn relative_rule(ctx: &Context, pins: [(&str, &str); 2], rel_z: i32) -> PackingRule {
+        let [driver, user] =
+            pins.map(|(cell_type, port)| CellTypePort::new(ctx.id(cell_type), ctx.id(port)));
+        PackingRule {
+            driver,
+            user,
+            rel_x: 0,
+            rel_y: 0,
+            rel_z,
+            base_z: 0,
+            is_base_rule: true,
+            is_absolute: false,
+        }
+    }
+
+    fn connect(ctx: &mut Context, net: &str, pins: &[(CellId, &str, PortType)]) {
+        let name = ctx.id(net);
+        let net = ctx
+            .design
+            .net_by_name(name)
+            .unwrap_or_else(|| ctx.design.add_net(name));
+        for &(cell, port, direction) in pins {
+            let port: IdString = ctx.id(port);
+            ctx.design.cell_edit(cell).add_port(port, direction);
+            connect_port(ctx, cell, port, net);
+        }
+    }
+
+    fn add_cell(ctx: &mut Context, name: &str, cell_type: &str) -> CellId {
+        let (name, cell_type) = (ctx.id(name), ctx.id(cell_type));
+        ctx.design.add_cell(name, cell_type)
+    }
+
+    fn offset_from(ctx: &Context, root: CellId, cell: CellId) -> Option<i32> {
+        (ctx.design.cell(cell).cluster == Some(root)).then(|| ctx.cluster_offset(cell).z)
+    }
+
+    #[rstest]
+    #[case::next_slot(1, Some(2))]
+    #[case::later_slot(3, Some(4))]
+    #[case::slot_of_the_root(-1, None)]
+    fn a_rule_places_its_user_relative_to_a_driver_inside_the_cluster(
+        #[case] flop_to_lut_z: i32,
+        #[case] expected: Option<i32>,
+    ) {
+        let mut ctx = example_context();
+        let first = add_cell(&mut ctx, "first", "LUT6");
+        let flop = add_cell(&mut ctx, "flop", "DFF");
+        let last = add_cell(&mut ctx, "last", "LUT6");
+        connect(
+            &mut ctx,
+            "d",
+            &[(first, "F", PortType::Out), (flop, "D", PortType::In)],
+        );
+        connect(
+            &mut ctx,
+            "q",
+            &[(flop, "Q", PortType::Out), (last, "I[0]", PortType::In)],
+        );
+        let rules = [
+            relative_rule(&ctx, LUT_TO_FLOP, 1),
+            relative_rule(&ctx, FLOP_TO_LUT, flop_to_lut_z),
+        ];
+        cluster_by_rules(&mut ctx, &rules);
+        assert_eq!(offset_from(&ctx, first, flop), Some(1));
+        assert_eq!(offset_from(&ctx, first, last), expected);
+    }
+
+    #[rstest]
+    #[case::same_clock("clk_a", Some(2))]
+    #[case::another_clock("clk_b", None)]
+    fn a_cell_joins_only_a_cluster_whose_members_agree_on_the_tile_clock(
+        #[case] last_clock: &str,
+        #[case] expected: Option<i32>,
+    ) {
+        let mut ctx = example_context();
+        let first = add_cell(&mut ctx, "first", "DFF");
+        let lut = add_cell(&mut ctx, "lut", "LUT6");
+        let last = add_cell(&mut ctx, "last", "DFF");
+        connect(
+            &mut ctx,
+            "q",
+            &[(first, "Q", PortType::Out), (lut, "I[0]", PortType::In)],
+        );
+        connect(
+            &mut ctx,
+            "d",
+            &[(lut, "F", PortType::Out), (last, "D", PortType::In)],
+        );
+        connect(&mut ctx, "clk_a", &[(first, "CLK", PortType::In)]);
+        connect(&mut ctx, last_clock, &[(last, "CLK", PortType::In)]);
+        let rules = [
+            relative_rule(&ctx, FLOP_TO_LUT, 1),
+            relative_rule(&ctx, LUT_TO_FLOP, 1),
+        ];
+        cluster_by_rules(&mut ctx, &rules);
+        assert_eq!(offset_from(&ctx, first, lut), Some(1));
+        assert_eq!(offset_from(&ctx, first, last), expected);
+    }
 }
