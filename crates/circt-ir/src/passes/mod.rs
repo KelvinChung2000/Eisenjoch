@@ -1,5 +1,6 @@
 mod allocate_dsps;
 mod arith_combine;
+mod body;
 mod constant_registers;
 pub(crate) mod cover_luts;
 mod insert_clock_buffers;
