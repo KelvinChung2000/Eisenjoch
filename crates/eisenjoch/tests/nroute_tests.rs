@@ -482,6 +482,26 @@ fn timing_takes_a_detouring_critical_connection_to_its_fastest_route(#[case] per
     );
 }
 
+#[test]
+fn a_clock_further_out_of_reach_gives_the_same_routes() {
+    let delays = |period_ps: DelayT| {
+        let mut ctx = clocked_baseline(Some(period_ps));
+        let cfg = timing_cfg(TimingDrivenCfg {
+            setup_repair_passes: 0,
+            hold_fix: false,
+            ..TimingDrivenCfg::default()
+        });
+        route_baseline(&mut ctx, &cfg);
+        let routed = session(&ctx, InterconnectStage::Routed);
+        assert!(routed.setup_summary().wns_ns < 0.0, "{period_ps} ps is met");
+        timed_sinks(&ctx)
+            .into_iter()
+            .filter_map(|sink| Some((sink, routed.connection_delay(sink).ok()?.late_ps)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(delays(4000), delays(1000));
+}
+
 const SHORTEST_CRITICAL_PATH_NS: f64 = 6.8;
 
 fn signed_off_critical_path_ns(
