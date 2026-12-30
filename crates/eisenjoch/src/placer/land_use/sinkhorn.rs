@@ -126,11 +126,11 @@ impl Support {
     }
 }
 
-/// Log-domain dual potentials: `u` per row, `v <= 0` per `(zone, resource)` and optional slice prices.
+/// Log-domain dual potentials: `u` per row, `v <= 0` per `(zone, resource)` and optional site prices.
 pub(super) struct Duals {
     u: Vec<f64>,
     v: Vec<f64>,
-    pub slices: Option<SlicePrice>,
+    pub sites: Option<SitePrice>,
 }
 
 impl Duals {
@@ -138,29 +138,29 @@ impl Duals {
         Self {
             u: vec![0.0; rows],
             v: vec![0.0; zones * k],
-            slices: None,
+            sites: None,
         }
     }
 
     /// Scales the capacity duals, as they grow in proportion to `beta`.
     pub(super) fn scale(&mut self, factor: f64) {
-        let prices = self.slices.iter_mut().flat_map(|s| &mut s.price);
+        let prices = self.sites.iter_mut().flat_map(|s| &mut s.price);
         self.v.iter_mut().chain(prices).for_each(|v| *v *= factor);
     }
 }
 
-/// Slices as a weighted resource with a capped price: entry `e` takes `weight[e]` slices of its zone.
+/// Sites as a weighted resource with a capped price: entry `e` takes `weight[e]` sites of its zone.
 /// `price` holds one log-domain dual per zone in `[floor, 0]`; a zone at the floor may stay overloaded.
-pub(super) struct SlicePrice {
+pub(super) struct SitePrice {
     pub weight: Vec<f64>,
     pub cap: Vec<f64>,
     pub floor: f64,
     pub price: Vec<f64>,
 }
 
-impl SlicePrice {
+impl SitePrice {
     /// The price in `[floor, 0]` at which the load of a zone meets `cap`. `taken` holds each entry's
-    /// log mass at price `now` and its slices.
+    /// log mass at price `now` and its sites.
     fn balance(&self, taken: &[(f64, f64)], cap: f64, now: f64) -> f64 {
         const MAX_STEPS: usize = 50;
         const TOLERANCE: f64 = 1e-6;
@@ -205,11 +205,11 @@ impl SlicePrice {
 struct ColumnStep {
     overload: f64,
     v: [f64; MAX_RESOURCES],
-    slice_price: f64,
+    site_price: f64,
 }
 
-struct ColumnSlices<'a> {
-    prices: &'a SlicePrice,
+struct ColumnSites<'a> {
+    prices: &'a SitePrice,
     weights: &'a [f64],
     zone: usize,
 }
@@ -221,7 +221,7 @@ struct Column<'a> {
     demands: &'a [Demand],
     cap: &'a [f64],
     v: &'a [f64],
-    slices: Option<ColumnSlices<'a>>,
+    sites: Option<ColumnSites<'a>>,
 }
 
 impl Column<'_> {
@@ -239,8 +239,8 @@ impl Column<'_> {
             .filter(|&r| self.cap[r] > 0.0)
             .map(|r| self.load(mass, r) / self.cap[r] - 1.0)
             .fold(0.0, f64::max);
-        match &self.slices {
-            Some(ColumnSlices {
+        match &self.sites {
+            Some(ColumnSites {
                 prices,
                 weights,
                 zone,
@@ -252,7 +252,7 @@ impl Column<'_> {
         }
     }
 
-    /// Balances the resources one after the other, then the slices. `mass` is scratch space.
+    /// Balances the resources one after the other, then the sites. `mass` is scratch space.
     fn step(&self, mass: &mut Vec<f64>) -> ColumnStep {
         mass.clear();
         mass.extend(
@@ -281,16 +281,16 @@ impl Column<'_> {
         ColumnStep {
             overload,
             v,
-            slice_price: self
-                .slices
+            site_price: self
+                .sites
                 .as_ref()
-                .map_or(0.0, |slices| self.slice_price(slices, &v)),
+                .map_or(0.0, |sites| self.site_price(sites, &v)),
         }
     }
 
-    /// The slice price at the stepped duals `v`. A zone without slices has no price.
-    fn slice_price(&self, slices: &ColumnSlices, v: &[f64; MAX_RESOURCES]) -> f64 {
-        let cap = slices.prices.cap[slices.zone];
+    /// The site price at the stepped duals `v`. A zone without sites has no price.
+    fn site_price(&self, sites: &ColumnSites, v: &[f64; MAX_RESOURCES]) -> f64 {
+        let cap = sites.prices.cap[sites.zone];
         if cap <= 0.0 {
             return 0.0;
         }
@@ -299,16 +299,16 @@ impl Column<'_> {
             .iter()
             .zip(self.cells)
             .zip(self.demands)
-            .zip(slices.weights)
+            .zip(sites.weights)
             .filter(|&(_, &w)| w > 0.0)
             .map(|(((&m, &cells), &d), &w)| {
                 let moved: f64 = d.iter().map(|r| v[r] - self.v[r]).sum();
                 (m + cells.ln() + moved, w)
             })
             .collect();
-        slices
+        sites
             .prices
-            .balance(&taken, cap, slices.prices.price[slices.zone])
+            .balance(&taken, cap, sites.prices.price[sites.zone])
     }
 }
 
@@ -339,16 +339,16 @@ pub(super) fn sinkhorn(
     assert_eq!(p.len(), support.entries());
     assert_eq!(cap.len(), duals.v.len());
     let col_logits: Vec<f64> = support.col_entry.par_iter().map(|&e| logits[e]).collect();
-    let col_weight: Option<Vec<f64>> = duals.slices.as_ref().map(|s| {
+    let col_weight: Option<Vec<f64>> = duals.sites.as_ref().map(|s| {
         let weight = &s.weight;
         support.col_entry.par_iter().map(|&e| weight[e]).collect()
     });
     let mut last_overload = f64::INFINITY;
     for sweep in 1..=cfg.max_sweeps {
         let v = &duals.v;
-        let slices = duals.slices.as_ref();
-        let slice_shift =
-            |e: usize| slices.map_or(0.0, |s| s.weight[e] * s.price[support.zone[e] as usize]);
+        let sites = duals.sites.as_ref();
+        let site_shift =
+            |e: usize| sites.map_or(0.0, |s| s.weight[e] * s.price[support.zone[e] as usize]);
         duals
             .u
             .par_iter_mut()
@@ -358,7 +358,7 @@ pub(super) fn sinkhorn(
                 let range = support.row(i);
                 shifted.clear();
                 shifted.extend(
-                    range.map(|e| logits[e] + shift(v, k, support.zone[e], d) + slice_shift(e)),
+                    range.map(|e| logits[e] + shift(v, k, support.zone[e], d) + site_shift(e)),
                 );
                 let peak = shifted.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let sum: f64 = shifted.iter().map(|&x| (x - peak).exp()).sum();
@@ -376,14 +376,14 @@ pub(super) fn sinkhorn(
                         let col = support.col_range(c);
                         let rows = &support.col_row[col.clone()];
                         let demands = &support.col_demand[col.clone()];
-                        let slices = slices.zip(col_weight.as_ref().map(|w| &w[col.clone()]));
+                        let sites = sites.zip(col_weight.as_ref().map(|w| &w[col.clone()]));
                         log_mass.clear();
                         log_mass.extend(
                             col_logits[col.clone()].iter().zip(rows).zip(demands).map(
                                 |((&logit, &i), &d)| logit + u[i as usize] + shift(v, k, z, d),
                             ),
                         );
-                        if let Some((s, weights)) = slices {
+                        if let Some((s, weights)) = sites {
                             let price = s.price[z as usize];
                             for (m, &w) in log_mass.iter_mut().zip(weights) {
                                 *m += w * price;
@@ -396,7 +396,7 @@ pub(super) fn sinkhorn(
                             demands,
                             cap: &cap[zone * k..(zone + 1) * k],
                             v: &v[zone * k..(zone + 1) * k],
-                            slices: slices.map(|(prices, weights)| ColumnSlices {
+                            sites: sites.map(|(prices, weights)| ColumnSites {
                                 prices,
                                 weights,
                                 zone,
@@ -412,7 +412,7 @@ pub(super) fn sinkhorn(
             p.par_iter_mut().enumerate().for_each(|(e, pe)| {
                 let i = support.entry_row[e] as usize;
                 let zone_shift = shift(v, k, support.zone[e], support.demand[i]);
-                *pe = (logits[e] + u[i] + zone_shift + slice_shift(e)).exp();
+                *pe = (logits[e] + u[i] + zone_shift + site_shift(e)).exp();
             });
             return SinkhornOutcome::Converged {
                 sweeps: sweep,
@@ -422,8 +422,8 @@ pub(super) fn sinkhorn(
         for (&z, step) in support.col_zone.iter().zip(&columns) {
             let z = z as usize;
             duals.v[z * k..(z + 1) * k].copy_from_slice(&step.v[..k]);
-            if let Some(s) = duals.slices.as_mut() {
-                s.price[z] = step.slice_price;
+            if let Some(s) = duals.sites.as_mut() {
+                s.price[z] = step.site_price;
             }
         }
     }
@@ -448,12 +448,12 @@ mod tests {
     #[case::binding(100.0, 0.0, false)]
     #[case::at_the_floor(0.5, 0.0, true)]
     #[case::from_a_price_beyond_the_exponent_range(1e5, -2000.0, false)]
-    fn slice_load_meets_capacity_unless_the_price_is_capped(
+    fn site_load_meets_capacity_unless_the_price_is_capped(
         #[case] cap_price: f64,
         #[case] start_price: f64,
         #[case] overloaded: bool,
     ) {
-        let (rows, zones, slices) = (40, 5, 5.0);
+        let (rows, zones, sites) = (40, 5, 5.0);
         let mut seed = 7_u64;
         let mut one = Demand::default();
         one.add(0).unwrap();
@@ -470,9 +470,9 @@ mod tests {
             .map(|&i| if i % 2 == 0 { 1.0 } else { 0.125 })
             .collect();
         let mut duals = Duals::zero(rows, zones, 1);
-        duals.slices = Some(SlicePrice {
+        duals.sites = Some(SitePrice {
             weight: weight.clone(),
-            cap: vec![slices; zones],
+            cap: vec![sites; zones],
             floor: -cap_price,
             price: vec![start_price; zones],
         });
@@ -492,7 +492,7 @@ mod tests {
         for (e, &z) in support.zone.iter().enumerate() {
             load[z as usize] += p[e] * weight[e];
         }
-        let limit = slices * (1.0 + cfg.tolerance);
+        let limit = sites * (1.0 + cfg.tolerance);
         assert_eq!(load.iter().any(|&l| l > limit), overloaded, "{load:?}");
     }
 

@@ -11,7 +11,7 @@ mod zones;
 
 pub use algorithm::place_land_use;
 pub use config::{
-    AnnealCfg, CriticalityEstimate, LandUseCfg, LutSites, SinkhornCfg, SliceGrouping, TimingTerm,
+    AnnealCfg, CriticalityEstimate, LandUseCfg, LutCapacity, SinkhornCfg, SiteGrouping, TimingTerm,
     TimingWeighting,
 };
 

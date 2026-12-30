@@ -5,12 +5,12 @@ use crate::placer::LegalizerKind;
 /// Which LUT BELs count as land capacity. `WideOnly` matches the pin_access
 /// legaliser, which leaves the narrow half of most fractured LUTs empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LutSites {
+pub enum LutCapacity {
     WideOnly,
     All,
 }
 
-impl LutSites {
+impl LutCapacity {
     pub fn admits(self, ctx: &Context, bel: BelId) -> bool {
         match self {
             Self::WideOnly => {
@@ -78,19 +78,19 @@ impl TimingTerm {
     }
 }
 
-/// Groups lone flip-flops of one control set into slices when the first zone level is short of slices.
-/// Slices then carry a price of at most `price_cap` times the level's median gradient spread.
+/// Groups lone flip-flops of one control set into sites when the first zone level is short of sites.
+/// Sites then carry a price of at most `price_cap` times the level's median gradient spread.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SliceGrouping {
+pub struct SiteGrouping {
     pub price_cap: f64,
 }
 
-impl SliceGrouping {
+impl SiteGrouping {
     /// Panics unless `price_cap` is finite and not negative.
     pub fn new(price_cap: f64) -> Self {
         assert!(
             price_cap.is_finite() && price_cap >= 0.0,
-            "the slice price cap must be finite and not negative, got {price_cap}"
+            "the site price cap must be finite and not negative, got {price_cap}"
         );
         Self { price_cap }
     }
@@ -133,14 +133,14 @@ pub struct LandUseCfg {
     pub finest_zone: usize,
     pub cost_x: f64,
     pub cost_y: f64,
-    pub lut_sites: LutSites,
+    pub lut_capacity: LutCapacity,
     pub num_threads: usize,
     pub clique_max_pins: usize,
     pub support_radius: usize,
     pub init_noise: f64,
     pub anneal: AnnealCfg,
     pub sinkhorn: SinkhornCfg,
-    pub slice_grouping: Option<SliceGrouping>,
+    pub site_grouping: Option<SiteGrouping>,
     pub timing: Option<TimingTerm>,
 }
 
@@ -154,7 +154,7 @@ impl Default for LandUseCfg {
             finest_zone: 2,
             cost_x: 1.0,
             cost_y: 2.0,
-            lut_sites: LutSites::WideOnly,
+            lut_capacity: LutCapacity::WideOnly,
             num_threads: 8,
             clique_max_pins: 16,
             support_radius: 1,
@@ -174,7 +174,7 @@ impl Default for LandUseCfg {
                 max_sweeps: 5000,
                 tolerance: 1e-2,
             },
-            slice_grouping: None,
+            site_grouping: None,
             timing: None,
         }
     }
@@ -209,7 +209,7 @@ impl LandUseCfg {
             (self.zone_w, self.zone_h) = (v, v);
         }
         if let Some(v) = crate::env::var("EISENJOCH_LU_GROUP") {
-            self.slice_grouping = Some(SliceGrouping::new(v));
+            self.site_grouping = Some(SiteGrouping::new(v));
         }
         if let Some(share) = crate::env::var("EISENJOCH_LU_CONN").filter(|&share| share != 0.0) {
             self.timing

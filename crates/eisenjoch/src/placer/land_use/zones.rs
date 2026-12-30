@@ -2,7 +2,7 @@ use crate::common::IdString;
 use crate::context::{Context, SiteRegister};
 use crate::placer::PlacerError;
 
-use super::config::LutSites;
+use super::config::LutCapacity;
 use super::failed;
 
 pub(super) const MAX_RESOURCES: usize = 8;
@@ -94,7 +94,7 @@ pub(super) struct TileCapacity {
 }
 
 impl TileCapacity {
-    pub(super) fn build(ctx: &Context, resources: &Resources, lut_sites: LutSites) -> Self {
+    pub(super) fn build(ctx: &Context, resources: &Resources, lut_capacity: LutCapacity) -> Self {
         let width = ctx.chipdb().width() as usize;
         let height = ctx.chipdb().height() as usize;
         let k = resources.len();
@@ -103,7 +103,7 @@ impl TileCapacity {
             let (bucket, share) = resource.bels_and_share();
             for &bel in ctx.bucket_bel_list(bucket).iter() {
                 let view = ctx.bel(bel);
-                if !view.is_available() || !lut_sites.admits(ctx, bel) {
+                if !view.is_available() || !lut_capacity.admits(ctx, bel) {
                     continue;
                 }
                 let loc = view.loc();

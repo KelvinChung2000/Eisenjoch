@@ -6,22 +6,22 @@ use crate::netlist::CellId;
 use crate::placer::PlacerError;
 
 use super::algorithm::{cluster_children, Assignment};
-use super::config::SliceGrouping;
+use super::config::SiteGrouping;
 use super::failed;
 use super::interaction::Interaction;
-use super::sinkhorn::{SlicePrice, Support};
+use super::sinkhorn::{SitePrice, Support};
 use super::zones::{Demand, Resource, Resources, ZoneLevel};
 
-/// The flip-flops one slice takes. A lone flip-flop, one outside any cluster, also takes a data input.
+/// The flip-flops one site takes. A lone flip-flop, one outside any cluster, also takes a data input.
 #[derive(Clone, Copy)]
-struct SliceShape {
+struct SiteShape {
     ffs: f64,
     lone_ffs: f64,
     ff_resource: usize,
     lone_demand: Demand,
 }
 
-impl SliceShape {
+impl SiteShape {
     fn capacity(&self, level: &ZoneLevel) -> Vec<f64> {
         (0..level.zones())
             .map(|z| level.cap[z * level.k + self.ff_resource] / self.ffs)
@@ -29,12 +29,12 @@ impl SliceShape {
     }
 }
 
-/// The flip-flop control sets: flip-flops share a slice only when their control pins carry the same nets.
+/// The flip-flop control sets: flip-flops share a site only when their control pins carry the same nets.
 pub(super) struct ControlSets {
-    shape: SliceShape,
+    shape: SiteShape,
     of_row: Vec<Option<u32>>,
     count: usize,
-    grouping: SliceGrouping,
+    grouping: SiteGrouping,
 }
 
 impl ControlSets {
@@ -42,11 +42,11 @@ impl ControlSets {
         ctx: &Context,
         rows: &[CellId],
         resources: &mut Resources,
-        grouping: SliceGrouping,
+        grouping: SiteGrouping,
     ) -> Result<Self, PlacerError> {
         let unsupported = |why: String| {
             failed(format!(
-                "land_use cannot group flip-flops into slices: {why}. Unset `slice_grouping`."
+                "land_use cannot group flip-flops into sites: {why}. Unset `site_grouping`."
             ))
         };
         let chipdb = ctx.chipdb();
@@ -81,7 +81,7 @@ impl ControlSets {
             [first, rest @ ..] if rest.iter().all(|n| n == first) => *first as f64,
             _ => {
                 return Err(unsupported(format!(
-                    "its control pins serve {sharing_ffs:?} flip-flops instead of one whole slice"
+                    "its control pins serve {sharing_ffs:?} flip-flops instead of one whole site"
                 )))
             }
         };
@@ -111,7 +111,7 @@ impl ControlSets {
             lone_demand.add(resource).map_err(failed)?;
         }
         Ok(Self {
-            shape: SliceShape {
+            shape: SiteShape {
                 ffs,
                 lone_ffs: ffs * register.inputs_per_bel,
                 ff_resource,
@@ -130,8 +130,8 @@ impl ControlSets {
                 .all(|r| self.shape.lone_demand.contains(r))
     }
 
-    /// Whether the slices over capacity exceed `tolerance` of those needed, with each row in its peak zone.
-    pub(super) fn short_of_slices(&self, asg: &Assignment, tolerance: f64) -> bool {
+    /// Whether the sites over capacity exceed `tolerance` of those needed, with each row in its peak zone.
+    pub(super) fn short_of_sites(&self, asg: &Assignment, tolerance: f64) -> bool {
         #[derive(Default)]
         struct Count {
             ffs: f64,
@@ -163,13 +163,13 @@ impl ControlSets {
             .sum();
         let need: f64 = need.iter().sum();
         log::info!(
-            "[land_use] slices: {} control sets need {need:.0}, {over:.0} over capacity",
+            "[land_use] sites: {} control sets need {need:.0}, {over:.0} over capacity",
             self.count
         );
         over > tolerance * need
     }
 
-    /// The lone flip-flops of each control set in slice-sized groups, by bisection of their mean positions.
+    /// The lone flip-flops of each control set in site-sized groups, by bisection of their mean positions.
     fn groups(&self, support: &Support, positions: &[[f64; 2]]) -> Vec<Vec<usize>> {
         let mut of_set: Vec<Vec<usize>> = vec![Vec::new(); self.count];
         for (i, set) in self.of_row.iter().enumerate() {
@@ -208,7 +208,7 @@ impl ControlSets {
         self,
         asg: Assignment,
         inter: &Interaction,
-    ) -> Result<(Assignment, Interaction, SliceGroups), PlacerError> {
+    ) -> Result<(Assignment, Interaction, SiteGroups), PlacerError> {
         let mut members = self.groups(&asg.support, &asg.mean_positions());
         let groups = members.len();
         members.extend(
@@ -237,10 +237,10 @@ impl ControlSets {
             of_row: lead().map(|i| self.of_row[i]).collect(),
             ..self
         };
-        let slices = SliceGroups { sets, merged_row };
-        let merged = slices.merge(inter)?;
+        let sites = SiteGroups { sets, merged_row };
+        let merged = sites.merge(inter)?;
         log::info!(
-            "[land_use] grouped {} flip-flops into {groups} slices, {} rows left, nnz(A)={}",
+            "[land_use] grouped {} flip-flops into {groups} sites, {} rows left, nnz(A)={}",
             asg.support.rows() - (members.len() - groups),
             members.len(),
             merged.a.compute_nnz()
@@ -250,7 +250,7 @@ impl ControlSets {
             support,
             p: p.into_iter().flatten().collect(),
         };
-        Ok((asg, merged, slices))
+        Ok((asg, merged, sites))
     }
 }
 
@@ -273,19 +273,19 @@ fn mean_on_all_hosts(asg: &Assignment, rows: &[usize]) -> (Vec<u32>, Vec<f64>) {
     (hosts, p)
 }
 
-/// Contracted rows: a lone row is a group that fills one slice, and the others are single clusters.
-pub(super) struct SliceGroups {
+/// Contracted rows: a lone row is a group that fills one site, and the others are single clusters.
+pub(super) struct SiteGroups {
     sets: ControlSets,
     merged_row: Vec<u32>,
 }
 
-impl SliceGroups {
+impl SiteGroups {
     pub(super) fn merge(&self, inter: &Interaction) -> Result<Interaction, PlacerError> {
         inter.merged(&self.merged_row, self.sets.of_row.len())
     }
 
-    pub(super) fn free_slices(&self, level: &ZoneLevel) -> SlicePrice {
-        SlicePrice {
+    pub(super) fn free_sites(&self, level: &ZoneLevel) -> SitePrice {
+        SitePrice {
             weight: Vec::new(),
             cap: self.sets.shape.capacity(level),
             floor: 0.0,
@@ -297,7 +297,7 @@ impl SliceGroups {
         -self.sets.grouping.price_cap * gamma
     }
 
-    /// Slices per flip-flop of each entry: a full slice shares one, and a flip-flop alone in its zone takes one.
+    /// Sites per flip-flop of each entry: a full site shares one, and a flip-flop alone in its zone takes one.
     pub(super) fn weights(&self, asg: &Assignment) -> Vec<f64> {
         let support = &asg.support;
         let set_of = |e: usize| self.sets.of_row[support.entry_row[e] as usize];
@@ -359,7 +359,7 @@ impl SliceGroups {
                         .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
                         .ok_or_else(|| {
                             failed(format!(
-                                "land_use rounding: no zone has room for row {i} of {rows}. Unset `slice_grouping` to leave it to the legaliser."
+                                "land_use rounding: no zone has room for row {i} of {rows}. Unset `site_grouping` to leave it to the legaliser."
                             ))
                         })?;
                 off_support += 1;
@@ -379,13 +379,13 @@ impl SliceGroups {
 
 /// The groups and clustered flip-flops of one control set in one zone.
 #[derive(Clone, Copy, Default)]
-struct SliceUse {
+struct SiteUse {
     groups: f64,
     clustered: f64,
 }
 
-impl SliceUse {
-    fn slices(self, shape: &SliceShape) -> f64 {
+impl SiteUse {
+    fn sites(self, shape: &SiteShape) -> f64 {
         let ffs = self.groups * shape.lone_ffs + self.clustered;
         self.groups.max((ffs / shape.ffs).ceil())
     }
@@ -396,8 +396,8 @@ struct Vacancy<'a> {
     sets: &'a ControlSets,
     asg: &'a Assignment,
     free: Vec<f64>,
-    free_slices: Vec<f64>,
-    used: FxHashMap<(u32, u32), SliceUse>,
+    free_sites: Vec<f64>,
+    used: FxHashMap<(u32, u32), SiteUse>,
 }
 
 impl<'a> Vacancy<'a> {
@@ -406,13 +406,13 @@ impl<'a> Vacancy<'a> {
             sets,
             asg,
             free: asg.level.cap.clone(),
-            free_slices: sets.shape.capacity(&asg.level),
+            free_sites: sets.shape.capacity(&asg.level),
             used: FxHashMap::default(),
         }
     }
 
-    /// The use of `set` in zone `z` once `row` joins it, and the slices that adds.
-    fn joined(&self, row: usize, set: u32, z: u32) -> (SliceUse, f64) {
+    /// The use of `set` in zone `z` once `row` joins it, and the sites that adds.
+    fn joined(&self, row: usize, set: u32, z: u32) -> (SiteUse, f64) {
         let now = self.used.get(&(z, set)).copied().unwrap_or_default();
         let mut next = now;
         if self.sets.is_lone(&self.asg.support, row) {
@@ -421,7 +421,7 @@ impl<'a> Vacancy<'a> {
             next.clustered += self.asg.support.mass[row];
         }
         let shape = &self.sets.shape;
-        (next, next.slices(shape) - now.slices(shape))
+        (next, next.sites(shape) - now.sites(shape))
     }
 
     fn fits(&self, row: usize, z: u32) -> bool {
@@ -432,7 +432,7 @@ impl<'a> Vacancy<'a> {
             .all(|r| self.free[slot + r] >= support.mass[row])
             && self.sets.of_row[row].is_none_or(|set| {
                 let (_, added) = self.joined(row, set, z);
-                added <= 0.0 || self.free_slices[z as usize] >= added
+                added <= 0.0 || self.free_sites[z as usize] >= added
             })
     }
 
@@ -445,7 +445,7 @@ impl<'a> Vacancy<'a> {
         if let Some(set) = self.sets.of_row[row] {
             let (next, added) = self.joined(row, set, z);
             self.used.insert((z, set), next);
-            self.free_slices[z as usize] -= added;
+            self.free_sites[z as usize] -= added;
         }
     }
 }
@@ -469,7 +469,7 @@ mod tests {
 
     fn control_sets(of_row: Vec<Option<u32>>, count: usize) -> ControlSets {
         ControlSets {
-            shape: SliceShape {
+            shape: SiteShape {
                 ffs: 8.0,
                 lone_ffs: 4.0,
                 ff_resource: FF,
@@ -477,7 +477,7 @@ mod tests {
             },
             of_row,
             count,
-            grouping: SliceGrouping::new(100.0),
+            grouping: SiteGrouping::new(100.0),
         }
     }
 
@@ -495,9 +495,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::one_control_set_shares_the_slice([0, 0], [0, 0])]
-    #[case::two_control_sets_need_two_slices([0, 1], [0, 1])]
-    fn rounding_keeps_every_zone_within_its_slices(#[case] set: [u32; 2], #[case] zones: [u32; 2]) {
+    #[case::one_control_set_shares_the_site([0, 0], [0, 0])]
+    #[case::two_control_sets_need_two_sites([0, 1], [0, 1])]
+    fn rounding_keeps_every_zone_within_its_sites(#[case] set: [u32; 2], #[case] zones: [u32; 2]) {
         let tiles = TileCapacity {
             width: 2,
             height: 1,
@@ -509,10 +509,10 @@ mod tests {
             support: Support::new(&vec![vec![0, 1]; 2], vec![demand(&[FF, LUT]); 2], 2).unwrap(),
             p: vec![0.9, 0.1, 0.8, 0.2],
         };
-        let slices = SliceGroups {
+        let sites = SiteGroups {
             sets: control_sets(set.map(Some).to_vec(), 2),
             merged_row: vec![0, 1],
         };
-        assert_eq!(slices.round(&asg, (1.0, 1.0)).unwrap(), zones);
+        assert_eq!(sites.round(&asg, (1.0, 1.0)).unwrap(), zones);
     }
 }

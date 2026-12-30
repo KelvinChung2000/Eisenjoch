@@ -10,7 +10,7 @@ use crate::placer::pipeline::PlacerPipeline;
 use crate::placer::PlacerError;
 
 use super::config::{AnnealCfg, CriticalityEstimate, LandUseCfg};
-use super::control_sets::{ControlSets, SliceGroups};
+use super::control_sets::{ControlSets, SiteGroups};
 use super::failed;
 use super::interaction::{self, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
@@ -495,13 +495,13 @@ fn anneal(
     asg: &mut Assignment,
     inter: &Interaction,
     cfg: &LandUseCfg,
-    groups: Option<&SliceGroups>,
+    groups: Option<&SiteGroups>,
     depth: usize,
 ) -> Result<(), PlacerError> {
     let k = asg.level.k;
     let entries = asg.support.entries();
     let mut duals = Duals::zero(asg.support.rows(), asg.level.zones(), k);
-    duals.slices = groups.map(|g| g.free_slices(&asg.level));
+    duals.sites = groups.map(|g| g.free_sites(&asg.level));
     let mut scale = None;
     let mut gamma = cfg.anneal.gamma_start;
     let mut updates = 0;
@@ -537,9 +537,9 @@ fn anneal(
             let beta = gamma / spread;
             let logits = softassign_logits(&here.g, &asg.p, beta, spread, &cfg.anneal);
             let mut next = vec![0.0; asg.support.entries()];
-            if let (Some(slices), Some(groups)) = (duals.slices.as_mut(), groups) {
-                slices.weight = groups.weights(asg);
-                slices.floor = groups.price_floor(gamma);
+            if let (Some(sites), Some(groups)) = (duals.sites.as_mut(), groups) {
+                sites.weight = groups.weights(asg);
+                sites.floor = groups.price_floor(gamma);
             }
             let outcome = sinkhorn(
                 &asg.support,
@@ -572,7 +572,7 @@ fn anneal(
             change = mean_change(&asg.support, &asg.p, &next);
             if !change.is_finite() {
                 return Err(failed(format!(
-                    "land_use L{depth}: the assignment is not finite at gamma={gamma:.3}. Lower `gamma_max` or the slice price cap."
+                    "land_use L{depth}: the assignment is not finite at gamma={gamma:.3}. Lower `gamma_max` or the site price cap."
                 )));
             }
             total_sweeps += sweeps;
@@ -670,9 +670,9 @@ fn retime(
     )
 }
 
-/// Centroids of the zones that keep every original row within the BEL and slice capacities.
+/// Centroids of the zones that keep every original row within the BEL and site capacities.
 fn rounded_targets(
-    groups: &SliceGroups,
+    groups: &SiteGroups,
     asg: &Assignment,
     cfg: &LandUseCfg,
 ) -> Result<(Vec<f64>, Vec<f64>), PlacerError> {
@@ -681,18 +681,18 @@ fn rounded_targets(
 }
 
 /// Fails for zone-placed criticalities, because the timing refresh cannot follow the contracted rows.
-fn group_into_slices(
+fn group_into_sites(
     sets: ControlSets,
     asg: Assignment,
     inter: &Interaction,
     cfg: &LandUseCfg,
-) -> Result<(Assignment, Interaction, SliceGroups), PlacerError> {
+) -> Result<(Assignment, Interaction, SiteGroups), PlacerError> {
     if cfg
         .timing
         .is_some_and(|term| term.estimate == CriticalityEstimate::ZonePlaced)
     {
         return Err(failed(
-            "land_use cannot re-time grouped flip-flops. Use the ideal timing criticality, or unset `slice_grouping`.",
+            "land_use cannot re-time grouped flip-flops. Use the ideal timing criticality, or unset `site_grouping`.",
         ));
     }
     sets.contract(asg, inter)
@@ -765,10 +765,10 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
     let mut resources = Resources { items: Vec::new() };
     let demand = row_demands(ctx, &rows, &mut resources)?;
     let sets = cfg
-        .slice_grouping
+        .site_grouping
         .map(|grouping| ControlSets::build(ctx, &rows, &mut resources, grouping))
         .transpose()?;
-    let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
+    let tiles = TileCapacity::build(ctx, &resources, cfg.lut_capacity);
     let sizes = zone_sizes(cfg)?;
     let mut timing = cfg
         .timing
@@ -810,11 +810,11 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
         )?;
         anneal(&mut asg, &inter, cfg, None, 0)?;
         let mut groups = None;
-        if let Some(sets) = sets.filter(|s| s.short_of_slices(&asg, cfg.sinkhorn.tolerance)) {
-            let (grouped, grouped_inter, slices) = group_into_slices(sets, asg, &inter, cfg)?;
+        if let Some(sets) = sets.filter(|s| s.short_of_sites(&asg, cfg.sinkhorn.tolerance)) {
+            let (grouped, grouped_inter, sites) = group_into_sites(sets, asg, &inter, cfg)?;
             (asg, inter) = (grouped, grouped_inter);
-            anneal(&mut asg, &inter, cfg, Some(&slices), 0)?;
-            groups = Some(slices);
+            anneal(&mut asg, &inter, cfg, Some(&sites), 0)?;
+            groups = Some(sites);
         }
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
             if let Some(t) = timing.as_mut().filter(|t| t.changes_with_level()) {
