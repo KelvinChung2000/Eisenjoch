@@ -89,24 +89,32 @@ const SECOND_CONST_INTO_ALU: (Pin, Pin) = (
     &[ALU_INTO_REG, (("alu", "ALU", "data_out"), ("io", "IO", "from_fabric"))],
     &[("alu", Some(("reg", 1))), ("io", None)]
 )]
+#[case::internal_pin_goes_first(
+    &[(("reg", "reg_unit", "reg_out"), ("alu_b", "ALU", "data_in1")), ALU_INTO_REG],
+    &[("alu", Some(("reg", 1))), ("alu_b", None)]
+)]
 #[case::taken_offset_leaves_driver_out(
     &[CONST_INTO_ALU, SECOND_CONST_INTO_ALU],
     &[("konst", Some(("alu", 1))), ("konst_b", None)]
 )]
-fn a_packing_rule_places_the_driver_at_its_offset_from_the_user(
+fn a_driver_takes_the_slot_that_reaches_its_user(
     #[case] edges: &[(Pin<'static>, Pin<'static>)],
     #[case] expected: &[(&str, Option<(&str, i32)>)],
 ) {
     let mut ctx = cgra_context();
     wire(&mut ctx, edges);
     pack_default(&mut ctx).expect("pack");
+    let named = |name: &str| ctx.design.cell_by_name(ctx.id(name)).expect("cell");
+    let cluster = |name: &str| ctx.design.cell(named(name)).cluster;
     for &(name, want) in expected {
-        let id = ctx.design.cell_by_name(ctx.id(name)).expect("cell");
-        let got = ctx.design.cell(id).cluster.map(|root| {
-            let root_name = ctx.name_of(ctx.design.cell(root).name);
-            (root_name, ctx.cluster_offset(id).z)
-        });
-        assert_eq!(got, want, "cell {name}");
+        let Some((origin, offset)) = want else {
+            assert_eq!(cluster(name), None, "cell {name}");
+            continue;
+        };
+        assert!(cluster(name).is_some(), "cell {name}");
+        assert_eq!(cluster(name), cluster(origin), "cell {name}");
+        let slot = |name: &str| ctx.cluster_offset(named(name)).z;
+        assert_eq!(slot(name) - slot(origin), offset, "cell {name}");
     }
 }
 

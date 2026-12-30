@@ -1,5 +1,5 @@
-//! Packs Yosys cells into BEL-ready cells: constants and IO first, then chipdb
-//! packing rules checked against shared wires and site capacity.
+//! Packs Yosys cells into BEL-ready cells: constants and IO first, then clusters
+//! over the wires of the chipdb that no routing shares.
 
 mod carry_outputs;
 pub mod cgra;
@@ -8,9 +8,7 @@ pub mod helpers;
 pub mod linked;
 pub mod passes;
 mod pipeline;
-pub mod rules;
 mod site_joins;
-pub mod tagger;
 
 pub use pipeline::{pack, pack_default, pack_default_with};
 

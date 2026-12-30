@@ -10,8 +10,8 @@ use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
 use eisenjoch::netlist::{CellId, NetId, PortType};
 use eisenjoch::output::routed_json::bel_name;
+use eisenjoch::packer::passes::CellTypePort;
 use eisenjoch::packer::passes::{constrain_cell_pairs, remove_nextpnr_iobs};
-use eisenjoch::packer::rules::CellTypePort;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

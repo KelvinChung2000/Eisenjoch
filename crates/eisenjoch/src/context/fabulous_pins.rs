@@ -1,5 +1,5 @@
 //! Tile rules from FABulous BEL pin flags. Only other BELs of the tile drive an
-//! INTERNAL pin, so a cell reading one must sit in a macro with its driver. A
+//! INTERNAL pin, so a cell reading one must sit in the tile of its driver. A
 //! SHARED pin's wire also feeds pins of other BELs, so cells on those BELs must
 //! connect the same net to it.
 
@@ -53,11 +53,16 @@ impl FabulousPinRules {
         let reads = |pin: &IdString| {
             info.port_type(*pin) == Some(PortType::In) && info.port_net(*pin).is_some()
         };
+        let comes_from_tile = |pin: &IdString| {
+            let driver = info.port_net(*pin).and_then(|net| ctx.net(net).driver());
+            let driver_bel = driver.and_then(|driver| ctx.design.cell(driver.cell).bel);
+            driver_bel.is_some_and(|driver| driver.tile() == bel.tile())
+        };
         let internal_ok = info.cluster.is_some()
             || self
                 .internal
                 .get(&bel)
-                .is_none_or(|pins| !pins.iter().any(reads));
+                .is_none_or(|pins| pins.iter().filter(|pin| reads(pin)).all(comes_from_tile));
         internal_ok && self.shared_ok(ctx, bel, cell)
     }
 
