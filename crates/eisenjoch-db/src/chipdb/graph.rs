@@ -383,7 +383,8 @@ fn cores() -> usize {
 }
 
 /// `work` over every item, in order. Runs on its own threads because a rayon
-/// pool may run a job that waits for the graph being built.
+/// pool may run a job that waits for the graph being built. The caller works too,
+/// so one core starts no thread, as WebAssembly needs.
 fn on_every_core<I: Send, T: Send>(
     items: impl Iterator<Item = I> + Send,
     work: impl Fn(I) -> T + Sync,
@@ -401,15 +402,12 @@ fn on_every_core<I: Send, T: Send>(
             .collect::<Vec<_>>()
     };
     let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-        #[expect(
-            clippy::needless_collect,
-            reason = "every worker starts before the first join"
-        )]
-        let workers: Vec<_> = (0..cores()).map(|_| scope.spawn(worker)).collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("a graph worker finishes"))
-            .collect()
+        let workers: Vec<_> = (1..cores()).map(|_| scope.spawn(worker)).collect();
+        let mut done = worker();
+        for worker in workers {
+            done.extend(worker.join().expect("a graph worker finishes"));
+        }
+        done
     });
     done.sort_unstable_by_key(|&(index, _)| index);
     done.into_iter().map(|(_, result)| result).collect()
