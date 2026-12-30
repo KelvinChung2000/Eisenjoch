@@ -7,17 +7,20 @@ mod grid;
 mod ids;
 mod load;
 mod names;
+mod pads;
 mod pod;
 mod relptr;
 pub(crate) mod relwriter;
 pub(crate) mod validate;
 mod version;
+mod xilinx;
 
 pub use access::{RegArcInfo, TimingClass, NOTIONAL_PIP_DELAY};
 pub use chip::{parse_constids_inc, ChipDb};
 pub use grid::Loc;
 pub use ids::{BelId, PipId, WireId};
 pub use names::{NameError, NameKind, PackageError, PackageSites};
+pub use pads::Pad;
 pub use pod::{
     BelDataPod, BelPinPod, BelPinRefPod, CellPinCombArcPod, CellPinRegArcPod, CellPinTimingPod,
     CellTimingPod, ChipInfoPartNumbersPod, ChipInfoPod, ChipInfoTailPod, ConstIdDataPod,
@@ -29,6 +32,7 @@ pub use relptr::{RelPtr, RelSlice};
 pub use relwriter::RelRangeError;
 pub use validate::{Fault, FieldPath, PathSegment};
 pub use version::FormatVersion;
+pub use xilinx::{SiteKey, XilinxSite, XILINX_UARCH};
 
 use crate::fasm_section::FasmSectionError;
 

@@ -48,6 +48,7 @@ fn fabric(known_ids: &[&str]) -> Fabric {
                             direction: PortType::Out,
                         },
                     ],
+                    ..FabricBel::default()
                 }],
             },
         ],

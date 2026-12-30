@@ -18,6 +18,7 @@ mod timing;
 mod views;
 mod xc7_lut;
 
+pub use crate::chipdb::XILINX_UARCH;
 pub use crate::metrics::{ResourceRow, UtilizationReport};
 pub use arch_api::{BoolSettingError, PinWireFault};
 #[cfg(test)]
@@ -31,7 +32,7 @@ pub use reachability::Reachability;
 pub use rng::DeterministicRng;
 pub use shared_wires::shared_wire_rule;
 pub(crate) use site_router::lut_permutation_pip;
-pub use site_router::{SiteRouter, XILINX_UARCH};
+pub use site_router::SiteRouter;
 pub use sole_drivers::SoleDriverRules;
 pub use views::{Bel, BelPin, Cell, Net, Pip, Wire};
 pub use xc7_lut::fixup_lut_pairs;

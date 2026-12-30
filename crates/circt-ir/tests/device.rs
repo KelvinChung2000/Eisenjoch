@@ -82,6 +82,7 @@ fn column(links: &[bool], pips: usize) -> Fabric {
             pin("Co", 0, PortType::Out),
             pin("Ci", pips + below, PortType::In),
         ],
+        ..FabricBel::default()
     };
     let tile_type = FabricTileType {
         name: "LOGIC".to_owned(),

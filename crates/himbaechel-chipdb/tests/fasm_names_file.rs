@@ -39,6 +39,7 @@ fn chip_data(input: PortType) -> Vec<u8> {
                 name: "A".to_owned(),
                 bel_type: "LUT1".to_owned(),
                 pins: vec![pin("I0", 0, input), pin("O", 1, PortType::Out)],
+                ..FabricBel::default()
             }],
         }],
         grid: vec![vec![0]],

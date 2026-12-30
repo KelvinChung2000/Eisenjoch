@@ -74,6 +74,7 @@ impl Bels {
                 name: format!("{}_{at}", self.bel),
                 bel_type: self.bel.to_owned(),
                 pins: own.into_iter().chain(links).collect(),
+                ..FabricBel::default()
             }
         });
         let pips = (1..count).map(|at| FabricPip {

@@ -300,6 +300,7 @@ pods! {
 
 impl BelDataPod {
     pub const FLAG_GLOBAL: u32 = 0x01;
+    pub const FLAG_PKGPIN: u32 = 0x04;
 
     #[inline]
     pub fn bel_type(&self) -> i32 {

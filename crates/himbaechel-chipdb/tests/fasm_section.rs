@@ -246,6 +246,7 @@ fn a_bel_is_in_the_only_site_with_its_pins(
                 direction,
             })
             .collect(),
+        ..FabricBel::default()
     });
     let mut section = section();
     section.tile_types[2].pips = vec![None];

@@ -9,11 +9,9 @@ use rustc_hash::FxHashMap;
 
 use super::xc7_lut::{LutPin, LutPorts, LUT_CELL_TYPE};
 use super::Context;
-use crate::chipdb::{BelId, ChipDb, PipDataPod, PipId, RelPtr};
+use crate::chipdb::{BelId, ChipDb, PipDataPod, PipId, RelPtr, SiteKey, XILINX_UARCH};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
-
-pub const XILINX_UARCH: &str = "xilinx";
 
 type Wire = i32;
 
@@ -121,12 +119,6 @@ struct TileSites {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct SiteKey {
-    site: u16,
-    variant: u8,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PipRule {
     Always,
     InVariant(SiteKey),
@@ -152,15 +144,6 @@ impl PipRule {
             Self::InVariant(key) => key.variant,
             Self::Always | Self::Never => 0,
         }
-    }
-}
-
-impl SiteKey {
-    fn unpack(packed: i32) -> Option<Self> {
-        (packed >= 0).then_some(Self {
-            site: ((packed >> 8) & 0xFFFF) as u16,
-            variant: (packed & 0xFF) as u8,
-        })
     }
 }
 

@@ -12,7 +12,8 @@ use super::pod::{
 };
 use super::relptr::{RelPtr, RelSlice};
 use super::relwriter::{positions, RelRangeError, RelWriter};
-use super::{FormatVersion, CHIPDB_MAGIC};
+use super::xilinx::{XilinxSitePod, XilinxTilePod};
+use super::{FormatVersion, SiteKey, CHIPDB_MAGIC, XILINX_UARCH};
 use crate::netlist::PortType;
 
 const TILE_WIRE: RelNodeRefPod = RelNodeRefPod {
@@ -45,11 +46,41 @@ pub struct FabricPip {
     pub destination: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FabricBel {
     pub name: String,
     pub bel_type: String,
     pub pins: Vec<FabricBelPin>,
+    /// Such as [`BelDataPod::FLAG_PKGPIN`].
+    pub flags: u32,
+    /// Only a [`XilinxFabric`] gives it a meaning.
+    pub site: SiteKey,
+}
+
+/// A fabric of nextpnr's `xilinx` architecture, with the sites that its tiles name.
+#[derive(Debug, Clone, Default)]
+pub struct XilinxFabric {
+    pub fabric: Fabric,
+    pub sites: Vec<FabricSite>,
+}
+
+/// The name of a site is `prefix` with the coordinates `xy`. In its tile, the names of its BELs
+/// and wires start with `prefix` and the coordinates `xy_in_tile`.
+#[derive(Debug, Clone)]
+pub struct FabricSite {
+    pub tile: usize,
+    pub prefix: String,
+    pub xy: [i16; 2],
+    pub xy_in_tile: [i16; 2],
+}
+
+impl XilinxFabric {
+    /// Panics when the chip data format cannot hold the fabric.
+    pub fn to_bytes(&self, version: FormatVersion) -> Vec<u8> {
+        self.fabric
+            .write(version, XILINX_UARCH, &self.sites)
+            .expect("the chip data of a test fabric is below 2 GiB")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -69,11 +100,16 @@ pub struct FabricWire {
 impl Fabric {
     /// Panics when the chip data format cannot hold the fabric.
     pub fn to_bytes(&self, version: FormatVersion) -> Vec<u8> {
-        self.write(version)
+        self.write(version, "test", &[])
             .expect("the chip data of a test fabric is below 2 GiB")
     }
 
-    fn write(&self, version: FormatVersion) -> Result<Vec<u8>, RelRangeError> {
+    fn write<'a>(
+        &'a self,
+        version: FormatVersion,
+        uarch: &str,
+        sites: &'a [FabricSite],
+    ) -> Result<Vec<u8>, RelRangeError> {
         let mut out = RelWriter::new(Vec::new());
         out.strings.insert("");
         out.strings
@@ -83,10 +119,10 @@ impl Fabric {
             &mut out,
             version,
             [int(self.width()), int(self.grid.len())],
-            ["test", "test-fabric", "fasm-toolkit"],
+            [uarch, "test-fabric", "fasm-toolkit"],
         )?;
         self.write_tile_types(&mut out, chip)?;
-        self.write_tiles(&mut out, chip)?;
+        self.write_tiles(&mut out, chip, sites)?;
         self.write_nodes(&mut out, version, chip)?;
         let known = match self.known_ids.len() {
             0 => 0,
@@ -118,6 +154,7 @@ impl Fabric {
         &'a self,
         out: &mut RelWriter<'a>,
         chip: usize,
+        sites: &'a [FabricSite],
     ) -> Result<(), RelRangeError> {
         let tiles = self.grid.iter().flatten().enumerate();
         let records = tiles.map(|(tile, &tile_type)| TileInstPod {
@@ -127,7 +164,32 @@ impl Fabric {
             extra_data: RelPtr::NULL,
         });
         let records: Vec<_> = records.collect();
-        out.link(chip + offset_of!(ChipInfoPod, tile_insts), &records)?;
+        let start = out.link(chip + offset_of!(ChipInfoPod, tile_insts), &records)?;
+        for (tile, at) in positions::<TileInstPod>(start)
+            .take(records.len())
+            .enumerate()
+        {
+            let sites = sites.iter().filter(|site| site.tile == tile);
+            let sites: Vec<_> = sites
+                .map(|site| XilinxSitePod {
+                    name_prefix: out.intern(&site.prefix),
+                    xy: site.xy,
+                    xy_in_tile: site.xy_in_tile,
+                    interconnect_xy: [0; 2],
+                    variants: RelSlice::EMPTY,
+                })
+                .collect();
+            if sites.is_empty() {
+                continue;
+            }
+            let record = out.push(&[XilinxTilePod {
+                name_prefix: records[tile].name_prefix,
+                name_xy: [0; 2],
+                sites: RelSlice::EMPTY,
+            }]);
+            out.point(at + offset_of!(TileInstPod, extra_data), record)?;
+            out.link(record + offset_of!(XilinxTilePod, sites), &sites)?;
+        }
         Ok(())
     }
 
@@ -224,6 +286,8 @@ impl FabricTileType {
                     name: out.intern(&bel.name),
                     bel_type: out.intern(&bel.bel_type),
                     z: z.try_into().expect("a BEL index fits 15 bits"),
+                    flags: bel.flags,
+                    site: bel.site.pack(),
                     ..BelDataPod::new_zeroed()
                 })
             },

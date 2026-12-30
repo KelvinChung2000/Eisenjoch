@@ -33,7 +33,7 @@ impl ChipDb {
             .items)
     }
 
-    fn site<T>(&self, name: &'static str, field: &T) -> Site<'static> {
+    pub(super) fn site<T>(&self, name: &'static str, field: &T) -> Site<'static> {
         let file = self.bytes().as_ptr().addr();
         Site::root(name, from_ref(field).addr().wrapping_sub(file))
     }
