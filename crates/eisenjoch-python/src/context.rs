@@ -499,7 +499,7 @@ impl PyContext {
         }
     }
 
-    /// Refine routing delay on a fully routed combinational LUT6/IOB design.
+    /// Refine routing delay on a fully routed combinational design between `IOB` pads.
     /// Returns modeled critical-path delays in ps, starting with the input route.
     fn refine_routed_timing(&mut self, passes: usize) -> PyResult<Vec<i64>> {
         ::eisenjoch::router::timing_refine::refine(&mut self.ctx, passes)

@@ -1,4 +1,4 @@
-//! Post-route timing refinement for the combinational LUT6/IOB example fabric.
+//! Post-route timing refinement for a combinational design between `IOB` pads.
 
 use crate::{
     chipdb::{PipArc, PipId, WireId},
@@ -20,8 +20,9 @@ use std::collections::{HashMap, VecDeque};
 const REFINE_VISIT_LIMIT: usize = 20_000;
 
 /// A constant driver launches no input-to-output timing path.
-fn is_constant_driver(cell_type: &str) -> bool {
-    matches!(cell_type, "GND_DRV" | "VCC_DRV")
+fn is_constant_driver(ctx: &Context, cell: CellId) -> bool {
+    let cell_type = ctx.cell(cell).cell_type_id();
+    ctx.device().constant(cell_type).is_some()
 }
 
 fn topological_cells(ctx: &Context) -> Result<Vec<CellId>> {
@@ -94,12 +95,18 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
 
     for id in topological_cells(ctx)? {
         let cell = ctx.cell(id);
-        let lut = match cell.cell_type() {
-            "LUT6" => true,
-            "IOB" | "GND_DRV" | "VCC_DRV" => false,
-            other => bail!("unsupported combinational timing cell {other}"),
+        let is_pad = cell.cell_type() == "IOB";
+        let timing = if is_pad || is_constant_driver(ctx, id) {
+            None
+        } else if ctx.device().is_register(cell.cell_type_id()) {
+            bail!("unsupported register {}", cell.cell_type());
+        } else {
+            let index = db.cell_timing_index(speed, cell.cell_type_id().index());
+            Some(index.with_context(|| format!("no timing for cell type {}", cell.cell_type()))?)
         };
-        let mut best = (cell.cell_type() == "IOB"
+        let mut ports = cell.ports().map(|pin| pin.port);
+        let output = ports.find(|&port| cell.port_type(port) == Some(PortType::Out));
+        let mut best = (is_pad
             && cell.ports().any(|pin| {
                 cell.port_type(pin.port) == Some(PortType::Out) && cell.port_net(pin.port).is_some()
             }))
@@ -116,7 +123,7 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
                 .net(net)
                 .driver_cell_port()
                 .context("input net without driver")?;
-            if is_constant_driver(ctx.cell(driver.cell).cell_type()) {
+            if is_constant_driver(ctx, driver.cell) {
                 continue;
             }
             let Some(mut at) = arrivals
@@ -134,19 +141,13 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
                 Err(PinWireFault::NoWire) => bail!("missing sink wire"),
             };
             at.route += tree_path_delay(ctx, net, src, sink).context("missing route parent")?;
-            if lut {
-                let canon = |name: &str| {
-                    db.constid_for_name(name)
-                        .context("unknown timing pin or cell")
-                };
-                let index = db
-                    .cell_timing_index(speed, canon("LUT6")?)
-                    .context("missing LUT timing")?;
+            if let Some(index) = timing {
+                let output = output.context("a timed cell has no output")?;
                 let delay = db
-                    .cell_delay(speed, index, canon(ctx.name_of(port))?, canon("F")?)
-                    .context("missing LUT combinational arc")?;
+                    .cell_delay(speed, index, port.index(), output.index())
+                    .with_context(|| format!("cell {} has no combinational arc", cell.name()))?;
                 at.logic += i64::from(delay.max_delay());
-            } else if cell.cell_type() == "IOB" && port == ctx.id("I") {
+            } else if is_pad && port == ctx.id("I") {
                 outputs.push(id);
             }
             arcs.push(Arc {
@@ -330,7 +331,7 @@ impl TimingPass {
 }
 
 /// Shorten routed net trees in descending path criticality without moving any BELs.
-/// This model covers the example fabric's combinational LUT6/IOB data paths.
+/// This model covers combinational data paths between `IOB` pads.
 pub fn refine(ctx: &mut Context, passes: usize) -> Result<Vec<TimingPass>> {
     validate_all_routed(ctx)?;
     let (mut worst, mut nets) = analyse(ctx)?;

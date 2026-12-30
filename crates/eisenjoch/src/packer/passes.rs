@@ -3,7 +3,7 @@
 use super::helpers::{connect_port, disconnect_port, join_cluster, start_cluster, ClusterOffset};
 use super::{GND_NET, VCC_NET};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::Context;
+use crate::context::{Constant, ConstantDriver, Context};
 use crate::netlist::{CellId, CellPin, NetId, PortType};
 
 const GENERIC_OUT_PORT: &str = "Y";
@@ -24,28 +24,17 @@ impl CellTypePort {
     }
 }
 
-/// The BEL type and output pin that drive one constant.
-#[derive(Clone, Copy)]
-struct ConstantDriver {
-    cell_type: IdString,
-    out_port: IdString,
-}
-
 /// Ensure the `$PACKER_GND`/`$PACKER_VCC` driver cells and their `_NET` nets exist, each bound to
 /// a BEL through which the router resolves its output wire. Idempotent. Reads the BEL buckets.
 pub fn pack_constants(ctx: &mut Context) {
-    let drivers = [
-        constant_driver(
-            ctx,
-            &[("GND_DRV", "GND"), ("GND_DRV", "O"), ("PSEUDO_GND", "Y")],
-            "GND",
-        ),
-        constant_driver(
-            ctx,
-            &[("VCC_DRV", "VCC"), ("VCC_DRV", "O"), ("PSEUDO_VCC", "Y")],
-            "VCC",
-        ),
-    ];
+    let drivers = [(Constant::Gnd, "GND"), (Constant::Vcc, "VCC")].map(|(value, generic)| {
+        let on_device = ctx.device().constant_driver(value);
+        on_device.unwrap_or_else(|| ConstantDriver {
+            value,
+            bel_type: ctx.id(generic),
+            pin: ctx.id(GENERIC_OUT_PORT),
+        })
+    });
     let cells = [("$PACKER_GND", GND_NET), ("$PACKER_VCC", VCC_NET)];
     let mut placeable = Vec::with_capacity(drivers.len());
     for ((cell_name, net_name), driver) in cells.into_iter().zip(drivers) {
@@ -62,41 +51,21 @@ pub fn pack_constants(ctx: &mut Context) {
             }
             None => add_constant_driver(ctx, cell_name, net, driver),
         };
-        placeable.push((cell, driver.cell_type));
+        placeable.push((cell, driver.bel_type));
     }
     for (cell, bel_type) in placeable {
         bind_to_first_available_bel(ctx, cell, bel_type);
     }
 }
 
-/// The first `(bel type, output pin)` the chipdb has, else `generic` with pin `Y`.
-/// The FABulous LUT generator names the constant pin `GND`/`VCC`, the CGRA one `O`.
-fn constant_driver(ctx: &Context, candidates: &[(&str, &str)], generic: &str) -> ConstantDriver {
-    let named = |&(bel_type, pin): &(&str, &str)| ConstantDriver {
-        cell_type: ctx.id(bel_type),
-        out_port: ctx.id(pin),
-    };
-    candidates
-        .iter()
-        .map(named)
-        .find(|driver| {
-            ctx.has_bel_type(driver.cell_type)
-                && ctx
-                    .bels_valid_for_cell_type(driver.cell_type)
-                    .first()
-                    .is_some_and(|&bel| ctx.bel(bel).pin_wire(driver.out_port).is_some())
-        })
-        .unwrap_or_else(|| named(&(generic, GENERIC_OUT_PORT)))
-}
-
 fn retype_constant_driver(ctx: &mut Context, cell: CellId, net: NetId, driver: ConstantDriver) {
     let generic_port = ctx.id(GENERIC_OUT_PORT);
-    ctx.design.cell_edit(cell).set_type(driver.cell_type);
-    if driver.out_port != generic_port {
+    ctx.design.cell_edit(cell).set_type(driver.bel_type);
+    if driver.pin != generic_port {
         ctx.design
             .cell_edit(cell)
-            .rename_port(generic_port, driver.out_port);
-        ctx.design.net_edit(net).set_driver(cell, driver.out_port);
+            .rename_port(generic_port, driver.pin);
+        ctx.design.net_edit(net).set_driver(cell, driver.pin);
     }
 }
 
@@ -106,11 +75,11 @@ fn add_constant_driver(
     net: NetId,
     driver: ConstantDriver,
 ) -> CellId {
-    let cell = ctx.design.add_cell(name, driver.cell_type);
+    let cell = ctx.design.add_cell(name, driver.bel_type);
     ctx.design
         .cell_edit(cell)
-        .add_port(driver.out_port, PortType::Out);
-    connect_port(ctx, cell, driver.out_port, net);
+        .add_port(driver.pin, PortType::Out);
+    connect_port(ctx, cell, driver.pin, net);
     cell
 }
 

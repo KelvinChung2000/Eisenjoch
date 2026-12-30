@@ -27,7 +27,9 @@ pub use arch_api::{BoolSettingError, PinWireFault};
 pub(crate) use buckets::example_context;
 pub use buckets::BucketGrid;
 pub use definition::{ArchValidityCheck, Context};
-pub(crate) use device::{LutBel, LutHalf, PipClass, SitePlace, SiteRegister};
+pub(crate) use device::{
+    Constant, ConstantDriver, LutBel, LutHalf, PipClass, SitePlace, SiteRegister,
+};
 pub use fabulous_pins::FabulousPinRules;
 pub use luts::fixup_lut_pairs;
 pub(crate) use luts::LutPorts;

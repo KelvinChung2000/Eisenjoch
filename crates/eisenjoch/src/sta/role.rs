@@ -4,7 +4,7 @@ use rusteda_core::netlist::PortDir;
 use super::StaBuildError;
 use crate::chipdb::SpeedGradePod;
 use crate::common::IdString;
-use crate::context::Context;
+use crate::context::{Constant, Context};
 use crate::frontend::IO_CELL_PREFIX;
 use crate::netlist::{CellId, CellInfo, CellPin, NetId, NetInfo, PortType};
 
@@ -131,12 +131,18 @@ fn cell_role(
             false => CellTiming::Plug,
         }));
     }
+    if let Some(constant) = ctx.device().constant(cell.cell_type) {
+        return Ok(CellRole::Constant(match constant {
+            Constant::Gnd => Level::Low,
+            Constant::Vcc => Level::High,
+        }));
+    }
     match io_kind(ctx, cell) {
         Some(IoKind::TopPort) => top_port_role(ctx, off_chip_nets, cell),
         Some(IoKind::Buffer) => buffer_role(ctx, off_chip_nets, cell),
         None => match ctx.name_of(cell.cell_type) {
-            "GND" | "GND_DRV" | "PSEUDO_GND" => Ok(CellRole::Constant(Level::Low)),
-            "VCC" | "VCC_DRV" | "PSEUDO_VCC" => Ok(CellRole::Constant(Level::High)),
+            "GND" => Ok(CellRole::Constant(Level::Low)),
+            "VCC" => Ok(CellRole::Constant(Level::High)),
             FABULOUS_LC => fabulous_lc_role(ctx, speed_grade, cell),
             _ => {
                 let types = ctx.cell_timing_types(speed_grade, cell)?;

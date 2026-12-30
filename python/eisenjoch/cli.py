@@ -60,7 +60,7 @@ def main(  # noqa: PLR0913
         int,
         typer.Option(
             min=0,
-            help="Post-route delay refinement passes for combinational LUT6/IOB designs",
+            help="Post-route delay refinement passes for combinational designs between IOB pads",
         ),
     ] = 0,
     seed: options.Seed = 1,

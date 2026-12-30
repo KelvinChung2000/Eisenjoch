@@ -732,10 +732,8 @@ fn hold_reads_early_bound_and_setup_reads_late_bound() {
 #[rstest]
 #[case::generic_gnd("GND")]
 #[case::himbaechel_gnd("GND_DRV")]
-#[case::xilinx_gnd("PSEUDO_GND")]
 #[case::generic_vcc("VCC")]
 #[case::himbaechel_vcc("VCC_DRV")]
-#[case::xilinx_vcc("PSEUDO_VCC")]
 fn constant_input_and_output_pad_leave_chain_slack(#[case] constant_type: &str) {
     let mut ctx = common::make_example_context();
     let chain = placed_chain(&mut ctx, 0, 1000);

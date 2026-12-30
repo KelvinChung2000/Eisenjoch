@@ -169,6 +169,31 @@ impl DeviceTile {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Constant {
+    Gnd,
+    Vcc,
+}
+
+impl Constant {
+    /// The names that generators give the value of a wire.
+    fn of_value(name: &str) -> Option<Self> {
+        match name {
+            "GND" | "0" => Some(Self::Gnd),
+            "VCC" | "1" => Some(Self::Vcc),
+            _ => None,
+        }
+    }
+}
+
+/// The BELs whose only pin drives a wire of a constant value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ConstantDriver {
+    pub value: Constant,
+    pub bel_type: IdString,
+    pub pin: IdString,
+}
+
 /// A register type whose BELs are all in sites.
 pub(crate) struct SiteRegister {
     pub bel_type: IdString,
@@ -180,6 +205,7 @@ pub(crate) struct Device {
     luts: Box<[LutPorts]>,
     registers: FxHashSet<IdString>,
     site_registers: Box<[SiteRegister]>,
+    constant_drivers: Box<[ConstantDriver]>,
     tile_types: Box<[DeviceTile]>,
 }
 
@@ -218,6 +244,7 @@ impl Device {
             luts,
             registers,
             site_registers,
+            constant_drivers: constant_drivers(names),
             tile_types,
         }
     }
@@ -243,6 +270,19 @@ impl Device {
 
     pub(crate) fn site_registers(&self) -> &[SiteRegister] {
         &self.site_registers
+    }
+
+    /// The first type of BEL that drives `value`.
+    pub(crate) fn constant_driver(&self, value: Constant) -> Option<ConstantDriver> {
+        let mut drivers = self.constant_drivers.iter().copied();
+        drivers.find(|driver| driver.value == value)
+    }
+
+    /// The constant that a cell of `cell_type` drives.
+    pub(crate) fn constant(&self, cell_type: IdString) -> Option<Constant> {
+        let mut drivers = self.constant_drivers.iter();
+        let driver = drivers.find(|driver| driver.bel_type == cell_type)?;
+        Some(driver.value)
     }
 
     pub(crate) fn has_sites(&self) -> bool {
@@ -338,6 +378,33 @@ fn register_types(chipdb: &ChipDb) -> FxHashSet<IdString> {
     }
     let placeable = registers.intersection(&present);
     placeable.map(|&bel_type| IdString(bel_type)).collect()
+}
+
+fn constant_drivers(names: Names<'_>) -> Box<[ConstantDriver]> {
+    let chipdb = names.chipdb;
+    let mut drivers = Vec::new();
+    for tile_type in 0..chipdb.num_tile_types() as i32 {
+        let tile_type = chipdb.tile_type_by_index(tile_type);
+        let wires = tile_type.wires.get();
+        for bel in tile_type.bels.get() {
+            let [pin] = bel.pins.get() else {
+                continue;
+            };
+            let value = chipdb.constid_str(wires[pin.wire() as usize].const_value);
+            let value = value.and_then(Constant::of_value);
+            if let Some(value) = value.filter(|_| is_output(pin.dir())) {
+                let driver = ConstantDriver {
+                    value,
+                    bel_type: names.id(bel.bel_type()),
+                    pin: names.id(pin.name()),
+                };
+                if !drivers.contains(&driver) {
+                    drivers.push(driver);
+                }
+            }
+        }
+    }
+    drivers.into()
 }
 
 fn is_output(direction: i32) -> bool {

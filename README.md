@@ -28,7 +28,7 @@ uv run --extra cli eisenjoch \
 ```
 
 The optional refinement passes use modeled post-route delay on combinational
-LUT6/IOB designs. They shorten net routes while preserving every sink's
+designs between `IOB` pads. They shorten net routes while preserving every sink's
 connectivity and delay or improving it. Omit the refinement flag for other
 designs. Use nRoute with clock constraints for timing-driven routing.
 
