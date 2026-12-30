@@ -115,6 +115,7 @@ impl Responses {
         Row(std::array::from_fn(|word| match network.node(id) {
             Node::Constant => 0,
             Node::Leaf(_) => self.random.next(),
+            Node::Front { source, .. } => self.output(*source, word),
             Node::Gate(gate) => self.gate_output(*gate, word),
         }))
     }
@@ -128,16 +129,16 @@ impl Responses {
     }
 
     fn gate_output(&self, gate: Gate, word: usize) -> u64 {
-        let value = |id: NodeId| self.rows[id.index()].0[word];
+        let [left, right] = gate.literals().map(|input| self.output(input, word));
         match gate {
-            Gate::Xor([left, right]) => value(left) ^ value(right),
-            Gate::And(inputs) => {
-                let [left, right] = inputs.map(|input: Literal| {
-                    value(input.node()) ^ if input.is_inverted() { u64::MAX } else { 0 }
-                });
-                left & right
-            }
+            Gate::Xor(_) => left ^ right,
+            Gate::And(_) => left & right,
         }
+    }
+
+    fn output(&self, literal: Literal, word: usize) -> u64 {
+        let output = self.rows[literal.node().index()].0[word];
+        output ^ if literal.is_inverted() { u64::MAX } else { 0 }
     }
 
     pub(super) fn key(&self, id: NodeId) -> u64 {
@@ -175,6 +176,7 @@ impl Responses {
         for id in network.ids() {
             let output = match network.node(id) {
                 Node::Constant => 0,
+                Node::Front { source, .. } => self.output(*source, word),
                 Node::Gate(gate) => self.gate_output(*gate, word),
                 Node::Leaf(_) => {
                     let output = self.random.next();

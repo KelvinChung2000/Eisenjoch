@@ -24,10 +24,10 @@ pub(crate) use device::{LutSites, NamedBels};
 pub(crate) use known_cell::KnownCell;
 pub(crate) use link::Link;
 pub(crate) use map_file::{MapFile, ModuleHeader};
-pub(crate) use timing::{CellDelays, CellTiming, Pin};
+pub(crate) use timing::{CellDelays, CellTiming, NetDelays, NetKind, Pin};
 
 use crate::description::{Cells, DescriptionError, Entry, Library};
-use crate::target::{Device, LutLibrary, Picoseconds};
+use crate::target::{Device, LutLibrary};
 use crate::Error;
 use attributes::Role;
 use constructions::{ConstructionEntry, Constructions};
@@ -201,6 +201,7 @@ pub struct Technology {
     pub(crate) bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
+    cover_luts: LutLibrary,
     digest: Digest,
 }
 
@@ -227,8 +228,8 @@ impl Technology {
         let black_boxes = directory.join(manifest.black_boxes);
         let black_boxes = MapFile::read(black_boxes, BTreeMap::new(), Role::BlackBoxes)?;
         let facts = BlackBox::all(&black_boxes)?;
-        let net = net_delay(&facts)?;
-        let timing = delay_file::read(&directory.join(manifest.timing), net, &black_boxes)?;
+        let delays = directory.join(manifest.timing);
+        let timing = delay_file::read(&delays, net_delays(&facts)?, &black_boxes, &facts)?;
         let maps = manifest.maps.into_iter().map(|(name, entry)| {
             let files = entry.files.into_iter();
             let files = files
@@ -247,6 +248,7 @@ impl Technology {
             map,
             bels,
             luts,
+            cover_luts,
             known,
         } = Cells::find(directory, manifest.cells, real)?;
         maps.insert("cells".into(), map);
@@ -266,6 +268,7 @@ impl Technology {
             bels,
             timing,
             luts,
+            cover_luts,
             digest,
         })
     }
@@ -274,8 +277,14 @@ impl Technology {
         &self.digest
     }
 
+    /// The LUTs in the choice between constructions of an operator.
     pub fn luts(&self) -> &LutLibrary {
         &self.luts
+    }
+
+    /// The LUTs in the cover of the logic.
+    pub fn cover_luts(&self) -> &LutLibrary {
+        &self.cover_luts
     }
 
     /// What a chip database says about the cells of the technology. The passes do not use a
@@ -318,9 +327,9 @@ impl Technology {
     }
 }
 
-/// The delay of a net of general wires, which one cell gives.
-fn net_delay(cells: &BTreeMap<String, BlackBox>) -> Result<Picoseconds, TechnologyError> {
-    let delays = cells.values().filter_map(|cell| cell.net_delay);
+/// The delays of a net of general wires, which one cell gives.
+fn net_delays(cells: &BTreeMap<String, BlackBox>) -> Result<NetDelays, TechnologyError> {
+    let delays = cells.values().filter_map(|cell| cell.net_delays);
     match delays.collect::<Vec<_>>().as_slice() {
         [delay] => Ok(*delay),
         delays => Err(TechnologyError::NetDelays(delays.len())),

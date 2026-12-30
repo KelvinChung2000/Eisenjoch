@@ -41,7 +41,8 @@ impl<'m, 'l> Resubstitution<'m, 'l> {
             places[id.index()] = place;
         }
         let mut readers = vec![Vec::new(); network.len()];
-        for id in network.ids().filter(|id| mapper.is_covered(*id)) {
+        let gates = network.ids().filter(|id| network.gate(*id).is_some());
+        for id in gates.filter(|id| mapper.is_covered(*id)) {
             for leaf in mapper.cut(id).leaves() {
                 readers[leaf.index()].push(id);
             }
@@ -69,6 +70,10 @@ impl<'m, 'l> Resubstitution<'m, 'l> {
                 Node::Leaf(leaf) => {
                     let arrivals = |source: NodeId| self.mapper.arrivals[source.index()];
                     self.mapper.arrivals[id.index()] = network.settling(*leaf, arrivals);
+                }
+                Node::Front { .. } => {
+                    let arrival = self.mapper.arrival(self.mapper.cut(id));
+                    self.mapper.arrivals[id.index()] = arrival;
                 }
                 Node::Gate(_) => {
                     while self.mapper.is_covered(id) && self.improves(id) {}

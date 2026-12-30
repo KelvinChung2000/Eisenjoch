@@ -19,7 +19,7 @@ use crate::rewrite::{
 use crate::target::{
     self, Blocks, Capacity, Delay, Extent, Picoseconds, Resources, Sites, TargetCosts,
 };
-use crate::technology::Technology;
+use crate::technology::{NetKind, Technology};
 use crate::timing::{Paths, ProductDelays, Slowest, TimedCells};
 use crate::view::{Design, HwModule, OpKind};
 
@@ -314,6 +314,7 @@ impl<'c, 'm> Allocation<'c, 'm> {
         design: &Design<'m>,
     ) -> Result<Self, PassFailure> {
         let cells = TimedCells {
+            nets: NetKind::Operator,
             technology,
             declarations: &Declarations::of(design),
         };

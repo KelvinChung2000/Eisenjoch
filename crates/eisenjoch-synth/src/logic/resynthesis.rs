@@ -104,7 +104,7 @@ impl Resynthesis {
         }
         for id in network.ids().rev() {
             if readers[id.index()] > 0 {
-                for input in network.gate(id).into_iter().flat_map(Gate::inputs) {
+                for input in network.sources(id) {
                     readers[input.index()] += 1;
                 }
             }
@@ -158,6 +158,11 @@ impl Resynthesis {
                     self.network.estimates[source.index()]
                 };
                 self.network.estimates[id.index()] = self.network.settling(leaf, times);
+                continue;
+            }
+            if let Node::Front { source, .. } = *self.network.node(id) {
+                let source = self.resolve(source).node();
+                self.network.estimates[id.index()] = self.network.estimates[source.index()];
                 continue;
             }
             let Some(gate) = self.network.gate(id) else {

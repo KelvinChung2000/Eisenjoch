@@ -30,7 +30,7 @@ pub(crate) use options::{CellOption, Domains, Relation};
 use crate::cell::{Cell, Setting};
 use crate::ffi::Api;
 use crate::target::{Footprint, LutLibrary, Missing, TargetCosts};
-use crate::technology::{BlackBoxes, KnownCell, Link, MapFile, NamedBels, TechnologyMap};
+use crate::technology::{BlackBoxes, KnownCell, Link, MapFile, NamedBels, NetKind, TechnologyMap};
 use crate::{threads, TechnologyError};
 use construction::{Construction, Elaborated};
 use memory::{Batch, MemoryCell};
@@ -122,7 +122,10 @@ pub(crate) struct Library {
     pub(crate) cells: Cells,
     pub(crate) map: TechnologyMap,
     pub(crate) bels: NamedBels,
+    /// The LUTs in the choice between constructions of an operator.
     pub(crate) luts: LutLibrary,
+    /// The LUTs in the cover of the logic.
+    pub(crate) cover_luts: LutLibrary,
     /// The cells that passes write by name.
     pub(crate) known: Vec<KnownCell>,
 }
@@ -184,7 +187,9 @@ impl Cells {
             let error = |complaint| TechnologyError::Description(files.error(complaint));
             files.check_interface(&elaborated).map_err(error)?;
             if files.known == Some(KnownCell::Lut) {
-                luts = Some(lut::read(&files, &elaborated, real).map_err(error)?);
+                let [construction, cover] = [NetKind::Operator, NetKind::Cover]
+                    .map(|nets| lut::read(&files, &elaborated, real, nets).map_err(error));
+                luts = Some((construction?, cover?));
                 continue;
             }
             let construction = Construction::of(&files, &elaborated, real.facts);
@@ -193,7 +198,7 @@ impl Cells {
                 described.push((files, construction));
             }
         }
-        let (luts, sites) = luts.expect("the manifest describes the LUT");
+        let ((luts, sites), (cover_luts, _)) = luts.expect("the manifest describes the LUT");
 
         let constructions = described.iter().map(|(_, construction)| construction);
         let blocks = constructions.clone().filter(|cell| cell.takes_blocks());
@@ -217,6 +222,7 @@ impl Cells {
             map,
             bels,
             luts,
+            cover_luts,
             known,
         })
     }

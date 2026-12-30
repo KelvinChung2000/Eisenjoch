@@ -2,13 +2,13 @@ use std::collections::HashMap;
 
 use num_bigint::BigUint;
 
-use crate::ffi::Api;
+use crate::ffi::{Api, MlirOperation};
 use crate::known_bits::constant;
 use crate::logic::{LeafId, Literal, Network, Origin, Path};
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::{Delay, LutLibrary, OperandLimit, Picoseconds};
-use crate::timing::{Boundaries, CellBit, Settling};
+use crate::timing::{Boundaries, CellBit, Port, Settling};
 use crate::view::{HwModule, OpKind, Predicate, Type};
 
 /// One bit of a value.
@@ -52,6 +52,7 @@ impl<'m> Logic<'m> {
             ids: HashMap::new(),
             bits: Vec::new(),
             leaves: Vec::new(),
+            fronts: Fronts::default(),
         };
         let mut readers = Vec::new();
         let mut replaced = Vec::new();
@@ -61,13 +62,18 @@ impl<'m> Logic<'m> {
                 continue;
             }
             let operands = operation.operands().into_iter().enumerate();
-            for ((operand, value), end) in operands.zip(boundaries.ends(operation)?) {
+            for ((operand, value), port) in operands.zip(boundaries.ports(operation)?) {
+                let Port { end, lut_inputs } = port;
                 let Some(Type::Integer { width }) = Type::of(api, value) else {
                     continue;
                 };
                 let word = elaboration.word(value)?;
                 for index in 0..width {
-                    let literal = elaboration.literal(Place { word, index })?;
+                    let source = elaboration.literal(Place { word, index })?;
+                    let network = &mut elaboration.network;
+                    let bit = Bit { value, index };
+                    let fronts = &mut elaboration.fronts;
+                    let literal = fronts.at_pin(network, operation, bit, source, lut_inputs);
                     elaboration.network.add_root(literal, end);
                 }
                 readers.push(Reader { operation, operand });
@@ -233,6 +239,28 @@ struct Elaboration<'b, 'c, 'm> {
     ids: HashMap<Value<'m>, WordId>,
     bits: Vec<State>,
     leaves: Vec<Option<Bit<'m>>>,
+    /// The LUTs in front of the pins of each op that take one.
+    fronts: Fronts<'m>,
+}
+
+#[derive(Default)]
+struct Fronts<'m>(HashMap<(MlirOperation, Bit<'m>), Literal>);
+
+impl<'m> Fronts<'m> {
+    /// The signal of a pin of `reader`, which comes from a LUT of its own if the pin takes one.
+    fn at_pin(
+        &mut self,
+        network: &mut Network,
+        reader: Operation<'m>,
+        bit: Bit<'m>,
+        source: Literal,
+        lut_inputs: Option<usize>,
+    ) -> Literal {
+        lut_inputs.map_or(source, |max_inputs| {
+            let front = self.0.entry((reader.raw, bit));
+            *front.or_insert_with(|| network.front(source, max_inputs))
+        })
+    }
 }
 
 impl<'m> Elaboration<'_, '_, 'm> {
@@ -359,10 +387,21 @@ impl<'m> Elaboration<'_, '_, 'm> {
             }
             Rule::Start(time) => self.network.leaf(*time, []),
             Rule::ByBit(bits) => {
-                let CellBit { start, paths } = &bits[index as usize];
-                let paths = inputs.iter().zip(paths);
-                let paths = paths.map(|(input, cell)| path(input, cell.delay));
-                self.network.leaf(*start, paths)
+                let CellBit { start, paths } = bits[index as usize].clone();
+                let reader = word.operation.expect("a cell gives each bit with paths");
+                let paths = inputs.iter().zip(paths).map(|(input, cell)| {
+                    let bit = Bit {
+                        value: cell.source,
+                        index: cell.index,
+                    };
+                    let (network, limit) = (&mut self.network, cell.lut_inputs);
+                    path(
+                        &self.fronts.at_pin(network, reader, bit, *input, limit),
+                        cell.delay,
+                    )
+                });
+                let paths: Vec<_> = paths.collect();
+                self.network.leaf(start, paths)
             }
             Rule::Block(delay) if index == word.width => {
                 let paths = inputs.iter().map(|input| path(input, *delay));

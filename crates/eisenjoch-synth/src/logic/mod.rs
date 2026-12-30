@@ -123,6 +123,11 @@ pub(crate) enum Node {
     Constant,
     /// A signal from outside.
     Leaf(LeafId),
+    /// The LUT in front of a pin, which gives `source` to that pin alone.
+    Front {
+        source: Literal,
+        max_inputs: usize,
+    },
     Gate(Gate),
 }
 
@@ -243,6 +248,19 @@ impl Network {
         }
     }
 
+    /// The nodes that a node of logic reads.
+    fn sources(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
+        let (first, second) = match self.node(id) {
+            Node::Constant | Node::Leaf(_) => (None, None),
+            Node::Front { source, .. } => (Some(source.node()), None),
+            Node::Gate(gate) => {
+                let [left, right] = gate.inputs();
+                (Some(left), Some(right))
+            }
+        };
+        first.into_iter().chain(second)
+    }
+
     pub(crate) fn origin(&self, id: NodeId) -> Origin {
         self.origins[id.index()]
     }
@@ -286,6 +304,15 @@ impl Network {
         let node = NodeId(self.nodes.len() as u32);
         self.leaves.push(Leaf { node, start, paths });
         self.push(Node::Leaf(leaf)).literal()
+    }
+
+    /// The LUT in front of a pin that takes a LUT with up to `max_inputs` inputs. A
+    /// constant needs none.
+    pub(crate) fn front(&mut self, source: Literal, max_inputs: usize) -> Literal {
+        match self.node(source.node()) {
+            Node::Constant => source,
+            _ => self.push(Node::Front { source, max_inputs }).literal(),
+        }
     }
 
     pub(crate) fn add_root(&mut self, literal: Literal, end: End) {
@@ -457,6 +484,7 @@ impl Network {
         let estimate = match &node {
             Node::Constant => Picoseconds(0),
             Node::Leaf(leaf) => self.settling(*leaf, time),
+            Node::Front { source, .. } => time(source.node()),
             Node::Gate(gate) => {
                 let [left, right] = gate.inputs();
                 time(left).max(time(right)) + self.gate_delay

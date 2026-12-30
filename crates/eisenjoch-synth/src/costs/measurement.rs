@@ -486,6 +486,7 @@ mod tests {
 
     use super::*;
     use crate::target::Capacity;
+    use crate::technology::NetKind;
     use crate::timing::{Boundaries, Settling, TimedCells};
 
     /// The delays from the inputs `A[0]`, `A[1]` and so on of the module `$lut` in the map
@@ -518,6 +519,7 @@ mod tests {
         design.run_passes(passes).unwrap();
         let declarations = Declarations::of(&design.design());
         let cells = TimedCells {
+            nets: NetKind::Operator,
             technology,
             declarations: &declarations,
         };

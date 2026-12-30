@@ -21,17 +21,17 @@
 // Black boxes with the ports, parameters and attributes of cells_sim.v, for the
 // cells that the map files use.
 
-(* blackbox, area = 1 *) module LUT1 #(parameter [1:0] INIT = 0) (output O, input I0); endmodule
-(* blackbox, area = 1 *) module LUT2 #(parameter [3:0] INIT = 0) (output O, input I0, I1); endmodule
-(* blackbox, area = 1 *) module LUT3 #(parameter [7:0] INIT = 0) (output O, input I0, I1, I2); endmodule
-(* blackbox, area = 1 *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
-(* blackbox, area = 1 *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
-(* blackbox, area = 1, bel = "SLICE_LUTX", bels = 2, net_delay = 300 *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
+(* blackbox, area = 1, cover_delay = 124 *) module LUT1 #(parameter [1:0] INIT = 0) (output O, input I0); endmodule
+(* blackbox, area = 1, cover_delay = 124 *) module LUT2 #(parameter [3:0] INIT = 0) (output O, input I0, I1); endmodule
+(* blackbox, area = 1, cover_delay = 124 *) module LUT3 #(parameter [7:0] INIT = 0) (output O, input I0, I1, I2); endmodule
+(* blackbox, area = 1, cover_delay = 124 *) module LUT4 #(parameter [15:0] INIT = 0) (output O, input I0, I1, I2, I3); endmodule
+(* blackbox, area = 1, cover_delay = 124 *) module LUT5 #(parameter [31:0] INIT = 0) (output O, input I0, I1, I2, I3, I4); endmodule
+(* blackbox, area = 1, cover_delay = 124, bel = "SLICE_LUTX", bels = 2, net_delay = 300, cover_net_delay = 950 *) module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5); endmodule
 (* blackbox *) module INV (output O, input I); endmodule
 (* blackbox *) module MUXF7 (output O, (* dedicated *) input I0, (* dedicated *) input I1, input S); endmodule
 (* blackbox *) module MUXF8 (output O, (* dedicated *) input I0, (* dedicated *) input I1, input S); endmodule
 (* blackbox *) module MUXF9 (output O, input I0, I1, S); endmodule
-(* blackbox, bel = "CARRY4" *) module CARRY4 ((* chain_out = "CO3" *) output [3:0] CO, output [3:0] O, (* chain_in = "CIN", dedicated *) input CI, input CYINIT, input [3:0] DI, S); endmodule
+(* blackbox, bel = "CARRY4" *) module CARRY4 ((* chain_out = "CO3" *) output [3:0] CO, output [3:0] O, (* chain_in = "CIN", dedicated *) input CI, input CYINIT, input [3:0] DI, (* lut_inputs = 4 *) input [3:0] S); endmodule
 
 (* blackbox, area = 0.5 *) module FDRE #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
 (* blackbox, area = 0.5 *) module FDRE_1 #(parameter [0:0] INIT = 0) (output Q, (* clkbuf_sink *) input C, input CE, D, R); endmodule
