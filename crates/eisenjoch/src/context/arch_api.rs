@@ -3,8 +3,7 @@
 //! behaviour follows `BaseArch`'s defaults, as a himbaechel arch without a uarch hook gets.
 
 use crate::chipdb::{BelId, Loc, PipId, WireId};
-use crate::common::IdString;
-use crate::common::{DelayT, TimingPortClass};
+use crate::common::DelayT;
 use crate::netlist::{CellId, CellPin, NetId, Property};
 
 use super::{BelPin, Context};
@@ -169,26 +168,6 @@ impl Context {
             .driver()
             .and_then(|driver| self.placed_delay(driver.cell, user.cell))
             .unwrap_or(0)
-    }
-
-    /// `getPortTimingClass` without the clock count. Untimed ports, or no speed grade, give
-    /// `Ignore` so `get_net_metric` skips the net instead of costing it at zero slack.
-    pub fn port_timing_class(&self, cell: CellId, port: IdString) -> TimingPortClass {
-        let Some(speed_grade) = self.speed_grade() else {
-            return TimingPortClass::Ignore;
-        };
-        let info = self.design.cell(cell);
-        let Some(port_info) = info.ports().get(&port) else {
-            return TimingPortClass::Ignore;
-        };
-        let Some(type_idx) = self
-            .chipdb()
-            .cell_timing_index(speed_grade, info.cell_type.index())
-        else {
-            return TimingPortClass::Ignore;
-        };
-        self.chipdb()
-            .port_timing_class(speed_grade, type_idx, port.index(), port_info.port_type())
     }
 
     /// nextpnr seeds some settings in `command.cc`; mirrors of those must pass the seeded

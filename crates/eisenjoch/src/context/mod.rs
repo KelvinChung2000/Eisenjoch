@@ -16,6 +16,7 @@ mod site_router;
 mod sole_drivers;
 mod storage;
 mod timing;
+mod timing_variants;
 mod views;
 mod xc7_lut;
 
@@ -35,6 +36,7 @@ pub use shared_wires::shared_wire_rule;
 pub(crate) use site_router::lut_permutation_pip;
 pub use site_router::{SiteRouter, XILINX_UARCH};
 pub use sole_drivers::SoleDriverRules;
+pub use timing_variants::MissingTimingVariant;
 pub use views::{Bel, BelPin, Cell, Net, Pip, Wire};
 pub use xc7_lut::fixup_lut_pairs;
 pub(crate) use xc7_lut::{LutPorts, LUT_CELL_TYPE};

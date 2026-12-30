@@ -33,9 +33,12 @@ pub(super) struct Pad {
     pub net: Option<NetId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CellTiming {
-    SpeedGrade { type_idx: usize },
+    /// The cell types that together time the cell, at least one.
+    SpeedGrade {
+        types: Vec<usize>,
+    },
     Plug,
     BlackBox,
 }
@@ -135,15 +138,13 @@ fn cell_role(
             "GND" | "GND_DRV" | "PSEUDO_GND" => Ok(CellRole::Constant(Level::Low)),
             "VCC" | "VCC_DRV" | "PSEUDO_VCC" => Ok(CellRole::Constant(Level::High)),
             FABULOUS_LC => fabulous_lc_role(ctx, speed_grade, cell),
-            _ => Ok(CellRole::Instance(
-                match ctx
-                    .chipdb()
-                    .cell_timing_index(speed_grade, ctx.resolve_bucket(cell.cell_type).index())
-                {
-                    Some(type_idx) => CellTiming::SpeedGrade { type_idx },
-                    None => CellTiming::BlackBox,
-                },
-            )),
+            _ => {
+                let types = ctx.cell_timing_types(speed_grade, cell)?;
+                Ok(CellRole::Instance(match types.is_empty() {
+                    true => CellTiming::BlackBox,
+                    false => CellTiming::SpeedGrade { types },
+                }))
+            }
         },
     }
 }
@@ -162,7 +163,8 @@ fn fabulous_lc_role(
             cell: ctx.name_of(cell.name).to_owned(),
             variant: variant.clone(),
         })?;
-    Ok(CellRole::Instance(CellTiming::SpeedGrade { type_idx }))
+    let types = vec![type_idx];
+    Ok(CellRole::Instance(CellTiming::SpeedGrade { types }))
 }
 
 fn fabulous_lc_timing_variant(ctx: &Context, cell: &CellInfo) -> Result<String, StaBuildError> {

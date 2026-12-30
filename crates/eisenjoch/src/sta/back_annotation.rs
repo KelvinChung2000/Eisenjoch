@@ -5,7 +5,6 @@ use super::interconnect::{DelayBounds, InterconnectModel, InterconnectStage};
 use super::library::{self, CellType};
 use super::role::{self, CellRole, CellTiming, Roles};
 use super::session::StaSessionError;
-use crate::chipdb::SpeedGradePod;
 use crate::common::{ClockEdge, DelayT, IdString};
 use crate::context::Context;
 use crate::netlist::CellId;
@@ -64,21 +63,20 @@ pub fn routed_back_annotation(
     let types = library::cell_types(ctx, speed_grade, &roles)?;
     Ok(BackAnnotation {
         design: ctx.name_of(ctx.design.top_module).to_owned(),
-        cells: cell_delays(ctx, speed_grade, &roles, &types),
+        cells: cell_delays(ctx, &roles, &types),
         interconnects: interconnects(ctx, model, &roles)?,
     })
 }
 
 fn cell_delays(
     ctx: &Context,
-    speed_grade: &SpeedGradePod,
     roles: &Roles,
     types: &BTreeMap<String, CellType>,
 ) -> Vec<CellDelays> {
     let mut cells: Vec<CellDelays> = ctx
         .design
         .iter_alive_cells()
-        .filter_map(|(cell_id, cell)| match roles.cells[&cell_id] {
+        .filter_map(|(cell_id, cell)| match &roles.cells[&cell_id] {
             CellRole::Instance(timing @ (CellTiming::SpeedGrade { .. } | CellTiming::Plug)) => {
                 Some((timing, cell))
             }
@@ -90,7 +88,7 @@ fn cell_delays(
                 instance: ctx.name_of(cell.name).to_owned(),
                 cell_type: ctx.name_of(cell.cell_type).to_owned(),
                 iopaths: library::iopaths(ctx, cell_type),
-                checks: library::timing_checks(ctx, speed_grade, cell_type),
+                checks: library::timing_checks(ctx, cell_type),
             }
         })
         .collect();

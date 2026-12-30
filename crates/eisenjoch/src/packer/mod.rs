@@ -19,7 +19,7 @@ pub use pipeline::{pack, pack_default, pack_default_with, restore_packed_rules};
 use std::num::NonZeroU32;
 
 use crate::chipdb::PackageError;
-use crate::context::ContextLayoutError;
+use crate::context::{ContextLayoutError, MissingTimingVariant};
 use crate::plugin::PluginError;
 
 /// The nets that every constant pin joins.
@@ -89,6 +89,9 @@ pub enum PackerError {
 
     #[error(transparent)]
     Package(#[from] PackageError),
+
+    #[error(transparent)]
+    TimingVariant(#[from] MissingTimingVariant),
 
     #[error(transparent)]
     ContextLayout(#[from] ContextLayoutError),
