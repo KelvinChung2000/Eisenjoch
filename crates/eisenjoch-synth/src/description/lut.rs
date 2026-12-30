@@ -10,7 +10,7 @@ use crate::cell::Setting;
 use crate::fold::Roots;
 use crate::netlist::{Driver, Instance, Net, NetlistModule, Parameter, ParameterValue, Signal};
 use crate::target::{LutCost, LutLibrary, Picoseconds};
-use crate::technology::{BlackBoxes, KnownCell, LutSites, Pin};
+use crate::technology::{BlackBoxes, KnownCell, LutSites, NetKind, Pin};
 use crate::view::Constant;
 
 /// The `$lut` of one size, as the map file builds it.
@@ -28,10 +28,11 @@ pub(super) fn read(
     files: &Files,
     elaborated: &Elaborated,
     cells: BlackBoxes<'_>,
+    nets: NetKind,
 ) -> Result<(LutLibrary, LutSites), Complaint> {
     let mut luts: Vec<Lut> = Vec::new();
     for module in &elaborated.shapes {
-        let lut = Lut::of(&files.map, module, &luts, cells)?;
+        let lut = Lut::of(&files.map, module, &luts, cells, nets)?;
         luts.push(lut);
     }
     let costs = (1..).zip(luts).map(|(inputs, lut)| {
@@ -72,7 +73,7 @@ fn sites(
     let (inputs, cell, facts) = alone.last().ok_or_else(|| Complaint::NoLutCell {
         map: files.map.clone(),
     })?;
-    match (&facts.place, facts.net_delay) {
+    match (&facts.place, facts.net_delays) {
         (Some(place), Some(_)) => Ok(LutSites {
             bel: place.bel.clone(),
             bels: place.count,
@@ -88,6 +89,7 @@ impl Lut {
         module: &NetlistModule,
         smaller: &[Self],
         cells: BlackBoxes<'_>,
+        nets: NetKind,
     ) -> Result<Self, Complaint> {
         let inputs = smaller.len() + 1;
         let structure = || Complaint::LutStructure {
@@ -101,6 +103,7 @@ impl Lut {
             roots,
             smaller,
             cells,
+            nets,
             known: HashMap::new(),
         };
         let mut area = 0.0;
@@ -132,6 +135,7 @@ struct Paths<'t> {
     /// The LUTs with fewer inputs, from 1 input on.
     smaller: &'t [Lut],
     cells: BlackBoxes<'t>,
+    nets: NetKind,
     /// The nets that the search has visited, without arrivals before it leaves them.
     known: HashMap<Signal, Option<Arrivals>>,
 }
@@ -201,7 +205,7 @@ impl<'t> Paths<'t> {
         let timing = timing.ok_or_else(|| Complaint::LutWithoutDelays { cell: cell() })?;
         let parameters = instance.parameters.iter().map(setting);
         let parameters: Vec<_> = parameters.collect();
-        let delays = timing.with(&parameters);
+        let delays = timing.with(&parameters, self.nets);
         let delays = delays.map_err(|parameter| Complaint::LutWithoutParameter {
             cell: cell(),
             parameter: parameter.to_owned(),

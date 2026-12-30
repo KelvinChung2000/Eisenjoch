@@ -214,8 +214,8 @@ impl<'l> Mapper<'l> {
                         self.is_used[path.source.index()] = true;
                     }
                 }
-                Node::Gate(gate) => {
-                    for input in gate.inputs() {
+                Node::Front { .. } | Node::Gate(_) => {
+                    for input in network.sources(id) {
                         self.is_used[input.index()] = true;
                         self.expected_readers[input.index()] += 1.0;
                     }
@@ -262,8 +262,8 @@ impl<'l> Mapper<'l> {
                     let arrivals = |source: NodeId| self.arrivals[source.index()];
                     self.arrivals[id.index()] = network.settling(*leaf, arrivals);
                 }
-                Node::Gate(gate) => {
-                    self.choose(id, *gate, goal, &mut kept);
+                Node::Front { .. } | Node::Gate(_) => {
+                    self.choose(id, goal, &mut kept);
                     let best = kept[0];
                     let readers = self.expected_readers[id.index()].max(1.0);
                     self.arrivals[id.index()] = best.arrival;
@@ -289,8 +289,8 @@ impl<'l> Mapper<'l> {
         }
     }
 
-    /// Finds the candidates of a gate and claims the best one, if a LUT reads the gate.
-    fn choose(&mut self, id: NodeId, gate: Gate, goal: Goal, kept: &mut Vec<Candidate>) {
+    /// Finds the candidates of a node and claims the best one, if something reads the node.
+    fn choose(&mut self, id: NodeId, goal: Goal, kept: &mut Vec<Candidate>) {
         let is_covered = self.luts.readers[id.index()] > 0;
         let previous = self.luts.cuts[id.index()];
         if let Some(previous) = previous {
@@ -303,13 +303,42 @@ impl<'l> Mapper<'l> {
             Goal::Delay => NEVER,
             Goal::Flow | Goal::ExactArea => self.required[id.index()],
         };
-        self.join(gate, goal, limit, kept);
         let network = self.network.clone();
+        match *network.node(id) {
+            Node::Constant | Node::Leaf(_) => {}
+            Node::Front { source, max_inputs } => {
+                self.narrow(source.node(), max_inputs, goal, limit, kept);
+            }
+            Node::Gate(gate) => self.join(gate, goal, limit, kept),
+        }
         for choice in network.choices(id) {
             self.join(choice.gate, goal, limit, kept);
         }
         if goal == Goal::ExactArea && is_covered {
             self.luts.claim(&kept[0].cut);
+        }
+    }
+
+    /// Finds the best candidate among the cuts of `source` with up to `max_inputs` leaves.
+    fn narrow(
+        &mut self,
+        source: NodeId,
+        max_inputs: usize,
+        goal: Goal,
+        limit: Picoseconds,
+        kept: &mut Vec<Candidate>,
+    ) {
+        for place in 0..self.offers[source.index()].len() {
+            let cut = self.offers[source.index()][place].cut;
+            if cut.size() > max_inputs {
+                continue;
+            }
+            let candidate = self.candidate(cut, goal);
+            let is_better = |best: &Candidate| goal.prefers(&candidate, best);
+            if candidate.arrival <= limit && kept.first().is_none_or(is_better) {
+                kept.clear();
+                kept.push(candidate);
+            }
         }
     }
 
@@ -416,8 +445,8 @@ impl<'l> Mapper<'l> {
                         *source = (*source).min(required.saturating_sub(path.delay));
                     }
                 }
-                Node::Gate(_) if self.luts.readers[id.index()] == 0 => {}
-                Node::Gate(_) => {
+                Node::Front { .. } | Node::Gate(_) if self.luts.readers[id.index()] == 0 => {}
+                Node::Front { .. } | Node::Gate(_) => {
                     let cut = *self.cut(id);
                     let mut leaves = cut.leaves().to_vec();
                     leaves.sort_by_key(|leaf| self.arrivals[leaf.index()]);
@@ -647,6 +676,8 @@ struct Simplifier {
     ids: FxHashMap<(Vec<Signal>, TruthTable), LutId>,
     /// The value of each node that the cover has.
     values: Vec<Option<Value>>,
+    /// The LUTs in front of pins that the device adds.
+    added_fronts: u32,
 }
 
 impl Simplifier {
@@ -660,11 +691,11 @@ impl Simplifier {
                     base: Signal::Leaf(*leaf),
                     inverted: false,
                 })),
-                Node::Gate(_) if mapper.luts.readers[id.index()] == 0 => None,
-                Node::Gate(_) => {
-                    let cut = mapper.cut(id);
-                    let table = mapper.table(id);
-                    Some(self.lut(network.origin(id), cut.leaves(), table))
+                Node::Front { .. } | Node::Gate(_) if mapper.luts.readers[id.index()] == 0 => None,
+                node @ (Node::Front { .. } | Node::Gate(_)) => {
+                    let (cut, table) = (mapper.cut(id), mapper.table(id));
+                    let is_front = matches!(node, Node::Front { .. });
+                    Some(self.lut(network.origin(id), cut.leaves(), table, is_front))
                 }
             };
             self.values[id.index()] = value;
@@ -676,6 +707,7 @@ impl Simplifier {
                 value.inverted_if(root.literal.is_inverted())
             })
             .collect();
+        let added_area = self.added_fronts * mapper.library.cost(1).area;
         let (mut luts, roots) = self.with_phases(network, &roots);
         sort_inputs(&mut luts, mapper);
         let areas = luts
@@ -683,7 +715,7 @@ impl Simplifier {
             .map(|lut| mapper.library.cost(lut.inputs.len()).area);
         let cost = Cost {
             delay: mapper.slowest(),
-            area: areas.sum(),
+            area: areas.sum::<u32>() + added_area,
         };
         Cover {
             luts,
@@ -698,7 +730,15 @@ impl Simplifier {
         value.expect("the cover has each node that a LUT or a root reads")
     }
 
-    fn lut(&mut self, origin: Origin, leaves: &[NodeId], table: TruthTable) -> Value {
+    /// The LUT in front of a pin is no copy of another one, but the device adds it where the
+    /// cover has a wire.
+    fn lut(
+        &mut self,
+        origin: Origin,
+        leaves: &[NodeId],
+        table: TruthTable,
+        is_front: bool,
+    ) -> Value {
         let values: Vec<_> = leaves.iter().map(|leaf| self.value(*leaf)).collect();
         let mut inputs: Vec<_> = values
             .iter()
@@ -729,12 +769,18 @@ impl Simplifier {
         let inverted = table.output(0);
         match inputs[..] {
             [] => return Value::Constant(inverted),
-            [base] => return Value::Signal(Phase { base, inverted }),
+            [base] => {
+                self.added_fronts += u32::from(is_front);
+                return Value::Signal(Phase { base, inverted });
+            }
             _ => {}
         }
         let table = table.inverted_if(inverted);
         let next = LutId(self.luts.len());
-        let id = *self.ids.entry((inputs.clone(), table)).or_insert(next);
+        let id = match is_front {
+            true => next,
+            false => *self.ids.entry((inputs.clone(), table)).or_insert(next),
+        };
         if id == next {
             self.luts.push(Lut {
                 origin,
@@ -878,6 +924,10 @@ impl<'n> Cone<'n> {
     fn function(&mut self, id: NodeId) -> Option<TruthTable> {
         if let Some((_, known)) = self.functions.iter().find(|(node, _)| *node == id) {
             return *known;
+        }
+        if let Node::Front { source, .. } = *self.network.node(id) {
+            let function = self.function(source.node())?;
+            return Some(function.inverted_if(source.is_inverted()));
         }
         let gate = self.network.gate(id).filter(|_| id > self.first_leaf);
         let function = gate.and_then(|gate| {

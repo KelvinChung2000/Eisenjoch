@@ -74,6 +74,7 @@ fn network_outputs(network: &Network, inputs: usize) -> Vec<bool> {
             Node::Constant => false,
             Node::Leaf(leaf) => inputs >> leaf.index() & 1 == 1,
             Node::Gate(Gate::And([left, right])) => of(*left) && of(*right),
+            Node::Front { source, .. } => of(*source),
             Node::Gate(Gate::Xor([left, right])) => of(left.literal()) != of(right.literal()),
         });
     }
@@ -460,4 +461,24 @@ fn a_cover_of_rare_events_has_the_functions_of_its_network(
         signals.split_off(signals.len() - 12)
     });
     assert_equivalent(&network, &network.mapped(&library(max_inputs)), INPUTS);
+}
+
+#[rstest]
+#[case::small(|n: &mut Network, i: &[Literal]| n.all(i[..4].to_vec()), 0, 1)]
+#[case::large(|n: &mut Network, i: &[Literal]| n.all(i[..6].to_vec()), 1, 2)]
+#[case::wire(|_: &mut Network, i: &[Literal]| i[0], 0, 1)]
+fn a_pin_has_a_small_lut_of_its_own(
+    #[case] build: fn(&mut Network, &[Literal]) -> Literal,
+    #[case] shared: u32,
+    #[case] depth: u64,
+    #[values(1, 2)] pins: u32,
+) {
+    let network = network(6, |network, leaves| {
+        let source = build(network, leaves);
+        (0..pins).map(|_| network.front(source, 4)).collect()
+    });
+    let cover = network.mapped(&library(6));
+    assert_eq!(cover.cost.delay, Picoseconds(depth * LUT_DELAY));
+    assert_eq!(cover.cost.area, shared + pins);
+    assert_equivalent(&network, &cover, 6);
 }

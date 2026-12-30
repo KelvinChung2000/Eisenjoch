@@ -16,8 +16,19 @@ fn of_one_site(delays: &[u64]) -> Vec<(u32, Vec<u64>)> {
 
 fn with_muxes() -> Vec<(u32, Vec<u64>)> {
     let mut luts = of_one_site(&[480; 6]);
-    luts.extend([(2, vec![697; 7]), (4, vec![801; 8])]);
+    luts.extend([
+        (2, [vec![697; 6], vec![641]].concat()),
+        (4, [vec![801; 6], vec![745; 2]].concat()),
+    ]);
     luts
+}
+
+fn library(costs: Vec<(u32, Vec<u64>)>) -> LutLibrary {
+    let costs = costs.into_iter().map(|(area, delays)| LutCost {
+        area,
+        delays: delays.into_iter().map(Picoseconds).collect(),
+    });
+    LutLibrary::try_from(costs.collect::<Vec<_>>()).expect("the costs rise with the inputs")
 }
 
 #[rstest]
@@ -42,12 +53,18 @@ fn the_cells_give_the_costs_of_the_luts(
     #[case] technology: &str,
     #[case] expected: Vec<(u32, Vec<u64>)>,
 ) {
-    let costs = expected.into_iter().map(|(area, delays)| LutCost {
-        area,
-        delays: delays.into_iter().map(Picoseconds).collect(),
-    });
-    let expected = LutLibrary::try_from(costs.collect::<Vec<_>>()).unwrap();
-    assert_eq!(*technology_in(technology).luts(), expected);
+    assert_eq!(*technology_in(technology).luts(), library(expected));
+}
+
+#[rstest]
+#[case::xc7(XC7, of_one_site(&[1074; 6]))]
+#[case::fabulous(FABULOUS, of_one_site(&[6000; 4]))]
+#[ignore = "requires EISENJOCH_SV_ELAB"]
+fn the_cover_has_its_own_costs_of_the_luts(
+    #[case] technology: &str,
+    #[case] expected: Vec<(u32, Vec<u64>)>,
+) {
+    assert_eq!(*technology_in(technology).cover_luts(), library(expected));
 }
 
 /// The files of a technology that has LUTs alone.

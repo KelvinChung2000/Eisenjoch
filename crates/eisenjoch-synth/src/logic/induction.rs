@@ -157,6 +157,7 @@ impl Frames {
                 (_, Some(state)) => state,
                 (Node::Constant, None) => Literal::FALSE,
                 (Node::Leaf(_), None) => self.network.leaf(Picoseconds(0), []),
+                (Node::Front { source, .. }, None) => input(*source),
                 (Node::Gate(Gate::And([left, right])), None) => {
                     self.network.and(input(*left), input(*right))
                 }
@@ -369,6 +370,7 @@ fn simulate(network: &Network, mut leaf: impl FnMut(NodeId) -> u64) -> Vec<u64> 
         values.push(match *network.node(id) {
             Node::Constant => 0,
             Node::Leaf(_) => leaf(id),
+            Node::Front { source, .. } => value(&values, source),
             Node::Gate(Gate::And([left, right])) => value(&values, left) & value(&values, right),
             Node::Gate(Gate::Xor([left, right])) => values[left.index()] ^ values[right.index()],
         });

@@ -10,7 +10,7 @@ use crate::logic::End;
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
 use crate::target::{Delay, Dsp, Picoseconds, TargetCosts};
-use crate::technology::{CellDelays, Pin, Technology};
+use crate::technology::{CellDelays, NetKind, Pin, Technology};
 use crate::view::HwModule;
 
 /// The timing of the ops that LUTs do not cover. A multiplication uses DSPs if it
@@ -25,6 +25,7 @@ pub(crate) struct Boundaries<'c, 'm> {
 pub(crate) struct TimedCells<'c, 'm> {
     pub(crate) technology: &'c Technology,
     pub(crate) declarations: &'c Declarations<'m>,
+    pub(crate) nets: NetKind,
 }
 
 /// When the last bit of an output of a cell settles.
@@ -50,6 +51,15 @@ pub(crate) struct CellPath<'m> {
     pub(crate) source: Value<'m>,
     pub(crate) index: u32,
     pub(crate) delay: Picoseconds,
+    /// The most inputs of a LUT in front of the pin, if it takes one.
+    pub(crate) lut_inputs: Option<usize>,
+}
+
+/// How a cell reads the bits of an operand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Port {
+    pub(crate) end: End,
+    pub(crate) lut_inputs: Option<usize>,
 }
 
 /// When the result of an op settles.
@@ -100,12 +110,12 @@ impl<'c, 'm> TimedCells<'c, 'm> {
         let Some(timing) = self.technology.timing(&cell.module) else {
             return Ok(None);
         };
-        let delays = timing.with(&cell.parameters).map_err(|parameter| {
-            PassFailure::TimingWithoutParameter {
+        let delays = timing
+            .with(&cell.parameters, self.nets)
+            .map_err(|parameter| PassFailure::TimingWithoutParameter {
                 cell: cell.module.clone(),
                 parameter: parameter.to_owned(),
-            }
-        })?;
+            })?;
         Ok(Some((cell, delays)))
     }
 }
@@ -123,18 +133,19 @@ impl<'c, 'm> Boundaries<'c, 'm> {
         }
     }
 
-    /// The end of the paths into each operand of `reader`.
-    pub(crate) fn ends(&self, reader: Operation<'m>) -> Result<Vec<End>, PassFailure> {
-        let mut ends = vec![End::default(); reader.operands().len()];
+    /// The port behind each operand of `reader`.
+    pub(crate) fn ports(&self, reader: Operation<'m>) -> Result<Vec<Port>, PassFailure> {
+        let mut ports = vec![Port::default(); reader.operands().len()];
         if let Some((cell, timing)) = self.cells.cell(reader)? {
-            for (end, (port, _)) in ends.iter_mut().zip(&cell.inputs) {
-                end.setup = timing.setup(port);
+            for (port, (name, _)) in ports.iter_mut().zip(&cell.inputs) {
+                port.end.setup = timing.setup(name);
+                port.lut_inputs = timing.lut_inputs(name);
             }
         }
-        if let Some(data) = ends.first_mut() {
-            data.absorbed = self.absorbed(reader);
+        if let Some(data) = ports.first_mut() {
+            data.end.absorbed = self.absorbed(reader);
         }
-        Ok(ends)
+        Ok(ports)
     }
 
     /// What a DSP saves on the path to the data of a register that it takes in.
@@ -224,6 +235,7 @@ fn cell_bits<'m>(
                 source: *source,
                 index,
                 delay,
+                lut_inputs: timing.lut_inputs(&input.port),
             });
             bits[index as usize].paths.extend(paths);
         }

@@ -9,7 +9,7 @@ use crate::cell::Declarations;
 use crate::logic::{Cover, Network};
 use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::target::{LutLibrary, Picoseconds, TargetCosts};
-use crate::technology::Technology;
+use crate::technology::{NetKind, Technology};
 use crate::timing::{Boundaries, TimedCells};
 use crate::view::{Design, HwModule, OpKind};
 pub(super) use reader::{is_within, Function};
@@ -34,6 +34,7 @@ pub(crate) fn mapped(
 ) -> Result<Vec<Mapped>, PassFailure> {
     let library = technology.luts();
     let cells = TimedCells {
+        nets: NetKind::Operator,
         technology,
         declarations,
     };
@@ -93,8 +94,9 @@ impl Pass for CoverLuts {
     }
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
-        let library = self.technology.luts();
+        let library = self.technology.cover_luts();
         let cells = TimedCells {
+            nets: NetKind::Cover,
             technology: &self.technology,
             declarations: &Declarations::of(&design),
         };

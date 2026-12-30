@@ -40,6 +40,9 @@ impl Sweep {
                     let sources: Vec<_> = sources.collect();
                     sweep.network.copy_leaf(old, leaf, &sources)
                 }
+                Node::Front { source, max_inputs } => {
+                    sweep.network.front(known_input(source), max_inputs)
+                }
                 Node::Gate(Gate::And([left, right])) => {
                     sweep.network.and(known_input(left), known_input(right))
                 }

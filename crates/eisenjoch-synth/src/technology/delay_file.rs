@@ -10,7 +10,7 @@ use sdf::{
 use super::attributes::DEDICATED;
 use super::condition::{Comparison, Condition, Value};
 use super::timing::{CellDelay, CellTiming, Pin, Span};
-use super::{MapFile, ModuleHeader, TechnologyError};
+use super::{BlackBox, MapFile, ModuleHeader, NetDelays, TechnologyError};
 use crate::target::Picoseconds;
 
 const FEMTOSECONDS_IN_A_PICOSECOND: u64 = 1000;
@@ -46,12 +46,12 @@ pub enum DelayFault {
     Unsupported(String),
 }
 
-/// Reads the delays of the cells from an SDF file, and adds the delay of a `net` to the
-/// paths from the inputs that general wires reach.
+/// Reads the delays of the cells from an SDF file.
 pub(super) fn read(
     path: &Path,
-    net: Picoseconds,
+    net_delays: NetDelays,
     cells: &MapFile,
+    facts: &BTreeMap<String, BlackBox>,
 ) -> Result<BTreeMap<String, CellTiming>, TechnologyError> {
     let text = std::fs::read_to_string(path).map_err(|source| TechnologyError::Read {
         path: path.to_owned(),
@@ -70,21 +70,25 @@ pub(super) fn read(
     let timings = file.cells.iter().map(|(name, instances)| {
         let cell = cells.modules.iter().find(|cell| cell.name == *name);
         let cell = cell.ok_or(DelayFault::UnknownCell);
-        let delays = cell.and_then(|cell| {
-            let reader = Reader {
-                cell,
-                timescale,
-                net,
-            };
-            reader.delays(instances)
+        let read = cell.and_then(|cell| {
+            let reader = Reader { cell, timescale };
+            Ok((cell, reader.delays(instances)?))
         });
-        let delays = delays.map_err(|fault| TechnologyError::Delays {
+        let (cell, delays) = read.map_err(|fault| TechnologyError::Delays {
             path: path.to_owned(),
             cell: name.clone(),
             fault,
         })?;
-        let file = path.to_owned();
-        Ok((name.clone(), CellTiming { file, delays }))
+        let dedicated = cell.ports.iter().filter(|port| port.has(DEDICATED));
+        let timing = CellTiming {
+            file: path.to_owned(),
+            delays,
+            lut_inputs: facts[name].lut_inputs.clone(),
+            dedicated: dedicated.map(|port| port.name.clone()).collect(),
+            net_delays,
+            cover_delay: facts[name].cover_delay,
+        };
+        Ok((name.clone(), timing))
     });
     timings.collect()
 }
@@ -92,8 +96,6 @@ pub(super) fn read(
 struct Reader<'c> {
     cell: &'c ModuleHeader,
     timescale: Timescale,
-    /// The delay of a net of general wires.
-    net: Picoseconds,
 }
 
 impl Reader<'_> {
@@ -141,17 +143,12 @@ impl Reader<'_> {
                     _ => None,
                 };
                 let delay = delay.ok_or_else(|| DelayFault::NoSingleDelay(name()))?;
-                let (span, delay) = if input.edge.is_some() {
-                    (Span::ClockTo { output }, delay)
-                } else {
-                    let port = self.cell.port(&from.port);
-                    let is_dedicated = port.is_some_and(|port| port.has(DEDICATED));
-                    let net = match is_dedicated {
-                        true => Picoseconds(0),
-                        false => self.net,
-                    };
-                    let input = from;
-                    (Span::Path { input, output }, delay + net)
+                let span = match input.edge {
+                    Some(_) => Span::ClockTo { output },
+                    None => Span::Path {
+                        input: from,
+                        output,
+                    },
                 };
                 Ok(CellDelay {
                     conditions,
@@ -247,11 +244,12 @@ mod tests {
 
     use super::*;
     use crate::technology::attributes::Role;
+    use crate::technology::NetKind;
 
     const CELL: &str =
-        "(* blackbox *) module ADD (output [1:0] O, input [1:0] A, (* dedicated *) input C); endmodule";
+        "(* blackbox, cover_delay = 3 *) module ADD (output [1:0] O, input [1:0] A, (* dedicated *) input C, (* lut_inputs = 2 *) input S); endmodule";
 
-    /// The net in front of a pin takes 10 ps, but not in front of `C`.
+    /// A net takes 10 ps, or 20 ps in the cover of the logic, where each path takes 3 ps.
     fn delays(timescale: &str, entries: &str) -> CellTiming {
         let directory = tempfile::tempdir().unwrap();
         let [cells, file] = ["cells.v", "timing.sdf"].map(|name| directory.path().join(name));
@@ -260,32 +258,41 @@ mod tests {
         std::fs::write(&cells, CELL).unwrap();
         std::fs::write(&file, text).unwrap();
         let cells = MapFile::read(cells, BTreeMap::new(), Role::BlackBoxes).unwrap();
-        read(&file, Picoseconds(10), &cells)
+        let facts = BlackBox::all(&cells).unwrap();
+        let net_delays = NetDelays {
+            general: Picoseconds(10),
+            in_cover: Picoseconds(20),
+        };
+        read(&file, net_delays, &cells, &facts)
             .unwrap()
             .remove("ADD")
             .unwrap()
     }
 
     #[rstest]
-    #[case::all_bits("1ps", "(IOPATH A O (5))", ("A", None), ("O", None), 15)]
-    #[case::one_bit("1ps", "(IOPATH A[1] O[0] (5))", ("A", Some(1)), ("O", Some(0)), 15)]
-    #[case::dedicated_net("1ps", "(IOPATH C O (5))", ("C", None), ("O", None), 5)]
-    #[case::nanoseconds("1ns", "(IOPATH A O (0.427))", ("A", None), ("O", None), 437)]
+    #[case::all_bits("1ps", "(IOPATH A O (5))", ("A", None), ("O", None), [15, 23])]
+    #[case::one_bit("1ps", "(IOPATH A[1] O[0] (5))", ("A", Some(1)), ("O", Some(0)), [15, 23])]
+    #[case::dedicated_net("1ps", "(IOPATH C O (5))", ("C", None), ("O", None), [5, 3])]
+    #[case::lut_in_front("1ps", "(IOPATH S O (5))", ("S", None), ("O", None), [15, 3])]
+    #[case::nanoseconds("1ns", "(IOPATH A O (0.427))", ("A", None), ("O", None), [437, 23])]
     fn a_path_starts_with_its_net(
         #[case] timescale: &str,
         #[case] entry: &str,
         #[case] input: (&str, Option<u32>),
         #[case] output: (&str, Option<u32>),
-        #[case] expected: u64,
+        #[case] expected: [u64; 2],
     ) {
         let timing = delays(timescale, &format!("(DELAY (ABSOLUTE {entry}))"));
-        let delays = timing.with(&[]).unwrap();
-        let paths: Vec<_> = delays.paths_to("O").collect();
         let [input, output] = [input, output].map(|(port, bit)| Pin {
             port: port.into(),
             bit,
         });
-        assert_eq!(paths, [(&input, &output, Picoseconds(expected))]);
+        let nets = [NetKind::Operator, NetKind::Cover];
+        for (nets, expected) in nets.into_iter().zip(expected) {
+            let delays = timing.with(&[], nets).unwrap();
+            let paths: Vec<_> = delays.paths_to("O").collect();
+            assert_eq!(paths, [(&input, &output, Picoseconds(expected))]);
+        }
     }
 
     #[test]
@@ -295,7 +302,7 @@ mod tests {
             "(DELAY (ABSOLUTE (IOPATH (posedge C) O (5))))
              (TIMINGCHECK (SETUP A (posedge C) (7)) (SETUP A (negedge C) (6)))",
         );
-        let delays = timing.with(&[]).unwrap();
+        let delays = timing.with(&[], NetKind::Cover).unwrap();
         let clock_to: Vec<_> = delays.clock_to("O").map(|(_, delay)| delay).collect();
         assert_eq!(
             (clock_to, delays.setup("A")),
@@ -316,7 +323,7 @@ mod tests {
         let [first, second] = [entries, reversed].map(|entries| {
             let entries = entries.concat();
             let timing = delays("1ps", &format!("(DELAY (ABSOLUTE {entries}))"));
-            let delays = timing.with(&[]).unwrap();
+            let delays = timing.with(&[], NetKind::Operator).unwrap();
             let paths = delays.paths_to("O");
             let paths = paths.map(|(input, output, delay)| (input.clone(), output.clone(), delay));
             paths.collect::<Vec<_>>()

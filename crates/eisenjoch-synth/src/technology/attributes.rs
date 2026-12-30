@@ -15,12 +15,18 @@ pub(super) const BELS: &str = "bels";
 pub(super) const LUT_PIN: &str = "lut_pin";
 /// The delay in ps of a net of general wires, on the largest LUT cell.
 pub(super) const NET_DELAY: &str = "net_delay";
+/// The delay in ps of such a net in the cover of the logic, if it is another one.
+pub(super) const COVER_NET_DELAY: &str = "cover_net_delay";
+/// The delay in ps of each path through a cell in the cover of the logic.
+pub(super) const COVER_DELAY: &str = "cover_delay";
 /// A port that dedicated wires connect to a neighbour. On a black box, the value is the pin
 /// of the BEL.
 pub(crate) const CHAIN_IN: &str = "chain_in";
 pub(crate) const CHAIN_OUT: &str = "chain_out";
 /// An input that dedicated wires reach, so that its net has no delay.
 pub(super) const DEDICATED: &str = "dedicated";
+/// The most inputs of a LUT that gives its signal to the pins of a port without a net.
+pub(super) const LUT_INPUTS: &str = "lut_inputs";
 
 /// What a technology uses a Verilog file for, which decides the attributes in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +41,16 @@ pub(crate) enum Role {
 impl Role {
     fn of_modules(self) -> &'static [&'static str] {
         match self {
-            Self::BlackBoxes => &[AREA, BEL, BELS, "blackbox", LUT_PIN, NET_DELAY],
+            Self::BlackBoxes => &[
+                AREA,
+                BEL,
+                BELS,
+                "blackbox",
+                COVER_DELAY,
+                COVER_NET_DELAY,
+                LUT_PIN,
+                NET_DELAY,
+            ],
             Self::Function | Self::Operator => &[],
             Self::Map => &["techmap_celltype"],
         }
@@ -50,6 +65,7 @@ impl Role {
                 CLOCK_SINK,
                 DEDICATED,
                 EXTERNAL_PIN,
+                LUT_INPUTS,
             ],
             Self::Function => &[CHAIN_IN, CHAIN_OUT],
             Self::Operator => &[SYMMETRIC],

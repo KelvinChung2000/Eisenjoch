@@ -19,7 +19,7 @@ use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::target::{Picoseconds, TargetCosts};
 use crate::technology::constructions::Constructions;
-use crate::technology::Technology;
+use crate::technology::{NetKind, Technology};
 use crate::timing::{Slack, TimedCells};
 use crate::view::{Design, HwModule};
 use crate::Circt;
@@ -97,6 +97,7 @@ impl MapConstructions {
             return Ok(forms);
         }
         let cells = TimedCells {
+            nets: NetKind::Operator,
             technology: &self.technology,
             declarations: &Declarations::of(design),
         };

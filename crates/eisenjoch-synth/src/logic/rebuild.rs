@@ -36,6 +36,10 @@ impl Network {
                         *source = (*source).min(time.saturating_sub(path.delay));
                     }
                 }
+                Node::Front { source, .. } => {
+                    let source = &mut required[source.node().index()];
+                    *source = (*source).min(time);
+                }
                 Node::Gate(gate) => {
                     for input in gate.inputs() {
                         let input = &mut required[input.index()];
@@ -97,12 +101,7 @@ impl Network {
             let id = resolve(literal).node();
             readers[id.index()] += 1;
             if readers[id.index()] == 1 {
-                pending.extend(
-                    self.gate(id)
-                        .into_iter()
-                        .flat_map(Gate::inputs)
-                        .map(NodeId::literal),
-                );
+                pending.extend(self.sources(id).map(NodeId::literal));
             }
         }
         let mut result = self.without_nodes();
@@ -123,6 +122,7 @@ impl Network {
                         let sources = self.paths(*leaf).iter();
                         sources.map(|path| resolve(path.source.literal())).collect()
                     }
+                    Node::Front { source, .. } => vec![resolve(*source)],
                     Node::Gate(gate) => match trees {
                         Trees::Balanced => self.tree_inputs(*gate, &readers, &resolve),
                         Trees::Kept => gate.literals().map(&resolve).to_vec(),
@@ -136,7 +136,7 @@ impl Network {
                     pending.extend(missing);
                     continue;
                 }
-                let inputs = inputs.iter().map(|input| {
+                let mut inputs = inputs.iter().map(|input| {
                     let literal = trace.follow(*input);
                     literal.expect("no input is missing")
                 });
@@ -144,6 +144,10 @@ impl Network {
                 let literal = match self.node(id) {
                     Node::Constant => Literal::FALSE,
                     Node::Leaf(leaf) => result.copy_leaf(self, *leaf, &inputs.collect::<Vec<_>>()),
+                    Node::Front { max_inputs, .. } => {
+                        let source = inputs.next().expect("a front has a source");
+                        result.front(source, *max_inputs)
+                    }
                     Node::Gate(Gate::And(_)) => result.all(inputs.collect()),
                     Node::Gate(Gate::Xor(_)) => result.parity(inputs.collect()),
                 };

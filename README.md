@@ -273,16 +273,20 @@ The physical facts of a cell are attributes in the cell file:
 | `bel` | Cell | The type of BEL that holds the cell. A cell that multiplies needs it, and so does a cell with a chain. |
 | `bels` | Cell | The number of these BELs, 1 by default. |
 | `net_delay` | Cell | The delay in ps of a net of general wires. Give it to the largest cell that makes a LUT alone, and to no other. Its `bel` and `bels` are the BELs that hold the LUTs of the device. |
+| `cover_net_delay` | Cell | The delay in ps of a routed net, for the cover of the logic with LUTs. `net_delay` then counts only in the choice between DSPs, carry chains and LUTs for an operator. Without this attribute, `net_delay` counts in both. |
+| `cover_delay` | Cell | The delay in ps of each path through a LUT cell in the cover of the logic, in place of its delays in the SDF file. Give it to LUTs whose pins the router can swap. |
 | `lut_pin` | Cell | The pin of the chip database that only the LUT BELs which can hold the cell have. Give it to a LUT RAM and a shift register, where not every LUT has a memory. All cells that have it name the same pin. |
 | `chain_out`, `chain_in` | Port | The pin of the BEL that wires connect to the next cell of a chain, or to the one before. The longest chain that the PIPs and nodes between these pins make limits the chains. |
 | `dedicated` | Port | Marks an input that dedicated wires reach, such as a carry input. Its net has no delay. It has no value. |
+| `lut_inputs` | Port | In the cover of the logic, each pin of the input takes a LUT of its own with up to this number of inputs, such as the select input of a carry chain. No net lies between that LUT and the pin. The device adds a LUT where the cover has only a wire. |
 | `clkbuf_sink`, `clkbuf_driver`, `iopad_external_pin` | Port | Marks a clock pin or a pad pin, as in Yosys. |
 
 An attribute that is not in the table is an error, except `blackbox`. The name of a pin or a
 BEL stands in quotation marks:
 
 ```verilog
-(* blackbox, area = 1, bel = "SLICE_LUTX", bels = 2, net_delay = 300 *)
+(* blackbox, area = 1, cover_delay = 124, bel = "SLICE_LUTX", bels = 2, net_delay = 300,
+   cover_net_delay = 950 *)
 module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5);
 endmodule
 
@@ -300,7 +304,8 @@ module CARRY4 (
 	output [3:0] O,
 	(* chain_in = "CIN", dedicated *) input CI,
 	input CYINIT,
-	input [3:0] DI, S
+	input [3:0] DI,
+	(* lut_inputs = 4 *) input [3:0] S
 );
 endmodule
 ```
@@ -327,7 +332,7 @@ for all instances. State the source of the numbers in a comment above the cell.
 | Entry | Meaning |
 | --- | --- |
 | `IOPATH` from an edge | The time from the clock edge to an output. A path from an asynchronous reset has no edge. |
-| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. The `net_delay` of the LUT cell comes on top, unless the input is `dedicated`. |
+| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. The `net_delay` or `cover_net_delay` of the LUT cell comes on top, unless the input is `dedicated`. In the cover, an input with `lut_inputs` has no net either. |
 | `SETUP` | The time that an input needs before the clock edge. It counts for all bits of a port. |
 
 A pin is a port, which stands for all its bits, or one bit such as `S[0]`. Each entry has

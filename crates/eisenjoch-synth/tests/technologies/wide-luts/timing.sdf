@@ -91,7 +91,7 @@
       (ABSOLUTE
         (IOPATH I0 O (217))
         (IOPATH I1 O (217))
-        (IOPATH S O (397))
+        (IOPATH S O (341))
       )
     )
   )
@@ -104,7 +104,7 @@
       (ABSOLUTE
         (IOPATH I0 O (104))
         (IOPATH I1 O (104))
-        (IOPATH S O (501))
+        (IOPATH S O (445))
       )
     )
   )

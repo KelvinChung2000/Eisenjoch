@@ -121,7 +121,7 @@ impl Draft<'_> {
                         is_needed[path.source.index()] = true;
                     }
                 }
-                Node::Gate(_) => {
+                Node::Front { .. } | Node::Gate(_) => {
                     for leaf in mapper.cut(*id).leaves() {
                         is_needed[leaf.index()] = true;
                     }
@@ -143,10 +143,14 @@ impl Draft<'_> {
                     let sources: Vec<_> = sources.map(|path| follow(&path.source)).collect();
                     result.copy_leaf(network, *leaf, &sources)
                 }
-                Node::Gate(_) => {
+                node @ (Node::Front { .. } | Node::Gate(_)) => {
                     let inputs: Vec<_> = mapper.cut(*id).leaves().iter().map(follow).collect();
                     let TruthTable(words) = mapper.table(*id);
-                    cookbook.gates(&mut result, &words, &inputs)
+                    let output = cookbook.gates(&mut result, &words, &inputs);
+                    match node {
+                        Node::Front { max_inputs, .. } => result.front(output, *max_inputs),
+                        _ => output,
+                    }
                 }
             };
             trace.insert(*id, literal);
@@ -165,7 +169,8 @@ impl Mapper<'_> {
         let network = self.network.clone();
         for Seed { node, cut, table } in seeds {
             let is_ordered = cut.leaves().last().is_some_and(|leaf| *leaf < node);
-            if network.gate(node).is_some() && is_ordered {
+            let is_lut = matches!(network.node(node), Node::Front { .. } | Node::Gate(_));
+            if is_lut && is_ordered {
                 let known = Known {
                     cut,
                     table,
@@ -182,8 +187,8 @@ impl Mapper<'_> {
                     let arrivals = |source: NodeId| self.arrivals[source.index()];
                     self.arrivals[id.index()] = network.settling(*leaf, arrivals);
                 }
-                Node::Gate(gate) => {
-                    let own = || Cut::with_leaves(&gate.inputs());
+                Node::Front { .. } | Node::Gate(_) => {
+                    let own = || Cut::with_leaves(&network.sources(id).collect::<Vec<_>>());
                     let cut = *self.luts.cuts[id.index()].get_or_insert_with(own);
                     self.arrivals[id.index()] = self.arrival(&cut);
                 }

@@ -175,6 +175,7 @@ fn one_cell_has_the_net_delay(#[case] black_box: &str, #[case] count: usize) {
     "dedicated = 1",
     "Give it no value, because it only marks the port"
 )]
+#[case::no_lut_inputs("blackbox", "lut_inputs = 0", "Give it a number of inputs, 1 or more")]
 #[case::bels_alone("blackbox, bels = 2", "", "has the attribute `bels` and no `bel`")]
 #[case::net_delay(
     "blackbox, bel = \"B\", net_delay = 1.5",
@@ -185,6 +186,11 @@ fn one_cell_has_the_net_delay(#[case] black_box: &str, #[case] count: usize) {
     "blackbox, net_delay = 1",
     "",
     "has the attribute `net_delay` and no `bel`"
+)]
+#[case::cover_net_delay_alone(
+    "blackbox, bel = \"B\", cover_net_delay = 1",
+    "",
+    "has the attribute `cover_net_delay` and no `net_delay`"
 )]
 #[case::chain_alone(
     "blackbox",

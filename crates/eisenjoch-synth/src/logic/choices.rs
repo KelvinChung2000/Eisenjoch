@@ -78,6 +78,11 @@ impl Network {
                     let sources = sources.expect("each leaf comes after its sources");
                     result.copy_leaf(self, *leaf, &sources)
                 }
+                Node::Front { source, max_inputs } => {
+                    let source = follow(*source);
+                    let source = source.expect("each front comes after its source");
+                    result.front(source, *max_inputs)
+                }
                 Node::Gate(gate) => {
                     let choices = placements.iter_mut().zip(traces.clone());
                     let choices = choices
