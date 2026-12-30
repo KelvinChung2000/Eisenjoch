@@ -44,7 +44,7 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             log::debug!("Joined {joined} drivers to CGRA macros");
             return install_fabulous_validity(ctx, options);
         }
-        XILINX_UARCH => {
+        _ if has_site_wires(ctx) => {
             passes::remove_nextpnr_iobs(ctx);
             return pack_bel_netlist(ctx);
         }
@@ -55,6 +55,10 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
     }
     cluster_by_rules(ctx);
     Ok(())
+}
+
+fn has_site_wires(ctx: &Context) -> bool {
+    ctx.chipdb().uarch() == XILINX_UARCH
 }
 
 /// Pack a netlist whose cells are BELs already, by the wiring of the chip database alone.
@@ -72,7 +76,7 @@ fn pack_bel_netlist(ctx: &mut Context) -> Result<(), PackerError> {
 
 /// What the packer sets on the context beside the netlist, for a packed design from a file.
 pub fn restore_packed_rules(ctx: &mut Context) {
-    if ctx.chipdb().uarch() == XILINX_UARCH {
+    if has_site_wires(ctx) {
         bel_netlist::drive_from_pads(ctx);
         install_site_rules(ctx);
     }
