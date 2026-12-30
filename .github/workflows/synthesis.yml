@@ -1,0 +1,71 @@
+name: Synthesis on CIRCT
+
+on:
+  schedule:
+    - cron: "31 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - third_party/sv-elab
+      - technologies/**
+      - crates/eisenjoch-synth/**
+      - crates/eisenjoch-db/**
+      - crates/himbaechel-chipdb/**
+      - benchmark/verilog/**
+      - .github/workflows/synthesis.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CIRCT_RELEASE: firtool-1.166.1
+  CIRCT_SHA256: 77f9c4e77a8d2b1d4b1437bece7960684272487ca23186660f5fbc313348a7d0
+  Z3_VERSION: 5.5.0.0
+
+jobs:
+  circt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Check out third_party/sv-elab, which .gitmodules skips by default
+        run: git submodule update --init --checkout --recursive --depth 1 third_party/sv-elab
+      - name: Unpack CIRCT
+        run: |
+          curl --fail --location --silent --show-error --output circt.tar.gz \
+            "https://github.com/llvm/circt/releases/download/$CIRCT_RELEASE/circt-full-shared-linux-x64.tar.gz"
+          echo "$CIRCT_SHA256  circt.tar.gz" | sha256sum --check
+          mkdir -p build/circt
+          tar -xzf circt.tar.gz -C build/circt --strip-components=1
+          rm circt.tar.gz
+          echo "CIRCT_ROOT=$PWD/build/circt" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Install Z3 for circt-lec
+        run: |
+          uv pip install --target build/z3 "z3-solver==$Z3_VERSION"
+          echo "Z3_LIBRARY=$PWD/build/z3/z3/lib/libz3.so" >> "$GITHUB_ENV"
+      - name: Record the sv-elab revision
+        id: sv-elab
+        run: echo "rev=$(git rev-parse HEAD:third_party/sv-elab)" >> "$GITHUB_OUTPUT"
+      - uses: hendrikmuhs/ccache-action@v1.2.26
+        with:
+          key: sv-elab-${{ steps.sv-elab.outputs.rev }}-${{ hashFiles('crates/eisenjoch-synth/native/**') }}
+          restore-keys: sv-elab-${{ steps.sv-elab.outputs.rev }}-
+      - name: Build the sv-elab bridge
+        run: |
+          cmake -S crates/eisenjoch-synth/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build/sv-elab --parallel --target eisenjoch-sv-elab
+          echo "EISENJOCH_SV_ELAB=$PWD/build/sv-elab/libeisenjoch-sv-elab.so" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: synthesis
+      - run: cargo test -p eisenjoch-synth --release --no-fail-fast --locked -- --include-ignored

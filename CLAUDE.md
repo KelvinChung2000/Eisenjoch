@@ -57,8 +57,9 @@ uv run python benchmark/drivers/<benchmark_script>.py
 - `crates/eisenjoch-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
   `himbaechel-chipdb` reader
 - `crates/eisenjoch-synth/` - synthesis on CIRCT's hw, comb and seq dialects, with the sv-elab bridge in
-  `native/`. Its tests need `CIRCT_ROOT` and `EISENJOCH_SV_ELAB`, so CI skips them
-- `technologies/` - the cells, maps and delays that synthesis maps to (xc7, FABulous). No Rust file
+  `native/`. Its ignored tests need `CIRCT_ROOT`, `EISENJOCH_SV_ELAB` and `Z3_LIBRARY`. The
+  `synthesis.yml` workflow runs them
+- `technologies/` - the cells, maps, delays and measured costs that synthesis maps to (xc7, FABulous). No Rust file
   names a technology
 - `crates/himbaechel-chipdb/` - reader for nextpnr-himbaechel chip databases and their FASM section
 - `crates/himbaechel-device/` - device layer on that reader: names, sites, nodes and route search.
