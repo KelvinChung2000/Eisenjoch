@@ -234,37 +234,46 @@ fn outputs_on(
         .collect()
 }
 
-/// The site wires of each tile type that leave the site over dedicated wires alone.
-pub(super) fn dedicated_exits(
+/// The site pins of each tile type that dedicated wires alone join to the tile.
+pub(super) fn dedicated_pins(
     ctx: &Context,
     router: &SiteRouter,
 ) -> FxHashMap<i32, FxHashSet<SiteWire>> {
     let chipdb = ctx.chipdb();
-    let mut exits_of: FxHashMap<i32, FxHashSet<SiteWire>> = FxHashMap::default();
+    let mut pins_of: FxHashMap<i32, FxHashSet<SiteWire>> = FxHashMap::default();
     let mut routed: FxHashSet<(i32, SiteWire)> = FxHashSet::default();
     for tile in 0..chipdb.num_tiles() {
         if router.model(ctx, tile).is_none() {
             continue;
         }
         let tile_type = chipdb.tile_type_index(tile);
-        for (index, pip) in (0..).zip(chipdb.tile_type(tile).pips.get()) {
-            let source = SiteWire(pip.src_wire);
+        for (index, data) in (0..).zip(chipdb.tile_type(tile).pips.get()) {
             let pip = PipId::new(tile, index);
-            if XilinxPipClass::of(chipdb, pip) != XilinxPipClass::SiteExit
-                || routed.contains(&(tile_type, source))
-            {
+            let class = XilinxPipClass::of(chipdb, pip);
+            let pin = match class {
+                XilinxPipClass::SiteExit => SiteWire(data.src_wire),
+                XilinxPipClass::SiteEntry => SiteWire(data.dst_wire),
+                _ => continue,
+            };
+            if routed.contains(&(tile_type, pin)) {
                 continue;
             }
-            let exits = exits_of.entry(tile_type).or_default();
-            if reaches_tile_routing(ctx, chipdb.pip_dst_wire(pip)) {
-                routed.insert((tile_type, source));
-                exits.remove(&source);
+            let is_routed = if class == XilinxPipClass::SiteExit {
+                reaches_tile_routing(ctx, chipdb.pip_dst_wire(pip))
             } else {
-                exits.insert(source);
+                let source = dedicated_source(ctx, router, WireId::new(tile, pin.0));
+                matches!(source, Source::TileRouting)
+            };
+            let pins = pins_of.entry(tile_type).or_default();
+            if is_routed {
+                routed.insert((tile_type, pin));
+                pins.remove(&pin);
+            } else {
+                pins.insert(pin);
             }
         }
     }
-    exits_of
+    pins_of
 }
 
 /// Whether a node with more than one source is downhill of `wire`, outside the sites.

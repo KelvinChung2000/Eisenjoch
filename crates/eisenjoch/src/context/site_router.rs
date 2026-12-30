@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
 
-use super::site_links::{dedicated_exits, SiteLinks};
+use super::site_links::{dedicated_pins, SiteLinks};
 use super::site_model::{Exit, LogicBel, PipRule, SiteModel, SiteWire, SiteWiring};
 use super::xc7_lut::LutPorts;
 use super::{BucketPin, Context};
@@ -119,12 +119,13 @@ struct SiteProblem<'a> {
 
 impl SiteProblem<'_> {
     fn sink_routes(&self, sink: SiteWire, source: Source) -> Vec<Route> {
+        let inputs = self.wiring.inputs_reaching(sink, self.variant);
         Self::routes_from(
             sink,
             |wire| self.wiring.sources(wire, self.variant),
             |wire| {
                 let at_source = source.is_at(self.wiring, wire);
-                (at_source || self.wiring.is_input_pin(wire)).then_some(!at_source)
+                (at_source || inputs.contains(&wire)).then_some(!at_source)
             },
         )
     }
@@ -321,10 +322,10 @@ impl SiteRouter {
             lut: LutPorts::new(ctx),
             links: Arc::default(),
         };
-        for (tile_type, exits) in dedicated_exits(ctx, &router) {
+        for (tile_type, pins) in dedicated_pins(ctx, &router) {
             let sites = router.tile_types[tile_type as usize].as_mut();
-            let sites = sites.expect("a tile type with a site exit has sites");
-            sites.model.wiring.set_dedicated_exits(exits);
+            let sites = sites.expect("a tile type with a site pin has sites");
+            sites.model.wiring.set_dedicated_pins(pins);
         }
         router.links = Arc::new(SiteLinks::new(ctx, &router));
         router
@@ -579,6 +580,8 @@ mod tests {
     const FF5_Q: SiteWire = SiteWire(8);
     const TIED: SiteWire = SiteWire(9);
     const CARRY_OUT: SiteWire = SiteWire(10);
+    const CARRY_IN: SiteWire = SiteWire(11);
+    const CARRY_INIT: SiteWire = SiteWire(12);
     const GND: i32 = 1;
     const VCC: i32 = 2;
 
@@ -710,13 +713,50 @@ mod tests {
             pip(XilinxPipClass::SiteInternal, CARRY_OUT, AMUX),
         ];
         let mut wiring = SiteWiring::new(letter_a_pips().into_iter().chain(carry));
-        wiring.set_dedicated_exits(FxHashSet::from_iter([CARRY_OUT]));
+        wiring.set_dedicated_pins(FxHashSet::from_iter([CARRY_OUT]));
         let mut nets = vec![SiteNet {
             cascades,
             ..net(Some(CARRY_OUT), &[], users)
         }];
         if o5_leaves {
             nets.push(net(Some(O5), &[], 1));
+        }
+        let problem = SiteProblem {
+            wiring: &wiring,
+            variant: 0,
+        };
+        assert_eq!(
+            route_site(&problem, &nets, &mut RouteCache::default()),
+            routable
+        );
+    }
+
+    #[rstest]
+    #[case::routed_pin_beside_ax(CARRY_INIT, true, false)]
+    #[case::routed_pin_alone(CARRY_INIT, false, true)]
+    #[case::captive_pin_beside_ax(CARRY_IN, true, true)]
+    fn a_dedicated_entry_serves_only_captive_pins(
+        #[case] sink: SiteWire,
+        #[case] ax_is_taken: bool,
+        #[case] routable: bool,
+    ) {
+        let pip = |class, src, dst| SitePip {
+            class,
+            src,
+            dst,
+            variant: 0,
+            bel: IdString::EMPTY,
+        };
+        let carry = [
+            pip(XilinxPipClass::SiteEntry, FABRIC, CARRY_IN),
+            pip(XilinxPipClass::SiteInternal, CARRY_IN, CARRY_INIT),
+            pip(XilinxPipClass::SiteInternal, AX, CARRY_INIT),
+        ];
+        let mut wiring = SiteWiring::new(letter_a_pips().into_iter().chain(carry));
+        wiring.set_dedicated_pins(FxHashSet::from_iter([CARRY_IN]));
+        let mut nets = vec![net(None, &[sink], 1)];
+        if ax_is_taken {
+            nets.push(net(None, &[FF_D], 1));
         }
         let problem = SiteProblem {
             wiring: &wiring,

@@ -1,5 +1,6 @@
 //! Clusters from the [`SiteLinks`] of the chipdb. A pin that no tile routing reaches, such as a
-//! `CARRY4` S or CIN pin, holds its driver in the slot at the other end of its link.
+//! `CARRY4` S or CIN pin, holds its driver in the slot at the other end of its link. So does a pin
+//! that would take the site input of another net of its cell, such as DI0 beside CYINIT.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -13,6 +14,8 @@ use crate::netlist::{CellId, CellPin, PortType, Property};
 
 const PASS_THROUGH_INIT: &str = "10";
 const PASS_THROUGH_INPUT: &str = "A1";
+/// The logical output of a LUT on either LUT BEL. The pair fixup moves it to O5 on an xN5LUT.
+const PASS_THROUGH_OUTPUT: &str = "O6";
 
 /// What packing over the links changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,7 +25,8 @@ pub struct LinkedPacking {
     pub clusters: usize,
 }
 
-/// Give every captive pin a driver of its own, then cluster the pins with their drivers.
+/// Give every captive or crowded pin a driver of its own, then cluster the pins with their
+/// drivers.
 pub fn pack_linked_cells(
     ctx: &mut Context,
     links: &SiteLinks,
@@ -55,8 +59,24 @@ fn captive_pins(ctx: &Context, links: &SiteLinks) -> Vec<CellPin> {
     pins
 }
 
-/// A driver serves one captive pin. Another pin on its net gets a copy of the driver, and a pin
-/// whose driver has no link to it gets a pass-through LUT.
+/// The pins that have a link from a LUT and share their only site input with another net.
+fn crowded_pins(ctx: &Context, links: &SiteLinks) -> Vec<CellPin> {
+    let Some(inputs) = ctx.site_inputs() else {
+        return Vec::new();
+    };
+    let cells = ctx.design.iter_alive_cells();
+    let crowded = cells.flat_map(|(cell, info)| {
+        let bels = ctx.bucket_bel_list(info.cell_type);
+        let bel = bels.first();
+        bel.map_or_default(|&bel| inputs.crowded_pins(ctx, cell, bel))
+    });
+    crowded
+        .filter(|&pin| lut_link(ctx, links, BucketPin::of(ctx, pin)).is_some())
+        .collect()
+}
+
+/// A driver serves one captive or crowded pin. Another pin on its net gets a copy of the driver,
+/// and a pin whose driver has no link to it gets a pass-through LUT.
 fn hold_captive_drivers(
     ctx: &mut Context,
     links: &SiteLinks,
@@ -64,7 +84,9 @@ fn hold_captive_drivers(
 ) -> Result<Vec<HeldDriver>, PackerError> {
     let mut held: Vec<HeldDriver> = Vec::new();
     let mut user_of: FxHashMap<CellId, CellPin> = FxHashMap::default();
-    for user in captive_pins(ctx, links) {
+    let mut users = captive_pins(ctx, links);
+    users.extend(crowded_pins(ctx, links));
+    for user in users {
         let net = ctx.design.cell(user.cell).port_net(user.port);
         let Some(driver) = net.and_then(|net| ctx.design.net(net).driver()) else {
             continue;
@@ -158,7 +180,7 @@ fn clone_driver(ctx: &mut Context, driver: CellPin, user: CellPin) -> CellId {
 
 fn insert_pass_through(ctx: &mut Context, user: CellPin, link: SiteLink) -> CellId {
     let source = ctx.design.cell(user.cell).port_net(user.port);
-    let source = source.expect("a captive pin is connected");
+    let source = source.expect("a held pin is connected");
     let name = ctx.id(&format!("$pass_through${}", pin_name(ctx, user)));
     let lut = ctx.design.add_cell(name, link.driver.bucket);
     let (init, input) = (ctx.id("INIT"), ctx.id(PASS_THROUGH_INPUT));
@@ -167,7 +189,8 @@ fn insert_pass_through(ctx: &mut Context, user: CellPin, link: SiteLink) -> Cell
         .set_param(init, Property::BitVector(PASS_THROUGH_INIT.to_owned()))
         .add_port(input, PortType::In);
     connect_port(ctx, lut, input, source);
-    drive_from(ctx, lut, CellPin::new(lut, link.driver.pin), user);
+    let output = ctx.id(PASS_THROUGH_OUTPUT);
+    drive_from(ctx, lut, CellPin::new(lut, output), user);
     lut
 }
 
