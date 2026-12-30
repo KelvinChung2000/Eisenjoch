@@ -396,7 +396,7 @@ impl Memory {
             })
         });
         let mut memories: Vec<_> = memories.collect();
-        memories.sort_by_key(|memory| memory.depth);
+        memories.sort_by_key(|memory| (memory.depth, memory.read));
         memories
     }
 }

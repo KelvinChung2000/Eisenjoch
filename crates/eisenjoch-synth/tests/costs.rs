@@ -1,5 +1,6 @@
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use common::fabric::{database, Bels};
@@ -140,4 +141,56 @@ fn a_technology_without_what_the_costs_need_is_an_error(
     let costs = TechnologyCosts::measure(circt(), &technology, device);
     let error = costs.err().unwrap().to_string();
     assert!(error.contains(expected), "{error}");
+}
+
+fn written(directory: &str) -> String {
+    costs_in(directory).to_json(&technology_in(directory))
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn the_shipped_costs_are_those_of_the_technology() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(XC7)
+        .join("costs.json");
+    let shipped = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        shipped == written(XC7),
+        "{path:?} is old. Write it again with `eisenjoch costs`."
+    );
+}
+
+#[rstest]
+#[case::same(None, |text: String| text, None)]
+#[case::other_technology(None, |text: String| text.replace("\"technology\": \"", "\"technology\": \"0"), Some("files of the technology changed"))]
+#[case::other_version(None, |text: String| text.replace("eisenjoch-synth ", "eisenjoch-synth 9."), Some("was written by eisenjoch-synth 9."))]
+#[case::no_costs(None, |_: String| String::from("{}"), Some("does not hold costs"))]
+#[case::other_device(
+    Some(Bels::new("LOGIC_CELL", 128).linked("COUT", "CIN", 128)),
+    |text: String| text,
+    Some("has other cells of the technology")
+)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_cost_file_holds_for_its_technology_and_device(
+    #[case] bels: Option<Bels>,
+    #[case] change: fn(String) -> String,
+    #[case] expected: Option<&str>,
+) {
+    let technology = technology_in(COMPLETE);
+    let device = match bels {
+        Some(bels) => technology.device(&database(&[bels])).unwrap(),
+        None => costs_in(COMPLETE).device().clone(),
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("costs.json");
+    std::fs::write(&path, change(written(COMPLETE))).unwrap();
+    let read = TechnologyCosts::read(&path, &technology, device);
+    match (read, expected) {
+        (Ok(costs), None) => assert_eq!(costs.to_json(&technology), written(COMPLETE)),
+        (Err(error), Some(expected)) => {
+            let error = error.to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        (read, expected) => panic!("{:?} instead of {expected:?}", read.err()),
+    }
 }

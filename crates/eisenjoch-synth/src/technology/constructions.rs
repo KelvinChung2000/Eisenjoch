@@ -16,6 +16,13 @@ pub(super) struct ConstructionEntry {
     maps: Vec<PathBuf>,
 }
 
+impl ConstructionEntry {
+    pub(super) fn files(&self) -> impl Iterator<Item = &Path> {
+        let files = std::iter::once(&self.function).chain(&self.maps);
+        files.map(PathBuf::as_path)
+    }
+}
+
 /// A parameter of a map file that the pass sets, next to those of the function file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Fact {

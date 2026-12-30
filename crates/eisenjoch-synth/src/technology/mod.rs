@@ -4,6 +4,7 @@ mod condition;
 pub(crate) mod constructions;
 mod delay_file;
 mod device;
+pub(crate) mod digest;
 pub(crate) mod elaboration;
 pub(crate) mod known_cell;
 mod link;
@@ -30,6 +31,7 @@ use crate::target::{Device, LutLibrary, Picoseconds};
 use crate::Error;
 use attributes::Role;
 use constructions::{ConstructionEntry, Constructions};
+use digest::Digest;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
@@ -199,6 +201,7 @@ pub struct Technology {
     pub(crate) bels: NamedBels,
     timing: BTreeMap<String, CellTiming>,
     luts: LutLibrary,
+    digest: Digest,
 }
 
 impl Technology {
@@ -220,6 +223,7 @@ impl Technology {
         if lists(KnownCell::InputPad) != lists(KnownCell::OutputPad) {
             return Err(TechnologyError::OnePad);
         }
+        let digest = Digest::of(directory, &manifest)?;
         let black_boxes = directory.join(manifest.black_boxes);
         let black_boxes = MapFile::read(black_boxes, BTreeMap::new(), Role::BlackBoxes)?;
         let facts = BlackBox::all(&black_boxes)?;
@@ -262,7 +266,12 @@ impl Technology {
             bels,
             timing,
             luts,
+            digest,
         })
+    }
+
+    pub(crate) fn digest(&self) -> &Digest {
+        &self.digest
     }
 
     pub fn luts(&self) -> &LutLibrary {

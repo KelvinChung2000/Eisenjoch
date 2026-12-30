@@ -49,6 +49,14 @@ pub(crate) struct Entry {
     shapes: Vec<ShapeEntry>,
 }
 
+impl Entry {
+    pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
+        [&self.function, &self.map]
+            .into_iter()
+            .map(PathBuf::as_path)
+    }
+}
+
 /// The values of the parameters that change widths or depths, for a form in which the
 /// device has a cell.
 #[derive(Clone, Debug, Default, Deserialize)]

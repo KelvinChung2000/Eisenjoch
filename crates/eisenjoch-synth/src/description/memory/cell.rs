@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::target::{Blocks, Footprint};
 
 /// A generic memory cell, with what its ports do for each value of their options.
@@ -11,7 +13,7 @@ pub(crate) struct MemoryCell {
 }
 
 /// A depth and a width that the cell can take.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct MemoryShape {
     pub(crate) parameters: Vec<(String, u32)>,
     pub(crate) address_bits: u32,

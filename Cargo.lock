@@ -510,6 +510,7 @@ name = "eisenjoch-python"
 version = "0.1.0"
 dependencies = [
  "eisenjoch",
+ "eisenjoch-synth",
  "fasm-toolkit",
  "himbaechel-chipdb",
  "indexmap",
@@ -536,6 +537,7 @@ dependencies = [
  "sdf-toolkit",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "toml",

@@ -36,7 +36,7 @@ mod word;
 use std::path::{Path, PathBuf};
 
 pub use context::{Context, Module, VerilogSources};
-pub use costs::TechnologyCosts;
+pub use costs::{CostFileError, TechnologyCosts};
 pub use description::DescriptionError;
 pub use json::{UnmappedOp, UnmappedOps};
 pub use operation::{Location, Value};
@@ -112,6 +112,8 @@ pub enum Error {
     Technology(#[from] TechnologyError),
     #[error(transparent)]
     Description(#[from] DescriptionError),
+    #[error(transparent)]
+    CostFile(#[from] CostFileError),
     #[error("The mapping of small designs does not show the costs of the technology. {0}")]
     Costs(Box<Self>),
     #[error("Cell `{cell}` has no timing, and the costs need it. Add the cell to the SDF file that `timing` in the manifest names.")]

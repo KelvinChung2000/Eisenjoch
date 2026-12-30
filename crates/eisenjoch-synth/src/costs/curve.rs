@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use crate::target::{Blocks, Cost, Delay, Picoseconds, Sites};
 
 /// A cost in LUTs of one width.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Point {
     pub(super) width: u32,
     pub(super) sites: f64,
@@ -9,7 +11,7 @@ pub(super) struct Point {
 }
 
 /// How the cost of an operator grows with its width, as straight lines between points.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Curve(Vec<Point>);
 
 impl Curve {

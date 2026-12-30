@@ -1,4 +1,5 @@
 mod curve;
+mod file;
 mod measurement;
 mod samples;
 
@@ -14,6 +15,8 @@ use crate::target::{
 use crate::technology::Technology;
 use crate::{Circt, Error};
 use curve::{whole, Curve};
+pub use file::CostFileError;
+use serde::{Deserialize, Serialize};
 
 /// The logic of a design shares LUTs, so that they hold more gates and choices than those
 /// of an operator alone.
@@ -28,6 +31,7 @@ pub struct TechnologyCosts {
     multipliers: Mutex<HashMap<(Extent, Extent, u32), Option<Multiplier>>>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Measured {
     adder: Curve,
     subtractor: Curve,
@@ -49,14 +53,14 @@ struct Measured {
 }
 
 /// The cost of an operator whose bits do not depend on each other.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Bitwise {
     /// Of one bit.
     area: f64,
     delay: Picoseconds,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Memory {
     read: Read,
     depth: u64,
@@ -66,7 +70,7 @@ struct Memory {
 }
 
 /// A shape of a memory cell that takes blocks.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct BlockShape {
     shape: MemoryShape,
     reads_without_clock: bool,

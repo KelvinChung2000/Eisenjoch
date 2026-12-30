@@ -3,9 +3,11 @@ use std::iter::Sum;
 use std::num::NonZeroU64;
 use std::ops::{Add, Div, Mul};
 
+use serde::{Deserialize, Serialize};
+
 /// LUT positions of slices. A carry chain needs one site per bit, even where the
 /// LUT function already exists elsewhere.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Sites(pub u64);
 
 /// The type of BEL of a block that a device has few of, by its place among those that the
@@ -14,7 +16,7 @@ pub struct Sites(pub u64);
 pub struct BlockKind(pub(crate) usize);
 
 /// Blocks of each kind, such as DSPs and block RAMs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blocks([u64; Self::MAX_KINDS]);
 
 impl Blocks {
@@ -90,7 +92,7 @@ impl Mul<u64> for Blocks {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Picoseconds(pub u64);
 
 macro_rules! quantity {
@@ -214,7 +216,7 @@ impl Sum for Resources {
 
 /// The delay to the lowest bit of a word, and the time that a carry needs from
 /// there to the highest bit. Carries in adders that follow each other overlap.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delay {
     pub lowest_bit: Picoseconds,
     pub carry: Picoseconds,
@@ -287,7 +289,7 @@ impl Cost {
 }
 
 /// What a device lacks for a cell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Missing {
     pub(crate) bels: BTreeSet<String>,
     /// The shapes that need them, by their places.
@@ -363,6 +365,10 @@ impl Device {
 
     pub(crate) fn missing(&self, cell: &str) -> Option<&Missing> {
         self.missing.get(cell)
+    }
+
+    pub(crate) fn all_missing(&self) -> &BTreeMap<String, Missing> {
+        &self.missing
     }
 
     pub(crate) fn offers_the_cells_of(&self, other: &Self) -> bool {
@@ -461,7 +467,7 @@ impl Capacity {
 }
 
 /// What a cell takes of a device.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Footprint {
     /// The LUT sites that nothing else can use.
     pub(crate) area: f64,
@@ -542,7 +548,7 @@ impl AddedLogic {
 
 /// The delays of LUTs and registers, each with the net in front of it, and what one LUT
 /// takes in.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Delays {
     pub register: Picoseconds,
     pub lut: Picoseconds,
@@ -552,7 +558,7 @@ pub struct Delays {
 }
 
 /// The delays of a cell that multiplies, each with the net in front of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DspDelays {
     /// To the output of the cell, or to the register behind the multiplier.
     pub multiply: Picoseconds,
@@ -570,7 +576,7 @@ pub struct DspDelays {
 pub struct DspId(pub(crate) usize);
 
 /// The widest operands that a cell multiplies, by the signs of both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Widths(pub(crate) [[[u32; 2]; 2]; 2]);
 
 impl Widths {
@@ -586,7 +592,7 @@ impl Widths {
 }
 
 /// The laws and the costs of a described cell that multiplies.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Dsp {
     /// The name of the description, and the index of the shape in it.
     pub(crate) cell: String,
@@ -600,7 +606,7 @@ pub struct Dsp {
 }
 
 /// The adder behind the multipliers of a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DspAdder {
     /// The width of the sums that the cell can give.
     pub(crate) width: u32,
@@ -858,7 +864,7 @@ pub trait TargetCosts: Send + Sync {
 }
 
 /// When a memory gives the word at an address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Read {
     AfterAddress,
     AfterClock,

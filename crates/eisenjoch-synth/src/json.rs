@@ -10,7 +10,7 @@ use crate::view::{Design, Direction, HwModule, OpKind};
 use crate::wiring::Bit;
 use crate::Error;
 
-const CREATOR: &str = concat!("eisenjoch-synth ", env!("CARGO_PKG_VERSION"));
+pub(crate) const CREATOR: &str = concat!("eisenjoch-synth ", env!("CARGO_PKG_VERSION"));
 /// Yosys numbers the nets from here, because `0` and `1` are its constants.
 const FIRST_NET: usize = 2;
 const SET: &str = "00000000000000000000000000000001";
