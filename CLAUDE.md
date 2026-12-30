@@ -56,6 +56,10 @@ uv run python benchmark/drivers/<benchmark_script>.py
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
 - `crates/eisenjoch-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
   `himbaechel-chipdb` reader
+- `crates/eisenjoch-synth/` - synthesis on CIRCT's hw, comb and seq dialects, with the sv-elab bridge in
+  `native/`. Its tests need `CIRCT_ROOT` and `EISENJOCH_SV_ELAB`, so CI skips them
+- `technologies/` - the cells, maps and delays that synthesis maps to (xc7, FABulous). No Rust file
+  names a technology
 - `crates/himbaechel-chipdb/` - reader for nextpnr-himbaechel chip databases and their FASM section
 - `crates/himbaechel-device/` - device layer on that reader: names, sites, nodes and route search.
   fasmpp uses both crates. They depend on no `fasm` or `eisenjoch` crate, and a test checks it

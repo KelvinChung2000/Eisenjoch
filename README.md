@@ -60,9 +60,9 @@ Load the bridge with `nextpnr_upstream::Nextpnr::load` and pass a `Request` to
 Yosys JSON input, the output path, the placer, the router, the seed and the last
 stage to run. The first supported device is the Himbächel `EX1` device.
 
-## Import Verilog into CIRCT IR
+## Synthesise Verilog
 
-The `circt-ir` crate holds a design in CIRCT's hw, comb and seq dialects. It
+The `eisenjoch-synth` crate holds a design in CIRCT's hw, comb and seq dialects. It
 loads CIRCT at run time, so the workspace builds without it. Unpack the Linux
 release and set `CIRCT_ROOT` to its directory:
 
@@ -80,7 +80,7 @@ from GitHub. Set `EISENJOCH_SV_ELAB` to the library:
 
 ```sh
 git submodule update --init --checkout --recursive -- third_party/sv-elab
-cmake -S crates/circt-ir/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release
+cmake -S crates/eisenjoch-synth/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release
 cmake --build build/sv-elab --target eisenjoch-sv-elab
 export EISENJOCH_SV_ELAB="$PWD/build/sv-elab/libeisenjoch-sv-elab.so"
 ```
@@ -98,10 +98,10 @@ ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
 prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
 
 ```sh
-cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
-  --chipdb=chipdb-xc7a100t.bin --technology=crates/circt-ir/technologies/xc7 --word-level \
+cargo run -p eisenjoch-synth --example import -- "$CIRCT_ROOT" \
+  --chipdb=chipdb-xc7a100t.bin --technology=technologies/xc7 --word-level \
   diffeq_paj_convert benchmark/verilog/diffeq1.v
-Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
+Z3_LIBRARY=/path/to/libz3.so cargo test -p eisenjoch-synth -- --include-ignored
 ```
 
 `opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline
@@ -109,8 +109,8 @@ takes the passes that `opt --list-passes` prints and those of CIRCT. Some passes
 choose by the costs of the technology and the resources of the device.
 
 ```sh
-cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
-  --chipdb=chipdb-xc7a100t.bin --technology=crates/circt-ir/technologies/xc7 \
+cargo run -p eisenjoch-synth --example opt -- "$CIRCT_ROOT" \
+  --chipdb=chipdb-xc7a100t.bin --technology=technologies/xc7 \
   --passes=canonicalize,arith-combine design.mlir
 ```
 
@@ -118,10 +118,10 @@ cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
 
 A technology is a directory with a `technology.toml`, a Verilog file that declares its
 cells, an SDF file with their delays, and a function file and a map file for each generic
-cell that the passes can use. `crates/circt-ir/technologies` holds `xc7` and `fabulous`,
+cell that the passes can use. `technologies` holds `xc7` and `fabulous`,
 and files in `common` that several technologies name. A new technology needs no change in
 Rust.
-`crates/circt-ir/tests/technologies/one-of-each` is a small one to start from, with a
+`crates/eisenjoch-synth/tests/technologies/one-of-each` is a small one to start from, with a
 LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 
 1. Declare the cells as black boxes with their [attributes](#attributes-of-the-cells). Take
@@ -166,8 +166,8 @@ The manifest has these entries:
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
 ```sh
-cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --chipdb=chipdb-xc7a100t.bin \
-  --technology=crates/circt-ir/technologies/xc7 --output=json \
+cargo run -p eisenjoch-synth --example import -- "$CIRCT_ROOT" --chipdb=chipdb-xc7a100t.bin \
+  --technology=technologies/xc7 --output=json \
   sha1 benchmark/verilog/sha.v > sha.json
 ```
 
@@ -221,7 +221,7 @@ other. The last `techmap{map=cells}` turns these cells into real ones.
 ### Build sums and comparisons
 
 The pass asks for `$add` and `$sum`, and their map files also use `$carry`. The function
-files are in `crates/circt-ir/technologies/common/constructions`:
+files are in `technologies/common/constructions`:
 
 | Operator | Function |
 | --- | --- |

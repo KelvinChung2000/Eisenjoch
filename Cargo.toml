@@ -2,10 +2,10 @@
 resolver = "2"
 members = [
     "crates/chipdb-layout",
-    "crates/circt-ir",
     "crates/eisenjoch",
     "crates/eisenjoch-db",
     "crates/eisenjoch-python",
+    "crates/eisenjoch-synth",
     "crates/himbaechel-chipdb",
     "crates/himbaechel-device",
     "crates/himbaechel-fixtures",

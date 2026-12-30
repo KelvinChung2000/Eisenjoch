@@ -1,0 +1,29 @@
+[package]
+name = "eisenjoch-synth"
+version = "0.1.0"
+edition = "2021"
+description = "Word-level synthesis IR on CIRCT's hw, comb and seq dialects"
+
+[dependencies]
+batsat = "0.6"
+glob = "0.3"
+eisenjoch-db = { workspace = true }
+libloading = "0.8"
+num-bigint = "0.4"
+once_cell = "1.21"
+rayon = { workspace = true }
+rustc-hash = { workspace = true }
+sdf-toolkit = { git = "https://github.com/FPGA-Research/SDF-toolkit", rev = "d8041c2747f13085e790616f27f57e3566bb8f31" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"
+thiserror = { workspace = true }
+toml = "1"
+winnow = "1"
+
+[dev-dependencies]
+eisenjoch-db = { workspace = true, features = ["test-utils"] }
+rstest = "0.28"
+
+[lints]
+workspace = true

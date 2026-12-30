@@ -237,28 +237,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "circt-ir"
-version = "0.1.0"
-dependencies = [
- "batsat",
- "eisenjoch-db",
- "glob",
- "libloading",
- "num-bigint",
- "once_cell",
- "rayon",
- "rstest",
- "rustc-hash",
- "sdf-toolkit",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "winnow",
-]
-
-[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -540,6 +518,28 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "strum 0.27.2",
+]
+
+[[package]]
+name = "eisenjoch-synth"
+version = "0.1.0"
+dependencies = [
+ "batsat",
+ "eisenjoch-db",
+ "glob",
+ "libloading",
+ "num-bigint",
+ "once_cell",
+ "rayon",
+ "rstest",
+ "rustc-hash",
+ "sdf-toolkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "winnow",
 ]
 
 [[package]]
