@@ -99,6 +99,8 @@ files = [
     "bels/logic_map.v",
     "bels/carry_map.v",
     "bels/lut_memory_map.v",
+    "bels/block_ram_map.v",
+    "bels/dsp_map.v",
     "bels/io_map.v",
 ]
 black_boxes = "bels/bels.v"
