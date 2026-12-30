@@ -9,7 +9,7 @@ use super::back_annotation::{IopathDelay, TimingCheck};
 use super::interconnect::DelayBounds;
 use super::role::{CellRole, CellTiming, Roles};
 use super::{StaBuildError, PS_IN_NS};
-use crate::chipdb::{ChipDb, SpeedGradePod};
+use crate::chipdb::{CellPinRegArcPod, ChipDb, SpeedGradePod};
 use crate::common::{ClockEdge, DelayT, IdString};
 use crate::context::Context;
 use crate::netlist::{CellInfo, CellPin, NetId, PortType};
@@ -34,24 +34,35 @@ struct DelayArc {
     bounds: DelayBounds,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CheckArc {
+    data: IdString,
+    clock: IdString,
+    edge: ClockEdge,
+    setup_ps: DelayT,
+    hold_ps: DelayT,
+}
+
 #[derive(Debug)]
 pub(super) struct CellType {
     pub timing: CellTiming,
     pub ports: BTreeMap<String, TypePort>,
     delay_arcs: Vec<DelayArc>,
+    checks: Vec<CheckArc>,
 }
 
 /// The liberty cell `cell` instantiates: its own for a timed region plug, whose arcs are
 /// per instance, else its netlist type.
-pub(super) fn liberty_name(ctx: &Context, timing: CellTiming, cell: &CellInfo) -> String {
+pub(super) fn liberty_name(ctx: &Context, timing: &CellTiming, cell: &CellInfo) -> String {
     match timing {
         CellTiming::Plug => format!(
             "{}$plug${}",
             ctx.name_of(cell.cell_type),
             ctx.name_of(cell.name)
         ),
-        CellTiming::SpeedGrade { type_idx } => {
-            format!("{}$timing${type_idx}", ctx.name_of(cell.cell_type))
+        CellTiming::SpeedGrade { types } => {
+            let types: Vec<String> = types.iter().map(usize::to_string).collect();
+            format!("{}$timing${}", ctx.name_of(cell.cell_type), types.join("$"))
         }
         CellTiming::BlackBox => ctx.name_of(cell.cell_type).to_owned(),
     }
@@ -64,14 +75,15 @@ pub(super) fn cell_types(
 ) -> Result<BTreeMap<String, CellType>, StaBuildError> {
     let mut types: BTreeMap<String, CellType> = BTreeMap::new();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
-        let CellRole::Instance(timing) = roles.cells[&cell_id] else {
+        let CellRole::Instance(timing) = &roles.cells[&cell_id] else {
             continue;
         };
         let type_name = liberty_name(ctx, timing, cell);
         let cell_type = types.entry(type_name.clone()).or_insert_with(|| CellType {
-            timing,
+            timing: timing.clone(),
             ports: BTreeMap::new(),
             delay_arcs: Vec::new(),
+            checks: Vec::new(),
         });
         for (&port, data) in cell.ports() {
             let port_name = ctx.name_of(port);
@@ -95,11 +107,12 @@ pub(super) fn cell_types(
     for cell_type in types.values_mut() {
         declare_clock_pins(ctx, speed_grade, cell_type);
         cell_type.delay_arcs = delay_arcs(ctx, speed_grade, cell_type);
+        cell_type.checks = checks(ctx, speed_grade, cell_type);
     }
     for (_, cell) in ctx.design.iter_alive_cells() {
         if let Some(plug) = cell.plug().filter(|plug| !plug.arcs.is_empty()) {
             let cell_type = types
-                .get_mut(&liberty_name(ctx, CellTiming::Plug, cell))
+                .get_mut(&liberty_name(ctx, &CellTiming::Plug, cell))
                 .expect("every timed plug has its own liberty cell");
             cell_type.delay_arcs = plug
                 .arcs
@@ -124,9 +137,13 @@ pub(super) fn register_clock_nets(
     speed_grade: &SpeedGradePod,
     roles: &Roles,
 ) -> BTreeSet<NetId> {
+    let toggles = |net: &NetId| {
+        let driver = ctx.design.net(*net).driver();
+        !driver.is_some_and(|pin| matches!(roles.cells[&pin.cell], CellRole::Constant(_)))
+    };
     let mut nets = BTreeSet::new();
     for (&cell_id, role) in &roles.cells {
-        let CellRole::Instance(CellTiming::SpeedGrade { type_idx }) = role else {
+        let CellRole::Instance(CellTiming::SpeedGrade { types }) = role else {
             continue;
         };
         let cell = ctx.design.cell(cell_id);
@@ -135,9 +152,13 @@ pub(super) fn register_clock_nets(
                 id,
                 dir: port.port_type(),
             };
-            let clocks = register_arcs(ctx, speed_grade, *type_idx, &port)
+            let clocks = register_arcs(ctx, speed_grade, types, &port)
                 .map(|(_, _, pod)| IdString(ChipDb::reg_arc_info(pod).clock_port));
-            nets.extend(clocks.filter_map(|clock| cell.port_net(clock)));
+            nets.extend(
+                clocks
+                    .filter_map(|clock| cell.port_net(clock))
+                    .filter(toggles),
+            );
         }
     }
     nets
@@ -159,41 +180,25 @@ pub(super) fn iopaths(ctx: &Context, cell_type: &CellType) -> Vec<IopathDelay> {
         .collect()
 }
 
-pub(super) fn timing_checks(
-    ctx: &Context,
-    speed_grade: &SpeedGradePod,
-    cell_type: &CellType,
-) -> Vec<TimingCheck> {
-    let CellTiming::SpeedGrade { type_idx } = cell_type.timing else {
-        return Vec::new();
-    };
-    cell_type
-        .ports
-        .iter()
-        .filter(|(_, port)| port.dir == PortType::In)
-        .flat_map(|(data, port)| {
-            register_arcs(ctx, speed_grade, type_idx, port).map(move |(clock, edge, pod)| {
-                let info = ChipDb::reg_arc_info(pod);
-                TimingCheck {
-                    data: data.clone(),
-                    clock: clock.to_owned(),
-                    edge,
-                    setup_ps: info.setup.max_delay,
-                    hold_ps: info.hold.max_delay,
-                }
-            })
-        })
-        .collect()
+pub(super) fn timing_checks(ctx: &Context, cell_type: &CellType) -> Vec<TimingCheck> {
+    let checks = cell_type.checks.iter().map(|check| TimingCheck {
+        data: ctx.name_of(check.data).to_owned(),
+        clock: ctx.name_of(check.clock).to_owned(),
+        edge: check.edge,
+        setup_ps: check.setup_ps,
+        hold_ps: check.hold_ps,
+    });
+    checks.collect()
 }
 
 fn declare_clock_pins(ctx: &Context, speed_grade: &SpeedGradePod, cell_type: &mut CellType) {
-    let CellTiming::SpeedGrade { type_idx } = cell_type.timing else {
+    let CellTiming::SpeedGrade { types } = &cell_type.timing else {
         return;
     };
     let clocks: Vec<IdString> = cell_type
         .ports
         .values()
-        .flat_map(|port| register_arcs(ctx, speed_grade, type_idx, port))
+        .flat_map(|port| register_arcs(ctx, speed_grade, types, port))
         .map(|(_, _, pod)| IdString(ChipDb::reg_arc_info(pod).clock_port))
         .collect();
     for clock in clocks {
@@ -207,43 +212,85 @@ fn declare_clock_pins(ctx: &Context, speed_grade: &SpeedGradePod, cell_type: &mu
     }
 }
 
+/// Arcs of several cell types between the same pins are parallel, so they become one arc with
+/// the bounds of all.
 fn delay_arcs(ctx: &Context, speed_grade: &SpeedGradePod, cell_type: &CellType) -> Vec<DelayArc> {
-    let CellTiming::SpeedGrade { type_idx } = cell_type.timing else {
+    let CellTiming::SpeedGrade { types } = &cell_type.timing else {
         return Vec::new();
     };
     let chipdb = ctx.chipdb();
-    let outputs = cell_type
-        .ports
-        .values()
-        .filter(|port| matches!(port.dir, PortType::Out | PortType::InOut));
+    let ports = || cell_type.ports.values();
+    let outputs = ports().filter(|port| matches!(port.dir, PortType::Out | PortType::InOut));
     let mut arcs = Vec::new();
     for &output in outputs {
-        for input in cell_type
-            .ports
-            .values()
-            .filter(|port| port.dir == PortType::In)
-        {
-            let timing =
-                chipdb.cell_comb_timing(speed_grade, type_idx, input.id.index(), output.id.index());
-            if let Some(timing) = timing {
+        for &input in ports().filter(|port| port.dir == PortType::In) {
+            let (from, to) = (input.id.index(), output.id.index());
+            let delays = types
+                .iter()
+                .filter_map(|&type_idx| chipdb.cell_comb_timing(speed_grade, type_idx, from, to));
+            if let Some(bounds) = delays.map(DelayBounds::of).reduce(parallel) {
                 arcs.push(DelayArc {
-                    from: *input,
+                    from: input,
                     to: output,
                     kind: DelayArcKind::Combinational,
-                    bounds: DelayBounds::of(timing),
+                    bounds,
                 });
             }
         }
-        for (clock, edge, pod) in register_arcs(ctx, speed_grade, type_idx, &output) {
-            arcs.push(DelayArc {
-                from: cell_type.ports[clock],
-                to: output,
-                kind: DelayArcKind::Launch(edge),
-                bounds: DelayBounds::of(ChipDb::reg_arc_clock_to_q(pod)),
-            });
+        let mut launches: BTreeMap<(&str, bool), DelayArc> = BTreeMap::new();
+        for (clock, edge, pod) in register_arcs(ctx, speed_grade, types, &output) {
+            let bounds = DelayBounds::of(ChipDb::reg_arc_clock_to_q(pod));
+            launches
+                .entry((clock, edge == ClockEdge::Falling))
+                .and_modify(|arc| arc.bounds = parallel(arc.bounds, bounds))
+                .or_insert_with(|| DelayArc {
+                    from: cell_type.ports[clock],
+                    to: output,
+                    kind: DelayArcKind::Launch(edge),
+                    bounds,
+                });
         }
+        arcs.extend(launches.into_values());
     }
     arcs
+}
+
+fn parallel(a: DelayBounds, b: DelayBounds) -> DelayBounds {
+    DelayBounds {
+        early_ps: a.early_ps.min(b.early_ps),
+        late_ps: a.late_ps.max(b.late_ps),
+    }
+}
+
+/// Several cell types can check one input against one clock edge. The strictest value holds.
+fn checks(ctx: &Context, speed_grade: &SpeedGradePod, cell_type: &CellType) -> Vec<CheckArc> {
+    let CellTiming::SpeedGrade { types } = &cell_type.timing else {
+        return Vec::new();
+    };
+    let ports = cell_type.ports.values();
+    let mut found = Vec::new();
+    for input in ports.filter(|port| port.dir == PortType::In) {
+        let mut checks: BTreeMap<(&str, bool), CheckArc> = BTreeMap::new();
+        for (clock, edge, pod) in register_arcs(ctx, speed_grade, types, input) {
+            let info = ChipDb::reg_arc_info(pod);
+            let (setup_ps, hold_ps) = (info.setup.max_delay, info.hold.max_delay);
+            checks
+                .entry((clock, edge == ClockEdge::Falling))
+                .and_modify(|check| {
+                    check.setup_ps = check.setup_ps.max(setup_ps);
+                    check.hold_ps = check.hold_ps.max(hold_ps);
+                })
+                .or_insert(CheckArc {
+                    data: input.id,
+                    clock: IdString(info.clock_port),
+                    edge,
+                    setup_ps,
+                    hold_ps,
+                });
+        }
+        found.extend(checks.into_values());
+    }
+    found
 }
 
 pub(super) fn cell_delay_annotations(
@@ -254,7 +301,7 @@ pub(super) fn cell_delay_annotations(
 ) -> DelayAnnotations<SessionNodeKey> {
     let mut annotations = DelayAnnotations::new();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
-        let CellRole::Instance(timing) = roles.cells[&cell_id] else {
+        let CellRole::Instance(timing) = &roles.cells[&cell_id] else {
             continue;
         };
         for arc in &types[&liberty_name(ctx, timing, cell)].delay_arcs {
@@ -270,14 +317,10 @@ pub(super) fn cell_delay_annotations(
     annotations
 }
 
-pub(super) fn library(
-    ctx: &Context,
-    speed_grade: &SpeedGradePod,
-    types: &BTreeMap<String, CellType>,
-) -> Library {
+pub(super) fn library(ctx: &Context, types: &BTreeMap<String, CellType>) -> Library {
     let cells = types
         .iter()
-        .map(|(name, cell_type)| liberty_cell(ctx, speed_grade, name, cell_type))
+        .map(|(name, cell_type)| liberty_cell(ctx, name, cell_type))
         .collect();
     let mut units = Units::default();
     units.time.scale = PS_IN_NS;
@@ -291,18 +334,13 @@ pub(super) fn library(
     }
 }
 
-fn liberty_cell(
-    ctx: &Context,
-    speed_grade: &SpeedGradePod,
-    name: &str,
-    cell_type: &CellType,
-) -> Cell {
+fn liberty_cell(ctx: &Context, name: &str, cell_type: &CellType) -> Cell {
     let pins = cell_type
         .ports
         .iter()
         .map(|(pin_name, port)| {
             let arcs = match port.dir {
-                PortType::In => check_arcs(ctx, speed_grade, cell_type, port),
+                PortType::In => check_arcs(ctx, cell_type, port),
                 PortType::Out | PortType::InOut => cell_type
                     .delay_arcs
                     .iter()
@@ -345,46 +383,35 @@ fn delay_arc(ctx: &Context, arc: &DelayArc) -> TimingArc {
     }
 }
 
-fn check_arcs(
-    ctx: &Context,
-    speed_grade: &SpeedGradePod,
-    cell_type: &CellType,
-    input: &TypePort,
-) -> Vec<TimingArc> {
-    let CellTiming::SpeedGrade { type_idx } = cell_type.timing else {
-        return Vec::new();
-    };
-    let mut arcs = Vec::new();
-    for (clock, edge, pod) in register_arcs(ctx, speed_grade, type_idx, input) {
-        let info = ChipDb::reg_arc_info(pod);
-        let related_pin = clock.to_owned();
-        for (check, value) in [
-            ("setup", info.setup.max_delay),
-            ("hold", info.hold.max_delay),
-        ] {
+fn check_arcs(ctx: &Context, cell_type: &CellType, input: &TypePort) -> Vec<TimingArc> {
+    let checks = cell_type.checks.iter();
+    let checks = checks.filter(|check| check.data == input.id);
+    let arcs = checks.flat_map(|check| {
+        [("setup", check.setup_ps), ("hold", check.hold_ps)].map(|(kind, value)| {
             let constraint = Some(scalar(value));
-            arcs.push(TimingArc {
-                related_pin: related_pin.clone(),
-                timing_type: format!("{check}_{}", edge_name(edge)),
+            TimingArc {
+                related_pin: ctx.name_of(check.clock).to_owned(),
+                timing_type: format!("{kind}_{}", edge_name(check.edge)),
                 rise_constraint: constraint.clone(),
                 fall_constraint: constraint,
                 ..TimingArc::default()
-            });
-        }
-    }
-    arcs
+            }
+        })
+    });
+    arcs.collect()
 }
 
 fn register_arcs<'a>(
     ctx: &'a Context,
     speed_grade: &'a SpeedGradePod,
-    type_idx: usize,
+    types: &'a [usize],
     port: &TypePort,
-) -> impl Iterator<Item = (&'a str, ClockEdge, &'a crate::chipdb::CellPinRegArcPod)> + 'a {
-    ctx.chipdb()
-        .cell_reg_arcs(speed_grade, type_idx, port.id.index())
-        .unwrap_or_default()
+) -> impl Iterator<Item = (&'a str, ClockEdge, &'a CellPinRegArcPod)> + 'a {
+    let port = port.id.index();
+    types
         .iter()
+        .filter_map(move |&type_idx| ctx.chipdb().cell_reg_arcs(speed_grade, type_idx, port))
+        .flatten()
         .map(|pod| {
             let info = ChipDb::reg_arc_info(pod);
             (ctx.name_of(IdString(info.clock_port)), info.edge, pod)

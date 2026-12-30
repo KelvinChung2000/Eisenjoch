@@ -741,6 +741,7 @@ unsafe fn items<'a, T>(data: *const T, count: usize) -> &'a [T] {
     unsafe { std::slice::from_raw_parts(data, count) }
 }
 
+/// A string has no NUL character. Verilog gives the empty string the eight bits of one.
 fn parameter(native: &NativeParameter) -> Parameter {
     let bits: Vec<bool> = unsafe { native.value.trits() }
         .into_iter()
@@ -753,7 +754,8 @@ fn parameter(native: &NativeParameter) -> Parameter {
     };
     let value = match native.is_string {
         true => {
-            let bytes: Vec<u8> = bits.chunks(8).rev().map(byte).collect();
+            let bytes = bits.chunks(8).rev().map(byte);
+            let bytes: Vec<u8> = bytes.filter(|&byte| byte != 0).collect();
             ParameterValue::Text(String::from_utf8_lossy(&bytes).into_owned())
         }
         false => ParameterValue::Integer(bits),

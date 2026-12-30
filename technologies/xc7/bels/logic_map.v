@@ -31,11 +31,11 @@ module MUXF7 (output O, input I0, I1, S);
 	wire low, high;
 	(* FEED_THROUGH *) SLICE_LUTX #(.INIT(2'b10)) low_through (.O6(low), .A1(I0));
 	(* FEED_THROUGH *) SLICE_LUTX #(.INIT(2'b10)) high_through (.O6(high), .A1(I1));
-	SELMUX2_1 _TECHMAP_REPLACE_ (.OUT(O), .\0 (low), .\1 (high), .S0(S));
+	(* TIMING_VARIANTS = "F7MUX" *) SELMUX2_1 _TECHMAP_REPLACE_ (.OUT(O), .\0 (low), .\1 (high), .S0(S));
 endmodule
 
 module MUXF8 (output O, input I0, I1, S);
-	SELMUX2_1 _TECHMAP_REPLACE_ (.OUT(O), .\0 (I0), .\1 (I1), .S0(S));
+	(* TIMING_VARIANTS = "F8MUX" *) SELMUX2_1 _TECHMAP_REPLACE_ (.OUT(O), .\0 (I0), .\1 (I1), .S0(S));
 endmodule
 
 module FDRE #(parameter [0:0] INIT = 0) (output Q, input C, CE, D, R);
@@ -78,19 +78,20 @@ module slice_flip_flop #(
 	parameter [0:0] _TECHMAP_CONSTVAL_CE_ = 1'bx, _TECHMAP_CONSTVAL_SR_ = 1'bx
 ) (output Q, input C, CE, SR, D);
 	localparam CLOCK = IS_C_INVERTED ? "NEGEDGE" : "POSEDGE";
+	localparam string TIMING = IS_C_INVERTED ? "SLICE_FFX_NEGEDGE" : "SLICE_FFX";
 	generate
 		case ({_TECHMAP_CONSTVAL_CE_ === 1'b1, _TECHMAP_CONSTVAL_SR_ === 1'b0})
 			2'b00:
-				(* MODE_CK = CLOCK, MODE_SR = SRTYPE *)
+				(* TIMING_VARIANTS = TIMING, MODE_CK = CLOCK, MODE_SR = SRTYPE *)
 				SLICE_FFX #(.INIT(INIT), .SRVAL(SRVAL), .SRTYPE(SRTYPE), .IS_C_INVERTED(IS_C_INVERTED)) _TECHMAP_REPLACE_ (.Q(Q), .CK(C), .D(D), .CE(CE), .SR(SR));
 			2'b01:
-				(* MODE_CK = CLOCK *)
+				(* TIMING_VARIANTS = TIMING, MODE_CK = CLOCK *)
 				SLICE_FFX #(.INIT(INIT), .SRVAL(SRVAL), .SRTYPE(SRTYPE), .IS_C_INVERTED(IS_C_INVERTED)) _TECHMAP_REPLACE_ (.Q(Q), .CK(C), .D(D), .CE(CE));
 			2'b10:
-				(* MODE_CK = CLOCK, MODE_SR = SRTYPE *)
+				(* TIMING_VARIANTS = TIMING, MODE_CK = CLOCK, MODE_SR = SRTYPE *)
 				SLICE_FFX #(.INIT(INIT), .SRVAL(SRVAL), .SRTYPE(SRTYPE), .IS_C_INVERTED(IS_C_INVERTED)) _TECHMAP_REPLACE_ (.Q(Q), .CK(C), .D(D), .SR(SR));
 			2'b11:
-				(* MODE_CK = CLOCK *)
+				(* TIMING_VARIANTS = TIMING, MODE_CK = CLOCK *)
 				SLICE_FFX #(.INIT(INIT), .SRVAL(SRVAL), .SRTYPE(SRTYPE), .IS_C_INVERTED(IS_C_INVERTED)) _TECHMAP_REPLACE_ (.Q(Q), .CK(C), .D(D));
 		endcase
 	endgenerate

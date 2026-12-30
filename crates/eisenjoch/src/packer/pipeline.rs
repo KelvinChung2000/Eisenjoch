@@ -65,6 +65,7 @@ fn has_site_wires(ctx: &Context) -> bool {
 fn pack_bel_netlist(ctx: &mut Context) -> Result<(), PackerError> {
     bel_netlist::choose_bel_types(ctx)?;
     bel_netlist::check_bel_types(ctx)?;
+    ctx.check_timing_variants()?;
     bel_netlist::name_bus_pins(ctx);
     bel_netlist::choose_package(ctx)?;
     bel_netlist::direct_pads(ctx);

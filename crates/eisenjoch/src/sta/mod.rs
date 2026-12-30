@@ -22,7 +22,7 @@ use ruststa::engine::types::NodeId;
 use thiserror::Error;
 
 use crate::chipdb::SpeedGradePod;
-use crate::context::Context;
+use crate::context::{Context, MissingTimingVariant};
 use crate::netlist::{CellPin, NetId, NetInfo, PortType};
 use role::{CellRole, CellTiming, Pad, Roles};
 
@@ -85,6 +85,8 @@ pub enum StaBuildError {
     },
     #[error("chipdb has no cell timing variant '{variant}' for cell '{cell}'. Regenerate the chipdb with the himbaechel_db plugin's FABULOUS_LC timing variants.")]
     MissingTimingVariant { cell: String, variant: String },
+    #[error(transparent)]
+    NamedTimingVariant(#[from] MissingTimingVariant),
     #[error("cell '{cell}' sets {feature} to '{value}'. A timing feature is 0 or 1.")]
     InvalidFeature {
         cell: String,
@@ -153,6 +155,7 @@ fn speed_grade(ctx: &Context) -> Result<&SpeedGradePod, StaBuildError> {
         })
 }
 
+/// The nets on the clock pins of registers. A net that a constant drives is not a clock.
 pub fn register_clock_nets(ctx: &Context) -> Result<BTreeSet<NetId>, StaBuildError> {
     let speed_grade = speed_grade(ctx)?;
     let roles = role::roles(ctx, speed_grade)?;
@@ -182,7 +185,7 @@ impl RustSta {
         let roles = role::roles(ctx, speed_grade)?;
         let black_boxes = black_boxes(ctx, &roles);
         let types = library::cell_types(ctx, speed_grade, &roles)?;
-        let library = library::library(ctx, speed_grade, &types);
+        let library = library::library(ctx, &types);
         let register_counts = match routes {
             Routes::Ignored => BTreeMap::new(),
             Routes::CutAtNextCycle => next_cycle_registers(ctx, &roles)?,
@@ -386,7 +389,7 @@ fn gate_design(
     let mut pins = FxHashMap::default();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
-            &CellRole::Instance(timing) => {
+            CellRole::Instance(timing) => {
                 let inst = netlist.add_instance(
                     &flat_name(ctx.name_of(cell.name)),
                     cell_types[library::liberty_name(ctx, timing, cell).as_str()],
