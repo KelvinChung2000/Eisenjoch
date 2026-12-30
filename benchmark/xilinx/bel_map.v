@@ -61,10 +61,12 @@ module FDSE (output Q, input C, CE, D, S);
 endmodule
 
 module IBUF (input I, output O);
+    PAD pad (.PAD(I));
     IOB33_INBUF_EN _TECHMAP_REPLACE_ (.PAD(I), .OUT(O));
 endmodule
 
 module OBUF (input I, output O);
+    PAD pad (.PAD(O));
     IOB33_OUTBUF _TECHMAP_REPLACE_ (.IN(I), .OUT(O));
 endmodule
 

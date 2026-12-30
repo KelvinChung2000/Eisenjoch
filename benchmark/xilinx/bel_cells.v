@@ -20,3 +20,7 @@ endmodule
 (* blackbox *)
 module BUFG_BUFG (input I0, output O);
 endmodule
+
+(* blackbox, keep *)
+module PAD (input PAD);
+endmodule
