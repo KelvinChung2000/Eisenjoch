@@ -15,6 +15,8 @@ from sdf_toolkit.core import (
     EntryType,
     Hold,
     Iopath,
+    Recovery,
+    Removal,
     Setup,
     Values,
 )
@@ -263,6 +265,8 @@ def _check_corners(entry: Entry, what: str) -> Corners:
         case (
             Setup(limit=limit, reference=reference)
             | Hold(limit=limit, reference=reference)
+            | Recovery(limit=limit, reference=reference)
+            | Removal(limit=limit, reference=reference)
         ):
             if reference.edge != EdgeType.POSEDGE:
                 raise UnmappedTimingError(
@@ -281,7 +285,10 @@ def _entry_key(entry: Entry, what: str) -> SdfEntry:
         case Iopath(input=source, output=sink):
             return SdfEntry(kind=entry.type, from_pin=source.port, to_pin=sink.port)
         case (
-            Setup(data=data, reference=reference) | Hold(data=data, reference=reference)
+            Setup(data=data, reference=reference)
+            | Hold(data=data, reference=reference)
+            | Recovery(data=data, reference=reference)
+            | Removal(data=data, reference=reference)
         ):
             return SdfEntry(kind=entry.type, from_pin=reference.port, to_pin=data.port)
         case _:
@@ -327,11 +334,10 @@ class SdfLibrary:
             if sdf_entry is None:
                 raise UnmappedTimingError(f"{cell} has no {entry}")
             what = f"{cell} {entry}"
-            check = entry.kind in (EntryType.SETUP, EntryType.HOLD)
             values.append(
-                _check_corners(sdf_entry, what)
-                if check
-                else _delay_corners(sdf_entry, what)
+                _delay_corners(sdf_entry, what)
+                if entry.kind == EntryType.IOPATH
+                else _check_corners(sdf_entry, what)
             )
         return Corners.envelope(values)
 

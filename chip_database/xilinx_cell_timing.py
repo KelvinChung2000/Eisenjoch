@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from himbaechel_dbgen.chip import ClockEdge, TimingValue
@@ -37,6 +37,16 @@ SPEED_GRADE = "DEFAULT"
 SDF_CLOCKS = frozenset({"CLK", "CLKARDCLKL", "CLKARDCLKU", "CLKBWRCLKL", "CLKBWRCLKU"})
 SLICES = ("slicel", "slicem")
 LUT_PINS = tuple(f"A{index}" for index in range(1, LUT_INPUTS + 1))
+SET_RESET_CELLS = (
+    "FF_INIT_QH",
+    "FF_INIT_QL",
+    "REG_INIT_FF_QH",
+    "REG_INIT_FF_QL",
+)
+HOLD_KIND_OF_SETUP_KIND = {
+    EntryType.SETUP: EntryType.HOLD,
+    EntryType.RECOVERY: EntryType.REMOVAL,
+}
 DSP_FILES = ("DSP_L", "DSP_R")
 BLOCK_RAM_FILES = ("BRAM_L", "BRAM_R")
 WRITE_MODES = {"WRITE_FIRST": "WF", "READ_FIRST": "RF", "NO_CHANGE": "NC"}
@@ -62,10 +72,6 @@ class TimingVariant:
     bel_type: str
     imports: tuple[SdfImport, ...]
     edge: ClockEdge
-    fixed_checks: Mapping[tuple[str, str], tuple[int, int]] = field(
-        default_factory=dict
-    )
-    """Setup and hold by clock and input, for a check that the SDF files do not have."""
 
 
 @dataclass(frozen=True)
@@ -157,6 +163,7 @@ def _lut_memory_variants(edge: ClockEdge, suffix: str) -> tuple[TimingVariant, .
 
 
 def _flip_flop(edge: ClockEdge, suffix: str) -> TimingVariant:
+    """The SDF files check SR for an asynchronous flip-flop only. A synchronous one takes that too."""
     return TimingVariant(
         name=f"SLICE_FFX{suffix}",
         bel_type="SLICE_FFX",
@@ -165,9 +172,16 @@ def _flip_flop(edge: ClockEdge, suffix: str) -> TimingVariant:
                 cells=ff_cells(),
                 pins={"CLK": ("CK",), "DIN": ("D",), "Q": ("Q",), "CE": ("CE",)},
             ),
+            *(
+                SdfImport(
+                    cells=_both_slices(cell_type, "{site}"),
+                    pins={"CLK": ("CK",), "SR": ("SR",)},
+                    dropped=frozenset({"Q"}),
+                )
+                for cell_type in SET_RESET_CELLS
+            ),
         ),
         edge=edge,
-        fixed_checks={("CK", "SR"): (100, 0)},
     )
 
 
@@ -442,9 +456,9 @@ def _write(
                 )
             case EntryType.IOPATH:
                 cell.add_comb_arc(arc.from_pin, arc.to_pin, _timing_value(corners))
-            case EntryType.SETUP:
+            case EntryType.SETUP | EntryType.RECOVERY:
                 hold = BelArc(
-                    kind=EntryType.HOLD,
+                    kind=HOLD_KIND_OF_SETUP_KIND[arc.kind],
                     from_pin=arc.from_pin,
                     to_pin=arc.to_pin,
                     clocked=arc.clocked,
@@ -456,14 +470,10 @@ def _write(
                     _timing_value(corners),
                     _timing_value(arcs[hold]),
                 )
-            case EntryType.HOLD:
+            case EntryType.HOLD | EntryType.REMOVAL:
                 pass
             case kind:
                 raise UnmappedTimingError(f"{variant.name}: unmapped SDF entry {kind}")
-    for (clock, data), (setup, hold) in variant.fixed_checks.items():
-        cell.add_setup_hold(
-            clock, data, variant.edge, TimingValue(setup), TimingValue(hold)
-        )
 
 
 def pins_by_bel_type(ch: Chip) -> dict[str, frozenset[str]]:

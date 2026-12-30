@@ -30,6 +30,7 @@ const PRODUCT_WITH_REGISTERED_OUTPUT: &str =
     Delay("CK", "Q", 99, 362),
     Check("CK", "D", -45, 262),
     Check("CK", "CE", 109, -5),
+    Check("CK", "SR", 404, -232),
 ])]
 #[case::lut("SLICE_LUTX", "SLICE_LUTX", &[Delay("A1", "O6", 45, 124), Delay("A1", "O5", 44, 156)])]
 #[case::lut_ram_64("SLICE_LUTX", "LUT_OR_MEM6LRAM", &[
