@@ -367,7 +367,6 @@ impl Strip {
 
     /// The highest load over capacity of a resource or of the slices, unless their price is capped.
     fn overload(
-        &self,
         column: &ZoneColumn,
         mass: &[f64],
         limits: ZoneLimits<'_>,
@@ -418,7 +417,7 @@ impl Strip {
             .zones
             .iter()
             .zip(&slices)
-            .map(|(column, slices)| self.overload(column, linear, limits, slices.as_ref()))
+            .map(|(column, slices)| Self::overload(column, linear, limits, slices.as_ref()))
             .fold(0.0, f64::max);
         let ascend = |(column, slices): (&ZoneColumn, &Option<ZoneSlices>)| {
             let cap = limits.cap_of(column.zone);

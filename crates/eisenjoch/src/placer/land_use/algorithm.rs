@@ -15,7 +15,9 @@ use super::control_sets::{ControlSets, SliceGroups};
 use super::demand::SiteDemand;
 use super::failed;
 use super::interaction::{self, Interaction};
+use super::line_search::{line_search, log_line_search, ordered_sum, Linearisation};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support, ZoneLimits};
+use super::targets::{argmax_targets, retime, rounded_targets, target_hpwl};
 use super::timing::Timing;
 use super::transform::{l1_transform, l1_transform_at};
 use super::zones::{Resources, RowDemand, TileCapacity, ZoneLevel, ZoneLoads};
@@ -42,7 +44,7 @@ impl Assignment {
     }
 
     /// Centroid of an entry's zone.
-    fn centroid(&self, entry: usize) -> (f64, f64) {
+    pub(super) fn centroid(&self, entry: usize) -> (f64, f64) {
         self.level.centre(self.support.zone[entry])
     }
 
@@ -193,7 +195,13 @@ fn refine(
 }
 
 /// Writes `G = A P D + fixed`, per cell of each row, into `g` and returns `0.5 <P, A P D> + <P, fixed>`.
-fn gradient(asg: &Assignment, inter: &Interaction, cost_x: f64, cost_y: f64, g: &mut [f64]) -> f64 {
+pub(super) fn gradient(
+    asg: &Assignment,
+    inter: &Interaction,
+    cost_x: f64,
+    cost_y: f64,
+    g: &mut [f64],
+) -> f64 {
     let (nx, ny) = (asg.level.nx, asg.level.ny);
     let rows = asg.support.rows();
     let mut mx = vec![0.0; rows * nx];
@@ -373,106 +381,6 @@ fn softassign_logits(g: &[f64], p: &[f64], beta: f64, spread: f64, cfg: &AnnealC
         .collect()
 }
 
-/// Sums `term(0..entries)` in chunks of fixed size, so the thread count cannot change the rounding.
-fn ordered_sum(entries: usize, term: impl Fn(usize) -> f64 + Sync) -> f64 {
-    const CHUNK: usize = 8192;
-    let partial: Vec<f64> = (0..entries.div_ceil(CHUNK))
-        .into_par_iter()
-        .map(|c| (c * CHUNK..((c + 1) * CHUNK).min(entries)).map(&term).sum())
-        .collect();
-    partial.iter().sum()
-}
-
-/// The free energy `<P, A P D>/2 + <P, F> + <P, ln P>/beta` along `from + share * (to - from)`.
-/// `slope` and `curvature` describe its quadratic part.
-struct Chord<'a> {
-    support: &'a Support,
-    from: &'a [f64],
-    to: &'a [f64],
-    slope: f64,
-    curvature: f64,
-    beta: f64,
-}
-
-impl Chord<'_> {
-    fn derivative(&self, share: f64) -> f64 {
-        let mixing = ordered_sum(self.from.len(), |e| {
-            let d = self.to[e] - self.from[e];
-            if d == 0.0 {
-                0.0
-            } else {
-                let log_p = (self.from[e] + share * d).max(f64::MIN_POSITIVE).ln();
-                self.support.entry_mass(e) * d * log_p
-            }
-        });
-        self.slope + share * self.curvature + mixing / self.beta
-    }
-
-    /// Exact line search of Evans' partial linearisation (Transportation Research 10, 1976).
-    fn minimiser(&self, tolerance: f64) -> f64 {
-        if self.derivative(1.0) <= 0.0 {
-            return 1.0;
-        }
-        let (mut low, mut high) = (0.0, 1.0);
-        while high - low > tolerance {
-            let mid = f64::midpoint(low, high);
-            if self.derivative(mid) <= 0.0 {
-                low = mid;
-            } else {
-                high = mid;
-            }
-        }
-        f64::midpoint(low, high)
-    }
-}
-
-/// The gradient `g` of an assignment and its energy without the entropy term.
-struct Linearisation {
-    g: Vec<f64>,
-    energy: f64,
-}
-
-impl Linearisation {
-    fn at(asg: &Assignment, inter: &Interaction, cfg: &LandUseCfg) -> Self {
-        let mut g = vec![0.0; asg.support.entries()];
-        let energy = gradient(asg, inter, cfg.cost_x, cfg.cost_y, &mut g);
-        Self { g, energy }
-    }
-}
-
-/// Moves `asg` back along the chord from `from` to the least free energy.
-/// Returns the share of the step kept and the linearisation there, which is exact as `G` is affine in `P`.
-fn line_search(
-    asg: &mut Assignment,
-    from: &[f64],
-    here: &Linearisation,
-    inter: &Interaction,
-    cfg: &LandUseCfg,
-    beta: f64,
-) -> (f64, Linearisation) {
-    let there = Linearisation::at(asg, inter, cfg);
-    let step = |e: usize| asg.support.entry_mass(e) * (asg.p[e] - from[e]);
-    let chord = Chord {
-        support: &asg.support,
-        from,
-        to: &asg.p,
-        slope: ordered_sum(from.len(), |e| here.g[e] * step(e)),
-        curvature: ordered_sum(from.len(), |e| (there.g[e] - here.g[e]) * step(e)),
-        beta,
-    };
-    let share = chord.minimiser(cfg.anneal.inner_tolerance);
-    let energy = here.energy + share * chord.slope + 0.5 * share * share * chord.curvature;
-    let blend = |a: &[f64], b: &[f64]| -> Vec<f64> {
-        a.par_iter()
-            .zip(b)
-            .map(|(&a, &b)| a + share * (b - a))
-            .collect()
-    };
-    let g = blend(&here.g, &there.g);
-    asg.p = blend(from, &asg.p);
-    (share, Linearisation { g, energy })
-}
-
 /// Mean L1 distance per cell from assignment `from` to assignment `to`.
 fn mean_change(support: &Support, from: &[f64], to: &[f64]) -> f64 {
     ordered_sum(to.len(), |e| {
@@ -608,14 +516,7 @@ fn anneal(
         entries,
         started.elapsed().as_secs_f64()
     );
-    if !shares.is_empty() {
-        log::info!(
-            "[land_use] L{depth} line search: mean share {:.3}, least {:.3} over {} updates",
-            shares.iter().sum::<f64>() / shares.len() as f64,
-            shares.iter().copied().fold(f64::INFINITY, f64::min),
-            shares.len()
-        );
-    }
+    log_line_search(depth, &shares);
     Ok(prices)
 }
 
@@ -646,70 +547,6 @@ fn site_prices(
     SitePrices { maps }
 }
 
-fn row_of(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, c: CellId) -> Option<u32> {
-    let cell = ctx.design.cell(c);
-    cell_row
-        .get(&c)
-        .or_else(|| cell.cluster.and_then(|r| cell_row.get(&r)))
-        .copied()
-}
-
-/// A row's target at the cell's height in its cluster, or a bound cell's tile.
-fn cell_xy(
-    ctx: &Context,
-    cell_row: &FxHashMap<CellId, u32>,
-    (x, y): (&[f64], &[f64]),
-    c: CellId,
-) -> Option<(f64, f64)> {
-    match row_of(ctx, cell_row, c) {
-        Some(i) => {
-            let above = f64::from(ctx.cluster_offset(c).y);
-            Some((x[i as usize], y[i as usize] + above))
-        }
-        None => ctx
-            .cell_loc(c)
-            .map(|loc| (f64::from(loc.x), f64::from(loc.y))),
-    }
-}
-
-/// Centroid of each row's most likely zone.
-fn argmax_targets(asg: &Assignment) -> (Vec<f64>, Vec<f64>) {
-    (0..asg.support.rows())
-        .map(|i| asg.centroid(asg.best_entry(i)))
-        .unzip()
-}
-
-/// Times the design again with every row at its most likely zone.
-fn retime(
-    timing: &mut Timing,
-    ctx: &Context,
-    cell_row: &FxHashMap<CellId, u32>,
-    asg: &Assignment,
-) -> Result<(), PlacerError> {
-    let (x, y) = argmax_targets(asg);
-    timing.refresh(
-        |a, b| row_of(ctx, cell_row, a) == row_of(ctx, cell_row, b),
-        |c| {
-            cell_xy(ctx, cell_row, (&x, &y), c).ok_or_else(|| {
-                failed(format!(
-                    "land_use timing: cell {} is neither movable nor bound",
-                    ctx.name_of(ctx.design.cell(c).name)
-                ))
-            })
-        },
-    )
-}
-
-/// Centroids of the zones that keep every original row within the BEL and slice capacities.
-fn rounded_targets(
-    groups: &SliceGroups,
-    asg: &Assignment,
-    cfg: &LandUseCfg,
-) -> Result<(Vec<f64>, Vec<f64>), PlacerError> {
-    let zones = groups.round(asg, (cfg.cost_x, cfg.cost_y))?;
-    Ok(zones.into_iter().map(|z| asg.level.centre(z)).unzip())
-}
-
 /// Fails for zone-placed criticalities, because the timing refresh cannot follow the contracted rows.
 fn group_into_slices(
     sets: ControlSets,
@@ -729,33 +566,6 @@ fn group_into_slices(
     sets.contract(asg, demand, inter)
 }
 
-/// HPWL (dx + dy) of the targets before legalisation.
-fn target_hpwl(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, x: &[f64], y: &[f64]) -> f64 {
-    let at = |c: CellId| cell_xy(ctx, cell_row, (x, y), c);
-    ctx.design
-        .iter_alive_nets()
-        .filter_map(|(_, net)| {
-            let driver = net.driver()?;
-            let points: Vec<(f64, f64)> = std::iter::once(driver.cell)
-                .chain(
-                    net.users()
-                        .iter()
-                        .filter(|u| u.is_connected())
-                        .map(|u| u.cell),
-                )
-                .filter_map(at)
-                .collect();
-            (points.len() > 1).then(|| {
-                let span = |f: fn(&(f64, f64)) -> f64| {
-                    points.iter().map(f).fold(f64::NEG_INFINITY, f64::max)
-                        - points.iter().map(f).fold(f64::INFINITY, f64::min)
-                };
-                span(|p| p.0) + span(|p| p.1)
-            })
-        })
-        .sum()
-}
-
 /// Legalises the targets. `EISENJOCH_LU_LUT6` then moves the lone LUTs to their xN6LUT.
 fn legalise(
     ctx: &mut Context,
@@ -767,6 +577,16 @@ fn legalise(
     if crate::env::flag("EISENJOCH_LU_LUT6") {
         let stats = crate::placer::lone_luts::move_lone_luts(ctx);
         log::info!("[land_use] {stats:?}");
+    }
+    Ok(())
+}
+
+fn refuse_regions(ctx: &Context, rows: &[CellId]) -> Result<(), PlacerError> {
+    if let Some(&c) = rows.iter().find(|&&c| ctx.design.cell(c).region.is_some()) {
+        return Err(failed(format!(
+            "land_use does not model region constraints, but {} has one",
+            ctx.name_of(ctx.design.cell(c).name)
+        )));
     }
     Ok(())
 }
@@ -783,12 +603,7 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<SitePrices,
         PlacerPipeline::validate(ctx)?;
         return Ok(SitePrices::default());
     }
-    if let Some(&c) = rows.iter().find(|&&c| ctx.design.cell(c).region.is_some()) {
-        return Err(failed(format!(
-            "land_use does not model region constraints, but {} has one",
-            ctx.name_of(ctx.design.cell(c).name)
-        )));
-    }
+    refuse_regions(ctx, &rows)?;
     let cell_row: FxHashMap<CellId, u32> = rows
         .iter()
         .enumerate()
@@ -1081,26 +896,5 @@ mod tests {
                 .install(|| mean_change(&support, &from, &to))
         };
         assert_eq!(on(threads).to_bits(), on(8).to_bits());
-    }
-
-    #[rstest]
-    #[case::downhill_all_the_way(-3.0, 2.0, 1.0)]
-    #[case::least_energy_inside(-1.0, 4.0, 0.25)]
-    fn line_search_stops_at_the_least_free_energy(
-        #[case] slope: f64,
-        #[case] curvature: f64,
-        #[case] share: f64,
-    ) {
-        let loads = ZoneLoads::new(1, 2, |_, _| Vec::new());
-        let support = Support::new(&[vec![0, 1]], &one_unit_rows(1), &loads, 2).unwrap();
-        let chord = Chord {
-            support: &support,
-            from: &[0.7, 0.3],
-            to: &[0.3, 0.7],
-            slope,
-            curvature,
-            beta: f64::INFINITY,
-        };
-        assert!((chord.minimiser(1e-6) - share).abs() < 1e-6);
     }
 }
