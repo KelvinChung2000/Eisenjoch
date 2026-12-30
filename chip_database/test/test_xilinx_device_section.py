@@ -75,7 +75,8 @@ class Tile:
             Pip(1, 0, PipClass.LUT_ROUTETHRU, (1 << 8, 0, SLOT | 1 << 1 | 1)),
             Pip(3, 5, PipClass.SITE_INTERNAL, (ONE_VARIANT, 0, 0)),
             Pip(5, 2, PipClass.SITE_EXIT),
-            Pip(0, 2, PipClass.TILE_ROUTING),
+            Pip(2, 0, PipClass.TILE_ROUTING),
+            Pip(2, 1, PipClass.UNROUTABLE),
         ]
     )
 
@@ -89,7 +90,7 @@ def read(tile: Tile) -> TileFacts:
 def test_the_numbers_of_the_architecture_become_lists() -> None:
     facts = read(Tile())
     assert facts.slots == {3: {0: 0, 1: 1}}
-    assert facts.blocked_pips == [4]
+    assert facts.blocked_pips == [4, 8]
     assert list(facts.device_sites()) == [
         DeviceSite(wires=[3, 4, 5], variants=[SiteVariant(bels=[1], pips=[5])])
     ]
@@ -104,6 +105,7 @@ def test_the_numbers_of_the_architecture_become_lists() -> None:
         (0, {"extra": (1 << 8, 0, SLOT | 1)}, "PIP 0 does not end at the LUT input"),
         (2, {"source": 0}, "PIP 2 starts at another wire of its slot"),
         (3, {"source": 0}, "PIP 3 starts at another wire than its LUT input"),
+        (7, {"source": 0}, "PIP 7 starts at the wire of a LUT slot"),
     ],
 )
 def test_a_number_that_contradicts_the_wires_is_refused(

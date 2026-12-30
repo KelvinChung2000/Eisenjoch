@@ -56,6 +56,7 @@ class PipClass(IntEnum):
     LUT_PERMUTATION = 4
     LUT_ROUTETHRU = 5
     CONST_DRIVER = 6
+    UNROUTABLE = 7
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,9 +124,19 @@ class TileFacts:
         pips = [(pip, PipExtra(*pip.extra)) for pip in self.chip.pips]
         for index, (pip, extra) in enumerate(pips):
             self.read_pip(index, pip, extra)
+        lut_wires = {wire for slot in self.slots.values() for wire in slot.values()}
         for index, (pip, extra) in enumerate(pips):
-            if pip.flags == PipClass.LUT_ROUTETHRU:
-                self.read_route_through(index, pip, extra)
+            match PipClass(pip.flags):
+                case PipClass.LUT_ROUTETHRU:
+                    self.read_route_through(index, pip, extra)
+                case PipClass.TILE_ROUTING | PipClass.CONST_DRIVER:
+                    self.expect(
+                        f"PIP {index} starts at the wire of a LUT slot and "
+                        "is not a LUT_ROUTETHRU",
+                        holds=pip.source not in lut_wires,
+                    )
+                case PipClass.UNROUTABLE:
+                    self.blocked_pips.append(index)
 
     def read_pip(self, index: int, pip: ChipPip, extra: PipExtra) -> None:
         source, destination = (
@@ -139,6 +150,8 @@ class TileFacts:
                 agrees = source is not None and destination is None
             case PipClass.SITE_INTERNAL:
                 agrees = source is not None and source == destination
+            case PipClass.UNROUTABLE:
+                agrees = True
             case _:
                 agrees = source is None and destination is None
         self.expect(f"PIP {index} is not a {pip_class.name} by its wires", holds=agrees)
