@@ -320,6 +320,34 @@ fn pre_route_slack_is_shortest_pip_path_sum(
     assert_chain_report(&ctx, &session, &expected);
 }
 
+#[test]
+fn a_placed_connection_that_no_check_covers_gets_no_delay_and_moves_no_slack() {
+    let mut ctx = common::make_example_context();
+    let chain = placed_chain(&mut ctx, 0, 1000);
+    let pad = add_cell(&mut ctx, "$io$in", "IOB");
+    let unlaunched = add_net(&mut ctx, "in");
+    drive(&mut ctx, unlaunched, pad, "O");
+    sink(&mut ctx, unlaunched, chain.lut, "I[0]");
+    place(&mut ctx, pad, INPUT_PAD_TILE, "IO0");
+    let unlaunched = NetSink {
+        net: unlaunched,
+        user: 0,
+    };
+
+    let mut session = session(&ctx, InterconnectStage::Placed);
+    let slacks = |session: &StaSession| (session.setup_summary(), session.hold_summary());
+    let before = slacks(&session);
+
+    assert_eq!(
+        session.connection_delay(unlaunched).unwrap(),
+        DelayBounds::ZERO
+    );
+    session
+        .set_connection_delays(&[(unlaunched, uniform(NOTIONAL_PIP_PS))])
+        .unwrap();
+    assert_eq!(slacks(&session), before);
+}
+
 #[rstest]
 #[case::launch("launch")]
 #[case::capture("capture")]
@@ -1420,7 +1448,7 @@ fn clock_also_drives_lut(ctx: &mut Context) -> (Chain, NetSink) {
 }
 
 #[rstest]
-fn clock_net_data_sink_keeps_its_delay(
+fn clock_net_data_sink_is_no_clock_pin(
     #[values(
         ClockDefinition::NetConstraint,
         ClockDefinition::UserSdcNamedApart,
@@ -1443,13 +1471,17 @@ fn clock_net_data_sink_keeps_its_delay(
     let info = ctx.design.net(chain.clk);
     let source = pin_wire(info.driver().expect("the clock is driven"));
     let sink = pin_wire(info.users()[data_sink.user as usize]);
-    let expected = model(&ctx, NOTIONAL)
+    let fastest = model(&ctx, NOTIONAL)
         .exact_delays_from(ctx.chipdb(), source)
         .get(ctx.chipdb().routing_graph().node(sink))
         .copied()
         .expect("the clock reaches the LUT");
+    assert!(fastest.late_ps > 0);
+    let expected = match clock {
+        ClockDefinition::Undefined => DelayBounds::ZERO,
+        ClockDefinition::NetConstraint | ClockDefinition::UserSdcNamedApart => fastest,
+    };
     assert_eq!(session.connection_delay(data_sink).unwrap(), expected);
-    assert!(expected.late_ps > 0);
 }
 
 #[rstest]

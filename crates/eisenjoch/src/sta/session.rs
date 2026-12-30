@@ -33,6 +33,11 @@ pub enum SinkTiming {
 }
 
 impl SinkTiming {
+    /// Whether a setup or hold check covers the connection. The clocks and the netlist decide it, not the delays.
+    fn is_checked(self) -> bool {
+        self.setup_slack_ns().is_some() || self.hold_slack_ns().is_some()
+    }
+
     pub fn setup_slack_ns(self) -> Option<f64> {
         match self {
             Self::Arc(ArcTiming::Propagated {
@@ -243,29 +248,33 @@ pub struct StaSession {
 }
 
 impl StaSession {
+    /// Times every connection at `stage`. A placed connection that no check covers keeps no delay.
     pub fn build(
         ctx: &Context,
         model: InterconnectModel,
         stage: InterconnectStage,
     ) -> Result<Self, StaSessionError> {
-        Self::assemble(ctx, model, Some(stage))
+        let mut session = match stage {
+            InterconnectStage::Placed => Self::build_ideal(ctx, model)?,
+            InterconnectStage::Routed => Self::assemble(ctx, model, RustSta::build_routed(ctx)?)?,
+        };
+        let nets: Vec<NetId> = session.index.nets.iter().flatten().copied().collect();
+        session.update_nets(ctx, stage, &nets)?;
+        Ok(session)
     }
 
     pub fn build_ideal(ctx: &Context, model: InterconnectModel) -> Result<Self, StaSessionError> {
-        Self::assemble(ctx, model, None)
+        Self::assemble(ctx, model, RustSta::build(ctx)?)
     }
 
+    /// Times `sta` with no delay on the connections.
     fn assemble(
         ctx: &Context,
         model: InterconnectModel,
-        stage: Option<InterconnectStage>,
+        mut sta: RustSta,
     ) -> Result<Self, StaSessionError> {
-        let mut sta = match stage {
-            Some(InterconnectStage::Routed) => RustSta::build_routed(ctx)?,
-            Some(InterconnectStage::Placed) | None => RustSta::build(ctx)?,
-        };
         let index = SinkIndex::new(ctx);
-        let mut links = sink_links(ctx, &sta, &index)?;
+        let links = sink_links(ctx, &sta, &index)?;
         let graph_net_arcs = sta
             .session
             .graph()
@@ -288,17 +297,6 @@ impl StaSession {
                 graph: graph_net_arcs,
                 mapped,
             });
-        }
-        if let Some(stage) = stage {
-            let nets = index.nets.iter().flatten().copied();
-            for (sink, delay) in
-                model.connection_delays(ctx, stage, &timed_nets(&index, &links, nets)?)?
-            {
-                let SinkLink::Arc(link) = &mut links[index.entry(sink)?] else {
-                    unreachable!("every placed user of a timed net has a timing arc");
-                };
-                link.delay = delay;
-            }
         }
         let mut annotations = DelayAnnotations::new();
         for link in &links {
@@ -378,7 +376,14 @@ impl StaSession {
         stage: InterconnectStage,
         nets: &[NetId],
     ) -> Result<IncrementalStats, StaSessionError> {
-        let timed = timed_nets(&self.index, &self.links, nets.iter().copied())?;
+        let mut timed = timed_nets(&self.index, &self.links, nets.iter().copied())?;
+        if stage == InterconnectStage::Placed {
+            for (net, users) in &mut timed {
+                let timing = self.net_sinks(*net)?;
+                users.retain(|&user| timing[user as usize].is_checked());
+            }
+            timed.retain(|(_, users)| !users.is_empty());
+        }
         let delays = self.model.connection_delays(ctx, stage, &timed)?;
         self.set_connection_delays(&delays)
     }
