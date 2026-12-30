@@ -2,11 +2,11 @@
 
 A chip database generator lists the names of its tiles, PIPs and sites in a
 :class:`FasmNames` and calls :func:`add_fasm_names` with the finished chip data.
-It lists the facts of its LUTs and sites in a :class:`DeviceSection` and calls
+It lists the facts of its LUTs, logic cells and sites in a :class:`DeviceSection` and calls
 :func:`add_device_section`. Each function keeps what the other one added.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -262,6 +262,85 @@ class LutType:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class OptionalPin:
+    """A pin that the BEL reads if a parameter has the value ``set``."""
+
+    pin: str
+    parameter: str
+    set: bool
+    output: str | None = None
+    """An output that needs the pin whatever the value is."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TableCell:
+    """A cell that has a table of the first inputs, on pins with the names of the BEL."""
+
+    cell_type: str
+    inputs: int
+    settings: Mapping[str, bool] = field(default_factory=dict)
+    """The parameters of the BEL that it sets unless ``parameters`` gives them."""
+    parameters: Mapping[str, str] = field(default_factory=dict)
+    """The parameter of the BEL for each one-bit parameter of the cell."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RegisterCell:
+    """A cell that is a register."""
+
+    cell_type: str
+    data: str
+    ports: Mapping[str, str]
+    """The BEL pin for each other port of the cell."""
+    ties: Mapping[str, bool] = field(default_factory=dict)
+    """The constant on each BEL pin that no port of the cell has."""
+    settings: Mapping[str, bool] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConfiguredCell:
+    """A cell that has the parameters of the BEL already."""
+
+    cell_type: str
+    ports: Mapping[str, str] = field(default_factory=dict)
+    """The BEL pin for each port with another name than its pin."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LogicCell:
+    """The BELs of one type that hold a LUT and a register, and the cells that become one."""
+
+    bel_type: str
+    inputs: Sequence[str]
+    """The table inputs. Input ``i`` is bit ``i`` of the address in the table."""
+    output: str
+    register: str
+    """The parameter that puts the register before the output."""
+    table: str = "INIT"
+    """The parameter that holds the table."""
+    optional_pins: Sequence[OptionalPin] = ()
+    timing_suffixes: Mapping[str, str] = field(default_factory=dict)
+    """The end of the name of the cell timing for each parameter that is set, in this order."""
+    tables: Sequence[TableCell] = ()
+    registers: Sequence[RegisterCell] = ()
+    configured: Sequence[ConfiguredCell] = ()
+    reserved_prefix: str | None = None
+    """A cell whose type starts with this text has to be one of the cells above."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Contexts:
+    """The configurations that the device cycles through.
+
+    A tile has its BELs once for each one, those of the first at the lowest z.
+    """
+
+    count: int
+    crossing_wire_type: str
+    """The wires of this type lead to the next configuration."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SiteVariant:
     """The BELs and PIPs that a site has in one variant only."""
 
@@ -280,7 +359,7 @@ class DeviceSite:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DeviceTileType:
-    """The sites and LUT slots of a tile type.
+    """The sites, LUT slots and PIP chains of a tile type.
 
     A number of a wire, BEL or PIP is its place in the tile type of the chip data.
     """
@@ -292,6 +371,13 @@ class DeviceTileType:
     """The wires outside the site that feed each LUT slot, in the order of its inputs."""
     blocked_pips: Sequence[int] = ()
     """The PIPs that no net may use."""
+    chain_starts: Sequence[int] = ()
+    """The first PIPs of the chains that one feature configures.
+
+    The name of the feature has the wire after the last PIP and the one before the first.
+    """
+    chain_middles: Sequence[int] = ()
+    chain_ends: Sequence[int] = ()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -299,8 +385,17 @@ class DeviceSection:
     """The facts of a device that the wires, BELs and PIPs do not show."""
 
     luts: Sequence[LutType] = ()
+    logic_cells: Sequence[LogicCell] = ()
+    clock_buffers: Sequence[str] = ()
+    """The BEL types that take a cell of the same type before placement."""
+    sparse_switches: bool = False
+    """Whether the switches lead to a BEL pin from few wires only.
+
+    A place is then legal if a path of each net leads to it.
+    """
+    contexts: Contexts | None = None
     tile_types: Sequence[DeviceTileType] = ()
-    """Only the tile types that have a site or a LUT slot."""
+    """Only the tile types that have a fact of :class:`DeviceTileType`."""
 
 
 def add_device_section(chip_data: bytes, *, section: DeviceSection) -> bytes:
@@ -312,10 +407,14 @@ def add_device_section(chip_data: bytes, *, section: DeviceSection) -> bytes:
     return _native.add_device_section(chip_data, section=section)
 
 
-def read_chip_data(chip_data: bytes, *, pip_words: int = 0) -> ChipData:
+def read_chip_data(
+    chip_data: bytes, *, chip_words: int = 0, bel_words: int = 0, pip_words: int = 0
+) -> ChipData:
     """Return the tile types of a chip database, for a tool that makes a section.
 
-    ``pip_words`` is the number of words that each PIP with extra data has there. Raises
-    :class:`DeviceDatabaseError` if ``chip_data`` is not a chip database.
+    The numbers are how many words of extra data to read of the chip and of each BEL and PIP that
+    has some. Raises :class:`DeviceDatabaseError` if ``chip_data`` is not a chip database.
     """
-    return _native.read_chip_data(chip_data, pip_words=pip_words)
+    return _native.read_chip_data(
+        chip_data, chip_words=chip_words, bel_words=bel_words, pip_words=pip_words
+    )

@@ -63,6 +63,11 @@ fn fabric() -> Fabric {
                 ),
                 bel("NARROW", "LUT", &[("A", "I0", In), ("G", "OL", Out)]),
                 bel("FF", "DFF", &[("D", "D", In), ("Q", "Q", Out)]),
+                bel(
+                    "CELL",
+                    "LC",
+                    &[("X", "N0", In), ("CK", "N0", In), ("F", "NEAR", Out)],
+                ),
             ],
         }],
         grid: vec![vec![0]],
@@ -74,8 +79,52 @@ fn chip_data() -> ChipDb {
     ChipDb::from_bytes(&fabric().to_bytes(FormatVersion::V9)).expect("loads")
 }
 
+fn logic_cell() -> LogicCell {
+    let pair = |from: &str, to: &str| (from.to_owned(), to.to_owned());
+    let level = |name: &str| (name.to_owned(), true);
+    LogicCell {
+        bel_type: "LC".to_owned(),
+        table: "INIT".to_owned(),
+        inputs: texts(&["X"]),
+        output: "F".to_owned(),
+        register: "REG".to_owned(),
+        optional_pins: vec![OptionalPin {
+            pin: "CK".to_owned(),
+            parameter: "REG".to_owned(),
+            set: true,
+            output: Some("F".to_owned()),
+        }],
+        timing_suffixes: vec![pair("REG", "FF")],
+        tables: vec![TableCell {
+            cell_type: "NOT".to_owned(),
+            inputs: 1,
+            settings: vec![level("FAST")],
+            parameters: vec![pair("SPEED", "FAST")],
+        }],
+        registers: vec![RegisterCell {
+            cell_type: "FLOP".to_owned(),
+            data: "D".to_owned(),
+            ports: vec![pair("C", "CK")],
+            ties: vec![level("X")],
+            settings: vec![level("SET")],
+        }],
+        configured: vec![ConfiguredCell {
+            cell_type: "WHOLE".to_owned(),
+            ports: vec![pair("CLOCK", "CK")],
+        }],
+        reserved_prefix: Some("N".to_owned()),
+    }
+}
+
 fn section() -> DeviceSection {
     DeviceSection {
+        logic_cells: vec![logic_cell()],
+        clock_buffers: texts(&["DFF"]),
+        sparse_switches: true,
+        contexts: Some(Contexts {
+            count: 2,
+            crossing_wire_type: "NEXT".to_owned(),
+        }),
         luts: vec![LutType {
             bel_type: "LUT".to_owned(),
             inputs: texts(&["A", "B"]),
@@ -100,6 +149,11 @@ fn section() -> DeviceSection {
             }],
             lut_inputs: vec![wires(&["N0", "N1"])],
             blocked_pips: vec![4],
+            chains: PipChains {
+                starts: vec![0],
+                middles: vec![1],
+                ends: vec![2, 3],
+            },
         }],
     }
 }
@@ -177,6 +231,13 @@ fn site(section: &mut DeviceSection) -> &mut Site {
 #[case::bel_in_two_variants(|s: &mut DeviceSection| site(s).variants[0].bels.push(FF), "has BEL FF, which is not in the site")]
 #[case::entry_in_a_variant(|s: &mut DeviceSection| site(s).variants[0].pips.push(0), "has PIP 0, which is not in the site")]
 #[case::short_slot(|s: &mut DeviceSection| { s.tile_types[0].lut_inputs[0].pop(); }, "LUT slot 0 of tile type LOGIC has 1 input wires")]
+#[case::clock_buffer_without_a_bel(|s: &mut DeviceSection| s.clock_buffers = texts(&["BUF"]), "names BEL type BUF, which no tile has")]
+#[case::logic_cell_without_a_bel(|s: &mut DeviceSection| s.logic_cells[0].bel_type = "CELL".to_owned(), "names BEL type CELL, which no tile has")]
+#[case::logic_cell_without_a_pin(|s: &mut DeviceSection| s.logic_cells[0].registers[0].ports[0].1 = "CE".to_owned(), "logic cell LC needs pin CE")]
+#[case::cell_type_twice(|s: &mut DeviceSection| s.logic_cells[0].configured[0].cell_type = "NOT".to_owned(), "take cell type NOT twice")]
+#[case::wide_table(|s: &mut DeviceSection| s.logic_cells[0].tables[0].inputs = 2, "cell type NOT has a table of 2 inputs, and its logic cell has 1")]
+#[case::one_context(|s: &mut DeviceSection| s.contexts.as_mut().expect("has contexts").count = 1, "has 1 contexts")]
+#[case::pip_twice_in_a_chain(|s: &mut DeviceSection| s.tile_types[0].chains.ends.push(0), "PIP 0 of tile type LOGIC has two places in a PIP chain")]
 #[case::wire_out_of_range(|s: &mut DeviceSection| site(s).wires.push(9), "device_section.tile_types[0].sites[0].wires[6]")]
 #[case::pip_out_of_range(|s: &mut DeviceSection| s.tile_types[0].blocked_pips.push(5), "device_section.tile_types[0].blocked_pips[1]")]
 fn a_section_that_contradicts_the_chip_data_is_refused(

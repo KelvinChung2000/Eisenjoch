@@ -62,4 +62,36 @@ pub enum DeviceSectionError {
         slot: usize,
         wires: usize,
     },
+    #[error(
+        "the device section names BEL type {bel_type}, which no tile has. Correct its producer."
+    )]
+    NoBel { bel_type: String },
+    #[error(
+        "logic cell {bel_type} needs pin {pin}, which one of its BELs does not have. Correct the \
+         producer of the device section."
+    )]
+    NoLogicPin { bel_type: String, pin: String },
+    #[error(
+        "the logic cells of the device section take cell type {cell_type} twice. Correct its \
+         producer."
+    )]
+    RepeatedCell { cell_type: String },
+    #[error(
+        "cell type {cell_type} has a table of {inputs} inputs, and its logic cell has {bel_inputs}. \
+         Correct the producer of the device section."
+    )]
+    WideTable {
+        cell_type: String,
+        inputs: u32,
+        bel_inputs: usize,
+    },
+    #[error(
+        "the device section has {count} contexts. Correct its producer to give 2 or more, or none."
+    )]
+    FewContexts { count: u32 },
+    #[error(
+        "PIP {pip} of tile type {tile_type} has two places in a PIP chain. \
+         Correct the producer of the device section."
+    )]
+    RepeatedChainPip { tile_type: String, pip: u32 },
 }

@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::model::{DeviceSection, LutType, Site, TileType};
+use super::model::{DeviceSection, LogicCell, LutType, Site, TileType};
 use super::DeviceSectionError;
 use crate::chipdb::{BelDataPod, ChipDb, TileTypePod};
 use crate::netlist::PortType;
@@ -18,6 +18,17 @@ pub(super) fn check(section: &DeviceSection, chipdb: &ChipDb) -> Result<(), Devi
     for chip_type in 0..chipdb.num_tile_types() {
         CheckedType::new(chipdb, chip_type).check_luts(&luts)?;
     }
+    check_logic_cells(&section.logic_cells, chipdb)?;
+    for bel_type in &section.clock_buffers {
+        if pins_of_bels(chipdb, bel_type).next().is_none() {
+            return Err(no_bel(bel_type));
+        }
+    }
+    if let Some(contexts) = section.contexts.as_ref().filter(|c| c.count < 2) {
+        return Err(DeviceSectionError::FewContexts {
+            count: contexts.count,
+        });
+    }
     let mut described = FxHashSet::default();
     for tile_type in &section.tile_types {
         let checked = CheckedType::new(chipdb, tile_type.chip_type as usize);
@@ -27,6 +38,79 @@ pub(super) fn check(section: &DeviceSection, chipdb: &ChipDb) -> Result<(), Devi
             });
         }
         checked.check(tile_type, &section.luts)?;
+    }
+    Ok(())
+}
+
+fn no_bel(bel_type: &str) -> DeviceSectionError {
+    DeviceSectionError::NoBel {
+        bel_type: bel_type.to_owned(),
+    }
+}
+
+/// The pin names of each BEL of `bel_type` in the tile types.
+fn pins_of_bels<'a>(
+    chipdb: &'a ChipDb,
+    bel_type: &'a str,
+) -> impl Iterator<Item = FxHashSet<&'a str>> {
+    let tile_types = 0..chipdb.num_tile_types() as i32;
+    let bels = tile_types.flat_map(|index| chipdb.tile_type_by_index(index).bels.get());
+    let text = |constid| chipdb.constid_str(constid).unwrap_or_default();
+    bels.filter(move |bel| text(bel.bel_type()) == bel_type)
+        .map(move |bel| bel.pins.get().iter().map(|pin| text(pin.name())).collect())
+}
+
+fn check_logic_cells(cells: &[LogicCell], chipdb: &ChipDb) -> Result<(), DeviceSectionError> {
+    let mut taken = FxHashSet::default();
+    for cell in cells {
+        let mut bels = pins_of_bels(chipdb, &cell.bel_type).peekable();
+        if bels.peek().is_none() {
+            return Err(no_bel(&cell.bel_type));
+        }
+        let registers = &cell.registers;
+        let needed: Vec<&String> = (cell.inputs.iter())
+            .chain([&cell.output])
+            .chain(cell.optional_pins.iter().map(|optional| &optional.pin))
+            .chain(cell.optional_pins.iter().flat_map(|pin| &pin.output))
+            .chain(
+                registers
+                    .iter()
+                    .flat_map(|cell| &cell.ports)
+                    .map(|pair| &pair.1),
+            )
+            .chain(
+                registers
+                    .iter()
+                    .flat_map(|cell| &cell.ties)
+                    .map(|tie| &tie.0),
+            )
+            .collect();
+        for pins in bels {
+            if let Some(pin) = needed.iter().find(|pin| !pins.contains(pin.as_str())) {
+                return Err(DeviceSectionError::NoLogicPin {
+                    bel_type: cell.bel_type.clone(),
+                    pin: (*pin).clone(),
+                });
+            }
+        }
+        let bel_inputs = cell.inputs.len();
+        if let Some(wide) = cell.tables.iter().find(|t| t.inputs as usize > bel_inputs) {
+            return Err(DeviceSectionError::WideTable {
+                cell_type: wide.cell_type.clone(),
+                inputs: wide.inputs,
+                bel_inputs,
+            });
+        }
+        let mut types = [&cell.bel_type]
+            .into_iter()
+            .chain(cell.tables.iter().map(|cell| &cell.cell_type))
+            .chain(cell.registers.iter().map(|cell| &cell.cell_type))
+            .chain(cell.configured.iter().map(|cell| &cell.cell_type));
+        if let Some(cell_type) = types.find(|cell_type| !taken.insert(*cell_type)) {
+            return Err(DeviceSectionError::RepeatedCell {
+                cell_type: cell_type.clone(),
+            });
+        }
     }
     Ok(())
 }
@@ -128,6 +212,18 @@ impl<'a> CheckedType<'a> {
                     pip,
                 });
             }
+        }
+        let chains = &tile_type.chains;
+        let mut placed = FxHashSet::default();
+        if let Some(&pip) = [&chains.starts, &chains.middles, &chains.ends]
+            .into_iter()
+            .flatten()
+            .find(|pip| !placed.insert(**pip))
+        {
+            return Err(DeviceSectionError::RepeatedChainPip {
+                tile_type: self.name(),
+                pip,
+            });
         }
         for (index, site) in tile_type.sites.iter().enumerate() {
             self.check_variants(index, site, &site_of)?;

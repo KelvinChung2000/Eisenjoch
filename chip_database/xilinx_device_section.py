@@ -4,11 +4,9 @@ The architecture says in flags and packed numbers what the section says in lists
 module reads those numbers, and it checks each one against the wires that it describes.
 """
 
-import argparse
 from dataclasses import dataclass, field
 from enum import IntEnum
 from itertools import groupby
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from eisenjoch.chipdb import (
@@ -17,9 +15,10 @@ from eisenjoch.chipdb import (
     DeviceTileType,
     LutType,
     SiteVariant,
-    add_device_section,
     read_chip_data,
 )
+
+from chip_database.device_section_cli import DeviceSectionError, run
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -40,10 +39,6 @@ SLICE_LUT = LutType(
     write_data=["DI1", "DI2"],
     mode_attributes=["X_LUT_AS_DRAM", "X_LUT_AS_SRL"],
 )
-
-
-class DeviceSectionError(RuntimeError):
-    """Raised when the numbers of a chip database contradict its wires."""
 
 
 class PipClass(IntEnum):
@@ -239,18 +234,5 @@ def device_section(chip_data: bytes) -> DeviceSection:
     return DeviceSection(luts=[SLICE_LUT], tile_types=tile_types)
 
 
-def describe(chip_data: bytes) -> bytes:
-    """Return an `xilinx` chip database with its device section."""
-    return add_device_section(chip_data, section=device_section(chip_data))
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("chipdb", type=Path, help="Chip database of nextpnr (.bin)")
-    parser.add_argument("output", type=Path, help="Chip database with the section")
-    args = parser.parse_args()
-    args.output.write_bytes(describe(args.chipdb.read_bytes()))
-
-
 if __name__ == "__main__":
-    main()
+    run(device_section, description=__doc__)

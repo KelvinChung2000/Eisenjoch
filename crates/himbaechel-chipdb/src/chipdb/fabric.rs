@@ -100,7 +100,13 @@ pub struct FabricWire {
 impl Fabric {
     /// Panics when the chip data format cannot hold the fabric.
     pub fn to_bytes(&self, version: FormatVersion) -> Vec<u8> {
-        self.write(version, "test", &[])
+        self.to_bytes_of(version, "test")
+    }
+
+    /// The bytes of a chip database whose micro-architecture is `uarch`. Panics as
+    /// [`to_bytes`](Self::to_bytes) does.
+    pub fn to_bytes_of(&self, version: FormatVersion, uarch: &str) -> Vec<u8> {
+        self.write(version, uarch, &[])
             .expect("the chip data of a test fabric is below 2 GiB")
     }
 

@@ -298,7 +298,7 @@ pub(crate) fn npnr_baseline_chipdb_with_lut() -> ChipDb {
     };
     let section = DeviceSection {
         luts: vec![lut],
-        tile_types: vec![],
+        ..DeviceSection::default()
     };
     let bytes = with_device_section(&npnr_baseline_chipdb(), &section).expect("the section fits");
     let known = parse_constids_inc(&fixture_text("npnr_baseline/constids.inc"));

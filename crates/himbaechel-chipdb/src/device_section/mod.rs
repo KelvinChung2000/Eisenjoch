@@ -11,13 +11,16 @@ mod records;
 mod write;
 
 pub use error::DeviceSectionError;
-pub use model::{DeviceSection, LutType, Site, TileType, Variant};
+pub use model::{
+    ConfiguredCell, Contexts, DeviceSection, LogicCell, LutType, OptionalPin, PipChains,
+    RegisterCell, Site, TableCell, TileType, Variant,
+};
 pub(crate) use read::read;
 
 use crate::chipdb::{ChipDb, ChipDbError};
 use crate::sections::{with_section, SectionKind, Sections};
 
-const SECTION_VERSION: u32 = 1;
+const SECTION_VERSION: u32 = 2;
 
 /// The bytes of `chipdb` with `section`, which replaces a device section that is already there.
 /// The result passed every check of the reader, so it loads.

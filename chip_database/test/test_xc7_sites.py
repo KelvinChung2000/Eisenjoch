@@ -1,7 +1,17 @@
+from typing import TYPE_CHECKING
+
 import pytest
 from himbaechel_dbgen.chip import PinType
 
-from chip_database.xc7_sites import bel_types_of, logical_pin_names, pin_direction
+from chip_database.xc7_sites import (
+    bel_types_of,
+    logical_pin_names,
+    pin_direction,
+    site_pin_section,
+)
+
+if TYPE_CHECKING:
+    from pytest_mock import MockerFixture
 
 
 @pytest.mark.parametrize(
@@ -46,3 +56,16 @@ def test_bram_sites_answer_to_the_names_of_netlists(
 )
 def test_vector_pins_also_have_bracketed_names(pin: str, names: list[str]) -> None:
     assert logical_pin_names(pin) == names
+
+
+@pytest.mark.parametrize(
+    ("bel_types", "clock_buffers"),
+    [(["LUT6", "BUFG"], ["BUFG"]), (["LUT6"], [])],
+)
+def test_the_section_names_the_clock_buffers_that_the_chip_has(
+    mocker: MockerFixture, bel_types: list[str], clock_buffers: list[str]
+) -> None:
+    bels = [mocker.Mock(bel_type=bel_type) for bel_type in bel_types]
+    chip = mocker.Mock(tile_types=[mocker.Mock(bels=bels)])
+    mocker.patch("chip_database.xc7_sites.read_chip_data", return_value=chip)
+    assert site_pin_section(b"").clock_buffers == clock_buffers

@@ -109,7 +109,9 @@ fn section() -> DeviceSection {
             }],
             lut_inputs: vec![wires(&["A0", "A1"]), wires(&["B0", "B1"])],
             blocked_pips: vec![BLOCKED as u32],
+            ..TileType::default()
         }],
+        ..DeviceSection::default()
     }
 }
 

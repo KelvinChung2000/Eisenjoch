@@ -3,7 +3,7 @@
 import re
 from typing import TYPE_CHECKING
 
-from eisenjoch.chipdb import DeviceSection, LutType
+from eisenjoch.chipdb import DeviceSection, LutType, read_chip_data
 from himbaechel_dbgen.chip import PinType, TileType
 
 if TYPE_CHECKING:
@@ -173,10 +173,17 @@ def add_slice_bels(
     tt.create_pip("VCC", clock)
 
 
-def site_pin_section(_chip_data: bytes) -> DeviceSection:
+def site_pin_section(chip_data: bytes) -> DeviceSection:
     """Return the facts of a device whose BELs are on the site pin wires, without sites."""
     inputs = [f"I[{j}]" for j in range(LUT_INPUTS)]
-    return DeviceSection(luts=[LutType(bel_type="LUT6", inputs=inputs, output="F")])
+    tile_types = read_chip_data(chip_data).tile_types
+    has_buffers = any(
+        bel.bel_type == "BUFG" for tile in tile_types for bel in tile.bels
+    )
+    return DeviceSection(
+        luts=[LutType(bel_type="LUT6", inputs=inputs, output="F")],
+        clock_buffers=["BUFG"] if has_buffers else [],
+    )
 
 
 def add_site_bel(
