@@ -1,43 +1,43 @@
-//! Moves each LUT that sits alone on an xN5LUT to the faster, empty xN6LUT of its eighth.
+//! Moves each LUT that sits alone on a narrow half to the faster, empty wide half of its slot.
 
-use crate::chipdb::{BelId, Loc};
+use crate::chipdb::BelId;
 use crate::common::PlaceStrength;
-use crate::context::{Context, LutBel, LUT_CELL_TYPE};
+use crate::context::{Context, LutHalf};
 use crate::netlist::CellId;
 
-/// Every LUT found alone on an xN5LUT ends in exactly one of the counts.
+/// Every LUT found alone on a narrow half ends in exactly one of the counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LoneLutStats {
     pub moved: usize,
-    /// Drives the xN5FF of its eighth, which only the xN5LUT reaches inside the slice.
-    pub feeds_second_ff: usize,
+    /// Drives a register that only the narrow half reaches inside the site.
+    pub feeds_own_register: usize,
     /// Locked, or tied to cells that have no free BEL one position lower.
     pub blocked: usize,
-    /// The slice rules reject the xN6LUT.
+    /// The site rules reject the wide half.
     pub illegal: usize,
 }
 
 struct LoneLut {
     cell: CellId,
-    six: BelId,
-    second_ff: Option<BelId>,
+    wide: BelId,
+    own_registers: Vec<BelId>,
 }
 
 fn lone_luts(ctx: &Context) -> Vec<LoneLut> {
-    let lut_type = ctx.id(LUT_CELL_TYPE);
+    let device = ctx.device();
     ctx.design
         .iter_alive_cells()
-        .filter(|(_, info)| info.cell_type == lut_type)
+        .filter(|(_, info)| device.lut(info.cell_type).is_some())
         .filter_map(|(cell, info)| {
-            let loc = ctx.chipdb().bel_loc(info.bel?);
-            if LutBel::of_z(loc.z) == LutBel::Six {
-                return None;
-            }
-            let six = ctx.bel_by_location(Loc::new(loc.x, loc.y, LutBel::Five.partner_z(loc.z)))?;
-            ctx.bel(six).is_available().then(|| LoneLut {
+            let bel = info.bel?;
+            let pair = device.lut_bel(ctx.chipdb(), bel)?.pair.as_ref()?;
+            let in_tile = |index: i32| BelId::new(bel.tile(), index);
+            let wide = in_tile(pair.partner);
+            let alone = pair.half == LutHalf::Narrow && ctx.bel(wide).is_available();
+            alone.then(|| LoneLut {
                 cell,
-                six,
-                second_ff: ctx.bel_by_location(Loc::new(loc.x, loc.y, loc.z + 2)),
+                wide,
+                own_registers: pair.own_registers.iter().copied().map(in_tile).collect(),
             })
         })
         .collect()
@@ -78,16 +78,17 @@ pub fn move_lone_luts(ctx: &mut Context) -> LoneLutStats {
         let clustered = ctx.design.cell(lone.cell).cluster;
         if clustered.is_none()
             && lone
-                .second_ff
-                .is_some_and(|ff| drives_bel(ctx, lone.cell, ff))
+                .own_registers
+                .iter()
+                .any(|&register| drives_bel(ctx, lone.cell, register))
         {
-            stats.feeds_second_ff += 1;
+            stats.feeds_own_register += 1;
             continue;
         }
         let placement = match clustered {
             Some(root) if root != lone.cell => None,
-            Some(root) => ctx.cluster_placement(root, lone.six),
-            None => Some(vec![(lone.cell, lone.six)]),
+            Some(root) => ctx.cluster_placement(root, lone.wide),
+            None => Some(vec![(lone.cell, lone.wide)]),
         };
         let Some(after) = placement.filter(|after| {
             after.iter().all(|&(cell, bel)| {

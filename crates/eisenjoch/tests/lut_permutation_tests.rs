@@ -1,4 +1,4 @@
-//! Himbächel xilinx LUT permutation fixup. A LUT computes the same function before and after the
+//! The LUT permutation fixup. A LUT computes the same function before and after the
 //! fixup when its physical inputs and `X_ORIG_PORT` map are read as upstream `fasm.cc`
 //! `get_lut_init` reads them, except that an input without the attribute carries its own name,
 //! where upstream reads it as feeding no logical pin. The xc7a50t cases read the chipdb and the
@@ -11,8 +11,8 @@ use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, NetId, Property};
 use eisenjoch::output::routed_json::routed_json;
 use eisenjoch::router::lut_permutation::{
-    fixup_lut_permutations, permute, LutInputs, LutPermutationError, LutPermutationFixup, LutPin,
-    Permutation, PermuteError,
+    fixup_lut_permutations, orig_port_attr, permute, LutInputs, LutPermutationError,
+    LutPermutationFixup, LutPin, Permutation, PermuteError,
 };
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::nroute::NRouteCfg;
@@ -28,11 +28,15 @@ fn net(index: u32) -> NetId {
 }
 
 fn pin(port: u8) -> LutPin {
-    LutPin::new(port - 1)
+    LutPin(port - 1)
+}
+
+fn ports() -> Vec<String> {
+    (1..=6).map(|port| format!("A{port}")).collect()
 }
 
 fn lut(inputs: &[(u8, u32)], orig_ports: &[(u8, &str)]) -> LutInputs {
-    let mut lut = LutInputs::default();
+    let mut lut = LutInputs::unconnected(ports().len());
     for &(port, index) in inputs {
         lut.nets[pin(port).index()] = Some(net(index));
     }
@@ -63,14 +67,14 @@ fn logical_bit(orig_port: &str) -> usize {
 
 fn physical_output(init: u64, lut: &LutInputs, values: &FxHashMap<NetId, bool>) -> bool {
     let mut index = 0;
-    for (k, pin) in LutPin::ALL.into_iter().enumerate() {
+    for (k, port) in ports().iter().enumerate() {
         let Some(net) = lut.nets[k] else {
             continue;
         };
         if !values[&net] {
             continue;
         }
-        let orig_ports = lut.orig_ports[k].clone().unwrap_or_else(|| pin.port());
+        let orig_ports = lut.orig_ports[k].clone().unwrap_or_else(|| port.clone());
         for orig_port in orig_ports.split(' ') {
             index |= 1 << logical_bit(orig_port);
         }
@@ -126,10 +130,11 @@ fn permute_keeps_the_lut_function(
     #[case] permutations: Vec<Permutation>,
     #[case] expected: LutInputs,
 ) {
-    let after = permute(&before, &permutations).expect("one net per tile input");
+    let after = permute(&before, &ports(), &permutations).expect("one net per tile input");
     assert_eq!(after, expected);
     assert_same_function(INIT, &before, &after);
-    let again = permute(&after, &second_pass(&after, &permutations)).expect("identity pass");
+    let again =
+        permute(&after, &ports(), &second_pass(&after, &permutations)).expect("identity pass");
     assert_eq!(again, after);
 }
 
@@ -142,7 +147,7 @@ fn permute_rejects_an_input_its_routing_cannot_carry(
     #[case] permutations: Vec<Permutation>,
     #[case] expected: PermuteError,
 ) {
-    assert_eq!(permute(&before, &permutations), Err(expected));
+    assert_eq!(permute(&before, &ports(), &permutations), Err(expected));
 }
 
 const SINK_LUT6: &str = "X10Y3/SLICE_X0Y0.A6LUT";
@@ -158,16 +163,16 @@ fn place(ctx: &mut Context, name: &str, bel: &str) -> CellId {
 
 fn read_inputs(ctx: &Context, cell: CellId) -> LutInputs {
     let info = ctx.design.cell(cell);
-    let mut inputs = LutInputs::default();
-    for (k, pin) in LutPin::ALL.into_iter().enumerate() {
-        inputs.nets[k] = info.port_net(ctx.id(pin.port().as_str()));
-        inputs.orig_ports[k] = info
-            .attrs
-            .get(&ctx.id(pin.orig_port_attr().as_str()))
-            .map(|orig| match orig {
-                Property::String(orig) => orig.clone(),
-                other => panic!("X_ORIG_PORT is a string, got {other:?}"),
-            });
+    let mut inputs = LutInputs::unconnected(ports().len());
+    for (k, port) in ports().iter().enumerate() {
+        inputs.nets[k] = info.port_net(ctx.id(port));
+        inputs.orig_ports[k] =
+            info.attrs
+                .get(&ctx.id(&orig_port_attr(port)))
+                .map(|orig| match orig {
+                    Property::String(orig) => orig.clone(),
+                    other => panic!("X_ORIG_PORT is a string, got {other:?}"),
+                });
     }
     inputs
 }
@@ -264,9 +269,9 @@ fn routed_permutations_move_onto_their_tile_inputs() {
         panic!("one module, got {}", modules.len());
     };
     let attributes = &module["cells"]["sink"]["attributes"];
-    let orig_ports = LutPin::ALL
+    let orig_ports = ports()
         .iter()
-        .filter(|pin| attributes[pin.orig_port_attr()].is_string())
+        .filter(|port| attributes[orig_port_attr(port)].is_string())
         .count();
     assert_eq!(orig_ports, 2, "attributes {attributes}");
 
@@ -339,7 +344,7 @@ fn the_fixup_rejects_an_input_whose_net_is_not_routed() {
         matches!(
             &error,
             LutPermutationError::InputOnAnotherNet { cell, pin: held_pin, held, routed }
-                if cell == "sink" && *held_pin == pin(2) && held == "other" && routed == "routed"
+                if cell == "sink" && held_pin == "A2" && held == "other" && routed == "routed"
         ),
         "{error}"
     );

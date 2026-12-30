@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::device::Device;
 use super::storage::TileSlotMap;
 use super::{DeterministicRng, SiteRouter};
 use crate::chipdb::{BelId, ChipDb, PackageSites, PipId, WireId};
@@ -16,10 +17,11 @@ use crate::sta::{ClockSkewTable, SearchedDelays};
 pub struct Context {
     pub id_pool: IdStringPool,
     pub(crate) chipdb: ChipDb,
+    pub(super) device: Arc<Device>,
     pub design: Design,
 
     pub(super) bel_to_cell: TileSlotMap<Option<CellId>>,
-    /// Only bound wires are stored; a dense per-slot table would be gigabytes on XC7.
+    /// Only bound wires are stored; a dense per-slot table would be gigabytes on a large device.
     pub(super) wire_to_net: FxHashMap<(u32, u32), (NetId, PlaceStrength)>,
     /// Sparse, like `wire_to_net`.
     pub(super) pip_to_net: FxHashMap<(u32, u32), (NetId, PlaceStrength)>,
@@ -48,7 +50,7 @@ pub struct Context {
     pub(super) rng: DeterministicRng,
     /// nextpnr's uarch `isBelLocationValid` rule; `None` is `BaseArch`'s always-valid default.
     pub(super) validity_check: Option<ArchValidityCheck>,
-    /// The Himbächel xilinx `checkPipAvail` rule; `None` makes every pip available.
+    /// The `checkPipAvail` rule of a device with sites; `None` makes every pip available.
     pub(super) site_router: Option<Arc<SiteRouter>>,
     /// The state shared with a viewer in the same process, once `attach_live` shares it.
     pub(crate) live: Option<Arc<Live>>,
@@ -64,10 +66,12 @@ impl Context {
             .collect();
         let bel_to_cell = TileSlotMap::with_fill(&bels_per_tile, None);
         let id_pool = chipdb_id_pool(&chipdb);
+        let device = Arc::new(Device::new(&chipdb, &id_pool));
 
         Self {
             id_pool,
             chipdb,
+            device,
             design: Design::new(),
             bel_to_cell,
             wire_to_net: FxHashMap::default(),

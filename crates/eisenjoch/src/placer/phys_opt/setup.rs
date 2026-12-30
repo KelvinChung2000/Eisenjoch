@@ -3,8 +3,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{connection_delay, nearest_bels, remove_added, unused_name, PS_PER_NS};
 use crate::chipdb::{BelId, Loc};
-use crate::common::{DelayT, IdString, PlaceStrength};
-use crate::context::{Context, LutPorts, LUT_CELL_TYPE, XILINX_UARCH};
+use crate::common::{DelayT, PlaceStrength};
+use crate::context::Context;
 use crate::live::LiveProgress;
 use crate::netlist::{CellId, CellPin, NetId};
 use crate::packer::helpers::{connect_port, disconnect_port};
@@ -71,7 +71,6 @@ pub(crate) struct SetupOpt<'a> {
     pub(crate) cfg: SetupOptCfg,
     pub(crate) model: InterconnectModel,
     pub(crate) session: StaSession,
-    pub(crate) replicable: Replicable,
 }
 
 /// Raise the worst setup slack of a legal placement until setup is met or nothing helps. Each
@@ -84,7 +83,6 @@ pub fn optimise_setup(ctx: &mut Context, cfg: &SetupOptCfg) -> Result<SetupOptSt
     let session = timed(ctx, &model)?;
     let before = session.setup_summary();
     let mut opt = SetupOpt {
-        replicable: Replicable::of(ctx),
         ctx,
         cfg: *cfg,
         model,
@@ -321,7 +319,7 @@ impl SetupOpt<'_> {
         for &sink in worst {
             let driver = self.driver(sink);
             let timed_users = self.session.timed_users(self.net(sink))?;
-            if timed_users.len() < 2 || !self.replicable.allows(self.ctx, driver) {
+            if timed_users.len() < 2 || !is_replicable(self.ctx, driver) {
                 continue;
             }
             let mut around = self.surroundings(driver.cell)?;
@@ -502,37 +500,18 @@ pub(crate) fn is_movable(ctx: &Context, cell: CellId) -> bool {
     cell.cluster.is_none() && cell.bel.is_some() && cell.bel_strength <= PlaceStrength::Strong
 }
 
-/// The cell types a copy of which computes the same output from the same inputs.
-pub(crate) struct Replicable {
-    types: Vec<IdString>,
-    lut_ports: Option<LutPorts>,
-}
-
-impl Replicable {
-    pub(crate) fn of(ctx: &Context) -> Self {
-        let types: &[&str] = match ctx.chipdb().uarch() {
-            XILINX_UARCH => &[LUT_CELL_TYPE, "SLICE_FFX"],
-            "example" => &["LUT4", "DFF"],
-            _ => &[],
-        };
-        Self {
-            types: types.iter().map(|&name| ctx.id(name)).collect(),
-            lut_ports: LutPorts::of(ctx),
-        }
-    }
-
-    fn allows(&self, ctx: &Context, driver: CellPin) -> bool {
-        let cell = ctx.design.cell(driver.cell);
-        let writes = |ports: &LutPorts| ports.uses_write_port(ctx, driver.cell);
-        let driven = cell
-            .ports()
-            .values()
-            .filter(|data| data.net().is_some() && data.user_idx().is_none());
-        cell.cluster.is_none()
-            && self.types.contains(&cell.cell_type)
-            && !self.lut_ports.as_ref().is_some_and(writes)
-            && driven.count() == 1
-    }
+/// Whether a copy of the cell of `driver` computes the same output from the same inputs.
+fn is_replicable(ctx: &Context, driver: CellPin) -> bool {
+    let device = ctx.device();
+    let cell = ctx.design.cell(driver.cell);
+    let driven = cell
+        .ports()
+        .values()
+        .filter(|data| data.net().is_some() && data.user_idx().is_none());
+    cell.cluster.is_none()
+        && (device.lut(cell.cell_type).is_some() || device.is_register(cell.cell_type))
+        && !device.uses_write_port(ctx, driver.cell)
+        && driven.count() == 1
 }
 
 /// A copy of a cell that drives one of its sinks.

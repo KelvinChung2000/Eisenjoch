@@ -1,18 +1,23 @@
+use crate::chipdb::BelId;
+use crate::context::{Context, LutBel};
 use crate::placer::LegalizerKind;
 
-/// Which LUT BELs count as land capacity. `SixOnly` matches the pin_access
-/// legaliser, which leaves A5-D5 empty on the xc7 benchmarks.
+/// Which LUT BELs count as land capacity. `WideOnly` matches the pin_access
+/// legaliser, which leaves the narrow half of most fractured LUTs empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LutSites {
-    SixOnly,
-    FiveAndSix,
+    WideOnly,
+    All,
 }
 
 impl LutSites {
-    pub fn admits(self, bel_name: &str) -> bool {
+    pub fn admits(self, ctx: &Context, bel: BelId) -> bool {
         match self {
-            Self::SixOnly => !bel_name.ends_with("5LUT"),
-            Self::FiveAndSix => true,
+            Self::WideOnly => {
+                let lut = ctx.device().lut_bel(ctx.chipdb(), bel);
+                !lut.is_some_and(LutBel::is_narrow)
+            }
+            Self::All => true,
         }
     }
 }
@@ -149,7 +154,7 @@ impl Default for LandUseCfg {
             finest_zone: 2,
             cost_x: 1.0,
             cost_y: 2.0,
-            lut_sites: LutSites::SixOnly,
+            lut_sites: LutSites::WideOnly,
             num_threads: 8,
             clique_max_pins: 16,
             support_radius: 1,

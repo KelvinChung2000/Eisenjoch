@@ -122,7 +122,7 @@ impl Context {
 
     /// `checkPipAvail`: whether a router may use `pip` given the BELs bound now. A prohibited
     /// pip is never available. Otherwise every pip is available until [`Self::set_site_router`]
-    /// installs the Himbächel xilinx rule.
+    /// installs the site rule.
     #[inline]
     pub fn check_pip_avail(&self, pip: PipId) -> bool {
         !self.prohibited_pips.contains(&pip)
@@ -150,7 +150,7 @@ impl Context {
         self.prohibited_pips.insert(pip);
     }
 
-    /// Install the Himbächel xilinx site rule that [`Self::check_pip_avail`] consults.
+    /// Install the site rule that [`Self::check_pip_avail`] consults.
     pub fn set_site_router(&mut self, router: std::sync::Arc<crate::context::SiteRouter>) {
         self.site_router = Some(router);
     }

@@ -1,20 +1,17 @@
 use super::{remove_added, unused_name};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::{Context, LUT_CELL_TYPE, XILINX_UARCH};
+use crate::context::{Context, LutPorts};
 use crate::netlist::{CellId, CellPin, NetId, PortType, Property};
 use crate::packer::helpers::{connect_port, disconnect_port};
 use crate::sta::DelayBounds;
 
-const EXAMPLE_UARCH: &str = "example";
-
-/// How this fabric spells a LUT that passes its one input to its output.
+/// The cell of this device that passes its one input to its output.
 pub(super) struct LutBuffer {
     pub cell_type: IdString,
     input: IdString,
     output: IdString,
-    init_key: IdString,
-    /// Output = first input, most significant bit first.
-    init: &'static str,
+    table_key: IdString,
+    table: Property,
     pub delay: DelayBounds,
 }
 
@@ -26,14 +23,16 @@ pub(super) struct Splice {
 }
 
 impl LutBuffer {
-    /// `None` for a fabric without a known LUT buffer or without LUT timing.
+    /// `None` for a device that declares no LUT, or whose LUTs have no timing.
     pub(super) fn of(ctx: &Context) -> Option<Self> {
-        let (cell_type, input, output, init) = match ctx.chipdb().uarch() {
-            XILINX_UARCH => (LUT_CELL_TYPE, "A1", "O6", "10"),
-            EXAMPLE_UARCH => ("LUT4", "I[0]", "F", "1010101010101010"),
-            _ => return None,
-        };
-        let (cell_type, input, output) = (ctx.id(cell_type), ctx.id(input), ctx.id(output));
+        ctx.device()
+            .luts()
+            .iter()
+            .find_map(|lut| Self::of_type(ctx, lut))
+    }
+
+    fn of_type(ctx: &Context, lut: &LutPorts) -> Option<Self> {
+        let (cell_type, input, output) = (lut.cell_type(), lut.inputs()[0], lut.output());
         let speed_grade = ctx.speed_grade()?;
         let chipdb = ctx.chipdb();
         let timing = chipdb.cell_timing_index(speed_grade, cell_type.index())?;
@@ -42,8 +41,8 @@ impl LutBuffer {
             cell_type,
             input,
             output,
-            init_key: ctx.id("INIT"),
-            init,
+            table_key: lut.table(),
+            table: lut.buffer_table(),
             delay: DelayBounds::of(delay),
         })
     }
@@ -64,7 +63,7 @@ impl LutBuffer {
             .cell_edit(cell)
             .add_port(self.input, PortType::In)
             .add_port(self.output, PortType::Out)
-            .set_param(self.init_key, Property::bit_vector(self.init))
+            .set_param(self.table_key, self.table.clone())
             .set_region(region);
         let sink_net = ctx.design.add_net(name);
         disconnect_port(ctx, sink.cell, sink.port);

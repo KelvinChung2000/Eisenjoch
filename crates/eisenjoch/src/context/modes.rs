@@ -1,4 +1,4 @@
-//! A tile rule for settings that several BELs share, such as the edge of a slice clock. The
+//! A tile rule for settings that several BELs share, such as the edge of a site clock. The
 //! attribute `MODE_<pin>` of a cell names the setting that its pin needs, and cells on pins of
 //! one wire need the same one. `TILE_MODE` does this for all cells of a tile.
 

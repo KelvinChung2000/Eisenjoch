@@ -1,8 +1,7 @@
-//! Himbächel xilinx `fixup_routing`: a routed LUT permutation pip `A{from} -> A{to}` makes tile
-//! input `from` carry the net of LUT input `to`. The fixup moves each LUT input to the pin its net
-//! arrives on, names the logical pins it carries in `X_ORIG_PORT_A{from}` and swaps in the identity
-//! pip of `from`. An input without `X_ORIG_PORT` carries its own name, as Eisenjoch's packer writes
-//! none; upstream `fasm.cc` `get_lut_init` reads such an input as feeding no logical pin.
+//! The fixup of LUT input permutations. A routed LUT permutation pip makes tile input `from` carry
+//! the net of LUT input `to`. The fixup moves each LUT input to the pin its net arrives on, names
+//! the logical pins it carries in `X_ORIG_PORT_<pin>` and swaps in the identity pip of `from`. An
+//! input without `X_ORIG_PORT` carries its own name, as Eisenjoch's packer writes none.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,47 +10,24 @@ use thiserror::Error;
 
 use crate::chipdb::{PipId, WireId};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::{lut_permutation_pip, Context, LutPorts, XILINX_UARCH};
+use crate::context::Context;
 use crate::netlist::{CellId, NetId, PortType, Property};
 use crate::output::routed_json::{pip_name, wire_name};
 use crate::packer::helpers::{connect_port, disconnect_port};
 use crate::router::net::add_to_tree;
 
-pub const LUT_INPUTS: usize = 6;
-
-/// One of the LUT inputs `A1..A6`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct LutPin(u8);
-
-impl LutPin {
-    pub const ALL: [Self; LUT_INPUTS] = [Self(0), Self(1), Self(2), Self(3), Self(4), Self(5)];
-
-    /// The input at zero-based `index`; panics past `A6`.
-    pub fn new(index: u8) -> Self {
-        assert!(
-            usize::from(index) < LUT_INPUTS,
-            "LUT input index {index} is not one of A1..A6"
-        );
-        Self(index)
-    }
-
-    pub fn port(self) -> String {
-        format!("A{}", self.0 + 1)
-    }
-
-    pub fn orig_port_attr(self) -> String {
-        format!("X_ORIG_PORT_{}", self.port())
-    }
-
-    /// Zero-based, `A1` is 0.
-    pub fn index(self) -> usize {
-        usize::from(self.0)
-    }
+/// The attribute that names the logical pins which LUT input `port` carries.
+pub fn orig_port_attr(port: &str) -> String {
+    format!("X_ORIG_PORT_{port}")
 }
 
-impl std::fmt::Display for LutPin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.port())
+/// A LUT input by its place in the INIT order, counted from zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct LutPin(pub u8);
+
+impl LutPin {
+    pub fn index(self) -> usize {
+        usize::from(self.0)
     }
 }
 
@@ -63,22 +39,31 @@ pub struct Permutation {
     pub net: NetId,
 }
 
-/// The net on each input of one LUT cell and its `X_ORIG_PORT` attribute.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The net on each input of one LUT cell and its `X_ORIG_PORT` attribute, in INIT order.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LutInputs {
-    pub nets: [Option<NetId>; LUT_INPUTS],
-    pub orig_ports: [Option<String>; LUT_INPUTS],
+    pub nets: Vec<Option<NetId>>,
+    pub orig_ports: Vec<Option<String>>,
+}
+
+impl LutInputs {
+    pub fn unconnected(width: usize) -> Self {
+        Self {
+            nets: vec![None; width],
+            orig_ports: vec![None; width],
+        }
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PermuteError {
-    #[error("tile input {from} carries logical pins on nets {first:?} and {second:?}")]
+    #[error("tile input {} carries logical pins on nets {first:?} and {second:?}", .from.0)]
     SplitTileInput {
         from: LutPin,
         first: NetId,
         second: NetId,
     },
-    #[error("input {pin} holds net {held:?}, but the permutation pip through {pin} routes net {routed:?}")]
+    #[error("input {} holds net {held:?}, but the permutation pip through it routes net {routed:?}", .pin.0)]
     InputOnAnotherNet {
         pin: LutPin,
         held: NetId,
@@ -86,12 +71,15 @@ pub enum PermuteError {
     },
 }
 
-/// `lut` after the routed `permutations` of its eighth. Each `from` takes the net of the `to`
-/// inputs this cell connects and names them in `X_ORIG_PORT`, space separated; every other
-/// `from` or `to` input is left unconnected and the rest keep their net. Fails when a `from` or
-/// `to` input holds a net no permutation into it routes, or when one `from` carries inputs on
-/// two nets; no legal routing of every net on the LUT does either.
-pub fn permute(lut: &LutInputs, permutations: &[Permutation]) -> Result<LutInputs, PermuteError> {
+/// `lut`, whose inputs are `ports`, after the routed `permutations` of its slot. Each `from` takes the net of the `to`
+/// inputs this cell connects and names them in `X_ORIG_PORT`. Every other `from` or `to` input is
+/// left unconnected and the rest keep their net. Fails when a `from` or `to` input holds a net no
+/// permutation into it routes, or when one `from` carries inputs on two nets.
+pub fn permute(
+    lut: &LutInputs,
+    ports: &[String],
+    permutations: &[Permutation],
+) -> Result<LutInputs, PermuteError> {
     check_inputs_are_routed(lut, permutations)?;
     let mut to_by_from: BTreeMap<LutPin, BTreeSet<LutPin>> = BTreeMap::new();
     let mut permuted = lut.clone();
@@ -125,7 +113,7 @@ pub fn permute(lut: &LutInputs, permutations: &[Permutation]) -> Result<LutInput
             .map(|&(to, _)| {
                 lut.orig_ports[to.index()]
                     .clone()
-                    .unwrap_or_else(|| to.port())
+                    .unwrap_or_else(|| ports[to.index()].clone())
             })
             .collect();
         permuted.nets[from.index()] = Some(net);
@@ -165,14 +153,14 @@ pub enum LutPermutationError {
     #[error("LUT {cell}: tile input {from} carries logical pins on nets {first} and {second}. A tile input carries one net, so the routing is corrupt; reroute the design.")]
     SplitTileInput {
         cell: String,
-        from: LutPin,
+        from: String,
         first: String,
         second: String,
     },
     #[error("LUT {cell} input {pin} holds net {held}, but the permutation pip through {pin} routes net {routed}. Route every net on the LUT's inputs together.")]
     InputOnAnotherNet {
         cell: String,
-        pin: LutPin,
+        pin: String,
         held: String,
         routed: String,
     },
@@ -181,7 +169,7 @@ pub enum LutPermutationError {
         cell: String,
         pip: String,
         port: String,
-        expected: LutPin,
+        expected: String,
     },
     #[error(
         "Attribute {attr} of LUT {cell} is not a string. Give X_ORIG_PORT attributes as strings."
@@ -192,7 +180,7 @@ pub enum LutPermutationError {
     #[error(
         "Tile input {from} of pip {pip} has no identity permutation pip. Regenerate the chipdb."
     )]
-    NoIdentityPip { pip: String, from: LutPin },
+    NoIdentityPip { pip: String, from: String },
     #[error(
         "Net {net} needs the LUT input wire {wire}, which net {owner} holds. Reroute the design."
     )]
@@ -218,40 +206,48 @@ struct RoutedPermutation {
     strength: PlaceStrength,
 }
 
+/// The routed permutation pips into the LUTs of one slot, whose inputs are `ports`.
+struct RoutedSlot {
+    ports: Vec<String>,
+    routed: Vec<RoutedPermutation>,
+}
+
+type RoutedSlots = BTreeMap<(i32, u16), RoutedSlot>;
+
 /// Apply [`permute`] to every LUT reached through a LUT permutation pip, and replace each
 /// non-identity perm pip by the identity pip of its tile input. A second call changes nothing.
-/// Panics on a chipdb of another uarch, whose pip flags mean something else.
 pub fn fixup_lut_permutations(
     ctx: &mut Context,
 ) -> Result<LutPermutationFixup, LutPermutationError> {
-    assert_eq!(
-        ctx.chipdb().uarch(),
-        XILINX_UARCH,
-        "LUT permutation pips exist only in the Himbächel xilinx uarch"
-    );
-    let eighths = routed_permutations(ctx);
-    let sinks = lut_input_sinks(ctx, &eighths);
+    let slots = routed_slots(ctx);
+    let sinks = lut_input_sinks(ctx, &slots);
     let mut fixup = LutPermutationFixup::default();
-    for routed in eighths.values() {
-        let luts = eighth_luts(ctx, &sinks, routed)?;
+    for RoutedSlot { ports, routed } in slots.values() {
+        let luts = slot_luts(ctx, &sinks, ports, routed)?;
         let permutations: Vec<Permutation> = routed.iter().map(|r| r.permutation).collect();
         let plans = luts
             .into_iter()
             .map(|cell| {
-                let current = lut_inputs(ctx, cell)?;
-                let permuted = permute(&current, &permutations)
-                    .map_err(|error| permute_error(ctx, cell, &error))?;
+                let current = lut_inputs(ctx, cell, ports)?;
+                let permuted = permute(&current, ports, &permutations)
+                    .map_err(|error| permute_error(ctx, cell, ports, &error))?;
                 Ok((cell, current, permuted))
             })
             .collect::<Result<Vec<_>, LutPermutationError>>()?;
-        fixup.replaced_pips += replace_with_identity_pips(ctx, routed)?;
+        fixup.replaced_pips += replace_with_identity_pips(ctx, ports, routed)?;
         fixup.luts += plans.len();
-        rewire(ctx, &plans);
+        rewire(ctx, ports, &plans);
     }
     Ok(fixup)
 }
 
-fn permute_error(ctx: &Context, cell: CellId, error: &PermuteError) -> LutPermutationError {
+fn permute_error(
+    ctx: &Context,
+    cell: CellId,
+    ports: &[String],
+    error: &PermuteError,
+) -> LutPermutationError {
+    let port = |pin: LutPin| ports[pin.index()].clone();
     let cell = ctx.cell(cell).name().to_owned();
     let net = |net: NetId| ctx.net(net).name().to_owned();
     match *error {
@@ -261,14 +257,14 @@ fn permute_error(ctx: &Context, cell: CellId, error: &PermuteError) -> LutPermut
             second,
         } => LutPermutationError::SplitTileInput {
             cell,
-            from,
+            from: port(from),
             first: net(first),
             second: net(second),
         },
         PermuteError::InputOnAnotherNet { pin, held, routed } => {
             LutPermutationError::InputOnAnotherNet {
                 cell,
-                pin,
+                pin: port(pin),
                 held: net(held),
                 routed: net(routed),
             }
@@ -276,44 +272,58 @@ fn permute_error(ctx: &Context, cell: CellId, error: &PermuteError) -> LutPermut
     }
 }
 
-fn routed_permutations(ctx: &Context) -> BTreeMap<(i32, u8), Vec<RoutedPermutation>> {
+fn routed_slots(ctx: &Context) -> RoutedSlots {
     let chipdb = ctx.chipdb();
-    let mut eighths: BTreeMap<(i32, u8), Vec<RoutedPermutation>> = BTreeMap::new();
+    let device = ctx.device();
+    let mut slots = RoutedSlots::new();
     for (net, info) in ctx.design.iter_alive_nets() {
         for binding in info.wires.values() {
             let Some(pip) = binding.pip else {
                 continue;
             };
-            let Some(decoded) = lut_permutation_pip(chipdb, pip) else {
+            let Some(decoded) = device.permutation(chipdb, pip) else {
                 continue;
             };
-            eighths
-                .entry((pip.tile(), decoded.eighth))
-                .or_default()
-                .push(RoutedPermutation {
-                    pip,
-                    permutation: Permutation {
-                        from: LutPin::new(decoded.from),
-                        to: LutPin::new(decoded.to),
-                        net,
-                    },
-                    strength: binding.strength,
+            let slot = slots
+                .entry((pip.tile(), decoded.slot))
+                .or_insert_with(|| RoutedSlot {
+                    ports: slot_ports(ctx, pip.tile(), decoded.slot),
+                    routed: Vec::new(),
                 });
+            slot.routed.push(RoutedPermutation {
+                pip,
+                permutation: Permutation {
+                    from: LutPin(decoded.from),
+                    to: LutPin(decoded.to),
+                    net,
+                },
+                strength: binding.strength,
+            });
         }
     }
-    for routed in eighths.values_mut() {
-        routed.sort_by_key(|r| r.permutation);
+    for slot in slots.values_mut() {
+        slot.routed.sort_by_key(|r| r.permutation);
     }
-    eighths
+    slots
+}
+
+fn slot_ports(ctx: &Context, tile: i32, slot: u16) -> Vec<String> {
+    let device = ctx.device();
+    let cell_type = device.tile(ctx.chipdb(), tile).slots[usize::from(slot)].cell_type;
+    let lut = device.lut(cell_type).expect("a slot holds a LUT type");
+    lut.inputs()
+        .iter()
+        .map(|&port| ctx.name_of(port).to_owned())
+        .collect()
 }
 
 fn lut_input_sinks(
     ctx: &Context,
-    eighths: &BTreeMap<(i32, u8), Vec<RoutedPermutation>>,
+    slots: &RoutedSlots,
 ) -> FxHashMap<WireId, Vec<(CellId, IdString)>> {
-    let nets: BTreeSet<NetId> = eighths
+    let nets: BTreeSet<NetId> = slots
         .values()
-        .flatten()
+        .flat_map(|slot| &slot.routed)
         .map(|r| r.permutation.net)
         .collect();
     let mut sinks: FxHashMap<WireId, Vec<(CellId, IdString)>> = FxHashMap::default();
@@ -333,27 +343,27 @@ fn lut_input_sinks(
     sinks
 }
 
-fn eighth_luts(
+fn slot_luts(
     ctx: &Context,
     sinks: &FxHashMap<WireId, Vec<(CellId, IdString)>>,
+    ports: &[String],
     routed: &[RoutedPermutation],
 ) -> Result<BTreeSet<CellId>, LutPermutationError> {
     let chipdb = ctx.chipdb();
-    let ports = LutPorts::new(ctx);
     let mut luts = BTreeSet::new();
     for r in routed {
         let input = chipdb.canonical_wire(chipdb.pip_dst_wire(r.pip));
         for &(cell, port) in sinks.get(&input).into_iter().flatten() {
-            if ports.uses_write_port(ctx, cell) {
+            if ctx.device().uses_write_port(ctx, cell) {
                 continue;
             }
-            let expected = r.permutation.to;
-            if ctx.name_of(port) != expected.port() {
+            let expected = &ports[r.permutation.to.index()];
+            if ctx.name_of(port) != expected {
                 return Err(LutPermutationError::NotLutInput {
                     cell: ctx.cell(cell).name().to_owned(),
                     pip: pip_name(ctx, r.pip),
                     port: ctx.name_of(port).to_owned(),
-                    expected,
+                    expected: expected.clone(),
                 });
             }
             luts.insert(cell);
@@ -362,18 +372,23 @@ fn eighth_luts(
     Ok(luts)
 }
 
-fn lut_inputs(ctx: &Context, cell: CellId) -> Result<LutInputs, LutPermutationError> {
+fn lut_inputs(
+    ctx: &Context,
+    cell: CellId,
+    ports: &[String],
+) -> Result<LutInputs, LutPermutationError> {
     let info = ctx.design.cell(cell);
-    let mut inputs = LutInputs::default();
-    for pin in LutPin::ALL {
-        inputs.nets[pin.index()] = info.port_net(ctx.id(&pin.port()));
-        inputs.orig_ports[pin.index()] = match info.attrs.get(&ctx.id(&pin.orig_port_attr())) {
+    let mut inputs = LutInputs::unconnected(ports.len());
+    for (i, port) in ports.iter().enumerate() {
+        inputs.nets[i] = info.port_net(ctx.id(port));
+        let attr = orig_port_attr(port);
+        inputs.orig_ports[i] = match info.attrs.get(&ctx.id(&attr)) {
             None => None,
             Some(Property::String(orig_port)) => Some(orig_port.clone()),
             Some(_) => {
                 return Err(LutPermutationError::OrigPortNotString {
                     cell: ctx.name_of(info.name).to_owned(),
-                    attr: pin.orig_port_attr(),
+                    attr,
                 })
             }
         };
@@ -383,6 +398,7 @@ fn lut_inputs(ctx: &Context, cell: CellId) -> Result<LutInputs, LutPermutationEr
 
 fn replace_with_identity_pips(
     ctx: &mut Context,
+    ports: &[String],
     routed: &[RoutedPermutation],
 ) -> Result<usize, LutPermutationError> {
     let moved: Vec<&RoutedPermutation> = routed
@@ -409,7 +425,10 @@ fn replace_with_identity_pips(
         ctx.design.net_edit(r.permutation.net).remove_wire(input);
     }
     for r in &moved {
-        let identity = identity_pip(ctx, r)?;
+        let identity = identity_pip(ctx, r).ok_or_else(|| LutPermutationError::NoIdentityPip {
+            pip: pip_name(ctx, r.pip),
+            from: ports[r.permutation.from.index()].clone(),
+        })?;
         let input = ctx.chipdb().pip_dst_wire(identity);
         if ctx.net(r.permutation.net).wires().contains_key(&input) {
             continue;
@@ -426,42 +445,39 @@ fn replace_with_identity_pips(
     Ok(moved.len())
 }
 
-fn identity_pip(ctx: &Context, r: &RoutedPermutation) -> Result<PipId, LutPermutationError> {
+fn identity_pip(ctx: &Context, r: &RoutedPermutation) -> Option<PipId> {
     let chipdb = ctx.chipdb();
-    let eighth = lut_permutation_pip(chipdb, r.pip)
+    let device = ctx.device();
+    let slot = device
+        .permutation(chipdb, r.pip)
         .expect("a routed permutation is a LUT permutation pip")
-        .eighth;
-    let from = r.permutation.from;
+        .slot;
     let is_identity = |pip: &PipId| {
         pip.tile() == r.pip.tile()
-            && lut_permutation_pip(chipdb, *pip).is_some_and(|decoded| {
-                decoded.eighth == eighth && decoded.from == from.0 && decoded.to == from.0
+            && device.permutation(chipdb, *pip).is_some_and(|decoded| {
+                decoded.slot == slot
+                    && decoded.is_identity()
+                    && decoded.from == r.permutation.from.0
             })
     };
     let siblings = chipdb
         .routing_graph()
         .downhill_of(chipdb.pip_src_wire(r.pip));
-    let identity = siblings.map(|arc| arc.pip).filter(is_identity).last();
-    identity.ok_or_else(|| LutPermutationError::NoIdentityPip {
-        pip: pip_name(ctx, r.pip),
-        from,
-    })
+    siblings.map(|arc| arc.pip).filter(is_identity).last()
 }
 
-fn rewire(ctx: &mut Context, plans: &[(CellId, LutInputs, LutInputs)]) {
+fn rewire(ctx: &mut Context, ports: &[String], plans: &[(CellId, LutInputs, LutInputs)]) {
     for (cell, current, permuted) in plans {
-        for pin in LutPin::ALL {
-            let i = pin.index();
+        for (i, port) in ports.iter().enumerate() {
             if current.nets[i] != permuted.nets[i] && current.nets[i].is_some() {
-                let port = ctx.id(&pin.port());
+                let port = ctx.id(port);
                 disconnect_port(ctx, *cell, port);
             }
         }
     }
     for (cell, current, permuted) in plans {
-        for pin in LutPin::ALL {
-            let i = pin.index();
-            let port = ctx.id(&pin.port());
+        for (i, name) in ports.iter().enumerate() {
+            let port = ctx.id(name);
             if let (true, Some(net)) = (current.nets[i] != permuted.nets[i], permuted.nets[i]) {
                 if ctx.design.cell(*cell).port_type(port).is_none() {
                     ctx.design.cell_edit(*cell).add_port(port, PortType::In);
@@ -469,7 +485,7 @@ fn rewire(ctx: &mut Context, plans: &[(CellId, LutInputs, LutInputs)]) {
                 connect_port(ctx, *cell, port, net);
             }
             if current.orig_ports[i] != permuted.orig_ports[i] {
-                let attr = ctx.id(&pin.orig_port_attr());
+                let attr = ctx.id(&orig_port_attr(name));
                 let attrs = &mut ctx.design.cell_mut(*cell).attrs;
                 match &permuted.orig_ports[i] {
                     Some(orig_port) => attrs.insert(attr, Property::String(orig_port.clone())),

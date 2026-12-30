@@ -5,8 +5,7 @@
 
 use super::network::{Pipe, PipeNetwork};
 
-/// Max span (composite units) at which borrowing a longer wire is credible;
-/// xc7 hex wires reach 6.
+/// Max span (composite units) at which borrowing a longer wire is credible.
 const SHORT_SPAN_BORROW_LIMIT: i32 = 6;
 
 /// Capacity inflation per span step below the limit: span 1 → +25 %, span ≥ 6 → 0.

@@ -3,7 +3,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::context::{Context, XILINX_UARCH};
+use crate::context::Context;
 use crate::netlist::CellId;
 use crate::placer::init;
 use crate::placer::pipeline::PlacerPipeline;
@@ -62,8 +62,6 @@ fn splitmix(mut x: u64) -> f64 {
     ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-pub(super) const XC7_FF_BUCKET: &str = "SLICE_FFX";
-
 pub(super) fn cluster_children(ctx: &Context, root: CellId) -> Vec<CellId> {
     ctx.design
         .clusters
@@ -76,17 +74,20 @@ fn row_demands(
     rows: &[CellId],
     resources: &mut Resources,
 ) -> Result<Vec<Demand>, PlacerError> {
-    let x_input_ff = (ctx.chipdb().uarch() == XILINX_UARCH).then(|| ctx.id(XC7_FF_BUCKET));
+    let registers = ctx.device().site_registers();
     rows.iter()
         .map(|&c| {
             let mut demand = Demand::default();
             let children = cluster_children(ctx, c);
             let bucket = ctx.resolve_bucket(ctx.design.cell(c).cell_type);
-            if children.is_empty() && Some(bucket) == x_input_ff {
-                let r = resources.index_of(Resource::XInput { ff: bucket })?;
+            let register = registers
+                .iter()
+                .find(|register| register.bel_type == bucket);
+            if let Some(register) = register.filter(|_| children.is_empty()) {
+                let r = resources.index_of(Resource::data_input(register))?;
                 demand
                     .add(r)
-                    .map_err(|e| failed(format!("land_use X input: {e}")))?;
+                    .map_err(|e| failed(format!("land_use data input: {e}")))?;
             }
             for member in std::iter::once(c).chain(children) {
                 let r = resources.index_of(Resource::Bucket(
@@ -724,7 +725,7 @@ fn target_hpwl(ctx: &Context, cell_row: &FxHashMap<CellId, u32>, x: &[f64], y: &
         .sum()
 }
 
-/// Legalises the targets. `EISENJOCH_LU_LUT6` then moves the lone LUTs to their xN6LUT.
+/// Legalises the targets. `EISENJOCH_LU_LUT6` then moves the lone LUTs to the wide half of their slot.
 fn legalise(
     ctx: &mut Context,
     rows: &[CellId],

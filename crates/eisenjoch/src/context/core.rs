@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
+use super::device::Device;
 use super::views::{Bel, BelPin, Cell, Net, Pip, Wire};
 use super::{Context, DeterministicRng};
 use crate::chipdb::{BelId, ChipDb, PipId, WireId};
@@ -22,6 +25,16 @@ impl Context {
     #[inline]
     pub fn chipdb(&self) -> &ChipDb {
         &self.chipdb
+    }
+
+    #[inline]
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// [`Context::device`] for a caller that changes the design meanwhile.
+    pub(crate) fn device_handle(&self) -> Arc<Device> {
+        Arc::clone(&self.device)
     }
 
     #[inline]
@@ -119,26 +132,20 @@ impl Context {
     }
 
     /// [`Context::bel_pin_wire`] for a port already resolved by `ChipDb::constid_for_name`.
-    /// A logical LUT on a Himbächel xilinx xN5LUT drives O6, which resolves to the O5 pin.
+    /// A logical LUT on a narrow half drives the full output, which resolves to the lower one.
     #[inline]
     pub fn bel_pin_wire_canon(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
         self.find_bel_pin_wire(bel, want)
-            .or_else(|| self.lut5_o6_wire(bel, want))
+            .or_else(|| self.lower_output_wire(bel, want))
     }
 
-    fn lut5_o6_wire(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
-        let is_lut5_o6 = self.chipdb.uarch() == super::XILINX_UARCH
-            && self.chipdb.constid_for_name("O6") == Some(want)
-            && self.chipdb.bel_type(bel) == super::xc7_lut::LUT_CELL_TYPE;
-        is_lut5_o6
-            .then(|| {
-                let o5 = self
-                    .chipdb
-                    .constid_for_name("O5")
-                    .expect("a Himbächel xilinx chipdb names the O5 pin");
-                self.find_bel_pin_wire(bel, o5)
-            })
-            .flatten()
+    fn lower_output_wire(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {
+        let lut = self.device.lut_bel(&self.chipdb, bel)?;
+        let ports = self.device.ports_of(lut);
+        let lower = ports
+            .lower_output()
+            .filter(|_| lut.is_narrow() && ports.output().index() == want)?;
+        self.find_bel_pin_wire(bel, lower.index())
     }
 
     fn find_bel_pin_wire(&self, bel: BelId, want: i32) -> Option<Wire<'_>> {

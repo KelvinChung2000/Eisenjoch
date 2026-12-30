@@ -1,102 +1,70 @@
-//! The xc7 slice LUT model of upstream `xilinx_place.cc`. Placement keeps LUTs logical:
-//! a LUT on an xN5LUT still drives O6 and reads A1 upwards, and the pair rule of
-//! `xc7_logic_tile_valid` decides which LUTs share an eighth. [`fixup_lut_pairs`] then gives
-//! each pair the physical form upstream's `fixup_placement` writes, with INIT re-indexed.
+//! The LUTs of a device. Placement keeps the inputs of a fracturable LUT logical: a LUT on a narrow
+//! half still drives the full output and reads the first inputs upwards, and the pair rule decides
+//! which LUTs share a slot. [`fixup_lut_pairs`] then gives each pair the physical form, with the
+//! table re-indexed. The rule and the form are those of upstream `xilinx_place.cc`.
 
-use crate::common::IdString;
-use crate::context::{Context, XILINX_UARCH};
-use crate::netlist::{CellId, NetId, PortType, Property};
+use super::device::LutHalf;
+use crate::chipdb::device_section::LutType;
+use crate::chipdb::BelId;
+use crate::common::{IdString, IdStringPool};
+use crate::context::Context;
+use crate::netlist::{CellId, CellInfo, NetId, PortType, Property};
 use crate::packer::helpers::{connect_port, disconnect_port, rename_connected_port};
 use crate::packer::VCC_NET;
 
-pub(crate) const LUT_CELL_TYPE: &str = "SLICE_LUTX";
-const LUT_INPUTS: [&str; 6] = ["A1", "A2", "A3", "A4", "A5", "A6"];
-const LUT5_INPUTS: usize = 5;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LutPin {
-    Input,
+pub(crate) enum LutRole {
+    /// An input whose pin the pair fixup chooses.
+    LogicalInput,
     WritePort,
     WriteData,
-    Output,
+    /// An output, or an input of a LUT that is not fracturable.
+    Fixed,
 }
 
-impl LutPin {
-    pub(crate) fn of(name: &str) -> Self {
-        match name {
-            "A1" | "A2" | "A3" | "A4" | "A5" | "A6" => Self::Input,
-            "CLK" | "WE" | "WA1" | "WA2" | "WA3" | "WA4" | "WA5" | "WA6" | "WA7" | "WA8" => {
-                Self::WritePort
-            }
-            "DI1" | "DI2" => Self::WriteData,
-            "O6" | "O5" | "MC31" => Self::Output,
-            other => panic!("{other} is not a pin of a Himbächel xilinx SLICE_LUTX BEL"),
-        }
-    }
-}
-
-/// Upstream's BEL_6LUT and BEL_5LUT: the low nibble of a slice LUT BEL's z.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LutBel {
-    Six,
-    Five,
-}
-
-impl LutBel {
-    pub(crate) fn of_z(z: i32) -> Self {
-        match z & 0xF {
-            0 => Self::Six,
-            1 => Self::Five,
-            other => panic!("SLICE_LUTX BEL at z {z} has kind {other}, not BEL_6LUT or BEL_5LUT"),
-        }
-    }
-
-    pub(crate) fn partner_z(self, z: i32) -> i32 {
-        match self {
-            Self::Six => z + 1,
-            Self::Five => z - 1,
-        }
-    }
-}
-
-/// Upstream's `lut` cell tags: connected inputs in A1..A6 order, outputs, and mode.
+/// The connected inputs in table order, the number of outputs and the mode of a LUT cell.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct LutTags {
     pub inputs: Vec<NetId>,
     pub outputs: usize,
-    pub memory: bool,
-    pub srl: bool,
+    /// Bit `i` is mode attribute `i`. A logic cell has none.
+    pub modes: u32,
 }
 
-/// The per-eighth LUT checks of upstream `xc7_logic_tile_valid`. A pair also needs at
-/// most five distinct input nets, which upstream's fixup assumes but its count can miss.
-pub(crate) fn pair_is_valid(lut6: Option<&LutTags>, lut5: Option<&LutTags>, slicem: bool) -> bool {
-    let fits_slice = |tags: &LutTags| slicem || !(tags.memory || tags.srl);
-    let six_ok = lut6.is_none_or(|six| {
-        fits_slice(six)
-            && lut5.is_none_or(|five| {
-                six.memory == five.memory
-                    && six.srl == five.srl
-                    && six.inputs.len() < 6
-                    && six.outputs < 2
-                    && shares_enough(&six.inputs, &five.inputs)
-                    && pair_inputs(&six.inputs, &five.inputs).len() <= LUT5_INPUTS
+/// Whether a slot takes these LUTs on its halves, of which the narrow one has `narrow_inputs`. A
+/// pair also needs at most that many distinct input nets, which upstream's fixup assumes but its
+/// count can miss.
+pub(crate) fn pair_is_valid(
+    wide: Option<&LutTags>,
+    narrow: Option<&LutTags>,
+    narrow_inputs: usize,
+    takes_memory: bool,
+) -> bool {
+    let fits_slot = |tags: &LutTags| takes_memory || tags.modes == 0;
+    let wide_ok = wide.is_none_or(|wide| {
+        fits_slot(wide)
+            && narrow.is_none_or(|narrow| {
+                wide.modes == narrow.modes
+                    && wide.inputs.len() <= narrow_inputs
+                    && wide.outputs < 2
+                    && shares_enough(&wide.inputs, &narrow.inputs, narrow_inputs)
+                    && pair_inputs(&wide.inputs, &narrow.inputs).len() <= narrow_inputs
             })
     });
-    let five_ok = lut5.is_none_or(|five| {
-        fits_slice(five) && five.inputs.len() <= LUT5_INPUTS && five.outputs < 2
+    let narrow_ok = narrow.is_none_or(|narrow| {
+        fits_slot(narrow) && narrow.inputs.len() <= narrow_inputs && narrow.outputs < 2
     });
-    six_ok && five_ok
+    wide_ok && narrow_ok
 }
 
-fn shares_enough(six: &[NetId], five: &[NetId]) -> bool {
-    let Some(need) = (six.len() + five.len()).checked_sub(LUT5_INPUTS + 1) else {
+fn shares_enough(wide: &[NetId], narrow: &[NetId], narrow_inputs: usize) -> bool {
+    let Some(need) = (wide.len() + narrow.len()).checked_sub(narrow_inputs + 1) else {
         return true;
     };
     let need = need + 1;
     let mut shared = 0;
-    for a in six {
-        for b in five {
+    for a in wide {
+        for b in narrow {
             if a == b {
                 shared += 1;
             }
@@ -108,10 +76,10 @@ fn shares_enough(six: &[NetId], five: &[NetId]) -> bool {
     shared >= need
 }
 
-/// The physical input of a pair: distinct nets, 6LUT inputs first, on A1 upwards.
-pub(crate) fn pair_inputs(six: &[NetId], five: &[NetId]) -> Vec<NetId> {
-    let mut nets: Vec<NetId> = Vec::with_capacity(LUT5_INPUTS);
-    for &net in six.iter().chain(five) {
+/// The physical inputs of a pair from the first pin upwards: distinct nets, those of `wide` first.
+pub(crate) fn pair_inputs(wide: &[NetId], narrow: &[NetId]) -> Vec<NetId> {
+    let mut nets: Vec<NetId> = Vec::with_capacity(wide.len().max(narrow.len()));
+    for &net in wide.iter().chain(narrow) {
         if !nets.contains(&net) {
             nets.push(net);
         }
@@ -172,70 +140,113 @@ fn format_init(bits: &[bool]) -> Property {
     )
 }
 
-/// Interned LUT port names and mode attributes of a Himbächel xilinx design.
+/// The interned names of one [`LutType`].
 pub(crate) struct LutPorts {
     cell_type: IdString,
-    inputs: [IdString; 6],
-    o6: IdString,
-    o5: IdString,
-    as_dram: IdString,
-    as_srl: IdString,
+    inputs: Box<[IdString]>,
+    output: IdString,
+    lower_output: Option<IdString>,
+    table: IdString,
+    write_port: Box<[IdString]>,
+    write_data: Box<[IdString]>,
+    mode_attributes: Box<[IdString]>,
 }
 
 impl LutPorts {
-    pub(crate) fn new(ctx: &Context) -> Self {
+    pub(crate) fn new(id_pool: &IdStringPool, lut: &LutType) -> Self {
+        let id = |name: &String| id_pool.intern(name);
+        let ids = |names: &[String]| names.iter().map(id).collect::<Box<[_]>>();
+        assert!(
+            lut.mode_attributes.len() <= u32::BITS as usize,
+            "LUT type {} has more than {} mode attributes",
+            lut.bel_type,
+            u32::BITS
+        );
         Self {
-            cell_type: ctx.id(LUT_CELL_TYPE),
-            inputs: LUT_INPUTS.map(|name| ctx.id(name)),
-            o6: ctx.id("O6"),
-            o5: ctx.id("O5"),
-            as_dram: ctx.id("X_LUT_AS_DRAM"),
-            as_srl: ctx.id("X_LUT_AS_SRL"),
+            cell_type: id(&lut.bel_type),
+            inputs: ids(&lut.inputs),
+            output: id(&lut.output),
+            lower_output: lut.lower_output.as_ref().map(id),
+            table: id(&lut.table),
+            write_port: ids(&lut.write_port),
+            write_data: ids(&lut.write_data),
+            mode_attributes: ids(&lut.mode_attributes),
         }
     }
 
-    /// `None` for any uarch but xilinx, whose designs hold no `SLICE_LUTX`.
-    pub(crate) fn of(ctx: &Context) -> Option<Self> {
-        (ctx.chipdb().uarch() == XILINX_UARCH).then(|| Self::new(ctx))
+    pub(crate) fn cell_type(&self) -> IdString {
+        self.cell_type
     }
 
-    pub(crate) fn inputs(&self) -> &[IdString; 6] {
+    pub(crate) fn inputs(&self) -> &[IdString] {
         &self.inputs
     }
 
-    pub(crate) fn o6(&self) -> IdString {
-        self.o6
+    pub(crate) fn output(&self) -> IdString {
+        self.output
     }
 
-    pub(crate) fn is_input(&self, cell_type: IdString, port: IdString) -> bool {
-        cell_type == self.cell_type && self.inputs.contains(&port)
+    pub(crate) fn lower_output(&self) -> Option<IdString> {
+        self.lower_output
     }
 
-    pub(crate) fn uses_write_port(&self, ctx: &Context, cell: CellId) -> bool {
-        let attrs = &ctx.design.cell(cell).attrs;
-        attrs.contains_key(&self.as_dram) || attrs.contains_key(&self.as_srl)
+    pub(crate) fn table(&self) -> IdString {
+        self.table
     }
 
-    /// True once [`fixup_lut_pairs`] has moved a 5LUT's output from O6 to O5.
-    pub(crate) fn is_fractured(&self, ctx: &Context, cell: CellId) -> bool {
-        let ports = ctx.design.cell(cell).ports();
-        ports.contains_key(&self.o5) && !ports.contains_key(&self.o6)
+    /// Whether two cells can share a slot.
+    pub(crate) fn is_fracturable(&self) -> bool {
+        self.lower_output.is_some()
     }
 
-    /// The port of `cell` that BEL pin `pin` carries: a 5LUT's O5 carries a logical O6.
-    pub(crate) fn pin_port(&self, ctx: &Context, cell: CellId, pin: IdString) -> IdString {
-        let logical_o5 = pin == self.o5
-            && ctx.design.cell(cell).cell_type == self.cell_type
-            && !self.is_fractured(ctx, cell);
-        if logical_o5 {
-            self.o6
+    pub(crate) fn role(&self, pin: IdString) -> LutRole {
+        if self.write_port.contains(&pin) {
+            LutRole::WritePort
+        } else if self.write_data.contains(&pin) {
+            LutRole::WriteData
+        } else if self.is_fracturable() && self.inputs.contains(&pin) {
+            LutRole::LogicalInput
+        } else {
+            LutRole::Fixed
+        }
+    }
+
+    /// The table of a cell that passes its first input to its output, most significant bit first.
+    /// The table of a fracturable LUT covers the connected inputs, and any other covers them all.
+    pub(crate) fn buffer_table(&self) -> Property {
+        let covered = if self.is_fracturable() {
+            1
+        } else {
+            self.inputs.len()
+        };
+        Property::bit_vector("10".repeat(1 << (covered - 1)))
+    }
+
+    /// Bit `i` is set for a cell with mode attribute `i`.
+    pub(crate) fn modes(&self, cell: &CellInfo) -> u32 {
+        (0..)
+            .zip(&self.mode_attributes)
+            .filter(|(_, attribute)| cell.attrs.contains_key(attribute))
+            .fold(0, |modes, (bit, _): (u32, _)| modes | 1 << bit)
+    }
+
+    /// True once [`fixup_lut_pairs`] has moved the output of a cell to the lower output.
+    pub(crate) fn is_fractured(&self, cell: &CellInfo) -> bool {
+        let ports = cell.ports();
+        self.lower_output
+            .is_some_and(|lower| ports.contains_key(&lower) && !ports.contains_key(&self.output))
+    }
+
+    /// The port of `cell`, a LUT of this type, that BEL pin `pin` carries.
+    pub(crate) fn pin_port(&self, cell: &CellInfo, pin: IdString) -> IdString {
+        if Some(pin) == self.lower_output && !self.is_fractured(cell) {
+            self.output
         } else {
             pin
         }
     }
 
-    fn connected_inputs(&self, ctx: &Context, cell: CellId) -> Vec<(usize, NetId)> {
-        let cell = ctx.design.cell(cell);
+    fn connected_inputs(&self, cell: &CellInfo) -> Vec<(usize, NetId)> {
         self.inputs
             .iter()
             .enumerate()
@@ -243,38 +254,38 @@ impl LutPorts {
             .collect()
     }
 
-    /// Tags of `cell`. `fractured_pair` drops the VCC that the fixup ties to a 6LUT's A6.
-    pub(crate) fn tags(&self, ctx: &Context, cell: CellId, fractured_pair: bool) -> LutTags {
-        let data = ctx.design.cell(cell);
+    /// Tags of `cell`. `fractured_pair` drops the VCC that the fixup ties to the last input of
+    /// the wide half.
+    pub(crate) fn tags(&self, cell: &CellInfo, fractured_pair: bool) -> LutTags {
+        let last = self.inputs.len() - 1;
         let inputs = self
-            .connected_inputs(ctx, cell)
+            .connected_inputs(cell)
             .into_iter()
-            .filter(|&(i, _)| !(fractured_pair && i == 5))
+            .filter(|&(i, _)| !(fractured_pair && i == last))
             .map(|(_, net)| net)
             .collect();
         LutTags {
             inputs,
-            outputs: [self.o6, self.o5]
-                .iter()
-                .filter(|&&port| data.port_net(port).is_some())
+            outputs: [Some(self.output), self.lower_output]
+                .into_iter()
+                .flatten()
+                .filter(|&port| cell.port_net(port).is_some())
                 .count(),
-            memory: data.attrs.contains_key(&self.as_dram),
-            srl: data.attrs.contains_key(&self.as_srl),
+            modes: self.modes(cell),
         }
     }
 
     fn rewire(&self, ctx: &mut Context, cell: CellId, physical: &[NetId], width: usize) {
         let name = ctx.cell(cell).name().to_owned();
-        let connected = self.connected_inputs(ctx, cell);
+        let connected = self.connected_inputs(ctx.design.cell(cell));
         assert!(
             connected.iter().enumerate().all(|(i, &(pin, _))| i == pin),
             "LUT {name} leaves an input below its highest one unconnected"
         );
         let logical: Vec<NetId> = connected.iter().map(|&(_, net)| net).collect();
-        let init_key = ctx.id("INIT");
-        let init = parse_init(ctx.design.cell(cell).params.get(&init_key), &name);
+        let init = parse_init(ctx.design.cell(cell).params.get(&self.table), &name);
         let init = reindex_init(&init, &logical, physical, width);
-        for port in self.inputs {
+        for &port in &self.inputs {
             disconnect_port(ctx, cell, port);
         }
         for (pin, &net) in physical.iter().enumerate() {
@@ -284,7 +295,7 @@ impl LutPorts {
         }
         ctx.design
             .cell_edit(cell)
-            .set_param(init_key, format_init(&init));
+            .set_param(self.table, format_init(&init));
     }
 
     fn connect_input(&self, ctx: &mut Context, cell: CellId, pin: usize, net: NetId) {
@@ -295,48 +306,57 @@ impl LutPorts {
         connect_port(ctx, cell, port, net);
     }
 
-    /// Give the logic LUT `five` on an xN5LUT, and the LUT `six` on its xN6LUT, the
-    /// physical form of upstream's `fixup_placement`. Returns false for a pair already
-    /// fractured. Panics on a DRAM or SRL, or on a pair that fails [`pair_is_valid`].
-    pub(crate) fn fixup_pair(&self, ctx: &mut Context, five: CellId, six: Option<CellId>) -> bool {
-        if self.is_fractured(ctx, five) {
+    /// Give the logic LUT `narrow`, and the LUT `wide` on the other half, the physical form of
+    /// upstream's `fixup_placement`. Returns false for a pair already fractured. Panics on a
+    /// memory or shift register, or on a pair that fails [`pair_is_valid`].
+    pub(crate) fn fixup_pair(
+        &self,
+        ctx: &mut Context,
+        narrow: CellId,
+        wide: Option<CellId>,
+    ) -> bool {
+        let Some(lower_output) = self.lower_output else {
+            return false;
+        };
+        if self.is_fractured(ctx.design.cell(narrow)) {
             return false;
         }
-        let name = ctx.cell(five).name().to_owned();
-        let five_tags = self.tags(ctx, five, false);
-        let six_tags = six.map(|six| self.tags(ctx, six, false));
+        let narrow_inputs = self.inputs.len() - 1;
+        let name = ctx.cell(narrow).name().to_owned();
+        let narrow_tags = self.tags(ctx.design.cell(narrow), false);
+        let wide_tags = wide.map(|wide| self.tags(ctx.design.cell(wide), false));
         assert!(
-            [Some(&five_tags), six_tags.as_ref()]
+            [Some(&narrow_tags), wide_tags.as_ref()]
                 .into_iter()
                 .flatten()
-                .all(|tags| !(tags.memory || tags.srl)),
-            "LUT {name} pairs a DRAM or SRL, which the LUT pair fixup does not model"
+                .all(|tags| tags.modes == 0),
+            "LUT {name} pairs a memory or shift register, which the LUT pair fixup does not model"
         );
         assert!(
-            pair_is_valid(six_tags.as_ref(), Some(&five_tags), false),
-            "LUT {name} shares its eighth with a LUT the pair rule rejects"
+            pair_is_valid(wide_tags.as_ref(), Some(&narrow_tags), narrow_inputs, false),
+            "LUT {name} shares its slot with a LUT the pair rule rejects"
         );
         let physical = pair_inputs(
-            six_tags.as_ref().map_or(&[][..], |tags| &tags.inputs),
-            &five_tags.inputs,
+            wide_tags.as_ref().map_or(&[][..], |tags| &tags.inputs),
+            &narrow_tags.inputs,
         );
-        self.rewire(ctx, five, &physical, LUT5_INPUTS);
-        rename_connected_port(ctx, five, self.o6, self.o5);
-        if let Some(six) = six {
-            self.rewire(ctx, six, &physical, LUT_INPUTS.len());
+        self.rewire(ctx, narrow, &physical, narrow_inputs);
+        rename_connected_port(ctx, narrow, self.output, lower_output);
+        if let Some(wide) = wide {
+            self.rewire(ctx, wide, &physical, self.inputs.len());
             let vcc = ctx
                 .design
                 .net_by_name(ctx.id(VCC_NET))
                 .unwrap_or_else(|| panic!("{VCC_NET} is missing. Pack the design first."));
-            self.connect_input(ctx, six, LUT_INPUTS.len() - 1, vcc);
+            self.connect_input(ctx, wide, narrow_inputs, vcc);
         }
-        for (pin, &port) in self.inputs[..LUT5_INPUTS].iter().enumerate() {
-            for cell in [Some(five), six].into_iter().flatten() {
+        for (pin, &port) in self.inputs[..narrow_inputs].iter().enumerate() {
+            for cell in [Some(narrow), wide].into_iter().flatten() {
                 let net = ctx.design.cell(cell).port_net(port);
                 assert!(
                     net.is_none() || net == physical.get(pin).copied(),
-                    "LUT pair of {name} disagrees on A{}",
-                    pin + 1
+                    "LUT pair of {name} disagrees on {}",
+                    ctx.name_of(port)
                 );
             }
         }
@@ -344,33 +364,35 @@ impl LutPorts {
     }
 }
 
-/// Upstream's `fixup_placement` for LUT pairs: the pair's distinct input nets go on A1
-/// upwards, the 5LUT drives O5 and the 6LUT's A6 is tied to VCC, with INIT re-indexed.
-/// A second call changes nothing. Returns the number of pairs changed. Panics as
-/// [`LutPorts::fixup_pair`] does.
+/// Upstream's `fixup_placement` for LUT pairs: the pair's distinct input nets go on the first
+/// input upwards, the narrow half drives the lower output and the last input of the wide half is
+/// tied to VCC, with the table re-indexed. A second call changes nothing. Returns the number of
+/// pairs changed. Panics as [`LutPorts::fixup_pair`] does.
 pub fn fixup_lut_pairs(ctx: &mut Context) -> usize {
-    let Some(ports) = LutPorts::of(ctx) else {
-        return 0;
-    };
-    let pairs: Vec<(CellId, Option<CellId>)> = ctx
-        .design
-        .iter_alive_cells()
-        .filter(|(_, cell)| cell.cell_type == ports.cell_type)
-        .filter_map(|(id, cell)| {
-            let loc = ctx.bel(cell.bel?).loc();
-            (LutBel::of_z(loc.z) == LutBel::Five).then(|| {
-                let six_loc = crate::chipdb::Loc::new(loc.x, loc.y, LutBel::Five.partner_z(loc.z));
-                let six = ctx
-                    .bucket_bel_at(ports.cell_type, six_loc)
-                    .and_then(|six_bel| ctx.conflicting_bel_cell(six_bel));
-                (id, six)
+    let device = ctx.device_handle();
+    let mut changed = 0;
+    for ports in device.luts() {
+        let pairs: Vec<(CellId, Option<CellId>)> = ctx
+            .design
+            .iter_alive_cells()
+            .filter(|(_, cell)| cell.cell_type == ports.cell_type)
+            .filter_map(|(id, cell)| {
+                let bel = cell.bel?;
+                let pair = device.lut_bel(ctx.chipdb(), bel)?.pair.as_ref()?;
+                (pair.half == LutHalf::Narrow).then(|| {
+                    (
+                        id,
+                        ctx.conflicting_bel_cell(BelId::new(bel.tile(), pair.partner)),
+                    )
+                })
             })
-        })
-        .collect();
-    pairs
-        .into_iter()
-        .filter(|&(five, six)| ports.fixup_pair(ctx, five, six))
-        .count()
+            .collect();
+        let pairs = pairs.into_iter();
+        changed += pairs
+            .filter(|&(narrow, wide)| ports.fixup_pair(ctx, narrow, wide))
+            .count();
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -380,6 +402,27 @@ mod tests {
 
     use super::*;
     use crate::context::DeterministicRng;
+
+    const MEMORY: u32 = 1;
+    const SHIFT: u32 = 2;
+    const LUT5_INPUTS: usize = 5;
+
+    fn xc7_lut(ctx: &Context) -> LutPorts {
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        LutPorts::new(
+            &ctx.id_pool,
+            &LutType {
+                bel_type: "SLICE_LUTX".to_owned(),
+                inputs: names(&["A1", "A2", "A3", "A4", "A5", "A6"]),
+                output: "O6".to_owned(),
+                lower_output: Some("O5".to_owned()),
+                table: "INIT".to_owned(),
+                write_port: names(&["CLK", "WA8"]),
+                write_data: names(&["DI1", "DI2"]),
+                mode_attributes: names(&["X_LUT_AS_DRAM", "X_LUT_AS_SRL"]),
+            },
+        )
+    }
 
     fn nets(ids: &[usize]) -> Vec<NetId> {
         ids.iter().map(|&i| NetId::from_raw(i as u32)).collect()
@@ -408,19 +451,22 @@ mod tests {
     #[case::repeated_net_counts_as_two_inputs(Some(logic(&[1, 1, 2, 3])), Some(logic(&[4, 5])), false, false)]
     #[case::repeated_net_shares_twice(Some(logic(&[1, 1, 2, 3])), Some(logic(&[1, 4, 5])), false, true)]
     #[case::six_distinct_nets_pass_the_share_count(Some(logic(&[1, 1, 2, 3, 4])), Some(logic(&[1, 1, 5, 6])), false, false)]
-    #[case::memory_in_slicel(Some(LutTags { memory: true, ..logic(&[1]) }), None, false, false)]
-    #[case::memory_in_slicem(Some(LutTags { memory: true, ..logic(&[1]) }), None, true, true)]
-    #[case::srl_lut5_in_slicel(None, Some(LutTags { srl: true, ..logic(&[1]) }), false, false)]
-    #[case::memory_with_logic(Some(LutTags { memory: true, ..logic(&[1, 2]) }), Some(logic(&[1, 2])), true, false)]
-    #[case::srl_with_logic(Some(logic(&[1, 2])), Some(LutTags { srl: true, ..logic(&[1, 2]) }), true, false)]
-    #[case::memory_pair(Some(LutTags { memory: true, ..logic(&[1, 2]) }), Some(LutTags { memory: true, ..logic(&[1, 2]) }), true, true)]
+    #[case::memory_in_slicel(Some(LutTags { modes: MEMORY, ..logic(&[1]) }), None, false, false)]
+    #[case::memory_in_slicem(Some(LutTags { modes: MEMORY, ..logic(&[1]) }), None, true, true)]
+    #[case::srl_lut5_in_slicel(None, Some(LutTags { modes: SHIFT, ..logic(&[1]) }), false, false)]
+    #[case::memory_with_logic(Some(LutTags { modes: MEMORY, ..logic(&[1, 2]) }), Some(logic(&[1, 2])), true, false)]
+    #[case::srl_with_logic(Some(logic(&[1, 2])), Some(LutTags { modes: SHIFT, ..logic(&[1, 2]) }), true, false)]
+    #[case::memory_pair(Some(LutTags { modes: MEMORY, ..logic(&[1, 2]) }), Some(LutTags { modes: MEMORY, ..logic(&[1, 2]) }), true, true)]
     fn upstream_pair_rule(
         #[case] lut6: Option<LutTags>,
         #[case] lut5: Option<LutTags>,
         #[case] slicem: bool,
         #[case] valid: bool,
     ) {
-        assert_eq!(pair_is_valid(lut6.as_ref(), lut5.as_ref(), slicem), valid);
+        assert_eq!(
+            pair_is_valid(lut6.as_ref(), lut5.as_ref(), LUT5_INPUTS, slicem),
+            valid
+        );
     }
 
     #[rstest]
@@ -479,30 +525,27 @@ mod tests {
 
     fn add_lut(
         ctx: &mut Context,
+        ports: &LutPorts,
         name: &str,
         inputs: &[NetId],
         rng: &mut DeterministicRng,
     ) -> (CellId, Vec<bool>) {
-        let (name_id, lut_type, o6, init_key) = (
-            ctx.id(name),
-            ctx.id(LUT_CELL_TYPE),
-            ctx.id("O6"),
-            ctx.id("INIT"),
-        );
+        let name_id = ctx.id(name);
         let out_name = ctx.id(format!("{name}_out").as_str());
-        let cell = ctx.design.add_cell(name_id, lut_type);
-        for (pin, &net) in inputs.iter().enumerate() {
-            let port = ctx.id(LUT_INPUTS[pin]);
+        let cell = ctx.design.add_cell(name_id, ports.cell_type);
+        for (&port, &net) in ports.inputs.iter().zip(inputs) {
             ctx.design.cell_edit(cell).add_port(port, PortType::In);
             connect_port(ctx, cell, port, net);
         }
         let out = ctx.design.add_net(out_name);
-        ctx.design.cell_edit(cell).add_port(o6, PortType::Out);
-        connect_port(ctx, cell, o6, out);
+        ctx.design
+            .cell_edit(cell)
+            .add_port(ports.output, PortType::Out);
+        connect_port(ctx, cell, ports.output, out);
         let init: Vec<bool> = (0..1 << inputs.len()).map(|_| rng.rng() & 1 == 1).collect();
         ctx.design
             .cell_edit(cell)
-            .set_param(init_key, format_init(&init));
+            .set_param(ports.table, format_init(&init));
         (cell, init)
     }
 
@@ -513,7 +556,7 @@ mod tests {
         values: &FxHashMap<NetId, bool>,
     ) -> bool {
         let data = ctx.design.cell(cell);
-        let init = parse_init(data.params.get(&ctx.id("INIT")), "evaluated");
+        let init = parse_init(data.params.get(&ports.table), "evaluated");
         let width = init.len().trailing_zeros() as usize;
         let index = ports.inputs[..width]
             .iter()
@@ -546,7 +589,7 @@ mod tests {
         #[case] five: &[usize],
     ) {
         let mut ctx = crate::context::buckets::example_context();
-        let ports = LutPorts::new(&ctx);
+        let ports = xc7_lut(&ctx);
         let mut rng = DeterministicRng::new(11);
         let vcc_name = ctx.id(VCC_NET);
         let vcc = ctx.design.add_net(vcc_name);
@@ -557,10 +600,10 @@ mod tests {
             })
             .collect();
         let pick = |ids: &[usize]| ids.iter().map(|&i| inputs[i]).collect::<Vec<NetId>>();
-        let (five_cell, five_init) = add_lut(&mut ctx, "five", &pick(five), &mut rng);
+        let (five_cell, five_init) = add_lut(&mut ctx, &ports, "five", &pick(five), &mut rng);
         let mut luts = vec![(five_cell, pick(five), five_init)];
         let six_cell = six.map(|ids| {
-            let (cell, init) = add_lut(&mut ctx, "six", &pick(ids), &mut rng);
+            let (cell, init) = add_lut(&mut ctx, &ports, "six", &pick(ids), &mut rng);
             luts.push((cell, pick(ids), init));
             cell
         });
@@ -580,7 +623,7 @@ mod tests {
         assert!(ports.fixup_pair(&mut ctx, five_cell, six_cell));
 
         assert_eq!(sinks(&ctx), before);
-        assert!(ports.is_fractured(&ctx, five_cell));
+        assert!(ports.is_fractured(ctx.design.cell(five_cell)));
         for vector in 0..1usize << inputs.len() {
             let mut values: FxHashMap<NetId, bool> = inputs
                 .iter()
@@ -609,13 +652,14 @@ mod tests {
     }
 
     #[rstest]
-    #[case::input("A6", LutPin::Input)]
-    #[case::write_address("WA8", LutPin::WritePort)]
-    #[case::write_clock("CLK", LutPin::WritePort)]
-    #[case::write_data("DI2", LutPin::WriteData)]
-    #[case::cascade("MC31", LutPin::Output)]
-    #[case::fractured_output("O5", LutPin::Output)]
-    fn lut_pin_roles(#[case] name: &str, #[case] role: LutPin) {
-        assert_eq!(LutPin::of(name), role);
+    #[case::input("A6", LutRole::LogicalInput)]
+    #[case::write_address("WA8", LutRole::WritePort)]
+    #[case::write_clock("CLK", LutRole::WritePort)]
+    #[case::write_data("DI2", LutRole::WriteData)]
+    #[case::cascade("MC31", LutRole::Fixed)]
+    #[case::fractured_output("O5", LutRole::Fixed)]
+    fn lut_pin_roles(#[case] name: &str, #[case] role: LutRole) {
+        let ctx = crate::context::buckets::example_context();
+        assert_eq!(xc7_lut(&ctx).role(ctx.id(name)), role);
     }
 }

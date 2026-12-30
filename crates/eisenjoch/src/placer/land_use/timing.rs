@@ -386,7 +386,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::upstream_xilinx_estimate(800.0, 50.0, 50.0)]
+    #[case::upstream_estimate(800.0, 50.0, 50.0)]
     #[case::vertical_dearer(120.0, 30.0, 70.0)]
     fn fit_recovers_a_planted_plane(#[case] c0: f64, #[case] cx: f64, #[case] cy: f64) {
         let samples: Vec<Sample> = (0..20)

@@ -23,7 +23,7 @@ use rstest::rstest;
 const CAPTURE_LATE_PS: DelayT = 2000;
 
 fn skewed_baseline(period_ps: DelayT) -> Context {
-    let mut ctx = common::placed_npnr_baseline();
+    let mut ctx = common::placed_npnr_baseline_on(common::npnr_baseline_chipdb_with_lut());
     let clk_buf = ctx.id("clk_buf");
     let clk_buf = ctx.design.cell_by_name(clk_buf).expect("fixture clock");
     let clk = ctx.design.cell(clk_buf).port_net(ctx.id("O"));

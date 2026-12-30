@@ -23,7 +23,7 @@ pub use scope::RouteScope;
 
 use crate::chipdb::PipId;
 use crate::common::DelayT;
-use crate::context::{Context, XILINX_UARCH};
+use crate::context::Context;
 use crate::netlist::NetId;
 use lut_permutation::{fixup_lut_permutations, LutPermutationError};
 use net::collect_routable_nets;
@@ -172,8 +172,8 @@ pub trait Router {
     }
 }
 
-/// Route `nets` with `router`, then on the xilinx uarch move LUT inputs onto their routed pins
-/// with [`fixup_lut_permutations`], then check the trees of `nets` with
+/// Route `nets` with `router`, then on a device with LUT slots move LUT inputs onto their routed
+/// pins with [`fixup_lut_permutations`], then check the trees of `nets` with
 /// [`validate::validate_nets`]. Fails with the router's, the fixup's or the validator's error,
 /// leaving the trees of `nets` as they were.
 pub fn route<R: Router>(
@@ -184,7 +184,7 @@ pub fn route<R: Router>(
 ) -> Result<(), RouterError> {
     RouteScope::new(ctx, nets)?.attempt(ctx, |ctx, scope| {
         router.route_scope(ctx, cfg, scope)?;
-        if ctx.chipdb().uarch() == XILINX_UARCH {
+        if ctx.device().has_lut_slots() {
             let fixup = fixup_lut_permutations(ctx)?;
             log::debug!(
                 "Moved the inputs of {} LUTs onto their routed pins, replacing {} permutation pips",

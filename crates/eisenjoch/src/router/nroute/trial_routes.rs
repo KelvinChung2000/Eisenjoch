@@ -13,11 +13,11 @@ use super::plans::{Negotiated, Negotiation, NetPlan};
 use super::route_tree::legal_routes;
 use super::timing::{sink_pins, SinkPin, TimingDriven};
 use super::{net_sources, InitialPlan};
-use crate::chipdb::{BelId, Loc, WireId};
-use crate::context::{Context, LUT_CELL_TYPE};
+use crate::chipdb::{BelId, WireId};
+use crate::context::Context;
 use crate::live::LiveProgress;
 use crate::netlist::{CellId, CellPin, NetId};
-use crate::placer::phys_opt::setup::{is_movable, timed, Move, Replicable, SetupOpt, SetupOptCfg};
+use crate::placer::phys_opt::setup::{is_movable, timed, Move, SetupOpt, SetupOptCfg};
 use crate::placer::PlacerError;
 use crate::router::net::{
     collect_routable_nets, collect_sink_wires, resolve_source_wire, RoutePlan, SinkRoute,
@@ -142,7 +142,6 @@ pub fn optimise_with_trial_routes(
     let critical_below_ns = session.setup_summary().wns_ns.min(0.0) + cfg.critical_slack_ns;
     let mut trial = TrialRoutes {
         opt: SetupOpt {
-            replicable: Replicable::of(ctx),
             ctx,
             cfg: SetupOptCfg::default(),
             model,
@@ -458,19 +457,23 @@ impl TrialRoutes<'_> {
         Ok(false)
     }
 
-    /// Whether a LUT stays among 6LUTs that share no eighth, whose pins the pair fixup set.
+    /// Whether a LUT stays among wide halves whose narrow half is empty, whose pins the pair fixup
+    /// did not set.
     fn keeps_lut_pairs(&self, cell: CellId, to: BelId) -> bool {
         let ctx = &*self.opt.ctx;
-        let lut = ctx.id(LUT_CELL_TYPE);
         let info = ctx.design.cell(cell);
-        if info.cell_type != lut {
+        if ctx.device().lut(info.cell_type).is_none() {
             return true;
         }
         let from = info.bel.expect("a movable cell is placed");
         [from, to].into_iter().all(|bel| {
-            let loc = ctx.bel(bel).loc();
-            let other_half = ctx.bucket_bel_at(lut, Loc::new(loc.x, loc.y, loc.z + 1));
-            loc.z.trailing_zeros() >= 4 && other_half.is_none_or(|bel| ctx.bel(bel).is_available())
+            let lut = ctx.device().lut_bel(ctx.chipdb(), bel);
+            lut.is_none_or(|lut| {
+                lut.pair.as_ref().is_none_or(|pair| {
+                    let partner = BelId::new(bel.tile(), pair.partner);
+                    !lut.is_narrow() && ctx.bel(partner).is_available()
+                })
+            })
         })
     }
 

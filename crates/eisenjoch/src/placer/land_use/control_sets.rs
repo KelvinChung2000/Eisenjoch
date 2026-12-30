@@ -1,18 +1,18 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::context::{Context, XILINX_UARCH};
+use crate::context::Context;
 use crate::netlist::CellId;
 use crate::placer::PlacerError;
 
-use super::algorithm::{cluster_children, Assignment, XC7_FF_BUCKET};
+use super::algorithm::{cluster_children, Assignment};
 use super::config::SliceGrouping;
 use super::failed;
 use super::interaction::Interaction;
 use super::sinkhorn::{SlicePrice, Support};
-use super::zones::{Demand, Resource, Resources, ZoneLevel, X_INPUTS_PER_FF};
+use super::zones::{Demand, Resource, Resources, ZoneLevel};
 
-/// The flip-flops one slice takes. A lone flip-flop, one outside any cluster, also takes an X input.
+/// The flip-flops one slice takes. A lone flip-flop, one outside any cluster, also takes a data input.
 #[derive(Clone, Copy)]
 struct SliceShape {
     ffs: f64,
@@ -50,21 +50,21 @@ impl ControlSets {
             ))
         };
         let chipdb = ctx.chipdb();
-        if chipdb.uarch() != XILINX_UARCH {
+        let [register] = ctx.device().site_registers() else {
             return Err(unsupported(format!(
-                "the {} architecture has no slices",
-                chipdb.uarch()
+                "the sites of {} have {} types of flip-flops instead of one",
+                chipdb.name(),
+                ctx.device().site_registers().len()
             )));
-        }
-        let ff = ctx.id(XC7_FF_BUCKET);
+        };
+        let ff = register.bel_type;
         let ff_bels = ctx.bucket_bel_list(ff);
         let sample = *ff_bels
             .first()
-            .ok_or_else(|| unsupported(format!("the chip has no {XC7_FF_BUCKET} BEL")))?;
+            .ok_or_else(|| unsupported(format!("the chip has no {} BEL", ctx.name_of(ff))))?;
         let tile_type = chipdb.tile_type_index(sample.tile());
         let bels = chipdb.tile_type_by_index(tile_type).bels.get();
-        let is_ff =
-            |bel: i32| chipdb.constid_str(bels[bel as usize].bel_type()) == Some(XC7_FF_BUCKET);
+        let is_ff = |bel: i32| bels[bel as usize].bel_type() == ff.index();
         let mut control_pins = Vec::new();
         let mut sharing_ffs = Vec::new();
         for (_, sharers) in chipdb.shared_wires_in_tile_type(tile_type) {
@@ -104,13 +104,16 @@ impl ControlSets {
             .collect();
         let ff_resource = resources.index_of(Resource::Bucket(ff))?;
         let mut lone_demand = Demand::default();
-        for resource in [ff_resource, resources.index_of(Resource::XInput { ff })?] {
+        for resource in [
+            ff_resource,
+            resources.index_of(Resource::data_input(register))?,
+        ] {
             lone_demand.add(resource).map_err(failed)?;
         }
         Ok(Self {
             shape: SliceShape {
                 ffs,
-                lone_ffs: ffs * X_INPUTS_PER_FF,
+                lone_ffs: ffs * register.inputs_per_bel,
                 ff_resource,
                 lone_demand,
             },

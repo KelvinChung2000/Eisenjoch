@@ -5,20 +5,20 @@ use std::collections::BinaryHeap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::chipdb::{BelId, ChipDb, PipId, SiteKey, XILINX_UARCH};
+use crate::chipdb::PipId;
 use crate::common::{DelayT, IdString};
-use crate::context::{site_of_pip, Context, LutBel, XilinxPipClass, LUT_CELL_TYPE};
+use crate::context::{Context, LutPorts, PipClass, SitePlace};
 use crate::netlist::{CellPin, NetId, PortType};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ExitDelayError {
-    #[error("The chipdb is for uarch '{uarch}', which has no slice exit delays. Load a Himbächel xilinx chipdb or unset EISENJOCH_LU_EXIT.")]
-    NotXilinx { uarch: String },
+    #[error("Chipdb '{chip}' declares no sites, so it has no exit delays. Load one whose device section has sites, or unset EISENJOCH_LU_EXIT.")]
+    NoSites { chip: String },
     #[error(
         "Chipdb '{chip}' has no speed grade {index}. Select one it has with set_speed_grade()."
     )]
     NoSpeedGrade { chip: String, index: usize },
-    #[error("Chipdb '{chip}' gives the O5 and O6 inputs of the slice output muxes equal delay. Rebuild it with gen_xilinx.py, which sets the delays inside the sites, or unset EISENJOCH_LU_EXIT.")]
+    #[error("Chipdb '{chip}' gives both outputs of each LUT slot equal delay to the output muxes. Rebuild it with a generator that sets the delays inside the sites, or unset EISENJOCH_LU_EXIT.")]
     EqualMuxInputs { chip: String },
 }
 
@@ -43,17 +43,18 @@ impl TileSitePips {
                 chip: chipdb.name().to_owned(),
                 index: ctx.speed_grade_idx(),
             })?;
+        let device_tile = ctx.device().tile(chipdb, tile);
         let mut downhill: FxHashMap<i32, Vec<SitePip>> = FxHashMap::default();
         let mut exits = FxHashSet::default();
         for (index, info) in (0..).zip(chipdb.tile_type(tile).pips.get()) {
-            match XilinxPipClass::from_flags(info.flags) {
-                XilinxPipClass::SiteExit => {
+            match device_tile.pip_class(index) {
+                PipClass::SiteExit => {
                     exits.insert(info.src_wire);
                 }
-                XilinxPipClass::SiteInternal => {
+                PipClass::SiteInternal(SitePlace { variant, .. }) => {
                     downhill.entry(info.src_wire).or_default().push(SitePip {
                         dst: info.dst_wire,
-                        variant: site_of_pip(info).map_or(0, |key| key.variant),
+                        variant,
                         delay: chipdb.compute_pip_delay(speed_grade, PipId::new(tile, index)),
                     });
                 }
@@ -84,12 +85,12 @@ impl TileSitePips {
         settled
     }
 
-    /// Whether some output mux takes `five` and `six` at different delays.
-    fn mux_tells_apart(&self, five: i32, six: i32) -> bool {
+    /// Whether some output mux takes the wires `wide` and `narrow` at different delays.
+    fn mux_tells_apart(&self, [wide, narrow]: [i32; 2]) -> bool {
         let inputs = |wire: i32| self.downhill.get(&wire).into_iter().flatten();
-        inputs(five)
+        inputs(narrow)
             .filter(|pip| self.exits.contains(&pip.dst))
-            .any(|a| inputs(six).any(|b| a.dst == b.dst && a.delay != b.delay))
+            .any(|a| inputs(wide).any(|b| a.dst == b.dst && a.delay != b.delay))
     }
 }
 
@@ -110,9 +111,9 @@ pub struct ExitDelays {
 impl ExitDelays {
     pub fn build(ctx: &Context) -> Result<Self, ExitDelayError> {
         let chipdb = ctx.chipdb();
-        if chipdb.uarch() != XILINX_UARCH {
-            return Err(ExitDelayError::NotXilinx {
-                uarch: chipdb.uarch().to_owned(),
+        if !ctx.device().has_sites() {
+            return Err(ExitDelayError::NoSites {
+                chip: chipdb.name().to_owned(),
             });
         }
         let mut tile_of_type = vec![None; chipdb.num_tile_types()];
@@ -127,9 +128,7 @@ impl ExitDelays {
                     return Ok(Box::default());
                 };
                 let pips = TileSitePips::read(ctx, tile)?;
-                told_apart |= lut_outputs(chipdb, tile)
-                    .iter()
-                    .any(|&(five, six)| pips.mux_tells_apart(five, six));
+                told_apart |= lut_outputs(ctx, tile).any(|outputs| pips.mux_tells_apart(outputs));
                 Ok(tile_exits(ctx, tile, &pips))
             })
             .collect::<Result<_, ExitDelayError>>()?;
@@ -186,7 +185,7 @@ fn tile_exits(ctx: &Context, tile: i32, pips: &TileSitePips) -> Box<[BelExits]> 
             .constid_str(constid)
             .expect("chipdb BEL pin name has no constid string"))
     };
-    let (o5, o6) = (ctx.id("O5"), ctx.id("O6"));
+    let device = ctx.device();
     let mut sinks: FxHashMap<i32, Vec<(i32, IdString)>> = FxHashMap::default();
     for (index, bel) in (0..).zip(bels) {
         for pin in bel.pins.get() {
@@ -196,19 +195,20 @@ fn tile_exits(ctx: &Context, tile: i32, pips: &TileSitePips) -> Box<[BelExits]> 
             }
         }
     }
-    (0..)
-        .zip(bels)
-        .map(|(index, bel)| {
-            let key = SiteKey::unpack(bel.site);
-            let five = is_five_lut(chipdb, BelId::new(tile, index));
+    bels.iter()
+        .zip(&device.tile(chipdb, tile).bels)
+        .map(|(bel, facts)| {
+            let place = facts.place;
+            let narrow = facts.lut.as_ref().filter(|lut| lut.is_narrow());
+            let narrow = narrow.map(|lut| device.ports_of(lut));
             bel.pins
                 .get()
                 .iter()
                 .filter(|pin| pin.dir() != PortType::In as i32)
                 .flat_map(|pin| {
                     let reached =
-                        pips.delays_from(pin.wire(), key.as_ref().map_or(0, |key| key.variant));
-                    let delay = match key {
+                        pips.delays_from(pin.wire(), place.map_or(0, |place| place.variant));
+                    let delay = match place {
                         Some(_) => reached
                             .iter()
                             .filter(|(wire, _)| pips.exits.contains(wire))
@@ -223,7 +223,9 @@ fn tile_exits(ctx: &Context, tile: i32, pips: &TileSitePips) -> Box<[BelExits]> 
                         .copied()
                         .collect();
                     let name = pin_id(pin.name());
-                    let logical = (five && name == o5).then_some(o6);
+                    let logical = narrow
+                        .filter(|lut| lut.lower_output() == Some(name))
+                        .map(LutPorts::output);
                     [Some(name), logical].into_iter().flatten().map(move |pin| {
                         (
                             pin,
@@ -239,29 +241,24 @@ fn tile_exits(ctx: &Context, tile: i32, pips: &TileSitePips) -> Box<[BelExits]> 
         .collect()
 }
 
-fn is_five_lut(chipdb: &ChipDb, bel: BelId) -> bool {
-    chipdb.bel_type(bel) == LUT_CELL_TYPE && LutBel::of_z(chipdb.bel_loc(bel).z) == LutBel::Five
-}
-
-/// The O5 and O6 wires of every eighth in `tile`.
-fn lut_outputs(chipdb: &ChipDb, tile: i32) -> Vec<(i32, i32)> {
+/// The output wires of each fractured LUT in `tile` as `[wide, narrow]`.
+fn lut_outputs(ctx: &Context, tile: i32) -> impl Iterator<Item = [i32; 2]> + '_ {
+    let chipdb = ctx.chipdb();
+    let device = ctx.device();
+    let facts = device.tile(chipdb, tile);
     let bels = chipdb.tile_type(tile).bels.get();
-    let output = |index: i32, name: &str| {
-        bels[index as usize]
-            .pins
-            .get()
-            .iter()
-            .find(|pin| chipdb.constid_str(pin.name()) == Some(name))
+    let output = |bel: i32, name: Option<IdString>| {
+        let mut pins = bels[bel as usize].pins.get().iter();
+        pins.find(|pin| Some(IdString(pin.name())) == name)
             .map(|pin| pin.wire())
     };
-    let at_z = |z: i32| (0..bels.len() as i32).find(|&i| i32::from(bels[i as usize].z()) == z);
-    (0..bels.len() as i32)
-        .filter(|&index| is_five_lut(chipdb, BelId::new(tile, index)))
-        .filter_map(|five| {
-            let six = at_z(LutBel::Five.partner_z(i32::from(bels[five as usize].z())))?;
-            Some((output(five, "O5")?, output(six, "O6")?))
-        })
-        .collect()
+    facts.lut_pairs().filter_map(move |[wide, narrow]| {
+        let ports = device.ports_of(facts.bels[narrow as usize].lut.as_ref()?);
+        Some([
+            output(wide, Some(ports.output()))?,
+            output(narrow, ports.lower_output())?,
+        ])
+    })
 }
 
 /// The arc delay refinement charges in its move cost and gives to its timing session:
@@ -285,8 +282,8 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
-    const O5: i32 = 0;
-    const O6: i32 = 1;
+    const NARROW: i32 = 0;
+    const WIDE: i32 = 1;
     const MUX: i32 = 2;
 
     #[rstest]
@@ -294,8 +291,8 @@ mod tests {
     #[case::different(202, 209, true, true)]
     #[case::different_into_a_flip_flop(202, 209, false, false)]
     fn only_an_output_mux_tells_the_lut_outputs_apart(
-        #[case] five_ps: DelayT,
-        #[case] six_ps: DelayT,
+        #[case] narrow_ps: DelayT,
+        #[case] wide_ps: DelayT,
         #[case] leaves_site: bool,
         #[case] expected: bool,
     ) {
@@ -307,18 +304,19 @@ mod tests {
             }]
         };
         let pips = TileSitePips {
-            downhill: FxHashMap::from_iter([(O5, into_mux(five_ps)), (O6, into_mux(six_ps))]),
+            downhill: FxHashMap::from_iter([
+                (NARROW, into_mux(narrow_ps)),
+                (WIDE, into_mux(wide_ps)),
+            ]),
             exits: leaves_site.then_some(MUX).into_iter().collect(),
         };
-        assert_eq!(pips.mux_tells_apart(O5, O6), expected);
+        assert_eq!(pips.mux_tells_apart([WIDE, NARROW]), expected);
     }
 
     #[test]
-    fn a_chipdb_without_slices_is_refused() {
+    fn a_chipdb_without_sites_is_refused() {
         let ctx = crate::context::example_context();
-        let error = ExitDelays::build(&ctx)
-            .err()
-            .expect("example has no slices");
-        assert!(matches!(error, ExitDelayError::NotXilinx { .. }), "{error}");
+        let error = ExitDelays::build(&ctx).err().expect("example has no sites");
+        assert!(matches!(error, ExitDelayError::NoSites { .. }), "{error}");
     }
 }

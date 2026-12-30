@@ -139,7 +139,7 @@ struct TileSlots {
 }
 
 /// Per-tile count of cells with external fanout against the tile's distinct
-/// output-mux slots: the xc7 slice shares an output mux between a LUT and its
+/// output-mux slots: a site can share an output mux between a LUT and its
 /// FF, so a tile with N BELs may drive fewer than N external nets. `try_commit`
 /// is the hard gate before a cell moves.
 pub(super) struct MuxSlotTracker {

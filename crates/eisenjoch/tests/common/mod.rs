@@ -1,5 +1,6 @@
 #![expect(dead_code, reason = "each test binary uses some of these helpers")]
 
+use eisenjoch::chipdb::device_section::{with_device_section, DeviceSection, LutType};
 use eisenjoch::chipdb::fasm_section::{
     with_fasm_section, FasmSection, Feature, Pin, PinDirection, Pip, PipKind, Site, Tile, TileType,
 };
@@ -283,9 +284,36 @@ pub(crate) fn npnr_baseline_chipdb() -> ChipDb {
     .expect("fixture chipdb loads")
 }
 
+/// [`npnr_baseline_chipdb`] with a device section that declares its LUT.
+pub(crate) fn npnr_baseline_chipdb_with_lut() -> ChipDb {
+    let lut = LutType {
+        bel_type: "LUT4".to_owned(),
+        inputs: (0..4).map(|input| format!("I[{input}]")).collect(),
+        output: "F".to_owned(),
+        lower_output: None,
+        table: "INIT".to_owned(),
+        write_port: vec![],
+        write_data: vec![],
+        mode_attributes: vec![],
+    };
+    let section = DeviceSection {
+        luts: vec![lut],
+        tile_types: vec![],
+    };
+    let bytes = with_device_section(&npnr_baseline_chipdb(), &section).expect("the section fits");
+    let known = parse_constids_inc(&fixture_text("npnr_baseline/constids.inc"));
+    let file = tempfile::NamedTempFile::new().expect("a temporary file");
+    std::fs::write(file.path(), &bytes).expect("the temporary file takes the bytes");
+    ChipDb::load_with_known_constids(file.path(), &known).expect("the chipdb loads")
+}
+
 /// The nextpnr-placed npnr_baseline design on its chipdb, top-port cells trimmed.
 pub(crate) fn placed_npnr_baseline() -> Context {
-    let mut ctx = npnr_baseline_netlist();
+    placed_npnr_baseline_on(npnr_baseline_chipdb())
+}
+
+pub(crate) fn placed_npnr_baseline_on(chipdb: ChipDb) -> Context {
+    let mut ctx = npnr_baseline_netlist(chipdb);
     remove_nextpnr_iobs(&mut ctx);
     bind_nextpnr_bels(&mut ctx);
     ctx
@@ -293,13 +321,13 @@ pub(crate) fn placed_npnr_baseline() -> Context {
 
 /// As [`placed_npnr_baseline`], with the top-port cells kept.
 pub(crate) fn placed_npnr_baseline_with_top_ports() -> Context {
-    let mut ctx = npnr_baseline_netlist();
+    let mut ctx = npnr_baseline_netlist(npnr_baseline_chipdb());
     bind_nextpnr_bels(&mut ctx);
     ctx
 }
 
-fn npnr_baseline_netlist() -> Context {
-    let mut ctx = Context::new(npnr_baseline_chipdb());
+fn npnr_baseline_netlist(chipdb: ChipDb) -> Context {
+    let mut ctx = Context::new(chipdb);
     ctx.design = parse_json(&fixture_text("npnr_baseline/placed.json"), &ctx.id_pool)
         .expect("placed design parses");
     ctx

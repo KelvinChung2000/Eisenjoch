@@ -143,7 +143,7 @@ enum Beside {
 #[case::empty_six(Beside::Nothing, 0, LoneLutStats { moved: 1, ..LoneLutStats::default() })]
 #[case::pair(Beside::LutOnSix, 1, LoneLutStats::default())]
 #[case::packed_ff(Beside::PackedFf, 0, LoneLutStats { moved: 1, ..LoneLutStats::default() })]
-#[case::unpacked_ff(Beside::UnpackedFf, 1, LoneLutStats { feeds_second_ff: 1, ..LoneLutStats::default() })]
+#[case::unpacked_ff(Beside::UnpackedFf, 1, LoneLutStats { feeds_own_register: 1, ..LoneLutStats::default() })]
 #[case::disconnected_ff(Beside::DisconnectedFf, 0, LoneLutStats { moved: 1, ..LoneLutStats::default() })]
 #[ignore = "needs chip_database/chipdb-xc7a200t.bin built from the pinned upstream"]
 fn a_lut_leaves_the_five_position_only_when_it_is_alone(

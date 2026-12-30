@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::{bel_netlist, cgra, clusters, fabulous, passes, PackOptions, PackerError};
 use crate::context::{
     shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModeRules, ModuloSharing,
-    Reachability, SiteRouter, SoleDriverRules, XILINX_UARCH,
+    Reachability, SiteRouter, SoleDriverRules,
 };
 use crate::plugin::{PackerPlugin, PluginContext};
 
@@ -38,7 +38,7 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             cgra::index_single_bit_ports(ctx);
             install_fabulous_validity(ctx, options)?;
         }
-        _ if has_site_wires(ctx) => {
+        _ if ctx.device().has_sites() => {
             passes::remove_nextpnr_iobs(ctx);
             pack_bel_netlist(ctx)?;
         }
@@ -49,10 +49,6 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
         }
     }
     clusters::cluster_by_connections(ctx)
-}
-
-fn has_site_wires(ctx: &Context) -> bool {
-    ctx.chipdb().uarch() == XILINX_UARCH
 }
 
 /// Pack a netlist whose cells are BELs already, by the wiring of the chip database alone.
@@ -71,7 +67,7 @@ fn pack_bel_netlist(ctx: &mut Context) -> Result<(), PackerError> {
 
 /// What the packer sets on the context beside the netlist, for a packed design from a file.
 pub fn restore_packed_rules(ctx: &mut Context) {
-    if has_site_wires(ctx) {
+    if ctx.device().has_sites() {
         bel_netlist::drive_from_pads(ctx);
         install_site_rules(ctx);
     } else if ctx.chipdb().uarch() != fabulous::UARCH {

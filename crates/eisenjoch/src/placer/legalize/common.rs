@@ -2,7 +2,7 @@
 
 use crate::chipdb::{BelId, Loc, WireId};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::{Context, LutPorts};
+use crate::context::Context;
 use crate::netlist::{CellId, NetId, PortType};
 use crate::placer::PlacerError;
 
@@ -101,7 +101,7 @@ pub(super) fn bind_cluster(
 }
 
 /// The arch rule is per tile, so a child can turn a legal lone LUT into an illegal
-/// slice. When it refuses any member, unbinds them all and returns false.
+/// site. When it refuses any member, unbinds them all and returns false.
 pub(super) fn keep_if_arch_valid(ctx: &mut Context, members: &[(CellId, BelId)]) -> bool {
     let valid = members
         .iter()
@@ -215,7 +215,7 @@ pub(super) fn place_cluster_children(
 struct PinClaims(Vec<(i32, NetId)>);
 
 impl PinClaims {
-    fn of(ctx: &Context, lut: Option<&LutPorts>, cell_id: CellId) -> Self {
+    fn of(ctx: &Context, cell_id: CellId) -> Self {
         let cell = ctx.design.cell(cell_id);
         let mut claims = Vec::with_capacity(8);
         for (&port, data) in cell.ports() {
@@ -233,7 +233,7 @@ impl PinClaims {
             let claims_node = if drives {
                 is_driver && net.num_users() > 0
             } else {
-                !lut.is_some_and(|lut| lut.is_input(cell.cell_type, port))
+                !ctx.device().is_logical_input(cell.cell_type, port)
             };
             if !claims_node {
                 continue;
@@ -271,19 +271,17 @@ pub(super) fn bound_cells(ctx: &Context) -> impl Iterator<Item = (CellId, BelId)
 }
 
 /// The net that owns each routing node a placed cell's BEL pins claim. Two cells may
-/// share a node (an xc7 shared mux) only if it carries one net. Otherwise the router
+/// share a node, such as the output of a shared mux, only if it carries one net. Otherwise the router
 /// would later reject the pre-reservation.
 pub(crate) struct PinOwnership {
     owners: FxHashMap<WireId, NetId>,
-    lut: Option<LutPorts>,
 }
 
 impl PinOwnership {
-    /// Claims of every cell already bound, such as packer-fixed BUFGs and IOs.
+    /// Claims of every cell already bound, such as packer-fixed clock buffers and IOs.
     pub(crate) fn of_bound_cells(ctx: &Context) -> Self {
         let mut ownership = Self {
             owners: FxHashMap::default(),
-            lut: LutPorts::of(ctx),
         };
         for (cell, bel) in bound_cells(ctx) {
             ownership.record(ctx, cell, bel);
@@ -305,8 +303,7 @@ impl PinOwnership {
 
     /// Call after a successful `bind_bel`.
     fn record(&mut self, ctx: &Context, cell: CellId, bel: BelId) {
-        self.owners
-            .extend(PinClaims::of(ctx, self.lut.as_ref(), cell).nodes(ctx, bel));
+        self.owners.extend(PinClaims::of(ctx, cell).nodes(ctx, bel));
     }
 
     pub(super) fn record_all(&mut self, ctx: &Context, bound: &[(CellId, BelId)]) {
@@ -325,13 +322,12 @@ pub(super) struct ClusterShape {
 
 impl ClusterShape {
     pub(super) fn of(ctx: &Context, root: CellId) -> Self {
-        let lut = LutPorts::of(ctx);
         let children = cluster_children(ctx, root).into_iter().map(|child| {
             let constraint = ChildConstraint::of(ctx, child);
-            (constraint, PinClaims::of(ctx, lut.as_ref(), child))
+            (constraint, PinClaims::of(ctx, child))
         });
         Self {
-            root_claims: PinClaims::of(ctx, lut.as_ref(), root),
+            root_claims: PinClaims::of(ctx, root),
             children: children.collect(),
         }
     }
@@ -376,10 +372,9 @@ impl ClusterShape {
 /// Fails on the first pair of placed cells whose BEL pin wires claim the same
 /// routing node for different nets.
 pub(super) fn verify_shared_mux_legality(ctx: &Context) -> Result<(), PlacerError> {
-    let lut = LutPorts::of(ctx);
     let mut seen: FxHashMap<WireId, (CellId, NetId)> = FxHashMap::default();
     for (cell, bel) in bound_cells(ctx) {
-        for (node, net) in PinClaims::of(ctx, lut.as_ref(), cell).nodes(ctx, bel) {
+        for (node, net) in PinClaims::of(ctx, cell).nodes(ctx, bel) {
             let &mut (owner, owned_net) = seen.entry(node).or_insert((cell, net));
             if owned_net != net {
                 return Err(PlacerError::PlacementFailed(format!(

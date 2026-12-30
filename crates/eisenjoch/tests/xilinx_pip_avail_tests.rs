@@ -5,9 +5,9 @@
 
 mod common;
 
-use eisenjoch::chipdb::{BelId, ChipDb, PipArc, PipDataPod, PipId, WireId};
+use eisenjoch::chipdb::{BelId, PipArc, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
-use eisenjoch::context::{BelPin, Context, SiteRouter};
+use eisenjoch::context::{BelPin, Context};
 use eisenjoch::metrics::BoundingBox;
 use eisenjoch::netlist::{NetId, Property};
 use eisenjoch::router::nroute::cost_to_go::CostToGo;
@@ -191,12 +191,14 @@ fn a_memory_with_two_addresses_leaves_the_last_lut(
 }
 
 const PASS_THROUGH_B: [&str; 2] = ["CLBLM_M_B1", "CLBLM_M_B"];
+const PASS_THROUGH_D: [&str; 2] = ["CLBLM_M_D1", "CLBLM_M_D"];
 
 #[rstest]
 #[case::free(PASS_THROUGH_B, None, true)]
 #[case::same_slot_lut6(PASS_THROUGH_B, Some("SLICE_X0Y0.B6LUT"), false)]
 #[case::same_slot_lut5(PASS_THROUGH_B, Some("SLICE_X0Y0.B5LUT"), false)]
 #[case::next_slot(PASS_THROUGH_B, Some("SLICE_X0Y0.C6LUT"), true)]
+#[case::slot_that_only_shares_write_addresses(PASS_THROUGH_D, Some("SLICE_X0Y0.A6LUT"), true)]
 #[case::other_slice(PASS_THROUGH_B, Some("SLICE_X1Y0.B6LUT"), true)]
 #[case::ground_slot(["CLBLM_M_A1", "CLBLM_M_A"], None, false)]
 #[ignore = "needs XC7A50T_CHIPDB from chip_database.gen_xilinx and XILINX_CONSTIDS"]
@@ -227,36 +229,4 @@ fn a_lut_passes_a_net_through_only_while_its_slot_is_free(
         })
         .expect("the chipdb has LUT pass-through pips");
     assert_eq!(ctx.check_pip_avail(pip), available);
-}
-
-/// The example chipdb under the uarch name `xilinx`, with the PIP class `flags` on `pip`.
-fn example_as_xilinx(pip: PipId, flags: u32) -> Context {
-    let mut bytes = std::fs::read(common::example_chipdb_path()).expect("example chipdb");
-    let plain = ChipDb::from_bytes(&bytes).expect("example chipdb loads");
-    let root = i32::from_le_bytes(bytes[0..4].try_into().expect("four bytes")) as usize;
-    let base = std::ptr::from_ref(plain.chip_info()).addr() - root;
-    let flags_at = std::ptr::from_ref(plain.pip_info(pip)).addr() - base
-        + std::mem::offset_of!(PipDataPod, flags);
-    let uarch_at = plain.uarch().as_ptr().addr() - base;
-    bytes[flags_at..flags_at + 4].copy_from_slice(&flags.to_le_bytes());
-    bytes[uarch_at..uarch_at + 7].copy_from_slice(b"xilinx\0");
-    let file = tempfile::NamedTempFile::new().expect("a temporary file");
-    std::fs::write(file.path(), &bytes).expect("the temporary file takes the bytes");
-    let chipdb = ChipDb::load_with_known_constids(file.path(), &[]).expect("patched chipdb loads");
-    let mut ctx = Context::new(chipdb);
-    let site_router = SiteRouter::new(&ctx);
-    ctx.set_site_router(std::sync::Arc::new(site_router));
-    ctx
-}
-
-#[rstest]
-#[case::tile_routing(0, true)]
-#[case::unroutable(7, false)]
-fn an_unroutable_pip_is_never_available(#[case] flags: u32, #[case] available: bool) {
-    let example = common::make_example_context();
-    let pip = example.chipdb().pips().next().expect("example has a pip");
-    assert_eq!(
-        example_as_xilinx(pip, flags).check_pip_avail(pip),
-        available
-    );
 }

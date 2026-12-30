@@ -1,5 +1,5 @@
 use crate::common::IdString;
-use crate::context::Context;
+use crate::context::{Context, SiteRegister};
 use crate::placer::PlacerError;
 
 use super::config::LutSites;
@@ -7,29 +7,33 @@ use super::failed;
 
 pub(super) const MAX_RESOURCES: usize = 8;
 
-/// X inputs per flip-flop BEL of an xc7 slice: AX to DX serve its eight flip-flops.
-pub(super) const X_INPUTS_PER_FF: f64 = 0.5;
-
-/// One land-use resource. `XInput` is the xc7 slice X input (AX to DX) that a flip-flop
-/// takes when its D pin is driven from outside its cluster.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One land-use resource. `DataInput` is the site input that a register takes when its data pin
+/// is driven from outside its cluster. The registers of a site share `per_bel` of them each.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Resource {
     Bucket(IdString),
-    XInput { ff: IdString },
+    DataInput { register: IdString, per_bel: f64 },
 }
 
 impl Resource {
+    pub(super) fn data_input(register: &SiteRegister) -> Self {
+        Self::DataInput {
+            register: register.bel_type,
+            per_bel: register.inputs_per_bel,
+        }
+    }
+
     fn bels_and_share(self) -> (IdString, f64) {
         match self {
             Self::Bucket(bucket) => (bucket, 1.0),
-            Self::XInput { ff } => (ff, X_INPUTS_PER_FF),
+            Self::DataInput { register, per_bel } => (register, per_bel),
         }
     }
 
     pub(super) fn describe(self, ctx: &Context) -> String {
         match self {
             Self::Bucket(bucket) => ctx.name_of(bucket).to_owned(),
-            Self::XInput { ff } => format!("{} X input", ctx.name_of(ff)),
+            Self::DataInput { register, .. } => format!("{} data input", ctx.name_of(register)),
         }
     }
 }
@@ -99,7 +103,7 @@ impl TileCapacity {
             let (bucket, share) = resource.bels_and_share();
             for &bel in ctx.bucket_bel_list(bucket).iter() {
                 let view = ctx.bel(bel);
-                if !view.is_available() || !lut_sites.admits(view.name()) {
+                if !view.is_available() || !lut_sites.admits(ctx, bel) {
                     continue;
                 }
                 let loc = view.loc();
