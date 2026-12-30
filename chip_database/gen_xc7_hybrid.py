@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import re
-import subprocess
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -12,7 +11,6 @@ from typing import TYPE_CHECKING
 
 from himbaechel_dbgen.chip import Chip, ClockEdge, TimingValue
 
-from chip_database import UPSTREAM
 from chip_database.gen_xc7_columns import (
     Composite,
     CompositeSpec,
@@ -31,6 +29,7 @@ from chip_database.prjxray import (
     load_tilegrid,
 )
 from chip_database.tile_parts import (
+    assemble,
     create_null_tile,
     open_chip,
     set_pip_timing,
@@ -52,7 +51,7 @@ from chip_database.xc7_nodes import (
     bridge_clock_columns,
     join_through_tiles,
 )
-from chip_database.xc7_sites import NOTIONAL_BUFFERS
+from chip_database.xc7_sites import NOTIONAL_BUFFERS, site_pin_section
 from chip_database.xc7_tiles import (
     RELAY_LANES,
     RELAY_MESHES,
@@ -66,7 +65,6 @@ from chip_database.xc7_tiles import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-BBASM = UPSTREAM / "build/bba/bbasm"
 CHIPDB_DIR = Path(__file__).parent
 
 IO_TILES = ("IO_L", "IO_R", "IOB_W", "IOB_E")
@@ -459,13 +457,6 @@ def _input_hash(tilegrid: Path, tileconn: Path, size: str | None) -> str:
     return digest.hexdigest()
 
 
-def assemble(bba: Path) -> Path:
-    """Assemble *bba* with nextpnr's bbasm and return the .bin beside it."""
-    output = bba.with_suffix(".bin")
-    subprocess.run([BBASM, "--le", bba, output], check=True)
-    return output
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate hybrid chipdb: real XC7 tiles + synthetic LUT6/DFF BELs"
@@ -519,7 +510,7 @@ def main() -> None:
     )
     generate_xc7_hybrid(bba, args.xray, fabric)
     print("Assembling binary...")
-    assemble(bba)
+    assemble(bba, section=site_pin_section)
     bba.unlink()
     cached_hash.write_text(f"{inputs}\n")
     size_mb = output.stat().st_size / (1024 * 1024)

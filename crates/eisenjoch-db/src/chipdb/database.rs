@@ -86,7 +86,9 @@ impl ChipDb {
     }
 }
 
-fn compiled_constids(uarch: &str) -> Vec<String> {
+/// The `constids.inc` that nextpnr compiles in for `uarch`, or nothing for one that Eisenjoch has
+/// no copy for.
+pub fn compiled_constids(uarch: &str) -> Vec<String> {
     match uarch {
         "FABulous" => parse_constids_inc(include_str!("fabulous_constids.inc")),
         "xilinx" => parse_constids_inc(include_str!("xilinx_constids.inc")),

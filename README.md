@@ -145,7 +145,8 @@ The placement is that of the whole flow. The routes can differ, because the rout
 the nets in the order of the file.
 
 A 7-series design takes the same three stages. `--package` names the package of the part, and
-the pads without a `BEL` attribute go to its bonded pads. `--device` is not necessary:
+the pads without a `BEL` attribute go to its bonded pads. `--device` is not necessary.
+The chip database needs a [device section](#device-section).
 
 ```sh
 uv run eisenjoch synth top.v --top top --technology technologies/xc7 \
@@ -836,6 +837,35 @@ or a setting can join such names with dots, and an option can be any text on one
 [`examples/add_fasm_names.py`](examples/add_fasm_names.py) names tiles with sites.
 Rust programs call `with_fasm_names` of the crate
 [`himbaechel-chipdb`](crates/himbaechel-chipdb).
+
+## Device section
+
+Eisenjoch has no table of devices. It reads the LUTs, the sites and the LUT slots of a device
+from the device section of the chip database. `chip_database.gen_xilinx --bin` writes the
+section. Add it once to a 7-series database that nextpnr's own generator made:
+
+```sh
+uv run python -m chip_database.xilinx_device_section nextpnr-xc7a100t.bin chipdb-xc7a100t.bin
+```
+
+The generator of another device passes a `DeviceSection` to `add_device_section`:
+
+```python
+from pathlib import Path
+
+from eisenjoch.chipdb import DeviceSection, LutType, add_device_section
+
+lut = LutType(bel_type="LUT4", inputs=["I[0]", "I[1]", "I[2]", "I[3]"], output="F")
+chipdb = Path("chipdb.bin")
+chipdb.write_bytes(
+    add_device_section(chipdb.read_bytes(), section=DeviceSection(luts=[lut]))
+)
+```
+
+`inputs` gives the pins in the order of the table address. `INIT` holds the table, or the
+parameter that `table` names. A device with sites also needs a `DeviceTileType` for each tile
+type that has one. The FASM names of the database stay. A database without the section loads,
+and the engine then knows no LUTs and no sites.
 
 ## Check a FABulous bitstream for combinational loops
 

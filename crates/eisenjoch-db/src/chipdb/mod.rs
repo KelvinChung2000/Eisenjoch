@@ -7,7 +7,7 @@ mod graph;
 mod node_map;
 pub mod tile_template;
 
-pub use database::ChipDb;
+pub use database::{compiled_constids, ChipDb};
 pub use fabulous::{
     BelExtraDataPod, BelPinFlagPod, CellPortPod, ChipExtraDataPod, PackingRulePod, PseudoPip,
     UnknownPipFlags,
@@ -20,7 +20,7 @@ pub use himbaechel_chipdb::chipdb::{
     TileWireDataPod, TimingClass, TimingValue, WireId, XilinxSite, NOTIONAL_PIP_DELAY,
     XILINX_UARCH,
 };
-pub use himbaechel_chipdb::fasm_section;
+pub use himbaechel_chipdb::{device_section, fasm_section};
 pub use node_map::NodeMap;
 pub use tile_template::{
     port_key, span_bucket_of, Side, TileLocalWs, TileTypeTemplate, PIP_BASE_COST_INT,

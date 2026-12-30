@@ -1,13 +1,18 @@
-"""Wires, BELs and timing that the chip database generators share."""
+"""Wires, BELs, timing and files that the chip database generators share."""
 
+import subprocess
 from typing import TYPE_CHECKING
 
+from eisenjoch.chipdb import DeviceSection, add_device_section
 from himbaechel_dbgen.chip import Chip, PinType, TileType, TimingValue
 
-from chip_database import FIXTURES
+from chip_database import FIXTURES, UPSTREAM
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
+    from pathlib import Path
+
+BBASM = UPSTREAM / "build/bba/bbasm"
 
 
 def open_chip(uarch: str, name: str, *, width: int, height: int) -> Chip:
@@ -21,6 +26,15 @@ def write_chip(chip: Chip, output: str) -> None:
     """Write *chip* with every constid in the file, because Eisenjoch has no built-in table."""
     chip.strs.known_id_count = 0
     chip.write_bba(output)
+
+
+def assemble(bba: Path, *, section: Callable[[bytes], DeviceSection]) -> Path:
+    """Assemble *bba* with nextpnr's bbasm, add its device section and return the .bin."""
+    output = bba.with_suffix(".bin")
+    subprocess.run([BBASM, "--le", bba, output], check=True)
+    chip_data = output.read_bytes()
+    output.write_bytes(add_device_section(chip_data, section=section(chip_data)))
+    return output
 
 
 def create_wires(tt: TileType, names: Iterable[str], wire_type: str) -> None:

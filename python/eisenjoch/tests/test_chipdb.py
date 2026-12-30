@@ -12,18 +12,30 @@ import pytest
 from eisenjoch.chipdb import (
     Bit,
     DeviceDatabaseError,
+    DeviceSection,
+    DeviceSite,
+    DeviceTileType,
     FasmNames,
     Feature,
+    LutType,
     Setting,
+    SiteVariant,
     TileType,
     Word,
+    add_device_section,
     add_fasm_names,
+    read_chip_data,
     site_settings,
 )
 
 _ROOT = Path(__file__).parents[3]
 _SOURCE_FIRST = _ROOT / "crates/himbaechel-fixtures/data/source-first.bin"
 _TRAILER = 16
+
+
+def _without_last_section(file: bytes) -> bytes:
+    length = int.from_bytes(file[-_TRAILER : -_TRAILER // 2], "little")
+    return file[: -_TRAILER - length]
 
 
 @pytest.fixture
@@ -40,9 +52,7 @@ def example() -> ModuleType:
 @pytest.fixture
 def chip_data() -> bytes:
     """Return the chip database without its FASM section."""
-    file = _SOURCE_FIRST.read_bytes()
-    length = int.from_bytes(file[-_TRAILER : -_TRAILER // 2], "little")
-    return file[: -_TRAILER - length]
+    return _without_last_section(_SOURCE_FIRST.read_bytes())
 
 
 @pytest.fixture
@@ -60,6 +70,43 @@ def test_names_from_python_give_the_same_file_as_from_rust(
 ) -> None:
     named = add_fasm_names(chip_data, names=names)
     assert named == _SOURCE_FIRST.read_bytes()
+
+
+def _device_section(*, site_wires: list[int]) -> DeviceSection:
+    lut = LutType(bel_type="LUT", inputs=["A", "B"], output="F", lower_output="G")
+    site = DeviceSite(wires=site_wires, variants=[SiteVariant(pips=[4])])
+    logic = DeviceTileType(
+        chip_type=0, sites=[site], lut_inputs=[(1, 2)], blocked_pips=[7]
+    )
+    return DeviceSection(luts=[lut], tile_types=[logic])
+
+
+def test_the_device_section_and_the_names_survive_each_other(
+    chip_data: bytes, names: FasmNames
+) -> None:
+    section = _device_section(site_wires=[5, 6])
+    names_last = add_fasm_names(
+        add_device_section(add_fasm_names(chip_data, names=names), section=section),
+        names=names,
+    )
+    assert names_last == add_device_section(_SOURCE_FIRST.read_bytes(), section=section)
+    without_names = _without_last_section(names_last)
+    assert add_fasm_names(without_names, names=names) == _SOURCE_FIRST.read_bytes()
+
+
+def test_a_device_section_that_contradicts_the_chip_data_is_refused() -> None:
+    section = _device_section(site_wires=[5])
+    with pytest.raises(DeviceDatabaseError, match=r"variant of site 0 .* PIP 4"):
+        add_device_section(_SOURCE_FIRST.read_bytes(), section=section)
+
+
+def test_the_chip_data_of_a_tile_type_can_be_read() -> None:
+    logic = read_chip_data(_SOURCE_FIRST.read_bytes()).tile_types[0]
+    pip = logic.pips[4]
+    assert logic.name == "LOGIC"
+    assert logic.wires[pip.source].name == "O"
+    assert logic.wires[pip.destination].name == "D"
+    assert (pip.flags, pip.extra) == (0, [])
 
 
 def test_example_gives_a_chip_database_with_fasm_names(example: ModuleType) -> None:

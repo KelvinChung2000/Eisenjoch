@@ -18,11 +18,12 @@ from chip_database.gen_xc7_columns import (
 from chip_database.gen_xc7_hybrid import (
     CHIPDB_DIR,
     Fabric,
-    assemble,
     generate_xc7_hybrid,
 )
 from chip_database.prjxray import load_tileconn, load_tilegrid
+from chip_database.tile_parts import assemble
 from chip_database.xc7_nodes import Grid
+from chip_database.xc7_sites import site_pin_section
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ def main() -> None:
         targets=args.targets,
     )
     if args.bin:
-        assemble(args.output)
+        assemble(args.output, section=site_pin_section)
 
 
 if __name__ == "__main__":

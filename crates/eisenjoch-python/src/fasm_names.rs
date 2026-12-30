@@ -1,4 +1,4 @@
-//! The Python conversions of `eisenjoch.chipdb`.
+//! The Python conversions of the FASM names of `eisenjoch.chipdb`.
 
 use himbaechel_chipdb::fasm_names::{
     self, with_fasm_names, with_fasm_names_file, Bit, Constant, FasmNames, Feature, Lut, LutOutput,
@@ -7,17 +7,10 @@ use himbaechel_chipdb::fasm_names::{
 use indexmap::IndexMap;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyMapping, PyString};
+use pyo3::types::{PyBytes, PyMapping};
 use std::hash::Hash;
 
-pyo3::import_exception!(eisenjoch.chipdb, DeviceDatabaseError);
-
-/// The attribute of a Python object, as the type that its place needs.
-macro_rules! field {
-    ($source:expr, $name:literal) => {
-        read_field($source, pyo3::intern!($source.py(), $name))
-    };
-}
+use crate::conversions::{field, python_bytes, read_all};
 
 /// The bytes of a chip database with FASM names.
 #[pyfunction]
@@ -44,15 +37,6 @@ pub(crate) fn add_fasm_names_file<'py>(
     let chip_data = chip_data.as_bytes();
     let named = py.detach(|| with_fasm_names_file(chip_data, file));
     python_bytes(py, named)
-}
-
-fn python_bytes(
-    py: Python<'_>,
-    named: Result<Vec<u8>, impl std::error::Error>,
-) -> PyResult<Bound<'_, PyBytes>> {
-    named
-        .map(|bytes| PyBytes::new(py, &bytes))
-        .map_err(|error| DeviceDatabaseError::new_err(error.to_string()))
 }
 
 #[derive(IntoPyObject)]
@@ -260,20 +244,6 @@ impl<'py, T: Copy> Members<'py, T> {
             ))),
         }
     }
-}
-
-fn read_field<'py, T: FromPyObjectOwned<'py>>(
-    source: &Bound<'py, PyAny>,
-    name: &Bound<'py, PyString>,
-) -> PyResult<T> {
-    source.getattr(name)?.extract().map_err(Into::into)
-}
-
-fn read_all<'py, T>(
-    items: &Bound<'py, PyAny>,
-    read: impl Fn(&Bound<'py, PyAny>) -> PyResult<T>,
-) -> PyResult<Vec<T>> {
-    items.try_iter()?.map(|item| read(&item?)).collect()
 }
 
 fn read_mapping<'py, K, V>(

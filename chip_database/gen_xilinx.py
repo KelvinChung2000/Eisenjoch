@@ -2,9 +2,11 @@
 
 The site pins, the LUTs and the slice muxes have prjxray delays too. Give the options of
 `xilinx_gen`: `--xray <prjxray-db/artix7> --device xc7a100t --bba <output.bba>`.
+`--bin` also assembles the .bin that Eisenjoch loads, with its device section.
 """
 
 import argparse
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -14,7 +16,9 @@ import xilinx_gen
 from himbaechel_dbgen.chip import Chip, PipData, TileType, TimingValue
 from xilinx_gen import PipClass
 
+from chip_database.tile_parts import assemble
 from chip_database.xilinx_cell_timing import add_cell_timing
+from chip_database.xilinx_device_section import device_section
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -234,7 +238,11 @@ def set_site_delays(
 def main() -> None:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--xray", type=Path, required=True)
-    xray = parser.parse_known_args()[0].xray
+    parser.add_argument("--bba", type=Path, required=True)
+    parser.add_argument("--bin", action="store_true")
+    args = parser.parse_known_args()[0]
+    sys.argv = [argument for argument in sys.argv if argument != "--bin"]
+    xray = args.xray
     slices = {
         site_type: SliceDelays.load(xray / "timings" / f"{site_type.lower()}.sdf")
         for site_type in ("SLICEL", "SLICEM")
@@ -253,6 +261,8 @@ def main() -> None:
     xilinx_gen.import_tiletype = import_timed_tiletype  # ty: ignore[invalid-assignment]
     xilinx_gen.Chip = TimedChip  # ty: ignore[invalid-assignment]
     xilinx_gen.main()
+    if args.bin:
+        assemble(args.bba, section=device_section)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 //! PyO3 bindings for Eisenjoch, imported as `import eisenjoch`.
 
 mod context;
+mod conversions;
+mod device_section;
 mod fasm_names;
 mod reports;
 mod synthesis;
@@ -13,6 +15,7 @@ use pyo3::prelude::*;
 use strum::VariantNames;
 
 use context::PyContext;
+use device_section::{PyChipBel, PyChipBelPin, PyChipData, PyChipPip, PyChipTileType, PyChipWire};
 use reports::{
     PyBackAnnotation, PyCellDelays, PyFasmFeature, PyInterconnectDelay, PyIopathDelay,
     PyTimingCheck, PyTimingReport, PyUtilizationReport,
@@ -25,6 +28,14 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ::eisenjoch::logging::to_stderr();
     m.add_class::<PyContext>()?;
+    m.add_function(wrap_pyfunction!(device_section::add_device_section, m)?)?;
+    m.add_function(wrap_pyfunction!(device_section::read_chip_data, m)?)?;
+    m.add_class::<PyChipData>()?;
+    m.add_class::<PyChipTileType>()?;
+    m.add_class::<PyChipBel>()?;
+    m.add_class::<PyChipBelPin>()?;
+    m.add_class::<PyChipWire>()?;
+    m.add_class::<PyChipPip>()?;
     m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names, m)?)?;
     m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names_file, m)?)?;
     m.add_function(wrap_pyfunction!(fasm_names::site_settings, m)?)?;

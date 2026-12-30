@@ -1,7 +1,9 @@
-"""Add FASM names to a nextpnr-himbaechel chip database.
+"""Add FASM names and device facts to a nextpnr-himbaechel chip database.
 
 A chip database generator lists the names of its tiles, PIPs and sites in a
 :class:`FasmNames` and calls :func:`add_fasm_names` with the finished chip data.
+It lists the facts of its LUTs and sites in a :class:`DeviceSection` and calls
+:func:`add_device_section`. Each function keeps what the other one added.
 """
 
 from dataclasses import dataclass
@@ -13,9 +15,11 @@ from eisenjoch import eisenjoch as _native
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
+    from eisenjoch.eisenjoch import ChipData
+
 
 class DeviceDatabaseError(Exception):
-    """Raised when a chip database is malformed, or the FASM names do not fit it."""
+    """Raised when a chip database is malformed, or a section does not fit it."""
 
 
 class Constant(Enum):
@@ -233,3 +237,85 @@ def add_fasm_names_file(chip_data: bytes, *, file: str) -> bytes:
     database.
     """
     return _native.add_fasm_names_file(chip_data, file=file)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LutType:
+    """The BELs of one type that hold a LUT.
+
+    Two of them that share input wires are a fractured LUT.
+    """
+
+    bel_type: str
+    inputs: Sequence[str]
+    """The table inputs. Input ``i`` is bit ``i`` of the address in the table."""
+    output: str
+    lower_output: str | None = None
+    """The output of the half that has fewer inputs."""
+    table: str = "INIT"
+    """The parameter of a cell that holds its table."""
+    write_port: Sequence[str] = ()
+    """The pins that only a memory uses: its write address, clock and write enable."""
+    write_data: Sequence[str] = ()
+    mode_attributes: Sequence[str] = ()
+    """A cell with one of these attributes is a memory or a shift register."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SiteVariant:
+    """The BELs and PIPs that a site has in one variant only."""
+
+    bels: Sequence[int] = ()
+    pips: Sequence[int] = ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeviceSite:
+    """The wires of a site. A BEL is in the site that has the wires of its pins."""
+
+    wires: Sequence[int]
+    variants: Sequence[SiteVariant] = ()
+    """The first one is variant 1. A site that uses none of them is in variant 0."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeviceTileType:
+    """The sites and LUT slots of a tile type.
+
+    A number of a wire, BEL or PIP is its place in the tile type of the chip data.
+    """
+
+    chip_type: int
+    """The place of the tile type in the chip data."""
+    sites: Sequence[DeviceSite] = ()
+    lut_inputs: Sequence[Sequence[int]] = ()
+    """The wires outside the site that feed each LUT slot, in the order of its inputs."""
+    blocked_pips: Sequence[int] = ()
+    """The PIPs that no net may use."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DeviceSection:
+    """The facts of a device that the wires, BELs and PIPs do not show."""
+
+    luts: Sequence[LutType] = ()
+    tile_types: Sequence[DeviceTileType] = ()
+    """Only the tile types that have a site or a LUT slot."""
+
+
+def add_device_section(chip_data: bytes, *, section: DeviceSection) -> bytes:
+    """Return ``chip_data`` with ``section`` as its device section.
+
+    A section that is already there is replaced. Raises :class:`DeviceDatabaseError` if
+    ``chip_data`` is not a chip database or ``section`` does not fit it.
+    """
+    return _native.add_device_section(chip_data, section=section)
+
+
+def read_chip_data(chip_data: bytes, *, pip_words: int = 0) -> ChipData:
+    """Return the tile types of a chip database, for a tool that makes a section.
+
+    ``pip_words`` is the number of words that each PIP with extra data has there. Raises
+    :class:`DeviceDatabaseError` if ``chip_data`` is not a chip database.
+    """
+    return _native.read_chip_data(chip_data, pip_words=pip_words)
