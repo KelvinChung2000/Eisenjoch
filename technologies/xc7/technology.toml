@@ -98,6 +98,7 @@ map = "cells/clock_buffer_map.v"
 files = [
     "bels/logic_map.v",
     "bels/carry_map.v",
+    "bels/lut_memory_map.v",
     "bels/io_map.v",
 ]
 black_boxes = "bels/bels.v"
