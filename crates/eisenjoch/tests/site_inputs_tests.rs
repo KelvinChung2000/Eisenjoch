@@ -34,7 +34,7 @@ fn kinds(ctx: &Context, names: &[(&str, &str)]) -> BTreeSet<BucketPin> {
 #[rstest]
 #[case::flip_flops_compete_for_x(&[FF_D], vec![vec![FF_D]])]
 #[case::carry_data_takes_x_too(&[FF_D, CARRY_DI], vec![vec![FF_D, CARRY_DI]])]
-#[case::carry_in_is_not_an_x_input(&[FF_D, CARRY_INIT], vec![vec![FF_D]])]
+#[case::routed_carry_in_takes_x_too(&[FF_D, CARRY_INIT], vec![vec![FF_D, CARRY_INIT]])]
 #[case::enables_have_their_own_inputs(&[FF_D, FF_CE], vec![vec![FF_D], vec![FF_CE]])]
 #[case::one_mux_select_per_input(&[MUX_SELECT, CARRY_DI], vec![vec![MUX_SELECT, CARRY_DI]])]
 #[case::a_dsp_pin_has_its_own_input(&[DSP_MODE], vec![])]

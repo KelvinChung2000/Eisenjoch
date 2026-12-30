@@ -2,7 +2,7 @@ mod common;
 
 use eisenjoch::chipdb::Loc;
 use eisenjoch::common::PlaceStrength;
-use eisenjoch::context::Context;
+use eisenjoch::context::{fixup_lut_pairs, Context};
 use eisenjoch::netlist::{CellId, NetId, Property};
 use eisenjoch::packer::{pack_default, PackerError};
 use rstest::rstest;
@@ -243,4 +243,72 @@ fn a_carry_out_needs_the_output_mux_for_a_routed_user(
     assert!(ctx.bind_bel(carry_bel, carry, PlaceStrength::Fixed));
     assert!(ctx.bind_bel(lut_bel, lut, PlaceStrength::Fixed));
     assert_eq!(ctx.is_bel_location_valid(carry_bel), legal);
+}
+
+/// The X input of letter A brings a routed net to `CYINIT` or to `DI0`, not one net to each.
+#[rstest]
+#[case::cyinit_alone(&["CYINIT"], &[], true)]
+#[case::one_net_on_both(&["CYINIT", "DI0"], &[], true)]
+#[case::a_net_on_each(&["CYINIT"], &["DI0"], false)]
+#[case::the_other_net_on_di1(&["CYINIT"], &["DI1"], true)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn cyinit_and_di0_share_one_input(
+    #[case] first_pins: &[&str],
+    #[case] second_pins: &[&str],
+    #[case] is_legal: bool,
+) {
+    let mut ctx = common::xc7a50t();
+    let carry = common::add_cell(&mut ctx, "carry", "CARRY4");
+    for (name, pins) in [("first", first_pins), ("second", second_pins)] {
+        let net = flip_flop(&mut ctx, name);
+        for pin in pins {
+            common::sink(&mut ctx, net, carry, pin);
+        }
+    }
+    pack_default(&mut ctx).expect("pack");
+    let bel = ctx.bucket_bel_list(ctx.design.cell(carry).cell_type)[0];
+    assert!(ctx.bind_bel(bel, carry, PlaceStrength::Weak));
+    assert_eq!(ctx.is_bel_location_valid(bel), is_legal);
+}
+
+/// `DI0` leaves the X input to `CYINIT` and gets its net from the LUT beside it.
+#[rstest]
+#[case::a_net_on_each(Some("carry_in"), "data", "SLICE_LUTX")]
+#[case::one_net_on_both(Some("data"), "data", "SLICE_FFX")]
+#[case::no_carry_in(None, "data", "SLICE_FFX")]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_carry_with_two_nets_for_one_input_packs_legally(
+    #[case] carry_in: Option<&str>,
+    #[case] data: &str,
+    #[case] data_driver: &str,
+) {
+    let mut ctx = common::xc7a50t();
+    let carry = carry_chain(&mut ctx, 1, SelectSource::OwnLut)[0];
+    let data_net = flip_flop(&mut ctx, data);
+    common::sink(&mut ctx, data_net, carry, "DI0");
+    if let Some(name) = carry_in {
+        let net = match name == data {
+            true => data_net,
+            false => flip_flop(&mut ctx, name),
+        };
+        common::sink(&mut ctx, net, carry, "CYINIT");
+    }
+    pack_default(&mut ctx).expect("pack");
+    let net = ctx.design.cell(carry).port_net(ctx.id("DI0"));
+    let driver = ctx.net(net.expect("DI0 is connected")).driver();
+    let driver = driver.expect("DI0 is driven").cell;
+    assert_eq!(ctx.cell(driver).cell_type(), data_driver);
+    let root = ctx.design.cell(carry).cluster;
+    bind_where_it_is_valid(&mut ctx, root.expect("the carry is clustered"));
+    fixup_lut_pairs(&mut ctx);
+    let select = ctx.design.cell(carry).port_net(ctx.id("S0"));
+    let select = ctx.net(select.expect("S0 is connected")).driver();
+    let select = select.expect("S0 is driven").cell;
+    let shared = ctx.id("A1");
+    let net_on = |cell| ctx.design.cell(cell).port_net(shared);
+    let both = net_on(select).zip(net_on(driver));
+    assert!(
+        both.is_none_or(|(six, five)| six == five),
+        "A1 has two nets"
+    );
 }

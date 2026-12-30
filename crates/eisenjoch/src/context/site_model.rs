@@ -228,7 +228,7 @@ pub(super) struct SiteWiring {
     routing_bels: Vec<RoutingBel>,
     /// The `const_value` of the wires that the silicon ties to a constant.
     constants: FxHashMap<SiteWire, i32>,
-    dedicated_exits: FxHashSet<SiteWire>,
+    dedicated_pins: FxHashSet<SiteWire>,
 }
 
 impl SiteWiring {
@@ -293,13 +293,13 @@ impl SiteWiring {
         Self { constants, ..self }
     }
 
-    /// Set the output pins that only dedicated wires leave, such as `COUT`.
-    pub(super) fn set_dedicated_exits(&mut self, exits: FxHashSet<SiteWire>) {
-        self.dedicated_exits = exits;
+    /// Set the site pins that only dedicated wires join to the tile, such as `COUT` and `CIN`.
+    pub(super) fn set_dedicated_pins(&mut self, pins: FxHashSet<SiteWire>) {
+        self.dedicated_pins = pins;
     }
 
     pub(super) fn is_exit(&self, wire: SiteWire, exit: Exit) -> bool {
-        let is_dedicated = self.dedicated_exits.contains(&wire);
+        let is_dedicated = self.dedicated_pins.contains(&wire);
         self.wires[&wire].is_output_pin && is_dedicated == (exit == Exit::Dedicated)
     }
 
@@ -341,10 +341,15 @@ impl SiteWiring {
         found
     }
 
-    /// The input pins of the site that can bring a net to `wire` in `variant`.
+    /// The input pins of the site that can bring a net to `wire` in `variant`. A dedicated one
+    /// counts only where no other input reaches `wire`, because a routed net cannot enter there.
     pub(super) fn inputs_reaching(&self, wire: SiteWire, variant: u8) -> Vec<SiteWire> {
         let mut wires = self.wires_reaching(wire, variant);
         wires.retain(|&wire| self.is_input_pin(wire));
+        let is_routed = |wire: &SiteWire| !self.dedicated_pins.contains(wire);
+        if wires.iter().any(is_routed) {
+            wires.retain(is_routed);
+        }
         wires
     }
 

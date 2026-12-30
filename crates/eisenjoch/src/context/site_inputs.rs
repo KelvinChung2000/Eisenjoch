@@ -173,6 +173,19 @@ impl<'a> SiteInputs<'a> {
         needs.map(|(need, _)| need).collect()
     }
 
+    /// The pins of `cell` on `bel` whose only site input another net of `cell` needs too.
+    pub fn crowded_pins(&self, ctx: &Context, cell: CellId, bel: BelId) -> Vec<CellPin> {
+        let needs = self.needs_of_pins(ctx, &[(cell, bel)]);
+        let is_crowded = |(need, pin): &&(InputNeed, &FedPin)| {
+            let mut others = needs.iter().filter(|(other, _)| other.net != need.net);
+            pin.inputs.len() == 1 && others.any(|(_, other)| other.inputs == pin.inputs)
+        };
+        let crowded = needs.iter().filter(is_crowded);
+        crowded
+            .map(|(need, _)| CellPin::new(cell, need.kind.pin))
+            .collect()
+    }
+
     fn needs_of_pins(&self, ctx: &Context, cells: &[(CellId, BelId)]) -> Vec<(InputNeed, &FedPin)> {
         let drivers: FxHashMap<(i32, u16, NetId), SiteWire> = cells
             .iter()
