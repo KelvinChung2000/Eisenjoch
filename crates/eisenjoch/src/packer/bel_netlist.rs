@@ -90,10 +90,11 @@ fn pins_of(ctx: &Context, bel_type: IdString) -> FxHashSet<i32> {
 /// and there are several packages.
 pub(super) fn choose_package(ctx: &mut Context) -> Result<(), PackerError> {
     let place = ctx.id("BEL");
-    let has_free_pad = ctx.design.iter_alive_cells().any(|(cell, info)| {
+    let two_way = two_way_pins(ctx);
+    let has_free_pad = ctx.design.iter_alive_cells().any(|(_, info)| {
         let mut ports = info.ports().keys();
         !info.attrs.contains_key(&place)
-            && ports.any(|&port| is_two_way(ctx, CellPin::new(cell, port)))
+            && ports.any(|&port| two_way.contains(&(info.cell_type, port)))
     });
     if !has_free_pad || ctx.has_package() {
         return Ok(());
@@ -108,8 +109,12 @@ pub(super) fn choose_package(ctx: &mut Context) -> Result<(), PackerError> {
 
 /// Give each two-way pin of a pad its direction, which the netlist cannot state.
 pub(super) fn direct_pads(ctx: &mut Context) {
-    let inputs = pins_with(ctx, PortType::In);
-    let pads: Vec<CellPin> = inputs.filter(|&pin| is_two_way(ctx, pin)).collect();
+    let two_way = two_way_pins(ctx);
+    let is_two_way = |pin: &CellPin| {
+        let cell_type = ctx.design.cell(pin.cell).cell_type;
+        two_way.contains(&(cell_type, pin.port))
+    };
+    let pads: Vec<CellPin> = pins_with(ctx, PortType::In).filter(is_two_way).collect();
     for pad in pads {
         ctx.design.cell_edit(pad.cell).make_two_way(pad.port);
     }
@@ -137,11 +142,20 @@ fn pins_with(ctx: &Context, port_type: PortType) -> impl Iterator<Item = CellPin
     })
 }
 
-fn is_two_way(ctx: &Context, pin: CellPin) -> bool {
+/// Each cell type of the design with each pin that is two-way on a BEL of that type.
+fn two_way_pins(ctx: &Context) -> FxHashSet<(IdString, IdString)> {
     let chipdb = ctx.chipdb();
-    let bels = ctx.bels_valid_for_cell_type(ctx.design.cell(pin.cell).cell_type);
-    let mut pins = bels.iter().flat_map(|&bel| chipdb.bel_info(bel).pins.get());
-    pins.any(|other| other.name() == pin.port.index() && other.dir() == PIN_DIR_INOUT)
+    let cells = ctx.design.iter_alive_cells();
+    let cell_types: FxHashSet<IdString> = cells.map(|(_, info)| info.cell_type).collect();
+    let mut two_way = FxHashSet::default();
+    for cell_type in cell_types {
+        for &bel in ctx.bels_valid_for_cell_type(cell_type).iter() {
+            let pins = chipdb.bel_info(bel).pins.get().iter();
+            let pins = pins.filter(|pin| pin.dir() == PIN_DIR_INOUT);
+            two_way.extend(pins.map(|pin| (cell_type, IdString(pin.name()))));
+        }
+    }
+    two_way
 }
 
 /// Remove each feed-through whose driver is a cell of the same type and the same attributes,
