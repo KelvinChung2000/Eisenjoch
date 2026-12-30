@@ -160,16 +160,14 @@ struct Decoder<'a> {
 /// Also restores the clusters, regions, clock periods and SDC that `EISENJOCH_` attributes and
 /// settings carry, and strips every attribute it decodes. Fails naming the cell, net or setting.
 pub fn parse_routed_json(
-    json_str: &str,
+    json: &Value,
     chipdb: &ChipDb,
     pool: &IdStringPool,
 ) -> Result<Design, RoutedJsonError> {
     let netlist = |error: anyhow::Error| RoutedJsonError::Netlist(format!("{error:#}"));
-    let json: Value = serde_json::from_str(json_str)
-        .map_err(|error| RoutedJsonError::Netlist(error.to_string()))?;
     let mut design =
-        parse_netlist_value(&json, pool, ConstantDrivers::InNetlist).map_err(netlist)?;
-    let (_, top) = top_module(&json).map_err(netlist)?;
+        parse_netlist_value(json, pool, ConstantDrivers::InNetlist).map_err(netlist)?;
+    let (_, top) = top_module(json).map_err(netlist)?;
     apply_settings(&mut design, pool, top)?;
     let keys = Keys::new(pool);
     let decoder = Decoder {

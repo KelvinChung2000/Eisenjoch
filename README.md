@@ -99,8 +99,9 @@ uv run eisenjoch synth benchmark/verilog/diffeq1.v --top diffeq_paj_convert \
   --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin -o diffeq1.json
 ```
 
-With `--word-level --verilog` it runs only the passes before the mapping and writes
-Verilog. `--passes` takes a pipeline in the place of `MAPPING_PIPELINE`.
+The suffix of `-o` chooses the form: `.json`, `.mlir` for the
+[`pnr` dialect](#the-pnr-dialect-of-mlir) or `.v`. With `--word-level` it runs only the
+passes before the mapping and writes a `.v` file. `--passes` takes a pipeline in the place of `MAPPING_PIPELINE`.
 
 ### Costs of a technology
 
@@ -125,9 +126,9 @@ subcommand and a command of its own:
 | Stage | Command | Reads | Writes |
 | --- | --- | --- | --- |
 | `eisenjoch costs` | `eisenjoch-costs` | technology | cost file |
-| `eisenjoch synth` | `eisenjoch-synth` | Verilog, cost file | mapped JSON |
-| `eisenjoch place` | `eisenjoch-place` | mapped JSON | placed JSON |
-| `eisenjoch route` | `eisenjoch-route` | placed JSON | routed JSON, FASM, SDF, report |
+| `eisenjoch synth` | `eisenjoch-synth` | Verilog, cost file | mapped netlist |
+| `eisenjoch place` | `eisenjoch-place` | mapped netlist | placed netlist |
+| `eisenjoch route` | `eisenjoch-route` | placed netlist | routed netlist, FASM, SDF, report |
 
 This takes a design for a FABulous fabric from Verilog to FASM. `pads.v` declares the
 `Global_Clock` and IO cells of the project as black boxes, and `top.v` holds one for each pad:
@@ -143,6 +144,24 @@ uv run eisenjoch route placed.json --chipdb chipdb-named.bin --fasm design.fasm
 The placement is that of the whole flow. The routes can differ, because the router takes
 the nets in the order of the file. `eisenjoch` does not pack 7-series cells, so a design for
 a 7-series part goes from `eisenjoch synth` to `nextpnr-himbaechel`.
+
+### The `pnr` dialect of MLIR
+
+A netlist between two stages is nextpnr JSON or, with the suffix `.mlir`, the `pnr` dialect of
+MLIR. The dialect has ops for the cells, the nets, the placement, the clusters, the clocks and
+the routes. `eisenjoch` reads and writes it without an MLIR library:
+
+```sh
+uv run eisenjoch place mapped.mlir --chipdb chipdb-named.bin -o placed.mlir
+```
+
+`crates/eisenjoch-db/src/dialect/pnr.irdl.mlir` defines the dialect. With that file, the
+`mlir-opt` of a CIRCT release checks a netlist, runs passes on it and prints it. `eisenjoch`
+reads what it prints. It does not read MLIR bytecode, which `mlir-opt` converts to text:
+
+```sh
+"$CIRCT_ROOT/bin/mlir-opt" --irdl-file=crates/eisenjoch-db/src/dialect/pnr.irdl.mlir placed.mlir
+```
 
 ### Work on the passes
 

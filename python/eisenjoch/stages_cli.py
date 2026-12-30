@@ -1,6 +1,6 @@
 """The placement and the routing as commands of their own.
 
-`place` writes the placed design as nextpnr JSON, and `route` continues from that file.
+`place` writes the placed design, and `route` continues from that file.
 """
 
 from pathlib import Path  # noqa: TC003
@@ -15,7 +15,7 @@ from eisenjoch.cli_flow import (
     Results,
     Say,
     check_router,
-    export,
+    export_netlist,
     load_and_pack,
     open_context,
     place,
@@ -28,12 +28,20 @@ from eisenjoch.place_options import PlaceOptions, Placer, Router
 
 def place_command(  # noqa: PLR0913
     netlist: Annotated[
-        Path, typer.Argument(exists=True, dir_okay=False, help="Mapped JSON netlist")
+        Path,
+        typer.Argument(
+            exists=True, dir_okay=False, help="Mapped netlist, .json or .mlir"
+        ),
     ],
     *,
     chipdb: options.ChipDb,
     output: Annotated[
-        Path, typer.Option("-o", "--output", help="Placed design as nextpnr JSON")
+        Path,
+        typer.Option(
+            "-o",
+            "--output",
+            help="Placed design, as nextpnr JSON or as the pnr dialect in a .mlir file",
+        ),
     ],
     placer: options.PlacerChoice = Placer.HEAP,
     seed: options.Seed = 1,
@@ -77,7 +85,7 @@ def place_command(  # noqa: PLR0913
             snapshot=lambda _: None,
             say=say,
         )
-    export(output, ctx.routed_json, what="placed JSON", say=say)
+    export_netlist(ctx, output, what="placed design", say=say)
 
 
 def route_command(  # noqa: PLR0913
@@ -91,7 +99,7 @@ def route_command(  # noqa: PLR0913
     chipdb: options.ChipDb,
     output: Annotated[
         Path | None,
-        typer.Option("-o", "--output", help="Routed design as nextpnr JSON"),
+        typer.Option("-o", "--output", help="Routed design, .json or .mlir"),
     ] = None,
     router: options.RouterChoice = Router.NROUTE,
     native_router2: options.NativeRouter2 = None,
@@ -121,7 +129,7 @@ def route_command(  # noqa: PLR0913
     results.check()
     check_router(router, native_router2=native_router2, timing_driven=timing_driven)
     with reporting("Error opening the placed design"):
-        ctx = Context.reopen(chipdb=chipdb, json=placed)
+        ctx = Context.reopen(chipdb=chipdb, netlist=placed)
     results.prepare_names(ctx)
     set_clock_skew(ctx, clock_skew)
     with reporting("Router error"):

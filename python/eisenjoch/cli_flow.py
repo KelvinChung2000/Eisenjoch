@@ -82,7 +82,7 @@ class Results:
 
     def write(self, ctx: Context, *, timed: bool, say: Say) -> None:
         timing = report_timing(ctx, report=self.report) if timed else None
-        export(self.routed, ctx.routed_json, what="routed JSON", say=say)
+        export_netlist(ctx, self.routed, what="routed design", say=say)
         export(self.sdf, lambda: routed_sdf(ctx), what="SDF", say=say)
         if timing is not None:
             require_met_timing(timing, allow_fail=self.timing_allow_fail)
@@ -96,6 +96,12 @@ class Results:
             what="FASM",
             say=say,
         )
+
+
+def export_netlist(ctx: Context, path: Path | None, *, what: str, say: Say) -> None:
+    """Write *ctx* as the `pnr` dialect to a `.mlir` file, or else as nextpnr JSON."""
+    is_mlir = path is not None and path.suffix == ".mlir"
+    export(path, ctx.routed_mlir if is_mlir else ctx.routed_json, what=what, say=say)
 
 
 def fail(message: str) -> NoReturn:

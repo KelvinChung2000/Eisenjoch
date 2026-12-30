@@ -40,7 +40,13 @@ def synth_command(  # noqa: PLR0913
     chipdb: options.ChipDb,
     circt: Circt,
     output: Annotated[
-        Path, typer.Option("-o", "--output", help="Mapped design as nextpnr JSON")
+        Path,
+        typer.Option(
+            "-o",
+            "--output",
+            help="Mapped design: .json for nextpnr JSON, .mlir for the pnr dialect "
+            "or .v for Verilog",
+        ),
     ],
     costs: Annotated[
         Path | None,
@@ -54,9 +60,6 @@ def synth_command(  # noqa: PLR0913
     passes: Annotated[
         str | None, typer.Option(help="Pass pipeline in the place of the usual one")
     ] = None,
-    verilog: Annotated[
-        bool, typer.Option("--verilog", help="Write Verilog instead of JSON")
-    ] = False,
 ) -> None:
     """Synthesise Verilog to the cells of a technology."""
     reject(
@@ -64,22 +67,21 @@ def synth_command(  # noqa: PLR0913
         when=word_level and passes is not None,
     )
     reject(
-        "--word-level gives no cells, and the JSON netlist needs them; add --verilog",
-        when=word_level and not verilog,
+        "--word-level gives no cells, and a netlist needs them; end --output in .v",
+        when=word_level and output.suffix != ".v",
     )
     with reporting("Synthesis error"):
-        design, notes = synthesise(
+        notes = synthesise(
             sources,
             top=top,
             circt=circt,
             technology=technology,
             chipdb=chipdb,
             costs=technology / COST_FILE if costs is None else costs,
+            output=output,
             passes=WORD_LEVEL_PASSES if word_level else passes,
-            verilog=verilog,
         )
     typer.echo(notes, nl=False, err=True)
-    export(output, lambda: design, what="design", say=lambda _: None)
 
 
 def costs_command(

@@ -131,11 +131,13 @@ def placement(netlist: Path) -> dict[str, str]:
     }
 
 
+@pytest.mark.parametrize("suffix", ["json", "mlir"])
 def test_place_and_then_route_keeps_the_placement_of_the_whole_flow(
-    tmp_path: Path,
+    tmp_path: Path, suffix: str
 ) -> None:
     whole, placed, split, fasm = (
-        tmp_path / name for name in ("whole.json", "placed.json", "split.json", "fasm")
+        tmp_path / name
+        for name in ("whole.json", f"placed.{suffix}", "split.json", "design.fasm")
     )
     assert run("--write", str(whole)).exit_code == 0
     chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin")]

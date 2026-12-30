@@ -9,7 +9,7 @@ use ::eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb};
 use ::eisenjoch::common::{DelayT, PlaceStrength};
 use ::eisenjoch::context::Context;
 use ::eisenjoch::flow::{self, FlowError};
-use ::eisenjoch::frontend::parse_json;
+use ::eisenjoch::frontend::{parse_netlist, NetlistForm};
 use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
 use ::eisenjoch::output::report_json::report_json;
@@ -56,6 +56,15 @@ fn runtime_error(error: impl Display) -> PyErr {
 /// A RuntimeError that says what went wrong, then why.
 fn failure<E: Display>(what: &str) -> impl Fn(E) -> PyErr + '_ {
     move |error| PyRuntimeError::new_err(format!("{what}: {error}"))
+}
+
+fn read_netlist(path: &Path) -> PyResult<serde_json::Value> {
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        PyFileNotFoundError::new_err(format!("Failed to read {}: {e}", path.display()))
+    })?;
+    NetlistForm::of(path).read(&text).map_err(|error| {
+        PyRuntimeError::new_err(format!("Failed to read {}: {error:#}", path.display()))
+    })
 }
 
 fn parse_choice<T>(field: &str, value: &str) -> PyResult<T>
@@ -140,28 +149,26 @@ impl PyContext {
         Ok(Self { ctx })
     }
 
-    /// Open a design that `routed_json` wrote, with its placement, routing and constraints.
+    /// Open a design that `routed_json` or `routed_mlir` wrote, with its placement, routing and
+    /// constraints. A file that ends in `.mlir` holds the `pnr` dialect.
     #[staticmethod]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "PyO3 extracts a path by value"
     )]
-    fn reopen(chipdb: PathBuf, json: PathBuf) -> PyResult<Self> {
+    fn reopen(chipdb: PathBuf, netlist: PathBuf) -> PyResult<Self> {
         let db = ChipDb::load(&chipdb)
             .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to load chipdb: {e}")))?;
-        let text = std::fs::read_to_string(&json).map_err(|e| {
-            PyFileNotFoundError::new_err(format!("Failed to read {}: {e}", json.display()))
-        })?;
-        let ctx = reopen(db, &text).map_err(value_error)?;
+        let ctx = reopen(db, &read_netlist(&netlist)?).map_err(value_error)?;
         Ok(Self { ctx })
     }
 
-    /// Load a Yosys JSON netlist into the design.
+    /// Load a netlist into the design: the JSON of Yosys, or the `pnr` dialect in a file that ends
+    /// in `.mlir`.
     fn load_design(&mut self, path: &str) -> PyResult<()> {
-        let json_str = std::fs::read_to_string(path)
-            .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to read {path}: {e}")))?;
-        self.ctx.design =
-            parse_json(&json_str, &self.ctx.id_pool).map_err(failure("Failed to parse JSON"))?;
+        let netlist = read_netlist(Path::new(path))?;
+        self.ctx.design = parse_netlist(&netlist, &self.ctx.id_pool)
+            .map_err(failure("Failed to read the netlist"))?;
         Ok(())
     }
 
@@ -708,6 +715,12 @@ impl PyContext {
     fn routed_json(&self) -> PyResult<String> {
         let json = routed_json(&self.ctx).map_err(runtime_error)?;
         Ok(serde_json::to_string_pretty(&json).expect("a JSON value serialises"))
+    }
+
+    /// The routed design as text of the `pnr` dialect of MLIR.
+    fn routed_mlir(&self) -> PyResult<String> {
+        let json = routed_json(&self.ctx).map_err(runtime_error)?;
+        NetlistForm::Mlir.write(&json).map_err(runtime_error)
     }
 
     /// Per-resource-type utilization report.

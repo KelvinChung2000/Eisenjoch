@@ -54,8 +54,8 @@ uv run python benchmark/drivers/<benchmark_script>.py
 ## Project Structure
 
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
-- `crates/eisenjoch-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
-  `himbaechel-chipdb` reader
+- `crates/eisenjoch-db/` - netlist, Yosys frontend, the `pnr` dialect of MLIR (`src/dialect/`, no
+  MLIR library) and Eisenjoch's `ChipDb`, on top of the `himbaechel-chipdb` reader
 - `crates/eisenjoch-synth/` - synthesis on CIRCT's hw, comb and seq dialects, with the sv-elab bridge in
   `native/`. Its ignored tests need `CIRCT_ROOT`, `EISENJOCH_SV_ELAB` and `Z3_LIBRARY`. The
   `synthesis.yml` workflow runs them

@@ -120,7 +120,7 @@ pub fn routed_json(ctx: &Context) -> Result<serde_json::Value, RoutedJsonError> 
 ///
 /// User and Locked bindings keep their strength and every other binding becomes Strong. Fails on a
 /// file `parse_routed_json` rejects, two cells on one BEL, or two nets on one wire node.
-pub fn reopen(chipdb: ChipDb, routed_json: &str) -> Result<Context, ReopenError> {
+pub fn reopen(chipdb: ChipDb, routed_json: &serde_json::Value) -> Result<Context, ReopenError> {
     let mut ctx = Context::new(chipdb);
     ctx.design = parse_routed_json(routed_json, ctx.chipdb(), &ctx.id_pool)?;
     let placements: Vec<(CellId, BelId, PlaceStrength)> = ctx

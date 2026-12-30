@@ -61,6 +61,8 @@ use ffi::Api;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Dialect(#[from] eisenjoch_db::dialect::WriteError),
     #[error("cannot resolve CIRCT prefix {path:?}: {source}. Pass the directory of an unpacked circt-full-shared release.")]
     Prefix {
         path: PathBuf,

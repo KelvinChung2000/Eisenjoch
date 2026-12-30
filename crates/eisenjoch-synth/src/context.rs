@@ -293,6 +293,14 @@ impl Module<'_> {
         json::netlist(&self.design())
     }
 
+    /// Writes the netlist as text of the `pnr` dialect. The design may hold only instances and
+    /// wiring.
+    pub fn export_mlir(&self) -> Result<String, Error> {
+        let netlist = serde_json::from_str(&self.export_json()?);
+        let netlist = netlist.expect("the exporter writes JSON");
+        Ok(eisenjoch_db::dialect::to_mlir(&netlist)?)
+    }
+
     /// The modules that the design defines, without the black boxes that it declares.
     pub fn hw_modules(&self) -> impl Iterator<Item = HwModule<'_>> {
         HwModule::defined_in(self.raw.operation())
