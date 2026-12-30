@@ -23,7 +23,7 @@ use crate::router::net::collect_routable_nets;
 use crate::router::nroute::{NRouteCfg, TimingDrivenCfg};
 use crate::router::{NRoute, RouterError};
 use crate::sta::{
-    register_clock_nets, ClockSkewError, ClockSkewTable, CritNorm, InterconnectModel,
+    apply_sdc, register_clock_nets, ClockSkewError, ClockSkewTable, CritNorm, InterconnectModel,
     InterconnectStage, StaSession, StaSessionError, TimingReport, NOTIONAL_CLASSLESS_PIPS,
 };
 
@@ -44,6 +44,8 @@ pub struct FlowOptions {
     pub clock_skew: Option<PathBuf>,
     /// The clock target for every register clock; [`DEFAULT_TARGET_MHZ`] when `None`.
     pub freq_mhz: Option<f64>,
+    /// SDC timing constraints, applied after packing. They define the clocks in place of `freq_mhz`.
+    pub sdc: Option<PathBuf>,
     pub seed: u64,
     /// Refine and route by STA criticality.
     pub timing_driven: bool,
@@ -66,6 +68,7 @@ impl FlowOptions {
             pcf: None,
             clock_skew: None,
             freq_mhz: None,
+            sdc: None,
             seed: 1,
             timing_driven: true,
             allow_timing_failure: false,
@@ -97,6 +100,10 @@ pub enum FlowError {
     Netlist { path: PathBuf, message: String },
     #[error("Read the PCF {path}: {message}")]
     Pcf { path: PathBuf, message: String },
+    #[error("Read the SDC {path}: {message}")]
+    Sdc { path: PathBuf, message: String },
+    #[error("A clock target and the SDC {0} both define clocks. Put create_clock in the SDC and give no clock target.")]
+    ClocksDefinedTwice(PathBuf),
     #[error(transparent)]
     ClockSkew(#[from] ClockSkewError),
     #[error("Pack the netlist: {0}")]
@@ -137,12 +144,13 @@ impl FlowError {
     }
 }
 
-/// Run the flow; `log` receives one line per step and the timing report.
-pub fn run(
+/// Load the chipdb and the netlist of `options`, then apply its clock skew table and PCF;
+/// `log` receives one line per PCF command.
+pub fn load_design(
     options: &FlowOptions,
     live: Option<Arc<Live>>,
     log: &mut dyn FnMut(&str),
-) -> Result<FlowSummary, FlowError> {
+) -> Result<Context, FlowError> {
     let chipdb = ChipDb::load(&options.chipdb).map_err(|error| FlowError::Chipdb {
         path: options.chipdb.clone(),
         message: error.to_string(),
@@ -172,6 +180,19 @@ pub fn run(
             log(&applied);
         }
     }
+    Ok(ctx)
+}
+
+/// Run the flow; `log` receives one line per step and the timing report.
+pub fn run(
+    options: &FlowOptions,
+    live: Option<Arc<Live>>,
+    log: &mut dyn FnMut(&str),
+) -> Result<FlowSummary, FlowError> {
+    if let (Some(_), Some(sdc)) = (options.freq_mhz, &options.sdc) {
+        return Err(FlowError::ClocksDefinedTwice(sdc.clone()));
+    }
+    let mut ctx = load_design(options, live, log)?;
     log("Packing");
     let pack_options = crate::packer::PackOptions {
         min_ii: options.min_ii,
@@ -179,19 +200,26 @@ pub fn run(
     crate::packer::pack_default_with(&mut ctx, &pack_options)
         .map_err(|error| FlowError::Pack(error.to_string()))?;
     ctx.publish_live(LiveProgress::bound("pack", None));
-    let target_mhz = options.freq_mhz.unwrap_or(DEFAULT_TARGET_MHZ);
-    let clocks = constrain_clocks(&mut ctx, target_mhz)?;
-    if options.timing_driven && clocks.is_empty() {
-        return Err(FlowError::NoClock);
-    }
-    log(&format!(
-        "Clocks {}, each without a constraint now at {target_mhz} MHz",
-        if clocks.is_empty() {
-            "no net".to_owned()
-        } else {
-            clocks.join(", ")
+    let clocks = if let Some(path) = &options.sdc {
+        load_sdc(&mut ctx, path)?;
+        log(&format!("Loaded SDC constraints from {}", path.display()));
+        register_clock_names(&ctx)?
+    } else {
+        let target_mhz = options.freq_mhz.unwrap_or(DEFAULT_TARGET_MHZ);
+        let clocks = constrain_clocks(&mut ctx, target_mhz)?;
+        if options.timing_driven && clocks.is_empty() {
+            return Err(FlowError::NoClock);
         }
-    ));
+        log(&format!(
+            "Clocks {}, each without a constraint now at {target_mhz} MHz",
+            if clocks.is_empty() {
+                "no net".to_owned()
+            } else {
+                clocks.join(", ")
+            }
+        ));
+        clocks
+    };
     ctx.live_cancelled()?;
 
     log("Placing with HeAP");
@@ -238,6 +266,16 @@ fn apply_pcf(ctx: &mut Context, path: &Path) -> Result<Vec<String>, FlowError> {
     Ok(applied.iter().map(ToString::to_string).collect())
 }
 
+/// Add the SDC at `path` to the constraints of a packed design.
+pub fn load_sdc(ctx: &mut Context, path: &Path) -> Result<(), FlowError> {
+    let error = |message: String| FlowError::Sdc {
+        path: path.to_path_buf(),
+        message,
+    };
+    let sdc = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    apply_sdc(ctx, &sdc).map_err(|e| error(e.to_string()))
+}
+
 /// The clock period, in ps, of a positive finite `freq_mhz`.
 pub fn clock_period_ps(freq_mhz: f64) -> DelayT {
     (PS_PER_US / freq_mhz).round() as DelayT
@@ -250,12 +288,16 @@ pub fn constrain_clocks(ctx: &mut Context, freq_mhz: f64) -> Result<Vec<String>,
         return Err(FlowError::Frequency(freq_mhz));
     }
     let period_ps = clock_period_ps(freq_mhz);
-    let nets = register_clock_nets(ctx).map_err(StaSessionError::from)?;
-    for &net in &nets {
+    for net in register_clock_nets(ctx).map_err(StaSessionError::from)? {
         if ctx.design.net(net).clock_constraint == 0 {
             ctx.design.net_edit(net).set_clock_constraint(period_ps);
         }
     }
+    register_clock_names(ctx)
+}
+
+fn register_clock_names(ctx: &Context) -> Result<Vec<String>, FlowError> {
+    let nets = register_clock_nets(ctx).map_err(StaSessionError::from)?;
     Ok(nets
         .iter()
         .map(|&net| ctx.name_of(ctx.design.net(net).name).to_owned())

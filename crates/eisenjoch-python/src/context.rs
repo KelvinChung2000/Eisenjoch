@@ -30,8 +30,8 @@ use ::eisenjoch::router::raster::{RasterRouter, RasterRouterCfg};
 use ::eisenjoch::router::tie_off;
 use ::eisenjoch::router::{route, RouterKind};
 use ::eisenjoch::sta::{
-    routed_back_annotation, ClockSkewTable, CritNorm, Criticality, InterconnectModel,
-    InterconnectStage, RustSta, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
+    apply_sdc, routed_back_annotation, ClockSkewTable, CritNorm, Criticality, InterconnectModel,
+    InterconnectStage, StaSession, StaSessionError, NOTIONAL_CLASSLESS_PIPS,
 };
 use rustc_hash::FxHashMap;
 use std::fmt::Display;
@@ -564,13 +564,8 @@ impl PyContext {
     /// Raises ValueError, leaving the constraints unchanged, when RustSTA rejects the text.
     #[pyo3(signature = (*, sdc))]
     fn apply_sdc(&mut self, sdc: &str) -> PyResult<()> {
-        let accepted = self.ctx.design.sdc.len();
-        self.ctx.design.sdc.push_str(sdc);
-        self.ctx.design.sdc.push('\n');
-        RustSta::build(&self.ctx).map(|_| ()).map_err(|e| {
-            self.ctx.design.sdc.truncate(accepted);
-            PyValueError::new_err(format!("Timing constraints rejected: {e}"))
-        })
+        apply_sdc(&mut self.ctx, sdc)
+            .map_err(|e| PyValueError::new_err(format!("Timing constraints rejected: {e}")))
     }
 
     /// Run static timing analysis and return a report.

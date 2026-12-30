@@ -101,6 +101,63 @@ fn a_pcf_frequency_clocks_the_flow_without_a_default() {
     assert_eq!(report["fmax"]["clk_i"]["constraint"], 25.0);
 }
 
+fn two_flops_with_sdc(sdc: &tempfile::NamedTempFile) -> FlowOptions {
+    let mut options = FlowOptions::new(fixture("fabulous.bin"), fixture("fabulous_two_flops.json"));
+    options.pcf = Some(fixture("fabulous_two_flops.pcf"));
+    options.sdc = Some(sdc.path().to_path_buf());
+    options
+}
+
+fn sdc_file(text: &str) -> tempfile::NamedTempFile {
+    let file = tempfile::NamedTempFile::new().expect("temp file");
+    std::fs::write(file.path(), text).expect("SDC");
+    file
+}
+
+#[test]
+fn an_sdc_clocks_a_flow_that_also_optimises_the_placement() {
+    let sdc = sdc_file("create_clock -name sys -period 50 [get_pins {clk_buf/CLK}]\n");
+    let report = tempfile::NamedTempFile::new().expect("temp file");
+    let mut options = two_flops_with_sdc(&sdc);
+    options.pcf = None;
+    options.report = Some(report.path().to_path_buf());
+    let (result, lines) = flow(&options, None);
+    result.expect("flow");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "Optimising the placed design"),
+        "{lines:?}"
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(report.path()).expect("report"))
+            .expect("JSON");
+    assert_eq!(report["fmax"]["sys"]["constraint"], 20.0, "{report}");
+}
+
+#[test]
+fn a_rejected_sdc_is_named() {
+    let sdc = sdc_file("create_clock -name sys -period 50 [get_ports {no_such_port}]\n");
+    let (result, _) = flow(&two_flops_with_sdc(&sdc), None);
+    assert!(
+        matches!(&result, Err(FlowError::Sdc { path, .. }) if path == sdc.path()),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_clock_target_beside_an_sdc_is_refused() {
+    let sdc = sdc_file("");
+    let mut options = two_flops_with_sdc(&sdc);
+    options.freq_mhz = Some(25.0);
+    let (result, lines) = flow(&options, None);
+    assert!(
+        matches!(&result, Err(FlowError::ClocksDefinedTwice(path)) if path == sdc.path()),
+        "{result:?}"
+    );
+    assert!(lines.is_empty());
+}
+
 fn plug_period_ns(max_ns: f64) -> f64 {
     let dir = tempfile::tempdir().expect("temp dir");
     let pcf =

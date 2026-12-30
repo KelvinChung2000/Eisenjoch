@@ -168,6 +168,18 @@ enum Routes {
     CutAtNextCycle,
 }
 
+/// Add `sdc` to the constraints of the design, or leave them as they are if it is rejected.
+pub fn apply_sdc(ctx: &mut Context, sdc: &str) -> Result<(), StaBuildError> {
+    let accepted = ctx.design.sdc.len();
+    ctx.design.sdc.push_str(sdc);
+    ctx.design.sdc.push('\n');
+    if let Err(error) = RustSta::build(ctx) {
+        ctx.design.sdc.truncate(accepted);
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl RustSta {
     /// The timing graph of the netlist alone, one arc from each driver to each of its sinks.
     pub fn build(ctx: &Context) -> Result<Self, StaBuildError> {
