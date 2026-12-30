@@ -12,6 +12,7 @@ use super::validate::validate;
 use super::ChipDbError;
 use super::FormatVersion;
 use super::WireId;
+use crate::device_section::{self, DeviceSection};
 use crate::fasm_section::{FasmSection, SectionReader};
 use crate::sections::{SectionKind, Sections};
 
@@ -68,6 +69,7 @@ pub struct ChipDb {
     pub(super) global_network: OnceLock<rustc_hash::FxHashSet<WireId>>,
     pub(super) names: OnceLock<super::names::NameIndex>,
     fasm: Option<FasmSection>,
+    device: Option<DeviceSection>,
 }
 
 /// Constids that spell the same string collapsed to one representative, so a name comparison
@@ -116,7 +118,7 @@ impl ChipDb {
         Self::open(Backing::copy_of(bytes), KnownIds::OfUarch(&constids_of))
     }
 
-    /// The bytes of the file, FASM section included.
+    /// The bytes of the file, its sections included.
     pub fn bytes(&self) -> &[u8] {
         self.backing.bytes()
     }
@@ -124,6 +126,11 @@ impl ChipDb {
     /// The FASM names, for a database whose file has a FASM section.
     pub fn fasm(&self) -> Option<&FasmSection> {
         self.fasm.as_ref()
+    }
+
+    /// The facts of the device, for a database whose file has a device section.
+    pub fn device(&self) -> Option<&DeviceSection> {
+        self.device.as_ref()
     }
 
     pub(super) fn open(backing: Backing, known: KnownIds<'_>) -> Result<Self, ChipDbError> {
@@ -156,10 +163,15 @@ impl ChipDb {
             global_network: OnceLock::new(),
             names: OnceLock::new(),
             fasm: None,
+            device: None,
         };
         if let Some((section, known_ids)) = named {
             let reader = SectionReader::open(chipdb.backing.bytes(), section)?;
             chipdb.fasm = Some(reader.read(known_ids, &chipdb)?);
+        }
+        if let Some(section) = sections.get(SectionKind::Device) {
+            let device = device_section::read(chipdb.backing.bytes(), section, &chipdb)?;
+            chipdb.device = Some(device);
         }
         Ok(chipdb)
     }

@@ -13,6 +13,26 @@ pub use error::SectionError;
 pub(crate) use read::{decode, item, optional, SectionBody};
 pub(crate) use write::{code, optional_index, Prologue, Written};
 
+/// The records of a section, with fields that the module above can read.
+macro_rules! records {
+    ($($name:ident { $($field:ident: $type:ty),* $(,)? })*) => {$(
+        #[derive(
+            Clone,
+            Copy,
+            zerocopy::FromBytes,
+            zerocopy::IntoBytes,
+            zerocopy::KnownLayout,
+            zerocopy::Immutable,
+            zerocopy::Unaligned,
+        )]
+        #[repr(C, packed)]
+        pub(super) struct $name {
+            $(pub(super) $field: $type,)*
+        }
+    )*};
+}
+pub(crate) use records;
+
 const SECTION_ALIGN: usize = 8;
 
 /// `None` as an index of a record.

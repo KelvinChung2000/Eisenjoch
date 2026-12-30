@@ -1,8 +1,6 @@
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
 use super::model::{Constant, PinDirection, PipKind};
 use crate::chipdb::RelSlice;
-use crate::sections::Prologue;
+use crate::sections::{records, Prologue};
 
 pub(super) const PIP_KINDS: [Option<PipKind>; 6] = [
     None,
@@ -16,16 +14,6 @@ pub(super) const DIRECTIONS: [PinDirection; 2] = [PinDirection::Input, PinDirect
 pub(super) const CONSTANTS: [Option<Constant>; 3] =
     [None, Some(Constant::Gnd), Some(Constant::Vcc)];
 pub(super) const FLAGS: [bool; 2] = [false, true];
-
-macro_rules! records {
-    ($($name:ident { $($field:ident: $type:ty),* $(,)? })*) => {$(
-        #[derive(Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
-        #[repr(C, packed)]
-        pub(super) struct $name {
-            $(pub(super) $field: $type,)*
-        }
-    )*};
-}
 
 records! {
     Header {

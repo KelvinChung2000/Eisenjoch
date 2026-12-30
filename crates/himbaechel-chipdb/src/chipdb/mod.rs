@@ -34,6 +34,7 @@ pub use validate::{Fault, FieldPath, PathSegment};
 pub use version::FormatVersion;
 pub use xilinx::{SiteKey, XilinxSite, XILINX_UARCH};
 
+use crate::device_section::DeviceSectionError;
 use crate::fasm_section::FasmSectionError;
 use crate::sections::SectionError;
 
@@ -78,6 +79,8 @@ pub enum ChipDbError {
     Section(#[from] SectionError),
     #[error(transparent)]
     FasmSection(#[from] FasmSectionError),
+    #[error(transparent)]
+    DeviceSection(#[from] DeviceSectionError),
 }
 
 #[macro_export]
