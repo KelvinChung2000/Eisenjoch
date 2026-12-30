@@ -1,7 +1,7 @@
 //! A site legality rule read from the chipdb: cells bound in one tile must agree
 //! on every wire their BEL pins share, and every connected port needs a BEL pin.
 //! Himbächel xilinx models the slice control set this way. A LUT write-port pin takes part
-//! only for a DRAM or SRL, and the xN6LUT/xN5LUT pair follows upstream's LUT pair rule
+//! only for a DRAM or SRL and its data pins only with a net, and the xN6LUT/xN5LUT pair follows upstream's LUT pair rule
 //! instead of A-pin wire equality, since placement keeps LUT inputs logical.
 
 use std::sync::Arc;
@@ -127,7 +127,11 @@ impl SharedWireRules {
     }
 
     fn claims(&self, ctx: &Context, cell: CellId, pin: TilePin) -> bool {
-        pin.role != Some(LutPin::WritePort) || self.lut.uses_write_port(ctx, cell)
+        match pin.role {
+            Some(LutPin::WritePort) => self.lut.uses_write_port(ctx, cell),
+            Some(LutPin::WriteData) => self.pin_net(ctx, cell, pin).is_some(),
+            _ => true,
+        }
     }
 
     fn pin_net(&self, ctx: &Context, cell: CellId, pin: TilePin) -> Option<NetId> {

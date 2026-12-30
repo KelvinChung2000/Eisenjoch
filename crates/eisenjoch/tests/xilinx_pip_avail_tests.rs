@@ -5,11 +5,11 @@
 
 mod common;
 
-use eisenjoch::chipdb::{ChipDb, PipArc, PipDataPod, PipId, WireId};
+use eisenjoch::chipdb::{BelId, ChipDb, PipArc, PipDataPod, PipId, WireId};
 use eisenjoch::common::{DelayT, PlaceStrength};
-use eisenjoch::context::{Context, SiteRouter};
+use eisenjoch::context::{BelPin, Context, SiteRouter};
 use eisenjoch::metrics::BoundingBox;
-use eisenjoch::netlist::NetId;
+use eisenjoch::netlist::{NetId, Property};
 use eisenjoch::router::nroute::cost_to_go::CostToGo;
 use eisenjoch::router::nroute::{
     astar_route_nroute, floor_penalty, DelayWeight, NRouteCfg, NRouteState,
@@ -114,6 +114,47 @@ fn variant_pip_routes_only_in_its_site_variant(
     let wire = |name: &str| ctx.chipdb().wire_by_name(name).expect("wire exists");
     let [src, dst] = wires.map(wire);
     assert_eq!(search(&ctx, kernel, src, dst).is_some(), routable);
+}
+
+fn bel_pin(ctx: &Context, bel: BelId, pin: &str) -> Option<WireId> {
+    let wire = ctx.bel_pin_wire(BelPin::new(bel, ctx.id(pin)));
+    wire.map(|wire| wire.id())
+}
+
+/// The address pins of a memory LUT are the same for its reads and its writes, so only the pip
+/// that keeps the pin may drive one.
+#[rstest]
+#[case::unbound(None, 5)]
+#[case::logic(Some(&[][..]), 5)]
+#[case::memory(Some(&["X_LUT_AS_DRAM"][..]), 1)]
+#[case::shift_register(Some(&["X_LUT_AS_SRL"][..]), 1)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_memory_lut_keeps_its_address_pins(
+    #[case] attributes: Option<&[&str]>,
+    #[case] available: usize,
+) {
+    let mut ctx = common::xc7a50t();
+    let luts = ctx.bels_valid_for_cell_type(ctx.id("SLICE_LUTX"));
+    let mut memories = luts
+        .iter()
+        .filter(|&&bel| bel_pin(&ctx, bel, "WA1").is_some());
+    let bel = *memories.next().expect("the device has memory LUTs");
+    if let Some(attributes) = attributes {
+        let cell = common::add_cell(&mut ctx, "lut", "SLICE_LUTX");
+        for &attribute in attributes {
+            let attribute = ctx.id(attribute);
+            ctx.design
+                .cell_edit(cell)
+                .set_attr(attribute, Property::int(1));
+        }
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Fixed));
+    }
+    let address = bel_pin(&ctx, bel, "A1").expect("a LUT has an input A1");
+    let mut open = 0;
+    ctx.chipdb().pips_uphill_cb(address, |pip| {
+        open += usize::from(ctx.check_pip_avail(pip));
+    });
+    assert_eq!(open, available);
 }
 
 /// The example chipdb under the uarch name `xilinx`, with the PIP class `flags` on `pip`.
