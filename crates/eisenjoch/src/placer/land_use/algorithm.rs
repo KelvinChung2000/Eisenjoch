@@ -11,9 +11,9 @@ use crate::placer::PlacerError;
 
 use super::config::{CriticalityEstimate, LandUseCfg};
 use super::control_sets::{ControlSets, SliceGroups};
-use super::interaction::{self, Interaction};
+use super::interaction::{self, ConnectionTrips, Interaction};
 use super::sinkhorn::{sinkhorn, Duals, SinkhornOutcome, Support};
-use super::timing::Timing;
+use super::timing::{Timing, TimingWeights};
 use super::transform::l1_transform;
 use super::zones::{Demand, Resource, Resources, TileCapacity, ZoneLevel};
 
@@ -472,8 +472,9 @@ fn mean_change(support: &Support, from: &[f64], to: &[f64]) -> f64 {
 
 fn anneal(
     asg: &mut Assignment,
-    inter: &Interaction,
+    inter: &mut Interaction,
     cfg: &LandUseCfg,
+    mut timing: Option<&mut TimedInteraction>,
     groups: Option<&SliceGroups>,
     depth: usize,
 ) -> Result<(), PlacerError> {
@@ -606,6 +607,12 @@ fn anneal(
         if hard >= cfg.anneal.hard_fraction || gamma >= cfg.anneal.gamma_max {
             break;
         }
+        if let (Some(timing), Some(timing_update)) = (timing.as_deref_mut(), cfg.timing_update) {
+            if depth == 0 && steps % timing_update.every == 0 {
+                let positions = asg.mean_positions().into_iter().map(|[x, y]| (x, y));
+                *inter = timing.update_timing(positions.unzip(), groups, depth, steps)?;
+            }
+        }
         gamma *= cfg.anneal.gamma_growth;
         duals.scale(cfg.anneal.gamma_growth);
     }
@@ -652,6 +659,95 @@ fn argmax_targets(asg: &Assignment) -> (Vec<f64>, Vec<f64>) {
     (0..asg.support.rows())
         .map(|i| asg.level.centre(asg.support.zone[asg.peak(i)]))
         .unzip()
+}
+
+/// The interaction weighed by the timing of the placement so far.
+struct TimedInteraction<'a> {
+    ctx: &'a Context,
+    cell_row: &'a FxHashMap<CellId, u32>,
+    cfg: &'a LandUseCfg,
+    sizes: &'a [(usize, usize)],
+    timing: Timing,
+    connections: Option<ConnectionTrips>,
+}
+
+impl TimedInteraction<'_> {
+    /// Weighs the trips of the current rows at zone level `depth` by the last timing.
+    fn weigh(
+        &mut self,
+        groups: Option<&SliceGroups>,
+        depth: usize,
+    ) -> Result<Interaction, PlacerError> {
+        let weights = self.timing.weights(self.ctx, self.sizes, depth)?;
+        self.apply(&weights, groups)
+    }
+
+    fn apply(
+        &mut self,
+        weights: &TimingWeights,
+        groups: Option<&SliceGroups>,
+    ) -> Result<Interaction, PlacerError> {
+        let build = |net_scale| {
+            let (rows, clique_max_pins) = (self.cell_row.len(), self.cfg.clique_max_pins);
+            interaction::build(self.ctx, self.cell_row, rows, clique_max_pins, net_scale)
+        };
+        let inter = match weights {
+            TimingWeights::PerNet(scale) => build(Some(scale))?,
+            TimingWeights::PerConnection { share, urgency } => {
+                let connections = match &mut self.connections {
+                    Some(connections) => connections,
+                    unbuilt => unbuilt.insert(ConnectionTrips::new(
+                        self.ctx,
+                        self.cell_row,
+                        build(None)?,
+                        &self.timing.sinks,
+                        self.cfg.timing_update.is_some(),
+                    )?),
+                };
+                connections.weigh(*share, urgency)
+            }
+        };
+        Ok(match groups {
+            Some(groups) => groups.merge(&inter),
+            None => inter,
+        })
+    }
+
+    /// Times the design with the rows at `x` and `y`, then weighs the trips by it.
+    fn update_timing(
+        &mut self,
+        (mut x, mut y): (Vec<f64>, Vec<f64>),
+        groups: Option<&SliceGroups>,
+        depth: usize,
+        step: usize,
+    ) -> Result<Interaction, PlacerError> {
+        if let Some(groups) = groups {
+            (x, y) = (groups.by_original_row(&x), groups.by_original_row(&y));
+        }
+        let (ctx, cell_row) = (self.ctx, self.cell_row);
+        let started = Instant::now();
+        self.timing.refresh(
+            |a, b| row_of(ctx, cell_row, a) == row_of(ctx, cell_row, b),
+            |c| {
+                cell_xy(ctx, cell_row, (&x, &y), c).ok_or_else(|| {
+                    failed(format!(
+                        "land_use timing: cell {} is neither movable nor bound",
+                        ctx.name_of(ctx.design.cell(c).name)
+                    ))
+                })
+            },
+        )?;
+        let weights = self.timing.weights(ctx, self.sizes, depth)?;
+        let timed = started.elapsed().as_secs_f64();
+        let inter = self.apply(&weights, groups)?;
+        let total = started.elapsed().as_secs_f64();
+        eprintln!(
+            "[land_use] L{depth} step={step} timing update: WNS {:.3} ns, {total:.2}s ({timed:.2}s STA, {:.2}s matrix)",
+            self.timing.wns_ns(),
+            total - timed
+        );
+        Ok(inter)
+    }
 }
 
 /// HPWL (dx + dy) of the targets before legalisation.
@@ -712,20 +808,22 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
     let tiles = TileCapacity::build(ctx, &resources, cfg.lut_sites);
     let sizes = zone_sizes(cfg)?;
     let mut timing = cfg
-        .timing
-        .map(|term| Timing::ideal(ctx, term))
+        .timing_term()?
+        .map(|term| {
+            Ok::<_, PlacerError>(TimedInteraction {
+                ctx,
+                cell_row: &cell_row,
+                cfg,
+                sizes: &sizes,
+                timing: Timing::ideal(ctx, term, cfg.timing_update)?,
+                connections: None,
+            })
+        })
         .transpose()?;
-    let weights = timing
-        .as_ref()
-        .map(|t| t.weights(ctx, &sizes, 0))
-        .transpose()?;
-    let mut inter = interaction::build(
-        ctx,
-        &cell_row,
-        rows.len(),
-        cfg.clique_max_pins,
-        weights.as_ref(),
-    )?;
+    let mut inter = match &mut timing {
+        Some(timing) => timing.weigh(None, 0)?,
+        None => interaction::build(ctx, &cell_row, rows.len(), cfg.clique_max_pins, None)?,
+    };
     eprintln!(
         "[land_use] {} rows, resources {:?}, nnz(A)={}, {:?}, setup {:.2}s",
         rows.len(),
@@ -749,57 +847,32 @@ pub fn place_land_use(ctx: &mut Context, cfg: &LandUseCfg) -> Result<(), PlacerE
             cfg.seed,
             cfg.init_noise,
         )?;
-        anneal(&mut asg, &inter, cfg, None, 0)?;
+        anneal(&mut asg, &mut inter, cfg, timing.as_mut(), None, 0)?;
         let mut groups = None;
         if let Some(sets) = sets.filter(|s| s.short_of_slices(&asg, cfg.sinkhorn.tolerance)) {
-            if timing
-                .as_ref()
-                .is_some_and(|t| t.term.estimate == CriticalityEstimate::ZonePlaced)
-            {
-                return Err(failed(
-                    "land_use cannot re-time grouped flip-flops. Use the ideal timing criticality, or unset `slice_grouping`.",
-                ));
-            }
             let (grouped, grouped_inter, slices) = sets.contract(asg, &inter)?;
             (asg, inter) = (grouped, grouped_inter);
             groups = Some(slices);
-            anneal(&mut asg, &inter, cfg, groups.as_ref(), 0)?;
+            let slices = groups.as_ref();
+            anneal(&mut asg, &mut inter, cfg, timing.as_mut(), slices, 0)?;
         }
         for (depth, &(zw, zh)) in sizes.iter().enumerate().skip(1) {
-            if let Some(t) = timing.as_mut().filter(|t| t.changes_with_level()) {
+            let slices = groups.as_ref();
+            if let Some(t) = timing.as_mut().filter(|t| t.timing.changes_with_level()) {
                 let tt = Instant::now();
-                if t.term.estimate == CriticalityEstimate::ZonePlaced {
-                    let (x, y) = argmax_targets(&asg);
-                    t.refresh(
-                        |a, b| row_of(ctx, &cell_row, a) == row_of(ctx, &cell_row, b),
-                        |c| {
-                            cell_xy(ctx, &cell_row, (&x, &y), c).ok_or_else(|| {
-                                failed(format!(
-                                    "land_use timing: cell {} is neither movable nor bound",
-                                    ctx.name_of(ctx.design.cell(c).name)
-                                ))
-                            })
-                        },
-                    )?;
-                }
-                let weights = t.weights(ctx, &sizes, depth)?;
-                inter = interaction::build(
-                    ctx,
-                    &cell_row,
-                    rows.len(),
-                    cfg.clique_max_pins,
-                    Some(&weights),
-                )?;
-                if let Some(groups) = &groups {
-                    inter = groups.merge(&inter)?;
-                }
+                inter = match t.timing.term.estimate {
+                    CriticalityEstimate::Ideal => t.weigh(slices, depth)?,
+                    CriticalityEstimate::ZonePlaced => {
+                        t.update_timing(argmax_targets(&asg), slices, depth, 0)?
+                    }
+                };
                 eprintln!(
                     "[land_use] L{depth} timing refresh {:.2}s",
                     tt.elapsed().as_secs_f64()
                 );
             }
             asg = refine(&asg, ZoneLevel::build(&tiles, zw, zh), cfg.support_radius)?;
-            anneal(&mut asg, &inter, cfg, groups.as_ref(), depth)?;
+            anneal(&mut asg, &mut inter, cfg, timing.as_mut(), slices, depth)?;
         }
         Ok((asg, groups))
     })?;

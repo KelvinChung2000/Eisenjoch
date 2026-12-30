@@ -12,7 +12,7 @@ mod zones;
 pub use algorithm::place_land_use;
 pub use config::{
     AnnealCfg, CriticalityEstimate, LandUseCfg, LutSites, SinkhornCfg, SliceGrouping, TimingTerm,
-    TimingWeighting,
+    TimingUpdate, TimingWeighting,
 };
 
 use crate::context::Context;

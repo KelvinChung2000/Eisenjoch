@@ -1,3 +1,5 @@
+use crate::placer::PlacerError;
+
 /// Which LUT BELs count as land capacity. `SixOnly` matches the pin_access
 /// legaliser, which leaves A5-D5 empty on the xc7 benchmarks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +73,36 @@ impl TimingTerm {
     }
 }
 
+/// Updates the timing of the first zone level from the expected cell positions after every `every` beta steps.
+/// The estimate is then [`CriticalityEstimate::ZonePlaced`], the criticality exponent starts at
+/// `first_exponent`, and each update moves the connection weights half way to the new ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimingUpdate {
+    pub every: usize,
+    pub first_exponent: f64,
+}
+
+impl TimingUpdate {
+    /// Where VPR starts its criticality exponent.
+    pub const VPR_FIRST_EXPONENT: f64 = 1.0;
+
+    /// Panics unless `every` is positive and `first_exponent` is finite and positive.
+    pub fn new(every: usize, first_exponent: f64) -> Self {
+        assert!(
+            every > 0,
+            "the timing update needs at least one beta step between two runs, got 0"
+        );
+        assert!(
+            first_exponent.is_finite() && first_exponent > 0.0,
+            "the first criticality exponent must be finite and positive, got {first_exponent}"
+        );
+        Self {
+            every,
+            first_exponent,
+        }
+    }
+}
+
 /// Groups lone flip-flops of one control set into slices when the first zone level is short of slices.
 /// Slices then carry a price of at most `price_cap` times the level's median gradient spread.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,6 +167,7 @@ pub struct LandUseCfg {
     pub sinkhorn: SinkhornCfg,
     pub slice_grouping: Option<SliceGrouping>,
     pub timing: Option<TimingTerm>,
+    pub timing_update: Option<TimingUpdate>,
 }
 
 impl Default for LandUseCfg {
@@ -169,15 +202,37 @@ impl Default for LandUseCfg {
             },
             slice_grouping: None,
             timing: None,
+            timing_update: None,
         }
     }
 }
 
 impl LandUseCfg {
+    /// The timing term with the estimate that `timing_update` asks for; fails when the two do not fit.
+    pub(super) fn timing_term(&self) -> Result<Option<TimingTerm>, PlacerError> {
+        let unfit = |why: &str| Err(PlacerError::PlacementFailed(format!("land_use {why}")));
+        match (self.timing_update, self.timing) {
+            (None, term) => Ok(term),
+            (Some(_), None) => {
+                unfit("the timing update has no timing term. Set a timing weight, or unset `timing_update`.")
+            }
+            (Some(_), Some(term)) => match term.weighting {
+                TimingWeighting::PerNet { .. } => unfit(
+                    "the timing update cannot weigh timing per net. Set `TimingWeighting::per_connection` or EISENJOCH_LU_CONN, or unset `timing_update`.",
+                ),
+                TimingWeighting::PerConnection { .. } => Ok(Some(TimingTerm {
+                    estimate: CriticalityEstimate::ZonePlaced,
+                    ..term
+                })),
+            },
+        }
+    }
+
     /// Each `EISENJOCH_LU_*` variable overrides the field it is assigned to. `EISENJOCH_LU_ZONE` sets
     /// both sides of the first zone level, and `EISENJOCH_LU_LINE` counts zone levels from 1, with 0
     /// for no line search. `EISENJOCH_LU_CONN` above 0 weighs timing per connection with that share.
-    /// `EISENJOCH_LU_CRIT_EXP` and `EISENJOCH_LU_CONN` panic without a timing term they can apply to.
+    /// `EISENJOCH_LU_TIMING_UPDATE` is the number of beta steps between timing updates, with 0 for none.
+    /// A variable whose term is off panics.
     pub fn apply_env_overrides(&mut self) {
         if let Some(v) = crate::env::var("EISENJOCH_LU_INNER") {
             self.anneal.inner_max = v;
@@ -223,5 +278,58 @@ impl LandUseCfg {
                 ),
             }
         }
+        if let Some(every) = crate::env::var::<usize>("EISENJOCH_LU_TIMING_UPDATE") {
+            self.timing_update =
+                (every > 0).then(|| TimingUpdate::new(every, TimingUpdate::VPR_FIRST_EXPONENT));
+        }
+        if let Some(first_exponent) = crate::env::var("EISENJOCH_LU_TIMING_UPDATE_EXP") {
+            let timing_update = self.timing_update.as_mut().expect(
+                "EISENJOCH_LU_TIMING_UPDATE_EXP needs the timing update. Set EISENJOCH_LU_TIMING_UPDATE above 0, or unset it.",
+            );
+            *timing_update = TimingUpdate::new(timing_update.every, first_exponent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::without_timing_update(None, CriticalityEstimate::Ideal)]
+    #[case::with_timing_update(Some(TimingUpdate::new(5, 8.0)), CriticalityEstimate::ZonePlaced)]
+    fn a_timing_update_places_the_estimate(
+        #[case] timing_update: Option<TimingUpdate>,
+        #[case] estimate: CriticalityEstimate,
+    ) {
+        let cfg = LandUseCfg {
+            timing: Some(TimingTerm {
+                estimate: CriticalityEstimate::Ideal,
+                weighting: TimingWeighting::per_connection(1.0),
+            }),
+            timing_update,
+            ..LandUseCfg::default()
+        };
+        assert_eq!(cfg.timing_term().unwrap().unwrap().estimate, estimate);
+    }
+
+    #[rstest]
+    #[case::no_timing_term(None, "Set a timing weight")]
+    #[case::per_net(
+        Some(TimingTerm::new(CriticalityEstimate::ZonePlaced, 10.0)),
+        "EISENJOCH_LU_CONN"
+    )]
+    fn a_timing_update_rejects_a_term_it_cannot_weigh(
+        #[case] timing: Option<TimingTerm>,
+        #[case] way_out: &str,
+    ) {
+        let cfg = LandUseCfg {
+            timing,
+            timing_update: Some(TimingUpdate::new(5, 1.0)),
+            ..LandUseCfg::default()
+        };
+        let error = cfg.timing_term().unwrap_err();
+        assert!(error.to_string().contains(way_out), "{error}");
     }
 }

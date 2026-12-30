@@ -7,7 +7,7 @@ use crate::placer::PlacerError;
 
 use super::algorithm::{cluster_children, failed, Assignment, XC7_FF_BUCKET};
 use super::config::SliceGrouping;
-use super::interaction::Interaction;
+use super::interaction::{Interaction, RowMerge};
 use super::sinkhorn::{SlicePrice, Support};
 use super::zones::{Demand, Resource, Resources, ZoneLevel, X_INPUTS_PER_FF};
 
@@ -229,8 +229,11 @@ impl ControlSets {
             of_row: lead().map(|i| self.of_row[i]).collect(),
             ..self
         };
-        let slices = SliceGroups { sets, merged_row };
-        let merged = slices.merge(inter)?;
+        let slices = SliceGroups {
+            sets,
+            rows: RowMerge::new(merged_row, members.len(), inter.a.as_ref()),
+        };
+        let merged = slices.merge(inter);
         eprintln!(
             "[land_use] grouped {} flip-flops into {groups} slices, {} rows left, nnz(A)={}",
             asg.support.rows() - (members.len() - groups),
@@ -266,12 +269,17 @@ fn mean_on_all_hosts(asg: &Assignment, rows: &[usize]) -> (Vec<u32>, Vec<f64>) {
 /// Contracted rows: a lone row is a group that fills one slice, and the others are single clusters.
 pub(super) struct SliceGroups {
     sets: ControlSets,
-    merged_row: Vec<u32>,
+    rows: RowMerge,
 }
 
 impl SliceGroups {
-    pub fn merge(&self, inter: &Interaction) -> Result<Interaction, PlacerError> {
-        inter.merged(&self.merged_row, self.sets.of_row.len())
+    pub fn merge(&self, inter: &Interaction) -> Interaction {
+        self.rows.merge(inter)
+    }
+
+    /// The value of each original row, given one per merged row.
+    pub fn by_original_row<T: Copy>(&self, merged: &[T]) -> Vec<T> {
+        self.rows.row.iter().map(|&r| merged[r as usize]).collect()
     }
 
     pub fn free_slices(&self, level: &ZoneLevel) -> SlicePrice {
@@ -364,7 +372,7 @@ impl SliceGroups {
         eprintln!(
             "[land_use] rounding: {off_peak} of {rows} rows left their peak zone, {off_support} left their support, farthest {farthest:.1}"
         );
-        Ok(self.merged_row.iter().map(|&r| zone[r as usize]).collect())
+        Ok(self.by_original_row(&zone))
     }
 }
 
@@ -445,6 +453,7 @@ impl<'a> Vacancy<'a> {
 mod tests {
     use super::super::zones::TileCapacity;
     use super::*;
+    use faer::sparse::SparseColMat;
     use rstest::rstest;
 
     const FF: usize = 0;
@@ -468,6 +477,27 @@ mod tests {
             count,
             grouping: SliceGrouping::new(100.0),
         }
+    }
+
+    fn unlinked(merged_row: Vec<u32>, rows: usize) -> RowMerge {
+        let originals = merged_row.len();
+        let a = SparseColMat::try_new_from_triplets(originals, originals, &[]).unwrap();
+        RowMerge::new(merged_row, rows, a.as_ref())
+    }
+
+    #[rstest]
+    #[case::two_share_a_row(vec![1, 0, 1], &[10.0, 20.0], &[20.0, 10.0, 20.0])]
+    #[case::rows_reordered(vec![2, 0, 1], &[1.0, 2.0, 3.0], &[3.0, 1.0, 2.0])]
+    fn an_original_row_sits_at_its_merged_row(
+        #[case] merged_row: Vec<u32>,
+        #[case] merged_x: &[f64],
+        #[case] x: &[f64],
+    ) {
+        let slices = SliceGroups {
+            sets: control_sets(vec![None; merged_x.len()], 0),
+            rows: unlinked(merged_row, merged_x.len()),
+        };
+        assert_eq!(slices.by_original_row(merged_x), x);
     }
 
     #[test]
@@ -500,7 +530,7 @@ mod tests {
         };
         let slices = SliceGroups {
             sets: control_sets(set.map(Some).to_vec(), 2),
-            merged_row: vec![0, 1],
+            rows: unlinked(vec![0, 1], 2),
         };
         assert_eq!(slices.round(&asg, (1.0, 1.0)).unwrap(), zones);
     }
