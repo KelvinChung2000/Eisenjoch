@@ -5,7 +5,14 @@ import pytest
 from himbaechel_dbgen.chip import Chip, TimingValue
 from xilinx_gen import PipClass, PipExtraData
 
-from chip_database.gen_xilinx import MuxInput, SiteDelay, SliceDelays, set_site_delays
+from chip_database.gen_xilinx import (
+    MuxInput,
+    SdfWire,
+    SiteDelay,
+    SliceDelays,
+    mux_wires,
+    set_site_delays,
+)
 
 if TYPE_CHECKING:
     from xilinx_device import Tile
@@ -105,3 +112,18 @@ def test_a_site_pip_takes_the_delay_of_its_pin_or_output_mux(
 
     (grade,) = ch.timing.speed_grades
     assert grade.pip_classes[pip.timing_idx].int_delay.slow_max == expected
+
+
+@pytest.mark.parametrize(
+    ("mux", "mux_input", "expected"),
+    [
+        ("AOUTMUX", "O6", SdfWire("a6lut", "amux")),
+        ("BFFMUX", "BX", SdfWire("bx", "bff")),
+        ("C5FFMUX", "IN_A", SdfWire("c5lut", "c5ff")),
+        ("CEUSEDMUX", "IN", SdfWire("ce", "d5ff")),
+    ],
+)
+def test_a_slice_mux_input_takes_the_delay_of_its_sdf_wires(
+    mux: str, mux_input: str, expected: SdfWire
+) -> None:
+    assert expected in mux_wires(memory=False)[MuxInput(mux, mux_input)]

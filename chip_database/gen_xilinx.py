@@ -1,6 +1,6 @@
-"""Generate an xc7 chipdb with upstream's `xilinx_gen` and real delays inside the sites.
+"""Generate an xc7 chipdb with upstream's `xilinx_gen` and the prjxray timing of its cells.
 
-The delays are those of the site pins, the LUTs and the slice output muxes. Give the options of
+The site pins, the LUTs and the slice muxes have prjxray delays too. Give the options of
 `xilinx_gen`: `--xray <prjxray-db/artix7> --device xc7a100t --bba <output.bba>`.
 """
 
@@ -14,8 +14,10 @@ import xilinx_gen
 from himbaechel_dbgen.chip import Chip, PipData, TileType, TimingValue
 from xilinx_gen import PipClass
 
+from chip_database.xilinx_cell_timing import add_cell_timing
+
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from xilinx_device import SitePin, Tile
     from xilinx_gen import PipExtraData
@@ -44,6 +46,16 @@ class SiteDelay:
     def of_pin(cls, pin: SitePin) -> SiteDelay:
         low, high = _ps(pin.min_delay()), _ps(pin.max_delay())
         return cls(fast_min=low, fast_max=high, slow_min=low, slow_max=high)
+
+    @classmethod
+    def envelope(cls, delays: Iterable[SiteDelay]) -> SiteDelay:
+        delays = list(delays)
+        return cls(
+            fast_min=min(delay.fast_min for delay in delays),
+            fast_max=max(delay.fast_max for delay in delays),
+            slow_min=min(delay.slow_min for delay in delays),
+            slow_max=max(delay.slow_max for delay in delays),
+        )
 
     @classmethod
     def of_corners(cls, *, fast: parse_sdf.Delay, slow: parse_sdf.Delay) -> SiteDelay:
@@ -75,20 +87,27 @@ def _ps(ns: float) -> int:
 
 @dataclass(frozen=True)
 class MuxInput:
-    """An input of a slice output mux, such as `O6` of `AOUTMUX`."""
+    """An input of a slice mux, such as `O6` of `AOUTMUX`."""
 
     mux: str
     pin: str
 
 
-def mux_sources(letter: str) -> dict[str, str]:
-    """The SDF net that drives each input of the output mux of `letter`."""
+@dataclass(frozen=True)
+class SdfWire:
+    """An INTERCONNECT between two nets of the SDF."""
+
+    source: str
+    sink: str
+
+
+def lut_sources(letter: str) -> dict[str, str]:
+    """The SDF net at each input that the output mux and the flip-flop mux of `letter` share."""
     index = SLICE_LETTERS.index(letter)
     low = letter.lower()
     return {
         "O5": f"{low}5lut",
         "O6": f"{low}6lut",
-        f"{letter}5Q": f"{low}5ff",
         "CY": f"carry4_co{index}",
         "CARRY4_MUX": f"carry4_co{index}",
         "XOR": f"carry4_o{index}",
@@ -99,6 +118,30 @@ def mux_sources(letter: str) -> dict[str, str]:
     }
 
 
+def mux_wires(*, memory: bool) -> dict[MuxInput, tuple[SdfWire, ...]]:
+    """The SDF wires that each input of a slice mux stands for, in a slice with memory or not."""
+    wires = {}
+    for letter in SLICE_LETTERS:
+        low = letter.lower()
+        shared = lut_sources(letter)
+        if letter == "D" and memory:
+            shared["MC31"] = "a6lut"
+        for mux, sink, own in (
+            (f"{letter}OUTMUX", f"{low}mux", {f"{letter}5Q": f"{low}5ff"}),
+            (f"{letter}FFMUX", f"{low}ff", {f"{letter}X": f"{low}x"}),
+        ):
+            for pin, source in (shared | own).items():
+                wires[MuxInput(mux, pin)] = (SdfWire(source, sink),)
+        for pin, source in (("IN_A", f"{low}5lut"), ("IN_B", f"{low}x")):
+            wires[MuxInput(f"{letter}5FFMUX", pin)] = (SdfWire(source, f"{low}5ff"),)
+    flip_flops = [
+        f"{letter.lower()}{kind}" for letter in SLICE_LETTERS for kind in ("ff", "5ff")
+    ]
+    for mux, source in (("CEUSEDMUX", "ce"), ("SRUSEDMUX", "sr")):
+        wires[MuxInput(mux, "IN")] = tuple(SdfWire(source, sink) for sink in flip_flops)
+    return wires
+
+
 @dataclass(frozen=True)
 class SliceDelays:
     lut: SiteDelay
@@ -107,21 +150,20 @@ class SliceDelays:
     @classmethod
     def load(cls, sdf: Path) -> SliceDelays:
         cells = parse_sdf.parse_sdf_file(str(sdf)).cells
-        routing = {
-            inst.partition("/")[2]: cell.interconnect
-            for (cell_type, inst), cell in cells.items()
+        delays = {
+            SdfWire(source, sink): SiteDelay.of_corners(
+                fast=arc.rising, slow=arc.falling
+            )
+            for (cell_type, _), cell in cells.items()
             if cell_type == "ROUTING_BEL"
+            for (source, sink), arc in cell.interconnect.items()
         }
-        muxes = {}
-        for letter in SLICE_LETTERS:
-            sources = mux_sources(letter)
-            if letter == "D" and ("a6lut", "dmux") in routing["DMUX"]:
-                sources["MC31"] = "a6lut"
-            for pin, source in sources.items():
-                arc = routing[f"{letter}MUX"][source, f"{letter.lower()}mux"]
-                muxes[MuxInput(f"{letter}OUTMUX", pin)] = SiteDelay.of_corners(
-                    fast=arc.rising, slow=arc.falling
-                )
+        muxes = {
+            mux: SiteDelay.envelope(delays[wire] for wire in wires)
+            for mux, wires in mux_wires(
+                memory=SdfWire("a6lut", "dmux") in delays
+            ).items()
+        }
         iopaths = {
             SiteDelay.of_corners(fast=entry.rising, slow=entry.falling)
             for cell in cells.values()
@@ -150,7 +192,7 @@ def pip_class(ch: Chip, delay: SiteDelay) -> int:
 def set_site_delays(
     *, ch: Chip, tt: TileType, tile: Tile, slices: Mapping[str, SliceDelays]
 ) -> None:
-    """Give the pips into a site, through a LUT or through a slice output mux their delay."""
+    """Give the pips into a site, through a LUT or through a slice mux their delay."""
     slice_of = {
         site.index: slices[site.site_type()]
         for site in tile.sites()
@@ -203,7 +245,13 @@ def main() -> None:
         import_tiletype(ch, tile)
         set_site_delays(ch=ch, tt=ch.tile_types[-1], tile=tile, slices=slices)
 
+    class TimedChip(Chip):
+        def write_bba(self, filename: str) -> None:
+            add_cell_timing(self, xray / "timings")
+            super().write_bba(filename)
+
     xilinx_gen.import_tiletype = import_timed_tiletype  # ty: ignore[invalid-assignment]
+    xilinx_gen.Chip = TimedChip  # ty: ignore[invalid-assignment]
     xilinx_gen.main()
 
 
