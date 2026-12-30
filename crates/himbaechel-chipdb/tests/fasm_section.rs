@@ -4,6 +4,7 @@ use himbaechel_chipdb::chipdb::fabric::{
 use himbaechel_chipdb::chipdb::*;
 use himbaechel_chipdb::fasm_section::*;
 use himbaechel_chipdb::netlist::PortType;
+use himbaechel_chipdb::{SectionError, SectionKind};
 use rstest::rstest;
 use zerocopy::FromBytes;
 
@@ -433,16 +434,6 @@ fn chip_data_that_fasm_cannot_name_is_rejected(
         width: 1,
     }
 )]
-#[case::reserved_feature_index(
-    |s: &mut FasmSection| s.tile_types[0].pips[2] = Some(pip(PipKind::Always, Some(u32::MAX))),
-    FasmSectionError::ReservedIndex
-)]
-#[case::reserved_word_index(
-    |s: &mut FasmSection| {
-        s.tile_types[2].sites[0].settings[0].value = SettingKind::Word(u32::MAX);
-    },
-    FasmSectionError::ReservedIndex
-)]
 fn a_section_that_breaks_a_rule_is_not_written(
     #[case] change: fn(&mut FasmSection),
     #[case] expected: FasmSectionError,
@@ -453,6 +444,22 @@ fn a_section_that_breaks_a_rule_is_not_written(
         Err(ChipDbError::FasmSection(error)) => assert_eq!(error, expected),
         other => panic!("unexpected result: {other:?}"),
     }
+}
+
+#[rstest]
+#[case::of_a_feature(|s: &mut FasmSection| {
+    s.tile_types[0].pips[2] = Some(pip(PipKind::Always, Some(u32::MAX)));
+})]
+#[case::of_a_word(|s: &mut FasmSection| {
+    s.tile_types[2].sites[0].settings[0].value = SettingKind::Word(u32::MAX);
+})]
+fn the_index_that_marks_an_absent_one_is_not_written(#[case] change: fn(&mut FasmSection)) {
+    let mut section = section();
+    change(&mut section);
+    assert!(matches!(
+        with_fasm_section(&chip_data(), &section),
+        Err(ChipDbError::Section(SectionError::ReservedIndex))
+    ));
 }
 
 #[rstest]
@@ -696,28 +703,28 @@ fn a_list_that_leaves_the_file_is_rejected() {
 #[case::another_version(
     |f: &[u8]| section_start(f),
     3,
-    FasmSectionError::Version { found: 1, supported: 2 }
+    SectionError::Version { section: SectionKind::Fasm, found: 1, supported: 2 }
 )]
 #[case::length_beyond_the_file(
     |f: &[u8]| f.len() - 9,
     0xff,
-    FasmSectionError::Trailer
+    SectionError::Trailer { section: SectionKind::Fasm }
 )]
 #[case::misaligned_start(
     |f: &[u8]| f.len() - 16,
     1,
-    FasmSectionError::Trailer
+    SectionError::Trailer { section: SectionKind::Fasm }
 )]
 fn an_unreadable_section_is_rejected(
     #[case] position: fn(&[u8]) -> usize,
     #[case] flipped: u8,
-    #[case] expected: FasmSectionError,
+    #[case] expected: SectionError,
 ) {
     let mut file = file();
     let position = position(&file);
     file[position] ^= flipped;
     match ChipDb::from_bytes(&file) {
-        Err(ChipDbError::FasmSection(error)) => assert_eq!(error, expected),
+        Err(ChipDbError::Section(error)) => assert_eq!(error, expected),
         other => panic!("unexpected result: {other:?}"),
     }
 }
@@ -726,7 +733,9 @@ fn an_unreadable_section_is_rejected(
 fn a_trailer_without_a_length_is_rejected() {
     assert!(matches!(
         ChipDb::from_bytes(b"FASMSECT"),
-        Err(ChipDbError::FasmSection(FasmSectionError::Trailer))
+        Err(ChipDbError::Section(SectionError::Trailer {
+            section: SectionKind::Fasm
+        }))
     ));
 }
 

@@ -35,6 +35,7 @@ pub use version::FormatVersion;
 pub use xilinx::{SiteKey, XilinxSite, XILINX_UARCH};
 
 use crate::fasm_section::FasmSectionError;
+use crate::sections::SectionError;
 
 pub const CHIPDB_MAGIC: i32 = 0x00ca7ca7u32 as i32;
 
@@ -73,6 +74,8 @@ pub enum ChipDbError {
          Load the chip database without known constids, or regenerate its FASM section."
     )]
     KnownConstidConflict { id: usize },
+    #[error(transparent)]
+    Section(#[from] SectionError),
     #[error(transparent)]
     FasmSection(#[from] FasmSectionError),
 }

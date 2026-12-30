@@ -75,7 +75,7 @@ pub enum Fault {
     NamedInternalPip,
     /// A setting is a word and also has options.
     WordWithOptions,
-    /// The lists of the FASM section up to this one are together longer than the section, so
+    /// The lists of the section up to this one are together longer than the section, so
     /// some of them share bytes.
     SharedList,
 }

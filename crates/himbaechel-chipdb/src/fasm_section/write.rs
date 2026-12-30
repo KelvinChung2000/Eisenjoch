@@ -1,25 +1,22 @@
-use std::mem::{offset_of, take};
+use std::mem::offset_of;
 
 use super::model::{
     FasmSection, Feature, Lut, LutOutput, Pip, Setting, SettingKind, Site, Tile, TileType,
 };
 use super::records::{
     BitRecord, FeatureRecord, Header, LutOutputRecord, LutRecord, OptionRecord, PinRecord,
-    PipRecord, SettingRecord, SiteRecord, TileRecord, TileTypeRecord, ABSENT, CONSTANTS,
-    DIRECTIONS, FLAGS, PIP_KINDS,
+    PipRecord, SettingRecord, SiteRecord, TileRecord, TileTypeRecord, CONSTANTS, DIRECTIONS, FLAGS,
+    PIP_KINDS,
 };
-use super::{FasmSectionError, SECTION_ALIGN, SECTION_VERSION, TRAILER_MAGIC};
+use super::SECTION_VERSION;
 use crate::chipdb::relwriter::RelWriter;
 use crate::chipdb::RelSlice;
+use crate::sections::{code, optional_index, Prologue, SectionError, Written, ABSENT};
 
-type Written = Result<(), FasmSectionError>;
-
-pub(super) fn encode(chip_data: &[u8], section: &FasmSection) -> Result<Vec<u8>, FasmSectionError> {
-    let mut out = RelWriter::new(chip_data.to_vec());
-    out.align(SECTION_ALIGN);
+pub(super) fn encode(section: &FasmSection) -> Result<Vec<u8>, SectionError> {
+    let mut out = RelWriter::new(Vec::new());
     let header = out.push(&[Header {
-        version: SECTION_VERSION,
-        strings: RelSlice::EMPTY,
+        prologue: Prologue::new(SECTION_VERSION),
         known_ids: RelSlice::EMPTY,
         parts: RelSlice::EMPTY,
         tiles: RelSlice::EMPTY,
@@ -29,39 +26,10 @@ pub(super) fn encode(chip_data: &[u8], section: &FasmSection) -> Result<Vec<u8>,
     out.texts(header + offset_of!(Header, parts), &section.parts)?;
     out.tiles(header + offset_of!(Header, tiles), &section.tiles)?;
     out.tile_types(header + offset_of!(Header, tile_types), &section.tile_types)?;
-    out.string_table(header + offset_of!(Header, strings))?;
-
-    let mut bytes = out.into_bytes();
-    let length = (bytes.len() - header) as u64;
-    bytes.extend_from_slice(&length.to_le_bytes());
-    bytes.extend_from_slice(TRAILER_MAGIC);
-    Ok(bytes)
+    out.finish(header)
 }
 
 impl<'a> RelWriter<'a> {
-    fn text(&mut self, text: &'a str) -> u32 {
-        self.strings.insert_full(text).0 as u32
-    }
-
-    fn texts(&mut self, field: usize, texts: &'a [String]) -> Written {
-        let ids: Vec<u32> = texts.iter().map(|text| self.text(text)).collect();
-        self.link(field, &ids)?;
-        Ok(())
-    }
-
-    fn string_table(&mut self, field: usize) -> Written {
-        let strings = take(&mut self.strings);
-        self.link_records(
-            field,
-            strings.iter(),
-            |_, _| Ok(RelSlice::<u8>::EMPTY),
-            |out, at, text| {
-                out.link(at, text.as_bytes())?;
-                Ok(())
-            },
-        )
-    }
-
     fn tiles(&mut self, field: usize, tiles: &'a [Tile]) -> Written {
         self.link_records(
             field,
@@ -106,8 +74,8 @@ impl<'a> RelWriter<'a> {
                 Ok(PipRecord {
                     kind: code(&PIP_KINDS, pip.map(|pip| pip.kind)),
                     elsewhere: code(&FLAGS, pip.is_some_and(|pip| pip.elsewhere)),
-                    through: optional(pip.and_then(|pip| pip.through))?,
-                    feature: optional(pip.and_then(|pip| pip.feature))?,
+                    through: optional_index(pip.and_then(|pip| pip.through))?,
+                    feature: optional_index(pip.and_then(|pip| pip.feature))?,
                     needs: RelSlice::EMPTY,
                 })
             },
@@ -185,7 +153,7 @@ impl<'a> RelWriter<'a> {
             |out, setting| {
                 Ok(SettingRecord {
                     name: out.text(&setting.name),
-                    word: optional(match setting.value {
+                    word: optional_index(match setting.value {
                         SettingKind::Options(_) => None,
                         SettingKind::Word(feature) => Some(feature),
                     })?,
@@ -243,19 +211,4 @@ impl<'a> RelWriter<'a> {
             },
         )
     }
-}
-
-fn optional(index: Option<u32>) -> Result<u32, FasmSectionError> {
-    match index {
-        Some(ABSENT) => Err(FasmSectionError::ReservedIndex),
-        Some(index) => Ok(index),
-        None => Ok(ABSENT),
-    }
-}
-
-fn code<T: PartialEq + Copy>(values: &[T], value: T) -> u16 {
-    values
-        .iter()
-        .position(|candidate| *candidate == value)
-        .expect("the code table holds every value") as u16
 }

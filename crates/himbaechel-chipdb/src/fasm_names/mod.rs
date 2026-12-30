@@ -17,13 +17,15 @@ pub use settings::site_settings;
 pub use crate::fasm_section::{Bit, Constant, Feature, LutOutput, PinDirection, PipKind};
 
 use crate::chipdb::{ChipDb, ChipDbError};
-use crate::fasm_section::{self, with_fasm_section};
+use crate::fasm_section::with_fasm_section;
+use crate::sections::Sections;
 
 /// The bytes of `chipdb` with `names`, which replace FASM names that are already there.
 /// Every wire, PIP and tile must be in the chip data, and every PIP and tile must have an entry.
 pub fn with_fasm_names(chipdb: &[u8], names: &FasmNames) -> Result<Vec<u8>, FasmNamesError> {
-    let chip_data = fasm_section::chip_data(chipdb).map_err(ChipDbError::from)?;
-    let chipdb = ChipDb::from_bytes_with_known_constids(chip_data, &names.known_ids)?;
-    let section = resolve::resolve(names, &chipdb)?;
-    Ok(with_fasm_section(chip_data, &section)?)
+    let sections = Sections::locate(chipdb).map_err(ChipDbError::from)?;
+    let chip_data = &chipdb[..sections.chip_data];
+    let chip = ChipDb::from_bytes_with_known_constids(chip_data, &names.known_ids)?;
+    let section = resolve::resolve(names, &chip)?;
+    Ok(with_fasm_section(chipdb, &section)?)
 }

@@ -12,7 +12,8 @@ use super::validate::validate;
 use super::ChipDbError;
 use super::FormatVersion;
 use super::WireId;
-use crate::fasm_section::{self, FasmSection, SectionReader};
+use crate::fasm_section::{FasmSection, SectionReader};
+use crate::sections::{SectionKind, Sections};
 
 /// One constid table entry. The file stores only ids past `known_id_count`; the generator's
 /// `constids.inc` supplies the rest, so entries are borrowed or owned.
@@ -127,19 +128,16 @@ impl ChipDb {
 
     pub(super) fn open(backing: Backing, known: KnownIds<'_>) -> Result<Self, ChipDbError> {
         let bytes = backing.bytes();
-        let section = fasm_section::locate(bytes)?;
-        let chip_data = match &section {
-            Some(section) => &bytes[..section.start],
-            None => bytes,
-        };
+        let sections = Sections::locate(bytes)?;
+        let chip_data = &bytes[..sections.chip_data];
         let (chip_info, version) = validate(chip_data)?;
         let chip_info = chip_data
             .as_ptr()
             .wrapping_add(chip_info)
             .cast::<ChipInfoPod>();
-        let named = match section {
+        let named = match sections.get(SectionKind::Fasm) {
             Some(section) => {
-                let known_ids = SectionReader::open(bytes, &section)?.known_ids()?;
+                let known_ids = SectionReader::open(bytes, section)?.known_ids()?;
                 Some((section, known_ids))
             }
             None => None,
@@ -160,7 +158,7 @@ impl ChipDb {
             fasm: None,
         };
         if let Some((section, known_ids)) = named {
-            let reader = SectionReader::open(chipdb.backing.bytes(), &section)?;
+            let reader = SectionReader::open(chipdb.backing.bytes(), section)?;
             chipdb.fasm = Some(reader.read(known_ids, &chipdb)?);
         }
         Ok(chipdb)

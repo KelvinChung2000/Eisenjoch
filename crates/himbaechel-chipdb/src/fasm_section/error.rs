@@ -1,14 +1,5 @@
-use crate::chipdb::RelRangeError;
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FasmSectionError {
-    #[error("the length of the FASM section does not fit the file. Regenerate the chip database.")]
-    Trailer,
-    #[error(
-        "the FASM section has version {found}, and this release reads version {supported}. \
-         Regenerate the chip database with a matching writer."
-    )]
-    Version { found: u32, supported: u32 },
     #[error("the FASM section names no part. Correct the chip database generator.")]
     NoParts,
     #[error(
@@ -104,13 +95,6 @@ pub enum FasmSectionError {
         site_type: String,
         fault: Box<SiteFault>,
     },
-    #[error(
-        "index {} marks an absent index in the file. Use a lower index.",
-        u32::MAX
-    )]
-    ReservedIndex,
-    #[error(transparent)]
-    TooLarge(#[from] RelRangeError),
 }
 
 /// What is wrong with the LUTs or the settings of a site.

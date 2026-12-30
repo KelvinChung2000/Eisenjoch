@@ -2,8 +2,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::model::{Constant, PinDirection, PipKind};
 use crate::chipdb::RelSlice;
-
-pub(super) const ABSENT: u32 = u32::MAX;
+use crate::sections::Prologue;
 
 pub(super) const PIP_KINDS: [Option<PipKind>; 6] = [
     None,
@@ -30,8 +29,7 @@ macro_rules! records {
 
 records! {
     Header {
-        version: u32,
-        strings: RelSlice<RelSlice<u8>>,
+        prologue: Prologue,
         known_ids: RelSlice<u32>,
         parts: RelSlice<u32>,
         tiles: RelSlice<TileRecord>,
