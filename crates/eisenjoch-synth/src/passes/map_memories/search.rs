@@ -13,7 +13,7 @@ use crate::description::memory::{
 use crate::description::{Cells, DescriptionError};
 use crate::ffi::Api;
 use crate::passes::pins::Literal;
-use crate::target::{AddedLogic, Resources, TargetCosts};
+use crate::target::{AddedLogic, LutLibrary, Resources, TargetCosts};
 use crate::view::ResetKind;
 use crate::wiring::Bit;
 
@@ -173,6 +173,7 @@ pub(super) struct Search<'a, 't, 'm> {
     pub(super) cells: &'t Cells,
     pub(super) batches: &'a [(&'t Batch, f64)],
     pub(super) costs: &'a Arc<dyn TargetCosts>,
+    pub(super) luts: &'a LutLibrary,
     pub(super) memory: &'a MemoryModel<'m>,
     pub(super) logic: &'a mut Logic<'m>,
     /// What the cells can take.
@@ -196,7 +197,9 @@ impl<'t, 'm> Search<'_, 't, 'm> {
             if *least >= limit {
                 break;
             }
-            for cell in self.cells.read(batch, api, self.costs)? {
+            let cells = self.cells.read(batch, api, self.costs)?.iter();
+            let has_contents = self.memory.contents.is_some();
+            for cell in cells.filter(|cell| cell.contents.is_some() || !has_contents) {
                 for delays_writes in [false, true] {
                     if delays_writes && !self.can_delay_writes() {
                         continue;
@@ -219,7 +222,8 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         Ok(cheapest)
     }
 
-    /// The LUT sites of the memory in registers, which take only one write clock.
+    /// The LUT sites of the memory in registers, which take only one write clock, or in
+    /// logic if nothing writes it.
     pub(super) fn sites_in_registers(&self) -> Option<f64> {
         if !self.memory.has_one_write_clock() {
             return None;
@@ -227,9 +231,14 @@ impl<'t, 'm> Search<'_, 't, 'm> {
         let MemoryModel { depth, width, .. } = *self.memory;
         let reads = self.memory.reads.iter();
         let read = reads.map(|read| self.registers_behind(read));
+        let read = read.fold(AddedLogic::default(), Add::add);
+        if let (Some(contents), []) = (&self.memory.contents, self.memory.writes.as_slice()) {
+            let table = f64::from(contents.area_in_luts(self.luts));
+            return Some(table * self.memory.reads.len() as f64 + self.costs.added_logic(read));
+        }
         let writes = AddedLogic::choice(depth * width * (self.memory.writes.len() - 1));
         let words = AddedLogic::registers(depth * width) + writes + self.rows(depth);
-        Some(self.costs.added_logic(read.fold(words, Add::add)))
+        Some(self.costs.added_logic(words + read))
     }
 
     /// Whether the device has enough LUT sites for the memory in registers.

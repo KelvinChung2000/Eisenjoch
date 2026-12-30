@@ -53,3 +53,22 @@ hw.module @registered_read(in %clk : !seq.clock, in %w : i1, in %r : i1, in %d :
   seq.firmem.write_port %m[%w] = %d, clock %clk enable %we : <2 x 4>
   hw.output %0 : i4
 }
+
+// CHECK-LABEL: hw.module @contents(
+// CHECK-DAG: %m_0 = seq.firreg {{.+}} preset 2 : i2
+// CHECK-DAG: %m_1 = seq.firreg {{%[^ ]+}} clock %clk : i2
+hw.module @contents(in %clk : !seq.clock, in %w : i1, in %r : i1, in %d : i2, in %we : i1, out q : i2) {
+  %m = seq.firmem 0, 1, old, port_order {init = #seq.firmem.init<"eisenjoch_contents", true, true>, eisenjoch.contents = "xx1x"} : <2 x 2>
+  %0 = seq.firmem.read_port %m[%r], clock %clk : <2 x 2>
+  seq.firmem.write_port %m[%w] = %d, clock %clk enable %we : <2 x 2>
+  hw.output %0 : i2
+}
+
+// CHECK-LABEL: hw.module @nothing_writes(
+// CHECK: [[INVERTED:%.+]] = comb.xor {{(bin )?}}{{.*}} : i1
+// CHECK: hw.output [[INVERTED]] : i1
+hw.module @nothing_writes(in %clk : !seq.clock, in %r : i2, out q : i1) {
+  %m = seq.firmem 0, 1, old, port_order {init = #seq.firmem.init<"eisenjoch_contents", true, true>, eisenjoch.contents = "0x01"} : <4 x 1>
+  %0 = seq.firmem.read_port %m[%r], clock %clk : <4 x 1>
+  hw.output %0 : i1
+}

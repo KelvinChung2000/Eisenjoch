@@ -10,7 +10,7 @@ use crate::passes::nets::Nets;
 use crate::passes::pins::{Clause, Condition, Data, Literal, Muxes, Pins};
 use crate::polarity::Polarity;
 use crate::rewrite::Rewriter;
-use crate::view::{OpKind, Predicate, Register, ResetKind};
+use crate::view::{Constant, OpKind, Predicate, Register, ResetKind};
 use crate::wiring::Bit;
 
 /// Finds the registers that turn the asynchronous reads of a module into synchronous
@@ -385,7 +385,7 @@ impl<'m> Absorber<'_, 'm> {
     }
 
     /// The read with the registers of its address, which every write then has to pass.
-    /// A memory without initial contents has no data to show before the first edge.
+    /// Before the first edge, it shows what the memory starts with at the start of the address.
     fn address_register(
         rewriter: &Rewriter<'m>,
         memory: &MemoryModel<'m>,
@@ -396,12 +396,16 @@ impl<'m> Absorber<'_, 'm> {
         let mut clock: Option<Clock<'m>> = None;
         let mut loaded: Vec<(Value<'m>, Value<'m>)> = Vec::new();
         let mut next = Vec::new();
+        let mut start = Vec::new();
         for bit in address {
             let Bit::Signal { value, index } = *bit else {
                 next.push(*bit);
+                start.push(bit.constant());
                 continue;
             };
             let (register, known) = fir_register(value.defining_operation(api)?)?;
+            let preset = register.preset.as_ref().map(Constant::value);
+            start.push(preset.map(|preset| preset.bit(index.into())));
             let own = Clock::of(api, register.clock);
             if clock.get_or_insert(own) != &own {
                 return None;
@@ -422,6 +426,10 @@ impl<'m> Absorber<'_, 'm> {
         if memory.writes.iter().any(|write| write.clock != clock) {
             return None;
         }
+        let start = match &memory.contents {
+            Some(contents) => contents.at(start.into_iter()),
+            None => vec![None; memory.width],
+        };
         Some(SyncRead {
             register: ReadRegister::Address,
             address: next,
@@ -430,7 +438,7 @@ impl<'m> Absorber<'_, 'm> {
                 clock,
                 enable: ALWAYS,
                 reset: None,
-                start: vec![None; memory.width],
+                start,
             },
             collisions: vec![Collision::New; memory.writes.len()],
         })

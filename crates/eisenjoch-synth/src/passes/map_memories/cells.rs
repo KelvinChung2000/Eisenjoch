@@ -254,6 +254,16 @@ impl<'m> Builder<'_, '_, 'm> {
             },
             reads: Vec::new(),
         };
+        if let (Some(words), Some(parameter)) = (&self.memory.contents, &plan.cell.contents) {
+            let width = plan.shape.width as usize;
+            let depth = 1 << plan.shape.address_bits;
+            let contents = bits(width * depth, |at| {
+                let place = plan.geometry.source(column, at % width);
+                let bit = place.map(|(row, lane)| words.bit(row * depth + at / width, lane));
+                bit.flatten() == Some(true)
+            });
+            made.cell.parameters.push((parameter.clone(), contents));
+        }
         for (at, group) in plan.cell.groups.iter().enumerate() {
             for (index, pins) in group.ports.iter().enumerate() {
                 let own = uses[at].get(index).copied().unwrap_or_default();

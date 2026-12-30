@@ -145,7 +145,7 @@ impl<'m> Surroundings<'_, 'm> {
 }
 
 /// The start value of a register, if the source gives one to any lane.
-fn known_start(start: &[Option<bool>]) -> Option<Vec<bool>> {
+pub(in crate::passes) fn known_start(start: &[Option<bool>]) -> Option<Vec<bool>> {
     let is_known = start.iter().any(Option::is_some);
     is_known.then(|| start.iter().map(|value| value.unwrap_or(false)).collect())
 }

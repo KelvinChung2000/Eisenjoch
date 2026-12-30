@@ -4,7 +4,8 @@ typedef enum logic [1:0] {NO_CHANGE, WRITE_FIRST, READ_FIRST} write_mode_t;
 module \$block_ram #(
 	parameter SIZE = 15, WIDTH = 36, START_A = 0, START_B = 0,
 	localparam LANES = (WIDTH + 8) / 9, LANE = WIDTH / LANES,
-	localparam ADDRESS = SIZE - $clog2(WIDTH + 1) + 1, CASCADED = SIZE == 16
+	localparam ADDRESS = SIZE - $clog2(WIDTH + 1) + 1, CASCADED = SIZE == 16,
+	parameter [(WIDTH << ADDRESS)-1:0] CONTENTS = 0
 ) (
 	input [WIDTH-1:0] UNKNOWN,
 	input write_mode_t WRITE_MODE_A,
@@ -20,7 +21,8 @@ module \$block_ram #(
 	input [WIDTH-1:0] WD_B, RESET_B,
 	output reg [WIDTH-1:0] RD_B
 );
-	reg [WIDTH-1:0] words [0:2**ADDRESS-1];
+	reg [WIDTH-1:0] words [2**ADDRESS-1:0];
+	initial words = {>>{CONTENTS}};
 	wire meets = ADDR_A == ADDR_B;
 	initial RD_A = START_A;
 	initial RD_B = START_B;

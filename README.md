@@ -86,10 +86,10 @@ export EISENJOCH_SV_ELAB="$PWD/build/sv-elab/libeisenjoch-sv-elab.so"
 ```
 
 The importer flattens the design, except for modules with a `keep_hierarchy`
-attribute. A memory with initial contents, or one that a reset clears in whole,
-becomes one register per word. A latch becomes an instance of
-`eisenjoch_latch<width>`, and the exported Verilog defines that module. An
-instance of a black box keeps its attributes, such as `BEL`, in the JSON netlist.
+attribute. A memory that a reset clears in whole becomes one register per word.
+A latch becomes an instance of `eisenjoch_latch<width>`, and the exported
+Verilog defines that module. An instance of a black box keeps its attributes,
+such as `BEL`, in the JSON netlist.
 
 The example maps a design to a technology and prints the Verilog that CIRCT exports.
 `--chipdb` takes the Himbächel `.bin` file of the device.
@@ -177,6 +177,9 @@ The steps are `MAPPING_PIPELINE` in Rust, and `--passes` replaces them.
 its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
+
+A memory with initial contents goes only to cells that take them, or to registers.
+One that nothing writes can also become LUTs.
 
 `allocate-dsps` chooses for the whole design which products use DSPs. It runs after the
 memories are mapped, so it knows the LUT sites and the blocks that they take. A design that
@@ -480,7 +483,18 @@ The headers have two more meanings than those of other cells:
 
 A parameter that is no shape gives the start value of an output register. Each port has
 an address, enables and options of its own, and all ports of a shape have one width.
-The words have no `initial` contents. An output has at most one register.
+An output has at most one register.
+
+A parameter that an `initial` statement copies to the words gives their contents, with the
+first word in the lowest bits. The map file has the same parameter, whose default is 0. A cell
+without such a parameter holds no memory with initial contents:
+
+```systemverilog
+parameter [(WIDTH << ADDRESS)-1:0] CONTENTS = 0
+
+reg [WIDTH-1:0] words [2**ADDRESS-1:0];
+initial words = {>>{CONTENTS}};
+```
 
 ## Place and route a FABulous project
 

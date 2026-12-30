@@ -11,7 +11,7 @@ pub enum ResidueCause {
     PortType { port: String },
     SetAndReset { register: String },
     UnclockedMemory { memory: String },
-    PresetMemoryClocks { memory: String },
+    ClearedMemoryClocks { memory: String },
     Power,
     Unsupported { op: String },
 }
@@ -59,10 +59,10 @@ impl fmt::Display for Residue {
                 "{module} writes memory `{memory}` at {location} without a clock edge. \
                  Write it in an `always` block with a clock edge."
             ),
-            ResidueCause::PresetMemoryClocks { memory } => write!(
+            ResidueCause::ClearedMemoryClocks { memory } => write!(
                 formatter,
-                "{module} writes memory `{memory}` from {location} on several clocks, and also clears or initialises it. \
-                 Write it on one clock, or remove the clear and the initial contents."
+                "{module} writes memory `{memory}` from {location} on several clocks, and also clears every word of it. \
+                 Write it on one clock, or remove the clear."
             ),
             ResidueCause::Power => write!(
                 formatter,

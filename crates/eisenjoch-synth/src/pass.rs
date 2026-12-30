@@ -108,7 +108,7 @@ pub(crate) enum PassFailure {
     Elaboration(Box<Error>),
     #[error("`{register}` needs {demand}, and the technology describes no cell for it. Add one to `[cells]` in its manifest, or change the register.")]
     NoRegisterCell { register: String, demand: String },
-    #[error("Module `{module}` has the memory `{memory}`, and the technology has no memory cells. Add one to `[cells]` in its manifest, whose module holds one array of words without `initial` contents, or run `map-memories-to-registers` alone.")]
+    #[error("Module `{module}` has the memory `{memory}`, and the technology has no memory cells. Add one to `[cells]` in its manifest, whose module holds one array of words, or run `map-memories-to-registers` alone.")]
     NoMemories { module: String, memory: String },
     #[error("Module `{module}` has a product, and the technology describes no cell that multiplies. Add one to `[cells]` in its manifest, or build the product from sums in the source.")]
     NoMultiplier { module: String },
@@ -134,7 +134,7 @@ pub(crate) enum PassFailure {
     },
     #[error("Memory `{memory}` has a read latency above 1 or a write latency other than 1. Put the other cycles in registers.")]
     MemoryLatency { memory: String },
-    #[error("No memory cell of the technology fits `{memory}` on the device, and registers cannot take writes from several clocks. Write it from one clock.")]
+    #[error("No memory cell of the technology fits `{memory}` and its initial contents on the device, and registers cannot take writes from several clocks. Write it from one clock.")]
     NoMemoryCell { memory: String },
     #[error("The design does not fit the device. Each instance of memory `{memory}` finds {free} free, and fits neither them nor registers. Choose a larger device or make the design smaller.")]
     NoMemoryResources { memory: String, free: String },

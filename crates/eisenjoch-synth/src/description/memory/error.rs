@@ -1,7 +1,7 @@
 /// Why a pass cannot use a description of a memory cell.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MemoryComplaint {
-    #[error("The module holds {count} memories. Describe a cell with one array of words without `initial` contents, in every shape or in none.")]
+    #[error("The module holds {count} memories. Describe a cell with one array of words, in every shape or in none.")]
     Memories { count: usize },
     #[error("The memory has {depth} words. Give it 2**n words for an address of n bits.")]
     Depth { depth: u64 },
@@ -31,6 +31,8 @@ pub(crate) enum MemoryComplaint {
     ResetValue { output: String },
     #[error("Output `{output}` starts with a value that is neither zero nor a parameter. Set it to a parameter in an `initial` statement, or leave it out.")]
     Start { output: String },
+    #[error("The words start with contents that do not show which parameter gives them. Copy one parameter with the first word in its lowest bits to the words in an `initial` statement, or leave it out. List a shape with at least 64 bits.")]
+    Contents,
     #[error("Output `{output}` is too narrow to show which parameter gives its start. List a wider shape with the same `bel`.")]
     NarrowStart { output: String },
     #[error("Option `{option}` changes several ports. Give each port an option of its own, or make it a parameter and list its values under `shapes` in the manifest.")]

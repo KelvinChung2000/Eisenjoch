@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 use std::ops::Add;
 use std::sync::Arc;
 
-use num_bigint::BigUint;
 use once_cell::sync::OnceCell;
 
-use super::behaviour::{Reader, Start};
+use super::behaviour::{Reader, Start, Starts};
 use super::cell::{MemoryCell, MemoryShape};
 use super::gates::GateReader;
 use super::ports::Module;
@@ -15,21 +14,6 @@ use crate::description::{Complaint, DescriptionError};
 use crate::ffi::Api;
 use crate::target::{Blocks, Capacity, Device, Footprint, TargetCosts};
 use crate::view::HwModule;
-
-/// The width of the values that show where a start parameter goes.
-const START_WIDTH: usize = 512;
-
-/// A value whose bits show no order, and whose lowest bit is set.
-fn pattern(parameter: usize) -> BigUint {
-    let words = START_WIDTH / 64;
-    let words = (0..words).flat_map(|word| {
-        let seed = (parameter * words + word + 1) as u64;
-        let mixed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let mixed = (mixed ^ mixed >> 31).wrapping_mul(0x94d0_49bb_1331_11eb);
-        [mixed as u32, (mixed >> 32) as u32]
-    });
-    BigUint::new(words.collect()) | BigUint::from(1_u32)
-}
 
 /// The shapes that take blocks of the same kinds, or none, which one elaboration reads.
 #[derive(Debug, Default)]
@@ -120,10 +104,7 @@ impl Batch {
 impl<'t> Selection<'t> {
     fn new(source: &'t Source, shapes: &'t [usize]) -> Self {
         let starts = source.files.starts().into_iter().enumerate();
-        let starts = starts.map(|(at, name)| Start {
-            name: name.to_owned(),
-            value: pattern(at),
-        });
+        let starts = starts.map(|(place, name)| Start::new(name, place));
         Self {
             source,
             shapes,
@@ -132,11 +113,10 @@ impl<'t> Selection<'t> {
     }
 
     fn copies(&self) -> impl Iterator<Item = Copy<'t>> + '_ {
-        let value = |start: &Start| format!("{START_WIDTH}'h{:x}", start.value);
         self.shapes.iter().map(move |shape| Copy {
             files: &self.source.files,
             shape: *shape,
-            starts: self.starts.iter().map(value).collect(),
+            starts: self.starts.iter().map(Start::value).collect(),
         })
     }
 
@@ -157,13 +137,13 @@ impl<'t> Selection<'t> {
             shapes.push((*shape, Module { gates, kinds }));
         }
         shapes.sort_by_key(|(_, module)| std::cmp::Reverse(module.gates.width));
-        let mut start_of = BTreeMap::new();
+        let mut known = Starts::default();
         let mut read = Vec::new();
         for (at, module) in &shapes {
             let behaviour = Reader {
                 module,
                 starts: &self.starts,
-                start_of: &mut start_of,
+                known: &mut known,
             }
             .read()?;
             let shape = MemoryShape {
@@ -176,8 +156,7 @@ impl<'t> Selection<'t> {
             read.push((*at, shape, behaviour));
         }
         let mut starts = self.starts.iter().map(|start| &start.name);
-        if let Some(parameter) = starts.find(|name| !start_of.values().any(|known| known == *name))
-        {
+        if let Some(parameter) = starts.find(|name| !known.uses(name)) {
             return Err(Complaint::HiddenShape {
                 parameter: parameter.clone(),
             });
@@ -186,13 +165,16 @@ impl<'t> Selection<'t> {
         let mut cells: Vec<MemoryCell> = Vec::new();
         for (_, shape, behaviour) in read {
             let mut known = cells.iter_mut();
-            match known.find(|cell| cell.groups == behaviour.groups) {
+            match known
+                .find(|cell| cell.groups == behaviour.groups && cell.contents == behaviour.contents)
+            {
                 Some(cell) => cell.shapes.push(shape),
                 None => cells.push(MemoryCell {
                     name: files.name.clone(),
                     shapes: vec![shape],
                     shared_clocks: behaviour.shared_clocks,
                     groups: behaviour.groups,
+                    contents: behaviour.contents,
                 }),
             }
         }

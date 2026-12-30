@@ -14,11 +14,65 @@ use crate::description::source::InputKind;
 /// The option bits of a port, of which the reader tries out all values.
 const MAX_OPTION_BITS: u32 = 6;
 
-/// A parameter that sets the start of registers, with the value that the module has.
+/// A parameter that sets the start of registers or of the words, with the value that the
+/// module has.
 #[derive(Debug)]
 pub(super) struct Start {
     pub(super) name: String,
-    pub(super) value: BigUint,
+    pattern: BigUint,
+}
+
+impl Start {
+    /// The width of the pattern that a value repeats. No depth and no width of a memory
+    /// divides it.
+    const PATTERN_WIDTH: u64 = 509;
+    /// The width of a value, which is more than the bits of any memory cell.
+    const WIDTH: u64 = 1 << 20;
+
+    /// The parameter with the number `place`. The bits of its value show no order, and the
+    /// lowest one is set.
+    pub(super) fn new(name: &str, place: usize) -> Self {
+        let words = Self::PATTERN_WIDTH.div_ceil(64) as usize;
+        let halves = (0..words).flat_map(|word| {
+            let seed = (place * words + word + 1) as u64;
+            let mixed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mixed = (mixed ^ mixed >> 31).wrapping_mul(0x94d0_49bb_1331_11eb);
+            [mixed as u32, (mixed >> 32) as u32]
+        });
+        let mask = (BigUint::from(1_u32) << Self::PATTERN_WIDTH) - 1_u32;
+        Self {
+            name: name.to_owned(),
+            pattern: BigUint::new(halves.collect()) & mask | BigUint::from(1_u32),
+        }
+    }
+
+    /// The value as Verilog text.
+    pub(super) fn value(&self) -> String {
+        let count = Self::WIDTH.div_ceil(Self::PATTERN_WIDTH);
+        format!("{{{count}{{{}'h{:x}}}}}", Self::PATTERN_WIDTH, self.pattern)
+    }
+
+    /// Whether the bits are the lowest ones of the value.
+    fn is(&self, bits: impl IntoIterator<Item = Option<bool>>) -> bool {
+        let mut bits = (0..).zip(bits);
+        bits.all(|(at, bit)| bit == Some(self.pattern.bit(at % Self::PATTERN_WIDTH)))
+    }
+}
+
+/// The start parameters that a cell uses. A small shape cannot tell them apart, so what a
+/// larger one shows holds for all.
+#[derive(Debug, Default)]
+pub(super) struct Starts {
+    /// By the output.
+    registers: BTreeMap<String, String>,
+    contents: Option<String>,
+}
+
+impl Starts {
+    pub(super) fn uses(&self, parameter: &str) -> bool {
+        let mut used = self.registers.values().chain(&self.contents);
+        used.any(|name| name == parameter)
+    }
 }
 
 /// What a module of one shape does.
@@ -28,13 +82,13 @@ pub(super) struct Behaviour {
     pub(super) lane: u32,
     pub(super) shared_clocks: usize,
     pub(super) groups: Vec<PortGroup>,
+    pub(super) contents: Option<String>,
 }
 
 pub(super) struct Reader<'e> {
     pub(super) module: &'e Module,
     pub(super) starts: &'e [Start],
-    /// The start parameter of each output, which a narrow shape cannot tell.
-    pub(super) start_of: &'e mut BTreeMap<String, String>,
+    pub(super) known: &'e mut Starts,
 }
 
 /// A port with its variants, before ports that do the same are joined.
@@ -63,7 +117,24 @@ impl Reader<'_> {
             lane: self.module.gates.width / lanes.max().unwrap_or(1),
             shared_clocks: shared.len(),
             groups: grouped(&read),
+            contents: self.contents()?,
         })
+    }
+
+    /// Finds the parameter that gives the words their start.
+    fn contents(&mut self) -> Result<Option<String>, MemoryComplaint> {
+        let Some(contents) = &self.module.gates.contents else {
+            return Ok(None);
+        };
+        let starts = self.starts.iter();
+        let matching = starts.filter(|start| start.is(contents.iter().copied()));
+        let matching: Vec<_> = matching.map(|start| &start.name).collect();
+        let name = match (matching.as_slice(), &self.known.contents) {
+            (matching, Some(known)) if matching.contains(&known) => known.clone(),
+            ([name], None) => (*name).clone(),
+            _ => return Err(MemoryComplaint::Contents),
+        };
+        Ok(Some(self.known.contents.insert(name).clone()))
     }
 
     fn port(
@@ -142,7 +213,7 @@ impl Reader<'_> {
                 enable: name(read.enable),
                 reset: name(port.reset),
                 reset_value: name(reset_value),
-                start: self.start_of.get(read.output).cloned(),
+                start: self.known.registers.get(read.output).cloned(),
             }),
             options: options.iter().map(|option| option.name.clone()).collect(),
         };
@@ -161,17 +232,15 @@ impl Reader<'_> {
         if start == BigUint::ZERO {
             return Ok(RegisterValue::Zero);
         }
-        let mask = (BigUint::from(1_u32) << self.module.gates.width) - 1_u32;
-        let matching = self
-            .starts
-            .iter()
-            .filter(|known| &known.value & &mask == start);
+        let bits = || (0..u64::from(self.module.gates.width)).map(|bit| Some(start.bit(bit)));
+        let matching = self.starts.iter().filter(|known| known.is(bits()));
         let matching: Vec<_> = matching.map(|known| &known.name).collect();
-        let known = self.start_of.get(read.output);
+        let known = self.known.registers.get(read.output);
         match (matching.as_slice(), known) {
             (matching, Some(known)) if matching.contains(&known) => {}
             ([name], None) => {
-                self.start_of
+                self.known
+                    .registers
                     .insert(read.output.to_owned(), (*name).clone());
             }
             ([_, _, ..], None) => {

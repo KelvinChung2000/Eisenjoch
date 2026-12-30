@@ -16,14 +16,17 @@ use crate::rewrite::rewrite_module;
 use crate::target::{Resources, TargetCosts};
 use crate::technology::Technology;
 use crate::view::{
-    Design, HwModule, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind, RecursiveInstance,
-    Register, ResetKind,
+    Contents, Design, HwModule, Memory, MemoryRead, MemoryReadWrite, MemoryWrite, OpKind,
+    RecursiveInstance, Register, ResetKind,
 };
 use crate::{json, sv_elab, Circt, Error};
 
 const EXPORT_PIPELINE: &str = "lower-comb,lower-seq-firmem,\
     lower-seq-to-sv{disable-reg-randomization},\
     hw-memory-sim{read-enable-mode=undefined disable-mem-randomization disable-reg-randomization}";
+
+/// The macro under which CIRCT loads the contents of memories.
+const CONTENTS_MACRO: &str = "ENABLE_INITIAL_MEM_";
 
 pub struct VerilogSources {
     pub files: Vec<PathBuf>,
@@ -251,6 +254,7 @@ impl Module<'_> {
         separate_registers_from_their_resets(self.raw.operation());
         flatten_constant_aggregates(self.raw.operation());
         let escaped = replace_escaped_names(self.raw.operation());
+        let contents = replace_contents(self.raw.operation());
         self.context.diagnostics.clear();
         self.run_pipeline(&self.raw, EXPORT_PIPELINE)?;
         let api = self.raw.api;
@@ -271,6 +275,15 @@ impl Module<'_> {
         let verilog = (escaped.into_iter()).fold(verilog, |verilog, (marker, name)| {
             verilog.replace(&marker, &format!("\\{name} "))
         });
+        let definition = match contents.is_empty() {
+            true => String::new(),
+            false => format!("`define {CONTENTS_MACRO}\n"),
+        };
+        let verilog =
+            (contents.into_iter()).fold(definition + &verilog, |verilog, (load, words)| {
+                assert!(verilog.contains(&load), "CIRCT prints the contents");
+                verilog.replace(&load, &words)
+            });
         Ok(verilog + &definitions)
     }
 
@@ -431,6 +444,43 @@ fn replace_escaped_names(design: Operation<'_>) -> Vec<(String, String)> {
         }
     }
     escaped
+}
+
+/// CIRCT loads contents only from a file, and only under a macro that nothing declares.
+/// Returns the text that loads each memory, with the text that sets its words.
+fn replace_contents(design: Operation<'_>) -> Vec<(String, String)> {
+    let api = design.api;
+    let context = unsafe { (api.mlirOperationGetContext)(design.raw) };
+    let operations = HwModule::defined_in(design).flat_map(|module| module.operation().body());
+    let memories = operations.filter_map(|operation| match OpKind::read(operation) {
+        Some(OpKind::Memory(memory)) => Some((operation, memory.contents?)),
+        _ => None,
+    });
+    let mut replaced = Vec::new();
+    for (operation, contents) in memories {
+        let file = format!("{}_{}_", Contents::FILE, replaced.len());
+        let attribute = Contents::file_attribute(&file) + "\0";
+        let source = MlirStringRef::new(&attribute[..attribute.len() - 1]);
+        let attribute = unsafe { (api.mlirAttributeParseGet)(context, source) };
+        operation.set_attribute(Memory::FILE, attribute);
+        let words = contents.words().enumerate();
+        let words = words.map(|(at, word)| format!("Memory[{at}] = {}'b{word};\n", word.len()));
+        replaced.push((
+            format!("$readmemb(\"{file}\", Memory);"),
+            format!("begin\n{}end", words.collect::<String>()),
+        ));
+    }
+    if !replaced.is_empty() {
+        let text = format!("sv.macro.decl @{CONTENTS_MACRO}\0");
+        unsafe {
+            let source = MlirStringRef::new(&text[..text.len() - 1]);
+            let name = MlirStringRef::new(CONTENTS_MACRO);
+            let operation = (api.mlirOperationCreateParse)(context, source, name);
+            assert!(!operation.is_null(), "MLIR parses the declaration");
+            (api.mlirBlockAppendOwnedOperation)(design.body_block(), operation);
+        }
+    }
+    replaced
 }
 
 /// CIRCT prints a constant array as an assignment pattern, which Yosys rejects

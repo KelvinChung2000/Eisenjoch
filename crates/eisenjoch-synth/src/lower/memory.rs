@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::{constant_bits, joined, literal, ModuleLowering, Place, Quoted, Value};
@@ -6,9 +7,17 @@ use crate::netlist::{
     extended, Bits, Cell, Clock, Memory, MemoryId, Net, NetlistModule, Position, Trit, WritePort,
 };
 use crate::residue::ResidueCause;
+use crate::view::{Contents, Memory as MemoryView};
 
 /// CIRCT gives a memory of one word an address of no bits.
 const SMALLEST_DEPTH: u64 = 2;
+
+/// Stands for the clock of a read in a memory that nothing writes. No read needs it, since
+/// a register gives the word after a clock edge.
+const NO_CLOCK: Clock = Clock {
+    net: Net::LOW,
+    rising: true,
+};
 
 struct ReadPort<'n> {
     result: Value,
@@ -53,15 +62,43 @@ pub(crate) fn holds_memory(module: &NetlistModule, roots: &Roots) -> bool {
     memories.any(|id| stays_memory(module, roots, id))
 }
 
-/// A memory with contents, or with a write that clears every word, becomes registers. One
-/// without writes becomes constants.
+/// A memory with writes that clear every word becomes registers. One without writes and
+/// without contents is undefined.
 fn stays_memory(module: &NetlistModule, roots: &Roots, id: MemoryId) -> bool {
     let memory = &module.memories[id.0];
     let writes = module.writes.iter().filter(|(port, _)| port.memory == id);
     let mut writes = writes.peekable();
-    writes.peek().is_some()
-        && memory.contents.is_empty()
-        && !clears_every_word(roots, memory, writes)
+    (writes.peek().is_some() || has_contents(memory)) && !clears_every_word(roots, memory, writes)
+}
+
+fn has_contents(memory: &Memory) -> bool {
+    let mut bits = memory.contents.values().flatten();
+    bits.any(|trit| *trit != Trit::Undefined)
+}
+
+/// The attributes that keep the contents on the memory.
+fn contents_attributes(memory: &Memory, depth: u64) -> String {
+    if !has_contents(memory) {
+        return String::new();
+    }
+    let undefined = "x".repeat(memory.width);
+    let words = (0..depth)
+        .rev()
+        .map(|index| match memory.contents.get(&index) {
+            Some(word) => Cow::from_iter(word.iter().rev().map(|trit| match trit {
+                Trit::Low => '0',
+                Trit::High => '1',
+                Trit::Undefined => 'x',
+            })),
+            None => Cow::from(&undefined),
+        });
+    format!(
+        ", {} = {}, {} = \"{}\"",
+        MemoryView::FILE,
+        Contents::file_attribute(Contents::FILE),
+        Contents::ATTRIBUTE,
+        words.collect::<String>()
+    )
 }
 
 fn clears_every_word<'n>(
@@ -112,13 +149,14 @@ impl ModuleLowering<'_> {
             .collect();
         self.locate(memory.position);
         let first = writes.first().map(|(port, _)| port);
+        if stays_memory(module, &self.roots, id) {
+            let clock = first.map_or(NO_CLOCK, |first| first.clock);
+            self.define_memory(Value::Memory(id.0), memory, clock, &writes, &reads);
+            return;
+        }
         if let Some(first) = first {
-            if stays_memory(module, &self.roots, id) {
-                self.define_memory(Value::Memory(id.0), memory, first.clock, &writes, &reads);
-                return;
-            }
             if writes.iter().any(|(port, _)| port.clock != first.clock) {
-                let cause = ResidueCause::PresetMemoryClocks {
+                let cause = ResidueCause::ClearedMemoryClocks {
                     memory: memory.name.clone(),
                 };
                 self.reject(cause, memory.position);
@@ -129,7 +167,7 @@ impl ModuleLowering<'_> {
         let words: Vec<Value> = (0..shape.depth)
             .map(|index| match first {
                 Some(first) => self.define_word(memory, &shape, index, first.clock, &writes),
-                None => self.word(&preset_word(memory, index)),
+                None => self.word(&vec![Net::UNDEFINED; shape.width]),
             })
             .collect();
         self.read_words(memory, &shape, &words, &reads);
@@ -225,9 +263,10 @@ impl ModuleLowering<'_> {
             false => format!("<{depth} x {width}>"),
         };
         let name = Quoted(&memory.name);
+        let contents = contents_attributes(memory, depth);
         self.define(
             array,
-            format_args!("seq.firmem 0, 1, old, port_order {{name = {name}}} : {ty}"),
+            format_args!("seq.firmem 0, 1, old, port_order {{name = {name}{contents}}} : {ty}"),
         );
         for read in reads {
             self.locate(read.position);
@@ -355,12 +394,5 @@ impl ModuleLowering<'_> {
         let types = joined(lanes.iter().map(|_| &ty));
         let lanes = joined(lanes.iter().rev());
         self.emit(format_args!("comb.concat {lanes} : {types}"))
-    }
-}
-
-fn preset_word(memory: &Memory, index: u64) -> Bits {
-    match memory.contents.get(&index) {
-        Some(word) => word.iter().map(|trit| Net::Constant(*trit)).collect(),
-        None => vec![Net::UNDEFINED; memory.width],
     }
 }
