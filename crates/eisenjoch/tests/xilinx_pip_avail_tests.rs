@@ -190,6 +190,45 @@ fn a_memory_with_two_addresses_leaves_the_last_lut(
     assert_eq!(ctx.is_bel_location_valid(bel), is_valid);
 }
 
+const PASS_THROUGH_B: [&str; 2] = ["CLBLM_M_B1", "CLBLM_M_B"];
+
+#[rstest]
+#[case::free(PASS_THROUGH_B, None, true)]
+#[case::same_slot_lut6(PASS_THROUGH_B, Some("SLICE_X0Y0.B6LUT"), false)]
+#[case::same_slot_lut5(PASS_THROUGH_B, Some("SLICE_X0Y0.B5LUT"), false)]
+#[case::next_slot(PASS_THROUGH_B, Some("SLICE_X0Y0.C6LUT"), true)]
+#[case::other_slice(PASS_THROUGH_B, Some("SLICE_X1Y0.B6LUT"), true)]
+#[case::ground_slot(["CLBLM_M_A1", "CLBLM_M_A"], None, false)]
+#[ignore = "needs XC7A50T_CHIPDB from chip_database.gen_xilinx and XILINX_CONSTIDS"]
+fn a_lut_passes_a_net_through_only_while_its_slot_is_free(
+    #[case] wires: [&str; 2],
+    #[case] bound: Option<&str>,
+    #[case] available: bool,
+) {
+    let mut ctx = common::xc7a50t();
+    let in_tile = |name: &str| format!("X13Y10/{name}");
+    if let Some(lut) = bound {
+        let bel = ctx.chipdb().bel_by_name(&in_tile(lut)).expect("BEL exists");
+        let cell = common::add_cell(&mut ctx, "slot_user", "SLICE_LUTX");
+        assert!(ctx.bind_bel(bel, cell, PlaceStrength::Fixed));
+    }
+    let [src, dst] = wires.map(|name| {
+        let wire = ctx.chipdb().wire_by_name(&in_tile(name));
+        wire.expect("wire exists")
+    });
+    let pip = ctx
+        .chipdb()
+        .pips()
+        .find(|&pip| {
+            (
+                ctx.chipdb().pip_src_wire(pip),
+                ctx.chipdb().pip_dst_wire(pip),
+            ) == (src, dst)
+        })
+        .expect("the chipdb has LUT pass-through pips");
+    assert_eq!(ctx.check_pip_avail(pip), available);
+}
+
 /// The example chipdb under the uarch name `xilinx`, with the PIP class `flags` on `pip`.
 fn example_as_xilinx(pip: PipId, flags: u32) -> Context {
     let mut bytes = std::fs::read(common::example_chipdb_path()).expect("example chipdb");
