@@ -13,7 +13,7 @@ use ::eisenjoch::frontend::parse_json;
 use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
 use ::eisenjoch::output::report_json::report_json;
-use ::eisenjoch::output::routed_json::routed_json;
+use ::eisenjoch::output::routed_json::{reopen, routed_json};
 use ::eisenjoch::pcf;
 use ::eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
 use ::eisenjoch::placer::heap::{PlacerHeap, PlacerHeapCfg};
@@ -35,7 +35,7 @@ use ::eisenjoch::sta::{
 };
 use rustc_hash::FxHashMap;
 use std::fmt::Display;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::reports::{PyBackAnnotation, PyFasmFeature, PyTimingReport, PyUtilizationReport};
 
@@ -137,6 +137,22 @@ impl PyContext {
         if let Some(package) = package {
             ctx.set_package(package).map_err(value_error)?;
         }
+        Ok(Self { ctx })
+    }
+
+    /// Open a design that `routed_json` wrote, with its placement, routing and constraints.
+    #[staticmethod]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "PyO3 extracts a path by value"
+    )]
+    fn reopen(chipdb: PathBuf, json: PathBuf) -> PyResult<Self> {
+        let db = ChipDb::load(&chipdb)
+            .map_err(|e| PyFileNotFoundError::new_err(format!("Failed to load chipdb: {e}")))?;
+        let text = std::fs::read_to_string(&json).map_err(|e| {
+            PyFileNotFoundError::new_err(format!("Failed to read {}: {e}", json.display()))
+        })?;
+        let ctx = reopen(db, &text).map_err(value_error)?;
         Ok(Self { ctx })
     }
 

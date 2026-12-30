@@ -91,16 +91,65 @@ becomes one register per word. A latch becomes an instance of
 `eisenjoch_latch<width>`, and the exported Verilog defines that module. An
 instance of a black box keeps its attributes, such as `BEL`, in the JSON netlist.
 
-The example maps a design to a technology and prints the Verilog that CIRCT exports.
-`--chipdb` takes the Himbächel `.bin` file of the device.
-With `--word-level` it runs only the passes before the mapping. The
-ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
-prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
+`eisenjoch synth` maps a design to a technology and writes the JSON netlist that
+nextpnr reads. `--chipdb` takes the Himbächel `.bin` file of the device:
 
 ```sh
-cargo run -p eisenjoch-synth --example import -- "$CIRCT_ROOT" \
-  --chipdb=chipdb-xc7a100t.bin --technology=technologies/xc7 --word-level \
-  diffeq_paj_convert benchmark/verilog/diffeq1.v
+uv run eisenjoch synth benchmark/verilog/diffeq1.v --top diffeq_paj_convert \
+  --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin -o diffeq1.json
+```
+
+With `--word-level --verilog` it runs only the passes before the mapping and writes
+Verilog. `--passes` takes a pipeline in the place of `MAPPING_PIPELINE`.
+
+### Costs of a technology
+
+The passes choose by what an operator costs in LUT sites, block RAMs, DSPs and delay.
+`eisenjoch costs` maps each operator to the cells of the technology and writes what it
+measures to `costs.json` in the technology:
+
+```sh
+uv run eisenjoch costs --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin
+```
+
+The file holds the SHA-256 of the technology files and the cell kinds of the device.
+`eisenjoch synth` stops when either differs, so run `eisenjoch costs` again after a change
+to the technology. `technologies/xc7` ships its file. Each FABulous fabric has its own
+cells, so `technologies/fabulous` ships none: pass `-o` to `costs` and `--costs` to `synth`.
+
+### One command for each stage
+
+`eisenjoch` without a stage packs, places and routes a netlist. Each stage is also a
+subcommand and a command of its own:
+
+| Stage | Command | Reads | Writes |
+| --- | --- | --- | --- |
+| `eisenjoch costs` | `eisenjoch-costs` | technology | cost file |
+| `eisenjoch synth` | `eisenjoch-synth` | Verilog, cost file | mapped JSON |
+| `eisenjoch place` | `eisenjoch-place` | mapped JSON | placed JSON |
+| `eisenjoch route` | `eisenjoch-route` | placed JSON | routed JSON, FASM, SDF, report |
+
+This takes a design for a FABulous fabric from Verilog to FASM. `pads.v` declares the
+`Global_Clock` and IO cells of the project as black boxes, and `top.v` holds one for each pad:
+
+```sh
+uv run eisenjoch costs --technology technologies/fabulous --chipdb chipdb-named.bin -o costs.json
+uv run eisenjoch synth top.v pads.v --top top --technology technologies/fabulous \
+  --chipdb chipdb-named.bin --costs costs.json -o mapped.json
+uv run eisenjoch place mapped.json --chipdb chipdb-named.bin -o placed.json
+uv run eisenjoch route placed.json --chipdb chipdb-named.bin --fasm design.fasm
+```
+
+The placement is that of the whole flow. The routes can differ, because the router takes
+the nets in the order of the file. `eisenjoch` does not pack 7-series cells, so a design for
+a 7-series part goes from `eisenjoch synth` to `nextpnr-himbaechel`.
+
+### Work on the passes
+
+The ignored tests need the two variables above. They also prove the arithmetic passes
+with `circt-lec`, which loads Z3 from `Z3_LIBRARY`:
+
+```sh
 Z3_LIBRARY=/path/to/libz3.so cargo test -p eisenjoch-synth -- --include-ignored
 ```
 
@@ -166,12 +215,9 @@ The manifest has these entries:
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
 ```sh
-cargo run -p eisenjoch-synth --example import -- "$CIRCT_ROOT" --chipdb=chipdb-xc7a100t.bin \
-  --technology=technologies/xc7 --output=json \
-  sha1 benchmark/verilog/sha.v > sha.json
+uv run eisenjoch synth benchmark/verilog/sha.v --top sha1 \
+  --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin -o sha.json
 ```
-
-The steps are `MAPPING_PIPELINE` in Rust, and `--passes` replaces them.
 
 `map-memories` takes the cheapest memory cell, absorbs the registers at
 its ports and splits a memory that is too deep or too wide. It leaves a memory

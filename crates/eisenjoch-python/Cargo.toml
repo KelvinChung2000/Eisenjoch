@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 eisenjoch = { workspace = true }
+eisenjoch-synth = { workspace = true }
 fasm = { workspace = true }
 himbaechel-chipdb = { workspace = true }
 indexmap = { workspace = true }

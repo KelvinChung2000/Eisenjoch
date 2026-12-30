@@ -120,3 +120,37 @@ def test_an_option_that_has_no_effect_is_rejected(option: str) -> None:
     result = run(option, "x")
     assert result.exit_code == 2, result.output
     assert "No such option" in result.output
+
+
+def placement(netlist: Path) -> dict[str, str]:
+    modules = json.loads(netlist.read_text())["modules"].values()
+    return {
+        name: cell["attributes"]["NEXTPNR_BEL"]
+        for module in modules
+        for name, cell in module["cells"].items()
+    }
+
+
+def test_place_and_then_route_keeps_the_placement_of_the_whole_flow(
+    tmp_path: Path,
+) -> None:
+    whole, placed, split, fasm = (
+        tmp_path / name for name in ("whole.json", "placed.json", "split.json", "fasm")
+    )
+    assert run("--write", str(whole)).exit_code == 0
+    chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin")]
+    design = str(FIXTURES / "fabulous_two_flops.json")
+    for stage in (
+        ["place", design, *chipdb, "-o", str(placed)],
+        ["route", str(placed), *chipdb, "-o", str(split), "--fasm", str(fasm)],
+    ):
+        result = CliRunner().invoke(app, stage)
+        assert result.exit_code == 0, result.output
+    assert placement(split) == placement(whole)
+    assert fasm.read_text()
+
+
+def test_an_option_before_the_stage_exits_1() -> None:
+    result = run("route", "placed.json")
+    assert result.exit_code == 1, result.output
+    assert "stands before `route`" in result.output
