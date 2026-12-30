@@ -71,7 +71,7 @@ impl Constructions {
             }
             functions.push(function);
         }
-        let mut maps = TechnologyMap::new(files)?;
+        let mut maps = TechnologyMap::new(files, None)?;
         let operators: Vec<_> = functions.iter().flat_map(|file| &file.modules).collect();
         maps.templates.retain(|template| {
             let mut operators = operators.iter();

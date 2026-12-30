@@ -1,0 +1,378 @@
+//! Clusters from the dedicated connections of the chip database. Cells on both ends of such a
+//! connection move as one, at the distances that most places of the device have.
+
+use std::cmp::Reverse;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::connections::{Connections, DedicatedPin};
+use super::helpers::{join_cluster, leave_cluster, start_cluster, ClusterOffset};
+use super::rules::CellTypePort;
+use super::{ClusterFault, PackerError};
+use crate::chipdb::BelId;
+use crate::common::{IdString, PlaceStrength};
+use crate::context::{BelPin, Context};
+use crate::netlist::{CellId, CellPin, PortType};
+
+/// A net from an output to an input that nothing else on the device can drive.
+struct Link {
+    driver: CellPin,
+    user: CellPin,
+    pin: Arc<DedicatedPin>,
+}
+
+/// A link of a [`Component`], between the places of its cells in the component.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Join {
+    driver: usize,
+    output: IdString,
+    user: usize,
+    input: IdString,
+}
+
+/// Cells that links hold together, in the order in which the links lead to them.
+struct Component {
+    cells: Vec<CellId>,
+    shape: Shape,
+    pins: Vec<Arc<DedicatedPin>>,
+}
+
+/// Components of one shape fit the same places.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Shape {
+    types: Vec<IdString>,
+    joins: Vec<Join>,
+}
+
+/// The distances of the cells from the first one, and a BEL of each kind for the first one.
+struct Geometry {
+    offsets: Vec<ClusterOffset>,
+    starts: Vec<BelId>,
+}
+
+/// Make a cluster of all cells that dedicated connections join, and add the cells that can
+/// reach a cluster or each other inside a tile. The validity check of the device must be set.
+pub(super) fn cluster_by_connections(ctx: &mut Context) -> Result<(), PackerError> {
+    let mut connections = Connections::default();
+    let links = dedicated_links(ctx, &mut connections)?;
+    let mut geometries: FxHashMap<Shape, Arc<Geometry>> = FxHashMap::default();
+    let mut starts: FxHashMap<CellId, Arc<Geometry>> = FxHashMap::default();
+    for component in components(ctx, &links) {
+        let geometry = if let Some(geometry) = geometries.get(&component.shape) {
+            Arc::clone(geometry)
+        } else {
+            let geometry = component.geometry(ctx);
+            let geometry = geometry.ok_or_else(|| component.fault(ctx, ClusterFault::NoPlace));
+            let geometry = Arc::new(geometry?);
+            geometries.insert(component.shape.clone(), Arc::clone(&geometry));
+            geometry
+        };
+        let root = component.cells[0];
+        start_cluster(ctx, root, 0, false);
+        for (&cell, &offset) in component.cells.iter().zip(&geometry.offsets).skip(1) {
+            join_cluster(ctx, root, cell, offset);
+        }
+        if !fits(ctx, root, &geometry.starts) {
+            return Err(component.fault(ctx, ClusterFault::Refused));
+        }
+        starts.insert(root, geometry);
+    }
+    let clusters = starts.len();
+    let joined = join_neighbours(ctx, &mut connections, &starts);
+    log::debug!("Made {clusters} clusters from dedicated connections and joined {joined} cells");
+    Ok(())
+}
+
+fn type_port(ctx: &Context, pin: CellPin) -> CellTypePort {
+    CellTypePort::new(ctx.design.cell(pin.cell).cell_type, pin.port)
+}
+
+fn dedicated_links(ctx: &Context, connections: &mut Connections) -> Result<Vec<Link>, PackerError> {
+    let mut links = Vec::new();
+    for (cell, info) in ctx.design.iter_alive_cells() {
+        let mut inputs: Vec<_> = info
+            .ports()
+            .iter()
+            .filter(|(_, port)| port.port_type() != PortType::Out)
+            .filter_map(|(&port, data)| Some((port, data.net()?)))
+            .filter(|&(port, net)| ctx.design.net(net).driver() != Some(CellPin::new(cell, port)))
+            .collect();
+        inputs.sort_unstable_by_key(|(port, _)| port.index());
+        for (port, net) in inputs {
+            let user = CellPin::new(cell, port);
+            let Some(pin) = connections.dedicated(ctx, type_port(ctx, user)) else {
+                continue;
+            };
+            let driver = ctx.design.net(net).driver();
+            let fitting = driver.filter(|&driver| pin.has_driver(ctx, type_port(ctx, driver)));
+            let Some(driver) = fitting else {
+                if pin.is_routed_elsewhere {
+                    continue;
+                }
+                return Err(PackerError::DedicatedPin {
+                    cell: ctx.cell(cell).name().to_owned(),
+                    port: ctx.name_of(port).to_owned(),
+                    driver: driver.map_or_else(
+                        || "nothing".to_owned(),
+                        |driver| {
+                            let cell = ctx.cell(driver.cell);
+                            let port = ctx.name_of(driver.port);
+                            format!("{}.{port} of cell {}", cell.cell_type(), cell.name())
+                        },
+                    ),
+                    sources: pin.driver_names(ctx).join(", "),
+                });
+            };
+            links.push(Link { driver, user, pin });
+        }
+    }
+    Ok(links)
+}
+
+/// The cells of `links` as connected components. Each starts at a cell of the type with the
+/// fewest BELs that no other cell of its type drives.
+fn components(ctx: &Context, links: &[Link]) -> Vec<Component> {
+    let mut links_of: FxHashMap<CellId, Vec<usize>> = FxHashMap::default();
+    for (index, link) in links.iter().enumerate() {
+        for cell in [link.driver.cell, link.user.cell] {
+            links_of.entry(cell).or_default().push(index);
+        }
+    }
+    let cell_type = |cell: CellId| ctx.design.cell(cell).cell_type;
+    let mut follows_own_type = FxHashSet::default();
+    for link in links {
+        if cell_type(link.driver.cell) == cell_type(link.user.cell) {
+            follows_own_type.insert(link.user.cell);
+        }
+    }
+    let mut roots: Vec<_> = links_of.keys().copied().collect();
+    roots.sort_unstable_by_key(|&cell| {
+        let bels = ctx.bels_valid_for_cell_type(cell_type(cell)).len();
+        (bels, follows_own_type.contains(&cell), cell)
+    });
+    let mut placed = FxHashSet::default();
+    let mut components = Vec::new();
+    for root in roots {
+        if placed.insert(root) {
+            components.push(component(ctx, root, links, &links_of, &mut placed));
+        }
+    }
+    components
+}
+
+fn component(
+    ctx: &Context,
+    root: CellId,
+    links: &[Link],
+    links_of: &FxHashMap<CellId, Vec<usize>>,
+    placed: &mut FxHashSet<CellId>,
+) -> Component {
+    let mut places = FxHashMap::from_iter([(root, 0)]);
+    let mut cells = vec![root];
+    let mut waiting = VecDeque::from([root]);
+    let mut done = FxHashSet::default();
+    let mut joins = Vec::new();
+    let mut pins = Vec::new();
+    while let Some(cell) = waiting.pop_front() {
+        for &index in &links_of[&cell] {
+            if !done.insert(index) {
+                continue;
+            }
+            let link = &links[index];
+            let [driver, user] = [link.driver.cell, link.user.cell].map(|cell| {
+                *places.entry(cell).or_insert_with(|| {
+                    placed.insert(cell);
+                    cells.push(cell);
+                    waiting.push_back(cell);
+                    cells.len() - 1
+                })
+            });
+            joins.push(Join {
+                driver,
+                output: link.driver.port,
+                user,
+                input: link.user.port,
+            });
+            pins.push(Arc::clone(&link.pin));
+        }
+    }
+    let types = cells.iter().map(|&cell| ctx.design.cell(cell).cell_type);
+    let types = types.collect();
+    Component {
+        cells,
+        shape: Shape { types, joins },
+        pins,
+    }
+}
+
+impl Component {
+    /// The BELs of all cells with the first one on `start`, or `None` where a link has no wire.
+    fn bels(&self, ctx: &Context, start: BelId) -> Option<Vec<BelId>> {
+        let mut bels: Vec<Option<BelId>> = vec![None; self.cells.len()];
+        bels[0] = Some(start);
+        for (join, pin) in self.shape.joins.iter().zip(&self.pins) {
+            let output = |bel| BelPin::new(bel, join.output);
+            match (bels[join.driver], bels[join.user]) {
+                (Some(driver), Some(user)) => {
+                    if !pin.connects(user, output(driver)) {
+                        return None;
+                    }
+                }
+                (Some(driver), None) => bels[join.user] = Some(pin.user(output(driver))?),
+                (None, Some(user)) => {
+                    let driver = CellTypePort::new(self.shape.types[join.driver], join.output);
+                    bels[join.driver] = Some(pin.driver(ctx, user, driver)?);
+                }
+                (None, None) => unreachable!("a join leads to a cell that has a place"),
+            }
+        }
+        bels.into_iter().collect()
+    }
+
+    /// The offsets that most BELs of the first cell have. Rows without the BEL type, such as
+    /// those of a clock spine, make the steps of a long chain differ from place to place.
+    fn geometry(&self, ctx: &Context) -> Option<Geometry> {
+        let chipdb = ctx.chipdb();
+        let mut found: FxHashMap<Vec<[i32; 3]>, (usize, Vec<BelId>)> = FxHashMap::default();
+        for &start in ctx.bels_valid_for_cell_type(self.shape.types[0]).iter() {
+            let Some(bels) = self.bels(ctx, start) else {
+                continue;
+            };
+            let root = chipdb.bel_loc(start);
+            let offsets = bels.iter().map(|&bel| {
+                let loc = chipdb.bel_loc(bel);
+                [loc.x - root.x, loc.y - root.y, loc.z - root.z]
+            });
+            let (count, starts) = found.entry(offsets.collect()).or_default();
+            *count += 1;
+            let kind = |bel: BelId| (chipdb.tile_type_index(bel.tile()), bel.index());
+            if starts.iter().all(|&other| kind(other) != kind(start)) {
+                starts.push(start);
+            }
+        }
+        let most = found
+            .into_iter()
+            .max_by_key(|(offsets, (count, _))| (*count, Reverse(offsets.clone())));
+        let (offsets, (_, starts)) = most?;
+        let offsets = offsets.into_iter().map(|[x, y, z]| ClusterOffset {
+            x,
+            y,
+            z,
+            abs_z: false,
+        });
+        Some(Geometry {
+            offsets: offsets.collect(),
+            starts,
+        })
+    }
+
+    fn fault(&self, ctx: &Context, fault: ClusterFault) -> PackerError {
+        PackerError::Cluster {
+            cell: ctx.cell(self.cells[0]).name().to_owned(),
+            cells: self.cells.len(),
+            fault,
+        }
+    }
+}
+
+/// Whether the cluster of `root` is legal on an empty device with `root` on one of `starts`.
+fn fits(ctx: &mut Context, root: CellId, starts: &[BelId]) -> bool {
+    starts.iter().any(|&start| {
+        let is_bound = ctx.try_bind_bel(root, start, PlaceStrength::Weak).is_ok();
+        if is_bound {
+            ctx.try_unbind_cell(root)
+                .expect("the cluster that was bound leaves its BELs");
+        }
+        is_bound
+    })
+}
+
+/// Put each cell without a cluster beside the cell in front of one of its inputs, where the
+/// wires inside a tile connect them and the tile stays legal. Returns the number of cells.
+fn join_neighbours(
+    ctx: &mut Context,
+    connections: &mut Connections,
+    geometries: &FxHashMap<CellId, Arc<Geometry>>,
+) -> usize {
+    let cells: Vec<CellId> = ctx
+        .design
+        .iter_alive_cells()
+        .map(|(cell, _)| cell)
+        .collect();
+    let mut joined = 0;
+    let mut single: FxHashMap<IdString, Vec<BelId>> = FxHashMap::default();
+    for cell in cells {
+        if ctx.design.cell(cell).cluster.is_some() {
+            continue;
+        }
+        for (driver, step) in neighbours(ctx, connections, cell) {
+            let root = ctx.design.cell(driver).cluster.unwrap_or(driver);
+            let starts = match geometries.get(&root) {
+                Some(geometry) => &geometry.starts,
+                None => single
+                    .entry(ctx.design.cell(root).cell_type)
+                    .or_insert_with_key(|&cell_type| one_of_each_kind(ctx, cell_type)),
+            };
+            if joins(ctx, driver, cell, step, starts) {
+                joined += 1;
+                break;
+            }
+        }
+    }
+    joined
+}
+
+/// The cells that drive `cell` by wires inside a tile, with the step in z to `cell`.
+fn neighbours(ctx: &Context, connections: &mut Connections, cell: CellId) -> Vec<(CellId, i32)> {
+    let mut ports: Vec<_> = ctx.design.cell(cell).ports().keys().copied().collect();
+    ports.sort_unstable_by_key(|port| port.index());
+    let mut found = Vec::new();
+    for port in ports {
+        let user = CellPin::new(cell, port);
+        let net = ctx.design.cell(cell).port_net(port);
+        let driver = net.and_then(|net| ctx.design.net(net).driver());
+        let Some(driver) = driver.filter(|driver| driver.cell != cell) else {
+            continue;
+        };
+        let steps = connections.local_steps(ctx, type_port(ctx, user), type_port(ctx, driver));
+        found.extend(steps.into_iter().map(|step| (driver.cell, step)));
+    }
+    found
+}
+
+/// Add `cell` to the cluster of `driver` if the cluster stays legal.
+fn joins(ctx: &mut Context, driver: CellId, cell: CellId, step: i32, starts: &[BelId]) -> bool {
+    let cluster = ctx.design.cell(driver).cluster;
+    let root = cluster.unwrap_or(driver);
+    if cluster.is_none() {
+        start_cluster(ctx, driver, 0, false);
+    }
+    let place = ctx.cluster_offset(driver);
+    let offset = ClusterOffset {
+        x: place.x,
+        y: place.y,
+        z: place.z + step,
+        abs_z: false,
+    };
+    join_cluster(ctx, root, cell, offset);
+    let fits = fits(ctx, root, starts);
+    if !fits {
+        leave_cluster(ctx, cell);
+        if cluster.is_none() {
+            leave_cluster(ctx, driver);
+        }
+    }
+    fits
+}
+
+fn one_of_each_kind(ctx: &Context, cell_type: IdString) -> Vec<BelId> {
+    let mut seen = FxHashSet::default();
+    let bels = ctx.bels_valid_for_cell_type(cell_type);
+    let kind = |bel: BelId| (ctx.chipdb().tile_type_index(bel.tile()), bel.index());
+    bels.iter()
+        .copied()
+        .filter(|&bel| seen.insert(kind(bel)))
+        .collect()
+}

@@ -17,6 +17,7 @@ const LUT5_INPUTS: usize = 5;
 pub(crate) enum LutPin {
     Input,
     WritePort,
+    WriteData,
     Output,
 }
 
@@ -24,8 +25,10 @@ impl LutPin {
     pub(crate) fn of(name: &str) -> Self {
         match name {
             "A1" | "A2" | "A3" | "A4" | "A5" | "A6" => Self::Input,
-            "CLK" | "WE" | "DI1" | "DI2" | "WA1" | "WA2" | "WA3" | "WA4" | "WA5" | "WA6"
-            | "WA7" | "WA8" => Self::WritePort,
+            "CLK" | "WE" | "WA1" | "WA2" | "WA3" | "WA4" | "WA5" | "WA6" | "WA7" | "WA8" => {
+                Self::WritePort
+            }
+            "DI1" | "DI2" => Self::WriteData,
             "O6" | "O5" | "MC31" => Self::Output,
             other => panic!("{other} is not a pin of a Himbächel xilinx SLICE_LUTX BEL"),
         }
@@ -609,6 +612,7 @@ mod tests {
     #[case::input("A6", LutPin::Input)]
     #[case::write_address("WA8", LutPin::WritePort)]
     #[case::write_clock("CLK", LutPin::WritePort)]
+    #[case::write_data("DI2", LutPin::WriteData)]
     #[case::cascade("MC31", LutPin::Output)]
     #[case::fractured_output("O5", LutPin::Output)]
     fn lut_pin_roles(#[case] name: &str, #[case] role: LutPin) {

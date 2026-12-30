@@ -74,11 +74,11 @@ pub(crate) fn measure_costs(
 
 /// Synthesise the module `top` of Verilog `sources`.
 ///
-/// `costs` is the file that `measure_costs` gives. Without `passes` the design maps to
-/// cells. The suffix of `output` gives its form: `.json` for nextpnr JSON, `.mlir` for the
+/// Without `passes` the design maps to the BELs of the technology, or under `library_cells` to
+/// its cells. The suffix of `output` gives its form: `.json` for nextpnr JSON, `.mlir` for the
 /// `pnr` dialect or `.v` for Verilog. Returns the notes of the passes.
 #[pyfunction]
-#[pyo3(signature = (sources, *, top, circt, technology, chipdb, costs, output, passes=None))]
+#[pyo3(signature = (sources, *, top, circt, technology, chipdb, costs, output, passes=None, library_cells=false))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Python passes each one by its name"
@@ -93,20 +93,24 @@ pub(crate) fn synthesise(
     costs: PathBuf,
     output: PathBuf,
     passes: Option<String>,
+    library_cells: bool,
 ) -> PyResult<String> {
     py.detach(move || {
         let form = OutputForm::of(&output)?;
         let target = Target::load(&circt, &technology, &chipdb)?;
         let costs = TechnologyCosts::read(&costs, &target.technology, target.device);
         let costs = Arc::new(costs.map_err(failed)?);
+        let pipeline = passes.unwrap_or_else(|| match library_cells {
+            true => MAPPING_PIPELINE.to_owned(),
+            false => target.technology.placeable_pipeline(),
+        });
         let context = Context::new(&target.circt, costs).with_technology(target.technology);
         let sources = VerilogSources {
             files: sources,
             top,
         };
-        let pipeline = passes.as_deref().unwrap_or(MAPPING_PIPELINE);
         let mut module = context.import_verilog(&sources).map_err(failed)?;
-        let notes = module.run_passes(pipeline).map_err(failed)?;
+        let notes = module.run_passes(&pipeline).map_err(failed)?;
         let design = match form {
             OutputForm::Verilog => module.export_verilog(),
             OutputForm::Netlist(NetlistForm::Json) => module.export_json(),

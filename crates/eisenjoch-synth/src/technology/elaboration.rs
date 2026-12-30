@@ -74,13 +74,15 @@ impl TechnologyMap {
     /// The files, where each template has a name of its own. So a template can instantiate
     /// the generic cell that it or another one maps.
     pub(crate) fn texts(&self) -> impl Iterator<Item = String> + '_ {
-        self.files.iter().enumerate().map(|(index, file)| {
+        let black_boxes = self.black_boxes.iter().map(|file| file.text.clone());
+        let files = self.files.iter().enumerate().map(|(index, file)| {
             let templates = self.templates.iter();
             let templates = templates.filter(|template| template.file == index);
             file.text_with_names(
                 templates.map(|template| (&template.header, template.symbol.as_str())),
             )
-        })
+        });
+        black_boxes.chain(files)
     }
 }
 

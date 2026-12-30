@@ -178,7 +178,7 @@ impl Cells {
             }
             cells.push(files);
         }
-        let map = TechnologyMap::new(maps)?;
+        let map = TechnologyMap::new(maps, None)?;
         let elaborated = Elaborated::all(&cells, &map, real.file)?;
         let known = cells.iter().filter_map(|files| files.known).collect();
         let mut luts = None;

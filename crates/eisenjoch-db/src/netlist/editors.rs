@@ -36,6 +36,15 @@ impl<'a> CellEditor<'a> {
         self
     }
 
+    /// Make an input a two-way port, which stays a user of its net. Panics when the cell has no
+    /// such input.
+    pub fn make_two_way(&mut self, name: IdString) -> &mut Self {
+        let port = self.cell.ports.get_mut(&name);
+        let port = port.filter(|port| port.port_type == PortType::In);
+        port.expect("the cell has the input").port_type = PortType::InOut;
+        self
+    }
+
     pub fn set_port_net(
         &mut self,
         port: IdString,

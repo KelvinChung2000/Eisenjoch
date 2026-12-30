@@ -24,6 +24,7 @@ def synthesise(
     costs: Path,
     output: Path,
     passes: str | None = None,
+    library_cells: bool = False,
 ) -> str: ...
 
 WORD_LEVEL_PASSES: str

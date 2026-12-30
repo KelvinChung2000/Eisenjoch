@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::chipdb::{PipId, WireId};
 use crate::common::{IdString, PlaceStrength};
-use crate::context::{lut_permutation_pip, Context, XILINX_UARCH};
+use crate::context::{lut_permutation_pip, Context, LutPorts, XILINX_UARCH};
 use crate::netlist::{CellId, NetId, PortType, Property};
 use crate::output::routed_json::{pip_name, wire_name};
 use crate::packer::helpers::{connect_port, disconnect_port};
@@ -339,10 +339,14 @@ fn eighth_luts(
     routed: &[RoutedPermutation],
 ) -> Result<BTreeSet<CellId>, LutPermutationError> {
     let chipdb = ctx.chipdb();
+    let ports = LutPorts::new(ctx);
     let mut luts = BTreeSet::new();
     for r in routed {
         let input = chipdb.canonical_wire(chipdb.pip_dst_wire(r.pip));
         for &(cell, port) in sinks.get(&input).into_iter().flatten() {
+            if ports.uses_write_port(ctx, cell) {
+                continue;
+            }
             let expected = r.permutation.to;
             if ctx.name_of(port) != expected.port() {
                 return Err(LutPermutationError::NotLutInput {

@@ -34,7 +34,8 @@ impl Digest {
 impl Manifest {
     fn files(&self) -> impl Iterator<Item = &Path> {
         let cells = self.cells.values().flat_map(super::Entry::files);
-        let maps = self.maps.values().flat_map(|map| &map.files);
+        let maps = self.maps.values();
+        let maps = maps.flat_map(|map| map.files.iter().chain(&map.black_boxes));
         let constructions = self.constructions.values();
         let constructions = constructions.flat_map(super::ConstructionEntry::files);
         let single: [&PathBuf; 2] = [&self.black_boxes, &self.timing];

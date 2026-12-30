@@ -15,6 +15,7 @@ use crate::frontend::{
     parse_routed_json, region_rects, RoutedAttribute, REGION_SETTING_PREFIX, SDC_SETTING,
 };
 use crate::netlist::{CellId, CellInfo, NetId, NetInfo, PortType, Property};
+use crate::packer::restore_packed_rules;
 
 const CREATOR: &str = "eisenjoch";
 const YOSYS_TRUE: &str = "00000000000000000000000000000001";
@@ -117,6 +118,7 @@ pub fn routed_json(ctx: &Context) -> Result<serde_json::Value, RoutedJsonError> 
 }
 
 /// An editable context on `chipdb` holding the design that `routed_json` describes, bound in place.
+/// A device with its site wires in the chip database gets the rules of its sites, as in the packer.
 ///
 /// User and Locked bindings keep their strength and every other binding becomes Strong. Fails on a
 /// file `parse_routed_json` rejects, two cells on one BEL, or two nets on one wire node.
@@ -161,6 +163,7 @@ pub fn reopen(chipdb: ChipDb, routed_json: &serde_json::Value) -> Result<Context
         }
         ctx.design.net_edit(net).add_wire(wire, pip, strength);
     }
+    restore_packed_rules(&mut ctx);
     Ok(ctx)
 }
 

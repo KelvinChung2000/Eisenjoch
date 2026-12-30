@@ -2,7 +2,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::context_in;
+use common::{context_in, technology_in};
 use eisenjoch_db::common::IdStringPool;
 use eisenjoch_db::frontend::parse_json;
 use eisenjoch_db::netlist::{CellInfo, Design, PortType, Property};
@@ -128,6 +128,35 @@ fn an_instance_keeps_its_attributes_through_the_mapping(
 #[case::fabulous("../../technologies/fabulous", &["LUT4_HA", "LUTFF_SR", "RegFile_32x4", "MULADD"])]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn the_mapping_pipeline_ends_in_cells(#[case] technology: &str, #[case] expected: &[&str]) {
+    let types = types_after(technology, MAPPING_PIPELINE);
+    for &cell in expected {
+        assert!(types.contains(cell), "no {cell} in {types:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn the_placeable_pipeline_ends_in_bels() {
+    let technology = "../../technologies/xc7";
+    let pipeline = technology_in(technology).placeable_pipeline();
+    let bels = [
+        "BUFGCTRL",
+        "CARRY4_BEL",
+        "DSP48E1_DSP48E1",
+        "INBUF",
+        "OUTBUF",
+        "PAD",
+        "SLICE_FFX",
+        "SLICE_LUTX",
+    ];
+    assert_eq!(
+        types_after(technology, &pipeline),
+        bels.map(str::to_owned).into()
+    );
+}
+
+/// The types of the cells of a design with a memory, a sum, a product and registers.
+fn types_after(technology: &str, pipeline: &str) -> BTreeSet<String> {
     let text = "hw.module @top(in %clk : i1, in %reset : i1, in %write : i1, in %a : i5, in %step : i24, in %x : i8, in %y : i8, out total : i24, out full : i1, out area : i16) {
         %clock = seq.to_clock %clk
         %memory = seq.firmem 0, 1, old, port_order : <32 x 24>
@@ -143,16 +172,12 @@ fn the_mapping_pipeline_ends_in_cells(#[case] technology: &str, #[case] expected
         %area = comb.mul %wide_x, %wide_y : i16
         hw.output %total, %full, %area : i24, i1, i16
     }";
-    let json = netlist(technology, MAPPING_PIPELINE, text).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let cells = json["modules"]["top"]["cells"].as_object().unwrap();
-    let types: BTreeSet<_> = cells
-        .values()
-        .map(|cell| cell["type"].as_str().unwrap())
-        .collect();
-    for cell in expected {
-        assert!(types.contains(cell), "no {cell} in {types:?}");
-    }
+    let json = netlist(technology, pipeline, text).expect("the design maps to cells");
+    let json: serde_json::Value = serde_json::from_str(&json).expect("the export is JSON");
+    let cells = json["modules"]["top"]["cells"].as_object();
+    let cells = cells.expect("the module has cells").values();
+    let types = cells.map(|cell| cell["type"].as_str().expect("a cell has a type"));
+    types.map(str::to_owned).collect()
 }
 
 #[test]

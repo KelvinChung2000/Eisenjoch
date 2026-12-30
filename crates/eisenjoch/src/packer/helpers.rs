@@ -82,3 +82,25 @@ pub(super) fn join_cluster(ctx: &mut Context, root: CellId, child: CellId, offse
     cluster.add_member(child);
     cluster.add_constrained_child(child);
 }
+
+/// Take `cell` out of its cluster. A root may leave only when it has no children.
+pub(super) fn leave_cluster(ctx: &mut Context, cell: CellId) {
+    let root = ctx.design.cell(cell).cluster;
+    let root = root.expect("only a cell of a cluster leaves one");
+    let clusters = &mut ctx.design.clusters;
+    if root == cell {
+        let cluster = clusters.remove(&root);
+        let children = cluster.map_or(0, |cluster| cluster.constr_children.len());
+        assert_eq!(children, 0, "a root leaves after its children");
+    } else {
+        let cluster = clusters
+            .get_mut(&root)
+            .expect("start_cluster registers every root");
+        cluster.members.retain(|&member| member != cell);
+        cluster.constr_children.retain(|&child| child != cell);
+    }
+    ctx.design
+        .cell_edit(cell)
+        .set_cluster(None)
+        .set_constraints(0, 0, 0, false);
+}

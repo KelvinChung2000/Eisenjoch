@@ -459,6 +459,7 @@ dependencies = [
  "env_logger",
  "faer",
  "fasm-toolkit",
+ "himbaechel-fixtures",
  "lapjv",
  "lasso",
  "libc",

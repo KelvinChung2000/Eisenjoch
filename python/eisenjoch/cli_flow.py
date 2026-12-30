@@ -151,10 +151,14 @@ def check_router(
     )
 
 
-def open_context(*, chipdb: Path | None, device: str | None = None) -> Context:
+def open_context(
+    *, chipdb: Path | None, device: str | None = None, package: str | None = None
+) -> Context:
     with reporting("Error creating context"):
         return eisenjoch.Context(
-            chipdb=None if chipdb is None else str(chipdb), device=device
+            chipdb=None if chipdb is None else str(chipdb),
+            device=device,
+            package=package,
         )
 
 

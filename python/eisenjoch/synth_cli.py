@@ -57,6 +57,14 @@ def synth_command(  # noqa: PLR0913
     word_level: Annotated[
         bool, typer.Option("--word-level", help="Stop before the mapping to cells")
     ] = False,
+    library_cells: Annotated[
+        bool,
+        typer.Option(
+            "--library-cells",
+            help="Keep the library cells, which nextpnr and simulation models take, "
+            "in the place of the BELs that `eisenjoch place` takes",
+        ),
+    ] = False,
     passes: Annotated[
         str | None, typer.Option(help="Pass pipeline in the place of the usual one")
     ] = None,
@@ -70,6 +78,10 @@ def synth_command(  # noqa: PLR0913
         "--word-level gives no cells, and a netlist needs them; end --output in .v",
         when=word_level and output.suffix != ".v",
     )
+    reject(
+        "--library-cells changes the usual passes; remove it, --word-level or --passes",
+        when=library_cells and (word_level or passes is not None),
+    )
     with reporting("Synthesis error"):
         notes = synthesise(
             sources,
@@ -80,6 +92,7 @@ def synth_command(  # noqa: PLR0913
             costs=technology / COST_FILE if costs is None else costs,
             output=output,
             passes=WORD_LEVEL_PASSES if word_level else passes,
+            library_cells=library_cells,
         )
     typer.echo(notes, nl=False, err=True)
 
