@@ -138,7 +138,7 @@ pods! {
     }
 
     /// The node references of a tile shape, by wire index. Versions 6 and 7 list the references,
-    /// and version 9 lists pointers to chunks. [`ChipDb::node_ref`](super::ChipDb::node_ref) reads both.
+    /// and versions 8 and 9 list pointers to chunks. [`ChipDb::node_ref`](super::ChipDb::node_ref) reads both.
     pub struct WireToNodePod {
         offset: i32,
         length: u32,
@@ -384,7 +384,7 @@ impl WireToNodePod {
     pub(super) fn node_ref(&self, version: FormatVersion, wire: usize) -> Option<&RelNodeRefPod> {
         match version {
             FormatVersion::V6 | FormatVersion::V7 => self.refs().get().get(wire),
-            FormatVersion::V9 => self.chunked_node_ref(wire),
+            FormatVersion::V8 | FormatVersion::V9 => self.chunked_node_ref(wire),
         }
     }
 }

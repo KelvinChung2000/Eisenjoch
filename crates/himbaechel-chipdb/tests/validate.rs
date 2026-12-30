@@ -114,7 +114,6 @@ fn supported_version_loads(#[case] version: i32) {
 
 #[rstest]
 #[case(5)]
-#[case(8)]
 #[case(10)]
 fn other_version_is_rejected(#[case] version: i32) {
     let error = with_version(version).expect_err("the layout of this version is unknown");
@@ -122,7 +121,7 @@ fn other_version_is_rejected(#[case] version: i32) {
         error.to_string(),
         format!(
             "the chip database has format version {version}, and this release reads versions 6, 7, \
-             9. Regenerate the chip database with a matching version of nextpnr."
+             8, 9. Regenerate the chip database with a matching version of nextpnr."
         )
     );
 }

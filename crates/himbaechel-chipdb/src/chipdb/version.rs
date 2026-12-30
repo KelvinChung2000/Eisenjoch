@@ -6,11 +6,12 @@ use super::pod::{ChipInfoPartNumbersPod, ChipInfoPod};
 pub enum FormatVersion {
     V6 = 6,
     V7 = 7,
+    V8 = 8,
     V9 = 9,
 }
 
 impl FormatVersion {
-    pub const ALL: [Self; 3] = [Self::V6, Self::V7, Self::V9];
+    pub const ALL: [Self; 4] = [Self::V6, Self::V7, Self::V8, Self::V9];
 
     pub(super) fn from_number(number: i32) -> Option<Self> {
         Self::ALL
@@ -32,7 +33,7 @@ impl FormatVersion {
 
     pub(super) const fn part_numbers_size(self) -> usize {
         match self {
-            Self::V6 | Self::V7 => 0,
+            Self::V6 | Self::V7 | Self::V8 => 0,
             Self::V9 => size_of::<ChipInfoPartNumbersPod>(),
         }
     }

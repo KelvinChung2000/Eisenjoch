@@ -429,7 +429,7 @@ impl<'a> Validator<'a> {
             FormatVersion::V6 | FormatVersion::V7 => {
                 visit(&at, self.slice(&at, shape.wire_to_node.refs())?)
             }
-            FormatVersion::V9 => {
+            FormatVersion::V8 | FormatVersion::V9 => {
                 for (site, chunk) in self.slice(&at, shape.wire_to_node.chunks())?.sites(&at) {
                     visit(&site, self.chunk(&site, chunk)?)?;
                 }

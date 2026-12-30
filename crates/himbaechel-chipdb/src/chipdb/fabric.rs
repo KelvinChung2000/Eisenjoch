@@ -170,7 +170,7 @@ impl Fabric {
                     out.link(field, wires)?;
                 }
             }
-            FormatVersion::V9 => write_chunks(out, fields.zip(&tiles))?,
+            FormatVersion::V8 | FormatVersion::V9 => write_chunks(out, fields.zip(&tiles))?,
         }
 
         out.link_records(
