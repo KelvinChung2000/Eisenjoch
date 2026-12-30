@@ -1,5 +1,6 @@
 //! Small invented fabrics with FASM names, for the tests of crates that read chip databases.
 
+pub mod chain_column;
 pub mod devices;
 pub mod fixtures;
 pub mod grid;

@@ -30,6 +30,13 @@ Pcf = Annotated[
     Path | None,
     typer.Option(help="FABulous physical constraints file, applied before packing"),
 ]
+Package = Annotated[
+    str | None,
+    typer.Option(
+        help="Package of the part, whose bonded pads the IO cells take; needed where the "
+        "chipdb has several"
+    ),
+]
 ClockSkew = Annotated[
     Path | None,
     typer.Option(

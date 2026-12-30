@@ -4,10 +4,10 @@ use std::sync::Arc;
 use super::helpers::{join_cluster, start_cluster, ClusterOffset};
 use super::rules::{get_packing_rules, PackingRule};
 use super::tagger::CellTagger;
-use super::{cgra, fabulous, passes, PackOptions, PackerError};
+use super::{bel_netlist, cgra, clusters, fabulous, passes, PackOptions, PackerError};
 use crate::context::{
-    shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModuloSharing, Reachability,
-    SiteRouter, SoleDriverRules, XILINX_UARCH,
+    shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModeRules, ModuloSharing,
+    Reachability, SiteRouter, SoleDriverRules, XILINX_UARCH,
 };
 use crate::netlist::CellId;
 use crate::plugin::{PackerPlugin, PluginContext};
@@ -46,12 +46,7 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
         }
         XILINX_UARCH => {
             passes::remove_nextpnr_iobs(ctx);
-            let shared = shared_wire_rule(ctx);
-            let site = Arc::new(SiteRouter::new(ctx));
-            ctx.set_site_router(Arc::clone(&site));
-            ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
-                shared(ctx, bel) && site.is_valid(ctx, bel)
-            }));
+            return pack_bel_netlist(ctx);
         }
         _ => {
             passes::pack_io(ctx);
@@ -60,6 +55,39 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
     }
     cluster_by_rules(ctx);
     Ok(())
+}
+
+/// Pack a netlist whose cells are BELs already, by the wiring of the chip database alone.
+fn pack_bel_netlist(ctx: &mut Context) -> Result<(), PackerError> {
+    bel_netlist::choose_bel_types(ctx)?;
+    bel_netlist::check_bel_types(ctx)?;
+    bel_netlist::name_bus_pins(ctx);
+    bel_netlist::choose_package(ctx)?;
+    bel_netlist::direct_pads(ctx);
+    let removed = bel_netlist::remove_feed_throughs(ctx);
+    log::debug!("Removed {removed} feed-through cells");
+    install_site_rules(ctx);
+    clusters::cluster_by_connections(ctx)
+}
+
+/// What the packer sets on the context beside the netlist, for a packed design from a file.
+pub fn restore_packed_rules(ctx: &mut Context) {
+    if ctx.chipdb().uarch() == XILINX_UARCH {
+        bel_netlist::drive_from_pads(ctx);
+        install_site_rules(ctx);
+    }
+}
+
+/// Install the validity check and the pip rule of a device whose chip database has the wires
+/// inside its sites.
+fn install_site_rules(ctx: &mut Context) {
+    let shared = shared_wire_rule(ctx);
+    let modes = ModeRules::new(ctx);
+    let site = Arc::new(SiteRouter::new(ctx));
+    ctx.set_site_router(Arc::clone(&site));
+    ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
+        shared(ctx, bel) && modes.is_valid(ctx, bel) && site.is_valid(ctx, bel)
+    }));
 }
 
 fn cluster_by_rules(ctx: &mut Context) {

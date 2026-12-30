@@ -41,6 +41,7 @@ def place_command(  # noqa: PLR0913
     sdc: options.Sdc = None,
     pcf: options.Pcf = None,
     clock_skew: options.ClockSkew = None,
+    package: options.Package = None,
     regions: options.Regions = None,
     checkpoint: options.Checkpoint = None,
     min_ii: options.MinIi = None,
@@ -58,7 +59,7 @@ def place_command(  # noqa: PLR0913
         freq_mhz=freq,
     )
     constraints.check()
-    ctx = open_context(chipdb=chipdb)
+    ctx = open_context(chipdb=chipdb, package=package)
     load_and_pack(
         ctx,
         netlist,

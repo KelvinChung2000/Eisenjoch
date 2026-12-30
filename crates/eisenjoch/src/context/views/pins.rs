@@ -1,7 +1,7 @@
 use crate::chipdb::BelId;
 use crate::common::IdString;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BelPin {
     bel: BelId,
     port: IdString,

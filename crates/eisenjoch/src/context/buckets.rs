@@ -144,6 +144,16 @@ impl Context {
         Ok(())
     }
 
+    pub fn has_package(&self) -> bool {
+        self.package.is_some()
+    }
+
+    /// The packages that the chip database lists, in its order.
+    pub fn package_names(&self) -> impl Iterator<Item = &str> {
+        let packages = self.chipdb.chip_info().packages.get().iter();
+        packages.filter_map(|package| self.chipdb.constid_str(package.name))
+    }
+
     /// Keep `bel` out of every bucket, so no placer chooses it. Explicit bindings still reach it.
     pub fn prohibit_bel(&mut self, bel: BelId) {
         self.prohibited_bels.insert(bel);
