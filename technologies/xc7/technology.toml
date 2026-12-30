@@ -94,6 +94,14 @@ map = "cells/output_pad_map.v"
 function = "../common/clock_buffer.v"
 map = "cells/clock_buffer_map.v"
 
+[maps.bels]
+files = [
+    "bels/logic_map.v",
+    "bels/carry_map.v",
+    "bels/io_map.v",
+]
+black_boxes = "bels/bels.v"
+
 [constructions.add]
 function = "../common/constructions/add.v"
 maps = [

@@ -141,8 +141,22 @@ uv run eisenjoch route placed.json --chipdb chipdb-named.bin --fasm design.fasm
 ```
 
 The placement is that of the whole flow. The routes can differ, because the router takes
-the nets in the order of the file. `eisenjoch` does not pack 7-series cells, so a design for
-a 7-series part goes from `eisenjoch synth` to `nextpnr-himbaechel`.
+the nets in the order of the file.
+
+A 7-series design takes the same three stages. `--package` names the package of the part, and
+the pads without a `BEL` attribute go to its bonded pads. `--device` is not necessary:
+
+```sh
+uv run eisenjoch synth top.v --top top --technology technologies/xc7 \
+  --chipdb chipdb-xc7a100t.bin -o mapped.json
+uv run eisenjoch place mapped.json --chipdb chipdb-xc7a100t.bin --package fgg676 \
+  --freq 100 -o placed.json
+uv run eisenjoch route placed.json --chipdb chipdb-xc7a100t.bin -o routed.json
+```
+
+`eisenjoch synth` writes the BELs of the technology, see
+[Map the cells to BELs](#map-the-cells-to-bels). `nextpnr-himbaechel` and the simulation
+models need the library cells, which `eisenjoch synth --library-cells` writes.
 
 ### Work on the passes
 
@@ -210,7 +224,7 @@ The manifest has these entries:
 | `cells.<name>` | A generic cell that the passes can use, see [Describe a cell](#describe-a-cell). The cell `lut` is required. |
 | `constructions.<name>` | An operator that the technology builds from cells: its `function` file and its `maps`. See [Build sums and comparisons](#build-sums-and-comparisons). |
 | `construction_helpers` | Files with modules that these map files share, such as the carry chain. |
-| `maps.<name>` | Optional. The `files` and the `defines` of a `techmap` step of your own, which `techmap{map=<name>}` runs. |
+| `maps.<name>` | Optional. The `files` and the `defines` of a `techmap` step of your own, which `techmap{map=<name>}` runs. `black_boxes` names a file with the cells that only this map uses. The map `bels` is the last step of `eisenjoch synth`, see [Map the cells to BELs](#map-the-cells-to-bels). |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
@@ -541,6 +555,37 @@ parameter [(WIDTH << ADDRESS)-1:0] CONTENTS = 0
 reg [WIDTH-1:0] words [2**ADDRESS-1:0];
 initial words = {>>{CONTENTS}};
 ```
+
+### Map the cells to BELs
+
+The packer needs cells that are BELs of the chip database, with the names of their pins. The
+map `bels` of the manifest makes them from the library cells. It also ties the pins that the
+design leaves open. A technology without this map has BELs as its cells already.
+
+The packer finds the rest in the wires of the chip database. A pin that the general routing
+cannot reach is dedicated, and the cells at both ends of its wires become one cluster, such as
+a carry chain. A flip-flop joins the LUT that drives it where wires inside the tile connect them.
+
+The map sets these attributes on a BEL for what the wires do not show:
+
+| Attribute | Content |
+| --- | --- |
+| `BEL_TYPES` | The BEL types that can hold the cell, with spaces between them. The packer takes the first one that the device has. |
+| `FEED_THROUGH` | Marks a cell whose output is its input, before a dedicated pin. The packer removes it when a cell of the same type and attributes drives it. |
+| `MODE_<pin>` | The setting of a pin, such as the clock edge. Cells whose pins share a wire need the same one. |
+| `TILE_MODE` | The setting of a tile. All cells of the tile that have the attribute need the same one. |
+
+```verilog
+module MUXF7 (output O, input I0, I1, S);
+	wire low, high;
+	(* FEED_THROUGH *) SLICE_LUTX #(.INIT(2'b10)) low_through (.O6(low), .A1(I0));
+	(* FEED_THROUGH *) SLICE_LUTX #(.INIT(2'b10)) high_through (.O6(high), .A1(I1));
+	SELMUX2_1 _TECHMAP_REPLACE_ (.OUT(O), .\0 (low), .\1 (high), .S0(S));
+endmodule
+```
+
+A cell that no BEL of the device fits is an error of `eisenjoch place`. The 7-series map has no
+BEL for latches and for `MUXF9`.
 
 ## Place and route a FABulous project
 

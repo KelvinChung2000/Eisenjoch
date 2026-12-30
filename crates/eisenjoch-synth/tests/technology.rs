@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{lut_entry, LUT4};
-use eisenjoch_synth::{Technology, TechnologyError};
+use eisenjoch_synth::{Technology, TechnologyError, MAPPING_PIPELINE};
 use rstest::rstest;
 
 const FILES: &str = "black_boxes = \"cells.v\"\ntiming = \"timing.sdf\"";
@@ -295,4 +295,16 @@ fn assert_faulty_delays(delays: &str, expected: &[&str]) {
     for expected in expected.iter().chain(&["timing.sdf"]) {
         assert!(error.contains(expected), "{error}");
     }
+}
+
+#[rstest]
+#[case::with_a_bel_map("xc7", "techmap{map=bels},canonicalize")]
+#[case::cells_are_bels("fabulous", MAPPING_PIPELINE)]
+#[ignore = "requires EISENJOCH_SV_ELAB"]
+fn the_bel_map_is_the_last_step_to_a_placeable_netlist(#[case] name: &str, #[case] end: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let technology = Technology::load(&root.join("../../technologies").join(name)).unwrap();
+    let pipeline = technology.placeable_pipeline();
+    assert!(pipeline.starts_with(MAPPING_PIPELINE));
+    assert!(pipeline.ends_with(end), "{pipeline}");
 }

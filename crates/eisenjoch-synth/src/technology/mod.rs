@@ -27,6 +27,7 @@ pub(crate) use map_file::{MapFile, ModuleHeader};
 pub(crate) use timing::{CellDelays, CellTiming, Pin};
 
 use crate::description::{Cells, DescriptionError, Entry, Library};
+use crate::passes::MAPPING_PIPELINE;
 use crate::target::{Device, LutLibrary, Picoseconds};
 use crate::Error;
 use attributes::Role;
@@ -35,6 +36,7 @@ use digest::Digest;
 use template::Template;
 
 const MANIFEST: &str = "technology.toml";
+const BEL_MAP: &str = "bels";
 
 #[derive(Debug, thiserror::Error)]
 pub enum TechnologyError {
@@ -162,6 +164,9 @@ struct Manifest {
 #[serde(deny_unknown_fields)]
 struct MapEntry {
     files: Vec<PathBuf>,
+    /// The declarations of the cells that only this map instantiates.
+    #[serde(default)]
+    black_boxes: Option<PathBuf>,
     #[serde(default)]
     defines: BTreeMap<String, String>,
 }
@@ -170,13 +175,21 @@ struct MapEntry {
 #[derive(Debug)]
 pub(crate) struct TechnologyMap {
     pub(crate) files: Vec<MapFile>,
+    pub(crate) black_boxes: Option<MapFile>,
     pub(crate) templates: Vec<Template>,
 }
 
 impl TechnologyMap {
-    pub(crate) fn new(files: Vec<MapFile>) -> Result<Self, TechnologyError> {
+    pub(crate) fn new(
+        files: Vec<MapFile>,
+        black_boxes: Option<MapFile>,
+    ) -> Result<Self, TechnologyError> {
         let templates = Template::all(&files)?;
-        Ok(Self { files, templates })
+        Ok(Self {
+            files,
+            black_boxes,
+            templates,
+        })
     }
 
     /// The template with the name of a cell in one of the files.
@@ -234,7 +247,10 @@ impl Technology {
             let files = files
                 .map(|file| MapFile::read(directory.join(file), entry.defines.clone(), Role::Map));
             let files = files.collect::<Result<Vec<_>, _>>()?;
-            Ok((name, TechnologyMap::new(files)?))
+            let black_boxes = entry
+                .black_boxes
+                .map(|file| MapFile::read(directory.join(file), entry.defines, Role::BlackBoxes));
+            Ok((name, TechnologyMap::new(files, black_boxes.transpose()?)?))
         });
         let mut maps = maps.collect::<Result<BTreeMap<_, _>, TechnologyError>>()?;
         let real = BlackBoxes {
@@ -276,6 +292,15 @@ impl Technology {
 
     pub fn luts(&self) -> &LutLibrary {
         &self.luts
+    }
+
+    /// The passes from Verilog to the netlist that a placer takes. The map `bels` of the
+    /// manifest is the last one, and without it the cells are the BELs already.
+    pub fn placeable_pipeline(&self) -> String {
+        match self.maps.contains_key(BEL_MAP) {
+            true => format!("{MAPPING_PIPELINE},techmap{{map={BEL_MAP}}},canonicalize"),
+            false => MAPPING_PIPELINE.to_owned(),
+        }
     }
 
     /// What a chip database says about the cells of the technology. The passes do not use a

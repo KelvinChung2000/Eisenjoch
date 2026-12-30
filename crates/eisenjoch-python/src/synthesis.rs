@@ -54,10 +54,11 @@ pub(crate) fn measure_costs(
 
 /// Synthesise the module `top` of Verilog `sources`.
 ///
-/// `costs` is the file that `measure_costs` gives. Without `passes` the design maps to
-/// cells. Returns the design, as nextpnr JSON or as Verilog, and the notes of the passes.
+/// `costs` is the file that `measure_costs` gives. Without `passes` the design maps to the BELs
+/// of the technology, or under `library_cells` to its cells.
+/// Returns the design, as nextpnr JSON or as Verilog, and the notes of the passes.
 #[pyfunction]
-#[pyo3(signature = (sources, *, top, circt, technology, chipdb, costs, passes=None, verilog=false))]
+#[pyo3(signature = (sources, *, top, circt, technology, chipdb, costs, passes=None, library_cells=false, verilog=false))]
 #[expect(
     clippy::too_many_arguments,
     reason = "Python passes each one by its name"
@@ -71,19 +72,23 @@ pub(crate) fn synthesise(
     chipdb: PathBuf,
     costs: PathBuf,
     passes: Option<String>,
+    library_cells: bool,
     verilog: bool,
 ) -> PyResult<(String, String)> {
     py.detach(move || {
         let target = Target::load(&circt, &technology, &chipdb)?;
         let costs = TechnologyCosts::read(&costs, &target.technology, target.device);
         let costs = Arc::new(costs.map_err(failed)?);
+        let pipeline = passes.unwrap_or_else(|| match library_cells {
+            true => MAPPING_PIPELINE.to_owned(),
+            false => target.technology.placeable_pipeline(),
+        });
         let context = Context::new(&target.circt, costs).with_technology(target.technology);
         let sources = VerilogSources {
             files: sources,
             top,
         };
-        let pipeline = passes.as_deref().unwrap_or(MAPPING_PIPELINE);
-        netlist(&context, &sources, pipeline, verilog).map_err(failed)
+        netlist(&context, &sources, &pipeline, verilog).map_err(failed)
     })
 }
 

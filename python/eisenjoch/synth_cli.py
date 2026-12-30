@@ -51,6 +51,14 @@ def synth_command(  # noqa: PLR0913
     word_level: Annotated[
         bool, typer.Option("--word-level", help="Stop before the mapping to cells")
     ] = False,
+    library_cells: Annotated[
+        bool,
+        typer.Option(
+            "--library-cells",
+            help="Keep the library cells, which nextpnr and simulation models take, "
+            "in the place of the BELs that `eisenjoch place` takes",
+        ),
+    ] = False,
     passes: Annotated[
         str | None, typer.Option(help="Pass pipeline in the place of the usual one")
     ] = None,
@@ -67,6 +75,10 @@ def synth_command(  # noqa: PLR0913
         "--word-level gives no cells, and the JSON netlist needs them; add --verilog",
         when=word_level and not verilog,
     )
+    reject(
+        "--library-cells changes the usual passes; remove it, --word-level or --passes",
+        when=library_cells and (word_level or passes is not None),
+    )
     with reporting("Synthesis error"):
         design, notes = synthesise(
             sources,
@@ -76,6 +88,7 @@ def synth_command(  # noqa: PLR0913
             chipdb=chipdb,
             costs=technology / COST_FILE if costs is None else costs,
             passes=WORD_LEVEL_PASSES if word_level else passes,
+            library_cells=library_cells,
             verilog=verilog,
         )
     typer.echo(notes, nl=False, err=True)

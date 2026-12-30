@@ -23,6 +23,7 @@ def synthesise(
     chipdb: Path,
     costs: Path,
     passes: str | None = None,
+    library_cells: bool = False,
     verilog: bool = False,
 ) -> tuple[str, str]: ...
 

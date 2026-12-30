@@ -154,3 +154,28 @@ def test_an_option_before_the_stage_exits_1() -> None:
     result = run("route", "placed.json")
     assert result.exit_code == 1, result.output
     assert "stands before `route`" in result.output
+
+
+@pytest.mark.parametrize(("package", "code"), [("FABulous", 0), ("fgg676", 1)])
+def test_place_takes_a_package_of_the_chipdb(
+    tmp_path: Path, package: str, code: int
+) -> None:
+    chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin"), "--package", package]
+    design = str(FIXTURES / "fabulous_two_flops.json")
+    command = ["place", design, *chipdb, "-o", str(tmp_path / "placed.json")]
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == code, result.output
+    assert ('no package "fgg676"' in result.output) == (code == 1)
+
+
+@pytest.mark.parametrize("option", [["--passes", "cse"], ["--word-level", "--verilog"]])
+def test_library_cells_need_the_usual_passes(tmp_path: Path, option: list[str]) -> None:
+    source = tmp_path / "top.v"
+    source.write_text("module top; endmodule")
+    command = ["synth", str(source), "--top", "top", "--library-cells", *option]
+    technology = Path(__file__).parents[3] / "technologies" / "xc7"
+    inputs = ["--technology", str(technology), "--circt", str(tmp_path)]
+    chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin"), "-o", str(tmp_path / "o")]
+    result = CliRunner().invoke(app, [*command, *inputs, *chipdb])
+    assert result.exit_code == 1, result.output
+    assert "--library-cells changes the usual passes" in result.output
