@@ -1,15 +1,9 @@
 //! Packing for FABulous CGRA fabrics. Yosys names the one bit of a 1-bit port
 //! `P`, but the chipdb names every bit of a bus BEL pin `P[i]`, so a `WIDTH=1`
-//! cell on a bus BEL takes `P[0]`. A pin driven only by other BELs of the tile
-//! needs its driver in the cell's macro, which the chipdb packing rules build.
+//! cell on a bus BEL takes `P[0]`.
 
-use super::helpers::{
-    join_cluster, member_offsets, rename_connected_port, rule_offset, start_cluster,
-};
-use super::rules::{load_rules_from_extra_data, CellTypePort, PackingRule};
-use super::tagger::CellTagger;
+use super::helpers::rename_connected_port;
 use super::PackerError;
-use crate::chipdb::BelPinFlagPod;
 use crate::common::IdString;
 use crate::context::Context;
 use crate::netlist::{CellId, NetId};
@@ -40,85 +34,6 @@ fn single_bit_port_renames(ctx: &Context) -> Vec<(CellId, IdString, IdString)> {
             })
         })
         .collect()
-}
-
-/// Cluster each net's user with its driver as the chipdb's packing rules ask.
-/// The FABulous generator writes `rel_z = driver.z - user.z`, so the user is the
-/// macro base and the driver joins at the rule's offset from it. Returns the
-/// number of drivers joined.
-pub fn constrain_macros(ctx: &mut Context) -> usize {
-    let rules = load_rules_from_extra_data(ctx);
-    let tagger = CellTagger::new(ctx);
-    let mut joined = 0;
-    for rule in &rules {
-        for (user, driver) in rule_matches(ctx, rule) {
-            if tagger.may_pack(ctx, user, driver) && join_macro(ctx, user, driver, rule) {
-                joined += 1;
-            }
-        }
-    }
-    joined
-}
-
-/// The `(user, driver)` pairs `rule` joins. A driver with other users joins only
-/// a user whose pin is INTERNAL: its macro slot may reach no other user, while
-/// an unclustered driver can take a slot that reaches every one.
-fn rule_matches(ctx: &Context, rule: &PackingRule) -> Vec<(CellId, CellId)> {
-    let internal = is_internal_pin(ctx, rule.user);
-    ctx.design
-        .iter_alive_nets()
-        .filter_map(|(net, info)| {
-            let driver = info.driver()?;
-            rule.driver
-                .matches(ctx, driver)
-                .then_some((net, driver.cell))
-        })
-        .flat_map(|(net, driver)| {
-            let users: Vec<_> = ctx.net(net).connected_users().collect();
-            let sole = users.len() == 1;
-            users
-                .into_iter()
-                .filter(move |user| {
-                    (sole || internal) && user.cell != driver && rule.user.matches(ctx, *user)
-                })
-                .map(move |user| (user.cell, driver))
-        })
-        .collect()
-}
-
-fn is_internal_pin(ctx: &Context, pin: CellTypePort) -> bool {
-    let chipdb = ctx.chipdb();
-    let Some(&bel) = ctx.bels_valid_for_cell_type(pin.cell_type).first() else {
-        return false;
-    };
-    let name = ctx.name_of(pin.port);
-    chipdb
-        .fabulous_bel_extra(bel)
-        .pin_flags
-        .get()
-        .iter()
-        .any(|flag| {
-            let (id, flags) = (flag.pin, flag.flags);
-            flags == BelPinFlagPod::FLAG_INTERNAL && chipdb.constid_str(id) == Some(name)
-        })
-}
-
-fn join_macro(ctx: &mut Context, base: CellId, new: CellId, rule: &PackingRule) -> bool {
-    if ctx.design.cell(new).cluster.is_some() {
-        return false;
-    }
-    let root = ctx.design.cell(base).cluster.unwrap_or_else(|| {
-        let pins_root = rule.is_absolute && rule.is_base_rule;
-        let z = if pins_root { rule.base_z } else { 0 };
-        start_cluster(ctx, base, z, rule.is_absolute);
-        base
-    });
-    let offset = rule_offset(ctx, base, root, rule);
-    if member_offsets(ctx, root).any(|taken| taken == offset) {
-        return false;
-    }
-    join_cluster(ctx, root, new, offset);
-    true
 }
 
 /// Errors on the first port of a placeable cell that shares a net with another

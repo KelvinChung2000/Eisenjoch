@@ -9,7 +9,7 @@ use super::bel_netlist::{choose_bel_types, direct_pads, name_bus_pins, remove_fe
 use super::clusters::cluster_by_connections;
 use super::connections::Connections;
 use super::helpers::connect_port;
-use super::rules::CellTypePort;
+use super::passes::CellTypePort;
 use super::PackerError;
 use crate::chipdb::{BelId, ChipDb, FormatVersion, Loc};
 use crate::common::PlaceStrength;

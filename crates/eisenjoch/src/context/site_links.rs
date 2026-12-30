@@ -9,6 +9,7 @@ use super::site_model::{SiteModel, SiteWire, XilinxPipClass};
 use super::site_router::SiteRouter;
 use super::{BucketPin, Context};
 use crate::chipdb::{BelId, Loc, PipId, WireId};
+use crate::netlist::PortType;
 
 /// `driver` reaches `user` without the tile routing, when the BEL of `user`
 /// is `offset` from the BEL of `driver`.
@@ -78,13 +79,56 @@ impl OffsetTally {
     }
 }
 
+/// Links and routed pins, found tile by tile.
+#[derive(Default)]
+struct LinkSurvey {
+    tally: OffsetTally,
+    linked: BTreeSet<BucketPin>,
+    routed: BTreeSet<BucketPin>,
+}
+
+impl LinkSurvey {
+    /// `outputs` reach `sink` inside each tile of its type.
+    fn add_inside_tile(&mut self, sink: BucketPin, z: i32, outputs: &[(BucketPin, i32)]) {
+        for &(driver, from_z) in outputs {
+            self.linked.insert(sink);
+            self.tally.add(driver, sink, [0, 0, z - from_z]);
+        }
+    }
+
+    fn is_routed(&self, sink: BucketPin) -> bool {
+        self.routed.contains(&sink)
+    }
+
+    /// `source` feeds `sink` on the BEL at `at`.
+    fn add_source(&mut self, sink: BucketPin, at: Loc, source: Source) {
+        match source {
+            Source::TileRouting => {
+                self.routed.insert(sink);
+            }
+            Source::Outputs(outputs) => {
+                for (driver, from) in outputs {
+                    self.linked.insert(sink);
+                    let offset = [at.x - from.x, at.y - from.y, at.z - from.z];
+                    self.tally.add(driver, sink, offset);
+                }
+            }
+        }
+    }
+
+    fn into_links(self) -> SiteLinks {
+        SiteLinks {
+            links: self.tally.into_links(),
+            captive: self.linked.difference(&self.routed).copied().collect(),
+        }
+    }
+}
+
 impl SiteLinks {
     pub(super) fn new(ctx: &Context, router: &SiteRouter) -> Self {
         let chipdb = ctx.chipdb();
         let mut sinks_of_type: FxHashMap<i32, Vec<SinkPin>> = FxHashMap::default();
-        let mut routed = BTreeSet::new();
-        let mut linked = BTreeSet::new();
-        let mut tally = OffsetTally::default();
+        let mut survey = LinkSurvey::default();
         for tile in 0..chipdb.num_tiles() {
             let Some(model) = router.model(ctx, tile) else {
                 continue;
@@ -94,33 +138,52 @@ impl SiteLinks {
                 .or_insert_with(|| sink_pins(ctx, tile, model));
             let (x, y) = chipdb.tile_xy(tile);
             for sink in sinks {
-                for &(driver, z) in &sink.outputs {
-                    linked.insert(sink.pin);
-                    tally.add(driver, sink.pin, [0, 0, sink.z - z]);
-                }
+                survey.add_inside_tile(sink.pin, sink.z, &sink.outputs);
                 for input in &sink.inputs {
-                    if routed.contains(&sink.pin) {
+                    if survey.is_routed(sink.pin) {
                         break;
                     }
-                    match dedicated_source(ctx, router, WireId::new(tile, input.0)) {
-                        Source::TileRouting => {
-                            routed.insert(sink.pin);
-                        }
-                        Source::Outputs(outputs) => {
-                            for (driver, from) in outputs {
-                                linked.insert(sink.pin);
-                                let offset = [x - from.x, y - from.y, sink.z - from.z];
-                                tally.add(driver, sink.pin, offset);
-                            }
-                        }
-                    }
+                    let source = dedicated_source(ctx, router, WireId::new(tile, input.0));
+                    survey.add_source(sink.pin, Loc::new(x, y, sink.z), source);
                 }
             }
         }
-        Self {
-            links: tally.into_links(),
-            captive: linked.difference(&routed).copied().collect(),
+        survey.into_links()
+    }
+
+    /// The links of a chipdb without site pips, where a tile takes the place of a site. An output
+    /// reaches an input inside a tile over a wire that both join or through one pip. Pins that
+    /// reach each other from several relative slots get no link, because the placer can choose.
+    pub fn of_tiles(ctx: &Context) -> Self {
+        let chipdb = ctx.chipdb();
+        let mut sinks_of_type: FxHashMap<i32, Vec<TileSink>> = FxHashMap::default();
+        let outputs = output_wires(ctx);
+        let mut survey = LinkSurvey::default();
+        for tile in 0..chipdb.num_tiles() {
+            let sinks = sinks_of_type
+                .entry(chipdb.tile_type_index(tile))
+                .or_insert_with(|| tile_sinks(ctx, tile));
+            let (x, y) = chipdb.tile_xy(tile);
+            for sink in sinks {
+                survey.add_inside_tile(sink.pin, sink.z, &sink.outputs);
+                if !survey.is_routed(sink.pin) {
+                    let source = tile_source(ctx, &outputs, WireId::new(tile, sink.wire));
+                    survey.add_source(sink.pin, Loc::new(x, y, sink.z), source);
+                }
+            }
         }
+        let mut links = survey.into_links();
+        links.keep_single_slots();
+        links
+    }
+
+    fn keep_single_slots(&mut self) {
+        let mut slots: BTreeMap<(BucketPin, BucketPin), usize> = BTreeMap::new();
+        for link in &self.links {
+            *slots.entry((link.driver, link.user)).or_default() += 1;
+        }
+        let is_single = |link: &SiteLink| slots[&(link.driver, link.user)] == 1;
+        self.links.retain(is_single);
     }
 
     /// The links from `driver` to `user`, the most frequent offset on the device first.
@@ -261,4 +324,117 @@ fn dedicated_source(ctx: &Context, router: &SiteRouter, wire: WireId) -> Source 
             false => Source::Outputs(outputs_on(ctx, tile, model, &wires)),
         };
     }
+}
+
+/// A pin of a BEL of one tile type.
+struct TilePin {
+    bel: i32,
+    pin: BucketPin,
+    z: i32,
+    wire: i32,
+    is_input: bool,
+}
+
+/// An input pin of a BEL of one tile type, with the outputs of other BELs that reach it there.
+struct TileSink {
+    pin: BucketPin,
+    z: i32,
+    wire: i32,
+    outputs: Vec<(BucketPin, i32)>,
+}
+
+fn tile_pins(ctx: &Context, tile: i32) -> Vec<TilePin> {
+    let chipdb = ctx.chipdb();
+    let bels = (0..).zip(chipdb.tile_type(tile).bels.get());
+    bels.flat_map(|(index, bel)| {
+        let z = chipdb.bel_loc(BelId::new(tile, index)).z;
+        bel.pins.get().iter().map(move |pin| {
+            let name = chipdb.constid_str(pin.name());
+            let name = name.expect("a BEL pin name has a constid string");
+            TilePin {
+                bel: index,
+                pin: bucket_pin(ctx, tile, index, ctx.id(name)),
+                z,
+                wire: pin.wire(),
+                is_input: pin.dir() == PortType::In as i32,
+            }
+        })
+    })
+    .collect()
+}
+
+fn tile_sinks(ctx: &Context, tile: i32) -> Vec<TileSink> {
+    let (sinks, outputs): (Vec<_>, Vec<_>) = tile_pins(ctx, tile)
+        .into_iter()
+        .partition(|pin| pin.is_input);
+    let mut feeds: FxHashMap<i32, BTreeSet<i32>> = FxHashMap::default();
+    for sink in &sinks {
+        feeds.entry(sink.wire).or_default().insert(sink.wire);
+    }
+    for pip in ctx.chipdb().tile_type(tile).pips.get() {
+        if let Some(sources) = feeds.get_mut(&{ pip.dst_wire }) {
+            sources.insert(pip.src_wire);
+        }
+    }
+    let sinks = sinks.into_iter().map(|sink| {
+        let sources = &feeds[&sink.wire];
+        let reaching = outputs
+            .iter()
+            .filter(|output| output.bel != sink.bel && sources.contains(&output.wire));
+        TileSink {
+            outputs: reaching.map(|output| (output.pin, output.z)).collect(),
+            pin: sink.pin,
+            z: sink.z,
+            wire: sink.wire,
+        }
+    });
+    sinks.collect()
+}
+
+/// The BEL outputs of the device, by the node they drive.
+type OutputWires = FxHashMap<WireId, Vec<(BucketPin, Loc)>>;
+
+fn output_wires(ctx: &Context) -> OutputWires {
+    let chipdb = ctx.chipdb();
+    let mut pins_of_type: FxHashMap<i32, Vec<TilePin>> = FxHashMap::default();
+    let mut outputs = OutputWires::default();
+    for tile in 0..chipdb.num_tiles() {
+        let pins = pins_of_type
+            .entry(chipdb.tile_type_index(tile))
+            .or_insert_with(|| tile_pins(ctx, tile));
+        let (x, y) = chipdb.tile_xy(tile);
+        for output in pins.iter().filter(|pin| !pin.is_input) {
+            let node = chipdb.canonical_wire(WireId::new(tile, output.wire));
+            let at = outputs.entry(node).or_default();
+            at.push((output.pin, Loc::new(x, y, output.z)));
+        }
+    }
+    outputs
+}
+
+/// The outputs that feed the BEL input `wire`, unless a wire with several sources is on a way in.
+fn tile_source(ctx: &Context, outputs: &OutputWires, wire: WireId) -> Source {
+    let chipdb = ctx.chipdb();
+    let graph = chipdb.routing_graph();
+    let input = chipdb.canonical_wire(wire);
+    let mut found = outputs.get(&input).cloned().unwrap_or_default();
+    let mut seen = FxHashSet::from_iter([input]);
+    for arc in graph.uphill_of(input) {
+        let mut node = chipdb.canonical_wire(chipdb.pip_src_wire(arc.pip));
+        while seen.insert(node) {
+            if let Some(drivers) = outputs.get(&node) {
+                found.extend(drivers);
+                break;
+            }
+            let mut arcs = graph.uphill_of(node);
+            let Some(arc) = arcs.next() else {
+                break;
+            };
+            if arcs.next().is_some() {
+                return Source::TileRouting;
+            }
+            node = chipdb.canonical_wire(chipdb.pip_src_wire(arc.pip));
+        }
+    }
+    Source::Outputs(found)
 }

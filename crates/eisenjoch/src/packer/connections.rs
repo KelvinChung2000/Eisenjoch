@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::rules::CellTypePort;
+use super::passes::CellTypePort;
 use crate::chipdb::{BelId, WireId};
 use crate::context::{BelPin, Context};
 

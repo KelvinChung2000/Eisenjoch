@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::connections::{Connections, DedicatedPin};
 use super::helpers::{join_cluster, leave_cluster, start_cluster, ClusterOffset};
-use super::rules::CellTypePort;
+use super::passes::CellTypePort;
 use super::{ClusterFault, PackerError};
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};

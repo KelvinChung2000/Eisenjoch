@@ -12,9 +12,9 @@ use eisenjoch::netlist::{CellId, NetId, PortType, Property};
 use eisenjoch::output::routed_json::bel_name;
 use eisenjoch::packer::carry_outputs::separate_carry_outputs;
 use eisenjoch::packer::linked::{pack_linked_cells, LinkedPacking};
+use eisenjoch::packer::passes::CellTypePort;
 use eisenjoch::packer::passes::{constrain_cell_pairs, remove_nextpnr_iobs};
-use eisenjoch::packer::rules::CellTypePort;
-use eisenjoch::packer::site_joins::join_linked_users;
+use eisenjoch::packer::site_joins::{join_linked_users, SharedDriver};
 use eisenjoch::packer::PackerError;
 use eisenjoch::sta::{
     routed_back_annotation, CellDelays, InterconnectModel, NOTIONAL_CLASSLESS_PIPS,
@@ -353,7 +353,7 @@ pub(crate) fn pack_over_links(ctx: &mut Context) -> Result<LinkedPacking, Packer
     separate_carry_outputs(ctx);
     let links = ctx.site_links().expect("the packer sets the site router");
     let packing = pack_linked_cells(ctx, &links)?;
-    join_linked_users(ctx, &links);
+    join_linked_users(ctx, &links, SharedDriver::JoinsAnyUser);
     Ok(packing)
 }
 

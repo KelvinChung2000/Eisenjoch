@@ -10,9 +10,21 @@ use crate::common::{IdString, PlaceStrength};
 use crate::context::{BucketPin, Context, SiteLinks};
 use crate::netlist::{CellId, CellPin};
 
+/// Which user a driver with several users may join.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SharedDriver {
+    JoinsAnyUser,
+    /// Only a user whose pin no routing reaches, because the slot of a macro may reach no other.
+    JoinsCaptivePin,
+}
+
 /// Join each net's driver with the first of its users that a legal site can hold beside it.
 /// Returns the number of joins. The context must have its validity check.
-pub fn join_linked_users(ctx: &mut Context, links: &SiteLinks) -> usize {
+pub fn join_linked_users(
+    ctx: &mut Context,
+    links: &SiteLinks,
+    shared_driver: SharedDriver,
+) -> usize {
     let mut trial = TrialSites::default();
     let nets = ctx.design.iter_alive_nets();
     let driven: Vec<(CellPin, Vec<CellPin>)> = nets
@@ -22,7 +34,10 @@ pub fn join_linked_users(ctx: &mut Context, links: &SiteLinks) -> usize {
         })
         .collect();
     let mut joined = 0;
-    for (driver, users) in driven {
+    for (driver, mut users) in driven {
+        if users.len() > 1 && shared_driver == SharedDriver::JoinsCaptivePin {
+            users.retain(|&user| links.captive_pins().contains(&BucketPin::of(ctx, user)));
+        }
         for user in users {
             if join(ctx, links, &mut trial, driver, user) {
                 joined += 1;
