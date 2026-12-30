@@ -28,7 +28,7 @@ fn decode(bel: &str, strength: &str, routing: &str) -> Result<Design, RoutedJson
             },
         },
     });
-    parse_routed_json(&json.to_string(), &make_test_chipdb(), &IdStringPool::new())
+    parse_routed_json(&json, &make_test_chipdb(), &IdStringPool::new())
 }
 
 fn wires(design: &Design) -> Vec<(WireId, Option<PipId>, PlaceStrength)> {
@@ -86,7 +86,7 @@ fn constant_bits_are_rejected_because_nextpnr_writes_constants_as_nets() {
             },
         },
     });
-    let decoded = parse_routed_json(&json.to_string(), &make_test_chipdb(), &IdStringPool::new());
+    let decoded = parse_routed_json(&json, &make_test_chipdb(), &IdStringPool::new());
     assert!(matches!(decoded, Err(RoutedJsonError::Netlist(_))));
 }
 
@@ -208,7 +208,7 @@ fn decode_state(ff: &Value, net: &Value, settings: &Value) -> Result<Design, Rou
             },
         },
     });
-    parse_routed_json(&json.to_string(), &make_test_chipdb(), &IdStringPool::new())
+    parse_routed_json(&json, &make_test_chipdb(), &IdStringPool::new())
 }
 
 fn clustered(root: &str, abs_z: &str) -> Value {

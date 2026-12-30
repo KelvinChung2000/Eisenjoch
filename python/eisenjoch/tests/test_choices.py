@@ -34,7 +34,8 @@ def test_context_stub_matches_the_extension() -> None:
         for node in ast.parse(stub.read_text()).body
         if isinstance(node, ast.ClassDef) and node.name == "Context"
         for method in node.body
-        if isinstance(method, ast.FunctionDef) and not method.decorator_list
+        if isinstance(method, ast.FunctionDef)
+        and "property" not in map(ast.unparse, method.decorator_list)
     }
     del declared["__new__"]
     built = {

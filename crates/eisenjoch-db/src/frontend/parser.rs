@@ -19,7 +19,12 @@ const SCOPEINFO_CELL_TYPE: &str = "$scopeinfo";
 /// Builds a [`Design`] from `yosys -o design.json` output.
 pub fn parse_json(json_str: &str, pool: &IdStringPool) -> Result<Design> {
     let json: Value = serde_json::from_str(json_str).context("Failed to parse JSON")?;
-    parse_netlist_value(&json, pool, ConstantDrivers::Synthesise)
+    parse_netlist(&json, pool)
+}
+
+/// Builds a [`Design`] from the netlist that [`NetlistForm::read`](super::NetlistForm::read) gives.
+pub fn parse_netlist(netlist: &Value, pool: &IdStringPool) -> Result<Design> {
+    parse_netlist_value(netlist, pool, ConstantDrivers::Synthesise)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

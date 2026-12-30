@@ -2,10 +2,10 @@
 resolver = "2"
 members = [
     "crates/chipdb-layout",
-    "crates/circt-ir",
     "crates/eisenjoch",
     "crates/eisenjoch-db",
     "crates/eisenjoch-python",
+    "crates/eisenjoch-synth",
     "crates/himbaechel-chipdb",
     "crates/himbaechel-device",
     "crates/himbaechel-fixtures",
@@ -89,6 +89,7 @@ indexmap = "2.15.0"
 env_logger = { version = "0.11", default-features = false }
 eisenjoch = { path = "crates/eisenjoch" }
 eisenjoch-db = { path = "crates/eisenjoch-db" }
+eisenjoch-synth = { path = "crates/eisenjoch-synth" }
 fasm = { package = "fasm-toolkit", git = "https://github.com/KelvinChung2000/fasm-toolkit", branch = "master" }
 himbaechel-chipdb = { path = "crates/himbaechel-chipdb" }
 himbaechel-device = { path = "crates/himbaechel-device" }

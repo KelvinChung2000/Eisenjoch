@@ -41,6 +41,7 @@ faer = { version = "0.24", default-features = false, features = ["rayon"] }
 
 [dev-dependencies]
 eisenjoch-db = { workspace = true, features = ["test-utils"] }
+himbaechel-fixtures = { workspace = true }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 petgraph = "0.6"
 rstest = "0.28"

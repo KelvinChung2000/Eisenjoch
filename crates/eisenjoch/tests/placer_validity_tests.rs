@@ -318,6 +318,22 @@ fn legalisers_keep_each_cluster_in_its_slots(
     assert_clusters_hold(&ctx);
 }
 
+/// A carry chain is such a cluster: its first cell is legal only beside the cell that drives it.
+#[rstest]
+fn the_sorted_legaliser_checks_a_cluster_once_all_of_it_is_bound(#[values(0, 30)] lone: usize) {
+    let mut ctx = clusters_among_lone_ffs(lone);
+    ctx.set_validity_check(Arc::new(|ctx: &Context, bel: BelId| {
+        let is_lut = ctx.bel(bel).bel_type() == "LUT6" && !ctx.bel(bel).is_available();
+        let beside = BelId::new(bel.tile(), bel.index() + 1);
+        !is_lut || !ctx.bel(beside).is_available()
+    }));
+    let cells: Vec<CellId> = ctx.design.clusters.keys().copied().collect();
+    let centre = vec![3.0; cells.len()];
+    legalize(&mut ctx, &cells, &centre, &centre, LegalizerKind::Sorted)
+        .expect("the design fits the fabric");
+    assert_clusters_hold(&ctx);
+}
+
 /// The eight logic cells of a FABulous tile take `EN` from one wire and `SR` from another.
 #[rstest]
 fn a_shared_control_wire_carries_one_net(

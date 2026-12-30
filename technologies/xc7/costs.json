@@ -1,0 +1,748 @@
+{
+  "creator": "eisenjoch-synth 0.1.0",
+  "technology": "cd65caeccec9cd2bbc004c56d16f8cdabda172a67761ac226595ed0bbbfd2033",
+  "missing": {},
+  "measured": {
+    "adder": [
+      {
+        "width": 0,
+        "sites": 0.0,
+        "delay": {
+          "lowest_bit": 1456,
+          "carry": 0
+        }
+      },
+      {
+        "width": 4,
+        "sites": 4.0,
+        "delay": {
+          "lowest_bit": 1456,
+          "carry": 0
+        }
+      },
+      {
+        "width": 8,
+        "sites": 8.0,
+        "delay": {
+          "lowest_bit": 1475,
+          "carry": 225
+        }
+      },
+      {
+        "width": 16,
+        "sites": 16.0,
+        "delay": {
+          "lowest_bit": 1475,
+          "carry": 453
+        }
+      }
+    ],
+    "subtractor": [
+      {
+        "width": 0,
+        "sites": 0.0,
+        "delay": {
+          "lowest_bit": 1456,
+          "carry": 0
+        }
+      },
+      {
+        "width": 4,
+        "sites": 4.0,
+        "delay": {
+          "lowest_bit": 1456,
+          "carry": 0
+        }
+      },
+      {
+        "width": 8,
+        "sites": 8.0,
+        "delay": {
+          "lowest_bit": 1475,
+          "carry": 225
+        }
+      },
+      {
+        "width": 16,
+        "sites": 16.0,
+        "delay": {
+          "lowest_bit": 1475,
+          "carry": 453
+        }
+      }
+    ],
+    "adder_of_two_values": [
+      {
+        "width": 0,
+        "sites": 0.0,
+        "delay": {
+          "lowest_bit": 1690,
+          "carry": 0
+        }
+      },
+      {
+        "width": 4,
+        "sites": 4.0,
+        "delay": {
+          "lowest_bit": 1690,
+          "carry": 0
+        }
+      },
+      {
+        "width": 8,
+        "sites": 8.0,
+        "delay": {
+          "lowest_bit": 1709,
+          "carry": 225
+        }
+      },
+      {
+        "width": 16,
+        "sites": 16.0,
+        "delay": {
+          "lowest_bit": 1709,
+          "carry": 453
+        }
+      }
+    ],
+    "adder_of_digit": [
+      {
+        "width": 0,
+        "sites": 0.0,
+        "delay": {
+          "lowest_bit": 1860,
+          "carry": 0
+        }
+      },
+      {
+        "width": 4,
+        "sites": 4.0,
+        "delay": {
+          "lowest_bit": 1860,
+          "carry": 0
+        }
+      },
+      {
+        "width": 8,
+        "sites": 8.0,
+        "delay": {
+          "lowest_bit": 1879,
+          "carry": 225
+        }
+      },
+      {
+        "width": 16,
+        "sites": 16.0,
+        "delay": {
+          "lowest_bit": 1879,
+          "carry": 453
+        }
+      }
+    ],
+    "comparison": [
+      {
+        "width": 0,
+        "sites": 0.0,
+        "delay": {
+          "lowest_bit": 1199,
+          "carry": 0
+        }
+      },
+      {
+        "width": 4,
+        "sites": 2.0,
+        "delay": {
+          "lowest_bit": 1199,
+          "carry": 0
+        }
+      },
+      {
+        "width": 8,
+        "sites": 8.0,
+        "delay": {
+          "lowest_bit": 1626,
+          "carry": 0
+        }
+      },
+      {
+        "width": 16,
+        "sites": 13.0,
+        "delay": {
+          "lowest_bit": 1927,
+          "carry": 0
+        }
+      },
+      {
+        "width": 32,
+        "sites": 23.0,
+        "delay": {
+          "lowest_bit": 2112,
+          "carry": 0
+        }
+      }
+    ],
+    "comparison_with_constant": [
+      {
+        "width": 0,
+        "sites": 0.0,
+        "delay": {
+          "lowest_bit": 707,
+          "carry": 0
+        }
+      },
+      {
+        "width": 4,
+        "sites": 1.0,
+        "delay": {
+          "lowest_bit": 707,
+          "carry": 0
+        }
+      },
+      {
+        "width": 8,
+        "sites": 2.0,
+        "delay": {
+          "lowest_bit": 965,
+          "carry": 0
+        }
+      },
+      {
+        "width": 16,
+        "sites": 5.0,
+        "delay": {
+          "lowest_bit": 1414,
+          "carry": 0
+        }
+      },
+      {
+        "width": 32,
+        "sites": 17.0,
+        "delay": {
+          "lowest_bit": 1907,
+          "carry": 0
+        }
+      }
+    ],
+    "two_values": {
+      "area": 1.0,
+      "delay": 707
+    },
+    "digit": {
+      "area": 1.0,
+      "delay": 931
+    },
+    "choice_area": 0.3333333333333333,
+    "gate_area": 0.2,
+    "register_area": 0.5,
+    "memories": [
+      {
+        "read": "AfterAddress",
+        "depth": 16,
+        "cost": {
+          "area": 1.0,
+          "delay": 1188
+        },
+        "takes_blocks": false
+      },
+      {
+        "read": "AfterClock",
+        "depth": 16,
+        "cost": {
+          "area": 1.5,
+          "delay": 303
+        },
+        "takes_blocks": false
+      },
+      {
+        "read": "AfterAddress",
+        "depth": 64,
+        "cost": {
+          "area": 1.5,
+          "delay": 1161
+        },
+        "takes_blocks": false
+      },
+      {
+        "read": "AfterClock",
+        "depth": 64,
+        "cost": {
+          "area": 2.0,
+          "delay": 303
+        },
+        "takes_blocks": false
+      },
+      {
+        "read": "AfterAddress",
+        "depth": 512,
+        "cost": {
+          "area": 16.0,
+          "delay": 2471
+        },
+        "takes_blocks": false
+      },
+      {
+        "read": "AfterClock",
+        "depth": 512,
+        "cost": {
+          "area": 16.5,
+          "delay": 303
+        },
+        "takes_blocks": false
+      }
+    ],
+    "blocks_for_memories": [
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              14
+            ],
+            [
+              "WIDTH",
+              1
+            ]
+          ],
+          "address_bits": 14,
+          "width": 1,
+          "lane": 1,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              14
+            ],
+            [
+              "WIDTH",
+              2
+            ]
+          ],
+          "address_bits": 13,
+          "width": 2,
+          "lane": 2,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              14
+            ],
+            [
+              "WIDTH",
+              4
+            ]
+          ],
+          "address_bits": 12,
+          "width": 4,
+          "lane": 4,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              14
+            ],
+            [
+              "WIDTH",
+              9
+            ]
+          ],
+          "address_bits": 11,
+          "width": 9,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              14
+            ],
+            [
+              "WIDTH",
+              18
+            ]
+          ],
+          "address_bits": 10,
+          "width": 18,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              1
+            ]
+          ],
+          "address_bits": 15,
+          "width": 1,
+          "lane": 1,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              2
+            ]
+          ],
+          "address_bits": 14,
+          "width": 2,
+          "lane": 2,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              4
+            ]
+          ],
+          "address_bits": 13,
+          "width": 4,
+          "lane": 4,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              9
+            ]
+          ],
+          "address_bits": 12,
+          "width": 9,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              18
+            ]
+          ],
+          "address_bits": 11,
+          "width": 18,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              36
+            ]
+          ],
+          "address_bits": 10,
+          "width": 36,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              16
+            ],
+            [
+              "WIDTH",
+              1
+            ]
+          ],
+          "address_bits": 16,
+          "width": 1,
+          "lane": 1,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              4,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              14
+            ],
+            [
+              "WIDTH",
+              36
+            ]
+          ],
+          "address_bits": 9,
+          "width": 36,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      },
+      {
+        "shape": {
+          "parameters": [
+            [
+              "SIZE",
+              15
+            ],
+            [
+              "WIDTH",
+              72
+            ]
+          ],
+          "address_bits": 9,
+          "width": 72,
+          "lane": 9,
+          "footprint": {
+            "area": 0.0,
+            "memory_area": 0.0,
+            "blocks": [
+              0,
+              2,
+              0,
+              0
+            ]
+          }
+        },
+        "reads_without_clock": false
+      }
+    ],
+    "dsps": [
+      {
+        "cell": "$mul_add",
+        "shape": 0,
+        "footprint": {
+          "area": 0.0,
+          "memory_area": 0.0,
+          "blocks": [
+            1,
+            0,
+            0,
+            0
+          ]
+        },
+        "widths": [
+          [
+            [
+              24,
+              17
+            ],
+            [
+              24,
+              18
+            ]
+          ],
+          [
+            [
+              25,
+              17
+            ],
+            [
+              25,
+              18
+            ]
+          ]
+        ],
+        "shifts": [
+          0,
+          17
+        ],
+        "adder": {
+          "width": 48,
+          "products": 1,
+          "adds_registered_products": true
+        },
+        "delays": {
+          "multiply": 4141,
+          "multiply_to_register": 1928,
+          "registered_product": 2305,
+          "accumulate": 2120,
+          "cascade": 1713
+        }
+      }
+    ],
+    "delays": {
+      "register": 303,
+      "lut": 482,
+      "lut_inputs": 6.0,
+      "leaves_in_adder": 5.0
+    }
+  }
+}

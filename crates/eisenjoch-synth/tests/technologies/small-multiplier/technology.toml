@@ -1,0 +1,47 @@
+black_boxes = "cells.v"
+timing = "timing.sdf"
+construction_helpers = [
+    "../../../../../technologies/common/constructions/sum_tree.v",
+    "../ice40/constructions/carry_chain.v",
+]
+
+[cells.lut]
+function = "../../../../../technologies/common/lut.v"
+map = "../one-of-each/lut_map.v"
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
+
+[cells.adder]
+function = "../../../../../technologies/common/adder_with_carry.v"
+map = "../ice40/cells/adder_map.v"
+
+[cells.flip_flop]
+function = "../../../../../technologies/common/flip_flop.v"
+map = "../../../../../technologies/common/flip_flop_map.v"
+defines = { FLIP_FLOP = "SB_DFF" }
+
+[cells.mul_12x9]
+function = "cells/mul_12x9.v"
+map = "cells/mul_12x9_map.v"
+
+[constructions.add]
+function = "../../../../../technologies/common/constructions/add.v"
+maps = [
+    "../../../../../technologies/common/constructions/add_logic.v",
+    "../../../../../technologies/common/constructions/add_chain.v",
+    "../../../../../technologies/common/constructions/add_carry.v",
+]
+
+[constructions.carry]
+function = "../../../../../technologies/common/constructions/carry.v"
+maps = [
+    "../../../../../technologies/common/constructions/carry_logic.v",
+    "../../../../../technologies/common/constructions/carry_places.v",
+    "../../../../../technologies/common/constructions/carry_groups.v",
+]
+
+[constructions.sum]
+function = "../../../../../technologies/common/constructions/sum.v"
+maps = [
+    "../../../../../technologies/common/constructions/sum_adders.v",
+    "../../../../../technologies/common/constructions/sum_compressors.v",
+]

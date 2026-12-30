@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "eisenjoch"
 requires-python = ">=3.14"
 dynamic = ["version"]
-description = "FPGA place-and-route for Himbächel chip databases"
+description = "FPGA synthesis and place-and-route for Himbächel chip databases"
 dependencies = []
 
 [tool.maturin]
@@ -17,6 +17,10 @@ module-name = "eisenjoch.eisenjoch"
 
 [project.scripts]
 eisenjoch = "eisenjoch.cli:cli"
+eisenjoch-synth = "eisenjoch.synth_cli:synth_cli"
+eisenjoch-costs = "eisenjoch.synth_cli:costs_cli"
+eisenjoch-place = "eisenjoch.stages_cli:place_cli"
+eisenjoch-route = "eisenjoch.stages_cli:route_cli"
 eisenjoch-config-loops = "eisenjoch.config_loops_cli:app"
 eisenjoch-fasm-names = "eisenjoch.fasm_names_cli:app"
 

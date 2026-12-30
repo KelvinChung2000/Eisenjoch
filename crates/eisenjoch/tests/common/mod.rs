@@ -8,10 +8,13 @@ use eisenjoch::chipdb::{parse_constids_inc, BelId, ChipDb, PipId};
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::Context;
 use eisenjoch::frontend::parse_json;
-use eisenjoch::netlist::{CellId, NetId, PortType};
+use eisenjoch::netlist::{CellId, NetId, PortType, Property};
 use eisenjoch::output::routed_json::bel_name;
 use eisenjoch::packer::passes::{constrain_cell_pairs, remove_nextpnr_iobs};
 use eisenjoch::packer::rules::CellTypePort;
+use eisenjoch::sta::{
+    routed_back_annotation, CellDelays, InterconnectModel, NOTIONAL_CLASSLESS_PIPS,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -216,6 +219,23 @@ pub(crate) fn drive(ctx: &mut Context, net: NetId, cell: CellId, port: &str) {
         .add_port(port, PortType::Out)
         .set_port_net(port, Some(net), None);
     ctx.design.net_edit(net).set_driver(cell, port);
+}
+
+/// Names the timing variants of `cell`, with spaces between them.
+pub(crate) fn name_timing_variants(ctx: &mut Context, cell: CellId, variants: &str) {
+    let attribute = ctx.id("TIMING_VARIANTS");
+    let value = Property::string(variants);
+    ctx.design.cell_edit(cell).set_attr(attribute, value);
+}
+
+/// The delays and checks that the analysis has for the only cell of the design.
+pub(crate) fn delays_of_the_cell(ctx: &Context) -> CellDelays {
+    let model = InterconnectModel::new(ctx, NOTIONAL_CLASSLESS_PIPS).expect("interconnect model");
+    let mut cells = routed_back_annotation(ctx, &model)
+        .expect("the design annotates")
+        .cells;
+    assert_eq!(cells.len(), 1);
+    cells.remove(0)
 }
 
 /// Add a LUT6 `lut` whose `F` output drives the `D` input of a DFF `ff`.

@@ -54,8 +54,13 @@ uv run python benchmark/drivers/<benchmark_script>.py
 ## Project Structure
 
 - `crates/eisenjoch/` - Eisenjoch's own place-and-route library (Rust)
-- `crates/eisenjoch-db/` - netlist, Yosys frontend and Eisenjoch's `ChipDb`, on top of the
-  `himbaechel-chipdb` reader
+- `crates/eisenjoch-db/` - netlist, Yosys frontend, the `pnr` dialect of MLIR (`src/dialect/`, no
+  MLIR library) and Eisenjoch's `ChipDb`, on top of the `himbaechel-chipdb` reader
+- `crates/eisenjoch-synth/` - synthesis on CIRCT's hw, comb and seq dialects, with the sv-elab bridge in
+  `native/`. Its ignored tests need `CIRCT_ROOT`, `EISENJOCH_SV_ELAB` and `Z3_LIBRARY`. The
+  `synthesis.yml` workflow runs them
+- `technologies/` - the cells, maps, delays and measured costs that synthesis maps to (xc7, FABulous). No Rust file
+  names a technology
 - `crates/himbaechel-chipdb/` - reader for nextpnr-himbaechel chip databases and their FASM section
 - `crates/himbaechel-device/` - device layer on that reader: names, sites, nodes and route search.
   fasmpp uses both crates. They depend on no `fasm` or `eisenjoch` crate, and a test checks it

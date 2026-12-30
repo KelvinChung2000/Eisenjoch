@@ -15,6 +15,8 @@ from sdf_toolkit.core import (
     EntryType,
     Hold,
     Iopath,
+    Recovery,
+    Removal,
     Setup,
     Values,
 )
@@ -127,7 +129,7 @@ class SetupHoldArc:
 CellArc = CombArc | ClockToQArc | SetupHoldArc
 
 
-def _slice_cells(cell_types: Mapping[str, str], instance: str) -> tuple[SdfCell, ...]:
+def slice_cells(cell_types: Mapping[str, str], instance: str) -> tuple[SdfCell, ...]:
     return tuple(
         SdfCell(
             sdf_file=sdf_file,
@@ -138,24 +140,24 @@ def _slice_cells(cell_types: Mapping[str, str], instance: str) -> tuple[SdfCell,
     )
 
 
-def _lut_cells() -> tuple[SdfCell, ...]:
+def lut_cells() -> tuple[SdfCell, ...]:
     cell_types = {"slicel": "LUT6", "slicem": "LUT_OR_MEM6LRAM"}
     return tuple(
         cell
         for letter in SLICE_LETTERS
-        for cell in _slice_cells(cell_types, f"{{site}}/{letter}6LUT")
+        for cell in slice_cells(cell_types, f"{{site}}/{letter}6LUT")
     )
 
 
-def _ff_cells() -> tuple[SdfCell, ...]:
+def ff_cells() -> tuple[SdfCell, ...]:
     return tuple(
         cell
         for cell_type in ("REG_INIT_FF", "FF_INIT")
-        for cell in _slice_cells({"slicel": cell_type, "slicem": cell_type}, "{site}")
+        for cell in slice_cells({"slicel": cell_type, "slicem": cell_type}, "{site}")
     )
 
 
-def _bufg_cells() -> tuple[SdfCell, ...]:
+def bufg_cells() -> tuple[SdfCell, ...]:
     return tuple(
         SdfCell(sdf_file=sdf_file, cell_type="BUFGCTRL", instance="BUFGCTRL")
         for sdf_file in ("CLK_BUFG_BOT_R", "CLK_BUFG_TOP_R")
@@ -170,7 +172,7 @@ BEL_ARCS: dict[str, tuple[ArcSpec, ...]] = {
             bel_to="F",
             sdf_from=f"A{j + 1}",
             sdf_to="O6",
-            cells=_lut_cells(),
+            cells=lut_cells(),
         )
         for j in range(LUT_INPUTS)
     ),
@@ -181,7 +183,7 @@ BEL_ARCS: dict[str, tuple[ArcSpec, ...]] = {
             bel_to="Q",
             sdf_from="CLK",
             sdf_to="Q",
-            cells=_ff_cells(),
+            cells=ff_cells(),
         ),
         ArcSpec(
             kind=ArcKind.SETUP_HOLD,
@@ -189,7 +191,7 @@ BEL_ARCS: dict[str, tuple[ArcSpec, ...]] = {
             bel_to="D",
             sdf_from="CLK",
             sdf_to="DIN",
-            cells=_ff_cells(),
+            cells=ff_cells(),
         ),
     ),
     "BUFG": (
@@ -199,7 +201,7 @@ BEL_ARCS: dict[str, tuple[ArcSpec, ...]] = {
             bel_to="O",
             sdf_from="I",
             sdf_to="O",
-            cells=_bufg_cells(),
+            cells=bufg_cells(),
         ),
     ),
 }
@@ -263,18 +265,15 @@ def _check_corners(entry: Entry, what: str) -> Corners:
         case (
             Setup(limit=limit, reference=reference)
             | Hold(limit=limit, reference=reference)
+            | Recovery(limit=limit, reference=reference)
+            | Removal(limit=limit, reference=reference)
         ):
             if reference.edge != EdgeType.POSEDGE:
                 raise UnmappedTimingError(
                     f"{what}: expected a posedge clock, got {reference.edge}"
                 )
-            slow_min, slow_max = _bounds(limit, what)
-            return Corners(
-                fast_min=slow_min,
-                fast_max=slow_max,
-                slow_min=slow_min,
-                slow_max=slow_max,
-            )
+            low, high = sorted(_bounds(limit, what))
+            return Corners(fast_min=low, fast_max=high, slow_min=low, slow_max=high)
         case _:
             raise UnmappedTimingError(
                 f"{what}: expected one slow-corner (min::max) triple"
@@ -286,7 +285,10 @@ def _entry_key(entry: Entry, what: str) -> SdfEntry:
         case Iopath(input=source, output=sink):
             return SdfEntry(kind=entry.type, from_pin=source.port, to_pin=sink.port)
         case (
-            Setup(data=data, reference=reference) | Hold(data=data, reference=reference)
+            Setup(data=data, reference=reference)
+            | Hold(data=data, reference=reference)
+            | Recovery(data=data, reference=reference)
+            | Removal(data=data, reference=reference)
         ):
             return SdfEntry(kind=entry.type, from_pin=reference.port, to_pin=data.port)
         case _:
@@ -298,12 +300,15 @@ class SdfLibrary:
         self._timings_dir = timings_dir
         self._files: dict[str, CellsDict] = {}
 
-    def cell(self, cell: SdfCell) -> dict[SdfEntry, Entry]:
-        if cell.sdf_file not in self._files:
-            self._files[cell.sdf_file] = parse_sdf_file(
-                self._timings_dir / f"{cell.sdf_file}.sdf"
+    def _file(self, sdf_file: str) -> CellsDict:
+        if sdf_file not in self._files:
+            self._files[sdf_file] = parse_sdf_file(
+                self._timings_dir / f"{sdf_file}.sdf"
             ).cells
-        instances = self._files[cell.sdf_file].get(cell.cell_type)
+        return self._files[sdf_file]
+
+    def cell(self, cell: SdfCell) -> dict[SdfEntry, Entry]:
+        instances = self._file(cell.sdf_file).get(cell.cell_type)
         if instances is None or cell.instance not in instances:
             raise UnmappedTimingError(f"{cell} is not in {cell.sdf_file}.sdf")
         entries: dict[SdfEntry, Entry] = {}
@@ -314,22 +319,32 @@ class SdfLibrary:
             entries[key] = entry
         return entries
 
+    def cells(self, sdf_file: str) -> tuple[SdfCell, ...]:
+        return tuple(
+            SdfCell(sdf_file=sdf_file, cell_type=cell_type, instance=instance)
+            for cell_type, instances in self._file(sdf_file).items()
+            for instance in instances
+        )
 
-def _resolve(spec: ArcSpec, library: SdfLibrary) -> CellArc:
-    def corners(entry: SdfEntry) -> Corners:
+    def corners(self, cells: Iterable[SdfCell], entry: SdfEntry) -> Corners:
+        """The bounds of `entry` over `cells`, which must all have it."""
         values = []
-        for cell in spec.cells:
-            sdf_entry = library.cell(cell).get(entry)
+        for cell in cells:
+            sdf_entry = self.cell(cell).get(entry)
             if sdf_entry is None:
                 raise UnmappedTimingError(f"{cell} has no {entry}")
             what = f"{cell} {entry}"
-            check = entry.kind in (EntryType.SETUP, EntryType.HOLD)
             values.append(
-                _check_corners(sdf_entry, what)
-                if check
-                else _delay_corners(sdf_entry, what)
+                _delay_corners(sdf_entry, what)
+                if entry.kind == EntryType.IOPATH
+                else _check_corners(sdf_entry, what)
             )
         return Corners.envelope(values)
+
+
+def _resolve(spec: ArcSpec, library: SdfLibrary) -> CellArc:
+    def corners(entry: SdfEntry) -> Corners:
+        return library.corners(spec.cells, entry)
 
     match spec.kind:
         case ArcKind.COMBINATIONAL:

@@ -69,18 +69,27 @@ pub(crate) struct LutPermutationPip {
     pub to: u8,
 }
 
-/// Decode `pip` as a LUT permutation pip; `None` for every other pip class.
-pub(crate) fn lut_permutation_pip(chipdb: &ChipDb, pip: PipId) -> Option<LutPermutationPip> {
-    let info = chipdb.pip_info(pip);
-    (XilinxPipClass::from_flags(info.flags) == XilinxPipClass::LutPermutation).then(|| {
-        let config = pip_extra_data(&info.extra_data).pip_config;
+impl LutPermutationPip {
+    fn decode(pip: &PipDataPod) -> Self {
+        let config = pip_extra_data(&pip.extra_data).pip_config;
         let nibble = |shift: u32| ((config >> shift) & 0xF) as u8;
-        LutPermutationPip {
+        Self {
             eighth: nibble(8),
             from: nibble(4),
             to: nibble(0),
         }
-    })
+    }
+
+    fn is_identity(self) -> bool {
+        self.from == self.to
+    }
+}
+
+/// Decode `pip` as a LUT permutation pip; `None` for every other pip class.
+pub(crate) fn lut_permutation_pip(chipdb: &ChipDb, pip: PipId) -> Option<LutPermutationPip> {
+    let info = chipdb.pip_info(pip);
+    (XilinxPipClass::from_flags(info.flags) == XilinxPipClass::LutPermutation)
+        .then(|| LutPermutationPip::decode(info))
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +123,8 @@ struct TileSites {
     bels: Box<[Option<SiteBel>]>,
     site_bels: FxHashMap<u16, Vec<i32>>,
     pip_rules: Box<[PipRule]>,
+    /// The LUT BELs with a write address on each wire, or a read address beside one.
+    memory_addresses: FxHashMap<Wire, Vec<i32>>,
     routes: Mutex<RouteCache>,
     verdicts: Mutex<FxHashMap<SiteShape, bool>>,
 }
@@ -122,6 +133,7 @@ struct TileSites {
 enum PipRule {
     Always,
     InVariant(SiteKey),
+    Permutes(Wire),
     Never,
 }
 
@@ -135,6 +147,9 @@ impl PipRule {
                 }
             }
             XilinxPipClass::Unroutable => Self::Never,
+            XilinxPipClass::LutPermutation if !LutPermutationPip::decode(pip).is_identity() => {
+                Self::Permutes(pip.dst_wire)
+            }
             _ => Self::Always,
         }
     }
@@ -142,7 +157,7 @@ impl PipRule {
     fn variant(self) -> u8 {
         match self {
             Self::InVariant(key) => key.variant,
-            Self::Always | Self::Never => 0,
+            Self::Always | Self::Permutes(_) | Self::Never => 0,
         }
     }
 }
@@ -205,6 +220,12 @@ impl TileSites {
                     variant: rule.variant(),
                 }),
         );
+        let memory_addresses = memory_addresses(ctx, tt_idx);
+        for rule in &mut pip_rules {
+            if matches!(rule, PipRule::Permutes(wire) if !memory_addresses.contains_key(wire)) {
+                *rule = PipRule::Always;
+            }
+        }
         if pip_rules.iter().all(|&rule| rule == PipRule::Always) {
             pip_rules.clear();
         }
@@ -252,6 +273,7 @@ impl TileSites {
             bels,
             site_bels,
             pip_rules: pip_rules.into_boxed_slice(),
+            memory_addresses,
             routes: Mutex::default(),
             verdicts: Mutex::default(),
         })
@@ -277,6 +299,28 @@ impl TileSites {
                 ))
             })
     }
+}
+
+fn memory_addresses(ctx: &Context, tt_idx: i32) -> FxHashMap<Wire, Vec<i32>> {
+    let chipdb = ctx.chipdb();
+    let name = |constid: i32| chipdb.constid_str(constid).unwrap_or_default();
+    let mut addresses: FxHashMap<Wire, Vec<i32>> = FxHashMap::default();
+    let bels = chipdb.tile_type_by_index(tt_idx).bels.get().iter();
+    for (index, bel) in bels
+        .enumerate()
+        .filter(|(_, bel)| name(bel.bel_type()) == LUT_CELL_TYPE)
+    {
+        let role = |pin: i32| LutPin::of(name(pin));
+        let pins = bel.pins.get();
+        if !pins.iter().any(|pin| role(pin.name()) == LutPin::WritePort) {
+            continue;
+        }
+        let is_address = |pin: i32| name(pin).starts_with(['A', 'W']) && name(pin) != "WE";
+        for pin in pins.iter().filter(|pin| is_address(pin.name())) {
+            addresses.entry(pin.wire()).or_default().push(index as i32);
+        }
+    }
+    addresses
 }
 
 /// The variant a site is configured in: that of its bound BELs of nonzero variant, or `0`
@@ -576,7 +620,8 @@ impl SiteRouter {
     }
 
     /// `checkPipAvail`: false for a site-internal pip of variant `v > 0` unless its site is
-    /// configured in variant `v`, and for a pip that the chipdb marks as unroutable.
+    /// configured in variant `v`, for a pip that the chipdb marks as unroutable, and for one
+    /// that permutes an address of a memory LUT, whose reads and writes must agree on it.
     #[inline]
     pub fn check_pip_avail(&self, ctx: &Context, pip: PipId) -> bool {
         let tile = pip.tile();
@@ -590,6 +635,10 @@ impl SiteRouter {
                 let bound = sites.bound_bels(ctx, tile, key.site);
                 site_variant(bound.map(|(bel, _)| bel.variant)) == Some(key.variant)
             }
+            Some(PipRule::Permutes(wire)) => !sites.memory_addresses[wire].iter().any(|&bel| {
+                let cell = ctx.conflicting_bel_cell(BelId::new(tile, bel));
+                cell.is_some_and(|cell| self.lut.uses_write_port(ctx, cell))
+            }),
         }
     }
 }

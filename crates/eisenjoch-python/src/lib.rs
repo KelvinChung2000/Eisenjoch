@@ -3,10 +3,12 @@
 mod context;
 mod fasm_names;
 mod reports;
+mod synthesis;
 
 use ::eisenjoch::placer::opt_trans::config::InitStrategy;
 use ::eisenjoch::placer::PlacerKind;
 use ::eisenjoch::router::RouterKind;
+use eisenjoch_synth::DEFAULT_PIPELINE;
 use pyo3::prelude::*;
 use strum::VariantNames;
 
@@ -26,6 +28,9 @@ fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names, m)?)?;
     m.add_function(wrap_pyfunction!(fasm_names::add_fasm_names_file, m)?)?;
     m.add_function(wrap_pyfunction!(fasm_names::site_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(synthesis::measure_costs, m)?)?;
+    m.add_function(wrap_pyfunction!(synthesis::synthesise, m)?)?;
+    m.add("WORD_LEVEL_PASSES", DEFAULT_PIPELINE)?;
     m.add_class::<PyTimingReport>()?;
     m.add_class::<PyUtilizationReport>()?;
     m.add_class::<PyBackAnnotation>()?;

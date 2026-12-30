@@ -1,0 +1,130 @@
+black_boxes = "cells.v"
+timing = "timing.sdf"
+construction_helpers = ["../common/constructions/sum_tree.v", "constructions/carry_chain.v"]
+
+[cells.lut]
+function = "../common/lut.v"
+map = "lut_map.v"
+defines = { LUT_WIDTH = "6" }
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }, { WIDTH = 5 }, { WIDTH = 6 }]
+
+[cells.lut_ram_single]
+function = "cells/lut_ram_single.v"
+map = "cells/lut_ram_single_map.v"
+shapes = [
+    { ADDRESS = 5, WIDTH = 8 },
+    { ADDRESS = 6, WIDTH = 1 },
+    { ADDRESS = 7, WIDTH = 1 },
+    { ADDRESS = 8, WIDTH = 1 },
+]
+
+[cells.lut_ram_dual]
+function = "cells/lut_ram_dual.v"
+map = "cells/lut_ram_dual_map.v"
+shapes = [{ ADDRESS = 5, WIDTH = 4 }, { ADDRESS = 6, WIDTH = 1 }, { ADDRESS = 7, WIDTH = 1 }]
+
+[cells.lut_ram_quad]
+function = "cells/lut_ram_quad.v"
+map = "cells/lut_ram_quad_map.v"
+shapes = [{ ADDRESS = 5, WIDTH = 2 }, { ADDRESS = 6, WIDTH = 1 }]
+
+[cells.lut_ram_simple_dual]
+function = "cells/lut_ram_simple_dual.v"
+map = "cells/lut_ram_simple_dual_map.v"
+shapes = [{ ADDRESS = 5, WIDTH = 6 }, { ADDRESS = 6, WIDTH = 3 }]
+
+[cells.block_ram]
+function = "cells/block_ram.v"
+map = "cells/block_ram_map.v"
+shapes = [
+    { SIZE = 14, WIDTH = 1 },
+    { SIZE = 14, WIDTH = 2 },
+    { SIZE = 14, WIDTH = 4 },
+    { SIZE = 14, WIDTH = 9 },
+    { SIZE = 14, WIDTH = 18 },
+    { SIZE = 15, WIDTH = 1 },
+    { SIZE = 15, WIDTH = 2 },
+    { SIZE = 15, WIDTH = 4 },
+    { SIZE = 15, WIDTH = 9 },
+    { SIZE = 15, WIDTH = 18 },
+    { SIZE = 15, WIDTH = 36 },
+    { SIZE = 16, WIDTH = 1 },
+]
+
+[cells.block_ram_simple_dual]
+function = "cells/block_ram_simple_dual.v"
+map = "cells/block_ram_simple_dual_map.v"
+shapes = [{ SIZE = 14, WIDTH = 36 }, { SIZE = 15, WIDTH = 72 }]
+
+[cells.adder]
+function = "cells/adder.v"
+map = "cells/adder_map.v"
+shapes = [{ WIDTH = 1 }, { WIDTH = 2 }, { WIDTH = 3 }, { WIDTH = 4 }]
+
+[cells.flip_flop]
+function = "cells/flip_flop.v"
+map = "cells/flip_flop_map.v"
+
+[cells.latch]
+function = "cells/latch.v"
+map = "cells/latch_map.v"
+
+[cells.mul_add]
+function = "cells/mul_add.v"
+map = "cells/mul_add_map.v"
+
+[cells.shift_register]
+function = "cells/shift_register.v"
+map = "cells/shift_register_map.v"
+shapes = [{ DEPTH = 32 }, { DEPTH = 64 }]
+
+[cells.shift_register_16]
+function = "cells/shift_register_16.v"
+map = "cells/shift_register_16_map.v"
+
+[cells.input_pad]
+function = "../common/input_pad.v"
+map = "cells/input_pad_map.v"
+
+[cells.output_pad]
+function = "../common/output_pad.v"
+map = "cells/output_pad_map.v"
+
+[cells.clock_buffer]
+function = "../common/clock_buffer.v"
+map = "cells/clock_buffer_map.v"
+
+[maps.bels]
+files = [
+    "bels/logic_map.v",
+    "bels/carry_map.v",
+    "bels/lut_memory_map.v",
+    "bels/block_ram_map.v",
+    "bels/dsp_map.v",
+    "bels/io_map.v",
+]
+black_boxes = "bels/bels.v"
+
+[constructions.add]
+function = "../common/constructions/add.v"
+maps = [
+    "../common/constructions/add_logic.v",
+    "../common/constructions/add_chain.v",
+    "../common/constructions/add_carry.v",
+]
+
+[constructions.carry]
+function = "../common/constructions/carry.v"
+maps = [
+    "../common/constructions/carry_logic.v",
+    "../common/constructions/carry_places.v",
+    "../common/constructions/carry_groups.v",
+]
+
+[constructions.sum]
+function = "../common/constructions/sum.v"
+maps = [
+    "../common/constructions/sum_adders.v",
+    "../common/constructions/sum_compressors.v",
+    "../common/constructions/sum_carry_save.v",
+]

@@ -5,7 +5,7 @@ use common::{add_cell, add_net, drive, make_example_context, sink};
 use eisenjoch::chipdb::{BelId, ChipDb, NameError, NameKind, PipId, WireId};
 use eisenjoch::common::{IdStringPool, PlaceStrength};
 use eisenjoch::context::Context;
-use eisenjoch::frontend::{parse_routed_json, AttributeFault, RoutedAttribute};
+use eisenjoch::frontend::{parse_routed_json, AttributeFault, NetlistForm, RoutedAttribute};
 use eisenjoch::netlist::{CellId, Cluster, Design, NetId, Property, Rect};
 use eisenjoch::output::routed_json::{reopen, routed_json, ReopenError, RoutedJsonError};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
@@ -177,10 +177,13 @@ fn routed_baseline_with_varied_strengths() -> Context {
     ctx
 }
 
-#[test]
-fn routed_json_decodes_to_the_placement_and_routing_it_was_written_from() {
+#[rstest]
+fn a_routed_design_decodes_to_the_placement_and_routing_it_was_written_from(
+    #[values(NetlistForm::Json, NetlistForm::Mlir)] form: NetlistForm,
+) {
     let ctx = routed_baseline_with_varied_strengths();
-    let json = serde_json::to_string(&routed_json(&ctx).expect("routed JSON")).expect("serialises");
+    let text = form.write(&routed_json(&ctx).expect("routed JSON"));
+    let json = form.read(&text.expect("writes")).expect("reads");
     let pool = IdStringPool::new();
     let decoded = parse_routed_json(&json, ctx.chipdb(), &pool).expect("routed JSON decodes");
     let decoded_name = |id| pool.lookup(id).expect("interned").to_owned();
@@ -200,7 +203,7 @@ fn example_chipdb() -> ChipDb {
 }
 
 fn reopen_json(chipdb: ChipDb, json: &Value) -> Result<Context, ReopenError> {
-    reopen(chipdb, &json.to_string())
+    reopen(chipdb, json)
 }
 
 fn reopened(ctx: &Context) -> Context {
@@ -418,6 +421,7 @@ fn sdc(ctx: &Context) -> String {
 #[case::clock_periods(constrained_clock, clock_periods)]
 #[case::sdc(user_sdc, sdc)]
 fn design_state_survives_reopen(
+    #[values(NetlistForm::Json, NetlistForm::Mlir)] form: NetlistForm,
     #[case] set: fn(&mut Context),
     #[case] observe: fn(&Context) -> String,
 ) {
@@ -429,7 +433,10 @@ fn design_state_survives_reopen(
         observe(&make_example_context()),
         "the case sets state"
     );
-    assert_eq!(observe(&reopened(&ctx)), observed);
+    let text = form.write(&routed_json(&ctx).expect("routed JSON"));
+    let json = form.read(&text.expect("writes")).expect("reads");
+    let reopened = reopen_json(example_chipdb(), &json).expect("reopens");
+    assert_eq!(observe(&reopened), observed);
 }
 
 #[test]

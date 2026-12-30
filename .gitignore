@@ -19,6 +19,7 @@ build
 # the demo flow needs but a fresh clone does not get. Un-ignored explicitly
 # below; prefer narrowing this rule to the generated output dirs over time.
 *.json
+!technologies/*/costs.json
 !demo/blinky.json
 *.so
 perf.data*

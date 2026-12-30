@@ -237,28 +237,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "circt-ir"
-version = "0.1.0"
-dependencies = [
- "batsat",
- "eisenjoch-db",
- "glob",
- "libloading",
- "num-bigint",
- "once_cell",
- "rayon",
- "rstest",
- "rustc-hash",
- "sdf-toolkit",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "winnow",
-]
-
-[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -481,6 +459,7 @@ dependencies = [
  "env_logger",
  "faer",
  "fasm-toolkit",
+ "himbaechel-fixtures",
  "lapjv",
  "lasso",
  "libc",
@@ -521,9 +500,11 @@ dependencies = [
  "lasso",
  "rstest",
  "rustc-hash",
+ "serde",
  "serde_json",
  "strum 0.27.2",
  "thiserror 2.0.18",
+ "winnow",
  "zerocopy",
 ]
 
@@ -532,6 +513,7 @@ name = "eisenjoch-python"
 version = "0.1.0"
 dependencies = [
  "eisenjoch",
+ "eisenjoch-synth",
  "fasm-toolkit",
  "himbaechel-chipdb",
  "indexmap",
@@ -540,6 +522,29 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "strum 0.27.2",
+]
+
+[[package]]
+name = "eisenjoch-synth"
+version = "0.1.0"
+dependencies = [
+ "batsat",
+ "eisenjoch-db",
+ "glob",
+ "libloading",
+ "num-bigint",
+ "once_cell",
+ "rayon",
+ "rstest",
+ "rustc-hash",
+ "sdf-toolkit",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "winnow",
 ]
 
 [[package]]

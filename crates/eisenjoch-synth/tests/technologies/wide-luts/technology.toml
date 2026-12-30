@@ -1,0 +1,17 @@
+black_boxes = "../../../../../technologies/xc7/cells.v"
+timing = "timing.sdf"
+
+[cells.lut]
+function = "../../../../../technologies/common/lut.v"
+map = "../../../../../technologies/xc7/lut_map.v"
+defines = { LUT_WIDTH = "6" }
+shapes = [
+    { WIDTH = 1 },
+    { WIDTH = 2 },
+    { WIDTH = 3 },
+    { WIDTH = 4 },
+    { WIDTH = 5 },
+    { WIDTH = 6 },
+    { WIDTH = 7 },
+    { WIDTH = 8 },
+]

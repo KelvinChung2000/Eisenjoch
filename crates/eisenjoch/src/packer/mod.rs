@@ -1,7 +1,12 @@
 //! Packs Yosys cells into BEL-ready cells: constants and IO first, then chipdb
 //! packing rules checked against shared wires and site capacity.
 
+mod bel_netlist;
+#[cfg(test)]
+mod bel_netlist_tests;
 pub mod cgra;
+mod clusters;
+mod connections;
 pub mod fabulous;
 pub mod helpers;
 pub mod passes;
@@ -9,11 +14,12 @@ mod pipeline;
 pub mod rules;
 pub mod tagger;
 
-pub use pipeline::{pack, pack_default, pack_default_with};
+pub use pipeline::{pack, pack_default, pack_default_with, restore_packed_rules};
 
 use std::num::NonZeroU32;
 
-use crate::context::ContextLayoutError;
+use crate::chipdb::PackageError;
+use crate::context::{ContextLayoutError, MissingTimingVariant};
 use crate::plugin::PluginError;
 
 /// The nets that every constant pin joins.
@@ -53,6 +59,40 @@ pub enum PackerError {
     #[error("Carry chain at cell {cell}: {fault}")]
     CarryChain { cell: String, fault: CarryFault },
 
+    #[error(
+        "Cell {cell} fits the BEL types `{types}`, and the device has none of them. Synthesise \
+         the design for the family of the device, whose technology maps each cell to a BEL"
+    )]
+    NoBelType { cell: String, types: String },
+
+    #[error(
+        "Port {port} of cell {cell} takes its signal only from {sources} beside it, but {driver} \
+         drives it. Put a cell with the attribute FEED_THROUGH before the port in the BEL map of \
+         the technology"
+    )]
+    DedicatedPin {
+        cell: String,
+        port: String,
+        driver: String,
+        sources: String,
+    },
+
+    #[error("Dedicated wires hold {cells} cells at cell {cell} together. {fault}")]
+    Cluster {
+        cell: String,
+        cells: usize,
+        fault: ClusterFault,
+    },
+
+    #[error("The chip database has the packages {0}, which bond different pads. Name one of them")]
+    ChoosePackage(String),
+
+    #[error(transparent)]
+    Package(#[from] PackageError),
+
+    #[error(transparent)]
+    TimingVariant(#[from] MissingTimingVariant),
+
     #[error(transparent)]
     ContextLayout(#[from] ContextLayoutError),
 
@@ -71,6 +111,15 @@ pub enum PackerError {
          Regenerate it with the FABulous chipdb generator"
     )]
     NoChipExtraData,
+}
+
+/// Why no part of the device holds a cluster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ClusterFault {
+    #[error("The device has no place where these wires connect all of them. Split the chain")]
+    NoPlace,
+    #[error("The rules of the site refuse them in each place. Check the BEL map of the technology for pins that need the same wire")]
+    Refused,
 }
 
 /// Why the fabric's dedicated Co -> Ci wiring cannot carry a chain.

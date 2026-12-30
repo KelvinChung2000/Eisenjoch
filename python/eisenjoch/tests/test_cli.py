@@ -120,3 +120,64 @@ def test_an_option_that_has_no_effect_is_rejected(option: str) -> None:
     result = run(option, "x")
     assert result.exit_code == 2, result.output
     assert "No such option" in result.output
+
+
+def placement(netlist: Path) -> dict[str, str]:
+    modules = json.loads(netlist.read_text())["modules"].values()
+    return {
+        name: cell["attributes"]["NEXTPNR_BEL"]
+        for module in modules
+        for name, cell in module["cells"].items()
+    }
+
+
+@pytest.mark.parametrize("suffix", ["json", "mlir"])
+def test_place_and_then_route_keeps_the_placement_of_the_whole_flow(
+    tmp_path: Path, suffix: str
+) -> None:
+    whole, placed, split, fasm = (
+        tmp_path / name
+        for name in ("whole.json", f"placed.{suffix}", "split.json", "design.fasm")
+    )
+    assert run("--write", str(whole)).exit_code == 0
+    chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin")]
+    design = str(FIXTURES / "fabulous_two_flops.json")
+    for stage in (
+        ["place", design, *chipdb, "-o", str(placed)],
+        ["route", str(placed), *chipdb, "-o", str(split), "--fasm", str(fasm)],
+    ):
+        result = CliRunner().invoke(app, stage)
+        assert result.exit_code == 0, result.output
+    assert placement(split) == placement(whole)
+    assert fasm.read_text()
+
+
+def test_an_option_before_the_stage_exits_1() -> None:
+    result = run("route", "placed.json")
+    assert result.exit_code == 1, result.output
+    assert "stands before `route`" in result.output
+
+
+@pytest.mark.parametrize(("package", "code"), [("FABulous", 0), ("fgg676", 1)])
+def test_place_takes_a_package_of_the_chipdb(
+    tmp_path: Path, package: str, code: int
+) -> None:
+    chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin"), "--package", package]
+    design = str(FIXTURES / "fabulous_two_flops.json")
+    command = ["place", design, *chipdb, "-o", str(tmp_path / "placed.json")]
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == code, result.output
+    assert ('no package "fgg676"' in result.output) == (code == 1)
+
+
+@pytest.mark.parametrize("option", [["--passes", "cse"], ["--word-level"]])
+def test_library_cells_need_the_usual_passes(tmp_path: Path, option: list[str]) -> None:
+    source = tmp_path / "top.v"
+    source.write_text("module top; endmodule")
+    command = ["synth", str(source), "--top", "top", "--library-cells", *option]
+    technology = Path(__file__).parents[3] / "technologies" / "xc7"
+    inputs = ["--technology", str(technology), "--circt", str(tmp_path)]
+    chipdb = ["--chipdb", str(FIXTURES / "fabulous.bin"), "-o", str(tmp_path / "o.v")]
+    result = CliRunner().invoke(app, [*command, *inputs, *chipdb])
+    assert result.exit_code == 1, result.output
+    assert "--library-cells changes the usual passes" in result.output

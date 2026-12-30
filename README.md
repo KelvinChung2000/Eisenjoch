@@ -60,9 +60,9 @@ Load the bridge with `nextpnr_upstream::Nextpnr::load` and pass a `Request` to
 Yosys JSON input, the output path, the placer, the router, the seed and the last
 stage to run. The first supported device is the Himbächel `EX1` device.
 
-## Import Verilog into CIRCT IR
+## Synthesise Verilog
 
-The `circt-ir` crate holds a design in CIRCT's hw, comb and seq dialects. It
+The `eisenjoch-synth` crate holds a design in CIRCT's hw, comb and seq dialects. It
 loads CIRCT at run time, so the workspace builds without it. Unpack the Linux
 release and set `CIRCT_ROOT` to its directory:
 
@@ -80,28 +80,110 @@ from GitHub. Set `EISENJOCH_SV_ELAB` to the library:
 
 ```sh
 git submodule update --init --checkout --recursive -- third_party/sv-elab
-cmake -S crates/circt-ir/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release
+cmake -S crates/eisenjoch-synth/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release
 cmake --build build/sv-elab --target eisenjoch-sv-elab
 export EISENJOCH_SV_ELAB="$PWD/build/sv-elab/libeisenjoch-sv-elab.so"
 ```
 
 The importer flattens the design, except for modules with a `keep_hierarchy`
-attribute. A memory with initial contents, or one that a reset clears in whole,
-becomes one register per word. A latch becomes an instance of
-`eisenjoch_latch<width>`, and the exported Verilog defines that module. An
-instance of a black box keeps its attributes, such as `BEL`, in the JSON netlist.
+attribute. A memory that a reset clears in whole becomes one register per word.
+A latch becomes an instance of `eisenjoch_latch<width>`, and the exported
+Verilog defines that module. An instance of a black box keeps its attributes,
+such as `BEL`, in the JSON netlist.
 
-The example maps a design to a technology and prints the Verilog that CIRCT exports.
-`--chipdb` takes the Himbächel `.bin` file of the device.
-With `--word-level` it runs only the passes before the mapping. The
-ignored tests do the same for the VTR designs in `benchmark/verilog`. They also
-prove the arithmetic passes with `circt-lec`, which loads Z3 from `Z3_LIBRARY`.
+`eisenjoch synth` maps a design to a technology and writes the JSON netlist that
+nextpnr reads. `--chipdb` takes the Himbächel `.bin` file of the device:
 
 ```sh
-cargo run -p circt-ir --example import -- "$CIRCT_ROOT" \
-  --chipdb=chipdb-xc7a100t.bin --technology=crates/circt-ir/technologies/xc7 --word-level \
-  diffeq_paj_convert benchmark/verilog/diffeq1.v
-Z3_LIBRARY=/path/to/libz3.so cargo test -p circt-ir -- --include-ignored
+uv run eisenjoch synth benchmark/verilog/diffeq1.v --top diffeq_paj_convert \
+  --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin -o diffeq1.json
+```
+
+The suffix of `-o` chooses the form: `.json`, `.mlir` for the
+[`pnr` dialect](#the-pnr-dialect-of-mlir) or `.v`. With `--word-level` it runs only the
+passes before the mapping and writes a `.v` file. `--passes` takes a pipeline in the place of `MAPPING_PIPELINE`.
+
+### Costs of a technology
+
+The passes choose by what an operator costs in LUT sites, block RAMs, DSPs and delay.
+`eisenjoch costs` maps each operator to the cells of the technology and writes what it
+measures to `costs.json` in the technology:
+
+```sh
+uv run eisenjoch costs --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin
+```
+
+The file holds the SHA-256 of the technology files and the cell kinds of the device.
+`eisenjoch synth` stops when either differs, so run `eisenjoch costs` again after a change
+to the technology. `technologies/xc7` ships its file. Each FABulous fabric has its own
+cells, so `technologies/fabulous` ships none: pass `-o` to `costs` and `--costs` to `synth`.
+
+### One command for each stage
+
+`eisenjoch` without a stage packs, places and routes a netlist. Each stage is also a
+subcommand and a command of its own:
+
+| Stage | Command | Reads | Writes |
+| --- | --- | --- | --- |
+| `eisenjoch costs` | `eisenjoch-costs` | technology | cost file |
+| `eisenjoch synth` | `eisenjoch-synth` | Verilog, cost file | mapped netlist |
+| `eisenjoch place` | `eisenjoch-place` | mapped netlist | placed netlist |
+| `eisenjoch route` | `eisenjoch-route` | placed netlist | routed netlist, FASM, SDF, report |
+
+This takes a design for a FABulous fabric from Verilog to FASM. `pads.v` declares the
+`Global_Clock` and IO cells of the project as black boxes, and `top.v` holds one for each pad:
+
+```sh
+uv run eisenjoch costs --technology technologies/fabulous --chipdb chipdb-named.bin -o costs.json
+uv run eisenjoch synth top.v pads.v --top top --technology technologies/fabulous \
+  --chipdb chipdb-named.bin --costs costs.json -o mapped.json
+uv run eisenjoch place mapped.json --chipdb chipdb-named.bin -o placed.json
+uv run eisenjoch route placed.json --chipdb chipdb-named.bin --fasm design.fasm
+```
+
+The placement is that of the whole flow. The routes can differ, because the router takes
+the nets in the order of the file.
+
+A 7-series design takes the same three stages. `--package` names the package of the part, and
+the pads without a `BEL` attribute go to its bonded pads. `--device` is not necessary:
+
+```sh
+uv run eisenjoch synth top.v --top top --technology technologies/xc7 \
+  --chipdb chipdb-xc7a100t.bin -o mapped.json
+uv run eisenjoch place mapped.json --chipdb chipdb-xc7a100t.bin --package fgg676 \
+  --freq 100 -o placed.json
+uv run eisenjoch route placed.json --chipdb chipdb-xc7a100t.bin -o routed.json
+```
+
+`eisenjoch synth` writes the BELs of the technology, see
+[Map the cells to BELs](#map-the-cells-to-bels). `nextpnr-himbaechel` and the simulation
+models need the library cells, which `eisenjoch synth --library-cells` writes.
+
+### The `pnr` dialect of MLIR
+
+A netlist between two stages is nextpnr JSON or, with the suffix `.mlir`, the `pnr` dialect of
+MLIR. The dialect has ops for the cells, the nets, the placement, the clusters, the clocks and
+the routes. `eisenjoch` reads and writes it without an MLIR library:
+
+```sh
+uv run eisenjoch place mapped.mlir --chipdb chipdb-named.bin -o placed.mlir
+```
+
+`crates/eisenjoch-db/src/dialect/pnr.irdl.mlir` defines the dialect. With that file, the
+`mlir-opt` of a CIRCT release checks a netlist, runs passes on it and prints it. `eisenjoch`
+reads what it prints. It does not read MLIR bytecode, which `mlir-opt` converts to text:
+
+```sh
+"$CIRCT_ROOT/bin/mlir-opt" --irdl-file=crates/eisenjoch-db/src/dialect/pnr.irdl.mlir placed.mlir
+```
+
+### Work on the passes
+
+The ignored tests need the two variables above. They also prove the arithmetic passes
+with `circt-lec`, which loads Z3 from `Z3_LIBRARY`:
+
+```sh
+Z3_LIBRARY=/path/to/libz3.so cargo test -p eisenjoch-synth -- --include-ignored
 ```
 
 `opt` runs a pass pipeline on an MLIR file and prints the result. A pipeline
@@ -109,8 +191,8 @@ takes the passes that `opt --list-passes` prints and those of CIRCT. Some passes
 choose by the costs of the technology and the resources of the device.
 
 ```sh
-cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
-  --chipdb=chipdb-xc7a100t.bin --technology=crates/circt-ir/technologies/xc7 \
+cargo run -p eisenjoch-synth --example opt -- "$CIRCT_ROOT" \
+  --chipdb=chipdb-xc7a100t.bin --technology=technologies/xc7 \
   --passes=canonicalize,arith-combine design.mlir
 ```
 
@@ -118,10 +200,10 @@ cargo run -p circt-ir --example opt -- "$CIRCT_ROOT" \
 
 A technology is a directory with a `technology.toml`, a Verilog file that declares its
 cells, an SDF file with their delays, and a function file and a map file for each generic
-cell that the passes can use. `crates/circt-ir/technologies` holds `xc7` and `fabulous`,
+cell that the passes can use. `technologies` holds `xc7` and `fabulous`,
 and files in `common` that several technologies name. A new technology needs no change in
 Rust.
-`crates/circt-ir/tests/technologies/one-of-each` is a small one to start from, with a
+`crates/eisenjoch-synth/tests/technologies/one-of-each` is a small one to start from, with a
 LUT, a flip-flop, a carry chain, a multiplier and a block RAM. To add one:
 
 1. Declare the cells as black boxes with their [attributes](#attributes-of-the-cells). Take
@@ -161,22 +243,22 @@ The manifest has these entries:
 | `cells.<name>` | A generic cell that the passes can use, see [Describe a cell](#describe-a-cell). The cell `lut` is required. |
 | `constructions.<name>` | An operator that the technology builds from cells: its `function` file and its `maps`. See [Build sums and comparisons](#build-sums-and-comparisons). |
 | `construction_helpers` | Files with modules that these map files share, such as the carry chain. |
-| `maps.<name>` | Optional. The `files` and the `defines` of a `techmap` step of your own, which `techmap{map=<name>}` runs. |
+| `maps.<name>` | Optional. The `files` and the `defines` of a `techmap` step of your own, which `techmap{map=<name>}` runs. `black_boxes` names a file with the cells that only this map uses. The map `bels` is the last step of `eisenjoch synth`, see [Map the cells to BELs](#map-the-cells-to-bels). |
 
 This maps a design to 7-series cells and writes the JSON netlist of Yosys:
 
 ```sh
-cargo run -p circt-ir --example import -- "$CIRCT_ROOT" --chipdb=chipdb-xc7a100t.bin \
-  --technology=crates/circt-ir/technologies/xc7 --output=json \
-  sha1 benchmark/verilog/sha.v > sha.json
+uv run eisenjoch synth benchmark/verilog/sha.v --top sha1 \
+  --technology technologies/xc7 --chipdb chipdb-xc7a100t.bin -o sha.json
 ```
-
-The steps are `MAPPING_PIPELINE` in Rust, and `--passes` replaces them.
 
 `map-memories` takes the cheapest memory cell, absorbs the registers at
 its ports and splits a memory that is too deep or too wide. It leaves a memory
 that is cheaper in registers to `map-memories-to-registers`, which needs no
 technology.
+
+A memory with initial contents goes only to cells that take them, or to registers.
+One that nothing writes can also become LUTs.
 
 `allocate-dsps` chooses for the whole design which products use DSPs. It runs after the
 memories are mapped, so it knows the LUT sites and the blocks that they take. A design that
@@ -221,7 +303,7 @@ other. The last `techmap{map=cells}` turns these cells into real ones.
 ### Build sums and comparisons
 
 The pass asks for `$add` and `$sum`, and their map files also use `$carry`. The function
-files are in `crates/circt-ir/technologies/common/constructions`:
+files are in `technologies/common/constructions`:
 
 | Operator | Function |
 | --- | --- |
@@ -273,16 +355,20 @@ The physical facts of a cell are attributes in the cell file:
 | `bel` | Cell | The type of BEL that holds the cell. A cell that multiplies needs it, and so does a cell with a chain. |
 | `bels` | Cell | The number of these BELs, 1 by default. |
 | `net_delay` | Cell | The delay in ps of a net of general wires. Give it to the largest cell that makes a LUT alone, and to no other. Its `bel` and `bels` are the BELs that hold the LUTs of the device. |
+| `cover_net_delay` | Cell | The delay in ps of a routed net, for the cover of the logic with LUTs. `net_delay` then counts only in the choice between DSPs, carry chains and LUTs for an operator. Without this attribute, `net_delay` counts in both. |
+| `cover_delay` | Cell | The delay in ps of each path through a LUT cell in the cover of the logic, in place of its delays in the SDF file. Give it to LUTs whose pins the router can swap. |
 | `lut_pin` | Cell | The pin of the chip database that only the LUT BELs which can hold the cell have. Give it to a LUT RAM and a shift register, where not every LUT has a memory. All cells that have it name the same pin. |
 | `chain_out`, `chain_in` | Port | The pin of the BEL that wires connect to the next cell of a chain, or to the one before. The longest chain that the PIPs and nodes between these pins make limits the chains. |
 | `dedicated` | Port | Marks an input that dedicated wires reach, such as a carry input. Its net has no delay. It has no value. |
+| `lut_inputs` | Port | In the cover of the logic, each pin of the input takes a LUT of its own with up to this number of inputs, such as the select input of a carry chain. No net lies between that LUT and the pin. The device adds a LUT where the cover has only a wire. |
 | `clkbuf_sink`, `clkbuf_driver`, `iopad_external_pin` | Port | Marks a clock pin or a pad pin, as in Yosys. |
 
 An attribute that is not in the table is an error, except `blackbox`. The name of a pin or a
 BEL stands in quotation marks:
 
 ```verilog
-(* blackbox, area = 1, bel = "SLICE_LUTX", bels = 2, net_delay = 300 *)
+(* blackbox, area = 1, cover_delay = 124, bel = "SLICE_LUTX", bels = 2, net_delay = 300,
+   cover_net_delay = 950 *)
 module LUT6 #(parameter [63:0] INIT = 0) (output O, input I0, I1, I2, I3, I4, I5);
 endmodule
 
@@ -300,7 +386,8 @@ module CARRY4 (
 	output [3:0] O,
 	(* chain_in = "CIN", dedicated *) input CI,
 	input CYINIT,
-	input [3:0] DI, S
+	input [3:0] DI,
+	(* lut_inputs = 4 *) input [3:0] S
 );
 endmodule
 ```
@@ -327,7 +414,7 @@ for all instances. State the source of the numbers in a comment above the cell.
 | Entry | Meaning |
 | --- | --- |
 | `IOPATH` from an edge | The time from the clock edge to an output. A path from an asynchronous reset has no edge. |
-| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. The `net_delay` of the LUT cell comes on top, unless the input is `dedicated`. |
+| Other `IOPATH` | The delay from an input to an output, without the net in front of the input. The `net_delay` or `cover_net_delay` of the LUT cell comes on top, unless the input is `dedicated`. In the cover, an input with `lut_inputs` has no net either. |
 | `SETUP` | The time that an input needs before the clock edge. It counts for all bits of a port. |
 
 A pin is a port, which stands for all its bits, or one bit such as `S[0]`. Each entry has
@@ -480,7 +567,49 @@ The headers have two more meanings than those of other cells:
 
 A parameter that is no shape gives the start value of an output register. Each port has
 an address, enables and options of its own, and all ports of a shape have one width.
-The words have no `initial` contents. An output has at most one register.
+An output has at most one register.
+
+A parameter that an `initial` statement copies to the words gives their contents, with the
+first word in the lowest bits. The map file has the same parameter, whose default is 0. A cell
+without such a parameter holds no memory with initial contents:
+
+```systemverilog
+parameter [(WIDTH << ADDRESS)-1:0] CONTENTS = 0
+
+reg [WIDTH-1:0] words [2**ADDRESS-1:0];
+initial words = {>>{CONTENTS}};
+```
+
+### Map the cells to BELs
+
+The packer needs cells that are BELs of the chip database, with the names of their pins. The
+map `bels` of the manifest makes them from the library cells. It also ties the pins that the
+design leaves open. A technology without this map has BELs as its cells already.
+
+The packer finds the rest in the wires of the chip database. A pin that the general routing
+cannot reach is dedicated, and the cells at both ends of its wires become one cluster, such as
+a carry chain. A flip-flop joins the LUT that drives it where wires inside the tile connect them.
+
+The map sets these attributes on a BEL for what the wires do not show:
+
+| Attribute | Content |
+| --- | --- |
+| `BEL_TYPES` | The BEL types that can hold the cell, with spaces between them. The packer takes the first one that the device has. |
+| `FEED_THROUGH` | Marks a cell whose output is its input, before a dedicated pin. The packer removes it when a cell of the same type and attributes drives it. |
+| `MODE_<pin>` | The setting of a pin, such as the clock edge. Cells whose pins share a wire need the same one. |
+| `TILE_MODE` | The setting of a tile. All cells of the tile that have the attribute need the same one. |
+
+```verilog
+module MUXF7 (output O, input I0, I1, S);
+	wire low, high;
+	(* FEED_THROUGH *) SLICE_LUTX #(.INIT(2'b10)) low_through (.O6(low), .A1(I0));
+	(* FEED_THROUGH *) SLICE_LUTX #(.INIT(2'b10)) high_through (.O6(high), .A1(I1));
+	SELMUX2_1 _TECHMAP_REPLACE_ (.OUT(O), .\0 (low), .\1 (high), .S0(S));
+endmodule
+```
+
+A cell that no BEL of the device fits is an error of `eisenjoch place`. The 7-series map has no
+BEL for latches and for `MUXF9`.
 
 ## Place and route a FABulous project
 

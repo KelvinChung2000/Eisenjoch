@@ -11,8 +11,7 @@ use std::sync::Arc;
 
 use super::bel_grid::{nearest_first, RingCandidates};
 use super::common::{
-    bind_cell, distance_sq, keep_if_arch_valid, place_cluster_children, unbind_movable_cells,
-    ClusterShape, PinOwnership,
+    bind_cluster, distance_sq, keep_if_arch_valid, unbind_movable_cells, ClusterShape, PinOwnership,
 };
 use super::pin_access::AccessDemand;
 use super::PhaseTimer;
@@ -93,14 +92,8 @@ impl Assignment {
                 continue;
             }
 
-            bind_cell(ctx, cell, bel, strength)?;
-            let mut bound = vec![(cell, bel)];
-            let mut valid = keep_if_arch_valid(ctx, &bound);
-            if valid && shape.has_children() {
-                bound.extend(place_cluster_children(ctx, cell, bel)?);
-                valid = keep_if_arch_valid(ctx, &bound);
-            }
-            if !valid {
+            let bound = bind_cluster(ctx, cell, bel, strength)?;
+            if !keep_if_arch_valid(ctx, &bound) {
                 self.arch_validity_rejects += 1;
                 continue;
             }
