@@ -157,6 +157,39 @@ fn a_memory_lut_keeps_its_address_pins(
     assert_eq!(open, available);
 }
 
+/// The write address of a slice is the input of its last LUT, so a memory there reads what it
+/// writes.
+#[rstest]
+#[case::last_lut_with_one_address("D6LUT", "read", true)]
+#[case::last_lut_with_two_addresses("D6LUT", "write", false)]
+#[case::other_lut_with_two_addresses("C6LUT", "write", true)]
+#[ignore = "needs XC7A50T_CHIPDB and XILINX_CONSTIDS"]
+fn a_memory_with_two_addresses_leaves_the_last_lut(
+    #[case] place: &str,
+    #[case] write_address: &str,
+    #[case] is_valid: bool,
+) {
+    let mut ctx = common::xc7a50t();
+    let luts = ctx.bels_valid_for_cell_type(ctx.id("SLICE_LUTX"));
+    let mut places = luts.iter().filter(|&&bel| {
+        let is_memory = bel_pin(&ctx, bel, "WA1").is_some();
+        is_memory && ctx.bel(bel).name().ends_with(place)
+    });
+    let bel = *places.next().expect("the device has memory LUTs");
+    let cell = common::add_cell(&mut ctx, "memory", "SLICE_LUTX");
+    let memory = ctx.id("X_LUT_AS_DRAM");
+    ctx.design
+        .cell_edit(cell)
+        .set_attr(memory, Property::int(1));
+    let read = common::add_net(&mut ctx, "read");
+    let write = common::add_net(&mut ctx, "write");
+    common::sink(&mut ctx, read, cell, "A1");
+    let write = if write_address == "read" { read } else { write };
+    common::sink(&mut ctx, write, cell, "WA1");
+    assert!(ctx.bind_bel(bel, cell, PlaceStrength::Fixed));
+    assert_eq!(ctx.is_bel_location_valid(bel), is_valid);
+}
+
 /// The example chipdb under the uarch name `xilinx`, with the PIP class `flags` on `pip`.
 fn example_as_xilinx(pip: PipId, flags: u32) -> Context {
     let mut bytes = std::fs::read(common::example_chipdb_path()).expect("example chipdb");

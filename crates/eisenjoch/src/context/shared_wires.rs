@@ -1,8 +1,8 @@
 //! A site legality rule read from the chipdb: cells bound in one tile must agree
 //! on every wire their BEL pins share, and every connected port needs a BEL pin.
 //! Himbächel xilinx models the slice control set this way. A LUT write-port pin takes part
-//! only for a DRAM or SRL and its data pins only with a net, and the xN6LUT/xN5LUT pair follows upstream's LUT pair rule
-//! instead of A-pin wire equality, since placement keeps LUT inputs logical.
+//! only for a DRAM or SRL and its data pins only with a net, and the xN6LUT/xN5LUT pair follows
+//! upstream's LUT pair rule instead of A-pin wire equality, since placement keeps LUT inputs logical.
 
 use std::sync::Arc;
 
@@ -141,7 +141,8 @@ impl SharedWireRules {
     }
 
     /// Whether the cells on two sharing pins agree on the wire. A pair of LUT inputs always
-    /// does, since the LUT pair rule decides it.
+    /// does, since the LUT pair rule decides it. Two pins of one cell, such as the read and the
+    /// write address of a memory in the last LUT of a slice, agree if one of them is open.
     fn agree(
         &self,
         ctx: &Context,
@@ -151,9 +152,11 @@ impl SharedWireRules {
         let both_lut_inputs = [pin, other.1]
             .iter()
             .all(|pin| pin.role == Some(LutPin::Input));
+        let nets = [(cell, pin), other].map(|(cell, pin)| self.pin_net(ctx, cell, pin));
         both_lut_inputs
             || !self.claims(ctx, other.0, other.1)
-            || self.pin_net(ctx, other.0, other.1) == self.pin_net(ctx, cell, pin)
+            || nets[0] == nets[1]
+            || cell == other.0 && nets.contains(&None)
     }
 
     fn pair_is_valid(
@@ -219,7 +222,7 @@ fn tile_type_rules(ctx: &Context, tile_type: i32, lut: &LutPorts) -> Vec<BelRule
             let sharers = pins
                 .iter()
                 .copied()
-                .filter(|other| other.bel != pin.bel)
+                .filter(|other| (other.bel, other.pin) != (pin.bel, pin.pin))
                 .collect();
             rules[pin.bel as usize]
                 .shared
