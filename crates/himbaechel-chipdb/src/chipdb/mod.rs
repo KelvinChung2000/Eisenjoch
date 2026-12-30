@@ -81,6 +81,11 @@ pub enum ChipDbError {
     FasmSection(#[from] FasmSectionError),
     #[error(transparent)]
     DeviceSection(#[from] DeviceSectionError),
+    #[error(
+        "chip database '{chip}' has no device section, which declares its sites and LUT slots. \
+         Add one with `uv run python -m chip_database.xilinx_device_section <in.bin> <out.bin>`."
+    )]
+    NoDeviceSection { chip: String },
 }
 
 #[macro_export]

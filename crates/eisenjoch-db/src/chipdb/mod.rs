@@ -16,9 +16,8 @@ pub use graph::{ArcClass, NodeId, PipArc, RoutingGraph, TileArcs};
 pub use himbaechel_chipdb::chipdb::{
     parse_constids_inc, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, ChipDbError, FormatVersion,
     Loc, NameError, NameKind, NodeTimingPod, PackageError, PackageSites, Pad, PipDataPod, PipId,
-    PipTimingPod, RegArcInfo, RelPtr, RelSlice, SiteKey, SpeedGradePod, TileTypePod,
-    TileWireDataPod, TimingClass, TimingValue, WireId, XilinxSite, NOTIONAL_PIP_DELAY,
-    XILINX_UARCH,
+    PipTimingPod, RegArcInfo, RelPtr, RelSlice, SpeedGradePod, TileTypePod, TileWireDataPod,
+    TimingClass, TimingValue, WireId, XilinxSite, NOTIONAL_PIP_DELAY,
 };
 pub use himbaechel_chipdb::{device_section, fasm_section};
 pub use node_map::NodeMap;

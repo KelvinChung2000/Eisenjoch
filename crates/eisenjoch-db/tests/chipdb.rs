@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eisenjoch_db::chipdb::{
-    BelDataPod, BelExtraDataPod, ChipDb, ChipDbError, ChipExtraDataPod, FormatVersion, RelSlice,
-    TileTypePod,
+    BelDataPod, BelExtraDataPod, ChipDb, ChipDbError, ChipExtraDataPod, FormatVersion, PipDataPod,
+    RelSlice, TileTypePod,
 };
-use himbaechel_chipdb::chipdb::{ChipInfoPod, ChipInfoTailPod};
+use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType, XilinxFabric};
+use himbaechel_chipdb::chipdb::{self as reader, ChipInfoPod, ChipInfoTailPod};
+use himbaechel_chipdb::device_section::{with_device_section, DeviceSection};
 use himbaechel_device::Device;
 use himbaechel_fixtures::source_first;
 use rstest::rstest;
@@ -106,6 +108,63 @@ fn fabulous_records_outside_the_file_are_rejected(
         matches!(&error, ChipDbError::Malformed { field, .. } if field.to_string() == name),
         "{error}"
     );
+}
+
+/// The file of a `xilinx` fabric with one PIP, which has these `flags`.
+fn xilinx_file(flags: u32) -> Vec<u8> {
+    let xilinx = XilinxFabric {
+        fabric: Fabric {
+            tile_types: vec![FabricTileType {
+                name: "TILE".to_owned(),
+                wires: vec!["A".to_owned(), "B".to_owned()],
+                pips: vec![FabricPip {
+                    source: 0,
+                    destination: 1,
+                }],
+                bels: vec![],
+            }],
+            grid: vec![vec![0]],
+            ..Fabric::default()
+        },
+        sites: vec![],
+    };
+    let mut bytes = xilinx.to_bytes(FormatVersion::V9);
+    let tile_type = target(
+        &bytes,
+        target(&bytes, 0) + offset_of!(ChipInfoPod, tile_types),
+    );
+    let pip = target(&bytes, tile_type + offset_of!(TileTypePod, pips));
+    let at = pip + offset_of!(PipDataPod, flags);
+    bytes[at..at + 4].copy_from_slice(&flags.to_le_bytes());
+    bytes
+}
+
+#[rstest]
+#[case::plain_pips(0, false, true)]
+#[case::flagged_pips(3, false, false)]
+#[case::flagged_pips_and_a_device_section(3, true, true)]
+fn a_xilinx_database_with_pip_flags_needs_a_device_section(
+    #[case] flags: u32,
+    #[case] has_section: bool,
+    #[case] loads: bool,
+) {
+    let mut db = reader::ChipDb::from_bytes(&xilinx_file(flags)).expect("the reader takes it");
+    if has_section {
+        let bytes = with_device_section(&db, &DeviceSection::default()).expect("the section fits");
+        db = reader::ChipDb::from_bytes(&bytes).expect("the reader takes it");
+    }
+    match ChipDb::try_from(db) {
+        Ok(_) => assert!(loads),
+        Err(error) => {
+            assert!(!loads);
+            assert!(
+                error.to_string().contains(
+                    "has no device section, which declares its sites and LUT slots. Add one with"
+                ),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]

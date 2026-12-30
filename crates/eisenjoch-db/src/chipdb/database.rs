@@ -3,7 +3,7 @@ use std::ops::Deref;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use himbaechel_chipdb::chipdb as reader;
+use himbaechel_chipdb::chipdb::{self as reader, XILINX_UARCH};
 
 use super::{
     parse_constids_inc, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph, TimingValue,
@@ -50,11 +50,26 @@ impl TryFrom<Arc<reader::ChipDb>> for ChipDb {
             routing_graph: OnceLock::new(),
         };
         chipdb.check_fabulous()?;
+        chipdb.check_xilinx()?;
         Ok(chipdb)
     }
 }
 
 impl ChipDb {
+    /// Eisenjoch does not read the PIP flags of the `xilinx` micro-architecture, so a database that
+    /// uses them needs the device section that says the same.
+    fn check_xilinx(&self) -> Result<(), ChipDbError> {
+        let tile_types = self.chip_info().tile_types.get().iter();
+        let mut pips = tile_types.flat_map(|tile_type| tile_type.pips.get());
+        if self.uarch() == XILINX_UARCH && self.device().is_none() && pips.any(|pip| pip.flags != 0)
+        {
+            return Err(ChipDbError::NoDeviceSection {
+                chip: self.name().to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Load a database, splicing in the `constids.inc` nextpnr compiles in for its uarch, unless a
     /// FASM section has it. A uarch Eisenjoch has no copy for must embed every string.
     pub fn load(path: &Path) -> Result<Self, ChipDbError> {
@@ -91,7 +106,7 @@ impl ChipDb {
 pub fn compiled_constids(uarch: &str) -> Vec<String> {
     match uarch {
         "FABulous" => parse_constids_inc(include_str!("fabulous_constids.inc")),
-        "xilinx" => parse_constids_inc(include_str!("xilinx_constids.inc")),
+        XILINX_UARCH => parse_constids_inc(include_str!("xilinx_constids.inc")),
         _ => Vec::new(),
     }
 }
