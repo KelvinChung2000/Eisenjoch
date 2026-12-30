@@ -123,6 +123,71 @@ fn an_instance_keeps_its_attributes_through_the_mapping(
     assert_eq!(found, &expected);
 }
 
+const REGISTERED_PRODUCT: &str = "
+    DSP48E1_AREG_1 DSP48E1_AREG_1_A_INPUT_DIRECT DSP48E1_ACASCREG_1_AREG_1
+    DSP48E1_BREG_0_B_INPUT_DIRECT_MREG_1_USE_MULT_MULTIPLY DSP48E1_BCASCREG_0_B_INPUT_DIRECT
+    DSP48E1_CREG_1 DSP48E1_DREG_1 DSP48E1_ADREG_1 DSP48E1_INMODEREG_1 DSP48E1_ALUMODEREG_1
+    DSP48E1_OPMODEREG_1 DSP48E1_CARRYINREG_1 DSP48E1_CARRYINSELREG_1 DSP48E1_MREG_1
+    DSP48E1_PREG_1 DSP48E1_PREG_1_USE_PATTERN_DETECT_NO_PATDET";
+
+#[rstest]
+#[case::rising_edge("FDRE", "INIT=0", "SLICE_FFX")]
+#[case::falling_edge("FDRE_1", "INIT=0", "SLICE_FFX_NEGEDGE")]
+#[case::shift_register("SRL16E", "IS_CLK_INVERTED=0", "LUT_OR_MEM6SHFREG")]
+#[case::product("DSP48E1", "BREG=0, BCASCREG=0", REGISTERED_PRODUCT)]
+#[case::two_ports(
+    "RAMB18E1",
+    "READ_WIDTH_A=18, WRITE_WIDTH_B=18, DOA_REG=1",
+    "RAMB18E1_CONTROL RAMB18E1_WRITE_A_WRITE_FIRST RAMB18E1_WRITE_B_WRITE_FIRST
+    RAMB18E1_READ_A_DOA_REG_1 RAMB18E1_READ_B_DOB_REG_0"
+)]
+#[case::one_wide_port(
+    "RAMB36E1",
+    "READ_WIDTH_A=72, WRITE_WIDTH_B=72",
+    "RAMB36E1_CONTROL RAMB36E1_WRITE_SDP_WRITE_FIRST RAMB36E1_READ_A_DOA_REG_0
+    RAMB36E1_READ_SDP_B_DOB_REG_0"
+)]
+#[case::untimed_edge("RAMB18E1", "IS_CLKARDCLK_INVERTED=1", "")]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release and EISENJOCH_SV_ELAB"]
+fn a_bel_names_the_timing_of_its_mode(
+    #[case] cell_type: &str,
+    #[case] parameters: &str,
+    #[case] expected: &str,
+) {
+    let settings = parameters.split(", ").map(|setting| {
+        let (name, value) = setting.split_once('=').expect("a parameter has a value");
+        format!(".{name}({value})")
+    });
+    let settings = settings.collect::<Vec<_>>().join(", ");
+    let source = format!(
+        "(* blackbox *) module {cell_type} #(parameter {parameters}) (); endmodule
+        module top(); {cell_type} #({settings}) cell_(); endmodule"
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("top.v");
+    std::fs::write(&file, source).unwrap();
+    let context = context_in("../../technologies/xc7");
+    let sources = VerilogSources {
+        files: vec![file],
+        top: "top".to_owned(),
+    };
+    let mut module = context.import_verilog(&sources).unwrap();
+    module.run_passes("techmap{map=bels}").unwrap();
+
+    let pool = IdStringPool::new();
+    let design = parse_json(&module.export_json().unwrap(), &pool).unwrap();
+    let name = pool.intern("TIMING_VARIANTS");
+    let timed = design
+        .iter_alive_cells()
+        .filter_map(|(_, cell)| cell.attrs.get(&name));
+    let [variants] = &timed.map(Property::as_str).collect::<Vec<_>>()[..] else {
+        panic!("one BEL names its timing");
+    };
+    let names =
+        |text: &str| -> BTreeSet<String> { text.split_whitespace().map(str::to_owned).collect() };
+    assert_eq!(names(variants), names(expected));
+}
+
 #[rstest]
 #[case::xc7("../../technologies/xc7", &["CARRY4", "FDRE", "IBUF", "OBUF", "BUFG", "RAM32M", "DSP48E1"])]
 #[case::fabulous("../../technologies/fabulous", &["LUT4_HA", "LUTFF_SR", "RegFile_32x4", "MULADD"])]

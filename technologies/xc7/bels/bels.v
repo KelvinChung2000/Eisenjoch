@@ -1,6 +1,8 @@
 // BELs of the chip database with their pins. The attribute BEL_TYPES of an instance
 // names the BEL types that hold it, where they are not the name of the module. An input that
 // an instance does not list has no net, and the BEL gives it the value that its map file states.
+// The attribute TIMING_VARIANTS names the timing of the chip database that the instance has, where
+// the timing of its BEL type is not enough. An empty one leaves the instance without timing.
 
 (* blackbox *) module SLICE_LUTX #(parameter INIT = 1'b0, parameter [0:0] IS_CLK_INVERTED = 0) (output O6, O5, MC31, input A1, A2, A3, A4, A5, A6, CLK, WE, DI1, DI2, WA1, WA2, WA3, WA4, WA5, WA6, WA7, WA8); endmodule
 (* blackbox *) module SLICE_FFX #(parameter [0:0] INIT = 0, SRVAL = 0, IS_C_INVERTED = 0, parameter SRTYPE = "SYNC") (output Q, input CK, CE, SR, D); endmodule
