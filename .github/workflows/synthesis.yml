@@ -62,7 +62,7 @@ jobs:
         run: |
           cmake -S crates/eisenjoch-synth/native -B build/sv-elab -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build/sv-elab --parallel --target eisenjoch-sv-elab
+          cmake --build build/sv-elab --parallel "$(nproc)" --target eisenjoch-sv-elab
           echo "EISENJOCH_SV_ELAB=$PWD/build/sv-elab/libeisenjoch-sv-elab.so" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2.9.3
