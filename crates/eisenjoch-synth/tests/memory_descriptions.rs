@@ -56,7 +56,7 @@ fn error_of(manifest: &str, cell: &str, map: &str) -> String {
 #[case::contents(
     "initial RD",
     "initial words[0] = 1; initial RD",
-    "without `initial` contents"
+    "do not show which parameter gives them"
 )]
 #[case::depth("words [0:15]", "words [0:11]", "The memory has 12 words")]
 #[case::operation("<= WD", "<= WD + 1", "The module uses a `comb.add`")]

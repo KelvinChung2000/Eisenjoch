@@ -102,7 +102,7 @@ impl Files {
         }
     }
 
-    /// The parameters that the shapes do not list. They set the start of registers.
+    /// The parameters that the shapes do not list. They set what registers and memories start with.
     pub(super) fn starts(&self) -> Vec<&str> {
         let shape = &self.entry.shapes[0];
         let parameters = self.header.parameters.iter();

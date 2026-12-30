@@ -197,6 +197,7 @@ c_api! {
         fn mlirAttributeIsAArray(MlirAttribute) -> bool;
         fn mlirAttributeIsAInteger(MlirAttribute) -> bool;
         fn mlirAttributeIsAString(MlirAttribute) -> bool;
+        fn mlirAttributeParseGet(MlirContext, MlirStringRef) -> MlirAttribute;
         fn mlirAttributePrint(MlirAttribute, StringCallback, *mut c_void);
         fn mlirBlockAppendOwnedOperation(MlirBlock, MlirOperation);
         fn mlirBlockGetArgument(MlirBlock, isize) -> MlirValue;

@@ -129,8 +129,8 @@ impl<'m> Nets<'m> {
             return rows[0].clone();
         };
         let half = 1 << rest.len();
-        if rows.len() <= half {
-            return self.row(rewriter, rows, rest);
+        if rows.len() <= half || rows[half..] == rows[..half] {
+            return self.row(rewriter, &rows[..half.min(rows.len())], rest);
         }
         let low = self.row(rewriter, &rows[..half], rest);
         let high = self.row(rewriter, &rows[half..], rest);

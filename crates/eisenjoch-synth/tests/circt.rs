@@ -110,9 +110,9 @@ fn import_top<'c>(context: &'c Context<'_>, ports: &str, body: &str) -> Result<M
     "always @(posedge c or posedge s or posedge r) if (r) q <= 0; else if (s) q <= 1; else q <= d;",
     ResidueCause::SetAndReset { register: "q".into() })]
 #[case::two_clocks("input c, input e, input [1:0] a, input [3:0] d, output [3:0] q",
-    "reg [3:0] m [0:3]; initial m[0] = 1;
-    always @(posedge c) m[a] <= d; always @(posedge e) m[0] <= d; assign q = m[a];",
-    ResidueCause::PresetMemoryClocks { memory: "m".into() })]
+    "reg [3:0] m [0:3];
+    always @(posedge c) begin m[0] <= 0; m[1] <= 0; m[2] <= 0; end always @(posedge e) m[3] <= 0; assign q = m[a];",
+    ResidueCause::ClearedMemoryClocks { memory: "m".into() })]
 #[case::power(
     "input [3:0] a, input [3:0] b, output [3:0] q",
     "assign q = a ** b;",
@@ -224,6 +224,7 @@ fn nibble(value: u64) -> Constant {
 #[case("%r = seq.const_clock low", OpKind::ConstantClock(ClockLevel::Low))]
 #[case("%r = seq.const_clock high", OpKind::ConstantClock(ClockLevel::High))]
 #[case("%r = seq.firmem 1, 2, old, port_order : <4 x 4, mask 2>", OpKind::Memory(Memory {
+    contents: None,
     name: Some("r"), depth: 4, width: 4, mask_width: Some(2), read_latency: 1, write_latency: 2,
     read_under_write: ReadUnderWrite::Old, write_under_write: WriteUnderWrite::PortOrder,
 }))]
@@ -411,11 +412,15 @@ const fn memory_with(write_ports: usize) -> Storage {
     if (rst) begin m[0] <= 0; m[1] <= 0; m[2] <= 0; m[3] <= 0; end else if (a) m[x] <= d;",
     REGISTERS
 )]
-#[case::initial_contents("initial m[0] = 1; always @(posedge clk) if (a) m[x] <= d;", REGISTERS)]
+#[case::initial_contents(
+    "initial m[0] = 1; always @(posedge clk) if (a) m[x] <= d;",
+    memory_with(1)
+)]
 #[case::constant_contents(
     "initial begin m[0] = 1; m[1] = 2; m[2] = 3; m[3] = 4; end",
-    Storage::default()
+    memory_with(0)
 )]
+#[case::undefined_contents("initial m[0] = 8'bx;", Storage::default())]
 #[case::partial_clear(
     "always @(posedge clk) if (rst) m[0] <= 0; else if (a) m[x] <= d;",
     memory_with(2)
@@ -430,7 +435,7 @@ const fn memory_with(write_ports: usize) -> Storage {
 )]
 #[case::part_of_a_word("always @(posedge clk) if (a) m[x][3:0] <= d[3:0];", memory_with(1))]
 #[ignore = "requires CIRCT_ROOT and EISENJOCH_SV_ELAB"]
-fn array_becomes_a_memory_unless_it_starts_with_contents(
+fn array_becomes_a_memory_unless_its_words_are_cleared(
     #[case] body: &str,
     #[case] expected: Storage,
 ) {
@@ -449,6 +454,28 @@ fn array_becomes_a_memory_unless_it_starts_with_contents(
         }
     }
     assert_eq!(found, expected);
+}
+
+const CONTENTS_OF_TWO_WORDS: &str = "hw.module @top(in %a : i1, in %clk : !seq.clock, out q : i4) {
+    %m = seq.firmem 0, 1, old, port_order {init = #seq.firmem.init<\"eisenjoch_contents\", true, true>,
+        eisenjoch.contents = \"DIGITS\"} : <2 x 4>
+    %q = seq.firmem.read_port %m[%a], clock %clk : <2 x 4>
+    hw.output %q : i4
+}";
+
+#[rstest]
+#[case::whole("1010x011", Some(["Memory[0] = 4'bx011;", "Memory[1] = 4'b1010;"]))]
+#[case::too_short("1010011", None)]
+#[case::other_digits("1010z011", None)]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn export_sets_the_contents_of_a_memory(#[case] digits: &str, #[case] expected: Option<[&str; 2]>) {
+    let context = Context::new(circt(), xc7a100t());
+    let module = context.parse(&CONTENTS_OF_TWO_WORDS.replace("DIGITS", digits));
+    let verilog = module.ok().map(|module| module.export_verilog().unwrap());
+    assert_eq!(verilog.is_some(), expected.is_some());
+    for (verilog, word) in verilog.iter().zip(expected.iter().flatten()) {
+        assert!(verilog.contains(word), "{verilog}");
+    }
 }
 
 const TWO_PORT_MEMORY: &str = "hw.module @top(in %clk : !seq.clock, in %a : i1, in %b : i1,

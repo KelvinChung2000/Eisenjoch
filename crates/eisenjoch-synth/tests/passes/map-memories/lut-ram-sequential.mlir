@@ -89,3 +89,14 @@ hw.module @cheaper_in_registers(in %clk : !seq.clock, in %w : i1, in %r : i1, in
   seq.firmem.write_port %m[%w] = %d, clock %clk enable %we : <2 x 1>
   hw.output %0 : i1
 }
+
+// CHECK-LABEL: hw.module @contents(
+// CHECK: hw.instance "m.0.0" @"$lut_ram_single{{.*}}"<ADDRESS: i32 = 5, WIDTH: i32 = 8, CONTENTS: i256 = 33022>
+hw.module @contents(in %clk : !seq.clock, in %a : i2, in %d : i8, in %we : i1, out q : i8) {
+  %c0 = hw.constant 0 : i3
+  %b = comb.concat %c0, %a : i3, i2
+  %m = seq.firmem 0, 1, old, port_order {init = #seq.firmem.init<"eisenjoch_contents", true, true>, eisenjoch.contents = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx1000000x11111110"} : <32 x 8>
+  %0 = seq.firmem.read_port %m[%b], clock %clk : <32 x 8>
+  seq.firmem.write_port %m[%b] = %d, clock %clk enable %we : <32 x 8>
+  hw.output %0 : i8
+}

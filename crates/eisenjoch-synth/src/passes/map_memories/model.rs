@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::contents::InitialWords;
 use crate::ffi::Api;
 use crate::operation::{Operation, Value};
 use crate::pass::PassFailure;
@@ -26,6 +27,7 @@ pub(in crate::passes) struct MemoryModel<'m> {
     pub(in crate::passes) is_ordered: bool,
     pub(in crate::passes) writes: Vec<Write<'m>>,
     pub(in crate::passes) reads: Vec<Read<'m>>,
+    pub(in crate::passes) contents: Option<InitialWords>,
 }
 
 /// A clock, whose literal holds after the active edge.
@@ -151,9 +153,9 @@ impl<'m> MemoryModel<'m> {
         self.depth * self.width
     }
 
-    /// Whether nothing reads or nothing writes the memory.
-    pub(super) fn has_no_state(&self) -> bool {
-        self.reads.is_empty() || self.writes.is_empty()
+    /// Whether nothing reads the memory, or nothing gives it a value.
+    pub(in crate::passes) fn has_no_use(&self) -> bool {
+        self.reads.is_empty() || self.writes.is_empty() && self.contents.is_none()
     }
 
     /// The memories of a module, whose ports use the logic that joins enables and masks.
@@ -202,6 +204,7 @@ impl<'m> MemoryModel<'m> {
             is_ordered: memory.write_under_write == WriteUnderWrite::PortOrder,
             writes: Vec::new(),
             reads: Vec::new(),
+            contents: (memory.contents).map(|contents| InitialWords::of(memory, contents)),
         };
         let is_registered = memory.read_latency == 1;
         for port in model.ports.clone() {

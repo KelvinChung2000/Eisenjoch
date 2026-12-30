@@ -3,6 +3,7 @@ use std::ffi::{c_uint, CString};
 
 use num_bigint::BigUint;
 
+pub use crate::contents::Contents;
 use crate::context::OwnedModule;
 use crate::ffi::{collect_text, Api, HWModulePort, MlirAttribute, MlirType};
 use crate::operation::{Location, Operation, Value};
@@ -315,9 +316,13 @@ pub struct Memory<'m> {
     pub write_latency: u32,
     pub read_under_write: ReadUnderWrite,
     pub write_under_write: WriteUnderWrite,
+    pub contents: Option<Contents<'m>>,
 }
 
 impl<'m> Memory<'m> {
+    /// Names the attribute with the file that holds the initial contents.
+    pub(crate) const FILE: &'static str = "init";
+
     /// The name for messages and cells, also of a memory without a name.
     pub(crate) fn label(&self) -> &'m str {
         let name = self.name.filter(|name| !name.is_empty());
@@ -627,15 +632,20 @@ fn comp_register<'m>(
 }
 
 fn memory(op: Operation<'_>) -> Option<Memory<'_>> {
-    if op.attribute("init").is_some() {
-        return None;
-    }
     let api = op.api;
     let ty = unsafe { (api.mlirValueGetType)(op.results()[0].0) };
+    let depth = unsafe { (api.seqFirMemTypeGetDepth)(ty) };
+    let width = unsafe { (api.seqFirMemTypeGetWidth)(ty) };
+    let has_file = op.attribute(Memory::FILE).is_some();
+    let contents = Contents::read(op, depth, width);
+    if has_file != contents.is_some() {
+        return None;
+    }
     Some(Memory {
         name: op.string("name"),
-        depth: unsafe { (api.seqFirMemTypeGetDepth)(ty) },
-        width: unsafe { (api.seqFirMemTypeGetWidth)(ty) },
+        depth,
+        width,
+        contents,
         mask_width: unsafe { (api.seqFirMemTypeHasMask)(ty) }
             .then(|| unsafe { (api.seqFirMemTypeGetMaskWidth)(ty) }),
         read_latency: integer(op, "readLatency"),

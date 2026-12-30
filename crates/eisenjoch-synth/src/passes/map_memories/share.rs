@@ -46,6 +46,8 @@ impl<'m> MemoryModel<'m> {
                 }
             }
         }
+        let contents = self.contents.take();
+        self.contents = contents.and_then(|contents| contents.keep(&is_live));
         self.width = is_live.iter().filter(|is_live| **is_live).count();
         self.drop_idle_writes();
     }

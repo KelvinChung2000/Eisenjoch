@@ -10,6 +10,9 @@ pub(crate) struct MemoryCell {
     /// The number of clock pins that several ports use.
     pub(crate) shared_clocks: usize,
     pub(crate) groups: Vec<PortGroup>,
+    /// The parameter with the words that the cell starts with, the first one in the lowest
+    /// bits. A cell without it holds no contents.
+    pub(crate) contents: Option<String>,
 }
 
 /// A depth and a width that the cell can take.

@@ -1,7 +1,8 @@
 /// Block RAM in its widest shape, with a port that writes and a port that reads.
 module \$block_ram_simple_dual #(
 	parameter SIZE = 15, WIDTH = 72, START = 0,
-	localparam LANES = WIDTH / 9, ADDRESS = 9
+	localparam LANES = WIDTH / 9, ADDRESS = 9,
+	parameter [(WIDTH << ADDRESS)-1:0] CONTENTS = 0
 ) (
 	input [WIDTH-1:0] UNKNOWN,
 	input READ_FIRST,
@@ -14,7 +15,8 @@ module \$block_ram_simple_dual #(
 	input [WIDTH-1:0] RESET,
 	output reg [WIDTH-1:0] RD
 );
-	reg [WIDTH-1:0] words [0:2**ADDRESS-1];
+	reg [WIDTH-1:0] words [2**ADDRESS-1:0];
+	initial words = {>>{CONTENTS}};
 	initial RD = START;
 	always @(posedge CLK_W) if (EN_W)
 		for (int i = 0; i < LANES; i = i + 1)

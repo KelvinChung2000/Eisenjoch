@@ -112,6 +112,8 @@ pub(super) struct Gates {
     pub(super) writes: Vec<WriteOp>,
     pub(super) address_bits: u32,
     pub(super) width: u32,
+    /// What the memory starts with, from the lowest bit of the first word on.
+    pub(super) contents: Option<Vec<Option<bool>>>,
 }
 
 /// The value of each bit in a situation. It is a constant, equal to a bit that has no
@@ -291,6 +293,7 @@ impl<'m> GateReader<'m> {
                 writes: Vec::new(),
                 address_bits: 0,
                 width: 0,
+                contents: None,
             },
             known: HashMap::new(),
         };
@@ -380,6 +383,11 @@ impl<'m> GateReader<'m> {
         }
         self.gates.address_bits = memory.depth.trailing_zeros();
         self.gates.width = memory.width;
+        self.gates.contents = memory.contents.map(|contents| {
+            let words = 0..memory.depth;
+            let bits = words.flat_map(|word| (0..memory.width).map(move |lane| (word, lane)));
+            bits.map(|(word, lane)| contents.bit(word, lane)).collect()
+        });
         for (register, held) in registers {
             let register = self.register(&register, held)?;
             self.gates.registers.push(register);

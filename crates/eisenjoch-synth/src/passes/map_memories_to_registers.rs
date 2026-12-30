@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::map_memories::logic::Logic;
 use super::map_memories::model::{MemoryModel, Word};
-use super::map_memories::registers::Surroundings;
+use super::map_memories::registers::{known_start, Surroundings};
 use super::map_memories::share::Sharer;
 use super::map_memories::{record, replace_outputs, Outputs};
 use super::nets::Nets;
@@ -13,7 +13,7 @@ use crate::target::{AddedLogic, Resources, Sites, TargetCosts};
 use crate::view::HwModule;
 
 /// Turns each memory into one register for each word, with a decoder for each write and
-/// a tree of muxes for each read.
+/// a tree of muxes for each read. A memory without writes becomes constants.
 #[derive(Clone)]
 pub(super) struct MapMemoriesToRegisters {
     costs: Arc<dyn TargetCosts>,
@@ -65,18 +65,26 @@ fn map_module<'m>(
             logic: &mut logic,
         }
         .share(rewriter, memory);
-        if memory.writes.is_empty() {
+        if memory.has_no_use() {
             continue;
         }
-        registers = registers + AddedLogic::registers(memory.depth * memory.width);
         let mut surroundings = Surroundings {
             nets: &mut nets,
             rewriter,
             name: &memory.name,
         };
-        let words: Vec<_> = (0..memory.depth)
-            .map(|row| word(&mut surroundings, memory, row))
-            .collect();
+        let without_writes = memory
+            .contents
+            .as_ref()
+            .filter(|_| memory.writes.is_empty());
+        let words: Vec<_> = if let Some(contents) = without_writes {
+            contents.constants()
+        } else {
+            registers = registers + AddedLogic::registers(memory.depth * memory.width);
+            let rows = 0..memory.depth;
+            rows.map(|row| word(&mut surroundings, memory, row))
+                .collect()
+        };
         for read in &memory.reads {
             if let Some(read) = &read.asynchronous {
                 let data = surroundings
@@ -144,7 +152,11 @@ fn word<'m>(
             _ => format!("{row}_{}", lanes.start),
         };
         let clock = &writes[0].clock;
-        word.extend(surroundings.register(&suffix, clock, &next, enable, None, None));
+        let start = memory.contents.as_ref().and_then(|contents| {
+            let start: Vec<_> = lanes.map(|lane| contents.bit(row, lane)).collect();
+            known_start(&start)
+        });
+        word.extend(surroundings.register(&suffix, clock, &next, enable, None, start.as_deref()));
     }
     word
 }

@@ -1,5 +1,6 @@
 mod accumulation;
 mod cell;
+mod contents;
 mod context;
 mod costs;
 mod cycle;
@@ -51,9 +52,9 @@ pub use target::{
 };
 pub use technology::{DelayFault, Technology, TechnologyError};
 pub use view::{
-    Aggregate, ClockLevel, Constant, Direction, HwModule, Memory, MemoryRead, MemoryReadWrite,
-    MemoryWrite, NoSingleTop, Op, OpKind, Port, Predicate, ReadUnderWrite, Register, Reset,
-    ResetKind, Type, UnionField, WriteUnderWrite,
+    Aggregate, ClockLevel, Constant, Contents, Direction, HwModule, Memory, MemoryRead,
+    MemoryReadWrite, MemoryWrite, NoSingleTop, Op, OpKind, Port, Predicate, ReadUnderWrite,
+    Register, Reset, ResetKind, Type, UnionField, WriteUnderWrite,
 };
 
 use ffi::Api;

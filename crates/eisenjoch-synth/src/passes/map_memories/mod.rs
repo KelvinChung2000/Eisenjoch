@@ -1,5 +1,6 @@
 mod absorb;
 mod cells;
+mod contents;
 pub(super) mod logic;
 pub(super) mod model;
 pub(super) mod registers;
@@ -23,7 +24,7 @@ use crate::pass::{Pass, PassFailure, PassSetup, SetupError};
 use crate::rewrite::{rewrite_module, Rewriter};
 use crate::target::{Blocks, Resources, TargetCosts};
 use crate::technology::Technology;
-use crate::view::{Constant, Design, HwModule, OpKind, Register, Reset};
+use crate::view::{Constant, Design, HwModule, Memory, OpKind, Register, Reset};
 use crate::wiring::Bit;
 use absorb::Absorber;
 use cells::Builder;
@@ -57,17 +58,20 @@ impl Pass for MapMemories {
 
     fn run(&self, design: Design<'_>) -> Result<(), PassFailure> {
         let mut modules = design.modules();
-        let Some((module, memory)) = modules.find_map(first_memory) else {
-            return Ok(());
-        };
         let cells = &self.technology.cells;
         if !cells.have_memories() {
-            return Err(PassFailure::NoMemories { module, memory });
+            return match modules.find_map(first_empty_memory) {
+                Some((module, memory)) => Err(PassFailure::NoMemories { module, memory }),
+                None => Ok(()),
+            };
+        }
+        if !modules.any(has_memories) {
+            return Ok(());
         }
         let batches = cells.memories(&*self.costs);
         let mut resources = DesignResources::of_memories(&design, &*self.costs)?;
         let modules = design.modules();
-        let modules = modules.filter(|module| first_memory(*module).is_some());
+        let modules = modules.filter(|module| has_memories(*module));
         let modules = modules.map(ModuleMemories::of);
         let mut modules: Vec<_> = modules.collect::<Result<_, _>>()?;
         let cells = MemoryCells {
@@ -86,13 +90,23 @@ impl Pass for MapMemories {
     }
 }
 
-/// The names of the module and of its first memory.
-fn first_memory(module: HwModule<'_>) -> Option<(String, String)> {
-    let mut operations = module.operation().body();
-    operations.find_map(|operation| match OpKind::read(operation) {
-        Some(OpKind::Memory(memory)) => Some((module.name().to_owned(), memory.label().to_owned())),
+fn memories(module: HwModule<'_>) -> impl Iterator<Item = Memory<'_>> {
+    let operations = module.operation().body();
+    operations.filter_map(|operation| match OpKind::read(operation) {
+        Some(OpKind::Memory(memory)) => Some(memory),
         _ => None,
     })
+}
+
+fn has_memories(module: HwModule<'_>) -> bool {
+    memories(module).next().is_some()
+}
+
+/// The names of the module and of its first memory without contents. One with contents can
+/// stay for registers and logic.
+fn first_empty_memory(module: HwModule<'_>) -> Option<(String, String)> {
+    let memory = memories(module).find(|memory| memory.contents.is_none())?;
+    Some((module.name().to_owned(), memory.label().to_owned()))
 }
 
 /// The module and the memory of each memory. Those that only blocks can hold come first,
@@ -132,6 +146,7 @@ impl<'a, 't> MemoryCells<'a, 't> {
             cells: &self.technology.cells,
             batches: self.batches,
             costs: self.costs,
+            luts: self.technology.luts(),
             memory,
             logic,
             free,
@@ -147,7 +162,7 @@ struct PlannedMemory<'t, 'm> {
 
 /// What a memory becomes.
 enum Holder<'t, 'm> {
-    /// A memory without reads or without writes needs none.
+    /// A memory without reads, or without writes and contents, needs none.
     Nothing,
     Registers,
     Cells(Plan<'t, 'm>),
@@ -160,6 +175,8 @@ struct ModuleMemories<'t, 'm> {
     muxes: Muxes<'m>,
     logic: Logic<'m>,
     memories: Vec<PlannedMemory<'t, 'm>>,
+    /// The bits that are constants because the contents do not change them.
+    constants: Outputs<'m>,
 }
 
 impl<'t, 'm> ModuleMemories<'t, 'm> {
@@ -171,6 +188,7 @@ impl<'t, 'm> ModuleMemories<'t, 'm> {
             let muxes = Muxes::of(module);
             let mut logic = Logic::new(rewriter.api());
             let mut memories = Vec::new();
+            let mut constants = Outputs::new();
             for mut model in models {
                 Absorber {
                     muxes: &muxes,
@@ -179,6 +197,7 @@ impl<'t, 'm> ModuleMemories<'t, 'm> {
                 }
                 .absorb(rewriter, &mut model);
                 rewriter.insert_before(model.operation, model.operation);
+                model.take_constant_lanes(&mut constants);
                 model.keep_used(|bit| muxes.is_read(bit));
                 Sharer {
                     nets: &mut nets,
@@ -196,6 +215,7 @@ impl<'t, 'm> ModuleMemories<'t, 'm> {
                 muxes,
                 logic,
                 memories,
+                constants,
             })
         })
     }
@@ -208,7 +228,7 @@ impl<'t, 'm> ModuleMemories<'t, 'm> {
         resources: &DesignResources<'m>,
     ) -> Result<bool, PassFailure> {
         let model = &self.memories[memory].model;
-        if model.has_no_state() {
+        if model.has_no_use() {
             return Ok(false);
         }
         let without_blocks = Resources {
@@ -232,7 +252,7 @@ impl<'t, 'm> ModuleMemories<'t, 'm> {
         resources: &mut DesignResources<'m>,
     ) -> Result<(), PassFailure> {
         let PlannedMemory { model, holder } = &mut self.memories[memory];
-        if model.has_no_state() {
+        if model.has_no_use() {
             return Ok(());
         }
         let free = resources.free_in_each(self.module);
@@ -269,10 +289,10 @@ impl<'t, 'm> ModuleMemories<'t, 'm> {
             mut nets,
             muxes,
             memories,
+            constants: mut outputs,
             ..
         } = self;
         rewrite_module(module, |rewriter| {
-            let mut outputs = Outputs::new();
             let mut mapped = Vec::new();
             for PlannedMemory { model, holder } in memories {
                 match holder {
