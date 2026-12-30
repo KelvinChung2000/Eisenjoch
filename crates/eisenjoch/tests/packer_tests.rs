@@ -6,11 +6,10 @@ use eisenjoch::context::Context;
 use eisenjoch::flow::{place, FlowOptions};
 use eisenjoch::netlist::{CellId, CellPin, NetId, PortType, Property};
 use eisenjoch::packer::helpers::{connect_port, disconnect_port};
+use eisenjoch::packer::passes::CellTypePort;
 use eisenjoch::packer::passes::{
     constrain_cell_pairs, pack_constants, pack_io, remove_nextpnr_iobs,
 };
-use eisenjoch::packer::rules::{get_packing_rules, CellTypePort};
-use eisenjoch::packer::tagger::CellTagger;
 use eisenjoch::packer::{
     pack, pack_default, BindingFault, CarryFault, PackerError, PadFault, GND_NET, VCC_NET,
 };
@@ -127,40 +126,38 @@ fn removing_a_cell_hides_its_name_and_a_missing_name_is_a_no_op() {
     }
 }
 
-/// The minimal chipdb has one LUT6 BEL per tile and no DFF BEL.
-#[rstest]
-#[case::no_tile_limits_a_type_without_a_bel("DFF", true)]
-#[case::the_tile_has_no_second_lut("LUT6", false)]
-fn a_lut_packs_with_a_cell_its_tile_has_room_for(#[case] other: &str, #[case] expected: bool) {
-    let mut ctx = common::make_context();
-    let lut = common::add_cell(&mut ctx, "lut", "LUT6");
-    let other = common::add_cell(&mut ctx, "other", other);
-    assert_eq!(CellTagger::new(&ctx).may_pack(&ctx, lut, other), expected);
+fn flip_flop_after_lut(ctx: &mut Context, name: &str, clock: NetId) -> [CellId; 2] {
+    let lut = common::add_cell(ctx, &format!("{name}_lut"), "LUT6");
+    let flop = common::add_cell(ctx, &format!("{name}_ff"), "DFF");
+    let data = common::add_net(ctx, &format!("{name}_d"));
+    common::drive(ctx, data, lut, "F");
+    common::sink(ctx, data, flop, "D");
+    common::sink(ctx, clock, flop, "CLK");
+    [lut, flop]
 }
 
 #[test]
-fn a_packing_rule_clusters_its_driver_and_user() {
+fn a_lut_takes_the_flip_flop_that_it_drives_into_its_slot() {
     let mut ctx = common::make_example_context();
-    ctx.populate_bel_buckets();
-    let rules = get_packing_rules(&ctx);
-    let rule = rules.first().expect("the example chipdb gives rules");
-    let (driver_port, user_port) = (rule.driver.port, rule.user.port);
-    let driver = ctx.design.add_cell(ctx.id("driver"), rule.driver.cell_type);
-    let user = ctx.design.add_cell(ctx.id("user"), rule.user.cell_type);
-    let net = common::add_net(&mut ctx, "net");
-    ctx.design
-        .cell_edit(driver)
-        .add_port(driver_port, PortType::Out);
-    ctx.design.cell_edit(user).add_port(user_port, PortType::In);
-    connect_port(&mut ctx, driver, driver_port, net);
-    connect_port(&mut ctx, user, user_port, net);
-
+    let clock = common::add_net(&mut ctx, "clk");
+    let [lut, flop] = flip_flop_after_lut(&mut ctx, "a", clock);
     pack_default(&mut ctx).expect("pack");
-    let (driver, user) = (ctx.design.cell(driver), ctx.design.cell(user));
-    assert!(driver.cluster.is_some(), "the driver is in a cluster");
-    assert_eq!(driver.cluster, user.cluster);
-    assert_eq!(driver.constr_z, rule.base_z);
-    assert_eq!(user.constr_z, rule.rel_z);
+    assert_eq!(ctx.design.cell(flop).cluster, Some(lut));
+    assert_eq!(ctx.cluster_offset(flop), Loc::new(0, 0, 1));
+}
+
+#[test]
+fn a_lut_stays_free_of_the_lut_that_drives_it_through_the_switch_matrix() {
+    let mut ctx = common::make_example_context();
+    let [first, second] = ["first", "second"].map(|name| common::add_cell(&mut ctx, name, "LUT6"));
+    let net = common::add_net(&mut ctx, "between");
+    common::drive(&mut ctx, net, first, "F");
+    common::sink(&mut ctx, net, second, "I[0]");
+    pack_default(&mut ctx).expect("pack");
+    assert_eq!(
+        [first, second].map(|lut| ctx.design.cell(lut).cluster),
+        [None; 2]
+    );
 }
 
 #[test]

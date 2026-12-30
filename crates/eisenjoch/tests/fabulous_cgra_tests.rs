@@ -6,7 +6,12 @@ use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{Context, ContextLayoutError};
 use eisenjoch::netlist::{CellId, NetId, PortType};
+use eisenjoch::packer::cgra::index_single_bit_ports;
 use eisenjoch::packer::{pack_default, pack_default_with, PackOptions, PackerError};
+use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
+use eisenjoch::router::net::collect_routable_nets;
+use eisenjoch::router::nroute::NRouteCfg;
+use eisenjoch::router::{NRoute, Router};
 use rstest::rstest;
 
 fn cgra_context() -> Context {
@@ -53,7 +58,8 @@ fn a_one_bit_port_takes_bit_zero_of_a_bus_pin(
 ) {
     let mut ctx = cgra_context();
     let nets = wire(&mut ctx, &[(driver, user)]);
-    pack_default(&mut ctx).expect("pack");
+    ctx.populate_bel_buckets();
+    index_single_bit_ports(&mut ctx);
     let net = ctx.design.net(nets[0]);
     let driver_port = net.driver().expect("driver").port;
     let user_port = net
@@ -81,33 +87,58 @@ const SECOND_CONST_INTO_ALU: (Pin, Pin) = (
     &[ALU_INTO_REG, CONST_INTO_ALU],
     &[("alu", Some(("reg", 1))), ("konst", Some(("reg", 2)))]
 )]
-#[case::shared_driver_stays_out(
+#[case::shared_driver_takes_one_user(
     &[CONST_INTO_ALU, (("konst", "const_unit", "const_out"), ("alu_b", "ALU", "data_in1"))],
-    &[("konst", None), ("alu_b", None)]
+    &[("konst", Some(("alu", 1))), ("alu_b", None)]
 )]
 #[case::internal_pin_takes_shared_driver(
     &[ALU_INTO_REG, (("alu", "ALU", "data_out"), ("io", "IO", "from_fabric"))],
     &[("alu", Some(("reg", 1))), ("io", None)]
 )]
+#[case::internal_pin_goes_first(
+    &[(("reg", "reg_unit", "reg_out"), ("alu_b", "ALU", "data_in1")), ALU_INTO_REG],
+    &[("alu", Some(("reg", 1))), ("alu_b", None)]
+)]
 #[case::taken_offset_leaves_driver_out(
     &[CONST_INTO_ALU, SECOND_CONST_INTO_ALU],
     &[("konst", Some(("alu", 1))), ("konst_b", None)]
 )]
-fn a_packing_rule_places_the_driver_at_its_offset_from_the_user(
+fn a_driver_takes_the_slot_that_reaches_its_user(
     #[case] edges: &[(Pin<'static>, Pin<'static>)],
     #[case] expected: &[(&str, Option<(&str, i32)>)],
 ) {
     let mut ctx = cgra_context();
     wire(&mut ctx, edges);
     pack_default(&mut ctx).expect("pack");
+    let named = |name: &str| ctx.design.cell_by_name(ctx.id(name)).expect("cell");
+    let cluster = |name: &str| ctx.design.cell(named(name)).cluster;
     for &(name, want) in expected {
-        let id = ctx.design.cell_by_name(ctx.id(name)).expect("cell");
-        let got = ctx.design.cell(id).cluster.map(|root| {
-            let root_name = ctx.name_of(ctx.design.cell(root).name);
-            (root_name, ctx.cluster_offset(id).z)
-        });
-        assert_eq!(got, want, "cell {name}");
+        let Some((origin, offset)) = want else {
+            assert_eq!(cluster(name), None, "cell {name}");
+            continue;
+        };
+        assert!(cluster(name).is_some(), "cell {name}");
+        assert_eq!(cluster(name), cluster(origin), "cell {name}");
+        let slot = |name: &str| ctx.cluster_offset(named(name)).z;
+        assert_eq!(slot(name) - slot(origin), offset, "cell {name}");
     }
+}
+
+#[test]
+fn a_driver_beside_one_user_still_reaches_the_other() {
+    let mut ctx = cgra_context();
+    let second = (
+        ("konst", "const_unit", "const_out"),
+        ("alu_b", "ALU", "data_in1"),
+    );
+    wire(&mut ctx, &[CONST_INTO_ALU, second]);
+    pack_with_min_ii(&mut ctx, 2).expect("pack");
+    place_heap(&mut ctx, &PlacerHeapCfg::default()).expect("place");
+    let nets = collect_routable_nets(&ctx);
+    assert_eq!(nets.len(), 1);
+    NRoute
+        .route_nets(&mut ctx, &NRouteCfg::default(), &nets)
+        .expect("route");
 }
 
 fn bel_named(ctx: &Context, name: &str) -> BelId {
@@ -182,15 +213,22 @@ fn a_cell_must_reach_its_placed_driver(
     assert_eq!(last_binding_valid(&mut ctx, &[driver, user]), valid);
 }
 
-#[rstest]
-#[case::driver_in_its_macro(("alu", "ALU", "data_out"), true)]
-#[case::driver_outside_any_macro(("io", "IO", "to_fabric"), false)]
-fn an_internal_pin_needs_its_driver_in_the_macro(#[case] driver: Pin, #[case] valid: bool) {
+#[test]
+fn an_internal_pin_takes_the_driver_in_its_tile() {
     let mut ctx = cgra_context();
-    wire(&mut ctx, &[(driver, ("reg", "reg_unit", "reg_in"))]);
+    wire(&mut ctx, &[ALU_INTO_REG]);
     pack_with_min_ii(&mut ctx, 2).expect("pack");
-    assert_eq!(
-        last_binding_valid(&mut ctx, &[("reg", "X1Y1.c0.RES_reg_unit")]),
-        valid
+    let bindings = [("alu", "X1Y1.c0.ALU"), ("reg", "X1Y1.c0.RES_reg_unit")];
+    assert!(last_binding_valid(&mut ctx, &bindings));
+}
+
+#[test]
+fn an_internal_pin_refuses_a_driver_that_no_wire_brings_to_it() {
+    let mut ctx = cgra_context();
+    wire(
+        &mut ctx,
+        &[(("io", "IO", "to_fabric"), ("reg", "reg_unit", "reg_in"))],
     );
+    let refused = pack_default(&mut ctx);
+    assert!(matches!(refused, Err(PackerError::DedicatedPin { cell, .. }) if cell == "reg"));
 }

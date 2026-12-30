@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::rules::CellTypePort;
+use super::passes::CellTypePort;
 use crate::chipdb::{BelId, WireId};
 use crate::context::{BelPin, Context};
 
@@ -29,7 +29,8 @@ struct Rank {
 pub(super) struct DedicatedPin {
     drivers: FxHashMap<BelId, Vec<BelPin>>,
     users: FxHashMap<BelPin, Vec<BelId>>,
-    /// The general routing reaches the pin on other BELs of the type.
+    /// The general routing reaches the pin on other BELs of the type, or a driver reaches it in
+    /// several tiles, as that of a clock does.
     pub(super) is_routed_elsewhere: bool,
 }
 
@@ -132,6 +133,18 @@ fn find_dedicated(ctx: &Context, user: CellTypePort) -> Option<DedicatedPin> {
             ranked.entry(driver).or_default().push((rank, bel));
         }
     }
+    let reaches_one_tile = |bels: &Vec<(Rank, BelId)>| {
+        let mut tiles = bels.iter().map(|(_, bel)| bel.tile());
+        let first = tiles.next();
+        tiles.all(|tile| Some(tile) == first)
+    };
+    let sources = ranked.len();
+    ranked.retain(|_, bels| reaches_one_tile(bels));
+    let has_broadcast = ranked.len() < sources;
+    for drivers in drivers.values_mut() {
+        drivers.retain(|(_, driver)| ranked.contains_key(driver));
+    }
+    drivers.retain(|_, drivers| !drivers.is_empty());
     let users = ranked.into_iter().map(|(driver, mut bels)| {
         bels.sort_unstable();
         (driver, bels.into_iter().map(|(_, bel)| bel).collect())
@@ -143,7 +156,7 @@ fn find_dedicated(ctx: &Context, user: CellTypePort) -> Option<DedicatedPin> {
     let found = DedicatedPin {
         drivers: drivers.collect(),
         users: users.collect(),
-        is_routed_elsewhere: !routed.is_empty(),
+        is_routed_elsewhere: has_broadcast || !routed.is_empty(),
     };
     (!found.drivers.is_empty()).then_some(found)
 }
@@ -193,8 +206,8 @@ fn output_pins(ctx: &Context, wire: WireId) -> impl Iterator<Item = BelPin> + '_
     })
 }
 
-/// The outputs that reach the pin by a few pips of its own tile. One tile of each type answers
-/// for all of them.
+/// The outputs that reach the pin by a few pips of its own tile and by no wire of the general
+/// routing. One tile of each type answers for all of them.
 fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<i32>> {
     let chipdb = ctx.chipdb();
     let mut steps: FxHashMap<CellTypePort, Vec<i32>> = FxHashMap::default();
@@ -230,8 +243,28 @@ fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<
                     }
                 }
             }
+            sources.retain(|&wire| !leads_to_general_routing(ctx, wire));
             wires = sources;
         }
     }
     steps
+}
+
+fn leads_to_general_routing(ctx: &Context, wire: WireId) -> bool {
+    let chipdb = ctx.chipdb();
+    let start = chipdb.canonical_wire(wire);
+    let mut seen = FxHashSet::from_iter([start]);
+    let mut open = vec![start];
+    while let Some(wire) = open.pop() {
+        chipdb.pips_downhill_cb(wire, |pip| {
+            let sink = chipdb.canonical_wire(chipdb.pip_dst_wire(pip));
+            if seen.insert(sink) {
+                open.push(sink);
+            }
+        });
+        if seen.len() > MOST_DEDICATED_WIRES {
+            return true;
+        }
+    }
+    false
 }

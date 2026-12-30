@@ -1,15 +1,11 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use super::helpers::{join_cluster, start_cluster, ClusterOffset};
-use super::rules::{get_packing_rules, PackingRule};
-use super::tagger::CellTagger;
 use super::{bel_netlist, cgra, clusters, fabulous, passes, PackOptions, PackerError};
 use crate::context::{
     shared_wire_rule, Context, ContextLayoutError, FabulousPinRules, ModeRules, ModuloSharing,
     Reachability, SiteRouter, SoleDriverRules, XILINX_UARCH,
 };
-use crate::netlist::CellId;
 use crate::plugin::{PackerPlugin, PluginContext};
 
 /// Pack with `plugin` when given, else with [`pack_default`].
@@ -40,21 +36,19 @@ pub fn pack_default_with(ctx: &mut Context, options: &PackOptions) -> Result<(),
             passes::pack_bufg(ctx);
             fabulous::pack_fabulous(ctx)?;
             cgra::index_single_bit_ports(ctx);
-            let joined = cgra::constrain_macros(ctx);
-            log::debug!("Joined {joined} drivers to CGRA macros");
-            return install_fabulous_validity(ctx, options);
+            install_fabulous_validity(ctx, options)?;
         }
         _ if has_site_wires(ctx) => {
             passes::remove_nextpnr_iobs(ctx);
-            return pack_bel_netlist(ctx);
+            pack_bel_netlist(ctx)?;
         }
         _ => {
             passes::pack_io(ctx);
             passes::pack_bufg(ctx);
+            ctx.set_validity_check(shared_wire_rule(ctx));
         }
     }
-    cluster_by_rules(ctx);
-    Ok(())
+    clusters::cluster_by_connections(ctx)
 }
 
 fn has_site_wires(ctx: &Context) -> bool {
@@ -72,7 +66,7 @@ fn pack_bel_netlist(ctx: &mut Context) -> Result<(), PackerError> {
     let removed = bel_netlist::remove_feed_throughs(ctx);
     log::debug!("Removed {removed} feed-through cells");
     install_site_rules(ctx);
-    clusters::cluster_by_connections(ctx)
+    Ok(())
 }
 
 /// What the packer sets on the context beside the netlist, for a packed design from a file.
@@ -80,6 +74,8 @@ pub fn restore_packed_rules(ctx: &mut Context) {
     if has_site_wires(ctx) {
         bel_netlist::drive_from_pads(ctx);
         install_site_rules(ctx);
+    } else if ctx.chipdb().uarch() != fabulous::UARCH {
+        ctx.set_validity_check(shared_wire_rule(ctx));
     }
 }
 
@@ -93,87 +89,6 @@ fn install_site_rules(ctx: &mut Context) {
     ctx.set_validity_check(Arc::new(move |ctx: &Context, bel| {
         shared(ctx, bel) && modes.is_valid(ctx, bel) && site.is_valid(ctx, bel)
     }));
-}
-
-fn cluster_by_rules(ctx: &mut Context) {
-    let tagger = CellTagger::new(ctx);
-    let mut constrained = 0;
-    let mut refused = 0;
-    for rule in &get_packing_rules(ctx) {
-        for (driver, user) in rule_matches(ctx, rule) {
-            if !tagger.may_pack(ctx, driver, user) {
-                refused += 1;
-            } else if apply_packing_rule(ctx, driver, user, rule) {
-                constrained += 1;
-            }
-        }
-    }
-    log::debug!("Packed {constrained} pairs, {refused} failed validation");
-}
-
-/// The driver and the first matching user of each net that `rule` pairs.
-fn rule_matches(ctx: &Context, rule: &PackingRule) -> Vec<(CellId, CellId)> {
-    ctx.design
-        .iter_alive_nets()
-        .filter_map(|(net, info)| {
-            let driver = info.driver()?;
-            if !rule.driver.matches(ctx, driver) {
-                return None;
-            }
-            let user = ctx
-                .net(net)
-                .connected_users()
-                .find(|&user| rule.user.matches(ctx, user))?;
-            Some((driver.cell, user.cell))
-        })
-        .collect()
-}
-
-/// Join `new` to the cluster of `base`, which `base` starts when it has none. A relative rule
-/// leaves the root's z free, else every instance of the rule would take one letter slot.
-fn apply_packing_rule(ctx: &mut Context, base: CellId, new: CellId, rule: &PackingRule) -> bool {
-    if ctx.design.cell(new).cluster.is_some() {
-        return false;
-    }
-    let root = if let Some(root) = ctx.design.cell(base).cluster {
-        if cluster_has_conflicting_child(ctx, root, rule, new) {
-            return false;
-        }
-        root
-    } else {
-        let z = if rule.is_absolute { rule.base_z } else { 0 };
-        start_cluster(ctx, base, z, rule.is_absolute);
-        base
-    };
-    let offset = ClusterOffset {
-        x: rule.rel_x,
-        y: rule.rel_y,
-        z: rule.rel_z,
-        abs_z: rule.is_absolute,
-    };
-    join_cluster(ctx, root, new, offset);
-    true
-}
-
-/// Two same-type cells in one xc7 SLICE conflict on CE/CLK/RST even at
-/// distinct z, because the SLICE input muxes resolve those pins to one node.
-fn cluster_has_conflicting_child(
-    ctx: &Context,
-    root: CellId,
-    rule: &PackingRule,
-    new: CellId,
-) -> bool {
-    let new_type = ctx.design.cell(new).cell_type;
-    ctx.design.clusters[&root]
-        .constr_children
-        .iter()
-        .any(|&child| {
-            let child = ctx.design.cell(child);
-            child.constr_x == rule.rel_x
-                && child.constr_y == rule.rel_y
-                && child.constr_abs_z == rule.is_absolute
-                && (child.constr_z == rule.rel_z || child.cell_type == new_type)
-        })
 }
 
 /// Install the FABulous `isBelLocationValid`: modulo sharing on a multi-context

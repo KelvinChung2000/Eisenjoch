@@ -1,13 +1,28 @@
 //! Architecture-generic packing passes: constant drivers, IO and BUFG.
 
 use super::helpers::{connect_port, disconnect_port, join_cluster, start_cluster, ClusterOffset};
-use super::rules::CellTypePort;
 use super::{GND_NET, VCC_NET};
 use crate::common::{IdString, PlaceStrength};
 use crate::context::Context;
 use crate::netlist::{CellId, CellPin, NetId, PortType};
 
 const GENERIC_OUT_PORT: &str = "Y";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CellTypePort {
+    pub cell_type: IdString,
+    pub port: IdString,
+}
+
+impl CellTypePort {
+    pub fn new(cell_type: IdString, port: IdString) -> Self {
+        Self { cell_type, port }
+    }
+
+    fn matches(self, ctx: &Context, pin: CellPin) -> bool {
+        self == Self::new(ctx.design.cell(pin.cell).cell_type, pin.port)
+    }
+}
 
 /// The BEL type and output pin that drive one constant.
 #[derive(Clone, Copy)]

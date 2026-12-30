@@ -306,7 +306,7 @@ fn lut_ff_cluster(ctx: &mut Context) {
     let lut = add_cell(ctx, "lut", "LUT6");
     let ff = add_cell(ctx, "ff", "DFF");
     let d = add_net(ctx, "d");
-    drive(ctx, d, lut, "O");
+    drive(ctx, d, lut, "F");
     sink(ctx, d, ff, "D");
     ctx.design
         .cell_edit(lut)

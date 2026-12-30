@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::connections::{Connections, DedicatedPin};
 use super::helpers::{join_cluster, leave_cluster, start_cluster, ClusterOffset};
-use super::rules::CellTypePort;
+use super::passes::CellTypePort;
 use super::{ClusterFault, PackerError};
 use crate::chipdb::BelId;
 use crate::common::{IdString, PlaceStrength};
@@ -80,7 +80,10 @@ pub(super) fn cluster_by_connections(ctx: &mut Context) -> Result<(), PackerErro
         starts.insert(root, geometry);
     }
     let clusters = starts.len();
-    let joined = join_neighbours(ctx, &mut connections, &starts);
+    let joined: usize = [Side::InFront, Side::Behind]
+        .into_iter()
+        .map(|side| join_neighbours(ctx, &mut connections, &starts, side))
+        .sum();
     log::debug!("Made {clusters} clusters from dedicated connections and joined {joined} cells");
     Ok(())
 }
@@ -125,7 +128,10 @@ fn dedicated_links(ctx: &Context, connections: &mut Connections) -> Result<Vec<L
                     sources: pin.driver_names(ctx).join(", "),
                 });
             };
-            links.push(Link { driver, user, pin });
+            let cluster = ctx.design.cell(cell).cluster;
+            if cluster.is_none() || cluster != ctx.design.cell(driver.cell).cluster {
+                links.push(Link { driver, user, pin });
+            }
         }
     }
     Ok(links)
@@ -289,12 +295,29 @@ fn fits(ctx: &mut Context, root: CellId, starts: &[BelId]) -> bool {
     })
 }
 
-/// Put each cell without a cluster beside the cell in front of one of its inputs, where the
-/// wires inside a tile connect them and the tile stays legal. Returns the number of cells.
+/// Where a cell stands on the net that it shares with a cell without a cluster.
+#[derive(Clone, Copy)]
+enum Side {
+    /// It drives an input of the cell.
+    InFront,
+    /// It is the only user of an output of the cell.
+    Behind,
+}
+
+/// A cell that a wire inside a tile connects to another cell, with the step in z from it.
+#[derive(Clone, Copy)]
+struct Neighbour {
+    cell: CellId,
+    step: i32,
+}
+
+/// Put each cell without a cluster beside a [`neighbours`] cell on `side`, where the tile stays
+/// legal. Returns the number of cells.
 fn join_neighbours(
     ctx: &mut Context,
     connections: &mut Connections,
     geometries: &FxHashMap<CellId, Arc<Geometry>>,
+    side: Side,
 ) -> usize {
     let cells: Vec<CellId> = ctx
         .design
@@ -307,15 +330,16 @@ fn join_neighbours(
         if ctx.design.cell(cell).cluster.is_some() {
             continue;
         }
-        for (driver, step) in neighbours(ctx, connections, cell) {
-            let root = ctx.design.cell(driver).cluster.unwrap_or(driver);
+        for neighbour in neighbours(ctx, connections, cell, side) {
+            let root = ctx.design.cell(neighbour.cell).cluster;
+            let root = root.unwrap_or(neighbour.cell);
             let starts = match geometries.get(&root) {
                 Some(geometry) => &geometry.starts,
                 None => single
                     .entry(ctx.design.cell(root).cell_type)
                     .or_insert_with_key(|&cell_type| one_of_each_kind(ctx, cell_type)),
             };
-            if joins(ctx, driver, cell, step, starts) {
+            if joins(ctx, neighbour, cell, starts) {
                 joined += 1;
                 break;
             }
@@ -324,36 +348,62 @@ fn join_neighbours(
     joined
 }
 
-/// The cells that drive `cell` by wires inside a tile, with the step in z to `cell`.
-fn neighbours(ctx: &Context, connections: &mut Connections, cell: CellId) -> Vec<(CellId, i32)> {
+/// The cells on `side` of `cell` that wires inside a tile connect to it.
+fn neighbours(
+    ctx: &Context,
+    connections: &mut Connections,
+    cell: CellId,
+    side: Side,
+) -> Vec<Neighbour> {
     let mut ports: Vec<_> = ctx.design.cell(cell).ports().keys().copied().collect();
     ports.sort_unstable_by_key(|port| port.index());
     let mut found = Vec::new();
     for port in ports {
-        let user = CellPin::new(cell, port);
-        let net = ctx.design.cell(cell).port_net(port);
-        let driver = net.and_then(|net| ctx.design.net(net).driver());
-        let Some(driver) = driver.filter(|driver| driver.cell != cell) else {
+        let pin = CellPin::new(cell, port);
+        let Some(net) = ctx.design.cell(cell).port_net(port) else {
+            continue;
+        };
+        let Some(driver) = ctx.design.net(net).driver() else {
+            continue;
+        };
+        let user = match side {
+            Side::InFront => Some(pin),
+            Side::Behind if driver.cell != cell => None,
+            Side::Behind => {
+                let mut users = ctx.net(net).connected_users();
+                users.next().filter(|_| users.next().is_none())
+            }
+        };
+        let Some(user) = user.filter(|user| user.cell != driver.cell) else {
             continue;
         };
         let steps = connections.local_steps(ctx, type_port(ctx, user), type_port(ctx, driver));
-        found.extend(steps.into_iter().map(|step| (driver.cell, step)));
+        found.extend(steps.into_iter().map(|step| match side {
+            Side::InFront => Neighbour {
+                cell: driver.cell,
+                step,
+            },
+            Side::Behind => Neighbour {
+                cell: user.cell,
+                step: -step,
+            },
+        }));
     }
     found
 }
 
-/// Add `cell` to the cluster of `driver` if the cluster stays legal.
-fn joins(ctx: &mut Context, driver: CellId, cell: CellId, step: i32, starts: &[BelId]) -> bool {
-    let cluster = ctx.design.cell(driver).cluster;
-    let root = cluster.unwrap_or(driver);
+/// Add `cell` to the cluster of `neighbour` if the cluster stays legal.
+fn joins(ctx: &mut Context, neighbour: Neighbour, cell: CellId, starts: &[BelId]) -> bool {
+    let cluster = ctx.design.cell(neighbour.cell).cluster;
+    let root = cluster.unwrap_or(neighbour.cell);
     if cluster.is_none() {
-        start_cluster(ctx, driver, 0, false);
+        start_cluster(ctx, neighbour.cell, 0, false);
     }
-    let place = ctx.cluster_offset(driver);
+    let place = ctx.cluster_offset(neighbour.cell);
     let offset = ClusterOffset {
         x: place.x,
         y: place.y,
-        z: place.z + step,
+        z: place.z + neighbour.step,
         abs_z: false,
     };
     join_cluster(ctx, root, cell, offset);
@@ -361,7 +411,7 @@ fn joins(ctx: &mut Context, driver: CellId, cell: CellId, step: i32, starts: &[B
     if !fits {
         leave_cluster(ctx, cell);
         if cluster.is_none() {
-            leave_cluster(ctx, driver);
+            leave_cluster(ctx, neighbour.cell);
         }
     }
     fits
