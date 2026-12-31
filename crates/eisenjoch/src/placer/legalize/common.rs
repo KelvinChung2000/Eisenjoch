@@ -32,6 +32,17 @@ fn cluster_children(ctx: &Context, root: CellId) -> Vec<CellId> {
         .map_or_default(|cluster| cluster.constr_children.clone())
 }
 
+/// Tiles that the cluster of `root` covers. One for a lone cell.
+pub(super) fn tiles_covered(ctx: &Context, root: CellId) -> usize {
+    let children = cluster_children(ctx, root).into_iter();
+    let offsets = children.map(|child| ctx.cluster_offset(child));
+    let mut tiles: Vec<(i32, i32)> = offsets.map(|at| (at.x, at.y)).collect();
+    tiles.push((0, 0));
+    tiles.sort_unstable();
+    tiles.dedup();
+    tiles.len()
+}
+
 pub(super) fn unbind_movable_cells(ctx: &mut Context, roots: &[CellId]) {
     for &root in roots {
         for cell_id in std::iter::once(root).chain(cluster_children(ctx, root)) {

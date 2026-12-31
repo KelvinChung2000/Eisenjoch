@@ -10,15 +10,14 @@ use super::config::SiteGrouping;
 use super::failed;
 use super::interaction::Interaction;
 use super::sinkhorn::{SitePrice, Support};
-use super::zones::{Demand, Resource, Resources, ZoneLevel};
+use super::zones::{Resource, Resources, RowDemand, ZoneLevel};
 
-/// The flip-flops one site takes. A lone flip-flop, one outside any cluster, also takes a data input.
+/// The flip-flops one site takes, and how many of them can be lone, each with a data input.
 #[derive(Clone, Copy)]
 struct SiteShape {
     ffs: f64,
     lone_ffs: f64,
     ff_resource: usize,
-    lone_demand: Demand,
 }
 
 impl SiteShape {
@@ -29,10 +28,17 @@ impl SiteShape {
     }
 }
 
+/// The flip-flop of a row. A lone one is outside any cluster.
+#[derive(Clone, Copy)]
+struct RowFf {
+    set: u32,
+    is_lone: bool,
+}
+
 /// The flip-flop control sets: flip-flops share a site only when their control pins carry the same nets.
 pub(super) struct ControlSets {
     shape: SiteShape,
-    of_row: Vec<Option<u32>>,
+    of_row: Vec<Option<RowFf>>,
     count: usize,
     grouping: SiteGrouping,
 }
@@ -86,36 +92,39 @@ impl ControlSets {
             }
         };
         let mut index = FxHashMap::default();
+        let is_ff = |&c: &CellId| ctx.resolve_bucket(ctx.design.cell(c).cell_type) == ff;
         let of_row = rows
             .iter()
             .map(|&root| {
-                std::iter::once(root)
-                    .chain(cluster_children(ctx, root))
-                    .find(|&c| ctx.resolve_bucket(ctx.design.cell(c).cell_type) == ff)
-                    .map(|c| {
-                        let nets: Vec<_> = control_pins
-                            .iter()
-                            .map(|&pin| ctx.design.cell(c).port_net(pin))
-                            .collect();
-                        let next = index.len() as u32;
-                        *index.entry(nets).or_insert(next)
-                    })
+                let children = cluster_children(ctx, root);
+                let is_lone = children.is_empty();
+                let members = std::iter::once(root).chain(children);
+                let ffs: Vec<CellId> = members.filter(is_ff).collect();
+                let c = match ffs.as_slice() {
+                    [] => return Ok(None),
+                    &[c] if ctx.cluster_offset(c).y == 0 => c,
+                    _ => {
+                        return Err(unsupported(format!(
+                            "the cluster of {} has several flip-flops, or one outside the tile of its root",
+                            ctx.name_of(ctx.design.cell(root).name)
+                        )))
+                    }
+                };
+                let nets: Vec<_> = control_pins
+                    .iter()
+                    .map(|&pin| ctx.design.cell(c).port_net(pin))
+                    .collect();
+                let next = index.len() as u32;
+                let set = *index.entry(nets).or_insert(next);
+                Ok(Some(RowFf { set, is_lone }))
             })
-            .collect();
+            .collect::<Result<_, PlacerError>>()?;
         let ff_resource = resources.index_of(Resource::Bucket(ff))?;
-        let mut lone_demand = Demand::default();
-        for resource in [
-            ff_resource,
-            resources.index_of(Resource::data_input(register))?,
-        ] {
-            lone_demand.add(resource).map_err(failed)?;
-        }
         Ok(Self {
             shape: SiteShape {
                 ffs,
                 lone_ffs: ffs * register.inputs_per_bel,
                 ff_resource,
-                lone_demand,
             },
             of_row,
             count: index.len(),
@@ -123,11 +132,8 @@ impl ControlSets {
         })
     }
 
-    fn is_lone(&self, support: &Support, row: usize) -> bool {
-        self.of_row[row].is_some()
-            && support.demand[row]
-                .iter()
-                .all(|r| self.shape.lone_demand.contains(r))
+    fn is_lone(&self, row: usize) -> bool {
+        self.of_row[row].is_some_and(|ff| ff.is_lone)
     }
 
     /// Whether the sites over capacity exceed `tolerance` of those needed, with each row in its peak zone.
@@ -140,12 +146,12 @@ impl ControlSets {
         let support = &asg.support;
         let mut counts: FxHashMap<(u32, u32), Count> = FxHashMap::default();
         for i in 0..support.rows() {
-            if let Some(set) = self.of_row[i] {
+            if let Some(RowFf { set, is_lone }) = self.of_row[i] {
                 let count = counts
                     .entry((support.zone[asg.best_entry(i)], set))
                     .or_default();
                 count.ffs += support.mass[i];
-                if self.is_lone(support, i) {
+                if is_lone {
                     count.lone_ffs += support.mass[i];
                 }
             }
@@ -170,11 +176,11 @@ impl ControlSets {
     }
 
     /// The lone flip-flops of each control set in site-sized groups, by bisection of their mean positions.
-    fn groups(&self, support: &Support, positions: &[[f64; 2]]) -> Vec<Vec<usize>> {
+    fn groups(&self, positions: &[[f64; 2]]) -> Vec<Vec<usize>> {
         let mut of_set: Vec<Vec<usize>> = vec![Vec::new(); self.count];
-        for (i, set) in self.of_row.iter().enumerate() {
-            if let Some(set) = set.filter(|_| self.is_lone(support, i)) {
-                of_set[set as usize].push(i);
+        for (i, ff) in self.of_row.iter().enumerate() {
+            if let Some(ff) = ff.filter(|ff| ff.is_lone) {
+                of_set[ff.set as usize].push(i);
             }
         }
         let size = self.shape.lone_ffs as usize;
@@ -207,13 +213,14 @@ impl ControlSets {
     pub(super) fn contract(
         self,
         asg: Assignment,
+        demand: &RowDemand,
         inter: &Interaction,
     ) -> Result<(Assignment, Interaction, SiteGroups), PlacerError> {
-        let mut members = self.groups(&asg.support, &asg.mean_positions());
+        let mut members = self.groups(&asg.mean_positions());
         let groups = members.len();
         members.extend(
             (0..asg.support.rows())
-                .filter(|&i| !self.is_lone(&asg.support, i))
+                .filter(|&i| !self.is_lone(i))
                 .map(|i| vec![i]),
         );
         let mut merged_row = vec![0; asg.support.rows()];
@@ -225,19 +232,25 @@ impl ControlSets {
         let lead = || members.iter().map(|rows| rows[0]);
         let (zones, p): (Vec<_>, Vec<_>) = members
             .iter()
-            .map(|rows| mean_on_all_hosts(&asg, rows))
+            .map(|rows| mean_on_all_hosts(&asg, demand, rows))
             .unzip();
+        let demand = demand.select(lead());
         let support = Support::weighted(
             &zones,
-            lead().map(|i| asg.support.demand[i]).collect(),
+            &demand,
             members.iter().map(|rows| rows.len() as f64).collect(),
-            asg.level.zones(),
+            &asg.loads,
+            asg.level.nx,
         )?;
         let sets = Self {
             of_row: lead().map(|i| self.of_row[i]).collect(),
             ..self
         };
-        let sites = SiteGroups { sets, merged_row };
+        let sites = SiteGroups {
+            sets,
+            demand,
+            merged_row,
+        };
         let merged = sites.merge(inter)?;
         log::info!(
             "[land_use] grouped {} flip-flops into {groups} sites, {} rows left, nnz(A)={}",
@@ -247,6 +260,7 @@ impl ControlSets {
         );
         let asg = Assignment {
             level: asg.level,
+            loads: asg.loads,
             support,
             p: p.into_iter().flatten().collect(),
         };
@@ -255,10 +269,10 @@ impl ControlSets {
 }
 
 /// The mean assignment of `rows`, which share one demand, over every zone that hosts it.
-fn mean_on_all_hosts(asg: &Assignment, rows: &[usize]) -> (Vec<u32>, Vec<f64>) {
-    let demand = asg.support.demand[rows[0]];
+fn mean_on_all_hosts(asg: &Assignment, demand: &RowDemand, rows: &[usize]) -> (Vec<u32>, Vec<f64>) {
+    let footprint = demand.footprint_of(rows[0]);
     let hosts: Vec<u32> = (0..asg.level.zones() as u32)
-        .filter(|&z| asg.level.hosts(z, demand))
+        .filter(|&z| !asg.loads.of(footprint, z).is_empty())
         .collect();
     let mut p = vec![0.0; hosts.len()];
     for e in rows.iter().flat_map(|&i| asg.support.row(i)) {
@@ -276,6 +290,7 @@ fn mean_on_all_hosts(asg: &Assignment, rows: &[usize]) -> (Vec<u32>, Vec<f64>) {
 /// Contracted rows: a lone row is a group that fills one site, and the others are single clusters.
 pub(super) struct SiteGroups {
     sets: ControlSets,
+    pub demand: RowDemand,
     merged_row: Vec<u32>,
 }
 
@@ -300,22 +315,20 @@ impl SiteGroups {
     /// Sites per flip-flop of each entry: a full site shares one, and a flip-flop alone in its zone takes one.
     pub(super) fn weights(&self, asg: &Assignment) -> Vec<f64> {
         let support = &asg.support;
-        let set_of = |e: usize| self.sets.of_row[support.entry_row[e] as usize];
+        let ff_of = |e: usize| self.sets.of_row[support.entry_row[e] as usize];
         let mut occupancy: FxHashMap<(u32, u32), f64> = FxHashMap::default();
         for e in 0..support.entries() {
-            if let Some(set) = set_of(e) {
+            if let Some(RowFf { set, .. }) = ff_of(e) {
                 *occupancy.entry((support.zone[e], set)).or_default() +=
                     support.entry_mass(e) * asg.p[e];
             }
         }
         (0..support.entries())
             .into_par_iter()
-            .map(|e| match set_of(e) {
+            .map(|e| match ff_of(e) {
                 None => 0.0,
-                Some(_) if self.sets.is_lone(support, support.entry_row[e] as usize) => {
-                    1.0 / support.entry_mass(e)
-                }
-                Some(set) => {
+                Some(RowFf { is_lone: true, .. }) => 1.0 / support.entry_mass(e),
+                Some(RowFf { set, .. }) => {
                     1.0 / occupancy[&(support.zone[e], set)].clamp(1.0, self.sets.shape.ffs)
                 }
             })
@@ -333,7 +346,7 @@ impl SiteGroups {
         let certainty: Vec<f64> = (0..rows).map(|i| asg.p[asg.best_entry(i)]).collect();
         let mut order: Vec<usize> = (0..rows).collect();
         order.sort_by(|&a, &b| certainty[b].total_cmp(&certainty[a]).then(a.cmp(&b)));
-        let mut vacancy = Vacancy::new(&self.sets, asg);
+        let mut vacancy = Vacancy::new(self, asg);
         let mut zone = vec![0; rows];
         let mut off_peak = 0usize;
         let mut off_support = 0usize;
@@ -394,6 +407,7 @@ impl SiteUse {
 /// The room left in each zone while the rows take their zones one by one.
 struct Vacancy<'a> {
     sets: &'a ControlSets,
+    demand: &'a RowDemand,
     asg: &'a Assignment,
     free: Vec<f64>,
     free_sites: Vec<f64>,
@@ -401,9 +415,11 @@ struct Vacancy<'a> {
 }
 
 impl<'a> Vacancy<'a> {
-    fn new(sets: &'a ControlSets, asg: &'a Assignment) -> Self {
+    fn new(groups: &'a SiteGroups, asg: &'a Assignment) -> Self {
+        let SiteGroups { sets, demand, .. } = groups;
         Self {
             sets,
+            demand,
             asg,
             free: asg.level.cap.clone(),
             free_sites: sets.shape.capacity(&asg.level),
@@ -411,11 +427,11 @@ impl<'a> Vacancy<'a> {
         }
     }
 
-    /// The use of `set` in zone `z` once `row` joins it, and the sites that adds.
-    fn joined(&self, row: usize, set: u32, z: u32) -> (SiteUse, f64) {
-        let now = self.used.get(&(z, set)).copied().unwrap_or_default();
+    /// The use of the set of `ff` in zone `z` once `row` joins it, and the sites that adds.
+    fn joined(&self, row: usize, ff: RowFf, z: u32) -> (SiteUse, f64) {
+        let now = self.used.get(&(z, ff.set)).copied().unwrap_or_default();
         let mut next = now;
-        if self.sets.is_lone(&self.asg.support, row) {
+        if ff.is_lone {
             next.groups += 1.0;
         } else {
             next.clustered += self.asg.support.mass[row];
@@ -424,27 +440,37 @@ impl<'a> Vacancy<'a> {
         (next, next.sites(shape) - now.sites(shape))
     }
 
+    /// The index in `free` and the units of each resource that `row` takes with its root in `z`.
+    fn taken(&self, row: usize, z: u32) -> Vec<(usize, f64)> {
+        let k = self.asg.level.k;
+        let cells = self.asg.support.mass[row];
+        let loads = self.asg.loads.of(self.demand.footprint_of(row), z).iter();
+        loads
+            .flat_map(|load| {
+                let units = load.units[..k].iter().enumerate();
+                let units = units.filter(|&(_, &units)| units > 0.0);
+                units.map(|(r, units)| (load.zone as usize * k + r, units * cells))
+            })
+            .collect()
+    }
+
     fn fits(&self, row: usize, z: u32) -> bool {
-        let support = &self.asg.support;
-        let slot = z as usize * self.asg.level.k;
-        support.demand[row]
-            .iter()
-            .all(|r| self.free[slot + r] >= support.mass[row])
-            && self.sets.of_row[row].is_none_or(|set| {
-                let (_, added) = self.joined(row, set, z);
+        let taken = self.taken(row, z);
+        !taken.is_empty()
+            && taken.iter().all(|&(slot, units)| self.free[slot] >= units)
+            && self.sets.of_row[row].is_none_or(|ff| {
+                let (_, added) = self.joined(row, ff, z);
                 added <= 0.0 || self.free_sites[z as usize] >= added
             })
     }
 
     fn take(&mut self, row: usize, z: u32) {
-        let support = &self.asg.support;
-        let slot = z as usize * self.asg.level.k;
-        for r in support.demand[row].iter() {
-            self.free[slot + r] -= support.mass[row];
+        for (slot, units) in self.taken(row, z) {
+            self.free[slot] -= units;
         }
-        if let Some(set) = self.sets.of_row[row] {
-            let (next, added) = self.joined(row, set, z);
-            self.used.insert((z, set), next);
+        if let Some(ff) = self.sets.of_row[row] {
+            let (next, added) = self.joined(row, ff, z);
+            self.used.insert((z, ff.set), next);
             self.free_sites[z as usize] -= added;
         }
     }
@@ -452,30 +478,22 @@ impl<'a> Vacancy<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::zones::TileCapacity;
+    use super::super::zones::{Footprint, TileCapacity};
     use super::*;
     use rstest::rstest;
 
     const FF: usize = 0;
     const LUT: usize = 1;
 
-    fn demand(resources: &[usize]) -> Demand {
-        let mut demand = Demand::default();
-        for &r in resources {
-            demand.add(r).unwrap();
-        }
-        demand
-    }
-
-    fn control_sets(of_row: Vec<Option<u32>>, count: usize) -> ControlSets {
+    fn control_sets(sets: &[u32], is_lone: bool, count: usize) -> ControlSets {
+        let of_row = sets.iter().map(|&set| Some(RowFf { set, is_lone }));
         ControlSets {
             shape: SiteShape {
                 ffs: 8.0,
                 lone_ffs: 4.0,
                 ff_resource: FF,
-                lone_demand: demand(&[FF]),
             },
-            of_row,
+            of_row: of_row.collect(),
             count,
             grouping: SiteGrouping::new(100.0),
         }
@@ -483,10 +501,9 @@ mod tests {
 
     #[test]
     fn groups_hold_neighbours_of_one_control_set() {
-        let of_row: Vec<Option<u32>> = (0..12).map(|i| Some(i % 2)).collect();
-        let support = Support::new(&vec![vec![0]; 12], vec![demand(&[FF]); 12], 1).unwrap();
+        let sets: Vec<u32> = (0..12).map(|i| i % 2).collect();
         let positions: Vec<[f64; 2]> = (0..12).map(|i| [f64::from(i), 0.0]).collect();
-        let mut groups = control_sets(of_row, 2).groups(&support, &positions);
+        let mut groups = control_sets(&sets, true, 2).groups(&positions);
         groups.sort_unstable();
         assert_eq!(
             groups,
@@ -504,13 +521,24 @@ mod tests {
             k: 2,
             cap: vec![8.0; 4],
         };
+        let mut demand = RowDemand::default();
+        for _ in 0..2 {
+            let mut pair = Footprint::default();
+            pair.add(0, FF);
+            pair.add(0, LUT);
+            demand.push(pair);
+        }
+        let level = ZoneLevel::build(&tiles, 1, 1);
+        let loads = level.loads(&tiles, &demand);
         let asg = Assignment {
-            level: ZoneLevel::build(&tiles, 1, 1),
-            support: Support::new(&vec![vec![0, 1]; 2], vec![demand(&[FF, LUT]); 2], 2).unwrap(),
+            support: Support::new(&vec![vec![0, 1]; 2], &demand, &loads, level.nx).unwrap(),
+            level,
+            loads,
             p: vec![0.9, 0.1, 0.8, 0.2],
         };
         let sites = SiteGroups {
-            sets: control_sets(set.map(Some).to_vec(), 2),
+            sets: control_sets(&set, false, 2),
+            demand,
             merged_row: vec![0, 1],
         };
         assert_eq!(sites.round(&asg, (1.0, 1.0)).unwrap(), zones);

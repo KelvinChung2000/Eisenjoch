@@ -1,3 +1,27 @@
+/// `out[k] = sum_j mass[j] * |at[k] - pos[j]|` in one pass.
+/// Panics unless `at` and `pos` ascend and the lengths of each pair agree.
+pub(super) fn l1_transform_at(at: &[f64], pos: &[f64], mass: &[f64], out: &mut [f64]) {
+    assert_eq!(pos.len(), mass.len());
+    assert_eq!(at.len(), out.len());
+    for axis in [at, pos] {
+        assert!(
+            axis.windows(2).all(|w| w[0] <= w[1]),
+            "positions must ascend"
+        );
+    }
+    let total_mass: f64 = mass.iter().sum();
+    let total_moment: f64 = pos.iter().zip(mass).map(|(p, m)| p * m).sum();
+    let (mut left_mass, mut left_moment) = (0.0, 0.0);
+    let mut below = pos.iter().zip(mass).peekable();
+    for (&x, out) in at.iter().zip(out) {
+        while let Some((p, m)) = below.next_if(|(p, _)| **p <= x) {
+            left_mass += m;
+            left_moment += p * m;
+        }
+        *out = x * (2.0 * left_mass - total_mass) + total_moment - 2.0 * left_moment;
+    }
+}
+
 /// `out[k] = sum_j mass[j] * |pos[k] - pos[j]|` in O(n) by prefix sums.
 /// Panics unless `pos` ascends and all three slices share one length.
 pub(super) fn l1_transform(pos: &[f64], mass: &[f64], out: &mut [f64]) {
@@ -22,7 +46,7 @@ pub(super) fn l1_transform(pos: &[f64], mass: &[f64], out: &mut [f64]) {
 
 #[cfg(test)]
 mod tests {
-    use super::l1_transform;
+    use super::{l1_transform, l1_transform_at};
     use rstest::rstest;
 
     fn dense(pos: &[f64], mass: &[f64]) -> Vec<f64> {
@@ -45,6 +69,23 @@ mod tests {
                 (got - want).abs() <= 1e-9 * want.abs().max(1.0),
                 "{got} != {want}"
             );
+        }
+    }
+
+    #[rstest]
+    #[case::same(0.0)]
+    #[case::below(-3.0)]
+    #[case::above(2.5)]
+    #[case::outside(40.0)]
+    fn a_shifted_transform_matches_dense_reference(#[case] shift: f64) {
+        let pos = [0.5, 4.0, 4.5, 11.0, 30.0];
+        let mass = [0.25, 1.0, 0.0, 3.0, 0.125];
+        let at = pos.map(|p| p + shift);
+        let mut out = [0.0; 5];
+        l1_transform_at(&at, &pos, &mass, &mut out);
+        for (x, got) in at.iter().zip(out) {
+            let want: f64 = pos.iter().zip(mass).map(|(p, m)| m * (x - p).abs()).sum();
+            assert!((got - want).abs() < 1e-9, "{got} != {want}");
         }
     }
 
