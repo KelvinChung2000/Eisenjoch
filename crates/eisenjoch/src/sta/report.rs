@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ruststa::engine::incr::{PathPin, PathStart, ReportedPath};
-use ruststa::engine::prop::exceptions::resolve::AnalysisKind;
-use ruststa::engine::types::{An, NodeId, Tr};
+use ruststa::engine::prop::exceptions::resolve::{AnalysisKind, PathAnalysisResolution};
+use ruststa::engine::types::{An, ClockId, NodeId, Tr};
 
 use super::session::{DomainSummary, StaSession, StaSessionError, UncheckedEndpoints};
 use super::NetSink;
@@ -62,6 +62,8 @@ pub struct DomainReport {
     pub capture: String,
     pub summary: DomainSummary,
     pub capture_period_ns: f64,
+    /// The highest frequency of the clock at which every setup path meets its check, with the same
+    /// delays and duty cycle. `None` between two clocks, or when the period limits no path.
     pub fmax_mhz: Option<f64>,
     pub worst_paths: Vec<PathReport>,
 }
@@ -248,7 +250,9 @@ impl StaSession {
                     .map(|pair| &pair.paths[..])
                     .expect("RustSTA reports every domain pair with setup checks");
                 let fmax_mhz = (summary.launch == summary.capture)
-                    .then(|| MHZ_NS / (clocks[summary.launch.index()].period_ns - summary.wns_ns));
+                    .then(|| self.min_period_ns(summary.launch))
+                    .flatten()
+                    .map(|period_ns| MHZ_NS / period_ns);
                 DomainReport {
                     launch: clocks[summary.launch.index()].name.clone(),
                     capture: clocks[summary.capture.index()].name.clone(),
@@ -284,6 +288,35 @@ impl StaSession {
             unchecked: self.unchecked_endpoints(),
             black_boxes: self.sta().black_boxes().clone(),
         })
+    }
+
+    /// The shortest period of `clock` that meets the setup checks between its own edges. A check spans
+    /// `relation / period` periods, so shortening the period by 1 ns costs it that many ns of slack.
+    fn min_period_ns(&self, clock: ClockId) -> Option<f64> {
+        let session = self.sta().session();
+        let corner = session.default_corner();
+        let period_ns = session.state().constraints.clocks[clock.index()].period_ns;
+        let mut exceptions = corner.exceptions.clone();
+        corner
+            .endpoints
+            .records
+            .iter()
+            .filter(|check| check.kind.is_setup_family())
+            .filter(|check| (check.launch_clock, check.capture_clock) == (clock, clock))
+            .filter(|check| check.relation > 0.0)
+            .filter(|check| {
+                let resolution = exceptions.resolve(
+                    corner.tags.tag(check.tag),
+                    check.endpoint,
+                    check.data_tr,
+                    (check.capture_clock, check.capture_edge),
+                    AnalysisKind::Setup,
+                );
+                !matches!(resolution, PathAnalysisResolution::TimedMaxDelay { .. })
+            })
+            .map(|check| period_ns - check.slack * (period_ns / check.relation))
+            .filter(|&min_period_ns| min_period_ns > 0.0)
+            .reduce(f64::max)
     }
 
     fn path_report(&self, ctx: &Context, path: &ReportedPath) -> PathReport {

@@ -1156,6 +1156,107 @@ fn untimed_io_buffers_leave_their_endpoints_unchecked(
     assert_eq!(unchecked, expected);
 }
 
+#[rstest]
+#[case::one_cycle("", 615, 200, Some(615.0))]
+#[case::three_cycles_with_slack_above_one_period(
+    "set_multicycle_path 3 -setup -to [get_pins {capture/D}]\n",
+    515,
+    200,
+    Some(515.0 / 3.0)
+)]
+#[case::one_cycle_limits_and_three_cycles_have_the_worst_slack(
+    "set_multicycle_path 3 -setup -to [get_pins {capture/D}]\n\
+     set_output_delay -clock clk 0.15 [get_pins {dout_buf/I}]\n",
+    3900,
+    1500,
+    Some(1500.0)
+)]
+#[case::three_cycles_limit_and_one_cycle_has_the_worst_slack(
+    "set_multicycle_path 3 -setup -to [get_pins {capture/D}]\n\
+     set_output_delay -clock clk 0.15 [get_pins {dout_buf/I}]\n",
+    1500,
+    400,
+    Some(500.0)
+)]
+#[case::opposite_edges(
+    "set_output_delay -clock clk -clock_fall 0.15 [get_pins {dout_buf/I}]\n",
+    515,
+    400,
+    Some(800.0)
+)]
+#[case::two_cycles_between_opposite_edges(
+    "set_output_delay -clock clk -clock_fall 0.15 [get_pins {dout_buf/I}]\n\
+     set_multicycle_path 2 -setup -from [get_clocks {clk}]\n",
+    515,
+    1350,
+    Some(900.0)
+)]
+#[case::max_delay_of_one_period("set_max_delay 1 -to [get_pins {capture/D}]\n", 515, 200, None)]
+#[case::zero_cycles(
+    "set_multicycle_path 0 -setup -to [get_pins {capture/D}]\n",
+    515,
+    200,
+    None
+)]
+#[case::met_at_any_period(
+    "set_false_path -to [get_pins {capture/D}]\n\
+     set_output_delay -clock clk -1 [get_pins {dout_buf/I}]\n",
+    515,
+    200,
+    None
+)]
+fn fmax_is_the_highest_frequency_that_meets_every_setup_path(
+    #[case] sdc: &str,
+    #[case] register_path_ps: DelayT,
+    #[case] output_path_ps: DelayT,
+    #[case] min_period_ps: Option<f64>,
+    #[values(1, 2)] paths_per_pair: usize,
+) {
+    const OUTPUT_DELAY_PS: DelayT = 150;
+    let mut ctx = common::make_example_context();
+    let chain = placed_chain(&mut ctx, 0, 1000);
+    let output_buffer = add_cell(&mut ctx, "dout_buf", "IOB33_OUTBUF");
+    sink(&mut ctx, chain.q, output_buffer, "I");
+    ctx.design.sdc = sdc.to_owned();
+    let mut session = StaSession::build_ideal(&ctx, model(&ctx, NOTIONAL)).expect("session builds");
+    let cells_ps = CLK_TO_Q.late_ps + lut_input_to_f(chain.lut_input).late_ps + SETUP_PS;
+    let output_sink = NetSink {
+        net: chain.q,
+        user: 1,
+    };
+    session
+        .set_connection_delays(&[
+            (chain.q_sink(), uniform(register_path_ps - cells_ps)),
+            (
+                output_sink,
+                uniform((output_path_ps - CLK_TO_Q.late_ps - OUTPUT_DELAY_PS).max(0)),
+            ),
+        ])
+        .expect("both users of q are timed");
+
+    let report = session.report(&ctx, paths_per_pair).expect("reports");
+
+    let [domain] = &report.domains[..] else {
+        panic!("one clock gives one domain pair: {report}");
+    };
+    let expected_mhz = min_period_ps.map(|period_ps| 1e6 / period_ps);
+    match (domain.fmax_mhz, expected_mhz) {
+        (Some(fmax), Some(expected)) => assert!(
+            (fmax - expected).abs() < 1e-6 * expected,
+            "Fmax {fmax} MHz, hand-computed {expected} MHz: {report}"
+        ),
+        (fmax, expected) => assert_eq!(fmax, expected, "{report}"),
+    }
+    assert_eq!(report.fmax_mhz(), domain.fmax_mhz);
+    let json = report_json(&ctx, &report);
+    assert_eq!(json["fmax"]["clk"]["achieved"].as_f64(), domain.fmax_mhz);
+    let text = report.to_string();
+    match domain.fmax_mhz {
+        Some(fmax) => assert!(text.contains(&format!("Fmax {fmax:.2} MHz")), "{text}"),
+        None => assert!(!text.contains("Fmax"), "{text}"),
+    }
+}
+
 const LOGIC_ROWS: [i32; 7] = [1, 2, 3, 4, 5, 6, 8];
 const LOGIC_COLUMNS: std::ops::RangeInclusive<i32> = 1..=8;
 const FANOUT_STRIDES: [usize; 3] = [1, 7, 29];
