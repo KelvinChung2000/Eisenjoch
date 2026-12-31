@@ -4,6 +4,7 @@
 mod arch_api;
 mod buckets;
 mod core;
+mod dedicated_wires;
 mod definition;
 mod device;
 mod luts;
@@ -25,6 +26,7 @@ pub use arch_api::{BoolSettingError, PinWireFault};
 #[cfg(test)]
 pub(crate) use buckets::example_context;
 pub use buckets::BucketGrid;
+pub(crate) use dedicated_wires::{meets_general_routing, Direction, MOST_DEDICATED_WIRES};
 pub use definition::{ArchValidityCheck, Context};
 pub(crate) use device::{
     Constant, ConstantDriver, LutBel, LutHalf, PipClass, SitePlace, SiteRegister,

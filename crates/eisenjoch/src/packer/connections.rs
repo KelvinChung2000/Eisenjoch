@@ -7,11 +7,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::passes::CellTypePort;
 use crate::chipdb::{BelId, WireId};
-use crate::context::{BelPin, Context};
+use crate::context::{meets_general_routing, BelPin, Context, Direction, MOST_DEDICATED_WIRES};
 
 const PIN_DIR_INPUT: i32 = 0;
-/// The general routing leads to more wires than any dedicated connection has.
-const MOST_DEDICATED_WIRES: usize = 256;
 /// The pips of a connection inside a site, such as the output and the input multiplexer.
 const MOST_LOCAL_PIPS: usize = 3;
 
@@ -121,7 +119,7 @@ impl Connections {
                 .filter_map(|&bel| ctx.bel_pin_wire(BelPin::new(bel, driver.port)));
             wires
                 .into_iter()
-                .any(|wire| leads_to_general_routing(ctx, wire.id()))
+                .any(|wire| meets_general_routing(ctx, wire.id(), Direction::Downhill))
         };
         *self.reaches_routing.entry(driver).or_insert_with(search)
     }
@@ -260,28 +258,9 @@ fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<
                     }
                 }
             }
-            sources.retain(|&wire| !leads_to_general_routing(ctx, wire));
+            sources.retain(|&wire| !meets_general_routing(ctx, wire, Direction::Downhill));
             wires = sources;
         }
     }
     steps
-}
-
-fn leads_to_general_routing(ctx: &Context, wire: WireId) -> bool {
-    let chipdb = ctx.chipdb();
-    let start = chipdb.canonical_wire(wire);
-    let mut seen = FxHashSet::from_iter([start]);
-    let mut open = vec![start];
-    while let Some(wire) = open.pop() {
-        chipdb.pips_downhill_cb(wire, |pip| {
-            let sink = chipdb.canonical_wire(chipdb.pip_dst_wire(pip));
-            if seen.insert(sink) {
-                open.push(sink);
-            }
-        });
-        if seen.len() > MOST_DEDICATED_WIRES {
-            return true;
-        }
-    }
-    false
 }

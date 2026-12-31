@@ -1,18 +1,20 @@
 //! Site routability read from the PIPs inside sites, after upstream `fpga_interchange/site_router.cc`.
 //! A site is legal when every net on a bound BEL pin reaches its in-site pins over site wires,
-//! no site wire carries two nets, and a net with users elsewhere reaches a site exit.
+//! no site wire carries two nets, and a net with users elsewhere reaches a site exit. A wire that
+//! joins two sites without the general routing, as in a carry chain, carries a net between them only.
 //! Logical LUT inputs are site entries, so the site router skips them and the LUT pair rule decides.
 
 use std::sync::{Arc, Mutex};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::dedicated_wires::{meets_general_routing, Direction};
 use super::device::{PipClass, SiteArc, SitePlace, SiteWire, SiteWires, Wire};
 use super::luts::LutRole;
 use super::Context;
-use crate::chipdb::{BelId, PipId};
+use crate::chipdb::{BelId, PipId, WireId};
 use crate::common::IdString;
-use crate::netlist::{CellId, NetId};
+use crate::netlist::{CellId, CellPin, NetId, PortType};
 
 struct BelPin {
     name: IdString,
@@ -31,6 +33,8 @@ struct TileSites {
     pip_rules: Box<[PipRule]>,
     /// The LUT BELs with a write address on each wire, or a read address beside one.
     memory_addresses: FxHashMap<Wire, Vec<i32>>,
+    /// The entries and exits that the general routing does not reach.
+    dedicated: FxHashSet<Wire>,
     routes: Mutex<RouteCache>,
     verdicts: Mutex<FxHashMap<SiteShape, bool>>,
 }
@@ -60,7 +64,7 @@ impl PipRule {
 }
 
 impl TileSites {
-    fn new(ctx: &Context, tt_idx: i32) -> Option<Self> {
+    fn new(ctx: &Context, tt_idx: i32, dedicated: FxHashSet<Wire>) -> Option<Self> {
         let device = ctx.device();
         let tile = device.tile_type(tt_idx);
         let chip = ctx.chipdb().tile_type_by_index(tt_idx);
@@ -115,6 +119,7 @@ impl TileSites {
             site_bels,
             pip_rules: pip_rules.into_boxed_slice(),
             memory_addresses,
+            dedicated,
             routes: Mutex::default(),
             verdicts: Mutex::default(),
         })
@@ -174,6 +179,14 @@ struct Route {
     via_entry: bool,
 }
 
+/// What joins a net to its pins outside the site.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+enum Reach {
+    Routing,
+    /// Dedicated wires, or the general routing.
+    Any,
+}
+
 enum DemandKind {
     Sink,
     Exit { forced: bool },
@@ -192,10 +205,12 @@ enum RouteKey {
         variant: u8,
         sink: Wire,
         driver: Option<Wire>,
+        entry: Reach,
     },
     Exit {
         variant: u8,
         driver: Wire,
+        exit: Reach,
     },
     Driver(Wire),
 }
@@ -204,6 +219,8 @@ type RouteCache = FxHashMap<RouteKey, Arc<[Route]>>;
 
 struct SiteProblem<'a> {
     wires: &'a SiteWires,
+    /// The entries and exits that the general routing does not reach.
+    dedicated: &'a FxHashSet<Wire>,
     variant: u8,
 }
 
@@ -212,22 +229,26 @@ impl SiteProblem<'_> {
         pip.variant == 0 || pip.variant == self.variant
     }
 
-    fn sink_routes(&self, sink: Wire, driver: Option<Wire>) -> Vec<Route> {
+    fn joins(&self, wire: Wire, reach: Reach) -> bool {
+        reach == Reach::Any || !self.dedicated.contains(&wire)
+    }
+
+    fn sink_routes(&self, sink: Wire, driver: Option<Wire>, entry: Reach) -> Vec<Route> {
         self.routes_from(
             sink,
             |site_wire| &site_wire.uphill,
             |wire, site_wire| {
                 let at_driver = Some(wire) == driver;
-                (at_driver || site_wire.entry).then_some(!at_driver)
+                (at_driver || site_wire.entry && self.joins(wire, entry)).then_some(!at_driver)
             },
         )
     }
 
-    fn exit_routes(&self, driver: Wire) -> Vec<Route> {
+    fn exit_routes(&self, driver: Wire, exit: Reach) -> Vec<Route> {
         self.routes_from(
             driver,
             |site_wire| &site_wire.downhill,
-            |_, site_wire| site_wire.exit.then_some(false),
+            |wire, site_wire| (site_wire.exit && self.joins(wire, exit)).then_some(false),
         )
     }
 
@@ -270,18 +291,14 @@ impl SiteProblem<'_> {
     }
 }
 
-/// One net's pins on site wires of one site. `users` counts all its valid users, in or out of the site.
+/// One net's pins on site wires of one site.
 #[derive(Default)]
 struct SiteNet {
     driver: Option<Wire>,
-    sinks: Vec<Wire>,
-    users: usize,
-}
-
-impl SiteNet {
-    fn forced_exit(&self) -> bool {
-        self.users > self.sinks.len()
-    }
+    /// Each one with what joins it to a driver outside the site.
+    sinks: Vec<(Wire, Reach)>,
+    /// What joins its driver to its users outside the site. `None` without such users.
+    exit: Option<Reach>,
 }
 
 /// Everything [`route_site`] reads from one site's nets: its search is exhaustive,
@@ -289,8 +306,11 @@ impl SiteNet {
 #[derive(PartialEq, Eq, Hash)]
 struct SiteShape {
     variant: u8,
-    nets: Vec<(Option<Wire>, Vec<Wire>, bool)>,
+    nets: Vec<NetShape>,
 }
+
+/// The driver, the sinks and the exit of one net.
+type NetShape = (Option<Wire>, Vec<(Wire, Reach)>, Option<Reach>);
 
 impl SiteShape {
     fn new(variant: u8, nets: &[SiteNet]) -> Self {
@@ -299,7 +319,7 @@ impl SiteShape {
             .map(|net| {
                 let mut sinks = net.sinks.clone();
                 sinks.sort_unstable();
-                (net.driver, sinks, net.forced_exit())
+                (net.driver, sinks, net.exit)
             })
             .collect();
         nets.sort_unstable();
@@ -377,14 +397,136 @@ impl Search<'_> {
 /// `isBelLocationValid` and the PIP availability for `checkPipAvail`.
 pub struct SiteRouter {
     tile_types: Box<[Option<TileSites>]>,
+    dedicated: DedicatedPins,
+}
+
+/// The BEL pins that dedicated wires join to other sites.
+#[derive(Default)]
+struct DedicatedPins {
+    /// The inputs that the general routing reaches on no BEL of the type.
+    inputs: FxHashSet<TypePin>,
+    outputs: FxHashSet<TypePin>,
+}
+
+/// A pin of a BEL type.
+type TypePin = (IdString, IdString);
+
+impl DedicatedPins {
+    fn new(ctx: &Context, tile_types: &[Option<TileSites>]) -> Self {
+        let mut pins = Self::default();
+        let mut routed = FxHashSet::default();
+        for (index, sites) in (0..).zip(tile_types) {
+            let Some(sites) = sites else { continue };
+            let wires = &ctx.device().tile_type(index).site_wires;
+            let chip = ctx.chipdb().tile_type_by_index(index);
+            let is_dedicated = |wire: &Wire| sites.dedicated.contains(wire);
+            for bel in chip.bels.get() {
+                for pin in bel.pins.get() {
+                    if wires.get(pin.wire()).is_none() {
+                        continue;
+                    }
+                    let of_type = (IdString(bel.bel_type()), IdString(pin.name()));
+                    if pin.dir() == PortType::In as i32 {
+                        let mut entries = wires.entries_to(pin.wire()).peekable();
+                        if entries.peek().is_none() {
+                            continue;
+                        }
+                        let all_dedicated = entries.all(|wire| is_dedicated(&wire));
+                        let kind = if all_dedicated {
+                            &mut pins.inputs
+                        } else {
+                            &mut routed
+                        };
+                        kind.insert(of_type);
+                    } else if wires.exits_of(pin.wire()).any(|wire| is_dedicated(&wire)) {
+                        pins.outputs.insert(of_type);
+                    }
+                }
+            }
+        }
+        pins.inputs.retain(|pin| !routed.contains(pin));
+        pins
+    }
+
+    fn of_cell(ctx: &Context, pin: CellPin) -> TypePin {
+        (
+            ctx.resolve_bucket(ctx.design.cell(pin.cell).cell_type),
+            pin.port,
+        )
+    }
+
+    /// What joins the input `pin` to `driver` in another site.
+    fn entry(&self, ctx: &Context, driver: CellPin, pin: CellPin) -> Reach {
+        let is_dedicated = self.inputs.contains(&Self::of_cell(ctx, pin))
+            && self.outputs.contains(&Self::of_cell(ctx, driver));
+        if is_dedicated {
+            Reach::Any
+        } else {
+            Reach::Routing
+        }
+    }
+
+    /// What joins `driver` to the users of `net` outside its site, which holds `sinks` of them.
+    fn exit(
+        &self,
+        ctx: &Context,
+        net: NetId,
+        driver: CellPin,
+        sinks: &[(Wire, Reach)],
+    ) -> Option<Reach> {
+        let net = ctx.net(net);
+        let leaves = net.connected_users().take(sinks.len() + 1).count() > sinks.len();
+        if !leaves {
+            return None;
+        }
+        if !self.outputs.contains(&Self::of_cell(ctx, driver)) {
+            return Some(Reach::Routing);
+        }
+        let routed_here = sinks
+            .iter()
+            .filter(|&&(_, entry)| entry == Reach::Routing)
+            .count();
+        let routed = net
+            .connected_users()
+            .filter(|&user| self.entry(ctx, driver, user) == Reach::Routing);
+        if routed.take(routed_here + 1).count() > routed_here {
+            Some(Reach::Routing)
+        } else {
+            Some(Reach::Any)
+        }
+    }
+}
+
+/// The entries and exits of the sites of each tile type that the general routing reaches in no
+/// tile of the type.
+fn dedicated_wires(ctx: &Context) -> Vec<FxHashSet<Wire>> {
+    let chipdb = ctx.chipdb();
+    let mut unrouted: Vec<Vec<(Wire, Direction)>> = (0..chipdb.num_tile_types() as i32)
+        .map(|index| ctx.device().tile_type(index).site_wires.ends().collect())
+        .collect();
+    for tile in 0..chipdb.num_tiles() {
+        let ends = &mut unrouted[chipdb.tile_type_index(tile) as usize];
+        ends.retain(|&(wire, direction)| {
+            !meets_general_routing(ctx, WireId::new(tile, wire), direction)
+        });
+    }
+    unrouted
+        .into_iter()
+        .map(|ends| ends.into_iter().map(|(wire, _)| wire).collect())
+        .collect()
 }
 
 impl SiteRouter {
     pub fn new(ctx: &Context) -> Self {
-        let tile_types = (0..ctx.chipdb().num_tile_types() as i32)
-            .map(|tt_idx| TileSites::new(ctx, tt_idx))
+        let tile_types: Box<[Option<TileSites>]> = (0..)
+            .zip(dedicated_wires(ctx))
+            .map(|(tt_idx, dedicated)| TileSites::new(ctx, tt_idx, dedicated))
             .collect();
-        Self { tile_types }
+        let dedicated = DedicatedPins::new(ctx, &tile_types);
+        Self {
+            tile_types,
+            dedicated,
+        }
     }
 
     /// `isBelLocationValid` for a BEL. A BEL outside every site is valid.
@@ -411,15 +553,14 @@ impl SiteRouter {
                     continue;
                 };
                 let net = ctx.design.net(net_id);
-                if !net.has_driver() {
+                let Some(driver) = net.driver() else {
                     continue;
-                }
+                };
                 let site_net = nets.entry(net_id).or_default();
-                let drives = net
-                    .driver()
-                    .is_some_and(|d| d.cell == cell_id && d.port == port);
-                if !drives {
-                    site_net.sinks.push(pin.wire);
+                let here = CellPin::new(cell_id, port);
+                if driver != here {
+                    let entry = self.dedicated.entry(ctx, driver, here);
+                    site_net.sinks.push((pin.wire, entry));
                 } else if site_net.driver.replace(pin.wire).is_some() {
                     return false;
                 }
@@ -428,8 +569,9 @@ impl SiteRouter {
         let nets: Vec<SiteNet> = nets
             .into_iter()
             .map(|(net_id, mut site_net)| {
-                let enough = site_net.sinks.len() + 1;
-                site_net.users = ctx.net(net_id).connected_users().take(enough).count();
+                if let Some(driver) = ctx.design.net(net_id).driver() {
+                    site_net.exit = self.dedicated.exit(ctx, net_id, driver, &site_net.sinks);
+                }
                 site_net
             })
             .collect();
@@ -439,6 +581,7 @@ impl SiteRouter {
             .or_insert_with(|| {
                 let problem = SiteProblem {
                     wires: &ctx.device().tile_type(tile_type).site_wires,
+                    dedicated: &sites.dedicated,
                     variant,
                 };
                 route_site(
@@ -483,8 +626,13 @@ impl SiteRouter {
 fn cached_routes(problem: &SiteProblem, cache: &mut RouteCache, key: RouteKey) -> Arc<[Route]> {
     Arc::clone(cache.entry(key).or_insert_with(|| {
         match key {
-            RouteKey::Sink { sink, driver, .. } => problem.sink_routes(sink, driver).into(),
-            RouteKey::Exit { driver, .. } => problem.exit_routes(driver).into(),
+            RouteKey::Sink {
+                sink,
+                driver,
+                entry,
+                ..
+            } => problem.sink_routes(sink, driver, entry).into(),
+            RouteKey::Exit { driver, exit, .. } => problem.exit_routes(driver, exit).into(),
             RouteKey::Driver(driver) => [Route {
                 wires: vec![driver],
                 via_entry: false,
@@ -499,7 +647,7 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
     let mut demands = Vec::new();
     let mut exits = Vec::new();
     for (net, pins) in nets.iter().enumerate() {
-        for &sink in &pins.sinks {
+        for &(sink, entry) in &pins.sinks {
             let routes = cached_routes(
                 problem,
                 cache,
@@ -507,6 +655,7 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
                     variant,
                     sink,
                     driver: pins.driver,
+                    entry,
                 },
             );
             if routes.is_empty() {
@@ -519,22 +668,34 @@ fn route_site(problem: &SiteProblem, nets: &[SiteNet], cache: &mut RouteCache) -
             });
         }
         if let Some(driver) = pins.driver {
-            let forced = pins.forced_exit();
-            let routes = cached_routes(problem, cache, RouteKey::Exit { variant, driver });
-            if forced && routes.is_empty() {
-                return false;
-            }
             demands.push(Demand {
                 net,
                 kind: DemandKind::Sink,
                 routes: cached_routes(problem, cache, RouteKey::Driver(driver)),
             });
-            exits.push(Demand {
-                net,
-                kind: DemandKind::Exit { forced },
-                routes,
-            });
+            let mut leave = |exit: Reach, forced: bool| {
+                let key = RouteKey::Exit {
+                    variant,
+                    driver,
+                    exit,
+                };
+                exits.push(Demand {
+                    net,
+                    kind: DemandKind::Exit { forced },
+                    routes: cached_routes(problem, cache, key),
+                });
+            };
+            if pins.exit == Some(Reach::Any) {
+                leave(Reach::Any, true);
+            }
+            leave(Reach::Routing, pins.exit == Some(Reach::Routing));
         }
+    }
+    let is_stuck = |exit: &Demand| {
+        matches!(exit.kind, DemandKind::Exit { forced: true }) && exit.routes.is_empty()
+    };
+    if exits.iter().any(is_stuck) {
+        return false;
     }
     demands.sort_by_key(|demand| demand.routes.len());
     demands.append(&mut exits);
@@ -561,6 +722,9 @@ mod tests {
     const A: Wire = 6;
     const AMUX: Wire = 7;
     const FF5_Q: Wire = 8;
+    const CARRY_OUT: Wire = 9;
+    const CARRY_IN: Wire = 10;
+    const CARRY_INIT: Wire = 11;
 
     fn internal(variant: u8, src: Wire, dst: Wire) -> (PipClass, [Wire; 2]) {
         let place = SitePlace { site: 0, variant };
@@ -600,9 +764,18 @@ mod tests {
     fn net(driver: Option<Wire>, sinks: &[Wire], users: usize) -> SiteNet {
         SiteNet {
             driver,
-            sinks: sinks.to_vec(),
-            users,
+            sinks: sinks.iter().map(|&sink| (sink, Reach::Routing)).collect(),
+            exit: (users > sinks.len()).then_some(Reach::Routing),
         }
+    }
+
+    fn routes_alone(wires: &SiteWires, dedicated: &[Wire], nets: &[SiteNet]) -> bool {
+        let problem = SiteProblem {
+            wires,
+            dedicated: &dedicated.iter().copied().collect(),
+            variant: 0,
+        };
+        route_site(&problem, nets, &mut RouteCache::default())
     }
 
     #[rstest]
@@ -614,18 +787,53 @@ mod tests {
     #[case::o5_feeds_5ff_and_leaves_while_5ff_q_leaves(vec![net(Some(O5), &[FF5_D], 2), net(Some(FF5_Q), &[], 1)], false)]
     #[case::o5_feeds_only_5ff(vec![net(Some(O5), &[FF5_D], 1), net(Some(FF5_Q), &[], 1)], true)]
     fn letter_routability(#[case] nets: Vec<SiteNet>, #[case] routable: bool) {
-        let wires = letter_a();
-        assert_eq!(
-            route_site(
-                &SiteProblem {
-                    wires: &wires,
-                    variant: 0
-                },
-                &nets,
-                &mut RouteCache::default()
-            ),
-            routable
-        );
+        assert_eq!(routes_alone(&letter_a(), &[], &nets), routable);
+    }
+
+    #[rstest]
+    #[case::next_carry_beside_the_sum(Some(Reach::Any), true, true)]
+    #[case::routing_beside_the_sum(Some(Reach::Routing), true, false)]
+    #[case::routing_alone(Some(Reach::Routing), false, true)]
+    fn a_dedicated_exit_serves_only_the_pins_it_joins(
+        #[case] carry_exit: Option<Reach>,
+        #[case] sum_leaves: bool,
+        #[case] routable: bool,
+    ) {
+        let wires = site_wires(letter_a_pips().into_iter().chain([
+            (PipClass::SiteExit, [CARRY_OUT, FABRIC]),
+            internal(0, CARRY_OUT, AMUX),
+        ]));
+        let carry = SiteNet {
+            exit: carry_exit,
+            ..net(Some(CARRY_OUT), &[], 0)
+        };
+        let sum = net(Some(FF5_Q), &[], usize::from(sum_leaves));
+        assert_eq!(routes_alone(&wires, &[CARRY_OUT], &[carry, sum]), routable);
+    }
+
+    #[rstest]
+    #[case::carry_beside_ax(Reach::Any, true, true)]
+    #[case::routed_net_beside_ax(Reach::Routing, true, false)]
+    #[case::routed_net_alone(Reach::Routing, false, true)]
+    fn a_dedicated_entry_serves_only_the_pins_it_joins(
+        #[case] entry: Reach,
+        #[case] ax_is_taken: bool,
+        #[case] routable: bool,
+    ) {
+        let wires = site_wires(letter_a_pips().into_iter().chain([
+            (PipClass::SiteEntry, [FABRIC, CARRY_IN]),
+            internal(0, CARRY_IN, CARRY_INIT),
+            internal(0, AX, CARRY_INIT),
+        ]));
+        let mut nets = vec![SiteNet {
+            driver: None,
+            sinks: vec![(CARRY_INIT, entry)],
+            exit: None,
+        }];
+        if ax_is_taken {
+            nets.push(net(None, &[FF_D], 1));
+        }
+        assert_eq!(routes_alone(&wires, &[CARRY_IN], &nets), routable);
     }
 
     #[rstest]
@@ -634,12 +842,14 @@ mod tests {
     fn shared_route_cache_keeps_variant_verdicts(#[case] variants: &[u8]) {
         let wires = site_wires(letter_a_pips().into_iter().chain([internal(1, O5, A)]));
         let nets = [net(Some(O5), &[], 1), net(Some(FF5_Q), &[], 1)];
+        let dedicated = FxHashSet::default();
         let mut cache = RouteCache::default();
         for &variant in variants {
             assert_eq!(
                 route_site(
                     &SiteProblem {
                         wires: &wires,
+                        dedicated: &dedicated,
                         variant
                     },
                     &nets,
@@ -661,25 +871,13 @@ mod tests {
         let reordered: Vec<SiteNet> = nets
             .iter()
             .rev()
-            .map(|n| {
-                net(
-                    n.driver,
-                    &n.sinks.iter().rev().copied().collect::<Vec<_>>(),
-                    n.users,
-                )
+            .map(|net| SiteNet {
+                driver: net.driver,
+                sinks: net.sinks.iter().rev().copied().collect(),
+                exit: net.exit,
             })
             .collect();
-        let wires = letter_a();
-        let verdict = |nets: &[SiteNet]| {
-            route_site(
-                &SiteProblem {
-                    wires: &wires,
-                    variant: 0,
-                },
-                nets,
-                &mut RouteCache::default(),
-            )
-        };
+        let verdict = |nets: &[SiteNet]| routes_alone(&letter_a(), &[], nets);
         assert!(SiteShape::new(0, &nets) == SiteShape::new(0, &reordered));
         assert_eq!(verdict(&nets), verdict(&reordered));
     }

@@ -3,6 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::dedicated_wires::Direction;
 use super::luts::{LutPorts, LutRole};
 use super::Context;
 use crate::chipdb::device_section::{self, Contexts, LogicCell};
@@ -91,6 +92,25 @@ impl SiteWires {
 
     pub(crate) fn get(&self, wire: Wire) -> Option<&SiteWire> {
         self.0.get(&wire)
+    }
+
+    /// The wires on which nets enter and leave the sites, each with the way out of its site.
+    pub(crate) fn ends(&self) -> impl Iterator<Item = (Wire, Direction)> + '_ {
+        self.0.iter().flat_map(|(&wire, data)| {
+            let entry = data.entry.then_some((wire, Direction::Uphill));
+            let exit = data.exit.then_some((wire, Direction::Downhill));
+            entry.into_iter().chain(exit)
+        })
+    }
+
+    pub(crate) fn entries_to(&self, wire: Wire) -> impl Iterator<Item = Wire> + '_ {
+        let reached = self.reached(wire, |data| &data.uphill).into_iter();
+        reached.filter(|wire| self.0[wire].entry)
+    }
+
+    pub(crate) fn exits_of(&self, wire: Wire) -> impl Iterator<Item = Wire> + '_ {
+        let reached = self.reached(wire, |data| &data.downhill).into_iter();
+        reached.filter(|wire| self.0[wire].exit)
     }
 
     /// The wires that `start` reaches over the arcs that `next` lists, `start` included.
