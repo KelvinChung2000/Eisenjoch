@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use eisenjoch_db::report::{
-    CheckSummary, ClockFmax, ClockPair, CriticalPath, PathEndpoint, PathSegment, PnrReport,
-    SegmentType, Utilization,
+    CheckSummary, ClockFmax, ClockPair, CriticalPath, Diagnostic, PathEndpoint, PathSegment,
+    PnrReport, SegmentType, Severity, SourceLocation, Utilization,
 };
 use rstest::rstest;
 use serde_json::{json, Value};
@@ -83,10 +83,11 @@ fn without_utilization() -> Value {
 }
 
 #[test]
-fn a_nextpnr_report_has_no_slack_and_no_clock_pairs() {
+fn a_nextpnr_report_lacks_what_eisenjoch_adds() {
     let report: PnrReport = serde_json::from_value(nextpnr_ecp5()).unwrap();
 
     assert_eq!(report.clock_pairs, None);
+    assert_eq!(report.diagnostics, None);
     let [clocked, asynchronous] = &report.critical_paths[..] else {
         panic!("two critical paths: {report:?}");
     };
@@ -173,6 +174,16 @@ fn a_report_reads_back_as_it_was_written() {
                 hold: Some(check(-2.0 / 3.0)),
             },
         ]),
+        diagnostics: Some(vec![Diagnostic {
+            severity: Severity::Warning,
+            code: "D0110".to_owned(),
+            message: "timing exception has no usable objects".to_owned(),
+            location: Some(SourceLocation {
+                file: "SDC".to_owned(),
+                line: 4,
+                column: 1,
+            }),
+        }]),
     };
 
     let written = serde_json::to_string(&report).unwrap();

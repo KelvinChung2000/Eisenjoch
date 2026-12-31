@@ -10,16 +10,16 @@ use eisenjoch::common::{ClockEdge, DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, CellPin, NetId, Property};
 use eisenjoch::output::report_json::pnr_report;
-use eisenjoch::report::{CheckSummary, ClockPair, PnrReport};
+use eisenjoch::report::{CheckSummary, ClockPair, PnrReport, Severity};
 use eisenjoch::router::net::{bind_net_tree, unroute_net};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router};
 use eisenjoch::sta::{
-    register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, ClockModel,
-    ClockSkewTable, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
-    IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef, RegisterSide, SinkTiming,
-    StaBuildError, StaSession, StaSessionError, TimingCheck, TimingReport, UncheckedEndpoints,
-    Untimed,
+    apply_sdc, register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId,
+    ClockModel, ClockSkewTable, CritNorm, DelayBounds, InterconnectError, InterconnectModel,
+    InterconnectStage, IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef,
+    RegisterSide, SinkTiming, StaBuildError, StaSession, StaSessionError, TimingCheck,
+    TimingReport, UncheckedEndpoints, Untimed,
 };
 use rstest::rstest;
 use ruststa::engine::incr::SessionNodeKey;
@@ -1360,6 +1360,58 @@ fn assert_check(check: Option<CheckSummary>, slack_ps: Option<DelayT>) {
             (1, usize::from(slack_ps < 0))
         );
     }
+}
+
+#[rstest]
+#[case::met_constraints(
+    "set_multicycle_path 3 -setup -to [get_pins {capture/D}]\n",
+    &[]
+)]
+#[case::command_without_effect("\nset_max_area 0\n", &[(Severity::Note, "D0020", 2)])]
+#[case::exception_to_an_internal_pin(
+    "set_output_delay -clock clk 0.15 [get_pins {dout_buf/I}]\n\
+     set_multicycle_path 3 -setup -to [get_pins {dout_buf/I}]\n",
+    &[(Severity::Warning, "D0102", 2), (Severity::Warning, "D0110", 2)]
+)]
+fn the_report_names_each_constraint_that_has_no_effect(
+    #[case] sdc: &str,
+    #[case] expected: &[(Severity, &str, u32)],
+) {
+    let (ctx, _, session) = chain_with_an_output(sdc);
+
+    let timing = session.report(&ctx, 1).expect("reports");
+
+    let written = pnr_report(&ctx, &timing)
+        .diagnostics
+        .expect("Eisenjoch writes the diagnostics");
+    let located: Vec<(Severity, &str, u32)> = written
+        .iter()
+        .filter_map(|diagnostic| {
+            let location = diagnostic.location.as_ref()?;
+            assert_eq!(location.file, "SDC");
+            Some((diagnostic.severity, &diagnostic.code[..], location.line))
+        })
+        .collect();
+    assert_eq!(located, expected);
+    let text = timing.to_string();
+    for diagnostic in &written {
+        assert!(text.contains(&diagnostic.message), "{text}");
+    }
+}
+
+#[test]
+fn a_rejected_sdc_names_every_error_with_its_line() {
+    let mut ctx = common::make_example_context();
+    placed_chain(&mut ctx, 0, 1000);
+
+    let error = apply_sdc(&mut ctx, "unknown_command 1\n\nset_multicycle_path\n")
+        .expect_err("two commands are wrong")
+        .to_string();
+
+    for line in ["SDC:1:1: ", "SDC:3:1: "] {
+        assert!(error.contains(line), "{error}");
+    }
+    assert_eq!(ctx.design.sdc, "");
 }
 
 const LOGIC_ROWS: [i32; 7] = [1, 2, 3, 4, 5, 6, 8];

@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use rusteda_core::diag;
+
 use crate::common::ClockEdge;
 use crate::context::Context;
 use crate::report::{
-    CheckSummary, ClockFmax, ClockPair, CriticalPath, PathEndpoint, PathSegment, PnrReport,
-    SegmentType, Utilization,
+    CheckSummary, ClockFmax, ClockPair, CriticalPath, Diagnostic, PathEndpoint, PathSegment,
+    PnrReport, SegmentType, Severity, SourceLocation, Utilization,
 };
 use crate::sta::{DomainSummary, PathPinReport, PathPoint, PathReport, TimingReport, MHZ_NS};
 
@@ -57,6 +59,24 @@ pub fn pnr_report(ctx: &Context, timing: &TimingReport) -> PnrReport {
         fmax,
         critical_paths,
         clock_pairs: Some(clock_pairs(timing)),
+        diagnostics: Some(timing.diagnostics.iter().map(diagnostic).collect()),
+    }
+}
+
+fn diagnostic(diag: &diag::Diag) -> Diagnostic {
+    Diagnostic {
+        severity: match diag.severity {
+            diag::Severity::Note => Severity::Note,
+            diag::Severity::Warning => Severity::Warning,
+            diag::Severity::Error => Severity::Error,
+        },
+        code: diag.code.clone(),
+        message: diag.message.clone(),
+        location: diag.location.as_ref().map(|at| SourceLocation {
+            file: at.file.clone(),
+            line: at.line,
+            column: at.column,
+        }),
     }
 }
 

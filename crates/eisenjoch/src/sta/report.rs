@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use rusteda_core::diag::Diag;
 use ruststa::engine::incr::{PathPin, PathStart, ReportedPath};
 use ruststa::engine::prop::exceptions::resolve::{AnalysisKind, PathAnalysisResolution};
 use ruststa::engine::types::{An, ClockId, NodeId, Tr};
@@ -101,6 +102,8 @@ pub struct TimingReport {
     pub hold: Vec<HoldReport>,
     pub unchecked: UncheckedEndpoints,
     pub black_boxes: BTreeMap<String, usize>,
+    /// What RustSTA says about the constraints and the netlist, such as a constraint it ignores.
+    pub diagnostics: Vec<Diag>,
 }
 
 impl TimingReport {
@@ -227,6 +230,9 @@ impl fmt::Display for TimingReport {
         for (cell_type, cells) in &self.black_boxes {
             writeln!(f, "untimed black box: {cells} cells of type {cell_type}")?;
         }
+        for diagnostic in &self.diagnostics {
+            writeln!(f, "{diagnostic}")?;
+        }
         Ok(())
     }
 }
@@ -289,6 +295,7 @@ impl StaSession {
             hold,
             unchecked: self.unchecked_endpoints(),
             black_boxes: self.sta().black_boxes().clone(),
+            diagnostics: self.sta().diagnostics().cloned().collect(),
         })
     }
 

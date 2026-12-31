@@ -1,5 +1,5 @@
 //! The report of a place-and-route run, in the JSON schema of nextpnr's `--report`. Eisenjoch adds
-//! `clock_pairs` and the `slack_ns` of a path, which are `None` in a report without them.
+//! `clock_pairs`, `diagnostics` and the `slack_ns` of a path, which are `None` in a report without them.
 
 use std::collections::BTreeMap;
 
@@ -20,6 +20,40 @@ pub struct PnrReport {
     /// clock are the pair of that clock with itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock_pairs: Option<Vec<ClockPair>>,
+    /// What the timing analysis says about the constraints and the netlist, such as a constraint it
+    /// ignores.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Vec<Diagnostic>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(TS), ts(optional_fields))]
+pub struct Diagnostic {
+    pub severity: Severity,
+    /// The code of RustSTA, such as `D0110`.
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<SourceLocation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(TS))]
+#[serde(rename_all = "kebab-case")]
+pub enum Severity {
+    Note,
+    Warning,
+    Error,
+}
+
+/// `file` is `SDC` for the constraints that the user gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(TS))]
+pub struct SourceLocation {
+    pub file: String,
+    /// Counted from 1, as `column` is.
+    pub line: u32,
+    pub column: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

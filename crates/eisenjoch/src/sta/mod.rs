@@ -12,8 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use rusteda_core::diag::{Diag, Severity};
 use rusteda_core::liberty::{Direction, Library};
 use rusteda_core::netlist::{self as gate, Conn, GateNetlist, NetlistError, PinDir, PortDir};
+use rusteda_formats::sdc::{self, Sdc};
 use ruststa::engine::analysis::{AnalysisOptions, WireModelOption};
 use ruststa::engine::delay::annotate::DelayAnnotations;
 use ruststa::engine::incr::{IncrementalStats, SessionError, SessionNodeKey, TimingSession};
@@ -54,6 +56,15 @@ pub const NOTIONAL_CLASSLESS_PIPS: ClasslessPips = ClasslessPips::Notional(Delay
     early_ps: 100,
     late_ps: 100,
 });
+
+/// The file name of the constraints of the design in the location of a diagnostic.
+const DESIGN_SDC: &str = "SDC";
+/// The file name of the constraints that Eisenjoch derives from the netlist.
+const DERIVED_SDC: &str = "derived SDC";
+
+/// The notes on which pins the electrical design rule checks of RustSTA skip. Every design gets them,
+/// and Eisenjoch reports no result of these checks.
+const DESIGN_RULE_COVERAGE: [&str; 4] = ["T0143", "T0145", "T0146", "T0148"];
 
 const PS_IN_NS: f64 = 0.001;
 const PS_PER_NS: f64 = 1000.0;
@@ -102,11 +113,43 @@ pub enum StaBuildError {
     #[error("RustSTA netlist: {0}")]
     Netlist(#[from] NetlistError),
     #[error("RustSTA session: {0}")]
-    Session(#[from] SessionError),
+    Session(SessionError),
+    #[error("RustSTA rejects the constraints or the netlist:\n{}", rendered(.0))]
+    Rejected(Vec<Diag>),
     #[error("a NextCycle crossing is a register on the context clock, and the design has {clocks} clock nets. Constrain exactly one clock net.")]
     NextCycleClock { clocks: usize },
     #[error(transparent)]
     Route(#[from] InterconnectError),
+}
+
+impl From<SessionError> for StaBuildError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Diag(diags) => Self::Rejected(diags),
+            error => Self::Session(error),
+        }
+    }
+}
+
+fn rendered(diags: &[Diag]) -> String {
+    let lines: Vec<String> = diags.iter().map(Diag::render).collect();
+    lines.join("\n")
+}
+
+fn read_sdc(derived: String, design: &str) -> Result<Sdc, StaBuildError> {
+    let sources = [
+        sdc::Source::new(DERIVED_SDC, derived),
+        sdc::Source::new(DESIGN_SDC, design),
+    ];
+    let (sdc, diags) = sdc::read(&sources, &sdc::Env::default(), &sdc::Limits::default());
+    let errors: Vec<Diag> = diags
+        .into_iter()
+        .filter(|diag| diag.severity == Severity::Error)
+        .collect();
+    match errors.is_empty() {
+        true => Ok(sdc),
+        false => Err(StaBuildError::Rejected(errors)),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -173,11 +216,21 @@ pub fn apply_sdc(ctx: &mut Context, sdc: &str) -> Result<(), StaBuildError> {
     let accepted = ctx.design.sdc.len();
     ctx.design.sdc.push_str(sdc);
     ctx.design.sdc.push('\n');
-    if let Err(error) = RustSta::build(ctx) {
-        ctx.design.sdc.truncate(accepted);
-        return Err(error);
+    match RustSta::build(ctx) {
+        Ok(sta) => {
+            for warning in sta
+                .diagnostics()
+                .filter(|diag| diag.severity == Severity::Warning)
+            {
+                log::warn!("{warning}");
+            }
+            Ok(())
+        }
+        Err(error) => {
+            ctx.design.sdc.truncate(accepted);
+            Err(error)
+        }
     }
-    Ok(())
 }
 
 impl RustSta {
@@ -208,17 +261,13 @@ impl RustSta {
             registers,
         } = gate_design(ctx, &library, &roles, &register_counts)?;
         let cell_delays = library::cell_delay_annotations(ctx, &roles, &types, &pins);
-        let sdc = format!(
-            "{}{}{}",
-            clock_sdc(ctx, &roles)?,
-            next_cycle_sdc(ctx, &registers)?,
-            ctx.design.sdc
-        );
+        let derived = clock_sdc(ctx, &roles)? + &next_cycle_sdc(ctx, &registers)?;
+        let sdc = read_sdc(derived, &ctx.design.sdc)?;
         let options = AnalysisOptions {
             wire_model: WireModelOption::Ideal,
             ..AnalysisOptions::default()
         };
-        let session = TimingSession::new(netlist, vec![library], &sdc, options)?;
+        let session = TimingSession::from_sdc(netlist, vec![library], sdc, options)?;
         let ids = link_ids(ctx, &session, roles, pins, &registers);
         let mut sta = Self {
             session,
@@ -244,6 +293,15 @@ impl RustSta {
 
     pub fn session(&self) -> &TimingSession {
         &self.session
+    }
+
+    /// The warnings and notes of RustSTA about the constraints and the netlist.
+    pub fn diagnostics(&self) -> impl Iterator<Item = &Diag> {
+        self.session
+            .state()
+            .diags
+            .iter()
+            .filter(|diag| !DESIGN_RULE_COVERAGE.contains(&diag.code.as_str()))
     }
 
     pub fn black_boxes(&self) -> &BTreeMap<String, usize> {

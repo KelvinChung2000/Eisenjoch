@@ -722,6 +722,12 @@ the clock source is the `Global_Clock` cell's `CLK` pin. IO delays go on the IO
 cells' fabric-side pins, `O` for an input and `I` for an output.
 The report counts the endpoints left unchecked, such as those without an IO delay.
 They do not fail the timing check.
+The report also gives the warnings and notes of RustSTA, with the line of the SDC file. Read
+them after you change the SDC, because RustSTA ignores a constraint that it cannot use:
+
+```text
+warning[D0110]: SDC:2:1: timing exception has no usable '-from', '-through', or '-to' objects
+```
 
 Clocks are ideal by default, so the report excludes clock skew.
 `--clock-skew skew.json` adds the clock delays and pessimism credits of a table

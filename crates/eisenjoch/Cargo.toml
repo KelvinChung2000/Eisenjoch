@@ -35,6 +35,7 @@ ruststa = { git = "https://github.com/KelvinChung2000/RustSTA.git", rev = "79264
 pprof = { version = "0.15", optional = true }
 libc = { version = "0.2", optional = true }
 rusteda-core = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0256d752f451845228bfd23d82837008c5de849b" }
+rusteda-formats = { git = "https://github.com/KelvinChung2000/RustEDA-Common.git", rev = "0256d752f451845228bfd23d82837008c5de849b" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 faer = { version = "0.24", default-features = false, features = ["rayon"] }

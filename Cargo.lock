@@ -477,6 +477,7 @@ dependencies = [
  "rustc-hash",
  "rustdct",
  "rusteda-core",
+ "rusteda-formats",
  "rustfft",
  "ruststa",
  "serde",
