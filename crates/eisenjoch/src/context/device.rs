@@ -187,7 +187,7 @@ impl Constant {
     }
 }
 
-/// The BELs whose only pin drives a wire of a constant value.
+/// The BELs whose only pin drives a wire of a constant value that leads out of any site.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ConstantDriver {
     pub value: Constant,
@@ -248,7 +248,7 @@ impl Device {
             luts,
             registers,
             site_registers,
-            constant_drivers: constant_drivers(names),
+            constant_drivers: constant_drivers(names, &tile_types),
             port_buffer: port_buffer(names),
             clock_buffers: section
                 .into_iter()
@@ -405,16 +405,19 @@ fn register_types(chipdb: &ChipDb) -> FxHashSet<IdString> {
     placeable.map(|&bel_type| IdString(bel_type)).collect()
 }
 
-fn constant_drivers(names: Names<'_>) -> Box<[ConstantDriver]> {
+fn constant_drivers(names: Names<'_>, tiles: &[DeviceTile]) -> Box<[ConstantDriver]> {
     let chipdb = names.chipdb;
     let mut drivers = Vec::new();
-    for tile_type in 0..chipdb.num_tile_types() as i32 {
+    for (tile_type, tile) in (0..).zip(tiles) {
         let tile_type = chipdb.tile_type_by_index(tile_type);
         let wires = tile_type.wires.get();
         for bel in tile_type.bels.get() {
             let [pin] = bel.pins.get() else {
                 continue;
             };
+            if tile.site_wires.get(pin.wire()).is_some() {
+                continue;
+            }
             let value = chipdb.constid_str(wires[pin.wire() as usize].const_value);
             let value = value.and_then(Constant::of_value);
             if let Some(value) = value.filter(|_| is_output(pin.dir())) {

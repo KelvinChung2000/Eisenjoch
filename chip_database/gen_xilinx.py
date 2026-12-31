@@ -31,6 +31,7 @@ PS_PER_NS = 1000
 SLICE_LETTERS = "ABCD"
 ENTRANCES = (PipClass.SITE_ENTRANCE.value, PipClass.LUT_PERMUTATION.value)
 LUT_PINS = tuple(f"A{index}" for index in range(1, 7))
+CONSTANT_OF_SUFFIX = {"_HARD0": "GND", "_HARD1": "VCC"}
 
 
 class SiteDelayError(RuntimeError):
@@ -235,6 +236,19 @@ def set_site_delays(
             pip.timing_idx = pip_class(ch, delay)
 
 
+def set_site_constants(*, ch: Chip, tt: TileType) -> None:
+    """Mark the hard-wired site wires, such as `CYINITGND_HARD0`, as sources of their constant."""
+    constants = {
+        index: ch.strs.id(constant)
+        for name, index in tuple(ch.strs.strs.items())
+        for suffix, constant in CONSTANT_OF_SUFFIX.items()
+        if name.endswith(suffix)
+    }
+    for wire in tt.wires:
+        if wire.name.index in constants:
+            wire.const_value = constants[wire.name.index]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--xray", type=Path, required=True)
@@ -252,6 +266,7 @@ def main() -> None:
     def import_timed_tiletype(ch: Chip, tile: Tile) -> None:
         import_tiletype(ch, tile)
         set_site_delays(ch=ch, tt=ch.tile_types[-1], tile=tile, slices=slices)
+        set_site_constants(ch=ch, tt=ch.tile_types[-1])
 
     class TimedChip(Chip):
         def write_bba(self, filename: str) -> None:

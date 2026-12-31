@@ -152,3 +152,19 @@ fn configure_unused_bel_leaves_a_held_bel_alone() {
 
     assert_eq!(configure_unused_bel(&mut ctx, bel, &["BD_reg"]), None);
 }
+
+#[rstest]
+#[case::ground("$PACKER_GND")]
+#[case::power("$PACKER_VCC")]
+#[ignore = "needs XC7A50T_CHIPDB from chip_database.gen_xilinx and XILINX_CONSTIDS"]
+fn a_constant_net_starts_outside_the_sites(#[case] driver: &str) {
+    let ctx = common::xc7a50t();
+    let cell = ctx.design.cell_by_name(ctx.id(driver));
+    let cell = ctx.design.cell(cell.expect("the packer adds the driver"));
+    let bel = cell.bel.expect("the packer places the driver");
+    let [pin] = ctx.chipdb().bel_info(bel).pins.get() else {
+        panic!("{driver} sits on a BEL with several pins");
+    };
+    let wire = ctx.chipdb().wire_name(WireId::new(bel.tile(), pin.wire()));
+    assert!(!wire.contains('.'), "{driver} drives the site wire {wire}");
+}

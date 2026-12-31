@@ -11,6 +11,7 @@ from chip_database.gen_xilinx import (
     SiteDelay,
     SliceDelays,
     mux_wires,
+    set_site_constants,
     set_site_delays,
 )
 
@@ -127,3 +128,21 @@ def test_a_slice_mux_input_takes_the_delay_of_its_sdf_wires(
     mux: str, mux_input: str, expected: SdfWire
 ) -> None:
     assert expected in mux_wires(memory=False)[MuxInput(mux, mux_input)]
+
+
+@pytest.mark.parametrize(
+    ("wire", "expected"),
+    [
+        ("SLICE_X0Y0.CYINITGND_HARD0", "GND"),
+        ("SLICE_X0Y0.CEUSEDVCC_HARD1", "VCC"),
+        ("SLICE_X0Y0.CYINIT_OUT", ""),
+    ],
+)
+def test_a_hard_wired_site_wire_carries_its_constant(wire: str, expected: str) -> None:
+    ch = Chip("xilinx", "test", 1, 1)
+    tt = ch.create_tile_type("TILE")
+    tt.create_wire(wire)
+
+    set_site_constants(ch=ch, tt=tt)
+
+    assert tt.wires[0].const_value == ch.strs.id(expected)
