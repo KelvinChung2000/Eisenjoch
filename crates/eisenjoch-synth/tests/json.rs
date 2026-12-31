@@ -245,6 +245,42 @@ fn types_after(technology: &str, pipeline: &str) -> BTreeSet<String> {
     types.map(str::to_owned).collect()
 }
 
+/// The sum and the carry of one place of a CARRY4 share the way out of the slice.
+#[rstest]
+#[ignore = "requires CIRCT_ROOT with a CIRCT release"]
+fn no_carry4_shows_the_sum_and_the_carry_of_one_place(#[values(9, 10, 11, 12)] width: usize) {
+    let sum = width + 1;
+    let text = format!(
+        "hw.module @top(in %a : i{width}, in %b : i{width}, in %m : i{sum}, out y : i{sum}) {{
+        %zero = hw.constant 0 : i1
+        %wide_a = comb.concat %zero, %a : i1, i{width}
+        %wide_b = comb.concat %zero, %b : i1, i{width}
+        %sum = comb.add %wide_a, %wide_b : i{sum}
+        %y = comb.and %sum, %m : i{sum}
+        hw.output %y : i{sum}
+    }}"
+    );
+    let json = netlist("../../technologies/xc7", MAPPING_PIPELINE, &text).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let cells = json["modules"]["top"]["cells"].as_object().unwrap();
+    let (carries, logic): (Vec<_>, Vec<_>) =
+        cells.values().partition(|cell| cell["type"] == "CARRY4");
+    assert!(!carries.is_empty(), "the sum has no CARRY4");
+    let bits = |pin: &serde_json::Value| pin.as_array().unwrap().clone();
+    let read: Vec<_> = logic
+        .iter()
+        .flat_map(|cell| cell["connections"].as_object().unwrap())
+        .filter(|(pin, _)| *pin != "O")
+        .flat_map(|(_, nets)| bits(nets))
+        .collect();
+    for carry in carries {
+        let pins = &carry["connections"];
+        for (sum, carry) in bits(&pins["O"]).iter().zip(&bits(&pins["CO"])) {
+            assert!(!(read.contains(sum) && read.contains(carry)), "{pins}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires CIRCT_ROOT with a CIRCT release"]
 fn a_register_bit_that_a_mapped_sum_never_sets_needs_no_cell() {

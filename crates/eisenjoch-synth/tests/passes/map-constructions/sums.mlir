@@ -31,7 +31,7 @@ hw.module @borrow_in(in %a : i8, in %b : i8, in %c : i1, out y : i8) {
 }
 
 // CHECK-LABEL: hw.module @zero_extended(
-// CHECK-COUNT-2: hw.instance {{.*}} @"$adder{{[.0-9]*}}"
+// CHECK-COUNT-3: hw.instance {{.*}} @"$adder{{[.0-9]*}}"
 // CHECK-NOT: hw.instance
 // CHECK: hw.output
 hw.module @zero_extended(in %a : i8, in %b : i8, out y : i12) {
@@ -89,7 +89,7 @@ hw.module @constant(in %a : i12, out y : i12) {
 }
 
 // CHECK-LABEL: hw.module @longer_than_the_device(
-// CHECK-COUNT-51: hw.instance {{.*}} @"$adder{{[.0-9]*}}"
+// CHECK-COUNT-52: hw.instance {{.*}} @"$adder{{[.0-9]*}}"
 // CHECK-NOT: hw.instance
 // CHECK: hw.output
 hw.module @longer_than_the_device(in %a : i204, in %b : i204, out y : i204) {

@@ -9,7 +9,7 @@ module \$carry #(
 );
 	localparam FITS = WIDTH + (NETS_CI > 1) > 8 && CHAIN_adder > 0;
 	wire _TECHMAP_FAIL_ = !FITS;
-	generate if (FITS) \$carry_chain #(.WIDTH(WIDTH), .CELLS(CHAIN_adder)) chain (
+	generate if (FITS) \$carry_chain #(.WIDTH(WIDTH), .CELLS(CHAIN_adder), .SHOWS_SUMS(0)) chain (
 		.A(A), .B(B), .CI(CI), .Y(), .CO(CO)
 	); endgenerate
 endmodule

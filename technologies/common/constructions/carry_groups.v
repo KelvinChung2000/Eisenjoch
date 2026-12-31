@@ -46,7 +46,7 @@ module \$carry #(
 		end
 		if (COUNT == 1) assign CO = makes[0] | (passes[0] & CI);
 		else if (COUNT == 2) assign CO = makes[1] | (passes[1] & (makes[0] | (passes[0] & CI)));
-		else \$carry_chain #(.WIDTH(COUNT), .CELLS(CHAIN_adder)) chain (
+		else \$carry_chain #(.WIDTH(COUNT), .CELLS(CHAIN_adder), .SHOWS_SUMS(0)) chain (
 			.A(makes), .B(makes | passes), .CI(CI), .Y(), .CO(CO)
 		);
 	end endgenerate

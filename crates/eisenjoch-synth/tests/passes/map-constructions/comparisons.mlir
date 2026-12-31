@@ -48,7 +48,7 @@ hw.module @constant(in %a : i72, out y : i1) {
 }
 
 // CHECK-LABEL: hw.module @shared_with_a_difference(
-// CHECK-COUNT-3: hw.instance {{.*}} @"$adder{{[.0-9]*}}"
+// CHECK-COUNT-4: hw.instance {{.*}} @"$adder{{[.0-9]*}}"
 // CHECK-NOT: hw.instance
 // CHECK: hw.output
 hw.module @shared_with_a_difference(in %a : i12, in %b : i12, out d : i12, out u : i1, out s : i1) {

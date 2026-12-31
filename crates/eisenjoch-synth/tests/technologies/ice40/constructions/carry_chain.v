@@ -1,6 +1,8 @@
 /// One place in each cell. A chain that is too long for the device continues in another one,
 /// which takes the carry from a net.
-module \$carry_chain #(parameter WIDTH = 1, CELLS = 1, TAKES_CARRY = 1, SHOWS_CARRY = 1) (
+module \$carry_chain #(
+	parameter WIDTH = 1, CELLS = 1, TAKES_CARRY = 1, SHOWS_CARRY = 1, SHOWS_SUMS = 1
+) (
 	input [WIDTH-1:0] A, B,
 	input CI,
 	output [WIDTH-1:0] Y,

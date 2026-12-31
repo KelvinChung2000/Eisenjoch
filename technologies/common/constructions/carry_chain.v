@@ -1,7 +1,9 @@
 /// One place in each cell. Logic can neither drive nor read a carry, so a place below makes the
 /// first one and a place above shows the last one. A chain that is too long for the device
 /// continues in another one.
-module \$carry_chain #(parameter WIDTH = 1, CELLS = 1, TAKES_CARRY = 1, SHOWS_CARRY = 1) (
+module \$carry_chain #(
+	parameter WIDTH = 1, CELLS = 1, TAKES_CARRY = 1, SHOWS_CARRY = 1, SHOWS_SUMS = 1
+) (
 	input [WIDTH-1:0] A, B,
 	input CI,
 	output [WIDTH-1:0] Y,
@@ -30,7 +32,8 @@ module \$carry_chain #(parameter WIDTH = 1, CELLS = 1, TAKES_CARRY = 1, SHOWS_CA
 		end
 		if (FITS) assign CO = SHOWS_CARRY ? sums[COUNT-1] : 1'b0;
 		else \$carry_chain #(
-			.WIDTH(WIDTH - PLACES), .CELLS(CELLS), .TAKES_CARRY(1), .SHOWS_CARRY(SHOWS_CARRY)
+			.WIDTH(WIDTH - PLACES), .CELLS(CELLS), .TAKES_CARRY(1), .SHOWS_CARRY(SHOWS_CARRY),
+			.SHOWS_SUMS(SHOWS_SUMS)
 		) rest (
 			.A(A[WIDTH-1:PLACES]), .B(B[WIDTH-1:PLACES]), .CI(sums[COUNT-1]),
 			.Y(Y[WIDTH-1:PLACES]), .CO(CO)
