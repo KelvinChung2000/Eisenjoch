@@ -277,7 +277,7 @@ fn cgra_chain(chain: &[(&str, &str)]) -> Context {
 #[rstest]
 #[case::within_context(&CONTEXT_0_TO_PORT, "c0.out0__0.c0.S_to_fabric__0")]
 #[case::next_cycle_crossing(&CONTEXT_0_TO_1, "c1.out0__0.c0.out0__0_internal")]
-fn pseudo_pip_chain_is_one_feature_from_end_dst_to_start_src(
+fn a_pip_chain_is_one_feature_from_end_dst_to_start_src(
     #[case] chain: &[(&str, &str)],
     #[case] feature: &str,
 ) {
@@ -286,11 +286,11 @@ fn pseudo_pip_chain_is_one_feature_from_end_dst_to_start_src(
 }
 
 #[test]
-fn pseudo_pip_chain_end_without_start_is_rejected() {
+fn a_pip_chain_end_without_start_is_rejected() {
     let ctx = cgra_chain(&CONTEXT_0_TO_1[2..]);
     assert_eq!(
         fasm_features(&ctx),
-        Err(FasmError::PseudoPipWithoutStart {
+        Err(FasmError::PipChainWithoutStart {
             pip: "X1Y0/out0_0_to_1_NextCycle[0]->c1.out0[0]".into(),
             net: "o".into(),
         })

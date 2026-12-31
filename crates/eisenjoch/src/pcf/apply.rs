@@ -5,20 +5,24 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
 
 use super::{Command, Located, NamePattern, PlugArc, PlugPort};
-use crate::chipdb::{BelId, Loc, PipId, WireId};
+use crate::chipdb::{BelId, Loc, PackageError, PipId, WireId};
 use crate::common::{DelayPair, DelayT, IdString};
 use crate::context::Context;
 use crate::flow::clock_period_ps;
 use crate::frontend::IO_CELL_PREFIX;
 use crate::netlist::{self, CellId, PortType, Property, RegionPlug};
 use crate::output::routed_json::{bel_name, pip_name, wire_name};
-use crate::packer::fabulous::{self, pad_peer};
-use crate::packer::PackerError;
+use crate::packer::{pad_peer, PackerError};
 
 #[derive(Debug, Error)]
 pub enum ApplyError {
-    #[error("PCF constraints need a FABulous chipdb, but this one is {0}")]
-    Uarch(String),
+    #[error(
+        "PCF constraints place a port by the name of a pad BEL, and chip database {0} has no pads \
+         that a name alone places. Constrain the pads in the netlist"
+    )]
+    NoNamedPads(String),
+    #[error(transparent)]
+    Package(#[from] PackageError),
     #[error("PCF line {line}: {fault}")]
     Command { line: usize, fault: ApplyFault },
 }
@@ -132,15 +136,15 @@ impl fmt::Display for Applied {
     }
 }
 
-/// Apply parsed PCF commands to an unpacked FABulous design, before packing.
+/// Apply parsed PCF commands to an unpacked design, before packing.
 ///
-/// `set_io` and `set_cell` write the `BEL` attribute the FABulous packer binds from. Fails on the
+/// `set_io` and `set_cell` write the `BEL` attribute the packer binds from. Fails on the
 /// first command naming something the design or chipdb lacks, or a BEL or wire taken twice.
 pub fn apply(ctx: &mut Context, commands: &[Located]) -> Result<Vec<Applied>, ApplyError> {
-    let uarch = ctx.chipdb().uarch();
-    if uarch != fabulous::UARCH {
-        return Err(ApplyError::Uarch(uarch.to_owned()));
+    if !ctx.pads_have_a_name_only()? {
+        return Err(ApplyError::NoNamedPads(ctx.chipdb().name().to_owned()));
     }
+    ctx.ensure_bel_buckets();
     let mut claims = Claims {
         bels: Taken::new(Element::Bel),
         wires: Taken::new(Element::Wire),

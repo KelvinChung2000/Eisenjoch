@@ -83,7 +83,7 @@ pub enum StaBuildError {
         pad_side: usize,
         fabric_side: usize,
     },
-    #[error("chipdb has no cell timing variant '{variant}' for cell '{cell}'. Regenerate the chipdb with the himbaechel_db plugin's FABULOUS_LC timing variants.")]
+    #[error("chipdb has no cell timing variant '{variant}' for cell '{cell}'. Regenerate the chipdb with the timing of each variant that its device section names.")]
     MissingTimingVariant { cell: String, variant: String },
     #[error(transparent)]
     NamedTimingVariant(#[from] MissingTimingVariant),
@@ -296,7 +296,7 @@ fn next_cycle_registers(
     roles: &Roles,
 ) -> Result<BTreeMap<NetSink, usize>, StaBuildError> {
     let mut registers = BTreeMap::new();
-    if !ctx.chipdb().has_next_cycle_wires() {
+    if !ctx.has_context_crossings() {
         return Ok(registers);
     }
     for (net, info, _) in roles.timed_nets(ctx) {

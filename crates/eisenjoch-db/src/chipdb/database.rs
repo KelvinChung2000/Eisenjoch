@@ -9,6 +9,8 @@ use super::{
     parse_constids_inc, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph, TimingValue,
 };
 
+const FABULOUS_UARCH: &str = "FABulous";
+
 /// A chip database that Eisenjoch can place and route on. The reader of the shared file format
 /// checks the records of every uarch, and this type checks those that Eisenjoch reads itself.
 pub struct ChipDb {
@@ -49,25 +51,29 @@ impl TryFrom<Arc<reader::ChipDb>> for ChipDb {
             reader,
             routing_graph: OnceLock::new(),
         };
-        chipdb.check_fabulous()?;
-        chipdb.check_xilinx()?;
+        chipdb.check_device_section()?;
         Ok(chipdb)
     }
 }
 
 impl ChipDb {
-    /// Eisenjoch does not read the PIP flags of the `xilinx` micro-architecture, so a database that
+    /// Eisenjoch does not read the flags and extra data of a micro-architecture, so a database that
     /// uses them needs the device section that says the same.
-    fn check_xilinx(&self) -> Result<(), ChipDbError> {
+    fn check_device_section(&self) -> Result<(), ChipDbError> {
         let tile_types = self.chip_info().tile_types.get().iter();
         let mut pips = tile_types.flat_map(|tile_type| tile_type.pips.get());
-        if self.uarch() == XILINX_UARCH && self.device().is_none() && pips.any(|pip| pip.flags != 0)
-        {
-            return Err(ChipDbError::NoDeviceSection {
-                chip: self.name().to_owned(),
-            });
+        let producer = match self.uarch() {
+            FABULOUS_UARCH => "fabulous_device_section",
+            XILINX_UARCH if pips.any(|pip| pip.flags != 0) => "xilinx_device_section",
+            _ => return Ok(()),
+        };
+        if self.device().is_some() {
+            return Ok(());
         }
-        Ok(())
+        Err(ChipDbError::NoDeviceSection {
+            chip: self.name().to_owned(),
+            producer,
+        })
     }
 
     /// Load a database, splicing in the `constids.inc` nextpnr compiles in for its uarch, unless a
@@ -105,7 +111,7 @@ impl ChipDb {
 /// no copy for.
 pub fn compiled_constids(uarch: &str) -> Vec<String> {
     match uarch {
-        "FABulous" => parse_constids_inc(include_str!("fabulous_constids.inc")),
+        FABULOUS_UARCH => parse_constids_inc(include_str!("fabulous_constids.inc")),
         XILINX_UARCH => parse_constids_inc(include_str!("xilinx_constids.inc")),
         _ => Vec::new(),
     }

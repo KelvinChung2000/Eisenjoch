@@ -282,11 +282,11 @@ fn rejects_commands_the_design_cannot_take(
 }
 
 #[test]
-fn rejects_a_chipdb_that_is_not_fabulous() {
+fn rejects_a_chipdb_without_named_pads() {
     let mut ctx = common::make_example_context();
     assert!(matches!(
         applied(&mut ctx, "set_frequency clk 10"),
-        Err(ApplyError::Uarch(_))
+        Err(ApplyError::NoNamedPads(_))
     ));
 }
 

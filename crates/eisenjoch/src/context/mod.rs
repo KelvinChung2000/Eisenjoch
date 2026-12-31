@@ -6,7 +6,6 @@ mod buckets;
 mod core;
 mod definition;
 mod device;
-mod fabulous_pins;
 mod luts;
 mod modes;
 mod modulo;
@@ -30,7 +29,6 @@ pub use definition::{ArchValidityCheck, Context};
 pub(crate) use device::{
     Constant, ConstantDriver, LutBel, LutHalf, PipClass, SitePlace, SiteRegister,
 };
-pub use fabulous_pins::FabulousPinRules;
 pub use luts::fixup_lut_pairs;
 pub(crate) use luts::LutPorts;
 pub use modes::ModeRules;

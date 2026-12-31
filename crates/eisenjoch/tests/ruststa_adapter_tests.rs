@@ -336,7 +336,7 @@ fn pad_without_port_name(ctx: &mut Context) {
 }
 
 fn buffer_without_fabric_side(ctx: &mut Context) {
-    let buf = add_cell(ctx, "buf", "INBUF");
+    let buf = add_cell(ctx, "buf", "IOB");
     let pad_net = add_net(ctx, "pad_net");
     sink(ctx, pad_net, buf, "PAD");
     let dangling = add_net(ctx, "dangling");

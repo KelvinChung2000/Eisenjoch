@@ -2,12 +2,9 @@ use std::mem::offset_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eisenjoch_db::chipdb::{
-    BelDataPod, BelExtraDataPod, ChipDb, ChipDbError, ChipExtraDataPod, FormatVersion, PipDataPod,
-    RelSlice, TileTypePod,
-};
-use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType, XilinxFabric};
-use himbaechel_chipdb::chipdb::{self as reader, ChipInfoPod, ChipInfoTailPod};
+use eisenjoch_db::chipdb::{ChipDb, FormatVersion, PipDataPod, TileTypePod};
+use himbaechel_chipdb::chipdb::fabric::{Fabric, FabricPip, FabricTileType};
+use himbaechel_chipdb::chipdb::{self as reader, ChipInfoPod};
 use himbaechel_chipdb::device_section::{with_device_section, DeviceSection};
 use himbaechel_device::Device;
 use himbaechel_fixtures::source_first;
@@ -45,27 +42,6 @@ fn target(bytes: &[u8], pointer: usize) -> usize {
         .expect("a relative pointer stays in the file")
 }
 
-/// The position of the FABulous chip extra data of a version 6 file.
-fn chip_extra(bytes: &[u8]) -> usize {
-    let tail = target(bytes, 0) + size_of::<ChipInfoPod>();
-    target(bytes, tail + offset_of!(ChipInfoTailPod, extra_data))
-}
-
-/// The position of the extra data of the first BEL with pin flags.
-fn bel_extra(bytes: &[u8]) -> usize {
-    let types = target(bytes, 0) + offset_of!(ChipInfoPod, tile_types);
-    let list_start = |list: usize| target(bytes, list);
-    let length = |list: usize| read_i32(bytes, list + offset_of!(RelSlice<u8>, length)) as usize;
-    (0..length(types))
-        .map(|index| list_start(types) + index * size_of::<TileTypePod>())
-        .map(|tile_type| tile_type + offset_of!(TileTypePod, bels))
-        .flat_map(|bels| (0..length(bels)).map(move |bel| (bels, bel)))
-        .map(|(bels, bel)| list_start(bels) + bel * size_of::<BelDataPod>())
-        .map(|bel| target(bytes, bel + offset_of!(BelDataPod, extra_data)))
-        .find(|extra| length(extra + offset_of!(BelExtraDataPod, pin_flags)) > 0)
-        .expect("a BEL has pin flags")
-}
-
 #[rstest]
 #[case::lc("X1Y1", "A", "FABULOUS_LC")]
 #[case::io("X0Y1", "B", "IO_1_bidirectional_frame_config_pass")]
@@ -87,48 +63,22 @@ fn fabulous_chipdb_resolves_compiled_in_constids(
     }
 }
 
-#[rstest]
-#[case::packing_rules(
-    "chip_extra.packing_rules",
-    |b: &[u8]| chip_extra(b) + offset_of!(ChipExtraDataPod, packing_rules)
-)]
-#[case::pin_flags(
-    "bel_extra.pin_flags",
-    |b: &[u8]| bel_extra(b) + offset_of!(BelExtraDataPod, pin_flags)
-)]
-fn fabulous_records_outside_the_file_are_rejected(
-    #[case] name: &str,
-    #[case] list: fn(&[u8]) -> usize,
-) {
-    let mut bytes = std::fs::read(fixture("fabulous_cgra.bin")).expect("FABulous fixture");
-    let length = list(&bytes) + offset_of!(RelSlice<u8>, length);
-    bytes[length..length + 4].copy_from_slice(&i32::MAX.to_le_bytes());
-    let error = ChipDb::from_bytes(&bytes).expect_err("a corrupt chipdb must not load");
-    assert!(
-        matches!(&error, ChipDbError::Malformed { field, .. } if field.to_string() == name),
-        "{error}"
-    );
-}
-
-/// The file of a `xilinx` fabric with one PIP, which has these `flags`.
-fn xilinx_file(flags: u32) -> Vec<u8> {
-    let xilinx = XilinxFabric {
-        fabric: Fabric {
-            tile_types: vec![FabricTileType {
-                name: "TILE".to_owned(),
-                wires: vec!["A".to_owned(), "B".to_owned()],
-                pips: vec![FabricPip {
-                    source: 0,
-                    destination: 1,
-                }],
-                bels: vec![],
+/// The file of a `uarch` fabric with one PIP, which has these `flags`.
+fn file(uarch: &str, flags: u32) -> Vec<u8> {
+    let fabric = Fabric {
+        tile_types: vec![FabricTileType {
+            name: "TILE".to_owned(),
+            wires: vec!["A".to_owned(), "B".to_owned()],
+            pips: vec![FabricPip {
+                source: 0,
+                destination: 1,
             }],
-            grid: vec![vec![0]],
-            ..Fabric::default()
-        },
-        sites: vec![],
+            bels: vec![],
+        }],
+        grid: vec![vec![0]],
+        ..Fabric::default()
     };
-    let mut bytes = xilinx.to_bytes(FormatVersion::V9);
+    let mut bytes = fabric.to_bytes_of(FormatVersion::V9, uarch);
     let tile_type = target(
         &bytes,
         target(&bytes, 0) + offset_of!(ChipInfoPod, tile_types),
@@ -140,30 +90,34 @@ fn xilinx_file(flags: u32) -> Vec<u8> {
 }
 
 #[rstest]
-#[case::plain_pips(0, false, true)]
-#[case::flagged_pips(3, false, false)]
-#[case::flagged_pips_and_a_device_section(3, true, true)]
-fn a_xilinx_database_with_pip_flags_needs_a_device_section(
+#[case::plain_pips("xilinx", 0, false, None)]
+#[case::flagged_pips("xilinx", 3, false, Some("xilinx_device_section"))]
+#[case::flagged_pips_and_a_device_section("xilinx", 3, true, None)]
+#[case::fabulous("FABulous", 0, false, Some("fabulous_device_section"))]
+#[case::fabulous_and_a_device_section("FABulous", 0, true, None)]
+#[case::flags_of_another_architecture("example", 3, false, None)]
+fn a_database_with_facts_of_its_architecture_needs_a_device_section(
+    #[case] uarch: &str,
     #[case] flags: u32,
     #[case] has_section: bool,
-    #[case] loads: bool,
+    #[case] missing: Option<&str>,
 ) {
-    let mut db = reader::ChipDb::from_bytes(&xilinx_file(flags)).expect("the reader takes it");
+    let mut db = reader::ChipDb::from_bytes(&file(uarch, flags)).expect("the reader takes it");
     if has_section {
         let bytes = with_device_section(&db, &DeviceSection::default()).expect("the section fits");
         db = reader::ChipDb::from_bytes(&bytes).expect("the reader takes it");
     }
-    match ChipDb::try_from(db) {
-        Ok(_) => assert!(loads),
-        Err(error) => {
-            assert!(!loads);
-            assert!(
-                error.to_string().contains(
-                    "has no device section, which declares its sites and LUT slots. Add one with"
-                ),
-                "{error}"
-            );
-        }
+    let refused = ChipDb::try_from(db).err().map(|error| error.to_string());
+    let condition =
+        "has no device section, which declares what its wires do not show. Add one with";
+    let expected =
+        missing.map(|producer| format!("{condition} `uv run python -m chip_database.{producer} "));
+    match expected {
+        None => assert_eq!(refused, None),
+        Some(text) => assert!(
+            refused.as_ref().is_some_and(|error| error.contains(&text)),
+            "{refused:?}"
+        ),
     }
 }
 

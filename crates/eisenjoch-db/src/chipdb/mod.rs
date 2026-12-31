@@ -1,17 +1,12 @@
 //! The chip database of nextpnr-himbaechel, as the reader `himbaechel-chipdb` gives it, with the
-//! FABulous records, the routing graph and the routing templates that Eisenjoch needs.
+//! routing graph and the routing templates that Eisenjoch needs.
 
 mod database;
-mod fabulous;
 mod graph;
 mod node_map;
 pub mod tile_template;
 
 pub use database::{compiled_constids, ChipDb};
-pub use fabulous::{
-    BelExtraDataPod, BelPinFlagPod, CellPortPod, ChipExtraDataPod, PackingRulePod, PseudoPip,
-    UnknownPipFlags,
-};
 pub use graph::{ArcClass, NodeId, PipArc, RoutingGraph, TileArcs};
 pub use himbaechel_chipdb::chipdb::{
     parse_constids_inc, BelDataPod, BelId, BelPinPod, CellPinRegArcPod, ChipDbError, FormatVersion,

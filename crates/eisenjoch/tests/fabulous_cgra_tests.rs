@@ -6,8 +6,9 @@ use eisenjoch::chipdb::BelId;
 use eisenjoch::common::PlaceStrength;
 use eisenjoch::context::{Context, ContextLayoutError};
 use eisenjoch::netlist::{CellId, NetId, PortType};
-use eisenjoch::packer::cgra::index_single_bit_ports;
-use eisenjoch::packer::{pack_default, pack_default_with, PackOptions, PackerError};
+use eisenjoch::packer::{
+    name_ports_as_pins, pack_default, pack_default_with, PackOptions, PackerError,
+};
 use eisenjoch::placer::heap::{place_heap, PlacerHeapCfg};
 use eisenjoch::router::net::collect_routable_nets;
 use eisenjoch::router::nroute::NRouteCfg;
@@ -59,7 +60,7 @@ fn a_one_bit_port_takes_bit_zero_of_a_bus_pin(
     let mut ctx = cgra_context();
     let nets = wire(&mut ctx, &[(driver, user)]);
     ctx.populate_bel_buckets();
-    index_single_bit_ports(&mut ctx);
+    name_ports_as_pins(&mut ctx);
     let net = ctx.design.net(nets[0]);
     let driver_port = net.driver().expect("driver").port;
     let user_port = net

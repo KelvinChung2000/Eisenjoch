@@ -469,7 +469,6 @@ fn route_segments(
     sink_wire: WireId,
 ) -> Result<Vec<Vec<PipId>>, InterconnectError> {
     let chipdb = ctx.chipdb();
-    let crossings = chipdb.has_next_cycle_wires();
     let source_node = chipdb.node_id(source);
     let at_source = |wire: WireId| {
         wire == source || (source_node.is_some() && chipdb.node_id(wire) == source_node)
@@ -498,8 +497,8 @@ fn route_segments(
             .ok_or_else(|| error(hop == 0))?
             .pip
             .ok_or_else(|| error(false))?;
-        let enters = crossings && chipdb.is_next_cycle_wire(chipdb.pip_dst_tile_wire(pip));
-        let leaves = crossings && chipdb.is_next_cycle_wire(chipdb.pip_src_tile_wire(pip));
+        let enters = ctx.is_context_crossing(chipdb.pip_dst_tile_wire(pip));
+        let leaves = ctx.is_context_crossing(chipdb.pip_src_tile_wire(pip));
         match (enters, leaves) {
             (false, false) => segment.push(pip),
             (false, true) => segments.push(std::mem::take(&mut segment)),

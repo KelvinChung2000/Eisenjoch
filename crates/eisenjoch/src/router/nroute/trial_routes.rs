@@ -118,7 +118,7 @@ pub fn optimise_with_trial_routes(
     ctx: &mut Context,
     cfg: &TrialRouteCfg,
 ) -> Result<TrialRouteOutcome, PlacerError> {
-    if ctx.chipdb().has_next_cycle_wires() {
+    if ctx.has_context_crossings() {
         return Ok(TrialRouteOutcome::NotApplicable);
     }
     ctx.ensure_bel_buckets();

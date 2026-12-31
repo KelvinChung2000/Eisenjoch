@@ -6,12 +6,12 @@ use std::sync::LazyLock;
 use fasm::{Address, Annotation, Line, SetFeature, Value, ValueFormat};
 use num_bigint::BigUint;
 use regex::Regex;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
 
 use super::routed_json::bel_name;
 use crate::chipdb::fasm_section::{FasmSection, Pip, PipKind, Tile, TileType};
-use crate::chipdb::{BelId, PipId, PseudoPip, UnknownPipFlags};
+use crate::chipdb::{BelId, PipId};
 use crate::context::Context;
 use crate::netlist::{CellInfo, NetInfo, Property};
 
@@ -44,10 +44,8 @@ pub enum FasmError {
     UndocumentedPip { pip: String, net: String },
     #[error("Pip {pip} of net {net} also needs features in other tiles, and the FASM section does not name them. Route the net without this pip.")]
     PipNeedsOtherTiles { pip: String, net: String },
-    #[error("Pseudo-pip chain end {pip} of net {net} has no chain start upstream. Route the net through a whole FABulous pseudo-pip chain.")]
-    PseudoPipWithoutStart { pip: String, net: String },
-    #[error(transparent)]
-    UnknownPipFlags(#[from] UnknownPipFlags),
+    #[error("Pip {pip} of net {net} ends a pip chain, and the net has no start of the chain upstream. Route the net through a whole chain.")]
+    PipChainWithoutStart { pip: String, net: String },
     #[error("BEL {bel} of cell {cell} has no feature prefix in the FASM section. Remove the parameters of the cell, or place it on a BEL with a prefix.")]
     BelWithoutPrefix { bel: String, cell: String },
     #[error("Parameter {param} of cell {cell} needs feature {feature}, which the FASM section does not have. Give the cell a parameter that names a feature of its BEL.")]
@@ -82,6 +80,35 @@ struct FasmNames<'a> {
     section: &'a FasmSection,
     /// The name of each feature with the FASM tile type that has it.
     features: FxHashSet<(u32, &'a str)>,
+    /// The place in a chain of each pip that is in one, by the chip tile type.
+    chain_places: FxHashMap<(i32, i32), ChainPlace>,
+}
+
+/// The place of a pip in a chain that one feature configures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChainPlace {
+    Start,
+    Middle,
+    End,
+}
+
+fn chain_places(ctx: &Context) -> FxHashMap<(i32, i32), ChainPlace> {
+    let section = ctx.chipdb().device().into_iter();
+    let tile_types = section.flat_map(|section| &section.tile_types);
+    let places = tile_types.flat_map(|tile_type| {
+        let chains = &tile_type.chains;
+        let places = [
+            (&chains.starts, ChainPlace::Start),
+            (&chains.middles, ChainPlace::Middle),
+            (&chains.ends, ChainPlace::End),
+        ];
+        let chip_type = tile_type.chip_type as i32;
+        places.into_iter().flat_map(move |(pips, place)| {
+            pips.iter()
+                .map(move |&pip| ((chip_type, pip as i32), place))
+        })
+    });
+    places.collect()
 }
 
 impl<'a> FasmNames<'a> {
@@ -97,6 +124,7 @@ impl<'a> FasmNames<'a> {
             ctx,
             section,
             features,
+            chain_places: chain_places(ctx),
         })
     }
 
@@ -110,6 +138,11 @@ impl<'a> FasmNames<'a> {
 
     fn pip(&self, pip: PipId) -> Option<&'a Pip> {
         self.tile_type(pip.tile()).pips[pip.index() as usize].as_ref()
+    }
+
+    fn chain_place(&self, pip: PipId) -> Option<ChainPlace> {
+        let chip_type = self.ctx.chipdb().tile_type_index(pip.tile());
+        self.chain_places.get(&(chip_type, pip.index())).copied()
     }
 
     fn has_feature(&self, tile: i32, name: &str) -> bool {
@@ -259,8 +292,8 @@ struct DesignFeature<'a> {
     net: Option<&'a str>,
 }
 
-/// Features of every bound pip and placed cell parameter, sorted by name. A FABulous pseudo-pip
-/// chain gives one feature, at its end pip.
+/// Features of every bound pip and placed cell parameter, sorted by name. A pip chain
+/// gives one feature, at its end pip.
 ///
 /// Fails when the FASM section does not name what the design uses, a chain is incomplete, a cell
 /// is unplaced or a parameter has no exact bits.
@@ -289,10 +322,10 @@ fn pip_features<'a>(
     let mut features = Vec::new();
     for (_, net) in ctx.design.iter_alive_nets() {
         for pip in net.wires.values().filter_map(|binding| binding.pip) {
-            let of_pip = match ctx.chipdb().pseudo_pip(pip)? {
-                PseudoPip::Normal => names.pip_features(net, pip)?,
-                PseudoPip::Start | PseudoPip::Mid => continue,
-                PseudoPip::End => vec![pseudo_pip_chain_feature(ctx, net, pip)?],
+            let of_pip = match names.chain_place(pip) {
+                None => names.pip_features(net, pip)?,
+                Some(ChainPlace::Start | ChainPlace::Middle) => continue,
+                Some(ChainPlace::End) => vec![pip_chain_feature(names, net, pip)?],
             };
             let tile = &names.tile(pip.tile()).name;
             let of_pip = of_pip.into_iter();
@@ -305,9 +338,14 @@ fn pip_features<'a>(
     Ok(features)
 }
 
-/// The one feature of the pseudo-pip chain that `end` closes: `<end dst>.<start src>`, the
+/// The one feature of the pip chain that `end` closes: `<end dst>.<start src>`, the
 /// switch-matrix connection the chain configures, with bus indices `[N]` written `__N`.
-fn pseudo_pip_chain_feature(ctx: &Context, net: &NetInfo, end: PipId) -> Result<String, FasmError> {
+fn pip_chain_feature(
+    names: &FasmNames<'_>,
+    net: &NetInfo,
+    end: PipId,
+) -> Result<String, FasmError> {
+    let ctx = names.ctx;
     let chipdb = ctx.chipdb();
     let mut pip = end;
     for _ in 0..net.wires.len() {
@@ -316,7 +354,7 @@ fn pseudo_pip_chain_feature(ctx: &Context, net: &NetInfo, end: PipId) -> Result<
             .get(&chipdb.pip_src_wire(pip))
             .and_then(|binding| binding.pip);
         let Some(upstream) = upstream else { break };
-        if chipdb.pseudo_pip(upstream)? == PseudoPip::Start {
+        if names.chain_place(upstream) == Some(ChainPlace::Start) {
             return Ok(format!(
                 "{}.{}",
                 bus_index_names(chipdb.wire_name(chipdb.pip_dst_tile_wire(end))),
@@ -325,7 +363,7 @@ fn pseudo_pip_chain_feature(ctx: &Context, net: &NetInfo, end: PipId) -> Result<
         }
         pip = upstream;
     }
-    Err(FasmError::PseudoPipWithoutStart {
+    Err(FasmError::PipChainWithoutStart {
         pip: pip_name(ctx, end),
         net: ctx.name_of(net.name).to_owned(),
     })

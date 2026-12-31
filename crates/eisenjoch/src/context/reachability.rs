@@ -13,8 +13,7 @@ use super::{Context, PinWireFault};
 use crate::chipdb::{BelId, NodeId, RoutingGraph, WireId};
 use crate::netlist::{CellPin, PortType};
 
-/// The routability rule of `isBelLocationValid` in the nextpnr FABulous uarch,
-/// with each `(source, sink)` search cached. A GND or VCC net starts from every
+/// The routability rule of `isBelLocationValid`, with each `(source, sink)` search cached. A GND or VCC net starts from every
 /// wire tied to its constant, as the routers start it.
 #[derive(Default)]
 pub struct Reachability {

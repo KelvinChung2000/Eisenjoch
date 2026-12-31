@@ -38,7 +38,7 @@ pub struct FlowOptions {
     pub chipdb: PathBuf,
     /// The synthesised Yosys JSON netlist.
     pub netlist: PathBuf,
-    /// FABulous physical constraints, applied before packing.
+    /// PCF physical constraints, applied before packing.
     pub pcf: Option<PathBuf>,
     /// The clock skew table of the part; clocks are ideal when `None`.
     pub clock_skew: Option<PathBuf>,
@@ -56,7 +56,7 @@ pub struct FlowOptions {
     pub fasm: Option<PathBuf>,
     /// Where to write the timing and utilisation report in nextpnr's `--report` schema.
     pub report: Option<PathBuf>,
-    /// The modulo schedule's initiation interval on a multi-context FABulous fabric.
+    /// The modulo schedule's initiation interval on a multi-context fabric.
     pub min_ii: Option<std::num::NonZeroU32>,
 }
 

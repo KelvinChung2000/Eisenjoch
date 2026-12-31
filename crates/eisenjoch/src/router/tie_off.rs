@@ -1,5 +1,5 @@
-//! Post-route configuration of resources the design leaves unused. A FABulous mux
-//! the design leaves unused selects its all-zero input and an unused BEL keeps its
+//! Post-route configuration of resources the design leaves unused. A mux
+//! that the design leaves unused selects its all-zero input and an unused BEL keeps its
 //! all-zero mode, which can close a combinational loop. A tie-off route binds a
 //! constant net onto such a mux; a placeholder cell sets features on such a BEL.
 

@@ -57,6 +57,7 @@ struct Geometry {
 pub(super) fn cluster_by_connections(ctx: &mut Context) -> Result<(), PackerError> {
     let mut connections = Connections::default();
     let links = dedicated_links(ctx, &mut connections)?;
+    check_dedicated_outputs(ctx, &mut connections, &links)?;
     let mut geometries: FxHashMap<Shape, Arc<Geometry>> = FxHashMap::default();
     let mut starts: FxHashMap<CellId, Arc<Geometry>> = FxHashMap::default();
     for component in components(ctx, &links) {
@@ -70,12 +71,13 @@ pub(super) fn cluster_by_connections(ctx: &mut Context) -> Result<(), PackerErro
             geometry
         };
         let root = component.cells[0];
-        start_cluster(ctx, root, 0, false);
+        let place = geometry.offsets[0];
+        start_cluster(ctx, root, place.z, place.abs_z);
         for (&cell, &offset) in component.cells.iter().zip(&geometry.offsets).skip(1) {
             join_cluster(ctx, root, cell, offset);
         }
         if !fits(ctx, root, &geometry.starts) {
-            return Err(component.fault(ctx, ClusterFault::Refused));
+            return Err(component.refusal(ctx));
         }
         starts.insert(root, geometry);
     }
@@ -135,6 +137,42 @@ fn dedicated_links(ctx: &Context, connections: &mut Connections) -> Result<Vec<L
         }
     }
     Ok(links)
+}
+
+/// Fails if an output of a logic cell drives a pin that its wires do not lead to.
+fn check_dedicated_outputs(
+    ctx: &Context,
+    connections: &mut Connections,
+    links: &[Link],
+) -> Result<(), PackerError> {
+    let linked: FxHashSet<CellPin> = links.iter().map(|link| link.user).collect();
+    let cells = ctx.design.iter_alive_cells();
+    for (cell, info) in cells.filter(|(_, info)| ctx.logic_cell(info.cell_type).is_some()) {
+        for (&port, data) in info.ports() {
+            let output = CellPin::new(cell, port);
+            let Some(net) = data
+                .net()
+                .filter(|&net| ctx.net(net).driver() == Some(output))
+            else {
+                continue;
+            };
+            let stray = ctx
+                .net(net)
+                .connected_users()
+                .find(|user| !linked.contains(user));
+            let Some(stray) = stray else {
+                continue;
+            };
+            if !connections.reaches_routing(ctx, type_port(ctx, output)) {
+                return Err(PackerError::DedicatedOutput {
+                    cell: ctx.cell(cell).name().to_owned(),
+                    port: ctx.name_of(port).to_owned(),
+                    user: ctx.pin_name(stray),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The cells of `links` as connected components. Each starts at a cell of the type with the
@@ -237,19 +275,45 @@ impl Component {
         bels.into_iter().collect()
     }
 
+    /// The joins from the first cell to a cell of its type.
+    fn chain_joins(&self) -> impl Iterator<Item = (&Join, &Arc<DedicatedPin>)> {
+        let types = &self.shape.types;
+        let joins = self.shape.joins.iter().zip(&self.pins);
+        joins.filter(|(join, _)| join.driver == 0 && types[join.user] == types[0])
+    }
+
+    fn is_logic_chain(&self, ctx: &Context) -> bool {
+        self.chain_joins().next().is_some() && ctx.logic_cell(self.shape.types[0]).is_some()
+    }
+
+    /// Whether no BEL of its tile leads to `start` by the wires of the chain. A chain of logic
+    /// cells starts there, so it leaves the first slots of no tile to other logic.
+    fn is_first_slot(&self, ctx: &Context, start: BelId) -> bool {
+        self.chain_joins().all(|(join, pin)| {
+            let output = CellTypePort::new(self.shape.types[0], join.output);
+            pin.driver(ctx, start, output)
+                .is_none_or(|driver| driver.tile() != start.tile())
+        })
+    }
+
     /// The offsets that most BELs of the first cell have. Rows without the BEL type, such as
     /// those of a clock spine, make the steps of a long chain differ from place to place.
     fn geometry(&self, ctx: &Context) -> Option<Geometry> {
         let chipdb = ctx.chipdb();
+        let is_logic = self.is_logic_chain(ctx);
         let mut found: FxHashMap<Vec<[i32; 3]>, (usize, Vec<BelId>)> = FxHashMap::default();
         for &start in ctx.bels_valid_for_cell_type(self.shape.types[0]).iter() {
+            if is_logic && !self.is_first_slot(ctx, start) {
+                continue;
+            }
             let Some(bels) = self.bels(ctx, start) else {
                 continue;
             };
             let root = chipdb.bel_loc(start);
+            let slot = if is_logic { 0 } else { root.z };
             let offsets = bels.iter().map(|&bel| {
                 let loc = chipdb.bel_loc(bel);
-                [loc.x - root.x, loc.y - root.y, loc.z - root.z]
+                [loc.x - root.x, loc.y - root.y, loc.z - slot]
             });
             let (count, starts) = found.entry(offsets.collect()).or_default();
             *count += 1;
@@ -266,12 +330,23 @@ impl Component {
             x,
             y,
             z,
-            abs_z: false,
+            abs_z: is_logic,
         });
         Some(Geometry {
             offsets: offsets.collect(),
             starts,
         })
+    }
+
+    fn refusal(&self, ctx: &Context) -> PackerError {
+        let placed = self.cells.iter().find_map(|&cell| {
+            let bel = ctx.design.cell(cell).bel?;
+            Some(ClusterFault::Placed {
+                cell: ctx.cell(cell).name().to_owned(),
+                bel: ctx.bel_location(bel).to_string(),
+            })
+        });
+        self.fault(ctx, placed.unwrap_or(ClusterFault::Refused))
     }
 
     fn fault(&self, ctx: &Context, fault: ClusterFault) -> PackerError {

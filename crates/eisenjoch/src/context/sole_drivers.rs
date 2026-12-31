@@ -1,7 +1,7 @@
-//! A tile rule read from the switch matrix: a pin that every signal reaches through one
-//! wire claims that wire too, so the pins behind it must carry one net. The logic cells
-//! of a FABulous tile share their enable and their reset this way. A constant net takes
-//! a local tie-off instead.
+//! A tile rule read from the switch matrix: a pin claims its wire and each wire that every
+//! signal to it passes, so the pins behind such a wire must carry one net. The logic cells
+//! of a tile can share their clock, enable and reset this way. A constant net takes a local
+//! tie-off instead.
 
 use rustc_hash::FxHashMap;
 
@@ -10,7 +10,7 @@ use crate::chipdb::{BelId, WireId};
 use crate::common::IdString;
 use crate::netlist::{CellId, NetId};
 
-/// The pins of each BEL that share a sole driver with pins of other BELs.
+/// The pins of each BEL that share a wire or a sole driver with pins of other BELs.
 pub struct SoleDriverRules {
     pins: FxHashMap<BelId, Vec<(IdString, usize)>>,
     groups: Vec<Vec<BelPin>>,
@@ -45,8 +45,8 @@ impl SoleDriverRules {
         Self { pins, groups }
     }
 
-    /// Whether the cell bound to `bel` agrees with every bound cell that shares a sole
-    /// driver with it. True for an empty BEL.
+    /// Whether the cell bound to `bel` agrees with every bound cell that shares a wire
+    /// or a sole driver with it. True for an empty BEL.
     pub fn is_valid(&self, ctx: &Context, bel: BelId) -> bool {
         let bound = |bel| ctx.bel(bel).bound_cell().map(|cell| cell.id());
         let (Some(cell), Some(pins)) = (bound(bel), self.pins.get(&bel)) else {
@@ -64,8 +64,8 @@ impl SoleDriverRules {
     }
 }
 
-/// The nodes that every signal passes to reach `wire`: its only driver besides constant
-/// wires, the only driver of that one, and so on, nearest first.
+/// The nodes that every signal passes to reach `wire`: the wire itself, its only driver besides
+/// constant wires, the only driver of that one, and so on.
 fn sole_drivers(ctx: &Context, wire: WireId) -> Vec<WireId> {
     let chipdb = ctx.chipdb();
     let graph = chipdb.routing_graph();
@@ -84,7 +84,7 @@ fn sole_drivers(ctx: &Context, wire: WireId) -> Vec<WireId> {
         }
         passed.push(driver);
     }
-    passed.split_off(1)
+    passed
 }
 
 /// The net of `port`, unless a constant drives it.

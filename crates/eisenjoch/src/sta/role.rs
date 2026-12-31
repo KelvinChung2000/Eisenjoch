@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use rusteda_core::netlist::PortDir;
 
 use super::StaBuildError;
+use crate::chipdb::device_section::LogicCell;
 use crate::chipdb::SpeedGradePod;
 use crate::common::IdString;
 use crate::context::{Constant, Context};
@@ -9,9 +10,6 @@ use crate::frontend::IO_CELL_PREFIX;
 use crate::netlist::{CellId, CellInfo, CellPin, NetId, NetInfo, PortType};
 
 const TOP_PORT_TYPES: [&str; 3] = ["$nextpnr_IBUF", "$nextpnr_OBUF", "$nextpnr_IOBUF"];
-const IO_BUFFER_TYPES: [&str; 5] = ["IOB", "INBUF", "OUTBUF", "IBUF", "OBUF"];
-const FABULOUS_LC: &str = "FABULOUS_LC";
-const FABULOUS_LC_TIMING_FEATURES: [(&str, &str); 2] = [("FF", "FF"), ("I0mux", "I0MUX")];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Level {
@@ -82,11 +80,25 @@ fn io_kind(ctx: &Context, cell: &CellInfo) -> Option<IoKind> {
     let type_name = ctx.name_of(cell.cell_type);
     if TOP_PORT_TYPES.contains(&type_name) {
         Some(IoKind::TopPort)
-    } else if IO_BUFFER_TYPES.contains(&type_name) {
+    } else if ctx.device().port_buffer() == Some(cell.cell_type) || is_on_port_buffer(ctx, cell) {
         Some(IoKind::Buffer)
     } else {
         None
     }
+}
+
+/// Whether `cell` sits on a port buffer of the device and its pad has a net.
+fn is_on_port_buffer(ctx: &Context, cell: &CellInfo) -> bool {
+    let Some(bel) = cell.bel.map(|bel| ctx.chipdb().bel_info(bel)) else {
+        return false;
+    };
+    let buffer = ctx.device().port_buffer().map(IdString::index);
+    let mut pads = bel.pins.get().iter();
+    buffer == Some(bel.bel_type())
+        && pads.any(|pin| {
+            let port = IdString(pin.name());
+            pin.dir() == PortType::InOut as i32 && cell.port_net(port).is_some()
+        })
 }
 
 pub(super) fn roles(ctx: &Context, speed_grade: &SpeedGradePod) -> Result<Roles, StaBuildError> {
@@ -140,10 +152,10 @@ fn cell_role(
     match io_kind(ctx, cell) {
         Some(IoKind::TopPort) => top_port_role(ctx, off_chip_nets, cell),
         Some(IoKind::Buffer) => buffer_role(ctx, off_chip_nets, cell),
-        None => match ctx.name_of(cell.cell_type) {
-            "GND" => Ok(CellRole::Constant(Level::Low)),
-            "VCC" => Ok(CellRole::Constant(Level::High)),
-            FABULOUS_LC => fabulous_lc_role(ctx, speed_grade, cell),
+        None => match (ctx.name_of(cell.cell_type), ctx.logic_cell(cell.cell_type)) {
+            ("GND", _) => Ok(CellRole::Constant(Level::Low)),
+            ("VCC", _) => Ok(CellRole::Constant(Level::High)),
+            (_, Some(logic)) => logic_cell_role(ctx, speed_grade, logic, cell),
             _ => {
                 let types = ctx.cell_timing_types(speed_grade, cell)?;
                 Ok(CellRole::Instance(match types.is_empty() {
@@ -155,12 +167,13 @@ fn cell_role(
     }
 }
 
-fn fabulous_lc_role(
+fn logic_cell_role(
     ctx: &Context,
     speed_grade: &SpeedGradePod,
+    logic: &LogicCell,
     cell: &CellInfo,
 ) -> Result<CellRole, StaBuildError> {
-    let variant = fabulous_lc_timing_variant(ctx, cell)?;
+    let variant = timing_variant(ctx, logic, cell)?;
     let chipdb = ctx.chipdb();
     let type_idx = chipdb
         .constid_for_name(&variant)
@@ -173,12 +186,15 @@ fn fabulous_lc_role(
     Ok(CellRole::Instance(CellTiming::SpeedGrade { types }))
 }
 
-fn fabulous_lc_timing_variant(ctx: &Context, cell: &CellInfo) -> Result<String, StaBuildError> {
-    let mut variant = FABULOUS_LC.to_owned();
-    for (belmap_key, variant_suffix) in FABULOUS_LC_TIMING_FEATURES {
-        if feature_enabled(ctx, cell, belmap_key)? {
-            variant.push('_');
-            variant.push_str(variant_suffix);
+fn timing_variant(
+    ctx: &Context,
+    logic: &LogicCell,
+    cell: &CellInfo,
+) -> Result<String, StaBuildError> {
+    let mut variant = logic.bel_type.clone();
+    for (parameter, suffix) in &logic.timing_suffixes {
+        if feature_enabled(ctx, cell, parameter)? {
+            variant.push_str(suffix);
         }
     }
     Ok(variant)

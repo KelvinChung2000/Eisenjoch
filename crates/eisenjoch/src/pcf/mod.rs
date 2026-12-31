@@ -1,4 +1,5 @@
-//! FABulous physical constraints, the command set of upstream nextpnr's viaduct FABulous `pcf.cc`.
+//! Physical constraints for a device whose pads have a name only, in the command set of the `pcf.cc`
+//! of upstream nextpnr.
 //! [`parse`] turns the text into typed [`Command`]s without a chipdb, so a malformed file fails
 //! before any design state changes; [`apply()`] then resolves names against the context.
 

@@ -1,11 +1,12 @@
-//! The LUTs, the sites and the LUT slots of the loaded device: what its device section says, and
+//! The LUTs, the logic cells, the sites and the LUT slots of the loaded device: what its device section says, and
 //! what follows from that by the wiring and the cell timing of the chip database.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::luts::{LutPorts, LutRole};
 use super::Context;
-use crate::chipdb::{device_section, BelDataPod, BelId, ChipDb, PipId, TileTypePod};
+use crate::chipdb::device_section::{self, Contexts, LogicCell};
+use crate::chipdb::{BelDataPod, BelId, ChipDb, PackageError, PipId, TileTypePod, WireId};
 use crate::common::{IdString, IdStringPool};
 use crate::netlist::{CellId, PortType};
 
@@ -206,6 +207,9 @@ pub(crate) struct Device {
     registers: FxHashSet<IdString>,
     site_registers: Box<[SiteRegister]>,
     constant_drivers: Box<[ConstantDriver]>,
+    port_buffer: Option<IdString>,
+    clock_buffers: Box<[IdString]>,
+    sparse_switches: bool,
     tile_types: Box<[DeviceTile]>,
 }
 
@@ -245,6 +249,13 @@ impl Device {
             registers,
             site_registers,
             constant_drivers: constant_drivers(names),
+            port_buffer: port_buffer(names),
+            clock_buffers: section
+                .into_iter()
+                .flat_map(|section| &section.clock_buffers)
+                .map(|bel_type| id_pool.intern(bel_type))
+                .collect(),
+            sparse_switches: section.is_some_and(|section| section.sparse_switches),
             tile_types,
         }
     }
@@ -283,6 +294,20 @@ impl Device {
         let mut drivers = self.constant_drivers.iter();
         let driver = drivers.find(|driver| driver.bel_type == cell_type)?;
         Some(driver.value)
+    }
+
+    /// The type of BEL that is the buffer and the pad of a top-level port in one.
+    pub(crate) fn port_buffer(&self) -> Option<IdString> {
+        self.port_buffer
+    }
+
+    pub(crate) fn clock_buffers(&self) -> &[IdString] {
+        &self.clock_buffers
+    }
+
+    /// Whether a place is legal only if a path of each net leads to its BEL pins.
+    pub(crate) fn has_sparse_switches(&self) -> bool {
+        self.sparse_switches
     }
 
     pub(crate) fn has_sites(&self) -> bool {
@@ -407,6 +432,23 @@ fn constant_drivers(names: Names<'_>) -> Box<[ConstantDriver]> {
     drivers.into()
 }
 
+/// The first BEL type with a two-way pin that has an input and an output to the fabric too.
+fn port_buffer(names: Names<'_>) -> Option<IdString> {
+    let tile_types = 0..names.chipdb.num_tile_types() as i32;
+    let mut bels = tile_types.flat_map(|index| {
+        let tile_type = names.chipdb.tile_type_by_index(index);
+        tile_type.bels.get()
+    });
+    let buffer = bels.find(|bel| {
+        let has = |direction: PortType| {
+            let mut pins = bel.pins.get().iter();
+            pins.any(|pin| pin.dir() == direction as i32)
+        };
+        has(PortType::InOut) && has(PortType::In) && has(PortType::Out)
+    });
+    buffer.map(|bel| names.id(bel.bel_type()))
+}
+
 fn is_output(direction: i32) -> bool {
     direction == PortType::Out as i32
 }
@@ -449,7 +491,10 @@ impl TileReader<'_> {
                 .map(|(place, lut)| DeviceBel { place, lut })
                 .collect(),
             site_wires,
-            pips: pips.into_boxed_slice(),
+            pips: match pips.iter().all(|&class| class == PipClass::Routing) {
+                true => Box::default(),
+                false => pips.into_boxed_slice(),
+            },
         }
     }
 
@@ -708,4 +753,45 @@ fn data_entries(registers: &[&BelDataPod], site_wires: &SiteWires) -> usize {
         .filter(is_entry)
         .collect();
     entries.len()
+}
+
+impl Context {
+    pub(crate) fn logic_cells(&self) -> &[LogicCell] {
+        self.chipdb()
+            .device()
+            .map_or(&[], |section| &section.logic_cells)
+    }
+
+    /// The logic cell whose BELs hold cells of `cell_type`.
+    pub(crate) fn logic_cell(&self, cell_type: IdString) -> Option<&LogicCell> {
+        let cells = self.logic_cells().iter();
+        let mut cells = cells.filter(|cell| cell.bel_type == self.name_of(cell_type));
+        cells.next()
+    }
+
+    pub(crate) fn contexts(&self) -> Option<&Contexts> {
+        self.chipdb().device()?.contexts.as_ref()
+    }
+
+    /// Whether wires hold a value from one configuration context into the next.
+    pub(crate) fn has_context_crossings(&self) -> bool {
+        self.contexts().is_some()
+    }
+
+    pub(crate) fn is_context_crossing(&self, wire: WireId) -> bool {
+        self.contexts()
+            .is_some_and(|contexts| self.chipdb().wire_type(wire) == contexts.crossing_wire_type)
+    }
+
+    /// Whether the packages have pads, and none of their BELs has a pin for the pad. The wires
+    /// cannot show the pad of a port then, so the netlist and the constraints name its BEL.
+    pub(crate) fn pads_have_a_name_only(&self) -> Result<bool, PackageError> {
+        let chipdb = self.chipdb();
+        let pads = chipdb.package_pad_bels()?;
+        let has_pad_pin = |&bel: &BelId| {
+            let mut pins = chipdb.bel_info(bel).pins.get().iter();
+            pins.any(|pin| pin.dir() == PortType::InOut as i32)
+        };
+        Ok(!pads.is_empty() && !pads.iter().any(has_pad_pin))
+    }
 }

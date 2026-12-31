@@ -278,7 +278,7 @@ fn negotiate(
         return Err(RouterError::Congestion(cfg.max_iterations, congested));
     }
     let repair = match &mut timing {
-        Some(timing) if !ctx.chipdb().has_next_cycle_wires() => repair_timing(
+        Some(timing) if !ctx.has_context_crossings() => repair_timing(
             ctx,
             cfg,
             &margins,

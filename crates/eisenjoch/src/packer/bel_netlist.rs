@@ -1,9 +1,9 @@
 //! What the map from library cells to BELs leaves to the packer, given by attributes that the
 //! map puts on its cells: the BEL types that a cell fits and the feed-through cells.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
-use super::helpers::{connect_port, disconnect_port, rename_connected_port};
+use super::helpers::{connect_port, disconnect_port};
 use super::PackerError;
 use crate::common::IdString;
 use crate::context::Context;
@@ -17,6 +17,18 @@ const FEED_THROUGH: &str = "FEED_THROUGH";
 const SOURCE: &str = "src";
 /// The chipdb's pin direction encoding.
 const PIN_DIR_INOUT: i32 = 2;
+
+/// Pack a netlist whose cells are BELs already.
+pub(super) fn pack(ctx: &mut Context) -> Result<(), PackerError> {
+    choose_bel_types(ctx)?;
+    check_bel_types(ctx)?;
+    ctx.check_timing_variants()?;
+    choose_package(ctx)?;
+    direct_pads(ctx);
+    let removed = remove_feed_throughs(ctx);
+    log::debug!("Removed {removed} feed-through cells");
+    Ok(())
+}
 
 /// Give each cell with [`BEL_TYPES`] the first of its types that the device has.
 pub(super) fn choose_bel_types(ctx: &mut Context) -> Result<(), PackerError> {
@@ -50,40 +62,6 @@ pub(super) fn check_bel_types(ctx: &Context) -> Result<(), PackerError> {
             types: ctx.cell(cell).cell_type().to_owned(),
         }),
     }
-}
-
-/// Give each bit of a bus, such as `A[3]`, the name of its BEL pin, such as `A3`.
-pub(super) fn name_bus_pins(ctx: &mut Context) {
-    let mut pins: FxHashMap<IdString, FxHashSet<i32>> = FxHashMap::default();
-    let mut renamed = Vec::new();
-    for (cell, info) in ctx.design.iter_alive_cells() {
-        for &port in info.ports().keys() {
-            let name = ctx.name_of(port);
-            let bit = name.strip_suffix(']').and_then(|name| name.split_once('['));
-            let Some((bus, bit)) = bit else {
-                continue;
-            };
-            let pin = ctx.id(&format!("{bus}{bit}"));
-            let pins = pins.entry(info.cell_type);
-            if pins
-                .or_insert_with_key(|&bel_type| pins_of(ctx, bel_type))
-                .contains(&pin.index())
-            {
-                renamed.push((cell, port, pin));
-            }
-        }
-    }
-    for (cell, port, pin) in renamed {
-        rename_connected_port(ctx, cell, port, pin);
-    }
-}
-
-fn pins_of(ctx: &Context, bel_type: IdString) -> FxHashSet<i32> {
-    let bels = ctx.bels_valid_for_cell_type(bel_type);
-    let pins = bels
-        .first()
-        .map(|&bel| ctx.chipdb().bel_info(bel).pins.get());
-    pins.into_iter().flatten().map(|pin| pin.name()).collect()
 }
 
 /// Without a package, take the only one that the device has. Fails if a pad has no place yet

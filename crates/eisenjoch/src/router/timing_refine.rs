@@ -1,4 +1,4 @@
-//! Post-route timing refinement for a combinational design between `IOB` pads.
+//! Post-route timing refinement for a combinational design between port buffers.
 
 use crate::{
     chipdb::{PipArc, PipId, WireId},
@@ -95,7 +95,7 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
 
     for id in topological_cells(ctx)? {
         let cell = ctx.cell(id);
-        let is_pad = cell.cell_type() == "IOB";
+        let is_pad = Some(cell.cell_type_id()) == ctx.device().port_buffer();
         let timing = if is_pad || is_constant_driver(ctx, id) {
             None
         } else if ctx.device().is_register(cell.cell_type_id()) {
@@ -331,7 +331,7 @@ impl TimingPass {
 }
 
 /// Shorten routed net trees in descending path criticality without moving any BELs.
-/// This model covers combinational data paths between `IOB` pads.
+/// This model covers combinational data paths between port buffers.
 pub fn refine(ctx: &mut Context, passes: usize) -> Result<Vec<TimingPass>> {
     validate_all_routed(ctx)?;
     let (mut worst, mut nets) = analyse(ctx)?;

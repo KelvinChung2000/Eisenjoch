@@ -83,6 +83,7 @@ impl CellTypePort {
 pub(super) struct Connections {
     dedicated: FxHashMap<CellTypePort, Option<Arc<DedicatedPin>>>,
     local: FxHashMap<CellTypePort, Arc<FxHashMap<CellTypePort, Vec<i32>>>>,
+    reaches_routing: FxHashMap<CellTypePort, bool>,
 }
 
 impl Connections {
@@ -107,6 +108,22 @@ impl Connections {
         let search = || Arc::new(find_local(ctx, user));
         let drivers = self.local.entry(user).or_insert_with(search);
         drivers.get(&driver).cloned().unwrap_or_default()
+    }
+
+    /// Whether the output reaches the general routing from some BEL of the type.
+    pub(super) fn reaches_routing(&mut self, ctx: &Context, driver: CellTypePort) -> bool {
+        let search = || {
+            let bels = ctx.bels_valid_for_cell_type(driver.cell_type);
+            let mut kinds = FxHashSet::default();
+            let kind = |bel: BelId| (ctx.chipdb().tile_type_index(bel.tile()), bel.index());
+            let wires = (bels.iter())
+                .filter(|&&bel| kinds.insert(kind(bel)))
+                .filter_map(|&bel| ctx.bel_pin_wire(BelPin::new(bel, driver.port)));
+            wires
+                .into_iter()
+                .any(|wire| leads_to_general_routing(ctx, wire.id()))
+        };
+        *self.reaches_routing.entry(driver).or_insert_with(search)
     }
 }
 

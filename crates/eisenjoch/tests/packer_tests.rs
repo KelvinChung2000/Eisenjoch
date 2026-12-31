@@ -11,7 +11,7 @@ use eisenjoch::packer::passes::{
     constrain_cell_pairs, pack_constants, pack_io, remove_nextpnr_iobs,
 };
 use eisenjoch::packer::{
-    pack, pack_default, BindingFault, CarryFault, PackerError, PadFault, GND_NET, VCC_NET,
+    pack, pack_default, BindingFault, PackerError, PadFault, GND_NET, VCC_NET,
 };
 use eisenjoch::plugin::{PackerPlugin, PluginContext, PluginError};
 use rstest::rstest;
@@ -108,7 +108,7 @@ fn pack_constants_drives_both_constant_nets(#[case] passes: usize) {
 #[case::bidirectional("$nextpnr_IOBUF", "IOB")]
 #[case::not_a_buffer("LUT6", "LUT6")]
 fn pack_io_retypes_only_the_pseudo_buffers(#[case] cell_type: &str, #[case] expected: &str) {
-    let mut ctx = common::make_context();
+    let mut ctx = common::make_example_context();
     let cell = common::add_cell(&mut ctx, "cell", cell_type);
     pack_io(&mut ctx);
     assert_eq!(ctx.cell(cell).cell_type(), expected);
@@ -791,23 +791,24 @@ fn miswire(ctx: &mut Context, chain: &[CellId], miswire: Miswire) {
 }
 
 #[rstest]
-#[case::co_into_a_lut(Miswire::CoIntoLut, "ha1", CarryFault::CoLeavesChain("lut.I0".into()))]
-#[case::ci_from_a_lut(Miswire::CiFromLut, "ha0", CarryFault::CiNotFromCarry("lut.O".into()))]
-#[case::pinned_member(Miswire::PinnedMember, "ha1", CarryFault::Pinned("X1Y14.B".into()))]
+#[case::co_into_a_lut(
+    Miswire::CoIntoLut,
+    "Port Co of cell ha1 reaches only the cells beside it by dedicated wires, but it also drives lut.I0"
+)]
+#[case::ci_from_a_lut(
+    Miswire::CiFromLut,
+    "Port Ci of cell ha0 takes its signal only from FABULOUS_LC.Co beside it, but FABULOUS_LC.O of cell lut drives it"
+)]
+#[case::pinned_member(Miswire::PinnedMember, "Cell ha1 requests BEL X1Y14.B")]
 fn fabulous_carry_chain_the_dedicated_wiring_cannot_carry_is_rejected(
     #[case] wiring: Miswire,
-    #[case] cell: &str,
-    #[case] expected: CarryFault,
+    #[case] expected: &str,
 ) {
     let mut ctx = fabulous_context();
     let chain = carry_chain(&mut ctx, 2);
     miswire(&mut ctx, &chain, wiring);
-    match pack_default(&mut ctx) {
-        Err(PackerError::CarryChain { cell: got, fault }) => {
-            assert_eq!((got.as_str(), fault), (cell, expected));
-        }
-        other => panic!("expected a CarryChain error, got {other:?}"),
-    }
+    let error = pack_default(&mut ctx).expect_err("the wires cannot carry it");
+    assert!(error.to_string().contains(expected), "{error}");
 }
 
 const PREMAPPED_LC: &str = "LUT4c_frame_config_dffesr";

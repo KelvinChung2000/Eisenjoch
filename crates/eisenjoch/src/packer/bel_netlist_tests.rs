@@ -5,7 +5,8 @@ use std::sync::Arc;
 use himbaechel_fixtures::chain_column;
 use rstest::{fixture, rstest};
 
-use super::bel_netlist::{choose_bel_types, direct_pads, name_bus_pins, remove_feed_throughs};
+use super::bel_netlist::{choose_bel_types, direct_pads, remove_feed_throughs};
+use super::bel_pins::name_ports_as_pins;
 use super::clusters::cluster_by_connections;
 use super::connections::Connections;
 use super::helpers::connect_port;
@@ -237,7 +238,7 @@ fn a_bus_bit_takes_the_name_of_its_pin(
     #[case] expected: &str,
 ) {
     let cell = netlist.cell("lut", "LUT", &[(port, READS, "net")]);
-    name_bus_pins(&mut netlist.ctx);
+    name_ports_as_pins(&mut netlist.ctx);
     let ports = netlist.ctx.design.cell(cell).ports().keys();
     let ports: Vec<&str> = ports.map(|&port| netlist.ctx.name_of(port)).collect();
     assert_eq!(ports, [expected]);

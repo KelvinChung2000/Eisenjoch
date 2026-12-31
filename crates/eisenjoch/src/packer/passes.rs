@@ -1,4 +1,4 @@
-//! Architecture-generic packing passes: constant drivers, IO and BUFG.
+//! Packing passes for constant drivers, IO and clock buffers.
 
 use super::helpers::{connect_port, disconnect_port, join_cluster, start_cluster, ClusterOffset};
 use super::{GND_NET, VCC_NET};
@@ -83,12 +83,14 @@ fn add_constant_driver(
     cell
 }
 
-/// Retype `$nextpnr_IBUF`/`OBUF`/`IOBUF` pseudo-cells as `IOB`.
+/// Retype `$nextpnr_IBUF`/`OBUF`/`IOBUF` pseudo-cells as the BEL type that is a buffer and its pad.
+/// Does nothing on a device without one.
 pub fn pack_io(ctx: &mut Context) {
-    let buffers = nextpnr_iobs(ctx);
-    let iob_type = ctx.id("IOB");
-    for buffer in buffers {
-        ctx.design.cell_edit(buffer).set_type(iob_type);
+    let Some(port_buffer) = ctx.device().port_buffer() else {
+        return;
+    };
+    for buffer in nextpnr_iobs(ctx) {
+        ctx.design.cell_edit(buffer).set_type(port_buffer);
     }
 }
 
@@ -190,11 +192,12 @@ fn driven_source_net(ctx: &Context, cell: CellId, src_ports: &[CellTypePort]) ->
         .find_map(|source| cell.port_net(source.port))
 }
 
-/// Bind BUFG cells to BUFG BELs; Yosys `clkbufmap` already wired them.
-pub fn pack_bufg(ctx: &mut Context) {
-    let bufg_type = ctx.id("BUFG");
-    for cell in alive_cells_of(ctx, &[bufg_type]) {
-        bind_to_first_available_bel(ctx, cell, bufg_type);
+/// Bind each cell of a clock buffer type to a BEL of its type; synthesis already wired them.
+pub fn pack_clock_buffers(ctx: &mut Context) {
+    for bel_type in ctx.device().clock_buffers().to_vec() {
+        for cell in alive_cells_of(ctx, &[bel_type]) {
+            bind_to_first_available_bel(ctx, cell, bel_type);
+        }
     }
 }
 
