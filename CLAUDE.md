@@ -59,8 +59,7 @@ uv run python benchmark/drivers/<benchmark_script>.py
 - `crates/eisenjoch-synth/` - synthesis on CIRCT's hw, comb and seq dialects, with the sv-elab bridge in
   `native/`. Its ignored tests need `CIRCT_ROOT`, `EISENJOCH_SV_ELAB` and `Z3_LIBRARY`. The
   `synthesis.yml` workflow runs them
-- `technologies/` - the cells, maps, delays and measured costs that synthesis maps to (xc7, FABulous). No Rust file
-  names a technology
+- `technologies/` - the cells, maps, delays and measured costs that synthesis maps to (xc7, FABulous)
 - `crates/himbaechel-chipdb/` - reader for nextpnr-himbaechel chip databases and their FASM section
 - `crates/himbaechel-device/` - device layer on that reader: names, sites, nodes and route search.
   fasmpp uses both crates. They depend on no `fasm` or `eisenjoch` crate, and a test checks it
@@ -74,6 +73,8 @@ uv run python benchmark/drivers/<benchmark_script>.py
   `compare.py <preset>` compares placer and router arms. Add a preset, not another script
 - `chip_database/` - chipdb generators (example, xc7, UltraScale) and their tests. Run one with
   `uv run python -m chip_database.<module>`
+- `chip_database/{xilinx,fabulous}_device_section.py` - add the device section: the facts of a device that its wires
+  do not show. `uv run python -m chip_database.<module> <in.bin> <out.bin>`. Eisenjoch refuses a database without it
 - `lint/` - the lint command, the ast-grep rules and their tests
 - `third_party/nextpnr` - submodule pinning the upstream revision
 
@@ -87,6 +88,9 @@ lint/run.sh --fix    # apply the automatic fixes first
 - `Cargo.toml` `[workspace.lints]` and `clippy.toml` hold the Rust rules.
 - `pyproject.toml` `[tool.ruff]` and `[tool.ty]` hold the Python rules.
 - `lint/rules/` holds the ast-grep rules for what those tools cannot express. `lint/tests/` tests each one.
+
+`crates/eisenjoch/src` names no architecture and no cell or BEL of one, and the rule `rust-no-architecture-name`
+checks it. Such names belong in `chip_database/`, `technologies/` and the tests.
 
 Silence a rule only on the one item that needs it, with `#[expect(..., reason = "...")]` or
 `# noqa: <code>`. When a review finds a new kind of mistake, add a rule for it.

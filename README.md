@@ -615,8 +615,7 @@ BEL for latches and for `MUXF9`.
 ## Place and route a FABulous project
 
 `eisenjoch` reads a Himbächel chipdb that the FABulous `himbaechel_db` plugin
-exports from the fabric model. The chipdb names the FABulous uarch, so
-`eisenjoch` selects the FABulous packer without `--device`. The plugin lives in
+exports from the fabric model. The plugin lives in
 `experimental_plugin/himbaechel_db` on the FABulous branch
 `feat/himbaechel-db-export-plugin`. Stock FABulous cannot load it.
 
@@ -657,10 +656,17 @@ still exits 0 and writes nothing. Check that the log prints the chipdb path.
 ```sh
 uv run --project "$EISENJOCH" --extra cli eisenjoch-fasm-names \
   --chipdb my-project/.FABulous/chipdb-fabulous.bin \
-  --names my-project/.FABulous/fasm-names.json --output chipdb-named.bin
+  --names my-project/.FABulous/fasm-names.json --output named.bin
 ```
 
-Without the names, `eisenjoch --fasm` stops before placement.
+Then add the [device section](#device-section), which declares the logic cell and the contexts:
+
+```sh
+uv run --project "$EISENJOCH" python -m chip_database.fabulous_device_section \
+  named.bin chipdb-named.bin
+```
+
+`eisenjoch` refuses a chipdb without the section. Without the names, `eisenjoch --fasm` stops before placement.
 
 With `--annotate-fasm`, the file also names the part, the site of each cell and the
 net of each routed feature, as FASM annotations. The configured bits are the same.
@@ -840,13 +846,17 @@ Rust programs call `with_fasm_names` of the crate
 
 ## Device section
 
-Eisenjoch has no table of devices. It reads the LUTs, the sites and the LUT slots of a device
-from the device section of the chip database. `chip_database.gen_xilinx --bin` writes the
-section. Add it once to a 7-series database that nextpnr's own generator made:
+Eisenjoch has no table of devices. It reads the wires of the chip database, and the device
+section declares what the wires do not show: the LUTs, the sites, the logic cell with the netlist
+cells that it takes, the clock buffers and the contexts. `chip_database.gen_xilinx --bin` writes
+the section. Add it once to a database that nextpnr's xilinx generator or FABulous made:
 
 ```sh
 uv run python -m chip_database.xilinx_device_section nextpnr-xc7a100t.bin chipdb-xc7a100t.bin
+uv run python -m chip_database.fabulous_device_section chipdb-fabulous.bin chipdb.bin
 ```
+
+A section of an older format is refused. Make it again from the database without the section.
 
 The generator of another device passes a `DeviceSection` to `add_device_section`:
 
@@ -897,7 +907,7 @@ no chain of free wires from a GND0 wire reaches a loop, which includes a loop th
 design closes through its own nets.
 
 ```sh
-uv run --extra cli eisenjoch --chipdb my-project/.FABulous/chipdb-fabulous.bin \
+uv run --extra cli eisenjoch --chipdb chipdb-named.bin \
   --json design.json --fasm design.fasm --break-config-loops my-project/.FABulous
 ```
 
