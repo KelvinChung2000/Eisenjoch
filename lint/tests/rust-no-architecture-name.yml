@@ -1,0 +1,17 @@
+id: rust-no-architecture-name
+valid:
+  - "fn a(ctx: &Context) { ctx.device().luts(); }"
+  - 'const BEL: &str = "BEL";'
+  - "fn a(rows: &[f32]) { rows.as_slice_mut(); }"
+  - |
+    #[cfg(test)]
+    mod tests {
+        const BEL_TYPE: &str = "SLICE_LUTX";
+    }
+invalid:
+  - "fn a(ctx: &Context) { ctx.chipdb().uarch(); }"
+  - 'const BEL_TYPE: &str = "FABULOUS_LC";'
+  - "fn a(name: &str) { name == XILINX_UARCH; }"
+  - "struct Xc7Lut;"
+  - "/// The rule of a SLICEM.\nfn a() {}"
+  - "mod tests { const BUFFER: &str = \"BUFG\"; }"

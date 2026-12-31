@@ -28,7 +28,7 @@ pub struct Context {
 
     /// Shared so placers index these lists instead of copying them.
     pub(super) bucket_bels: FxHashMap<IdString, Arc<[BelId]>>,
-    /// Netlist cell type to BEL bucket (e.g. "FDRE" → "AFF"), for archs whose names differ.
+    /// Netlist cell type to BEL bucket, for devices whose names differ.
     pub(super) cell_type_aliases: FxHashMap<IdString, IdString>,
     /// `None` keeps every pad site placeable.
     pub(super) package: Option<PackageSites>,
@@ -48,7 +48,7 @@ pub struct Context {
     /// See [`Context::searched_delays`]. Reset with the speed grade.
     pub(super) searched_delays: Arc<SearchedDelays>,
     pub(super) rng: DeterministicRng,
-    /// nextpnr's uarch `isBelLocationValid` rule; `None` is `BaseArch`'s always-valid default.
+    /// The `isBelLocationValid` rule of a device; `None` is `BaseArch`'s always-valid default.
     pub(super) validity_check: Option<ArchValidityCheck>,
     /// The `checkPipAvail` rule of a device with sites; `None` makes every pip available.
     pub(super) site_router: Option<Arc<SiteRouter>>,

@@ -1,7 +1,7 @@
 //! The LUTs of a device. Placement keeps the inputs of a fracturable LUT logical: a LUT on a narrow
 //! half still drives the full output and reads the first inputs upwards, and the pair rule decides
 //! which LUTs share a slot. [`fixup_lut_pairs`] then gives each pair the physical form, with the
-//! table re-indexed. The rule and the form are those of upstream `xilinx_place.cc`.
+//! table re-indexed. The rule and the form are those of upstream nextpnr.
 
 use super::device::LutHalf;
 use crate::chipdb::device_section::LutType;

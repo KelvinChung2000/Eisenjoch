@@ -1,0 +1,23 @@
+id: rust-no-architecture-name
+language: Rust
+severity: error
+message: The engine names an architecture, or a cell or BEL of one.
+note: Read the fact from the wires of the chip database, or add it to the device section. The producers in chip_database/ and the maps in technologies/ hold the names.
+files: ['crates/eisenjoch/src/**/*.rs']
+ignores: ['crates/eisenjoch/src/**/*_tests.rs']
+rule:
+  any:
+    - kind: identifier
+    - kind: type_identifier
+    - kind: field_identifier
+    - kind: shorthand_field_identifier
+    - kind: string_content
+    - kind: line_comment
+  regex: '(?i)uarch|fabulous|xilinx|xc7|ultrascale|slice_(lut|ff)|slice[lm]\b|fdre|lutff|bufg|carry4|ramb(18|36)|dsp48|muxf[78]|iob(18|33)|\b(in|out)buf\b|pseudo_(gnd|vcc)|frame_config'
+  not:
+    inside:
+      kind: mod_item
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: '^#\[cfg\(test\)\]$'

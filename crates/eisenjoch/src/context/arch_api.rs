@@ -1,6 +1,6 @@
 //! nextpnr's Arch API calls (`getBelLocation` and friends) on `Context`, under nextpnr's
-//! names so the ported placers and routers stay diffable against upstream. Arch-specific
-//! behaviour follows `BaseArch`'s defaults, as a himbaechel arch without a uarch hook gets.
+//! names so the ported placers and routers stay diffable against upstream. Without
+//! facts from the device, the behaviour follows `BaseArch`'s defaults.
 
 use crate::chipdb::{BelId, Loc, PipId, WireId};
 use crate::common::DelayT;
