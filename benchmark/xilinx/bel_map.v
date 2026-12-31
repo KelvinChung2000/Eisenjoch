@@ -1,3 +1,5 @@
+`include "../../technologies/xc7/bels/carry_map.v"
+
 module INV (input I, output O);
     SLICE_LUTX #(.INIT(2'b01)) _TECHMAP_REPLACE_ (.A1(I), .O6(O));
 endmodule
