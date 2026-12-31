@@ -9,7 +9,8 @@ use eisenjoch::chipdb::{BelId, PipId, TimingValue, WireId};
 use eisenjoch::common::{ClockEdge, DelayT, PlaceStrength};
 use eisenjoch::context::Context;
 use eisenjoch::netlist::{CellId, CellPin, NetId, Property};
-use eisenjoch::output::report_json::report_json;
+use eisenjoch::output::report_json::pnr_report;
+use eisenjoch::report::{CheckSummary, ClockPair, PnrReport};
 use eisenjoch::router::net::{bind_net_tree, unroute_net};
 use eisenjoch::router::nroute::NRouteCfg;
 use eisenjoch::router::{NRoute, Router};
@@ -17,7 +18,8 @@ use eisenjoch::sta::{
     register_clock_nets, routed_back_annotation, ArcTiming, ClasslessPips, ClockId, ClockModel,
     ClockSkewTable, CritNorm, DelayBounds, InterconnectError, InterconnectModel, InterconnectStage,
     IopathDelay, NetSink, NextCyclePoint, PairBudget, PathPoint, PinRef, RegisterSide, SinkTiming,
-    StaBuildError, StaSession, StaSessionError, TimingCheck, UncheckedEndpoints, Untimed,
+    StaBuildError, StaSession, StaSessionError, TimingCheck, TimingReport, UncheckedEndpoints,
+    Untimed,
 };
 use rstest::rstest;
 use ruststa::engine::incr::SessionNodeKey;
@@ -590,6 +592,10 @@ fn nextpnr_report_segments_sum_to_the_critical_path_delay(
         .map(|segment| segment["delay"].as_f64().unwrap())
         .sum();
     assert_ns(total_ns, period_ps - expected.setup_ps);
+}
+
+fn report_json(ctx: &Context, report: &TimingReport) -> serde_json::Value {
+    serde_json::to_value(pnr_report(ctx, report)).expect("the report serialises")
 }
 
 fn json_str(value: &serde_json::Value) -> &str {
@@ -1213,12 +1219,7 @@ fn fmax_is_the_highest_frequency_that_meets_every_setup_path(
     #[values(1, 2)] paths_per_pair: usize,
 ) {
     const OUTPUT_DELAY_PS: DelayT = 150;
-    let mut ctx = common::make_example_context();
-    let chain = placed_chain(&mut ctx, 0, 1000);
-    let output_buffer = add_cell(&mut ctx, "dout_buf", "IOB33_OUTBUF");
-    sink(&mut ctx, chain.q, output_buffer, "I");
-    ctx.design.sdc = sdc.to_owned();
-    let mut session = StaSession::build_ideal(&ctx, model(&ctx, NOTIONAL)).expect("session builds");
+    let (ctx, chain, mut session) = chain_with_an_output(sdc);
     let cells_ps = CLK_TO_Q.late_ps + lut_input_to_f(chain.lut_input).late_ps + SETUP_PS;
     let output_sink = NetSink {
         net: chain.q,
@@ -1254,6 +1255,110 @@ fn fmax_is_the_highest_frequency_that_meets_every_setup_path(
     match domain.fmax_mhz {
         Some(fmax) => assert!(text.contains(&format!("Fmax {fmax:.2} MHz")), "{text}"),
         None => assert!(!text.contains("Fmax"), "{text}"),
+    }
+}
+
+/// The register path `launch/Q` to `capture/D` and the path `launch/Q` to `dout_buf/I`, at a period
+/// of 1 ns with ideal wires.
+fn chain_with_an_output(sdc: &str) -> (Context, Chain, StaSession) {
+    let mut ctx = common::make_example_context();
+    let chain = placed_chain(&mut ctx, 0, 1000);
+    let output_buffer = add_cell(&mut ctx, "dout_buf", "IOB33_OUTBUF");
+    sink(&mut ctx, chain.q, output_buffer, "I");
+    sdc.clone_into(&mut ctx.design.sdc);
+    let session = StaSession::build_ideal(&ctx, model(&ctx, NOTIONAL)).expect("session builds");
+    (ctx, chain, session)
+}
+
+type PairSlacks = (
+    &'static str,
+    &'static str,
+    f64,
+    Option<DelayT>,
+    Option<DelayT>,
+);
+
+#[rstest]
+#[case::three_cycles(
+    "set_multicycle_path 3 -setup -to [get_pins {capture/D}]\n",
+    &[("clk", "clk", 1000.0, Some(2485), Some(-1795))]
+)]
+#[case::two_clocks(
+    "create_clock -name vclk -period 2\n\
+     set_output_delay -clock vclk 0.15 [get_pins {dout_buf/I}]\n",
+    &[
+        ("clk", "clk", 1000.0, Some(485), Some(205)),
+        ("clk", "vclk", 500.0, Some(650), Some(270)),
+    ]
+)]
+#[case::only_hold(
+    "set_false_path -setup -to [get_pins {capture/D}]\n",
+    &[("clk", "clk", 1000.0, None, Some(205))]
+)]
+fn the_written_report_has_the_setup_and_hold_slack_of_every_clock_pair(
+    #[case] sdc: &str,
+    #[case] expected: &[PairSlacks],
+) {
+    let (ctx, _, session) = chain_with_an_output(sdc);
+    let timing = session.report(&ctx, 1).expect("reports");
+
+    let written = serde_json::to_string(&pnr_report(&ctx, &timing)).expect("serialises");
+    let read: PnrReport = serde_json::from_str(&written).expect("reads back");
+
+    assert_eq!(read, pnr_report(&ctx, &timing));
+    let pairs = read.clock_pairs.expect("Eisenjoch writes the clock pairs");
+    let names = |pair: &ClockPair| (pair.launch.clone(), pair.capture.clone());
+    assert_eq!(
+        pairs.iter().map(names).collect::<Vec<_>>(),
+        expected
+            .iter()
+            .map(|&(launch, capture, ..)| (launch.to_owned(), capture.to_owned()))
+            .collect::<Vec<_>>()
+    );
+    for (pair, &(.., constraint_mhz, setup_ps, hold_ps)) in pairs.iter().zip(expected) {
+        assert!((pair.constraint_mhz - constraint_mhz).abs() < 1e-9);
+        assert_check(pair.setup, setup_ps);
+        assert_check(pair.hold, hold_ps);
+        let domain = timing
+            .domains
+            .iter()
+            .find(|domain| (&domain.launch, &domain.capture) == (&pair.launch, &pair.capture));
+        assert_eq!(
+            pair.setup.map(|setup| setup.wns_ns),
+            domain.map(|domain| domain.summary.wns_ns)
+        );
+        let hold = timing
+            .hold
+            .iter()
+            .find(|hold| (&hold.launch, &hold.capture) == (&pair.launch, &pair.capture));
+        assert_eq!(
+            pair.hold.map(|hold| hold.wns_ns),
+            hold.map(|hold| hold.summary.wns_ns)
+        );
+    }
+    let written_slacks: Vec<Option<f64>> = read
+        .critical_paths
+        .iter()
+        .map(|path| path.slack_ns)
+        .collect();
+    let path_slacks: Vec<Option<f64>> = timing
+        .domains
+        .iter()
+        .flat_map(|domain| &domain.worst_paths)
+        .map(|path| Some(path.slack_ns))
+        .collect();
+    assert_eq!(written_slacks, path_slacks);
+}
+
+fn assert_check(check: Option<CheckSummary>, slack_ps: Option<DelayT>) {
+    assert_eq!(check.is_some(), slack_ps.is_some());
+    if let (Some(check), Some(slack_ps)) = (check, slack_ps) {
+        assert_ns(check.wns_ns, slack_ps);
+        assert_ns(check.tns_ns, slack_ps.min(0));
+        assert_eq!(
+            (check.endpoints, check.failing_endpoints),
+            (1, usize::from(slack_ps < 0))
+        );
     }
 }
 

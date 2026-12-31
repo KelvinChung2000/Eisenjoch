@@ -73,6 +73,7 @@ pub struct HoldReport {
     pub launch: String,
     pub capture: String,
     pub summary: DomainSummary,
+    pub capture_period_ns: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +274,7 @@ impl StaSession {
                 launch: clocks[summary.launch.index()].name.clone(),
                 capture: clocks[summary.capture.index()].name.clone(),
                 summary: *summary,
+                capture_period_ns: clocks[summary.capture.index()].period_ns,
             })
             .collect();
         let clock_model = match (session.clock_skew(corner), ctx.clock_skew()) {

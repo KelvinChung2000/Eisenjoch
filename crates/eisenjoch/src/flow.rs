@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::chipdb::ChipDb;
@@ -13,7 +14,7 @@ use crate::context::{fixup_lut_pairs, Context};
 use crate::live::{Cancelled, Live, LiveProgress};
 use crate::netlist::NetId;
 use crate::output::fasm::{fasm_section, fasm_text, FasmError};
-use crate::output::report_json::report_json;
+use crate::output::report_json::pnr_report;
 use crate::output::routed_json::{routed_json, RoutedJsonError};
 use crate::placer::heap::{PlacerHeap, PlacerHeapCfg};
 use crate::placer::{
@@ -365,7 +366,7 @@ pub fn write_outputs(
     report: &TimingReport,
 ) -> Result<(), FlowError> {
     if let Some(path) = &options.report {
-        write(path, pretty(&report_json(ctx, report)))?;
+        write(path, pretty(&pnr_report(ctx, report)))?;
     }
     if let Some(path) = &options.routed {
         write(path, pretty(&routed_json(ctx)?))?;
@@ -411,8 +412,8 @@ pub fn timing_failures(report: &TimingReport) -> Vec<String> {
     failures
 }
 
-fn pretty(json: &serde_json::Value) -> String {
-    serde_json::to_string_pretty(json).expect("a JSON value serialises")
+fn pretty(json: &impl Serialize) -> String {
+    serde_json::to_string_pretty(json).expect("string-keyed maps serialise")
 }
 
 fn write(path: &Path, contents: String) -> Result<(), FlowError> {

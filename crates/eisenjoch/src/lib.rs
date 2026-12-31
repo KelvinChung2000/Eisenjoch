@@ -1,4 +1,4 @@
-pub use eisenjoch_db::{chipdb, common, frontend, netlist, read_packed};
+pub use eisenjoch_db::{chipdb, common, frontend, netlist, read_packed, report};
 
 pub mod checkpoint;
 pub mod context;

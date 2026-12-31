@@ -12,7 +12,7 @@ use ::eisenjoch::flow::{self, FlowError};
 use ::eisenjoch::frontend::{parse_netlist, NetlistForm};
 use ::eisenjoch::netlist::{CellId, NetId, Rect};
 use ::eisenjoch::output::fasm;
-use ::eisenjoch::output::report_json::report_json;
+use ::eisenjoch::output::report_json::pnr_report;
 use ::eisenjoch::output::routed_json::{reopen, routed_json};
 use ::eisenjoch::pcf;
 use ::eisenjoch::placer::electro_place::{ElectroPlaceCfg, PlacerElectro};
@@ -603,8 +603,8 @@ impl PyContext {
             num_unclocked: report.unchecked.unclocked,
             num_no_launch: report.unchecked.no_launch,
             num_no_capture: report.unchecked.no_capture,
-            nextpnr_json: serde_json::to_string_pretty(&report_json(&self.ctx, &report))
-                .expect("a JSON value serialises"),
+            nextpnr_json: serde_json::to_string_pretty(&pnr_report(&self.ctx, &report))
+                .expect("string-keyed maps of numbers serialise"),
             text: report.to_string(),
         })
     }

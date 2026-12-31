@@ -1,74 +1,18 @@
-//! The utilization and timing report in the JSON schema of nextpnr's `--report`, as its
-//! `Context::writeJsonReport` writes it.
+//! The utilization and timing report that Eisenjoch writes as JSON in the schema of nextpnr's
+//! `--report`.
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-
 use crate::common::ClockEdge;
 use crate::context::Context;
-use crate::sta::{PathPinReport, PathPoint, PathReport, TimingReport, MHZ_NS};
+use crate::report::{
+    CheckSummary, ClockFmax, ClockPair, CriticalPath, PathEndpoint, PathSegment, PnrReport,
+    SegmentType, Utilization,
+};
+use crate::sta::{DomainSummary, PathPinReport, PathPoint, PathReport, TimingReport, MHZ_NS};
 
-#[derive(Serialize)]
-struct Report {
-    utilization: BTreeMap<String, Utilization>,
-    fmax: BTreeMap<String, Fmax>,
-    critical_paths: Vec<CriticalPath>,
-}
-
-#[derive(Serialize)]
-struct Utilization {
-    used: usize,
-    available: usize,
-}
-
-#[derive(Serialize)]
-struct Fmax {
-    achieved: f64,
-    constraint: f64,
-}
-
-#[derive(Serialize)]
-struct CriticalPath {
-    from: String,
-    to: String,
-    path: Vec<Segment>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum SegmentType {
-    ClkToQ,
-    Source,
-    Logic,
-    Routing,
-    Setup,
-    ClkSkew,
-}
-
-#[derive(Serialize)]
-struct Segment {
-    #[serde(rename = "type")]
-    segment_type: SegmentType,
-    delay: f64,
-    from: Endpoint,
-    to: Endpoint,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    net: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sources: Option<Vec<String>>,
-}
-
-#[derive(Serialize)]
-struct Endpoint {
-    cell: String,
-    port: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    loc: Option<[i32; 2]>,
-}
-
-/// Utilization per BEL type, Fmax per clock and the worst path of each clock domain pair.
-pub fn report_json(ctx: &Context, timing: &TimingReport) -> serde_json::Value {
+/// Utilization per BEL type, Fmax per clock, and the slack and worst paths of each clock domain pair.
+pub fn pnr_report(ctx: &Context, timing: &TimingReport) -> PnrReport {
     let utilization = ctx
         .utilization_report()
         .rows
@@ -89,9 +33,9 @@ pub fn report_json(ctx: &Context, timing: &TimingReport) -> serde_json::Value {
             let constraint = MHZ_NS / domain.capture_period_ns;
             Some((
                 domain.capture.clone(),
-                Fmax {
-                    achieved,
-                    constraint,
+                ClockFmax {
+                    achieved: Some(achieved),
+                    constraint: Some(constraint),
                 },
             ))
         })
@@ -103,16 +47,52 @@ pub fn report_json(ctx: &Context, timing: &TimingReport) -> serde_json::Value {
             domain.worst_paths.iter().map(|path| CriticalPath {
                 from: clock_event(path.launch_edge, &domain.launch),
                 to: clock_event(path.capture_edge, &domain.capture),
+                slack_ns: Some(path.slack_ns),
                 path: segments(ctx, path),
             })
         })
         .collect();
-    let report = Report {
-        utilization,
+    PnrReport {
+        utilization: Some(utilization),
         fmax,
         critical_paths,
-    };
-    serde_json::to_value(report).expect("string-keyed maps of numbers serialise")
+        clock_pairs: Some(clock_pairs(timing)),
+    }
+}
+
+fn clock_pairs(timing: &TimingReport) -> Vec<ClockPair> {
+    let setup = timing.domains.iter().map(|pair| ClockPair {
+        launch: pair.launch.clone(),
+        capture: pair.capture.clone(),
+        constraint_mhz: MHZ_NS / pair.capture_period_ns,
+        setup: Some(check_summary(&pair.summary)),
+        hold: None,
+    });
+    let mut pairs: BTreeMap<(String, String), ClockPair> = setup
+        .map(|pair| ((pair.launch.clone(), pair.capture.clone()), pair))
+        .collect();
+    for pair in &timing.hold {
+        pairs
+            .entry((pair.launch.clone(), pair.capture.clone()))
+            .or_insert_with(|| ClockPair {
+                launch: pair.launch.clone(),
+                capture: pair.capture.clone(),
+                constraint_mhz: MHZ_NS / pair.capture_period_ns,
+                setup: None,
+                hold: None,
+            })
+            .hold = Some(check_summary(&pair.summary));
+    }
+    pairs.into_values().collect()
+}
+
+fn check_summary(summary: &DomainSummary) -> CheckSummary {
+    CheckSummary {
+        wns_ns: summary.wns_ns,
+        tns_ns: summary.tns_ns,
+        endpoints: summary.endpoints,
+        failing_endpoints: summary.failing_endpoints,
+    }
 }
 
 fn clock_event(edge: ClockEdge, clock: &str) -> String {
@@ -123,7 +103,7 @@ fn clock_event(edge: ClockEdge, clock: &str) -> String {
     format!("{edge} {clock}")
 }
 
-fn segments(ctx: &Context, path: &PathReport) -> Vec<Segment> {
+fn segments(ctx: &Context, path: &PathReport) -> Vec<PathSegment> {
     let first = path
         .pins
         .first()
@@ -175,7 +155,7 @@ fn segments(ctx: &Context, path: &PathReport) -> Vec<Segment> {
         .collect()
 }
 
-fn arc_segment(ctx: &Context, from: &PathPinReport, to: &PathPinReport) -> Segment {
+fn arc_segment(ctx: &Context, from: &PathPinReport, to: &PathPinReport) -> PathSegment {
     let driven_net = match from.point {
         PathPoint::Pin(pin) => ctx
             .design
@@ -192,7 +172,7 @@ fn arc_segment(ctx: &Context, from: &PathPinReport, to: &PathPinReport) -> Segme
         .attrs
         .get(&ctx.id("src"))
         .map_or_default(|src| src.as_str().split('|').map(str::to_owned).collect());
-    Segment {
+    PathSegment {
         net: Some(ctx.name_of(net.name).to_owned()),
         sources: Some(sources),
         ..segment(ctx, SegmentType::Routing, to.delay_ns, from.point, to.point)
@@ -205,8 +185,8 @@ fn segment(
     delay: f64,
     from: PathPoint,
     to: PathPoint,
-) -> Segment {
-    Segment {
+) -> PathSegment {
+    PathSegment {
         segment_type,
         delay,
         from: endpoint(ctx, from),
@@ -216,14 +196,14 @@ fn segment(
     }
 }
 
-fn endpoint(ctx: &Context, point: PathPoint) -> Endpoint {
+fn endpoint(ctx: &Context, point: PathPoint) -> PathEndpoint {
     match point {
-        PathPoint::Pin(pin) => Endpoint {
+        PathPoint::Pin(pin) => PathEndpoint {
             cell: ctx.cell(pin.cell).name().to_owned(),
             port: ctx.name_of(pin.port).to_owned(),
             loc: ctx.cell_loc(pin.cell).map(|loc| [loc.x, loc.y]),
         },
-        PathPoint::NextCycle(point) => Endpoint {
+        PathPoint::NextCycle(point) => PathEndpoint {
             cell: point.register_name(ctx),
             port: point.side.port_name().to_owned(),
             loc: None,
