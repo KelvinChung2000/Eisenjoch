@@ -1,0 +1,11 @@
+id: rust-no-raw-chipdb-records
+valid:
+  - "let wire = chipdb.pip_src_wire(pip);"
+  - |
+    #[cfg(test)]
+    mod tests {
+        use crate::chipdb::testutil::RawRecords;
+    }
+invalid:
+  - "use crate::chipdb::testutil::RawRecords;"
+  - "use himbaechel_chipdb::chipdb::ChipDb;"

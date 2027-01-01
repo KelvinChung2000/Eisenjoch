@@ -1,0 +1,19 @@
+id: rust-no-raw-chipdb-records
+language: Rust
+severity: error
+message: The engine reads the raw records of the chip database.
+note: Call a method of `ChipDb` or `RoutingGraph`. If none gives the fact, add one there, so that every caller has it.
+files: ['crates/eisenjoch/src/**/*.rs', 'crates/eisenjoch-synth/src/**/*.rs']
+ignores: ['crates/eisenjoch/src/**/*_tests.rs']
+rule:
+  any:
+    - kind: identifier
+    - kind: type_identifier
+  regex: '^(RawRecords|himbaechel_chipdb|himbaechel_device)$'
+  not:
+    inside:
+      kind: mod_item
+      stopBy: end
+      follows:
+        kind: attribute_item
+        regex: '^#\[cfg\(test\)\]$'
