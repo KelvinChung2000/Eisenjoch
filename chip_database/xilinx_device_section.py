@@ -15,6 +15,7 @@ from eisenjoch.chipdb import (
     DeviceTileType,
     LutType,
     SiteVariant,
+    add_device_section,
     read_chip_data,
 )
 
@@ -234,5 +235,9 @@ def device_section(chip_data: bytes) -> DeviceSection:
     return DeviceSection(luts=[SLICE_LUT], tile_types=tile_types)
 
 
+def with_device_section(chip_data: bytes) -> bytes:
+    return add_device_section(chip_data, section=device_section(chip_data))
+
+
 if __name__ == "__main__":
-    run(device_section, description=__doc__)
+    run(with_device_section, description=__doc__)

@@ -407,6 +407,15 @@ def add_device_section(chip_data: bytes, *, section: DeviceSection) -> bytes:
     return _native.add_device_section(chip_data, section=section)
 
 
+def add_fabulous_device_section(chip_data: bytes) -> bytes:
+    """Return a chip database of FABulous with its device section.
+
+    The section declares the logic cell, the contexts and the chains of PIPs. Raises
+    :class:`DeviceDatabaseError` if ``chip_data`` is not from FABulous's exporter.
+    """
+    return _native.add_fabulous_device_section(chip_data)
+
+
 def read_chip_data(
     chip_data: bytes, *, chip_words: int = 0, bel_words: int = 0, pip_words: int = 0
 ) -> ChipData:

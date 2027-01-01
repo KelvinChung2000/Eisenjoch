@@ -862,6 +862,8 @@ uv run python -m chip_database.xilinx_device_section nextpnr-xc7a100t.bin chipdb
 uv run python -m chip_database.fabulous_device_section chipdb-fabulous.bin chipdb.bin
 ```
 
+Rust programs call `with_fabulous_device_section` of the crate [`eisenjoch-db`](crates/eisenjoch-db).
+
 A section of an older format is refused. Make it again from the database without the section.
 
 The generator of another device passes a `DeviceSection` to `add_device_section`:

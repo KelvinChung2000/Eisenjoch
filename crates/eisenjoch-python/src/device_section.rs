@@ -1,6 +1,6 @@
 //! The Python conversions of the device section of `eisenjoch.chipdb`.
 
-use eisenjoch::chipdb::compiled_constids;
+use eisenjoch::chipdb::{compiled_constids, with_fabulous_device_section};
 use himbaechel_chipdb::chipdb::{BelDataPod, ChipDb, ChipDbError, RawRecords, TileTypePod};
 use himbaechel_chipdb::device_section::{
     with_device_section, ConfiguredCell, Contexts, DeviceSection, LogicCell, LutType, OptionalPin,
@@ -32,6 +32,16 @@ pub(crate) fn add_device_section<'py>(
     let chip_data = chip_data.as_bytes();
     let described = py.detach(|| with_device_section(&open(chip_data)?, &section));
     python_bytes(py, described)
+}
+
+/// The bytes of a chip database of FABulous with the device section that Eisenjoch needs.
+#[pyfunction]
+pub(crate) fn add_fabulous_device_section<'py>(
+    chip_data: &Bound<'py, PyBytes>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = chip_data.py();
+    let chip_data = chip_data.as_bytes();
+    python_bytes(py, py.detach(|| with_fabulous_device_section(chip_data)))
 }
 
 /// How many words of the extra data of the chip and of each BEL and PIP to read.

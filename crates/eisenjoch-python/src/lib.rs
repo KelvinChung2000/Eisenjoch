@@ -29,6 +29,10 @@ fn eisenjoch(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ::eisenjoch::logging::to_stderr();
     m.add_class::<PyContext>()?;
     m.add_function(wrap_pyfunction!(device_section::add_device_section, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        device_section::add_fabulous_device_section,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(device_section::read_chip_data, m)?)?;
     m.add_class::<PyChipData>()?;
     m.add_class::<PyChipTileType>()?;

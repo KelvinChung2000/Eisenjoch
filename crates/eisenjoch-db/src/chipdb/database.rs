@@ -5,11 +5,10 @@ use std::sync::{Arc, OnceLock};
 
 use himbaechel_chipdb::chipdb::{self as reader, RawRecords, XILINX_UARCH};
 
+use super::fabulous::FABULOUS_UARCH;
 use super::{
     parse_constids_inc, CellPinRegArcPod, ChipDbError, RegArcInfo, RoutingGraph, TimingValue,
 };
-
-const FABULOUS_UARCH: &str = "FABulous";
 
 /// A chip database that Eisenjoch can place and route on. The reader of the shared file format
 /// checks the records of every uarch, and this type checks those that Eisenjoch reads itself.
