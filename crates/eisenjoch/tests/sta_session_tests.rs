@@ -1964,6 +1964,48 @@ fn each_fabulous_lc_is_timed_by_its_own_variant(#[case] ff: [&str; 2]) {
     }
 }
 
+#[rstest]
+#[case::logic_cell(fixture_context("fabulous.bin"), "FABULOUS_LC", ["I0", "I1"], "O", "EN")]
+#[case::lut(Context::new(common::npnr_baseline_chipdb_with_lut()), "LUT4", ["I[0]", "I[1]"], "F", "MISSING")]
+fn only_an_unconnected_input_that_is_no_table_input_gets_a_warning(
+    #[case] mut ctx: Context,
+    #[case] cell_type: &str,
+    #[case] table_inputs: [&str; 2],
+    #[case] output: &str,
+    #[case] other_input: &str,
+    #[values(false, true)] leaves_other_open: bool,
+) {
+    let net = add_net(&mut ctx, "net");
+    let full = add_cell(&mut ctx, "full", cell_type);
+    let narrow = add_cell(&mut ctx, "narrow", cell_type);
+    for input in table_inputs {
+        sink(&mut ctx, net, full, input);
+    }
+    sink(&mut ctx, net, narrow, table_inputs[0]);
+    sink(&mut ctx, net, full, other_input);
+    if !leaves_other_open {
+        sink(&mut ctx, net, narrow, other_input);
+    }
+    for (name, cell) in [("full_o", full), ("narrow_o", narrow)] {
+        let net = add_net(&mut ctx, name);
+        drive(&mut ctx, net, cell, output);
+    }
+
+    let session = StaSession::build_ideal(&ctx, model(&ctx, NOTIONAL)).expect("session builds");
+    let report = session.report(&ctx, 1).expect("reports");
+
+    let unconnected: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "T0010")
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    let warning =
+        format!("1 unconnected instance input pin(s): narrow/{other_input} (STA-REQ-0002)");
+    let expected: &[&str] = if leaves_other_open { &[&warning] } else { &[] };
+    assert_eq!(unconnected, expected);
+}
+
 fn corners(fast: i32, slow: i32) -> TimingValue {
     TimingValue {
         fast_min: fast,

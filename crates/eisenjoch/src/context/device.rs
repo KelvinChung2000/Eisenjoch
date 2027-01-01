@@ -789,6 +789,15 @@ impl Context {
         cells.next()
     }
 
+    /// Whether `port` addresses the table of a LUT or a logic cell of `cell_type`.
+    pub(crate) fn is_table_input(&self, cell_type: IdString, port: IdString) -> bool {
+        let lut = self.device().lut(cell_type);
+        let logic = self.logic_cell(cell_type);
+        lut.is_some_and(|lut| lut.inputs().contains(&port))
+            || logic
+                .is_some_and(|logic| logic.inputs.iter().any(|input| input == self.name_of(port)))
+    }
+
     pub(crate) fn contexts(&self) -> Option<&Contexts> {
         self.chipdb().device()?.contexts.as_ref()
     }

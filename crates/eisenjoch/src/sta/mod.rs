@@ -25,7 +25,8 @@ use thiserror::Error;
 
 use crate::chipdb::SpeedGradePod;
 use crate::context::{Context, MissingTimingVariant};
-use crate::netlist::{CellPin, NetId, NetInfo, PortType};
+use crate::netlist::{CellInfo, CellPin, NetId, NetInfo, PortType};
+use library::CellType;
 use role::{CellRole, CellTiming, Pad, Roles};
 
 pub use delay_search::SearchedDelays;
@@ -65,6 +66,10 @@ const DERIVED_SDC: &str = "derived SDC";
 /// The notes on which pins the electrical design rule checks of RustSTA skip. Every design gets them,
 /// and Eisenjoch reports no result of these checks.
 const DESIGN_RULE_COVERAGE: [&str; 4] = ["T0143", "T0145", "T0146", "T0148"];
+
+/// RustSTA warns about an input pin without a net. The cells of the library have no logic function, so
+/// a constant on the pin changes no timing arc.
+const UNUSED_TABLE_INPUT: Conn = Conn::Const(false);
 
 const PS_IN_NS: f64 = 0.001;
 const PS_PER_NS: f64 = 1000.0;
@@ -259,7 +264,7 @@ impl RustSta {
             netlist,
             pins,
             registers,
-        } = gate_design(ctx, &library, &roles, &register_counts)?;
+        } = gate_design(ctx, &library, &types, &roles, &register_counts)?;
         let cell_delays = library::cell_delay_annotations(ctx, &roles, &types, &pins);
         let derived = clock_sdc(ctx, &roles)? + &next_cycle_sdc(ctx, &registers)?;
         let sdc = read_sdc(derived, &ctx.design.sdc)?;
@@ -380,9 +385,26 @@ fn port_bit(port: usize) -> u32 {
     u32::try_from(port).expect("scalar port index fits in u32")
 }
 
+fn tie_unused_table_inputs(
+    ctx: &Context,
+    cell: &CellInfo,
+    cell_type: &CellType,
+    netlist: &mut GateNetlist,
+    inst: gate::InstId,
+) -> Result<(), NetlistError> {
+    for (name, port) in &cell_type.ports {
+        let unused = cell.port_net(port.id).is_none();
+        if unused && ctx.is_table_input(cell.cell_type, port.id) {
+            netlist.connect(inst, name.as_str(), UNUSED_TABLE_INPUT)?;
+        }
+    }
+    Ok(())
+}
+
 fn gate_design(
     ctx: &Context,
     library: &Library,
+    types: &BTreeMap<String, CellType>,
     roles: &Roles,
     register_counts: &BTreeMap<NetSink, usize>,
 ) -> Result<GateDesign, StaBuildError> {
@@ -460,10 +482,10 @@ fn gate_design(
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
             CellRole::Instance(timing) => {
-                let inst = netlist.add_instance(
-                    &flat_name(ctx.name_of(cell.name)),
-                    cell_types[library::liberty_name(ctx, timing, cell).as_str()],
-                )?;
+                let type_name = library::liberty_name(ctx, timing, cell);
+                let name = flat_name(ctx.name_of(cell.name));
+                let inst = netlist.add_instance(&name, cell_types[type_name.as_str()])?;
+                tie_unused_table_inputs(ctx, cell, &types[&type_name], &mut netlist, inst)?;
                 for (&port, data) in cell.ports() {
                     let Some(net) = data.net() else { continue };
                     let pin = netlist.connect(
