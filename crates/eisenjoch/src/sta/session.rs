@@ -360,7 +360,7 @@ impl StaSession {
         stage: InterconnectStage,
         cells: &[CellId],
     ) -> Result<IncrementalStats, StaSessionError> {
-        let mut seen = FxHashSet::default();
+        let mut seen: FxHashSet<NetId> = FxHashSet::default();
         let nets: Vec<NetId> = cells
             .iter()
             .flat_map(|&cell| ctx.design.cell(cell).ports().values())

@@ -72,7 +72,8 @@ impl RegionMinPyramid {
 /// The level above a grid of `width` by `height` cells.
 fn halve(finer: &FxHashMap<u32, f32>, width: i32, height: i32) -> PyrLevel {
     let half_width = (width + 1) / 2;
-    let mut minima = FxHashMap::with_capacity_and_hasher(finer.len(), FxBuildHasher);
+    let mut minima: FxHashMap<u32, _> =
+        FxHashMap::with_capacity_and_hasher(finer.len(), FxBuildHasher);
     for (&idx, &label) in finer {
         let (x, y) = (idx as i32 % width, idx as i32 / width);
         let minimum = minima
@@ -124,7 +125,7 @@ mod tests {
     }
 
     fn disc_row(width: i32, cx: i32, cy: i32, r: i32) -> FxHashMap<u32, f32> {
-        let mut row = FxHashMap::default();
+        let mut row: FxHashMap<u32, _> = FxHashMap::default();
         for y in (cy - r)..=(cy + r) {
             for x in (cx - r)..=(cx + r) {
                 let d = (x - cx).abs() + (y - cy).abs();

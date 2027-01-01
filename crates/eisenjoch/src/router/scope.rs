@@ -17,7 +17,7 @@ impl RouteScope {
     /// Records the wires `nets` hold now. Fails with [`RouterError::RepeatedNet`] when a net
     /// repeats.
     pub fn new(ctx: &Context, nets: &[NetId]) -> Result<Self, RouterError> {
-        let mut held = FxHashMap::default();
+        let mut held: FxHashMap<NetId, _> = FxHashMap::default();
         for &net in nets {
             if held.insert(net, snapshot_net(ctx, net)).is_some() {
                 return Err(RouterError::RepeatedNet(ctx.net(net).name().to_owned()));

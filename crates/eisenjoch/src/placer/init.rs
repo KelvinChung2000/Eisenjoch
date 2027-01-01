@@ -386,7 +386,7 @@ pub(crate) fn collect_movable_cells(ctx: &Context) -> (FxHashMap<CellId, usize>,
         .filter(|&(id, cell)| !cell.bel_strength.is_locked() && is_lone_or_root(ctx, id))
         .map(|(id, _)| id)
         .collect();
-    let mut cell_to_idx = FxHashMap::default();
+    let mut cell_to_idx: FxHashMap<CellId, _> = FxHashMap::default();
     for (idx, &cell) in idx_to_cell.iter().enumerate() {
         cell_to_idx.insert(cell, idx);
     }

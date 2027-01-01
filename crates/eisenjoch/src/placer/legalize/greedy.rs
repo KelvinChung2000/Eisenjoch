@@ -1,5 +1,6 @@
 //! Greedy nearest-BEL legalization for ElectroPlace.
 
+use crate::chipdb::BelId;
 use crate::common::PlaceStrength;
 use crate::context::Context;
 use crate::netlist::CellId;
@@ -39,7 +40,7 @@ pub(super) fn bind_nearest(
     (x, y): (f64, f64),
 ) -> Result<f64, PlacerError> {
     let cell_type = ctx.design.cell(cell).cell_type;
-    let mut refused = FxHashSet::default();
+    let mut refused: FxHashSet<BelId> = FxHashSet::default();
     loop {
         let mut nearest = None;
         let mut nearest_dist = f64::INFINITY;

@@ -125,7 +125,7 @@ fn two_way_pins(ctx: &Context) -> FxHashSet<(IdString, IdString)> {
     let chipdb = ctx.chipdb();
     let cells = ctx.design.iter_alive_cells();
     let cell_types: FxHashSet<IdString> = cells.map(|(_, info)| info.cell_type).collect();
-    let mut two_way = FxHashSet::default();
+    let mut two_way: FxHashSet<(IdString, IdString)> = FxHashSet::default();
     for cell_type in cell_types {
         for &bel in ctx.bels_valid_for_cell_type(cell_type).iter() {
             let pins = chipdb.bel_pins(bel).iter();
@@ -143,7 +143,7 @@ pub(super) fn remove_feed_throughs(ctx: &mut Context) -> usize {
     let cells = ctx.design.iter_alive_cells();
     let cells = cells.filter(|(_, info)| info.attrs.contains_key(&attribute));
     let cells: Vec<CellId> = cells.map(|(cell, _)| cell).collect();
-    let mut taken = FxHashSet::default();
+    let mut taken: FxHashSet<CellId> = FxHashSet::default();
     let mut removed = 0;
     for cell in cells {
         let Some((input, output)) = ends(ctx, cell) else {

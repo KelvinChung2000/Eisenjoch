@@ -185,7 +185,7 @@ fn components(ctx: &Context, links: &[Link]) -> Vec<Component> {
         }
     }
     let cell_type = |cell: CellId| ctx.design.cell(cell).cell_type;
-    let mut follows_own_type = FxHashSet::default();
+    let mut follows_own_type: FxHashSet<CellId> = FxHashSet::default();
     for link in links {
         if cell_type(link.driver.cell) == cell_type(link.user.cell) {
             follows_own_type.insert(link.user.cell);
@@ -196,7 +196,7 @@ fn components(ctx: &Context, links: &[Link]) -> Vec<Component> {
         let bels = ctx.bels_valid_for_cell_type(cell_type(cell)).len();
         (bels, follows_own_type.contains(&cell), cell)
     });
-    let mut placed = FxHashSet::default();
+    let mut placed: FxHashSet<CellId> = FxHashSet::default();
     let mut components = Vec::new();
     for root in roots {
         if placed.insert(root) {
@@ -213,10 +213,10 @@ fn component(
     links_of: &FxHashMap<CellId, Vec<usize>>,
     placed: &mut FxHashSet<CellId>,
 ) -> Component {
-    let mut places = FxHashMap::from_iter([(root, 0)]);
+    let mut places: FxHashMap<CellId, _> = FxHashMap::from_iter([(root, 0)]);
     let mut cells = vec![root];
     let mut waiting = VecDeque::from([root]);
-    let mut done = FxHashSet::default();
+    let mut done: FxHashSet<usize> = FxHashSet::default();
     let mut joins = Vec::new();
     let mut pins = Vec::new();
     while let Some(cell) = waiting.pop_front() {
@@ -493,7 +493,7 @@ fn joins(ctx: &mut Context, neighbour: Neighbour, cell: CellId, starts: &[BelId]
 }
 
 fn one_of_each_kind(ctx: &Context, cell_type: IdString) -> Vec<BelId> {
-    let mut seen = FxHashSet::default();
+    let mut seen: FxHashSet<(i32, i32)> = FxHashSet::default();
     let bels = ctx.bels_valid_for_cell_type(cell_type);
     let kind = |bel: BelId| (ctx.chipdb().tile_type_index(bel.tile()), bel.index());
     bels.iter()

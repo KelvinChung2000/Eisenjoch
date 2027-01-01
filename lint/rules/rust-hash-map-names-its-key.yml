@@ -1,0 +1,31 @@
+id: rust-hash-map-names-its-key
+language: Rust
+severity: error
+message: The key type of a hash map or set is not written here.
+note: |
+  Write the type, as in `let mut seen: FxHashSet<CellId> = ...`. The rule
+  `rust-no-hash-map-of-nodes` reads the key type, so it must be in the source.
+files:
+  - 'crates/eisenjoch/src/**/*.rs'
+  - 'crates/eisenjoch-db/src/**/*.rs'
+  - 'crates/eisenjoch-synth/src/technology/*.rs'
+rule:
+  any:
+    - kind: let_declaration
+      not:
+        has:
+          field: type
+          regex: '.'
+      has:
+        field: value
+        any:
+          - kind: call_expression
+            regex: '^(\w+::)*(Fx)?Hash(Map|Set)::\w'
+          - kind: macro_invocation
+            regex: '^vec!\[\s*(\w+::)*(Fx)?Hash(Map|Set)::\w'
+          - kind: tuple_expression
+            regex: '[(,]\s*(\w+::)*(Fx)?Hash(Map|Set)::\w'
+    - any:
+        - kind: generic_type
+        - kind: generic_type_with_turbofish
+      regex: '^(\w+::)*(Fx)?Hash(Map|Set)(::)?<\s*_\b'

@@ -297,12 +297,15 @@ impl Classes {
             })
         };
         let classes = entries.iter().flat_map(entering).map(|(_, class)| class);
-        let mut timing_classes: Vec<TimingClass> =
-            classes.collect::<FxHashSet<_>>().into_iter().collect();
+        let mut timing_classes: Vec<TimingClass> = classes
+            .collect::<FxHashSet<TimingClass>>()
+            .into_iter()
+            .collect();
         timing_classes.sort_unstable();
         let numbers = ClassNumbers::new(&timing_classes);
         let mut bundles = Bundles::default();
-        let mut entry_pips = FxHashMap::with_capacity_and_hasher(entries.len(), FxBuildHasher);
+        let mut entry_pips: FxHashMap<EntryWire, _> =
+            FxHashMap::with_capacity_and_hasher(entries.len(), FxBuildHasher);
         let mut entry_fast = vec![(ENTRY_EMPTY, 0u32); tt_offsets.total].into_boxed_slice();
         let mut pip_buf = Vec::new();
         for (entry, member) in entries {

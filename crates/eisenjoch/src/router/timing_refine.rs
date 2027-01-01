@@ -28,7 +28,7 @@ fn is_constant_driver(ctx: &Context, cell: CellId) -> bool {
 fn topological_cells(ctx: &Context) -> Result<Vec<CellId>> {
     let cells: Vec<_> = ctx.design.iter_alive_cells().map(|(id, _)| id).collect();
     let mut incoming: HashMap<CellId, usize> = HashMap::with_capacity(cells.len());
-    let mut dependents = HashMap::<_, Vec<_>>::new();
+    let mut dependents = HashMap::<CellId, Vec<_>>::new();
     for &id in &cells {
         let cell = ctx.cell(id);
         let drivers = cell
@@ -168,8 +168,8 @@ fn analyse(ctx: &Context) -> Result<(Arrival, Vec<NetId>)> {
         .filter_map(|id| arrivals[id])
         .max_by_key(|a| a.total())
         .context("no timed output pads")?;
-    let mut remaining: HashMap<_, _> = outputs.into_iter().map(|id| (id, 0)).collect();
-    let mut scores = HashMap::new();
+    let mut remaining: HashMap<CellId, _> = outputs.into_iter().map(|id| (id, 0)).collect();
+    let mut scores: HashMap<NetId, _> = HashMap::new();
     for arc in arcs.into_iter().rev() {
         let Some(&tail) = remaining.get(&arc.sink) else {
             continue;

@@ -408,7 +408,7 @@ impl TrialRoutes<'_> {
 
     fn move_worst(&mut self) -> Result<bool, PlacerError> {
         let worst = self.opt.worst_sinks()?;
-        let mut seen = FxHashSet::default();
+        let mut seen: FxHashSet<CellId> = FxHashSet::default();
         for &sink in &worst {
             for cell in [self.opt.driver(sink).cell, sink.cell] {
                 if self.trials >= self.cfg.max_trials {

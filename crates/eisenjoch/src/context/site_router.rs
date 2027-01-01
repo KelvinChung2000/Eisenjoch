@@ -413,7 +413,7 @@ type TypePin = (IdString, IdString);
 impl DedicatedPins {
     fn new(ctx: &Context, tile_types: &[Option<TileSites>]) -> Self {
         let mut pins = Self::default();
-        let mut routed = FxHashSet::default();
+        let mut routed: FxHashSet<(IdString, IdString)> = FxHashSet::default();
         for (index, sites) in (0..).zip(tile_types) {
             let Some(sites) = sites else { continue };
             let wires = &ctx.device().tile_type(index).site_wires;
@@ -840,7 +840,7 @@ mod tests {
     fn shared_route_cache_keeps_variant_verdicts(#[case] variants: &[u8]) {
         let wires = site_wires(letter_a_pips().into_iter().chain([internal(1, O5, A)]));
         let nets = [net(Some(O5), &[], 1), net(Some(FF5_Q), &[], 1)];
-        let dedicated = FxHashSet::default();
+        let dedicated: FxHashSet<i32> = FxHashSet::default();
         let mut cache = RouteCache::default();
         for &variant in variants {
             assert_eq!(

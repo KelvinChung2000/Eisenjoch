@@ -209,7 +209,7 @@ fn import(
             (net, plan)
         })
         .collect();
-    let mut roots = HashSet::new();
+    let mut roots: HashSet<NetId> = HashSet::new();
     for record in routed
         .lines()
         .filter_map(|line| line.strip_prefix("ROUTED_WIRE "))

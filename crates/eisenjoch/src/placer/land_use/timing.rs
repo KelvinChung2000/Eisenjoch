@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+use crate::common::IdString;
 use crate::context::{BelPin, Context};
 use crate::netlist::{CellId, CellPin, NetId};
 use crate::placer::PlacerError;
@@ -124,8 +125,8 @@ impl ZoneDelay {
                 pin.port,
             )
         };
-        let mut drivers: FxHashMap<_, usize> = FxHashMap::default();
-        let mut users: FxHashMap<_, usize> = FxHashMap::default();
+        let mut drivers: FxHashMap<(IdString, IdString), usize> = FxHashMap::default();
+        let mut users: FxHashMap<(IdString, IdString), usize> = FxHashMap::default();
         for s in sinks {
             let net = ctx.design.net(s.sink.net);
             let driver = net.driver().expect("a timed sink has a driver");

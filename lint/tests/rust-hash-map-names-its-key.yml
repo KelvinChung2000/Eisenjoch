@@ -1,0 +1,14 @@
+id: rust-hash-map-names-its-key
+valid:
+  - "fn f() { let mut seen: FxHashSet<CellId> = FxHashSet::default(); }"
+  - "fn f() { let mut row: FxHashMap<u32, _> = FxHashMap::default(); }"
+  - "fn f() { let nets = HashMap::<NetId, usize>::new(); }"
+  - "fn f() { let claims = Claims { bels: FxHashMap::default() }; }"
+  - "fn f() { let parents = DeviceMap::from_iter([(wire, pip)]); }"
+invalid:
+  - "fn f() { let mut seen = FxHashSet::default(); }"
+  - "fn f() { let seen = FxHashSet::from_iter([start]); }"
+  - "fn f() { let fed = vec![FxHashSet::default(); 4]; }"
+  - "fn f() { let (a, b) = (FxHashMap::default(), 0); }"
+  - "fn f() { let costs: FxHashMap<_, f64> = costs.collect(); }"
+  - "fn f() { let wires = wires.collect::<FxHashSet<_>>(); }"

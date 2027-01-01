@@ -32,7 +32,7 @@ fn build_pools(
     ctx: &Context,
     cell_types: impl Iterator<Item = IdString>,
 ) -> FxHashMap<IdString, Pool> {
-    let mut pools = FxHashMap::default();
+    let mut pools: FxHashMap<IdString, _> = FxHashMap::default();
     for cell_type in cell_types {
         let bucket = ctx.resolve_bucket(cell_type);
         pools.entry(bucket).or_insert_with(|| {

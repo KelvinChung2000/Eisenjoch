@@ -30,7 +30,7 @@ pub(super) struct CongestionTarget {
 impl HeapState {
     pub fn new(ctx: &Context, cfg: &PlacerHeapCfg) -> Self {
         let mut movable_cells = Vec::new();
-        let mut cell_to_idx = FxHashMap::default();
+        let mut cell_to_idx: FxHashMap<CellId, _> = FxHashMap::default();
         let mut cell_region = Vec::new();
         for (ci, cell) in ctx.design.iter_alive_cells() {
             if !cell.bel_strength.is_locked() {

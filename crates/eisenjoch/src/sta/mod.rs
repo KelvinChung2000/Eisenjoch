@@ -420,7 +420,7 @@ fn gate_design(
         let named = !port_named_pad_nets.contains(&(net, name.as_str()));
         nets.insert(net, netlist.add_net(named.then_some(name.as_str()), None)?);
     }
-    let mut sink_nets = FxHashMap::default();
+    let mut sink_nets: FxHashMap<CellPin, _> = FxHashMap::default();
     let mut registers = BTreeMap::new();
     for (&sink, &count) in register_counts {
         let info = ctx.design.net(sink.net);
@@ -456,7 +456,7 @@ fn gate_design(
     }
     let sink_net =
         |pin: CellPin, net: NetId| sink_nets.get(&pin).copied().unwrap_or_else(|| nets[&net]);
-    let mut pins = FxHashMap::default();
+    let mut pins: FxHashMap<CellPin, _> = FxHashMap::default();
     for (cell_id, cell) in ctx.design.iter_alive_cells() {
         match &roles.cells[&cell_id] {
             CellRole::Instance(timing) => {
@@ -619,8 +619,8 @@ fn link_ids(
         .filter(|(_, arc)| arc.kind.is_net())
         .map(|(index, arc)| ((arc.src, arc.dst), index))
         .collect();
-    let mut next_cycle_segments = FxHashMap::default();
-    let mut next_cycle_points = FxHashMap::default();
+    let mut next_cycle_segments: FxHashMap<NetSink, _> = FxHashMap::default();
+    let mut next_cycle_points: FxHashMap<NodeId, _> = FxHashMap::default();
     for (&sink, ports) in registers {
         let net = ctx.design.net(sink.net);
         let driver = net
@@ -656,7 +656,7 @@ fn link_ids(
             .collect();
         next_cycle_segments.insert(sink, segments);
     }
-    let mut net_arcs = FxHashMap::default();
+    let mut net_arcs: FxHashMap<NetSink, _> = FxHashMap::default();
     for (net, info, driver) in roles.timed_nets(ctx) {
         let driver_node = pins[&driver].node;
         for (user, sink) in connected_users(info) {

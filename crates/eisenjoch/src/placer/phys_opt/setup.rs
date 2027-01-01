@@ -150,7 +150,7 @@ impl SetupOpt<'_> {
 
     /// Try every movable cell on `worst` once; returns how many moves were kept.
     fn move_cells_of(&mut self, worst: &[CellPin]) -> Result<usize, PlacerError> {
-        let mut seen = FxHashSet::default();
+        let mut seen: FxHashSet<CellId> = FxHashSet::default();
         let mut kept = 0;
         for &sink in worst {
             for cell in [self.driver(sink).cell, sink.cell] {
@@ -258,7 +258,7 @@ impl SetupOpt<'_> {
             }
         }
         centres.extend(ahead.into_iter().chain(behind));
-        let mut seen = FxHashSet::default();
+        let mut seen: FxHashSet<(i32, i32)> = FxHashSet::default();
         centres.retain(|centre| seen.insert((centre.x, centre.y)));
         centres
     }
@@ -302,7 +302,7 @@ impl SetupOpt<'_> {
             info.region
                 .is_none_or(|region| self.ctx.is_bel_in_region(bel, region))
         };
-        let mut seen = FxHashSet::default();
+        let mut seen: FxHashSet<BelId> = FxHashSet::default();
         centres
             .iter()
             .flat_map(|&centre| {
@@ -405,7 +405,10 @@ impl Surroundings {
                 Ok(delay.map(|delay| (sink, delay.late_ps)))
             })
             .collect::<Result<Vec<_>, PlacerError>>()?;
-        let Some(late_ps) = late_ps.into_iter().collect::<Option<FxHashMap<_, _>>>() else {
+        let Some(late_ps) = late_ps
+            .into_iter()
+            .collect::<Option<FxHashMap<CellPin, _>>>()
+        else {
             return Ok(None);
         };
         Ok(Some(

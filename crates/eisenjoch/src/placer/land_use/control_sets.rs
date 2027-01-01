@@ -2,7 +2,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::context::Context;
-use crate::netlist::CellId;
+use crate::netlist::{CellId, NetId};
 use crate::placer::PlacerError;
 
 use super::algorithm::{cluster_children, Assignment};
@@ -91,7 +91,7 @@ impl ControlSets {
                 )))
             }
         };
-        let mut index = FxHashMap::default();
+        let mut index: FxHashMap<Vec<Option<NetId>>, _> = FxHashMap::default();
         let is_ff = |&c: &CellId| ctx.resolve_bucket(ctx.design.cell(c).cell_type) == ff;
         let of_row = rows
             .iter()

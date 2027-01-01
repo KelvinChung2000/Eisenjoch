@@ -160,7 +160,7 @@ impl Builder<'_> {
         let (name, cell_type) = (self.pool.intern(name), self.pool.intern(type_name));
         let cell = self.design.add_cell(name, cell_type);
 
-        let mut directions = FxHashMap::default();
+        let mut directions: FxHashMap<&String, _> = FxHashMap::default();
         for (port, direction) in members(json, "port_directions") {
             let direction = direction
                 .as_str()

@@ -116,7 +116,7 @@ impl SiteWires {
 
     /// The wires that `start` reaches over the arcs that `next` lists, `start` included.
     fn reached(&self, start: Wire, next: impl Fn(&SiteWire) -> &[SiteArc]) -> FxHashSet<Wire> {
-        let mut reached = FxHashSet::from_iter([start]);
+        let mut reached: FxHashSet<i32> = FxHashSet::from_iter([start]);
         let mut frontier = vec![start];
         while let Some(wire) = frontier.pop() {
             let arcs = self.get(wire).map_or(&[][..], &next);
@@ -412,7 +412,7 @@ fn register_types(chipdb: &ChipDb) -> FxHashSet<IdString> {
         pins.any(|pin| !pin.reg_arcs.is_empty())
     });
     let mut registers: FxHashSet<i32> = clocked.map(|cell| cell.type_variant).collect();
-    let mut present = FxHashSet::default();
+    let mut present: FxHashSet<i32> = FxHashSet::default();
     for tile_type in 0..chipdb.num_tile_types() as i32 {
         for bel in chipdb.bels_of_type(tile_type) {
             let outputs = bel.pins.get().iter().filter(|pin| is_output(pin.dir()));
@@ -545,7 +545,7 @@ impl TileReader<'_> {
 
     /// Join the LUT BELs that share the wire of their first input.
     fn pair_up(&self, luts: &mut [Option<LutBel>], site_wires: &SiteWires) {
-        let mut wide = FxHashMap::default();
+        let mut wide: FxHashMap<i32, _> = FxHashMap::default();
         let mut narrow = Vec::new();
         for (index, bel) in (0..).zip(self.chip_bels) {
             let Some(ports) = self.ports_of(bel).filter(|ports| ports.is_fracturable()) else {
@@ -687,7 +687,7 @@ impl TileReader<'_> {
     }
 
     fn slots(&self, facts: &device_section::TileType, pips: &[PipClass]) -> Box<[LutSlot]> {
-        let mut fed = vec![FxHashSet::default(); facts.lut_inputs.len()];
+        let mut fed: Vec<FxHashSet<i32>> = vec![FxHashSet::default(); facts.lut_inputs.len()];
         for (pip, class) in self.chip_pips.iter().zip(pips) {
             if let PipClass::LutPermutation(permutation) = class {
                 fed[usize::from(permutation.slot)].insert(pip.dst_wire);

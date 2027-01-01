@@ -109,7 +109,7 @@ impl NamedBels {
 pub(super) fn bel_types(database: &ChipDb) -> HashSet<&str> {
     let tiles = 0..database.num_tiles();
     let types = tiles.map(|tile| (database.tile_type_index(tile), tile));
-    let one_of_each: HashMap<_, _> = types.collect();
+    let one_of_each: HashMap<i32, _> = types.collect();
     let bels = one_of_each.into_values().flat_map(|tile| {
         let bels = 0..database.num_bels_in_tile(tile) as i32;
         bels.map(move |at| database.bel_type(BelId::new(tile, at)))

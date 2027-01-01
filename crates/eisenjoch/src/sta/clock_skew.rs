@@ -108,7 +108,7 @@ impl ClockSkewTable {
             credits_ns("hold", regions, &file.credits_ps.hold)?,
         )
         .map_err(|diag| ClockSkewError::Rejected(diag.to_string()))?;
-        let mut tiles = FxHashMap::default();
+        let mut tiles: FxHashMap<(i32, i32), _> = FxHashMap::default();
         for tile in &file.tiles {
             let &TileFile { x, y, region, .. } = tile;
             if usize::from(region) >= regions {

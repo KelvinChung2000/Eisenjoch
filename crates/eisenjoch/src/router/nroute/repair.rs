@@ -176,7 +176,7 @@ impl Repair<'_> {
     fn fix_hold(&mut self) -> Result<usize, RouterError> {
         let mut detours = 0;
         for budget in [SetupBudget::Slack, SetupBudget::Unlimited] {
-            let mut tried = FxHashSet::default();
+            let mut tried: FxHashSet<NetSink> = FxHashSet::default();
             for endpoint in self.endpoints_failing_hold() {
                 self.negotiation.offer_live(self.ctx, detours)?;
                 detours += self.lengthen_paths_into(endpoint, budget, &mut tried)?;

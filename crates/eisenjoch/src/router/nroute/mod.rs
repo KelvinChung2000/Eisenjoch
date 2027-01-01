@@ -147,7 +147,7 @@ fn initial_pass(
         .filter(|&(net, ref attempt)| attempt.is_ok() || Some(net) == lowest_failed)
         .map(|(_, attempt)| attempt)
         .collect::<Result<_, RouterError>>()?;
-    let mut costs_to_go = FxHashMap::default();
+    let mut costs_to_go: FxHashMap<NetId, _> = FxHashMap::default();
     for (plan, tables) in initial {
         costs_to_go.insert(plan.net, tables);
         negotiation.insert(ctx, plan)?;

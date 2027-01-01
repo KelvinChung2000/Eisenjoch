@@ -136,7 +136,7 @@ fn cuts(
 ) -> Result<Vec<Cut>, PlacerError> {
     let design = &ctx.design;
     let mut cuts = Vec::new();
-    let mut seen = FxHashSet::default();
+    let mut seen: FxHashSet<NetSink> = FxHashSet::default();
     let mut pending = VecDeque::from([into_endpoint]);
     while let Some(sink) = pending.pop_front() {
         let timing = session.sink_timing(sink)?;
@@ -167,7 +167,7 @@ fn cuts(
 fn endpoints_behind(ctx: &Context, session: &StaSession, sink: CellPin) -> Vec<CellPin> {
     let design = &ctx.design;
     let mut endpoints = Vec::new();
-    let mut seen = FxHashSet::from_iter([sink]);
+    let mut seen: FxHashSet<CellPin> = FxHashSet::from_iter([sink]);
     let mut pending = vec![sink];
     while let Some(pin) = pending.pop() {
         if session.sta().endpoint_slack(pin).is_some() {

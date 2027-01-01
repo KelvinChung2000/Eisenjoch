@@ -45,7 +45,7 @@ impl TileSitePips {
             })?;
         let device_tile = ctx.device().tile(chipdb, tile);
         let mut downhill: FxHashMap<i32, Vec<SitePip>> = FxHashMap::default();
-        let mut exits = FxHashSet::default();
+        let mut exits: FxHashSet<i32> = FxHashSet::default();
         for (index, info) in (0..).zip(chipdb.pips_of_type(chipdb.tile_type_index(tile))) {
             match device_tile.pip_class(index) {
                 PipClass::SiteExit => {

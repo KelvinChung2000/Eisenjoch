@@ -112,7 +112,7 @@ impl Connections {
     pub(super) fn reaches_routing(&mut self, ctx: &Context, driver: CellTypePort) -> bool {
         let search = || {
             let bels = ctx.bels_valid_for_cell_type(driver.cell_type);
-            let mut kinds = FxHashSet::default();
+            let mut kinds: FxHashSet<(i32, i32)> = FxHashSet::default();
             let kind = |bel: BelId| (ctx.chipdb().tile_type_index(bel.tile()), bel.index());
             let wires = (bels.iter())
                 .filter(|&&bel| kinds.insert(kind(bel)))
@@ -129,7 +129,7 @@ impl Connections {
 fn find_dedicated(ctx: &Context, user: CellTypePort) -> Option<DedicatedPin> {
     let chipdb = ctx.chipdb();
     let kind = |bel: BelId| (chipdb.tile_type_index(bel.tile()), bel.index());
-    let mut routed = FxHashSet::default();
+    let mut routed: FxHashSet<(i32, i32)> = FxHashSet::default();
     let mut drivers: FxHashMap<BelId, Vec<(Rank, BelPin)>> = FxHashMap::default();
     for &bel in ctx.bels_valid_for_cell_type(user.cell_type).iter() {
         let wire = ctx.bel_pin_wire(BelPin::new(bel, user.port));
@@ -228,7 +228,7 @@ fn find_local(ctx: &Context, user: CellTypePort) -> FxHashMap<CellTypePort, Vec<
     let chipdb = ctx.chipdb();
     let graph = chipdb.routing_graph();
     let mut steps: FxHashMap<CellTypePort, Vec<i32>> = FxHashMap::default();
-    let mut seen = FxHashSet::default();
+    let mut seen: FxHashSet<(i32, i32)> = FxHashSet::default();
     for &bel in ctx.bels_valid_for_cell_type(user.cell_type).iter() {
         if !seen.insert((chipdb.tile_type_index(bel.tile()), bel.index())) {
             continue;

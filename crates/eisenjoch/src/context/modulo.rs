@@ -61,7 +61,7 @@ impl ModuloSharing {
         if min_ii > contexts {
             return Err(ContextLayoutError::MinIiTooLarge { min_ii, contexts });
         }
-        let mut peers = FxHashMap::default();
+        let mut peers: FxHashMap<BelId, _> = FxHashMap::default();
         for slot in physical_bels(ctx, contexts)? {
             for &(context, bel) in &slot {
                 let shared = slot

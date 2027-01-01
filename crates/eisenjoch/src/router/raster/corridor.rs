@@ -68,7 +68,7 @@ pub(super) fn raster_corridor(
     filter_radius: f32,
 ) -> (Vec<(i32, i32)>, FxHashSet<i32>) {
     let mut path = vec![from];
-    let mut corridor = FxHashSet::default();
+    let mut corridor: FxHashSet<i32> = FxHashSet::default();
     if from == to {
         corridor.extend(congestion.tile_at(from));
         return (path, corridor);
